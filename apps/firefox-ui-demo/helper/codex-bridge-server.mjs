@@ -940,6 +940,8 @@ const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on
       return run ? chat.membrainText(run, prompt, { timeoutMs: 80_000, signal }) : null
     } })
   : null
+// Round y (O-14): execute memory cancel/forbid before turn/start under existing MemBrain AUTO flags and pass verified outcome to the engine.
+if (membrainOntology && process.env.EGDESK_MEMBRAIN_AUTO === 'on') chat.membrainPreTurn = input => membrainOntology.handlePreTurn(input)
 // Flag EGDESK_CHAT_SETTINGS_BY_TALK (default off): a person's words that ask this conversation to answer more carefully or faster move its effort one step.
 const chatSettingsTalk = process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on'
   ? createSettingsTalk({ ...qaTalkOpt, enabled: () => process.env.EGDESK_CHAT_SETTINGS_BY_TALK === 'on', store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })

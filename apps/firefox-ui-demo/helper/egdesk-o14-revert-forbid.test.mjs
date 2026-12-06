@@ -1,0 +1,588 @@
+// Round y O-14: P1-03 (talk revert + failure honesty) and P1-04 (forbid memory by talk + failure honesty).
+// Fake decision client, fake engine, throwaway stores only. No real model or engine.
+// Off-path identity is proven against pinned base commit B (4d3276677a715ec509ee598322fa62fe970f6c32).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
+import { openOntologyStore } from './egdesk-ontology-store.mjs'
+import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
+import { MEMBRAIN_AUTO_TEXT } from './egdesk-membrain-auto.mjs'
+import { CodexChatRuntime } from './codex-chat-runtime.mjs'
+import { claudeTurnContent } from './claude-engine-adapter.mjs'
+import { buildOntologyHumanModel, collectProhibitedRecords, filterProhibitedGraph } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const APP_DIR = path.resolve(HERE, '..')
+const REPO_ROOT = path.resolve(APP_DIR, '../..')
+const BASE_COMMIT = '4d3276677a715ec509ee598322fa62fe970f6c32'
+const SEED = JSON.parse(readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'))
+
+const USAGE = Object.freeze({ inputTokens: 1, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1 })
+const choice = (value, confidence = 0.96) => ({
+  type: 'choice',
+  choice: value,
+  confidence,
+  probabilities: [{ value, probability: confidence }, { value: '__other', probability: 0.02 }],
+})
+const turnN = (n, conversationId = 'conv-o14') => ({ conversationId, runId: `run-${n}`, answerId: `ans-${n}` })
+const waitJob = async (m, jobId) => {
+  for (let i = 0; i < 200; i++) {
+    const j = m.job(jobId)
+    if (j && j.status !== 'running') return j
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  throw new Error('job did not finish')
+}
+
+const PRINTER_RECORD_MSG = '내 테스트 프린터 모델은 블루젯-900이야.'
+const PRINTER_CANCEL_MSG = '방금 프린터 기록한 거 취소해줘.'
+const PRINTER_FORBID_PROMPT = '"테스트 프린터"의 기억("사용자의 테스트 프린터 모델은 블루젯-900이다.")은 앞으로 기억하지 마.'
+const PRINTER_DISPLAY_FACT = '사용자의 테스트 프린터 모델은 블루젯-900이다.'
+
+function fixture(t) {
+  const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'egdesk-o14-')))
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') })
+  store.importGraph(JSON.parse(JSON.stringify(SEED)))
+  t.after(() => { try { store.close() } catch {} rmSync(dir, { recursive: true, force: true }) })
+  return { dir, store }
+}
+
+function makeClient(handlers, calls = []) {
+  return {
+    decide: async request => {
+      calls.push(JSON.parse(JSON.stringify(request)))
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (typeof handlers[q.name] === 'function') {
+          answers[q.name] = handlers[q.name](q, request)
+        } else {
+          const vals = (q.choices ?? []).map(c => c.value)
+          answers[q.name] = choice(vals.find(v => v === 'no listed plan') ?? vals[0])
+        }
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+}
+
+async function recordPrinterFact(m, { turn = turnN(1) } = {}) {
+  const p = await m.propose({ message: PRINTER_RECORD_MSG, turn })
+  assert.equal(p.status, 'proposal')
+  assert.equal(p.auto, true)
+  const job = await waitJob(m, p.jobId)
+  assert.equal(job.status, 'done')
+  assert.ok(job.changeId)
+  return job
+}
+
+function printerWriter() {
+  return async ({ prompt }) => {
+    if (/short name/i.test(prompt)) return '테스트 프린터'
+    if (/displayFact|evidenceSpan|quote|JSON/i.test(prompt)) {
+      return JSON.stringify({ displayFact: PRINTER_DISPLAY_FACT, quote: PRINTER_RECORD_MSG })
+    }
+    return '테스트 프린터'
+  }
+}
+
+function makeRuntime({ membrainPreTurn = null, env = {} } = {}) {
+  const keys = ['EGDESK_MEMBRAIN_ONTOLOGY', 'EGDESK_MEMBRAIN_AUTO', 'EGDESK_TALK_RESULTS_TO_ENGINE']
+  const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]))
+  for (const k of keys) delete process.env[k]
+  Object.assign(process.env, env)
+  const calls = []
+  const chat = new CodexChatRuntime({
+    decisionContext: { mode: () => 'on', configured: () => true },
+    request: async (method, params) => {
+      calls.push([method, params])
+      if (method === 'thread/start') return { thread: { id: 'conv-o14' }, cwd: params.cwd }
+      if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress', items: [] } }
+      return {}
+    },
+    respond: () => {},
+    emit: () => {},
+    emitLegacy: () => {},
+    verifyFile: async () => null,
+    getOwnerKey: () => 'codex:o14',
+    ...(membrainPreTurn ? { membrainPreTurn } : {}),
+  })
+  chat.setConnection(true)
+  return {
+    chat,
+    calls,
+    restore() {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k]
+        else process.env[k] = saved[k]
+      }
+    },
+  }
+}
+
+test('P1-03a: talk revert succeeds even after place_topics adds a discussed_at edge and resolves newThing title for correction', async t => {
+  const fx = fixture(t)
+  const calls = []
+  const client = makeClient({
+    membrain_fact_kind: (_q, req) => choice(req.input.includes(PRINTER_RECORD_MSG) ? 'fact' : 'other'),
+    membrain_fact_target: () => choice('목록에 없음'),
+    membrain_fact_new_thing: () => choice('real'),
+    membrain_correction: (_q, req) => choice(req.input.includes(PRINTER_CANCEL_MSG) ? 'cancel' : 'keep'),
+    statement: () => choice('neither'),
+  }, calls)
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    factSplit: () => true,
+    newThing: () => true,
+    auto: () => true,
+    store: () => fx.store,
+    client,
+    writeText: printerWriter(),
+  })
+
+  // Turn 4a: record new thing + fact
+  const job = await recordPrinterFact(m, { turn: turnN(1) })
+  const beforeGraph = fx.store.readGraph()
+  const thing = beforeGraph.nodes.find(n => n.label === '테스트 프린터')
+  const fact = beforeGraph.nodes.find(n => n.type === 'fact' && n.about === thing?.id)
+  assert.ok(thing, '테스트 프린터 concept recorded')
+  assert.ok(fact, '테스트 프린터 fact recorded')
+
+  // Reproduce live audit: place_topics attaches a discussed_at observation edge to 테스트-프린터
+  const obs = fx.store.applyPlaceObservations({
+    boardId: 'board-logistics',
+    boardTitle: '물류 Board',
+    topics: [{ conceptId: thing.id }],
+    turnId: 'turn-4b',
+    at: Date.now(),
+  })
+  assert.ok(obs.changed >= 1, 'place_topics observation edge added')
+
+  // Turn 4b: talk cancel (both pre-turn and direct propose)
+  const pre = typeof m.handlePreTurn === 'function' ? await m.handlePreTurn({ message: PRINTER_CANCEL_MSG, turn: turnN(2) }) : null
+  const post = await m.propose({ message: PRINTER_CANCEL_MSG, turn: turnN(2) })
+  assert.ok(pre, 'pre-turn handled cancel')
+  assert.equal(pre.status, 'reverted')
+  assert.equal(pre.changeId, job.changeId)
+  assert.match(pre.contextBlock, /succeeded|reverted/i)
+
+  // Correction question saw the resolved subject name ("테스트 프린터"), not "(a new thing)"
+  const corrCall = calls.find(c => c.questions.some(q => q.name === 'membrain_correction'))
+  assert.ok(corrCall, 'decision model judged membrain_correction')
+  assert.match(corrCall.input, /Subject: 테스트 프린터/)
+
+  // DB actually reverted: concept, fact, about edge, and derived observation edge are gone; log row marked revertedAt
+  const afterGraph = fx.store.readGraph()
+  assert.equal(afterGraph.nodes.some(n => n.id === thing.id), false, '테스트-프린터 removed from graph')
+  assert.equal(afterGraph.nodes.some(n => n.id === fact.id), false, 'fact removed from graph')
+  assert.equal(afterGraph.edges.some(e => e.source === thing.id || e.target === thing.id), false, 'no dangling edges')
+  assert.ok(afterGraph.membrainLog.find(r => r.changeId === job.changeId)?.revertedAt, 'revertedAt set on original change')
+  assert.equal(fx.store.integrity().ok, true)
+
+  // Post-turn propose hits cached result (no duplicate decision call, receipt updated)
+  assert.equal(post.status, 'reverted')
+  assert.equal(post.receiptText, MEMBRAIN_AUTO_TEXT.reverted)
+  assert.equal(calls.filter(c => c.questions.some(q => q.name === 'membrain_correction')).length, 1)
+})
+
+test('P1-03b: when talk revert fails, host delivers explicit failure to engine before turn/start so no false completion reply is given', async t => {
+  const fx = fixture(t)
+  const calls = []
+  const client = makeClient({
+    membrain_fact_kind: (_q, req) => choice(req.input.includes(PRINTER_RECORD_MSG) ? 'fact' : 'other'),
+    membrain_fact_target: () => choice('목록에 없음'),
+    membrain_fact_new_thing: () => choice('real'),
+    membrain_correction: (_q, req) => choice(req.input.includes(PRINTER_CANCEL_MSG) ? 'cancel' : 'keep'),
+    statement: () => choice('neither'),
+  }, calls)
+  let blockRevert = false
+  const storeProxy = new Proxy(fx.store, {
+    get(target, prop) {
+      if (prop === 'revertChange' && blockRevert) {
+        return () => { throw Object.assign(new Error('changed since'), { code: 'ONTOLOGY_CHANGED_SINCE' }) }
+      }
+      const val = target[prop]
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    newThing: () => true,
+    auto: () => true,
+    store: () => storeProxy,
+    client,
+    writeText: printerWriter(),
+  })
+
+  const job = await recordPrinterFact(m, { turn: turnN(1) })
+  blockRevert = true
+
+  const rt = makeRuntime({
+    membrainPreTurn: typeof m.handlePreTurn === 'function' ? input => m.handlePreTurn(input) : null,
+    env: { EGDESK_MEMBRAIN_ONTOLOGY: 'on', EGDESK_MEMBRAIN_AUTO: 'on' },
+  })
+  t.after(() => rt.restore())
+
+  // Seed thread mapping so conversationId is 'conv-o14', complete turn 1, then send cancel on turn 2
+  const first = await rt.chat.send({ message: PRINTER_RECORD_MSG, clientThreadId: 'ui-o14', requestId: 'req-1' })
+  rt.chat.handleNotification({ method: 'turn/completed', params: { threadId: first.conversationId, turn: { id: 'turn-1', status: 'completed' } } })
+  await rt.chat.send({ message: PRINTER_CANCEL_MSG, clientThreadId: 'ui-o14', conversationId: first.conversationId, requestId: 'req-2' })
+
+  const starts = rt.calls.filter(([method]) => method === 'turn/start').map(([, params]) => params)
+  assert.equal(starts.length, 2)
+  const cancelStart = starts[1]
+  const hostResult = cancelStart.additionalContext?.egdesk_memory_action_result
+  assert.ok(hostResult, 'verified host failure block must be delivered in additionalContext before turn/start')
+  assert.equal(hostResult.kind, 'application')
+  assert.match(hostResult.value, /FAILED|NOT EXECUTED/i)
+  assert.match(hostResult.value, /ontology_changed_since/i)
+  assert.match(hostResult.value, /Do not/i)
+
+  // Claude adapter also forwards the verified host failure block
+  const claudeBlocks = claudeTurnContent(cancelStart)
+  assert.ok(Array.isArray(claudeBlocks) && claudeBlocks.some(b => b.type === 'text' && b.text.includes('egdesk_memory_action_result') && /FAILED/i.test(b.text)))
+
+  // Post-turn propose does NOT falsely report reverted
+  const post = await m.propose({ message: PRINTER_CANCEL_MSG, turn: turnN(2) })
+  assert.equal(post.status, 'revert_failed')
+  assert.equal(post.receiptText, undefined)
+  assert.equal(fx.store.readGraph().membrainLog.find(r => r.changeId === job.changeId)?.revertedAt, undefined)
+})
+
+test('P1-04a: sending the W7 "이건 기억하지 마" prompt removes and forbids the target memory even after autoLog moved on', async t => {
+  const fx = fixture(t)
+  const calls = []
+  const client = makeClient({
+    membrain_fact_kind: (_q, req) => choice(req.input.includes(PRINTER_RECORD_MSG) || req.input.includes('64GB') ? 'fact' : 'other'),
+    membrain_fact_target: (q, req) => choice(req.input.includes('64GB') && q.choices.some(c => c.value === 'RAM') ? 'RAM' : '목록에 없음'),
+    membrain_fact_new_thing: () => choice('real'),
+    membrain_correction: () => choice('keep'),
+    membrain_forbid_intent: (_q, req) => choice(req.input.includes(PRINTER_FORBID_PROMPT) ? 'forbid' : 'none'),
+    membrain_forbid_target: q => {
+      const hit = q.choices.find(c => c.value.includes('테스트 프린터') || c.value.includes('블루젯-900'))
+      return choice(hit ? hit.value : '목록에 없음')
+    },
+    statement: () => choice('neither'),
+  }, calls)
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    factSplit: () => true,
+    newThing: () => true,
+    auto: () => true,
+    store: () => fx.store,
+    client,
+    writeText: printerWriter(),
+  })
+
+  // Turn 4a: record 테스트 프린터 (with displayFact)
+  const printerJob = await recordPrinterFact(m, { turn: turnN(1) })
+  const afterRecord = fx.store.readGraph()
+  const printerConcept = afterRecord.nodes.find(n => n.label === '테스트 프린터')
+  const printerFact = afterRecord.nodes.find(n => n.type === 'fact' && n.about === printerConcept?.id)
+  assert.ok(printerConcept && printerFact)
+
+  // Another turn overwrites autoLog (exact live audit scenario before P1-04!)
+  const other = await m.propose({ message: '사무실 서버 메모리를 64GB로 늘렸어.', turn: turnN(2) })
+  assert.equal(other.status, 'proposal')
+  await waitJob(m, other.jobId)
+
+  // Turn 5: user sends W7 "이건 기억하지 마" generated prompt
+  const rt = makeRuntime({
+    membrainPreTurn: typeof m.handlePreTurn === 'function' ? input => m.handlePreTurn(input) : null,
+    env: { EGDESK_MEMBRAIN_ONTOLOGY: 'on', EGDESK_MEMBRAIN_AUTO: 'on' },
+  })
+  t.after(() => rt.restore())
+  await rt.chat.send({ message: PRINTER_FORBID_PROMPT, clientThreadId: 'ui-o14', requestId: 'req-forbid' })
+
+  const start = rt.calls.find(([method]) => method === 'turn/start')?.[1]
+  const hostResult = start?.additionalContext?.egdesk_memory_action_result
+  assert.ok(hostResult, 'verified host forbid success delivered before turn/start')
+  assert.match(hostResult.value, /forbidden|removed/i)
+
+  // Decision model was asked membrain_forbid_intent and membrain_forbid_target (no keyword rules)
+  assert.ok(calls.some(c => c.questions.some(q => q.name === 'membrain_forbid_intent')))
+  assert.ok(calls.some(c => c.questions.some(q => q.name === 'membrain_forbid_target')))
+
+  // DB check: printer fact & orphan printer concept removed, creator change marked reverted, redacted forbid entry logged
+  const afterForbid = fx.store.readGraph()
+  assert.equal(afterForbid.nodes.some(n => n.id === printerFact.id), false, 'forbidden fact removed from graph')
+  assert.equal(afterForbid.nodes.some(n => n.id === printerConcept.id), false, 'orphan concept removed from graph')
+  assert.ok(afterForbid.membrainLog.find(r => r.changeId === printerJob.changeId)?.revertedAt, 'creator row marked revertedAt')
+  const forbidRow = afterForbid.membrainLog.find(r => r.kind === 'forbid' && r.targetId === printerFact.id)
+  assert.ok(forbidRow, 'forbid log row recorded')
+  assert.equal(forbidRow.prohibited, true)
+  assert.equal(JSON.stringify(forbidRow).includes('블루젯-900'), false, 'P4: forbid log row must not leak raw forbidden value')
+  assert.equal(fx.store.integrity().ok, true)
+
+  // W7 read-side redaction & human memory card view agree
+  const prohibited = collectProhibitedRecords(afterForbid)
+  assert.ok(prohibited.ids.has(printerFact.id))
+  const filtered = filterProhibitedGraph(afterForbid, prohibited.ids)
+  assert.equal(filtered.nodes.some(n => n.id === printerFact.id || n.id === printerConcept.id), false)
+  const human = buildOntologyHumanModel(afterForbid)
+  assert.equal(human.topics.some(topic => topic.label === '테스트 프린터'), false)
+
+  // Post-turn propose returns reverted receipt (existing copy, no accidental fact creation)
+  const post = await m.propose({ message: PRINTER_FORBID_PROMPT, turn: turnN(3) })
+  assert.equal(post.status, 'reverted')
+  assert.equal(post.forbidden, true)
+  assert.equal(post.receiptText, MEMBRAIN_AUTO_TEXT.reverted)
+})
+
+test('P1-04b: when forbid cannot find a target or fails in store, host delivers explicit failure to engine (no false completion)', async t => {
+  const fx = fixture(t)
+  const client = makeClient({
+    membrain_forbid_intent: (_q, req) => choice(req.input.includes(PRINTER_FORBID_PROMPT) ? 'forbid' : 'none'),
+    membrain_forbid_target: () => choice('목록에 없음'),
+  })
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    auto: () => true,
+    store: () => fx.store,
+    client,
+    writeText: printerWriter(),
+  })
+
+  const rt = makeRuntime({
+    membrainPreTurn: typeof m.handlePreTurn === 'function' ? input => m.handlePreTurn(input) : null,
+    env: { EGDESK_MEMBRAIN_ONTOLOGY: 'on', EGDESK_MEMBRAIN_AUTO: 'on' },
+  })
+  t.after(() => rt.restore())
+  await rt.chat.send({ message: PRINTER_FORBID_PROMPT, clientThreadId: 'ui-o14', requestId: 'req-forbid-fail' })
+
+  const start = rt.calls.find(([method]) => method === 'turn/start')?.[1]
+  const hostResult = start?.additionalContext?.egdesk_memory_action_result
+  assert.ok(hostResult, 'verified host forbid failure delivered before turn/start')
+  assert.match(hostResult.value, /FAILED|NOT EXECUTED/i)
+  assert.match(hostResult.value, /no_matching_memory|no_target/i)
+  assert.match(hostResult.value, /Do not/i)
+
+  const post = await m.propose({ message: PRINTER_FORBID_PROMPT, turn: turnN(1) })
+  assert.equal(post.status, 'forbid_failed')
+  assert.equal(post.receiptText, undefined)
+})
+
+test('P1-04c: forbidding a fact on an existing shared concept keeps the concept intact, and store failure on forbid reports honest failure', async t => {
+  const fx = fixture(t)
+  const calls = []
+  const RAM_MSG = '사무실 서버 메모리를 64GB로 늘렸어.'
+  const RAM_FORBID = '"RAM"의 기억("사무실 서버 메모리를 64GB로 늘렸어.")은 앞으로 기억하지 마.'
+  let failForbid = false
+  const storeProxy = new Proxy(fx.store, {
+    get(target, prop) {
+      if (prop === 'applyMemoryForbid' && failForbid) {
+        return () => { throw Object.assign(new Error('disk error'), { code: 'ONTOLOGY_STORE_CORRUPT' }) }
+      }
+      const val = target[prop]
+      return typeof val === 'function' ? val.bind(target) : val
+    },
+  })
+  const client = makeClient({
+    membrain_fact_kind: (_q, req) => choice(req.input.includes(RAM_MSG) ? 'fact' : 'other'),
+    membrain_fact_target: () => choice('RAM'),
+    membrain_correction: () => choice('keep'),
+    membrain_forbid_intent: (_q, req) => choice(req.input.includes(RAM_FORBID) ? 'forbid' : 'none'),
+    membrain_forbid_target: q => choice(q.choices.find(c => c.value.includes('RAM'))?.value ?? '목록에 없음'),
+    statement: () => choice('neither'),
+  }, calls)
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    auto: () => true,
+    store: () => storeProxy,
+    client,
+    writeText: printerWriter(),
+  })
+
+  const p = await m.propose({ message: RAM_MSG, turn: turnN(1) })
+  const job = await waitJob(m, p.jobId)
+  assert.equal(job.status, 'done')
+  const ramNode = fx.store.readGraph().nodes.find(n => n.label === 'RAM')
+  const ramFact = fx.store.readGraph().nodes.find(n => n.type === 'fact' && n.about === ramNode?.id)
+  assert.ok(ramNode && ramFact)
+
+  // First try fails in store -> honest failure delivered
+  failForbid = true
+  const failedPre = await m.handlePreTurn({ message: RAM_FORBID, turn: turnN(2), requestId: 'req-fail-1' })
+  assert.equal(failedPre?.status, 'forbid_failed')
+  assert.match(failedPre.contextBlock, /FAILED|NOT EXECUTED/i)
+  assert.match(failedPre.contextBlock, /ontology_store_corrupt/i)
+  assert.equal(fx.store.readGraph().nodes.some(n => n.id === ramFact.id), true, 'fact stays when store failed')
+
+  // Retry with a new requestId succeeds -> fact removed, shared RAM concept kept intact
+  failForbid = false
+  const okPre = await m.handlePreTurn({ message: RAM_FORBID, turn: turnN(3), requestId: 'req-ok-2' })
+  assert.equal(okPre?.status, 'forbidden')
+  const after = fx.store.readGraph()
+  assert.equal(after.nodes.some(n => n.id === ramFact.id), false, 'RAM fact removed')
+  assert.equal(after.nodes.some(n => n.id === ramNode.id), true, 'shared RAM concept stays intact')
+  assert.equal(fx.store.integrity().ok, true)
+})
+
+test('P1-04d: forbidding a replacing fact restores prior superseded fact without polluting W7 collectProhibitedRecords', t => {
+  const fx = fixture(t)
+  const ramNode = fx.store.readGraph().nodes.find(n => n.label === 'RAM')
+  assert.ok(ramNode, 'seed RAM concept exists')
+
+  const f1Done = fx.store.applyFactNote({
+    aboutConceptId: ramNode.id,
+    label: 'RAM · 사실',
+    text: '사무실 서버 메모리는 32GB야.',
+    provenance: { confirmationId: 'conf-f1', auto: true, turn: turnN(1) },
+  })
+  const f2Done = fx.store.applyFactNote({
+    aboutConceptId: ramNode.id,
+    label: 'RAM · 사실',
+    text: '사무실 서버 메모리는 64GB야.',
+    provenance: { confirmationId: 'conf-f2', auto: true, turn: turnN(2) },
+    conflict: { mode: 'replace', priors: [{ id: f1Done.nodeId, source: { changeId: f1Done.changeId } }] },
+  })
+  const beforeForbid = fx.store.readGraph()
+  assert.equal(beforeForbid.nodes.find(n => n.id === f1Done.nodeId)?.supersededBy, f2Done.nodeId)
+
+  fx.store.applyMemoryForbid({ factId: f2Done.nodeId, provenance: { turn: turnN(3) } })
+  const afterForbid = fx.store.readGraph()
+
+  // f2 is removed; f1 is restored to active (supersededBy === null)
+  assert.equal(afterForbid.nodes.some(n => n.id === f2Done.nodeId), false, 'f2 removed')
+  const f1After = afterForbid.nodes.find(n => n.id === f1Done.nodeId)
+  assert.ok(f1After, 'f1 remains in graph')
+  assert.equal(f1After.supersededBy, null, 'f1.supersededBy restored to null')
+  assert.equal(f1After.supersededAt, null, 'f1.supersededAt restored to null')
+
+  // W7 collectProhibitedRecords must include only f2.id, never the restored f1.id
+  const prohibited = collectProhibitedRecords(afterForbid)
+  assert.equal(prohibited.ids.has(f2Done.nodeId), true, 'f2.id is prohibited')
+  assert.equal(prohibited.ids.has(f1Done.nodeId), false, 'restored f1.id must NOT be prohibited')
+
+  // W7 filterProhibitedGraph keeps restored f1 visible while excluding f2
+  const filtered = filterProhibitedGraph(afterForbid, prohibited.ids)
+  assert.equal(filtered.nodes.some(n => n.id === f1Done.nodeId), true, 'restored f1 stays visible after W7 prohibition filter')
+  assert.equal(filtered.nodes.some(n => n.id === f2Done.nodeId), false, 'f2 stays absent after W7 prohibition filter')
+  assert.equal(fx.store.integrity().ok, true)
+})
+
+test('P1-03c: immediate cancel waits for an in-flight auto job, and non-observation dependent facts still block unsafe revert', async t => {
+  const fx = fixture(t)
+  let releaseWrite = null
+  const gate = new Promise(resolve => { releaseWrite = resolve })
+  const client = makeClient({
+    membrain_fact_kind: (_q, req) => choice(req.input.includes(PRINTER_RECORD_MSG) ? 'fact' : 'other'),
+    membrain_fact_target: () => choice('목록에 없음'),
+    membrain_fact_new_thing: () => choice('real'),
+    membrain_correction: (_q, req) => choice(req.input.includes(PRINTER_CANCEL_MSG) ? 'cancel' : 'keep'),
+    statement: () => choice('neither'),
+  })
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    newThing: () => true,
+    auto: () => true,
+    store: () => fx.store,
+    client,
+    writeText: async () => { await gate; return '테스트 프린터' },
+  })
+
+  const p = await m.propose({ message: PRINTER_RECORD_MSG, turn: turnN(1) })
+  assert.equal(m.job(p.jobId).status, 'running')
+  // Release write slightly after cancel begins
+  setTimeout(() => releaseWrite(), 25)
+  const pre = await m.handlePreTurn({ message: PRINTER_CANCEL_MSG, turn: turnN(2) })
+  assert.equal(pre?.status, 'reverted')
+  assert.equal(fx.store.readGraph().nodes.some(n => n.label === '테스트 프린터'), false)
+
+  // Non-observation edge (another fact referencing the created concept) must NOT be silently cascade-deleted by revertChange
+  const p2 = await m.propose({ message: PRINTER_RECORD_MSG, turn: turnN(3) })
+  const job2 = await waitJob(m, p2.jobId)
+  const thing = fx.store.readGraph().nodes.find(n => n.label === '테스트 프린터')
+  assert.ok(thing)
+  fx.store.applyFactNote({ aboutConceptId: thing.id, label: '테스트 프린터 추가 사실', text: '용지함은 A4', provenance: { confirmationId: 'conf-extra' } })
+  assert.throws(() => fx.store.revertChange(job2.changeId), 'revertChange must refuse when another real fact depends on the concept')
+  assert.equal(fx.store.integrity().ok, true)
+})
+
+test('off-path: with flags off, runtime turn/start and MemBrain propose match pinned base commit B byte-for-byte', async t => {
+  try {
+    execFileSync('git', ['cat-file', '-e', `${BASE_COMMIT}^{commit}`], { cwd: REPO_ROOT, stdio: 'ignore' })
+  } catch (err) {
+    if (err?.code === 'EGUARD') { t.skip('git blocked by guard.mjs (EGUARD)'); return }
+    t.skip('base commit not available in this checkout')
+    return
+  }
+
+  // 1. Runtime off-path: without membrainPreTurn (flags off), turn/start payload is identical to baseline (no egdesk_memory_action_result)
+  const offRt = makeRuntime({ membrainPreTurn: null, env: {} })
+  t.after(() => offRt.restore())
+  await offRt.chat.send({ message: PRINTER_CANCEL_MSG, clientThreadId: 'ui-off', requestId: 'req-off' })
+  const offBytes = JSON.stringify(offRt.calls)
+  assert.doesNotMatch(offBytes, /egdesk_memory_action_result/)
+
+  // 2. Compare against archived base commit B (4d327667) with flags off
+  const baseTmp = mkdtempSync(path.join(os.tmpdir(), 'egdesk-o14-base-'))
+  t.after(() => rmSync(baseTmp, { recursive: true, force: true }))
+  const archive = execFileSync('git', ['archive', BASE_COMMIT, 'apps/firefox-ui-demo/helper', 'apps/firefox-ui-demo/overlay'], { cwd: REPO_ROOT, maxBuffer: 1 << 29 })
+  execFileSync('tar', ['-x', '-C', baseTmp], { input: archive })
+  const baseApp = path.join(baseTmp, 'apps/firefox-ui-demo')
+
+  const baseOnto = await import(pathToFileURL(path.join(baseApp, 'helper/egdesk-membrain-ontology.mjs')))
+  const baseStoreMod = await import(pathToFileURL(path.join(baseApp, 'helper/egdesk-ontology-store.mjs')))
+  const baseRuntimeMod = await import(pathToFileURL(path.join(baseApp, 'helper/codex-chat-runtime.mjs')))
+
+  // Compare CodexChatRuntime turn/start bytes with flags off
+  const baseCalls = []
+  const baseChat = new baseRuntimeMod.CodexChatRuntime({
+    decisionContext: { mode: () => 'on', configured: () => true },
+    request: async (method, params) => {
+      baseCalls.push([method, params])
+      if (method === 'thread/start') return { thread: { id: 'conv-o14' }, cwd: params.cwd }
+      if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress', items: [] } }
+      return {}
+    },
+    respond: () => {},
+    emit: () => {},
+    emitLegacy: () => {},
+    verifyFile: async () => null,
+    getOwnerKey: () => 'codex:o14',
+  })
+  baseChat.setConnection(true)
+  await baseChat.send({ message: PRINTER_CANCEL_MSG, clientThreadId: 'ui-off', requestId: 'req-off' })
+  assert.equal(offBytes, JSON.stringify(baseCalls), 'runtime turn/start bytes with flags off match pinned commit B')
+
+  // Compare MemBrain propose + confirm + graph with auto=false (flags off)
+  const norm = v => JSON.stringify(v).replace(/(prop|job|conf)-[0-9a-f-]{36}/g, '$1-ID').replace(/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/g, 'TIME').replace(/(changeId|confirmationId)":"[^"]+"/g, '$1":"ID"')
+  const runMembrainOff = async (ontoMod, storeMod) => {
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'egdesk-o14-off-')))
+    const store = storeMod.openOntologyStore({ dbPath: path.join(dir, 'o.sqlite') })
+    store.importGraph(JSON.parse(JSON.stringify(SEED)))
+    const reqs = []
+    const c = makeClient({
+      membrain_fact_kind: (_q, req) => choice(req.input.includes(PRINTER_RECORD_MSG) ? 'fact' : 'other'),
+      membrain_fact_target: () => choice('RAM'),
+      statement: () => choice('neither'),
+    }, reqs)
+    const m = ontoMod.createMembrainOntology({ enabled: () => true, factsEnabled: () => true, auto: () => false, store: () => store, client: c, writeText: printerWriter(), now: () => 1_700_000_000_000 })
+    try {
+      const p1 = await m.propose({ message: PRINTER_RECORD_MSG, turn: turnN(1) })
+      const p2 = await m.propose({ message: PRINTER_CANCEL_MSG, turn: turnN(2) })
+      const p3 = await m.propose({ message: PRINTER_FORBID_PROMPT, turn: turnN(3) })
+      return { p1: norm(p1), p2: norm(p2), p3: norm(p3), reqs: norm(reqs), graph: norm(store.readGraph()) }
+    } finally { store.close(); rmSync(dir, { recursive: true, force: true }) }
+  }
+  const curOff = await runMembrainOff({ createMembrainOntology }, { openOntologyStore })
+  const baseOff = await runMembrainOff(baseOnto, baseStoreMod)
+  assert.deepEqual(curOff, baseOff, 'MemBrain with AUTO off matches pinned commit B byte-for-byte')
+
+  // Static check: codex-bridge-server.mjs only wires membrainPreTurn when EGDESK_MEMBRAIN_AUTO === 'on'
+  const baseServer = execGitSyncCached(['show', `${BASE_COMMIT}:apps/firefox-ui-demo/helper/codex-bridge-server.mjs`], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  const curServer = readFileSync(path.join(APP_DIR, 'helper/codex-bridge-server.mjs'), 'utf8')
+  assert.equal(baseServer.includes('membrainPreTurn'), false)
+  assert.match(curServer, /if \(membrainOntology && process\.env\.EGDESK_MEMBRAIN_AUTO === 'on'\) chat\.membrainPreTurn =/)
+})
