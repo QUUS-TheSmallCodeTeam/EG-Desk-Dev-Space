@@ -427,6 +427,49 @@ test('P1-04c: forbidding a fact on an existing shared concept keeps the concept 
   assert.equal(fx.store.integrity().ok, true)
 })
 
+test('P1-04d: forbidding a replacing fact restores prior superseded fact without polluting W7 collectProhibitedRecords', t => {
+  const fx = fixture(t)
+  const ramNode = fx.store.readGraph().nodes.find(n => n.label === 'RAM')
+  assert.ok(ramNode, 'seed RAM concept exists')
+
+  const f1Done = fx.store.applyFactNote({
+    aboutConceptId: ramNode.id,
+    label: 'RAM · 사실',
+    text: '사무실 서버 메모리는 32GB야.',
+    provenance: { confirmationId: 'conf-f1', auto: true, turn: turnN(1) },
+  })
+  const f2Done = fx.store.applyFactNote({
+    aboutConceptId: ramNode.id,
+    label: 'RAM · 사실',
+    text: '사무실 서버 메모리는 64GB야.',
+    provenance: { confirmationId: 'conf-f2', auto: true, turn: turnN(2) },
+    conflict: { mode: 'replace', priors: [{ id: f1Done.nodeId, source: { changeId: f1Done.changeId } }] },
+  })
+  const beforeForbid = fx.store.readGraph()
+  assert.equal(beforeForbid.nodes.find(n => n.id === f1Done.nodeId)?.supersededBy, f2Done.nodeId)
+
+  fx.store.applyMemoryForbid({ factId: f2Done.nodeId, provenance: { turn: turnN(3) } })
+  const afterForbid = fx.store.readGraph()
+
+  // f2 is removed; f1 is restored to active (supersededBy === null)
+  assert.equal(afterForbid.nodes.some(n => n.id === f2Done.nodeId), false, 'f2 removed')
+  const f1After = afterForbid.nodes.find(n => n.id === f1Done.nodeId)
+  assert.ok(f1After, 'f1 remains in graph')
+  assert.equal(f1After.supersededBy, null, 'f1.supersededBy restored to null')
+  assert.equal(f1After.supersededAt, null, 'f1.supersededAt restored to null')
+
+  // W7 collectProhibitedRecords must include only f2.id, never the restored f1.id
+  const prohibited = collectProhibitedRecords(afterForbid)
+  assert.equal(prohibited.ids.has(f2Done.nodeId), true, 'f2.id is prohibited')
+  assert.equal(prohibited.ids.has(f1Done.nodeId), false, 'restored f1.id must NOT be prohibited')
+
+  // W7 filterProhibitedGraph keeps restored f1 visible while excluding f2
+  const filtered = filterProhibitedGraph(afterForbid, prohibited.ids)
+  assert.equal(filtered.nodes.some(n => n.id === f1Done.nodeId), true, 'restored f1 stays visible after W7 prohibition filter')
+  assert.equal(filtered.nodes.some(n => n.id === f2Done.nodeId), false, 'f2 stays absent after W7 prohibition filter')
+  assert.equal(fx.store.integrity().ok, true)
+})
+
 test('P1-03c: immediate cancel waits for an in-flight auto job, and non-observation dependent facts still block unsafe revert', async t => {
   const fx = fixture(t)
   let releaseWrite = null

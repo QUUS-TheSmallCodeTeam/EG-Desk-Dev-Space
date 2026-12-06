@@ -1096,10 +1096,10 @@ export class OntologyStore {
       for (const edge of graph.edges) {
         if (edge.source === fact.id || edge.target === fact.id || edge.declaredBy === fact.id) addRemovedEdge(edge);
       }
-      const changes = [];
+      const restoredChanges = [];
       for (const node of graph.nodes) {
         if (node.id !== fact.id && node.supersededBy === fact.id) {
-          changes.push({ collection: 'nodes', key: node.id, before: { supersededBy: node.supersededBy, supersededAt: node.supersededAt ?? null }, after: { supersededBy: null, supersededAt: null } });
+          restoredChanges.push({ collection: 'nodes', key: node.id, before: { supersededBy: node.supersededBy, supersededAt: node.supersededAt ?? null }, after: { supersededBy: null, supersededAt: null } });
         }
       }
       const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
@@ -1137,12 +1137,13 @@ export class OntologyStore {
         targetId: fact.id,
         prohibited: true,
         provenance: JSON.parse(jsonText({ source: 'membrain-forbid', prohibited: true, ...provenance })),
-        changes,
+        // Keep restored prior facts out of forbid entry.changes so W7 collectProhibitedRecords only collects the forbidden targetId.
+        changes: [],
         removed,
       };
-      this.#writeChanges(graph, changes, 'after', entry);
+      this.#writeChanges(graph, restoredChanges, 'after', entry);
       this.#db.exec('COMMIT');
-      return { changeId: entry.changeId, kind: 'forbid', targetId: fact.id, aboutConceptId: aboutId, ...(removedConceptId ? { removedConceptId } : {}), ...(creatorRow?.revertedAt === nowIso ? { revertedChangeId: creatorRow.changeId } : {}), changed: changes.length + removed.length };
+      return { changeId: entry.changeId, kind: 'forbid', targetId: fact.id, aboutConceptId: aboutId, ...(removedConceptId ? { removedConceptId } : {}), ...(creatorRow?.revertedAt === nowIso ? { revertedChangeId: creatorRow.changeId } : {}), changed: restoredChanges.length + removed.length };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;
