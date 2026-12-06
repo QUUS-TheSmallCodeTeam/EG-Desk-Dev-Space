@@ -502,8 +502,11 @@ test('stub ACP: cancel, permissions (approve execute, decline edit, auto-deny un
   t.after(() => { if (prevFlag === undefined) delete process.env.EGDESK_ENGINE_ANTIGRAVITY; else process.env.EGDESK_ENGINE_ANTIGRAVITY = prevFlag })
 
   const codex = createCodexEngineAdapter({ request: async () => ({}), respond: () => {}, isReady: () => true })
+  // checkedAt identifies a completed probe, not the time its result is read.
+  const status = createAntigravityEngineStatus({ probe: async () => readySnapshot() })
+  await status.refresh()
   const agy = createAntigravityEngineAdapter({
-    snapshot: () => readySnapshot(),
+    snapshot: status.snapshot,
     defaultCwd: dir,
     resolveExecutable: () => NODE_BIN,
     clientOptions: { spawnImpl: createStubAcpSpawn() },
@@ -595,8 +598,8 @@ test('stub ACP: cancel, permissions (approve execute, decline edit, auto-deny un
   const authThread = await agy.startThread({ cwd: dir })
   const authNotifs = []
   const unsub = agy.subscribe({ notification: (_id, msg) => authNotifs.push(msg) })
-  await agy.startTurn({ threadId: authThread.thread.id, input: [{ type: 'text', text: 'TRIGGER_AUTH_ERROR' }] })
-  const authFailed = await waitFor(() => authNotifs.find(n => n.method === 'turn/completed'))
+  const { turn: authTurn } = await agy.startTurn({ threadId: authThread.thread.id, input: [{ type: 'text', text: 'TRIGGER_AUTH_ERROR' }] })
+  const authFailed = await waitFor(() => authNotifs.find(n => n.method === 'turn/completed' && n.params.turn.id === authTurn.id))
   unsub()
   assert.equal(authFailed.params.turn.status, 'failed')
   assert.equal(authFailed.params.turn.error.kind, 'auth')
