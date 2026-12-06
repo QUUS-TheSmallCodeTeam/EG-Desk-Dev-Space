@@ -2734,33 +2734,89 @@ export function resolveFocusQuietBoardLabelPlacements(
   const placed = [];
   const results = [];
 
-  for (const raw of (Array.isArray(labels) ? labels : [])) {
+  const rawLabels = Array.isArray(labels) ? labels : [];
+  const labelRegions = rawLabels.map((raw) => {
     const r = raw?.rect || {};
     const reg = raw?.region || r;
+    return {
+      x: Number(reg.x) || 0,
+      y: Number(reg.y) || 0,
+      width: Math.max(0, Number(reg.width) || 0),
+      height: Math.max(0, Number(reg.height) || 0),
+    };
+  });
+
+  for (let idx = 0; idx < rawLabels.length; idx += 1) {
+    const raw = rawLabels[idx];
+    const r = raw?.rect || {};
     const rect = {
       x: Number(r.x) || 0,
       y: Number(r.y) || 0,
       width: Math.max(0, Number(r.width) || 0),
       height: Math.max(0, Number(r.height) || 0),
     };
-    const region = {
-      x: Number(reg.x) || 0,
-      y: Number(reg.y) || 0,
-      width: Math.max(0, Number(reg.width) || 0),
-      height: Math.max(0, Number(reg.height) || 0),
-    };
+    const region = labelRegions[idx];
     const blockers = [...staticObs, ...placed];
-    const hasValidViewport = Number(viewport?.width) > 0 && Number(viewport?.height) > 0;
-    const bounds = landmarkBoardLabelBounds(rect, region, { gap: safeGap, viewport: hasValidViewport ? viewport : null, maxDx });
-    if (!hasValidViewport && region.y >= 0 && bounds.minY < safeGap) {
-      bounds.minY = safeGap;
-      if (bounds.maxY < bounds.minY) bounds.maxY = bounds.minY;
+    const foreignBoardObs = [];
+    const headerCollar = Math.max(rect.height + safeGap, 32);
+    for (let j = 0; j < labelRegions.length; j += 1) {
+      if (j === idx) continue;
+      const other = labelRegions[j];
+      if (!focusQuietRectValid(other)) continue;
+      if (landmarkRectOverlapPx(region, other).area > 0) continue;
+      foreignBoardObs.push({
+        x: other.x,
+        y: other.y - headerCollar,
+        width: other.width,
+        height: other.height + headerCollar,
+      });
     }
+    const candidateBlockers = foreignBoardObs.length ? [...blockers, ...foreignBoardObs] : blockers;
+    const hasValidViewport = Number(viewport?.width) > 0 && Number(viewport?.height) > 0;
+    const baseBounds = landmarkBoardLabelBounds(rect, region, { gap: safeGap, viewport: hasValidViewport ? viewport : null, maxDx });
+    const attachSlackX = Math.min(Math.min(region.width, rect.width) * 0.35, 48);
+    const minAttachOverlap = Math.min(region.width, rect.width) * 0.45;
+    const dockClearMaxX = Math.min(region.x + region.width - minAttachOverlap, Math.max(rect.x, region.x) + 115);
+    let minX = Math.max(baseBounds.minX, Math.min(rect.x, region.x) - attachSlackX);
+    let maxX = Math.max(baseBounds.maxX, dockClearMaxX);
+    if (typeof maxDx === 'number' && Number.isFinite(maxDx) && maxDx >= 0) {
+      minX = Math.max(minX, rect.x - maxDx);
+      maxX = Math.min(maxX, rect.x + maxDx);
+    }
+    const maxVertSlack = Math.min(Math.max(region.height * 0.5, rect.height * 2 + safeGap), 72);
+    let minY = Math.max(baseBounds.minY, Math.min(rect.y, region.y - rect.height - safeGap) - maxVertSlack);
+    let maxY = Math.min(baseBounds.maxY, Math.max(rect.y, region.y + region.height + safeGap) + maxVertSlack);
+    if (hasValidViewport) {
+      const vpW = Number(viewport.width);
+      const vpH = Number(viewport.height);
+      const regionInView = region.x < vpW && region.x + region.width > 0
+        && region.y < vpH && region.y + region.height > 0;
+      const rectInView = rect.x < vpW && rect.x + rect.width > 0
+        && rect.y < vpH && rect.y + rect.height > 0;
+      if (regionInView || rectInView) {
+        const padX = rect.width + safeGap * 2 <= vpW ? safeGap : 0;
+        const vpMinX = padX;
+        const vpMaxX = Math.max(vpMinX, vpW - rect.width - padX);
+        minX = Math.min(Math.max(minX, vpMinX), vpMaxX);
+        maxX = Math.max(minX, Math.min(maxX, vpMaxX));
+        const padY = rect.height + safeGap * 2 <= vpH ? safeGap : 0;
+        const vpMinY = padY;
+        const vpMaxY = Math.max(vpMinY, vpH - rect.height - padY);
+        minY = Math.min(Math.max(minY, vpMinY), vpMaxY);
+        maxY = Math.max(minY, Math.min(maxY, vpMaxY));
+      }
+    } else if (region.y >= 0 && minY < safeGap) {
+      minY = safeGap;
+      if (maxY < minY) maxY = minY;
+    }
+    if (maxX < minX) maxX = minX;
+    if (maxY < minY) maxY = minY;
+    const bounds = { minX, maxX, minY, maxY };
     const clampX = (x) => Math.min(bounds.maxX, Math.max(bounds.minX, x));
     const clampY = (y) => Math.min(bounds.maxY, Math.max(bounds.minY, y));
-    const overlapAreaFor = (box) => {
+    const overlapAreaFor = (box, obsList = candidateBlockers) => {
       let area = 0;
-      for (const obs of blockers) area += landmarkRectOverlapPx(box, obs).area;
+      for (const obs of obsList) area += landmarkRectOverlapPx(box, obs).area;
       return area;
     };
 
@@ -2772,7 +2828,7 @@ export function resolveFocusQuietBoardLabelPlacements(
       height: Math.max(0, Number(raw.existingPlacement.height)),
     } : null;
     const existingInBounds = Boolean(existing && landmarkInBounds(existing, bounds));
-    if (existingInBounds && !landmarkRectOverlapsAny(existing, blockers, 0)) {
+    if (existingInBounds && !landmarkRectOverlapsAny(existing, candidateBlockers, 0)) {
       const dx = existing.x - rect.x;
       const dy = existing.y - rect.y;
       const keptExisting = {
@@ -2785,6 +2841,7 @@ export function resolveFocusQuietBoardLabelPlacements(
         dy,
         shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
         keepExisting: true,
+        keepOffset: false,
       };
       placed.push(keptExisting);
       results.push(keptExisting);
@@ -2794,13 +2851,20 @@ export function resolveFocusQuietBoardLabelPlacements(
     const hit = landmarkRectOverlapsAny(rect, blockers, safeDetect);
     const outOfTop = rect.y < bounds.minY - 0.01;
     if (!hit && !outOfTop) {
-      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false, keepExisting: false };
+      const unoffsetRect = focusQuietRectValid(raw?.unoffsetRect) ? {
+        x: Number(raw.unoffsetRect.x),
+        y: Number(raw.unoffsetRect.y),
+        width: Math.max(0, Number(raw.unoffsetRect.width)),
+        height: Math.max(0, Number(raw.unoffsetRect.height)),
+      } : null;
+      const keepOffset = Boolean(unoffsetRect && landmarkRectOverlapsAny(unoffsetRect, blockers, safeDetect));
+      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false, keepExisting: false, keepOffset };
       placed.push(kept);
       results.push(kept);
       continue;
     }
 
-    const colliding = blockers.filter(obs => landmarkRectOverlapsAny(rect, [obs], safeDetect));
+    const colliding = candidateBlockers.filter(obs => landmarkRectOverlapsAny(rect, [obs], safeDetect));
     const alignedXs = [
       region.x,
       region.x + region.width - rect.width,
@@ -2829,13 +2893,15 @@ export function resolveFocusQuietBoardLabelPlacements(
       { x: region.x + region.width + safeGap, y: rect.y },
     ];
     const belowProbe = { x: region.x, y: belowY, width: Math.max(region.width, rect.width), height: rect.height };
-    const belowColliding = blockers.filter(obs => landmarkRectOverlapsAny(belowProbe, [obs], safeDetect));
+    const belowColliding = candidateBlockers.filter(obs => landmarkRectOverlapsAny(belowProbe, [obs], safeDetect));
     for (const obs of belowColliding) {
       candidates.push(
         { x: obs.x + obs.width + safeGap, y: belowY },
         { x: obs.x - rect.width - safeGap, y: belowY },
         { x: clampX(obs.x + obs.width + safeGap), y: belowY },
         { x: clampX(obs.x - rect.width - safeGap), y: belowY },
+        { x: region.x, y: obs.y - rect.height - safeGap },
+        { x: clampX(obs.x + obs.width + safeGap), y: obs.y - rect.height - safeGap },
       );
     }
     for (const obs of colliding) {
@@ -2860,13 +2926,13 @@ export function resolveFocusQuietBoardLabelPlacements(
     }
     const boundedCandidates = candidates.filter(c => landmarkInBounds(c, bounds));
     const clampedAnchor = { x: clampX(rect.x), y: clampY(rect.y) };
-    const clearResolved = landmarkPickClearCandidate(rect, boundedCandidates, blockers, safeGap)
-      || landmarkPickClearCandidate(rect, boundedCandidates, blockers, 2)
-      || landmarkBoundedSpiralCandidates(rect, blockers, safeGap, bounds, safeSteps)
-      || landmarkBoundedSpiralCandidates(rect, blockers, 2, bounds, safeSteps);
+    const clearResolved = landmarkPickClearCandidate(rect, boundedCandidates, candidateBlockers, safeGap)
+      || landmarkPickClearCandidate(rect, boundedCandidates, candidateBlockers, 2)
+      || landmarkBoundedSpiralCandidates(rect, candidateBlockers, safeGap, bounds, safeSteps)
+      || landmarkBoundedSpiralCandidates(rect, candidateBlockers, 2, bounds, safeSteps);
     let resolved = clearResolved;
     if (!resolved) {
-      const fallback = landmarkPickMinOverlapCandidate(rect, [clampedAnchor, ...boundedCandidates], blockers);
+      const fallback = landmarkPickMinOverlapCandidate(rect, [clampedAnchor, ...boundedCandidates], candidateBlockers);
       if (existingInBounds && overlapAreaFor(existing) <= overlapAreaFor(fallback) + 0.5) {
         const dx = existing.x - rect.x;
         const dy = existing.y - rect.y;
@@ -2880,6 +2946,7 @@ export function resolveFocusQuietBoardLabelPlacements(
           dy,
           shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
           keepExisting: true,
+          keepOffset: false,
         };
         placed.push(keptExisting);
         results.push(keptExisting);
@@ -2899,6 +2966,7 @@ export function resolveFocusQuietBoardLabelPlacements(
       dy,
       shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
       keepExisting: false,
+      keepOffset: false,
     };
     placed.push(item);
     results.push(item);

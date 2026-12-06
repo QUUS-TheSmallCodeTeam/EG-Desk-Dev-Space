@@ -24941,13 +24941,16 @@
           height: natural.height,
         } : null;
         const regRect = { x: rRect.left, y: rRect.top, width: rRect.width, height: rRect.height };
+        const unoffsetRect = activeQuiet && (naturalWidth > hRect.width + 1 || naturalHeight > hRect.height + 1)
+          ? { x: naturalX, y: naturalY, width: naturalWidth, height: naturalHeight }
+          : null;
         targets.push({ head, natural, anchorDx, anchorDy, naturalWidth, naturalHeight, activeQuiet });
-        input.push({ id: region.id || String(input.length), rect: natural, region: regRect, existingPlacement });
+        input.push({ id: region.id || String(input.length), rect: natural, region: regRect, existingPlacement, unoffsetRect });
       }
       for (const head of [...focusQuietTrackedHeads]) {
         if (!seenHeads.has(head)) focusViewQuietChromeResetHead(head);
       }
-      const applyPlacements = (items, list, allowUnoffsetRetry = false) => {
+      const applyPlacements = (items, list) => {
         let needsRemeasure = false;
         for (let i = 0; i < list.length; i += 1) {
           const res = list[i];
@@ -24956,10 +24959,12 @@
           const wasOffset = head.dataset?.egdFocusQuietLabelOffset === 'true';
           if (res.keepExisting) {
             focusViewQuietChromeResetHead(head);
-          } else if (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5)) {
-            const tx = res.dx / zoom;
-            const ty = res.dy / zoom;
-            const prev = target.activeQuiet;
+          } else if (res.keepOffset || (res.shifted && (Math.abs(res.dx) > 0.5 || Math.abs(res.dy) > 0.5))) {
+            const dx = res.keepOffset ? 0 : res.dx;
+            const dy = res.keepOffset ? 0 : res.dy;
+            const tx = dx / zoom;
+            const ty = dy / zoom;
+            const prev = head._egdFocusQuietLabelOffset || target.activeQuiet;
             focusViewQuietChromeClearW6Head(head);
             if (input[i]?.existingPlacement) input[i] = { ...input[i], existingPlacement: null };
             if (head.dataset.egdFocusQuietLabelOffset !== 'true') head.dataset.egdFocusQuietLabelOffset = 'true';
@@ -24982,8 +24987,8 @@
             head._egdFocusQuietLabelOffset = {
               tx,
               ty,
-              dx: res.dx,
-              dy: res.dy,
+              dx,
+              dy,
               anchorDx: target.anchorDx,
               anchorDy: target.anchorDy,
               naturalWidth: target.naturalWidth,
@@ -24995,23 +25000,14 @@
               if (after && after.width > 0 && after.height > 0
                   && (Math.abs(after.width - target.natural.width) > 1 || Math.abs(after.height - target.natural.height) > 1)) {
                 target.natural = { ...target.natural, width: after.width, height: after.height };
-                input[i] = { ...input[i], rect: target.natural, existingPlacement: null };
+                input[i] = {
+                  ...input[i],
+                  rect: target.natural,
+                  unoffsetRect: { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
+                  existingPlacement: null,
+                };
                 needsRemeasure = true;
               }
-            }
-          } else if ((target.activeQuiet || wasOffset)
-              && (target.naturalWidth > target.natural.width + 1 || target.naturalHeight > target.natural.height + 1)
-              && obstacles.some(obs => SurfaceState.landmarkRectOverlapPx(
-                { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
-                obs,
-              ).area > 0)) {
-            if (allowUnoffsetRetry) {
-              input[i] = {
-                ...input[i],
-                rect: { x: target.natural.x, y: target.natural.y, width: target.naturalWidth, height: target.naturalHeight },
-                existingPlacement: null,
-              };
-              needsRemeasure = true;
             }
           } else {
             focusViewQuietChromeResetHead(head);
@@ -25027,9 +25023,9 @@
       const vh = typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : null;
       const placementOpts = vw && vh ? { viewport: { width: vw, height: vh } } : {};
       const resolved = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles, placementOpts);
-      if (applyPlacements(targets, resolved, true)) {
+      if (applyPlacements(targets, resolved)) {
         const refined = SurfaceState.resolveFocusQuietBoardLabelPlacements(input, obstacles, placementOpts);
-        applyPlacements(targets, refined, false);
+        applyPlacements(targets, refined);
       }
       return true;
     } catch { return false; }
