@@ -24,6 +24,7 @@
 // Nothing here logs, stores or sends file text; paths and contents are never
 // used as object keys.
 
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs'
 import { fileDiffFromTexts, fileDiffsFromCodexItem, renderDiffView, diffSummaryText, splitMovedTo, normalizeChangeKind } from './EGDeskDiffView.sys.mjs'
 import { diffLines, parsePatch, reversePatch, applyPatch } from './vendor/jsdiff/index.js'
 
@@ -262,7 +263,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
   }
   async function act(work) { error.hidden = true; try { await work() } catch (cause) { showError(cause) } }
   const snapshot = () => ({ files: files.map(file => ({ path: file.target?.path || file.change?.path || '', change: file.target?.change || null, chunks: file.chunks.length, selected: [...file.selected], removed: file.removed, sha256: file.sha256, conflict: !!file.conflict, ...(file.deletion ? { deletion: file.deletion } : {}) })), canUndo: !!lastRevert })
-  const shortHash = value => typeof value === 'string' && value ? value.slice(0, 12) : '확인 안 됨'
+  const shortHash = value => typeof value === 'string' && value ? value.slice(0, 12) : COMMON_STATUS_COPY.unknown
   // The helper's receipt (requested) and a fresh read of the file (observed)
   // are kept apart: the status line claims only what the re-read confirmed.
   const observedNote = (file, result, requested) => {

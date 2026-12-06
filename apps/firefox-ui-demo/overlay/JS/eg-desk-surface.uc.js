@@ -772,7 +772,7 @@
         accountEmail: null,
         lastRefresh: null,
         source: 'none',
-        statusText: '로그인 필요',
+        statusText: ChatState.COMMON_STATUS_COPY.loginRequired,
         loginInProgress: false,
         authSessionId: null,
         authUrl: null,
@@ -9605,7 +9605,7 @@
           onclick: () => closeBoardHistoryPanel({ restoreFocus: true }) }, deskIcon('close'))),
       el('p', { class: 'egd-store-panel-copy' }, '저장할 때마다 버전이 남습니다. 예전 버전으로 되돌려도 새 버전으로 저장되어 지금 버전이 지워지지 않습니다.'),
       boardHistory.message ? el('p', { class: 'egd-store-panel-status', role: 'status' }, boardHistory.message) : null,
-      boardHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => loadBoardHistory() }, '다시 시도') : null,
+      boardHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => loadBoardHistory() }, ChatState.COMMON_STATUS_COPY.retry) : null,
       boardHistoryListView(boardHistory.rows, { selected: boardHistory.selected, onSelect: selectBoardHistoryRow }),
       boardHistory.page?.hasMore ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'more' }, onclick: () => loadBoardHistory({ more: true }) }, '더 보기') : null,
       boardHistory.selected == null ? null : boardHistoryPreviewView(boardHistory.record, {
@@ -28736,7 +28736,7 @@
           const needsLogin = activeEngine.engineId === 'codex' && !codex.authStatus.isLoggedIn;
           const projectBlock = chatRequestProjectSelection(activeThread).invalid ? CHAT_REQUEST_PROJECT_INVALID : chatRoomProjectSendBlock(activeThread);
           const bindingBlocked = ChatState.nativeBindingHeld(activeThread) || (activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, codex.authStatus, codex));
-          const title = authCard ? '로그인 필요' : needsLogin ? '로그인 후 대화를 시작하세요'
+          const title = authCard ? ChatState.COMMON_STATUS_COPY.loginRequired : needsLogin ? '로그인 후 대화를 시작하세요'
             : !activeEngine.ready ? activeEngine.reason : bindingBlocked ? '이 대화의 연결을 확인해 주세요'
               : projectBlock ? '실행 프로젝트 확인 필요' : '첫 메시지를 보내세요';
           const detail = authCard || needsLogin || !activeEngine.ready || bindingBlocked ? null
@@ -28759,7 +28759,7 @@
               ChatHistoryView.threadKindView(activeThread.type).label,
               el('span', { class: 'egd-codex-engine-badge', data: { testid: 'chat-empty-engine' } }, activeEngine.engineId === 'claude' ? 'Claude' : activeEngine.engineId === 'antigravity' ? ChatState.ANTIGRAVITY_UI_TEXT.label : 'Codex'),
             ])),
-            el('div', { class: 'egd-codex-empty-title' }, canStart ? '어떤 일을 함께할까요?' : activeEngine.engineId !== 'codex' ? activeEngine.reason : '로그인 필요'),
+            el('div', { class: 'egd-codex-empty-title' }, canStart ? '어떤 일을 함께할까요?' : activeEngine.engineId !== 'codex' ? activeEngine.reason : ChatState.COMMON_STATUS_COPY.loginRequired),
           ];
           if (canStart) {
             emptyChildren.push(el('div', { class: 'egd-codex-empty-sub' }, (activeEngine.engineId === 'claude' && !(Array.isArray(codex.chatCapabilities) && codex.chatCapabilities.includes('claude-board'))) || !codex.boardDeliverySupported
@@ -29435,7 +29435,7 @@
         runError.action === 'retry' ? el('button', {
           class: 'egd-codex-chip', data: { testid: 'chat-run-error-retry' },
           onclick: () => codexBridge.retryRun(activeThread.id, run.runId),
-        }, '다시 시도') : null));
+        }, ChatState.COMMON_STATUS_COPY.retry) : null));
         if (pending?.status === 'unconfirmed') conversation.appendChild(el('button', {
           class: 'egd-codex-chip', 'aria-label': '요청 접수 상태 다시 확인', data: { testid: 'chat-reconcile' },
           onclick: () => codexBridge.reconcileRequest(activeThread.id),
@@ -38141,7 +38141,7 @@
           row.canActivate ? btn('사용', 'settings-profile-use', () => { void runProfileAction(engineId, 'activate', row.id); }) : null,
           row.canLogin && row.status !== 'notYet' ? btn('로그인', 'settings-profile-login', () => { void runProfileAction(engineId, 'login', row.id); }) : null,
           engineId === 'codex' && row.owned && row.status !== 'notYet' && bridge()?.refreshEngineProfile
-            ? btn('다시 확인', 'settings-profile-refresh', () => { void runProfileAction(engineId, 'refresh', row.id); }) : null,
+            ? btn(ChatState.COMMON_STATUS_COPY.recheck, 'settings-profile-refresh', () => { void runProfileAction(engineId, 'refresh', row.id); }) : null,
           row.canRemove ? btn('삭제', 'settings-profile-remove', () => { void runProfileAction(engineId, 'remove', row.id); }) : null)),
         view.canAdd ? el('form', { 'aria-label': `${name} 계정 추가`, onsubmit: submitAdd },
           el('div', { class: 'egd-settings-profile-add' }, input,
@@ -38285,7 +38285,7 @@
             : null,
           claudeAccount.action === 'refresh'
             ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: claudeBusy ? 'true' : null, data: { testid: 'settings-claude-refresh' },
-              onclick: () => { void runClaudeAction('refresh'); } }, claudeBusy && claudeAction.action === 'refresh' ? '확인 중…' : '다시 확인')
+              onclick: () => { void runClaudeAction('refresh'); } }, claudeBusy && claudeAction.action === 'refresh' ? '확인 중…' : ChatState.COMMON_STATUS_COPY.recheck)
             : null),
         claudeAccount.hint ? el('p', { class: 'egd-settings-section-sub egd-settings-account-hint', data: { testid: 'settings-claude-hint' } }, claudeAccount.hint) : null,
         claudeKeyConfirm ? el('div', {
@@ -41993,7 +41993,7 @@
     const urlInput = el('input', {
       type: 'text',
       class: 'egd-card-url',
-      'aria-label': '주소 또는 검색어',
+      'aria-label': BrowserChrome.browserAddressFieldState().label,
       data: { testid: options.firstUse ? 'first-use-address' : 'browser-address' },
       value: browserVisibleAddress(normalizedUrl),
       placeholder: '주소 또는 검색어 입력',
@@ -42035,7 +42035,7 @@
     const pageTitle = el('div', { class: 'egd-card-page-title' }, browserState.title);
     const pageStatus = el('div', { class: 'egd-card-page-status' }, BrowserChrome.browserStatusText(browserState));
     const environmentBadge = browserIdentity ? el('span', { class: 'egd-browser-environment',
-      title: '분리 환경 이름입니다. 사이트 로그인 여부는 별도로 확인해야 합니다.',
+      title: browserAccountContextModule().BROWSER_ENVIRONMENT_NOTE,
       data: { testid: 'browser-environment' } }, browserIdentity.containerName || 'Chrome 분리 환경') : null;
     // A passing note; the persistent Agent badge below is the Card's only status region.
     const agentActivity = el('span', { class: 'egd-browser-agent-activity',
@@ -47728,7 +47728,7 @@
             data: { testid: 'board-canvas-close' }, onclick: close }, deskIcon('close'))),
         el('p', { class: 'egd-store-panel-status', role: 'status', data: { testid: 'board-canvas-status' } }, view.message),
         fileExists && view.status === 'failed' ? el('p', { class: 'egd-portable-warning', data: { testid: 'board-canvas-file-exists' } },
-          '같은 이름의 파일이 있습니다. 기존 파일은 덮어쓰지 않습니다. 다른 이름이나 위치를 선택해 주세요.') : null,
+          BoardExport.EXPORT_EXISTS_MESSAGE) : null,
         ...view.notes.filter(note => view.status !== 'cancelled' || !note.endsWith('이름만 포함했습니다.'))
           .map(note => el('p', { class: 'egd-portable-note' }, note)),
         view.report?.omitted?.length ? el('details', { data: { testid: 'board-canvas-omitted' } },
@@ -48562,7 +48562,7 @@
       // D-R1: what the journal keeps, as the bridge reports it (an older bridge says nothing).
       RecoveryState.deskRetentionText(deskHistory.page?.retention) ? el('p', { class: 'egd-store-panel-copy', data: { testid: 'desk-history-retention' } }, RecoveryState.deskRetentionText(deskHistory.page.retention)) : null,
       deskHistory.message ? el('p', { class: 'egd-store-panel-status', role: 'status' }, deskHistory.message) : null,
-      deskHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => loadDeskHistoryPage() }, '다시 시도') : null,
+      deskHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => loadDeskHistoryPage() }, ChatState.COMMON_STATUS_COPY.retry) : null,
       deskHistoryListView(deskHistory.rows, { selected: deskHistory.selected, onSelect: selectDeskHistoryRow }),
       deskHistory.page?.hasMore ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'more' }, onclick: () => loadDeskHistoryPage({ more: true }) }, '더 보기') : null,
       deskHistory.selected == null ? null : deskHistoryPreviewView(deskHistory.record, {

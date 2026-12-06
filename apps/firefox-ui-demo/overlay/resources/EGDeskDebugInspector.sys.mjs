@@ -6,6 +6,7 @@
 //   3) runtime     : Engine / MCP / Resource Status (P7 strict: unmeasured != 0, zero sensitive values)
 //   4) diagnostics : Recovery / Bridge Diagnostics (schemaMatch, connection, recent recovery/errors)
 
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
 import { collectProhibitedRecords, filterProhibitedGraph } from './EGDeskOntologyMapV2.sys.mjs';
 
 export const UNIFIED_DEBUG_DRAWER_FLAG = 'EGDESK_UNIFIED_DEBUG_DRAWER';
@@ -102,7 +103,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
     resumeLabel: '세션 재개',
     statusLabels: Object.freeze({
       ready: '준비됨',
-      loginRequired: '로그인 필요',
+      loginRequired: COMMON_STATUS_COPY.loginRequired,
       offline: '오프라인',
       notInstalled: '미설치',
       versionUnsupported: '버전 미지원',

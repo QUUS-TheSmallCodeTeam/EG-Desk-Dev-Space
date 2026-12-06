@@ -1,5 +1,6 @@
 // Saved Board -> JSON Canvas workflow. No DOM, picker, filesystem, auto-save,
 // auth, or Desk mutation. All messages/notes are plain text for textContent.
+export { EXPORT_EXISTS_MESSAGE } from './EGDeskProfileTransferView.sys.mjs'
 const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 const SAVED_ONLY_NOTE = '저장된 Board만 내보냅니다. 미저장 변경은 포함하지 않습니다.'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)

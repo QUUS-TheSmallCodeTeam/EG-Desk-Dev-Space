@@ -1,3 +1,4 @@
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
 import {
   CALM_EMPTY_PLACES,
   calmEmptyShapeFor,
@@ -71,7 +72,7 @@ export function startFailureView(error) {
     title: 'EG-Desk를 시작하지 못했습니다',
     body: '다시 시도해도 같으면 진단 정보를 복사해 문의할 때 붙여 주세요.',
     actions: [
-      { id: 'retry', label: '다시 시도', title: 'EG-Desk를 다시 시작합니다', primary: true },
+      { id: 'retry', label: COMMON_STATUS_COPY.retry, title: 'EG-Desk를 다시 시작합니다', primary: true },
       { id: 'diagnostics', label: '진단 정보 복사', title: '오류 내용을 클립보드에 복사합니다', primary: false },
       { id: 'quit', label: '종료', title: 'EG-Desk를 끝냅니다', primary: false },
     ],
