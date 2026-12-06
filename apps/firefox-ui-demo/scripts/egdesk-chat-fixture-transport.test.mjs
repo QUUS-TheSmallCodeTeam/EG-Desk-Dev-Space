@@ -63,6 +63,26 @@ function setup(t, { dayOne = false, claude = false, reader = false, projectFile 
   return transport;
 }
 
+async function listenLoopbackServer(t, requestListener, { controllers = [] } = {}) {
+  const server = requestListener ? http.createServer(requestListener) : http.createServer();
+  t.after(async () => {
+    for (const controller of controllers) controller.abort();
+    server.closeIdleConnections?.();
+    server.closeAllConnections?.();
+    if (server.listening) {
+      await new Promise(resolve => server.close(() => resolve()));
+    }
+  });
+  await new Promise((resolve, reject) => {
+    const onError = error => { server.off('listening', onListening); reject(error); };
+    const onListening = () => { server.off('error', onError); resolve(); };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(0, '127.0.0.1');
+  });
+  return { server, port: server.address().port };
+}
+
 async function request(handler, method, url, body = null, token = null, onResponse = () => {}, extraHeaders = {}, rawBody) {
   const req = Readable.from(rawBody !== undefined ? [Buffer.from(rawBody)] : body === null ? [] : [Buffer.from(JSON.stringify(body))]);
   Object.assign(req, { method, url, headers: { ...(token ? { 'x-egdesk-qa-token': token } : {}), ...extraHeaders } });
@@ -180,18 +200,17 @@ test('Memo one-shot: exact local Agent envelope works without a stored-profile b
 for (const runtimeBinding of [false, true]) test(runtimeBinding
   ? 'Memo runtime binding: explicitly armed loopback send and held final SSE retain the exact native room pair'
   : 'Memo one-shot: real loopback send and held final SSE reuse the stock run, without a provider or global hook', { timeout: 6000 }, async t => {
-  const server = http.createServer();
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  const port = server.address().port, base = `http://127.0.0.1:${port}`;
+  const controller = new AbortController();
+  const { server, port } = await listenLoopbackServer(t, undefined, { controllers: [controller] });
+  const base = `http://127.0.0.1:${port}`;
   const { spec, roomId } = runtimeBinding ? memoRuntimeCase() : { spec: memoRoundTripCase() };
   const expectedSend = structuredClone(spec.send);
   const transport = setup(t, { memoRoundTrip: spec, ...(runtimeBinding ? { memoRuntimeRoomId: roomId } : {}), fixturePort: port }); server.on('request', transport.handler);
-  const controller = new AbortController(), nativeFetch = globalThis.fetch;
+  const nativeFetch = globalThis.fetch;
   const fetchSpy = t.mock.method(globalThis, 'fetch', (url, options) => {
     assert.equal(new URL(url).origin, base, 'only this owned loopback listener is permitted');
     return nativeFetch(url, options);
   });
-  t.after(async () => { controller.abort(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   const call = async (method, route, body, control = false) => {
     const response = await fetch(base + route, { method, redirect: 'error',
       headers: { Origin: 'chrome://browser', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(control ? { 'X-EGDESK-QA-Token': TOKEN } : {}) },
@@ -1133,20 +1152,15 @@ test('first Codex auth fixture broadcasts each synthetic status without a verifi
 });
 
 test('first Codex auth fixture serves loopback HTTP and SSE through an origin-restricted test fetch', async t => {
-  const server = http.createServer();
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  const port = server.address().port, base = `http://127.0.0.1:${port}`;
+  const controller = new AbortController();
+  const { server, port } = await listenLoopbackServer(t, undefined, { controllers: [controller] });
+  const base = `http://127.0.0.1:${port}`;
   const { handler } = setup(t, { firstAuth: true, fixturePort: port });
   server.on('request', handler);
   const nativeFetch = globalThis.fetch;
   const fetchSpy = t.mock.method(globalThis, 'fetch', (url, options) => {
     assert.equal(new URL(url).origin, base, 'the only allowed network destination is this owned fixture');
     return nativeFetch(url, options);
-  });
-  const controller = new AbortController();
-  t.after(async () => {
-    controller.abort();
-    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   });
   const call = async (route, { method = 'GET', body, control = false } = {}) => {
     const response = await fetch(`${base}${route}`, { method, redirect: 'error',
@@ -2227,15 +2241,14 @@ test('Briefing capture store failure consumes its arm and account ABA cannot rel
 for (const terminal of ['expiry', 'peer-close', 'account-change', 'server-close']) {
   test(`Briefing capture paused store read settles ${terminal} before the read resumes`, { timeout: 5000 }, async t => {
     let handler, handlerDone, endCalls = 0;
-    const server = http.createServer((req, res) => {
+    const controller = new AbortController();
+    const { port } = await listenLoopbackServer(t, (req, res) => {
       if (req.method === 'GET' && req.url.startsWith('/context/captures/')) {
         const end = res.end.bind(res); res.end = (...args) => { endCalls++; return end(...args); };
         handlerDone = Promise.resolve(handler(req, res));
       } else void handler(req, res);
-    });
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-    t.after(() => { server.closeAllConnections(); server.close(); });
-    const port = server.address().port; assert.notEqual(port, 39218);
+    }, { controllers: [controller] });
+    assert.notEqual(port, 39218);
     const fixture = await setupComments(t, { briefingMultiTarget: true, fixturePort: port }); handler = fixture.handler;
     const [room] = fixture.seed.identities, scope = captureGetScope(room, room.sources[0], 1, 4);
     const store = (await fixture.ready).store, original = store.inspect.bind(store);
@@ -2244,7 +2257,6 @@ for (const terminal of ['expiry', 'peer-close', 'account-change', 'server-close'
     t.after(() => resume());
     t.mock.method(store, 'inspect', async (...args) => { signalRead(); await gate; return original(...args); });
     const armed = await captureGetArm(fixture, scope, 'hold', Date.now() + (terminal === 'expiry' ? 300 : 5000));
-    const controller = new AbortController();
     const pending = fetch(`http://127.0.0.1:${port}${captureGetUrl(scope)}`, { signal: controller.signal })
       .then(async response => ({ status: response.status, body: await response.json() }), error => ({ error: error.name }));
     const within = async promise => { let timer; try { return await Promise.race([promise,
@@ -2618,10 +2630,8 @@ test('CTX04 terminal receipts are bounded at 64 without evicting live holds or t
 
 test('CTX04 ephemeral HTTP AbortController cancellation and successful server finish have different exact-request receipts', async t => {
   let handler;
-  const server = http.createServer((req, res) => handler(req, res));
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const port = server.address().port;
+  const controller = new AbortController();
+  const { port } = await listenLoopbackServer(t, (req, res) => handler(req, res), { controllers: [controller] });
   const transport = setup(t, { stateFixtures: true, fixturePort: port }); handler = transport.handler;
   const { r } = await sourceRoom(handler, 'receipt-http');
   const origin = `http://127.0.0.1:${port}`;
@@ -2633,7 +2643,7 @@ test('CTX04 ephemeral HTTP AbortController cancellation and successful server fi
   };
   const state = async () => (await httpJson('/__qa/state')).body.sourceStatus;
   const hold = () => httpJson('/__qa/context-config', { sourceStatusResponse: { ...r, mode: 'hold', deadlineAt: Date.now() + 20000 } });
-  const firstHold = await hold(), controller = new AbortController();
+  const firstHold = await hold();
   const canceled = fetch(origin + sourceRoute(r), { signal: controller.signal }).then(() => assert.fail('Aborted held GET must not complete'), error => error);
   let first;
   await waitFor(async () => { first = (await state()).receipts.find(row => row.holdId === firstHold.body.holdId); return first?.requestId; });
@@ -3381,11 +3391,9 @@ test('Briefing comments recovery GET is once-only under concurrent GETs and expi
 
 test('Briefing comments ephemeral HTTP manual retry after both committed POST and recovery GET response loss keeps one stored record', async t => {
   let handler;
-  const server = http.createServer((req, res) => handler(req, res));
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const f = await setupComments(t, { fixturePort: server.address().port }); handler = f.handler;
-  const [a] = f.seed.identities, base = `http://127.0.0.1:${server.address().port}`;
+  const { port } = await listenLoopbackServer(t, (req, res) => handler(req, res));
+  const f = await setupComments(t, { fixturePort: port }); handler = f.handler;
+  const [a] = f.seed.identities, base = `http://127.0.0.1:${port}`;
   const qaHeaders = { 'content-type': 'application/json', 'x-egdesk-qa-token': TOKEN };
   const config = await fetch(base + '/__qa/briefing-comments/config', { method: 'POST', headers: qaHeaders,
     body: JSON.stringify({ ...commentR(a), mode: 'committed-response-lost', bindNextPost: true, recoveryGetResponseLostOnce: true }) });
@@ -3413,11 +3421,9 @@ test('Briefing comments ephemeral HTTP manual retry after both committed POST an
 
 test('Briefing comments ephemeral HTTP loses only the post-commit response and GET recovers the exact saved UUID without another POST', async t => {
   let handler;
-  const server = http.createServer((req, res) => handler(req, res));
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  const f = await setupComments(t, { fixturePort: server.address().port }); handler = f.handler;
-  const [a] = f.seed.identities, base = `http://127.0.0.1:${server.address().port}`;
+  const { port } = await listenLoopbackServer(t, (req, res) => handler(req, res));
+  const f = await setupComments(t, { fixturePort: port }); handler = f.handler;
+  const [a] = f.seed.identities, base = `http://127.0.0.1:${port}`;
   const qaHeaders = { 'content-type': 'application/json', 'x-egdesk-qa-token': TOKEN };
   const inspect = async () => {
     const response = await fetch(`${base}/__qa/state`, { headers: qaHeaders });
@@ -3454,11 +3460,9 @@ test('Briefing comments ephemeral HTTP loses only the post-commit response and G
 for (const recoveryGetResponseLostOnce of [false, true]) {
   test(`Briefing comments real controller sees incomplete HTTP JSON (recovery loss ${recoveryGetResponseLostOnce}) without automatic inclusion or rePOST`, async t => {
     let handler;
-    const server = http.createServer((req, res) => handler(req, res));
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-    const f = await setupComments(t, { fixturePort: server.address().port }); handler = f.handler;
-    const [a] = f.seed.identities, base = `http://127.0.0.1:${server.address().port}`;
+    const { port } = await listenLoopbackServer(t, (req, res) => handler(req, res));
+    const f = await setupComments(t, { fixturePort: port }); handler = f.handler;
+    const [a] = f.seed.identities, base = `http://127.0.0.1:${port}`;
     await f.send('POST', '/__qa/briefing-comments/config', { ...commentR(a), bindNextPost: true,
       mode: 'committed-response-lost', recoveryGetResponseLostOnce }, true);
     const storedBriefing = JSON.parse(fs.readFileSync(path.join(f.seed.storage.dataDir, 'context',
