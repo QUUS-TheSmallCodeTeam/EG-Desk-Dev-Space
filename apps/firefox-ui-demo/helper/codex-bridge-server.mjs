@@ -139,8 +139,8 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), and D3 (W9, W10, W14, W15) default-on flags: enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
-const isDefaultOnFlag = value => !['off', '0', 'false'].includes(String(value ?? '').trim().toLowerCase())
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), and D4a default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive).
+const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
 for (const name of Object.keys(process.env)) {
@@ -1002,10 +1002,10 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
   // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK=on, default off; only with the window log): a log row names its fact and links to it on the window's graph.
   logLink: () => process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on',
   // Flag EGDESK_ONTOLOGY_MAP_V2: marks /ontology/graph for the power-user ontology world debug view.
-  // Enabled by default via EGDESK_ONTOLOGY_HUMAN_MAP (W2, D1 default on unless =off/0/false) unless explicitly disabled by EGDESK_ONTOLOGY_MAP_V2=off/0/false.
+  // Enabled by default via EGDESK_ONTOLOGY_HUMAN_MAP (W2, D1 default on unless =off/0/false/no/disabled) unless explicitly disabled by EGDESK_ONTOLOGY_MAP_V2=off/0/false/no/disabled.
   mapV2: () => process.env.EGDESK_ONTOLOGY_MAP_V2 === 'on'
-    || (!['off', '0', 'false'].includes(String(process.env.EGDESK_ONTOLOGY_HUMAN_MAP ?? '').trim().toLowerCase())
-      && !['off', '0', 'false'].includes(String(process.env.EGDESK_ONTOLOGY_MAP_V2 ?? '').trim().toLowerCase())),
+    || (!['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_ONTOLOGY_HUMAN_MAP ?? '').trim().toLowerCase())
+      && !['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_ONTOLOGY_MAP_V2 ?? '').trim().toLowerCase())),
   // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): marks /ontology/graph for displayFact/quote split rendering.
   factSplit: factSplitOn })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,

@@ -16,9 +16,9 @@ for (const [flag, cap] of Object.entries(flags)) {
     const capability = lines.find(l => l.includes(`{ ${cap}: true }`));
     assert.ok(capability);
     const evalLine = (expr, env) => Function('process', 'clients', 'url', `${parser}; return ${expr}`)({env}, new Set([1]), new URL('https://example.invalid/?detail=1&occluded=1'));
-    for (const v of [undefined, '', 'on', '1', 'true', 'off', '0', 'false', ' OFF ', ' False ']) {
+    for (const v of [undefined, '', 'on', '1', 'true', 'off', '0', 'false', 'no', 'disabled', ' OFF ', ' False ', ' NO ', 'Disabled']) {
       const env = v === undefined ? {} : { [flag]: v };
-      const on = !['off','0','false'].includes(v?.trim().toLowerCase());
+      const on = !['off', '0', 'false', 'no', 'disabled'].includes(v?.trim().toLowerCase());
       assert.deepEqual(evalLine(`({${capability}})`, env), on ? { [cap]: true } : {});
       if (cap === 'idleQuietPolling') {
         const options = evalLine(`({${lines.find(l => l.includes('hasActiveClients:'))}})`, env);

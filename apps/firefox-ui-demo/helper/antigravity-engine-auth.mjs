@@ -47,9 +47,9 @@ const SPINNER_PREFIX = /^[\u2800-\u28ff\s]*Fetching available models\.{0,3}/i
 const AUTH_ERROR_PATTERN = /\b(?:unauthenticated|unauthorized|not (?:logged|signed) in|login required|sign in|authenticate|auth(?:entication)? (?:required|failed|expired)|oauth)\b|\b(?:http(?:\/\d(?:\.\d)?)?(?:\s+status)?|status(?:[_\s-]?code)?)\s*[:=]?\s*401\b|\b401\s+(?:unauthorized|unauthenticated)\b/i
 const MODEL_LINE = /^([A-Za-z0-9][A-Za-z0-9._:/-]{0,127})(?:\t+|\s{2,})(.+)$/
 
-// D2 default-on Stage-1 engine flag: enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
+// D2 default-on Stage-1 engine flag: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive).
 export function isAntigravityEngineEnabled(env = process.env) {
-  return !['off', '0', 'false'].includes(String(env?.[ANTIGRAVITY_ENGINE_FLAG] ?? '').trim().toLowerCase())
+  return !['off', '0', 'false', 'no', 'disabled'].includes(String(env?.[ANTIGRAVITY_ENGINE_FLAG] ?? '').trim().toLowerCase())
 }
 
 export function isAntigravityResumeEnabled(env = process.env) {

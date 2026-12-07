@@ -28,7 +28,7 @@ for (const [key, gate] of Object.entries(prefGates)) {
     const enabled = runInNewContext(`${source('readDefaultOnPerfPref')}\n${source(gate)}\n${gate}`, { servicesRef: () => ({ prefs }) });
     assert.equal(enabled(), true);
     for (const value of ['on', '"on"', true, 1, '', 'true']) { profile.set(key, value); assert.equal(enabled(), true, String(value)); }
-    for (const value of ['off', '0', 'false', ' OFF ', ' False ', '"off"', '"0"', '"false"', false, 0]) { profile.set(key, value); assert.equal(enabled(), false, String(value)); }
+    for (const value of ['off', '0', 'false', 'no', 'disabled', ' OFF ', ' False ', ' NO ', 'Disabled', '"off"', '"0"', '"false"', '"no"', '"disabled"', '" NO "', '"Disabled"', false, 0]) { profile.set(key, value); assert.equal(enabled(), false, String(value)); }
     profile.delete(key); assert.equal(enabled(), true);
   });
 }

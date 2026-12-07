@@ -88,7 +88,7 @@ test('D3: W9, W10, W14, W15 default ON and opt out cleanly with =off/0/false whi
         `${wave} ${flag}=${String(onVal)} must enable ${cap}`,
       );
     }
-    for (const offVal of ['off', '0', 'false', 'OFF', 'False', 'FALSE', ' off ', ' 0 ', ' false ']) {
+    for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', 'FALSE', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
       assert.deepEqual(
         evalCapabilitySpread(flag, cap, { [flag]: offVal }),
         {},
@@ -102,11 +102,11 @@ test('D3: W9, W10, W14, W15 default ON and opt out cleanly with =off/0/false whi
     assert.match(checkSrc, new RegExp(`'${flag}'`));
   }
 
-  // S10 Stage-1 (D2) remains default ON with =off/0/false opt-out
+  // S10 Stage-1 (D2) remains default ON with =off/0/false/no/disabled opt-out
   assert.equal(isAntigravityEngineEnabled({}), true);
-  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'off' }), false);
-  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: '0' }), false);
-  assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: 'false' }), false);
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', ' NO ', 'Disabled']) {
+    assert.equal(isAntigravityEngineEnabled({ EGDESK_ENGINE_ANTIGRAVITY: offVal }), false, `S10 Stage-1 disabled for ${offVal}`);
+  }
 });
 
 test('D3 boundary: W7, W8, W11/W17, W12, W13, W16, W18, zoomRailCardClearance, remaining perf/membrain flags, and S10 Stage-2 strictly remain default-off', () => {
