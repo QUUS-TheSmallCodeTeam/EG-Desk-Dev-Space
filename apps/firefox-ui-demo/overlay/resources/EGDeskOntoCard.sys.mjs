@@ -9,26 +9,18 @@ export const ONTO_CARD_TEXT = Object.freeze({
   unnamed: '이름 없는 항목',
   emptyGraph: '표시할 내용이 없습니다.',
   emptyPhase: '이 시점에는 기록이 없습니다',
-  mapLabel: '온톨로지 지도',
+  mapLabel: '기억 지도',
 });
 export const ONTO_OPEN_ATTR = 'data-egd-onto-open';
 export const ONTO_LOG_OPEN_ATTR = 'data-egd-onto-log-open';
 
-// What the window says without the look (left) and with it (right). Whole sentences first, then the pieces inside spoken labels.
-export const ONTO_CARD_MACHINE_TEXT = Object.freeze([
-  ['표시할 composite snapshot이 없습니다.', ONTO_CARD_TEXT.emptyGraph],
-  ['이 시점에는 snapshot이 없습니다', ONTO_CARD_TEXT.emptyPhase],
-  ['시점에는 snapshot이 없습니다', '시점에는 기록이 없습니다'],
-  [' pane 개념 분포 미니맵', ' 개념 분포 미니맵'],
-  ['EG-Desk ontology interaction canvas', ONTO_CARD_TEXT.mapLabel],
-]);
+// Source strings in EGDeskSurfaceOntology.mjs are already plain Korean (Z-C5 D4-7);
+// no runtime string replacement pairs remain.
+export const ONTO_CARD_MACHINE_TEXT = Object.freeze([]);
 
-/** A sentence with its machine words replaced; any other text comes back as it is. */
+/** Identity passthrough now that source strings are already localized. */
 export function humanText(value) {
-  if (typeof value !== 'string' || value === '') return value;
-  let out = value;
-  for (const [from, to] of ONTO_CARD_MACHINE_TEXT) if (out.includes(from)) out = out.split(from).join(to);
-  return out;
+  return value;
 }
 
 /** The window's own fallback for a missing label (EGDeskSurfaceOntology.mjs ontologyTitleCase): the id with capitals. */
@@ -147,8 +139,6 @@ export function applyOntoCard(card, designOn) {
     const held = hold(card), index = machineIndex(card._ontologyGraph);
     let words = 0;
     const text = (node, next) => { if (node && typeof next === 'string' && node.textContent !== next) { setText(node, next); words += 1; } };
-    for (const node of all(stage, '.egd-ontology-empty, .egd-ontology-v2-empty-state-title')) text(node, humanText(node.textContent));
-    for (const node of [stage, ...all(stage, '.egd-ontology-v2-empty-state, .egd-ontology-minimap')]) setLabel(node, humanText(node.getAttribute?.('aria-label')));
     if (index) {
       for (const box of all(stage, '.egd-ontology-v2-box')) {
         const label = box.querySelector?.('.egd-ontology-v2-label');

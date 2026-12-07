@@ -30,7 +30,7 @@ export function statusRowQuiet({
 
 // Lane n-v9-status (canonical look only; look off: neither is used and the DOM stays as it was).
 // New words on screen, one place, waiting for approval.
-export const LOCAL_HISTORY_ONLY_TEXT = '이 PC에 있는 대화만 보여요';
+export const LOCAL_HISTORY_ONLY_TEXT = '이 컴퓨터에 있는 대화만 표시됩니다';
 
 /**
  * With the look on, a finished run that waits on nothing (no approval, question or blocked work, result whole) no longer says

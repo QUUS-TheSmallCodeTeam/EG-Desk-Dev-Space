@@ -142,7 +142,7 @@ test('separate prospective topic opt-in discloses limits, original API messages 
     'topic-enable': () => ({ topicAllowed: (allowed = true) }), 'topic-disable': () => ({ topicAllowed: (allowed = false) }),
   });
   const copy = f('topic').textContent;
-  for (const words of [/이 DM의 주제 기억/, /최근 발언 재사용이나 파일 근거 허용과는 별도/, /이 기기에 최대 96쌍/, /이전 대화는 소급해서 저장하지/, /이전 사용자 메시지와 최종 답변의 원문/, /OpenAI Decisions\/API 프로젝트/, /API 사용량/, /전달한 내용은 회수할 수 없/]) assert.match(copy, words);
+  for (const words of [/이 DM의 주제 기억/, /최근 발언 재사용이나 파일 근거 허용과는 별도/, /이 컴퓨터에 최대 96쌍/, /이전 대화는 소급해서 저장하지/, /이전 사용자 메시지와 최종 답변의 원문/, /OpenAI Decisions\/API 프로젝트/, /API 사용량/, /전달한 내용은 회수할 수 없/]) assert.match(copy, words);
   assert.equal(f('topic-enable').tag, 'button'); assert.equal(f('topic-enable').props.type, 'button'); assert.equal(f('topic-enable').textContent, '다음 대화부터 주제 기억 허용');
   assert.deepEqual(calls.map(c => c.action), ['state']); await f('topic-enable').fire();
   assert.equal(f('topic-disable').textContent, '주제 기억 철회 및 삭제'); assert.ok(f('topic-disable').focused); assert.ok(f('speech-enable'));

@@ -159,7 +159,7 @@ test('the view carries providers only when the status does; the text lives in on
   assert.ok('providers' in decisionSettingsView({ configured: true, mode: 'on', store: 'configured', providers: block({ state: 'off' }) }, { connected: true }))
   const all = JSON.stringify(Object.values(DECISION_PROVIDER_UI_TEXT).map(v => typeof v === 'function' ? v('Gemini', true, true) : v))
   assert.ok(!all.includes('\u2014')); assert.ok(!/설정 파일|바꾸려면/.test(all), 'no hint about changing the main provider')
-  assert.equal(DECISION_PROVIDER_UI_TEXT.deleteKey('Gemini'), 'Gemini 키 지우기')
+  assert.equal(DECISION_PROVIDER_UI_TEXT.deleteKey('Gemini'), 'Gemini 키 삭제')
 })
 
 test('the bridge wires the flag; the real-engine check lists it; no new bare timers or key reads in the module', () => {

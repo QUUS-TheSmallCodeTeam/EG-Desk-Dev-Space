@@ -24,18 +24,18 @@ test('particle: final consonant picks 으로, no final or ㄹ picks 로', () => 
 });
 
 test('label follows the rail wording with the particle matched', () => {
-  assert.equal(boardGoLabel('전산'), 'Board 전산으로 이동');
-  assert.equal(boardGoLabel('A사'), 'Board A사로 이동');
-  assert.equal(boardGoLabel(''), 'Board Board로 이동');
-  assert.equal(PLACE_NAV_TEXT.goPrefix + PLACE_NAV_TEXT.goSuffix, 'Board  이동');
+  assert.equal(boardGoLabel('전산'), '보드 전산으로 이동');
+  assert.equal(boardGoLabel('A사'), '보드 A사로 이동');
+  assert.equal(boardGoLabel(''), '보드로 이동');
+  assert.equal(PLACE_NAV_TEXT.goPrefix + PLACE_NAV_TEXT.goSuffix, '보드  이동');
 });
 
 test('rail aria label uses the same particle helper; the pinned 견적 검토 string is unchanged', () => {
   const rows = boardRailRows([{ id: 'a', title: '전산', saved: true }, { id: 'b', title: '견적 검토', saved: true }, { id: 'c', title: 'A사', saved: true }], { openBoardIds: ['a', 'b', 'c'], activeBoardId: null });
   const by = Object.fromEntries(rows.map(r => [r.id, r.ariaLabel]));
-  assert.equal(by.a, 'Board 전산으로 이동');
-  assert.equal(by.b, 'Board 견적 검토로 이동');
-  assert.equal(by.c, 'Board A사로 이동');
+  assert.equal(by.a, '보드 전산으로 이동');
+  assert.equal(by.b, '보드 견적 검토로 이동');
+  assert.equal(by.c, '보드 A사로 이동');
 });
 
 test('leafTitle takes the last step of a path title', () => {
@@ -57,7 +57,7 @@ test('attachedPlaces reads only place: ids of decisionContext rows, once each, i
 test('chips: attached Board shows; the Board in view does not; unknown Board gets none', () => {
   const r = run(ctxRow([{ id: 'place:agenda-it', title: 'A사 › 전산' }, { id: 'place:agenda-co', title: 'A사' }, { id: 'place:gone', title: '없는 곳' }]));
   const base = { on: true, run: r, lastOfRun: true, boardTitles: titles };
-  assert.deepEqual(placeNavChips({ ...base, activeBoardId: null }).map(c => c.label), ['Board 전산으로 이동', 'Board A사로 이동']);
+  assert.deepEqual(placeNavChips({ ...base, activeBoardId: null }).map(c => c.label), ['보드 전산으로 이동', '보드 A사로 이동']);
   assert.deepEqual(placeNavChips({ ...base, activeBoardId: 'agenda-it' }).map(c => c.boardId), ['agenda-co']);
   assert.deepEqual(placeNavChips({ ...base, activeBoardId: 'agenda-co' }).map(c => c.boardId), ['agenda-it']);
   const both = placeNavChips({ ...base, activeBoardId: 'other' });
@@ -66,8 +66,8 @@ test('chips: attached Board shows; the Board in view does not; unknown Board get
 
 test('chips: the current stored title wins; the path leaf is the fallback', () => {
   const r = run(ctxRow([{ id: 'place:agenda-it', title: 'A사 › 전산' }]));
-  assert.equal(placeNavChips({ on: true, run: r, boardTitles: { 'agenda-it': '전산실' } })[0].label, 'Board 전산실로 이동');
-  assert.equal(placeNavChips({ on: true, run: r, boardTitles: { 'agenda-it': '' } })[0].label, 'Board 전산으로 이동');
+  assert.equal(placeNavChips({ on: true, run: r, boardTitles: { 'agenda-it': '전산실' } })[0].label, '보드 전산실로 이동');
+  assert.equal(placeNavChips({ on: true, run: r, boardTitles: { 'agenda-it': '' } })[0].label, '보드 전산으로 이동');
 });
 
 test('chips: only the last answer of a run carries them', () => {
@@ -111,11 +111,11 @@ test('rail tree: a child sits under its parent, indented, with the path in aria 
   assert.deepEqual(rows.map(r => [r.id, r.depth, r.indent]), [['co', 0, 0], ['it', 1, 1], ['eg', 0, 0]]);
   const it = rows[1];
   assert.equal(it.path, 'A사 › 전산');
-  assert.equal(it.ariaLabel, 'Board A사 › 전산, 지금 작업 중');
+  assert.equal(it.ariaLabel, '보드 A사 › 전산, 지금 작업 중');
   assert.match(it.tooltip, /^A사 › 전산 · 지금 작업 중/);
-  assert.equal(rows[0].ariaLabel, 'Board A사 열기');
+  assert.equal(rows[0].ariaLabel, '보드 A사 열기');
   const open = treeRows([ent('it', '전산', 'co'), ent('co', 'A사', null)], { openBoardIds: ['it', 'co'], activeBoardId: 'co' })[1];
-  assert.equal(open.ariaLabel, 'Board A사 › 전산으로 이동');
+  assert.equal(open.ariaLabel, '보드 A사 › 전산으로 이동');
 });
 
 test('rail tree: equal names stay apart by path; children keep name order under one parent', () => {

@@ -24,7 +24,7 @@ export const REVEAL_SETTLE_MS = 90;
 export const REDUCED_OUTLINE_MS = 650;
 
 export const DESK_REVEAL_TEXT = Object.freeze({
-  entryButtonTitle: 'Desk 보기 (Esc · ⌘-)',
+  entryButtonTitle: '책상 보기 (Esc · ⌘-)',
 });
 
 /** True only for an explicit bridge capability true. */

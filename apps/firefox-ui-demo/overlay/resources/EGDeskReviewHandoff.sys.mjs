@@ -5,7 +5,7 @@ export const REVIEW_EXTENSION = '.egdesk';
 export const REVIEW_MAX_FILE_BYTES = 256 * 1024;
 export const REVIEW_RECORD_LIMIT = 48;
 export const REVIEW_FIELDS = Object.freeze({ recipient: 256, question: 2048, excerpt: 8192, expectedReply: 2048, answer: 8192, askCode: 39 });
-export const REVIEW_LABELS = Object.freeze({ recipient: '받는 사람 표기', question: '검토 질문', excerpt: '공유할 발췌문', expectedReply: '원하는 답변', answer: '회신 내용', askCode: 'Board 질문 코드' });
+export const REVIEW_LABELS = Object.freeze({ recipient: '받는 사람 표기', question: '검토 질문', excerpt: '공유할 발췌문', expectedReply: '원하는 답변', answer: '회신 내용', askCode: '보드 질문 코드' });
 const requestFields = Object.keys(REVIEW_FIELDS).slice(0, 4);
 const askCodePattern = /^egask1-[0-9a-f]{32}$/;
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -34,6 +34,10 @@ export function reviewHandoffSupported(state) {
   return Array.isArray(state?.capabilities?.portable) && state.capabilities.portable.includes('reviewHandoff');
 }
 
+export const REVIEW_LIMIT_COPY = Object.freeze({
+  fieldByteLimit: (label, limit) => `${label} 항목은 최대 ${Number(limit).toLocaleString('en-US')}바이트(한글 약 ${Math.floor(Number(limit) / 3).toLocaleString('en-US')}자) 이하여야 합니다.`,
+});
+
 function reviewText(field, raw) {
   const value = typeof raw === 'string' ? raw.replace(/\r\n?/g, '\n').normalize('NFC').trim() : '';
   const label = REVIEW_LABELS[field];
@@ -42,7 +46,7 @@ function reviewText(field, raw) {
     return { error: failure(`${label} 항목에 허용되지 않는 줄바꿈이나 문자가 있습니다.`, field) };
   }
   const limit = REVIEW_FIELDS[field];
-  if (encoder.encode(value).length > limit) return { error: failure(`${label} 항목은 UTF-8 ${limit}바이트 이하여야 합니다.`, field) };
+  if (encoder.encode(value).length > limit) return { error: failure(REVIEW_LIMIT_COPY.fieldByteLimit(label, limit), field) };
   return { value };
 }
 
@@ -54,7 +58,7 @@ export function reviewRequestDraft(raw = {}) {
     review[field] = result.value;
   }
   if (raw?.askCode !== undefined && raw.askCode !== '') {
-    if (typeof raw.askCode !== 'string' || !askCodePattern.test(raw.askCode)) return { error: failure('공유받은 Board 질문 코드를 확인해 주세요.', 'askCode') };
+    if (typeof raw.askCode !== 'string' || !askCodePattern.test(raw.askCode)) return { error: failure('공유받은 보드 질문 코드를 확인해 주세요.', 'askCode') };
     review.askCode = raw.askCode;
   }
   return { review };
@@ -128,13 +132,13 @@ export function createReviewStore({ read, write }) {
 }
 
 const unavailable = '검토 파일 기능을 사용할 수 없습니다.';
-const stale = 'Desk 또는 Board가 바뀌었습니다. 검토 작업을 다시 열어 주세요.';
+const stale = '책상 또는 보드가 바뀌었습니다. 검토 작업을 다시 열어 주세요.';
 const storeFailure = '이 프로필의 검토 기록을 확인하거나 저장하지 못했습니다.';
-const noMatch = '이 프로필에서 만든 요청과 일치하지 않습니다. 어느 Board에도 추가하지 않습니다.';
-const duplicate = '이 요청의 회신은 이미 이 Board에 추가되어 있습니다.';
+const noMatch = '이 프로필에서 만든 요청과 일치하지 않습니다. 어느 보드에도 추가하지 않습니다.';
+const duplicate = '이 요청의 회신은 이미 이 보드에 추가되어 있습니다.';
 function exportError(code) {
   if (code === 'PORTABLE_REVIEW_SECRET_LIKE') return '비밀번호·키·토큰처럼 보이는 내용이 있어 파일을 만들지 않았습니다. 해당 내용을 빼고 다시 확인해 주세요.';
-  if (code === 'PORTABLE_REVIEW_ENCRYPTION_REQUIRED') return 'Board 질문 코드가 있는 요청은 비어 있지 않은 파일 암호로 잠가 주세요.';
+  if (code === 'PORTABLE_REVIEW_ENCRYPTION_REQUIRED') return '보드 질문 코드가 있는 요청은 비어 있지 않은 파일 암호로 잠가 주세요.';
   if (code === 'PORTABLE_REVIEW_INPUT') return '검토 텍스트와 길이를 다시 확인해 주세요.';
   if (code === 'PORTABLE_PASSPHRASE_TOO_SHORT' || code === 'PORTABLE_PASSPHRASE_INVALID') return '파일 암호를 다시 확인해 주세요.';
   return '검토 파일 생성 결과를 확인하지 못했습니다. 다시 만들기 전에 내보내기 폴더를 확인해 주세요.';
@@ -174,7 +178,7 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     session.operation?.abort();
     session.source = session.inspected = session.draft = session.board = null;
     session.view = null;
-    update(session, { step: 'stopped', busy: false, error: failure(exporting ? 'Desk 또는 Board가 바뀌어 검토 기록을 남기지 않았습니다. 파일은 만들어졌을 수 있으니 내보내기 폴더를 확인해 주세요.' : supported() ? stale : unavailable) });
+    update(session, { step: 'stopped', busy: false, error: failure(exporting ? '책상 또는 보드가 바뀌어 검토 기록을 남기지 않았습니다. 파일은 만들어졌을 수 있으니 내보내기 폴더를 확인해 주세요.' : supported() ? stale : unavailable) });
     return false;
   }
   function begin(session, step) {
@@ -241,7 +245,7 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
       row = store.find(review);
       target = row && getBoard(row.boardId);
       if (!row) message = noMatch;
-      else if (!target || !isBoardCurrent(target)) message = '요청을 만든 Board가 지금 열려 있지 않습니다. 원래 Board를 연 뒤 파일을 다시 열어 주세요.';
+      else if (!target || !isBoardCurrent(target)) message = '요청을 만든 보드가 지금 열려 있지 않습니다. 원래 보드를 연 뒤 파일을 다시 열어 주세요.';
       else if (row.answer !== null) message = duplicate;
       else s.board = target;
     } catch { message = storeFailure; }
@@ -271,11 +275,11 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     const answerSource = !answer ? '이 질문에 쓸 관련 공개 발췌문을 찾지 못했습니다. 직접 회신을 쓸 수 있습니다.' :
       !usable ? '결과를 회신에 넣을 수 없습니다. 직접 회신을 써 주세요.' :
       source === 'draft' ? '전용 OpenAI API로 만든 초안입니다. 내용을 검토하고 내 회신으로 편집해 주세요.' :
-      'Board의 관련 공개 발췌문입니다. 생성된 답변이 아닙니다. 내용을 검토하고 내 회신으로 편집해 주세요.';
+      '보드의 관련 공개 발췌문입니다. 생성된 답변이 아닙니다. 내용을 검토하고 내 회신으로 편집해 주세요.';
     update(s, { step: 'reply-draft', review: usable ? parsed.review : s.inspected, requestReview: s.inspected, boardTitle: board.title,
       // The note follows what the run reports it did (screening); nothing here is a per-request choice.
-      answerSource: screening === 'advisory' ? `${answerSource} ‘기록만’ 모드라 별도 Decisions API 판단은 선택에 반영하지 않고 이 기기의 단어 일치로 골랐습니다. 질문과 공개 발췌문은 그 API로 전송되었습니다.`
-        : screening === 'fallback' ? `${answerSource} 별도 Decisions API 판단을 완료하지 못해 이 기기의 단어 일치로 골랐습니다. 질문과 공개 발췌문이 그 API로 전송되었을 수 있습니다.`
+      answerSource: screening === 'advisory' ? `${answerSource} ‘기록만’ 모드라 별도 Decisions API 판단은 선택에 반영하지 않고 이 컴퓨터의 단어 일치로 골랐습니다. 질문과 공개 발췌문은 그 API로 전송되었습니다.`
+        : screening === 'fallback' ? `${answerSource} 별도 Decisions API 판단을 완료하지 못해 이 컴퓨터의 단어 일치로 골랐습니다. 질문과 공개 발췌문이 그 API로 전송되었을 수 있습니다.`
         : screening === 'decision' ? `${answerSource} 관련성 판단에 별도 Decisions API를 사용했습니다.` : answerSource, error: null });
     return true;
   }
@@ -293,7 +297,7 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     if (!current(s) || !['request-preview', 'reply-preview'].includes(s.view.step) || !s.draft) return;
     const step = s.view.step, review = s.draft;
     if (review.askCode && !passwordProtected) {
-      resetError(s, 'Board 질문 코드가 있는 요청은 파일 암호로 잠가 주세요.', 'passphrase'); return;
+      resetError(s, '보드 질문 코드가 있는 요청은 파일 암호로 잠가 주세요.', 'passphrase'); return;
     }
     if (passwordProtected) {
       if (typeof passphrase !== 'string' || (review.askCode && !passphrase.trim()) || Array.from(passphrase).length < PORTABLE_MIN_PASSPHRASE_CHARS || passphrase.length > PORTABLE_MAX_PASSPHRASE_CHARS) {
@@ -318,7 +322,7 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     let warning = null;
     if (review.kind === 'request') {
       try { store.issue(s.board.id, returned); }
-      catch { warning = '파일은 만들었지만 이 Board의 로컬 요청 기록을 저장하지 못했습니다. 이 파일의 회신을 Board에 추가할 수 없을 수 있습니다.'; }
+      catch { warning = '파일은 만들었지만 이 보드의 로컬 요청 기록을 저장하지 못했습니다. 이 파일의 회신을 보드에 추가할 수 없을 수 있습니다.'; }
     }
     s.draft = s.inspected = null;
     if (review.kind === 'request' && returned.askCode && typeof onRequestExported === 'function') { try { onRequestExported(returned); } catch { /* optional */ } }
@@ -366,8 +370,8 @@ export function createReviewFlow({ request, pickFile, getContext, isContextCurre
     exportFile, back, confirmReturn, openResults, close, invalidate: () => { if (active) current(active); } };
 }
 
-export const REVIEW_AUTH_NOTE = '받는 사람은 이름이나 역할 표기일 뿐입니다. 파일은 전달될 수 있으며, Board 접근 권한을 주거나 작성자를 확인하지 않습니다.';
-const REVIEW_MANUAL_NOTE = '파일은 이 기기에만 만듭니다. 자동으로 전달하거나 읽음 여부를 확인하지 않습니다.';
+export const REVIEW_AUTH_NOTE = '받는 사람은 이름이나 역할 표기일 뿐입니다. 파일은 전달될 수 있으며, 보드 접근 권한을 주거나 작성자를 확인하지 않습니다.';
+const REVIEW_MANUAL_NOTE = '파일은 이 컴퓨터에만 만듭니다. 자동으로 전달하거나 읽음 여부를 확인하지 않습니다.';
 const REVIEW_PLAIN_NOTE = '암호 없이 만들면 파일을 가진 누구나 내용을 볼 수 있습니다.';
 
 // Rendering uses text nodes only, including angle brackets, markup, and line breaks.
@@ -429,17 +433,17 @@ export function reviewDialogContent(el, view, flow, { typed = {}, onClose = flow
   let content = [];
   if (step === 'request-draft') {
     title = '검토 요청 만들기';
-    content = [note('직접 입력한 공유 가능한 텍스트만 담습니다. Board, 카드, 페이지, 원본 파일은 읽거나 복사하지 않습니다. 비밀번호·키·토큰을 넣지 마세요.'),
-      note(REVIEW_AUTH_NOTE), askCodeEnabled ? note('Board 소유자가 별도로 공유한 일회용 코드가 있을 때만 넣으세요. 코드가 있는 요청은 반드시 암호로 잠급니다.') : null,
+    content = [note('직접 입력한 공유 가능한 텍스트만 담습니다. 보드, 카드, 페이지, 원본 파일은 읽거나 복사하지 않습니다. 비밀번호·키·토큰을 넣지 마세요.'),
+      note(REVIEW_AUTH_NOTE), askCodeEnabled ? note('보드 소유자가 별도로 공유한 일회용 코드가 있을 때만 넣으세요. 코드가 있는 요청은 반드시 암호로 잠급니다.') : null,
       form(askCodeEnabled ? [...requestFields, 'askCode'] : requestFields, '요청 미리보기', 'preview', values => flow.previewRequest(values), review || {})];
   } else if (step === 'request-preview' || step === 'reply-preview') {
     const request = step === 'request-preview';
     title = request ? '검토 요청 미리보기' : '검토 회신 미리보기';
     content = [preview(review, request ? requestFields : ['answer']), note(REVIEW_MANUAL_NOTE),
-      review.askCode ? note('이 요청에는 일회용 Board 질문 코드가 들어 있습니다. 요청 파일과 파일 암호는 별도로 보내세요.', 'warning') : null,
+      review.askCode ? note('이 요청에는 일회용 보드 질문 코드가 들어 있습니다. 요청 파일과 파일 암호는 별도로 보내세요.', 'warning') : null,
       form(['passphrase', 'confirm'], request ? '요청 파일 만들기' : '회신 파일 만들기', 'export', values => void flow.exportFile(values), {}, true)];
   } else if (step === 'choose') {
-    content = [note('직접 받은 .egdesk 검토 요청 또는 회신 파일을 엽니다. 미리보기만으로는 어느 Board도 바뀌지 않습니다.'),
+    content = [note('직접 받은 .egdesk 검토 요청 또는 회신 파일을 엽니다. 미리보기만으로는 어느 보드도 바뀌지 않습니다.'),
       buttons(action('choose', '검토 파일 선택…', () => void flow.chooseFile(), true))];
   } else if (step === 'locked') {
     title = '암호로 잠긴 EG-Desk 파일';
@@ -449,42 +453,42 @@ export function reviewDialogContent(el, view, flow, { typed = {}, onClose = flow
     title = step === 'reply-draft' ? '검토 회신 작성' : '검토 요청 내용';
     const writing = step === 'reply-draft';
     content = [note(REVIEW_AUTH_NOTE), preview(writing && review.kind === 'reply' ? view.requestReview : review, requestFields),
-      (writing ? view.requestReview : review)?.askCode ? note('일회용 Board 질문 코드가 들어 있습니다. 코드는 요청자의 신원을 확인하지 않습니다.') : null,
-      writing && view.answerSource ? note(`‘${view.boardTitle}’ Board · ${view.answerSource}`) : null,
-      !writing && review.askCode && askCodeEnabled && !onBoardAgentAsk ? note('Agent로 답변하려면 이 기기에서 설정한 Board를 활성화한 뒤 이 파일을 다시 열어 주세요. 지금은 직접 회신을 쓸 수 있습니다.') : null, writing
+      (writing ? view.requestReview : review)?.askCode ? note('일회용 보드 질문 코드가 들어 있습니다. 코드는 요청자의 신원을 확인하지 않습니다.') : null,
+      writing && view.answerSource ? note(`‘${view.boardTitle}’ 보드 · ${view.answerSource}`) : null,
+      !writing && review.askCode && askCodeEnabled && !onBoardAgentAsk ? note('Agent로 답변하려면 이 컴퓨터에서 설정한 보드를 활성화한 뒤 이 파일을 다시 열어 주세요. 지금은 직접 회신을 쓸 수 있습니다.') : null, writing
       ? form(['answer'], '회신 미리보기', 'preview', values => flow.previewReply(values.answer), review.kind === 'reply' ? review : {})
       : buttons(back(), action('reply', '회신 쓰기…', () => flow.beginReply(), true),
-        onBoardAgentAsk ? action('board-agent-ask', '이 Board의 Agent로 답변 준비…', onBoardAgentAsk) : null)];
+        onBoardAgentAsk ? action('board-agent-ask', '이 보드의 Agent로 답변 준비…', onBoardAgentAsk) : null)];
   } else if (step === 'reply-inspected') {
     title = '검토 회신 내용';
     content = [preview(review, ['answer']), note('파일만으로는 작성자를 확인할 수 없습니다.'), view.message ? status(view.message) : null,
-      view.canReturn ? note(`이 요청을 만든 ‘${view.boardTitle}’ Board에만 회신 내용을 로컬 기록으로 남깁니다. 카드나 원본은 바뀌지 않습니다.`) : null,
+      view.canReturn ? note(`이 요청을 만든 ‘${view.boardTitle}’ 보드에만 회신 내용을 로컬 기록으로 남깁니다. 카드나 원본은 바뀌지 않습니다.`) : null,
       view.canReturn && view.encrypted ? note('추가하면 회신 내용이 이 Firefox 프로필에 평문으로 저장됩니다. 파일 암호는 이 로컬 기록을 보호하지 않습니다. 원하지 않으면 뒤로 가거나 창을 닫으세요.', 'warning') : null,
-      buttons(back(), view.canReturn ? action('return', '원래 Board에 회신 추가', () => flow.confirmReturn(), true) : null)];
+      buttons(back(), view.canReturn ? action('return', '원래 보드에 회신 추가', () => flow.confirmReturn(), true) : null)];
   } else if (step === 'returned') {
-    title = '이 Board에 회신 추가됨';
-    content = [status(`‘${view.boardTitle}’ Board에 회신 내용을 로컬로 추가했습니다. Board ⋯ → 검토 회신 기록에서 다시 볼 수 있습니다.`),
+    title = '이 보드에 회신 추가됨';
+    content = [status(`‘${view.boardTitle}’ 보드에 회신 내용을 로컬로 추가했습니다. 보드 ⋯ → 검토 회신 기록에서 다시 볼 수 있습니다.`),
       preview(review, ['answer'])];
   } else if (step === 'exported') {
     title = '검토 파일을 만들었습니다';
-    content = [status('이 기기에 파일을 만들었습니다. 아직 전달하지 않았습니다.'),
+    content = [status('이 컴퓨터에 파일을 만들었습니다. 아직 전달하지 않았습니다.'),
       (view.where || view.fileName) ? el('strong', { class: 'egd-portable-where', dir: 'auto' }, view.where || view.fileName) : null,
       note(view.encrypted ? '암호로 잠긴 파일입니다. 암호는 파일과 별도로 공유하세요.' : REVIEW_PLAIN_NOTE, view.encrypted ? 'copy' : 'warning'),
       view.warning ? note(view.warning, 'warning') : null,
       view.where ? buttons(action('reveal', '폴더에서 보기', () => reveal(view.where))) : null];
   } else if (step === 'results') {
     title = '검토 회신 기록';
-    content = [note(`‘${view.boardTitle}’ Board에 추가한 이 프로필의 회신입니다. 최근 요청 ${REVIEW_RECORD_LIMIT}개의 기록만 보관합니다.`),
+    content = [note(`‘${view.boardTitle}’ 보드에 추가한 이 프로필의 회신입니다. 최근 요청 ${REVIEW_RECORD_LIMIT}개의 기록만 보관합니다.`),
       !view.results?.length ? status('추가된 회신이 없습니다.') : el('ol', { class: 'egd-review-results' }, ...view.results.map(({ at, answer }) =>
         el('li', {}, el('time', {}, new Date(at).toLocaleString('ko-KR')), previewText('answer', answer))))];
   } else if (busy) {
     title = step === 'exporting' ? '검토 파일 만들기' : '검토 파일 열기';
-    content = [status(step === 'exporting' ? '이 기기에 파일을 만드는 중…' : '파일을 확인하는 중…')];
+    content = [status(step === 'exporting' ? '이 컴퓨터에 파일을 만드는 중…' : '파일을 확인하는 중…')];
   } else if (step === 'stopped') title = '검토 작업 중단됨';
   return { title, children: [el('header', { class: 'egd-store-panel-head' }, el('strong', {}, title),
     el('button', { type: 'button', class: 'egd-store-panel-close', disabled: step === 'exporting',
       'aria-label': busy ? '검토 작업 취소' : '검토 창 닫기', data: { testid: 'review-close', focusKey: 'close' }, onclick: onClose }, '×')),
-  view.boardTitle && ['request-draft', 'request-preview'].includes(step) ? note(`요청을 기록할 Board: ${view.boardTitle}`) : null,
+  view.boardTitle && ['request-draft', 'request-preview'].includes(step) ? note(`요청을 기록할 보드: ${view.boardTitle}`) : null,
   error ? el('p', { role: 'alert', class: 'egd-store-panel-status egd-portable-error', data: { testid: 'review-error' } }, error.text) : null,
   ...content].filter(Boolean) };
 }

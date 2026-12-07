@@ -102,7 +102,7 @@ test('consent + bound Board: each member reuses only its own earlier lines and t
     for (const [me, other] of [['sol', 'water'], ['water', 'sol']]) {
       const c = lastOf(w, me)
       assert.ok(c.hasSpeech, `${me} has a speech source in a consenting Board`)
-      assert.equal(c.loaded?.title, '이 Board에서 허용한 이 Agent의 최근 발언')
+      assert.equal(c.loaded?.title, '이 보드에서 허용한 이 Agent의 최근 발언')
       assert.ok(c.loaded.text.includes(SAYS[me]), `${me} reuses its own earlier answer`)
       assert.ok(c.loaded.text.includes('FIRST_Q'), 'and what the person said to it')
       assert.ok(!c.loaded.text.includes(SAYS[other]), `${me} never reuses ${other}'s answer as its own`)

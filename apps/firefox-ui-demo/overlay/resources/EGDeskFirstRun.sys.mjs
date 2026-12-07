@@ -97,7 +97,7 @@ export const FIRST_RUN_CALM_ONBOARDING_ATTR = 'data-egd-calm-onboarding';
 
 export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
   emptyFact: Object.freeze({
-    board: '비어 있는 Board',
+    board: '비어 있는 보드',
     memo: '아직 메모 없음',
     search: '일치하는 항목 없음',
     ontology: '기록된 기억 없음',
@@ -106,23 +106,23 @@ export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
   emptyCue: Object.freeze({
     board: '카드나 대화를 올려 시작하세요',
     memo: '메모를 적거나 @로 물어보세요',
-    search: '다른 검색어나 ⌘K 요청',
+    search: '다른 검색어를 입력하거나 ⌘K로 요청해 보세요',
     ontology: '대화가 쌓이면 여기에 나타납니다',
     chat: '첫 말을 입력해 시작하세요',
   }),
-  loadingLabel: '불러오는 중',
+  loadingLabel: COMMON_STATUS_COPY.loading,
   errorFact: Object.freeze({
     disconnected: '연결 끊김',
     permission: '권한 확인 필요',
     recovery: '복구 기록 확인 필요',
     auth: '로그인 확인 필요',
-    generic: '불러오지 못했습니다',
+    generic: '불러오기 실패',
   }),
   unlockLive: Object.freeze({
     workspaceTools: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools}가 열렸습니다`,
     engineControl: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.engineControl}이 열렸습니다`,
-    ontologyMap: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.ontologyMap}이 열렸습니다`,
-    diagnosticsDebug: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.diagnosticsDebug}가 열렸습니다`,
+    ontologyMap: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.ontologyMap}가 열렸습니다`,
+    diagnosticsDebug: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.diagnosticsDebug}이 열렸습니다`,
   }),
   searchSection: '도구 열기',
   searchTypeLabel: '도구',
@@ -131,7 +131,7 @@ export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
       id: 'terminal',
       group: 'workspaceTools',
       title: '터미널 열기',
-      subtitle: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools} · 새 터미널 창`,
+      subtitle: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools} · 새 터미널 카드`,
       keywords: Object.freeze(['터미널', 'terminal', 'term', '쉘', 'shell', '콘솔', 'console']),
     }),
     Object.freeze({
@@ -165,9 +165,9 @@ export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
     Object.freeze({
       id: 'desk-menu',
       group: 'diagnosticsDebug',
-      title: 'Desk 작업 메뉴',
+      title: '책상 작업 메뉴',
       subtitle: '진단 · 내보내기 · 가져오기',
-      keywords: Object.freeze(['desk 작업', '내보내기', '가져오기', 'export', 'import', '디버그', 'debug', '진단']),
+      keywords: Object.freeze(['책상 작업', 'desk 작업', '내보내기', '가져오기', 'export', 'import', '디버그', 'debug', '진단']),
     }),
     Object.freeze({
       id: 'settings',

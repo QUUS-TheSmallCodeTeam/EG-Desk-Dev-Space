@@ -343,18 +343,18 @@ export function createFileCardZone(deps) {
     if (runFile && !options.restore) { try { Object.assign(card.dataset, state.workSurfaceMark?.(runFile.target) || {}); } catch { /* the mark is optional */ } }
     if (!options.restore && !options.deferPresentation) revealPlacedCanvasCard(card, placement);
     card.dataset.testid = 'file-card';
-    card.setAttribute('aria-label', '파일 작업 창');
+    card.setAttribute('aria-label', '파일 카드');
     const title = el('strong', { class: 'egd-file-card-title', title: '파일' }, '파일');
     const badge = el('span', { class: 'egd-file-card-state', role: 'status', data: { testid: 'file-card-status' } }, '준비 중');
     shell.slots.identity.append(title, badge);
     const attachButton = el('button', { type: 'button', class: 'egd-file-chat-attach', disabled: 'true',
-      'aria-label': '현재 작업사본을 Chat에 첨부', data: { testid: 'file-chat-attach' }, onclick: (event) => {
+      'aria-label': '현재 작업사본을 대화에 첨부', data: { testid: 'file-chat-attach' }, onclick: (event) => {
         event.stopPropagation();
         const threadId = state.codex.activeThreadId;
-        if (!threadId || !getCodexThreadById(state.codex, threadId)) { boardNotice('채팅방을 먼저 선택해 주세요.'); return; }
+        if (!threadId || !getCodexThreadById(state.codex, threadId)) { boardNotice('대화방을 먼저 선택해 주세요.'); return; }
         if (!chatInputSourceForView(card)) { boardNotice('첨부할 작업사본을 먼저 열어 주세요.'); return; }
         openChatInputPanel(threadId, { viewIds: [card.id] });
-      } }, 'Chat에 첨부');
+      } }, '대화에 첨부');
     shell.slots.actions.appendChild(attachButton);
     const notice = el('div', { class: 'egd-file-card-notice', role: 'status', hidden: true, data: { testid: 'file-card-notice' } });
     const mount = el('div', { class: 'egd-file-card-mount' });
@@ -529,8 +529,8 @@ export function createFileCardZone(deps) {
             // Keep the Board link so a folder picked later is followed again.
             projectConnection = null; projectReference = null; rootNeedsReconnect = true;
             followNotice(next?.status === 'reconnect-required'
-              ? `${label}의 프로젝트 폴더를 다시 선택해야 합니다. 이 카드는 이전 폴더 내용을 보여 주지만 Board 프로젝트로 쓰지 않습니다.`
-              : `${label}의 프로젝트 폴더 연결이 해제되었습니다. 이 카드는 이전 폴더 내용을 보여 주지만 Board 프로젝트로 쓰지 않습니다.`);
+              ? `${label}의 프로젝트 폴더를 다시 선택해야 합니다. 이 카드는 이전 폴더 내용을 보여 주지만 보드 프로젝트로 쓰지 않습니다.`
+              : `${label}의 프로젝트 폴더 연결이 해제되었습니다. 이 카드는 이전 폴더 내용을 보여 주지만 보드 프로젝트로 쓰지 않습니다.`);
             publish(boundView.snapshot());
             return 'detached';
           }
@@ -541,7 +541,7 @@ export function createFileCardZone(deps) {
               event.stopPropagation();
               const verified = (await service.openProject({ boardId }).catch(() => null))?.project;
               if (verified?.status !== 'connected' || verified.projectId !== next.projectId || verified.rootId !== next.rootId) {
-                followNotice(`${label}의 프로젝트 폴더가 다시 바뀌었습니다. Board 메뉴에서 확인하세요.`); return;
+                followNotice(`${label}의 프로젝트 폴더가 다시 바뀌었습니다. 보드 메뉴에서 확인하세요.`); return;
               }
               const other = spawnFileCard({ openMode: 'new', project: verified, projectTarget: boundTarget });
               if (await other._fileReady) notice.hidden = true;
@@ -633,7 +633,7 @@ export function createFileCardZone(deps) {
           }
           runFileOrigin = location.rootOnly ? null : Object.freeze({ rootId: origin.rootId, fileId: view.snapshot().fileId });
           notice.replaceChildren(
-            el('p', {}, location.rootOnly ? '실행 폴더 · 이전 실행의 변경을 검토하려고 열었습니다. 지운 파일은 여기서 되살리지 않습니다.'
+            el('p', {}, location.rootOnly ? '실행 폴더 · 이전 실행의 변경을 검토하려고 열었습니다. 삭제한 파일은 여기서 되살리지 않습니다.'
               : '현재 파일 · 이전 실행의 출력에서 열었습니다. 당시 내용과 다를 수 있습니다.'),
             el('p', {}, location.rootOnly ? `폴더 · ${origin.displayPath}` : `경로 · ${location.path}`),
             el('details', {},

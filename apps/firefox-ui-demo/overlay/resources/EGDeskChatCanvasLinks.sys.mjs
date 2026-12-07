@@ -30,7 +30,7 @@ export function runWorkScreen(run, bindings, { busy = false, cancelled = null, c
     if (!best || rank >= best.rank) best = { rank, cardId, name: typeof card.name === 'string' ? card.name.trim() : '' };
   }
   if (!best) return null;
-  const title = `${best.name || 'Browser'} 창으로 화면 이동`;
+  const title = `${best.name || '브라우저'} 카드로 화면 이동`;
   return { cardId: best.cardId, label: WORK_SCREEN_LABEL, title, ariaLabel: `${WORK_SCREEN_LABEL} · ${title}` };
 }
 

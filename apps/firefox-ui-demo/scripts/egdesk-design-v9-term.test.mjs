@@ -34,8 +34,9 @@ const baseFile = (rel, commit = BASE_COMMIT) => {
 };
 const between = (text, a, b) => { const i = text.indexOf(a), j = text.indexOf(b, i); assert.ok(i >= 0 && j > i, a); return text.slice(i, j + b.length); };
 const JS_BEGIN = '// EGD-DESIGN-V9-TERM-BEGIN', JS_END = '// EGD-DESIGN-V9-TERM-END\n';
-const HELD_NONE = '이 Desk 창에 유지 요청이 없습니다.';
-const OLD_HINT = '유지 중인 Terminal에 다시 연결하거나 새 터미널을 열 수 있습니다.';
+const HELD_NONE = '이 책상 카드에 유지 요청이 없습니다.';
+const BASE_OLD_HINT = '유지 중인 Terminal에 다시 연결하거나 새 터미널을 열 수 있습니다.';
+const OLD_HINT = '유지 중인 터미널에 다시 연결하거나 새 터미널을 열 수 있습니다.';
 const NEW_HINT = '새 터미널을 열 수 있습니다.';
 
 test('V9-TERM is one marked block, the last one before the end of the look, every selector under the root class', () => {
@@ -87,8 +88,9 @@ test('the mark: look on and nothing held and the idle line only; facts are never
   assert.deepEqual(idle.heldPanel.dataset, {});
   // Every failure line the window can write goes through the marker: the reconnect path calls it in finally.
   assert.match(host, /finally \{ attaching = false; markHeldRest\(\); \}/);
-  assert.match(host, /: '이 Desk 창에 유지 요청이 없습니다\.';\n\s+markHeldRest\(\);/);
-  assert.equal(host.split(HELD_NONE).length - 1, 2, 'the idle line: once written, once compared');
+  assert.match(host, /: HELD_NONE_TEXT;\n\s+markHeldRest\(\);/);
+  assert.equal(host.split(HELD_NONE).length - 1, 1, 'the idle line is written once in HELD_NONE_TEXT');
+  assert.equal(host.split('HELD_NONE_TEXT').length - 1, 3, 'HELD_NONE_TEXT is defined once, compared once, and assigned once');
   assert.doesNotThrow(() => marker({ on: true, panel: false }).fn(), 'a window that started with a session has no box');
 });
 
@@ -147,12 +149,12 @@ test('frame words: one constant; the idle sentence follows the look, every other
 // ---- Look off: static comparison with the base, marked additions removed ----
 test('look off: each file minus the marked additions is byte-identical to the base commit', t => {
   const strip = {
-    [CSS]: text => text.replace('\n' + block + '\n', ''),
-    [HTML]: text => text.replace('\n    ' + frameBlock + '\n', ''),
-    [HOST]: text => text.replace('    ' + hostBlock, '').replace(/\n {6}markHeldRest\(\); \/\/ EGD-DESIGN-V9-TERM(?=\n)/g, '')
+    [CSS]: text => text.replace('\n' + between(text, BEGIN, END) + '\n', ''),
+    [HTML]: text => text.replace('\n    ' + between(text, '/* EGD-DESIGN-V9-TERM-FRAME-BEGIN', '/* EGD-DESIGN-V9-TERM-FRAME-END */') + '\n', ''),
+    [HOST]: text => text.replace('    ' + between(text, JS_BEGIN, JS_END), '').replace(/\n {6}markHeldRest\(\); \/\/ EGD-DESIGN-V9-TERM(?=\n)/g, '')
       .replace('finally { attaching = false; markHeldRest(); } // EGD-DESIGN-V9-TERM-FINALLY', 'finally { attaching = false; }'),
-    [INIT]: text => text.replace('  ' + initBlock, '').replace('\n      syncIdleHint(); // EGD-DESIGN-V9-TERM', '')
-      .replace('statusEl.textContent = idleHintText();', `statusEl.textContent = '${OLD_HINT}';`),
+    [INIT]: text => text.replace('  ' + between(text, JS_BEGIN, JS_END), '').replace('\n      syncIdleHint(); // EGD-DESIGN-V9-TERM', '')
+      .replace('statusEl.textContent = idleHintText();', `statusEl.textContent = '${BASE_OLD_HINT}';`),
   };
   for (const [rel, fn] of Object.entries(strip)) {
     const base = baseFile(rel), lane = baseFile(rel, LANE_COMMIT);

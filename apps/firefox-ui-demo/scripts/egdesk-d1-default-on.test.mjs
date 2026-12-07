@@ -70,7 +70,7 @@ test('D1: W1..W5 flags are enabled by default and immediately disabled by =off, 
   for (const onVal of [undefined, '', 'on', '1', 'true', 'ON', 'yes']) {
     assert.equal(isDefaultOnFlag(onVal), true, `expected ON for ${String(onVal)}`);
   }
-  for (const offVal of ['off', '0', 'false', 'OFF', 'False', 'FALSE', ' off ', ' 0 ', ' false ']) {
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', 'FALSE', ' NO ', 'Disabled', 'DISABLED', ' off ', ' 0 ', ' false ', ' disabled ']) {
     assert.equal(isDefaultOnFlag(offVal), false, `expected OFF for ${String(offVal)}`);
   }
 
@@ -82,7 +82,7 @@ test('D1: W1..W5 flags are enabled by default and immediately disabled by =off, 
     assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: 'true' }), { [cap]: true }, `${wave} =true must enable ${cap}`);
 
     // Explicit opt-out -> capability key omitted
-    for (const offVal of ['off', '0', 'false', 'OFF', 'False']) {
+    for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled']) {
       assert.deepEqual(
         evalCapabilitySpread(flag, cap, { [flag]: offVal }),
         {},
@@ -134,8 +134,8 @@ test('D1/W2: mapV2 coupling is on by default with W2, and both W2 and mapV2 turn
   assert.equal(defaultGraph.status, 200);
   assert.equal(defaultGraph.data.mapV2, true);
 
-  // Explicit W2 opt-out (=off, =0, =false): BOTH ontologyHumanMap capability AND mapV2 are OFF
-  for (const offVal of ['off', '0', 'false']) {
+  // Explicit W2 opt-out (=off, =0, =false, =no, =disabled): BOTH ontologyHumanMap capability AND mapV2 are OFF
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', ' NO ', 'Disabled']) {
     const env = { EGDESK_ONTOLOGY_HUMAN_MAP: offVal };
     assert.deepEqual(evalCapabilitySpread('EGDESK_ONTOLOGY_HUMAN_MAP', 'ontologyHumanMap', env), {});
     const offGraph = await queryGraph(env);
@@ -143,10 +143,12 @@ test('D1/W2: mapV2 coupling is on by default with W2, and both W2 and mapV2 turn
     assert.equal('mapV2' in offGraph.data, false, `mapV2 must stay off for EGDESK_ONTOLOGY_HUMAN_MAP=${offVal}`);
   }
 
-  // Explicit MAP_V2=off still suppresses mapV2 even under default-on W2
-  const mapV2Blocked = await queryGraph({ EGDESK_ONTOLOGY_MAP_V2: 'off' });
-  assert.equal(mapV2Blocked.status, 200);
-  assert.equal('mapV2' in mapV2Blocked.data, false);
+  // Explicit MAP_V2 opt-out still suppresses mapV2 even under default-on W2
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', ' NO ', 'Disabled']) {
+    const mapV2Blocked = await queryGraph({ EGDESK_ONTOLOGY_MAP_V2: offVal });
+    assert.equal(mapV2Blocked.status, 200);
+    assert.equal('mapV2' in mapV2Blocked.data, false, `mapV2 must stay off for EGDESK_ONTOLOGY_MAP_V2=${offVal}`);
+  }
 
   // Explicit MAP_V2=on with W2=off keeps mapV2 on while W2 human map stays off
   assert.deepEqual(

@@ -200,7 +200,7 @@ export function createChatRunResultView({ document, run, activity, fetchJson, is
           if (!stillCurrent(identity)) return
           completedOpening = opened?.status === 'opened'
           notice.textContent = opened?.status === 'opened'
-            ? '별도 파일 창에서 현재 파일을 열었습니다. 아래 보관된 출력은 당시 기록입니다.'
+            ? '별도 파일 카드에서 현재 파일을 열었습니다. 아래 보관된 출력은 당시 기록입니다.'
             : '현재 파일을 열지 못했습니다. 보관된 출력은 유지됩니다. 실행의 현재 연결을 확인해 주세요.'
         } catch { failed() }
         finally {

@@ -30,10 +30,10 @@ test('rail rows: the Board being worked in is current, other open Boards are mar
   assert.deepEqual({ current: byId.a.current, open: byId.a.open }, { current: false, open: true });
   assert.deepEqual({ current: byId.b.current, open: byId.b.open }, { current: false, open: false });
   assert.deepEqual({ current: byId.c.current, open: byId.c.open }, { current: true, open: true });
-  assert.equal(byId.a.ariaLabel, 'Board 견적 검토로 이동');
-  assert.equal(byId.b.ariaLabel, 'Board 회의 준비 열기');
-  assert.equal(byId.c.ariaLabel, 'Board 자료 정리, 지금 작업 중');
-  assert.equal(byId.a.tooltip, '견적 검토 · Canvas에 열려 있음 · 항목 3개');
+  assert.equal(byId.a.ariaLabel, '보드 견적 검토로 이동');
+  assert.equal(byId.b.ariaLabel, '보드 회의 준비 열기');
+  assert.equal(byId.c.ariaLabel, '보드 자료 정리, 지금 작업 중');
+  assert.equal(byId.a.tooltip, '견적 검토 · 캔버스에 열려 있음 · 항목 3개');
   assert.equal(byId.b.tooltip, '회의 준비 · 항목 0개');
   assert.equal(byId.c.tooltip, '자료 정리 · 지금 작업 중 · 저장 안 됨 · 항목 1개');
 });
@@ -44,7 +44,7 @@ test('rail rows: an active Board that is not open on the Canvas is not shown as 
 });
 
 test('rail rows: blank or missing names fall back to Board, and bad input gives an empty rail', () => {
-  assert.deepEqual(boardRailRows([entry('a', '   '), entry('b', null)]).map(row => row.label), ['Board', 'Board']);
+  assert.deepEqual(boardRailRows([entry('a', '   '), entry('b', null)]).map(row => row.label), ['보드', '보드']);
   assert.deepEqual(boardRailRows(null), []);
   assert.deepEqual(boardRailRows([null, { title: 'no id', saved: true }]), []);
 });
@@ -80,20 +80,20 @@ test('rail keyboard: arrows step and stop at the ends, Home/End jump, other keys
 
 test('Board list: with nothing saved and no search it says so and offers 새 Board and 가져오기', () => {
   assert.deepEqual(boardListEmptyState({ total: 0, query: '', filter: 'all', canImport: true }),
-    { kind: 'none-saved', message: '저장한 Board가 없습니다', actions: ['new', 'import'] });
+    { kind: 'none-saved', message: '저장한 보드가 없습니다', actions: ['new', 'import'] });
   assert.deepEqual(boardListEmptyState({ total: 0, query: '  ', filter: 'recent', canImport: false }),
-    { kind: 'none-saved', message: '저장한 Board가 없습니다', actions: ['new'] });
+    { kind: 'none-saved', message: '저장한 보드가 없습니다', actions: ['new'] });
 });
 
 test('Board list: a search or a filter with no match keeps its own words and offers no start buttons', () => {
   assert.deepEqual(boardListEmptyState({ total: 0, query: '견적', filter: 'all', canImport: true }),
-    { kind: 'no-match', message: '검색 결과가 없습니다.', actions: [] });
+    { kind: 'no-match', message: '검색 결과가 없습니다', actions: [] });
   assert.deepEqual(boardListEmptyState({ total: 3, query: '견적', filter: 'closed', canImport: true }),
-    { kind: 'no-match', message: '검색 결과가 없습니다.', actions: [] });
+    { kind: 'no-match', message: '검색 결과가 없습니다', actions: [] });
   assert.deepEqual(boardListEmptyState({ total: 3, query: '', filter: 'closed', canImport: true }),
-    { kind: 'filter-empty', message: '닫은 Board가 없습니다', actions: [] });
+    { kind: 'filter-empty', message: '닫은 보드가 없습니다', actions: [] });
   assert.deepEqual(boardListEmptyState({ total: 3, query: '', filter: 'recent', canImport: true }),
-    { kind: 'filter-empty', message: '최근에 쓴 Board가 없습니다', actions: [] });
+    { kind: 'filter-empty', message: '최근에 쓴 보드가 없습니다', actions: [] });
 });
 
 // ----------------------------------------------------------- empty Canvas hint
@@ -109,16 +109,16 @@ test('empty Canvas hint: shows only while the Canvas holds nothing, and comes ba
 test('empty Canvas hint: three equal cues point up, left and down — never right — in Korean, without a call to action', () => {
   const { cues } = emptyCanvasHint({ savedBoards: 2 });
   assert.deepEqual(cues.map(cue => [cue.id, cue.direction]), [['search', 'up'], ['board', 'left'], ['dock', 'down']]);
-  assert.deepEqual(cues.map(cue => cue.text), ['⌘K 검색 또는 AI에게 요청', '왼쪽에서 저장한 Board 열기', '아래 Dock에서 채팅과 창 열기']);
+  assert.deepEqual(cues.map(cue => cue.text), ['⌘K 검색 또는 AI에게 요청', '왼쪽에서 저장한 보드 열기', '아래 Dock에서 대화와 카드 열기']);
   for (const cue of cues) {
-    assert.doesNotMatch(cue.text.replace(/Board|Dock|AI/g, ''), /[A-Za-z]{2,}/, 'only product nouns stay in English');
+    assert.doesNotMatch(cue.text.replace(/Dock|AI/g, ''), /[A-Za-z]{2,}/, 'only product nouns stay in English');
     assert.doesNotMatch(cue.text, /시작하|환영|클릭|눌러|오른쪽|[!]/);
     assert.doesNotMatch(cue.text, /\p{Extended_Pictographic}/u);
   }
 });
 
 test('empty Canvas hint: with no saved Board the left cue names what the rail really offers', () => {
-  assert.equal(emptyCanvasHint({ savedBoards: 0 }).cues[1].text, '왼쪽 +에서 새 Board 만들기');
+  assert.equal(emptyCanvasHint({ savedBoards: 0 }).cues[1].text, '왼쪽 +에서 새 보드 만들기');
   assert.equal(emptyCanvasHint({ shortcut: 'Ctrl+K' }).cues[0].text, 'Ctrl+K 검색 또는 AI에게 요청');
 });
 
@@ -213,7 +213,7 @@ test('left rail: the fake presets are gone and the rail lists the saved Boards u
   assert.equal(chips[0].dataset.open, 'true');
   assert.equal(chips[1].attrs['aria-current'], undefined);
   assert.doesNotMatch(chips[1].attrs.class, /egd-bag-chip-active/);
-  assert.equal(chips[1].attrs['aria-label'], 'Board 회의 준비 열기');
+  assert.equal(chips[1].attrs['aria-label'], '보드 회의 준비 열기');
   assert.equal(chips[1].attrs.title, '회의 준비 · 항목 0개');
 });
 
@@ -223,8 +223,8 @@ test('left rail: a Board row opens that Board through the existing open action, 
   assert.deepEqual(h.calls.opened, ['b']);
   const add = h.bag.byClass('egd-bag-add');
   assert.equal(add.length, 1);
-  assert.equal(add[0].attrs['aria-label'], '새 Board');
-  assert.equal(add[0].attrs.title, '새 Board');
+  assert.equal(add[0].attrs['aria-label'], '새 보드');
+  assert.equal(add[0].attrs.title, '새 보드');
   add[0].click();
   assert.equal(h.calls.created, 1);
   h.bag.byClass('egd-bag-file')[0].click();
@@ -298,9 +298,9 @@ test('left rail: Desk is a button that opens the existing Board list and says wh
   assert.equal(desk.length, 1);
   assert.equal(desk[0].tag, 'button');
   assert.equal(desk[0].attrs.type, 'button');
-  assert.equal(desk[0].textContent, 'Desk');
-  assert.equal(desk[0].attrs.title, 'Board 목록');
-  assert.equal(desk[0].attrs['aria-label'], 'Desk · Board 목록');
+  assert.equal(desk[0].textContent, '책상');
+  assert.equal(desk[0].attrs.title, '보드 목록');
+  assert.equal(desk[0].attrs['aria-label'], '책상 · 보드 목록');
   assert.equal(desk[0].attrs['aria-expanded'], 'false');
   desk[0].click();
   assert.equal(h.calls.listToggles, 1);
@@ -397,7 +397,7 @@ test('empty Canvas hint DOM: one decorative layer with three cues, shown on an e
   assert.equal(h.hint.dataset.visible, 'true');
   const cues = h.hint.byClass('egd-canvas-hint-cue');
   assert.deepEqual(cues.map(cue => cue.dataset.cue), ['search', 'board', 'dock']);
-  assert.deepEqual(cues.map(cue => cue.textContent), ['⌘K 검색 또는 AI에게 요청', '왼쪽에서 저장한 Board 열기', '아래 Dock에서 채팅과 창 열기']);
+  assert.deepEqual(cues.map(cue => cue.textContent), ['⌘K 검색 또는 AI에게 요청', '왼쪽에서 저장한 보드 열기', '아래 Dock에서 대화와 카드 열기']);
   assert.equal(h.hint.all().filter(node => node.tag === 'button' || node.tag === 'a' || node.listeners?.click).length, 0, 'nothing in it can be pressed');
   assert.equal(h.hint.all().filter(node => node.tag === 'svg').length, 3, 'each cue carries its direction mark');
 });
@@ -409,7 +409,7 @@ test('empty Canvas hint DOM: the first View hides it, an emptied Canvas brings i
   assert.deepEqual(h.layerObservers[0].options, { childList: true });
   h.layerObservers[0].callback();
   assert.equal(h.hint.dataset.visible, 'true');
-  assert.equal(h.hint.byClass('egd-canvas-hint-cue')[1].textContent, '왼쪽 +에서 새 Board 만들기');
+  assert.equal(h.hint.byClass('egd-canvas-hint-cue')[1].textContent, '왼쪽 +에서 새 보드 만들기');
   h.live.cards = 1;
   const reads = h.live.storeReads;
   h.layerObservers[0].callback();
@@ -426,7 +426,7 @@ test('empty Canvas hint DOM: the first View hides it, an emptied Canvas brings i
   h.live.shapes = 0; h.live.saved = 2;
   h.layerObservers[0].callback();
   assert.equal(h.hint.dataset.visible, 'true');
-  assert.equal(h.hint.byClass('egd-canvas-hint-cue')[1].textContent, '왼쪽에서 저장한 Board 열기', 'the left cue follows what the rail offers now');
+  assert.equal(h.hint.byClass('egd-canvas-hint-cue')[1].textContent, '왼쪽에서 저장한 보드 열기', 'the left cue follows what the rail offers now');
 });
 
 test('empty Canvas hint CSS: pencil-light, unclickable, 400ms fade that is instant under reduced motion', () => {
@@ -454,18 +454,18 @@ test('Board list panel: the empty list uses the empty-state words and wires 새 
   const none = make({ agenda: { switcherQuery: '', switcherFilter: 'all' } }, 0);
   assert.match(none.attrs.class, /\begd-agenda-switch-empty\b/);
   assert.equal(none.dataset.kind, 'none-saved');
-  assert.equal(none.byClass('egd-agenda-switch-empty-text')[0].textContent, '저장한 Board가 없습니다');
+  assert.equal(none.byClass('egd-agenda-switch-empty-text')[0].textContent, '저장한 보드가 없습니다');
   const buttons = none.all().filter(node => node.tag === 'button');
-  assert.deepEqual(buttons.map(button => button.textContent), ['새 Board', '가져오기']);
+  assert.deepEqual(buttons.map(button => button.textContent), ['새 보드', '가져오기']);
   buttons[0].click();
   assert.deepEqual(calls, { created: 1, imported: 0, closed: 0 });
   buttons[1].click();
   assert.deepEqual(calls, { created: 1, imported: 1, closed: 1 }, 'the import sheet replaces the Board list');
-  assert.deepEqual(make({ agenda: { switcherQuery: '', switcherFilter: 'all' } }, 0, false).all().filter(node => node.tag === 'button').map(button => button.textContent), ['새 Board']);
+  assert.deepEqual(make({ agenda: { switcherQuery: '', switcherFilter: 'all' } }, 0, false).all().filter(node => node.tag === 'button').map(button => button.textContent), ['새 보드']);
   const search = make({ agenda: { switcherQuery: '견적', switcherFilter: 'all' } }, 0);
-  assert.equal(search.textContent, '검색 결과가 없습니다.');
+  assert.equal(search.textContent, '검색 결과가 없습니다');
   assert.equal(search.all().filter(node => node.tag === 'button').length, 0);
-  assert.equal(make({ agenda: { switcherQuery: '', switcherFilter: 'closed' } }, 2).textContent, '닫은 Board가 없습니다');
+  assert.equal(make({ agenda: { switcherQuery: '', switcherFilter: 'closed' } }, 2).textContent, '닫은 보드가 없습니다');
   assert.match(declaration('renderAgendaSwitcherPanel'), /\.\.\.\(rows\.length \? rows : \[agendaSwitcherEmptyState\(counts\.all\)\]\),/);
 });
 

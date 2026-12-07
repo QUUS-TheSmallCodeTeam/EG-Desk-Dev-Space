@@ -8,6 +8,8 @@
 // Privacy boundary (CU-01): rows carry app names, bundle ids, pids, counts,
 // epochs and times only. Nothing here reads or shows screenshots, window
 // titles, typed text, keys or coordinates; unknown row fields are dropped.
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+
 export const HOST_ACTIVITY_PATH = '/host/activity';
 export const HOST_CONTROL_PATH = '/host/control';
 export const HOST_ACTIVITY_ROW_LIMIT = 200;
@@ -18,44 +20,63 @@ const text = (value, max = 128) => typeof value === 'string' ? value.trim().slic
 const int = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const BUNDLE_ID = /^[A-Za-z0-9.-]{1,255}$/;
 
+export const HOST_ACTIVITY_COPY = Object.freeze({
+  factLease: '입력 권한',
+  factGate: '조작 잠금',
+  factAgent: '화면 감시',
+  diagnosticsSummary: '진단 정보',
+  epochLabel: epoch => `차례 ${epoch}`,
+  epochUnknown: '차례 모름',
+  leaseUnknown: '입력 권한 상태 모름',
+  leaseRowPrefix: label => `입력 권한: ${label}`,
+  gateOpen: '조작 허용됨',
+  gateClosed: '조작 잠김',
+  stopHint: '모든 Agent 입력을 끊고 조작을 잠급니다. 보내지 않은 동작은 버립니다.',
+  handBackNeedMonitorHint: '화면 감시가 연결되어 있어야 조작 잠금을 해제할 수 있습니다.',
+  handBackHint: '현재 상태로 Agent에게 다시 넘깁니다.',
+  staleEpochError: '그 사이 입력 권한 상태가 바뀌었습니다. 새 상태를 확인한 뒤 다시 눌러 주세요.',
+  noHeartbeatResult: '화면 감시 연결이 없어 돌려주지 못했습니다. 조작은 잠겨 있습니다.',
+  gateBlockedResult: '조작 잠금을 해제할 수 없어 돌려주지 못했습니다. 새 상태를 확인한 뒤 다시 눌러 주세요.',
+});
+
 export const HOST_CONTROLLER_LABELS = Object.freeze({
   'egdesk-agent': { label: 'EG-Desk Agent가 조작 중', tone: 'agent' },
   'codex-computer-use': { label: 'Codex 컴퓨터 조작 중', tone: 'codex' },
   person: { label: '사람이 사용 중', tone: 'person' },
   none: { label: '조작하는 쪽 없음', tone: 'idle' },
 });
-const LEASE_LABELS = { ready: '입력권 비어 있음', user: '사람이 사용 중', ai: 'Agent가 입력권을 가짐', unavailable: 'Agent 입력 막힘' };
-const LEASE_REASON_LABELS = { monitor: '입력 감시 없음', guard: '입력 게이트 닫힘', stopped: '중지됨' };
+const LEASE_LABELS = Object.freeze({ ready: '입력 권한 없음', user: '사람이 사용 중', ai: 'Agent가 입력 권한을 가짐', unavailable: 'Agent 입력 막힘' });
+const LEASE_REASON_LABELS = Object.freeze({ monitor: '입력 감시 없음', guard: HOST_ACTIVITY_COPY.gateClosed, stopped: '중지됨' });
 export const HOST_GATE_REASON_LABELS = Object.freeze({
   initial: '아직 열지 않음',
-  'heartbeat-missing': '관찰 도우미 신호 없음',
-  'heartbeat-stale': '관찰 도우미 신호 늦음',
-  'heartbeat-replay': '관찰 도우미 신호 이상',
-  'unknown-state': '알 수 없는 입력권 상태',
+  'heartbeat-missing': '화면 감시 연결 없음',
+  'heartbeat-stale': '화면 감시 응답 지연',
+  'heartbeat-replay': '화면 감시 신호 이상',
+  'unknown-state': '알 수 없는 입력 권한 상태',
   'stop-request': '중지 요청',
   'emergency-stop': '긴급 중지 키',
   error: '확인 오류',
 });
-const AGENT_LABELS = {
-  idle: '관찰 도우미 대기', starting: '관찰 도우미 시작 중', ready: '관찰 중 · 입력 없음', restarting: '관찰 도우미 다시 시작 중',
-  stopped: '관찰 도우미 멈춤', failed: '관찰 도우미 시작 실패', unavailable: '관찰 도우미를 쓸 수 없음', unknown: '관찰 도우미 상태 모름',
-};
-const AGENT_CODE_LABELS = {
-  HOST_AGENT_UNSUPPORTED: '이 컴퓨터는 macOS가 아니라 관찰 도우미를 쓸 수 없습니다.',
-  HOST_AGENT_EXECUTABLE: '관찰 도우미(egdesk-helper)가 아직 빌드되지 않았습니다.',
-  HOST_AGENT_FAILED: '관찰 도우미가 여러 번 멈춰 다시 시작하지 않습니다.',
-};
-const COMMAND_PHASES = {
+const AGENT_LABELS = Object.freeze({
+  idle: '화면 감시 대기', starting: '화면 감시 시작 중', ready: '화면 감시 중 · 입력 없음', restarting: '화면 감시 다시 시작 중',
+  stopped: '화면 감시 멈춤', failed: '화면 감시 시작 실패', unavailable: '화면 감시를 쓸 수 없음', unknown: '화면 감시 상태 모름',
+});
+const AGENT_CODE_LABELS = Object.freeze({
+  HOST_AGENT_UNSUPPORTED: '이 컴퓨터는 macOS가 아니라 화면 감시를 쓸 수 없습니다.',
+  HOST_AGENT_EXECUTABLE: '화면 감시 프로그램(egdesk-helper)이 아직 빌드되지 않았습니다.',
+  HOST_AGENT_FAILED: '화면 감시가 여러 번 멈춰 다시 시작하지 않습니다.',
+});
+const COMMAND_PHASES = Object.freeze({
   dispatched: '동작 보냄', 'not-dispatched': '동작 보내지 않음', finished: '동작 끝', preempted: '동작 중단됨',
   unknown: '동작 결과 모름', cleanup: '눌린 키·버튼 정리',
-};
+});
 export const HOST_ACTION_LABELS = Object.freeze({
   pause: '일시중지 · 내가 쓰기', stop: '모두 중지', stopApp: '이 앱만 중지', handBack: 'Agent에게 돌려주기',
 });
 export const HOST_ACTIVITY_NOTES = Object.freeze({
   privacy: '화면, 창 제목, 입력한 글자는 저장하거나 보여 주지 않습니다. 앱 이름·번호·횟수와 시각만 표시합니다.',
   codexDisplayOnly: 'Codex가 조작하는 중에 사람이 손대도 자동으로 멈추지 않고 표시만 합니다. 멈추려면 [일시중지]나 [모두 중지]를 누르세요.',
-  observeOnly: '지금 관찰 도우미는 입력을 보내지 않고 입력 감시도 없어 EG-Desk Agent의 입력은 계속 막혀 있습니다.',
+  observeOnly: '지금 화면 감시는 입력을 보내지 않고 입력 감시도 없어 EG-Desk Agent의 입력은 계속 막혀 있습니다.',
   chord: '긴급 중지 키 Ctrl+Alt+Shift+.는 입력 모니터링 권한이 필요해 아직 연결되지 않았습니다. 지금은 [모두 중지]를 쓰세요.',
 });
 
@@ -163,7 +184,9 @@ export function reduceHostActivityEvent(state, event) {
 
 function rowView(row, formatTime) {
   const time = formatTime(row.at);
-  const view = (title, detail = null, tone = 'default') => ({ id: `host-row-${row.seq}`, kind: row.kind, time, title, detail, tone });
+  const view = (title, detail = null, tone = 'default', diagnostic = null) => ({
+    id: `host-row-${row.seq}`, kind: row.kind, time, title, detail, tone, ...(diagnostic ? { diagnostic } : {}),
+  });
   switch (row.kind) {
     case 'front-app': {
       const parts = [];
@@ -176,16 +199,16 @@ function rowView(row, formatTime) {
     case 'codex-computer':
       return view(row.active ? `Codex 컴퓨터 조작 시작 · ${row.calls}번째` : `Codex 컴퓨터 조작 끝 · 모두 ${row.calls}번`, null, 'codex');
     case 'control': {
-      const epoch = row.epoch !== null ? `차례 ${row.epoch}` : null;
-      if (row.event === 'state') return view(`입력권: ${LEASE_LABELS[row.state] ?? '알 수 없음'}`, epoch, row.state === 'ai' ? 'agent' : 'default');
-      if (row.event === 'yielded') return view(row.reason === 'user-request' ? '일시중지 · 사람에게 넘김' : '사람이 손대서 Agent가 양보함', epoch, 'person');
+      const epoch = row.epoch !== null ? HOST_ACTIVITY_COPY.epochLabel(row.epoch) : null;
+      if (row.event === 'state') return view(HOST_ACTIVITY_COPY.leaseRowPrefix(LEASE_LABELS[row.state] ?? '알 수 없음'), null, row.state === 'ai' ? 'agent' : 'default', epoch);
+      if (row.event === 'yielded') return view(row.reason === 'user-request' ? '일시중지 · 사람에게 넘김' : '사람이 손대서 Agent가 양보함', null, 'person', epoch);
       if (row.event === 'stopped') {
         const what = row.scope === 'app' ? `${row.app ?? '앱'} 중지` : '모든 Agent 입력 중지';
-        const detail = [`보내지 않은 동작 ${row.notDispatched}개`, row.inFlight ? `진행 중이던 동작 ${row.inFlight}개 정리` : null, epoch].filter(Boolean).join(' · ');
-        return view(what, detail, 'danger');
+        const detail = [`보내지 않은 동작 ${row.notDispatched}개`, row.inFlight ? `진행 중이던 동작 ${row.inFlight}개 정리` : null].filter(Boolean).join(' · ') || null;
+        return view(what, detail, 'danger', epoch);
       }
       const reason = row.reason ? HOST_GATE_REASON_LABELS[row.reason] ?? null : null;
-      return view(row.state === 'open' ? '입력 게이트 열림' : '입력 게이트 닫힘', [reason, epoch].filter(Boolean).join(' · ') || null, row.state === 'open' ? 'agent' : 'danger');
+      return view(row.state === 'open' ? HOST_ACTIVITY_COPY.gateOpen : HOST_ACTIVITY_COPY.gateClosed, reason, row.state === 'open' ? 'agent' : 'danger', epoch);
     }
     case 'command': {
       const detail = [row.app, row.steps !== null ? `입력 ${row.steps}번` : null, row.code].filter(Boolean).join(' · ');
@@ -201,22 +224,22 @@ function rowView(row, formatTime) {
  */
 export function hostActivityView(state, { connected = true, formatTime = at => new Date(at).toLocaleTimeString('ko-KR') } = {}) {
   if (!state) {
-    return { status: connected ? 'loading' : 'offline', title: connected ? '불러오는 중…' : '연결이 끊겼습니다',
+    return { status: connected ? 'loading' : 'offline', title: connected ? COMMON_STATUS_COPY.loading : '연결이 끊겼습니다',
       controller: null, target: null, lease: null, gate: null, agent: null, rows: [], actions: [], notes: [HOST_ACTIVITY_NOTES.privacy] };
   }
   const { lease, gate, agent } = state;
   const controller = HOST_CONTROLLER_LABELS[state.controller] ?? HOST_CONTROLLER_LABELS.none;
   const leaseView = lease ? {
-    label: lease.state ? LEASE_LABELS[lease.state] : '입력권 상태 모름',
+    label: lease.state ? LEASE_LABELS[lease.state] : HOST_ACTIVITY_COPY.leaseUnknown,
     epoch: lease.epoch,
-    epochLabel: lease.epoch !== null ? `차례 ${lease.epoch}` : '차례 모름',
+    epochLabel: lease.epoch !== null ? HOST_ACTIVITY_COPY.epochLabel(lease.epoch) : HOST_ACTIVITY_COPY.epochUnknown,
     reasons: lease.reasons.map(reason => LEASE_REASON_LABELS[reason]),
     yielded: lease.yielded,
     stoppedApps: lease.stoppedApps,
   } : null;
   const gateView = gate ? {
     open: gate.state === 'open',
-    label: gate.state === 'open' ? '입력 게이트 열림' : '입력 게이트 닫힘',
+    label: gate.state === 'open' ? HOST_ACTIVITY_COPY.gateOpen : HOST_ACTIVITY_COPY.gateClosed,
     reason: gate.state === 'open' ? null : gate.reason ? HOST_GATE_REASON_LABELS[gate.reason] : null,
     epoch: gate.epoch,
   } : null;
@@ -239,9 +262,9 @@ export function hostActivityView(state, { connected = true, formatTime = at => n
     { id: 'stopApp', label: HOST_ACTION_LABELS.stopApp, tone: 'default', enabled: live && Boolean(target?.bundleId),
       hint: target ? `${target.label}에 대한 Agent 동작만 멈춥니다.` : '앞 앱을 알 수 없어 쓸 수 없습니다.' },
     { id: 'stop', label: HOST_ACTION_LABELS.stop, tone: 'danger', enabled: live,
-      hint: '모든 Agent 입력을 끊고 입력 게이트를 닫습니다. 보내지 않은 동작은 버립니다.' },
+      hint: HOST_ACTIVITY_COPY.stopHint },
     { id: 'handBack', label: HOST_ACTION_LABELS.handBack, tone: 'primary', enabled: Boolean(handBackReady),
-      hint: gate?.state === 'closed' && !agent?.alive ? '관찰 도우미가 살아 있어야 입력 게이트를 다시 열 수 있습니다.' : '지금 보이는 차례 번호로 Agent에게 다시 넘깁니다.' },
+      hint: gate?.state === 'closed' && !agent?.alive ? HOST_ACTIVITY_COPY.handBackNeedMonitorHint : HOST_ACTIVITY_COPY.handBackHint },
   ];
   const notes = [HOST_ACTIVITY_NOTES.privacy, HOST_ACTIVITY_NOTES.codexDisplayOnly];
   if (agent && !agent.inputMonitor) notes.push(HOST_ACTIVITY_NOTES.observeOnly);
@@ -313,7 +336,7 @@ export function createEmergencyStopShortcut({ post, notify = () => {} } = {}) {
 /** Korean text for a failed control request. */
 export function hostControlErrorText(error) {
   const code = typeof error?.code === 'string' ? error.code : '';
-  if (code === 'HOST_CONTROL_STALE_EPOCH') return '그 사이 입력권 상태가 바뀌었습니다. 새 상태를 확인한 뒤 다시 눌러 주세요.';
+  if (code === 'HOST_CONTROL_STALE_EPOCH') return HOST_ACTIVITY_COPY.staleEpochError;
   if (code === 'HOST_CONTROL_INVALID_TARGET') return '중지할 앱을 알 수 없습니다.';
   return '요청을 보내지 못했습니다. 연결을 확인한 뒤 다시 눌러 주세요.';
 }
@@ -321,8 +344,8 @@ export function hostControlErrorText(error) {
 /** Korean text for a control answer the bridge accepted. */
 export function hostControlResultText(action, result) {
   if (action === 'handBack') {
-    if (result?.gateCode === 'INPUT_GATE_NO_HEARTBEAT') return '관찰 도우미 신호가 없어 돌려주지 못했습니다. 입력 게이트는 닫혀 있습니다.';
-    if (result?.gateCode) return '입력 게이트를 열 수 없어 돌려주지 못했습니다. 새 상태를 확인한 뒤 다시 눌러 주세요.';
+    if (result?.gateCode === 'INPUT_GATE_NO_HEARTBEAT') return HOST_ACTIVITY_COPY.noHeartbeatResult;
+    if (result?.gateCode) return HOST_ACTIVITY_COPY.gateBlockedResult;
     if (result?.ok === false) return result.code === 'INPUT_HELD' ? '키나 버튼이 눌려 있어 아직 돌려줄 수 없습니다.' : '돌려주지 못했습니다.';
     return 'Agent에게 돌려줬습니다.';
   }
@@ -349,7 +372,7 @@ export function createEGDeskHostActivityView({ document } = {}) {
     return node;
   };
   const element = make('section', 'egd-host-activity', undefined, 'host-activity');
-  element.setAttribute('aria-label', 'Desk 밖 조작');
+  element.setAttribute('aria-label', 'EG-Desk 밖 조작');
   let listeners = [];
   const clear = () => {
     for (const [node, listener] of listeners) node.removeEventListener('click', listener);
@@ -370,9 +393,9 @@ export function createEGDeskHostActivityView({ document } = {}) {
     const facts = make('div', 'egd-host-activity-facts');
     if (view?.controller) facts.append(fact('지금 조작', view.controller.label, view.codex, 'host-activity-controller', view.controller.tone));
     facts.append(fact('대상 앱', view?.target?.label ?? '알 수 없음', view?.target?.sub ?? null, 'host-activity-target'));
-    if (view?.lease) facts.append(fact('입력권', view.lease.label, [view.lease.epochLabel, ...view.lease.reasons].join(' · '), 'host-activity-lease'));
-    if (view?.gate) facts.append(fact('입력 게이트', view.gate.label, [view.gate.reason, view.gate.epoch !== null ? `차례 ${view.gate.epoch}` : null].filter(Boolean).join(' · ') || null, 'host-activity-gate', view.gate.open ? 'agent' : 'danger'));
-    if (view?.agent) facts.append(fact('관찰 도우미', view.agent.label, view.agent.detail, 'host-activity-agent'));
+    if (view?.lease) facts.append(fact(HOST_ACTIVITY_COPY.factLease, view.lease.label, view.lease.reasons.join(' · ') || null, 'host-activity-lease'));
+    if (view?.gate) facts.append(fact(HOST_ACTIVITY_COPY.factGate, view.gate.label, view.gate.reason || null, 'host-activity-gate', view.gate.open ? 'agent' : 'danger'));
+    if (view?.agent) facts.append(fact(HOST_ACTIVITY_COPY.factAgent, view.agent.label, view.agent.detail, 'host-activity-agent'));
     element.append(facts);
     if (view?.actions?.length) {
       const bar = make('div', 'egd-host-activity-actions');
@@ -409,6 +432,18 @@ export function createEGDeskHostActivityView({ document } = {}) {
     }
     if (!view?.rows?.length) list.append(make('li', 'egd-host-activity-empty', '아직 기록이 없습니다.'));
     element.append(list);
+    const diagLines = [];
+    if (view?.lease?.epochLabel) diagLines.push(`${HOST_ACTIVITY_COPY.factLease}: ${view.lease.epochLabel}`);
+    if (view?.gate && view.gate.epoch !== null) diagLines.push(`${HOST_ACTIVITY_COPY.factGate}: ${HOST_ACTIVITY_COPY.epochLabel(view.gate.epoch)}`);
+    for (const row of view?.rows ?? []) {
+      if (row.diagnostic) diagLines.push(`${row.time} · ${row.title} · ${row.diagnostic}`);
+    }
+    if (diagLines.length) {
+      const diag = make('details', 'egd-host-activity-diagnostics', undefined, 'host-activity-diagnostics');
+      diag.append(make('summary', 'egd-host-activity-diagnostics-summary', HOST_ACTIVITY_COPY.diagnosticsSummary));
+      for (const line of diagLines) diag.append(make('div', 'egd-host-activity-diagnostics-line', line));
+      element.append(diag);
+    }
     for (const note of view?.notes ?? []) element.append(make('p', 'egd-host-activity-note', note, 'host-activity-note'));
   }
   return { element, update, dispose: clear };

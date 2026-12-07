@@ -1,6 +1,8 @@
 // Pure surface state. No browser, filesystem, network, or execution side effects.
 // Browser-first is a camera pose on the actual Desk, not a second surface mode.
-import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { BRIDGE_PROGRAM_NAME, COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { withRo } from './EGDeskPlaceNav.sys.mjs';
+import { CARD_KIND_LABELS } from './EGDeskDockLayout.sys.mjs';
 import { TIME_SLICE_LABELS } from './EGDeskPlaceTopics.sys.mjs';
 
 export function initialSurfaceMode() { return 'desk'; }
@@ -85,6 +87,21 @@ export function surfaceProximityClusters(items, distance = 42) {
     if (members.length > 1) groups.push(members);
   }
   return groups;
+}
+
+export function surfaceSemanticAccessibleLabel({
+  identity = '', typeLabel = '화면', marker = null, briefingReading = false, partial = '',
+} = {}) {
+  const idText = String(identity ?? '').replace(/\s+/g, ' ').trim();
+  const suffix = String(partial ?? '');
+  if (marker?.identity) {
+    const action = briefingReading ? '읽기 중 · Escape로 카드 탐색' : 'Enter로 카드 읽기';
+    return `${idText} · ${action}${suffix}`;
+  }
+  const target = String(typeLabel ?? '').replace(/\s+/g, ' ').trim() || '화면';
+  if (!idText) return `${withRo(target)} 이동${suffix}`;
+  if (idText === target || idText.endsWith(` · ${target}`)) return `${withRo(idText)} 이동${suffix}`;
+  return `${idText} · ${withRo(target)} 이동${suffix}`;
 }
 
 // CTX-03 screen signals for POST /context/resolve. Only opaque screen ids,
@@ -596,7 +613,7 @@ export function boardSaveStatusTitle(dirty) {
 }
 
 const RAIL_SEARCH_SECTIONS = Object.freeze({
-  agenda: 'Board', card: 'Canvas', history: '방문 기록', file: '파일', thread: 'Chat', web: '웹',
+  agenda: '보드', card: '캔버스', history: '방문 기록', file: CARD_KIND_LABELS.file, thread: CARD_KIND_LABELS.chat, web: '웹',
 });
 export function railSearchSectionLabel(type) {
   return Object.hasOwn(RAIL_SEARCH_SECTIONS, type) ? RAIL_SEARCH_SECTIONS[type] : '기타';
@@ -667,10 +684,10 @@ export function bridgeConnectionNotice({
   const details = [];
   if (typeof error === 'string' && error.trim()) details.push(`오류: ${error.trim()}`);
   if (Number.isFinite(latencyMs)) details.push(`응답 시간 ${Math.round(latencyMs)}ms`);
-  if (typeof build.buildHash === 'string' && build.buildHash) details.push(`브리지 빌드 ${build.buildHash.slice(0, 12)}`);
-  if (Number.isFinite(build.startedAt)) details.push(`브리지 시작 ${new Date(build.startedAt).toISOString()}`);
+  if (typeof build.buildHash === 'string' && build.buildHash) details.push(`${BRIDGE_PROGRAM_NAME} 빌드 ${build.buildHash.slice(0, 12)}`);
+  if (Number.isFinite(build.startedAt)) details.push(`${BRIDGE_PROGRAM_NAME} 시작 ${new Date(build.startedAt).toISOString()}`);
   if (connected && build.sourceMismatch === true) {
-    return { state: 'mismatch', text: '브리지 버전이 맞지 않습니다 · 다시 시작 필요', action: null, details };
+    return { state: 'mismatch', text: `${BRIDGE_PROGRAM_NAME} 버전이 맞지 않습니다 · 다시 시작 필요`, action: null, details };
   }
   if (connected) return { state: 'online', text: '연결됨', action: null, details };
   if ((Number(failures) || 0) < quietAttempts) return { state: 'reconnecting', text: '다시 연결 중…', action: null, details };
@@ -1037,24 +1054,24 @@ export function recoverDeskSnapshot(snapshot, restore) {
   const validRecord = record => record && typeof record.id === 'string' && typeof record.type === 'string';
   if (snapshot.unreadable || !snapshot.agenda?.id || !Array.isArray(snapshot.cards) || !Array.isArray(snapshot.shapes)
       || !snapshot.cards.every(validRecord) || !snapshot.shapes.every(validRecord)) {
-    return { restored: false, protected: true, reason: 'Desk 기록을 읽을 수 없습니다.' };
+    return { restored: false, protected: true, reason: '책상 기록을 읽을 수 없습니다.' };
   }
   const projections = snapshot.boardProjections?.projections;
   if (snapshot.boardProjections && (!projections || typeof projections !== 'object' || Array.isArray(projections)
       || Object.values(projections).some(projection => !projection?.id || !projection.boardId || !projection.source?.agenda?.id
         || !projection.idMap || !Array.isArray(projection.members)
         || projection.members.some(member => !member?.viewId || !member.sourceId || !member.record)))) {
-    return { restored: false, protected: true, reason: 'Desk의 Board 구성 기록을 읽을 수 없습니다.' };
+    return { restored: false, protected: true, reason: '책상의 보드 구성 기록을 읽을 수 없습니다.' };
   }
   if (snapshot.chat && (!Array.isArray(snapshot.chat.threads)
       || snapshot.chat.threads.some(thread => !thread?.id || !Array.isArray(thread.messages)))) {
-    return { restored: false, protected: true, reason: 'Desk의 대화 기록을 읽을 수 없습니다.' };
+    return { restored: false, protected: true, reason: '책상의 대화 기록을 읽을 수 없습니다.' };
   }
   try {
     const restored = restore(snapshot) === true;
-    return { restored, protected: !restored, reason: restored ? null : 'Desk 기록을 모두 복원하지 못했습니다.' };
+    return { restored, protected: !restored, reason: restored ? null : '책상 기록을 모두 복원하지 못했습니다.' };
   } catch (error) {
-    return { restored: false, protected: true, reason: error.message || 'Desk 복원 중 오류가 발생했습니다.' };
+    return { restored: false, protected: true, reason: error.message || '책상 복원 중 오류가 발생했습니다.' };
   }
 }
 
@@ -1084,7 +1101,7 @@ export function planBoardProjection(snapshot, projectionId) {
   for (const [index, id] of absentAnchors.entries()) idMap[id] = `${projectionId}-missing-anchor-${index}`;
   const project = boardProjectReference(snapshot.agenda.project);
   return {
-    id: projectionId, boardId: snapshot.agenda.id, title: snapshot.agenda.title || 'Board',
+    id: projectionId, boardId: snapshot.agenda.id, title: snapshot.agenda.title || '보드',
     ...(project ? { project } : {}),
     source: copy(snapshot), idMap,
     bindings: remapMemberReferences(copy(snapshot.agenda.contextBindings || []), idMap),
@@ -1191,17 +1208,17 @@ export function scrubBrowserRecord(record, { guard = false } = {}) {
 export const ZOOM_LANDMARK_ROOT_CLASS = 'egd-zoom-content-landmarks';
 export const ZOOM_LANDMARK_ACCENT_SLOTS = 6;
 export const ZOOM_LANDMARK_TEXT = Object.freeze({
-  kindBrowser: '브라우저',
-  kindChat: '대화',
-  kindMemo: '메모',
-  kindTerminal: '터미널',
-  kindFile: '파일',
-  kindOntology: '온톨로지',
-  kindResult: '결과',
-  kindEvidence: '자료',
-  kindSettings: '설정',
+  kindBrowser: CARD_KIND_LABELS.browser,
+  kindChat: CARD_KIND_LABELS.chat,
+  kindMemo: CARD_KIND_LABELS.memo,
+  kindTerminal: CARD_KIND_LABELS.terminal,
+  kindFile: CARD_KIND_LABELS.file,
+  kindOntology: CARD_KIND_LABELS.ontology,
+  kindResult: CARD_KIND_LABELS.result,
+  kindEvidence: CARD_KIND_LABELS['input-evidence'],
+  kindSettings: CARD_KIND_LABELS.settings,
   kindRestore: '복원 대기',
-  kindView: '화면',
+  kindView: CARD_KIND_LABELS.card,
   sensitiveProtected: '보호된 페이지',
   emptyChat: '대화 시작 전',
   emptyMemo: '빈 메모',
@@ -2059,43 +2076,43 @@ export const PLACE_TOPIC_MAX_SUMMARY = 3;
 
 export const PLACE_OBJECT_ONTOLOGY_COPY = Object.freeze({
   placeKinds: Object.freeze({
-    personal: '개인 작업실',
-    shared: '공유 Board',
-    library: '참고 서재',
+    personal: '개인 보드',
+    shared: '공유 보드',
+    library: '참고 보드',
   }),
   placeAttributes: Object.freeze({
-    personal: '내 작업 공간',
+    personal: '내 책상',
     shared: '함께 보는 공간',
     library: '보관·참고 공간',
   }),
   topicSeparator: ' · ',
   unaffiliatedLabel: '미소속',
-  unaffiliatedOverBoardHint: 'Board 영역 위에 놓여 있으나 소속과 공유 권한은 바뀌지 않습니다',
+  unaffiliatedOverBoardHint: '보드 영역 위에 놓여 있으나 소속과 공유 권한은 바뀌지 않습니다',
   foreignBoardPrefix: '소속',
-  multiPlacePrefix: '연결된 장소',
+  multiPlacePrefix: '연결된 보드',
   multiPlaceCountSuffix: '곳',
   multiPlaceNoCopyHint: '복사본 없이 참조로 연결됨',
-  switcherTitle: '장소',
-  switcherSearchPlaceholder: '장소 찾기...',
-  switcherSearchLabel: '장소 검색',
+  switcherTitle: '보드',
+  switcherSearchPlaceholder: '보드 검색…',
+  switcherSearchLabel: '보드 검색',
   switcherDrawAction: '영역 그리기',
-  switcherDrawTitle: '캔버스에서 영역을 직접 그려 새 Board 만들기',
-  switcherNewAction: '새 Board',
+  switcherDrawTitle: '캔버스에서 영역을 직접 그려 새 보드 만들기',
+  switcherNewAction: '새 보드',
   switcherMoreLabel: '더보기',
   switcherMoreTitle: '저장·정리·공유·필터 더보기',
-  switcherRowMenuLabel: '장소 작업',
+  switcherRowMenuLabel: '보드 작업',
   switcherRename: '이름 변경',
   switcherDuplicate: '복제',
   switcherDelete: '휴지통으로',
-  switcherSave: '현재 Board 저장',
+  switcherSave: '현재 보드 저장',
   switcherArrange: '책상 빠른 정리',
   switcherShare: '사람과 공유',
   switcherTrashPrefix: '휴지통',
   switcherRestore: '복구',
   switcherPurge: '완전히 삭제',
   switcherTrashEmpty: '휴지통이 비어 있습니다.',
-  switcherEmpty: '저장된 장소가 없습니다.',
-  switcherNoMatch: '일치하는 장소가 없습니다.',
+  switcherEmpty: '저장된 보드가 없습니다.',
+  switcherNoMatch: '일치하는 보드가 없습니다.',
   switcherFilterAll: '전체',
   switcherFilterRecent: '최근',
   switcherFilterClosed: '닫힘',

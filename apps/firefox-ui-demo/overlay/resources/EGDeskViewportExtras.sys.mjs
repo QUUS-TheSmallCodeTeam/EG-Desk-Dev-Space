@@ -3,6 +3,8 @@
 // which earlier view [돌아가기] returns to, and how the snap toggle reads.
 // No DOM, no state: the surface script owns drawing and the camera.
 
+import { withRo } from './EGDeskPlaceNav.sys.mjs';
+
 export const ZOOM_STEP = 1.25;
 export const ZOOM_PERCENT_MIN = 1;
 export const ZOOM_PERCENT_MAX = 400;
@@ -81,10 +83,15 @@ export function createReturnView() {
   };
 }
 
+export const RETURN_BUTTON_COPY = Object.freeze({
+  availableTitle: '이동하기 전에 보던 자리로 돌아가기',
+  disabledTitle: '돌아갈 자리가 없습니다. 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다.',
+});
+
 export function returnButtonView(available) {
   return available
-    ? { disabled: false, title: '이동하기 전에 보던 자리로 돌아가기' }
-    : { disabled: true, title: '돌아갈 자리가 없습니다 — 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다' };
+    ? { disabled: false, title: RETURN_BUTTON_COPY.availableTitle }
+    : { disabled: true, title: RETURN_BUTTON_COPY.disabledTitle };
 }
 
 // ---------------------------------------------------------------------------
@@ -173,7 +180,8 @@ export function edgeDotModel(indicators = [], {
   const windowOf = id => {
     const value = typeof titles?.get === 'function' ? titles.get(id) : titles?.[id];
     const text = String(value ?? '').replace(/\s+/g, ' ').trim();
-    return text ? `${text} 창` : '이름 없는 창';
+    if (!text) return '이름 없는 카드';
+    return text === '카드' || /\s카드$/.test(text) ? text : `${text} 카드`;
   };
   const keep = Math.max(1, Math.floor(perSide) || 1);
   const out = [];
@@ -189,14 +197,14 @@ export function edgeDotModel(indicators = [], {
     const rest = list.length <= keep ? [] : list.slice(keep - 1);
     const dots = single.map(item => ({
       key: `view:${item.id}`, type: 'view', side, x: item.x, y: item.y, id: item.id, ids: [item.id], count: 1,
-      text: '', label: `${SIDE_LABELS[side]} 화면 밖 · ${windowOf(item.id)}으로 이동`,
+      text: '', label: `${SIDE_LABELS[side]} 화면 밖 · ${withRo(windowOf(item.id))} 이동`,
     }));
     if (rest.length) {
       const nearest = rest[0];
       dots.push({
         key: `more:${side}`, type: 'more', side, x: nearest.x, y: nearest.y, id: nearest.id,
         ids: rest.map(item => item.id), count: rest.length, text: `+${rest.length}`,
-        label: `${SIDE_LABELS[side]} 화면 밖 창 ${rest.length}개 더 · 가장 가까운 ${windowOf(nearest.id)}으로 이동`,
+        label: `${SIDE_LABELS[side]} 화면 밖 카드 ${rest.length}개 더 · 가장 가까운 ${withRo(windowOf(nearest.id))} 이동`,
       });
     }
     out.push(...spreadAlongSide(dots, side, gap, bounds));

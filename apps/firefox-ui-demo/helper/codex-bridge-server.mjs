@@ -123,7 +123,7 @@ import { createMemoryShowTalk } from './egdesk-memory-show-talk.mjs'
 import { createMemoByTalk } from './egdesk-memo-by-talk.mjs'
 import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
-import { createDreamGate } from './egdesk-membrain-dream-gate.mjs'
+import { createDreamCandidateSelector, createDreamGate } from './egdesk-membrain-dream-gate.mjs'
 import { committedLabels } from './egdesk-host-compaction.mjs'
 import { createDream, DREAM_QUESTION_TEXT } from './egdesk-membrain-dream.mjs'
 import { TURN_READ_FLAG, createOntologyTurnRead } from './egdesk-ontology-turn-read.mjs'
@@ -139,8 +139,8 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), and D3 (W9, W10, W14, W15) default-on flags: enabled when unset or not explicitly 'off', '0', or 'false' (case-insensitive).
-const isDefaultOnFlag = value => !['off', '0', 'false'].includes(String(value ?? '').trim().toLowerCase())
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, and Z-C2 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
+const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
 for (const name of Object.keys(process.env)) {
@@ -766,7 +766,9 @@ const chat = new CodexChatRuntime({
     ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ambiguityHint: () => true } : {}),
     // Provisional flag EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT=on (default off): record version fingerprint, source and allowed scope of selected ontology items in the call record.
     ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: () => true } : {}),
-    collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
+    // Provisional flag EGDESK_DM_QUOTED_EVENT=on (default off): link quoted earlier DM events to original same-DM plan/report/execution records in pre-turn context setup.
+    ...(process.env.EGDESK_DM_QUOTED_EVENT === 'on' ? { dmQuotedEvent: () => true } : {}),
+    collect: async ({ body, context, memoryEvidenceFor, speech, quotedEventSource }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
       ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
       // Round l (L145, flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS=on, default off): a snapshot's text and summary also list its parts (what the server was, not only that it was).
@@ -774,6 +776,7 @@ const chat = new CodexChatRuntime({
       ontologyConflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', // round o (CONFLICTREAD): superseded facts left out, contradicting facts given together
       ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ontologyAmbiguityHint: true } : {}),
       ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: true } : {}),
+      ...(process.env.EGDESK_DM_QUOTED_EVENT === 'on' ? { dmQuotedEvent: true, quotedEventSource } : {}),
       // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE=on, default off: no key): this turn's Agent (a Board Thread member turn is that member's), read from the run's binding, never from the message.
       ...(agentScopeOn() ? { ontologyAgentScope: { agentProfileId: context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null } } : {}) })).candidates,
   },
@@ -894,13 +897,17 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const factSplitOn = () => process.env.EGDESK_MEMBRAIN_FACT_SPLIT === 'on'
-const dreamOn = process.env.EGDESK_MEMBRAIN_DREAM === 'on'
+// Round z (Z-O2): internal candidateSelection option under existing EGDESK_MEMBRAIN_DREAM flag (on+candidateSelection, default off).
+const dreamRaw = process.env.EGDESK_MEMBRAIN_DREAM
+const dreamCandidateSelectionOn = dreamRaw === 'on+candidateSelection'
+const dreamOn = dreamRaw === 'on' || dreamCandidateSelectionOn
 if (dreamOn) {
   // Deliberately use the selected Gemini client, not the cross-provider fallback. A missed call runs the private writer instead.
   const client = decisionProvider === 'gemini' ? modeGatedClient(recordDecisionCalls(decisionMainClient, decisionCallLog), {
     mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null,
   }) : null
   chat.dream = createDream({ store: ensureOntologyStore, gate: createDreamGate({ client }), engine: (run, prompt) => chat.dreamText(run, prompt),
+    ...(dreamCandidateSelectionOn ? { candidateSelector: createDreamCandidateSelector({ client }), candidateSelection: true } : {}),
     ...(factSplitOn() ? { factSplit: true } : {}),
     ...(chat.dreamAskNext ? { pendingQuestions: chat.dreamAskNext.pending } : {}),
     ...(chat.hostCompaction || chat.dreamAskNext ? { onCommitted(cid, profile, graph, id, run, resolves) {
@@ -1003,10 +1010,10 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
   // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK=on, default off; only with the window log): a log row names its fact and links to it on the window's graph.
   logLink: () => process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on',
   // Flag EGDESK_ONTOLOGY_MAP_V2: marks /ontology/graph for the power-user ontology world debug view.
-  // Enabled by default via EGDESK_ONTOLOGY_HUMAN_MAP (W2, D1 default on unless =off/0/false) unless explicitly disabled by EGDESK_ONTOLOGY_MAP_V2=off/0/false.
+  // Enabled by default via EGDESK_ONTOLOGY_HUMAN_MAP (W2, D1 default on unless =off/0/false/no/disabled) unless explicitly disabled by EGDESK_ONTOLOGY_MAP_V2=off/0/false/no/disabled.
   mapV2: () => process.env.EGDESK_ONTOLOGY_MAP_V2 === 'on'
-    || (!['off', '0', 'false'].includes(String(process.env.EGDESK_ONTOLOGY_HUMAN_MAP ?? '').trim().toLowerCase())
-      && !['off', '0', 'false'].includes(String(process.env.EGDESK_ONTOLOGY_MAP_V2 ?? '').trim().toLowerCase())),
+    || (!['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_ONTOLOGY_HUMAN_MAP ?? '').trim().toLowerCase())
+      && !['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_ONTOLOGY_MAP_V2 ?? '').trim().toLowerCase())),
   // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): marks /ontology/graph for displayFact/quote split rendering.
   factSplit: factSplitOn })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
@@ -1804,7 +1811,7 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_PERF_DRAWER_REUSE) ? { perfDrawerReuse: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_PERF_CAMERA_BATCH) ? { perfCameraBatch: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { idleQuietPolling: true } : {}),
-        ...(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE === 'on' ? { deskAutosaveNotice: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE) ? { deskAutosaveNotice: true } : {}),
         // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
         ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),
         ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),

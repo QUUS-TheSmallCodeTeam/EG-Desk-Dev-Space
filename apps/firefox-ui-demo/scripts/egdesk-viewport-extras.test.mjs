@@ -79,13 +79,13 @@ test('edge dots: each off-screen View gets a named dot on its side; a View on sc
   const points = CanvasLayout.edgeIndicators(targets, { viewport, pan: { x: 0, y: 0 }, zoom: 1, limit: Extras.EDGE_DOT_TARGET_LIMIT });
   const dots = Extras.edgeDotModel(points, { titles: { 'far-right': '견적서.xlsx', above: '  ' } });
   assert.deepEqual(dots.map(dot => [dot.side, dot.id, dot.type]), [['top', 'above', 'view'], ['right', 'far-right', 'view']]);
-  assert.equal(dots[1].label, '오른쪽 화면 밖 · 견적서.xlsx 창으로 이동');
-  assert.equal(dots[0].label, '위쪽 화면 밖 · 이름 없는 창으로 이동', 'a View without a name says "창" once');
+  assert.equal(dots[1].label, '오른쪽 화면 밖 · 견적서.xlsx 카드로 이동');
+  assert.equal(dots[0].label, '위쪽 화면 밖 · 이름 없는 카드로 이동', 'a View without a name says "카드" once');
   // The window hands over a Map made in another global, where `instanceof Map` is false.
   const foreignTitles = vm.runInNewContext("new Map([['far-right', '견적서.xlsx'], ['above', '파일']])");
   assert.equal(foreignTitles instanceof Map, false);
   assert.deepEqual(Extras.edgeDotModel(points, { titles: foreignTitles }).map(dot => dot.label),
-    ['위쪽 화면 밖 · 파일 창으로 이동', '오른쪽 화면 밖 · 견적서.xlsx 창으로 이동']);
+    ['위쪽 화면 밖 · 파일 카드로 이동', '오른쪽 화면 밖 · 견적서.xlsx 카드로 이동']);
   assert.equal(dots[1].x, 992, 'the dot sits on the edge, inset by 8px');
 });
 
@@ -98,7 +98,7 @@ test('edge dots: more than three on one side fold into "+N" that leads to the ne
   assert.equal(more.text, '+3');
   assert.equal(more.id, 'v2', 'pressing +N goes to the nearest of the folded Views');
   assert.deepEqual(more.ids, ['v2', 'v1', 'v0']);
-  assert.equal(more.label, '왼쪽 화면 밖 창 3개 더 · 가장 가까운 조사 메모 창으로 이동');
+  assert.equal(more.label, '왼쪽 화면 밖 카드 3개 더 · 가장 가까운 조사 메모 카드로 이동');
   assert.equal(Extras.edgeDotModel(points.slice(0, 3)).every(dot => dot.type === 'view'), true, 'three still fit as separate dots');
 });
 

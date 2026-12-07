@@ -401,8 +401,8 @@ test('single-source constants exist, are frozen, and share exact references acro
     unknown: '시점 불명',
   });
 
-  // I-2
-  assertBytesEqual(FileView.BOARD_PROJECT_SELECT_REQUIRED_TEXT, '프로젝트를 연결할 보드를 먼저 선택하세요.', 'I-2 constant');
+  // I-2 (D1-2 Option A)
+  assertBytesEqual(FileView.BOARD_PROJECT_SELECT_REQUIRED_TEXT, '프로젝트를 연결할 보드를 먼저 선택해 주세요.', 'I-2 constant');
 
   // I-4a, I-4b, I-4c
   assertBytesEqual(BrowserChrome.browserAddressFieldState().label, '주소 또는 검색어', 'I-4a label');
@@ -418,13 +418,14 @@ test('single-source constants exist, are frozen, and share exact references acro
   );
   assert.strictEqual(BoardExport.EXPORT_EXISTS_MESSAGE, ProfileTransferView.EXPORT_EXISTS_MESSAGE);
 
-  // I-5
+  // I-5 (+ D5-6 loading)
   assert.ok(Object.isFrozen(ChatState.COMMON_STATUS_COPY));
   assert.deepEqual(ChatState.COMMON_STATUS_COPY, {
     unknown: '확인 안 됨',
     loginRequired: '로그인 필요',
     retry: '다시 시도',
     recheck: '다시 확인',
+    loading: '불러오는 중…',
   });
   assert.strictEqual(ChatState.ANTIGRAVITY_UI_TEXT.refreshButton, ChatState.COMMON_STATUS_COPY.recheck);
   assert.strictEqual(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.runtime.statusLabels.loginRequired, ChatState.COMMON_STATUS_COPY.loginRequired);
@@ -446,6 +447,7 @@ test('static wiring: V9 hook scope is clean and deduplicated sites reference sin
   const fileCard = readApp('overlay/resources/surface/EGDeskSurfaceFileCard.mjs');
   assert.ok(fileCard.includes('fileModule.BOARD_PROJECT_SELECT_REQUIRED_TEXT'));
   assert.equal(fileCard.includes('프로젝트를 연결할 보드를 먼저 선택하세요.'), false);
+  assert.equal(fileCard.includes('프로젝트를 연결할 보드를 먼저 선택해 주세요.'), false);
 
   // Static-locked locations remain untouched
   assert.match(surface, /terminal \? '새 터미널 세션 열기' : '다시 확인'/);
@@ -472,9 +474,9 @@ test('runtime render outputs on current modules produce exact expected copy byte
   });
   assert.deepEqual(curOut.i1_sliceLabels, ['과거', '현재', '계획', '가정', '시점 불명']);
   assert.deepEqual(curOut.i1_placeObjectCopySlices, { past: '과거', present: '현재', planned: '계획', hypothetical: '가정' });
-  assertBytesEqual(curOut.i2_fileViewAnnounce, '프로젝트를 연결할 보드를 먼저 선택하세요.', 'I-2 FileView announce');
-  assertBytesEqual(curOut.i2_fileViewTitle, '프로젝트를 연결할 보드를 먼저 선택하세요.', 'I-2 FileView title');
-  assertBytesEqual(curOut.i2_fileCardNotice, '프로젝트를 연결할 보드를 먼저 선택하세요.', 'I-2 FileCard notice');
+  assertBytesEqual(curOut.i2_fileViewAnnounce, '프로젝트를 연결할 보드를 먼저 선택해 주세요.', 'I-2 FileView announce');
+  assertBytesEqual(curOut.i2_fileViewTitle, '프로젝트를 연결할 보드를 먼저 선택해 주세요.', 'I-2 FileView title');
+  assertBytesEqual(curOut.i2_fileCardNotice, '프로젝트를 연결할 보드를 먼저 선택해 주세요.', 'I-2 FileCard notice');
   assertBytesEqual(curOut.i4a_addressLabelMac, '주소 또는 검색어', 'I-4a mac label');
   assertBytesEqual(curOut.i4a_addressLabelOther, '주소 또는 검색어', 'I-4a other label');
   assertBytesEqual(curOut.i4b_accountContextNote, '분리 환경 이름입니다. 사이트 로그인 여부는 별도로 확인해야 합니다.', 'I-4b note');
@@ -577,9 +579,57 @@ test('cross-commit zero-diff proof against e0311904: all deduplicated constants 
     const baseOut = await exerciseAllViews(baseMods);
     const curOut = await exerciseAllViews(curMods);
 
+    // Apply exact Z-C5 (D1/D4/D5 Option A) and Z-C5b (D2/D3 Option A) deltas onto baseOut so every other byte stays strictly locked.
+    baseOut.i1_placeTopicText.groupLabel = '이 보드의 주제';
+    baseOut.i1_placeTopicText.chipHint = '기억 지도에서 열기';
+    baseOut.i2_fileViewAnnounce = '프로젝트를 연결할 보드를 먼저 선택해 주세요.';
+    baseOut.i2_fileViewTitle = '프로젝트를 연결할 보드를 먼저 선택해 주세요.';
+    baseOut.i2_fileCardNotice = '프로젝트를 연결할 보드를 먼저 선택해 주세요.';
+    Object.assign(baseOut.i5_antigravityText, {
+      notInstalledTitle: 'Antigravity 도구 설치 필요',
+      notInstalledSub: '이 컴퓨터에 공식 Antigravity 도구(1.5.24 이상)를 설치한 뒤 다시 확인해 주세요.',
+      versionBelowMinimum: '지금 버전으로는 대화를 시작할 수 없습니다. Antigravity 도구를 1.5.24 이상으로 업데이트한 뒤 다시 확인해 주세요.',
+      versionUnknown: 'Antigravity 도구 버전을 읽을 수 없어 대화를 시작할 수 없습니다. 설치 상태를 확인한 뒤 다시 확인해 주세요.',
+      versionUnsupportedOther: '지금 설치된 Antigravity 도구로는 대화를 시작할 수 없습니다. Antigravity 도구를 업데이트한 뒤 다시 확인해 주세요.',
+      signedOutHint: '로그인을 눌러 터미널에서 공식 로그인을 마친 뒤 다시 확인해 주세요. EG-Desk는 로그인 정보를 읽거나 보관하지 않습니다.',
+      loginCommand: 'agy acp --login',
+      loginCommandLabel: '로그인 명령',
+      loginStarted: '터미널에서 Google Antigravity 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. EG-Desk는 로그인 정보를 읽거나 보관하지 않습니다.',
+      actionErrorText: 'Antigravity 상태를 바꾸지 못했습니다.',
+      contextUnsupported: '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.',
+    });
+    Object.assign(baseOut.i5_debugInspectorCopy, {
+      drawerTitle: '진단 서랍',
+      drawerAriaLabel: '진단 서랍',
+      tablistAriaLabel: '진단 탭',
+      triggerLabel: '진단',
+      triggerTitle: '진단 서랍 열기 (Alt+Shift+D)',
+      triggerAriaLabel: '진단 서랍 열기',
+      openFromDetailLabel: '진단 서랍에서 보기',
+      closeAriaLabel: '진단 서랍 닫기',
+    });
+    baseOut.i5_debugInspectorCopy.tabs.ontology = '온톨로지 진단';
+    baseOut.i5_debugInspectorCopy.ontology.heading = '온톨로지 진단';
+    baseOut.i5_debugInspectorCopy.ontology.openOntologyCard = '기억 지도 카드 열기';
+    baseOut.i5_debugInspectorCopy.ontology.mapV2Unavailable = '열린 기억 지도 그래프가 아직 없습니다. 기억 지도 카드를 열면 Map V2 표·린트·변경 로그·되돌리기가 여기에 연결됩니다.';
+    baseOut.i5_debugInspectorCopy.context.heading = '실행 맥락 · 결정 트레이스';
+    baseOut.i5_debugInspectorCopy.context.roomLabel = '현재 대화 · 보드';
+    baseOut.i5_debugInspectorCopy.context.excludedHeading = '제외 · 누락된 항목';
+    baseOut.i5_debugInspectorCopy.context.kinds.board = '보드';
+    baseOut.i5_debugInspectorCopy.context.kinds.memory = '기억 · 온톨로지';
+    baseOut.i5_debugInspectorCopy.context.reasons.interactBlocked = '읽기 전용 MCP 정책으로 쓰기·조작 권한 차단됨';
+    baseOut.i5_debugInspectorCopy.runtime.enginesHeading = '대화 엔진 · 상주 세션';
+    baseOut.i5_debugInspectorCopy.runtime.mcpHeading = 'MCP 읽기 · 차단 카운터';
+    baseOut.i5_debugInspectorCopy.runtime.mcpLabels.liveOpaqueBlocked = '민감·불투명 차단';
+    baseOut.i5_debugInspectorCopy.diagnostics.heading = '복구 · 브리지 진단';
+    baseOut.i5_debugInspectorCopy.diagnostics.connectionHeading = '브리지 연결 · 스키마';
+    baseOut.i5_debugInspectorCopy.diagnostics.labels.deskStorage = '책상 저장소';
+    baseOut.i5_debugInspectorCopy.diagnostics.errorKinds = { reset: '연결 끊김 (ECONNRESET)', timeout: '응답 시간 초과 (ETIMEDOUT)', timedOut: '응답 시간 초과 (timed out)' };
+    baseOut.i5_debugInspectorCopy.diagnostics.recoveryHeading = '최근 복구 · 오류 요약';
+
     assert.deepEqual(Object.keys(curOut).sort(), Object.keys(baseOut).sort());
     for (const key of Object.keys(baseOut)) {
-      assertBytesEqual(JSON.stringify(curOut[key]), JSON.stringify(baseOut[key]), `view output ${key}`);
+      assert.deepEqual(curOut[key], baseOut[key], `view output ${key}`);
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

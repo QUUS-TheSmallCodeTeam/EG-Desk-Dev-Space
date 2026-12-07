@@ -52,7 +52,7 @@
   let designVirtualApplied = false;
   // EGD-DESIGN-V9-TERM-BEGIN canonical look only (critique n #12): the middle line of a window with no session is one short
   // sentence. Look off: the earlier sentence, written exactly as before. New words live here only (awaiting approval).
-  const TERMINAL_IDLE_HINT = '유지 중인 Terminal에 다시 연결하거나 새 터미널을 열 수 있습니다.';
+  const TERMINAL_IDLE_HINT = '유지 중인 터미널에 다시 연결하거나 새 터미널을 열 수 있습니다.';
   const DESIGN_V9_TERM_WORDS = Object.freeze({ idleHint: '새 터미널을 열 수 있습니다.' });
   const idleHintText = () => designVirtualApplied ? DESIGN_V9_TERM_WORDS.idleHint : TERMINAL_IDLE_HINT;
   // The look can change after the page loaded: only the idle sentence is swapped, any other status text is left alone.
@@ -592,6 +592,11 @@
   }
 
   let pipeResizeLogged = false;
+  const TERMINAL_UI_COPY = Object.freeze({
+    resizeUnsupported: '이 연결에서는 터미널 크기 변경을 지원하지 않습니다.',
+    pipeUnsupported: '대화형 입력과 창 크기 변경을 지원하지 않는 연결입니다.',
+  });
+
   async function resizeTerminal(cols, rows) {
     if (!ptyId || !connected || closeRequested || unloaded) return { ok: false, code: 'TERMINAL_INPUT_INACTIVE' };
     // c35: a pipe session cannot be resized: nothing is asked of the bridge and nothing is shown (the connection line already says "pipe"); logged once
@@ -602,7 +607,7 @@
     const sessionId = ptyId;
     try {
       const result = await postTerminal('/terminal/resize', { sessionId, cols, rows });
-      if (result.resized === false || result.resizeSupported === false) throw new Error('이 연결은 PTY 크기 변경을 지원하지 않습니다.');
+      if (result.resized === false || result.resizeSupported === false) throw new Error(TERMINAL_UI_COPY.resizeUnsupported);
       if (ptyId === sessionId && !unloaded) operationStatus.classList.add('hidden');
       return result;
     } catch (error) {
@@ -672,7 +677,7 @@
       usePty: result.usePty === true, degraded: result.degraded === true,
       windowsBuildNumber: Number.isSafeInteger(build) ? build : null };
     shellLabel.textContent = sessionInfo.shellLabel + ' · ' + sessionInfo.transport;
-    if (!sessionInfo.usePty) showOperationError('파이프 연결: 대화형 PTY와 크기 변경을 지원하지 않습니다.');
+    if (!sessionInfo.usePty) showOperationError(TERMINAL_UI_COPY.pipeUnsupported);
   }
 
   function markConnected() {

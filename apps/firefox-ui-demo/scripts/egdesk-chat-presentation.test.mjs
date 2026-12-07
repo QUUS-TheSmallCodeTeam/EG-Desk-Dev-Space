@@ -92,7 +92,7 @@ test('distinct Board, Agent and provider identities remain visible', () => {
   const thread = { id: 'board', type: 'group', title: '회의 준비', profileEnabled: true,
     engineId: 'claude', messages: [{ content: '다음 단계', createdAt: 1 }] };
   const row = threadSection(thread, { label: 'Rio', name: 'Rio Agent' });
-  assert.equal(text(byClass(row, 'egd-codex-thread-kind')), 'Board Thread');
+  assert.equal(text(byClass(row, 'egd-codex-thread-kind')), '보드 스레드');
   assert.equal(byClass(row, 'egd-codex-thread-kind').props.class, 'egd-codex-thread-kind egd-codex-thread-kind-group');
   assert.equal(byClass(byClass(row, 'egd-codex-thread-meta-row'), 'egd-codex-thread-kind'), undefined, 'the kind is shown once, beside the title');
   assert.equal(text(byClass(row, 'egd-codex-agent-profile-chip')), 'Rio');

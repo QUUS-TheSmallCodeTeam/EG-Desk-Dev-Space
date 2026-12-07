@@ -3,7 +3,7 @@ import {overallPlans,describeComposition} from './EGDeskCompositionChoice.sys.mj
 import {DECISION_FAILURE_COPY} from './EGDeskAccountSettingsView.sys.mjs';
 // Privileged Joint Board preview. No preferences, network primitives or direct card mutations.
 export const PRESENTATION_OPTIONS = Object.freeze({ keep: '현재 배치 유지', overview: '선택 자료 전체 보기',
-  focus: '지정 자료 한 장에 집중', pair: '선택한 두 장 나란히 비교',front:'지정 자료만 앞으로',redesign:'재배치 제안',retrieval:'오래된 결과 접기',tidy:'자리를 살려 전체 정돈',handoff:'업무 순서대로 인계 보기',workbench:'주 작업과 참고 자료 함께 보기' });
+  focus: '지정 자료 한 장에 집중', pair: '선택한 두 장 나란히 비교',front:'지정 자료만 앞으로',redesign:'재배치 제안',retrieval:'오래된 결과 접기',tidy:'자리를 살려 전체 정리',handoff:'업무 순서대로 인계 보기',workbench:'주 작업과 참고 자료 함께 보기' });
 export const PRESENTATION_DECISION_PATHS = Object.freeze(Object.fromEntries(['prepare', 'run', 'cancel']
   .map(k => [k, `/decision/board-presentation/${k}`])));
 const QUESTION = '요청의 목적에 맞는 내 화면 구성 한 가지를 고르세요. 근거가 없으면 현재 배치 유지입니다. 자료 내용 추론이나 권한 변경은 하지 마세요.';
@@ -181,7 +181,7 @@ export function createPresentationController(h) {
     const a = active;
     const current = a ? read(a.key) : undo ? read(undo.key) : null;
     if (undo && !undoStillValid(undo, a?.key === undo.key || !a ? current : read(undo.key))) undo = null;
-    if (a && !same(a.snapshot, current)) { close({ reason: 'Board 상태가 바뀌어 미리보기를 닫았습니다.' }); return false; }
+    if (a && !same(a.snapshot, current)) { close({ reason: '보드 상태가 바뀌어 미리보기를 닫았습니다.' }); return false; }
     return !!a;
   }
   const selected = a => a.snapshot.cards.filter(c => a.ids.has(c.id));
@@ -507,11 +507,11 @@ export function createJointPresentation(h) {
     for (const t of v.plan?.targets || []) world.push(nextFrame(t.rect, 'egd-joint-presentation-mark--target', (v.choice==='front'?'앞으로':v.choice==='pair'?'비교 위치':'정리할 자리')+' '+number.get(t.id), v.zoom));
     for (const c of markers) world.push(nextFrame(c.rect, 'egd-joint-presentation-mark--selected', `${number.get(c.id)}${v.focusId === c.id ? ' · 초점' : ''}`, v.zoom));
     layer.replaceChildren(...world);
-    const title = make('h2', v.overall?'빠른 책상 정리':'내 화면 구성', { id: 'egd-joint-presentation-title', tabindex: '-1', ...control('title') });
+    const title = make('h2', v.overall?'책상 빠른 정리':'내 화면 구성', { id: 'egd-joint-presentation-title', tabindex: '-1', ...control('title') });
     const header = make('header', null);
     header.append(title, button('닫기', 'close', () => api.close({ restoreFocus: true })));
     const help = make('p', v.overall && key === '@desk'
-      ? '공동 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 기기에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·채팅·터미널 창은 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면의 시점과 배치에만 반영됩니다. 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.'
+      ? '공유 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 컴퓨터에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·대화·터미널 카드는 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면 위치와 배치에만 반영됩니다. 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.'
       : '캔버스의 점선은 미리보기입니다. 적용해도 다른 사람의 화면은 바뀌지 않습니다.');
     const cards = make('fieldset', null, { ...test('cards') });
     cards.append(legend(`대상 자료 (${markers.length}장 선택)`));
@@ -548,14 +548,14 @@ export function createJointPresentation(h) {
       { role: 'status', ...test('status') });
     if (!status.textContent) status.hidden = true;
     const actions = make('footer', null);
-    const applyText = ({redesign:'내 화면에 적용',retrieval:'내 화면에 적용',front:'이 자료만 앞으로',tidy:'내 책상 정돈 적용',handoff:'내 화면에 인계 순서 적용',workbench:'내 작업 공간에 적용', pair: '두 장을 내 화면에 배치', overview: '내 카메라에 적용', focus: '내 카메라에 적용' })[v.choice] || '변경 없이 닫기';
+    const applyText = ({redesign:'내 화면에 적용',retrieval:'내 화면에 적용',front:'이 자료만 앞으로',tidy:'내 책상 정리 적용',handoff:'내 화면에 인계 순서 적용',workbench:'내 책상에 적용', pair: '두 장을 내 화면에 배치', overview: '내 카메라에 적용', focus: '내 카메라에 적용' })[v.choice] || '변경 없이 닫기';
     const apply = button(applyText, 'apply', () => api.apply());
     apply.disabled = !!v.phase;
     actions.append(apply, button('취소', 'cancel', () => api.close({ restoreFocus: true })));
     if (v.undo) {
       const undo = button('마지막 적용 되돌리기', 'undo', () => api.undo()); undo.disabled = !!v.phase; actions.append(undo);
     }
-    const children = [header, help, cards, choices, status, actions];if(v.plan?.adjacent&&v.plan.framing){const fr=v.plan.framing, map=make('div',null,{'aria-label':'옆 작업 공간의 제안',class:'egd-arrange-map'});for(const [i,t] of v.plan.targets.entries()){const m=make('span',String(i+1));Object.assign(m.style,{left:100*(t.rect.x-fr.x)/fr.width+'%',top:100*(t.rect.y-fr.y)/fr.height+'%',width:100*t.rect.width/fr.width+'%',height:100*t.rect.height/fr.height+'%'});map.append(m);}children.splice(2,0,make('p','현재 자리가 좁아 옆의 빈 작업 공간을 제안합니다. 적용하면 선택한 창과 내 시점만 이동합니다.'),map);}
+    const children = [header, help, cards, choices, status, actions];if(v.plan?.adjacent&&v.plan.framing){const fr=v.plan.framing, map=make('div',null,{'aria-label':'옆 책상 영역의 제안',class:'egd-arrange-map'});for(const [i,t] of v.plan.targets.entries()){const m=make('span',String(i+1));Object.assign(m.style,{left:100*(t.rect.x-fr.x)/fr.width+'%',top:100*(t.rect.y-fr.y)/fr.height+'%',width:100*t.rect.width/fr.width+'%',height:100*t.rect.height/fr.height+'%'});map.append(m);}children.splice(2,0,make('p','현재 자리가 좁아 옆의 빈 책상 영역을 제안합니다. 적용하면 선택한 카드와 내 화면 위치만 이동합니다.'),map);}
     let reviewTitle;
     if (v.decision) {
       const external = make('section', null, { class: 'egd-joint-presentation-decision', ...test('decision') });
@@ -575,7 +575,7 @@ export function createJointPresentation(h) {
       } else if (v.canPrepare) {
         const input = make('input', null, { id: 'egd-joint-presentation-cue', type: 'text', maxlength: '280', autocomplete: 'off',
           spellcheck: 'false', ...control('cue') });
-        input.value = manualCue||(v.overall?'지금 하던 일을 이어가기 쉽게 책상 전체를 정돈해줘':'');
+        input.value = manualCue||(v.overall?'지금 하던 일을 이어가기 쉽게 책상 전체를 정리해 주세요':'');
         input.addEventListener('input', () => { manualCue = input.value; });
         external.append(make('label', '목적 (민감한 정보 제외)', { for: input.id }), input,
           make('p', v.overall?'선택 자료의 현재 배치 사진·읽기 크기·여백·관계와 입력 상태를 로컬에서 준비합니다. 사진을 확인하고 보낼 때만 외부에 전달합니다.':'허용된 자료 유형과 직접 입력한 목적만 검토합니다. 아직 외부로 보내지 않습니다.'),

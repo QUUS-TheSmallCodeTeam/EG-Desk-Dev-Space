@@ -77,6 +77,23 @@ const QUOTED_EVENT_MAX_EVENTS = 24
 const QUOTED_EVENT_MAX_RECORDS_PER_KIND = 8
 const QUOTED_EVENT_MAX_QUESTIONS = 128
 const quotedEventIdOk = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 512 && !value.includes('\0')
+export function quotedEventGuardOf(quotedEventRawGuard) {
+  if (quotedEventRawGuard === undefined || quotedEventRawGuard === null) return null
+  if (typeof quotedEventRawGuard === 'function') return () => { try { return quotedEventRawGuard() === true } catch { return false } }
+  return () => quotedEventRawGuard === true
+}
+export function quotedEventCombineGuards(...quotedEventGuards) {
+  const quotedEventActive = quotedEventGuards.filter(Boolean)
+  if (!quotedEventActive.length) return null
+  return () => quotedEventActive.every(quotedEventFn => { try { return quotedEventFn() === true } catch { return false } })
+}
+function quotedEventItemsCurrent(quotedEventPlan) {
+  if (!quotedEventPlan || !quotedEventPlan.permitted) return true
+  if (!quotedEventPlan.allowed()) return false
+  for (const quotedEvent of quotedEventPlan.events) { if (quotedEvent.mayRead && !quotedEvent.mayRead()) return false }
+  for (const quotedEventSpec of quotedEventPlan.recordSpecs) { if (quotedEventSpec.record.mayRead && !quotedEventSpec.record.mayRead()) return false }
+  return true // quotedEventItemsCurrent
+}
 export function quotedEventTimeMs(quotedEventTime) {
   if (Number.isSafeInteger(quotedEventTime) && quotedEventTime >= 0 && quotedEventTime <= 8640000000000000) return quotedEventTime
   if (typeof quotedEventTime === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))?$/.test(quotedEventTime.trim()) && !Number.isNaN(Date.parse(quotedEventTime.trim()))) return Date.parse(quotedEventTime.trim())
@@ -93,6 +110,8 @@ function sanitizeQuotedEvents(quotedEvents) {
     if (typeof rawQuotedEvent.dmId !== 'string' || rawQuotedEvent.dmId.trim() !== quotedEventDmId) continue
     const quotedEventId = rawQuotedEvent.id.trim()
     if (quotedEventSeen.has(quotedEventId) || quotedEventList.length >= QUOTED_EVENT_MAX_EVENTS) continue
+    const quotedEventMayRead = quotedEventCombineGuards(quotedEventGuardOf(rawQuotedEvent.mayRead), quotedEventGuardOf(rawQuotedEvent.allowed))
+    if (quotedEventMayRead && !quotedEventMayRead()) continue
     quotedEventSeen.add(quotedEventId)
     const quotedEventObservedMs = quotedEventTimeMs(rawQuotedEvent.observedAt)
     const quotedEventBoundaryMs = quotedEventTimeMs(rawQuotedEvent.windowEnd) ?? quotedEventObservedMs
@@ -103,6 +122,8 @@ function sanitizeQuotedEvents(quotedEvents) {
       for (const rawQuotedEventRec of quotedEventRawRecs) {
         if (!record(rawQuotedEventRec) || !quotedEventIdOk(rawQuotedEventRec.id) || rawQuotedEventRec.id.length > 200) continue
         if (typeof rawQuotedEventRec.dmId !== 'string' || rawQuotedEventRec.dmId.trim() !== quotedEventDmId) continue
+        const quotedEventRecMayRead = quotedEventCombineGuards(quotedEventMayRead, quotedEventGuardOf(rawQuotedEventRec.mayRead), quotedEventGuardOf(rawQuotedEventRec.allowed))
+        if (quotedEventRecMayRead && !quotedEventRecMayRead()) continue
         const quotedEventRecKind = typeof rawQuotedEventRec.recordKind === 'string' ? rawQuotedEventRec.recordKind.trim() : typeof rawQuotedEventRec.kind === 'string' ? rawQuotedEventRec.kind.trim() : quotedEventKind
         if (quotedEventRecKind !== quotedEventKind) continue
         if (quotedEventKind === 'execution') {
@@ -119,7 +140,7 @@ function sanitizeQuotedEvents(quotedEvents) {
           title: compactText(rawQuotedEventRec.title || quotedEventRecId, 160), summary: compactText(rawQuotedEventRec.summary, 300),
           at: quotedEventRecAtMs !== null ? new Date(quotedEventRecAtMs).toISOString() : null,
           sourceRef: typeof rawQuotedEventRec.sourceRef === 'string' && rawQuotedEventRec.sourceRef.trim() ? compactText(rawQuotedEventRec.sourceRef, 300) : null,
-          mayRead: typeof rawQuotedEventRec.mayRead === 'function' ? rawQuotedEventRec.mayRead : typeof rawQuotedEvent.mayRead === 'function' ? rawQuotedEvent.mayRead : null,
+          mayRead: quotedEventRecMayRead,
           loadText: typeof rawQuotedEventRec.loadText === 'function' ? rawQuotedEventRec.loadText : null, })
       }
     }
@@ -128,6 +149,7 @@ function sanitizeQuotedEvents(quotedEvents) {
       quote: compactText(rawQuotedEvent.quote, 300), summary: compactText(rawQuotedEvent.summary || rawQuotedEvent.quote, 300),
       observedAt: quotedEventObservedMs !== null ? new Date(quotedEventObservedMs).toISOString() : null,
       sourceRef: typeof rawQuotedEvent.sourceRef === 'string' && rawQuotedEvent.sourceRef.trim() ? compactText(rawQuotedEvent.sourceRef, 300) : null,
+      mayRead: quotedEventMayRead,
       records: quotedEventBuckets,
     })
   }
@@ -161,32 +183,35 @@ function buildQuotedEventPlan(quotedEvents, maxQuotedEventQuestions) {
   ]
   return { ...quotedEventState, input: quotedEventInput, questions: quotedEventQuestions, recordSpecs: quotedEventRecordSpecs }
 }
-function resolveQuotedEventPlan(quotedEventPlan, answers, thresholds, quotedEventPermittedNow) {
+function resolveQuotedEventPlan(quotedEventPlan, answers, thresholds, quotedEventPermittedNow, quotedEventRevokedBeforeSend = false) {
   const quotedEventRef = readChoice(answers, 'quoted_event_ref', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const quotedEventBasis = readChoice(answers, 'quoted_evidence_basis', { minConfidence: thresholds.choice })
   const quotedEventBasisVal = quotedEventBasis.state === 'accepted' && quotedEventBasis.value !== 'not_applicable' ? quotedEventBasis.value : null
   const quotedEventZero = { plan: 0, report: 0, execution: 0 }
-  if (!quotedEventPermittedNow && quotedEventPlan.permitted) {
-    if (quotedEventRef.state === 'accepted' && quotedEventRef.value === QUOTED_EVENT_NO_REF) return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero }
-    return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: 'permission_revoked', eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero }
+  if ((!quotedEventPermittedNow && quotedEventPlan.permitted) || quotedEventRevokedBeforeSend) {
+    if (quotedEventRef.state === 'accepted' && quotedEventRef.value === QUOTED_EVENT_NO_REF) return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero, matchedEvent: null }
+    return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: 'permission_revoked', eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero, matchedEvent: null }
   }
-  if (quotedEventRef.state === 'accepted' && quotedEventRef.value === QUOTED_EVENT_NO_REF) return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero }
-  if (quotedEventRef.state !== 'accepted' && quotedEventBasis.state === 'accepted' && quotedEventBasis.value === 'not_applicable') return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero }
+  if (quotedEventRef.state === 'accepted' && quotedEventRef.value === QUOTED_EVENT_NO_REF) return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero, matchedEvent: null }
+  if (quotedEventRef.state !== 'accepted' && quotedEventBasis.state === 'accepted' && quotedEventBasis.value === 'not_applicable') return { active: false, excludePresent: false, status: 'not_applicable', reason: QUOTED_EVENT_NO_REF, eventId: null, dmId: quotedEventPlan.dmId, basis: null, selectedRows: [], available: quotedEventZero, matchedEvent: null }
   if (quotedEventRef.state !== 'accepted' || quotedEventRef.value === QUOTED_EVENT_UNKNOWN_REF) {
     const quotedEventReason = !quotedEventPlan.permitted ? 'dm_event_not_permitted' : quotedEventRef.value === QUOTED_EVENT_UNKNOWN_REF ? 'no_anchor_event' : 'uncertain_anchor_event'
-    return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: quotedEventReason, eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero }
+    return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: quotedEventReason, eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero, matchedEvent: null }
   }
   const quotedEventIndex = /^E\d+$/.test(quotedEventRef.value) ? Number(quotedEventRef.value.slice(1)) : -1
   const quotedEventMatch = quotedEventPlan.events[quotedEventIndex] ?? null
-  if (!quotedEventMatch) return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: 'no_anchor_event', eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero }
+  if (!quotedEventMatch) return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: 'no_anchor_event', eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero, matchedEvent: null }
+  if (quotedEventMatch.mayRead && !quotedEventMatch.mayRead()) return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: 'unconfirmed', reason: 'permission_revoked', eventId: null, dmId: quotedEventPlan.dmId, basis: quotedEventBasisVal, selectedRows: [], available: quotedEventZero, matchedEvent: null }
   const quotedEventAvailable = { plan: quotedEventMatch.records.plan.length, report: quotedEventMatch.records.report.length, execution: quotedEventMatch.records.execution.length }
-  if (!quotedEventBasisVal) return { active: true, excludePresent: true, status: 'unconfirmed', reason: 'uncertain_evidence_basis', eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, basis: null, selectedRows: [], available: quotedEventAvailable }
+  if (!quotedEventBasisVal) return { active: true, excludePresent: true, status: 'unconfirmed', reason: 'uncertain_evidence_basis', eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, basis: null, selectedRows: [], available: quotedEventAvailable, matchedEvent: quotedEventMatch }
   const quotedEventPrimaryKind = quotedEventBasisVal === 'plan' ? 'plan' : quotedEventBasisVal === 'report' ? 'report' : 'execution'
   const quotedEventRows = []
+  const quotedEventRevokedKinds = new Set()
   for (const quotedEventSpec of quotedEventPlan.recordSpecs) {
     if (quotedEventSpec.eventIndex !== quotedEventIndex) continue
     const quotedEventVerdict = readPredicate(answers, quotedEventSpec.qName, thresholds.relevant)
     if (quotedEventVerdict.state !== 'yes') continue
+    if (quotedEventSpec.record.mayRead && !quotedEventSpec.record.mayRead()) { quotedEventRevokedKinds.add(quotedEventSpec.kind); continue }
     const quotedEventCandidate = normalizeCandidate({
       id: `dm-event:${quotedEventMatch.id}:${quotedEventSpec.kind}:${quotedEventSpec.record.id}`, kind: 'timeline',
       title: quotedEventSpec.record.title, summary: quotedEventSpec.record.summary,
@@ -197,7 +222,7 @@ function resolveQuotedEventPlan(quotedEventPlan, answers, thresholds, quotedEven
     if (quotedEventCandidate) quotedEventRows.push({ candidate: quotedEventCandidate, probability: quotedEventVerdict.probability, reason: 'scored', unknown: false, threshold: thresholds.relevant, quotedEventRecord: { eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, recordKind: quotedEventSpec.kind, recordId: quotedEventSpec.record.id } })
   }
   quotedEventRows.sort((a, b) => (a.quotedEventRecord.recordKind === quotedEventPrimaryKind ? 0 : 1) - (b.quotedEventRecord.recordKind === quotedEventPrimaryKind ? 0 : 1) || (b.probability ?? 0) - (a.probability ?? 0))
-  return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: null, reason: null, eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, basis: quotedEventBasisVal, selectedRows: quotedEventRows, available: quotedEventAvailable }
+  return { active: true, excludePresent: quotedEventBasisVal !== 'compare_with_present', status: null, reason: null, eventId: quotedEventMatch.id, dmId: quotedEventMatch.dmId, basis: quotedEventBasisVal, selectedRows: quotedEventRows, available: quotedEventAvailable, matchedEvent: quotedEventMatch, revokedKinds: quotedEventRevokedKinds }
 }
 function finalizeQuotedEventResolution(quotedEventResolved, assembledItems) {
   const quotedEventEvidence = { plan: [], report: [], execution: [] }
@@ -219,7 +244,7 @@ function finalizeQuotedEventResolution(quotedEventResolved, assembledItems) {
       quotedEventReason = quotedEventResolved.basis === 'compare_with_present' ? 'compare_with_present_resolved' : `${quotedEventReqKind}_record_selected`
     } else { // quotedEvent unconfirmed
       quotedEventStatus = 'unconfirmed'
-      quotedEventReason = quotedEventResolved.available[quotedEventReqKind] === 0 ? `no_${quotedEventReqKind}_record` : quotedEventResolved.selectedRows.some(r => r.quotedEventRecord.recordKind === quotedEventReqKind) ? `${quotedEventReqKind}_record_unreadable` : `no_selected_${quotedEventReqKind}_record`
+      quotedEventReason = quotedEventResolved.revokedKinds?.has(quotedEventReqKind) ? 'permission_revoked' : quotedEventResolved.available[quotedEventReqKind] === 0 ? `no_${quotedEventReqKind}_record` : quotedEventResolved.selectedRows.some(r => r.quotedEventRecord.recordKind === quotedEventReqKind) ? `${quotedEventReqKind}_record_unreadable` : `no_selected_${quotedEventReqKind}_record`
     }
   }
   const quotedEventSubstituted = quotedEventResolved.excludePresent && assembledItems.some(item => !item.quotedEventRecord && item.candidate.timeSlice === 'present')
@@ -428,7 +453,10 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   const liveTopic = topic?.allowed() === true ? topic : null
   const topicQuestions = liveTopic?.plan.questions || []
   const cold = liveTopic && !topicQuestions.length ? liveTopic.plan.resolve({}) : null
-  const quotedEventPlan = dmQuotedEvent === true ? buildQuotedEventPlan(quotedEvents, MAX_CONTEXT_CANDIDATES - extraQuestions.length - topicQuestions.length) : null
+  const quotedEventMaxQ = MAX_CONTEXT_CANDIDATES - extraQuestions.length - topicQuestions.length
+  let quotedEventPlan = dmQuotedEvent === true ? buildQuotedEventPlan(quotedEvents, quotedEventMaxQ) : null
+  const quotedEventWasPermitted = Boolean(quotedEventPlan?.permitted)
+  let quotedEventRevokedBeforeSend = false
   const quotedEventQuestions = quotedEventPlan?.questions || []
   // A first prospective pair is a local root. A private exact file match by itself
   // also needs no external request or observable catalog entry.
@@ -459,28 +487,43 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
   const emptyJudgments = { answers: {}, latencyMs: 0, usage: null, model: null }
   try {
     if (liveTopic && !liveTopic.allowed()) throw new DecisionError('evidence_unavailable', 'Scoped history is unavailable')
-    const request = {
-      ...(topicQuestions.length ? { authorizeDispatch: recipient => speechCurrent() && liveTopic.authorizeDispatch(recipient) } : {}),
+    if (quotedEventPlan && !quotedEventItemsCurrent(quotedEventPlan)) {
+      quotedEventPlan = buildQuotedEventPlan(quotedEvents, quotedEventMaxQ)
+      if (quotedEventWasPermitted && !quotedEventPlan.permitted) quotedEventRevokedBeforeSend = true
+    }
+    const quotedEventBuildReq = (quotedEventIncludeSpeech, quotedEventCurPlan) => ({
       input: [
         { role: 'developer', content: rulesFor(ruleSet) },
         { role: 'user', content: [{ type: 'input_text', text: `Catalog:\n${catalog}`, prompt_cache_breakpoint: { mode: 'explicit' } }] },
         ...(topicQuestions.length ? liveTopic.plan.input : []),
-        ...(quotedEventPlan ? quotedEventPlan.input : []),
+        ...(quotedEventCurPlan ? quotedEventCurPlan.input : []),
         ...previousReplyInput(previousReply), // only when the host passes it (flag turnMemory.previousReply, egress-gated)
-        { role: 'user', content: `Message:\n${activeSpeech || topicQuestions.length ? message : message.trim()}` },
+        { role: 'user', content: `Message:\n${quotedEventIncludeSpeech || topicQuestions.length ? message : message.trim()}` },
       ],
-      questions, promptCacheKey: cacheKey(cacheScope, catalogHash), timeoutMs, signal,
+      questions: [...questions.slice(0, 2 + list.length), ...(quotedEventIncludeSpeech ? extraQuestions : []), ...topicQuestions, ...(quotedEventCurPlan ? quotedEventCurPlan.questions : [])],
+    })
+    const quotedEventInitial = quotedEventBuildReq(activeSpeech, quotedEventPlan)
+    receipt.questionCount = quotedEventInitial.questions.length
+    const request = {
+      ...(topicQuestions.length ? { authorizeDispatch: recipient => speechCurrent() && liveTopic.authorizeDispatch(recipient) } : {}),
+      input: quotedEventInitial.input,
+      questions: quotedEventInitial.questions, promptCacheKey: cacheKey(cacheScope, catalogHash), timeoutMs, signal,
     }
-    if (guardSpeech) request.beforeDispatch = () => {
+    if (guardSpeech || (quotedEventPlan?.permitted && quotedEventPlan.events.length > 0)) request.beforeDispatch = () => {
       if (modeStopped()) return null
-      if (speech.allowed()) return request
-      speechDispatched = false
-      if (!list.length) return null
+      if (guardSpeech && !speech.allowed()) speechDispatched = false // quotedEvent beforeDispatch
+      let quotedEventChanged = false
+      if (quotedEventPlan && !quotedEventItemsCurrent(quotedEventPlan)) {
+        quotedEventPlan = buildQuotedEventPlan(quotedEvents, quotedEventMaxQ)
+        if (quotedEventWasPermitted && !quotedEventPlan.permitted) quotedEventRevokedBeforeSend = true
+        quotedEventChanged = true
+      }
+      if (speechDispatched === activeSpeech && !quotedEventChanged) return request
+      if (!speechDispatched && !list.length && !topicQuestions.length && !(quotedEventPlan?.questions?.length)) return null
       // Local speech opt-out is not a withdrawal of the ordinary request.
-      const ordinary = questions.slice(0, 2 + list.length)
-      receipt.questionCount = ordinary.length
-      return { ...request, questions: ordinary,
-        input: [...request.input.slice(0, -1), { role: 'user', content: `Message:\n${message.trim()}` }] }
+      const quotedEventNext = quotedEventBuildReq(speechDispatched, quotedEventPlan)
+      receipt.questionCount = quotedEventNext.questions.length
+      return { ...request, questions: quotedEventNext.questions, input: quotedEventNext.input }
     }
     result = classify ? await client.decide(request) : emptyJudgments
   } catch (error) {
@@ -517,7 +560,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     recall = readPredicate(result.answers, 'rel_recall', thresholds.relevant)
     if (recall.state === 'yes') scored.push({ candidate: localSpeech, probability: recall.probability, reason: 'scored', unknown: false })
   }
-  const quotedEventResolved = quotedEventPlan && !discardJudgments ? resolveQuotedEventPlan(quotedEventPlan, result.answers, thresholds, quotedEventPlan.allowed()) : null
+  const quotedEventResolved = quotedEventPlan && !discardJudgments ? resolveQuotedEventPlan(quotedEventPlan, result.answers, thresholds, quotedEventPlan.allowed(), quotedEventRevokedBeforeSend) : null
   // A name the person typed or an item the app pinned is a local fact, not a judgment of a private batch.
   // Without a guard of its own it survives a discarded topic batch; a guarded row keeps only its own authority.
   const locallyForced = row => (row.reason === 'mandatory' || row.reason === 'mentioned') && !row.candidate.mayRead
@@ -594,7 +637,7 @@ export async function prepareTurnContext({ message, candidates = [], client, thr
     ...(topicRoute ? { topicRoute } : {}),
     ...(quotedEventResolution ? { quotedEvent: quotedEventResolution } : {}),
     ...(topicQuestions.length ? { privateTopicBatch: true, withoutTopic, privateBatchCurrent } : {}),
-    ...(guarded.length || withSpeech || topicQuestions.length || guardSpeech || (quotedEventPlan?.permitted && quotedEventResolution?.status === 'resolved') ? { mayDispatch: () => !modeStopped() && privateBatchCurrent() && (!withSpeech || speech.allowed()) && (!quotedEventPlan?.permitted || quotedEventPlan.allowed()) && guarded.every(item => mayRead(item.candidate)),
+    ...(guarded.length || withSpeech || topicQuestions.length || guardSpeech || (quotedEventPlan?.permitted && quotedEventResolution && quotedEventResolution.status !== 'not_applicable') ? { mayDispatch: () => !modeStopped() && privateBatchCurrent() && (!withSpeech || speech.allowed()) && (!quotedEventPlan?.permitted || quotedEventPlan.allowed()) && (!quotedEventResolved?.matchedEvent?.mayRead || quotedEventResolved.matchedEvent.mayRead() === true) && guarded.every(item => mayRead(item.candidate)),
       noteSent: () => { for (const { candidate } of guarded) { try { candidate.noteSent?.() } catch {} } } } : {}),
     // Process-local numbers for the calibration record; never part of the receipt, activity or any event.
     calibration,

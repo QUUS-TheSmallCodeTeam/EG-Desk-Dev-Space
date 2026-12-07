@@ -1,13 +1,45 @@
 // Flag EGDESK_ONTOLOGY_MAP_V2 (default off): pure view-model builder and copy table for the Ontology world debug view.
 // No DOM, no timers, no network, no mutation of the input graph. Every person-facing string lives in ONTOLOGY_MAP_V2_TEXT.
 
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+
+// Shared copy used by EGDeskOntologyMapV2 (mapV2, human map, world loop) and EGDeskSurfaceOntology (window log).
+export const ONTOLOGY_SHARED_COPY = Object.freeze({
+  logKinds: Object.freeze({
+    complete: '완료',
+    cancel: '취소',
+    change: '변경',
+    create_present: '새로 만듦 · 현재',
+    create_plan: '새로 만듦 · 계획',
+    create_past: '새로 만듦 · 과거',
+    agent_note: 'Agent 기록',
+    fact_note: '사실',
+    place_topics: '논의 관측',
+    place_sync: '장소 정리',
+  }),
+  reverted: '되돌림',
+  revert: '되돌리기',
+  reverting: '되돌리는 중…',
+  scopeCommon: '공통',
+  scopeAgent: (label) => `${label} 전용`,
+  unknownAgent: '이름 없는 Agent',
+  plannedTime: (val) => `계획 시점: ${val}`,
+  relTime: Object.freeze({
+    justNow: '방금',
+    minutesAgo: (n) => `${n}분 전`,
+    hoursAgo: (n) => `${n}시간 전`,
+    daysAgo: (n) => `${n}일 전`,
+  }),
+  countLabel: (count) => `${count}건`,
+});
+
 export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
-  title: '세계 디버그 보기',
+  title: '온톨로지 진단 보기',
   roomFilterLabel: '방 필터',
   allRooms: '전체 방',
   allSubjects: '전체 주체',
   refresh: '새로고침',
-  refreshing: '불러오는 중…',
+  refreshing: COMMON_STATUS_COPY.loading,
   expand: '펼치기',
   collapse: '접기',
   counts: Object.freeze({
@@ -81,16 +113,7 @@ export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
     shortlist: '후보',
   }),
   logKinds: Object.freeze({
-    complete: '완료',
-    cancel: '취소',
-    change: '변경',
-    create_present: '새로 만듦 · 현재',
-    create_plan: '새로 만듦 · 계획',
-    create_past: '새로 만듦 · 과거',
-    agent_note: 'Agent 기록',
-    fact_note: '사실',
-    place_topics: '논의 관측',
-    place_sync: '장소 정리',
+    ...ONTOLOGY_SHARED_COPY.logKinds,
     seed_import: '시드 가져오기',
     dream_fact: 'DREAM 사실',
     dream_value_change: 'DREAM 값 변경',
@@ -146,20 +169,20 @@ export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
     path: '경로',
     superseded: '대체됨',
     contradicts: '충돌',
-    reverted: '되돌림',
-    revert: '되돌리기',
-    reverting: '되돌리는 중…',
+    reverted: ONTOLOGY_SHARED_COPY.reverted,
+    revert: ONTOLOGY_SHARED_COPY.revert,
+    reverting: ONTOLOGY_SHARED_COPY.reverting,
     noQuotes: '인용 구절 없음',
     noLogs: '연결된 변경 로그 없음',
     openSource: '기록한 답으로 이동',
     emptySection: '항목 없음',
     emptyColumn: '기록 없음',
-    scopeCommon: '공통',
-    scopeAgent: (label) => `${label} 전용`,
-    unknownAgent: '이름 없는 Agent',
+    scopeCommon: ONTOLOGY_SHARED_COPY.scopeCommon,
+    scopeAgent: ONTOLOGY_SHARED_COPY.scopeAgent,
+    unknownAgent: ONTOLOGY_SHARED_COPY.unknownAgent,
     unnamed: '이름 없는 항목',
     timeTag: (val) => `시점: ${val}`,
-    plannedTime: (val) => `계획 시점: ${val}`,
+    plannedTime: ONTOLOGY_SHARED_COPY.plannedTime,
     pastTime: (val) => `과거 시점: ${val}`,
     aboutLabel: (val) => `대상: ${val}`,
     carrierLabel: (carrier, locator) => (locator ? `${carrier} (${locator})` : carrier),
@@ -491,7 +514,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
   const tokens = searchTokens(query);
   const prohibited = collectProhibitedRecords(graph);
-  const safeGraph = prohibited.ids.size > 0 || prohibited.entries.length > 0
+  const safeGraph = prohibited.ids.size > 0 || prohibited.hasProhibited === true
     ? filterProhibitedGraph(graph, prohibited.ids)
     : graph;
   const nodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
@@ -1190,7 +1213,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
 export const ONTOLOGY_HUMAN_NARROW_MAX_WIDTH = 740;
 
 export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
-  debugToggle: '디버그',
+  debugToggle: '진단',
   humanToggle: '기억 보기',
   backToSource: '원래 대화로 가기',
   closeProvenance: '닫기',
@@ -1213,10 +1236,7 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
     possible: '열린 생각',
   }),
   relTime: Object.freeze({
-    justNow: '방금',
-    minutesAgo: (n) => `${n}분 전`,
-    hoursAgo: (n) => `${n}시간 전`,
-    daysAgo: (n) => `${n}일 전`,
+    ...ONTOLOGY_SHARED_COPY.relTime,
     dateShort: (m, d) => `${m}월 ${d}일`,
     dateFull: (y, m, d) => `${y}.${m}.${d}`,
   }),
@@ -1703,13 +1723,13 @@ export function fitOntologyCardWidth(rect, safe, { zoom = 1, minWidth = 680 } = 
 // EGDESK_ONTOLOGY_WORLD_LOOP-BEGIN
 // W7 (EGDESK_ONTOLOGY_WORLD_LOOP, default off): pure view-model helpers and single copy table for the
 // bidirectional chat <-> memory <-> source loop (used-memory receipt line, fact conflict & human-decision
-// protection, 2+ hop correction chains, fact-level as-of/source & deleted-source notices, P4 prohibition
-// value redaction, and talk-based correction/forbid composer prompts). No DOM, no timers, no network.
+// protection, 2+ hop correction chains, fact-level as-of/source & deleted-source notices, P4/P15 prohibition
+// complete non-exposure, and talk-based correction/forbid composer prompts). No DOM, no timers, no network.
 export const ONTOLOGY_WORLD_LOOP_COPY = Object.freeze({
   usedMemoryPrefix: '이 답에 쓰인 기억',
   usedMemoryLine: (summary) => (summary ? `이 답에 쓰인 기억 · ${summary}` : '이 답에 쓰인 기억'),
   usedMemoryMore: (first, rest) => `${first} 외 ${rest}건`,
-  usedMemoryCount: (count) => `${count}건`,
+  usedMemoryCount: ONTOLOGY_SHARED_COPY.countLabel,
   usedMemoryOpenHint: '기억 카드에서 해당 사실 보기',
   asOfSource: (when, source) => [when ? `${when} 기준` : '', source].filter(Boolean).join(' · '),
   sourceDeleted: '출처가 지워졌음',
@@ -1719,7 +1739,6 @@ export const ONTOLOGY_WORLD_LOOP_COPY = Object.freeze({
   conflictCompare: (label, peer) => (peer ? `${label} · ${peer}` : label),
   humanDecisionProtected: '사람 결정 보호',
   correctionChain: (steps) => `정정 ${steps}단계`,
-  prohibitedEntryLabel: '기억하지 않기로 한 항목',
   correctByTalk: '대화로 고치기',
   forbidByTalk: '이건 기억하지 마',
   composerUnavailable: '대화 입력창을 찾지 못했습니다.',
@@ -1769,41 +1788,39 @@ function isProhibitedLogEntry(entry) {
 }
 
 /**
- * collectProhibitedRecords(graph) -> { ids: Set<string>, entries: [{ id, redacted: true, label }] }
- * P4 protection: never copies or exposes original values, quotes, snippets, or sensitive labels.
+ * collectProhibitedRecords(graph) -> { ids: Set<string>, entries: [], hasProhibited: boolean }
+ * P4/P15 protection: collects internal blocked IDs without creating any ghost UI entries or exposing values.
  */
 export function collectProhibitedRecords(graph) {
   const ids = new Set();
-  const entries = [];
-  const seenKeys = new Set();
-  const addRedacted = (rawId, ...extraIds) => {
+  let hasProhibited = false;
+  const markProhibited = (rawId, ...extraIds) => {
+    hasProhibited = true;
     const primary = str(rawId);
     const all = [primary, ...extraIds.map(str)].filter(Boolean);
     for (const k of all) ids.add(k);
-    const dedupKey = primary || all[0] || `__anon_${entries.length + 1}`;
-    if (seenKeys.has(dedupKey)) return;
-    seenKeys.add(dedupKey);
-    entries.push({
-      id: `forbid-${entries.length + 1}`,
-      redacted: true,
-      label: ONTOLOGY_WORLD_LOOP_COPY.prohibitedEntryLabel,
-    });
   };
   for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
-    if (isProhibitedMemoryNode(node)) addRedacted(node.id);
+    if (isProhibitedMemoryNode(node)) markProhibited(node.id);
   }
   for (const snap of Array.isArray(graph?.snapshots) ? graph.snapshots : []) {
-    if (isProhibitedMemoryNode(snap)) addRedacted(snap.snapshotId || snap.id, snap.rootRef);
+    if (isProhibitedMemoryNode(snap)) markProhibited(snap.snapshotId || snap.id, snap.rootRef);
   }
   for (const occ of Array.isArray(graph?.occurrences) ? graph.occurrences : []) {
-    if (isProhibitedMemoryNode(occ)) addRedacted(occ.refId || occ.id);
+    if (isProhibitedMemoryNode(occ)) markProhibited(occ.refId || occ.id);
+  }
+  for (const fact of Array.isArray(graph?.facts) ? graph.facts : []) {
+    if (isProhibitedMemoryNode(fact)) markProhibited(fact.id, fact.factId, fact.nodeId);
+  }
+  for (const edge of Array.isArray(graph?.edges) ? graph.edges : []) {
+    if (isProhibitedMemoryNode(edge)) markProhibited(edge.id);
   }
   for (const list of [graph?.prohibitions, graph?.doNotRemember, graph?.forbidRules]) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
-      if (typeof item === 'string') addRedacted(item);
+      if (typeof item === 'string') markProhibited(item);
       else if (item && typeof item === 'object') {
-        addRedacted(item.factId || item.nodeId || item.targetId || item.snapshotId || item.refId || item.id);
+        markProhibited(item.factId || item.nodeId || item.targetId || item.snapshotId || item.refId || item.id);
       }
     }
   }
@@ -1812,16 +1829,16 @@ export function collectProhibitedRecords(graph) {
     let addedAny = false;
     for (const item of Array.isArray(entry.added) ? entry.added : []) {
       const k = str(item?.key) || str(item?.record?.id) || str(item?.record?.snapshotId) || str(item?.record?.refId);
-      if (k) { addRedacted(k); addedAny = true; }
+      if (k) { markProhibited(k); addedAny = true; }
     }
     for (const item of Array.isArray(entry.changes) ? entry.changes : []) {
       const k = str(item?.key) || str(item?.record?.id) || str(item?.record?.snapshotId) || str(item?.record?.refId);
-      if (k) { addRedacted(k); addedAny = true; }
+      if (k) { markProhibited(k); addedAny = true; }
     }
-    if (str(entry.targetId)) { addRedacted(entry.targetId); addedAny = true; }
-    if (!addedAny) addRedacted(entry.changeId);
+    if (str(entry.targetId)) { markProhibited(entry.targetId); addedAny = true; }
+    if (!addedAny) markProhibited(entry.changeId);
   }
-  return { ids, entries };
+  return { ids, entries: [], hasProhibited };
 }
 
 function isBlockedMemoryId(blocked, raw) {
@@ -2524,7 +2541,7 @@ function buildFactChainMeta(facts) {
 /**
  * buildOntologyWorldLoopModel(graph, options)
  * W7 enriched human-readable memory view model:
- * - P4 prohibition filtering & value-free redaction
+ * - P4/P15 prohibition filtering & complete UI non-exposure (zero ghost rows)
  * - Fact-level as-of & source ("언제 기준 · 어디서") and deleted-source notice ("출처가 지워졌음")
  * - Conflict comparison (new observation vs old value, contradicts pairs, human decision protection)
  * - 2+ hop correction chain depth & ordering (cycle-safe)
@@ -2870,8 +2887,8 @@ export function buildOntologyWorldLoopModel(graph, {
     worldLoop: true,
     highlightedKeys: [...highlightedSet],
     usedMemories: usedHit.usedMemories,
-    prohibitedCount: prohibited.entries.length,
-    prohibitedItems: prohibited.entries,
+    prohibitedCount: 0,
+    prohibitedItems: [],
     selectedProvenance: base.selectedKey ? (base.itemsByKey.get(base.selectedKey) || null) : null,
   };
 }

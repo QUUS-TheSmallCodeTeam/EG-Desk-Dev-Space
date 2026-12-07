@@ -26,7 +26,7 @@ export const PORTABLE_MAX_FILE_BYTES = 64 * 1024 * 1024;
 export const PORTABLE_EXTENSION = '.egdesk';
 export const PORTABLE_PLAIN_WARNING = '암호 없이 저장하면 파일을 가진 누구나 내용을 볼 수 있습니다.';
 export const PORTABLE_NEW_ENGINE_NOTE = '가져온 대화는 이어서 말하면 새 엔진 대화로 시작합니다.';
-export const PORTABLE_DRAFT_NOTE = '파일 초안은 원본과 연결되지 않은 작업사본으로 가져왔습니다. 원본과 비교하려면 파일 창에서 다시 연결하세요. 다시 연결해도 원본은 덮어쓰지 않습니다.';
+export const PORTABLE_DRAFT_NOTE = '파일 초안은 원본과 연결되지 않은 작업사본으로 가져왔습니다. 원본과 비교하려면 파일 카드에서 다시 연결하세요. 다시 연결해도 원본은 덮어쓰지 않습니다.';
 export const PORTABLE_EXTRAS_HINT = '꺼 두면 넣지 않습니다. 비밀번호·키·토큰이 든 파일과 너무 큰 파일은 켜도 빠집니다.';
 
 /** What the connected bridge supports; an older bridge (no list) supports nothing. */
@@ -48,7 +48,7 @@ const passphraseLength = text => Array.from(text).length;
  */
 export function portableExportRequest({ scope, boardId = null, includeChats = false, includeAttachments = false, includeFileDrafts = false, passphrase = '', confirm = '' } = {}) {
   if (scope !== 'desk' && scope !== 'board') return { error: { field: null, text: '무엇을 내보낼지 알 수 없습니다.' } };
-  if (scope === 'board' && (typeof boardId !== 'string' || !boardId)) return { error: { field: null, text: '내보낼 Board를 찾지 못했습니다.' } };
+  if (scope === 'board' && (typeof boardId !== 'string' || !boardId)) return { error: { field: null, text: '내보낼 보드를 찾지 못했습니다.' } };
   const secret = typeof passphrase === 'string' ? passphrase : '';
   if (secret) {
     if (passphraseLength(secret) < PORTABLE_MIN_PASSPHRASE_CHARS) return { error: { field: 'passphrase', text: `암호는 ${PORTABLE_MIN_PASSPHRASE_CHARS}자 이상이어야 합니다.` } };
@@ -135,7 +135,7 @@ const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 const titleText = value => typeof value === 'string' && value.trim() ? value.trim().slice(0, 120) : null;
 /** 'Board 2개 · 카드 5개 · 대화 0개' (+ ' · Agent N개' when any). */
 export function portableContentsText(contents) {
-  const parts = [`Board ${count(contents?.boards)}개`, `카드 ${count(contents?.cards)}개`, `대화 ${count(contents?.chats)}개`];
+  const parts = [`보드 ${count(contents?.boards)}개`, `카드 ${count(contents?.cards)}개`, `대화 ${count(contents?.chats)}개`];
   if (count(contents?.profiles)) parts.push(`Agent ${count(contents.profiles)}개`);
   if (count(contents?.attachments)) parts.push(`첨부 ${count(contents.attachments)}개`);
   if (count(contents?.fileDrafts)) parts.push(`파일 초안 ${count(contents.fileDrafts)}개`);
@@ -156,7 +156,7 @@ export function portableOmittedNotes(omitted, { verb = '빼고 저장했습니�
   }
   return notes;
 }
-const scopeText = contents => contents?.scope === 'board' ? `Board '${titleText(contents.title) || 'Board'}'` : 'Desk 전체';
+const scopeText = contents => contents?.scope === 'board' ? `보드 '${titleText(contents.title) || '보드'}'` : '책상 전체';
 
 /** GET /v1/portable/exports as rows; the folder is named, never as a full path. */
 export function portableExportFilesView(payload) {
@@ -188,8 +188,8 @@ export function portablePreviewView(summary, { fileName = null } = {}) {
     notes: [...portableOmittedNotes(summary.omitted, { verb: '만들 때 빠졌습니다' }),
       ...(count(summary.fileDrafts) ? ['파일 초안은 원본 파일과 연결하지 않은 새 초안으로 들어옵니다. 원본 파일은 바꾸지 않습니다.'] : [])],
     effect: replacesDesk
-      ? { tone: 'warning', text: '가져오면 지금 Desk 화면이 이 파일의 Desk로 바뀝니다. 지금 화면은 먼저 복구 기록에 남기고, Board와 대화는 새 사본으로 더합니다.' }
-      : { tone: 'info', text: '지금 화면은 그대로 두고, 들어 있는 Board와 대화를 새 사본으로 더합니다.' },
+      ? { tone: 'warning', text: '가져오면 지금 책상 화면이 이 파일의 책상으로 바뀝니다. 지금 화면은 먼저 복구 기록에 남기고, 보드와 대화는 새 사본으로 더합니다.' }
+      : { tone: 'info', text: '지금 화면은 그대로 두고, 들어 있는 보드와 대화를 새 사본으로 더합니다.' },
     confirmLabel: '새 사본으로 가져오기',
   };
 }
@@ -201,7 +201,7 @@ export function portableExportDoneView(result, { saved = true } = {}) {
   const notes = [];
   if (!result?.encrypted) notes.push(PORTABLE_PLAIN_WARNING);
   const hidden = redactedCount(result?.redacted);
-  if (hidden) notes.push(`비밀번호·계정 정보처럼 이 PC에만 있어야 하는 값 ${hidden}개는 빼고 저장했습니다.`);
+  if (hidden) notes.push(`비밀번호·계정 정보처럼 이 컴퓨터에만 있어야 하는 값 ${hidden}개는 빼고 저장했습니다.`);
   if (count(result?.contents?.chatsOmitted)) notes.push(`대화가 많아 ${count(result.contents.chatsOmitted)}개는 넣지 못했습니다.`);
   notes.push(...portableOmittedNotes(result?.omitted));
   if (!saved) notes.push('화면의 마지막 변경을 먼저 저장하지 못해, 그 변경은 파일에 빠졌을 수 있습니다.');
@@ -229,16 +229,16 @@ export function portableImportDoneView(result, { redrawn = true } = {}) {
   if (skipped) notes.push(`이미 있는 Agent ${skipped}개는 건너뛰었습니다.`);
   if (attachments.length) notes.push(`첨부 ${attachments.length}개를 새 사본으로 더했습니다.`);
   if (fileDrafts.length) notes.push(PORTABLE_DRAFT_NOTE);
-  if (result?.desk && !redrawn) notes.push('가져온 Desk를 화면에 다시 그리지 못했습니다. 복구 기록에서 열 수 있습니다.');
-  if (result?.verified === false) notes.push('가져온 내용을 다시 열어 확인하지 못했습니다. Board 목록과 복구 기록에서 확인해 주세요.');
+  if (result?.desk && !redrawn) notes.push('가져온 책상을 화면에 다시 그리지 못했습니다. 복구 기록에서 열 수 있습니다.');
+  if (result?.verified === false) notes.push('가져온 내용을 다시 열어 확인하지 못했습니다. 보드 목록과 복구 기록에서 확인해 주세요.');
   return {
     title: '가져왔습니다',
     summary: [scopeText(result?.contents), portableContentsText(result?.contents)].join(' · '),
     deskReplaced: !!result?.desk, boards: boards.length, chats: chats.length, notes,
     // What came in, one line per kind that has any (the import summary list).
     received: [
-      result?.desk ? 'Desk 화면' : null,
-      boards.length ? `Board ${boards.length}개` : null,
+      result?.desk ? '책상 화면' : null,
+      boards.length ? `보드 ${boards.length}개` : null,
       chats.length ? `대화 ${chats.length}개` : null,
       added ? `Agent ${added}개 (검토 필요 초안)` : null,
       attachments.length ? `첨부 ${attachments.length}개` : null,
@@ -256,18 +256,18 @@ const ERROR_TEXT = {
   PORTABLE_PRIVATE_FIELD: '파일에 비밀번호나 키 같은 보호 값이 들어 있어 가져오지 않았습니다.',
   PORTABLE_FILE_TOO_LARGE: '파일이나 그 안의 내용이 너무 커서(최대 64MB) 가져오지 않았습니다.',
   PORTABLE_EXPORT_TOO_LARGE: '내보낼 내용이 너무 커서 파일을 만들지 않았습니다. 대화 기록을 빼고 다시 시도해 주세요.',
-  PORTABLE_NOTHING_TO_EXPORT: '내보낼 Desk나 저장된 Board가 아직 없습니다.',
-  PORTABLE_LIMIT: '보관할 수 있는 Board나 Agent 수를 넘어 가져오지 않았습니다. 쓰지 않는 Board를 정리한 뒤 다시 시도해 주세요.',
+  PORTABLE_NOTHING_TO_EXPORT: '내보낼 책상이나 저장된 보드가 아직 없습니다.',
+  PORTABLE_LIMIT: '보관할 수 있는 보드나 Agent 수를 넘어 가져오지 않았습니다. 쓰지 않는 보드를 정리한 뒤 다시 시도해 주세요.',
   PORTABLE_BUSY: '다른 내보내기나 가져오기가 진행 중입니다. 끝난 뒤 다시 시도해 주세요.',
   PORTABLE_FILE_NOT_FOUND: '그 파일을 찾지 못했습니다. 목록을 새로 불러와 주세요.',
   PORTABLE_EXPORT_NAME_TAKEN: '같은 이름의 파일이 너무 많습니다. 내보내기 폴더를 정리한 뒤 다시 시도해 주세요.',
-  BOARD_NOT_FOUND: '이 Board가 아직 저장소에 없습니다. Board를 저장한 뒤 다시 시도해 주세요.',
+  BOARD_NOT_FOUND: '이 보드가 아직 저장소에 없습니다. 보드를 저장한 뒤 다시 시도해 주세요.',
   PORTABLE_LOOPBACK_REQUIRED: '이 컴퓨터의 EG-Desk에서만 할 수 있습니다.',
   PORTABLE_ENTRY_UNSAFE: '파일 안의 첨부나 파일 초안이 안전하지 않아(폴더 경로가 든 이름, 내용 불일치, 비밀값 파일) 아무것도 가져오지 않았습니다.',
   PORTABLE_ATTACHMENT_STORE_UNAVAILABLE: '첨부는 Codex 계정에 로그인한 상태에서만 내보내거나 가져올 수 있습니다. 아무것도 바꾸지 않았습니다.',
   PORTABLE_DRAFT_STORE_UNAVAILABLE: '지금은 파일 초안 저장소를 쓸 수 없어 진행하지 못했습니다. 아무것도 바꾸지 않았습니다.',
   // This screen's own refusal: the Desk as it is now could not be kept in 복구 기록 first.
-  PORTABLE_DESK_NOT_KEPT: '지금 Desk를 복구 기록에 먼저 남기지 못해 가져오지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
+  PORTABLE_DESK_NOT_KEPT: '지금 책상을 복구 기록에 먼저 남기지 못해 가져오지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
 };
 const UNAVAILABLE_TEXT = '지금은 EG-Desk 저장소를 쓸 수 없어 진행하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
 /** Korean text for a refused export or import; never the code, reason or English message. */
@@ -275,13 +275,13 @@ export function portableErrorText(error, { action = 'import' } = {}) {
   const code = typeof error?.code === 'string' ? error.code : null;
   if (code === 'PORTABLE_IMPORT_PARTIAL') {
     const written = error.written && typeof error.written === 'object' ? error.written : {};
-    const parts = [written.desk ? 'Desk' : null,
-      Array.isArray(written.boards) && written.boards.length ? `Board ${written.boards.length}개` : null,
+    const parts = [written.desk ? '책상' : null,
+      Array.isArray(written.boards) && written.boards.length ? `보드 ${written.boards.length}개` : null,
       Array.isArray(written.chats) && written.chats.length ? `대화 ${written.chats.length}개` : null,
       Array.isArray(written.profiles) && written.profiles.length ? `Agent ${written.profiles.length}개` : null,
       Array.isArray(written.attachments) && written.attachments.length ? `첨부 ${written.attachments.length}개` : null,
       Array.isArray(written.fileDrafts) && written.fileDrafts.length ? `파일 초안 ${written.fileDrafts.length}개` : null].filter(Boolean);
-    return `가져오다 멈췄습니다. ${parts.length ? `${parts.join(' · ')}는 이미 들어왔습니다. ` : ''}Board 목록과 복구 기록을 확인해 주세요.`;
+    return `가져오다 멈췄습니다. ${parts.length ? `${parts.join(' · ')}는 이미 들어왔습니다. ` : ''}보드 목록과 복구 기록을 확인해 주세요.`;
   }
   if (code && ERROR_TEXT[code]) return ERROR_TEXT[code];
   if (error?.status === 503 || (code && /_UNAVAILABLE$/.test(code))) return UNAVAILABLE_TEXT;

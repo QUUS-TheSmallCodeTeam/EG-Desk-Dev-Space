@@ -124,7 +124,7 @@ test('title, aria-label and the press handler are never written; icons are exist
   assert.deepEqual({ ...F.HEAD_GLYPH_ICONS }, { board: 'board', procedure: 'result' });
   for (const name of Object.values(F.HEAD_GLYPH_ICONS)) assert.match(js, new RegExp(`\\n    ${name}: \\[\\[`), name);
   // The surface still writes the same names on the Board control, and the opener keeps its title from the one copy table.
-  assert.match(js, /kind === 'unknown' \? '소속 Board 확인' : '소속 없음 · Board에 넣기';/);
+  assert.match(js, /kind === 'unknown' \? '소속 보드 확인' : '소속 없음 · 보드에 넣기';/);
   assert.match(js, /title: ProcedureView\.COPY\.toolbarTitle,\n\s+'aria-label': ProcedureView\.COPY\.toolbarTitle, data: \{ testid: 'chat-procedures' \}/);
   assert.match(read('overlay/resources/EGDeskProcedureView.sys.mjs'), /toolbarTitle: '저장한 절차 보기',/);
   // The picture child is decoration: hidden from the accessibility tree, unseen unless the block shows it.

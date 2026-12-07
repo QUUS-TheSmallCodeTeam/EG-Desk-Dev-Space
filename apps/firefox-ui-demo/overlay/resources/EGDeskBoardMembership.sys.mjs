@@ -13,12 +13,12 @@
 import { addProjectionMember, removeProjectionMember, regionDropSuggestion } from './EGDeskCanvasLayout.sys.mjs';
 import { planBoardProjection } from './EGDeskSurfaceState.sys.mjs';
 
-export const NO_OPEN_BOARD_LABEL = '열린 Board가 없어요';
+export const NO_OPEN_BOARD_LABEL = '열린 보드가 없습니다';
 
 const projectionList = projections => Array.isArray(projections)
   ? projections.filter(item => item?.id != null)
   : projections && typeof projections === 'object' ? Object.values(projections).filter(item => item?.id != null) : [];
-const titleOf = projection => typeof projection?.title === 'string' && projection.title.trim() ? projection.title.trim() : 'Board';
+const titleOf = projection => typeof projection?.title === 'string' && projection.title.trim() ? projection.title.trim() : '보드';
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 
 // Rows of the View bar's Board menu. The current Board's '빼기' comes first,
@@ -34,21 +34,21 @@ export function membershipMenuItems({ projections, ownerId = null, activeId = nu
   const items = [];
   if (owner) {
     items.push({ action: 'remove', projectionId: owner.id, label: `'${titleOf(owner)}'에서 빼기`,
-      title: `이 화면을 Board '${titleOf(owner)}'에서 뺍니다. 화면은 Desk에 남습니다.`, testid: 'window-board-remove' });
+      title: `이 카드를 보드 '${titleOf(owner)}'에서 뺍니다. 카드는 책상에 남습니다.`, testid: 'window-board-remove' });
   }
   const others = list.filter(item => item.id !== owner?.id)
     .sort((a, b) => rank(a) - rank(b) || titleOf(a).localeCompare(titleOf(b), 'ko'));
   for (const projection of others) {
     items.push({ action: owner ? 'move' : 'add', projectionId: projection.id, label: `'${titleOf(projection)}'에 넣기`,
-      title: owner ? `이 화면을 Board '${titleOf(owner)}'에서 '${titleOf(projection)}'(으)로 옮깁니다.` : `이 화면을 Board '${titleOf(projection)}'에 넣습니다.`,
+      title: owner ? `이 카드를 보드 '${titleOf(owner)}'에서 '${titleOf(projection)}'(으)로 옮깁니다.` : `이 카드를 보드 '${titleOf(projection)}'에 넣습니다.`,
       testid: 'window-board-add' });
   }
   return { items, empty: items.length ? null : NO_OPEN_BOARD_LABEL };
 }
 
-export function suggestionCopy({ action = 'add', title = 'Board', fromTitle = null } = {}) {
+export function suggestionCopy({ action = 'add', title = '보드', fromTitle = null } = {}) {
   if (action === 'move') {
-    return { message: `'${fromTitle || 'Board'}'에서 '${title}'(으)로 옮길까요?`, accept: '옮기기', decline: '아니요' };
+    return { message: `'${fromTitle || '보드'}'에서 '${title}'(으)로 옮길까요?`, accept: '옮기기', decline: '아니요' };
   }
   return { message: `'${title}'에 넣을까요?`, accept: '넣기', decline: '아니요' };
 }

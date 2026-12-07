@@ -98,14 +98,14 @@ test('top bar: the faint letters keep 4.5:1 on the bar in the light and the dark
   assert.match(css, /--egd-frosted-bg: color-mix\(in srgb, var\(--egd-surface-elevated\) 98%, transparent\);/, 'the bar is the elevated surface');
 });
 
-test("name row: '현재 Board' rests unseen in its own place and returns on hover, focus or an open menu", () => {
+test("name row: '현재 보드' rests unseen in its own place and returns on hover, focus or an open menu", () => {
   assert.deepEqual(rule(`${REST} > .egd-board-region-current`), { visibility: 'hidden' }, 'visibility keeps the room: nothing moves');
   assert.deepEqual(rule(`${HEAD} > .egd-board-region-title`), { order: '-2' });
   assert.deepEqual(rule(`${HEAD} > .egd-board-region-unsaved`), { order: '-1' }, 'name, unsaved mark, then the resting label: the dot stays by the name');
   for (const r of rules) for (const selector of r.selectors) {
     if (/visibility/.test(Object.keys(r.decls).join(' '))) assert.match(selector, /egd-board-region-current$/, 'only the label is hidden');
   }
-  assert.match(js, /el\('span', \{ class: 'egd-board-region-current', hidden: true \}, '현재 Board'\),\n\s+el\('span', \{ class: 'egd-board-region-unsaved', hidden: true \}, '저장 안 됨'\),/, 'both spans are built as before');
+  assert.match(js, /el\('span', \{ class: 'egd-board-region-current', hidden: true \}, '현재 보드'\),\n\s+el\('span', \{ class: 'egd-board-region-unsaved', hidden: true \}, '저장 안 됨'\),/, 'both spans are built as before');
 });
 
 test('name row: the Board in use rests as a dot only under the attribute, a wide window and a top bar on screen', () => {

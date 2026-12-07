@@ -13,8 +13,8 @@ import { fingerprintQaBytes, observeQaFixtureFile } from './egdesk-context-qa-co
 import { runUiFlow, chrome, loopbackJson, newQaThread, selectQaThread, sendFromComposer,
   replaceComposerText, visible, waitUntil, openChat, chatShellUsable } from './egdesk-qa-ui-flow.mjs';
 
-export const CLAUDE_CONTEXT_ERROR = '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.';
-export const CLAUDE_READER_ERROR = '현재 Claude 연결에서는 이 자료의 Smart Read를 지원하지 않아 보내지 않았습니다. 더 작은 완전한 자료를 선택하거나 Codex 대화에서 다시 시도해 주세요. 초안과 선택 자료는 유지됩니다.';
+export const CLAUDE_CONTEXT_ERROR = '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.';
+export const CLAUDE_READER_ERROR = '현재 Claude 연결에서는 이 자료의 자동 부분 읽기를 지원하지 않아 보내지 않았습니다. 더 작은 완전한 자료를 선택하거나 Codex 대화에서 다시 시도해 주세요. 초안과 선택 자료는 유지됩니다.';
 const PANEL = '#egd-codex-activity-panel';
 const INPUT_PANEL = '#egd-codex-input-panel';
 const ENGINE_PICKER = '[data-testid="chat-engine-panel"][role="dialog"][aria-label="AI 엔진 설정"]';

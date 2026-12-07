@@ -23,12 +23,12 @@ const row = (type, key, extra = {}) => ({ key: `${type}:${key}`, type, section: 
 
 test('scope: three choices, unknown values read as 전체', () => {
   assert.deepEqual(RailSearchView.RAIL_SEARCH_SCOPES.map(scope => [scope.id, scope.label]),
-    [['all', '전체'], ['canvas', 'Canvas'], ['boards', '저장한 Board']]);
+    [['all', '전체'], ['canvas', '캔버스'], ['boards', '저장한 보드']]);
   assert.ok(RailSearchView.RAIL_SEARCH_SCOPES.every(scope => scope.title), 'every chip explains itself');
-  assert.match(RailSearchView.RAIL_SEARCH_SCOPES.find(scope => scope.id === 'all').title, /이 기기에서 먼저.*해당 행을 열 때만/);
+  assert.match(RailSearchView.RAIL_SEARCH_SCOPES.find(scope => scope.id === 'all').title, /이 컴퓨터에서 먼저.*해당 행을 열 때만/);
   for (const value of [undefined, null, '', 'library', 'constructor']) assert.equal(RailSearchView.normalizeScope(value), 'all');
   assert.equal(RailSearchView.normalizeScope('boards'), 'boards');
-  assert.equal(RailSearchView.scopeLabel('canvas'), 'Canvas');
+  assert.equal(RailSearchView.scopeLabel('canvas'), '캔버스');
   assert.equal(RailSearchView.scopeLabel('nope'), '전체');
 });
 
@@ -106,9 +106,9 @@ test('empty state: a narrowed scope with nothing found names the scope and offer
   const ask = RailSearchView.askRow('정리', RailSearchView.askRecipient({ threads: [codex] }));
   assert.equal(RailSearchView.emptyState({ scope: 'canvas', results: [row('card', 'c')] }), null);
   assert.deepEqual(RailSearchView.emptyState({ scope: 'canvas', results: [ask] }),
-    { message: "'Canvas' 범위에서 찾은 것이 없습니다", widenLabel: '범위를 전체로' });
+    { message: "'캔버스' 범위에서 찾은 것이 없습니다", widenLabel: '범위를 전체로' });
   assert.deepEqual(RailSearchView.emptyState({ scope: 'boards', results: [] }),
-    { message: "'저장한 Board' 범위에서 찾은 것이 없습니다", widenLabel: '범위를 전체로' });
+    { message: "'저장한 보드' 범위에서 찾은 것이 없습니다", widenLabel: '범위를 전체로' });
   assert.deepEqual(RailSearchView.emptyState({ scope: 'all', results: [] }), { message: '결과 없음', widenLabel: null });
   assert.deepEqual(RailSearchView.emptyState({ scope: 'all', results: [ask] }), { message: '결과 없음', widenLabel: null });
 });
@@ -178,7 +178,7 @@ test('wiring: a narrowed scope filters rows but keeps the request row; a failed 
   const gone = wiring({ bridge: false });
   const ask = gone.buildRailSearchResults('정리').at(-1);
   assert.equal(ask.execute(), false);
-  assert.deepEqual(gone.calls, [['notice', '요청을 넣을 대화를 열지 못했습니다. Chat을 연 뒤 다시 시도해 주세요.']]);
+  assert.deepEqual(gone.calls, [['notice', '요청을 넣을 대화를 열지 못했습니다. 대화를 연 뒤 다시 시도해 주세요.']]);
   assert.equal(wiring({ threads: [analyst] }).buildRailSearchResults('정리').some(result => result.type === 'ask'), false,
     'without a fixed recipient there is no request row');
 });
@@ -274,10 +274,10 @@ test('panel drawing: chips show the chosen scope; an empty narrowed scope offers
   renderRailSearchPanel(panel);
   const chips = () => collect(panel.nodes, 'egd-rail-search-scope');
   assert.deepEqual(chips().map(chip => [textOf(chip), chip.props['aria-pressed'], chip.props.type]),
-    [['전체', 'false', 'button'], ['Canvas', 'true', 'button'], ['저장한 Board', 'false', 'button']]);
+    [['전체', 'false', 'button'], ['캔버스', 'true', 'button'], ['저장한 보드', 'false', 'button']]);
   assert.ok(chips().every((chip, index) => chip.props.title.endsWith(`(Alt/⌥ ${index + 1})`)), 'each chip names its key');
   assert.equal(panel.nodes[0].props.role, 'group');
-  assert.equal(textOf(collect(panel.nodes, 'egd-rail-search-empty')[0].children[0]), "'Canvas' 범위에서 찾은 것이 없습니다");
+  assert.equal(textOf(collect(panel.nodes, 'egd-rail-search-empty')[0].children[0]), "'캔버스' 범위에서 찾은 것이 없습니다");
   const rows = () => collect(panel.nodes, 'egd-rail-search-result');
   assert.deepEqual(rows().map(item => item.dataset.type), ['ask']);
   assert.ok(rows()[0].classList.contains('egd-rail-search-result-active'), 'the lone request row is the Enter target');
@@ -322,7 +322,7 @@ test('panel: scope chips, the widen button and the request row are real buttons 
     assert.match(surfaceCss, new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:focus-visible[^{]*\\{[^}]*outline: var\\(--egd-focus-outline\\)`),
       `${selector} shows keyboard focus`);
   }
-  assert.match(surfaceSource, /placeholder: '검색 또는 AI에게 요청\.\.\.'/, 'the promise on the field stays, now kept');
+  assert.match(surfaceSource, /placeholder: '검색 또는 AI에게 요청…'/, 'the promise on the field stays, now kept');
 });
 
 // ------------------------------------------- UX-04 remainder (2026-11-17)

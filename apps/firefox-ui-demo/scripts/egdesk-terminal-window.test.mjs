@@ -277,7 +277,7 @@ test('the shared shell gives the Terminal its kind icon, a working green dot and
   const shellSource = surface.slice(start, surface.indexOf('\n  // ============ Canvas Shapes ============', start));
   assert.match(shellSource, /memo: 'note', terminal: 'terminal' \}\[kind\] \|\| 'square'/, 'the bar shows the terminal icon, not a square');
   // The green dot also opens a folded window first (the shared shell's fold).
-  assert.match(shellSource, /class: 'egd-card-dot egd-card-dot-max egd-desk-window-control',[\s\S]*?title: '창 최대화',\s*'aria-label': '창 최대화',\s*'aria-pressed': 'false',\s*onclick: \(ev\) => \{\s*ev\.stopPropagation\(\);\s*if \(isCollapsed\(\)\) setCollapsed\(false\);\s*toggleCardFullscreen\(root\);\s*\},/);
+  assert.match(shellSource, /class: 'egd-card-dot egd-card-dot-max egd-desk-window-control',[\s\S]*?title: '카드 최대화',\s*'aria-label': '카드 최대화',\s*'aria-pressed': 'false',\s*onclick: \(ev\) => \{\s*ev\.stopPropagation\(\);\s*if \(isCollapsed\(\)\) setCollapsed\(false\);\s*toggleCardFullscreen\(root\);\s*\},/);
   // UX-06: the Terminal folds through the shared shell; its yellow dot is no longer hidden.
   assert.doesNotMatch(css, /\.egd-terminal-card \.egd-card-dot-min \{ display: none; \}/, 'the Terminal shows the fold dot');
   assert.doesNotMatch(surface.slice(surface.indexOf('  function spawnDeskWindowShell('), surface.indexOf('  function spawnDeskWindowShell(') + 200), /collapsible: false/);
@@ -486,7 +486,7 @@ test('owned close keeps cancel, and detach closes only after a hold ACK without 
     const detach = h.confirm.children[3];
     dispatch(h.closeDot, 'click');
     assert.equal(detach.hidden, false);
-    assert.equal(detach.textContent, '창만 닫고 실행 유지');
+    assert.equal(detach.textContent, '카드만 닫고 실행 유지');
     dispatch(h.cancel, 'click');
     assert.equal(calls, 0);
     dispatch(h.closeDot, 'click');
@@ -497,7 +497,7 @@ test('owned close keeps cancel, and detach closes only after a hold ACK without 
     assert.equal(h.host.children.includes(h.card), false);
     assert.equal(h.events.includes('session-killed'), false);
     const picker = h.zone.spawnTerminalCard({ idle: true });
-    const held = picker.children.find(x => x.getAttribute('aria-label') === '유지 중인 Terminal');
+    const held = picker.children.find(x => x.getAttribute('aria-label') === '유지 중인 터미널');
     assert.equal(held.children[2].children[0].textContent, 'zsh 1 · 다시 연결');
     assert.match(surface, /cardState.type === 'terminal'\) \{[^}]+spawnTerminalCard\(\{ idle: true \}\)/);
   } finally { h.restore(); }

@@ -79,7 +79,7 @@ export function attentionNotice(model) {
   const more = count > 1 ? ` 외 ${count - 1}건` : '';
   return Object.freeze({
     runId: latest.runId, reason: latest.reason, agentName: latest.agentName, line, count,
-    label: `${latest.agentName}: ${line}${more} Chat 열기`,
+    label: `${latest.agentName}: ${line}${more} 대화 열기`,
   });
 }
 

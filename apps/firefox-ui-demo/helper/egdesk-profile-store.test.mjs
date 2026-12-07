@@ -213,7 +213,7 @@ test('example templates seed once as active template revisions and never return 
   assert.ok(listed.every(item => item.origin === 'template' && item.lifecycle === 'active' && item.activeRevision === 1))
   const pm = store.get('coding-project-manager')
   assert.equal(pm.active.author, 'template')
-  assert.equal(pm.active.body.name, 'Coding Project Manager')
+  assert.equal(pm.active.body.name, '프로젝트 조율 에이전트')
   assert.match(pm.active.body.instructions, /^You are EG-Desk's coding project manager agent\./)
   assert.deepEqual(store.seedTemplates(), { seeded: [], alreadySeeded: true })
   // A user edit of a template is a user revision on the same stable ID.
@@ -403,10 +403,10 @@ test('duplicate makes a new draft from one saved revision and leaves the origina
   const copy = store.duplicate('codebase-explorer')
   assert.match(copy.id, /^prof-[0-9a-f-]{36}$/)
   assert.deepEqual([copy.revision, copy.unchanged, copy.profile.lifecycle, copy.profile.origin, copy.profile.activeRevision, copy.profile.head.author], [1, false, 'draft', 'user', null, 'user'])
-  assert.deepEqual(copy.profile.head.body, normalizeProfileBody({ ...template.body, name: 'Codebase Explorer 사본' }))
+  assert.deepEqual(copy.profile.head.body, normalizeProfileBody({ ...template.body, name: '코드베이스 탐색기 사본' }))
   assert.equal(copy.profile.reviewRequired, false)
   const [entry] = copy.profile.source
-  assert.deepEqual(copy.profile.source, [{ kind: 'duplicate', origin: 'template', profileId: 'codebase-explorer', revision: 1, hash: profileHash(template.body), name: 'Codebase Explorer', at: entry.at }])
+  assert.deepEqual(copy.profile.source, [{ kind: 'duplicate', origin: 'template', profileId: 'codebase-explorer', revision: 1, hash: profileHash(template.body), name: '코드베이스 탐색기', at: entry.at }])
   assert.ok(Number.isSafeInteger(entry.at))
   store.saveDraft(copy.id, { ...template.body, name: '코드 탐색 담당' }, 1)
   const original = store.get('codebase-explorer')
@@ -813,4 +813,169 @@ test('an optional model slot is revision-bound, owner-isolated and unchanged on 
   const imported = store.importDraft(rio({ model: secondSlot }))
   assert.equal(imported.profile.reviewRequired, true)
   assert.deepEqual(imported.profile.head.body.model, { engine: 'claude', modelId: null, effort: null })
+})
+
+const LEGACY_EN_TEMPLATES = [
+  { id: 'conversational-coding', name: 'Conversational Coding Agent', role: '짧은 대화 응답과 필요 시 기본 tool call을 수행하는 기본 채팅 프로필' },
+  { id: 'tool-operator', name: 'Basic Tool Operator', role: '요청을 안전한 tool call 흐름으로 바꾸고 관찰 결과만 보고하는 프로필' },
+  { id: 'coding-project-manager', name: 'Coding Project Manager', role: 'high-level 목표를 유지하면서 coding sub-goal, verification, agent routing을 관리하는 프로필' },
+  { id: 'codebase-explorer', name: 'Codebase Explorer', role: '수정 전에 코드베이스를 읽고 runtime boundary와 file ownership을 파악하는 프로필' },
+  { id: 'implementation-worker', name: 'Implementation Worker', role: 'scope가 정해진 코드 수정, 테스트, 회귀 확인을 수행하는 프로필' },
+  { id: 'review-verifier', name: 'Review and Verification Agent', role: '버그, 회귀, 누락 테스트, UI runtime evidence를 우선 점검하는 프로필' },
+]
+
+function legacyTemplateEntries(overrides = {}) {
+  return LEGACY_EN_TEMPLATES.map(legacy => {
+    const current = PROFILE_TEMPLATES.find(item => item.id === legacy.id)
+    return {
+      id: legacy.id,
+      body: { ...current.body, name: legacy.name, role: legacy.role, ...(overrides[legacy.id] || {}) },
+    }
+  })
+}
+
+test('seedTemplates migrates unmodified legacy English templates to Korean and is idempotent on reopen', t => {
+  const { open, handles } = fixture(t)
+  const legacyStore = open('legacy-en-owner')
+  assert.deepEqual(legacyStore.seedTemplates(legacyTemplateEntries()).seeded, LEGACY_EN_TEMPLATES.map(item => item.id))
+  assert.deepEqual(
+    legacyStore.list().profiles.map(item => [item.id, item.name, item.role]),
+    LEGACY_EN_TEMPLATES.map(item => [item.id, item.name, item.role]),
+  )
+  legacyStore.close(); handles.length = 0
+
+  const upgraded = open('legacy-en-owner')
+  assert.deepEqual(upgraded.seedTemplates(), { seeded: [], alreadySeeded: true })
+  assert.deepEqual(
+    upgraded.list().profiles.map(item => [item.id, item.name, item.role]),
+    PROFILE_TEMPLATES.map(item => [item.id, item.body.name, item.body.role]),
+  )
+  const updatedAts = new Map()
+  for (const current of PROFILE_TEMPLATES) {
+    const legacy = LEGACY_EN_TEMPLATES.find(item => item.id === current.id)
+    const detail = upgraded.get(current.id)
+    assert.deepEqual(
+      [detail.origin, detail.lifecycle, detail.activeRevision, detail.headRevision, detail.hasDraft, detail.active.author],
+      ['template', 'active', 2, 2, false, 'template'],
+    )
+    assert.deepEqual(detail.active.body, normalizeProfileBody(current.body))
+    assert.equal(detail.active.hash, profileHash(current.body))
+    assert.equal(upgraded.getRevision(current.id, 1).body.name, legacy.name)
+    assert.equal(upgraded.getRevision(current.id, 1).body.role, legacy.role)
+    const run = upgraded.runProfile(current.id)
+    assert.equal(run.binding.revision, 2)
+    assert.ok(run.developerInstructions.includes(`이름: ${current.body.name}`))
+    assert.ok(run.developerInstructions.includes(`역할: ${current.body.role}`))
+    updatedAts.set(current.id, detail.updatedAt)
+  }
+
+  // Repeat call and reopen must be strictly idempotent (no revision bloat, no writes).
+  assert.deepEqual(upgraded.seedTemplates(), { seeded: [], alreadySeeded: true })
+  upgraded.close(); handles.length = 0
+  const reopened = open('legacy-en-owner')
+  assert.deepEqual(reopened.seedTemplates(), { seeded: [], alreadySeeded: true })
+  for (const current of PROFILE_TEMPLATES) {
+    const detail = reopened.get(current.id)
+    assert.deepEqual([detail.activeRevision, detail.headRevision, reopened.revisions(current.id).revisions.length], [2, 2, 2])
+    assert.equal(detail.active.body.name, current.body.name)
+    assert.equal(detail.active.body.role, current.body.role)
+    assert.equal(detail.updatedAt, updatedAts.get(current.id))
+  }
+})
+
+test('seedTemplates never overwrites user-edited templates, non-template authors, deleted templates, or user profiles', t => {
+  const { dataDir, open, handles } = fixture(t)
+  const ownerHash = 'legacy-mixed-owner'
+  const store = open(ownerHash)
+  // Seed legacy DB where:
+  // - conversational-coding: unmodified legacy English (should migrate)
+  // - tool-operator: user edited and activated revision 2
+  // - coding-project-manager: user saved unactivated draft revision 2
+  // - codebase-explorer: rev 1 with user-customized name (role still legacy)
+  // - implementation-worker: rev 1 with user-customized role (name still legacy)
+  // - review-verifier: rev 1 with legacy copy, rewritten to author='user' in raw DB below
+  const entries = legacyTemplateEntries({
+    'codebase-explorer': { name: 'My Custom Explorer' },
+    'implementation-worker': { role: '내가 직접 수정한 구현 요약' },
+  })
+  store.seedTemplates(entries.filter(item => item.id !== 'review-verifier'))
+
+  // 1) tool-operator: user edited + activated (active_revision = 2, author = 'user')
+  const toolLegacy = entries.find(item => item.id === 'tool-operator')
+  const toolEdit = store.saveDraft('tool-operator', { ...toolLegacy.body, instructions: 'Custom user instructions.' }, 1)
+  store.activate('tool-operator', toolEdit.revision, 1)
+
+  // 2) coding-project-manager: user saved unactivated draft (active_revision = 1, head_revision = 2, head.author = 'user')
+  const pmLegacy = entries.find(item => item.id === 'coding-project-manager')
+  store.saveDraft('coding-project-manager', { ...pmLegacy.body, name: '내 PM 초안' }, 1)
+
+  // 3) User-created profile (origin = 'user') with exact legacy English name & role
+  const convLegacy = entries.find(item => item.id === 'conversational-coding')
+  const userProfile = store.createDraft({ ...convLegacy.body })
+  store.activate(userProfile.id, 1, null)
+
+  // 4) Insert review-verifier at revision 1 with legacy copy but author = 'user' directly into SQLite
+  const rvLegacy = entries.find(item => item.id === 'review-verifier')
+  const rvJson = JSON.stringify(normalizeProfileBody(rvLegacy.body))
+  const ownerDigest = store.ownerHash
+  store.close(); handles.length = 0
+  const raw = new DatabaseSync(path.join(dataDir, `profiles-${ownerDigest}.sqlite`))
+  raw.prepare("INSERT INTO profiles (id, owner_hash, active_revision, lifecycle, origin, created_at, updated_at, source_json) VALUES (?, ?, null, 'active', 'template', 10, 10, '[]')").run('review-verifier', ownerDigest)
+  raw.prepare('INSERT INTO profile_revisions (profile_id, revision, parent_revision, hash, author, body_json, created_at) VALUES (?, 1, null, ?, ?, ?, 10)').run('review-verifier', sha(rvJson), 'user', rvJson)
+  raw.prepare('UPDATE profiles SET active_revision=1 WHERE id=? AND owner_hash=?').run('review-verifier', ownerDigest)
+  raw.close()
+
+  const upgraded = open(ownerHash)
+  assert.deepEqual(upgraded.seedTemplates(), { seeded: [], alreadySeeded: true })
+
+  // Unmodified legacy template migrated to Korean
+  const conv = upgraded.get('conversational-coding')
+  assert.deepEqual([conv.activeRevision, conv.headRevision, conv.active.body.name, conv.active.body.role], [2, 2, PROFILE_TEMPLATES[0].body.name, PROFILE_TEMPLATES[0].body.role])
+
+  // User-activated revision 2 preserved verbatim (even with legacy English name/role)
+  const tool = upgraded.get('tool-operator')
+  assert.deepEqual([tool.activeRevision, tool.headRevision, tool.active.author], [2, 2, 'user'])
+  assert.equal(tool.active.body.name, 'Basic Tool Operator')
+  assert.equal(tool.active.body.instructions, 'Custom user instructions.')
+
+  // User unactivated draft preserved verbatim; active rev 1 not clobbered
+  const pm = upgraded.get('coding-project-manager')
+  assert.deepEqual([pm.activeRevision, pm.headRevision, pm.hasDraft, pm.head.author], [1, 2, true, 'user'])
+  assert.equal(pm.active.body.name, 'Coding Project Manager')
+  assert.equal(pm.head.body.name, '내 PM 초안')
+
+  // Customized name at rev 1 preserved verbatim
+  const explorer = upgraded.get('codebase-explorer')
+  assert.deepEqual([explorer.activeRevision, explorer.headRevision], [1, 1])
+  assert.equal(explorer.active.body.name, 'My Custom Explorer')
+  assert.equal(explorer.active.body.role, LEGACY_EN_TEMPLATES[3].role)
+
+  // Customized role at rev 1 preserved verbatim
+  const worker = upgraded.get('implementation-worker')
+  assert.deepEqual([worker.activeRevision, worker.headRevision], [1, 1])
+  assert.equal(worker.active.body.name, 'Implementation Worker')
+  assert.equal(worker.active.body.role, '내가 직접 수정한 구현 요약')
+
+  // author !== 'template' at rev 1 preserved verbatim
+  const rv = upgraded.get('review-verifier')
+  assert.deepEqual([rv.activeRevision, rv.headRevision, rv.active.author], [1, 1, 'user'])
+  assert.equal(rv.active.body.name, 'Review and Verification Agent')
+  assert.equal(rv.active.body.role, LEGACY_EN_TEMPLATES[5].role)
+
+  // User-created profile (origin = 'user') with identical English name/role preserved verbatim
+  const owned = upgraded.get(userProfile.id)
+  assert.deepEqual([owned.origin, owned.activeRevision, owned.headRevision], ['user', 1, 1])
+  assert.equal(owned.active.body.name, 'Conversational Coding Agent')
+  assert.equal(owned.active.body.role, LEGACY_EN_TEMPLATES[0].role)
+
+  // Deleted unmodified legacy template is never resurrected or modified
+  const deletedStore = open('legacy-deleted-owner')
+  deletedStore.seedTemplates(legacyTemplateEntries())
+  deletedStore.delete('review-verifier')
+  deletedStore.close()
+  const reopenedDeleted = open('legacy-deleted-owner')
+  assert.deepEqual(reopenedDeleted.seedTemplates(), { seeded: [], alreadySeeded: true })
+  const deletedRv = reopenedDeleted.get('review-verifier')
+  assert.deepEqual([deletedRv.lifecycle, deletedRv.activeRevision, deletedRv.headRevision], ['deleted', 1, 1])
+  assert.equal(deletedRv.active.body.name, 'Review and Verification Agent')
 })

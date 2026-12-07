@@ -83,8 +83,20 @@ export function createOntologyZone(deps) {
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG; the bridge marks the graph with windowLog: true only while it is on): the MemBrain log under the map, the newest
   // change's revert, a 'new' mark on what a conversation just created, and the Boards where the selected concept was discussed. A graph without windowLog draws nothing extra.
   // Words: not approved yet; every new word of this feature is in this one constant.
+  const ONTOLOGY_SURFACE_COPY = Object.freeze({
+    emptyGraph: '표시할 내용이 없습니다.',
+    lensAriaLabel: '시간별 기억과 관계를 살펴보는 기억 지도',
+    emptyPhaseTitle: '이 시점에는 기록이 없습니다',
+    emptyPhaseAria: (paneLabel) => `${paneLabel} 시점에는 기록이 없습니다`,
+    minimapAria: (paneLabel) => `${paneLabel} 개념 분포 미니맵`,
+    mapLabel: '기억 지도',
+    loadingGraph: '기억 지도를 불러오는 중…',
+    bridgeProfileMismatch: '다른 Firefox 프로필의 EG-Desk 연결 프로그램이 실행 중입니다. 해당 연결을 확인해 주세요.',
+    bridgeLoadFailed: '기억 지도 저장소를 불러오지 못했습니다. 저장소와 EG-Desk 연결 프로그램을 확인해 주세요.',
+  });
+
   const ONTOLOGY_WINDOW_LOG_TEXT = Object.freeze({
-    title: 'MemBrain 기록',
+    title: '기억 기록',
     toggle: (count) => `기록 ${count}`,
     empty: '아직 기록이 없습니다.',
     kinds: Object.freeze({
@@ -116,7 +128,7 @@ export function createOntologyZone(deps) {
       not_latest: '가장 최근 기록부터 되돌릴 수 있습니다.',
       already_reverted: '이미 되돌렸습니다.',
     }),
-    failed: '되돌리지 못했습니다. 다시 시도하세요.',
+    failed: '되돌리지 못했습니다. 다시 시도해 주세요.',
     // Round l (L118): plan time line, facts of a concept, scope view. Words: not approved yet.
     planTime: (label) => `계획 시점: ${label}`,
     planTimeDated: (dateLabel, expression) => (expression ? `${dateLabel} (${expression})` : dateLabel),
@@ -132,16 +144,21 @@ export function createOntologyZone(deps) {
     scopeAll: '모두',
     scopeCommon: '공통만',
   });
+  // Single-source bridge (I-3 / M4-8): lazily reads EGDeskOntologyMapV2.ONTOLOGY_SHARED_COPY when recordLinks is in scope;
+  // isolated block tests (without deps/recordLinks) fall back to ONTOLOGY_WINDOW_LOG_TEXT above.
+  const windowLogSharedCopy = () => (typeof recordLinks !== 'undefined' && typeof recordLinks?.mapV2Module === 'function'
+    ? recordLinks.mapV2Module()?.ONTOLOGY_SHARED_COPY || null : null);
   const WINDOW_LOG_FACT_CLIP = 120;
   const windowLogDaysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
   // One line for a plan snapshot's plannedTime { expression, basis, unit, start, end }: dates first (as the person's words were read), the words in brackets; undated: the words as said.
   function windowLogPlanTime(snapshot) {
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const planTime = windowLogSharedCopy()?.plannedTime || T.planTime;
     const planned = snapshot?.plannedTime;
     if (!planned || typeof planned !== 'object') return '';
     const expression = typeof planned.expression === 'string' && planned.expression ? planned.expression : '';
     const dated = typeof planned.start === 'string' && typeof planned.end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(planned.start) && /^\d{4}-\d{2}-\d{2}$/.test(planned.end);
-    if (!dated) return expression ? T.planTime(T.planTimeUndated(expression)) : '';
+    if (!dated) return expression ? planTime(T.planTimeUndated(expression)) : '';
     const [sy, sm, sd] = planned.start.split('-').map(Number), [ey, em, ed] = planned.end.split('-').map(Number);
     let label;
     if (planned.start === planned.end) label = planned.start;
@@ -149,16 +166,17 @@ export function createOntologyZone(deps) {
     else if (sy === ey && sd === 1 && em - sm === 2 && (sm - 1) % 3 === 0 && ed === windowLogDaysIn(ey, em)) label = T.dateQuarter(sy, (sm - 1) / 3 + 1);
     else if (sy === ey && sm === em && sd === 1 && ed === windowLogDaysIn(ey, em)) label = T.dateMonth(sy, sm);
     else label = T.dateRange(planned.start, planned.end);
-    return T.planTime(T.planTimeDated(label, expression));
+    return planTime(T.planTimeDated(label, expression));
   }
   const windowLogScopeKey = (scope) => (scope && typeof scope === 'object' ? String(scope.agentProfileId || scope.agentLabel || '') : '');
   // The Agents that have records of their own: [{ key, label }] in first-seen order.
   function windowLogScopeAgents(graph) {
     const seen = new Map();
+    const unknownAgent = windowLogSharedCopy()?.unknownAgent || ONTOLOGY_WINDOW_LOG_TEXT.unknownAgent;
     for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
       if (!node || typeof node !== 'object' || node.scope == null) continue;
       const key = windowLogScopeKey(node.scope);
-      if (!seen.has(key)) seen.set(key, { key, label: typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : ONTOLOGY_WINDOW_LOG_TEXT.unknownAgent });
+      if (!seen.has(key)) seen.set(key, { key, label: typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : unknownAgent });
     }
     return [...seen.values()];
   }
@@ -317,6 +335,10 @@ export function createOntologyZone(deps) {
   function windowLogFacts(graph, conceptId, now = Date.now()) {
     if (typeof conceptId !== 'string' || !conceptId) return [];
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const S = windowLogSharedCopy();
+    const agentOnly = S?.scopeAgent || T.agentOnly;
+    const unknownAgent = S?.unknownAgent || T.unknownAgent;
+    const factCommon = S?.scopeCommon || T.factCommon;
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog : [];
     const conflictLinks = conflictVisLinks(graph);
     return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && node.type === 'fact' && node.about === conceptId).map((node) => {
@@ -327,7 +349,7 @@ export function createOntologyZone(deps) {
       const at = entry ? Date.parse(entry.at) : NaN;
       const value = String(node.value ?? node.label ?? '');
       const shown = value.length > WINDOW_LOG_FACT_CLIP ? `${value.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : value;
-      const tag = node.scope != null ? T.agentOnly(typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : T.unknownAgent) : T.factCommon;
+      const tag = node.scope != null ? agentOnly(typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : unknownAgent) : factCommon;
       return { id: String(node.id), value, when: Number.isFinite(at) ? windowLogAgo(at, now) : '', tag, at: Number.isFinite(at) ? at : 0,
         text: T.factRow(shown, Number.isFinite(at) ? windowLogAgo(at, now) : '', tag),
         // Lane FACTASOF: the record's own time (only with a record) and the turn it came from (only with conversation and answer ids)
@@ -339,13 +361,14 @@ export function createOntologyZone(deps) {
   const WINDOW_LOG_ROWS = 8;
   const WINDOW_LOG_NEW_MS = 24 * 60 * 60 * 1000;
   function windowLogAgo(ms, now) {
+    const R = windowLogSharedCopy()?.relTime || ONTOLOGY_WINDOW_LOG_TEXT;
     const diff = Number.isFinite(ms) ? Math.max(0, now - ms) : 0;
     const minutes = Math.floor(diff / 60000);
-    if (minutes < 1) return ONTOLOGY_WINDOW_LOG_TEXT.justNow;
-    if (minutes < 60) return ONTOLOGY_WINDOW_LOG_TEXT.minutesAgo(minutes);
+    if (minutes < 1) return R.justNow;
+    if (minutes < 60) return R.minutesAgo(minutes);
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return ONTOLOGY_WINDOW_LOG_TEXT.hoursAgo(hours);
-    return ONTOLOGY_WINDOW_LOG_TEXT.daysAgo(Math.floor(hours / 24));
+    if (hours < 24) return R.hoursAgo(hours);
+    return R.daysAgo(Math.floor(hours / 24));
   }
   function windowLogNodeLabel(graph, entry, id) {
     if (typeof id !== 'string' || !id) return '';
@@ -376,10 +399,15 @@ export function createOntologyZone(deps) {
     for (const entry of log) if (entry.kind === 'forbid' && entry.targetId) blocked.add(entry.targetId);
     blocked.delete(undefined);
     const linked = obj => obj && [obj.key, obj.id, obj.factId, obj.nodeId, obj.targetId, obj.source, obj.target, obj.about, obj.supersededBy].some(id => blocked.has(id));
+    const S = windowLogSharedCopy();
+    const kinds = S?.logKinds || ONTOLOGY_WINDOW_LOG_TEXT.kinds;
+    const agentOnly = S?.scopeAgent || ONTOLOGY_WINDOW_LOG_TEXT.agentOnly;
+    const unknownAgent = S?.unknownAgent || ONTOLOGY_WINDOW_LOG_TEXT.unknownAgent;
+    const observedCount = S?.countLabel || ONTOLOGY_WINDOW_LOG_TEXT.observedCount;
     const mapped = log.slice().reverse().map((entry) => {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
       if (entry.redacted === true || entry.kind === 'forbid' || linked(entry) || (blocked.size && [...(entry.added ?? []), ...(entry.removed ?? []), ...(entry.changes ?? [])].some(item => [item, item.record, item.before, item.after].some(linked)))) {
-        return { changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: T.kinds[entry.kind] ?? T.unknownKind,
+        return { changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: kinds[entry.kind] ?? T.unknownKind,
           target: '', detail: '', source: T.noSource, snippet: '', when: windowLogAgo(Date.parse(entry.at), now), reverted: Boolean(entry.revertedAt), canRevert: false, subjectId: '' };
       }
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
@@ -398,13 +426,13 @@ export function createOntologyZone(deps) {
       let source;
       if (provenance.scope === 'agent') {
         const note = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.record?.scope?.agentLabel);
-        source = T.agentOnly(note?.record?.scope?.agentLabel || T.unknownAgent);
+        source = agentOnly(note?.record?.scope?.agentLabel || unknownAgent);
       } else if (provenance.confirmedByPerson === false) source = T.unconfirmed;
       // L132: the room's name, else the piece of the message, else 'no source' (only when both are missing)
       else source = (typeof provenance.roomName === 'string' && provenance.roomName) || (typeof provenance.messageSnippet === 'string' && provenance.messageSnippet) || T.noSource;
       const at = Date.parse(entry.at);
       return {
-        changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: T.kinds[entry.kind] ?? T.unknownKind,
+        changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: kinds[entry.kind] ?? T.unknownKind,
         target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
         when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && (isPlaceObs(entry) ? newestPlace === entry : newestUser === entry),
         subjectId: String(entry.subjectId ?? ''),
@@ -419,7 +447,7 @@ export function createOntologyZone(deps) {
       const last = rows[rows.length - 1];
       if (graph?.windowLog === true && last && row.kind === 'place_topics' && last.kind === 'place_topics' && last.subjectId === row.subjectId && last.reverted === row.reverted) {
         last.count += 1;
-        last.target = [ONTOLOGY_WINDOW_LOG_TEXT.observedCount(last.count), row.target].filter(Boolean).join(' · ');
+        last.target = [observedCount(last.count), row.target].filter(Boolean).join(' · ');
         continue;
       }
       rows.push({ ...row, count: 1 });
@@ -2531,7 +2559,7 @@ export function createOntologyZone(deps) {
     const model = getOntologyModel(graph);
     if (!model.snapshots.length) {
       stage.textContent = '';
-      stage.appendChild(el('div', { class: 'egd-ontology-empty' }, '표시할 composite snapshot이 없습니다.'));
+      stage.appendChild(el('div', { class: 'egd-ontology-empty' }, ONTOLOGY_SURFACE_COPY.emptyGraph));
       recordLinks?.syncCalmEmptyStates?.(stage); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       return;
     }
@@ -2709,7 +2737,7 @@ export function createOntologyZone(deps) {
       viewBox: `0 0 ${width} ${height}`,
       preserveAspectRatio: 'xMidYMid meet',
       role: 'img',
-      'aria-label': '시간 및 가상 물리 층을 탐색하는 온톨로지 복합 렌즈',
+      'aria-label': ONTOLOGY_SURFACE_COPY.lensAriaLabel,
     });
     const cameraGroup = svgEl('g', {
       class: 'egd-ontology-v2-camera',
@@ -3037,7 +3065,7 @@ export function createOntologyZone(deps) {
         class: 'egd-ontology-v2-empty-state',
         data: { phase: localState.activePane, layer: localState.activeLayer },
         role: 'status',
-        'aria-label': `${ONTOLOGY_TIME_PANE_LABELS[localState.activePane]} 시점에는 snapshot이 없습니다`,
+        'aria-label': ONTOLOGY_SURFACE_COPY.emptyPhaseAria(ONTOLOGY_TIME_PANE_LABELS[localState.activePane]),
       });
       emptyState.appendChild(svgEl('circle', {
         class: 'egd-ontology-v2-empty-state-mark',
@@ -3058,7 +3086,7 @@ export function createOntologyZone(deps) {
       const emptyBelowPoint = activeCameraGeometry.point(0.43, emptyTitleV + 0.01);
       const emptyPixelsPerV = Math.hypot(emptyBelowPoint.x - emptyTitlePoint.x, emptyBelowPoint.y - emptyTitlePoint.y) * screenScale / 0.01;
       const emptyHelpV = emptyTitleV + Math.max(0.043, 15 / Math.max(1, emptyPixelsPerV));
-      drawOntologyText(emptyState, activeCameraGeometry, 0.43, emptyTitleV, '이 시점에는 snapshot이 없습니다', {
+      drawOntologyText(emptyState, activeCameraGeometry, 0.43, emptyTitleV, ONTOLOGY_SURFACE_COPY.emptyPhaseTitle, {
         class: 'egd-ontology-v2-empty-state-title',
         anchor: 'start',
         fill: 'rgba(47, 55, 63, 0.68)',
@@ -3580,7 +3608,7 @@ export function createOntologyZone(deps) {
         zoom: camera.zoom.toFixed(2),
       },
       role: 'navigation',
-      'aria-label': `${ONTOLOGY_TIME_PANE_LABELS[localState.activePane]} pane 개념 분포 미니맵`,
+      'aria-label': ONTOLOGY_SURFACE_COPY.minimapAria(ONTOLOGY_TIME_PANE_LABELS[localState.activePane]),
     });
     const miniCorners = ONTOLOGY_LAYER_ORDER.flatMap((layer) => (
       Object.values(layerGeometryFor(localState.activePane, layer).corners)
@@ -3796,7 +3824,8 @@ export function createOntologyZone(deps) {
   }
   // Round l (L109): the small log panel (bottom right): the concept's discussed places, the toggle, and, opened, the newest changes with the newest one's revert.
   function appendWindowLog(stage, graph, model, localState, rerender, fullGraph = graph) {
-    const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const S = windowLogSharedCopy();
+    const T = S ? { ...ONTOLOGY_WINDOW_LOG_TEXT, reverted: S.reverted, revert: S.revert, reverting: S.reverting } : ONTOLOGY_WINDOW_LOG_TEXT;
     const rows = windowLogRows(graph);
     const selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
     const snapshotDoc = selected ? (graph.snapshots || []).find((item) => item.snapshotId === selected.snapshotId) : null;
@@ -3972,7 +4001,7 @@ export function createOntologyZone(deps) {
     if (options?.reveal) revealPlacedCanvasCard(card, placement, options.reveal); else revealPlacedCanvasCard(card, placement);
     deskWindow.slots.identity.classList.add('egd-ontology-titlebar-identity');
     deskWindow.slots.identity.append(
-      el('div', { class: 'egd-ontology-title' }, '온톨로지'),
+      el('div', { class: 'egd-ontology-title' }, ONTOLOGY_SURFACE_COPY.mapLabel),
       el('div', { class: 'egd-ontology-header-lens' }, '과거 · 현재 · 미래  /  가상 · 물리'),
     );
 
@@ -4029,9 +4058,9 @@ export function createOntologyZone(deps) {
     stage = el('div', {
       class: 'egd-ontology-stage',
       tabindex: '0',
-      'aria-label': 'EG-Desk ontology interaction canvas',
+      'aria-label': ONTOLOGY_SURFACE_COPY.mapLabel,
     },
-      el('div', { class: 'egd-ontology-loading' }, '온톨로지 그래프를 불러오는 중...'),
+      el('div', { class: 'egd-ontology-loading' }, ONTOLOGY_SURFACE_COPY.loadingGraph),
     );
     const body = deskWindow.slots.content;
     body.style.position = 'relative';
@@ -4177,10 +4206,10 @@ export function createOntologyZone(deps) {
         if (!card._ontologyGraph) stage.textContent = '';
         notice?.remove();
         const message = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
-          ? '다른 Firefox 프로필의 브리지가 실행 중입니다. 해당 연결을 확인해 주세요.'
+          ? ONTOLOGY_SURFACE_COPY.bridgeProfileMismatch
           : error?.code === 'ONTOLOGY_TOKEN_REQUIRED' || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE'
-            ? '이 Firefox 프로필의 온톨로지 연결을 확인할 수 없습니다.'
-            : '온톨로지 저장소를 불러오지 못했습니다. 저장소와 브리지를 확인해 주세요.';
+            ? '이 Firefox 프로필의 기억 지도 연결을 확인할 수 없습니다.'
+            : ONTOLOGY_SURFACE_COPY.bridgeLoadFailed;
         const errorThemed = recordLinks?.humanMapOn?.() === true && card.dataset?.ontologyHumanMap === 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
         notice = el('div', {
           class: 'egd-ontology-error', role: 'alert',

@@ -389,7 +389,7 @@ test('R1 actual Settings handoff opens the account tab, uses only existing contr
   assert.match(surface, /openSettings: openChatChoiceSettings/);
   assert.match(surface, /contentArea\.replaceChildren\([^\n]*renderDecisionModel\(\)\)/);
   assert.match(surface, /type: 'password'[^\n]*egd-settings-decision-input[\s\S]{0,250}testid: 'settings-decision-key'/);
-  open('key'); assert.equal(calls[0], 'tab:account'); assert.match(calls[1], /채팅에는 API 키를 입력하지 마세요/);
+  open('key'); assert.equal(calls[0], 'tab:account'); assert.match(calls[1], /대화에는 API 키를 입력하지 마세요/);
   assert.equal(calls.length, 2); renderedAccount = true; calls.length = 0;
   open('key'); assert.deepEqual(calls, ['tab:account', ['collapsed', false], 'reveal', 'scroll', 'focus-key']); calls.length = 0;
   await f.review(); f.click('settings'); assert.deepEqual(calls, ['tab:account', ['collapsed', false], 'reveal', 'scroll', 'focus-mode']); calls.length = 0;

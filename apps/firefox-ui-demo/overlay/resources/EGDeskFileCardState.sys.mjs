@@ -49,14 +49,14 @@ export function createFileCloseGate({ dispose, onState = () => {} }) {
       pending = Promise.resolve().then(async () => {
         try {
           if (await dispose() !== true) {
-            onState({ status: 'blocked', message: '파일 창을 닫지 못했습니다. 입력·저장 상태를 확인한 뒤 다시 닫아 주세요.' });
+            onState({ status: 'blocked', message: '파일 카드를 닫지 못했습니다. 입력·저장 상태를 확인한 뒤 다시 닫아 주세요.' });
             return false;
           }
           closed = true;
           onState({ status: 'closed', message: '' });
           return true;
         } catch (error) {
-          onState({ status: 'blocked', message: `파일 창을 유지했습니다: ${error.message}` });
+          onState({ status: 'blocked', message: `파일 카드를 유지했습니다: ${error.message}` });
           return false;
         } finally { pending = null; }
       });

@@ -826,7 +826,7 @@ test('actual engine switch after definite Claude Reader refusal recaptures selec
   await ui.sendMessage();
   assert.equal(ui.thread().engineProfileId,'claude-default');
   assert.equal(ChatState.chatThreadEngineLocked(ui.thread()),false);
-  assert.match(ui.thread().sendError,/Smart Read/);
+  assert.match(ui.thread().sendError,/자동 부분 읽기/);
   assert.deepEqual(ui.thread().messages,[]);
   const oldReceipt=clone(receipts[0]);
   const retained=clone({draft:ui.state.codex.threadDrafts.ui,inputs:ui.thread().inputSources,briefings:ui.thread().briefingInputs});
@@ -886,7 +886,7 @@ test('Claude capture and send failures preserve exact draft and all attachments 
     assert.equal(ui.thread().engineId,'claude');assert.equal(ui.effects.timers,0);
     assert.equal(ui.effects.requests.length,phase==='capture'?2:3);
     if(phase==='capture'||ChatState.claudeContextSendErrorText(code))assert.deepEqual(ui.thread().messages,[]);
-    if(code==='CLAUDE_CONTEXT_READER_UNSUPPORTED')assert.match(ui.thread().sendError,/Smart Read.*지원하지 않아/);
+    if(code==='CLAUDE_CONTEXT_READER_UNSUPPORTED')assert.match(ui.thread().sendError,/자동 부분 읽기.*지원하지 않아/);
     assert.equal(ui.thread().preparingInput,false);
   }
 });
@@ -922,7 +922,7 @@ test('real Browser capture pins site profile/container independently of engine l
     const pending=capture([selected]);
     if(changed)binding[changed]='changed';
     resolve({text:'exact',url:selected.sourceRef.uri});
-    if(changed)await assert.rejects(pending,/자료 계정이나 창이 바뀌었습니다/);
+    if(changed)await assert.rejects(pending,/자료 계정이나 카드가 바뀌었습니다/);
     else assert.equal((await pending)[0].content.text,'exact');
   }
 });
@@ -1823,7 +1823,7 @@ test('unsupported Claude Context descriptor blocks capture/send without changing
   }
   assert.equal(ChatState.claudeContextSendErrorText('UNKNOWN'), null);
   assert.equal(ChatState.claudeContextSendErrorText('CLAUDE_CONTEXT_UNSUPPORTED'),
-    '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.');
+    '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.');
   const invalid = { snapshotId: 'briefing' };
   const ui = surface({thread:{briefingInputs:[invalid]},auth:{isLoggedIn:false}});
   await ui.sendMessage();

@@ -56,7 +56,7 @@ test('flag off: the Claude Board refusal is unchanged (shared planner and bridge
   const thread = { id: 'room-c', type: 'group', engineId: 'claude', participants: ['나', '솔빛', 'Claude'], participantAgents: { 솔빛: { profileId: 'sol' } }, messages: [] }
   const intent = boardDeliveryIntent(thread, '@솔빛 확인', { supportsBoardDelivery: true })
   assert.equal(intent.ok, false)
-  assert.match(intent.error, /현재 Claude Board에서는 @로 Agent를 부르거나/)
+  assert.match(intent.error, /현재 Claude 보드에서는 @로 Agent를 부르거나/)
   await withFlag(null, async () => {
     const h = claudeBoard()
     const strict = { expectedBoardDelivery: { version: 1, clientThreadId: 'room-c', engine: 'claude', route: 'board', reason: 'mentions', leadProfileId: null, recipientIds: ['sol'], roster: [] } }
@@ -172,7 +172,7 @@ test('flag on: a ceiling an Agent carries becomes Claude built-in tool switches;
     const mixed = claudeBoard({ profiles: profiles({ engine: 'codex' }) })
     await assert.rejects(mixed.chat.sendBoard(await wire('@솔빛')), { code: 'BOARD_AGENT_ENGINE_MISMATCH' })
     const { boardSendErrorText } = await import('../overlay/resources/EGDeskBoardThread.sys.mjs')
-    assert.match(boardSendErrorText('BOARD_AGENT_ENGINE_MISMATCH'), /Codex 엔진으로 저장되어 있어 Claude Board에서 부를 수 없습니다/)
+    assert.match(boardSendErrorText('BOARD_AGENT_ENGINE_MISMATCH'), /Codex 엔진으로 저장되어 있어 Claude 보드에서 부를 수 없습니다/)
     assert.doesNotMatch(boardSendErrorText('BOARD_AGENT_ENGINE_MISMATCH'), /@로 Agent를 부르거나/)
     assert.equal(mixed.calls.length, 0)
   })

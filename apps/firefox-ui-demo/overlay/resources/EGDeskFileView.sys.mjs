@@ -25,17 +25,25 @@ export async function loadEGDeskFileViewPart(name) {
   try { return await import(url) } catch { return null }
 }
 
-export const BOARD_PROJECT_SELECT_REQUIRED_TEXT = '프로젝트를 연결할 보드를 먼저 선택하세요.'
+export const BOARD_PROJECT_SELECT_REQUIRED_TEXT = '프로젝트를 연결할 보드를 먼저 선택해 주세요.'
+
+export const FILE_META_COPY = Object.freeze({
+  sourceMissing: '원본 위치 확인 필요',
+  sizeBytes: size => `${size}바이트`,
+  checksumShort: sha256 => `확인값 ${String(sha256 || '').slice(0, 12)}`,
+  techSummary: '기술 정보',
+  sha256Full: sha256 => `SHA-256 ${sha256}`,
+})
 
 // Korean messages for the 2-X helper codes (original save, review, resolve).
 const FILE_ERROR_MESSAGES = Object.freeze({
   NOT_IN_ROOT: '이 파일은 연결된 폴더 밖에 있어 열지 않습니다.',
   RESOURCE_UNAVAILABLE: '파일을 찾을 수 없거나 열 수 없습니다.',
-  SOURCE_RECONNECT_REQUIRED: '원본 파일 연결이 끊겼습니다. 원본을 다시 연결한 뒤 저장하세요. 작업사본은 유지됩니다.',
+  SOURCE_RECONNECT_REQUIRED: '원본 파일 연결이 끊겼습니다. 원본을 다시 연결한 뒤 저장해 주세요. 작업사본은 유지됩니다.',
   SOURCE_MUTATION_UNAVAILABLE: '이 외부 원본은 여기서 안전하게 덮어쓸 수 없습니다.',
-  SAVE_UNCERTAIN: '저장은 끝났지만 결과를 확인하지 못했습니다. 다시 저장하기 전에 파일을 확인하세요. 작업사본은 유지됩니다.',
+  SAVE_UNCERTAIN: '저장은 끝났지만 결과를 확인하지 못했습니다. 다시 저장하기 전에 파일을 확인해 주세요. 작업사본은 유지됩니다.',
   SAVE_FAILED: '원본에 저장하지 못했습니다. 원본은 바뀌지 않았고 작업사본은 유지됩니다.',
-  RESOURCE_CHANGED: '원본 파일이 다른 파일로 바뀌었습니다. 원본을 다시 연결하세요. 작업사본은 유지됩니다.',
+  RESOURCE_CHANGED: '원본 파일이 다른 파일로 바뀌었습니다. 원본을 다시 연결해 주세요. 작업사본은 유지됩니다.',
   PROJECT_RECONNECT_REQUIRED: '프로젝트 폴더를 다시 골라 주세요.',
 })
 
@@ -175,7 +183,7 @@ export function createEGDeskNativeFilePickers({ service, pickDirectory, pickSave
   // the original room. The caller must fence that Save and signal by the same
   // account/room/view epoch; this local picker channel is not account authority.
   async function prepareProjectFolder({ roomId, title = null, signal } = {}) {
-    if (typeof roomId !== 'string' || !roomId.trim() || roomId.length > 512 || /[\u0000-\u001f\u007f]/.test(roomId)) throw new TypeError('프로젝트를 연결할 원래 채팅방이 필요합니다.')
+    if (typeof roomId !== 'string' || !roomId.trim() || roomId.length > 512 || /[\u0000-\u001f\u007f]/.test(roomId)) throw new TypeError('프로젝트를 연결할 원래 대화방이 필요합니다.')
     if (title != null && (typeof title !== 'string' || title.length > 120 || /[\u0000-\u001f\u007f]/.test(title))) throw new TypeError('프로젝트 이름이 올바르지 않습니다.')
     if (typeof pickDirectory !== 'function' || typeof service.attachProject !== 'function') throw new Error('프로젝트 폴더 선택이 준비되지 않았습니다.')
     const target = Object.freeze({ roomId, ...(title ? { title } : {}) })
@@ -334,7 +342,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   tree.id = `${viewKey}-tree`
   const tabs = el('div', 'egdesk-file-tabs')
   tabs.setAttribute('role', 'tablist')
-  tabs.setAttribute('aria-label', '파일 창 보기')
+  tabs.setAttribute('aria-label', '파일 카드 보기')
   const tabButton = (label, name, panel) => {
     const node = button(label, 'egdesk-file-tab', () => selectTab(name))
     node.setAttribute('role', 'tab')
@@ -415,7 +423,16 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   const setTitle = text => { title.textContent = text; title.title = text }
   const fileDetails = el('details', 'egdesk-file-details')
   fileDetails.append(el('summary', 'egdesk-file-details-summary', '파일 정보'))
-  const meta = el('p', 'egdesk-file-meta')
+  const meta = el('div', 'egdesk-file-meta')
+  const renderFileMeta = (size, sha256) => {
+    const sizeText = size == null ? FILE_META_COPY.sourceMissing : FILE_META_COPY.sizeBytes(size)
+    const summaryText = sha256 ? `${sizeText} · ${FILE_META_COPY.checksumShort(sha256)}` : sizeText
+    const line = el('span', 'egdesk-file-meta-summary', summaryText)
+    if (!sha256) { meta.replaceChildren(line); return }
+    const tech = el('details', 'egdesk-file-meta-tech')
+    tech.append(el('summary', 'egdesk-file-tech-toggle', FILE_META_COPY.techSummary), el('span', 'egdesk-file-meta-hash', FILE_META_COPY.sha256Full(sha256)))
+    meta.replaceChildren(line, tech)
+  }
   fileDetails.append(meta)
   const editorLabel = el('label', 'egdesk-file-editor-label', '텍스트 작업사본')
   const editor = el('textarea', 'egdesk-file-editor')
@@ -1153,7 +1170,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     pendingReconnect = false
     readReceipt = { name: read.name, size: read.size, sha256: read.sha256, diskRevision: read.diskRevision }
     setTitle(read.name)
-    meta.textContent = `${read.size == null ? '원본 위치 확인 필요' : `${read.size} byte`} · SHA-256 ${read.sha256}`
+    renderFileMeta(read.size, read.sha256)
     reviewPanel.hidden = true
     hideDiskCheckConfirmation()
     checkPanel.hidden = true
@@ -1170,7 +1187,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
       codeEditor.setText(draft.text)
       setEditable(true)
       if (focus) codeEditor.focus()
-      announce(disconnected ? '작업사본을 열었습니다. 원본을 다시 연결하세요.' : '작업사본을 열었습니다. 원본은 유지됩니다.')
+      announce(disconnected ? '작업사본을 열었습니다. 원본을 다시 연결해 주세요.' : '작업사본을 열었습니다. 원본은 유지됩니다.')
     } else {
       draft = null
       setEditable(false)
@@ -1188,7 +1205,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     if (!selected) return
     await openRoot(selected, { preserveDraft: true })
     pendingReconnect = true
-    announce('다시 연결할 파일을 선택하세요.')
+    announce('다시 연결할 파일을 선택해 주세요.')
   }
 
   async function reconnectSource(fileId) {
@@ -1203,7 +1220,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     draft = reconnected.draft; activeFileId = fileId; readReceipt = reconnected.source
     sourceDisconnected = false; pendingReconnect = false
     setTitle(reconnected.source.name)
-    meta.textContent = `${reconnected.source.size} byte · SHA-256 ${reconnected.source.sha256}`
+    renderFileMeta(reconnected.source.size, reconnected.source.sha256)
     setEditable(true)
     announce('원본을 다시 연결했습니다. 작업사본은 유지됩니다.')
   }

@@ -11,6 +11,8 @@
 //
 // No DOM, no timers: the surface owns those and asks this module what to do.
 
+import { CARD_KIND_LABELS } from './EGDeskDockLayout.sys.mjs';
+
 export const MAXIMIZE_HUD_EDGE_PX = 8;
 export const MAXIMIZE_HUD_PEEK_OPEN_DELAY_MS = 300;
 export const MAXIMIZE_HUD_PEEK_CLOSE_GRACE_MS = 400;
@@ -20,7 +22,7 @@ const MODE_COPY = { maximized: '크게 보는 중', focus: '집중 보기' };
 
 // The rail label helper still answers a few View types in English; the badge
 // is user-facing copy, so those read the way the Dock names them.
-const TYPE_LABEL_KO = { Terminal: '터미널', Settings: '설정', Card: '창' };
+const TYPE_LABEL_KO = { Terminal: CARD_KIND_LABELS.terminal, Settings: CARD_KIND_LABELS.settings, Browser: CARD_KIND_LABELS.browser, Chat: CARD_KIND_LABELS.chat, Card: CARD_KIND_LABELS.card };
 
 // The badge sits in the top bar beside the Board name: a long View name is cut
 // here (not by CSS) so the state words after it are never the part that is lost.
@@ -33,7 +35,7 @@ function shortBadgeName(name) {
 
 export function presentationBadge(label, mode) {
   const raw = String(label || '').replace(/\s+/g, ' ').trim();
-  const name = TYPE_LABEL_KO[raw] || raw || '창';
+  const name = TYPE_LABEL_KO[raw] || raw || CARD_KIND_LABELS.card;
   const focus = mode === 'focus';
   const shortName = shortBadgeName(name);
   const stateText = ` · ${focus ? MODE_COPY.focus : MODE_COPY.maximized}`;
@@ -42,7 +44,7 @@ export function presentationBadge(label, mode) {
     // The two halves, so a narrow top bar can shorten the name and keep the state words whole.
     name: shortName,
     state: stateText,
-    title: `${name} 창을 ${focus ? '집중 보기 중' : '크게 보는 중'} — 누르면 원래 크기로 돌아갑니다`,
+    title: `${name} 카드를 ${focus ? '집중 보기 중' : '크게 보는 중'} · 누르면 원래 크기로 돌아갑니다`,
   };
 }
 
@@ -95,6 +97,6 @@ export function pointerInsidePeekZone(point, hudRect, slack = MAXIMIZE_HUD_PEEK_
 
 export function pinControlCopy(hudMode) {
   return hudMode === 'pinned'
-    ? { label: '고정 해제', title: '고정 해제 — 채팅이 창 위로 겹쳐 보입니다', pressed: true }
-    : { label: '고정', title: '채팅을 옆에 고정 — 크게 보는 창이 그만큼 좁아집니다', pressed: false };
+    ? { label: '고정 해제', title: '고정 해제 · 대화가 카드 위로 겹쳐 보입니다', pressed: true }
+    : { label: '고정', title: '대화를 옆에 고정 · 크게 보는 카드가 그만큼 좁아집니다', pressed: false };
 }

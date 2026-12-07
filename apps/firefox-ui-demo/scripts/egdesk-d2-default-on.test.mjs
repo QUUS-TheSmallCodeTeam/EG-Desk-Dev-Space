@@ -74,7 +74,7 @@ test('D2: W6 (EGDESK_ZOOM_CONTENT_LANDMARKS) and S11 (EGDESK_PROGRESSIVE_DISCLOS
       const env = onVal === undefined ? {} : { [flag]: onVal };
       assert.deepEqual(evalCapabilitySpread(flag, cap, env), { [cap]: true }, `${wave} ${flag}=${String(onVal)} must enable ${cap}`);
     }
-    for (const offVal of ['off', '0', 'false', 'OFF', 'False', 'FALSE', ' off ', ' 0 ', ' false ']) {
+    for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', 'FALSE', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
       assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: offVal }), {}, `${wave} ${flag}=${offVal} must omit ${cap}`);
     }
     assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(flag), `${flag} stays registered in BRIDGE_COMPOSITION`);
@@ -131,7 +131,7 @@ test('D2: S10 Stage-1 (EGDESK_ENGINE_ANTIGRAVITY) defaults ON with =off/0/false 
   await defaultWiring.dispose();
 
   // Explicit opt-out (=off/0/false) shuts down Stage-1 and cascades to all Stage-2 flags
-  for (const offVal of ['off', '0', 'false', 'OFF', 'False', ' off ']) {
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ']) {
     const env = { EGDESK_ENGINE_ANTIGRAVITY: offVal };
     assert.equal(isAntigravityEngineEnabled(env), false, `Stage-1 disabled for ${offVal}`);
     assert.equal(isKnownEngineId('antigravity', env), false, `isKnownEngineId false for ${offVal}`);

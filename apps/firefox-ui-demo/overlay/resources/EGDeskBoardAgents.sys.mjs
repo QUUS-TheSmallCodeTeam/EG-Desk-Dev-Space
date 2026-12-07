@@ -15,18 +15,18 @@ export const BOARD_AGENT_DRAG_TYPE = 'application/x-egdesk-board-agent';
 
 // New words people see (not approved yet): all of them live here, so the final report can list them.
 export const BOARD_AGENT_TEXT = Object.freeze({
-  scopeLabels: Object.freeze({ board: '이 Board만', up: '상위까지', down: '하위까지', tree: '위아래 모두' }),
+  scopeLabels: Object.freeze({ board: '이 보드만', up: '상위까지', down: '하위까지', tree: '위아래 모두' }),
   scopeMenuTitle: '볼 수 있는 범위',
-  remove: '이 Board에서 빼기',
-  dragHint: 'Board 영역으로 끌어다 놓으면 그곳에 둡니다',
+  remove: '이 보드에서 빼기',
+  dragHint: '보드 영역으로 끌어다 놓으면 그곳에 둡니다',
   railTitle: 'Agent 두기',
-  stripLabel: 'Board에 있는 Agent',
+  stripLabel: '보드에 있는 Agent',
   ownerLabel: '소유',
   ownerPlaceholder: '예: A사, 개인',
   ownerError: '소유는 한 줄, 40자 이하로 적어 주세요.',
-  duplicate: '이미 이 Board에 있는 Agent입니다.',
-  added: 'Agent를 Board에 두었습니다.',
-  saveFailed: 'Agent를 Board에 두지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  duplicate: '이미 이 보드에 있는 Agent입니다.',
+  added: 'Agent를 보드에 두었습니다.',
+  saveFailed: 'Agent를 보드에 두지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
 });
 
 const isProfileId = value => typeof value === 'string' && value.length > 0 && value.length <= 128;

@@ -20,13 +20,13 @@ test('Browser status separates the security kind from the Korean text it shows',
 
   assert.equal(browserSecurityLabel('secure'), '보안 연결');
   assert.equal(browserSecurityLabel('insecure'), '보안되지 않음');
-  assert.equal(browserSecurityLabel('local'), '이 PC');
+  assert.equal(browserSecurityLabel('local'), '이 컴퓨터');
   assert.equal(browserSecurityLabel('internal'), 'Firefox');
   assert.equal(browserSecurityLabel('site'), '사이트');
   assert.equal(browserSecurityLabel('unknown-kind'), '사이트');
 
-  assert.equal(BROWSER_LOADING_LABEL, '불러오는 중');
-  assert.equal(browserStatusText({ loading: true, security: 'secure' }), '불러오는 중');
+  assert.equal(BROWSER_LOADING_LABEL, '불러오는 중…');
+  assert.equal(browserStatusText({ loading: true, security: 'secure' }), '불러오는 중…');
   assert.equal(browserStatusText({ loading: false, security: 'secure' }), '보안 연결');
   assert.equal(browserStatusText({ loading: false, security: 'insecure' }), '보안되지 않음');
   assert.equal(browserStatusText({}), '사이트');
@@ -105,7 +105,7 @@ test('Browser window wires the toolbar pattern, names every icon button and inst
   assert.match(factory, /type: 'button'/);
   assert.match(factory, /applyBrowserToolbarButton\(button, action\)/);
   // One Tab stop, arrows inside; a turned-off Back keeps the focus (aria-disabled, not disabled).
-  assert.match(spawn, /BrowserToolbarFocus\.bindToolbar\(deskWindow\.slots\.toolbar, \{ label: 'Browser 도구',\n\s+items: root => root\.querySelectorAll\('\.egd-card-nav-btn, \.egd-card-url, \.egd-card-menu'\) \}\)/);
+  assert.match(spawn, /BrowserToolbarFocus\.bindToolbar\(deskWindow\.slots\.toolbar, \{ label: '브라우저 도구',\n\s+items: root => root\.querySelectorAll\('\.egd-card-nav-btn, \.egd-card-url, \.egd-card-menu'\) \}\)/);
   assert.doesNotMatch(spawn, /backButton\.disabled =|forwardButton\.disabled =/);
   assert.doesNotMatch(spawn, /el\('button', \{\s*class: 'egd-card-(?:nav-btn|menu)/, 'no toolbar button bypasses the named factory');
 
@@ -159,8 +159,8 @@ test('Browser address field says which key reaches it, and the bar and its menu 
   assert.deepEqual([urlInput.title, urlInput.attrs['aria-keyshortcuts']], ['주소 또는 검색어 (Ctrl+L)', 'Control+L']);
 
   // A screen reader hears two different things: the bar and the menu its last button opens.
-  assert.match(spawn, /role: 'menu',\n\s+'aria-label': 'Browser 더보기',/);
-  assert.equal(spawn.split("'Browser 도구'").length - 1, 1, 'only the toolbar is named Browser 도구');
+  assert.match(spawn, /role: 'menu',\n\s+'aria-label': '브라우저 더보기',/);
+  assert.equal(spawn.split("'브라우저 도구'").length - 1, 1, 'only the toolbar is named 브라우저 도구');
 });
 
 test('Browser shortcut handler leaves the key alone unless the view model claims it', () => {

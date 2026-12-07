@@ -25,16 +25,16 @@ test('A36 built-in Agent labels are Korean except the product names Chat and PM'
   const block = between(surfaceJs, 'const CODEX_AGENT_PROFILE_DEFS = [', 'const CODEX_AGENT_PROFILES =');
   const rows = [...block.matchAll(/id: '([^']+)',\n\s+label: '([^']+)'/g)].map(match => [match[1], match[2]]);
   assert.deepEqual(rows, [
-    ['conversational-coding', 'Chat'], ['tool-operator', '도구'], ['coding-project-manager', 'PM'],
+    ['conversational-coding', '일반 대화'], ['tool-operator', '도구'], ['coding-project-manager', '계획·조율'],
     ['codebase-explorer', '탐색'], ['implementation-worker', '구현'], ['review-verifier', '검증'],
   ], 'stored ids stay; only the label shown on screen changes');
 });
 
 test('A36 Settings and Ontology windows fall back to Korean names', () => {
-  assert.ok(surfaceJs.includes("settings: ['.egd-settings-title', '설정'], ontology: ['.egd-ontology-title', '온톨로지']"));
+  assert.ok(surfaceJs.includes("settings: ['.egd-settings-title', '설정'], ontology: ['.egd-ontology-title', '기억 지도']"));
   const rail = between(surfaceJs, 'function cardLabelForViewportRail(card) {', '\n  }\n');
   assert.match(rail, /egd-settings-card'\)\) return '설정';/);
-  assert.match(rail, /egd-ontology-card'\)\) return '온톨로지';/);
+  assert.match(rail, /egd-ontology-card'\)\) return '기억 지도';/);
   for (const english of ["'Settings'", "'Ontology'"]) assert.equal(occurrences(surfaceJs, english), 0, english);
 });
 
@@ -71,8 +71,8 @@ test('UX-03 Chat input chips, suggestion close, member menu check and the back b
 test('A36 an unnamed window and a system message fall back to Korean words', () => {
   for (const english of ["'Card'", "'System'"]) assert.equal(occurrences(surfaceJs, english), 0, english);
   const rail = between(surfaceJs, 'function cardLabelForViewportRail(card) {', '\n  }\n');
-  assert.match(rail, /if \(!card\) return '창';/);
-  assert.match(rail, /getAttribute\('title'\) \|\| '창';/);
+  assert.match(rail, /if \(!card\) return '카드';/);
+  assert.match(rail, /getAttribute\('title'\) \|\| '카드';/);
   assert.match(between(surfaceJs, 'function codexMessageRoleLabel(role) {', '\n  }\n'), /role === 'system'\) return '시스템';/);
 });
 

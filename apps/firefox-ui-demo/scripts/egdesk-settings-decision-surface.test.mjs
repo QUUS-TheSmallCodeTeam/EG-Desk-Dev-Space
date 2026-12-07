@@ -259,7 +259,7 @@ test('Gemini key saved from the screen names its provider; deleting names it in 
   q(card, '[data-testid="settings-decision-target"][data-provider="openai"]').click(); await drain()
   assert.equal(q(card, '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'OpenAI API 키')
   q(card, '[data-testid="settings-decision-delete"][data-provider="openai"]').click(); await drain()
-  assert.deepEqual(m.server.posts.at(-1), 'delete?provider=openai'); assert.match(text(q(card, '[data-testid="settings-decision-result"]')), /OpenAI 키를 지웠습니다/)
+  assert.deepEqual(m.server.posts.at(-1), 'delete?provider=openai'); assert.match(text(q(card, '[data-testid="settings-decision-result"]')), /OpenAI 키를 삭제했습니다/)
 })
 test('a Gemini key file in use: no delete, Gemini is not a save target, the field goes to OpenAI', async () => {
   const m = await mount({ mode: 'on', providers: providerBlock({ state: 'ready' }, { gemini: { saved: true, source: 'file' }, openai: { saved: false, source: null } }) })

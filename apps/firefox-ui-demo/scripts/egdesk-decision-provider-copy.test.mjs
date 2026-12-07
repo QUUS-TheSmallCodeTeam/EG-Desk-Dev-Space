@@ -49,11 +49,11 @@ test('new words: one constant, particles right, no em dash, no new fact claims',
   assert.equal(T.destinations.gemini, 'Gemini'); assert.equal(T.destinations.openai, 'OpenAI Decisions')
   assert.equal(T.unreachable('Gemini'), 'Gemini에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.')
   assert.equal(T.unreachable('OpenAI Decisions'), 'OpenAI Decisions에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.')
-  assert.equal(T.settingsOpenFailed('OpenAI Decisions'), '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.')
-  assert.equal(T.settingsOpenFailed('Gemini'), '설정의 계정 화면에서 Gemini를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.')
+  assert.equal(T.settingsOpenFailed('OpenAI Decisions'), '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.')
+  assert.equal(T.settingsOpenFailed('Gemini'), '설정의 계정 화면에서 Gemini를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.')
   assert.equal(T.modeSendNote('OpenAI'), OLD_SEND)
   assert.equal(T.modeOffNote('OpenAI Decisions'), OLD_OFF)
-  assert.equal(T.destinationLine('OpenAI Decisions'), '수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.')
+  assert.equal(T.destinationLine('OpenAI Decisions'), '수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 대화 기록이나 자료는 보내지 않습니다.')
   const all = JSON.stringify([T.destinations, T.sectionTitle('Gemini'), T.modeOffNote('Gemini'), T.modeSendNote('Gemini'), T.settingsOpenFailed('Gemini'), T.unreachable('Gemini'), T.destinationLine('Gemini')])
   assert.ok(!all.includes('\u2014')); assert.ok(!/무료|학습|데이터 조건/.test(all))
 })
@@ -104,15 +104,15 @@ test('choice panel: Gemini main names Gemini in the destination line and the unr
 test('choice panel: OpenAI main and flag off keep the old sentences', async () => {
   for (const provider of ['openai', null]) {
     const r = await review(provider, 'unreachable')
-    assert.ok(r.reviewText.includes('수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.'))
+    assert.ok(r.reviewText.includes('수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 대화 기록이나 자료는 보내지 않습니다.'))
     assert.match(r.outcome, /^OpenAI Decisions에 연결하지 못했습니다\. 네트워크를 확인한 뒤 다시 시도할 수 있습니다\./)
   }
 })
 test('choice panel: the settings-open failure notice follows the provider word; no word gives the old text', () => {
   const run = provider => { notices.length = 0; vm.runInNewContext(`${source}\nopenChatChoiceSettings(${provider ? `'key', '${provider}'` : "'key'"})`, { boardNotice: m => notices.push(m), spawnSettingsCard: () => { throw new Error('x') }, AccountSettingsView }); return notices[0] }
-  assert.equal(run('gemini'), '설정의 계정 화면에서 Gemini를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.')
-  assert.equal(run('openai'), '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.')
-  assert.equal(run(null), '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.')
+  assert.equal(run('gemini'), '설정의 계정 화면에서 Gemini를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.')
+  assert.equal(run('openai'), '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.')
+  assert.equal(run(null), '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.')
 })
 test('choice panel: without the settings module in scope (harness) the old text, no throw', async () => {
   const rev = 'a'.repeat(64)

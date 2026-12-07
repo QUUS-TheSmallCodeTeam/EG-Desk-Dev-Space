@@ -22,8 +22,9 @@ const bridge = readFileSync(path.join(appDir, BRIDGE_REL), 'utf8').replace(/\r\n
 const JS_BEGIN = '  // EGD-DESIGN-V9-JUMPBACK-JS-BEGIN', JS_END = '  // EGD-DESIGN-V9-JUMPBACK-JS-END\n';
 const section = text => text.slice(text.indexOf(JS_BEGIN), text.indexOf(JS_END) + JS_END.length);
 const fnText = (text, name) => { const start = text.indexOf(`  function ${name}(`); assert.ok(start >= 0, name); return text.slice(start, text.indexOf('\n  }\n', start) + 5); };
-const OLD_TITLE = '돌아갈 자리가 없습니다 \u2014 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다';
-const NEW_TITLE = '돌아갈 자리가 없습니다. 다른 곳으로 이동한 뒤에 쓸 수 있습니다'; // Main: the new sentence has no dash
+const UNIFIED_TITLE = '돌아갈 자리가 없습니다. 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다.';
+const OLD_TITLE = UNIFIED_TITLE;
+const NEW_TITLE = UNIFIED_TITLE;
 const tick = () => Promise.resolve().then(() => {});
 
 // ---- the section with stubs ----
@@ -36,8 +37,8 @@ function sectionWorld({ capability = true, look = true, reduced = false, buttonR
   const flyOne = FlyFx.createFlyFx({ isOn: () => look, isReduced: () => reduced, viewport: () => ({ width: 1200, height: 800 }),
     makeToken: (plan, kind) => { plans.push({ plan, kind }); const token = { removed: false, remove() { this.removed = true; } }; tokens.push(token); return token; },
     setTimer: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimer: () => {} });
-  const fns = new Function('state', 'flyFxOn', 'flyFx', 'safeViewportRect', `${section(js)}\nreturn { JUMP_BACK_TEXT, bridgeJumpBackField, jumpBackOn, jumpBackRemember, jumpBackTitle, jumpBackFly };`)(
-    state, () => look, () => flyOne, () => ({ left: 100, top: 100, right: 1100, bottom: 700 }));
+  const fns = new Function('state', 'flyFxOn', 'flyFx', 'safeViewportRect', 'ViewportExtras', `${section(js)}\nreturn { JUMP_BACK_TEXT, bridgeJumpBackField, jumpBackOn, jumpBackRemember, jumpBackTitle, jumpBackFly };`)(
+    state, () => look, () => flyOne, () => ({ left: 100, top: 100, right: 1100, bottom: 700 }), ViewportExtras);
   Object.assign(state.codex, fns.bridgeJumpBackField({ capabilities: capability ? { jumpBack: true } : {} }));
   return { state, fns, button, tokens, timers, plans };
 }
@@ -59,8 +60,9 @@ test('one disabled title constant; the old title exactly with the flag off', () 
   assert.equal(on.fns.JUMP_BACK_TEXT.disabled, NEW_TITLE);
   assert.equal(on.fns.jumpBackTitle(OLD_TITLE), NEW_TITLE);
   assert.equal(off.fns.jumpBackTitle(OLD_TITLE), OLD_TITLE);
-  assert.equal(ViewportExtras.returnButtonView(false).title, OLD_TITLE, 'the helper keeps the old words');
-  assert.equal(js.split(NEW_TITLE.replace('\u2014', '\\u2014')).length - 1, 1, 'the new sentence is written once in the surface');
+  assert.equal(ViewportExtras.returnButtonView(false).title, UNIFIED_TITLE, 'D5-1 unified disabled title');
+  assert.equal(ViewportExtras.RETURN_BUTTON_COPY.disabledTitle, UNIFIED_TITLE);
+  assert.equal(js.split(NEW_TITLE).length - 1, 1, 'the unified sentence is referenced once in the surface fallback');
 });
 
 // ---- the zoom bar's remember function, extracted ----

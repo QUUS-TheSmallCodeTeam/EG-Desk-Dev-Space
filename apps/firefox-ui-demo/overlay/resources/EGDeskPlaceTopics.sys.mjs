@@ -9,8 +9,8 @@ export const TIME_SLICE_LABELS = Object.freeze({
   hypothetical: '가정',
 });
 export const PLACE_TOPIC_TEXT = Object.freeze({
-  groupLabel: '이 장소의 주제',
-  chipHint: '온톨로지에서 열기',
+  groupLabel: '이 보드의 주제',
+  chipHint: '기억 지도에서 열기',
   slices: Object.freeze({ ...TIME_SLICE_LABELS, unknown: '시점 불명' }),
 });
 export const PLACE_TOPIC_REFRESH_MS = 20000;

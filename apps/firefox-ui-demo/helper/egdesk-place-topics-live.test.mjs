@@ -135,7 +135,7 @@ test('round j iso: the summary line folds like the screen, and the route leaves 
     { id: 'ontology-snapshot:company-server@present', title: '회사 서버 · 현재', timeSlice: 'present', count: 1, lastAt: at - 2, turns: [] },
   ]
   assert.equal(P.PLACE_TOPIC_ROUTE_LIMIT, 12)
-  assert.equal(P.topicSummaryLine(list), '이 장소의 주제: Time Facet (시점 불명), Time Axis (시점 불명), 회사 서버 (계획), 회사 서버 (현재)')
+  assert.equal(P.topicSummaryLine(list), '이 보드의 주제: Time Facet (시점 불명), Time Axis (시점 불명), 회사 서버 (계획), 회사 서버 (현재)')
   assert.deepEqual(Screen.topicChips(P.shownTopics(list, P.PLACE_TOPIC_ROUTE_LIMIT)).map(c => [c.title, c.label]), [['Time Facet', ''], ['Time Axis', ''], ['회사 서버', '계획'], ['회사 서버', '현재']])
   const route = readFileSync(new URL('./egdesk-desk-http.mjs', import.meta.url), 'utf8')
   assert.match(route, /topics: shownTopics\(desk\.placeTopics\(match\[1\]\), PLACE_TOPIC_ROUTE_LIMIT\)/)

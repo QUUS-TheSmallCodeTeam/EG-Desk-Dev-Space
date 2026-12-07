@@ -3418,9 +3418,9 @@ test('main-window topbar is edge-attached while controls remain non-draggable, w
   const startPage = readFileSync(new URL('../overlay/resources/egdesk-start.html', import.meta.url), 'utf8');
   // First-run decision: [Desk 시작] lives on the start page only, hidden until
   // the Desk marks it available. The old top-bar prompt and Browser mode stay gone.
-  assert.match(startPage, /<button id="start-desk" type="button">Desk 시작<\/button>/);
+  assert.match(startPage, /<button id="start-desk" type="button">책상 시작<\/button>/);
   assert.match(startPage, /:root:not\(\[data-desk-entry="available"\]\) \.desk-entry \{ display: none; \}/);
-  assert.equal(startPage.match(/Desk 시작/g).length, 2, 'one button and one sentence that names it');
+  assert.equal(startPage.match(/책상 시작/g).length, 2, 'one button and one sentence that names it');
   assert.doesNotMatch(surfaceSource, /id: 'egd-desk-entry'|if \(state\.surface\.mode === 'browser'\) return;/);
 });
 
@@ -3429,7 +3429,7 @@ test('internal start page has plain-language copy and only its own chrome badge 
   const startPage = readFileSync(new URL('../overlay/resources/egdesk-start.html', import.meta.url), 'utf8');
   assert.match(startPage, /<h1>웹에서 시작하세요<\/h1>/);
   assert.match(startPage, /위 주소창에 주소나 검색어를 입력하세요\./);
-  assert.match(startPage, /자료와 도구를 펼치려면 Desk 시작을 누르세요\. 열어 둔 웹페이지는 그대로 남습니다\./);
+  assert.match(startPage, /자료와 도구를 펼치려면 책상 시작을 누르세요\. 열어 둔 웹페이지는 그대로 남습니다\./);
   assert.doesNotMatch(startPage, /Desk Canvas|Browser Card|Ctrl\+|⌘|계정|Codex/);
   assert.match(startPage, /font-size: clamp\(44px, 5vw, 48px\)/);
   assert.match(startPage, /\.lead \{[^}]*font-size: 19px/);
@@ -3924,7 +3924,7 @@ test('empty group Chat guides the first message while keeping title and auth fal
   assert.equal(loggedOut[0].children.length, 2);
   assert.equal(loggedOut[0].children[1].className, 'egd-codex-engine-badge');
   assert.deepEqual(loggedOut[0].children[1].children, ['Codex']);
-  assert.equal(renderEmpty({ authStatus: { isLoggedIn: false } }, { type: 'group' })[0].children[0], 'Board Thread');
+  assert.equal(renderEmpty({ authStatus: { isLoggedIn: false } }, { type: 'group' })[0].children[0], '보드 스레드');
   const actions = loggedOut[2].children;
   assert.deepEqual(actions.map(node => node.children[0]), ['로그인', '상태 새로고침']);
   assert.deepEqual(actions.map(node => node.className), [
@@ -4738,7 +4738,7 @@ test('batch attachment wire has one schema: file bytes are helper-owned, browser
   assert.throws(() => InputContext.captureAttachment(working), /현재 내용/);
   assert.throws(() => InputContext.captureAttachment(working, null, 100, { ...managedFileView, draftId: 'another' }), /고정 캡처/);
   assert.throws(() => InputContext.captureAttachment({ ...working, sourceRef: { ...working.sourceRef, path: '/tmp/original.txt' } }, null, 100, managedFileView), /고정 캡처/);
-  assert.equal(InputContext.inputSourceLocation(working), '파일 작업 창 · 현재 작업사본');
+  assert.equal(InputContext.inputSourceLocation(working), '파일 카드 · 현재 작업사본');
   assert.notEqual(InputContext.inputSourceKey(working), InputContext.inputSourceKey({ ...working, sourceRef: { ...working.sourceRef, draftId: 'next-draft' } }));
   const source = browserInput();
   assert.throws(() => InputContext.captureAttachment(source), /실제 캡처/);
@@ -5521,7 +5521,7 @@ test('production history loader recovers persisted old-store IDs from actual SQL
   assert.deepEqual(state.codex.threads[0].retainedNativeBinding, current.retainedNativeBinding);
   assert.equal(requests.filter(path => path === '/chat/history').length, 2, 'all rooms are loaded');
   state.codex.threads[0].localConversationId = 'unproven-other-store';
-  await assert.rejects(reader.read(store.getConversation(current.id)), /로컬 기록의 채팅방 식별자가 바뀌었습니다/);
+  await assert.rejects(reader.read(store.getConversation(current.id)), /로컬 기록의 대화방 식별자가 바뀌었습니다/);
   assert.equal(await loader.loadLocalHistory([], { force: true }), false);
   assert.equal(state.codex.localHistoryStatus, 'error', 'unproven conflicts still surface the real warning');
   assert.ok(state.codex.localHistoryError);
@@ -5798,7 +5798,7 @@ test('actual send path preserves draft B and new attachments typed during delaye
   assert.equal(state.codex.threadDrafts.room, 'B');
   assert.deepEqual(getThread(null).inputSources.map(input => input.id), ['a', 'b']);
   assert.equal(getThread(null).messages.length, 1);
-  assert.match(getThread(null).sendError, /Browser 연결/);
+  assert.match(getThread(null).sendError, /브라우저 연결/);
   update('room', thread => ({ ...thread, inputSources: thread.inputSources.map(input =>
     input.id === 'a' ? { ...input, browserToolPermission: 'interact' } : input) }));
   await send(state, () => getThread(null), (codex, id) => codex.threadDrafts[id] || '', Chat, () => false,
@@ -6695,7 +6695,7 @@ test('first-send Activity inspector can separately show A source and A verified 
   assert.equal(delivery.dataset.packetId, h.packetA.packetId);
   assert.ok(h.observed.some(item => item.body.delivered.packetId === h.packetA.packetId), 'A must be selected from its own receipt');
   const source = settingsNodes(panel, node => node.tagName === 'PRE' && node.getAttribute('aria-label') === '당시 캡처 본문')[0];
-  const payload = settingsNodes(delivery, node => node.tagName === 'PRE' && node.getAttribute('aria-label') === '실제로 전달된 payload 원문')[0];
+  const payload = settingsNodes(delivery, node => node.tagName === 'PRE' && node.getAttribute('aria-label') === '실제로 전달된 원문')[0];
   assert.ok(source && payload); assert.equal(source.textContent, h.sourceText);
   assert.equal(payload.textContent, h.packetA.text); assert.notEqual(source.textContent, payload.textContent);
   const rendered = inspectorRenderedData(panel);
@@ -9519,7 +9519,8 @@ test('production replyUserInput posts the exact body once, ignores reset epochs,
   assert.equal(await offlinePending, false);
   assert.equal(offline.input.stale, false);
   assert.equal(offline.input.status, 'pending');
-  assert.equal(offline.input.error, '답변 전달 여부를 확인하지 못했습니다: Codex bridge offline');
+  assert.equal(offline.input.error, '답변 전달 여부를 확인하지 못했습니다.');
+  assert.equal(offline.input.errorDetail, 'Codex bridge offline');
   assert.equal(offline.drafts.size, 1, 'a retryable failure keeps the draft');
   assert.ok(Chat.userInputRequestFor(offline.run, offline.identity.userInputId, fullDraft()), 'retry is possible');
 
@@ -9918,7 +9919,7 @@ test('usage ring shows reported ChatGPT usage, grey 확인 안 됨 when nothing 
   assert.match(limit.title, /한도 도달/);
   const old = Chat.usageRingView({ isLoggedIn: true, rateLimits: limits, usage: usageDisplay(limits, now + 16 * 60_000) });
   assert.equal(old.stale, true);
-  assert.match(old.title, /확인한 지 오래되어 실제와 다를 수 있음/);
+  assert.match(old.title, /확인한 지 오래되어 실제와 다를 수 있습니다\./);
   assert.match(surfaceSource, /chatHeadUsageRing\(activeEngine, codex, activeThread\.type === 'dm' \? 'warning' : 'all'\)/);
   assert.match(surfaceSource, /chatHeadUsageRing\(ChatState\.chatThreadReadiness\(thread, codex\), codex, 'routine'\)/);
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
@@ -10059,12 +10060,12 @@ test('Settings window frame: a named title row, two working dots and resize from
   assert.deepEqual(allDots.map(dot => dot.className), ['egd-card-dot egd-card-dot-close egd-desk-window-control',
     'egd-card-dot egd-card-dot-min egd-desk-window-control', 'egd-card-dot egd-card-dot-max egd-desk-window-control']);
   const fold = allDots[1];
-  assert.deepEqual([fold.getAttribute('title'), fold.getAttribute('aria-expanded')], ['창 접기', 'true']);
+  assert.deepEqual([fold.getAttribute('title'), fold.getAttribute('aria-expanded')], ['카드 접기', 'true']);
   const dotDirty = effects.dirty.length;
   fold.click = () => fold.fire('click');
   fold.fire('click');
   assert.equal(card.classList.contains('egd-card-collapsed'), true);
-  assert.deepEqual([fold.getAttribute('title'), fold.getAttribute('aria-expanded')], ['창 펼치기', 'false']);
+  assert.deepEqual([fold.getAttribute('title'), fold.getAttribute('aria-expanded')], ['카드 펼치기', 'false']);
   fold.fire('keydown', { key: 'Enter', preventDefault() {}, stopPropagation() {} });
   assert.equal(card.classList.contains('egd-card-collapsed'), false);
   assert.deepEqual(effects.dirty.slice(dotDirty), ['collapse-settings-window', 'expand-settings-window']);
@@ -10078,7 +10079,7 @@ test('Settings window frame: a named title row, two working dots and resize from
     dot.click = () => dot.fire('click');
   }
   const [close, maximize] = dots;
-  assert.deepEqual([close.getAttribute('title'), maximize.getAttribute('title'), maximize.getAttribute('aria-pressed')], ['창 닫기', '창 최대화', 'false']);
+  assert.deepEqual([close.getAttribute('title'), maximize.getAttribute('title'), maximize.getAttribute('aria-pressed')], ['카드 닫기', '카드 최대화', 'false']);
   close.fire('click'); assert.equal(effects.closed, 1);
   let prevented = 0;
   close.fire('keydown', { key: 'Enter', preventDefault() { prevented++; } }); assert.equal(effects.closed, 2);
@@ -10314,7 +10315,7 @@ test('production Settings card renders the reported account and drives Agent edi
   assert.equal(confirmBox().dataset.action, 'signout');
   assert.equal(confirmBox().dataset.busyRuns, '0');
   assert.match(confirmBox().textContent, /owner@example\.test 계정에서 로그아웃할까요\?/);
-  assert.match(confirmBox().textContent, /터미널의 codex/);
+  assert.match(confirmBox().textContent, /터미널의 `codex`/);
   settingsNodes(card, node => node.dataset.testid === 'settings-account-confirm-cancel')[0].fire('click');
   assert.equal(confirmBox(), undefined, '취소 keeps the account');
   assert.equal(calls.length, callsBefore);
@@ -10512,7 +10513,7 @@ test('window Board metadata follows recorded IDs across rename, membership and r
   assert.equal(owned.boardMetadata.textContent, '같은 이름');
   assert.equal(unowned.boardMetadata.hidden, true, 'the active or nearby Board does not own an unrecorded View');
   assert.equal(owned.boardMetadata.getAttribute('role'), 'note');
-  assert.equal(owned.boardMetadata.getAttribute('aria-label'), '소속 Board: 같은 이름');
+  assert.equal(owned.boardMetadata.getAttribute('aria-label'), '소속 보드: 같은 이름');
   assert.equal(owned.boardMetadata.getAttribute('tabindex'), null);
   assert.equal(owned.boardMetadata.title, '같은 이름');
   assert.equal(owned.slots.topbar.children.indexOf(owned.boardMetadata), owned.slots.topbar.children.indexOf(owned.slots.identity) + 1);
@@ -10579,7 +10580,7 @@ test('Board metadata reserves hoverable ellipsis space without replacing the Vie
   assert.equal(shell.boardMetadata.tagName, 'SPAN');
   assert.equal(shell.boardMetadata.textContent, h.a.title);
   assert.equal(shell.boardMetadata.title, h.a.title);
-  assert.equal(shell.boardMetadata.getAttribute('aria-label'), `소속 Board: ${h.a.title}`);
+  assert.equal(shell.boardMetadata.getAttribute('aria-label'), `소속 보드: ${h.a.title}`);
   assert.equal(shell.boardMetadata.getAttribute('tabindex'), null);
   const controls = settingsNodes(shell.slots.topbar, node => node.className.split(/\s+/).includes('egd-desk-window-control'));
   assert.equal(controls.length, 3, 'the existing window controls remain unchanged');
@@ -10598,19 +10599,19 @@ test('window frame: the yellow dot folds a window to its title row and opens it 
     assert.equal(control.getAttribute('aria-disabled'), null, 'no dot is shown switched off');
     assert.equal(control.className.includes('egd-desk-window-control-disabled'), false);
   }
-  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-expanded'), minimize.getAttribute('hidden')], ['창 접기', 'true', null]);
+  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-expanded'), minimize.getAttribute('hidden')], ['카드 접기', 'true', null]);
   const sizes = []; shell.onResize(rect => sizes.push(rect)); await settle();
   const heard = sizes.length, dirty = h.effects.dirty;
   minimize.fire('click');
   assert.equal(shell.isCollapsed(), true); assert.equal(shell.root.classList.contains('egd-card-collapsed'), true);
-  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-label'), minimize.getAttribute('aria-expanded')], ['창 펼치기', '창 펼치기', 'false']);
+  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-label'), minimize.getAttribute('aria-expanded')], ['카드 펼치기', '카드 펼치기', 'false']);
   assert.equal(h.effects.dirty, dirty + 1, 'folding is a Desk change to save');
   assert.equal(sizes.length, heard, 'the content is not told about the folded height');
   assert.deepEqual({ ...shell.root.style }, stored, 'the stored position and size are untouched');
   let prevented = 0;
   minimize.fire('keydown', { key: 'Enter', preventDefault() { prevented++; } });
   assert.equal(prevented, 1); assert.equal(shell.isCollapsed(), false);
-  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-expanded')], ['창 접기', 'true']);
+  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-expanded')], ['카드 접기', 'true']);
   assert.equal(sizes.length, heard + 1, 'opening reports the real size again');
   assert.equal(h.effects.dirty, dirty + 2);
   minimize.fire('keydown', { key: ' ', preventDefault() {} });
@@ -10641,11 +10642,11 @@ test('window frame: a window type that cannot fold shows no yellow dot and never
 test('window frame: the green dot says what a press does now', () => {
   const h = windowBoardMetadataHarness();
   const shell = h.spawnDeskWindowShell({ id: 'grow', kind: 'file', activate: false }), { maximize } = shell.controls;
-  assert.deepEqual([maximize.getAttribute('title'), maximize.getAttribute('aria-label'), maximize.getAttribute('aria-pressed')], ['창 최대화', '창 최대화', 'false']);
+  assert.deepEqual([maximize.getAttribute('title'), maximize.getAttribute('aria-label'), maximize.getAttribute('aria-pressed')], ['카드 최대화', '카드 최대화', 'false']);
   shell.root.classList.add('egd-card-fullscreen'); shell.syncWindowControls();
   assert.deepEqual([maximize.getAttribute('title'), maximize.getAttribute('aria-label'), maximize.getAttribute('aria-pressed')], ['원래 크기로', '원래 크기로', 'true']);
   shell.root.classList.remove('egd-card-fullscreen'); shell.syncWindowControls();
-  assert.deepEqual([maximize.getAttribute('title'), maximize.getAttribute('aria-pressed')], ['창 최대화', 'false']);
+  assert.deepEqual([maximize.getAttribute('title'), maximize.getAttribute('aria-pressed')], ['카드 최대화', 'false']);
   assert.match(declaration('spawnDeskWindowShell'), /new MutationObserver\(syncWindowControls\)[\s\S]*attributeFilter: \['class'\]/,
     'maximize and restore are followed from the root class, without a call from the maximize code');
 });
@@ -10659,7 +10660,7 @@ test('window frame: a folded window maximized from outside its own dots opens in
   // Maximize reached from elsewhere only changes the root class; the shell follows it.
   shell.root.classList.add('egd-card-fullscreen'); shell.syncWindowControls();
   assert.equal(shell.isCollapsed(), false, 'a maximized window is never left folded underneath');
-  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-expanded')], ['창 접기', 'true']);
+  assert.deepEqual([minimize.getAttribute('title'), minimize.getAttribute('aria-expanded')], ['카드 접기', 'true']);
   assert.deepEqual([maximize.getAttribute('title'), maximize.getAttribute('aria-pressed')], ['원래 크기로', 'true']);
   assert.equal(sizes.length, heard + 1, 'the content hears its real size again');
   assert.equal(h.effects.dirty, dirty + 1, 'opening is recorded once');
@@ -11214,7 +11215,7 @@ function recoveredLegacyProjectionHarness() {
     boardProjections: { projections: { 'legacy-key': legacy }, activeProjectionId: null } };
   assert.equal(Surface.recoverDeskSnapshot(snapshot, h.restoreDeskSession).restored, true, 'the real recovery validator accepts this legacy key');
   const view = h.document.getElementById('legacy-view'), owner = view._deskWindowShell.boardMetadata;
-  assert.equal(owner.textContent, legacy.title); assert.equal(owner.getAttribute('aria-label'), `소속 Board: ${legacy.title}`);
+  assert.equal(owner.textContent, legacy.title); assert.equal(owner.getAttribute('aria-label'), `소속 보드: ${legacy.title}`);
   return { h, legacy, view, owner, browserRecord };
 }
 
@@ -11229,7 +11230,7 @@ test('Board opening reserves a dormant legacy projection internal ID as well as 
   assert.deepEqual(stateAfter, stateBefore);
   assert.equal(h.document.getElementById('legacy-view'), view); assert.equal(view._xulBrowser, native);
   assert.equal(MinimapLayout.owningProjectionByView(h.state.boards.projections).get(view.id), legacy.id);
-  assert.equal(owner.textContent, legacy.title); assert.equal(owner.getAttribute('aria-label'), `소속 Board: ${legacy.title}`);
+  assert.equal(owner.textContent, legacy.title); assert.equal(owner.getAttribute('aria-label'), `소속 보드: ${legacy.title}`);
 });
 
 test('Desk merge rejects a legacy stored-key or internal-ID collision before mutation', async t => {
@@ -11254,7 +11255,7 @@ test('Desk merge rejects a legacy stored-key or internal-ID collision before mut
     assert.equal(h.document.getElementById('new-view'), null); assert.equal(h.document.getElementById('legacy-view'), view);
     assert.equal(view._xulBrowser, native); assert.equal(h.state.boards.projections['legacy-key'], legacy);
     assert.equal(MinimapLayout.owningProjectionByView(h.state.boards.projections).get(view.id), legacy.id);
-    assert.equal(owner.textContent, legacy.title); assert.equal(owner.getAttribute('aria-label'), `소속 Board: ${legacy.title}`);
+    assert.equal(owner.textContent, legacy.title); assert.equal(owner.getAttribute('aria-label'), `소속 보드: ${legacy.title}`);
     assert.equal(h.effects.deskSaves, 0); assert.deepEqual(h.effects.activations, []);
   });
 });
@@ -11698,19 +11699,19 @@ test('resolveViewportBoard ranks the Board in view and counts the others', () =>
 test('production top-bar Board name reads "이름 · +N" and "EG-Desk" when no Board is in view', () => {
   const body = topLevelFunction('viewportBoardLabel');
   assert.ok(body);
-  const state = { boards: { projections: { a: { title: '태화 5월 리포트' }, b: { title: 'UI 리뷰' }, c: { title: '자료' } } } };
+  const state = { boards: { projections: { a: { title: '5월 월간 리포트' }, b: { title: 'UI 리뷰' }, c: { title: '자료' } } } };
   const label = compileFunction(`${body}\nreturn viewportBoardLabel;`, ['state', 'viewportBoardResolution'])(state, () => null);
   assert.deepEqual(label({ primaryId: 'a', visibleIds: ['b', 'a', 'c'], extraCount: 2 }),
-    { text: '태화 5월 리포트 · +2', title: '화면의 Board: UI 리뷰, 태화 5월 리포트, 자료' });
-  assert.deepEqual(label({ primaryId: 'a', visibleIds: [], extraCount: 0 }), { text: '태화 5월 리포트', title: '태화 5월 리포트' });
+    { text: '5월 월간 리포트 · +2', title: '화면의 보드: UI 리뷰, 5월 월간 리포트, 자료' });
+  assert.deepEqual(label({ primaryId: 'a', visibleIds: [], extraCount: 0 }), { text: '5월 월간 리포트', title: '5월 월간 리포트' });
   assert.deepEqual(label({ primaryId: null, visibleIds: [], extraCount: 0 }),
-    { text: 'EG-Desk', title: '화면에 보이는 Board가 없습니다' });
+    { text: 'EG-Desk', title: '화면에 보이는 보드가 없습니다' });
   assert.equal(label({ primaryId: 'closed', visibleIds: [], extraCount: 0 }).text, 'EG-Desk');
   const rail = topLevelFunction('syncViewportAgendaRail');
   // Quiet top bar: 'Board 닫기' shows only while a Board is open, and the unconnected bell stays hidden.
   assert.match(rail, /closeBoardBtn\.hidden = Object\.keys\(state\.boards\.projections\)\.length === 0;/);
   const railSource = topLevelFunction('buildDeskRail');
-  assert.match(railSource, /title: '선택한 Board 닫기',\n\s+'aria-label': '선택한 Board 닫기',\n\s+hidden: Object\.keys\(state\.boards\.projections\)\.length === 0,/);
+  assert.match(railSource, /title: '선택한 보드 닫기',\n\s+'aria-label': '선택한 보드 닫기',\n\s+hidden: Object\.keys\(state\.boards\.projections\)\.length === 0,/);
   assert.match(railSource, /class: 'egd-rail-icon egd-rail-notice-btn', title: '알림', 'aria-label': '알림', hidden: true/);
   assert.doesNotMatch(railSource, /알림 연결 전/);
   assert.match(railSource, /title: '미니맵', 'aria-label': '미니맵'/);
@@ -11823,22 +11824,22 @@ test('production Board region shows icon and name, the current Board edge, unsav
   assert.equal(region.className, 'egd-board-region');
   assert.deepEqual(region.dataset, { boardId: 'board-weekly', projectionId: 'egd-board-7', testid: 'board-projection',
     active: 'false', dirty: 'false' });
-  assert.equal(region.getAttribute('aria-label'), 'Board 주간 보고');
+  assert.equal(region.getAttribute('aria-label'), '보드 주간 보고');
   assert.deepEqual(region.style, { left: '76px', top: '140px', width: '648px', height: '344px' }, '24px padding, 36px title row');
   const title = region.querySelector('.egd-board-region-title');
   assert.ok(title.children.some(child => child.className === 'icon-board'), 'the name carries the Board icon');
   assert.equal(region.querySelector('.egd-board-region-name').textContent, '주간 보고');
-  assert.equal(title.getAttribute('aria-label'), 'Board 주간 보고 선택');
+  assert.equal(title.getAttribute('aria-label'), '보드 주간 보고 선택');
   title.onclick();
   assert.deepEqual(calls.at(-1), ['select', 'egd-board-7']);
   const current = region.querySelector('.egd-board-region-current');
   const unsaved = region.querySelector('.egd-board-region-unsaved');
-  assert.deepEqual([current.textContent, current.hidden, unsaved.textContent, unsaved.hidden], ['현재 Board', true, '저장 안 됨', true]);
+  assert.deepEqual([current.textContent, current.hidden, unsaved.textContent, unsaved.hidden], ['현재 보드', true, '저장 안 됨', true]);
   assert.deepEqual(region.all().filter(node => ['board-save', 'board-attach-chat', 'board-close'].includes(node.dataset.testid)), [],
     'save, attach and close moved into the [⋯] menu');
   const menu = region.querySelector('.egd-board-region-menu-button');
   assert.deepEqual([menu.dataset.testid, menu.dataset.projectionId, menu.getAttribute('aria-haspopup'), menu.getAttribute('aria-label')],
-    ['board-menu', 'egd-board-7', 'menu', '주간 보고 Board 작업']);
+    ['board-menu', 'egd-board-7', 'menu', '주간 보고 보드 작업']);
   let stopped = false;
   menu.onclick({ stopPropagation: () => { stopped = true; }, currentTarget: menu });
   assert.equal(stopped, true);
@@ -11883,13 +11884,13 @@ test('production Board [⋯] menu offers save, Chat attach and close for that Bo
   anchor.getBoundingClientRect = () => ({ left: 280, top: 90, right: 304, bottom: 114 });
   const menu = api.toggleBoardRegionMenu(projection.id, anchor);
   assert.equal(menu.getAttribute('role'), 'menu');
-  assert.equal(menu.getAttribute('aria-label'), '주간 보고 Board 작업');
+  assert.equal(menu.getAttribute('aria-label'), '주간 보고 보드 작업');
   assert.deepEqual(menu.style, { left: '300px', top: '121px' });
   assert.deepEqual(menu.children.map(item => [item.textContent, item.dataset.testid, item.dataset.projectionId, item.getAttribute('role')]), [
     ['저장', 'board-save', 'egd-board-7', 'menuitem'],
     ['다른 이름으로 저장…', 'board-save-as', 'egd-board-7', 'menuitem'],
-    ['Chat에 첨부', 'board-attach-chat', 'egd-board-7', 'menuitem'],
-    ['Board 닫기', 'board-close', 'egd-board-7', 'menuitem'],
+    ['대화에 첨부', 'board-attach-chat', 'egd-board-7', 'menuitem'],
+    ['보드 닫기', 'board-close', 'egd-board-7', 'menuitem'],
   ]);
   assert.equal(anchor.getAttribute('aria-expanded'), 'true');
   assert.equal(dom.document.activeElement, menu.children[0], 'keyboard users land on the first action');
@@ -11921,7 +11922,7 @@ test('production Board [⋯] menu offers save, Chat attach and close for that Bo
   storeReady = true;
   const withHistory = api.toggleBoardRegionMenu(projection.id, anchor);
   assert.deepEqual(withHistory.children.map(item => [item.textContent, item.dataset.testid]), [
-    ['저장', 'board-save'], ['다른 이름으로 저장…', 'board-save-as'], ['버전 기록', 'board-history'], ['Chat에 첨부', 'board-attach-chat'], ['저장본을 .canvas로 내보내기…', 'board-export-json-canvas'], ['Board 닫기', 'board-close'],
+    ['저장', 'board-save'], ['다른 이름으로 저장…', 'board-save-as'], ['버전 기록', 'board-history'], ['대화에 첨부', 'board-attach-chat'], ['저장본을 .canvas로 내보내기…', 'board-export-json-canvas'], ['보드 닫기', 'board-close'],
   ]);
   assert.equal(placements.at(-1)[1], 220, 'the menu is placed for six actions');
   assert.equal(placements.at(-1)[0], 232); assert.equal(withHistory.style.width, '232px', 'the visible saved-copy label has its measured menu width');
@@ -11933,7 +11934,7 @@ test('production Board [⋯] menu offers save, Chat attach and close for that Bo
   portableReady = true;
   const withExport = api.toggleBoardRegionMenu(projection.id, anchor);
   assert.deepEqual(withExport.children.map(item => [item.textContent, item.dataset.testid]), [
-    ['저장', 'board-save'], ['다른 이름으로 저장…', 'board-save-as'], ['버전 기록', 'board-history'], ['Chat에 첨부', 'board-attach-chat'], ['내보내기…', 'board-export'], ['저장본을 .canvas로 내보내기…', 'board-export-json-canvas'], ['Board 닫기', 'board-close'],
+    ['저장', 'board-save'], ['다른 이름으로 저장…', 'board-save-as'], ['버전 기록', 'board-history'], ['대화에 첨부', 'board-attach-chat'], ['내보내기…', 'board-export'], ['저장본을 .canvas로 내보내기…', 'board-export-json-canvas'], ['보드 닫기', 'board-close'],
   ]);
   withExport.children[4].onclick({ stopPropagation() {} });
   assert.deepEqual(actions.at(-1), ['export', { scope: 'board', boardId: 'agenda-weekly', boardTitle: '주간 보고' }]);
@@ -12001,7 +12002,7 @@ test('Board, search and minimap copy map to Korean words while internal ids stay
   assert.equal(Surface.boardSaveStatusTitle(true), '저장하지 않은 변경이 있습니다');
   assert.equal(Surface.boardSaveStatusTitle(false), '저장됨');
   assert.deepEqual(['agenda', 'card', 'history', 'file', 'thread', 'web', 'constructor', undefined].map(Surface.railSearchSectionLabel),
-    ['Board', 'Canvas', '방문 기록', '파일', 'Chat', '웹', '기타', '기타']);
+    ['보드', '캔버스', '방문 기록', '파일', '대화', '웹', '기타', '기타']);
   assert.equal(Surface.deskMinimapCaption(1.234, 5), '123% · 대상 5개');
   assert.equal(Surface.deskMinimapCaption(NaN, -1), '100% · 대상 0개');
 
@@ -12014,12 +12015,12 @@ test('Board, search and minimap copy map to Korean words while internal ids stay
   assert.equal(row.key, 'web:https://search.example/?q=견적서');
   assert.equal(row.section, '웹');
   assert.equal(row.title, '웹에서 "견적서" 검색');
-  assert.equal(row.subtitle, '새 Browser 카드로 열기');
+  assert.equal(row.subtitle, '새 브라우저 카드로 열기');
   const agenda = compileFunction(`${declaration('agendaEntryStatus')}\n${declaration('buildRailSearchAgendaResults')}\nreturn buildRailSearchAgendaResults;`,
     ['agendaListEntries', 'railSearchMatches', 'SurfaceState', 'switchAgenda', 'syncViewportAgendaRail'])(
     () => [{ id: 'agenda-a', title: '견적 검토', count: 2, current: true, saved: true }], () => true, Surface, () => {}, () => {});
   assert.deepEqual(agenda('').map(({ key, type, section, subtitle }) => ({ key, type, section, subtitle })),
-    [{ key: 'agenda:agenda-a', type: 'agenda', section: 'Board', subtitle: '현재 · 항목 2개' }]);
+    [{ key: 'agenda:agenda-a', type: 'agenda', section: '보드', subtitle: '현재 · 항목 2개' }]);
 
   // Session badges keep their style key; the shown word is Korean.
   const session = compileFunction(`${declaration('codexThreadSessionKey')}\n${declaration('codexThreadSessionLabel')}\nreturn { codexThreadSessionKey, codexThreadSessionLabel };`,
@@ -12029,15 +12030,15 @@ test('Board, search and minimap copy map to Korean words while internal ids stay
   }
   assert.match(surfaceSource, /egd-codex-session-badge-\$\{codexThreadSessionKey\(thread\)\}/);
 
-  // Thread kinds keep their 'group' key; the words are Board Thread.
+  // Thread kinds keep their 'group' key; the words are 보드 스레드.
   const meta = surfaceSource.match(/  const THREAD_KIND_META = \{([\s\S]*?)\n  \};/)?.[1];
   assert.ok(meta, 'thread kind labels remain directly readable');
-  assert.match(meta, /group: \{\n      label: 'Board',\n      longLabel: 'Board Thread',\n      createTitle: '새 Board Thread',/);
+  assert.match(meta, /group: \{\n      label: '보드',\n      longLabel: '보드 스레드',\n      createTitle: '새 보드 스레드',/);
   for (const gone of ["'Agenda Thread'", 'Agenda Thread ·', "'Unsaved'", 'Agenda saved', 'Desk Minimap', ' objects · ', 'x spread',
     "'Agenda를 전환할까요?'", "'Agenda 검색...'", "'Agenda에서 제거'", '`Unread ', "section: 'History'", 'Search "', "'Active')"]) {
     assert.equal(surfaceSource.includes(gone), false, `visible copy no longer says ${gone}`);
   }
-  for (const kept of ["testid: 'board-open'", "testid: 'board-save'", 'data: { agendaId: entry.id, boardId: entry.id', "{ key: 'group', label: 'Board' }"]) {
+  for (const kept of ["testid: 'board-open'", "testid: 'board-save'", 'data: { agendaId: entry.id, boardId: entry.id', "{ key: 'group', label: '보드' }"]) {
     assert.ok(surfaceSource.includes(kept), `internal id kept: ${kept}`);
   }
 });
@@ -12100,8 +12101,8 @@ test('bridge connection notice maps reconnect states and folds raw detail', asyn
   assert.deepEqual(offline.details, ['오류: NetworkError when attempting to fetch resource.', '응답 시간 12ms']);
   const bridge = { buildHash: 'a'.repeat(64), startedAt: Date.UTC(2026, 9, 24), sourceMismatch: true };
   const mismatch = Surface.bridgeConnectionNotice({ connected: true, bridge });
-  assert.deepEqual([mismatch.state, mismatch.text], ['mismatch', '브리지 버전이 맞지 않습니다 · 다시 시작 필요']);
-  assert.deepEqual(mismatch.details, ['브리지 빌드 aaaaaaaaaaaa', '브리지 시작 2026-10-24T00:00:00.000Z']);
+  assert.deepEqual([mismatch.state, mismatch.text], ['mismatch', 'EG-Desk 연결 프로그램 버전이 맞지 않습니다 · 다시 시작 필요']);
+  assert.deepEqual(mismatch.details, ['EG-Desk 연결 프로그램 빌드 aaaaaaaaaaaa', 'EG-Desk 연결 프로그램 시작 2026-10-24T00:00:00.000Z']);
   // Older bridges omit `bridge`, or send something else: read as matching.
   for (const old of [undefined, null, 'v1', { buildHash: null, startedAt: null, sourceMismatch: false }, { sourceMismatch: 'true' }]) {
     assert.equal(Surface.bridgeConnectionNotice({ connected: true, bridge: old }).state, 'online', JSON.stringify(old));
@@ -12743,7 +12744,7 @@ test('minimap picks go to the Board or View, and several targets open "이 위�
   const stack = open(panel, [board, view], { x: 40, y: 25 });
   assert.equal(stack.getAttribute('aria-label'), '이 위치의 2개');
   assert.equal(stack.dataset.testid, 'minimap-stack');
-  assert.match(stack.textContent, /^이 위치의 2개주간 보고BoardBrowser$/);
+  assert.match(stack.textContent, /^이 위치의 2개주간 보고보드Browser$/);
   assert.deepEqual([stack.style.left, stack.style.top], ['37px', '63px'], 'beside the press, inside the panel');
   assert.deepEqual(windowListeners, ['mousedown'], 'a press elsewhere closes the list');
   const rows = settingsNodes(stack, node => node.tagName === 'BUTTON');
@@ -15317,7 +15318,7 @@ test('an empty minimap explains that no Boards or Views are open without moving 
   const h = minimapUiHarness();
   const content = h.document.createElement('textarea'); h.document.documentElement.appendChild(content); content.focus();
   h.toggleDeskMinimap();
-  assert.match(h.document.querySelector('.egd-minimap-list').textContent, /열린 Board나 화면이 없습니다/);
+  assert.match(h.document.querySelector('.egd-minimap-list').textContent, /열린 보드나 카드가 없습니다/);
   assert.match(h.document.querySelector('.egd-minimap-search-status').textContent, /0개 · 0개 표시/);
   assert.equal(h.document.activeElement, content);
   assert.equal(h.cameras.length, 0);
@@ -15426,7 +15427,7 @@ test('minimap rows name the View kind and its open Board, in the list and in the
     'two Views with one name are told apart by their Board; the active one says so with its kind');
   h.search('');
   const byId = id => h.rows().find(row => row.dataset.targetId === id);
-  assert.equal(byId('active-board').textContent, '주간 보고현재 Board');
+  assert.equal(byId('active-board').textContent, '주간 보고현재 보드');
   assert.equal(byId('orphan-view').textContent, '닫힌 Board 화면브라우저', 'a Board that is not open is never named');
   const map = h.document.querySelector('.egd-minimap-map');
   const target = id => map._egdeskMinimapTargets.find(item => item.id === id);
@@ -15440,7 +15441,7 @@ test('minimap rows name the View kind and its open Board, in the list and in the
   h.clickMap(target('loose-view'));
   assert.ok(h.part('minimap-stack'));
   assert.deepEqual(h.document.querySelectorAll('[data-testid="minimap-stack-row"]').map(row => [row.dataset.targetId, row.textContent]),
-    [['active-board', '주간 보고Board'], ['loose-view', '겹친 화면브라우저']], 'overlap rows carry the same kind words');
+    [['active-board', '주간 보고보드'], ['loose-view', '겹친 화면브라우저']], 'overlap rows carry the same kind words');
   assert.equal(h.cameras.length, 0, 'opening the list moves nothing');
   assert.deepEqual([h.state.boards.activeProjectionId, h.state.activeEntityId], ['active-board', 'active-view']);
 });
@@ -16127,7 +16128,7 @@ test('Chat room rows are buttons a keyboard can reach and choose, with the open 
     thread => thread.preview, text => text.replace(/\*\*/g, ''));
   assert.equal(label({ title: '보고서', unreadCount: 2, preview: '**초안** 끝' }), '보고서 · 안 읽은 메시지 2개 · 초안 끝');
   assert.equal(label({ title: '보고서', unreadCount: 0, preview: '' }), '보고서');
-  assert.match(surfaceSource, /'aria-label': `\$\{thread\.title\} 채팅방 메뉴`,/);
+  assert.match(surfaceSource, /'aria-label': `\$\{thread\.title\} 대화방 메뉴`,/);
   // A visible ring inside the list, and the row menu shows while focus is in the row.
   assertFocusTokens(surfaceCss, ['.egd-codex-thread-item:focus-visible'], { inset: true });
   assert.match(surfaceCss, /\.egd-codex-thread-item:focus-within \.egd-codex-thread-menu-trigger,/);
@@ -16467,12 +16468,12 @@ test('session badges say 일회성 and 분기됨 before the connection state, an
     ['state', 'getCodexThreadById', 'ChatState', 'boardNotice'])(
     { codex: { threads: [{ id: 'room-b', forkedFrom }] } }, (codex, id) => codex.threads.find(row => row.id === id) || null, Chat, text => notices.push(text));
   assert.equal(lost.openForkSource('room-b'), false);
-  assert.deepEqual(notices, ['원본 대화방을 이 기기에서 찾지 못했습니다.']);
+  assert.deepEqual(notices, ['원본 대화방을 이 컴퓨터에서 찾지 못했습니다.']);
 });
 
 test('기록 없이 시작: the switch, the first-send body, the confirmed badge and Korean refusals', async () => {
   const fresh = { id: 'room', messages: [] };
-  assert.deepEqual(Chat.chatStatelessStartView(fresh, null), { available: false, on: false, note: '코덱스 연결을 확인한 뒤 고를 수 있습니다.' });
+  assert.deepEqual(Chat.chatStatelessStartView(fresh, null), { available: false, on: false, note: 'Codex 연결을 확인한 뒤 고를 수 있습니다.' });
   assert.equal(Chat.chatStatelessStartView({ ...fresh, startStateless: true }, ['send']).on, false, 'a bridge without the capability never gets it');
   assert.match(Chat.chatStatelessStartView(fresh, ['send']).note, /지원하지 않습니다/);
   const off = Chat.chatStatelessStartView(fresh, ['send', 'stateless']);
@@ -16481,7 +16482,7 @@ test('기록 없이 시작: the switch, the first-send body, the confirmed badge
   const on = Chat.chatStatelessStartView({ ...fresh, startStateless: true }, ['send', 'stateless']);
   assert.deepEqual([on.available, on.on], [true, true]);
   assert.match(on.note, /기록을 남기지 않습니다/);
-  assert.match(on.note, /이 기기에 남습니다/);
+  assert.match(on.note, /이 컴퓨터에 남습니다/);
   assert.doesNotMatch(on.note, /stateless|ephemeral/i);
   for (const started of [{ ...fresh, startStateless: true, messages: [{ id: 'm' }] }, { ...fresh, startStateless: true, conversationId: 'c' }]) {
     assert.deepEqual([Chat.chatStatelessStartView(started, ['stateless']).available, Chat.chatStatelessStartView(started, ['stateless']).on], [false, false]);
@@ -16562,8 +16563,8 @@ test('대화 분기: availability with reasons, the /chat/fork body, the new roo
     [{ ...sessionSource, conversationId: null, retainedNativeBinding: { conversationId: 'native-a' } }, ready, /계정 소유/],
     [sessionSource, { ...ready, connected: false }, /연결해 로그인/],
     [sessionSource, { ...ready, auth: { isLoggedIn: false } }, /연결해 로그인/],
-    [sessionSource, { ...ready, capabilities: ['send'] }, /브리지는 대화 분기를 지원하지 않습니다/],
-    [sessionSource, { ...ready, capabilities: null }, /브리지는 대화 분기를 지원하지 않습니다/],
+    [sessionSource, { ...ready, capabilities: ['send'] }, /EG-Desk 연결 프로그램은 대화 분기를 지원하지 않습니다/],
+    [sessionSource, { ...ready, capabilities: null }, /EG-Desk 연결 프로그램은 대화 분기를 지원하지 않습니다/],
     [{ ...sessionSource, bindingAccountKey: 'codex:chatgpt:other@example.test' }, ready, /계정의 대화인지/],
     [sessionSource, { ...ready, busy: true }, /진행 중인 실행이 끝난 뒤/],
     [sessionSource, { ...ready, fromTurnId: 'r2', runs: [{ conversationId: 'native-a', runId: 'r2', status: 'running' }] }, /이 응답이 끝난 뒤/],
@@ -16590,18 +16591,18 @@ test('대화 분기: availability with reasons, the /chat/fork body, the new roo
 
   for (const [code, text] of [
     ['FORK_TARGET_EXISTS', '분기할 새 대화방이 이미 쓰이고 있습니다. 다시 분기해 주세요.'],
-    ['FORK_BOUNDED_FORBIDDEN', '점검이나 Browser 조작으로 제한해 실행한 대화는 분기할 수 없습니다.'],
-    ['FORK_STATELESS_FORBIDDEN', '일회성 대화는 코덱스에 기록이 남지 않아 분기할 수 없습니다.'],
+    ['FORK_BOUNDED_FORBIDDEN', '점검이나 브라우저 조작으로 제한해 실행한 대화는 분기할 수 없습니다.'],
+    ['FORK_STATELESS_FORBIDDEN', '일회성 대화는 Codex에 기록이 남지 않아 분기할 수 없습니다.'],
     ['FORK_UNSUPPORTED', '이 AI 엔진은 대화 분기를 지원하지 않습니다.'],
     ['RUN_IN_PROGRESS', '진행 중인 실행이 끝난 뒤 분기할 수 있습니다.'],
-    ['CONVERSATION_NOT_FOUND', '원본 대화의 기록을 이 기기에서 찾지 못해 분기하지 못했습니다.'],
+    ['CONVERSATION_NOT_FOUND', '원본 대화의 기록을 이 컴퓨터에서 찾지 못해 분기하지 못했습니다.'],
     ['NATIVE_ACCOUNT_MISMATCH', '지금 로그인한 계정의 대화가 아니어서 분기할 수 없습니다.'],
     ['LOGIN_REQUIRED', '로그인한 뒤 분기할 수 있습니다.'],
-    ['CHAT_STORE_UNAVAILABLE', '이 기기의 대화 기록 저장소를 열 수 없어 분기하지 못했습니다.'],
-    ['INVALID_THREAD_RESPONSE', '코덱스의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.'],
-    ['THREAD_MISMATCH', '코덱스의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.'],
+    ['CHAT_STORE_UNAVAILABLE', '이 컴퓨터의 대화 기록 저장소를 열 수 없어 분기하지 못했습니다.'],
+    ['INVALID_THREAD_RESPONSE', 'Codex의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.'],
+    ['THREAD_MISMATCH', 'Codex의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.'],
   ]) assert.equal(Chat.chatForkErrorText({ code, status: 409 }), text, code);
-  assert.match(Chat.chatForkErrorText(new TypeError('NetworkError when attempting to fetch resource.')), /브리지에 연결하지 못해/);
+  assert.match(Chat.chatForkErrorText(new TypeError('NetworkError when attempting to fetch resource.')), /EG-Desk 연결 프로그램에 연결하지 못해/);
   assert.match(Chat.chatForkErrorText({ code: 'SOMETHING_NEW', status: 500 }), /원본 대화는 그대로입니다/);
 
   // The production branch flow, against a fake bridge reply.
@@ -16663,12 +16664,12 @@ test('대화 분기: availability with reasons, the /chat/fork body, the new roo
 
   const odd = harness(request => ({ ...created(request), clientThreadId: 'someone-else' }));
   assert.equal(await odd.bridge.forkThread('room-a'), null);
-  assert.deepEqual(odd.calls.notices, ['코덱스의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.']);
+  assert.deepEqual(odd.calls.notices, ['Codex의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.']);
   assert.equal(odd.state.codex.threads.length, 1);
 
   const oneTime = harness(() => assert.fail('a one-time room never reaches the bridge'), { ...sessionSource, stateless: true });
   assert.equal(await oneTime.bridge.forkThread('room-a'), null);
-  assert.deepEqual(oneTime.calls.notices, ['일회성 대화는 코덱스에 기록이 남지 않아 분기할 수 없습니다.']);
+  assert.deepEqual(oneTime.calls.notices, ['일회성 대화는 Codex에 기록이 남지 않아 분기할 수 없습니다.']);
   assert.deepEqual(oneTime.calls.fetch, []);
 
   assert.equal(Chat.forkedThreadFromResult({ id: 'n' }, sessionSource, { accepted: true, conversationId: 'native-a', clientThreadId: 'n' }), null, 'the source id is not a branch');
@@ -16717,7 +16718,7 @@ test('branch menus and the 기록 없이 시작 switch: disabled with the reason
   const [forkItem, note] = menu.children;
   const close = menu.children[menu.children.length - 1];
   assert.deepEqual([forkItem.textContent, note.textContent, close.textContent], ['이 지점에서 분기', '이 응답까지의 대화를 새 대화방으로 이어 갑니다.', '닫기']);
-  assert.deepEqual(menu.children.slice(2, 4).map(item => item.textContent), ['Board Thread로 옮기기', '여러 메시지 골라 옮기기']);
+  assert.deepEqual(menu.children.slice(2, 4).map(item => item.textContent), ['보드 스레드로 옮기기', '여러 메시지 골라 옮기기']);
   forkItem.fire('click');
   close.fire('click');
   assert.deepEqual(calls.splice(0), [['forkAvailability', 'room-a', 'r2'], ['forkThread', 'room-a', { fromTurnId: 'r2' }], ['closeMessageMenu']]);
@@ -16743,7 +16744,7 @@ test('branch menus and the 기록 없이 시작 switch: disabled with the reason
   onSwitch.children[0].fire('click');
   assert.deepEqual(calls.splice(0), [['setThreadStateless', 'new', false]]);
   const older = renderers({ messageMenu: null, chatCapabilities: ['send'] }).renderStatelessStart(fresh);
-  assert.deepEqual([older.children[0].getAttribute('disabled'), older.children[1].textContent], ['true', '지금 연결된 브리지는 기록 없이 시작을 지원하지 않습니다.']);
+  assert.deepEqual([older.children[0].getAttribute('disabled'), older.children[1].textContent], ['true', '지금 연결된 EG-Desk 연결 프로그램은 기록 없이 시작을 지원하지 않습니다.']);
   assert.match(surfaceSource, /if \(canStart && \(stateless\.available \|\| stateless\.on\)\) messages\.appendChild\(renderStatelessStart\(activeThread\)\)/, 'the Board empty state hides the unsupported switch');
 
   // The message trigger sits on the open side of the bubble, and closes with the other menus.
@@ -16867,7 +16868,7 @@ test('bridge build marker: /v1/state carries the installed build, and a missing 
   // A mismatch the bridge reports then shows the existing line.
   const fields = compileFunction(`${declaration('bridgeConnectionFields')}\nreturn bridgeConnectionFields;`, [])();
   assert.equal(Surface.bridgeConnectionNotice({ connected: true, bridge: fields({ bridge: { buildHash: 'd'.repeat(64), startedAt: 1, sourceMismatch: true } }).bridgeBuild }).text,
-    '브리지 버전이 맞지 않습니다 · 다시 시작 필요');
+    'EG-Desk 연결 프로그램 버전이 맞지 않습니다 · 다시 시작 필요');
 
   assert.deepEqual(api.bridgeSessionFields(null), { chatCapabilities: null, boardDeliverySupported: false, channelContextSupported: false, inheritedMcp: null, computerControl: null });
   assert.deepEqual(api.bridgeSessionFields({ capabilities: { chat: ['send', 'fork', 'stateless', 7], boardDeliveryIntent: true, channelContext: true }, inheritedMcp: [{ name: 'x' }],
@@ -17904,9 +17905,9 @@ test('await recovery hold: after a bridge restart the list says work is held, an
     assert.equal(Chat.buildTaskResumeRequest(Chat.taskBoardEntry(other, 'graph-a')), null, label);
   }
   assert.equal(Chat.buildTaskResumeRequest(Chat.taskBoardEntry(Chat.taskBoardWithGraph(Chat.createTaskBoard(), held()), 'graph-a')), null, 'the Board must be known first');
-  assert.deepEqual(Chat.taskBoardView(board).held, { count: 1, text: '브리지가 다시 시작돼 작업이 멈춰 있습니다', phase: null, error: null });
+  assert.deepEqual(Chat.taskBoardView(board).held, { count: 1, text: 'EG-Desk 연결 프로그램이 다시 시작돼 작업이 멈춰 있습니다', phase: null, error: null });
   assert.equal(Chat.taskBoardView(Chat.taskBoardWithState(Chat.createTaskBoard(), awaitState())).held, null);
-  assert.deepEqual(Chat.taskBoardView(board, { resuming: { phase: 'error', error: '안 됨' } }).held, { count: 1, text: '브리지가 다시 시작돼 작업이 멈춰 있습니다', phase: 'error', error: '안 됨' });
+  assert.deepEqual(Chat.taskBoardView(board, { resuming: { phase: 'error', error: '안 됨' } }).held, { count: 1, text: 'EG-Desk 연결 프로그램이 다시 시작돼 작업이 멈춰 있습니다', phase: 'error', error: '안 됨' });
   for (const [error, expected] of [
     [refusal(409, 'TASK_FENCED'), '취소된 작업이라 이어 갈 수 없습니다.'],
     [refusal(404, 'TASK_NOT_FOUND'), '이 작업을 더 이상 찾을 수 없습니다.'],
@@ -17929,7 +17930,7 @@ test('await recovery hold: after a bridge restart the list says work is held, an
   assert.deepEqual(closed.children.map(child => child.props.data.testid), ['chat-task-hold', 'chat-task-summary'], 'the notice sits above the list line');
   const [resume] = awaitByTestId(closed, 'chat-task-resume');
   assert.deepEqual([awaitText(closed.children[0]).replace('이어서 진행', ' [이어서 진행]'), resume.props['aria-disabled'] ?? null],
-    ['브리지가 다시 시작돼 작업이 멈춰 있습니다 [이어서 진행]', null]);
+    ['EG-Desk 연결 프로그램이 다시 시작돼 작업이 멈춰 있습니다 [이어서 진행]', null]);
   resume.props.onclick();
   assert.deepEqual(calls.pop(), ['resumeHeldTasks']);
   assert.equal(awaitByTestId(draw({ taskBoardOpen: true }), 'chat-task-hold').length, 1);
@@ -18355,7 +18356,7 @@ test('[돌려주기] ends the hold without granting anything; only the menu\'s e
   assert.equal(after.status, 'rejected', 'the old run stays refused after the hold ends');
   assert.deepEqual(h.calls, before);
   // The menu item grant is the existing selectBrowserForChat path; its source ends a hold first.
-  assert.match(surfaceSource, /const interactItem = item\(regrant \? '다시 조작 허용' : 'Chat 조작 허용', [^\n]+\n        \(\) => \{ endAgentHold\(\); return selectBrowserForChat\('interact'\); \}\);/);
+  assert.match(surfaceSource, /const interactItem = item\(regrant \? '다시 조작 허용' : '대화 조작 허용', [^\n]+\n        \(\) => \{ endAgentHold\(\); return selectBrowserForChat\('interact'\); \}\);/);
   assert.match(surfaceSource, /      if \(regrant\) interactItem\.focus\(\);\n      else if \(focusFirst/);
   const menu = browserMenuHarness();
   menu.pressTrigger(0);
@@ -18421,7 +18422,7 @@ test('Chat gets one local system line when 대표님 holds a Browser Card, in ti
   assert.equal(Chat.addBrowserUserControlNotice(list, { clientThreadId: '' }), list, 'no room, no line');
   assert.deepEqual(Chat.browserUserControlNoticesFor(list, 'thread-a').map(notice => notice.at), [50, 200]);
   assert.deepEqual(Chat.browserUserControlNoticeView(list[0]),
-    { line: '사용자가 Browser를 직접 조작 중입니다', detail: 'shop.example · Agent의 조작 요청은 거절됩니다' });
+    { line: '사용자가 브라우저를 직접 조작 중입니다', detail: 'shop.example · Agent의 조작 요청은 거절됩니다' });
   assert.equal(Chat.browserUserControlNoticeView({}).detail, 'Agent의 조작 요청은 거절됩니다');
   let many = [];
   for (let i = 0; i < 50; i++) many = Chat.addBrowserUserControlNotice(many, { clientThreadId: 'thread-a', at: i });
@@ -18556,7 +18557,7 @@ test('the profile peek shows the room Agent: role, 말투, 맡길 일, the engin
   assert.deepEqual({ name: view.name, role: view.role, tone: view.tone, expertise: view.expertise, model: view.model, tools: view.tools,
     board: view.board, profileId: view.profileId, note: view.note, loading: view.loading }, {
     name: '검증 담당', role: '버그와 회귀를 먼저 봅니다', tone: '간결 · 정확함, 꼼꼼함', expertise: ['코드 리뷰', '회귀 확인', '테스트 읽기', '보고서'],
-    model: 'Codex · GPT-5.5 · 높음', tools: '브라우저 보기만 · 파일 읽기만 · 터미널 실행 안 함', board: '출시 준비 · 지금 열린 Board',
+    model: 'Codex · GPT-5.5 · 높음', tools: '브라우저 보기만 · 파일 읽기만 · 터미널 실행 안 함', board: '출시 준비 · 지금 열린 보드',
     profileId: 'review-verifier', note: null, loading: false });
   assert.deepEqual(view.avatar, avatar);
   // Loading and failed reads say so; the catalog name and role still show.
@@ -18572,7 +18573,7 @@ test('the profile peek shows the room Agent: role, 말투, 맡길 일, the engin
   // A plain Codex room has no Agent settings to open.
   const codex = Chat.agentPeekView({ author: 'Codex', modelText: 'Codex · 기본 모델', boardTitle: '', threadType: 'dm' });
   assert.deepEqual([codex.name, codex.role, codex.tools, codex.profileId, codex.board, codex.model],
-    ['Codex', '기본 Codex 대화 · 따로 정한 Agent 없음', '제한 없음', null, 'EG-Desk · 지금 열린 Board', 'Codex · 기본 모델']);
+    ['Codex', '기본 Codex 대화 · 따로 정한 Agent 없음', '제한 없음', null, 'EG-Desk · 지금 열린 보드', 'Codex · 기본 모델']);
   for (const shown of [view, loading, failed, codex]) {
     for (const text of [shown.tone, shown.tools, shown.board, shown.role]) assert.doesNotMatch(text, /observe|inherited|interact|toolCeiling|null|undefined/);
   }
@@ -18595,7 +18596,7 @@ test('the peek panel and the 작업 중 bubble are keyboard reachable: Esc close
   assert.deepEqual([panel.style.left, panel.style.top], ['40px', '80px']);
   const rows = settingsNodes(panel, node => node.tagName === 'DIV' && node.className === 'egd-codex-agent-peek-row').map(node => node.textContent);
   assert.deepEqual(rows, ['말투담백', '맡길 일코드 리뷰 · 회귀 확인 · 테스트 읽기 외 1개', '모델Codex · GPT-5.5',
-    '쓸 수 있는 도구브라우저 보기만 · 파일 읽기만 · 터미널 실행 안 함', '이 대화 Board출시 준비 · 지금 열린 Board']);
+    '쓸 수 있는 도구브라우저 보기만 · 파일 읽기만 · 터미널 실행 안 함', '이 대화 보드출시 준비 · 지금 열린 보드']);
   const buttons = settingsNodes(panel, node => node.tagName === 'BUTTON');
   assert.deepEqual(buttons.map(button => button.textContent), ['Agent 설정 열기', '활동 기록 보기']);
   assert.ok(buttons.every(button => button.dataset.focusKey), 'focus survives the chat redraw');
@@ -18815,7 +18816,7 @@ test('컴퓨터 조작: the bridge value reads in Korean words, and a switch pre
   const checks = [[true, '꺼진 것을 확인함', 'ok'], [null, '아직 확인 안 됨', 'idle'], [false, '확인 실패', 'warn']];
   for (const [verified, label, tone] of checks) {
     const view = Chat.computerControlView({ policy: 'off', verified });
-    assert.deepEqual([view.status, view.on, view.statusLabel, view.check], ['off', false, 'EG-Desk 대화에서는 끔', { label, tone }]);
+    assert.deepEqual([view.status, view.on, view.statusLabel, view.check], ['off', false, 'EG-Desk 대화에서는 꺼짐', { label, tone }]);
   }
   for (const view of [unknown, inherit, ...checks.map(([verified]) => Chat.computerControlView({ policy: 'off', verified }))]) {
     assert.doesNotMatch(JSON.stringify([view.statusLabel, view.note, view.check?.label]), /inherit|"off"|verified|policy/i, 'no bridge value on screen');
@@ -18949,7 +18950,7 @@ test('production Settings 계정 tab: 컴퓨터 조작 shows the bridge value, p
   await settle();
   assert.equal(h.section().dataset.state, 'off');
   assert.equal(toggle().getAttribute('aria-checked'), 'false');
-  assert.equal(h.part('settings-computer-control-status').textContent, 'EG-Desk 대화에서는 끔');
+  assert.equal(h.part('settings-computer-control-status').textContent, 'EG-Desk 대화에서는 꺼짐');
   assert.equal(h.part('settings-computer-control-check').textContent, '아직 확인 안 됨');
   assert.equal(h.part('settings-computer-control-change').textContent, '다음에 보내는 메시지부터 적용됩니다');
   assert.equal(h.part('settings-computer-control-change').getAttribute('role'), 'status');
@@ -19050,7 +19051,7 @@ test('결과 카드: a finished Agent answer becomes a card record with where it
   const cut = Chat.resultCardRecord(thread, resultMessage({ content: long }));
   assert.equal(cut.text.length, Chat.RESULT_CARD_TEXT_LIMIT);
   assert.deepEqual([cut.truncated, cut.totalChars], [true, Chat.RESULT_CARD_TEXT_LIMIT + 10]);
-  assert.match(Chat.resultCardSourceView(cut).truncatedNote, /^답변이 길어 앞부분 20,000자만 담았습니다\. 전체는 채팅에서 볼 수 있습니다\.$/);
+  assert.match(Chat.resultCardSourceView(cut).truncatedNote, /^답변이 길어 앞부분 20,000자만 담았습니다\. 전체는 대화에서 볼 수 있습니다\.$/);
 });
 
 test('결과 카드: a stored record is checked on restore, names its source in words and leads back to its answer', () => {
@@ -19436,7 +19437,7 @@ test('결과 카드: the production card opens where Views open, framed with its
   assert.deepEqual(calls.opened, [['artifact-1', card]], 'a file opens through the existing flow, beside this card');
   node('result-card-open-chat').fire('click');
   assert.deepEqual(calls.back, [record], "'채팅에서 보기' goes back to the answer");
-  assert.match(node('result-card-open-chat').textContent, /채팅에서 보기/);
+  assert.match(node('result-card-open-chat').textContent, /대화에서 보기/);
 
   // Restore writes the saved rect: no camera move, no focus of another card.
   const restored = resultCardHarness();
@@ -19660,10 +19661,10 @@ test('CTX-03 suggestions: Korean reasons, consent rows one at a time, excluded r
   assert.deepEqual(rows.rows.map(row => [row.ref, row.mode]), [['egd-file-card-2', 'pick'], ['egd-shape-3', 'pick'], ['egd-browser-1', 'consent'], ['egd-browser-7', 'excluded']],
     'an attached card and a card gone from the screen are not suggested');
   assert.deepEqual(rows.bulkRefs, ['egd-file-card-2', 'egd-shape-3'], "'모두 추가' never includes a consent row");
-  assert.equal(rows.boardText, '보고 있는 카드의 Board · 영업');
-  assert.equal(rows.rows[0].reasonText, '지금 보고 있는 카드 · 지금 Board에 있는 카드');
+  assert.equal(rows.boardText, '보고 있는 카드의 보드 · 영업');
+  assert.equal(rows.rows[0].reasonText, '지금 보고 있는 카드 · 지금 보드에 있는 카드');
   assert.equal(rows.rows[2].note, Chat.CONTEXT_CONSENT_TEXT);
-  assert.equal(rows.rows[3].note, '다른 계정의 자료라 붙일 수 없어요');
+  assert.equal(rows.rows[3].note, '다른 계정의 자료라 붙일 수 없습니다');
 
   // The production area above the input tray.
   const body = declaration('buildContextSuggestions');
@@ -19682,9 +19683,9 @@ test('CTX-03 suggestions: Korean reasons, consent rows one at a time, excluded r
   const checks = area.testid('chat-context-candidate-check');
   assert.deepEqual(checks.map(check => check.checked), [false, false, false, false], 'nothing is ticked by itself');
   assert.deepEqual(checks.map(check => check.disabled), [false, false, false, true], 'an excluded row cannot be ticked');
-  assert.equal(candidates[2].textContent, `Browser · mail.example지금 Board에 있는 카드${Chat.CONTEXT_CONSENT_TEXT}`);
+  assert.equal(candidates[2].textContent, `Browser · mail.example지금 보드에 있는 카드${Chat.CONTEXT_CONSENT_TEXT}`);
   assert.equal(candidates[3].attributes['aria-disabled'], 'true');
-  assert.equal(area.testid('chat-context-suggest-board')[0].textContent, '보고 있는 카드의 Board · 영업');
+  assert.equal(area.testid('chat-context-suggest-board')[0].textContent, '보고 있는 카드의 보드 · 영업');
   for (const hidden of ['egd-', 'otherAccount', 'requiresConsent', 'activeBoardMember', contextResolutionId]) assert.ok(!area.textContent.includes(hidden), `${hidden} is not on screen`);
   const all = area.testid('chat-context-add-all')[0];
   assert.equal(all.textContent, '모두 추가 · 2개');
@@ -19712,7 +19713,7 @@ test('CTX-03 suggestions: Korean reasons, consent rows one at a time, excluded r
   assert.equal(render({ status: 'ready', resolution: { ...resolution, candidates: resolution.candidates.slice(3, 4) } }), null, 'nothing new to suggest shows nothing');
   const failed = render({ status: 'error', resolution: null, error: Chat.contextResolverErrorText('INVALID_RESOLVER_SIGNAL') });
   assert.equal(failed.dataset.state, 'error');
-  assert.match(failed.textContent, /자료 추천을 보여 드리지 못했어요/);
+  assert.match(failed.textContent, /자료 추천을 보여 드리지 못했습니다/);
 
   // The pick goes through the attach panel's own path and remembers which suggestion it was.
   const attachBody = surfaceSource.match(/      attachContextSuggestions\(threadId, refs\) \{([\s\S]*?)\n      \},/)?.[1];
@@ -19720,14 +19721,14 @@ test('CTX-03 suggestions: Korean reasons, consent rows one at a time, excluded r
   const added = [], notices = [];
   const store = { contextSuggest: { byThread: { room: { resolution, picked: ['egd-file-card-2', 'egd-browser-1'] } } }, codex: {} };
   const attach = compileFunction(`return function (threadId, refs) {${attachBody}\n}`,
-    ['state', 'getCodexThreadById', 'document', 'chatInputSourceForView', 'boardNotice', 'userSelectedChatSources', 'emit'])(
+    ['state', 'getCodexThreadById', 'document', 'chatInputSourceForView', 'boardNotice', 'userSelectedChatSources', 'emit', 'ChatState'])(
     store, () => ({ id: 'room' }), { getElementById: id => id === 'egd-shape-3' ? null : { id } },
     card => card ? { id: `input-${card.id}`, kind: 'file', label: card.id, sourceRef: { viewId: card.id } } : null,
-    message => notices.push(message), (_id, sources) => [...sources], () => {});
+    message => notices.push(message), (_id, sources) => [...sources], () => {}, Chat);
   attach.call({ addInputSources: (id, sources) => added.push([id, sources]) }, 'room', ['egd-file-card-2', 'egd-browser-7', 'egd-unknown-1', 'egd-shape-3']);
   assert.deepEqual(added, [['room', [{ id: 'input-egd-file-card-2', kind: 'file', label: 'egd-file-card-2', sourceRef: { viewId: 'egd-file-card-2' }, resolverRef: 'egd-file-card-2' }]]],
     'an excluded or unknown ref is never attached');
-  assert.deepEqual(notices, ['고른 자료 중 1개는 지금 붙일 수 없어 빼고 붙였어요.']);
+  assert.deepEqual(notices, ['고른 자료 중 1개는 지금 붙일 수 없어 빼고 붙였습니다.']);
   assert.deepEqual(store.contextSuggest.byThread.room.picked, ['egd-browser-1']);
 
   // Wiring: the area sits above the input row; the panel and the area share one attach path.
@@ -19779,7 +19780,7 @@ test('CTX-03 resolve request: debounced reuse, Korean errors, quiet network loss
   }
   reply = async () => { throw Object.assign(new Error('loopback'), { status: 403, code: 'CONTEXT_LOOPBACK_REQUIRED' }); };
   await run(true);
-  assert.equal(state.contextSuggest.byThread.room.error, '이 기기의 EG-Desk 화면에서만 자료 추천을 받을 수 있어요.');
+  assert.equal(state.contextSuggest.byThread.room.error, '이 컴퓨터의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.');
   reply = async () => { throw Object.assign(new Error('Unknown context endpoint'), { status: 404 }); };
   await run(true);
   assert.ok(state.contextSuggest.unsupportedUntil > Date.now(), 'an older bridge is not asked again for a while');
@@ -19992,13 +19993,13 @@ test('CTX-04: context.bound keeps the resolver record, and the activity record s
   const view = Chat.contextResolverRecordView(resolver, { labelFor: ref => ref === 'egd-file-card-2' ? '보고서.md · 작업사본' : null, captures,
     boardTitleFor: id => id === 'agenda-sales' ? '영업' : null });
   assert.equal(view.title, '이번에 Agent가 볼 자료 · 고른 이유');
-  assert.equal(view.boardText, '지금 Board · 영업');
+  assert.equal(view.boardText, '지금 보드 · 영업');
   assert.deepEqual(view.rows.map(row => [row.label, row.reasonText, row.scoreText, row.chosen]), [
-    ['보고서.md · 작업사본', '지금 보고 있는 카드 · 지금 Board에 있는 카드', '점수 70', true],
+    ['보고서.md · 작업사본', '지금 보고 있는 카드 · 지금 보드에 있는 카드', '점수 70', true],
     ['메모', '직접 고른 자료', '점수 100', false],
     ['a.txt', '직접 고른 자료', null, false],
   ], 'chosen and explicit sources with reasons and scores; a card gone from the screen keeps its capture name');
-  assert.equal(view.summary, '추천 2개 중 1개를 골라 붙였어요');
+  assert.equal(view.summary, '추천 2개 중 1개를 골라 붙였습니다');
   assert.equal(Chat.contextResolverRecordView(null), null);
 
   const section = compileFunction(`${declaration('contextResolverRecordSection')}\nreturn contextResolverRecordSection;`, ['el', 'ChatState', 'document', 'contextCandidateLabel', 'contextBoardTitle'])(
@@ -20280,14 +20281,14 @@ test('복구 기록 rows read in Korean, the preview never dumps the Desk, and r
     [1, '자동 저장', '카드 1개 · 도형 1개', false, ''],
   ]);
   // CTX-02: Boards open at each point, and what changed since the earlier point below it.
-  assert.deepEqual(page.rows.map(row => [row.boards, row.changes]), [['Board 0개', '카드 +2 · 도형 -1 · Board -1'], ['Board 1개', '']]);
+  assert.deepEqual(page.rows.map(row => [row.boards, row.changes]), [['보드 0개', '카드 +2 · 도형 -1 · 보드 -1'], ['보드 1개', '']]);
   assert.deepEqual(Recovery.deskRetentionText(page.retention), '최근 200개와 30일 동안 하루 1개를 남기고, 전체 512MB까지 보관합니다.');
   assert.equal(Recovery.deskRetentionText(undefined), '', 'an older bridge without retention says nothing');
   for (const row of page.rows) assert.match(row.time, /^\d{1,2}월 \d{1,2}일 \d{2}:\d{2}:\d{2}$/);
   assert.equal(bridge.calls.at(-1).path, '/v1/desk/generations?limit=50');
   const one = await sync.generation(1);
-  assert.deepEqual(one.preview, { cardCount: 1, shapeCount: 1, kinds: 'Browser 1', boards: ['주간 보고'], boardsText: 'Board 주간 보고' });
-  assert.deepEqual(Recovery.deskStatePreview(deskB), { cardCount: 3, shapeCount: 0, kinds: 'Browser 1 · 파일 1 · Chat 1', boards: [], boardsText: '열린 Board 없음' });
+  assert.deepEqual(one.preview, { cardCount: 1, shapeCount: 1, kinds: '브라우저 1', boards: ['주간 보고'], boardsText: '보드 주간 보고' });
+  assert.deepEqual(Recovery.deskStatePreview(deskB), { cardCount: 3, shapeCount: 0, kinds: '브라우저 1 · 파일 1 · 대화 1', boards: [], boardsText: '열린 보드 없음' });
   assert.deepEqual(Recovery.deskGenerationRows({ head: 9, generations: [{ generation: 9, reason: 'import', createdAt: 0, cardCount: null, shapeCount: 2 }] }, { formatTime: () => 'T' }).map(row => [row.reason, row.counts, row.boards, row.changes]),
     [['가져옴', '카드 0개 · 도형 2개', '', '']]);
   // Equal counts still mean a different Desk; an older bridge without boardCount compares cards and shapes only.
@@ -20323,7 +20324,7 @@ test('복구 기록 rows read in Korean, the preview never dumps the Desk, and r
   const done = [];
   const actions = { onRestore: () => done.push('restore'), onMerge: () => done.push('merge'), onConfirm: () => done.push('confirm'), onCancel: () => done.push('cancel') };
   const preview = views.deskHistoryPreviewView(one, actions);
-  assert.match(preview.textContent, /카드 1개 · 도형 1개 \(Browser 1\)Board 주간 보고이 시점으로 복원지금 작업에 합치기$/);
+  assert.match(preview.textContent, /카드 1개 · 도형 1개 \(브라우저 1\)보드 주간 보고이 시점으로 복원지금 작업에 합치기$/);
   for (const hidden of ['example.test', '{', 'egd-', 'autosave', 'explicit', 'generation', 'thread-1']) assert.ok(!preview.textContent.includes(hidden), `${hidden} is not on screen`);
   preview.testid('desk-history-restore')[0].dispatch('click');
   preview.testid('desk-history-merge')[0].dispatch('click');
@@ -20403,7 +20404,7 @@ test('Board saves keep versions: a 409 never overwrites, the list reads 직접 �
   const chosen = [];
   const conflictActions = { onShowLatest: () => chosen.push('latest'), onOpenLatest: () => chosen.push('open'), onSaveMine: () => chosen.push('mine'), onClose: () => chosen.push('close') };
   const asked = views.boardConflictView({ title: '주간 보고', headRevision: 6, latest: null }, conflictActions);
-  assert.match(asked.textContent, /^다른 곳에서 이 Board가 바뀌었습니다'주간 보고'에 다른 창이나 PC에서 저장한 새 버전이 있습니다\. 내 변경은 이 PC 설정에 저장했고, 버전 기록은 덮어쓰지 않았습니다\.최신 보기내 것으로 새 버전 저장$/);
+  assert.match(asked.textContent, /^다른 곳에서 이 보드가 바뀌었습니다'주간 보고'에 다른 창이나 컴퓨터에서 저장한 새 버전이 있습니다\. 내 변경은 이 컴퓨터 설정에 저장했고, 버전 기록은 덮어쓰지 않았습니다\.최신 보기내 것으로 새 버전 저장$/);
   assert.deepEqual(asked.testid('board-conflict-close')[0].children.map(child => child.dataset?.icon), ['close'], 'the close control draws the shared icon, not a letter');
   asked.testid('board-conflict-show-latest')[0].dispatch('click');
   asked.testid('board-conflict-save-mine')[0].dispatch('click');
@@ -20427,7 +20428,7 @@ test('Board saves keep versions: a 409 never overwrites, the list reads 직접 �
   for (const hidden of ['agenda-a', '{', 'user', 'import', 'hash']) assert.ok(!preview.textContent.includes(hidden), `${hidden} is not on screen`);
   preview.testid('board-history-revert')[0].dispatch('click');
   const confirm = views.boardHistoryPreviewView(one, { confirming: true, dirty: true, onConfirm: () => steps.push('confirm'), onCancel: () => steps.push('cancel') });
-  assert.match(confirm.textContent, /버전 1의 구성을 새 버전으로 저장합니다\. 지금 버전도 기록에 남습니다\. 열려 있는 이 Board의 저장하지 않은 변경은 반영되지 않습니다\./);
+  assert.match(confirm.textContent, /버전 1의 구성을 새 버전으로 저장합니다\. 지금 버전도 기록에 남습니다\. 열려 있는 이 보드의 저장하지 않은 변경은 반영되지 않습니다\./);
   confirm.testid('board-history-confirm')[0].dispatch('click');
   confirm.testid('board-history-cancel')[0].dispatch('click');
   assert.deepEqual(steps, ['revert', 'confirm', 'cancel']);
@@ -20436,7 +20437,7 @@ test('Board saves keep versions: a 409 never overwrites, the list reads 직접 �
   // The revert reaches the screen through this PC's Board list, keeping the current Board name.
   const apply = storeDeclaration('applyBoardBodyLocally');
   assert.match(apply, /if \(body\?\.agenda\?\.id !== boardId\) return false;/);
-  assert.match(apply, /const name = \(typeof title === 'string' && title\.trim\(\)\) \|\| meta\.title \|\| body\.agenda\.title \|\| 'Board';/);
+  assert.match(apply, /const name = \(typeof title === 'string' && title\.trim\(\)\) \|\| meta\.title \|\| body\.agenda\.title \|\| '보드';/);
   assert.match(apply, /if \(!\(await completeAgendaClose\(\{ projectionId: projection\.id \}\)\)\) return false;\n    return !!switchAgenda\(boardId\);/);
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
   for (const selector of ['.egd-store-panel {', '#egd-desk-history, #egd-board-history {', '#egd-board-conflict {', '.egd-store-panel button.egd-store-row[aria-pressed="true"]']) assert.ok(css.includes(selector), selector);
@@ -20495,7 +20496,7 @@ test('CU-01 stored runs keep their count, and the policy comes from their run.st
   const stored = normalized.runs.find(run => run.localRunId === 'lr-1');
   assert.deepEqual(stored.computerUse, { calls: 2, lastAt: null, servers: ['cua_repl'], active: false }, 'the stored checkpoint wins over its earlier events');
   assert.deepEqual(stored.computerControl, { policy: 'off' });
-  assert.equal(Chat.computerUseView(stored).text, '이 답변에서 컴퓨터를 2번 조작했어요', 'a history count without a time reads without one');
+  assert.equal(Chat.computerUseView(stored).text, '이 답변에서 컴퓨터를 2번 조작했습니다', 'a history count without a time reads without one');
   assert.equal(Chat.computerUseView(stored).active, false, 'a stored run is never in progress');
 });
 
@@ -20505,9 +20506,9 @@ test('CU-01 the line under an answer, the activity record line, and the size-onl
   const run = { runId: 'turn-a', status: 'completed', computerUse: { calls: 3, lastAt: at, servers: ['cua_repl'], active: false },
     activities: [row('a', 'computer'), row('b', 'browser'), row('c', 'computer'), { id: 'd', kind: 'commandExecution' }] };
   const view = Chat.computerUseView(run, { formatTime: () => '오후 3:30' });
-  assert.deepEqual(view, { calls: 3, active: false, lastAt: at, text: '이 답변에서 컴퓨터를 3번 조작했어요 · 마지막 오후 3:30',
-    label: '이 답변에서 컴퓨터를 3번 조작했어요 · 마지막 오후 3:30 · 활동 기록에서 보기', activityId: 'c' }, 'pressing it goes to the latest computer row');
-  assert.equal(Chat.computerUseView(run).text, '이 답변에서 컴퓨터를 3번 조작했어요 · 마지막 15:30', 'the default clock is HH:MM');
+  assert.deepEqual(view, { calls: 3, active: false, lastAt: at, text: '이 답변에서 컴퓨터를 3번 조작했습니다 · 마지막 오후 3:30',
+    label: '이 답변에서 컴퓨터를 3번 조작했습니다 · 마지막 오후 3:30 · 활동 기록에서 보기', activityId: 'c' }, 'pressing it goes to the latest computer row');
+  assert.equal(Chat.computerUseView(run).text, '이 답변에서 컴퓨터를 3번 조작했습니다 · 마지막 15:30', 'the default clock is HH:MM');
   const busy = { ...run, status: 'running', computerUse: { ...run.computerUse, active: true } };
   assert.deepEqual([Chat.computerUseView(busy, { formatTime: () => '오후 3:30' }).text, Chat.computerUseView(busy, { formatTime: () => '오후 3:30' }).label],
     ['이 답변에서 컴퓨터 조작 3번 · 마지막 오후 3:30', '이 답변에서 컴퓨터 조작 3번 · 마지막 오후 3:30 · 지금 조작 중 · 활동 기록에서 보기'],
@@ -20657,7 +20658,7 @@ test('RT-03 support: only a bridge that lists export or import shows the menus; 
   support = { export: false, importAsNew: false };
   assert.equal(api.toggleDeskMenu(anchor), null, 'an older bridge: no menu');
   // The rail button is hidden until the bridge says so, and follows each /v1/state read.
-  assert.match(surfaceSource, /id: 'egd-desk-menu-open', class: 'egd-rail-icon', title: 'Desk 작업', 'aria-label': 'Desk 작업',\n        'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: !portableExportReady\(\) && !portableImportReady\(\) && !reviewHandoffReady\(\),/);
+  assert.match(surfaceSource, /id: 'egd-desk-menu-open', class: 'egd-rail-icon', title: '책상 작업', 'aria-label': '책상 작업',\n        'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: !portableExportReady\(\) && !portableImportReady\(\) && !reviewHandoffReady\(\),/);
   const opener = { hidden: true };
   let current = Portable.portableSupport(null);
   const sync = compileFunction(`${topLevelFunction('syncPortableEntryPoints')}\nreturn syncPortableEntryPoints;`, ['document', 'portableExportReady', 'portableImportReady', 'closeDeskMenu', 'reviewHandoffReady'])(
@@ -20707,19 +20708,19 @@ test('RT-03 what the person reads: the check before import, the result and every
   const at = new Date(2026, 9, 24, 15, 30, 12).getTime();
   const summary = { encrypted: false, locked: false, bytes: 1234, formatVersion: '1.0', scope: 'desk', exportedAt: at, title: null, desk: true, boards: 2, cards: 5, deskCards: 2, chats: 0, profiles: 0 };
   const desk = Portable.portablePreviewView(summary, { fileName: 'EG-Desk-Desk-20261024-153012.egdesk' });
-  assert.equal(desk.summary, 'Board 2개 · 카드 5개 · 대화 0개 · 2026-10-24 15:30에 만듦 · 암호 없음');
-  assert.deepEqual([desk.headline, desk.replacesDesk, desk.effect.tone, desk.confirmLabel], ['Desk 전체', true, 'warning', '새 사본으로 가져오기']);
-  assert.match(desk.effect.text, /지금 Desk 화면이 이 파일의 Desk로 바뀝니다\. 지금 화면은 먼저 복구 기록에 남기고/, 'it warns before the Desk view is replaced (Excalidraw Open)');
+  assert.equal(desk.summary, '보드 2개 · 카드 5개 · 대화 0개 · 2026-10-24 15:30에 만듦 · 암호 없음');
+  assert.deepEqual([desk.headline, desk.replacesDesk, desk.effect.tone, desk.confirmLabel], ['책상 전체', true, 'warning', '새 사본으로 가져오기']);
+  assert.match(desk.effect.text, /지금 책상 화면이 이 파일의 책상으로 바뀝니다\. 지금 화면은 먼저 복구 기록에 남기고/, 'it warns before the Desk view is replaced (Excalidraw Open)');
   const board = Portable.portablePreviewView({ ...summary, scope: 'board', desk: false, title: 'Alpha 계획', boards: 1, chats: 1, profiles: 1, encrypted: true });
-  assert.deepEqual([board.headline, board.replacesDesk, board.effect.tone], ["Board 'Alpha 계획'", false, 'info']);
-  assert.equal(board.summary, 'Board 1개 · 카드 5개 · 대화 1개 · Agent 1개 · 2026-10-24 15:30에 만듦 · 암호로 잠김');
+  assert.deepEqual([board.headline, board.replacesDesk, board.effect.tone], ["보드 'Alpha 계획'", false, 'info']);
+  assert.equal(board.summary, '보드 1개 · 카드 5개 · 대화 1개 · Agent 1개 · 2026-10-24 15:30에 만듦 · 암호로 잠김');
   assert.deepEqual(Portable.portablePreviewView({ encrypted: true, locked: true, bytes: 2048 }, { fileName: 'x.egdesk' }), { locked: true, fileName: 'x.egdesk', sizeText: '2KB' });
 
   const exported = Portable.portableExportDoneView({ fileName: 'EG-Desk-Desk-20261024-153012.egdesk', bytes: 1536, encrypted: false, displayPath: '~/Downloads/EG-Desk/EG-Desk-Desk-20261024-153012.egdesk',
     contents: { ...summary, chatsOmitted: 3 }, fileRef: { exportFile: 'EG-Desk-Desk-20261024-153012.egdesk' }, redacted: { privateFields: 1, identifiers: 4, maskedTexts: 0 } });
   assert.equal(exported.where, '~/Downloads/EG-Desk/EG-Desk-Desk-20261024-153012.egdesk');
-  assert.equal(exported.summary, 'Desk 전체 · Board 2개 · 카드 5개 · 대화 0개 · 1.5KB · 암호 없음');
-  assert.deepEqual(exported.notes, ['암호 없이 저장하면 파일을 가진 누구나 내용을 볼 수 있습니다.', '비밀번호·계정 정보처럼 이 PC에만 있어야 하는 값 5개는 빼고 저장했습니다.', '대화가 많아 3개는 넣지 못했습니다.']);
+  assert.equal(exported.summary, '책상 전체 · 보드 2개 · 카드 5개 · 대화 0개 · 1.5KB · 암호 없음');
+  assert.deepEqual(exported.notes, ['암호 없이 저장하면 파일을 가진 누구나 내용을 볼 수 있습니다.', '비밀번호·계정 정보처럼 이 컴퓨터에만 있어야 하는 값 5개는 빼고 저장했습니다.', '대화가 많아 3개는 넣지 못했습니다.']);
   const locked = Portable.portableExportDoneView({ fileName: 'a.egdesk', bytes: 10, encrypted: true, contents: { scope: 'board', title: 'Alpha', boards: 1, cards: 1, chats: 0 } }, { saved: false });
   assert.deepEqual(locked.notes, ['화면의 마지막 변경을 먼저 저장하지 못해, 그 변경은 파일에 빠졌을 수 있습니다.'], 'a locked file has no plain-file warning');
   assert.equal(locked.where, 'a.egdesk');
@@ -20728,7 +20729,7 @@ test('RT-03 what the person reads: the check before import, the result and every
     boards: [{ boardId: 'agenda-import-1', idChanged: true }, { boardId: 'agenda-beta-002', idChanged: false }], chats: [{ clientThreadId: 'thread-import-1', idChanged: true, runs: 1 }],
     profiles: [{ status: 'imported' }, { status: 'duplicate' }] }, { redrawn: false });
   assert.deepEqual(imported.notes, ['같은 ID가 있어 새 사본(2개)으로 들어왔습니다.', '가져온 대화는 이어서 말하면 새 엔진 대화로 시작합니다.', 'Agent 1개를 더했습니다.',
-    '이미 있는 Agent 1개는 건너뛰었습니다.', '가져온 Desk를 화면에 다시 그리지 못했습니다. 복구 기록에서 열 수 있습니다.', '가져온 내용을 다시 열어 확인하지 못했습니다. Board 목록과 복구 기록에서 확인해 주세요.']);
+    '이미 있는 Agent 1개는 건너뛰었습니다.', '가져온 책상을 화면에 다시 그리지 못했습니다. 복구 기록에서 열 수 있습니다.', '가져온 내용을 다시 열어 확인하지 못했습니다. 보드 목록과 복구 기록에서 확인해 주세요.']);
   assert.deepEqual(Portable.portableImportDoneView({ verified: true, contents: summary, desk: null, boards: [{ idChanged: false }], chats: [], profiles: [] }).notes, []);
 
   const cases = [
@@ -20740,13 +20741,13 @@ test('RT-03 what the person reads: the check before import, the result and every
     [{ status: 400, code: 'PORTABLE_PRIVATE_FIELD' }, /보호 값이 들어 있어 가져오지 않았습니다/],
     [{ status: 413, code: 'PORTABLE_FILE_TOO_LARGE' }, /최대 64MB/],
     [{ status: 413, code: 'PORTABLE_EXPORT_TOO_LARGE' }, /파일을 만들지 않았습니다\. 대화 기록을 빼고/],
-    [{ status: 409, code: 'PORTABLE_NOTHING_TO_EXPORT' }, /내보낼 Desk나 저장된 Board가 아직 없습니다/],
-    [{ status: 409, code: 'PORTABLE_LIMIT' }, /보관할 수 있는 Board나 Agent 수를 넘어/],
+    [{ status: 409, code: 'PORTABLE_NOTHING_TO_EXPORT' }, /내보낼 책상이나 저장된 보드가 아직 없습니다/],
+    [{ status: 409, code: 'PORTABLE_LIMIT' }, /보관할 수 있는 보드나 Agent 수를 넘어/],
     [{ status: 409, code: 'PORTABLE_BUSY' }, /다른 내보내기나 가져오기가 진행 중/],
-    [{ status: 500, code: 'PORTABLE_IMPORT_PARTIAL', written: { desk: { generation: 3 }, boards: [{}, {}], chats: [{}], profiles: [] } }, /^가져오다 멈췄습니다\. Desk · Board 2개 · 대화 1개는 이미 들어왔습니다\. /],
+    [{ status: 500, code: 'PORTABLE_IMPORT_PARTIAL', written: { desk: { generation: 3 }, boards: [{}, {}], chats: [{}], profiles: [] } }, /^가져오다 멈췄습니다\. 책상 · 보드 2개 · 대화 1개는 이미 들어왔습니다\. /],
     [{ status: 503, code: 'PORTABLE_UNAVAILABLE' }, /저장소를 쓸 수 없어/],
     [{ status: 503, code: 'PORTABLE_CHAT_STORE_UNAVAILABLE' }, /저장소를 쓸 수 없어/],
-    [{ status: 404, code: 'BOARD_NOT_FOUND' }, /이 Board가 아직 저장소에 없습니다/],
+    [{ status: 404, code: 'BOARD_NOT_FOUND' }, /이 보드가 아직 저장소에 없습니다/],
     [{ status: 404 }, /지원하지 않습니다/],
     [{ status: 403, code: 'PORTABLE_LOOPBACK_REQUIRED' }, /이 컴퓨터의 EG-Desk에서만/],
     [{ status: 0 }, /연결하지 못했습니다/],
@@ -20825,7 +20826,7 @@ test('RT-03 flow over the real bridge routes: save first, export, check, ask for
   assert.deepEqual(order.shift(), ['save', { scope: 'desk', boardId: null }]);
   assert.deepEqual(bridge.calls.at(-1), { method: 'POST', path: '/v1/portable/export', body: { scope: 'desk', include: { chats: false, profiles: false }, passphrase: 'correct horse battery' } });
   assert.deepEqual([view.done.title, view.done.where], ['내보냈습니다', '~/Downloads/EG-Desk/EG-Desk-Desk-20261024-153012.egdesk']);
-  assert.match(view.done.summary, /^Desk 전체 · Board 2개 · 카드 \d+개 · 대화 0개 · .* · 암호로 잠김$/);
+  assert.match(view.done.summary, /^책상 전체 · 보드 2개 · 카드 \d+개 · 대화 0개 · .* · 암호로 잠김$/);
   assert.ok(seen.some(snapshot => snapshot.step === 'saving') && seen.some(snapshot => snapshot.step === 'exporting'), 'the dialog says it saves first, then writes');
   flow.openExport({ scope: 'board', boardId: 'agenda-beta-002', boardTitle: 'Beta board' });
   view = await flow.submitExport({});
@@ -20846,7 +20847,7 @@ test('RT-03 flow over the real bridge routes: save first, export, check, ask for
   assert.match(view.error, /암호가 맞지 않거나/);
   view = await flow.unlock('correct horse battery');
   assert.equal(view.step, 'preview');
-  assert.match(view.preview.summary, /^Board 2개 · 카드 \d+개 · 대화 0개 · 2026-10-24 15:30에 만듦 · 암호로 잠김$/);
+  assert.match(view.preview.summary, /^보드 2개 · 카드 \d+개 · 대화 0개 · 2026-10-24 15:30에 만듦 · 암호로 잠김$/);
   assert.equal(view.preview.replacesDesk, true);
   view = await flow.confirmImport();
   assert.equal(view.step, 'done');
@@ -20905,7 +20906,7 @@ test('RT-03 a Desk that cannot be kept in 복구 기록 first is not replaced; a
   await flow.openImport({ exportsList: false });
   await flow.chooseExport({ fileRef: { exportFile: 'a.egdesk' } });
   const view = await flow.confirmImport();
-  assert.deepEqual([view.step, view.error], ['preview', '지금 Desk를 복구 기록에 먼저 남기지 못해 가져오지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요.']);
+  assert.deepEqual([view.step, view.error], ['preview', '지금 책상을 복구 기록에 먼저 남기지 못해 가져오지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요.']);
   assert.deepEqual(calls, ['/v1/portable/inspect'], 'the import is never sent');
   assert.deepEqual(steps, ['hold', 'release'], 'what was held is released');
   // Closing while busy does nothing; closing after clears the dialog.
@@ -20981,7 +20982,7 @@ test('RT-03 production dialog: plain-file warning, passphrase twice, the check b
   const base = { open: true, busy: false, error: null, errorField: null, files: null, filesStatus: 'idle', source: null, preview: null, done: null, exportsList: false, includeChats: false };
 
   const form = portableDialogView({ ...base, mode: 'export', step: 'form', scope: 'board', boardId: 'agenda-a', boardTitle: 'Alpha 계획' }, handlers);
-  assert.equal(form.label, "Board 'Alpha 계획' 내보내기");
+  assert.equal(form.label, "보드 'Alpha 계획' 내보내기");
   const submit = nodes(form, 'portable-export-submit')[0];
   const warning = nodes(form, 'portable-plain-warning')[0];
   const pass = nodes(form, 'portable-passphrase')[0];
@@ -21031,7 +21032,7 @@ test('RT-03 production dialog: plain-file warning, passphrase twice, the check b
     preview: Portable.portablePreviewView({ encrypted: false, locked: false, scope: 'desk', exportedAt: new Date(2026, 9, 24, 15, 30).getTime(), desk: true, boards: 2, cards: 5, chats: 0, profiles: 0 }) }, handlers);
   const effect = nodes(preview, 'portable-effect')[0];
   assert.deepEqual([effect.dataset.tone, effect.getAttribute('role')], ['warning', 'alert']);
-  assert.equal(nodes(preview, 'portable-preview-summary')[0].textContent, 'Board 2개 · 카드 5개 · 대화 0개 · 2026-10-24 15:30에 만듦 · 암호 없음');
+  assert.equal(nodes(preview, 'portable-preview-summary')[0].textContent, '보드 2개 · 카드 5개 · 대화 0개 · 2026-10-24 15:30에 만듦 · 암호 없음');
   nodes(preview, 'portable-import-confirm')[0].fire('click');
   nodes(preview, 'portable-back')[0].fire('click');
   assert.deepEqual(actions.splice(-2), [['confirm'], ['back']]);
@@ -21069,7 +21070,7 @@ test('RT-03 extras: attachments and File drafts are opt-in checkboxes (D-R3), om
   flow.openExport({ scope: 'desk', extras: { attachments: true, fileDrafts: true } });
   view = await flow.submitExport({ includeAttachments: true, includeFileDrafts: false });
   assert.deepEqual(sent.pop().include, { chats: false, profiles: false, attachments: true });
-  assert.equal(view.done.summary, 'Desk 전체 · Board 1개 · 카드 2개 · 대화 0개 · 첨부 2개 · 파일 초안 1개 · 10바이트 · 암호 없음');
+  assert.equal(view.done.summary, '책상 전체 · 보드 1개 · 카드 2개 · 대화 0개 · 첨부 2개 · 파일 초안 1개 · 10바이트 · 암호 없음');
   assert.ok(view.done.notes.includes('첨부 3개는 빼고 저장했습니다(비밀값이 들어 있어 2개, 너무 커서 1개).'));
   assert.ok(view.done.notes.every(note => !note.includes('.env') && !note.includes('big.bin')), 'file names of left-out entries never reach the screen');
 
@@ -21083,13 +21084,13 @@ test('RT-03 extras: attachments and File drafts are opt-in checkboxes (D-R3), om
   const done = Portable.portableImportDoneView({ verified: true, desk: null, contents: { scope: 'board', title: 'Alpha', boards: 1, cards: 1, chats: 0, profiles: 1, attachments: 2, fileDrafts: 1 },
     boards: [{ boardId: 'b', idChanged: false }], chats: [], profiles: [{ status: 'imported' }],
     attachments: [{ id: 'c1', name: 'a.txt', bytes: 3 }, { id: 'c2', name: 'b.png', bytes: 4 }], fileDrafts: [{ draftId: 'd1', name: 'plan.md', status: 'draft', original: 'not-connected' }] });
-  assert.deepEqual(done.received, ['Board 1개', 'Agent 1개 (검토 필요 초안)', '첨부 2개', '파일 초안 1개 (원본과 연결 안 됨)']);
+  assert.deepEqual(done.received, ['보드 1개', 'Agent 1개 (검토 필요 초안)', '첨부 2개', '파일 초안 1개 (원본과 연결 안 됨)']);
   assert.ok(done.notes.includes(Portable.PORTABLE_DRAFT_NOTE) && done.notes.includes('첨부 2개를 새 사본으로 더했습니다.'));
   assert.match(Portable.PORTABLE_DRAFT_NOTE, /원본과 비교하려면.*다시 연결해도 원본은 덮어쓰지 않습니다/);
   assert.match(Portable.portableErrorText({ code: 'PORTABLE_ENTRY_UNSAFE', status: 400 }), /아무것도 가져오지 않았습니다/);
   assert.match(Portable.portableErrorText({ code: 'PORTABLE_ATTACHMENT_STORE_UNAVAILABLE', status: 503 }), /로그인/);
   assert.equal(Portable.portableErrorText({ code: 'PORTABLE_IMPORT_PARTIAL', status: 500, written: { boards: [{}], attachments: [{}], fileDrafts: [{}] } }),
-    '가져오다 멈췄습니다. Board 1개 · 첨부 1개 · 파일 초안 1개는 이미 들어왔습니다. Board 목록과 복구 기록을 확인해 주세요.');
+    '가져오다 멈췄습니다. 보드 1개 · 첨부 1개 · 파일 초안 1개는 이미 들어왔습니다. 보드 목록과 복구 기록을 확인해 주세요.');
 
   // Production dialog: two unchecked checkboxes only when supported; values reach submit; the received list renders.
   const document = settingsFakeDocument();
@@ -21114,7 +21115,7 @@ test('RT-03 extras: attachments and File drafts are opt-in checkboxes (D-R3), om
   const kept = portableDialogView({ ...base, extras: { attachments: true, fileDrafts: true } }, { typed: { includeAttachments: true, includeFileDrafts: true } });
   assert.deepEqual([nodes(kept, 'portable-include-attachments')[0].checked, nodes(kept, 'portable-include-file-drafts')[0].checked], [true, true], 'typed checks survive a redraw');
   const imported = portableDialogView({ ...base, mode: 'import', step: 'done', done }, {});
-  assert.equal(nodes(imported, 'portable-received')[0].textContent, 'Board 1개Agent 1개 (검토 필요 초안)첨부 2개파일 초안 1개 (원본과 연결 안 됨)');
+  assert.equal(nodes(imported, 'portable-received')[0].textContent, '보드 1개Agent 1개 (검토 필요 초안)첨부 2개파일 초안 1개 (원본과 연결 안 됨)');
   const checked = portableDialogView({ ...base, mode: 'import', step: 'preview', source: { kind: 'export', fileName: 'a.egdesk' }, preview }, {});
   assert.equal(nodes(checked, 'portable-preview-note').length, 2);
   // The Desk/Board menu passes the bridge's support into the flow.
@@ -22249,7 +22250,7 @@ test('실행 프로젝트: missing/reconnect/changed attachments refuse Apply wi
       h.openChatRequestProjectPanel('room');
       await h.choose('board-a');
       assert.equal(h.panel().testid('chat-project-apply').disabled, true);
-      assert.match(h.panel().textContent, /File.*보드 프로젝트 연결/);
+      assert.match(h.panel().textContent, /파일.*보드 프로젝트 연결/);
       assert.doesNotMatch(h.panel().textContent, /UNVERIFIED/);
       assert.equal(h.thread().requestProjectTarget, undefined);
     });
@@ -23242,12 +23243,12 @@ test('D-X3: Save sends only reviewed opaque IDs; request removal reveals the sav
   assert.deepEqual(h.roomCalls.filter(call => call.path.endsWith('/save')), [{ path: '/v1/files/projects/room-default/save',
     body: { roomId: 'wire-room', boardId: 'board-b', expectedProjectId: 'project-b', expectedRootId: 'root-b' } }]);
   assert.deepEqual(h.thread(), before, 'default writes do not rewrite Chat, membership, persona or the request draft');
-  assert.match(h.panel().testid('chat-room-project-current').textContent, /Board 상속.*Project B/);
+  assert.match(h.panel().testid('chat-room-project-current').textContent, /보드 상속.*Project B/);
   assert.equal(h.panel().testid('chat-room-project-saved').textContent, '방 기본값 저장됨 · 이번 요청 선택 유지');
   assert.equal(h.control().testid('chat-project-source').textContent, '이번 요청');
   await h.control().testid('chat-project-remove').click();
   assert.equal(h.thread().requestProjectTarget, undefined);
-  assert.equal(h.control().testid('chat-project-source').textContent, 'Board 상속');
+  assert.equal(h.control().testid('chat-project-source').textContent, '보드 상속');
   assert.match(h.control().textContent, /Project B/);
   assert.doesNotMatch(h.control().textContent, /\/owned/);
   assert.match(h.control().testid('chat-project-open').getAttribute('aria-label'), /\/owned\/project-b/);
@@ -23430,7 +23431,7 @@ test('D-X3: inherited chip opens effective source/full path first without manufa
   await h.bridge.ensureRoomProjectDefault('room');
   await h.control().testid('chat-project-open').click();
   const panel = h.panel(), effective = panel.testid('chat-project-effective');
-  assert.match(effective.textContent, /Board 상속.*Project A.*\/owned\/project-a/);
+  assert.match(effective.textContent, /보드 상속.*Project A.*\/owned\/project-a/);
   assert.equal(panel.testid('chat-project-board').value, '');
   assert.equal(h.calls.length, 0, 'opening inherited details does not reselect the Board as a request');
   assert.equal(h.thread().requestProjectTarget, undefined);
@@ -23512,10 +23513,10 @@ test('D-X3 freshness: actual File publish invalidates only the associated Board 
   publish('file-view-state', card); await settle();
   assert.equal(h.roomCalls.length, count + 1);
   assert.equal(h.panel(), panel, 'refresh keeps the editor and its local state');
-  assert.match(panel.testid('chat-project-effective').textContent, /Board 상속.*Project B.*\/owned\/project-b/);
+  assert.match(panel.testid('chat-project-effective').textContent, /보드 상속.*Project B.*\/owned\/project-b/);
   assert.doesNotMatch(panel.testid('chat-project-effective').textContent, /owned\/project-a/);
   assert.equal(panel.testid('chat-project-board').value, '');
-  assert.match(h.control().textContent, /Board 상속.*Project B/);
+  assert.match(h.control().textContent, /보드 상속.*Project B/);
   assert.equal(h.thread().requestProjectTarget, undefined);
   assert.deepEqual(h.thread().inputSources, before.inputSources); assert.equal(h.state.codex.threadDrafts.room, 'keep my words');
   assert.match(h.thread().sendError, /방 기본 프로젝트가 바뀌었습니다/);
@@ -23840,7 +23841,7 @@ test('saved Board canvas glue: cancelled export never claims attachment names we
     h.native.pickers[0].answer(cancelled ? 1 : 0, '/chosen/report.canvas'); await pending;
     const copy = h.part('board-canvas-export').textContent;
     assert.match(copy, /미저장 변경은 포함하지/);
-    assert.match(copy, /모든 Board 기능이 그대로 이동하지는 않습니다/);
+    assert.match(copy, /모든 보드 기능이 그대로 이동하지는 않습니다/);
     assert.match(h.part('board-canvas-omitted').textContent, /원본 제외/);
     if (cancelled) {
       assert.match(copy, /취소했습니다.*파일을 쓰지 않았습니다/);
@@ -24238,7 +24239,7 @@ test('Settings green control: click, Enter and Space use shared camera Focus and
   assert.equal(control.getAttribute('role'), 'button'); assert.equal(control.getAttribute('tabindex'), '0');
   // The green dot names what a press does now, in both states.
   const label = () => [control.getAttribute('title'), control.getAttribute('aria-label'), control.getAttribute('aria-pressed')];
-  assert.deepEqual(label(), ['창 최대화', '창 최대화', 'false']);
+  assert.deepEqual(label(), ['카드 최대화', '카드 최대화', 'false']);
   for (const key of [null, 'Enter', ' ']) {
     let prevented = 0;
     const activate = () => key === null ? control.fire('click') : control.fire('keydown', { key, preventDefault() { prevented++; } });
@@ -24254,7 +24255,7 @@ test('Settings green control: click, Enter and Space use shared camera Focus and
     assert.equal(h.state.zoom, camera.zoom); assert.deepEqual(h.state.pan, camera.pan);
     assert.equal(other.classList.contains('egd-card-fullscreen'), false); assert.deepEqual(other.style, untouched);
     activate(); assert.equal(h.state.cardFullscreen, null); assert.equal(h.card.classList.contains('egd-card-fullscreen'), false);
-    assert.deepEqual(label(), ['창 최대화', '창 최대화', 'false']);
+    assert.deepEqual(label(), ['카드 최대화', '카드 최대화', 'false']);
     assert.deepEqual(h.card.style, original); assert.deepEqual(other.style, untouched);
     assert.equal(h.state.zoom, 1); assert.deepEqual(h.state.pan, { x: 0, y: 0 });
     assert.equal(prevented, key === null ? 0 : 2);
@@ -26126,7 +26127,7 @@ test('Settings Claude card: forced re-check, Terminal login, API key confirmatio
   emit();
   const confirmBox = byTestid('settings-claude-key-confirm');
   assert.match(confirmBox.textContent, /종량제/);
-  assert.match(confirmBox.textContent, /claude에 넘기지 않습니다/);
+  assert.match(confirmBox.textContent, /Claude에 넘기지 않습니다/);
   calls.length = 0;
   byTestid('settings-claude-key-confirm-ok').fire('click');
   await settle();

@@ -386,7 +386,7 @@ test('trusted UI opens default to foreground even with loadInBackground, without
 test('only Library Open File is blocked with a File card notice; native HTML commands and dispose are untouched', () => {
   const f = fixture(), session = attach(f);
   assert.deepEqual(f.commands['Browser:OpenFile'].dispatch(), { prevented: true, stopped: true });
-  assert.match(f.notices[0], /File 카드/);
+  assert.match(f.notices[0], /파일 카드/);
   assert.equal(f.events.length, 0, 'no file picker, Browser navigation or native redirect');
   for (const id of ['OrganizerCommand_import', 'OrganizerCommand_export']) {
     assert.deepEqual(f.commands[id].dispatch(), { prevented: false, stopped: false });

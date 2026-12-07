@@ -185,7 +185,10 @@ test('off is the base: stylesheet and terminal.html minus this flag\'s blocks ar
   const norm = text => text.replace(/\n{3,}/g, '\n\n')
   const stripAll = text => norm(strip(text).replace(allBlocks, '').replace(v9Blocks, ''))
   assert.equal(stripAll(css), norm(baseFile('overlay/CSS/eg-desk-surface.uc.css').replace(allBlocks, '')))
-  assert.equal(stripAll(terminalHtml), norm(baseFile('overlay/resources/terminal.html').replace(allBlocks, '')))
+  assert.equal(
+    stripAll(terminalHtml),
+    norm(baseFile('overlay/resources/terminal.html').replace(allBlocks, '').replace('<title>EG-Desk Terminal</title>', '<title>EG-Desk 터미널</title>')),
+  )
 })
 
 // ---- screen wiring ----

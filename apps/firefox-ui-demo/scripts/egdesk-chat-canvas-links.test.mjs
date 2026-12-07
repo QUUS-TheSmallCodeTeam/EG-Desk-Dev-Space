@@ -70,10 +70,10 @@ test('runWorkScreen: the open Card a busy run is bound to, the one it may act on
     [key('run-2', 'card-b'), { clientThreadId: 'binding-a', binding: { cardId: 'card-b' }, permission: 'observe' }],
   ]);
   assert.deepEqual(runWorkScreen({ clientThreadId: 'binding-a', runId: 'run-1' }, bindings, { busy: true, cardFor }), {
-    cardId: 'card-a', label: '현재 작업 화면', title: '견적서 검토 창으로 화면 이동', ariaLabel: '현재 작업 화면 · 견적서 검토 창으로 화면 이동' });
+    cardId: 'card-a', label: '현재 작업 화면', title: '견적서 검토 카드로 화면 이동', ariaLabel: '현재 작업 화면 · 견적서 검토 카드로 화면 이동' });
   assert.equal(WORK_SCREEN_LABEL, '현재 작업 화면');
   // A Card without a readable name is still a Browser window.
-  assert.equal(runWorkScreen({ clientThreadId: 'binding-a', runId: 'run-2' }, bindings, { busy: true, cardFor }).title, 'Browser 창으로 화면 이동');
+  assert.equal(runWorkScreen({ clientThreadId: 'binding-a', runId: 'run-2' }, bindings, { busy: true, cardFor }).title, '브라우저 카드로 화면 이동');
   // Two Cards with the same permission: the one bound last is where the Agent is now.
   const two = new Map([[key('run-3', 'card-a'), { clientThreadId: 'binding-a', binding: { cardId: 'card-a' }, permission: 'interact' }],
     [key('run-3', 'card-b'), { clientThreadId: 'binding-a', binding: { cardId: 'card-b' }, permission: 'interact' }]]);
@@ -126,8 +126,8 @@ test('[현재 작업 화면] is drawn only for a busy run with an open Card and 
   assert.equal(button.tag, 'button');
   assert.equal(button.textContent, '현재 작업 화면');
   assert.equal(button.className, 'egd-codex-work-screen');
-  assert.equal(button.attributes.title, 'Browser · example.com 창으로 화면 이동');
-  assert.equal(button.attributes['aria-label'], '현재 작업 화면 · Browser · example.com 창으로 화면 이동');
+  assert.equal(button.attributes.title, 'Browser · example.com 카드로 화면 이동');
+  assert.equal(button.attributes['aria-label'], '현재 작업 화면 · Browser · example.com 카드로 화면 이동');
   assert.deepEqual({ ...button.dataset }, { testid: 'chat-run-work-screen', runId: 'run-1', cardId: 'egd-browser-card-3', focusKey: 'work-screen:chat-run-work-screen:["binding-a","run-1"]' });
   assert.deepEqual(calls, [], 'drawing it moves nothing');
   button.dispatch('click');

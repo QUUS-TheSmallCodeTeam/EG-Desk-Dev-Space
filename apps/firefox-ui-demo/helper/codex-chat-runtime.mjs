@@ -48,7 +48,7 @@ import { ANTIGRAVITY_ENGINE_PROFILE_ID } from './antigravity-engine-auth.mjs'
 import { readPriorMessagesFromStore } from './antigravity-engine-resume.mjs'
 import { TURN_READ_TOOL } from './egdesk-ontology-turn-read.mjs'
 import { CLAUDE_RATE_LIMIT_WINDOWS } from './claude-stream-translate.mjs'
-import { buildOntologyEvidenceFingerprintCallRecord, collectDecisionCandidates, compareOntologyEvidenceFingerprint, ontologyEvidenceFingerprintCollectionOf, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint, safeOntologyEvidenceFingerprintId, sanitizeOntologyEvidenceFingerprintCallRecord } from './egdesk-decision-candidates.mjs'
+import { buildOntologyEvidenceFingerprintCallRecord, collectDecisionCandidates, collectQuotedEventsForDm, compareOntologyEvidenceFingerprint, ontologyEvidenceFingerprintCollectionOf, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint, quotedEventCollectionOf, safeOntologyEvidenceFingerprintId, sanitizeOntologyEvidenceFingerprintCallRecord } from './egdesk-decision-candidates.mjs'
 import { pageTextOn } from './egdesk-browser-reflex.mjs'
 import { CLAUDE_BOUNDED_POLICIES, claudeBoundedThreadOverrides, verifyClaudeBoundedThread } from './egdesk-claude-bounded.mjs'
 import { publicEpochMs } from './codex-account-usage.mjs'
@@ -192,7 +192,7 @@ import { engineContextConfig, spilledKeys, splitEngineContext } from './egdesk-e
 import { placeCandidates } from './egdesk-decision-candidates.mjs'
 import { filterPlaceTopics, placeTopicPicks, placeTopicsEnabled } from './egdesk-place-topics.mjs'
 import { recordPlaceTopicsGraph } from './egdesk-place-topics-graph.mjs'
-import { DECISION_CONTEXT_KEY, decisionContextActivity, evidenceForSpeaker, prepareTurnContext } from './egdesk-context-setup.mjs'
+import { DECISION_CONTEXT_KEY, decisionContextActivity, dmQuotedEventFlagOn, evidenceForSpeaker, prepareTurnContext, quotedEventTimeMs } from './egdesk-context-setup.mjs'
 import { planScreenContext } from './egdesk-screen-context.mjs'
 
 const ontologySelfSkipOn = setup => {
@@ -1069,6 +1069,7 @@ export class CodexChatRuntime {
     this.qaOutputMarkersByRun = new Map()
     this.streamId = randomUUID()
     this.seq = 0
+    this.lastEventTs = null
     // Codex connection and epoch keep their original fields (tool providers
     // read this.epoch); other engines keep theirs in engineStates.
     this.connection = 'offline'
@@ -1368,7 +1369,7 @@ export class CodexChatRuntime {
       if (blockedKeys.some(key => nonempty(body[key])) ||
           (capabilities != null && (typeof capabilities !== 'object' || Array.isArray(capabilities) || Object.values(capabilities).some(value => value !== false))) ||
           (resolution != null && (typeof resolution !== 'object' || Array.isArray(resolution) || nonempty(resolution.chosen)))) {
-        throw chatError('ANTIGRAVITY_CONTEXT_UNSUPPORTED', '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.', 409)
+        throw chatError('ANTIGRAVITY_CONTEXT_UNSUPPORTED', '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.', 409)
       }
       if (liveBrowserAllowed) {
         if (body.selectedSources.some(source => source?.kind !== 'browser' || source?.selectedByUser !== true ||
@@ -1397,7 +1398,7 @@ export class CodexChatRuntime {
     if (['contextSnapshotIds', 'attachments', 'selectedSources'].some(key => nonempty(body[key])) ||
         (capabilities != null && (typeof capabilities !== 'object' || Array.isArray(capabilities) || Object.values(capabilities).some(value => value !== false))) ||
         (resolution != null && (typeof resolution !== 'object' || Array.isArray(resolution) || nonempty(resolution.chosen)))) {
-      throw chatError('CLAUDE_CONTEXT_UNSUPPORTED', '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.', 409)
+      throw chatError('CLAUDE_CONTEXT_UNSUPPORTED', '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.', 409)
     }
   }
 
@@ -1673,6 +1674,13 @@ export class CodexChatRuntime {
     return this.assertStore().importSnapshot({ clientThreadId, importId, snapshot })
   }
 
+  eventTimestamp() {
+    const raw = this.now()
+    const ts = Number.isSafeInteger(this.lastEventTs) && Number.isSafeInteger(raw) ? Math.max(raw, this.lastEventTs) : raw
+    if (Number.isSafeInteger(ts)) this.lastEventTs = ts
+    return ts
+  }
+
   emit(run, event, details = {}, itemId) {
     if (run?.clientThreadId && this.deletedConversations.has(run.clientThreadId)) return // deleted: nothing is stored or shown for it any more
     if (this.waitStatus) {
@@ -1688,7 +1696,7 @@ export class CodexChatRuntime {
     const publicEvent = {
       // provider stays 'codex' until the overlay accepts other engines.
       type: 'chat.event', v: 2, provider: 'codex', engineId: this.runEngine(run), event,
-      streamId: this.streamId, seq: ++this.seq, ts: this.now(),
+      streamId: this.streamId, seq: ++this.seq, ts: this.eventTimestamp(),
       requestId: run.requestId, clientThreadId: run.clientThreadId,
       conversationId: run.conversationId, runId: run.runId, answerId: run.answerId,
       localConversationId: run.localConversationId || null,
@@ -5365,13 +5373,22 @@ export class CodexChatRuntime {
     const work = (async () => {
       speech = !browserOnly && mode === 'on' ? this.directSpeech(body, context, controller.signal) : null
       const memoryEvidenceFor = !browserOnly && mode === 'on' ? this.directEvidenceReader(body, context, controller.signal) : null
+      const dmQuotedEventOn = !browserOnly && mode === 'on' && this.dmQuotedEventOn?.(setup) === true
+      const quotedEventSource = dmQuotedEventOn ? (this.directQuotedEventSource?.(body, context, controller.signal, speech, setup) ?? null) : null
       // Only this message's explicitly selected cards, never the global graph, folder or Board.
       const selectedSources = browserOnly && context.toolCeiling?.browser !== 'none' ? (body.selectedSources ?? []).filter(s => ['observe', 'interact'].includes(s?.browserToolPermission)).map(s => {
         let host = ''; try { host = new URL(s.sourceRef?.uri).host } catch {}
         return { id: s.id, kind: 'browser', title: s.label || s.title || host }
       }) : []
-      const collected = browserOnly ? (await collectDecisionCandidates({ body: { selectedSources } })).candidates
-        : await setup.collect({ body, context, signal: controller.signal, memoryEvidenceFor, speech })
+      const rawCollected = browserOnly ? (await collectDecisionCandidates({ body: { selectedSources } })).candidates
+        : await setup.collect({ body, context, signal: controller.signal, memoryEvidenceFor, speech, ...(dmQuotedEventOn ? { quotedEventSource } : {}) })
+      const collected = Array.isArray(rawCollected) ? rawCollected : Array.isArray(rawCollected?.candidates) ? rawCollected.candidates : []
+      let quotedEvents = null
+      if (dmQuotedEventOn) {
+        const isBoardTurn = Boolean(context?.board || body?.boardId != null || Object.hasOwn(context || {}, 'boardActor'))
+        const fromCollect = quotedEventCollectionOf(collected) ?? (rawCollected && !Array.isArray(rawCollected) ? rawCollected.quotedEvents ?? null : null)
+        quotedEvents = isBoardTurn ? { dmId: null, allowed: () => false, events: [] } : (fromCollect ?? await collectQuotedEventsForDm({ dmId: context?.clientThreadId, isBoard: isBoardTurn, quotedEventSource }))
+      }
       if (!browserOnly && this.ontologyEvidenceFingerprintOn?.() === true && Array.isArray(collected)) {
         const colMeta = ontologyEvidenceFingerprintCollectionOf(collected)
         ontologyFingerprints = new Map()
@@ -5415,7 +5432,8 @@ export class CodexChatRuntime {
       const out = await prepareTurnContext({ message: body.message, candidates, client: setup.client, askedAt, speech, topic, ...(previousReply ? { previousReply } : {}),
         timeoutMs: Math.max(1, Math.ceil(deadline + (keepLate ? LATE_CONTEXT_MS : 0) - performance.now())), signal: controller.signal, cacheScope: 'ctx',
         ...(this.draftFilesOn() ? { draftFileText: true } : {}), ...(setup.relevanceRules === 'action' || setup.relevanceRules === 'action+status' ? { ruleSet: setup.relevanceRules } : {}),
-        ...(ambiguityHint ? { ambiguityHint: true } : {}) })
+        ...(ambiguityHint ? { ambiguityHint: true } : {}),
+        ...(dmQuotedEventOn ? { dmQuotedEvent: true, quotedEvents } : {}) })
       if (out?.receipt && pruned.length) out.receipt = { ...out.receipt, pruned: { held: pruned.length } } // a count only, never ids
       if (screenWalk && out && typeof out === 'object') {
         const screen = await screenWalk
@@ -6188,6 +6206,163 @@ export class CodexChatRuntime {
       if (typeof flag === 'boolean') return flag
       return ontologyEvidenceFingerprintOn()
     } catch { return false }
+  }
+
+  dmQuotedEventOn(setup = this.decisionContext) {
+    try {
+      const flag = setup?.dmQuotedEvent
+      if (typeof flag === 'function') return flag() === true
+      if (typeof flag === 'boolean') return flag
+      return dmQuotedEventFlagOn()
+    } catch { return false }
+  }
+
+  directQuotedEventSource(body, context, signal, speech, setup = this.decisionContext) {
+    try {
+      const dmId = typeof context?.clientThreadId === 'string' && context.clientThreadId.trim() && context.clientThreadId.length <= 512 && !context.clientThreadId.includes('\0') ? context.clientThreadId.trim() : null
+      const dmBoundaryOk = () => {
+        try {
+          if (!dmId || signal?.aborted || this.deletedConversations?.has(dmId)) return false
+          if (context?.stateless || context?.board || body?.boardId != null || Object.hasOwn(context || {}, 'boardActor')) return false
+          if (context?.channelKind && context.channelKind !== 'direct') return false
+          return true
+        } catch { return false }
+      }
+      if (!dmBoundaryOk()) return null
+      if (typeof setup?.quotedEventSource === 'function') {
+        const provided = setup.quotedEventSource({ body, context, signal, speech })
+        if (!provided || typeof provided !== 'object' || Array.isArray(provided)) return null
+        const baseAllowed = typeof provided.allowed === 'function' ? provided.allowed : () => provided.allowed === true
+        return { ...provided, allowed: () => { try { return dmBoundaryOk() && baseAllowed() === true } catch { return false } } }
+      }
+      if (context?.channelKind !== 'direct' || !speech || typeof speech.allowed !== 'function' || typeof speech.records !== 'function') return null
+      const allowed = () => {
+        try {
+          return dmBoundaryOk() && this.storeHealthy && speech.allowed() === true
+        } catch { return false }
+      }
+      if (!allowed()) return null
+      const clipLine = (val, max) => {
+        const s = typeof val === 'string' ? val.replace(/\s+/g, ' ').trim() : ''
+        return s.length > max ? `${s.slice(0, max - 1)}…` : s
+      }
+      const readUtterances = () => {
+        if (!allowed()) return []
+        const list = speech.records()
+        return Array.isArray(list) ? list.filter(u => u && typeof u.localMessageId === 'string' && u.localMessageId && u.localMessageId !== context.localMessageId) : []
+      }
+      const listEvents = (targetDmId) => {
+        if (!allowed() || targetDmId !== dmId) return []
+        return readUtterances().map(u => ({
+          id: `speech:${u.localMessageId}`, dmId,
+          title: clipLine(u.quote, 120) || u.localMessageId,
+          quote: clipLine(u.quote, 300),
+          summary: clipLine(`${u.role === 'assistant' ? 'assistant' : 'user'} (${u.spokenAt || ''}): ${u.quote || ''}`, 300),
+          observedAt: u.spokenAt ?? null,
+          sourceRef: `dm:${dmId}/msg:${u.localMessageId}`,
+          mayRead: allowed,
+        }))
+      }
+      const listRecords = (targetDmId) => {
+        if (!allowed() || targetDmId !== dmId) return []
+        const utterances = readUtterances()
+        if (!utterances.length) return []
+        const out = []
+        const eventByMsgId = new Map()
+        const timedEvents = []
+        for (const u of utterances) {
+          const eventId = `speech:${u.localMessageId}`
+          const observedMs = quotedEventTimeMs(u.spokenAt)
+          eventByMsgId.set(u.localMessageId, eventId)
+          timedEvents.push({ eventId, observedMs })
+          out.push({
+            id: `report:${u.localMessageId}`, dmId, eventId, recordKind: 'report',
+            title: clipLine(`${u.role === 'assistant' ? 'Assistant report' : 'User utterance'} (${u.localMessageId})`, 160),
+            summary: clipLine(u.quote, 300), at: u.spokenAt ?? null,
+            sourceRef: `dm:${dmId}/msg:${u.localMessageId}`, mayRead: allowed,
+            loadText: () => (allowed() ? JSON.stringify({ kind: 'dm-quoted-report', role: u.role, localMessageId: u.localMessageId, spokenAt: u.spokenAt ?? null, quote: u.quote }) : null),
+          })
+          if (Array.isArray(u.interpretations) && u.interpretations.some(k => k?.form === 'plan')) {
+            out.push({
+              id: `plan:speech:${u.localMessageId}`, dmId, eventId, recordKind: 'plan',
+              title: clipLine(`Planned speech (${u.localMessageId})`, 160),
+              summary: clipLine(u.quote, 300), at: u.spokenAt ?? null,
+              sourceRef: `dm:${dmId}/msg:${u.localMessageId}`, mayRead: allowed,
+              loadText: () => (allowed() ? JSON.stringify({ kind: 'dm-quoted-plan', localMessageId: u.localMessageId, spokenAt: u.spokenAt ?? null, quote: u.quote, interpretations: u.interpretations }) : null),
+            })
+          }
+        }
+        const runs = typeof this.store?.listRuns === 'function' ? (this.store.listRuns(dmId, { limit: 100 })?.runs ?? []) : []
+        for (const r of runs) {
+          if (!r || typeof r !== 'object' || r.board || r.stateless) continue
+          if (r.localRunId && r.localRunId === context.localRunId) continue
+          if (r.requestId && r.requestId === context.requestId) continue
+          if (context.conversationId && r.conversationId && r.conversationId !== context.conversationId) continue
+          const runId = r.localRunId || r.runId || r.requestId
+          if (!runId) continue
+          const runAt = r.createdAt ?? null
+          const runAtMs = quotedEventTimeMs(runAt)
+          let targetEventId = null
+          for (const m of Array.isArray(r.messages) ? r.messages : []) {
+            if (m?.localMessageId && eventByMsgId.has(m.localMessageId)) { targetEventId = eventByMsgId.get(m.localMessageId); break }
+          }
+          if (!targetEventId && runAtMs !== null) {
+            const nextEv = timedEvents.find(ev => ev.observedMs !== null && ev.observedMs >= runAtMs)
+            if (nextEv) targetEventId = nextEv.eventId
+          }
+          if (!targetEventId) continue
+          const activities = Array.isArray(r.activities) ? r.activities : []
+          activities.forEach((a, idx) => {
+            if (!a || typeof a !== 'object') return
+            if (a.kind === 'plan') {
+              out.push({
+                id: `plan:${runId}:${a.id || idx}`, dmId, eventId: targetEventId, recordKind: 'plan',
+                title: clipLine(a.title || 'Plan', 160),
+                summary: clipLine(a.detail?.explanation || a.title || 'Plan', 300),
+                at: runAt, sourceRef: `dm:${dmId}/run:${runId}/plan:${a.id || idx}`, mayRead: allowed,
+                loadText: () => (allowed() ? JSON.stringify({ kind: 'dm-quoted-plan', runId, activityId: a.id ?? null, title: a.title ?? 'Plan', detail: a.detail ?? null }) : null),
+              })
+            } else if (['commandExecution', 'fileChange', 'mcpToolCall'].includes(a.kind) && a.status !== 'inProgress') {
+              const actAt = a.ts ?? a.startedAt ?? runAt
+              out.push({
+                id: `exec:act:${runId}:${a.id || idx}`, dmId, eventId: targetEventId, recordKind: 'execution',
+                title: clipLine(a.title || a.kind, 160),
+                summary: clipLine(a.detail?.command || a.detail?.summary || a.title || a.kind, 300),
+                startedAt: actAt, historicalInterval: true,
+                sourceRef: `dm:${dmId}/run:${runId}/act:${a.id || idx}`, mayRead: allowed,
+                loadText: () => (allowed() ? JSON.stringify({ kind: 'dm-quoted-execution', runId, activityKind: a.kind, status: a.status ?? null, title: a.title ?? null, detail: a.detail ?? null }) : null),
+              })
+            }
+          })
+          const ownCommands = Array.isArray(r.ownCommands) ? r.ownCommands : []
+          ownCommands.forEach((cmd, idx) => {
+            if (!cmd || typeof cmd !== 'object') return
+            out.push({
+              id: `exec:cmd:${runId}:${idx}`, dmId, eventId: targetEventId, recordKind: 'execution',
+              title: clipLine(cmd.command || cmd.title || 'command', 160),
+              summary: clipLine(cmd.summary || cmd.command || 'command', 300),
+              startedAt: cmd.startedAt ?? cmd.at ?? runAt, historicalInterval: true,
+              sourceRef: `dm:${dmId}/run:${runId}/cmd:${idx}`, mayRead: allowed,
+              loadText: () => (allowed() ? JSON.stringify({ kind: 'dm-quoted-execution', runId, ownCommand: cmd }) : null),
+            })
+          })
+          const ownEdits = Array.isArray(r.ownEdits) ? r.ownEdits : []
+          ownEdits.forEach((ed, idx) => {
+            if (!ed || typeof ed !== 'object') return
+            out.push({
+              id: `exec:edit:${runId}:${idx}`, dmId, eventId: targetEventId, recordKind: 'execution',
+              title: clipLine(ed.path || ed.title || 'edit', 160),
+              summary: clipLine(ed.summary || ed.path || 'edit', 300),
+              startedAt: ed.at ?? runAt, historicalInterval: true,
+              sourceRef: `dm:${dmId}/run:${runId}/edit:${idx}`, mayRead: allowed,
+              loadText: () => (allowed() ? JSON.stringify({ kind: 'dm-quoted-execution', runId, ownEdit: ed }) : null),
+            })
+          })
+        }
+        return out
+      }
+      return { allowed, listEvents, listRecords }
+    } catch { return null }
   }
 
   noteDecisionContext(run, { mode, result, placeOrigin = null, ontologyFingerprints = null, ontologyCallMeta = null, ontologyChannel = null, ontologyAgentProfileId = null, contextDispatched = true }) {

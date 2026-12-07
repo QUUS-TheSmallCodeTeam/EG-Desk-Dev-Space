@@ -9,10 +9,10 @@ import * as Surface from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 test('the Dock shows the approved eight buttons in the approved order', () => {
   assert.deepEqual(Dock.dockButtonIds(), ['chat', 'memo', 'browser', 'terminal', 'select', 'hand', 'create', 'trash']);
   assert.equal(Dock.dockButtonIds().length, Dock.DOCK_BUTTON_LIMIT);
-  assert.deepEqual(Dock.DOCK_OPEN_ITEMS.map(item => item.label), ['대화', '메모', 'Browser', '터미널']);
+  assert.deepEqual(Dock.DOCK_OPEN_ITEMS.map(item => item.label), ['대화', '메모', '브라우저', '터미널']);
   assert.deepEqual(Dock.DOCK_TOOL_ITEMS.map(item => item.label), ['선택', '이동']);
   assert.equal(Dock.DOCK_NEW_CARD.label, '새 카드');
-  assert.deepEqual(Dock.DOCK_CLOSE_ITEMS.map(item => [item.id, item.label, item.icon]), [['trash', '선택한 창 닫기', 'close']]);
+  assert.deepEqual(Dock.DOCK_CLOSE_ITEMS.map(item => [item.id, item.label, item.icon]), [['trash', '선택한 카드 닫기', 'close']]);
   for (const group of [Dock.DOCK_OPEN_ITEMS, Dock.DOCK_TOOL_ITEMS, Dock.DOCK_CLOSE_ITEMS]) {
     assert.ok(group.length <= 5, 'no Dock group grows past five buttons');
   }
@@ -25,7 +25,7 @@ test('every tool the old Dock had is still reachable, with its old id', () => {
   assert.deepEqual([...reachable].sort(), [...previous].sort());
   assert.equal(new Set(reachable).size, reachable.length, 'no tool is offered twice');
   assert.deepEqual(Dock.DOCK_NEW_CARD_ITEMS.map(item => [item.id, item.label]),
-    [['shelf', '파일'], ['ide', '개발 (IDE)'], ['ontology', '온톨로지'], ['settings', '설정']]);
+    [['shelf', '파일'], ['ide', '개발(IDE)'], ['ontology', '기억 지도'], ['settings', '설정']]);
   assert.deepEqual(Dock.DOCK_DRAW_TOOLS.map(item => [item.id, item.label]),
     [['pencil', '펜'], ['square', '사각형'], ['ellipse', '원'], ['line', '선'], ['arrow', '화살표'], ['label', '글자'], ['highlight', '강조']]);
 });
@@ -50,13 +50,13 @@ test('the current drawing tool appears on the Dock and leaves with the selection
 });
 
 test('the close button is inactive with nothing selected and says what it will close', () => {
-  assert.deepEqual(Dock.dockCloseState(), { disabled: true, title: '선택한 창 닫기 · 선택한 창이 없습니다' });
-  assert.deepEqual(Dock.dockCloseState({ windows: 0, marks: 0 }), { disabled: true, title: '선택한 창 닫기 · 선택한 창이 없습니다' });
-  assert.deepEqual(Dock.dockCloseState({ windows: 1 }), { disabled: false, title: '선택한 창 닫기' });
-  assert.deepEqual(Dock.dockCloseState({ windows: 3 }), { disabled: false, title: '선택한 창 3개 닫기' });
+  assert.deepEqual(Dock.dockCloseState(), { disabled: true, title: '선택한 카드 닫기 · 선택한 카드가 없습니다' });
+  assert.deepEqual(Dock.dockCloseState({ windows: 0, marks: 0 }), { disabled: true, title: '선택한 카드 닫기 · 선택한 카드가 없습니다' });
+  assert.deepEqual(Dock.dockCloseState({ windows: 1 }), { disabled: false, title: '선택한 카드 닫기' });
+  assert.deepEqual(Dock.dockCloseState({ windows: 3 }), { disabled: false, title: '선택한 카드 3개 닫기' });
   assert.deepEqual(Dock.dockCloseState({ marks: 2 }), { disabled: false, title: '선택한 표식 2개 지우기' });
-  assert.deepEqual(Dock.dockCloseState({ windows: 1, marks: 2 }), { disabled: false, title: '선택한 창 1개 닫기 · 표식 2개 지우기' });
-  assert.deepEqual(Dock.dockCloseState({ windows: -4, marks: Number.NaN }), { disabled: true, title: '선택한 창 닫기 · 선택한 창이 없습니다' });
+  assert.deepEqual(Dock.dockCloseState({ windows: 1, marks: 2 }), { disabled: false, title: '선택한 카드 1개 닫기 · 표식 2개 지우기' });
+  assert.deepEqual(Dock.dockCloseState({ windows: -4, marks: Number.NaN }), { disabled: true, title: '선택한 카드 닫기 · 선택한 카드가 없습니다' });
 });
 
 test('the marks toggle names the next action and how many are hidden', () => {

@@ -554,19 +554,22 @@ test('buildOntologyWorldLoopModel handles 2+ hop correction chains, conflicts, h
   assert.deepEqual(deletedFact.provenance.quotes, []);
   assert.match(deletedFact.asOfLine, /지난달 기준 · 출처가 지워졌음/);
 
-  // 5. P4 prohibition protection: ZERO sensitive original values anywhere in model or do-not-remember list
-  assert.ok(model.prohibitedCount >= 3);
-  for (const item of model.prohibitedItems) {
-    assert.deepEqual(Object.keys(item).sort(), ['id', 'label', 'redacted']);
-    assert.equal(item.redacted, true);
-    assert.equal(item.label, MapV2.ONTOLOGY_WORLD_LOOP_COPY.prohibitedEntryLabel);
-  }
+  // 5. P4/P15 prohibition protection (Z-S1 G1-05): ZERO ghost rows, ZERO count, and ZERO sensitive values in W7 UI model; internal gate preserved
+  const collectedProhibited = MapV2.collectProhibitedRecords(graph);
+  assert.equal(collectedProhibited.ids.has('fact-p4-prohibited'), true);
+  assert.equal(collectedProhibited.ids.has('fact-p4-policy'), true);
+  assert.equal(collectedProhibited.ids.has('forbid-rule-2'), true);
+  assert.equal(collectedProhibited.hasProhibited, true);
+  assert.deepEqual(collectedProhibited.entries, []);
+  assert.equal(Object.hasOwn(MapV2.ONTOLOGY_WORLD_LOOP_COPY, 'prohibitedEntryLabel'), false);
+  assert.equal(model.prohibitedCount, 0);
+  assert.deepEqual(model.prohibitedItems, []);
   const serializedModel = JSON.stringify({
     ...model,
     itemsByKey: [...model.itemsByKey.entries()],
   });
-  for (const secret of ['SENSITIVE-VALUE-998877', 'PRIVATE-CARD-445566', 'SENSITIVE-QUOTE-AAA', 'SECRET-RULE-TEXT-BBB']) {
-    assert.equal(serializedModel.includes(secret), false, `prohibited value must never leak: ${secret}`);
+  for (const secret of ['SENSITIVE-VALUE-998877', 'PRIVATE-CARD-445566', 'SENSITIVE-QUOTE-AAA', 'SECRET-RULE-TEXT-BBB', '기억하지 않기로 한 항목', 'forbid-1']) {
+    assert.equal(serializedModel.includes(secret), false, `prohibited value or ghost marker must never appear: ${secret}`);
   }
 
   // 6. Talk-based correction & forbid prompts (no edit form)
@@ -701,11 +704,12 @@ test('W7 screen ON: renders conflict/human-protection/as-of/deleted-source witho
     && !(n.tagName === 'INPUT' && n.getAttribute('type') === 'search' && n.dataset?.testid === 'ontology-human-search'));
   assert.equal(formNodes.length, 0, 'memory card must never open inline edit forms');
 
-  // Zero prohibited sensitive values in DOM
+  // Zero prohibited sensitive values or ghost rows in DOM
   const fullText = body.textContent;
   assert.equal(fullText.includes('SENSITIVE-VALUE-998877'), false);
   assert.equal(fullText.includes('PRIVATE-CARD-445566'), false);
   assert.equal(fullText.includes('SECRET-RULE-TEXT-BBB'), false);
+  assert.equal(fullText.includes('기억하지 않기로 한 항목'), false);
 
   // Jumped fact is highlighted and provenance tray shows 3-hop history + talk actions
   const highlighted = findAll(body, (n) => n.dataset?.worldLoopHighlight === 'true');
@@ -750,6 +754,126 @@ test('W7 screen ON: composer unavailable shows quiet factual status without thro
   click(entry);
   click(byTest(body, 'ontology-loop-correct-talk')[0]);
   assert.equal(byTest(body, 'ontology-loop-compose-missing')[0].textContent, MapV2.ONTOLOGY_WORLD_LOOP_COPY.composerUnavailable);
+});
+
+test('G1-05 (P4/P15): W7 ON omits prohibited ghost rows completely while keeping allowed entries and blocking gate intact', async (t) => {
+  const { graph, convLive, convDeleted, f128Id } = buildWorldLoopGraph(t);
+  // Include an anonymous id-less prohibited fact to prove blocking gate stays intact without ghost entries
+  graph.nodes.push({
+    type: 'fact',
+    layer: 'virtual',
+    timeSlice: 'present',
+    subjectId: 'company-server',
+    snapshotId: 'company-server@present',
+    attribute: '익명 비밀',
+    value: 'ANON-PROHIBITED-VALUE-777',
+    label: 'ANON-PROHIBITED-VALUE-777',
+    prohibited: true,
+  });
+
+  // 1. Copy table must not define ghost-row label
+  assert.equal(Object.hasOwn(MapV2.ONTOLOGY_WORLD_LOOP_COPY, 'prohibitedEntryLabel'), false);
+  assert.equal(JSON.stringify(MapV2.ONTOLOGY_WORLD_LOOP_COPY).includes('기억하지 않기로 한 항목'), false);
+
+  // 2. Internal prohibition gate still collects all prohibited IDs and detects anonymous prohibited items, with 0 ghost entries
+  const collected = MapV2.collectProhibitedRecords(graph);
+  assert.equal(collected.ids.has('fact-p4-prohibited'), true);
+  assert.equal(collected.ids.has('fact-p4-policy'), true);
+  assert.equal(collected.ids.has('forbid-rule-2'), true);
+  assert.equal(collected.hasProhibited, true);
+  assert.deepEqual(collected.entries, []);
+
+  // Anonymous-only prohibited graph must still trigger filterProhibitedGraph in buildOntologyWorldModel
+  const anonOnlyGraph = JSON.parse(JSON.stringify(SEED));
+  anonOnlyGraph.nodes.push({
+    type: 'fact',
+    layer: 'virtual',
+    timeSlice: 'present',
+    subjectId: 'company-server',
+    snapshotId: 'company-server@present',
+    attribute: '익명 비밀',
+    value: 'ANON-ONLY-SECRET-888',
+    label: 'ANON-ONLY-SECRET-888',
+    prohibited: true,
+  });
+  const anonCollected = MapV2.collectProhibitedRecords(anonOnlyGraph);
+  assert.equal(anonCollected.ids.size, 0);
+  assert.equal(anonCollected.hasProhibited, true);
+  assert.deepEqual(anonCollected.entries, []);
+  const anonWorldDump = JSON.stringify(MapV2.buildOntologyWorldModel(anonOnlyGraph, { roomId: 'all', subjectId: null }));
+  assert.equal(anonWorldDump.includes('ANON-ONLY-SECRET-888'), false, 'anonymous prohibited fact must stay blocked in buildOntologyWorldModel');
+
+  // 3. W7 ON view model exposes 0 ghost rows, 0 count, 0 prohibited values/titles/markers, while keeping allowed facts
+  const model = MapV2.buildOntologyWorldLoopModel(graph, {
+    resolveRoomName: (cid) => (cid === convLive ? '인프라 Board' : null),
+    sourceExists: (cid) => (cid === convDeleted ? false : true),
+    layoutWidth: 680,
+  });
+  assert.equal(model.prohibitedCount, 0);
+  assert.deepEqual(model.prohibitedItems, []);
+  const serializedModel = JSON.stringify({
+    ...model,
+    itemsByKey: [...model.itemsByKey.entries()],
+  });
+  for (const forbiddenText of [
+    '기억하지 않기로 한 항목',
+    'forbid-1',
+    'SENSITIVE-VALUE-998877',
+    'PRIVATE-CARD-445566',
+    'SENSITIVE-QUOTE-AAA',
+    'SECRET-RULE-TEXT-BBB',
+    'ANON-PROHIBITED-VALUE-777',
+    '익명 비밀',
+  ]) {
+    assert.equal(serializedModel.includes(forbiddenText), false, `W7 model must not expose ${forbiddenText}`);
+  }
+  const presentFacts = model.focusedTopic.slices.find((s) => s.slice === 'present').entries.filter((e) => e.kind === 'fact');
+  assert.ok(presentFacts.some((f) => f.factId === f128Id && f.title.includes('128GB')), 'allowed fact stays visible in W7 model');
+  assert.ok(presentFacts.some((f) => f.factId === 'fact-human-decision'), 'allowed human-decision fact stays visible in W7 model');
+
+  // 4. W7 ON rendered DOM has 0 ghost rows and 0 prohibited text, while allowed facts render normally
+  const { body } = await mountCard(t, {
+    graph,
+    humanMapOn: true,
+    worldLoopOn: true,
+    roomNameFor: (cid) => (cid === convLive ? '인프라 Board' : null),
+    sourceExists: (cid) => (cid === convDeleted ? false : true),
+    width: 680,
+  });
+  const domDump = JSON.stringify(serializeTree(body));
+  for (const forbiddenText of [
+    '기억하지 않기로 한 항목',
+    'forbid-1',
+    'SENSITIVE-VALUE-998877',
+    'PRIVATE-CARD-445566',
+    'SECRET-RULE-TEXT-BBB',
+    'ANON-PROHIBITED-VALUE-777',
+  ]) {
+    assert.equal(domDump.includes(forbiddenText), false, `W7 DOM must not expose ${forbiddenText}`);
+  }
+  const renderedEntries = byTest(body, 'ontology-human-entry');
+  assert.ok(renderedEntries.some((n) => n.dataset?.factId === f128Id && n.textContent.includes('128GB')), 'allowed fact renders in W7 DOM');
+
+  // 5. Used-memory receipt blocking gate remains intact
+  const receipt = MapV2.buildUsedMemoryReceipt({
+    activities: [{
+      kind: 'decisionContext',
+      detail: {
+        attached: true,
+        items: [
+          { id: 'ontology:fact-p4-prohibited', title: 'SENSITIVE-VALUE-998877' },
+          { id: 'ontology:fact-p4-policy', title: 'PRIVATE-CARD-445566' },
+          { id: `ontology:${f128Id}`, title: 'RAM 128GB' },
+        ],
+      },
+    }],
+  }, { graph });
+  assert.ok(receipt);
+  assert.deepEqual(receipt.factIds, [f128Id]);
+  assert.equal(receipt.text.includes('SENSITIVE-VALUE-998877'), false);
+  assert.equal(receipt.text.includes('PRIVATE-CARD-445566'), false);
+  assert.equal(receipt.text.includes('기억하지 않기로 한 항목'), false);
+  assert.equal(receipt.text.includes('RAM 128GB'), true);
 });
 
 test('W7 surface JS helpers: used-memory receipt joins receipt block and composer handoff leaves camera/cards untouched', () => {

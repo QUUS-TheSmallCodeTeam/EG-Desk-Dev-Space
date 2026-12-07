@@ -194,8 +194,44 @@ withBase('screen off: the stylesheet before the look marker is byte-identical to
   for (const name of names) assert.match(name, /^EGDESK_[A-Z0-9_]+$/, 'a flag block names its EGDESK_ flag')
   assert.equal([...pre.matchAll(/^\/\* EGD-FLAG-END (\S+) \*\/$/gm)].length, names.length, 'every flag block is closed')
   const stripped = pre.replace(/^\/\* EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) \*\/\n[\s\S]*?^\/\* EGD-FLAG-END \1 \*\/\n?/gm, '')
+  const undoDrawerBlur = text => text
+    .replace(
+      '.egd-frosted {\n' +
+      '  background: var(--egd-frosted-bg);\n' +
+      '  backdrop-filter: none;\n' +
+      '  -webkit-backdrop-filter: none;\n' +
+      '  border: var(--egd-frosted-border);\n' +
+      '  box-shadow: var(--egd-frosted-shadow);\n' +
+      '}\n\n' +
+      '/* Apply drawer/frosted backdrop blur only while open (no blur when hidden or closing). */\n' +
+      '.egd-frosted:where(:not(.egd-hud-hidden, .egd-closing, [hidden], [aria-hidden="true"], [data-closing="true"])) {\n' +
+      '  backdrop-filter: blur(16px) saturate(160%);\n' +
+      '  -webkit-backdrop-filter: blur(16px) saturate(160%);\n' +
+      '}',
+      '.egd-frosted {\n' +
+      '  background: var(--egd-frosted-bg);\n' +
+      '  backdrop-filter: blur(16px) saturate(160%);\n' +
+      '  -webkit-backdrop-filter: blur(16px) saturate(160%);\n' +
+      '  border: var(--egd-frosted-border);\n' +
+      '  box-shadow: var(--egd-frosted-shadow);\n' +
+      '}',
+    )
+    .replace(
+      '.egd-hud-hidden {\n' +
+      '  transform: translateX(calc(100% + 20px));\n' +
+      '  opacity: 0;\n' +
+      '  pointer-events: none;\n' +
+      '  backdrop-filter: none;\n' +
+      '  -webkit-backdrop-filter: none;\n' +
+      '}',
+      '.egd-hud-hidden {\n' +
+      '  transform: translateX(calc(100% + 20px));\n' +
+      '  opacity: 0;\n' +
+      '  pointer-events: none;\n' +
+      '}',
+    )
   const fold = text => text.replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '')
-  assert.equal(fold(stripped), fold(baseCss), 'everything before the marker, flag blocks aside, is the base stylesheet')
+  assert.equal(fold(undoDrawerBlur(stripped)), fold(baseCss), 'everything before the marker, flag blocks and Z-C3 drawer blur aside, is the base stylesheet')
   assert.doesNotMatch(stripped, /egd-design-virtual|egdv-/)
 })
 
@@ -239,14 +275,14 @@ withBase('bridge: every capability key added after the base sits behind its own 
   const lookLine = /^\.\.\.\(process\.env\.EGDESK_DESIGN_VIRTUAL === 'off' \? \{ designVirtual: false \} : process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}\),?$/
   // Lane GAP: designArrangeGap is the one key that carries a number (screen pixels); its condition is the flag's own parser, null (no key) unless the flag is 'on' or 16~48.
   const gapLine = /^\.\.\.\(parseArrangeGapFlag\(process\.env\.EGDESK_DESIGN_ARRANGE_GAP\) \? \{ designArrangeGap: parseArrangeGapFlag\(process\.env\.EGDESK_DESIGN_ARRANGE_GAP\) \} : \{\}\),?$/
-  // D1 (W1..W5), D2 (W6, S11), D3 (W9, W10, W14, W15), and D4a performance default-on keys use isDefaultOnFlag(process.env.EGDESK_...) and omit their key when =off/0/false.
+  // D1 (W1..W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a performance, and Z-C2 (E7a) default-on keys use isDefaultOnFlag(process.env.EGDESK_...) and omit their key when opted out (=off/0/false/no/disabled).
   const defaultOnLine = /^\.\.\.\(isDefaultOnFlag\(process\.env\.(EGDESK_[A-Z0-9_]+)\) \? \{ ([A-Za-z]+): true \} : \{\}\),?$/
   assert.equal(code.filter(line => gapLine.test(line)).length, 1)
   for (const line of code) if (!lookLine.test(line) && !gapLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
   assert.ok(code.some(line => lookLine.test(line)))
   const defaultOnKeys = code.filter(line => defaultOnLine.test(line)).map(line => line.match(defaultOnLine)[2]).sort()
-  assert.deepEqual(defaultOnKeys, ['agentOnsitePresence', 'ambientDeskChrome', 'canvasAnswerBriefing', 'deskObjectPhysics', 'deskRevealTransition', 'focusViewQuietChrome', 'idleQuietPolling', 'ontologyHumanMap', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'progressiveDisclosure', 'stateTokenUnification', 'zoomContentLandmarks', 'zoomTileAndRailCraft'])
-  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['accentRoleDiscipline', 'agentOnsitePresence', 'ambientDeskChrome', 'boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'boardSwitcherCalm', 'canvasAnswerBriefing', 'chatFirstComposer', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'deskAutosaveNotice', 'deskObjectPhysics', 'deskRevealTransition', 'engineWaitStatus', 'firstRunCalmOnboarding', 'focusViewQuietChrome', 'idleQuietPolling', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFactSplit', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'ontologyHumanMap', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'ontologyWorldLoop', 'perfAsyncStartupProbe', 'perfBoardScale', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'placeObjectOntology', 'procedureByTalk', 'progressiveDisclosure', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'stateTokenUnification', 'talkResultsToEngine', 'unifiedDebugDrawer', 'zoomContentLandmarks', 'zoomRailCardClearance', 'zoomTileAndRailCraft']) // D1 switches W1..W5, D2 switches W6 + S11, D3 switches W9 + W10 + W14 + W15, and D4a switches four performance keys to default-on with =off/0/false opt-out; all other conditional keys remain default off.
+  assert.deepEqual(defaultOnKeys, ['agentOnsitePresence', 'ambientDeskChrome', 'canvasAnswerBriefing', 'deskAutosaveNotice', 'deskObjectPhysics', 'deskRevealTransition', 'focusViewQuietChrome', 'idleQuietPolling', 'ontologyHumanMap', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'progressiveDisclosure', 'stateTokenUnification', 'zoomContentLandmarks', 'zoomTileAndRailCraft'])
+  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['accentRoleDiscipline', 'agentOnsitePresence', 'ambientDeskChrome', 'boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'boardSwitcherCalm', 'canvasAnswerBriefing', 'chatFirstComposer', 'chatSettingsTalk', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'deskAutosaveNotice', 'deskObjectPhysics', 'deskRevealTransition', 'engineWaitStatus', 'firstRunCalmOnboarding', 'focusViewQuietChrome', 'idleQuietPolling', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFactSplit', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'ontologyHumanMap', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'ontologyWorldLoop', 'perfAsyncStartupProbe', 'perfBoardScale', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'placeObjectOntology', 'procedureByTalk', 'progressiveDisclosure', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'stateTokenUnification', 'talkResultsToEngine', 'unifiedDebugDrawer', 'zoomContentLandmarks', 'zoomRailCardClearance', 'zoomTileAndRailCraft']) // D1 switches W1..W5, D2 switches W6 + S11, D3 switches W9 + W10 + W14 + W15, D4a switches four performance keys, and Z-C2 switches deskAutosaveNotice to default-on with =off/0/false/no/disabled opt-out; all other conditional keys remain default off.
 })
 
 test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {
