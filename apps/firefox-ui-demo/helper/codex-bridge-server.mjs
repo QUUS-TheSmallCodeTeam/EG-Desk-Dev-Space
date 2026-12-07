@@ -139,7 +139,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), and D4a default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive).
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, and Z-C2 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -1803,7 +1803,7 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_PERF_DRAWER_REUSE) ? { perfDrawerReuse: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_PERF_CAMERA_BATCH) ? { perfCameraBatch: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { idleQuietPolling: true } : {}),
-        ...(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE === 'on' ? { deskAutosaveNotice: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE) ? { deskAutosaveNotice: true } : {}),
         // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
         ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),
         ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),

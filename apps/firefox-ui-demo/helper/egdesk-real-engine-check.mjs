@@ -132,7 +132,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_PERF_CAMERA_BATCH', // Screen-only camera frame scheduling.
            'EGDESK_PERF_ZOOM_COMPOSITE', // w-perf-e: while the camera glides, freeze card/tile shadow transitions and step or throttle the camera CSS variable writes (screen only, no chat runtime effect), default on
            'EGDESK_IDLE_QUIET_POLLING', // w-perf-a: idle quiet resource polling, closed detail popup DOM skip, roving MutationObserver filter, and EventSource(39217) reconnect backoff, default on
-           'EGDESK_DESK_AUTOSAVE_413_NOTICE', // w-E7a: re-alerts Desk 413 failures on explicit save, post-recovery recurrence, and oversized import, and skips unchanged 413 autosave spam without format changes, default off
+           'EGDESK_DESK_AUTOSAVE_413_NOTICE', // w-E7a: re-alerts Desk 413 failures on explicit save, post-recovery recurrence, and oversized import, and skips unchanged 413 autosave spam without format changes, default on
            'EGDESK_PERF_BOARD_SCALE', // w-E7b: board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache), default off
            'EGDESK_PERF_ASYNC_STARTUP_PROBE', // w-E5b: async non-blocking Codex native capability probe and shared optional schema probe at bridge startup, default off
            'EGDESK_PERF_FAST_BRIDGE_BOOT', // x-07: in-process profile validation, deferred async bridge build hash, fast warm ontology open and health cache, and parallel engine probes, default off
