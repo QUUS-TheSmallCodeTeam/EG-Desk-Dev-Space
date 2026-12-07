@@ -416,6 +416,36 @@ export const PROFILE_TEMPLATES = Object.freeze([
   },
 ])
 
+// Pre-Z-C5b English default template names and roles. Used only by seedTemplates()
+// to safely localize unmodified legacy template rows (origin='template', revision 1,
+// author='template') without touching user-edited templates or user-created profiles.
+const LEGACY_TEMPLATE_COPY = new Map([
+  ['conversational-coding', Object.freeze({
+    name: 'Conversational Coding Agent',
+    role: '짧은 대화 응답과 필요 시 기본 tool call을 수행하는 기본 채팅 프로필',
+  })],
+  ['tool-operator', Object.freeze({
+    name: 'Basic Tool Operator',
+    role: '요청을 안전한 tool call 흐름으로 바꾸고 관찰 결과만 보고하는 프로필',
+  })],
+  ['coding-project-manager', Object.freeze({
+    name: 'Coding Project Manager',
+    role: 'high-level 목표를 유지하면서 coding sub-goal, verification, agent routing을 관리하는 프로필',
+  })],
+  ['codebase-explorer', Object.freeze({
+    name: 'Codebase Explorer',
+    role: '수정 전에 코드베이스를 읽고 runtime boundary와 file ownership을 파악하는 프로필',
+  })],
+  ['implementation-worker', Object.freeze({
+    name: 'Implementation Worker',
+    role: 'scope가 정해진 코드 수정, 테스트, 회귀 확인을 수행하는 프로필',
+  })],
+  ['review-verifier', Object.freeze({
+    name: 'Review and Verification Agent',
+    role: '버그, 회귀, 누락 테스트, UI runtime evidence를 우선 점검하는 프로필',
+  })],
+])
+
 export function profileId(value) {
   if (typeof value !== 'string' || !PROFILE_ID.test(value)) fail('INVALID_PROFILE_ID', 'Profile ID is invalid')
   return value
@@ -1095,11 +1125,29 @@ export function openProfileStore({ dataDir, ownerHash, defaultToolPreset = DEFAU
         const body = normalizeProfileBody(item.body)
         if (body.avatar?.kind === 'image') fail('INVALID_PROFILE', 'Templates cannot use an avatar image')
         const json = JSON.stringify(body)
-        return { id: item.id, json, hash: digest(json) }
+        return { id: item.id, body, json, hash: digest(json) }
       })
       if (new Set(prepared.map(item => item.id)).size !== prepared.length) fail('INVALID_PROFILE', 'Template IDs must be unique')
       return tx(() => {
-        if (db.prepare("SELECT value FROM store_meta WHERE name='templates_seeded'").get()) return { seeded: [], alreadySeeded: true }
+        if (db.prepare("SELECT value FROM store_meta WHERE name='templates_seeded'").get()) {
+          for (const item of prepared) {
+            const legacy = LEGACY_TEMPLATE_COPY.get(item.id)
+            if (!legacy || (item.body.name === legacy.name && item.body.role === legacy.role)) continue
+            const row = q.profile.get(item.id, owner)
+            if (!row || row.origin !== 'template' || row.lifecycle === 'deleted' || row.active_revision !== 1) continue
+            const head = record(q.head.get(row.id))
+            if (!head || head.revision !== 1 || head.author !== 'template') continue
+            if (head.body.name !== legacy.name || head.body.role !== legacy.role) continue
+            const nextBody = normalizeProfileBody({ ...head.body, name: item.body.name, role: item.body.role })
+            const nextJson = JSON.stringify(nextBody)
+            const nextHash = digest(nextJson)
+            if (nextHash === head.hash) continue
+            const ts = Math.max(now(), row.updated_at)
+            q.insertRevision.run(row.id, 2, 1, nextHash, 'template', nextJson, ts)
+            q.touch.run(row.lifecycle, 2, ts, row.id, owner)
+          }
+          return { seeded: [], alreadySeeded: true }
+        }
         const ts = now(), seeded = []
         for (const item of prepared) {
           if (db.prepare('SELECT 1 FROM profiles WHERE id=?').get(item.id)) continue
