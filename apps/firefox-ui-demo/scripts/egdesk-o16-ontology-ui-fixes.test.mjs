@@ -688,11 +688,12 @@ test('O-16 static guards: zero new flags, zero new copy keys, V9 hook scope clea
   const surfaceSrc = readApp('overlay/JS/eg-desk-surface.uc.js');
   const { problems } = scopeProblems(surfaceSrc);
   assert.deepEqual(problems, [], 'egdesk-v9-hook-scope must have 0 problems');
-  // No new UI copy keys added to ONTOLOGY_HUMAN_MAP_TEXT or ONTOLOGY_WORLD_LOOP_COPY
+  // No new UI copy keys added to ONTOLOGY_HUMAN_MAP_TEXT or ONTOLOGY_WORLD_LOOP_COPY (prohibitedEntryLabel removed per Z-S1 G1-05 P4/P15)
+  assert.equal(Object.hasOwn(MapV2.ONTOLOGY_WORLD_LOOP_COPY, 'prohibitedEntryLabel'), false);
   assert.deepEqual(Object.keys(MapV2.ONTOLOGY_WORLD_LOOP_COPY), [
     'usedMemoryPrefix', 'usedMemoryLine', 'usedMemoryMore', 'usedMemoryCount', 'usedMemoryOpenHint',
     'asOfSource', 'sourceDeleted', 'conflictNewValue', 'conflictOldValue', 'conflictUndecided',
-    'conflictCompare', 'humanDecisionProtected', 'correctionChain', 'prohibitedEntryLabel',
+    'conflictCompare', 'humanDecisionProtected', 'correctionChain',
     'correctByTalk', 'forbidByTalk', 'composerUnavailable', 'correctPrompt', 'forbidPrompt',
   ]);
 });
