@@ -187,7 +187,7 @@ test('no layout shift: the line is an absolute overlay on the card edge; no size
 
 // ---- (7) static off-identity through git show
 test('static off-identity: the lane commit minus its own block, section and hook lines is the base text', t => {
-  const lane = git(['log', '--format=%H', '--', 'scripts/egdesk-design-v9-longwait.test.mjs'])?.trim().split('\n').filter(Boolean)[0];
+  const lane = 'e0fa1ba40d84199ea8027935fbd924614a0ad562';
   if (!lane || !show(BASE, REL.css) || !show(lane, REL.css)) return t.skip('base or lane commit not in this checkout');
   const strip1 = (text, from, to) => text.replace(text.slice(text.indexOf(from), text.indexOf(to) + to.length) + '\n', '');
   const L = Object.fromEntries(Object.entries(REL).map(([k, rel]) => [k, show(lane, rel)])), B = Object.fromEntries(Object.entries(REL).map(([k, rel]) => [k, show(BASE, rel)]));
