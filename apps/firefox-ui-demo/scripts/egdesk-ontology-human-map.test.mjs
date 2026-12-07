@@ -435,7 +435,7 @@ test('W2 screen ON: opens human memory card without debug title, KPI pills, or U
 
   // 5. Toggle hidden debug layer -> full ontology-map-v2-* debug view preserved
   const debugToggle = byTest(body, 'ontology-human-debug-toggle')[0];
-  assert.equal(debugToggle.textContent, '디버그');
+  assert.equal(debugToggle.textContent, '진단');
   click(debugToggle);
 
   assert.equal(byTest(body, 'ontology-human-map').length, 0);

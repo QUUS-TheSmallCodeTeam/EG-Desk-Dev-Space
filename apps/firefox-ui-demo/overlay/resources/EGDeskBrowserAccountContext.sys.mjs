@@ -149,7 +149,7 @@ export function accountPickerModel({ currentUserContextId = 0, contexts = [], ur
   const rememberable = !!site && !!current && (current.kind === 'default' || !!current.browserIdentityKey);
   return {
     currentLabel,
-    summary: `계정: ${currentLabel}`,
+    summary: current?.kind === 'default' ? '분리 환경: 기본' : `분리 환경: ${currentLabel}`,
     note: BROWSER_ENVIRONMENT_NOTE,
     site,
     items,
@@ -172,13 +172,13 @@ export function planAccountSwitch({ currentUserContextId, targetUserContextId, u
   }
   if (currentUserContextId === targetUserContextId) return { action: 'unchanged' };
   if (siteKeyForUrl(url) === null) return { action: 'blocked', reason: 'unsupported-url',
-    message: '웹 페이지(http/https)에서만 계정 환경을 바꿀 수 있습니다.' };
+    message: '웹 페이지(http/https)에서만 분리 환경을 바꿀 수 있습니다.' };
   if (formState === 'clean') return { action: 'reopen' };
   return {
     action: 'confirm',
     reason: formState === 'entered' ? 'entered-form' : 'form-unknown',
     message: formState === 'entered'
-      ? '이 페이지에 저장하지 않은 입력이 있습니다. 다른 계정 환경으로 다시 열면 입력한 내용이 사라집니다. 계속할까요?'
-      : '이 페이지에 입력한 내용이 있다면 다른 계정 환경으로 다시 열 때 사라집니다. 계속할까요?',
+      ? '이 페이지에 저장하지 않은 입력이 있습니다. 다른 분리 환경으로 다시 열면 입력한 내용이 사라집니다. 계속할까요?'
+      : '이 페이지에 입력한 내용이 있다면 다른 분리 환경으로 다시 열 때 사라집니다. 계속할까요?',
   };
 }

@@ -168,7 +168,7 @@ test('read-only change review does not suggest creating a file when no save capa
   const review = createChangeReview({ document, service, rootId: 'root-1', changes: [change, deleted] })
   await review.load()
   assert.match(review.element.querySelector('.egdesk-change-review-read-only').textContent, /비교만 표시합니다/)
-  assert.match(review.element.textContent, /지운 파일은 여기서 되살리지 않습니다/)
+  assert.match(review.element.textContent, /삭제한 파일은 여기서 되살리지 않습니다/)
   assert.doesNotMatch(review.element.textContent, /새 파일로 저장/)
   assert.deepEqual(service.writes, [])
   assert.deepEqual(service.deletes, [])

@@ -48,7 +48,7 @@ function fontFamily(css) {
 }
 const HIDE_OVERFLOW = /^(hidden|clip|auto|scroll)$/;
 const CAPTIONS = /^(업무 전표|공용 메모|텍스트 발췌|자료) · (내가 제공한 자료|나에게 공개됨)$/;
-const MEMBERSHIP = /^공용 보드$/;
+const MEMBERSHIP = /^공유 보드$/;
 const ACTIONS = /^(공개·회신 관리|이 일 맡기|회신 쪽지 열기|회신 보냄)$/;
 const APP_LABEL = /^(배송 현황|검수 체크리스트)$/;
 const APP_STATE = /^(집하 대기|집하 완료|배송 완료|검수 대기|검수 통과|보류)$/;

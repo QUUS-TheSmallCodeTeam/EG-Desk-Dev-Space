@@ -168,10 +168,10 @@ test('a confirmed name saves the contained Views in place under the innermost pa
   });
   assert.equal(commit(rect(0, 0, 100, 100), '전산'), true);
   assert.deepEqual(saves, [{ agendaId: 'new-board', title: '전산', memberIds: ['in'], region: rect(0, 0, 100, 100), boardDrawOwners: { in: null }, parentBoardId: 'company' }]);
-  assert.deepEqual(notices, ['화면 1개를 Board로 저장했습니다.']);
+  assert.deepEqual(notices, ['카드 1개를 보드로 저장했습니다.']);
   assert.equal(commit(rect(2000, 2000, 100, 100), '새 곳'), true);
   assert.deepEqual(saves[1], { agendaId: 'new-board', title: '새 곳', memberIds: [], region: rect(2000, 2000, 100, 100), boardDrawOwners: {} });
-  assert.equal(notices[1], '빈 Board를 저장했습니다.');
+  assert.equal(notices[1], '빈 보드를 저장했습니다.');
 });
 
 test('the top bar names a child Board from the top and a top Board by its own title', () => {

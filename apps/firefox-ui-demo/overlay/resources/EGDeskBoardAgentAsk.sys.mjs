@@ -10,8 +10,8 @@ export const BOARD_AGENT_ASK_LIMIT_COPY = Object.freeze({
   instructionsLabel: '공개 답변 지침 (선택, 초안에만 사용, 최대 1,200바이트·한글 약 400자)',
 });
 export const boardAgentAskSupported = state => Array.isArray(state?.capabilities?.portable) && state.capabilities.portable.includes('boardAgentAsk');
-const stale = 'Board, Agent 또는 공개 설정이 바뀌었습니다. 다시 열어 확인해 주세요.';
-const unavailable = '이 기기에서 Board Agent 답변을 사용할 수 없습니다. 직접 회신은 계속 쓸 수 있습니다.';
+const stale = '보드, Agent 또는 공개 설정이 바뀌었습니다. 다시 열어 확인해 주세요.';
+const unavailable = '이 컴퓨터에서 보드 Agent 답변을 사용할 수 없습니다. 직접 회신은 계속 쓸 수 있습니다.';
 const cleanExcerpt = value => value.replace(/\r\n?/g, '\n').normalize('NFC').trim();
 const validExcerpt = value => typeof value === 'string' && value === cleanExcerpt(value) && !!value &&
   !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value.replace(/[\n\t]/g, '')) && encoder.encode(value).length <= MAX_EXCERPT_BYTES;
@@ -166,7 +166,7 @@ export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, on
     const p = await call('prepare', { boardId: s.binding.board.id, request: s.binding.review, mode, ...(who ? { requester: who } : {}) }, true);
     if (!forStep(s, 'preparing')) { cancelTicket(p?.ticket); return; }
     if (p?.errorCode === 'BOARD_AGENT_ASK_CODE_INVALID' || p?.errorCode === 'BOARD_AGENT_ASK_CODE_REQUIRED') {
-      update(s, { step: 'stopped', error: '이 Board에서 쓸 수 없는 질문 코드입니다. 이미 사용했거나 만료되었을 수 있습니다. 직접 회신은 계속 쓸 수 있습니다.' }); return;
+      update(s, { step: 'stopped', error: '이 보드에서 쓸 수 없는 질문 코드입니다. 이미 사용했거나 만료되었을 수 있습니다. 직접 회신은 계속 쓸 수 있습니다.' }); return;
     }
     const expiry = toDate(p?.expiresAt);
     if (!isText(p?.ticket) || !Number.isFinite(expiry) || expiry <= now() || p.mode !== mode ||
@@ -221,7 +221,7 @@ export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, on
 export function boardAgentAskContent(el, view, flow, onClose) {
   const { step, policy, availability, boardTitle } = view;
   const owner = view.owner;
-  const title = owner ? '외부 질문에 쓸 Agent' : 'Board Agent로 답변 준비';
+  const title = owner ? '외부 질문에 쓸 Agent' : '보드 Agent로 답변 준비';
   const text = (content, kind = 'copy') => el('p', { class: kind === 'warning' ? 'egd-portable-warning' : 'egd-store-panel-copy' }, content);
   const status = content => el('p', { role: 'status', class: 'egd-store-panel-status' }, content);
   const button = (id, label, onclick, primary = false) => el('button', { type: 'button', onclick,
@@ -245,7 +245,7 @@ export function boardAgentAskContent(el, view, flow, onClose) {
     const instructions = el('textarea', { class: 'egd-portable-input', rows: '2', autocomplete: 'off',
       data: { testid: 'board-agent-ask-instructions', focusKey: 'instructions' }, oninput: ev => flow.editInstructions(ev.currentTarget.value) });
     instructions.value = view.publicInstructions;
-    content = [text('이 Board에만 적용됩니다. Agent의 현재 버전을 고정하며, 파일을 보낸 사람에게 Agent 설정이나 Board 접근 권한을 주지 않습니다.'),
+    content = [text('이 보드에만 적용됩니다. Agent의 현재 버전을 고정하며, 파일을 보낸 사람에게 Agent 설정이나 보드 접근 권한을 주지 않습니다.'),
       text(BOARD_AGENT_ASK_LIMIT_COPY.excerptNote),
       policy ? text(`저장됨: ${policy.profileName} · 버전 ${policy.profileRevision}${policy.stale ? ' (다시 선택하고 저장해야 사용할 수 있음)' : ''}`, policy.stale ? 'warning' : 'copy') : null,
       view.message ? status(view.message) : null,
@@ -256,16 +256,16 @@ export function boardAgentAskContent(el, view, flow, onClose) {
       row(inputs.length < MAX_EXCERPTS ? button('add-excerpt', '발췌문 칸 추가', flow.addExcerpt) : null,
         policy ? button('revoke', '설정 해제', flow.revoke) : null, button('save', '설정 저장', flow.save, true)),
       policy && !policy.stale ? text(policy.codeActive ? `사용 가능한 일회용 코드가 있습니다. 만료: ${new Date(policy.codeExpiresAt).toLocaleString('ko-KR')}` : '사용 가능한 질문 코드가 없습니다.') : null,
-      policy && !policy.stale ? text('코드를 가진 사람은 누구든 질문을 한 번 제출할 수 있습니다. 신원은 확인하지 않습니다. 비용이 드는 API는 Board 소유자가 별도로 확인하고 실행할 때만 사용합니다. 코드를 다시 만들거나 설정을 저장·해제하면 기존 코드는 무효가 됩니다.') : null,
+      policy && !policy.stale ? text('코드를 가진 사람은 누구든 질문을 한 번 제출할 수 있습니다. 신원은 확인하지 않습니다. 비용이 드는 API는 보드 소유자가 별도로 확인하고 실행할 때만 사용합니다. 코드를 다시 만들거나 설정을 저장·해제하면 기존 코드는 무효가 됩니다.') : null,
       policy && !policy.stale ? row(button('issue', policy.codeActive ? '기존 코드를 무효화하고 다시 만들기' : '일회용 질문 코드 만들기', flow.issue)) : null];
   } else if (step === 'issued') {
     const code = el('input', { type: 'text', readonly: 'true', autocomplete: 'off', class: 'egd-portable-input', dir: 'ltr',
       data: { testid: 'board-agent-ask-issued-code', focusKey: 'issued-code' } });
     code.value = view.askCode;
     content = [text('이 화면에서만 코드를 볼 수 있습니다. 공유할 사람에게 직접 보내세요. 한 번 실행되면 다시 쓸 수 없습니다.'),
-      text(`만료: ${new Date(view.codeExpiresAt).toLocaleString('ko-KR')}`), el('label', { class: 'egd-portable-field' }, '일회용 Board 질문 코드', code)];
+      text(`만료: ${new Date(view.codeExpiresAt).toLocaleString('ko-KR')}`), el('label', { class: 'egd-portable-field' }, '일회용 보드 질문 코드', code)];
   } else if (step === 'choose') {
-    if (!policy || policy.stale) content = [text(policy ? '고정한 Agent를 지금 사용할 수 없습니다. Board ⋯에서 확인해 주세요.' : '이 Board에는 외부 질문에 쓸 Agent가 설정되어 있지 않습니다.'), text('창을 닫고 직접 회신을 쓸 수 있습니다.')];
+    if (!policy || policy.stale) content = [text(policy ? '고정한 Agent를 지금 사용할 수 없습니다. 보드 ⋯에서 확인해 주세요.' : '이 보드에는 외부 질문에 쓸 Agent가 설정되어 있지 않습니다.'), text('창을 닫고 직접 회신을 쓸 수 있습니다.')];
     else {
       const mode = (value, caption) => {
         const input = el('input', { type: 'radio', name: 'egd-board-agent-ask-mode', value,
@@ -274,9 +274,9 @@ export function boardAgentAskContent(el, view, flow, onClose) {
         return el('label', { class: 'egd-portable-check' }, input, caption);
       };
       content = [list(display('고정 Agent', `${policy.profileName} · 버전 ${policy.profileRevision}`)),
-        mode('extract', '관련 공개 발췌문만 찾기 (이 기기에서 처리, 문장 생성 안 함)'),
+        mode('extract', '관련 공개 발췌문만 찾기 (이 컴퓨터에서 처리, 문장 생성 안 함)'),
         draftAvailable(availability) ? mode('draft', `OpenAI로 초안 만들기 · ${availability.model}`) : text('OpenAI 초안: 이 Agent의 고정 버전에서 전용 API 경로를 사용할 수 없습니다.'),
-        row(button('prepare', '이 Board와 Agent로 실행 내용 확인', flow.prepare, true))];
+        row(button('prepare', '이 보드와 Agent로 실행 내용 확인', flow.prepare, true))];
     }
   } else if (step === 'preview' || step === 'running') {
     const p = view.prepared;
@@ -285,18 +285,18 @@ export function boardAgentAskContent(el, view, flow, onClose) {
         ...(p.excerpts.length ? p.excerpts.map((value, i) => display(`승인된 공개 발췌문 ${i + 1}`, value)) : [display('공개 발췌문', '없음')]),
         p.mode === 'draft' ? display('공개 답변 말투', styles[p.replyStyle]) : null,
         p.mode === 'draft' && p.publicInstructions ? display('공개 답변 지침', p.publicInstructions) : null),
-      p.mode === 'draft' ? text(`OpenAI의 ${p.draftModel} 모델이 표시된 질문·공개 말투와 지침·표시된 공개 발췌문 중 관련 항목만 봅니다. Board 운영 쪽의 전용 API 키로 비용을 부담하며, 개인 Chat·CLI와 구독 사용량을 쓰지 않습니다.`, 'warning') : text('관련 공개 발췌문을 원문 그대로 찾습니다. 새 답변 문장을 만들지 않습니다.'),
-      p.decisionModel ? text(`관련 항목을 고르는 데 OpenAI Decisions (${p.decisionModel})도 씁니다. 표시된 질문과 공개 발췌문 전부를 보내며, 계정 설정에 저장한 결정 모델 모드와 키를 그대로 따릅니다.${p.decisionMode === 'advisory' ? ' 지금은 ‘기록만’ 모드라 그 판단은 선택에 반영되지 않고 이 기기의 단어 일치로 고릅니다. 그래도 전송되며 API 비용이 생길 수 있습니다.' : ''}`, 'warning') : text(p.mode === 'extract' ? '외부 API로 보내지 않습니다.' : '별도 Decisions API에는 보내지 않습니다.'),
+      p.mode === 'draft' ? text(`OpenAI의 ${p.draftModel} 모델이 표시된 질문·공개 말투와 지침·표시된 공개 발췌문 중 관련 항목만 봅니다. 보드 운영 쪽의 전용 API 키로 비용을 부담하며, 개인 대화·CLI와 구독 사용량을 쓰지 않습니다.`, 'warning') : text('관련 공개 발췌문을 원문 그대로 찾습니다. 새 답변 문장을 만들지 않습니다.'),
+      p.decisionModel ? text(`관련 항목을 고르는 데 OpenAI Decisions (${p.decisionModel})도 씁니다. 표시된 질문과 공개 발췌문 전부를 보내며, 계정 설정에 저장한 결정 모델 모드와 키를 그대로 따릅니다.${p.decisionMode === 'advisory' ? ' 지금은 ‘기록만’ 모드라 그 판단은 선택에 반영되지 않고 이 컴퓨터의 단어 일치로 고릅니다. 그래도 전송되며 API 비용이 생길 수 있습니다.' : ''}`, 'warning') : text(p.mode === 'extract' ? '외부 API로 보내지 않습니다.' : '별도 Decisions API에는 보내지 않습니다.'),
       text('실행해도 회신 파일을 만들거나 전달하지 않습니다. 결과를 회신 작성 창에서 확인하고 편집할 수 있습니다.'),
       step === 'running' ? status('한 번 실행 중… 닫으면 결과를 회신에 넣지 않습니다.') : row(button('back', '뒤로', flow.back), button('run', '이 내용으로 한 번 실행', flow.run, true))];
   } else if (step === 'done') content = [status(view.message)];
   else if (step === 'loading' || step === 'preparing' || step === 'writing') {
-    content = [status(step === 'loading' ? '이 Board의 설정을 확인하는 중…' : step === 'preparing' ? '실행 내용을 준비하는 중… 아직 모델을 호출하지 않습니다.' : '이 Board의 설정을 업데이트하는 중…')];
+    content = [status(step === 'loading' ? '이 보드의 설정을 확인하는 중…' : step === 'preparing' ? '실행 내용을 준비하는 중… 아직 모델을 호출하지 않습니다.' : '이 보드의 설정을 업데이트하는 중…')];
   }
   return { title, children: [el('header', { class: 'egd-store-panel-head' }, el('strong', {}, title),
     el('button', { class: 'egd-store-panel-close', type: 'button', 'aria-label': `${title} 닫기`, disabled: step === 'writing', onclick: onClose,
       data: { testid: 'board-agent-ask-close', focusKey: 'close' } }, '×')),
-  list(display('선택한 Board', boardTitle)),
+  list(display('선택한 보드', boardTitle)),
   view.error ? el('p', { role: 'alert', class: 'egd-store-panel-status egd-portable-error', data: { testid: 'board-agent-ask-error' } }, view.error) : null,
   ...content].filter(Boolean) };
 }

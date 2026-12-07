@@ -180,9 +180,9 @@ test('the surface calls the helper once, behind typeof, after the status word an
     assert.ok(where > 0 && where < at, earlier);
   }
   assert.ok(at < render.indexOf("const askStatus = root.querySelector('.egd-memo-ask-status');"));
-  // The waiting row is drawn as before: the fact, the elapsed time and "Chat에서 보기".
+  // The waiting row is drawn as before: the fact, the elapsed time and "대화에서 보기".
   assert.ok(render.includes("data: { testid: 'memo-ask-elapsed', askedAt: String(ask.askedAt) } }, MemoState.memoWaitLabel(ask.askedAt, now))] : []),"));
-  assert.ok(render.includes("onclick: (ev) => { ev.stopPropagation(); openMemoAskInChat(ask); } }, 'Chat에서 보기'),"));
+  assert.ok(render.includes("onclick: (ev) => { ev.stopPropagation(); openMemoAskInChat(ask); } }, '대화에서 보기'),"));
   // No new words: the helper holds no Korean text.
   assert.doesNotMatch(helperSource().replace(/^\s*\/\/.*$/gm, ''), /[\uac00-\ud7a3]/);
 });

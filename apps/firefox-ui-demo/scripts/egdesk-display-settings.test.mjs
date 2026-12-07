@@ -85,7 +85,7 @@ test('data categories name what is kept where; only the display category resets 
   }
   const records = rows.find(r => r.id === 'records');
   assert.equal(records.reset, 'none');
-  assert.match(records.resetNote, /지우지 않습니다/);
+  assert.match(records.resetNote, /삭제하지 않습니다/);
 });
 
 // --- CSS: a forced theme reuses the approved light and dark token sets ---
@@ -301,7 +301,7 @@ test('a screen-mode choice saves the merged setting, redraws, and keeps focus on
   assert.equal(radios.props.role, 'radiogroup');
   assert.deepEqual(radios.children.map(radio => [radio.props.role, radio.props['aria-checked'], radio.props.tabindex, radio.children[0]]),
     [['radio', 'true', '0', '시스템 따라가기'], ['radio', 'false', '-1', '밝게'], ['radio', 'false', '-1', '어둡게']]);
-  assert.equal(section.children[2].children[0], '이 PC의 밝게·어둡게 설정을 따릅니다.', 'the selected choice explains itself');
+  assert.equal(section.children[2].children[0], '이 컴퓨터의 밝게·어둡게 설정을 따릅니다.', 'the selected choice explains itself');
   assert.equal(section.children[3].children[0], '범위 안내');
 
   radios.children[2].props.onclick();

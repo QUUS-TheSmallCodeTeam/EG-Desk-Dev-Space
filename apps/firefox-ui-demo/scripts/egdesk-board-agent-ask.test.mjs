@@ -117,7 +117,7 @@ test('there is no screening checkbox: the panel only offers the two run modes, a
   await on.click('run');
   assert.deepEqual(on.answers[0][1], { answer: basePolicy.excerpts[0], mode: 'draft', source: 'draft', screening: 'decision' });
   const advisory = harness({ decisionMode: 'advisory' }); await advisory.open(true); advisory.input('mode-draft', 'draft'); await advisory.click('prepare');
-  assert.match(advisory.text(), /OpenAI Decisions \(fake-decision\)도 씁니다.*지금은 ‘기록만’ 모드라 그 판단은 선택에 반영되지 않고 이 기기의 단어 일치로 고릅니다\. 그래도 전송되며 API 비용이 생길 수 있습니다\./s);
+  assert.match(advisory.text(), /OpenAI Decisions \(fake-decision\)도 씁니다.*지금은 ‘기록만’ 모드라 그 판단은 선택에 반영되지 않고 이 컴퓨터의 단어 일치로 고릅니다\. 그래도 전송되며 API 비용이 생길 수 있습니다\./s);
   const off = harness({ decisionMode: null }); await off.open(true); off.input('mode-draft', 'draft'); await off.click('prepare');
   assert.match(off.text(), /fake-draft.*별도 Decisions API에는 보내지 않습니다\./s); assert.doesNotMatch(off.text(), /fake-decision|Decisions \(/);
   await off.click('run');
@@ -150,12 +150,12 @@ test('the owner note follows what the run reports; a draft without screening nev
   };
   return (async () => {
     assert.equal(await note({ answer: '초안', mode: 'draft', source: 'draft' }), '전용 OpenAI API로 만든 초안입니다. 내용을 검토하고 내 회신으로 편집해 주세요.');
-    assert.equal(await note({ answer: '공개', mode: 'extract', source: 'local' }), 'Board의 관련 공개 발췌문입니다. 생성된 답변이 아닙니다. 내용을 검토하고 내 회신으로 편집해 주세요.');
+    assert.equal(await note({ answer: '공개', mode: 'extract', source: 'local' }), '보드의 관련 공개 발췌문입니다. 생성된 답변이 아닙니다. 내용을 검토하고 내 회신으로 편집해 주세요.');
     // the removed per-request flag has no effect on the note
     assert.doesNotMatch(await note({ answer: '초안', mode: 'draft', source: 'draft', decisionEgress: true }), /Decisions/);
     assert.match(await note({ answer: '초안', mode: 'draft', source: 'draft', screening: 'decision' }), /초안입니다.*관련성 판단에 별도 Decisions API를 사용했습니다\.$/);
-    assert.match(await note({ answer: '초안', mode: 'draft', source: 'draft', screening: 'advisory' }), /‘기록만’ 모드라 별도 Decisions API 판단은 선택에 반영하지 않고 이 기기의 단어 일치로 골랐습니다\. 질문과 공개 발췌문은 그 API로 전송되었습니다\.$/);
-    assert.match(await note({ answer: '초안', mode: 'draft', source: 'draft', screening: 'fallback' }), /별도 Decisions API 판단을 완료하지 못해 이 기기의 단어 일치로 골랐습니다\. 질문과 공개 발췌문이 그 API로 전송되었을 수 있습니다\.$/);
+    assert.match(await note({ answer: '초안', mode: 'draft', source: 'draft', screening: 'advisory' }), /‘기록만’ 모드라 별도 Decisions API 판단은 선택에 반영하지 않고 이 컴퓨터의 단어 일치로 골랐습니다\. 질문과 공개 발췌문은 그 API로 전송되었습니다\.$/);
+    assert.match(await note({ answer: '초안', mode: 'draft', source: 'draft', screening: 'fallback' }), /별도 Decisions API 판단을 완료하지 못해 이 컴퓨터의 단어 일치로 골랐습니다\. 질문과 공개 발췌문이 그 API로 전송되었을 수 있습니다\.$/);
     assert.match(await note({ answer: '', mode: 'draft', source: 'decision', screening: 'decision' }), /^이 질문에 쓸 관련 공개 발췌문을 찾지 못했습니다\. 직접 회신을 쓸 수 있습니다\. 관련성 판단에 별도 Decisions API를 사용했습니다\.$/);
   })();
 });

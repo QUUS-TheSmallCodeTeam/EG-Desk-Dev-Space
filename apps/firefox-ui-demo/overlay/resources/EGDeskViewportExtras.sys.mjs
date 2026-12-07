@@ -180,8 +180,8 @@ export function edgeDotModel(indicators = [], {
   const windowOf = id => {
     const value = typeof titles?.get === 'function' ? titles.get(id) : titles?.[id];
     const text = String(value ?? '').replace(/\s+/g, ' ').trim();
-    if (!text) return '이름 없는 창';
-    return text === '창' || /\s창$/.test(text) ? text : `${text} 창`;
+    if (!text) return '이름 없는 카드';
+    return text === '카드' || /\s카드$/.test(text) ? text : `${text} 카드`;
   };
   const keep = Math.max(1, Math.floor(perSide) || 1);
   const out = [];
@@ -204,7 +204,7 @@ export function edgeDotModel(indicators = [], {
       dots.push({
         key: `more:${side}`, type: 'more', side, x: nearest.x, y: nearest.y, id: nearest.id,
         ids: rest.map(item => item.id), count: rest.length, text: `+${rest.length}`,
-        label: `${SIDE_LABELS[side]} 화면 밖 창 ${rest.length}개 더 · 가장 가까운 ${withRo(windowOf(nearest.id))} 이동`,
+        label: `${SIDE_LABELS[side]} 화면 밖 카드 ${rest.length}개 더 · 가장 가까운 ${withRo(windowOf(nearest.id))} 이동`,
       });
     }
     out.push(...spreadAlongSide(dots, side, gap, bounds));

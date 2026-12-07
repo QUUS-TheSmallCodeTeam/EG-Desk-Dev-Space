@@ -457,23 +457,23 @@ export function boardMemberState(profileId, { runs = [], routes = {}, connectedR
 }
 
 const SEND_ERROR_TEXT = Object.freeze({
-  CHAT_CHANNEL_CHANGED: '이 대화의 답변 목적지가 바뀌었습니다. 방과 받는 사람을 확인한 뒤 다시 보내 주세요.',
-  BOARD_DELIVERY_CHANGED: 'Board 참여자나 전송 대상이 바뀌었습니다. 방을 다시 열고 전송 대상을 확인해 주세요.',
-  BOARD_UNRESOLVED_ADDRESS: '확인할 수 없는 @대상이 있습니다. 방에 연결된 Agent를 다시 선택해 주세요. @all 또는 @everyone으로는 보낼 수 없습니다.',
-  BOARD_ENGINE_UNSUPPORTED: '현재 Claude Board에서는 @로 Agent를 부르거나 방의 대표 Agent에게 보낼 수 없습니다. 기본 Claude를 선택해 @없이 보내거나 Codex Board에서 다시 확인해 주세요.',
-  BOARD_AGENT_ENGINE_MISMATCH: '이 Agent는 Codex 엔진으로 저장되어 있어 Claude Board에서 부를 수 없습니다. Agent의 답할 엔진을 Claude로 바꾸거나 Codex Board에서 불러 주세요.',
-  BOARD_DELIVERY_UNAVAILABLE: '현재 연결은 Board 전송 대상을 검증할 수 없습니다. EG-Desk 연결을 업데이트하고 다시 열어 주세요.',
-  BOARD_SPEAKER_CHANGED: '이전 답변과 같은 Agent인지 확인할 수 없어 대화를 이어가지 않았습니다. 다른 Agent는 @로 부르거나 새 Board 대화에서 시작해 주세요.',
-  BOARD_STATELESS_UNSUPPORTED: '기록 없이 시작할 때는 Board Agent에게 따로 보낼 수 없습니다. 기록 없이 시작을 끄거나 방의 기본 엔진으로 보내 주세요.',
-  BOARD_CONTEXT_SCOPE: '선택한 자료는 이 방의 대화에서만 사용할 수 있습니다. 자료를 빼거나 방의 대표 Agent 한 명만 선택해 주세요.',
-  BOARD_NO_RECIPIENT: '이 Board Thread에서 답할 Agent가 없습니다. @로 Agent를 부르거나 방의 Agent를 정해 주세요.',
-  BOARD_MEMBERS_REQUIRED: '이 Board Thread의 참여자를 확인하지 못했습니다. 다시 보내 주세요.',
-  INVALID_BOARD_MEMBERS: '이 Board Thread의 참여자 정보가 올바르지 않습니다. 참여자를 확인해 주세요.',
+  CHAT_CHANNEL_CHANGED: '이 대화의 답변 목적지가 바뀌었습니다. 대화방과 받는 사람을 확인한 뒤 다시 보내 주세요.',
+  BOARD_DELIVERY_CHANGED: '보드 참여자나 전송 대상이 바뀌었습니다. 대화방을 다시 열고 전송 대상을 확인해 주세요.',
+  BOARD_UNRESOLVED_ADDRESS: '확인할 수 없는 @대상이 있습니다. 대화방에 연결된 Agent를 다시 선택해 주세요. @all 또는 @everyone으로는 보낼 수 없습니다.',
+  BOARD_ENGINE_UNSUPPORTED: '현재 Claude 보드에서는 @로 Agent를 부르거나 대화방의 대표 Agent에게 보낼 수 없습니다. 기본 Claude를 선택해 @없이 보내거나 Codex 보드에서 다시 확인해 주세요.',
+  BOARD_AGENT_ENGINE_MISMATCH: '이 Agent는 Codex 엔진으로 저장되어 있어 Claude 보드에서 부를 수 없습니다. Agent의 답할 엔진을 Claude로 바꾸거나 Codex 보드에서 불러 주세요.',
+  BOARD_DELIVERY_UNAVAILABLE: '현재 연결은 보드 전송 대상을 검증할 수 없습니다. EG-Desk 연결을 업데이트하고 다시 열어 주세요.',
+  BOARD_SPEAKER_CHANGED: '이전 답변과 같은 Agent인지 확인할 수 없어 대화를 이어가지 않았습니다. 다른 Agent는 @로 부르거나 새 보드 대화에서 시작해 주세요.',
+  BOARD_STATELESS_UNSUPPORTED: '기록 없이 시작할 때는 보드 Agent에게 따로 보낼 수 없습니다. 기록 없이 시작을 끄거나 대화방의 기본 엔진으로 보내 주세요.',
+  BOARD_CONTEXT_SCOPE: '선택한 자료는 이 대화방의 대화에서만 사용할 수 있습니다. 자료를 빼거나 대화방의 대표 Agent 한 명만 선택해 주세요.',
+  BOARD_NO_RECIPIENT: '이 보드 스레드에서 답할 Agent가 없습니다. @로 Agent를 부르거나 대화방의 Agent를 정해 주세요.',
+  BOARD_MEMBERS_REQUIRED: '이 보드 스레드의 참여자를 확인하지 못했습니다. 다시 보내 주세요.',
+  INVALID_BOARD_MEMBERS: '이 보드 스레드의 참여자 정보가 올바르지 않습니다. 참여자를 확인해 주세요.',
   INVALID_BOARD_MESSAGES: '최근 대화를 함께 보내지 못했습니다. 다시 보내 주세요.',
-  INVALID_BOARD_SEND: '이 Board Thread 메시지를 보낼 수 없습니다. 다시 보내 주세요.',
+  INVALID_BOARD_SEND: '이 보드 스레드 메시지를 보낼 수 없습니다. 다시 보내 주세요.',
   'local-host-pressure': '이 컴퓨터의 CPU 사용량이 높아 시작하지 않았습니다. 사용량이 줄면 보류된 Agent만 다시 @로 불러 주세요.',
-  BOARD_CONCURRENCY_LIMIT: '이 Board Thread에서는 Agent 2명까지 동시에 일합니다. 앞 작업이 끝난 뒤 다시 보내 주세요.',
-  BOARD_BROWSER_BOUNDED: 'Browser 조작을 맡긴 메시지는 Board Thread의 한 Agent에게만 보낼 수 있습니다. @부름을 빼고 보내 주세요.',
+  BOARD_CONCURRENCY_LIMIT: '이 보드 스레드에서는 Agent 2명까지 동시에 일합니다. 앞 작업이 끝난 뒤 다시 보내 주세요.',
+  BOARD_BROWSER_BOUNDED: '브라우저 조작을 맡긴 메시지는 보드 스레드의 한 Agent에게만 보낼 수 있습니다. @부름을 빼고 보내 주세요.',
 });
 /** Korean text for a refused Board Thread send, or null for other codes. */
 export const boardSendErrorText = code => (own(SEND_ERROR_TEXT, code) ? SEND_ERROR_TEXT[code] : null);
@@ -539,7 +539,7 @@ export function boardPeerReceipt(id, status, timing = null) {
     : order === 'ackAfterPublication' ? '입력은 이 Agent의 답변 공개 전에 보냈고, 접수 확인은 공개 뒤에 도착했습니다. 답변에 반영됐는지는 확인되지 않았습니다.'
     : status === 'completed' ? '이 턴의 입력으로 접수됨. 답변에 반영됐는지는 확인되지 않았습니다.'
     : status === 'declined' ? '이 턴이 입력을 받지 않았습니다. 다시 보내지 않습니다.' : '이 턴의 입력 접수 여부를 확인하지 못했습니다. 다시 보내지 않습니다.';
-  return { id, kind: 'boardPeerInput', title: 'Board 발언 전달', status, detail: { text, ...(order ? { timing: order } : {}) }, sourceRefs: [] };
+  return { id, kind: 'boardPeerInput', title: '보드 발언 전달', status, detail: { text, ...(order ? { timing: order } : {}) }, sourceRefs: [] };
 }
 
 // Read-only projection for the owning Board's activity panel. A route alone is
@@ -623,19 +623,22 @@ export function foldBoardMemberAnswers(roomThread, memberMessages, member, { pro
 // The bridge's chat store keeps the Board id (GET/POST /chat/board/members, field boardId); the screen mirrors it on the
 // thread as `boundBoardId`. Every new phrase of this feature is in BOARD_BIND_TEXT.
 export const BOARD_BIND_TEXT = Object.freeze({
-  chipNone: 'Board 묶기',
-  chipUnknown: '묶인 Board',
-  chipTitleNone: '이 Board Thread를 한 Board에 묶으면 그 Board가 이번 장소가 됩니다',
-  chipTitleBound: title => `${title}에 묶인 Board Thread입니다. 눌러서 다른 Board로 바꾸거나 풀 수 있습니다`,
-  pickTitle: '어느 Board에 묶을까요?',
-  clear: 'Board 묶기 풀기',
-  none: '고를 수 있는 저장된 Board가 없습니다',
-  menuOpen: 'Board 대화',
-  menuOpenTitle: '이 Board에 묶인 Board 대화를 엽니다. 없으면 새로 만듭니다',
-  // A Board whose name already ends in the word Board is named once (the rule of boardWord in the membership talk helper). New titles only.
-  newThreadTitle: title => (/board$/iu.test(String(title ?? '').trim()) ? `${String(title).trim()} 대화` : `${title} Board 대화`),
-  listBoard: title => `Board · ${title}`,
-  saveFailed: 'Board 묶기를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  chipNone: '보드 묶기',
+  chipUnknown: '묶인 보드',
+  chipTitleNone: '이 보드 스레드를 한 보드에 묶으면 그 보드가 기준 보드가 됩니다',
+  chipTitleBound: title => `${title}에 묶인 보드 스레드입니다. 눌러서 다른 보드로 바꾸거나 풀 수 있습니다`,
+  pickTitle: '어느 보드에 묶을까요?',
+  clear: '보드 묶기 풀기',
+  none: '고를 수 있는 저장된 보드가 없습니다',
+  menuOpen: '보드 대화',
+  menuOpenTitle: '이 보드에 묶인 보드 대화를 엽니다. 없으면 새로 만듭니다',
+  // A Board whose name already ends in Board/보드 is named once (avoids duplicate "Board Board" / "보드 보드"). New titles only.
+  newThreadTitle: title => {
+    const clean = String(title ?? '').trim();
+    return /(?:board|보드)$/iu.test(clean) ? `${clean} 대화` : `${clean} 보드 대화`;
+  },
+  listBoard: title => `보드 · ${title}`,
+  saveFailed: '보드 묶기를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
   close: '닫기',
 });
 

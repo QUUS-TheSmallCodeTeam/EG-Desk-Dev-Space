@@ -13,7 +13,7 @@
 const TITLE_LIMIT = 80;
 const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const cleanTitle = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, TITLE_LIMIT).trim();
-const titleOr = (value, fallback = 'Board') => cleanTitle(value) || fallback;
+const titleOr = (value, fallback = '보드') => cleanTitle(value) || fallback;
 const wholeCount = value => Math.max(0, Math.round(Number(value) || 0));
 const snapshotCount = snapshot => (Array.isArray(snapshot?.cards) ? snapshot.cards.length : 0)
   + (Array.isArray(snapshot?.shapes) ? snapshot.shapes.length : 0);
@@ -111,19 +111,19 @@ export function boardDeletePrompt({ title, count, open = false } = {}) {
   if (open) {
     return {
       canDelete: false,
-      heading: `'${name}' Board가 열려 있습니다`,
-      lines: ['이 Board는 지금 Desk에 열려 있습니다.', '먼저 Board를 닫은 뒤 삭제해 주세요. 닫아도 저장된 Board는 목록에 남습니다.'],
+      heading: `'${name}' 보드가 열려 있습니다`,
+      lines: ['이 보드는 지금 책상에 열려 있습니다.', '먼저 보드를 닫은 뒤 삭제해 주세요. 닫아도 저장된 보드는 목록에 남습니다.'],
       confirmLabel: null,
       cancelLabel: '확인',
     };
   }
   return {
     canDelete: true,
-    heading: `'${name}' Board를 휴지통으로 옮길까요?`,
+    heading: `'${name}' 보드를 휴지통으로 옮길까요?`,
     lines: [
-      `저장된 구성(항목 ${wholeCount(count)}개)이 Board 목록에서 빠집니다.`,
-      'Board 목록 아래 휴지통에서 다시 복구할 수 있습니다.',
-      '원본 파일과 열려 있는 다른 화면은 그대로 둡니다.',
+      `저장된 구성(항목 ${wholeCount(count)}개)이 보드 목록에서 빠집니다.`,
+      '보드 목록 아래 휴지통에서 다시 복구할 수 있습니다.',
+      '원본 파일과 열려 있는 다른 카드는 그대로 둡니다.',
     ],
     confirmLabel: '휴지통으로 이동',
     cancelLabel: '취소',
@@ -133,11 +133,11 @@ export function boardDeletePrompt({ title, count, open = false } = {}) {
 export function boardPurgePrompt({ title, count, keepsHistory = false } = {}) {
   const name = titleOr(title);
   return {
-    heading: `'${name}' Board를 완전히 삭제할까요?`,
+    heading: `'${name}' 보드를 완전히 삭제할까요?`,
     lines: [
-      `저장된 구성(항목 ${wholeCount(count)}개)이 이 PC의 Board 목록에서 지워지고 되돌릴 수 없습니다.`,
+      `저장된 구성(항목 ${wholeCount(count)}개)이 이 컴퓨터의 보드 목록에서 삭제되고 되돌릴 수 없습니다.`,
       '원본 파일은 그대로 둡니다.',
-      ...(keepsHistory ? ['이미 남겨 둔 버전 기록은 이 삭제로 지워지지 않습니다.'] : []),
+      ...(keepsHistory ? ['이미 남겨 둔 버전 기록은 이 삭제로 삭제되지 않습니다.'] : []),
     ],
     confirmLabel: '완전히 삭제',
     cancelLabel: '취소',
@@ -145,15 +145,15 @@ export function boardPurgePrompt({ title, count, keepsHistory = false } = {}) {
 }
 
 const savedParts = (count, shapeCount) => [
-  wholeCount(count) ? `화면 ${wholeCount(count)}개` : null,
+  wholeCount(count) ? `카드 ${wholeCount(count)}개` : null,
   wholeCount(shapeCount) ? `도형 ${wholeCount(shapeCount)}개` : null,
 ].filter(Boolean).join(' · ');
 
 export function boardSavedNotice({ title, count, shapeCount } = {}) {
   const name = cleanTitle(title);
   const parts = savedParts(count, shapeCount);
-  if (!parts) return name ? `'${name}' Board 저장됨 · 화면 없음` : '빈 Board로 저장됨';
-  return `${name ? `'${name}' ` : ''}Board에 ${parts} 저장됨`;
+  if (!parts) return name ? `'${name}' 보드 저장됨 · 카드 없음` : '빈 보드로 저장됨';
+  return `${name ? `'${name}' ` : ''}보드에 ${parts} 저장됨`;
 }
 
 // 다른 이름으로 저장: the arrangement on screen is saved as a new Board with
@@ -165,9 +165,9 @@ export function liveBoardTitles(store) {
 
 export function boardSaveAsName(input, taken = []) {
   const title = cleanTitle(input);
-  if (!title) return { ok: false, title: '', message: 'Board 이름을 입력해 주세요.' };
+  if (!title) return { ok: false, title: '', message: '보드 이름을 입력해 주세요.' };
   if ((Array.isArray(taken) ? taken : []).map(cleanTitle).includes(title)) {
-    return { ok: false, title, message: `'${title}' 이름의 Board가 이미 있습니다. 다른 이름을 입력해 주세요.` };
+    return { ok: false, title, message: `'${title}' 이름의 보드가 이미 있습니다. 다른 이름을 입력해 주세요.` };
   }
   return { ok: true, title };
 }
@@ -175,11 +175,11 @@ export function boardSaveAsName(input, taken = []) {
 export function boardSaveAsPrompt({ title, viewCount, taken = [] } = {}) {
   const name = titleOr(title);
   return {
-    heading: `'${name}' Board를 다른 이름으로 저장`,
+    heading: `'${name}' 보드를 다른 이름으로 저장`,
     suggested: uniqueBoardTitle(`${name} 사본`, taken),
     lines: [
-      `지금 화면에 있는 구성(화면 ${wholeCount(viewCount)}개)을 새 Board로 저장합니다.`,
-      `열려 있는 '${name}' Board와 저장된 내용은 바뀌지 않습니다.`,
+      `지금 화면에 있는 구성(카드 ${wholeCount(viewCount)}개)을 새 보드로 저장합니다.`,
+      `열려 있는 '${name}' 보드와 저장된 내용은 바뀌지 않습니다.`,
     ],
     confirmLabel: '저장',
     cancelLabel: '취소',
@@ -187,7 +187,7 @@ export function boardSaveAsPrompt({ title, viewCount, taken = [] } = {}) {
 }
 
 export function saveBoardAs(store, { snapshot, newId, title, sourceId, now = Date.now() } = {}) {
-  if (!newId || !isObject(snapshot) || boardIds(store).includes(newId)) return { ok: false, store, message: 'Board를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
+  if (!newId || !isObject(snapshot) || boardIds(store).includes(newId)) return { ok: false, store, message: '보드를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
   const name = boardSaveAsName(title, liveBoardTitles(store));
   if (!name.ok) return { ok: false, store, message: name.message };
   const saved = JSON.parse(JSON.stringify(snapshot));
@@ -205,7 +205,7 @@ export function saveBoardAs(store, { snapshot, newId, title, sourceId, now = Dat
 
 export function boardSavedAsNotice({ title, count, shapeCount } = {}) {
   const parts = savedParts(count, shapeCount);
-  return `'${titleOr(title)}' Board로 ${parts ? `${parts} 저장됨` : '저장됨(화면 없음)'} · Board 목록에서 열 수 있습니다.`;
+  return `'${titleOr(title)}' 보드로 ${parts ? `${parts} 저장됨` : '저장됨(카드 없음)'} · 보드 목록에서 열 수 있습니다.`;
 }
 
 // The close confirmation: saving is the default, closing without saving is a
@@ -214,17 +214,17 @@ export function boardSavedAsNotice({ title, count, shapeCount } = {}) {
 export function boardCloseSummary({ dirtyCount, viewCount, terminalCount } = {}) {
   const dirty = wholeCount(dirtyCount), views = wholeCount(viewCount), terminals = Math.min(views, wholeCount(terminalCount));
   const parts = [
-    views ? `화면 ${views}개` : null,
+    views ? `카드 ${views}개` : null,
     terminals ? `그중 터미널 ${terminals}개(실행 중인 명령도 종료)` : null,
   ].filter(Boolean);
   return {
     copy: dirty > 1 ? `저장하지 않은 변경 ${dirty}건이 있습니다.` : '저장하지 않은 변경이 있습니다.',
-    closing: parts.length ? `같이 닫히는 것: ${parts.join(' · ')}` : '같이 닫히는 화면이 없습니다.',
-    kept: '저장된 Board는 Board 목록에 남아 다시 열 수 있습니다.',
+    closing: parts.length ? `같이 닫히는 것: ${parts.join(' · ')}` : '같이 닫히는 카드가 없습니다.',
+    kept: '저장된 보드는 보드 목록에 남아 다시 열 수 있습니다.',
     actions: [
       { action: 'continue', label: '취소', kind: 'ghost', title: '닫지 않고 계속 작업합니다 (Esc)' },
-      { action: 'discard', label: '저장하지 않고 닫기', kind: 'ghost', title: '마지막으로 저장한 상태를 그대로 두고 Board를 닫습니다' },
-      { action: 'save', label: '저장 후 닫기', kind: 'primary', title: '변경을 저장하고 Board를 닫습니다' },
+      { action: 'discard', label: '저장하지 않고 닫기', kind: 'ghost', title: '마지막으로 저장한 상태를 그대로 두고 보드를 닫습니다' },
+      { action: 'save', label: '저장 후 닫기', kind: 'primary', title: '변경을 저장하고 보드를 닫습니다' },
     ],
     defaultAction: 'save',
   };
@@ -265,12 +265,12 @@ export function boardListFilterMatch(entry, filter = 'all') {
 
 export function boardArchiveAction({ archived = false, title } = {}) {
   const label = archived ? '보관 해제' : '보관함으로 이동';
-  return { archive: !archived, label, ariaLabel: `Board ${titleOr(title)} ${label}` };
+  return { archive: !archived, label, ariaLabel: `보드 ${titleOr(title)} ${label}` };
 }
 
 export function boardRenameResult(currentTitle, input) {
   const title = cleanTitle(input);
-  if (!title) return { ok: false, changed: false, title: titleOr(currentTitle), message: 'Board 이름을 입력해 주세요.' };
+  if (!title) return { ok: false, changed: false, title: titleOr(currentTitle), message: '보드 이름을 입력해 주세요.' };
   return { ok: true, changed: title !== cleanTitle(currentTitle), title };
 }
 

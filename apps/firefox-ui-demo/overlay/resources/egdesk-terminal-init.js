@@ -52,7 +52,7 @@
   let designVirtualApplied = false;
   // EGD-DESIGN-V9-TERM-BEGIN canonical look only (critique n #12): the middle line of a window with no session is one short
   // sentence. Look off: the earlier sentence, written exactly as before. New words live here only (awaiting approval).
-  const TERMINAL_IDLE_HINT = '유지 중인 Terminal에 다시 연결하거나 새 터미널을 열 수 있습니다.';
+  const TERMINAL_IDLE_HINT = '유지 중인 터미널에 다시 연결하거나 새 터미널을 열 수 있습니다.';
   const DESIGN_V9_TERM_WORDS = Object.freeze({ idleHint: '새 터미널을 열 수 있습니다.' });
   const idleHintText = () => designVirtualApplied ? DESIGN_V9_TERM_WORDS.idleHint : TERMINAL_IDLE_HINT;
   // The look can change after the page loaded: only the idle sentence is swapped, any other status text is left alone.

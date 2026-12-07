@@ -6,9 +6,9 @@
 // Every new person-facing word of this flow lives here (not approved yet). All of them are existing words;
 // the ones marked [new] have no earlier use. Nothing else in the flow writes visible text.
 export const BOARD_DRAW_TEXT = Object.freeze({
-  namePlaceholder: 'Board 이름',                       // existing (new Board window)
-  nameLabel: 'Board 이름',                             // existing
-  nameInvalid: 'Board 이름을 1~80자로 입력하세요.',     // existing
+  namePlaceholder: '보드 이름',                       // existing (new Board window)
+  nameLabel: '보드 이름',                             // existing
+  nameInvalid: '보드 이름을 1~80자로 입력하세요.',     // existing
   saveFailed: '저장하지 못했습니다. 다시 시도하세요.',    // existing wording, shortened
   pathSeparator: ' › ',                                // [new] symbol only, from the owner's example 'A사 › 전산'
   pathEllipsis: '…',                                   // [new] symbol only, marks the dropped top of a long path

@@ -425,12 +425,20 @@ test('renderDeskHistoryPanel: e2b63a57 reproduces nullnull while current fixes i
         baseHarness.renderDeskHistoryPanel('restore');
         curHarness.renderDeskHistoryPanel('restore');
 
+        // Apply exact Z-C5b D2-3 Option A delta onto base snapshot so every other byte stays strictly locked.
+        const applyDeskHistoryD2Delta = (str) => str.replace(
+          'Desk가 저장될 때마다 시점이 남습니다. 시점을 골라 미리 보고, 되돌리거나 지금 작업에 합칠 수 있습니다.',
+          '책상이 저장될 때마다 시점이 남습니다. 시점을 골라 미리 보고, 되돌리거나 지금 작업에 합칠 수 있습니다.',
+        );
+        const mapNodeText = (node, fn) => (node.type === 'text'
+          ? { ...node, value: fn(node.value) }
+          : { ...node, children: node.children.map((c) => mapNodeText(c, fn)) });
         assert.deepEqual(
           serializeNode(curHarness.panel),
-          serializeNode(baseHarness.panel),
+          mapNodeText(serializeNode(baseHarness.panel), applyDeskHistoryD2Delta),
           `renderDeskHistoryPanel DOM must match ${revName} (confirming=${confirming}, drawerReuse=${drawerReuse})`,
         );
-        assert.equal(curHarness.panel.textContent, baseHarness.panel.textContent);
+        assert.equal(curHarness.panel.textContent, applyDeskHistoryD2Delta(baseHarness.panel.textContent));
       }
     }
   }
@@ -621,12 +629,25 @@ test('renderBoardHistoryPanel: e2b63a57 reproduces nullnull while current fixes 
       baseHarness.renderBoardHistoryPanel('revert');
       curHarness.renderBoardHistoryPanel('revert');
 
+      // Apply exact Z-C5b D2-1/D3-8 Option A deltas onto base snapshot so every other byte stays strictly locked.
+      const applyBoardHistoryD2D3Delta = (str) => str
+        .replace(
+          '저장할 때마다 버전이 남습니다. 예전 버전으로 되돌려도 새 버전으로 저장되어 지금 버전이 지워지지 않습니다.',
+          '저장할 때마다 버전이 남습니다. 예전 버전으로 되돌려도 새 버전으로 저장되어 지금 버전이 삭제되지 않습니다.',
+        )
+        .replace(
+          '열려 있는 이 Board의 저장하지 않은 변경은 반영되지 않습니다.',
+          '열려 있는 이 보드의 저장하지 않은 변경은 반영되지 않습니다.',
+        );
+      const mapNodeText = (node, fn) => (node.type === 'text'
+        ? { ...node, value: fn(node.value) }
+        : { ...node, children: node.children.map((c) => mapNodeText(c, fn)) });
       assert.deepEqual(
         serializeNode(curHarness.panel),
-        serializeNode(baseHarness.panel),
+        mapNodeText(serializeNode(baseHarness.panel), applyBoardHistoryD2D3Delta),
         `renderBoardHistoryPanel DOM must match e2b63a57 (confirming=${confirming}, dirty=${dirty})`,
       );
-      assert.equal(curHarness.panel.textContent, baseHarness.panel.textContent);
+      assert.equal(curHarness.panel.textContent, applyBoardHistoryD2D3Delta(baseHarness.panel.textContent));
     }
   }
 }));

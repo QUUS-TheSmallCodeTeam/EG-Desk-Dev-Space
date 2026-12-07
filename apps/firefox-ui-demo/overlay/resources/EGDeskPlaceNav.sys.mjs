@@ -9,7 +9,7 @@ export const PLACE_ID_PREFIX = 'place:';
 
 // Words people see (not approved yet). The wording follows the left rail's 'Board X로 이동' with the particle matched to the last sound.
 export const PLACE_NAV_TEXT = Object.freeze({
-  goPrefix: 'Board ',
+  goPrefix: '보드 ',
   goSuffix: ' 이동',
 });
 
@@ -43,7 +43,8 @@ export function withRo(word) {
 
 /** 'Board 전산으로 이동' (the rail's wording, particle matched). */
 export function boardGoLabel(title) {
-  const name = typeof title === 'string' && title.trim() ? title.trim() : 'Board';
+  const name = typeof title === 'string' ? title.trim() : '';
+  if (!name) return `${withRo(PLACE_NAV_TEXT.goPrefix.trim())}${PLACE_NAV_TEXT.goSuffix}`;
   return `${PLACE_NAV_TEXT.goPrefix}${withRo(name)}${PLACE_NAV_TEXT.goSuffix}`;
 }
 

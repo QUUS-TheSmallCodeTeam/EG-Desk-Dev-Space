@@ -51,12 +51,12 @@ test('screen decisions: the room Board comes first even from the right panel; a 
   assert.equal(BT.turnOriginBoard({ on: true, thread: { type: 'dm', boundBoardId: 'a' }, cardBoardId: 'c' }), 'c')
   assert.equal(BT.turnOriginBoard({ on: false, thread: room, cardBoardId: 'c' }), 'c')
   const titles = { a: 'A사 Board' }
-  assert.deepEqual(BT.boardBindChip(room, titles, true), { label: 'A사 Board', title: 'A사 Board에 묶인 Board Thread입니다. 눌러서 다른 Board로 바꾸거나 풀 수 있습니다', bound: true, boardId: 'a' })
+  assert.deepEqual(BT.boardBindChip(room, titles, true), { label: 'A사 Board', title: 'A사 Board에 묶인 보드 스레드입니다. 눌러서 다른 보드로 바꾸거나 풀 수 있습니다', bound: true, boardId: 'a' })
   assert.equal(BT.boardBindChip({ type: 'group' }, titles, true).label, BT.BOARD_BIND_TEXT.chipNone)
   assert.equal(BT.boardBindChip({ type: 'group', boundBoardId: 'gone' }, titles, true).label, BT.BOARD_BIND_TEXT.chipUnknown)
   assert.equal(BT.boardBindChip(room, titles, false), null)
   assert.equal(BT.boardBindChip({ type: 'dm' }, titles, true), null)
-  assert.equal(BT.boardListLabel(room, titles, true), 'Board · A사 Board')
+  assert.equal(BT.boardListLabel(room, titles, true), '보드 · A사 Board')
   assert.equal(BT.boardListLabel(room, titles, false), null)
   assert.equal(BT.boardListLabel({ type: 'group', boundBoardId: 'gone' }, titles, true), null)
   const choices = BT.boardBindChoices(room, { a: 'A사 Board', b: '전산' })
@@ -78,7 +78,7 @@ test('Board menu: the Board Thread already bound is opened (newest first), none 
   assert.equal(BT.boardThreadForBoard(threads, 'zz'), null)
   assert.equal(BT.boardThreadForBoard(threads, 'a', false), null)
   assert.equal(BT.boardThreadForBoard(threads, null), null)
-  assert.equal(BT.BOARD_BIND_TEXT.newThreadTitle('A사'), 'A사 Board 대화')
+  assert.equal(BT.BOARD_BIND_TEXT.newThreadTitle('A사'), 'A사 보드 대화')
 })
 
 test('new Board Thread title: a Board whose name already ends in the word Board is named once (the rule of boardWord)', async () => {
@@ -87,11 +87,13 @@ test('new Board Thread title: a Board whose name already ends in the word Board 
   assert.equal(title('물류 board'), '물류 board 대화')
   assert.equal(title('물류 BOARD  '), '물류 BOARD 대화')
   assert.equal(title('Dashboard'), 'Dashboard 대화', 'the same rule as boardWord: the name ends in the word')
-  assert.equal(title('Board 물류'), 'Board 물류 Board 대화', 'only the end of the name counts')
-  assert.equal(title('물류'), '물류 Board 대화')
-  assert.equal(title('A사'), 'A사 Board 대화')
+  assert.equal(title('Board 물류'), 'Board 물류 보드 대화', 'only the end of the name counts')
+  assert.equal(title('물류'), '물류 보드 대화')
+  assert.equal(title('A사'), 'A사 보드 대화')
+  assert.equal(title('물류 보드'), '물류 보드 대화')
+  assert.equal(title('보드'), '보드 대화')
   const { boardWord } = await import('./egdesk-board-membership-talk.mjs')
-  for (const name of ['물류 Board', '물류 board', 'Dashboard', 'Board 물류', '물류', 'A사', '보드']) {
+  for (const name of ['물류 Board', '물류 board', 'Dashboard', 'Board 물류', '물류', 'A사']) {
     assert.equal(title(name) === `${name} 대화`, boardWord(name) === name, name)
   }
 })

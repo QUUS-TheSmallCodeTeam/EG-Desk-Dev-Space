@@ -334,14 +334,14 @@ test('memo badge: exact target View display text is local-only; Agent label and 
   assert.equal(badge.textContent, `📎 ${title.textContent}`, 'read the current display, not a cached/source title');
   title.textContent = '   ';
   api.syncMemoCardPosition(root);
-  assert.equal(badge.textContent, '📎 Browser', 'no display title falls back to the View type, not private metadata');
+  assert.equal(badge.textContent, '📎 브라우저', 'no display title falls back to the View type, not private metadata');
   const agentAfter = Memo.memoAskDraft(memo, { agentId: 'rio', target: api.memoTargetLabel(memo) });
   assert.deepEqual(agentAfter, agentBefore, 'badge-only titles never expand Agent messages or shared context');
   assert.equal(root._memoRecord.anchor.cardId, 'target-a', 'display text never becomes an identity lookup');
   for (const [kind, selector, fallback] of [
-    ['chat', '.egd-chat-card-title', 'Chat'], ['file', '.egd-file-card-title', '파일'],
-    ['terminal', '.egd-terminal-title', 'Terminal'], ['settings', '.egd-settings-title', '설정'],
-    ['ontology', '.egd-ontology-title', '온톨로지'], ['input-evidence', '.egd-desk-window-identity strong', '자료'],
+    ['chat', '.egd-chat-card-title', '대화'], ['file', '.egd-file-card-title', '파일'],
+    ['terminal', '.egd-terminal-title', '터미널'], ['settings', '.egd-settings-title', '설정'],
+    ['ontology', '.egd-ontology-title', '기억 지도'], ['input-evidence', '.egd-desk-window-identity strong', '자료'],
     ['result', '.egd-result-card-title', '결과'],
   ]) {
     card.dataset.deskWindowKind = kind;
@@ -357,7 +357,7 @@ test('memo badge: exact target View display text is local-only; Agent label and 
     card.dataset.deskWindowKind = kind;
     card.querySelector = () => { throw new Error('Unknown kinds cannot query arbitrary metadata'); };
     api.syncMemoCardPosition(root);
-    assert.equal(badge.textContent, '📎 창');
+    assert.equal(badge.textContent, '📎 카드');
   }
   nodes.delete('target-a');
   scope.memoAnchorCandidates = () => [];

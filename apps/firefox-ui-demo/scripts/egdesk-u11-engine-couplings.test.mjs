@@ -92,7 +92,7 @@ test('A7 fork: a room on profile B can be forked with the default signed out; no
   const fork = (thread, auth, engines) => ChatState.chatForkAvailability(thread, { connected: true, auth, capabilities: ['fork'], engines })
   assert.equal(fork(b, { isLoggedIn: false }, context.engines).available, true)
   assert.equal(fork(b, signedIn('c@example.test'), context.engines).available, true, 'another default account does not matter')
-  assert.deepEqual(fork(b, { isLoggedIn: false }, enginesRows({ slotSignedIn: false })), { available: false, reason: '코덱스에 연결해 로그인하면 분기할 수 있습니다.' })
+  assert.deepEqual(fork(b, { isLoggedIn: false }, enginesRows({ slotSignedIn: false })), { available: false, reason: 'Codex에 연결해 로그인하면 분기할 수 있습니다.' })
   assert.deepEqual(fork(b, signedIn('a@example.test'), enginesRows({ slotAccount: 'z@example.test' })), { available: false, reason: '지금 로그인한 계정의 대화인지 확인한 뒤 분기할 수 있습니다.' })
   assert.equal(fork(d, signedIn('a@example.test'), context.engines).available, true)
   assert.equal(fork(d, { isLoggedIn: false }, context.engines).available, false)

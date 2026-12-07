@@ -5,9 +5,11 @@
 // reachable (title attribute and the "저장된 참조 보기" fold). Pure: no DOM, no timers, no globals. The surface calls
 // restoreCardView only while the look is on; off never reaches this file.
 
+import { CARD_KIND_LABELS } from './EGDeskDockLayout.sys.mjs';
+
 /** Every new word this lane shows. Approval pending. */
 export const RESTORE_CARD_TEXT = Object.freeze({
-  identityMissing: '원래 로그인 공간을 찾지 못해, 다른 공간으로 대신 열지 않았습니다.',
+  identityMissing: '원래 분리 환경을 찾지 못해, 다른 환경으로 대신 열지 않았습니다.',
   addressMissing: '저장된 주소가 없어 열지 못했습니다.',
   fileMissing: '파일을 찾지 못했습니다. 원래 자리에 돌려놓고 다시 확인하세요.',
   terminalEnded: '이전 터미널 연결은 이어지지 않았습니다. 이전 명령은 다시 실행하지 않습니다.',
@@ -96,7 +98,9 @@ export function restoreCardTitle(record, { max = RESTORE_CARD_TITLE_MAX } = {}) 
   const saved = [record?.title, record?.runtimeState?.title, ref.title].map(text).find(Boolean) || '';
   // A saved title that is itself an address (a page that never got a title) is read as an address.
   const savedIsAddress = /^[a-z][a-z0-9+.-]*:\/\//i.test(saved);
-  const title = saved && !savedIsAddress ? cut(saved, max) : where.short || (savedIsAddress ? readableAddress(saved, { max }).short : '') || text(record?.type) || RESTORE_CARD_TEXT.untitled;
+  const rawType = text(record?.type);
+  const typeLabel = CARD_KIND_LABELS[rawType.toLowerCase()] || rawType;
+  const title = saved && !savedIsAddress ? cut(saved, max) : where.short || (savedIsAddress ? readableAddress(saved, { max }).short : '') || typeLabel || RESTORE_CARD_TEXT.untitled;
   return { title, full: where.full || (savedIsAddress ? readableAddress(saved).full : '') };
 }
 

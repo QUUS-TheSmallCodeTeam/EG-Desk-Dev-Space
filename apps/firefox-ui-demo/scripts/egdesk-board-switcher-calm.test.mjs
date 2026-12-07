@@ -290,7 +290,7 @@ test('calm on: the closed popup shows only switch, search and 새 Board; the res
   // closed: header has 새 Board + (...) only, one search field, three rows
   const head = panel.querySelector('.egd-agenda-switch-head');
   const headButtons = head.querySelectorAll('button');
-  assert.deepEqual(headButtons.map(b => b.getAttribute('aria-label')).sort(), [on.copy.moreAria, '새 Board'].sort());
+  assert.deepEqual(headButtons.map(b => b.getAttribute('aria-label')).sort(), [on.copy.moreAria, '새 보드'].sort());
   assert.equal(panel.querySelectorAll('.egd-agenda-switch-search-input').length, 1);
   assert.equal(panel.querySelectorAll('.egd-agenda-switch-row').length, 3);
   for (const hidden of ['[data-testid="board-save"]', '[data-testid="desk-fast-arrange"]', '[data-testid="joint-hub"]', '.egd-agenda-switch-filter', '.egd-agenda-switch-trash-toggle']) {
@@ -318,7 +318,7 @@ test('calm on: the closed popup shows only switch, search and 새 Board; the res
   assert.equal(drawer.querySelectorAll('.egd-agenda-switch-filter').length, 4);
 
   // nothing lost: the opened popup holds every control of the original (with row open upgraded from nested div[role=button] to sibling button), plus only (...)
-  const normRowIdent = id => id.replace(/^div\|board-open\|\|\|/, 'button|board-open|||').replace(/\|egd-agenda-switch-row(?:\s+egd-agenda-switch-row-current)?$/, '|').replace(/\|$/, '|').replace(/^input\|\|\|\|\|/, 'input||||Board 검색…|');
+  const normRowIdent = id => id.replace(/^div\|board-open\|\|\|/, 'button|board-open|||').replace(/\|egd-agenda-switch-row(?:\s+egd-agenda-switch-row-current)?$/, '|').replace(/\|$/, '|').replace(/^input\|\|\|\|\|/, 'input||||보드 검색…|');
   const normOff = offIdents.map(normRowIdent).sort();
   const normOn = topLevelIdents(open).map(normRowIdent).sort();
   const extra = normOn.filter(id => !normOff.includes(id));
@@ -592,16 +592,26 @@ test('off with the capability on but the look off: no class, no rebuild, no DOM 
   assert.equal(doc.documentElement.classList.contains('egd-board-switcher-calm'), false);
 });
 
+function normBaseCopy(html) {
+  return html
+    .replaceAll('<div class="egd-agenda-switch-title">Board</div>', '<div class="egd-agenda-switch-title">보드</div>')
+    .replaceAll('선택한 Board 저장', '현재 보드 저장')
+    .replaceAll('새 Board', '새 보드')
+    .replaceAll('지금 책상 빠른 정리…', '책상 빠른 정리')
+    .replaceAll('Board 검색...', '보드 검색…')
+    .replaceAll('이 Board를 Board 목록으로 되돌립니다', '이 보드를 보드 목록으로 되돌립니다')
+    .replace(/aria-label="Board ([^"]+?) (열기|이름 변경|복제|삭제|복구|완전히 삭제)"/g, 'aria-label="보드 $1 $2"');
+}
+
 test('transitions: on adds the root class and rebuilds an open popup; off removes class, attributes and drawer and the popup equals the original again; later off calls touch nothing', needsGit, () => {
   const { doc, touched, real } = countingDocument();
   const h = makeHarness(CAND_JS, { cap: false, doc });
   const baseH = makeHarness(BASE_JS, { cap: false });
-  const normBaseCopy = html => html.replaceAll('선택한 Board 저장', '현재 Board 저장').replaceAll('Board 검색...', 'Board 검색…');
   const baseSerial = normBaseCopy(serialize(baseH.open()));
 
   const panel = h.open();
   const offSerial = serialize(panel);
-  assert.equal(offSerial, baseSerial, 'flag off: popup equals B (with Z-C5 D1-4/D5-2 copy)');
+  assert.equal(offSerial, baseSerial, 'flag off: popup equals B (with Z-C5/Z-C5b copy)');
   const enabled = h.field({ capabilities: { boardSwitcherCalm: true } });
   assert.deepEqual(enabled, { boardSwitcherCalmUi: true });
   Object.assign(h.state.codex, enabled);
@@ -681,10 +691,18 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
   for (const [name, first] of base) {
     if (!cand.has(name)) continue;
     compared += 1;
-    // D4b changes only the documented default on this pinned comment, not its location.
+    // D4b and Z-C5b Option A change only documented comment/copy literals on these pinned lines, not their location.
     const expected = name === 'spawnBrowserCard'
       ? first.replace('egdesk.perf.staggerBrowserLoad, default off', 'egdesk.perf.staggerBrowserLoad, default on')
-      : first;
+      : name === 'showAgendaTransitionGuard'
+        ? first.replace("title = 'Board',", "title = '보드',")
+        : name === 'cardLabelForViewportRail'
+          ? first.replace("if (!card) return '창';", "if (!card) return '카드';")
+          : name === 'buildMinimapBoardRegion'
+            ? first.replace('${board.title} Board로 이동', '${board.title} 보드로 이동')
+            : name === 'buildPresetBag'
+              ? first.replace("'aria-label': 'Desk 도구',", "'aria-label': '책상 도구',")
+              : first;
     assert.equal(cand.get(name), expected, `${name} keeps its first body line`);
   }
   assert.ok(compared > 500, `functions compared: ${compared}`);
@@ -776,11 +794,10 @@ test('off path (run): the original popup drawn by B and by the candidate with th
     base.render(base.panel); cand.render(cand.panel);
     assert.equal(serialize(cand.panel), serialize(base.panel), `scenario ${sc.name} (redraw)`);
   }
-  // even with the capability on, the look off draws B's popup (with Z-C5 D1-4/D5-2 copy)
+  // even with the capability on, the look off draws B's popup (with Z-C5/Z-C5b copy)
   const lookOff = makeHarness(CAND_JS, { cap: true, look: false });
   const base = makeHarness(BASE_JS, { cap: false });
   lookOff.open(); base.open();
-  const normBaseCopy = html => html.replaceAll('선택한 Board 저장', '현재 Board 저장').replaceAll('Board 검색...', 'Board 검색…');
   assert.equal(serialize(lookOff.panel), normBaseCopy(serialize(base.panel)), 'look off');
 });
 
@@ -807,10 +824,10 @@ test('isolated browser: native Tab and arrows, pointer reveal, full label, solid
   await gecko.exec(`var ENTRIES=${JSON.stringify(ENTRIES)}, TRASHED=${JSON.stringify(TRASHED)};
     var assert={ok(x){if(!x) throw Error('missing fixture function')}};
     var compileFunction=(body,params)=>new Function(...params,body);
-    ${extractBlock} ${extractFn} ${makeHarness}
+    ${extractBlock} ${extractFn} ${makeHarness} ${normBaseCopy}
     var build=(src,cap)=>makeHarness(src,{doc:document,windowStub:window,cap});
     var css=document.createElement('style'); css.textContent=${JSON.stringify(CAND_CSS)}; document.head.append(css);
-    var base=build(${JSON.stringify(snippet(BASE_JS))},false); base.open(); var baseline=base.panel.outerHTML.replaceAll('선택한 Board 저장','현재 Board 저장').replaceAll('Board 검색...','Board 검색…'); base.panel.remove();
+    var base=build(${JSON.stringify(snippet(BASE_JS))},false); base.open(); var baseline=normBaseCopy(base.panel.outerHTML); base.panel.remove();
     var h=build(${JSON.stringify(snippet(CAND_JS))},false); h.open();
     var panel=h.panel, q=s=>panel.querySelector(s), root=document.documentElement;
     var mo=new MutationObserver(()=>{}); mo.observe(root,{attributes:true,childList:true,subtree:true,characterData:true});

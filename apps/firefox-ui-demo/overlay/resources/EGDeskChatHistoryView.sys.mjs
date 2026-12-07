@@ -2,9 +2,9 @@
 // badge (Agent DM / Board Thread) and the '새 메시지' button rule. Pure: the
 // surface passes times and ids in and draws what comes back.
 
-const KIND_VIEWS = Object.freeze({
+export const KIND_VIEWS = Object.freeze({
   dm: Object.freeze({ kind: 'dm', label: 'Agent DM', createLabel: '새 Agent DM', title: 'Agent 하나와 나누는 개인 대화' }),
-  group: Object.freeze({ kind: 'group', label: 'Board Thread', createLabel: '새 Board Thread', title: 'Board에서 여러 Agent와 함께 쓰는 대화' }),
+  group: Object.freeze({ kind: 'group', label: '보드 스레드', createLabel: '새 보드 스레드', title: '보드에서 여러 Agent와 함께 쓰는 대화' }),
 });
 export const THREAD_KIND_VIEWS = KIND_VIEWS;
 

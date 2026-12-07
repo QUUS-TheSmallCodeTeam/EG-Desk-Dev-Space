@@ -33,14 +33,14 @@ export const PROGRESSIVE_DISCLOSURE_COPY = Object.freeze({
   escapeCollapseLabel: '기본 도구만 간결히 보기',
   escapeAllOpenDetail: '모두 열림',
   escapeCountSuffix: '열림',
-  escapeExpandTitle: '터미널, 개발(IDE), 온톨로지, 엔진 설정, 진단 도구를 한 번에 엽니다',
+  escapeExpandTitle: '터미널, 개발(IDE), 기억 지도, 엔진 설정, 진단 도구를 한 번에 엽니다',
   escapeCollapseTitle: '사용 단계에 맞춰 필요한 도구부터 차례로 보여 줍니다',
   escapeAriaLabel: '고급 도구 표시 전환',
   groupLabels: Object.freeze({
     workspaceTools: '작업 확장 도구',
     engineControl: 'AI 엔진 선택',
-    ontologyMap: '온톨로지 기억 맵',
-    diagnosticsDebug: '진단 · 디버그 보기',
+    ontologyMap: '기억 지도',
+    diagnosticsDebug: '진단 서랍',
   }),
 });
 

@@ -350,7 +350,7 @@ test('I-1..I-9 single-source constants, frozen invariants, and runtime delegatio
   assert.strictEqual(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.runtime.statusLabels.loginRequired, ChatState.COMMON_STATUS_COPY.loginRequired);
   assertBytesEqual(
     FirstRun.FIRST_RUN_CALM_ONBOARDING_COPY.unlockLive.ontologyMap,
-    `${ProgressiveDisclosure.PROGRESSIVE_DISCLOSURE_COPY.groupLabels.ontologyMap}이 열렸습니다`,
+    `${ProgressiveDisclosure.PROGRESSIVE_DISCLOSURE_COPY.groupLabels.ontologyMap}가 열렸습니다`,
     'I-6',
   );
 

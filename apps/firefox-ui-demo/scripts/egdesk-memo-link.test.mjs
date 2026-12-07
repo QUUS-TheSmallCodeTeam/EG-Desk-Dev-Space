@@ -188,7 +188,7 @@ test('memo sync is quiet: repeating it with nothing changed rewrites no text, so
   const api = Function(...Object.keys(scope), `let memoRelink = null;\n${surfaceFunction('syncMemoCardPosition')}\n${surfaceFunction('syncMemoLinkUi')}\nreturn { syncMemoCardPosition, syncMemoLinkUi };`)(...Object.values(scope));
   const sync = () => { api.syncMemoCardPosition(root); api.syncMemoLinkUi(root); };
   sync();
-  assert.deepEqual([root.dataset.memoAnchor, badge.textContent, root._memoMissing.row.hidden], ['attached', '📎 창', true]);
+  assert.deepEqual([root.dataset.memoAnchor, badge.textContent, root._memoMissing.row.hidden], ['attached', '📎 카드', true]);
   writes.length = 0;
   sync();
   assert.deepEqual(writes, [], 'an unchanged attached memo writes nothing');
@@ -371,8 +371,8 @@ test('memo 답 기다리는 중: the pending row shows the elapsed time and [Cha
   const pendingRow = render.slice(render.indexOf("class: 'egd-memo-ask-pending'"), render.indexOf("'기다리지 않기'"));
   assert.match(pendingRow, /MemoState\.memoWaitLabel\(ask\.askedAt, now\)/);
   assert.match(pendingRow, /class: 'egd-memo-ask-elapsed'[^\n]*datetime: new Date\(ask\.askedAt\)\.toISOString\(\)/);
-  assert.match(pendingRow, /class: 'egd-memo-ask-open'[^\n]*title: '이 질문을 보낸 Chat 대화를 엽니다\.'/);
-  assert.match(pendingRow, /openMemoAskInChat\(ask\); \} \}, 'Chat에서 보기'\)/);
+  assert.match(pendingRow, /class: 'egd-memo-ask-open'[^\n]*title: '이 질문을 보낸 대화를 엽니다\.'/);
+  assert.match(pendingRow, /openMemoAskInChat\(ask\); \} \}, '대화에서 보기'\)/);
   // [Chat에서 보기] opens the conversation the question went out in, else that Agent's room, and says so when neither is left.
   const opened = [], notices = [];
   const threads = [{ id: 'thread-dm', type: 'dm', profileEnabled: true, agentProfileId: 'rio', updatedAt: 5 }, { id: 'thread-asked', type: 'dm', profileEnabled: true, agentProfileId: 'rio', updatedAt: 1 }];

@@ -38,7 +38,7 @@ test('menu: an unknown owner id is treated as no owner, and no open Board says s
   assert.equal(none.empty, NO_OPEN_BOARD_LABEL);
   const stale = membershipMenuItems({ projections: { a: projection('a', 'A') }, ownerId: 'gone' });
   assert.deepEqual(stale.items.map(item => item.action), ['add']);
-  assert.deepEqual(membershipMenuItems({ projections: [projection('x', '  ')] }).items.map(item => item.label), ["'Board'에 넣기"], 'a blank title reads as Board');
+  assert.deepEqual(membershipMenuItems({ projections: [projection('x', '  ')] }).items.map(item => item.label), ["'보드'에 넣기"], 'a blank title reads as 보드');
 });
 
 // ------------------------------------------------------------ suggestion chip
@@ -56,7 +56,7 @@ test('suggestion: only inside a Board region the View does not belong to, never 
   assert.equal(membershipSuggestion({ viewRect: rect(100, 100, 200, 100), regions, projections, quiet: true }), null, 'restoring');
   assert.equal(membershipSuggestion({ viewRect: rect(100, 100, 200, 100), regions, projections: { b: projections.b } }), null, 'a region without a live projection');
   assert.equal(membershipSuggestion({ viewRect: rect(100, 100, 200, 100), regions, projections, point: { x: 1200, y: 50 } }).projectionId, 'b', 'the pointer decides when given');
-  assert.deepEqual(suggestionCopy({}), { message: "'Board'에 넣을까요?", accept: '넣기', decline: '아니요' });
+  assert.deepEqual(suggestionCopy({}), { message: "'보드'에 넣을까요?", accept: '넣기', decline: '아니요' });
 });
 
 // -------------------------------------------------------- membership patches

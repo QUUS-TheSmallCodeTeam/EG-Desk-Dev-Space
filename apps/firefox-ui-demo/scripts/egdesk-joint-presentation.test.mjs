@@ -88,8 +88,8 @@ test('overview and designated focus compute ghost camera frame and do not commit
   api.open('board'); assert.equal(api.undo(),true); assert.deepEqual(scene,initial);
 });
 
-const EMPTY_DESK_NOTICE = '정리 조건을 충족하는 공동 보드 자료나 이 기기에 저장된 개인 메모가 없습니다. 브라우저·채팅·터미널 창은 자동 정리 대상이 아닙니다.';
-const DESK_HELP = '공동 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 기기에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·채팅·터미널 창은 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면의 시점과 배치에만 반영됩니다. 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.';
+const EMPTY_DESK_NOTICE = '정리 조건을 충족하는 공유 보드 자료나 이 컴퓨터에 저장된 개인 메모가 없습니다. 브라우저·대화·터미널 카드는 자동 정리 대상이 아닙니다.';
+const DESK_HELP = '공유 보드에서 열람 권한이 있어 화면에 표시된 자료와 이 컴퓨터에 저장된 개인 메모 중 정리 조건을 충족하는 항목만 대상입니다. 브라우저·대화·터미널 카드는 자동으로 정리하지 않습니다. 점선은 미리보기이며, 적용은 내 화면 위치와 배치에만 반영됩니다. 외부 사진 추천은 선택 사항입니다. 사진을 확인하고 별도로 전송을 승인해야 외부로 보냅니다.';
 const BOARD_HELP = '캔버스의 점선은 미리보기입니다. 적용해도 다른 사람의 화면은 바뀌지 않습니다.';
 
 // Synthetic element tree and status stub only: no layout engine, photo capture or HTTP.

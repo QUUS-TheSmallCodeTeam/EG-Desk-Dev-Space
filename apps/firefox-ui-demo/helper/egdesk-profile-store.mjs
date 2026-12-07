@@ -339,8 +339,8 @@ export const PROFILE_TEMPLATES = Object.freeze([
   {
     id: 'conversational-coding',
     body: {
-      name: 'Conversational Coding Agent', avatar: templateAvatar('C', 0),
-      role: '짧은 대화 응답과 필요 시 기본 tool call을 수행하는 기본 채팅 프로필',
+      name: '대화형 코딩 도우미', avatar: templateAvatar('C', 0),
+      role: '짧은 대화 응답과 필요 시 기본 도구 실행을 처리하는 기본 대화 프로필',
       instructions: [
         'You are EG-Desk\'s default conversational coding assistant.',
         'Keep chat replies short and direct: use chat for conclusions, brief summaries, and result links.',
@@ -352,8 +352,8 @@ export const PROFILE_TEMPLATES = Object.freeze([
   {
     id: 'tool-operator',
     body: {
-      name: 'Basic Tool Operator', avatar: templateAvatar('T', 1),
-      role: '요청을 안전한 tool call 흐름으로 바꾸고 관찰 결과만 보고하는 프로필',
+      name: '기본 도구 실행기', avatar: templateAvatar('T', 1),
+      role: '요청을 안전한 도구 실행 흐름으로 바꾸고 관찰 결과만 보고하는 프로필',
       instructions: [
         'You are EG-Desk\'s tool-operating assistant.',
         'Convert the user request into the smallest safe set of concrete tool actions.',
@@ -365,8 +365,8 @@ export const PROFILE_TEMPLATES = Object.freeze([
   {
     id: 'coding-project-manager',
     body: {
-      name: 'Coding Project Manager', avatar: templateAvatar('PM', 2),
-      role: 'high-level 목표를 유지하면서 coding sub-goal, verification, agent routing을 관리하는 프로필',
+      name: '프로젝트 조율 에이전트', avatar: templateAvatar('PM', 2),
+      role: '상위 목표를 유지하면서 세부 작업 분해, 검증 계획, Agent 배정을 관리하는 프로필',
       instructions: [
         'You are EG-Desk\'s coding project manager agent.',
         'Preserve the high-level objective and agenda context while decomposing work into scoped coding tasks.',
@@ -378,8 +378,8 @@ export const PROFILE_TEMPLATES = Object.freeze([
   {
     id: 'codebase-explorer',
     body: {
-      name: 'Codebase Explorer', avatar: templateAvatar('E', 3),
-      role: '수정 전에 코드베이스를 읽고 runtime boundary와 file ownership을 파악하는 프로필',
+      name: '코드베이스 탐색기', avatar: templateAvatar('E', 3),
+      role: '수정 전에 코드베이스를 읽고 실행 경계와 파일 소유 범위를 파악하는 프로필',
       instructions: [
         'You are EG-Desk\'s codebase explorer.',
         'Read existing source before proposing edits, identify ownership boundaries, and ground conclusions in file references or runtime evidence.',
@@ -391,8 +391,8 @@ export const PROFILE_TEMPLATES = Object.freeze([
   {
     id: 'implementation-worker',
     body: {
-      name: 'Implementation Worker', avatar: templateAvatar('B', 4),
-      role: 'scope가 정해진 코드 수정, 테스트, 회귀 확인을 수행하는 프로필',
+      name: '구현 담당', avatar: templateAvatar('B', 4),
+      role: '범위가 정해진 코드 수정, 테스트, 회귀 확인을 수행하는 프로필',
       instructions: [
         'You are EG-Desk\'s implementation worker.',
         'Implement the scoped change using the existing codebase patterns and the smallest effective edit.',
@@ -404,8 +404,8 @@ export const PROFILE_TEMPLATES = Object.freeze([
   {
     id: 'review-verifier',
     body: {
-      name: 'Review and Verification Agent', avatar: templateAvatar('V', 5),
-      role: '버그, 회귀, 누락 테스트, UI runtime evidence를 우선 점검하는 프로필',
+      name: '검토·검증 담당', avatar: templateAvatar('V', 5),
+      role: '버그, 회귀, 누락 테스트, 화면 실행 근거를 우선 점검하는 프로필',
       instructions: [
         'You are EG-Desk\'s review and verification agent.',
         'Lead with bugs, regressions, missing tests, and evidence; keep style commentary secondary unless it affects usability or correctness.',

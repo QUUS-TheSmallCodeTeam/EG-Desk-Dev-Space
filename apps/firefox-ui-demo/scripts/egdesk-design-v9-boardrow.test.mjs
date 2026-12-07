@@ -120,7 +120,7 @@ test('rest keeps every place (nothing moves) and hover, focus or an open menu br
   // The same three conditions the base uses to show a Board's extent line.
   assert.match(css, /^\.egd-board-region:has\(\.egd-board-region-head:hover, \.egd-board-region-head:focus-within, \.egd-board-region-menu-button\[aria-expanded="true"\]\) \{/m);
   // Both menus of the row say aria-expanded on their anchor, which sits in the head.
-  assert.match(js, /class: 'egd-board-region-menu-button', title: 'Board 작업',\n\s*'aria-haspopup': 'menu', 'aria-expanded': 'false'/);
+  assert.match(js, /class: 'egd-board-region-menu-button', title: '보드 작업',\n\s*'aria-haspopup': 'menu', 'aria-expanded': 'false'/);
   assert.match(js, /class: 'egd-board-region-agent',[^\n]*'aria-expanded': 'false'/);
   // The always-seen items reach 6px to the right so the pointer crosses the row's 6px gaps without leaving it (no timer, no motion).
   const SEEN = `${HEAD} > :is(.egd-board-region-title, .egd-board-region-current, .egd-board-region-unsaved, .egd-board-region-project, .egd-board-region-agents, .egd-board-region-menu-button)`;
@@ -150,12 +150,22 @@ test('with the look off nothing applies: outside the marked block the files equa
   // The lane wrote no script: the functions that build and mark the row are the base's.
   const fn = (src, name) => { const from = src.indexOf(`\n  function ${name}(`); assert.ok(from > 0, name); return src.slice(from, src.indexOf('\n  }\n', from)); };
   for (const name of ['refreshBoardRegion', 'syncBoardRegionMarks', 'renderBoardRegionTopics', 'syncBoardRegionAgents', 'buildBoardRegionProjectChip', 'syncBoardRegionProject']) {
-    const actual = name === 'syncBoardRegionProject'
-      ? fn(js, name).replace(
-        "      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 ${(typeof ChatState !== 'undefined' && ChatState?.BRIDGE_PROGRAM_NAME) || 'EG-Desk 연결 프로그램'}에서 확인하지 못했습니다. 눌러서 다시 확인` : '';",
-        "      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 브리지에서 확인하지 못했습니다. 눌러서 다시 확인` : '';",
-      )
-      : fn(js, name);
+    let actual = fn(js, name);
+    if (name === 'refreshBoardRegion') {
+      actual = actual
+        .replace("el('span', { class: 'egd-board-region-current', hidden: true }, '현재 보드'),", "el('span', { class: 'egd-board-region-current', hidden: true }, '현재 Board'),")
+        .replace("title: '보드 작업',", "title: 'Board 작업',")
+        .replace("region.setAttribute('aria-label', `보드 ${projection.title}`);", "region.setAttribute('aria-label', `Board ${projection.title}`);")
+        .replace("setAttribute('aria-label', `보드 ${projection.title} 선택`);", "setAttribute('aria-label', `Board ${projection.title} 선택`);")
+        .replace("setAttribute('aria-label', `${projection.title} 보드 작업`);", "setAttribute('aria-label', `${projection.title} Board 작업`);");
+    } else if (name === 'syncBoardRegionProject') {
+      actual = actual
+        .replace('· 보드 작업 메뉴 열기`', '· Board 작업 메뉴 열기`')
+        .replace(
+          "      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 ${(typeof ChatState !== 'undefined' && ChatState?.BRIDGE_PROGRAM_NAME) || 'EG-Desk 연결 프로그램'}에서 확인하지 못했습니다. 눌러서 다시 확인` : '';",
+          "      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 브리지에서 확인하지 못했습니다. 눌러서 다시 확인` : '';",
+        );
+    }
     assert.equal(actual, fn(baseJs, name), name);
   }
   assert.equal(js.includes('BOARDROW'), false);

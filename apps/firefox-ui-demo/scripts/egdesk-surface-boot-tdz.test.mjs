@@ -713,7 +713,7 @@ test('eg-desk-surface.uc.js top-level IIFE boots cleanly in mock ChromeUtils/win
   assert.equal(initialThreads.length, 1);
   assert.equal(initialThreads[0].subtitle, 'Agent DM · Codex');
   assert.equal(result.probe.buildThreadSubtitle('dm', ['나', '도우미']), 'Agent DM · 도우미');
-  assert.equal(result.probe.buildThreadSubtitle('group', ['나', 'A', 'B']), 'Board Thread · 멤버 3명');
+  assert.equal(result.probe.buildThreadSubtitle('group', ['나', 'A', 'B']), '보드 스레드 · 멤버 3명');
   assert.equal(result.probe.defaultCodexThreads('Agent')[0].subtitle, 'Agent DM · Agent');
 });
 

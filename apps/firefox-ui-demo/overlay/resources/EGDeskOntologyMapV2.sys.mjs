@@ -34,7 +34,7 @@ export const ONTOLOGY_SHARED_COPY = Object.freeze({
 });
 
 export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
-  title: '세계 디버그 보기',
+  title: '온톨로지 진단 보기',
   roomFilterLabel: '방 필터',
   allRooms: '전체 방',
   allSubjects: '전체 주체',
@@ -1213,7 +1213,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
 export const ONTOLOGY_HUMAN_NARROW_MAX_WIDTH = 740;
 
 export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
-  debugToggle: '디버그',
+  debugToggle: '진단',
   humanToggle: '기억 보기',
   backToSource: '원래 대화로 가기',
   closeProvenance: '닫기',

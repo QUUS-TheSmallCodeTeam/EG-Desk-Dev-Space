@@ -23,7 +23,7 @@ export const CONTEXT_SUGGEST_UI_COPY = Object.freeze({
   reattachUnavailable: '이 자료는 지금 다시 붙일 수 없습니다. 카드가 열려 있는지 확인해 주세요.',
   neverSuggestTitle: '다음부터 추천하지 않기 · 설정 > 화면·입력에서 되돌릴 수 있습니다',
   hint: '고른 자료만 붙습니다',
-  bulkTitle: '로그인된 페이지·Browser는 빼고 붙입니다',
+  bulkTitle: '로그인된 페이지·브라우저는 빼고 붙입니다',
   failed: '자료 추천을 지금 불러오지 못했습니다. 필요한 자료는 ＋ 첨부로 붙여 주세요.',
   missing: (missing) => `고른 자료 중 ${missing}개는 지금 붙일 수 없어 빼고 붙였습니다.`,
 });
@@ -975,16 +975,16 @@ export function contextCapabilitiesForRequest(thread, auth, sourceIds = [], code
 // Relevance (reasons, score) and permission (requiresConsent, excludedBy) stay
 // separate; card names come from the screen's own cards, never from the helper.
 export const CONTEXT_REASON_TEXT = Object.freeze({
-  explicit: '직접 고른 자료', focused: '지금 보고 있는 카드', activeBoardMember: '지금 Board에 있는 카드',
+  explicit: '직접 고른 자료', focused: '지금 보고 있는 카드', activeBoardMember: '지금 보드에 있는 카드',
   sameCluster: '보고 있는 카드 옆에 모여 있음', visibleLarge: '화면에 크게 보이는 카드', recentlyUsed: '최근 30분 안에 쓴 자료',
 });
-export const CONTEXT_CONSENT_TEXT = '로그인된 페이지·Browser 내용입니다. 직접 확인한 뒤 붙여 주세요.';
+export const CONTEXT_CONSENT_TEXT = '로그인된 페이지·브라우저 내용입니다. 직접 확인한 뒤 붙여 주세요.';
 export const CONTEXT_EXCLUSION_TEXT = Object.freeze({
   otherAccount: '다른 계정의 자료라 붙일 수 없습니다',
   noPermission: '읽을 권한이 없는 자료입니다',
   default: '지금은 붙일 수 없는 자료입니다',
 });
-export const CONTEXT_BOARD_MATCH_TEXT = Object.freeze({ active: '지금 Board', focused: '보고 있는 카드의 Board', visibleArea: '화면에 가장 많이 보이는 Board' });
+export const CONTEXT_BOARD_MATCH_TEXT = Object.freeze({ active: '지금 보드', focused: '보고 있는 카드의 보드', visibleArea: '화면에 가장 많이 보이는 보드' });
 export const CONTEXT_SUGGEST_TITLE = '이것도 붙일까요?';
 // Lane n-v9-composer (canonical look on only): the head of the suggestion area says one short fact instead of a question plus a count. Nothing is attached by it (CTX-03 unchanged).
 export const contextSuggestRestTitle = count => `자료 ${Math.max(0, Math.trunc(Number(count)) || 0)}개 추천`;
@@ -992,7 +992,7 @@ export const CONTEXT_RESOLVER_RECORD_TITLE = '이번에 Agent가 볼 자료 · �
 // The helper keeps a resolution for 15 minutes; an unchosen one is sent only while clearly fresh.
 export const CONTEXT_RESOLUTION_FRESH_MS = 14 * 60 * 1000;
 const CONTEXT_REF = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,191}$/;
-const CONTEXT_KIND_LABEL = Object.freeze({ browser: 'Browser', file: '파일', 'board-element': 'Canvas 요소' });
+const CONTEXT_KIND_LABEL = Object.freeze({ browser: '브라우저', file: '파일', 'board-element': '캔버스 요소' });
 const contextRef = value => typeof value === 'string' && CONTEXT_REF.test(value);
 
 export function normalizeContextResolution(payload) {
@@ -1081,7 +1081,7 @@ export const CONTEXT_RESOLVER_ERROR_COPY = Object.freeze({
   RESOLVER_CHOICE_UNCAPTURED: '고른 자료를 첨부하지 못해 보내지 않았습니다. 자료를 다시 붙여 주세요.',
   INVALID_RESOLVER_CHOICE: '고른 자료 정보를 확인하지 못해 보내지 않았습니다. 추천을 다시 불러온 뒤 보내 주세요.',
   INVALID_RESOLVER_SIGNAL: '화면 정보를 읽지 못해 자료 추천을 보여 드리지 못했습니다. 필요한 자료는 ＋ 첨부로 붙여 주세요.',
-  CONTEXT_LOOPBACK_REQUIRED: '이 기기의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.',
+  CONTEXT_LOOPBACK_REQUIRED: '이 컴퓨터의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.',
 });
 
 export function contextResolverErrorText(code) {
@@ -2352,7 +2352,7 @@ export function answerForPeek(messages, peek) {
  */
 export function agentPeekView({ author = 'Agent', authorAvatar = null, profile = null, detail = null, detailStatus = 'idle',
   modelText = '', boardTitle = '', threadType = 'dm', recordedOnly = false, boardMemberProfileId = null, memberSummary = null } = {}) {
-  const board = `${boardTitle || 'EG-Desk'}${threadType === 'group' ? ' · Board Thread' : ' · 지금 열린 Board'}`;
+  const board = `${boardTitle || 'EG-Desk'}${threadType === 'group' ? ' · 보드 스레드' : ' · 지금 열린 보드'}`;
   const base = { model: modelText || COMMON_STATUS_COPY.unknown, board, profileId: null, loading: false, note: null, expertiseEmpty: '정하지 않음' };
   if (threadType === 'group' || recordedOnly) {
     // A Board answer identifies its author, not the room's current Lead/settings. Profile details are opt-in.
@@ -2433,12 +2433,12 @@ export function profileRequestErrorText(error) {
   if (code === 'INVALID_PROFILE' || code === 'PROFILE_HTTP_INPUT') return '입력 내용을 저장할 수 없습니다. 항목을 확인해 주세요.';
   if (code === 'PROFILE_NOT_FOUND' || code === 'PROFILE_REVISION_NOT_FOUND') return '이 Agent 또는 버전을 찾을 수 없습니다. 목록을 다시 불러왔습니다.';
   if (code === 'PROFILE_STORE_UNAVAILABLE' || code === 'PROFILE_ROUTE_NOT_FOUND' || code === 'PROFILE_LOOPBACK_REQUIRED' || !error?.status || error.status === 404 || error.status === 503) {
-    return 'Agent 저장소에 연결하지 못했습니다. 코덱스 연결을 확인한 뒤 다시 시도해 주세요.';
+    return 'Agent 저장소에 연결하지 못했습니다. Codex 연결을 확인한 뒤 다시 시도해 주세요.';
   }
   return '요청을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
 }
 // Round k 2nd lane (L83): the bridge's PROFILE_CEILING_UNSUPPORTED reached the screen in English (a proposal awaiting approval).
-export const PROFILE_CEILING_UNSUPPORTED_TEXT = '이 AI 엔진은 이 Agent의 도구 한도를 걸 수 없어 보내지 않았습니다. Agent의 도구 한도를 바꾸거나 코덱스 엔진으로 보내 주세요.';
+export const PROFILE_CEILING_UNSUPPORTED_TEXT = '이 AI 엔진은 이 Agent의 도구 한도를 걸 수 없어 보내지 않았습니다. Agent의 도구 한도를 바꾸거나 Codex 엔진으로 보내 주세요.';
 /** Korean text for /chat/send profile failures (runtime runProfile codes). */
 export function profileSendErrorText(code) {
   if (code === 'PROFILE_CEILING_UNSUPPORTED') return PROFILE_CEILING_UNSUPPORTED_TEXT;
@@ -2942,7 +2942,7 @@ export const BRIDGE_ERROR_TEXTS = Object.freeze({
   NATIVE_RUN_UNBOUND: '이 실행이 대화에 연결되어 있지 않아 이어가지 않았습니다. 새 대화로 시작해 주세요.',
   NATIVE_AUDIENCE_LOCKED: '이 대화는 대화 상대가 정해져 있어 이 방식으로 보낼 수 없습니다.',
   RESUME_REQUIRED: '대화를 먼저 다시 불러와야 합니다. 대화를 다시 열어 주세요.',
-  CONVERSATION_NOT_FOUND: '이 기기에서 대화 기록을 찾지 못했습니다.',
+  CONVERSATION_NOT_FOUND: '이 컴퓨터에서 대화 기록을 찾지 못했습니다.',
   CHAT_CHOICE_SCOPE: '이 요청을 받을 수 있는, 쉬고 있는 확인된 Codex Agent 대화가 없습니다.',
   CHAT_CHOICE_INVALID: '선택지 형식이 올바르지 않습니다. 질문 1개와 공개 선택지 2~8개가 필요합니다.',
   CHAT_CHOICE_DUPLICATE: '이미 사용한 선택지 요청입니다. 새로 요청해 주세요.',
@@ -2953,8 +2953,8 @@ export const BRIDGE_ERROR_TEXTS = Object.freeze({
   CONTEXT_HISTORY_UNVERIFIED: '저장된 자료 기록을 완전히 확인하지 못해 대화를 이어가지 않았습니다.',
   ACCOUNT_CHANGED: 'AI 엔진 계정이나 연결이 바뀌어 보내지 않았습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
   CONTEXT_CHANGED: 'AI 엔진 연결이나 계정이 바뀌었습니다. 연결을 확인한 뒤 다시 시도해 주세요.',
-  CHAT_STORE_UNAVAILABLE: '이 기기의 대화 기록 저장소를 사용할 수 없어 보내지 않았습니다.',
-  CHAT_STORE_CORRUPT: '이 기기의 대화 기록에 문제가 있어 처리하지 못했습니다.',
+  CHAT_STORE_UNAVAILABLE: '이 컴퓨터의 대화 기록 저장소를 사용할 수 없어 보내지 않았습니다.',
+  CHAT_STORE_CORRUPT: '이 컴퓨터의 대화 기록에 문제가 있어 처리하지 못했습니다.',
   EMPTY_MESSAGE: '보낼 내용을 입력해 주세요.',
   MESSAGE_TOO_LONG: '메시지가 너무 깁니다. 줄여서 다시 보내 주세요.',
   INRUN_MESSAGE_UNAVAILABLE: '진행 중인 실행은 지금 메시지를 받지 않습니다.',
@@ -3085,7 +3085,7 @@ export function defaultRoomEngineLabel(engineId, engines = null) {
 export const STATELESS_ENGINE_UNSUPPORTED_NOTE = '이 AI 엔진은 기록 없이 시작을 지원하지 않습니다.';
 // L81 (EGDESK_CLAUDE_FORK_EPHEMERAL), new texts awaiting approval; all new Claude-only wording lives in this one object.
 export const CLAUDE_FORK_EPHEMERAL_TEXTS = Object.freeze({
-  statelessOn: 'Claude에 대화 기록을 남기지 않습니다. 앱을 닫거나 모델·추론 강도를 바꾸면 이어서 대화하지 못하고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 기기에 남습니다.',
+  statelessOn: 'Claude에 대화 기록을 남기지 않습니다. 앱을 닫거나 모델·추론 강도를 바꾸면 이어서 대화하지 못하고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 컴퓨터에 남습니다.',
   statelessOff: '켜면 Claude에 기록을 남기지 않는 일회성 대화로 시작합니다.',
   forkPoint: '이 AI 엔진은 마지막 응답에서만 분기할 수 있습니다.',
   forkMoved: '원본 대화가 먼저 이어져 이 지점에서 분기하지 못했습니다. 다시 분기해 주세요.',
@@ -3110,10 +3110,10 @@ export function chatStatelessStartView(thread, capabilities, codex = null) {
   const supported = capabilityListed(capabilities, 'stateless') && !engineUnsupported;
   const open = !!thread && !chatThreadEngineLocked(thread);
   const on = supported && open && thread.startStateless === true;
-  const note = engineUnsupported ? STATELESS_ENGINE_UNSUPPORTED_NOTE : !Array.isArray(capabilities) ? '코덱스 연결을 확인한 뒤 고를 수 있습니다.'
+  const note = engineUnsupported ? STATELESS_ENGINE_UNSUPPORTED_NOTE : !Array.isArray(capabilities) ? 'Codex 연결을 확인한 뒤 고를 수 있습니다.'
     : !supported ? `지금 연결된 ${BRIDGE_PROGRAM_NAME}은 기록 없이 시작을 지원하지 않습니다.`
-      : on ? (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOn : '코덱스에 대화 기록을 남기지 않습니다. 나중에 이어서 대화하지 못할 수 있고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 기기에 남습니다.')
-        : (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOff : '켜면 코덱스에 기록을 남기지 않는 일회성 대화로 시작합니다.');
+      : on ? (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOn : 'Codex에 대화 기록을 남기지 않습니다. 나중에 이어서 대화하지 못할 수 있고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 컴퓨터에 남습니다.')
+        : (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOff : '켜면 Codex에 기록을 남기지 않는 일회성 대화로 시작합니다.');
   return { available: supported && open, on, note };
 }
 
@@ -3122,7 +3122,7 @@ export function chatStatelessErrorText(code) {
   if (code === 'STATELESS_REQUIRES_NEW') return '기록 없이 시작은 새 대화에서만 할 수 있습니다. 새 대화를 열어 다시 보내 주세요.';
   if (code === 'INVALID_STATELESS') return '기록 없이 시작 요청을 확인하지 못해 보내지 않았습니다.';
   if (code === 'STATELESS_UNSUPPORTED') return '이 AI 엔진은 기록 없이 시작을 지원하지 않습니다. 선택을 끄고 다시 보내 주세요.';
-  if (code === 'STATELESS_UNVERIFIED') return '코덱스가 기록 없이 시작을 확인해 주지 않아 대화를 연결하지 않았습니다. 다시 보내거나 선택을 끄고 보내 주세요.';
+  if (code === 'STATELESS_UNVERIFIED') return 'Codex가 기록 없이 시작을 확인해 주지 않아 대화를 연결하지 않았습니다. 다시 보내거나 선택을 끄고 보내 주세요.';
   return null;
 }
 
@@ -3164,11 +3164,11 @@ export function chatForkAvailability(thread, { connected = false, auth = null, c
   const context = { engines };
   const signedIn = codexRoomOnOtherProfile(thread, context) ? !!codexSlotAccountKey(thread.engineProfileId, context) : !!auth?.isLoggedIn;
   if (!thread) return no('대화방을 찾지 못했습니다.');
-  if (chatSessionKind(thread) === 'stateless') return no('일회성 대화는 코덱스에 기록이 남지 않아 분기할 수 없습니다.');
-  if (chatThreadBounded(thread, runs)) return no('점검이나 Browser 조작으로 제한해 실행한 대화는 분기할 수 없습니다.');
+  if (chatSessionKind(thread) === 'stateless') return no('일회성 대화는 Codex에 기록이 남지 않아 분기할 수 없습니다.');
+  if (chatThreadBounded(thread, runs)) return no('점검이나 브라우저 조작으로 제한해 실행한 대화는 분기할 수 없습니다.');
   if (!thread.conversationId) return no(nativeBindingHeld(thread) ? '이전 대화의 계정 소유를 확인한 뒤 분기할 수 있습니다.' : '아직 시작하지 않은 대화는 분기할 수 없습니다.');
   if (engineLacksFork(thread, engines)) return no(FORK_ENGINE_UNSUPPORTED_NOTE);
-  if (!connected || !signedIn) return no('코덱스에 연결해 로그인하면 분기할 수 있습니다.');
+  if (!connected || !signedIn) return no('Codex에 연결해 로그인하면 분기할 수 있습니다.');
   if (!capabilityListed(capabilities, 'fork')) return no(`지금 연결된 ${BRIDGE_PROGRAM_NAME}은 대화 분기를 지원하지 않습니다.`);
   if (!canResumeNativeThread(thread, auth, context)) return no('지금 로그인한 계정의 대화인지 확인한 뒤 분기할 수 있습니다.');
   const from = fromTurnId ? (Array.isArray(runs) ? runs : []).find(run => run?.runId === fromTurnId && run.conversationId === thread.conversationId) : null;
@@ -3229,17 +3229,17 @@ export function findForkSourceThread(threads, forkedFrom) {
 export function chatForkErrorText(error) {
   const code = error?.code;
   if (code === 'FORK_TARGET_EXISTS') return '분기할 새 대화방이 이미 쓰이고 있습니다. 다시 분기해 주세요.';
-  if (code === 'FORK_BOUNDED_FORBIDDEN') return '점검이나 Browser 조작으로 제한해 실행한 대화는 분기할 수 없습니다.';
-  if (code === 'FORK_STATELESS_FORBIDDEN') return '일회성 대화는 코덱스에 기록이 남지 않아 분기할 수 없습니다.';
+  if (code === 'FORK_BOUNDED_FORBIDDEN') return '점검이나 브라우저 조작으로 제한해 실행한 대화는 분기할 수 없습니다.';
+  if (code === 'FORK_STATELESS_FORBIDDEN') return '일회성 대화는 Codex에 기록이 남지 않아 분기할 수 없습니다.';
   if (code === 'FORK_POINT_UNSUPPORTED') return CLAUDE_FORK_EPHEMERAL_TEXTS.forkPoint;
   if (code === 'FORK_SOURCE_MOVED') return CLAUDE_FORK_EPHEMERAL_TEXTS.forkMoved;
   if (code === 'FORK_UNSUPPORTED') return FORK_ENGINE_UNSUPPORTED_NOTE;
   if (code === 'RUN_IN_PROGRESS') return '진행 중인 실행이 끝난 뒤 분기할 수 있습니다.';
-  if (code === 'CONVERSATION_NOT_FOUND') return '원본 대화의 기록을 이 기기에서 찾지 못해 분기하지 못했습니다.';
+  if (code === 'CONVERSATION_NOT_FOUND') return '원본 대화의 기록을 이 컴퓨터에서 찾지 못해 분기하지 못했습니다.';
   if (code === 'NATIVE_ACCOUNT_MISMATCH') return '지금 로그인한 계정의 대화가 아니어서 분기할 수 없습니다.';
   if (code === 'LOGIN_REQUIRED') return '로그인한 뒤 분기할 수 있습니다.';
-  if (code === 'CHAT_STORE_UNAVAILABLE') return '이 기기의 대화 기록 저장소를 열 수 없어 분기하지 못했습니다.';
-  if (code === 'INVALID_THREAD_RESPONSE' || code === 'THREAD_MISMATCH') return '코덱스의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.';
+  if (code === 'CHAT_STORE_UNAVAILABLE') return '이 컴퓨터의 대화 기록 저장소를 열 수 없어 분기하지 못했습니다.';
+  if (code === 'INVALID_THREAD_RESPONSE' || code === 'THREAD_MISMATCH') return 'Codex의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.';
   if (!error?.status) return `${BRIDGE_PROGRAM_NAME}에 연결하지 못해 분기하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.`;
   return '대화를 분기하지 못했습니다. 원본 대화는 그대로입니다. 잠시 뒤 다시 시도해 주세요.';
 }
@@ -3304,7 +3304,7 @@ export function computerControlView(value) {
   const current = normalizeComputerControl(value);
   if (!current) {
     return { status: 'unknown', policy: null, on: false, available: false, statusLabel: '확인할 수 없음', check: null,
-      note: '코덱스 연결이 준비되면 다시 확인합니다.' };
+      note: 'Codex 연결이 준비되면 다시 확인합니다.' };
   }
   if (current.policy === 'inherit') {
     return { status: 'inherit', policy: 'inherit', on: true, available: true, statusLabel: '켜 둠 · 내 Codex 설정 그대로', check: null,
@@ -4118,7 +4118,7 @@ export function awaitResumeMessageView(message) {
 
 // BRW-13: 대표님 took a Browser Card back while an Agent held it. A room whose
 // run held that Card gets one quiet system line per hold; nothing is sent.
-export const BROWSER_USER_CONTROL_LINE = '사용자가 Browser를 직접 조작 중입니다';
+export const BROWSER_USER_CONTROL_LINE = '사용자가 브라우저를 직접 조작 중입니다';
 export function addBrowserUserControlNotice(list, { clientThreadId, host = '', at = Date.now() } = {}, limit = 40) {
   const previous = Array.isArray(list) ? list : [];
   if (typeof clientThreadId !== 'string' || !clientThreadId || clientThreadId.length > 160) return previous;
@@ -4348,7 +4348,7 @@ export function resultCardSourceView(record, { formatTime = null } = {}) {
     source.outputVersion ? `게시한 결과 · 버전 ${source.outputVersion}` : null, time].filter(Boolean);
   return {
     line: `출처 · ${parts.join(' · ')}`,
-    truncatedNote: record?.truncated ? `답변이 길어 앞부분 ${groupDigits(record.text.length)}자만 담았습니다. 전체는 채팅에서 볼 수 있습니다.` : null,
+    truncatedNote: record?.truncated ? `답변이 길어 앞부분 ${groupDigits(record.text.length)}자만 담았습니다. 전체는 대화에서 볼 수 있습니다.` : null,
   };
 }
 

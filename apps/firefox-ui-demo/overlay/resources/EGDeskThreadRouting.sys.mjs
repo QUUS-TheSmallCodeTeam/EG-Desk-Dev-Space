@@ -14,13 +14,13 @@ import { clientThreadBinding, isChatWorkNote } from './EGDeskChatState.sys.mjs';
 
 const idText = value => typeof value === 'string' && value.trim() ? value : null;
 
-export const MOVE_TO_BOARD_LABEL = 'Board Thread로 옮기기';
+export const MOVE_TO_BOARD_LABEL = '보드 스레드로 옮기기';
 export const PICK_MESSAGES_LABEL = '여러 메시지 골라 옮기기';
-export const PICK_TARGET_TITLE = '어느 Board Thread로 옮길까요?';
-export const NEW_BOARD_THREAD_LABEL = '새 Board Thread 만들기';
+export const PICK_TARGET_TITLE = '어느 보드 스레드로 옮길까요?';
+export const NEW_BOARD_THREAD_LABEL = '새 보드 스레드 만들기';
 export const RETURN_TO_DM_LABEL = 'DM으로 돌아오기';
 export const VIEW_ORIGIN_LABEL = '원래 대화 보기';
-export const SENT_TO_THREAD_TEXT = '스레드로 보냄';
+export const SENT_TO_THREAD_TEXT = '보드 스레드로 보냄';
 export const SHARED_BLOCK_NOTE = '받는 Agent는 다음 메시지를 보낼 때 이 복사본을 함께 읽습니다';
 export const MAX_SHARED_MESSAGES = 20; // helper/codex-chat-runtime.mjs MAX_SHARED_MESSAGES
 
@@ -28,7 +28,7 @@ const SHARE_ERROR_TEXT = Object.freeze({
   INVALID_SHARE: `메시지를 1개부터 ${MAX_SHARED_MESSAGES}개까지 골라 다른 대화방으로 옮길 수 있습니다.`,
   MESSAGE_NOT_SHAREABLE: '작업 메모는 대화 발언으로 옮길 수 없습니다.',
   MESSAGE_NOT_FOUND: '아직 저장되지 않은 메시지가 있어 옮기지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
-  CONVERSATION_NOT_FOUND: '대화 기록을 이 기기에서 찾지 못해 옮기지 못했습니다.',
+  CONVERSATION_NOT_FOUND: '대화 기록을 이 컴퓨터에서 찾지 못해 옮기지 못했습니다.',
   SHARE_TOO_LARGE: '고른 메시지가 너무 길어 한 번에 옮길 수 없습니다. 더 적게 골라 주세요.',
   SHARE_CONFLICT: '같은 메시지를 이미 옮겼습니다.',
   CHAT_STORE_UNAVAILABLE: '로컬 대화 기록을 쓸 수 없어 옮기지 못했습니다.',
@@ -260,4 +260,4 @@ export function userMentionBadge(thread, selfNames = USER_MENTION_NAMES) {
 
 export const sharedCopyAuthor = message => message.role === 'assistant' ? 'Agent' : '나';
 export const sharedBlockTitle = share => `다른 대화에서 가져온 메시지 ${share.messages.length}개`;
-export const moveDoneText = (count, title) => `메시지 ${count}개를 ‘${title}’ Board Thread로 옮겼습니다. 원래 대화는 그대로 남아 있습니다.`;
+export const moveDoneText = (count, title) => `메시지 ${count}개를 ‘${title}’ 보드 스레드로 옮겼습니다. 원래 대화는 그대로 남아 있습니다.`;

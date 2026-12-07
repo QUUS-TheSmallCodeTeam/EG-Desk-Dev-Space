@@ -177,7 +177,7 @@ test('u1/stateless: with Claude selected there is no one-time switch and no Code
   const v = ChatState.chatStatelessStartView(room, caps, codexState('claude'))
   assert.deepEqual([v.available, v.on, v.note], [false, false, ChatState.STATELESS_ENGINE_UNSUPPORTED_NOTE]); assert.doesNotMatch(v.note, /코덱스/)
   const c = ChatState.chatStatelessStartView({ ...room, engineId: 'codex' }, caps, codexState('codex'))
-  assert.deepEqual([c.available, c.on], [true, true]); assert.match(c.note, /코덱스에 대화 기록을 남기지 않습니다/)
+  assert.deepEqual([c.available, c.on], [true, true]); assert.match(c.note, /Codex에 대화 기록을 남기지 않습니다/)
   assert.deepEqual(ChatState.chatStatelessStartView({ ...room, engineId: 'codex' }, caps, codexState('codex')), ChatState.chatStatelessStartView({ ...room, engineId: 'codex' }, caps), 'a Codex room reads the same with or without the engine list')
   assert.equal(ChatState.chatStatelessStartView(room, caps).on, true, 'no engine state given: as before')
   assert.equal(ChatState.chatStatelessStartView(room, caps, codexState('claude', [{ id: 'claude', label: 'Claude', status: 'ready' }])).available, true, 'an engine row without a capability list is not judged')

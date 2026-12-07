@@ -183,7 +183,7 @@ export function createEGDeskNativeFilePickers({ service, pickDirectory, pickSave
   // the original room. The caller must fence that Save and signal by the same
   // account/room/view epoch; this local picker channel is not account authority.
   async function prepareProjectFolder({ roomId, title = null, signal } = {}) {
-    if (typeof roomId !== 'string' || !roomId.trim() || roomId.length > 512 || /[\u0000-\u001f\u007f]/.test(roomId)) throw new TypeError('프로젝트를 연결할 원래 채팅방이 필요합니다.')
+    if (typeof roomId !== 'string' || !roomId.trim() || roomId.length > 512 || /[\u0000-\u001f\u007f]/.test(roomId)) throw new TypeError('프로젝트를 연결할 원래 대화방이 필요합니다.')
     if (title != null && (typeof title !== 'string' || title.length > 120 || /[\u0000-\u001f\u007f]/.test(title))) throw new TypeError('프로젝트 이름이 올바르지 않습니다.')
     if (typeof pickDirectory !== 'function' || typeof service.attachProject !== 'function') throw new Error('프로젝트 폴더 선택이 준비되지 않았습니다.')
     const target = Object.freeze({ roomId, ...(title ? { title } : {}) })
@@ -342,7 +342,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
   tree.id = `${viewKey}-tree`
   const tabs = el('div', 'egdesk-file-tabs')
   tabs.setAttribute('role', 'tablist')
-  tabs.setAttribute('aria-label', '파일 창 보기')
+  tabs.setAttribute('aria-label', '파일 카드 보기')
   const tabButton = (label, name, panel) => {
     const node = button(label, 'egdesk-file-tab', () => selectTab(name))
     node.setAttribute('role', 'tab')

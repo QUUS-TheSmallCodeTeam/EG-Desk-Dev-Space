@@ -89,10 +89,10 @@ export function createOntologyZone(deps) {
     emptyPhaseTitle: '이 시점에는 기록이 없습니다',
     emptyPhaseAria: (paneLabel) => `${paneLabel} 시점에는 기록이 없습니다`,
     minimapAria: (paneLabel) => `${paneLabel} 개념 분포 미니맵`,
-    mapLabel: '온톨로지 지도',
-    loadingGraph: '온톨로지 그래프를 불러오는 중…',
+    mapLabel: '기억 지도',
+    loadingGraph: '기억 지도를 불러오는 중…',
     bridgeProfileMismatch: '다른 Firefox 프로필의 EG-Desk 연결 프로그램이 실행 중입니다. 해당 연결을 확인해 주세요.',
-    bridgeLoadFailed: '온톨로지 저장소를 불러오지 못했습니다. 저장소와 EG-Desk 연결 프로그램을 확인해 주세요.',
+    bridgeLoadFailed: '기억 지도 저장소를 불러오지 못했습니다. 저장소와 EG-Desk 연결 프로그램을 확인해 주세요.',
   });
 
   const ONTOLOGY_WINDOW_LOG_TEXT = Object.freeze({
@@ -3992,7 +3992,7 @@ export function createOntologyZone(deps) {
     if (options?.reveal) revealPlacedCanvasCard(card, placement, options.reveal); else revealPlacedCanvasCard(card, placement);
     deskWindow.slots.identity.classList.add('egd-ontology-titlebar-identity');
     deskWindow.slots.identity.append(
-      el('div', { class: 'egd-ontology-title' }, '온톨로지'),
+      el('div', { class: 'egd-ontology-title' }, ONTOLOGY_SURFACE_COPY.mapLabel),
       el('div', { class: 'egd-ontology-header-lens' }, '과거 · 현재 · 미래  /  가상 · 물리'),
     );
 
@@ -4199,7 +4199,7 @@ export function createOntologyZone(deps) {
         const message = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
           ? ONTOLOGY_SURFACE_COPY.bridgeProfileMismatch
           : error?.code === 'ONTOLOGY_TOKEN_REQUIRED' || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE'
-            ? '이 Firefox 프로필의 온톨로지 연결을 확인할 수 없습니다.'
+            ? '이 Firefox 프로필의 기억 지도 연결을 확인할 수 없습니다.'
             : ONTOLOGY_SURFACE_COPY.bridgeLoadFailed;
         const errorThemed = recordLinks?.humanMapOn?.() === true && card.dataset?.ontologyHumanMap === 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
         notice = el('div', {

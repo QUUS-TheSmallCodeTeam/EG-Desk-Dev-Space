@@ -18,9 +18,9 @@ export const PLACE_TOPIC_SHOWN = 4 // topic cards on the Board region, and topic
 export const PLACE_TOPIC_SLICES = Object.freeze(['past', 'present', 'planned', 'hypothetical', 'unknown'])
 // The one place for the words people read (not yet approved: reported to Main).
 export const PLACE_TOPIC_TEXT = Object.freeze({
-  summaryLabel: '이 장소의 주제',
-  groupLabel: '이 장소의 주제',
-  chipHint: '온톨로지에서 열기',
+  summaryLabel: '이 보드의 주제',
+  groupLabel: '이 보드의 주제',
+  chipHint: '기억 지도에서 열기',
   slices: Object.freeze({ past: '과거', present: '현재', planned: '계획', hypothetical: '가정', unknown: '시점 불명' }),
 })
 

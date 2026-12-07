@@ -116,7 +116,7 @@ test('the dots move only when motion is allowed; reduced motion leaves them stil
 
 test('the places still write the words and the states the selectors read (the sentence stays in the document)', () => {
   const onto = read('overlay/resources/surface/EGDeskSurfaceOntology.mjs');
-  assert.match(onto, /loadingGraph: '온톨로지 그래프를 불러오는 중…',/);
+  assert.match(onto, /loadingGraph: '기억 지도를 불러오는 중…',/);
   assert.match(onto, /el\('div', \{ class: 'egd-ontology-loading' \}, ONTOLOGY_SURFACE_COPY\.loadingGraph\)/);
   assert.match(onto, /emptyGraph: '표시할 내용이 없습니다\.',/);
   assert.match(onto, /stage\.appendChild\(el\('div', \{ class: 'egd-ontology-empty' \}, ONTOLOGY_SURFACE_COPY\.emptyGraph\)\)/);

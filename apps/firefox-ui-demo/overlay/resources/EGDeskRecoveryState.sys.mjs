@@ -1,3 +1,4 @@
+import { CARD_KIND_LABELS as SHARED_CARD_KIND_LABELS } from './EGDeskDockLayout.sys.mjs';
 import { recoverDeskSnapshot, remapMemberReferences } from './EGDeskSurfaceState.sys.mjs';
 
 const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -194,7 +195,7 @@ export const DESK_STORE_LIMITS = Object.freeze({ deskStateBytes: 4 * 1024 * 1024
 export const DESK_REASON_LABELS = Object.freeze({ autosave: '자동 저장', explicit: '직접 저장', import: '가져옴', restore: '복원' });
 const DESK_STORE_BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const PRIVATE_KEY_SET = new Set(DESK_STORE_PRIVATE_KEYS);
-const CARD_KIND_LABELS = { browser: 'Browser', file: '파일', chat: 'Chat', terminal: '터미널', settings: '설정', ontology: '지도', result: '결과', 'input-evidence': '첨부 자료' };
+const CARD_KIND_LABELS = { browser: SHARED_CARD_KIND_LABELS.browser, file: SHARED_CARD_KIND_LABELS.file, chat: SHARED_CARD_KIND_LABELS.chat, terminal: SHARED_CARD_KIND_LABELS.terminal, settings: SHARED_CARD_KIND_LABELS.settings, ontology: SHARED_CARD_KIND_LABELS.ontology, result: SHARED_CARD_KIND_LABELS.result, 'input-evidence': '첨부 자료' };
 const textBytes = text => new TextEncoder().encode(text).length;
 const countOf = value => (Number.isSafeInteger(value) && value >= 0 ? value : 0);
 
@@ -294,7 +295,7 @@ export function deskGenerationChanges(item, earlier) {
   const delta = (label, a, b) => { const n = countOf(a) - countOf(b); if (n) parts.push(`${label} ${signed(n)}`); };
   delta('카드', item?.cardCount, earlier.cardCount);
   delta('도형', item?.shapeCount, earlier.shapeCount);
-  if (Number.isSafeInteger(item?.boardCount) && Number.isSafeInteger(earlier.boardCount)) delta('Board', item.boardCount, earlier.boardCount);
+  if (Number.isSafeInteger(item?.boardCount) && Number.isSafeInteger(earlier.boardCount)) delta('보드', item.boardCount, earlier.boardCount);
   return parts.length ? parts.join(' · ') : '개수 변화 없음';
 }
 
@@ -320,7 +321,7 @@ export function deskGenerationRows(page, { formatTime = deskStoreTime } = {}) {
       time: formatTime(item.createdAt),
       reason: DESK_REASON_LABELS[item.reason] || '저장',
       counts: `카드 ${countOf(item.cardCount)}개 · 도형 ${countOf(item.shapeCount)}개`,
-      boards: Number.isSafeInteger(item.boardCount) ? `Board ${countOf(item.boardCount)}개` : '',
+      boards: Number.isSafeInteger(item.boardCount) ? `보드 ${countOf(item.boardCount)}개` : '',
       changes: deskGenerationChanges(item, generations[index + 1] || null),
       note: item.reason === 'restore' ? (source ? `${formatTime(source.createdAt)} 시점에서 복원` : '이전 시점에서 복원') : '',
     };
@@ -334,7 +335,7 @@ export function deskStatePreview(state) {
   const boards = [...new Set(Object.values(isPlainObject(state?.boardProjections?.projections) ? state.boardProjections.projections : {})
     .map(projection => (typeof projection?.title === 'string' ? projection.title.trim() : '')).filter(Boolean))];
   return { cardCount: cards.length, shapeCount: shapes.length, kinds: cardKindsText(cards), boards,
-    boardsText: boards.length ? `Board ${boards.join(', ')}` : '열린 Board 없음' };
+    boardsText: boards.length ? `보드 ${boards.join(', ')}` : '열린 보드 없음' };
 }
 
 /** Rows for a Board's '버전 기록': version, when, who wrote it, and what a revert came from. */
@@ -353,7 +354,7 @@ export function boardRevisionRows(page, { formatTime = deskStoreTime } = {}) {
 export function boardBodyPreview(body) {
   const cards = Array.isArray(body?.cards) ? body.cards : [];
   const shapes = Array.isArray(body?.shapes) ? body.shapes : [];
-  const title = typeof body?.agenda?.title === 'string' && body.agenda.title.trim() ? body.agenda.title.trim() : 'Board';
+  const title = typeof body?.agenda?.title === 'string' && body.agenda.title.trim() ? body.agenda.title.trim() : '보드';
   return { title, cardCount: cards.length, shapeCount: shapes.length, kinds: cardKindsText(cards) };
 }
 
@@ -365,12 +366,12 @@ function storeTitle(value) {
 }
 
 export const DESK_STORE_NOTICES = Object.freeze({
-  importFailed: '이전 Desk와 Board 기록을 새 저장소로 옮기지 못했습니다. 지금처럼 이 PC 설정에 계속 저장합니다.',
-  importSkipped: count => `Board ${count}개는 크기나 이름 때문에 새 저장소로 옮기지 않고 이 PC 설정에만 남겨 두었습니다.`,
-  deskTooLarge: 'Desk가 너무 커서 복구 기록에 남기지 못했습니다. 이 PC 설정에는 그대로 저장했습니다.',
-  deskPrivate: '보호가 필요한 값이 들어 있어 이번 Desk는 이 PC 설정에만 저장했습니다.',
-  deskFailed: 'Desk를 복구 기록에 남기지 못했습니다. 이 PC 설정에는 그대로 저장했습니다.',
-  boardFailed: 'Board를 버전 기록에 남기지 못했습니다. 이 PC 설정에는 그대로 저장했습니다.',
+  importFailed: '이전 책상과 보드 기록을 새 저장소로 옮기지 못했습니다. 지금처럼 이 컴퓨터 설정에 계속 저장합니다.',
+  importSkipped: count => `보드 ${count}개는 크기나 이름 때문에 새 저장소로 옮기지 않고 이 컴퓨터 설정에만 남겨 두었습니다.`,
+  deskTooLarge: '책상이 너무 커서 복구 기록에 남기지 못했습니다. 이 컴퓨터 설정에는 그대로 저장했습니다.',
+  deskPrivate: '보호가 필요한 값이 들어 있어 이번 책상은 이 컴퓨터 설정에만 저장했습니다.',
+  deskFailed: '책상을 복구 기록에 남기지 못했습니다. 이 컴퓨터 설정에는 그대로 저장했습니다.',
+  boardFailed: '보드를 버전 기록에 남기지 못했습니다. 이 컴퓨터 설정에는 그대로 저장했습니다.',
 });
 
 /**

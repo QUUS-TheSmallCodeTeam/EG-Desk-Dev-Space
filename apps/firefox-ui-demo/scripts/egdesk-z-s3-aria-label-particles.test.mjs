@@ -111,10 +111,11 @@ function renderSemanticAriaForCards(cardsSpec) {
   return Object.fromEntries([...proxies.entries()].map(([id, proxy]) => [id, proxy.getAttribute('aria-label')]));
 }
 
-test('edgeDotModel avoids duplicate "창 창" and keeps accurate particles across titles', () => {
+test('edgeDotModel avoids duplicate "카드 카드" and keeps accurate particles across titles', () => {
   const singlePoints = [
-    { id: 'v-win', side: 'bottom', x: 120, y: 700, distance: 10 },
-    { id: 'v-new-win', side: 'bottom', x: 200, y: 700, distance: 20 },
+    { id: 'v-card', side: 'bottom', x: 80, y: 700, distance: 5 },
+    { id: 'v-new-card', side: 'bottom', x: 140, y: 700, distance: 10 },
+    { id: 'v-win', side: 'bottom', x: 200, y: 700, distance: 20 },
     { id: 'v-browser', side: 'right', x: 1260, y: 120, distance: 10 },
     { id: 'v-onto', side: 'right', x: 1260, y: 200, distance: 20 },
     { id: 'v-file', side: 'left', x: 12, y: 120, distance: 10 },
@@ -123,38 +124,40 @@ test('edgeDotModel avoids duplicate "창 창" and keeps accurate particles acros
     { id: 'v-server', side: 'top', x: 220, y: 12, distance: 20 },
   ];
   const titles = new Map([
+    ['v-card', '카드'],
+    ['v-new-card', '새 카드'],
     ['v-win', '창'],
-    ['v-new-win', '새 창'],
     ['v-browser', '브라우저'],
-    ['v-onto', '온톨로지'],
+    ['v-onto', '기억 지도'],
     ['v-file', '파일'],
     ['v-term', '터미널'],
-    ['v-note', '노트'],
+    ['v-note', '메모'],
     ['v-server', '서버'],
   ]);
   const dots = Extras.edgeDotModel(singlePoints, { titles });
   const byId = Object.fromEntries(dots.map(dot => [dot.id, dot.label]));
 
-  assert.equal(byId['v-win'], '아래쪽 화면 밖 · 창으로 이동');
-  assert.equal(byId['v-new-win'], '아래쪽 화면 밖 · 새 창으로 이동');
-  assert.equal(byId['v-browser'], '오른쪽 화면 밖 · 브라우저 창으로 이동');
-  assert.equal(byId['v-onto'], '오른쪽 화면 밖 · 온톨로지 창으로 이동');
-  assert.equal(byId['v-file'], '왼쪽 화면 밖 · 파일 창으로 이동');
-  assert.equal(byId['v-term'], '왼쪽 화면 밖 · 터미널 창으로 이동');
-  assert.equal(byId['v-note'], '위쪽 화면 밖 · 노트 창으로 이동');
-  assert.equal(byId['v-server'], '위쪽 화면 밖 · 서버 창으로 이동');
+  assert.equal(byId['v-card'], '아래쪽 화면 밖 · 카드로 이동');
+  assert.equal(byId['v-new-card'], '아래쪽 화면 밖 · 새 카드로 이동');
+  assert.equal(byId['v-win'], '아래쪽 화면 밖 · 창 카드로 이동');
+  assert.equal(byId['v-browser'], '오른쪽 화면 밖 · 브라우저 카드로 이동');
+  assert.equal(byId['v-onto'], '오른쪽 화면 밖 · 기억 지도 카드로 이동');
+  assert.equal(byId['v-file'], '왼쪽 화면 밖 · 파일 카드로 이동');
+  assert.equal(byId['v-term'], '왼쪽 화면 밖 · 터미널 카드로 이동');
+  assert.equal(byId['v-note'], '위쪽 화면 밖 · 메모 카드로 이동');
+  assert.equal(byId['v-server'], '위쪽 화면 밖 · 서버 카드로 이동');
 
   for (const dot of dots) {
-    assert.doesNotMatch(dot.label, /창\s+창/, `must not duplicate 창: ${dot.label}`);
+    assert.doesNotMatch(dot.label, /카드\s+카드/, `must not duplicate 카드: ${dot.label}`);
   }
 
-  // Folded +N dot whose nearest View title is "창"
+  // Folded +N dot whose nearest View title is "카드"
   const foldedPoints = [50, 40, 30, 20, 10].map((distance, idx) => ({
     id: `b${idx}`, side: 'bottom', x: 100 + idx * 40, y: 700, distance,
   }));
-  const folded = Extras.edgeDotModel(foldedPoints, { titles: new Map([['b2', '창']]) });
+  const folded = Extras.edgeDotModel(foldedPoints, { titles: new Map([['b2', '카드']]) });
   const more = folded.find(dot => dot.type === 'more');
-  assert.equal(more.label, '아래쪽 화면 밖 창 3개 더 · 가장 가까운 창으로 이동');
+  assert.equal(more.label, '아래쪽 화면 밖 카드 3개 더 · 가장 가까운 카드로 이동');
 });
 
 test('semantic zoom proxy aria-label selects 로/으로 accurately and avoids duplicate prefix/target', () => {
@@ -163,7 +166,7 @@ test('semantic zoom proxy aria-label selects 로/으로 accurately and avoids du
     { id: 'c-browser-dup', kind: 'browser', title: '브라우저', uri: '' },
     { id: 'c-chat', kind: 'chat', title: 'Codex 132' },
     { id: 'c-chat-dup', kind: 'chat', title: '대화' },
-    { id: 'c-onto-dup', kind: 'ontology', title: '온톨로지' },
+    { id: 'c-onto-dup', kind: 'ontology', title: '기억 지도' },
     { id: 'c-onto-named', kind: 'ontology', title: '회사 서버' },
     { id: 'c-file', kind: 'file', title: 'README.md' },
     { id: 'c-file-dup', kind: 'file', title: '파일' },
@@ -180,8 +183,8 @@ test('semantic zoom proxy aria-label selects 로/으로 accurately and avoids du
   assert.equal(labels['c-browser-dup'], '브라우저로 이동');
   assert.equal(labels['c-chat'], 'Codex 132 · 대화로 이동');
   assert.equal(labels['c-chat-dup'], '대화로 이동');
-  assert.equal(labels['c-onto-dup'], '온톨로지로 이동');
-  assert.equal(labels['c-onto-named'], '회사 서버 · 온톨로지로 이동');
+  assert.equal(labels['c-onto-dup'], '기억 지도로 이동');
+  assert.equal(labels['c-onto-named'], '회사 서버 · 기억 지도로 이동');
   assert.equal(labels['c-file'], 'README.md · 파일로 이동');
   assert.equal(labels['c-file-dup'], '파일로 이동');
   assert.equal(labels['c-term'], 'zsh · 터미널로 이동');

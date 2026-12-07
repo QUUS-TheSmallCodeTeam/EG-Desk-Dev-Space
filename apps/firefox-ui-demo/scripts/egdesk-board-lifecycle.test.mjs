@@ -105,7 +105,7 @@ test('trash time is said in Korean, relative to now', () => {
 test('delete confirmation names the Board, what goes, and what stays; an open Board is closed first', () => {
   const prompt = boardDeletePrompt({ title: '자료 정리', count: 3, open: false });
   assert.equal(prompt.canDelete, true);
-  assert.equal(prompt.heading, "'자료 정리' Board를 휴지통으로 옮길까요?");
+  assert.equal(prompt.heading, "'자료 정리' 보드를 휴지통으로 옮길까요?");
   assert.equal(prompt.confirmLabel, '휴지통으로 이동');
   assert.equal(prompt.cancelLabel, '취소');
   assert.match(prompt.lines.join(' '), /저장된 구성\(항목 3개\)/);
@@ -115,14 +115,14 @@ test('delete confirmation names the Board, what goes, and what stays; an open Bo
   assert.equal(open.canDelete, false);
   assert.equal(open.confirmLabel, null);
   assert.equal(open.cancelLabel, '확인');
-  assert.match(open.lines.join(' '), /지금 Desk에 열려 있습니다/);
-  assert.match(open.lines.join(' '), /먼저 Board를 닫/);
-  assert.equal(boardDeletePrompt({}).heading, "'Board' Board를 휴지통으로 옮길까요?");
+  assert.match(open.lines.join(' '), /지금 책상에 열려 있습니다/);
+  assert.match(open.lines.join(' '), /먼저 보드를 닫/);
+  assert.equal(boardDeletePrompt({}).heading, "'보드' 보드를 휴지통으로 옮길까요?");
 });
 
 test('permanent delete asks once more and says it cannot be undone', () => {
   const prompt = boardPurgePrompt({ title: '회의 준비', count: 2 });
-  assert.equal(prompt.heading, "'회의 준비' Board를 완전히 삭제할까요?");
+  assert.equal(prompt.heading, "'회의 준비' 보드를 완전히 삭제할까요?");
   assert.equal(prompt.confirmLabel, '완전히 삭제');
   assert.match(prompt.lines.join(' '), /되돌릴 수 없습니다/);
   assert.equal(prompt.lines.some(line => /버전 기록/.test(line)), false);
@@ -130,34 +130,34 @@ test('permanent delete asks once more and says it cannot be undone', () => {
 });
 
 test('save notice says how many 화면 went in', () => {
-  assert.equal(boardSavedNotice({ title: '자료 정리', count: 4 }), "'자료 정리' Board에 화면 4개 저장됨");
-  assert.equal(boardSavedNotice({ count: 0 }), '빈 Board로 저장됨');
-  assert.equal(boardSavedNotice({ title: '  ', count: 2.4 }), 'Board에 화면 2개 저장됨');
-  assert.equal(boardSavedNotice({ title: '자료 정리', count: 4, shapeCount: 2 }), "'자료 정리' Board에 화면 4개 · 도형 2개 저장됨");
-  assert.equal(boardSavedNotice({ title: '자료 정리', count: 0, shapeCount: 1 }), "'자료 정리' Board에 도형 1개 저장됨");
-  assert.equal(boardSavedAsNotice({ title: '자료 정리 사본', count: 3 }), "'자료 정리 사본' Board로 화면 3개 저장됨 · Board 목록에서 열 수 있습니다.");
-  assert.equal(boardSavedAsNotice({ title: '빈 것', count: 0 }), "'빈 것' Board로 저장됨(화면 없음) · Board 목록에서 열 수 있습니다.");
+  assert.equal(boardSavedNotice({ title: '자료 정리', count: 4 }), "'자료 정리' 보드에 카드 4개 저장됨");
+  assert.equal(boardSavedNotice({ count: 0 }), '빈 보드로 저장됨');
+  assert.equal(boardSavedNotice({ title: '  ', count: 2.4 }), '보드에 카드 2개 저장됨');
+  assert.equal(boardSavedNotice({ title: '자료 정리', count: 4, shapeCount: 2 }), "'자료 정리' 보드에 카드 4개 · 도형 2개 저장됨");
+  assert.equal(boardSavedNotice({ title: '자료 정리', count: 0, shapeCount: 1 }), "'자료 정리' 보드에 도형 1개 저장됨");
+  assert.equal(boardSavedAsNotice({ title: '자료 정리 사본', count: 3 }), "'자료 정리 사본' 보드로 카드 3개 저장됨 · 보드 목록에서 열 수 있습니다.");
+  assert.equal(boardSavedAsNotice({ title: '빈 것', count: 0 }), "'빈 것' 보드로 저장됨(카드 없음) · 보드 목록에서 열 수 있습니다.");
 });
 
 // ------------------------------------------------------------------ 다른 이름으로 저장
 
 test('save as: the name must be given and free among the Boards the list shows', () => {
   assert.deepEqual(boardSaveAsName('  새   이름 ', ['자료 정리']), { ok: true, title: '새 이름' });
-  assert.equal(boardSaveAsName('   ', []).message, 'Board 이름을 입력해 주세요.');
+  assert.equal(boardSaveAsName('   ', []).message, '보드 이름을 입력해 주세요.');
   const taken = boardSaveAsName('자료 정리', ['회의', ' 자료 정리 ']);
   assert.equal(taken.ok, false);
-  assert.equal(taken.message, "'자료 정리' 이름의 Board가 이미 있습니다. 다른 이름을 입력해 주세요.");
+  assert.equal(taken.message, "'자료 정리' 이름의 보드가 이미 있습니다. 다른 이름을 입력해 주세요.");
   const store = storeOf(['a', '자료 정리', 3], ['b', '회의', 1, { deletedAt: 10 }]);
   assert.deepEqual(liveBoardTitles(store), ['자료 정리'], 'a name that only exists in the trash is free');
 });
 
 test('save as prompt suggests a free name and says the open Board stays', () => {
   const prompt = boardSaveAsPrompt({ title: '자료 정리', viewCount: 4, taken: ['자료 정리', '자료 정리 사본'] });
-  assert.equal(prompt.heading, "'자료 정리' Board를 다른 이름으로 저장");
+  assert.equal(prompt.heading, "'자료 정리' 보드를 다른 이름으로 저장");
   assert.equal(prompt.suggested, '자료 정리 사본 2');
   assert.deepEqual(prompt.lines, [
-    '지금 화면에 있는 구성(화면 4개)을 새 Board로 저장합니다.',
-    "열려 있는 '자료 정리' Board와 저장된 내용은 바뀌지 않습니다.",
+    '지금 화면에 있는 구성(카드 4개)을 새 보드로 저장합니다.',
+    "열려 있는 '자료 정리' 보드와 저장된 내용은 바뀌지 않습니다.",
   ]);
   assert.deepEqual([prompt.confirmLabel, prompt.cancelLabel], ['저장', '취소']);
   assert.equal(boardSaveAsPrompt({ title: '회의', viewCount: 0, taken: [] }).suggested, '회의 사본');
@@ -181,7 +181,7 @@ test('save as adds a new closed Board and leaves the source Board, the active Bo
   assert.equal(live.agenda.id, 'a', 'the snapshot handed in is not changed');
   assert.notEqual(result.snapshot.cards, live.cards);
 
-  assert.equal(saveBoardAs(store, { snapshot: live, newId: 'n2', title: '회의', sourceId: 'a' }).message, "'회의' 이름의 Board가 이미 있습니다. 다른 이름을 입력해 주세요.");
+  assert.equal(saveBoardAs(store, { snapshot: live, newId: 'n2', title: '회의', sourceId: 'a' }).message, "'회의' 이름의 보드가 이미 있습니다. 다른 이름을 입력해 주세요.");
   assert.equal(saveBoardAs(store, { snapshot: live, newId: 'n2', title: '', sourceId: 'a' }).ok, false);
   assert.equal(saveBoardAs(store, { snapshot: live, newId: 'b', title: '새 것', sourceId: 'a' }).ok, false, 'never writes over an existing Board');
   assert.equal(saveBoardAs(store, { snapshot: null, newId: 'n3', title: '새 것' }).ok, false);
@@ -190,8 +190,8 @@ test('save as adds a new closed Board and leaves the source Board, the active Bo
 test('close summary lists what closes together and makes 저장 후 닫기 the default', () => {
   const summary = boardCloseSummary({ dirtyCount: 3, viewCount: 5, terminalCount: 2 });
   assert.equal(summary.copy, '저장하지 않은 변경 3건이 있습니다.');
-  assert.equal(summary.closing, '같이 닫히는 것: 화면 5개 · 그중 터미널 2개(실행 중인 명령도 종료)');
-  assert.equal(summary.kept, '저장된 Board는 Board 목록에 남아 다시 열 수 있습니다.');
+  assert.equal(summary.closing, '같이 닫히는 것: 카드 5개 · 그중 터미널 2개(실행 중인 명령도 종료)');
+  assert.equal(summary.kept, '저장된 보드는 보드 목록에 남아 다시 열 수 있습니다.');
   // In the order the buttons sit, the default last (right), as on the other Board dialogs.
   assert.deepEqual(summary.actions.map(action => [action.action, action.label, action.kind]), [
     ['continue', '취소', 'ghost'], ['discard', '저장하지 않고 닫기', 'ghost'], ['save', '저장 후 닫기', 'primary'],
@@ -200,10 +200,10 @@ test('close summary lists what closes together and makes 저장 후 닫기 the d
   assert.equal(summary.defaultAction, 'save');
   const quiet = boardCloseSummary({ dirtyCount: 1, viewCount: 1 });
   assert.equal(quiet.copy, '저장하지 않은 변경이 있습니다.');
-  assert.equal(quiet.closing, '같이 닫히는 것: 화면 1개');
-  assert.equal(boardCloseSummary({}).closing, '같이 닫히는 화면이 없습니다.');
+  assert.equal(quiet.closing, '같이 닫히는 것: 카드 1개');
+  assert.equal(boardCloseSummary({}).closing, '같이 닫히는 카드가 없습니다.');
   // A count that cannot be true (more terminals than 화면) is not repeated to the person.
-  assert.equal(boardCloseSummary({ viewCount: 1, terminalCount: 4 }).closing, '같이 닫히는 것: 화면 1개 · 그중 터미널 1개(실행 중인 명령도 종료)');
+  assert.equal(boardCloseSummary({ viewCount: 1, terminalCount: 4 }).closing, '같이 닫히는 것: 카드 1개 · 그중 터미널 1개(실행 중인 명령도 종료)');
 });
 
 // ------------------------------------------------------------------ 이름
@@ -213,7 +213,7 @@ test('rename: trimmed, blank refused, unchanged is a quiet cancel', () => {
   assert.deepEqual(boardRenameResult('자료 정리', '자료 정리 '), { ok: true, changed: false, title: '자료 정리' });
   const blank = boardRenameResult('자료 정리', '   ');
   assert.equal(blank.ok, false);
-  assert.equal(blank.message, 'Board 이름을 입력해 주세요.');
+  assert.equal(blank.message, '보드 이름을 입력해 주세요.');
   assert.equal(boardRenameResult('a', 'x'.repeat(200)).title.length, 80);
 });
 
@@ -221,7 +221,7 @@ test('unique title appends a number only when the name is taken', () => {
   assert.equal(uniqueBoardTitle('자료', ['회의']), '자료');
   assert.equal(uniqueBoardTitle('자료', ['자료']), '자료 2');
   assert.equal(uniqueBoardTitle('자료', ['자료', '자료 2', ' 자료 3 ']), '자료 4');
-  assert.equal(uniqueBoardTitle('', []), 'Board');
+  assert.equal(uniqueBoardTitle('', []), '보드');
 });
 
 test('row keys: F2 renames, Delete moves to trash, Shift+F10 opens the row actions; typing in a field is left alone', () => {
@@ -328,7 +328,7 @@ test('screen: delete asks first, 취소 keeps the Board, 휴지통으로 이동 
   assert.equal(h.deleteAgenda('b'), true);
   const dialog = h.dialog();
   assert.equal(dialog.attrs.role, 'alertdialog');
-  assert.match(dialog.textContent, /'회의 준비' Board를 휴지통으로 옮길까요\?/);
+  assert.match(dialog.textContent, /'회의 준비' 보드를 휴지통으로 옮길까요\?/);
   assert.match(dialog.textContent, /항목 1개/);
   assert.equal(h.document.activeElement, dialog.find('cancel'), 'focus starts on 취소');
   press(dialog.find('cancel'));
@@ -348,7 +348,7 @@ test('screen: delete asks first, 취소 keeps the Board, 휴지통으로 이동 
   assert.ok(h.store().agendas.b, 'the saved Board is kept for restore');
   assert.equal(h.trashOpen(), true);
   assert.equal(h.rails(), 1);
-  assert.match(h.notices.at(-1), /'회의 준비' Board를 휴지통으로 옮겼습니다.*복구/);
+  assert.match(h.notices.at(-1), /'회의 준비' 보드를 휴지통으로 옮겼습니다.*복구/);
   assert.equal(h.deleteAgenda('b'), false, 'already in the trash');
   assert.equal(h.deleteAgenda('missing'), false);
 });
@@ -358,7 +358,7 @@ test('screen: a Board that is open on the Desk is not deleted; the confirmation 
   h.deleteAgenda('a');
   assert.equal(h.dialog().find('confirm'), null);
   assert.equal(h.dialog().find('cancel').textContent, '확인');
-  assert.match(h.dialog().textContent, /먼저 Board를 닫/);
+  assert.match(h.dialog().textContent, /먼저 보드를 닫/);
   assert.equal(h.deleteAgenda('a', { confirmed: true }), false);
   assert.equal(Lifecycle.isBoardTrashed(h.store().meta.a), false);
 });
@@ -368,13 +368,13 @@ test('screen: restore returns the Board to the list; permanent delete asks once 
   assert.equal(h.restoreAgendaFromTrash('a'), true);
   assert.equal(Lifecycle.isBoardTrashed(h.store().meta.a), false);
   assert.equal(h.store().meta.a.title, '자료 정리 (복구)');
-  assert.match(h.notices.at(-1), /같은 이름의 Board가 있어 '자료 정리 \(복구\)' 이름으로 복구했습니다/);
+  assert.match(h.notices.at(-1), /같은 이름의 보드가 있어 '자료 정리 \(복구\)' 이름으로 복구했습니다/);
   assert.equal(h.restoreAgendaFromTrash('b'), false);
   assert.match(h.notices.at(-1), /복구하지 못했습니다/);
 
   assert.equal(h.purgeAgendaFromTrash('b'), false, 'only from the trash');
   assert.equal(h.purgeAgendaFromTrash('c'), true);
-  assert.match(h.dialog().textContent, /'회의' Board를 완전히 삭제할까요\?/);
+  assert.match(h.dialog().textContent, /'회의' 보드를 완전히 삭제할까요\?/);
   assert.match(h.dialog().textContent, /되돌릴 수 없습니다/);
   assert.match(h.dialog().textContent, /버전 기록/);
   assert.ok(h.store().agendas.c, 'nothing is removed before the second confirmation');
@@ -430,7 +430,7 @@ test('purge: cleanup failure is distinct from Board write failure and blocks onl
   const { target, untouched } = seedReviewLedger(h);
   assert.equal(h.purgeAgendaFromTrash('c', { confirmed: true }), true);
   assert.equal(h.store().meta.c, undefined);
-  assert.match(h.notices.at(-1), /Board를 완전히 삭제했지만.*로컬 검토 기록을 정리하지 못했습니다/);
+  assert.match(h.notices.at(-1), /보드를 완전히 삭제했지만.*로컬 검토 기록을 정리하지 못했습니다/);
   assert.deepEqual([...h.blockedReviewBoardIds], ['c']);
   assert.ok(h.review.find(target));
   assert.equal(h.review.find(untouched).answer, '보존할 회신');
@@ -470,7 +470,7 @@ test('screen: the name is edited in its row — Enter keeps it, Esc drops it, an
   const h = renameHarness();
   assert.equal(h.input.attrs.type, 'text');
   assert.equal(h.input.value, '자료 정리');
-  assert.equal(h.input.attrs['aria-label'], 'Board 자료 정리 이름 변경');
+  assert.equal(h.input.attrs['aria-label'], '보드 자료 정리 이름 변경');
   assert.deepEqual(h.key('a'), { prevented: false, stopped: true }, 'typing never reaches the row (Enter/Space would open the Board)');
   h.input.value = '  회의   준비 ';
   assert.deepEqual(h.key('Enter'), { prevented: true, stopped: true });
@@ -491,7 +491,7 @@ test('screen: an empty name is refused in place and leaving the field keeps only
   h.input.value = '   ';
   h.key('Enter');
   assert.equal(h.input.attrs['aria-invalid'], 'true');
-  assert.equal(h.input.title, 'Board 이름을 입력해 주세요.');
+  assert.equal(h.input.title, '보드 이름을 입력해 주세요.');
   assert.equal(h.renaming(), 'a', 'still editing');
   assert.deepEqual(h.renames, []);
   h.input.value = '새';
@@ -597,10 +597,10 @@ test('screen: Board close asks with 저장 후 닫기 as the default and says wh
   assert.equal(h.showAgendaCloseGuard(), false);
   const dialog = h.dialog();
   assert.equal(h.state.agenda.closeGuardOpen, true);
-  assert.match(dialog.textContent, /Board를 닫을까요\?/);
+  assert.match(dialog.textContent, /보드를 닫을까요\?/);
   assert.match(dialog.textContent, /저장하지 않은 변경 2건이 있습니다\./);
-  assert.match(dialog.textContent, /같이 닫히는 것: 화면 2개 · 그중 터미널 1개\(실행 중인 명령도 종료\)/);
-  assert.match(dialog.textContent, /저장된 Board는 Board 목록에 남아 다시 열 수 있습니다\./);
+  assert.match(dialog.textContent, /같이 닫히는 것: 카드 2개 · 그중 터미널 1개\(실행 중인 명령도 종료\)/);
+  assert.match(dialog.textContent, /저장된 보드는 보드 목록에 남아 다시 열 수 있습니다\./);
   assert.deepEqual(dialog.all('button').map(button => [button.dataset.action, button.textContent]), [
     ['continue', '취소'], ['discard', '저장하지 않고 닫기'], ['save', '저장 후 닫기'],
   ]);
@@ -700,7 +700,7 @@ test('screen: 저장 says in one line how many 화면 went in, and says nothing 
   const saved = h.saveBoardWithNotice({ projectionId: 'p1' });
   assert.deepEqual(h.saves, [{ projectionId: 'p1' }]);
   assert.equal(saved.agenda.id, 'a');
-  assert.deepEqual(h.notices, ["'자료 정리' Board에 화면 2개 저장됨"]);
+  assert.deepEqual(h.notices, ["'자료 정리' 보드에 카드 2개 저장됨"]);
   const failed = saveAsHarness(storeOf(['a', '자료 정리', 2]), { saveResult: null });
   assert.equal(failed.saveBoardWithNotice(), null);
   assert.deepEqual(failed.notices, []);
@@ -714,11 +714,11 @@ test('screen: 다른 이름으로 저장 asks for the name in a dialog, saves a 
   assert.equal(dialog, h.dialog());
   assert.equal(dialog.attrs.role, 'dialog');
   assert.match(dialog.textContent, /다른 이름으로 저장/);
-  assert.match(dialog.textContent, /구성\(화면 3개\)을 새 Board로 저장합니다/);
-  assert.match(dialog.textContent, /열려 있는 '자료 정리' Board와 저장된 내용은 바뀌지 않습니다/);
+  assert.match(dialog.textContent, /구성\(카드 3개\)을 새 보드로 저장합니다/);
+  assert.match(dialog.textContent, /열려 있는 '자료 정리' 보드와 저장된 내용은 바뀌지 않습니다/);
   const input = dialog.all('input')[0];
   assert.equal(input.value, '자료 정리 사본');
-  assert.equal(input.attrs['aria-label'], '새 Board 이름');
+  assert.equal(input.attrs['aria-label'], '새 보드 이름');
   assert.equal(h.document.activeElement, input);
   assert.equal(input.selected, true, 'the suggested name is selected so typing replaces it');
   assert.deepEqual(dialog.all('button').map(button => [button.dataset.action, button.textContent, button.attrs.type]), [['cancel', '취소', 'button'], ['confirm', '저장', 'button']]);
@@ -729,7 +729,7 @@ test('screen: 다른 이름으로 저장 asks for the name in a dialog, saves a 
   press(dialog.find('confirm'));
   assert.equal(h.dialog(), dialog, 'a taken name keeps the dialog open');
   assert.equal(error.hidden, false);
-  assert.equal(error.textContent, "'회의' 이름의 Board가 이미 있습니다. 다른 이름을 입력해 주세요.");
+  assert.equal(error.textContent, "'회의' 이름의 보드가 이미 있습니다. 다른 이름을 입력해 주세요.");
   assert.equal(input.attrs['aria-invalid'], 'true');
   assert.deepEqual(Object.keys(h.store().agendas), ['a', 'b']);
   input.value = '자료 정리 2차';
@@ -754,7 +754,7 @@ test('screen: 다른 이름으로 저장 asks for the name in a dialog, saves a 
   assert.equal(h.state.boards.projections.p1.boardId, 'a');
   assert.deepEqual(h.synced.map(args => [args[0], args[2]]), [[newId, '자료 정리 2차']]);
   assert.equal(h.rails(), 1);
-  assert.deepEqual(h.notices, ["'자료 정리 2차' Board로 화면 2개 · 도형 1개 저장됨 · Board 목록에서 열 수 있습니다."]);
+  assert.deepEqual(h.notices, ["'자료 정리 2차' 보드로 카드 2개 · 도형 1개 저장됨 · 보드 목록에서 열 수 있습니다."]);
 });
 
 test('screen: 다른 이름으로 저장 closes on 취소, Esc and a press outside without saving, and claims nothing when the list cannot be written', () => {
@@ -775,7 +775,7 @@ test('screen: 다른 이름으로 저장 closes on 취소, Esc and a press outsi
   assert.deepEqual(h.notices, []);
 
   assert.equal(h.openBoardSaveAs('missing'), null);
-  assert.match(h.notices.at(-1), /Board를 먼저 선택해 주세요/);
+  assert.match(h.notices.at(-1), /보드를 먼저 선택해 주세요/);
 
   const locked = saveAsHarness(storeOf(['a', '자료 정리', 2]), { writable: false });
   const dialog = locked.openBoardSaveAs('p1');
@@ -791,7 +791,7 @@ test('screen: 다른 이름으로 저장 closes on 취소, Esc and a press outsi
 
 test('screen: the Board menu and the Board list save through the one-line notice, and the menu offers 다른 이름으로 저장', () => {
   const menu = declaration('toggleBoardRegionMenu');
-  assert.match(menu, /item\('저장', '이 Board 저장', 'board-save', \(\) => saveBoardWithNotice\(\{ projectionId \}\)\)/);
+  assert.match(menu, /item\('저장', '이 보드 저장', 'board-save', \(\) => saveBoardWithNotice\(\{ projectionId \}\)\)/);
   assert.match(menu, /item\('다른 이름으로 저장…', [^\n]*'board-save-as', \(\) => openBoardSaveAs\(projectionId\)\)/);
   assert.match(declaration('renderAgendaSwitcherPanel'), /saveBoardWithNotice\(\);/);
 });
@@ -834,8 +834,8 @@ test('archived Boards show only under 보관함, except the Board that is open n
   assert.deepEqual(['all', 'recent', 'closed', 'archived'].map(filter => match(archived, filter)), [false, false, false, true]);
   assert.equal(match({ ...archived, current: true }, 'all'), true, 'the open Board never disappears from its own list');
   assert.equal(match(plain, undefined), true);
-  assert.deepEqual(Lifecycle.boardArchiveAction({ archived: false, title: '회의' }), { archive: true, label: '보관함으로 이동', ariaLabel: 'Board 회의 보관함으로 이동' });
-  assert.deepEqual(Lifecycle.boardArchiveAction({ archived: true, title: '회의' }), { archive: false, label: '보관 해제', ariaLabel: 'Board 회의 보관 해제' });
+  assert.deepEqual(Lifecycle.boardArchiveAction({ archived: false, title: '회의' }), { archive: true, label: '보관함으로 이동', ariaLabel: '보드 회의 보관함으로 이동' });
+  assert.deepEqual(Lifecycle.boardArchiveAction({ archived: true, title: '회의' }), { archive: false, label: '보관 해제', ariaLabel: '보드 회의 보관 해제' });
 });
 
 test('screen: 보관함으로 이동 / 보관 해제 write the mark and say where the Board went', () => {
@@ -854,10 +854,10 @@ test('screen: 보관함으로 이동 / 보관 해제 write the mark and say wher
   assert.equal(api.setAgendaArchived('b', true), true);
   assert.ok(store.meta.b.archivedAt > 0);
   assert.ok(store.agendas.b, 'the saved Board is kept');
-  assert.equal(notices.at(-1), "'회의' Board를 보관함으로 옮겼습니다. Board 목록의 '보관함'에서 다시 꺼낼 수 있습니다.");
+  assert.equal(notices.at(-1), "'회의' 보드를 보관함으로 옮겼습니다. 보드 목록의 '보관함'에서 다시 꺼낼 수 있습니다.");
   assert.equal(api.setAgendaArchived('b', false), true);
   assert.equal('archivedAt' in store.meta.b, false);
-  assert.equal(notices.at(-1), "'회의' Board를 보관함에서 꺼냈습니다.");
+  assert.equal(notices.at(-1), "'회의' 보드를 보관함에서 꺼냈습니다.");
   assert.equal(rails, 2);
   writable = false;
   assert.equal(api.setAgendaArchived('a', true), false);
@@ -966,7 +966,7 @@ test('Board ask: known absent is distinct from offline, generic missing, inactiv
     assert.equal(h.events.length, 0);
     assert.equal(h.review.find(target).answer, '삭제할 회신');
     assert.equal(isBoardTrashed(h.store().meta.c), true);
-    assert.match(h.notices.at(-1), /Board를 변경하지 않았습니다/);
+    assert.match(h.notices.at(-1), /보드를 변경하지 않았습니다/);
   }
   const absent = lifecycleHarness(storeOf(['b', 'Legacy saved Board']), { bridgeSeen: true, host: missingBoard });
   assert.equal(await absent.deleteAgenda('b', { confirmed: true }), true);

@@ -922,7 +922,7 @@ test('real Browser capture pins site profile/container independently of engine l
     const pending=capture([selected]);
     if(changed)binding[changed]='changed';
     resolve({text:'exact',url:selected.sourceRef.uri});
-    if(changed)await assert.rejects(pending,/자료 계정이나 창이 바뀌었습니다/);
+    if(changed)await assert.rejects(pending,/자료 계정이나 카드가 바뀌었습니다/);
     else assert.equal((await pending)[0].content.text,'exact');
   }
 });

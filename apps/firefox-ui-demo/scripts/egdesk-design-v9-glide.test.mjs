@@ -250,7 +250,13 @@ test('off-identity: without the section and the three call lines the touched fun
   };
   for (const [name, [start, endMark]] of Object.entries(SITES)) {
     const body = cutOf(js, start, endMark).replace(HOOKS[name], '');
-    assert.equal(name === 'move' ? body : withoutPhysics(body), cutOf(baseJs, start, endMark), name);
+    const normalized = name === 'move'
+      ? body.replace(
+        "move ? '캔버스 px. 입력한 값 그대로 놓고, 그룹이면 함께 움직입니다.' : '캔버스 px. 카드의 최소 크기보다 작게는 줄지 않습니다.');",
+        "move ? 'Canvas px. 입력한 값 그대로 놓고, 그룹이면 함께 움직입니다.' : 'Canvas px. 창의 최소 크기보다 작게는 줄지 않습니다.');",
+      )
+      : withoutPhysics(body);
+    assert.equal(normalized, cutOf(baseJs, start, endMark), name);
   }
   for (const [start, endMark] of [['  function applyPersistentEntityGeometry(entity, geometry = {}) {', '\n  function '], ['  function prefersReducedMotion() {', '\n  function '],
     ['    const applyGestureSnap = () => {', '    // --- undo / redo']]) {

@@ -159,11 +159,11 @@ test('failures keep the original card: spawn error, Board remap failure, Engine 
   let h = harness({ spawnThrows: true });
   assert.equal(h.api.switchBrowserCardAccount(h.card, { userContextId: 7, label: 'x' }), null);
   assert.deepEqual(h.log.closed, []);
-  assert.match(h.log.notices[0], /원래 Browser를 유지/);
+  assert.match(h.log.notices[0], /원래 브라우저를 유지/);
   h = harness({ remapOk: false });
   assert.equal(h.api.switchBrowserCardAccount(h.card, { userContextId: 7, label: 'x' }), null);
   assert.deepEqual(h.log.closed, ['egd-browser-card-2']);
-  assert.match(h.log.notices[0], /Board 연결/);
+  assert.match(h.log.notices[0], /보드 연결/);
   h = harness();
   h.card.dataset.codexRole = 'auth';
   assert.equal(h.api.switchBrowserCardAccount(h.card, { userContextId: 7, label: 'x' }), null);
@@ -180,7 +180,7 @@ test('picking the current context does not prompt, reopen, or write preferences'
 test('an unregistered container is registered only on an explicit pick', () => {
   const { api, log, card } = harness();
   const model = api.browserAccountPicker(card);
-  assert.equal(model.summary, '계정: 기본 환경');
+  assert.equal(model.summary, '분리 환경: 기본');
   assert.deepEqual(model.items.map(item => item.label), ['기본 환경', 'Chrome · 업무', '개인']);
   assert.deepEqual(log.registered, []);
   api.switchBrowserCardAccount(card, model.items[2]);
@@ -213,7 +213,7 @@ test('a remembered container that is gone opens in the default context with a no
     sites: { 'example.com': { mode: 'always', context: { kind: 'container', browserIdentityKey: KEY7 } } } });
   const { api, log } = harness({ sitePref, containers: [{ userContextId: 9, public: true, name: '개인' }] });
   assert.equal(api.browserSiteDefaultIdentity('https://example.com/'), null);
-  assert.match(log.notices[0], /기억한 계정 환경을 찾지 못해 기본 환경/);
+  assert.match(log.notices[0], /기억한 분리 환경을 찾지 못해 기본 환경/);
 });
 
 test('site defaults apply only to user-initiated opens; popups and restores keep their context', () => {

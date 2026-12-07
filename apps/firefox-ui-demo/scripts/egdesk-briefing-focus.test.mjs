@@ -70,8 +70,8 @@ test('target kinds: evidence, artifact, Canvas area, and an annotation set that 
   assert.match(resolved[1].reason, /표식 묶음 대상은 이 화면에서 지원하지 않습니다/);
   assert.deepEqual(BriefingState.briefingBounds(resolved), { x: -5, y: 2, width: 40, height: 30 }, 'the camera fits Canvas areas too');
   assert.deepEqual(BriefingState.briefingScreenRects(resolved, { zoom: 2, pan: { x: 10, y: 0 } }), [{ x: 0, y: 4, width: 80, height: 60 }]);
-  assert.deepEqual(BriefingState.briefingRegionLabel({ canvasRect: {}, label: ' 표 ' }, 0), { name: '표', rangeText: 'Canvas 영역' });
-  assert.deepEqual(BriefingState.briefingRegionLabel({ canvasRect: {} }, 2), { name: 'Canvas 영역 3', rangeText: 'Canvas 영역' });
+  assert.deepEqual(BriefingState.briefingRegionLabel({ canvasRect: {}, label: ' 표 ' }, 0), { name: '표', rangeText: '캔버스 영역' });
+  assert.deepEqual(BriefingState.briefingRegionLabel({ canvasRect: {} }, 2), { name: '캔버스 영역 3', rangeText: '캔버스 영역' });
   assert.equal(BriefingState.validBriefing({ id: 'b', steps: [step] }), true);
 });
 
@@ -96,7 +96,7 @@ test('CNV-07: an annotation set target resolves through annotationTarget — reg
   const session = { briefing: { id: 'b', steps: [step] }, index: 0 };
   const regions = BriefingState.briefingMinimapRegions(session, [resolved]);
   assert.deepEqual(regions.map(region => [region.kind ?? 'canvasRect', region.label, region.areaNumber]),
-    [['annotationSet', '로그인 버튼', 1], ['canvasRect', 'Canvas 영역 6', 6]], 'annotation sets get minimap marks too');
+    [['annotationSet', '로그인 버튼', 1], ['canvasRect', '캔버스 영역 6', 6]], 'annotation sets get minimap marks too');
   assert.equal(regions[0].annotationSetId, 'ann-1');
 });
 
@@ -191,13 +191,13 @@ test('a comment row model carries number, state and the actions that are really 
   assert.deepEqual(open, { number: '#3', title: '의견 #3', target: '주문 표 · 2–5행', state: 'open', stateLabel: '',
     resolveLabel: '해결됨으로 표시', resolveTitle: '의견 #3을 해결됨으로 표시', collapsed: false, edited: false, editedLabel: '수정됨',
     editLabel: '편집', editTitle: '의견 #3 편집', deleteLabel: '삭제', deleteTitle: '의견 #3 삭제',
-    excludeLabel: '초안에서 빼기', excludeTitle: '의견 #3을 Chat 초안에서 빼기' });
+    excludeLabel: '초안에서 빼기', excludeTitle: '의견 #3을 대화 초안에서 빼기' });
   // Edit, delete and take-out-of-draft are offered too (CHAT-05); a rewritten comment says so.
   const done = BriefingState.briefingCommentRow({ id: 'c1', seq: 3, text: '확인 필요', resolved: true, included: true, revision: 2 }, { targetText: '' });
   assert.deepEqual(done, { number: '#3', title: '의견 #3', target: '이 단계의 설명', state: 'resolved', stateLabel: '해결됨',
     resolveLabel: '다시 열기', resolveTitle: '의견 #3을 다시 열기', collapsed: true, edited: true, editedLabel: '수정됨',
     editLabel: '편집', editTitle: '의견 #3 편집', deleteLabel: '삭제', deleteTitle: '의견 #3 삭제',
-    excludeLabel: '초안에서 빼기', excludeTitle: '의견 #3을 Chat 초안에서 빼기' });
+    excludeLabel: '초안에서 빼기', excludeTitle: '의견 #3을 대화 초안에서 빼기' });
 });
 
 // ----------------------------------------------------- comment resolve / reopen
@@ -320,7 +320,7 @@ test('deleting removes the row only after the receipt, also from the Chat draft,
   assert.deepEqual(h.calls[0], { method: 'POST', body: { revision: 1 }, id: commentId, action: 'delete' });
   assert.deepEqual(h.controller.view().comments, []);
   assert.deepEqual(h.excluded, [commentId]);
-  assert.match(h.controller.view().message, /삭제했습니다\. Chat 초안에서도 뺐습니다/);
+  assert.match(h.controller.view().message, /삭제했습니다\. 대화 초안에서도 뺐습니다/);
   await h.controller.refresh();
   assert.deepEqual(h.controller.view().comments, [], 'a list read that raced the delete does not resurrect it');
 });
@@ -354,7 +354,7 @@ test('taking a comment out of the Chat draft leaves the saved comment; discardin
   const h = changeHarness(() => assert.fail('no request'), { inDraft: true });
   assert.equal(h.controller.exclude(commentId), true);
   assert.equal(h.controller.view().comments.length, 1);
-  assert.match(h.controller.view().message, /Chat 초안에서 뺐습니다\. 저장된 의견은 그대로입니다/);
+  assert.match(h.controller.view().message, /대화 초안에서 뺐습니다\. 저장된 의견은 그대로입니다/);
   assert.equal(h.controller.exclude(commentId), false, 'nothing to take out any more');
   assert.equal(h.controller.view().canDiscard, false);
   assert.equal(h.controller.discardDraft(), false);

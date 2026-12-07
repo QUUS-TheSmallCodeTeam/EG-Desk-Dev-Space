@@ -92,7 +92,7 @@ test('the minimap lists the previous, current and next step areas with their off
   const session = at(1), viewport = { left: -100, top: -100, right: 900, bottom: 700 };
   const regions = BriefingState.briefingMinimapRegions(session, resolvedAll(session), { viewport });
   assert.deepEqual(regions.map(region => [region.stepNumber, region.relativeStep, region.areaNumber, region.label, region.offscreen]),
-    [[1, -1, 1, '왼쪽 묶음', 'left'], [2, 0, 1, 'Canvas 영역 1', null], [3, 1, 1, 'Canvas 영역 1', 'down-right']]);
+    [[1, -1, 1, '왼쪽 묶음', 'left'], [2, 0, 1, '캔버스 영역 1', null], [3, 1, 1, '캔버스 영역 1', 'down-right']]);
   assert.deepEqual(regions[0].rect, { x: -900, y: 0, width: 100, height: 100 });
   assert.equal(regions.some(region => region.stepNumber === 4), false, 'only the neighbouring steps');
   assert.deepEqual(BriefingState.briefingMinimapRegions(session, resolvedAll(session)).map(region => region.offscreen), [null, null, null], 'no viewport, no claim');
@@ -146,9 +146,9 @@ test('production minimap: step areas sit on the map (on its edge when beyond it)
   assert.equal(areas[1].children[0].textContent, '2');
   assert.deepEqual(h.list.children.map(row => row.textContent), [
     '현재 2단계 · 열린 근거 1 (목록 순서) · 주문 표 · 범위 미지정 · 화면 밖 오른쪽',
-    '이전 1단계 · Canvas 영역 · 왼쪽 묶음 · 화면 밖 왼쪽',
-    '현재 2단계 · Canvas 영역 · Canvas 영역 1',
-    '다음 3단계 · Canvas 영역 · Canvas 영역 1 · 화면 밖 오른쪽 아래',
+    '이전 1단계 · 캔버스 영역 · 왼쪽 묶음 · 화면 밖 왼쪽',
+    '현재 2단계 · 캔버스 영역 · 캔버스 영역 1',
+    '다음 3단계 · 캔버스 영역 · 캔버스 영역 1 · 화면 밖 오른쪽 아래',
   ]);
   assert.equal(h.details.hidden, false);
 });

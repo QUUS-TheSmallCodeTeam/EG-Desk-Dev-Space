@@ -28,7 +28,7 @@ test('UX-06 registry: one list in the agreed Escape order, every kind in a known
   assert.ok(order.indexOf('rail-search') < order.indexOf('minimap'), 'search results before the minimap');
   assert.throws(() => Keys.registeredEscapeLayer('nope', 'menu'), /not in ESCAPE_LAYER_REGISTRY/);
   assert.throws(() => Keys.registeredEscapeLayer('minimap', 'menu'), /is minimap, not menu/);
-  assert.equal(Keys.registeredEscapeLayer('chat-peek', 'peek').label, '크게 띄운 창 위 Chat');
+  assert.equal(Keys.registeredEscapeLayer('chat-peek', 'peek').label, '크게 띄운 카드 위 대화');
   assert.deepEqual(Keys.escapeRegistryGaps(['chat-peek', 'other']).unknown, ['other']);
 });
 

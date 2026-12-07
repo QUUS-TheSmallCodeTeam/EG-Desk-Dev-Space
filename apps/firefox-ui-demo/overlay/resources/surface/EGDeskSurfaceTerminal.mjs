@@ -233,12 +233,12 @@ export function createTerminalZone(deps) {
     const closeCancel = el('button', { type: 'button', class: 'egd-terminal-close-confirm-cancel', title: '닫지 않고 터미널로 돌아가기',
       data: { testid: 'terminal-close-cancel' },
       onclick: (ev) => { ev.stopPropagation(); dismissCloseConfirm({ restoreFocus: true }); } }, '취소');
-    const closeGo = el('button', { type: 'button', class: 'egd-terminal-close-confirm-go', title: '터미널 세션을 종료하고 창 닫기',
+    const closeGo = el('button', { type: 'button', class: 'egd-terminal-close-confirm-go', title: '터미널 세션을 종료하고 카드 닫기',
       data: { testid: 'terminal-close-go' },
       onclick: (ev) => { ev.stopPropagation(); void terminateAndClose(); } }, '종료하고 닫기');
     const closeDetach = el('button', { type: 'button', hidden: true, class: 'egd-terminal-close-confirm-cancel',
-      title: '이 Desk 창에서 최대 10분 동안 실행 유지', data: { testid: 'terminal-close-detach' },
-      onclick: (ev) => { ev.stopPropagation(); void detachAndClose(); } }, '창만 닫고 실행 유지');
+      title: '이 책상 카드에서 최대 10분 동안 실행 유지', data: { testid: 'terminal-close-detach' },
+      onclick: (ev) => { ev.stopPropagation(); void detachAndClose(); } }, '카드만 닫고 실행 유지');
     const closeMessage = el('span', { class: 'egd-terminal-close-confirm-text' }, '터미널 세션도 함께 종료됩니다. 닫을까요?');
     const closeConfirm = el('div', { class: 'egd-terminal-close-confirm', role: 'alertdialog', 'aria-label': '터미널 닫기 확인', hidden: true,
       data: { testid: 'terminal-close-confirm' } },
@@ -250,14 +250,14 @@ export function createTerminalZone(deps) {
     // ---- Use iframe for terminal.html to isolate keyboard events ----
     const heldStatus = el('p', { role: 'status', data: { testid: 'terminal-held-status' } });
     const heldRows = el('div', { data: { testid: 'terminal-held-rows' } });
-    const heldPanel = idle ? el('section', { class: 'egd-terminal-close-confirm egd-terminal-held', 'aria-label': '유지 중인 Terminal',
+    const heldPanel = idle ? el('section', { class: 'egd-terminal-close-confirm egd-terminal-held', 'aria-label': '유지 중인 터미널',
       style: { maxHeight: '35%', overflow: 'auto' } },
-      el('strong', {}, '유지 중인 Terminal'), heldStatus, heldRows) : null;
+      el('strong', {}, '유지 중인 터미널'), heldStatus, heldRows) : null;
     if (heldPanel) card.insertBefore(heldPanel, body);
     // EGD-DESIGN-V9-TERM-BEGIN canonical look only (critique n #12, P5): a held box that only says "nothing is held" rests unseen.
     // The mark is put only while the root carries the look's class and only for that one idle line; a held session, a
     // reconnect in progress and every failure line are facts and are never marked. Look off: nothing is written.
-    const HELD_NONE_TEXT = '이 Desk 창에 유지 요청이 없습니다.';
+    const HELD_NONE_TEXT = '이 책상 카드에 유지 요청이 없습니다.';
     const markHeldRest = () => {
       try {
         if (!heldPanel) return;
@@ -277,7 +277,7 @@ export function createTerminalZone(deps) {
             ev.stopPropagation(); void reconnectHeld(ref);
           } }, label + ' · 다시 연결');
       }));
-      heldStatus.textContent = heldSessions.size ? '원래 실행에 연결합니다. 이전 화면 전체는 복원되지 않습니다.' : '이 Desk 창에 유지 요청이 없습니다.';
+      heldStatus.textContent = heldSessions.size ? '원래 실행에 연결합니다. 이전 화면 전체는 복원되지 않습니다.' : HELD_NONE_TEXT;
       markHeldRest(); // EGD-DESIGN-V9-TERM
     };
     let attaching = false;

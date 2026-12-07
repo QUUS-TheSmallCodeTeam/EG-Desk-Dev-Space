@@ -608,7 +608,7 @@ test('an answer without a briefing offers a fixed request draft naming the answe
   const offer = Briefing.briefingRequestOffer(thread, answer);
   assert.equal(offer.label, '브리핑 요청');
   assert.match(offer.title, /전송하지 않음/);
-  assert.equal(offer.text, '[브리핑 요청] 이 답변("주문 합계 비교 결과를 정리했습니다. 이 문장은 길어서 잘립니다 계속 계…")을 Canvas에서 단계별로 따라볼 수 있게 답변 브리핑으로 게시해 주세요. 단계마다 근거 자료나 Canvas 영역을 대상으로 지정해 주세요.');
+  assert.equal(offer.text, '[브리핑 요청] 이 답변("주문 합계 비교 결과를 정리했습니다. 이 문장은 길어서 잘립니다 계속 계…")을 캔버스에서 단계별로 따라볼 수 있게 답변 브리핑으로 게시해 주세요. 단계마다 근거 자료나 캔버스 영역을 대상으로 지정해 주세요.');
   assert.equal(Briefing.briefingRequestOffer(thread, { ...answer, briefing: multiBriefing() }), null, 'a briefing already exists: 브리핑 보기 instead');
   for (const [label, t, m] of [['Claude room', { ...thread, engineId: 'claude' }, answer], ['no publish tool', { ...thread, contextToolsAvailable: false }, answer],
     ['user message', thread, { ...answer, role: 'user' }], ['streaming', thread, { ...answer, status: 'streaming' }], ['failed', thread, { ...answer, status: 'failed' }],

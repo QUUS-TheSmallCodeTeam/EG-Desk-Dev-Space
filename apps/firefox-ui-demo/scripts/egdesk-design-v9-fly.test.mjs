@@ -244,7 +244,11 @@ test('off identity (static): outside the marked ranges and hook lines the lane e
   const range = (src, a, b) => { const from = src.indexOf(a), to = src.indexOf(b, from); assert.ok(from >= 0 && to > from, a); return src.slice(from, to); };
   // the two membership functions
   const A = '  function addViewToBoard(view, projectionId) {', B = '  function dismissBoardMembershipSuggestion(view) {';
-  assert.equal(range(js, A, B).replace(HOOK_JOIN, '').replace(HOOK_LEAVE, ''), range(baseJs, A, B));
+  const undoneAddRemove = range(js, A, B)
+    .replace(HOOK_JOIN, '')
+    .replace(HOOK_LEAVE, '')
+    .replace("if (!record) { boardNotice('이 카드는 보드에 넣을 수 없습니다.'); return false; }", "if (!record) { boardNotice('이 화면은 Board에 넣을 수 없습니다.'); return false; }");
+  assert.equal(undoneAddRemove, range(baseJs, A, B));
   // the lines around the receipt hook
   // W7 can supply the receipt block that FLY animates, so it must run immediately before FLY.
   const worldReceipt = "            if (typeof drawOntologyWorldLoopReceipt === 'function' && ontologyWorldLoopOn()) receiptBlock = drawOntologyWorldLoopReceipt({ activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || codexRuns(activeThread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null }); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)\n";

@@ -73,6 +73,7 @@
   const MinimapLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasLayout.sys.mjs');
   const LeftRail = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLeftRail.sys.mjs');
   const ChatComposer = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatComposer.sys.mjs');
+  const DockLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDockLayout.sys.mjs');
   const MaximizeHud = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMaximizeHud.sys.mjs');
   const AccountSettingsView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAccountSettingsView.sys.mjs');
   // var (not const) so the standalone first-run block below can keep its self-contained import for isolated tests while avoiding TDZ.
@@ -189,21 +190,21 @@
       emptyPreview: '아직 메시지가 없습니다',
     },
     group: {
-      label: 'Board',
-      longLabel: 'Board Thread',
-      createTitle: '새 Board Thread',
-      emptyPreview: '아직 Board 메시지가 없습니다',
+      label: '보드',
+      longLabel: '보드 스레드',
+      createTitle: '새 보드 스레드',
+      emptyPreview: '아직 보드 메시지가 없습니다',
     },
   };
   const DEFAULT_CODEX_AGENT_PROFILE_ID = 'conversational-coding';
   const CODEX_AGENT_PROFILE_DEFS = [
     {
       id: 'conversational-coding',
-      label: 'Chat',
-      name: 'Conversational Coding Agent',
+      label: '일반 대화',
+      name: '대화형 코딩 도우미',
       category: 'conversation',
       toolMode: 'basic-tools',
-      summary: '짧은 대화 응답과 필요 시 기본 tool call을 수행하는 기본 채팅 프로필',
+      summary: '짧은 대화 응답과 필요 시 기본 도구 실행을 처리하는 기본 대화 프로필',
       capabilities: ['conversation', 'basic-tool-call', 'coding-context'],
       systemPrompt: [
         'You are EG-Desk\'s default conversational coding assistant.',
@@ -215,10 +216,10 @@
     {
       id: 'tool-operator',
       label: '도구',
-      name: 'Basic Tool Operator',
+      name: '기본 도구 실행기',
       category: 'tool',
       toolMode: 'tool-call',
-      summary: '요청을 안전한 tool call 흐름으로 바꾸고 관찰 결과만 보고하는 프로필',
+      summary: '요청을 안전한 도구 실행 흐름으로 바꾸고 관찰 결과만 보고하는 프로필',
       capabilities: ['tool-call', 'runtime-check', 'result-summary'],
       systemPrompt: [
         'You are EG-Desk\'s tool-operating assistant.',
@@ -229,11 +230,11 @@
     },
     {
       id: 'coding-project-manager',
-      label: 'PM',
-      name: 'Coding Project Manager',
+      label: '계획·조율',
+      name: '프로젝트 조율 에이전트',
       category: 'coding',
       toolMode: 'project-management',
-      summary: 'high-level 목표를 유지하면서 coding sub-goal, verification, agent routing을 관리하는 프로필',
+      summary: '상위 목표를 유지하면서 세부 작업 분해, 검증 계획, Agent 배정을 관리하는 프로필',
       capabilities: ['agenda-routing', 'task-planning', 'verification-plan', 'agent-coordination'],
       systemPrompt: [
         'You are EG-Desk\'s coding project manager agent.',
@@ -245,10 +246,10 @@
     {
       id: 'codebase-explorer',
       label: '탐색',
-      name: 'Codebase Explorer',
+      name: '코드베이스 탐색기',
       category: 'coding',
       toolMode: 'read-only-code',
-      summary: '수정 전에 코드베이스를 읽고 runtime boundary와 file ownership을 파악하는 프로필',
+      summary: '수정 전에 코드베이스를 읽고 실행 경계와 파일 소유 범위를 파악하는 프로필',
       capabilities: ['code-reading', 'file-reference', 'architecture-boundary'],
       systemPrompt: [
         'You are EG-Desk\'s codebase explorer.',
@@ -260,10 +261,10 @@
     {
       id: 'implementation-worker',
       label: '구현',
-      name: 'Implementation Worker',
+      name: '구현 담당',
       category: 'coding',
       toolMode: 'implementation',
-      summary: 'scope가 정해진 코드 수정, 테스트, 회귀 확인을 수행하는 프로필',
+      summary: '범위가 정해진 코드 수정, 테스트, 회귀 확인을 수행하는 프로필',
       capabilities: ['code-edit', 'test-run', 'regression-check'],
       systemPrompt: [
         'You are EG-Desk\'s implementation worker.',
@@ -275,10 +276,10 @@
     {
       id: 'review-verifier',
       label: '검증',
-      name: 'Review and Verification Agent',
+      name: '검토·검증 담당',
       category: 'coding',
       toolMode: 'verification',
-      summary: '버그, 회귀, 누락 테스트, UI runtime evidence를 우선 점검하는 프로필',
+      summary: '버그, 회귀, 누락 테스트, 화면 실행 근거를 우선 점검하는 프로필',
       capabilities: ['code-review', 'runtime-verification', 'test-gap-analysis'],
       systemPrompt: [
         'You are EG-Desk\'s review and verification agent.',
@@ -377,7 +378,7 @@
       row('맡길 일', expertise, 'chat-agent-peek-expertise'),
       row('모델', view.model, 'chat-agent-peek-model'),
       row('쓸 수 있는 도구', view.tools, 'chat-agent-peek-tools'),
-      row('이 대화 Board', view.board, 'chat-agent-peek-board')),
+      row('이 대화 보드', view.board, 'chat-agent-peek-board')),
     view.note ? el('p', { class: 'egd-codex-agent-peek-note' }, view.note) : null,
     el('div', { class: 'egd-codex-agent-peek-actions' },
       !view.compact || view.profileId ? el('button', { class: 'egd-codex-chip', type: 'button', data: { testid: 'chat-agent-peek-settings', focusKey: 'agent-peek-settings' },
@@ -672,7 +673,7 @@
     if (type === 'group') {
       const count = Math.max(0, participants.length);
       const groupLabel = typeof ChatHistoryView !== 'undefined' && typeof ChatHistoryView?.threadKindView === 'function'
-        ? ChatHistoryView.threadKindView('group').label : 'Board Thread';
+        ? ChatHistoryView.threadKindView('group').label : '보드 스레드';
       return `${groupLabel} · 멤버 ${count}명`;
     }
     const peer = participants.find((name) => name !== SELF_MEMBER) || 'Agent';
@@ -685,7 +686,7 @@
     const participants = Array.isArray(options.participants) && options.participants.length > 0
       ? uniqueNames(options.participants)
       : type === 'group'
-        ? [SELF_MEMBER, '코덱스 어시스턴트', '디자인 리뷰어']
+        ? [SELF_MEMBER, 'Codex 어시스턴트', '디자인 리뷰어']
         : [SELF_MEMBER, title];
     const participantRoles = { ...(options.participantRoles || {}) };
     for (const member of participants) {
@@ -693,8 +694,8 @@
         participantRoles[member] = member === SELF_MEMBER ? 'owner' : 'member';
       }
     }
-    if (type === 'group' && participants.includes('코덱스 어시스턴트') && participantRoles['코덱스 어시스턴트'] === 'member') {
-      participantRoles['코덱스 어시스턴트'] = 'admin';
+    if (type === 'group' && participants.includes('Codex 어시스턴트') && participantRoles['Codex 어시스턴트'] === 'member') {
+      participantRoles['Codex 어시스턴트'] = 'admin';
     }
     const profileEnabled = options.profileEnabled === true;
     const agentProfileId = profileEnabled ? normalizeCodexAgentProfileId(
@@ -1607,7 +1608,7 @@
     return (message.outputs || []).map(ChatState.publishedOutputRecord).filter(Boolean).map(output => el('button', {
       class: 'egd-codex-result-chip egd-codex-result-chip-output', type: 'button',
       'aria-label': `게시한 결과 열기: ${output.title} · 버전 ${output.version}`,
-      title: output.version > 1 ? `Agent가 게시한 결과 · 같은 결과의 ${output.version}번째 버전을 Canvas 결과 카드로 엽니다` : 'Agent가 게시한 결과를 Canvas 결과 카드로 엽니다',
+      title: output.version > 1 ? `Agent가 게시한 결과 · 같은 결과의 ${output.version}번째 버전을 캔버스 결과 카드로 엽니다` : 'Agent가 게시한 결과를 캔버스 결과 카드로 엽니다',
       data: { testid: 'chat-output', outputId: output.id, outputKey: output.outputKey, version: String(output.version), answerId: message.answerId || '' },
       onclick: ev => {
         ev.preventDefault(); ev.stopPropagation();
@@ -1913,7 +1914,7 @@
         condition.time ? el('span', { class: 'egd-task-condition-time' }, condition.time) : null,
         // B12: the place to finish the wait opens only on this press.
         condition.openLabel ? el('button', {
-          class: 'egd-task-open-target', title: 'Browser 창에서 로그인 화면 열기', 'aria-label': `${condition.text}, ${condition.openLabel}`,
+          class: 'egd-task-open-target', title: '브라우저 카드에서 로그인 화면 열기', 'aria-label': `${condition.text}, ${condition.openLabel}`,
           data: { testid: 'chat-task-open-target', focusKey: `${key}:open` },
           onclick: () => actions.openTaskGateTarget(group.graphId, task.taskId, condition.gateId),
         }, condition.openLabel) : null,
@@ -2120,13 +2121,13 @@
       browser: async source => {
         // Do not use resolveBrowserCard's convenience fallback for a bound input.
         const card = document.getElementById(source.sourceRef.viewId);
-        if (!card?.isConnected || !card._browserControls?.captureInput) throw new Error('첨부한 Browser가 닫혔습니다. 다시 연결하거나 제거해 주세요.');
+        if (!card?.isConnected || !card._browserControls?.captureInput) throw new Error('첨부한 브라우저가 닫혔습니다. 다시 연결하거나 제거해 주세요.');
         const assertSourceIdentity = () => {
           const binding = card._browserControls?.toolBinding?.();
           if (!card.isConnected || source.sourceRef.profileId && binding?.profileId !== source.sourceRef.profileId
               || source.sourceRef.accountId !== undefined && binding?.accountId !== source.sourceRef.accountId
               || source.browserToolIdentity && ['cardEpoch', 'userContextId'].some(key => binding?.[key] !== source.browserToolIdentity[key])) {
-            throw new Error('첨부한 Browser의 자료 계정이나 창이 바뀌었습니다. 현재 자료를 다시 선택해 주세요.');
+            throw new Error('첨부한 브라우저의 자료 계정이나 카드가 바뀌었습니다. 현재 자료를 다시 선택해 주세요.');
           }
         };
         assertSourceIdentity();
@@ -2167,7 +2168,7 @@
     document.getElementById('egd-codex-input-panel')?._finishInputSourceChange?.();
     document.getElementById('egd-codex-input-panel')?._finishInputScope?.();
     document.getElementById('egd-codex-input-panel')?.remove();
-    const panel = el('section', { id: 'egd-codex-input-panel', role: 'dialog', 'aria-label': snapshots ? '당시 입력 캡처' : 'Chat에 자료 첨부',
+    const panel = el('section', { id: 'egd-codex-input-panel', role: 'dialog', 'aria-label': snapshots ? '당시 입력 캡처' : '대화에 자료 첨부',
       data: { testid: 'chat-input-panel', threadId } });
     const close = () => {
       state.codex.inputInspectNonce = (state.codex.inputInspectNonce || 0) + 1;
@@ -2198,13 +2199,13 @@
         input.addEventListener('change', () => input.checked ? picked.set(source.id, source) : picked.delete(source.id));
         body.appendChild(el('label', { class: 'egd-input-source-choice' }, input,
           el('span', {}, source.label,
-            existingPermission === 'interact' ? el('small', {}, '이번 Chat 조작 허용 중') : null,
+            existingPermission === 'interact' ? el('small', {}, '이번 대화 조작 허용 중') : null,
             el('small', {}, InputContext.inputSourceLocation(source)))));
       }
-      if (!sources.length) body.appendChild(el('p', {}, '열린 Browser, 작업사본 또는 선택 가능한 Canvas 요소가 없습니다. 파일을 선택할 수 있습니다.'));
+      if (!sources.length) body.appendChild(el('p', {}, '열린 브라우저, 작업사본 또는 선택 가능한 캔버스 요소가 없습니다. 파일을 선택할 수 있습니다.'));
       body.appendChild(el('button', { 'aria-label': '로컬 파일 선택', data: { testid: 'chat-attach-file' }, onclick: async () => {
         const picker = Cc['@mozilla.org/filepicker;1'].createInstance(Ci.nsIFilePicker);
-        picker.init(window.browsingContext, 'Chat에 첨부할 파일', Ci.nsIFilePicker.modeOpenMultiple);
+        picker.init(window.browsingContext, '대화에 첨부할 파일', Ci.nsIFilePicker.modeOpenMultiple);
         picker.appendFilters(Ci.nsIFilePicker.filterAll);
         picker.open(result => {
           if (result !== Ci.nsIFilePicker.returnOK || !panel.isConnected) return;
@@ -2218,7 +2219,7 @@
           close();
         });
       } }, '파일 선택…'));
-      body.appendChild(el('button', { 'aria-label': '선택한 자료를 Chat 초안에 첨부', data: { testid: 'chat-attach-confirm' }, onclick: () => {
+      body.appendChild(el('button', { 'aria-label': '선택한 자료를 대화 초안에 첨부', data: { testid: 'chat-attach-confirm' }, onclick: () => {
         state.codexBridge.addInputSources(threadId, userSelectedChatSources(threadId, picked.values())); close();
       } }, '선택 항목 첨부'));
     }
@@ -2237,7 +2238,7 @@
   const chatRoomProjectPreparations = new WeakMap();
   const fileProjectAssociations = new WeakMap();
   const CHAT_REQUEST_PROJECT_INVALID = '실행 프로젝트를 다시 선택하거나 제거한 뒤 보내 주세요.';
-  const CHAT_REQUEST_PROJECT_CONNECT = '연결된 프로젝트 폴더가 없습니다. File에서 이 Board의 ‘보드 프로젝트 연결’을 먼저 사용해 주세요.';
+  const CHAT_REQUEST_PROJECT_CONNECT = '연결된 프로젝트 폴더가 없습니다. 파일에서 이 보드의 ‘보드 프로젝트 연결’을 먼저 사용해 주세요.';
   const CHAT_ROOM_PROJECT_UNAVAILABLE = '이 방의 기본 프로젝트를 확인하지 못했습니다. 기본 프로젝트 설정에서 연결과 위치를 다시 확인해 주세요.';
 
   function normalizeChatRequestProjectDraft(thread) {
@@ -2397,7 +2398,7 @@
   function boardProjectService(current) {
     const fileModule = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFileView.sys.mjs');
     const service = fileModule.createEGDeskFileServiceCallbacks({ request: async (path, body, options) => {
-      if (!BOARD_PROJECT_PATHS.has(path) || !current()) throw new Error('Board의 프로젝트 폴더 연결이 바뀌었습니다. 다시 확인하세요.');
+      if (!BOARD_PROJECT_PATHS.has(path) || !current()) throw new Error('보드의 프로젝트 폴더 연결이 바뀌었습니다. 다시 확인하세요.');
       const headers = { 'Content-Type': 'application/json' };
       for (const [name, value] of Object.entries(options?.headers || {})) {
         if (name.toLowerCase() !== 'x-egdesk-picker-channel' || typeof value !== 'string') throw new Error('허용되지 않은 파일 채널 헤더입니다.');
@@ -2408,7 +2409,7 @@
       try {
         const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), { method: 'POST', signal: controller.signal, headers, body: JSON.stringify(body) });
         const packet = await response.json().catch(() => null);
-        if (!current()) throw new Error('Board의 프로젝트 폴더 연결 결과를 다시 확인하세요.');
+        if (!current()) throw new Error('보드의 프로젝트 폴더 연결 결과를 다시 확인하세요.');
         if (!response.ok || packet?.ok !== true) {
           throw Object.assign(new Error(typeof packet?.error === 'string' ? packet.error : '프로젝트 폴더 요청을 완료하지 못했습니다.'),
             { code: typeof packet?.code === 'string' ? packet.code : null, status: response.status });
@@ -2511,7 +2512,7 @@
     const status = shown.status;
     const label = status === 'connected' ? shown.name : status === 'reconnect-required' ? BOARD_PROJECT_RECONNECT
       : status === 'unavailable' ? `${shown.name} · ${reading || !known ? '확인 중' : '확인 필요'}` : '';
-    const description = status === 'connected' ? `프로젝트 폴더: ${shown.name}${shown.displayPath ? ` · ${shown.displayPath}` : ''} · Board 작업 메뉴 열기`
+    const description = status === 'connected' ? `프로젝트 폴더: ${shown.name}${shown.displayPath ? ` · ${shown.displayPath}` : ''} · 보드 작업 메뉴 열기`
       : status === 'reconnect-required' ? `${BOARD_PROJECT_RECONNECT}: 저장된 폴더 ‘${shown.name}’을(를) 지금 확인하지 못했습니다. 같은 폴더가 아니면 자동으로 연결하지 않습니다.`
       : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 ${(typeof ChatState !== 'undefined' && ChatState?.BRIDGE_PROGRAM_NAME) || 'EG-Desk 연결 프로그램'}에서 확인하지 못했습니다. 눌러서 다시 확인` : '';
     const hidden = status === 'none';
@@ -2527,9 +2528,9 @@
     const connected = shown?.status === 'connected';
     const attached = connected || !!projection.project || (!!shown && shown.status !== 'none');
     return [
-      item('프로젝트 폴더…', connected ? `이 Board의 프로젝트 폴더 바꾸기 (지금: ${shown.name}). 채팅방은 이 폴더를 상속하고 File은 이 폴더를 엽니다.`
-        : '이 Board에 프로젝트 폴더 연결. 채팅방은 이 폴더를 상속하고 File은 이 폴더를 엽니다.', 'board-project-folder', () => { void chooseBoardProjectFolder(projection.id); }),
-      attached ? item('프로젝트 폴더 해제', '이 Board의 프로젝트 폴더 연결 해제 (폴더와 파일은 그대로)', 'board-project-detach', () => { void detachBoardProject(projection.id); }) : null,
+      item('프로젝트 폴더…', connected ? `이 보드의 프로젝트 폴더 바꾸기 (지금: ${shown.name}). 대화방은 이 폴더를 상속하고 파일은 이 폴더를 엽니다.`
+        : '이 보드에 프로젝트 폴더 연결. 대화방은 이 폴더를 상속하고 파일은 이 폴더를 엽니다.', 'board-project-folder', () => { void chooseBoardProjectFolder(projection.id); }),
+      attached ? item('프로젝트 폴더 해제', '이 보드의 프로젝트 폴더 연결 해제 (폴더와 파일은 그대로)', 'board-project-detach', () => { void detachBoardProject(projection.id); }) : null,
     ];
   }
 
@@ -2544,16 +2545,16 @@
     boardProjectActionBusy = true;
     try {
       const { fileModule, service } = boardProjectService(current);
-      const pickers = fileModule.createEGDeskNativeFilePickers({ service, pickDirectory: () => pickNativeRoomProjectDirectory(`Board ‘${title}’의 프로젝트 폴더`) });
+      const pickers = fileModule.createEGDeskNativeFilePickers({ service, pickDirectory: () => pickNativeRoomProjectDirectory(`보드 ‘${title}’의 프로젝트 폴더`) });
       const attached = await pickers.chooseProjectFolder({ boardId });
       if (!current()) return null;
-      if (!attached) { boardNotice('프로젝트 폴더 선택을 취소했습니다. Board의 연결은 바뀌지 않았습니다.'); return null; }
+      if (!attached) { boardNotice('프로젝트 폴더 선택을 취소했습니다. 보드의 연결은 바뀌지 않았습니다.'); return null; }
       const presentation = await refreshBoardProject(boardId, { force: true });
       if (!current()) return null;
       state.codexBridge?.invalidateRoomProjectDefaults(boardId);
       if (presentation?.status === 'connected' && presentation.projectId === attached.projectId) {
-        boardDoneNotice(`Board ‘${title}’의 프로젝트 폴더: ${presentation.name}. 이 Board의 채팅방은 이 폴더에서 실행하고 File은 이 폴더를 엽니다.`);
-      } else boardNotice('프로젝트 폴더 연결을 다시 확인하지 못했습니다. Board 메뉴에서 다시 선택하세요.');
+        boardDoneNotice(`보드 ‘${title}’의 프로젝트 폴더: ${presentation.name}. 이 보드의 대화방은 이 폴더에서 실행하고 파일은 이 폴더를 엽니다.`);
+      } else boardNotice('프로젝트 폴더 연결을 다시 확인하지 못했습니다. 보드 메뉴에서 다시 선택하세요.');
       return presentation;
     } catch (error) {
       if (current()) boardNotice(error?.message || '프로젝트 폴더를 연결하지 못했습니다.');
@@ -2573,7 +2574,7 @@
       if (projection.project) { projection.project = null; markAgendaDirty('board-project', document.getElementById(projection.id)); }
       await refreshBoardProject(boardId, { force: true });
       state.codexBridge?.invalidateRoomProjectDefaults(boardId);
-      boardDoneNotice(`Board ‘${projection.title}’의 프로젝트 폴더 연결을 해제했습니다. 폴더와 파일은 그대로입니다.`);
+      boardDoneNotice(`보드 ‘${projection.title}’의 프로젝트 폴더 연결을 해제했습니다. 폴더와 파일은 그대로입니다.`);
       return true;
     } catch (error) {
       if (current()) boardNotice(error?.message || '프로젝트 폴더 연결을 해제하지 못했습니다.');
@@ -2600,7 +2601,7 @@
         : ready && value?.status === 'connected' ? value.project : null;
       const source = selection.target ? 'request' : ready ? value?.source || 'none' : 'loading';
       effective.dataset.source = source;
-      if (project) effective.replaceChildren(el('strong', {}, `${source === 'request' ? '이번 요청' : source === 'board' ? 'Board 상속' : '방 기본'} · ${project.title}`), el('p', {}, project.displayPath));
+      if (project) effective.replaceChildren(el('strong', {}, `${source === 'request' ? '이번 요청' : source === 'board' ? '보드 상속' : '방 기본'} · ${project.title}`), el('p', {}, project.displayPath));
       else effective.textContent = selection.target ? requestDisplayError ? '이번 요청의 프로젝트 연결을 다시 선택하고 전체 위치를 확인하세요.' : '이번 요청의 프로젝트와 전체 위치를 확인하는 중…'
         : ready && value?.status === 'none' ? '지정된 실행 프로젝트가 없습니다.' : chatRoomProjectState(thread)?.status === 'loading' ? '실행 프로젝트와 전체 위치를 확인하는 중…' : CHAT_ROOM_PROJECT_UNAVAILABLE;
     };
@@ -2625,8 +2626,8 @@
       summary.dataset.status = entry?.status === 'ready' ? value.status : entry?.status || 'loading';
       if (entry?.status !== 'ready') { summary.textContent = entry?.status === 'error' ? CHAT_ROOM_PROJECT_UNAVAILABLE : '방 기본 프로젝트를 확인하는 중…'; return; }
       if (value.status === 'none') { summary.textContent = '저장된 방 기본 프로젝트가 없습니다.'; return; }
-      if (value.status !== 'connected') { summary.textContent = '저장된 프로젝트 연결을 사용할 수 없습니다. File에서 Board의 프로젝트 폴더를 다시 연결한 뒤 선택하세요.'; return; }
-      summary.replaceChildren(el('strong', {}, `방 기본 · ${value.source === 'board' ? 'Board 상속' : '방 전용'} · ${value.project.title}`),
+      if (value.status !== 'connected') { summary.textContent = '저장된 프로젝트 연결을 사용할 수 없습니다. 파일에서 보드의 프로젝트 폴더를 다시 연결한 뒤 선택하세요.'; return; }
+      summary.replaceChildren(el('strong', {}, `방 기본 · ${value.source === 'board' ? '보드 상속' : '방 전용'} · ${value.project.title}`),
         ...(value.source === 'room' ? [el('p', {}, value.project.displayPath)] : []));
     };
     section._refreshRoomDetails = showCurrent;
@@ -2636,10 +2637,10 @@
       const candidates = chatRequestProjectCandidates();
       editor = el('fieldset', { class: 'egd-chat-room-project-editor', data: { testid: 'chat-room-project-editor' } }, el('legend', {}, '이 방의 기본 프로젝트'));
       const ownsEditor = () => current() && ticket === generation && editor?.isConnected === true;
-      const choice = el('select', { class: 'egd-chat-project-board', 'aria-label': '기본 프로젝트를 상속할 Board', data: { testid: 'chat-room-project-board' } }, el('option', { value: '' }, 'Board를 선택하세요'));
+      const choice = el('select', { class: 'egd-chat-project-board', 'aria-label': '기본 프로젝트를 상속할 보드', data: { testid: 'chat-room-project-board' } }, el('option', { value: '' }, '보드를 선택하세요'));
       for (const candidate of candidates) choice.appendChild(el('option', { value: candidate.boardId }, candidate.title));
       choice.value = '';
-      const preview = el('div', { class: 'egd-chat-project-details', role: 'status', data: { testid: 'chat-room-project-details' } }, 'Board를 선택하고 연결된 프로젝트의 전체 위치를 확인하세요. 선택만으로 저장되지 않습니다.');
+      const preview = el('div', { class: 'egd-chat-project-details', role: 'status', data: { testid: 'chat-room-project-details' } }, '보드를 선택하고 연결된 프로젝트의 전체 위치를 확인하세요. 선택만으로 저장되지 않습니다.');
       let lookup = 0, selected = null, mode = 'board', prepared = null, folderController = null;
       disposeFolder = () => { folderController?.abort(); folderController = null; prepared?.cancel(); prepared = null; };
       const cancel = el('button', { type: 'button', data: { testid: 'chat-room-project-cancel' }, onclick: () => {
@@ -2673,14 +2674,14 @@
         disposeFolder(); mode = 'board'; editor.dataset.mode = mode; save.textContent = '저장'; cancel.textContent = '취소'; folder.disabled = false;
         const boardId = choice.value, request = ++lookup;
         selected = null; save.disabled = true;
-        if (!boardId) { preview.textContent = '상속할 Board를 선택해 주세요.'; return; }
+        if (!boardId) { preview.textContent = '상속할 보드를 선택해 주세요.'; return; }
         preview.textContent = '연결된 프로젝트와 위치를 확인하는 중…';
         try {
           const verified = await state.codexBridge.readRequestProject(boardId);
           if (!ownsEditor() || request !== lookup || choice.value !== boardId) return;
           selected = verified;
           preview.replaceChildren(el('strong', {}, verified.title), el('p', {}, verified.displayPath),
-            el('p', {}, '저장하면 이 Board의 프로젝트를 상속하고 기존 방 전용 프로젝트 선택을 해제합니다. 이번 요청의 선택은 유지됩니다.'));
+            el('p', {}, '저장하면 이 보드의 프로젝트를 상속하고 기존 방 전용 프로젝트 선택을 해제합니다. 이번 요청의 선택은 유지됩니다.'));
           save.disabled = false;
         } catch (error) { if (ownsEditor() && request === lookup) preview.textContent = error.message || CHAT_REQUEST_PROJECT_CONNECT; }
         finally { actionHost.changed(); }
@@ -2698,7 +2699,7 @@
           prepared = result;
           if (!result) { preview.textContent = '폴더 선택을 취소했습니다. 방 기본값과 이번 요청 선택은 바뀌지 않았습니다.'; return; }
           preview.replaceChildren(el('strong', {}, '선택한 방 전용 폴더'), el('p', {}, result.displayPath),
-            el('p', {}, '저장을 눌러야 이 방의 기본 폴더로 연결합니다. Board 상속 기준과 이번 요청 선택은 유지됩니다.'));
+            el('p', {}, '저장을 눌러야 이 방의 기본 폴더로 연결합니다. 보드 상속 기준과 이번 요청 선택은 유지됩니다.'));
           save.disabled = false;
         } catch (error) { if (ownsEditor() && lookup === request) preview.textContent = error.message || CHAT_ROOM_PROJECT_UNAVAILABLE; }
         finally { if (ownsEditor() && lookup === request && !saving) folder.disabled = false; actionHost.changed(); }
@@ -2707,12 +2708,12 @@
         if (!ownsEditor() || saving) return;
         disposeFolder(); lookup++; selected = null; choice.value = ''; mode = 'inherit'; editor.dataset.mode = mode;
         folderController = new window.AbortController(); save.textContent = '방 전용 해제'; save.disabled = false; cancel.textContent = '취소'; folder.disabled = false;
-        preview.textContent = '방 전용 폴더 지정만 해제합니다. 저장된 Board 상속 기준으로 돌아가며, 상속 기준이 없으면 기본 프로젝트가 없는 상태가 됩니다. 이번 요청 선택은 유지됩니다.';
+        preview.textContent = '방 전용 폴더 지정만 해제합니다. 저장된 보드 상속 기준으로 돌아가며, 상속 기준이 없으면 기본 프로젝트가 없는 상태가 됩니다. 이번 요청 선택은 유지됩니다.';
         actionHost.changed();
-      } }, chatRoomProjectState(thread)?.value?.inheritance ? 'Board 상속으로 돌아가기…' : '방 전용 지정 해제…');
+      } }, chatRoomProjectState(thread)?.value?.inheritance ? '보드 상속으로 돌아가기…' : '방 전용 지정 해제…');
       choice.addEventListener('change', () => { void load(); });
       editor.dataset.mode = mode;
-      editor.appendChild(el('p', { class: 'egd-chat-room-project-note' }, 'Board에서 상속'));
+      editor.appendChild(el('p', { class: 'egd-chat-room-project-note' }, '보드에서 상속'));
       editor.appendChild(choice);
       editor.appendChild(el('div', { class: 'egd-chat-room-project-actions' }, folder,
         chatRoomProjectState(thread)?.value?.source === 'room' ? inherit : null));
@@ -2742,10 +2743,10 @@
     const candidates = new Map();
     const store = coerceAgendaStore();
     for (const [boardId, snapshot] of Object.entries(store.agendas || {})) {
-      if (boardId && !BoardLifecycle.isBoardTrashed(store.meta?.[boardId])) candidates.set(boardId, { boardId, title: snapshot?.agenda?.title || store.meta?.[boardId]?.title || 'Board' });
+      if (boardId && !BoardLifecycle.isBoardTrashed(store.meta?.[boardId])) candidates.set(boardId, { boardId, title: snapshot?.agenda?.title || store.meta?.[boardId]?.title || '보드' });
     }
     for (const projection of Object.values(state.boards.projections)) {
-      if (typeof projection.boardId === 'string' && projection.boardId) candidates.set(projection.boardId, { boardId: projection.boardId, title: projection.title || 'Board' });
+      if (typeof projection.boardId === 'string' && projection.boardId) candidates.set(projection.boardId, { boardId: projection.boardId, title: projection.title || '보드' });
     }
     return [...candidates.values()];
   }
@@ -2791,13 +2792,13 @@
     panel._syncProjectScrollCue = syncScrollCue;
     body.addEventListener('scroll', syncScrollCue);
     const requestCurrent = () => current() && operation === 'request';
-    const choice = el('select', { class: 'egd-chat-project-board', 'aria-label': '프로젝트가 연결된 Board', data: { testid: 'chat-project-board' } },
-      el('option', { value: '' }, 'Board를 선택하세요'));
+    const choice = el('select', { class: 'egd-chat-project-board', 'aria-label': '프로젝트가 연결된 보드', data: { testid: 'chat-project-board' } },
+      el('option', { value: '' }, '보드를 선택하세요'));
     const candidates = chatRequestProjectCandidates();
     for (const candidate of candidates) choice.appendChild(el('option', { value: candidate.boardId }, candidate.title));
     choice.value = '';
     const details = el('div', { class: 'egd-chat-project-details', role: 'status', data: { testid: 'chat-project-details' } },
-      original.invalid ? CHAT_REQUEST_PROJECT_INVALID : candidates.length ? 'Board를 선택하면 연결된 프로젝트와 위치를 확인합니다.' : '선택할 Board가 없습니다. Board를 열고 File에서 프로젝트 폴더를 연결하세요.');
+      original.invalid ? CHAT_REQUEST_PROJECT_INVALID : candidates.length ? '보드를 선택하면 연결된 프로젝트와 위치를 확인합니다.' : '선택할 보드가 없습니다. 보드를 열고 파일에서 프로젝트 폴더를 연결하세요.');
     const apply = el('button', { type: 'button', disabled: 'true', data: { testid: 'chat-project-apply' }, onclick: async () => {
       if (!selected || !requestCurrent()) return;
       const reviewed = selected;
@@ -2812,7 +2813,7 @@
           apply.disabled = false;
           return;
         }
-        if (!ChatState.requestProjectTargetsMatch(verified, reviewed)) throw new Error('프로젝트 연결이 바뀌었습니다. Board를 다시 선택해 위치를 확인하세요.');
+        if (!ChatState.requestProjectTargetsMatch(verified, reviewed)) throw new Error('프로젝트 연결이 바뀌었습니다. 보드를 다시 선택해 위치를 확인하세요.');
         state.codexBridge.setRequestProjectTarget(threadId, verified);
         close();
       } catch (error) {
@@ -2826,7 +2827,7 @@
       const generation = ++lookup;
       selected = null;
       apply.disabled = true;
-      if (!boardId) { details.textContent = 'Board를 선택해 주세요.'; return; }
+      if (!boardId) { details.textContent = '보드를 선택해 주세요.'; return; }
       details.textContent = '연결된 프로젝트를 확인하는 중…';
       try {
         const target = await state.codexBridge.readRequestProject(boardId);
@@ -2900,7 +2901,7 @@
     const fallback = room?.status === 'ready' && room.value.status === 'connected' ? room.value : null;
     const source = selection.target || selection.invalid ? 'request' : fallback?.source
       || (room?.status === 'ready' ? room.value.status === 'none' ? 'none' : 'unavailable' : room?.status || 'none');
-    const sourceLabel = source === 'request' ? '이번 요청' : source === 'board' ? 'Board 상속' : source === 'room' ? '방 기본' : '실행 프로젝트';
+    const sourceLabel = source === 'request' ? '이번 요청' : source === 'board' ? '보드 상속' : source === 'room' ? '방 기본' : '실행 프로젝트';
     const display = selection.invalid ? null : selection.target ? selection.display : fallback?.project;
     const detail = selection.invalid ? '다시 선택하세요' : selection.target ? display?.title || '확인 필요'
       : display?.title || (['loading', 'saving'].includes(source) ? '확인 중' : ['error', 'unavailable'].includes(source) ? '기본값 확인 필요' : '');
@@ -2938,7 +2939,7 @@
               if (refs?.length) await bridge.inspectInput(thread.id, refs[0]);
             }
             catch (error) { boardNotice(error.message); }
-          } }, `${source.label}${source.kind === 'browser' && source.browserToolPermission === 'interact' ? ' · 이번 Chat 조작 허용' : ''} · 미전송`),
+          } }, `${source.label}${source.kind === 'browser' && source.browserToolPermission === 'interact' ? ' · 이번 대화 조작 허용' : ''} · 미전송`),
         el('button', { type: 'button', 'aria-label': `첨부 제거: ${source.label}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },
           onclick: () => bridge.removeInputSource(thread.id, source.id) }, '빼기')));
     }
@@ -3001,10 +3002,10 @@
     }
     if (view.classList.contains('egd-browser-card')) {
       const host = browserDisplayHost(browserCardState(view)?.uri || '');
-      return host ? `Browser · ${host}` : 'Browser';
+      return host ? `브라우저 · ${host}` : '브라우저';
     }
     const text = view.querySelector('.egd-canvas-shape-label-text')?.textContent?.trim();
-    return text ? `Canvas 요소 · ${text.slice(0, 24)}` : (view.getAttribute('title') || 'Canvas 요소');
+    return text ? `캔버스 요소 · ${text.slice(0, 24)}` : (view.getAttribute('title') || '캔버스 요소');
   }
 
   function contextBoardTitle(boardId) {
@@ -4388,7 +4389,7 @@
   function mountBriefingComments(session, panel) {
     const comment = el('textarea', { rows: '2', 'aria-label': '현재 브리핑 단계 의견', placeholder: '이 단계에 대한 의견',
       maxlength: String(BriefingState.BRIEFING_COMMENT_MAX), data: { testid: 'briefing-comment' } });
-    const save = el('button', { type: 'button', data: { testid: 'briefing-comment-attach' } }, '의견 저장 후 Chat 초안에 포함');
+    const save = el('button', { type: 'button', data: { testid: 'briefing-comment-attach' } }, '의견 저장 후 대화 초안에 포함');
     // CHAT-05: throw away the comment being written (never a saved one).
     const discard = el('button', { type: 'button', data: { testid: 'briefing-comment-discard' } }, '쓰던 의견 버리기');
     const statusMessage = el('p', { role: 'status', 'aria-live': 'polite', data: { testid: 'briefing-comment-status-message' } });
@@ -4422,7 +4423,7 @@
       status.dataset.state = view.phase; status.dataset.clientRequestId = view.clientRequestId; text(statusMessage, view.message);
       original.hidden = view.originalText === null; text(originalBody, view.originalText || '');
       retry.disabled = !view.canRetry || !!session.preparing; retry.dataset.clientRequestId = view.clientRequestId;
-      save.disabled = view.pending || !!session.preparing; text(save, view.unconfirmed ? '저장 여부 확인' : '의견 저장 후 Chat 초안에 포함');
+      save.disabled = view.pending || !!session.preparing; text(save, view.unconfirmed ? '저장 여부 확인' : '의견 저장 후 대화 초안에 포함');
       discard.disabled = !view.canDiscard;
       // A comment deleted here or elsewhere leaves the list.
       for (const [id, row] of rows) if (!view.comments.some(item => item.id === id)) { row.root.remove(); rows.delete(id); }
@@ -4462,7 +4463,7 @@
           const stateText = el('span', { class: 'egd-briefing-comment-state', data: { testid: 'briefing-comment-state' } });
           const draftStatus = el('p', { class: 'egd-briefing-comment-status', data: { testid: 'briefing-comment-draft-status' } });
           const button = el('button', { type: 'button', data: { testid: 'briefing-comment-include', commentId: item.id },
-            onclick: () => controller?.include(item.id) }, 'Chat 초안에 포함');
+            onclick: () => controller?.include(item.id) }, '대화 초안에 포함');
           // Resolve / reopen is the one change the helper keeps for a saved
           // comment. Without that controller action the row offers nothing.
           const resolve = typeof controller?.setResolved === 'function' ? el('button', { type: 'button',
@@ -4485,7 +4486,7 @@
         text(row.target, targetText);
         if (row.body.textContent !== item.text) row.body.textContent = item.text;
         row.changes.paint(item, BriefingState.briefingCommentRow(item, { targetText }), !!session.preparing);
-        text(row.draftStatus, item.stateError || (item.included ? 'Chat 초안에 포함됨 · 아직 전송하지 않음' : item.draftError
+        text(row.draftStatus, item.stateError || (item.included ? '대화 초안에 포함됨 · 아직 전송하지 않음' : item.draftError
           || (unverified ? '근거를 다시 확인한 뒤 초안에 포함할 수 있습니다.' : '저장됨 · 초안에 포함하지 않음')));
         row.button.disabled = item.included || !!session.preparing;
         const card = BriefingState.briefingCommentRow(item, { targetText });
@@ -4539,7 +4540,7 @@
       minWidth: 360, minHeight: 320,
       style: { left: `${placement.x}px`, top: `${placement.y}px`, width: `${placement.width}px`, height: `${placement.height}px` } });
     revealPlacedCanvasCard(shell.root, placement, { kind: 'host-activity' });
-    shell.slots.identity.appendChild(el('strong', {}, 'Desk 밖 조작'));
+    shell.slots.identity.appendChild(el('strong', {}, 'EG-Desk 밖 조작'));
     const dom = HostActivityView.createEGDeskHostActivityView({ document });
     shell.slots.content.appendChild(dom.element);
     let current = null, notice = null, busy = false, loads = 0;
@@ -4725,7 +4726,7 @@
           el('button', {
             class: 'egd-result-card-back', type: 'button', data: { testid: 'result-card-open-chat' },
             onclick: (ev) => { ev.stopPropagation(); openResultCardSource(shell.root._resultRecord); },
-          }, deskIcon('chat'), el('span', {}, '채팅에서 보기'))),
+          }, deskIcon('chat'), el('span', {}, '대화에서 보기'))),
         source.truncatedNote ? el('p', { class: 'egd-result-card-note', role: 'note' }, source.truncatedNote) : null,
         shown.text ? text : null,
         files,
@@ -4768,7 +4769,7 @@
     const found = ChatState.findResultCardMessage(state.codex.threads, record?.source);
     if (!found) { boardNotice('이 결과가 나온 대화를 찾을 수 없습니다. 대화방이 지워졌을 수 있습니다.'); return false; }
     state.codex.revealMessage = found.message ? { threadId: found.thread.id, messageId: found.message.id } : null;
-    if (!found.message) boardNotice('대화방은 열었지만 이 답변은 찾지 못했습니다. 이 기기에 기록 일부만 남아 있을 수 있습니다.');
+    if (!found.message) boardNotice('대화방은 열었지만 이 답변은 찾지 못했습니다. 이 컴퓨터에 기록 일부만 남아 있을 수 있습니다.');
     dismissChatReturnCue();
     state.codex.hudView = 'conversation';
     const chatCard = spawnCodexChatCard();
@@ -7683,7 +7684,7 @@
       if (parsed.hostname) return parsed.hostname.replace(/^www\./, '');
       return parsed.href;
     } catch {
-      return String(url || 'Browser');
+      return String(url || '브라우저');
     }
   }
 
@@ -7898,7 +7899,7 @@
         meta: {
           [id]: {
             id,
-            title: raw.agenda.title || 'Board',
+            title: raw.agenda.title || '보드',
             createdAt: raw.savedAt || Date.now(),
             updatedAt: raw.savedAt || Date.now(),
           },
@@ -7947,7 +7948,7 @@
     const nextMeta = {
       ...meta,
       id: agendaId,
-      title: fallback.title || snapshot?.agenda?.title || meta.title || 'Board',
+      title: fallback.title || snapshot?.agenda?.title || meta.title || '보드',
       createdAt: meta.createdAt || snapshot?.savedAt || fallback.createdAt || now,
       updatedAt: meta.updatedAt || snapshot?.savedAt || fallback.updatedAt || now,
     };
@@ -7960,11 +7961,11 @@
     const ids = savedBoardIds(store);
     return coordinateBoardAskLifecycle(ids, 'purge', receipt => {
       if (!writeAgendaPref(null, true)) {
-        boardNotice(receipt ? '외부 질문은 먼저 차단했지만, 저장한 Board를 지우지 못했습니다.' : '저장한 Board를 지우지 못했습니다.');
+        boardNotice(receipt ? '외부 질문은 먼저 차단했지만, 저장한 보드를 삭제하지 못했습니다.' : '저장한 보드를 삭제하지 못했습니다.');
         return false;
       }
       invalidateReviewContext();
-      if (ids.length) forgetReviewBoards(ids, 'Board는 지웠지만, 이 프로필의 로컬 검토 기록을 정리하지 못했습니다.');
+      if (ids.length) forgetReviewBoards(ids, '보드는 삭제했지만, 이 프로필의 로컬 검토 기록을 정리하지 못했습니다.');
       state.agenda.hasSavedState = false;
       state.agenda.lastSavedAt = null;
       state.agenda.savedAgendaIds = [];
@@ -8427,7 +8428,7 @@
       Array.isArray(current?.members) && current.members.some(item => item !== member && item?.viewId === id));
     if (registered && (document.getElementById(member.viewId) || reservedByOtherMember(member.viewId))
         && !canRemapRestoredBoardMember(projection, member)) {
-      boardNotice('Board 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');
+      boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.');
       return null;
     }
     const record = cloneJson(member.record);
@@ -8484,8 +8485,8 @@
       } catch { plain = null; }
       view = el('div', {
         id: allocateRestoredEntityId(options.reservedIds), class: 'egd-canvas-card egd-board-missing', role: 'region',
-        'aria-label': 'Board 구성원 연결 확인', data: { testid: 'board-missing-member' },
-      }, el('strong', plain ? { title: plain.titleHint || null } : {}, plain ? plain.title : record.sourceRef?.path || record.sourceRef?.uri || record.type || '구성원'),
+        'aria-label': '보드 구성원 연결 확인', data: { testid: 'board-missing-member' },
+      }, el('strong', plain ? { title: plain.titleHint || null } : {}, plain ? plain.title : record.sourceRef?.path || record.sourceRef?.uri || (typeof DockLayout !== 'undefined' && DockLayout?.CARD_KIND_LABELS?.[String(record.type || '').toLowerCase()]) || record.type || '구성원'),
       el('p', plain ? { title: plain.detail || null } : {}, plain ? plain.line : reason),
       el('button', { 'aria-label': terminal ? '새 터미널 세션 열기' : '구성원 다시 확인', data: { testid: terminal ? 'board-new-terminal' : 'board-member-retry' }, onclick: () => {
         // The card made while the Desk restored holds a stand-in projection (no id, no Board). Retry against the Board that now owns the card, and never draw a region for the stand-in.
@@ -8510,7 +8511,7 @@
       view.id = allocateRestoredEntityId(options.reservedIds);
     }
     if (registered && !remapRestoredBoardMember(projection, member, view.id)) {
-      throw new Error('Board 구성원 ID를 안전하게 연결하지 못했습니다.');
+      throw new Error('보드 구성원 ID를 안전하게 연결하지 못했습니다.');
     }
     if (record.sourceRef && !options.newTerminal) bindCardSourceRef(view,
       record.type === 'browser' && view._sourceRef ? view._sourceRef : record.sourceRef);
@@ -9015,7 +9016,7 @@
     const ownerId = index.owners.get(view.id);
     const projection = ownerId == null ? null : index.projections.get(ownerId);
     const title = typeof projection?.title === 'string' && projection.title.trim() ? projection.title : '';
-    const accessibleName = title ? `소속 Board: ${title}` : null;
+    const accessibleName = title ? `소속 보드: ${title}` : null;
     if (label.hidden !== !title) label.hidden = !title;
     if (label.textContent !== title) label.textContent = title;
     if (label.title !== title) label.title = title;
@@ -9029,7 +9030,7 @@
     if (control) {
       const kind = title ? 'owned' : view.dataset?.projectionId ? 'unknown' : 'none';
       const text = kind === 'none' ? '소속 없음' : '';
-      const name = kind === 'owned' ? `소속 Board ${title} · 바꾸기` : kind === 'unknown' ? '소속 Board 확인' : '소속 없음 · Board에 넣기';
+      const name = kind === 'owned' ? `소속 보드 ${title} · 바꾸기` : kind === 'unknown' ? '소속 보드 확인' : '소속 없음 · 보드에 넣기';
       if (control.dataset.owned !== kind) control.dataset.owned = kind;
       if (control._text && control._text.textContent !== text) control._text.textContent = text;
       if (control.title !== name) control.title = name;
@@ -9135,7 +9136,7 @@
     if (view.classList.contains('egd-canvas-shape')) return false;
     const kind = 'card';
     const record = viewBoardRecord(view);
-    if (!record) { boardNotice('이 화면은 Board에 넣을 수 없습니다.'); return false; }
+    if (!record) { boardNotice('이 카드는 보드에 넣을 수 없습니다.'); return false; }
     const change = BoardMembership.planMembershipChange(state.boards.projections,
       { action: 'add', projectionId: target.id, viewId: view.id, kind, record });
     if (!change.changed) return false;
@@ -9254,10 +9255,10 @@
         el('button', { type: 'button', class: 'egd-board-region-title', data: { testid: 'board-select', projectionId: projection.id },
           onclick: () => { selectBoardProjection(projection.id); if(projection.jointAccess&&jointDesk)jointDesk.inspect(projection); } },
         deskIcon('board'), el('span', { class: 'egd-board-region-name' })),
-        el('span', { class: 'egd-board-region-current', hidden: true }, '현재 Board'),
+        el('span', { class: 'egd-board-region-current', hidden: true }, '현재 보드'),
         el('span', { class: 'egd-board-region-unsaved', hidden: true }, '저장 안 됨'),
         buildBoardRegionProjectChip(projection),
-        el('button', { type: 'button', class: 'egd-board-region-menu-button', title: 'Board 작업',
+        el('button', { type: 'button', class: 'egd-board-region-menu-button', title: '보드 작업',
           'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { testid: 'board-menu', projectionId: projection.id },
           onclick: (ev) => {
             ev.stopPropagation();
@@ -9266,11 +9267,11 @@
       document.getElementById('egd-canvas-layer').prepend(region);
       if (projection.source?.agenda?.parentBoardId) boardDrawNestRegion(region, projection);
     }
-    region.setAttribute('aria-label', `Board ${projection.title}`);
+    region.setAttribute('aria-label', `보드 ${projection.title}`);
     const name = region.querySelector('.egd-board-region-name');
     if (name && name.textContent !== projection.title) name.textContent = projection.title;
-    region.querySelector('.egd-board-region-title')?.setAttribute('aria-label', `Board ${projection.title} 선택`);
-    region.querySelector('.egd-board-region-menu-button')?.setAttribute('aria-label', `${projection.title} Board 작업`);
+    region.querySelector('.egd-board-region-title')?.setAttribute('aria-label', `보드 ${projection.title} 선택`);
+    region.querySelector('.egd-board-region-menu-button')?.setAttribute('aria-label', `${projection.title} 보드 작업`);
     syncBoardRegionMarks(region, projection);
     syncBoardRegionProject(region, projection);
     const rects = projection.members.map(m => document.getElementById(m.viewId)).filter(Boolean).map(persistentEntityGeometry);
@@ -9308,42 +9309,42 @@
       },
     }, label);
     const items = projection.jointAccess ? [
-      item('구성/자료', '이 공용 Board의 자료와 관계 보기', 'joint-board-structure-menu', () => jointUI().openMaterials(projection, anchor)),
-      item('이 보드 빠른 정리…','사진과 작업 목적을 검토해 내 배치만 정리','joint-presentation-open',()=>arrange().open(projection.id,anchor)),
+      item('구성/자료', '이 공유 보드의 자료와 관계 보기', 'joint-board-structure-menu', () => jointUI().openMaterials(projection, anchor)),
+      item('보드 빠른 정리','사진과 작업 목적을 검토해 내 배치만 정리','joint-presentation-open',()=>arrange().open(projection.id,anchor)),
       item('화면 겹침·입력 검사', '이 보드 자료의 잘림과 입력 도달성을 이 컴퓨터에서만 검사', 'joint-inspect-render', () => jointUI().audit.open(projection.boardId)),
-      item('카드·사람 관리', '이 공용 Board의 공개 자료와 사람 관리', 'joint-board-manage', () => jointUI().panel('board', projection.boardId)),
-      item('Board 닫기', '이 Desk에서만 닫기', 'board-close', () => jointUI().closeBoard(projection.boardId))
+      item('카드·사람 관리', '이 공유 보드의 공개 자료와 사람 관리', 'joint-board-manage', () => jointUI().panel('board', projection.boardId)),
+      item('보드 닫기', '이 책상에서만 닫기', 'board-close', () => jointUI().closeBoard(projection.boardId))
     ] : [
-      item('저장', '이 Board 저장', 'board-save', () => saveBoardWithNotice({ projectionId })),
-      item('다른 이름으로 저장…', '지금 구성을 새 이름의 Board로 저장', 'board-save-as', () => openBoardSaveAs(projectionId)),
+      item('저장', '이 보드 저장', 'board-save', () => saveBoardWithNotice({ projectionId })),
+      item('다른 이름으로 저장…', '지금 구성을 새 이름의 보드로 저장', 'board-save-as', () => openBoardSaveAs(projectionId)),
       // CTX-01: only while the bridge's Desk store keeps Board versions.
       // Round k (L77, flag EGDESK_BOARD_THREAD_BIND): the Board Thread bound to this Board.
       state.codex?.boardThreadBindUi === true && projection.boardId ? item(BoardThread.BOARD_BIND_TEXT.menuOpen, BoardThread.BOARD_BIND_TEXT.menuOpenTitle, 'board-thread-open',
         () => { void state.codexBridge?.openBoardThreadFor?.(projection.boardId, projection.title); }) : null,
-      boardVersionHistoryReady() ? item('버전 기록', '이 Board의 버전 기록', 'board-history', () => openBoardHistoryPanel(projection.boardId)) : null,
+      boardVersionHistoryReady() ? item('버전 기록', '이 보드의 버전 기록', 'board-history', () => openBoardHistoryPanel(projection.boardId)) : null,
       ...boardProjectMenuItems(projection, item),
-      typeof jointUI === 'function' ? item('공용 Board 제안…', '개인 원본을 옮기지 않고 새 공용 Board 제안', 'joint-propose-from-board', () => jointUI().propose(projection.title)) : null,
-      item('Chat에 첨부', '이 Board의 요소를 Chat에 첨부', 'board-attach-chat',
+      typeof jointUI === 'function' ? item('공유 보드 제안…', '개인 원본을 옮기지 않고 새 공유 보드 제안', 'joint-propose-from-board', () => jointUI().propose(projection.title)) : null,
+      item('대화에 첨부', '이 보드의 요소를 대화에 첨부', 'board-attach-chat',
         () => openChatInputPanel(state.codex.activeThreadId, { viewIds: projection.members.map(member => member.viewId) })),
       // RT-03: only while the bridge can write .egdesk files.
-      portableExportReady() ? item('내보내기…', '이 Board를 .egdesk 파일로 내보내기', 'board-export',
+      portableExportReady() ? item('내보내기…', '이 보드를 .egdesk 파일로 내보내기', 'board-export',
         () => openPortableExport({ scope: 'board', boardId: projection.boardId, boardTitle: projection.title })) : null,
-      boardVersionHistoryReady() ? item('저장본을 .canvas로 내보내기…', '저장된 Board를 .canvas 파일로 내보내기', 'board-export-json-canvas',
+      boardVersionHistoryReady() ? item('저장본을 .canvas로 내보내기…', '저장된 보드를 .canvas 파일로 내보내기', 'board-export-json-canvas',
         () => openBoardCanvasExport(projectionId)) : null,
       typeof boardConsentOn === 'function' && boardConsentOn() ? item(BoardConsent.BOARD_CONSENT_TEXT.menu, BoardConsent.BOARD_CONSENT_TEXT.menuTitle, 'board-consent',
         () => openBoardConsentMenu(anchor, projection)) : null,
-      boardAgentAskSupported && askBoard(projection) ? item('외부 질문에 쓸 Agent…', '이 Board의 외부 질문용 Agent 및 공개 발췌문 설정', 'board-agent-ask-policy',
+      boardAgentAskSupported && askBoard(projection) ? item('외부 질문에 쓸 Agent…', '이 보드의 외부 질문용 Agent 및 공개 발췌문 설정', 'board-agent-ask-policy',
         () => openBoardAgentPolicy(anchor, projection)) : null,
       reviewHandoffReady() ? item('검토 요청 파일 만들기…', '직접 입력한 검토 요청을 로컬 파일로 만들기', 'board-review-request',
         () => openReviewDialog('request', anchor, projection)) : null,
-      reviewHandoffReady() ? item('검토 회신 기록', '이 Board에 로컬로 추가한 검토 회신 보기', 'board-review-results',
+      reviewHandoffReady() ? item('검토 회신 기록', '이 보드에 로컬로 추가한 검토 회신 보기', 'board-review-results',
         () => openReviewDialog('results', anchor, projection)) : null,
-      item('Board 닫기', '이 Board 닫기', 'board-close', () => closeCurrentAgenda({ projectionId })),
+      item('보드 닫기', '이 보드 닫기', 'board-close', () => closeCurrentAgenda({ projectionId })),
     ].filter(Boolean);
     const menuWidth = items.some(button => ['board-export-json-canvas', 'board-review-request', 'board-agent-ask-policy'].includes(button.dataset.testid)) ? 232 : 152;
     const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), menuWidth, items.length * 36 + 4);
     const menu = el('div', {
-      class: 'egd-board-menu', role: 'menu', 'aria-label': `${projection.title} Board 작업`,
+      class: 'egd-board-menu', role: 'menu', 'aria-label': `${projection.title} 보드 작업`,
       data: { projectionId }, style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, ...(menuWidth !== 152 ? { width: `${menuWidth}px` } : {}) },
     }, ...items);
     const onKeydown = (ev) => {
@@ -9409,7 +9410,7 @@
     const menuWidth = 208;
     const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), menuWidth, items.length * 36 + 4);
     const menu = el('div', {
-      class: 'egd-board-menu egd-board-menu-view', role: 'menu', 'aria-label': '소속 Board',
+      class: 'egd-board-menu egd-board-menu-view', role: 'menu', 'aria-label': '소속 보드',
       data: { viewId: view.id }, style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px`, width: `${menuWidth}px` },
     }, ...items);
     const onKeydown = (ev) => {
@@ -9457,7 +9458,7 @@
 
   function boardTitleFor(boardId) {
     const projection = Object.values(state.boards.projections).find(item => item.boardId === boardId);
-    return projection?.title || coerceAgendaStore().meta?.[boardId]?.title || 'Board';
+    return projection?.title || coerceAgendaStore().meta?.[boardId]?.title || '보드';
   }
 
   // A conflict never overwrites the stored head; the person chooses what happens next.
@@ -9476,7 +9477,7 @@
     if (body?.agenda?.id !== boardId) return false;
     const store = coerceAgendaStore();
     const meta = store.meta[boardId] || {};
-    const name = (typeof title === 'string' && title.trim()) || meta.title || body.agenda.title || 'Board';
+    const name = (typeof title === 'string' && title.trim()) || meta.title || body.agenda.title || '보드';
     const snapshot = { ...safeLocalBoardSnapshot(body), savedAt: Date.now() };
     if (!snapshot.agenda) return false;
     snapshot.agenda = { ...snapshot.agenda, title: name };
@@ -9497,13 +9498,13 @@
       ? el('div', { class: 'egd-store-preview', role: 'region', 'aria-label': '최신 버전', data: { testid: 'board-conflict-latest' } },
         el('strong', {}, `최신 버전 ${latest.headRevision}${Number.isFinite(latest.createdAt) ? ` · ${RecoveryState.deskStoreTime(latest.createdAt)}` : ''}`),
         el('p', {}, `이름 ${latest.preview.title} · 카드 ${latest.preview.cardCount}개 · 도형 ${latest.preview.shapeCount}개${latest.preview.kinds ? ` (${latest.preview.kinds})` : ''}`),
-        el('p', { class: 'egd-store-panel-copy' }, '최신 버전으로 열면 이 PC에만 저장된 내 변경은 화면에서 사라집니다.'))
+        el('p', { class: 'egd-store-panel-copy' }, '최신 버전으로 열면 이 컴퓨터에만 저장된 내 변경은 화면에서 사라집니다.'))
       : el('p', { class: 'egd-store-panel-status', role: 'status' }, '최신 버전을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
     return el('div', { class: 'egd-store-conflict-body' },
       el('div', { class: 'egd-store-panel-head' },
-        el('strong', {}, '다른 곳에서 이 Board가 바뀌었습니다'),
+        el('strong', {}, '다른 곳에서 이 보드가 바뀌었습니다'),
         el('button', { type: 'button', class: 'egd-store-panel-close', 'aria-label': '안내 닫기', data: { testid: 'board-conflict-close', focusKey: 'close' }, onclick: () => actions.onClose?.() }, deskIcon('close'))),
-      el('p', { class: 'egd-store-panel-copy' }, `'${conflict.title || 'Board'}'에 다른 창이나 PC에서 저장한 새 버전이 있습니다. 내 변경은 이 PC 설정에 저장했고, 버전 기록은 덮어쓰지 않았습니다.`),
+      el('p', { class: 'egd-store-panel-copy' }, `'${conflict.title || '보드'}'에 다른 창이나 컴퓨터에서 저장한 새 버전이 있습니다. 내 변경은 이 컴퓨터 설정에 저장했고, 버전 기록은 덮어쓰지 않았습니다.`),
       conflict.message ? el('p', { class: 'egd-store-panel-status', role: 'status' }, conflict.message) : null,
       latestView,
       el('div', { class: 'egd-store-actions' },
@@ -9516,7 +9517,7 @@
   function showBoardConflict({ boardId, snapshot, title, headRevision }) {
     document.getElementById('egd-board-conflict')?.remove();
     const conflict = { boardId, snapshot, title: title || boardTitleFor(boardId), headRevision, latest: null, busy: false, message: null };
-    const panel = el('section', { id: 'egd-board-conflict', class: 'egd-store-panel', role: 'alertdialog', 'aria-label': '다른 곳에서 바뀐 Board', data: { testid: 'board-conflict', boardId } });
+    const panel = el('section', { id: 'egd-board-conflict', class: 'egd-store-panel', role: 'alertdialog', 'aria-label': '다른 곳에서 바뀐 보드', data: { testid: 'board-conflict', boardId } });
     const close = () => panel.remove();
     const render = (focusKey) => {
       if (!panel.isConnected) return;
@@ -9535,7 +9536,7 @@
           conflict.busy = true;
           render();
           const opened = await applyBoardBodyLocally(boardId, conflict.latest.body, { title: conflict.latest.title });
-          if (opened) { close(); boardDoneNotice('최신 버전으로 Board를 열었습니다.'); return; }
+          if (opened) { close(); boardDoneNotice('최신 버전으로 보드를 열었습니다.'); return; }
           Object.assign(conflict, { busy: false, message: '열려 있는 화면을 닫지 못해 최신 버전을 열지 못했습니다. 화면의 상태를 확인한 뒤 다시 시도해 주세요.' });
           render('open-latest');
         },
@@ -9598,7 +9599,7 @@
     const boardId = boardHistory.boardId;
     const page = await deskStoreSync().boardRevisions(boardId, { before: more ? boardHistory.page?.nextBefore : undefined });
     if (boardHistory.boardId !== boardId || !document.getElementById('egd-board-history')) return;
-    if (page.missing) Object.assign(boardHistory, { rows: [], page: null, failed: false, message: '아직 버전 기록이 없습니다. 이 Board를 저장하면 기록이 시작됩니다.' });
+    if (page.missing) Object.assign(boardHistory, { rows: [], page: null, failed: false, message: '아직 버전 기록이 없습니다. 이 보드를 저장하면 기록이 시작됩니다.' });
     else if (page.unavailable || page.error) Object.assign(boardHistory, { failed: true, message: '버전 기록을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.' });
     else {
       const rows = more ? [...boardHistory.rows, ...page.rows] : page.rows;
@@ -9633,7 +9634,7 @@
       el('p', {}, `카드 ${preview.cardCount}개 · 도형 ${preview.shapeCount}개${preview.kinds ? ` (${preview.kinds})` : ''}`),
       actions.confirming
         ? el('div', { class: 'egd-store-confirm', role: 'group', 'aria-label': '되돌리기 확인' },
-          el('p', {}, `버전 ${record.revision}의 구성을 새 버전으로 저장합니다. 지금 버전도 기록에 남습니다.${actions.dirty ? ' 열려 있는 이 Board의 저장하지 않은 변경은 반영되지 않습니다.' : ''}`),
+          el('p', {}, `버전 ${record.revision}의 구성을 새 버전으로 저장합니다. 지금 버전도 기록에 남습니다.${actions.dirty ? ' 열려 있는 이 보드의 저장하지 않은 변경은 반영되지 않습니다.' : ''}`),
           el('div', { class: 'egd-store-actions' },
             el('button', { type: 'button', class: 'egd-store-primary', disabled: busy, data: { testid: 'board-history-confirm', focusKey: 'confirm' }, onclick: () => actions.onConfirm?.() }, '되돌리기'),
             el('button', { type: 'button', disabled: busy, data: { testid: 'board-history-cancel', focusKey: 'cancel' }, onclick: () => actions.onCancel?.() }, '취소')))
@@ -9653,7 +9654,7 @@
         el('strong', {}, `${boardHistory.title} · 버전 기록`),
         el('button', { type: 'button', class: 'egd-store-panel-close', 'aria-label': '버전 기록 닫기', data: { focusKey: 'close' },
           onclick: () => closeBoardHistoryPanel({ restoreFocus: true }) }, deskIcon('close'))),
-      el('p', { class: 'egd-store-panel-copy' }, '저장할 때마다 버전이 남습니다. 예전 버전으로 되돌려도 새 버전으로 저장되어 지금 버전이 지워지지 않습니다.'),
+      el('p', { class: 'egd-store-panel-copy' }, '저장할 때마다 버전이 남습니다. 예전 버전으로 되돌려도 새 버전으로 저장되어 지금 버전이 삭제되지 않습니다.'),
       boardHistory.message ? el('p', { class: 'egd-store-panel-status', role: 'status' }, boardHistory.message) : null,
       boardHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => loadBoardHistory() }, ChatState.COMMON_STATUS_COPY.retry) : null,
       boardHistoryListView(boardHistory.rows, { selected: boardHistory.selected, onSelect: selectBoardHistoryRow }),
@@ -9686,10 +9687,10 @@
     try {
       const record = boardHistory.record?.revision === revision && boardHistory.record.body
         ? boardHistory.record : await deskStoreSync().boardRevision(boardId, revision);
-      if (!record?.body) { boardNotice('이 버전을 불러오지 못했습니다. Board는 그대로입니다.'); return false; }
+      if (!record?.body) { boardNotice('이 버전을 불러오지 못했습니다. 보드는 그대로입니다.'); return false; }
       const result = await deskStoreSync().revertBoard(boardId, revision);
-      if (result.conflict) { boardNotice('다른 곳에서 이 Board가 바뀌었습니다. 버전 기록을 새로 불러왔으니 다시 골라 주세요.'); return false; }
-      if (!result.reverted) { boardNotice('이 버전으로 되돌리지 못했습니다. Board는 그대로입니다.'); return false; }
+      if (result.conflict) { boardNotice('다른 곳에서 이 보드가 바뀌었습니다. 버전 기록을 새로 불러왔으니 다시 골라 주세요.'); return false; }
+      if (!result.reverted) { boardNotice('이 버전으로 되돌리지 못했습니다. 보드는 그대로입니다.'); return false; }
       const applied = await applyBoardBodyLocally(boardId, record.body);
       boardNotice(result.unchanged ? '지금 버전과 같은 구성이라 새 버전을 만들지 않았습니다.'
         : applied ? `버전 ${revision}의 구성으로 되돌려 새 버전 ${result.revision}으로 저장했습니다.`
@@ -9728,7 +9729,7 @@
       if (state.boards.activeProjectionId === p.id) {
         state.boards.activeProjectionId = null;
         state.agenda.activeAgendaId = 'agenda-default';
-        state.agenda.activeTitle = 'Desk';
+        state.agenda.activeTitle = '책상';
         state.agenda.dirty = false;
         state.agenda.hasSavedState = false;
       }
@@ -9863,7 +9864,7 @@
   function openBoardSnapshot(snapshot, options = {}) {
     if (snapshot?.agenda?.id && !(options.jointAccess && typeof jointDesk !== 'undefined'
       && jointDesk?.permits(snapshot.agenda.id, options.jointAccess))) snapshot = safeLocalBoardSnapshot(snapshot);
-    if (!snapshot?.agenda?.id) { boardNotice('저장된 Board를 읽을 수 없습니다.'); return false; }
+    if (!snapshot?.agenda?.id) { boardNotice('저장된 보드를 읽을 수 없습니다.'); return false; }
     let projection = Object.values(state.boards.projections).find(p => p.boardId === snapshot.agenda.id);
     if (!projection) {
       let projectionId;
@@ -9898,7 +9899,7 @@
       const unsafe = missing.some(member => Object.values(state.boards.projections).some(current =>
         Array.isArray(current?.members) && current.members.some(item => item !== member && item?.viewId === member.viewId))
         && !canRemapRestoredBoardMember(projection, member));
-      if (unsafe) { boardNotice('Board 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.'); return false; }
+      if (unsafe) { boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.'); return false; }
       state.agenda.suppressDirty = true;
       try { for (const member of missing) mountBoardMember(projection, member); }
       finally { state.agenda.suppressDirty = false; }
@@ -10196,7 +10197,7 @@
   function saveCurrentAgendaState(options = {}) {
     const raw = serializeAgendaSnapshot(options);
     const snapshot = safeLocalBoardSnapshot(raw);
-    if (!snapshot) { boardNotice('저장할 Board를 선택하거나 새 Board의 포함 범위를 지정하세요.'); return null; }
+    if (!snapshot) { boardNotice('저장할 보드를 선택하거나 새 보드의 포함 범위를 지정하세요.'); return null; }
     const store = coerceAgendaStore();
     const agendaId = snapshot.agenda.id;
     // Round i (L64): what this save replaces, kept only with the flag on so a refused save can be put back.
@@ -10289,7 +10290,7 @@
       if (!view) continue;
       try {
         if (view._beforeClose && !(await view._beforeClose())) {
-          boardNotice('파일 변경을 기록하지 못해 Board를 유지했습니다. 파일 창의 상태를 확인한 뒤 다시 닫아 주세요.');
+          boardNotice('파일 변경을 기록하지 못해 보드를 유지했습니다. 파일 카드의 상태를 확인한 뒤 다시 닫아 주세요.');
           refreshBoardRegion(projection);
           return false;
         }
@@ -10303,7 +10304,7 @@
         unregisterSourceRefCard(view);
         view.remove();
       } catch (error) {
-        boardNotice(`Board 구성원을 닫지 못했습니다: ${error.message}`);
+        boardNotice(`보드 구성원을 닫지 못했습니다: ${error.message}`);
         refreshBoardRegion(projection);
         return false;
       }
@@ -10316,7 +10317,7 @@
     markAgendaClosed(projection.boardId);
     if (state.boards.activeProjectionId === projection.id) {
       state.boards.activeProjectionId = null;
-      state.agenda.activeTitle = 'Desk';
+      state.agenda.activeTitle = '책상';
       state.agenda.dirty = false;
       state.agenda.dirtyReasons = [];
     }
@@ -10379,7 +10380,7 @@
     },
       el('div', { class: 'egd-agenda-close-panel' },
         el('div', { class: 'egd-agenda-close-kicker' }, currentViewportAgendaLabel()),
-        el('div', { id: 'egd-agenda-close-title', class: 'egd-agenda-close-title' }, 'Board를 닫을까요?'),
+        el('div', { id: 'egd-agenda-close-title', class: 'egd-agenda-close-title' }, '보드를 닫을까요?'),
         el('div', { id: 'egd-agenda-close-copy', class: 'egd-agenda-close-copy' },
           el('p', { class: 'egd-agenda-close-line' }, summary.copy),
           el('p', { class: 'egd-agenda-close-line' }, summary.kept)),
@@ -10409,7 +10410,7 @@
     return JSON.parse(JSON.stringify(value));
   }
 
-  function normalizeAgendaTitle(title, fallback = 'Board') {
+  function normalizeAgendaTitle(title, fallback = '보드') {
     const cleaned = String(title || '').replace(/\s+/g, ' ').trim();
     return cleaned || fallback;
   }
@@ -10443,7 +10444,7 @@
     if (!agendaId) return false;
     const current = coerceAgendaStore();
     const snapshot = current.agendas?.[agendaId] || null;
-    const fallbackTitle = snapshot?.agenda?.title || current.meta?.[agendaId]?.title || 'Board';
+    const fallbackTitle = snapshot?.agenda?.title || current.meta?.[agendaId]?.title || '보드';
     const title = normalizeAgendaTitle(nextTitle, fallbackTitle);
     const meta = {
       ...(current.meta[agendaId] || {}),
@@ -10497,7 +10498,7 @@
     const result = commit ? BoardLifecycle.boardRenameResult(entry?.title, value) : { ok: true, changed: false };
     if (!result.ok) return result;
     boardRenamingId = null;
-    if (result.changed && !renameAgenda(agendaId, result.title)) boardNotice('Board 이름을 바꾸지 못했습니다. 이전 이름을 유지합니다.');
+    if (result.changed && !renameAgenda(agendaId, result.title)) boardNotice('보드 이름을 바꾸지 못했습니다. 이전 이름을 유지합니다.');
     const panel = document.getElementById('egd-agenda-switcher');
     if (panel) renderAgendaSwitcherPanel(panel);
     if (refocus) {
@@ -10521,7 +10522,7 @@
     };
     const input = el('input', {
       type: 'text', class: 'egd-agenda-switch-row-rename', value: entry.title, maxlength: '80',
-      'aria-label': `Board ${entry.title} 이름 변경`, title: 'Enter로 확정, Esc로 취소',
+      'aria-label': `보드 ${entry.title} 이름 변경`, title: 'Enter로 확정, Esc로 취소',
       data: { testid: 'board-rename-input' },
       onclick: (ev) => ev.stopPropagation(),
       onmousedown: (ev) => ev.stopPropagation(),
@@ -10584,7 +10585,7 @@
       },
     },
       el('div', { class: 'egd-agenda-close-panel' },
-        el('div', { class: 'egd-agenda-close-kicker' }, kicker || 'Board'),
+        el('div', { class: 'egd-agenda-close-kicker' }, kicker || '보드'),
         el('div', { id: 'egd-board-confirm-title', class: 'egd-agenda-close-title' }, heading),
         el('div', { id: 'egd-board-confirm-copy', class: 'egd-agenda-close-copy' },
           ...lines.map(line => el('p', { class: 'egd-agenda-close-line' }, line))),
@@ -10629,13 +10630,13 @@
         ids.every((id, i) => stamps[i] !== null && boardLifecycleStamp(store, id) === stamps[i]);
     };
     if (!valid() || (stamp !== undefined && stamp !== stamps[0])) {
-      boardNotice(action === 'restore' ? 'Board를 복구하지 못했습니다. 휴지통 상태를 다시 확인해 주세요.' : 'Board 상태가 바뀌었습니다. 다시 확인한 뒤 시도해 주세요.');
+      boardNotice(action === 'restore' ? '보드를 복구하지 못했습니다. 휴지통 상태를 다시 확인해 주세요.' : '보드 상태가 바뀌었습니다. 다시 확인한 뒤 시도해 주세요.');
       return false;
     }
     if (!ids.length || !boardAskLifecycleRequired()) return apply(false);
     const release = BoardAgentAsk.claimBoardAskLifecycle(ids);
     if (!release) {
-      boardNotice('이 Board의 다른 작업을 확인하는 중입니다. 완료된 뒤 다시 시도해 주세요.');
+      boardNotice('이 보드의 다른 작업을 확인하는 중입니다. 완료된 뒤 다시 시도해 주세요.');
       return false;
     }
     boardAgentAskFlowRef?.invalidate();
@@ -10649,8 +10650,8 @@
         if (receipt?.changed && action === 'restore') restored = { id, version: receipt.version };
         if (!receipt || !valid()) {
           boardNotice(blocked
-            ? '일부 외부 질문은 차단했지만 Board 변경을 완료하지 못했습니다. Board 상태를 다시 확인해 주세요.'
-            : '외부 질문 설정 상태를 확인하지 못해 Board를 변경하지 않았습니다. 이 기기의 서비스 상태를 확인해 주세요.');
+            ? '일부 외부 질문은 차단했지만 보드 변경을 완료하지 못했습니다. 보드 상태를 다시 확인해 주세요.'
+            : '외부 질문 설정 상태를 확인하지 못해 보드를 변경하지 않았습니다. 이 컴퓨터의 서비스 상태를 확인해 주세요.');
           return false;
         }
       }
@@ -10677,12 +10678,12 @@
       BoardLifecycle.trashBoard(store, agendaId, Date.now()).ok;
     return coordinateBoardAskLifecycle([agendaId], 'trash', receipt => {
       const result = BoardLifecycle.trashBoard(coerceAgendaStore(), agendaId, Date.now());
-      const failure = 'Board를 휴지통으로 옮기지 못했습니다. 저장된 Board는 그대로 있습니다.';
+      const failure = '보드를 휴지통으로 옮기지 못했습니다. 저장된 보드는 그대로 있습니다.';
       if (!writeBoardLifecycleStore(result, receipt ? '외부 질문은 먼저 차단했습니다. ' + failure : failure, true)) return false;
       boardTrashOpen = true;
       if (typeof placeOntologyEnsureTrashVisible === 'function') placeOntologyEnsureTrashVisible(); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
       syncViewportAgendaRail();
-      boardDoneNotice(`'${result.title}' Board를 휴지통으로 옮겼습니다. Board 목록 아래 휴지통에서 복구할 수 있습니다.`);
+      boardDoneNotice(`'${result.title}' 보드를 휴지통으로 옮겼습니다. 보드 목록 아래 휴지통에서 복구할 수 있습니다.`);
       focusBoardTrashToggle();
       return true;
     }, { eligible, stamp });
@@ -10693,12 +10694,12 @@
     const store = coerceAgendaStore();
     const result = archived ? BoardLifecycle.archiveBoard(store, agendaId, Date.now()) : BoardLifecycle.unarchiveBoard(store, agendaId);
     if (!writeBoardLifecycleStore(result, archived
-      ? 'Board를 보관함으로 옮기지 못했습니다. Board 목록에 그대로 있습니다.'
-      : 'Board를 보관함에서 꺼내지 못했습니다. 보관함에 그대로 있습니다.')) return false;
+      ? '보드를 보관함으로 옮기지 못했습니다. 보드 목록에 그대로 있습니다.'
+      : '보드를 보관함에서 꺼내지 못했습니다. 보관함에 그대로 있습니다.')) return false;
     syncViewportAgendaRail();
     boardDoneNotice(archived
-      ? `'${result.title}' Board를 보관함으로 옮겼습니다. Board 목록의 '보관함'에서 다시 꺼낼 수 있습니다.`
-      : `'${result.title}' Board를 보관함에서 꺼냈습니다.`);
+      ? `'${result.title}' 보드를 보관함으로 옮겼습니다. 보드 목록의 '보관함'에서 다시 꺼낼 수 있습니다.`
+      : `'${result.title}' 보드를 보관함에서 꺼냈습니다.`);
     if (typeof placeOntologyFocusAfterArchive === 'function' && placeOntologyFocusAfterArchive(agendaId)) { /* handled */ }
     else if (typeof boardSwitcherCalmFocusAfterArchive === 'function' && boardSwitcherCalmFocusAfterArchive(agendaId)) { /* handled */ }
     else (agendaSwitcherRow(agendaId) || document.querySelector('#egd-agenda-switcher .egd-agenda-switch-filter-active'))?.focus?.();
@@ -10709,11 +10710,11 @@
     const eligible = store => BoardLifecycle.isBoardTrashed(store.meta[agendaId]);
     return coordinateBoardAskLifecycle([agendaId], 'restore', () => {
       const result = BoardLifecycle.restoreBoard(coerceAgendaStore(), agendaId, Date.now());
-      if (!writeBoardLifecycleStore(result, 'Board를 복구하지 못했습니다. 휴지통에 그대로 있습니다.', true)) return false;
+      if (!writeBoardLifecycleStore(result, '보드를 복구하지 못했습니다. 휴지통에 그대로 있습니다.', true)) return false;
       syncViewportAgendaRail();
       boardDoneNotice(result.renamed
-        ? `같은 이름의 Board가 있어 '${result.title}' 이름으로 복구했습니다. Board 목록에서 열 수 있습니다.`
-        : `'${result.title}' Board를 복구했습니다. Board 목록에서 열 수 있습니다.`);
+        ? `같은 이름의 보드가 있어 '${result.title}' 이름으로 복구했습니다. 보드 목록에서 열 수 있습니다.`
+        : `'${result.title}' 보드를 복구했습니다. 보드 목록에서 열 수 있습니다.`);
       const row = agendaSwitcherRow(agendaId);
       const rowTarget = row?.querySelector?.('.egd-place-switch-row-open, .egd-switcher-calm-row-open') || row;
       if (rowTarget) rowTarget.focus?.(); else focusBoardTrashToggle();
@@ -10728,11 +10729,11 @@
     if (!entry) return false;
     const purge = () => coordinateBoardAskLifecycle([agendaId], 'purge', receipt => {
       const result = BoardLifecycle.purgeBoard(coerceAgendaStore(), agendaId);
-      const failure = 'Board를 삭제하지 못했습니다. 휴지통에 그대로 있습니다.';
+      const failure = '보드를 삭제하지 못했습니다. 휴지통에 그대로 있습니다.';
       if (!writeBoardLifecycleStore(result, receipt ? '외부 질문은 먼저 차단했습니다. ' + failure : failure, true)) return false;
-      const cleaned = forgetReviewBoards([agendaId], 'Board를 완전히 삭제했지만, 이 프로필의 로컬 검토 기록을 정리하지 못했습니다.');
+      const cleaned = forgetReviewBoards([agendaId], '보드를 완전히 삭제했지만, 이 프로필의 로컬 검토 기록을 정리하지 못했습니다.');
       syncViewportAgendaRail();
-      if (cleaned) boardDoneNotice(`'${result.title}' Board를 완전히 삭제했습니다.`);
+      if (cleaned) boardDoneNotice(`'${result.title}' 보드를 완전히 삭제했습니다.`);
       focusBoardTrashToggle();
       return true;
     }, { stamp, eligible: store => BoardLifecycle.isBoardTrashed(store.meta[agendaId]) });
@@ -10764,12 +10765,12 @@
   function commitBoardSaveAs(projectionId, name) {
     const projection = state.boards.projections[projectionId];
     const snapshot = projection ? safeLocalBoardSnapshot(serializeAgendaSnapshot({ projectionId })) : null;
-    if (!snapshot) return { ok: false, message: '저장할 Board를 찾지 못했습니다. Board를 다시 선택해 주세요.' };
+    if (!snapshot) return { ok: false, message: '저장할 보드를 찾지 못했습니다. 보드를 다시 선택해 주세요.' };
     const result = BoardLifecycle.saveBoardAs(coerceAgendaStore(), {
       snapshot, newId: newAgendaId(), title: name, sourceId: projection.boardId, now: Date.now(),
     });
     if (!result.ok) return result;
-    if (!writeAgendaStoreAndSync(result.store)) return { ok: false, message: 'Board를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
+    if (!writeAgendaStoreAndSync(result.store)) return { ok: false, message: '보드를 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
     // Like 저장: a ready Desk store also keeps the new Board as its first version.
     void syncBoardToStore(result.id, result.snapshot, result.title);
     syncViewportAgendaRail();
@@ -10779,7 +10780,7 @@
 
   function openBoardSaveAs(projectionId = state.boards.activeProjectionId) {
     const projection = state.boards.projections[projectionId];
-    if (!projection) { boardNotice('다른 이름으로 저장할 Board를 먼저 선택해 주세요.'); return null; }
+    if (!projection) { boardNotice('다른 이름으로 저장할 보드를 먼저 선택해 주세요.'); return null; }
     closeBoardSaveAs({ restoreFocus: false });
     const returnFocus = document.activeElement;
     const prompt = BoardLifecycle.boardSaveAsPrompt({
@@ -10796,7 +10797,7 @@
     };
     const input = el('input', {
       type: 'text', class: 'egd-agenda-close-field', value: prompt.suggested, maxlength: '80',
-      'aria-label': '새 Board 이름', 'aria-describedby': 'egd-board-save-as-error', title: 'Enter로 저장, Esc로 취소',
+      'aria-label': '새 보드 이름', 'aria-describedby': 'egd-board-save-as-error', title: 'Enter로 저장, Esc로 취소',
       data: { testid: 'board-save-as-name' },
       oninput: () => { input.removeAttribute('aria-invalid'); error.hidden = true; },
       onkeydown: (ev) => {
@@ -10833,7 +10834,7 @@
             onclick: (ev) => { ev.stopPropagation(); closeBoardSaveAs(); },
           }, prompt.cancelLabel),
           el('button', {
-            type: 'button', class: 'egd-agenda-close-btn egd-agenda-close-btn-primary', title: '이 이름의 새 Board로 저장합니다 (Enter)',
+            type: 'button', class: 'egd-agenda-close-btn egd-agenda-close-btn-primary', title: '이 이름의 새 보드로 저장합니다 (Enter)',
             data: { action: 'confirm' },
             onclick: (ev) => { ev.stopPropagation(); submit(); },
           }, prompt.confirmLabel)),
@@ -10852,7 +10853,7 @@
       ? serializeAgendaSnapshot()
       : store.agendas?.[agendaId];
     if (!sourceSnapshot) return null;
-    const sourceTitle = sourceSnapshot.agenda?.title || store.meta?.[agendaId]?.title || 'Board';
+    const sourceTitle = sourceSnapshot.agenda?.title || store.meta?.[agendaId]?.title || '보드';
     const newId = newAgendaId('agenda-copy');
     const newTitle = normalizeAgendaTitle(options.title, `${sourceTitle} 사본`);
     const shouldActivate = options.activate !== false;
@@ -10901,7 +10902,7 @@
     });
     const stamp = boardLifecycleStamp(store, agendaId);
     if (options.confirmed === true) return prompt.canDelete ? moveAgendaToTrash(agendaId, stamp) : false;
-    showBoardConfirm({ kicker: '저장한 Board 삭제', ...prompt, onConfirm: prompt.canDelete ? () => moveAgendaToTrash(agendaId, stamp) : null });
+    showBoardConfirm({ kicker: '저장한 보드 삭제', ...prompt, onConfirm: prompt.canDelete ? () => moveAgendaToTrash(agendaId, stamp) : null });
     return true;
   }
 
@@ -11037,10 +11038,10 @@
   function railSearchFileRoots() {
     const home = railSearchDirsvcPath('Home');
     const candidates = [
-      { label: 'Project', path: home ? `${home}/Projects/EG-Desk-Dev-Space` : null, depth: 4 },
-      { label: 'Desktop', path: railSearchDirsvcPath('Desk') || (home ? `${home}/Desktop` : null), depth: 2 },
-      { label: 'Documents', path: railSearchDirsvcPath('Docs') || (home ? `${home}/Documents` : null), depth: 2 },
-      { label: 'Downloads', path: railSearchDirsvcPath('DfltDwnld') || (home ? `${home}/Downloads` : null), depth: 2 },
+      { label: '프로젝트', path: home ? `${home}/Projects/EG-Desk-Dev-Space` : null, depth: 4 },
+      { label: '데스크톱', path: railSearchDirsvcPath('Desk') || (home ? `${home}/Desktop` : null), depth: 2 },
+      { label: '문서', path: railSearchDirsvcPath('Docs') || (home ? `${home}/Documents` : null), depth: 2 },
+      { label: '다운로드', path: railSearchDirsvcPath('DfltDwnld') || (home ? `${home}/Downloads` : null), depth: 2 },
     ];
     const seen = new Set();
     return candidates.filter((root) => {
@@ -11208,16 +11209,16 @@
   function cardSubtitleForRailSearch(card) {
     if (!card) return '';
     if (card.classList.contains('egd-browser-card')) {
-      return card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || 'Browser 카드';
+      return card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || '브라우저 카드';
     }
     if (card.classList.contains('egd-chat-card')) {
       const active = getActiveCodexThread(state.codex);
-      return active ? `${codexThreadLongLabel(active.type)} · ${codexThreadSessionLabel(active)}` : 'Chat 카드';
+      return active ? `${codexThreadLongLabel(active.type)} · ${codexThreadSessionLabel(active)}` : '대화 카드';
     }
-    if (card.classList.contains('egd-ontology-card')) return '온톨로지 지도';
-    if (card.classList.contains('egd-terminal-card')) return 'Terminal 카드';
+    if (card.classList.contains('egd-ontology-card')) return '기억 지도';
+    if (card.classList.contains('egd-terminal-card')) return '터미널 카드';
     if (card.classList.contains('egd-settings-card')) return '설정 카드';
-    return card._sourceRef?.uri || card._sourceRef?.id || card.id || 'Canvas 카드';
+    return card._sourceRef?.uri || card._sourceRef?.id || card.id || '캔버스 카드';
   }
 
   function railSearchUrlTitle(uri) {
@@ -11261,7 +11262,7 @@
         const title = cardLabelForViewportRail(card);
         // The Board a card belongs to is named (and searchable) only while that Board is open.
         const boardTitle = card.dataset.projectionId ? state.boards.projections[card.dataset.projectionId]?.title || '' : '';
-        const subtitle = [cardSubtitleForRailSearch(card), boardTitle ? `${boardTitle} Board` : ''].filter(Boolean).join(' · ');
+        const subtitle = [cardSubtitleForRailSearch(card), boardTitle ? `${boardTitle} 보드` : ''].filter(Boolean).join(' · ');
         const sourceRef = card._sourceRef || {};
         return { card, title, subtitle, sourceRef };
       })
@@ -11298,7 +11299,7 @@
       type: 'history',
       section,
       title,
-      subtitle: `${agendaTitle} · 저장된 Browser`,
+      subtitle: `${agendaTitle} · 저장된 브라우저`,
       active: false,
       execute: () => spawnBrowserCard(uri, { openMode: 'focus-existing', applySiteDefault: true }),
     };
@@ -11376,7 +11377,7 @@
       type: 'web',
       section: SurfaceState.railSearchSectionLabel('web'),
       title: railSearchLooksLikeNavigation(q) ? url : `웹에서 "${q}" 검색`,
-      subtitle: '새 Browser 카드로 열기',
+      subtitle: '새 브라우저 카드로 열기',
       active: false,
       execute: () => spawnBrowserCard(url, { openMode: 'new', applySiteDefault: true }),
     };
@@ -11399,7 +11400,7 @@
   function draftRailSearchAsk(threadId, text) {
     const bridge = state.codexBridge;
     if (typeof bridge?.setDraft !== 'function' || !getCodexThreadById(state.codex, threadId)) {
-      boardNotice('요청을 넣을 대화를 열지 못했습니다. Chat을 연 뒤 다시 시도해 주세요.');
+      boardNotice('요청을 넣을 대화를 열지 못했습니다. 대화를 연 뒤 다시 시도해 주세요.');
       return false;
     }
     // Set before the room opens, so its composer is drawn with the draft.
@@ -11817,8 +11818,8 @@
   }
 
   function showAgendaTransitionGuard({
-    title = 'Board',
-    heading = 'Board를 전환할까요?',
+    title = '보드',
+    heading = '보드를 전환할까요?',
     discardLabel = '버리고 전환',
     saveLabel = '저장 후 전환',
     onSave,
@@ -11900,7 +11901,7 @@
     if (typeof jointDesk !== 'undefined' && jointDesk?.hasBoard(agendaId)) { closeAgendaSwitcher(); return jointDesk.openBoard(agendaId); }
     const store = coerceAgendaStore();
     const snapshot = store.agendas?.[agendaId] || null;
-    if (BoardLifecycle.isBoardTrashed(store.meta?.[agendaId])) { boardNotice('휴지통에 있는 Board입니다. Board 목록의 휴지통에서 복구한 뒤 열어 주세요.'); return false; }
+    if (BoardLifecycle.isBoardTrashed(store.meta?.[agendaId])) { boardNotice('휴지통에 있는 보드입니다. 보드 목록의 휴지통에서 복구한 뒤 열어 주세요.'); return false; }
     closeAgendaSwitcher();
     return openBoardSnapshot(snapshot, options);
   }
@@ -11921,14 +11922,14 @@
     const candidates = () => Array.from(document.querySelectorAll('.egd-canvas-card')).filter(canSaveLocalBoardView);
     const suggested = new Set(candidates().filter(view => view.classList.contains('egd-entity-selected')).map(view => view.id));
     const included = new Set(suggested);
-    const name = el('input', { 'aria-label': 'Board 이름', 'aria-describedby': 'egd-board-scope-error',
-      placeholder: 'Board 이름', maxlength: '80', oninput: () => { name.removeAttribute('aria-invalid'); error.textContent = ''; } });
+    const name = el('input', { 'aria-label': '보드 이름', 'aria-describedby': 'egd-board-scope-error',
+      placeholder: '보드 이름', maxlength: '80', oninput: () => { name.removeAttribute('aria-invalid'); error.textContent = ''; } });
     const error = el('p', { id: 'egd-board-scope-error', role: 'alert' });
     const count = el('p', { role: 'status', 'aria-live': 'polite' });
     const choices = el('div', { class: 'egd-board-scope-choices' });
     const all = el('details', {}, el('summary', {}, '항목 추가 / 포함 변경'), choices);
     const close = () => { dialog.remove(); if (returnFocus?.isConnected) returnFocus.focus(); };
-    const syncCount = () => { count.textContent = included.size ? `화면 ${included.size}개 저장` : '빈 Board로 저장'; };
+    const syncCount = () => { count.textContent = included.size ? `카드 ${included.size}개 저장` : '빈 보드로 저장'; };
     const render = () => {
       const available = candidates();
       const live = new Set(available.map(view => view.id));
@@ -11936,7 +11937,7 @@
       choices.replaceChildren(...available.map((view, index) => {
         const kind = cardKindForPersistence(view);
         // Never surface the current private room name as a Board candidate label.
-        const text = kind === 'chat' ? 'Chat (배치만)' : cardLabelForViewportRail(view);
+        const text = kind === 'chat' ? '대화 (배치만)' : cardLabelForViewportRail(view);
         const checkbox = el('input', { type: 'checkbox', data: { testid: 'board-scope-member', viewId: view.id },
           onchange: () => { if (checkbox.checked) included.add(view.id); else included.delete(view.id); syncCount(); } });
         checkbox.checked = included.has(view.id);
@@ -11949,7 +11950,7 @@
       ev?.preventDefault();
       const title = name.value.trim();
       if (!title || title.length > 80) {
-        error.textContent = 'Board 이름을 1~80자로 입력하세요.';
+        error.textContent = '보드 이름을 1~80자로 입력하세요.';
         name.setAttribute('aria-invalid', 'true'); name.focus(); return;
       }
       const live = new Set(candidates().map(view => view.id));
@@ -11959,18 +11960,18 @@
       const saved = saveCurrentAgendaState({ agendaId: newAgendaId(), title, memberIds: [...included] });
       if (!saved) { error.textContent = '저장하지 못했습니다. 포함 범위를 유지했습니다. 다시 시도하세요.'; return; }
       close();
-      boardDoneNotice(saved.cards?.length ? `화면 ${saved.cards.length}개를 Board로 저장했습니다.` : '빈 Board를 저장했습니다.');
+      boardDoneNotice(saved.cards?.length ? `카드 ${saved.cards.length}개를 보드로 저장했습니다.` : '빈 보드를 저장했습니다.');
     };
     const panel = el('form', { onsubmit: commitScope },
-      el('h3', { id: 'egd-board-scope-title' }, '새 Board'), name, error,
+      el('h3', { id: 'egd-board-scope-title' }, '새 보드'), name, error,
       typeof jointUI === 'function' ? el('button', { type: 'button', data: { testid: 'joint-form' },
         onclick: () => { close(); jointUI().propose(name.value.trim()); } }, '함께 만들기…') : null,
-      el('p', {}, '체크한 화면의 배치와 다시 열기 참조를 저장합니다. Chat 대화·방, 브라우저 로그인, 터미널 세션은 저장하지 않습니다.'),
-      el('button', { type: 'button', data: { testid: 'board-scope-clear' }, onclick: () => { included.clear(); render(); } }, '빈 Board'),
+      el('p', {}, '체크한 카드의 배치와 다시 열기 참조를 저장합니다. 대화·대화방, 브라우저 로그인, 터미널 세션은 저장하지 않습니다.'),
+      el('button', { type: 'button', data: { testid: 'board-scope-clear' }, onclick: () => { included.clear(); render(); } }, '빈 보드'),
       el('button', { type: 'button', disabled: suggested.size ? null : 'true',
         onclick: () => { included.clear(); for (const id of suggested) included.add(id); render(); } }, '선택한 화면'),
       all, count,
-      el('button', { type: 'submit', data: { testid: 'board-scope-save' } }, 'Board 저장'),
+      el('button', { type: 'submit', data: { testid: 'board-scope-save' } }, '보드 저장'),
       el('button', { type: 'button', onclick: close }, '취소'));
     const dialog = el('div', { id: 'egd-board-scope', class: 'egd-edge egd-frosted', role: 'dialog',
       'aria-labelledby': 'egd-board-scope-title', onkeydown: ev => {
@@ -12092,7 +12093,7 @@
     const boardDrawOwners = Object.fromEntries(memberIds.map(id => [id, document.getElementById(id)?.dataset?.projectionId || null]));
     const saved = saveCurrentAgendaState({ agendaId: newAgendaId(), title, memberIds, region: rect, boardDrawOwners, ...(parentBoardId ? { parentBoardId } : {}) });
     if (!saved) return false;
-    boardDoneNotice(saved.cards?.length ? `화면 ${saved.cards.length}개를 Board로 저장했습니다.` : '빈 Board를 저장했습니다.');
+    boardDoneNotice(saved.cards?.length ? `카드 ${saved.cards.length}개를 보드로 저장했습니다.` : '빈 보드를 저장했습니다.');
     return true;
   }
 
@@ -12270,7 +12271,7 @@
       total, query: state.agenda.switcherQuery, filter: state.agenda.switcherFilter, canImport: portableImportReady(),
     });
     const actions = {
-      new: { label: '새 Board', run: () => createNewAgenda() },
+      new: { label: '새 보드', run: () => createNewAgenda() },
       import: { label: '가져오기', run: () => { closeAgendaSwitcher(); openPortableImport(); } },
     };
     return el('div', { class: 'egd-agenda-switch-empty', data: { kind: empty.kind } },
@@ -12312,7 +12313,7 @@
       role: 'button',
       tabindex: '0',
       'aria-current': entry.current ? 'true' : null,
-      'aria-label': `Board ${entry.title} 열기`,
+      'aria-label': `보드 ${entry.title} 열기`,
       data: { agendaId: entry.id, boardId: entry.id, testid: 'board-open' },
       onclick: (ev) => {
         if (ev.target?.closest?.('.egd-agenda-switch-row-action')) return;
@@ -12349,7 +12350,7 @@
           class: 'egd-agenda-switch-row-action',
           type: 'button',
           title: '이름 변경 (F2)',
-          'aria-label': `Board ${entry.title} 이름 변경`,
+          'aria-label': `보드 ${entry.title} 이름 변경`,
           data: { action: 'rename' },
           onclick: (ev) => {
             ev.stopPropagation();
@@ -12360,7 +12361,7 @@
           class: 'egd-agenda-switch-row-action',
           type: 'button',
           title: '복제',
-          'aria-label': `Board ${entry.title} 복제`,
+          'aria-label': `보드 ${entry.title} 복제`,
           data: { action: 'duplicate' },
           onclick: (ev) => {
             ev.stopPropagation();
@@ -12383,7 +12384,7 @@
           class: 'egd-agenda-switch-row-action egd-agenda-switch-row-action-danger',
           type: 'button',
           title: '삭제 (휴지통으로 이동)',
-          'aria-label': `Board ${entry.title} 삭제`,
+          'aria-label': `보드 ${entry.title} 삭제`,
           data: { action: 'delete' },
           onclick: (ev) => {
             ev.stopPropagation();
@@ -12412,13 +12413,13 @@
           [BoardLifecycle.boardTrashedAtLabel(entry.deletedAt, Date.now()), SurfaceState.boardItemCountLabel(entry.count)].join(' · ')),
       ),
       el('button', {
-        type: 'button', class: 'egd-agenda-switch-trash-action', title: '이 Board를 Board 목록으로 되돌립니다',
-        'aria-label': `Board ${entry.title} 복구`, data: { action: 'restore', testid: 'board-restore' },
+        type: 'button', class: 'egd-agenda-switch-trash-action', title: '이 보드를 보드 목록으로 되돌립니다',
+        'aria-label': `보드 ${entry.title} 복구`, data: { action: 'restore', testid: 'board-restore' },
         onclick: (ev) => { ev.stopPropagation(); restoreAgendaFromTrash(entry.id); },
       }, '복구'),
       el('button', {
         type: 'button', class: 'egd-agenda-switch-trash-action egd-agenda-switch-trash-action-danger', title: '되돌릴 수 없게 삭제합니다',
-        'aria-label': `Board ${entry.title} 완전히 삭제`, data: { action: 'purge', testid: 'board-purge' },
+        'aria-label': `보드 ${entry.title} 완전히 삭제`, data: { action: 'purge', testid: 'board-purge' },
         onclick: (ev) => { ev.stopPropagation(); purgeAgendaFromTrash(entry.id); },
       }, '완전히 삭제'),
     ));
@@ -12441,12 +12442,12 @@
     );
     panel.replaceChildren(
       el('div', { class: 'egd-agenda-switch-head' },
-        el('div', { class: 'egd-agenda-switch-title' }, 'Board'),
+        el('div', { class: 'egd-agenda-switch-title' }, (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherTitle) || '보드'),
         el('div', { class: 'egd-agenda-switch-actions' },
           el('button', {
             class: 'egd-agenda-switch-action',
-            title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
-            'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
+            title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 보드 저장',
+            'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 보드 저장',
             data: { testid: 'board-save' },
             onclick: (ev) => {
               ev.stopPropagation();
@@ -12456,14 +12457,14 @@
           }, '저장'),
           el('button', {
             class: 'egd-agenda-switch-action egd-agenda-switch-action-primary',
-            title: '새 Board',
-            'aria-label': '새 Board',
+            title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherNewAction) || '새 보드',
+            'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherNewAction) || '새 보드',
             onclick: (ev) => {
               ev.stopPropagation();
               createNewAgenda();
             },
-          }, '새 Board'),
-          el('button',{class:'egd-agenda-switch-action',data:{testid:'desk-fast-arrange'},onclick:()=>{closeAgendaSwitcher();arrange().open('@desk',document.querySelector('[data-testid="rail-board-list"]'));}},'지금 책상 빠른 정리…'),
+          }, (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherNewAction) || '새 보드'),
+          el('button',{class:'egd-agenda-switch-action',data:{testid:'desk-fast-arrange'},onclick:()=>{closeAgendaSwitcher();arrange().open('@desk',document.querySelector('[data-testid="rail-board-list"]'));}},(typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherArrange) || '책상 빠른 정리'),
           typeof jointUI === 'function' ? el('button',{class:'egd-agenda-switch-action',data:{testid:'joint-hub'},onclick:()=>{closeAgendaSwitcher();jointUI().panel('hub');}},'사람과 공유') : null,
         ),
       ),
@@ -12472,7 +12473,7 @@
         el('input', {
           type: 'search',
           class: 'egd-agenda-switch-search-input',
-          placeholder: 'Board 검색…',
+          placeholder: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSearchPlaceholder) || '보드 검색…',
           value: state.agenda.switcherQuery,
           oninput: (ev) => {
             state.agenda.switcherQuery = ev.target.value;
@@ -13358,14 +13359,14 @@
   function viewportBoardLabel(resolution = viewportBoardResolution()) {
     const projection = resolution.primaryId != null ? state.boards.projections[resolution.primaryId] : null;
     // With no Board in view the top bar shows the product name, as in the approved style.
-    if (!projection) return { text: 'EG-Desk', title: '화면에 보이는 Board가 없습니다' };
+    if (!projection) return { text: 'EG-Desk', title: '화면에 보이는 보드가 없습니다' };
     const names = resolution.visibleIds.map(id => state.boards.projections[id]?.title).filter(Boolean);
     // Round i (L64): a child Board is named from the top ('A사 › 전산'); a top Board keeps its own title.
     const path = state.codex?.boardDrawUi === true ? boardDrawPathLabel(projection) : null;
     const shown = path?.text || projection.title;
     return {
       text: resolution.extraCount > 0 ? `${shown} · +${resolution.extraCount}` : shown,
-      title: names.length > 1 ? `화면의 Board: ${names.join(', ')}` : (path?.full || projection.title),
+      title: names.length > 1 ? `화면의 보드: ${names.join(', ')}` : (path?.full || projection.title),
     };
   }
 
@@ -13417,26 +13418,26 @@
   }
 
   function cardLabelForViewportRail(card) {
-    if (!card) return '창';
-    if (card.classList.contains('egd-terminal-card')) return 'Terminal';
+    if (!card) return '카드';
+    if (card.classList.contains('egd-terminal-card')) return '터미널';
     if (card.classList.contains('egd-settings-card')) return '설정';
-    if (card.classList.contains('egd-ontology-card')) return '온톨로지';
+    if (card.classList.contains('egd-ontology-card')) return '기억 지도';
     if (card.classList.contains('egd-file-card')) return card._fileRecord?.root?.name || '파일';
     if (card.classList.contains('egd-chat-card')) {
-      return card.querySelector('.egd-chat-card-title')?.textContent?.trim() || 'Chat';
+      return card.querySelector('.egd-chat-card-title')?.textContent?.trim() || '대화';
     }
     const urlInput = card.querySelector('.egd-card-url');
     if (urlInput && typeof urlInput.value === 'string' && urlInput.value.trim()) {
-      return 'Browser';
+      return '브라우저';
     }
-    return card.getAttribute('title') || '창';
+    return card.getAttribute('title') || '카드';
   }
 
   // 크게 보기 배지의 이름. Browser는 머리줄에 보이는 페이지 제목(없으면 'Browser'),
   // 메모는 메모 제목을 쓴다. 그 밖의 창은 줄 이름 그대로다(Agent에게 가는 이름은 바꾸지 않는다).
   function presentationBadgeLabel(card) {
     if (card.classList.contains('egd-memo-card')) return card.querySelector('.egd-memo-title')?.textContent?.trim() || '메모';
-    if (card.classList.contains('egd-browser-card')) return card.querySelector('.egd-card-page-title')?.textContent?.trim() || 'Browser';
+    if (card.classList.contains('egd-browser-card')) return card.querySelector('.egd-card-page-title')?.textContent?.trim() || '브라우저';
     return cardLabelForViewportRail(card);
   }
 
@@ -14025,7 +14026,7 @@
   }
 
   function buildMinimapBoardRegion(board) {
-    const label = `${board.title} Board로 이동`;
+    const label = `${board.title} 보드로 이동`;
     return el('div', {
       class: 'egd-minimap-board',
       data: { projectionId: board.id, active: String(board.active), testid: 'minimap-board' },
@@ -14089,7 +14090,7 @@
 
   function minimapBriefingRegionLabel(region) {
     const position = region.relativeStep === -1 ? '이전' : region.relativeStep === 1 ? '다음' : '현재';
-    const kindText = region.kind === 'annotationSet' ? '표식 묶음' : 'Canvas 영역';
+    const kindText = region.kind === 'annotationSet' ? '표식 묶음' : '캔버스 영역';
     return `${position} ${region.stepNumber}단계 · ${kindText} · ${region.label}${minimapOffscreenText(region.offscreen)}`;
   }
 
@@ -14318,8 +14319,8 @@
     },
       el('span', { class: 'egd-minimap-row-dot', 'aria-hidden': 'true' }),
       el('span', { class: 'egd-minimap-row-label' }, target.title),
-      target.boardTitle ? el('span', { class: 'egd-minimap-row-board', title: `${target.boardTitle} Board에 속함` }, target.boardTitle) : null,
-      target.kind === 'board' ? el('span', { class: 'egd-minimap-row-kind' }, 'Board')
+      target.boardTitle ? el('span', { class: 'egd-minimap-row-board', title: `${target.boardTitle} 보드에 속함` }, target.boardTitle) : null,
+      target.kind === 'board' ? el('span', { class: 'egd-minimap-row-kind' }, '보드')
         : target.viewKind ? el('span', { class: 'egd-minimap-row-kind' }, MinimapLayout.minimapRowKindLabel(target)) : null,
     ));
     const stack = el('div', { class: 'egd-minimap-stack', role: 'menu', 'aria-label': title, data: { testid: 'minimap-stack' } },
@@ -14443,12 +14444,12 @@
         el('span', { class: 'egd-minimap-row-briefing', hidden: 'true' }),
         // The row says what it is and which open Board it belongs to, so a
         // search for 'Browser' can be told apart by its Board.
-        row.boardTitle ? el('span', { class: 'egd-minimap-row-board', title: `${row.boardTitle} Board에 속함` }, row.boardTitle) : null,
+        row.boardTitle ? el('span', { class: 'egd-minimap-row-board', title: `${row.boardTitle} 보드에 속함` }, row.boardTitle) : null,
         el('span', { class: 'egd-minimap-row-kind' }, MinimapLayout.minimapRowKindLabel({ kind: row.kind, viewKind: row.viewKind, current })),
       );
     });
     if (!rows.length) rows.push(el('div', { class: 'egd-minimap-empty' }, search.query.trim()
-      ? '검색 결과가 없습니다.' : '열린 Board나 화면이 없습니다.'));
+      ? '검색 결과가 없습니다.' : '열린 보드나 카드가 없습니다.'));
     if (shown.length < result.total) rows.push(el('button', {
       type: 'button', class: 'egd-minimap-row egd-minimap-search-more', data: { testid: 'minimap-search-more' },
       onclick: (ev) => { ev.stopPropagation(); search.visibleLimit += MINIMAP_SEARCH_PAGE_SIZE; refreshDeskMinimap(); },
@@ -14457,7 +14458,7 @@
     if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(list); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     list.scrollTop = scrollTop;
     search.shown = shown.length;
-    status.textContent = search.notice || `${search.query.trim() ? '검색 결과' : '열린 Board와 화면'} ${result.total}개 · ${shown.length}개 표시`;
+    status.textContent = search.notice || `${search.query.trim() ? '검색 결과' : '열린 보드와 카드'} ${result.total}개 · ${shown.length}개 표시`;
     if (focusedRow || focusedMore) {
       const buttons = Array.from(list.querySelectorAll('[data-testid="minimap-search-row"]'));
       const replacement = focusedMore
@@ -14515,7 +14516,7 @@
       label.textContent = name;
       detail.textContent = `${rangeText} · ${item.stepNumber}단계 ${item.evidenceNumber}번`;
       detail.hidden = false;
-      button.setAttribute('aria-label', [description, row.boardTitle ? `${row.boardTitle} Board` : '', kind].filter(Boolean).join(' · '));
+      button.setAttribute('aria-label', [description, row.boardTitle ? `${row.boardTitle} 보드` : '', kind].filter(Boolean).join(' · '));
       button.setAttribute('title', `${description} 위치로 이동`);
     }
   }
@@ -14670,8 +14671,8 @@
         && state.cardFullscreen.cardId === state.surface.browserCardId) return;
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('card_created', { kind: 'minimap' }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     const input = el('input', { type: 'search', class: 'egd-minimap-search', maxlength: String(MinimapLayout.MINIMAP_QUERY_MAX),
-      'aria-label': '열린 Board와 화면 이름 검색', 'aria-controls': 'egd-minimap-search-results',
-      'aria-describedby': 'egd-minimap-search-status', placeholder: '열린 Board와 화면 검색',
+      'aria-label': '열린 보드와 카드 이름 검색', 'aria-controls': 'egd-minimap-search-results',
+      'aria-describedby': 'egd-minimap-search-status', placeholder: '열린 보드와 카드 검색',
       data: { testid: 'minimap-search' } });
     const panel = el('div', { id: 'egd-desk-minimap', class: 'egd-edge egd-frosted',
       onmousedown: (ev) => { if (ev.target?.closest?.('button')) ev.preventDefault(); } },
@@ -14686,7 +14687,7 @@
         el('ul', { class: 'egd-minimap-briefing-list', tabindex: '0', 'aria-label': '브리핑 단계별 열린 근거' })),
       input,
       el('div', { id: 'egd-minimap-search-status', class: 'egd-minimap-search-status', role: 'status', 'aria-live': 'polite' }),
-      el('div', { id: 'egd-minimap-search-results', class: 'egd-minimap-list', 'aria-label': '열린 Board와 화면 목록' }),
+      el('div', { id: 'egd-minimap-search-results', class: 'egd-minimap-list', 'aria-label': '열린 보드와 카드 목록' }),
     );
     panel._renderBriefingMinimap = model => renderDeskMinimapBriefing(panel, model);
     panel.querySelector('.egd-minimap-briefing')?.addEventListener('toggle', () => refreshDeskMinimap());
@@ -15115,7 +15116,7 @@
     const left = el('div', { class: 'egd-rail-section egd-rail-left' },
       buildWindowControls(),
       el('span', { class: 'egd-rail-window-divider' }),
-      el('button', { class: 'egd-rail-switcher', title: 'Board 목록', 'aria-label': 'Board 목록', onclick: toggleAgendaSwitcher },
+      el('button', { class: 'egd-rail-switcher', title: '보드 목록', 'aria-label': '보드 목록', onclick: toggleAgendaSwitcher },
         el('span', { class: 'egd-rail-desk-dot' }),
         el('span', { class: 'egd-rail-desk-name egd-rail-agenda-name' }, viewportBoardLabel().text),
         el('span', { class: 'egd-rail-dirty-badge', hidden: !state.agenda.dirty }, '저장 안 됨'),
@@ -15124,10 +15125,10 @@
       el('span', { class: 'egd-rail-record-status', hidden: true, data: { state: 'none' } },
         el('span', { class: 'egd-rail-record-text' }),
         el('button', {
-          type: 'button', class: 'egd-rail-record-retry', hidden: true, title: '이 PC에 다시 기록', 'aria-label': '이 PC에 다시 기록',
+          type: 'button', class: 'egd-rail-record-retry', hidden: true, title: '이 컴퓨터에 다시 기록', 'aria-label': '이 컴퓨터에 다시 기록',
           onclick: (ev) => {
             ev.stopPropagation();
-            if (!persistDeskSession({ reason: 'explicit' })) boardNotice('이 PC에 기록하지 못했습니다. 잠시 후 다시 시도해 주세요.');
+            if (!persistDeskSession({ reason: 'explicit' })) boardNotice('이 컴퓨터에 기록하지 못했습니다. 잠시 후 다시 시도해 주세요.');
           },
         }, '다시 기록'),
       ),
@@ -15185,8 +15186,8 @@
     const right = el('div', { class: 'egd-rail-section egd-rail-right' },
       el('button', {
         class: 'egd-rail-icon egd-rail-save-btn',
-        title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
-        'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
+        title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 보드 저장',
+        'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 보드 저장',
         data: { testid: 'board-save' },
         hidden: !state.agenda.dirty,
         onclick: (ev) => {
@@ -15196,8 +15197,8 @@
       }, deskIcon('check')),
       el('button', {
         class: 'egd-rail-icon egd-rail-restore-btn',
-        title: '저장된 Board 열기',
-        'aria-label': '저장된 Board 열기',
+        title: '저장된 보드 열기',
+        'aria-label': '저장된 보드 열기',
         hidden: !state.agenda.hasSavedState,
         onclick: (ev) => {
           ev.stopPropagation();
@@ -15206,8 +15207,8 @@
       }, deskIcon('recovery')),
       el('button', {
         class: 'egd-rail-icon egd-rail-close-agenda-btn',
-        title: '선택한 Board 닫기',
-        'aria-label': '선택한 Board 닫기',
+        title: '선택한 보드 닫기',
+        'aria-label': '선택한 보드 닫기',
         hidden: Object.keys(state.boards.projections).length === 0,
         onclick: (ev) => {
           ev.stopPropagation();
@@ -15217,7 +15218,7 @@
       el('button', { class: 'egd-rail-icon', title: '미니맵', 'aria-label': '미니맵', onclick: toggleDeskMinimap }, deskIcon('minimap')),
       // RT-03 Desk 메뉴: '내보내기…' and '가져오기…', shown only while the bridge supports .egdesk files.
       el('button', {
-        id: 'egd-desk-menu-open', class: 'egd-rail-icon', title: 'Desk 작업', 'aria-label': 'Desk 작업',
+        id: 'egd-desk-menu-open', class: 'egd-rail-icon', title: '책상 작업', 'aria-label': '책상 작업',
         'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: !portableExportReady() && !portableImportReady() && !reviewHandoffReady(), data: { testid: 'desk-menu' },
         onclick: (ev) => { ev.stopPropagation(); toggleDeskMenu(ev.currentTarget); },
       }, deskIcon('menu')),
@@ -15301,7 +15302,6 @@
   // ============ Bottom: Dock ============
   // Eight buttons stay on the Dock (approved desktop style). The other windows,
   // the drawing tools and the marks toggle open from [새 카드].
-  const DockLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDockLayout.sys.mjs');
   const DOCK_LEFT = DockLayout.DOCK_OPEN_ITEMS;
   const DOCK_CENTER = DockLayout.DOCK_TOOL_ITEMS;
   const DOCK_RIGHT = DockLayout.DOCK_CLOSE_ITEMS;
@@ -15433,7 +15433,7 @@
       id: 'egd-dock',
       class: 'egd-edge egd-frosted',
       role: 'region',
-      'aria-label': 'Desk 도구 모음',
+      'aria-label': '책상 도구 모음',
       tabindex: '0',
     });
 
@@ -15736,8 +15736,8 @@
     const desk = el('button', {
       class: 'egd-bag-header',
       type: 'button',
-      title: 'Board 목록',
-      'aria-label': 'Desk · Board 목록',
+      title: '보드 목록',
+      'aria-label': '책상 · 보드 목록',
       'aria-expanded': 'false',
       data: { testid: 'rail-board-list' },
       // An open list closes itself on this press; the click after it must not open it again.
@@ -15748,12 +15748,12 @@
         if (!closedByPress) toggleAgendaSwitcher(ev);
         syncDeskRailButton(desk);
       },
-    }, deskIcon('desk'), el('span', {}, 'Desk'));
+    }, deskIcon('desk'), el('span', {}, '책상'));
     return desk;
   }
 
   function buildPresetBag() {
-    const bag = el('div', { id: 'egd-preset-bag', class: 'egd-edge egd-frosted', role: 'navigation', 'aria-label': 'Desk 도구',
+    const bag = el('div', { id: 'egd-preset-bag', class: 'egd-edge egd-frosted', role: 'navigation', 'aria-label': '책상 도구',
       onkeydown: moveBoardRailFocus });
 
     const desk = deskRailButton();
@@ -15764,9 +15764,9 @@
     bag.appendChild(el('button', { class: 'egd-bag-chip egd-bag-file', title: '파일 작업 열기', 'aria-label': '파일 작업 열기',
       data: { testid: 'file-sidebar-open' }, onclick: () => openFileFromUserAction() }, deskIcon('folder'), el('span', {}, '파일')));
 
-    const list = el('div', { id: 'egd-bag-boards', class: 'egd-bag-list', role: 'group', 'aria-label': '저장한 Board' });
+    const list = el('div', { id: 'egd-bag-boards', class: 'egd-bag-list', role: 'group', 'aria-label': '저장한 보드' });
     bag.appendChild(list);
-    bag.appendChild(el('button', { class: 'egd-bag-add', type: 'button', title: '새 Board', 'aria-label': '새 Board',
+    bag.appendChild(el('button', { class: 'egd-bag-add', type: 'button', title: '새 보드', 'aria-label': '새 보드',
       data: { testid: 'rail-board-new' }, onclick: () => createNewAgenda() }, deskIcon('plus')));
     boardRailSignatureShown = null;
     syncBoardRail(list);
@@ -20171,7 +20171,7 @@
       out.push({
         id: projection.id,
         boardId: projection.boardId || null,
-        title: projection.title || 'Board',
+        title: projection.title || (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherTitle) || '',
         jointAccess: projection.jointAccess === true,
         rect,
         bindings,
@@ -25641,15 +25641,15 @@
   const BOARD_SWITCHER_CALM_DRAWER_ID = 'egd-switcher-calm-drawer';
   // The one constant that holds every user-facing string this feature adds.
   const BOARD_SWITCHER_CALM_COPY = Object.freeze({
-    dialogAria: 'Board 목록',
-    searchAria: 'Board 검색',
+    dialogAria: '보드 목록',
+    searchAria: '보드 검색',
     moreGlyph: '…',
     moreTitle: '더보기',
-    moreAria: 'Board 목록 더보기 (저장, 정리, 공유, 목록 보기 구분, 휴지통)',
-    drawerAria: 'Board 목록 더보기 항목',
-    filterNote: '‘{filter}’ Board만 보는 중',
+    moreAria: '보드 목록 더보기 (저장, 정리, 공유, 목록 보기 구분, 휴지통)',
+    drawerAria: '보드 목록 더보기 항목',
+    filterNote: '‘{filter}’ 보드만 보는 중',
     filterNoteReset: '전체 보기',
-    filterNoteResetAria: '전체 Board 보기로 돌아가기',
+    filterNoteResetAria: '전체 보드 보기로 돌아가기',
     filterLabels: Object.freeze({ recent: '최근', closed: '닫힘', archived: '보관함' }),
   });
   let boardSwitcherCalmCap = false;
@@ -27932,14 +27932,14 @@
       destination.textContent = destinationText;
       destination.title = destinationText;
       const board = intent.roomBlock;
-      scope.textContent = !intent.ok ? '' : view.inheritedBounded ? '기존 실행 제한 유지' : board ? `Board 맥락 · 최근 최대 ${board.recentTurnCount}개` : '이 대화로 요청';
+      scope.textContent = !intent.ok ? '' : view.inheritedBounded ? '기존 실행 제한 유지' : board ? `보드 맥락 · 최근 최대 ${board.recentTurnCount}개` : '이 대화로 요청';
       correction.textContent = intent.ok ? '' : intent.error || '답변 대상을 확인하고 @ 목록에서 다시 선택해 주세요.';
       disclosure.hidden = !intent.ok;
       const attachments = view.options.attachments.length;
       detail.replaceChildren(...[
         el('ul', { 'aria-label': '전체 답변 대상' }, ...names.map(name => el('li', {}, name))),
-        el('p', {}, board ? '참여자 이름과 Lead, 이 방에 보낸 질문과 완료된 답변 중 최근 최대 12개를 보냅니다. 개인 대화, 작업 기록, Board 카드 전체는 발췌에 넣지 않습니다.'
-          : 'Board 참여자 목록과 최근 대화 발췌를 별도로 붙이지 않습니다. 기존 대화의 맥락은 계속 사용될 수 있습니다.'),
+        el('p', {}, board ? '참여자 이름과 대표 Agent, 이 대화방에 보낸 질문과 완료된 답변 중 최근 최대 12개를 보냅니다. 개인 대화, 작업 기록, 보드 카드 전체는 발췌에 넣지 않습니다.'
+          : '보드 참여자 목록과 최근 대화 발췌를 별도로 붙이지 않습니다. 기존 대화의 맥락은 계속 사용될 수 있습니다.'),
         view.inheritedBounded ? el('p', {}, '기존 대화의 실행 제한이 유지됩니다. 첨부와 읽기 범위는 연결을 확인한 뒤 적용됩니다.') : null,
         view.options.selectedResources.length && intent.selectedResources?.length ? el('p', {}, `선택한 자료: ${intent.selectedResources.map(resource => resource.label).join(', ')}`) : null,
         el('p', {}, attachments ? `선택한 첨부 ${attachments}개는 별도로 확인합니다. 프로젝트와 읽기 설정은 실행 모드에 따릅니다.`
@@ -28061,7 +28061,7 @@
         const T = typeof AccountSettingsView !== 'undefined' ? AccountSettingsView?.DECISION_PROVIDER_UI_TEXT : null;
         if (T) return T.settingsOpenFailed(T.destinations[provider === 'gemini' ? 'gemini' : 'openai']);
       } catch { /* fallback below */ }
-      return '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.';
+      return '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.';
     })();
     boardNotice(settingsFailCopy);
   }
@@ -28418,7 +28418,7 @@
         })();
         content.push(plain('p', destT ? destT.destinationLine(destT.destinations[item.provider])
           : defaultDestT ? defaultDestT.destinationLine(defaultDestT.destinations.openai)
-          : '수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.'));
+          : '수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 대화 기록이나 자료는 보내지 않습니다.'));
         if (item.phase === 'review') content.push(button('confirm', '질문과 보기만 보내기', () => { void confirm(item); }));
         else content.push(plain('p', '저장된 모드와 키 확인 중…', { role: 'status' }));
       } else if (item.phase === 'pending') {
@@ -28994,7 +28994,7 @@
       if (isHudListView) {
         threadTop.appendChild(el('div', { class: 'egd-codex-thread-home-head' },
           el('div', { class: 'egd-codex-thread-home-title-row' },
-            el('div', { class: 'egd-codex-thread-home-title' }, 'Chat'),
+            el('div', { class: 'egd-codex-thread-home-title' }, '대화'),
             el('button', {
               class: 'egd-codex-thread-home-new',
               title: '새 Agent DM',
@@ -29037,7 +29037,7 @@
       const filterDefs = [
         { key: 'all', label: '전체' },
         { key: 'dm', label: '대화' },
-        { key: 'group', label: 'Board' },
+        { key: 'group', label: '보드' },
       ];
       for (const filterDef of filterDefs) {
         const selected = threadFilter === filterDef.key;
@@ -29066,13 +29066,13 @@
           el('button', {
             class: `egd-codex-thread-menu-item${thread.pinned ? ' egd-codex-thread-menu-item-active' : ''}`,
             onclick: () => codexBridge.toggleThreadPin(thread.id),
-          }, thread.pinned ? '채팅방 고정 해제' : '채팅방 고정'),
+          }, thread.pinned ? '대화방 고정 해제' : '대화방 고정'),
           el('button', {
             class: 'egd-codex-thread-menu-item',
             onclick: () => codexBridge.renameThread(thread.id),
-          }, '채팅방 이름 변경'),
+          }, '대화방 이름 변경'),
           el('div', { class: 'egd-codex-thread-menu-label' }, 'Agent'),
-          ...(lockedLead ? [el('div', { class: 'egd-codex-thread-menu-note' }, '다른 Agent는 @로 부르세요. Lead를 바꾸려면 새 Board 대화에서 시작하세요.')] : [el('button', {
+          ...(lockedLead ? [el('div', { class: 'egd-codex-thread-menu-note' }, '다른 Agent는 @로 부르세요. 대표 Agent를 바꾸려면 새 보드 대화에서 시작하세요.')] : [el('button', {
             class: `egd-codex-thread-menu-item${thread.profileEnabled !== true ? ' egd-codex-thread-menu-item-active' : ''}`, 'aria-label': '기본 Codex 선택',
             onclick: () => codexBridge.setThreadAgentProfile(thread.id, null),
           }, '기본 Codex'),
@@ -29096,7 +29096,7 @@
           el('button', {
             class: 'egd-codex-thread-menu-item egd-codex-thread-menu-item-danger',
             onclick: () => codexBridge.deleteThread(thread.id),
-          }, '채팅방 삭제'),
+          }, '대화방 삭제'),
           el('button', {
             class: 'egd-codex-thread-menu-item',
             onclick: () => codexBridge.closeThreadMenu(),
@@ -29415,7 +29415,7 @@
           el('span', { class: 'egd-codex-shared-block-title' }, ThreadRouting.sharedBlockTitle(share)),
           el('button', {
             class: 'egd-codex-result-chip', type: 'button', disabled: origin ? null : 'true',
-            title: origin ? '원래 대화방을 열어 그 메시지로 갑니다' : '원래 대화를 이 기기에서 찾지 못했습니다',
+            title: origin ? '원래 대화방을 열어 그 메시지로 갑니다' : '원래 대화를 이 컴퓨터에서 찾지 못했습니다',
             data: { testid: 'chat-shared-origin', threadId: origin?.threadId || '' },
             onclick: () => codexBridge.openSharedOrigin(thread.id, share.shareId),
           }, el('span', { class: 'egd-codex-result-label' }, ThreadRouting.VIEW_ORIGIN_LABEL))),
@@ -29482,7 +29482,7 @@
         );
         if (limitedThreads.length === 0) {
           if (!options.renderWhenEmpty) return null;
-          section.appendChild(el('div', { class: 'egd-codex-thread-empty' }, query ? '검색 결과가 없습니다' : (options.emptyText || '채팅방이 없습니다')));
+          section.appendChild(el('div', { class: 'egd-codex-thread-empty' }, query ? '검색 결과가 없습니다' : (options.emptyText || '대화방이 없습니다')));
           return section;
         }
         for (const thread of limitedThreads) {
@@ -29528,8 +29528,8 @@
                       : null,
                     el('button', {
                       class: `egd-codex-thread-menu-trigger${threadMenuOpen ? ' egd-codex-thread-menu-trigger-active' : ''}`,
-                      title: '채팅방 메뉴',
-                      'aria-label': `${thread.title} 채팅방 메뉴`,
+                      title: '대화방 메뉴',
+                      'aria-label': `${thread.title} 대화방 메뉴`,
                       onclick: (ev) => {
                         ev.stopPropagation();
                         codexBridge.toggleThreadMenu(thread.id, ev.currentTarget);
@@ -29582,13 +29582,13 @@
         const allSection = renderThreadSection('전체', typeScopedThreads, {
           excludeIds: renderedThreadIds,
           renderWhenEmpty: renderedThreadIds.size === 0,
-          emptyText: '조건에 맞는 채팅방이 없습니다',
+          emptyText: '조건에 맞는 대화방이 없습니다',
         });
         if (allSection) threadRail.appendChild(allSection);
       } else {
         const allSection = renderThreadSection('전체', typeScopedThreads, {
           renderWhenEmpty: true,
-          emptyText: '조건에 맞는 채팅방이 없습니다',
+          emptyText: '조건에 맞는 대화방이 없습니다',
         });
         if (allSection) threadRail.appendChild(allSection);
       }
@@ -29643,8 +29643,8 @@
             chatHeadUsageRing(activeEngine, codex, activeThread.type === 'dm' ? 'warning' : 'all'),
             el('button', {
               class: `egd-codex-conversation-menu-trigger${threadMenuOpen ? ' egd-codex-conversation-menu-trigger-active' : ''}`,
-              title: '채팅방 메뉴',
-              'aria-label': '채팅방 메뉴',
+              title: '대화방 메뉴',
+              'aria-label': '대화방 메뉴',
               onclick: (ev) => {
                 ev.stopPropagation();
                 codexBridge.toggleThreadMenu(activeThread.id, ev.currentTarget);
@@ -29757,7 +29757,7 @@
                 class: 'egd-codex-thread-member-menu-item egd-codex-thread-member-menu-item-danger',
                 type: 'button', role: 'menuitem', data: { focusKey: 'thread-member-menu-remove' },
                 onclick: () => { codexBridge.removeFromThread(activeThread.id, member); focusMemberControl('thread-invite'); },
-              }, 'Board Thread에서 제거'),
+              }, '보드 스레드에서 제거'),
               );
               memberMenuPanel.addEventListener('keydown', memberMenuKeydown(chipFocusKey));
             }
@@ -29773,7 +29773,7 @@
           const memberActions = activeThread.type === 'group'
             ? el('button', {
                 class: `egd-codex-chip egd-codex-chip-subtle egd-codex-thread-members-action egd-codex-thread-invite-trigger${inviteOpen ? ' egd-codex-thread-invite-trigger-open' : ''}`,
-                type: 'button', title: 'Agent 초대', 'aria-label': 'Board Thread에 Agent 초대',
+                type: 'button', title: 'Agent 초대', 'aria-label': '보드 스레드에 Agent 초대',
                 'aria-haspopup': 'menu', 'aria-expanded': String(inviteOpen),
                 data: { testid: 'chat-thread-invite', focusKey: 'thread-invite' },
                 onclick: (ev) => {
@@ -29789,7 +29789,7 @@
               profiles: codexProfileCatalog.profiles, catalogStatus: codexProfileCatalog.status, selfName: SELF_MEMBER,
             });
             memberMenuPanel = el('div', {
-              class: 'egd-codex-thread-member-menu egd-codex-thread-invite-menu', role: 'menu', 'aria-label': 'Board Thread에 Agent 초대',
+              class: 'egd-codex-thread-member-menu egd-codex-thread-invite-menu', role: 'menu', 'aria-label': '보드 스레드에 Agent 초대',
               data: { testid: 'chat-thread-invite-menu' },
               style: memberMenuPlacement,
               onclick: (ev) => ev.stopPropagation(),
@@ -29831,7 +29831,7 @@
             chatHeadUsageRing(activeEngine, codex),
             el('button', {
               class: 'egd-codex-conversation-menu-trigger',
-              'aria-label': '채팅방 메뉴',
+              'aria-label': '대화방 메뉴',
               onclick: (ev) => {
                 ev.stopPropagation();
                 codexBridge.toggleThreadMenu(activeThread.id, ev.currentTarget);
@@ -30108,7 +30108,7 @@
             const outputChips = buildCodexOutputChips(message, activeThread);
             const cardChip = cardable && !fold?.long ? el('button', {
               class: 'egd-codex-result-chip egd-codex-result-chip-card', type: 'button',
-              title: '이 답변을 Canvas에 결과 카드로 남깁니다', data: { testid: 'chat-answer-card', answerId: message.answerId || '', messageId: message.id || '' },
+              title: '이 답변을 캔버스에 결과 카드로 남깁니다', data: { testid: 'chat-answer-card', answerId: message.answerId || '', messageId: message.id || '' },
               onclick: keepAsCard,
             }, el('span', { class: 'egd-codex-result-label' }, '카드로 보기')) : null;
             const memoChip = memoChipForAnswer(message);   // CNV-06: the answer that joined a memo
@@ -30161,7 +30161,7 @@
             // CHAT-03: a bubble already copied to a Board Thread says so and opens it.
             const sentMark = ThreadRouting.sharedOutMark(activeThread.routing, message);
             const sentChip = sentMark ? el('button', {
-              class: 'egd-codex-result-chip egd-codex-sent-chip', type: 'button', title: '옮긴 Board Thread를 엽니다',
+              class: 'egd-codex-result-chip egd-codex-sent-chip', type: 'button', title: '옮긴 보드 스레드를 엽니다',
               data: { testid: 'chat-sent-to-thread', threadId: sentMark.toClientThreadId || '' },
               onclick: () => codexBridge.openSharedTarget(sentMark.toClientThreadId),
             }, el('span', { class: 'egd-codex-result-label' }, ThreadRouting.SENT_TO_THREAD_TEXT)) : null;
@@ -30337,7 +30337,7 @@
         if (activeThread.localHistoryCoverage && activeThread.localHistoryCoverage.status !== 'complete') conversation.appendChild(el('p', {
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-local-history-coverage' },
         }, activeThread.localHistoryCoverage.status === 'unknown' && !activeThread.localHistoryCoverage.reasons?.length
-          ? '이 기기에 저장된 기록 · 전체 대화 범위 미확인'
+          ? '이 컴퓨터에 저장된 기록 · 전체 대화 범위 미확인'
           : '로컬 기록 일부를 확인하지 못했습니다. 표시된 대화는 유지됩니다.'));
         if (typeof restLocalHistoryCoverage === 'function') restLocalHistoryCoverage(conversation, activeThread);
         if (typeof markHistoryGap === 'function') markHistoryGap(conversation, activeThread);
@@ -31916,12 +31916,12 @@
       return state.codex.threads.findIndex((thread) => thread.conversationId === conversationId);
     };
     const pickAutoReader = (thread) => {
-      if (!thread) return '코덱스 어시스턴트';
+      if (!thread) return 'Codex 어시스턴트';
       const others = (thread.participants || []).filter((name) => name !== SELF_MEMBER);
-      return others[0] || '코덱스 어시스턴트';
+      return others[0] || 'Codex 어시스턴트';
     };
     const markUserMessagesReadBy = (threadId, readerName) => {
-      const safeReader = readerName || '코덱스 어시스턴트';
+      const safeReader = readerName || 'Codex 어시스턴트';
       updateThreadById(threadId, (thread) => ({
         ...thread,
         messages: thread.messages.map((message) => {
@@ -32430,7 +32430,7 @@
         const normalized = ChatState.normalizeLocalHistoryPage({ ...page,
           thread: { ...summary, ...(page.thread || {}) },
         }, clientThreadId);
-        if (!normalized || normalized.localConversationId !== summary.localConversationId) throw new Error('로컬 기록의 채팅방 연결을 확인하지 못했습니다.');
+        if (!normalized || normalized.localConversationId !== summary.localConversationId) throw new Error('로컬 기록의 대화방 연결을 확인하지 못했습니다.');
         const seqs = normalized.events.map(event => event.seq);
         if (seqs.some((seq, index) => !Number.isSafeInteger(seq) || seq <= Number(afterSeq)
             || index > 0 && seq <= seqs[index - 1])) knownGap = true;
@@ -32445,7 +32445,7 @@
           current = ChatState.reconcileImportedLocalHistoryThread(current, page,
             legacyHistoryRecords.find(record => record.clientThreadId === clientThreadId));
         }
-        if (current?.localConversationId && current.localConversationId !== normalized.localConversationId) throw new Error('로컬 기록의 채팅방 식별자가 바뀌었습니다.');
+        if (current?.localConversationId && current.localConversationId !== normalized.localConversationId) throw new Error('로컬 기록의 대화방 식별자가 바뀌었습니다.');
         updateThreadById(clientThreadId, () => {
           const next = ChatState.hydrateLocalChatThread(current, normalized, { liveFenceRevision });
           const bounded = next.type === 'group' && next.conversationId && normalized.events.some(event =>
@@ -32529,7 +32529,7 @@
           state.codex.boardMemberHistoryPartialRooms = partialRooms;
           const backupFailed = state.codex.legacyChatBackupRequired && !state.codex.legacyChatBackupKey;
           state.codex.localHistoryStatus = backupFailed ? 'error' : 'ready';
-          state.codex.localHistoryError = backupFailed ? '기존 채팅 기록의 백업을 확인하지 못했습니다. 원본 저장값은 유지됩니다.' : null;
+          state.codex.localHistoryError = backupFailed ? '기존 대화 기록의 백업을 확인하지 못했습니다. 원본 저장값은 유지됩니다.' : null;
           localAutoRetryEligible = false;
           if (localRetryTimer) { window.clearTimeout(localRetryTimer); localRetryTimer = null; }
           emit();
@@ -32544,7 +32544,7 @@
             if (typeof progressiveDisclosureOnLocalHistoryReady === 'function') progressiveDisclosureOnLocalHistoryReady(); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
           } else {
             state.codex.localHistoryStatus = 'error';
-            state.codex.localHistoryError = '로컬 기록을 확인하지 못했습니다. 기존 채팅과 초안은 유지됩니다.';
+            state.codex.localHistoryError = '로컬 기록을 확인하지 못했습니다. 기존 대화와 초안은 유지됩니다.';
             localAutoRetryEligible = error.status == null || error.status >= 500;
             queueLocalHistoryRetry();
             console.warn(TAG, 'local chat history load failed', error);
@@ -32841,7 +32841,7 @@
           update({
             isStartingLogin: Boolean(event.status.loginInProgress),
             authStatus: event.status,
-            error: event.success ? null : '코덱스 로그인이 완료되지 않았습니다. 아래 인증 로그를 확인해 주세요.',
+            error: event.success ? null : 'Codex 로그인이 완료되지 않았습니다. 아래 인증 로그를 확인해 주세요.',
           });
           return;
       }
@@ -33663,7 +33663,7 @@
           } catch (error) {
             if (current()) entry.status = 'error';
             throw new Error(['PROJECT_TARGET_CHANGED', 'PROJECT_RECONNECT_REQUIRED'].includes(error.code)
-              ? 'Board의 프로젝트 연결이 바뀌었거나 끊겼습니다. File에서 연결한 뒤 다시 선택하고 전체 위치를 확인하세요.'
+              ? '보드의 프로젝트 연결이 바뀌었거나 끊겼습니다. 파일에서 연결한 뒤 다시 선택하고 전체 위치를 확인하세요.'
               : '저장 결과를 확인하지 못했습니다. 방 기본 프로젝트를 다시 열어 확인하세요. 이번 요청의 선택은 유지했습니다.');
           } finally { window.clearTimeout(timer); scope.finish(); if (current()) emit(); }
         })();
@@ -33795,7 +33795,7 @@
               : typeof project.name === 'string' && project.name ? project.name : '프로젝트',
             displayPath: project.displayPath });
         } catch (error) {
-          if (error.name === 'AbortError') throw new Error('프로젝트 연결을 확인하지 못했습니다. File에서 연결 상태를 확인한 뒤 다시 선택하세요.');
+          if (error.name === 'AbortError') throw new Error('프로젝트 연결을 확인하지 못했습니다. 파일에서 연결 상태를 확인한 뒤 다시 선택하세요.');
           throw new Error(CHAT_REQUEST_PROJECT_CONNECT);
         } finally { window.clearTimeout(timer); }
       },
@@ -35040,7 +35040,7 @@
         const thread = getCodexThreadById(state.codex, threadId);
         const source = ChatState.findForkSourceThread(state.codex.threads.filter((item) => item.id !== threadId), thread?.forkedFrom);
         if (!source) {
-          boardNotice('원본 대화방을 이 기기에서 찾지 못했습니다.');
+          boardNotice('원본 대화방을 이 컴퓨터에서 찾지 못했습니다.');
           return false;
         }
         this.selectThread(source.id, { openConversation: true });
@@ -35196,7 +35196,7 @@
         const thread = getCodexThreadById(state.codex, threadId);
         const share = (thread?.routing?.sharedIn || []).find(entry => entry.shareId === shareId);
         const target = share ? ThreadRouting.sharedOriginTarget(share, state.codex.threads) : null;
-        if (!target) { boardNotice('원래 대화를 이 기기에서 찾지 못했습니다.'); return false; }
+        if (!target) { boardNotice('원래 대화를 이 컴퓨터에서 찾지 못했습니다.'); return false; }
         state.codex.revealMessage = target.messageId ? { threadId: target.threadId, messageId: target.messageId } : null;
         this.selectThread(target.threadId, { openConversation: true });
         return true;
@@ -35204,14 +35204,14 @@
       // '스레드로 보냄' on a DM bubble opens the Board Thread it went to.
       openSharedTarget(clientThreadId) {
         const target = ThreadRouting.threadByClientId(state.codex.threads, clientThreadId);
-        if (!target) { boardNotice('옮긴 Board Thread를 이 기기에서 찾지 못했습니다.'); return false; }
+        if (!target) { boardNotice('옮긴 보드 스레드를 이 컴퓨터에서 찾지 못했습니다.'); return false; }
         this.selectThread(target.id, { openConversation: true });
         return true;
       },
       // [DM으로 돌아오기]: the DM that last sent copies here.
       returnToDm(threadId) {
         const target = ThreadRouting.returnToDmTarget(getCodexThreadById(state.codex, threadId), state.codex.threads);
-        if (!target) { boardNotice('돌아갈 DM을 이 기기에서 찾지 못했습니다.'); return false; }
+        if (!target) { boardNotice('돌아갈 DM을 이 컴퓨터에서 찾지 못했습니다.'); return false; }
         this.selectThread(target.id, { openConversation: true });
         return true;
       },
@@ -35287,7 +35287,7 @@
         if (!threadId) return;
         const thread = getCodexThreadById(state.codex, threadId);
         if (!thread) return;
-        const nextTitle = (window.prompt('채팅방 이름 변경', thread.title) || '').trim();
+        const nextTitle = (window.prompt('대화방 이름 변경', thread.title) || '').trim();
         if (!nextTitle || nextTitle === thread.title) {
           state.codex.threadMenu = null;
           emit();
@@ -35320,7 +35320,7 @@
         if (!threadId) return;
         const thread = getCodexThreadById(state.codex, threadId);
         if (!thread) return;
-        const shouldDelete = window.confirm(`'${thread.title}' 채팅방을 완전히 삭제할까요?`);
+        const shouldDelete = window.confirm(`'${thread.title}' 대화방을 완전히 삭제할까요?`);
         if (!shouldDelete) {
           state.codex.threadMenu = null;
           emit();
@@ -35328,7 +35328,7 @@
         }
         if (state.codex.threads.length <= 1) {
           state.codex.threadMenu = null;
-          update({ error: '최소 1개의 채팅방은 남아 있어야 합니다.' });
+          update({ error: '최소 1개의 대화방은 남아 있어야 합니다.' });
           return;
         }
         const nextThreads = state.codex.threads.filter((entry) => entry.id !== threadId);
@@ -36035,7 +36035,7 @@
           input.selectedByUser === true && input.browserToolPermission === 'interact');
         if (requestedBrowserInteraction && !selectedBrowserSources.some(input => input.browserToolPermission === 'interact')) {
           updateThreadById(activeThread.id, thread => ({ ...thread,
-            sendError: '선택한 Browser 조작 권한이 만료됐습니다. 현재 Browser에서 다시 선택해 주세요.' }));
+            sendError: '선택한 브라우저 조작 권한이 만료됐습니다. 현재 브라우저에서 다시 선택해 주세요.' }));
           epochScope.finish(token);
           return;
         }
@@ -36044,7 +36044,7 @@
         const selectedBrowserTransportId = browserSseStatus.browserTransportId;
         if (selectedBrowserSources.length && !browserSseStatus.sourceReady) {
           updateThreadById(activeThread.id, thread => ({ ...thread,
-            sendError: '선택한 Browser 연결이 바뀌었습니다. Browser를 다시 선택한 뒤 전송해 주세요.' }));
+            sendError: '선택한 브라우저 연결이 바뀌었습니다. 브라우저를 다시 선택한 뒤 전송해 주세요.' }));
           epochScope.finish(token);
           return;
         }
@@ -36264,12 +36264,12 @@
           }
           // u5: only the 409 (a native thread that has no Browser tools) is "made before the tools"; the 503 (the engine's tool contract is not verified) keeps the runtime's own message
           if (error.code === 'BROWSER_TOOLS_UNAVAILABLE' && error.status === 409) {
-            error.message = '이 대화는 Browser 조작 도구가 등록되기 전에 만들어졌습니다. 기존 기록과 초안은 유지됩니다. 새 Chat을 만든 뒤 Browser에서 이번 실행의 조작 대상을 다시 선택해 주세요.';
+            error.message = '이 대화는 브라우저 조작 도구가 등록되기 전에 만들어졌습니다. 기존 기록과 초안은 유지됩니다. 새 대화를 만든 뒤 브라우저에서 이번 실행의 조작 대상을 다시 선택해 주세요.';
           }
           if (engineId === 'claude' && ['CWD_CHANGE_UNSUPPORTED', 'NATIVE_CWD_UNVERIFIED'].includes(error.code)) {
             error.message = '이 Claude 대화의 시작 폴더를 바꾸거나 확인할 수 없습니다. 프로젝트 상세에서 ‘새 대화 열기’를 선택한 뒤 프로젝트를 다시 지정하세요. 기존 초안과 선택은 유지됩니다.';
           } else if (['PROJECT_TARGET_CHANGED', 'PROJECT_WORKSPACE_CHANGED', 'PROJECT_INHERITANCE_UNAVAILABLE', 'PROJECT_ASSOCIATION_BROKEN', 'PROJECT_RECONNECT_REQUIRED'].includes(error.code)) {
-            error.message = '실행 프로젝트 연결이 바뀌었거나 사용할 수 없습니다. 프로젝트 상세에서 Board와 전체 위치를 다시 확인하세요. 자동으로 다른 폴더에서 실행하지 않습니다.';
+            error.message = '실행 프로젝트 연결이 바뀌었거나 사용할 수 없습니다. 프로젝트 상세에서 보드와 전체 위치를 다시 확인하세요. 자동으로 다른 폴더에서 실행하지 않습니다.';
           }
           // CHAT-10: a refused Board Thread send says why in Korean.
           if (activeThread.type === 'group' && BoardThread.boardSendErrorText(error.code)) error.message = BoardThread.boardSendErrorText(error.code);
@@ -36505,8 +36505,8 @@
       class: 'egd-card-dot egd-card-dot-close egd-desk-window-control',
       role: 'button',
       tabindex: '0',
-      title: '창 닫기',
-      'aria-label': '창 닫기',
+      title: '카드 닫기',
+      'aria-label': '카드 닫기',
       onclick: (ev) => { ev.stopPropagation(); closeCanvasCard(card, cleanup); },
     });
     // UX-06: the yellow dot folds the Chat window to its title row, as on every
@@ -36516,8 +36516,8 @@
       class: 'egd-card-dot egd-card-dot-min egd-desk-window-control',
       role: 'button',
       tabindex: '0',
-      title: '창 접기',
-      'aria-label': '창 접기',
+      title: '카드 접기',
+      'aria-label': '카드 접기',
       'aria-expanded': 'true',
       onclick: (ev) => { ev.stopPropagation(); setCollapsed(!isCollapsed()); },
     });
@@ -36525,8 +36525,8 @@
       class: 'egd-card-dot egd-card-dot-max egd-desk-window-control',
       role: 'button',
       tabindex: '0',
-      title: '창 최대화',
-      'aria-label': '창 최대화',
+      title: '카드 최대화',
+      'aria-label': '카드 최대화',
       'aria-pressed': 'false',
       onclick: (ev) => { ev.stopPropagation(); toggleCardFullscreen(card); },
     });
@@ -36543,12 +36543,12 @@
     const syncWindowControls = () => {
       const maximized = card.classList.contains('egd-card-fullscreen');
       if (maximized && isCollapsed()) { setCollapsed(false); return; }
-      const maximizeLabel = maximized ? '원래 크기로' : '창 최대화';
+      const maximizeLabel = maximized ? '원래 크기로' : '카드 최대화';
       maximizeControl.setAttribute('title', maximizeLabel);
       maximizeControl.setAttribute('aria-label', maximizeLabel);
       maximizeControl.setAttribute('aria-pressed', String(maximized));
       const collapsed = isCollapsed();
-      const minimizeLabel = collapsed ? '창 펼치기' : '창 접기';
+      const minimizeLabel = collapsed ? '카드 펼치기' : '카드 접기';
       minimizeControl.setAttribute('title', minimizeLabel);
       minimizeControl.setAttribute('aria-label', minimizeLabel);
       minimizeControl.setAttribute('aria-expanded', String(!collapsed));
@@ -36571,7 +36571,7 @@
     const boardMetadata = el('span', { class: 'egd-desk-window-board', role: 'note', hidden: true, data: { testid: 'window-board' } });
     const boardMenuText = el('span', { class: 'egd-desk-window-board-menu-text' }, '소속 없음');
     const boardMenu = el('button', {
-      type: 'button', class: 'egd-desk-window-board-menu', title: '소속 없음 · Board에 넣기', 'aria-label': '소속 없음 · Board에 넣기',
+      type: 'button', class: 'egd-desk-window-board-menu', title: '소속 없음 · 보드에 넣기', 'aria-label': '소속 없음 · 보드에 넣기',
       'aria-haspopup': 'menu', 'aria-expanded': 'false',
       data: { testid: 'window-board-menu', owned: 'none', noWindowDrag: 'true' },
       onclick: (ev) => { ev.stopPropagation(); state.toggleViewBoardMenu?.(card, ev.currentTarget); },
@@ -37162,8 +37162,8 @@
     const cancelOpen = () => { if (openTimer) window.clearTimeout(openTimer); openTimer = 0; };
     const cancelClose = () => { if (closeTimer) window.clearTimeout(closeTimer); closeTimer = 0; };
     const edge = el('button', {
-      id: 'egd-maximize-hud-edge', type: 'button', 'aria-label': '채팅 엿보기',
-      title: '채팅 엿보기 — 마우스를 대면 잠깐 보이고, 누르면 열어 둡니다',
+      id: 'egd-maximize-hud-edge', type: 'button', 'aria-label': '대화 엿보기',
+      title: '대화 엿보기 · 마우스를 대면 잠깐 보이고, 누르면 열어 둡니다',
       onclick: (ev) => { ev.stopPropagation(); cancelOpen(); openMaximizeHudPeek('dock'); },
     });
     edge.addEventListener('mouseenter', () => {
@@ -37445,7 +37445,7 @@
       class: 'egd-card-dot egd-card-dot-close egd-desk-window-control',
       role: 'button',
       tabindex: '0',
-      title: '창 닫기',
+      title: '카드 닫기',
       onclick: (ev) => { ev.stopPropagation(); requestClose(); },
     });
     // UX-06: the yellow dot folds the window to its title row. A window type
@@ -37456,8 +37456,8 @@
       class: 'egd-card-dot egd-card-dot-min egd-desk-window-control',
       role: 'button',
       tabindex: '0',
-      title: '창 접기',
-      'aria-label': '창 접기',
+      title: '카드 접기',
+      'aria-label': '카드 접기',
       'aria-expanded': 'true',
       hidden: !collapsible,
       onclick: (ev) => { ev.stopPropagation(); setCollapsed(!isCollapsed()); },
@@ -37466,8 +37466,8 @@
       class: 'egd-card-dot egd-card-dot-max egd-desk-window-control',
       role: 'button',
       tabindex: '0',
-      title: '창 최대화',
-      'aria-label': '창 최대화',
+      title: '카드 최대화',
+      'aria-label': '카드 최대화',
       'aria-pressed': 'false',
       onclick: (ev) => {
         ev.stopPropagation();
@@ -37475,7 +37475,7 @@
         toggleCardFullscreen(root);
       },
     });
-    closeControl.setAttribute('aria-label', '창 닫기');
+    closeControl.setAttribute('aria-label', '카드 닫기');
     for (const control of [closeControl, minimizeControl, maximizeControl]) {
       control.addEventListener('keydown', (ev) => {
         if (ev.key !== 'Enter' && ev.key !== ' ') return;
@@ -37490,12 +37490,12 @@
       // A window maximized from elsewhere is open, never left folded underneath:
       // its content must hear the new size, and the yellow dot must say so.
       if (maximized && isCollapsed()) { setCollapsed(false); return; }
-      const maximizeLabel = maximized ? '원래 크기로' : '창 최대화';
+      const maximizeLabel = maximized ? '원래 크기로' : '카드 최대화';
       maximizeControl.setAttribute('title', maximizeLabel);
       maximizeControl.setAttribute('aria-label', maximizeLabel);
       maximizeControl.setAttribute('aria-pressed', String(maximized));
       const collapsed = isCollapsed();
-      const minimizeLabel = collapsed ? '창 펼치기' : '창 접기';
+      const minimizeLabel = collapsed ? '카드 펼치기' : '카드 접기';
       minimizeControl.setAttribute('title', minimizeLabel);
       minimizeControl.setAttribute('aria-label', minimizeLabel);
       minimizeControl.setAttribute('aria-expanded', String(!collapsed));
@@ -37520,7 +37520,7 @@
     // recorded owner it says '소속 없음' so the bar never implies a Board.
     const boardMenuText = el('span', { class: 'egd-desk-window-board-menu-text' }, '소속 없음');
     const boardMenu = el('button', {
-      type: 'button', class: 'egd-desk-window-board-menu', title: '소속 없음 · Board에 넣기', 'aria-label': '소속 없음 · Board에 넣기',
+      type: 'button', class: 'egd-desk-window-board-menu', title: '소속 없음 · 보드에 넣기', 'aria-label': '소속 없음 · 보드에 넣기',
       'aria-haspopup': 'menu', 'aria-expanded': 'false',
       data: { testid: 'window-board-menu', owned: 'none', noWindowDrag: 'true' },
       onclick: (ev) => { ev.stopPropagation(); state.toggleViewBoardMenu?.(root, ev.currentTarget); },
@@ -38063,12 +38063,12 @@
       const kind = card.dataset.deskWindowKind || kinds.find(value => card.classList.contains(`egd-${value}-card`));
       const display = {
         __proto__: null,
-        browser: ['.egd-card-page-title', 'Browser'], chat: ['.egd-chat-card-title', 'Chat'],
-        file: ['.egd-file-card-title', '파일'], terminal: ['.egd-terminal-title', 'Terminal'],
-        settings: ['.egd-settings-title', '설정'], ontology: ['.egd-ontology-title', '온톨로지'],
+        browser: ['.egd-card-page-title', '브라우저'], chat: ['.egd-chat-card-title', '대화'],
+        file: ['.egd-file-card-title', '파일'], terminal: ['.egd-terminal-title', '터미널'],
+        settings: ['.egd-settings-title', '설정'], ontology: ['.egd-ontology-title', '기억 지도'],
         'input-evidence': ['.egd-desk-window-identity strong', '자료'], result: ['.egd-result-card-title', '결과'],
       }[kind];
-      return display ? card.querySelector(display[0])?.textContent?.trim() || display[1] : '창';
+      return display ? card.querySelector(display[0])?.textContent?.trim() || display[1] : '카드';
     }
     const memo = root?._memoRecord;
     if (!memo || !root.isConnected) return;
@@ -38570,7 +38570,7 @@
         reply.createdAt ? el('time', { class: 'egd-memo-reply-time', datetime: new Date(reply.createdAt).toISOString() }, formatMessageTime(reply.createdAt)) : null),
       revisionNote,
       el('div', { class: 'egd-memo-reply-text' }, reply.text),
-      reply.truncated ? el('div', { class: 'egd-memo-reply-note', role: 'note' }, '답이 길어 일부만 붙었습니다. 전체는 Chat에 있습니다.') : null);
+      reply.truncated ? el('div', { class: 'egd-memo-reply-note', role: 'note' }, '답이 길어 일부만 붙었습니다. 전체는 대화에 있습니다.') : null);
     if (revisionNote) Object.defineProperty(row, '_syncMemoRevision', { value: revision => {
       const older = Number.isSafeInteger(revision) && revision >= 0 && basedOn !== revision;
       if (older === priorBody) return;
@@ -38654,9 +38654,9 @@
         ...(typeof memoWaitingWords === 'function' ? memoWaitingWords(pendingNames[index]) : [`${pendingNames[index]} 답 기다리는 중`]),
         ...(ask.askedAt ? [el('time', { class: 'egd-memo-ask-elapsed', datetime: new Date(ask.askedAt).toISOString(), title: `${formatMessageTime(ask.askedAt)}에 물었습니다`,
           data: { testid: 'memo-ask-elapsed', askedAt: String(ask.askedAt) } }, MemoState.memoWaitLabel(ask.askedAt, now))] : []),
-        el('button', { type: 'button', class: 'egd-memo-ask-open', title: '이 질문을 보낸 Chat 대화를 엽니다.', data: { testid: 'memo-ask-open' },
-          onclick: (ev) => { ev.stopPropagation(); openMemoAskInChat(ask); } }, 'Chat에서 보기'),
-        el('button', { type: 'button', class: 'egd-memo-ask-cancel', title: '이 질문 기다리기를 멈춥니다. Chat의 대화는 남습니다.',
+        el('button', { type: 'button', class: 'egd-memo-ask-open', title: '이 질문을 보낸 대화를 엽니다.', data: { testid: 'memo-ask-open' },
+          onclick: (ev) => { ev.stopPropagation(); openMemoAskInChat(ask); } }, '대화에서 보기'),
+        el('button', { type: 'button', class: 'egd-memo-ask-cancel', title: '이 질문 기다리기를 멈춥니다. 대화 기록은 남습니다.',
           onclick: (ev) => { ev.stopPropagation(); updateMemoRecord(root, MemoState.cancelMemoAsk(root._memoRecord, ask.askId), 'memo-ask-cancel'); } }, '기다리지 않기')));
       // CNV-06: a question whose answer failed: [다시 묻기] asks the same Agent
       // again with the memo as it is now; [닫기] drops the row.
@@ -39059,18 +39059,18 @@
     // UX-06: the yellow dot folds Settings to its title row like other windows.
     const closeControl = el('span', {
       class: 'egd-card-dot egd-card-dot-close egd-desk-window-control', role: 'button', tabindex: '0',
-      title: '창 닫기', 'aria-label': '창 닫기',
+      title: '카드 닫기', 'aria-label': '카드 닫기',
       onclick: (ev) => { ev.stopPropagation(); closeCanvasCard(card); },
     });
     const maximizeControl = el('span', {
       class: 'egd-card-dot egd-card-dot-max egd-desk-window-control', role: 'button', tabindex: '0',
-      title: '창 최대화', 'aria-label': '창 최대화', 'aria-pressed': 'false',
+      title: '카드 최대화', 'aria-label': '카드 최대화', 'aria-pressed': 'false',
       onclick: (ev) => { ev.stopPropagation(); if (isCollapsed()) setCollapsed(false); toggleCardFullscreen(card); syncMaximizeControl(); },
     });
     const isCollapsed = () => !!card.classList?.contains('egd-card-collapsed');
     const minimizeControl = el('span', {
       class: 'egd-card-dot egd-card-dot-min egd-desk-window-control', role: 'button', tabindex: '0',
-      title: '창 접기', 'aria-label': '창 접기', 'aria-expanded': 'true',
+      title: '카드 접기', 'aria-label': '카드 접기', 'aria-expanded': 'true',
       onclick: (ev) => { ev.stopPropagation(); setCollapsed(!isCollapsed()); },
     });
     // Folding a maximized Settings first returns it to its size; Desk save and
@@ -39080,7 +39080,7 @@
       if (next === isCollapsed()) return next;
       if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
       card.classList.toggle('egd-card-collapsed', next);
-      const label = next ? '창 펼치기' : '창 접기';
+      const label = next ? '카드 펼치기' : '카드 접기';
       minimizeControl.setAttribute('title', label);
       minimizeControl.setAttribute('aria-label', label);
       minimizeControl.setAttribute('aria-expanded', String(!next));
@@ -39098,7 +39098,7 @@
     // outside this window, so the card class is watched as well.
     const syncMaximizeControl = () => {
       const maximized = !!card.classList?.contains('egd-card-fullscreen');
-      const label = maximized ? '원래 크기로' : '창 최대화';
+      const label = maximized ? '원래 크기로' : '카드 최대화';
       maximizeControl.setAttribute('title', label);
       maximizeControl.setAttribute('aria-label', label);
       maximizeControl.setAttribute('aria-pressed', String(maximized));
@@ -39184,7 +39184,7 @@
         } else if (action === 'keyConfirm' || action === 'keyDecline') {
           claudeKeyEnv = await api.claudeApiKeyEnv(action === 'keyConfirm');
           claudeAction = { action, phase: 'done', text: action === 'keyConfirm'
-            ? 'API 키를 빼고 Claude 구독 로그인으로 실행합니다.' : 'Claude를 실행하지 않습니다. 키를 지우거나 다시 확인한 뒤 선택해 주세요.' };
+            ? 'API 키를 빼고 Claude 구독 로그인으로 실행합니다.' : 'Claude를 실행하지 않습니다. 키를 삭제하거나 다시 확인한 뒤 선택해 주세요.' };
           if (action === 'keyDecline') claudeKeyEnv = null;
         } else if (api.refreshClaudeEngine) {
           await api.refreshClaudeEngine();
@@ -39359,7 +39359,7 @@
               ? '브라우저 카드에서 ChatGPT 로그인을 마치면 여기에 계정이 보입니다.'
               : 'ChatGPT 계정으로 로그인하면 대화를 시작하고 사용 한도를 확인할 수 있습니다.'),
             codexBilling ? el('div', { class: 'egd-settings-account-sub', data: { testid: 'settings-codex-billing' } },
-              '이 Mac의 codex는 OpenAI API 키로 로그인되어 있습니다. EG-Desk 대화는 ChatGPT 구독 로그인으로만 시작합니다.',
+              '이 컴퓨터의 Codex는 OpenAI API 키로 로그인되어 있습니다. EG-Desk 대화는 ChatGPT 구독 로그인으로만 시작합니다.',
               el('span', { class: 'egd-settings-plan-badge egd-settings-billing-badge' }, codexBilling)) : null,
             codexVersion ? el('span', { class: `egd-settings-plan-badge egd-settings-version-badge egd-settings-version-badge-${codexVersion.tone}`, title: codexVersion.title,
               data: { testid: 'settings-codex-version-badge', status: codexVersion.status } }, codexVersion.label) : null),
@@ -39601,7 +39601,7 @@
         el('button', {
           class: 'egd-settings-btn', type: 'button', data: { testid: 'settings-computer-host-activity' },
           onclick: () => { openHostActivityCard(); },
-        }, 'Desk 밖 조작 보기'));
+        }, 'EG-Desk 밖 조작 보기'));
     };
 
     // --- 결정 모델 · OpenAI Decisions: key, verification and mode, apart from
@@ -39683,7 +39683,7 @@
         el('div', { class: 'egd-settings-decision-key-row' },
           el('span', { class: 'egd-settings-decision-hint', data: { testid: 'settings-decision-hint' } }, view.keyLine),
           view.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete' },
-            onclick: () => { void deleteDecisionKey(); } }, '키 지우기') : null)]),
+            onclick: () => { void deleteDecisionKey(); } }, '키 삭제') : null)]),
         pv ? el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': PT.targetLabel },
           ...pv.rows.map(row => el('button', { type: 'button', role: 'radio', 'aria-checked': String(row.provider === target?.provider),
             class: `egd-settings-decision-mode${row.provider === target?.provider ? ' egd-settings-decision-mode-on' : ''}`, disabled: busy || !row.canSave ? 'true' : null,
@@ -39716,9 +39716,9 @@
         { computerControl: state.codex.connected ? state.codex.computerControl : null });
       const section = el('section', { class: 'egd-settings-section', 'aria-label': '연결된 도구', data: { testid: 'settings-mcp', state: view.status } },
         el('div', { class: 'egd-settings-section-title' }, '연결된 도구'),
-        el('p', { class: 'egd-settings-section-sub egd-settings-mcp-intro' }, '코덱스 설정에서 물려받아 일반 대화에서 쓰이는 외부 도구입니다.'));
+        el('p', { class: 'egd-settings-section-sub egd-settings-mcp-intro' }, 'Codex 설정에서 물려받아 일반 대화에서 쓰이는 외부 도구입니다.'));
       if (view.status === 'unknown') {
-        section.appendChild(el('div', { class: 'egd-settings-empty', data: { testid: 'settings-mcp-unknown' } }, '확인할 수 없음 · 코덱스 연결이 준비되면 다시 확인합니다.'));
+        section.appendChild(el('div', { class: 'egd-settings-empty', data: { testid: 'settings-mcp-unknown' } }, '확인할 수 없음 · Codex 연결이 준비되면 다시 확인합니다.'));
       } else if (view.status === 'empty') {
         section.appendChild(el('div', { class: 'egd-settings-empty', data: { testid: 'settings-mcp-empty' } }, '물려받은 외부 도구가 없습니다.'));
       } else {
@@ -40009,7 +40009,7 @@
         noticeLine());
       if (catalog.status === 'unavailable') {
         section.appendChild(el('div', { class: 'egd-settings-empty', data: { testid: 'settings-agent-unavailable' } },
-          el('p', {}, 'Agent 저장소에 연결하지 못했습니다. 코덱스 연결을 확인한 뒤 다시 불러와 주세요.'),
+          el('p', {}, 'Agent 저장소에 연결하지 못했습니다. Codex 연결을 확인한 뒤 다시 불러와 주세요.'),
           el('button', { class: 'egd-settings-btn', onclick: () => { void refreshCatalog(); } }, '다시 불러오기')));
       } else if (catalog.status !== 'ready') {
         section.appendChild(el('div', { class: 'egd-settings-empty', role: 'status' }, ChatState.COMMON_STATUS_COPY.loading));
@@ -40582,10 +40582,10 @@
       const settings = readDisplaySettings();
       contentArea.replaceChildren(
         displayChoiceGroup('theme', '화면 모드', DisplaySettings.themeChoices(settings),
-          'Browser 안 웹페이지와 Terminal의 색은 바뀌지 않습니다.'),
+          '브라우저 안 웹페이지와 터미널의 색은 바뀌지 않습니다.'),
         displayChoiceGroup('motion', '동작 줄이기', DisplaySettings.motionChoices(settings)),
-        el('section', { class: 'egd-settings-section', 'aria-label': 'Chat 입력' },
-          el('div', { class: 'egd-settings-section-title' }, 'Chat 입력'),
+        el('section', { class: 'egd-settings-section', 'aria-label': '대화 입력' },
+          el('div', { class: 'egd-settings-section-title' }, '대화 입력'),
           el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-display-input-hint' } }, DisplaySettings.CHAT_INPUT_HINT)),
         ...(typeof memoryQuietSetting === 'function' ? memoryQuietSetting() : []),
         contextSuggestSettingsSection(),
@@ -40615,7 +40615,7 @@
           el('div', { class: 'egd-settings-section-title' }, '보관하는 것'), list),
         el('section', { class: 'egd-settings-section', 'aria-label': '초기화' },
           el('div', { class: 'egd-settings-section-title' }, '초기화'),
-          el('p', { class: 'egd-settings-form-hint' }, '이 창에서 되돌리는 것은 화면·입력 설정뿐입니다. Desk, Board, 대화 기록, Agent는 그대로 남습니다.'),
+          el('p', { class: 'egd-settings-form-hint' }, '이 카드에서 되돌리는 것은 화면·입력 설정뿐입니다. 책상, 보드, 대화 기록, Agent는 그대로 남습니다.'),
           displayResetRow(() => {
             renderDataTab();
             tabs.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
@@ -42165,7 +42165,7 @@
       const resolved = browserAccountContextModule().resolveSiteDefault(browserSiteDefaults(), url,
         { baseDomain: browserSiteBaseDomain, usableKeys: new Set(usable.keys()) });
       if (resolved.reason === 'context-unavailable') {
-        boardNotice(`${resolved.site}에 기억한 계정 환경을 찾지 못해 기본 환경으로 열었습니다.`);
+        boardNotice(`${resolved.site}에 기억한 분리 환경을 찾지 못해 기본 환경으로 열었습니다.`);
         return null;
       }
       if (resolved.mode !== 'always' || resolved.context.kind !== 'container') return null;
@@ -42182,7 +42182,7 @@
   // Board membership over, then close the old card. Grants end (D-B3).
   function switchBrowserCardAccount(card, target) {
     // A sign-in card for the Engine keeps the context its auth flow started in.
-    if (card?.dataset?.codexRole === 'auth') { boardNotice('로그인 진행 중인 Browser는 계정 환경을 바꿀 수 없습니다.'); return null; }
+    if (card?.dataset?.codexRole === 'auth') { boardNotice('로그인 진행 중인 브라우저는 분리 환경을 바꿀 수 없습니다.'); return null; }
     const current = browserCardUserContextId(card);
     const url = card._browserState?.uri || '';
     // Neither a missing beforeunload handler nor a false hasUserInteraction
@@ -42190,13 +42190,13 @@
     const plan = browserAccountContextModule().planAccountSwitch({ currentUserContextId: current,
       targetUserContextId: target.userContextId, url, formState: 'unknown' });
     if (plan.action === 'unchanged') return card;
-    if (plan.action === 'blocked') { boardNotice(plan.message || '이 Browser의 계정 환경을 바꿀 수 없습니다.'); return null; }
+    if (plan.action === 'blocked') { boardNotice(plan.message || '이 브라우저의 분리 환경을 바꿀 수 없습니다.'); return null; }
     if (plan.action === 'confirm' && !window.confirm(plan.message)) return null;
     let identity = null;
     try {
       if (target.userContextId !== 0) identity = browserIdentityForContext(target.userContextId, target.label, { register: true });
       if (target.userContextId !== 0 && !identity) throw new Error('unusable');
-    } catch { boardNotice('선택한 계정 환경을 확인할 수 없어 바꾸지 않았습니다.'); return null; }
+    } catch { boardNotice('선택한 분리 환경을 확인할 수 없어 바꾸지 않았습니다.'); return null; }
     if (isCardFullscreen(card)) exitCardFullscreen(card, { preserveCamera: true });
     const frame = persistentEntityGeometry(card);
     const projection = Object.values(state.boards?.projections || {}).find(item =>
@@ -42206,11 +42206,11 @@
     try {
       next = spawnBrowserCard(url, { openMode: 'new', ...(identity ? { browserIdentity: identity } : {}),
         placement: { x: frame.x, y: frame.y, width: frame.width, height: frame.height } });
-    } catch { boardNotice('새 계정 환경으로 다시 열지 못해 원래 Browser를 유지했습니다.'); return null; }
+    } catch { boardNotice('새 분리 환경으로 다시 열지 못해 원래 브라우저를 유지했습니다.'); return null; }
     if (frame.zIndex) next.style.zIndex = String(frame.zIndex);
     if (member && !(remapRestoredBoardMember(projection, member, next.id) && (bindViewToBoard(next, projection, member), true))) {
       try { closeCanvasCard(next); } catch {}
-      boardNotice('Board 연결을 옮기지 못해 원래 Browser를 유지했습니다.');
+      boardNotice('보드 연결을 옮기지 못해 원래 브라우저를 유지했습니다.');
       return null;
     }
     if (member) syncDeskWindowBoardMetadata(next);
@@ -42235,7 +42235,7 @@
         remember && context ? { mode: 'always', context } : { mode: 'ask' });
       if (!saveBrowserSiteDefaults(nextStore)) throw new Error('save');
     } catch { boardNotice('이 사이트의 계정 기억을 저장하지 못했습니다.'); return false; }
-    boardNotice(remember ? `${site}은(는) 다음부터 이 계정 환경으로 엽니다.` : `${site}의 계정 기억을 지웠습니다. 다음부터 기본 환경으로 엽니다.`);
+    boardNotice(remember ? `${site}은(는) 다음부터 이 분리 환경으로 엽니다.` : `${site}의 분리 환경 기억을 지웠습니다. 다음부터 기본 환경으로 엽니다.`);
     return true;
   }
 
@@ -42245,7 +42245,7 @@
         contexts: browserAccountContexts(), url: card._browserState?.uri || '', baseDomain: browserSiteBaseDomain,
         store: browserSiteDefaults() });
     } catch {
-      return { summary: '계정: 확인할 수 없는 환경', note: '계정 환경을 확인하지 못했습니다.', items: [], remember: null };
+      return { summary: '분리 환경: 확인할 수 없음', note: '분리 환경을 확인하지 못했습니다.', items: [], remember: null };
     }
   }
 
@@ -42431,7 +42431,7 @@
         if (!target) throw new Error('Browser card unavailable');
       } catch (error) {
         console.warn(TAG, 'Firefox Library open failed', error);
-        showIssue('Browser에서 선택한 주소를 열지 못했습니다.');
+        showIssue('브라우저에서 선택한 주소를 열지 못했습니다.');
         return null;
       }
       // The navigation has already begun. A Firefox bookkeeping callback must
@@ -42458,7 +42458,7 @@
       // OrganizerCommand_import/export keep their native HTML picker behavior.
       event.preventDefault();
       event.stopImmediatePropagation();
-      showIssue('로컬 파일은 Desk의 File 카드에서 열어 주세요.');
+      showIssue('로컬 파일은 책상의 파일 카드에서 열어 주세요.');
     };
     const routedPreferences = (pane, ...args) => {
       if (pane === 'general-migrate' || pane === 'general-migrate-autoclose') return showImport();
@@ -42620,8 +42620,8 @@
     el('strong', {}, '가져오기 결과 확인'),
     el('p', { class: 'egd-store-panel-status' }, receipt?.cleanupIncomplete
       ? '가져오기를 완료하지 못했고 분리 환경의 정리도 확인하지 못했습니다.'
-      : receipt?.targetNotPreviouslyPresent ? '쿠키 가져오기는 처리되었지만 Browser 카드를 열지 못했습니다.'
-        : '가져오기 결과의 분리 환경을 확인하지 못해 Browser를 열지 않았습니다.'),
+      : receipt?.targetNotPreviouslyPresent ? '쿠키 가져오기는 처리되었지만 브라우저 카드를 열지 못했습니다.'
+        : '가져오기 결과의 분리 환경을 확인하지 못해 브라우저를 열지 않았습니다.'),
     name || id ? el('p', { class: 'egd-browser-cookie-note' }, `보고된 환경: ${name || '이름 확인 안 됨'}${id ? ` · ID ${id}` : ''}`) : null,
     imported !== null ? el('p', { class: 'egd-browser-cookie-note' }, `처리 당시 가져온 쿠키: ${imported}`) : null,
     el('p', { class: 'egd-browser-cookie-note' }, receipt?.cleanupAttempted
@@ -42745,7 +42745,7 @@
         updateConfirm();
         nodes.push(el('label', { class: 'egd-browser-cookie-field' }, el('strong', {}, '원본 Chrome 프로필'), select));
         nodes.push(el('p', { class: 'egd-browser-cookie-note' }, '프로필 표시는 실제 로그인 계정과 다를 수 있습니다.'));
-        nodes.push(el('p', { class: 'egd-portable-effect' }, '선택한 프로필의 쿠키를 기존 Browser와 분리된 새 Browser로 가져옵니다. 쿠키에는 로그인 세션이 포함될 수 있습니다. 비밀번호·북마크·방문 기록은 가져오지 않습니다. 사이트에 따라 다시 로그인해야 할 수 있습니다. macOS가 키체인 권한을 요청할 수 있습니다.'));
+        nodes.push(el('p', { class: 'egd-portable-effect' }, '선택한 프로필의 쿠키를 기존 브라우저와 분리된 새 브라우저로 가져옵니다. 쿠키에는 로그인 세션이 포함될 수 있습니다. 비밀번호·북마크·방문 기록은 가져오지 않습니다. 사이트에 따라 다시 로그인해야 할 수 있습니다. macOS가 키체인 권한을 요청할 수 있습니다.'));
         nodes.push(el('label', { class: 'egd-browser-cookie-consent' }, check,
           el('span', {}, '쿠키 가져오기에 동의합니다.')));
         const compatibility = el('input', { type: 'checkbox', disabled: busy || !support.standardWebAvailable,
@@ -42777,18 +42777,18 @@
         if (result?.cleanupIncomplete) nodes.push(el('p', { class: 'egd-portable-warning', role: 'alert' }, cleanupWarning));
         if (environmentError) nodes.push(el('p', { class: 'egd-portable-warning', role: 'alert' }, pendingEnvironment?.cleanupAttempted
           ? '분리 환경을 열지 못했고 자동 정리도 확인하지 못했습니다. Firefox 컨테이너 설정에서 해당 환경을 확인해 주세요.'
-          : '분리 환경을 안전하게 연결하지 못해 새 Browser를 열지 않았습니다. Firefox 컨테이너 설정에서 해당 환경을 확인해 주세요.'));
+          : '분리 환경을 안전하게 연결하지 못해 새 브라우저를 열지 않았습니다. Firefox 컨테이너 설정에서 해당 환경을 확인해 주세요.'));
         if (environmentError && pendingEnvironment?.targetNotPreviouslyPresent) nodes.push(el('p', { class: 'egd-browser-cookie-note' },
           `보고된 환경: ${safeLabel(pendingEnvironment.containerName, '이름 확인 안 됨')} · ID ${pendingEnvironment.userContextId}`));
         if (environmentError && pendingEnvironment?.identity && !pendingEnvironment.cleanupAttempted && !pendingEnvironment.cardMayHaveOpened) nodes.push(el('button', { type: 'button',
-          data: { testid: 'browser-cookie-retry-open' }, onclick: retryOpenEnvironment }, 'Browser 다시 열기'));
+          data: { testid: 'browser-cookie-retry-open' }, onclick: retryOpenEnvironment }, '브라우저 다시 열기'));
         nodes.push(el('div', { class: 'egd-store-actions' }, resultCard?.isConnected ? el('button', {
           type: 'button', class: 'egd-store-primary', data: { testid: 'browser-cookie-open-result' }, onclick: () => {
             const target = resultCard;
             close(false);
             if (target?.isConnected) { focusCanvasCard(target); revealOpenCanvasCard(target, { kind: 'browser' }); target.querySelector('.egd-card-url')?.focus(); }
           },
-        }, '새 Browser 카드로 이동') : null, el('button', { type: 'button', onclick: () => close(true) }, '닫기')));
+        }, '새 브라우저 카드로 이동') : null, el('button', { type: 'button', onclick: () => close(true) }, '닫기')));
       }
       panel.replaceChildren(...nodes);
       if (focusId) panel.querySelector(`[data-testid="${focusId}"]`)?.focus();
@@ -42868,7 +42868,7 @@
             cleanupPending = false;
             if (discarded === 'discarded') {
               pendingEnvironment = null; result = null; environmentError = false; phase = 'failed';
-              issueMessage = 'Browser를 열지 못해 가져온 쿠키를 정리했습니다. 다시 시도해 주세요.';
+              issueMessage = '브라우저를 열지 못해 가져온 쿠키를 정리했습니다. 다시 시도해 주세요.';
             } else {
               pendingEnvironment.cleanupAttempted = discarded === 'unconfirmed';
               if (pendingEnvironment.cleanupAttempted) {
@@ -43232,7 +43232,7 @@
     // AGENT-05: the Agent's face and name beside the badge while it works on this Card.
     // UX-06: the chip opens that Agent's Chat (a peek while this window is maximized).
     const agentIdentityChip = el('span', { class: 'egd-browser-agent-identity', hidden: true, role: 'button', tabindex: '0',
-      'aria-label': 'Agent 채팅 보기', data: { testid: 'browser-agent-identity' } });
+      'aria-label': 'Agent 대화 보기', data: { testid: 'browser-agent-identity' } });
     agentBadgeStatus.prepend(agentIdentityChip);
     const agentHandButton = el('button', {
       type: 'button', class: 'egd-browser-agent-hand', hidden: true, data: { testid: 'browser-agent-pause', action: '' },
@@ -43345,7 +43345,7 @@
     // inside it. The address field keeps its own arrow keys until the caret
     // reaches an edge. Only the Browser's own controls rove: the resource
     // gadget a maximized window borrows from the top bar keeps its Tab stops.
-    BrowserToolbarFocus.bindToolbar(deskWindow.slots.toolbar, { label: 'Browser 도구',
+    BrowserToolbarFocus.bindToolbar(deskWindow.slots.toolbar, { label: '브라우저 도구',
       items: root => root.querySelectorAll('.egd-card-nav-btn, .egd-card-url, .egd-card-menu') });
     if (options.firstUse) card.dataset.testid = 'browser-card';
 
@@ -43373,16 +43373,16 @@
       if (browserIdentity && (!xulBrowser.browsingContext ||
           xulBrowser.browsingContext.originAttributes?.userContextId !== browserIdentity.userContextId ||
           browserIdentityModule().browserUserContextId(xulBrowser) !== browserIdentity.userContextId)) {
-        throw new Error('분리 환경의 Browser 컨텍스트를 확인할 수 없습니다.');
+        throw new Error('분리 환경을 확인할 수 없습니다.');
       }
       if (options.expectedOriginAttributes &&
           (xulBrowser.browsingContext?.originAttributes?.userContextId !== options.expectedOriginAttributes.userContextId ||
            xulBrowser.browsingContext?.originAttributes?.privateBrowsingId !== options.expectedOriginAttributes.privateBrowsingId)) {
-        throw new Error('팝업 Browser 컨텍스트를 확인할 수 없습니다.');
+        throw new Error('팝업 분리 환경을 확인할 수 없습니다.');
       }
       if (options.requireDefaultContext && (xulBrowser.browsingContext?.originAttributes?.userContextId !== 0 ||
           xulBrowser.browsingContext?.originAttributes?.privateBrowsingId !== 0)) {
-        throw new Error('기본 Browser 컨텍스트를 확인할 수 없습니다.');
+        throw new Error('기본 분리 환경을 확인할 수 없습니다.');
       }
       if (!options.deferInitialLoad) xulBrowser.setAttribute('src', normalizedUrl);
     } catch (e) {
@@ -44719,7 +44719,7 @@
       if (!threadId || !source || source.kind !== 'browser') return;
       const selectedSource = registerBrowserToolSelection(threadId, source, permission);
       if (!selectedSource && permission === 'interact') {
-        boardNotice('Browser 조작 대상을 확인하지 못했습니다. 현재 페이지에서 다시 선택해 주세요.'); return;
+        boardNotice('브라우저 조작 대상을 확인하지 못했습니다. 현재 페이지에서 다시 선택해 주세요.'); return;
       }
       const existing = getCodexThreadById(state.codex, threadId)?.inputSources?.find(item =>
         item.kind === 'browser' && item.sourceRef?.viewId === card.id);
@@ -44727,7 +44727,7 @@
       state.codexBridge.addInputSources(threadId,
         [selectedSource || { ...source, selectedByUser: true, browserToolPermission: 'observe' }]);
       showAgentActivity(permission === 'interact'
-        ? '이 대화의 조작 대상으로 허용됨' : '이번 Chat 읽기 자료로 선택됨');
+        ? '이 대화의 조작 대상으로 허용됨' : '이번 대화 읽기 자료로 선택됨');
     };
     // `regrant`: opened by [돌려주기], it names and focuses '다시 조작 허용' and grants nothing itself.
     const showBrowserMenu = (anchor = menuButton, { focusFirst = false, regrant = false } = {}) => {
@@ -44764,13 +44764,13 @@
         },
       }, label);
       // An explicit pick here is 대표님 handing the Card back, so it also ends a hold.
-      const interactItem = item(regrant ? '다시 조작 허용' : 'Chat 조작 허용', `이 Browser를 이 대화의 관찰·조작 대상으로 허용합니다. 허용은 같은 대화 동안 이어지고, 카드·계정·사이트가 바뀌거나 일시중지·해제·30분 유휴면 끝납니다. 사이트 계정: ${card._sourceRef?.accountId || '미확인'}(선택 메타데이터, 로그인 증거 아님). 외부 효과는 별도 확인이 필요합니다.`,
+      const interactItem = item(regrant ? '다시 조작 허용' : '대화 조작 허용', `이 브라우저를 이 대화의 관찰·조작 대상으로 허용합니다. 허용은 같은 대화 동안 이어지고, 카드·계정·사이트가 바뀌거나 일시중지·해제·30분 유휴면 끝납니다. 사이트 계정: ${card._sourceRef?.accountId || '미확인'}(선택 메타데이터, 로그인 증거 아님). 외부 효과는 별도 확인이 필요합니다.`,
         () => { endAgentHold(); return selectBrowserForChat('interact'); });
       // BRW-11: the standing grant this conversation holds on this Card, if any.
       let activeClientThreadId = null;
       try { const thread = getCodexThreadById(state.codex, state.codex.activeThreadId); activeClientThreadId = thread ? ChatState.clientThreadBinding(thread) : null; } catch {}
       const standingGrant = browserToolGrantFor(activeClientThreadId, card.id);
-      const revokeItem = standingGrant ? item('조작 허용 해제', '이 대화에서 이 Browser에 준 조작 허용을 지금 끝냅니다. 다음 턴부터 Agent는 다시 허락을 받아야 합니다.',
+      const revokeItem = standingGrant ? item('조작 허용 해제', '이 대화에서 이 브라우저에 준 조작 허용을 지금 끝냅니다. 다음 턴부터 Agent는 다시 허락을 받아야 합니다.',
         () => {
           revokeBrowserToolGrants({ clientThreadId: activeClientThreadId, cardId: card.id });
           // Both engines keep this room’s operate selection between turns.
@@ -44784,16 +44784,16 @@
         },
         { testid: 'browser-grant-revoke' }) : null;
       const items = [
-        item('복제', '현재 URL을 새 Desk Window로 열기', safeDuplicateBrowser),
+        item('복제', '현재 URL을 새 브라우저 카드로 열기', safeDuplicateBrowser),
         item('URL 복사', browserState.uri, () => copyTextToClipboard(browserState.uri)),
-        item('Chat에 읽기 첨부', '현재 Browser의 읽기 자료만 다음 Chat에 선택합니다. 기존 조작 허용이 있으면 읽기 전용으로 바뀝니다.',
+        item('대화에 읽기 첨부', '현재 브라우저의 읽기 자료만 다음 대화에 선택합니다. 기존 조작 허용이 있으면 읽기 전용으로 바뀝니다.',
           () => { endAgentHold(); return selectBrowserForChat('observe'); }),
         interactItem,
         ...(revokeItem ? [revokeItem] : []),
         item('홈', browserState.homeUrl, () => navigateBrowser(browserState.homeUrl)),
         item(browserState.loading ? '중지' : '새로고침', browserState.loading ? '로드 중지' : '현재 페이지 새로고침', () => (browserState.loading ? stopBrowser() : reloadBrowser())),
         item(isCardFullscreen(card) ? '원래 크기로' : '크게 보기',
-          isCardFullscreen(card) ? '창을 원래 크기와 자리로 되돌립니다' : '상단 바와 Dock은 남기고 창을 크게 봅니다', () => toggleCardFullscreen(card)),
+          isCardFullscreen(card) ? '카드를 원래 크기와 자리로 되돌립니다' : '상단 바와 Dock은 남기고 카드를 크게 봅니다', () => toggleCardFullscreen(card)),
         item('집중 보기', '상단 바와 Dock을 숨기고 화면 전체로 봅니다', () => enterCardFocusView(card)),
         item('북마크 관리…', 'Firefox 북마크 관리', () => openFirefoxBrowserLibrary('AllBookmarks', card),
           { testid: 'browser-library-bookmarks', nativeWindow: true }),
@@ -44806,7 +44806,7 @@
           { testid: 'browser-cookie-import', disabled: !cookieImportSupported }),
         // BRW-02: which account context this card runs in; picking one reopens it in place.
         ...(typeof browserAccountPicker === 'function' ? [item(browserAccountPicker(card).summary + '…',
-          '이 Browser가 쓰는 계정 환경을 보고 바꿉니다. 같은 자리에서 다시 열립니다.',
+          '이 브라우저가 쓰는 분리 환경을 보고 바꿉니다. 같은 자리에서 다시 열립니다.',
           () => openBrowserAccountMenu(card, anchor), { testid: 'browser-account' })] : []),
         item('다른 브라우저에서 가져오기…', 'Firefox 가져오기 창 열기', () => openFirefoxBrowserImport(),
           { testid: 'browser-library-import', nativeWindow: true }),
@@ -44817,7 +44817,7 @@
       browserMenuPanel = el('div', {
         class: 'egd-browser-menu egd-edge egd-frosted',
         role: 'menu',
-        'aria-label': 'Browser 더보기',
+        'aria-label': '브라우저 더보기',
         style: {
           left: Math.round(pos.left) + 'px',
           top: Math.round(pos.top) + 'px',
@@ -45007,7 +45007,7 @@
         if (agentHandButton.textContent !== text) agentHandButton.textContent = text;
         agentHandButton.title = handback
           ? '직접 조작을 끝냅니다. 조작 권한은 자동으로 돌아가지 않고, 이어서 여는 메뉴에서 다시 허용할 수 있습니다.'
-          : 'Agent의 이 Browser 조작 권한을 거두고 직접 조작합니다';
+          : 'Agent의 이 브라우저 조작 권한을 거두고 직접 조작합니다';
         agentHandButton.setAttribute('aria-label', `${text} · ${agentHandButton.title}`);
       }
       if (agentBadge.hidden) closeAgentTimeline({ restoreFocus: !!agentControl.popover?.contains(focused) });
@@ -45292,8 +45292,8 @@
       try {
         const rt = xulBrowser.remoteType;
         if (typeof rt === 'string' && rt && !/^(web|file)/.test(rt)) throw Object.assign(new Error('Browser document cannot be observed [privileged]'), { name: 'NotObservable' });
-      } catch (e) { if (e?.name === 'NotObservable') { showAgentActivity('Browser 관찰 불가 · 다시 확인 필요'); throw e; } }
-      showAgentActivity('Agent가 이 Browser를 관찰 중');
+      } catch (e) { if (e?.name === 'NotObservable') { showAgentActivity('브라우저 관찰 불가 · 다시 확인 필요'); throw e; } }
+      showAgentActivity('Agent가 이 브라우저를 관찰 중');
       const attempt = { attempts: 0, abortRetried: false, innerWindowIds: [], waitOffsetMs: 0, sampledAtMs: null };
       lastToolObserve = attempt;
       let snapshot, context, windowGlobal, attemptOptions = options;
@@ -45320,12 +45320,12 @@
           const retry = attempt.attempts === 1 && Number.isFinite(deadlineMs) &&
             (error?.name === 'AbortError' || error?.name === 'InvalidStateError' || error?.name === 'NotSupportedError' || replaced) &&
             Date.now() < deadlineMs - BROWSER_TOOL_REPLY_MARGIN_MS;
-          if (!retry) { showAgentActivity('Browser 관찰 불가 · 다시 확인 필요'); throw error; }
+          if (!retry) { showAgentActivity('브라우저 관찰 불가 · 다시 확인 필요'); throw error; }
           attempt.abortRetried = true;
           try {
             await whenToolWindowGlobalReady(deadlineMs, skipId, startedAt + (wait?.timeoutMs || 0));
             assertBrowserToolBinding(expected);
-          } catch (waitError) { showAgentActivity('Browser 관찰 불가 · 다시 확인 필요'); throw waitError; }
+          } catch (waitError) { showAgentActivity('브라우저 관찰 불가 · 다시 확인 필요'); throw waitError; }
         }
       }
       assertBrowserToolBinding(expected);
@@ -45336,7 +45336,7 @@
         snapshot = { ...snapshot, wait: { ...snapshot.wait, elapsedMs: snapshot.wait.elapsedMs + attempt.waitOffsetMs } };
       }
       attempt.sampledAtMs = Date.now();
-      showAgentActivity('이 Browser 관찰 완료');
+      showAgentActivity('이 브라우저 관찰 완료');
       return { cardId: card.id, ...snapshot };
     };
     const browserToolAct = async (expected, action, guard, lease) => {
@@ -45346,7 +45346,7 @@
       const context = xulBrowser.browsingContext;
       const windowGlobal = context.currentWindowGlobal;
       const dialogRevision = toolDialogs.checkpoint();
-      showAgentActivity('Agent가 이 Browser에서 조작 중');
+      showAgentActivity('Agent가 이 브라우저에서 조작 중');
       // Guarded model input is JSWindowActor-only: the legacy frame-script and
       // chrome-document fallbacks do not enforce document/target revisions.
       let result;
@@ -45386,9 +45386,9 @@
       if (modal.seen && !dialog) throw Object.assign(new Error('Browser modal dialog requires user attention; outcome is unknown'),
         { browserToolActor: { dispatchPhase: 'dispatched', timing: result?.timing } });
       const documentStillCurrent = xulBrowser.browsingContext === context && context.currentWindowGlobal === windowGlobal;
-      showAgentActivity(dialog ? 'Browser 확인 창 · 조작 결과 미확인'
+      showAgentActivity(dialog ? '브라우저 확인 창 · 조작 결과 미확인'
         : documentStillCurrent && result?.observation?.visibleTextChanged
-          ? '이 Browser의 화면 변화 관찰' : '조작 요청 후 결과 확인 필요');
+          ? '이 브라우저의 화면 변화 관찰' : '조작 요청 후 결과 확인 필요');
       return { dispatchReceipt: { actor: 'JSWindowActor', eventDispatched: result?.ok === true,
         documentStillCurrent,
         ...(action.type === 'click' && result?.result?.clickDiagnostics?.dispatchScope
@@ -45959,7 +45959,7 @@
       browserPopupExternalAllowed(uri, openWindowInfo, params, options.externalRequest);
     if (!source && !externalDefault) {
       try { openWindowInfo?.cancel?.(); } catch {}
-      boardNotice('팝업의 원래 Browser 환경을 확인할 수 없어 열지 않았습니다.'); return null;
+      boardNotice('팝업의 원래 분리 환경을 확인할 수 없어 열지 않았습니다.'); return null;
     }
     try {
       const sourceAttributes = source?._xulBrowser?.browsingContext?.originAttributes;
@@ -46276,14 +46276,14 @@
     // A projection stays inside its original View's stacking context. The
     // Browser/PTY/Chat nodes remain mounted in their original wrapper.
     viewport.setAttribute('tabindex', '-1');
-    viewport.setAttribute('aria-label', 'Canvas');
+    viewport.setAttribute('aria-label', '캔버스');
     const entries = new Map();
     const clusterButtons = new Map();
     const coarsePointer = window.matchMedia?.('(pointer: coarse)');
     const detailWidth = 240;
     const detailHeight = 180;
     const icons = { browser: 'browser', chat: 'chat', file: 'file', terminal: 'terminal', settings: 'settings', ontology: 'ontology', 'input-evidence': 'file', result: 'result', memo: 'note' };
-    const typeLabels = { browser: '브라우저', chat: '대화', file: '파일', terminal: '터미널', settings: '설정', ontology: '온톨로지', 'input-evidence': '자료', result: '결과' };
+    const typeLabels = { browser: '브라우저', chat: '대화', file: '파일', terminal: '터미널', settings: '설정', ontology: '기억 지도', 'input-evidence': '자료', result: '결과' };
     const titles = {
       browser: '.egd-card-page-title', chat: '.egd-chat-card-title', file: '.egd-file-card-title',
       terminal: '.egd-terminal-title', settings: '.egd-settings-title', ontology: '.egd-ontology-title',
@@ -47176,16 +47176,16 @@
 
   function installCanvasPanZoom(viewport, layer) {
     const zoomValue = el('button', { type: 'button', class: 'egd-zoom-value', 'aria-live': 'off',
-      'aria-label': 'Canvas 배율 직접 입력', title: '배율 직접 입력 (1~400%)', data: { testid: 'canvas-zoom-value' } }, '100%');
+      'aria-label': '캔버스 배율 직접 입력', title: '배율 직접 입력 (1~400%)', data: { testid: 'canvas-zoom-value' } }, '100%');
     const zoomInput = el('input', { type: 'text', class: 'egd-zoom-input', inputmode: 'decimal', maxlength: '7', hidden: 'true',
-      'aria-label': 'Canvas 배율(%) — Enter 적용, Esc 취소', autocomplete: 'off', spellcheck: 'false', data: { testid: 'canvas-zoom-input' } });
+      'aria-label': '캔버스 배율(%) · Enter 적용, Esc 취소', autocomplete: 'off', spellcheck: 'false', data: { testid: 'canvas-zoom-input' } });
     const zoomReturnButton = el('button', { type: 'button', class: 'egd-zoom-button egd-zoom-return', data: { testid: 'canvas-view-return' } }, deskIcon('back'));
     const snapToggleButton = el('button', { type: 'button', class: 'egd-zoom-snap', data: { testid: 'canvas-snap-toggle' } }, ViewportExtras.snapToggleView(true).label);
     const edgeDotsHost = el('div', { id: 'egd-edge-dots', role: 'group', 'aria-label': '화면 밖 창', data: { noPan: 'true' } });
-    const zoomOutButton = el('button', { type: 'button', class: 'egd-zoom-button', 'aria-label': 'Canvas 축소', title: 'Canvas 축소' }, deskIcon('minimize'));
-    const zoomInButton = el('button', { type: 'button', class: 'egd-zoom-button', 'aria-label': 'Canvas 확대', title: 'Canvas 확대' }, deskIcon('plus'));
+    const zoomOutButton = el('button', { type: 'button', class: 'egd-zoom-button', 'aria-label': '캔버스 축소', title: '캔버스 축소' }, deskIcon('minimize'));
+    const zoomInButton = el('button', { type: 'button', class: 'egd-zoom-button', 'aria-label': '캔버스 확대', title: '캔버스 확대' }, deskIcon('plus'));
     const zoomFitButton = el('button', { type: 'button', class: 'egd-zoom-button', 'aria-label': '열린 창 전체 보기', title: '열린 창 전체 보기' }, deskIcon('fit'));
-    const indicator = el('div', { id: 'egd-zoom-indicator', role: 'group', 'aria-label': 'Canvas 보기', data: { noPan: 'true' } },
+    const indicator = el('div', { id: 'egd-zoom-indicator', role: 'group', 'aria-label': '캔버스 보기', data: { noPan: 'true' } },
       // Read left to right: 배율 · 전체 보기 · 맞춤 · 돌아가기.
       zoomOutButton, zoomValue, zoomInput, zoomInButton, el('span', { class: 'egd-zoom-divider', 'aria-hidden': 'true' }), zoomFitButton,
       snapToggleButton, el('span', { class: 'egd-zoom-divider', 'aria-hidden': 'true' }), zoomReturnButton);
@@ -48547,7 +48547,7 @@
         data: { testid: `placement-${move ? 'move' : 'size'}-${index === 0 ? 'a' : 'b'}` },
       }));
       const status = el('p', { class: 'egd-placement-status', role: 'status' },
-        move ? 'Canvas px. 입력한 값 그대로 놓고, 그룹이면 함께 움직입니다.' : 'Canvas px. 창의 최소 크기보다 작게는 줄지 않습니다.');
+        move ? '캔버스 px. 입력한 값 그대로 놓고, 그룹이면 함께 움직입니다.' : '캔버스 px. 카드의 최소 크기보다 작게는 줄지 않습니다.');
       // [방향키로 옮기기] start
       // Arrow presses move the View (and its group) at once so the user sees
       // where it goes. The places before the first press are kept: Enter
@@ -48700,7 +48700,7 @@
         item(`선택 ${count}개 겹침 없이 정리`, count >= 2 ? '선택한 창을 보이는 영역 안에서 24px 간격으로 다시 놓습니다'
           : '선택한 창을 보이는 영역 안에서 24px 간격으로 다시 놓습니다 — Shift를 누른 채 다른 창 머리를 누르면 여러 창을 함께 고릅니다',
         'placement-arrange', arrangeSelection, count < 1),
-        count ? item('Board로 저장', '선택한 화면에서 새 Board 저장 범위를 편집합니다', 'placement-save-board', () => createNewAgenda()) : null,
+        count ? item('보드로 저장', '선택한 카드에서 새 보드 저장 범위를 편집합니다', 'placement-save-board', () => createNewAgenda()) : null,
         groupChoice.viewIds.length + groupChoice.groupIds.length >= 2 ? item('그룹으로 묶기', '선택한 창을 함께 움직이고 함께 선택되는 그룹으로 묶습니다', 'placement-group', groupSelection) : null,
         state.canvasGroups.length ? item('상위 그룹…', '상위 그룹과 내부 구성을 편집합니다', 'placement-parent-group', openGroupEditor) : null,
         grouped ? item('그룹 해제', '선택한 창이 속한 그룹을 풉니다', 'placement-ungroup', ungroupSelection) : null,
@@ -48911,7 +48911,7 @@
       const focusId = panel?.contains(document.activeElement) ? document.activeElement.dataset?.testid : null;
       if (!panel) {
         panel = el('section', { class: 'egd-store-panel egd-board-canvas-export', role: 'dialog',
-          'aria-label': '저장된 Board 내보내기', data: { testid: 'board-canvas-export', boardId } });
+          'aria-label': '저장된 보드 내보내기', data: { testid: 'board-canvas-export', boardId } });
         panel.addEventListener('mousedown', event => event.stopPropagation());
         panel.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } });
         document.documentElement.appendChild(panel);
@@ -48967,13 +48967,13 @@
         const ticket = ++generation;
         const title = projection.title, hasUnsavedChanges = !!projection.dirty;
         fileExists = false;
-        render({ status: 'fetching', message: '저장된 Board를 확인하고 있습니다.', notes: ['미저장 변경은 포함하지 않습니다. 자동으로 저장하지 않습니다.'] });
+        render({ status: 'fetching', message: '저장된 보드를 확인하고 있습니다.', notes: ['미저장 변경은 포함하지 않습니다. 자동으로 저장하지 않습니다.'] });
         pending = (async () => {
           let hasStoredBoard = Number.isSafeInteger(sync.knownHead(boardId));
           if (!hasStoredBoard) {
             const latest = await sync.latestBoard(boardId);
             if (!current() || ticket !== generation) return null;
-            if (latest.error || latest.unavailable) { render({ status: 'failed', message: '저장된 Board를 확인하지 못했습니다. 다시 연결한 뒤 내보내세요.', notes: [] }); return null; }
+            if (latest.error || latest.unavailable) { render({ status: 'failed', message: '저장된 보드를 확인하지 못했습니다. 다시 연결한 뒤 내보내세요.', notes: [] }); return null; }
             hasStoredBoard = Number.isSafeInteger(latest.headRevision);
           }
           if (!current() || ticket !== generation) return null;
@@ -49022,7 +49022,7 @@
     });
     return reviewStoreRef;
   }
-  function forgetReviewBoards(ids, failureMessage = '이 프로필의 검토 연결을 정리하지 못했습니다. 해당 Board에서 검토 기록을 사용하지 않습니다.') {
+  function forgetReviewBoards(ids, failureMessage = '이 프로필의 검토 연결을 정리하지 못했습니다. 해당 보드에서 검토 기록을 사용하지 않습니다.') {
     if (!ids.length) return true;
     try { reviewStore().forgetBoards(ids, key => JSON.parse(key)[0]); return true; }
     catch {
@@ -49089,11 +49089,11 @@
     if (!closeBoardAgentAsk()) return;
     if (!reviewHandoffReady() || reviewFlowRef?.view()?.step === 'exporting') return;
     const board = mode === 'file' ? null : reviewBoard(projection);
-    if (mode !== 'file' && !board) { boardNotice('저장되어 있고 지금 열려 있는 원래 Board에서 검토 작업을 시작해 주세요.'); return; }
+    if (mode !== 'file' && !board) { boardNotice('저장되어 있고 지금 열려 있는 원래 보드에서 검토 작업을 시작해 주세요.'); return; }
     reviewOpener = anchor;
     const flow = reviewFlow();
     const view = mode === 'request' ? flow.openRequest(board) : mode === 'results' ? flow.openResults(board) : flow.openFile();
-    if (!view) boardNotice('현재 Desk에서 검토 작업을 시작하지 못했습니다. 다시 시도해 주세요.');
+    if (!view) boardNotice('현재 책상에서 검토 작업을 시작하지 못했습니다. 다시 시도해 주세요.');
   }
   function closeReviewDialog() {
     // A refused dismiss must leave the standing layer registered, so Escape
@@ -49288,7 +49288,7 @@
       onclick: (ev) => { ev.stopPropagation(); closeDeskMenu(); action(); },
     }, label);
     const items = [
-      portableExportReady() ? item('내보내기…', 'Desk 전체를 .egdesk 파일로 내보내기', 'desk-export', () => openPortableExport({ scope: 'desk' })) : null,
+      portableExportReady() ? item('내보내기…', '책상 전체를 .egdesk 파일로 내보내기', 'desk-export', () => openPortableExport({ scope: 'desk' })) : null,
       portableImportReady() ? item('가져오기…', '.egdesk 파일을 새 사본으로 가져오기', 'desk-import', () => openPortableImport()) : null,
       reviewHandoffReady() ? item('검토 파일 열기…', '검토 요청 또는 회신 파일 열기', 'desk-review-open', () => openReviewDialog('file', anchor)) : null,
       typeof unifiedDebugDeskMenuItem === 'function' ? unifiedDebugDeskMenuItem(item, anchor) : null, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
@@ -49296,7 +49296,7 @@
     if (!items.length) return null;
     const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), reviewHandoffReady() ? 176 : 152, items.length * 36 + 4);
     const menu = el('div', {
-      class: 'egd-board-menu', role: 'menu', 'aria-label': 'Desk 작업', data: { testid: 'desk-menu-list' },
+      class: 'egd-board-menu', role: 'menu', 'aria-label': '책상 작업', data: { testid: 'desk-menu-list' },
       style: { left: `${Math.round(pos.left)}px`, top: `${Math.round(pos.top)}px` },
     }, ...items);
     menu.addEventListener('keydown', (ev) => {
@@ -49421,7 +49421,7 @@
         const latest = await sync.latestBoard(board.boardId);
         if (latest?.body?.agenda?.id !== board.boardId) continue;
         const meta = store.meta[board.boardId] || {};
-        const name = latest.title || board.title || latest.body.agenda.title || 'Board';
+        const name = latest.title || board.title || latest.body.agenda.title || '보드';
         const snapshot = { ...cloneJson(latest.body), savedAt: Date.now() };
         snapshot.agenda = { ...snapshot.agenda, title: name };
         store.agendas[board.boardId] = snapshot;
@@ -49519,7 +49519,7 @@
     ];
 
     if (view.mode === 'export') {
-      const title = view.scope === 'board' ? `Board '${view.boardTitle}' 내보내기` : 'Desk 내보내기';
+      const title = view.scope === 'board' ? `보드 '${view.boardTitle}' 내보내기` : '책상 내보내기';
       if (view.step === 'done' && view.done) {
         const reveal = typeof view.done.where === 'string' && view.done.where.startsWith('~/')
           ? el('button', { type: 'button', data: { focusKey: 'reveal', testid: 'portable-reveal' }, onclick: () => actions.onReveal?.(view.done.where) }, '폴더에서 보기') : null;
@@ -49554,8 +49554,8 @@
       return { label: title, children: [
         head(title),
         el('p', { class: 'egd-store-panel-copy' }, view.scope === 'board'
-          ? '이 Board를 .egdesk 파일 하나로 저장합니다. 다른 PC나 다른 EG-Desk에서 가져오면 새 사본으로 들어갑니다.'
-          : 'Desk와 저장된 Board를 .egdesk 파일 하나로 저장합니다. 다른 PC나 다른 EG-Desk에서 가져오면 새 사본으로 들어갑니다.'),
+          ? '이 보드를 .egdesk 파일 하나로 저장합니다. 다른 컴퓨터나 다른 EG-Desk에서 가져오면 새 사본으로 들어갑니다.'
+          : '책상과 저장된 보드를 .egdesk 파일 하나로 저장합니다. 다른 컴퓨터나 다른 EG-Desk에서 가져오면 새 사본으로 들어갑니다.'),
         el('label', { class: 'egd-portable-check' }, chats, el('span', {}, '대화 기록 포함'),
           el('small', {}, '꺼 두면 대화 내용은 파일에 넣지 않습니다.')),
         attachments ? el('label', { class: 'egd-portable-check' }, attachments, el('span', {}, '첨부 포함'), el('small', {}, PortableState.PORTABLE_EXTRAS_HINT)) : null,
@@ -49621,7 +49621,7 @@
       }, el('span', { class: 'egd-store-row-time' }, row.fileName), el('span', { class: 'egd-store-row-meta' }, row.meta)))) : null) : null;
     return { label: '가져오기', children: [
       head('가져오기'),
-      el('p', { class: 'egd-store-panel-copy' }, '.egdesk 파일을 먼저 확인한 뒤 새 사본으로 가져옵니다. 지금 있는 Board와 대화는 덮어쓰지 않습니다.'),
+      el('p', { class: 'egd-store-panel-copy' }, '.egdesk 파일을 먼저 확인한 뒤 새 사본으로 가져옵니다. 지금 있는 보드와 대화는 덮어쓰지 않습니다.'),
       list,
       view.step === 'checking' ? status('파일을 확인하는 중…') : null,
       error,
@@ -49696,7 +49696,7 @@
       // Pages are joined before the rows are made, so the last row of a page compares its changes with the first of the next.
       const generations = more ? [...deskHistory.generations, ...(page.generations || [])] : (page.generations || []);
       const rows = RecoveryState.deskGenerationRows({ ...page, generations });
-      Object.assign(deskHistory, { rows, generations, page, failed: false, message: rows.length ? null : '아직 남은 기록이 없습니다. Desk가 저장되면 여기에 시점이 쌓입니다.' });
+      Object.assign(deskHistory, { rows, generations, page, failed: false, message: rows.length ? null : '아직 남은 기록이 없습니다. 책상이 저장되면 여기에 시점이 쌓입니다.' });
     }
     renderDeskHistoryPanel(focusFirst && deskHistory.rows.length ? `generation-${deskHistory.rows[0].generation}` : undefined);
   }
@@ -49755,7 +49755,7 @@
         el('button', { type: 'button', class: 'egd-store-panel-close', 'aria-label': '복구 기록 닫기', data: { focusKey: 'close' },
           onclick: () => closeDeskHistoryPanel({ restoreFocus: true }) }, deskIcon('close'))),
       (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel.querySelector('.egd-store-panel-copy')) || // DRAWER-REUSE
-      el('p', { class: 'egd-store-panel-copy' }, 'Desk가 저장될 때마다 시점이 남습니다. 시점을 골라 미리 보고, 되돌리거나 지금 작업에 합칠 수 있습니다.'),
+      el('p', { class: 'egd-store-panel-copy' }, '책상이 저장될 때마다 시점이 남습니다. 시점을 골라 미리 보고, 되돌리거나 지금 작업에 합칠 수 있습니다.'),
       // D-R1: what the journal keeps, as the bridge reports it (an older bridge says nothing).
       RecoveryState.deskRetentionText(deskHistory.page?.retention) ? el('p', { class: 'egd-store-panel-copy', data: { testid: 'desk-history-retention' } }, RecoveryState.deskRetentionText(deskHistory.page.retention)) : null,
       deskHistory.message ? el('p', { class: 'egd-store-panel-status', role: 'status' }, deskHistory.message) : null,
@@ -49812,12 +49812,12 @@
       const result = await deskStoreSync().restoreGeneration(generation);
       if (!result.restored) {
         boardNotice(result.missing ? '이 시점은 보관 기간이 지나 정리되었습니다. 지금 작업은 그대로입니다.'
-          : result.conflict ? '다른 창에서 Desk가 바뀌었습니다. 목록을 새로 불러왔으니 다시 골라 주세요.'
+          : result.conflict ? '다른 창에서 책상이 바뀌었습니다. 목록을 새로 불러왔으니 다시 골라 주세요.'
             : '이 시점으로 되돌리지 못했습니다. 지금 작업은 그대로입니다.');
         return false;
       }
       restored = await redrawDeskFromState(result.state);
-      boardNotice(restored ? '고른 시점으로 Desk를 되돌렸습니다. 되돌리기 전 상태도 복구 기록에 남아 있습니다.'
+      boardNotice(restored ? '고른 시점으로 책상을 되돌렸습니다. 되돌리기 전 상태도 복구 기록에 남아 있습니다.'
         : '일부 화면을 닫지 못해 되돌리기를 마치지 못했습니다. 복구 기록에서 다시 시도할 수 있습니다.');
       return restored;
     } finally {
@@ -49877,7 +49877,7 @@
       state.codex.legacyChatBackupKey = backup.key;
       state.codex.localHistoryError = null;
     } catch (error) {
-      state.codex.localHistoryError = '기존 채팅 기록의 백업을 확인하지 못했습니다. 원본 저장값은 유지됩니다.';
+      state.codex.localHistoryError = '기존 대화 기록의 백업을 확인하지 못했습니다. 원본 저장값은 유지됩니다.';
       console.warn(TAG, 'legacy chat backup failed', error);
     }
     return records;
@@ -49892,8 +49892,8 @@
     document.getElementById('egd-desk-recovery')?.remove();
     if (!force && (!state.surface.recoveryBackupKey && !state.surface.recoveryProtected || state.surface.recoveryAcknowledged)) return;
     const key = state.surface.recoveryBackupKey || records[0]?.key || null;
-    const panel = el('section', { id: 'egd-desk-recovery', role: 'region', 'aria-label': 'Desk 복구 기록', data: { testid: 'desk-recovery', backupKey: key || '' } },
-      el('strong', {}, '이전 Desk 복구 기록'),
+    const panel = el('section', { id: 'egd-desk-recovery', role: 'region', 'aria-label': '책상 복구 기록', data: { testid: 'desk-recovery', backupKey: key || '' } },
+      el('strong', {}, '이전 책상 복구 기록'),
       el('p', {}, state.surface.recoveryProtected
         ? '원본을 별도로 저장하지 못했습니다. 저장 공간을 확인한 뒤 다시 시도해 주세요.'
         : '이전 기록 원본을 별도로 보존했습니다. 지금 열어 둔 작업은 자동으로 저장됩니다.'),
@@ -50017,10 +50017,10 @@
     const toolbar = card?.querySelector?.('.egd-card-toolbar');
     if (!toolbar || toolbar.querySelector('.egd-first-run-desk')) return;
     toolbar.append(el('button', {
-      type: 'button', class: 'egd-first-run-desk', title: 'Desk 시작 — 열어 둔 웹페이지는 그대로 남습니다',
+      type: 'button', class: 'egd-first-run-desk', title: '책상 시작 · 열어 둔 웹페이지는 그대로 남습니다',
       data: { testid: 'first-run-desk-entry' },
       onclick: (ev) => { ev.stopPropagation(); enterLocalDesk(); },
-    }, deskIcon('desk'), el('span', {}, 'Desk')));
+    }, deskIcon('desk'), el('span', {}, '책상')));
     if (typeof syncDeskRevealEntryButton === 'function') syncDeskRevealEntryButton(card); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 

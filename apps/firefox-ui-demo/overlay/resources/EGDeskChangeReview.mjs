@@ -36,6 +36,7 @@ export const CHANGE_REVIEW_LIMITS = Object.freeze({
 })
 
 const MINUS = '−'
+const CSS_PREFIX = 'egdesk-change-review'
 
 function utf8Bytes(text) {
   let bytes = 0
@@ -216,10 +217,10 @@ const CHANGE_LABELS = Object.freeze({ add: '새 파일', update: '수정', delet
 const REASON_NOTES = Object.freeze({
   unavailable: '이 파일을 지금 읽을 수 없어 검토할 수 없습니다.',
   'edited-after-agent': 'Agent가 만든 뒤 내용이 바뀌어 삭제를 제안하지 않습니다.',
-  'restore-not-available': '지운 파일은 여기서 되살리지 않습니다.',
-  'deleted-gone': '이 경로에 파일이 없는 것을 다시 확인했습니다. 지운 파일은 여기서 되살리지 않습니다.',
-  'deleted-present': '같은 경로에 파일이 다시 있습니다. 지금 파일은 Agent가 지운 내용과 다를 수 있어 여기서 고치지 않습니다.',
-  'deleted-unknown': '이 경로를 다시 확인하지 못했습니다. 지운 파일은 여기서 되살리지 않습니다.',
+  'restore-not-available': '삭제한 파일은 여기서 되살리지 않습니다.',
+  'deleted-gone': '이 경로에 파일이 없는 것을 다시 확인했습니다. 삭제한 파일은 여기서 되살리지 않습니다.',
+  'deleted-present': '같은 경로에 파일이 다시 있습니다. 지금 파일은 Agent가 삭제한 내용과 다를 수 있어 여기서 고치지 않습니다.',
+  'deleted-unknown': '이 경로를 다시 확인하지 못했습니다. 삭제한 파일은 여기서 되살리지 않습니다.',
   drifted: 'Agent가 고친 뒤 파일이 또 바뀌어 덩어리를 찾지 못했습니다.',
   'no-changes': '되돌릴 변경이 없습니다.',
 })
@@ -384,7 +385,7 @@ export function createChangeReview({ document, service, rootId, changes = [], al
         confirm.setAttribute('role', 'group')
         confirm.setAttribute('aria-label', '파일 삭제 확인')
         confirm.append(
-          el(document, 'p', 'egdesk-change-review-delete-question', 'Agent가 만든 그대로인 이 파일을 지울까요?'),
+          el(document, 'p', `${CSS_PREFIX}-delete-question`, 'Agent가 만든 그대로인 이 파일을 삭제할까요?'),
           makeButton(document, '삭제', 'egdesk-change-review-delete-yes', () => act(() => deleteFile(index))),
           makeButton(document, '취소', 'egdesk-change-review-delete-no', () => { file.confirmDelete = false; rerender(index); announce('삭제하지 않았습니다.') }))
         node.append(confirm)

@@ -372,7 +372,7 @@ export function createEGDeskHostActivityView({ document } = {}) {
     return node;
   };
   const element = make('section', 'egd-host-activity', undefined, 'host-activity');
-  element.setAttribute('aria-label', 'Desk 밖 조작');
+  element.setAttribute('aria-label', 'EG-Desk 밖 조작');
   let listeners = [];
   const clear = () => {
     for (const [node, listener] of listeners) node.removeEventListener('click', listener);

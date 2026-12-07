@@ -82,10 +82,10 @@ test('every state that asks for attention keeps its row', () => {
 });
 
 test('the short words are one constant and only the range-not-confirmed fact takes them', () => {
-  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 PC에 있는 대화만 표시됩니다');
-  assert.doesNotMatch(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, /—/);
-  assert.equal(view.split('이 PC에 있는 대화만 표시됩니다').length, 2, 'said once in the view model');
-  assert.doesNotMatch(js, /이 PC에 있는 대화만 표시됩니다/, 'the surface takes it from the constant');
+  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 컴퓨터에 있는 대화만 표시됩니다');
+  assert.doesNotMatch(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, /\u2014/);
+  assert.equal(view.split('이 컴퓨터에 있는 대화만 표시됩니다').length, 2, 'said once in the view model');
+  assert.doesNotMatch(js, /이 컴퓨터에 있는 대화만 표시됩니다/, 'the surface takes it from the constant');
   const rest = (coverage, designOn = true) => ChatStatusView.localHistoryOnlyRest({ designOn, coverage });
   assert.deepEqual(rest({ status: 'unknown', reasons: [] }), { rest: 'local-only', text: ChatStatusView.LOCAL_HISTORY_ONLY_TEXT });
   assert.deepEqual(rest({ status: 'unknown' }), { rest: 'local-only', text: ChatStatusView.LOCAL_HISTORY_ONLY_TEXT });
@@ -101,7 +101,7 @@ function helpers(on) {
   return new Function('designVirtualWatch', 'ChatStatusView', `${src}\nreturn { restLocalHistoryCoverage, restRunStatusRow, designLookOn };`)(
     on === undefined ? undefined : { isOn: () => on }, ChatStatusView);
 }
-const FULL = '이 기기에 저장된 기록 · 전체 대화 범위 미확인';
+const FULL = '이 컴퓨터에 저장된 기록 · 전체 대화 범위 미확인';
 const node = (testid, text = '') => { const attrs = {}; return { dataset: { testid }, textContent: text, attrs, setAttribute(k, v) { attrs[k] = v; } }; };
 
 test('look off or unknown: the helpers leave both rows exactly as drawn', () => {
@@ -153,7 +153,7 @@ test('look on: the local-only fact reads short and keeps the full sentence; fail
 test('the render calls are guarded (harness-safe) and sit right after the rows they rest', () => {
   assert.match(js, /표시된 대화는 유지됩니다\.'\)\);\n        if \(typeof restLocalHistoryCoverage === 'function'\) restLocalHistoryCoverage\(conversation, activeThread\);\n(?:        if \(typeof markHistoryGap === 'function'\) markHistoryGap\(conversation, activeThread\);\n)?        if \(codex\.localHistoryStatus === 'error'/);
   assert.match(js, /codexActivityButtonLabel\(run\)\)\)\);\n        if \(typeof restRunStatusRow === 'function'\) restRunStatusRow\(conversation, \{ quiet: statusQuiet, status, bindingHeld: !!bindingHeld,/);
-  assert.equal(js.split("'이 기기에 저장된 기록 · 전체 대화 범위 미확인'").length, 2, 'the look-off words are unchanged');
+  assert.equal(js.split("'이 컴퓨터에 저장된 기록 · 전체 대화 범위 미확인'").length, 2, 'the look-off words are unchanged');
   assert.equal(js.split("return '응답 완료';").length, 2);
 });
 

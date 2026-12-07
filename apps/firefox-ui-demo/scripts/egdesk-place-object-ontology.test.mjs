@@ -553,8 +553,8 @@ test('W8 runtime ON syncs Board places, preserves Desk Principle 5, draws 1:N re
   // 1. Board place kinds & quiet topics (no nested boxes)
   assert.equal(rt.regionA.dataset.egdPlaceKind, 'personal');
   assert.equal(rt.regionB.dataset.egdPlaceKind, 'shared');
-  assert.equal(rt.regionA.querySelector('.egd-board-place-kind')?.textContent, '개인 작업실');
-  assert.equal(rt.regionB.querySelector('.egd-board-place-kind')?.textContent, '공유 Board');
+  assert.equal(rt.regionA.querySelector('.egd-board-place-kind')?.textContent, '개인 보드');
+  assert.equal(rt.regionB.querySelector('.egd-board-place-kind')?.textContent, '공유 보드');
   assert.match(rt.regionA.querySelector('.egd-board-place-topics')?.textContent || '', /회사 서버/);
 
   // 2. Desk Principle 5: unaffiliated card sitting over region A stays unaffiliated

@@ -84,7 +84,7 @@ test('the accessible name stays: the lock keeps "보안 연결" in title, the wo
 test('facts stay visible: not secure, local, internal, other pages and loading match nothing', () => {
   const shown = [
     ['http://example.com/', false, '보안되지 않음', 'alert'],
-    ['file:///tmp/a.html', false, '이 PC', 'file'],
+    ['file:///tmp/a.html', false, '이 컴퓨터', 'file'],
     ['about:neterror?e=nssFailure2&u=https%3A//expired.badssl.com/', false, 'Firefox', 'browser'],
     ['about:certerror?u=https%3A//self-signed.badssl.com/', false, 'Firefox', 'browser'],
     ['view-source:https://example.com/', false, '사이트', 'browser'],
@@ -118,6 +118,7 @@ test('look off: nothing outside the block changed (stylesheet before the block, 
   assert.equal(chrome(js), chrome(baseFile('overlay/JS/eg-desk-surface.uc.js')), 'the code that writes the words and the lock is the base code');
   assert.equal(BROWSER_LOADING_LABEL, '불러오는 중…');
   const curChrome = readFileSync(path.join(appDir, 'overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'utf8')
-    .replace("import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';\n\nexport const BROWSER_LOADING_LABEL = COMMON_STATUS_COPY.loading;", "export const BROWSER_LOADING_LABEL = '불러오는 중';");
-  assert.equal(curChrome, baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model differs from base only in D5-6 BROWSER_LOADING_LABEL');
+    .replace("import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';\n\nexport const BROWSER_LOADING_LABEL = COMMON_STATUS_COPY.loading;", "export const BROWSER_LOADING_LABEL = '불러오는 중';")
+    .replace("  local: '이 컴퓨터',", "  local: '이 PC',");
+  assert.equal(curChrome, baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model differs from base only in D5-6 BROWSER_LOADING_LABEL and D2-7 local label');
 });

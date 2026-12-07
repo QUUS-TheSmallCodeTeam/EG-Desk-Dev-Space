@@ -49,8 +49,8 @@ test('a day line opens the conversation and every change of date, and nothing el
 
 test('room kinds read Agent DM and Board Thread; provider names are not kind words', () => {
   assert.deepEqual({ ...View.threadKindView('dm') }, { kind: 'dm', label: 'Agent DM', createLabel: '새 Agent DM', title: 'Agent 하나와 나누는 개인 대화' });
-  assert.equal(View.threadKindView('group').label, 'Board Thread');
-  assert.equal(View.threadKindView('group').createLabel, '새 Board Thread');
+  assert.equal(View.threadKindView('group').label, '보드 스레드');
+  assert.equal(View.threadKindView('group').createLabel, '새 보드 스레드');
   assert.equal(View.threadKindView(undefined).kind, 'dm', 'an unknown room reads as a DM, as the surface already treats it');
   for (const kind of ['dm', 'group']) assert.doesNotMatch(Object.values(View.threadKindView(kind)).join(' '), /Codex|Claude/);
 });
@@ -113,7 +113,7 @@ test('the surface draws the day line, kind badge and new-message button from the
   assert.deepEqual(dm.dataset, { testid: 'chat-thread-kind', kind: 'dm' });
   const board = api.buildCodexThreadKindBadge({ type: 'group' });
   assert.equal(board.className, 'egd-codex-thread-kind egd-codex-thread-kind-group');
-  assert.deepEqual(board.children, ['Board Thread']);
+  assert.deepEqual(board.children, ['보드 스레드']);
 
   let pressed = 0;
   const button = api.buildCodexNewMessageButton(() => { pressed += 1; });
@@ -203,7 +203,7 @@ test('both Chat heads and every room row carry the kind badge; DM words name the
   assert.equal(meta.dm.label, 'Agent DM');
   assert.equal(meta.dm.longLabel, 'Agent DM');
   assert.equal(meta.dm.createTitle, '새 Agent DM');
-  assert.equal(meta.group.longLabel, 'Board Thread');
+  assert.equal(meta.group.longLabel, '보드 스레드');
   assert.doesNotMatch(source, /새 Codex 대화|'Codex 대화'/);
   assert.match(source, /class: 'egd-codex-thread-home-new',\n\s*title: '새 Agent DM',\n\s*'aria-label': '새 Agent DM',/, 'the list + button names what it opens');
   assert.match(source, /'aria-label': '이전 내용을 가져오지 않고 새 방 열기',\s*data: \{ testid: 'chat-new-unbound-room' \}/);

@@ -41,16 +41,16 @@ test('D1 (Option A): declarative 합니다체, polite ~해 주세요 & prompts, 
   assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.speechHintAttachText, '필요하면 자료를 바로 고를 수 있습니다');
   assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.speechHintProjectText, '필요하면 실행 프로젝트를 바로 고를 수 있습니다');
   assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.speechHintBothText, '자료나 실행 프로젝트를 바로 고를 수 있습니다');
-  assert.equal(ChatState.CONTEXT_CONSENT_TEXT, '로그인된 페이지·Browser 내용입니다. 직접 확인한 뒤 붙여 주세요.');
+  assert.equal(ChatState.CONTEXT_CONSENT_TEXT, '로그인된 페이지·브라우저 내용입니다. 직접 확인한 뒤 붙여 주세요.');
   assert.deepEqual(ChatState.CONTEXT_EXCLUSION_TEXT, {
     otherAccount: '다른 계정의 자료라 붙일 수 없습니다',
     noPermission: '읽을 권한이 없는 자료입니다',
     default: '지금은 붙일 수 없는 자료입니다',
   });
   assert.equal(ChatState.contextResolverErrorText('RESOLUTION_EXPIRED'), '자료 추천이 오래되어 새로 불러왔습니다. 추천을 확인한 뒤 다시 보내 주세요.');
-  assert.equal(ChatState.contextResolverErrorText('CONTEXT_LOOPBACK_REQUIRED'), '이 기기의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.');
-  assert.equal(BoardMembership.NO_OPEN_BOARD_LABEL, '열린 Board가 없습니다');
-  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 PC에 있는 대화만 표시됩니다');
+  assert.equal(ChatState.contextResolverErrorText('CONTEXT_LOOPBACK_REQUIRED'), '이 컴퓨터의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.');
+  assert.equal(BoardMembership.NO_OPEN_BOARD_LABEL, '열린 보드가 없습니다');
+  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 컴퓨터에 있는 대화만 표시됩니다');
   assert.equal(MembrainOntology.MEMBRAIN_FAIL_TEXT.line, '기억하려 했지만 남기지 못했습니다');
   assert.equal(MembrainOntology.MEMBRAIN_UNSURE_TEXT.line, '기억할 내용인지 확실하지 않아 남기지 않았습니다');
   assert.equal(MembrainOntology.RUN_PROJECT_TALK_TEXT.receipt('app'), '이 요청은 app에서 실행합니다');
@@ -61,7 +61,7 @@ test('D1 (Option A): declarative 합니다체, polite ~해 주세요 & prompts, 
   assert.equal(FileView.BOARD_PROJECT_SELECT_REQUIRED_TEXT, '프로젝트를 연결할 보드를 먼저 선택해 주세요.');
   assert.equal(ChatState.claudeContextSendErrorText('CLAUDE_CONTEXT_UNSUPPORTED'), '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.');
   assert.equal(ChatState.ANTIGRAVITY_UI_TEXT.contextUnsupported, '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.');
-  assert.match(read('overlay/resources/EGDeskJointPresentation.sys.mjs'), /책상 전체를 정돈해 주세요/);
+  assert.match(read('overlay/resources/EGDeskJointPresentation.sys.mjs'), /책상 전체를 정리해 주세요/);
 
   // D1-3: W12 onboarding & W10 briefing parallel forms
   assert.equal(FirstRun.FIRST_RUN_CALM_ONBOARDING_COPY.emptyCue.search, '다른 검색어를 입력하거나 ⌘K로 요청해 보세요');
@@ -70,8 +70,8 @@ test('D1 (Option A): declarative 합니다체, polite ~해 주세요 & prompts, 
 
   // D1-4: periods, unicode ellipsis, middle-dot separators
   assert.equal(LeftRail.boardListEmptyState({ total: 1, query: 'abc' }).message, '검색 결과가 없습니다');
-  assert.equal(SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY.switcherSearchPlaceholder, '장소 찾기…');
-  assert.equal(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.ontology.heading, '세계 · 온톨로지 디버그');
+  assert.equal(SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY.switcherSearchPlaceholder, '보드 검색…');
+  assert.equal(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.ontology.heading, '온톨로지 진단');
   assert.equal(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.context.heading, '실행 맥락 · 결정 트레이스');
   assert.equal(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.diagnostics.heading, '복구 · 브리지 진단');
   assert.equal(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.diagnostics.connectionHeading, '브리지 연결 · 스키마');
@@ -151,8 +151,8 @@ test('D5 (Option A): drifted copy unified into single constants', () => {
   assert.equal(ViewportExtras.returnButtonView(false).title, ViewportExtras.RETURN_BUTTON_COPY.disabledTitle);
   assert.equal(ViewportExtras.RETURN_BUTTON_COPY.disabledTitle.includes('\u2014'), false);
 
-  // D5-2 (keeping D2-1 Board untouched)
-  assert.equal(SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY.switcherSave, '현재 Board 저장');
+  // D5-2 (now aligned with D2-1 보드)
+  assert.equal(SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY.switcherSave, '현재 보드 저장');
   assert.equal(read('overlay/JS/eg-desk-surface.uc.js').includes('선택한 Board 저장'), false);
 
   // D5-3
@@ -178,19 +178,19 @@ test('D5 (Option A): drifted copy unified into single constants', () => {
   assert.equal(ProcedureView.COPY.listLoading, '불러오는 중…');
 });
 
-test('D2 and D3 scope guard: none of the deferred D2/D3 terms were altered', () => {
-  // D2 untouched
-  assert.equal(DockLayout.DOCK_OPEN_ITEMS.find(i => i.id === 'browser').label, 'Browser');
-  assert.equal(DockLayout.DOCK_CLOSE_ITEMS[0].label, '선택한 창 닫기');
-  assert.equal(BriefingFlow.CANVAS_ANSWER_BRIEFING_COPY.cardKindLabels.browser, '웹');
-  assert.equal(MaximizeHud.presentationBadge('Card', 'maximized').name, '창');
-  assert.equal(SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY.switcherTitle, '장소');
+test('D2 and D3 adopted Option A terms (Z-C5b)', () => {
+  // D2 adopted
+  assert.equal(DockLayout.DOCK_OPEN_ITEMS.find(i => i.id === 'browser').label, '브라우저');
+  assert.equal(DockLayout.DOCK_CLOSE_ITEMS[0].label, '선택한 카드 닫기');
+  assert.equal(BriefingFlow.CANVAS_ANSWER_BRIEFING_COPY.cardKindLabels.browser, '브라우저');
+  assert.equal(MaximizeHud.presentationBadge('Card', 'maximized').name, '카드');
+  assert.equal(SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY.switcherTitle, '보드');
 
-  // D3 untouched
-  assert.equal(DockLayout.DOCK_NEW_CARD_ITEMS.find(i => i.id === 'ontology').label, '온톨로지');
-  assert.equal(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.drawerTitle, '통합 디버그 서랍');
-  assert.equal(BriefingFlow.CANVAS_ANSWER_BRIEFING_COPY.jumpBackLabel, '출발 시점으로');
-  assert.equal(RestoreCard.RESTORE_CARD_TEXT.identityMissing, '원래 로그인 공간을 찾지 못해, 다른 공간으로 대신 열지 않았습니다.');
-  assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.toggleCloseTitle, '수동 도구 접기 (Alt+.)');
-  assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.speechHintAttachAction, '자료 고르기');
+  // D3 adopted
+  assert.equal(DockLayout.DOCK_NEW_CARD_ITEMS.find(i => i.id === 'ontology').label, '기억 지도');
+  assert.equal(DebugInspector.UNIFIED_DEBUG_DRAWER_COPY.drawerTitle, '진단 서랍');
+  assert.equal(BriefingFlow.CANVAS_ANSWER_BRIEFING_COPY.jumpBackLabel, '출발 위치로');
+  assert.equal(RestoreCard.RESTORE_CARD_TEXT.identityMissing, '원래 분리 환경을 찾지 못해, 다른 환경으로 대신 열지 않았습니다.');
+  assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.toggleCloseTitle, '첨부 · 실행 프로젝트 접기 (Alt+.)');
+  assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.speechHintAttachAction, '자료 첨부');
 });
