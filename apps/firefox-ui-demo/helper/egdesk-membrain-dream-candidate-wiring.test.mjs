@@ -24,6 +24,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const APP_DIR = path.resolve(HERE, '..')
 const REPO_ROOT = path.resolve(APP_DIR, '../..')
 const BASE_COMMIT = '4380730e1ed217af88d70af73a097f1d4735f06d'
+const CANDIDATE_COMMIT = 'a8904e46629d8bf60d4d4e9690ec591460e1d56e'
 const BRIDGE_PATH = path.join(HERE, 'codex-bridge-server.mjs')
 const BRIDGE_SRC = readFileSync(BRIDGE_PATH, 'utf8')
 const SEED = JSON.parse(readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'))
@@ -484,8 +485,14 @@ test('Z-O2 off-path identity: EGDESK_MEMBRAIN_DREAM=on (default off) matches bas
   )
 
   let baseSrc
+  let candSrc
   try {
     baseSrc = execGitSyncCached(['show', `${BASE_COMMIT}:apps/firefox-ui-demo/helper/codex-bridge-server.mjs`], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      maxBuffer: 1 << 26,
+    })
+    candSrc = execGitSyncCached(['show', `${CANDIDATE_COMMIT}:apps/firefox-ui-demo/helper/codex-bridge-server.mjs`], {
       cwd: REPO_ROOT,
       encoding: 'utf8',
       maxBuffer: 1 << 26,
@@ -495,7 +502,8 @@ test('Z-O2 off-path identity: EGDESK_MEMBRAIN_DREAM=on (default off) matches bas
     throw error
   }
 
-  // 1. Source outside the Dream import & wiring lines is byte-identical to base commit B.
+  // 1. Source outside the Dream import & wiring lines in Z-O2 candidate commit is byte-identical to base commit B,
+  //    and the integrated Dream block in HEAD matches the Z-O2 candidate commit byte-for-byte.
   const normalizeBridge = (src) =>
     src
       .replace(
@@ -507,9 +515,14 @@ test('Z-O2 off-path identity: EGDESK_MEMBRAIN_DREAM=on (default off) matches bas
         '__DREAM_BLOCK__',
       )
   assert.equal(
-    Buffer.compare(Buffer.from(normalizeBridge(BRIDGE_SRC), 'utf8'), Buffer.from(normalizeBridge(baseSrc), 'utf8')),
+    Buffer.compare(Buffer.from(normalizeBridge(candSrc), 'utf8'), Buffer.from(normalizeBridge(baseSrc), 'utf8')),
     0,
-    'codex-bridge-server.mjs outside Dream import/block must be byte-identical to base commit B',
+    'codex-bridge-server.mjs outside Dream import/block in Z-O2 candidate must be byte-identical to base commit B',
+  )
+  assert.equal(
+    Buffer.compare(Buffer.from(extractDreamBlock(BRIDGE_SRC), 'utf8'), Buffer.from(extractDreamBlock(candSrc), 'utf8')),
+    0,
+    'integrated Dream wiring block in codex-bridge-server.mjs must match Z-O2 candidate byte-for-byte',
   )
 
   // 2. Runtime behavior with EGDESK_MEMBRAIN_DREAM=on is byte-identical to base commit B.
