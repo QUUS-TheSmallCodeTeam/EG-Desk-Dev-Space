@@ -15,7 +15,7 @@ export const BROWSER_GRANT_PATHS = Object.freeze({
   interact: Object.freeze({ where: 'Browser 카드 툴바 ⋯ 메뉴', testid: 'browser-menu', menuLabel: 'Browser 더보기', item: 'Chat 조작 허용', notice: '이 대화의 조작 대상으로 허용됨', chip: '이번 Chat 조작 허용', needs: ['active_conversation', 'loaded_page', 'card_binding_current'], engines: Object.freeze(['codex', 'claude (capability claude-browser)']) }),
   observe: Object.freeze({ where: 'Browser 카드 툴바 ⋯ 메뉴, 또는 대화 카드의 + 첨부 창', item: 'Chat에 읽기 첨부', notice: '이번 Chat 읽기 자료로 선택됨' }),
   revoke: Object.freeze({ where: 'Browser 카드 툴바 ⋯ 메뉴', testid: 'browser-grant-revoke', item: '조작 허용 해제', notice: '이 대화의 조작 허용을 끝냄' }),
-  claudeRefusal: Object.freeze({ code: 'CLAUDE_CONTEXT_UNSUPPORTED', text: '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.' }),
+  claudeRefusal: Object.freeze({ code: 'CLAUDE_CONTEXT_UNSUPPORTED', text: '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.' }),
 })
 
 /** The closed hint a page tool gives when the Card is not granted the way it needs (the engine words it for the person; the labels are the screen's own). */

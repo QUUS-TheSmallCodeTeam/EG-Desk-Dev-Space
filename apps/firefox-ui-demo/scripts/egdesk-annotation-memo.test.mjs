@@ -2018,7 +2018,7 @@ test('memo ask by talk (flag on): @이름 sends to that Agent with the picker hi
   assert.match(r.sends[0].body.message, /질문: @Mina 이 메모를 한 줄로 요약해줘\.$/);
   assert.equal(r.memo.root._memoRecord.asks.length, 1);
   assert.deepEqual([r.memo.root._memoRecord.asks[0].agentId, r.memo.root._memoRecord.asks[0].status], ['mina', 'pending']);
-  assert.deepEqual([r.receipt.textContent, r.receipt.hidden], ['Mina에게 물었어요', false]);
+  assert.deepEqual([r.receipt.textContent, r.receipt.hidden], ['Mina에게 물었습니다', false]);
   assert.equal(r.memo.questionInput.value, '', 'an accepted question leaves the field');
 });
 
@@ -2029,7 +2029,7 @@ test('memo ask by talk (flag on): a name that is no Agent goes to the default Ag
   assert.equal(r.sends.length, 1);
   assert.equal(r.sends[0].body.agentProfile.id, 'rio');
   assert.equal(r.memo.root._memoRecord.asks[0].agentId, 'rio');
-  assert.deepEqual([r.receipt.textContent, r.receipt.hidden], ['Rio에게 물었어요', false]);
+  assert.deepEqual([r.receipt.textContent, r.receipt.hidden], ['Rio에게 물었습니다', false]);
 });
 
 test('memo ask by talk (flag off): the picker decides, a picker that no longer shows the Agent still refuses, no receipt', async () => {

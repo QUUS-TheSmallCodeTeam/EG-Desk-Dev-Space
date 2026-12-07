@@ -12,11 +12,11 @@ const draw = (run, flag = true) => { const nodes = []; env.bridge({ capabilities
 test('actual bridge events through chat reducer and renderer: one quiet status, known retry only, no stop clone; clears on first answer text', async t => {
   const w = await scenario(t, undefined, { engineWaitStatus: true }), state = ChatState.createChatProtocolState(); let i=0, run
   const drain = () => { for (;i<w.events.length;i++) run = ChatState.reduceChatEvent(state,w.events[i]) || run; return run }
-  assert.deepEqual(draw(drain()), []); w.advance(60000); let nodes = draw(drain()); assert.equal(nodes.length,1); assert.equal(nodes[0].attrs.role,'status'); assert.equal(nodes[0].attrs.data.runId,'t1'); assert.equal(nodes[0].text,'엔진 응답을 기다리고 있어요.'); assert.equal(nodes[0].tag,'p')
-  await w.notify('error',{ error:{message:'Selected model is at capacity. Try again in 337s'} }); const retryEvent=w.events.at(-1); nodes=draw(drain()); assert.equal(nodes[0].text,'선택한 모델이 혼잡해 응답을 기다리고 있어요. 엔진이 알린 재시도 대기 시간: 337초'); const old=w.chat.snapshot('c1')
+  assert.deepEqual(draw(drain()), []); w.advance(60000); let nodes = draw(drain()); assert.equal(nodes.length,1); assert.equal(nodes[0].attrs.role,'status'); assert.equal(nodes[0].attrs.data.runId,'t1'); assert.equal(nodes[0].text,'엔진 응답을 기다리고 있습니다.'); assert.equal(nodes[0].tag,'p')
+  await w.notify('error',{ error:{message:'Selected model is at capacity. Try again in 337s'} }); const retryEvent=w.events.at(-1); nodes=draw(drain()); assert.equal(nodes[0].text,'선택한 모델이 혼잡해 응답을 기다리고 있습니다. 엔진이 알린 재시도 대기 시간: 337초'); const old=w.chat.snapshot('c1')
   const reconnect=ChatState.createChatProtocolState(); assert.equal(draw(ChatState.mergeChatSnapshot(reconnect,old,'ui')[0])[0].text,nodes[0].text)
   assert.deepEqual(draw(run,false),[]); look=false; assert.deepEqual(draw(run),[]); look=true
-  await w.notify('error',{ error:{message:'Too Many Requests'} }); assert.equal(draw(drain())[0].text,'요청이 많아 엔진 응답을 기다리고 있어요.')
+  await w.notify('error',{ error:{message:'Too Many Requests'} }); assert.equal(draw(drain())[0].text,'요청이 많아 엔진 응답을 기다리고 있습니다.')
   await w.notify('item/started', { item: { id:'a',type:'agentMessage',phase:'final_answer',text:'answer' } }); assert.deepEqual(draw(drain()),[]); assert.equal(ChatState.reduceChatEvent(state,retryEvent),null); assert.deepEqual(draw(ChatState.mergeChatSnapshot(state,old,'ui')[0]),[])
 })
 test('hooks for both current and other Board runs; pinned first line intact; only existing look accessor used', () => {

@@ -26,7 +26,7 @@ export const CANVAS_ANSWER_BRIEFING_COPY = Object.freeze({
   rowLabel: '근거 카드 단계 보기',
   askAction: '이 부분 물어보기',
   jumpBackLabel: '출발 시점으로',
-  jumpBackTitle: '브리핑을 시작하기 전에 보던 자리로 돌아가기',
+  jumpBackTitle: '브리핑을 시작하기 전에 보던 자리로 돌아갑니다',
   closeLabel: '닫기',
   closeTitle: '브리핑과 현장 주석을 모두 닫습니다',
   interruptedStatus: '사용자 조작으로 브리핑 이동을 멈췄습니다',

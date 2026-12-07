@@ -115,7 +115,7 @@ const el = (tag, props = {}, ...children) => node(tag, props, children);
 const find = (root, cls) => { const out = []; (function walk(n) { if (typeof n === 'string') return; if (String(n.props.class || '').split(' ').includes(cls)) out.push(n); n.children.forEach(walk); })(root); return out; };
 const shape = n => typeof n === 'string' ? n : { tag: n.tag, props: Object.fromEntries(Object.entries(n.props).filter(([, value]) => typeof value !== 'function')), text: n._text, children: n.children.map(shape) };
 const rowsView = { rows: [{ ref: 'egd-file-card-2', mode: 'pick', label: '보고서.md', reasonText: '지금 Board에 있는 카드', picked: false }], pickedRefs: [], bulkRefs: ['egd-file-card-2'], boardText: '지금 Board · 물류 Board' };
-const fakeChat = { chatThreadEngineId: () => 'codex', contextSuggestionRows: () => rowsView, CONTEXT_SUGGEST_TITLE: Chat.CONTEXT_SUGGEST_TITLE, contextSuggestRestTitle: Chat.contextSuggestRestTitle };
+const fakeChat = { chatThreadEngineId: () => 'codex', contextSuggestionRows: () => rowsView, CONTEXT_SUGGEST_TITLE: Chat.CONTEXT_SUGGEST_TITLE, contextSuggestRestTitle: Chat.contextSuggestRestTitle, CONTEXT_SUGGEST_UI_COPY: Chat.CONTEXT_SUGGEST_UI_COPY };
 const render = (source, { watch, collapsed = true, calls = [] } = {}) => {
   const names = ['state', 'el', 'ChatState', 'document', 'contextCandidateLabel', 'contextBoardTitle', ...(watch === undefined ? [] : ['designVirtualWatch'])];
   const build = new Function(...names, `${fnSource(source)}\nreturn buildContextSuggestions;`)(
@@ -159,8 +159,12 @@ test('look off (or no watcher): the head is the question and the count, the same
   }
   const baseJs = baseFile('overlay/JS/eg-desk-surface.uc.js');
   if (baseJs !== null) {
+    const normalizeD1Copy = value => typeof value === 'string'
+      ? value.replaceAll('되돌릴 수 있어요', '되돌릴 수 있습니다').replaceAll('고른 자료만 붙어요', '고른 자료만 붙습니다').replaceAll('빼고 붙여요', '빼고 붙입니다')
+      : Array.isArray(value) ? value.map(normalizeD1Copy)
+        : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeD1Copy(v)])) : value;
     for (const collapsed of [true, false]) {
-      assert.deepEqual(shape(render(js, { watch: { isOn: () => false }, collapsed })), shape(render(baseJs, { collapsed })), `collapsed ${collapsed}`);
+      assert.deepEqual(shape(render(js, { watch: { isOn: () => false }, collapsed })), normalizeD1Copy(shape(render(baseJs, { collapsed }))), `collapsed ${collapsed}`);
     }
     // Outside the suggestion head nothing in the surface changed.
     const cut = source => source.replace(fnSource(source), '');

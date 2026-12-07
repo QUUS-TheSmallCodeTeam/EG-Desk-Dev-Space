@@ -10,7 +10,7 @@ import {describeSpatialObservation} from './EGDeskJointSpatialLabels.sys.mjs';
 import {boardCardAction, boardMaterials, createBoardStructure} from './EGDeskJointBoardStructure.sys.mjs';
 import {createJointPresence, createShareStore, projectionPresence} from './EGDeskJointPresence.sys.mjs';
 const errors = {'invalid-app':'승인된 앱과 40자 이내의 항목 번호를 확인하세요.','app-unavailable':'팀 앱에 연결할 수 없습니다. 변경은 반영되지 않았습니다.','app-interrupted':'권한 또는 연결이 바뀌어 변경을 마치지 않았습니다. 현재 상태를 확인하세요.','app-busy':'이 항목의 다른 변경이 진행 중입니다.','invalid-transition':'현재 상태에서는 선택할 수 없는 변경입니다.',cycle:'서로를 기다리는 순환 관계는 만들 수 없습니다.',
-  'invalid-address': 'HTTPS 주소 또는 이 컴퓨터의 loopback 주소를 입력하세요.',
+  'invalid-address': 'HTTPS 주소 또는 이 컴퓨터의 로컬 주소(localhost)를 입력해 주세요.',
   'invalid-key': '협업 서비스에서 발급한 계정 키를 입력하세요.',
   authentication: '키가 유효하지 않습니다. 다시 연결하세요.',
   unconfirmed: '서비스 연결을 확인하지 못했습니다. 공유 화면을 숨겼습니다. 쓰기 결과는 동기화 후 확인하세요.',

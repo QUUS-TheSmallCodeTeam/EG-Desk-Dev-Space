@@ -1271,7 +1271,7 @@ test('IDE does not create a card when attachment cannot be read back as the same
 test('IDE with no selected Board only gives the existing notice and creates or connects nothing', async t => {
   const h = await cardFixture(t); h.setTarget(null);
   assert.deepEqual(await h.openIde(), { status: 'no-board' });
-  assert.deepEqual(h.notices, ['프로젝트를 연결할 보드를 먼저 선택하세요.']);
+  assert.deepEqual(h.notices, ['프로젝트를 연결할 보드를 먼저 선택해 주세요.']);
   assert.deepEqual(h.calls, []); assert.equal(h.pickerCalls(), 0); assert.equal(h.document.body.children.length, 0);
   assert.deepEqual(h.runs, []); assert.deepEqual(h.terminalOptions, []);
 });

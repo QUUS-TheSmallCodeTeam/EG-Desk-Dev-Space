@@ -13,7 +13,7 @@
 import { addProjectionMember, removeProjectionMember, regionDropSuggestion } from './EGDeskCanvasLayout.sys.mjs';
 import { planBoardProjection } from './EGDeskSurfaceState.sys.mjs';
 
-export const NO_OPEN_BOARD_LABEL = '열린 Board가 없어요';
+export const NO_OPEN_BOARD_LABEL = '열린 Board가 없습니다';
 
 const projectionList = projections => Array.isArray(projections)
   ? projections.filter(item => item?.id != null)

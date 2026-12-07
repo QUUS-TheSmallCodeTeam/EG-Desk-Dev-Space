@@ -5,14 +5,16 @@
 // A sensitive parameter is never shown with a value and never goes into the message.
 // All visible words are PROPOSALS (the owner confirms them) and live in COPY below, in one place.
 
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+
 export const COPY = Object.freeze({
   saveButton: '절차로 저장',
   saveButtonTitle: '이 브라우저 작업을 다시 쓸 수 있는 절차로 저장',
   toolbarButton: '절차',
   toolbarTitle: '저장한 절차 보기',
   listTitle: '저장한 절차',
-  listEmpty: '저장한 절차가 없습니다. 브라우저 작업 뒤에 "절차로 저장"을 눌러 만들 수 있어요.',
-  listLoading: '불러오는 중…',
+  listEmpty: '저장한 절차가 없습니다. 브라우저 작업 뒤에 \'절차로 저장\'을 눌러 만들 수 있습니다.',
+  listLoading: COMMON_STATUS_COPY.loading,
   recentTitle: '최근 실행',
   recentEmpty: '최근 14일 안에 절차로 저장할 수 있는 브라우저 작업이 없습니다.',
   recentSave: '절차로 저장',
@@ -43,10 +45,10 @@ export const COPY = Object.freeze({
   stepCount: (n) => `${n}단계`,
   today: '오늘',
   capturing: '단계를 정리하는 중…',
-  captureFailed: '절차로 만들지 못했습니다',
-  saveFailed: '저장하지 못했습니다',
-  deleteFailed: '삭제하지 못했습니다',
-  loadFailed: '불러오지 못했습니다',
+  captureFailed: '절차로 만들지 못했습니다.',
+  saveFailed: '저장하지 못했습니다.',
+  deleteFailed: '삭제하지 못했습니다.',
+  loadFailed: '불러오지 못했습니다.',
   runSent: '실행 요청을 채팅으로 보냈습니다.',
   runBusy: '채팅이 작업 중이라 지금은 실행을 보내지 않았습니다.',
   runNoRoom: '실행을 보낼 대화를 찾지 못했습니다.',
@@ -57,7 +59,7 @@ export const COPY = Object.freeze({
   msgTooManySteps: (max) => `단계는 ${max}개까지 저장할 수 있습니다.`,
   msgSensitiveDefault: '민감한 값은 저장하지 않습니다.',
   msgParamDropped: (name) => `'${name}' 값은 더 이상 쓰는 단계가 없어 뺐습니다.`,
-  runMessage: (name) => `‘${name}’ 절차를 실행해줘.`,
+  runMessage: (name) => `‘${name}’ 절차를 실행해 주세요.`,
 });
 
 export const PROCEDURE_NAME_MAX = 80;
@@ -282,7 +284,7 @@ export function procedureRunForm(procedure, overrides = {}) {
   return { title: COPY.runTitle, fields, empty: fields.length === 0, emptyText: COPY.runNoParams, runLabel: COPY.run };
 }
 
-/** The chat message that runs a procedure: ‘{name}’ 절차를 실행해줘. {param}: {value}, ...
+/** The chat message that runs a procedure: ‘{name}’ 절차를 실행해 주세요. {param}: {value}, …
  * Sensitive parameters (and empty values) are left out. `values` overrides the defaults. */
 export function procedureRunMessage(procedure, values = {}) {
   const form = procedureRunForm(procedure, values);
@@ -316,7 +318,7 @@ export const TALK_COPY = Object.freeze({
   receiptConfirmOn: (name, revision, n) => `절차 ${name} v${revision}: ${n}단계 앞에서 한 번 묻기`,
   receiptConfirmOff: (name, revision, n) => `절차 ${name} v${revision}: ${n}단계 앞에서 묻지 않기`,
   receiptUndone: (name, revision) => `절차 ${name} v${revision}: 이전 내용으로 되돌림`,
-  askRemove: (name, n, kind) => `절차 ${name}의 ${n}단계는 실행할 때 확인받는 단계(${CONFIRM_KIND_WORDS[kind] || CONFIRM_KIND_WORDS.submit})예요. 정말 뺄까요?`,
+  askRemove: (name, n, kind) => `절차 ${name}의 ${n}단계는 실행할 때 확인받는 단계(${CONFIRM_KIND_WORDS[kind] || CONFIRM_KIND_WORDS.submit})입니다. 정말 뺄까요?`,
   askConfirmOff: (name, n, kind) => `절차 ${name}의 ${n}단계(${CONFIRM_KIND_WORDS[kind] || CONFIRM_KIND_WORDS.submit})를 앞으로 묻지 않고 진행할까요?`,
   askYes: '그렇게 하기',
   askNo: '그대로 두기',

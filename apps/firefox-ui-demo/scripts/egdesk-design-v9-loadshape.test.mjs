@@ -116,8 +116,10 @@ test('the dots move only when motion is allowed; reduced motion leaves them stil
 
 test('the places still write the words and the states the selectors read (the sentence stays in the document)', () => {
   const onto = read('overlay/resources/surface/EGDeskSurfaceOntology.mjs');
-  assert.match(onto, /el\('div', \{ class: 'egd-ontology-loading' \}, '온톨로지 그래프를 불러오는 중\.\.\.'\)/);
-  assert.match(onto, /stage\.appendChild\(el\('div', \{ class: 'egd-ontology-empty' \}, '표시할 composite snapshot이 없습니다\.'\)\)/);
+  assert.match(onto, /loadingGraph: '온톨로지 그래프를 불러오는 중…',/);
+  assert.match(onto, /el\('div', \{ class: 'egd-ontology-loading' \}, ONTOLOGY_SURFACE_COPY\.loadingGraph\)/);
+  assert.match(onto, /emptyGraph: '표시할 내용이 없습니다\.',/);
+  assert.match(onto, /stage\.appendChild\(el\('div', \{ class: 'egd-ontology-empty' \}, ONTOLOGY_SURFACE_COPY\.emptyGraph\)\)/);
   assert.match(onto, /class: 'egd-ontology-error', role: 'alert',/); assert.match(onto, /\}, el\('span', \{\}, message\), el\('button'/);
   assert.equal(onto.split("'egd-ontology-loading'").length - 1, 1); assert.equal(onto.split("'egd-ontology-empty'").length - 1, 1);
   assert.match(js, /el\('div', \{ class: 'egd-plan-step-instructions', data: \{ testid: 'chat-plan-instructions', state: step\.instructions\.state \} \},\n\s*el\('p', \{\}, step\.instructions\.text\),/);

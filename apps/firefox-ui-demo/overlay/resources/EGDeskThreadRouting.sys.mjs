@@ -232,7 +232,7 @@ export const mentionedAgents = (text, agentNames) => [...new Set(mentionSpans(te
 // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names the receiving Agent with @이름
 // (same mention reading as chat). Exactly one distinct Agent named and it is unambiguous -> that Agent;
 // otherwise the default Agent. The receipt is one line without buttons (the only new wording).
-export const MEMO_ASK_TALK_TEXT = name => `${name}에게 물었어요`;
+export const MEMO_ASK_TALK_TEXT = name => `${name}에게 물었습니다`;
 export const memoAskTalkEnabled = bridgeState => bridgeState?.capabilities?.memoAskByTalk === true;
 export function resolveMemoAskAgent(text, choices, defaultId) {
   const list = (Array.isArray(choices) ? choices : []).filter(choice => choice && typeof choice.id === 'string' && typeof choice.name === 'string');

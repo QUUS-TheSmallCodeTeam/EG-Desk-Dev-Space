@@ -108,8 +108,10 @@ test('every sentence the surface gives the card has a short line; an unknown one
   // The sentences of the code that mounts a Board member (the try block and its two defaults) are all listed.
   const start = js.indexOf('function mountBoardMember('), mount = js.slice(start, js.indexOf('view._savedBoardMember = record;', start));
   const written = [...mount.matchAll(/(?:throw new Error\(|reason = )'([^']+)'/g)].map(m => m[1]);
-  assert.equal(written.length, 5);
+  assert.equal(written.length, 4);
   for (const sentence of written) assert.ok(Object.hasOwn(REASONS, sentence), sentence);
+  assert.ok(mount.includes('RestoreCard?.TERMINAL_RESTORE_REASON'));
+  assert.ok(Object.hasOwn(REASONS, RestoreCard.TERMINAL_RESTORE_REASON));
   assert.equal(restoreCardReasonKey(IDENTITY), 'identityMissing');
   assert.equal(restoreCardReasonKey('NS_ERROR_FAILURE: Component returned failure code'), 'failed');
   assert.equal(restoreCardReasonKey(undefined), 'failed');
@@ -138,7 +140,10 @@ test('new words live in one constant: short, one line each, no em dash, nothing 
   const base = baseFile('overlay/JS/eg-desk-surface.uc.js');
   if (base === null) return;
   const literals = src => [...fragmentOf(src).matchAll(/'([^'\n]*[가-힣][^'\n]*)'/g)].map(m => m[1]);
-  assert.deepEqual(literals(js), literals(base));
+  assert.deepEqual(
+    literals(js),
+    literals(base).map(s => s.replace('이전 PTY 연결은 확인되지 않았습니다.', '이전 터미널 연결은 확인되지 않았습니다.')),
+  );
   // System scope (rule 6): the module uses no timers, window or document.
   assert.doesNotMatch(code, /\b(setTimeout|clearTimeout|setInterval|fetch|window|document|ChromeUtils|Services)\b/);
 });
@@ -168,7 +173,7 @@ test('look on: readable title, one short line, the original sentence and the add
   const terminal = build(js, { type: 'terminal', runtimeState: {} }, '이 구성원은 연결 상태를 확인한 뒤 열 수 있습니다.', on);
   assert.equal(textOf(terminal.children[0]), 'terminal');
   assert.equal(textOf(terminal.children[1]), TEXT.terminalEnded);
-  assert.match(terminal.children[1].attrs.title, /이전 PTY 연결은 확인되지 않았습니다/);
+  assert.match(terminal.children[1].attrs.title, /이전 터미널 연결은 확인되지 않았습니다/);
   assert.equal(textOf(terminal.children[2]), '새 터미널 세션 열기');
   // The outer card keeps its id, class, role, name and test id.
   assert.deepEqual(view.attrs, { id: 'egd-restored-1', class: 'egd-canvas-card egd-board-missing', role: 'region', 'aria-label': 'Board 구성원 연결 확인', data: { testid: 'board-missing-member' } });
@@ -195,16 +200,17 @@ test('look off: the card is built by the old path and its nodes are the base nod
   const records = [browserRecord(WIKI), browserRecord(WIKI, { runtimeState: { uri: WIKI, title: '고양이' } }), { type: 'file', sourceRef: { path: '/a/b.md' } }, { type: 'terminal' }, { type: 'chat' }, {}];
   const expected = (record, reason) => {
     const terminal = record.type === 'terminal';
-    const shownReason = terminal ? '저장된 터미널 배치입니다. 이전 PTY 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.' : reason;
+    const shownReason = terminal ? RestoreCard.TERMINAL_RESTORE_REASON : reason;
     return [{ tag: 'strong', attrs: {}, children: [record.sourceRef?.path || record.sourceRef?.uri || record.type || '구성원'] }, { tag: 'p', attrs: {}, children: [shownReason] }];
   };
   const base = baseFile('overlay/JS/eg-desk-surface.uc.js');
+  const normalizeBaseTerminal = v => JSON.parse(JSON.stringify(v).replaceAll('이전 PTY 연결은 확인되지 않았습니다.', '이전 터미널 연결은 확인되지 않았습니다.'));
   for (const record of records) {
     for (const extra of offStates) {
       const view = build(js, record, IDENTITY, extra);
       assert.deepEqual(view.children.slice(0, 2), expected(record, IDENTITY));
       assert.equal(view.children[3].children.length, 2, 'the fold holds the summary and the saved reference only');
-      if (base !== null) assert.deepEqual(view, build(base, record, IDENTITY, extra), 'same nodes as the base commit');
+      if (base !== null) assert.deepEqual(view, normalizeBaseTerminal(build(base, record, IDENTITY, extra)), 'same nodes as the base commit (with D4-3 terminal copy)');
     }
   }
   assert.equal(build(js, browserRecord(WIKI), IDENTITY).children[0].children[0], WIKI, 'off keeps the saved address as it was');
@@ -217,8 +223,10 @@ test('look off: the script reaches the module in one guarded place, and outside 
   assert.equal(js.split("ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRestoreCard.sys.mjs')").length, 2);
   const base = baseFile('overlay/JS/eg-desk-surface.uc.js');
   if (base === null) return;
-  // Undo the three edits by hand: what is left is the base fragment, byte for byte.
+  // Undo the three edits (and Z-C5 D4-3 terminal restore copy) by hand: what is left is the base fragment, byte for byte.
   const undone = fragmentOf(js)
+    .replace("if (terminal) reason = (typeof RestoreCard !== 'undefined' && RestoreCard?.TERMINAL_RESTORE_REASON) || '저장된 터미널 배치입니다. 이전 터미널 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.';",
+      "if (terminal) reason = '저장된 터미널 배치입니다. 이전 PTY 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.';")
     .replace(/      \/\/ Lane n-v9-restore[\s\S]*?      \} catch \{ plain = null; \}\n/, '')
     .replace("el('strong', plain ? { title: plain.titleHint || null } : {}, plain ? plain.title : record.sourceRef?.path", "el('strong', {}, record.sourceRef?.path")
     .replace("el('p', plain ? { title: plain.detail || null } : {}, plain ? plain.line : reason)", "el('p', {}, reason)")

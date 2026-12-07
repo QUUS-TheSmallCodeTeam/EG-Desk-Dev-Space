@@ -1,13 +1,15 @@
 // Flag EGDESK_ONTOLOGY_MAP_V2 (default off): pure view-model builder and copy table for the Ontology world debug view.
 // No DOM, no timers, no network, no mutation of the input graph. Every person-facing string lives in ONTOLOGY_MAP_V2_TEXT.
 
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+
 export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
   title: '세계 디버그 보기',
   roomFilterLabel: '방 필터',
   allRooms: '전체 방',
   allSubjects: '전체 주체',
   refresh: '새로고침',
-  refreshing: '불러오는 중…',
+  refreshing: COMMON_STATUS_COPY.loading,
   expand: '펼치기',
   collapse: '접기',
   counts: Object.freeze({

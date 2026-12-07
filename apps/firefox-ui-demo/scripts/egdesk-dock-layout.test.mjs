@@ -25,7 +25,7 @@ test('every tool the old Dock had is still reachable, with its old id', () => {
   assert.deepEqual([...reachable].sort(), [...previous].sort());
   assert.equal(new Set(reachable).size, reachable.length, 'no tool is offered twice');
   assert.deepEqual(Dock.DOCK_NEW_CARD_ITEMS.map(item => [item.id, item.label]),
-    [['shelf', '파일'], ['ide', '개발 (IDE)'], ['ontology', '온톨로지'], ['settings', '설정']]);
+    [['shelf', '파일'], ['ide', '개발(IDE)'], ['ontology', '온톨로지'], ['settings', '설정']]);
   assert.deepEqual(Dock.DOCK_DRAW_TOOLS.map(item => [item.id, item.label]),
     [['pencil', '펜'], ['square', '사각형'], ['ellipse', '원'], ['line', '선'], ['arrow', '화살표'], ['label', '글자'], ['highlight', '강조']]);
 });

@@ -116,5 +116,8 @@ test('look off: nothing outside the block changed (stylesheet before the block, 
   const chrome = src => { const s = src.replace(/\r\n/g, '\n'), a = s.indexOf('const syncBrowserChrome = () => {'), b = s.indexOf('securityIcon.title = isStartPage', a); return a < 0 || b < 0 ? null : s.slice(a, s.indexOf('\n', b)); };
   assert.ok(chrome(js), 'syncBrowserChrome is present');
   assert.equal(chrome(js), chrome(baseFile('overlay/JS/eg-desk-surface.uc.js')), 'the code that writes the words and the lock is the base code');
-  assert.equal(readFileSync(path.join(appDir, 'overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'utf8'), baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model is the base file');
+  assert.equal(BROWSER_LOADING_LABEL, '불러오는 중…');
+  const curChrome = readFileSync(path.join(appDir, 'overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'utf8')
+    .replace("import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';\n\nexport const BROWSER_LOADING_LABEL = COMMON_STATUS_COPY.loading;", "export const BROWSER_LOADING_LABEL = '불러오는 중';");
+  assert.equal(curChrome, baseFile('overlay/resources/EGDeskBrowserChrome.sys.mjs'), 'the view model differs from base only in D5-6 BROWSER_LOADING_LABEL');
 });

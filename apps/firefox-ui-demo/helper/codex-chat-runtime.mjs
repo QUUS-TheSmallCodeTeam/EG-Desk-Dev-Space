@@ -1368,7 +1368,7 @@ export class CodexChatRuntime {
       if (blockedKeys.some(key => nonempty(body[key])) ||
           (capabilities != null && (typeof capabilities !== 'object' || Array.isArray(capabilities) || Object.values(capabilities).some(value => value !== false))) ||
           (resolution != null && (typeof resolution !== 'object' || Array.isArray(resolution) || nonempty(resolution.chosen)))) {
-        throw chatError('ANTIGRAVITY_CONTEXT_UNSUPPORTED', '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.', 409)
+        throw chatError('ANTIGRAVITY_CONTEXT_UNSUPPORTED', '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.', 409)
       }
       if (liveBrowserAllowed) {
         if (body.selectedSources.some(source => source?.kind !== 'browser' || source?.selectedByUser !== true ||
@@ -1397,7 +1397,7 @@ export class CodexChatRuntime {
     if (['contextSnapshotIds', 'attachments', 'selectedSources'].some(key => nonempty(body[key])) ||
         (capabilities != null && (typeof capabilities !== 'object' || Array.isArray(capabilities) || Object.values(capabilities).some(value => value !== false))) ||
         (resolution != null && (typeof resolution !== 'object' || Array.isArray(resolution) || nonempty(resolution.chosen)))) {
-      throw chatError('CLAUDE_CONTEXT_UNSUPPORTED', '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.', 409)
+      throw chatError('CLAUDE_CONTEXT_UNSUPPORTED', '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.', 409)
     }
   }
 

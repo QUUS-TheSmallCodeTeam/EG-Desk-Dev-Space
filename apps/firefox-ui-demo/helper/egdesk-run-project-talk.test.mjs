@@ -25,7 +25,7 @@ test('1: a named project is picked; the request holds the message and names only
   const calls = []
   const r = await askRunProjectPick({ ...ask(), client: fake('project_1', calls) })
   assert.equal(r.status, 'pick'); assert.equal(r.index, 0); assert.equal(r.name, 'logistics-app')
-  assert.equal(r.receiptText, '이 요청은 logistics-app에서 실행해요'); assert.equal(r.receiptText, RUN_PROJECT_TALK_TEXT.receipt('logistics-app'))
+  assert.equal(r.receiptText, '이 요청은 logistics-app에서 실행합니다'); assert.equal(r.receiptText, RUN_PROJECT_TALK_TEXT.receipt('logistics-app'))
   assert.equal(calls.length, 1)
   assert.equal(calls[0].questions.length, 1); assert.equal(calls[0].questions[0].name, 'run_project_pick')
   assert.deepEqual(calls[0].questions[0].choices.map(c => c.value), ['project_1', 'project_2', 'none'])
@@ -69,14 +69,14 @@ test('3: bridge side: the receipt of a real pick is kept under its turn, once, t
   const calls = [], logged = []
   const talk = createRunProjectTalk({ enabled: () => true, client: fake('project_1', calls), store: () => h.store, log: row => logged.push(row) })
   const picked = await talk.pick(ask())
-  assert.equal(picked.status, 'pick'); assert.equal(picked.index, 0); assert.equal(picked.receiptText, '이 요청은 logistics-app에서 실행해요'); assert.ok(picked.pickId)
+  assert.equal(picked.status, 'pick'); assert.equal(picked.index, 0); assert.equal(picked.receiptText, '이 요청은 logistics-app에서 실행합니다'); assert.ok(picked.pickId)
   assert.deepEqual(Object.keys(picked).sort(), ['index', 'pickId', 'receiptText', 'status'])
   assert.equal(logged[0].useCase, 'chat.run_project_pick')
   assert.deepEqual(receiptsOf(h.store, 'c1'), []) // nothing is stored before the request became a turn
   assert.deepEqual(talk.record({ pickId: 'made-up', turn: turn() }), { status: 'none', reason: 'invalid_input' }) // no receipt without a real pick
-  assert.deepEqual(talk.record({ pickId: picked.pickId, turn: turn() }), { status: 'recorded', text: '이 요청은 logistics-app에서 실행해요' })
+  assert.deepEqual(talk.record({ pickId: picked.pickId, turn: turn() }), { status: 'recorded', text: '이 요청은 logistics-app에서 실행합니다' })
   assert.equal(talk.record({ pickId: picked.pickId, turn: turn({ runId: 'r2', answerId: 'a2' }) }).status, 'none') // one pick, one receipt
-  const want = [{ runId: 'r1', answerId: 'a1', text: '이 요청은 logistics-app에서 실행해요' }]
+  const want = [{ runId: 'r1', answerId: 'a1', text: '이 요청은 logistics-app에서 실행합니다' }]
   assert.deepEqual(receiptsOf(h.store, 'c1'), want); assert.deepEqual(talk.receipts('c1'), want)
   assert.deepEqual(receiptsOf(h.reopen(), 'c1'), want)
   assert.deepEqual(receiptsOf(h.store, 'c2'), []) // the other conversation
@@ -264,7 +264,7 @@ function sendWorld({ answer = { status: 'none' }, boards = BOARDS, projects = { 
 }
 
 test('10: saying "do this one in project Y" sets that request\'s run project for this conversation only, sends, and leaves a receipt under the answer', async () => {
-  const w = sendWorld({ answer: { status: 'pick', index: 0, pickId: 'pick-1', receiptText: '이 요청은 logistics-app에서 실행해요' } })
+  const w = sendWorld({ answer: { status: 'pick', index: 0, pickId: 'pick-1', receiptText: '이 요청은 logistics-app에서 실행합니다' } })
   const result = await w.bridge.runProjectTalkSend({ manualOwner: { threadId: 'th1', binding: 'th1', roomGeneration: 0, current: () => true } })
   assert.deepEqual(result, { requestId: 'req-1', accepted: true })
   assert.deepEqual(w.log.reads, ['b1', 'b2']) // the room's own Board b0 is not a candidate
@@ -274,7 +274,7 @@ test('10: saying "do this one in project Y" sets that request\'s run project for
   assert.deepEqual(w.log.sends[0], { threadId: 'th1', target: { boardId: 'b1', projectId: 'p1', rootId: 'root-p1', title: 'logistics-app', displayPath: '/Users/someone/logistics-app' }, done: true, owner: true })
   assert.equal(w.threads.th2.requestProjectTarget, null) // the other conversation
   assert.equal(w.log.released, 1)
-  assert.deepEqual(w.controller.liveFor('req-1'), { pickId: 'pick-1', text: '이 요청은 logistics-app에서 실행해요', recorded: false })
+  assert.deepEqual(w.controller.liveFor('req-1'), { pickId: 'pick-1', text: '이 요청은 logistics-app에서 실행합니다', recorded: false })
   assert.equal(w.controller.liveFor('req-9'), null); assert.equal(w.controller.held('th1'), null)
   // once the request is a turn with an answer the receipt is recorded once, with that turn's ids
   await w.controller.record('req-1', { conversationId: 'c1', runId: 'r1', answerId: 'a1' }); await w.controller.record('req-1', { conversationId: 'c1', runId: 'r1', answerId: 'a1' })
@@ -322,14 +322,14 @@ test('13: no other connected project, a draft that moved while the question was 
 })
 
 test('14: a pick the person removed before sending leaves no receipt; a pick whose send was not accepted waits with its draft', async () => {
-  const w = sendWorld({ answer: { status: 'pick', index: 1, pickId: 'pick-2', receiptText: '이 요청은 ledger에서 실행해요' } })
+  const w = sendWorld({ answer: { status: 'pick', index: 1, pickId: 'pick-2', receiptText: '이 요청은 ledger에서 실행합니다' } })
   w.bridge.sendMessage = async options => { w.log.sends.push({ target: w.threads.th1.requestProjectTarget, done: options.runProjectTalkDone }); return undefined } // refused before anything was sent
   await w.bridge.runProjectTalkSend({})
   assert.equal(w.threads.th1.requestProjectTarget.projectId, 'p2'); assert.equal(w.controller.held('th1').pickId, 'pick-2')
   // the same draft sent again: not asked twice, the receipt follows the accepted request
   w.bridge.sendMessage = async () => { w.threads.th1 = { ...w.threads.th1, requestProjectTarget: null }; return { requestId: 'req-2', accepted: true } }
   await w.bridge.runProjectTalkSend({})
-  assert.equal(w.log.asked.length, 1); assert.equal(w.controller.liveFor('req-2').text, '이 요청은 ledger에서 실행해요')
+  assert.equal(w.log.asked.length, 1); assert.equal(w.controller.liveFor('req-2').text, '이 요청은 ledger에서 실행합니다')
   // removed by the person: forgotten
   let asked = 0
   const r = sendWorld({ answer: () => (asked++ ? { status: 'none' } : { status: 'pick', index: 0, pickId: 'pick-3', receiptText: 'x' }) })
@@ -351,7 +351,7 @@ test('15: declared: the egress line, the real-engine list and the capability spr
   assert.equal(RUN_PROJECT_TALK_TEXT, Talk.RUN_PROJECT_TALK_TEXT)
   for (const text of [RUN_PROJECT_TALK_TEXT.origin('가'), RUN_PROJECT_TALK_TEXT.receipt('가')]) assert.doesNotMatch(text, /\u2014/)
   if (baseSurface != null) assert.equal(surface.split('폴더에서 실행').length, baseSurface.split('폴더에서 실행').length)
-  assert.equal(surface.includes('에서 실행해요'), false)
+  assert.equal(surface.includes('에서 실행합니다'), false)
 })
 
 // ---- lane PROJ2: the press shows at once as a request on its way (existing screen states only) ----
@@ -378,7 +378,7 @@ const askingFact = chat => new Function('runProjectTalkChat', `${cut(surface, ' 
 
 test('16: on: right after the press (before the judgment) the room shows the existing "being sent" state; after the judgment exactly one send and the state is gone', async () => {
   let release
-  const w = sendWorld({ answer: () => new Promise(resolve => { release = () => resolve({ status: 'pick', index: 0, pickId: 'pick-1', receiptText: '이 요청은 logistics-app에서 실행해요' }) }) })
+  const w = sendWorld({ answer: () => new Promise(resolve => { release = () => resolve({ status: 'pick', index: 0, pickId: 'pick-1', receiptText: '이 요청은 logistics-app에서 실행합니다' }) }) })
   const frames = []
   const asking = askingFact(w.controller)
   w.bridge.redrawForRunProjectTalk = () => { frames.push({ asking: asking('th1'), line: statusLine(surface, { asking: asking('th1') }), blocked: sendBlocked(surface, { asking: asking('th1') }), sends: w.log.sends.length }) }
@@ -464,7 +464,7 @@ test('18: the draft or the room moved while the judgment was open: nothing is se
   assert.equal(await early.bridge.runProjectTalkSend({}), undefined)
   assert.equal(early.log.asked.length, 0); assert.equal(early.log.sends.length, 0); assert.deepEqual(earlyShown, [['th1', 'draft-edited']])
   // a pick that was sent says nothing of the kind
-  const fine = sendWorld({ answer: { ...pick, receiptText: '이 요청은 logistics-app에서 실행해요' } }); const fineShown = noticeWorld(fine)
+  const fine = sendWorld({ answer: { ...pick, receiptText: '이 요청은 logistics-app에서 실행합니다' } }); const fineShown = noticeWorld(fine)
   await fine.bridge.runProjectTalkSend({}); assert.equal(fine.log.sends.length, 1); assert.deepEqual(fineShown, [])
 })
 

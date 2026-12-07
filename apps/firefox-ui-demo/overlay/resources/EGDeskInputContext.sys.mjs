@@ -200,6 +200,17 @@ export function inputSourceLocation(source) {
   return source?.sourceRef?.path || source?.sourceRef?.uri || source?.sourceRef?.url || source?.sourceRef?.viewId || '';
 }
 
+export const INPUT_CONTEXT_COPY = Object.freeze({
+  deliveryRecordUnavailable: '전달된 자료 기록을 확인할 수 없습니다.',
+  binaryBoundary: (byteLength) => `보관된 바이너리 원문 · ${byteLength}바이트 · 텍스트 미리보기 없음`,
+  deliveredTextAria: '실제로 전달된 원문',
+  captureChecksum: (hash) => `캡처 확인값: ${String(hash).slice(0, 12)}`,
+  rangeChecksum: (hash) => `표시 범위 확인값: ${String(hash).slice(0, 12)}`,
+  techSummary: '기술 정보',
+  captureHashFull: (hash) => `캡처 전체 해시: ${hash}`,
+  rangeHashFull: (hash) => `표시 범위 전체 해시: ${hash}`,
+});
+
 export function storedSnapshotForView(stored, reference = null) {
   const capture = stored?.capture;
   const source = stored?.source;
@@ -210,13 +221,13 @@ export function storedSnapshotForView(stored, reference = null) {
   if (reference && (reference.sourceId !== capture.sourceId || reference.hash !== capture.hash)) throw new Error('요청한 고정 캡처와 다른 응답입니다.');
   const delivered = stored.delivered;
   if (delivered != null && (delivered.role !== 'agent_input' || !delivered.packetId || !delivered.hash
-      || typeof delivered.text !== 'string' || delivered.deliveryStatus !== 'sent-to-app-server')) throw new Error('전달 payload 기록을 확인할 수 없습니다.');
+      || typeof delivered.text !== 'string' || delivered.deliveryStatus !== 'sent-to-app-server')) throw new Error(INPUT_CONTEXT_COPY.deliveryRecordUnavailable);
   return freeze({ id: capture.sourceId, hash: capture.hash, rangeHash: source.rangeHash, label: reference?.localSource?.label || '저장된 입력',
     sourceRef: clone(capture.sourceRef || {}), capturedAt: capture.capturedAt,
     storedRole: 'source', binary, range: source.range ? clone(source.range) : null, nextLine: source.nextLine ?? null,
     delivered: delivered == null ? null : clone(delivered), bindings: clone(stored.bindings || []),
     content: { text: source.text, mime: source.mime, truncated: capture.truncated === true,
-      boundary: binary ? `보관된 바이너리 원문 · ${source.byteLength} bytes · 텍스트 미리보기 없음`
+      boundary: binary ? INPUT_CONTEXT_COPY.binaryBoundary(source.byteLength)
         : `${capture.captureScope?.type || 'capture'} · 원문 ${source.range.startLine}–${source.range.endLine} / ${source.range.totalLines ?? '?'}행${capture.captureScope?.locator ? ` · ${capture.captureScope.locator}` : ''}`,
       coverage: { completeDocument: false, scope: 'stored-source-page' } },
   });
@@ -343,7 +354,7 @@ export function inputSnapshotView(doc, snapshot, { includeDelivered = true, sour
       metadata.appendChild(make('p', `${delivery.mode || '입력'} · packet ${delivery.packetId} · hash ${delivery.hash}`));
       metadata.appendChild(make('p', `Answer: ${delivery.binding?.answerId || '미확인'} · Run: ${delivery.binding?.runId || '미확인'}`));
       details.appendChild(metadata);
-      details.appendChild(make('pre', delivery.text, { tabindex: '0', 'aria-label': '실제로 전달된 payload 원문' }));
+      details.appendChild(make('pre', delivery.text, { tabindex: '0', 'aria-label': INPUT_CONTEXT_COPY.deliveredTextAria }));
       root.appendChild(details);
     }
   }
@@ -352,8 +363,15 @@ export function inputSnapshotView(doc, snapshot, { includeDelivered = true, sour
   metadata.appendChild(make('p', new Date(snapshot.capturedAt).toLocaleString()));
   metadata.appendChild(make('p', inputSourceLocation(snapshot), { class: 'egd-input-source-location' }));
   metadata.appendChild(make('p', snapshot.content.boundary));
-  if (snapshot.hash) metadata.appendChild(make('p', `캡처 hash: ${snapshot.hash}`));
-  if (snapshot.rangeHash) metadata.appendChild(make('p', `표시 범위 hash: ${snapshot.rangeHash}`));
+  if (snapshot.hash) metadata.appendChild(make('p', INPUT_CONTEXT_COPY.captureChecksum(snapshot.hash)));
+  if (snapshot.rangeHash) metadata.appendChild(make('p', INPUT_CONTEXT_COPY.rangeChecksum(snapshot.rangeHash)));
+  if (snapshot.hash || snapshot.rangeHash) {
+    const tech = make('details', null, { class: 'egd-input-snapshot-tech', 'data-testid': 'chat-input-source-tech' });
+    tech.appendChild(make('summary', INPUT_CONTEXT_COPY.techSummary));
+    if (snapshot.hash) tech.appendChild(make('p', INPUT_CONTEXT_COPY.captureHashFull(snapshot.hash)));
+    if (snapshot.rangeHash) tech.appendChild(make('p', INPUT_CONTEXT_COPY.rangeHashFull(snapshot.rangeHash)));
+    metadata.appendChild(tech);
+  }
   metadata.appendChild(make('p', '명시된 원문 캡처 범위입니다. 전달된 입력과 모델의 완독 여부는 별개입니다.'));
   root.appendChild(metadata);
   if (snapshot.content.text !== null) root.appendChild(make('pre', snapshot.content.text, { tabindex: '0', 'aria-label': '당시 캡처 본문' }));

@@ -211,5 +211,11 @@ test('static off-identity: outside the marked block, section and hook lines the 
   assert.equal(baseCss.includes('LONGTASK') || baseJs.includes('LONGTASK') || baseMod.includes('LONGTASK'), false);
   // the controllers' behaviour is unchanged: their text is the base text
   assert.equal(mod.slice(mod.indexOf('export const chatSettingsTalkEnabled')), baseMod.slice(baseMod.indexOf('export const chatSettingsTalkEnabled')));
-  assert.equal(read('overlay/resources/EGDeskProcedureView.sys.mjs'), gitFile('overlay/resources/EGDeskProcedureView.sys.mjs'));
+  // EGDeskProcedureView.sys.mjs changed only copy in Z-C5 (D1/D5); no LONGTASK code entered it.
+  const procCur = read('overlay/resources/EGDeskProcedureView.sys.mjs')
+    .replace('절차를 실행해 주세요. {param}: {value}, …', '절차를 실행해줘. {param}: {value}, ...');
+  const procBase = gitFile('overlay/resources/EGDeskProcedureView.sys.mjs');
+  assert.equal(procCur.includes('LONGTASK'), false);
+  assert.equal(procCur.slice(procCur.indexOf('export const PROCEDURE_NAME_MAX'), procCur.indexOf('const TALK_COPY = Object.freeze({')),
+    procBase.slice(procBase.indexOf('export const PROCEDURE_NAME_MAX'), procBase.indexOf('const TALK_COPY = Object.freeze({')));
 });

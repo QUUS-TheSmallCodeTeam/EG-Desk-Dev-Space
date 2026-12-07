@@ -3,6 +3,12 @@ const route = '/v1/board-agent-ask/';
 const encoder = new TextEncoder();
 export const MAX_EXCERPTS = 8;
 export const MAX_EXCERPT_BYTES = 1500;
+export const BOARD_AGENT_ASK_LIMIT_COPY = Object.freeze({
+  excerptError: '발췌문은 각각 최대 1,500바이트(한글 약 500자) 이하여야 하며 특수 제어 문자를 넣을 수 없습니다.',
+  instructionsError: '공개 답변 지침은 최대 1,200바이트(한글 약 400자) 이하여야 하며 제어 문자를 넣을 수 없습니다.',
+  excerptNote: '직접 입력한 공개 발췌문만 사용합니다. 최대 8개, 각 최대 1,500바이트(한글 약 500자)입니다. 빈 칸은 저장하지 않습니다. 비밀번호·키·토큰을 넣지 마세요.',
+  instructionsLabel: '공개 답변 지침 (선택, 초안에만 사용, 최대 1,200바이트·한글 약 400자)',
+});
 export const boardAgentAskSupported = state => Array.isArray(state?.capabilities?.portable) && state.capabilities.portable.includes('boardAgentAsk');
 const stale = 'Board, Agent 또는 공개 설정이 바뀌었습니다. 다시 열어 확인해 주세요.';
 const unavailable = '이 기기에서 Board Agent 답변을 사용할 수 없습니다. 직접 회신은 계속 쓸 수 있습니다.';
@@ -114,11 +120,11 @@ export function createBoardAgentAsk({ post, loadProfiles, isCurrent, onState, on
       const excerpts = inputs.map(cleanExcerpt);
       const invalid = excerpts.findIndex(value => value && !validExcerpt(value));
       if (invalid !== -1) {
-        update(s, { error: '발췌문은 각각 UTF-8 1,500바이트 이하여야 하며 특수 제어 문자를 넣을 수 없습니다.', focusKey: `excerpt-${invalid}` }); return;
+        update(s, { error: BOARD_AGENT_ASK_LIMIT_COPY.excerptError, focusKey: `excerpt-${invalid}` }); return;
       }
       const instructions = cleanExcerpt(publicInstructions);
       if (encoder.encode(instructions).length > 1200 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(instructions.replace(/[\n\t]/g, ''))) {
-        update(s, { error: '공개 답변 지침은 UTF-8 1,200바이트 이하여야 하며 제어 문자를 넣을 수 없습니다.', focusKey: 'instructions' }); return;
+        update(s, { error: BOARD_AGENT_ASK_LIMIT_COPY.instructionsError, focusKey: 'instructions' }); return;
       }
       Object.assign(body, { profileId, excerpts: excerpts.filter(Boolean), publicInstructions: instructions });
     } else if (!policy) return;
@@ -240,13 +246,13 @@ export function boardAgentAskContent(el, view, flow, onClose) {
       data: { testid: 'board-agent-ask-instructions', focusKey: 'instructions' }, oninput: ev => flow.editInstructions(ev.currentTarget.value) });
     instructions.value = view.publicInstructions;
     content = [text('이 Board에만 적용됩니다. Agent의 현재 버전을 고정하며, 파일을 보낸 사람에게 Agent 설정이나 Board 접근 권한을 주지 않습니다.'),
-      text('직접 입력한 공개 발췌문만 사용합니다. 최대 8개, 각 UTF-8 1,500바이트입니다. 빈 칸은 저장하지 않습니다. 비밀번호·키·토큰을 넣지 마세요.'),
+      text(BOARD_AGENT_ASK_LIMIT_COPY.excerptNote),
       policy ? text(`저장됨: ${policy.profileName} · 버전 ${policy.profileRevision}${policy.stale ? ' (다시 선택하고 저장해야 사용할 수 있음)' : ''}`, policy.stale ? 'warning' : 'copy') : null,
       view.message ? status(view.message) : null,
       !view.profiles.length ? status('선택할 수 있는 활성 Agent가 없습니다.') : null,
       text('공개해도 되는 답변 지침만 직접 입력하세요. Agent의 비공개 지침은 사용하지 않습니다.'),
       el('div', { class: 'egd-review-form' }, el('label', { class: 'egd-portable-field' }, '고정할 Agent', select), ...inputs,
-        el('label', { class: 'egd-portable-field' }, '공개 답변 지침 (선택, 초안에만 사용, UTF-8 1,200바이트)', instructions)),
+        el('label', { class: 'egd-portable-field' }, BOARD_AGENT_ASK_LIMIT_COPY.instructionsLabel, instructions)),
       row(inputs.length < MAX_EXCERPTS ? button('add-excerpt', '발췌문 칸 추가', flow.addExcerpt) : null,
         policy ? button('revoke', '설정 해제', flow.revoke) : null, button('save', '설정 저장', flow.save, true)),
       policy && !policy.stale ? text(policy.codeActive ? `사용 가능한 일회용 코드가 있습니다. 만료: ${new Date(policy.codeExpiresAt).toLocaleString('ko-KR')}` : '사용 가능한 질문 코드가 없습니다.') : null,

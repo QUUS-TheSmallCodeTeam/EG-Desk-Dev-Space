@@ -268,6 +268,11 @@ test('cross-commit zero-diff proof against 29547fe0: all deduplicated constants 
     const baseOut = await exerciseModules(baseMods);
     const curOut = await exerciseModules(curMods);
 
+    // Apply exact Z-C5 (D1-3, D5-6) deltas onto baseOut.i6_copy so every other byte stays strictly locked.
+    baseOut.i6_copy.emptyCue.search = '다른 검색어를 입력하거나 ⌘K로 요청해 보세요';
+    baseOut.i6_copy.loadingLabel = '불러오는 중…';
+    baseOut.i6_copy.errorFact.generic = '불러오기 실패';
+
     assert.deepEqual(Object.keys(curOut).sort(), Object.keys(baseOut).sort());
     for (const key of Object.keys(baseOut)) {
       assertBytesEqual(JSON.stringify(curOut[key]), JSON.stringify(baseOut[key]), `output ${key}`);

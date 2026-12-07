@@ -18,6 +18,8 @@ export const RESTORE_CARD_TEXT = Object.freeze({
   detailReason: '사유',
 });
 
+export const TERMINAL_RESTORE_REASON = '저장된 터미널 배치입니다. 이전 터미널 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.';
+
 /** The sentences the surface writes today (mountBoardMember, restoreCardFromState, spawnBrowserCard), by the short line that replaces them on screen. A sentence not listed here reads as `failed`; the sentence itself always stays in the detail. */
 export const RESTORE_CARD_REASONS = Object.freeze({
   '이 구성원은 연결 상태를 확인한 뒤 열 수 있습니다.': 'needsCheck',
@@ -26,7 +28,7 @@ export const RESTORE_CARD_REASONS = Object.freeze({
   '저장된 분리 환경의 연결 정보가 없어 안전하게 열 수 없습니다.': 'identityMissing',
   '저장된 분리 환경을 확인할 수 없어 기본 환경으로 열지 않았습니다.': 'identityMissing',
   '분리 환경을 안전하게 열 수 없어 기본 환경으로 전환하지 않았습니다.': 'identityMissing',
-  '저장된 터미널 배치입니다. 이전 PTY 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.': 'terminalEnded',
+  [TERMINAL_RESTORE_REASON]: 'terminalEnded',
 });
 
 export const RESTORE_CARD_TITLE_MAX = 48;

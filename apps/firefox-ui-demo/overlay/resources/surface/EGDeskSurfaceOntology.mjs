@@ -83,8 +83,20 @@ export function createOntologyZone(deps) {
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG; the bridge marks the graph with windowLog: true only while it is on): the MemBrain log under the map, the newest
   // change's revert, a 'new' mark on what a conversation just created, and the Boards where the selected concept was discussed. A graph without windowLog draws nothing extra.
   // Words: not approved yet; every new word of this feature is in this one constant.
+  const ONTOLOGY_SURFACE_COPY = Object.freeze({
+    emptyGraph: '표시할 내용이 없습니다.',
+    lensAriaLabel: '시간별 기억과 관계를 살펴보는 기억 지도',
+    emptyPhaseTitle: '이 시점에는 기록이 없습니다',
+    emptyPhaseAria: (paneLabel) => `${paneLabel} 시점에는 기록이 없습니다`,
+    minimapAria: (paneLabel) => `${paneLabel} 개념 분포 미니맵`,
+    mapLabel: '온톨로지 지도',
+    loadingGraph: '온톨로지 그래프를 불러오는 중…',
+    bridgeProfileMismatch: '다른 Firefox 프로필의 EG-Desk 연결 프로그램이 실행 중입니다. 해당 연결을 확인해 주세요.',
+    bridgeLoadFailed: '온톨로지 저장소를 불러오지 못했습니다. 저장소와 EG-Desk 연결 프로그램을 확인해 주세요.',
+  });
+
   const ONTOLOGY_WINDOW_LOG_TEXT = Object.freeze({
-    title: 'MemBrain 기록',
+    title: '기억 기록',
     toggle: (count) => `기록 ${count}`,
     empty: '아직 기록이 없습니다.',
     kinds: Object.freeze({
@@ -116,7 +128,7 @@ export function createOntologyZone(deps) {
       not_latest: '가장 최근 기록부터 되돌릴 수 있습니다.',
       already_reverted: '이미 되돌렸습니다.',
     }),
-    failed: '되돌리지 못했습니다. 다시 시도하세요.',
+    failed: '되돌리지 못했습니다. 다시 시도해 주세요.',
     // Round l (L118): plan time line, facts of a concept, scope view. Words: not approved yet.
     planTime: (label) => `계획 시점: ${label}`,
     planTimeDated: (dateLabel, expression) => (expression ? `${dateLabel} (${expression})` : dateLabel),
@@ -2522,7 +2534,7 @@ export function createOntologyZone(deps) {
     const model = getOntologyModel(graph);
     if (!model.snapshots.length) {
       stage.textContent = '';
-      stage.appendChild(el('div', { class: 'egd-ontology-empty' }, '표시할 composite snapshot이 없습니다.'));
+      stage.appendChild(el('div', { class: 'egd-ontology-empty' }, ONTOLOGY_SURFACE_COPY.emptyGraph));
       recordLinks?.syncCalmEmptyStates?.(stage); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
       return;
     }
@@ -2700,7 +2712,7 @@ export function createOntologyZone(deps) {
       viewBox: `0 0 ${width} ${height}`,
       preserveAspectRatio: 'xMidYMid meet',
       role: 'img',
-      'aria-label': '시간 및 가상 물리 층을 탐색하는 온톨로지 복합 렌즈',
+      'aria-label': ONTOLOGY_SURFACE_COPY.lensAriaLabel,
     });
     const cameraGroup = svgEl('g', {
       class: 'egd-ontology-v2-camera',
@@ -3028,7 +3040,7 @@ export function createOntologyZone(deps) {
         class: 'egd-ontology-v2-empty-state',
         data: { phase: localState.activePane, layer: localState.activeLayer },
         role: 'status',
-        'aria-label': `${ONTOLOGY_TIME_PANE_LABELS[localState.activePane]} 시점에는 snapshot이 없습니다`,
+        'aria-label': ONTOLOGY_SURFACE_COPY.emptyPhaseAria(ONTOLOGY_TIME_PANE_LABELS[localState.activePane]),
       });
       emptyState.appendChild(svgEl('circle', {
         class: 'egd-ontology-v2-empty-state-mark',
@@ -3049,7 +3061,7 @@ export function createOntologyZone(deps) {
       const emptyBelowPoint = activeCameraGeometry.point(0.43, emptyTitleV + 0.01);
       const emptyPixelsPerV = Math.hypot(emptyBelowPoint.x - emptyTitlePoint.x, emptyBelowPoint.y - emptyTitlePoint.y) * screenScale / 0.01;
       const emptyHelpV = emptyTitleV + Math.max(0.043, 15 / Math.max(1, emptyPixelsPerV));
-      drawOntologyText(emptyState, activeCameraGeometry, 0.43, emptyTitleV, '이 시점에는 snapshot이 없습니다', {
+      drawOntologyText(emptyState, activeCameraGeometry, 0.43, emptyTitleV, ONTOLOGY_SURFACE_COPY.emptyPhaseTitle, {
         class: 'egd-ontology-v2-empty-state-title',
         anchor: 'start',
         fill: 'rgba(47, 55, 63, 0.68)',
@@ -3571,7 +3583,7 @@ export function createOntologyZone(deps) {
         zoom: camera.zoom.toFixed(2),
       },
       role: 'navigation',
-      'aria-label': `${ONTOLOGY_TIME_PANE_LABELS[localState.activePane]} pane 개념 분포 미니맵`,
+      'aria-label': ONTOLOGY_SURFACE_COPY.minimapAria(ONTOLOGY_TIME_PANE_LABELS[localState.activePane]),
     });
     const miniCorners = ONTOLOGY_LAYER_ORDER.flatMap((layer) => (
       Object.values(layerGeometryFor(localState.activePane, layer).corners)
@@ -4020,9 +4032,9 @@ export function createOntologyZone(deps) {
     stage = el('div', {
       class: 'egd-ontology-stage',
       tabindex: '0',
-      'aria-label': 'EG-Desk ontology interaction canvas',
+      'aria-label': ONTOLOGY_SURFACE_COPY.mapLabel,
     },
-      el('div', { class: 'egd-ontology-loading' }, '온톨로지 그래프를 불러오는 중...'),
+      el('div', { class: 'egd-ontology-loading' }, ONTOLOGY_SURFACE_COPY.loadingGraph),
     );
     const body = deskWindow.slots.content;
     body.style.position = 'relative';
@@ -4168,10 +4180,10 @@ export function createOntologyZone(deps) {
         if (!card._ontologyGraph) stage.textContent = '';
         notice?.remove();
         const message = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
-          ? '다른 Firefox 프로필의 브리지가 실행 중입니다. 해당 연결을 확인해 주세요.'
+          ? ONTOLOGY_SURFACE_COPY.bridgeProfileMismatch
           : error?.code === 'ONTOLOGY_TOKEN_REQUIRED' || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE'
             ? '이 Firefox 프로필의 온톨로지 연결을 확인할 수 없습니다.'
-            : '온톨로지 저장소를 불러오지 못했습니다. 저장소와 브리지를 확인해 주세요.';
+            : ONTOLOGY_SURFACE_COPY.bridgeLoadFailed;
         const errorThemed = recordLinks?.humanMapOn?.() === true && card.dataset?.ontologyHumanMap === 'true'; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
         notice = el('div', {
           class: 'egd-ontology-error', role: 'alert',

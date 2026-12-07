@@ -34,6 +34,10 @@ export function reviewHandoffSupported(state) {
   return Array.isArray(state?.capabilities?.portable) && state.capabilities.portable.includes('reviewHandoff');
 }
 
+export const REVIEW_LIMIT_COPY = Object.freeze({
+  fieldByteLimit: (label, limit) => `${label} 항목은 최대 ${Number(limit).toLocaleString('en-US')}바이트(한글 약 ${Math.floor(Number(limit) / 3).toLocaleString('en-US')}자) 이하여야 합니다.`,
+});
+
 function reviewText(field, raw) {
   const value = typeof raw === 'string' ? raw.replace(/\r\n?/g, '\n').normalize('NFC').trim() : '';
   const label = REVIEW_LABELS[field];
@@ -42,7 +46,7 @@ function reviewText(field, raw) {
     return { error: failure(`${label} 항목에 허용되지 않는 줄바꿈이나 문자가 있습니다.`, field) };
   }
   const limit = REVIEW_FIELDS[field];
-  if (encoder.encode(value).length > limit) return { error: failure(`${label} 항목은 UTF-8 ${limit}바이트 이하여야 합니다.`, field) };
+  if (encoder.encode(value).length > limit) return { error: failure(REVIEW_LIMIT_COPY.fieldByteLimit(label, limit), field) };
   return { value };
 }
 

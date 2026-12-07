@@ -198,9 +198,9 @@ test('no clash with V9-SECURE: a card matches the https rule or carries the mark
   assert.equal(el.hasAttribute(I.INSECURE_HEAD_ATTR), false);
   assert.equal(el.hasAttribute('aria-label'), false);
   assert.deepEqual(el.writes, [`remove ${I.INSECURE_HEAD_ATTR}`, 'remove aria-label']);
-  // http while loading: "불러오는 중" as before, no mark.
+  // http while loading: "불러오는 중…" (D5-6), no mark.
   assert.equal(sync(el, { url: 'http://example.com/', loading: true, designOn: true }), false);
-  assert.deepEqual(el.children, ['불러오는 중']);
+  assert.deepEqual(el.children, ['불러오는 중…']);
   assert.deepEqual(el.writes, []);
 });
 

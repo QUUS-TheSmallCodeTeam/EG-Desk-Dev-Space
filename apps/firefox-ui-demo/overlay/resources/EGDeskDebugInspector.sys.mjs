@@ -46,7 +46,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
     diagnostics: '복구 · 브리지',
   }),
   ontology: Object.freeze({
-    heading: '세계 / 온톨로지 디버그',
+    heading: '세계 · 온톨로지 디버그',
     openOntologyCard: '온톨로지 세계 카드 열기',
     mapV2Mounted: 'Map V2 3열 표 · 린트 · 변경 로그 연동됨',
     mapV2Unavailable: '열린 온톨로지 그래프가 아직 없습니다. 온톨로지 세계 카드를 열면 Map V2 표·린트·변경 로그·되돌리기가 여기에 연결됩니다.',
@@ -59,10 +59,10 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
     }),
   }),
   context: Object.freeze({
-    heading: '실행 맥락 & 결정 트레이스',
-    roomLabel: '현재 대화 / Board',
+    heading: '실행 맥락 · 결정 트레이스',
+    roomLabel: '현재 대화 · Board',
     attachedHeading: '이번 턴에 붙은 맥락',
-    excludedHeading: '제외 / 누락된 항목',
+    excludedHeading: '제외 · 누락된 항목',
     decisionHeading: '결정 트레이스',
     missingRun: '선택한 실행 자료가 없습니다.',
     emptyAttached: '이번 턴에 연결된 카드·기억 맥락이 없습니다.',
@@ -75,7 +75,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
       browser: '브라우저 카드',
       file: '파일 카드',
       memo: '메모 카드',
-      memory: '기억 / 온톨로지',
+      memory: '기억 · 온톨로지',
       attachment: '첨부 자료',
       other: '맥락 항목',
     }),
@@ -83,7 +83,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
       unselected: '사용자가 이번 턴 대상으로 선택하지 않음',
       opaque: '인증·로그인·민감 페이지로 읽기 차단됨',
       privateDom: '비공개 영역으로 내용 제외됨',
-      interactBlocked: '읽기 전용 MCP 정책으로 쓰기/조작 권한 차단됨',
+      interactBlocked: '읽기 전용 MCP 정책으로 쓰기·조작 권한 차단됨',
       claudeBrowserExcluded: 'Claude 엔진 경로에서는 브라우저 라이브 도구를 붙이지 않음',
       unverifiedReceipt: '전달 영수증 검증 전이라 제외됨',
       boundedScope: '기존 실행 범위 제한이 유지됨',
@@ -92,8 +92,8 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
   }),
   runtime: Object.freeze({
     heading: '엔진 · MCP · 자원 상태',
-    enginesHeading: '대화 엔진 & 상주 세션',
-    mcpHeading: 'MCP 읽기 / 차단 카운터',
+    enginesHeading: '대화 엔진 · 상주 세션',
+    mcpHeading: 'MCP 읽기 · 차단 카운터',
     inheritedMcpHeading: '연결된 MCP 서버',
     resourcesHeading: '호스트 자원 상태',
     emptyEngines: '보고된 엔진 상태가 없습니다.',
@@ -122,7 +122,7 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
       listCards: '카드 목록 읽기',
       readCard: '카드 내용 읽기',
       liveObserved: '라이브 관찰 성공',
-      liveOpaqueBlocked: '민감/불투명 차단',
+      liveOpaqueBlocked: '민감·불투명 차단',
       liveFailed: '라이브 관찰 실패',
       permApproved: '읽기 자동 허용',
       permDenied: '권한 자동 거부',
@@ -137,10 +137,10 @@ export const UNIFIED_DEBUG_DRAWER_COPY = Object.freeze({
     no: '꺼짐',
   }),
   diagnostics: Object.freeze({
-    heading: '복구 / 브리지 진단',
-    connectionHeading: '브리지 연결 & 스키마',
-    errorKinds: Object.freeze({ reset: 'ECONNRESET', timeout: 'ETIMEDOUT', timedOut: 'timed out' }),
-    recoveryHeading: '최근 복구 & 오류 요약',
+    heading: '복구 · 브리지 진단',
+    connectionHeading: '브리지 연결 · 스키마',
+    errorKinds: Object.freeze({ reset: '연결 끊김 (ECONNRESET)', timeout: '응답 시간 초과 (ETIMEDOUT)', timedOut: '응답 시간 초과 (timed out)' }),
+    recoveryHeading: '최근 복구 · 오류 요약',
     openRecoveryAction: '복구 기록 열기',
     labels: Object.freeze({
       connection: '연결 상태',
@@ -234,7 +234,7 @@ export const UNIFIED_DEBUG_ENTRY_TABS = Object.freeze({
 // Single frozen constant holding all new user-facing copy for W17.
 export const UNIFIED_DEBUG_ENTRY_COPY = Object.freeze({
   deskMenuLabel: '진단 서랍 열기…',
-  deskMenuTitle: '엔진·MCP·자원 상태를 통합 디버그 서랍에서 보기',
+  deskMenuTitle: '엔진·연결·자원 상태를 진단 서랍에서 보기',
   activityFallbackLabel: '이 답변의 활동 기록 열기',
 });
 

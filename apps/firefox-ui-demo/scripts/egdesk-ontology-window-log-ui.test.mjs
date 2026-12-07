@@ -60,7 +60,7 @@ test('refusal reasons are short sentences; unknown reasons use the existing fail
   assert.equal(L.windowLogRefusal('changed_since'), '이후에 바뀐 내용이 있어 되돌릴 수 없습니다.')
   assert.equal(L.windowLogRefusal('not_latest'), '가장 최근 기록부터 되돌릴 수 있습니다.')
   assert.equal(L.windowLogRefusal('already_reverted'), '이미 되돌렸습니다.')
-  assert.equal(L.windowLogRefusal('whatever'), '되돌리지 못했습니다. 다시 시도하세요.')
+  assert.equal(L.windowLogRefusal('whatever'), '되돌리지 못했습니다. 다시 시도해 주세요.')
 })
 
 test('new marks: created or structure-changed things within a day, not reverted, not Agent-only or places', () => {
@@ -132,7 +132,7 @@ test('window: flag off (no windowLog mark) draws nothing extra even when the gra
   await settled()
   assert.ok(card._ontologyGraph)
   assert.equal(body.find(e => e.props?.data?.testid === 'ontology-window-log').length, 0)
-  assert.doesNotMatch(body.textContent, /MemBrain 기록/)
+  assert.doesNotMatch(body.textContent, /기억 기록/)
 })
 
 test('window: the log panel toggles open, lists newest first, offers the revert on the newest only; refusal shows the reason; success reloads', async t => {
@@ -176,7 +176,7 @@ test('window: a network failure of the revert shows the existing failure sentenc
   find('ontology-log-toggle')[0].props.onclick({ stopPropagation() {} })
   find('ontology-log-revert')[0].props.onclick({ stopPropagation() {} })
   await settled(); await settled()
-  assert.match(body.textContent, /되돌리지 못했습니다\. 다시 시도하세요\./)
+  assert.match(body.textContent, /되돌리지 못했습니다\. 다시 시도해 주세요\./)
 })
 
 test('window: a new node gets the 새로 mark on the map; the selected concept lists the Boards it was discussed in', async t => {

@@ -81,10 +81,15 @@ export function createReturnView() {
   };
 }
 
+export const RETURN_BUTTON_COPY = Object.freeze({
+  availableTitle: '이동하기 전에 보던 자리로 돌아가기',
+  disabledTitle: '돌아갈 자리가 없습니다. 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다.',
+});
+
 export function returnButtonView(available) {
   return available
-    ? { disabled: false, title: '이동하기 전에 보던 자리로 돌아가기' }
-    : { disabled: true, title: '돌아갈 자리가 없습니다 — 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다' };
+    ? { disabled: false, title: RETURN_BUTTON_COPY.availableTitle }
+    : { disabled: true, title: RETURN_BUTTON_COPY.disabledTitle };
 }
 
 // ---------------------------------------------------------------------------

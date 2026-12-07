@@ -25,8 +25,8 @@ test('Browser status separates the security kind from the Korean text it shows',
   assert.equal(browserSecurityLabel('site'), '사이트');
   assert.equal(browserSecurityLabel('unknown-kind'), '사이트');
 
-  assert.equal(BROWSER_LOADING_LABEL, '불러오는 중');
-  assert.equal(browserStatusText({ loading: true, security: 'secure' }), '불러오는 중');
+  assert.equal(BROWSER_LOADING_LABEL, '불러오는 중…');
+  assert.equal(browserStatusText({ loading: true, security: 'secure' }), '불러오는 중…');
   assert.equal(browserStatusText({ loading: false, security: 'secure' }), '보안 연결');
   assert.equal(browserStatusText({ loading: false, security: 'insecure' }), '보안되지 않음');
   assert.equal(browserStatusText({}), '사이트');

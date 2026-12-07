@@ -5,7 +5,9 @@
 // 'internal' | 'site'); the Korean text and the icon are looked up from it, so
 // no code compares display text.
 
-export const BROWSER_LOADING_LABEL = '불러오는 중';
+import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+
+export const BROWSER_LOADING_LABEL = COMMON_STATUS_COPY.loading;
 
 const SECURITY_LABELS = Object.freeze({
   secure: '보안 연결',

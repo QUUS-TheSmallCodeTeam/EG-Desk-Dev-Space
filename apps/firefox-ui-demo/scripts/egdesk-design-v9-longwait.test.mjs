@@ -37,7 +37,8 @@ test('audit: the facts each wait kind already has, and the stop paths that exist
   assert.match(js, /const stopBrowser = \(\) => \{[\s\S]{0,200}xulBrowser\.stop\(\)/);
   // Ontology window: the graph fetch aborts itself after 8 seconds and shows a fixed sentence while loading (no facts, no stop)
   assert.match(onto, /const timer = setTimeout\(\(\) => controller\.abort\(\), 8000\);/);
-  assert.match(onto, /egd-ontology-loading' \}, '온톨로지 그래프를 불러오는 중\.\.\.'/);
+  assert.match(onto, /loadingGraph: '온톨로지 그래프를 불러오는 중…',/);
+  assert.match(onto, /egd-ontology-loading' \}, ONTOLOGY_SURFACE_COPY\.loadingGraph/);
   // Terminal card: a typed command is the shell's own business, the card only knows the session state; a saved check knows its command text and has no cancel the card can reach
   assert.match(term, /sessionText = el\('span', \{ class: 'egd-terminal-session'/);
   assert.doesNotMatch(term, /runScript|cancelScript/, 'the Terminal card module never starts or cancels a command');
