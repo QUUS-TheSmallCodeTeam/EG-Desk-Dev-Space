@@ -16594,6 +16594,114 @@
   }
   // EGD-DESIGN-V9-SHOWBYTALK-JS-END
 
+  // EGD-DESIGN-V9-TALKUNDOLAYOUT-JS-BEGIN (round z+ Z-S4 / G2-10, flag EGDESK_TALK_UNDO_LAYOUT, capability talkUndoLayout, default off): in a DM the person may ask
+  // to undo or redo a recent manual card placement. After the answer the bridge's decision model answers one choice question (talk_undo_layout_intent) and this section
+  // runs the surface's shared state.undoCanvasLayout / state.redoCanvasLayout stack so talk and Cmd+Z / Cmd+Shift+Z share the exact same history and visual trace.
+  let TalkUndoLayout = null;
+  try { TalkUndoLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTalkUndoLayout.sys.mjs'); } catch (error) { console.warn(TAG, 'talkUndoLayout', error); }
+  let talkUndoLayoutCtrl = null;
+  let talkUndoLayoutRedraw = null;
+  // Without the capability no key is added; once it was on, a later off is written as false.
+  function bridgeTalkUndoLayoutField(bridgeState) {
+    const on = !!TalkUndoLayout && TalkUndoLayout.talkUndoLayoutEnabled(bridgeState);
+    return on || state.codex?.talkUndoLayoutUi !== undefined ? { talkUndoLayoutUi: on } : {};
+  }
+  function talkUndoLayoutSnapshotRects() {
+    const snap = new Map();
+    for (const node of document.querySelectorAll('.egd-desk-window')) {
+      if (!node?.id || !node.isConnected) continue;
+      const g = persistentEntityGeometry(node);
+      if (g) snap.set(node.id, { x: g.x, y: g.y, width: g.width, height: g.height });
+    }
+    return snap;
+  }
+  function applyTalkUndoLayout(target) {
+    try {
+      if (!TalkUndoLayout || !target || state.panModifier) return { ok: false, status: 'blocked', action: target?.action || null, message: '' };
+      const textMap = TalkUndoLayout.TALK_UNDO_LAYOUT_TEXT;
+      if (target.status === 'empty') {
+        const msg = target.message || (target.action === 'redo_layout' ? textMap.emptyRedo : textMap.emptyUndo);
+        boardNotice(msg);
+        return { ok: false, status: 'empty', action: target.action, message: msg };
+      }
+      const isRedo = target.action === 'redo_layout';
+      const isUndo = target.action === 'undo_layout';
+      if (!isUndo && !isRedo) return { ok: false, status: 'none', action: null, message: '' };
+      const history = state.canvasLayoutHistory;
+      const runStep = isRedo ? state.redoCanvasLayout : state.undoCanvasLayout;
+      const canRun = isRedo ? history?.canRedo?.() === true : history?.canUndo?.() === true;
+      if (!history || typeof runStep !== 'function' || !canRun) {
+        const emptyMsg = isRedo ? textMap.emptyRedo : textMap.emptyUndo;
+        boardNotice(emptyMsg);
+        return { ok: false, status: 'empty', action: target.action, message: emptyMsg };
+      }
+      const oppositeBefore = isRedo ? (history.size?.().undo ?? 0) : (history.size?.().redo ?? 0);
+      const beforeRects = talkUndoLayoutSnapshotRects();
+      const handled = runStep();
+      if (!handled) {
+        const emptyMsg = isRedo ? textMap.emptyRedo : textMap.emptyUndo;
+        boardNotice(emptyMsg);
+        return { ok: false, status: 'empty', action: target.action, message: emptyMsg };
+      }
+      const oppositeAfter = isRedo ? (history.size?.().undo ?? 0) : (history.size?.().redo ?? 0);
+      if (oppositeAfter <= oppositeBefore) {
+        return { ok: false, status: 'stale', action: target.action, message: isRedo ? textMap.staleRedo : textMap.staleUndo };
+      }
+      const movedIds = [];
+      for (const [id, prev] of beforeRects.entries()) {
+        const view = document.getElementById(id);
+        if (!view?.isConnected) continue;
+        const next = persistentEntityGeometry(view);
+        if (!next) continue;
+        if (next.x !== prev.x || next.y !== prev.y || next.width !== prev.width || next.height !== prev.height) {
+          movedIds.push(id);
+          if (designVirtualWatch?.isOn?.() === true && typeof talkFxApplied === 'function') talkFxApplied('show', { view });
+        }
+      }
+      return {
+        ok: true,
+        status: isRedo ? 'redone' : 'undone',
+        action: target.action,
+        movedIds,
+        message: target.receiptText || (isRedo ? textMap.redone : textMap.undone),
+      };
+    } catch {
+      return { ok: false, status: 'error', action: target?.action || null, message: '' };
+    }
+  }
+  function talkUndoLayoutDraw(codex, run, activeThread, conversation, redraw) {
+    try {
+      if (codex?.talkUndoLayoutUi !== true || !TalkUndoLayout || !run?.runId || BoardThread.isBoardRoom(activeThread)) return;
+      if (typeof redraw === 'function') talkUndoLayoutRedraw = redraw;
+      const room = ChatState.localClientThreadId(activeThread);
+      if (!room) return;
+      talkUndoLayoutCtrl ||= TalkUndoLayout.createTalkUndoLayoutController({
+        fetch: (...args) => fetch(...args),
+        apply: applyTalkUndoLayout,
+        invalidate: () => { try { talkUndoLayoutRedraw?.(); } catch {} },
+      });
+      const key = `${room}/${run.runId}`;
+      if (run.status !== 'completed' && run.localHistory !== true) { talkUndoLayoutCtrl.watch(key); return; }
+      if (talkUndoLayoutCtrl.due(key)) {
+        const body = TalkUndoLayout.talkUndoLayoutRequest({
+          run,
+          thread: activeThread,
+          dm: true,
+          clientThreadId: room,
+          facts: TalkUndoLayout.talkUndoLayoutFacts(state.canvasLayoutHistory),
+        });
+        if (body) void talkUndoLayoutCtrl.ensure(key, body);
+        else talkUndoLayoutCtrl.skip(key);
+      }
+      const entry = talkUndoLayoutCtrl.entry(key);
+      if (entry?.message && conversation && ['undone', 'redone', 'empty', 'stale'].includes(entry.status)) {
+        const line = el('div', { class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-talk-undo-layout-receipt', runId: run.runId, status: entry.status } }, el('span', {}, entry.message));
+        conversation.appendChild((typeof talkFxEnter === 'function' ? talkFxEnter : (node => node))(line, `talk-undo-layout/${key}`));
+      }
+    } catch { /* layout undo talk must never break chat render */ }
+  }
+  // EGD-DESIGN-V9-TALKUNDOLAYOUT-JS-END
+
   // EGD-DESIGN-V9-BOARDOPEN-JS-BEGIN (round p lane BOARDOPEN, flag EGDESK_BOARD_OPEN_BY_TALK, capability boardOpenByTalk, default off): in a DM the person asks to open or switch
   // to a saved Board; after the answer the bridge's decision model names the Board (by number) or 'back' (the Board in view before the last switch made this way, within 3 turns)
   // and this section opens it through switchAgenda, the very function the left rail's Board chip calls, so the open Chat card is treated exactly as the rail treats it. No card is
@@ -30478,6 +30586,7 @@
           } // (EGDESK_BOARD_MEMBERSHIP_BY_TALK)
         } // (end of the EGDESK_BOARD_MEMBERSHIP_BY_TALK block)
         if (typeof showByTalkDraw === 'function') showByTalkDraw(codex, run, activeThread); // EGDESK_SHOW_BY_TALK (default off): a read of codex.showTalkUi only
+        if (typeof talkUndoLayoutDraw === 'function') talkUndoLayoutDraw(codex, run, activeThread, conversation, () => { if (membrainLastCodex) render(membrainLastCodex); }); // EGDESK_TALK_UNDO_LAYOUT (default off): a read of codex.talkUndoLayoutUi only
         if (typeof boardOpenTalkDraw === 'function') boardOpenTalkDraw(codex, run, activeThread); // EGDESK_BOARD_OPEN_BY_TALK (default off): a read of codex.boardOpenTalkUi only
         if (typeof flowMapDraw === 'function') flowMapDraw(codex,run,activeThread,conversation,() => { if (membrainLastCodex) render(membrainLastCodex); }); // FLOWMAP
         if (typeof memoryShowTalkDraw === 'function') memoryShowTalkDraw(codex, run, activeThread); // EGDESK_MEMORY_SHOW_BY_TALK (default off): a read of codex.memoryShowTalkUi only
@@ -32884,6 +32993,7 @@
           ...(typeof drawerReuseField === 'function' ? drawerReuseField(bridgeState) : {}), // DRAWER-REUSE
           ...bridgeDesignVirtualField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
+          ...(typeof bridgeTalkUndoLayoutField === 'function' ? bridgeTalkUndoLayoutField(bridgeState) : {}), // EGDESK_TALK_UNDO_LAYOUT (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key
@@ -35490,6 +35600,7 @@
           ...(typeof drawerReuseField === 'function' ? drawerReuseField(bridgeState) : {}), // DRAWER-REUSE
           ...bridgeDesignVirtualField(bridgeState),
           ...(typeof bridgeShowByTalkField === 'function' ? bridgeShowByTalkField(bridgeState) : {}), // EGDESK_SHOW_BY_TALK (default off): no key
+          ...(typeof bridgeTalkUndoLayoutField === 'function' ? bridgeTalkUndoLayoutField(bridgeState) : {}), // EGDESK_TALK_UNDO_LAYOUT (default off): no key
           ...(typeof bridgeBoardOpenTalkField === 'function' ? bridgeBoardOpenTalkField(bridgeState) : {}), // EGDESK_BOARD_OPEN_BY_TALK (default off): no key
           ...(typeof bridgeFlowMapField === 'function' ? bridgeFlowMapField(bridgeState) : {}), // FLOWMAP
           ...(typeof bridgeMemoryShowTalkField === 'function' ? bridgeMemoryShowTalkField(bridgeState) : {}), // EGDESK_MEMORY_SHOW_BY_TALK (default off): no key

@@ -168,6 +168,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_MEMORY_FLOW_BY_TALK',
            'EGDESK_MEMORY_SHOW_BY_TALK', // round p (lane MEMSHOW): a DM message that asks to see what is remembered about a thing opens the Ontology window on that concept (one decision question, memory_show_pick); lives in the bridge's ontology route, default off
            'EGDESK_MEMO_BY_TALK', // round p (lane MEMOBYTALK): a DM message that asks to keep its words or the answer just given as a memo card (or to take that memo back) makes it on the Desk (one decision question, memo_by_talk_intent); lives in the bridge's ontology route and the screen, default off; the check has no Desk
+           'EGDESK_TALK_UNDO_LAYOUT', // round z+ (Z-S4 / G2-10): a DM message that asks to undo or redo recent manual card placement runs the surface's shared undoLayout/redoLayout stack (one decision question, talk_undo_layout_intent); lives in the bridge's ontology route and the screen, default off; the check has no Desk
            'EGDESK_MEMBRAIN_AUTO', // round m follow-up: MemBrain records without a click and the next message may cancel or correct it (one decision question); lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_CONFLICT', // round o (lane ONTOCONFLICT): an automatic fact about a thing with a recorded value asks replace / add / conflict (one decision question); lives in the bridge's ontology job, default off
            'EGDESK_MEMBRAIN_DREAM_ASK_NEXT', 'EGDESK_MEMBRAIN_DREAM', // round r: background ontology reasoning, default off
