@@ -1069,6 +1069,7 @@ export class CodexChatRuntime {
     this.qaOutputMarkersByRun = new Map()
     this.streamId = randomUUID()
     this.seq = 0
+    this.lastEventTs = null
     // Codex connection and epoch keep their original fields (tool providers
     // read this.epoch); other engines keep theirs in engineStates.
     this.connection = 'offline'
@@ -1673,6 +1674,13 @@ export class CodexChatRuntime {
     return this.assertStore().importSnapshot({ clientThreadId, importId, snapshot })
   }
 
+  eventTimestamp() {
+    const raw = this.now()
+    const ts = Number.isSafeInteger(this.lastEventTs) && Number.isSafeInteger(raw) ? Math.max(raw, this.lastEventTs) : raw
+    if (Number.isSafeInteger(ts)) this.lastEventTs = ts
+    return ts
+  }
+
   emit(run, event, details = {}, itemId) {
     if (run?.clientThreadId && this.deletedConversations.has(run.clientThreadId)) return // deleted: nothing is stored or shown for it any more
     if (this.waitStatus) {
@@ -1688,7 +1696,7 @@ export class CodexChatRuntime {
     const publicEvent = {
       // provider stays 'codex' until the overlay accepts other engines.
       type: 'chat.event', v: 2, provider: 'codex', engineId: this.runEngine(run), event,
-      streamId: this.streamId, seq: ++this.seq, ts: this.now(),
+      streamId: this.streamId, seq: ++this.seq, ts: this.eventTimestamp(),
       requestId: run.requestId, clientThreadId: run.clientThreadId,
       conversationId: run.conversationId, runId: run.runId, answerId: run.answerId,
       localConversationId: run.localConversationId || null,

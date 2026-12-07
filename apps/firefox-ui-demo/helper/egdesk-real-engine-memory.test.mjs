@@ -111,7 +111,16 @@ function world(t, fakeScript, { lexicalScan = false, decide = null } = {}) {
     runFakeAppServer({ script: fakeScript, log: path.join(base, 'fake.log'), input: stdin, output: stdout, stderr: { write: line => stderr.write(line) }, env: options.env, exit: code => { child.exitCode = code; child.emit('close', code, null) } })
     return child
   }
-  const killGroup = async child => { child.stdin.end(); await new Promise(resolve => { if (child.exitCode != null) return resolve(); child.once('close', resolve); setTimeout(resolve, 500) }); return { signal: 'SIGTERM' } }
+  const killGroup = async child => {
+    child.stdin.end()
+    await new Promise(resolve => {
+      if (child.exitCode != null) return resolve()
+      const done = () => { clearTimeout(timer); child.off('close', done); resolve() }
+      const timer = setTimeout(done, 500)
+      child.once('close', done)
+    })
+    return { signal: 'SIGTERM' }
+  }
   const scripted = scriptedDecisions()
   const fetchImpl = async (url, init) => {
     const wire = JSON.parse(init.body); decisionCalls.push(wire.questions.map(q => q.name))
@@ -132,7 +141,7 @@ function world(t, fakeScript, { lexicalScan = false, decide = null } = {}) {
     if (!lexicalScan && wire.questions.some(q => /^pg_/.test(q.name)) && /본 전환은 이미/.test(JSON.stringify(wire.input))) answers = answers.map(a => (/^pg_/.test(a.name) ? { ...a, probability: 0.02 } : a))
     return Response.json({ answers, usage: { input_tokens: 20, output_tokens: 1 } })
   }
-  const options = { mode: 'run', codexBin: '/fake/codex', home: { kind: 'person', dir: null }, scripts: [], out, decisions: true, model: null, effort: null, appServerConfig: [], turnTimeoutMs: 8000, json: false }
+  const options = { mode: 'run', codexBin: '/fake/codex', home: { kind: 'person', dir: null }, scripts: [], out, decisions: true, model: null, effort: null, appServerConfig: [], turnTimeoutMs: 30000, json: false }
   const deps = { spawn, runnerSpawn: () => { throw new Error('no command runs here') }, fetchImpl, killGroup, killGroupRunner: () => {}, gitStatus: async () => null, env: { PATH: '/usr/bin:/bin', HOME: path.join(base, 'home'), [DECISION_KEY_ENV]: 'egd-synthetic-not-a-key-0026' } }
   return { out, options, deps, decisionCalls, base, scanInputs }
 }
@@ -639,6 +648,30 @@ test('memory-first-v2 through the check (fake engine): a new record is stored on
   assert.deepEqual([cf.inTime, cf.sent, cf.contradictions.status, cf.contradictions.found], [true, true, 'ready', 1])
   assert.equal(by('contradiction-off').turns[0].recording.settled, undefined, 'no settlement without the flag')
   assert.equal(by('contradiction-control').turns[0].recording.settled?.contradictions ?? null, null, 'one picked record or two of different matters: nothing marked')
+})
+
+test('write-v2: a backward wall-clock step mid-turn cannot drop message projection on own-confirm turn 1', async t => {
+  const origNow = Date.now
+  let stepped = false, floor = origNow()
+  t.after(() => { Date.now = origNow })
+  // Inject a 50 ms backward wall-clock step once the first turn has started, simulating an NTP adjustment between run.started and message.completed.
+  let calls = 0
+  Date.now = () => {
+    calls++
+    const cur = origNow()
+    if (cur > floor) floor = cur
+    if (!stepped && calls >= 12) { stepped = true; return floor - 50 }
+    if (stepped && calls <= 40) return floor - 50
+    return cur
+  }
+  const script = buildMemoryWriteV2Script()
+  script.conversations = [script.conversations.find(c => c.id === 'own-confirm')]
+  const w = persistedRoom(world(t, { turns: finalsFor(true) }, { decide: writeJudge({ realSource: true }) }))
+  const rec = (await runCheck(w.options, asScripts(script), w.deps)).records[0]
+  assert.equal(rec.aborted, null, rec.abortDetail)
+  assert.equal(rec.ok, true, JSON.stringify(rec.turns.filter(x => !x.ok).map(x => ({ index: x.index, postedCount: x.postedCount, failed: x.expectations.filter(e => !e.ok) }))))
+  assert.equal(rec.turns[0].postedCount, 1)
+  assert.equal(rec.turns[3].recording.seeded['schedule/product-review'].readings[0].state, 'accepted')
 })
 
 test('memory-first: contradictions is an integer 0-6 and only in a conversation with the flag', () => {

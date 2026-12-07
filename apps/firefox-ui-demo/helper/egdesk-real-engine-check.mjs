@@ -20,6 +20,7 @@ import path from 'node:path'
 import { constants } from 'node:fs'
 import { spawn as nodeSpawn } from 'node:child_process'
 import { Readable } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
 import { EventEmitter } from 'node:events'
 import { AppServerRpc } from './codex-app-server-rpc.mjs'
 import { createClaudeEngineAdapter } from './claude-engine-adapter.mjs' // c37: --engine claude drives EG-Desk's own adapter, as the product does
@@ -610,8 +611,9 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
   })
   // stdout lines go to the RPC; the initialize answer is also read here, because the product's RPC keeps only the user agent
   let buffer = ''
+  const stdoutDecoder = new StringDecoder('utf8')
   child.stdout?.on('data', chunk => {
-    buffer += chunk
+    buffer += typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk)
     let at
     while ((at = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, at); buffer = buffer.slice(at + 1)
@@ -813,18 +815,46 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
       first = false; nativeThread = run.conversationId; turnNow.timing.sendMs = ms(started)
       return { run, started }
     }
+    const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'interrupted', 'unknown'])
+    const drainQueue = async (run, expectTerminal, settleDeadline) => {
+      const runTerminal = () => {
+        if (!expectTerminal || closed) return true
+        const live = chat.runFor(run)
+        return !live || TERMINAL_RUN_STATUSES.has(live.status)
+      }
+      for (let pass = 0; pass < 64; pass++) {
+        const beforeQueue = chat.queue
+        if (tasks.length) await Promise.allSettled(tasks.splice(0))
+        try { await chat.queue } catch {}
+        const quiet = tasks.length === 0 && chat.queue === beforeQueue
+        if (quiet && runTerminal()) break
+        if (performance.now() >= settleDeadline) break
+        if (quiet) await sleep(5)
+      }
+    }
+    const settleTurn = async (run, done, deadline) => {
+      const expectTerminal = Boolean(done && ['completed', 'failed', 'interrupted'].includes(done.status))
+      const settleDeadline = Math.max(deadline, performance.now() + 2000)
+      await drainQueue(run, expectTerminal, settleDeadline)
+      try { await chat.draftCheckIdle() } catch {}
+      await new Promise(resolve => setImmediate(resolve))
+      await drainQueue(run, expectTerminal, Math.max(settleDeadline, performance.now() + 200))
+      if (!done) { await sleep(30); await drainQueue(run, false, performance.now() + 200) }
+    }
     const finishTurn = async ({ run, started }) => {
-      const deadline = started + options.turnTimeoutMs
-      let done = null
+      const deadline = (turnNow.turnStartAt ?? started) + options.turnTimeoutMs
       // c32: a decision-first turn ends locally (no engine turn): the runtime's own run says completed, the engine never sends turn/completed for it
       const localDone = () => { const r = chat.runFor(run); return r?.decisionFirst?.path === 'fast' && ['completed', 'failed', 'interrupted'].includes(r.status) ? { threadId: run.conversationId, turnId: run.runId, status: r.status, error: null } : null }
-      while (!done && performance.now() < deadline && !closed && !rec.aborted) { done = completions.find(c => c.threadId === run.conversationId && c.turnId === run.runId) ?? localDone(); if (!done) await sleep(10) }
+      const findDone = () => completions.find(c => c.threadId === run.conversationId && c.turnId === run.runId) ?? localDone()
+      let done = findDone()
+      while (!done && performance.now() < deadline && !closed && !rec.aborted) { await sleep(10); done = findDone() }
+      if (!done) done = findDone()
       let status = done?.status ?? null
       if (!done) {
         status = closed ? 'engine_exited' : rec.aborted ? 'aborted' : 'timeout'
         if (status === 'timeout') { try { await rpc.request('turn/interrupt', { threadId: run.conversationId, turnId: run.runId }) } catch {} rec.aborted ??= 'turn_timeout' }
       }
-      await Promise.allSettled(tasks.splice(0)); try { await chat.queue } catch {} try { await chat.draftCheckIdle() } catch {} await sleep(30); await Promise.allSettled(tasks.splice(0))
+      await settleTurn(run, done, deadline)
       return { run, status, error: done?.error ?? null, latencyMs: ms(started), firstEventMs: turnNow.turnStartAt !== null && turnNow.firstEventAt !== null ? Math.max(0, Math.round(turnNow.firstEventAt - turnNow.turnStartAt)) : null, firstProgressMs: turnNow.turnStartAt !== null && turnNow.firstProgressAt != null ? Math.max(0, Math.round(turnNow.firstProgressAt - turnNow.turnStartAt)) : null, toolCalls: [...turnNow.toolCalls.values()], items: { ...turnNow.items }, engineMessages: { ...turnNow.engineMessages }, rateLimits: turnNow.rateLimits ?? null, unansweredRequests: [...turnNow.pendingRequests.values()], native: { ...turnNow.native }, usage: turnNow.usage, compacted: turnNow.compacted, errors: [...turnNow.errors], decisions: [...turnNow.decisions], draftRows: [...turnNow.draftRows], flowRows: [...turnNow.flowRows], internal: [...turnNow.internal], writers: [...turnNow.writers], commandsRan: [...runnerLog], timing: { ...turnNow.timing, events: [...turnNow.timing.events], items: [...turnNow.timing.items], tools: [...turnNow.timing.tools], doneMs: ms(started) } }
     }
     const sendAndWait = async text => finishTurn(await beginTurn(text))
@@ -938,10 +968,13 @@ async function runConversationSegment({ options, set, conversation, deps = {}, c
       else if (follow) mark = await engineAction(follow, ctx, next)
       sub.push(await finishTurn(ctx))
       if (side) { // the other room's run: wait for it too (same bound), then let the runtime settle
-        let done = null
-        while (!done && performance.now() < side.started + options.turnTimeoutMs && !closed && !rec.aborted) { done = completions.find(c => c.threadId === side.run.conversationId && c.turnId === side.run.runId); if (!done) await sleep(10) }
+        const sideDeadline = side.started + options.turnTimeoutMs
+        const findSideDone = () => completions.find(c => c.threadId === side.run.conversationId && c.turnId === side.run.runId)
+        let done = findSideDone()
+        while (!done && performance.now() < sideDeadline && !closed && !rec.aborted) { await sleep(10); done = findSideDone() }
+        if (!done) done = findSideDone()
         side.status = done?.status ?? (closed ? 'engine_exited' : 'timeout')
-        await Promise.allSettled(tasks.splice(0)); try { await chat.queue } catch {} try { await chat.draftCheckIdle() } catch {} await sleep(30); await Promise.allSettled(tasks.splice(0))
+        await settleTurn(side.run, done, sideDeadline)
         try { side.posted = store.listMessages(side.room.id, { limit: 200 }).messages.filter(m => m.role === 'assistant').map(m => String(m.text ?? '')) } catch { side.posted = [] }
       }
       for (const answer of turn.approve ?? []) {
@@ -1042,10 +1075,11 @@ export async function cleanupLeftovers(options, deps = {}) {
   makeDirs(options.out)
   const child = spawn(options.codexBin, appServerArgs(options, deps.buildLaunch ?? buildCodexAppServerLaunch), { cwd: options.out, env: childEnv(options, env), shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
   let initializeResult = null, buffer = ''
+  const cleanupDecoder = new StringDecoder('utf8')
   const rpc = new AppServerRpc({ send: payload => child.stdin.write(`${payload}\n`), experimentalApi: true, timeoutMs: 60_000, onNotification: () => {}, onRequest: () => {} })
   child.on('close', () => { try { rpc.close(Object.assign(new Error('the Codex app-server exited'), { code: 'engine_exited' })) } catch {} })
   child.on('error', () => {})
-  child.stdout?.on('data', chunk => { buffer += chunk; let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (!line.trim()) continue; try { const m = JSON.parse(line); if (m.id === 1 && m.result?.codexHome) initializeResult = m.result } catch {} rpc.receive(line) } })
+  child.stdout?.on('data', chunk => { buffer += typeof chunk === 'string' ? chunk : cleanupDecoder.write(chunk); let at; while ((at = buffer.indexOf('\n')) >= 0) { const line = buffer.slice(0, at); buffer = buffer.slice(at + 1); if (!line.trim()) continue; try { const m = JSON.parse(line); if (m.id === 1 && m.result?.codexHome) initializeResult = m.result } catch {} rpc.receive(line) } })
   try {
     await rpc.initialize()
     if (options.home.kind === 'dir') {

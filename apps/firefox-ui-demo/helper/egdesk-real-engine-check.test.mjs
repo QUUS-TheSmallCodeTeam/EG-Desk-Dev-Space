@@ -1248,3 +1248,21 @@ test('c34: account/rateLimits/updated: the last reading of each turn is in its r
   assert.doesNotMatch(JSON.stringify(first), /[A-Za-z]{30,}/, 'closed: numbers and one word')
   assert.equal(closedRateLimits(null), null); assert.deepEqual(closedRateLimits({ primary: { usedPercent: 'x' }, secondary: null, reachedType: 'workspace_member_usage_limit_reached' }), { primary: null, secondary: null, reached: 'workspace_member_usage_limit_reached' })
 })
+
+test('finishTurn measures turnTimeoutMs from engine turn/start (not pre-turn setup) and drains completed messages cleanly', async t => {
+  const script = { set: 'real-engine-slow-prep-v1', conversations: [{ id: 'slow-prep', turns: [{ say: '안녕', expect: { posted: true, turnStatus: 'completed' } }] }] }
+  const w = world(t, { turns: [{ steps: [], final: '답변입니다.' }] }, { decisions: true })
+  const baseFetch = w.deps.fetchImpl
+  let delayed = false
+  w.deps.fetchImpl = async (url, init) => {
+    if (!delayed) { delayed = true; await new Promise(resolve => setTimeout(resolve, 120)) }
+    return baseFetch(url, init)
+  }
+  // Pre-turn decision prep takes 120 ms (> turnTimeoutMs=80 ms), but the engine turn itself finishes immediately once started.
+  w.options.turnTimeoutMs = 80
+  const rec = only(await runCheck(w.options, asScripts(script), w.deps))
+  assert.equal(rec.aborted, null, rec.abortDetail)
+  assert.equal(rec.ok, true, JSON.stringify(rec.turns.map(x => x.expectations.filter(e => !e.ok))))
+  assert.equal(rec.turns[0].postedCount, 1)
+  assert.equal(rec.turns[0].subTurns[0].status, 'completed')
+})
