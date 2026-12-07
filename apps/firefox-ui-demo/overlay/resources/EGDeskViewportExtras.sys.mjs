@@ -3,6 +3,8 @@
 // which earlier view [돌아가기] returns to, and how the snap toggle reads.
 // No DOM, no state: the surface script owns drawing and the camera.
 
+import { withRo } from './EGDeskPlaceNav.sys.mjs';
+
 export const ZOOM_STEP = 1.25;
 export const ZOOM_PERCENT_MIN = 1;
 export const ZOOM_PERCENT_MAX = 400;
@@ -173,7 +175,8 @@ export function edgeDotModel(indicators = [], {
   const windowOf = id => {
     const value = typeof titles?.get === 'function' ? titles.get(id) : titles?.[id];
     const text = String(value ?? '').replace(/\s+/g, ' ').trim();
-    return text ? `${text} 창` : '이름 없는 창';
+    if (!text) return '이름 없는 창';
+    return text === '창' || /\s창$/.test(text) ? text : `${text} 창`;
   };
   const keep = Math.max(1, Math.floor(perSide) || 1);
   const out = [];
@@ -189,14 +192,14 @@ export function edgeDotModel(indicators = [], {
     const rest = list.length <= keep ? [] : list.slice(keep - 1);
     const dots = single.map(item => ({
       key: `view:${item.id}`, type: 'view', side, x: item.x, y: item.y, id: item.id, ids: [item.id], count: 1,
-      text: '', label: `${SIDE_LABELS[side]} 화면 밖 · ${windowOf(item.id)}으로 이동`,
+      text: '', label: `${SIDE_LABELS[side]} 화면 밖 · ${withRo(windowOf(item.id))} 이동`,
     }));
     if (rest.length) {
       const nearest = rest[0];
       dots.push({
         key: `more:${side}`, type: 'more', side, x: nearest.x, y: nearest.y, id: nearest.id,
         ids: rest.map(item => item.id), count: rest.length, text: `+${rest.length}`,
-        label: `${SIDE_LABELS[side]} 화면 밖 창 ${rest.length}개 더 · 가장 가까운 ${windowOf(nearest.id)}으로 이동`,
+        label: `${SIDE_LABELS[side]} 화면 밖 창 ${rest.length}개 더 · 가장 가까운 ${withRo(windowOf(nearest.id))} 이동`,
       });
     }
     out.push(...spreadAlongSide(dots, side, gap, bounds));

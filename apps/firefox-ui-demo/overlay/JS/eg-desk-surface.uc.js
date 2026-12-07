@@ -46962,7 +46962,9 @@
           : title + (sourceText && sourceText !== title ? ` · ${sourceText}` : '');
         const partial = (entry.briefingReading || entry.briefingReadingRequest) && proxy.dataset.briefingExposure === 'partial'
           ? ' · 읽기 배율 유지 · 일부 영역은 이동해 확인' : '';
-        let accessible = `${identity} · ${marker?.identity ? entry.briefingReading ? '읽기 중 · Escape로 카드 탐색' : 'Enter로 카드 읽기' : `${typeLabels[entry.kind] || '화면'}으로 이동`}${partial}`;
+        let accessible = SurfaceState.surfaceSemanticAccessibleLabel({
+          identity, typeLabel: typeLabels[entry.kind] || '화면', marker, briefingReading: entry.briefingReading, partial,
+        });
         if (typeof zoomLandmarksAccessibleLabel === 'function' && level !== 'detail') accessible = zoomLandmarksAccessibleLabel(entry, accessible, marker); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (proxy.getAttribute('aria-label') !== accessible) proxy.setAttribute('aria-label', accessible);
         if (level === 'detail' && !marker?.identity) {

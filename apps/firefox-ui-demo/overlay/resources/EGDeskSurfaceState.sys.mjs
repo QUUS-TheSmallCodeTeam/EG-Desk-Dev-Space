@@ -1,6 +1,7 @@
 // Pure surface state. No browser, filesystem, network, or execution side effects.
 // Browser-first is a camera pose on the actual Desk, not a second surface mode.
 import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { withRo } from './EGDeskPlaceNav.sys.mjs';
 import { TIME_SLICE_LABELS } from './EGDeskPlaceTopics.sys.mjs';
 
 export function initialSurfaceMode() { return 'desk'; }
@@ -85,6 +86,21 @@ export function surfaceProximityClusters(items, distance = 42) {
     if (members.length > 1) groups.push(members);
   }
   return groups;
+}
+
+export function surfaceSemanticAccessibleLabel({
+  identity = '', typeLabel = '화면', marker = null, briefingReading = false, partial = '',
+} = {}) {
+  const idText = String(identity ?? '').replace(/\s+/g, ' ').trim();
+  const suffix = String(partial ?? '');
+  if (marker?.identity) {
+    const action = briefingReading ? '읽기 중 · Escape로 카드 탐색' : 'Enter로 카드 읽기';
+    return `${idText} · ${action}${suffix}`;
+  }
+  const target = String(typeLabel ?? '').replace(/\s+/g, ' ').trim() || '화면';
+  if (!idText) return `${withRo(target)} 이동${suffix}`;
+  if (idText === target || idText.endsWith(` · ${target}`)) return `${withRo(idText)} 이동${suffix}`;
+  return `${idText} · ${withRo(target)} 이동${suffix}`;
 }
 
 // CTX-03 screen signals for POST /context/resolve. Only opaque screen ids,
