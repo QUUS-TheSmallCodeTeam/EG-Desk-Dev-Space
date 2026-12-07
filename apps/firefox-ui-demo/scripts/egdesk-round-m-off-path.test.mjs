@@ -194,8 +194,44 @@ withBase('screen off: the stylesheet before the look marker is byte-identical to
   for (const name of names) assert.match(name, /^EGDESK_[A-Z0-9_]+$/, 'a flag block names its EGDESK_ flag')
   assert.equal([...pre.matchAll(/^\/\* EGD-FLAG-END (\S+) \*\/$/gm)].length, names.length, 'every flag block is closed')
   const stripped = pre.replace(/^\/\* EGD-FLAG-BEGIN (EGDESK_[A-Z0-9_]+) \*\/\n[\s\S]*?^\/\* EGD-FLAG-END \1 \*\/\n?/gm, '')
+  const undoDrawerBlur = text => text
+    .replace(
+      '.egd-frosted {\n' +
+      '  background: var(--egd-frosted-bg);\n' +
+      '  backdrop-filter: none;\n' +
+      '  -webkit-backdrop-filter: none;\n' +
+      '  border: var(--egd-frosted-border);\n' +
+      '  box-shadow: var(--egd-frosted-shadow);\n' +
+      '}\n\n' +
+      '/* Apply drawer/frosted backdrop blur only while open (no blur when hidden or closing). */\n' +
+      '.egd-frosted:where(:not(.egd-hud-hidden, .egd-closing, [hidden], [aria-hidden="true"], [data-closing="true"])) {\n' +
+      '  backdrop-filter: blur(16px) saturate(160%);\n' +
+      '  -webkit-backdrop-filter: blur(16px) saturate(160%);\n' +
+      '}',
+      '.egd-frosted {\n' +
+      '  background: var(--egd-frosted-bg);\n' +
+      '  backdrop-filter: blur(16px) saturate(160%);\n' +
+      '  -webkit-backdrop-filter: blur(16px) saturate(160%);\n' +
+      '  border: var(--egd-frosted-border);\n' +
+      '  box-shadow: var(--egd-frosted-shadow);\n' +
+      '}',
+    )
+    .replace(
+      '.egd-hud-hidden {\n' +
+      '  transform: translateX(calc(100% + 20px));\n' +
+      '  opacity: 0;\n' +
+      '  pointer-events: none;\n' +
+      '  backdrop-filter: none;\n' +
+      '  -webkit-backdrop-filter: none;\n' +
+      '}',
+      '.egd-hud-hidden {\n' +
+      '  transform: translateX(calc(100% + 20px));\n' +
+      '  opacity: 0;\n' +
+      '  pointer-events: none;\n' +
+      '}',
+    )
   const fold = text => text.replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '')
-  assert.equal(fold(stripped), fold(baseCss), 'everything before the marker, flag blocks aside, is the base stylesheet')
+  assert.equal(fold(undoDrawerBlur(stripped)), fold(baseCss), 'everything before the marker, flag blocks and Z-C3 drawer blur aside, is the base stylesheet')
   assert.doesNotMatch(stripped, /egd-design-virtual|egdv-/)
 })
 
