@@ -4599,3 +4599,35 @@ for (const mode of ['browserBounded', 'readOnlyQa', 'fixtureBrowserQa']) {
     }
   })
 }
+
+test('emit keeps monotonic event timestamps so a backward wall-clock step mid-turn still projects assistant messages', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-monotonic-ts-'))
+  const store = openChatStore({ dataDir, ownerScope: 'monotonic-ts-test' })
+  t.after(async () => { store.close(); await rm(dataDir, { recursive: true, force: true }) })
+  let clock = 1700000000000
+  const events = []
+  const chat = new CodexChatRuntime({
+    now: () => clock,
+    store, requireStore: true, getOwnerKey: () => 'owner:1',
+    emit: e => {
+      events.push({ event: e.event, ts: e.ts, durable: e.durable })
+      if (e.event === 'run.started') clock -= 50
+    },
+    request: async method => {
+      if (method === 'thread/start') return { thread: { id: 'thr-1', cwd: '/tmp', ephemeral: false }, cwd: '/tmp', model: 'm', reasoningEffort: 'low', approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false } }
+      if (method === 'turn/start') return { turn: { id: 'turn-1', items: [], status: 'inProgress' } }
+      if (method === 'mcpServerStatus/list' || method === 'experimentalFeature/list' || method === 'hooks/list') return { data: [] }
+      return {}
+    },
+    respond: () => {},
+  })
+  chat.setConnection(true)
+  await chat.send({ message: 'hi', clientThreadId: 't1', requestId: 'r1' })
+  await chat.handleNotification({ method: 'item/started', params: { threadId: 'thr-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'm1', text: '', phase: 'final_answer' } } }, 'codex')
+  await chat.handleNotification({ method: 'item/completed', params: { threadId: 'thr-1', turnId: 'turn-1', item: { type: 'agentMessage', id: 'm1', text: '알겠어요.', phase: 'final_answer' } } }, 'codex')
+  await chat.handleNotification({ method: 'turn/completed', params: { threadId: 'thr-1', turn: { id: 'turn-1', items: [], status: 'completed' } } }, 'codex')
+  const assistant = store.listMessages('t1').messages.filter(m => m.role === 'assistant')
+  assert.equal(assistant.length, 1)
+  assert.equal(assistant[0].text, '알겠어요.')
+  assert.ok(events.every((e, i) => i === 0 || e.ts >= events[i - 1].ts), 'emitted event timestamps stay monotonic')
+})
