@@ -25,7 +25,7 @@ import {
 } from './egdesk-context-setup.mjs'
 
 const ZO1_BASE_COMMIT = '4380730e1ed217af88d70af73a097f1d4735f06d'
-const ZO1_CANDIDATE_COMMIT = process.env.EGDESK_ZO1_COMMIT || ''
+const ZO1_CANDIDATE_COMMIT = process.env.EGDESK_ZO1_COMMIT || '4965eee0a0ca41fcd5d372bc7751f08005fd2320'
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
 const HELPER_DIR = path.dirname(fileURLToPath(import.meta.url))
 
@@ -704,6 +704,7 @@ test('Z-O1 off-path git show pin: flag OFF matches base commit 4380730e1ed217af8
           resolveProjectWorkspace: async () => null,
           request: async (method, params) => {
             if (method === 'thread/start') return { thread: { id: `t-${++threads}` }, cwd: '/work', model: 'synthetic' }
+            if (method === 'thread/resume') return { thread: { id: params.threadId, turns: [] }, cwd: '/work' }
             if (method === 'thread/unsubscribe') return { status: 'unsubscribed' }
             if (method === 'config/read') return { config: { developer_instructions: null } }
             if (method !== 'turn/start') return {}
