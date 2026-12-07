@@ -123,7 +123,7 @@ import { createMemoryShowTalk } from './egdesk-memory-show-talk.mjs'
 import { createMemoByTalk } from './egdesk-memo-by-talk.mjs'
 import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
-import { createDreamGate } from './egdesk-membrain-dream-gate.mjs'
+import { createDreamCandidateSelector, createDreamGate } from './egdesk-membrain-dream-gate.mjs'
 import { committedLabels } from './egdesk-host-compaction.mjs'
 import { createDream, DREAM_QUESTION_TEXT } from './egdesk-membrain-dream.mjs'
 import { TURN_READ_FLAG, createOntologyTurnRead } from './egdesk-ontology-turn-read.mjs'
@@ -894,13 +894,17 @@ const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredential
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
 const factSplitOn = () => process.env.EGDESK_MEMBRAIN_FACT_SPLIT === 'on'
-const dreamOn = process.env.EGDESK_MEMBRAIN_DREAM === 'on'
+// Round z (Z-O2): internal candidateSelection option under existing EGDESK_MEMBRAIN_DREAM flag (on+candidateSelection, default off).
+const dreamRaw = process.env.EGDESK_MEMBRAIN_DREAM
+const dreamCandidateSelectionOn = dreamRaw === 'on+candidateSelection'
+const dreamOn = dreamRaw === 'on' || dreamCandidateSelectionOn
 if (dreamOn) {
   // Deliberately use the selected Gemini client, not the cross-provider fallback. A missed call runs the private writer instead.
   const client = decisionProvider === 'gemini' ? modeGatedClient(recordDecisionCalls(decisionMainClient, decisionCallLog), {
     mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionCredentials.getApiKey() !== null,
   }) : null
   chat.dream = createDream({ store: ensureOntologyStore, gate: createDreamGate({ client }), engine: (run, prompt) => chat.dreamText(run, prompt),
+    ...(dreamCandidateSelectionOn ? { candidateSelector: createDreamCandidateSelector({ client }), candidateSelection: true } : {}),
     ...(factSplitOn() ? { factSplit: true } : {}),
     ...(chat.dreamAskNext ? { pendingQuestions: chat.dreamAskNext.pending } : {}),
     ...(chat.hostCompaction || chat.dreamAskNext ? { onCommitted(cid, profile, graph, id, run, resolves) {
