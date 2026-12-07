@@ -33766,7 +33766,7 @@
               : typeof project.name === 'string' && project.name ? project.name : '프로젝트',
             displayPath: project.displayPath });
         } catch (error) {
-          if (error.name === 'AbortError') throw new Error('프로젝트 연결을 확인하지 못했습니다. File에서 연결 상태를 확인한 뒤 다시 선택하세요.');
+          if (error.name === 'AbortError') throw new Error('프로젝트 연결을 확인하지 못했습니다. 파일에서 연결 상태를 확인한 뒤 다시 선택하세요.');
           throw new Error(CHAT_REQUEST_PROJECT_CONNECT);
         } finally { window.clearTimeout(timer); }
       },
