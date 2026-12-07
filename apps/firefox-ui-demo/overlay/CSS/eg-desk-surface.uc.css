@@ -21413,6 +21413,106 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual[data-egd-motion="reduce"] .egd-reopen-chip { transition: none; animation: none; }
 /* EGD-DESIGN-V9-REOPEN-END */
 
+/* EGD-DESIGN-V9-SIMLAYOUT-BEGIN */
+/* Z-S3b: fix three layout and typography defects found in Z-S1 live simulation:
+   (1) Recovery history list rows (.egd-store-row) shrank vertically to min-height: 0 inside .egd-store-list,
+       causing multi-line rows to overlap vertically. Keep each row unshrunk (flex: 0 0 auto) with readable height,
+       row gap, line-height, and vertical scrolling.
+   (2) Maximized card top-bar badge (.egd-rail-card-badge) collapsed its title to 0px at 1200px-1599px because
+       .egd-rail-left was capped at calc(50% - 224px) beside the centered search box. Let the top-bar sections
+       flow cleanly while a card is maximized so the title and state both stay legible without collisions.
+   (3) G1-03: lift remaining sub-10px font-size rules (.egd-codex-thread-menu-avatar 9px, omnibox security icon
+       wrapper 8px/8.3px) to var(--egd-text-2xs) (10px) while keeping the 13px SVG icon geometry untouched. */
+:root.egd-design-virtual .egd-store-panel .egd-store-list {
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 2px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+:root.egd-design-virtual .egd-store-panel button.egd-store-row {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: auto;
+  min-height: 44px;
+  align-content: start;
+  row-gap: 4px;
+  padding: 8px 10px;
+  line-height: 1.4;
+}
+:root.egd-design-virtual .egd-store-panel .egd-store-row-time,
+:root.egd-design-virtual .egd-store-panel .egd-store-row-tag,
+:root.egd-design-virtual .egd-store-panel .egd-store-row-meta {
+  line-height: 1.4;
+}
+@media (min-width: 521px) {
+  :root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-left {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+}
+:root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-presentation {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+:root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail button.egd-rail-card-badge {
+  flex: 0 1 auto;
+  justify-content: center;
+  min-width: 0;
+  max-width: clamp(180px, 20vw, 280px);
+}
+:root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-card-badge-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+:root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-card-badge-state {
+  flex: 0 0 auto;
+  white-space: pre;
+}
+@media (min-width: 760px) {
+  :root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail button.egd-rail-card-badge {
+    min-width: 140px;
+  }
+}
+@media (min-width: 1200px) and (max-width: 1599px) {
+  :root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-left {
+    max-width: none;
+  }
+  :root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-center {
+    position: static;
+    left: auto;
+    transform: none;
+    flex: 1 1 200px;
+    width: auto;
+    min-width: 160px;
+  }
+  :root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-right {
+    margin-left: 0;
+  }
+}
+@media (min-width: 1600px) and (max-width: 1799px) {
+  :root.egd-design-virtual.egd-card-fullscreen-active #egd-desk-rail .egd-rail-agenda-name {
+    max-width: 120px;
+  }
+}
+:root.egd-design-virtual .egd-codex-thread-menu-avatar {
+  font-size: var(--egd-text-2xs);
+}
+:root.egd-design-virtual .egd-browser-card .egd-card-omnibox > .egd-card-omnibox-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--egd-text-2xs);
+  line-height: 1;
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation] .egd-card-omnibox > .egd-card-omnibox-icon {
+  font-size: max(var(--egd-text-2xs), calc(var(--egd-text-2xs) * var(--egd-browser-ui-scale)));
+}
+/* EGD-DESIGN-V9-SIMLAYOUT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
