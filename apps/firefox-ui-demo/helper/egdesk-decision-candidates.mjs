@@ -1,5 +1,7 @@
-import { candidatesFromOntologyGraph, DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS, quotedEventTimeMs } from './egdesk-context-setup.mjs'
+import { candidatesFromOntologyGraph, DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS, quotedEventCombineGuards, quotedEventGuardOf, quotedEventTimeMs } from './egdesk-context-setup.mjs'
 export { DM_QUOTED_EVENT_FLAG, dmQuotedEventFlagOn, QUOTED_EVENT_RECORD_KINDS }
+const QUOTED_EVENT_COLLECTIONS = new WeakMap()
+export const quotedEventCollectionOf = candidates => (Array.isArray(candidates) ? QUOTED_EVENT_COLLECTIONS.get(candidates) ?? null : null)
 import { boardSearchText } from './egdesk-desk-store.mjs'
 import { topicSummaryLine } from './egdesk-place-topics.mjs'
 import { attachOntologyEvidenceFingerprints, bindOntologyEvidenceFingerprintCollection, buildOntologyEvidenceFingerprintCallRecord, compareOntologyEvidenceFingerprint, ONTOLOGY_EVIDENCE_FINGERPRINT_FLAG, ONTOLOGY_EVIDENCE_FINGERPRINT_REJECT_REASONS, ontologyEvidenceFingerprintAppliedRevision, ontologyEvidenceFingerprintCollectionOf, ontologyEvidenceFingerprintOn, ontologyEvidenceMetaOf, ontologyItemFingerprint, safeOntologyEvidenceFingerprintId, sanitizeOntologyEvidenceFingerprintCallRecord } from './egdesk-evidence-fp.mjs'
@@ -109,6 +111,7 @@ export async function collectDecisionCandidates({ body = {}, clientThreadId = nu
   const candidates = (list => ontologyEvidenceFingerprint === true ? bindOntologyEvidenceFingerprintCollection(list, ontology, { body }) : list)([...selected, ...board, ...messages, ...ontology])
   if (dmQuotedEvent !== true) return { candidates, sources }
   const quotedEvents = await collectQuotedEventsForDm({ dmId: clientThreadId, isBoard: Boolean(text(body?.boardId)), quotedEventSource })
+  QUOTED_EVENT_COLLECTIONS.set(candidates, quotedEvents)
   return { candidates, sources, quotedEvents }
 }
 
@@ -125,6 +128,8 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
     const quotedEventId = text(rawQuotedEvent.id)
     if (!quotedEventId || quotedEventId.length > 200 || quotedEventById.has(quotedEventId) || quotedEventOut.length >= Math.max(0, maxEvents)) continue
     if (text(rawQuotedEvent.dmId) !== quotedEventDmId) continue
+    const quotedEventMayRead = quotedEventCombineGuards(quotedEventGuardOf(rawQuotedEvent.mayRead), quotedEventGuardOf(rawQuotedEvent.allowed))
+    if (quotedEventMayRead && !quotedEventMayRead()) continue
     const quotedEventObservedMs = quotedEventTimeMs(rawQuotedEvent.observedAt)
     const quotedEventBoundaryMs = quotedEventTimeMs(rawQuotedEvent.windowEnd) ?? quotedEventObservedMs
     const quotedEventEntry = {
@@ -133,7 +138,7 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
       observedAt: quotedEventObservedMs !== null ? new Date(quotedEventObservedMs).toISOString() : null,
       windowEnd: quotedEventBoundaryMs !== null ? new Date(quotedEventBoundaryMs).toISOString() : null,
       sourceRef: text(rawQuotedEvent.sourceRef) ? clip(text(rawQuotedEvent.sourceRef), 300) : null,
-      mayRead: typeof rawQuotedEvent.mayRead === 'function' ? rawQuotedEvent.mayRead : null,
+      mayRead: quotedEventMayRead,
       records: { plan: [], report: [], execution: [] }, // quotedEvent separated buckets
     }
     quotedEventById.set(quotedEventId, { entry: quotedEventEntry, boundaryMs: quotedEventBoundaryMs, seen: { plan: new Set(), report: new Set(), execution: new Set() } })
@@ -145,6 +150,9 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
     const quotedEventId = text(rawQuotedEventRec.eventId) || parentQuotedEventId
     const quotedEventTarget = quotedEventId ? quotedEventById.get(quotedEventId) : null
     if (!quotedEventTarget) return
+    if (quotedEventTarget.entry.mayRead && !quotedEventTarget.entry.mayRead()) return
+    const quotedEventRecMayRead = quotedEventCombineGuards(quotedEventTarget.entry.mayRead, quotedEventGuardOf(rawQuotedEventRec.mayRead), quotedEventGuardOf(rawQuotedEventRec.allowed))
+    if (quotedEventRecMayRead && !quotedEventRecMayRead()) return
     const quotedEventKind = text(rawQuotedEventRec.recordKind) || text(rawQuotedEventRec.kind) || defaultQuotedEventKind
     if (!QUOTED_EVENT_RECORD_KINDS.includes(quotedEventKind)) return
     const quotedEventRecId = text(rawQuotedEventRec.id)
@@ -161,7 +169,7 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
       title: clip(text(rawQuotedEventRec.title) || quotedEventRecId, 160), summary: clip(text(rawQuotedEventRec.summary), 300),
       at: quotedEventRecTimeMs !== null ? new Date(quotedEventRecTimeMs).toISOString() : null,
       sourceRef: text(rawQuotedEventRec.sourceRef) ? clip(text(rawQuotedEventRec.sourceRef), 300) : quotedEventTarget.entry.sourceRef,
-      mayRead: typeof rawQuotedEventRec.mayRead === 'function' ? rawQuotedEventRec.mayRead : quotedEventTarget.entry.mayRead,
+      mayRead: quotedEventRecMayRead,
       loadText: typeof rawQuotedEventRec.loadText === 'function' ? rawQuotedEventRec.loadText : null, })
   }
   for (const rawQuotedEvent of Array.isArray(events) ? events : []) {
@@ -175,7 +183,7 @@ export function dmQuotedEventCandidates({ dmId = null, allowed = false, events =
   return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: quotedEventOut }
 }
 
-async function collectQuotedEventsForDm({ dmId, isBoard, quotedEventSource }) {
+export async function collectQuotedEventsForDm({ dmId, isBoard, quotedEventSource }) {
   const quotedEventDmId = !isBoard && typeof dmId === 'string' && text(dmId) && dmId.length <= 512 && !dmId.includes('\0') ? text(dmId) : null
   const quotedEventAllowed = () => { try { return Boolean(quotedEventDmId) && record(quotedEventSource) && (typeof quotedEventSource.allowed === 'function' ? quotedEventSource.allowed() === true : quotedEventSource.allowed === true) } catch { return false } }
   if (!quotedEventAllowed()) return { dmId: quotedEventDmId, allowed: quotedEventAllowed, events: [] }
