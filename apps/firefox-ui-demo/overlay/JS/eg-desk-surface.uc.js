@@ -27611,6 +27611,65 @@
     return on || state.codex?.idleQuietPollingUi !== undefined ? { idleQuietPollingUi: on } : {};
   }
   // EGD-DESIGN-V9-IDLEQUIET-JS-END
+  // EGD-DESIGN-V9-CALMSURFACE-JS-BEGIN (Z-S5, G1-01; flag EGDESK_CALM_CONTENT_SURFACE, capability calmContentSurface, default off):
+  // Toggles document.documentElement.dataset.egdCalmContentSurface = '1' while calmContentSurface === true
+  // and the canonical virtual look is on, enabling the EGD-DESIGN-V9-CALMSURFACE CSS block that removes
+  // residual backdrop-filter blur from the open HUD drawer, modals, and content-layer panels.
+  // calmContentSurfaceEverActive guarantees zero DOM writes when the flag is off.
+  const CALM_CONTENT_SURFACE_ROOT_ATTR = 'data-egd-calm-content-surface';
+  let calmContentSurfaceCap = false;
+  let calmContentSurfaceEverActive = false;
+
+  function calmContentSurfaceEnabled(bridgeState) {
+    return bridgeState?.capabilities?.calmContentSurface === true;
+  }
+  function calmContentSurfaceReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+  function calmContentSurfaceOn() {
+    if (!calmContentSurfaceCap) return false;
+    return calmContentSurfaceReadLook();
+  }
+  function syncCalmContentSurfaceActive() {
+    const active = calmContentSurfaceOn();
+    if (!active && !calmContentSurfaceEverActive) return active;
+    const root = document?.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        calmContentSurfaceEverActive = true;
+        if (root.dataset && root.dataset.egdCalmContentSurface !== '1') {
+          root.dataset.egdCalmContentSurface = '1';
+        }
+        if (root.getAttribute?.(CALM_CONTENT_SURFACE_ROOT_ATTR) !== '1') {
+          root.setAttribute?.(CALM_CONTENT_SURFACE_ROOT_ATTR, '1');
+        }
+      } else {
+        if (root.dataset && 'egdCalmContentSurface' in root.dataset) {
+          delete root.dataset.egdCalmContentSurface;
+        }
+        if (root.hasAttribute?.(CALM_CONTENT_SURFACE_ROOT_ATTR)) {
+          root.removeAttribute?.(CALM_CONTENT_SURFACE_ROOT_ATTR);
+        }
+        calmContentSurfaceEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+  function bridgeCalmContentSurfaceField(bridgeState) {
+    const on = calmContentSurfaceEnabled(bridgeState);
+    const prev = calmContentSurfaceCap;
+    calmContentSurfaceCap = on;
+    if (on || prev || calmContentSurfaceEverActive) {
+      syncCalmContentSurfaceActive();
+    }
+    return on || state.codex?.calmContentSurfaceUi !== undefined ? { calmContentSurfaceUi: on } : {};
+  }
+  // EGD-DESIGN-V9-CALMSURFACE-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -32910,6 +32969,7 @@
           ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default on): no key
           ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
+          ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -35516,6 +35576,7 @@
           ...(typeof bridgePerfZoomCompositeField === 'function' ? bridgePerfZoomCompositeField(bridgeState) : {}), // EGDESK_PERF_ZOOM_COMPOSITE (default on): no key
           ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
+          ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
