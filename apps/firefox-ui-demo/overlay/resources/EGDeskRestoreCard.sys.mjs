@@ -18,15 +18,25 @@ export const RESTORE_CARD_TEXT = Object.freeze({
   detailReason: '사유',
 });
 
+/** Closed reason codes (I-8 / M4-2) used for code-first matching so wording edits never silently fall back to `failed`. */
+export const RESTORE_CARD_REASON_CODES = Object.freeze({
+  needsCheck: 'needsCheck',
+  addressMissing: 'addressMissing',
+  fileMissing: 'fileMissing',
+  identityMissing: 'identityMissing',
+  terminalEnded: 'terminalEnded',
+  failed: 'failed',
+});
+
 /** The sentences the surface writes today (mountBoardMember, restoreCardFromState, spawnBrowserCard), by the short line that replaces them on screen. A sentence not listed here reads as `failed`; the sentence itself always stays in the detail. */
 export const RESTORE_CARD_REASONS = Object.freeze({
-  '이 구성원은 연결 상태를 확인한 뒤 열 수 있습니다.': 'needsCheck',
-  '저장된 주소가 없습니다.': 'addressMissing',
-  '파일을 찾을 수 없습니다. 원래 위치에 복구한 뒤 다시 확인하세요.': 'fileMissing',
-  '저장된 분리 환경의 연결 정보가 없어 안전하게 열 수 없습니다.': 'identityMissing',
-  '저장된 분리 환경을 확인할 수 없어 기본 환경으로 열지 않았습니다.': 'identityMissing',
-  '분리 환경을 안전하게 열 수 없어 기본 환경으로 전환하지 않았습니다.': 'identityMissing',
-  '저장된 터미널 배치입니다. 이전 PTY 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.': 'terminalEnded',
+  '이 구성원은 연결 상태를 확인한 뒤 열 수 있습니다.': RESTORE_CARD_REASON_CODES.needsCheck,
+  '저장된 주소가 없습니다.': RESTORE_CARD_REASON_CODES.addressMissing,
+  '파일을 찾을 수 없습니다. 원래 위치에 복구한 뒤 다시 확인하세요.': RESTORE_CARD_REASON_CODES.fileMissing,
+  '저장된 분리 환경의 연결 정보가 없어 안전하게 열 수 없습니다.': RESTORE_CARD_REASON_CODES.identityMissing,
+  '저장된 분리 환경을 확인할 수 없어 기본 환경으로 열지 않았습니다.': RESTORE_CARD_REASON_CODES.identityMissing,
+  '분리 환경을 안전하게 열 수 없어 기본 환경으로 전환하지 않았습니다.': RESTORE_CARD_REASON_CODES.identityMissing,
+  '저장된 터미널 배치입니다. 이전 PTY 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.': RESTORE_CARD_REASON_CODES.terminalEnded,
 });
 
 export const RESTORE_CARD_TITLE_MAX = 48;
@@ -88,10 +98,19 @@ export function restoreCardTitle(record, { max = RESTORE_CARD_TITLE_MAX } = {}) 
   return { title, full: where.full || (savedIsAddress ? readableAddress(saved).full : '') };
 }
 
-/** Which short line stands for a sentence. */
-export function restoreCardReasonKey(reason) {
-  const key = RESTORE_CARD_REASONS[text(reason)];
-  return key || 'failed';
+function resolveReasonCode(candidate) {
+  return typeof candidate === 'string' && Object.hasOwn(RESTORE_CARD_REASON_CODES, candidate)
+    ? RESTORE_CARD_REASON_CODES[candidate] : '';
+}
+
+/** Which short line stands for a reason code or sentence. Code matching runs first to prevent silent fallback when wording changes. */
+export function restoreCardReasonKey(reason, reasonCode = null) {
+  const byCode = resolveReasonCode(reasonCode)
+    || (reason && typeof reason === 'object' ? resolveReasonCode(reason.reasonCode) : '');
+  if (byCode) return byCode;
+  const raw = reason && typeof reason === 'object' ? reason.message : reason;
+  const key = RESTORE_CARD_REASONS[text(raw)];
+  return key || RESTORE_CARD_REASON_CODES.failed;
 }
 
 /**
@@ -100,10 +119,14 @@ export function restoreCardReasonKey(reason) {
  * line: one short sentence. detail: the original sentence, for the tooltip of the line.
  * detailLines: lines for the fold, above the saved reference (the address in full, the original sentence).
  */
-export function restoreCardView(record, reason) {
+export function restoreCardView(record, reason, options = null) {
   const { title, full } = restoreCardTitle(record);
-  const original = text(reason);
-  const line = RESTORE_CARD_TEXT[restoreCardReasonKey(original)];
+  const raw = reason && typeof reason === 'object' ? reason.message : reason;
+  const original = text(raw);
+  const code = resolveReasonCode(options?.reasonCode)
+    || (reason && typeof reason === 'object' ? resolveReasonCode(reason.reasonCode) : '')
+    || resolveReasonCode(record?.restoreReasonCode);
+  const line = RESTORE_CARD_TEXT[restoreCardReasonKey(original, code || null)];
   const detailLines = [];
   if (full && full !== title) detailLines.push(`${RESTORE_CARD_TEXT.detailAddress}: ${full}`);
   if (original && original !== line) detailLines.push(`${RESTORE_CARD_TEXT.detailReason}: ${original}`);

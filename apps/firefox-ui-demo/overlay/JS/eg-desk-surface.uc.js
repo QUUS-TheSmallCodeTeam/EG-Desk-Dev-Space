@@ -653,10 +653,14 @@
   function buildThreadSubtitle(type, participants) {
     if (type === 'group') {
       const count = Math.max(0, participants.length);
-      return `Board Thread · 멤버 ${count}명`;
+      const groupLabel = typeof ChatHistoryView !== 'undefined' && typeof ChatHistoryView?.threadKindView === 'function'
+        ? ChatHistoryView.threadKindView('group').label : 'Board Thread';
+      return `${groupLabel} · 멤버 ${count}명`;
     }
     const peer = participants.find((name) => name !== SELF_MEMBER) || 'Agent';
-    return `Agent DM · ${peer}`;
+    const dmLabel = typeof ChatHistoryView !== 'undefined' && typeof ChatHistoryView?.threadKindView === 'function'
+      ? ChatHistoryView.threadKindView('dm').label : 'Agent DM';
+    return `${dmLabel} · ${peer}`;
   }
 
   function createCodexThread(type, title, subtitle = '', options = {}) {
@@ -28021,8 +28025,14 @@
       }
     } catch { /* Do not route to another card or create an input. */ }
     // L133 (flag EGDESK_DECISION_PROVIDER_UI): with a provider word the notice names it; without one, exactly the old text
-    boardNotice(provider === 'gemini' || provider === 'openai' ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT.settingsOpenFailed(AccountSettingsView.DECISION_PROVIDER_UI_TEXT.destinations[provider])
-      : '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.');
+    const settingsFailCopy = (() => {
+      try {
+        const T = typeof AccountSettingsView !== 'undefined' ? AccountSettingsView?.DECISION_PROVIDER_UI_TEXT : null;
+        if (T) return T.settingsOpenFailed(T.destinations[provider === 'gemini' ? 'gemini' : 'openai']);
+      } catch { /* fallback below */ }
+      return '설정의 계정 화면에서 OpenAI Decisions를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.';
+    })();
+    boardNotice(settingsFailCopy);
   }
 
   // `enabled` is the product flag (default off in the HUD: the bridge must list the 'choice' capability). While it is off the
@@ -28088,10 +28098,16 @@
     const destinationOf = item => {
       try { const word = item?.provider; return word === 'gemini' || word === 'openai' ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT : null; } catch { return null; }
     };
+    const failureCopyOf = () => {
+      try { return typeof AccountSettingsView !== 'undefined' ? AccountSettingsView?.DECISION_FAILURE_COPY || null : null; } catch { return null; }
+    };
     const outcomeOf = (reason, item = null) => {
       if (typeof reason !== 'string' || !Object.hasOwn(outcomes, reason)) return null;
       const T = reason === 'unreachable' ? destinationOf(item) : null;
-      return T ? { ...outcomes[reason], text: T.unreachable(T.destinations[item.provider]) } : outcomes[reason];
+      if (T) return { ...outcomes[reason], text: T.unreachable(T.destinations[item.provider]) };
+      const shared = failureCopyOf();
+      if (shared && Object.hasOwn(shared, reason)) return { ...outcomes[reason], text: shared[reason] };
+      return outcomes[reason];
     };
     let binding = null, entry = null, savedEdits = null, listEdits = null;
     const panel = el('section', { 'aria-label': '보기 추천', data: { testid: 'chat-choice-panel' },
@@ -28366,7 +28382,11 @@
       const content = [plain('p', `질문: ${question}`, exactText), el('ol', {}, ...options.map(option => plain('li', option, exactText)))];
       if (['checking', 'review', 'checkingConfirm'].includes(item.phase)) {
         const destT = destinationOf(item);
+        const defaultDestT = (() => {
+          try { return typeof AccountSettingsView !== 'undefined' ? AccountSettingsView?.DECISION_PROVIDER_UI_TEXT || null : null; } catch { return null; }
+        })();
         content.push(plain('p', destT ? destT.destinationLine(destT.destinations[item.provider])
+          : defaultDestT ? defaultDestT.destinationLine(defaultDestT.destinations.openai)
           : '수신처: OpenAI Decisions · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.'));
         if (item.phase === 'review') content.push(button('confirm', '질문과 보기만 보내기', () => { void confirm(item); }));
         else content.push(plain('p', '저장된 모드와 키 확인 중…', { role: 'status' }));
@@ -29421,7 +29441,8 @@
         if (options.allowCreate && options.type) {
           headChildren.push(el('button', {
             class: 'egd-codex-thread-add',
-            title: codexThreadKindMeta(options.type).createTitle,
+            title: typeof ChatHistoryView !== 'undefined' && typeof ChatHistoryView?.threadKindView === 'function'
+              ? ChatHistoryView.threadKindView(options.type).createLabel : codexThreadKindMeta(options.type).createTitle,
             onclick: () => codexBridge.createThread(options.type, { openConversation: true }),
           }, '+'));
         }
