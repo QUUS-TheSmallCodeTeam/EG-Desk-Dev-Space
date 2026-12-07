@@ -84,6 +84,8 @@
   const CardLease = new Proxy({}, { get: (_, key) => (cardLeaseModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardLease.sys.mjs'))[key] });
   let multiAgentConflictModule = null; // imported only when EGDESK_MULTI_AGENT_CONFLICT is on
   const MultiAgentConflict = new Proxy({}, { get: (_, key) => (multiAgentConflictModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMultiAgentConflict.sys.mjs'))[key] });
+  let receiptCardJumpModule = null; // imported only when EGDESK_RECEIPT_CARD_JUMP is on
+  const ReceiptCardJump = new Proxy({}, { get: (_, key) => (receiptCardJumpModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskReceiptCardJump.sys.mjs'))[key] });
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -5323,12 +5325,16 @@
       if (!message.inputReferences?.length) continue;
       rows.push(el('details', { data: { testid: 'chat-input-history', requestId: message.requestId || '', runId: message.runId || '' } },
         el('summary', {}, `당시 첨부 입력 · ${message.inputReferences.length}개`),
-        ...message.inputReferences.map(reference => el('button', { 'aria-label': `당시 입력 확인: ${reference.localSource?.label || reference.sourceId}`,
-          data: { testid: 'chat-input-history-open', snapshotId: reference.snapshotId },
-          onclick: () => state.codexBridge.inspectInput(thread.id, reference, { historyReceipt: {
-            requestId: message.requestId, localMessageId: message.localMessageId, conversationId: message.conversationId,
-            runId: message.runId, answerId: message.answerId,
-          } }) }, reference.localSource?.label || reference.sourceId))));
+        ...message.inputReferences.flatMap(reference => {
+          const openBtn = el('button', { 'aria-label': `당시 입력 확인: ${reference.localSource?.label || reference.sourceId}`,
+            data: { testid: 'chat-input-history-open', snapshotId: reference.snapshotId },
+            onclick: () => state.codexBridge.inspectInput(thread.id, reference, { historyReceipt: {
+              requestId: message.requestId, localMessageId: message.localMessageId, conversationId: message.conversationId,
+              runId: message.runId, answerId: message.answerId,
+            } }) }, reference.localSource?.label || reference.sourceId);
+          const jumpBtn = typeof drawReadReceiptCardJumpButton === 'function' ? drawReadReceiptCardJumpButton(reference) : null;
+          return jumpBtn ? [openBtn, jumpBtn] : [openBtn];
+        })));
     }
     if (ChatState.nativeBindingHeld(thread)) {
       const reference = thread.retainedNativeBinding;
@@ -5389,6 +5395,10 @@
         }, `${reference.localSource?.label || '입력'} · 당시 읽은 내용`));
         const sourceScreen = typeof codexSourceWorkScreenButton === 'function' ? codexSourceWorkScreenButton(reference) : null;
         if (sourceScreen) rows.push(sourceScreen);
+        else if (typeof drawReadReceiptCardJumpButton === 'function') {
+          const jumpBtn = drawReadReceiptCardJumpButton(reference);
+          if (jumpBtn) rows.push(jumpBtn);
+        }
       }
       if (run.summary) rows.push(el('p', { class: 'egd-codex-public-summary' }, run.summary));
       const steps = Array.isArray(run.plan) ? run.plan : run.plan?.steps;
@@ -6115,6 +6125,155 @@
     return source => revealChatAnswer({ conversationId: source?.conversationId, answerId: source?.answerId });
   }
   // EGD-DESIGN-V9-MEMSOURCE-JS-END
+  // EGD-DESIGN-V9-RECEIPTCARDJUMP-JS-BEGIN (round z+ Z-S8, G2-13 V2; flag EGDESK_RECEIPT_CARD_JUMP, capability receiptCardJump, default off):
+  // Connects structured general card references (browser, file, memo, terminal) in chat receipts, memory evidence rows,
+  // and read receipts directly to their open canvas cards (focus/select/pan + jump-back + arrival pulse).
+  // Closed or missing cards display a quiet role="status" notice without throwing or moving the camera.
+  // Flag off: no state key, no lazy module import, 0 DOM changes, 0 event listeners.
+  let receiptCardJumpCap = false;
+  function bridgeReceiptCardJumpField(bridgeState) {
+    const on = bridgeState?.capabilities?.receiptCardJump === true;
+    receiptCardJumpCap = on;
+    return on || state.codex?.receiptCardJumpUi !== undefined ? { receiptCardJumpUi: on } : {};
+  }
+  function receiptCardJumpOn() {
+    return receiptCardJumpCap === true || state.codex?.receiptCardJumpUi === true;
+  }
+  function receiptCardJumpFindView(cardId, target) {
+    if (typeof cardId !== 'string' || !cardId) return null;
+    let view = document.getElementById(cardId);
+    if (!view?.isConnected && (target?.kind === 'memo' || !target?.kind) && typeof memoByTalkRoot === 'function') {
+      view = memoByTalkRoot(cardId);
+    }
+    return view?.isConnected ? view : null;
+  }
+  function receiptCardJumpIsGeneralView(view) {
+    if (!view?.isConnected) return false;
+    if (!view.classList?.contains?.('egd-canvas-card') && !view.classList?.contains?.('egd-desk-window')) return false;
+    if (view.classList?.contains?.('egd-canvas-shape')) return false;
+    const kind = typeof cardKindForPersistence === 'function' ? cardKindForPersistence(view) : '';
+    return ReceiptCardJump.GENERAL_CARD_KINDS.includes(kind);
+  }
+  function receiptCardJumpCardFor(cardId) {
+    const view = receiptCardJumpFindView(cardId, null);
+    if (!view || !receiptCardJumpIsGeneralView(view)) return null;
+    const kind = typeof cardKindForPersistence === 'function' ? cardKindForPersistence(view) : null;
+    const label = (typeof contextCandidateLabel === 'function' && contextCandidateLabel(view))
+      || (typeof cardLabelForViewportRail === 'function' && cardLabelForViewportRail(view))
+      || view.getAttribute?.('title')
+      || '';
+    return { id: view.id, kind, title: label };
+  }
+  function receiptCardJumpToCard(targetOrItem, { statusEl = null } = {}) {
+    if (!receiptCardJumpOn()) return { ok: false, skipped: true, reason: 'disabled', statusText: '' };
+    try {
+      return ReceiptCardJump.executeReceiptCardJump(targetOrItem, {
+        isEnabled: true,
+        findCard: (cardId, target) => receiptCardJumpFindView(cardId, target),
+        isGeneralCard: (view) => receiptCardJumpIsGeneralView(view),
+        rememberJumpBack: () => (typeof jumpBackRemember === 'function' ? jumpBackRemember() : false),
+        selectCard: (view) => { if (typeof setActiveEntity === 'function') setActiveEntity(view); },
+        focusCard: (view) => {
+          if (typeof focusCanvasCard === 'function') focusCanvasCard(view);
+          else if (!isCardFullscreen(view)) view.style.zIndex = String(++cardZ);
+        },
+        panToCard: (view) => {
+          if (state.panModifier || (typeof isCardFullscreen === 'function' && isCardFullscreen(view))) return { moved: false };
+          const rect = persistentEntityGeometry(view);
+          const pan = SurfaceState.revealRectPan(rect, safeViewportRect(), { pan: state.panTarget, zoom: state.zoomTarget });
+          const moved = Boolean(pan && Number.isFinite(pan.x) && Number.isFinite(pan.y) && (pan.x !== state.panTarget.x || pan.y !== state.panTarget.y));
+          if (moved) state.setCanvasPanTarget?.(pan);
+          return { moved };
+        },
+        arriveFx: (view, { moved } = {}) => {
+          const ring = () => { try { if (view?.isConnected && typeof talkFxApplied === 'function') talkFxApplied('show', { view }); } catch {} };
+          if (typeof designVirtualWatch === 'undefined' || designVirtualWatch?.isOn?.() !== false) {
+            if (moved && typeof recordCameraSettleMs === 'function') window.setTimeout(ring, recordCameraSettleMs());
+            else ring();
+          }
+          return true;
+        },
+        announceStatus: (msg) => {
+          if (statusEl) {
+            statusEl.textContent = msg;
+            statusEl.hidden = false;
+            statusEl.setAttribute?.('role', 'status');
+          }
+        },
+        clearStatus: () => {
+          if (statusEl) {
+            statusEl.textContent = '';
+            statusEl.hidden = true;
+          }
+        },
+      });
+    } catch {
+      return { ok: false, found: false, reason: 'error', statusText: '' };
+    }
+  }
+  function receiptCardJumpOpen() {
+    if (!receiptCardJumpOn()) return undefined;
+    const open = (target, opts = {}) => receiptCardJumpToCard(target, opts);
+    open.resolve = (item) => ReceiptCardJump.resolveReceiptCardTarget(item, { cardFor: receiptCardJumpCardFor });
+    return open;
+  }
+  function drawReceiptCardJumpRow({ message, messageStack, receiptBlock = null, after = null, run = null, autoReceipt = null, memberTalkReceipt = null } = {}) {
+    if (!receiptCardJumpOn() || !messageStack || message?.role !== 'assistant') return receiptBlock;
+    try {
+      const sources = [];
+      if (autoReceipt) sources.push(autoReceipt);
+      if (memberTalkReceipt) sources.push(memberTalkReceipt);
+      const targets = ReceiptCardJump.extractReceiptCardTargets([
+        ...sources,
+        ...(Array.isArray(message.receipts) ? message.receipts : []),
+        ...(Array.isArray(message.cardReceipts) ? message.cardReceipts : []),
+        ...(Array.isArray(message.evidenceCards) ? message.evidenceCards : []),
+        ...(Array.isArray(message.canvasAnnotations) ? message.canvasAnnotations : []),
+        ...(Array.isArray(message.inputReferences) ? message.inputReferences : []),
+        ...(Array.isArray(message.contextCaptures) ? message.contextCaptures : []),
+        ...(Array.isArray(run?.receipts) ? run.receipts : []),
+        ...(Array.isArray(run?.contextCaptures) ? run.contextCaptures : []),
+        ...(Array.isArray(run?.activities)
+          ? run.activities.flatMap(act => (act?.kind === 'decisionContext' && Array.isArray(act.detail?.items) ? act.detail.items : []))
+          : []),
+      ], { cardFor: receiptCardJumpCardFor });
+      if (!targets.length) return receiptBlock;
+      return ReceiptCardJump.mountReceiptCardJumpRow({
+        el,
+        stack: messageStack,
+        receiptBlock,
+        after,
+        answerId: message.answerId || message.id || '',
+        targets,
+        onJump: (target, opts) => receiptCardJumpToCard(target, opts),
+      });
+    } catch {
+      return receiptBlock;
+    }
+  }
+  function drawReadReceiptCardJumpButton(reference) {
+    if (!receiptCardJumpOn() || !reference) return null;
+    try {
+      const target = ReceiptCardJump.resolveReceiptCardTarget(reference, { cardFor: receiptCardJumpCardFor });
+      if (!target) return null;
+      const statusNode = el('span', {
+        class: 'egd-receipt-card-jump-status',
+        role: 'status',
+        hidden: true,
+        data: { testid: ReceiptCardJump.RECEIPT_CARD_JUMP_STATUS_TESTID },
+      });
+      const link = ReceiptCardJump.createReceiptCardJumpControl({
+        el,
+        target,
+        statusHost: statusNode,
+        onJump: (t, opts) => receiptCardJumpToCard(t, opts),
+      });
+      return link ? el('span', { class: 'egd-receipt-card-jump-inline' }, link, statusNode) : null;
+    } catch {
+      return null;
+    }
+  }
+  // EGD-DESIGN-V9-RECEIPTCARDJUMP-JS-END
   // EGD-DESIGN-V9-MBFAIL-JS-BEGIN
   function bridgeMembrainFailLineField(bridgeState) {
     const on = bridgeState?.capabilities?.membrainFailLine === true;
@@ -30650,6 +30809,7 @@
               class: 'egd-codex-result-chip', data: { testid: 'chat-message-inputs', requestId: message.requestId || '' },
               onclick: () => openCodexActivityPanel(activeThread.id),
             }, `첨부 입력 ${message.inputReferences.length}개 · 기록 보기`));
+            if (typeof drawReceiptCardJumpRow === 'function' && receiptCardJumpOn()) receiptBlock = drawReceiptCardJumpRow({ activeThread, message, messageStack, receiptBlock, after: answerFold?.parentNode === messageStack ? answerFold : messageLine, run: (messageRunKey && lastAnswerOfRun.get(messageRunKey) === message.id ? runsByKey.get(messageRunKey) : null) || codexRuns(activeThread).find(item => item.answerId === message.answerId && item.runId === message.runId && item.conversationId === message.conversationId) || null, autoReceipt, memberTalkReceipt }); // EGDESK_RECEIPT_CARD_JUMP (default off)
             // AGENT-05: the face is the photo (D-A3) once read, else the saved emoji/initial on its tone.
             const face = codexMessageAvatarFace(AgentIdentityView.messageAuthorAvatar(message, author, activeThread.type === 'group' ? null : roomProfile), author);
             const avatarClass = `egd-codex-message-avatar${groupedWithPrevious ? ' egd-codex-message-avatar-spacer' : ''}${face.toneClass}`;
@@ -33276,6 +33436,7 @@
           ...(typeof bridgeOntologyWorldLoopField === 'function' ? bridgeOntologyWorldLoopField(bridgeState) : {}), // EGDESK_ONTOLOGY_WORLD_LOOP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeMultiAgentConflictField === 'function' ? bridgeMultiAgentConflictField(bridgeState) : {}), // EGDESK_MULTI_AGENT_CONFLICT (default off): no key
+          ...(typeof bridgeReceiptCardJumpField === 'function' ? bridgeReceiptCardJumpField(bridgeState) : {}), // EGDESK_RECEIPT_CARD_JUMP (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
@@ -33765,6 +33926,7 @@
         const loadShapedRequest = typeof loadShapeRequest === 'function' ? loadShapeRequest(request) : request; // V9-LOADSHAPE: the panel's status line is marked while it waits. Look off: passes through.
         try { session.panel = MemoryEvidence.mountEvidencePanel({ el, host: document.documentElement, request: loadShapedRequest, current: session.current,
           ...(typeof memSourceOpen === 'function' ? { openSource: memSourceOpen() } : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): a row's link back to its answer
+          ...(typeof receiptCardJumpOpen === 'function' ? { openCard: receiptCardJumpOpen() } : {}), // EGDESK_RECEIPT_CARD_JUMP (default off): jump from evidence row to general card
           close: session.close, agentName: codexThreadAgentProfile(thread).name || '선택한' }); } catch { session.close(); }
       },
       closeMemoryEvidence(body) { if (memoryEvidence?.body === body) memoryEvidence.close(); },
@@ -35886,6 +36048,7 @@
           ...(typeof bridgeOntologyWorldLoopField === 'function' ? bridgeOntologyWorldLoopField(bridgeState) : {}), // EGDESK_ONTOLOGY_WORLD_LOOP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeMultiAgentConflictField === 'function' ? bridgeMultiAgentConflictField(bridgeState) : {}), // EGDESK_MULTI_AGENT_CONFLICT (default off): no key
+          ...(typeof bridgeReceiptCardJumpField === 'function' ? bridgeReceiptCardJumpField(bridgeState) : {}), // EGDESK_RECEIPT_CARD_JUMP (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key

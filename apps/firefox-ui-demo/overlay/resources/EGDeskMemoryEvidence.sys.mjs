@@ -32,7 +32,7 @@ const termsOf = value => [...new Set(value.split(/[,，\n]/u).map(t => t.trim())
 const marker = key => ({ data: { egMemory: key } });
 
 // One chrome-local panel. It owns its DOM, drafts and replies, not ChatState or the transcript.
-export function mountEvidencePanel({ el, host, request, current, close, agentName, openSource }) {
+export function mountEvidencePanel({ el, host, request, current, close, agentName, openSource, openCard }) {
   const button = (key, title, onclick) => el('button', { type: 'button', ...marker(key), onclick }, title);
   const field = (name, input) => el('label', { class: 'egd-memory-field' }, el('span', {}, name), input);
   const option = (value, title) => el('option', { value: String(value) }, title);
@@ -54,11 +54,37 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
   host.appendChild(panel); exit.focus();
   let captures = [], readEpoch = 0, formEpoch = 0;
 
+  const cardJumpLink = (item, fallback) => {
+    if (typeof openCard !== 'function' || typeof openCard.resolve !== 'function') return null;
+    const target = openCard.resolve(item) || (fallback ? openCard.resolve(fallback) : null);
+    if (!target?.cardId) return null;
+    const go = ev => {
+      try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* a plain call */ }
+      if (!alive()) return;
+      try {
+        const res = openCard(target, { statusEl: status });
+        if (res?.ok === true) close(false);
+        else if (res?.statusText) status.textContent = res.statusText;
+      } catch { /* stay in panel without throwing */ }
+    };
+    const link = el('span', {
+      class: 'egd-codex-receipt-link egd-receipt-card-jump-link',
+      role: 'link',
+      tabindex: '0',
+      title: target.title || target.ariaLabel,
+      'aria-label': target.ariaLabel,
+      data: { egMemory: 'card-jump', testid: 'memory-evidence-card-jump', cardId: target.cardId, cardKind: target.kind || '' },
+    }, MEMORY_SOURCE_LINK_GLYPH);
+    link.addEventListener('click', go);
+    link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+    return link;
+  };
   const tracePart = (name, pin) => {
     if (!pin || typeof pin.text !== 'string' || !text(pin.sourceId) || !text(pin.revision) || !positive(pin.startLine)
         || !positive(pin.endLine) || pin.endLine < pin.startLine) throw new Error('invalid trace');
     const doc = captures.find(cap => cap.sourceId === pin.sourceId && cap.revision === pin.revision);
-    return el('div', { class: 'egd-memory-pin' }, el('strong', {}, `${name} · ${doc?.label || '고정 문서'} · ${pin.startLine === pin.endLine ? pin.startLine : `${pin.startLine}~${pin.endLine}`}줄`),
+    const jump = cardJumpLink(pin, doc);
+    return el('div', { class: 'egd-memory-pin' }, el('strong', {}, `${name} · ${doc?.label || '고정 문서'} · ${pin.startLine === pin.endLine ? pin.startLine : `${pin.startLine}~${pin.endLine}`}줄`, ...(jump ? [' ', jump] : [])),
       el('small', {}, `캡처 ${pin.sourceId} · 리비전 ${pin.revision}`), el('pre', {}, pin.text));
   };
   const read = async row => {
@@ -194,12 +220,18 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
   // MEMSOURCE2: a row whose answer is known gets one quiet link after it (text with the link role, Enter or Space). No source or no opener: the row as it was.
   const sourceRow = (row, main) => {
     const source = typeof openSource === 'function' ? rowSource(row) : null;
-    if (!source) return main;
-    const go = ev => { try { ev.stopPropagation(); ev.preventDefault(); } catch { /* a plain call */ } if (!alive()) return; close(false); try { openSource(source); } catch { /* the answer may be gone; the panel is closed either way */ } };
-    const link = el('span', { class: 'egd-codex-receipt-link egd-memory-source-link', role: 'link', tabindex: '0', title: MEMORY_SOURCE_LINK_TEXT, 'aria-label': MEMORY_SOURCE_LINK_TEXT, ...marker('source') }, MEMORY_SOURCE_LINK_GLYPH);
-    link.addEventListener('click', go);
-    link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
-    return el('span', { class: 'egd-memory-source-row' }, main, link);
+    const cardLink = cardJumpLink(row, null);
+    if (!source && !cardLink) return main;
+    const extras = [];
+    if (source) {
+      const go = ev => { try { ev.stopPropagation(); ev.preventDefault(); } catch { /* a plain call */ } if (!alive()) return; close(false); try { openSource(source); } catch { /* the answer may be gone; the panel is closed either way */ } };
+      const link = el('span', { class: 'egd-codex-receipt-link egd-memory-source-link', role: 'link', tabindex: '0', title: MEMORY_SOURCE_LINK_TEXT, 'aria-label': MEMORY_SOURCE_LINK_TEXT, ...marker('source') }, MEMORY_SOURCE_LINK_GLYPH);
+      link.addEventListener('click', go);
+      link.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') go(ev); });
+      extras.push(link);
+    }
+    if (cardLink) extras.push(cardLink);
+    return el('span', { class: 'egd-memory-source-row' }, main, ...extras);
   };
   async function load(message = '', focusTopic = false) {
     const stamp = ++formEpoch; ++readEpoch; speech.replaceChildren(); topic.replaceChildren(); trace.replaceChildren(); rows.replaceChildren(); form.replaceChildren(); note.textContent = ''; captures = [];
