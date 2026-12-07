@@ -121,6 +121,7 @@ import { createBoardOpenTalk } from './egdesk-board-open-talk.mjs'
 import { createMemoryFlowTalk } from './egdesk-memory-flow-talk.mjs'
 import { createMemoryShowTalk } from './egdesk-memory-show-talk.mjs'
 import { createMemoByTalk } from './egdesk-memo-by-talk.mjs'
+import { createTalkUndoLayout } from './egdesk-talk-undo-layout.mjs'
 import { createRunProjectTalk } from './egdesk-run-project-talk.mjs'
 import { seedScopeFromEnv } from './egdesk-ontology-seed-scope.mjs'
 import { createDreamCandidateSelector, createDreamGate } from './egdesk-membrain-dream-gate.mjs'
@@ -1001,7 +1002,12 @@ const memoByTalkOn = () => process.env.EGDESK_MEMO_BY_TALK === 'on'
 const memoByTalk = memoByTalkOn()
   ? createMemoByTalk({ ...qaTalkOpt, enabled: memoByTalkOn, store: () => chatStore, client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
-const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoryShowTalk ? { memoryShowTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}),
+// Flag EGDESK_TALK_UNDO_LAYOUT (default off, round z+ Z-S4 / G2-10): a person's words in a DM that ask to undo or redo recent manual card placement on the Desk.
+const talkUndoLayoutOn = () => process.env.EGDESK_TALK_UNDO_LAYOUT === 'on'
+const talkUndoLayout = talkUndoLayoutOn()
+  ? createTalkUndoLayout({ ...qaTalkOpt, enabled: () => talkUndoLayoutOn() && decisionUsable(), client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
+  : null
+const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoryShowTalk ? { memoryShowTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}), ...(talkUndoLayout ? { talkUndoLayout } : {}),
   ...(memoryFlowTalk ? { memoryFlowTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
   windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
@@ -1710,6 +1716,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(memoryShowTalk && decisionUsable() ? { memoryShowByTalk: true } : {}),
         // Flag EGDESK_MEMO_BY_TALK (default off; listed only while the Decision model is usable): a finished DM turn's message may keep something as a memo card or take that memo back.
         ...(memoByTalk && decisionUsable() ? { memoByTalk: true } : {}),
+        // Flag EGDESK_TALK_UNDO_LAYOUT (default off; listed only while the Decision model is usable): a finished DM turn's message may undo or redo recent manual card placement via the shared layout history.
+        ...(talkUndoLayout && decisionUsable() ? { talkUndoLayout: true } : {}),
         // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): each turn tells the engine the talk receipts of the conversation's last turns (nothing changes on the screen).
         ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
         // Flag EGDESK_ONTOLOGY_LINT (default off): the ontology window log lists the store's structure findings (read-only; GET /ontology/lint).
