@@ -511,19 +511,25 @@ function makeProhibitedGraphFixture() {
   return graph;
 }
 
-test('High #4 & #6 [W7 + W11 P4]: buildOntologyWorldModel & collectProhibitedRecords strip prohibited nodes/snapshots/occurrences/changes and emit only opaque forbid-N IDs', async (t) => {
+test('High #4 & #6 [W7 + W11 P4]: buildOntologyWorldModel & collectProhibitedRecords strip prohibited nodes/snapshots/occurrences/changes and emit zero UI ghost entries', async (t) => {
   const graph = makeProhibitedGraphFixture();
 
-  // High #6: collectProhibitedRecords returns opaque forbid-N IDs only, never raw strings
+  // High #6 + Z-S1 G1-05 (P4/P15): collectProhibitedRecords preserves internal blocked ids, emits zero UI ghost entries, and never leaks raw strings
   const collected = MapV2.collectProhibitedRecords(graph);
-  assert.ok(collected.entries.length >= 3);
-  for (const entry of collected.entries) {
-    assert.match(entry.id, /^forbid-\d+$/, `entry id must be opaque forbid-N, got ${entry.id}`);
-    assert.equal(entry.redacted, true);
-  }
-  const serializedCollected = JSON.stringify(collected.entries);
-  assert.equal(serializedCollected.includes('RAW-FORBIDDEN-STRING-6633'), false);
-  assert.equal(serializedCollected.includes('SECRET-RULE-VAL-7744'), false);
+  assert.equal(collected.ids.has('subj-secret-person'), true);
+  assert.equal(collected.ids.has('fact-secret-account'), true);
+  assert.equal(collected.ids.has('RAW-FORBIDDEN-STRING-6633'), true);
+  assert.equal(collected.hasProhibited, true);
+  assert.deepEqual(collected.entries, []);
+  const w7Model = MapV2.buildOntologyWorldLoopModel(graph, { subjectId: 'company-server' });
+  assert.equal(w7Model.prohibitedCount, 0);
+  assert.deepEqual(w7Model.prohibitedItems, []);
+  const w7Dump = JSON.stringify({ ...w7Model, itemsByKey: [...w7Model.itemsByKey.entries()] });
+  assert.equal(w7Dump.includes('기억하지 않기로 한 항목'), false);
+  assert.equal(w7Dump.includes('forbid-1'), false);
+  assert.equal(w7Dump.includes('RAW-FORBIDDEN-STRING-6633'), false);
+  assert.equal(w7Dump.includes('SECRET-RULE-VAL-7744'), false);
+  assert.ok(w7Dump.includes('정상 가동 중'), 'non-prohibited fact stays visible in W7 model');
 
   // High #4 & #6: buildOntologyWorldModel (Map V2 + W11 Tab 1) filters ALL prohibited values
   const world = MapV2.buildOntologyWorldModel(graph, { roomId: 'all', subjectId: null });
