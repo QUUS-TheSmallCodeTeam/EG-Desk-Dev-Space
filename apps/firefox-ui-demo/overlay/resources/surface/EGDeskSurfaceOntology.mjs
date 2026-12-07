@@ -132,16 +132,21 @@ export function createOntologyZone(deps) {
     scopeAll: '모두',
     scopeCommon: '공통만',
   });
+  // Single-source bridge (I-3 / M4-8): lazily reads EGDeskOntologyMapV2.ONTOLOGY_SHARED_COPY when recordLinks is in scope;
+  // isolated block tests (without deps/recordLinks) fall back to ONTOLOGY_WINDOW_LOG_TEXT above.
+  const windowLogSharedCopy = () => (typeof recordLinks !== 'undefined' && typeof recordLinks?.mapV2Module === 'function'
+    ? recordLinks.mapV2Module()?.ONTOLOGY_SHARED_COPY || null : null);
   const WINDOW_LOG_FACT_CLIP = 120;
   const windowLogDaysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
   // One line for a plan snapshot's plannedTime { expression, basis, unit, start, end }: dates first (as the person's words were read), the words in brackets; undated: the words as said.
   function windowLogPlanTime(snapshot) {
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const planTime = windowLogSharedCopy()?.plannedTime || T.planTime;
     const planned = snapshot?.plannedTime;
     if (!planned || typeof planned !== 'object') return '';
     const expression = typeof planned.expression === 'string' && planned.expression ? planned.expression : '';
     const dated = typeof planned.start === 'string' && typeof planned.end === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(planned.start) && /^\d{4}-\d{2}-\d{2}$/.test(planned.end);
-    if (!dated) return expression ? T.planTime(T.planTimeUndated(expression)) : '';
+    if (!dated) return expression ? planTime(T.planTimeUndated(expression)) : '';
     const [sy, sm, sd] = planned.start.split('-').map(Number), [ey, em, ed] = planned.end.split('-').map(Number);
     let label;
     if (planned.start === planned.end) label = planned.start;
@@ -149,16 +154,17 @@ export function createOntologyZone(deps) {
     else if (sy === ey && sd === 1 && em - sm === 2 && (sm - 1) % 3 === 0 && ed === windowLogDaysIn(ey, em)) label = T.dateQuarter(sy, (sm - 1) / 3 + 1);
     else if (sy === ey && sm === em && sd === 1 && ed === windowLogDaysIn(ey, em)) label = T.dateMonth(sy, sm);
     else label = T.dateRange(planned.start, planned.end);
-    return T.planTime(T.planTimeDated(label, expression));
+    return planTime(T.planTimeDated(label, expression));
   }
   const windowLogScopeKey = (scope) => (scope && typeof scope === 'object' ? String(scope.agentProfileId || scope.agentLabel || '') : '');
   // The Agents that have records of their own: [{ key, label }] in first-seen order.
   function windowLogScopeAgents(graph) {
     const seen = new Map();
+    const unknownAgent = windowLogSharedCopy()?.unknownAgent || ONTOLOGY_WINDOW_LOG_TEXT.unknownAgent;
     for (const node of Array.isArray(graph?.nodes) ? graph.nodes : []) {
       if (!node || typeof node !== 'object' || node.scope == null) continue;
       const key = windowLogScopeKey(node.scope);
-      if (!seen.has(key)) seen.set(key, { key, label: typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : ONTOLOGY_WINDOW_LOG_TEXT.unknownAgent });
+      if (!seen.has(key)) seen.set(key, { key, label: typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : unknownAgent });
     }
     return [...seen.values()];
   }
@@ -317,6 +323,10 @@ export function createOntologyZone(deps) {
   function windowLogFacts(graph, conceptId, now = Date.now()) {
     if (typeof conceptId !== 'string' || !conceptId) return [];
     const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const S = windowLogSharedCopy();
+    const agentOnly = S?.scopeAgent || T.agentOnly;
+    const unknownAgent = S?.unknownAgent || T.unknownAgent;
+    const factCommon = S?.scopeCommon || T.factCommon;
     const log = Array.isArray(graph?.membrainLog) ? graph.membrainLog : [];
     const conflictLinks = conflictVisLinks(graph);
     return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter((node) => node && node.type === 'fact' && node.about === conceptId).map((node) => {
@@ -327,7 +337,7 @@ export function createOntologyZone(deps) {
       const at = entry ? Date.parse(entry.at) : NaN;
       const value = String(node.value ?? node.label ?? '');
       const shown = value.length > WINDOW_LOG_FACT_CLIP ? `${value.slice(0, WINDOW_LOG_FACT_CLIP - 1)}…` : value;
-      const tag = node.scope != null ? T.agentOnly(typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : T.unknownAgent) : T.factCommon;
+      const tag = node.scope != null ? agentOnly(typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : unknownAgent) : factCommon;
       return { id: String(node.id), value, when: Number.isFinite(at) ? windowLogAgo(at, now) : '', tag, at: Number.isFinite(at) ? at : 0,
         text: T.factRow(shown, Number.isFinite(at) ? windowLogAgo(at, now) : '', tag),
         // Lane FACTASOF: the record's own time (only with a record) and the turn it came from (only with conversation and answer ids)
@@ -339,13 +349,14 @@ export function createOntologyZone(deps) {
   const WINDOW_LOG_ROWS = 8;
   const WINDOW_LOG_NEW_MS = 24 * 60 * 60 * 1000;
   function windowLogAgo(ms, now) {
+    const R = windowLogSharedCopy()?.relTime || ONTOLOGY_WINDOW_LOG_TEXT;
     const diff = Number.isFinite(ms) ? Math.max(0, now - ms) : 0;
     const minutes = Math.floor(diff / 60000);
-    if (minutes < 1) return ONTOLOGY_WINDOW_LOG_TEXT.justNow;
-    if (minutes < 60) return ONTOLOGY_WINDOW_LOG_TEXT.minutesAgo(minutes);
+    if (minutes < 1) return R.justNow;
+    if (minutes < 60) return R.minutesAgo(minutes);
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return ONTOLOGY_WINDOW_LOG_TEXT.hoursAgo(hours);
-    return ONTOLOGY_WINDOW_LOG_TEXT.daysAgo(Math.floor(hours / 24));
+    if (hours < 24) return R.hoursAgo(hours);
+    return R.daysAgo(Math.floor(hours / 24));
   }
   function windowLogNodeLabel(graph, entry, id) {
     if (typeof id !== 'string' || !id) return '';
@@ -371,6 +382,11 @@ export function createOntologyZone(deps) {
     const isPlaceObs = (item) => item?.kind === 'place_topics' || item?.kind === 'place_sync';
     const newestUser = [...log].reverse().find((item) => !item.revertedAt && !isPlaceObs(item));
     const newestPlace = [...log].reverse().find((item) => !item.revertedAt && isPlaceObs(item));
+    const S = windowLogSharedCopy();
+    const kinds = S?.logKinds || ONTOLOGY_WINDOW_LOG_TEXT.kinds;
+    const agentOnly = S?.scopeAgent || ONTOLOGY_WINDOW_LOG_TEXT.agentOnly;
+    const unknownAgent = S?.unknownAgent || ONTOLOGY_WINDOW_LOG_TEXT.unknownAgent;
+    const observedCount = S?.countLabel || ONTOLOGY_WINDOW_LOG_TEXT.observedCount;
     const mapped = log.slice().reverse().map((entry) => {
       const T = ONTOLOGY_WINDOW_LOG_TEXT;
       const snapshot = (Array.isArray(graph?.snapshots) ? graph.snapshots : []).find((item) => item?.snapshotId === entry.snapshotId);
@@ -389,13 +405,13 @@ export function createOntologyZone(deps) {
       let source;
       if (provenance.scope === 'agent') {
         const note = (Array.isArray(entry.added) ? entry.added : []).find((item) => item?.record?.scope?.agentLabel);
-        source = T.agentOnly(note?.record?.scope?.agentLabel || T.unknownAgent);
+        source = agentOnly(note?.record?.scope?.agentLabel || unknownAgent);
       } else if (provenance.confirmedByPerson === false) source = T.unconfirmed;
       // L132: the room's name, else the piece of the message, else 'no source' (only when both are missing)
       else source = (typeof provenance.roomName === 'string' && provenance.roomName) || (typeof provenance.messageSnippet === 'string' && provenance.messageSnippet) || T.noSource;
       const at = Date.parse(entry.at);
       return {
-        changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: T.kinds[entry.kind] ?? T.unknownKind,
+        changeId: String(entry.changeId ?? ''), kind: String(entry.kind ?? ''), kindLabel: kinds[entry.kind] ?? T.unknownKind,
         target: String(target), detail, source, snippet: typeof provenance.messageSnippet === 'string' ? provenance.messageSnippet : '',
         when: windowLogAgo(at, now), reverted: Boolean(entry.revertedAt), canRevert: graph?.windowLog === true && !entry.revertedAt && (isPlaceObs(entry) ? newestPlace === entry : newestUser === entry),
         subjectId: String(entry.subjectId ?? ''),
@@ -410,7 +426,7 @@ export function createOntologyZone(deps) {
       const last = rows[rows.length - 1];
       if (graph?.windowLog === true && last && row.kind === 'place_topics' && last.kind === 'place_topics' && last.subjectId === row.subjectId && last.reverted === row.reverted) {
         last.count += 1;
-        last.target = [ONTOLOGY_WINDOW_LOG_TEXT.observedCount(last.count), row.target].filter(Boolean).join(' · ');
+        last.target = [observedCount(last.count), row.target].filter(Boolean).join(' · ');
         continue;
       }
       rows.push({ ...row, count: 1 });
@@ -3787,7 +3803,8 @@ export function createOntologyZone(deps) {
   }
   // Round l (L109): the small log panel (bottom right): the concept's discussed places, the toggle, and, opened, the newest changes with the newest one's revert.
   function appendWindowLog(stage, graph, model, localState, rerender, fullGraph = graph) {
-    const T = ONTOLOGY_WINDOW_LOG_TEXT;
+    const S = windowLogSharedCopy();
+    const T = S ? { ...ONTOLOGY_WINDOW_LOG_TEXT, reverted: S.reverted, revert: S.revert, reverting: S.reverting } : ONTOLOGY_WINDOW_LOG_TEXT;
     const rows = windowLogRows(graph);
     const selected = model.byRef.get(localState.selectedRefId || localState.selectedId);
     const snapshotDoc = selected ? (graph.snapshots || []).find((item) => item.snapshotId === selected.snapshotId) : null;
