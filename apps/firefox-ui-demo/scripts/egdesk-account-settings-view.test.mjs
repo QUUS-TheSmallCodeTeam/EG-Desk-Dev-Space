@@ -267,7 +267,8 @@ test('Terminal login types only the helper login line and reports a stuck termin
   assert.equal(odd.phase, 'error');
   assert.equal(opened, 0, 'an unexpected line never reaches a terminal');
   const failed = await View.runClaudeLoginInTerminal({ requestCommand: async () => { throw new Error('404 Not Found'); }, openTerminal: () => card });
-  assert.match(failed.text, /로그인 명령을 받지 못했습니다: 404/);
+  assert.equal(failed.text, '로그인 명령을 받지 못했습니다.');
+  assert.match(failed.detail, /404/);
   let clock = 0;
   const stuck = await View.runClaudeLoginInTerminal({ requestCommand: async () => claudeLoginTerminalCommand(), openTerminal: () => ({ isConnected: true }),
     terminalApi: () => null, sleep: async () => { clock += 1000; }, now: () => clock, timeoutMs: 3000 });
@@ -361,7 +362,7 @@ test('decision model section: unknown offline, key hint only, Korean verificatio
   assert.equal(rejected.phase, 'error');
   assert.match(rejected.text, /키가 올바르지 않습니다 · 키를 저장하지 않았습니다/);
   assert.match(View.decisionCredentialOutcome({ error: { code: 'DECISION_KEY_INVALID' } }).text, /형식/);
-  assert.match(View.decisionCredentialOutcome({ error: new Error('x') }).text, /브리지/);
+  assert.match(View.decisionCredentialOutcome({ error: new Error('x') }).text, /EG-Desk 연결 프로그램/);
 })
 
 test('SUB-11 profile list: label, shared/owned marker, remove only for owned inactive, Codex extras 준비 중', () => {

@@ -318,7 +318,7 @@ test('calm on: the closed popup shows only switch, search and 새 Board; the res
   assert.equal(drawer.querySelectorAll('.egd-agenda-switch-filter').length, 4);
 
   // nothing lost: the opened popup holds every control of the original (with row open upgraded from nested div[role=button] to sibling button), plus only (...)
-  const normRowIdent = id => id.replace(/^div\|board-open\|\|\|/, 'button|board-open|||').replace(/\|egd-agenda-switch-row(?:\s+egd-agenda-switch-row-current)?$/, '|').replace(/\|$/, '|').replace(/^input\|\|\|\|\|/, 'input||||Board 검색...|');
+  const normRowIdent = id => id.replace(/^div\|board-open\|\|\|/, 'button|board-open|||').replace(/\|egd-agenda-switch-row(?:\s+egd-agenda-switch-row-current)?$/, '|').replace(/\|$/, '|').replace(/^input\|\|\|\|\|/, 'input||||Board 검색…|');
   const normOff = offIdents.map(normRowIdent).sort();
   const normOn = topLevelIdents(open).map(normRowIdent).sort();
   const extra = normOn.filter(id => !normOff.includes(id));
@@ -596,11 +596,12 @@ test('transitions: on adds the root class and rebuilds an open popup; off remove
   const { doc, touched, real } = countingDocument();
   const h = makeHarness(CAND_JS, { cap: false, doc });
   const baseH = makeHarness(BASE_JS, { cap: false });
-  const baseSerial = serialize(baseH.open());
+  const normBaseCopy = html => html.replaceAll('선택한 Board 저장', '현재 Board 저장').replaceAll('Board 검색...', 'Board 검색…');
+  const baseSerial = normBaseCopy(serialize(baseH.open()));
 
   const panel = h.open();
   const offSerial = serialize(panel);
-  assert.equal(offSerial, baseSerial, 'flag off: popup equals B');
+  assert.equal(offSerial, baseSerial, 'flag off: popup equals B (with Z-C5 D1-4/D5-2 copy)');
   const enabled = h.field({ capabilities: { boardSwitcherCalm: true } });
   assert.deepEqual(enabled, { boardSwitcherCalmUi: true });
   Object.assign(h.state.codex, enabled);
@@ -775,11 +776,12 @@ test('off path (run): the original popup drawn by B and by the candidate with th
     base.render(base.panel); cand.render(cand.panel);
     assert.equal(serialize(cand.panel), serialize(base.panel), `scenario ${sc.name} (redraw)`);
   }
-  // even with the capability on, the look off draws B's popup
+  // even with the capability on, the look off draws B's popup (with Z-C5 D1-4/D5-2 copy)
   const lookOff = makeHarness(CAND_JS, { cap: true, look: false });
   const base = makeHarness(BASE_JS, { cap: false });
   lookOff.open(); base.open();
-  assert.equal(serialize(lookOff.panel), serialize(base.panel), 'look off');
+  const normBaseCopy = html => html.replaceAll('선택한 Board 저장', '현재 Board 저장').replaceAll('Board 검색...', 'Board 검색…');
+  assert.equal(serialize(lookOff.panel), normBaseCopy(serialize(base.panel)), 'look off');
 });
 
 test('the candidate is the pinned implementation commit', needsGit, () => {
@@ -808,7 +810,7 @@ test('isolated browser: native Tab and arrows, pointer reveal, full label, solid
     ${extractBlock} ${extractFn} ${makeHarness}
     var build=(src,cap)=>makeHarness(src,{doc:document,windowStub:window,cap});
     var css=document.createElement('style'); css.textContent=${JSON.stringify(CAND_CSS)}; document.head.append(css);
-    var base=build(${JSON.stringify(snippet(BASE_JS))},false); base.open(); var baseline=base.panel.outerHTML; base.panel.remove();
+    var base=build(${JSON.stringify(snippet(BASE_JS))},false); base.open(); var baseline=base.panel.outerHTML.replaceAll('선택한 Board 저장','현재 Board 저장').replaceAll('Board 검색...','Board 검색…'); base.panel.remove();
     var h=build(${JSON.stringify(snippet(CAND_JS))},false); h.open();
     var panel=h.panel, q=s=>panel.querySelector(s), root=document.documentElement;
     var mo=new MutationObserver(()=>{}); mo.observe(root,{attributes:true,childList:true,subtree:true,characterData:true});

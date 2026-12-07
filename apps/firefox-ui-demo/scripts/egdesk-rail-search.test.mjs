@@ -322,7 +322,7 @@ test('panel: scope chips, the widen button and the request row are real buttons 
     assert.match(surfaceCss, new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:focus-visible[^{]*\\{[^}]*outline: var\\(--egd-focus-outline\\)`),
       `${selector} shows keyboard focus`);
   }
-  assert.match(surfaceSource, /placeholder: '검색 또는 AI에게 요청\.\.\.'/, 'the promise on the field stays, now kept');
+  assert.match(surfaceSource, /placeholder: '검색 또는 AI에게 요청…'/, 'the promise on the field stays, now kept');
 });
 
 // ------------------------------------------- UX-04 remainder (2026-11-17)

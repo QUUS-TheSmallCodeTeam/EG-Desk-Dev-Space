@@ -113,14 +113,21 @@ export function railFocusIndex({ key, index, count } = {}) {
 //   none-saved   — nothing saved and no search: say so, offer the two ways to start
 //   no-match     — a search found nothing
 //   filter-empty — Boards exist, the chosen filter has none
+export const BOARD_LIST_EMPTY_COPY = Object.freeze({
+  noMatch: '검색 결과가 없습니다',
+  noneSaved: '저장한 Board가 없습니다',
+  closedEmpty: '닫은 Board가 없습니다',
+  recentEmpty: '최근에 쓴 Board가 없습니다',
+});
+
 export function boardListEmptyState({ total = 0, query = '', filter = 'all', canImport = false } = {}) {
-  if (String(query || '').trim()) return { kind: 'no-match', message: '검색 결과가 없습니다.', actions: [] };
+  if (String(query || '').trim()) return { kind: 'no-match', message: BOARD_LIST_EMPTY_COPY.noMatch, actions: [] };
   if (countOf(total) === 0) {
-    return { kind: 'none-saved', message: '저장한 Board가 없습니다', actions: canImport ? ['new', 'import'] : ['new'] };
+    return { kind: 'none-saved', message: BOARD_LIST_EMPTY_COPY.noneSaved, actions: canImport ? ['new', 'import'] : ['new'] };
   }
-  if (filter === 'closed') return { kind: 'filter-empty', message: '닫은 Board가 없습니다', actions: [] };
-  if (filter === 'recent') return { kind: 'filter-empty', message: '최근에 쓴 Board가 없습니다', actions: [] };
-  return { kind: 'no-match', message: '검색 결과가 없습니다.', actions: [] };
+  if (filter === 'closed') return { kind: 'filter-empty', message: BOARD_LIST_EMPTY_COPY.closedEmpty, actions: [] };
+  if (filter === 'recent') return { kind: 'filter-empty', message: BOARD_LIST_EMPTY_COPY.recentEmpty, actions: [] };
+  return { kind: 'no-match', message: BOARD_LIST_EMPTY_COPY.noMatch, actions: [] };
 }
 
 // The three cues of an empty Canvas. Visible only while the Canvas holds no

@@ -106,16 +106,16 @@ test('run form and message: defaults, overrides, sensitive never in text', () =>
   const form = V.procedureRunForm(proc())
   assert.deepEqual(form.fields.map((f) => [f.name, f.value, f.sensitive]), [['받는 분', '이하늘', false], ['주소', '서울', false], ['비밀번호', null, true]])
   assert.equal(form.fields[2].placeholder, '실행 중 직접 입력')
-  assert.equal(V.procedureRunMessage(proc()), '‘택배 보내기’ 절차를 실행해줘. 받는 분: 이하늘, 주소: 서울')
-  assert.equal(V.procedureRunMessage(proc(), { '받는 분': '김철수', 비밀번호: 'hunter2' }), '‘택배 보내기’ 절차를 실행해줘. 받는 분: 김철수, 주소: 서울')
+  assert.equal(V.procedureRunMessage(proc()), '‘택배 보내기’ 절차를 실행해 주세요. 받는 분: 이하늘, 주소: 서울')
+  assert.equal(V.procedureRunMessage(proc(), { '받는 분': '김철수', 비밀번호: 'hunter2' }), '‘택배 보내기’ 절차를 실행해 주세요. 받는 분: 김철수, 주소: 서울')
   assert.ok(!V.procedureRunMessage(proc(), { 비밀번호: 'hunter2' }).includes('hunter2'))
   // a param that a person step uses is sensitive even if the param flag is missing
   const p = proc(); p.params[2].sensitive = false; p.params[2].default = 'leak'
   assert.ok(!V.procedureRunMessage(p).includes('leak'))
   const none = proc(); none.params = []; none.steps = [none.steps[3]]
-  assert.equal(V.procedureRunMessage(none), '‘택배 보내기’ 절차를 실행해줘.'); assert.equal(V.procedureRunForm(none).empty, true)
+  assert.equal(V.procedureRunMessage(none), '‘택배 보내기’ 절차를 실행해 주세요.'); assert.equal(V.procedureRunForm(none).empty, true)
   const multi = proc(); multi.params[0].default = '이\n하늘'
-  assert.equal(V.procedureRunMessage(multi), '‘택배 보내기’ 절차를 실행해줘. 받는 분: 이 하늘, 주소: 서울')
+  assert.equal(V.procedureRunMessage(multi), '‘택배 보내기’ 절차를 실행해 주세요. 받는 분: 이 하늘, 주소: 서울')
 })
 
 test('save offer: needs a finished block with an ok act and a card', () => {

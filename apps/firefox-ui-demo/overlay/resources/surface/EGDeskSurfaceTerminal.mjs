@@ -65,12 +65,12 @@ export function createTerminalZone(deps) {
   let scope = null, scopeClosed = false;
   const reentryMessages = {
     ORIGINAL_EXITED: '원래 터미널의 종료가 확인되었습니다.',
-    ORIGINAL_UNAVAILABLE: '원래 터미널을 이 브리지에서 찾을 수 없습니다. 종료 확인은 아닙니다.',
+    ORIGINAL_UNAVAILABLE: '원래 터미널을 이 EG-Desk 연결 프로그램에서 찾을 수 없습니다. 종료 확인은 아닙니다.',
     TERMINAL_IDENTITY_CHANGED: '소유 범위가 달라 다시 연결할 수 없습니다.',
-    TERMINAL_BRIDGE_RESTARTED: '로컬 브리지가 다시 시작되어 원래 터미널에 연결할 수 없습니다.',
+    TERMINAL_BRIDGE_RESTARTED: 'EG-Desk 연결 프로그램이 다시 시작되어 원래 터미널에 연결할 수 없습니다.',
     TERMINAL_DETACH_EXPIRED: '유지 시간이 만료되었습니다. 종료가 확인된 것은 아닙니다.',
     TERMINAL_NOT_HELD: '이 터미널은 더 이상 다시 연결할 수 있는 상태가 아닙니다.',
-    TERMINAL_REENTRY_UNCONFIRMED: '연결 여부를 확인하지 못했습니다. 같은 창에서 다시 시도하세요.',
+    TERMINAL_REENTRY_UNCONFIRMED: '연결 여부를 확인하지 못했습니다. 같은 창에서 다시 시도해 주세요.',
   };
   function terminalTransport(view, url, init) {
     // A managed File check must revalidate the Board/project/root in this

@@ -12,6 +12,7 @@
   const bridgePortOverride = BRIDGE_PORT_MODULE.explicitBridgePort(globalThis.Services?.prefs);
   const bridgeUrl = (url) => BRIDGE_PORT_MODULE.rebaseBridgeUrl(url, bridgePortOverride);
   const SurfaceState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSurfaceState.sys.mjs');
+  const ViewportExtras = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskViewportExtras.sys.mjs');
   const RecoveryState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRecoveryState.sys.mjs');
   const MemoryEvidence = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMemoryEvidence.sys.mjs');
   const ChatState = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatState.sys.mjs');
@@ -2220,9 +2221,9 @@
   const chatEditedDraftNotices = new Map();
   const chatRoomProjectPreparations = new WeakMap();
   const fileProjectAssociations = new WeakMap();
-  const CHAT_REQUEST_PROJECT_INVALID = '실행 프로젝트를 다시 선택하거나 제거한 뒤 보내세요.';
-  const CHAT_REQUEST_PROJECT_CONNECT = '연결된 프로젝트 폴더가 없습니다. File에서 이 Board의 ‘보드 프로젝트 연결’을 먼저 사용하세요.';
-  const CHAT_ROOM_PROJECT_UNAVAILABLE = '이 방의 기본 프로젝트를 확인하지 못했습니다. 기본 프로젝트 설정에서 연결과 위치를 다시 확인하세요.';
+  const CHAT_REQUEST_PROJECT_INVALID = '실행 프로젝트를 다시 선택하거나 제거한 뒤 보내 주세요.';
+  const CHAT_REQUEST_PROJECT_CONNECT = '연결된 프로젝트 폴더가 없습니다. File에서 이 Board의 ‘보드 프로젝트 연결’을 먼저 사용해 주세요.';
+  const CHAT_ROOM_PROJECT_UNAVAILABLE = '이 방의 기본 프로젝트를 확인하지 못했습니다. 기본 프로젝트 설정에서 연결과 위치를 다시 확인해 주세요.';
 
   function normalizeChatRequestProjectDraft(thread) {
     try { return ChatState.applyRequestProjectTarget(thread, thread.requestProjectTarget); }
@@ -2399,7 +2400,7 @@
         }
         return packet;
       } catch (error) {
-        if (error.name === 'AbortError') throw new Error('프로젝트 폴더 요청의 완료를 확인하지 못했습니다. 브리지 연결을 확인한 뒤 다시 시도하세요.');
+        if (error.name === 'AbortError') throw new Error(`프로젝트 폴더 요청의 완료를 확인하지 못했습니다. ${(typeof ChatState !== 'undefined' && ChatState?.BRIDGE_PROGRAM_NAME) || 'EG-Desk 연결 프로그램'}을 확인한 뒤 다시 시도해 주세요.`);
         throw error;
       } finally { window.clearTimeout(timer); }
     } });
@@ -2497,7 +2498,7 @@
       : status === 'unavailable' ? `${shown.name} · ${reading || !known ? '확인 중' : '확인 필요'}` : '';
     const description = status === 'connected' ? `프로젝트 폴더: ${shown.name}${shown.displayPath ? ` · ${shown.displayPath}` : ''} · Board 작업 메뉴 열기`
       : status === 'reconnect-required' ? `${BOARD_PROJECT_RECONNECT}: 저장된 폴더 ‘${shown.name}’을(를) 지금 확인하지 못했습니다. 같은 폴더가 아니면 자동으로 연결하지 않습니다.`
-      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 브리지에서 확인하지 못했습니다. 눌러서 다시 확인` : '';
+      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 ${(typeof ChatState !== 'undefined' && ChatState?.BRIDGE_PROGRAM_NAME) || 'EG-Desk 연결 프로그램'}에서 확인하지 못했습니다. 눌러서 다시 확인` : '';
     const hidden = status === 'none';
     if (chip.hidden !== hidden) chip.hidden = hidden;
     if (chip.dataset.status !== status) chip.dataset.status = status;
@@ -2657,7 +2658,7 @@
         disposeFolder(); mode = 'board'; editor.dataset.mode = mode; save.textContent = '저장'; cancel.textContent = '취소'; folder.disabled = false;
         const boardId = choice.value, request = ++lookup;
         selected = null; save.disabled = true;
-        if (!boardId) { preview.textContent = '상속할 Board를 선택하세요.'; return; }
+        if (!boardId) { preview.textContent = '상속할 Board를 선택해 주세요.'; return; }
         preview.textContent = '연결된 프로젝트와 위치를 확인하는 중…';
         try {
           const verified = await state.codexBridge.readRequestProject(boardId);
@@ -2810,7 +2811,7 @@
       const generation = ++lookup;
       selected = null;
       apply.disabled = true;
-      if (!boardId) { details.textContent = 'Board를 선택하세요.'; return; }
+      if (!boardId) { details.textContent = 'Board를 선택해 주세요.'; return; }
       details.textContent = '연결된 프로젝트를 확인하는 중…';
       try {
         const target = await state.codexBridge.readRequestProject(boardId);
@@ -2957,7 +2958,7 @@
       onRemove: item => item.origin === 'briefing' ? bridge.removeBriefingInput(thread.id, item.sourceId) : bridge.removeInputSource(thread.id, item.sourceId),
       onAdd: item => {
         const source = chatInputSourceForView(document.getElementById(item.viewId));
-        if (!source) { boardNotice('이 자료는 지금 다시 붙일 수 없어요. 카드가 열려 있는지 확인하세요.'); return; }
+        if (!source) { boardNotice(ChatState.CONTEXT_SUGGEST_UI_COPY.reattachUnavailable); return; }
         bridge.addInputSources(thread.id, userSelectedChatSources(thread.id, [source]));
       } });
   }
@@ -3104,7 +3105,7 @@
       if (!never) return label;
       // Beside the row, not inside its label: the checkbox keeps its own name.
       return el('div', { class: 'egd-context-suggest-item' }, label,
-        el('button', { type: 'button', class: 'egd-context-suggest-never', title: '다음부터 추천하지 않기 · 설정 > 화면·입력에서 되돌릴 수 있어요',
+        el('button', { type: 'button', class: 'egd-context-suggest-never', title: ChatState.CONTEXT_SUGGEST_UI_COPY.neverSuggestTitle,
           data: { testid: 'chat-context-never-suggest', ref: row.ref, focusKey: `ctx-never:${thread.id}:${row.ref}` },
           onclick: () => { void bridge.neverSuggestContext(thread.id, never); } }, ContextSuggestSettings.neverSuggestActionLabel(never)));
     });
@@ -3123,8 +3124,8 @@
     const body = collapsed ? null : el('div', { class: 'egd-context-suggest-body', id: listId },
       el('div', { class: 'egd-context-suggest-list', role: 'group', 'aria-label': '추천 자료' }, ...rows),
       el('div', { class: 'egd-context-suggest-actions' },
-        el('span', { class: 'egd-context-suggest-hint' }, '고른 자료만 붙어요'),
-        view.bulkRefs.length ? el('button', { type: 'button', class: 'egd-context-suggest-all', title: '로그인된 페이지·Browser는 빼고 붙여요',
+        el('span', { class: 'egd-context-suggest-hint' }, ChatState.CONTEXT_SUGGEST_UI_COPY.hint),
+        view.bulkRefs.length ? el('button', { type: 'button', class: 'egd-context-suggest-all', title: ChatState.CONTEXT_SUGGEST_UI_COPY.bulkTitle,
           data: { testid: 'chat-context-add-all', focusKey: `ctx-all:${thread.id}` },
           onclick: () => bridge.attachContextSuggestions(thread.id, view.bulkRefs) }, `모두 추가 · ${view.bulkRefs.length}개`) : null,
         addPicked));
@@ -5133,7 +5134,14 @@
     skip.disabled = !canEdit();
     sync();
     block.appendChild(el('div', { class: 'egd-codex-user-input-actions' }, submit, skip));
-    if (input.error) block.appendChild(el('p', { class: 'egd-codex-user-input-error' }, input.error));
+    if (input.error) {
+      const detail = typeof input.errorDetail === 'string' ? input.errorDetail.trim() : '';
+      block.appendChild(el('div', { class: 'egd-codex-user-input-error' },
+        el('p', {}, input.error),
+        detail ? el('details', { class: 'egd-error-tech-details', data: { testid: 'chat-user-input-error-detail' } },
+          el('summary', {}, ChatState.CHAT_REPLY_DELIVERY_COPY.techDetailSummary),
+          el('div', { class: 'egd-error-tech-body' }, detail)) : null));
+    }
     return block;
   }
 
@@ -5168,15 +5176,23 @@
     const close = () => bridge.procedureClose();
     const head = (title) => el('div', { class: 'egd-proc-head' }, el('span', { class: 'egd-proc-title' }, title),
       el('button', { type: 'button', class: 'egd-proc-btn', 'aria-label': C.close, data: { testid: 'procedure-close' }, onclick: close }, C.close));
-    const error = (message) => (message ? el('div', { class: 'egd-proc-error', role: 'alert' }, message) : null);
+    const error = (message, detail) => {
+      if (!message) return null;
+      const tech = typeof detail === 'string' ? detail.trim() : detail == null ? '' : String(detail).trim();
+      return el('div', { class: 'egd-proc-error', role: 'alert' },
+        el('span', {}, message),
+        tech ? el('details', { class: 'egd-error-tech-details', data: { testid: 'procedure-error-detail' } },
+          el('summary', {}, ChatState.CHAT_REPLY_DELIVERY_COPY.techDetailSummary),
+          el('div', { class: 'egd-error-tech-body' }, tech)) : null);
+    };
     let body;
     if (ui.mode === 'capture') {
-      body = el('div', { class: 'egd-proc-body' }, head(C.editorTitleNew), ui.error ? error(ui.error) : el('div', { class: 'egd-proc-note' }, C.capturing));
+      body = el('div', { class: 'egd-proc-body' }, head(C.editorTitleNew), ui.error ? error(ui.error, ui.errorDetail) : el('div', { class: 'egd-proc-note' }, C.capturing));
     } else if (ui.mode === 'list') {
       body = el('div', { class: 'egd-proc-body', data: { testid: 'procedure-list' } }, head(C.listTitle),
         ui.loading ? el('div', { class: 'egd-proc-note' }, C.listLoading) : null,
         !ui.loading && !ui.rows.length && !ui.error ? el('div', { class: 'egd-proc-note' }, C.listEmpty) : null,
-        error(ui.error),
+        error(ui.error, ui.errorDetail),
         ...ui.rows.map((row) => el('div', { class: 'egd-proc-row', data: { testid: 'procedure-row', procedureId: row.id } },
           el('div', { class: 'egd-proc-row-main' },
             el('span', { class: 'egd-proc-row-name' }, row.name),
@@ -5207,7 +5223,7 @@
         ...form.fields.map((f) => el('label', { class: 'egd-proc-field' }, el('span', { class: 'egd-proc-field-label' }, f.name),
           f.sensitive ? el('span', { class: 'egd-proc-sensitive', data: { testid: 'procedure-sensitive' } }, f.placeholder)
             : el('input', { type: 'text', class: 'egd-proc-input', value: f.value, data: { testid: 'procedure-param', param: f.name }, oninput: (ev) => { values[f.name] = ev.target.value; } }))),
-        error(ui.error),
+        error(ui.error, ui.errorDetail),
         el('div', { class: 'egd-proc-actions' },
           el('button', { type: 'button', class: 'egd-proc-btn egd-proc-primary', data: { testid: 'procedure-run-go' }, onclick: () => void bridge.procedureRun(ui.procedure, values) }, form.runLabel),
           el('button', { type: 'button', class: 'egd-proc-btn', onclick: () => void bridge.procedureOpenList() }, C.cancel)));
@@ -5243,7 +5259,7 @@
         el('div', { class: 'egd-proc-field' }, el('span', { class: 'egd-proc-field-label' }, C.startLabel), el('span', { class: 'egd-proc-readonly', data: { testid: 'procedure-start' } }, model.startUrl)),
         talkRest && ui.isNew ? null : el('div', { class: 'egd-proc-field-label' }, C.stepsLabel),
         talkRest && ui.isNew ? null : el('ol', { class: 'egd-proc-steps' }, ...model.steps.map(step)),
-        messages, error(ui.error),
+        messages, error(ui.error, ui.errorDetail),
         el('div', { class: 'egd-proc-actions' }, saveButton,
           el('button', { type: 'button', class: 'egd-proc-btn', data: { testid: 'procedure-cancel' }, onclick: () => (ui.isNew ? close() : void bridge.procedureOpenList()) }, C.cancel),
           talkRest && ui.isNew ? el('button', { type: 'button', class: 'egd-proc-btn', title: ProcedureView.TALK_COPY.advancedTitle, data: { testid: 'procedure-advanced' }, onclick: () => { bridge.procedureSet({ ...bridge.procedureUi(), advanced: true }); } }, ProcedureView.TALK_COPY.advanced) : null));
@@ -5434,7 +5450,14 @@
             onclick: () => { const request = ChatState.approvalRequestFor(run, approvalId, decision); if (request) state.codexBridge.replyApproval(request); },
           }, label));
         }
-        if (approval.error) block.appendChild(el('p', { role: 'alert' }, approval.error));
+        if (approval.error) {
+          const detail = typeof approval.errorDetail === 'string' ? approval.errorDetail.trim() : '';
+          block.appendChild(el('div', { role: 'alert' },
+            el('p', {}, approval.error),
+            detail ? el('details', { class: 'egd-error-tech-details', data: { testid: 'chat-approval-error-detail' } },
+              el('summary', {}, ChatState.CHAT_REPLY_DELIVERY_COPY.techDetailSummary),
+              el('div', { class: 'egd-error-tech-body' }, detail)) : null));
+        }
         rows.push(block);
       }
       for (const input of run.pendingUserInputs || []) {
@@ -6107,7 +6130,7 @@
   // Show, not tell: when the button becomes available through such a jump, the FLY dot flies from the middle of the safe area (the place being left) to the button and the button gets the
   // arrive mark once (reduced motion: the mark only; look off: no dot, no mark). Flag off: no key, no call, the old disabled title. Nothing else (spawns, Board switches, restores) changes.
   // Without the capability no key is added; once it was on, a later off is written as false.
-  const JUMP_BACK_TEXT = Object.freeze({ disabled: '돌아갈 자리가 없습니다. 다른 곳으로 이동한 뒤에 쓸 수 있습니다' }); // one new sentence, not approved yet
+  const JUMP_BACK_TEXT = Object.freeze({ disabled: (typeof ViewportExtras !== 'undefined' && ViewportExtras?.RETURN_BUTTON_COPY?.disabledTitle) || '돌아갈 자리가 없습니다. 전체 보기·미니맵·찾기로 이동한 뒤에 쓸 수 있습니다.' });
   function bridgeJumpBackField(bridgeState) {
     const on = bridgeState?.capabilities?.jumpBack === true;
     const field = on || state.codex?.jumpBackUi !== undefined ? { jumpBackUi: on } : {};
@@ -8438,7 +8461,7 @@
     } catch (error) { reason = error.message || reason; }
     if (!view) {
       const terminal = record.type === 'terminal';
-      if (terminal) reason = '저장된 터미널 배치입니다. 이전 PTY 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.';
+      if (terminal) reason = (typeof RestoreCard !== 'undefined' && RestoreCard?.TERMINAL_RESTORE_REASON) || '저장된 터미널 배치입니다. 이전 터미널 연결은 확인되지 않았습니다. 새 세션을 직접 열 수 있으며 이전 명령은 재실행하지 않습니다.';
       // Lane n-v9-restore (CRIT-n #13, P7): with the look on the title is readable and the sentence is one short line; the original sentence and the full
       // address stay in the tooltips and in the fold. Off (plain === null): the nodes below are exactly the ones made before.
       let plain = null;
@@ -12411,8 +12434,8 @@
         el('div', { class: 'egd-agenda-switch-actions' },
           el('button', {
             class: 'egd-agenda-switch-action',
-            title: '선택한 Board 저장',
-            'aria-label': '선택한 Board 저장',
+            title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
+            'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
             data: { testid: 'board-save' },
             onclick: (ev) => {
               ev.stopPropagation();
@@ -12438,7 +12461,7 @@
         el('input', {
           type: 'search',
           class: 'egd-agenda-switch-search-input',
-          placeholder: 'Board 검색...',
+          placeholder: 'Board 검색…',
           value: state.agenda.switcherQuery,
           oninput: (ev) => {
             state.agenda.switcherQuery = ev.target.value;
@@ -15103,7 +15126,7 @@
     const searchInput = el('input', {
       type: 'text',
       class: 'egd-rail-search-input',
-      placeholder: '검색 또는 AI에게 요청...',
+      placeholder: '검색 또는 AI에게 요청…',
       value: state.railSearch.query,
       onfocus: () => openRailSearchPanel(),
       oninput: (ev) => setRailSearchQuery(ev.target.value),
@@ -15152,8 +15175,8 @@
     const right = el('div', { class: 'egd-rail-section egd-rail-right' },
       el('button', {
         class: 'egd-rail-icon egd-rail-save-btn',
-        title: '선택한 Board 저장',
-        'aria-label': '선택한 Board 저장',
+        title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
+        'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherSave) || '현재 Board 저장',
         data: { testid: 'board-save' },
         hidden: !state.agenda.dirty,
         onclick: (ev) => {
@@ -28515,7 +28538,7 @@
   // EGD-DESIGN-V9-BROWSERWAIT-JS-END
   // EGD-DESIGN-V9-ENGINEWAIT-JS-BEGIN
   // 승인 대기: all new copy lives here. The existing composer stop action remains unchanged.
-  const ENGINE_WAIT_COPY = Object.freeze({ waiting: '엔진 응답을 기다리고 있어요.', rateLimit: '요청이 많아 엔진 응답을 기다리고 있어요.', capacity: '선택한 모델이 혼잡해 응답을 기다리고 있어요.', delay: seconds => `엔진이 알린 재시도 대기 시간: ${seconds}초` });
+  const ENGINE_WAIT_COPY = Object.freeze({ waiting: '엔진 응답을 기다리고 있습니다.', rateLimit: '요청이 많아 엔진 응답을 기다리고 있습니다.', capacity: '선택한 모델이 혼잡해 응답을 기다리고 있습니다.', delay: seconds => `엔진이 알린 재시도 대기 시간: ${seconds}초` });
   let engineWaitOn = false;
   function bridgeEngineWaitField(bridgeState) { engineWaitOn = bridgeState?.capabilities?.engineWaitStatus === true; return {}; }
   function appendEngineWait(host, run) {
@@ -31162,16 +31185,22 @@
         return;
       }
 
+      const GESTURE_STATUS_COPY = Object.freeze({
+        ready: '입력 보조: 켜짐',
+        latency: (ms) => `입력 보조: ${ms}ms`,
+        active: (ms) => `입력 보조: 동작 중 (${ms}ms)`,
+      });
+
       source.addEventListener('ready', () => {
         if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) { consecutiveFailures = 0; dormant = false; unbindWakeListeners(); } // EGDESK_IDLE_QUIET_POLLING (default on)
-        updateStatus(lastLatency == null ? '입력 보조: 켜짐' : `입력 보조: ${lastLatency}ms`, 'on');
+        updateStatus(lastLatency == null ? GESTURE_STATUS_COPY.ready : GESTURE_STATUS_COPY.latency(lastLatency), 'on');
       });
 
       source.addEventListener('gesture', (event) => {
         try {
           const payload = JSON.parse(event.data);
           lastLatency = Math.max(0, Date.now() - payload.tsMs);
-          updateStatus(`입력 보조 ${payload.kind.replace('gestureScroll', '')}: ${lastLatency}ms`, 'on');
+          updateStatus(GESTURE_STATUS_COPY.active(lastLatency), 'on');
           if (typeof state.nativeGestureHook === 'function') {
             state.nativeGestureHook(payload);
           }
@@ -31508,7 +31537,7 @@
     const CONTEXT_SUGGEST_DEBOUNCE_MS = 400;
     const CONTEXT_SUGGEST_REUSE_MS = 60 * 1000;
     const CONTEXT_SUGGEST_RETRY_MS = 10 * 60 * 1000;
-    const CONTEXT_SUGGEST_FAILED = '자료 추천을 지금 불러오지 못했어요. 필요한 자료는 ＋ 첨부로 붙여 주세요.';
+    const CONTEXT_SUGGEST_FAILED = ChatState.CONTEXT_SUGGEST_UI_COPY.failed;
     let contextSuggestTimer = 0;
     let contextSuggestSeq = 0;
     const contextSourceTrailing = new Map();
@@ -33359,12 +33388,14 @@
         const token = epochScope.begin(run.engineId || run.engine?.id || 'codex');
         approval.replyPending = true;
         approval.error = null;
+        approval.errorDetail = null;
         emit();
         try {
           const result = await fetchJson('/chat/approval', { method: 'POST', signal: token.signal, body: JSON.stringify(request) });
           if (!epochScope.valid(token)) return false;
           if (result?.approvalId !== approvalId || !ChatState.acknowledgeApprovalReply(run, result)) {
-            approval.error = '응답 전달 여부를 확인하지 못했습니다. 현재 상태를 다시 확인해 주세요.';
+            approval.error = ChatState.CHAT_REPLY_DELIVERY_COPY.unconfirmed;
+            approval.errorDetail = null;
             return false;
           }
           return result;
@@ -33372,7 +33403,8 @@
           if (!epochScope.valid(token)) return false;
           const current = run.pendingApprovals.find(item => (item.approvalId || item.id) === approvalId) || approval;
           current.stale = error.code === 'STALE_APPROVAL' || error.status === 409;
-          current.error = current.stale ? '이 승인은 더 이상 유효하지 않습니다. 현재 상태를 다시 확인해 주세요.' : `응답 전달 여부를 확인하지 못했습니다: ${error.message}`;
+          current.error = current.stale ? '이 승인은 더 이상 유효하지 않습니다. 현재 상태를 다시 확인해 주세요.' : ChatState.CHAT_REPLY_DELIVERY_COPY.failed;
+          current.errorDetail = current.stale ? null : (error?.message || '');
           return false;
         } finally { epochScope.finish(token); if (epochScope.valid(token)) { approval.replyPending = false; emit(); } }
       },
@@ -33385,12 +33417,14 @@
         const token = epochScope.begin(run.engineId || run.engine?.id || 'codex');
         input.replyPending = true;
         input.error = null;
+        input.errorDetail = null;
         emit();
         try {
           const result = await fetchJson('/chat/user-input', { method: 'POST', signal: token.signal, body: JSON.stringify(request) });
           if (!epochScope.valid(token)) return false;
           if (result?.userInputId !== userInputId || !ChatState.acknowledgeUserInputReply(run, result)) {
-            input.error = '답변 전달 여부를 확인하지 못했습니다. 현재 상태를 다시 확인해 주세요.';
+            input.error = ChatState.CHAT_REPLY_DELIVERY_COPY.unconfirmed;
+            input.errorDetail = null;
             return false;
           }
           userInputDrafts.delete(draftKey);
@@ -33403,7 +33437,8 @@
           if (current.stale) userInputDrafts.delete(draftKey);
           current.error = current.stale ? '이 질문은 더 이상 답할 수 없습니다.'
             : error.code === 'INVALID_USER_INPUT_ANSWER' ? '답변을 보낼 수 없습니다. 선택과 입력을 다시 확인해 주세요.'
-              : `답변 전달 여부를 확인하지 못했습니다: ${error.message}`;
+              : ChatState.CHAT_REPLY_DELIVERY_COPY.failed;
+          current.errorDetail = (current.stale || error.code === 'INVALID_USER_INPUT_ANSWER') ? null : (error?.message || '');
           return false;
         } finally { epochScope.finish(token); if (epochScope.valid(token)) { input.replyPending = false; emit(); } }
       },
@@ -33912,7 +33947,7 @@
           procedureUiState = { mode: 'list', loading: false, rows: ProcedureView.procedureListRows(list, { now: Date.now() }), runs: ProcedureView.procedureRunRows(runList, { now: Date.now() }), filter: only, error: '', confirmDeleteId: '' };
         } catch (error) {
           if (token !== procedureToken) return;
-          procedureUiState = { mode: 'list', loading: false, rows: [], runs: [], filter: only, error: `${ProcedureView.COPY.loadFailed}: ${error?.message || error}`, confirmDeleteId: '' };
+          procedureUiState = { mode: 'list', loading: false, rows: [], runs: [], filter: only, error: ProcedureView.COPY.loadFailed, errorDetail: String(error?.message || error || ''), confirmDeleteId: '' };
         }
         emit();
       },
@@ -33928,7 +33963,7 @@
             : { mode: 'editor', procedure, isNew: false, messages: ProcedureView.validateProcedure(procedure), error: '', busy: false };
         } catch (error) {
           if (token !== procedureToken) return;
-          procedureUiState = { ...(procedureUiState || { mode: 'list', rows: [] }), error: `${ProcedureView.COPY.loadFailed}: ${error?.message || error}` };
+          procedureUiState = { ...(procedureUiState || { mode: 'list', rows: [] }), error: ProcedureView.COPY.loadFailed, errorDetail: String(error?.message || error || '') };
         }
         emit();
       },
@@ -33944,7 +33979,7 @@
           runs = Array.isArray(response) ? response : response?.runs || [];
         } catch (error) {
           if (token !== procedureToken) return;
-          procedureUiState = { mode: 'capture', error: `${ProcedureView.COPY.captureFailed}: ${error?.message || error}` };
+          procedureUiState = { mode: 'capture', error: ProcedureView.COPY.captureFailed, errorDetail: String(error?.message || error || '') };
           emit(); return;
         }
         if (token !== procedureToken) return;
@@ -33964,7 +33999,7 @@
           procedureUiState = { mode: 'editor', procedure: draft, isNew: true, messages: ProcedureView.validateProcedure(draft), error: '', busy: false };
         } catch (error) {
           if (token !== procedureToken) return;
-          procedureUiState = { mode: 'capture', error: `${ProcedureView.COPY.captureFailed}: ${error?.message || error}` };
+          procedureUiState = { mode: 'capture', error: ProcedureView.COPY.captureFailed, errorDetail: String(error?.message || error || '') };
         }
         emit();
       },
@@ -33986,7 +34021,7 @@
           await this.procedureOpenList();
         } catch (error) {
           if (token !== procedureToken) return;
-          procedureUiState = { ...ui, busy: false, error: `${ProcedureView.COPY.saveFailed}: ${error?.message || error}` };
+          procedureUiState = { ...ui, busy: false, error: ProcedureView.COPY.saveFailed, errorDetail: String(error?.message || error || '') };
           emit();
         }
       },
@@ -33996,7 +34031,7 @@
           await fetchJson(`/v1/procedures/${encodeURIComponent(id)}`, { method: 'DELETE' });
           await this.procedureOpenList();
         } catch (error) {
-          procedureUiState = { ...(procedureUiState || { mode: 'list', rows: [] }), confirmDeleteId: '', error: `${ProcedureView.COPY.deleteFailed}: ${error?.message || error}` };
+          procedureUiState = { ...(procedureUiState || { mode: 'list', rows: [] }), confirmDeleteId: '', error: ProcedureView.COPY.deleteFailed, errorDetail: String(error?.message || error || '') };
           emit();
         }
       },
@@ -34116,7 +34151,7 @@
           if (source) sources.push({ ...source, resolverRef: ref }); else missing++;
         }
         entry.picked = (entry.picked || []).filter(ref => !refs.includes(ref));
-        if (missing) boardNotice(`고른 자료 중 ${missing}개는 지금 붙일 수 없어 빼고 붙였어요.`);
+        if (missing) boardNotice(ChatState.CONTEXT_SUGGEST_UI_COPY.missing(missing));
         if (sources.length) this.addInputSources(threadId, userSelectedChatSources(threadId, sources));
         else emit();
       },
@@ -39153,7 +39188,7 @@
           claudeAction = null;
         }
       } catch (error) {
-        claudeAction = { action, phase: 'error', text: `Claude 상태를 바꾸지 못했습니다: ${error?.message || '연결 프로그램 오류'}` };
+        claudeAction = { action, phase: 'error', text: ChatState.CHAT_REPLY_DELIVERY_COPY.claudeActionError, detail: error?.message || '연결 프로그램 오류' };
       }
       renderAccountTab();
     };
@@ -39198,7 +39233,7 @@
           antigravityAction = null;
         }
       } catch (error) {
-        antigravityAction = { action, phase: 'error', text: `${T.actionErrorPrefix}${error?.message || T.bridgeErrorFallback}` };
+        antigravityAction = { action, phase: 'error', text: T.actionErrorText, detail: error?.message || T.bridgeErrorFallback };
       }
       renderAccountTab();
       restoreIfLost();
@@ -39379,7 +39414,7 @@
         el('div', { class: 'egd-settings-usage-copy' },
           el('div', { class: 'egd-settings-usage-title' }, [usage.windowLabel, usage.percentLabel].filter((part) => typeof part === 'string' && part).join(' · ') || ring.text),
           ring.resetLabel ? el('div', { class: 'egd-settings-usage-sub' }, ring.resetLabel) : null,
-          ring.stale ? el('div', { class: 'egd-settings-usage-note' }, '확인한 지 오래되어 실제와 다를 수 있습니다.') : null,
+          ring.stale ? el('div', { class: 'egd-settings-usage-note' }, ChatState.USAGE_STALE_NOTE_TEXT) : null,
           ring.level === 'limit' ? el('div', { class: 'egd-settings-usage-note egd-settings-usage-note-strong' }, '한도에 도달했습니다. 초기화 전까지는 새 요청이 거절될 수 있습니다.') : null)));
       }
       if (accountAction?.phase === 'running') {
@@ -39442,12 +39477,14 @@
           el('div', { class: 'egd-settings-usage-title' }, claudeUsage.creditsRequired ? 'Claude를 계속 사용하려면 추가 사용량이 필요합니다.'
             : [claudeUsage.windowLabel, claudeUsage.percentLabel].filter(Boolean).join(' · ') || claudeUsage.text),
           claudeUsage.resetLabel ? el('div', { class: 'egd-settings-usage-sub' }, claudeUsage.resetLabel) : null,
-          claudeUsage.stale ? el('div', { class: 'egd-settings-usage-note' }, '확인한 지 오래되어 실제와 다를 수 있습니다.') : null,
+          claudeUsage.stale ? el('div', { class: 'egd-settings-usage-note' }, ChatState.USAGE_STALE_NOTE_TEXT) : null,
           claudeUsage.level === 'limit' ? el('div', { class: 'egd-settings-usage-note egd-settings-usage-note-strong' }, '한도에 도달했습니다. 초기화 뒤에도 자동으로 이어가지 않습니다.') : null)) : null,
         claudeAction && claudeAction.phase !== 'running' ? el('div', {
           class: `egd-settings-account-result egd-settings-account-result-${claudeAction.phase}`, role: claudeAction.phase === 'error' ? 'alert' : 'status',
           data: { testid: 'settings-claude-result', phase: claudeAction.phase, action: claudeAction.action },
-        }, claudeAction.text) : null,
+        }, claudeAction.text, claudeAction.detail ? el('details', { class: 'egd-error-tech-details', data: { testid: 'settings-claude-error-detail' } },
+          el('summary', {}, ChatState.CHAT_REPLY_DELIVERY_COPY.techDetailSummary),
+          el('div', { class: 'egd-error-tech-body' }, claudeAction.detail)) : null) : null,
         el('details', { class: 'egd-settings-pending-line egd-settings-tech-details', open: claudeDetailsOpen || null,
           ontoggle: event => { if (event.currentTarget.isConnected) claudeDetailsOpen = event.currentTarget.open; },
           data: { testid: 'settings-claude', auth: claude.authStatus, state: claude.engineStatus } },
@@ -39483,10 +39520,13 @@
                 onclick: () => { void runAntigravityAction('refresh'); } }, agyBusy && antigravityAction.action === 'refresh' ? T.refreshChecking : T.refreshButton)
               : null),
           antigravityAccount.hint ? el('p', { class: 'egd-settings-section-sub egd-settings-account-hint', data: { testid: 'settings-antigravity-hint' } }, antigravityAccount.hint) : null,
+          antigravityAccount.loginCommand ? el('pre', { class: 'egd-settings-command-block', 'aria-label': T.loginCommandLabel, data: { testid: 'settings-antigravity-login-command' } }, el('code', {}, antigravityAccount.loginCommand)) : null,
           antigravityAction && antigravityAction.phase !== 'running' ? el('div', {
             class: `egd-settings-account-result egd-settings-account-result-${antigravityAction.phase}`, role: antigravityAction.phase === 'error' ? 'alert' : 'status',
             data: { testid: 'settings-antigravity-result', phase: antigravityAction.phase, action: antigravityAction.action },
-          }, antigravityAction.text) : null,
+          }, antigravityAction.text, antigravityAction.detail ? el('details', { class: 'egd-error-tech-details', data: { testid: 'settings-antigravity-error-detail' } },
+            el('summary', {}, T.techSummary),
+            el('div', { class: 'egd-error-tech-body' }, antigravityAction.detail)) : null) : null,
           agyTech ? el('details', { class: 'egd-settings-pending-line egd-settings-tech-details', open: antigravityDetailsOpen || null,
             ontoggle: event => { if (event.currentTarget.isConnected) antigravityDetailsOpen = event.currentTarget.open; },
             data: { testid: 'settings-antigravity', auth: agyTech.authStatus, state: agyTech.engineStatus } },
@@ -39966,7 +40006,7 @@
           el('p', {}, 'Agent 저장소에 연결하지 못했습니다. 코덱스 연결을 확인한 뒤 다시 불러와 주세요.'),
           el('button', { class: 'egd-settings-btn', onclick: () => { void refreshCatalog(); } }, '다시 불러오기')));
       } else if (catalog.status !== 'ready') {
-        section.appendChild(el('div', { class: 'egd-settings-empty', role: 'status' }, '불러오는 중…'));
+        section.appendChild(el('div', { class: 'egd-settings-empty', role: 'status' }, ChatState.COMMON_STATUS_COPY.loading));
       } else if (!shown.length) {
         section.appendChild(el('div', { class: 'egd-settings-empty' }, agents.showArchived ? '보관한 Agent가 없습니다.' : '아직 Agent가 없습니다. Agent 만들기로 첫 담당자를 만들어 보세요.'));
       }
@@ -39999,7 +40039,7 @@
       const back = el('button', { class: 'egd-settings-link', onclick: () => { Object.assign(agents, { mode: 'list', profileId: null, notice: null, diff: null }); renderAgentsTab(); } }, '← Agent 목록');
       if (!detail) {
         contentArea.replaceChildren(el('section', { class: 'egd-settings-section' }, back, noticeLine(),
-          agents.busy ? el('div', { class: 'egd-settings-empty', role: 'status' }, '불러오는 중…') : null));
+          agents.busy ? el('div', { class: 'egd-settings-empty', role: 'status' }, ChatState.COMMON_STATUS_COPY.loading) : null));
         return;
       }
       const status = ChatState.profileStatusView(detail);
@@ -47114,8 +47154,7 @@
   }
 
   // View bar extras and edge dots: wording, typed zoom, the remembered view
-  // and dot placement are EGDeskViewportExtras; this is the screen side.
-  const ViewportExtras = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskViewportExtras.sys.mjs');
+  // and dot placement are EGDeskViewportExtras (imported at top); this is the screen side.
 
   // UX-05: windows that matter now. Briefing target: a window whose semantic
   // proxy the Briefing is on (data-briefing-active). Agent working: a Browser

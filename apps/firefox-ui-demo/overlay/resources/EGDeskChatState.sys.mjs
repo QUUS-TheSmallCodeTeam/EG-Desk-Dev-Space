@@ -8,6 +8,24 @@ export const COMMON_STATUS_COPY = Object.freeze({
   loginRequired: '로그인 필요',
   retry: '다시 시도',
   recheck: '다시 확인',
+  loading: '불러오는 중…',
+});
+export const BRIDGE_PROGRAM_NAME = 'EG-Desk 연결 프로그램';
+export const LOGIN_CREDENTIAL_PRIVACY_NOTE = 'EG-Desk는 로그인 정보를 읽거나 보관하지 않습니다.';
+export const USAGE_STALE_NOTE_TEXT = '확인한 지 오래되어 실제와 다를 수 있습니다.';
+export const CHAT_REPLY_DELIVERY_COPY = Object.freeze({
+  unconfirmed: '답변 전달 여부를 확인하지 못했습니다. 현재 상태를 다시 확인해 주세요.',
+  failed: '답변 전달 여부를 확인하지 못했습니다.',
+  techDetailSummary: '기술 정보',
+  claudeActionError: 'Claude 상태를 바꾸지 못했습니다.',
+});
+export const CONTEXT_SUGGEST_UI_COPY = Object.freeze({
+  reattachUnavailable: '이 자료는 지금 다시 붙일 수 없습니다. 카드가 열려 있는지 확인해 주세요.',
+  neverSuggestTitle: '다음부터 추천하지 않기 · 설정 > 화면·입력에서 되돌릴 수 있습니다',
+  hint: '고른 자료만 붙습니다',
+  bulkTitle: '로그인된 페이지·Browser는 빼고 붙입니다',
+  failed: '자료 추천을 지금 불러오지 못했습니다. 필요한 자료는 ＋ 첨부로 붙여 주세요.',
+  missing: (missing) => `고른 자료 중 ${missing}개는 지금 붙일 수 없어 빼고 붙였습니다.`,
 });
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 // Provider commentary is a public work note, not a statement to the people in a chat.
@@ -612,13 +630,13 @@ export const ANTIGRAVITY_UI_TEXT = Object.freeze({
   label: 'Antigravity',
   sectionTitle: 'Antigravity',
   disconnectedTitle: '연결 안 됨',
-  disconnectedSub: 'EG-Desk 연결 프로그램에 닿지 않아 Antigravity 상태를 확인할 수 없습니다.',
-  notInstalledTitle: 'Antigravity CLI 설치 필요',
-  notInstalledSub: '이 컴퓨터에 공식 agy(1.5.24 이상)를 설치한 뒤 다시 확인해 주세요.',
+  disconnectedSub: `${BRIDGE_PROGRAM_NAME}에 닿지 않아 Antigravity 상태를 확인할 수 없습니다.`,
+  notInstalledTitle: 'Antigravity 도구 설치 필요',
+  notInstalledSub: '이 컴퓨터에 공식 Antigravity 도구(1.5.24 이상)를 설치한 뒤 다시 확인해 주세요.',
   versionUnsupportedTitle: 'Antigravity를 사용할 수 없습니다',
-  versionBelowMinimum: '지금 버전으로는 대화를 시작할 수 없습니다. agy를 1.5.24 이상으로 업데이트한 뒤 다시 확인해 주세요.',
-  versionUnknown: 'agy 버전을 읽을 수 없어 대화를 시작할 수 없습니다. 설치 상태를 확인한 뒤 다시 확인해 주세요.',
-  versionUnsupportedOther: '지금 설치된 agy로는 대화를 시작할 수 없습니다. agy를 업데이트한 뒤 다시 확인해 주세요.',
+  versionBelowMinimum: '지금 버전으로는 대화를 시작할 수 없습니다. Antigravity 도구를 1.5.24 이상으로 업데이트한 뒤 다시 확인해 주세요.',
+  versionUnknown: 'Antigravity 도구 버전을 읽을 수 없어 대화를 시작할 수 없습니다. 설치 상태를 확인한 뒤 다시 확인해 주세요.',
+  versionUnsupportedOther: '지금 설치된 Antigravity 도구로는 대화를 시작할 수 없습니다. Antigravity 도구를 업데이트한 뒤 다시 확인해 주세요.',
   versionBadgeUnknown: '설치 확인 필요',
   versionBadgeUpdate: '업데이트 필요',
   disabledReason: 'Antigravity 연결이 중지됐습니다. 연결 프로그램을 다시 켠 뒤 확인해 주세요.',
@@ -626,21 +644,24 @@ export const ANTIGRAVITY_UI_TEXT = Object.freeze({
   signedInMethodLabel: 'Google 로그인',
   signedOutTitle: '로그인되어 있지 않습니다',
   signedOutSub: 'Antigravity에 로그인하면 대화를 시작할 수 있습니다.',
-  signedOutHint: '로그인을 눌러 터미널에서 공식 agy acp --login을 마친 뒤 다시 확인해 주세요. EG-Desk는 로그인 정보를 읽거나 보관하지 않습니다.',
+  signedOutHint: `로그인을 눌러 터미널에서 공식 로그인을 마친 뒤 다시 확인해 주세요. ${LOGIN_CREDENTIAL_PRIVACY_NOTE}`,
+  loginCommand: 'agy acp --login',
+  loginCommandLabel: '로그인 명령',
   unknownTitle: '로그인 상태 확인 안 됨',
   unknownSub: 'Antigravity 상태를 다시 확인해 주세요.',
   loginButton: '로그인',
   loginOpening: '터미널 여는 중…',
   loginButtonTitle: '터미널에서 공식 Antigravity 로그인을 시작합니다',
-  loginStarted: '터미널에서 Google Antigravity 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. EG-Desk는 로그인 정보를 보관하지 않습니다.',
+  loginStarted: `터미널에서 Google Antigravity 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. ${LOGIN_CREDENTIAL_PRIVACY_NOTE}`,
   refreshButton: COMMON_STATUS_COPY.recheck,
   refreshChecking: '확인 중…',
   actionErrorPrefix: 'Antigravity 상태를 바꾸지 못했습니다: ',
+  actionErrorText: 'Antigravity 상태를 바꾸지 못했습니다.',
   bridgeErrorFallback: '연결 프로그램 오류',
   techSummary: '기술 정보',
   readinessLoginRequired: 'Antigravity 로그인이 필요합니다',
   readinessCheckConnection: 'Antigravity 연결을 확인해 주세요',
-  contextUnsupported: '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.',
+  contextUnsupported: '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.',
 });
 
 export function codexRoomOnOtherProfile(thread, context = {}) {
@@ -957,8 +978,12 @@ export const CONTEXT_REASON_TEXT = Object.freeze({
   explicit: '직접 고른 자료', focused: '지금 보고 있는 카드', activeBoardMember: '지금 Board에 있는 카드',
   sameCluster: '보고 있는 카드 옆에 모여 있음', visibleLarge: '화면에 크게 보이는 카드', recentlyUsed: '최근 30분 안에 쓴 자료',
 });
-export const CONTEXT_CONSENT_TEXT = '로그인된 페이지·Browser 내용이에요. 직접 확인하고 붙여 주세요';
-export const CONTEXT_EXCLUSION_TEXT = Object.freeze({ otherAccount: '다른 계정의 자료라 붙일 수 없어요', noPermission: '읽을 권한이 없는 자료예요' });
+export const CONTEXT_CONSENT_TEXT = '로그인된 페이지·Browser 내용입니다. 직접 확인한 뒤 붙여 주세요.';
+export const CONTEXT_EXCLUSION_TEXT = Object.freeze({
+  otherAccount: '다른 계정의 자료라 붙일 수 없습니다',
+  noPermission: '읽을 권한이 없는 자료입니다',
+  default: '지금은 붙일 수 없는 자료입니다',
+});
 export const CONTEXT_BOARD_MATCH_TEXT = Object.freeze({ active: '지금 Board', focused: '보고 있는 카드의 Board', visibleArea: '화면에 가장 많이 보이는 Board' });
 export const CONTEXT_SUGGEST_TITLE = '이것도 붙일까요?';
 // Lane n-v9-composer (canonical look on only): the head of the suggestion area says one short fact instead of a question plus a count. Nothing is attached by it (CTX-03 unchanged).
@@ -1000,7 +1025,7 @@ export function contextBoardText(board, boardTitleFor = () => null) {
   return title ? `${match} · ${title}` : match;
 }
 
-const contextExclusionText = code => CONTEXT_EXCLUSION_TEXT[code] || '지금은 붙일 수 없는 자료예요';
+const contextExclusionText = code => CONTEXT_EXCLUSION_TEXT[code] || CONTEXT_EXCLUSION_TEXT.default;
 
 // Rows for the suggestion area. Already attached cards and cards no longer on
 // the screen are left out. 'pick' rows can be added together; 'consent' rows
@@ -1049,28 +1074,32 @@ export function contextResolutionForSend(entry, sources = [], { now = Date.now()
   return { resolutionId: resolution.resolutionId, chosen: chosen.slice(0, 16) };
 }
 
+export const CONTEXT_RESOLVER_ERROR_COPY = Object.freeze({
+  RESOLUTION_EXPIRED: '자료 추천이 오래되어 새로 불러왔습니다. 추천을 확인한 뒤 다시 보내 주세요.',
+  RESOLVER_CHOICE_FORBIDDEN: '고른 자료 중 다른 계정의 자료나 읽을 권한이 없는 자료가 있어 보내지 않았습니다. 그 자료를 빼고 다시 보내 주세요.',
+  RESOLVER_CHOICE_UNKNOWN: '고른 자료가 추천 목록에 없어 보내지 않았습니다. 추천을 다시 확인해 주세요.',
+  RESOLVER_CHOICE_UNCAPTURED: '고른 자료를 첨부하지 못해 보내지 않았습니다. 자료를 다시 붙여 주세요.',
+  INVALID_RESOLVER_CHOICE: '고른 자료 정보를 확인하지 못해 보내지 않았습니다. 추천을 다시 불러온 뒤 보내 주세요.',
+  INVALID_RESOLVER_SIGNAL: '화면 정보를 읽지 못해 자료 추천을 보여 드리지 못했습니다. 필요한 자료는 ＋ 첨부로 붙여 주세요.',
+  CONTEXT_LOOPBACK_REQUIRED: '이 기기의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.',
+});
+
 export function contextResolverErrorText(code) {
-  return ({
-    RESOLUTION_EXPIRED: '자료 추천이 오래되어 새로 불러왔어요. 추천을 확인한 뒤 다시 보내 주세요.',
-    RESOLVER_CHOICE_FORBIDDEN: '고른 자료 중 다른 계정의 자료나 읽을 권한이 없는 자료가 있어 보내지 않았어요. 그 자료를 빼고 다시 보내 주세요.',
-    RESOLVER_CHOICE_UNKNOWN: '고른 자료가 추천 목록에 없어 보내지 않았어요. 추천을 다시 확인해 주세요.',
-    RESOLVER_CHOICE_UNCAPTURED: '고른 자료를 첨부하지 못해 보내지 않았어요. 자료를 다시 붙여 주세요.',
-    INVALID_RESOLVER_CHOICE: '고른 자료 정보를 확인하지 못해 보내지 않았어요. 추천을 다시 불러온 뒤 보내 주세요.',
-    INVALID_RESOLVER_SIGNAL: '화면 정보를 읽지 못해 자료 추천을 보여 드리지 못했어요. 필요한 자료는 ＋ 첨부로 붙여 주세요.',
-    CONTEXT_LOOPBACK_REQUIRED: '이 기기의 EG-Desk 화면에서만 자료 추천을 받을 수 있어요.',
-  })[code] || null;
+  return CONTEXT_RESOLVER_ERROR_COPY[code] || null;
 }
 
+export const CLAUDE_CONTEXT_SEND_ERROR_COPY = Object.freeze({
+  CLAUDE_CONTEXT_UNSUPPORTED: '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.',
+  CONTEXT_SCOPE_CHANGED: 'Claude 연결이 바뀌어 자료를 보내지 않았습니다. 현재 연결 계정을 확인한 뒤 다시 보내 주세요. 초안과 선택 자료는 유지됩니다.',
+  CLAUDE_CONTEXT_READER_UNSUPPORTED: '현재 Claude 연결에서는 이 자료의 자동 부분 읽기를 지원하지 않아 보내지 않았습니다. 더 작은 완전한 자료를 선택하거나 Codex 대화에서 다시 시도해 주세요. 초안과 선택 자료는 유지됩니다.',
+  CONTEXT_CAPTURE_INCOMPLETE: '선택한 자료가 일부만 캡처되어 보내지 않았습니다. 초안과 선택 자료는 유지됩니다.',
+  UNSUPPORTED_SOURCE_FORMAT: '현재 연결에서 읽을 수 없는 자료 형식이라 보내지 않았습니다. 초안과 선택 자료는 유지됩니다.',
+  CONTEXT_THREAD_MISMATCH: '선택한 고정 캡처가 이 대화에 속하지 않아 보내지 않았습니다. 원래 대화에서 확인해 주세요. 초안과 선택 자료는 유지됩니다.',
+  CONTEXT_TOOLS_UNAVAILABLE: '기존 대화의 자료 읽기 도구를 확인할 수 없어 보내지 않았습니다. 새 대화로 바꾸지 않았으며 초안과 선택 자료는 유지됩니다.',
+});
+
 export function claudeContextSendErrorText(code, engineId = 'claude') {
-  const text = ({
-    CLAUDE_CONTEXT_UNSUPPORTED: '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.',
-    CONTEXT_SCOPE_CHANGED: 'Claude 연결이 바뀌어 자료를 보내지 않았습니다. 현재 연결 계정을 확인한 뒤 다시 보내세요. 초안과 선택 자료는 유지됩니다.',
-    CLAUDE_CONTEXT_READER_UNSUPPORTED: '현재 Claude 연결에서는 이 자료의 Smart Read를 지원하지 않아 보내지 않았습니다. 더 작은 완전한 자료를 선택하거나 Codex 대화에서 다시 시도해 주세요. 초안과 선택 자료는 유지됩니다.',
-    CONTEXT_CAPTURE_INCOMPLETE: '선택한 자료가 일부만 캡처되어 보내지 않았습니다. 초안과 선택 자료는 유지됩니다.',
-    UNSUPPORTED_SOURCE_FORMAT: '현재 연결에서 읽을 수 없는 자료 형식이라 보내지 않았습니다. 초안과 선택 자료는 유지됩니다.',
-    CONTEXT_THREAD_MISMATCH: '선택한 고정 캡처가 이 대화에 속하지 않아 보내지 않았습니다. 원래 대화에서 확인해 주세요. 초안과 선택 자료는 유지됩니다.',
-    CONTEXT_TOOLS_UNAVAILABLE: '기존 대화의 자료 읽기 도구를 확인할 수 없어 보내지 않았습니다. 새 대화로 바꾸지 않았으며 초안과 선택 자료는 유지됩니다.',
-  })[code];
+  const text = CLAUDE_CONTEXT_SEND_ERROR_COPY[code];
   if (typeof text === 'string') return text;
   const readError = engineId === 'claude' ? claudeContextReadErrorText(code) : null;
   return readError ? `${readError} 전송하지 않았으며 초안과 선택 자료는 유지됩니다.` : null;
@@ -1132,7 +1161,7 @@ export function contextResolverRecordView(resolver, { labelFor = () => null, cap
       reasonText: CONTEXT_REASON_TEXT.explicit, scoreText: null });
   }
   return { title: CONTEXT_RESOLVER_RECORD_TITLE, boardText: contextBoardText(resolver.board, boardTitleFor), rows,
-    summary: suggested ? `추천 ${suggested}개 중 ${chosen}개를 골라 붙였어요` : '추천 없이 직접 고른 자료만 붙였어요' };
+    summary: suggested ? `추천 ${suggested}개 중 ${chosen}개를 골라 붙였습니다` : '추천 없이 직접 고른 자료만 붙였습니다' };
 }
 // Display provenance only; native ownership and account proof stay on the server.
 function runEngineMatches(value, engineId) {
@@ -2342,7 +2371,7 @@ export function agentPeekView({ author = 'Agent', authorAvatar = null, profile =
       tone: '정하지 않음', expertise: [], tools: '제한 없음', note };
   }
   const body = detail?.active?.body || null;
-  const pending = !body && detailStatus === 'loading' ? '불러오는 중…' : !body ? '확인하지 못했습니다' : null;
+  const pending = !body && detailStatus === 'loading' ? COMMON_STATUS_COPY.loading : !body ? '확인하지 못했습니다' : null;
   const tone = body ? PROFILE_TONE_OPTIONS.find(option => option.value === body.personality?.tone)?.label || '담백' : null;
   const traits = body ? formList(body.personality?.traits).slice(0, 3) : [];
   return { ...base, name, avatar: displayProfileAvatar(body?.avatar) || displayProfileAvatar(profile.avatar) || displayProfileAvatar(authorAvatar),
@@ -2839,7 +2868,7 @@ export function usageRingView(auth) {
   const stale = usage.stale === true;
   const percentText = typeof usage.percentLabel === 'string' && usage.percentLabel ? usage.percentLabel : percent === null ? '사용량 확인 안 됨' : `${percent}% 사용`;
   const parts = [typeof usage.windowLabel === 'string' ? usage.windowLabel : null, percentText,
-    typeof usage.resetLabel === 'string' ? usage.resetLabel : null, stale ? '확인한 지 오래되어 실제와 다를 수 있음' : null].filter(Boolean);
+    typeof usage.resetLabel === 'string' ? usage.resetLabel : null, stale ? USAGE_STALE_NOTE_TEXT : null].filter(Boolean);
   return { level, percent, text: level === 'limit' ? '한도' : percent === null ? '?' : `${percent}%`,
     label: `사용 한도 ${parts.slice(0, 2).join(' ')}`.trim(), title: parts.join(' · '), stale, resetLabel: typeof usage.resetLabel === 'string' ? usage.resetLabel : null };
 }
@@ -3082,7 +3111,7 @@ export function chatStatelessStartView(thread, capabilities, codex = null) {
   const open = !!thread && !chatThreadEngineLocked(thread);
   const on = supported && open && thread.startStateless === true;
   const note = engineUnsupported ? STATELESS_ENGINE_UNSUPPORTED_NOTE : !Array.isArray(capabilities) ? '코덱스 연결을 확인한 뒤 고를 수 있습니다.'
-    : !supported ? '지금 연결된 브리지는 기록 없이 시작을 지원하지 않습니다.'
+    : !supported ? `지금 연결된 ${BRIDGE_PROGRAM_NAME}은 기록 없이 시작을 지원하지 않습니다.`
       : on ? (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOn : '코덱스에 대화 기록을 남기지 않습니다. 나중에 이어서 대화하지 못할 수 있고, 분기할 수 없습니다. 이 화면의 대화 내용은 이 기기에 남습니다.')
         : (claudeEngine ? CLAUDE_FORK_EPHEMERAL_TEXTS.statelessOff : '켜면 코덱스에 기록을 남기지 않는 일회성 대화로 시작합니다.');
   return { available: supported && open, on, note };
@@ -3140,7 +3169,7 @@ export function chatForkAvailability(thread, { connected = false, auth = null, c
   if (!thread.conversationId) return no(nativeBindingHeld(thread) ? '이전 대화의 계정 소유를 확인한 뒤 분기할 수 있습니다.' : '아직 시작하지 않은 대화는 분기할 수 없습니다.');
   if (engineLacksFork(thread, engines)) return no(FORK_ENGINE_UNSUPPORTED_NOTE);
   if (!connected || !signedIn) return no('코덱스에 연결해 로그인하면 분기할 수 있습니다.');
-  if (!capabilityListed(capabilities, 'fork')) return no('지금 연결된 브리지는 대화 분기를 지원하지 않습니다.');
+  if (!capabilityListed(capabilities, 'fork')) return no(`지금 연결된 ${BRIDGE_PROGRAM_NAME}은 대화 분기를 지원하지 않습니다.`);
   if (!canResumeNativeThread(thread, auth, context)) return no('지금 로그인한 계정의 대화인지 확인한 뒤 분기할 수 있습니다.');
   const from = fromTurnId ? (Array.isArray(runs) ? runs : []).find(run => run?.runId === fromTurnId && run.conversationId === thread.conversationId) : null;
   if (from && isRunBusy(from)) return no('이 응답이 끝난 뒤 이 지점에서 분기할 수 있습니다.');
@@ -3211,7 +3240,7 @@ export function chatForkErrorText(error) {
   if (code === 'LOGIN_REQUIRED') return '로그인한 뒤 분기할 수 있습니다.';
   if (code === 'CHAT_STORE_UNAVAILABLE') return '이 기기의 대화 기록 저장소를 열 수 없어 분기하지 못했습니다.';
   if (code === 'INVALID_THREAD_RESPONSE' || code === 'THREAD_MISMATCH') return '코덱스의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.';
-  if (!error?.status) return '브리지에 연결하지 못해 분기하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.';
+  if (!error?.status) return `${BRIDGE_PROGRAM_NAME}에 연결하지 못해 분기하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.`;
   return '대화를 분기하지 못했습니다. 원본 대화는 그대로입니다. 잠시 뒤 다시 시도해 주세요.';
 }
 
@@ -3284,7 +3313,7 @@ export function computerControlView(value) {
   }
   const check = current.verified === true ? { label: '꺼진 것을 확인함', tone: 'ok' }
     : current.verified === false ? { label: '확인 실패', tone: 'warn' } : { label: '아직 확인 안 됨', tone: 'idle' };
-  return { status: 'off', policy: 'off', on: false, available: true, statusLabel: 'EG-Desk 대화에서는 끔', check,
+  return { status: 'off', policy: 'off', on: false, available: true, statusLabel: COMPUTER_CONTROL_OFF_ROW_TEXT, check,
     note: '대화를 보낼 때마다 꺼졌는지 확인하고, 확인이 안 되면 보내지 않습니다. Codex 앱 설정은 바뀌지 않습니다.',
     unsaved: computerControlUnsaved(current) };
 }
@@ -3369,7 +3398,7 @@ export function computerUseView(run, { formatTime = clockText } = {}) {
   const active = !!use?.active && isRunBusy(run);
   if (!use || (use.calls <= 0 && !active)) return null;
   const time = use.lastAt ? formatTime(use.lastAt) : null;
-  const head = active ? `이 답변에서 컴퓨터 조작 ${use.calls}번` : `이 답변에서 컴퓨터를 ${use.calls}번 조작했어요`;
+  const head = active ? `이 답변에서 컴퓨터 조작 ${use.calls}번` : `이 답변에서 컴퓨터를 ${use.calls}번 조작했습니다`;
   const text = [head, time ? `마지막 ${time}` : null].filter(Boolean).join(' · ');
   const rows = (Array.isArray(run.activities) ? run.activities : []).filter(isComputerActivity);
   return { calls: use.calls, active, lastAt: use.lastAt, text, label: `${text}${active ? ' · 지금 조작 중' : ''} · 활동 기록에서 보기`, activityId: rows.at(-1)?.id || null };
@@ -3797,7 +3826,7 @@ export function taskBoardView(board, { folderName = null, continuing = null, app
   const summary = taskBoardSummary(board);
   if (!summary.visible) return { visible: false, summary: '', counts: summary, held: null, groups: [] };
   const heldCount = taskBoardHeldEntries(board).length;
-  const held = heldCount ? { count: heldCount, text: '브리지가 다시 시작돼 작업이 멈춰 있습니다',
+  const held = heldCount ? { count: heldCount, text: `${BRIDGE_PROGRAM_NAME}이 다시 시작돼 작업이 멈춰 있습니다`,
     phase: resuming?.phase || null, error: resuming?.phase === 'error' ? resuming.error || null : null } : null;
   const entries = taskBoardShown(board).filter(entry => entry.graph.tasks.length);
   const groups = [...entries].sort((a, b) => b.order - a.order).map(entry => {

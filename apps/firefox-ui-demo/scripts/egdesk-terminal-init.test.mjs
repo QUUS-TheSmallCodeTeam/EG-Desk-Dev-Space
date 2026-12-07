@@ -302,7 +302,7 @@ test('POSIX uses the backend default and degraded pipe mode is labeled explicitl
   await h.boot();
   assert.deepEqual(h.requests.find(item => item.route === '/terminal/spawn').body, { shellId: 'default', cols: 80, rows: 24 });
   assert.equal(h.api.isConnected(), true);
-  assert.match(h.elements['terminal-operation-status'].textContent, /파이프/);
+  assert.equal(h.elements['terminal-operation-status'].textContent, '대화형 입력과 창 크기 변경을 지원하지 않는 연결입니다.');
 });
 
 test('Windows never advertises a pipe receipt as a working ConPTY terminal', async () => {

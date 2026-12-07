@@ -90,7 +90,7 @@ test('the sentences stay in the document, each once, at the element the block re
     "            : projectBlock || '아래에 질문이나 맡길 일을 입력하세요.';",
     "              ? '질문을 입력하고 아래에서 답변 대상을 확인하세요.' : '그냥 쓰면 기본 답변 대상으로 요청합니다. 다른 Agent는 @ 목록에서 고르세요.'));",
     "        : [el('p', { class: 'egd-memo-thread-empty' }, '아직 답글이 없습니다.')]));",
-    "        el('span', { class: 'egd-context-suggest-hint' }, '고른 자료만 붙어요'),",
+    "        el('span', { class: 'egd-context-suggest-hint' }, ChatState.CONTEXT_SUGGEST_UI_COPY.hint),",
     "        ...(trashRows.length ? trashRows : [el('div', { class: 'egd-agenda-switch-empty' }, '휴지통이 비어 있습니다.')])) : null,",
     "        : [el('li', { class: 'egd-browser-agent-row-empty' }, '아직 기록된 Agent 활동이 없습니다')]));",
   ];

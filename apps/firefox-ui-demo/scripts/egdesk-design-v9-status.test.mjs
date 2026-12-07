@@ -82,10 +82,10 @@ test('every state that asks for attention keeps its row', () => {
 });
 
 test('the short words are one constant and only the range-not-confirmed fact takes them', () => {
-  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 PC에 있는 대화만 보여요');
+  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 PC에 있는 대화만 표시됩니다');
   assert.doesNotMatch(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, /—/);
-  assert.equal(view.split('이 PC에 있는 대화만 보여요').length, 2, 'said once in the view model');
-  assert.doesNotMatch(js, /이 PC에 있는 대화만 보여요/, 'the surface takes it from the constant');
+  assert.equal(view.split('이 PC에 있는 대화만 표시됩니다').length, 2, 'said once in the view model');
+  assert.doesNotMatch(js, /이 PC에 있는 대화만 표시됩니다/, 'the surface takes it from the constant');
   const rest = (coverage, designOn = true) => ChatStatusView.localHistoryOnlyRest({ designOn, coverage });
   assert.deepEqual(rest({ status: 'unknown', reasons: [] }), { rest: 'local-only', text: ChatStatusView.LOCAL_HISTORY_ONLY_TEXT });
   assert.deepEqual(rest({ status: 'unknown' }), { rest: 'local-only', text: ChatStatusView.LOCAL_HISTORY_ONLY_TEXT });

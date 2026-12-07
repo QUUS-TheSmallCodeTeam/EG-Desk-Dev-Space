@@ -1,6 +1,6 @@
 // Pure surface state. No browser, filesystem, network, or execution side effects.
 // Browser-first is a camera pose on the actual Desk, not a second surface mode.
-import { COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
+import { BRIDGE_PROGRAM_NAME, COMMON_STATUS_COPY } from './EGDeskChatState.sys.mjs';
 import { withRo } from './EGDeskPlaceNav.sys.mjs';
 import { TIME_SLICE_LABELS } from './EGDeskPlaceTopics.sys.mjs';
 
@@ -683,10 +683,10 @@ export function bridgeConnectionNotice({
   const details = [];
   if (typeof error === 'string' && error.trim()) details.push(`오류: ${error.trim()}`);
   if (Number.isFinite(latencyMs)) details.push(`응답 시간 ${Math.round(latencyMs)}ms`);
-  if (typeof build.buildHash === 'string' && build.buildHash) details.push(`브리지 빌드 ${build.buildHash.slice(0, 12)}`);
-  if (Number.isFinite(build.startedAt)) details.push(`브리지 시작 ${new Date(build.startedAt).toISOString()}`);
+  if (typeof build.buildHash === 'string' && build.buildHash) details.push(`${BRIDGE_PROGRAM_NAME} 빌드 ${build.buildHash.slice(0, 12)}`);
+  if (Number.isFinite(build.startedAt)) details.push(`${BRIDGE_PROGRAM_NAME} 시작 ${new Date(build.startedAt).toISOString()}`);
   if (connected && build.sourceMismatch === true) {
-    return { state: 'mismatch', text: '브리지 버전이 맞지 않습니다 · 다시 시작 필요', action: null, details };
+    return { state: 'mismatch', text: `${BRIDGE_PROGRAM_NAME} 버전이 맞지 않습니다 · 다시 시작 필요`, action: null, details };
   }
   if (connected) return { state: 'online', text: '연결됨', action: null, details };
   if ((Number(failures) || 0) < quietAttempts) return { state: 'reconnecting', text: '다시 연결 중…', action: null, details };
@@ -2092,7 +2092,7 @@ export const PLACE_OBJECT_ONTOLOGY_COPY = Object.freeze({
   multiPlaceCountSuffix: '곳',
   multiPlaceNoCopyHint: '복사본 없이 참조로 연결됨',
   switcherTitle: '장소',
-  switcherSearchPlaceholder: '장소 찾기...',
+  switcherSearchPlaceholder: '장소 찾기…',
   switcherSearchLabel: '장소 검색',
   switcherDrawAction: '영역 그리기',
   switcherDrawTitle: '캔버스에서 영역을 직접 그려 새 Board 만들기',

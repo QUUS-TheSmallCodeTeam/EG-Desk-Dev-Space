@@ -87,9 +87,9 @@ test('Board list: with nothing saved and no search it says so and offers 새 Boa
 
 test('Board list: a search or a filter with no match keeps its own words and offers no start buttons', () => {
   assert.deepEqual(boardListEmptyState({ total: 0, query: '견적', filter: 'all', canImport: true }),
-    { kind: 'no-match', message: '검색 결과가 없습니다.', actions: [] });
+    { kind: 'no-match', message: '검색 결과가 없습니다', actions: [] });
   assert.deepEqual(boardListEmptyState({ total: 3, query: '견적', filter: 'closed', canImport: true }),
-    { kind: 'no-match', message: '검색 결과가 없습니다.', actions: [] });
+    { kind: 'no-match', message: '검색 결과가 없습니다', actions: [] });
   assert.deepEqual(boardListEmptyState({ total: 3, query: '', filter: 'closed', canImport: true }),
     { kind: 'filter-empty', message: '닫은 Board가 없습니다', actions: [] });
   assert.deepEqual(boardListEmptyState({ total: 3, query: '', filter: 'recent', canImport: true }),
@@ -463,7 +463,7 @@ test('Board list panel: the empty list uses the empty-state words and wires 새 
   assert.deepEqual(calls, { created: 1, imported: 1, closed: 1 }, 'the import sheet replaces the Board list');
   assert.deepEqual(make({ agenda: { switcherQuery: '', switcherFilter: 'all' } }, 0, false).all().filter(node => node.tag === 'button').map(button => button.textContent), ['새 Board']);
   const search = make({ agenda: { switcherQuery: '견적', switcherFilter: 'all' } }, 0);
-  assert.equal(search.textContent, '검색 결과가 없습니다.');
+  assert.equal(search.textContent, '검색 결과가 없습니다');
   assert.equal(search.all().filter(node => node.tag === 'button').length, 0);
   assert.equal(make({ agenda: { switcherQuery: '', switcherFilter: 'closed' } }, 2).textContent, '닫은 Board가 없습니다');
   assert.match(declaration('renderAgendaSwitcherPanel'), /\.\.\.\(rows\.length \? rows : \[agendaSwitcherEmptyState\(counts\.all\)\]\),/);

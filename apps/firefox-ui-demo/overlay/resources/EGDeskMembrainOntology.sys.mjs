@@ -49,8 +49,8 @@ export function proposeRequest({ run, messages, create = false } = {}) {
 
 // Flag EGDESK_MEMBRAIN_AUTO: the bridge already confirmed (result.auto) or reverted by the person's words; the chip is a one-line receipt, never a question.
 const receiptText = result => (typeof result?.receiptText === 'string' && result.receiptText ? result.receiptText : '');
-export const MEMBRAIN_FAIL_TEXT = Object.freeze({ line: '기억하려 했지만 남기지 못했어요' });
-export const MEMBRAIN_UNSURE_TEXT = Object.freeze({ line: '기억할 내용인지 확실하지 않아 남기지 않았어요', keep: '기록하기' });
+export const MEMBRAIN_FAIL_TEXT = Object.freeze({ line: '기억하려 했지만 남기지 못했습니다' });
+export const MEMBRAIN_UNSURE_TEXT = Object.freeze({ line: '기억할 내용인지 확실하지 않아 남기지 않았습니다', keep: '기록하기' });
 export const entryFromPropose = (result, unsure = false) => (unsure === true && result?.status === 'uncertain' && typeof result.unsure?.token === 'string' && result.unsure.token ? { status: 'unsure', token: result.unsure.token }
   : result?.auto === true && result.jobId && receiptText(result) ? { status: 'auto', jobId: result.jobId, text: receiptText(result) }
   : result?.status === 'reverted' && receiptText(result) ? { status: 'receipt', text: receiptText(result) }
@@ -558,7 +558,7 @@ export const RUN_PROJECT_TALK_TEXT = Object.freeze({
   /** The one quiet line in place of the project chip while a Board or room default decides the run project. */
   origin: name => `${name} 폴더에서 실행`,
   /** The receipt under the answer of a request whose run project was changed by talk. */
-  receipt: name => `이 요청은 ${name}에서 실행해요`,
+  receipt: name => `이 요청은 ${name}에서 실행합니다`,
   /** The line a room keeps when the request whose question was open was not sent because the person had left the room (same room: the existing 'input changed' line). */
   unsent: '확인하던 요청은 보내지 않았습니다. 초안은 그대로입니다.',
 });

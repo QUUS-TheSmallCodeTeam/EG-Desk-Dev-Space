@@ -58,10 +58,10 @@ function windowCard({ selectedRef = 'present.server', logOpen = false, graph = G
   const boxes = [box('회사 서버', { conceptId: 'server', refId: 'present.server' }), box('Nas Box', { conceptId: 'nas-box', refId: 'present.nas' }), box('랙', { conceptId: 'rack', refId: 'present.rack' })];
   const rowTexts = ['nas-box → 회사 서버', '2건 · place:b2', '새로: nas-box, 랙'].map(text => node({ text }));
   const map = node(), rows = logOpen ? [node()] : [];
-  const empty = node({ text: '이 시점에는 snapshot이 없습니다' }), emptyGroup = node({ attrs: { 'aria-label': '미래 시점에는 snapshot이 없습니다' } });
-  const mini = node({ attrs: { 'aria-label': '현재 pane 개념 분포 미니맵' } });
+  const empty = node({ text: O.ONTO_CARD_TEXT.emptyPhase }), emptyGroup = node({ attrs: { 'aria-label': '미래 시점에는 기록이 없습니다' } });
+  const mini = node({ attrs: { 'aria-label': '현재 개념 분포 미니맵' } });
   const miniTitle = node({ text: 'Nas Box 주변', attrs: { title: 'Nas Box 주변' } });
-  const stage = node({ attrs: { 'aria-label': 'EG-Desk ontology interaction canvas' }, found: {
+  const stage = node({ attrs: { 'aria-label': O.ONTO_CARD_TEXT.mapLabel }, found: {
     '.egd-ontology-empty, .egd-ontology-v2-empty-state-title': [empty], '.egd-ontology-v2-empty-state, .egd-ontology-minimap': [emptyGroup, mini],
     '.egd-ontology-v2-box': boxes, '.egd-ontology-v2-breadcrumb': [node({ dataset: { refId: 'present.nas' }, found: { '.egd-ontology-v2-breadcrumb-label': [node({ text: '← Nas Box' })] } })],
     '.egd-ontology-minimap-context-title': [miniTitle],
@@ -134,15 +134,17 @@ test('motion: short, opacity and transform only, and only without reduce motion 
   assert.doesNotMatch(zone, /svg\.style\.transform/);
 });
 
-test('machine words: the sentences the window says today are said in a person\'s words; other text is left alone', () => {
-  // The left side of every pair is really in the window's module today (so the list is not stale).
-  for (const [from] of O.ONTO_CARD_MACHINE_TEXT) assert.ok(zone.includes(from.trim()), from);
-  assert.equal(O.humanText('표시할 composite snapshot이 없습니다.'), O.ONTO_CARD_TEXT.emptyGraph);
-  assert.equal(O.humanText('이 시점에는 snapshot이 없습니다'), O.ONTO_CARD_TEXT.emptyPhase);
-  assert.equal(O.humanText('미래 시점에는 snapshot이 없습니다'), '미래 시점에는 기록이 없습니다');
-  assert.equal(O.humanText('현재 pane 개념 분포 미니맵'), '현재 개념 분포 미니맵');
-  assert.equal(O.humanText('EG-Desk ontology interaction canvas'), O.ONTO_CARD_TEXT.mapLabel);
-  for (const kept of ['회사 서버', '상단 시간축에서 다른 시점을 선택할 수 있습니다', '', 'snapshot 백업 정책']) assert.equal(O.humanText(kept), kept);
+test('machine words: source strings in EGDeskSurfaceOntology.mjs are already plain Korean (D4-7 Option A) and runtime string substitution is removed', () => {
+  assert.deepEqual(O.ONTO_CARD_MACHINE_TEXT, []);
+  for (const expected of ['기억 기록', '시간별 기억과 관계를 살펴보는 기억 지도', '표시할 내용이 없습니다.', '이 시점에는 기록이 없습니다', '개념 분포 미니맵', '온톨로지 지도']) {
+    assert.ok(zone.includes(expected), `missing D4-7 Korean source copy: ${expected}`);
+  }
+  for (const banned of ['MemBrain 기록', 'composite snapshot', '시점에는 snapshot이 없습니다', 'pane 개념 분포 미니맵', 'EG-Desk ontology interaction canvas']) {
+    assert.equal(zone.includes(banned), false, `banned machine text remains in source: ${banned}`);
+  }
+  for (const kept of ['회사 서버', '상단 시간축에서 다른 시점을 선택할 수 있습니다', '', 'snapshot 백업 정책', O.ONTO_CARD_TEXT.emptyGraph, O.ONTO_CARD_TEXT.emptyPhase]) {
+    assert.equal(O.humanText(kept), kept);
+  }
   assert.equal(O.humanText(null), null); assert.equal(O.humanText(12), 12);
   for (const value of Object.values(O.ONTO_CARD_TEXT)) { assert.doesNotMatch(value, /[A-Za-z_{}[\]:@]|\u2014/, value); }
   assert.deepEqual(Object.keys(O.ONTO_CARD_TEXT), ['unnamed', 'emptyGraph', 'emptyPhase', 'mapLabel']);
@@ -183,7 +185,7 @@ test('machine words: a name that is only an id reads as unnamed; a given name is
 test('look on: words are rewritten once, the open mark is put once per opening, the list mark once per opening', () => {
   const w = windowCard();
   const first = O.applyOntoCard(w.card, true);
-  assert.deepEqual(first, { words: 7, open: true, log: false });
+  assert.deepEqual(first, { words: 6, open: true, log: false });
   assert.equal(w.empty.textContent, O.ONTO_CARD_TEXT.emptyPhase);
   assert.equal(w.emptyGroup.getAttribute('aria-label'), '미래 시점에는 기록이 없습니다');
   assert.equal(w.mini.getAttribute('aria-label'), '현재 개념 분포 미니맵');
@@ -197,18 +199,18 @@ test('look on: words are rewritten once, the open mark is put once per opening, 
   // Drawn again with the same concept (a pan, a zoom): a fresh map, no mark, and already human words are not written again.
   const again = windowCard(); again.card = w.card; w.card.found['.egd-ontology-stage'] = [again.stage];
   for (const n of [again.empty, ...again.rowTexts]) n.writes.length = 0;
-  assert.deepEqual(O.applyOntoCard(w.card, true), { words: 7, open: false, log: false });
+  assert.deepEqual(O.applyOntoCard(w.card, true), { words: 6, open: false, log: false });
   assert.equal(again.map.getAttribute(O.ONTO_OPEN_ATTR), null);
   assert.deepEqual(O.applyOntoCard(w.card, true), { words: 0, open: false, log: false }, 'the same drawing gone over twice: nothing to write');
   // Another concept after a press on its box: the mark says where from.
   const next = windowCard({ selectedRef: 'present.nas', logOpen: true }); w.card.found['.egd-ontology-stage'] = [next.stage]; w.card._ontologyState.selectedRefId = 'present.nas';
   assert.equal(O.noteOntoPress(w.card, true, { x: 150, y: 80 }, { left: 100, top: 40, width: 200, height: 160 }), true);
-  assert.deepEqual(O.applyOntoCard(w.card, true), { words: 7, open: true, log: true });
+  assert.deepEqual(O.applyOntoCard(w.card, true), { words: 6, open: true, log: true });
   assert.equal(next.map.getAttribute(O.ONTO_OPEN_ATTR), 'press'); assert.equal(next.map.style.transformOrigin, '25.0% 25.0%');
   assert.equal(next.rows[0].getAttribute(O.ONTO_LOG_OPEN_ATTR), 'true');
   // The list stays open over the next drawing: no second mark; the press is used once.
   const later = windowCard({ selectedRef: 'present.nas', logOpen: true }); w.card.found['.egd-ontology-stage'] = [later.stage];
-  assert.deepEqual(O.applyOntoCard(w.card, true), { words: 7, open: false, log: false });
+  assert.deepEqual(O.applyOntoCard(w.card, true), { words: 6, open: false, log: false });
   assert.equal(later.rows[0].getAttribute(O.ONTO_LOG_OPEN_ATTR), null); assert.equal(later.map.style.transformOrigin, undefined);
   assert.equal(O.originPercent({ x: 0, y: 999 }, { left: 100, top: 40, width: 200, height: 160 }), '0.0% 100.0%');
   assert.equal(O.originPercent({ x: 1, y: 1 }, { left: 0, top: 0, width: 0, height: 10 }), null); assert.equal(O.originPercent(null, null), null);
@@ -225,13 +227,13 @@ test('look off: nothing is read and nothing is written; a failing window never t
     assert.equal(O.noteOntoPress(w.card, designOn, { x: 1, y: 1 }, { left: 0, top: 0, width: 10, height: 10 }), false);
     assert.equal(reads, 0);
     for (const n of everyNode(w)) { assert.deepEqual(n.writes, []); assert.deepEqual(n.style, {}); }
-    assert.equal(w.empty.textContent, '이 시점에는 snapshot이 없습니다');
+    assert.equal(w.empty.textContent, O.ONTO_CARD_TEXT.emptyPhase);
     for (const designOn2 of [false, 1]) assert.equal(O.openWanted({ designOn: designOn2, selectedRef: 'a' }), false);
   }
   assert.equal(O.applyOntoCard(null, true), false); assert.equal(O.applyOntoCard({}, true), false);
   const bad = windowCard(); bad.map.setAttribute = () => { throw new Error('x'); }; assert.equal(O.applyOntoCard(bad.card, true), false);
-  // A window without a graph yet (still loading): sentences only, no names are judged.
-  const loading = windowCard({ graph: null }); assert.deepEqual(O.applyOntoCard(loading.card, true), { words: 1, open: true, log: false });
+  // A window without a graph yet (still loading): no names are judged and source strings are already localized.
+  const loading = windowCard({ graph: null }); assert.deepEqual(O.applyOntoCard(loading.card, true), { words: 0, open: true, log: false });
   assert.equal(loading.boxes[1].found['.egd-ontology-v2-label'][0].textContent, 'Nas Box');
 });
 

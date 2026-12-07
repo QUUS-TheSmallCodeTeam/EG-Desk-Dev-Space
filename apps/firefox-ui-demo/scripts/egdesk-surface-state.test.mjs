@@ -6695,7 +6695,7 @@ test('first-send Activity inspector can separately show A source and A verified 
   assert.equal(delivery.dataset.packetId, h.packetA.packetId);
   assert.ok(h.observed.some(item => item.body.delivered.packetId === h.packetA.packetId), 'A must be selected from its own receipt');
   const source = settingsNodes(panel, node => node.tagName === 'PRE' && node.getAttribute('aria-label') === '당시 캡처 본문')[0];
-  const payload = settingsNodes(delivery, node => node.tagName === 'PRE' && node.getAttribute('aria-label') === '실제로 전달된 payload 원문')[0];
+  const payload = settingsNodes(delivery, node => node.tagName === 'PRE' && node.getAttribute('aria-label') === '실제로 전달된 원문')[0];
   assert.ok(source && payload); assert.equal(source.textContent, h.sourceText);
   assert.equal(payload.textContent, h.packetA.text); assert.notEqual(source.textContent, payload.textContent);
   const rendered = inspectorRenderedData(panel);
@@ -9519,7 +9519,8 @@ test('production replyUserInput posts the exact body once, ignores reset epochs,
   assert.equal(await offlinePending, false);
   assert.equal(offline.input.stale, false);
   assert.equal(offline.input.status, 'pending');
-  assert.equal(offline.input.error, '답변 전달 여부를 확인하지 못했습니다: Codex bridge offline');
+  assert.equal(offline.input.error, '답변 전달 여부를 확인하지 못했습니다.');
+  assert.equal(offline.input.errorDetail, 'Codex bridge offline');
   assert.equal(offline.drafts.size, 1, 'a retryable failure keeps the draft');
   assert.ok(Chat.userInputRequestFor(offline.run, offline.identity.userInputId, fullDraft()), 'retry is possible');
 
@@ -9918,7 +9919,7 @@ test('usage ring shows reported ChatGPT usage, grey 확인 안 됨 when nothing 
   assert.match(limit.title, /한도 도달/);
   const old = Chat.usageRingView({ isLoggedIn: true, rateLimits: limits, usage: usageDisplay(limits, now + 16 * 60_000) });
   assert.equal(old.stale, true);
-  assert.match(old.title, /확인한 지 오래되어 실제와 다를 수 있음/);
+  assert.match(old.title, /확인한 지 오래되어 실제와 다를 수 있습니다\./);
   assert.match(surfaceSource, /chatHeadUsageRing\(activeEngine, codex, activeThread\.type === 'dm' \? 'warning' : 'all'\)/);
   assert.match(surfaceSource, /chatHeadUsageRing\(ChatState\.chatThreadReadiness\(thread, codex\), codex, 'routine'\)/);
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
@@ -12100,8 +12101,8 @@ test('bridge connection notice maps reconnect states and folds raw detail', asyn
   assert.deepEqual(offline.details, ['오류: NetworkError when attempting to fetch resource.', '응답 시간 12ms']);
   const bridge = { buildHash: 'a'.repeat(64), startedAt: Date.UTC(2026, 9, 24), sourceMismatch: true };
   const mismatch = Surface.bridgeConnectionNotice({ connected: true, bridge });
-  assert.deepEqual([mismatch.state, mismatch.text], ['mismatch', '브리지 버전이 맞지 않습니다 · 다시 시작 필요']);
-  assert.deepEqual(mismatch.details, ['브리지 빌드 aaaaaaaaaaaa', '브리지 시작 2026-10-24T00:00:00.000Z']);
+  assert.deepEqual([mismatch.state, mismatch.text], ['mismatch', 'EG-Desk 연결 프로그램 버전이 맞지 않습니다 · 다시 시작 필요']);
+  assert.deepEqual(mismatch.details, ['EG-Desk 연결 프로그램 빌드 aaaaaaaaaaaa', 'EG-Desk 연결 프로그램 시작 2026-10-24T00:00:00.000Z']);
   // Older bridges omit `bridge`, or send something else: read as matching.
   for (const old of [undefined, null, 'v1', { buildHash: null, startedAt: null, sourceMismatch: false }, { sourceMismatch: 'true' }]) {
     assert.equal(Surface.bridgeConnectionNotice({ connected: true, bridge: old }).state, 'online', JSON.stringify(old));
@@ -16562,8 +16563,8 @@ test('대화 분기: availability with reasons, the /chat/fork body, the new roo
     [{ ...sessionSource, conversationId: null, retainedNativeBinding: { conversationId: 'native-a' } }, ready, /계정 소유/],
     [sessionSource, { ...ready, connected: false }, /연결해 로그인/],
     [sessionSource, { ...ready, auth: { isLoggedIn: false } }, /연결해 로그인/],
-    [sessionSource, { ...ready, capabilities: ['send'] }, /브리지는 대화 분기를 지원하지 않습니다/],
-    [sessionSource, { ...ready, capabilities: null }, /브리지는 대화 분기를 지원하지 않습니다/],
+    [sessionSource, { ...ready, capabilities: ['send'] }, /EG-Desk 연결 프로그램은 대화 분기를 지원하지 않습니다/],
+    [sessionSource, { ...ready, capabilities: null }, /EG-Desk 연결 프로그램은 대화 분기를 지원하지 않습니다/],
     [{ ...sessionSource, bindingAccountKey: 'codex:chatgpt:other@example.test' }, ready, /계정의 대화인지/],
     [sessionSource, { ...ready, busy: true }, /진행 중인 실행이 끝난 뒤/],
     [sessionSource, { ...ready, fromTurnId: 'r2', runs: [{ conversationId: 'native-a', runId: 'r2', status: 'running' }] }, /이 응답이 끝난 뒤/],
@@ -16601,7 +16602,7 @@ test('대화 분기: availability with reasons, the /chat/fork body, the new roo
     ['INVALID_THREAD_RESPONSE', '코덱스의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.'],
     ['THREAD_MISMATCH', '코덱스의 분기 결과를 확인하지 못했습니다. 원본 대화는 그대로입니다.'],
   ]) assert.equal(Chat.chatForkErrorText({ code, status: 409 }), text, code);
-  assert.match(Chat.chatForkErrorText(new TypeError('NetworkError when attempting to fetch resource.')), /브리지에 연결하지 못해/);
+  assert.match(Chat.chatForkErrorText(new TypeError('NetworkError when attempting to fetch resource.')), /EG-Desk 연결 프로그램에 연결하지 못해/);
   assert.match(Chat.chatForkErrorText({ code: 'SOMETHING_NEW', status: 500 }), /원본 대화는 그대로입니다/);
 
   // The production branch flow, against a fake bridge reply.
@@ -16743,7 +16744,7 @@ test('branch menus and the 기록 없이 시작 switch: disabled with the reason
   onSwitch.children[0].fire('click');
   assert.deepEqual(calls.splice(0), [['setThreadStateless', 'new', false]]);
   const older = renderers({ messageMenu: null, chatCapabilities: ['send'] }).renderStatelessStart(fresh);
-  assert.deepEqual([older.children[0].getAttribute('disabled'), older.children[1].textContent], ['true', '지금 연결된 브리지는 기록 없이 시작을 지원하지 않습니다.']);
+  assert.deepEqual([older.children[0].getAttribute('disabled'), older.children[1].textContent], ['true', '지금 연결된 EG-Desk 연결 프로그램은 기록 없이 시작을 지원하지 않습니다.']);
   assert.match(surfaceSource, /if \(canStart && \(stateless\.available \|\| stateless\.on\)\) messages\.appendChild\(renderStatelessStart\(activeThread\)\)/, 'the Board empty state hides the unsupported switch');
 
   // The message trigger sits on the open side of the bubble, and closes with the other menus.
@@ -16867,7 +16868,7 @@ test('bridge build marker: /v1/state carries the installed build, and a missing 
   // A mismatch the bridge reports then shows the existing line.
   const fields = compileFunction(`${declaration('bridgeConnectionFields')}\nreturn bridgeConnectionFields;`, [])();
   assert.equal(Surface.bridgeConnectionNotice({ connected: true, bridge: fields({ bridge: { buildHash: 'd'.repeat(64), startedAt: 1, sourceMismatch: true } }).bridgeBuild }).text,
-    '브리지 버전이 맞지 않습니다 · 다시 시작 필요');
+    'EG-Desk 연결 프로그램 버전이 맞지 않습니다 · 다시 시작 필요');
 
   assert.deepEqual(api.bridgeSessionFields(null), { chatCapabilities: null, boardDeliverySupported: false, channelContextSupported: false, inheritedMcp: null, computerControl: null });
   assert.deepEqual(api.bridgeSessionFields({ capabilities: { chat: ['send', 'fork', 'stateless', 7], boardDeliveryIntent: true, channelContext: true }, inheritedMcp: [{ name: 'x' }],
@@ -17904,9 +17905,9 @@ test('await recovery hold: after a bridge restart the list says work is held, an
     assert.equal(Chat.buildTaskResumeRequest(Chat.taskBoardEntry(other, 'graph-a')), null, label);
   }
   assert.equal(Chat.buildTaskResumeRequest(Chat.taskBoardEntry(Chat.taskBoardWithGraph(Chat.createTaskBoard(), held()), 'graph-a')), null, 'the Board must be known first');
-  assert.deepEqual(Chat.taskBoardView(board).held, { count: 1, text: '브리지가 다시 시작돼 작업이 멈춰 있습니다', phase: null, error: null });
+  assert.deepEqual(Chat.taskBoardView(board).held, { count: 1, text: 'EG-Desk 연결 프로그램이 다시 시작돼 작업이 멈춰 있습니다', phase: null, error: null });
   assert.equal(Chat.taskBoardView(Chat.taskBoardWithState(Chat.createTaskBoard(), awaitState())).held, null);
-  assert.deepEqual(Chat.taskBoardView(board, { resuming: { phase: 'error', error: '안 됨' } }).held, { count: 1, text: '브리지가 다시 시작돼 작업이 멈춰 있습니다', phase: 'error', error: '안 됨' });
+  assert.deepEqual(Chat.taskBoardView(board, { resuming: { phase: 'error', error: '안 됨' } }).held, { count: 1, text: 'EG-Desk 연결 프로그램이 다시 시작돼 작업이 멈춰 있습니다', phase: 'error', error: '안 됨' });
   for (const [error, expected] of [
     [refusal(409, 'TASK_FENCED'), '취소된 작업이라 이어 갈 수 없습니다.'],
     [refusal(404, 'TASK_NOT_FOUND'), '이 작업을 더 이상 찾을 수 없습니다.'],
@@ -17929,7 +17930,7 @@ test('await recovery hold: after a bridge restart the list says work is held, an
   assert.deepEqual(closed.children.map(child => child.props.data.testid), ['chat-task-hold', 'chat-task-summary'], 'the notice sits above the list line');
   const [resume] = awaitByTestId(closed, 'chat-task-resume');
   assert.deepEqual([awaitText(closed.children[0]).replace('이어서 진행', ' [이어서 진행]'), resume.props['aria-disabled'] ?? null],
-    ['브리지가 다시 시작돼 작업이 멈춰 있습니다 [이어서 진행]', null]);
+    ['EG-Desk 연결 프로그램이 다시 시작돼 작업이 멈춰 있습니다 [이어서 진행]', null]);
   resume.props.onclick();
   assert.deepEqual(calls.pop(), ['resumeHeldTasks']);
   assert.equal(awaitByTestId(draw({ taskBoardOpen: true }), 'chat-task-hold').length, 1);
@@ -18815,7 +18816,7 @@ test('컴퓨터 조작: the bridge value reads in Korean words, and a switch pre
   const checks = [[true, '꺼진 것을 확인함', 'ok'], [null, '아직 확인 안 됨', 'idle'], [false, '확인 실패', 'warn']];
   for (const [verified, label, tone] of checks) {
     const view = Chat.computerControlView({ policy: 'off', verified });
-    assert.deepEqual([view.status, view.on, view.statusLabel, view.check], ['off', false, 'EG-Desk 대화에서는 끔', { label, tone }]);
+    assert.deepEqual([view.status, view.on, view.statusLabel, view.check], ['off', false, 'EG-Desk 대화에서는 꺼짐', { label, tone }]);
   }
   for (const view of [unknown, inherit, ...checks.map(([verified]) => Chat.computerControlView({ policy: 'off', verified }))]) {
     assert.doesNotMatch(JSON.stringify([view.statusLabel, view.note, view.check?.label]), /inherit|"off"|verified|policy/i, 'no bridge value on screen');
@@ -18949,7 +18950,7 @@ test('production Settings 계정 tab: 컴퓨터 조작 shows the bridge value, p
   await settle();
   assert.equal(h.section().dataset.state, 'off');
   assert.equal(toggle().getAttribute('aria-checked'), 'false');
-  assert.equal(h.part('settings-computer-control-status').textContent, 'EG-Desk 대화에서는 끔');
+  assert.equal(h.part('settings-computer-control-status').textContent, 'EG-Desk 대화에서는 꺼짐');
   assert.equal(h.part('settings-computer-control-check').textContent, '아직 확인 안 됨');
   assert.equal(h.part('settings-computer-control-change').textContent, '다음에 보내는 메시지부터 적용됩니다');
   assert.equal(h.part('settings-computer-control-change').getAttribute('role'), 'status');
@@ -19663,7 +19664,7 @@ test('CTX-03 suggestions: Korean reasons, consent rows one at a time, excluded r
   assert.equal(rows.boardText, '보고 있는 카드의 Board · 영업');
   assert.equal(rows.rows[0].reasonText, '지금 보고 있는 카드 · 지금 Board에 있는 카드');
   assert.equal(rows.rows[2].note, Chat.CONTEXT_CONSENT_TEXT);
-  assert.equal(rows.rows[3].note, '다른 계정의 자료라 붙일 수 없어요');
+  assert.equal(rows.rows[3].note, '다른 계정의 자료라 붙일 수 없습니다');
 
   // The production area above the input tray.
   const body = declaration('buildContextSuggestions');
@@ -19712,7 +19713,7 @@ test('CTX-03 suggestions: Korean reasons, consent rows one at a time, excluded r
   assert.equal(render({ status: 'ready', resolution: { ...resolution, candidates: resolution.candidates.slice(3, 4) } }), null, 'nothing new to suggest shows nothing');
   const failed = render({ status: 'error', resolution: null, error: Chat.contextResolverErrorText('INVALID_RESOLVER_SIGNAL') });
   assert.equal(failed.dataset.state, 'error');
-  assert.match(failed.textContent, /자료 추천을 보여 드리지 못했어요/);
+  assert.match(failed.textContent, /자료 추천을 보여 드리지 못했습니다/);
 
   // The pick goes through the attach panel's own path and remembers which suggestion it was.
   const attachBody = surfaceSource.match(/      attachContextSuggestions\(threadId, refs\) \{([\s\S]*?)\n      \},/)?.[1];
@@ -19720,14 +19721,14 @@ test('CTX-03 suggestions: Korean reasons, consent rows one at a time, excluded r
   const added = [], notices = [];
   const store = { contextSuggest: { byThread: { room: { resolution, picked: ['egd-file-card-2', 'egd-browser-1'] } } }, codex: {} };
   const attach = compileFunction(`return function (threadId, refs) {${attachBody}\n}`,
-    ['state', 'getCodexThreadById', 'document', 'chatInputSourceForView', 'boardNotice', 'userSelectedChatSources', 'emit'])(
+    ['state', 'getCodexThreadById', 'document', 'chatInputSourceForView', 'boardNotice', 'userSelectedChatSources', 'emit', 'ChatState'])(
     store, () => ({ id: 'room' }), { getElementById: id => id === 'egd-shape-3' ? null : { id } },
     card => card ? { id: `input-${card.id}`, kind: 'file', label: card.id, sourceRef: { viewId: card.id } } : null,
-    message => notices.push(message), (_id, sources) => [...sources], () => {});
+    message => notices.push(message), (_id, sources) => [...sources], () => {}, Chat);
   attach.call({ addInputSources: (id, sources) => added.push([id, sources]) }, 'room', ['egd-file-card-2', 'egd-browser-7', 'egd-unknown-1', 'egd-shape-3']);
   assert.deepEqual(added, [['room', [{ id: 'input-egd-file-card-2', kind: 'file', label: 'egd-file-card-2', sourceRef: { viewId: 'egd-file-card-2' }, resolverRef: 'egd-file-card-2' }]]],
     'an excluded or unknown ref is never attached');
-  assert.deepEqual(notices, ['고른 자료 중 1개는 지금 붙일 수 없어 빼고 붙였어요.']);
+  assert.deepEqual(notices, ['고른 자료 중 1개는 지금 붙일 수 없어 빼고 붙였습니다.']);
   assert.deepEqual(store.contextSuggest.byThread.room.picked, ['egd-browser-1']);
 
   // Wiring: the area sits above the input row; the panel and the area share one attach path.
@@ -19779,7 +19780,7 @@ test('CTX-03 resolve request: debounced reuse, Korean errors, quiet network loss
   }
   reply = async () => { throw Object.assign(new Error('loopback'), { status: 403, code: 'CONTEXT_LOOPBACK_REQUIRED' }); };
   await run(true);
-  assert.equal(state.contextSuggest.byThread.room.error, '이 기기의 EG-Desk 화면에서만 자료 추천을 받을 수 있어요.');
+  assert.equal(state.contextSuggest.byThread.room.error, '이 기기의 EG-Desk 화면에서만 자료 추천을 받을 수 있습니다.');
   reply = async () => { throw Object.assign(new Error('Unknown context endpoint'), { status: 404 }); };
   await run(true);
   assert.ok(state.contextSuggest.unsupportedUntil > Date.now(), 'an older bridge is not asked again for a while');
@@ -19998,7 +19999,7 @@ test('CTX-04: context.bound keeps the resolver record, and the activity record s
     ['메모', '직접 고른 자료', '점수 100', false],
     ['a.txt', '직접 고른 자료', null, false],
   ], 'chosen and explicit sources with reasons and scores; a card gone from the screen keeps its capture name');
-  assert.equal(view.summary, '추천 2개 중 1개를 골라 붙였어요');
+  assert.equal(view.summary, '추천 2개 중 1개를 골라 붙였습니다');
   assert.equal(Chat.contextResolverRecordView(null), null);
 
   const section = compileFunction(`${declaration('contextResolverRecordSection')}\nreturn contextResolverRecordSection;`, ['el', 'ChatState', 'document', 'contextCandidateLabel', 'contextBoardTitle'])(
@@ -20495,7 +20496,7 @@ test('CU-01 stored runs keep their count, and the policy comes from their run.st
   const stored = normalized.runs.find(run => run.localRunId === 'lr-1');
   assert.deepEqual(stored.computerUse, { calls: 2, lastAt: null, servers: ['cua_repl'], active: false }, 'the stored checkpoint wins over its earlier events');
   assert.deepEqual(stored.computerControl, { policy: 'off' });
-  assert.equal(Chat.computerUseView(stored).text, '이 답변에서 컴퓨터를 2번 조작했어요', 'a history count without a time reads without one');
+  assert.equal(Chat.computerUseView(stored).text, '이 답변에서 컴퓨터를 2번 조작했습니다', 'a history count without a time reads without one');
   assert.equal(Chat.computerUseView(stored).active, false, 'a stored run is never in progress');
 });
 
@@ -20505,9 +20506,9 @@ test('CU-01 the line under an answer, the activity record line, and the size-onl
   const run = { runId: 'turn-a', status: 'completed', computerUse: { calls: 3, lastAt: at, servers: ['cua_repl'], active: false },
     activities: [row('a', 'computer'), row('b', 'browser'), row('c', 'computer'), { id: 'd', kind: 'commandExecution' }] };
   const view = Chat.computerUseView(run, { formatTime: () => '오후 3:30' });
-  assert.deepEqual(view, { calls: 3, active: false, lastAt: at, text: '이 답변에서 컴퓨터를 3번 조작했어요 · 마지막 오후 3:30',
-    label: '이 답변에서 컴퓨터를 3번 조작했어요 · 마지막 오후 3:30 · 활동 기록에서 보기', activityId: 'c' }, 'pressing it goes to the latest computer row');
-  assert.equal(Chat.computerUseView(run).text, '이 답변에서 컴퓨터를 3번 조작했어요 · 마지막 15:30', 'the default clock is HH:MM');
+  assert.deepEqual(view, { calls: 3, active: false, lastAt: at, text: '이 답변에서 컴퓨터를 3번 조작했습니다 · 마지막 오후 3:30',
+    label: '이 답변에서 컴퓨터를 3번 조작했습니다 · 마지막 오후 3:30 · 활동 기록에서 보기', activityId: 'c' }, 'pressing it goes to the latest computer row');
+  assert.equal(Chat.computerUseView(run).text, '이 답변에서 컴퓨터를 3번 조작했습니다 · 마지막 15:30', 'the default clock is HH:MM');
   const busy = { ...run, status: 'running', computerUse: { ...run.computerUse, active: true } };
   assert.deepEqual([Chat.computerUseView(busy, { formatTime: () => '오후 3:30' }).text, Chat.computerUseView(busy, { formatTime: () => '오후 3:30' }).label],
     ['이 답변에서 컴퓨터 조작 3번 · 마지막 오후 3:30', '이 답변에서 컴퓨터 조작 3번 · 마지막 오후 3:30 · 지금 조작 중 · 활동 기록에서 보기'],

@@ -113,7 +113,7 @@ test('invalid bridge graph fails schema validation without replacing the existin
   failure = 'render'
   await card._ontologyReload()
   assert.equal(card._ontologyGraph.label, 'saved', 'a rendering failure cannot replace the last good graph')
-  assert.match(body.textContent, /composite snapshot/)
+  assert.match(body.textContent, /표시할 내용이 없습니다\./)
 })
 
 test('missing or wrong response binding is rejected before graph JSON can replace the view', async t => {

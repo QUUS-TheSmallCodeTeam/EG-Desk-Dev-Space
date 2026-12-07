@@ -28,7 +28,7 @@ export const DOCK_NEW_CARD = Object.freeze({ id: 'create', label: '새 카드', 
 /** Windows opened from the [새 카드] menu. */
 export const DOCK_NEW_CARD_ITEMS = freezeItems([
   { id: 'shelf', label: '파일', icon: 'file' },
-  { id: 'ide', label: '개발 (IDE)', icon: 'ide' },
+  { id: 'ide', label: '개발(IDE)', icon: 'ide' },
   { id: 'ontology', label: '온톨로지', icon: 'ontology' },
   { id: 'settings', label: '설정', icon: 'settings' },
 ]);

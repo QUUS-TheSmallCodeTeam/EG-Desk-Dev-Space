@@ -145,7 +145,7 @@ test('undo is refused when the procedure was changed elsewhere in between (the e
 test('P3: removing a confirmed step is never applied from one message: it asks once; yes by button applies, no keeps', async () => {
   const s = setup({ '4단계 빼줘': { kind: 'remove_step', step: 4 } })
   const asked = await s.say('4단계 빼줘')
-  assert.deepEqual(asked, { status: 'ask', pendingId: 'pending1', yes: TALK_COPY.askYes, no: TALK_COPY.askNo, text: '절차 배송 신청의 4단계는 실행할 때 확인받는 단계(제출)예요. 정말 뺄까요?' })
+  assert.deepEqual(asked, { status: 'ask', pendingId: 'pending1', yes: TALK_COPY.askYes, no: TALK_COPY.askNo, text: '절차 배송 신청의 4단계는 실행할 때 확인받는 단계(제출)입니다. 정말 뺄까요?' })
   assert.equal(s.service.get(s.id).steps.length, 4); assert.equal(s.chat.rows.length, 0)
   const no = await s.talk.answer({ pendingId: 'pending1', answer: 'no', turn: s.turn() })
   assert.deepEqual(no, { status: 'none' }); assert.equal(s.service.get(s.id).steps.length, 4)

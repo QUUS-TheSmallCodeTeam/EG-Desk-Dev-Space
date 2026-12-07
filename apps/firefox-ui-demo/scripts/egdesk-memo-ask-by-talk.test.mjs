@@ -28,7 +28,7 @@ test('(3) 없는 이름 / 모호한 이름 / 둘 이상 -> default Agent, receip
     assert.deepEqual([r.agent.id, r.matched], [D, false], text)
   }
   const r = R.resolveMemoAskAgent('@Nobody 물어봐', choices, D)
-  assert.equal(R.MEMO_ASK_TALK_TEXT(r.agent.name), 'Conversational Coding Agent에게 물었어요')
+  assert.equal(R.MEMO_ASK_TALK_TEXT(r.agent.name), 'Conversational Coding Agent에게 물었습니다')
   assert.equal(R.resolveMemoAskAgent('x', [{ id: 'rio', name: 'Rio' }], D).agent.id, 'rio', 'default missing -> first choice')
   assert.equal(R.resolveMemoAskAgent('x', [], D).agent, null)
 })

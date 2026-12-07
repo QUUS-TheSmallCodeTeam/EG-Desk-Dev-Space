@@ -14,6 +14,8 @@
 // collector's existing contract): only that boolean.
 // Text only ever goes through textContent.
 
+import { BRIDGE_PROGRAM_NAME } from './EGDeskChatState.sys.mjs';
+
 export const CONTEXT_SUGGEST_MODES = Object.freeze(['always', 'firstMessage', 'off'])
 export const CONTEXT_SUGGEST_DEFAULT_MODE = 'always'
 export const NEVER_SUGGEST_LIMIT = 64
@@ -33,8 +35,8 @@ export const CONTEXT_SUGGEST_SETTINGS_TEXT = Object.freeze({
   add: '추가',
   remove: '빼기',
   loading: '자료 추천 설정을 불러오는 중입니다.',
-  unavailable: '자료 추천 설정을 불러오지 못했습니다. 브리지 연결을 확인하세요.',
-  unsupported: '이 브리지는 자료 추천 설정을 지원하지 않습니다.',
+  unavailable: `자료 추천 설정을 불러오지 못했습니다. ${BRIDGE_PROGRAM_NAME}을 확인해 주세요.`,
+  unsupported: `이 ${BRIDGE_PROGRAM_NAME}은 자료 추천 설정을 지원하지 않습니다.`,
   notPersisted: '이번 실행에만 적용되었습니다. 설정 파일에 저장하지 못했습니다.',
   invalid: '사이트 이름(예: bank.example.com)이나 / 로 시작하는 폴더 경로를 적어 주세요.',
   full: `최대 ${NEVER_SUGGEST_LIMIT}개까지 둘 수 있습니다.`,

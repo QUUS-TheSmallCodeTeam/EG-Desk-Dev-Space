@@ -942,9 +942,11 @@ test('W11 invalid URL masking terminates with a fixed substitute', () => {
 
 test('W11 unstructured diagnostics retain only an allowlisted error classification', () => {
   const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
+  const K = Inspector.UNIFIED_DEBUG_DRAWER_COPY.diagnostics.errorKinds;
+  assert.deepEqual(K, { reset: '연결 끊김 (ECONNRESET)', timeout: '응답 시간 초과 (ETIMEDOUT)', timedOut: '응답 시간 초과 (timed out)' });
   for (const [message, expected] of [
-    ['ECONNRESET', 'ECONNRESET'], ['Bridge connection timed out', 'timed out'], ['ETIMEDOUT synthetic hidden plum', 'ETIMEDOUT'],
-    ['synthetic hidden peach: ECONNRESET', 'ECONNRESET'], ['Bridge connection timed out: synthetic hidden pear', 'timed out'],
+    ['ECONNRESET', K.reset], ['Bridge connection timed out', K.timedOut], ['ETIMEDOUT synthetic hidden plum', K.timeout],
+    ['synthetic hidden peach: ECONNRESET', K.reset], ['Bridge connection timed out: synthetic hidden pear', K.timedOut],
     ['NOTECONNRESETTABLE synthetic hidden plum', hidden], ['synthetic unknown error', hidden],
     ['{"cookies":["timed out synthetic hidden plum"]}', '{}'],
   ]) {
@@ -956,18 +958,19 @@ test('W11 unstructured diagnostics retain only an allowlisted error classificati
 });
 
 test('W11 diagnostic rows classify every string leaf, independent of nesting or serialization', () => {
+  const K = Inspector.UNIFIED_DEBUG_DRAWER_COPY.diagnostics.errorKinds;
   const hidden = Inspector.UNIFIED_DEBUG_DRAWER_COPY.redactedSecret;
   const details = { refreshTokens: ['synthetic peach'], passwords: ['synthetic plum'] };
   const sentence = `ETIMEDOUT ${JSON.stringify(details)}`;
   const text = raw => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ message: raw }] } }).recentErrors[0].text;
-  assert.equal(text(sentence), 'ETIMEDOUT');
+  assert.equal(text(sentence), K.timeout);
   const shapes = [
-    [{ message: sentence }, { message: 'ETIMEDOUT' }],
+    [{ message: sentence }, { message: K.timeout }],
     [{ error: [sentence, 'ECONNRESET synthetic peach', 'socket timed out synthetic plum', 'synthetic unknown'] },
-      { error: ['ETIMEDOUT', 'ECONNRESET', 'timed out', hidden] }],
+      { error: [K.timeout, K.reset, K.timedOut, hidden] }],
     [{ outer: [{ inner: { stack: [{ arbitrary: sentence, ...details }] } }] },
-      { outer: [{ inner: { stack: [{ arbitrary: 'ETIMEDOUT' }] } }] }],
-    [{ detail: JSON.stringify(JSON.stringify({ url: sentence, ...details })) }, { detail: { url: 'ETIMEDOUT' } }],
+      { outer: [{ inner: { stack: [{ arbitrary: K.timeout }] } }] }],
+    [{ detail: JSON.stringify(JSON.stringify({ url: sentence, ...details })) }, { detail: { url: K.timeout } }],
     [{ arbitrary: '{"broken":"ETIMEDOUT synthetic peach"', detail: 'synthetic plum' }, { arbitrary: hidden, detail: hidden }],
   ];
   for (const [input, expected] of shapes) {
@@ -976,14 +979,14 @@ test('W11 diagnostic rows classify every string leaf, independent of nesting or 
     }
   }
   assert.equal(text('{"broken":"ETIMEDOUT synthetic peach"'), hidden);
-  assert.equal(text(JSON.stringify(JSON.stringify(sentence))), 'ETIMEDOUT');
+  assert.equal(text(JSON.stringify(JSON.stringify(sentence))), K.timeout);
   assert.equal(text(JSON.stringify('synthetic peach')), hidden);
   const tooDeep = Array.from({ length: 32 }).reduce(node => [node], sentence);
   assert.deepEqual(JSON.parse(text(tooDeep)).flat(Infinity), [hidden]);
   assert.equal(text('ETIMEDOUT ' + 'x'.repeat(65536)), hidden);
   const labels = source => Inspector.buildRecoveryBridgeDiagnostics({ diagnostics: { recentErrors: [{ source, message: sentence }] } }).recentErrors[0];
-  assert.deepEqual(labels('bridge'), { source: 'bridge', text: 'ETIMEDOUT' });
-  assert.deepEqual(labels(sentence), { source: null, text: 'ETIMEDOUT' });
+  assert.deepEqual(labels('bridge'), { source: 'bridge', text: K.timeout });
+  assert.deepEqual(labels(sentence), { source: null, text: K.timeout });
 });
 
 test('W11 nested diagnostic fix leaves the pinned disabled drawer and bridge unchanged', t => {
@@ -1047,10 +1050,10 @@ test('W11 diagnosticErrorText blocks unsafe object keys across path, URL, email,
     }
     assert.doesNotMatch(out, /alice|bob|synthetic|tenant\.example|internal\.example|Bearer|Set-Cookie|mytoken|dbpassword|mysecret|xapikey/);
     assert.deepEqual(JSON.parse(out), {
-      code: 'ETIMEDOUT',
-      'http-status': 'timed out',
+      code: '응답 시간 초과 (ETIMEDOUT)',
+      'http-status': '응답 시간 초과 (timed out)',
       retry_after: 30,
-      nested: { detail: 'ECONNRESET' },
+      nested: { detail: '연결 끊김 (ECONNRESET)' },
     });
   }
   const onlyUnsafe = Object.fromEntries(unsafeEntries.slice(0, 8));
@@ -1076,13 +1079,13 @@ test('W11 diagnosticErrorText masks Buffer, TypedArray, DataView, and ArrayBuffe
     assert.equal(diagText(bin), hidden);
     assert.equal(msgText(bin), hidden);
     const wrapped = msgText({ payload: bin, code: 'ETIMEDOUT synthetic hidden' });
-    assert.deepEqual(JSON.parse(wrapped), { payload: hidden, code: 'ETIMEDOUT' });
+    assert.deepEqual(JSON.parse(wrapped), { payload: hidden, code: '응답 시간 초과 (ETIMEDOUT)' });
     assert.doesNotMatch(wrapped, /115|101|99|65|66|synthetic/);
   }
   // JSON-serialized Node Buffer shape { type: 'Buffer', data: [...] } must also mask raw byte arrays
   const jsonBuf = JSON.stringify({ payload: buf, code: 'ECONNRESET synthetic hidden' });
   const jsonOut = msgText(jsonBuf);
-  assert.deepEqual(JSON.parse(jsonOut), { payload: hidden, code: 'ECONNRESET' });
+  assert.deepEqual(JSON.parse(jsonOut), { payload: hidden, code: '연결 끊김 (ECONNRESET)' });
   assert.doesNotMatch(jsonOut, /115|101|99|synthetic/);
 });
 
@@ -1107,18 +1110,19 @@ test('W11 diagnosticErrorText preserves Error and nested cause classification wi
   const cyclic = new Error('cyclic synthetic hidden');
   cyclic.cause = cyclic;
 
+  const K = Inspector.UNIFIED_DEBUG_DRAWER_COPY.diagnostics.errorKinds;
   for (const [err, expected] of [
-    [errTimeout, 'ETIMEDOUT'],
-    [errTimedOut, 'timed out'],
-    [errCodeOnly, 'ECONNRESET'],
-    [errCodeFallback, 'ETIMEDOUT'],
-    [errNestedCause, 'ETIMEDOUT'],
-    [errDeepCause, 'timed out'],
+    [errTimeout, K.timeout],
+    [errTimedOut, K.timedOut],
+    [errCodeOnly, K.reset],
+    [errCodeFallback, K.timeout],
+    [errNestedCause, K.timeout],
+    [errDeepCause, K.timedOut],
     [errUnknown, hidden],
     [errEmpty, hidden],
     [errBinCause, hidden],
-    [crossErr, 'ETIMEDOUT'],
-    [crossNested, 'ECONNRESET'],
+    [crossErr, K.timeout],
+    [crossNested, K.reset],
     [cyclic, hidden],
   ]) {
     assert.equal(diagText(err), expected);
@@ -1135,10 +1139,10 @@ test('W11 diagnosticErrorText preserves Error and nested cause classification wi
   };
   const out = msgText(objWithErr);
   assert.deepEqual(JSON.parse(out), {
-    cause: 'ETIMEDOUT',
-    detail: 'ECONNRESET',
+    cause: K.timeout,
+    detail: K.reset,
     unknown: hidden,
-    cross: 'ETIMEDOUT',
+    cross: K.timeout,
   });
   assert.doesNotMatch(out, /synthetic|\{\}/);
 });

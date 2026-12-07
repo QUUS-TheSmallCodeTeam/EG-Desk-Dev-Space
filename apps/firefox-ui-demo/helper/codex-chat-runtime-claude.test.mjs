@@ -817,7 +817,7 @@ test('plain Claude catalogs and resume never consult Codex Context/plan authorit
   for (const [index, selection] of selections.entries()) {
     const rejected = await api.post('/chat/send', { engineId: 'claude', clientThreadId: `selected-${index}`, requestId: `selected-${index}`, message: 'Use selected context', ...selection })
     assert.deepEqual([rejected.status, rejected.body.accepted, rejected.body.code], [409, false, 'CLAUDE_CONTEXT_UNSUPPORTED'])
-    assert.equal(rejected.body.error, '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내세요.')
+    assert.equal(rejected.body.error, '현재 Claude 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.')
     assert.equal(store.getConversation(`selected-${index}`), null, 'refuse before accepting local input')
   }
   const first = await h.send({ contextSnapshotIds: [], attachments: [], selectedSources: [], contextCapabilities: { read: false, reader: false, publishBriefing: false } })

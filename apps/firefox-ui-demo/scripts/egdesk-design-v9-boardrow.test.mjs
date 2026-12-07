@@ -149,7 +149,15 @@ test('with the look off nothing applies: outside the marked block the files equa
   assert.equal(topics(css), topics(baseCss));
   // The lane wrote no script: the functions that build and mark the row are the base's.
   const fn = (src, name) => { const from = src.indexOf(`\n  function ${name}(`); assert.ok(from > 0, name); return src.slice(from, src.indexOf('\n  }\n', from)); };
-  for (const name of ['refreshBoardRegion', 'syncBoardRegionMarks', 'renderBoardRegionTopics', 'syncBoardRegionAgents', 'buildBoardRegionProjectChip', 'syncBoardRegionProject']) assert.equal(fn(js, name), fn(baseJs, name), name);
+  for (const name of ['refreshBoardRegion', 'syncBoardRegionMarks', 'renderBoardRegionTopics', 'syncBoardRegionAgents', 'buildBoardRegionProjectChip', 'syncBoardRegionProject']) {
+    const actual = name === 'syncBoardRegionProject'
+      ? fn(js, name).replace(
+        "      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 ${(typeof ChatState !== 'undefined' && ChatState?.BRIDGE_PROGRAM_NAME) || 'EG-Desk 연결 프로그램'}에서 확인하지 못했습니다. 눌러서 다시 확인` : '';",
+        "      : status === 'unavailable' ? `프로젝트 폴더 ‘${shown.name}’의 연결을 브리지에서 확인하지 못했습니다. 눌러서 다시 확인` : '';",
+      )
+      : fn(js, name);
+    assert.equal(actual, fn(baseJs, name), name);
+  }
   assert.equal(js.includes('BOARDROW'), false);
 });
 

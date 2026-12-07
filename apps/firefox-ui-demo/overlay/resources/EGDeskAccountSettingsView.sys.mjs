@@ -7,7 +7,7 @@
 // engines[] rows with profiles[].auth from claude-engine-auth (SUB-08), the
 // bridge connection notice (RT-05) and the chat protocol runs (SUB-02). A
 // value the bridge did not report reads '확인 안 됨', never a guess.
-import { ANTIGRAVITY_UI_TEXT, COMMON_STATUS_COPY, isRunBusy, runsForThread, requestBelongsToThread, usageRingView } from './EGDeskChatState.sys.mjs';
+import { ANTIGRAVITY_UI_TEXT, BRIDGE_PROGRAM_NAME, COMMON_STATUS_COPY, LOGIN_CREDENTIAL_PRIVACY_NOTE, isRunBusy, runsForThread, requestBelongsToThread, usageRingView } from './EGDeskChatState.sys.mjs';
 export { ANTIGRAVITY_UI_TEXT };
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -250,7 +250,7 @@ export function antigravityAccountView(engines, { connected = false } = {}) {
   }
   if (blocked) return { ...base, status: 'unavailable', title: T.versionUnsupportedTitle, sub: blocked, action: 'refresh' };
   if (auth?.status === 'signedOut' || row.status === 'loginRequired') {
-    return { ...base, status: 'signedOut', title: T.signedOutTitle, sub: T.signedOutSub, hint: T.signedOutHint, action: 'refresh', login: true };
+    return { ...base, status: 'signedOut', title: T.signedOutTitle, sub: T.signedOutSub, hint: T.signedOutHint, loginCommand: T.loginCommand, action: 'refresh', login: true };
   }
   return { ...base, status: 'unknown', title: T.unknownTitle, sub: T.unknownSub, action: 'refresh' };
 }
@@ -354,12 +354,12 @@ export async function runClaudeLoginInTerminal({ requestCommand, openTerminal, t
   sleep = null, now = Date.now, method = 'claudeai', timeoutMs = 15000, quietMs = 400, readyTimeoutMs = 8000, signinCardMs = 0,
   isCurrent = () => true,
   checkLine = command => Object.hasOwn(CLAUDE_LOGIN_LINES, method) && command?.method === method && command.line === CLAUDE_LOGIN_LINES[method] ? command.line : null,
-  startedText = '터미널에서 Anthropic 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. EG-Desk는 로그인 정보를 보관하지 않습니다.' } = {}) {
+  startedText = `터미널에서 Anthropic 공식 로그인을 마친 뒤 다시 확인을 눌러 주세요. ${LOGIN_CREDENTIAL_PRIVACY_NOTE}` } = {}) {
   const changed = () => ({ phase: 'error', text: '로그인할 계정이나 연결 상태가 바뀌어 명령을 입력하지 않았습니다. 현재 계정에서 다시 눌러 주세요.' });
   if (!isCurrent()) return changed();
   let command;
   try { command = await requestCommand(method); } catch (error) {
-    return { phase: 'error', text: `로그인 명령을 받지 못했습니다: ${text(error?.message) || '연결 프로그램 오류'}` };
+    return { phase: 'error', text: '로그인 명령을 받지 못했습니다.', detail: text(error?.message) || '연결 프로그램 오류' };
   }
   let line;
   try { line = checkLine(command); } catch { line = null; }
@@ -659,7 +659,7 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
     invocationNote: '저장된 모드와 키는 실행 기록이 아닙니다. 실제 선별 기록이 있으면 해당 실행의 활동 기록에서 볼 수 있습니다.',
     keyActionNote: '확인 후 저장을 누르면 키 확인을 위해 OpenAI에 요청을 보냅니다.',
     status: !known ? 'unknown' : configured ? 'configured' : 'empty',
-    keyLine: !known ? '확인할 수 없음 · 브리지 연결이 준비되면 다시 확인합니다.'
+    keyLine: !known ? `확인할 수 없음 · ${BRIDGE_PROGRAM_NAME}이 준비되면 다시 확인합니다.`
       : configured ? `저장된 키 ${hint || ''}`.trim() : '저장된 키 없음',
     storeNote: storeBroken ? '이 컴퓨터에서는 키를 저장할 수 없습니다.' : null,
     canSave: known && !storeBroken,
@@ -702,7 +702,7 @@ export function decisionCredentialOutcome({ result = null, error = null, provide
   if (error?.code === 'DECISION_KEY_INVALID' && provider) return { phase: 'error', verification: null, text: DECISION_PROVIDER_UI_TEXT.keyInvalid };
   if (error?.code === 'DECISION_KEY_INVALID') return { phase: 'error', verification: null, text: 'API 키 형식이 아닙니다. sk-로 시작하는 키를 붙여 넣어 주세요.' };
   if (error?.code === 'DECISION_STORE_UNAVAILABLE' || error?.code === 'DECISION_STORE_FAILED') return { phase: 'error', verification: null, text: '이 컴퓨터에서 키를 저장하지 못했습니다.' };
-  return { phase: 'error', verification: null, text: '브리지에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' };
+  return { phase: 'error', verification: null, text: `${BRIDGE_PROGRAM_NAME}에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.` };
 }
 
 // c36 (flag): after the login line was typed the Claude section waits visibly and the screen checks the engine itself, so a successful sign-in shows at once and a login that ended without

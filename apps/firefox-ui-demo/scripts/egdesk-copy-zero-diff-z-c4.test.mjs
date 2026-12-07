@@ -281,10 +281,10 @@ async function evaluateChoiceCopy(surfaceSrc, settingsMod, { withView = true } =
 }
 
 test('I-1..I-9 single-source constants, frozen invariants, and runtime delegation (runs under guard.mjs)', async () => {
-  // I-1 & I-2
+  // I-1 & I-2 (D1-2 Option A in Z-C5)
   assert.ok(Object.isFrozen(PlaceTopics.TIME_SLICE_LABELS));
   assert.strictEqual(SurfaceState.PLACE_OBJECT_ONTOLOGY_COPY.slices, PlaceTopics.TIME_SLICE_LABELS);
-  assertBytesEqual(FileView.BOARD_PROJECT_SELECT_REQUIRED_TEXT, '프로젝트를 연결할 보드를 먼저 선택하세요.', 'I-2');
+  assertBytesEqual(FileView.BOARD_PROJECT_SELECT_REQUIRED_TEXT, '프로젝트를 연결할 보드를 먼저 선택해 주세요.', 'I-2');
 
   // I-3: ONTOLOGY_SHARED_COPY single source across EGDeskOntologyMapV2 + EGDeskSurfaceOntology
   const S = OntologyMapV2.ONTOLOGY_SHARED_COPY;

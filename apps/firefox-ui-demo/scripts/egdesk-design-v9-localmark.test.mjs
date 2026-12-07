@@ -164,7 +164,7 @@ test('wiring: one marked section and one guarded hook line; no new words anywher
   const outside = js.replace(section, '').replace(HOOK, '');
   assert.doesNotMatch(outside, /localMark|localmark|LOCALMARK/, 'nothing else names the lane');
   assert.ok(js.indexOf("restLocalHistoryCoverage(conversation, activeThread);") < js.indexOf(HOOK), 'the hook runs after the line was rested');
-  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 PC에 있는 대화만 보여요');
+  assert.equal(ChatStatusView.LOCAL_HISTORY_ONLY_TEXT, '이 PC에 있는 대화만 표시됩니다');
 });
 
 test('off identity (static): outside the marked block, section and hook line the lane equals the base commit', t => {

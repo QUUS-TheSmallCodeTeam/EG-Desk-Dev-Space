@@ -575,7 +575,7 @@ export function createJointPresentation(h) {
       } else if (v.canPrepare) {
         const input = make('input', null, { id: 'egd-joint-presentation-cue', type: 'text', maxlength: '280', autocomplete: 'off',
           spellcheck: 'false', ...control('cue') });
-        input.value = manualCue||(v.overall?'지금 하던 일을 이어가기 쉽게 책상 전체를 정돈해줘':'');
+        input.value = manualCue||(v.overall?'지금 하던 일을 이어가기 쉽게 책상 전체를 정돈해 주세요':'');
         input.addEventListener('input', () => { manualCue = input.value; });
         external.append(make('label', '목적 (민감한 정보 제외)', { for: input.id }), input,
           make('p', v.overall?'선택 자료의 현재 배치 사진·읽기 크기·여백·관계와 입력 상태를 로컬에서 준비합니다. 사진을 확인하고 보낼 때만 외부에 전달합니다.':'허용된 자료 유형과 직접 입력한 목적만 검토합니다. 아직 외부로 보내지 않습니다.'),

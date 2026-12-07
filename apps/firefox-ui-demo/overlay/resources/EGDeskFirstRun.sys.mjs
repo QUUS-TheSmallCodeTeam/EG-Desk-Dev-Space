@@ -106,17 +106,17 @@ export const FIRST_RUN_CALM_ONBOARDING_COPY = Object.freeze({
   emptyCue: Object.freeze({
     board: '카드나 대화를 올려 시작하세요',
     memo: '메모를 적거나 @로 물어보세요',
-    search: '다른 검색어나 ⌘K 요청',
+    search: '다른 검색어를 입력하거나 ⌘K로 요청해 보세요',
     ontology: '대화가 쌓이면 여기에 나타납니다',
     chat: '첫 말을 입력해 시작하세요',
   }),
-  loadingLabel: '불러오는 중',
+  loadingLabel: COMMON_STATUS_COPY.loading,
   errorFact: Object.freeze({
     disconnected: '연결 끊김',
     permission: '권한 확인 필요',
     recovery: '복구 기록 확인 필요',
     auth: '로그인 확인 필요',
-    generic: '불러오지 못했습니다',
+    generic: '불러오기 실패',
   }),
   unlockLive: Object.freeze({
     workspaceTools: `${PROGRESSIVE_DISCLOSURE_COPY.groupLabels.workspaceTools}가 열렸습니다`,

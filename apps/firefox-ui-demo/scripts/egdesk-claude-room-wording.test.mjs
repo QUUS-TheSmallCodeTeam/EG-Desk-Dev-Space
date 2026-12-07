@@ -36,7 +36,7 @@ test('by capability, not by name: once the engine lists threadFork the Claude ro
 test('a Codex room is unchanged: available, and its sign-in sentences as before', () => {
   assert.deepEqual(ChatState.chatForkAvailability(room('codex'), ctx(rows())), { available: true, reason: null })
   assert.equal(ChatState.chatForkAvailability(room('codex'), ctx(rows(), { auth: { isLoggedIn: false } })).reason, '코덱스에 연결해 로그인하면 분기할 수 있습니다.')
-  assert.equal(ChatState.chatForkAvailability(room('codex'), ctx(rows(), { capabilities: [] })).reason, '지금 연결된 브리지는 대화 분기를 지원하지 않습니다.')
+  assert.equal(ChatState.chatForkAvailability(room('codex'), ctx(rows(), { capabilities: [] })).reason, '지금 연결된 EG-Desk 연결 프로그램은 대화 분기를 지원하지 않습니다.')
   assert.equal(ChatState.chatForkAvailability({ ...room('claude'), conversationId: null }, ctx(rows())).reason, '아직 시작하지 않은 대화는 분기할 수 없습니다.', 'earlier checks keep their order')
 })
 

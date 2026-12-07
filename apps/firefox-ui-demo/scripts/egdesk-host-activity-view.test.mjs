@@ -51,8 +51,8 @@ test('a fresh bridge state reads fail closed in Korean, with every control the v
   assert.equal(view.controller.label, '조작하는 쪽 없음');
   assert.equal(view.lease.label, 'Agent 입력 막힘');
   assert.match(view.lease.epochLabel, /^차례 \d+$/);
-  assert.equal(view.gate.label, '입력 게이트 닫힘');
-  assert.equal(view.agent.label, '관찰 중 · 입력 없음');
+  assert.equal(view.gate.label, '조작 잠김');
+  assert.equal(view.agent.label, '화면 감시 중 · 입력 없음');
   assert.deepEqual(view.actions.map(action => action.id), ['pause', 'stopApp', 'stop', 'handBack']);
   assert.equal(view.actions.find(action => action.id === 'stopApp').enabled, false, 'no front app known yet');
   assert.equal(view.actions.find(action => action.id === 'stop').enabled, true, 'stopping is always allowed');
@@ -94,13 +94,13 @@ test('control requests carry the epochs the screen showed; the helper accepts th
   const result = await control.control(handBack.body);
   assert.equal(View.hostControlResultText('handBack', result), 'Agent에게 돌려줬습니다.');
   state = View.normalizeHostActivity(control.state());
-  assert.equal(View.hostActivityView(state).gate.label, '입력 게이트 열림');
+  assert.equal(View.hostActivityView(state).gate.label, '조작 허용됨');
   assert.deepEqual(View.hostControlRequest('stop', state).body, { action: 'stop' });
   const stopped = await control.control(View.hostControlRequest('stop', state).body);
   assert.match(View.hostControlResultText('stop', stopped), /^모든 Agent 입력을 멈췄습니다/);
   // The old epochs are refused by the helper.
   await assert.rejects(control.control(handBack.body), error => {
-    assert.equal(View.hostControlErrorText(error), '그 사이 입력권 상태가 바뀌었습니다. 새 상태를 확인한 뒤 다시 눌러 주세요.');
+    assert.equal(View.hostControlErrorText(error), '그 사이 입력 권한 상태가 바뀌었습니다. 새 상태를 확인한 뒤 다시 눌러 주세요.');
     return true;
   });
   assert.equal(View.hostControlRequest('stopApp', state), null, 'no target app, no request');
@@ -122,7 +122,7 @@ test('handback requires two displayed epochs and reports a failed reopen as fail
   const request = View.hostControlRequest('handBack', state);
   const result = await control.control(request.body);
   assert.equal(result.ok, false);
-  assert.match(View.hostControlResultText('handBack', result), /관찰 도우미 신호가 없어 돌려주지 못했습니다/);
+  assert.match(View.hostControlResultText('handBack', result), /화면 감시 연결이 없어 돌려주지 못했습니다\. 조작은 잠겨 있습니다\./);
 });
 
 test('offline keeps the last rows but disables every control', () => {
@@ -142,7 +142,9 @@ test('the DOM view draws facts, actions and rows, and calls onAction only for en
   const pressed = [];
   dom.update(View.hostActivityView(View.normalizeHostActivity(control.state()), { formatTime: fixedTime }), { onAction: id => pressed.push(id), notice: { text: '알림', tone: 'status' } });
   assert.equal(byTestId(dom.element, 'host-activity-lease').length, 1);
-  assert.match(byTestId(dom.element, 'host-activity-gate')[0].textContent, /입력 게이트 닫힘/);
+  assert.match(byTestId(dom.element, 'host-activity-gate')[0].textContent, /조작 잠김/);
+  assert.doesNotMatch(byTestId(dom.element, 'host-activity-lease')[0].textContent, /차례 /);
+  assert.match(byTestId(dom.element, 'host-activity-diagnostics')[0].textContent, /차례 \d+/);
   byTestId(dom.element, 'host-activity-action-stop')[0].click();
   byTestId(dom.element, 'host-activity-action-stopApp')[0].click();
   assert.deepEqual(pressed, ['stop']);
