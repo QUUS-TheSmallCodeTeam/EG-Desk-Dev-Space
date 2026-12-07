@@ -1823,6 +1823,8 @@ const bridgeServer = createServer(async (req, res) => {
         // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
         ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),
         ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),
+        // Z-S5 (EGDESK_CALM_CONTENT_SURFACE, default off): removes residual backdrop-filter blur and frosted translucency on the open HUD drawer, modals, and content-layer panels.
+        ...(process.env.EGDESK_CALM_CONTENT_SURFACE === 'on' ? { calmContentSurface: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

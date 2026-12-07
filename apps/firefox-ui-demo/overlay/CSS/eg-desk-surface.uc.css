@@ -21521,6 +21521,95 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-SIMLAYOUT-END */
 
+/* EGD-DESIGN-V9-CALMSURFACE-BEGIN */
+/* Z-S5 (Z-S1 G1-01, EGD-DESIGN-V9-CALM-SURFACE; flag EGDESK_CALM_CONTENT_SURFACE, default off):
+   Removes residual backdrop-filter blur and frosted translucency on the open right-hand HUD
+   conversation drawer, modals, and content-reading popups under
+   :root.egd-design-virtual[data-egd-calm-content-surface="1"]. Uses existing light/dark
+   semantic tokens only (zero color literals, zero !important, zero transition: all). */
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud.egd-edge.egd-frosted {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-surface);
+  border-color: var(--egd-outline);
+  box-shadow: var(--egd-card-shadow);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud[data-app="chat"],
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud[data-app="chat"].egd-edge.egd-frosted {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-surface-elevated);
+  border-color: var(--egd-outline);
+  box-shadow: var(--egd-card-shadow);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"].egd-maximize-hud-peek #egd-hud {
+  border-color: color-mix(in srgb, var(--egd-primary) 34%, var(--egd-outline));
+  box-shadow: var(--egd-shadow);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud .egd-codex-chat-main,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud .egd-codex-messages,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud .egd-codex-thread-list {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-hud .egd-codex-input-row {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-window-alt);
+  border-color: var(--egd-outline);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-store-panel:not(#egd-board-conflict),
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-agenda-close-panel,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-board-scope,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-placement-dialog,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-browser-agent-timeline,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-browser-site-ask,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-browser-menu,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-codex-engine-panel,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-codex-agent-peek,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-codex-thread-menu,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-codex-thread-member-menu,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-dock-menu,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-resource-detail,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-desk-minimap,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-rail-search-results {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-surface-elevated);
+  border-color: var(--egd-outline);
+  box-shadow: var(--egd-shadow);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-agenda-switcher,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-agenda-switcher.egd-edge.egd-frosted {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: var(--egd-outline);
+  box-shadow: var(--egd-shadow);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-store-panel#egd-board-conflict {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-note-soft);
+  border-color: var(--egd-note-line);
+  box-shadow: var(--egd-shadow);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] .egd-agenda-close-guard {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-scrim);
+}
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-input-helper-status,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-board-notice.egd-edge.egd-frosted,
+:root.egd-design-virtual[data-egd-calm-content-surface="1"] #egd-chat-return.egd-edge.egd-frosted {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: var(--egd-surface-elevated);
+  border-color: var(--egd-outline);
+}
+/* EGD-DESIGN-V9-CALMSURFACE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
