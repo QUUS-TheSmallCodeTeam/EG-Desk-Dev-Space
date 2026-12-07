@@ -21521,6 +21521,76 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-SIMLAYOUT-END */
 
+/* EGD-DESIGN-V9-MULTIAGENTCONFLICT-BEGIN */
+/* Z-S6 (G2-14; flag EGDESK_MULTI_AGENT_CONFLICT, default off): calm multi-agent same-card
+   conflict badge and 1-line waiting status. Strictly scoped to
+   :root.egd-design-virtual[data-egd-multi-agent-conflict="1"], semantic tokens only. */
+:root.egd-design-virtual[data-egd-multi-agent-conflict="1"] #egd-canvas-layer .egd-canvas-card[data-egd-multi-agent-conflict-state="conflict"]:not(.egd-entity-selected, .egd-card-fullscreen) {
+  outline: calc(2px / var(--egd-camera-zoom, 1)) solid var(--egd-warning);
+  outline-offset: calc(4px / var(--egd-camera-zoom, 1));
+  box-shadow: 0 0 0 calc(4px / var(--egd-camera-zoom, 1)) var(--egd-onsite-warning-halo, color-mix(in srgb, var(--egd-warning) 20%, transparent)), var(--egd-card-shadow);
+}
+:root.egd-design-virtual[data-egd-multi-agent-conflict="1"] .egd-canvas-card > .egd-multi-agent-conflict {
+  position: absolute;
+  top: -30px;
+  left: 0;
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(360px, 100%);
+  min-width: 0;
+  min-height: 24px;
+  padding: 2px 10px 2px 4px;
+  border: 1px solid var(--egd-warning);
+  border-radius: var(--egd-radius-xl);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: 0 0 0 2px var(--egd-onsite-warning-halo, color-mix(in srgb, var(--egd-warning) 20%, transparent)), var(--egd-chrome-shadow);
+  font: 500 var(--egd-text-sm)/1.2 var(--egd-font);
+  pointer-events: none;
+  user-select: none;
+  white-space: nowrap;
+  transition: opacity var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease);
+}
+:root.egd-design-virtual[data-egd-multi-agent-conflict="1"] .egd-canvas-card:has(> .egd-agent-onsite) > .egd-multi-agent-conflict {
+  top: -58px;
+}
+:root.egd-design-virtual[data-egd-multi-agent-conflict="1"] .egd-multi-agent-conflict > .egd-multi-agent-conflict-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 7px;
+  border-radius: var(--egd-radius-lg);
+  background: color-mix(in srgb, var(--egd-warning) 14%, var(--egd-surface));
+  color: var(--egd-warning-ink);
+  font-size: var(--egd-text-2xs);
+  font-weight: 700;
+  line-height: 1.2;
+}
+:root.egd-design-virtual[data-egd-multi-agent-conflict="1"] .egd-multi-agent-conflict > .egd-multi-agent-conflict-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--egd-on-surface-variant);
+  font-size: var(--egd-text-sm);
+  font-weight: 500;
+  line-height: 1.2;
+}
+:root.egd-design-virtual[data-egd-multi-agent-conflict="1"][data-egd-motion="reduce"] .egd-canvas-card > .egd-multi-agent-conflict {
+  transition: none;
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual[data-egd-multi-agent-conflict="1"] .egd-canvas-card > .egd-multi-agent-conflict {
+    border-width: 2px;
+  }
+  :root.egd-design-virtual[data-egd-multi-agent-conflict="1"] .egd-multi-agent-conflict > .egd-multi-agent-conflict-line {
+    color: var(--egd-on-surface);
+  }
+}
+/* EGD-DESIGN-V9-MULTIAGENTCONFLICT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

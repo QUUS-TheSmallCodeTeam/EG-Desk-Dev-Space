@@ -82,6 +82,8 @@
   const BoardDraw = new Proxy({}, { get: (_, key) => (boardDrawModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardDraw.sys.mjs'))[key] });
   let cardLeaseModule = null; // imported only when the flag is on
   const CardLease = new Proxy({}, { get: (_, key) => (cardLeaseModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardLease.sys.mjs'))[key] });
+  let multiAgentConflictModule = null; // imported only when EGDESK_MULTI_AGENT_CONFLICT is on
+  const MultiAgentConflict = new Proxy({}, { get: (_, key) => (multiAgentConflictModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMultiAgentConflict.sys.mjs'))[key] });
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -455,6 +457,7 @@
     control.agentIdentity = view.remember;
     if (typeof agentOnBrowser === 'function') agentOnBrowser(cardId, badgeView, view);
     if (typeof agentOnsiteBrowser === 'function') agentOnsiteBrowser(cardId, badgeView, view); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+    if (typeof multiAgentConflictSyncBrowser === 'function') multiAgentConflictSyncBrowser(cardId); // EGDESK_MULTI_AGENT_CONFLICT (default off)
     const face = view.shown ? codexMessageAvatarFace(view.avatar, view.name) : null;
     const signature = view.shown ? [view.name, face.photo || face.text, face.toneClass].join('\u0000') : '';
     if (chip.dataset.agentSignature === signature) return;
@@ -492,6 +495,7 @@
       const badge = badges.get(card.id) || null;
       if (typeof agentOnFile === 'function') agentOnFile(card, badge);
       if (typeof agentOnsiteFile === 'function') agentOnsiteFile(card, badge); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+      if (typeof multiAgentConflictSyncFile === 'function') multiAgentConflictSyncFile(card, runs); // EGDESK_MULTI_AGENT_CONFLICT (default off)
       let chip = card.querySelector('.egd-file-agent-chip');
       if (!badge && !chip) continue;
       if (!chip) {
@@ -17925,6 +17929,217 @@
     } catch { /* display only */ }
   }
   // EGD-DESIGN-V9-ONSITEPRESENCE-JS-END
+  // EGD-DESIGN-V9-MULTIAGENTCONFLICT-JS-BEGIN (Z-S6, G2-14; flag EGDESK_MULTI_AGENT_CONFLICT, capability multiAgentConflict, default off):
+  // Routes capability multiAgentConflict into state.codex.multiAgentConflictUi and
+  // document.documentElement.dataset.egdMultiAgentConflict = '1', and mounts a calm
+  // conflict badge + 1-line waiting status only when 2+ distinct agents contend on the
+  // same card (P5: 0 DOM when idle or single agent; zero DOM access when flag is off).
+  let multiAgentConflictCap = false;
+  let multiAgentConflictEverActive = false;
+  let multiAgentConflictCtrl = null;
+  let multiAgentConflictPrefObserver = null;
+  let multiAgentConflictUnloadBound = false;
+
+  function multiAgentConflictEnabled(bridgeState) {
+    return bridgeState?.capabilities?.multiAgentConflict === true;
+  }
+
+  function multiAgentConflictReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function multiAgentConflictOn() {
+    return multiAgentConflictCap === true && multiAgentConflictReadLook();
+  }
+
+  function multiAgentConflictRenderNode(container, view) {
+    container.replaceChildren(
+      el('span', { class: MultiAgentConflict.MULTI_AGENT_CONFLICT_BADGE_CLASS }, view.badgeText),
+      el('span', { class: MultiAgentConflict.MULTI_AGENT_CONFLICT_LINE_CLASS }, view.waitLine),
+    );
+  }
+
+  function multiAgentConflictController() {
+    if (!MultiAgentConflict) return null;
+    multiAgentConflictCtrl ||= MultiAgentConflict.createMultiAgentConflictController({
+      isOn: multiAgentConflictOn,
+      make: (view) => el('div', {
+        class: MultiAgentConflict.MULTI_AGENT_CONFLICT_CLASS,
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-atomic': 'true',
+        'aria-label': view.ariaLabel,
+        data: { testid: MultiAgentConflict.MULTI_AGENT_CONFLICT_TESTID },
+      }),
+      update: (node, view) => {
+        multiAgentConflictRenderNode(node, view);
+      },
+    });
+    return multiAgentConflictCtrl;
+  }
+
+  function multiAgentConflictOnUnload() {
+    multiAgentConflictUnloadBound = false;
+    multiAgentConflictCap = false;
+    multiAgentConflictSyncLookWatch(false);
+    try { multiAgentConflictCtrl?.dispose?.(); } catch {}
+    multiAgentConflictCtrl = null;
+    multiAgentConflictEverActive = false;
+    try { delete state.multiAgentConflict; } catch {}
+  }
+
+  function multiAgentConflictSyncLookWatch(enabled) {
+    const prefs = globalThis.Services?.prefs;
+    if (!enabled) {
+      if (multiAgentConflictPrefObserver) {
+        try { prefs?.removeObserver?.('egdesk.design.virtual', multiAgentConflictPrefObserver); } catch {}
+        multiAgentConflictPrefObserver = null;
+      }
+      if (multiAgentConflictUnloadBound) {
+        multiAgentConflictUnloadBound = false;
+        try { window.removeEventListener?.('unload', multiAgentConflictOnUnload); } catch {}
+      }
+      return;
+    }
+    if (!multiAgentConflictUnloadBound && typeof window?.addEventListener === 'function') {
+      try {
+        window.addEventListener('unload', multiAgentConflictOnUnload, { once: true });
+        multiAgentConflictUnloadBound = true;
+      } catch { /* display only */ }
+    }
+    if (!multiAgentConflictPrefObserver && typeof prefs?.addObserver === 'function') {
+      try {
+        const obs = {
+          observe(_subject, topic, name) {
+            if (topic === 'nsPref:changed' && name === 'egdesk.design.virtual') {
+              syncMultiAgentConflictActive();
+            }
+          },
+        };
+        prefs.addObserver('egdesk.design.virtual', obs);
+        multiAgentConflictPrefObserver = obs;
+      } catch {
+        multiAgentConflictPrefObserver = null;
+      }
+    }
+  }
+
+  function syncMultiAgentConflictActive() {
+    const active = multiAgentConflictOn();
+    if (!active && !multiAgentConflictEverActive) return active;
+    const root = document.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        multiAgentConflictEverActive = true;
+        if (root.dataset.egdMultiAgentConflict !== '1') {
+          root.dataset.egdMultiAgentConflict = '1';
+        }
+        state.multiAgentConflict = {
+          isOn: multiAgentConflictOn,
+          join: (card, entry, now) => multiAgentConflictController()?.join(card, entry, now),
+          leave: (card, matcher) => multiAgentConflictController()?.leave(card, matcher),
+          syncParticipants: (card, participants, now) => multiAgentConflictController()?.syncParticipants(card, participants, now),
+          viewFor: (card) => multiAgentConflictController()?.viewFor(card),
+          dropCard: (card) => multiAgentConflictController()?.dropCard(card),
+          clearAll: () => multiAgentConflictController()?.clearAll(),
+        };
+      } else {
+        delete root.dataset.egdMultiAgentConflict;
+        try { multiAgentConflictCtrl?.clearAll?.(); } catch {}
+        delete state.multiAgentConflict;
+        multiAgentConflictEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+
+  function bridgeMultiAgentConflictField(bridgeState) {
+    const on = multiAgentConflictEnabled(bridgeState);
+    const prev = multiAgentConflictCap;
+    multiAgentConflictCap = on;
+    if (on || prev) {
+      multiAgentConflictSyncLookWatch(on);
+      syncMultiAgentConflictActive();
+    } else if (multiAgentConflictEverActive) {
+      syncMultiAgentConflictActive();
+    }
+    return on || state.codex?.multiAgentConflictUi !== undefined ? { multiAgentConflictUi: on } : {};
+  }
+
+  function multiAgentConflictSyncBrowser(cardId) {
+    if (!multiAgentConflictOn() || !cardId) return;
+    try {
+      const card = document.getElementById(cardId);
+      if (!card) return;
+      const participants = [];
+      for (const [key, bound] of browserToolRunBindings) {
+        if (bound?.binding?.cardId !== cardId || browserToolCancelledRuns.has(key)) continue;
+        const runId = key.split('\u0000')[0];
+        const thread = state.codex?.threads?.find(t => ChatState?.clientThreadBinding?.(t) === bound.clientThreadId) || null;
+        if (!thread) continue;
+        const run = (codexRuns?.(thread) || []).find(candidate => candidate?.runId === runId) || null;
+        const room = thread.profileEnabled === true ? codexThreadAgentProfile?.(thread) : null;
+        const name = (typeof run?.authorName === 'string' && run.authorName.trim())
+          ? run.authorName.trim()
+          : (typeof room?.name === 'string' && room.name.trim() ? room.name.trim() : 'Codex');
+        const agentKey = run?.agentProfileId || run?.agentId || room?.id || name;
+        participants.push({ agentKey, name, runKey: runId || key, permission: bound.permission });
+      }
+      multiAgentConflictController()?.syncParticipants(card, participants);
+    } catch { /* display only */ }
+  }
+
+  function multiAgentConflictSyncFile(card, runs) {
+    if (!multiAgentConflictOn() || !card) return;
+    try {
+      const scope = card._fileAgentScope || null;
+      if (!scope?.projectId || !scope?.rootId || !scope?.rootPath) {
+        multiAgentConflictController()?.syncParticipants(card, []);
+        return;
+      }
+      const participants = [];
+      for (const run of Array.isArray(runs) ? runs : []) {
+        if (!run?.busy || run.project?.projectId !== scope.projectId || run.project?.rootId !== scope.rootId) continue;
+        const inside = (Array.isArray(run.paths) ? run.paths : []).some(p => AgentIdentityView?.pathInsideRoot?.(scope.rootPath, p));
+        if (!inside) continue;
+        const name = typeof run.name === 'string' && run.name.trim() ? run.name.trim() : 'Codex';
+        participants.push({ agentKey: run.agentProfileId || run.agentId || name, name, runKey: run.runId || name });
+      }
+      multiAgentConflictController()?.syncParticipants(card, participants);
+    } catch { /* display only */ }
+  }
+
+  function multiAgentConflictSyncMemo(card, pending) {
+    if (!multiAgentConflictOn() || !card) return;
+    try {
+      const list = Array.isArray(pending) ? pending : [];
+      const participants = [];
+      for (const item of list) {
+        const profile = typeof codexAgentProfile === 'function' ? codexAgentProfile(item?.agentId) : null;
+        const name = profile?.name || item?.agentName || '';
+        if (!name) continue;
+        const agentKey = profile?.id || item?.agentId || name;
+        participants.push({ agentKey, name, runKey: item?.askId || agentKey });
+      }
+      multiAgentConflictController()?.syncParticipants(card, participants);
+    } catch { /* display only */ }
+  }
+
+  function multiAgentConflictOnCardClose(card) {
+    if (!card || (!multiAgentConflictCap && !multiAgentConflictCtrl)) return;
+    try { multiAgentConflictCtrl?.dropCard?.(card); } catch {}
+  }
+
+  function multiAgentConflictHandleDisconnect() {
+    if (!multiAgentConflictCap && !multiAgentConflictCtrl) return;
+    try { multiAgentConflictCtrl?.clearAll?.(); } catch {}
+  }
+  // EGD-DESIGN-V9-MULTIAGENTCONFLICT-JS-END
   // EGD-DESIGN-V9-AMBIENTCHROME-JS-BEGIN (W5; flag EGDESK_AMBIENT_DESK_CHROME, capability ambientDeskChrome, default off):
   // Routes capability ambientDeskChrome into state.codex.ambientDeskChromeUi and root class egd-ambient-desk-chrome,
   // links card-working rest state (data-egd-ambient-rest="card"), syncs switcher aria-expanded (M5),
@@ -32891,6 +33106,7 @@
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeOntologyWorldLoopField === 'function' ? bridgeOntologyWorldLoopField(bridgeState) : {}), // EGDESK_ONTOLOGY_WORLD_LOOP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
+          ...(typeof bridgeMultiAgentConflictField === 'function' ? bridgeMultiAgentConflictField(bridgeState) : {}), // EGDESK_MULTI_AGENT_CONFLICT (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
@@ -33051,6 +33267,7 @@
         protocol.connection = 'offline';
         update({ connected: false });
         if (typeof agentOnsiteHandleDisconnect === 'function') agentOnsiteHandleDisconnect(); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+        if (typeof multiAgentConflictHandleDisconnect === 'function') multiAgentConflictHandleDisconnect(); // EGDESK_MULTI_AGENT_CONFLICT (default off)
         scheduleReconnect();
       };
       } finally { epochScope.finish(token); }
@@ -35497,6 +35714,7 @@
           ...(typeof bridgeOntologyHumanMapField === 'function' ? bridgeOntologyHumanMapField(bridgeState) : {}), // EGDESK_ONTOLOGY_HUMAN_MAP (default off): no key
           ...(typeof bridgeOntologyWorldLoopField === 'function' ? bridgeOntologyWorldLoopField(bridgeState) : {}), // EGDESK_ONTOLOGY_WORLD_LOOP (default off): no key
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
+          ...(typeof bridgeMultiAgentConflictField === 'function' ? bridgeMultiAgentConflictField(bridgeState) : {}), // EGDESK_MULTI_AGENT_CONFLICT (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
@@ -37279,6 +37497,7 @@
     }
     if (state.activeEntityId === card.id) setActiveEntity(null);
     if (typeof agentOnsiteOnCardClose === 'function') agentOnsiteOnCardClose(card); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+    if (typeof multiAgentConflictOnCardClose === 'function') multiAgentConflictOnCardClose(card); // EGDESK_MULTI_AGENT_CONFLICT (default off)
     card.remove();
     if (typeof deskPhysicsOnCardClose === 'function') deskPhysicsOnCardClose(card); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     syncOntologyPresentationState();
@@ -38682,6 +38901,7 @@
       if (typeof zoomTileRailCraftDecorateMemoPending === 'function') zoomTileRailCraftDecorateMemoPending(root, memo, pending, pendingNames, status, askStatus); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
       askStatus.hidden = !sending && !pending.length && !root._memoAskNotice && !failedRows.length;
       if (typeof agentOnsiteMemo === 'function') agentOnsiteMemo(root, memo, pending, failedRows); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
+      if (typeof multiAgentConflictSyncMemo === 'function') multiAgentConflictSyncMemo(root, pending); // EGDESK_MULTI_AGENT_CONFLICT (default off)
     }
     const askButton = root.querySelector('.egd-memo-ask-send');
     const select = root.querySelector('.egd-memo-ask-agent');
