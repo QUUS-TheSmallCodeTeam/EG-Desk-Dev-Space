@@ -32,7 +32,7 @@ import * as JointPresentation from '../overlay/resources/EGDeskJointPresentation
 import * as DebugInspector from '../overlay/resources/EGDeskDebugInspector.sys.mjs';
 
 const BASE_COMMIT = '4380730e1ed217af88d70af73a097f1d4735f06d';
-const CANDIDATE_COMMIT = '0000000000000000000000000000000000000000';
+const CANDIDATE_COMMIT = 'e22b5267632af409f1ad4c887e6b03937c87db7e';
 const APP_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolveGitRepoRoot(APP_DIR) || path.resolve(APP_DIR, '..', '..');
 const TMP_ROOT = process.env.TMPDIR || os.tmpdir();
@@ -109,7 +109,7 @@ function evaluateOntologyCopy(MapV2, ontologySrc, { mapV2Module = () => MapV2 } 
   out.worldLoopCount = WL.usedMemoryCount(4);
 
   // Evaluate the window-log block with recordLinks in scope (as in createOntologyZone)
-  // AND in isolation (no recordLinks, as in egdesk-ontology-window-log-ui.test.mjs).
+  // AND in isolation (no recordLinks, as in the standalone window-log UI test).
   const block = ontologySrc.split('// window-log:begin')[1].split('// window-log:end')[0];
   const NOW = Date.UTC(2026, 11, 7, 3, 0);
   const ago = (ms) => new Date(NOW - ms).toISOString();
