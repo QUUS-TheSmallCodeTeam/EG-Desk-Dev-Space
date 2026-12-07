@@ -766,7 +766,9 @@ const chat = new CodexChatRuntime({
     ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ambiguityHint: () => true } : {}),
     // Provisional flag EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT=on (default off): record version fingerprint, source and allowed scope of selected ontology items in the call record.
     ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: () => true } : {}),
-    collect: async ({ body, context, memoryEvidenceFor, speech }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
+    // Provisional flag EGDESK_DM_QUOTED_EVENT=on (default off): link quoted earlier DM events to original same-DM plan/report/execution records in pre-turn context setup.
+    ...(process.env.EGDESK_DM_QUOTED_EVENT === 'on' ? { dmQuotedEvent: () => true } : {}),
+    collect: async ({ body, context, memoryEvidenceFor, speech, quotedEventSource }) => (await collectDecisionCandidates({ body, memoryEvidenceFor, speech, clientThreadId: context.clientThreadId,
       excludeMessageId: context.localMessageId, chatStore, deskStore, ontologyStore: ensureOntologyStore,
       ontologySelfSkip: process.env.EGDESK_ONTOLOGY_SELF_SKIP === 'on',
       // Round l (L145, flag EGDESK_ONTOLOGY_SNAPSHOT_PARTS=on, default off): a snapshot's text and summary also list its parts (what the server was, not only that it was).
@@ -774,6 +776,7 @@ const chat = new CodexChatRuntime({
       ontologyConflictRead: process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', // round o (CONFLICTREAD): superseded facts left out, contradicting facts given together
       ...(process.env.EGDESK_AMBIGUITY_HINT === 'on' ? { ontologyAmbiguityHint: true } : {}),
       ...(process.env.EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT === 'on' ? { ontologyEvidenceFingerprint: true } : {}),
+      ...(process.env.EGDESK_DM_QUOTED_EVENT === 'on' ? { dmQuotedEvent: true, quotedEventSource } : {}),
       // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE=on, default off: no key): this turn's Agent (a Board Thread member turn is that member's), read from the run's binding, never from the message.
       ...(agentScopeOn() ? { ontologyAgentScope: { agentProfileId: context?.profileRun?.binding?.profileId ?? context?.profileBinding?.profileId ?? context?.board?.profileId ?? null } } : {}) })).candidates,
   },
