@@ -15,14 +15,14 @@ const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import
 test('badge: a maximized View reads "○○ · 크게 보는 중" and a focus View reads "○○ · 집중 보기", never English', () => {
   const maximized = presentationBadge('회의 자료', 'maximized');
   assert.equal(maximized.text, '회의 자료 · 크게 보는 중');
-  assert.equal(maximized.title, '회의 자료 창을 크게 보는 중 — 누르면 원래 크기로 돌아갑니다');
+  assert.equal(maximized.title, '회의 자료 카드를 크게 보는 중 · 누르면 원래 크기로 돌아갑니다');
   const focus = presentationBadge('회의 자료', 'focus');
   assert.equal(focus.text, '회의 자료 · 집중 보기');
-  assert.equal(focus.title, '회의 자료 창을 집중 보기 중 — 누르면 원래 크기로 돌아갑니다');
-  assert.equal(presentationBadge('', 'maximized').text, '창 · 크게 보는 중', 'an unnamed View still says what is happening');
+  assert.equal(focus.title, '회의 자료 카드를 집중 보기 중 · 누르면 원래 크기로 돌아갑니다');
+  assert.equal(presentationBadge('', 'maximized').text, '카드 · 크게 보는 중', 'an unnamed View still says what is happening');
   assert.equal(presentationBadge('Terminal', 'maximized').text, '터미널 · 크게 보는 중', 'type names follow the Dock wording');
   assert.equal(presentationBadge('Settings', 'focus').text, '설정 · 집중 보기');
-  assert.equal(presentationBadge('Card', 'maximized').text, '창 · 크게 보는 중');
+  assert.equal(presentationBadge('Card', 'maximized').text, '카드 · 크게 보는 중');
   for (const badge of [maximized, focus]) assert.doesNotMatch(badge.text + badge.title, /Maximized|Focus|Fullscreen/i);
 });
 
@@ -30,7 +30,7 @@ test('badge: a long View name is shortened so the state words always stay visibl
   const long = '2026년 5월 태화 월간 운영 리포트 최종본 검토용';
   const badge = presentationBadge(long, 'maximized');
   assert.equal(badge.text, '2026년 5월 태화 월간 운영… · 크게 보는 중');
-  assert.ok(badge.title.startsWith(`${long} 창을 크게 보는 중`), 'the tooltip names the whole View');
+  assert.ok(badge.title.startsWith(`${long} 카드를 크게 보는 중`), 'the tooltip names the whole View');
   assert.equal(presentationBadge('가'.repeat(18), 'focus').text, `${'가'.repeat(18)} · 집중 보기`, 'a name at the limit is left alone');
   assert.equal(presentationBadge('  회의   자료  ', 'maximized').text, '회의 자료 · 크게 보는 중', 'stray spacing is tidied');
 });
@@ -107,8 +107,8 @@ test('pointer zone: the Chat panel, its slack and the gutter to the right edge c
 });
 
 test('pin control copy is Korean and tells both states apart', () => {
-  assert.deepEqual(pinControlCopy('peek'), { label: '고정', title: '채팅을 옆에 고정 — 크게 보는 창이 그만큼 좁아집니다', pressed: false });
-  assert.deepEqual(pinControlCopy('pinned'), { label: '고정 해제', title: '고정 해제 — 채팅이 창 위로 겹쳐 보입니다', pressed: true });
+  assert.deepEqual(pinControlCopy('peek'), { label: '고정', title: '대화를 옆에 고정 · 크게 보는 카드가 그만큼 좁아집니다', pressed: false });
+  assert.deepEqual(pinControlCopy('pinned'), { label: '고정 해제', title: '고정 해제 · 대화가 카드 위로 겹쳐 보입니다', pressed: true });
 });
 
 // ---------------------------------------------------------------- surface wiring
@@ -183,8 +183,8 @@ test('surface: the badge names a Browser by its page title and a memo by its mem
   });
   const badge = card => presentationBadge(label(card), 'maximized').text;
   assert.equal(badge(view(['egd-canvas-card', 'egd-browser-card'], { '.egd-card-page-title': ' DuckDuckGo ' })), 'DuckDuckGo · 크게 보는 중');
-  assert.equal(badge(view(['egd-canvas-card', 'egd-browser-card'], { '.egd-card-page-title': '' })), 'Browser · 크게 보는 중', 'a page with no title yet');
-  assert.equal(badge(view(['egd-canvas-card', 'egd-browser-card'])), 'Browser · 크게 보는 중');
+  assert.equal(badge(view(['egd-canvas-card', 'egd-browser-card'], { '.egd-card-page-title': '' })), '브라우저 · 크게 보는 중', 'a page with no title yet');
+  assert.equal(badge(view(['egd-canvas-card', 'egd-browser-card'])), '브라우저 · 크게 보는 중');
   assert.equal(badge(view(['egd-canvas-card', 'egd-memo-card'], { '.egd-memo-title': '메모 #1' })), '메모 #1 · 크게 보는 중');
   assert.equal(badge(view(['egd-canvas-card', 'egd-memo-card'])), '메모 · 크게 보는 중');
   assert.equal(badge(view(['egd-canvas-card', 'egd-file-card'])), '줄 이름 · 크게 보는 중', 'other Views keep the name they already had');
@@ -251,7 +251,7 @@ test('surface: peek timers use the shared constants, reduced motion is immediate
   const install = functionBody('installMaximizeHudControls');
   assert.match(install, /MaximizeHud\.MAXIMIZE_HUD_PEEK_OPEN_DELAY_MS/);
   assert.match(install, /MaximizeHud\.MAXIMIZE_HUD_PEEK_CLOSE_GRACE_MS/);
-  assert.match(install, /'aria-label': '채팅 엿보기'/);
+  assert.match(install, /'aria-label': '대화 엿보기'/);
   assert.match(install, /집중 보기 종료/);
   // UX-06: Escape closes the peek only through the one Escape layer registry.
   assert.doesNotMatch(install, /ev\.key !== 'Escape'/);

@@ -29,13 +29,13 @@ export function settingsConnectionView({ connected = false, bridgeState = null }
   if (bridgeState === 'offline') {
     return {
       state: 'offline', title: '연결이 끊겼습니다',
-      sub: '이 컴퓨터의 코덱스 연결 프로그램에 닿지 않습니다. 마지막으로 본 계정은 지금 상태가 아니므로 표시하지 않습니다.',
+      sub: '이 컴퓨터의 Codex 연결 프로그램에 닿지 않습니다. 마지막으로 본 계정은 지금 상태가 아니므로 표시하지 않습니다.',
       action: 'reconnect', actionLabel: '다시 연결',
     };
   }
   return {
     state: 'checking', title: '연결 확인 중…',
-    sub: '이 컴퓨터의 코덱스 연결 프로그램에 연결하고 있습니다. 계정과 사용 한도는 연결된 뒤 보여 드립니다.',
+    sub: '이 컴퓨터의 Codex 연결 프로그램에 연결하고 있습니다. 계정과 사용 한도는 연결된 뒤 보여 드립니다.',
     action: null, actionLabel: null,
   };
 }
@@ -71,7 +71,7 @@ export function busyRunSummary({ threads = [], protocol = null } = {}) {
 export const ACCOUNT_ACTIONS = Object.freeze(['signout', 'switch']);
 // Codex CLI, the IDE extension and EG-Desk share one cached ChatGPT login
 // (learn.chatgpt.com/docs/auth), so a sign-out here reaches them too.
-const SHARED_LOGIN_LINE = '이 컴퓨터의 코덱스 로그인을 함께 쓰므로 터미널의 codex와 IDE 확장도 같이 로그아웃됩니다.';
+const SHARED_LOGIN_LINE = '이 컴퓨터의 Codex 로그인을 함께 쓰므로 터미널의 `codex`와 IDE 확장도 같이 로그아웃됩니다.';
 
 function busyLine(busy) {
   const rows = Array.isArray(busy?.threads) ? busy.threads.filter(row => object(row) && text(row.title)) : [];
@@ -130,7 +130,7 @@ export function accountActionOutcome(action, auth, { error = null, loginStarted 
     }
     return { action, phase: 'signedOut', text: '로그아웃했습니다. 새 로그인이 시작되지 않았으니 로그인 버튼으로 다시 시작해 주세요.' };
   }
-  return { action, phase: 'signedOut', text: '로그아웃했습니다. 터미널의 codex도 다시 로그인해야 합니다.' };
+  return { action, phase: 'signedOut', text: '로그아웃했습니다. 터미널의 `codex`도 다시 로그인해야 합니다.' };
 }
 
 // claude-engine-auth public methods → what pays for a turn (D-S1/D-S4).
@@ -330,7 +330,7 @@ export function claudeApiKeyEnvConfirm(engines, apiKeyEnv = null) {
     title: 'Anthropic API 키가 설정되어 있습니다',
     lines: [
       `EG-Desk 환경에 ${which}가 있습니다. 이 키로 Claude를 실행하면 구독 한도가 아니라 쓴 만큼 요금이 붙는 종량제로 과금됩니다.`,
-      'EG-Desk는 이 키를 claude에 넘기지 않습니다. 계속하면 키를 빼고 이 Mac의 Claude 구독 로그인으로만 실행합니다. 이 선택은 EG-Desk 연결 프로그램을 다시 켤 때까지 유지됩니다.',
+      'EG-Desk는 이 키를 Claude에 넘기지 않습니다. 계속하면 키를 빼고 이 컴퓨터의 Claude 구독 로그인으로만 실행합니다. 이 선택은 EG-Desk 연결 프로그램을 다시 켤 때까지 유지됩니다.',
       'EG-Desk는 API 키를 받거나 저장하지 않습니다.',
     ],
     confirmLabel: '키 빼고 구독으로 실행', cancelLabel: '실행하지 않음',
@@ -504,9 +504,9 @@ export function engineProfileErrorText(error) {
   return {
     ENGINE_PROFILE_BUSY: '진행 중인 대화가 있어 계정을 바꾸지 않았습니다. 끝난 뒤 다시 선택해 주세요.',
     ENGINE_PROFILE_NOT_YET: '지금은 이 엔진에 새 계정을 추가해 로그인할 수 없습니다.',
-    ENGINE_PROFILE_ACTIVE: '사용 중인 계정은 지울 수 없습니다. 다른 계정을 먼저 선택해 주세요.',
-    ENGINE_PROFILE_DEFAULT: '이 컴퓨터 로그인은 지울 수 없습니다.',
-    ENGINE_PROFILE_IN_USE: '이 계정으로 진행 중인 대화가 있어 지우지 않았습니다.',
+    ENGINE_PROFILE_ACTIVE: '사용 중인 계정은 삭제할 수 없습니다. 다른 계정을 먼저 선택해 주세요.',
+    ENGINE_PROFILE_DEFAULT: '이 컴퓨터 로그인은 삭제할 수 없습니다.',
+    ENGINE_PROFILE_IN_USE: '이 계정으로 진행 중인 대화가 있어 삭제하지 않았습니다.',
     ENGINE_PROFILE_LIMIT: '이 엔진에는 계정을 더 추가할 수 없습니다.',
     INVALID_PROFILE_LABEL: ENGINE_PROFILE_LABEL_ERROR,
     ENGINE_PROFILES_UNAVAILABLE: '이 컴퓨터에 계정 설정을 저장할 수 없습니다.',
@@ -534,22 +534,22 @@ export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
   untilTomorrow: clock => `내일 ${clock}까지`,
   untilSoon: '잠시 동안',
   keyRow: (name, saved, fromFile) => `${name} 키 ${saved ? (fromFile ? '저장됨 (키 파일)' : '저장됨') : '없음'}`,
-  deleteKey: name => `${name} 키 지우기`,
+  deleteKey: name => `${name} 키 삭제`,
   targetLabel: '저장할 키',
   placeholder: Object.freeze({ gemini: 'AIza…', openai: 'sk-proj-…' }),
   inputLabel: name => `${name} API 키`,
   fileInUse: '키 파일의 키를 쓰고 있어 덮어쓰지 않았습니다.',
   keyInvalid: 'API 키 형식이 아닙니다.',
   verifyNote: name => `확인 후 저장을 누르면 키 확인을 위해 ${name}에 요청을 보냅니다.`,
-  deleted: name => `${name} 키를 지웠습니다.`,
+  deleted: name => `${name} 키를 삭제했습니다.`,
   // L133: the panel and the choice panel name the main provider (OpenAI keeps its old words exactly). destinations: how the screen calls where a request goes.
   destinations: Object.freeze({ gemini: 'Gemini', openai: 'OpenAI Decisions' }),
   sectionTitle: dest => `결정 모델 · ${dest}`,
   modeOffNote: dest => `자동 선별에 ${dest}를 사용하지 않습니다.`,
   modeSendNote: name => `지원되는 요청에서 메시지와 후보 설명을 ${name}에 보낼 수 있습니다. API 비용이 들 수 있으며, `,
-  settingsOpenFailed: dest => `설정의 계정 화면에서 ${dest}를 열 수 없습니다. 설정에서 직접 확인해 주세요. 채팅에는 API 키를 입력하지 마세요.`,
+  settingsOpenFailed: dest => `설정의 계정 화면에서 ${dest}를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.`,
   unreachable: dest => `${dest}에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.`,
-  destinationLine: dest => `수신처: ${dest} · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 채팅 기록이나 자료는 보내지 않습니다.`,
+  destinationLine: dest => `수신처: ${dest} · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 대화 기록이나 자료는 보내지 않습니다.`,
 });
 
 export const DECISION_SECTION_TITLE = DECISION_PROVIDER_UI_TEXT.sectionTitle(DECISION_PROVIDER_UI_TEXT.destinations.openai);
@@ -655,7 +655,7 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   });
   return {
     ...(providers ? { providers, title: T.sectionTitle(T.destinations[mainWord]) } : {}),
-    scopeNote: '일반 대화나 Board에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.',
+    scopeNote: '일반 대화나 보드에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.',
     invocationNote: '저장된 모드와 키는 실행 기록이 아닙니다. 실제 선별 기록이 있으면 해당 실행의 활동 기록에서 볼 수 있습니다.',
     keyActionNote: '확인 후 저장을 누르면 키 확인을 위해 OpenAI에 요청을 보냅니다.',
     status: !known ? 'unknown' : configured ? 'configured' : 'empty',
@@ -692,7 +692,7 @@ export function decisionCredentialOutcome({ result = null, error = null, provide
   if (error?.code === 'DECISION_KEY_NOT_REPLACED') {
     const verification = typeof error.verification === 'string' ? error.verification : 'unreachable';
     const why = DECISION_NOT_REPLACED_TEXT[verification] || decisionVerificationText(verification, provider);
-    return { phase: 'error', verification, text: `${why} · 새 키로 바꾸지 않았습니다. 지금 쓰는 키는 그대로입니다. 기존 키를 지운 뒤에는 이 키도 저장할 수 있습니다.` };
+    return { phase: 'error', verification, text: `${why} · 새 키로 바꾸지 않았습니다. 지금 쓰는 키는 그대로입니다. 기존 키를 삭제한 뒤에는 이 키도 저장할 수 있습니다.` };
   }
   if (error?.code === 'DECISION_KEY_REJECTED') {
     const verification = typeof error.verification === 'string' ? error.verification : 'unreachable';

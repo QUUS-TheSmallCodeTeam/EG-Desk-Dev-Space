@@ -8,12 +8,26 @@
 
 const freezeItems = items => Object.freeze(items.map(item => Object.freeze(item)));
 
+/** Shared Korean card-kind labels (D2-4, D3-2). */
+export const CARD_KIND_LABELS = Object.freeze({
+  browser: '브라우저',
+  terminal: '터미널',
+  file: '파일',
+  memo: '메모',
+  chat: '대화',
+  ontology: '기억 지도',
+  settings: '설정',
+  result: '결과',
+  'input-evidence': '자료',
+  card: '카드',
+});
+
 /** Windows the Dock opens directly. */
 export const DOCK_OPEN_ITEMS = freezeItems([
-  { id: 'chat', label: '대화', icon: 'chat' },
-  { id: 'memo', label: '메모', icon: 'note' },
-  { id: 'browser', label: 'Browser', icon: 'browser' },
-  { id: 'terminal', label: '터미널', icon: 'terminal' },
+  { id: 'chat', label: CARD_KIND_LABELS.chat, icon: 'chat' },
+  { id: 'memo', label: CARD_KIND_LABELS.memo, icon: 'note' },
+  { id: 'browser', label: CARD_KIND_LABELS.browser, icon: 'browser' },
+  { id: 'terminal', label: CARD_KIND_LABELS.terminal, icon: 'terminal' },
 ]);
 
 /** Canvas tools that stay on the Dock. */
@@ -27,10 +41,10 @@ export const DOCK_NEW_CARD = Object.freeze({ id: 'create', label: '새 카드', 
 
 /** Windows opened from the [새 카드] menu. */
 export const DOCK_NEW_CARD_ITEMS = freezeItems([
-  { id: 'shelf', label: '파일', icon: 'file' },
+  { id: 'shelf', label: CARD_KIND_LABELS.file, icon: 'file' },
   { id: 'ide', label: '개발(IDE)', icon: 'ide' },
-  { id: 'ontology', label: '온톨로지', icon: 'ontology' },
-  { id: 'settings', label: '설정', icon: 'settings' },
+  { id: 'ontology', label: CARD_KIND_LABELS.ontology, icon: 'ontology' },
+  { id: 'settings', label: CARD_KIND_LABELS.settings, icon: 'settings' },
 ]);
 
 /** Drawing tools, one icon row inside the [새 카드] menu. */
@@ -46,7 +60,7 @@ export const DOCK_DRAW_TOOLS = freezeItems([
 
 /** The right end closes what is selected. The id stays 'trash' for existing callers. */
 export const DOCK_CLOSE_ITEMS = freezeItems([
-  { id: 'trash', label: '선택한 창 닫기', icon: 'close' },
+  { id: 'trash', label: '선택한 카드 닫기', icon: 'close' },
 ]);
 
 export const DOCK_BUTTON_LIMIT = 8;
@@ -70,10 +84,10 @@ const count = value => (Number.isFinite(value) && value > 0 ? Math.floor(value) 
 /** Whether the close button can act, and what it says it will do. */
 export function dockCloseState({ windows = 0, marks = 0 } = {}) {
   const w = count(windows), m = count(marks);
-  if (!w && !m) return { disabled: true, title: '선택한 창 닫기 · 선택한 창이 없습니다' };
-  if (w && m) return { disabled: false, title: `선택한 창 ${w}개 닫기 · 표식 ${m}개 지우기` };
+  if (!w && !m) return { disabled: true, title: '선택한 카드 닫기 · 선택한 카드가 없습니다' };
+  if (w && m) return { disabled: false, title: `선택한 카드 ${w}개 닫기 · 표식 ${m}개 지우기` };
   if (m) return { disabled: false, title: `선택한 표식 ${m}개 지우기` };
-  return { disabled: false, title: w === 1 ? '선택한 창 닫기' : `선택한 창 ${w}개 닫기` };
+  return { disabled: false, title: w === 1 ? '선택한 카드 닫기' : `선택한 카드 ${w}개 닫기` };
 }
 
 /** Wording of the marks toggle and of the [새 카드] button while marks are hidden. */

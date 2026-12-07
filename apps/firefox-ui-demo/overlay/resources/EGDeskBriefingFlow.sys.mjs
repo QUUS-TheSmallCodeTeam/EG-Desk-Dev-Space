@@ -3,6 +3,8 @@
 // No DOM writes, no network, no card geometry mutation (Desk Principles 1 and 4).
 // All new user-facing Korean copy is gathered in CANVAS_ANSWER_BRIEFING_COPY.
 
+import { CARD_KIND_LABELS } from './EGDeskDockLayout.sys.mjs';
+
 export const CANVAS_ANSWER_BRIEFING_FLAG = 'EGDESK_CANVAS_ANSWER_BRIEFING';
 export const CANVAS_ANSWER_BRIEFING_CAPABILITY = 'canvasAnswerBriefing';
 export const CANVAS_ANSWER_BRIEFING_ROOT_CLASS = 'egd-canvas-answer-briefing';
@@ -25,7 +27,7 @@ export const BRIEFING_DIRECTIONS = Object.freeze(['top', 'right', 'bottom', 'lef
 export const CANVAS_ANSWER_BRIEFING_COPY = Object.freeze({
   rowLabel: '근거 카드 단계 보기',
   askAction: '이 부분 물어보기',
-  jumpBackLabel: '출발 시점으로',
+  jumpBackLabel: '출발 위치로',
   jumpBackTitle: '브리핑을 시작하기 전에 보던 자리로 돌아갑니다',
   closeLabel: '닫기',
   closeTitle: '브리핑과 현장 주석을 모두 닫습니다',
@@ -43,12 +45,12 @@ export const CANVAS_ANSWER_BRIEFING_COPY = Object.freeze({
       : `[브리핑 ${stepNumber}단계 · ${cardLabel}] 이 부분에 대해: `
   ),
   cardKindLabels: Object.freeze({
-    browser: '웹',
-    file: '파일',
-    memo: '메모',
-    chat: '대화',
-    terminal: '터미널',
-    card: '카드',
+    browser: CARD_KIND_LABELS.browser,
+    file: CARD_KIND_LABELS.file,
+    memo: CARD_KIND_LABELS.memo,
+    chat: CARD_KIND_LABELS.chat,
+    terminal: CARD_KIND_LABELS.terminal,
+    card: CARD_KIND_LABELS.card,
   }),
 });
 

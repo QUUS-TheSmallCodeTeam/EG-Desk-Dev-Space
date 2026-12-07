@@ -58,7 +58,7 @@ test('only the quiet record time and an unmeasured CPU or memory ring rest out o
 test('the states the surface writes: only a good record is "saved"; a failure and "nothing yet" are other states', () => {
   const saved = RecordStatus.nextRecordStatus(RecordStatus.RECORD_STATUS_INITIAL, { saved: true, at: 1_800_000_000_000 });
   assert.equal(RecordStatus.recordStatusView(saved).state, 'saved');
-  assert.match(RecordStatus.recordStatusView(saved).text, /^이 PC에 기록됨 \d\d:\d\d$/);
+  assert.match(RecordStatus.recordStatusView(saved).text, /^이 컴퓨터에 기록됨 \d\d:\d\d$/);
   const failed = RecordStatus.recordStatusView(RecordStatus.nextRecordStatus(saved, { saved: false }));
   assert.equal(failed.state, 'failed'); assert.equal(failed.retry, true); assert.equal(failed.text, '기록 실패');
   assert.equal(RecordStatus.recordStatusView(RecordStatus.RECORD_STATUS_INITIAL).state, 'none');

@@ -1553,7 +1553,7 @@ test('a second AbortError, any other failure, or a spent deadline is not retried
     const deadlineMs = Date.now() + (variant === 'deadline' ? 400 : 5000)
     await assert.rejects(o.browserToolObserve({}, {}, { deadlineMs }), variant === 'timeout' ? /timed out/ : /destroyed/)
     assert.equal(o.requests.length, variant === 'second-abort' ? 2 : 1, variant)
-    assert.equal(o.activity.at(-1), 'Browser 관찰 불가 · 다시 확인 필요', variant)
+    assert.equal(o.activity.at(-1), '브라우저 관찰 불가 · 다시 확인 필요', variant)
   }
   // No deadline (an internal caller) keeps the old single attempt.
   const o = observeFixture()

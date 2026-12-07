@@ -9,7 +9,7 @@ export const ONTO_CARD_TEXT = Object.freeze({
   unnamed: '이름 없는 항목',
   emptyGraph: '표시할 내용이 없습니다.',
   emptyPhase: '이 시점에는 기록이 없습니다',
-  mapLabel: '온톨로지 지도',
+  mapLabel: '기억 지도',
 });
 export const ONTO_OPEN_ATTR = 'data-egd-onto-open';
 export const ONTO_LOG_OPEN_ATTR = 'data-egd-onto-log-open';

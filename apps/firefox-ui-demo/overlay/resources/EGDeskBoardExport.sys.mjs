@@ -2,7 +2,7 @@
 // auth, or Desk mutation. All messages/notes are plain text for textContent.
 export { EXPORT_EXISTS_MESSAGE } from './EGDeskProfileTransferView.sys.mjs'
 const BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
-const SAVED_ONLY_NOTE = '저장된 Board만 내보냅니다. 미저장 변경은 포함하지 않습니다.'
+const SAVED_ONLY_NOTE = '저장된 보드만 내보냅니다. 미저장 변경은 포함하지 않습니다.'
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const freeze = value => {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
@@ -45,7 +45,7 @@ function exportPayload(packet) {
   const excluded = canvas.nodes.filter(node => node?.egdesk?.omitted === 'attachment').length
   const notes = [
     SAVED_ONLY_NOTE,
-    'Browser는 링크, 결과·메모는 텍스트, 일부 도형은 그룹·연결선으로 변환됩니다. 모든 Board 기능이 그대로 이동하지는 않습니다.',
+    '브라우저는 링크, 결과·메모는 텍스트, 일부 도형은 그룹·연결선으로 변환됩니다. 모든 보드 기능이 그대로 이동하지는 않습니다.',
     excluded ? `첨부·캡처 ${excluded}개의 원본은 제외하고 이름만 포함했습니다.` : '첨부·캡처 원본은 기본적으로 제외됩니다.',
   ]
   if (report.omitted.length) notes.push(`JSON Canvas에서 직접 표시되지 않는 항목 ${report.omitted.length}개가 있습니다. 변환 보고서를 확인하세요.`)
@@ -111,11 +111,11 @@ export function createEGDeskBoardExport({ request, saveText, onState = () => {} 
       const packet = await request(`/v1/boards/${encodeURIComponent(run.boardId)}/export?format=json-canvas`, { method: 'GET', signal: run.controller.signal })
       if (!current(run)) return
       if (packet?.code === 'BOARD_NOT_FOUND') {
-        finish(run, 'needs-save', 'BOARD_EXPORT_NEEDS_SAVE', '먼저 이 Board를 저장한 뒤 다시 내보내세요. 자동으로 저장하지 않습니다.'); return
+        finish(run, 'needs-save', 'BOARD_EXPORT_NEEDS_SAVE', '먼저 이 보드를 저장한 뒤 다시 내보내세요. 자동으로 저장하지 않습니다.'); return
       }
       let payload
       try { payload = exportPayload(packet) }
-      catch { finish(run, 'failed', 'BOARD_EXPORT_RESPONSE_INVALID', 'Board 변환 결과를 확인하지 못했습니다. 파일을 쓰지 않았습니다.'); return }
+      catch { finish(run, 'failed', 'BOARD_EXPORT_RESPONSE_INVALID', '보드 변환 결과를 확인하지 못했습니다. 파일을 쓰지 않았습니다.'); return }
       run.report = payload.report; run.notes = payload.notes
       publish(outcome(run, 'saving', null, '파일 저장 위치를 선택하세요.'))
       if (!current(run)) return
@@ -137,7 +137,7 @@ export function createEGDeskBoardExport({ request, saveText, onState = () => {} 
     } catch (error) {
       if (!current(run)) return
       if (!run.saveInvoked && error?.code === 'BOARD_NOT_FOUND') {
-        finish(run, 'needs-save', 'BOARD_EXPORT_NEEDS_SAVE', '먼저 이 Board를 저장한 뒤 다시 내보내세요. 자동으로 저장하지 않습니다.')
+        finish(run, 'needs-save', 'BOARD_EXPORT_NEEDS_SAVE', '먼저 이 보드를 저장한 뒤 다시 내보내세요. 자동으로 저장하지 않습니다.')
       } else {
         finish(run, run.writeStarted ? 'unknown' : 'failed', run.writeStarted ? 'BOARD_EXPORT_WRITE_UNCONFIRMED' : 'BOARD_EXPORT_FAILED',
           run.writeStarted ? '파일 쓰기 결과를 확인하지 못했습니다. 자동으로 다시 저장하지 않습니다.' : '내보내기를 완료하지 못했습니다. 자동으로 다시 시도하지 않습니다.')
@@ -152,11 +152,11 @@ export function createEGDeskBoardExport({ request, saveText, onState = () => {} 
       writeStarted: false, saveInvoked: false, finished: false, report: null, notes: [SAVED_ONLY_NOTE] }
     run.promise = new Promise(resolve => { run.resolve = resolve })
     active = run
-    if (!boardId || !BOARD_ID.test(boardId)) finish(run, 'failed', 'BOARD_EXPORT_INPUT', '내보낼 Board를 먼저 선택하세요.')
+    if (!boardId || !BOARD_ID.test(boardId)) finish(run, 'failed', 'BOARD_EXPORT_INPUT', '내보낼 보드를 먼저 선택하세요.')
     else if (projection.hasStoredBoard !== true) {
-      finish(run, 'needs-save', 'BOARD_EXPORT_NEEDS_SAVE', '먼저 이 Board를 저장한 뒤 다시 내보내세요. 자동으로 저장하지 않습니다.')
+      finish(run, 'needs-save', 'BOARD_EXPORT_NEEDS_SAVE', '먼저 이 보드를 저장한 뒤 다시 내보내세요. 자동으로 저장하지 않습니다.')
     } else {
-      publish(outcome(run, 'fetching', null, '저장된 Board를 변환하고 있습니다.'))
+      publish(outcome(run, 'fetching', null, '저장된 보드를 변환하고 있습니다.'))
       void perform(run)
     }
     return run.promise

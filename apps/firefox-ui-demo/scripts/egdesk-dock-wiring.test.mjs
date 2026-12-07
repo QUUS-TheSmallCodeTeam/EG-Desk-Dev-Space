@@ -85,11 +85,11 @@ test('with nothing selected the close button reads inactive, and says what it wi
   const dock = dockHarness();
   dock.syncDockState();
   assert.equal(dock.close.getAttribute('aria-disabled'), 'true');
-  assert.equal(dock.close.title, '선택한 창 닫기 · 선택한 창이 없습니다');
+  assert.equal(dock.close.title, '선택한 카드 닫기 · 선택한 카드가 없습니다');
   dock.setSelection([{ window: true }, { window: true }, { window: false }]);
   dock.syncDockState();
   assert.equal(dock.close.getAttribute('aria-disabled'), 'false');
-  assert.equal(dock.close.title, '선택한 창 2개 닫기 · 표식 1개 지우기');
+  assert.equal(dock.close.title, '선택한 카드 2개 닫기 · 표식 1개 지우기');
   assert.equal(dock.close.getAttribute('aria-label'), dock.close.title);
 });
 
@@ -144,7 +144,7 @@ test('a hidden mark never stays selected, while selected windows do', () => {
   assert.deepEqual(dock.calls, [], 'nothing is hidden, so the selection is left alone');
   dock.setDockAnnotationsHidden(true);
   assert.deepEqual(dock.calls, [['keep-selected', 1, null]], 'the shape and the memo leave the selection, the window stays');
-  assert.equal(dock.close.title, '선택한 창 닫기');
+  assert.equal(dock.close.title, '선택한 카드 닫기');
   // A later drag selection sweeps over the place where a hidden shape sits.
   dock.setSelection([{ window: false }]);
   dock.dropHiddenDockSelection();

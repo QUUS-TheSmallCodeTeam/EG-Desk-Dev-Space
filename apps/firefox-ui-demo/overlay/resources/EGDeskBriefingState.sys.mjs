@@ -48,8 +48,8 @@ export function briefingAnnotationLabel(target, resolved = null, index = 0) {
   return { name: summary || `표식 묶음 ${index + 1}`, rangeText: '표식 묶음' };
 }
 export function briefingRegionLabel(target, index = 0) {
-  const label = typeof target?.label === 'string' && target.label.trim() ? target.label.trim() : `Canvas 영역 ${index + 1}`;
-  return { name: label, rangeText: 'Canvas 영역' };
+  const label = typeof target?.label === 'string' && target.label.trim() ? target.label.trim() : `캔버스 영역 ${index + 1}`;
+  return { name: label, rangeText: '캔버스 영역' };
 }
 
 function validStepTargets(step) {
@@ -92,7 +92,7 @@ export function briefingRequestOffer(thread, message, { claudePublish = false } 
   if (!excerpt) return null;
   return {
     label: BRIEFING_REQUEST_LABEL, title: '이 답변을 단계별로 따라볼 브리핑을 Agent에게 요청하는 초안을 입력칸에 넣습니다 (전송하지 않음)',
-    text: `[브리핑 요청] 이 답변("${excerpt}")을 Canvas에서 단계별로 따라볼 수 있게 답변 브리핑으로 게시해 주세요. 단계마다 근거 자료나 Canvas 영역을 대상으로 지정해 주세요.`,
+    text: `[브리핑 요청] 이 답변("${excerpt}")을 캔버스에서 단계별로 따라볼 수 있게 답변 브리핑으로 게시해 주세요. 단계마다 근거 자료나 캔버스 영역을 대상으로 지정해 주세요.`,
   };
 }
 
@@ -189,7 +189,7 @@ export function briefingCommentRow(comment, { targetText = '' } = {}) {
     collapsed: resolved,
     edited: Number.isSafeInteger(comment?.revision) && comment.revision > 1, editedLabel: '수정됨',
     editLabel: '편집', editTitle: `${title} 편집`, deleteLabel: '삭제', deleteTitle: `${title} 삭제`,
-    excludeLabel: '초안에서 빼기', excludeTitle: `${title}을 Chat 초안에서 빼기`,
+    excludeLabel: '초안에서 빼기', excludeTitle: `${title}을 대화 초안에서 빼기`,
   };
 }
 export const commentRevision = comment => Number.isSafeInteger(comment?.revision) && comment.revision > 0 ? comment.revision : 1;
@@ -208,7 +208,7 @@ export function resolveBriefingTargets(step, { references = [], artifacts = [], 
       let found = null;
       try { found = annotations.annotationTarget(target.annotationSetId); } catch { found = null; }
       if (!found || found.setId !== target.annotationSetId) {
-        return { target, status: 'missing', annotationMissing: true, reason: '표식 묶음을 찾을 수 없습니다. 지워졌거나 대상 창이 닫혔습니다.' };
+        return { target, status: 'missing', annotationMissing: true, reason: '표식 묶음을 찾을 수 없습니다. 지워졌거나 대상 카드가 닫혔습니다.' };
       }
       const rect = found.rect;
       if (!finiteRect(rect)) return { target, annotation: found, status: 'missing', annotationMissing: true, reason: '표식 묶음의 위치를 찾을 수 없습니다.' };
@@ -217,7 +217,7 @@ export function resolveBriefingTargets(step, { references = [], artifacts = [], 
     if (kind === 'canvasRect') {
       const rect = target.canvasRect;
       if (!finiteRect(rect) || ['sourceId', 'artifactId', 'viewId', 'range'].some(key => Object.hasOwn(target, key))) {
-        return { target, status: 'unsupported', reason: 'Canvas 영역을 확인할 수 없습니다.' };
+        return { target, status: 'unsupported', reason: '캔버스 영역을 확인할 수 없습니다.' };
       }
       return { target, status: 'available', region: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
     }
@@ -231,7 +231,7 @@ export function resolveBriefingTargets(step, { references = [], artifacts = [], 
       // Canvas evidence views bind the immutable sourceId/hash. The original
       // browser viewId is only a Live-link hint, never a substitute for evidence.
       const view = views.find(item => item.evidenceKey === evidenceKey && item.sourceId === reference.sourceId && item.hash === reference.hash);
-      if (!view) return { target, reference, status: 'missing', reason: '당시 입력을 기록에서 확인하거나 Canvas 근거로 열 수 있습니다.' };
+      if (!view) return { target, reference, status: 'missing', reason: '당시 입력을 기록에서 확인하거나 캔버스 근거로 열 수 있습니다.' };
       if (!view.sourceMatches || !view.revisionMatches) return { target, reference, status: 'stale', reason: '현재 보기와 당시 입력의 일치를 확인할 수 없습니다.' };
       return { target, reference, view, status: 'available' };
     }
@@ -663,7 +663,7 @@ export function createBriefingComments({ session, record, request, current, incl
       if (!included(row)) include(row, origin);
       record.draftErrors ||= {}; delete record.draftErrors[id];
       phase = record.attempt?.phase === 'unknown' ? 'unknown' : 'included';
-      message = `의견 #${row.seq}을 Chat 초안에 포함했습니다. 아직 전송하지 않았습니다.`
+      message = `의견 #${row.seq}을 대화 초안에 포함했습니다. 아직 전송하지 않았습니다.`
         + (phase === 'unknown' ? ' 별도 저장 요청의 저장 여부는 아직 미확정입니다.' : '');
       notify(); return true;
     } catch (error) {
@@ -689,7 +689,7 @@ export function createBriefingComments({ session, record, request, current, incl
         merge(rows); listState = 'ready';
         if (saved && attempt.phase === 'unknown') {
           attempt.phase = 'saved'; attempt.receipt = saved; attempt.recovered = true;
-          phase = 'saved'; message = `의견 #${saved.seq} 저장을 확인했습니다. 아래에서 Chat 초안에 포함할 수 있습니다.`;
+          phase = 'saved'; message = `의견 #${saved.seq} 저장을 확인했습니다. 아래에서 대화 초안에 포함할 수 있습니다.`;
         } else if (attempt?.phase === 'unknown') {
           phase = 'unknown'; message = unknownMessage;
         }
@@ -714,7 +714,7 @@ export function createBriefingComments({ session, record, request, current, incl
       merge([saved]); attempt.receipt = saved; attempt.phase = 'saved';
       if (recoveryOnly) {
         attempt.recovered = true; phase = 'saved';
-        message = `의견 #${saved.seq} 저장을 확인했습니다. 아래 의견 행에서 Chat 초안에 포함할 수 있습니다.`;
+        message = `의견 #${saved.seq} 저장을 확인했습니다. 아래 의견 행에서 대화 초안에 포함할 수 있습니다.`;
         notify(); return true;
       }
       return attach(saved.id);
@@ -756,7 +756,7 @@ export function createBriefingComments({ session, record, request, current, incl
     const sameAttempt = prior?.body.text === cleaned && prior.editRevision === (record.editRevision || 0);
     if (sameAttempt && (prior.recovered || prior.retryBlocked)) {
       phase = prior.phase;
-      message = prior.receipt ? `의견 #${prior.receipt.seq}은 저장되어 있습니다. 아래 의견 행에서 Chat 초안에 포함해 주세요.`
+      message = prior.receipt ? `의견 #${prior.receipt.seq}은 저장되어 있습니다. 아래 의견 행에서 대화 초안에 포함해 주세요.`
         : '이전 저장 요청은 거절되었습니다. 입력과 원래 대화 연결을 확인해 주세요.';
       notify(); return false;
     }
@@ -795,8 +795,8 @@ export function createBriefingComments({ session, record, request, current, incl
       if (wasIncluded && typeof exclude === 'function') { try { excluded = exclude(row, origin) !== false; } catch {} }
       phase = 'idle';
       message = kind === 'edit'
-        ? `의견 #${row.seq}을 고쳤습니다.` + (wasIncluded ? excluded ? ' Chat 초안의 수정 전 의견은 뺐습니다. 다시 포함할 수 있습니다.' : ' Chat 초안에는 수정 전 의견이 남아 있습니다.' : '')
-        : `의견 #${row.seq}을 삭제했습니다.` + (wasIncluded ? excluded ? ' Chat 초안에서도 뺐습니다.' : ' Chat 초안에는 아직 남아 있습니다.' : '');
+        ? `의견 #${row.seq}을 고쳤습니다.` + (wasIncluded ? excluded ? ' 대화 초안의 수정 전 의견은 뺐습니다. 다시 포함할 수 있습니다.' : ' 대화 초안에는 수정 전 의견이 남아 있습니다.' : '')
+        : `의견 #${row.seq}을 삭제했습니다.` + (wasIncluded ? excluded ? ' 대화 초안에서도 뺐습니다.' : ' 대화 초안에는 아직 남아 있습니다.' : '');
       return true;
     } catch (error) {
       if (!live()) return false;
@@ -837,7 +837,7 @@ export function createBriefingComments({ session, record, request, current, incl
     let done = false;
     try { done = exclude(row, origin) !== false; } catch {}
     phase = 'idle';
-    message = done ? `의견 #${row.seq}을 Chat 초안에서 뺐습니다. 저장된 의견은 그대로입니다.` : `의견 #${row.seq}을 Chat 초안에서 빼지 못했습니다. 초안을 직접 확인해 주세요.`;
+    message = done ? `의견 #${row.seq}을 대화 초안에서 뺐습니다. 저장된 의견은 그대로입니다.` : `의견 #${row.seq}을 대화 초안에서 빼지 못했습니다. 초안을 직접 확인해 주세요.`;
     notify(); return done;
   };
   // Throw away the comment being written (and an unconfirmed or refused save

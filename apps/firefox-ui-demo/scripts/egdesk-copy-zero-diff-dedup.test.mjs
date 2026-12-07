@@ -579,7 +579,9 @@ test('cross-commit zero-diff proof against e0311904: all deduplicated constants 
     const baseOut = await exerciseAllViews(baseMods);
     const curOut = await exerciseAllViews(curMods);
 
-    // Apply exact Z-C5 (D1/D4/D5 Option A) deltas onto baseOut so every non-Z-C5 byte stays strictly locked.
+    // Apply exact Z-C5 (D1/D4/D5 Option A) and Z-C5b (D2/D3 Option A) deltas onto baseOut so every other byte stays strictly locked.
+    baseOut.i1_placeTopicText.groupLabel = '이 보드의 주제';
+    baseOut.i1_placeTopicText.chipHint = '기억 지도에서 열기';
     baseOut.i2_fileViewAnnounce = '프로젝트를 연결할 보드를 먼저 선택해 주세요.';
     baseOut.i2_fileViewTitle = '프로젝트를 연결할 보드를 먼저 선택해 주세요.';
     baseOut.i2_fileCardNotice = '프로젝트를 연결할 보드를 먼저 선택해 주세요.';
@@ -596,10 +598,24 @@ test('cross-commit zero-diff proof against e0311904: all deduplicated constants 
       actionErrorText: 'Antigravity 상태를 바꾸지 못했습니다.',
       contextUnsupported: '현재 Antigravity 연결에서는 선택한 자료를 사용할 수 없어 보내지 않았습니다. 자료를 제외한 뒤 다시 보내 주세요.',
     });
-    baseOut.i5_debugInspectorCopy.ontology.heading = '세계 · 온톨로지 디버그';
+    Object.assign(baseOut.i5_debugInspectorCopy, {
+      drawerTitle: '진단 서랍',
+      drawerAriaLabel: '진단 서랍',
+      tablistAriaLabel: '진단 탭',
+      triggerLabel: '진단',
+      triggerTitle: '진단 서랍 열기 (Alt+Shift+D)',
+      triggerAriaLabel: '진단 서랍 열기',
+      openFromDetailLabel: '진단 서랍에서 보기',
+      closeAriaLabel: '진단 서랍 닫기',
+    });
+    baseOut.i5_debugInspectorCopy.tabs.ontology = '온톨로지 진단';
+    baseOut.i5_debugInspectorCopy.ontology.heading = '온톨로지 진단';
+    baseOut.i5_debugInspectorCopy.ontology.openOntologyCard = '기억 지도 카드 열기';
+    baseOut.i5_debugInspectorCopy.ontology.mapV2Unavailable = '열린 기억 지도 그래프가 아직 없습니다. 기억 지도 카드를 열면 Map V2 표·린트·변경 로그·되돌리기가 여기에 연결됩니다.';
     baseOut.i5_debugInspectorCopy.context.heading = '실행 맥락 · 결정 트레이스';
-    baseOut.i5_debugInspectorCopy.context.roomLabel = '현재 대화 · Board';
+    baseOut.i5_debugInspectorCopy.context.roomLabel = '현재 대화 · 보드';
     baseOut.i5_debugInspectorCopy.context.excludedHeading = '제외 · 누락된 항목';
+    baseOut.i5_debugInspectorCopy.context.kinds.board = '보드';
     baseOut.i5_debugInspectorCopy.context.kinds.memory = '기억 · 온톨로지';
     baseOut.i5_debugInspectorCopy.context.reasons.interactBlocked = '읽기 전용 MCP 정책으로 쓰기·조작 권한 차단됨';
     baseOut.i5_debugInspectorCopy.runtime.enginesHeading = '대화 엔진 · 상주 세션';
@@ -607,6 +623,7 @@ test('cross-commit zero-diff proof against e0311904: all deduplicated constants 
     baseOut.i5_debugInspectorCopy.runtime.mcpLabels.liveOpaqueBlocked = '민감·불투명 차단';
     baseOut.i5_debugInspectorCopy.diagnostics.heading = '복구 · 브리지 진단';
     baseOut.i5_debugInspectorCopy.diagnostics.connectionHeading = '브리지 연결 · 스키마';
+    baseOut.i5_debugInspectorCopy.diagnostics.labels.deskStorage = '책상 저장소';
     baseOut.i5_debugInspectorCopy.diagnostics.errorKinds = { reset: '연결 끊김 (ECONNRESET)', timeout: '응답 시간 초과 (ETIMEDOUT)', timedOut: '응답 시간 초과 (timed out)' };
     baseOut.i5_debugInspectorCopy.diagnostics.recoveryHeading = '최근 복구 · 오류 요약';
 

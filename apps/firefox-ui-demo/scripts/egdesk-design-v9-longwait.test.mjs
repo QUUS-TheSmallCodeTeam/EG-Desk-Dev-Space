@@ -37,7 +37,7 @@ test('audit: the facts each wait kind already has, and the stop paths that exist
   assert.match(js, /const stopBrowser = \(\) => \{[\s\S]{0,200}xulBrowser\.stop\(\)/);
   // Ontology window: the graph fetch aborts itself after 8 seconds and shows a fixed sentence while loading (no facts, no stop)
   assert.match(onto, /const timer = setTimeout\(\(\) => controller\.abort\(\), 8000\);/);
-  assert.match(onto, /loadingGraph: '온톨로지 그래프를 불러오는 중…',/);
+  assert.match(onto, /loadingGraph: '기억 지도를 불러오는 중…',/);
   assert.match(onto, /egd-ontology-loading' \}, ONTOLOGY_SURFACE_COPY\.loadingGraph/);
   // Terminal card: a typed command is the shell's own business, the card only knows the session state; a saved check knows its command text and has no cancel the card can reach
   assert.match(term, /sessionText = el\('span', \{ class: 'egd-terminal-session'/);
@@ -187,7 +187,8 @@ test('no layout shift: the line is an absolute overlay on the card edge; no size
 
 // ---- (7) static off-identity through git show
 test('static off-identity: the lane commit minus its own block, section and hook lines is the base text', t => {
-  const lane = git(['log', '--format=%H', '--', 'scripts/egdesk-design-v9-longwait.test.mjs'])?.trim().split('\n').filter(Boolean)[0];
+  // Pin the LONGWAIT lane commit (e0fa1ba4) so later copy commits updating this test file do not shift the static off-identity baseline.
+  const lane = 'e0fa1ba4';
   if (!lane || !show(BASE, REL.css) || !show(lane, REL.css)) return t.skip('base or lane commit not in this checkout');
   const strip1 = (text, from, to) => text.replace(text.slice(text.indexOf(from), text.indexOf(to) + to.length) + '\n', '');
   const L = Object.fromEntries(Object.entries(REL).map(([k, rel]) => [k, show(lane, rel)])), B = Object.fromEntries(Object.entries(REL).map(([k, rel]) => [k, show(BASE, rel)]));

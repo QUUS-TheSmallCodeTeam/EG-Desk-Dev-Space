@@ -14,7 +14,7 @@
 import { withRo } from './EGDeskPlaceNav.sys.mjs';
 
 const nameOrder = new Intl.Collator('ko', { numeric: true, sensitivity: 'base' });
-const titleOf = entry => typeof entry?.title === 'string' && entry.title.trim() ? entry.title.trim() : 'Board';
+const titleOf = entry => typeof entry?.title === 'string' && entry.title.trim() ? entry.title.trim() : '보드';
 const countOf = value => Math.max(0, Math.round(Number(value) || 0));
 
 // Rows of the rail's saved Board list.
@@ -36,10 +36,10 @@ function flatBoardRailRows(entries, { openBoardIds = [], activeBoardId = null } 
         open: isOpen,
         count,
         dirty: isOpen && !!entry.dirty,
-        ariaLabel: current ? `Board ${label}, 지금 작업 중` : isOpen ? `Board ${withRo(label)} 이동` : `Board ${label} 열기`,
+        ariaLabel: current ? `보드 ${label}, 지금 작업 중` : isOpen ? `보드 ${withRo(label)} 이동` : `보드 ${label} 열기`,
         tooltip: [
           label,
-          current ? '지금 작업 중' : isOpen ? 'Canvas에 열려 있음' : null,
+          current ? '지금 작업 중' : isOpen ? '캔버스에 열려 있음' : null,
           isOpen && entry.dirty ? '저장 안 됨' : null,
           `항목 ${count}개`,
         ].filter(Boolean).join(' · '),
@@ -82,7 +82,7 @@ export function boardRailRows(entries, options = {}) {
     if (depth > 0) {
       const text = path.join(PATH_SEPARATOR);
       next.path = text;
-      next.ariaLabel = row.current ? `Board ${text}, 지금 작업 중` : row.open ? `Board ${withRo(text)} 이동` : `Board ${text} 열기`;
+      next.ariaLabel = row.current ? `보드 ${text}, 지금 작업 중` : row.open ? `보드 ${withRo(text)} 이동` : `보드 ${text} 열기`;
       next.tooltip = text + row.tooltip.slice(row.label.length);
     }
     out.push(next);
@@ -115,9 +115,9 @@ export function railFocusIndex({ key, index, count } = {}) {
 //   filter-empty — Boards exist, the chosen filter has none
 export const BOARD_LIST_EMPTY_COPY = Object.freeze({
   noMatch: '검색 결과가 없습니다',
-  noneSaved: '저장한 Board가 없습니다',
-  closedEmpty: '닫은 Board가 없습니다',
-  recentEmpty: '최근에 쓴 Board가 없습니다',
+  noneSaved: '저장한 보드가 없습니다',
+  closedEmpty: '닫은 보드가 없습니다',
+  recentEmpty: '최근에 쓴 보드가 없습니다',
 });
 
 export function boardListEmptyState({ total = 0, query = '', filter = 'all', canImport = false } = {}) {
@@ -137,8 +137,8 @@ export function emptyCanvasHint({ cards = 0, shapes = 0, boards = 0, savedBoards
     visible: countOf(cards) + countOf(shapes) + countOf(boards) === 0,
     cues: [
       { id: 'search', direction: 'up', text: `${shortcut} 검색 또는 AI에게 요청` },
-      { id: 'board', direction: 'left', text: countOf(savedBoards) > 0 ? '왼쪽에서 저장한 Board 열기' : '왼쪽 +에서 새 Board 만들기' },
-      { id: 'dock', direction: 'down', text: '아래 Dock에서 채팅과 창 열기' },
+      { id: 'board', direction: 'left', text: countOf(savedBoards) > 0 ? '왼쪽에서 저장한 보드 열기' : '왼쪽 +에서 새 보드 만들기' },
+      { id: 'dock', direction: 'down', text: '아래 Dock에서 대화와 카드 열기' },
     ],
   };
 }

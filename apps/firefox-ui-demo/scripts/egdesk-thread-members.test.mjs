@@ -327,7 +327,7 @@ test('B01·B02 화면: 멤버 줄이 얼굴·이름·상태 점으로 그려지�
   assert.equal(menu.props['aria-label'], '멤버 3 멤버 관리');
   const items = managing.all(menu).filter(node => node.tag === 'button');
   assert.deepEqual(items.map(item => [managing.textOf(item), item.props.role, item.props['aria-checked'] ?? null]),
-    [['관리자', 'menuitemradio', 'false'], ['멤버', 'menuitemradio', 'true'], ['Board Thread에서 제거', 'menuitem', null]]);
+    [['관리자', 'menuitemradio', 'false'], ['멤버', 'menuitemradio', 'true'], ['보드 스레드에서 제거', 'menuitem', null]]);
   assert.equal(managing.byTestId('chat-thread-member')[2].props['aria-expanded'], 'true');
   managing.fire(items[0], 'click');
   managing.fire(items[2], 'click');

@@ -55,7 +55,7 @@ test('late capability swaps only the SVG and restores the exact original on with
   w.cap(true); const next = button.firstElementChild;
   assert.equal(w.state.codex.boardOpenIconUi, true); assert.deepEqual(paths(next), paths(w.icon('boardOpen')));
   w.cap(true); assert.equal(button.firstElementChild, next); assert.equal(w.button(), button);
-  assert.equal(button.attrs.title, '저장된 Board 열기'); assert.equal(button.attrs['aria-label'], button.attrs.title);
+  assert.equal(button.attrs.title, '저장된 보드 열기'); assert.equal(button.attrs['aria-label'], button.attrs.title);
   button.attrs.onclick({ stopPropagation() {} }); assert.equal(w.clicks(), 1);
   w.cap(undefined); assert.equal(w.state.codex.boardOpenIconUi, false); assert.equal(button.firstElementChild, original);
   assert.equal(w.history().firstElementChild, history);

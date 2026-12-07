@@ -1191,7 +1191,7 @@ test('IDE entry verifies the selected Board project and opens a File without com
   assert.equal(result.cardId, card.id);
   assert.deepEqual(card._fileRecord.project, { boardId: 'board-a', projectId: 'project-a' });
   assert.equal(card._fileView.snapshot().rootId, 'root-a');
-  assert.equal(card.getAttribute('aria-label'), '파일 작업 창');
+  assert.equal(card.getAttribute('aria-label'), '파일 카드');
   assert.deepEqual(h.calls.filter(call => call[0] === 'open'), [['open', 'board-a'], ['open', 'board-a']],
     'the same Board is verified before and after the new view is ready');
   assert.equal(h.pickerCalls(), 0); assert.deepEqual(h.runs, []); assert.deepEqual(h.terminalOptions, []);
@@ -1493,7 +1493,7 @@ test('File Card header gives long titles only the remaining width and keeps its 
   const title = card.querySelector('.egd-file-card-title'), badge = card.querySelector('.egd-file-card-state');
   assert.equal(title.textContent, longTitle); assert.equal(title.title, longTitle, 'full Board name remains available without visual clipping of other header items');
   assert.equal(badge.textContent, '파일'); assert.equal(badge.getAttribute('role'), 'status'); assert.equal(badge.hidden, false);
-  assert.equal(card.querySelector('.egd-file-chat-attach').textContent, 'Chat에 첨부');
+  assert.equal(card.querySelector('.egd-file-chat-attach').textContent, '대화에 첨부');
   assert.equal(card.querySelector('.egd-file-chat-attach').hidden, false);
   assert.equal(h.pickerCalls(), 0); assert.equal(h.runs.length, 0);
 });

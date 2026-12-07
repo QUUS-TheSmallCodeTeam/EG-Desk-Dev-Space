@@ -353,15 +353,15 @@ test('minimap search: Boards first, each top to bottom, case-insensitive, all ro
 });
 
 test('minimap rows say what kind of target they are, in the words the Desk uses', () => {
-  assert.equal(minimapRowKindLabel({ kind: 'board' }), 'Board');
-  assert.equal(minimapRowKindLabel({ kind: 'board', current: true }), '현재 Board');
+  assert.equal(minimapRowKindLabel({ kind: 'board' }), '보드');
+  assert.equal(minimapRowKindLabel({ kind: 'board', current: true }), '현재 보드');
   assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: 'browser' }), '브라우저');
   assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: 'chat', current: true }), '활성 대화');
   assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: 'input-evidence' }), '자료');
-  assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: null }), '화면', 'an unknown kind stays a plain 화면');
-  assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: 'constructor' }), '화면', 'prototype names are not labels');
-  assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: 'nope', current: true }), '활성 화면');
-  assert.equal(minimapRowKindLabel(), '화면');
+  assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: null }), '카드', 'an unknown kind stays a plain 카드');
+  assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: 'constructor' }), '카드', 'prototype names are not labels');
+  assert.equal(minimapRowKindLabel({ kind: 'view', viewKind: 'nope', current: true }), '활성 카드');
+  assert.equal(minimapRowKindLabel(), '카드');
 });
 
 test('minimap focus: the camera stays when the target is fully in view, else centres it without zooming in', () => {

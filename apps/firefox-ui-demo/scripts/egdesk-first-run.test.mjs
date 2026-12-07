@@ -103,8 +103,8 @@ test('the start page uses the approved light-dark pairs of the surface tokens', 
 });
 
 test('the start page has a Desk 시작 button that stays hidden until the Desk says it is available', () => {
-  assert.match(startPage, /<button id="start-desk" type="button">Desk 시작<\/button>/);
-  assert.match(startPage, /자료와 도구를 펼치려면 Desk 시작을 누르세요\. 열어 둔 웹페이지는 그대로 남습니다\./);
+  assert.match(startPage, /<button id="start-desk" type="button">책상 시작<\/button>/);
+  assert.match(startPage, /자료와 도구를 펼치려면 책상 시작을 누르세요\. 열어 둔 웹페이지는 그대로 남습니다\./);
   assert.match(startPage, /트랙패드에서 축소해도 같은 페이지가 카드로 보입니다/);
   assert.match(startPage, /:root:not\(\[data-desk-entry="available"\]\) \.desk-entry \{ display: none; \}/);
   assert.match(startPage, /#start-desk:hover/);
@@ -238,9 +238,9 @@ test('first run puts a labelled Desk button on the Browser header and Desk 시�
   const button = h.toolbar.querySelector('.egd-first-run-desk');
   assert.ok(button, 'the header gets a Desk button');
   assert.equal(button.attributes.type, 'button');
-  assert.equal(button.attributes.title, 'Desk 시작 — 열어 둔 웹페이지는 그대로 남습니다');
+  assert.equal(button.attributes.title, '책상 시작 · 열어 둔 웹페이지는 그대로 남습니다');
   assert.equal(button.dataset.testid, 'first-run-desk-entry');
-  assert.deepEqual(button.children.map(child => child.icon || child.children[0]?.text), ['desk', 'Desk']);
+  assert.deepEqual(button.children.map(child => child.icon || child.children[0]?.text), ['desk', '책상']);
   assert.equal(h.startDoc.documentElement.attributes['data-desk-entry'], 'available');
   assert.equal(h.otherDoc.documentElement.attributes['data-desk-entry'], undefined, 'another Browser showing the start page gets no button');
   assert.equal(h.webDoc.documentElement.attributes['data-desk-entry'], undefined, 'a web page is never marked');

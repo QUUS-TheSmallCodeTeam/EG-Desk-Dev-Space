@@ -198,25 +198,46 @@ test('8: screen: with an inherited project the chip and its panel button are gon
   const none = { status: 'ready', value: { status: 'none', source: null, project: null } }
   const unavailable = { status: 'ready', value: { status: 'unavailable', source: 'room', project: null } }
   const picked = { boardId: 'b1', projectId: 'p1', rootId: 'r1', title: 'logistics-app', displayPath: '/Users/someone/logistics-app' }
+  // Z-C5b D2/D3 Option A localized Board 상속 -> 보드 상속 in buildChatRequestProjectControl since BASE.
+  const baseControlBlock = block(baseSurface, '  function buildChatRequestProjectControl(thread, bridge) {')
+  assert.ok(baseControlBlock.includes("source === 'board' ? 'Board 상속'"))
+  const expectedBaseSurface = baseSurface.replace(baseControlBlock, baseControlBlock.replace("source === 'board' ? 'Board 상속'", "source === 'board' ? '보드 상속'"))
   for (const [room, target] of [[none, null], [unavailable, null], [{ status: 'loading', value: null }, null], [connected('board'), picked]]) {
-    assert.deepEqual(projectControl(surface, { runProjectTalkUi: true, room, target }), projectControl(baseSurface, { runProjectTalkUi: undefined, room, target }))
+    assert.deepEqual(projectControl(surface, { runProjectTalkUi: true, room, target }), projectControl(expectedBaseSurface, { runProjectTalkUi: undefined, room, target }))
     assert.ok(testids(projectControl(surface, { runProjectTalkUi: true, room, target })).includes('chat-project-open'))
   }
   // flag off (no capability): the same tree as the base commit's code for every state
   for (const room of [connected('board'), connected('room'), none, unavailable, null]) {
-    for (const flag of [undefined, false]) assert.deepEqual(projectControl(surface, { runProjectTalkUi: flag, room }), projectControl(baseSurface, { runProjectTalkUi: undefined, room }))
+    for (const flag of [undefined, false]) assert.deepEqual(projectControl(surface, { runProjectTalkUi: flag, room }), projectControl(expectedBaseSurface, { runProjectTalkUi: undefined, room }))
   }
 })
 
 test('9: screen: the send block is the base commit\'s code, byte for byte; sendMessage only gained its registered guarded lines', { skip: baseSkip }, () => {
-  for (const head of ['  function chatRoomProjectSendBlock(thread) {', '  function chatRequestProjectCandidates() {']) assert.equal(block(surface, head), block(baseSurface, head))
+  assert.equal(block(surface, '  function chatRoomProjectSendBlock(thread) {'), block(baseSurface, '  function chatRoomProjectSendBlock(thread) {'))
+  // Z-C5b D2/D3 Option A localized fallback 'Board' -> '보드' in chatRequestProjectCandidates since BASE.
+  const candBlock = block(surface, '  function chatRequestProjectCandidates() {')
+  const baseCandBlock = block(baseSurface, '  function chatRequestProjectCandidates() {')
+  assert.equal(candBlock, baseCandBlock.replaceAll("|| 'Board'", "|| '보드'"))
   const guard = "        if (state.codex.runProjectTalkUi === true && options.runProjectTalkDone !== true && typeof this?.runProjectTalkSend === 'function') return this.runProjectTalkSend(options);\n"
   // S10 decides once from the submitted draft, then strips native-only fields before dispatch.
   const plan = "        if (engineId === 'antigravity' && antigravityLiveDraft(selectedInputs, submittedDraft.briefingInputs.length)) token.antigravityLiveSend = true;\n", finish = "          if (token.antigravityLiveSend === true) omitAntigravityLiveContext(chatRequest);\n"
   const send = block(surface, '      async sendMessage(options = {}) {')
   assert.ok(send.includes("        const selectedInputs = submittedDraft.inputSources;\n" + plan))
   assert.ok(send.includes(finish + "          receiptWatch = createAcceptedReceiptWatch(activeThread.id"))
-  assert.equal(send.replace(guard, '').replace(plan, '').replace(finish, ''), block(baseSurface, '      async sendMessage(options = {}) {'))
+  // Z-C5b D2/D3 Option A localized four error strings in sendMessage since BASE.
+  const copyPairs = [
+    ['선택한 Browser 조작 권한이 만료됐습니다. 현재 Browser에서 다시 선택해 주세요.', '선택한 브라우저 조작 권한이 만료됐습니다. 현재 브라우저에서 다시 선택해 주세요.'],
+    ['선택한 Browser 연결이 바뀌었습니다. Browser를 다시 선택한 뒤 전송해 주세요.', '선택한 브라우저 연결이 바뀌었습니다. 브라우저를 다시 선택한 뒤 전송해 주세요.'],
+    ['이 대화는 Browser 조작 도구가 등록되기 전에 만들어졌습니다. 기존 기록과 초안은 유지됩니다. 새 Chat을 만든 뒤 Browser에서 이번 실행의 조작 대상을 다시 선택해 주세요.', '이 대화는 브라우저 조작 도구가 등록되기 전에 만들어졌습니다. 기존 기록과 초안은 유지됩니다. 새 대화를 만든 뒤 브라우저에서 이번 실행의 조작 대상을 다시 선택해 주세요.'],
+    ['실행 프로젝트 연결이 바뀌었거나 사용할 수 없습니다. 프로젝트 상세에서 Board와 전체 위치를 다시 확인하세요. 자동으로 다른 폴더에서 실행하지 않습니다.', '실행 프로젝트 연결이 바뀌었거나 사용할 수 없습니다. 프로젝트 상세에서 보드와 전체 위치를 다시 확인하세요. 자동으로 다른 폴더에서 실행하지 않습니다.'],
+  ]
+  let expectedSend = block(baseSurface, '      async sendMessage(options = {}) {')
+  for (const [oldCopy, newCopy] of copyPairs) {
+    assert.ok(send.includes(newCopy), newCopy)
+    assert.ok(expectedSend.includes(oldCopy), oldCopy)
+    expectedSend = expectedSend.replace(oldCopy, newCopy)
+  }
+  assert.equal(send.replace(guard, '').replace(plan, '').replace(finish, ''), expectedSend)
   assert.equal(surface.split('실행 프로젝트 확인 필요').length, baseSurface.split('실행 프로젝트 확인 필요').length)
   // the new screen state is read only behind the capability
   assert.equal(surface.split('runProjectTalkUi === true').length - 1, 4); assert.equal(baseSurface.includes('runProjectTalk'), false)

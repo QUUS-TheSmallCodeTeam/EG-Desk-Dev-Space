@@ -21,7 +21,7 @@ test('a successful write shows its own clock time, quietly', () => {
   const saved = nextRecordStatus(RECORD_STATUS_INITIAL, { saved: true, at: at(10, 34, 2) });
   assert.deepEqual(saved, { savedAt: at(10, 34, 2), failed: false });
   assert.deepEqual(recordStatusView(saved), {
-    state: 'saved', hidden: false, text: '이 PC에 기록됨 10:34', title: '이 PC에 기록됨 10:34:02', retry: false,
+    state: 'saved', hidden: false, text: '이 컴퓨터에 기록됨 10:34', title: '이 컴퓨터에 기록됨 10:34:02', retry: false,
   });
   assert.equal(recordClock(at(9, 5, 7)), '09:05');
   assert.equal(recordClock(at(0, 0, 0), { seconds: true }), '00:00:00');
@@ -34,10 +34,10 @@ test('a failed write keeps the last good time and offers [다시 기록]; the ne
   assert.deepEqual(failed, { savedAt: at(10, 34), failed: true }, 'a failure never moves the recorded time');
   assert.deepEqual(recordStatusView(failed), {
     state: 'failed', hidden: false, text: '기록 실패', retry: true,
-    title: '이 PC에 기록하지 못했습니다. 마지막 기록 10:34:00',
+    title: '이 컴퓨터에 기록하지 못했습니다. 마지막 기록 10:34:00',
   });
   const neverSaved = nextRecordStatus(RECORD_STATUS_INITIAL, { saved: false, at: at(10, 40) });
-  assert.equal(recordStatusView(neverSaved).title, '이 PC에 기록하지 못했습니다.');
+  assert.equal(recordStatusView(neverSaved).title, '이 컴퓨터에 기록하지 못했습니다.');
   assert.deepEqual(nextRecordStatus(failed, { saved: true, at: at(10, 41) }), { savedAt: at(10, 41), failed: false });
   // A save that did not run (Desk still being drawn, no clock) changes nothing.
   assert.equal(nextRecordStatus(saved, { saved: undefined, at: at(11, 0) }), saved);
@@ -65,7 +65,7 @@ test('production top bar draws the record status from real saves only', () => {
   assert.equal(status.hidden, true, 'first run: no saved time, nothing on the bar');
   api.noteDeskRecord(true);
   assert.deepEqual([status.hidden, status.dataset.state, text.textContent, status.title, retry.hidden, status.attrs.role],
-    [false, 'saved', '이 PC에 기록됨 10:34', '이 PC에 기록됨 10:34:02', true, undefined]);
+    [false, 'saved', '이 컴퓨터에 기록됨 10:34', '이 컴퓨터에 기록됨 10:34:02', true, undefined]);
   now = at(10, 40);
   api.noteDeskRecord(false);
   assert.deepEqual([status.hidden, status.dataset.state, text.textContent, retry.hidden, status.attrs.role],
@@ -73,7 +73,7 @@ test('production top bar draws the record status from real saves only', () => {
   now = at(10, 41);
   api.noteDeskRecord(true);
   assert.deepEqual([status.dataset.state, text.textContent, retry.hidden, status.attrs.role],
-    ['saved', '이 PC에 기록됨 10:41', true, undefined]);
+    ['saved', '이 컴퓨터에 기록됨 10:41', true, undefined]);
   delete found['.egd-rail-record-status'];
   assert.doesNotThrow(() => api.noteDeskRecord(true), 'saves before the top bar exists are still remembered');
 
@@ -83,7 +83,7 @@ test('production top bar draws the record status from real saves only', () => {
   assert.match(rail, /testid: 'desk-menu'/);
   assert.match(topLevelFunction('syncViewportAgendaRail'), /railRight\.appendChild\(gadget\)/);
   assert.match(rail, /class: 'egd-rail-record-status', hidden: true/);
-  assert.match(rail, /class: 'egd-rail-record-retry', hidden: true, title: '이 PC에 다시 기록', 'aria-label': '이 PC에 다시 기록'/);
+  assert.match(rail, /class: 'egd-rail-record-retry', hidden: true, title: '이 컴퓨터에 다시 기록', 'aria-label': '이 컴퓨터에 다시 기록'/);
   assert.match(rail, /if \(!persistDeskSession\(\{ reason: 'explicit' \}\)\) boardNotice\(/);
   assert.match(rail, /queueMicrotask\(syncDeskRecordStatus\);/);
 });

@@ -247,7 +247,7 @@ export function createUI(h) {
     h.updateRows();
     h.presentationSync?.();
     if (previous && v.invites.some((i) => !previous.invites.some((o) => o.id === i.id)))
-      h.notice('새 협업 초대가 있습니다. Desk → 사람과 공유에서 확인하세요.');
+      h.notice('새 협업 초대가 있습니다. 책상 → 사람과 공유에서 확인하세요.');
   }
   function showError(e) {
     if (closed) return;
@@ -302,7 +302,7 @@ export function createUI(h) {
     const work=c.app&&el('section',{class:'egd-joint-app-paper','aria-label':appLabels[c.app.type],data:{testid:'joint-app-paper',state:c.app.state}},el('div',{class:'egd-joint-app-meta'},el('small',{},appLabels[c.app.type]),el('code',{},c.app.ref)),el('strong',{class:'egd-joint-app-state',data:{testid:'joint-app-state'}},appStates[c.app.state]),el('small',{data:{testid:'joint-app-role'}},!c.app.available?'팀 앱 꺼짐 · 저장된 상태':c.app.mayEdit?'변경 허용':'읽기 전용'));
     if(work&&c.app.mayEdit)for(const to of nextAppStates(c.app.type,c.app.state))work.append(btn(appStates[to]+'로 변경…','app-change',()=>{const live=findCard(c.id,c.scope)?.c;if(live?.app?.editStamp!==c.app.editStamp||live.version!==c.version)throw Error('changed');form('appReview',{card:c.id,operation:{action:'appStep',card:c.id,access:c.access,editStamp:c.app.editStamp,appRev:c.app.rev,version:c.version,to}});},{data:{testid:'joint-app-change',next:to}}));
     sh.slots.content.replaceChildren(
-      b ? el('button',{type:'button',class:'egd-joint-membership',data:{testid:'joint-membership'},title:'이 보드의 실제 구성 보기',onclick:on(()=>{const p=h.byId(key(b));if(p){h.select(p);inspect(p);}})},el('strong',{},'공용 보드'),el('span',{},b.title),el('small',{},'자료 '+String(order).padStart(2,'0'))) : el('small',{class:'egd-joint-private-label'},'카드 한 장만 공유됨'),
+      b ? el('button',{type:'button',class:'egd-joint-membership',data:{testid:'joint-membership'},title:'이 보드의 실제 구성 보기',onclick:on(()=>{const p=h.byId(key(b));if(p){h.select(p);inspect(p);}})},el('strong',{},'공유 보드'),el('span',{},b.title),el('small',{},'자료 '+String(order).padStart(2,'0'))) : el('small',{class:'egd-joint-private-label'},'카드 한 장만 공유됨'),
       work||el('h3', {}, c.title),
       parent?btn((edge.kind==='waits'?'선행 자료: ':'참조 자료: ')+parent.title,'relation-target',()=>structure.jump(key(b),parent.id)):head,
       ...(c.own&&c.replies.length?[el('details',{class:'egd-joint-reply-slip',data:{testid:'joint-received-reply'}},el('summary',{},'이 전표에 온 회신 '+c.replies.length+'건'),el('small',{},c.replies[c.replies.length-1].src+' → '+c.title),el('p',{class:'egd-joint-text'},c.replies[c.replies.length-1].body))]:[]),
@@ -554,7 +554,7 @@ export function createUI(h) {
         }
       });
     }
-    box.setAttribute('aria-label', materialsContext ? 'Board · 구성/자료' : '사람과 공유');
+    box.setAttribute('aria-label', materialsContext ? '보드 · 구성/자료' : '사람과 공유');
     const main = el('div', { class: 'egd-joint-panel-body' });
     box.replaceChildren(
       el('header', {}, el('strong', {}, materialsContext ? '구성/자료' : '사람과 공유'), btn('닫기', 'panel-close', hidePanel)),
@@ -661,7 +661,7 @@ export function createUI(h) {
     if (page.type === 'hub') {
       add(
         heading(view.self.name + ' · ' + view.self.id),
-        btn('공용 Board 함께 만들기', 'propose', () => form('propose')),
+        btn('공유 보드 함께 만들기', 'propose', () => form('propose')),
         btn('지금 동기화', 'sync', fresh),
         btn('연결 끊기', 'disconnect', disconnect),
       );
@@ -693,12 +693,12 @@ export function createUI(h) {
       return;
     }
     if (page.type === 'propose') {
-      const title = fld('새 공용 Board 이름', 'title', { val: proposalTitle }),
+      const title = fld('새 공유 보드 이름', 'title', { val: proposalTitle }),
         to = fld('함께 만들 사람의 계정 ID', 'to');
       proposalTitle = '';
       add(
         heading('함께 만들기'),
-        ptxt('두 사람이 수락한 뒤 빈 공용 Board 하나를 만듭니다. 개인 원본이나 배치는 복사하지 않습니다.'),
+        ptxt('두 사람이 수락한 뒤 빈 공유 보드 하나를 만듭니다. 개인 원본이나 배치는 복사하지 않습니다.'),
         title.row,
         to.row,
         btn('공동 개설 제안 보내기', 'send-proposal', () =>
@@ -721,7 +721,7 @@ export function createUI(h) {
           i.kind === 'single'
             ? '이 텍스트 카드 한 장에만 접근합니다.'
             : i.kind === 'form'
-              ? '두 사람이 함께 만드는 빈 Board입니다.'
+              ? '두 사람이 함께 만드는 빈 보드입니다.'
               : '보드에 참여합니다. 자료는 별도로 공개받습니다.',
         ),
         ptxt('수락 기한: ' + new Date(i.expires).toLocaleString()),
@@ -790,7 +790,7 @@ export function createUI(h) {
     if (page.type === 'join' && b) {
       const to = fld('초대할 계정 ID', 'to');
       add(
-        heading('이 Board에 참여 요청'),
+        heading('이 보드에 참여 요청'),
         ptxt(b.title + ' · 자료를 자동 공개하지 않습니다.'),
         to.row,
         btn('보드 초대 보내기', 'invite-board', () =>
@@ -834,7 +834,7 @@ export function createUI(h) {
             }),
           );
       add(
-        btn(editing ? '수정 반영' : '이 Board에 추가', 'save-card', () =>
+        btn(editing ? '수정 반영' : '이 보드에 추가', 'save-card', () =>
           send(
             editing
               ? { action: 'editCard', card: c.id, version: c.version, title: t.input.value, body: body.input.value }
@@ -867,7 +867,7 @@ export function createUI(h) {
           const g = h.geometry(e);
           form('confirm', {
             card: c.id,
-            copy: '이 카드의 보드 안 위치만 공유합니다. 다른 카드, 참가자의 개인 책상·시점은 움직이지 않습니다.',
+            copy: '이 카드의 보드 안 위치만 공유합니다. 다른 카드, 참가자의 개인 책상·화면 위치는 움직이지 않습니다.',
             operation: {
               action: 'place',
               card: c.id,

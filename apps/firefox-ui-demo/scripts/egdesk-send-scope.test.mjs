@@ -71,7 +71,7 @@ test('sendScopePreview lists what is sent (removable) and changed earlier source
     ['attached', 'Browser · docs', true, 'remove'], ['attached', 'plan.md', false, 'remove'], ['briefing', '브리핑 근거', false, 'remove'],
     ['changed', 'report.md', true, 'add'], ['changed', '파일', true, null]])
   assert.equal(model.summary, '이번에 Agent가 볼 자료 3개 · 보낸 뒤 바뀐 자료 2개')
-  assert.match(model.boundary, /Desk 전체는 보내지 않습니다/)
+  assert.match(model.boundary, /책상 전체는 보내지 않습니다/)
   assert.match(model.changedNote, /바뀌었다는 사실만/)
   const empty = InputContext.sendScopePreview({})
   assert.deepEqual([empty.items.length, empty.summary, empty.changedNote], [0, '붙인 자료 없음 · 메시지만 보냅니다', ''])

@@ -54,7 +54,7 @@ test('normalizeTopics drops broken entries, never throws', () => {
 test('labels: title and time slice, summary line', () => {
   const list = P.mergeTopics([], P.placeTopicPicks(SEL), { turnId: 't', at: 1 })
   assert.equal(P.topicLabel({ title: '회사 서버', timeSlice: 'present' }), '회사 서버 · 현재')
-  assert.equal(P.topicSummaryLine(list), '이 장소의 주제: 계획 랙 서버 (계획), 회사 서버 · 현재 MacBook (현재)')
+  assert.equal(P.topicSummaryLine(list), '이 보드의 주제: 계획 랙 서버 (계획), 회사 서버 · 현재 MacBook (현재)')
   assert.equal(P.topicSummaryLine([]), '')
   assert.equal(P.conceptIdOfTopic({ id: 'ontology:server' }), 'server')
 })
@@ -130,16 +130,16 @@ const topicsOf = id => ({ it: P.mergeTopics([], P.placeTopicPicks(SEL), { turnId
 test('placeCandidates: the origin Board and visible Boards above it carry the topic line, others and flag off do not', () => {
   const on = placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: 'it', topicsOf })
   const byId = Object.fromEntries(on.map(c => [c.id, c.summary]))
-  assert.match(byId['place:it'], /^이번 장소 · 이 장소의 주제: 계획 랙 서버 \(계획\), 회사 서버 · 현재 MacBook \(현재\)$/) // round k (decision 3): no card names in the summary
-  assert.match(byId['place:co'], /^이 장소의 주제: 회사 \(현재\)$/)
+  assert.match(byId['place:it'], /^이번 장소 · 이 보드의 주제: 계획 랙 서버 \(계획\), 회사 서버 · 현재 MacBook \(현재\)$/) // round k (decision 3): no card names in the summary
+  assert.match(byId['place:co'], /^이 보드의 주제: 회사 \(현재\)$/)
   assert.ok(!byId['place:zz'].includes('남의 주제'))
   const off = placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: 'it' })
-  assert.ok(off.every(c => !c.summary.includes('이 장소의 주제')))
+  assert.ok(off.every(c => !c.summary.includes('이 보드의 주제')))
   const strip = list => list.map(({ loadText, ...rest }) => rest)
   assert.deepEqual(strip(off), strip(placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: 'it', topicsOf: null })))
   const broken = placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: 'it', topicsOf: () => { throw new Error('x') } })
   assert.equal(broken.length, 3)
-  assert.equal(placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: null, topicsOf }).every(c => !c.summary.includes('이 장소의 주제')), true)
+  assert.equal(placeCandidates({ placeSource: source(), profileId: 'a', originBoardId: null, topicsOf }).every(c => !c.summary.includes('이 보드의 주제')), true)
 })
 
 function rig({ topics = true, place = true, recorded = [], store = null } = {}) {
@@ -167,7 +167,7 @@ test('runtime: flag on, the model sees "이 장소의 주제" for the origin Boa
   const { chat, requests } = rig()
   await chat.prepareDecisionContext({ message: '서버 얘기', boardId: 'it' }, ctx)
   const lines = catalog(requests[0])
-  assert.match(lines.find(l => l.includes('A사 › 전산')), /이번 장소 · 이 장소의 주제: 계획 랙 서버 \(계획\)/)
+  assert.match(lines.find(l => l.includes('A사 › 전산')), /이번 장소 · 이 보드의 주제: 계획 랙 서버 \(계획\)/)
 })
 
 test('runtime: flag off or absent, the request is identical to the one without topics', async t => {
@@ -263,7 +263,7 @@ test('L74 labels: the snapshot time tail is said once; the summary line too', ()
   assert.equal(P.topicLabel(SNAP_F), '회사 서버 · 계획')
   assert.equal(P.topicLabel({ id: 'ontology-snapshot:x', title: '배포', timeSlice: 'unknown' }), '배포 · 시점 불명')
   assert.equal(P.topicLabel({ id: 'ontology:server', title: '회사 서버 · 현재 MacBook', timeSlice: 'present' }), '회사 서버 · 현재 MacBook · 현재')
-  assert.equal(P.topicSummaryLine([{ ...SNAP, count: 1, lastAt: 1 }]), '이 장소의 주제: 회사 서버 (현재)')
+  assert.equal(P.topicSummaryLine([{ ...SNAP, count: 1, lastAt: 1 }]), '이 보드의 주제: 회사 서버 (현재)')
 })
 
 test('L74 chips: snapshot as name · time once, unknown time shows only the name, snapshot wins over the same-name concept, at most 4, same tail rule as the helper', () => {

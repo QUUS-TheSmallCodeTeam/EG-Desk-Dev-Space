@@ -23,7 +23,7 @@ test('Claude row with ephemeralThreads (flag on): selectable, Claude wording, no
 })
 test('Codex wording is unchanged', () => {
   const view = chatStatelessStartView({ id: 't', engineId: 'codex', messages: [], startStateless: true }, caps, { engines: [{ id: 'codex', label: 'Codex', capabilities: ['ephemeralThreads'] }] })
-  assert.match(view.note, /^코덱스에 대화 기록을 남기지 않습니다/)
+  assert.match(view.note, /^Codex에 대화 기록을 남기지 않습니다/)
 })
 test('fork error texts: the old ones stay, the two new codes have their own', () => {
   assert.equal(chatForkErrorText({ code: 'FORK_UNSUPPORTED', status: 409 }), '이 AI 엔진은 대화 분기를 지원하지 않습니다.')

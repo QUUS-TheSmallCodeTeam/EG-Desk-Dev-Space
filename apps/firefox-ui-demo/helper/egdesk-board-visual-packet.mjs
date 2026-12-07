@@ -2,7 +2,7 @@ import { deflateSync, inflateSync } from 'node:zlib'
 import { choiceQuestion } from './egdesk-decision-questions.mjs'
 
 export const boardVisualNames = Object.freeze({
-  tidy: '자리를 살려 전체 정돈',
+  tidy: '자리를 살려 전체 정리',
   handoff: '업무 순서대로 인계 보기',
   workbench: '주 작업과 참고 자료 함께 보기',
 })

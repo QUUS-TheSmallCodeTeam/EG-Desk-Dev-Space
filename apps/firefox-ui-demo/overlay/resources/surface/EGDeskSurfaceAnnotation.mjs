@@ -297,7 +297,7 @@ export function createAnnotationZone(deps) {
     if (proposed) {
       actions.appendChild(annotationButton(counts.proposed === counts.total ? '모두 받기' : '남은 것 받기', 'annotation-accept',
         () => annotationAccept(entry.set.id), { disabled: freshness.stale ? 'true' : null,
-          title: freshness.stale ? freshness.reason : '받은 표식만 Board와 함께 저장됩니다' }));
+          title: freshness.stale ? freshness.reason : '받은 표식만 보드와 함께 저장됩니다' }));
       actions.appendChild(annotationButton(counts.proposed === counts.total ? '모두 지우기' : '남은 것 지우기', 'annotation-dismiss',
         () => annotationDismiss(entry.set.id, null, { onlyProposed: true })));
       if (counts.total > 1 && counts.proposed) {

@@ -1173,12 +1173,12 @@ test('M21 (W16): dialog/trigger/search/filter/trash ARIA and drawer padding clea
   api.boardSwitcherCalmDecoratePanel(panel);
 
   assert.equal(panel.getAttribute('role'), 'dialog');
-  assert.equal(panel.getAttribute('aria-label'), 'Board 목록');
+  assert.equal(panel.getAttribute('aria-label'), '보드 목록');
   assert.equal(railSwitcher.getAttribute('aria-haspopup'), 'dialog');
   assert.equal(railSwitcher.getAttribute('aria-expanded'), 'true');
   assert.equal(railSwitcher.getAttribute('aria-controls'), 'egd-agenda-switcher');
   assert.equal(searchInput.getAttribute('aria-labelledby'), 'egd-switcher-calm-search-label');
-  assert.equal(panel.querySelector('#egd-switcher-calm-search-label')?.textContent, 'Board 검색');
+  assert.equal(panel.querySelector('#egd-switcher-calm-search-label')?.textContent, '보드 검색');
   assert.equal(fAll.getAttribute('aria-pressed'), 'true');
   assert.equal(fRecent.getAttribute('aria-pressed'), 'false');
   assert.equal(trashToggle.getAttribute('aria-controls'), null, 'closed trash toggle has no dangling aria-controls');

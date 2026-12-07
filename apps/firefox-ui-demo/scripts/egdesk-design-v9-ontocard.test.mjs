@@ -136,7 +136,7 @@ test('motion: short, opacity and transform only, and only without reduce motion 
 
 test('machine words: source strings in EGDeskSurfaceOntology.mjs are already plain Korean (D4-7 Option A) and runtime string substitution is removed', () => {
   assert.deepEqual(O.ONTO_CARD_MACHINE_TEXT, []);
-  for (const expected of ['기억 기록', '시간별 기억과 관계를 살펴보는 기억 지도', '표시할 내용이 없습니다.', '이 시점에는 기록이 없습니다', '개념 분포 미니맵', '온톨로지 지도']) {
+  for (const expected of ['기억 기록', '시간별 기억과 관계를 살펴보는 기억 지도', '표시할 내용이 없습니다.', '이 시점에는 기록이 없습니다', '개념 분포 미니맵', '기억 지도']) {
     assert.ok(zone.includes(expected), `missing D4-7 Korean source copy: ${expected}`);
   }
   for (const banned of ['MemBrain 기록', 'composite snapshot', '시점에는 snapshot이 없습니다', 'pane 개념 분포 미니맵', 'EG-Desk ontology interaction canvas']) {

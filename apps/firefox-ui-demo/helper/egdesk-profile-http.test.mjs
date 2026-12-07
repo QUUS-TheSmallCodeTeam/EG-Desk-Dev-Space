@@ -167,7 +167,7 @@ test('POST /profiles/:id/duplicate makes a new draft and leaves the original unc
   const fromExample = await api('POST', '/profiles/review-verifier/duplicate')
   assert.equal(fromExample.status, 201)
   assert.match(fromExample.data.id, /^prof-/)
-  assert.deepEqual([fromExample.data.revision, fromExample.data.profile.lifecycle, fromExample.data.profile.head.body.name], [1, 'draft', 'Review and Verification Agent 사본'])
+  assert.deepEqual([fromExample.data.revision, fromExample.data.profile.lifecycle, fromExample.data.profile.head.body.name], [1, 'draft', '검토·검증 담당 사본'])
   assert.deepEqual(fromExample.data.profile.source.map(item => [item.kind, item.origin, item.profileId, item.revision]), [['duplicate', 'template', 'review-verifier', 1]])
   assert.equal((await api('GET', '/profiles/review-verifier')).data.headRevision, 1)
   const listed = (await api('GET', '/profiles')).data.profiles.find(item => item.id === fromExample.data.id)
@@ -296,7 +296,7 @@ test('GET /profiles/:id/export writes the active or a chosen revision as .md or 
   const chosen = await api('GET', `/profiles/${id}/export?format=codex-toml&revision=2`)
   assert.deepEqual([chosen.data.revision, chosen.data.format, chosen.data.filename, chosen.data.mediaType], [2, 'codex-toml', '리오.toml', 'application/toml; charset=utf-8'])
   assert.match(chosen.data.text, /^description = "일정 담당"$/m)
-  assert.equal((await api('GET', '/profiles/review-verifier/export')).data.filename, 'review-and-verification-agent.md')
+  assert.equal((await api('GET', '/profiles/review-verifier/export')).data.filename, '검토·검증-담당.md')
   await api('POST', `/profiles/${id}/lifecycle`, { action: 'delete' })
   for (const [url, status, code] of [
     [`/profiles/${id}/export`, 409, 'PROFILE_LIFECYCLE_CONFLICT'],

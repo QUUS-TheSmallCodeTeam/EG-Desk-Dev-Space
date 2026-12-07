@@ -175,7 +175,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     });
     toggle.disabled = !revoke && (!supported || !modeOn);
     let guidance;
-    if (allowed !== true && allowed !== false) guidance = '허용 상태를 확인할 수 없습니다. 기존 허용과 기억을 지우려면 철회 및 삭제를 선택하세요.';
+    if (allowed !== true && allowed !== false) guidance = '허용 상태를 확인할 수 없습니다. 기존 허용과 기억을 삭제하려면 철회 및 삭제를 선택해 주세요.';
     else if (allowed && state.topicCurrent === false) guidance = '이전 허용이 현재 전송 대상 또는 대화와 일치하지 않습니다. 계속하려면 철회 및 삭제한 뒤 다시 허용하세요.';
     else if (!supported) guidance = '확인된 Codex DM에서 OpenAI API 키가 설정되어야 사용할 수 있습니다. Claude에서는 지원하지 않습니다.';
     else if (!modeOn) guidance = '문맥 설정을 켜짐(on)으로 바꿔야 주제 기억을 사용할 수 있습니다.';
@@ -184,7 +184,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
     else if (allowed) guidance = '이 DM에서 주제 기억을 허용했습니다.';
     else guidance = '이 DM에서 주제 기억을 허용하지 않았습니다.';
     topic.replaceChildren(title,
-      el('p', {}, '최근 발언 재사용이나 파일 근거 허용과는 별도입니다. 이 DM에서 다음 대화부터 사용자 메시지와 Agent의 최종 답변을 한 쌍으로 묶어 이 기기에 최대 96쌍의 원문 위치와 주제 연결을 저장합니다. 기존 허용으로는 켜지지 않으며, 이전 대화는 소급해서 저장하지 않습니다.'),
+      el('p', {}, '최근 발언 재사용이나 파일 근거 허용과는 별도입니다. 이 DM에서 다음 대화부터 사용자 메시지와 Agent의 최종 답변을 한 쌍으로 묶어 이 컴퓨터에 최대 96쌍의 원문 위치와 주제 연결을 저장합니다. 기존 허용으로는 켜지지 않으며, 이전 대화는 소급해서 저장하지 않습니다.'),
       el('p', {}, '새 주제와 필요한 근거를 고르기 위해 현재 메시지뿐 아니라 이전 사용자 메시지와 최종 답변의 원문도 설정된 OpenAI Decisions/API 프로젝트로 보낼 수 있습니다. 이때 허용 이후 저장한 대화쌍 전체가 대상입니다. 발언에 직접 인용한 내용도 포함됩니다. API 사용량이 발생합니다.'),
       el('p', {}, '철회하면 이 DM의 주제 기억을 삭제합니다. 이미 API나 대화 엔진에 전달한 내용은 회수할 수 없습니다.'),
       el('p', {}, guidance),
@@ -226,7 +226,7 @@ export function mountEvidencePanel({ el, host, request, current, close, agentNam
         });
         toggle.disabled = !enabled && state.decisionMode !== 'on';
         speech.replaceChildren(el('h3', {}, '이 DM의 대화 발언'), el('p', {},
-          '허용하면 이후 보내는 메시지의 출처·시점을 판정 모델이 분류합니다. 이 Agent만 이 DM의 최근 발언을 다시 받습니다. 이전 대화나 작업 메모는 가져오지 않습니다. 철회해도 이미 보낸 대화는 지워지지 않습니다.'), toggle);
+          '허용하면 이후 보내는 메시지의 출처·시점을 판정 모델이 분류합니다. 이 Agent만 이 DM의 최근 발언을 다시 받습니다. 이전 대화나 작업 메모는 가져오지 않습니다. 철회해도 이미 보낸 대화는 삭제되지 않습니다.'), toggle);
       }
       drawTopic(state, stamp, focusTopic);
       buildForm(); status.textContent = message;

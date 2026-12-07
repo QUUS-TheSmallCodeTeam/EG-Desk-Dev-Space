@@ -30,12 +30,12 @@ export function recordStatusView(status) {
   if (status?.failed === true) {
     return {
       state: 'failed', hidden: false, text: '기록 실패', retry: true,
-      title: savedAt ? `이 PC에 기록하지 못했습니다. 마지막 기록 ${recordClock(savedAt, { seconds: true })}` : '이 PC에 기록하지 못했습니다.',
+      title: savedAt ? `이 컴퓨터에 기록하지 못했습니다. 마지막 기록 ${recordClock(savedAt, { seconds: true })}` : '이 컴퓨터에 기록하지 못했습니다.',
     };
   }
   if (savedAt === null) return { state: 'none', hidden: true, text: '', title: '', retry: false };
   return {
-    state: 'saved', hidden: false, text: `이 PC에 기록됨 ${recordClock(savedAt)}`,
-    title: `이 PC에 기록됨 ${recordClock(savedAt, { seconds: true })}`, retry: false,
+    state: 'saved', hidden: false, text: `이 컴퓨터에 기록됨 ${recordClock(savedAt)}`,
+    title: `이 컴퓨터에 기록됨 ${recordClock(savedAt, { seconds: true })}`, retry: false,
   };
 }

@@ -28,21 +28,21 @@ export function enableableFeatures(topic = false) { return topic === true ? BOAR
 // New words people see (not approved yet): all of them live here, so the final report can list them.
 export const BOARD_CONSENT_TEXT = Object.freeze({
   menu: '허락…',
-  menuTitle: '이 Board 대화에서 켤 수 있는 기능 고르기',
-  heading: '이 Board 대화에서 허락',
+  menuTitle: '이 보드 대화에서 켤 수 있는 기능 고르기',
+  heading: '이 보드 대화에서 허락',
   labels: Object.freeze({ nunchiBrowser: '브라우저 눈치 판정', decisionFirst: '결정 모델 빠른 경로', pastSpeech: 'Agent별 지난 발언 재사용' }),
   // Round l (L126, flag EGDESK_BOARD_TOPIC): the two topic choices' words, kept apart so the three-feature text above is as before.
   topicLabels: Object.freeze({ topicSave: '주제 기억 저장', topicReuse: '저장한 주제 기억 재사용' }),
   topicTitles: Object.freeze({
-    topicSave: '이 Board의 Board Thread에서 한 Agent에게만 한 말과 그 답을 그 Agent의 주제 기억으로 저장합니다. 끄면 저장본을 지웁니다',
+    topicSave: '이 보드의 보드 스레드에서 한 Agent에게만 한 말과 그 답을 그 Agent의 주제 기억으로 저장합니다. 끄면 저장본을 삭제합니다',
     topicReuse: '저장한 주제 기억을 같은 Agent의 다음 답에 다시 씁니다. 저장을 켜야 쓸 것이 생깁니다',
   }),
   titles: Object.freeze({
     nunchiBrowser: '브라우저 작업 대화에서 결정 모델이 내 말을 판정하게 합니다',
     decisionFirst: '결정 모델이 읽기 전용 명령을 먼저 골라 돌리게 합니다',
-    pastSpeech: '이 Board의 Board Thread에서 각 Agent가 자기 지난 발언과 내가 그 Agent에게 한 말만 다시 쓰게 합니다',
+    pastSpeech: '이 보드의 보드 스레드에서 각 Agent가 자기 지난 발언과 내가 그 Agent에게 한 말만 다시 쓰게 합니다',
   }),
-  speechCandidateTitle: '이 Board에서 허용한 이 Agent의 최근 발언',
+  speechCandidateTitle: '이 보드에서 허용한 이 Agent의 최근 발언',
   saved: '허락을 저장했습니다.',
   saveFailed: '허락을 저장하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
 });

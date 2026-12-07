@@ -160,7 +160,11 @@ test('look off (or no watcher): the head is the question and the count, the same
   const baseJs = baseFile('overlay/JS/eg-desk-surface.uc.js');
   if (baseJs !== null) {
     const normalizeD1Copy = value => typeof value === 'string'
-      ? value.replaceAll('되돌릴 수 있어요', '되돌릴 수 있습니다').replaceAll('고른 자료만 붙어요', '고른 자료만 붙습니다').replaceAll('빼고 붙여요', '빼고 붙입니다')
+      ? value
+        .replaceAll('되돌릴 수 있어요', '되돌릴 수 있습니다')
+        .replaceAll('고른 자료만 붙어요', '고른 자료만 붙습니다')
+        .replaceAll('빼고 붙여요', '빼고 붙입니다')
+        .replaceAll('로그인된 페이지·Browser는 빼고 붙입니다', '로그인된 페이지·브라우저는 빼고 붙입니다')
       : Array.isArray(value) ? value.map(normalizeD1Copy)
         : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, normalizeD1Copy(v)])) : value;
     for (const collapsed of [true, false]) {

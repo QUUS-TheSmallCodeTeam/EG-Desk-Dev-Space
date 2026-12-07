@@ -70,8 +70,8 @@ test('the Chat window carries the shared bar: three dots, name, Board, one actio
   assert.ok(order.every(index => index >= 0), 'every part of the bar is built');
   assert.deepEqual([...order].sort((a, b) => a - b), order, 'dots · grip · icon · name · Board · actions');
   assert.match(header, /el\('div', \{ class: 'egd-card-dots' \}, closeControl, minimizeControl, maximizeControl\)/);
-  for (const [name, cls, title] of [['closeControl', 'egd-card-dot egd-card-dot-close egd-desk-window-control', '창 닫기'],
-    ['maximizeControl', 'egd-card-dot egd-card-dot-max egd-desk-window-control', '창 최대화']]) {
+  for (const [name, cls, title] of [['closeControl', 'egd-card-dot egd-card-dot-close egd-desk-window-control', '카드 닫기'],
+    ['maximizeControl', 'egd-card-dot egd-card-dot-max egd-desk-window-control', '카드 최대화']]) {
     const control = spawnBody.match(new RegExp(`    const ${name} = el\\('span', \\{[\\s\\S]*?\\n    \\}\\);`))?.[0] || '';
     assert.ok(control.includes(`class: '${cls}'`) && control.includes("role: 'button'") && control.includes("tabindex: '0'"), name);
     assert.ok(control.includes(`title: '${title}'`) && control.includes(`'aria-label': '${title}'`), `${name} is named`);
@@ -82,12 +82,12 @@ test('the Chat window carries the shared bar: three dots, name, Board, one actio
   // The yellow dot folds the Chat window like every other Desk Window, and both dots name what a press does now.
   const minimize = spawnBody.match(/    const minimizeControl = el\('span', \{[\s\S]*?\n    \}\);/)?.[0] || '';
   assert.ok(minimize.includes("class: 'egd-card-dot egd-card-dot-min egd-desk-window-control',") && minimize.includes("role: 'button'")
-    && minimize.includes("tabindex: '0'") && minimize.includes("title: '창 접기'") && minimize.includes("'aria-label': '창 접기'"), 'the yellow dot is a live control');
+    && minimize.includes("tabindex: '0'") && minimize.includes("title: '카드 접기'") && minimize.includes("'aria-label': '카드 접기'"), 'the yellow dot is a live control');
   assert.ok(!minimize.includes('egd-desk-window-control-disabled') && !minimize.includes('aria-disabled'));
   assert.match(minimize, /onclick: \(ev\) => \{ ev\.stopPropagation\(\); setCollapsed\(!isCollapsed\(\)\); \}/);
   assert.match(spawnBody, /for \(const control of \[closeControl, minimizeControl, maximizeControl\]\) \{/);
-  assert.match(spawnBody, /const maximizeLabel = maximized \? '원래 크기로' : '창 최대화';/);
-  assert.match(spawnBody, /const minimizeLabel = collapsed \? '창 펼치기' : '창 접기';/);
+  assert.match(spawnBody, /const maximizeLabel = maximized \? '원래 크기로' : '카드 최대화';/);
+  assert.match(spawnBody, /const minimizeLabel = collapsed \? '카드 펼치기' : '카드 접기';/);
   assert.match(spawnBody, /if \(maximized && isCollapsed\(\)\) \{ setCollapsed\(false\); return; \}/, 'a maximized Chat window is never left folded');
   assert.match(spawnBody, /if \(next && isCardFullscreen\(card\)\) toggleCardFullscreen\(card\);\n      card\.classList\.toggle\('egd-card-collapsed', next\);/);
   assert.match(spawnBody, /new MutationObserver\(syncWindowControls\)[\s\S]*?controlObserver\?\.observe\(card, \{ attributes: true, attributeFilter: \['class'\] \}\);/);

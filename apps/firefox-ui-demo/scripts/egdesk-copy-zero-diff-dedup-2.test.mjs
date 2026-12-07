@@ -175,12 +175,12 @@ test('single-source constants and wiring hold for I-6 and I-9 (runs under guard.
   const firstRunCopy = FirstRun.FIRST_RUN_CALM_ONBOARDING_COPY;
   assertBytesEqual(firstRunCopy.unlockLive.workspaceTools, `${pdLabels.workspaceTools}가 열렸습니다`, 'I-6 workspaceTools');
   assertBytesEqual(firstRunCopy.unlockLive.engineControl, `${pdLabels.engineControl}이 열렸습니다`, 'I-6 engineControl');
-  assertBytesEqual(firstRunCopy.unlockLive.ontologyMap, `${pdLabels.ontologyMap}이 열렸습니다`, 'I-6 ontologyMap');
-  assertBytesEqual(firstRunCopy.unlockLive.diagnosticsDebug, `${pdLabels.diagnosticsDebug}가 열렸습니다`, 'I-6 diagnosticsDebug');
+  assertBytesEqual(firstRunCopy.unlockLive.ontologyMap, `${pdLabels.ontologyMap}가 열렸습니다`, 'I-6 ontologyMap');
+  assertBytesEqual(firstRunCopy.unlockLive.diagnosticsDebug, `${pdLabels.diagnosticsDebug}이 열렸습니다`, 'I-6 diagnosticsDebug');
   assertBytesEqual(firstRunCopy.unlockLive.workspaceTools, '작업 확장 도구가 열렸습니다', 'I-6 exact workspaceTools');
   assertBytesEqual(firstRunCopy.unlockLive.engineControl, 'AI 엔진 선택이 열렸습니다', 'I-6 exact engineControl');
-  assertBytesEqual(firstRunCopy.unlockLive.ontologyMap, '온톨로지 기억 맵이 열렸습니다', 'I-6 exact ontologyMap');
-  assertBytesEqual(firstRunCopy.unlockLive.diagnosticsDebug, '진단 · 디버그 보기가 열렸습니다', 'I-6 exact diagnosticsDebug');
+  assertBytesEqual(firstRunCopy.unlockLive.ontologyMap, '기억 지도가 열렸습니다', 'I-6 exact ontologyMap');
+  assertBytesEqual(firstRunCopy.unlockLive.diagnosticsDebug, '진단 서랍이 열렸습니다', 'I-6 exact diagnosticsDebug');
 
   const firstRunSrc = readApp('overlay/resources/EGDeskFirstRun.sys.mjs');
   assert.ok(firstRunSrc.includes("import { PROGRESSIVE_DISCLOSURE_COPY } from './EGDeskProgressiveDisclosure.sys.mjs';"));
@@ -268,10 +268,25 @@ test('cross-commit zero-diff proof against 29547fe0: all deduplicated constants 
     const baseOut = await exerciseModules(baseMods);
     const curOut = await exerciseModules(curMods);
 
-    // Apply exact Z-C5 (D1-3, D5-6) deltas onto baseOut.i6_copy so every other byte stays strictly locked.
+    // Apply exact Z-C5 (D1-3, D5-6) and Z-C5b (D2/D3 Option A) deltas onto baseOut so every other byte stays strictly locked.
+    baseOut.i6_copy.emptyFact.board = '비어 있는 보드';
     baseOut.i6_copy.emptyCue.search = '다른 검색어를 입력하거나 ⌘K로 요청해 보세요';
     baseOut.i6_copy.loadingLabel = '불러오는 중…';
     baseOut.i6_copy.errorFact.generic = '불러오기 실패';
+    baseOut.i6_copy.unlockLive.ontologyMap = '기억 지도가 열렸습니다';
+    baseOut.i6_copy.unlockLive.diagnosticsDebug = '진단 서랍이 열렸습니다';
+    for (const cmd of baseOut.i6_copy.searchCommands) {
+      if (cmd.id === 'terminal') cmd.subtitle = '작업 확장 도구 · 새 터미널 카드';
+      if (cmd.id === 'ontology') cmd.title = '기억 지도 열기';
+      if (cmd.id === 'desk-menu') {
+        cmd.title = '책상 작업 메뉴';
+        cmd.keywords = ['책상 작업', ...cmd.keywords];
+      }
+    }
+    baseOut.i6_pdGroupLabels.ontologyMap = '기억 지도';
+    baseOut.i6_pdGroupLabels.diagnosticsDebug = '진단 서랍';
+    baseOut.i9_settingsViewOff.scopeNote = '일반 대화나 보드에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.';
+    baseOut.i9_settingsViewOpenAI.scopeNote = '일반 대화나 보드에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.';
 
     assert.deepEqual(Object.keys(curOut).sort(), Object.keys(baseOut).sort());
     for (const key of Object.keys(baseOut)) {

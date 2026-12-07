@@ -65,7 +65,7 @@ test('sign-out confirmation names the account, the shared terminal login and the
   assert.equal(idle.busyCount, 0);
   assert.equal(idle.confirmLabel, '로그아웃');
   assert.equal(idle.cancelLabel, '취소');
-  assert.match(idle.lines[0], /터미널의 codex/);
+  assert.match(idle.lines[0], /터미널의 `codex`/);
   assert.equal(idle.lines[1], '진행 중인 실행은 없습니다.');
 
   const busy = View.accountActionConfirm('signout', { email: null, busy: { count: 5, threads: [
@@ -91,7 +91,7 @@ test('switch confirmation says the sign-out comes first and running work is not 
 });
 
 test('outcome reads the auth state back: signed out, login started, still signed in, or the request error', () => {
-  assert.deepEqual(View.accountActionOutcome('signout', { isLoggedIn: false }), { action: 'signout', phase: 'signedOut', text: '로그아웃했습니다. 터미널의 codex도 다시 로그인해야 합니다.' });
+  assert.deepEqual(View.accountActionOutcome('signout', { isLoggedIn: false }), { action: 'signout', phase: 'signedOut', text: '로그아웃했습니다. 터미널의 `codex`도 다시 로그인해야 합니다.' });
   assert.equal(View.accountActionOutcome('signout', { isLoggedIn: true }).phase, 'unknown');
   assert.equal(View.accountActionOutcome('signout', null).phase, 'unknown');
   const failed = View.accountActionOutcome('signout', { isLoggedIn: true }, { error: 'HTTP 500' });
@@ -394,7 +394,7 @@ test('SUB-11 profile login line: only the official CLI login for a private folde
   assert.equal(View.engineProfileLoginLine({ line, env: 'CLAUDE_CONFIG_DIR', engine: 'claude' }), line);
   assert.equal(View.engineProfileLoginLine({ line: `${line}; rm -rf ~`, env: 'CLAUDE_CONFIG_DIR', engine: 'claude' }), null);
   assert.equal(View.engineProfileLoginLine({ line, env: 'CODEX_HOME', engine: 'claude' }), null);
-  assert.match(View.engineProfileErrorText({ code: 'ENGINE_PROFILE_DEFAULT' }), /지울 수 없습니다/);
+  assert.match(View.engineProfileErrorText({ code: 'ENGINE_PROFILE_DEFAULT' }), /삭제할 수 없습니다/);
 });
 
 test('SUB-11 profile login types the line into a terminal', async () => {

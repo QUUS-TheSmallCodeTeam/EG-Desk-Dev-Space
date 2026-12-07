@@ -23,7 +23,7 @@ test('decision 3: the summary has the origin mark and topic line only; the engin
   for (const c of placeCandidates({ placeSource: source, profileId: 'a', originBoardId: 'it', topicsOf })) {
     assert.ok(!/카드|메모|서버 현황|비밀/.test(c.summary), c.summary)
   }
-  assert.match(placeCandidates({ placeSource: source, profileId: 'a', originBoardId: 'it', topicsOf })[0].summary, /^이번 장소 · 이 장소의 주제: 회사 서버/)
+  assert.match(placeCandidates({ placeSource: source, profileId: 'a', originBoardId: 'it', topicsOf })[0].summary, /^이번 장소 · 이 보드의 주제: 회사 서버/)
   const co = placeCandidates({ placeSource: source, profileId: 'a', originBoardId: 'it' })[1]
   assert.equal(co.loadText(), '장소: A사\n카드: 비밀카드\n메모: 비밀메모')
 })

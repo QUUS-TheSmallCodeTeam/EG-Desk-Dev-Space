@@ -26,7 +26,7 @@ test('a Claude room without threadFork says the engine cannot branch, before any
 test('by capability, not by name: once the engine lists threadFork the Claude room is judged like any room; an unlisted or empty row is not judged', () => {
   // with threadFork listed the engine sentence is gone; what follows (account ownership of a Claude room) is the existing, separate check (L81's lane)
   assert.notEqual(ChatState.chatForkAvailability(room('claude'), ctx(rows({ claudeFork: true }))).reason, SAYS)
-  assert.deepEqual(ChatState.chatForkAvailability(room('claude'), ctx(rows({ claudeFork: true }), { connected: false })), { available: false, reason: '코덱스에 연결해 로그인하면 분기할 수 있습니다.' }, 'the old sentence stays for what it was for')
+  assert.deepEqual(ChatState.chatForkAvailability(room('claude'), ctx(rows({ claudeFork: true }), { connected: false })), { available: false, reason: 'Codex에 연결해 로그인하면 분기할 수 있습니다.' }, 'the old sentence stays for what it was for')
   assert.notEqual(ChatState.chatForkAvailability(room('claude'), ctx([{ id: 'claude', label: 'Claude', status: 'ready', capabilities: [] }])).reason, SAYS, 'a row with no capability list is not judged')
   assert.notEqual(ChatState.chatForkAvailability(room('claude'), ctx(null)).reason, SAYS, 'no engine rows: as before')
   // any other engine id lacking threadFork gets the same answer
@@ -35,7 +35,7 @@ test('by capability, not by name: once the engine lists threadFork the Claude ro
 
 test('a Codex room is unchanged: available, and its sign-in sentences as before', () => {
   assert.deepEqual(ChatState.chatForkAvailability(room('codex'), ctx(rows())), { available: true, reason: null })
-  assert.equal(ChatState.chatForkAvailability(room('codex'), ctx(rows(), { auth: { isLoggedIn: false } })).reason, '코덱스에 연결해 로그인하면 분기할 수 있습니다.')
+  assert.equal(ChatState.chatForkAvailability(room('codex'), ctx(rows(), { auth: { isLoggedIn: false } })).reason, 'Codex에 연결해 로그인하면 분기할 수 있습니다.')
   assert.equal(ChatState.chatForkAvailability(room('codex'), ctx(rows(), { capabilities: [] })).reason, '지금 연결된 EG-Desk 연결 프로그램은 대화 분기를 지원하지 않습니다.')
   assert.equal(ChatState.chatForkAvailability({ ...room('claude'), conversationId: null }, ctx(rows())).reason, '아직 시작하지 않은 대화는 분기할 수 없습니다.', 'earlier checks keep their order')
 })

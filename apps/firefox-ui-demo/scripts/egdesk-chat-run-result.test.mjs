@@ -409,7 +409,7 @@ test('origin hooks keep item-scoped frozen identity and label the explicit actio
   assert.equal(reads.length, 2); assert.equal(opens.length, 1)
   assert.deepEqual(opens[0].target, identity); assert.equal(Object.isFrozen(opens[0].location), true)
   assert.equal(opens[0].location.path, '/work/project/src/math.test.js', 'an active Board parsing hint is ignored')
-  assert.match(ui.element.textContent, /별도 파일 창에서 현재 파일/)
+  assert.match(ui.element.textContent, /별도 파일 카드에서 현재 파일/)
   assert.equal(byClass(ui.element, 'egdesk-run-result-tail')[0].textContent, before)
   await location.click()
   assert.equal(reads.length, 3); assert.equal(opens.length, 2); assert.equal(ui.calls.length, 1)

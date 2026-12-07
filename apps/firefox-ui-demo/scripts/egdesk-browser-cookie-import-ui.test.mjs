@@ -322,7 +322,7 @@ test('explicit source and cookie consent gate exactly one import, and only count
   assert.equal(Object.hasOwn(calls[0][1], 'explicitScopeCompatibilityConsent'), false);
   assert.equal(calls[0][1].signal.aborted, false);
   assert.ok(f.document.documentElement.textContent.includes('비밀번호·북마크·방문 기록은 가져오지 않습니다'));
-  assert.ok(f.document.documentElement.textContent.includes('기존 Browser와 분리된 새 Browser'));
+  assert.ok(f.document.documentElement.textContent.includes('기존 브라우저와 분리된 새 브라우저'));
   f.containers.add(17);
   f.imported.resolve({ status: 'partial', counts: { imported: 5, skipped: 2, unsupported: 1, failed: 1 },
     userContextId: 17, containerName: 'Chrome · 원본 B', cookies: ['PRIVATE-COOKIE-DO-NOT-SHOW'], reason: 'PRIVATE-COOKIE-DO-NOT-SHOW' });
@@ -334,7 +334,7 @@ test('explicit source and cookie consent gate exactly one import, and only count
   assert.equal(f.api.browserIdentityUsable(f.cards[0].options.browserIdentity), true);
   assert.match(f.part('browser-cookie-counts').textContent, /가져옴 5.*건너뜀 2.*지원하지 않음 1.*실패 1/);
   assert.match(f.document.documentElement.textContent, /사이트를 열어 로그인 상태를 확인하세요/);
-  assert.doesNotMatch(f.document.documentElement.textContent, /현재 화면에 새 Browser 카드가 열렸습니다/,
+  assert.doesNotMatch(f.document.documentElement.textContent, /현재 화면에 새 브라우저 카드가 열렸습니다/,
     'the result does not claim a card behind the dialog is already visible');
   assert.doesNotMatch(f.document.documentElement.textContent, /PRIVATE-COOKIE-DO-NOT-SHOW/);
   f.part('browser-cookie-open-result').fire('click', { isTrusted: true });
@@ -477,7 +477,7 @@ test('a normal close restores the opener, but an existing native container may n
   f.imported.resolve({ status: 'imported', userContextId: 3, counts: { imported: 1 } });
   await tick();
   assert.equal(f.cards.length, 0);
-  assert.match(f.document.documentElement.textContent, /새 Browser를 열지 않았습니다/);
+  assert.match(f.document.documentElement.textContent, /새 브라우저를 열지 않았습니다/);
   f.part('browser-cookie-close').fire('click', { isTrusted: true });
   assert.equal(f.document.activeElement, f.opener);
   assert.equal(f.prefs.size, 0, 'no existing ID was registered or overwritten');
@@ -622,7 +622,7 @@ test('cleanup is never attempted for a previously existing ID or a possibly open
     await tick();
     assert.equal(f.events.filter(event => event[0] === 'discard').length, 0);
     assert.equal(f.part('browser-cookie-retry-open'), null);
-    assert.match(f.document.documentElement.textContent, /Browser를 열지 않았습니다/);
+    assert.match(f.document.documentElement.textContent, /브라우저를 열지 않았습니다/);
   }
 });
 

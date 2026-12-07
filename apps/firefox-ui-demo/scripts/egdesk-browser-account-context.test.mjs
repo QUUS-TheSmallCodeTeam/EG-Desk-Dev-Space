@@ -92,7 +92,7 @@ test('picker shows the current context, all switch targets and the remembered si
     { kind: 'container', userContextId: -1, name: 'bad' },
   ];
   let model = accountPickerModel({ currentUserContextId: 7, contexts, url: 'https://mail.google.com/', baseDomain, store });
-  assert.equal(model.summary, '계정: Chrome · 업무');
+  assert.equal(model.summary, '분리 환경: Chrome · 업무');
   assert.deepEqual(model.items.map(item => [item.label, item.checked]),
     [['기본 환경', false], ['Chrome · 업무', true], ['개인', false]]);
   assert.equal(model.siteDefault, 'ask');

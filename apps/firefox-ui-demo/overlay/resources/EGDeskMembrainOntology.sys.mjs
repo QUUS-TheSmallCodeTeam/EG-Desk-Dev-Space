@@ -92,7 +92,7 @@ export const RECEIPT_VALUE_MARK = ' · '; // lane RCPTVALUE: the same separator 
 // Lane ONTOLINK (flag EGDESK_MEMBRAIN_AUTO, philosophy P2: a quiet receipt that can be found again). The receipt line opens what it recorded in the ontology window,
 // and the window links back to the answer that recorded it. Every new person-facing word of this lane (one place; not approved yet). None depends on a last syllable.
 export const RECORD_LINK_TEXT = Object.freeze({
-  openHint: '온톨로지에서 보기',      // hover/assistive name of the receipt link
+  openHint: '기억 지도에서 보기',      // hover/assistive name of the receipt link
   fromTalk: '이 대화에서 기록',        // the link in the ontology window back to the answer
   fromTalkHint: '기록한 답으로 이동',  // its hover/assistive name
   reverted: '되돌린 기록',            // state shown when the opened record was reverted

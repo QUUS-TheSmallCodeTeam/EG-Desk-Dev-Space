@@ -213,7 +213,7 @@ test('example templates seed once as active template revisions and never return 
   assert.ok(listed.every(item => item.origin === 'template' && item.lifecycle === 'active' && item.activeRevision === 1))
   const pm = store.get('coding-project-manager')
   assert.equal(pm.active.author, 'template')
-  assert.equal(pm.active.body.name, 'Coding Project Manager')
+  assert.equal(pm.active.body.name, '프로젝트 조율 에이전트')
   assert.match(pm.active.body.instructions, /^You are EG-Desk's coding project manager agent\./)
   assert.deepEqual(store.seedTemplates(), { seeded: [], alreadySeeded: true })
   // A user edit of a template is a user revision on the same stable ID.
@@ -403,10 +403,10 @@ test('duplicate makes a new draft from one saved revision and leaves the origina
   const copy = store.duplicate('codebase-explorer')
   assert.match(copy.id, /^prof-[0-9a-f-]{36}$/)
   assert.deepEqual([copy.revision, copy.unchanged, copy.profile.lifecycle, copy.profile.origin, copy.profile.activeRevision, copy.profile.head.author], [1, false, 'draft', 'user', null, 'user'])
-  assert.deepEqual(copy.profile.head.body, normalizeProfileBody({ ...template.body, name: 'Codebase Explorer 사본' }))
+  assert.deepEqual(copy.profile.head.body, normalizeProfileBody({ ...template.body, name: '코드베이스 탐색기 사본' }))
   assert.equal(copy.profile.reviewRequired, false)
   const [entry] = copy.profile.source
-  assert.deepEqual(copy.profile.source, [{ kind: 'duplicate', origin: 'template', profileId: 'codebase-explorer', revision: 1, hash: profileHash(template.body), name: 'Codebase Explorer', at: entry.at }])
+  assert.deepEqual(copy.profile.source, [{ kind: 'duplicate', origin: 'template', profileId: 'codebase-explorer', revision: 1, hash: profileHash(template.body), name: '코드베이스 탐색기', at: entry.at }])
   assert.ok(Number.isSafeInteger(entry.at))
   store.saveDraft(copy.id, { ...template.body, name: '코드 탐색 담당' }, 1)
   const original = store.get('codebase-explorer')

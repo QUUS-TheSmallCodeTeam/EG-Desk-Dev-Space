@@ -27,7 +27,7 @@ const MODE_TEXT = Object.freeze({
 })
 export const CONTEXT_SUGGEST_SETTINGS_TEXT = Object.freeze({
   title: '자료 추천',
-  intro: 'Chat 입력칸 위 \'이것도 붙일까요?\'에 무엇을 보여 줄지 정합니다.',
+  intro: '대화 입력칸 위 \'이것도 붙일까요?\'에 무엇을 보여 줄지 정합니다.',
   listTitle: '추천하지 않을 사이트·폴더',
   listEmpty: '없음 · 추천에서 \'추천 안 함\'을 누르거나 아래에 적어 추가합니다.',
   inputLabel: '사이트 주소 또는 폴더 경로',

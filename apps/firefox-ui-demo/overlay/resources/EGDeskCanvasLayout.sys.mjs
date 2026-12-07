@@ -1,3 +1,5 @@
+import { CARD_KIND_LABELS } from './EGDeskDockLayout.sys.mjs';
+
 // EG-Desk Canvas layout math (UX-02, UX-05, UX-06, CNV-01, CNV-02, CNV-03).
 // Pure functions: no DOM, no Services, no storage, no logging. The screen file
 // (eg-desk-surface.uc.js) measures rects, calls these, and applies the result.
@@ -942,13 +944,13 @@ export function minimapSearchRows({
 // (the edge indicators say the same). The current Board stays '현재 Board'; a
 // current View reads '활성 브라우저', '활성 대화' …; an unknown kind is '화면'.
 export const MINIMAP_VIEW_KIND_LABELS = Object.freeze({
-  browser: '브라우저', chat: '대화', file: '파일', terminal: '터미널', settings: '설정',
-  ontology: '온톨로지', 'input-evidence': '자료', result: '결과', memo: '메모', shape: '도형',
+  browser: CARD_KIND_LABELS.browser, chat: CARD_KIND_LABELS.chat, file: CARD_KIND_LABELS.file, terminal: CARD_KIND_LABELS.terminal, settings: CARD_KIND_LABELS.settings,
+  ontology: CARD_KIND_LABELS.ontology, 'input-evidence': CARD_KIND_LABELS['input-evidence'], result: CARD_KIND_LABELS.result, memo: CARD_KIND_LABELS.memo, shape: '도형',
 });
 export function minimapRowKindLabel({ kind = 'view', viewKind = null, current = false } = {}) {
-  if (kind === 'board') return current ? '현재 Board' : 'Board';
+  if (kind === 'board') return current ? '현재 보드' : '보드';
   const type = typeof viewKind === 'string' && Object.hasOwn(MINIMAP_VIEW_KIND_LABELS, viewKind)
-    ? MINIMAP_VIEW_KIND_LABELS[viewKind] : '화면';
+    ? MINIMAP_VIEW_KIND_LABELS[viewKind] : CARD_KIND_LABELS.card;
   return current ? `활성 ${type}` : type;
 }
 

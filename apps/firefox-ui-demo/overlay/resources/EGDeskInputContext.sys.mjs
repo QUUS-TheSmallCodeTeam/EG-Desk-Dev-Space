@@ -196,7 +196,7 @@ export async function captureInputSources(sources, adapters, options = {}) {
 }
 
 export function inputSourceLocation(source) {
-  if (source?.kind === 'file' && source?.sourceRef?.draftId) return '파일 작업 창 · 현재 작업사본';
+  if (source?.kind === 'file' && source?.sourceRef?.draftId) return '파일 카드 · 현재 작업사본';
   return source?.sourceRef?.path || source?.sourceRef?.uri || source?.sourceRef?.url || source?.sourceRef?.viewId || '';
 }
 
@@ -389,7 +389,7 @@ const CHANGE_REASON_TEXT = Object.freeze({ fileChanged: '보낸 뒤 파일이 �
 export const SEND_SCOPE_TEXT = Object.freeze({
   title: '이번에 Agent가 볼 자료',
   none: '붙인 자료 없음 · 메시지만 보냅니다',
-  boundary: '고른 자료만 보냅니다. 보이는 화면이나 Desk 전체는 보내지 않습니다.',
+  boundary: '고른 자료만 보냅니다. 보이는 화면이나 책상 전체는 보내지 않습니다.',
   changedNote: '바뀌었다는 사실만 알립니다(내용 없음). 다시 붙이면 지금 내용을 보냅니다.',
   attachedChanged: '이전에 보낸 뒤 바뀜 · 이번에 지금 내용을 다시 캡처해 보냅니다',
   remove: '빼기',
@@ -476,7 +476,7 @@ export function sendScopePreview({ inputSources = [], briefingInputs = [], chang
     let label = null;
     try { label = labelFor(entry.viewId); } catch {}
     changed.push(Object.freeze({ key: `changed:${entry.viewId}`, origin: 'changed', kind: entry.kind,
-      label: label || (entry.kind === 'browser' ? 'Browser' : '파일'), note: sourceChangeText(entry), changed: true,
+      label: label || (entry.kind === 'browser' ? '브라우저' : '파일'), note: sourceChangeText(entry), changed: true,
       action: available ? 'add' : null, viewId: entry.viewId, changedAt: entry.changedAt }));
   }
   changed.sort((a, b) => (b.changedAt ?? 0) - (a.changedAt ?? 0) || (a.viewId < b.viewId ? -1 : 1));
