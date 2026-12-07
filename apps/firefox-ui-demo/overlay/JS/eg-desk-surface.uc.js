@@ -64,6 +64,23 @@
   const PlaceNav = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlaceNav.sys.mjs');
   // Round j (L70, flag EGDESK_PLACE_TOPICS, default off): topic cards on a Board region. Rules and words in EGDeskPlaceTopics.sys.mjs; the screen side is syncBoardRegionTopics.
   const PlaceTopics = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlaceTopics.sys.mjs');
+  // Top-level view/model ES modules hoisted before state and helper functions so no TDZ can occur on boot or forward refs.
+  const ChatHistoryView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatHistoryView.sys.mjs');
+  const ChatStatusView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatStatusView.sys.mjs');
+  const BrowserChrome = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBrowserChrome.sys.mjs');
+  const BoardLifecycle = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardLifecycle.sys.mjs');
+  const RailSearchView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRailSearchView.sys.mjs');
+  const MinimapLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasLayout.sys.mjs');
+  const LeftRail = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLeftRail.sys.mjs');
+  const ChatComposer = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatComposer.sys.mjs');
+  const MaximizeHud = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMaximizeHud.sys.mjs');
+  const AccountSettingsView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAccountSettingsView.sys.mjs');
+  // var (not const) so the standalone first-run block below can keep its self-contained import for isolated tests while avoiding TDZ.
+  var FirstRun = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFirstRun.sys.mjs');
+  let boardDrawModule = null;
+  const BoardDraw = new Proxy({}, { get: (_, key) => (boardDrawModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardDraw.sys.mjs'))[key] });
+  let cardLeaseModule = null; // imported only when the flag is on
+  const CardLease = new Proxy({}, { get: (_, key) => (cardLeaseModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardLease.sys.mjs'))[key] });
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -1364,8 +1381,7 @@
   }
 
   // Chat history (A18·A41·A42·A43): the day line, the room kind badge and the
-  // '새 메시지' button take their words and rules from this view model.
-  const ChatHistoryView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatHistoryView.sys.mjs');
+  // '새 메시지' button take their words and rules from ChatHistoryView (imported above).
 
   // '오늘 · 오전 9:41' above the first message of the conversation and of each day.
   function buildCodexDayLine(previousAt, at, now = Date.now()) {
@@ -1629,8 +1645,7 @@
     return runs.findLast(ChatState.isRunBusy) || runs.at(-1) || null;
   }
 
-  // Chat status view model: quiet status line, waiting asks, result scope, check time.
-  const ChatStatusView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatStatusView.sys.mjs');
+  // Chat status view model (ChatStatusView imported above): quiet status line, waiting asks, result scope, check time.
   // a1 (L1): who did what in a Browser task: the step lines in Chat and the frame on the Card (display only).
   const BrowserStepsView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBrowserStepsView.sys.mjs');
   // Round g (L61): Browser procedures (save, edit, run); shown only with capabilities.browserProcedures.
@@ -7678,8 +7693,7 @@
 
   // BRW-01 · UX-03: the Browser bar's Korean status text, button names and
   // shortcuts. browserState.security holds the kind key ('secure' …), never
-  // display text.
-  const BrowserChrome = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBrowserChrome.sys.mjs');
+  // display text. (BrowserChrome imported above.)
   const BrowserToolbarFocus = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusNavigation.sys.mjs');
 
   function browserSecurityKind(url) {
@@ -10453,8 +10467,7 @@
   }
 
   // Saved Board lifecycle (휴지통 · 복구 · 완전히 삭제 · 이름 변경 · 닫기/저장 안내):
-  // the rules and the words live in EGDeskBoardLifecycle; this is the screen side.
-  const BoardLifecycle = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardLifecycle.sys.mjs');
+  // the rules and the words live in EGDeskBoardLifecycle (BoardLifecycle imported above); this is the screen side.
   let boardRenamingId = null;
   let boardTrashOpen = false;
 
@@ -11369,8 +11382,7 @@
     };
   }
 
-  // Scope chips and the "ask an Agent" row (UX-04): the rules are in the module.
-  const RailSearchView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskRailSearchView.sys.mjs');
+  // Scope chips and the "ask an Agent" row (UX-04): the rules are in RailSearchView (imported above).
 
   // The recipient is the Chat conversation open on screen, else the pinned Agent DM.
   function railSearchAskRecipient() {
@@ -11975,8 +11987,7 @@
   // canvas is empty; the left-rail '+' and 'Board로 저장' arm the same drag. Release asks for the name in the region's own
   // title spot: Enter confirms (a name is required), Esc cancels and makes nothing. Views completely inside the drawn
   // rectangle are bound where they are (D-V4); a rectangle inside an existing Board region makes a child of the innermost one.
-  let boardDrawModule = null;
-  const BoardDraw = new Proxy({}, { get: (_, key) => (boardDrawModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBoardDraw.sys.mjs'))[key] });
+  // (BoardDraw lazy proxy declared at top of IIFE.)
   let boardDrawSession = null; // { stage: 'armed' | 'drawing' | 'naming', box, off() }
 
   function boardDrawEnd() {
@@ -13840,7 +13851,6 @@
     return { left, top, right: left + width, bottom: top + height, width, height };
   }
 
-  const MinimapLayout = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCanvasLayout.sys.mjs');
   const MINIMAP_SEARCH_PAGE_SIZE = 24;
   const MINIMAP_IME_COMMIT_GUARD_MS = 80;
 
@@ -15618,8 +15628,7 @@
   }
 
   // ============ Left: Desk rail — Desk, 파일, the saved Boards, + ============
-  // Rows, labels and the empty Canvas cues are decided in EGDeskLeftRail.
-  const LeftRail = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskLeftRail.sys.mjs');
+  // Rows, labels and the empty Canvas cues are decided in EGDeskLeftRail (LeftRail imported above).
   const BOARD_RAIL_SYNC_MS = 60;
   let boardRailSignatureShown = null;
   let boardRailSyncTimer = 0;
@@ -27833,9 +27842,8 @@
   // CHAT-03 '@' list: in a Board Thread, typing '@' in the composer lists who can
   // be called (the room's Agents, then 나). ↑↓ move, Enter/Tab or a click put
   // '@이름 ' in the draft, Escape closes the list only. The rules are
-  // EGDeskChatComposer; this is the screen side. `memory` outlives a Chat redraw,
+  // EGDeskChatComposer (ChatComposer imported above); this is the screen side. `memory` outlives a Chat redraw,
   // so the list and its highlighted row come back with the caret.
-  const ChatComposer = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskChatComposer.sys.mjs');
   function chatSendEngineId(thread, codex) {
     // Keep explicit intent even when the engine's live availability changes.
     return ['codex', 'claude'].includes(thread?.engineId) ? thread.engineId
@@ -36984,8 +36992,7 @@
   // ── 크게 보는 동안 채팅 엿보기/고정 · 집중 보기 (UX-06, 원장 D-V6) ─────────────
   // 규칙(어떤 사건이 hidden/peek/pinned 중 무엇으로 가는지, 문구)은 순수 모듈에 있고
   // 여기서는 그 결과를 화면에 옮기기만 한다. 상태는 state.cardFullscreen에 둔다:
-  //   mode 'maximized'|'focus', hudMode 'hidden'|'peek'|'pinned', hudPeekSource, hudKeptOnRestore.
-  const MaximizeHud = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMaximizeHud.sys.mjs');
+  //   mode 'maximized'|'focus', hudMode 'hidden'|'peek'|'pinned', hudPeekSource, hudKeptOnRestore. (MaximizeHud imported above.)
 
   // Chat이 Canvas 창으로 나와 있으면 엿볼 패널이 없다(그 창을 앞으로 당기지도 않는다).
   function maximizeHudPeekAvailable() {
@@ -38915,8 +38922,7 @@
   }
 
   // ============ Settings Canvas Card ============
-  // 계정 view models (SUB-05/SUB-01): bridge snapshots → rows and confirmation copy.
-  const AccountSettingsView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAccountSettingsView.sys.mjs');
+  // 계정 view models (SUB-05/SUB-01): bridge snapshots → rows and confirmation copy. (AccountSettingsView imported above.)
   // 계정 메뉴 keys (A37): Down or Up on the menu button opens the menu, and
   // Up/Down/Home/End move between its items. Closing on Escape or on a click
   // outside is the 'settings-account-menu' Escape layer.
@@ -42964,9 +42970,7 @@
   let cardSleepModule = null; // imported only when the flag is on
   const CardSleep = new Proxy({}, { get: (_, key) => (cardSleepModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardSleep.sys.mjs'))[key] });
   // L54 (egdesk.cardLease, default off): while an Agent task works on a Browser card the person's input on its page area is blocked until pause/stop,
-  // task end, handoff, bridge loss or the inactivity expiry. See EGDeskCardLease.sys.mjs. No new text: a shield with a not-allowed cursor.
-  let cardLeaseModule = null; // imported only when the flag is on
-  const CardLease = new Proxy({}, { get: (_, key) => (cardLeaseModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardLease.sys.mjs'))[key] });
+  // task end, handoff, bridge loss or the inactivity expiry. See EGDeskCardLease.sys.mjs. No new text: a shield with a not-allowed cursor. (CardLease lazy proxy declared at top of IIFE.)
   function cardLeaseFlagOn() { try { return readSurfacePref('egdesk.cardLease') === 'on'; } catch { return false; } }
   // Selection hum (pref egdesk.selectionHum, default off): while the selected card takes input that would otherwise move the board (wheel or
   // trackpad scroll over it, a drag inside it) or a locked card refuses input, its halo keeps blinking (CSS .egd-card-hum, infinite), so
@@ -47154,7 +47158,7 @@
   }
 
   // View bar extras and edge dots: wording, typed zoom, the remembered view
-  // and dot placement are EGDeskViewportExtras (imported at top); this is the screen side.
+  // and dot placement are EGDeskViewportExtras (ViewportExtras imported at top); this is the screen side.
 
   // UX-05: windows that matter now. Briefing target: a window whose semantic
   // proxy the Briefing is on (data-briefing-active). Agent working: a Browser
@@ -50006,7 +50010,7 @@
   // use enterLocalDesk, and the zoom-out gesture stays. After that first entry
   // one quiet line says whether Codex still needs a login. The root class is
   // the one signal for first-run focus, so this follows it.
-  const FirstRun = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFirstRun.sys.mjs');
+  var FirstRun = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFirstRun.sys.mjs');
   const firstRun = { installed: false, focused: false, entered: false, closed: false, unsubscribe: null };
 
   function ensureDeskEntryButton(card) {
