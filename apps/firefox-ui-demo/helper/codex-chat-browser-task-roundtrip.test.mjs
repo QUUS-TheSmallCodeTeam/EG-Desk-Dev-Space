@@ -271,12 +271,12 @@ test('R1 one live run: question (completed message) -> run.replyOpen -> in-run r
   const [turn1, turn2] = w.calls.filter(c => c.method === 'turn/start').map(c => c.params)
   assert.deepEqual([turn2.threadId, turn2.input[0].text, Object.keys(turn2).sort()], [turn1.threadId, '두 번째 사업자로', Object.keys(turn1).sort()])
   assert.deepEqual(w.acts.map(a => [a.type, a.url]), [['navigate', `${O}/biz/2`], ['navigate', `${O}/download/2.pdf`]])
-  assert.deepEqual(w.counts(), { browser_entry: 1, browser_requested_motion: 2, next_step: 4, task_resume: 1, browser_choice_reply: 1 })
+  assert.deepEqual(w.counts(), { browser_entry: 1, browser_requested_motion: 1, next_step: 4, task_resume: 1, browser_choice_reply: 1 })
   assert.equal(w.decisions.filter(d => d.image).length, 0)
   // each objective phase ran before its native turn: the subjective model only ever worded a finished note
   const order = w.timeline.filter(x => /^(decide:|native:turn\/start)/.test(x))
   assert.deepEqual(order, ['decide:browser_entry+browser_entry_answer+browser_entry_card_0', 'decide:browser_requested_motion', STEP, 'native:turn/start', 'decide:task_resume', 'decide:browser_choice_reply',
-    'decide:browser_requested_motion', STEP, STEP, STEP, 'native:turn/start'])
+    STEP, STEP, STEP, 'native:turn/start'])
   // no intermediate-message job started for a browser-task turn (its reply must reach the task, not an in-run steer)
   assert.equal(w.calls.some(c => c.method === 'thread/fork' || c.method === 'turn/steer' || c.method === 'turn/interrupt'), false, 'the reply is never steered into a native turn: it belongs to the task')
 
