@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { BOARD_MEMBERSHIP_TALK_TEXT, MEMBERSHIP_BOARD_QUESTION, askBoardMembership, createBoardMembershipTalk, membershipCards, membershipUndoable, objectParticle } from './egdesk-board-membership-talk.mjs'
+import { BOARD_MEMBERSHIP_TALK_TEXT, MEMBERSHIP_BOARD_QUESTION, MEMBERSHIP_CARD_QUESTION, askBoardMembership, createBoardMembershipTalk, membershipCards, membershipUndoable, objectParticle } from './egdesk-board-membership-talk.mjs'
 import { membershipTalkEnabled, membershipTalkFacts, membershipTalkRequest, membershipTalkTarget, planMembershipChange } from '../overlay/resources/EGDeskBoardMembership.sys.mjs'
 import { createBoardMembershipTalkController } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
@@ -330,4 +330,57 @@ test('12: generic Board references ("이 보드에서 빼줘") resolve via unnam
   const addUnnamed = await ask({ message: '이 보드에 넣어줘', client: fake(['add', 'card_1', 'unnamed']) })
   assert.equal(addUnnamed.status, 'none')
   assert.equal(addUnnamed.cardId, undefined)
+})
+
+test('13: card question explains privacy-omitted titles and unique focused-kind match while preserving privacy and unclear safety invariants', async () => {
+  assert.match(MEMBERSHIP_CARD_QUESTION, /Card titles are omitted from the Cards list for privacy/)
+  assert.match(MEMBERSHIP_CARD_QUESTION, /names a specific card title together with a card kind/)
+  assert.match(MEMBERSHIP_CARD_QUESTION, /sole listed card of that kind and is focused now/)
+  assert.match(MEMBERSHIP_CARD_QUESTION, /when no listed card matches that kind/)
+  assert.match(MEMBERSHIP_CARD_QUESTION, /when multiple listed cards have the same kind so it is ambiguous/)
+
+  // B1: named browser card with privacy-omitted card titles in membershipInput
+  const b1Calls = []
+  const b1Focus = { id: 'egd-card-b1', kind: 'browser', focused: true, self: false, boardId: 'b-plan', title: 'status-board 내부 제목' }
+  const b1 = await askBoardMembership({
+    message: '지금 이 보드에서 status-board 브라우저 카드만 빼줘',
+    cards: [SELF, b1Focus],
+    boards: BOARDS,
+    membership: membershipNow([SELF, b1Focus]),
+    client: fake(['remove', 'card_2', 'unnamed'], b1Calls),
+  })
+  assert.equal(b1Calls.length, 1, 'decision model is called directly with no keyword/regex bypass')
+  assert.equal(b1Calls[0].questions.find(q => q.name === 'board_membership_intent_card')?.instructions, MEMBERSHIP_CARD_QUESTION)
+  assert.equal(b1Calls[0].input.includes('status-board 내부 제목'), false, 'focused card title never leaves the device')
+  assert.equal(b1Calls[0].input.includes(SELF.title), false, 'chat card title never leaves the device')
+  assert.deepEqual([b1.status, b1.cardId, b1.boardId, b1.prevBoardId, b1.receiptText], ['remove', 'egd-card-b1', null, 'b-plan', '카드 status-board 내부 제목을 보드 가을 기획에서 뺐습니다'])
+
+  // B2: named memo card with privacy-omitted card titles in membershipInput
+  const b2Calls = []
+  const b2Focus = { id: 'egd-card-b2', kind: 'memo', focused: true, self: false, boardId: 'b-plan', title: '주간 데모 체크리스트' }
+  const b2 = await askBoardMembership({
+    message: '주간 데모 체크리스트 메모 카드 닫지 말고 이 보드에서만 빼줘',
+    cards: [SELF, b2Focus],
+    boards: BOARDS,
+    membership: membershipNow([SELF, b2Focus]),
+    client: fake(['remove', 'card_2', 'unnamed'], b2Calls),
+  })
+  assert.equal(b2Calls.length, 1)
+  const cardsSection = b2Calls[0].input.split('\n\nBoards:')[0]
+  assert.equal(cardsSection.includes('주간 데모 체크리스트'), false, 'memo card title is never included in Cards section')
+  assert.equal(cardsSection.includes(SELF.title), false, 'chat card title is never included in Cards section')
+  assert.match(cardsSection, /2\. kind: memo; another card; focused now; in Board 1/)
+  assert.deepEqual([b2.status, b2.cardId, b2.boardId, b2.prevBoardId, b2.receiptText], ['remove', 'egd-card-b2', null, 'b-plan', '카드 주간 데모 체크리스트를 보드 가을 기획에서 뺐습니다'])
+
+  // Safety invariant: unclear card still changes nothing even with a named kind.
+  const unclear = await askBoardMembership({
+    message: 'status-board 터미널 카드만 빼줘',
+    cards: [SELF, b1Focus],
+    boards: BOARDS,
+    membership: membershipNow([SELF, b1Focus]),
+    client: fake(['remove', 'unclear', 'unnamed']),
+  })
+  assert.equal(unclear.status, 'none')
+  assert.equal(unclear.reason, 'card_unclear')
+  assert.equal(unclear.cardId, undefined)
 })
