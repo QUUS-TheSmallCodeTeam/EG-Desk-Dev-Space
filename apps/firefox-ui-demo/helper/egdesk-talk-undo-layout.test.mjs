@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import {
   TALK_UNDO_LAYOUT_LABELS,
+  TALK_UNDO_LAYOUT_QUESTION,
   TALK_UNDO_LAYOUT_TEXT,
   askTalkUndoLayout,
   createTalkUndoLayout,
@@ -202,4 +203,58 @@ test('ontology HTTP wiring, bridge capability gating, real-engine-check registra
   assert.match(realEngineCheck, /'EGDESK_TALK_UNDO_LAYOUT'/);
   const bridge = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8');
   assert.ok(bridge.includes('...(talkUndoLayout && decisionUsable() ? { talkUndoLayout: true } : {}),'));
+});
+
+test('decision question semantic boundaries: colloquial redo when canUndo=false/canRedo=true and strict non-layout exclusions', async () => {
+  const client = fakeClient('redo_layout');
+  const colloquialRedo = await askTalkUndoLayout({
+    message: '그냥 아까 옮긴 대로 다시 돌려놔',
+    canUndo: false,
+    canRedo: true,
+    lastLabel: 'move',
+    client,
+  });
+  assert.equal(colloquialRedo.status, 'redo_layout');
+  assert.equal(colloquialRedo.action, 'redo_layout');
+  assert.equal(colloquialRedo.receiptText, TALK_UNDO_LAYOUT_TEXT.redone);
+  assert.equal(client.calls.length, 1);
+
+  const req = client.calls[0];
+  assert.match(req.input, /can be undone: no/);
+  assert.match(req.input, /can be redone: yes/);
+  assert.match(req.input, /Last manual layout step kind: move/);
+  assert.equal(req.questions.length, 1);
+  const q = req.questions[0];
+  assert.equal(q.name, 'talk_undo_layout_intent');
+  assert.equal(q.instructions, TALK_UNDO_LAYOUT_QUESTION);
+  assert.deepEqual(q.choices.map(c => c.value), ['undo_layout', 'redo_layout', 'none']);
+
+  const byValue = Object.fromEntries(q.choices.map(c => [c.value, c.description]));
+  assert.match(byValue.undo_layout, /before that change/i);
+  assert.match(byValue.redo_layout, /colloquial/i);
+  assert.match(byValue.redo_layout, /undo is no and redo is yes/i);
+  for (const exclusion of [/text/i, /memory/i, /Board membership/i, /switching Boards/i, /memo/i, /new card move/i, /git or code/i]) {
+    assert.match(TALK_UNDO_LAYOUT_QUESTION, exclusion);
+    assert.match(byValue.none, exclusion);
+  }
+  assert.match(TALK_UNDO_LAYOUT_QUESTION, /both Facts are no/i);
+  assert.match(TALK_UNDO_LAYOUT_QUESTION, /never let Facts turn a non-layout message/i);
+
+  // Colloquial redo message still respects model refusal/uncertainty (no keyword bypass)
+  const denied = await askTalkUndoLayout({
+    message: '그냥 아까 옮긴 대로 다시 돌려놔',
+    canUndo: false,
+    canRedo: true,
+    lastLabel: 'move',
+    client: fakeClient('none'),
+  });
+  assert.equal(denied.status, 'none');
+  const unsure = await askTalkUndoLayout({
+    message: '그냥 아까 옮긴 대로 다시 돌려놔',
+    canUndo: false,
+    canRedo: true,
+    lastLabel: 'move',
+    client: fakeClient('redo_layout', 0.55, 0.45),
+  });
+  assert.equal(unsure.status, 'uncertain');
 });

@@ -442,6 +442,12 @@ test('4. decision-model-only invariant: no keyword/regex bypass, privacy respect
   assert.equal((overlayCode.match(/\.test\(/g) || []).length, 2, 'overlay uses .test only for 64-hex ontology profileId/token validation');
   assert.equal((overlayCode.match(/HEX\.test\(/g) || []).length, 2, 'every .test call in overlay is HEX.test');
   assert.ok(TALK_UNDO_LAYOUT_QUESTION.includes('undo_layout'));
+  assert.ok(TALK_UNDO_LAYOUT_QUESTION.includes('redo_layout'));
+  assert.ok(TALK_UNDO_LAYOUT_QUESTION.includes('none'));
+  const sentQuestion = semanticClient.seen[0].questions[0];
+  assert.deepEqual(sentQuestion.choices.map(c => c.value), ['undo_layout', 'redo_layout', 'none']);
+  assert.match(sentQuestion.choices[1].description, /undo is no and redo is yes/i);
+  assert.match(sentQuestion.choices[2].description, /git or code/i);
   assert.ok(EGRESS_SITES['egdesk-talk-undo-layout.mjs'], 'decision egress site must be registered');
 
   // Wiring checks across ontology HTTP and surface

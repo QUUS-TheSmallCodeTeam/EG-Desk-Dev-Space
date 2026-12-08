@@ -17,7 +17,7 @@ export const TALK_UNDO_LAYOUT_TEXT = Object.freeze({
 
 export const TALK_UNDO_LAYOUT_LABELS = Object.freeze(['move', 'resize', 'arrange', 'group'])
 
-export const TALK_UNDO_LAYOUT_QUESTION = 'Does the Message ask the assistant to UNDO or REDO the most recent manual card placement, move, resize, or layout change on the Desk? Answer undo_layout when the Message asks to revert or put back a card position, size, or layout arrangement that was changed on the Desk. Answer redo_layout when the Message asks to re-apply or redo a card placement change that was just undone on the Desk. Answer none when the Message is about anything else, including undoing text edits, removing a memo card, changing Board membership, switching Boards, cancelling a memory record, or general conversation. Facts about current undo/redo availability are given for context only.'
+export const TALK_UNDO_LAYOUT_QUESTION = 'Does the Message ask the assistant to UNDO or REDO a recent manual card placement, move, resize, or layout change on the Desk? Answer undo_layout when the Message asks to cancel or revert the most recent manual card placement, move, resize, or layout change back to the layout before that change. Answer redo_layout when the Message asks to re-apply, redo, or restore a card placement, move, resize, or layout change that was just undone on the Desk, including colloquial requests to restore or return to the previously moved or changed arrangement, especially when Facts show undo is no and redo is yes. Answer none for everything else, including undoing text edits, cancelling a memory record, changing or undoing Board membership, switching Boards, deleting or removing a memo card, requesting a new card move, resize, or arrangement, reverting git or code changes, or general conversation. Use Facts only to distinguish undo_layout from redo_layout when the Message is about Desk card layout; still answer undo_layout or redo_layout for a clear layout undo or redo request even when both Facts are no, and never let Facts turn a non-layout message into undo_layout or redo_layout.'
 
 const safeLabel = value => (typeof value === 'string' && TALK_UNDO_LAYOUT_LABELS.includes(value) ? value : 'none')
 
@@ -27,9 +27,9 @@ export function talkUndoLayoutInput({ message, canUndo = false, canRedo = false,
 }
 
 const question = choiceQuestion('talk_undo_layout_intent', TALK_UNDO_LAYOUT_QUESTION, [
-  { value: 'undo_layout', description: 'The Message asks to undo the most recent manual card placement, move, resize, or layout change on the Desk.' },
-  { value: 'redo_layout', description: 'The Message asks to redo a card placement, move, resize, or layout change that was just undone on the Desk.' },
-  { value: 'none', description: 'The Message is about anything else.' },
+  { value: 'undo_layout', description: 'The Message asks to cancel or revert the most recent manual card placement, move, resize, or layout change on the Desk back to the earlier layout before that change.' },
+  { value: 'redo_layout', description: 'The Message asks to re-apply, redo, or restore an undone manual card layout change on the Desk, including colloquial requests to return to the previously moved or changed arrangement, especially when undo is no and redo is yes.' },
+  { value: 'none', description: 'The Message is about anything else: text undo, cancelling a memory record, Board membership changes, switching Boards, deleting a memo card, a new card move or arrangement, reverting git or code, or general conversation.' },
 ])
 
 /**
