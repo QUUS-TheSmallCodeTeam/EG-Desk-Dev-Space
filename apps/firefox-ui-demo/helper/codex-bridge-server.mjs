@@ -1783,6 +1783,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_AGENT_ONSITE_PRESENCE) ? { agentOnsitePresence: true } : {}),
         // Z-S6 (EGDESK_MULTI_AGENT_CONFLICT, default off): show conflict badge and waiting-agent line on a card when 2+ agents contend for it.
         ...(process.env.EGDESK_MULTI_AGENT_CONFLICT === 'on' ? { multiAgentConflict: true } : {}),
+        // Z-S8 (EGDESK_RECEIPT_CARD_JUMP, default off): click-to-jump from chat receipts, memory evidence, and read receipts to general canvas cards (browser, file, memo, terminal).
+        ...(process.env.EGDESK_RECEIPT_CARD_JUMP === 'on' ? { receiptCardJump: true } : {}),
         // W5 (EGDESK_AMBIENT_DESK_CHROME, D1 default on; opt out with =off/0/false): ambient 4-edge desk chrome quieting, primary/secondary chrome hierarchy, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings.
         ...(isDefaultOnFlag(process.env.EGDESK_AMBIENT_DESK_CHROME) ? { ambientDeskChrome: true } : {}),
         // W6 (EGDESK_ZOOM_CONTENT_LANDMARKS, D2 default on; opt out with =off/0/false): visual landmark LOD zoom-out tiles with sensitive page masking.

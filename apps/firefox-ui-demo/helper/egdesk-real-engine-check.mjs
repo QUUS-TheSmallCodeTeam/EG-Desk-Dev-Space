@@ -116,6 +116,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_ONTOLOGY_WORLD_LOOP', // W7: bidirectional chat-memory-source loop (used-memory receipt, fact conflicts/as-of/deleted-source/P4 protection, talk correction/forbid; screen only), default off
            'EGDESK_AGENT_ONSITE_PRESENCE', // W4: unified on-site agent presence across cards and edge completion cue (screen only), D1 default on (opt out =off/0/false)
            'EGDESK_MULTI_AGENT_CONFLICT', // Z-S6 (G2-14): multi-agent same-card contention indicator and waiting-agent 1-line status (screen only), default off
+           'EGDESK_RECEIPT_CARD_JUMP', // Z-S8 (G2-13 V2): click-to-jump from chat receipts, memory evidence, and read receipts to general canvas cards (screen only), default off
            'EGDESK_AMBIENT_DESK_CHROME', // W5: ambient 4-edge desk chrome quieting, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings (screen only), D1 default on (opt out =off/0/false)
            'EGDESK_ZOOM_CONTENT_LANDMARKS', // W6: visual landmark LOD zoom-out tiles with sensitive page masking (screen only), D2 default on (opt out =off/0/false)
            'EGDESK_PROGRESSIVE_DISCLOSURE', // S11: progressive disclosure of advanced tools behind usage milestones and Dock menu escape hatch (screen only), D2 default on (opt out =off/0/false)
