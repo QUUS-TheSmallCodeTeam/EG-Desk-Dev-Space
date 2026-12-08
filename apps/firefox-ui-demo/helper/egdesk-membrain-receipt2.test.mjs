@@ -20,8 +20,8 @@ test('1: structure values → summary: a new thing with the person\'s own words 
   const row = { kind: 'fact_note', provenance: { messageHash: sha(SAID) }, added: [thingNode('t1', '가나 계측'), factNode('f1', '가나 계측 · 사실', 't1', SAID)] }
   const line = recordSummary(row, { hash: sha })
   assert.equal(line, '가나 계측 · 사실')
-  assert.equal(MEMBRAIN_AUTO_TEXT.recorded(line), '온톨로지에 기록했어요: 가나 계측 · 사실')
-  assert.equal(MEMBRAIN_AUTO_TEXT.undone(line), '기록을 되돌렸어요: 가나 계측 · 사실')
+  assert.equal(MEMBRAIN_AUTO_TEXT.recorded(line), '기억 지도에 기록했습니다: 가나 계측 · 사실')
+  assert.equal(MEMBRAIN_AUTO_TEXT.undone(line), '기록을 되돌렸습니다: 가나 계측 · 사실')
   assert.equal(line.includes('참고로'), false)
 })
 
@@ -91,13 +91,13 @@ test('5: recorded and reverted lines of a real automatic record carry the stored
   const { m, store } = fixture(t)
   const p = await m.propose({ message: SAID, turn: turnN(1) }); const job = await waitJob(m, p.jobId)
   assert.equal(job.status, 'done')
-  assert.equal(job.receiptText, `온톨로지에 기록했어요: ${p.title} · 사실`)
+  assert.equal(job.receiptText, `기억 지도에 기록했습니다: ${p.title} · 사실`)
   const [row] = (await m.receipts({ conversationId: 'c1' })).receipts
   assert.equal(row.text, job.receiptText); assert.equal(row.text.includes('참고로'), false)
   const r = await m.propose({ message: CANCEL, turn: turnN(2) })
   assert.equal(r.status, 'reverted'); assert.equal(r.receiptText, MEMBRAIN_AUTO_TEXT.reverted)
   const [undone] = (await m.receipts({ conversationId: 'c1' })).receipts
-  assert.equal(undone.state, 'reverted'); assert.equal(undone.text, `기록을 되돌렸어요: ${p.title} · 사실`)
+  assert.equal(undone.state, 'reverted'); assert.equal(undone.text, `기록을 되돌렸습니다: ${p.title} · 사실`)
   // the saved line of a row whose stored values give nothing
   const saved = store.changeLog().at(-1)
   assert.equal(recordSummary({ ...saved, added: [] }, { hash: sha }), '')

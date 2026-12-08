@@ -41,8 +41,8 @@ test('2: replace: the line shows the NEW value (the row\'s own fact), the verb u
   const first = rowOf('참고로 회사 서버 메모리는 32GB야.'), second = rowOf('아니, 회사 서버 메모리는 64GB로 바꿨어.', { conflict: 'replace' })
   const lineOf = row => { const s = recordSummary(row, { hash: sha }), v = recordValue(row, { summary: s }); return { text: conflictReceiptText(row, s) ?? MEMBRAIN_AUTO_TEXT.recorded(s), value: v } }
   const a = receiptLines({ membrain: { state: 'recorded', ...lineOf(first) } })[0].text, b = receiptLines({ membrain: { state: 'recorded', ...lineOf(second) } })[0].text
-  assert.equal(a, `온톨로지에 기록했어요: RAM · 사실${RECEIPT_VALUE_MARK}참고로 회사 서버 메모리는 32GB야.`)
-  assert.ok(b.startsWith('새 값으로 바꿔 기록했어요: RAM · 사실 · ')); assert.ok(b.includes('64GB'))
+  assert.equal(a, `기억 지도에 기록했습니다: RAM · 사실${RECEIPT_VALUE_MARK}참고로 회사 서버 메모리는 32GB야.`)
+  assert.ok(b.startsWith('새 값으로 바꿔 기록했습니다: RAM · 사실 · ')); assert.ok(b.includes('64GB'))
   assert.equal(b.includes('32GB'), false)
 })
 

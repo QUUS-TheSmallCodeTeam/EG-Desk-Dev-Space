@@ -17,7 +17,7 @@ test('1: change: the picked Board with a receipt; the request holds the message,
   const calls = []
   const r = await ask({ client: fake('to_2', calls) })
   assert.equal(r.status, 'bind'); assert.equal(r.boardId, 'b-ship'); assert.equal(r.prevBoardId, 'b-plan')
-  assert.equal(r.receiptText, '이 대화를 Board 출고 점검에 연결했어요')
+  assert.equal(r.receiptText, '이 대화를 보드 출고 점검에 연결했습니다')
   assert.equal(calls.length, 1); assert.equal(calls[0].questions.length, 1)
   assert.equal(calls[0].questions[0].name, 'thread_board_bind')
   assert.deepEqual(calls[0].questions[0].choices.map(c => c.value), ['to_1', 'to_2', 'to_3', 'disconnect', 'undo', 'none'])
@@ -80,7 +80,7 @@ test('4: store flow: change, the other room untouched, the same turn after a bri
   apply(h.store, 'room1', first)
   assert.equal(h.store.getRoomBoard('room1'), 'b-ship'); assert.equal(h.store.getRoomBoard('room2'), 'b-idea')
   assert.deepEqual(talk('none').receipts('room2'), [])
-  assert.deepEqual(talk('none').receipts('room1'), [{ runId: 'r1', answerId: 'ans-r1', action: 'bind', boardId: 'b-ship', text: '이 대화를 Board 출고 점검에 연결했어요' }])
+  assert.deepEqual(talk('none').receipts('room1'), [{ runId: 'r1', answerId: 'ans-r1', action: 'bind', boardId: 'b-ship', text: '이 대화를 보드 출고 점검에 연결했습니다' }])
   h.reopen() // bridge restart: empty memory, the same turn asked again by the screen
   const again = await talk('to_3').intent(body('r1'))
   assert.equal(again.apply, false); assert.equal(again.boardId, 'b-ship'); assert.equal(again.receiptText, first.receiptText); assert.equal(calls.length, 1)

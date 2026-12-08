@@ -10,8 +10,8 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 
 // Every new person-facing sentence of this flow (one place; not approved yet: 승인 대기).
 export const MEMO_BY_TALK_TEXT = Object.freeze({
-  created: '메모로 남겼어요',
-  undone: '메모를 지웠어요',
+  created: '메모로 남겼습니다',
+  undone: '메모를 지웠습니다',
 })
 
 export const MEMO_UNDO_TURNS = 3

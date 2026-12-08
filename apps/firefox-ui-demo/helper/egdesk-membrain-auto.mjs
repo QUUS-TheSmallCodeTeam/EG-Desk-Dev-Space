@@ -7,9 +7,9 @@ import { choiceQuestion, compactText, decisionThresholds, readChoice, uniqueOpti
 
 // Every new person-facing sentence of this flow (one place; not approved yet). Neither depends on a last syllable.
 export const MEMBRAIN_AUTO_TEXT = Object.freeze({
-  recorded: summary => `온톨로지에 기록했어요: ${summary}`,
-  reverted: '방금 기록을 되돌렸어요',
-  undone: summary => `기록을 되돌렸어요: ${summary}`, // the receipt of an earlier record that was reverted (shown again under its own answer)
+  recorded: summary => `기억 지도에 기록했습니다: ${summary}`,
+  reverted: '방금 기록을 되돌렸습니다',
+  undone: summary => `기록을 되돌렸습니다: ${summary}`, // the receipt of an earlier record that was reverted (shown again under its own answer)
   // Round n (receipt summary made of the recorded values): the joiners and the three plan states. None depends on a last syllable.
   pair: (name, value) => `${name}: ${value}`,
   list: ', ',

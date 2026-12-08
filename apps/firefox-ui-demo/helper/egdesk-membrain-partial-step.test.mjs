@@ -273,15 +273,21 @@ test('correction and relocation: flag-off output bytes match 93bab908', async t 
     if (!auto) assert.equal(calls.some(isForbid), false)
     return auto ? calls.filter(r => !isForbid(r)) : calls
   }
+  // Z-S12 (D1/D3): normalize only the updated MEMBRAIN_AUTO_TEXT.recorded prefix ('기억 지도에 기록했습니다: ' -> '온톨로지에 기록했어요: ') while asserting the new copy is emitted.
+  const normalizeZ12Receipt = p => {
+    if (typeof p?.receiptText !== 'string') return p
+    assert.match(p.receiptText, /^기억 지도에 기록했습니다: /)
+    return { ...p, receiptText: p.receiptText.replace(/^기억 지도에 기록했습니다: /, '온톨로지에 기록했어요: ') }
+  }
   for (const seed of ['empty', 'existing']) for (const options of [{ auto: false, completeCheck: false, changeFact: false }, { auto: true, completeCheck: false }, { auto: true, completeCheck: true, changeFact: false }, { auto: true, completeCheck: true, factsEnabled: false }]) {
     const store = compoundStore(t, seed), logs = [], client = auditModel({ plan: '회사 서버 · 미래', transition_kind: 'completed', plan_target: 'changed', statement: 'neither' })
     const m = compoundMem(store, client, { ...options, createEnabled: true, failLine: false, failLog: line => logs.push(line) })
-    const p = await m.propose({ message: correction, turn: compoundTurn }); trace.push(p, withoutAutoForbid(client.calls, options.auto), logs)
+    const p = await m.propose({ message: correction, turn: compoundTurn }); trace.push(normalizeZ12Receipt(p), withoutAutoForbid(client.calls, options.auto), logs)
     if (p.jobId) await applyCompound(m, p)
     trace.push(store.readGraph())
     const moveClient = auditModel({ plan: 'no listed plan', transition_kind: 'none', membrain_fact_kind: 'other', statement: 'neither' })
     const move = compoundMem(store, moveClient, { ...options, createEnabled: true, failLine: false, failLog: line => logs.push(line) })
-    trace.push(await move.propose({ message: relocation, turn: { ...compoundTurn, runId: 'other' } }), withoutAutoForbid(moveClient.calls, options.auto))
+    trace.push(normalizeZ12Receipt(await move.propose({ message: relocation, turn: { ...compoundTurn, runId: 'other' } })), withoutAutoForbid(moveClient.calls, options.auto))
   }
   const bytes = JSON.stringify(trace).replace(/chg-[0-9a-f]{16}\b/g, 'CHANGE').replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, 'UUID').replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'TIME').replace(/"confirmedAt":\d+/g, '"confirmedAt":0')
   assert.equal(createHash('sha256').update(bytes).digest('hex'), 'b4f10c86bb6248be678d619b1c3a1c8e37fe67178a7eebf028e5fe186e1c0f71')
