@@ -30,7 +30,7 @@ test('1: add: the picked card joins the picked Board with a receipt; the request
   const calls = []
   const r = await ask({ client: fake(['add', 'card_1', 'board_2'], calls) })
   assert.deepEqual([r.status, r.cardId, r.boardId, r.prevBoardId], ['add', 'egd-chat-card-3', 'b-ship', null])
-  assert.equal(r.receiptText, '카드 주간 회의 메모를 Board 출고 점검에 넣었어요')
+  assert.equal(r.receiptText, '카드 주간 회의 메모를 보드 출고 점검에 넣었습니다')
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0].questions.map(q => q.name), ['board_membership_intent', 'board_membership_intent_card', 'board_membership_intent_board'])
   assert.deepEqual(calls[0].questions.map(q => q.choices.map(c => c.value)), [['add', 'remove', 'undo', 'none'], ['card_1', 'card_2', 'unclear'], ['board_1', 'board_2', 'unnamed']])
@@ -38,12 +38,12 @@ test('1: add: the picked card joins the picked Board with a receipt; the request
   const sent = JSON.stringify(calls[0])
   for (const hidden of ['주간 회의 메모', '배송 조회', 'egd-chat-card-3', 'egd-card-7', 'b-ship', 'b-plan']) assert.equal(sent.includes(hidden), false, `${hidden} stays on the device`)
   const move = await ask({ client: fake(['add', 'card_2', 'board_2']) }) // D-V1: joining one Board leaves the other
-  assert.deepEqual([move.status, move.cardId, move.boardId, move.prevBoardId, move.receiptText], ['add', 'egd-card-7', 'b-ship', 'b-plan', '카드 배송 조회를 Board 출고 점검에 넣었어요'])
+  assert.deepEqual([move.status, move.cardId, move.boardId, move.prevBoardId, move.receiptText], ['add', 'egd-card-7', 'b-ship', 'b-plan', '카드 배송 조회를 보드 출고 점검에 넣었습니다'])
 })
 
 test('2: remove: out of the card\'s own Board; a named Board must be that Board', async () => {
   const out = await ask({ message: '이 브라우저 카드는 Board에서 빼줘', client: fake(['remove', 'card_2', 'unnamed']) })
-  assert.deepEqual([out.status, out.cardId, out.boardId, out.prevBoardId, out.receiptText], ['remove', 'egd-card-7', null, 'b-plan', '카드 배송 조회를 Board 가을 기획에서 뺐어요'])
+  assert.deepEqual([out.status, out.cardId, out.boardId, out.prevBoardId, out.receiptText], ['remove', 'egd-card-7', null, 'b-plan', '카드 배송 조회를 보드 가을 기획에서 뺐습니다'])
   assert.equal((await ask({ client: fake(['remove', 'card_2', 'board_1']) })).status, 'remove')
   assert.equal((await ask({ client: fake(['remove', 'card_2', 'board_2']) })).status, 'none') // not the Board it is in
   assert.equal((await ask({ client: fake(['remove', 'card_1', 'unnamed']) })).status, 'none') // in no Board
@@ -155,7 +155,7 @@ test('6: store flow: add then remove, every other card and conversation untouche
   assert.deepEqual(d.where(), start); assert.deepEqual(h.store.listCardBoardTalk('dm1'), [])
   say(h.store, 'dm1')
   const first = await talk(['add', 'card_1', 'board_2']).intent(body(d, 'r1'))
-  assert.deepEqual(first, { status: 'add', cardId: 'egd-chat-card-3', boardId: 'b-ship', receiptText: '카드 주간 회의 메모를 Board 출고 점검에 넣었어요', apply: true })
+  assert.deepEqual(first, { status: 'add', cardId: 'egd-chat-card-3', boardId: 'b-ship', receiptText: '카드 주간 회의 메모를 보드 출고 점검에 넣었습니다', apply: true })
   assert.equal(d.apply(first), true)
   assert.deepEqual(d.where(), { ...start, 'egd-chat-card-3': 'p2' }) // the other cards stay where they were
   assert.deepEqual(talk(['none']).receipts('dm2'), [])
@@ -169,7 +169,7 @@ test('6: store flow: add then remove, every other card and conversation untouche
   const live = talk(['remove', 'card_2', 'unnamed']); say(h.store, 'dm1') // same bridge, same turn twice (redraw): one request, applied once
   const a = await live.intent(body(d, 'r2')); const b = await live.intent(body(d, 'r2'))
   assert.deepEqual([a.status, a.cardId, a.boardId, a.apply, b.apply], ['remove', 'egd-card-7', null, true, false]); assert.equal(calls.length, asked + 1)
-  assert.equal(a.receiptText, '카드 배송 조회를 Board 가을 기획에서 뺐어요')
+  assert.equal(a.receiptText, '카드 배송 조회를 보드 가을 기획에서 뺐습니다')
   d.apply(a); d.apply(b)
   assert.deepEqual(d.where(), { 'egd-chat-card-3': 'p2', 'egd-card-7': null, 'egd-card-8': 'p1', 'egd-card-9': null })
   say(h.store, 'dm1') // unclear card: nothing happens, nothing is recorded
@@ -185,14 +185,14 @@ test('7: undo: within 3 turns back to where the card was; a second undo, one aft
   assert.equal((await turn('r2', ['none'])).status, 'none'); assert.equal((await turn('r3', ['none'])).status, 'none')
   d.state.focusedId = 'egd-card-9' // the focus moved on: the last change is still the one taken back
   const undo = await turn('r4', ['undo']) // the 3rd human message after the change
-  assert.deepEqual(undo, { status: 'undo', cardId: 'egd-card-7', boardId: 'b-plan', receiptText: '카드 배송 조회의 소속을 되돌렸어요: Board 가을 기획', apply: true })
+  assert.deepEqual(undo, { status: 'undo', cardId: 'egd-card-7', boardId: 'b-plan', receiptText: '카드 배송 조회의 소속을 되돌렸습니다: 보드 가을 기획', apply: true })
   assert.equal(d.ownerOf('egd-card-7'), 'p1')
   assert.equal((await turn('r5', ['undo'])).status, 'none'); assert.equal(d.ownerOf('egd-card-7'), 'p1') // an undo is not undone
   d.state.focusedId = 'egd-card-9'
   assert.equal((await turn('r6', ['add', 'card_2', 'board_1'])).status, 'add'); assert.equal(d.ownerOf('egd-card-9'), 'p1')
   h.reopen() // the count of turns is read from the store, so it holds over a restart
   const back = await turn('r7', ['undo'])
-  assert.deepEqual([back.status, back.cardId, back.boardId, back.receiptText], ['undo', 'egd-card-9', null, '카드 할 일의 소속을 되돌렸어요: 소속 없음']); assert.equal(d.ownerOf('egd-card-9'), null)
+  assert.deepEqual([back.status, back.cardId, back.boardId, back.receiptText], ['undo', 'egd-card-9', null, '카드 할 일의 소속을 되돌렸습니다: 소속 없음']); assert.equal(d.ownerOf('egd-card-9'), null)
   assert.equal((await turn('r8', ['add', 'card_2', 'board_2'])).status, 'add')
   for (const id of ['r9', 'r10', 'r11']) await turn(id, ['none'])
   assert.equal((await turn('r12', ['undo'])).status, 'none'); assert.equal(d.ownerOf('egd-card-9'), 'p2') // 4th turn: too late
@@ -272,7 +272,7 @@ test('10: off path in the code: asker, capability and screen pieces sit behind t
   assert.match(check, /'EGDESK_BOARD_MEMBERSHIP_BY_TALK', \/\//)
   const T = BOARD_MEMBERSHIP_TALK_TEXT
   for (const text of [T.added('가', '나'), T.removed('가', '나'), T.undoneTo('가', '나'), T.undoneNone('가')]) assert.equal(/[\u2014]/.test(text), false)
-  assert.deepEqual([T.added('책', '나'), T.removed('메모', '나')], ['카드 책을 Board 나에 넣었어요', '카드 메모를 Board 나에서 뺐어요'])
+  assert.deepEqual([T.added('책', '나'), T.removed('메모', '나')], ['카드 책을 보드 나에 넣었습니다', '카드 메모를 보드 나에서 뺐습니다'])
 })
 
 const BASE_COMMIT = '8c5bc242' // int/n right before this lane
@@ -294,9 +294,10 @@ test('11: off: with the lane\'s lines taken out the surface script is the base s
 })
 
 test('round n: a Board whose name already ends in Board is named once', () => {
-  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('Codex 149', '물류 Board'), '카드 Codex 149를 물류 Board에 넣었어요')
-  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.removed('메모', 'Sales board'), '카드 메모를 Sales board에서 뺐어요')
-  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.undoneTo('메모', '물류 Board'), '카드 메모의 소속을 되돌렸어요: 물류 Board')
-  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', '나'), '카드 책을 Board 나에 넣었어요')
-  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', 'Boardroom'), '카드 책을 Board Boardroom에 넣었어요')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('Codex 149', '물류 Board'), '카드 Codex 149를 물류 Board에 넣었습니다')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.removed('메모', 'Sales board'), '카드 메모를 Sales board에서 뺐습니다')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.undoneTo('메모', '물류 Board'), '카드 메모의 소속을 되돌렸습니다: 물류 Board')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', '물류 보드'), '카드 책을 물류 보드에 넣었습니다')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', '나'), '카드 책을 보드 나에 넣었습니다')
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', 'Boardroom'), '카드 책을 보드 Boardroom에 넣었습니다')
 })

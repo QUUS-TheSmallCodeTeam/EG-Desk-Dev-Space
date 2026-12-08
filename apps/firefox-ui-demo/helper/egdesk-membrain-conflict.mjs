@@ -8,8 +8,8 @@ import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptio
 
 // The one place of every new person-facing sentence of this flow (not approved yet: 승인 대기). The receipt shown under the answer.
 export const MEMBRAIN_CONFLICT_TEXT = Object.freeze({
-  replaced: summary => `새 값으로 바꿔 기록했어요: ${summary}`,
-  conflict: summary => `기존 기록과 달라 둘 다 남겼어요: ${summary}`,
+  replaced: summary => `새 값으로 바꿔 기록했습니다: ${summary}`,
+  conflict: summary => `기존 기록과 달라 둘 다 남겼습니다: ${summary}`,
 })
 
 export const CONFLICT_REPLACE = 'replace'

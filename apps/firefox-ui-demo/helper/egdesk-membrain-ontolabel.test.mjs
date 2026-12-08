@@ -27,8 +27,8 @@ test('1: closed judgment values → name tag; every tag is one constant; the sen
   assert.equal(recordSummary(rowOf({ kind: 'guide', thing: 'new' }), { hash: sha }), '가나 계측 · 새 대상 · 지침')
   assert.equal(recordSummary(rowOf({ kind: 'guide', thing: 'listed' }, { made: false }), { hash: sha, graph }), '가나 계측 · 지침')
   for (const kind of JUDGED_KINDS) for (const thing of ['new', 'listed']) assert.equal(recordSummary(rowOf({ kind, thing }), { hash: sha }).includes('참고로'), false)
-  assert.equal(MEMBRAIN_AUTO_TEXT.recorded(recordSummary(rowOf({ kind: 'fact', thing: 'new' }), { hash: sha })), '온톨로지에 기록했어요: 가나 계측 · 새 대상 · 사실')
-  assert.equal(MEMBRAIN_AUTO_TEXT.undone(recordSummary(rowOf({ kind: 'changed', thing: 'listed' }), { hash: sha })), '기록을 되돌렸어요: 가나 계측 · 바뀐 값')
+  assert.equal(MEMBRAIN_AUTO_TEXT.recorded(recordSummary(rowOf({ kind: 'fact', thing: 'new' }), { hash: sha })), '기억 지도에 기록했습니다: 가나 계측 · 새 대상 · 사실')
+  assert.equal(MEMBRAIN_AUTO_TEXT.undone(recordSummary(rowOf({ kind: 'changed', thing: 'listed' }), { hash: sha })), '기록을 되돌렸습니다: 가나 계측 · 바뀐 값')
 })
 
 test('2: no value, an unknown value or an Agent\'s own record → the line is exactly the earlier one (the stored label)', () => {
@@ -124,7 +124,7 @@ test('6: a new thing: the judgment\'s values are stored in the row\'s provenance
   const { m, store, client } = fixture(t, { kind: 'fact', target: 'none' }, { flags: { newThing: true } })
   const p = await m.propose({ message: NEW_SAID, turn }); const job = await waitJob(m, p.jobId)
   assert.equal(job.status, 'done')
-  assert.equal(job.receiptText, '온톨로지에 기록했어요: Chi Motors · 새 대상 · 사실')
+  assert.equal(job.receiptText, '기억 지도에 기록했습니다: Chi Motors · 새 대상 · 사실')
   assert.equal(job.receiptDetail, `Chi Motors: ${NEW_SAID}`)
   const row = store.changeLog().at(-1)
   assert.deepEqual(row.provenance.judged, { kind: 'fact', thing: 'new' })
@@ -134,7 +134,7 @@ test('6: a new thing: the judgment\'s values are stored in the row\'s provenance
   assert.deepEqual(client.log.filter(names => names.some(n => n.startsWith('membrain_fact'))), [['membrain_fact_kind', 'membrain_fact_target'], ['membrain_fact_new_thing']])
   store.revertChange(row.changeId, { provenance: { source: 't' } })
   const [undone] = (await m.receipts({ conversationId: 'c1' })).receipts
-  assert.equal(undone.text, '기록을 되돌렸어요: Chi Motors · 새 대상 · 사실'); assert.equal(undone.detail, job.receiptDetail)
+  assert.equal(undone.text, '기록을 되돌렸습니다: Chi Motors · 새 대상 · 사실'); assert.equal(undone.detail, job.receiptDetail)
 })
 
 test('7: a name the graph already has is attached, not made: stored thing is "listed" and the line says no new thing', async t => {
@@ -143,7 +143,7 @@ test('7: a name the graph already has is attached, not made: stored thing is "li
   const p = await m.propose({ message: NEW_SAID, turn }); const job = await waitJob(m, p.jobId)
   assert.equal(job.status, 'done')
   assert.deepEqual(store.changeLog().at(-1).provenance.judged, { kind: 'fact', thing: 'listed' })
-  assert.equal(job.receiptText, `온톨로지에 기록했어요: ${existing.label} · 사실`)
+  assert.equal(job.receiptText, `기억 지도에 기록했습니다: ${existing.label} · 사실`)
 })
 
 test('8: a changed value of a listed thing → "name · 바뀐 값"; a guideline → "name · 새 대상 · 지침"', async t => {
@@ -151,12 +151,12 @@ test('8: a changed value of a listed thing → "name · 바뀐 값"; a guideline
   const pa = await a.m.propose({ message: '메모리를 64GB로 늘렸어.', turn }); const ja = await waitJob(a.m, pa.jobId)
   assert.equal(ja.status, 'done')
   assert.deepEqual(a.store.changeLog().at(-1).provenance.judged, { kind: 'changed', thing: 'listed' })
-  assert.equal(ja.receiptText, `온톨로지에 기록했어요: ${pa.title} · 바뀐 값`); assert.equal(ja.receiptDetail, `${pa.title}: 메모리를 64GB로 늘렸어.`)
+  assert.equal(ja.receiptText, `기억 지도에 기록했습니다: ${pa.title} · 바뀐 값`); assert.equal(ja.receiptDetail, `${pa.title}: 메모리를 64GB로 늘렸어.`)
   const b = fixture(t, { kind: 'other', target: 'none', guide: true }, { flags: { guide: true }, name: '응대 매뉴얼' })
   const pb = await b.m.propose({ message: '고객 문의는 하루 안에 답한다는 걸 응대 매뉴얼로 기억해둬.', turn }); const jb = await waitJob(b.m, pb.jobId)
   assert.equal(jb.status, 'done')
   assert.deepEqual(b.store.changeLog().at(-1).provenance.judged, { kind: 'guide', thing: 'new' })
-  assert.equal(jb.receiptText, '온톨로지에 기록했어요: 응대 매뉴얼 · 새 대상 · 지침')
+  assert.equal(jb.receiptText, '기억 지도에 기록했습니다: 응대 매뉴얼 · 새 대상 · 지침')
 })
 
 test('9: AUTO off: the row has no judged value and no auto field, the job no receipt text or detail, receipts() is null, provenance keys as before', async t => {

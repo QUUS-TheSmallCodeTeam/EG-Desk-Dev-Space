@@ -8,10 +8,10 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 
 // Every new person-facing sentence of this flow (one place; not approved yet). None depends on a last syllable.
 export const BOARD_BIND_TALK_TEXT = Object.freeze({
-  bound: title => `이 대화를 ${/board$/iu.test(String(title ?? '').trim()) ? title : `Board ${title}`}에 연결했어요`, // round n: no 'Board 물류 Board'
-  cleared: '이 대화의 Board 연결을 끊었어요',
-  undoneTo: title => `이 대화의 Board 연결을 되돌렸어요: ${title}`,
-  undoneNone: '이 대화의 Board 연결을 되돌렸어요: 연결 없음',
+  bound: title => `이 대화를 ${/(?:board|보드)$/iu.test(String(title ?? '').trim()) ? title : `보드 ${title}`}에 연결했습니다`, // round n: no duplicate '보드 물류 보드' / '보드 물류 Board'
+  cleared: '이 대화의 보드 연결을 끊었습니다',
+  undoneTo: title => `이 대화의 보드 연결을 되돌렸습니다: ${title}`,
+  undoneNone: '이 대화의 보드 연결을 되돌렸습니다: 연결 없음',
 })
 
 export const BIND_UNDO_TURNS = 3

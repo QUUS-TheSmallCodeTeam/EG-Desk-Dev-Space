@@ -64,7 +64,7 @@ test('a: on - the proposal is recorded without a click, provenance.auto, the ans
   const p = await m.propose({ message: RECORD, turn: turnN(1) })
   assert.equal(p.status, 'proposal'); assert.equal(p.auto, true); assert.ok(p.jobId)
   assert.equal(p.receiptText, MEMBRAIN_AUTO_TEXT.recorded(autoSummary({ title: p.title, kind: 'fact', message: RECORD })))
-  assert.match(p.receiptText, /^온톨로지에 기록했어요: /)
+  assert.match(p.receiptText, /^기억 지도에 기록했습니다: /)
   const job = await waitJob(m, p.jobId)
   assert.equal(job.status, 'done'); assert.ok(job.changeId)
   const row = log(fx).find(r => r.changeId === job.changeId)
@@ -144,11 +144,11 @@ test('e: off - exactly the old behavior (no auto key, no question, provenance wi
 
 test('f: the chip is a one-line receipt without buttons; an old-style proposal stays a question', () => {
   const auto = entryFromPropose({ status: 'proposal', auto: true, jobId: 'j1', proposalId: 'p1', confirmText: 'x', receiptText: MEMBRAIN_AUTO_TEXT.recorded('OO') })
-  assert.deepEqual(auto, { status: 'auto', jobId: 'j1', text: '온톨로지에 기록했어요: OO' })
+  assert.deepEqual(auto, { status: 'auto', jobId: 'j1', text: '기억 지도에 기록했습니다: OO' })
   assert.equal(chipView(auto), null, 'nothing shows while the job runs')
   const receipt = entryFromPropose({ status: 'reverted', receiptText: MEMBRAIN_AUTO_TEXT.reverted })
-  assert.deepEqual(chipView(receipt), { text: '방금 기록을 되돌렸어요', tone: 'done', buttons: [] })
-  assert.deepEqual(chipView({ status: 'receipt', text: auto.text }), { text: '온톨로지에 기록했어요: OO', tone: 'done', buttons: [] })
+  assert.deepEqual(chipView(receipt), { text: '방금 기록을 되돌렸습니다', tone: 'done', buttons: [] })
+  assert.deepEqual(chipView({ status: 'receipt', text: auto.text }), { text: '기억 지도에 기록했습니다: OO', tone: 'done', buttons: [] })
   const ask = entryFromPropose({ status: 'proposal', proposalId: 'p2', confirmText: '기록할까요?' })
   assert.deepEqual(chipView(ask).buttons.map(b => b.id), ['confirm', 'dismiss'])
 })

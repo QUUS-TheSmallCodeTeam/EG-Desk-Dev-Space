@@ -71,7 +71,7 @@ test('2: after a revert the state is reverted, with the 되돌림 wording and no
   const r = await m.propose({ message: CANCEL, turn: turnN(2) }); assert.equal(r.status, 'reverted')
   const [row] = (await m.receipts({ conversationId: 'c1' })).receipts
   assert.equal(row.changeId, job.changeId); assert.equal(row.state, 'reverted'); assert.equal(row.answerId, 'a1')
-  assert.match(row.text, /^기록을 되돌렸어요: /)
+  assert.match(row.text, /^기록을 되돌렸습니다: /)
   // Round n: the reverted line names the stored record, not the person's sentence (was autoSummary({ title, kind, message }))
   assert.equal(row.text, MEMBRAIN_AUTO_TEXT.undone(`${p.title} · 사실`)); assert.equal(row.text.includes(RECORD), false)
   assert.equal(typeof autoSummary, 'function')

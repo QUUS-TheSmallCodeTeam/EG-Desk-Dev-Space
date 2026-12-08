@@ -21,7 +21,7 @@ const ask = (over = {}) => askMemoByTalk({ message: '방금 답 메모로 남겨
 test('question shape: one question; the message and three yes/no facts only; words always offered, before only with an earlier answer, answer only with an answer to this message, undo only with a memo to take back', async () => {
   const calls = []
   const r = await ask({ client: fake('answer', calls) })
-  assert.deepEqual([r.status, r.source, r.memoId, r.receiptText], ['create', 'answer', 'memo-new-1', '메모로 남겼어요'])
+  assert.deepEqual([r.status, r.source, r.memoId, r.receiptText], ['create', 'answer', 'memo-new-1', '메모로 남겼습니다'])
   assert.equal(calls.length, 1)
   assert.deepEqual(calls[0].questions.map(q => q.name), ['memo_by_talk_intent'])
   assert.deepEqual(calls[0].questions[0].choices.map(c => c.value), ['words', 'answer', 'none'])
@@ -139,17 +139,17 @@ test('store flow: create is recorded once (also after a bridge restart); undo wi
   const talk = answer => createMemoByTalk({ enabled: () => true, client: fake(answer, calls), store: () => h.store })
   say(h.store, 'dm1')
   const first = await talk('words').intent(body('r1'))
-  assert.deepEqual(first, { status: 'create', memoId: 'memo-r1', receiptText: '메모로 남겼어요', source: 'words', apply: true })
-  assert.deepEqual(talk('none').receipts('dm1'), [{ runId: 'r1', answerId: 'ans-r1', action: 'create', memoId: 'memo-r1', text: '메모로 남겼어요' }])
+  assert.deepEqual(first, { status: 'create', memoId: 'memo-r1', receiptText: '메모로 남겼습니다', source: 'words', apply: true })
+  assert.deepEqual(talk('none').receipts('dm1'), [{ runId: 'r1', answerId: 'ans-r1', action: 'create', memoId: 'memo-r1', text: '메모로 남겼습니다' }])
   assert.deepEqual(talk('none').receipts('dm2'), [])
   h.reopen() // bridge restart: the same turn asked again by the screen
   const asked = calls.length
   const again = await talk('answer').intent(body('r1', { memoId: 'memo-other' }))
-  assert.deepEqual([again.apply, again.memoId, again.receiptText], [false, 'memo-r1', '메모로 남겼어요']); assert.equal(calls.length, asked)
+  assert.deepEqual([again.apply, again.memoId, again.receiptText], [false, 'memo-r1', '메모로 남겼습니다']); assert.equal(calls.length, asked)
   for (const id of ['r2', 'r3']) { say(h.store, 'dm1'); assert.deepEqual(await talk('none').intent(body(id, { open: ['memo-r1'] })), { status: 'none' }) }
   say(h.store, 'dm1') // the 3rd human message after the memo
   const undo = await talk('undo').intent(body('r4', { open: ['memo-r1'] }))
-  assert.deepEqual(undo, { status: 'undo', memoId: 'memo-r1', receiptText: '메모를 지웠어요', apply: true })
+  assert.deepEqual(undo, { status: 'undo', memoId: 'memo-r1', receiptText: '메모를 지웠습니다', apply: true })
   say(h.store, 'dm1')
   assert.equal((await talk('undo').intent(body('r5', { open: ['memo-r1'] }))).status, 'none') // an undo is not undone
   say(h.store, 'dm1'); assert.equal((await talk('words').intent(body('r6'))).status, 'create')

@@ -7,8 +7,8 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 
 // Every new person-facing sentence of this flow (one place; not approved yet).
 export const CHAT_SETTINGS_TALK_TEXT = Object.freeze({
-  more: '이 대화는 더 꼼꼼하게 답하도록 바꿨어요',
-  faster: '이 대화는 더 빠르게 답하도록 바꿨어요',
+  more: '이 대화는 더 꼼꼼하게 답하도록 바꿨습니다',
+  faster: '이 대화는 더 빠르게 답하도록 바꿨습니다',
 })
 
 export const SETTINGS_MORE = 'more_careful'

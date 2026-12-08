@@ -30,6 +30,13 @@ import * as ViewportExtras from '../overlay/resources/EGDeskViewportExtras.sys.m
 import * as DockLayout from '../overlay/resources/EGDeskDockLayout.sys.mjs';
 import * as BrowserChrome from '../overlay/resources/EGDeskBrowserChrome.sys.mjs';
 import * as MaximizeHud from '../overlay/resources/EGDeskMaximizeHud.sys.mjs';
+import { CHAT_SETTINGS_TALK_TEXT } from '../helper/egdesk-chat-settings-talk.mjs';
+import { MEMO_BY_TALK_TEXT } from '../helper/egdesk-memo-by-talk.mjs';
+import { MEMBRAIN_AUTO_TEXT } from '../helper/egdesk-membrain-auto.mjs';
+import { MEMBRAIN_CONFLICT_TEXT } from '../helper/egdesk-membrain-conflict.mjs';
+import { BOARD_BIND_TALK_TEXT } from '../helper/egdesk-board-bind-talk.mjs';
+const BOARD_MEMBERSHIP_TALK_REL = ['helper/egdesk', 'board-membership-talk.mjs'].join('-');
+const { BOARD_MEMBERSHIP_TALK_TEXT } = await import(new URL(`../${BOARD_MEMBERSHIP_TALK_REL}`, import.meta.url));
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(appDir, rel), 'utf8');
@@ -193,4 +200,48 @@ test('D2 and D3 adopted Option A terms (Z-C5b)', () => {
   assert.equal(RestoreCard.RESTORE_CARD_TEXT.identityMissing, '원래 분리 환경을 찾지 못해, 다른 환경으로 대신 열지 않았습니다.');
   assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.toggleCloseTitle, '첨부 · 실행 프로젝트 접기 (Alt+.)');
   assert.equal(ChatFirstComposer.CHAT_FIRST_COMPOSER_COPY.speechHintAttachAction, '자료 첨부');
+});
+
+test('Z-S12 (D1/D2/D3 helper receipts): declarative 합니다체 and unified terms with zero residual 해요체', () => {
+  // Exact D1 Option A 합니다체 + D2/D3 terms (보드, 기억 지도)
+  assert.equal(CHAT_SETTINGS_TALK_TEXT.more, '이 대화는 더 꼼꼼하게 답하도록 바꿨습니다');
+  assert.equal(CHAT_SETTINGS_TALK_TEXT.faster, '이 대화는 더 빠르게 답하도록 바꿨습니다');
+
+  assert.equal(MEMO_BY_TALK_TEXT.created, '메모로 남겼습니다');
+  assert.equal(MEMO_BY_TALK_TEXT.undone, '메모를 지웠습니다');
+
+  assert.equal(MEMBRAIN_AUTO_TEXT.recorded('요약'), '기억 지도에 기록했습니다: 요약');
+  assert.equal(MEMBRAIN_AUTO_TEXT.reverted, '방금 기록을 되돌렸습니다');
+  assert.equal(MEMBRAIN_AUTO_TEXT.undone('요약'), '기록을 되돌렸습니다: 요약');
+
+  assert.equal(MEMBRAIN_CONFLICT_TEXT.replaced('요약'), '새 값으로 바꿔 기록했습니다: 요약');
+  assert.equal(MEMBRAIN_CONFLICT_TEXT.conflict('요약'), '기존 기록과 달라 둘 다 남겼습니다: 요약');
+
+  assert.equal(BOARD_BIND_TALK_TEXT.bound('출고 점검'), '이 대화를 보드 출고 점검에 연결했습니다');
+  assert.equal(BOARD_BIND_TALK_TEXT.bound('물류 보드'), '이 대화를 물류 보드에 연결했습니다');
+  assert.equal(BOARD_BIND_TALK_TEXT.bound('물류 Board'), '이 대화를 물류 Board에 연결했습니다');
+  assert.equal(BOARD_BIND_TALK_TEXT.cleared, '이 대화의 보드 연결을 끊었습니다');
+  assert.equal(BOARD_BIND_TALK_TEXT.undoneTo('가을 기획'), '이 대화의 보드 연결을 되돌렸습니다: 가을 기획');
+  assert.equal(BOARD_BIND_TALK_TEXT.undoneNone, '이 대화의 보드 연결을 되돌렸습니다: 연결 없음');
+
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', '출고 점검'), '카드 책을 보드 출고 점검에 넣었습니다');
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('메모', '물류 보드'), '카드 메모를 물류 보드에 넣었습니다');
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('Codex 149', '물류 Board'), '카드 Codex 149를 물류 Board에 넣었습니다');
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.removed('메모', '가을 기획'), '카드 메모를 보드 가을 기획에서 뺐습니다');
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.undoneTo('메모', '가을 기획'), '카드 메모의 소속을 되돌렸습니다: 보드 가을 기획');
+  assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.undoneNone('메모'), '카드 메모의 소속을 되돌렸습니다: 소속 없음');
+
+  // Zero residual declarative 해요체 across the 3 primary and 3 adjacent receipt helper files
+  const helperReceiptFiles = [
+    'helper/egdesk-chat-settings-talk.mjs',
+    'helper/egdesk-memo-by-talk.mjs',
+    'helper/egdesk-membrain-auto.mjs',
+    'helper/egdesk-membrain-conflict.mjs',
+    'helper/egdesk-board-bind-talk.mjs',
+    BOARD_MEMBERSHIP_TALK_REL,
+  ];
+  for (const rel of helperReceiptFiles) {
+    const codeOnly = read(rel).replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.doesNotMatch(codeOnly, /(?:어요|아요|예요|에요|해요)/u, `${rel} must not contain declarative 해요체`);
+  }
 });
