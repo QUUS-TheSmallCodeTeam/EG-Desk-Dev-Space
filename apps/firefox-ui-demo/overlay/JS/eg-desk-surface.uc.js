@@ -86,6 +86,8 @@
   const MultiAgentConflict = new Proxy({}, { get: (_, key) => (multiAgentConflictModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMultiAgentConflict.sys.mjs'))[key] });
   let receiptCardJumpModule = null; // imported only when EGDESK_RECEIPT_CARD_JUMP is on
   const ReceiptCardJump = new Proxy({}, { get: (_, key) => (receiptCardJumpModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskReceiptCardJump.sys.mjs'))[key] });
+  let quietSuggestRetryModule = null; // imported only when EGDESK_QUIET_SUGGEST_RETRY is on
+  const QuietSuggestRetry = new Proxy({}, { get: (_, key) => (quietSuggestRetryModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskQuietSuggestRetry.sys.mjs'))[key] });
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -3082,6 +3084,8 @@
       data: { testid: 'chat-context-suggest-close', focusKey: `ctx-close:${thread.id}` },
       onclick: () => bridge.dismissContextSuggestions(thread.id) }, '닫기');
     if (!entry.resolution) {
+      if (typeof quietSuggestRetryOn === 'function' && quietSuggestRetryOn()
+          && !QuietSuggestRetry.shouldShowSuggestErrorBanner(entry, { quietEnabled: true })) return null;
       if (entry.status !== 'error' || !entry.error) return null;
       return el('section', { class: 'egd-context-suggest egd-context-suggest-error', role: 'status',
         data: { testid: 'chat-context-suggest', threadId: thread.id, state: 'error' } },
@@ -6274,6 +6278,74 @@
     }
   }
   // EGD-DESIGN-V9-RECEIPTCARDJUMP-JS-END
+  // EGD-DESIGN-V9-QUIETSUGGESTRETRY-JS-BEGIN (round z+ Z-S9, G2-03; flag EGDESK_QUIET_SUGGEST_RETRY, capability quietSuggestRetry, default off):
+  // Suppresses composer context-suggest failure banners and performs bounded silent
+  // background retries with immediate cancellation on new input, thread switch,
+  // disconnect, or unload.
+  let quietSuggestRetryCap = false;
+  let quietSuggestRetryCtrl = null;
+  let quietSuggestRetryUnloadBound = false;
+  function bridgeQuietSuggestRetryField(bridgeState) {
+    const on = bridgeState?.capabilities?.quietSuggestRetry === true;
+    quietSuggestRetryCap = on;
+    if (!on && quietSuggestRetryCtrl) {
+      try { quietSuggestRetryCtrl.cancelAll(); } catch {}
+      quietSuggestRetryResetRetrying(null);
+    }
+    return on || state.codex?.quietSuggestRetryUi !== undefined ? { quietSuggestRetryUi: on } : {};
+  }
+  function quietSuggestRetryOn() {
+    return quietSuggestRetryCap === true || state.codex?.quietSuggestRetryUi === true;
+  }
+  function quietSuggestRetryResetRetrying(threadId) {
+    const byThread = state.contextSuggest?.byThread;
+    if (!byThread) return;
+    if (threadId) {
+      const entry = byThread[threadId];
+      if (entry && entry.status === 'retrying') byThread[threadId] = { ...entry, status: 'idle', error: null };
+      return;
+    }
+    for (const [id, entry] of Object.entries(byThread)) {
+      if (entry && entry.status === 'retrying') byThread[id] = { ...entry, status: 'idle', error: null };
+    }
+  }
+  function quietSuggestRetryOnUnload() {
+    quietSuggestRetryUnloadBound = false;
+    quietSuggestRetryCap = false;
+    try { quietSuggestRetryCtrl?.dispose?.(); } catch {}
+    quietSuggestRetryCtrl = null;
+    quietSuggestRetryResetRetrying(null);
+  }
+  function quietSuggestRetryController() {
+    if (!quietSuggestRetryOn()) return null;
+    if (!quietSuggestRetryUnloadBound && typeof window?.addEventListener === 'function') {
+      try {
+        window.addEventListener('unload', quietSuggestRetryOnUnload, { once: true });
+        quietSuggestRetryUnloadBound = true;
+      } catch {}
+    }
+    if (!quietSuggestRetryCtrl) {
+      quietSuggestRetryCtrl = QuietSuggestRetry.createQuietSuggestRetryController({
+        setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+        clearTimeout: (id) => window.clearTimeout(id),
+      });
+    }
+    return quietSuggestRetryCtrl;
+  }
+  function quietSuggestRetryCancelThread(threadId) {
+    if (!threadId) return;
+    if (quietSuggestRetryCtrl) {
+      try { quietSuggestRetryCtrl.cancelThread(threadId); } catch {}
+    }
+    quietSuggestRetryResetRetrying(threadId);
+  }
+  function quietSuggestRetryCancelAll() {
+    if (quietSuggestRetryCtrl) {
+      try { quietSuggestRetryCtrl.cancelAll(); } catch {}
+    }
+    quietSuggestRetryResetRetrying(null);
+  }
+  // EGD-DESIGN-V9-QUIETSUGGESTRETRY-JS-END
   // EGD-DESIGN-V9-MBFAIL-JS-BEGIN
   function bridgeMembrainFailLineField(bridgeState) {
     const on = bridgeState?.capabilities?.membrainFailLine === true;
@@ -31387,6 +31459,7 @@
             input.addEventListener('input', ev => {
               composerViewport.cancel(input);
               blockedSend.textContent = '';
+              if (typeof quietSuggestRetryOn === 'function' && quietSuggestRetryOn() && typeof quietSuggestRetryCancelThread === 'function') quietSuggestRetryCancelThread(activeThread.id);
               if (boardDestination && ev.isComposing) beginBoardComposition();
               if (!boardDestination || !boardInputState.composing.has(input)) codexBridge.setDraft(input.value, activeThread.id);
               choice.sync();
@@ -32152,6 +32225,7 @@
     let contextSuggestSeq = 0;
     const contextSourceTrailing = new Map();
     function forgetContextSuggestions() {
+      if (typeof quietSuggestRetryCancelAll === 'function') quietSuggestRetryCancelAll();
       window.clearTimeout(contextSuggestTimer);
       contextSuggestTimer = 0;
       contextSuggestSeq++;
@@ -32198,6 +32272,7 @@
     }
     function requestContextSuggestions(threadId, { force = false, immediate = false } = {}) {
       if (!threadId || ChatState.chatThreadEngineId(getCodexThreadById(state.codex, threadId), state.codex) !== 'codex') return;
+      if (typeof quietSuggestRetryOn === 'function' && quietSuggestRetryOn() && typeof quietSuggestRetryCancelThread === 'function') quietSuggestRetryCancelThread(threadId);
       window.clearTimeout(contextSuggestTimer);
       contextSuggestTimer = window.setTimeout(() => {
         contextSuggestTimer = 0;
@@ -32248,7 +32323,9 @@
       const accountKey = ChatState.roomAccountScope(thread, state.codex).accountKey || null; // L1 c24: the room's own account
       const previous = store.byThread[threadId];
       const sameAsked = previous?.key === body && previous.accountKey === accountKey;
+      const quietRetry = typeof quietSuggestRetryOn === 'function' && quietSuggestRetryOn();
       if (!force && sameAsked && (previous.status === 'loading'
+          || (quietRetry && previous.status === 'retrying')
           || (previous.status === 'ready' && Date.now() - previous.receivedAt < CONTEXT_SUGGEST_REUSE_MS))) return;
       const seq = ++contextSuggestSeq;
       // The last list stays on screen while the next one loads; a closed area
@@ -32258,6 +32335,55 @@
         // Recommendations are supplemental; a DM keeps its transcript first.
         collapsed: previous?.collapsed ?? (thread.type === 'dm'),
         ...(previous && previous.accountKey !== accountKey ? { resolution: null, picked: [] } : {}) };
+      if (quietRetry && typeof quietSuggestRetryController === 'function') {
+        const ctrl = quietSuggestRetryController();
+        if (ctrl) {
+          await ctrl.run(threadId, ({ signal }) => fetchJson('/context/resolve', { method: 'POST', body, signal }), {
+            isCurrent: () => state.contextSuggest === store && store.byThread[threadId]?.seq === seq,
+            onFatalError: (error) => {
+              if (error?.status !== 404) return false;
+              const shown = Object.values(store.byThread).some(entry => ChatState.contextSuggestionShown(entry));
+              store.unsupportedUntil = Date.now() + CONTEXT_SUGGEST_RETRY_MS;
+              store.byThread = {};
+              if (shown) emit();
+              return true;
+            },
+            onRetryScheduled: () => {
+              if (state.contextSuggest !== store || store.byThread[threadId]?.seq !== seq) return;
+              const entry = store.byThread[threadId];
+              const nextRetry = QuietSuggestRetry.quietSuggestFailureEntry(entry, { phase: 'retrying' });
+              store.byThread[threadId] = { ...entry, ...nextRetry };
+            },
+            onSuccess: (raw) => {
+              if (state.contextSuggest !== store || store.byThread[threadId]?.seq !== seq) return;
+              const shownBefore = ChatState.contextSuggestionShown(store.byThread[threadId]);
+              const resolution = ChatState.normalizeContextResolution(raw);
+              const selectable = new Set((resolution?.candidates || []).filter(candidate => !candidate.excludedBy).map(candidate => candidate.ref));
+              const nextEntry = resolution
+                ? { status: 'ready', resolution, receivedAt: Date.now(), error: null,
+                  picked: (store.byThread[threadId]?.picked || []).filter(ref => selectable.has(ref)) }
+                : QuietSuggestRetry.quietSuggestFailureEntry(store.byThread[threadId], { phase: 'final' });
+              store.byThread[threadId] = { ...store.byThread[threadId], ...nextEntry };
+              if (shownBefore || ChatState.contextSuggestionShown(store.byThread[threadId])) emit();
+            },
+            onQuietFailure: () => {
+              if (state.contextSuggest !== store || store.byThread[threadId]?.seq !== seq) return;
+              const shownBefore = ChatState.contextSuggestionShown(store.byThread[threadId]);
+              const nextEntry = QuietSuggestRetry.quietSuggestFailureEntry(store.byThread[threadId], { phase: 'final' });
+              store.byThread[threadId] = { ...store.byThread[threadId], ...nextEntry };
+              if (shownBefore || ChatState.contextSuggestionShown(store.byThread[threadId])) emit();
+            },
+            onAbort: () => {
+              if (state.contextSuggest !== store || store.byThread[threadId]?.seq !== seq) return;
+              const entry = store.byThread[threadId];
+              if (entry && (entry.status === 'loading' || entry.status === 'retrying')) {
+                store.byThread[threadId] = { ...entry, status: 'idle', error: null };
+              }
+            },
+          });
+          return;
+        }
+      }
       let next;
       try {
         const resolution = ChatState.normalizeContextResolution(await fetchJson('/context/resolve', { method: 'POST', body }));
@@ -32477,6 +32603,7 @@
             if (ChatState.chatThreadEngineId(thread, state.codex) !== 'claude'
                 || ChatState.chatThreadEngineProfileId(thread, state.codex) !== profileId) continue;
             refreshing.delete(thread.conversationId);
+            if (typeof quietSuggestRetryCancelThread === 'function') quietSuggestRetryCancelThread(thread.id);
             if (state.contextSuggest?.byThread) delete state.contextSuggest.byThread[thread.id];
             for (const request of Object.values(protocol.requests)) {
               if (!ChatState.requestBelongsToThread(request, thread) || request.runId || request.status !== 'submitting') continue;
@@ -32624,7 +32751,10 @@
         }
         for (const key of userInputDrafts.keys()) if ([...codexConversations].some(id => key.startsWith(`${id}/`))) userInputDrafts.delete(key);
         for (const id of codexConversations) refreshing.delete(id);
-        for (const id of codexIds) if (state.contextSuggest?.byThread) delete state.contextSuggest.byThread[id];
+        for (const id of codexIds) {
+          if (typeof quietSuggestRetryCancelThread === 'function') quietSuggestRetryCancelThread(id);
+          if (state.contextSuggest?.byThread) delete state.contextSuggest.byThread[id];
+        }
         resumedNativeBindings.clear();
         state.codex.threads = state.codex.threads.map(thread => isNonCodex(thread.engineId) || otherProfileRooms.has(thread.id) ? thread
           : { ...ChatState.detachNativeThread(thread, state.codex.codexAccountKey, chatBindingNonce()), updatedAt: Date.now() });
@@ -33496,6 +33626,7 @@
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeMultiAgentConflictField === 'function' ? bridgeMultiAgentConflictField(bridgeState) : {}), // EGDESK_MULTI_AGENT_CONFLICT (default off): no key
           ...(typeof bridgeReceiptCardJumpField === 'function' ? bridgeReceiptCardJumpField(bridgeState) : {}), // EGDESK_RECEIPT_CARD_JUMP (default off): no key
+          ...(typeof bridgeQuietSuggestRetryField === 'function' ? bridgeQuietSuggestRetryField(bridgeState) : {}), // EGDESK_QUIET_SUGGEST_RETRY (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
@@ -33651,6 +33782,7 @@
         if (!epochScope.valid(streamEpoch) || source !== connectionSource) return;
         clearBrowserToolTransport({ revoke: true });
         // CTX-03: a restarted bridge no longer knows the old suggestion lists.
+        if (typeof quietSuggestRetryCancelAll === 'function') quietSuggestRetryCancelAll();
         if (state.contextSuggest) state.contextSuggest = { unsupportedUntil: 0, byThread: {} };
         try { connectionSource.close(); } catch {}
         source = null;
@@ -35865,7 +35997,13 @@
       },
       selectThread(threadId, options = {}) {
         if (!threadId) return;
+        const previousActiveThreadId = state.codex.activeThreadId;
         if (!setActiveThread(threadId)) return;
+        if (previousActiveThreadId && previousActiveThreadId !== threadId
+            && typeof quietSuggestRetryOn === 'function' && quietSuggestRetryOn()
+            && typeof quietSuggestRetryCancelThread === 'function') {
+          quietSuggestRetryCancelThread(previousActiveThreadId);
+        }
         state.codex.memberMenu = null;
         state.codex.threadMenu = null;
         state.codex.engineMenu = null;
@@ -35941,6 +36079,7 @@
           return;
         }
         const nextThreads = state.codex.threads.filter((entry) => entry.id !== threadId);
+        if (typeof quietSuggestRetryCancelThread === 'function') quietSuggestRetryCancelThread(threadId);
         state.codex.threads = nextThreads;
         // The bridge deletes the conversation: what it holds for it while it lives, its saved history, a run still working in it (interrupted)
         // and readings heard there that are still pending; memory pages and records stay (L2 c16/c17). L49: queued, retried and persisted until the bridge answers.
@@ -36109,6 +36248,7 @@
           ...(typeof bridgeAgentOnsitePresenceField === 'function' ? bridgeAgentOnsitePresenceField(bridgeState) : {}), // EGDESK_AGENT_ONSITE_PRESENCE (default off): no key
           ...(typeof bridgeMultiAgentConflictField === 'function' ? bridgeMultiAgentConflictField(bridgeState) : {}), // EGDESK_MULTI_AGENT_CONFLICT (default off): no key
           ...(typeof bridgeReceiptCardJumpField === 'function' ? bridgeReceiptCardJumpField(bridgeState) : {}), // EGDESK_RECEIPT_CARD_JUMP (default off): no key
+          ...(typeof bridgeQuietSuggestRetryField === 'function' ? bridgeQuietSuggestRetryField(bridgeState) : {}), // EGDESK_QUIET_SUGGEST_RETRY (default off): no key
           ...(typeof bridgeAmbientDeskChromeField === 'function' ? bridgeAmbientDeskChromeField(bridgeState) : {}), // EGDESK_AMBIENT_DESK_CHROME (default off): no key
           ...(typeof bridgeZoomContentLandmarksField === 'function' ? bridgeZoomContentLandmarksField(bridgeState) : {}), // EGDESK_ZOOM_CONTENT_LANDMARKS (default off): no key
           ...(typeof bridgeProgressiveDisclosureField === 'function' ? bridgeProgressiveDisclosureField(bridgeState) : {}), // EGDESK_PROGRESSIVE_DISCLOSURE (default off): no key
