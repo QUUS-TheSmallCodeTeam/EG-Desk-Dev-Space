@@ -716,7 +716,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         // Round o (lane ONTOCONFLICT): only an automatic write about a listed thing that already has a current recorded value asks (one decision call); 'add' writes exactly as before
         const planned = conflictOn() && entry.auto === true && !newConcept && aboutId ? await planConflict({ graph, aboutId, scope: privateTo, message: entry.message, client, thresholds, timeoutMs }) : null
         if (entry.valueCorrection && planned?.receipt && (planned.receipt.state !== 'accepted' || !['add', ...CONFLICT_MODES].includes(planned.receipt.value))) return fail(job, 'uncertain')
-        const marked = planned && CONFLICT_MODES.includes(planned.mode)
+        const marked = planned && CONFLICT_MODES.includes(planned.mode) && Array.isArray(planned.priors) && planned.priors.length > 0
         const baseWritten = judged ? { ...provenance, judged } : provenance
         const written = splitEvidence ? { ...baseWritten, evidence: splitEvidence } : baseWritten
         refreshIfObservationOnly()
