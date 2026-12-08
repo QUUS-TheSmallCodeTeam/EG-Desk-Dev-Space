@@ -40571,7 +40571,7 @@
         const provider = explicitProvider || decisionTargetProvider();
         const emptyText = AccountSettingsView.DECISION_FEEDBACK_TEXT?.emptyKey || '저장할 API 키를 입력해 주세요.';
         decision.tierOutcome = null;
-        decision.outcome = { phase: 'error', text: emptyText, provider: provider || null, action: 'empty' };
+        decision.outcome = { phase: 'error', tone: 'warn', text: emptyText, provider: provider || null, action: 'empty' };
         redrawDecision();
         const nextField = (explicitProvider ? card.querySelector(`[data-testid="settings-decision-gemini-key"][data-provider="${explicitProvider}"]`) : null)
           || card.querySelector('[data-testid="settings-decision-key"]');
@@ -40670,9 +40670,9 @@
                 onclick: () => { void saveDecisionKey(slotInput, slot.provider); } }, busy ? GT.savingButton : (slot.saveLabel || GT.saveButton))),
             slotOutcome ? el('div', {
               id: slotOutcomeId,
-              class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-gemini-outcome egd-settings-decision-result-${slotOutcome.phase}${slotOutcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}`,
+              class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-gemini-outcome egd-settings-decision-result-${slotOutcome.phase}${slotOutcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}${slotOutcome.tone === 'warn' ? ' egd-settings-inline-feedback-warn' : ''}`,
               role: slotOutcome.phase === 'error' ? 'alert' : 'status',
-              data: { testid: 'settings-decision-gemini-outcome', provider: slot.provider, phase: slotOutcome.phase },
+              data: { testid: 'settings-decision-gemini-outcome', provider: slot.provider, phase: slotOutcome.phase, ...(slotOutcome.tone ? { tone: slotOutcome.tone } : {}) },
             }, slotOutcome.action === 'delete'
               ? el('span', { data: { testid: 'settings-decision-result', phase: slotOutcome.phase } }, slotOutcome.text)
               : slotOutcome.text) : null,
@@ -40687,7 +40687,7 @@
         pv ? el('div', { class: 'egd-settings-decision-note', role: 'status', data: { testid: 'settings-decision-provider-line' } }, pv.line) : null,
         ...geminiTierNodes,
         ...(hideLegacySingleKey ? [] : (pv ? pvRows.map(row => el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-provider-key', provider: row.provider, saved: String(row.saved) } },
-          el('span', { class: 'egd-settings-decision-hint' }, row.text),
+          el('span', { class: 'egd-settings-decision-hint' }, row.displayText || row.text),
           row.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete', provider: row.provider },
             onclick: () => { void deleteDecisionKey(row.provider); } }, PT.deleteKey(row.name)) : null)) : [
         el('div', { class: 'egd-settings-decision-key-row' },
@@ -40705,9 +40705,9 @@
         hideLegacySingleKey ? null : el('p', { class: 'egd-settings-section-sub' }, target ? PT.verifyNote(target.name) : view.keyActionNote),
         !inlineGeminiProvider && decision.outcome ? el('div', {
           id: 'egd-settings-decision-result',
-          class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-result-${decision.outcome.phase}${decision.outcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}`,
+          class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-result-${decision.outcome.phase}${decision.outcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}${decision.outcome.tone === 'warn' ? ' egd-settings-inline-feedback-warn' : ''}`,
           role: decision.outcome.phase === 'error' ? 'alert' : 'status',
-          data: { testid: 'settings-decision-result', phase: decision.outcome.phase },
+          data: { testid: 'settings-decision-result', phase: decision.outcome.phase, ...(decision.outcome.tone ? { tone: decision.outcome.tone } : {}) },
         }, decision.outcome.text) : null,
         el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': '저장된 결정 모델 모드' },
           ...view.modes.map((choice) => el('button', { type: 'button', role: 'radio', 'aria-checked': String(choice.selected),
@@ -41132,7 +41132,7 @@
           class: 'egd-settings-btn egd-settings-btn-danger', type: 'button',
           disabled: agents.busy ? 'true' : null,
           data: { testid: 'settings-agent-delete-confirm-ok' },
-          onclick: () => { void changeLifecycle(detail, 'delete', agents.confirmDelete.name, { confirmed: true }); },
+          onclick: () => { void changeLifecycle(detail, 'delete', agents.confirmDelete?.name || body.name || 'Agent', { confirmed: true }); },
         }, '삭제 확인'),
         el('button', {
           class: 'egd-settings-btn', type: 'button',
@@ -41716,7 +41716,7 @@
           el('div', { class: 'egd-settings-data-holds' }, row.holds),
           el('div', { class: 'egd-settings-data-where' }, `보관 위치: ${row.where}`),
           el('div', { class: 'egd-settings-data-reset' }, row.resetNote),
-          row.tab ? el('button', { class: 'egd-settings-link', type: 'button', data: { testid: `settings-data-open-${row.tab}` },
+          row.tab ? el('button', { class: 'egd-settings-link egd-settings-data-tab-link', type: 'button', data: { testid: `settings-data-open-${row.tab}` },
             onclick: () => { card._settingsShowTab(row.tab); tabs.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true }); } }, row.tabLabel) : null));
       }
       contentArea.replaceChildren(

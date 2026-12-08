@@ -732,7 +732,7 @@ test('settings card D-12 focus retention, Batch 2 optional copy hooks, and memo 
 
   // Memo placeholder uses 합니다체 and delete UI routes through inline confirm panel
   const settingsSource = slice('  function spawnSettingsCard(', '  function resolveBrowserCard(');
-  assert.match(settingsSource, /settings-agent-delete-confirm-ok[\s\S]*changeLifecycle\(detail, 'delete', agents\.confirmDelete\.name, \{ confirmed: true \}\)/);
+  assert.match(settingsSource, /settings-agent-delete-confirm-ok[\s\S]*changeLifecycle\(detail, 'delete', agents\.confirmDelete\?\.name \|\| body\.name \|\| 'Agent', \{ confirmed: true \}\)/);
   assert.match(source, /class: 'egd-memo-text', placeholder: '메모를 입력합니다'/);
 });
 
@@ -803,4 +803,138 @@ test('error paths and non-persisted context suggest keep alert/warning semantics
   q(b2Suggest.card, '[data-testid="settings-context-suggest-mode-off"]').click();
   await drain();
   assert.equal(q(b2Suggest.card, '[data-testid="settings-context-suggest-status"]').textContent, '[B2] 추천 모드: 추천 끄기');
+});
+
+test('Z-DESIGN-V2-UX: OpenAI dot displayText, empty key warn tone, delete null-guard fallback, and data tab link class', async () => {
+  // 1. OpenAI key row renders middle-dot displayText when geminiTier is active, and keeps plain row.text when geminiTier is off
+  const dualMount = mountSettings({ tab: 'account' });
+  await drain();
+  const dualOpenAiRow = q(dualMount.card, '[data-testid="settings-decision-provider-key"][data-provider="openai"]');
+  assert.ok(dualOpenAiRow, 'OpenAI provider row rendered in dual-tier mode');
+  assert.equal(dualOpenAiRow.textContent, 'OpenAI 키 · 없음');
+
+  const dualSavedMount = mountSettings({
+    tab: 'account',
+    decisionStatus: {
+      configured: true,
+      mode: 'on',
+      store: 'configured',
+      keyHint: null,
+      model: 'gemini-decision-1',
+      providers: {
+        main: { provider: 'gemini', model: 'gemini-decision-1' },
+        models: { gemini: 'gemini-decision-1', openai: 'gpt-6-luna' },
+        fallback: { state: 'ready', reason: null, until: null },
+        keys: { gemini: { saved: true, source: 'saved' }, openai: { saved: true, source: 'saved' } },
+      },
+      geminiTier: {
+        tier: 'paid',
+        saved: true,
+        persisted: true,
+        tiers: ['paid', 'free'],
+        keys: {
+          paid: { saved: true, hint: '…PAID', source: 'saved' },
+          free: { saved: false, hint: null, source: null },
+        },
+      },
+    },
+  });
+  await drain();
+  const dualSavedOpenAiRow = q(dualSavedMount.card, '[data-testid="settings-decision-provider-key"][data-provider="openai"]');
+  assert.ok(dualSavedOpenAiRow.textContent.includes('OpenAI 키 · 저장됨'));
+
+  const tierOffMount = mountSettings({
+    tab: 'account',
+    decisionStatus: {
+      configured: false,
+      mode: 'on',
+      store: 'configured',
+      keyHint: null,
+      model: 'gemini-decision-1',
+      providers: {
+        main: { provider: 'gemini', model: 'gemini-decision-1' },
+        models: { gemini: 'gemini-decision-1', openai: 'gpt-6-luna' },
+        fallback: { state: 'off', reason: null, until: null },
+        keys: { gemini: { saved: false, source: null }, openai: { saved: false, source: null } },
+      },
+    },
+  });
+  await drain();
+  const tierOffOpenAiRow = q(tierOffMount.card, '[data-testid="settings-decision-provider-key"][data-provider="openai"]');
+  assert.ok(tierOffOpenAiRow, 'OpenAI provider row rendered when geminiTier is off');
+  assert.equal(tierOffOpenAiRow.textContent, 'OpenAI 키 없음', 'flag-off falls back to row.text unchanged');
+
+  // 2. Empty API key inline feedback has data-tone="warn" and egd-settings-inline-feedback-warn while keeping role="alert", classes, testid, and clearing input
+  const freeInputBefore = q(dualMount.card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_free"]');
+  freeInputBefore.value = '   ';
+  q(dualMount.card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_free"]').click();
+  const emptyGeminiOutcome = q(dualMount.card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_free"]');
+  assert.ok(emptyGeminiOutcome);
+  assert.equal(emptyGeminiOutcome.getAttribute('role'), 'alert');
+  assert.equal(emptyGeminiOutcome.getAttribute('data-tone'), 'warn');
+  assert.ok(emptyGeminiOutcome.classList.contains('egd-settings-decision-result'));
+  assert.ok(emptyGeminiOutcome.classList.contains('egd-settings-inline-feedback'));
+  assert.ok(emptyGeminiOutcome.classList.contains('egd-settings-inline-feedback-warn'));
+  assert.equal(q(dualMount.card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_free"]').value, '');
+
+  const openaiInputBefore = q(dualMount.card, '[data-testid="settings-decision-key"]');
+  openaiInputBefore.value = '   ';
+  q(dualMount.card, '[data-testid="settings-decision-save"]').click();
+  const emptyOpenAiOutcome = q(dualMount.card, '[data-testid="settings-decision-result"]');
+  assert.ok(emptyOpenAiOutcome);
+  assert.equal(emptyOpenAiOutcome.getAttribute('role'), 'alert');
+  assert.equal(emptyOpenAiOutcome.getAttribute('data-tone'), 'warn');
+  assert.ok(emptyOpenAiOutcome.classList.contains('egd-settings-decision-result'));
+  assert.ok(emptyOpenAiOutcome.classList.contains('egd-settings-inline-feedback'));
+  assert.ok(emptyOpenAiOutcome.classList.contains('egd-settings-inline-feedback-warn'));
+  assert.equal(q(dualMount.card, '[data-testid="settings-decision-key"]').value, '');
+
+  // Non-empty delete/save outcomes do not carry data-tone="warn"
+  q(dualMount.card, '[data-testid="settings-decision-gemini-delete"][data-provider="gemini_paid"]').click();
+  await drain();
+  const paidDelOutcome = q(dualMount.card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_paid"]');
+  assert.equal(paidDelOutcome.getAttribute('data-tone'), undefined);
+  assert.equal(paidDelOutcome.classList.contains('egd-settings-inline-feedback-warn'), false);
+
+  // 3. Agent delete confirm fallback safely handles unnamed agent detail
+  const unnamedDetail = {
+    id: 'agent-qa-unnamed',
+    lifecycle: 'active',
+    origin: 'user',
+    activeRevision: 1,
+    headRevision: 1,
+    hasDraft: false,
+    active: { revision: 1, body: { name: '', role: '', personality: { tone: 'plain' }, expertise: [], instructions: '' } },
+    head: { revision: 1, body: { name: '', role: '', personality: { tone: 'plain' }, expertise: [], instructions: '' } },
+  };
+  const agentMount = mountSettings({
+    tab: 'agents',
+    profiles: [{ id: unnamedDetail.id, name: '', role: '', lifecycle: 'active', activeRevision: 1, headRevision: 1 }],
+    profileDetail: unnamedDetail,
+    profileRevisions: [{ revision: 1, parentRevision: null, createdAt: Date.now() }],
+  });
+  agentMount.card._settingsOpenProfile(unnamedDetail.id);
+  await drain();
+  q(agentMount.card, '[data-testid="settings-agent-delete"]').click();
+  q(agentMount.card, '[data-testid="settings-agent-delete-confirm-ok"]').click();
+  await drain();
+  assert.match(q(agentMount.card, '[data-testid="settings-agent-notice"]').textContent, /Agent Agent를 삭제했습니다/);
+
+  // 4. Data & Reset tab navigation buttons carry egd-settings-data-tab-link while preserving class, text, and tab switch
+  const dataMount = mountSettings({ tab: 'data' });
+  await drain();
+  const openAccountBtn = q(dataMount.card, '[data-testid="settings-data-open-account"]');
+  const openAgentsBtn = q(dataMount.card, '[data-testid="settings-data-open-agents"]');
+  assert.ok(openAccountBtn, 'open account tab link present');
+  assert.ok(openAgentsBtn, 'open agents tab link present');
+  for (const [btn, expectedText] of [[openAccountBtn, '계정 탭 열기'], [openAgentsBtn, 'Agent 관리 탭 열기']]) {
+    assert.ok(btn.classList.contains('egd-settings-link'), `${expectedText} keeps egd-settings-link`);
+    assert.ok(btn.classList.contains('egd-settings-data-tab-link'), `${expectedText} has egd-settings-data-tab-link`);
+    assert.equal(btn.textContent, expectedText);
+  }
+  openAccountBtn.click();
+  assert.equal(q(dataMount.card, '[data-testid="settings-tab-account"]').getAttribute('aria-selected'), 'true');
+  q(dataMount.card, '[data-testid="settings-tab-data"]').click();
+  q(dataMount.card, '[data-testid="settings-data-open-agents"]').click();
+  assert.equal(q(dataMount.card, '[data-testid="settings-tab-agents"]').getAttribute('aria-selected'), 'true');
 });

@@ -387,7 +387,7 @@ test('Z-GEMINI-DUAL-KEY-UX-polish: with both geminiTier and providers active, hi
   const lowerRows = card.querySelectorAll('[data-testid="settings-decision-provider-key"]')
   assert.equal(lowerRows.length, 1, 'only the OpenAI row remains in the lower providers block')
   assert.equal(lowerRows[0].getAttribute('data-provider'), 'openai')
-  assert.ok(text(lowerRows[0]).includes('OpenAI 키 없음'))
+  assert.ok(text(lowerRows[0]).includes('OpenAI 키 · 없음'))
 
   // Exactly 3 password key inputs total: paid Gemini, free Gemini, and OpenAI
   const geminiInputs = card.querySelectorAll('[data-testid="settings-decision-gemini-key"]')
@@ -405,7 +405,7 @@ test('Z-GEMINI-DUAL-KEY-UX-polish: with both geminiTier and providers active, hi
   assert.equal(m.server.posts.at(-1), `save:${OPENAI_KEY}:openai`)
   assert.equal(q(card, '[data-testid="settings-decision-key"]').value ?? '', '')
   assert.ok(!text(card).includes(OPENAI_KEY), 'raw OpenAI key must never appear in DOM')
-  assert.ok(text(q(card, '[data-testid="settings-decision-provider-key"][data-provider="openai"]')).includes('OpenAI 키 저장됨'))
+  assert.ok(text(q(card, '[data-testid="settings-decision-provider-key"][data-provider="openai"]')).includes('OpenAI 키 · 저장됨'))
   assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_paid"]')).includes('없음'))
   assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')).includes('저장됨 (…FREE)'))
 
