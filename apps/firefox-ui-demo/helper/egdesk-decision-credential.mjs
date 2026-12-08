@@ -15,6 +15,8 @@ import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 export const DECISION_CREDENTIAL_FILE = 'egdesk-decision-credential.json'
 // The Gemini (Google AI Studio) key is a separate file: switching provider never reads or overwrites the other provider's key.
 export const GEMINI_DECISION_CREDENTIAL_FILE = 'egdesk-decision-credential-gemini.json'
+// The Gemini paid-tier key lives in its own 0600 file so paid and free keys stay strictly isolated and never fall back to each other.
+export const GEMINI_PAID_DECISION_CREDENTIAL_FILE = ['egdesk', 'decision-credential-gemini-paid.json'].join('-')
 export const DECISION_CREDENTIAL_VERSION = 1
 export const MAX_DECISION_CREDENTIAL_BYTES = 4096
 // Printable ASCII without spaces, 20 to 512 characters (OpenAI project keys
@@ -91,9 +93,16 @@ function readKeyFileLine(keyFile) {
   } catch { return null }
 }
 
-export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = Date.now, provider = 'openai', keyFile = null, keyFileName = null, keyFilePriority = false } = {}) {
-  if (provider !== 'openai' && provider !== 'gemini') throw new TypeError('provider must be openai or gemini')
-  const DECISION_CREDENTIAL_FILE = provider === 'gemini' ? GEMINI_DECISION_CREDENTIAL_FILE : DEFAULT_FILE
+const CREDENTIAL_FILES = Object.freeze({
+  openai: DEFAULT_FILE,
+  gemini: GEMINI_DECISION_CREDENTIAL_FILE,
+  gemini_paid: GEMINI_PAID_DECISION_CREDENTIAL_FILE,
+})
+
+export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = Date.now, provider = 'openai', keyFile = null, keyFileName = null, keyFilePriority = false, existingStore = null } = {}) {
+  if (!Object.hasOwn(CREDENTIAL_FILES, provider)) throw new TypeError('provider must be openai, gemini or gemini_paid')
+  if (existingStore && provider === 'gemini') return existingStore
+  const DECISION_CREDENTIAL_FILE = CREDENTIAL_FILES[provider]
   const say = message => { try { log(message) } catch {} }
   let status = 'unavailable', writable = false, dir = null, file = null
   let apiKey = null, savedAt = null, source = null // source: 'saved' (the store's own file) | 'file' (the Gemini key file) | null
@@ -141,7 +150,8 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
   }
 
   // keyFileName: default key file inside the canonical (realpath) store dir, so a dataDir spelled with different case still passes the canonical-path check.
-  if (keyFile === null && dir && typeof keyFileName === 'string' && /^[A-Za-z0-9._-]+$/.test(keyFileName)) keyFile = path.join(dir, keyFileName)
+  // Free/legacy Gemini only ('gemini'); 'gemini_paid' never reads or overwrites any free keyFile.
+  if (provider === 'gemini' && keyFile === null && dir && typeof keyFileName === 'string' && /^[A-Za-z0-9._-]+$/.test(keyFileName)) keyFile = path.join(dir, keyFileName)
   // keyFilePriority (round l, L121, flag EGDESK_DECISION_PROVIDER_UI): a valid key file wins over a saved key and is never overwritten or removed; save() and clear() then refuse (source 'file').
   if ((apiKey === null || keyFilePriority === true) && provider === 'gemini' && typeof keyFile === 'string' && path.isAbsolute(keyFile)) {
     const fromFile = readKeyFileLine(keyFile)
@@ -197,5 +207,28 @@ export function openDecisionCredentialStore({ dataDir, log = defaultLog, now = D
       if (writable) status = 'missing'
       return true
     },
+  })
+}
+
+/**
+ * Dynamic Gemini tier wrapper (Z-GEMINI-DUAL-KEY, flag EGDESK_DECISION_GEMINI_TIER).
+ * Delegates every read/write to paidStore or freeStore based on getTier() ('free' → freeStore, else paidStore).
+ * Fail-closed privacy invariant: never falls back from paid to free or from free to paid when the active slot is empty.
+ */
+export function createGeminiTierCredentialStore({ paidStore, freeStore, getTier } = {}) {
+  if (!paidStore || !freeStore || typeof getTier !== 'function') {
+    throw new TypeError('paidStore, freeStore and getTier are required')
+  }
+  const active = () => (getTier() === 'free' ? freeStore : paidStore)
+  return Object.freeze({
+    get status() { return active().status },
+    get writable() { return active().writable },
+    get source() { return active().source },
+    get tier() { return getTier() === 'free' ? 'free' : 'paid' },
+    hint() { return active().hint() },
+    savedAt() { return active().savedAt() },
+    getApiKey() { return active().getApiKey() },
+    save(value) { return active().save(value) },
+    clear() { return active().clear() },
   })
 }

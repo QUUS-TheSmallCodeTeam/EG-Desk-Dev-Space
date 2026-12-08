@@ -1,5 +1,48 @@
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { DECISION_GEMINI_TIERS } from './egdesk-bridge-settings.mjs'
 import { validDecisionApiKey } from './egdesk-decision-credential.mjs'
+
+// Gemini dual-slot API key tier selector (Z-GEMINI-DUAL-KEY; flag EGDESK_DECISION_GEMINI_TIER=on, default off).
+// Off: nothing here is wired and GET /decision/status, POST/DELETE /decision/credential behave identically to before.
+// On: paid ('gemini_paid') and free ('gemini_free') Gemini keys are stored separately, defaulting to 'paid' with manual
+// one-click switching via GET/POST /decision/gemini-tier and strict fail-closed isolation (never falls back across tiers).
+export const DECISION_GEMINI_TIER_FLAG = 'EGDESK_DECISION_GEMINI_TIER'
+export const decisionGeminiTierEnabled = (env = process.env) => env?.[DECISION_GEMINI_TIER_FLAG] === 'on'
+export const DECISION_GEMINI_TIER_PROVIDERS = Object.freeze(['gemini_paid', 'gemini_free'])
+
+export function createDecisionGeminiTier({ settings, paidStore, freeStore, verifyKey } = {}) {
+  if (!settings || !paidStore || !freeStore || typeof verifyKey !== 'function') {
+    throw new TypeError('settings, paidStore, freeStore and verifyKey are required')
+  }
+  const stores = { gemini_paid: paidStore, gemini_free: freeStore }
+  const keyView = store => {
+    const saved = store.getApiKey() !== null
+    return {
+      saved,
+      hint: saved ? store.hint() : null,
+      source: saved ? (store.source === 'file' ? 'file' : 'saved') : null,
+    }
+  }
+  return Object.freeze({
+    tiers: DECISION_GEMINI_TIERS,
+    get tier() { return settings.tier },
+    get saved() { return settings.saved },
+    get persisted() { return settings.persisted },
+    save: tier => settings.save(tier),
+    status: () => ({
+      tier: settings.tier,
+      saved: settings.saved,
+      persisted: settings.persisted,
+      tiers: [...DECISION_GEMINI_TIERS],
+      keys: {
+        paid: keyView(paidStore),
+        free: keyView(freeStore),
+      },
+    }),
+    store: provider => (Object.hasOwn(stores, provider) ? stores[provider] : null),
+    verify: provider => (Object.hasOwn(stores, provider) ? verifyKey : null),
+  })
+}
 
 // Local routes for the decision model key (Settings → 결정 모델 · OpenAI Decisions).
 //   GET    /decision/status      → { configured, store, keyHint, savedAt, model, budget }
@@ -19,19 +62,21 @@ import { validDecisionApiKey } from './egdesk-decision-credential.mjs'
 
 const SAVE_ON = new Set(['verified', 'no_credit', 'spend_limit_reached', 'rate_limited'])
 const BODY_LIMIT = 4096
-const ROUTES = new Set(['/decision/status', '/decision/credential', '/decision/mode', '/decision/warmup'])
+const ROUTES = new Set(['/decision/status', '/decision/credential', '/decision/mode', '/decision/warmup', '/decision/gemini-tier'])
 
 // mode: the bridge-settings adapter { mode, saved, persisted, save(mode) } (optional).
 // Revoke Board grants synchronously after each successful save, before returning status.
 // onSettingsChanged is the existing notifier for the other Decisions surfaces.
-export function createDecisionHttpHandler({ store, verifyKey, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null, providerUi = null } = {}) {
+export function createDecisionHttpHandler({ store, verifyKey, budget = null, model = null, mode = null, modes = ['off', 'advisory', 'on'], port = 39218, onSettingsChanged = () => {}, boardPresentation = null, warmup = null, providerUi = null, geminiTier = null } = {}) {
   if (!store || typeof verifyKey !== 'function') throw new TypeError('store and verifyKey are required')
   const modeStatus = () => (mode ? { mode: mode.mode, saved: mode.saved, persisted: mode.persisted, modes: [...modes] } : null)
+  const geminiTierStatus = () => (geminiTier ? geminiTier.status() : null)
   const status = () => ({ configured: store.getApiKey() !== null, store: store.status, keyHint: store.hint(), savedAt: store.savedAt(),
     model,
     ...(boardPresentation ? { boardRevision: boardPresentation.settingsRevision() } : {}),
     ...(warmup ? { warmup: warmup.stats() } : {}),
     ...(providerUi ? { providers: providerUi.status() } : {}), // L121 (flag EGDESK_DECISION_PROVIDER_UI): absent while off
+    ...(geminiTier ? { geminiTier: geminiTierStatus() } : {}), // Z-GEMINI-DUAL-KEY (flag EGDESK_DECISION_GEMINI_TIER): absent while off
     budget: budget ? budget.snapshot() : null, mode: mode ? mode.mode : null })
   return async (req, res, url) => {
     if (!ROUTES.has(url.pathname)) return false
@@ -61,20 +106,49 @@ export function createDecisionHttpHandler({ store, verifyKey, budget = null, mod
         }
         return true
       }
+      if (url.pathname === '/decision/gemini-tier') {
+        if (!geminiTier) { sendJson(res, 404, { error: 'Not found' }); return true }
+        if (req.method === 'GET') { sendJson(res, 200, geminiTierStatus()); return true }
+        if (req.method !== 'POST') { sendJson(res, 405, { error: 'Use GET or POST for the Gemini tier', code: 'METHOD_NOT_ALLOWED' }); return true }
+        const body = await readJsonBody(req, { maxBytes: BODY_LIMIT })
+        const allowed = Array.isArray(geminiTier.tiers) ? geminiTier.tiers : ['paid', 'free']
+        if (!allowed.includes(body?.tier)) { sendJson(res, 400, { error: 'tier must be paid or free', code: 'DECISION_GEMINI_TIER_INVALID' }); return true }
+        if (geminiTier.save(body.tier) !== true) {
+          sendJson(res, 500, { error: 'The Gemini tier could not be saved', code: 'DECISION_GEMINI_TIER_NOT_SAVED', ...geminiTierStatus() })
+        } else {
+          boardPresentation?.invalidate()
+          onSettingsChanged()
+          sendJson(res, 200, { ...status(), ...geminiTierStatus() })
+        }
+        return true
+      }
       if (url.pathname === '/decision/status') {
         if (req.method !== 'GET') sendJson(res, 405, { error: 'Use GET for the decision model status', code: 'METHOD_NOT_ALLOWED' })
         else sendJson(res, 200, status())
         return true
       }
-      // L121: with providerUi the credential routes name a provider (body.provider on POST, ?provider= on DELETE); without it, `store` and `verifyKey` as before.
+      // L121 / Z-GEMINI-DUAL-KEY: with providerUi or geminiTier the credential routes name a provider (body.provider on POST, ?provider= on DELETE); without both, `store` and `verifyKey` as before.
       const body0 = req.method === 'POST' ? await readJsonBody(req, { maxBytes: BODY_LIMIT }) : null
       let target = { store, verifyKey }
-      if (providerUi) {
-        const word = req.method === 'POST' ? (body0?.provider ?? providerUi.main) : (url.searchParams.get('provider') ?? providerUi.main)
-        const picked = providerUi.store(word)
-        if (!picked) { sendJson(res, 400, { error: 'provider must be gemini or openai', code: 'DECISION_PROVIDER_INVALID' }); return true }
-        target = { store: picked, verifyKey: providerUi.verify(word) }
-        if (picked.source === 'file' && (req.method === 'POST' || req.method === 'DELETE')) { sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' }); return true }
+      if (providerUi || geminiTier) {
+        const rawWord = req.method === 'POST' ? body0?.provider : url.searchParams.get('provider')
+        const word = rawWord ?? (providerUi ? providerUi.main : null)
+        if (word !== null && word !== undefined) {
+          const tierPicked = geminiTier?.store?.(word) ?? null
+          const picked = tierPicked || (providerUi ? providerUi.store(word) : null)
+          if (!picked) {
+            const msg = geminiTier && providerUi ? 'provider must be gemini, openai, gemini_paid or gemini_free'
+              : providerUi ? 'provider must be gemini or openai'
+                : 'provider must be gemini_paid or gemini_free'
+            sendJson(res, 400, { error: msg, code: 'DECISION_PROVIDER_INVALID' })
+            return true
+          }
+          target = { store: picked, verifyKey: tierPicked ? geminiTier.verify(word) : providerUi.verify(word) }
+          if (picked.source === 'file' && (req.method === 'POST' || req.method === 'DELETE')) { sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' }); return true }
+        } else if (target.store.source === 'file' && (req.method === 'POST' || req.method === 'DELETE')) {
+          sendJson(res, 409, { error: 'The key file is in use and is not overwritten', code: 'DECISION_KEY_FILE_IN_USE' })
+          return true
+        }
       }
       if (req.method === 'POST') {
         const body = body0

@@ -42,12 +42,16 @@ export const DECISION_CONTEXT_DEFAULT = 'off'
 // turn input and the write judgment stores pending readings). 'on' attaches only while the decision model mode is also 'on'.
 export const TURN_MEMORY_MODES = Object.freeze(['off', 'advisory', 'on'])
 export const TURN_MEMORY_DEFAULT = 'off'
+// Gemini decision API key tier (Z-GEMINI-DUAL-KEY, flag EGDESK_DECISION_GEMINI_TIER): 'paid' (default, no training) or 'free' (testing).
+export const DECISION_GEMINI_TIERS = Object.freeze(['paid', 'free'])
+export const DECISION_GEMINI_TIER_DEFAULT = 'paid'
 /** Settings fields this build reads and writes, with their validity rule. */
 const FIELDS = Object.freeze({
   computerControlPolicy: value => COMPUTER_CONTROL_POLICIES.includes(value),
   contextSuggest: value => normalizedSuggest(value) !== null,
   decisionContext: value => DECISION_CONTEXT_MODES.includes(value),
   turnMemory: value => TURN_MEMORY_MODES.includes(value),
+  decisionGeminiTier: value => DECISION_GEMINI_TIERS.includes(value),
 })
 /** Fields kept in a normalized (frozen) form; others are stored as given. */
 const NORMALIZE = Object.freeze({ contextSuggest: normalizedSuggest })
@@ -197,7 +201,9 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
       const next = { values: Object.assign(Object.create(null), values, { [name]: clean }), extra }
       try { write(next) }
       catch (error) {
-        const effect = name === 'decisionContext' ? 'the previous decision mode remains active' : 'the setting applies until the bridge restarts'
+        const effect = name === 'decisionContext' ? 'the previous decision mode remains active'
+          : name === 'decisionGeminiTier' ? 'the previous Gemini tier remains active'
+            : 'the setting applies until the bridge restarts'
         say(`${BRIDGE_SETTINGS_FILE} could not be saved (${errorCode(error)}); ${effect}`)
         return false
       }
@@ -235,6 +241,13 @@ export function openBridgeSettings({ dataDir, log = defaultLog, now = Date.now }
     get saved() { return store.get('turnMemory') !== null },
     get persisted() { return writable },
     save: mode => store.set('turnMemory', mode),
+  })
+  // Gemini decision key tier: the saved choice, or 'paid' when none is saved.
+  store.decisionGeminiTier = Object.freeze({
+    get tier() { return store.get('decisionGeminiTier') ?? DECISION_GEMINI_TIER_DEFAULT },
+    get saved() { return store.get('decisionGeminiTier') !== null },
+    get persisted() { return writable },
+    save: tier => store.set('decisionGeminiTier', tier),
   })
   return store
 }

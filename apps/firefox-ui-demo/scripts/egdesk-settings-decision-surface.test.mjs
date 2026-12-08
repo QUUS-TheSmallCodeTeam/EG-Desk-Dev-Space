@@ -83,7 +83,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const one = (parent, selector) => { const hits = parent.querySelectorAll(selector); assert.equal(hits.length, 1, selector); return hits[0]; };
 // Browsers move focus to the body when the focused element leaves the document; the fixture does not, so do it here.
 { const doc0 = null; }
-async function mount({ mode = 'on', configured = true, savedKey = true, providers = null } = {}) {
+async function mount({ mode = 'on', configured = true, savedKey = true, providers = null, geminiTier = null, model = 'gpt-6-luna' } = {}) {
   const document = documentFixture();
   // browser behaviour: removing the focused element (or its ancestor) drops focus
   const origCreate = document.createElement;
@@ -99,8 +99,8 @@ async function mount({ mode = 'on', configured = true, savedKey = true, provider
     bindingAccountKey: accountKey, bindingState: 'verified', conversationId: 'synthetic-dm', agent: { profileId: profile.id, revision: 1 } };
   const state = { sourceRefs: { cardsByKey: {} }, codex: { activeThreadId: room.id, hudView: 'conversation', chatCapabilities: ['choice'], authStatus: auth, connected: true,
     threadDraftRevisions: { room: 0 }, activityRoomGeneration: 1 }, contextSuggest: { byThread: {} } };
-  const server = { configured, mode, keyHint: savedKey ? '…WXYZ' : null, boardRevision: 'b'.repeat(64), posts: [], choicePosts: 0, scenario: 'verified', externalWriteWaits: 0, providers: providers ? () => providers : null };
-  const statusBody = () => ({ configured: server.configured, mode: server.mode, store: server.configured ? 'configured' : 'missing', keyHint: server.keyHint, savedAt: 1, model: 'gpt-6-luna', boardRevision: server.boardRevision, budget: { month: '2026-11', inputTokens: 0, cap: null }, ...(server.providers ? { providers: server.providers() } : {}) });
+  const server = { configured, mode, model, keyHint: savedKey ? '…WXYZ' : null, boardRevision: 'b'.repeat(64), posts: [], choicePosts: 0, scenario: 'verified', externalWriteWaits: 0, providers: providers ? () => providers : null, geminiTier: geminiTier ? structuredClone(geminiTier) : null };
+  const statusBody = () => ({ configured: server.configured, mode: server.mode, store: server.configured ? 'configured' : 'missing', keyHint: server.keyHint, savedAt: 1, model: server.model, boardRevision: server.boardRevision, budget: { month: '2026-11', inputTokens: 0, cap: null }, ...(server.providers ? { providers: server.providers() } : {}), ...(server.geminiTier ? { geminiTier: structuredClone(server.geminiTier) } : {}) });
   const listeners = new Set(); const notices = []; let choice = null;
   const ctx = {
     bridgeUrl: url => url, state, document, AccountSettingsView, ChatState, console, cardSeq: 0, cardZ: 0,
@@ -128,12 +128,34 @@ async function mount({ mode = 'on', configured = true, savedKey = true, provider
       const path = new URL(url).pathname; const body = init.body ? JSON.parse(init.body) : null; const reply = (status, data) => ({ ok: status >= 200 && status < 300, status, json: async () => data });
       await settle();
       if (path === '/decision/status') return reply(200, statusBody());
+      if (path === '/decision/gemini-tier' && init.method === 'POST') {
+        server.geminiTier.tier = body.tier; server.geminiTier.saved = true; server.posts.push(`tier:${body.tier}`);
+        const slot = server.geminiTier.keys[body.tier];
+        server.configured = !!slot?.saved; server.keyHint = slot?.hint ?? null;
+        return reply(200, { ...statusBody(), ...structuredClone(server.geminiTier) });
+      }
       if (path === '/decision/mode' && init.method === 'POST') { server.mode = body.mode; server.posts.push(`mode:${body.mode}`); return reply(200, { mode: server.mode }); }
-      if (path === '/decision/credential' && init.method === 'DELETE') { server.configured = false; server.keyHint = null; server.posts.push(`delete${new URL(url).search}`); return reply(200, statusBody()); }
+      if (path === '/decision/credential' && init.method === 'DELETE') {
+        const provider = new URL(url).searchParams.get('provider');
+        if (server.geminiTier && (provider === 'gemini_paid' || provider === 'gemini_free')) {
+          const slotName = provider === 'gemini_paid' ? 'paid' : 'free';
+          server.geminiTier.keys[slotName] = { saved: false, hint: null, source: null };
+          if (server.geminiTier.tier === slotName) { server.configured = false; server.keyHint = null; }
+        } else { server.configured = false; server.keyHint = null; }
+        server.posts.push(`delete${new URL(url).search}`); return reply(200, statusBody());
+      }
       if (path === '/decision/credential' && init.method === 'POST') {
         server.posts.push(`save:${body.apiKey}${body.provider ? `:${body.provider}` : ''}`);
         const sc = server.scenario;
-        if (sc === 'verified') { server.configured = true; server.keyHint = `…${body.apiKey.slice(-4)}`; return reply(200, { ...statusBody(), verification: 'verified' }); }
+        if (sc === 'verified') {
+          const hint = `…${body.apiKey.slice(-4)}`;
+          if (server.geminiTier && (body.provider === 'gemini_paid' || body.provider === 'gemini_free')) {
+            const slotName = body.provider === 'gemini_paid' ? 'paid' : 'free';
+            server.geminiTier.keys[slotName] = { saved: true, hint, source: 'saved' };
+            if (server.geminiTier.tier === slotName) { server.configured = true; server.keyHint = hint; }
+          } else { server.configured = true; server.keyHint = hint; }
+          return reply(200, { ...statusBody(), verification: 'verified' });
+        }
         if (sc === 'rate_limited') { server.configured = true; server.keyHint = `…${body.apiKey.slice(-4)}`; return reply(200, { ...statusBody(), verification: 'rate_limited' }); }
         if (sc === 'invalid_key') return reply(422, { code: 'DECISION_KEY_REJECTED', verification: 'invalid_key', error: 'x' });
         if (sc === 'unreachable') return reply(422, { code: 'DECISION_KEY_REJECTED', verification: 'unreachable', error: 'x' });
@@ -268,4 +290,53 @@ test('a Gemini key file in use: no delete, Gemini is not a save target, the fiel
   assert.equal(q(card, '[data-testid="settings-decision-delete"][data-provider="gemini"]'), null)
   assert.ok(q(card, '[data-testid="settings-decision-target"][data-provider="gemini"]').disabled)
   assert.equal(q(card, '[data-testid="settings-decision-key"]').getAttribute('aria-label'), 'OpenAI API 키')
+})
+
+test('Z-GEMINI-DUAL-KEY: surface renders dual paid/free slots and tier toggle only when enabled, empties fields, and never leaks raw keys', async () => {
+  const off = await mount({ mode: 'on' }); off.openSettings('key'); await drain()
+  assert.equal(q(settingsCard(off), '[data-testid="settings-decision-gemini-tier"]'), null)
+  assert.equal(q(settingsCard(off), '[data-testid="settings-decision-gemini-key"]'), null)
+
+  const PAID_KEY = 'egd-synthetic-gemini-paid-key-0001-PAID'
+  const FREE_KEY = 'egd-synthetic-gemini-free-key-0002-FREE'
+  const m = await mount({
+    mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-1',
+    geminiTier: { tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'],
+      keys: { paid: { saved: false, hint: null, source: null }, free: { saved: false, hint: null, source: null } } },
+  })
+  m.openSettings('key'); await drain()
+  const card = settingsCard(m)
+  assert.ok(q(card, '[data-testid="settings-decision-gemini-tier"]'))
+  assert.match(text(q(card, '[data-testid="settings-decision-gemini-warning"]')), /저장된 유료 키가 없습니다/)
+
+  // Save paid key
+  const paidInput = q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]')
+  paidInput.focus(); paidInput.value = PAID_KEY
+  q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_paid"]').click(); await drain()
+  assert.equal(m.server.posts.at(-1), `save:${PAID_KEY}:gemini_paid`)
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]').value ?? '', '')
+  assert.ok(!text(card).includes(PAID_KEY), 'raw paid key must never appear in DOM')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-warning"]'), null, 'warning clears once active paid key is saved')
+  assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_paid"]')).includes('저장됨 (…PAID)'))
+
+  // Switch to free while free is empty → shows free missing warning
+  q(card, '[data-testid="settings-decision-gemini-tier-option"][data-tier="free"]').click(); await drain()
+  assert.equal(m.server.posts.at(-1), 'tier:free')
+  assert.match(text(q(card, '[data-testid="settings-decision-gemini-warning"]')), /저장된 무료 키가 없습니다/)
+
+  // Save free key
+  const freeInput = q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_free"]')
+  freeInput.value = FREE_KEY
+  q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_free"]').click(); await drain()
+  assert.equal(m.server.posts.at(-1), `save:${FREE_KEY}:gemini_free`)
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_free"]').value ?? '', '')
+  assert.ok(!text(card).includes(FREE_KEY), 'raw free key must never appear in DOM')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-warning"]'), null)
+
+  // Delete paid key leaves free key intact
+  q(card, '[data-testid="settings-decision-gemini-delete"][data-provider="gemini_paid"]').click(); await drain()
+  assert.equal(m.server.posts.at(-1), 'delete?provider=gemini_paid')
+  assert.match(text(q(card, '[data-testid="settings-decision-result"]')), /Gemini 유료 키를 삭제했습니다/)
+  assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_paid"]')).includes('없음'))
+  assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')).includes('저장됨 (…FREE)'))
 })
