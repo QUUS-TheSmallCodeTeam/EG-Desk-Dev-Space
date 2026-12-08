@@ -74,12 +74,27 @@ test('flag or look off leaves placement and account event wiring untouched; only
   }
   const w = world(); w.api.rememberMenuInView('memberMenu', { closest: () => ({ id: 'other' }) }, rect); w.api.placeChatMenusInView(w.body, { memberMenu: {} }); assert.equal(w.list.raised, false);
 });
-test('screen-only capability is strict, default absent, withdrawable and received by both bridge observers; hooks are top level', () => {
+test('screen-only capability is strict, bridge default-on with explicit opt-out, withdrawable and received by both bridge observers; hooks are top level', () => {
   const w = world(); delete w.state.codex.menuInViewUi;
   for (const v of [null, false, 'on']) assert.deepEqual(w.api.bridgeMenuInViewField({ capabilities: { menuInView: v } }), {});
   Object.assign(w.state.codex, w.api.bridgeMenuInViewField({ capabilities: { menuInView: true } })); assert.equal(w.state.codex.menuInViewUi, true);
   assert.deepEqual(w.api.bridgeMenuInViewField({}), { menuInViewUi: false });
-  assert.match(read('helper/codex-bridge-server.mjs'), /process.env.EGDESK_MENU_IN_VIEW === 'on' \? \{ menuInView: true \} : \{\}/);
+  const bridgeSrc = read('helper/codex-bridge-server.mjs');
+  const helperDecl = bridgeSrc.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'isDefaultOnFlag helper must exist');
+  const capLine = '...(isDefaultOnFlag(process.env.EGDESK_MENU_IN_VIEW) ? { menuInView: true } : {}),';
+  assert.ok(bridgeSrc.includes(capLine), 'bridge must expose menuInView via isDefaultOnFlag');
+  const evalCap = envVal => new Function('process', `${helperDecl}; return { ${capLine} };`)({
+    env: envVal === undefined ? {} : { EGDESK_MENU_IN_VIEW: envVal },
+  });
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+    assert.deepEqual(evalCap(onVal), { menuInView: true }, `ON value ${String(onVal)} enables menuInView`);
+  }
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
+    const caps = evalCap(offVal);
+    assert.deepEqual(caps, {}, `opt-out value ${offVal} must omit menuInView`);
+    assert.equal(Object.hasOwn(caps, 'menuInView'), false, `opt-out value ${offVal} must leave menuInView absent`);
+  }
   assert.match(read('helper/egdesk-real-engine-check.mjs'), /'EGDESK_MENU_IN_VIEW',/);
   assert.equal((js.match(/typeof bridgeMenuInViewField === 'function'/g) || []).length, 2);
   assert.equal((js.match(/typeof rememberMenuInView === 'function'/g) || []).length, 8);

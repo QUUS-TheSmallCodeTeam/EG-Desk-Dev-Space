@@ -140,7 +140,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, and Z-DESIGN-V3 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, and Z-DESIGN-V4 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -1759,7 +1759,7 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_REOPEN_CLOSED === 'on' ? { reopenClosed: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_BOARD_OPEN_ICON) ? { boardOpenIcon: true } : {}),
         ...(process.env.EGDESK_MEMORY_QUIET === 'on' ? { memoryQuiet: true } : {}),
-        ...(process.env.EGDESK_MENU_IN_VIEW === 'on' ? { menuInView: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_MENU_IN_VIEW) ? { menuInView: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
         ...(runProjectTalk && decisionUsable() ? { runProjectTalk: true } : {}),
         // Flag EGDESK_MEMO_ASK_BY_TALK (default off): a memo question names its Agent with @이름 and the picker hides.
