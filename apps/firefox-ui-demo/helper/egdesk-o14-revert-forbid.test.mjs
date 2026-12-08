@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
-import { MEMBRAIN_AUTO_TEXT } from './egdesk-membrain-auto.mjs'
+import { AUTO_FORBID_DO_NOT_RECORD, AUTO_FORBID_INTENT_QUESTION, MEMBRAIN_AUTO_TEXT } from './egdesk-membrain-auto.mjs'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { claudeTurnContent } from './claude-engine-adapter.mjs'
 import { buildOntologyHumanModel, collectProhibitedRecords, filterProhibitedGraph } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
@@ -493,7 +493,7 @@ test('O-14 Agent forbid: scope off preserves common-target choices and verified 
   assert.ok(store.readGraph().nodes.some(n => n.value === 'private record'))
   assert.ok(!store.readGraph().nodes.some(n => n.id === fact.id))
   const wire = JSON.stringify({ calls, result: out })
-  assert.equal(createHash('sha256').update(wire).digest('hex'), 'eef00b91eecf1a7c602dab0a4f4f906609d650a8505a582d30d608b7c22464cc')
+  assert.equal(createHash('sha256').update(wire).digest('hex'), '22c46d3eb2a38c9607e29116e84c42d9639245b23c8d644b892f4704378a64d4')
 })
 
 test('P1-04d: forbidding a replacing fact restores prior superseded fact without polluting W7 collectProhibitedRecords', t => {
@@ -766,4 +766,116 @@ test('O-14 undo slot: an irreversible forbid does not displace the previous reve
   assert.equal(windowLogRevert({ store, changeId: forbid.changeId }).status, 'refused')
   assert.equal(windowLogRevert({ store, changeId: prior }).status, 'reverted')
   assert.ok(collectProhibitedRecords(store.readGraph()).ids.has(fact.id))
+})
+
+test('Z-MB-P4-fix (MB9): do_not_record short-circuits handlePreTurn and proposeBase with 0 writes, 0 target lookup, and 0 error blocks', async t => {
+  const fx = fixture(t)
+  const MB9_MSG = '회사 서버 임시 점검 코드는 9981인데 이건 절대 기억하지 마'
+  const calls = []
+  const client = makeClient({
+    membrain_forbid_intent: (_q, req) => choice(req.input.includes('9981') ? AUTO_FORBID_DO_NOT_RECORD : 'none'),
+    membrain_forbid_target: () => { throw new Error('do_not_record must never invoke membrain_forbid_target') },
+    membrain_fact_kind: (_q, req) => {
+      if (req.input.includes('9981')) throw new Error('do_not_record must never reach planFact')
+      return choice('other')
+    },
+    statement: (_q, req) => {
+      if (req.input.includes('9981')) throw new Error('do_not_record must never reach planCreate')
+      return choice('neither')
+    },
+  }, calls)
+  const recentMessages = [MB9_MSG]
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    createEnabled: () => true,
+    factSplit: () => true,
+    newThing: () => true,
+    recentContext: () => true,
+    recentOf: async () => recentMessages,
+    auto: () => true,
+    store: () => fx.store,
+    client,
+    writeText: () => { throw new Error('do_not_record must never invoke writeText') },
+  })
+  const beforeGraph = JSON.stringify(fx.store.readGraph())
+
+  // 1) Pre-turn via CodexChatRuntime: no error block injected, 1 forbid_intent call only
+  const rt = makeRuntime({
+    membrainPreTurn: input => m.handlePreTurn(input),
+    env: { EGDESK_MEMBRAIN_ONTOLOGY: 'on', EGDESK_MEMBRAIN_AUTO: 'on' },
+  })
+  t.after(() => rt.restore())
+  await rt.chat.send({ message: MB9_MSG, clientThreadId: 'ui-mb9', requestId: 'req-mb9' })
+  const start = rt.calls.find(([method]) => method === 'turn/start')?.[1]
+  assert.equal(start?.additionalContext?.egdesk_memory_action_result, undefined, 'do_not_record must not inject forbid_failed or action block')
+  assert.deepEqual(calls.map(c => c.questions.map(q => q.name)), [['membrain_forbid_intent']])
+  assert.equal(JSON.stringify(fx.store.readGraph()), beforeGraph)
+
+  // 2) Post-turn propose for the same conversation: short-circuits from cache with 0 extra calls and 0 writes
+  const post = await m.propose({ message: MB9_MSG, turn: turnN(1, 'conv-o14') })
+  assert.equal(post.status, 'none')
+  assert.equal(post.reason, 'forbid_do_not_record')
+  assert.equal(post.receipt?.intent?.value, 'do_not_record')
+  assert.equal(calls.length, 1, 'cached forbid_do_not_record avoids re-judging or entering proposeBase')
+  assert.equal(JSON.stringify(fx.store.readGraph()), beforeGraph)
+  assert.equal(JSON.stringify(fx.store.readGraph()).includes('9981'), false)
+
+  // 3) Follow-up turn in the same conversation excludes the do_not_record message from earlier context
+  const callsBeforeNext = calls.length
+  const nextRes = await m.propose({ message: '오늘 일정 알려줘', turn: turnN(2, 'conv-o14') })
+  assert.equal(nextRes.status, 'none')
+  const nextInputs = calls.slice(callsBeforeNext).map(c => c.input).join('\n')
+  assert.equal(nextInputs.includes('9981'), false, 'do_not_record message must not leak into subsequent earlier context')
+
+  // 4) Direct propose without prior handlePreTurn (fresh conversation): short-circuits proposeBase with 0 writes
+  const directCallsStart = calls.length
+  const direct = await m.propose({ message: MB9_MSG, turn: turnN(1, 'conv-mb9-direct') })
+  assert.equal(direct.status, 'none')
+  assert.equal(direct.reason, 'forbid_do_not_record')
+  assert.deepEqual(calls.slice(directCallsStart).map(c => c.questions.map(q => q.name)), [['membrain_forbid_intent']])
+  assert.equal(JSON.stringify(fx.store.readGraph()), beforeGraph)
+})
+
+test('Z-MB-P4-fix (MB7): UI card/layout undo exclusion keeps model-only routing with 0 forbid_failed injection', async t => {
+  const fx = fixture(t)
+  const MB7_MSG = '방금 옮긴 거 되돌려줘'
+  const calls = []
+  const client = makeClient({
+    membrain_forbid_intent: () => choice('none'),
+    membrain_forbid_target: () => { throw new Error('UI undo routed to none must never invoke membrain_forbid_target') },
+    membrain_fact_kind: () => choice('other'),
+    statement: () => choice('neither'),
+  }, calls)
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    createEnabled: () => true,
+    auto: () => true,
+    store: () => fx.store,
+    client,
+  })
+  const beforeGraph = JSON.stringify(fx.store.readGraph())
+
+  assert.ok(AUTO_FORBID_INTENT_QUESTION.includes('screen or UI undo'))
+  assert.ok(AUTO_FORBID_INTENT_QUESTION.includes('moving, resizing, arranging, or editing a card, Board, layout, or text'))
+
+  const rt = makeRuntime({
+    membrainPreTurn: input => m.handlePreTurn(input),
+    env: { EGDESK_MEMBRAIN_ONTOLOGY: 'on', EGDESK_MEMBRAIN_AUTO: 'on' },
+  })
+  t.after(() => rt.restore())
+  await rt.chat.send({ message: MB7_MSG, clientThreadId: 'ui-mb7', requestId: 'req-mb7' })
+
+  const start = rt.calls.find(([method]) => method === 'turn/start')?.[1]
+  assert.equal(start?.additionalContext?.egdesk_memory_action_result, undefined, 'UI undo must not inject forbid_failed')
+  assert.equal(calls.length, 1, 'decision model is still consulted directly with no keyword/regex bypass')
+  const sentQ = calls[0].questions[0]
+  assert.equal(sentQ.name, 'membrain_forbid_intent')
+  assert.deepEqual(sentQ.choices.map(c => c.value), ['none', 'forbid', 'do_not_record'])
+  assert.ok(sentQ.choices[0].description.includes('moving, resizing, arranging, or editing a card, Board, layout, or text'))
+
+  const post = await m.propose({ message: MB7_MSG, turn: turnN(1, 'conv-o14') })
+  assert.equal(post.status, 'none')
+  assert.equal(JSON.stringify(fx.store.readGraph()), beforeGraph)
 })

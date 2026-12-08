@@ -208,18 +208,20 @@ export async function askCorrection({ record, message, client, thresholds: overr
 // Safe no-op options ('none' / '목록에 없음') sit first so any fallback choice never deletes a memory.
 export const AUTO_FORBID_NONE = 'none'
 export const AUTO_FORBID = 'forbid'
+export const AUTO_FORBID_DO_NOT_RECORD = 'do_not_record'
 export const FORBID_TARGET_NONE = '목록에 없음'
 export const FORBID_MAX_CANDIDATES = 40
-export const AUTO_FORBID_INTENT_QUESTION = 'Is the Message asking to forget, delete, remove, undo, or stop remembering a stored memory or fact from the knowledge base (forbid), or not (none)? Judge only from the Message; an ordinary question, statement, or new fact to remember is none.'
+export const AUTO_FORBID_INTENT_QUESTION = 'Classify the Message with respect to the person\'s knowledge base memory: choose forbid if the Message asks to forget, delete, remove, erase, stop remembering, or undo an already stored memory or fact in the knowledge base; choose do_not_record if the Message explicitly instructs not to remember, save, store, or record information mentioned in this current Message (such as a code, password, personal fact, or note), even when the same Message states a new fact or value alongside that prohibition; otherwise choose none. Answer none for any screen or UI undo request (such as undoing moving, resizing, arranging, or editing a card, Board, layout, or text), as well as any ordinary question, statement, or new fact to remember. Judge only from the Message.'
 const FORBID_INTENT_OPTIONS = [
-  { value: AUTO_FORBID_NONE, description: 'The Message does not ask to forget, delete, remove, undo, or stop remembering a stored memory.' },
-  { value: AUTO_FORBID, description: 'The Message asks to forget, delete, remove, undo, or stop remembering a stored memory or fact.' },
+  { value: AUTO_FORBID_NONE, description: 'The Message neither asks to delete or undo an already stored memory nor forbids recording the current Message; includes undoing a screen or UI action (moving, resizing, arranging, or editing a card, Board, layout, or text), as well as ordinary questions, statements, or new facts to remember.' },
+  { value: AUTO_FORBID, description: 'The Message asks to forget, delete, remove, erase, stop remembering, or undo an already stored memory or fact in the knowledge base.' },
+  { value: AUTO_FORBID_DO_NOT_RECORD, description: 'The Message explicitly tells the assistant not to remember, save, store, or record information contained in this current Message (such as a code, password, personal fact, or note), even when a new fact or value is stated in the same Message.' },
 ]
 export const AUTO_FORBID_TARGET_QUESTION = `The Message asks to forget, delete, remove, undo, or stop remembering a stored memory. Which listed memory does it refer to? Choose ${FORBID_TARGET_NONE} if none of the listed memories matches.`
 
 /**
  * askMemoryForbid({ message, facts, client, thresholds?, timeoutMs?, signal? })
- * -> { status: 'none'|'uncertain'|'fallback'|'forbid'|'no_target'|'target_uncertain'|'target_fallback', target?, receipt? }
+ * -> { status: 'none'|'uncertain'|'fallback'|'do_not_record'|'forbid'|'no_target'|'target_uncertain'|'target_fallback', target?, receipt? }
  */
 export async function askMemoryForbid({ message, facts = [], client, thresholds: overrides, timeoutMs, signal } = {}) {
   if (!client) return { status: 'fallback', reason: 'not_configured' }
@@ -238,6 +240,7 @@ export async function askMemoryForbid({ message, facts = [], client, thresholds:
   const intent = readChoice(first?.answers, 'membrain_forbid_intent', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'membrain.forbid', intent: { value: intent.value, confidence: intent.confidence, state: intent.state }, usage: first?.usage }
   if (intent.state !== 'accepted') return { status: 'uncertain', receipt }
+  if (intent.value === AUTO_FORBID_DO_NOT_RECORD) return { status: AUTO_FORBID_DO_NOT_RECORD, receipt }
   if (intent.value !== AUTO_FORBID) return { status: 'none', receipt }
   const list = (Array.isArray(facts) ? facts : []).filter(item => item && typeof item.id === 'string' && item.id).slice(0, FORBID_MAX_CANDIDATES)
   if (!list.length) return { status: 'no_target', reason: 'no_matching_memory', receipt }
