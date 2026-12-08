@@ -232,17 +232,22 @@ test('screen recording report endpoint (3 call sites) is rewritten to the fixtur
 
 test('only approved endpoint literals and named constants change, not numbers or log text', () => {
   const original = "const untouched = 39218; // a log :39218\n"
-    + "fetch('http://127.0.0.1:39218/system/resources');\n"
+    + "fetch(`http://127.0.0.1:39218/system/resources${fetchDetail ? '?detail=1' : ''}`);\n"
     + 'fetch(`http://127.0.0.1:39218${path}`);\n'
     + "new EventSource('http://127.0.0.1:39218/events?chatProtocol=2');\n"
     + 'const EGDESK_HELPER_PORT = 39218;\n';
   const transformed = transformQaFixtureSource('JS/eg-desk-surface.uc.js', original, 39220);
   assert.deepEqual(transformed.replacements, { endpointUrls: 3, helperPortConstants: 1 });
   assert.match(transformed.text, /const untouched = 39218; \/\/ a log :39218/);
+  assert.ok(transformed.text.includes("fetch(`http://127.0.0.1:39220/system/resources${fetchDetail ? '?detail=1' : ''}`);"));
   assert.equal((transformed.text.match(/39220/g) || []).length, 4);
   assert.throws(() => transformQaFixtureSource('resources/unapproved.mjs', original, 39220), /unapproved/);
   assert.throws(() => transformQaFixtureSource('JS/eg-desk-surface.uc.js',
     "fetch('http://127.0.0.1:39218/new-route')", 39220), /unapproved/);
+  assert.throws(() => transformQaFixtureSource('JS/eg-desk-surface.uc.js',
+    "fetch('http://127.0.0.1:39218/system/resources')", 39220), /unapproved/);
+  assert.throws(() => transformQaFixtureSource('JS/eg-desk-surface.uc.js',
+    "fetch(`http://127.0.0.1:39218/system/resources${other}`)", 39220), /unapproved/);
   assert.throws(() => transformQaFixtureSource('JS/eg-desk-surface.uc.js', original, 39218), /FIXTURE_PORT/);
 });
 
