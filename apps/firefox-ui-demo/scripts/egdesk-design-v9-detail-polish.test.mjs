@@ -33,6 +33,109 @@ const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const norm = (text) => String(text || '').replace(/\s+/g, ' ').trim();
 const declMap = (rule) => Object.fromEntries(rule.declarations);
 
+function splitSelectorListTopLevel(str) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (ch === '(' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      const part = str.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = str.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function compareSpecificity(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+function selectorSpecificity(selector) {
+  let a = 0;
+  let b = 0;
+  let c = 0;
+  let i = 0;
+  const s = selector.trim();
+  while (i < s.length) {
+    const ch = s[i];
+    if (/\s|>|\+|~/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      b += 1;
+      const close = s.indexOf(']', i + 1);
+      i = close >= 0 ? close + 1 : s.length;
+      continue;
+    }
+    if (ch === '#') {
+      a += 1;
+      i += 1;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      continue;
+    }
+    if (ch === '.') {
+      b += 1;
+      i += 1;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      continue;
+    }
+    if (ch === ':') {
+      const isPseudoEl = s[i + 1] === ':';
+      i += isPseudoEl ? 2 : 1;
+      const nameStart = i;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      const name = s.slice(nameStart, i).toLowerCase();
+      if (s[i] === '(') {
+        let depth = 1;
+        const argStart = i + 1;
+        i += 1;
+        while (i < s.length && depth > 0) {
+          if (s[i] === '(') depth += 1;
+          else if (s[i] === ')') depth -= 1;
+          i += 1;
+        }
+        const arg = s.slice(argStart, i - 1);
+        if (name === 'where') {
+          // :where() always contributes (0, 0, 0)
+        } else if (name === 'is' || name === 'not' || name === 'has') {
+          let best = [0, 0, 0];
+          for (const branch of splitSelectorListTopLevel(arg)) {
+            const sp = selectorSpecificity(branch);
+            if (compareSpecificity(sp, best) > 0) best = sp;
+          }
+          a += best[0];
+          b += best[1];
+          c += best[2];
+        } else {
+          b += 1;
+        }
+      } else if (isPseudoEl) {
+        c += 1;
+      } else {
+        b += 1;
+      }
+      continue;
+    }
+    if (/[A-Za-z_-]/.test(ch)) {
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      c += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return [a, b, c];
+}
+
 function extractV9Block(name) {
   const beginMark = `/* EGD-DESIGN-V9-${name}-BEGIN */`;
   const endMark = `/* EGD-DESIGN-V9-${name}-END */`;
@@ -183,21 +286,30 @@ test('3. V9-MEMOPOLISH fixes reply timestamp clipping, ask-row overflow, disable
   assert.equal(askAgent['min-width'], '0');
   assert.equal(askAgent['max-width'], '100%');
 
-  const askQuestion = declMap(findByTail('.egd-memo-ask-question'));
+  const askQuestionRule = findByTail('.egd-memo-ask-question');
+  const askQuestion = declMap(askQuestionRule);
   assert.equal(askQuestion.flex, '1 1 120px');
   assert.equal(askQuestion.width, '0');
   assert.equal(askQuestion['min-width'], '96px');
+  assert.ok(askQuestionRule.selectors.some((s) => s.includes('#egd-canvas-layer') && compareSpecificity(selectorSpecificity(s), [1, 5, 0]) >= 0),
+    'memo ask question includes #egd-canvas-layer selector with specificity >= (1, 5, 0) for EGDESK_ACCENT_ROLE_DISCIPLINE parity');
 
-  const askSend = declMap(findByTail('button.egd-memo-ask-send'));
+  const askSendRule = findByTail('button.egd-memo-ask-send');
+  const askSend = declMap(askSendRule);
   assert.equal(askSend.flex, '0 1 auto');
   assert.equal(askSend['max-width'], '100%');
   assert.equal(askSend['text-overflow'], 'ellipsis');
+  assert.ok(askSendRule.selectors.some((s) => s.includes('#egd-canvas-layer')),
+    'memo ask send button includes #egd-canvas-layer selector');
 
-  const askDisabled = declMap(findByTail('button.egd-memo-ask-send:disabled'));
+  const askDisabledRule = findByTail('button.egd-memo-ask-send:disabled');
+  const askDisabled = declMap(askDisabledRule);
   assert.equal(askDisabled.opacity, '1');
   assert.equal(askDisabled.background, 'var(--egdv-well)');
   assert.equal(askDisabled.color, 'var(--egd-on-surface-variant)');
   assert.equal(askDisabled.border, '1px solid var(--egdv-edge)');
+  assert.ok(askDisabledRule.selectors.some((s) => s.includes('#egd-canvas-layer') && compareSpecificity(selectorSpecificity(s), [1, 5, 1]) >= 0),
+    'disabled memo ask send button beats/ties EGDESK_ACCENT_ROLE_DISCIPLINE specificity (1, 5, 1)');
 
   const memoText = declMap(findByTail('.egd-memo-text:not(:focus-visible)'));
   assert.equal(memoText['border-color'], 'transparent');
@@ -233,6 +345,9 @@ test('4. V9-RAILCRAFT widens desktop rail to 84px, keeps 64px <=700px, and balan
 
   const narrowBag = declMap(narrow.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-preset-bag')));
   assert.equal(narrowBag.width, '64px');
+
+  const narrowOpenDot = declMap(narrow.find((r) => r.selectors.some((s) => s.endsWith('.egd-bag-board[data-open="true"]::after'))));
+  assert.equal(narrowOpenDot.right, '9px', 'narrow 54px rail restores 9px right offset for open-board dot');
 });
 
 test('5. V9-SETTINGSUI refines header/tabs/scroll-fade/sections/decision-modes/disabled-button/inline-feedback', () => {
@@ -333,6 +448,27 @@ test('6. V9-CHROMECRAFT balances chat 1-line header, aligns 32px resource capsul
   assert.equal(declMap(disabledDockZoom).opacity, '0.65');
   assert.ok(disabledDockZoom.selectors.every((s) => s.includes(':not(:focus-visible)')),
     'disabled dock/zoom opacity rule preserves full visibility on keyboard focus');
+
+  // High-contrast twin rule must have specificity >= every normal disabled dock/zoom selector (incl. hover/active)
+  const contrastRules = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const contrastDockZoom = contrastRules.find((r) => r.selectors.some((s) => s.includes('.egd-dock-btn[aria-disabled="true"]')));
+  assert.ok(contrastDockZoom, 'high-contrast disabled dock/zoom twin rule exists');
+  assert.equal(declMap(contrastDockZoom).opacity, '1');
+  assert.ok(rules.indexOf(contrastDockZoom) > rules.indexOf(disabledDockZoom),
+    'high-contrast disabled dock/zoom twin rule appears after normal rule');
+
+  const maxSpec = (sels) => sels.map(selectorSpecificity).reduce((best, cur) => (compareSpecificity(cur, best) > 0 ? cur : best), [0, 0, 0]);
+  const normalDockSpec = maxSpec(disabledDockZoom.selectors.filter((s) => s.includes('#egd-dock')));
+  const normalZoomSpec = maxSpec(disabledDockZoom.selectors.filter((s) => s.includes('#egd-zoom-indicator')));
+  const hcDockBaseSpec = maxSpec(contrastDockZoom.selectors.filter((s) => s.includes('#egd-dock') && !s.includes(':hover') && !s.includes(':active')));
+  const hcDockHoverSpec = maxSpec(contrastDockZoom.selectors.filter((s) => s.includes('#egd-dock')));
+  const hcZoomSpec = maxSpec(contrastDockZoom.selectors.filter((s) => s.includes('#egd-zoom-indicator')));
+  assert.ok(compareSpecificity(hcDockBaseSpec, normalDockSpec) >= 0,
+    `high-contrast dock base specificity ${JSON.stringify(hcDockBaseSpec)} must be >= normal dock ${JSON.stringify(normalDockSpec)}`);
+  assert.ok(compareSpecificity(hcDockHoverSpec, normalDockSpec) >= 0,
+    `high-contrast dock hover/active specificity ${JSON.stringify(hcDockHoverSpec)} must be >= normal dock ${JSON.stringify(normalDockSpec)}`);
+  assert.ok(compareSpecificity(hcZoomSpec, normalZoomSpec) >= 0,
+    `high-contrast zoom specificity ${JSON.stringify(hcZoomSpec)} must be >= normal zoom ${JSON.stringify(normalZoomSpec)}`);
 
   const typeFloor = findPlain((s) => s.endsWith('.egd-codex-thread-menu-avatar'));
   assert.equal(declMap(typeFloor)['font-size'], 'var(--egd-text-2xs)');

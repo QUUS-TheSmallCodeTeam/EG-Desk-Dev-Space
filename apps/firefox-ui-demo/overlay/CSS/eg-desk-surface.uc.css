@@ -22078,12 +22078,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   min-width: 0;
   max-width: 100%;
 }
-:root.egd-design-virtual .egd-memo-card .egd-memo-ask-question {
+:root.egd-design-virtual .egd-memo-card .egd-memo-ask-question,
+:root.egd-design-virtual #egd-canvas-layer .egd-memo-card .egd-memo-ask .egd-memo-ask-question {
   flex: 1 1 120px;
   width: 0;
   min-width: 96px;
 }
-:root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send {
+:root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send,
+:root.egd-design-virtual #egd-canvas-layer .egd-memo-card button.egd-memo-ask-send {
   flex: 0 1 auto;
   max-width: 100%;
   overflow: hidden;
@@ -22170,6 +22172,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
   :root.egd-design-virtual #egd-preset-bag .egd-bag-divider {
     width: 44px;
+  }
+  :root.egd-design-virtual #egd-preset-bag .egd-bag-board[data-open="true"]::after {
+    right: 9px;
   }
 }
 @media (prefers-contrast: more), (forced-colors: active) {
@@ -22361,10 +22366,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-dock .egd-dock-btn-active {
   box-shadow: inset 0 -2px 0 var(--egd-primary), inset 0 0 0 1px var(--egdv-edge);
 }
-:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:not(:focus-visible),
-:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:hover:not(:focus-visible),
-:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:active:not(:focus-visible),
-:root.egd-design-virtual #egd-zoom-indicator .egd-zoom-button:disabled:not(:focus-visible) {
+:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:where(:not(:focus-visible)),
+:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:where(:hover, :active):where(:not(:focus-visible)),
+:root.egd-design-virtual #egd-zoom-indicator .egd-zoom-button:disabled:where(:not(:focus-visible)) {
   color: color-mix(in srgb, var(--egd-on-surface) 35%, var(--egd-on-surface-variant));
   opacity: 0.65;
 }
@@ -22393,6 +22397,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     background: var(--egd-outline);
   }
   :root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"],
+  :root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:is(:hover, :active),
   :root.egd-design-virtual #egd-zoom-indicator .egd-zoom-button:disabled {
     opacity: 1;
     color: var(--egd-on-surface-variant);
