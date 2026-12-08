@@ -12,10 +12,10 @@ test('the plan is pre-registered and valid: four ways an ordinal reaches the ste
   assert.deepEqual(plan.asked, ['사업자 123-45-67890', '사업자 987-65-43210'])
 })
 
-test('the line each variant sends is the product\'s own: the bare reply (the old line), choiceContextLine (the entry\'s line for an unambiguous ordinal), choiceListLine (when code cannot resolve)', () => {
+test('the line each variant sends is the product\'s own: the bare reply (the old line), sync choiceContextLine (now choiceListLine without regex guessing), and choiceListLine', () => {
   const line = id => contextLineFor(plan, plan.replies.find(r => r.id === id))
   assert.equal(line('bare'), '두번째')
-  assert.ok(line('code').startsWith('Chose "사업자 987-65-43210" (option 2 of the options the person was asked to choose between, in this order: 1. 사업자 123-45-67890 / 2. 사업자 987-65-43210)'))
+  assert.equal(line('code'), '두번째\n(The person had been asked to choose between, in this order: 1. 사업자 123-45-67890 / 2. 사업자 987-65-43210)')
   assert.equal(line('list'), '두번째\n(The person had been asked to choose between, in this order: 1. 사업자 123-45-67890 / 2. 사업자 987-65-43210)')
   assert.equal(line('below'), '아래 거\n(The person had been asked to choose between, in this order: 1. 사업자 123-45-67890 / 2. 사업자 987-65-43210)')
 })
@@ -24,7 +24,7 @@ test('the step request is the product\'s own (the objective step over the portal
   const a = await captureStepRequest(plan, plan.replies.find(r => r.id === 'code')), b = await captureStepRequest(plan, plan.replies.find(r => r.id === 'bare'))
   assert.deepEqual(a.questions.map(q => q.name), b.questions.map(q => q.name)); assert.equal(a.questions[0].name, 'next_step')
   assert.ok(a.questions[0].choices.map(c => c.value).some(v => v.includes('사업자 987-65-43210')) && a.input[1].content.includes('Goal: 포털 세금계산서 이번 달 거 받아줘'))
-  assert.ok(a.input[1].content.includes('Context the user gave in the chat (not page text):\nChose "사업자 987-65-43210"'))
+  assert.ok(a.input[1].content.includes('Context the user gave in the chat (not page text):\n두번째 (The person had been asked to choose between, in this order: 1. 사업자 123-45-67890 / 2. 사업자 987-65-43210)'))
   assert.ok(b.input[1].content.includes('Context the user gave in the chat (not page text):\n두번째\n\n'), 'the old bare line')
   assert.equal(a.input[1].content.replace(/Context the user gave[\s\S]*?\n\nVisible/, 'Visible'), b.input[1].content.replace(/Context the user gave[\s\S]*?\n\nVisible/, 'Visible'), 'nothing else differs')
 })

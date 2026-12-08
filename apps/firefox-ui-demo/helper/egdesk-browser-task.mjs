@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { DecisionError, FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { hostOf, hrefIdentifiers, identifiersOf, labelKey, outcomeCandidate, priorFromMemory, safePath } from './egdesk-browser-task-memory.mjs'
 import { decideOpenItem, settledNote } from './egdesk-browser-open-items.mjs'
-import { choiceContextLine } from './egdesk-browser-choice-reply.mjs'
+import { resolveChoiceContextLine } from './egdesk-browser-choice-reply.mjs'
 import { choiceQuestion, compactText, decisionThresholds, predicateQuestion, readChoice, tableOptions } from './egdesk-decision-questions.mjs'
 import { candidateSpans, pickFieldText, undecidedField } from './egdesk-browser-field-text.mjs'
 
@@ -786,7 +786,15 @@ export function createDirectBrowserEntry({ provider, store, openItems = () => fa
       }
       // c17: a bare "응" says nothing without what was asked; code names what the person confirmed (R1)
       const confirm = paused.confirm
-      void (how === 'retry' ? store.retry(paused) /* c37: try again from this page */ : how === 'change' ? store.changeGoal(conversationKey, message, conversationAuthority(run, message)) /* c23: the message replaces the request: it is the goal now, not an answer */ : paused.userContext.push(confirm ? `Asked to confirm "${confirm.candidate}"${confirm.recorded ? ` as the earlier choice "${confirm.recorded}"` : ''}, the user answered: ${compactText(message, MAX_MESSAGE)}` : choiceContextLine(compactText(message, MAX_MESSAGE), paused.askedCandidates, { maxChars: MAX_MESSAGE })))
+      if (how === 'retry') store.retry(paused) /* c37: try again from this page */
+      else if (how === 'change') store.changeGoal(conversationKey, message, conversationAuthority(run, message)) /* c23: the message replaces the request: it is the goal now, not an answer */
+      else if (confirm) paused.userContext.push(`Asked to confirm "${confirm.candidate}"${confirm.recorded ? ` as the earlier choice "${confirm.recorded}"` : ''}, the user answered: ${compactText(message, MAX_MESSAGE)}`)
+      else {
+        const hadCandidates = Array.isArray(paused.askedCandidates) && paused.askedCandidates.length >= 2
+        const line = await resolveChoiceContextLine({ message: compactText(message, MAX_MESSAGE), candidates: paused.askedCandidates, client: gateScope.client, thresholds, timeoutMs, authorizeDispatch: gateScope.authorizeDispatch, maxChars: MAX_MESSAGE })
+        if (hadCandidates && !gateScope.isDecisionCurrent()) return { handled: false, reason: 'evidence_unavailable' }
+        paused.userContext.push(line)
+      }
       paused.askedCandidates = []
       paused.confirm = null; paused.status = 'running'; paused.pause = null; paused.asked = false
       const out = await finalize(await loop(run, paused, hosts), paused)

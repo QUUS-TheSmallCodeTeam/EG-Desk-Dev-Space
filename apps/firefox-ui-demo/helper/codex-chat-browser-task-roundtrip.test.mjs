@@ -107,6 +107,12 @@ function world(t, { start = `${O}/invoices`, held = true, flow = true, entry = {
         resumeAsked.push({ names, text })
         const change = wire.questions.find(q => q.name === 'resume_change') // c23: only with the in-run flag
         return { ok: true, text: async () => JSON.stringify({ answers: [choice('task_resume', /취소/.test(msg) ? 'cancel_task' : /점심/.test(msg) ? 'unrelated' : 'resume_task', 0.95), ...(change ? [{ name: 'resume_change', type: 'predicate', probability: person && person(msg).change === true ? 0.95 : 0.03 }] : [])] }) } }
+      if (q0.name === 'browser_choice_reply') {
+        const reply = /Person's reply:\n([\s\S]*)$/.exec(text)?.[1]?.trim() ?? ''
+        const pickVal = /두\s?번째|2번|둘째/.test(reply) ? 'option_2' : /첫\s?번째|1번|첫째/.test(reply) ? 'option_1' : 'none'
+        const value = q0.choices.some(c => c.value === pickVal) ? pickVal : 'none'
+        return { ok: true, text: async () => JSON.stringify({ answers: [choice('browser_choice_reply', value, 0.95)] }) }
+      }
       const evidence = wire.input[1].content
       const url = /URL: (\S+)/.exec(evidence)?.[1], ctx = /Context the user gave in the chat \(not page text\):\n([\s\S]*?)\n\n/.exec(evidence)?.[1] ?? ''
       let next, goalMet = 0, pageState = 'content', full = null, psWire = null
@@ -264,11 +270,11 @@ test('R1 one live run: question (completed message) -> run.replyOpen -> in-run r
   const [turn1, turn2] = w.calls.filter(c => c.method === 'turn/start').map(c => c.params)
   assert.deepEqual([turn2.threadId, turn2.input[0].text, Object.keys(turn2).sort()], [turn1.threadId, '두 번째 사업자로', Object.keys(turn1).sort()])
   assert.deepEqual(w.acts.map(a => [a.type, a.url]), [['navigate', `${O}/biz/2`], ['navigate', `${O}/download/2.pdf`]])
-  assert.deepEqual(w.counts(), { browser_entry: 1, next_step: 4, task_resume: 1 })
+  assert.deepEqual(w.counts(), { browser_entry: 1, next_step: 4, task_resume: 1, browser_choice_reply: 1 })
   assert.equal(w.decisions.filter(d => d.image).length, 0)
   // each objective phase ran before its native turn: the subjective model only ever worded a finished note
   const order = w.timeline.filter(x => /^(decide:|native:turn\/start)/.test(x))
-  assert.deepEqual(order, ['decide:browser_entry+browser_entry_answer+browser_entry_card_0', STEP, 'native:turn/start', 'decide:task_resume',
+  assert.deepEqual(order, ['decide:browser_entry+browser_entry_answer+browser_entry_card_0', STEP, 'native:turn/start', 'decide:task_resume', 'decide:browser_choice_reply',
     STEP, STEP, STEP, 'native:turn/start'])
   // no intermediate-message job started for a browser-task turn (its reply must reach the task, not an in-run steer)
   assert.equal(w.calls.some(c => c.method === 'thread/fork' || c.method === 'turn/steer' || c.method === 'turn/interrupt'), false, 'the reply is never steered into a native turn: it belongs to the task')
