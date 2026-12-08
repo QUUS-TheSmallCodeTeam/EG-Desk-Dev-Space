@@ -605,10 +605,11 @@ function untilText(until, now) {
 }
 
 /**
- * decisionProviderView(providers, { now }) → { line, rows } for the provider block of GET /decision/status (null when absent or malformed).
+ * decisionProviderView(providers, { now, geminiTier }) → { line, rows } for the provider block of GET /decision/status (null when absent or malformed).
  * line: one line, e.g. '주력 Gemini gemini-… · 대체 준비됨 · Gemini 키 저장됨 · OpenAI 키 없음'. rows: per provider, with the name and whether its key can be saved or removed.
+ * When geminiTier is active, the Gemini segment of line reflects the selected tier slot (e.g. 'Gemini 유료 키 없음' / 'Gemini 무료 키 저장됨').
  */
-export function decisionProviderView(providers, { now = Date.now() } = {}) {
+export function decisionProviderView(providers, { now = Date.now(), geminiTier = null } = {}) {
   if (!object(providers) || !object(providers.main) || !object(providers.fallback) || !object(providers.keys)) return null;
   const T = DECISION_PROVIDER_UI_TEXT, nameOf = word => T.names[word] || null;
   const mainName = nameOf(providers.main.provider);
@@ -624,7 +625,12 @@ export function decisionProviderView(providers, { now = Date.now() } = {}) {
     return { provider: word, name: T.names[word], model: object(providers.models) && typeof providers.models[word] === 'string' ? providers.models[word] : '',
       saved, fromFile, text: T.keyRow(T.names[word], saved, fromFile), canDelete: saved && !fromFile, canSave: !fromFile };
   });
-  return { main: providers.main.provider, line: [`${T.main(mainName)} ${model}`.trim(), `${T.fallbackLabel} ${fallback}`, ...rows.map(row => row.text.replace(/ \(키 파일\)$/, ''))].join(' · '), rows };
+  const tierView = geminiTier && Array.isArray(geminiTier.slots) ? geminiTier : decisionGeminiTierView(geminiTier);
+  const activeGeminiSlot = tierView?.slots?.find(slot => slot.active) || null;
+  const lineParts = rows.map(row => (row.provider === 'gemini' && activeGeminiSlot
+    ? `${activeGeminiSlot.label} ${activeGeminiSlot.saved ? DECISION_GEMINI_TIER_TEXT.statusSaved(null) : DECISION_GEMINI_TIER_TEXT.statusEmpty}`
+    : row.text.replace(/ \(키 파일\)$/, '')));
+  return { main: providers.main.provider, line: [`${T.main(mainName)} ${model}`.trim(), `${T.fallbackLabel} ${fallback}`, ...lineParts].join(' · '), rows };
 }
 
 export const DECISION_GEMINI_TIER_TEXT = Object.freeze({
@@ -730,8 +736,8 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   const storeBroken = known && ['unreadable', 'unsupported', 'unavailable'].includes(status.store);
   const hint = configured && typeof status.keyHint === 'string' ? status.keyHint : null;
   const budget = known && object(status.budget) && Number.isSafeInteger(status.budget.inputTokens) ? status.budget : null;
-  const providers = known ? decisionProviderView(status.providers, { now }) : null;
   const geminiTier = known ? decisionGeminiTierView(status.geminiTier) : null;
+  const providers = known ? decisionProviderView(status.providers, { now, geminiTier }) : null;
   // L133 (flag on only: `providers` exists): title and mode notes name the main provider; the OpenAI credit note does not apply to a Gemini key
   const T = DECISION_PROVIDER_UI_TEXT, mainWord = providers ? providers.main : null, gemini = mainWord === 'gemini';
   const modeChoices = !providers ? DECISION_MODES : DECISION_MODES.map(choice => {

@@ -141,6 +141,9 @@ async function mount({ mode = 'on', configured = true, savedKey = true, provider
           const slotName = provider === 'gemini_paid' ? 'paid' : 'free';
           server.geminiTier.keys[slotName] = { saved: false, hint: null, source: null };
           if (server.geminiTier.tier === slotName) { server.configured = false; server.keyHint = null; }
+        } else if (server.providers && provider === 'openai') {
+          const pv = server.providers();
+          if (pv?.keys) pv.keys.openai = { saved: false, source: null };
         } else { server.configured = false; server.keyHint = null; }
         server.posts.push(`delete${new URL(url).search}`); return reply(200, statusBody());
       }
@@ -153,6 +156,9 @@ async function mount({ mode = 'on', configured = true, savedKey = true, provider
             const slotName = body.provider === 'gemini_paid' ? 'paid' : 'free';
             server.geminiTier.keys[slotName] = { saved: true, hint, source: 'saved' };
             if (server.geminiTier.tier === slotName) { server.configured = true; server.keyHint = hint; }
+          } else if (server.providers && body.provider === 'openai') {
+            const pv = server.providers();
+            if (pv?.keys) pv.keys.openai = { saved: true, source: 'saved' };
           } else { server.configured = true; server.keyHint = hint; }
           return reply(200, { ...statusBody(), verification: 'verified' });
         }
@@ -338,5 +344,77 @@ test('Z-GEMINI-DUAL-KEY: surface renders dual paid/free slots and tier toggle on
   assert.equal(m.server.posts.at(-1), 'delete?provider=gemini_paid')
   assert.match(text(q(card, '[data-testid="settings-decision-result"]')), /Gemini 유료 키를 삭제했습니다/)
   assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_paid"]')).includes('없음'))
+  assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')).includes('저장됨 (…FREE)'))
+})
+
+test('Z-GEMINI-DUAL-KEY-UX-polish: with both geminiTier and providers active, hides duplicate Gemini row/toggle, pins lower input to OpenAI, and aligns summary line', async () => {
+  // Regression check: geminiTier OFF + providers ON keeps the full [Gemini | OpenAI] toggle and both provider key rows
+  const tierOff = await mount({
+    mode: 'on', configured: true, savedKey: true, model: 'gemini-decision-1',
+    providers: providerBlock({ state: 'off', reason: null, until: null }, { gemini: { saved: true, source: 'saved' }, openai: { saved: false, source: null } }),
+  })
+  tierOff.openSettings('key'); await drain()
+  const tierOffCard = settingsCard(tierOff)
+  assert.equal(tierOffCard.querySelectorAll('[data-testid="settings-decision-target"]').length, 2, 'flag off keeps [Gemini | OpenAI] radiogroup')
+  assert.equal(tierOffCard.querySelectorAll('[data-testid="settings-decision-provider-key"]').length, 2, 'flag off keeps both Gemini and OpenAI rows')
+  assert.equal(tierOffCard.querySelectorAll('[data-testid="settings-decision-gemini-key"]').length, 0)
+
+  // Both flags ON: 2 Gemini slots (paid/free) + 1 OpenAI slot = 3 inputs total, zero duplicate Gemini UI
+  const OPENAI_KEY = 'egd-synthetic-openai-key-0009-OAI9'
+  const m = await mount({
+    mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-1',
+    providers: providerBlock({ state: 'off', reason: null, until: null }, { gemini: { saved: false, source: null }, openai: { saved: false, source: null } }),
+    geminiTier: {
+      tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'],
+      keys: {
+        paid: { saved: false, hint: null, source: null },
+        free: { saved: true, hint: '…FREE', source: 'saved' },
+      },
+    },
+  })
+  m.openSettings('key'); await drain()
+  const card = settingsCard(m)
+  const decisionSection = q(card, '[data-testid="settings-decision"]')
+
+  // Summary line reflects active paid tier rather than ambiguous 'Gemini 키 없음'
+  const summaryLine = text(q(card, '[data-testid="settings-decision-provider-line"]'))
+  assert.equal(summaryLine, '주력 Gemini gemini-test · 대체 꺼짐 · Gemini 유료 키 없음 · OpenAI 키 없음')
+  assert.ok(!summaryLine.includes('Gemini 키 없음'))
+
+  // No [Gemini | OpenAI] target radiogroup and no duplicate lower Gemini key row
+  assert.equal(card.querySelectorAll('[data-testid="settings-decision-target"]').length, 0, 'duplicate [Gemini | OpenAI] toggle is hidden')
+  assert.equal(q(card, '[data-testid="settings-decision-provider-key"][data-provider="gemini"]'), null, 'duplicate Gemini row is hidden')
+  const lowerRows = card.querySelectorAll('[data-testid="settings-decision-provider-key"]')
+  assert.equal(lowerRows.length, 1, 'only the OpenAI row remains in the lower providers block')
+  assert.equal(lowerRows[0].getAttribute('data-provider'), 'openai')
+  assert.ok(text(lowerRows[0]).includes('OpenAI 키 없음'))
+
+  // Exactly 3 password key inputs total: paid Gemini, free Gemini, and OpenAI
+  const geminiInputs = card.querySelectorAll('[data-testid="settings-decision-gemini-key"]')
+  assert.deepEqual(geminiInputs.map(n => n.getAttribute('data-provider')), ['gemini_paid', 'gemini_free'])
+  const lowerInputs = card.querySelectorAll('[data-testid="settings-decision-key"]')
+  assert.equal(lowerInputs.length, 1)
+  assert.equal(decisionSection.querySelectorAll('input').length, 3, 'exactly 3 key inputs: Gemini paid, Gemini free, OpenAI')
+  assert.equal(lowerInputs[0].getAttribute('aria-label'), 'OpenAI API 키')
+  assert.equal(lowerInputs[0].getAttribute('placeholder'), 'sk-proj-…')
+
+  // Saving from the lower input always posts provider: 'openai' and never touches Gemini slots
+  m.server.scenario = 'verified'
+  lowerInputs[0].focus(); lowerInputs[0].value = OPENAI_KEY
+  q(card, '[data-testid="settings-decision-save"]').click(); await drain()
+  assert.equal(m.server.posts.at(-1), `save:${OPENAI_KEY}:openai`)
+  assert.equal(q(card, '[data-testid="settings-decision-key"]').value ?? '', '')
+  assert.ok(!text(card).includes(OPENAI_KEY), 'raw OpenAI key must never appear in DOM')
+  assert.ok(text(q(card, '[data-testid="settings-decision-provider-key"][data-provider="openai"]')).includes('OpenAI 키 저장됨'))
+  assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_paid"]')).includes('없음'))
+  assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')).includes('저장됨 (…FREE)'))
+
+  // Switching to free tier updates summary line to 'Gemini 무료 키 저장됨 · OpenAI 키 저장됨'
+  q(card, '[data-testid="settings-decision-gemini-tier-option"][data-tier="free"]').click(); await drain()
+  assert.equal(text(q(card, '[data-testid="settings-decision-provider-line"]')), '주력 Gemini gemini-test · 대체 꺼짐 · Gemini 무료 키 저장됨 · OpenAI 키 저장됨')
+
+  // Deleting OpenAI key posts provider=openai and leaves Gemini free slot intact
+  q(card, '[data-testid="settings-decision-delete"][data-provider="openai"]').click(); await drain()
+  assert.equal(m.server.posts.at(-1), 'delete?provider=openai')
   assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')).includes('저장됨 (…FREE)'))
 })

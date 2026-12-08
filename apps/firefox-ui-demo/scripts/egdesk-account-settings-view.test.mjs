@@ -639,3 +639,65 @@ test('Z-GEMINI-DUAL-KEY: decisionGeminiTierView handles paid/free states, missin
   assert.ok(!allCopy.includes('\u2014'), 'no em dash');
   assert.doesNotMatch(allCopy, /(?:어요|아요|예요|에요|해요)/u, 'strict D1 합니다체 (no 해요체)');
 });
+
+test('Z-GEMINI-DUAL-KEY-UX-polish: providers.line reflects active Gemini tier slot when geminiTier is active and stays unchanged when off', () => {
+  const baseProviders = (fallbackState = 'off', openaiSaved = false) => ({
+    main: { provider: 'gemini', model: 'gemini-decision-1' },
+    models: { gemini: 'gemini-decision-1', openai: 'gpt-6-luna' },
+    fallback: { state: fallbackState, reason: null, until: null },
+    keys: {
+      gemini: { saved: false, source: null },
+      openai: { saved: openaiSaved, source: openaiSaved ? 'saved' : null },
+    },
+  });
+
+  // Flag off (no geminiTier): exact legacy summary line
+  const offView = View.decisionSettingsView(
+    { configured: false, mode: 'on', store: 'missing', providers: baseProviders('off', false) },
+    { connected: true },
+  );
+  assert.equal(offView.providers.line, '주력 Gemini gemini-decision-1 · 대체 꺼짐 · Gemini 키 없음 · OpenAI 키 없음');
+
+  // Flag on: paid selected (empty) while free key is saved -> shows 'Gemini 유료 키 없음' instead of ambiguous 'Gemini 키 없음'
+  const paidMissingFreeSaved = View.decisionSettingsView({
+    configured: false, mode: 'on', store: 'missing',
+    providers: baseProviders('off', false),
+    geminiTier: {
+      tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'],
+      keys: {
+        paid: { saved: false, hint: null, source: null },
+        free: { saved: true, hint: '…FREE', source: 'saved' },
+      },
+    },
+  }, { connected: true });
+  assert.equal(paidMissingFreeSaved.providers.line, '주력 Gemini gemini-decision-1 · 대체 꺼짐 · Gemini 유료 키 없음 · OpenAI 키 없음');
+  assert.ok(!paidMissingFreeSaved.providers.line.includes('Gemini 키 없음'));
+
+  // Flag on: free selected and saved -> shows 'Gemini 무료 키 저장됨'
+  const freeSaved = View.decisionSettingsView({
+    configured: true, mode: 'on', store: 'configured', keyHint: '…FREE',
+    providers: baseProviders('off', false),
+    geminiTier: {
+      tier: 'free', saved: true, persisted: true, tiers: ['paid', 'free'],
+      keys: {
+        paid: { saved: false, hint: null, source: null },
+        free: { saved: true, hint: '…FREE', source: 'saved' },
+      },
+    },
+  }, { connected: true });
+  assert.equal(freeSaved.providers.line, '주력 Gemini gemini-decision-1 · 대체 꺼짐 · Gemini 무료 키 저장됨 · OpenAI 키 없음');
+
+  // Flag on: paid selected and saved from file, OpenAI saved -> shows 'Gemini 유료 키 저장됨 · OpenAI 키 저장됨'
+  const bothReady = View.decisionSettingsView({
+    configured: true, mode: 'on', store: 'configured', keyHint: '…FILE',
+    providers: baseProviders('ready', true),
+    geminiTier: {
+      tier: 'paid', saved: true, persisted: true, tiers: ['paid', 'free'],
+      keys: {
+        paid: { saved: true, hint: '…FILE', source: 'file' },
+        free: { saved: false, hint: null, source: null },
+      },
+    },
+  }, { connected: true });
+  assert.equal(bothReady.providers.line, '주력 Gemini gemini-decision-1 · 대체 준비됨 · Gemini 유료 키 저장됨 · OpenAI 키 저장됨');
+});

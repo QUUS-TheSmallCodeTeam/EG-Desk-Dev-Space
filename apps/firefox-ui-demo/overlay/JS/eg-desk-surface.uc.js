@@ -40519,10 +40519,14 @@
         if (doc && hadFocus && (!active || active === doc.body || !active.isConnected)) keyField(focusedSlot)?.focus?.({ preventScroll: true });
       }
     };
-    // The provider the key field is for: the person's pick, else the main provider; null while the provider block is absent (flag off).
+    // The provider the key field is for: when dual-slot Gemini tier UI is active, the lower provider key field is pinned to OpenAI;
+    // otherwise the person's pick, else the main provider; null while the provider block is absent (flag off).
     const decisionTargetProvider = () => {
-      const block = AccountSettingsView.decisionSettingsView(decision.status, { connected: state.codex.connected }).providers;
-      return block ? (block.rows.some(row => row.provider === decision.target && row.canSave) ? decision.target : (block.rows.find(row => row.provider === block.main && row.canSave) || block.rows.find(row => row.canSave) || block.rows[0]).provider) : null;
+      const view = AccountSettingsView.decisionSettingsView(decision.status, { connected: state.codex.connected });
+      const block = view.providers;
+      if (!block) return null;
+      if (view.geminiTier) return block.rows.find(row => row.provider === 'openai')?.provider || null;
+      return block.rows.some(row => row.provider === decision.target && row.canSave) ? decision.target : (block.rows.find(row => row.provider === block.main && row.canSave) || block.rows.find(row => row.canSave) || block.rows[0]).provider;
     };
     const saveDecisionKey = (input, explicitProvider = null) => runDecision(async () => {
       const apiKey = input.value.trim();
@@ -40558,8 +40562,9 @@
       // L121 (flag EGDESK_DECISION_PROVIDER_UI): with a provider block the key field names its provider; without one everything below is as before.
       const PT = AccountSettingsView.DECISION_PROVIDER_UI_TEXT, pv = view.providers || null;
       const GT = AccountSettingsView.DECISION_GEMINI_TIER_TEXT, gt = view.geminiTier || null;
+      const pvRows = pv ? (gt ? pv.rows.filter(row => row.provider !== 'gemini') : pv.rows) : [];
       const hideLegacySingleKey = !!gt && !pv && typeof decision.status?.model === 'string' && decision.status.model.startsWith('gemini');
-      const target = pv ? pv.rows.find(row => row.provider === decisionTargetProvider()) : null;
+      const target = pv ? pvRows.find(row => row.provider === decisionTargetProvider()) || null : null;
       const inputPlaceholder = target ? PT.placeholder[target.provider] : PT.placeholder.openai, inputLabel = target ? PT.inputLabel(target.name) : PT.inputLabel(PT.names.openai);
       const inputOff = !view.canSave || busy || (pv && !target?.canSave);
       const input = hideLegacySingleKey ? null : el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
@@ -40593,7 +40598,7 @@
                 onclick: () => { void saveDecisionKey(slotInput, slot.provider); } }, busy ? GT.savingButton : GT.saveButton)),
           ];
         }),
-        hideLegacySingleKey ? el('p', { class: 'egd-settings-section-sub' }, gt.verifyNote) : null,
+        (hideLegacySingleKey || !!pv) ? el('p', { class: 'egd-settings-section-sub' }, gt.verifyNote) : null,
       ];
       return el('section', { class: 'egd-settings-section egd-settings-decision', 'aria-label': view.title || AccountSettingsView.DECISION_SECTION_TITLE,
         data: { testid: 'settings-decision', state: view.status, mode: view.mode || 'unknown' } },
@@ -40601,7 +40606,7 @@
         el('p', { class: 'egd-settings-section-sub' }, view.scopeNote),
         pv ? el('div', { class: 'egd-settings-decision-note', role: 'status', data: { testid: 'settings-decision-provider-line' } }, pv.line) : null,
         ...geminiTierNodes,
-        ...(hideLegacySingleKey ? [] : (pv ? pv.rows.map(row => el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-provider-key', provider: row.provider, saved: String(row.saved) } },
+        ...(hideLegacySingleKey ? [] : (pv ? pvRows.map(row => el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-provider-key', provider: row.provider, saved: String(row.saved) } },
           el('span', { class: 'egd-settings-decision-hint' }, row.text),
           row.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete', provider: row.provider },
             onclick: () => { void deleteDecisionKey(row.provider); } }, PT.deleteKey(row.name)) : null)) : [
@@ -40609,13 +40614,13 @@
           el('span', { class: 'egd-settings-decision-hint', data: { testid: 'settings-decision-hint' } }, view.keyLine),
           view.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete' },
             onclick: () => { void deleteDecisionKey(); } }, '키 삭제') : null)])),
-        pv ? el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': PT.targetLabel },
+        pv && !gt ? el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': PT.targetLabel },
           ...pv.rows.map(row => el('button', { type: 'button', role: 'radio', 'aria-checked': String(row.provider === target?.provider),
             class: `egd-settings-decision-mode${row.provider === target?.provider ? ' egd-settings-decision-mode-on' : ''}`, disabled: busy || !row.canSave ? 'true' : null,
             data: { testid: 'settings-decision-target', provider: row.provider }, onclick: () => { decision.target = row.provider; redrawDecision(); } }, row.name))) : null,
         view.storeNote ? el('div', { class: 'egd-settings-decision-note', role: 'status' }, view.storeNote) : null,
         hideLegacySingleKey ? null : el('div', { class: 'egd-settings-decision-key-row' }, input,
-          el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'button', disabled: !view.canSave || busy ? 'true' : null,
+          el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'button', disabled: (gt ? inputOff : !view.canSave || busy) ? 'true' : null,
             data: { testid: 'settings-decision-save' }, onclick: () => { void saveDecisionKey(input); } }, busy ? '확인하는 중…' : '확인 후 저장')),
         hideLegacySingleKey ? null : el('p', { class: 'egd-settings-section-sub' }, target ? PT.verifyNote(target.name) : view.keyActionNote),
         decision.outcome ? el('div', { id: 'egd-settings-decision-result', class: `egd-settings-decision-result egd-settings-decision-result-${decision.outcome.phase}`,
