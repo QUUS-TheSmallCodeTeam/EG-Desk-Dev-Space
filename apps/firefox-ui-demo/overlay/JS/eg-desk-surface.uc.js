@@ -88,6 +88,8 @@
   const ReceiptCardJump = new Proxy({}, { get: (_, key) => (receiptCardJumpModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskReceiptCardJump.sys.mjs'))[key] });
   let quietSuggestRetryModule = null; // imported only when EGDESK_QUIET_SUGGEST_RETRY is on
   const QuietSuggestRetry = new Proxy({}, { get: (_, key) => (quietSuggestRetryModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskQuietSuggestRetry.sys.mjs'))[key] });
+  let planSingleApprovalModule = null; // imported only when EGDESK_PLAN_SINGLE_APPROVAL is on
+  const PlanSingleApproval = new Proxy({}, { get: (_, key) => (planSingleApprovalModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPlanSingleApproval.sys.mjs'))[key] });
   const BROWSER_AGENT_ACTOR_NAME = 'EGDeskBrowserAgentRuntime';
   const BROWSER_AGENT_HISTORY_LIMIT = 100;
   // Time a Browser tool reply needs after a wait or settle, before the
@@ -1969,7 +1971,9 @@
     if (!view) return null;
     const key = part => `chat-plan:${view.planId}:${part}`;
     const decision = view.decision;
-    const confirming = view.decidable && decision?.action === 'approve' && (decision.phase === 'confirm' || view.sending);
+    const singleSending = typeof planSingleApprovalOn === 'function' && planSingleApprovalOn()
+      && decision?.action === 'approve' && view.sending && decision?.singleApproval === true;
+    const confirming = view.decidable && decision?.action === 'approve' && (decision.phase === 'confirm' || (view.sending && !singleSending));
     const stepRow = step => el('li', { class: 'egd-plan-step', data: { testid: 'chat-plan-step' } },
       el('div', { class: 'egd-plan-step-head' },
         el('span', { class: 'egd-plan-step-number', 'aria-hidden': 'true' }, String(step.number)),
@@ -1992,7 +1996,7 @@
       el('button', {
         class: 'egd-plan-approve', 'aria-disabled': view.sending ? 'true' : null, data: { testid: 'chat-plan-approve', focusKey: key('approve') },
         onclick: () => { if (!view.sending) actions.askPlanApprove(view.planId); },
-      }, '승인하고 시작'),
+      }, singleSending ? '승인하는 중…' : '승인하고 시작'),
       el('button', {
         class: 'egd-plan-reject', 'aria-disabled': view.sending ? 'true' : null, data: { testid: 'chat-plan-reject', focusKey: key('reject') },
         onclick: () => { if (!view.sending) actions.decidePlan(view.planId, 'reject'); },
@@ -6346,6 +6350,48 @@
     quietSuggestRetryResetRetrying(null);
   }
   // EGD-DESIGN-V9-QUIETSUGGESTRETRY-JS-END
+  // EGD-DESIGN-V9-PLANSINGLEAPPROVAL-JS-BEGIN (round z+ Z-S10, G2-03; flag EGDESK_PLAN_SINGLE_APPROVAL, capability planSingleApproval, default off):
+  // Collapses redundant 2-step plan approval confirmation into 1 explicit approval for unchanged safe plans
+  // (matching planId + content fingerprint/version), while preserving P4 prohibition, permission-denied,
+  // high-risk, destructive, external-send, payment, and user-rejection/cancellation safety invariants.
+  // Flag off: no state key, no lazy module import, 0 DOM changes, existing 2-step flow 100% preserved.
+  let planSingleApprovalCap = false;
+  let planSingleApprovalRegistry = null;
+  function bridgePlanSingleApprovalField(bridgeState) {
+    const on = bridgeState?.capabilities?.planSingleApproval === true;
+    planSingleApprovalCap = on;
+    return on || state.codex?.planSingleApprovalUi !== undefined ? { planSingleApprovalUi: on } : {};
+  }
+  function planSingleApprovalOn() {
+    return planSingleApprovalCap === true || state.codex?.planSingleApprovalUi === true;
+  }
+  function planSingleApprovalStore() {
+    if (!planSingleApprovalOn()) return null;
+    return (planSingleApprovalRegistry ||= PlanSingleApproval.createPlanApprovalRegistry());
+  }
+  function planSingleApprovalReset() {
+    if (planSingleApprovalRegistry) planSingleApprovalRegistry.clear();
+  }
+  function planSingleApprovalRevoke(planId, reason = 'cancelled') {
+    if (!planSingleApprovalOn()) return false;
+    return planSingleApprovalStore()?.revoke(planId, reason) || false;
+  }
+  function planSingleApprovalBegin(entry, context = {}) {
+    if (!planSingleApprovalOn()) return { mode: 'two_step', allow: false, blocked: false, reason: 'flag_off', message: null };
+    const registry = planSingleApprovalStore();
+    const recorded = registry.recordExplicitApproval(entry, { context });
+    if (recorded.blocked) return { mode: 'blocked', allow: false, blocked: true, reason: recorded.reason, message: recorded.message };
+    if (recorded.requireConfirm || !recorded.ok) return { mode: 'two_step', allow: false, blocked: false, reason: recorded.reason, message: recorded.message };
+    const verdict = registry.canProceedWithoutSecondConfirm(entry, { enabled: true, context });
+    return verdict.allow
+      ? { mode: 'single_approval', allow: true, blocked: false, reason: verdict.reason, fingerprint: verdict.fingerprint, message: null }
+      : { mode: verdict.mode, allow: false, blocked: verdict.mode === 'blocked', reason: verdict.reason, message: verdict.message };
+  }
+  function planSingleApprovalConsume(entry, context = {}) {
+    if (!planSingleApprovalOn()) return { allow: false, mode: 'two_step', reason: 'flag_off', message: null };
+    return planSingleApprovalStore().consumeApproval(entry, { enabled: true, context });
+  }
+  // EGD-DESIGN-V9-PLANSINGLEAPPROVAL-JS-END
   // EGD-DESIGN-V9-MBFAIL-JS-BEGIN
   function bridgeMembrainFailLineField(bridgeState) {
     const on = bridgeState?.capabilities?.membrainFailLine === true;
@@ -32629,6 +32675,7 @@
         state.codex.taskApproval = null;
         state.codex.taskResume = null;
         state.codex.planProposals = ChatState.createPlanProposals();
+        if (typeof planSingleApprovalReset === 'function') planSingleApprovalReset();
         if (keptTasks) Object.assign(state.codex, keptTasks);
       }
       if (accountKey) state.codex.codexAccountKey = accountKey;
@@ -33648,6 +33695,7 @@
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
           ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
           ...(typeof bridgeChatHeaderSingleLineField === 'function' ? bridgeChatHeaderSingleLineField(bridgeState) : {}), // EGDESK_CHAT_HEADER_SINGLE_LINE (default off): no key
+          ...(typeof bridgePlanSingleApprovalField === 'function' ? bridgePlanSingleApprovalField(bridgeState) : {}), // EGDESK_PLAN_SINGLE_APPROVAL (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -34004,21 +34052,55 @@
       askPlanApprove(planId) {
         const entry = ChatState.planProposalEntry(state.codex.planProposals, planId);
         if (entry?.status !== 'proposed' || entry.decision?.phase === 'sending') return;
+        if (typeof planSingleApprovalOn === 'function' && planSingleApprovalOn() && typeof planSingleApprovalBegin === 'function') {
+          const verdict = planSingleApprovalBegin(entry);
+          if (verdict.blocked) {
+            state.codex.planProposals = ChatState.planProposalsWithDecision(state.codex.planProposals, planId,
+              { action: 'approve', phase: 'error', error: verdict.message || '이 계획은 승인할 수 없습니다.' });
+            emit();
+            return;
+          }
+          if (verdict.allow && verdict.mode === 'single_approval') {
+            void this.decidePlan(planId, 'approve', { singleApproval: true });
+            return;
+          }
+        }
         state.codex.planProposals = ChatState.planProposalsWithDecision(state.codex.planProposals, planId, { action: 'approve', phase: 'confirm' });
         emit();
       },
       cancelPlanDecision(planId) {
         if (ChatState.planProposalEntry(state.codex.planProposals, planId)?.decision?.phase === 'sending') return;
+        if (typeof planSingleApprovalRevoke === 'function') planSingleApprovalRevoke(planId, 'cancelled');
         state.codex.planProposals = ChatState.planProposalsWithDecision(state.codex.planProposals, planId, null);
         emit();
       },
       // POST /tasks/plans/:planId/approve|reject with an empty body. One decision at
       // a time; the reply's plan updates the card and its graph joins the task list.
-      async decidePlan(planId, action) {
+      async decidePlan(planId, action, options = null) {
         const entry = ChatState.planProposalEntry(state.codex.planProposals, planId);
-        const request = ChatState.buildPlanDecisionRequest(entry, action);
+        if (action === 'reject' && typeof planSingleApprovalRevoke === 'function') planSingleApprovalRevoke(planId, 'rejected');
+        let useSingle = false;
+        if (action === 'approve' && options?.singleApproval === true && typeof planSingleApprovalOn === 'function' && planSingleApprovalOn() && typeof planSingleApprovalConsume === 'function') {
+          const check = planSingleApprovalConsume(entry);
+          if (check.allow) {
+            useSingle = true;
+          } else if (check.mode === 'blocked' || check.reason === 'content_changed' || check.reason === 'revoked') {
+            state.codex.planProposals = ChatState.planProposalsWithDecision(state.codex.planProposals, planId,
+              { action: 'approve', phase: 'error', error: check.message || '계획 상태가 바뀌어 다시 확인이 필요합니다.' });
+            emit();
+            return;
+          } else {
+            state.codex.planProposals = ChatState.planProposalsWithDecision(state.codex.planProposals, planId, { action: 'approve', phase: 'confirm' });
+            emit();
+            return;
+          }
+        }
+        const request = useSingle
+          ? ChatState.buildPlanDecisionRequest(entry, action, { singleApproval: true })
+          : ChatState.buildPlanDecisionRequest(entry, action);
         if (!request) return;
-        state.codex.planProposals = ChatState.planProposalsWithDecision(state.codex.planProposals, planId, { action, phase: 'sending' });
+        state.codex.planProposals = ChatState.planProposalsWithDecision(state.codex.planProposals, planId,
+          useSingle ? { action, phase: 'sending', singleApproval: true } : { action, phase: 'sending' });
         emit();
         try {
           const ifRev = ChatState.taskBoardEntry(state.codex.taskBoard, entry.graphId)?.rev ?? 0;
@@ -36270,6 +36352,7 @@
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
           ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
           ...(typeof bridgeChatHeaderSingleLineField === 'function' ? bridgeChatHeaderSingleLineField(bridgeState) : {}), // EGDESK_CHAT_HEADER_SINGLE_LINE (default off): no key
+          ...(typeof bridgePlanSingleApprovalField === 'function' ? bridgePlanSingleApprovalField(bridgeState) : {}), // EGDESK_PLAN_SINGLE_APPROVAL (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key

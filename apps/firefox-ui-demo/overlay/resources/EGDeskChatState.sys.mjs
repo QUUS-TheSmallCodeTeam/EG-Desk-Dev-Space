@@ -3965,7 +3965,7 @@ export const planProposalsWithStep = (store, planId, taskId) => patchPlanEntry(s
   openSteps: existing.openSteps.includes(taskId) ? existing.openSteps.filter(id => id !== taskId) : [...existing.openSteps, taskId] }));
 /** decision = { action: 'approve'|'reject', phase: 'confirm'|'sending'|'error', error } or null. */
 export const planProposalsWithDecision = (store, planId, decision) => patchPlanEntry(store, planId, () => ({
-  decision: decision ? { action: decision.action, phase: decision.phase, error: decision.error || null } : null }));
+  decision: decision ? { action: decision.action, phase: decision.phase, error: decision.error || null, ...(decision.singleApproval === true ? { singleApproval: true } : {}) } : null }));
 /** The bridge no longer has this plan for this account. */
 export const planProposalsWithMissing = (store, planId) => patchPlanEntry(store, planId, () => ({ status: 'missing' }));
 
@@ -4034,7 +4034,7 @@ export function planProposalView(entry, { folderName = null, now = Date.now() } 
       open, instructions,
     };
   });
-  const decision = entry.decision ? { action: entry.decision.action, phase: entry.decision.phase, error: entry.decision.error || null } : null;
+  const decision = entry.decision ? { action: entry.decision.action, phase: entry.decision.phase, error: entry.decision.error || null, ...(entry.decision.singleApproval === true ? { singleApproval: true } : {}) } : null;
   return {
     planId: entry.planId, title: entry.title || '제목 없는 계획', status: entry.status,
     statusText: lookup(PLAN_STATUS_TEXT, entry.status) || '상태 확인 중',
@@ -4051,10 +4051,11 @@ export function planProposalView(entry, { folderName = null, now = Date.now() } 
  * plan still waiting, only one decision at a time, and approving only after its
  * confirm ('승인하면 단계가 조건대로 저절로 진행됩니다').
  */
-export function buildPlanDecisionRequest(entry, action) {
+export function buildPlanDecisionRequest(entry, action, options = null) {
   if (!['approve', 'reject'].includes(action) || !planRef(entry?.planId) || entry.status !== 'proposed') return null;
   if (entry.decision?.phase === 'sending') return null;
-  if (action === 'approve' && !(entry.decision?.action === 'approve' && entry.decision.phase === 'confirm')) return null;
+  const singleApproval = options?.singleApproval === true;
+  if (action === 'approve' && !singleApproval && !(entry.decision?.action === 'approve' && entry.decision.phase === 'confirm')) return null;
   return { path: `/tasks/plans/${entry.planId}/${action}`, body: {} };
 }
 
