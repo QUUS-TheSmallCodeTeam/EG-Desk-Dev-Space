@@ -9,7 +9,18 @@ import { MEMBRAIN_AUTO_TEXT } from './egdesk-membrain-auto.mjs'
 import { MEMBRAIN_FLAG_OPTIONS } from './egdesk-membrain-batch.mjs'
 import { MEMBRAIN_CONFLICT_TEXT, planConflict, priorFacts, conflictReceiptText } from './egdesk-membrain-conflict.mjs'
 import { planTimelineTransition, PLAN_QUESTION_CONFLICT_FACT, TRANSITION_CHANGED_CONFLICT_FACT } from './egdesk-context-setup.mjs'
-import { planFact, FACT_KIND_FACT_BROAD, FACT_KIND_CHANGED_BROAD } from './egdesk-membrain-facts.mjs'
+import {
+  FACT_NONE,
+  planFact,
+  FACT_KIND_FACT_BROAD,
+  FACT_KIND_CHANGED_BROAD,
+  FACT_KIND_OTHER_BROAD_LISTED,
+  FACT_KIND_OTHER_BROAD_NEW,
+  FACT_TARGET_BROAD_RELATION,
+  FACT_NONE_BROAD_RELATION,
+  MULTI_THING_BROAD_RELATION,
+  MULTI_THING_ONE_BROAD_RELATION,
+} from './egdesk-membrain-facts.mjs'
 
 // Flag EGDESK_MEMBRAIN_CONFLICT (round o, lane ONTOCONFLICT). Fake decision client and fake writer; made-up sentences, no real model.
 const seedGraph = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'))
@@ -481,4 +492,152 @@ test('Z-MB-FACT-fix (MB3-2): fact/schedule correction is not intercepted by open
   assert.equal(outRest.jobId, undefined)
   assert.deepEqual(graphOf(fxRest), beforeRest, 'uncertain disambiguation must preserve MB1 and alter nothing')
   assert.equal(graphOf(fxRest).membrainLog.find(r => r.changeId === firstRest.job.changeId).revertedAt, undefined)
+})
+
+test('Z-MB2-fix: broadFact+newThing+changeFact+multiThing adds consistent other/target/multi-thing relation boundaries and preserves broadFact=false byte-identity', async t => {
+  const MB2 = '회사 서버 운영 담당 부서는 플랫폼 인프라팀이야.'
+
+  // 1. Direct planFact with full MB2 live flag stack (broadFact + newThing + changeFact + multiThing)
+  const calls = []
+  const promptSensitiveStub = {
+    decide: async request => {
+      calls.push(request)
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+        else if (q.name === 'plan') answers[q.name] = choice('no listed plan')
+        else if (q.name === 'transition_kind') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_fact_kind') {
+          const factDesc = q.choices.find(c => c.value === 'fact')?.description ?? ''
+          const otherDesc = q.choices.find(c => c.value === 'other')?.description ?? ''
+          const ok = /responsible team or department/i.test(factDesc) && /responsible team or department/i.test(otherDesc)
+          answers[q.name] = choice(ok ? 'fact' : 'other')
+        } else if (q.name === 'membrain_fact_things') {
+          const oneDesc = q.choices.find(c => c.value === 'one')?.description ?? ''
+          const ok = /count one, not two/i.test(q.instructions) && /not a separate second target/i.test(oneDesc)
+          answers[q.name] = choice(ok ? 'one' : 'two')
+        } else if (q.name === 'membrain_fact_target') {
+          const noneDesc = q.choices.find(c => c.value === FACT_NONE)?.description ?? ''
+          const ok = /subject thing or system X itself/i.test(q.instructions) && /merely because Y is unlisted/i.test(q.instructions) && /only its responsible department/i.test(noneDesc)
+          answers[q.name] = ok
+            ? choice('회사 서버', 0.94)
+            : { type: 'choice', choice: '회사 서버', confidence: 0.677, probabilities: [{ value: '회사 서버', probability: 0.677 }, { value: FACT_NONE, probability: 0.30 }] }
+        } else if (q.name === 'statement') answers[q.name] = choice('neither')
+        else answers[q.name] = choice(q.choices[0].value)
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+
+  const direct = await planFact({
+    graph: clone(seedGraph),
+    message: MB2,
+    client: promptSensitiveStub,
+    focus: true,
+    broadFact: true,
+    newThing: true,
+    changeFact: true,
+    multiThing: true,
+  })
+  assert.equal(direct.status, 'fact', JSON.stringify(direct))
+  assert.deepEqual(direct.fact, { conceptId: 'server', label: '회사 서버' })
+  assert.equal(calls.length, 1)
+  const kindQ = calls[0].questions.find(q => q.name === 'membrain_fact_kind')
+  const targetQ = calls[0].questions.find(q => q.name === 'membrain_fact_target')
+  const thingsQ = calls[0].questions.find(q => q.name === 'membrain_fact_things')
+  assert.ok(kindQ.choices.find(c => c.value === 'fact').description.includes(FACT_KIND_FACT_BROAD.trim()))
+  assert.ok(kindQ.choices.find(c => c.value === 'changed').description.includes(FACT_KIND_CHANGED_BROAD.trim()))
+  assert.equal(kindQ.choices.find(c => c.value === 'other').description, FACT_KIND_OTHER_BROAD_NEW)
+  assert.ok(targetQ.instructions.includes(FACT_TARGET_BROAD_RELATION.trim()))
+  assert.ok(targetQ.choices.find(c => c.value === FACT_NONE).description.includes(FACT_NONE_BROAD_RELATION.trim()))
+  assert.ok(thingsQ.instructions.includes(MULTI_THING_BROAD_RELATION.trim()))
+  assert.ok(thingsQ.choices.find(c => c.value === 'one').description.includes(MULTI_THING_ONE_BROAD_RELATION.trim()))
+
+  // 2. Other broadFact=true branches also apply the matching broad 'other' description consistently
+  for (const [opts, expectedOther] of [
+    [{ broadFact: true, newThing: true, changeFact: false }, FACT_KIND_OTHER_BROAD_NEW],
+    [{ broadFact: true, newThing: false, changeFact: true, stateChange: true }, FACT_KIND_OTHER_BROAD_LISTED],
+  ]) {
+    const seen = []
+    await planFact({ graph: clone(seedGraph), message: MB2, client: client({ answer: 'add' }, seen), ...opts })
+    const q = seen[0].questions.find(item => item.name === 'membrain_fact_kind')
+    assert.equal(q.choices.find(c => c.value === 'other').description, expectedOther)
+  }
+
+  // 3. End-to-end createMembrainOntology with live flag stack records MB2 directly onto 회사 서버
+  const fx = fullSeedFixture(t)
+  calls.length = 0
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    createEnabled: () => true,
+    auto: () => true,
+    conflict: () => true,
+    factTargets: () => true,
+    newThing: () => true,
+    multiThing: () => true,
+    changeFact: () => true,
+    store: () => fx.store,
+    client: promptSensitiveStub,
+    writeText: async () => null,
+  })
+  const prop = await m.propose({ message: MB2, turn: turnN(1) })
+  assert.equal(prop.status, 'proposal', JSON.stringify(prop))
+  assert.equal(prop.kind, 'fact')
+  assert.equal(prop.title, '회사 서버')
+  assert.equal(prop.newThing, undefined)
+  assert.equal(prop.multiCount, undefined)
+  const job = await waitJob(m, prop.jobId)
+  assert.equal(job.status, 'done', JSON.stringify(job))
+  const factNode = graphOf(fx).nodes.find(n => n.type === 'fact' && n.value === MB2)
+  assert.ok(factNode)
+  assert.equal(factNode.about, 'server')
+
+  // 4. Guide target option stays unaffected by FACT_NONE_BROAD_RELATION when guide=true
+  const guideCalls = []
+  await planFact({
+    graph: clone(seedGraph),
+    message: '응대 지침으로 기억해둬.',
+    client: {
+      decide: async req => {
+        guideCalls.push(req)
+        const answers = Object.create(null)
+        for (const q of req.questions) {
+          if (q.name === 'membrain_fact_kind') answers[q.name] = choice('other')
+          else if (q.name === 'membrain_guide') answers[q.name] = choice('guide')
+          else answers[q.name] = choice(FACT_NONE)
+        }
+        return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+      },
+    },
+    broadFact: true,
+    guide: true,
+  })
+  const guideTargetQ = guideCalls[1].questions.find(q => q.name === 'membrain_guide_target')
+  assert.equal(guideTargetQ.choices.find(c => c.value === FACT_NONE).description.includes(FACT_NONE_BROAD_RELATION.trim()), false)
+
+  // 5. Off-path (broadFact=false vs omitted) remains byte-identical across all flag combinations
+  for (const combo of [
+    { focus: true, newThing: true, changeFact: true, multiThing: true },
+    { newThing: true, multiThing: true },
+    { changeFact: true, stateChange: true },
+    { changeFact: true },
+  ]) {
+    const omitted = []
+    const explicitFalse = []
+    await planFact({ graph: clone(seedGraph), message: MB2, client: client({ answer: 'add' }, omitted), ...combo })
+    await planFact({ graph: clone(seedGraph), message: MB2, client: client({ answer: 'add' }, explicitFalse), ...combo, broadFact: false })
+    const raw = JSON.stringify(omitted)
+    assert.equal(raw, JSON.stringify(explicitFalse))
+    for (const marker of [
+      FACT_KIND_OTHER_BROAD_NEW,
+      FACT_TARGET_BROAD_RELATION.trim(),
+      FACT_NONE_BROAD_RELATION.trim(),
+      MULTI_THING_BROAD_RELATION.trim(),
+      MULTI_THING_ONE_BROAD_RELATION.trim(),
+      'responsible team or department',
+    ]) {
+      assert.equal(raw.includes(marker), false, `off-path leaked broadFact marker: ${marker}`)
+    }
+  }
 })
