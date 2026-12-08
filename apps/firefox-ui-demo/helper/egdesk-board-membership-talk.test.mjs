@@ -7,6 +7,7 @@ import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { BOARD_MEMBERSHIP_TALK_TEXT, MEMBERSHIP_BOARD_QUESTION, MEMBERSHIP_CARD_QUESTION, askBoardMembership, createBoardMembershipTalk, membershipCards, membershipUndoable, objectParticle } from './egdesk-board-membership-talk.mjs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { membershipTalkEnabled, membershipTalkFacts, membershipTalkRequest, membershipTalkTarget, planMembershipChange } from '../overlay/resources/EGDeskBoardMembership.sys.mjs'
 import { createBoardMembershipTalkController } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
@@ -383,4 +384,160 @@ test('13: card question explains privacy-omitted titles and unique focused-kind 
   assert.equal(unclear.status, 'none')
   assert.equal(unclear.reason, 'card_unclear')
   assert.equal(unclear.cardId, undefined)
+})
+
+test('14: Z-DM-HARDEN-B P1 #1: undo works when cards=[] or boards=[] (no RangeError), add/remove return none on empty lists, and closed-board canRemove is guarded', async () => {
+  // Case A: cards=[] with canUndo=true (focus moved to non-eligible view)
+  const callsEmptyCards = []
+  const lastAdd = { action: 'add', cardId: 'egd-card-9', boardId: 'b-ship', prevBoardId: 'b-plan', cardTitle: '할 일', turnsSince: 1 }
+  const undoNoCards = await askBoardMembership({
+    message: '방금 옮긴 거 되돌려줘',
+    cards: [],
+    boards: BOARDS,
+    membership: { 'egd-card-9': 'b-ship' },
+    last: lastAdd,
+    client: fake(['undo'], callsEmptyCards),
+  })
+  assert.equal(callsEmptyCards.length, 1)
+  assert.deepEqual(callsEmptyCards[0].questions.map(q => q.name), ['board_membership_intent', 'board_membership_intent_board'])
+  assert.deepEqual([undoNoCards.status, undoNoCards.cardId, undoNoCards.boardId, undoNoCards.prevBoardId, undoNoCards.receiptText], ['undo', 'egd-card-9', 'b-plan', 'b-ship', '카드 할 일의 소속을 되돌렸습니다: 보드 가을 기획'])
+  // add/remove when cards=[] safely returns none (not uncertain/throw)
+  const addNoCards = await askBoardMembership({ message: '보드에 넣어줘', cards: [], boards: BOARDS, membership: { 'egd-card-9': 'b-ship' }, last: lastAdd, client: fake(['add', 'unclear', 'board_1']) })
+  assert.equal(addNoCards.status, 'none')
+
+  // Case B: boards=[] with canUndo=true (prevBoardId: null, all boards closed after add)
+  const callsEmptyBoards = []
+  const lastFromNone = { action: 'add', cardId: SELF.id, boardId: 'b-closed', prevBoardId: null, cardTitle: SELF.title, turnsSince: 1 }
+  const undoNoBoards = await askBoardMembership({
+    message: '방금 보드에 넣은 거 취소해줘',
+    cards: [{ ...SELF, boardId: 'b-closed' }],
+    boards: [],
+    membership: { [SELF.id]: 'b-closed' },
+    last: lastFromNone,
+    client: fake(['undo'], callsEmptyBoards),
+  })
+  assert.equal(callsEmptyBoards.length, 1)
+  assert.deepEqual(callsEmptyBoards[0].questions.map(q => q.name), ['board_membership_intent', 'board_membership_intent_card'])
+  assert.deepEqual([undoNoBoards.status, undoNoBoards.cardId, undoNoBoards.boardId, undoNoBoards.prevBoardId, undoNoBoards.receiptText], ['undo', SELF.id, null, 'b-closed', '카드 주간 회의 메모의 소속을 되돌렸습니다: 소속 없음'])
+  const removeNoBoards = await askBoardMembership({ message: '이 카드 빼줘', cards: [{ ...SELF, boardId: 'b-closed' }], boards: [], membership: { [SELF.id]: 'b-closed' }, last: lastFromNone, client: fake(['remove', 'card_1', 'unnamed']) })
+  assert.equal(removeNoBoards.status, 'none')
+
+  // Case C: both cards=[] and boards=[] with canUndo=true (prevBoardId: null) → sole board_membership_intent question
+  const callsBothEmpty = []
+  const undoBothEmpty = await askBoardMembership({
+    message: '되돌려줘',
+    cards: [],
+    boards: [],
+    membership: { 'egd-card-9': 'b-closed' },
+    last: { action: 'add', cardId: 'egd-card-9', boardId: 'b-closed', prevBoardId: null, cardTitle: '할 일', turnsSince: 1 },
+    client: fake(['undo'], callsBothEmpty),
+  })
+  assert.equal(callsBothEmpty.length, 1)
+  assert.deepEqual(callsBothEmpty[0].questions.map(q => q.name), ['board_membership_intent'])
+  assert.deepEqual([undoBothEmpty.status, undoBothEmpty.cardId, undoBothEmpty.boardId, undoBothEmpty.receiptText], ['undo', 'egd-card-9', null, '카드 할 일의 소속을 되돌렸습니다: 소속 없음'])
+
+  // Case D: closed-board canRemove guard (card has boardId not in boards and boards=[], no undo → nothing_to_change without calling model)
+  const callsClosed = []
+  const closedOnly = await askBoardMembership({
+    message: '이 카드 빼줘',
+    cards: [{ ...FOCUS, boardId: 'b-closed' }],
+    boards: [],
+    membership: { [FOCUS.id]: 'b-closed' },
+    last: null,
+    client: fake(['remove', 'card_1', 'unnamed'], callsClosed),
+  })
+  assert.deepEqual(closedOnly, { status: 'none', reason: 'nothing_to_change' })
+  assert.equal(callsClosed.length, 0)
+})
+
+test('15: Z-DM-HARDEN-B P1 #2: createBoardMembershipTalk forwards FOREGROUND_DECISION_TIMEOUT_MS by default and respects custom timeoutMs', async t => {
+  const h = storeFor(t); const d = desk()
+  h.store.createConversation({ clientThreadId: 'dm1', title: 't', createdAt: 1 })
+  const defaultCalls = []
+  const defaultTalk = createBoardMembershipTalk({ enabled: () => true, client: fake(['none'], defaultCalls), store: () => h.store })
+  say(h.store, 'dm1')
+  await defaultTalk.intent(body(d, 'r-timeout-default'))
+  assert.equal(defaultCalls.length, 1)
+  assert.equal(defaultCalls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS)
+
+  const customCalls = []
+  const customTalk = createBoardMembershipTalk({ enabled: () => true, client: fake(['none'], customCalls), store: () => h.store, timeoutMs: 2500 })
+  say(h.store, 'dm1')
+  await customTalk.intent(body(d, 'r-timeout-custom'))
+  assert.equal(customCalls.length, 1)
+  assert.equal(customCalls[0].timeoutMs, 2500)
+})
+
+test('16: Z-DM-HARDEN-B P1 #7 & P2: two-board destination rule, prompt exclusions, abort/client/duplicate-title guards, and choice/input boundaries', async () => {
+  // Prompt hardening invariants
+  assert.match(MEMBERSHIP_BOARD_QUESTION, /destination Board to put or move the card into \(not the source Board it is leaving and not a negated Board\)/)
+  assert.match(MEMBERSHIP_BOARD_QUESTION, /For remove, choose the Board it is being taken out of only if explicitly named by title/)
+
+  // Two boards mentioned: move ("A에서 B로 옮겨줘") and correction ("A 말고 B에 넣어줘") go directly to decision model with updated board question
+  for (const message of ['이 브라우저 카드를 가을 기획 보드에서 출고 점검 보드로 옮겨줘', '가을 기획 보드 말고 출고 점검 보드에 넣어줘']) {
+    const calls = []
+    const r = await ask({ message, client: fake(['add', 'card_2', 'board_2'], calls) })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].questions.find(q => q.name === 'board_membership_intent_board')?.instructions, MEMBERSHIP_BOARD_QUESTION)
+    assert.deepEqual([r.status, r.cardId, r.boardId, r.prevBoardId], ['add', 'egd-card-7', 'b-ship', 'b-plan'])
+  }
+
+  // Cross-talk, pure negation, non-membership undo reach model directly and return none
+  for (const message of ['출고 점검 보드 프로젝트에서 테스트 돌려줘', '이 카드 보드에 넣지 마', '방금 수정한 코드 되돌려줘']) {
+    const calls = []
+    const r = await ask({ message, client: fake(['none'], calls) })
+    assert.equal(calls.length, 1)
+    const intentQ = calls[0].questions.find(q => q.name === 'board_membership_intent')
+    assert.match(intentQ?.instructions || '', /running a task or command in a Board's project/)
+    assert.match(intentQ?.instructions || '', /pure negations asking not to change a card's Board/)
+    assert.match(intentQ?.instructions || '', /undoing something else \(such as code edits, messages, or card layout\)/)
+    assert.equal(r.status, 'none')
+  }
+
+  // Pre-aborted signal, mid-flight abort, and non-function client.decide
+  const ac = new AbortController(); ac.abort()
+  const abortCalls = []
+  assert.deepEqual(await ask({ signal: ac.signal, client: fake(['add', 'card_1', 'board_2'], abortCalls) }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+  const midAc = new AbortController()
+  const midAbort = await ask({ signal: midAc.signal, client: { decide: async () => { midAc.abort(); throw new Error('aborted') } } })
+  assert.deepEqual(midAbort, { status: 'fallback', reason: 'aborted' })
+  assert.deepEqual(await ask({ client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await ask({ client: { decide: 'not-a-fn' } }), { status: 'fallback', reason: 'not_configured' })
+
+  // Duplicate board titles: add or titled remove to ambiguous title returns none (board_ambiguous); unnamed remove and unique board add still work
+  const dupBoards = [
+    { id: 'b-dup-1', title: '출고 점검' },
+    { id: 'b-dup-2', title: '출고  점검' },
+    { id: 'b-uniq', title: '가을 기획' },
+  ]
+  const focusInDup = { ...FOCUS, boardId: 'b-dup-1' }
+  const addDup = await ask({ cards: [SELF, focusInDup], boards: dupBoards, membership: membershipNow([SELF, focusInDup]), client: fake(['add', 'card_1', 'board_1']) })
+  assert.equal(addDup.status, 'none'); assert.equal(addDup.reason, 'board_ambiguous')
+  const removeTitledDup = await ask({ cards: [SELF, focusInDup], boards: dupBoards, membership: membershipNow([SELF, focusInDup]), client: fake(['remove', 'card_2', 'board_1']) })
+  assert.equal(removeTitledDup.status, 'none'); assert.equal(removeTitledDup.reason, 'board_ambiguous')
+  const removeUnnamedDup = await ask({ message: '이 보드에서 빼줘', cards: [SELF, focusInDup], boards: dupBoards, membership: membershipNow([SELF, focusInDup]), client: fake(['remove', 'card_2', 'unnamed']) })
+  assert.deepEqual([removeUnnamedDup.status, removeUnnamedDup.cardId, removeUnnamedDup.prevBoardId], ['remove', FOCUS.id, 'b-dup-1'])
+  const addUnique = await ask({ cards: [SELF, focusInDup], boards: dupBoards, membership: membershipNow([SELF, focusInDup]), client: fake(['add', 'card_1', 'board_3']) })
+  assert.deepEqual([addUnique.status, addUnique.boardId], ['add', 'b-uniq'])
+
+  // Message & board-count boundaries
+  assert.deepEqual(await ask({ message: '   ' }), { status: 'none', reason: 'invalid_input' })
+  assert.deepEqual(await ask({ message: null }), { status: 'none', reason: 'invalid_input' })
+  assert.deepEqual(await ask({ message: '가'.repeat(4001) }), { status: 'none', reason: 'invalid_input' })
+  assert.equal((await ask({ message: '가'.repeat(4000), client: fake(['none']) })).status, 'none')
+  const manyBoards = Array.from({ length: 45 }, (_, i) => ({ id: `b-${i + 1}`, title: `보드 ${i + 1}` }))
+  const manyCalls = []
+  await ask({ boards: manyBoards, client: fake(['none'], manyCalls) })
+  assert.equal(manyCalls[0].questions.find(q => q.name === 'board_membership_intent_board').choices.length, 41)
+
+  // readChoice margin/tie/refusal/missing & custom thresholds
+  const customAnswer = answer => ({ decide: async () => ({ answers: { board_membership_intent: answer, board_membership_intent_card: choice('card_1'), board_membership_intent_board: choice('board_2') } }) })
+  const narrow = { type: 'choice', choice: 'add', confidence: 0.80, probabilities: [{ value: 'add', probability: 0.80 }, { value: 'none', probability: 0.70 }] }
+  const tie = { type: 'choice', choice: 'add', confidence: 0.50, probabilities: [{ value: 'add', probability: 0.50 }, { value: 'none', probability: 0.50 }] }
+  assert.equal((await ask({ client: customAnswer(narrow) })).status, 'uncertain')
+  assert.equal((await ask({ client: customAnswer(tie) })).status, 'uncertain')
+  assert.equal((await ask({ client: customAnswer({ type: 'refusal' }) })).status, 'uncertain')
+  assert.equal((await ask({ client: { decide: async () => ({ answers: {} }) } })).status, 'uncertain')
+  assert.equal((await ask({ client: customAnswer(narrow), thresholds: { choice: 0.75, margin: 0.05 } })).status, 'add')
 })

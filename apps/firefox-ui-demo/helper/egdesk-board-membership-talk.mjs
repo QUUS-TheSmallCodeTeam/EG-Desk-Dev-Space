@@ -1,3 +1,4 @@
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
 // A card's Board is changed by talking; nobody configures (flag EGDESK_BOARD_MEMBERSHIP_BY_TALK, default off; DM conversations only).
@@ -38,9 +39,9 @@ export const MEMBERSHIP_MAX_BOARDS = 40
 export const MEMBERSHIP_MAX_CARDS = 2
 export const MEMBERSHIP_TITLE_CHARS = 80
 export const MEMBERSHIP_KINDS = Object.freeze(['browser', 'terminal', 'settings', 'ontology', 'chat', 'input-evidence', 'result', 'memo', 'file', 'card'])
-export const MEMBERSHIP_QUESTION = 'Does the Message ask the assistant to change WHICH BOARD A CARD BELONGS TO: to put a card into a Board or move it to another Board (add), to take a card out of its Board (remove), or to take back the last such change (undo)? Answer none when the Message is about anything else, including a question about a Board or a card, work to do with a card, connecting this conversation to a Board, or opening, closing or arranging cards. Cards and Boards are given only so you know what exists.'
+export const MEMBERSHIP_QUESTION = 'Does the Message ask the assistant to change WHICH BOARD A CARD BELONGS TO: to put a card into a Board or move it to another Board (add), to take a card out of its Board (remove), or to take back the last such change (undo)? Answer none when the Message is about anything else, including a question about a Board or a card, work to do with a card, running a task or command in a Board\'s project, connecting this conversation to a Board, opening, closing or arranging cards, pure negations asking not to change a card\'s Board, or undoing something else (such as code edits, messages, or card layout). Cards and Boards are given only so you know what exists.'
 export const MEMBERSHIP_CARD_QUESTION = 'Which listed card does the Message mean as the card whose Board should change (card_N with that card\'s number)? "This card" in a conversation means the conversation\'s own chat card unless the Message points at the focused card or names a kind. Card titles are omitted from the Cards list for privacy, so when the Message names a specific card title together with a card kind (such as browser, memo, terminal, or file), choose that card if it is the sole listed card of that kind and is focused now. Answer unclear when the Message asks for no such change, when no listed card matches that kind, when multiple listed cards have the same kind so it is ambiguous, when it does not make clear which listed card it means, or when it means a card that is not listed.'
-export const MEMBERSHIP_BOARD_QUESTION = 'Which listed Board does the Message explicitly name by its own title for that change (board_N with that Board\'s number)? Choose board_N only when the Message explicitly names that listed Board by its title. Answer unnamed when the Message does not name any listed Board by title (including generic or deictic references such as "this Board", "the Board", "current Board", or "이 보드"), asks for no such change, or names a Board that is not listed.'
+export const MEMBERSHIP_BOARD_QUESTION = 'Which listed Board does the Message explicitly name by its own title for that change (board_N with that Board\'s number)? Choose board_N only when the Message explicitly names that listed Board by its title. For add or move, choose the destination Board to put or move the card into (not the source Board it is leaving and not a negated Board). For remove, choose the Board it is being taken out of only if explicitly named by title. Answer unnamed when the Message does not name any listed Board by title (including generic or deictic references such as "this Board", "the Board", "current Board", or "이 보드"), asks for no such change, or names a Board that is not listed.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, MEMBERSHIP_TITLE_CHARS)
@@ -85,18 +86,24 @@ const questionsFor = (cards, boards) => [
   choiceQuestion('board_membership_intent', MEMBERSHIP_QUESTION, [
     { value: 'add', description: 'The Message asks to put a card into a Board or move it to another Board.' },
     { value: 'remove', description: 'The Message asks to take a card out of its Board.' },
-    { value: 'undo', description: 'The Message asks to take back the last change of a card\'s Board.' },
-    { value: 'none', description: 'The Message is about something else.' },
+    { value: 'undo', description: 'The Message asks to take back the last change of a card\'s Board (not undoing code edits, messages, or card layout).' },
+    { value: 'none', description: 'The Message is about something else (including questions, running work in a Board\'s project, pure negations not to change a card\'s Board, or undoing non-membership changes).' },
   ]),
-  choiceQuestion('board_membership_intent_card', MEMBERSHIP_CARD_QUESTION, [
+  ...(cards.length > 0 ? [choiceQuestion('board_membership_intent_card', MEMBERSHIP_CARD_QUESTION, [
     ...cards.map((card, i) => ({ value: `card_${i + 1}`, description: `The Message means card ${i + 1}.` })),
     { value: 'unclear', description: 'No listed card is clearly meant.' },
-  ]),
-  choiceQuestion('board_membership_intent_board', MEMBERSHIP_BOARD_QUESTION, [
+  ])] : []),
+  ...(boards.length > 0 ? [choiceQuestion('board_membership_intent_board', MEMBERSHIP_BOARD_QUESTION, [
     ...boards.map((board, i) => ({ value: `board_${i + 1}`, description: `The Message explicitly names Board ${i + 1} by its title.` })),
     { value: 'unnamed', description: "The Message does not name any listed Board by title (including generic references such as 'this Board', 'the Board', or 'current Board')." },
-  ]),
+  ])] : []),
 ]
+
+const normalizedBoardTitle = title => String(title ?? '').normalize('NFKC').toLowerCase()
+const boardTitleAmbiguous = (boards, target) => {
+  const key = normalizedBoardTitle(target?.title)
+  return boards.filter(item => normalizedBoardTitle(item.title) === key).length > 1
+}
 
 /**
  * Is the last talk-made change still open to undo: a change (not an undo) within MEMBERSHIP_UNDO_TURNS human messages whose card is still open and still
@@ -118,20 +125,21 @@ export function membershipUndoable({ last, membership = {}, boards = [] } = {}) 
  * unclear card or Board, nor a request the facts do not allow (the card already in that Board, a card in no Board to take out, no change to take back).
  */
 export async function askBoardMembership({ message, cards: givenCards, boards: givenBoards, membership = {}, last = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
-  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
   const text = typeof message === 'string' ? message.trim() : ''
   const boards = membershipBoards(givenBoards)
   const cards = membershipCards(givenCards)
   if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
   const canUndo = membershipUndoable({ last, membership, boards })
   const canAdd = cards.some(card => boards.some(board => board.id !== card.boardId))
-  const canRemove = cards.some(card => card.boardId !== null)
+  const canRemove = cards.some(card => card.boardId !== null && boards.some(board => board.id === card.boardId))
   // Nothing could change whatever the answer: nothing is asked.
   if (!canAdd && !canRemove && !canUndo) return { status: 'none', reason: 'nothing_to_change' }
   const thresholds = decisionThresholds(overrides)
   let result
   try { result = await client.decide({ input: membershipInput({ message: text, cards, boards }), questions: questionsFor(cards, boards), timeoutMs, signal }) }
-  catch { return { status: 'fallback', reason: 'unreachable' } }
+  catch { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' } }
   const readOf = name => readChoice(result?.answers, name, { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const read = readOf('board_membership_intent')
   const receipt = { useCase: 'chat.board_membership', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
@@ -145,6 +153,7 @@ export async function askBoardMembership({ message, cards: givenCards, boards: g
     return { status: 'undo', cardId: last.cardId, boardId: prev, prevBoardId: last.boardId ?? null, cardTitle, receiptText: prev === null ? BOARD_MEMBERSHIP_TALK_TEXT.undoneNone(cardTitle) : BOARD_MEMBERSHIP_TALK_TEXT.undoneTo(cardTitle, boardTitle), receipt }
   }
   if (read.value !== 'add' && read.value !== 'remove') return { status: 'none', receipt }
+  if (cards.length === 0 || boards.length === 0) return { status: 'none', receipt }
   // The card must be clear. An unsure or 'unclear' answer changes nothing.
   const cardRead = readOf('board_membership_intent_card')
   const cardPick = cardRead.state === 'accepted' ? /^card_(\d{1,2})$/.exec(String(cardRead.value)) : null
@@ -154,6 +163,7 @@ export async function askBoardMembership({ message, cards: givenCards, boards: g
   if (boardRead.state !== 'accepted') return { status: 'uncertain', reason: 'board_unclear', receipt }
   const boardPick = /^board_(\d{1,3})$/.exec(String(boardRead.value))
   const board = boardPick ? boards[Number(boardPick[1]) - 1] : null
+  if (board && boardTitleAmbiguous(boards, board)) return { status: 'none', reason: 'board_ambiguous', receipt }
   if (read.value === 'add') {
     if (!board || board.id === card.boardId) return { status: 'none', receipt }
     return { status: 'add', cardId: card.id, boardId: board.id, prevBoardId: card.boardId, cardTitle: card.title, receiptText: BOARD_MEMBERSHIP_TALK_TEXT.added(card.title, board.title), receipt }
@@ -182,7 +192,7 @@ export function listBoardMembershipReceipts({ store, clientThreadId } = {}) {
 }
 
 /** Once per turn: the first answer is applied by the screen, a repeat (reload, bridge restart) only shows the same receipt. */
-export function createBoardMembershipTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now } = {}) {
+export function createBoardMembershipTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
   return {
     receipts: clientThreadId => (enabled() ? listBoardMembershipReceipts({ store, clientThreadId }) : []),
@@ -198,7 +208,7 @@ export function createBoardMembershipTalk({ enabled = () => false, client, thres
       try { rows = targetOf(store)?.listCardBoardTalk?.(room) ?? [] } catch { return { status: 'none' } }
       const kept = rows.find(row => row.runId === runId)
       if (kept) return { status: kept.action, cardId: kept.cardId, boardId: kept.boardId ?? null, receiptText: kept.text, apply: false }
-      const result = await askBoardMembership({ message: body.message, cards: body.cards, boards: body.boards, membership: membershipOf(body.membership), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const result = await askBoardMembership({ message: body.message, cards: body.cards, boards: body.boards, membership: membershipOf(body.membership), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (!CHANGES.has(pub.status)) { const none = { status: 'none' }; if (pub.status === 'none') { seen.set(key, none); if (seen.size > 200) seen.delete(seen.keys().next().value) } return none }
