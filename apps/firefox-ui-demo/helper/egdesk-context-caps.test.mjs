@@ -55,13 +55,15 @@ function run(text, undecidedFirst = true) {
 test('an undecided step on a cut page is asked once more with the full text; a short page or a decided step asks once', async () => {
   const cutText = [...Array.from({ length: 12 }, (_, i) => `row ${i} ` + 'z'.repeat(390)), 'TAILMARK the answer is here']
   const a = run(cutText); await a.go()
-  const sizes = a.requests.map(r => JSON.stringify(r.input).length)
-  assert.equal(a.requests.length, 2, 'one extra request')
-  assert.equal(JSON.stringify(a.requests[0].input).includes('TAILMARK'), false)
-  assert.equal(JSON.stringify(a.requests[1].input).includes('TAILMARK'), true)
+  const stepReqs = list => list.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion'))
+  const aSteps = stepReqs(a.requests)
+  const sizes = aSteps.map(r => JSON.stringify(r.input).length)
+  assert.equal(aSteps.length, 2, 'one extra request')
+  assert.equal(JSON.stringify(aSteps[0].input).includes('TAILMARK'), false)
+  assert.equal(JSON.stringify(aSteps[1].input).includes('TAILMARK'), true)
   assert.ok(sizes[1] > sizes[0])
-  const b = run(cutText, false); await b.go(); assert.equal(b.requests.length, 1, 'decided: no second request')
-  const c = run(['short TAILMARK']); await c.go(); assert.equal(c.requests.length, 1, 'nothing was cut: no second request (undecided as before)')
+  const b = run(cutText, false); await b.go(); assert.equal(stepReqs(b.requests).length, 1, 'decided: no second request')
+  const c = run(['short TAILMARK']); await c.go(); assert.equal(stepReqs(c.requests).length, 1, 'nothing was cut: no second request (undecided as before)')
 })
 
 test('a finished page keeps more of itself (16 lines, 1600 chars)', () => {
@@ -94,6 +96,6 @@ test('a list of 64 options is offered whole (was the first 32); steps so far rea
   const history = Array.from({ length: 20 }, (_, i) => `step ${i}`)
   const { decideReflexStep } = await import('./egdesk-browser-reflex.mjs')
   const snap = { url: 'https://p.example/', text: ['x'], interactiveElements: [] }
-  await decideReflexStep({ goal: 'g', snapshot: snap, options: [], history, client: { decide: async r => { reqs.push(JSON.stringify(r.input)); throw new Error('stop') } }, thresholds: { choice: 0.75, margin: 0.2 } }).catch(() => {})
+  await decideReflexStep({ goal: 'g', snapshot: snap, options: [], history, motion: null, client: { decide: async r => { reqs.push(JSON.stringify(r.input)); throw new Error('stop') } }, thresholds: { choice: 0.75, margin: 0.2 } }).catch(() => {})
   assert.ok(reqs[0].includes('step 19') && reqs[0].includes('step 4') && !reqs[0].includes('step 3\\n'), 'the last 16')
 })

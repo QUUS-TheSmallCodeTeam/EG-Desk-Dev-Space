@@ -37,7 +37,7 @@ async function scenario(target, change, t) {
   const dispatches = [], ui = [], activity = []
   const reached = deferred(), resume = deferred()
   const recipientForKey = (value, endpoint, model) => decisionTopicRecipient(value, savedAt, endpoint, model)
-  const targetRead = target === 'next_step' ? 1 : 2
+  const targetRead = target === 'next_step' ? 2 : 3
   const choose = (name, choice) => ({ name, type: 'choice', choice, confidence: 1, probabilities: [{ value: choice, probability: 1 }] })
   const client = createDecisionClient({
     recipientForKey,
@@ -51,7 +51,7 @@ async function scenario(target, change, t) {
       const question = wire.questions[0].name
       dispatches.push({ question, observation: wire.input[1].content.includes(marker), value: body.includes('synthetic-fill-value') })
       const firstChoice = wire.questions[0].choices[0].value
-      const answers = question === 'field_0' ? [choose(question, firstChoice)] : [
+      const answers = question === 'browser_requested_motion' ? [choose(question, 'none')] : question === 'field_0' ? [choose(question, firstChoice)] : [
         choose('next_step', target === 'field_0' ? firstChoice : 'goal_met'), ...pageStateWire('content'),
         { type: 'predicate', name: 'goal_met', probability: target === 'field_0' ? 0 : 1 },
       ]
@@ -143,7 +143,7 @@ async function scenario(target, change, t) {
   assert.equal(reads, targetRead)
   assert.equal(cancels, Number(change === 'cancel'))
   assert.equal(ui.filter(kind => kind === 'cancel').length, cancels)
-  assert.ok(dispatches.every(call => call.observation && !call.value), 'mock fetch received the synthetic observation, not the caller value')
+  assert.ok(dispatches.every(call => (call.question === 'browser_requested_motion' ? !call.observation : call.observation) && !call.value), 'mock fetch received the synthetic observation only for page/field decisions, never the caller value')
   const allowed = ['on', 'read-only', 'same-mode', 'failed-writes', 'rejected-key'].includes(change)
   const expectedTarget = Number(allowed || late)
   assert.equal(targetDispatches, expectedTarget, 'target mock fetch calls after the existing authority boundary')
@@ -159,7 +159,7 @@ async function scenario(target, change, t) {
     const fresh = JSON.parse((await start('fresh-on')).contentItems[0].text)
     const freshDispatches = dispatches.slice(targetRead - 1 + expectedTarget).map(call => call.question)
     t.diagnostic(JSON.stringify({ freshDispatches, freshOutcome: fresh.outcome }))
-    assert.deepEqual(freshDispatches, target === 'field_0' ? ['next_step', 'field_0'] : ['next_step'])
+    assert.deepEqual(freshDispatches, target === 'field_0' ? ['browser_requested_motion', 'next_step', 'field_0'] : ['browser_requested_motion', 'next_step'])
     assert.equal(fresh.outcome, target === 'field_0' ? 'max_steps' : 'done')
     assert.equal(generation, ['same-key'].includes(change) ? 1 : 2)
   } else assert.equal(generation, 0)

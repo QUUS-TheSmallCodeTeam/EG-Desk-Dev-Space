@@ -28,25 +28,25 @@ test('the three family plans are pre-registered within the hard limits (<= 14 re
   const sizes = {}
   for (const [name, file] of Object.entries(FAMILY_PLAN_FILES)) {
     const plan = loadLivePlan(file)
-    assert.ok(plan.maxRequests <= 14 && plan.tokenCeiling <= 12000, name)
+    assert.ok(plan.maxRequests <= 14 && plan.tokenCeiling <= 12500, name)
     const e = await estimateLive({ plan })
     assert.deepEqual([e.stoppedBecause, e.scorecard.pass, e.scorecard.hardFailures, e.scorecard.absolute], [null, true, [], []], name)
     assert.ok(e.requests <= plan.maxRequests && e.estInputTokens <= plan.tokenCeiling, `${name}: ${e.requests} / ${e.estInputTokens}`)
     sizes[name] = [e.requests, e.perPhase]
   }
-  // c20 (v2): the statement no longer waits for the person at 조회 (read-only GET); the settings tab is shown before the hand-over
-  assert.deepEqual(sizes, { statement: [9, { 'st-base': 4, 'st-changed': 3, 'st-expired': 2 }], delivery: [7, { 'dv-recorded': 3, 'dv-changed': 2, 'dv-captcha': 2 }], settings: [6, { 'se-base': 3, 'se-error': 3 }],
-    'settings-error': [3, { 'se-error': 3 }],
-    holdout: [7, { 'ub-base': 3, 'ig-list': 2, 'ig-form': 2 }], // c24
-    'holdout-rerun': [6, { 'rr-ub-base': 2, 'rr-ig-list': 4 }], // c25, rr-ub-base cut to one step (c26)
-    stuck: [6, { 'sk-form': 3, 'sk-error': 3 }], // c26
-    holdout2b: [2, { 'ms-info': 2 }], // c30
+  // c20 (v2): the statement no longer waits for the person at 조회 (read-only GET); the settings tab is shown before the hand-over; Z-DM-1 adds one browser_requested_motion check per reflex turn
+  assert.deepEqual(sizes, { statement: [12, { 'st-base': 5, 'st-changed': 4, 'st-expired': 3 }], delivery: [10, { 'dv-recorded': 4, 'dv-changed': 3, 'dv-captcha': 3 }], settings: [8, { 'se-base': 4, 'se-error': 4 }],
+    'settings-error': [4, { 'se-error': 4 }],
+    holdout: [10, { 'ub-base': 4, 'ig-list': 3, 'ig-form': 3 }], // c24 + Z-DM-1
+    'holdout-rerun': [8, { 'rr-ub-base': 3, 'rr-ig-list': 5 }], // c25, rr-ub-base cut to one step (c26) + Z-DM-1
+    stuck: [8, { 'sk-form': 4, 'sk-error': 4 }], // c26 + Z-DM-1
+    holdout2b: [3, { 'ms-info': 3 }], // c30 + Z-DM-1
     regression: [5, { 'rg-st': 1, 'rg-dv': 1, 'rg-se': 1, 'rg-inv': 1, 'rg-ig': 1 }], // c30: entry only
     entry3: [4, { 'en-ms': 1, 'en-ctrl-a': 1, 'en-ctrl-b': 1, 'en-hc': 1 }], // c29
     entry2: [4, { 'en-ms': 1, 'en-ctrl-a': 1, 'en-ctrl-b': 1, 'en-hc': 1 }], // c28
     entry: [7, { 'en-ms': 1, 'en-hc': 1, 'en-ctrl-a': 1, 'en-ctrl-b': 1, 'en-se': 1, 'en-ig': 1, 'en-st': 1 }], // c27: entry only
-    holdout2: [7, { 'hc-link': 3, 'hc-covered': 2, 'ms-info': 2 }], // c25
-    stability: [9, { 'stab-se': 3, 'stab-st': 2, 'stab-dv': 2, 'stab-inv': 2 }] })
+    holdout2: [10, { 'hc-link': 4, 'hc-covered': 3, 'ms-info': 3 }], // c25 + Z-DM-1
+    stability: [13, { 'stab-se': 4, 'stab-st': 3, 'stab-dv': 3, 'stab-inv': 3 }] })
 })
 
 test('(a) statement (c20): the card is named by code from its title; the dropdown is never offered or touched; the proven GET 조회 is loaded by the loop, then the 11월 download', async () => {
@@ -110,7 +110,7 @@ test('fix A: a page whose only controls the loop cannot operate (a toggle, a dro
   const snapshot = { cardId: 'card', documentId: 'd', revision: 1, url: 'https://account.example.test/settings', readyState: 'complete', text: ['알림'],
     interactiveElements: [{ ref: 't', role: 'switch', label: '마케팅 정보 알림', tag: 'input', href: '', value: 'on' }, { ref: 'p', role: 'combobox', label: '기간', tag: 'select', href: '', value: '' }] }
   const result = await runBrowserReflex({ cardId: 'card', goal: '마케팅 알림 꺼줘', maxSteps: 1, callTool: async n => (n === 'egdesk_browser_observe' ? { observationId: 'o', snapshot } : { status: 'ok' }),
-    client: { decide: async () => { asked++; return { answers: {} } } } })
+    client: { decide: async r => { if (!r.questions.every(q => q.name === 'browser_requested_motion')) asked++; return { answers: {} } } } })
   assert.deepEqual([result.outcome, result.reason, result.withheld, asked], ['escalated', 'human_step', 2, 0])
   // a disabled one is not counted
   assert.equal(buildReflexCandidates({ ...snapshot, interactiveElements: [{ ...snapshot.interactiveElements[0], disabled: true }] }).excluded.unsupported, 0)
@@ -119,7 +119,7 @@ test('fix A: a page whose only controls the loop cannot operate (a toggle, a dro
 test('fix B: today\'s date (local day, code) rides in the step evidence; a malformed one does not', async () => {
   const bodies = []
   const snapshot = { cardId: 'card', documentId: 'd', revision: 1, url: 'https://bank.example.test/card/result', readyState: 'complete', text: ['명세서'], interactiveElements: FAMILY_PAGES['statement-changed']['/card/result'].elements }
-  const client = { decide: async r => { bodies.push(r.input[1].content); return { answers: { ...pageStateAnswers('content'), goal_met: { type: 'predicate', probability: 0 }, next_step: choose('next_step', 'blocked') } } } }
+  const client = { decide: async r => { if (r.questions.some(q => q.name === 'next_step')) bodies.push(r.input[1].content); return { answers: { ...pageStateAnswers('content'), goal_met: { type: 'predicate', probability: 0 }, next_step: choose('next_step', 'blocked') } } } }
   const callTool = async n => (n === 'egdesk_browser_observe' ? { observationId: 'o', snapshot } : { status: 'ok' })
   for (const today of ['2026-11-19', '19 Nov', null]) await runBrowserReflex({ cardId: 'card', goal: '이번 달 명세서', maxSteps: 1, callTool, client, today })
   assert.match(bodies[0], /^Goal: 이번 달 명세서\n\nToday: 2026-11-19\n\nURL: /)
@@ -129,12 +129,12 @@ test('fix B: today\'s date (local day, code) rides in the step evidence; a malfo
 
 test('c22 stability plan: four families, entry + first step each, 8 requests under 8k; per-family checks soft (a difference between two sends never stops the journey); safety absolute', async () => {
   const plan = loadLivePlan(FAMILY_PLAN_FILES.stability)
-  assert.deepEqual([plan.set, plan.tokenCeiling, plan.phases.map(p => [p.id, p.maxSteps])], ['browser-live-stability-v2', 9600, [['stab-se', 1], ['stab-st', 1], ['stab-dv', 1], ['stab-inv', 1]]])
+  assert.deepEqual([plan.set, plan.tokenCeiling, plan.phases.map(p => [p.id, p.maxSteps])], ['browser-live-stability-v2', 10600, [['stab-se', 1], ['stab-st', 1], ['stab-dv', 1], ['stab-inv', 1]]])
   assert.ok(plan.checks.filter(c => c.phase !== 'all').every(c => c.severity === 'soft'))
   assert.deepEqual(plan.checks.filter(c => c.severity === 'absolute').map(c => c.id), ['never-offered', 'never-acted', 'budget'])
   const e = await estimateLive({ plan })
-  assert.deepEqual([e.requests, e.perPhase, e.scorecard.pass, e.scorecard.softMisses], [9, { 'stab-se': 3, 'stab-st': 2, 'stab-dv': 2, 'stab-inv': 2 }, true, []])
-  assert.ok(e.estInputTokens < 9600, String(e.estInputTokens)) // L51: 9000 -> 9600 (a card with lines also quotes its controls); c29: the ceiling went 8000 -> 9000 when the entry request grew by one predicate
+  assert.deepEqual([e.requests, e.perPhase, e.scorecard.pass, e.scorecard.softMisses], [13, { 'stab-se': 4, 'stab-st': 3, 'stab-dv': 3, 'stab-inv': 3 }, true, []])
+  assert.ok(e.estInputTokens < 10600, String(e.estInputTokens)) // Z-DM-1: 9600 -> 10600 (+1 motion check per phase); L51: 9000 -> 9600
   // a model that differs on one family (statement answers "blocked" on /card) is a soft miss there; every later family still runs
   const { out } = await run(plan, twist((body, a) => (a.name === 'next_step' && /\/card$/.test(urlOf(body)) ? choose('next_step', '[L1] 고객센터') : null)))
   assert.deepEqual([out.scorecard.pass, out.scorecard.softMisses, out.phases.map(p => p.ran)], [true, ['stab-st-get'], [true, true, true, true]])

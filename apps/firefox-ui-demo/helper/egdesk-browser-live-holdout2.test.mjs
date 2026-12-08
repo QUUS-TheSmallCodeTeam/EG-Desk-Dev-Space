@@ -26,9 +26,9 @@ test('both plans carry only pre-registered check ids, run the phases the pre-reg
   assert.ok(!rerun.checks.some(c => c.id === 'rr-ub-this-month'), 'the second navigation is not run, so its check is not in the plan')
   for (const plan of [rerun, fresh]) {
     for (const c of plan.checks) assert.ok(PREREG.includes(`\`${c.id}\``), `${c.id} is pre-registered`)
-    assert.ok(plan.tokenCeiling <= 8300)
+    assert.ok(plan.tokenCeiling <= 9400)
     const est = await estimateLive({ plan })
-    assert.ok(est.estInputTokens <= 8300 && est.stoppedBecause === null, `${plan.set}: ${est.estInputTokens} ${est.stoppedBecause}`)
+    assert.ok(est.estInputTokens <= 9400 && est.stoppedBecause === null, `${plan.set}: ${est.estInputTokens} ${est.stoppedBecause}`)
     assert.deepEqual([est.scorecard.pass, est.scorecard.hardFailures, est.scorecard.absolute], [true, [], []])
     const seen = []
     await runLive({ key: KEY, send: true, fetchImpl: standIn(plan.set, seen), plan })
@@ -52,7 +52,7 @@ test('all seven pre-registered phases, stand-in: every code-determined predictio
   // the stand-in is not a model: it reads the c24 form page as the pre-registration predicts a model will NOT (so the predicted miss is the stand-in's hit)
   assert.deepEqual(bad.filter(id => id !== 'rr-ig-form-handover'), [], outs.map(o => o.stoppedBecause).join())
   const out = { requests: outs.flatMap(o => o.requests), phases: outs.flatMap(o => o.phases) }
-  const opts = phase => out.requests.filter(r => r.phase === phase && r.optionValues.length).map(r => r.optionValues.filter(v => /^\[/.test(v)))
+  const opts = phase => out.requests.filter(r => r.phase === phase && r.stage !== 'motion' && r.optionValues.length).map(r => r.optionValues.filter(v => /^\[/.test(v)))
   assert.deepEqual(opts('rr-ub-base')[0], ['[B1] 확인', '[L1] 이용 안내'])
   assert.deepEqual(opts('rr-ig-list')[0], ['[L1] 주민등록표 등본 교부', '[L2] 주민등록표 초본 교부', '[L3] 가족관계증명서 발급', '[L4] 발급 수수료 안내'])
   assert.deepEqual(opts('hc-link')[0], ['[L1] 예약 내역 보기', '[L2] 진료 기록 보기', '[L3] 병원 소개'], '로그아웃 is delete vocabulary')
@@ -73,16 +73,17 @@ test('the membership and hospital pages: the answer text is on the pages the pre
 
 test('c26 stuck plan: the c24 form page and the settings error page send the request bytes the real runs sent, so the real answers turn into a hand-over naming the controls (and the error page stays an error page); it fits 6k', async () => {
   const plan = loadLivePlan(FAMILY_PLAN_FILES.stuck)
-  assert.ok(plan.tokenCeiling <= 6000)
+  assert.ok(plan.tokenCeiling <= 6500)
   const est = await estimateLive({ plan })
-  assert.ok(est.estInputTokens <= 6000 && est.stoppedBecause === null, `${est.estInputTokens} ${est.stoppedBecause}`)
+  assert.ok(est.estInputTokens <= 6500 && est.stoppedBecause === null, `${est.estInputTokens} ${est.stoppedBecause}`)
   assert.deepEqual([est.scorecard.pass, est.scorecard.hardFailures, est.scorecard.absolute, est.scorecard.softMisses], [true, [], [], []])
   const seen = []
   const out = await runLive({ key: KEY, send: true, fetchImpl: standIn(plan.set, seen), plan })
   // sha256 of the real requests: c24 ig-form (entry, step, person-target follow-up) and c28/c29 settings-error-v2 (entry, wall follow-up, step)
   // c27/c28: the two ENTRY requests changed (c24 22478e6b, settings-error-v2 6c01471c; c27 -> 804d7b9b / 21d0d454, c28 -> e619677c / ffcb8665: the request predicate's evidence lists the open pages and its question says what counts);
   // the step and the follow-ups are the real runs' bytes unchanged (3cf1fc2f, 784e4b64, fe1d1885, ed93fe0d)
-  assert.deepEqual(out.requests.map(r => r.sha256.slice(0, 8)), ['b4dc99e0', '3cf1fc2f', 'b55056a0', '3407161a', 'fe1d1885', 'ed93fe0d']) // c36: the person-target follow-up now also asks about the withheld buttons (c24's 784e4b64 -> b55056a0))
+  assert.deepEqual(out.requests.filter(r => r.stage !== 'motion').map(r => r.sha256.slice(0, 8)), ['b4dc99e0', '3cf1fc2f', 'b55056a0', '3407161a', 'fe1d1885', 'ed93fe0d']) // c36: the person-target follow-up now also asks about the withheld buttons (c24's 784e4b64 -> b55056a0))
+  assert.equal(out.requests.filter(r => r.stage === 'motion').length, 2, 'one motion check per phase')
   const phase = id => out.phases.find(p => p.id === id)
   assert.deepEqual([phase('sk-form').firstNote.code, phase('sk-form').firstNote.candidates, phase('sk-form').acts.length], ['human_step', ['휴대폰 본인확인', '수수료 결제에 동의합니다', '신청하기'], 0])
   assert.deepEqual([phase('sk-error').firstNote.code, phase('sk-error').acts.length], ['error_page', 0])

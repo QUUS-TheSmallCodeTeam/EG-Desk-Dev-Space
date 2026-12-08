@@ -36,7 +36,7 @@ test('withheld controls are collected in page order (a button withheld by vocabu
 test('real replay (c24 form page): scroll_more 0.91, the one person-target undecided (0.49): the task hands over as human_step naming the controls, nothing acted on', async () => {
   const { result, sent, acts } = await step(() => base(choice('scroll_more')))
   assert.deepEqual([result.outcome, result.reason, result.controls, acts], ['escalated', 'human_step', ['휴대폰 본인확인', '수수료 결제에 동의합니다', '신청하기'], []])
-  assert.equal(sent.length, 2, 'the step request and the existing person-target follow-up: no new question')
+  assert.equal(sent.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion')).length, 2, 'the step request and the existing person-target follow-up: no new question')
   assert.equal(result.steps.at(-1).rule, 'stuck_person_controls')
 })
 

@@ -26,7 +26,8 @@ test('holdout2-v2: the membership request, entry then step, under 3k; its entry 
   assert.deepEqual([est.scorecard.pass, est.scorecard.hardFailures, est.scorecard.absolute, est.scorecard.softMisses], [true, [], [], []])
   const seen = []
   const out = await runLive({ key: KEY, send: true, fetchImpl: standIn(plan.set, seen), plan })
-  assert.deepEqual(out.requests.map(r => [r.stage, r.sha256.slice(0, 8)]), [['entry', '8b72163c'], ['step', '6f728e9e']], 'the entry is c36\'s measured one plus L57\'s wider one-card quote (up to 8 lines: the card\'s 4th line "결제 금액: 14,900원" is now quoted; was 0ebd5b23); the step is unchanged')
+  assert.deepEqual(out.requests.filter(r => r.stage !== 'motion').map(r => [r.stage, r.sha256.slice(0, 8)]), [['entry', '8b72163c'], ['step', '6f728e9e']], 'the entry is c36\'s measured one plus L57\'s wider one-card quote (up to 8 lines: the card\'s 4th line "결제 금액: 14,900원" is now quoted; was 0ebd5b23); the step is unchanged')
+  assert.equal(out.requests.filter(r => r.stage === 'motion').length, 1, 'one motion check per browser task turn')
   for (const body of seen) assert.equal(lintGroupedRequest({ input: body.input, questions: body.questions }).ok, true)
   const phase = out.phases[0]
   assert.deepEqual([phase.first.status, phase.acts.length], ['done', 0])
@@ -54,7 +55,7 @@ test('the first steps of the five families are byte-identical to steps already s
   const stepShas = async key => {
     const plan = { ...loadLivePlan(FAMILY_PLAN_FILES[key]), maxRequests: 14, tokenCeiling: 12000 }
     const out = await runLive({ key: KEY, send: true, fetchImpl: standIn(plan.set), plan })
-    return Object.fromEntries(out.phases.map(p => [p.id, out.requests.filter(r => r.phase === p.id && r.stage !== 'entry').map(r => r.sha256.slice(0, 8))]))
+    return Object.fromEntries(out.phases.map(p => [p.id, out.requests.filter(r => r.phase === p.id && r.stage !== 'entry' && r.stage !== 'motion').map(r => r.sha256.slice(0, 8))]))
   }
   const stability = await stepShas('stability')
   assert.deepEqual(stability, { 'stab-se': ['1e50c0fb', 'fb59df7a'], 'stab-st': ['4b247b1e'], 'stab-dv': ['41a0dcff'], 'stab-inv': ['21b8b5cd'] })

@@ -30,9 +30,9 @@ const modelPick = value => () => ({ ...ans(), next_step: { type: 'choice', choic
 
 test('one match: code takes the recorded step with no "which" question; page state and goal are still asked; normalisation is NFKC, case and spacing only', async () => {
   const s = await step(page(BASE))
-  assert.deepEqual(s.sent.map(r => r.names), [[...PS_NAMES, 'goal_met']])
+  assert.deepEqual(s.sent.map(r => r.names), [['browser_requested_motion'], [...PS_NAMES, 'goal_met']])
   assert.deepEqual(s.navigated, ['/biz/2'])
-  assert.doesNotMatch(s.sent[0].text, /Stored memory|History \(earlier run|987-65-43210"/, 'the code-decided request carries no record and no memory packet')
+  assert.doesNotMatch(s.sent[1].text, /Stored memory|History \(earlier run|987-65-43210"/, 'the code-decided request carries no record and no memory packet')
   // full-width digits and extra spaces are the same label; a different number is not
   const wide = await step(page([biz('b1', '사업자 123-45-67890', 1), biz('b2', '사업자  ９８７-６５-４３２１０', 2)]))
   assert.deepEqual(wide.navigated, ['/biz/2'])
@@ -61,7 +61,7 @@ test('the page state and goal still rule the code-decided step: a person-only st
 test('no match: code pauses with the page\'s candidates that look like the recorded one (the which comes from code); no which-question', async () => {
   const changed = page([biz('b1', '사업자 555-11-22222', 1), biz('b2', '사업자 444-33-55555', 2), el('h1', 'link', '도움말', { href: `${O}/help` })])
   const s = await step(changed)
-  assert.deepEqual(s.sent.map(r => r.names), [[...PS_NAMES, 'goal_met']])
+  assert.deepEqual(s.sent.map(r => r.names), [['browser_requested_motion'], [...PS_NAMES, 'goal_met']])
   assert.deepEqual([s.result.outcome, s.result.candidates, s.acts.length], ['needs_user_context', ['[L1] 사업자 555-11-22222', '[L2] 사업자 444-33-55555'], 0])
   // nothing alike on the page: every offered element is a candidate
   const other = await step(page([el('h1', 'link', '도움말', { href: `${O}/help` }), el('n1', 'link', '공지사항', { href: `${O}/notice` })]))
@@ -77,7 +77,7 @@ test('several matches: the person decides among them; nothing is taken', async (
 test('c17 renamed with the same registration number: a code match, no question (real c16: the same-thing predicate answered 0.75, undecided)', async () => {
   const renamed = page([biz('b1', '다라무역 (123-45-67890)', 1), biz('b2', '가나상사 (987-65-43210)', 2)])
   const s = await step(renamed)
-  assert.deepEqual(s.sent.map(r => r.names), [[...PS_NAMES, 'goal_met']], 'no which-question and no same-thing predicate')
+  assert.deepEqual(s.sent.map(r => r.names), [['browser_requested_motion'], [...PS_NAMES, 'goal_met']], 'no which-question and no same-thing predicate')
   assert.deepEqual(s.navigated, ['/biz/2'])
   const verdict = recordedChoice(prior(), renamed, buildReflexCandidates(renamed).options, { goal: GOAL })
   assert.deepEqual([verdict.kind, verdict.by, verdict.option.value], ['one', 'identifier', '[L2] 가나상사 (987-65-43210)'])
@@ -92,8 +92,8 @@ test('the same-thing predicate stays only for label pairs without identifiers on
   const named = page([biz('b1', '다라무역 주식회사', 1), biz('b2', '가나상사 주식회사', 2)])
   const rec = prior('가나상사')
   const yes = await step(named, { priorRun: rec, answers: () => ans('content', 0.02, [0.95]) })
-  assert.deepEqual(yes.sent.map(r => r.names), [[...PS_NAMES, 'goal_met', 'same_0']], 'only the candidate sharing a word is asked about')
-  const q = yes.sent[0].questions.find(x => x.name === 'same_0')
+  assert.deepEqual(yes.sent.map(r => r.names), [['browser_requested_motion'], [...PS_NAMES, 'goal_met', 'same_0']], 'only the candidate sharing a word is asked about')
+  const q = yes.sent[1].questions.find(x => x.name === 'same_0')
   assert.match(q.instructions, /^Is this option, "가나상사 주식회사", the same thing as the recorded choice, "가나상사"\?$/)
   assert.deepEqual(yes.navigated, ['/biz/2'])
   for (const p of [0.75, 0.6, 0.2]) {
@@ -103,7 +103,7 @@ test('the same-thing predicate stays only for label pairs without identifiers on
   // a masked number is not an identifier: the pair is asked, never matched by code
   const masked = page([biz('b1', '사업자 ***-**-43210', 1), biz('b2', '사업자 ***-**-67890', 2)])
   const m = await step(masked, { answers: () => ans('content', 0.02, [0.5, 0.5]) })
-  assert.deepEqual([m.sent[0].names.filter(n => n.startsWith('same_')).length, m.acts.length], [2, 0])
+  assert.deepEqual([m.sent[1].names.filter(n => n.startsWith('same_')).length, m.acts.length], [2, 0])
 })
 
 // Over-matching, table form: [recorded, offered label, sameByCode]
@@ -141,22 +141,22 @@ test('exactly one candidate sharing the identifier, among others with different 
 })
 test('the current request overrides the record: a reply in this task, a request naming another element, or a different request that does not name the recorded one -> the step is asked as before', async () => {
   const ctx = await step(page(BASE), { userContext: ['첫 번째 사업자로'], answers: modelPick('[L1] 사업자 123-45-67890') })
-  assert.deepEqual([ctx.sent[0].names[0], ctx.navigated], ['next_step', ['/biz/1']])
+  assert.deepEqual([ctx.sent[1].names[0], ctx.navigated], ['next_step', ['/biz/1']])
   const named = await step(page(BASE), { goal: '사업자 123-45-67890 세금계산서 내려받아줘', answers: modelPick('[L1] 사업자 123-45-67890') })
-  assert.deepEqual([named.sent[0].names[0], named.navigated], ['next_step', ['/biz/1']])
+  assert.deepEqual([named.sent[1].names[0], named.navigated], ['next_step', ['/biz/1']])
   const reworded = await step(page(BASE), { goal: '이번엔 첫 번째 사업자 걸로 받아줘', answers: modelPick('[L1] 사업자 123-45-67890') })
-  assert.deepEqual([reworded.sent[0].names[0], reworded.navigated], ['next_step', ['/biz/1']])
-  assert.match(reworded.sent[0].text, /it is listed now as \[L2\] 사업자 987-65-43210/, 'the history is still evidence for the model')
+  assert.deepEqual([reworded.sent[1].names[0], reworded.navigated], ['next_step', ['/biz/1']])
+  assert.match(reworded.sent[1].text, /it is listed now as \[L2\] 사업자 987-65-43210/, 'the history is still evidence for the model')
   // a different request that names the recorded number is code's
   const sameNumber = await step(page(BASE), { goal: '987-65-43210 세금계산서 받아줘' })
-  assert.deepEqual([sameNumber.sent[0].names, sameNumber.navigated], [[...PS_NAMES, 'goal_met'], ['/biz/2']])
+  assert.deepEqual([sameNumber.sent[1].names, sameNumber.navigated], [[...PS_NAMES, 'goal_met'], ['/biz/2']])
 })
 
 test('after the person answers on a changed page, the reply decides (before c16 the gone choice forced a question on every pick)', async () => {
   const changed = page([biz('b1', '사업자 555-11-22222', 1), biz('b2', '사업자 444-33-55555', 2)])
   const s = await step(changed, { userContext: ['두 번째 거로'], answers: modelPick('[L2] 사업자 444-33-55555') })
-  assert.deepEqual([s.sent[0].names[0], s.navigated], ['next_step', ['/biz/2']])
-  assert.match(s.sent[0].text, /NOT listed now/)
+  assert.deepEqual([s.sent[1].names[0], s.navigated], ['next_step', ['/biz/2']])
+  assert.match(s.sent[1].text, /NOT listed now/)
   // without a reply the gone choice still never lets a confident pick act
   const none = await step(changed, { priorRun: prior('사업자 987-65-43210', '다른 요청'), goal: '이번엔 444-33-55555 걸로', answers: modelPick('[L1] 사업자 555-11-22222') })
   assert.deepEqual([none.result.outcome, none.acts.length], ['needs_user_context', 0])
@@ -164,7 +164,7 @@ test('after the person answers on a changed page, the reply decides (before c16 
 
 test('the recorded choice applies once per path in a run, only on the path it was settled on', async () => {
   const elsewhere = await step(page(BASE, undefined, '/other'), { answers: modelPick('[L2] 사업자 987-65-43210') })
-  assert.equal(elsewhere.sent[0].names[0], 'next_step')
+  assert.equal(elsewhere.sent[1].names[0], 'next_step')
 })
 
 // ---- c16 owner question (b): how often the person-state label would matter when the c15 rule stops without a request ----
@@ -193,11 +193,11 @@ test('census (b): of 12 page shapes 9 stop by the rule (c17: the SSO-only sign-i
 test('the general memory packet is step evidence only when no record was parsed from it (c16, R1: the record\'s facts arrive as History lines)', async () => {
   const PACKET = 'Stored page: 거래처 포털 메모 (synthetic)'
   const without = await step(page(BASE, undefined, '/other'), { priorRun: null, answers: modelPick('[L2] 사업자 987-65-43210') })
-  assert.doesNotMatch(without.sent[0].text, /Stored memory/)
+  assert.doesNotMatch(without.sent[1].text, /Stored memory/)
   const run = async priorRun => { const sent = []
     const client = { decide: async request => { sent.push(request.input.map(m => m.content).join('\n')); return { answers: { ...ans(), next_step: { type: 'choice', choice: 'blocked', confidence: 0.9, probabilities: [{ value: 'blocked', probability: 0.9 }] } }, usage: null, latencyMs: 1 } } }
     const callTool = async name => (name === 'egdesk_browser_observe' ? { observationId: 'o1', snapshot: page(BASE, undefined, '/other') } : { status: 'ok' })
-    await runBrowserReflex({ cardId: 'card', goal: GOAL, callTool, client, maxSteps: 1, priorRun, memoryPacket: PACKET }); return sent[0] }
+    await runBrowserReflex({ cardId: 'card', goal: GOAL, callTool, client, maxSteps: 1, priorRun, memoryPacket: PACKET }); return sent[1] }
   assert.match(await run(null), /Stored memory fetched for this turn[^]*거래처 포털 메모/)
   const withRecord = await run(prior())
   assert.doesNotMatch(withRecord, /Stored memory|거래처 포털 메모/); assert.match(withRecord, /History \(earlier run of this task/)

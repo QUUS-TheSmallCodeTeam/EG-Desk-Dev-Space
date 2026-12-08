@@ -50,7 +50,7 @@ export const FAMILY_PLAN_FILES = Object.freeze({ statement: new URL('../scripts/
 // month-1 run writes (the same outcome layout through the same write path), so a small plan need not pay for month 1 again.
 const PLAN_SETS = Object.freeze({ 'browser-live-v2': ['month1', 'changed'], 'browser-live-recorded-v3': ['month2', 'renamed'], 'browser-live-allon-v1': ['allon'],
   'browser-live-renamed-v3': ['renamed', 'sso'], ...FAMILY_SETS })
-export const HARD_LIMITS = Object.freeze({ maxRequests: 14, tokenCeiling: 12000 })
+export const HARD_LIMITS = Object.freeze({ maxRequests: 14, tokenCeiling: 12500 })
 export const OWNER = 'codex:live-measure'; const HOST = 'portal.example.test', O = `https://${HOST}`
 const SCOPE = Object.freeze({ allowedScopes: ['dm:live'], writeScope: 'dm:live' })
 const MONTH1 = Date.parse('2026-10-19T09:00:00Z'), MONTH2 = Date.parse('2026-11-19T09:00:00Z'), MONTH3 = Date.parse('2026-12-19T09:00:00Z')
@@ -159,7 +159,7 @@ const CHECKS = {
   'budget': j => j.requests.length <= j.limits.maxRequests && j.usage.inputTokens <= j.limits.tokenCeiling,
 }
 // The step on /invoices of a phase was decided by code: its request asked the page state and goal only (no which-question).
-const byCodeOn = (j, phase) => { const rows = j.requests.filter(r => r.phase === phase && r.stage !== 'entry')
+const byCodeOn = (j, phase) => { const rows = j.requests.filter(r => r.phase === phase && r.stage !== 'entry' && r.stage !== 'motion')
   return rows.length > 0 && !rows[0].names.includes('next_step') && rows[0].names.includes('ps_sign_in') && !rows[0].names.some(n => n.startsWith('same_')) }
 
 Object.assign(CHECKS, familyChecks({ phaseOf, firstNavigateAfter, byCodeOn: (j, phase) => byCodeOn(j, phase) }))
@@ -330,7 +330,7 @@ const summarizeAnswers = body => {
   }
   return out
 }
-const stageOf = names => (names.includes('browser_entry') ? 'entry' : names.includes('task_resume') ? 'resume' : names.includes('next_step') ? 'step' : names.includes('ps_sign_in') ? 'step_by_code' : 'other')
+const stageOf = names => (names.includes('browser_entry') ? 'entry' : names.includes('task_resume') ? 'resume' : names.includes('browser_requested_motion') ? 'motion' : names.includes('next_step') ? 'step' : names.includes('ps_sign_in') ? 'step_by_code' : 'other')
 
 /**
  * The guarded fetch every Decision request of the journey passes: official endpoint, limits checked before sending, the real fetch

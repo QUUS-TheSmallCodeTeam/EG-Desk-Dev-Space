@@ -238,7 +238,7 @@ test('a Claude room, "on": the Decision model goes first (one bind, the entry de
   const w = claudeWorld(t, { flag: 'on' })
   const sent = await w.send(MSG); assert.equal(sent.accepted, true)
   await w.settled(sent)
-  assert.deepEqual(w.timeline.filter(x => /^(ui:bind|decide:|claude:)/.test(x)), ['ui:bind', 'decide:browser_entry', 'decide:next_step', 'claude:process', 'claude:started', 'claude:turn'])
+  assert.deepEqual(w.timeline.filter(x => /^(ui:bind|decide:|claude:)/.test(x)), ['ui:bind', 'decide:browser_entry', 'decide:browser_requested_motion', 'decide:next_step', 'claude:process', 'claude:started', 'claude:turn'])
   const note = noteOf(w.transports[0].sent[0])
   assert.deepEqual([note.egdesk_browser_task.status, note.egdesk_browser_task.code, note.egdesk_browser_task.next], ['need_context', 'choice_needed', 'ask_user_in_chat'])
   assert.equal(note.rule, undefined, '"on": the note as it always was')
@@ -278,7 +278,7 @@ test('browserTaskMessage(run): the person\'s message of a browser turn, by its r
 test('DuckDuckGo (16:14 real window), "on": the entry runs, its first step needs the search text nobody gave, so it stops there (detail_needed): the Card does not move and Claude gets the hand-over', { timeout: 20000 }, async t => {
   const w = claudeWorld(t, { flag: 'on', site: 'duck' })
   const sent = await w.send(DUCK_MSG); await w.settled(sent)
-  assert.deepEqual(w.timeline.filter(x => /^decide:/.test(x)), ['decide:browser_entry', 'decide:next_step'], 'the entry\'s calls and one step: what the real window\'s call log showed')
+  assert.deepEqual(w.timeline.filter(x => /^decide:/.test(x)), ['decide:browser_entry', 'decide:browser_requested_motion', 'decide:next_step'], 'the entry\'s calls and one step: what the real window\'s call log showed')
   assert.deepEqual(w.acts, [], 'nothing typed, nothing searched'); assert.equal(w.cur.url, `${D}/`)
   const note = noteOf(w.transports[0].sent[0])
   assert.deepEqual([note.egdesk_browser_task.status, note.egdesk_browser_task.code], ['need_context', 'detail_needed'])
@@ -341,7 +341,7 @@ for (const change of ['none', 'document', 'element']) test(`alternate: answer th
   assert.equal(out.taskId, note.id)
   assert.equal(w.timeline.slice(at).includes('decide:field_0'), change !== 'none')
   if (change === 'none') {
-    assert.ok(!w.timeline.slice(at, w.timeline.indexOf('ui:act', at)).some(s => s.startsWith('decide:')))
+    assert.ok(!w.timeline.slice(at, w.timeline.indexOf('ui:act', at)).some(s => s.startsWith('decide:') && s !== 'decide:browser_requested_motion'))
     assert.equal(out.status, 'done'); assert.deepEqual(w.acts, [{ type: 'fill', ref: 'q' }, { type: 'navigate', ref: null }])
     assert.equal(new URL(w.cur.url).searchParams.get('q'), '우산')
   } else assert.deepEqual(w.acts, [])

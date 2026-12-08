@@ -67,6 +67,7 @@ function homeModel(body) {
     if (q.type === 'predicate') return { name: q.name, type: 'predicate', probability: q.name === 'goal_met' ? (onResults ? 0.96 : 0.02) : 0.02 }
     const values = q.choices.map(choice => choice.value)
     const fields = values.filter(value => /^\[F\d+\]/.test(value))
+    if (q.name === 'browser_requested_motion') return ranked(q, [['none', 0.95]])
     if (q.name === 'next_step') {
       if (/filled \[F\d+\]/.test(text)) return ranked(q, [[values.find(value => /^\[B\d+\] 검색$/.test(value)), 0.74], [fields[0], 0.14]])
       return ranked(q, [['needs_free_text', 0.43], [fields[0], 0.35], [fields[1], 0.12]])
@@ -171,6 +172,7 @@ function loopRun({ targetBy = 'not-editable', resumeState = null, documentId = '
     for (const q of request.questions) {
       if (q.name.startsWith('ps_')) { answers[q.name] = pageStateAnswers('content', 0.9)[q.name]; continue }
       if (/^field_\d+$/.test(q.name)) { mapped.push(q.choices.map(choice => choice.value).filter(value => /^\[F/.test(value))); answers[q.name] = answer(q.choices[0].value); continue }
+      if (q.name === 'browser_requested_motion') { answers[q.name] = answer('none'); continue }
       if (q.name === 'next_step') { answers[q.name] = answer('scroll_more'); continue }
       answers[q.name] = { type: 'predicate', probability: q.name === 'goal_met' && fills.some(fill => fill.ok) ? 0.96 : 0.05 }
     }
@@ -213,6 +215,7 @@ test('L6c, the step: needs_free_text on top of a page with a text field stays un
     const answers = Object.create(null)
     for (const q of request.questions) {
       if (q.name.startsWith('ps_')) { answers[q.name] = pageStateAnswers('content', 0.9)[q.name]; continue }
+      if (q.name === 'browser_requested_motion') { answers[q.name] = { type: 'choice', choice: 'none', confidence: 0.95, probabilities: [{ value: 'none', probability: 0.95 }] }; continue }
       if (q.name === 'next_step') { const fields = q.choices.map(c => c.value).filter(v => /^\[F/.test(v)); answers[q.name] = { type: 'choice', choice: 'needs_free_text', confidence: 0.43, probabilities: [{ value: 'needs_free_text', probability: 0.43 }, ...(fields[0] ? [{ value: fields[0], probability: 0.35 }] : [])] }; continue }
       answers[q.name] = { type: 'predicate', probability: 0.02 }
     }

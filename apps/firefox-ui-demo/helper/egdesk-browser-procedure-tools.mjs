@@ -120,7 +120,7 @@ export function createProcedureTools({ procedures, browser, env = process.env, o
       const decide = scope?.client ? async ({ goal, snapshot, change }) => {
         const { options } = buildReflexCandidates(snapshot, { textComboboxes: true })
         if (!options.length) return null
-        const out = await decideReflexStep({ goal, snapshot, options, today: localDay(now()), ...(change ? { change } : {}), client: scope.client, thresholds: t, timeoutMs, authorizeDispatch: scope.authorizeDispatch })
+        const out = await decideReflexStep({ goal, snapshot, options, today: localDay(now()), motion: null, ...(change ? { change } : {}), client: scope.client, thresholds: t, timeoutMs, authorizeDispatch: scope.authorizeDispatch })
         return out?.kind === 'act' ? out.option.item.element.ref : null
       } : null
       const result = await runProcedure({ procedure, cardId: picked.cardId, values: args.values ?? {}, fromStep: args.fromStep ?? null, confirmed: args.confirmed ?? [], tools: { callTool: scope.callTool }, decide, onStep, run })
