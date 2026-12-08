@@ -138,6 +138,7 @@ export const EGRESS_SITES = Object.freeze({
   'egdesk-browser-motion.mjs': ['page_text'], // scoped Browser client; only the user goal text for browser.requested_motion
   'egdesk-browser-authority.mjs': ['page_text'], // scoped Browser client; only the source quote and proposed task
   'egdesk-browser-task.mjs': ['page_text'],
+  'egdesk-browser-choice-reply.mjs': ['page_text'], // browser.choice_reply: resolves which listed choice candidate the person picked, through the Browser scope's page_text gate
   'egdesk-browser-field-text.mjs': ['page_text'], // L8 a1: the field-text choice (the spans of the person's message and the goal, the field's label and the host), through the Browser scope's page_text gate, like the loop's own steps
   'egdesk-entry-placeless-measure.mjs': ['page_text'], // L8 c43: measurement only: the entry request (the message, the open card's title, host and first lines) exactly as the product sends it
   'egdesk-browser-open-item-combined.mjs': ['run_text', 'terminal_command', 'browser_task_record', 'page_text'], // L8 c42: measurement only: the resolver's request for a browser task and another open item, as the runtime sends it

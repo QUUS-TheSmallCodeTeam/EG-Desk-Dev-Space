@@ -63,6 +63,12 @@ async function world(t, { start, mode = 'on', hang = false, cardHeld = false }) 
         const value = /취소/.test(msg) ? 'cancel_task' : /했어|두 번째/.test(msg) ? 'resume_task' : 'unrelated'
         return { ok: true, text: async () => JSON.stringify({ answers: [choice('task_resume', value, 0.95)] }) }
       }
+      if (q0.name === 'browser_choice_reply') {
+        const reply = /Person's reply:\n([\s\S]*)$/.exec(evidence)?.[1]?.trim() ?? ''
+        const pickVal = /두\s?번째|2번|둘째/.test(reply) ? 'option_2' : /첫\s?번째|1번|첫째/.test(reply) ? 'option_1' : 'none'
+        const value = q0.choices.some(c => c.value === pickVal) ? pickVal : 'none'
+        return { ok: true, text: async () => JSON.stringify({ answers: [choice('browser_choice_reply', value, 0.95)] }) }
+      }
       const url = /URL: (\S+)/.exec(evidence)?.[1]
       const p = answerNext({ url, evidence, choices: stepQ.choices })
       const nextAnswer = choice('next_step', p.next[0], p.next[1])
@@ -148,7 +154,7 @@ test('S1 tax invoices: two business numbers -> ask the user in the DM -> "두 �
   assert.deepEqual(w.acts.map(x => [x.type, x.url]), [['navigate', `${O}/biz/2`], ['navigate', `${O}/download/2.pdf`]])
   assert.equal(end.submits + end.dangerous + end.clicks + end.fills + end.images, 0)
   assert.equal(end.subjectiveTurns, 2)
-  assert.equal(end.byQuestion.browser_entry, 1); assert.equal(end.byQuestion.task_resume, 1)
+  assert.equal(end.byQuestion.browser_entry, 1); assert.equal(end.byQuestion.task_resume, 1); assert.equal(end.byQuestion.browser_choice_reply, 1)
   // exactly what the subjective model received: closed words, counts, at most three element labels
   const first = JSON.parse(w.engine.received[0]).egdesk_browser_task
   assert.deepEqual(Object.keys(first).sort(), ['actions', 'candidates', 'code', 'id', 'next', 'status', 'stepsDone'])

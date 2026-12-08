@@ -157,6 +157,7 @@ export function featureOf(names, cacheKey = '') {
   if (names.includes('browser_entry')) return 'browser_entry'
   if (names.includes('task_resume')) return 'browser_resume'
   if (names.includes('browser_requested_motion')) return 'browser_motion'
+  if (names.includes('browser_choice_reply')) return 'browser_choice_reply'
   if (names.includes('next_step')) return 'browser_step'
   if (names.some(n => /^(claim_|present_|sup_|tense_)/.test(n)) || cacheKey === 'draft-check') return 'draft_check'
   // work placement (L1 c12): yes/no content questions (same_matter_R#, owner_action) under its own cache key
@@ -207,6 +208,12 @@ export function scriptedDecisions({ policy = {} } = {}) {
     if (names[0] === 'browser_entry') return wire.questions.map(entry)
     if (names[0] === 'task_resume') return [wireChoice('task_resume', wire.questions[0], /취소/.test(/User message: (.*)/.exec(text)?.[1] ?? '') ? 'cancel_task' : 'resume_task')]
     if (names[0] === 'browser_requested_motion') return [wireChoice('browser_requested_motion', wire.questions[0], 'none')]
+    if (names[0] === 'browser_choice_reply') {
+      const reply = /Person's reply:\n([\s\S]*)$/.exec(text)?.[1]?.trim() ?? ''
+      const pick = /두\s?번째|2번|둘째/.test(reply) ? 'option_2' : /첫\s?번째|1번|첫째/.test(reply) ? 'option_1' : 'none'
+      const value = wire.questions[0].choices.some(c => c.value === pick) ? pick : 'none'
+      return [wireChoice('browser_choice_reply', wire.questions[0], value)]
+    }
     if (names.includes('next_step')) {
       const q0 = wire.questions[0], evidence = wire.input[1].content
       const url = /URL: (\S+)/.exec(evidence)?.[1], ctx = /Context the user gave in the chat \(not page text\):\n([\s\S]*?)\n\n/.exec(evidence)?.[1] ?? ''
