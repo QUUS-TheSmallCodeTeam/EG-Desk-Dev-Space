@@ -12395,6 +12395,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 :root.egd-desk-reveal-transition {
   --egd-reveal-radius: 9px;
   --egd-reveal-header-radius: 8px;
+  --egd-dur-fast: 150ms;
 }
 :root.egd-desk-reveal-transition.egd-desk-revealing.egd-card-fullscreen-active #egd-canvas-layer :is(.egd-canvas-card:not(.egd-card-fullscreen), .egd-canvas-shape),
 :root.egd-desk-reveal-transition.egd-desk-revealing.egd-card-fullscreen-active:not(.egd-desk-object-physics) #egd-canvas-layer .egd-memo-tether,
@@ -12424,7 +12425,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   border-color: transparent;
   color: var(--egd-on-surface-variant);
   font-weight: 500;
-  transition: opacity 150ms cubic-bezier(.2, .8, .2, 1), background-color 150ms cubic-bezier(.2, .8, .2, 1), color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: opacity var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 :root.egd-desk-reveal-transition.egd-initial-browser-focus.egd-desk-revealing .egd-browser-card.egd-card-fullscreen .egd-first-run-desk {
   opacity: calc(1 - var(--egd-reveal-progress, 0));
@@ -12614,6 +12615,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   text-decoration-color: var(--egd-outline);
 }
 .egd-ontology-human {
+  --egd-dur-fast: 150ms;
   position: absolute;
   inset: 0;
   display: flex;
@@ -12663,7 +12665,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 500 12px/1.3 var(--egd-font);
   cursor: pointer;
   text-align: left;
-  transition: color 150ms cubic-bezier(.2, .8, .2, 1), border-color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), border-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-human-topic:hover {
   color: var(--egd-on-surface);
@@ -12692,7 +12694,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 500 11px/1.3 var(--egd-font);
   white-space: nowrap;
   cursor: pointer;
-  transition: color 150ms cubic-bezier(.2, .8, .2, 1), background-color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-human-debug-btn:hover {
   color: var(--egd-on-surface);
@@ -12792,7 +12794,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 500 13px/1.45 var(--egd-font);
   text-align: left;
   cursor: pointer;
-  transition: background-color 150ms cubic-bezier(.2, .8, .2, 1), color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-human-slice-past .egd-ontology-human-entry {
   color: var(--egd-on-surface-variant);
@@ -12854,7 +12856,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   word-break: keep-all;
   overflow-wrap: break-word;
   cursor: pointer;
-  transition: background-color 150ms cubic-bezier(.2, .8, .2, 1), color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-human-part-physical {
   background: color-mix(in srgb, var(--egd-primary) 9%, var(--egd-surface-elevated));
@@ -12980,7 +12982,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 600 12px/1.35 var(--egd-font);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 150ms cubic-bezier(.2, .8, .2, 1), border-color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), border-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-human-jump-btn:hover {
   background: color-mix(in srgb, var(--egd-primary) 16%, transparent);
@@ -13128,11 +13130,17 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
 .egd-ontology-loop-used-row {
   min-width: 0;
 }
+.egd-ontology-loop-used-link,
+.egd-ontology-loop-highlight,
+.egd-ontology-loop-used-chip,
+.egd-ontology-loop-talk-btn {
+  --egd-dur-fast: 150ms;
+}
 .egd-ontology-loop-used-link {
   cursor: pointer;
   text-decoration: none;
   color: var(--egd-on-surface-variant);
-  transition: color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-loop-used-link:hover {
   color: var(--egd-on-surface);
@@ -13187,7 +13195,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: color-mix(in srgb, var(--egd-primary) 10%, var(--egd-surface-elevated));
   box-shadow: inset 3px 0 0 var(--egd-primary);
   border-radius: 0 8px 8px 0;
-  transition: background-color 150ms cubic-bezier(.2, .8, .2, 1), box-shadow 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), box-shadow var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-loop-highlight .egd-ontology-loop-asof,
 .egd-ontology-loop-highlight .egd-ontology-loop-source-deleted,
@@ -13299,7 +13307,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  transition: background-color 150ms cubic-bezier(.2, .8, .2, 1), border-color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), border-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-loop-used-chip:hover {
   background: var(--egd-hover);
@@ -13325,7 +13333,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   font: 500 12px/1.35 var(--egd-font);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 150ms cubic-bezier(.2, .8, .2, 1), border-color 150ms cubic-bezier(.2, .8, .2, 1), color 150ms cubic-bezier(.2, .8, .2, 1);
+  transition: background-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), border-color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1), color var(--egd-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1);
 }
 .egd-ontology-loop-talk-btn:hover {
   background: var(--egd-hover);
@@ -13566,6 +13574,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-onsite-warning-halo: color-mix(in srgb, var(--egd-warning-ink) 20%, transparent);
   --egd-onsite-danger-halo: color-mix(in srgb, var(--egd-danger-ink) 20%, transparent);
   --egd-onsite-visible: calc(var(--egd-opacity-disabled) * 2);
+  --egd-dur-fast: 150ms;
 }
 :root.egd-agent-onsite-presence .egd-agent-onsite[data-egd-agent-color="0"],
 :root.egd-agent-onsite-presence .egd-canvas-card:has(> .egd-agent-onsite[data-egd-agent-color="0"]),
@@ -13800,7 +13809,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   visibility: visible;
   z-index: 2;
   white-space: nowrap;
-  transition: background 150ms ease-out, border-color 150ms ease-out;
+  transition: background var(--egd-dur-fast, 150ms) ease-out, border-color var(--egd-dur-fast, 150ms) ease-out;
 }
 :root.egd-agent-onsite-presence .egd-edge-dot[data-agent-onsite]::before {
   display: none;
@@ -14337,6 +14346,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   --egd-landmark-shield-bg: color-mix(in srgb, var(--egd-wood-line) 12%, var(--egd-surface));
   --egd-landmark-enter-start: calc(var(--egd-opacity-disabled) * 1.45);
   --egd-landmark-full: calc(var(--egd-opacity-disabled) * 2);
+  --egd-dur-base: 160ms;
 }
 @keyframes egd-landmark-settle {
   0% { opacity: var(--egd-landmark-enter-start); }
@@ -14370,7 +14380,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
   box-shadow: var(--egd-card-shadow);
-  transition: box-shadow 160ms cubic-bezier(0.2, 0, 0, 1), border-color 160ms cubic-bezier(0.2, 0, 0, 1);
+  transition: box-shadow var(--egd-dur-base, 160ms) cubic-bezier(0.2, 0, 0, 1), border-color var(--egd-dur-base, 160ms) cubic-bezier(0.2, 0, 0, 1);
 }
 :root.egd-zoom-content-landmarks #egd-canvas-layer > .egd-canvas-card > .egd-semantic-proxy[data-egd-landmark="true"][data-lod="outline"]:not([data-briefing-active="true"])::before {
   display: none;
@@ -17209,6 +17219,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
    3) save, quick arrange, share, the list views and the trash sit in one (...) drawer; all controls remain keyboard-reachable.
    Surface and focus colors come from the theme tokens. */
 :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher {
+  --egd-dur-quick: 120ms;
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
   border-color: var(--egd-outline);
@@ -17251,7 +17262,7 @@ button.egd-memo-ask-cancel:hover { text-decoration: underline; }
   background: var(--egd-surface-elevated);
   opacity: 0;
   pointer-events: none;
-  transition: opacity 120ms ease;
+  transition: opacity var(--egd-dur-quick, 120ms) ease;
 }
 :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row:hover .egd-agenda-switch-row-actions,
 :root.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-row:focus-within .egd-agenda-switch-row-actions {
@@ -21846,6 +21857,28 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   height: 26px;
 }
 /* EGD-DESIGN-V9-CHATSINGLEHEAD-END */
+
+/* EGD-DESIGN-V9-V3DURCLEANUP-BEGIN */
+/* Z-S11 (Z-S1 G1-13 / V3): tokenizes the remaining raw transition durations active under the
+   canonical virtual look while keeping every property, easing curve, and resolved timing identical.
+   All transition rules sit inside prefers-reduced-motion: no-preference and skip data-egd-motion="reduce",
+   so system and Desk reduced-motion stops continue to win without adding !important or transition: all.
+   Held by the Z-S11 V3 duration-token cleanup acceptance test. */
+:root.egd-design-virtual {
+  --egdv-dur-quick: 120ms;
+  --egdv-dur-pointer: 200ms;
+  --egdv-dur-guide: 350ms;
+  --egdv-dur-hint: 400ms;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-canvas-hint { transition: opacity var(--egdv-dur-hint, 400ms) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-browser-agent-target { transition: left var(--egdv-dur-pointer, 200ms) cubic-bezier(0.2, 0, 0, 1), top var(--egdv-dur-pointer, 200ms) cubic-bezier(0.2, 0, 0, 1); }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-snap-guide { transition: opacity var(--egdv-dur-guide, 350ms) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-stage-hint { transition: color var(--egdv-dur-quick, 120ms) ease, background var(--egdv-dur-quick, 120ms) ease; }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-card :is(.egd-ontology-stage-hint, .egd-ontology-minimap-legend, .egd-ontology-window-log-scope, .egd-ontology-window-log-revert) { transition: opacity var(--egdv-dur-quick, 120ms) ease; }
+  :root.egd-design-virtual.egd-desk-reveal-transition.egd-desk-chrome-entering:not([data-egd-motion="reduce"]) :is(#egd-desk-rail, #egd-dock, #egd-preset-bag, #egd-zoom-indicator) { transition: opacity var(--egdv-dur-fast, 150ms) cubic-bezier(.2, .8, .2, 1); }
+}
+/* EGD-DESIGN-V9-V3DURCLEANUP-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
