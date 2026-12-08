@@ -590,8 +590,11 @@ test('7. Live QA regression 3 (Z-S7-fix): right gutter >= 136px for board menu +
     const px = parsePxProp(declMap['--egdv-ch1-pad-end']);
     assert.ok(px !== null, `--egdv-ch1-pad-end must be px, got ${declMap['--egdv-ch1-pad-end']}`);
     const sel = rule.selectors[0];
-    const hasBoard = sel.includes('.egd-desk-window-board:not([hidden])');
-    const hasProc = sel.includes('.egd-proc-toolbar');
+    if (sel.includes('.egd-desk-window-board-menu[data-owned="none"]')) continue;
+    const hasBoard = sel.includes(':has(> .egd-chat-card-head .egd-desk-window-board:not([hidden]))')
+      && !sel.includes(':not(:has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])))');
+    const hasProc = sel.includes(':has(> .egd-chat-card-head .egd-proc-toolbar)')
+      && !sel.includes(':not(:has(> .egd-chat-card-head .egd-proc-toolbar))');
     if (!hasBoard && !hasProc) {
       basePadEnd = px;
       basePadStart = parsePxProp(declMap['--egdv-ch1-pad-start']);
@@ -637,4 +640,74 @@ test('7. Live QA regression 3 (Z-S7-fix): right gutter >= 136px for board menu +
   const engineChipFlex = parseFlexShorthand(engineChipDecls.flex);
   assert.ok(engineChipFlex && engineChipFlex.shrink >= 1 && engineChipDecls['min-width'] === '0',
     `engine chip must be shrinkable (flex-shrink >= 1, min-width: 0) so title is not crushed, got flex=${engineChipDecls.flex} min-width=${engineChipDecls['min-width']}`);
+});
+
+test('8. Live QA polish (Z-S7-polish): narrow single-line card trims excess right gutter for hidden board + icon-only board-menu[data-owned="none"] with 0px overlap', () => {
+  const block = extractCssBlock(cssSrc);
+  const blockRules = readCssRules(block);
+
+  const HIDDEN_BOARD_GUARD = ':not(:has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])))';
+  const UNOWNED_MENU_GUARD = ':has(> .egd-chat-card-head .egd-desk-window-board-menu[data-owned="none"])';
+  const HAS_PROC = ':has(> .egd-chat-card-head .egd-proc-toolbar)';
+  const NO_PROC = ':not(:has(> .egd-chat-card-head .egd-proc-toolbar))';
+
+  let baseRule = null;
+  let procOnlyRule = null;
+  let unownedNoProcRule = null;
+  let unownedProcRule = null;
+
+  for (const rule of blockRules) {
+    const declMap = Object.fromEntries(rule.declarations);
+    if (!declMap['--egdv-ch1-pad-end']) continue;
+    const sel = rule.selectors[0];
+    const hasHiddenBoard = sel.includes(HIDDEN_BOARD_GUARD);
+    const hasVisibleBoard = sel.includes(':has(> .egd-chat-card-head .egd-desk-window-board:not([hidden]))') && !hasHiddenBoard;
+    const hasUnownedMenu = sel.includes(UNOWNED_MENU_GUARD);
+    const hasNoProc = sel.includes(NO_PROC);
+    const hasProc = sel.includes(HAS_PROC) && !hasNoProc;
+
+    if (!hasVisibleBoard && !hasHiddenBoard && !hasUnownedMenu && !hasProc && !hasNoProc) {
+      baseRule = rule;
+    } else if (!hasVisibleBoard && !hasHiddenBoard && !hasUnownedMenu && hasProc) {
+      procOnlyRule = rule;
+    } else if (hasHiddenBoard && hasUnownedMenu && hasNoProc) {
+      unownedNoProcRule = rule;
+    } else if (hasHiddenBoard && hasUnownedMenu && hasProc) {
+      unownedProcRule = rule;
+    }
+  }
+
+  assert.ok(baseRule, 'base --egdv-ch1-pad-end rule must exist');
+  assert.ok(procOnlyRule, 'general proc-toolbar --egdv-ch1-pad-end rule must exist');
+  assert.ok(unownedProcRule, 'narrow unowned board-menu + proc-toolbar --egdv-ch1-pad-end rule must exist');
+  assert.ok(unownedNoProcRule, 'narrow unowned board-menu (no proc-toolbar) --egdv-ch1-pad-end rule must exist');
+
+  const basePadEnd = parsePxProp(Object.fromEntries(baseRule.declarations)['--egdv-ch1-pad-end']);
+  const procOnlyPadEnd = parsePxProp(Object.fromEntries(procOnlyRule.declarations)['--egdv-ch1-pad-end']);
+  const unownedProcPadEnd = parsePxProp(Object.fromEntries(unownedProcRule.declarations)['--egdv-ch1-pad-end']);
+  const unownedNoProcPadEnd = parsePxProp(Object.fromEntries(unownedNoProcRule.declarations)['--egdv-ch1-pad-end']);
+
+  // Right-side controls with hidden board + icon-only board-menu[data-owned="none"] + proc-toolbar:
+  // 10px right padding + 24px dock + 4px gap + 28px proc glyph (or 36px text) + 4px gap + 24px board glyph = 94px (102px text).
+  // 108px guarantees 0px overlap while reclaiming 36px from 144px for badges ("기억 근거") and engine chip.
+  assert.ok(unownedProcPadEnd !== null && unownedProcPadEnd >= 104 && unownedProcPadEnd <= 112,
+    `unowned+proc --egdv-ch1-pad-end must be within 104..112px for 0px overlap and badge readability, got ${unownedProcPadEnd}`);
+  assert.ok(procOnlyPadEnd - unownedProcPadEnd >= 32,
+    `unowned+proc --egdv-ch1-pad-end (${unownedProcPadEnd}) must reclaim >= 32px from general proc gutter (${procOnlyPadEnd})`);
+
+  // Without proc-toolbar: 10px right padding + 24px dock + 4px gap + 24px board glyph = 62px.
+  assert.ok(unownedNoProcPadEnd !== null && unownedNoProcPadEnd >= 76 && unownedNoProcPadEnd <= basePadEnd,
+    `unowned (no proc) --egdv-ch1-pad-end must stay in 76..${basePadEnd}px, got ${unownedNoProcPadEnd}`);
+  assert.ok(unownedNoProcPadEnd < unownedProcPadEnd,
+    `unowned (no proc) gutter (${unownedNoProcPadEnd}) must stay below unowned+proc gutter (${unownedProcPadEnd})`);
+
+  // Specificity checks: unowned narrow rules beat their general fallback counterparts while guarding hidden board.
+  const baseSpec = selectorSpecificity(baseRule.selectors[0]);
+  const procOnlySpec = selectorSpecificity(procOnlyRule.selectors[0]);
+  const unownedNoProcSpec = selectorSpecificity(unownedNoProcRule.selectors[0]);
+  const unownedProcSpec = selectorSpecificity(unownedProcRule.selectors[0]);
+  assert.ok(compareSpecificity(unownedProcSpec, procOnlySpec) > 0,
+    `unowned+proc specificity ${JSON.stringify(unownedProcSpec)} must beat general proc specificity ${JSON.stringify(procOnlySpec)}`);
+  assert.ok(compareSpecificity(unownedNoProcSpec, baseSpec) > 0,
+    `unowned (no proc) specificity ${JSON.stringify(unownedNoProcSpec)} must beat base specificity ${JSON.stringify(baseSpec)}`);
 });
