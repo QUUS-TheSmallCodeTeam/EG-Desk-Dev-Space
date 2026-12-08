@@ -1,6 +1,6 @@
-// Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS + Z-DESIGN-V3-CSS detail polish invariants:
-// Verifies the eight V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
-// HUDCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2, SURFACEDETAILS) inside EGD-DESIGN-VIRTUAL,
+// Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS + Z-DESIGN-V3-CSS + Z-DESIGN-V4-CSS detail polish invariants:
+// Verifies the nine V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
+// HUDCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2, SURFACEDETAILS, ONTOLOGYDARK) inside EGD-DESIGN-VIRTUAL,
 // all eight virtual-look invariants, WCAG contrast ratios in light and dark schemes,
 // high-contrast twin rules, and zero off-path CSS mutations.
 import test from 'node:test';
@@ -24,6 +24,7 @@ const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\
 const BASE_COMMIT = '86421b9888be2c124013fe458cab06245e2bcc51';
 const V2_BASE_COMMIT = '847195b0b8343b9f407d7176e3571d393bca7921';
 const V3_BASE_COMMIT = '5b1e08ab772e99528629d77701cf6dec32d69a88';
+const V4_BASE_COMMIT = 'ca102a25265929ba15e0b6a06f6212550f9be121';
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
 const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const PREV_END = '/* EGD-DESIGN-V9-V3DURCLEANUP-END */';
@@ -31,7 +32,8 @@ const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const V1_BLOCK_NAMES = ['MEMOPOLISH', 'RAILCRAFT', 'SETTINGSUI', 'CHROMECRAFT'];
 const V2_BLOCK_NAMES = ['HUDCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
 const V3_BLOCK_NAMES = ['SURFACEDETAILS'];
-const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES];
+const V4_BLOCK_NAMES = ['ONTOLOGYDARK'];
+const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 
@@ -178,7 +180,7 @@ function resolveVirtualProps(scheme) {
   return props;
 }
 
-test('1. Eight V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
+test('1. Nine V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
   const lookBegin = css.indexOf(LOOK_BEGIN);
   const lookEnd = css.lastIndexOf(LOOK_END);
   const prevEnd = css.indexOf(PREV_END);
@@ -200,7 +202,7 @@ test('1. Eight V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL
   assert.equal(stripped, '', 'only properly marked V9 blocks sit between V3DURCLEANUP-END and REVEAL-BEGIN');
 });
 
-test('2. All eight blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
+test('2. All nine blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
   for (const name of BLOCK_NAMES) {
     const b = extractV9Block(name);
     const bare = stripComments(b.text);
@@ -534,13 +536,69 @@ test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 
     assert.notDeepEqual(searchActiveBg, hover, `${scheme} search active row stays distinct from neutral hover`);
     assert.ok(contrastRatio(muted, paper) >= 4.5, `${scheme} notice/memory close button and body copy contrast >= 4.5`);
     assert.ok(contrastRatio(ink, well) >= 4.5, `${scheme} memory status/trace well ink contrast >= 4.5`);
+
+    // V9-ONTOLOGYDARK: root-bridged Ontology Map V2 tokens & board switcher active filter pill
+    const ontoSurface = c('var(--egdv-onto-surface)');
+    const ontoElevated = c('var(--egdv-onto-surface-elevated)');
+    const ontoAlt = c('var(--egdv-onto-window-alt)');
+    const ontoTopbar = c('var(--egdv-onto-topbar)');
+    const ontoHover = c('var(--egdv-onto-hover)');
+    const ontoPrimary = c('var(--egdv-onto-primary)');
+    const ontoPrimaryStrong = c('var(--egdv-onto-primary-strong)');
+    const ontoPrimaryContainer = c('var(--egdv-onto-primary-container)');
+    const ontoInk = c('var(--egdv-onto-on-surface)');
+    const ontoMuted = c('var(--egdv-onto-on-surface-variant)');
+    const ontoDangerBg = compositeOver(c('var(--egdv-onto-danger-bg)'), ontoElevated);
+    const ontoDangerInk = c('var(--egdv-onto-danger-ink)');
+    const ontoActiveBg = compositeOver(c('color-mix(in srgb, var(--egdv-onto-primary) 12%, var(--egdv-onto-surface-elevated))'), ontoElevated);
+    const ontoReturnHoverBg = compositeOver(c('color-mix(in srgb, var(--egdv-onto-primary) 18%, var(--egdv-onto-surface-elevated))'), ontoElevated);
+    const ontoPhysicalBg = compositeOver(c('color-mix(in srgb, var(--egdv-onto-primary) 16%, transparent)'), ontoElevated);
+    const ontoVirtualBg = compositeOver(c('color-mix(in srgb, var(--egdv-onto-account) 16%, transparent)'), ontoElevated);
+    const ontoVirtualInk = c('color-mix(in srgb, var(--egdv-onto-account) 40%, var(--egdv-onto-on-surface))');
+    const ontoMiniBg = compositeOver(c('color-mix(in srgb, var(--egdv-onto-outline) 35%, transparent)'), ontoElevated);
+
+    assert.ok(contrastRatio(ontoInk, ontoSurface) >= 4.5, `${scheme} ontology mapv2 ink on surface >= 4.5`);
+    assert.ok(contrastRatio(ontoInk, ontoElevated) >= 4.5, `${scheme} ontology mapv2 ink on elevated >= 4.5`);
+    assert.ok(contrastRatio(ontoInk, ontoAlt) >= 4.5, `${scheme} ontology mapv2 ink on sidebar/evidence >= 4.5`);
+    assert.ok(contrastRatio(ontoInk, ontoTopbar) >= 4.5, `${scheme} ontology mapv2 ink on time column >= 4.5`);
+    assert.ok(contrastRatio(ontoInk, ontoHover) >= 4.5, `${scheme} ontology mapv2 ink on hover >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, ontoSurface) >= 4.5, `${scheme} ontology mapv2 muted on surface >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, ontoElevated) >= 4.5, `${scheme} ontology mapv2 muted on elevated >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, ontoAlt) >= 4.5, `${scheme} ontology mapv2 muted on sidebar/evidence >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, ontoTopbar) >= 4.5, `${scheme} ontology mapv2 muted on time column >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, well) >= 4.5, `${scheme} ontology mapv2 static stat pill muted on well >= 4.5`);
+    assert.ok(contrastRatio(ontoPrimary, ontoPrimaryContainer) >= 4.5, `${scheme} ontology mapv2 return/expanded button >= 4.5`);
+    assert.ok(contrastRatio(ontoInk, ontoReturnHoverBg) >= 4.5, `${scheme} ontology mapv2 return hover >= 4.5`);
+    assert.ok(contrastRatio(ontoInk, ontoActiveBg) >= 4.5, `${scheme} ontology mapv2 active room/subject ink >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, ontoActiveBg) >= 4.5, `${scheme} ontology mapv2 active subject meta >= 4.5`);
+    assert.ok(contrastRatio(ontoPrimaryStrong, ontoPhysicalBg) >= 4.5, `${scheme} ontology mapv2 physical layer tag >= 4.5`);
+    assert.ok(contrastRatio(ontoVirtualInk, ontoVirtualBg) >= 4.5, `${scheme} ontology mapv2 virtual layer tag >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, ontoMiniBg) >= 4.5, `${scheme} ontology mapv2 mini badge >= 4.5`);
+    assert.ok(contrastRatio(ontoDangerInk, ontoDangerBg) >= 4.5, `${scheme} ontology mapv2 error banner >= 4.5`);
+    assert.ok(contrastRatio(primary, primaryContainer) >= 4.5, `${scheme} board switcher active filter pill >= 4.5`);
+    assert.ok(contrastRatio(ink, hover) >= 4.5, `${scheme} board switcher filter hover >= 4.5`);
   }
+
+  // Dark ontology mapv2 tokens must resolve to dark surfaces distinct from light mode
+  const lightProps = resolveVirtualProps('light');
+  const darkProps = resolveVirtualProps('dark');
+  assert.notDeepEqual(
+    resolveColor('var(--egdv-onto-surface)', darkProps),
+    resolveColor('var(--egdv-onto-surface)', lightProps),
+    'dark ontology mapv2 surface diverges from light surface',
+  );
+  assert.notDeepEqual(
+    resolveColor('var(--egdv-onto-surface-elevated)', darkProps),
+    resolveColor('var(--egdv-onto-surface-elevated)', lightProps),
+    'dark ontology mapv2 elevated surface diverges from light elevated surface',
+  );
 });
 
-test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, and V3 baseline CSS byte-for-byte (EGUARD-safe)', (t) => {
+test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V3, and V4 baseline CSS byte-for-byte (EGUARD-safe)', (t) => {
   let baseCss;
   let v2BaseCss = null;
   let v3BaseCss = null;
+  let v4BaseCss = null;
   try {
     const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim();
     const rel = path.relative(repoRoot, path.join(appDir, CSS_REL));
@@ -570,6 +628,16 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, a
     } catch {
       v3BaseCss = null;
     }
+    try {
+      v4BaseCss = execFileSync('git', ['show', `${V4_BASE_COMMIT}:${rel}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).replace(/\r\n/g, '\n');
+    } catch {
+      v4BaseCss = null;
+    }
   } catch (error) {
     if (error?.code === 'EGUARD') {
       t.skip('git is blocked by the test guard');
@@ -584,24 +652,36 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, a
     const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
     strippedAll = strippedAll.replace(re, '');
   }
-  assert.equal(strippedAll, baseCss, 'removing all 8 V9 polish blocks reproduces V1 baseline CSS byte for byte');
+  assert.equal(strippedAll, baseCss, 'removing all 9 V9 polish blocks reproduces V1 baseline CSS byte for byte');
 
   if (v2BaseCss !== null) {
-    let strippedV2V3 = css;
-    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES]) {
+    let strippedV2V3V4 = css;
+    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV2V3 = strippedV2V3.replace(re, '');
+      strippedV2V3V4 = strippedV2V3V4.replace(re, '');
     }
-    assert.equal(strippedV2V3, v2BaseCss, 'removing the V2 and V3 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
+    assert.equal(strippedV2V3V4, v2BaseCss, 'removing the V2, V3, and V4 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
   }
 
   if (v3BaseCss !== null) {
-    let strippedV3 = css;
-    for (const name of V3_BLOCK_NAMES) {
+    let strippedV3V4 = css;
+    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV3 = strippedV3.replace(re, '');
+      strippedV3V4 = strippedV3V4.replace(re, '');
     }
-    assert.equal(strippedV3, v3BaseCss, 'removing the V3 SURFACEDETAILS block reproduces Main-z-final-17 baseline CSS byte for byte');
+    assert.equal(strippedV3V4, v3BaseCss, 'removing the V3 and V4 blocks reproduces Main-z-final-17 baseline CSS byte for byte');
+  }
+
+  if (v4BaseCss !== null) {
+    let strippedV4 = css;
+    for (const name of V4_BLOCK_NAMES) {
+      const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
+      strippedV4 = strippedV4.replace(re, '');
+    }
+    assert.equal(strippedV4, v4BaseCss, 'removing the V4 ONTOLOGYDARK block reproduces Main-z-final-18 baseline CSS byte for byte');
+
+    const lookBegin = css.indexOf(LOOK_BEGIN);
+    assert.equal(css.slice(0, lookBegin), v4BaseCss.slice(0, v4BaseCss.indexOf(LOOK_BEGIN)), 'L1~L17856 base CSS is byte-identical');
   }
 });
 
@@ -843,4 +923,133 @@ test('12. V9-SURFACEDETAILS polishes board notice toast, search active row, memo
   assert.equal(declMap(hcSearchActive)['box-shadow'], 'none');
   assert.ok(compareSpecificity(selectorSpecificity(hcMemAllow.selectors[0]), selectorSpecificity(memAllowRule.selectors[0])) >= 0,
     'HC memory allow specificity >= normal rule');
+});
+
+test('13. V9-ONTOLOGYDARK bridges dark tokens into Ontology Map V2, highlights board switcher active filter pill, and pairs notice hover HC', () => {
+  const rules = readCssRules(extractV9Block('ONTOLOGYDARK').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
+
+  // 1. Root token bridge declares --egdv-onto-* from :root --egd-* so L15 .egd-ontology-card cannot shadow dark scheme
+  const rootBridge = plain.find((r) => r.selectors.length === 1 && r.selectors[0] === ':root.egd-design-virtual');
+  assert.ok(rootBridge, 'V9-ONTOLOGYDARK declares :root.egd-design-virtual token bridge');
+  const bridgeDecls = declMap(rootBridge);
+  for (const [k, v] of [
+    ['--egdv-onto-surface', 'var(--egd-surface)'],
+    ['--egdv-onto-surface-elevated', 'var(--egd-surface-elevated)'],
+    ['--egdv-onto-window-alt', 'var(--egd-window-alt)'],
+    ['--egdv-onto-topbar', 'var(--egd-topbar)'],
+    ['--egdv-onto-hover', 'var(--egd-hover)'],
+    ['--egdv-onto-primary', 'var(--egd-primary)'],
+    ['--egdv-onto-primary-strong', 'var(--egd-primary-strong)'],
+    ['--egdv-onto-primary-container', 'var(--egd-primary-container)'],
+    ['--egdv-onto-on-surface', 'var(--egd-on-surface)'],
+    ['--egdv-onto-on-surface-variant', 'var(--egd-on-surface-variant)'],
+    ['--egdv-onto-outline', 'var(--egd-outline)'],
+    ['--egdv-onto-outline-variant', 'var(--egd-outline-variant)'],
+    ['--egdv-onto-account', 'var(--egd-account)'],
+    ['--egdv-onto-danger-bg', 'var(--egd-danger-bg)'],
+    ['--egdv-onto-danger-ink', 'var(--egd-danger-ink)'],
+  ]) {
+    assert.equal(bridgeDecls[k], v, `root bridge maps ${k} -> ${v}`);
+  }
+
+  // Every ontology rule is precisely scoped to .egd-ontology-card:has(.egd-ontology-mapv2)
+  for (const rule of rules) {
+    for (const sel of rule.selectors) {
+      if (sel.includes('egd-ontology')) {
+        assert.match(sel, /\.egd-ontology-card(?:\.egd-entity-active)?:has\(\.egd-ontology-mapv2\)/,
+          `ontology rule stays scoped via :has(.egd-ontology-mapv2) so 3D SVG lens stays light: ${sel}`);
+      }
+    }
+  }
+
+  // Key Ontology Map V2 surfaces use root-bridged --egdv-onto-* tokens
+  const cardShell = declMap(findPlain((s) => s.endsWith('.egd-ontology-card:has(.egd-ontology-mapv2)')));
+  assert.equal(cardShell.background, 'var(--egdv-onto-surface)');
+  assert.equal(cardShell.color, 'var(--egdv-onto-on-surface)');
+  assert.equal(cardShell['--egdv-b-head-top'], 'var(--egdv-onto-surface-elevated)');
+  assert.equal(cardShell['--egdv-b-head-base'], 'var(--egdv-onto-surface)');
+  assert.equal(cardShell['--egdv-a2-ink'], 'var(--egdv-onto-on-surface)');
+
+  const stage = declMap(findPlain((s) => s.includes(':is(.egd-ontology-body, .egd-ontology-stage)')));
+  assert.equal(stage.background, 'var(--egdv-onto-surface)');
+
+  const mapHeader = declMap(findPlain((s) => s.endsWith('.egd-ontology-mapv2-header')));
+  assert.equal(mapHeader.background, 'var(--egdv-onto-surface-elevated)');
+  assert.equal(mapHeader['border-bottom-color'], 'var(--egdv-onto-outline)');
+
+  const staticPill = declMap(findPlain((s) => s.endsWith('> span.egd-ontology-mapv2-pill')));
+  assert.equal(staticPill.background, 'var(--egdv-well)');
+  assert.equal(staticPill.color, 'var(--egdv-onto-on-surface-variant)');
+
+  const actionBtn = declMap(findPlain((s) => s.endsWith('> button.egd-ontology-mapv2-pill-btn')));
+  assert.equal(actionBtn.background, 'var(--egdv-onto-surface-elevated)');
+  assert.equal(actionBtn.color, 'var(--egdv-onto-on-surface)');
+
+  const returnBtnRule = findPlain((s) => s.endsWith('> button.egd-ontology-mapv2-pill-btn.egd-ontology-human-return-btn'));
+  assert.equal(declMap(returnBtnRule).background, 'var(--egdv-onto-primary-container)');
+  assert.equal(declMap(returnBtnRule).color, 'var(--egdv-onto-primary)');
+
+  const searchInput = declMap(findPlain((s) => s.endsWith('.egd-ontology-mapv2-search')));
+  assert.equal(searchInput.background, 'var(--egdv-onto-surface)');
+  assert.equal(searchInput.color, 'var(--egdv-onto-on-surface)');
+
+  const panes = declMap(findPlain((s) => s.includes(':is(.egd-ontology-mapv2-sidebar, .egd-ontology-mapv2-evidence)')));
+  assert.equal(panes.background, 'var(--egdv-onto-window-alt)');
+  assert.equal(panes.color, 'var(--egdv-onto-on-surface)');
+
+  const subjectCards = declMap(findPlain((s) => s.includes(':is(.egd-ontology-mapv2-subject-card, .egd-ontology-mapv2-section)')));
+  assert.equal(subjectCards.background, 'var(--egdv-onto-surface-elevated)');
+  assert.equal(subjectCards.color, 'var(--egdv-onto-on-surface)');
+
+  const timeCol = declMap(findPlain((s) => s.endsWith('.egd-ontology-mapv2-time-col')));
+  assert.equal(timeCol.background, 'var(--egdv-onto-topbar)');
+
+  // 2. Board switcher active filter pill beats .egd-edge button (0, 1, 1) and handles both class and aria-pressed
+  const filterBaseRule = findPlain((s) => s.endsWith('#egd-agenda-switcher .egd-agenda-switch-filters > button.egd-agenda-switch-filter'));
+  assert.ok(filterBaseRule, 'board switcher filter base rule exists');
+  assert.ok(compareSpecificity(selectorSpecificity(filterBaseRule.selectors[0]), [0, 1, 1]) > 0,
+    'filter base rule beats .egd-edge button reset');
+  assert.equal(declMap(filterBaseRule)['font-variant-numeric'], 'tabular-nums');
+
+  const filterActiveRule = findPlain((s) => s.includes('button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"])') && !s.endsWith(':hover'));
+  assert.ok(filterActiveRule, 'board switcher active filter pill rule exists');
+  assert.ok(filterActiveRule.selectors.some((s) => s.endsWith(':hover')), 'active filter hover state stays highlighted');
+  const filterActive = declMap(filterActiveRule);
+  assert.equal(filterActive.background, 'var(--egd-primary-container)');
+  assert.equal(filterActive.color, 'var(--egd-primary)');
+  assert.match(filterActive.border, /color-mix\(in srgb, var\(--egd-primary\)/);
+
+  assert.ok(rules.some((r) => r.media.includes('(prefers-reduced-motion: no-preference)')
+    && r.selectors.some((s) => s.includes(':not([data-egd-motion="reduce"])') && s.endsWith('button.egd-agenda-switch-filter'))),
+    'board switcher filter transition stays guarded by prefers-reduced-motion: no-preference and data-egd-motion');
+
+  const hcFilterActive = contrast.find((r) => r.selectors.some((s) => s.includes('button.egd-agenda-switch-filter:is(.egd-agenda-switch-filter-active, [aria-pressed="true"])')));
+  assert.ok(hcFilterActive && rules.indexOf(hcFilterActive) > rules.indexOf(filterActiveRule), 'HC active filter rule follows normal rule');
+  assert.ok(compareSpecificity(selectorSpecificity(hcFilterActive.selectors[0]), selectorSpecificity(filterActiveRule.selectors[0])) >= 0,
+    'HC active filter specificity >= normal active filter');
+
+  // 3. #egd-board-notice button:hover high-contrast twin at specificity (1, 3, 1)
+  const hcNoticeHover = contrast.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-board-notice button:hover'));
+  assert.ok(hcNoticeHover, 'HC twin rule for #egd-board-notice button:hover exists');
+  assert.deepEqual(selectorSpecificity(hcNoticeHover.selectors[0]), [1, 3, 1],
+    'HC #egd-board-notice button:hover has exact specificity (1, 3, 1)');
+  const hcNoticeDecls = declMap(hcNoticeHover);
+  assert.equal(hcNoticeDecls['border-color'], 'var(--egd-on-surface)');
+  assert.equal(hcNoticeDecls.background, 'var(--egd-surface-elevated)');
+  assert.equal(hcNoticeDecls.color, 'var(--egd-on-surface)');
+
+  // Verify HC notice hover follows V9-SURFACEDETAILS normal hover in the full stylesheet
+  const allRules = readCssRules(css);
+  const normalNoticeHoverIdx = allRules.findIndex((r) => r.media.length === 0 && r.selectors.includes(':root.egd-design-virtual #egd-board-notice button:hover'));
+  const hcNoticeHoverIdx = allRules.findIndex((r) => r.media.includes(CONTRAST_MEDIA) && r.selectors.includes(':root.egd-design-virtual #egd-board-notice button:hover'));
+  assert.ok(normalNoticeHoverIdx >= 0 && hcNoticeHoverIdx > normalNoticeHoverIdx,
+    'HC #egd-board-notice button:hover follows normal rule in stylesheet');
+
+  // Verify HC ontology return button hover specificity >= normal
+  const hcOntoReturn = contrast.find((r) => r.selectors.some((s) => s.endsWith('.egd-ontology-human-return-btn:hover:not(:disabled)')));
+  assert.ok(hcOntoReturn && rules.indexOf(hcOntoReturn) > rules.indexOf(returnBtnRule),
+    'HC ontology return button & hover twin follows normal rules');
 });
