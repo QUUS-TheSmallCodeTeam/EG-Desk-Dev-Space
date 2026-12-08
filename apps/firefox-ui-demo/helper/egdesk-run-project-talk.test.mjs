@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
-import { RUN_PROJECT_NONE, RUN_PROJECT_QUESTION, RUN_PROJECT_TALK_TEXT, askRunProjectPick, createRunProjectTalk, listRunProjectReceipts } from './egdesk-run-project-talk.mjs'
+import { RUN_PROJECT_MAX_CANDIDATES, RUN_PROJECT_NONE, RUN_PROJECT_QUESTION, RUN_PROJECT_TALK_TEXT, askRunProjectPick, createRunProjectTalk, listRunProjectReceipts } from './egdesk-run-project-talk.mjs'
 import * as Talk from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
@@ -42,12 +42,30 @@ test('2: none, an unsure (ambiguous) answer, a failed call, bad input: no pick',
   assert.equal((await askRunProjectPick({ ...ask(), client: { decide: async () => { throw new Error('down') } } })).status, 'fallback')
   assert.equal((await askRunProjectPick({ ...ask(), client: null })).status, 'fallback')
   const calls = []
-  for (const candidates of [[], [1, 2, 3, 4].map(n => ({ board: `B${n}` })), [{ board: 'a\nb' }], [{ board: '' }]]) assert.equal((await askRunProjectPick({ ...ask({ candidates }), client: fake('project_1', calls) })).status, 'none')
+  assert.equal(RUN_PROJECT_MAX_CANDIDATES, 8)
+  for (const candidates of [[], Array.from({ length: 9 }, (_, i) => ({ board: `B${i + 1}` })), [{ board: 'a\nb' }], [{ board: '' }]]) assert.equal((await askRunProjectPick({ ...ask({ candidates }), client: fake('project_1', calls) })).status, 'none')
   assert.equal(calls.length, 0)
-  // at most 3 candidates plus none
+  // existing 1 to 3 candidates stay unchanged
   const three = []
   await askRunProjectPick({ ...ask({ candidates: [{ board: 'A' }, { board: 'B' }, { board: 'C' }] }), client: fake('none', three) })
   assert.deepEqual(three[0].questions[0].choices.map(c => c.value), ['project_1', 'project_2', 'project_3', 'none'])
+  // 5 multi-service candidates pass directly to the decision model and pick cleanly
+  const five = []
+  const multiService = [
+    { board: 'Core Board', project: 'app-core' },
+    { board: 'Prod Board', project: 'svc-prod' },
+    { board: 'Test Board', project: 'svc-test' },
+    { board: 'Test Lite Board', project: 'svc-test-lite' },
+    { board: 'Status Board', project: 'status-board' },
+  ]
+  const pickedFive = await askRunProjectPick({ ...ask({ message: '이번엔 svc-test-lite에서 돌려줘', candidates: multiService }), client: fake('project_4', five) })
+  assert.equal(five.length, 1)
+  assert.deepEqual(five[0].questions[0].choices.map(c => c.value), ['project_1', 'project_2', 'project_3', 'project_4', 'project_5', 'none'])
+  assert.equal(pickedFive.status, 'pick'); assert.equal(pickedFive.index, 3); assert.equal(pickedFive.name, 'svc-test-lite')
+  // upper boundary: at most 8 candidates plus none
+  const eight = []
+  await askRunProjectPick({ ...ask({ candidates: Array.from({ length: 8 }, (_, i) => ({ board: `B${i + 1}` })) }), client: fake('none', eight) })
+  assert.deepEqual(eight[0].questions[0].choices.map(c => c.value), ['project_1', 'project_2', 'project_3', 'project_4', 'project_5', 'project_6', 'project_7', 'project_8', 'none'])
 })
 
 function storeFor(t) {
@@ -152,13 +170,20 @@ test('7: when a send is asked: facts only; a blocked or unconfirmed room is neve
     { room: null }, { room: { status: 'loading', value: null } }, { room: { status: 'ready', value: { status: 'unavailable', source: 'room' } } }, { room: { status: 'ready', value: { status: 'reconnect-required', source: 'board' } } }]) {
     assert.equal(Talk.runProjectAskPlan({ ...base, ...over }), null, JSON.stringify(over))
   }
-  assert.equal(Talk.runProjectAskPlan({ ...base, boards: Array.from({ length: 9 }, (_, i) => ({ boardId: `x${i}`, title: `Board ${i}` })) }).boards.length, Talk.RUN_PROJECT_READ_MAX)
-  // candidates: only Boards whose project link was read as connected, not the current project, not the same project twice, at most 3
+  assert.equal(Talk.runProjectAskPlan({ ...base, boards: Array.from({ length: Talk.RUN_PROJECT_READ_MAX + 3 }, (_, i) => ({ boardId: `x${i}`, title: `Board ${i}` })) }).boards.length, Talk.RUN_PROJECT_READ_MAX)
+  // candidates: only Boards whose project link was read as connected, not the current project, not the same project twice, at most 8
   const t = (boardId, projectId, title) => ({ boardId, projectId, rootId: `root-${projectId}`, title, displayPath: `/Users/someone/${title}` })
   const many = { currentProjectId: 'p0', boards: ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'].map(boardId => ({ boardId, title: `T ${boardId}` })) }
   const got = Talk.runProjectCandidates(many, [t('b1', 'p1', 'one'), null, t('b3', 'p0', 'same as current'), t('b4', 'p1', 'one again'), t('b5', 'p5', 'five'), t('b6', 'p6', 'six')])
   assert.deepEqual(got.map(c => [c.board, c.project, c.target.boardId]), [['T b1', 'one', 'b1'], ['T b5', 'five', 'b5'], ['T b6', 'six', 'b6']])
-  assert.equal(Talk.RUN_PROJECT_MAX_CANDIDATES, 3)
+  const tenBoards = Array.from({ length: 10 }, (_, i) => ({ boardId: `m${i + 1}`, title: `M ${i + 1}` }))
+  const tenTargets = tenBoards.map((b, i) => t(b.boardId, `pm${i + 1}`, `svc-${i + 1}`))
+  const capped = Talk.runProjectCandidates({ currentProjectId: 'p0', boards: tenBoards }, tenTargets)
+  assert.equal(capped.length, 8)
+  assert.deepEqual(capped.map(c => c.project), ['svc-1', 'svc-2', 'svc-3', 'svc-4', 'svc-5', 'svc-6', 'svc-7', 'svc-8'])
+  assert.equal(Talk.RUN_PROJECT_MAX_CANDIDATES, 8)
+  assert.equal(Talk.RUN_PROJECT_MAX_CANDIDATES, RUN_PROJECT_MAX_CANDIDATES)
+  assert.ok(Talk.RUN_PROJECT_READ_MAX >= Talk.RUN_PROJECT_MAX_CANDIDATES)
 })
 
 // ---- the surface's own code, cut out and run with plain stand-ins ----
@@ -564,4 +589,30 @@ test('20: question and option descriptions explicitly exclude Board/card UI acti
   assert.equal(realSwitch.index, 1)
   assert.equal(realSwitch.name, '결제 API')
   assert.equal(pickCalls.length, 1)
+})
+
+test('21: screen controller accepts 5 multi-service candidates and rejects more than 8 without calling the bridge', async () => {
+  const posted = []
+  const controller = Talk.createRunProjectTalkController({
+    fetch: async (url, init) => {
+      const text = String(url)
+      if (text.startsWith('chrome://')) return { ok: true, json: async () => ({ version: 1, profileId: 'a'.repeat(64), token: 'b'.repeat(64) }) }
+      posted.push(JSON.parse(init.body))
+      return { ok: true, json: async () => ({ status: 'pick', index: 3, pickId: 'pick-5', receiptText: '이 요청은 svc-test-lite에서 실행합니다' }) }
+    },
+  })
+  const five = [
+    { board: 'Core Board', project: 'app-core' },
+    { board: 'Prod Board', project: 'svc-prod' },
+    { board: 'Test Board', project: 'svc-test' },
+    { board: 'Test Lite Board', project: 'svc-test-lite' },
+    { board: 'Status Board', project: 'status-board' },
+  ]
+  const picked = await controller.pick({ message: 'svc-test-lite에서 실행해줘', current: 'EG-Desk Agenda', candidates: five })
+  assert.deepEqual(picked, { index: 3, pickId: 'pick-5', text: '이 요청은 svc-test-lite에서 실행합니다' })
+  assert.equal(posted.length, 1)
+  assert.equal(posted[0].candidates.length, 5)
+  const tooMany = Array.from({ length: 9 }, (_, i) => ({ board: `B${i + 1}`, project: `p${i + 1}` }))
+  assert.equal(await controller.pick({ message: 'p1에서 실행해줘', current: 'EG-Desk Agenda', candidates: tooMany }), null)
+  assert.equal(posted.length, 1)
 })

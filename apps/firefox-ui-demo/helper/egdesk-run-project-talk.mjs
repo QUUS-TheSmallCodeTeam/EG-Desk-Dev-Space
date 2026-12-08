@@ -4,7 +4,7 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 
 // The person does not configure the run project; they say it (flag EGDESK_RUN_PROJECT_BY_TALK, default off).
 // Right before a message is sent, the decision model answers one question (run_project_pick): does the message ask to run THIS request in one of
-// the listed other projects (at most 3), or not? Sure enough: the screen sets that project as this request's run project (the same per-request
+// the listed other projects (at most 8), or not? Sure enough: the screen sets that project as this request's run project (the same per-request
 // target the project panel sets, verified the same way) and one quiet receipt line stays under the answer. The run folder is a permission scope:
 // it only ever changes on the person's own words, never by a guess. Unsure, unreadable or failed answers change nothing. No word list decides.
 
@@ -12,7 +12,7 @@ import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decisio
 export { RUN_PROJECT_TALK_TEXT }
 
 export const RUN_PROJECT_NONE = 'none'
-export const RUN_PROJECT_MAX_CANDIDATES = 3
+export const RUN_PROJECT_MAX_CANDIDATES = 8
 export const RUN_PROJECT_QUESTION = 'Does the Message explicitly ask to RUN or DO THIS request in one of the listed Other Projects instead of the Current Project (changing the execution project or working folder where the work runs)? Answer with that project (project_N) only when the person clearly asks to switch the execution location or working folder to that listed project. The "(Board: ...)" part of a candidate label is only identifying context for which project folder it belongs to; mentioning a Board name alone does not mean a request to change the execution project. Answer none when the Message does not ask to change where the work runs, including Board or card UI actions such as putting, moving, or removing a card in a Board, opening or switching a Board, connecting or disconnecting a conversation to a Board, or undoing card layout, showing a card, or saving a memo, as well as when it only mentions a project or Board as a topic, asks about the projects, or does not make clear which listed project is meant.'
 const NAME = value => typeof value === 'string' && !!value.trim() && value.length <= 120 && !/[\0\n\r]/.test(value)
 const ID = /^[A-Za-z0-9._:-]{1,128}$/
@@ -37,7 +37,7 @@ function checkedCandidates(candidates) {
 }
 
 /**
- * askRunProjectPick({ message, current, candidates: [{ board, project? }] (1 to 3), client, thresholds?, timeoutMs?, signal? })
+ * askRunProjectPick({ message, current, candidates: [{ board, project? }] (1 to 8), client, thresholds?, timeoutMs?, signal? })
  *  → { status: 'pick'|'none'|'uncertain'|'fallback', index?, name?, receiptText?, receipt? }
  * One choice question (run_project_pick): the candidates plus none. Only an accepted candidate is a pick.
  */

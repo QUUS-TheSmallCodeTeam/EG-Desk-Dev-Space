@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { BOARD_MEMBERSHIP_TALK_TEXT, askBoardMembership, createBoardMembershipTalk, membershipCards, membershipUndoable, objectParticle } from './egdesk-board-membership-talk.mjs'
+import { BOARD_MEMBERSHIP_TALK_TEXT, MEMBERSHIP_BOARD_QUESTION, askBoardMembership, createBoardMembershipTalk, membershipCards, membershipUndoable, objectParticle } from './egdesk-board-membership-talk.mjs'
 import { membershipTalkEnabled, membershipTalkFacts, membershipTalkRequest, membershipTalkTarget, planMembershipChange } from '../overlay/resources/EGDeskBoardMembership.sys.mjs'
 import { createBoardMembershipTalkController } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
@@ -300,4 +300,34 @@ test('round n: a Board whose name already ends in Board is named once', () => {
   assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', '물류 보드'), '카드 책을 물류 보드에 넣었습니다')
   assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', '나'), '카드 책을 보드 나에 넣었습니다')
   assert.equal(BOARD_MEMBERSHIP_TALK_TEXT.added('책', 'Boardroom'), '카드 책을 보드 Boardroom에 넣었습니다')
+})
+
+test('12: generic Board references ("이 보드에서 빼줘") resolve via unnamed to remove while naming a different Board stays none; board question and choices distinguish title vs generic reference', async () => {
+  assert.match(MEMBERSHIP_BOARD_QUESTION, /explicitly names that listed Board by its title/)
+  assert.match(MEMBERSHIP_BOARD_QUESTION, /this Board/)
+  assert.match(MEMBERSHIP_BOARD_QUESTION, /이 보드/)
+
+  const calls = []
+  const deictic = await ask({ message: '지금 이 보드에서 이 브라우저 카드만 빼줘', client: fake(['remove', 'card_2', 'unnamed'], calls) })
+  assert.equal(calls.length, 1, 'decision model is called directly with no keyword/regex bypass')
+  const boardQuestion = calls[0].questions.find(q => q.name === 'board_membership_intent_board')
+  assert.equal(boardQuestion.instructions, MEMBERSHIP_BOARD_QUESTION)
+  assert.equal(boardQuestion.choices.find(c => c.value === 'board_1')?.description, 'The Message explicitly names Board 1 by its title.')
+  assert.equal(boardQuestion.choices.find(c => c.value === 'board_2')?.description, 'The Message explicitly names Board 2 by its title.')
+  assert.equal(boardQuestion.choices.find(c => c.value === 'unnamed')?.description, "The Message does not name any listed Board by title (including generic references such as 'this Board', 'the Board', or 'current Board').")
+  assert.deepEqual([deictic.status, deictic.cardId, deictic.boardId, deictic.prevBoardId, deictic.receiptText], ['remove', 'egd-card-7', null, 'b-plan', '카드 배송 조회를 보드 가을 기획에서 뺐습니다'])
+
+  const shortDeictic = await ask({ message: '이 보드에서만 빼줘', client: fake(['remove', 'card_2', 'unnamed']) })
+  assert.deepEqual([shortDeictic.status, shortDeictic.cardId, shortDeictic.boardId, shortDeictic.prevBoardId], ['remove', 'egd-card-7', null, 'b-plan'])
+
+  // Regression: explicitly naming a different Board when removing still changes nothing (owner is b-plan, named is board_2 = b-ship).
+  const otherBoard = await ask({ message: '출고 점검 보드에서 빼줘', client: fake(['remove', 'card_2', 'board_2']) })
+  assert.equal(otherBoard.status, 'none')
+  assert.equal(otherBoard.cardId, undefined)
+  assert.equal(otherBoard.receiptText, undefined)
+
+  // Safety invariant: add with unnamed still changes nothing.
+  const addUnnamed = await ask({ message: '이 보드에 넣어줘', client: fake(['add', 'card_1', 'unnamed']) })
+  assert.equal(addUnnamed.status, 'none')
+  assert.equal(addUnnamed.cardId, undefined)
 })
