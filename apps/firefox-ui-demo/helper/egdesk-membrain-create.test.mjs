@@ -498,3 +498,86 @@ test('Z-MB-DEV-ENTITY-fix: planCreate off-path (broadSubject off/omitted) is byt
     assert.equal(JSON.stringify(curLog), JSON.stringify(baseLog), JSON.stringify(opts))
   }
 })
+
+test('Z-MB-POSSESSIVE-SUB-fix: broadSubject routes possessive subcomponent of listed subject to owner X while keeping standalone unlisted services on CREATE_NONE and off-path byte-identical', async () => {
+  const C2 = '회사 서버의 PrimaryDB는 운영과 테스트가 단일 인스턴스 스키마 분리로 공유돼'
+  const C5 = '회사 서버의 PrimaryDB는 운영이랑 테스트가 아예 서로 다른 물리 프로젝트로 분리돼 있어'
+  const OM2 = 'svc-test-lite는 svc-test 위에 파일 3개만 덮어써서 조립하고 가짜 DB를 써.'
+
+  assert.match(SUBJECT_QUESTION_DISTINCT_NAMED.question(CREATE_NONE), /"X's database Y" \/ "X의 Y" \/ "the Y of X"/)
+  assert.match(SUBJECT_QUESTION_DISTINCT_NAMED.question(CREATE_NONE), /listed owner subject X itself/)
+  assert.match(SUBJECT_QUESTION_DISTINCT_NAMED.question(CREATE_NONE), /standalone top-level subject itself/)
+  assert.match(SUBJECT_QUESTION_DISTINCT_NAMED.none, /"X's database Y" \/ "X의 Y" \/ "the Y of X"/)
+  assert.match(SUBJECT_QUESTION_DISTINCT_NAMED.none, /standalone top-level subject itself/)
+
+  const possessiveClient = (calls = []) => ({
+    decide: async request => {
+      calls.push(request)
+      const firstLine = String(request.input).replace(/^Message:\n/, '').split('\n')[0]
+      const isPossessiveOwned = firstLine === C2 || firstLine === C5
+      const isStandaloneUnlisted = firstLine === OM2
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'statement') {
+          answers.statement = choice(isPossessiveOwned || isStandaloneUnlisted ? 'present' : 'neither')
+        } else if (q.name === 'subject') {
+          const noneDesc = q.choices.find(c => c.value === CREATE_NONE)?.description ?? ''
+          const hasPossessive = /belonging to a listed subject/i.test(q.instructions)
+            && /X의 Y/.test(q.instructions)
+            && /listed owner subject X itself/i.test(q.instructions)
+            && /belonging to a listed subject/i.test(noneDesc)
+          const hasStandalone = /standalone top-level subject itself is an unlisted distinct specific project/i.test(q.instructions)
+            && /standalone top-level subject itself is an unlisted distinct specific project/i.test(noneDesc)
+          if (isPossessiveOwned) {
+            answers.subject = hasPossessive
+              ? choice('회사 서버', 0.94)
+              : { type: 'choice', choice: '회사 서버', confidence: 0.61, probabilities: [{ value: '회사 서버', probability: 0.61 }, { value: CREATE_NONE, probability: 0.37 }] }
+          } else if (isStandaloneUnlisted) {
+            answers.subject = hasStandalone
+              ? choice(CREATE_NONE, 0.95)
+              : { type: 'choice', choice: CREATE_NONE, confidence: 0.60, probabilities: [{ value: CREATE_NONE, probability: 0.60 }, { value: '회사 서버', probability: 0.38 }] }
+          } else {
+            answers.subject = choice(CREATE_NONE)
+          }
+        } else {
+          answers[q.name] = choice(q.choices[0].value)
+        }
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  })
+
+  for (const [label, msg] of [['C2', C2], ['C5', C5]]) {
+    const res = await planCreate({
+      graph: JSON.parse(JSON.stringify(seedGraph)),
+      message: msg,
+      client: possessiveClient([]),
+      subjectDetail: true,
+      broadSubject: true,
+    })
+    assert.equal(res.status, 'create', `${label}: ${JSON.stringify(res)}`)
+    assert.equal(res.create.subjectId, 'company-server')
+    assert.equal(res.create.subjectLabel, '회사 서버')
+  }
+
+  const standaloneRes = await planCreate({
+    graph: JSON.parse(JSON.stringify(seedGraph)),
+    message: OM2,
+    client: possessiveClient([]),
+    subjectDetail: true,
+    broadSubject: true,
+  })
+  assert.equal(standaloneRes.status, 'create', JSON.stringify(standaloneRes))
+  assert.equal(standaloneRes.create.subjectId, null)
+
+  // Off-path (broadSubject=false / omitted) stays free of possessive subcomponent wording
+  for (const subjectDetail of [false, true]) {
+    const omitted = []
+    const explicitOff = []
+    await planCreate({ graph: JSON.parse(JSON.stringify(seedGraph)), message: C2, client: possessiveClient(omitted), subjectDetail })
+    await planCreate({ graph: JSON.parse(JSON.stringify(seedGraph)), message: C2, client: possessiveClient(explicitOff), subjectDetail, broadSubject: false })
+    assert.equal(JSON.stringify(omitted), JSON.stringify(explicitOff))
+    assert.equal(JSON.stringify(omitted).includes('X의 Y'), false)
+    assert.equal(JSON.stringify(omitted).includes('standalone top-level subject'), false)
+  }
+})

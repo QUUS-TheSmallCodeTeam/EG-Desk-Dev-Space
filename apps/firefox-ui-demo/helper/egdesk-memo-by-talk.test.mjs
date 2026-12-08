@@ -194,7 +194,9 @@ test('flag off: no request, no write, no receipt, no route; an unsaved record me
   assert.equal(calls.length, 0); assert.deepEqual(off.receipts('dm1'), []); assert.deepEqual(h.store.listMemoTalk('dm1'), [])
   assert.equal(JSON.stringify(h.store.listEvents('dm1')), before)
   const on = createMemoByTalk({ enabled: () => true, client: fake('words', calls), store: () => h.store })
-  assert.deepEqual(await on.intent(body('r1', { clientThreadId: 'never-made' })), { status: 'none' }) // the record could not be kept: nothing is applied
+  assert.deepEqual(await on.intent(body('r1', { clientThreadId: 'never-made' })), { status: 'none', reason: 'not_stored' }) // the record could not be kept: nothing is applied
+  const unsaved = createMemoByTalk({ enabled: () => true, client: fake('words', calls), store: () => ({ listMemoTalk: () => [], recordMemoTalk: () => null }) })
+  assert.deepEqual(await unsaved.intent(body('r1b')), { status: 'none', reason: 'not_stored' })
   assert.deepEqual(await on.intent({ message: 'x' }), { status: 'none', reason: 'invalid_input' })
   const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) }
   const request = (payload, method = 'POST', path = '/ontology/memo-by-talk-intent') => Object.assign(Readable.from([Buffer.from(JSON.stringify(payload))]), { method, url: path, headers: { host: '127.0.0.1:39218', 'content-type': 'application/json', 'x-egdesk-ontology-profile': binding.profileId, 'x-egdesk-ontology-token': binding.token } })
