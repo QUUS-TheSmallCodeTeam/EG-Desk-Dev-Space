@@ -22630,6 +22630,233 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-SETTINGSPOLISH2-END */
 
+/* EGD-DESIGN-V9-SURFACEDETAILS-BEGIN */
+/* Z-DESIGN-V3-CSS: aligns the board notice toast close button on a single row, softens the
+   search palette active row border to forest-green accent tokens, refines the memory evidence
+   drawer header/dividers/buttons, and reinforces tabular numerals and canonical focus rings. */
+:root.egd-design-virtual #egd-board-notice:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 11px 12px 11px 15px;
+  border-color: var(--egdv-edge);
+  border-radius: var(--egd-radius-xl);
+  line-height: 1.45;
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual #egd-board-notice button {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-board-notice button:hover {
+  border-color: var(--egdv-edge-soft);
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-board-notice button:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-rail-search-results button.egd-rail-search-result.egd-rail-search-result-active,
+:root.egd-design-virtual #egd-rail-search-results button.egd-rail-search-result.egd-rail-search-result-active:hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 60%, var(--egd-outline));
+  background: color-mix(in srgb, var(--egd-primary) 12%, var(--egd-surface-elevated));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--egd-primary) 18%, transparent);
+}
+:root.egd-design-virtual #egd-memory-evidence {
+  border-color: var(--egdv-edge);
+  background: var(--egd-surface-elevated);
+  font-family: var(--egd-font);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual #egd-memory-evidence > header {
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual #egd-memory-evidence > header > strong {
+  font-size: var(--egd-text-lg);
+  font-weight: 650;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-memory-evidence > header > button[data-eg-memory="close"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 12px;
+  border: 1px solid var(--egdv-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface-variant);
+  font-size: var(--egd-text-base);
+  font-weight: 600;
+  line-height: 1;
+}
+:root.egd-design-virtual #egd-memory-evidence > header > button[data-eg-memory="close"]:hover {
+  border-color: var(--egd-outline);
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body {
+  padding: 10px 16px 18px;
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body > section:empty {
+  display: none;
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body > section:not(:empty) {
+  padding: 12px 0;
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body > section:not(:empty) ~ section:not(:empty):not([data-eg-memory="trace"]) {
+  border-top: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body > [data-eg-memory="trace"]:not(:empty) {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-color: var(--egdv-edge);
+  border-radius: var(--egd-radius-md);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual #egd-memory-evidence [data-eg-memory="mode"]:not(:empty) {
+  margin: 0 0 8px;
+  padding: 7px 10px;
+  border-radius: var(--egd-radius-md);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  font-size: var(--egd-text-base);
+  line-height: 1.45;
+}
+:root.egd-design-virtual #egd-memory-evidence section > h3 {
+  margin: 0 0 6px;
+  font-size: var(--egd-text-lg);
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-memory-evidence section > p {
+  margin: 0 0 8px;
+  font-size: var(--egd-text-base);
+  line-height: 1.55;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  margin: 4px 6px 2px 0;
+  padding: 5px 12px;
+  border: 1px solid var(--egd-outline);
+  border-radius: var(--egd-radius-md);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font-size: var(--egd-text-base);
+  font-weight: 600;
+  line-height: 1.3;
+  box-shadow: var(--egdv-sheen);
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:hover:not(:disabled) {
+  border-color: var(--egd-primary);
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:is([data-eg-memory="speech-enable"], [data-eg-memory="topic-enable"], [data-eg-memory="bind"]):not(:disabled) {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline));
+  background: var(--egd-primary-container);
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:is([data-eg-memory="speech-enable"], [data-eg-memory="topic-enable"], [data-eg-memory="bind"]):hover:not(:disabled) {
+  border-color: var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 18%, var(--egd-surface-elevated));
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:disabled {
+  border-color: var(--egdv-edge);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface-variant);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+:root.egd-design-virtual #egd-memory-evidence :is(button, input, select, h3[tabindex]):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual :is(.egd-resource-popover, .egd-resource-detail, .egd-resource-detail-row dd, .egd-resource-figure, .egd-resource-cell-num, .egd-agenda-switch-row-meta, .egd-rail-card-badge) {
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-rail-switcher:focus-visible,
+:root.egd-design-virtual #egd-agenda-switcher :is(.egd-agenda-switch-filter, .egd-agenda-switch-action, .egd-agenda-switch-row, .egd-agenda-switch-row-action):focus-visible,
+:root.egd-design-virtual .egd-dock-menu :is(.egd-dock-menu-item, .egd-dock-menu-tool):focus-visible,
+:root.egd-design-virtual .egd-board-menu .egd-board-menu-item:focus-visible,
+:root.egd-design-virtual .egd-browser-menu .egd-browser-menu-item:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-board-notice button,
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-memory-evidence button {
+    transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-board-notice:not([hidden]),
+  :root.egd-design-virtual #egd-memory-evidence {
+    border-color: var(--egd-outline);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-board-notice button,
+  :root.egd-design-virtual #egd-memory-evidence > header > button[data-eg-memory="close"] {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual #egd-rail-search-results button.egd-rail-search-result.egd-rail-search-result-active,
+  :root.egd-design-virtual #egd-rail-search-results button.egd-rail-search-result.egd-rail-search-result-active:hover {
+    border-width: 2px;
+    border-color: var(--egd-primary);
+    background: var(--egd-surface-elevated);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-memory-evidence > header {
+    border-bottom-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body > section:not(:empty) ~ section:not(:empty):not([data-eg-memory="trace"]) {
+    border-top-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body > [data-eg-memory="trace"]:not(:empty),
+  :root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:disabled {
+    border-color: var(--egd-outline);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:not(:disabled) {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:is([data-eg-memory="speech-enable"], [data-eg-memory="topic-enable"], [data-eg-memory="bind"]):not(:disabled),
+  :root.egd-design-virtual #egd-memory-evidence .egd-codex-input-panel-body button:is([data-eg-memory="speech-enable"], [data-eg-memory="topic-enable"], [data-eg-memory="bind"]):hover:not(:disabled) {
+    border-color: var(--egd-primary);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+  }
+}
+/* EGD-DESIGN-V9-SURFACEDETAILS-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
