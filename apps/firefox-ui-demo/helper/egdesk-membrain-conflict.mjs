@@ -18,12 +18,38 @@ export const CONFLICT_CONFLICT = 'conflict'
 export const CONFLICT_MODES = Object.freeze([CONFLICT_REPLACE, CONFLICT_CONFLICT])
 export const CONFLICT_MAX_PRIORS = 3
 export const CONFLICT_VALUE_CHARS = 200
+export const CONFLICT_TARGET_PRIOR_PREFIX = 'prior_'
+export const CONFLICT_TARGET_ALL = 'all'
+export const CONFLICT_TARGET_NONE = 'none'
 export const CONFLICT_QUESTION = 'The Message states a value for a thing. The knowledge base already holds the earlier recorded value(s) listed below for the same thing. Does the Message replace the earlier value (the same property now has a newer value, so the earlier one is out of date), add to it (it is a further, separate fact that both stand), or conflict with it so that it cannot be decided from the Message and the record which one is right? Judge the meaning, not the wording.'
 export const CONFLICT_OPTIONS = Object.freeze({
   [CONFLICT_REPLACE]: 'The Message gives a newer value of the same property; the earlier value is out of date now.',
   [CONFLICT_ADD]: 'The Message states another fact about the thing; the earlier value still stands next to it.',
   [CONFLICT_CONFLICT]: 'The Message and the earlier value contradict each other and nothing in them shows which one is right.',
 })
+export const CONFLICT_TARGET_QUESTION = 'Multiple earlier recorded values are listed above for the same thing. If the Message replaces or conflicts with an earlier value, which listed earlier value(s) state the SAME property as the Message? Choose a single numbered value when only that one is about the same property and the other listed value(s) state separate properties that still stand; choose "all" only when every listed earlier value is about the same property; choose "none" when none of the listed earlier values is about the same property as the Message. Judge the meaning, not the wording.'
+export const CONFLICT_TARGET_ALL_DESC = 'The Message replaces or conflicts with ALL of the listed earlier values.'
+export const CONFLICT_TARGET_NONE_DESC = 'None of the listed earlier values is about the same property as the Message.'
+
+export function conflictTargetOptions(priors) {
+  return [
+    ...priors.map((item, index) => ({
+      value: `${CONFLICT_TARGET_PRIOR_PREFIX}${index + 1}`,
+      description: `The Message replaces or conflicts ONLY with earlier value #${index + 1} (${compactText(item.value, CONFLICT_VALUE_CHARS)}), while the other listed earlier value(s) state separate properties that still stand.`,
+    })),
+    { value: CONFLICT_TARGET_ALL, description: CONFLICT_TARGET_ALL_DESC },
+    { value: CONFLICT_TARGET_NONE, description: CONFLICT_TARGET_NONE_DESC },
+  ]
+}
+
+function resolveConflictTarget(priors, targetRead) {
+  if (!targetRead || targetRead.state !== 'accepted') return { resolved: false, priors }
+  if (targetRead.value === CONFLICT_TARGET_ALL) return { resolved: true, priors }
+  if (targetRead.value === CONFLICT_TARGET_NONE) return { resolved: true, priors: [] }
+  const index = priors.findIndex((_, i) => `${CONFLICT_TARGET_PRIOR_PREFIX}${i + 1}` === targetRead.value)
+  if (index >= 0) return { resolved: true, priors: [priors[index]] }
+  return { resolved: false, priors }
+}
 
 /**
  * priorFacts(graph, aboutId, scope) → [{ id, value, at, source, confirmedByPerson }] the current recorded values about the same thing and the same scope, oldest first.
@@ -54,23 +80,50 @@ export function conflictInput(message, priors) {
 /**
  * planConflict({ graph, aboutId, scope?, message, client, thresholds?, timeoutMs?, signal? })
  * → { mode: 'add'|'replace'|'conflict', priors, receipt? }
- * No earlier value of the same thing: 'add' and NO decision call. One choice question otherwise. A person-confirmed earlier value is never replaced: 'replace' becomes 'conflict'.
+ * No earlier value of the same thing: 'add' and NO decision call.
+ * One earlier value: one choice question ('membrain_fact_conflict'), byte-identical to before.
+ * Multiple earlier values: adds 'membrain_fact_conflict_target' in the same decide() call so only the matching earlier value(s) are replaced/conflicted;
+ * an unresolved target never bulk-supersedes ('replace' becomes 'conflict'), 'none' becomes 'add' with [], and person-confirmed checks run only on the matched prior(s).
  * An answer under the bar means it cannot be decided: 'conflict'. A missing or failed answer is not a judgment: 'add' (the record is written as it is without the flag).
  */
 export async function planConflict({ graph, aboutId, scope = null, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
   const priors = priorFacts(graph, aboutId, scope)
   if (!priors.length || !client) return { mode: CONFLICT_ADD, priors: [] }
   const thresholds = decisionThresholds(overrides)
+  const questions = [choiceQuestion('membrain_fact_conflict', CONFLICT_QUESTION, tableOptions(CONFLICT_OPTIONS))]
+  if (priors.length > 1) {
+    questions.push(choiceQuestion('membrain_fact_conflict_target', CONFLICT_TARGET_QUESTION, conflictTargetOptions(priors)))
+  }
   let result
-  try { result = await client.decide({ input: conflictInput(message, priors), questions: [choiceQuestion('membrain_fact_conflict', CONFLICT_QUESTION, tableOptions(CONFLICT_OPTIONS))], timeoutMs, signal }) }
+  try { result = await client.decide({ input: conflictInput(message, priors), questions, timeoutMs, signal }) }
   catch { return { mode: CONFLICT_ADD, priors: [], receipt: { useCase: 'membrain.conflict', state: 'unreachable' } } }
   const read = readChoice(result?.answers, 'membrain_fact_conflict', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
-  const receipt = { useCase: 'membrain.conflict', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
+  const targetRead = priors.length > 1
+    ? readChoice(result?.answers, 'membrain_fact_conflict_target', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
+    : null
+  const receipt = {
+    useCase: 'membrain.conflict',
+    usage: result?.usage,
+    value: read.value,
+    confidence: read.confidence,
+    state: read.state,
+    ...(targetRead ? { target: { value: targetRead.value, confidence: targetRead.confidence, state: targetRead.state } } : {}),
+  }
   if (read.state === 'unknown') return { mode: CONFLICT_ADD, priors: [], receipt }
-  if (read.state !== 'accepted') return { mode: CONFLICT_CONFLICT, priors, receipt }
+  if (read.state !== 'accepted') {
+    if (!targetRead) return { mode: CONFLICT_CONFLICT, priors, receipt }
+    const scoped = resolveConflictTarget(priors, targetRead)
+    if (scoped.resolved && !scoped.priors.length) return { mode: CONFLICT_ADD, priors: [], receipt }
+    return { mode: CONFLICT_CONFLICT, priors: scoped.priors, receipt }
+  }
   if (read.value === CONFLICT_ADD) return { mode: CONFLICT_ADD, priors: [], receipt }
-  if (read.value === CONFLICT_REPLACE) return { mode: priors.some(item => item.confirmedByPerson) ? CONFLICT_CONFLICT : CONFLICT_REPLACE, priors, receipt }
-  return { mode: CONFLICT_CONFLICT, priors, receipt }
+  const scoped = targetRead ? resolveConflictTarget(priors, targetRead) : { resolved: true, priors }
+  if (scoped.resolved && !scoped.priors.length) return { mode: CONFLICT_ADD, priors: [], receipt }
+  if (read.value === CONFLICT_REPLACE) {
+    if (!scoped.resolved) return { mode: CONFLICT_CONFLICT, priors: scoped.priors, receipt }
+    return { mode: scoped.priors.some(item => item.confirmedByPerson) ? CONFLICT_CONFLICT : CONFLICT_REPLACE, priors: scoped.priors, receipt }
+  }
+  return { mode: CONFLICT_CONFLICT, priors: scoped.priors, receipt }
 }
 
 /** The receipt line of a finished record, or null when the row has no conflict mark. */

@@ -27,6 +27,27 @@ test('superseded fact is left out, the replacing one stays', () => {
   assert.ok(!on.some(c => text(c).includes('32GB')))
 })
 
+test('scoped replace hides only the superseded fact while an unrelated sibling fact on the same thing stays visible', () => {
+  const g = graph({
+    nodes: [
+      fact('mb1', 'backup Sunday 03:00', { supersededBy: 'mb3', supersededAt: 't3' }),
+      fact('mb2', 'owner platform infra team'),
+      fact('mb3', 'backup daily 04:00'),
+    ],
+    edges: [edge('mb3', 'mb1', 'supersedes')],
+    log: [row('c1', 'mb1', 't1', AUTO), row('c2', 'mb2', 't2', AUTO), row('c3', 'mb3', 't3', AUTO)],
+  })
+  const view = conflictReadView(g)
+  assert.equal(view.hidden.has('mb1'), true)
+  assert.equal(view.hidden.has('mb2'), false)
+  assert.equal(view.hidden.has('mb3'), false)
+  assert.equal(view.notes.size, 0)
+  const on = candidatesFromOntologyGraph(g, { conflictRead: true })
+  assert.equal(ids(on).includes('ontology:mb1'), false)
+  assert.equal(ids(on).includes('ontology:mb2'), true)
+  assert.equal(ids(on).includes('ontology:mb3'), true)
+})
+
 test('person-confirmed fact is never hidden, even when it carries supersededBy', () => {
   const g = graph({ nodes: [fact('f1', 'memory 32GB', { supersededBy: 'f2' }), fact('f2', 'memory 64GB')],
     log: [row('c1', 'f1', '2026-01-01T00:00:00Z', { confirmationId: 'x' }), row('c2', 'f2', '2026-02-01T00:00:00Z', AUTO)] })

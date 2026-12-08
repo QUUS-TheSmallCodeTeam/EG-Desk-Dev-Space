@@ -162,6 +162,8 @@ test('while OpenAI answers, MemBrain plan-change, structure and create judgments
   assert.equal(judgmentKindOf({ questions: [{ name: 'plan_part' }] }), 'membrain_structure')
   assert.equal(judgmentKindOf({ questions: [{ name: 'replacement' }] }), 'membrain_structure')
   assert.equal(judgmentKindOf({ questions: [{ name: 'membrain_create_target' }] }), 'membrain_create')
+  assert.equal(judgmentKindOf({ questions: [{ name: 'membrain_fact_conflict' }, { name: 'membrain_fact_conflict_target' }] }), 'membrain_facts')
+  assert.equal(judgmentKindOf({ questions: [{ name: 'membrain_fact_conflict_target' }] }), 'membrain_facts')
   assert.equal(judgmentKindOf(predicateReq('sup_1')), null)
   assert.equal(providerRuns('gemini', 'membrain_plan'), true); assert.equal(providerRuns('openai', 'membrain_plan'), false); assert.equal(providerRuns('openai', null), true)
   const { other, client } = build([err('rate_limited')], [pred(0.99)])
