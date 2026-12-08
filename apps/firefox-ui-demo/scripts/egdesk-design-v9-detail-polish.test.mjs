@@ -1,7 +1,8 @@
-// Round z+ Z-DESIGN-B1-CSS detail polish invariants:
-// Verifies the four V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT)
-// inside EGD-DESIGN-VIRTUAL, all eight virtual-look invariants, WCAG contrast ratios
-// in light and dark schemes, high-contrast twin rules, and zero off-path CSS mutations.
+// Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS detail polish invariants:
+// Verifies the seven V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
+// CHATHEADERCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2) inside EGD-DESIGN-VIRTUAL, all eight
+// virtual-look invariants, WCAG contrast ratios in light and dark schemes, high-contrast
+// twin rules, and zero off-path CSS mutations.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -21,11 +22,14 @@ const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
 const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n');
 
 const BASE_COMMIT = '86421b9888be2c124013fe458cab06245e2bcc51';
+const V2_BASE_COMMIT = '847195b0b8343b9f407d7176e3571d393bca7921';
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
 const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const PREV_END = '/* EGD-DESIGN-V9-V3DURCLEANUP-END */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
-const BLOCK_NAMES = ['MEMOPOLISH', 'RAILCRAFT', 'SETTINGSUI', 'CHROMECRAFT'];
+const V1_BLOCK_NAMES = ['MEMOPOLISH', 'RAILCRAFT', 'SETTINGSUI', 'CHROMECRAFT'];
+const V2_BLOCK_NAMES = ['CHATHEADERCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
+const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 
@@ -172,7 +176,7 @@ function resolveVirtualProps(scheme) {
   return props;
 }
 
-test('1. Four V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
+test('1. Seven V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
   const lookBegin = css.indexOf(LOOK_BEGIN);
   const lookEnd = css.lastIndexOf(LOOK_END);
   const prevEnd = css.indexOf(PREV_END);
@@ -194,7 +198,7 @@ test('1. Four V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-
   assert.equal(stripped, '', 'only properly marked V9 blocks sit between V3DURCLEANUP-END and REVEAL-BEGIN');
 });
 
-test('2. All four blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
+test('2. All seven blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
   for (const name of BLOCK_NAMES) {
     const b = extractV9Block(name);
     const bare = stripComments(b.text);
@@ -489,7 +493,13 @@ test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 
       return resolved;
     };
     const paper = c('var(--egd-surface-elevated)');
+    const windowAlt = c('var(--egd-window-alt)');
+    const hover = c('var(--egd-hover)');
+    const primary = c('var(--egd-primary)');
+    const primaryContainer = c('var(--egd-primary-container)');
     const note = c('var(--egd-note)');
+    const noteSoft = compositeOver(c('var(--egd-note-soft)'), paper);
+    const warnInk = c('var(--egd-warning-ink)');
     const well = compositeOver(c('var(--egdv-well)'), paper);
     const muted = c('var(--egd-on-surface-variant)');
     const ink = c('var(--egd-on-surface)');
@@ -498,17 +508,28 @@ test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 
     const memoWell = compositeOver(c('color-mix(in srgb, var(--egd-surface-elevated) 36%, var(--egd-note))'), note);
     const disabledIconInk = c('color-mix(in srgb, var(--egd-on-surface) 35%, var(--egd-on-surface-variant))');
     const disabledIcon65 = compositeOver({ ...disabledIconInk, a: 0.65 }, paper);
+    const linkHoverBg = compositeOver(c('color-mix(in srgb, var(--egd-primary) 8%, var(--egd-surface-elevated))'), paper);
+    const returnHoverBg = compositeOver(c('color-mix(in srgb, var(--egd-primary) 18%, var(--egd-surface-elevated))'), paper);
 
-    assert.ok(contrastRatio(muted, well) >= 4.5, `${scheme} disabled button contrast >= 4.5`);
+    assert.ok(contrastRatio(muted, well) >= 4.5, `${scheme} disabled button & static ontology badge contrast >= 4.5`);
     assert.ok(contrastRatio(okInk, okBg) >= 4.5, `${scheme} inline ok feedback contrast >= 4.5`);
+    assert.ok(contrastRatio(warnInk, noteSoft) >= 4.5, `${scheme} inline warn feedback contrast >= 4.5`);
     assert.ok(contrastRatio(ink, memoWell) >= 4.5, `${scheme} memo paper-well ink contrast >= 4.5`);
     assert.ok(contrastRatio(muted, memoWell) >= 4.5, `${scheme} memo paper-well muted contrast >= 4.5`);
     assert.ok(contrastRatio(disabledIcon65, paper) >= 3.0, `${scheme} disabled dock/zoom icon contrast >= 3.0`);
+    assert.ok(contrastRatio(ink, paper) >= 4.5, `${scheme} ontology action button contrast >= 4.5`);
+    assert.ok(contrastRatio(ink, hover) >= 4.5, `${scheme} ontology action button hover contrast >= 4.5`);
+    assert.ok(contrastRatio(primary, primaryContainer) >= 4.5, `${scheme} ontology return/expanded button contrast >= 4.5`);
+    assert.ok(contrastRatio(ink, returnHoverBg) >= 4.5, `${scheme} ontology return hover contrast >= 4.5`);
+    assert.ok(contrastRatio(primary, windowAlt) >= 4.5, `${scheme} settings link on data row contrast >= 4.5`);
+    assert.ok(contrastRatio(primary, paper) >= 4.5, `${scheme} settings link on paper contrast >= 4.5`);
+    assert.ok(contrastRatio(primary, linkHoverBg) >= 4.5, `${scheme} settings link hover contrast >= 4.5`);
   }
 });
 
-test('8. Off-path byte-identity: stripping the 4 new V9 blocks yields exact baseline CSS (EGUARD-safe)', (t) => {
+test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1 and V2 baseline CSS byte-for-byte (EGUARD-safe)', (t) => {
   let baseCss;
+  let v2BaseCss = null;
   try {
     const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim();
     const rel = path.relative(repoRoot, path.join(appDir, CSS_REL));
@@ -518,6 +539,16 @@ test('8. Off-path byte-identity: stripping the 4 new V9 blocks yields exact base
       maxBuffer: 1 << 28,
       stdio: ['ignore', 'pipe', 'ignore'],
     }).replace(/\r\n/g, '\n');
+    try {
+      v2BaseCss = execFileSync('git', ['show', `${V2_BASE_COMMIT}:${rel}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).replace(/\r\n/g, '\n');
+    } catch {
+      v2BaseCss = null;
+    }
   } catch (error) {
     if (error?.code === 'EGUARD') {
       t.skip('git is blocked by the test guard');
@@ -527,10 +558,170 @@ test('8. Off-path byte-identity: stripping the 4 new V9 blocks yields exact base
     return;
   }
 
-  let stripped = css;
+  let strippedAll = css;
   for (const name of BLOCK_NAMES) {
     const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-    stripped = stripped.replace(re, '');
+    strippedAll = strippedAll.replace(re, '');
   }
-  assert.equal(stripped, baseCss, 'removing the 4 new V9 polish blocks reproduces baseline CSS byte for byte');
+  assert.equal(strippedAll, baseCss, 'removing all 7 V9 polish blocks reproduces V1 baseline CSS byte for byte');
+
+  if (v2BaseCss !== null) {
+    let strippedV2 = css;
+    for (const name of V2_BLOCK_NAMES) {
+      const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
+      strippedV2 = strippedV2.replace(re, '');
+    }
+    assert.equal(strippedV2, v2BaseCss, 'removing the 3 V2 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
+  }
+});
+
+test('9. V9-CHATHEADERCRAFT prevents Korean label clipping in 410px single-line chat headers with 0px overflow and HC parity', () => {
+  const rules = readCssRules(extractV9Block('CHATHEADERCRAFT').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
+
+  const chBase = declMap(findPlain((s) => s.includes('data-egd-chat-header-single-line="1"') && !s.includes('data-owned="none"') && s.endsWith('))')));
+  assert.equal(chBase['--egdv-ch1-pad-start'], '72px');
+  assert.equal(chBase['--egdv-ch1-pad-end'], '86px');
+
+  const chUnownedNoProc = declMap(findPlain((s) => s.includes('data-owned="none"') && s.includes(':not(:has(> .egd-chat-card-head .egd-proc-toolbar))')));
+  assert.equal(chUnownedNoProc['--egdv-ch1-pad-end'], '66px');
+
+  const chUnownedProc = declMap(findPlain((s) => s.includes('data-owned="none"') && s.endsWith(':has(> .egd-chat-card-head .egd-proc-toolbar)')));
+  assert.equal(chUnownedProc['--egdv-ch1-pad-end'], '100px');
+
+  const headerRule = findPlain((s) => s.endsWith('> .egd-chat-card-header'));
+  assert.ok(headerRule.selectors.some((s) => s.includes('#egd-canvas-layer') && s.includes('.egd-chat-card.egd-entity-active')),
+    'single-line header padding refinement matches #egd-canvas-layer active card specificity');
+  assert.equal(declMap(headerRule).padding, '0 8px');
+  assert.equal(declMap(headerRule).gap, '3px');
+
+  const btnSize = declMap(findPlain((s) => s.endsWith(':is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger)')));
+  assert.equal(btnSize.width, '24px');
+  assert.equal(btnSize.height, '24px');
+
+  const center = declMap(findPlain((s) => s.endsWith('.egd-codex-conversation-hud-center')));
+  assert.equal(center.flex, '1 1 64px');
+  assert.equal(center.gap, '3px');
+
+  const title = declMap(findPlain((s) => s.endsWith('.egd-codex-conversation-hud-title')));
+  assert.equal(title.flex, '1 1 80px');
+  assert.equal(title['min-width'], 'min(100%, 66px)');
+
+  const badges = declMap(findPlain((s) => s.endsWith('.egd-codex-conversation-hud-badges')));
+  assert.equal(badges.flex, '0 6 auto');
+  assert.equal(badges['min-width'], '0');
+
+  const badgesWithMemory = declMap(findPlain((s) => s.endsWith('.egd-codex-conversation-hud-badges:has(> button[data-eg-memory="open"])')));
+  assert.equal(badgesWithMemory['min-width'], 'min(100%, 50px)');
+
+  const memoryBtnRule = findPlain((s) => s.endsWith('> button[data-eg-memory="open"]'));
+  assert.equal(declMap(memoryBtnRule).flex, '0 0 auto');
+  assert.equal(declMap(memoryBtnRule)['white-space'], 'nowrap');
+
+  const engineChipRule = findPlain((s) => s.endsWith('> button.egd-codex-engine-chip'));
+  assert.equal(declMap(engineChipRule).flex, '0 1 auto');
+  assert.equal(declMap(engineChipRule)['min-width'], '0');
+  assert.equal(declMap(engineChipRule).gap, '2px');
+
+  const engineIconRule = findPlain((s) => s.includes('*|*.egd-codex-engine-chip-icon'));
+  assert.ok(engineIconRule, 'engine chip chevron icon uses SVG-safe universal namespace selector *|*.egd-codex-engine-chip-icon');
+
+  const hcRule = contrast.find((r) => r.selectors.some((s) => s.includes('button[data-eg-memory="open"]')));
+  assert.ok(hcRule && rules.indexOf(hcRule) > rules.indexOf(engineChipRule), 'high-contrast twin rule follows normal rules');
+  assert.equal(declMap(hcRule).color, 'var(--egd-on-surface)');
+});
+
+test('10. V9-ONTOLOGYCRAFT separates quiet static stat counters from tactile interactive action buttons in Ontology Map V2', () => {
+  const rules = readCssRules(extractV9Block('ONTOLOGYCRAFT').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const findPlain = (tail) => plain.find((r) => r.selectors.some((s) => s.endsWith(tail)));
+
+  const staticPill = declMap(findPlain('> span.egd-ontology-mapv2-pill'));
+  assert.equal(staticPill['border-color'], 'transparent');
+  assert.equal(staticPill.background, 'var(--egdv-well)');
+  assert.equal(staticPill.color, 'var(--egd-on-surface-variant)');
+  assert.equal(staticPill['font-weight'], '500');
+  assert.equal(staticPill['font-variant-numeric'], 'tabular-nums');
+
+  const separator = declMap(findPlain('> span.egd-ontology-mapv2-pill + button.egd-ontology-mapv2-pill-btn'));
+  assert.equal(separator['margin-inline-start'], '6px');
+
+  const actionBtnRule = findPlain('> button.egd-ontology-mapv2-pill-btn');
+  const actionBtn = declMap(actionBtnRule);
+  assert.equal(actionBtn['min-height'], '24px');
+  assert.equal(actionBtn.background, 'var(--egd-surface-elevated)');
+  assert.equal(actionBtn.color, 'var(--egd-on-surface)');
+  assert.equal(actionBtn['font-weight'], '600');
+
+  const actionHover = declMap(findPlain('> button.egd-ontology-mapv2-pill-btn:hover:not(:disabled)'));
+  assert.equal(actionHover.background, 'var(--egd-hover)');
+  assert.equal(actionHover['border-color'], 'var(--egd-primary)');
+
+  const returnBtnRule = findPlain('> button.egd-ontology-mapv2-pill-btn.egd-ontology-human-return-btn');
+  const returnBtn = declMap(returnBtnRule);
+  assert.equal(returnBtn.background, 'var(--egd-primary-container)');
+  assert.equal(returnBtn.color, 'var(--egd-primary)');
+
+  assert.ok(rules.some((r) => r.media.includes('(prefers-reduced-motion: no-preference)')
+    && r.selectors.some((s) => s.includes(':not([data-egd-motion="reduce"])') && s.endsWith('button.egd-ontology-mapv2-pill-btn'))),
+    'ontology action button transitions stay guarded by prefers-reduced-motion: no-preference and data-egd-motion');
+
+  const hcStatic = contrast.find((r) => r.selectors.some((s) => s.endsWith('> span.egd-ontology-mapv2-pill')));
+  const hcBtn = contrast.find((r) => r.selectors.some((s) => s.endsWith('> button.egd-ontology-mapv2-pill-btn')));
+  const hcReturn = contrast.find((r) => r.selectors.some((s) => s.endsWith('.egd-ontology-human-return-btn')));
+  assert.ok(hcStatic && hcBtn && hcReturn, 'high-contrast twin rules cover static pills, action buttons, and return button');
+  assert.equal(declMap(hcBtn)['box-shadow'], 'none');
+  assert.ok(compareSpecificity(selectorSpecificity(hcReturn.selectors[1]), selectorSpecificity(returnBtnRule.selectors[0])) >= 0,
+    'high-contrast return button specificity >= normal return button');
+});
+
+test('11. V9-SETTINGSPOLISH2 unifies Settings input focus rings, styles warn inline feedback, and adds Settings link affordance', () => {
+  const rules = readCssRules(extractV9Block('SETTINGSPOLISH2').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
+
+  const focusRule = findPlain((s) => s.includes('.egd-settings-decision-input:is(:focus, :focus-visible)'));
+  assert.ok(focusRule.selectors.some((s) => s.includes('.egd-settings-card :is(input, textarea, select):is(:focus, :focus-visible)')));
+  const focusDecls = declMap(focusRule);
+  assert.equal(focusDecls.outline, 'var(--egd-focus-outline)');
+  assert.equal(focusDecls['outline-offset'], 'var(--egd-focus-outline-offset)');
+  assert.equal(focusDecls['border-color'], 'var(--egd-focus-border)');
+
+  const warnRule = findPlain((s) => s.endsWith('.egd-settings-inline-feedback-warn'));
+  assert.ok(warnRule.selectors.some((s) => s.endsWith('.egd-settings-inline-feedback[data-tone="warn"]')));
+  const warnDecls = declMap(warnRule);
+  assert.equal(warnDecls.background, 'var(--egd-note-soft)');
+  assert.equal(warnDecls.color, 'var(--egd-warning-ink)');
+  assert.match(warnDecls['border-color'], /color-mix\(in srgb, var\(--egd-warning\)/);
+
+  const linkRule = findPlain((s) => s.endsWith('.egd-settings-card button.egd-settings-link'));
+  const linkDecls = declMap(linkRule);
+  assert.equal(linkDecls.color, 'var(--egd-primary)');
+  assert.equal(linkDecls['text-decoration'], 'underline');
+  assert.equal(linkDecls['text-underline-offset'], '3px');
+
+  const linkHover = declMap(findPlain((s) => s.endsWith('button.egd-settings-link:hover:not([disabled])')));
+  assert.match(linkHover.background, /color-mix\(in srgb, var\(--egd-primary\)/);
+  assert.equal(linkHover['text-decoration-color'], 'var(--egd-primary)');
+
+  const dataRowLink = declMap(findPlain((s) => s.endsWith('.egd-settings-data-row button.egd-settings-link')));
+  assert.equal(dataRowLink['margin-top'], '4px');
+
+  const errorLink = declMap(findPlain((s) => s.endsWith('.egd-settings-error-summary button.egd-settings-link')));
+  assert.equal(errorLink.color, 'var(--egd-danger-ink)');
+
+  const disabledLink = declMap(findPlain((s) => s.endsWith('button.egd-settings-link[disabled]')));
+  assert.equal(disabledLink['text-decoration'], 'none');
+
+  const hcFocus = contrast.find((r) => r.selectors.some((s) => s.includes('.egd-settings-decision-input:is(:focus, :focus-visible)')));
+  const hcWarn = contrast.find((r) => r.selectors.some((s) => s.endsWith('.egd-settings-inline-feedback-warn')));
+  const hcLink = contrast.find((r) => r.selectors.some((s) => s.includes('button.egd-settings-link:not([disabled])')));
+  assert.ok(hcFocus && hcWarn && hcLink, 'high-contrast twin rules cover input focus, warn badge, and settings links');
+  assert.equal(declMap(hcFocus)['box-shadow'], 'none');
+  assert.equal(declMap(hcWarn).color, 'var(--egd-on-surface)');
+  assert.equal(declMap(hcLink)['text-decoration-color'], 'currentColor');
 });
