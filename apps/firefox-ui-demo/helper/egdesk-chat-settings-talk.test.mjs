@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CHAT_SETTINGS_TALK_TEXT, askSettingsIntent, createSettingsTalk, stepEffort } from './egdesk-chat-settings-talk.mjs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
+import { CHAT_SETTINGS_TALK_TEXT, SETTINGS_QUESTION, askSettingsIntent, createSettingsTalk, stepEffort } from './egdesk-chat-settings-talk.mjs'
 import { createSettingsTalkController, settingsTalkRequest } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 
 // Flag EGDESK_CHAT_SETTINGS_BY_TALK. Fake decision client, no real model; made-up sentences.
@@ -133,5 +134,83 @@ test('screen controller: effort goes to the conversation of the turn, not the on
   const req = r => settingsTalkRequest({ run: r, messages: [{ role: 'user', text: 'x' }], engine: 'codex', effort: 'medium', levels: LEVELS })
   await c.ensure('A/1', req(run('A', '1')), 'threadA'); await c.ensure('B/1', req(run('B', '1')), 'threadB')
   assert.deepEqual(applied, [['threadA', 'high'], ['threadB', 'high']])
+})
+
+test('Z-TALK-REL-A: 4s timeout, abort/client guards, body spread block, engine/id validation, store fail-closed and idempotency', async t => {
+  // Non-function client.decide and pre-aborted / mid-flight aborted signals
+  assert.deepEqual(await askSettingsIntent({ ...body(), client: null }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await askSettingsIntent({ ...body(), client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await askSettingsIntent({ ...body(), client: { decide: 'nope' } }), { status: 'fallback', reason: 'not_configured' })
+  const preAborted = new AbortController(); preAborted.abort()
+  const abortCalls = []
+  assert.deepEqual(await askSettingsIntent({ ...body(), client: fake('more_careful', abortCalls), signal: preAborted.signal }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+  const midAbort = new AbortController()
+  assert.deepEqual(await askSettingsIntent({ ...body(), client: { decide: async () => { midAbort.abort(); throw new Error('aborted') } }, signal: midAbort.signal }), { status: 'fallback', reason: 'aborted' })
+
+  // engine: undefined / null must not pass ID regex via String(undefined)
+  const badEngineCalls = []
+  assert.deepEqual(await askSettingsIntent({ ...body({ engine: undefined }), client: fake('more_careful', badEngineCalls) }), { status: 'none', reason: 'invalid_input' })
+  assert.deepEqual(await askSettingsIntent({ ...body({ engine: null }), client: fake('more_careful', badEngineCalls) }), { status: 'none', reason: 'invalid_input' })
+  assert.equal(badEngineCalls.length, 0)
+
+  // Default FOREGROUND_DECISION_TIMEOUT_MS and raw HTTP ...body spread injection blocked
+  const calls = []
+  const talk = createSettingsTalk({ enabled: () => true, client: fake('more_careful', calls) })
+  const r = await talk.intent(body({ timeoutMs: 1, signal: preAborted.signal, client: fake('faster') }))
+  assert.equal(r.status, 'raise'); assert.equal(r.apply, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS)
+  assert.equal(calls[0].signal, undefined)
+
+  // Custom timeoutMs override
+  const customCalls = []
+  const customTalk = createSettingsTalk({ enabled: () => true, client: fake('faster', customCalls), timeoutMs: 2500 })
+  await customTalk.intent(body({ turn: { conversationId: 'c1', runId: 'r-custom' } }))
+  assert.equal(customCalls[0].timeoutMs, 2500)
+
+  // Invalid conversationId / runId (blank, NUL, oversized)
+  for (const badTurn of [{ conversationId: '  ', runId: 'r1' }, { conversationId: 'c1', runId: '' }, { conversationId: 'c1\0x', runId: 'r1' }, { conversationId: 'c1', runId: 'r'.repeat(513) }]) {
+    assert.deepEqual(await talk.intent(body({ turn: badTurn })), { status: 'none', reason: 'invalid_input' })
+  }
+
+  // Store injected: listSettingsTalk throw fails closed with 0 model calls
+  const failReadCalls = []
+  const failRead = createSettingsTalk({ enabled: () => true, client: fake('more_careful', failReadCalls), store: { listSettingsTalk: () => { throw new Error('db') }, recordSettingsTalk: () => ({ inserted: true }) } })
+  assert.deepEqual(await failRead.intent(body()), { status: 'none' })
+  assert.equal(failReadCalls.length, 0)
+
+  // Store injected: recordSettingsTalk null or throw returns not_stored and clears seen so retry succeeds
+  let writeMode = 'null'
+  const retryCalls = []
+  const retryStore = {
+    listSettingsTalk: () => [],
+    recordSettingsTalk: () => {
+      if (writeMode === 'null') return null
+      if (writeMode === 'throw') throw new Error('sqlite busy')
+      if (writeMode === 'dup') return { runId: 'r1', effort: 'high', text: CHAT_SETTINGS_TALK_TEXT.more, inserted: false }
+      return { runId: 'r1', effort: 'high', text: CHAT_SETTINGS_TALK_TEXT.more, inserted: true }
+    },
+  }
+  const retryTalk = createSettingsTalk({ enabled: () => true, client: fake('more_careful', retryCalls), store: retryStore })
+  assert.deepEqual(await retryTalk.intent(body()), { status: 'none', reason: 'not_stored' })
+  writeMode = 'throw'
+  assert.deepEqual(await retryTalk.intent(body()), { status: 'none', reason: 'not_stored' })
+  writeMode = 'dup'
+  const dup = await retryTalk.intent(body())
+  assert.equal(dup.status, 'raise'); assert.equal(dup.apply, false)
+  assert.equal(retryCalls.length, 3)
+
+  // Empty answerId '' is normalized to null so real openChatStore persists cleanly
+  const h = storeFor(t)
+  bindNative(h.store, 'th-empty', 'c-empty')
+  const storeTalk = createSettingsTalk({ enabled: () => true, client: fake('more_careful'), store: () => h.store })
+  const saved = await storeTalk.intent(body({ turn: { conversationId: 'c-empty', runId: 'r-empty', answerId: '' } }))
+  assert.equal(saved.status, 'raise'); assert.equal(saved.apply, true)
+  assert.deepEqual(h.store.listSettingsTalk('c-empty'), [{ runId: 'r-empty', answerId: null, effort: 'high', text: CHAT_SETTINGS_TALK_TEXT.more }])
+
+  // Prompt excludes pure negation and quoting
+  assert.match(SETTINGS_QUESTION, /pure negation/i)
+  assert.match(SETTINGS_QUESTION, /quoting/i)
 })
 function listSettingsReceiptsOf(store, id) { return store.listSettingsTalk(id) }

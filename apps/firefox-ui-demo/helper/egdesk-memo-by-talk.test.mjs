@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync, rmSync } from 'node:fs'
 import { Readable } from 'node:stream'
-import { MEMO_BY_TALK_TEXT, askMemoByTalk, createMemoByTalk, memoUndoable } from './egdesk-memo-by-talk.mjs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
+import { MEMO_BY_TALK_TEXT, MEMO_QUESTION, askMemoByTalk, createMemoByTalk, memoUndoable } from './egdesk-memo-by-talk.mjs'
 import { createMemoByTalkController, memoTalkAnswer, memoTalkBefore, memoTalkEnabled, memoTalkRequest, memoTalkTarget, memoTalkText } from '../overlay/resources/EGDeskMemoByTalk.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
@@ -246,4 +247,44 @@ test('off identity: every base line of the touched helpers is still present; add
   for (const file of ['helper/egdesk-memo-by-talk.mjs', 'overlay/resources/EGDeskMemoByTalk.sys.mjs']) {
     assert.doesNotMatch(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'), /\u2014|\/Users\/|@[a-z0-9-]+\.(com|io|cloud)/)
   }
+})
+
+test('Z-TALK-REL-A: 4s timeout, abort/client guards, empty answerId normalization, inserted:false, prompt guards', async t => {
+  // Non-function client.decide and signal?.aborted guards
+  assert.deepEqual(await ask({ client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await ask({ client: { decide: 'bad' } }), { status: 'fallback', reason: 'not_configured' })
+  const preAborted = new AbortController(); preAborted.abort()
+  const abortCalls = []
+  assert.deepEqual(await ask({ client: fake('words', abortCalls), signal: preAborted.signal }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+  const midAbort = new AbortController()
+  assert.deepEqual(await ask({ client: { decide: async () => { midAbort.abort(); throw new Error('aborted') } }, signal: midAbort.signal }), { status: 'fallback', reason: 'aborted' })
+
+  // Default FOREGROUND_DECISION_TIMEOUT_MS + empty answerId '' normalized to null in real openChatStore
+  const h = storeFor(t)
+  h.store.createConversation({ clientThreadId: 'dm-empty', title: 't', createdAt: 1 })
+  say(h.store, 'dm-empty')
+  const calls = []
+  const talk = createMemoByTalk({ enabled: () => true, client: fake('words', calls), store: () => h.store })
+  const saved = await talk.intent(body('r-empty', { clientThreadId: 'dm-empty', turn: { conversationId: 'c1', runId: 'r-empty', answerId: '' } }))
+  assert.equal(saved.status, 'create'); assert.equal(saved.apply, true)
+  assert.equal(calls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS)
+  assert.equal(h.store.listMemoTalk('dm-empty')[0].answerId, null)
+
+  // saved.inserted === false -> apply: false
+  const dupTalk = createMemoByTalk({
+    enabled: () => true,
+    client: fake('words'),
+    store: {
+      listMemoTalk: () => [],
+      recordMemoTalk: () => ({ runId: 'r-dup', action: 'create', memoId: 'memo-r-dup', text: MEMO_BY_TALK_TEXT.created, inserted: false }),
+    },
+  })
+  const dup = await dupTalk.intent(body('r-dup'))
+  assert.equal(dup.status, 'create'); assert.equal(dup.apply, false)
+
+  // Prompt covers pure negation, quoting, and non-memo undo crosstalk
+  assert.match(MEMO_QUESTION, /pure negations/i)
+  assert.match(MEMO_QUESTION, /quoting/i)
+  assert.match(MEMO_QUESTION, /undoing something else/i)
 })
