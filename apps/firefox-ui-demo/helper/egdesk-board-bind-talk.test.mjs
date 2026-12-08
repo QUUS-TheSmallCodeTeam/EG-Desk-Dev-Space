@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, rmSync } from 'node:fs'
-import { BOARD_BIND_TALK_TEXT, askBoardBind, bindCandidates, createBoardBindTalk, undoable } from './egdesk-board-bind-talk.mjs'
+import { BIND_NONE, BIND_QUESTION, BOARD_BIND_TALK_TEXT, askBoardBind, bindCandidates, createBoardBindTalk, undoable } from './egdesk-board-bind-talk.mjs'
 import { createBoardBindTalkController, boardBindHeadName, boardBindTalkEnabled, boardBindTalkRequest } from '../overlay/resources/EGDeskBoardThread.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
@@ -190,4 +190,55 @@ test('round o FIXREADY: the Board chip and menu hide only while the bridge repor
   assert.match(surface, /boardBindTalkUi: typeof BoardThread !== 'undefined' && typeof BoardThread\.boardBindTalkEnabled === 'function' && BoardThread\.boardBindTalkEnabled\(bridgeState\)/)
   const server = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(server, /\.\.\.\(boardBindTalk && decisionUsable\(\) \? \{ boardBindByTalk: true \} : \{\}\),/)
+})
+
+test('Z-BB-MS-tune: question and choice descriptions explicitly exclude Board open/view/switch and Board lifecycle actions while keeping model-only routing', async () => {
+  const answerNoneAt = BIND_QUESTION.indexOf('Answer none when')
+  assert.ok(answerNoneAt >= 0, 'Answer none when clause present')
+  const answerNoneClause = BIND_QUESTION.slice(answerNoneAt)
+  for (const exclusion of [
+    'opening, switching the screen to, or viewing a Board',
+    'creating, renaming, closing, or deleting a Board',
+    'a question about a Board',
+    'work to do on a Board',
+    'moving cards or content between Boards',
+  ]) {
+    assert.ok(answerNoneClause.includes(exclusion), `BIND_QUESTION Answer none clause excludes: ${exclusion}`)
+  }
+
+  const crossBoards = [{ id: 'b-dev', title: '개발 보드' }, { id: 'b-logi', title: '물류 보드' }]
+  const openCalls = []
+  const openRes = await askBoardBind({
+    message: '물류 보드 열어줘',
+    boards: crossBoards,
+    currentBoardId: 'b-dev',
+    client: fake(BIND_NONE, openCalls),
+  })
+  assert.equal(openRes.status, 'none')
+  assert.equal(openRes.boardId, undefined)
+  assert.equal(openCalls.length, 1, 'decision model is still asked directly with no keyword/regex short-circuit')
+  const sentQuestion = openCalls[0].questions[0]
+  assert.equal(sentQuestion.instructions, BIND_QUESTION)
+  const to2 = sentQuestion.choices.find(c => c.value === 'to_2')
+  const noneChoice = sentQuestion.choices.find(c => c.value === BIND_NONE)
+  assert.ok(to2?.description.includes('connect, bind, or change this conversation\'s link to Board 2'))
+  assert.ok(to2?.description.includes('not to open, view, or switch the screen to that Board'))
+  assert.ok(noneChoice?.description.includes('opening, switching the screen to, or viewing a Board'))
+  assert.ok(noneChoice?.description.includes('creating, renaming, closing, or deleting a Board'))
+
+  // Genuine conversation-Board connection changes keep routing cleanly through the model
+  const bindDev = await askBoardBind({ message: '이 대화 개발 보드에 연결해줘', boards: crossBoards, currentBoardId: 'b-logi', client: fake('to_1') })
+  assert.equal(bindDev.status, 'bind'); assert.equal(bindDev.boardId, 'b-dev')
+  const bindLogi = await askBoardBind({ message: '이 대화 물류 보드에 연결해줘', boards: crossBoards, currentBoardId: 'b-dev', client: fake('to_2') })
+  assert.equal(bindLogi.status, 'bind'); assert.equal(bindLogi.boardId, 'b-logi')
+  const cut = await askBoardBind({ message: '이 대화 보드 연결 끊어줘', boards: crossBoards, currentBoardId: 'b-logi', client: fake('disconnect') })
+  assert.equal(cut.status, 'clear'); assert.equal(cut.boardId, null)
+  const undo = await askBoardBind({
+    message: '방금 보드 연결 되돌려줘',
+    boards: crossBoards,
+    currentBoardId: 'b-logi',
+    last: { action: 'bind', boardId: 'b-logi', prevBoardId: 'b-dev', turnsSince: 1 },
+    client: fake('undo'),
+  })
+  assert.equal(undo.status, 'undo'); assert.equal(undo.boardId, 'b-dev')
 })

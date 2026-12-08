@@ -13,7 +13,7 @@ export const MEMORY_SHOW_TALK_TEXT = Object.freeze({ receipt: null })
 
 export const SHOW_MAX_CONCEPTS = 40
 export const SHOW_TITLE_CHARS = 80
-export const MEMORY_SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person what is remembered about one of the listed concepts, that is, to look at the record of that thing in the memory map (answer concept_N with that concept\'s number)? Answer none when the Message is about anything else, including a plain question that only wants an answer in words, a request to remember, change or forget something, showing a card or a Board, and when it does not make clear which listed concept it means. Concepts are given only so you know what exists.'
+export const MEMORY_SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person what is remembered about one of the listed concepts, that is, to open or look at the record of that thing in the memory map (answer concept_N with that concept\'s number)? Answer none when the Message is about anything else, including arranging or laying out a remembered thing on the Desk as a visual flow diagram or timeline, a plain question that only wants an answer in words, a request to remember, change or forget something, showing a card or a Board, and when it does not make clear which listed concept it means. Concepts are given only so you know what exists.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, SHOW_TITLE_CHARS)
@@ -46,8 +46,8 @@ export function memoryShowInput({ message, concepts } = {}) {
 }
 
 const questionFor = concepts => choiceQuestion('memory_show_pick', MEMORY_SHOW_QUESTION, [
-  ...concepts.map((item, i) => ({ value: `concept_${i + 1}`, description: `The Message asks to see what is remembered about concept ${i + 1}.` })),
-  { value: 'none', description: 'The Message asks to see what is remembered about no listed concept.' },
+  ...concepts.map((item, i) => ({ value: `concept_${i + 1}`, description: `The Message asks to see what is remembered about concept ${i + 1} in the memory map (not to arrange or lay it out on the Desk as a visual flow diagram or timeline).` })),
+  { value: 'none', description: 'The Message does not ask to open or view a listed concept\'s record in the memory map (including requests to arrange or lay out a remembered thing on the Desk as a visual flow diagram or timeline, plain questions, memory edits, showing a card or Board, or unclear targets).' },
 ])
 
 /**

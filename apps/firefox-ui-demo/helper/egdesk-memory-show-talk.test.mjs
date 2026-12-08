@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { MEMORY_SHOW_TALK_TEXT, SHOW_MAX_CONCEPTS, askMemoryShow, createMemoryShowTalk, memoryShowConcepts } from './egdesk-memory-show-talk.mjs'
+import { MEMORY_SHOW_QUESTION, MEMORY_SHOW_TALK_TEXT, SHOW_MAX_CONCEPTS, askMemoryShow, createMemoryShowTalk, memoryShowConcepts } from './egdesk-memory-show-talk.mjs'
 import { memoryShowEnabled, memoryShowRequest, createMemoryShowTalkController } from '../overlay/resources/EGDeskMemoryShowTalk.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
 import { talkRequestsNote, TALK_NOTE_MEMSHOW, TALK_NOTE_HEAD, TALK_NOTE_TAIL, TALK_NOTE_SHOW } from './egdesk-talk-note.mjs'
@@ -115,4 +115,47 @@ test('wiring (static): flag read by the bridge, capability only while decisions 
   assert.ok(bridge.includes('createMemoryShowTalk({ ...qaTalkOpt, enabled: () => memoryShowOn() && decisionUsable(),'))
   const http = readFileSync(new URL('./egdesk-ontology-http.mjs', import.meta.url), 'utf8')
   assert.ok(http.includes("} else if (memoryShowTalk && req.method === 'POST' && url.pathname === '/ontology/memory-show-intent' && !url.search) {"))
+})
+
+test('Z-BB-MS-tune: question and choice descriptions explicitly exclude Desk flow-diagram/timeline layout (bidirectional mutual exclusion with memory-flow) while keeping model-only routing', async () => {
+  const answerNoneAt = MEMORY_SHOW_QUESTION.indexOf('Answer none when')
+  assert.ok(answerNoneAt >= 0, 'Answer none when clause present')
+  const answerNoneClause = MEMORY_SHOW_QUESTION.slice(answerNoneAt)
+  for (const exclusion of [
+    'arranging or laying out a remembered thing on the Desk as a visual flow diagram or timeline',
+    'a plain question that only wants an answer in words',
+    'a request to remember, change or forget something',
+    'showing a card or a Board',
+  ]) {
+    assert.ok(answerNoneClause.includes(exclusion), `MEMORY_SHOW_QUESTION Answer none clause excludes: ${exclusion}`)
+  }
+
+  // Bidirectional symmetry with sibling memory-flow route
+  const flowSource = readFileSync(new URL('./egdesk-memory-flow-talk.mjs', import.meta.url), 'utf8')
+  assert.ok(flowSource.includes('Just opening the memory map'), 'memory-flow excludes opening the memory map')
+
+  const flowCalls = []
+  const flowRes = await askMemoryShow({
+    message: '회사 서버 기억을 흐름도로 정리해서 보여줘',
+    graph: GRAPH,
+    client: fake('none', flowCalls),
+  })
+  assert.equal(flowRes.status, 'none')
+  assert.equal(flowRes.conceptId, undefined)
+  assert.equal(flowCalls.length, 1, 'decision model is still asked directly with no keyword/regex short-circuit')
+  const sentQuestion = flowCalls[0].questions[0]
+  assert.equal(sentQuestion.instructions, MEMORY_SHOW_QUESTION)
+  const conceptChoice = sentQuestion.choices.find(c => c.value === 'concept_1')
+  const noneChoice = sentQuestion.choices.find(c => c.value === 'none')
+  assert.ok(conceptChoice?.description.includes('not to arrange or lay it out on the Desk as a visual flow diagram or timeline'))
+  assert.ok(noneChoice?.description.includes('arranging or laying out a remembered thing on the Desk as a visual flow diagram or timeline') || noneChoice?.description.includes('arrange or lay out a remembered thing on the Desk as a visual flow diagram or timeline'))
+
+  // Genuine memory-show requests keep routing cleanly through the model
+  for (const msg of ['회사 서버에 대해 기억하고 있는 거 보여줘', '회사 서버 기억 지도 열어줘']) {
+    const calls = []
+    const res = await askMemoryShow({ message: msg, graph: GRAPH, client: fake('concept_1', calls) })
+    assert.equal(res.status, 'show')
+    assert.equal(res.conceptId, 'company-server')
+    assert.equal(calls.length, 1)
+  }
 })

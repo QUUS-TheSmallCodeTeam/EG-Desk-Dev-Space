@@ -20,7 +20,7 @@ export const BIND_TITLE_CHARS = 80
 export const BIND_DISCONNECT = 'disconnect'
 export const BIND_UNDO = 'undo'
 export const BIND_NONE = 'none'
-export const BIND_QUESTION = 'Does the Message ask the assistant to change WHICH BOARD this conversation is connected to: to connect or move this conversation to one of the listed Boards (answer to_N with that Board\'s number), to disconnect it from its Board (disconnect), or to take back the last such connection change (undo)? Answer none when the Message is about anything else, including a question about a Board, work to do on a Board, or moving cards or content between Boards. Boards and the current connection are given only so you know what exists.'
+export const BIND_QUESTION = 'Does the Message explicitly ask the assistant to change WHICH BOARD this conversation is connected to: to connect, bind, or move this conversation\'s Board link to one of the listed Boards (answer to_N with that Board\'s number), to disconnect this conversation from its Board (disconnect), or to take back the last such conversation-Board connection change (undo)? Answer none when the Message is about anything else, including opening, switching the screen to, or viewing a Board, creating, renaming, closing, or deleting a Board, a question about a Board, work to do on a Board, or moving cards or content between Boards. Boards and the current connection are given only so you know what exists.'
 
 const boardIdOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, BIND_TITLE_CHARS)
@@ -47,10 +47,10 @@ export function bindInput({ message, boards, currentBoardId = null } = {}) {
 }
 
 const optionsFor = boards => [
-  ...boards.map((board, i) => ({ value: `to_${i + 1}`, description: `The Message asks to connect or move this conversation to Board ${i + 1}.` })),
+  ...boards.map((board, i) => ({ value: `to_${i + 1}`, description: `The Message explicitly asks to connect, bind, or change this conversation's link to Board ${i + 1} (not to open, view, or switch the screen to that Board).` })),
   { value: BIND_DISCONNECT, description: 'The Message asks to disconnect this conversation from its Board.' },
   { value: BIND_UNDO, description: 'The Message asks to take back the last change of this conversation\'s Board connection.' },
-  { value: BIND_NONE, description: 'The Message is about something else.' },
+  { value: BIND_NONE, description: 'The Message is about something else, including opening, switching the screen to, or viewing a Board, creating, renaming, closing, or deleting a Board, or work on cards or content.' },
 ]
 
 /** Is the last talk-made change still open to undo: a change (not an undo) within BIND_UNDO_TURNS human messages whose Board is still the connected one. */
