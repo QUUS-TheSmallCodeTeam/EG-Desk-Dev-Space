@@ -1827,6 +1827,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),
         // Z-S5 (EGDESK_CALM_CONTENT_SURFACE, default off): removes residual backdrop-filter blur and frosted translucency on the open HUD drawer, modals, and content-layer panels.
         ...(process.env.EGDESK_CALM_CONTENT_SURFACE === 'on' ? { calmContentSurface: true } : {}),
+        // Z-S7 (EGDESK_CHAT_HEADER_SINGLE_LINE, default off): simplifies Canvas Chat card dual header chrome into a single row while preserving Browser card 2-line (title + URL) header.
+        ...(process.env.EGDESK_CHAT_HEADER_SINGLE_LINE === 'on' ? { chatHeaderSingleLine: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

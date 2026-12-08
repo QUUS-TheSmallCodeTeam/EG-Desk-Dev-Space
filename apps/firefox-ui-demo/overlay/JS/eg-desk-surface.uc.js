@@ -27993,6 +27993,65 @@
     return on || state.codex?.calmContentSurfaceUi !== undefined ? { calmContentSurfaceUi: on } : {};
   }
   // EGD-DESIGN-V9-CALMSURFACE-JS-END
+  // EGD-DESIGN-V9-CHATSINGLEHEAD-JS-BEGIN (Z-S7, G2-05; flag EGDESK_CHAT_HEADER_SINGLE_LINE, capability chatHeaderSingleLine, default off):
+  // Toggles document.documentElement.dataset.egdChatHeaderSingleLine = '1' while chatHeaderSingleLine === true
+  // and the canonical virtual look is on, enabling the EGD-DESIGN-V9-CHATSINGLEHEAD CSS block that unifies
+  // Canvas Chat card dual header chrome into a single row without touching Browser card 2-line headers.
+  // chatHeaderSingleLineEverActive guarantees zero DOM writes when the flag is off.
+  const CHAT_HEADER_SINGLE_LINE_ROOT_ATTR = 'data-egd-chat-header-single-line';
+  let chatHeaderSingleLineCap = false;
+  let chatHeaderSingleLineEverActive = false;
+
+  function chatHeaderSingleLineEnabled(bridgeState) {
+    return bridgeState?.capabilities?.chatHeaderSingleLine === true;
+  }
+  function chatHeaderSingleLineReadLook() {
+    try {
+      return typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    } catch {
+      return false;
+    }
+  }
+  function chatHeaderSingleLineOn() {
+    if (!chatHeaderSingleLineCap) return false;
+    return chatHeaderSingleLineReadLook();
+  }
+  function syncChatHeaderSingleLineActive() {
+    const active = chatHeaderSingleLineOn();
+    if (!active && !chatHeaderSingleLineEverActive) return active;
+    const root = document?.documentElement;
+    if (!root) return active;
+    try {
+      if (active) {
+        chatHeaderSingleLineEverActive = true;
+        if (root.dataset && root.dataset.egdChatHeaderSingleLine !== '1') {
+          root.dataset.egdChatHeaderSingleLine = '1';
+        }
+        if (root.getAttribute?.(CHAT_HEADER_SINGLE_LINE_ROOT_ATTR) !== '1') {
+          root.setAttribute?.(CHAT_HEADER_SINGLE_LINE_ROOT_ATTR, '1');
+        }
+      } else {
+        if (root.dataset && 'egdChatHeaderSingleLine' in root.dataset) {
+          delete root.dataset.egdChatHeaderSingleLine;
+        }
+        if (root.hasAttribute?.(CHAT_HEADER_SINGLE_LINE_ROOT_ATTR)) {
+          root.removeAttribute?.(CHAT_HEADER_SINGLE_LINE_ROOT_ATTR);
+        }
+        chatHeaderSingleLineEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+  function bridgeChatHeaderSingleLineField(bridgeState) {
+    const on = chatHeaderSingleLineEnabled(bridgeState);
+    const prev = chatHeaderSingleLineCap;
+    chatHeaderSingleLineCap = on;
+    if (on || prev || chatHeaderSingleLineEverActive) {
+      syncChatHeaderSingleLineActive();
+    }
+    return on || state.codex?.chatHeaderSingleLineUi !== undefined ? { chatHeaderSingleLineUi: on } : {};
+  }
+  // EGD-DESIGN-V9-CHATSINGLEHEAD-JS-END
   // EGD-DESIGN-V9-MEMOBYTALK-JS-BEGIN (round p lane MEMOBYTALK, flag EGDESK_MEMO_BY_TALK, capability memoByTalk, default off): in a DM the person asks to keep something as a memo
   // ("방금 답 메모로 남겨줘"). After the answer the bridge's decision model says which text (the person's words, or the answer just given; the text itself never leaves the device),
   // and this section makes the memo through spawnMemoCard (the function the person's own 'new memo' uses), at the new-card spot beside the Chat card, with one quiet receipt line
@@ -33296,6 +33355,7 @@
           ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
           ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
+          ...(typeof bridgeChatHeaderSingleLineField === 'function' ? bridgeChatHeaderSingleLineField(bridgeState) : {}), // EGDESK_CHAT_HEADER_SINGLE_LINE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -35906,6 +35966,7 @@
           ...(typeof bridgePerfBoardScaleField === 'function' ? bridgePerfBoardScaleField(bridgeState) : {}), // EGDESK_PERF_BOARD_SCALE (default off): no key
           ...(typeof bridgeIdleQuietPollingField === 'function' ? bridgeIdleQuietPollingField(bridgeState) : {}), // EGDESK_IDLE_QUIET_POLLING (default on): no key
           ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
+          ...(typeof bridgeChatHeaderSingleLineField === 'function' ? bridgeChatHeaderSingleLineField(bridgeState) : {}), // EGDESK_CHAT_HEADER_SINGLE_LINE (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key

@@ -86,6 +86,7 @@ P1~P9는 기본, P10~P14는 시각적 상호작용, P15~P16은 기억과 온톨�
 ### P5. 내용이 주인공이고 크롬은 물러난다 (단 hover-only 남용 금지)
 - 화면에서 뜻하는 것: 제목, 본문, 웹페이지가 가장 크고 선명하다. 모든 컨트롤을 같은 중요도로 늘어놓지 않는다. 쉬는 카드의 크롬은 옅어지고, 중복 컨트롤은 한쪽만 남긴다. 구조는 보이는 게 아니라 느껴져야 한다(테두리와 구분선 수를 줄이고 대비를 낮춘다). 단 크롬을 전부 hover에서만 보이게 하지 않는다. 컨트롤 자리는 고정해 두고 불투명도만 바꾼다. 레이아웃이 움직이면 불안정하다.
 - 하지 마라(모양 규칙, 2026-12-02): 캡슐과 테두리 상자는 누를 수 있는 것과 실제 상태에만 쓴다. 누를 수 없는 라벨은 상자가 아니라 글자 굵기와 색으로 구분한다. 출처: gemini-frontend-design 검토(`docs/references/reference-adoption-map.md` 2026-12-02 절).
+- 카드 머리 1줄화 예외(2026-12-08): 단, 브라우저 카드는 도메인·보안 확인(P7)을 위해 제목+URL 2줄을 예외 허용하며 대화 카드 1줄화는 `EGDESK_CHAT_HEADER_SINGLE_LINE`(기본 꺼짐) 뒤 구현한다.
 - 근거: G L36-37 "quiet 32px secondary strip", G L143 "Do not make every control look equally important.". VP L54 "four quiet rings". Linear(2026-03-12) https://linear.app/now/behind-the-latest-design-refresh : "얻지 않은 주목을 다투지 마라", 구조는 느껴지게. Figma UI3(2024-06-26) https://www.figma.com/blog/behind-our-redesign-ui3 : hover 전용 극단 미니멀은 불안정해 폐기. Dia(2025-06-17) https://browsercompany.substack.com/p/the-strategy-behind-dias-design : 의도가 보일 때만 아이콘, 한 작업에 한 길. IDEO(2025-10-21) https://edges.ideo.com/posts/the-ambient-revolution-why-calm-technology-matters-more-in-the-age-of-ai : calm은 invisible이 아니다.
 
 ### P6. 카드는 공간의 물체다 (내용 층 유리 금지, 깊이는 위계에만)
