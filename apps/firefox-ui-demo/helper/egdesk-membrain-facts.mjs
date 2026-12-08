@@ -45,9 +45,9 @@ export const MEMBRAIN_NEW_THING_TEXT = Object.freeze({
 export const MEMBRAIN_PREV_TEXT = Object.freeze({
   confirm: (title, said) => `"${title}"에 앞 답의 이 내용을 붙여 기록할까요? "${said}"`,
 })
-export const NEW_THING_QUESTION = 'Is the stated fact about a thing that really exists in the person\'s own work or life (their company\'s customer or supplier, a person they deal with, a piece of equipment, an account, a document), or is it general knowledge, a thing of someone else, or only a what-if? Judge the thing the fact is about, not the wording.'
+export const NEW_THING_QUESTION = 'Is the stated fact about a thing that really exists in the person\'s own work or life (their company\'s customer or supplier, a person they deal with, a piece of equipment, an account, a document, or a software project, app, service, server, database, or system they build or run), or is it general knowledge, a thing of someone else, or only a what-if? Judge the thing the fact is about, not the wording.'
 export const NEW_THING_KINDS = Object.freeze({
-  real: 'The fact is about one specific thing that exists in the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document and the like.',
+  real: 'The fact is about one specific thing that exists in the person\'s own work or life: a company they deal with, a person, a piece of equipment, an account, a document, a software project, app, service, server, database, or system and the like.',
   other: 'The fact is general knowledge or about the world in general, about a thing of someone else that is no part of the person\'s own work, or it is an assumption or a what-if.',
 })
 // Round m (L200, flag EGDESK_MEMBRAIN_GUIDE, default off; needs the facts flag; words not approved yet, collected here only): a person also leaves a guideline (a rule, a way of working, a guide, background
@@ -103,15 +103,17 @@ export const FACT_KINDS_STATE_CHANGE_NEW = Object.freeze({
   other: 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, replacing, adding, or removing components of a thing or describing a full composition or plan of its parts (not a location, status, or value update), or general talk.',
 })
 export const FACT_TARGET_STATE_SUBJECT = ' However, when the message moves a thing or changes the thing\'s own physical location, placement, or status rather than a part\'s value, choose that thing itself (the subject, for example the server), not the destination or place it was moved to.'
-// Round z (Z-MB-FACT-fix / Z-MB2-fix): non-numeric lasting facts (operating schedule or cadence, policy or rule, owner,
-// responsible team or department, affiliation, role, or relation) and corrections/updates to them are facts too.
-// Model-facing English only; off/non-conflict paths keep FACT_KINDS, FACT_KINDS_CHANGE, target, and multi-thing prompts byte-identical.
-export const FACT_KIND_FACT_BROAD = ' This also includes lasting non-numeric facts such as an operating schedule or cadence, policy or rule, owner, responsible team or department, affiliation, role, or relation.'
-export const FACT_KIND_CHANGED_BROAD = ' This also includes changing or correcting an operating schedule or cadence, policy or rule, owner, responsible team or department, affiliation, role, or relation.'
-export const FACT_KIND_OTHER_BROAD_LISTED = 'Anything else: a question, an assumption or what-if, a request, something about another person or company, replacing, adding, or removing components of a thing or describing a full composition or plan of its parts (not a lasting fact, operating schedule, rule, owner, responsible team or department, role, relation, location, status, or value update), or general talk.'
-export const FACT_KIND_OTHER_BROAD_NEW = 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, replacing, adding, or removing components of a thing or describing a full composition or plan of its parts (not a lasting fact, operating schedule, rule, owner, responsible team or department, role, relation, location, status, or value update), or general talk.'
-export const FACT_TARGET_BROAD_RELATION = ` When the message states an ownership, operating, responsibility, role, or relation fact about a thing (for example "X's responsible department, operating team, owner, or person in charge is Y"), the target is the subject thing or system X itself, not the assigned team, department, person, or organization Y: if X is listed, choose X (for example the server), not "${FACT_NONE}" merely because Y is unlisted.`
-export const FACT_NONE_BROAD_RELATION = ' Do not choose this when the subject thing or system is listed and only its responsible department, operating team, owner, or person in charge is unlisted.'
+// Round z (Z-MB-FACT-fix / Z-MB2-fix / Z-MB-DEV-ENTITY-fix): non-numeric lasting facts (technical configuration,
+// runtime behavior, build or assembly rule, operating schedule or cadence, policy or rule, owner, responsible team
+// or department, affiliation, role, or relation) including software projects, apps, services, servers, databases,
+// or systems of the person's work, and corrections/updates to them are facts too.
+// Model-facing English only; off/non-broadFact paths keep FACT_KINDS, FACT_KINDS_CHANGE, NEW_THING_FACT_KINDS, target, and multi-thing prompts byte-identical.
+export const FACT_KIND_FACT_BROAD = ' This also includes lasting non-numeric facts about a real thing of the person\'s work (including a software project, app, service, server, database, or system) such as a technical configuration, runtime behavior, build or assembly rule, operating schedule or cadence, policy or rule, owner, responsible team or department, affiliation, role, or relation.'
+export const FACT_KIND_CHANGED_BROAD = ' This also includes changing or correcting a technical configuration, runtime behavior, build or assembly rule, operating schedule or cadence, policy or rule, owner, responsible team or department, affiliation, role, or relation of a real thing of the person\'s work (including a software project, app, service, server, database, or system).'
+export const FACT_KIND_OTHER_BROAD_LISTED = 'Anything else: a question, an assumption or what-if, a request, something about another person or company, replacing, adding, or removing components of a thing or describing a full composition or plan of its parts (not a lasting fact, technical configuration, runtime behavior, build or assembly rule, operating schedule, rule, owner, responsible team or department, role, relation, location, status, or value update), or general talk.'
+export const FACT_KIND_OTHER_BROAD_NEW = 'Anything else: general knowledge about the world, something about a thing of someone else that is no part of the person\'s own work, an assumption or what-if, a question, a request or an instruction for work to do, replacing, adding, or removing components of a thing or describing a full composition or plan of its parts (not a lasting fact, technical configuration, runtime behavior, build or assembly rule, operating schedule, rule, owner, responsible team or department, role, relation, location, status, or value update), or general talk.'
+export const FACT_TARGET_BROAD_RELATION = ` When the message states an ownership, operating, responsibility, role, or relation fact about a thing (for example "X's responsible department, operating team, owner, or person in charge is Y"), the target is the subject thing or system X itself, not the assigned team, department, person, or organization Y: if X is listed, choose X (for example the server), not "${FACT_NONE}" merely because Y is unlisted. Conversely, when the message names a distinct specific software project, app, service, server, database, or system that is not in the list (even if a generic or different server or system is listed), choose "${FACT_NONE}".`
+export const FACT_NONE_BROAD_RELATION = ' Do not choose this when the subject thing or system is listed and only its responsible department, operating team, owner, or person in charge is unlisted. Choose this when the message names a distinct specific project, app, service, server, database, or system that is not among the listed things.'
 export const MULTI_THING_BROAD_RELATION = ' A single ownership, operating, responsibility, role, or relation fact about one thing (for example "X\'s responsible department, operating team, owner, or person in charge is Y") is a fact about one single thing X (count one, not two): the assigned team, department, person, or organization Y is an attribute of X, not a separate second target.'
 export const MULTI_THING_ONE_BROAD_RELATION = ' This includes a single ownership, operating, responsibility, role, or relation fact about one subject thing (such as stating X\'s responsible department, operating team, owner, or role is Y): Y is not a separate second target.'
 // Round m (L215, flag EGDESK_MEMBRAIN_RESEARCH, default off; needs the facts flag and EGDESK_MEMBRAIN_NEW_THING; words not approved yet, collected here only): what a person found out or was told for work about another
@@ -135,7 +137,7 @@ export const MULTI_THING_TEXT = Object.freeze({
   // L204: the names are only known when the engine writes them (after the confirmation), so the real numbers are shown in the result line
   done: (created, attached) => `반영했습니다 (새로 만든 대상 ${created}개, 이미 있는 대상에 붙인 것 ${attached}개)`,
 })
-export const MULTI_THING_QUESTION = 'How many different real things does the message state a fact about (a company, a person, a piece of equipment, an account, a document)? Count the things the fact is about, not the sentences. A list of names that share one statement counts each name.'
+export const MULTI_THING_QUESTION = 'How many different real things does the message state a fact about (a company, a person, a piece of equipment, an account, a document, a software project, app, service, server, database, or system)? Count the things the fact is about, not the sentences. A list of names that share one statement counts each name.'
 export const MULTI_THING_KINDS = Object.freeze({
   one: 'The message states its fact about one single thing (or none).',
   two: 'The message states a fact about exactly two different things.',
@@ -361,7 +363,7 @@ export async function askRememberPrev({ message, prev, client, thresholds: overr
 export function newThingNamePrompt({ message, maxChars = 40 }) {
   return [
     'You maintain a knowledge base for EG-Desk. The person told a fact about a real thing of theirs that is not in the knowledge base yet.',
-    `Reply with only the short name of the thing the fact is about (a company, a person, a piece of equipment, an account, a document): one line, 1 to ${maxChars} characters, in the language of the person's words. No quotes, no code, no explanation.`,
+    `Reply with only the short name of the thing the fact is about (a company, a person, a piece of equipment, an account, a document, a software project, app, service, server, database, or system): one line, 1 to ${maxChars} characters, in the language of the person's words. No quotes, no code, no explanation.`,
     '', `[the fact]\n${String(message).slice(0, 2000)}`,
   ].join('\n')
 }
@@ -392,7 +394,7 @@ export function recordedFactNames(graph, { limit = MAX_MULTI_KNOWN } = {}) {
 export function multiThingPrompt({ message, count, maxChars = 40, max = MAX_MULTI_THINGS, earlier = [], known = [] }) {
   const context = earlier.length || known.length
   return [
-    'You maintain a knowledge base for EG-Desk. The person told facts about several real things of theirs (companies, people, equipment, accounts, documents) in one message.',
+    'You maintain a knowledge base for EG-Desk. The person told facts about several real things of theirs (companies, people, equipment, accounts, documents, software projects, apps, services, servers, databases, systems) in one message.',
     `Number of things the person's message is about: ${count}.`,
     `Reply with only one JSON object: {"things":[{"name":"...","fact":"..."}]}. One entry per different thing the message states a fact about, at most ${max}, in the order of the message. "name" is the short name of the thing, 1 to ${maxChars} characters, in the language of the person's words; the same thing is never listed twice. "fact" is one line, in the language of the person's words, that says what the message states about that thing (stay with the person's words; add nothing). No code fence, no explanation.`,
     ...(context ? ['', MULTI_RECENT_RULE] : []),

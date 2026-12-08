@@ -1,12 +1,26 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
 import { openOntologyStore, ONTOLOGY_STORE_SCHEMA_VERSION } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
-import { MEMBRAIN_CREATE_TEXT, CREATE_NONE, checkCreateDraft, conceptPool, subjectsOfGraph, createPrompt } from './egdesk-membrain-create.mjs'
+import {
+  MEMBRAIN_CREATE_TEXT,
+  CREATE_NONE,
+  SUBJECT_QUESTION_TEXT,
+  SUBJECT_QUESTION_DISTINCT_NAMED,
+  STATEMENT_KINDS,
+  STATEMENT_KINDS_DEV_ENTITY,
+  checkCreateDraft,
+  conceptPool,
+  subjectsOfGraph,
+  createPrompt,
+  planCreate,
+} from './egdesk-membrain-create.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
 
 // Round l (L101): MemBrain creates a subject and its first snapshot (present or plan) from a conversation; fake decision client, fake engine.
@@ -354,4 +368,133 @@ test('copy: the subject page text picks 은/는 by the name ending', async () =>
   assert.equal(MEMBRAIN_CREATE_TEXT.subjectBody('회사 서버'), '"회사 서버"는 대화에서 처음 기록한 대상입니다.')
   assert.equal(MEMBRAIN_CREATE_TEXT.subjectBody('사무실 랙'), '"사무실 랙"은 대화에서 처음 기록한 대상입니다.')
   assert.equal(topicParticle('NAS'), '은(는)'); assert.equal(topicParticle('서버2'), '은(는)')
+})
+
+// Round z+ (Z-MB-DEV-ENTITY-fix): distinct named software project/app/service/server disambiguation and off-path byte-identity.
+test('Z-MB-DEV-ENTITY-fix: broadSubject clarifies unlisted named software service chooses CREATE_NONE without loosening neither', async t => {
+  const OM2 = 'svc-test-lite는 svc-test 위에 파일 3개만 덮어써서 조립하고 가짜 DB를 써.'
+  const FP_Q = 'svc-test-lite는 어떤 DB를 쓰는 거야?'
+  const promptSensitiveClient = (calls = []) => ({
+    decide: async request => {
+      calls.push(request)
+      const firstLine = String(request.input).replace(/^Message:\n/, '').split('\n')[0]
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'plan') answers[q.name] = choice('no listed plan')
+        else if (q.name === 'transition_kind') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_fact_kind') answers[q.name] = choice('other')
+        else if (q.name === 'membrain_fact_target') answers[q.name] = choice('목록에 없음')
+        else if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+        else if (q.name === 'statement') {
+          const presentDesc = q.choices.find(c => c.value === 'present')?.description ?? ''
+          const coversDev = /software project, app, service, server, database, or system/i.test(presentDesc)
+          answers.statement = choice(firstLine === OM2 && coversDev ? 'present' : 'neither')
+        } else if (q.name === 'subject') {
+          const noneDesc = q.choices.find(c => c.value === CREATE_NONE)?.description ?? ''
+          const coversDistinct = /distinct specific project, app, service, server, database, or system/i.test(q.instructions)
+            && /distinct specific project, app, service, server, database, or system/i.test(noneDesc)
+          answers.subject = coversDistinct
+            ? choice(CREATE_NONE, 0.94)
+            : { type: 'choice', choice: CREATE_NONE, confidence: 0.62, probabilities: [{ value: CREATE_NONE, probability: 0.62 }, { value: '회사 서버', probability: 0.36 }] }
+        } else {
+          answers[q.name] = choice(q.choices[0].value)
+        }
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  })
+
+  // Direct planCreate with broadSubject=true selects CREATE_NONE confidently; broadSubject=false stays uncertain
+  const onCalls = []
+  const onRes = await planCreate({
+    graph: JSON.parse(JSON.stringify(seedGraph)),
+    message: OM2,
+    client: promptSensitiveClient(onCalls),
+    subjectDetail: true,
+    broadSubject: true,
+  })
+  assert.equal(onRes.status, 'create', JSON.stringify(onRes))
+  assert.equal(onRes.create.mode, 'present')
+  assert.equal(onRes.create.subjectId, null)
+  const stmtQ = onCalls[0].questions.find(q => q.name === 'statement')
+  const subjQ = onCalls[0].questions.find(q => q.name === 'subject')
+  assert.ok(stmtQ.choices.find(c => c.value === 'present').description.includes(STATEMENT_KINDS_DEV_ENTITY.present.trim()))
+  assert.ok(stmtQ.choices.find(c => c.value === 'plan').description.includes(STATEMENT_KINDS_DEV_ENTITY.plan.trim()))
+  assert.equal(stmtQ.choices.find(c => c.value === 'neither').description, STATEMENT_KINDS.neither)
+  assert.ok(subjQ.instructions.includes(SUBJECT_QUESTION_DISTINCT_NAMED.question(CREATE_NONE).trim()))
+  assert.ok(subjQ.choices.find(c => c.value === CREATE_NONE).description.includes(SUBJECT_QUESTION_DISTINCT_NAMED.none.trim()))
+
+  // Question / non-statement stays 'neither'
+  const fpRes = await planCreate({
+    graph: JSON.parse(JSON.stringify(seedGraph)),
+    message: FP_Q,
+    client: promptSensitiveClient([]),
+    subjectDetail: true,
+    broadSubject: true,
+  })
+  assert.equal(fpRes.status, 'none')
+
+  // End-to-end fallback from planFact -> planCreate inside createMembrainOntology passes broadSubject when newThing/conflict is on
+  const fx = fixture(t, JSON.parse(JSON.stringify(seedGraph)))
+  const ontoCalls = []
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    createEnabled: () => true,
+    subjectDetail: () => true,
+    newThing: () => true,
+    store: () => fx.store,
+    client: promptSensitiveClient(ontoCalls),
+    writeText: async () => draft('svc-test-lite', [comp('가짜 DB', { kind: 'software', relation: 'runs' })], '# svc-test-lite\n\nsvc-test 위에 파일 3개만 덮어써서 조립하고 가짜 DB를 쓴다.'),
+  })
+  const prop = await m.propose({ message: OM2, turn: turnN(21) })
+  assert.equal(prop.status, 'proposal', JSON.stringify(prop))
+  assert.equal(prop.kind, 'create')
+  assert.equal(prop.title, null)
+  const createCall = ontoCalls.find(c => c.questions.some(q => q.name === 'subject'))
+  assert.ok(createCall.questions.find(q => q.name === 'subject').instructions.includes(SUBJECT_QUESTION_DISTINCT_NAMED.question(CREATE_NONE).trim()))
+})
+
+test('Z-MB-DEV-ENTITY-fix: planCreate off-path (broadSubject off/omitted) is byte-identical to base commit', async t => {
+  const BASE_COMMIT = '67991b3125bb6492a977824c45de5f5716f3acbd'
+  const MSG = '우리 회사 서버는 지금 맥북 한 대야.'
+  const logClient = log => ({
+    decide: async request => {
+      log.push(request)
+      return { answers: { statement: choice('present'), subject: choice('회사 서버') }, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  })
+  for (const subjectDetail of [false, true]) {
+    const omitted = []
+    const explicitOff = []
+    await planCreate({ graph: JSON.parse(JSON.stringify(seedGraph)), message: MSG, client: logClient(omitted), subjectDetail })
+    await planCreate({ graph: JSON.parse(JSON.stringify(seedGraph)), message: MSG, client: logClient(explicitOff), subjectDetail, broadSubject: false })
+    assert.equal(JSON.stringify(omitted), JSON.stringify(explicitOff))
+    assert.equal(JSON.stringify(omitted).includes('distinct specific project'), false)
+    assert.equal(JSON.stringify(omitted).includes('software project, app, service'), false)
+  }
+
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..')
+  try {
+    execFileSync('git', ['cat-file', '-e', `${BASE_COMMIT}^{commit}`], { cwd: repoRoot })
+  } catch (err) {
+    if (err?.code === 'EGUARD') { t.skip('git blocked by guard.mjs (EGUARD)'); return }
+    t.skip('base commit unavailable'); return
+  }
+  const baseTmp = mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'egdesk-dev-create-base-'))
+  t.after(() => rmSync(baseTmp, { recursive: true, force: true }))
+  const archive = execFileSync('git', ['archive', BASE_COMMIT, 'apps/firefox-ui-demo/helper'], { cwd: repoRoot, maxBuffer: 1 << 29 })
+  execFileSync('tar', ['-x', '-C', baseTmp], { input: archive })
+  const baseCreate = await import(pathToFileURL(path.join(baseTmp, 'apps/firefox-ui-demo/helper/egdesk-membrain-create.mjs')))
+  assert.equal(SUBJECT_QUESTION_TEXT.question(CREATE_NONE), baseCreate.SUBJECT_QUESTION_TEXT.question(CREATE_NONE))
+  assert.equal(SUBJECT_QUESTION_TEXT.none, baseCreate.SUBJECT_QUESTION_TEXT.none)
+  assert.equal(SUBJECT_QUESTION_TEXT.earlier, baseCreate.SUBJECT_QUESTION_TEXT.earlier)
+  assert.deepEqual(STATEMENT_KINDS, baseCreate.STATEMENT_KINDS)
+  for (const opts of [{}, { subjectDetail: true }, { subjectDetail: true, past: true }]) {
+    const curLog = []
+    const baseLog = []
+    await planCreate({ graph: JSON.parse(JSON.stringify(seedGraph)), message: MSG, client: logClient(curLog), ...opts })
+    await baseCreate.planCreate({ graph: JSON.parse(JSON.stringify(seedGraph)), message: MSG, client: logClient(baseLog), ...opts })
+    assert.equal(JSON.stringify(curLog), JSON.stringify(baseLog), JSON.stringify(opts))
+  }
 })

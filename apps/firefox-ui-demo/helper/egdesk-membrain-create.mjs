@@ -58,6 +58,18 @@ export const SUBJECT_QUESTION_TEXT = Object.freeze({
   earlier: ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.',
   none: 'The message is about a thing that is none of the listed subjects. A listed subject whose parts or setup change is not a new thing.',
 })
+// Round z+ (Z-MB-DEV-ENTITY-fix): when creating/matching subjects on the broadSubject path (newThing or conflict on),
+// distinguish an unlisted specifically named project, app, service, server, database, or system from generic listed
+// subjects (such as a company server), and recognize software projects/apps/services/servers/databases/systems as real things.
+// Model-facing English only; off paths keep SUBJECT_QUESTION_TEXT and STATEMENT_KINDS byte-identical.
+export const SUBJECT_QUESTION_DISTINCT_NAMED = Object.freeze({
+  question: none => ` However, if the message names a distinct specific project, app, service, server, database, or system that is not in the list (for example a named app or service when only a generic or different server is listed), it is NOT that listed subject: choose "${none}".`,
+  none: ' If the message names a distinct specific project, app, service, server, database, or system that is not in the list (even if a generic or different server or system is listed), choose this option.',
+})
+export const STATEMENT_KINDS_DEV_ENTITY = Object.freeze({
+  present: ' This includes how a specific software project, app, service, server, database, or system of the person\'s work is configured, built, assembled, or runs right now.',
+  plan: ' This includes a decided technical or build plan for a specific software project, app, service, server, database, or system of the person\'s work.',
+})
 export const REPLACE_NONE = '빠지는 것 없음'
 export const CREATE_NONE = '목록에 없음'
 export const STATEMENT_KINDS = Object.freeze({
@@ -221,17 +233,28 @@ export const SAME_COMPOSITION_TEXT = Object.freeze({
   adds: 'The Message names a part (a component or a replacement) that is not among the parts now recorded.',
   same: 'The Message names no part beyond the recorded ones: it only changes a value, size or amount of a recorded part, or says nothing about the parts.',
 })
-export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, replaceBranch = false, subjectDetail = false, changeFact = false } = {}) {
+export async function planCreate({ graph, message, client, thresholds: overrides, timeoutMs, signal, planTime = false, past = false, sentAt = Date.now(), recent = [], replace = false, replaceBranch = false, subjectDetail = false, changeFact = false, broadSubject = false } = {}) {
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const thresholds = decisionThresholds(overrides)
   const subjects = subjectsOfGraph(graph, subjectDetail ? { detail: true, planOnly: true } : undefined).slice(0, MAX_SUBJECT_OPTIONS)
   const earlier = cleanRecent(recent)
-  const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(past ? { present: STATEMENT_KINDS.present, plan: STATEMENT_KINDS.plan, past: PAST_STATEMENT, neither: STATEMENT_KINDS.neither } : STATEMENT_KINDS))]
+  const broadSubjectOn = broadSubject === true
+  const statementTable = broadSubjectOn
+    ? {
+        present: STATEMENT_KINDS.present + STATEMENT_KINDS_DEV_ENTITY.present,
+        plan: STATEMENT_KINDS.plan + STATEMENT_KINDS_DEV_ENTITY.plan,
+        ...(past ? { past: PAST_STATEMENT } : {}),
+        neither: STATEMENT_KINDS.neither,
+      }
+    : (past ? { present: STATEMENT_KINDS.present, plan: STATEMENT_KINDS.plan, past: PAST_STATEMENT, neither: STATEMENT_KINDS.neither } : STATEMENT_KINDS)
+  const questions = [choiceQuestion('statement', 'What does the message tell about a real thing of the person?' + (earlier.length ? RECENT_ONLY_THIS : ''), tableOptions(statementTable))]
   let subjectOptions = null
   if (subjects.length) {
-    subjectOptions = uniqueOptions([...subjects.map(item => ({ label: item.label, description: item.description, item })),
+    const baseSubjectOptions = uniqueOptions([...subjects.map(item => ({ label: item.label, description: item.description, item })),
       { label: CREATE_NONE, description: subjectDetail ? SUBJECT_QUESTION_TEXT.none : 'The message is about something none of the listed subjects is.', item: null }])
-    const asked = subjectDetail ? SUBJECT_QUESTION_TEXT.question(CREATE_NONE) : `Which listed subject is the message about? Choose "${CREATE_NONE}" if it is about something else, a new thing. The same thing under another name is the listed subject.`
+    subjectOptions = !broadSubjectOn ? baseSubjectOptions : baseSubjectOptions.map(opt => (opt.item === null ? { ...opt, description: opt.description + SUBJECT_QUESTION_DISTINCT_NAMED.none } : opt))
+    const askedBase = subjectDetail ? SUBJECT_QUESTION_TEXT.question(CREATE_NONE) : `Which listed subject is the message about? Choose "${CREATE_NONE}" if it is about something else, a new thing. The same thing under another name is the listed subject.`
+    const asked = askedBase + (broadSubjectOn ? SUBJECT_QUESTION_DISTINCT_NAMED.question(CREATE_NONE) : '')
     questions.push(choiceQuestion('subject', `${asked}${earlier.length ? SUBJECT_QUESTION_TEXT.earlier : ''}`, subjectOptions))
   }
   let result
