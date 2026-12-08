@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { fileURLToPath } from 'node:url'
 import { Readable } from 'node:stream'
-import { RUN_PROJECT_TALK_TEXT, askRunProjectPick, createRunProjectTalk, listRunProjectReceipts } from './egdesk-run-project-talk.mjs'
+import { RUN_PROJECT_NONE, RUN_PROJECT_QUESTION, RUN_PROJECT_TALK_TEXT, askRunProjectPick, createRunProjectTalk, listRunProjectReceipts } from './egdesk-run-project-talk.mjs'
 import * as Talk from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
@@ -511,4 +511,57 @@ test('19: off: the status line and the composer block give exactly what the base
   assert.deepEqual(Object.keys(Talk.RUN_PROJECT_TALK_TEXT), ['origin', 'receipt', 'unsent'])
   assert.equal(Talk.RUN_PROJECT_TALK_TEXT.unsent, '확인하던 요청은 보내지 않았습니다. 초안은 그대로입니다.'); assert.doesNotMatch(Talk.RUN_PROJECT_TALK_TEXT.unsent, /\u2014/)
   assert.equal(surface.includes('확인하던 요청은'), false)
+})
+
+test('20: question and option descriptions explicitly exclude Board/card UI actions and clarify (Board: ...) context while keeping model-only routing', async () => {
+  const answerNoneAt = RUN_PROJECT_QUESTION.indexOf('Answer none when')
+  assert.ok(answerNoneAt >= 0, 'Answer none when clause present')
+  const answerNoneClause = RUN_PROJECT_QUESTION.slice(answerNoneAt)
+  for (const exclusion of [
+    'putting, moving, or removing a card in a Board',
+    'opening or switching a Board',
+    'connecting or disconnecting a conversation to a Board',
+    'undoing card layout, showing a card, or saving a memo',
+  ]) {
+    assert.ok(answerNoneClause.includes(exclusion), `RUN_PROJECT_QUESTION Answer none clause excludes: ${exclusion}`)
+  }
+  assert.ok(RUN_PROJECT_QUESTION.includes('(Board: ...)'), 'RUN_PROJECT_QUESTION clarifies (Board: ...) label context')
+  assert.match(RUN_PROJECT_QUESTION, /mentioning a Board name alone does not mean a request to change the execution project/)
+
+  const crossTalkCandidates = [{ board: '기본 보드', project: '프론트엔드 앱' }, { board: '물류 보드', project: '결제 API' }]
+  const calls = []
+  const uiAction = await askRunProjectPick({
+    message: '이 카드 물류 보드에 넣어줘',
+    current: 'EG-Desk Agenda',
+    candidates: crossTalkCandidates,
+    client: fake(RUN_PROJECT_NONE, calls),
+  })
+  assert.equal(uiAction.status, 'none')
+  assert.equal(calls.length, 1, 'decision model is still asked directly with no keyword/regex short-circuit')
+  const sentQuestion = calls[0].questions[0]
+  assert.equal(sentQuestion.instructions, RUN_PROJECT_QUESTION)
+  const projectChoice = sentQuestion.choices.find(c => c.value === 'project_2')
+  const noneChoice = sentQuestion.choices.find(c => c.value === RUN_PROJECT_NONE)
+  assert.ok(projectChoice?.description.includes('결제 API (Board: 물류 보드)'))
+  assert.ok(projectChoice?.description.includes('not a Board or card UI action'))
+  for (const exclusion of [
+    'putting, moving, or removing a card in a Board',
+    'opening or switching a Board',
+    'connecting or disconnecting a conversation to a Board',
+    'undoing card layout, showing a card, or saving a memo',
+  ]) {
+    assert.ok(noneChoice?.description.includes(exclusion), `none choice description excludes: ${exclusion}`)
+  }
+
+  const pickCalls = []
+  const realSwitch = await askRunProjectPick({
+    message: '물류 보드 프로젝트에서 돌려줘',
+    current: 'EG-Desk Agenda',
+    candidates: crossTalkCandidates,
+    client: fake('project_2', pickCalls),
+  })
+  assert.equal(realSwitch.status, 'pick')
+  assert.equal(realSwitch.index, 1)
+  assert.equal(realSwitch.name, '결제 API')
+  assert.equal(pickCalls.length, 1)
 })

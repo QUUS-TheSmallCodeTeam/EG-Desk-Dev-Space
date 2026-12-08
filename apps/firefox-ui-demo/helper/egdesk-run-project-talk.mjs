@@ -13,7 +13,7 @@ export { RUN_PROJECT_TALK_TEXT }
 
 export const RUN_PROJECT_NONE = 'none'
 export const RUN_PROJECT_MAX_CANDIDATES = 3
-export const RUN_PROJECT_QUESTION = 'Does the Message explicitly ask to do THIS request in one of the listed Other Projects instead of the Current Project (the folder the work runs in)? Answer with that project only when the person clearly names or points at it as the place to work. Answer none when the Message does not ask to change where the work runs, when it only mentions a project as a topic, when it asks about the projects, or when it is not clear which listed project is meant.'
+export const RUN_PROJECT_QUESTION = 'Does the Message explicitly ask to RUN or DO THIS request in one of the listed Other Projects instead of the Current Project (changing the execution project or working folder where the work runs)? Answer with that project (project_N) only when the person clearly asks to switch the execution location or working folder to that listed project. The "(Board: ...)" part of a candidate label is only identifying context for which project folder it belongs to; mentioning a Board name alone does not mean a request to change the execution project. Answer none when the Message does not ask to change where the work runs, including Board or card UI actions such as putting, moving, or removing a card in a Board, opening or switching a Board, connecting or disconnecting a conversation to a Board, or undoing card layout, showing a card, or saving a memo, as well as when it only mentions a project or Board as a topic, asks about the projects, or does not make clear which listed project is meant.'
 const NAME = value => typeof value === 'string' && !!value.trim() && value.length <= 120 && !/[\0\n\r]/.test(value)
 const ID = /^[A-Za-z0-9._:-]{1,128}$/
 const optionValue = index => `project_${index + 1}`
@@ -47,8 +47,8 @@ export async function askRunProjectPick({ message, current, candidates, client, 
   const list = checkedCandidates(candidates)
   if (!text || text.length > 4000 || !list || (current != null && !NAME(current))) return { status: 'none', reason: 'invalid_input' }
   const thresholds = decisionThresholds(overrides)
-  const options = [...list.map((c, i) => ({ value: optionValue(i), description: `The Message asks to do this request in ${candidateLabel(c)}.` })),
-    { value: RUN_PROJECT_NONE, description: 'The Message does not ask to run somewhere else, or it is not clear which listed project is meant.' }]
+  const options = [...list.map((c, i) => ({ value: optionValue(i), description: `The Message explicitly asks to run or do this request in the execution project / working folder ${candidateLabel(c)} instead of the Current Project (not a Board or card UI action).` })),
+    { value: RUN_PROJECT_NONE, description: 'The Message does not ask to change the execution project or working folder (including Board or card UI actions such as putting, moving, or removing a card in a Board, opening or switching a Board, connecting or disconnecting a conversation to a Board, undoing card layout, showing a card, or saving a memo, or merely mentioning a Board or project), or it is not clear which listed project is meant.' }]
   let result
   try { result = await client.decide({ input: runProjectInput({ message: text, current: current?.trim() || null, candidates: list }), questions: [choiceQuestion('run_project_pick', RUN_PROJECT_QUESTION, options)], timeoutMs, signal }) }
   catch { return { status: 'fallback', reason: 'unreachable' } }
