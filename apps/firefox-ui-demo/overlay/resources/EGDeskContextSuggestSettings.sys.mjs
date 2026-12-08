@@ -25,6 +25,12 @@ const MODE_TEXT = Object.freeze({
   firstMessage: Object.freeze({ label: '첫 메시지에서만', note: '새 대화의 첫 메시지를 쓸 때만 추천합니다. 고른 것만 붙습니다.' }),
   off: Object.freeze({ label: '추천 끄기', note: '자료를 추천하지 않습니다. 직접 붙인 자료만 씁니다.' }),
 })
+const trimText = value => (typeof value === 'string' ? value.trim() : '')
+export const CONTEXT_SUGGEST_FEEDBACK_TEXT = Object.freeze({
+  modeSaved: label => (trimText(label) ? `자료 추천 방식을 '${trimText(label)}' 상태로 저장했습니다.` : '자료 추천 방식을 저장했습니다.'),
+  added: label => (trimText(label) ? `'${trimText(label)}' 항목을 추천 제외 목록에 추가했습니다.` : '추천 제외 목록에 항목을 추가했습니다.'),
+  removed: label => (trimText(label) ? `'${trimText(label)}' 항목을 추천 제외 목록에서 뺐습니다.` : '추천 제외 목록에서 항목을 뺐습니다.'),
+})
 export const CONTEXT_SUGGEST_SETTINGS_TEXT = Object.freeze({
   title: '자료 추천',
   intro: '대화 입력칸 위 \'이것도 붙일까요?\'에 무엇을 보여 줄지 정합니다.',
@@ -41,6 +47,9 @@ export const CONTEXT_SUGGEST_SETTINGS_TEXT = Object.freeze({
   invalid: '사이트 이름(예: bank.example.com)이나 / 로 시작하는 폴더 경로를 적어 주세요.',
   full: `최대 ${NEVER_SUGGEST_LIMIT}개까지 둘 수 있습니다.`,
   duplicate: '이미 목록에 있습니다.',
+  modeSaved: CONTEXT_SUGGEST_FEEDBACK_TEXT.modeSaved,
+  added: CONTEXT_SUGGEST_FEEDBACK_TEXT.added,
+  removed: CONTEXT_SUGGEST_FEEDBACK_TEXT.removed,
 })
 
 const HOST = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/
@@ -180,9 +189,15 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
   section.setAttribute('data-testid', 'settings-context-suggest')
   section.setAttribute('data-state', view?.status || 'loading')
   section.append(el('div', 'egd-settings-section-title', T.title), el('p', 'egd-settings-form-hint', T.intro))
-  const status = el('p', 'egd-settings-form-hint egd-settings-context-suggest-status')
+  const statusBaseClass = 'egd-settings-form-hint egd-settings-context-suggest-status'
+  const status = el('p', statusBaseClass)
   status.setAttribute('role', 'status')
   status.setAttribute('data-testid', 'settings-context-suggest-status')
+  const setStatusError = (message) => {
+    status.className = statusBaseClass
+    if (typeof status.removeAttribute === 'function') status.removeAttribute('data-tone')
+    status.textContent = message
+  }
   const value = view?.status === 'ready' ? view.value : null
   if (!value) {
     status.textContent = view?.status === 'unsupported' ? T.unsupported : view?.status === 'error' ? T.unavailable : T.loading
@@ -190,7 +205,7 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
     return section
   }
   const guard = async (work) => {
-    try { await work() } catch (error) { status.textContent = error?.message || T.unavailable }
+    try { await work() } catch (error) { setStatusError(error?.message || T.unavailable) }
   }
   const choices = modeChoices(value.mode)
   const group = el('div', 'egd-settings-segmented')
@@ -234,9 +249,9 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
   add.setAttribute('data-testid', 'settings-context-suggest-add')
   const submit = () => {
     const parsed = neverSuggestEntryFromInput(input.value)
-    if (parsed.error) { status.textContent = T.invalid; return undefined }
+    if (parsed.error) { setStatusError(T.invalid); return undefined }
     const checked = withNeverSuggest(value.neverSuggest, parsed.entry)
-    if (checked.error) { status.textContent = T[checked.error] || T.invalid; return undefined }
+    if (checked.error) { setStatusError(T[checked.error] || T.invalid); return undefined }
     return typeof onAdd === 'function' ? guard(() => onAdd(parsed.entry)) : undefined
   }
   add.addEventListener('click', submit)
@@ -247,7 +262,12 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
   })
   form.append(input, add)
   // The host passes notPersisted after a save the helper could not write.
-  status.textContent = view.message || ''
+  const statusMessage = typeof view.message === 'string' ? view.message : ''
+  status.textContent = statusMessage
+  if (statusMessage && view.tone === 'ok') {
+    status.className = `${statusBaseClass} egd-settings-inline-feedback egd-settings-inline-feedback-ok`
+    status.setAttribute('data-tone', 'ok')
+  }
   section.append(listTitle, list, form, status)
   return section
 }
