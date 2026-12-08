@@ -312,7 +312,7 @@ Main이 기존 플래그 60개와 새 플래그를 켠 격리 창에서 확인�
 | MBFAIL (16) | 자동 기록 작업이 실패하면 그 답 아래에 조용한 한 줄 “기억하려 했지만 남기지 못했어요”가 생긴다(승인 대기). 개발 로그(EGDESK_TALK_JUDGMENT_LOG)에는 실패 이유와 세부 검사 이름이 한 줄로 남는다. | P7, P15 | 18:12 확인. 계획 문장이 실패하며 줄이 떴고 로그는 reason=engine_draft_rejected, detail=components_empty였다. 계획 기록 실패의 원인이 이것으로 드러났다 | EGDESK_MEMBRAIN_FAIL_LINE |
 | PLANPARTS (17) | 부품이 없는 새 계획(교육, 회식, 조사 같은 일)도 기록된다. 현재 상태와 사실 기록은 그대로다(기본 꺼짐 시 미적용, `EGDESK_MEMBRAIN_PLAN_NO_PARTS=on`으로 구현 완료). | P15 | 18:22 확인. “다음 주 목요일에 물류팀 안전 교육을 해.” 뒤 “온톨로지에 기록했어요: 물류팀 안전 교육 · 미래”. 18:25 MBUNSURE의 ‘기록하기’도 이 플래그와 함께 “물류팀 회식 · 미래”로 기록됐다(불확실 판정은 시험 사본의 기준 변경으로만 재현) | `EGDESK_MEMBRAIN_PLAN_NO_PARTS` |
 | BOARDOPENICON (18) | 상단의 ‘저장된 Board 열기’가 되감기 화살표 대신 열린 폴더로 보인다. 되감기 화살표는 시계 바늘이 있는 ‘복구 기록’만 뜻한다. | P13 | 18:37 확인. 단추 위치, 동작, 이름은 그대로 | `EGDESK_BOARD_OPEN_ICON` (`Z-DESIGN-B4` 기본 켬 승격, `=off` 끄기 지원) |
-| MENUVIEW (19) | 카드 안의 메뉴(Board Thread의 Agent 초대와 멤버, 대화방, 메시지, Board 연결, 엔진 설정, Agent 프로필, 설정 계정 메뉴)가 누른 자리 곁에 열린다. | P7, P8 | 18:38 발견: ‘초대’를 누르면 메뉴가 화면 밖(x=2007, y=3044)에 열렸다(11-14부터, 카메라 변환 안의 position: fixed). 18:49 확인: 메뉴가 단추 아래(600,352)에 7개 항목과 함께 보였다 | EGDESK_MENU_IN_VIEW |
+| MENUVIEW (19) | 카드 안의 메뉴(Board Thread의 Agent 초대와 멤버, 대화방, 메시지, Board 연결, 엔진 설정, Agent 프로필, 설정 계정 메뉴)가 누른 자리 곁에 열린다. | P7, P8 | 18:38 발견: ‘초대’를 누르면 메뉴가 화면 밖(x=2007, y=3044)에 열렸다(11-14부터, 카메라 변환 안의 position: fixed). 18:49 확인: 메뉴가 단추 아래(600,352)에 7개 항목과 함께 보였다 | `EGDESK_MENU_IN_VIEW` (`Z-DESIGN-V4-MENUVIEW-PROMOTE` 기본 켬 승격, `=off` 끄기 지원) |
 
 채팅 엔진 모델(주인 요청 18:0x, “이지데스크 안에 채팅도 코덱스 6.2 아스트라로”): EG-Desk 채팅 엔진은 EGDESK_CODEX_MODEL로 정한다. 개인 플래그 파일이 점이 든 값을 버려서 모델 이름(gpt-6.2-astra)을 받도록 고쳤다(0ad216e7). 시험 사본에서 파일에만 적고 재시작하니 엔진 상태가 verified, 설정·실제 모델 모두 gpt-6.2-astra, 추론 깊이는 상속값 ultra였다. 간단한 질문 응답은 39~68초로 이전(36~37초)보다 느린 경우가 있었다(측정 4회, 원인 미확인).
 
@@ -468,6 +468,7 @@ Desk 원칙 1 재측정(16:08): 재시작 전후 카드 21장의 월드 좌표�
 | 내용 층 블러 제거(G1-01/P6) | `Z-S5`(`d56b8594`), `Z-DESIGN-B4-PROMOTE` | `EGDESK_CALM_CONTENT_SURFACE`(`calmContentSurface`) 기본 켬 승격(열린 HUD·모달·팝업 잔여 `backdrop-filter` 제거 및 불투명 시맨틱 토큰 적용, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | `Main-z-final-2-qa` ON/OFF 통과 |
 | 강조색 역할 규율(V6/P13) | `W18`, `Z-DESIGN-B4-PROMOTE` | `EGDESK_ACCENT_ROLE_DISCIPLINE`(`accentRoleDiscipline`) 기본 켬 승격(상단 저장 버튼·검색 팝업·메모 강조색 남용 해소, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | 실창 QA 통과 |
 | 대화 카드 1줄 머리글(G2-05/P5) | `Z-S7`(`6ae63bd3`), `Z-S7-fix`(`8ee2b013`), `Z-DESIGN-V3-PROMOTE` | `EGDESK_CHAT_HEADER_SINGLE_LINE`(`chatHeaderSingleLine`) 기본 켬 승격(캔버스 대화 카드 1줄 40px 머리글 통일, 브라우저 카드 2줄 예외는 P5/P7 유지, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | `Main-z-final-17` 실화면 육안 검수(395px 폭 잘림 0건) + 헤드리스 Gecko(360px/410px) 통과 |
+| 카드 내부 팝오버 메뉴 화면 내 배치(P7/P8) | `MENUVIEW`(`e58546fa`), `Z-DESIGN-V4-MENUVIEW-PROMOTE` | `EGDESK_MENU_IN_VIEW`(`menuInView`) 기본 켬 승격(카메라 팬/줌 변환 하 카드 내부 팝오버 메뉴 `AI 설정`·`계정 메뉴`·`초대`·대화방/메시지/보드 연결 메뉴 화면 밖 이탈 결함 해결, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | 실창 확인 통과(단추 아래 `(600,352)` 7개 항목 노출 확인) |
 
 ##### 기본 꺼짐 플래그 뒤 구현 완료 (독립 검토·실창 QA 통과)
 

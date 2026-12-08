@@ -50,6 +50,7 @@ const PRIOR_DEFAULT_ON_CAPS = Object.freeze([
   { wave: 'B4-CALM', flag: 'EGDESK_CALM_CONTENT_SURFACE', cap: 'calmContentSurface' },
   { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
   { wave: 'V3-CH1', flag: 'EGDESK_CHAT_HEADER_SINGLE_LINE', cap: 'chatHeaderSingleLine' },
+  { wave: 'V4-MENUVIEW', flag: 'EGDESK_MENU_IN_VIEW', cap: 'menuInView' },
 ]);
 
 const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
