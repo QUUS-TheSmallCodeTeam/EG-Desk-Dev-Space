@@ -549,7 +549,7 @@ export function createBoardBindTalkController({ fetch: doFetch, apply = () => {}
 
 // Flag EGDESK_RUN_PROJECT_BY_TALK (bridge capability runProjectTalk, default off): the person does not configure the run project, they say it.
 // (1) While a Board's or the room's default decides the run project, the project chip and its panel are replaced by one quiet origin line.
-// (2) Right before a send, the bridge asks the decision model once (run_project_pick: at most 3 other projects, or none) whether the message asks to do
+// (2) Right before a send, the bridge asks the decision model once (run_project_pick: at most 8 other projects, or none) whether the message asks to do
 //     this request in one of them. A pick becomes this request's run project through the same verified per-request target the panel sets, and one
 //     receipt line stays under that answer (no buttons). The run folder is a permission scope: it changes only on the person's own words.
 // (3) Nothing here opens the existing send block: a room whose project cannot be confirmed stays blocked exactly as before.
@@ -562,9 +562,9 @@ export const RUN_PROJECT_TALK_TEXT = Object.freeze({
   /** The line a room keeps when the request whose question was open was not sent because the person had left the room (same room: the existing 'input changed' line). */
   unsent: '확인하던 요청은 보내지 않았습니다. 초안은 그대로입니다.',
 });
-export const RUN_PROJECT_MAX_CANDIDATES = 3;
+export const RUN_PROJECT_MAX_CANDIDATES = 8;
 /** How many Boards' project links are read (local reads) to find the candidates. */
-export const RUN_PROJECT_READ_MAX = 6;
+export const RUN_PROJECT_READ_MAX = 16;
 export const runProjectTalkEnabled = bridgeState => bridgeState?.capabilities?.runProjectTalk === true;
 const runProjectName = value => (typeof value === 'string' && value.trim() && value.length <= 120 && !/[\0\n\r]/.test(value) ? value.trim() : null);
 
@@ -609,7 +609,7 @@ export function runProjectAskPlan({ on, threadType, content, requestSelected, re
 
 /**
  * The candidates the question lists: the plan's Boards whose project link was just read as connected (targets[i] is the verified per-request target of
- * plan.boards[i], or null), without the current project and without the same project twice; at most 3. → [{ board, project, target }].
+ * plan.boards[i], or null), without the current project and without the same project twice; at most 8. → [{ board, project, target }].
  */
 export function runProjectCandidates(plan, targets) {
   const out = [];

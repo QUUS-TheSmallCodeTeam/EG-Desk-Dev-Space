@@ -40,7 +40,7 @@ export const MEMBERSHIP_TITLE_CHARS = 80
 export const MEMBERSHIP_KINDS = Object.freeze(['browser', 'terminal', 'settings', 'ontology', 'chat', 'input-evidence', 'result', 'memo', 'file', 'card'])
 export const MEMBERSHIP_QUESTION = 'Does the Message ask the assistant to change WHICH BOARD A CARD BELONGS TO: to put a card into a Board or move it to another Board (add), to take a card out of its Board (remove), or to take back the last such change (undo)? Answer none when the Message is about anything else, including a question about a Board or a card, work to do with a card, connecting this conversation to a Board, or opening, closing or arranging cards. Cards and Boards are given only so you know what exists.'
 export const MEMBERSHIP_CARD_QUESTION = 'Which listed card does the Message mean as the card whose Board should change (card_N with that card\'s number)? "This card" in a conversation means the conversation\'s own chat card unless the Message points at the focused card or names a kind. Answer unclear when the Message asks for no such change, when it does not make clear which listed card it means, or when it means a card that is not listed.'
-export const MEMBERSHIP_BOARD_QUESTION = 'Which listed Board does the Message name for that change (board_N with that Board\'s number)? Answer unnamed when the Message names no Board, asks for no such change, or names a Board that is not listed.'
+export const MEMBERSHIP_BOARD_QUESTION = 'Which listed Board does the Message explicitly name by its own title for that change (board_N with that Board\'s number)? Choose board_N only when the Message explicitly names that listed Board by its title. Answer unnamed when the Message does not name any listed Board by title (including generic or deictic references such as "this Board", "the Board", "current Board", or "이 보드"), asks for no such change, or names a Board that is not listed.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, MEMBERSHIP_TITLE_CHARS)
@@ -93,8 +93,8 @@ const questionsFor = (cards, boards) => [
     { value: 'unclear', description: 'No listed card is clearly meant.' },
   ]),
   choiceQuestion('board_membership_intent_board', MEMBERSHIP_BOARD_QUESTION, [
-    ...boards.map((board, i) => ({ value: `board_${i + 1}`, description: `The Message names Board ${i + 1}.` })),
-    { value: 'unnamed', description: 'No listed Board is named.' },
+    ...boards.map((board, i) => ({ value: `board_${i + 1}`, description: `The Message explicitly names Board ${i + 1} by its title.` })),
+    { value: 'unnamed', description: "The Message does not name any listed Board by title (including generic references such as 'this Board', 'the Board', or 'current Board')." },
   ]),
 ]
 
