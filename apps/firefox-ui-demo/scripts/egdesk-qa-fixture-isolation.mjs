@@ -133,7 +133,9 @@ export function assertFreshQaFixtureProfile(profilePath) {
 // Full URL literals (including the ${path} boundary), not arbitrary 39218 text.
 const ENDPOINT_RULES = Object.freeze({
   'JS/eg-desk-surface.uc.js': [
-    "'http://127.0.0.1:39218/system/resources'",
+    // Idle quiet polling (a5116c6c3, flag EGDESK_IDLE_QUIET_POLLING): resource
+    // polling appends ?detail=1 only when the detail popover is open.
+    "`http://127.0.0.1:39218/system/resources${fetchDetail ? '?detail=1' : ''}`",
     '`http://127.0.0.1:39218${path}`',
     "'http://127.0.0.1:39218/events?chatProtocol=2'",
     // Screen recording (e727ff83, flag EGDESK_SCREEN_RECORDING, default off): the
