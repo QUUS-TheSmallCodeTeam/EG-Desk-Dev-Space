@@ -21691,16 +21691,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) {
   --egdv-ch1-head-height: 40px;
   --egdv-ch1-pad-start: 80px;
-  --egdv-ch1-pad-end: 66px;
+  --egdv-ch1-pad-end: 96px;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])) {
-  --egdv-ch1-pad-end: 134px;
+  --egdv-ch1-pad-end: 164px;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):has(> .egd-chat-card-head .egd-proc-toolbar) {
-  --egdv-ch1-pad-end: 114px;
+  --egdv-ch1-pad-end: 144px;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):has(> .egd-chat-card-head .egd-desk-window-board:not([hidden])):has(> .egd-chat-card-head .egd-proc-toolbar) {
-  --egdv-ch1-pad-end: 182px;
+  --egdv-ch1-pad-end: 210px;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head {
   position: relative;
@@ -21708,7 +21708,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow: visible;
   z-index: 3;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header,
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header,
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card.egd-entity-active:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header {
   position: absolute;
   top: 0;
   left: 0;
@@ -21716,8 +21718,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   height: var(--egdv-ch1-head-height);
   min-height: var(--egdv-ch1-head-height);
   padding: 0 10px;
-  gap: 6px;
+  gap: 4px;
   background: transparent;
+  background-image: none;
   border-bottom-color: transparent;
   box-shadow: none;
   pointer-events: none;
@@ -21732,18 +21735,31 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   pointer-events: auto;
   cursor: move;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group > :is(.egd-window-kind-icon, .egd-chat-card-title) {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group > *|*.egd-window-kind-icon,
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group > .egd-chat-card-title {
   display: none;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-desk-window-board {
   max-width: 64px;
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-desk-window-board-menu[data-owned="none"] > span {
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-desk-window-board-menu[data-owned="none"] > span:not(.egd-head-glyph),
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-desk-window-board-menu[data-egd-head-glyph] > *|svg {
   display: none;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-desk-window-board-menu *|*.egd-ui-icon {
+  width: 12px;
+  height: 12px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-actions {
+  gap: 4px;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header .egd-chat-card-action {
   min-width: 24px;
   padding: 0 5px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-head > .egd-chat-card-header .egd-chat-card-action *|*.egd-ui-icon {
+  width: 13px;
+  height: 13px;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) > .egd-chat-card-body {
   border-radius: var(--egdv-radius-card-inner);
@@ -21755,7 +21771,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   flex-wrap: nowrap;
   min-height: var(--egdv-ch1-head-height);
   padding: 4px var(--egdv-ch1-pad-end) 4px var(--egdv-ch1-pad-start);
-  gap: 6px;
+  gap: 4px;
   background: var(--egd-chat-paper);
   border-bottom-color: var(--egdv-edge-soft);
   box-shadow: var(--egdv-sheen);
@@ -21772,17 +21788,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   margin-inline: calc(12px - var(--egdv-ch1-pad-start)) calc(12px - var(--egdv-ch1-pad-end));
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-center {
-  flex: 1 1 0;
+  flex: 1 1 120px;
   flex-direction: row;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
   overflow: hidden;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-title {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   width: auto;
-  min-width: 0;
+  min-width: min(100%, 72px);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -21794,17 +21810,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-badges {
   display: inline-flex;
   align-items: center;
-  flex: 0 1 auto;
+  flex: 0 99 auto;
   flex-wrap: nowrap;
   min-width: 0;
+  max-width: 45%;
   overflow: hidden;
-  gap: 4px;
+  gap: 3px;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-badges:empty {
   display: none;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-sub {
-  flex: 0 1 auto;
+  flex: 0 99 auto;
   width: auto;
   min-width: 0;
   overflow: hidden;
@@ -21827,21 +21844,26 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger) {
   flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--egd-radius-sm);
 }
-:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head) > :is(.egd-codex-return-dm, .egd-codex-board-bind-chip, button.egd-codex-engine-chip, .egd-usage-meter) {
-  flex: 0 0 auto;
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head) > :is(.egd-codex-return-dm, .egd-codex-board-bind-chip) {
+  flex: 0 3 auto;
+  min-width: 0;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head) > button.egd-codex-engine-chip {
+  flex: 0 3 auto;
+  min-width: 0;
   min-height: 26px;
   height: 26px;
-  max-width: 112px;
-  padding: 0 6px;
+  max-width: 96px;
+  padding: 0 5px;
   font-size: var(--egd-text-sm);
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head) > .egd-usage-meter {
+  flex: 0 1 auto;
+  min-width: 0;
   min-height: 26px;
   height: 26px;
 }
