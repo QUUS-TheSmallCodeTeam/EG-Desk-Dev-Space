@@ -105,8 +105,8 @@ export function createMemoByTalk({ enabled = () => false, client, thresholds, lo
       // Without the record the memo could be made twice after a restart and could not be taken back: no record, no change.
       try {
         const saved = targetOf(store)?.recordMemoTalk?.({ clientThreadId: room, runId, answerId: typeof body.turn.answerId === 'string' ? body.turn.answerId : null, action: pub.status, memoId: pub.memoId, text: pub.receiptText, ts: now() })
-        if (!saved) { seen.delete(key); return { status: 'none' } }
-      } catch { seen.delete(key); return { status: 'none' } }
+        if (!saved) { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+      } catch { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
       keep(key, out)
       return { ...out, apply: true }
     },

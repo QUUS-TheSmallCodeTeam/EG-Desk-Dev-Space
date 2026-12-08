@@ -17,6 +17,7 @@ import {
   FACT_NONE,
   FACT_NONE_BROAD_RELATION,
   FACT_TARGET_BROAD_RELATION,
+  MULTI_THING_BROAD_RELATION,
   MULTI_THING_QUESTION,
   NEW_THING_FACT_KINDS,
   NEW_THING_KINDS,
@@ -241,10 +242,156 @@ test('Z-MB-DEV-ENTITY-fix: off-path constants and planFact off-path requests sta
 })
 
 test('Z-MB-DEV-ENTITY-fix: zero keyword or regex decision bypass in membrain facts/create/ontology modules', () => {
-  const forbidden = /svc-test|DERIVED_OFFERINGS_FLAG|가짜\s*DB|코드\s*고정/
+  const forbidden = /svc-test|DERIVED_OFFERINGS_FLAG|가짜\s*DB|코드\s*고정|PrimaryDB|스키마\s*분리|물리\s*프로젝트/
   for (const rel of ['helper/egdesk-membrain-facts.mjs', 'helper/egdesk-membrain-create.mjs', 'helper/egdesk-membrain-ontology.mjs']) {
     const src = readFileSync(path.join(APP_DIR, rel), 'utf8')
     const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').split('\n').filter(line => !/^\s*\/\//.test(line)).join('\n')
     assert.doesNotMatch(codeOnly, forbidden, `keyword/regex bypass found in ${rel}`)
+  }
+})
+
+test('Z-MB-POSSESSIVE-SUB-fix: possessive subcomponent of listed subject targets owner X with count one while standalone unlisted services stay FACT_NONE', async t => {
+  const C2 = '회사 서버의 PrimaryDB는 운영과 테스트가 단일 인스턴스 스키마 분리로 공유돼'
+  const C5 = '회사 서버의 PrimaryDB는 운영이랑 테스트가 아예 서로 다른 물리 프로젝트로 분리돼 있어'
+
+  const possessiveSensitiveClient = (calls = []) => ({
+    decide: async request => {
+      calls.push(request)
+      const firstLine = String(request.input).replace(/^Message:\n/, '').split('\n')[0]
+      const isPossessiveOwned = firstLine === C2 || firstLine === C5
+      const isStandaloneUnlisted = firstLine === OM1 || firstLine === OM2
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'membrain_forbid_intent') {
+          answers[q.name] = choice('none')
+        } else if (q.name === 'plan') {
+          answers[q.name] = choice('no listed plan')
+        } else if (q.name === 'transition_kind') {
+          answers[q.name] = choice('none')
+        } else if (q.name === 'membrain_fact_kind') {
+          answers[q.name] = choice(isPossessiveOwned || isStandaloneUnlisted ? 'fact' : 'other')
+        } else if (q.name === 'membrain_fact_target') {
+          const noneDesc = q.choices.find(c => c.value === FACT_NONE)?.description ?? ''
+          const hasPossessive = /belonging to a listed subject/i.test(q.instructions)
+            && /X의 Y/.test(q.instructions)
+            && /listed owner subject X itself/i.test(q.instructions)
+            && /belonging to a listed subject/i.test(noneDesc)
+            && /standalone top-level subject itself/i.test(noneDesc)
+          const hasStandalone = /standalone top-level subject itself is an unlisted distinct specific software project/i.test(q.instructions)
+            && /standalone top-level subject itself is an unlisted distinct specific project/i.test(noneDesc)
+          if (isPossessiveOwned) {
+            answers[q.name] = hasPossessive
+              ? choice('회사 서버', 0.94)
+              : { type: 'choice', choice: '회사 서버', confidence: 0.62, probabilities: [{ value: '회사 서버', probability: 0.62 }, { value: FACT_NONE, probability: 0.36 }] }
+          } else if (isStandaloneUnlisted) {
+            answers[q.name] = hasStandalone
+              ? choice(FACT_NONE, 0.95)
+              : { type: 'choice', choice: FACT_NONE, confidence: 0.58, probabilities: [{ value: FACT_NONE, probability: 0.58 }, { value: '회사 서버', probability: 0.40 }] }
+          } else {
+            answers[q.name] = choice(FACT_NONE)
+          }
+        } else if (q.name === 'membrain_fact_things') {
+          const hasSinglePossessive = /belonging to one listed subject/i.test(q.instructions)
+            && /X의 Y/.test(q.instructions)
+            && /one single subject X \(count one/i.test(q.instructions)
+          answers[q.name] = isPossessiveOwned && !hasSinglePossessive ? choice('two', 0.9) : choice('one', 0.96)
+        } else if (q.name === 'membrain_fact_new_thing') {
+          answers[q.name] = choice(isStandaloneUnlisted ? 'real' : 'other')
+        } else if (q.name === 'statement') {
+          answers[q.name] = choice('neither')
+        } else {
+          answers[q.name] = choice(q.choices[0].value)
+        }
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  })
+
+  // 1. Prompt constants carry possessive subcomponent target + single-subject count + standalone top-level none rules
+  assert.match(FACT_TARGET_BROAD_RELATION, /"X's database Y" \/ "X의 Y" \/ "the Y of X"/)
+  assert.match(FACT_TARGET_BROAD_RELATION, /listed owner subject X itself/)
+  assert.match(FACT_TARGET_BROAD_RELATION, /standalone top-level subject itself/)
+  assert.match(FACT_NONE_BROAD_RELATION, /"X's database Y" \/ "X의 Y" \/ "the Y of X"/)
+  assert.match(FACT_NONE_BROAD_RELATION, /standalone top-level subject itself/)
+  assert.match(MULTI_THING_BROAD_RELATION, /"X's database Y" \/ "X의 Y" \/ "the Y of X"/)
+  assert.match(MULTI_THING_BROAD_RELATION, /one single subject X \(count one/)
+
+  // 2. C2 and C5 attach directly to listed owner 회사 서버 (count one) when broadFact=true
+  for (const [label, msg] of [['C2', C2], ['C5', C5]]) {
+    const calls = []
+    const planned = await planFact({
+      graph: clone(SEED),
+      message: msg,
+      client: possessiveSensitiveClient(calls),
+      focus: true,
+      newThing: true,
+      changeFact: true,
+      broadFact: true,
+      multiThing: true,
+    })
+    assert.equal(planned.status, 'fact', `${label}: ${JSON.stringify(planned)}`)
+    assert.deepEqual(planned.fact, { conceptId: 'server', label: '회사 서버' })
+    assert.equal(calls.length, 1)
+    assert.equal(planned.receipt.things?.value, 'one')
+  }
+
+  // 3. Standalone unlisted services (OM1, OM2) still choose FACT_NONE -> new_fact
+  for (const [label, msg] of [['OM1', OM1], ['OM2', OM2]]) {
+    const planned = await planFact({
+      graph: clone(SEED),
+      message: msg,
+      client: possessiveSensitiveClient([]),
+      focus: true,
+      newThing: true,
+      changeFact: true,
+      broadFact: true,
+      multiThing: true,
+    })
+    assert.equal(planned.status, 'new_fact', `${label}: ${JSON.stringify(planned)}`)
+  }
+
+  // 4. End-to-end createMembrainOntology attaches C2 onto 회사 서버 without creating a duplicate entity
+  const dir = realpathSync.native(mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'egdesk-possessive-fact-')))
+  const store = openOntologyStore({ dbPath: path.join(dir, 'o.sqlite') })
+  store.importGraph(clone(SEED))
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  const m = createMembrainOntology({
+    enabled: () => true,
+    factsEnabled: () => true,
+    createEnabled: () => true,
+    auto: () => true,
+    conflict: () => true,
+    factTargets: () => true,
+    newThing: () => true,
+    multiThing: () => true,
+    changeFact: () => true,
+    subjectDetail: () => true,
+    store: () => store,
+    client: possessiveSensitiveClient([]),
+    writeText: async () => { throw new Error('must not create new entity for owned subcomponent') },
+  })
+  const prop = await m.propose({ message: C2, turn: { conversationId: 'poss-c1', runId: 'r-c2', answerId: 'a-c2' } })
+  assert.equal(prop.status, 'proposal', JSON.stringify(prop))
+  assert.equal(prop.kind, 'fact')
+  assert.equal(prop.title, '회사 서버')
+  assert.equal(prop.newThing, undefined)
+  const job = await waitJob(m, prop.jobId)
+  assert.equal(job.status, 'done', JSON.stringify(job))
+  const factNode = store.readGraph().nodes.find(n => n.type === 'fact' && n.about === 'server' && n.value === C2)
+  assert.ok(factNode, 'C2 fact must attach to server')
+
+  // 5. Off-path (broadFact=false / omitted) stays free of possessive subcomponent wording
+  for (const combo of [
+    { focus: false },
+    { focus: true, changeFact: true },
+    { focus: true, newThing: true, multiThing: true },
+  ]) {
+    const omitted = []
+    const explicitOff = []
+    await planFact({ graph: clone(SEED), message: C2, client: possessiveSensitiveClient(omitted), ...combo })
+    await planFact({ graph: clone(SEED), message: C2, client: possessiveSensitiveClient(explicitOff), ...combo, broadFact: false })
+    assert.equal(JSON.stringify(omitted), JSON.stringify(explicitOff))
+    assert.equal(JSON.stringify(omitted).includes('X의 Y'), false)
+    assert.equal(JSON.stringify(omitted).includes('standalone top-level subject'), false)
   }
 })

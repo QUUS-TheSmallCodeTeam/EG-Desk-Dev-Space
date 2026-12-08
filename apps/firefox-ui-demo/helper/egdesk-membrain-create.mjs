@@ -58,13 +58,14 @@ export const SUBJECT_QUESTION_TEXT = Object.freeze({
   earlier: ' If the Message names no thing itself, the thing it is about may be the one an earlier message of the person names.',
   none: 'The message is about a thing that is none of the listed subjects. A listed subject whose parts or setup change is not a new thing.',
 })
-// Round z+ (Z-MB-DEV-ENTITY-fix): when creating/matching subjects on the broadSubject path (newThing or conflict on),
-// distinguish an unlisted specifically named project, app, service, server, database, or system from generic listed
-// subjects (such as a company server), and recognize software projects/apps/services/servers/databases/systems as real things.
+// Round z+ (Z-MB-DEV-ENTITY-fix / Z-MB-POSSESSIVE-SUB-fix): when creating/matching subjects on the broadSubject path
+// (newThing or conflict on), distinguish an unlisted specifically named project, app, service, server, database, or
+// system from generic listed subjects (such as a company server), keep possessive subcomponents of a listed subject
+// on that listed owner subject, and recognize software projects/apps/services/servers/databases/systems as real things.
 // Model-facing English only; off paths keep SUBJECT_QUESTION_TEXT and STATEMENT_KINDS byte-identical.
 export const SUBJECT_QUESTION_DISTINCT_NAMED = Object.freeze({
-  question: none => ` However, if the message names a distinct specific project, app, service, server, database, or system that is not in the list (for example a named app or service when only a generic or different server is listed), it is NOT that listed subject: choose "${none}".`,
-  none: ' If the message names a distinct specific project, app, service, server, database, or system that is not in the list (even if a generic or different server or system is listed), choose this option.',
+  question: none => ` When the message explicitly frames an unlisted database, component, subsystem, or service as belonging to a listed subject (for example "X's database Y" / "X의 Y" / "the Y of X"), the subject is the listed owner subject X itself (not "${none}"). However, if the standalone top-level subject itself is an unlisted distinct specific project, app, service, server, database, or system that is not in the list and is not presented as part of a listed subject (for example a named app or service when only a generic or different server is listed), it is NOT that listed subject: choose "${none}".`,
+  none: ' Do not choose this when an unlisted database, component, subsystem, or service is explicitly framed as belonging to a listed subject (for example "X\'s database Y" / "X의 Y" / "the Y of X"): choose that listed owner subject X instead. Choose this option only when the standalone top-level subject itself is an unlisted distinct specific project, app, service, server, database, or system that is not in the list and is not presented as part of a listed subject (even if a generic or different server or system is listed).',
 })
 export const STATEMENT_KINDS_DEV_ENTITY = Object.freeze({
   present: ' This includes how a specific software project, app, service, server, database, or system of the person\'s work is configured, built, assembled, or runs right now.',
