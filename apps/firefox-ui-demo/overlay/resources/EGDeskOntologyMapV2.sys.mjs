@@ -34,7 +34,7 @@ export const ONTOLOGY_SHARED_COPY = Object.freeze({
 });
 
 export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
-  title: '온톨로지 진단 보기',
+  title: '기억 지도 진단 보기',
   roomFilterLabel: '방 필터',
   allRooms: '전체 방',
   allSubjects: '전체 주체',

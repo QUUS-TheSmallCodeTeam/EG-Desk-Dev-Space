@@ -7,6 +7,12 @@
 export const DISPLAY_SETTINGS_PREF = 'egdesk.displaySettings.v1';
 export const DISPLAY_DEFAULTS = Object.freeze({ theme: 'system', motion: 'system' });
 export const CHAT_INPUT_HINT = 'Enter로 보내기 · Shift+Enter 줄바꿈';
+const trimLabel = value => (typeof value === 'string' ? value.trim() : '');
+export const DISPLAY_FEEDBACK_TEXT = Object.freeze({
+  themeSaved: label => (trimLabel(label) ? `화면 모드를 '${trimLabel(label)}' 상태로 적용했습니다.` : '화면 모드를 적용했습니다.'),
+  motionSaved: label => (trimLabel(label) ? `동작 줄이기를 '${trimLabel(label)}' 상태로 적용했습니다.` : '동작 줄이기 설정을 적용했습니다.'),
+  resetDone: '화면·입력 설정을 초기 상태로 되돌렸습니다.',
+});
 
 const THEMES = Object.freeze([
   { id: 'system', label: '시스템 따라가기', note: '이 컴퓨터의 밝게·어둡게 설정을 따릅니다.' },

@@ -534,6 +534,7 @@ export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
   untilTomorrow: clock => `내일 ${clock}까지`,
   untilSoon: '잠시 동안',
   keyRow: (name, saved, fromFile) => `${name} 키 ${saved ? (fromFile ? '저장됨 (키 파일)' : '저장됨') : '없음'}`,
+  keyRowWithDot: (name, saved, fromFile) => `${name} 키 · ${saved ? (fromFile ? '저장됨 (키 파일)' : '저장됨') : '없음'}`,
   deleteKey: name => `${name} 키 삭제`,
   targetLabel: '저장할 키',
   placeholder: Object.freeze({ gemini: 'AIza…', openai: 'sk-proj-…' }),
@@ -550,6 +551,14 @@ export const DECISION_PROVIDER_UI_TEXT = Object.freeze({
   settingsOpenFailed: dest => `설정의 계정 화면에서 ${dest}를 열 수 없습니다. 설정에서 직접 확인해 주세요. 대화에는 API 키를 입력하지 마세요.`,
   unreachable: dest => `${dest}에 연결하지 못했습니다. 네트워크를 확인한 뒤 다시 시도할 수 있습니다.`,
   destinationLine: dest => `수신처: ${dest} · 저장한 API 키 사용. 사용량에 따라 API 비용이 청구됩니다. 위 질문과 보기만 보내며, 대화 기록이나 자료는 보내지 않습니다.`,
+});
+
+export const DECISION_FEEDBACK_TEXT = Object.freeze({
+  modeSaved: label => (text(label) ? `결정 모델 모드를 '${text(label)}' 상태로 저장했습니다.` : '결정 모델 모드를 저장했습니다.'),
+  emptyKey: '저장할 API 키를 입력해 주세요.',
+  refreshed: '연결 상태를 다시 확인했습니다.',
+  profileActivated: name => (text(name) ? `'${text(name)}' 계정으로 전환했습니다.` : '선택한 계정으로 전환했습니다.'),
+  profileRemoved: name => (text(name) ? `'${text(name)}' 계정을 삭제했습니다.` : '계정을 삭제했습니다.'),
 });
 
 export const DECISION_SECTION_TITLE = DECISION_PROVIDER_UI_TEXT.sectionTitle(DECISION_PROVIDER_UI_TEXT.destinations.openai);
@@ -579,7 +588,7 @@ const DECISION_VERIFICATION_TEXT = Object.freeze({
   rate_limited: '요청 한도에 걸림 · 키는 저장했습니다. 잠시 뒤 다시 시도하세요.',
   invalid_key: '키가 올바르지 않습니다',
   not_verified: 'OpenAI가 키 확인 질문에 통과시키지 않았습니다',
-  server_error: 'OpenAI 서버 오류입니다. 잠시 뒤 다시 시도하세요',
+  server_error: 'OpenAI 서버 오류입니다. 잠시 뒤 다시 시도해 주세요.',
   bad_response: 'OpenAI의 답을 해석하지 못했습니다',
   budget_exceeded: '이번 달 로컬 사용 한도에 도달해 확인하지 못했습니다',
   model_unavailable: '이 키로는 결정 모델(gpt-6-luna)을 쓸 수 없습니다',
@@ -619,13 +628,13 @@ export function decisionProviderView(providers, { now = Date.now(), geminiTier =
   const fallback = fb.state === 'ready' ? T.fallbackReady
     : fb.state === 'active' ? T.fallbackActive([T.reasons[fb.reason] || (fb.reason ? T.reasons.other : ''), fb.ongoing === true && !Number.isFinite(fb.until) ? '' : untilText(fb.until, now)].filter(Boolean).join(', '))
       : T.fallbackOff;
+  const tierView = geminiTier && Array.isArray(geminiTier.slots) ? geminiTier : decisionGeminiTierView(geminiTier);
   const rows = ['gemini', 'openai'].map(word => {
     const key = object(providers.keys[word]) ? providers.keys[word] : {};
     const saved = key.saved === true, fromFile = saved && key.source === 'file';
     return { provider: word, name: T.names[word], model: object(providers.models) && typeof providers.models[word] === 'string' ? providers.models[word] : '',
-      saved, fromFile, text: T.keyRow(T.names[word], saved, fromFile), canDelete: saved && !fromFile, canSave: !fromFile };
+      saved, fromFile, text: T.keyRow(T.names[word], saved, fromFile), ...(tierView ? { displayText: T.keyRowWithDot(T.names[word], saved, fromFile) } : {}), canDelete: saved && !fromFile, canSave: !fromFile };
   });
-  const tierView = geminiTier && Array.isArray(geminiTier.slots) ? geminiTier : decisionGeminiTierView(geminiTier);
   const activeGeminiSlot = tierView?.slots?.find(slot => slot.active) || null;
   const lineParts = rows.map(row => (row.provider === 'gemini' && activeGeminiSlot
     ? `${activeGeminiSlot.label} ${activeGeminiSlot.saved ? DECISION_GEMINI_TIER_TEXT.statusSaved(null) : DECISION_GEMINI_TIER_TEXT.statusEmpty}`
