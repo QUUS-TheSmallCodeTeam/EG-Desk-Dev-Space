@@ -56,7 +56,7 @@ test('a2 a crowded step is fanned out in one request: the decisive options and o
   assert.deepEqual([fan.groups.open_link.length, fan.groups.press_other.length], [18, 20])
   const client = fakeClient(() => ({ next_step: ranked('next_step', [['goal_met', 0.6], [FIELD, 0.2]]), goal_met: { name: 'goal_met', type: 'predicate', probability: 0.97 } }))
   const out = await decideReflexStep({ goal: MESSAGE, snapshot: withoutPageText(snapshot), options, client, thresholds: T })
-  const [request] = client.requests
+  const request = client.requests.find(r => r.questions.some(q => q.name === 'next_step'))
   const questions = Object.fromEntries(request.questions.map(q => [q.name, q]))
   assert.deepEqual(questions.next_step.choices.map(choice => choice.value), [FIELD, '[B2] 검색', 'open_link', 'press_other', 'scroll_more', 'goal_met', 'needs_free_text', 'needs_user_context', 'blocked'])
   assert.deepEqual([questions.step_link.choices.length, questions.step_press.choices.length], [18, 20])
@@ -68,7 +68,7 @@ test('a2 a crowded step is fanned out in one request: the decisive options and o
   assert.equal(crowdedStep(few), null)
   const small = fakeClient(() => ({ next_step: ranked('next_step', [[FIELD, 0.9], ['needs_free_text', 0.05]]), goal_met: { name: 'goal_met', type: 'predicate', probability: 0.02 } }))
   await decideReflexStep({ goal: MESSAGE, snapshot: withoutPageText(short), options: few, client: small, thresholds: T })
-  assert.deepEqual(small.requests[0].questions.filter(q => q.type === 'choice').map(q => [q.name, q.choices.length]), [['next_step', few.length + 5]])
+  assert.deepEqual(small.requests.find(r => r.questions.some(q => q.name === 'next_step')).questions.filter(q => q.type === 'choice').map(q => [q.name, q.choices.length]), [['next_step', few.length + 5]])
 })
 
 test('a2 the fanned answer: a kind is taken only when next_step decided it and its own question decided one target; otherwise undecided with the targets ranked', async () => {
@@ -325,8 +325,9 @@ test('R2-d a crowded step opens a chosen link only when the request names it: th
     const client = fakeClient(request => request.questions[0].name === 'link_named' ? { link_named: probability === undefined ? { type: 'missing' } : { name: 'link_named', type: 'predicate', probability } } : answers)
     const out = await decideReflexStep({ goal: '동영상 탭 열어줘', snapshot: withoutPageText(snapshot), options, client, thresholds: T })
     assert.equal(out.kind, kind)
-    assert.equal(client.requests.length, 2)
-    const check = client.requests[1]
+    const stepReqs = client.requests.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion'))
+    assert.equal(stepReqs.length, 2)
+    const check = stepReqs[1]
     assert.deepEqual(check.questions.map(q => q.name), ['link_named'])
     const text = JSON.stringify(check.input)
     assert.match(text, /동영상 탭 열어줘/); assert.match(text, /이미지/)
@@ -338,7 +339,7 @@ test('R2-d a crowded step opens a chosen link only when the request names it: th
   const link = few.find(option => option.item.kind === 'navigate')
   const client = fakeClient(() => ({ goal_met: { name: 'goal_met', type: 'predicate', probability: 0.02 }, next_step: ranked('next_step', [[link.value, 0.95], ['goal_met', 0.02]]) }))
   const out = await decideReflexStep({ goal: '열어줘', snapshot: withoutPageText(short), options: few, client, thresholds: T })
-  assert.deepEqual([out.kind, client.requests.length], ['act', 1])
+  assert.deepEqual([out.kind, client.requests.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion')).length], ['act', 1])
 })
 
 test('L39 the step evidence puts the controls before the page text and names the text as page-state evidence; text withheld sends no second control list', async () => {
@@ -347,7 +348,7 @@ test('L39 the step evidence puts the controls before the page text and names the
   const evidenceOf = async snap => {
     const client = fakeClient(() => ({ goal_met: { name: 'goal_met', type: 'predicate', probability: 0.02 } }))
     await decideReflexStep({ goal: '중간 골라줘', snapshot: snap, options: buildReflexCandidates(snap).options, client, thresholds: T })
-    return client.requests[0].input.find(m => m.role === 'user').content
+    return client.requests.find(r => r.questions.some(q => q.name === 'next_step')).input.find(m => m.role === 'user').content
   }
   const on = await evidenceOf(snapshot)
   assert.ok(on.indexOf('Controls on this page') > -1 && on.indexOf('Controls on this page') < on.indexOf('Visible text:'))

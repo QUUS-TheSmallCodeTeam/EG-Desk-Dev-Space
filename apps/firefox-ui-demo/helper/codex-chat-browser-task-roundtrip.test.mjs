@@ -264,12 +264,12 @@ test('R1 one live run: question (completed message) -> run.replyOpen -> in-run r
   const [turn1, turn2] = w.calls.filter(c => c.method === 'turn/start').map(c => c.params)
   assert.deepEqual([turn2.threadId, turn2.input[0].text, Object.keys(turn2).sort()], [turn1.threadId, '두 번째 사업자로', Object.keys(turn1).sort()])
   assert.deepEqual(w.acts.map(a => [a.type, a.url]), [['navigate', `${O}/biz/2`], ['navigate', `${O}/download/2.pdf`]])
-  assert.deepEqual(w.counts(), { browser_entry: 1, next_step: 4, task_resume: 1 })
+  assert.deepEqual(w.counts(), { browser_entry: 1, browser_requested_motion: 2, next_step: 4, task_resume: 1 })
   assert.equal(w.decisions.filter(d => d.image).length, 0)
   // each objective phase ran before its native turn: the subjective model only ever worded a finished note
   const order = w.timeline.filter(x => /^(decide:|native:turn\/start)/.test(x))
-  assert.deepEqual(order, ['decide:browser_entry+browser_entry_answer+browser_entry_card_0', STEP, 'native:turn/start', 'decide:task_resume',
-    STEP, STEP, STEP, 'native:turn/start'])
+  assert.deepEqual(order, ['decide:browser_entry+browser_entry_answer+browser_entry_card_0', 'decide:browser_requested_motion', STEP, 'native:turn/start', 'decide:task_resume',
+    'decide:browser_requested_motion', STEP, STEP, STEP, 'native:turn/start'])
   // no intermediate-message job started for a browser-task turn (its reply must reach the task, not an in-run steer)
   assert.equal(w.calls.some(c => c.method === 'thread/fork' || c.method === 'turn/steer' || c.method === 'turn/interrupt'), false, 'the reply is never steered into a native turn: it belongs to the task')
 
@@ -337,8 +337,8 @@ test('C1 ride-along: one turn-start request carries triage + the entry question;
   const alone = world(t); await alone.send(MSG)
   const ride = world(t, { entry: rideHook }); await ride.send(MSG)
   assert.deepEqual(ride.decisions[0].names, ['tn_courtesy', 'tn_need', 'tn_record', 'browser_entry', 'browser_entry_answer', 'browser_entry_card_0'], 'c20/c29: the entry predicates ride along')
-  assert.deepEqual(ride.counts(), { tn_courtesy: 1, next_step: 1 }, 'no standalone browser_entry request')
-  assert.deepEqual(alone.counts(), { browser_entry: 1, next_step: 1 })
+  assert.deepEqual(ride.counts(), { tn_courtesy: 1, browser_requested_motion: 1, next_step: 1 }, 'no standalone browser_entry request')
+  assert.deepEqual(alone.counts(), { browser_entry: 1, browser_requested_motion: 1, next_step: 1 })
   assert.deepEqual([ride.note().status, ride.note().code], [alone.note().status, alone.note().code])
   assert.deepEqual(ride.acts, alone.acts)
   // measured request sizes in this harness (bytes on the wire, the real token counts need the provider)
@@ -378,9 +378,9 @@ test('C3 riding does not change the triage reading: same input, same triage ques
 
 test('C4 ride-along answer that is unusable or refused by egress: the standalone request is used, never a guess', async t => {
   const broken = world(t, { entry: { entryAnswers: async () => ({ browser_entry: { type: 'invalid', reason: 'choice' } }) } }); await broken.send(MSG)
-  assert.deepEqual(broken.counts(), { browser_entry: 1, next_step: 1 })
+  assert.deepEqual(broken.counts(), { browser_entry: 1, browser_requested_motion: 1, next_step: 1 })
   const thrown = world(t, { entry: { entryAnswers: async () => { throw new Error('host failed') } } }); await thrown.send(MSG)
-  assert.deepEqual(thrown.counts(), { browser_entry: 1, next_step: 1 })
+  assert.deepEqual(thrown.counts(), { browser_entry: 1, browser_requested_motion: 1, next_step: 1 })
   const lowConfidence = world(t, { entry: { entryAnswers: async ({ questions }) => Object.fromEntries(questions.map(q => [q.name, { type: 'predicate', probability: 0.5 }])) } }); await lowConfidence.send(MSG)
   assert.deepEqual([lowConfidence.note(), lowConfidence.acts.length, lowConfidence.counts().browser_entry ?? 0], [null, 0, 0], 'an uncertain shared answer starts no task and is not asked again')
 })

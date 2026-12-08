@@ -1,5 +1,4 @@
 import { conversationAuthority } from './egdesk-browser-authority.mjs'
-import { requestedMotion } from './egdesk-browser-motion.mjs'
 import { controlLines, localDay, pageTextOn } from './egdesk-browser-reflex.mjs'
 import { randomBytes } from 'node:crypto'
 import { DecisionError, FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
@@ -82,7 +81,6 @@ const titleParts = title => String(title ?? '').split(/\s[|\-–—·:]\s|[|·]/
 export function codeEntryCard(message, cards) {
   const text = norm(message)
   if (!text) return null
-  if (cards?.length === 1 && requestedMotion(message)) return cards[0].cardId
   const named = (cards || []).filter(card => {
     const labels = String(card.host || '').toLowerCase().split('.').filter(part => part.length >= 4 && !HOST_STOP.has(part))
     return labels.some(part => new RegExp(`(^|[^a-z0-9])${part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`).test(text)) || titleParts(card.title).some(part => text.includes(part))
@@ -134,7 +132,6 @@ const WALL_ASK = 'an error page, a sign-in page or a check that stops it from sh
 export const ENTRY_ANSWER = 'browser_entry_answer'
 export const ENTRY_WEB_ASK = "Is this request about something that one of the open pages holds or shows, so that doing it means reading from or working in that page? (An account's own data, such as a date, an amount or a status, is held by its page.)"
 export const ENTRY_OPERATION_ASK = 'Does the request require reading or operating this open page? Filling, checking, selecting, pressing, going back or forward, and scrolling count without a site name. General questions or vague references alone do not.'
-const ENTRY_MOTION_ASK = ENTRY_WEB_ASK + ' A direct instruction to operate the open page counts even without naming the site: fill a field, check or select an option, press a button, go back or forward, or scroll. Do not infer a page task from a general question, thanks, or an unexplained reference alone.'
 export const ENTRY_ANSWER_ASK = 'Can this be answered from general knowledge or the conversation alone, with no open page? (The lines listed here are for routing only; the answering model does not see them.)'
 export const ENTRY_PAGES_HEADING = 'The pages the user has open:'
 /** The open pages as evidence lines for the request predicate: title and host, and the first lines each shows (when known). [] without any card. */
@@ -147,7 +144,7 @@ export function entryEvidence(cards) {
 export function entryQuestions(cards, { codeCard = null } = {}) {
   // L51: a card observed with its lines (page text on) carries its title and controls as extra evidence (entryExtra): it keeps the request wording measured for a card with lines (c27-c29); the operation wording is the text-off path's
   const operations = cards.length === 1 && !cards[0].entryExtra && (shownControls(cards[0]).length || cards[0].pageTitle)
-  const out = [predicateQuestion(ENTRY_WEB, cards.length === 1 && cards[0].observedForMotion ? ENTRY_MOTION_ASK : operations ? ENTRY_OPERATION_ASK : ENTRY_WEB_ASK), predicateQuestion(ENTRY_ANSWER, ENTRY_ANSWER_ASK)]
+  const out = [predicateQuestion(ENTRY_WEB, operations ? ENTRY_OPERATION_ASK : ENTRY_WEB_ASK), predicateQuestion(ENTRY_ANSWER, ENTRY_ANSWER_ASK)]
   if (codeCard) return out
   cards.slice(0, MAX_ENTRY_CARDS).forEach((card, index) => out.push(predicateQuestion(entryCardName(index), cards.length > 1 ? `Does the request specifically match the identity or known contents of ${quotePage(card)}?` : `Does this request need to be done on this open page: ${quotePage(card)}?`)))
   return out
@@ -244,8 +241,7 @@ const ENTRY_RULES = 'You route one user chat message for EG-Desk: is it somethin
  * Page body lines still require BOTH the run permission and the personal page-text flag. */
 export async function observeCardLines({ provider, run, message, cards, replyTo = null, enabled = false }) {
   const single = cards.length === 1
-  const motion = single && requestedMotion(message)
-  if ((!single && enabled !== true) || (typeof replyTo === 'string' && codeEntryCard(replyTo, cards)) || (!motion && codeEntryCard(message, cards))) return cards
+  if ((!single && enabled !== true) || (typeof replyTo === 'string' && codeEntryCard(replyTo, cards)) || codeEntryCard(message, cards)) return cards
   const withText = enabled === true && pageTextOn()
   const seen = await Promise.all(cards.slice(0, MAX_ENTRY_CARDS).map(async card => {
     try {
@@ -262,7 +258,7 @@ export async function observeCardLines({ provider, run, message, cards, replyTo 
       const pageTitle = single && typeof snapshot.title === 'string' ? compactText(snapshot.title, 80) : ''
       const controls = controlLines(snapshot, { limit: single ? ENTRY_SINGLE_CONTROLS : ENTRY_CARD_CONTROLS }).map(item => compactText(item, ENTRY_CARD_CONTROL_CHARS + 16))
       const shows = withText && Array.isArray(snapshot.text) ? snapshot.text.slice(0, single ? ENTRY_SINGLE_LINES : ENTRY_LINES) : []
-      return { ...card, ...(motion && { observedForMotion: true }), ...(single && { quoteWide: true }), ...(pageTitle && { pageTitle }), ...(controls.length && { controls }), ...(shows.length && { shows, entryExtra: true }) }
+      return { ...card, ...(single && { quoteWide: true }), ...(pageTitle && { pageTitle }), ...(controls.length && { controls }), ...(shows.length && { shows, entryExtra: true }) }
     } catch { return card }
   }))
   return [...seen, ...cards.slice(MAX_ENTRY_CARDS)]

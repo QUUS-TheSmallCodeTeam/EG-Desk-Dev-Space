@@ -59,6 +59,7 @@ function capture(reply) {
   return { client, sent }
 }
 const only = (sent, id) => { if (sent.length !== 1) throw new Error(`${id}: expected exactly one request, saw ${sent.length}`); return sent[0] }
+const stepOnly = (sent, id) => only(sent.filter(body => !JSON.parse(body).questions.some(q => q.name === 'browser_requested_motion')), id)
 
 async function entryBody(id, { message, cards, memoryPacket = null }) {
   const { client, sent } = capture(wire => wire.questions.map(q => ({ name: q.name, type: 'predicate', probability: 0.05 })))
@@ -74,7 +75,7 @@ async function stepBody(id, { snapshot, priorRun = null, memoryPacket = null, un
     const { options } = buildReflexCandidates(snapshot)
     const prior = priorRun ? priorFacts(priorRun, snapshot, options) : { lines: [], conflict: false }
     await decideReflexStep({ goal: compactText(TASK, 500), snapshot, options, priorLines: prior.lines, memoryPacket, historyConflict: prior.conflict, client, thresholds: decisionThresholds() })
-    return only(sent, id)
+    return stepOnly(sent, id)
   }
   // The neutral reply stops the loop without any page action: only the first request of the step is of interest.
   const { client, sent } = capture(() => [choice('next_step', 'blocked'), ...PAGE_STATE_CHECKS.map(check => ({ name: check.name, type: 'predicate', probability: 0.02 })), { name: 'goal_met', type: 'predicate', probability: 0 }])
@@ -82,7 +83,7 @@ async function stepBody(id, { snapshot, priorRun = null, memoryPacket = null, un
   const callTool = async name => { tools.push(name); if (name !== 'egdesk_browser_observe') throw Object.assign(new Error('no page action belongs in a plan build'), { code: 'PLAN_BUILD' }); return { observationId: 'plan-observation', snapshot } }
   await runBrowserReflex({ cardId: 'card', goal: compactText(TASK, 500), callTool, client, maxSteps: 1, priorRun, memoryPacket })
   if (tools.some(name => name !== 'egdesk_browser_observe')) throw new Error(`${id}: the plan build must not act on a page`)
-  return only(sent, id)
+  return stepOnly(sent, id)
 }
 async function resumeBody(id, { message, pause }) {
   const { client, sent } = capture(() => [choice('task_resume', 'unrelated')])

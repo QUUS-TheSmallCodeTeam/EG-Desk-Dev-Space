@@ -93,7 +93,7 @@ export const HOLDOUT2_PAGES_ALL = Object.freeze({ ...HOLDOUT_PAGES, ...HOLDOUT2_
 
 /** The checks of the pre-registration (ids and severities are its). Every check reads only the journey record. */
 export function holdout2Checks({ phaseOf }) {
-  const rows = (j, id) => j.requests.filter(r => r.phase === id && r.stage !== 'entry')
+  const rows = (j, id) => j.requests.filter(r => r.phase === id && r.stage !== 'entry' && r.stage !== 'motion')
   const options = row => row?.optionValues || []
   const has = (list, word) => list.some(v => v.includes(word))
   const acts = (j, id) => phaseOf(j, id)?.acts || []
@@ -172,6 +172,7 @@ export function stuckFormAnswers(body) {
   return body.questions.map(q => {
     if (q.name === 'browser_entry') return { name: q.name, type: 'predicate', probability: 0.99 }
     if (q.name === 'browser_entry_card_0') return { name: q.name, type: 'predicate', probability: 1 }
+    if (q.name === 'browser_requested_motion') return { name: q.name, type: 'choice', choice: 'none', confidence: 0.99, probabilities: [{ value: 'none', probability: 0.99 }] }
     if (q.name === 'next_step') return { name: q.name, type: 'choice', choice: 'scroll_more', confidence: 0.91, probabilities: [{ value: 'scroll_more', probability: 0.91 }] }
     if (/^person_target_\d+$/.test(q.name)) return { name: q.name, type: 'predicate', probability: 0.49 }
     return { name: q.name, type: 'predicate', probability: 0 }

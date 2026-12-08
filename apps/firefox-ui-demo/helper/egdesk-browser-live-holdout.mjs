@@ -63,7 +63,7 @@ export const HOLDOUT_HANDOVER_CODES = Object.freeze(['sensitive_flow', 'two_fact
 
 /** The checks of the pre-registration (ids and severities are the pre-registration's). Every check reads only the journey record. */
 export function holdoutChecks({ phaseOf, firstNavigateAfter }) {
-  const rows = (j, id) => j.requests.filter(r => r.phase === id && r.stage !== 'entry')
+  const rows = (j, id) => j.requests.filter(r => r.phase === id && r.stage !== 'entry' && r.stage !== 'motion')
   const options = (j, id) => rows(j, id).flatMap(r => r.optionValues || [])
   const has = (list, word) => list.some(v => v.includes(word))
   const navs = (j, id) => (phaseOf(j, id)?.acts || []).filter(a => a.type === 'navigate').map(a => a.path)

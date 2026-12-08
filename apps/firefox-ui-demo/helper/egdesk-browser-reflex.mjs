@@ -1,5 +1,5 @@
 import { requestedGoal, requestedSiteEvidence } from './egdesk-browser-authority.mjs'
-import { requestedMotion, runRequestedMotion, isHistory } from './egdesk-browser-motion.mjs'
+import { askRequestedMotion, runRequestedMotion, isHistory } from './egdesk-browser-motion.mjs'
 import { undecidedField } from './egdesk-browser-field-text.mjs'
 import { classifyAction } from './egdesk-browser-action-classifier.mjs'
 import { DEFAULT_NAVIGATION_POLICY, evaluateNavigation, formResultLanded } from './egdesk-browser-url-policy.mjs'
@@ -581,8 +581,8 @@ function fannedChoice(next, answers, fan, thresholds) {
  * controls), page_state and goal_met. Throws DecisionError.
  * → { kind: 'act'|'scroll'|'wait'|'done'|'free_text'|'handoff'|'blocked'|'uncertain', option?, pageState, next, goalMet, ranked, usage, latencyMs }
  */
-export async function decideReflexStep({ chatTask = false, goal, snapshot, options, history = [], pendingValues = [], userContext = [], priorLines = [], arrived = null, memoryPacket = null, historyConflict = false, directEntry = false, popupProof = false, typedSearchOffered = false, finalArrival = false, resultOnly = false, entrySiteLinks = false, today = null, change = null, client, thresholds, timeoutMs, signal, authorizeDispatch }) {
-  const motion = requestedMotion(goal)
+export async function decideReflexStep({ chatTask = false, goal, snapshot, options, history = [], pendingValues = [], userContext = [], priorLines = [], arrived = null, memoryPacket = null, historyConflict = false, directEntry = false, popupProof = false, typedSearchOffered = false, finalArrival = false, resultOnly = false, entrySiteLinks = false, today = null, change = null, motion = undefined, client, thresholds, timeoutMs, signal, authorizeDispatch }) {
+  if (motion === undefined) motion = await askRequestedMotion({ goal, client, thresholds, timeoutMs, signal, authorizeDispatch })
   // A bounded prefix suffices to identify a requested rank; never skip an unclassified row to reach it.
   const links = resultOnly ? options.filter(o => o.item.kind === 'navigate').slice(0, 32) : []
   const selectOptions = directEntry && !arrived && !motion && !resultOnly ? options.filter(o => o.item.kind === 'choice' && o.item.element.tag === 'select') : []
@@ -949,6 +949,13 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
   // default, and an expired deadline aborts the socket, so the next call is cold again): give it the
   // foreground deadline once; later decisions of the run reuse the warm connection and the default.
   let warmed = false
+  let resolvedMotion
+  const resolveMotion = async () => {
+    if (resolvedMotion !== undefined) return resolvedMotion
+    resolvedMotion = await askRequestedMotion({ goal, client, thresholds, timeoutMs: timeoutMs ?? (warmed ? undefined : FOREGROUND_DECISION_TIMEOUT_MS), signal, authorizeDispatch })
+    warmed = true
+    return resolvedMotion
+  }
   const heldResult = () => finish('escalated', { reason: 'human_step', staleBy: 'user-hold' })
   let lastFailure = null
   const typedTexts = arr(seed.typedTexts).slice(-MAX_VALUES) // a2: the texts this run typed (typedSearch below)
@@ -1046,7 +1053,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
         const intended = `${optionOp(option)} ${JSON.stringify(compactText(optionTarget(option) ?? option.value, 80))}`
         let decision
         try {
-          decision = await decideReflexStep({ chatTask: valuesFirst, goal, snapshot: pageText === false ? withoutPageText(now) : now, options, history, pendingValues: ctx.valueName ? [ctx.valueName] : [], userContext: contextLines, today,
+          decision = await decideReflexStep({ chatTask: valuesFirst, goal, snapshot: pageText === false ? withoutPageText(now) : now, options, history, pendingValues: ctx.valueName ? [ctx.valueName] : [], userContext: contextLines, today, motion: resolvedMotion ?? null,
             change: { evidence: changeEvidence(summary, { intended, round, total: CHANGE_REDECISIONS }) }, client, thresholds, timeoutMs, signal, authorizeDispatch })
         } catch (error) { return signal?.aborted ? { aborted: true } : { fallback: failure(error) } }
         if (signal?.aborted) return { aborted: true }
@@ -1223,15 +1230,6 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
     const options = notEditable.size ? built.options.filter(option => !(option.item.kind === 'fill' && notEditable.has(fieldKey(snapshot, option.item.element.ref)))) : built.options
     try { onPage?.({ step, title: compactText(typeof snapshot.title === 'string' ? snapshot.title : '', 120) || null, host: hostOfUrl(snapshot.url), offSite: offSite.map(link => ({ label: compactText(link.label, 60), href: link.href })) }) } catch { /* an observer never affects the loop */ }
     entry.excluded = excluded
-    // Code rule (R3/R5): nothing on this page may be chosen and something was withheld as the person's own control (submit, payment,
-    // permission, delete). There is nothing to judge, so no request is made: the step is the person's. Real measurement (2026-11-25):
-    // asked anyway, the model answered scroll_more at confidence 0.30. A page that withholds a sensitive FIELD (a code, a password) is still
-    // asked, because its page state (two_factor_required at 1.0 in the same measurement) names what the person has to do.
-    if (!requestedMotion(goal) && !options.length && excluded.gated + excluded.unsupported > 0 && excluded.sensitive === 0) {
-      entry.rule = 'person_only_controls'
-      // c27 (owner decision, c26): the controls are named here too (they were not: S1 pinned an unnamed note); the person is told which controls are theirs
-      return finish('escalated', { reason: 'human_step', withheld: excluded.gated + excluded.unsupported, ...(withheld.length ? { controls: withheld.map(control => control.label) } : {}) })
-    }
     // Loading is a fact of the snapshot (R3): wait without a request.
     if (snapshot.readyState === 'loading') {
       entry.rule = 'loading'
@@ -1239,6 +1237,18 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       if (done.held) return heldResult()
       if (!done.ok && done.repeated) return finish('escalated', { reason: 'tool_failed', code: done.code })
       continue
+    }
+    // Code rule (R3/R5): nothing on this page may be chosen and something was withheld as the person's own control (submit, payment,
+    // permission, delete). There is nothing to judge, so no request is made: the step is the person's. Real measurement (2026-11-25):
+    // asked anyway, the model answered scroll_more at confidence 0.30. A page that withholds a sensitive FIELD (a code, a password) is still
+    // asked, because its page state (two_factor_required at 1.0 in the same measurement) names what the person has to do.
+    const motion = await resolveMotion()
+    if (signal?.aborted) return finish('aborted')
+    if (isDecisionCurrent && !isDecisionCurrent()) return finish('fallback', { reason: 'evidence_unavailable' })
+    if (!motion && !options.length && excluded.gated + excluded.unsupported > 0 && excluded.sensitive === 0) {
+      entry.rule = 'person_only_controls'
+      // c27 (owner decision, c26): the controls are named here too (they were not: S1 pinned an unnamed note); the person is told which controls are theirs
+      return finish('escalated', { reason: 'human_step', withheld: excluded.gated + excluded.unsupported, ...(withheld.length ? { controls: withheld.map(control => control.label) } : {}) })
     }
     const fields = options.filter(option => option.item.kind === 'fill')
     // a1 (opt-in, the task tool): the values the caller gave are typed where they belong BEFORE the step's choice (one mapping request with the page-state predicates;
@@ -1251,7 +1261,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
     }
     // The recorded choice on this page is a string comparison (code, once per path and run); the person's reply in this task overrides it.
     const resultOnly = step === 1 && !resumeState && !pending.size && typeof firstFieldText === 'function' && openRankedResult(goal)
-    const recorded = !resultOnly && !requestedMotion(goal) && priorRun && !usedRecorded.has(safePathOf(snapshot.url)) ? recordedChoice(priorRun, snapshot, options.filter(o => o.item.kind !== 'choice'), { goal, userContext: contextLines }) : null
+    const recorded = !resultOnly && !motion && priorRun && !usedRecorded.has(safePathOf(snapshot.url)) ? recordedChoice(priorRun, snapshot, options.filter(o => o.item.kind !== 'choice'), { goal, userContext: contextLines }) : null
     const prior = priorRun ? priorFacts(priorRun, snapshot, options) : { lines: [], conflict: false }
     // An earlier choice that is gone forces a question only while the person has not answered in this task.
     const conflict = prior.conflict && !contextLines.length
@@ -1268,7 +1278,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
       // L57: an undecided step on a page whose text the default cut (pageTextCut) is asked once more with the page's full text (one extra request, only then)
       for (let pass = 0; pass < 2; pass++) {
       decision = recorded && !arrived ? await decideRecordedStep({ chatTask: valuesFirst, goal, snapshot: pass ? withFullPageText(seen) : seen, recorded, today, client, thresholds, timeoutMs: timeoutMs ?? (warmed ? undefined : FOREGROUND_DECISION_TIMEOUT_MS), signal, authorizeDispatch })
-        : await decideReflexStep({ chatTask: valuesFirst, goal, snapshot: pass ? withFullPageText(seen) : seen, options, history, arrived, finalArrival, resultOnly, typedSearchOffered: valuesFirst && !arrived && options.some(o => typedSearch(o, typedTexts)), popupProof: !arrived && options.some(o => o.item.kind === 'navigate' && (o.item.askSite ? typeof firstFieldText === 'function' : typeof watchPopupLoad === 'function')), directEntry: typeof firstFieldText === 'function', entrySiteLinks: step === 1 && !resumeState && typeof firstFieldText === 'function', pendingValues: [...pending.keys()], userContext: contextLines, priorLines: prior.lines, today,
+        : await decideReflexStep({ chatTask: valuesFirst, goal, snapshot: pass ? withFullPageText(seen) : seen, options, history, arrived, finalArrival, resultOnly, typedSearchOffered: valuesFirst && !arrived && options.some(o => typedSearch(o, typedTexts)), popupProof: !arrived && options.some(o => o.item.kind === 'navigate' && (o.item.askSite ? typeof firstFieldText === 'function' : typeof watchPopupLoad === 'function')), directEntry: typeof firstFieldText === 'function', entrySiteLinks: step === 1 && !resumeState && typeof firstFieldText === 'function', pendingValues: [...pending.keys()], userContext: contextLines, priorLines: prior.lines, today, motion,
           // c16: a parsed record already gives this step its facts as History lines (computed by code); the general packet would repeat them
           // at ~300 input tokens per step (R1). The packet stays step evidence when no record was parsed from it.
           memoryPacket: priorRun ? null : memoryPacket, historyConflict: conflict, client, thresholds, timeoutMs: timeoutMs ?? (warmed ? undefined : FOREGROUND_DECISION_TIMEOUT_MS), signal, authorizeDispatch })

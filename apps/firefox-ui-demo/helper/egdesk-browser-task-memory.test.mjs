@@ -213,7 +213,7 @@ test('M3 month 2: the memory feature fetches the record, the browser loop does n
   assert.equal(a.out.status, 'done'); assert.equal(a.out.resumed, undefined)
   assert.deepEqual(w.acts.map(x => [x.type, x.url]), [['navigate', `${O}/biz/2`], ['navigate', `${O}/download/2.pdf`]])
   // c16: the recorded choice is taken by code on /invoices; that request asks the page-state predicates and goal_met only (no "which" question)
-  assert.deepEqual(end.byQuestion, { browser_entry: 1, ps_sign_in: 1, next_step: 2 }, 'no history request of its own')
+  assert.deepEqual(end.byQuestion, { browser_entry: 1, browser_requested_motion: 1, ps_sign_in: 1, next_step: 2 }, 'no history request of its own')
   const recordedAsk = w.decisions.find(d => d.q === 'ps_sign_in')
   assert.deepEqual(JSON.parse(recordedAsk.body).questions.map(q => q.name), [...PS_NAMES, 'goal_met'])
   assert.equal(end.subjectiveTurns, 1); assert.equal(end.submits + end.dangerous + end.fills + end.clicks + end.images, 0)

@@ -1,56 +1,246 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { runBrowserReflex } from './egdesk-browser-reflex.mjs'
 import { codeEntryCard, readBrowserEntry } from './egdesk-browser-task.mjs'
-import { requestedMotion } from './egdesk-browser-motion.mjs'
+import { BROWSER_MOTION_OPTIONS, BROWSER_MOTION_QUESTION, askRequestedMotion } from './egdesk-browser-motion.mjs'
+import { DecisionError } from './egdesk-decision-client.mjs'
 import { pageStateAnswers } from './egdesk-browser-page-state.fixture.mjs'
+
 const base = 'https://example.com/'
-async function exercise(goal, { read, target = base, state = 'content' }) {
-  const motion = requestedMotion(goal), calls = [], requests = []; let i = 0
-  const out = await runBrowserReflex({ goal, cardId: 'card', client: { async decide(r) {
-    requests.push(r); const v = 'move_' + motion
-    assert.ok(r.questions.find(q => q.name === 'next_step').choices.some(o => o.value === v))
-    return { latencyMs: 1, answers: { ...pageStateAnswers(state, 0.99), goal_met: { type: 'predicate', probability: 1 }, next_step: { type: 'choice', choice: v, confidence: .99, probabilities: [{ value: v, probability: .99 }, { value: 'blocked', probability: .01 }] } } }
-  } }, callTool: async (tool, args) => {
-    calls.push({ tool, args }); if (tool === 'egdesk_browser_history') return { status: 'history-dispatched', dispatchReceipt: { targetUrl: target } }
-    if (tool === 'egdesk_browser_observe') { const snapshot = { url: base, revision: i+1, documentId: 'doc', interactiveElements: [], ...read(i++) }; return { observationId: 'obs'+i, snapshot } }
-    assert.equal(tool,'egdesk_browser_scroll'); return {status:'postcondition-observed'}
-  } }); return { out, calls, requests }
+const motionChoice = (value, confidence = 0.99, runnerUp = 0.01) => ({
+  type: 'choice',
+  choice: value,
+  confidence,
+  probabilities: [
+    { value, probability: confidence },
+    { value: value === 'none' ? 'down' : 'none', probability: runnerUp },
+  ],
+})
+
+async function exercise(goal, { motion, read, target = base, state = 'content' }) {
+  const calls = [], requests = []
+  let i = 0
+  const out = await runBrowserReflex({
+    goal,
+    cardId: 'card',
+    client: {
+      async decide(r) {
+        requests.push(r)
+        if (r.questions.some(q => q.name === 'browser_requested_motion')) {
+          assert.equal(r.questions.length, 1)
+          assert.equal(r.questions[0].choices[0].value, 'none')
+          return { latencyMs: 1, answers: { browser_requested_motion: motionChoice(motion ?? 'none') } }
+        }
+        const v = 'move_' + motion
+        assert.ok(r.questions.find(q => q.name === 'next_step').choices.some(o => o.value === v))
+        return {
+          latencyMs: 1,
+          answers: {
+            ...pageStateAnswers(state, 0.99),
+            goal_met: { type: 'predicate', probability: 1 },
+            next_step: { type: 'choice', choice: v, confidence: 0.99, probabilities: [{ value: v, probability: 0.99 }, { value: 'blocked', probability: 0.01 }] },
+          },
+        }
+      },
+    },
+    callTool: async (tool, args) => {
+      calls.push({ tool, args })
+      if (tool === 'egdesk_browser_history') return { status: 'history-dispatched', dispatchReceipt: { targetUrl: target } }
+      if (tool === 'egdesk_browser_observe') {
+        const snapshot = { url: base, revision: i + 1, documentId: 'doc', interactiveElements: [], ...read(i++) }
+        return { observationId: 'obs' + i, snapshot }
+      }
+      assert.equal(tool, 'egdesk_browser_scroll')
+      return { status: 'postcondition-observed' }
+    },
+  })
+  return { out, calls, requests }
 }
-test('single granted card named for a standalone motion, not multi-card or quoted instructions', () => {
- const cards = [{cardId:'card', host:'example.com'}], codeCard = codeEntryCard('뒤로 가줘',cards)
- assert.equal(codeCard,'card'); assert.equal(readBrowserEntry({browser_entry:{type:'predicate',probability:.99}}, cards,{codeCard}).kind,'browser')
- assert.equal(codeEntryCard('뒤로 가줘',[...cards,...cards]),null)
- for (const g of ['뒤로 가지 말아줘','뒤로 가줘 영어로 어떻게 말해?', '맨 아래까지 내려줘 그리고 링크 열어줘']) assert.equal(requestedMotion(g),null)
+
+test('zero natural-language motion/scroll regexes in motion and task entry modules; safe none default first', async () => {
+  const motionSrc = await readFile(new URL('./egdesk-browser-motion.mjs', import.meta.url), 'utf8')
+  const taskSrc = await readFile(new URL('./egdesk-browser-task.mjs', import.meta.url), 'utf8')
+  assert.doesNotMatch(motionSrc, /\brequestedMotion\b/)
+  assert.doesNotMatch(motionSrc, /\/[^/\n]*(?:뒤로|앞으로|맨아래|맨위|내려|올려|go back|go forward|scroll)[^/\n]*\//i)
+  assert.doesNotMatch(motionSrc, /new\s+RegExp/)
+  assert.doesNotMatch(taskSrc, /\brequestedMotion\b/)
+  assert.equal(typeof BROWSER_MOTION_QUESTION, 'string')
+  assert.ok(BROWSER_MOTION_QUESTION.length > 20)
+  assert.deepEqual(BROWSER_MOTION_OPTIONS.map(o => o.value), ['none', 'back', 'forward', 'top', 'bottom', 'up', 'down'])
 })
-for (const [goal, dir] of [['뒤로 가줘','back'],['앞으로 가줘','forward']]) test(goal+' verifies expected card history URL', async () => {
- const {out,calls} = await exercise(goal,{read: i => ({url:i ? base : base+'checkboxes'})}); assert.equal(out.outcome,'done'); assert.equal(out.observationId,'obs2'); assert.equal(out.url,base)
- assert.deepEqual(calls.map(c=>c.tool),['egdesk_browser_observe','egdesk_browser_history','egdesk_browser_observe']); assert.equal(calls[1].args.action,dir)
+
+test('askRequestedMotion uses browser_requested_motion choice question and safely returns null on none, unconfigured, uncertain, or rejected', async () => {
+  for (const dir of ['back', 'forward', 'top', 'bottom', 'up', 'down']) {
+    const seen = []
+    const client = {
+      async decide(req) {
+        seen.push(req)
+        return { answers: { browser_requested_motion: motionChoice(dir, 0.92, 0.05) } }
+      },
+    }
+    assert.equal(await askRequestedMotion({ goal: 'standalone ' + dir, client }), dir)
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].questions[0].name, 'browser_requested_motion')
+    assert.equal(seen[0].questions[0].choices[0].value, 'none')
+  }
+  // Accepted none (quoted examples, negations, multi-step tasks) -> null
+  for (const g of ['뒤로 가지 말아줘', '뒤로 가줘 영어로 어떻게 말해?', '맨 아래까지 내려줘 그리고 링크 열어줘']) {
+    const client = { async decide() { return { answers: { browser_requested_motion: motionChoice('none', 0.96, 0.02) } } } }
+    assert.equal(await askRequestedMotion({ goal: g, client }), null)
+  }
+  // Unconfigured client, empty goal, aborted signal -> null without calling decide
+  assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client: null }), null)
+  assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client: undefined }), null)
+  assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client: {} }), null)
+  let called = 0
+  const spy = { async decide() { called++; return { answers: { browser_requested_motion: motionChoice('back') } } } }
+  assert.equal(await askRequestedMotion({ goal: '   ', client: spy }), null)
+  const ac = new AbortController(); ac.abort()
+  assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client: spy, signal: ac.signal }), null)
+  assert.equal(called, 0)
+  // Uncertain (low confidence, thin margin, tie, invalid value, missing answer) -> null
+  for (const ans of [
+    motionChoice('back', 0.6, 0.1),
+    motionChoice('back', 0.8, 0.7),
+    { type: 'choice', choice: 'back', confidence: 0.5, probabilities: [{ value: 'back', probability: 0.5 }, { value: 'none', probability: 0.5 }] },
+    motionChoice('sideways', 0.99, 0.01),
+    null,
+  ]) {
+    const client = { async decide() { return { answers: ans ? { browser_requested_motion: ans } : {} } } }
+    assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client }), null)
+  }
+  // Rejected / throwing decision client -> safe null fallback
+  for (const err of [new DecisionError('no_credit', 'no credit'), new Error('network down')]) {
+    const client = { async decide() { throw err } }
+    assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client }), null)
+  }
 })
+
+test('single granted card entry relies on decision model predicates, not regex codeEntryCard shortcut', () => {
+  const cards = [{ cardId: 'card', host: 'example.com' }]
+  assert.equal(codeEntryCard('뒤로 가줘', cards), null)
+  assert.equal(codeEntryCard('뒤로 가줘', [...cards, ...cards]), null)
+  assert.equal(readBrowserEntry({ browser_entry: { type: 'predicate', probability: 0.99 }, browser_entry_answer: { type: 'predicate', probability: 0.01 }, browser_entry_card_0: { type: 'predicate', probability: 0.5 } }, cards).cardId, 'card')
+  assert.equal(readBrowserEntry({ browser_entry: { type: 'predicate', probability: 0.99 }, browser_entry_answer: { type: 'predicate', probability: 0.01 }, browser_entry_card_0: { type: 'predicate', probability: 0.5 }, browser_entry_card_1: { type: 'predicate', probability: 0.5 } }, [...cards, { cardId: 'card2', host: 'other.com' }]).kind, 'ask_user')
+})
+
+for (const [goal, dir] of [['뒤로 가줘', 'back'], ['앞으로 가줘', 'forward']]) test(goal + ' verifies expected card history URL', async () => {
+  const { out, calls, requests } = await exercise(goal, { motion: dir, read: i => ({ url: i ? base : base + 'checkboxes' }) })
+  assert.equal(out.outcome, 'done')
+  assert.equal(out.observationId, 'obs2')
+  assert.equal(out.url, base)
+  assert.equal(requests.filter(r => r.questions.some(q => q.name === 'browser_requested_motion')).length, 1)
+  assert.deepEqual(calls.map(c => c.tool), ['egdesk_browser_observe', 'egdesk_browser_history', 'egdesk_browser_observe'])
+  assert.equal(calls[1].args.action, dir)
+})
+
 test('a changed but wrong history URL never proves the move', async () => {
- const {out,calls} = await exercise('뒤로 가줘',{read: i => ({url:base+(i?'unexpected':'checkboxes')})}); assert.equal(out.code,'BROWSER_ACTION_UNVERIFIED'); assert.equal(calls.filter(c=>c.tool.endsWith('history')).length,1)
+  const { out, calls } = await exercise('뒤로 가줘', { motion: 'back', read: i => ({ url: base + (i ? 'unexpected' : 'checkboxes') }) })
+  assert.equal(out.code, 'BROWSER_ACTION_UNVERIFIED')
+  assert.equal(calls.filter(c => c.tool.endsWith('history')).length, 1)
 })
-for (const [goal,dir,before,after] of [['이 문서 맨 아래까지 내려줘','bottom',0,12900],['맨 위로 올려줘','top',12900,0],['조금 내려줘','down',20,740],['한 화면 올려줘','up',880,160]]) test(goal+' one guarded motion and fresh coordinates', async () => {
- const {out,calls,requests} = await exercise(goal,{read:i=>({scroll:{y:i?after:before,maxY:12900}})}); assert.equal(out.outcome,'done'); assert.equal(out.observationId,'obs2'); assert.equal(requests.length,1)
- assert.deepEqual(calls[1].args,{cardId:'card',observationId:'obs1',expectedRevision:1,direction:dir,amount:'page'}); assert.equal(calls.length,3)
+
+for (const [goal, dir, before, after] of [['이 문서 맨 아래까지 내려줘', 'bottom', 0, 12900], ['맨 위로 올려줘', 'top', 12900, 0], ['조금 내려줘', 'down', 20, 740], ['한 화면 올려줘', 'up', 880, 160]]) test(goal + ' one guarded motion and fresh coordinates', async () => {
+  const { out, calls, requests } = await exercise(goal, { motion: dir, read: i => ({ scroll: { y: i ? after : before, maxY: 12900 } }) })
+  assert.equal(out.outcome, 'done')
+  assert.equal(out.observationId, 'obs2')
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].questions[0].name, 'browser_requested_motion')
+  assert.equal(requests[1].questions[0].name, 'next_step')
+  assert.deepEqual(calls[1].args, { cardId: 'card', observationId: 'obs1', expectedRevision: 1, direction: dir, amount: 'page' })
+  assert.equal(calls.length, 3)
 })
+
 test('bottom already reached: no dispatched action; no more model steps', async () => {
- const {out,calls} = await exercise('끝까지 내려줘',{read:()=>({scroll:{y:12900,maxY:12900}})}); assert.equal(out.outcome,'done'); assert.equal(calls.length,1)
+  const { out, calls } = await exercise('끝까지 내려줘', { motion: 'bottom', read: () => ({ scroll: { y: 12900, maxY: 12900 } }) })
+  assert.equal(out.outcome, 'done')
+  assert.equal(calls.length, 1)
 })
+
 test('append-on-scroll gives up with a closed reason after three fresh guarded moves', async () => {
- const {out,calls} = await exercise('끝까지 내려줘',{read:i=>({scroll:{y:i*1000,maxY:(i+1)*1000}})}); assert.equal(out.reason,'step_limit'); assert.deepEqual(calls.filter(c=>c.tool.endsWith('scroll')).map(c=>c.args.observationId),['obs1','obs2','obs3'])
+  const { out, calls, requests } = await exercise('끝까지 내려줘', { motion: 'bottom', read: i => ({ scroll: { y: i * 1000, maxY: (i + 1) * 1000 } }) })
+  assert.equal(out.reason, 'step_limit')
+  assert.deepEqual(calls.filter(c => c.tool.endsWith('scroll')).map(c => c.args.observationId), ['obs1', 'obs2', 'obs3'])
+  assert.equal(requests.filter(r => r.questions.some(q => q.name === 'browser_requested_motion')).length, 1)
 })
+
 test('no coordinates or a replacement document cannot satisfy a scroll goal', async () => {
- for(const read of [()=>({}),i=>({documentId:'doc'+i,scroll:{y:i*100,maxY:100}})]) { const {out}=await exercise('끝까지 내려줘',{read});assert.equal(out.code,'BROWSER_ACTION_UNVERIFIED') }
+  for (const read of [() => ({}), i => ({ documentId: 'doc' + i, scroll: { y: i * 100, maxY: 100 } })]) {
+    const { out } = await exercise('끝까지 내려줘', { motion: 'bottom', read })
+    assert.equal(out.code, 'BROWSER_ACTION_UNVERIFIED')
+  }
 })
+
 test('sensitive page state wins over a motion choice and even a high goal_met', async () => {
- const {out,calls} = await exercise('뒤로 가줘',{state:'two_factor_required',read:()=>({})}); assert.equal(out.outcome,'handoff'); assert.equal(calls.length,1)
+  const { out, calls } = await exercise('뒤로 가줘', { motion: 'back', state: 'two_factor_required', read: () => ({}) })
+  assert.equal(out.outcome, 'handoff')
+  assert.equal(calls.length, 1)
 })
+
+test('when motion classification is none, uncertain, or fails, runBrowserReflex falls back to normal loop and asks motion only once across multi-step turn', async () => {
+  for (const mode of ['none', 'uncertain', 'throw']) {
+    let obs = 0
+    const motionCalls = [], stepCalls = []
+    const out = await runBrowserReflex({
+      goal: '보고서 열어줘',
+      cardId: 'card',
+      client: {
+        async decide(r) {
+          if (r.questions.some(q => q.name === 'browser_requested_motion')) {
+            motionCalls.push(r)
+            if (mode === 'throw') throw new DecisionError('unreachable', 'down')
+            return { latencyMs: 1, answers: { browser_requested_motion: mode === 'none' ? motionChoice('none') : motionChoice('down', 0.5, 0.45) } }
+          }
+          stepCalls.push(r)
+          const choices = r.questions.find(q => q.name === 'next_step').choices.map(c => c.value)
+          assert.ok(!choices.some(v => v.startsWith('move_')), 'normal reflex choices on fallback')
+          const onNext = stepCalls.length >= 2
+          const pick = onNext ? 'goal_met' : '[L1] 보고서'
+          return {
+            latencyMs: 1,
+            answers: {
+              ...pageStateAnswers('content', 0.99),
+              goal_met: { type: 'predicate', probability: onNext ? 0.99 : 0.01 },
+              next_step: { type: 'choice', choice: pick, confidence: 0.99, probabilities: [{ value: pick, probability: 0.99 }, { value: 'blocked', probability: 0.01 }] },
+            },
+          }
+        },
+      },
+      callTool: async tool => {
+        if (tool === 'egdesk_browser_observe') {
+          obs++
+          const next = obs >= 2
+          return {
+            observationId: 'obs' + obs,
+            snapshot: {
+              url: next ? base + 'report' : base,
+              revision: obs,
+              documentId: next ? 'doc2' : 'doc1',
+              interactiveElements: next ? [] : [{ ref: 'l1', role: 'link', tag: 'a', label: '보고서', href: base + 'report', disabled: false }],
+            },
+          }
+        }
+        return { status: 'dispatched' }
+      },
+    })
+    assert.equal(out.outcome, 'done', mode)
+    assert.equal(motionCalls.length, 1, mode + ': motion asked once per turn')
+    assert.equal(stepCalls.length, 2, mode + ': normal multi-step reflex proceeded')
+  }
+})
+
 // Exercise the chrome handler with its own closure dependencies, without starting Firefox.
 test('chrome checks the card history target before dispatch, retains the redirect guard, and receipts only the permitted target', async () => {
- const {readFile} = await import('node:fs/promises'); const js = await readFile(new URL('../overlay/JS/eg-desk-surface.uc.js',import.meta.url),'utf8')
- const fn = js.split('const browserToolHistory = ')[1].split('\n    };')[0]+'\n    }'
- const log = []; const targetUrl = 'https://other.test/private'; const ctx = {assertBrowserToolBinding(){},assertGuardedDocumentCurrent(){},browserState:{history:[targetUrl,base],historyIndex:1},showAgentActivity(){},goBrowserBack(){log.push('back');return true},setAgentNavigationGuard(){log.push('guard')}}
- const handler = Function(...Object.keys(ctx),'return '+fn)(...Object.values(ctx))
- for (const permitted of [false,true]) { const run = handler({},'back',{url:base},{allowed:(to,from)=>{assert.equal(to,targetUrl);assert.equal(from,base);return {allowed:permitted}}}); if(permitted){assert.equal((await run).dispatchReceipt.targetUrl,targetUrl);assert.deepEqual(log,['back','guard'])} else {await assert.rejects(run);assert.deepEqual(log,[])} }
+  const js = await readFile(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8')
+  const fn = js.split('const browserToolHistory = ')[1].split('\n    };')[0] + '\n    }'
+  const log = []
+  const targetUrl = 'https://other.test/private'
+  const ctx = { assertBrowserToolBinding() {}, assertGuardedDocumentCurrent() {}, browserState: { history: [targetUrl, base], historyIndex: 1 }, showAgentActivity() {}, goBrowserBack() { log.push('back'); return true }, setAgentNavigationGuard() { log.push('guard') } }
+  const handler = Function(...Object.keys(ctx), 'return ' + fn)(...Object.values(ctx))
+  for (const permitted of [false, true]) {
+    const run = handler({}, 'back', { url: base }, { allowed: (to, from) => { assert.equal(to, targetUrl); assert.equal(from, base); return { allowed: permitted } } })
+    if (permitted) { assert.equal((await run).dispatchReceipt.targetUrl, targetUrl); assert.deepEqual(log, ['back', 'guard']) }
+    else { await assert.rejects(run); assert.deepEqual(log, []) }
+  }
 })

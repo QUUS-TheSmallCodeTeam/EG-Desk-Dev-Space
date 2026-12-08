@@ -113,7 +113,7 @@ export function createPageToolsProvider({ mode = () => 'off', browser = null, le
         if (!options.some(o => o.item.kind === 'choice' || o.item.named)) return null
         const scope = scopeOf(run, event, cardId)
         if (!scope?.client || !scope.isDecisionCurrent()) return null
-        const decision = await decideReflexStep({ goal, snapshot: withoutPageText(obs.snapshot), options, client: scope.client,
+        const decision = await decideReflexStep({ goal, snapshot: withoutPageText(obs.snapshot), options, motion: null, client: scope.client,
           thresholds: decisionThresholds(), authorizeDispatch: scope.authorizeDispatch })
         if (decision.kind !== 'act' || !(decision.option.item.kind === 'choice' || decision.option.item.named)) return null
         obs.requested = { goal, option: decision.option, current: scope.isDecisionCurrent }

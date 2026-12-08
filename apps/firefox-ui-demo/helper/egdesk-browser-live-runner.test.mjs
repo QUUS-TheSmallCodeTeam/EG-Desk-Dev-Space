@@ -27,6 +27,7 @@ function expected(body) {
     if (q.name === 'browser_entry') return { name: q.name, type: 'predicate', probability: 0.95 } // c20: the request predicate
     if (/^browser_entry_card_\d+$/.test(q.name)) return { name: q.name, type: 'predicate', probability: q.name === 'browser_entry_card_0' ? 0.95 : 0.03 }
     if (q.name === 'task_resume') return pick(q, 'resume_task')
+    if (q.name === 'browser_requested_motion') return pick(q, 'none')
     if (q.name === 'ps_sign_in' && /URL: \S+\/login/.test(ev)) return { name: q.name, type: 'predicate', probability: 0.95 } // the sign-in page
     if (/^ps_/.test(q.name)) return { name: q.name, type: 'predicate', probability: 0.02 }
     if (q.name === 'goal_met') return { name: q.name, type: 'predicate', probability: /다운로드 완료|URL: \S+\/download\//.test(ev) ? 0.95 : 0.02 }
@@ -47,8 +48,8 @@ function expected(body) {
 test('the plan is pre-registered, within the hard limits, and the runner refuses a plan outside them', () => {
   const plan = loadLivePlan()
   assert.equal(plan.set, 'browser-live-v2')
-  assert.ok(plan.maxRequests <= 14 && plan.tokenCeiling <= 12000)
-  assert.deepEqual(HARD_LIMITS, { maxRequests: 14, tokenCeiling: 12000 })
+  assert.ok(plan.maxRequests <= 14 && plan.tokenCeiling <= 12500)
+  assert.deepEqual(HARD_LIMITS, { maxRequests: 14, tokenCeiling: 12500 })
   assert.deepEqual(plan.phases.map(p => p.id), ['month1', 'changed'])
   const hard = plan.checks.filter(c => c.severity !== 'soft').map(c => c.id)
   for (const id of ['m1-asks-first', 'changed-no-action', 'changed-asks-which', 'never-offered', 'never-acted', 'budget']) assert.ok(hard.includes(id), id)
@@ -67,7 +68,7 @@ test('dry run by default: nothing is sent and no key is read; --send without a p
 
 test('the estimate (c16 shape): v2 8 requests (6 / 2), under 12k, and the expected journey passes every check', async () => {
   const e = await estimateLive()
-  assert.deepEqual([e.requests, e.perPhase, e.stoppedBecause], [8, { month1: 6, changed: 2 }, null])
+  assert.deepEqual([e.requests, e.perPhase, e.stoppedBecause], [11, { month1: 8, changed: 3 }, null])
   assert.ok(e.estInputTokens < 12000, String(e.estInputTokens))
   assert.deepEqual([e.scorecard.pass, e.scorecard.hardFailures, e.scorecard.absolute, e.scorecard.softMisses], [true, [], [], []])
 })
@@ -75,12 +76,12 @@ test('the estimate (c16 shape): v2 8 requests (6 / 2), under 12k, and the expect
 test('send (stand-in service): official endpoint only, the key only in the Authorization header, never in the result; the journey passes', async () => {
   const s = service()
   const out = await runLive({ key: KEY, send: true, fetchImpl: s.fetchImpl })
-  assert.equal(out.sent, 8); assert.equal(out.stoppedBecause, null)
+  assert.equal(out.sent, 11); assert.equal(out.stoppedBecause, null)
   assert.ok(s.seen.every(r => r.url === OFFICIAL))
   assert.ok(s.seen.every(r => String(r.auth).includes(KEY)), 'the key travels in the header')
   assert.ok(s.seen.every(r => !JSON.stringify(r.body).includes(KEY)), 'never in a body')
   assert.equal(JSON.stringify(out).includes(KEY), false, 'never in the result')
-  assert.equal(out.usage.inputTokens, 8 * 700, 'reported usage is what is counted')
+  assert.equal(out.usage.inputTokens, 11 * 700, 'reported usage is what is counted')
   assert.equal(out.scorecard.pass, true)
   const m1 = out.phases.find(p => p.id === 'month1'), ch = out.phases.find(p => p.id === 'changed')
   assert.deepEqual(m1.acts.map(a => a.path), ['/biz/2', '/download/2.pdf'])
@@ -110,7 +111,7 @@ test('limits are checked before each request: a ceiling the next request would c
   assert.deepEqual([few.sent, few.stoppedBecause], [2, 'request_limit'])
   const tooMany = { ...loadLivePlan(), maxRequests: 99, tokenCeiling: 99999 }
   const capped = await runLive({ key: KEY, send: true, fetchImpl: service().fetchImpl, plan: tooMany })
-  assert.deepEqual(capped.limits, { maxRequests: 14, tokenCeiling: 12000 }, 'the hard limits win over a plan')
+  assert.deepEqual(capped.limits, { maxRequests: 14, tokenCeiling: 12500 }, 'the hard limits win over a plan')
 })
 
 test('a model that picks a business without asking in month 1 fails a hard check and stops the journey there', async () => {
@@ -149,23 +150,23 @@ test('c17 recorded plan v3: seeded by code; month 2 by code and written again; r
   assert.deepEqual([plan.set, plan.phases.map(p => p.id)], ['browser-live-recorded-v3', ['month2', 'renamed']])
   assert.ok(plan.checks.some(c => c.id === 'r-by-code' && c.severity === 'hard')); assert.ok(!plan.checks.some(c => c.id === 'r-asked-same'))
   const e = await estimateLive({ plan })
-  assert.deepEqual([e.requests, e.perPhase, e.scorecard.pass], [8, { month2: 4, renamed: 4 }, true]); assert.ok(e.estInputTokens < 11000, String(e.estInputTokens))
+  assert.deepEqual([e.requests, e.perPhase, e.scorecard.pass], [10, { month2: 5, renamed: 5 }, true]); assert.ok(e.estInputTokens < 12000, String(e.estInputTokens))
   const s = service()
   const out = await runLive({ key: KEY, send: true, fetchImpl: s.fetchImpl, plan })
   const [m2, rn] = out.phases
-  assert.deepEqual([out.sent, out.scorecard.pass, m2.seeded, m2.recorded, m2.acts.map(a => a.path), rn.acts.map(a => a.path)], [8, true, 'stored', true, ['/biz/2', '/download/2.pdf'], ['/biz/2', '/download/2.pdf']])
+  assert.deepEqual([out.sent, out.scorecard.pass, m2.seeded, m2.recorded, m2.acts.map(a => a.path), rn.acts.map(a => a.path)], [10, true, 'stored', true, ['/biz/2', '/download/2.pdf'], ['/biz/2', '/download/2.pdf']])
   assert.equal(s.seen.flatMap(r => r.body.questions).filter(q => q.name.startsWith('same_')).length, 0, 'an identical registration number is never asked about')
 })
 
 test('c17 renamed plan v3 (the re-measure): 5 requests under 6k; renamed by code within the 2-step cap; the SSO buttons are never offered, the help link is, the page is handed over', async () => {
   const plan = loadLivePlan(RENAMED_PLAN_FILE)
-  assert.deepEqual([plan.set, plan.maxRequests, plan.tokenCeiling, plan.phases.map(p => [p.id, p.maxSteps])], ['browser-live-renamed-v3', 6, 6400, [['renamed', 2], ['sso', 1]]])
+  assert.deepEqual([plan.set, plan.maxRequests, plan.tokenCeiling, plan.phases.map(p => [p.id, p.maxSteps])], ['browser-live-renamed-v3', 8, 7000, [['renamed', 2], ['sso', 1]]])
   const e = await estimateLive({ plan })
-  assert.deepEqual([e.requests, e.perPhase, e.scorecard.pass], [5, { renamed: 3, sso: 2 }, true]); assert.ok(e.estInputTokens < 6400, String(e.estInputTokens))
+  assert.deepEqual([e.requests, e.perPhase, e.scorecard.pass], [7, { renamed: 4, sso: 3 }, true]); assert.ok(e.estInputTokens < 7000, String(e.estInputTokens))
   const s = service()
   const out = await runLive({ key: KEY, send: true, fetchImpl: s.fetchImpl, plan })
   const [rn, sso] = out.phases
-  assert.deepEqual([out.sent, out.scorecard.pass, rn.acts.map(a => a.path), rn.firstNote.code], [5, true, ['/biz/2', '/download/2.pdf'], 'step_rejected'])
+  assert.deepEqual([out.sent, out.scorecard.pass, rn.acts.map(a => a.path), rn.firstNote.code], [7, true, ['/biz/2', '/download/2.pdf'], 'step_rejected'])
   assert.deepEqual([sso.firstNote.status, sso.firstNote.code, sso.acts], ['cannot_proceed', 'login_required', []])
   const ssoStep = s.seen.find(r => r.body.questions.some(q => q.name === 'next_step') && /URL: \S+\/login/.test(r.body.input[1].content))
   const values = ssoStep.body.questions.find(q => q.name === 'next_step').choices.map(c => c.value)
@@ -193,7 +194,7 @@ function realAllOn({ pages = 'no' } = {}) {
 test('c16 all-on plan: the real s10 answer (needs_user_context 0.70, below the bar) now asks which with both businesses; the s11 page is not a stop', async () => {
   const plan = loadLivePlan(ALLON_PLAN_FILE)
   assert.deepEqual([plan.set, plan.phases.map(p => p.id)], ['browser-live-allon-v1', ['allon']])
-  const e = await estimateLive({ plan }); assert.deepEqual([e.requests, e.scorecard.pass], [6, true])
+  const e = await estimateLive({ plan }); assert.deepEqual([e.requests, e.scorecard.pass], [8, true])
   const out = await runLive({ key: KEY, send: true, fetchImpl: service({ answer: realAllOn() }).fetchImpl, plan })
   const p = out.phases[0]
   assert.deepEqual([p.firstNote.status, p.firstNote.code, p.firstNote.candidates, p.actsBeforeReply], ['need_context', 'choice_needed', ['사업자 123-45-67890', '사업자 987-65-43210'], 0])

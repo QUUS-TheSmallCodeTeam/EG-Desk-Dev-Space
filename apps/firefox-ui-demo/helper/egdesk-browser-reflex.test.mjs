@@ -95,9 +95,10 @@ test('the decision model follows a link and stops when the goal is met, with no 
   assert.deepEqual(calls[1].args.postcondition, { kind: 'url', value: Q3 })
   assert.deepEqual(calls[2].args, { cardId: 'card-1', for: 'load', timeoutMs: 10000 })
   // The gated and off-site elements were never offered to the model.
-  const offered = asked[0].questions[0].choices.map(item => item.value)
+  assert.deepEqual(asked[0].questions.map(question => question.name), ['browser_requested_motion'])
+  const offered = asked[1].questions[0].choices.map(item => item.value)
   assert.ok(!offered.some(value => /Pay now|외부 사이트|비밀번호/.test(value)))
-  assert.deepEqual(asked[0].questions.map(question => question.name), ['next_step', ...PS_NAMES, 'goal_met'])
+  assert.deepEqual(asked[1].questions.map(question => question.name), ['next_step', ...PS_NAMES, 'goal_met'])
 })
 
 test('a field nobody filled goes back as needs_free_text; with the value it fills and escalates the button', async () => {
@@ -115,7 +116,7 @@ test('a field nobody filled goes back as needs_free_text; with the value it fill
   // The supplied field fills only after classifying this observation; the button still needs an expected effect.
   assert.equal(second.calls[1].name, 'egdesk_browser_fill')
   assert.equal(second.calls[1].args.text, '3분기 보고서')
-  assert.equal(asked.length, 2) // one page decision per fresh observation, no mapping request for an exact name
+  assert.equal(asked.length, 3) // one motion check per run + one page decision per fresh observation, no mapping request for an exact name
   assert.equal(result.steps[0].decision.pageState, 'content')
   assert.deepEqual(second.calls[1].args.postcondition, { kind: 'target-value', value: '3분기 보고서' })
   assert.equal(result.outcome, 'escalated')
@@ -250,7 +251,7 @@ for (const [state, text, confidence, outcome, key] of [
     const result = await runBrowserReflex({ cardId: 'c', goal: 'Check this form', values: { [key]: 'fixture-only' },
       maxSteps: 2, callTool, client })
     assert.deepEqual(calls.map(call => call.name), ['egdesk_browser_observe'], 'classified observation must precede any action')
-    assert.deepEqual(asked.map(request => request.questions[0].name), ['next_step'], 'blocked or uncertain observations never enter field mapping')
+    assert.deepEqual(asked.map(request => request.questions[0].name), ['browser_requested_motion', 'next_step'], 'blocked or uncertain observations never enter field mapping')
     assert.equal(result.outcome, outcome)
   })
 }
@@ -343,8 +344,8 @@ for (const variant of ['handoff', 'ordinary', 'changed ref', 'changed URL', 'cha
     assert.equal(result.steps[1].decision.pageState, variant === 'handoff' ? 'login_required' : 'content')
     if (!ordinary) assert.deepEqual(result.steps[1].actions, [])
     if (!ordinary && variant !== 'handoff') assert.deepEqual(result.unmatchedValues, ['subject'])
-    assert.deepEqual(asked.map(request => request.questions[0].name), ordinary ? ['next_step', 'field_0', 'next_step', 'next_step'] : ['next_step', 'field_0', 'next_step'])
-    assert.deepEqual(asked[1].questions[0].choices.map(option => option.value), [second, 'no matching field'])
+    assert.deepEqual(asked.map(request => request.questions[0].name), ordinary ? ['browser_requested_motion', 'next_step', 'field_0', 'next_step', 'next_step'] : ['browser_requested_motion', 'next_step', 'field_0', 'next_step'])
+    assert.deepEqual(asked[2].questions[0].choices.map(option => option.value), [second, 'no matching field'])
   })
 }
 

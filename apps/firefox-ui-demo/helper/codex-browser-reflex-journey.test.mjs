@@ -182,7 +182,7 @@ test('J8b a hung endpoint: falls back cleanly (fallback/timeout, 0 actions) afte
   const j = await journey(t, { policy: filledOnForm, latency: () => 60000, maxSteps: 4 })
   assert.equal(j.totals.fills + j.totals.navigations + j.totals.clicks + j.totals.submits, 0)
   assert.deepEqual([j.results[0].outcome, j.results[0].reason], ['fallback', 'timeout'])
-  assert.equal(j.totals.decisions, 1)
+  assert.equal(j.totals.decisions, 2)
   assert.ok(Date.now() - started < 6000)
 })
 test('J9 warm connection: deadline is not hit', { timeout: 30000 }, async t => {

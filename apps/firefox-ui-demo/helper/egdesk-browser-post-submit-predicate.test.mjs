@@ -26,7 +26,7 @@ function rig({ post = .99, top = .69, name = '' } = {}) {
 }
 test('a decided post_requested yes settles the shaky submit step (one press), the question carries the form\'s field values', async () => {
   const h = rig({ name: '차민수' }), r = await h.run('이름 차민수로 채우고 주문 제출해줘')
-  assert.equal(r.outcome, 'done'); assert.equal(h.clicks.length, 1); assert.ok(h.questions[0].includes('post_requested'))
+  assert.equal(r.outcome, 'done'); assert.equal(h.clicks.length, 1); assert.ok(h.questions.some(qs => qs.includes('post_requested')))
 })
 test('without the decided yes (not requested / below the bar) the step stays undecided and nothing is pressed', async () => {
   for (const post of [.5, .7, .01]) { const h = rig({ post, name: '차민수' }), r = await h.run('이름만 채우고 제출하지 마'); assert.notEqual(r.outcome, 'done', String(post)); assert.equal(h.clicks.length, 0) }

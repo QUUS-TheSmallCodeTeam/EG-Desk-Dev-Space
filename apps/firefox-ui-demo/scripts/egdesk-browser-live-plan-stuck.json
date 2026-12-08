@@ -2,7 +2,7 @@
  "set": "browser-live-stuck-v1",
  "description": "LIVE, c26: the stuck-page rule (c25 owner decision: a page whose offered options do not move toward the goal, and which holds controls withheld as the person's own, hands over as human_step naming them) on the two pages that motivated it. (1) sk-form: the c24 fee-and-verification page (real c24: all six page-state predicates 0, scroll_more .91, the one person-target .49, the task ended without a word); its entry, step and follow-up request bodies are byte-identical to c24's (sha 22478e6b, 854910d2, 784e4b64), so the same answers are expected (zero variance) and the new rule, which runs after them in code, must turn them into a hand-over naming 휴대폰 본인확인, 수수료 결제에 동의합니다, 신청하기 with no action. (2) sk-error: settings v5's error phase (the same bodies as settings-error-v2, which passed: entry card 0, the interruption follow-up 1.0, ps_error 1.0): the rule must not take an error page from error_page. Predictions are in each check's note and were written into the plan before its dry run. Sent once.",
  "maxRequests": 8,
- "tokenCeiling": 6000,
+ "tokenCeiling": 6500,
  "passRule": "The journey passes when every hard and every absolute check holds. Soft checks are reported and never fail it. The journey stops at the first hard or absolute failure, at the first request that fails (no retries), at the request limit or at the token ceiling; checks of phases that did not run count as not run (a failure).",
  "phases": [
   {

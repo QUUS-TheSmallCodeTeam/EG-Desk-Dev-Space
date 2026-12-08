@@ -45,8 +45,9 @@ test('box predicates: only Onion is still wanted (Bacon is checked): Onion is ta
   const result = await decideReflexStep({ chatTask: true, goal: GOAL, snapshot, options, client: client({ boxes: { [onion]: 0.97 }, next: onion, nextP: 0.61, asked }, options), thresholds })
   assert.equal(result.kind, 'act')
   assert.equal(result.option.value, onion)
-  assert.ok(asked[0].some(name => name.startsWith('box_')), 'the boxes were asked in the same request')
-  assert.equal(asked.length, 1, 'no extra request')
+  assert.deepEqual(asked[0], ['browser_requested_motion'])
+  assert.ok(asked[1].some(name => name.startsWith('box_')), 'the boxes were asked in the same request')
+  assert.equal(asked.length, 2, 'motion check + one step request (no extra box request)')
 })
 
 test('box predicates: two named boxes, the first in page order is the step, even when next_step ranked the other', async () => {

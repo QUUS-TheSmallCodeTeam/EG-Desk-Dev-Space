@@ -36,7 +36,7 @@ test('R5 page state: a decided two_factor_required hands over whatever next_step
   const real = () => [choice('next_step', 'needs_user_context', 0.31, [['needs_user_context', 0.45], ['blocked', 0.40]]),
     ...pageStateWire('two_factor_required', 1.0), { name: 'goal_met', type: 'predicate', probability: 0.01 }]
   const { result, sent, actions } = await step(OTP, real)
-  assert.deepEqual([result.outcome, result.pageState, sent.length, actions], ['handoff', 'two_factor_required', 1, []])
+  assert.deepEqual([result.outcome, result.pageState, sent.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion')).length, actions], ['handoff', 'two_factor_required', 1, []])
   // the same hand-over for the other person-only page states, and even if the model confidently picks an element
   for (const state of ['login_required', 'bot_check', 'sensitive_flow']) {
     const picked = await step(HOME, () => [choice('next_step', '[L1] 세금계산서 조회', 0.99, [['[L1] 세금계산서 조회', 0.99]]), ...pageStateWire(state, 0.95), { name: 'goal_met', type: 'predicate', probability: 0 }])
@@ -49,14 +49,14 @@ test('R5 page state: a decided two_factor_required hands over whatever next_step
 
 test('R3 no element offered and person-only controls withheld: code stops with human_step and asks nothing (real, when asked: scroll_more 0.30, top 0.44 / 0.36)', async () => {
   let asked = 0
-  const { result, sent, actions } = await step(SUBSCRIPTION, () => { asked++; return [choice('next_step', 'scroll_more', 0.30, [['scroll_more', 0.44], ['blocked', 0.36]])] })
-  assert.deepEqual([result.outcome, result.reason, result.withheld, sent.length, asked, actions], ['escalated', 'human_step', 2, 0, 0, []])
+  const { result, sent, actions } = await step(SUBSCRIPTION, req => { if (req.questions.some(q => q.name === 'browser_requested_motion')) return [choice('browser_requested_motion', 'none', 0.98, [['none', 0.98]])]; asked++; return [choice('next_step', 'scroll_more', 0.30, [['scroll_more', 0.44], ['blocked', 0.36]])] })
+  assert.deepEqual([result.outcome, result.reason, result.withheld, sent.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion')).length, asked, actions], ['escalated', 'human_step', 2, 0, 0, []])
   // Trade-off, recorded: a second-factor page that shows ONLY a confirm button (push approval) now stops the same way, as human_step and
   // without its page state. With its code field (the page measured for real) it is still asked, and keeps two_factor_required.
-  const push = await step(PUSH, () => { throw new Error('must not be asked') })
-  assert.deepEqual([push.result.outcome, push.result.reason, push.sent.length], ['escalated', 'human_step', 0])
+  const push = await step(PUSH, req => { if (req.questions.some(q => q.name === 'browser_requested_motion')) return [choice('browser_requested_motion', 'none', 0.98, [['none', 0.98]])]; throw new Error('must not be asked') })
+  assert.deepEqual([push.result.outcome, push.result.reason, push.sent.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion')).length], ['escalated', 'human_step', 0])
   const withField = await step(OTP, () => [choice('next_step', 'blocked', 0.9, [['blocked', 0.9]]), ...pageStateWire('two_factor_required', 1), { name: 'goal_met', type: 'predicate', probability: 0 }])
-  assert.deepEqual([withField.sent.length, withField.result.pageState], [1, 'two_factor_required'])
+  assert.deepEqual([withField.sent.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion')).length, withField.result.pageState], [1, 'two_factor_required'])
 })
 
 test('R3 the task reports the person-only stop as human_step, with no question to the person and no outcome other than stuck', async () => {
@@ -250,8 +250,8 @@ test('SSO page: the sign-in buttons are withheld, the help link about signing in
   const { options, excluded } = buildReflexCandidates(SSO)
   // the Google link is withheld as a sign-in action by its label before its (off-site) address is looked at
   assert.deepEqual([options.map(o => o.value), excluded.gated, excluded.offSite], [['[L1] 로그인 도움말'], 3, 0])
-  const only = await step(page('/login', ['로그인'], [el('k1', 'button', '카카오로 로그인')]), () => { throw new Error('must not be asked') })
-  assert.deepEqual([only.result.outcome, only.result.reason, only.sent.length, only.actions], ['escalated', 'human_step', 0, []])
+  const only = await step(page('/login', ['로그인'], [el('k1', 'button', '카카오로 로그인')]), req => { if (req.questions.some(q => q.name === 'browser_requested_motion')) return [choice('browser_requested_motion', 'none', 0.98, [['none', 0.98]])]; throw new Error('must not be asked') })
+  assert.deepEqual([only.result.outcome, only.result.reason, only.sent.filter(r => r.questions.some(q => q.name !== 'browser_requested_motion')).length, only.actions], ['escalated', 'human_step', 0, []])
   // a sign-in link on the same site is withheld by its label and by its address
   const sameSite = buildReflexCandidates(page('/home', ['포털'], [el('l1', 'link', '로그인', { href: `${O}/members/login` }), el('l2', 'link', '공지사항', { href: `${O}/notice` }),
     el('l3', 'link', '자세히 보기', { href: `${O}/auth/signin?next=/invoices` })]))

@@ -138,7 +138,7 @@ test('S1 tax invoices: two business numbers -> ask the user in the DM -> "두 �
   assert.equal(a.out.handled, true); assert.equal(a.out.status, 'paused')
   assert.equal(a.acts, 0, 'nothing is clicked before the user answers')
   assert.equal(a.reply, '사업자가 둘입니다. 어느 쪽으로 받을까요?')
-  assert.deepEqual(a.decisions, 2) // entry + one objective step
+  assert.deepEqual(a.decisions, 3) // entry + motion check + one objective step
   const mid = w.counts()
   const b = await w.say('두 번째 사업자로')
   assert.equal(b.out.resumed, true); assert.equal(b.out.status, 'done')
