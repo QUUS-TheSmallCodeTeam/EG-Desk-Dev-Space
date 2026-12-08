@@ -616,3 +616,45 @@ test('21: screen controller accepts 5 multi-service candidates and rejects more 
   assert.equal(await controller.pick({ message: 'p1에서 실행해줘', current: 'EG-Desk Agenda', candidates: tooMany }), null)
   assert.equal(posted.length, 1)
 })
+
+test('22: question and none choice explicitly exclude explanation/question/comparison/structure requests without over-suppressing execution requests', async () => {
+  const answerNoneAt = RUN_PROJECT_QUESTION.indexOf('Answer none when')
+  assert.ok(answerNoneAt >= 0)
+  const answerNoneClause = RUN_PROJECT_QUESTION.slice(answerNoneAt)
+  assert.match(RUN_PROJECT_QUESTION, /running or starting a task, command, app, or server for that project/)
+  assert.match(answerNoneClause, /explain, ask questions about, compare, or describe how a project builds, works, or is structured/)
+  assert.match(answerNoneClause, /must always answer none unless the person explicitly asks to run or execute a task, command, app, or server in that project/)
+
+  const five = [
+    { board: 'Core Board', project: 'app-core' },
+    { board: 'Prod Board', project: 'svc-prod' },
+    { board: 'Test Board', project: 'svc-test' },
+    { board: 'Test Lite Board', project: 'svc-test-lite' },
+    { board: 'Status Board', project: 'status-board' },
+  ]
+  const explainCalls = []
+  const explain = await askRunProjectPick({
+    message: 'status-board가 정확히 어떤 방식으로 빌드되는지 설명해줘',
+    current: 'EG-Desk Agenda',
+    candidates: five,
+    client: fake(RUN_PROJECT_NONE, explainCalls),
+  })
+  assert.equal(explain.status, 'none')
+  assert.equal(explainCalls.length, 1, 'decision model is called directly with no keyword/regex short-circuit')
+  const sentQuestion = explainCalls[0].questions[0]
+  assert.equal(sentQuestion.instructions, RUN_PROJECT_QUESTION)
+  const noneChoice = sentQuestion.choices.find(c => c.value === RUN_PROJECT_NONE)
+  assert.match(noneChoice?.description || '', /explain, answer questions about, compare, or describe how a project builds, works, or is structured/)
+  assert.match(noneChoice?.description || '', /without explicitly asking to run or execute a task, command, app, or server in that project/)
+
+  for (const [message, value, index, name] of [
+    ['status-board 로컬 서버 띄워줘', 'project_5', 4, 'status-board'],
+    ['svc-test-lite 서버 실행해줘', 'project_4', 3, 'svc-test-lite'],
+    ['app-core 앱 실행해줘', 'project_1', 0, 'app-core'],
+  ]) {
+    const pickCalls = []
+    const picked = await askRunProjectPick({ message, current: 'EG-Desk Agenda', candidates: five, client: fake(value, pickCalls) })
+    assert.equal(pickCalls.length, 1)
+    assert.deepEqual([picked.status, picked.index, picked.name], ['pick', index, name])
+  }
+})
