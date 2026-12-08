@@ -39673,7 +39673,7 @@
       catch (error) { boardNotice(error.message); }
     };
     const textarea = el('textarea', {
-      class: 'egd-memo-text', placeholder: '메모를 적어 두세요', 'aria-label': '메모 본문', maxlength: String(MemoState.MEMO_LIMITS.text),
+      class: 'egd-memo-text', placeholder: '메모를 입력합니다', 'aria-label': '메모 본문', maxlength: String(MemoState.MEMO_LIMITS.text),
       data: { testid: 'memo-text' },
       oninput: () => {
         try { stageText(); } catch (error) { boardNotice(error.message); return; }
@@ -40021,6 +40021,25 @@
       accountAction = { action, phase: outcome.phase, text: outcome.text };
       renderAccountTab();
     };
+    const refreshChatGptAccount = async () => {
+      const api = bridge();
+      if (!api?.refreshAuthStatus || accountAction?.phase === 'running') return;
+      accountAction = { action: 'refresh', phase: 'running' };
+      renderAccountTab();
+      try {
+        await api.refreshAuthStatus();
+        accountAction = {
+          action: 'refresh', phase: 'done',
+          text: AccountSettingsView.DECISION_FEEDBACK_TEXT?.refreshed || '연결 상태를 다시 확인했습니다.',
+        };
+      } catch (error) {
+        accountAction = {
+          action: 'refresh', phase: 'error',
+          text: error?.message || '연결 상태를 다시 확인하지 못했습니다.',
+        };
+      }
+      renderAccountTab();
+    };
     // SUB-08/SUB-15 Claude card actions; the result line stays until the next one.
     let claudeDetailsOpen = false;
     let claudeAction = null;
@@ -40067,10 +40086,10 @@
           if (action === 'keyDecline') claudeKeyEnv = null;
         } else if (api.refreshClaudeEngine) {
           await api.refreshClaudeEngine();
-          claudeAction = null;
+          claudeAction = { action, phase: 'done', text: AccountSettingsView.DECISION_FEEDBACK_TEXT?.refreshed || '연결 상태를 다시 확인했습니다.' };
         } else {
           await api.refreshAuthStatus();
-          claudeAction = null;
+          claudeAction = { action, phase: 'done', text: AccountSettingsView.DECISION_FEEDBACK_TEXT?.refreshed || '연결 상태를 다시 확인했습니다.' };
         }
       } catch (error) {
         claudeAction = { action, phase: 'error', text: ChatState.CHAT_REPLY_DELIVERY_COPY.claudeActionError, detail: error?.message || '연결 프로그램 오류' };
@@ -40112,10 +40131,10 @@
           antigravityAction = { action, ...outcome };
         } else if (api.refreshAntigravityEngine) {
           await api.refreshAntigravityEngine();
-          antigravityAction = null;
+          antigravityAction = { action, phase: 'done', text: AccountSettingsView.DECISION_FEEDBACK_TEXT?.refreshed || '연결 상태를 다시 확인했습니다.' };
         } else {
           await api.refreshAuthStatus();
-          antigravityAction = null;
+          antigravityAction = { action, phase: 'done', text: AccountSettingsView.DECISION_FEEDBACK_TEXT?.refreshed || '연결 상태를 다시 확인했습니다.' };
         }
       } catch (error) {
         antigravityAction = { action, phase: 'error', text: T.actionErrorText, detail: error?.message || T.bridgeErrorFallback };
@@ -40147,10 +40166,20 @@
             requestCommand: () => api.engineProfileLoginCommand(id), openTerminal: () => spawnTerminalCard() }) };
         } else if (action === 'refresh') {
           await api.refreshEngineProfile(id);
-          profileAction = null;
+          const refreshedText = AccountSettingsView.DECISION_FEEDBACK_TEXT?.refreshed || '연결 상태를 다시 확인했습니다.';
+          profileAction = { engineId, action, phase: 'done', text: refreshedText };
+        } else if (action === 'remove') {
+          await api.removeEngineProfile(id);
+          const F = AccountSettingsView.DECISION_FEEDBACK_TEXT;
+          const removedText = typeof F?.profileRemoved === 'function' ? F.profileRemoved(label)
+            : (label ? `'${label}' 계정을 삭제했습니다.` : (typeof F?.profileRemoved === 'string' ? F.profileRemoved : '계정을 삭제했습니다.'));
+          profileAction = { engineId, action, phase: 'done', text: removedText };
         } else {
-          if (action === 'remove') await api.removeEngineProfile(id); else await api.activateEngineProfile(engineId, id);
-          profileAction = null;
+          await api.activateEngineProfile(engineId, id);
+          const F = AccountSettingsView.DECISION_FEEDBACK_TEXT;
+          const activatedText = typeof F?.profileActivated === 'function' ? F.profileActivated(label)
+            : (label ? `'${label}' 계정으로 전환했습니다.` : (typeof F?.profileActivated === 'string' ? F.profileActivated : '선택한 계정으로 전환했습니다.'));
+          profileAction = { engineId, action, phase: 'done', text: activatedText };
         }
         await api.refreshAuthStatus();
       } catch (error) {
@@ -40191,11 +40220,11 @@
           el('div', { class: 'egd-settings-account-copy' },
             el('div', { class: 'egd-settings-account-title' }, row.label, el('span', { class: 'egd-settings-plan-badge', data: { testid: 'settings-profile-marker' } }, row.marker)),
             el('div', { class: 'egd-settings-account-sub' }, row.authText)),
-          row.canActivate ? btn('사용', 'settings-profile-use', () => { void runProfileAction(engineId, 'activate', row.id); }) : null,
-          row.canLogin && row.status !== 'notYet' ? btn('로그인', 'settings-profile-login', () => { void runProfileAction(engineId, 'login', row.id); }) : null,
+          row.canActivate ? btn('사용', 'settings-profile-use', () => { void runProfileAction(engineId, 'activate', row.id, row.label); }) : null,
+          row.canLogin && row.status !== 'notYet' ? btn('로그인', 'settings-profile-login', () => { void runProfileAction(engineId, 'login', row.id, row.label); }) : null,
           engineId === 'codex' && row.owned && row.status !== 'notYet' && bridge()?.refreshEngineProfile
-            ? btn(ChatState.COMMON_STATUS_COPY.recheck, 'settings-profile-refresh', () => { void runProfileAction(engineId, 'refresh', row.id); }) : null,
-          row.canRemove ? btn('삭제', 'settings-profile-remove', () => { void runProfileAction(engineId, 'remove', row.id); }) : null)),
+            ? btn(ChatState.COMMON_STATUS_COPY.recheck, 'settings-profile-refresh', () => { void runProfileAction(engineId, 'refresh', row.id, row.label); }) : null,
+          row.canRemove ? btn('삭제', 'settings-profile-remove', () => { void runProfileAction(engineId, 'remove', row.id, row.label); }) : null)),
         view.canAdd ? el('form', { 'aria-label': `${name} 계정 추가`, onsubmit: submitAdd },
           el('div', { class: 'egd-settings-profile-add' }, input,
             el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'submit', disabled: busy ? 'true' : null,
@@ -40203,8 +40232,10 @@
           : el('p', { class: 'egd-settings-section-sub' }, view.addUnavailable),
         el('p', { class: 'egd-settings-section-sub' }, view.note),
         profileAction && profileAction.engineId === engineId && profileAction.phase !== 'running' ? el('div', {
-          class: `egd-settings-account-result egd-settings-account-result-${profileAction.phase}`, role: profileAction.phase === 'error' ? 'alert' : 'status',
-          data: { testid: 'settings-profile-result', phase: profileAction.phase } }, profileAction.text) : null);
+          class: `egd-settings-account-result egd-settings-inline-feedback egd-settings-account-result-${profileAction.phase}${profileAction.phase === 'done' ? ' egd-settings-inline-feedback-ok' : ''}`,
+          role: profileAction.phase === 'error' ? 'alert' : 'status',
+          data: { testid: 'settings-profile-result', phase: profileAction.phase, action: profileAction.action },
+        }, profileAction.text) : null);
     };
     const renderAccountTab = () => {
       if (activeTab !== 'account') return;
@@ -40229,7 +40260,7 @@
           connection.action === 'reconnect'
             ? el('button', { class: 'egd-settings-btn', type: 'button', data: { testid: 'settings-account-reconnect' },
               onclick: () => { const api = bridge(); if (api?.reconnectNow) api.reconnectNow(); else api?.refreshAuthStatus(); } }, connection.actionLabel)
-            : el('button', { class: 'egd-settings-btn', type: 'button', onclick: () => bridge()?.refreshAuthStatus() }, '상태 새로고침')));
+            : el('button', { class: 'egd-settings-btn', type: 'button', onclick: () => { void refreshChatGptAccount(); } }, '상태 새로고침')));
       } else if (!auth.isLoggedIn) {
         section.appendChild(el('div', { class: 'egd-settings-account-card', data: { testid: 'settings-account', state: 'signed-out' } },
           el('div', { class: 'egd-settings-account-copy' },
@@ -40258,7 +40289,7 @@
               type: 'button', role: 'menuitem', disabled: running ? 'true' : null, data: { testid: `settings-account-${item.id}` },
               onclick: () => {
                 menu.open = false;
-                if (item.id === 'refresh') { accountAction = null; void bridge()?.refreshAuthStatus(); return; }
+                if (item.id === 'refresh') { void refreshChatGptAccount(); return; }
                 accountAction = { action: item.id, phase: 'confirm',
                   busy: AccountSettingsView.busyRunSummary({ threads: state.codex.threads, protocol: state.codex.chatProtocol }) };
                 renderAccountTab();
@@ -40305,10 +40336,12 @@
       if (accountAction?.phase === 'running') {
         section.appendChild(el('div', { class: 'egd-settings-account-result egd-settings-account-result-running', role: 'status',
           data: { testid: 'settings-account-progress', action: accountAction.action } },
-        accountAction.action === 'switch' ? '로그아웃하고 새 로그인을 시작하는 중…' : '로그아웃하는 중…'));
+        accountAction.action === 'refresh' ? '연결 상태를 다시 확인하는 중…'
+          : accountAction.action === 'switch' ? '로그아웃하고 새 로그인을 시작하는 중…' : '로그아웃하는 중…'));
       } else if (accountAction && accountAction.phase !== 'confirm') {
         section.appendChild(el('div', {
-          class: `egd-settings-account-result egd-settings-account-result-${accountAction.phase}`, role: accountAction.phase === 'error' ? 'alert' : 'status',
+          class: `egd-settings-account-result egd-settings-inline-feedback egd-settings-account-result-${accountAction.phase}${accountAction.phase === 'done' ? ' egd-settings-inline-feedback-ok' : ''}`,
+          role: accountAction.phase === 'error' ? 'alert' : 'status',
           data: { testid: 'settings-account-result', phase: accountAction.phase, action: accountAction.action },
         }, accountAction.text));
       }
@@ -40365,7 +40398,8 @@
           claudeUsage.stale ? el('div', { class: 'egd-settings-usage-note' }, ChatState.USAGE_STALE_NOTE_TEXT) : null,
           claudeUsage.level === 'limit' ? el('div', { class: 'egd-settings-usage-note egd-settings-usage-note-strong' }, '한도에 도달했습니다. 초기화 뒤에도 자동으로 이어가지 않습니다.') : null)) : null,
         claudeAction && claudeAction.phase !== 'running' ? el('div', {
-          class: `egd-settings-account-result egd-settings-account-result-${claudeAction.phase}`, role: claudeAction.phase === 'error' ? 'alert' : 'status',
+          class: `egd-settings-account-result egd-settings-inline-feedback egd-settings-account-result-${claudeAction.phase}${claudeAction.phase === 'done' ? ' egd-settings-inline-feedback-ok' : ''}`,
+          role: claudeAction.phase === 'error' ? 'alert' : 'status',
           data: { testid: 'settings-claude-result', phase: claudeAction.phase, action: claudeAction.action },
         }, claudeAction.text, claudeAction.detail ? el('details', { class: 'egd-error-tech-details', data: { testid: 'settings-claude-error-detail' } },
           el('summary', {}, ChatState.CHAT_REPLY_DELIVERY_COPY.techDetailSummary),
@@ -40407,7 +40441,8 @@
           antigravityAccount.hint ? el('p', { class: 'egd-settings-section-sub egd-settings-account-hint', data: { testid: 'settings-antigravity-hint' } }, antigravityAccount.hint) : null,
           antigravityAccount.loginCommand ? el('pre', { class: 'egd-settings-command-block', 'aria-label': T.loginCommandLabel, data: { testid: 'settings-antigravity-login-command' } }, el('code', {}, antigravityAccount.loginCommand)) : null,
           antigravityAction && antigravityAction.phase !== 'running' ? el('div', {
-            class: `egd-settings-account-result egd-settings-account-result-${antigravityAction.phase}`, role: antigravityAction.phase === 'error' ? 'alert' : 'status',
+            class: `egd-settings-account-result egd-settings-inline-feedback egd-settings-account-result-${antigravityAction.phase}${antigravityAction.phase === 'done' ? ' egd-settings-inline-feedback-ok' : ''}`,
+            role: antigravityAction.phase === 'error' ? 'alert' : 'status',
             data: { testid: 'settings-antigravity-result', phase: antigravityAction.phase, action: antigravityAction.action },
           }, antigravityAction.text, antigravityAction.detail ? el('details', { class: 'egd-error-tech-details', data: { testid: 'settings-antigravity-error-detail' } },
             el('summary', {}, T.techSummary),
@@ -40486,7 +40521,7 @@
     // --- 결정 모델 · OpenAI Decisions: key, verification and mode, apart from
     // the engine cards. The key field is emptied right after the POST; only
     // the bridge's hint is shown again. Read once per Settings visit.
-    const decision = { status: null, loaded: false, loading: false, busy: false, outcome: null, target: null }; // target: the provider word the key field saves for (L121, flag on only)
+    const decision = { status: null, loaded: false, loading: false, busy: false, outcome: null, tierOutcome: null, modeOutcome: null, target: null }; // target: the provider word the key field saves for (L121, flag on only)
     const decisionApi = (path, init) => {
       const api = bridge();
       if (!api?.decisionRequest) return Promise.reject(Object.assign(new Error('Decision settings unavailable'), { status: 0 }));
@@ -40528,32 +40563,60 @@
       if (view.geminiTier) return block.rows.find(row => row.provider === 'openai')?.provider || null;
       return block.rows.some(row => row.provider === decision.target && row.canSave) ? decision.target : (block.rows.find(row => row.provider === block.main && row.canSave) || block.rows.find(row => row.canSave) || block.rows[0]).provider;
     };
-    const saveDecisionKey = (input, explicitProvider = null) => runDecision(async () => {
-      const apiKey = input.value.trim();
-      input.value = '';
-      if (!apiKey) return;
-      const provider = explicitProvider || decisionTargetProvider();
-      try { const result = await decisionApi('/decision/credential', { method: 'POST', body: provider ? { apiKey, provider } : { apiKey } }); decision.status = result; decision.outcome = { ...AccountSettingsView.decisionCredentialOutcome({ result, provider }), provider: provider || null }; }
-      catch (error) { decision.outcome = { ...AccountSettingsView.decisionCredentialOutcome({ error, provider }), provider: provider || null }; }
-    });
+    const saveDecisionKey = (input, explicitProvider = null) => {
+      if (decision.busy) return;
+      const apiKey = (input?.value || '').trim();
+      if (input) input.value = '';
+      if (!apiKey) {
+        const provider = explicitProvider || decisionTargetProvider();
+        const emptyText = AccountSettingsView.DECISION_FEEDBACK_TEXT?.emptyKey || '저장할 API 키를 입력해 주세요.';
+        decision.tierOutcome = null;
+        decision.outcome = { phase: 'error', text: emptyText, provider: provider || null, action: 'empty' };
+        redrawDecision();
+        const nextField = (explicitProvider ? card.querySelector(`[data-testid="settings-decision-gemini-key"][data-provider="${explicitProvider}"]`) : null)
+          || card.querySelector('[data-testid="settings-decision-key"]');
+        nextField?.focus?.({ preventScroll: true });
+        return;
+      }
+      return runDecision(async () => {
+        decision.tierOutcome = null;
+        const provider = explicitProvider || decisionTargetProvider();
+        try { const result = await decisionApi('/decision/credential', { method: 'POST', body: provider ? { apiKey, provider } : { apiKey } }); decision.status = result; decision.outcome = { ...AccountSettingsView.decisionCredentialOutcome({ result, provider }), provider: provider || null, action: 'save' }; }
+        catch (error) { decision.outcome = { ...AccountSettingsView.decisionCredentialOutcome({ error, provider }), provider: provider || null, action: 'save' }; }
+      });
+    };
     const deleteDecisionKey = (provider = null) => runDecision(async () => {
       const GT = AccountSettingsView.DECISION_GEMINI_TIER_TEXT;
+      decision.tierOutcome = null;
       try {
         decision.status = await decisionApi(provider ? `/decision/credential?provider=${provider}` : '/decision/credential', { method: 'DELETE' });
         const deletedText = provider && GT?.deleted?.[provider] ? GT.deleted[provider]
           : provider ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT.deleted(AccountSettingsView.DECISION_PROVIDER_UI_TEXT.names[provider])
             : '키를 지웠습니다.';
-        decision.outcome = { phase: 'done', text: deletedText };
-      } catch (error) { decision.outcome = { ...AccountSettingsView.decisionCredentialOutcome({ error, provider }), provider: provider || null }; }
+        decision.outcome = { phase: 'done', text: deletedText, provider: provider || null, action: 'delete' };
+      } catch (error) { decision.outcome = { ...AccountSettingsView.decisionCredentialOutcome({ error, provider }), provider: provider || null, action: 'delete' }; }
     });
     const setDecisionGeminiTier = (tier) => runDecision(async () => {
       const GT = AccountSettingsView.DECISION_GEMINI_TIER_TEXT;
-      try { const result = await decisionApi('/decision/gemini-tier', { method: 'POST', body: { tier } }); decision.status = result; decision.outcome = { phase: 'done', text: GT.switched[tier] || '' }; }
-      catch { decision.outcome = { phase: 'error', text: GT.switchFailed }; }
+      decision.outcome = null;
+      try { const result = await decisionApi('/decision/gemini-tier', { method: 'POST', body: { tier } }); decision.status = result; decision.tierOutcome = { phase: 'done', text: GT.switched[tier] || '' }; }
+      catch { decision.tierOutcome = { phase: 'error', text: GT.switchFailed }; }
     });
     const setDecisionMode = (mode) => runDecision(async () => {
-      try { const result = await decisionApi('/decision/mode', { method: 'POST', body: { mode } }); decision.status = { ...(decision.status || {}), mode: result.mode }; decision.outcome = null; }
-      catch { decision.outcome = { phase: 'error', text: '모드를 저장하지 못했습니다.' }; }
+      try {
+        const result = await decisionApi('/decision/mode', { method: 'POST', body: { mode } });
+        const nextMode = result?.mode || mode;
+        decision.status = { ...(decision.status || {}), mode: nextMode };
+        decision.outcome = null;
+        const modeLabel = AccountSettingsView.DECISION_MODES?.find(item => item.value === nextMode)?.label
+          || ({ off: '끔', advisory: '기록만', on: '사용' }[nextMode] || nextMode);
+        const savedText = typeof AccountSettingsView.DECISION_FEEDBACK_TEXT?.modeSaved === 'function'
+          ? AccountSettingsView.DECISION_FEEDBACK_TEXT.modeSaved(modeLabel)
+          : `결정 모델 모드를 '${modeLabel}' 상태로 저장했습니다.`;
+        decision.modeOutcome = { phase: 'done', text: savedText };
+      } catch {
+        decision.modeOutcome = { phase: 'error', text: AccountSettingsView.DECISION_FEEDBACK_TEXT?.modeSaveFailed || '모드를 저장하지 못했습니다.' };
+      }
     });
     const renderDecisionModel = () => {
       if (!decision.loaded && !decision.loading) void loadDecision();
@@ -40578,6 +40641,11 @@
             class: `egd-settings-decision-mode${choice.selected ? ' egd-settings-decision-mode-on' : ''}`,
             disabled: busy || !gt.persisted ? 'true' : null, data: { testid: 'settings-decision-gemini-tier-option', tier: choice.value },
             onclick: () => { if (!choice.selected) void setDecisionGeminiTier(choice.value); } }, choice.label))),
+        decision.tierOutcome ? el('div', {
+          class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-result-${decision.tierOutcome.phase}${decision.tierOutcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}`,
+          role: decision.tierOutcome.phase === 'error' ? 'alert' : 'status',
+          data: { testid: 'settings-decision-gemini-tier-outcome', phase: decision.tierOutcome.phase },
+        }, el('span', { data: { testid: 'settings-decision-result', phase: decision.tierOutcome.phase } }, decision.tierOutcome.text)) : null,
         gt.warning ? el('div', { class: 'egd-settings-decision-result egd-settings-decision-result-warning', role: 'status',
           data: { testid: 'settings-decision-gemini-warning', tier: gt.tier } }, gt.warning) : null,
         ...gt.slots.flatMap(slot => {
@@ -40602,10 +40670,12 @@
                 onclick: () => { void saveDecisionKey(slotInput, slot.provider); } }, busy ? GT.savingButton : (slot.saveLabel || GT.saveButton))),
             slotOutcome ? el('div', {
               id: slotOutcomeId,
-              class: `egd-settings-decision-result egd-settings-decision-gemini-outcome egd-settings-decision-result-${slotOutcome.phase}${slotOutcome.phase === 'done' ? ' egd-settings-decision-result-ok' : ''}`,
+              class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-gemini-outcome egd-settings-decision-result-${slotOutcome.phase}${slotOutcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}`,
               role: slotOutcome.phase === 'error' ? 'alert' : 'status',
               data: { testid: 'settings-decision-gemini-outcome', provider: slot.provider, phase: slotOutcome.phase },
-            }, slotOutcome.text) : null,
+            }, slotOutcome.action === 'delete'
+              ? el('span', { data: { testid: 'settings-decision-result', phase: slotOutcome.phase } }, slotOutcome.text)
+              : slotOutcome.text) : null,
           ];
         }),
         (hideLegacySingleKey || !!pv) ? el('p', { class: 'egd-settings-section-sub' }, gt.verifyNote) : null,
@@ -40633,13 +40703,22 @@
           el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'button', disabled: (gt ? inputOff : !view.canSave || busy) ? 'true' : null,
             data: { testid: 'settings-decision-save' }, onclick: () => { void saveDecisionKey(input); } }, busy ? '확인하는 중…' : '확인 후 저장')),
         hideLegacySingleKey ? null : el('p', { class: 'egd-settings-section-sub' }, target ? PT.verifyNote(target.name) : view.keyActionNote),
-        !inlineGeminiProvider && decision.outcome ? el('div', { id: 'egd-settings-decision-result', class: `egd-settings-decision-result egd-settings-decision-result-${decision.outcome.phase}`,
-          role: decision.outcome.phase === 'error' ? 'alert' : 'status', data: { testid: 'settings-decision-result', phase: decision.outcome.phase } }, decision.outcome.text) : null,
+        !inlineGeminiProvider && decision.outcome ? el('div', {
+          id: 'egd-settings-decision-result',
+          class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-result-${decision.outcome.phase}${decision.outcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}`,
+          role: decision.outcome.phase === 'error' ? 'alert' : 'status',
+          data: { testid: 'settings-decision-result', phase: decision.outcome.phase },
+        }, decision.outcome.text) : null,
         el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': '저장된 결정 모델 모드' },
           ...view.modes.map((choice) => el('button', { type: 'button', role: 'radio', 'aria-checked': String(choice.selected),
             class: `egd-settings-decision-mode${choice.selected ? ' egd-settings-decision-mode-on' : ''}`,
             disabled: !view.modeEnabled || busy ? 'true' : null, data: { testid: 'settings-decision-mode', mode: choice.value },
             onclick: () => { if (!choice.selected) void setDecisionMode(choice.value); } }, choice.label))),
+        decision.modeOutcome ? el('div', {
+          class: `egd-settings-decision-result egd-settings-inline-feedback egd-settings-decision-result-${decision.modeOutcome.phase}${decision.modeOutcome.phase === 'done' ? ' egd-settings-decision-result-ok egd-settings-inline-feedback-ok' : ''}`,
+          role: decision.modeOutcome.phase === 'error' ? 'alert' : 'status',
+          data: { testid: 'settings-decision-mode-outcome', phase: decision.modeOutcome.phase },
+        }, decision.modeOutcome.text) : null,
         el('p', { class: 'egd-settings-section-sub', data: { testid: 'settings-decision-mode-note' } }, view.modeNote),
         el('p', { class: 'egd-settings-section-sub', data: { testid: 'settings-decision-invocation-note' } }, view.invocationNote),
         view.budgetLine ? el('p', { class: 'egd-settings-section-sub', data: { testid: 'settings-decision-budget' } }, view.budgetLine) : null,
@@ -40681,7 +40760,7 @@
 
     // --- Agent 관리: saved Agent Profiles (list → detail → edit) ---
     const agents = { mode: 'list', profileId: null, detail: null, revisions: [], diff: null, form: null, baseRevision: null,
-      errors: [], notice: null, keptForm: null, busy: false, showArchived: false, focusField: null };
+      errors: [], notice: null, keptForm: null, busy: false, showArchived: false, focusField: null, confirmDelete: null, scrollNotice: false };
     const chipInputs = new Map();
     const agentFormViews = new WeakMap();
     let renderedAgentForm = null, agentFormRowSequence = 0;
@@ -40738,21 +40817,22 @@
       } });
     const reloadAfter = (error, profileId) => {
       agents.notice = ChatState.profileRequestErrorText(error);
+      agents.scrollNotice = true;
       if (['PROFILE_REVISION_CONFLICT', 'PROFILE_LIFECYCLE_CONFLICT', 'PROFILE_NOT_FOUND', 'PROFILE_REVISION_NOT_FOUND'].includes(error?.code)) {
         void refreshCatalog();
-        if (profileId && error.code !== 'PROFILE_NOT_FOUND') return openProfile(profileId, agents.notice);
-        if (error.code === 'PROFILE_NOT_FOUND') { agents.mode = 'list'; agents.profileId = null; }
+        if (profileId && error.code !== 'PROFILE_NOT_FOUND') return openProfile(profileId, agents.notice, { scrollNotice: true });
+        if (error.code === 'PROFILE_NOT_FOUND') { agents.mode = 'list'; agents.profileId = null; agents.confirmDelete = null; }
       }
       agents.busy = false;
       renderAgentsTab();
       return null;
     };
-    const openProfile = async (profileId, notice = null) => {
+    const openProfile = async (profileId, notice = null, { scrollNotice = false } = {}) => {
       cancelProfileDuplicate();
       const sequence = ++profileReadSequence, account = settingsProfileAccountKey(), api = bridge(), request = api?.profileRequest;
       const current = () => card.isConnected && sequence === profileReadSequence && api === bridge()
         && request === api?.profileRequest && account === settingsProfileAccountKey() && agents.profileId === profileId && agents.mode === 'detail';
-      Object.assign(agents, { mode: 'detail', profileId, notice, diff: null, busy: true, errors: [] });
+      Object.assign(agents, { mode: 'detail', profileId, notice, diff: null, busy: true, errors: [], confirmDelete: null, scrollNotice: Boolean(scrollNotice && notice) });
       if (agents.detail?.id !== profileId || agents.detailBinding !== account) agents.detail = null;
       renderAgentsTab();
       try {
@@ -40799,7 +40879,7 @@
         cancelProfileDuplicate({ confirmed: true });
         profileReadSequence++;
         Object.assign(agents, { mode: 'detail', profileId: copy.id, detail: copy, detailBinding: account, detailApi: api, detailRequest: request,
-          revisions: [{ revision: 1, parentRevision: null, createdAt: copy.head.createdAt }], diff: null, busy: false, errors: [],
+          revisions: [{ revision: 1, parentRevision: null, createdAt: copy.head.createdAt }], diff: null, busy: false, errors: [], confirmDelete: null, scrollNotice: true,
           notice: '복제한 새 초안을 만들었습니다. 원본은 그대로이며, 아직 사용하거나 대화방에 배정하지 않았습니다.' });
         renderAgentsTab();
         void refreshCatalog();
@@ -40820,7 +40900,7 @@
     };
     const startEdit = (detail = null) => {
       Object.assign(agents, { mode: 'edit', profileId: detail?.id || null, form: ChatState.profileFormFromBody(detail?.head?.body || null),
-        baseRevision: detail?.headRevision ?? null, errors: [], notice: null, keptForm: null, busy: false, diff: null });
+        baseRevision: detail?.headRevision ?? null, errors: [], notice: null, keptForm: null, busy: false, diff: null, confirmDelete: null, scrollNotice: false });
       renderAgentsTab();
     };
     const collectPendingChips = () => {
@@ -40882,7 +40962,7 @@
           body: { revision: detail.headRevision, expectedActiveRevision: detail.activeRevision ?? null } });
         void refreshCatalog();
         agents.busy = false;
-        await openProfile(detail.id, `버전 ${view.activeRevision ?? detail.headRevision}을 사용합니다. 대화방에서 이 Agent를 고를 수 있습니다.`);
+        await openProfile(detail.id, `버전 ${view.activeRevision ?? detail.headRevision}을 사용합니다. 대화방에서 이 Agent를 고를 수 있습니다.`, { scrollNotice: true });
       } catch (error) { await reloadAfter(error, detail.id); }
     };
     const LIFECYCLE_NOTICES = {
@@ -40890,9 +40970,11 @@
       archive: '보관함으로 옮겼습니다.',
       restore: '복원했습니다.',
     };
-    const changeLifecycle = async (detail, action, name) => {
+    const changeLifecycle = async (detail, action, name, { confirmed = false } = {}) => {
       if (agents.busy) return;
-      if (action === 'delete' && !window.confirm(`'${name}' Agent를 삭제할까요? 삭제하면 되돌릴 수 없고, 이 Agent를 쓰던 대화방은 다른 Agent를 골라야 보낼 수 있습니다.`)) return;
+      // Inline Calm Desk confirm passes confirmed: true; fallback guards non-inline direct calls.
+      if (!confirmed && action === 'delete' && !window.confirm(`'${name}' Agent를 삭제하시겠습니까? 삭제하면 되돌릴 수 없고, 이 Agent를 쓰던 대화방은 다른 Agent를 골라야 보낼 수 있습니다.`)) return;
+      agents.confirmDelete = null;
       agents.busy = true;
       renderAgentsTab();
       try {
@@ -40900,9 +40982,9 @@
         void refreshCatalog();
         agents.busy = false;
         if (action === 'delete') {
-          Object.assign(agents, { mode: 'list', profileId: null, detail: null, notice: `${name} Agent를 삭제했습니다.` });
+          Object.assign(agents, { mode: 'list', profileId: null, detail: null, confirmDelete: null, notice: `${name} Agent를 삭제했습니다.`, scrollNotice: true });
           renderAgentsTab();
-        } else await openProfile(detail.id, LIFECYCLE_NOTICES[action]);
+        } else await openProfile(detail.id, LIFECYCLE_NOTICES[action], { scrollNotice: true });
       } catch (error) { await reloadAfter(error, detail.id); }
     };
     const showDiff = async (detail, from, to) => {
@@ -40910,7 +40992,7 @@
         const result = await profileApi(`${profilePath(detail.id, '/diff')}?from=${from}&to=${to}`);
         if (agents.profileId !== detail.id) return;
         agents.diff = { from: result.from, to: result.to, rows: ChatState.profileDiffRows(result.changes) };
-      } catch (error) { agents.notice = ChatState.profileRequestErrorText(error); }
+      } catch (error) { agents.notice = ChatState.profileRequestErrorText(error); agents.scrollNotice = true; }
       renderAgentsTab();
     };
     // Going back writes the old content as a new draft; nothing is rewritten in place.
@@ -40924,7 +41006,7 @@
         void refreshCatalog();
         agents.busy = false;
         await openProfile(detail.id, saved.unchanged ? '지금 초안과 같은 내용이라 새 버전을 만들지 않았습니다.'
-          : `버전 ${revision} 내용으로 새 초안(버전 ${saved.revision})을 만들었습니다. 사용 시작을 눌러야 적용됩니다.`);
+          : `버전 ${revision} 내용으로 새 초안(버전 ${saved.revision})을 만들었습니다. 사용 시작을 눌러야 적용됩니다.`, { scrollNotice: true });
       } catch (error) { await reloadAfter(error, detail.id); }
     };
 
@@ -40982,7 +41064,7 @@
       ? el('span', { class: 'egd-settings-chip-row' }, ...items.map((item) => el('span', { class: 'egd-settings-chip' }, item))) : empty;
     const renderAgentDetail = () => {
       const detail = agents.detail;
-      const back = el('button', { class: 'egd-settings-link', onclick: () => { Object.assign(agents, { mode: 'list', profileId: null, notice: null, diff: null }); renderAgentsTab(); } }, '← Agent 목록');
+      const back = el('button', { class: 'egd-settings-link', onclick: () => { Object.assign(agents, { mode: 'list', profileId: null, notice: null, diff: null, confirmDelete: null }); renderAgentsTab(); } }, '← Agent 목록');
       if (!detail) {
         contentArea.replaceChildren(el('section', { class: 'egd-settings-section' }, back, noticeLine(),
           agents.busy ? el('div', { class: 'egd-settings-empty', role: 'status' }, ChatState.COMMON_STATUS_COPY.loading) : null));
@@ -41029,7 +41111,35 @@
         detail.lifecycle === 'active' ? el('button', { class: 'egd-settings-btn', disabled: agents.busy ? 'true' : null, onclick: () => changeLifecycle(detail, 'disable', body.name) }, '사용 중지') : null,
         editable ? el('button', { class: 'egd-settings-btn', disabled: agents.busy ? 'true' : null, onclick: () => changeLifecycle(detail, 'archive', body.name) }, '보관') : null,
         detail.lifecycle === 'archived' ? el('button', { class: 'egd-settings-btn', disabled: agents.busy ? 'true' : null, onclick: () => changeLifecycle(detail, 'restore', body.name) }, '복원') : null,
-        el('button', { class: 'egd-settings-btn egd-settings-btn-danger', disabled: agents.busy ? 'true' : null, onclick: () => changeLifecycle(detail, 'delete', body.name) }, '삭제'));
+        el('button', {
+          class: 'egd-settings-btn egd-settings-btn-danger', type: 'button', data: { testid: 'settings-agent-delete' },
+          disabled: agents.busy ? 'true' : null,
+          onclick: () => {
+            if (agents.busy) return;
+            agents.confirmDelete = { id: detail.id, name: body.name || 'Agent' };
+            renderAgentsTab();
+          },
+        }, '삭제'));
+      const deleteConfirmPanel = agents.confirmDelete?.id === detail.id ? el('div', {
+        class: 'egd-settings-account-confirm egd-settings-account-confirm-danger', role: 'group',
+        'aria-label': `'${agents.confirmDelete.name}' Agent 삭제 확인`,
+        data: { testid: 'settings-agent-delete-confirm', profileId: detail.id },
+      },
+      el('div', { class: 'egd-settings-account-confirm-title' }, `'${agents.confirmDelete.name}' Agent를 삭제하시겠습니까?`),
+      el('div', { class: 'egd-settings-account-confirm-line' }, '삭제하면 되돌릴 수 없고, 이 Agent를 쓰던 대화방은 다른 Agent를 골라야 보낼 수 있습니다.'),
+      el('div', { class: 'egd-settings-account-confirm-actions' },
+        el('button', {
+          class: 'egd-settings-btn egd-settings-btn-danger', type: 'button',
+          disabled: agents.busy ? 'true' : null,
+          data: { testid: 'settings-agent-delete-confirm-ok' },
+          onclick: () => { void changeLifecycle(detail, 'delete', agents.confirmDelete.name, { confirmed: true }); },
+        }, '삭제 확인'),
+        el('button', {
+          class: 'egd-settings-btn', type: 'button',
+          disabled: agents.busy ? 'true' : null,
+          data: { testid: 'settings-agent-delete-confirm-cancel' },
+          onclick: () => { agents.confirmDelete = null; renderAgentsTab(); },
+        }, '취소'))) : null;
       const section = el('section', { class: 'egd-settings-section egd-settings-agent-detail', data: { testid: 'settings-agent-detail', profileId: detail.id,
         revision: String(shownRevision?.revision || ''), lifecycle: detail.lifecycle } },
         back,
@@ -41045,6 +41155,7 @@
           `저장했지만 아직 쓰지 않은 초안이 있습니다 (버전 ${detail.headRevision}).`,
           el('button', { class: 'egd-settings-link', onclick: () => showDiff(detail, detail.activeRevision, detail.headRevision) }, '사용 중인 버전과 차이 보기')) : null,
         actions,
+        deleteConfirmPanel,
         el('div', { class: 'egd-settings-subtitle' }, detail.active ? `사용 중인 버전 ${detail.activeRevision} 내용` : `초안 버전 ${detail.headRevision} 내용`),
         el('dl', { class: 'egd-settings-detail-list' },
           detailRow('말투', tone),
@@ -41439,6 +41550,11 @@
       if (agents.mode !== 'edit') profileTransfer.mount(contentArea);
       else profileTransfer.sync();
       if (sameForm) { contentArea.scrollTop = scroll.top; contentArea.scrollLeft = scroll.left; }
+      if (agents.scrollNotice && !agents.busy) {
+        agents.scrollNotice = false;
+        const noticeEl = contentArea.querySelector?.('[data-testid="settings-agent-notice"]');
+        if (noticeEl && noticeEl.isConnected !== false) noticeEl.scrollIntoView?.({ block: 'nearest' });
+      }
       const requestedFocus = agents.focusField;
       agents.focusField = null;
       const targetId = requestedFocus ? fieldId(requestedFocus) : focus?.id;
@@ -41463,10 +41579,21 @@
     };
 
     // --- 화면·입력 (DSN-01 / D-G4): a choice applies at once and is kept for the next start ---
+    const displayFeedback = { theme: null, motion: null, reset: null };
     const displayChoiceGroup = (key, title, choices, scopeNote = null) => {
       const ids = choices.map(choice => choice.id);
+      const fb = typeof displayFeedback === 'object' && displayFeedback ? displayFeedback : null;
       const choose = (id) => {
         saveDisplaySettings({ ...readDisplaySettings(), [key]: id });
+        if (fb) {
+          const picked = choices.find(choice => choice.id === id);
+          const label = picked?.label || id;
+          const DF = DisplaySettings.DISPLAY_FEEDBACK_TEXT;
+          fb[key] = key === 'theme'
+            ? (typeof DF?.themeSaved === 'function' ? DF.themeSaved(label) : `화면 모드를 '${label}' 상태로 적용했습니다.`)
+            : (typeof DF?.motionSaved === 'function' ? DF.motionSaved(label) : `동작 줄이기를 '${label}' 상태로 적용했습니다.`);
+          fb.reset = null;
+        }
         renderDisplayTab();
         contentArea.querySelector(`[data-testid="settings-display-${key}-${id}"]`)?.focus({ preventScroll: true });
       };
@@ -41485,8 +41612,13 @@
           },
         }, choice.label));
       }
+      const feedbackText = fb?.[key] || null;
       return el('section', { class: 'egd-settings-section', 'aria-label': title },
         el('div', { class: 'egd-settings-section-title' }, title), group,
+        feedbackText ? el('p', {
+          class: 'egd-settings-form-hint egd-settings-inline-feedback egd-settings-inline-feedback-ok',
+          role: 'status', data: { testid: 'settings-display-feedback', field: key },
+        }, feedbackText) : null,
         el('p', { class: 'egd-settings-form-hint egd-settings-choice-note', data: { testid: `settings-display-${key}-note` } },
           choices.find(choice => choice.selected)?.note || ''),
         scopeNote ? el('p', { class: 'egd-settings-form-hint' }, scopeNote) : null);
@@ -41494,12 +41626,23 @@
     // The one reset this window performs: screen mode and motion back to following the system.
     const displayResetRow = (afterReset) => {
       const view = DisplaySettings.displayResetView(readDisplaySettings());
+      const resetDoneText = view.disabled && displayFeedback.reset ? displayFeedback.reset : null;
       return el('div', { class: 'egd-settings-reset-row' },
         el('button', {
           class: 'egd-settings-btn', type: 'button', disabled: view.disabled ? 'true' : null, data: { testid: 'settings-display-reset' },
-          onclick: () => { saveDisplaySettings(DisplaySettings.DISPLAY_DEFAULTS); afterReset(); },
+          onclick: () => {
+            saveDisplaySettings(DisplaySettings.DISPLAY_DEFAULTS);
+            displayFeedback.theme = null;
+            displayFeedback.motion = null;
+            displayFeedback.reset = DisplaySettings.DISPLAY_FEEDBACK_TEXT?.resetDone || '화면·입력 설정을 초기 상태로 되돌렸습니다.';
+            afterReset();
+          },
         }, view.label),
-        el('p', { class: 'egd-settings-form-hint', role: 'status', data: { testid: 'settings-display-reset-note' } }, view.note));
+        el('p', {
+          class: resetDoneText ? 'egd-settings-form-hint egd-settings-inline-feedback egd-settings-inline-feedback-ok' : 'egd-settings-form-hint',
+          role: 'status', tabindex: '-1',
+          data: { testid: 'settings-display-reset-note', ...(resetDoneText ? { state: 'done' } : {}) },
+        }, resetDoneText || view.note));
     };
     // CTX-03 자료 추천 (D-R2): mode and the never-suggest list, owned by the helper.
     const contextSuggestSettingsSection = () => {
@@ -41507,15 +41650,41 @@
       if (typeof bridge?.loadContextSuggestSettings !== 'function') return null;
       const view = state.contextSuggestSettings || { status: 'loading' };
       if (!state.contextSuggestSettings) void bridge.loadContextSuggestSettings().then(() => renderDisplayTab());
-      const save = async patch => {
-        try { await bridge.saveContextSuggestSettings(patch); }
-        catch (error) { state.contextSuggestSettings = { ...state.contextSuggestSettings, message: error?.message || ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT.unavailable }; }
+      const CF = ContextSuggestSettings.CONTEXT_SUGGEST_FEEDBACK_TEXT || ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT;
+      const modeLabel = mode => (ContextSuggestSettings.modeChoices?.(mode)?.find(choice => choice.id === mode)?.label || mode).replace(/\s*\(기본\)$/, '');
+      const save = async (patch, doneText) => {
+        try {
+          await bridge.saveContextSuggestSettings(patch);
+          if (doneText && !state.contextSuggestSettings?.message) {
+            state.contextSuggestSettings = { ...state.contextSuggestSettings, message: doneText, tone: 'ok' };
+          }
+        } catch (error) {
+          state.contextSuggestSettings = { ...state.contextSuggestSettings, message: error?.message || ContextSuggestSettings.CONTEXT_SUGGEST_SETTINGS_TEXT.unavailable, tone: 'error' };
+        }
         renderDisplayTab();
       };
-      return ContextSuggestSettings.renderContextSuggestSettings({ document, view,
-        onMode: mode => save({ mode }),
-        onRemove: entry => save(ContextSuggestSettings.withoutNeverSuggest(view.value?.neverSuggest, entry)),
-        onAdd: entry => { const next = ContextSuggestSettings.withNeverSuggest(view.value?.neverSuggest, entry); return next.error ? undefined : save(next); } });
+      const section = ContextSuggestSettings.renderContextSuggestSettings({ document, view,
+        onMode: mode => {
+          const label = modeLabel(mode);
+          const msg = typeof CF?.modeSaved === 'function' ? CF.modeSaved(label) : `자료 추천 방식을 '${label}' 상태로 저장했습니다.`;
+          return save({ mode }, msg);
+        },
+        onRemove: entry => {
+          const label = ContextSuggestSettings.neverSuggestLabel(entry);
+          const msg = typeof CF?.removed === 'function' ? CF.removed(label) : `'${label}' 항목을 목록에서 뺐습니다.`;
+          return save(ContextSuggestSettings.withoutNeverSuggest(view.value?.neverSuggest, entry), msg);
+        },
+        onAdd: entry => {
+          const next = ContextSuggestSettings.withNeverSuggest(view.value?.neverSuggest, entry);
+          if (next.error) return undefined;
+          const label = ContextSuggestSettings.neverSuggestLabel(entry);
+          const msg = typeof CF?.added === 'function' ? CF.added(label) : `'${label}' 항목을 추천 제외 목록에 추가했습니다.`;
+          return save(next, msg);
+        } });
+      if (view.tone === 'ok' && view.message) {
+        section?.querySelector?.('[data-testid="settings-context-suggest-status"]')?.classList?.add?.('egd-settings-inline-feedback', 'egd-settings-inline-feedback-ok');
+      }
+      return section;
     };
     const renderDisplayTab = () => {
       if (activeTab !== 'display') return;
@@ -41533,7 +41702,7 @@
           el('div', { class: 'egd-settings-section-title' }, '되돌리기'),
           displayResetRow(() => {
             renderDisplayTab();
-            contentArea.querySelector('[data-testid="settings-display-theme-system"]')?.focus({ preventScroll: true });
+            contentArea.querySelector('[data-testid="settings-display-reset-note"]')?.focus?.({ preventScroll: true });
           })));
     };
     // --- 데이터와 초기화: what is kept where. Only the 화면·입력 choices reset here;
@@ -41558,7 +41727,7 @@
           el('p', { class: 'egd-settings-form-hint' }, '이 카드에서 되돌리는 것은 화면·입력 설정뿐입니다. 책상, 보드, 대화 기록, Agent는 그대로 남습니다.'),
           displayResetRow(() => {
             renderDataTab();
-            tabs.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+            contentArea.querySelector('[data-testid="settings-display-reset-note"]')?.focus?.({ preventScroll: true });
           })));
     };
 
@@ -41687,6 +41856,11 @@
     (tabDefs.find(t => t.id === activeTab) || tabDefs[0]).render();
     if (activeTab === 'agents' && ChatState.isProfileId(options.profileId)) void openProfile(options.profileId);
     ensureCodexSubscription();
+
+    // D-12: keep Settings card active (traffic lights + active border) on any body or tab click.
+    shell.addEventListener('mousedown', () => {
+      focusCanvasCard(card, { skipClearance: true });
+    });
 
     // Drag support
     let drag = null;
