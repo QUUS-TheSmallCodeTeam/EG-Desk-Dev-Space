@@ -34757,7 +34757,7 @@
       // Settings '결정 모델 · OpenAI Decisions': only the /decision/* routes.
       // A refusal carries its code and the provider's verification status.
       async decisionRequest(path, { method = 'GET', body } = {}) {
-        if (!/^\/decision\/(?:status|credential(?:\?provider=(?:gemini|openai))?|mode)$/.test(path)) throw new Error('Invalid decision path');
+        if (!/^\/decision\/(?:status|credential(?:\?provider=(?:gemini|gemini_paid|gemini_free|openai))?|mode|gemini-tier)$/.test(path)) throw new Error('Invalid decision path');
         const changing = method !== 'GET';
         if (changing) { choiceSettingsGeneration++; choiceSettingsWriting++; emit(); }
         try {
@@ -40504,16 +40504,19 @@
     // page. When focus was lost that way, put it back on the key field (never steal it from somewhere the person moved to).
     const runDecision = async (work) => {
       if (decision.busy) return;
-      const keyField = () => card.querySelector('[data-testid="settings-decision-key"]');
+      const keyField = (slotProvider) => (slotProvider ? card.querySelector(`[data-testid="settings-decision-gemini-key"][data-provider="${slotProvider}"]`) : null)
+        || card.querySelector('[data-testid="settings-decision-key"]');
       // The card's own document (any window); a harness without a global document simply skips focus repair.
       const focusDoc = () => (typeof card !== 'undefined' && card?.ownerDocument) || globalThis.document;
       const inSection = () => { const doc = focusDoc(); return !!doc?.activeElement && card.contains(doc.activeElement); };
       const hadFocus = inSection();
+      const focusedSlot = hadFocus && focusDoc()?.activeElement?.getAttribute?.('data-testid') === 'settings-decision-gemini-key'
+        ? focusDoc()?.activeElement?.getAttribute?.('data-provider') : null;
       decision.busy = true; redrawDecision();
       try { await work(); } finally {
         decision.busy = false; redrawDecision();
         const doc = focusDoc(), active = doc?.activeElement;
-        if (doc && hadFocus && (!active || active === doc.body || !active.isConnected)) keyField()?.focus?.({ preventScroll: true });
+        if (doc && hadFocus && (!active || active === doc.body || !active.isConnected)) keyField(focusedSlot)?.focus?.({ preventScroll: true });
       }
     };
     // The provider the key field is for: the person's pick, else the main provider; null while the provider block is absent (flag off).
@@ -40521,17 +40524,28 @@
       const block = AccountSettingsView.decisionSettingsView(decision.status, { connected: state.codex.connected }).providers;
       return block ? (block.rows.some(row => row.provider === decision.target && row.canSave) ? decision.target : (block.rows.find(row => row.provider === block.main && row.canSave) || block.rows.find(row => row.canSave) || block.rows[0]).provider) : null;
     };
-    const saveDecisionKey = (input) => runDecision(async () => {
+    const saveDecisionKey = (input, explicitProvider = null) => runDecision(async () => {
       const apiKey = input.value.trim();
       input.value = '';
       if (!apiKey) return;
-      const provider = decisionTargetProvider();
+      const provider = explicitProvider || decisionTargetProvider();
       try { const result = await decisionApi('/decision/credential', { method: 'POST', body: provider ? { apiKey, provider } : { apiKey } }); decision.status = result; decision.outcome = AccountSettingsView.decisionCredentialOutcome({ result, provider }); }
       catch (error) { decision.outcome = AccountSettingsView.decisionCredentialOutcome({ error, provider }); }
     });
     const deleteDecisionKey = (provider = null) => runDecision(async () => {
-      try { decision.status = await decisionApi(provider ? `/decision/credential?provider=${provider}` : '/decision/credential', { method: 'DELETE' }); decision.outcome = { phase: 'done', text: provider ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT.deleted(AccountSettingsView.DECISION_PROVIDER_UI_TEXT.names[provider]) : '키를 지웠습니다.' }; }
-      catch (error) { decision.outcome = AccountSettingsView.decisionCredentialOutcome({ error, provider }); }
+      const GT = AccountSettingsView.DECISION_GEMINI_TIER_TEXT;
+      try {
+        decision.status = await decisionApi(provider ? `/decision/credential?provider=${provider}` : '/decision/credential', { method: 'DELETE' });
+        const deletedText = provider && GT?.deleted?.[provider] ? GT.deleted[provider]
+          : provider ? AccountSettingsView.DECISION_PROVIDER_UI_TEXT.deleted(AccountSettingsView.DECISION_PROVIDER_UI_TEXT.names[provider])
+            : '키를 지웠습니다.';
+        decision.outcome = { phase: 'done', text: deletedText };
+      } catch (error) { decision.outcome = AccountSettingsView.decisionCredentialOutcome({ error, provider }); }
+    });
+    const setDecisionGeminiTier = (tier) => runDecision(async () => {
+      const GT = AccountSettingsView.DECISION_GEMINI_TIER_TEXT;
+      try { const result = await decisionApi('/decision/gemini-tier', { method: 'POST', body: { tier } }); decision.status = result; decision.outcome = { phase: 'done', text: GT.switched[tier] || '' }; }
+      catch { decision.outcome = { phase: 'error', text: GT.switchFailed }; }
     });
     const setDecisionMode = (mode) => runDecision(async () => {
       try { const result = await decisionApi('/decision/mode', { method: 'POST', body: { mode } }); decision.status = { ...(decision.status || {}), mode: result.mode }; decision.outcome = null; }
@@ -40543,35 +40557,67 @@
       const busy = decision.busy;
       // L121 (flag EGDESK_DECISION_PROVIDER_UI): with a provider block the key field names its provider; without one everything below is as before.
       const PT = AccountSettingsView.DECISION_PROVIDER_UI_TEXT, pv = view.providers || null;
+      const GT = AccountSettingsView.DECISION_GEMINI_TIER_TEXT, gt = view.geminiTier || null;
+      const hideLegacySingleKey = !!gt && !pv && typeof decision.status?.model === 'string' && decision.status.model.startsWith('gemini');
       const target = pv ? pv.rows.find(row => row.provider === decisionTargetProvider()) : null;
       const inputPlaceholder = target ? PT.placeholder[target.provider] : PT.placeholder.openai, inputLabel = target ? PT.inputLabel(target.name) : PT.inputLabel(PT.names.openai);
       const inputOff = !view.canSave || busy || (pv && !target?.canSave);
-      const input = el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
+      const input = hideLegacySingleKey ? null : el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
         placeholder: inputPlaceholder, 'aria-label': inputLabel, disabled: inputOff ? 'true' : null, data: { testid: 'settings-decision-key' },
         'aria-describedby': decision.outcome?.phase === 'error' ? 'egd-settings-decision-result' : null,
         onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void saveDecisionKey(input); } } });
+      const geminiTierNodes = !gt ? [] : [
+        el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': gt.groupLabel, data: { testid: 'settings-decision-gemini-tier' } },
+          ...gt.tiers.map(choice => el('button', { type: 'button', role: 'radio', 'aria-checked': String(choice.selected),
+            class: `egd-settings-decision-mode${choice.selected ? ' egd-settings-decision-mode-on' : ''}`,
+            disabled: busy || !gt.persisted ? 'true' : null, data: { testid: 'settings-decision-gemini-tier-option', tier: choice.value },
+            onclick: () => { if (!choice.selected) void setDecisionGeminiTier(choice.value); } }, choice.label))),
+        gt.warning ? el('div', { class: 'egd-settings-decision-result egd-settings-decision-result-warning', role: 'status',
+          data: { testid: 'settings-decision-gemini-warning', tier: gt.tier } }, gt.warning) : null,
+        ...gt.slots.flatMap(slot => {
+          const slotOff = !view.canSave || busy || !slot.canSave;
+          const slotInput = el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
+            placeholder: slot.placeholder, 'aria-label': slot.label, disabled: slotOff ? 'true' : null,
+            data: { testid: 'settings-decision-gemini-key', provider: slot.provider },
+            'aria-describedby': decision.outcome?.phase === 'error' ? 'egd-settings-decision-result' : null,
+            onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void saveDecisionKey(slotInput, slot.provider); } } });
+          return [
+            el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-gemini-slot', provider: slot.provider, saved: String(slot.saved), active: String(slot.active) } },
+              el('span', { class: 'egd-settings-decision-hint' }, `${slot.label} · ${slot.statusText}`),
+              slot.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null,
+                data: { testid: 'settings-decision-gemini-delete', provider: slot.provider },
+                onclick: () => { void deleteDecisionKey(slot.provider); } }, GT.deleteButton) : null),
+            el('div', { class: 'egd-settings-decision-key-row' }, slotInput,
+              el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'button', disabled: slotOff ? 'true' : null,
+                data: { testid: 'settings-decision-gemini-save', provider: slot.provider },
+                onclick: () => { void saveDecisionKey(slotInput, slot.provider); } }, busy ? GT.savingButton : GT.saveButton)),
+          ];
+        }),
+        hideLegacySingleKey ? el('p', { class: 'egd-settings-section-sub' }, gt.verifyNote) : null,
+      ];
       return el('section', { class: 'egd-settings-section egd-settings-decision', 'aria-label': view.title || AccountSettingsView.DECISION_SECTION_TITLE,
         data: { testid: 'settings-decision', state: view.status, mode: view.mode || 'unknown' } },
         el('div', { class: 'egd-settings-section-title' }, view.title || AccountSettingsView.DECISION_SECTION_TITLE),
         el('p', { class: 'egd-settings-section-sub' }, view.scopeNote),
         pv ? el('div', { class: 'egd-settings-decision-note', role: 'status', data: { testid: 'settings-decision-provider-line' } }, pv.line) : null,
-        ...(pv ? pv.rows.map(row => el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-provider-key', provider: row.provider, saved: String(row.saved) } },
+        ...geminiTierNodes,
+        ...(hideLegacySingleKey ? [] : (pv ? pv.rows.map(row => el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-provider-key', provider: row.provider, saved: String(row.saved) } },
           el('span', { class: 'egd-settings-decision-hint' }, row.text),
           row.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete', provider: row.provider },
             onclick: () => { void deleteDecisionKey(row.provider); } }, PT.deleteKey(row.name)) : null)) : [
         el('div', { class: 'egd-settings-decision-key-row' },
           el('span', { class: 'egd-settings-decision-hint', data: { testid: 'settings-decision-hint' } }, view.keyLine),
           view.canDelete ? el('button', { class: 'egd-settings-btn', type: 'button', disabled: busy ? 'true' : null, data: { testid: 'settings-decision-delete' },
-            onclick: () => { void deleteDecisionKey(); } }, '키 삭제') : null)]),
+            onclick: () => { void deleteDecisionKey(); } }, '키 삭제') : null)])),
         pv ? el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': PT.targetLabel },
           ...pv.rows.map(row => el('button', { type: 'button', role: 'radio', 'aria-checked': String(row.provider === target?.provider),
             class: `egd-settings-decision-mode${row.provider === target?.provider ? ' egd-settings-decision-mode-on' : ''}`, disabled: busy || !row.canSave ? 'true' : null,
             data: { testid: 'settings-decision-target', provider: row.provider }, onclick: () => { decision.target = row.provider; redrawDecision(); } }, row.name))) : null,
         view.storeNote ? el('div', { class: 'egd-settings-decision-note', role: 'status' }, view.storeNote) : null,
-        el('div', { class: 'egd-settings-decision-key-row' }, input,
+        hideLegacySingleKey ? null : el('div', { class: 'egd-settings-decision-key-row' }, input,
           el('button', { class: 'egd-settings-btn egd-settings-btn-primary', type: 'button', disabled: !view.canSave || busy ? 'true' : null,
             data: { testid: 'settings-decision-save' }, onclick: () => { void saveDecisionKey(input); } }, busy ? '확인하는 중…' : '확인 후 저장')),
-        el('p', { class: 'egd-settings-section-sub' }, target ? PT.verifyNote(target.name) : view.keyActionNote),
+        hideLegacySingleKey ? null : el('p', { class: 'egd-settings-section-sub' }, target ? PT.verifyNote(target.name) : view.keyActionNote),
         decision.outcome ? el('div', { id: 'egd-settings-decision-result', class: `egd-settings-decision-result egd-settings-decision-result-${decision.outcome.phase}`,
           role: decision.outcome.phase === 'error' ? 'alert' : 'status', data: { testid: 'settings-decision-result', phase: decision.outcome.phase } }, decision.outcome.text) : null,
         el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': '저장된 결정 모델 모드' },

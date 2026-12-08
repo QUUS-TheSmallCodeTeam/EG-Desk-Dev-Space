@@ -577,3 +577,65 @@ test('u1: the real-shell timeline: a warning at 0.02 s, silence, the editor up a
   await View.runClaudeLoginInTerminal({ requestCommand: async method => claudeLoginTerminalCommand(method), openTerminal: () => ({ isConnected: true, _termBrowser: { contentWindow: { terminalAPI: api3 } } }), sleep: c3.sleep, now: c3.now });
   assert.equal(typed3.length, 1); assert.ok(typed3[0] >= 8000 && typed3[0] < 8200, `bound: ${typed3[0]}`);
 });
+
+test('Z-GEMINI-DUAL-KEY: decisionGeminiTierView handles paid/free states, missing-key warning, D1 합니다체, and null off-path', () => {
+  // Off-path: absent or malformed returns null and decisionSettingsView omits geminiTier
+  assert.equal(View.decisionGeminiTierView(null), null);
+  assert.equal(View.decisionGeminiTierView(undefined), null);
+  assert.equal(View.decisionGeminiTierView({ tier: 'other', keys: {} }), null);
+  const plain = View.decisionSettingsView({ configured: true, mode: 'on', store: 'configured', keyHint: '…WXYZ' }, { connected: true });
+  assert.ok(!('geminiTier' in plain));
+  assert.ok(!('geminiTier' in View.decisionSettingsView({ configured: true, mode: 'on', geminiTier: { tier: 'paid', keys: { paid: { saved: false, hint: null, source: null }, free: { saved: false, hint: null, source: null } } } }, { connected: false })));
+
+  // Active paid, paid missing, free saved from file → paid warning shown, free slot read-only
+  const paidMissing = View.decisionGeminiTierView({
+    tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'],
+    keys: {
+      paid: { saved: false, hint: null, source: null },
+      free: { saved: true, hint: '…FILE', source: 'file' },
+    },
+  });
+  assert.equal(paidMissing.tier, 'paid');
+  assert.deepEqual(paidMissing.tiers.map(t => [t.value, t.label, t.selected]), [
+    ['paid', '유료 키 (권장 · 학습 미사용)', true],
+    ['free', '무료 키 (테스트용)', false],
+  ]);
+  assert.equal(paidMissing.warning, '현재 유료 키가 선택되어 있지만 저장된 유료 키가 없습니다. 유료 키를 저장하거나 무료 키로 전환해 주세요.');
+  assert.deepEqual(paidMissing.slots.map(s => [s.provider, s.label, s.statusText, s.canSave, s.canDelete, s.active]), [
+    ['gemini_paid', 'Gemini 유료 키', '없음', true, false, true],
+    ['gemini_free', 'Gemini 무료 키', '키 파일 (…FILE)', false, false, false],
+  ]);
+
+  // Active free, free missing, paid saved → free warning shown
+  const freeMissing = View.decisionGeminiTierView({
+    tier: 'free', saved: true, persisted: true, tiers: ['paid', 'free'],
+    keys: {
+      paid: { saved: true, hint: '…PAID', source: 'saved' },
+      free: { saved: false, hint: null, source: null },
+    },
+  });
+  assert.equal(freeMissing.warning, '현재 무료 키가 선택되어 있지만 저장된 무료 키가 없습니다. 무료 키를 저장하거나 유료 키로 전환해 주세요.');
+  assert.equal(freeMissing.slots[0].statusText, '저장됨 (…PAID)');
+  assert.equal(freeMissing.slots[0].canDelete, true);
+  assert.equal(freeMissing.slots[1].statusText, '없음');
+
+  // Active slot saved → no warning
+  const ready = View.decisionGeminiTierView({
+    tier: 'paid', saved: true, persisted: true, tiers: ['paid', 'free'],
+    keys: {
+      paid: { saved: true, hint: '…PAID', source: 'saved' },
+      free: { saved: true, hint: '…FREE', source: 'saved' },
+    },
+  });
+  assert.equal(ready.warning, null);
+
+  // decisionVerificationText recognizes gemini_paid and gemini_free
+  assert.match(View.decisionVerificationText('unreachable', 'gemini_paid'), /Gemini/);
+  assert.match(View.decisionVerificationText('unreachable', 'gemini_free'), /Gemini/);
+
+  // D1 합니다체 & no em-dash across DECISION_GEMINI_TIER_TEXT
+  const collectStrings = obj => Object.values(obj).flatMap(v => typeof v === 'string' ? [v] : typeof v === 'function' ? [v('…ABCD'), v(null)] : (v && typeof v === 'object' ? collectStrings(v) : []));
+  const allCopy = collectStrings(View.DECISION_GEMINI_TIER_TEXT).join('\n');
+  assert.ok(!allCopy.includes('\u2014'), 'no em dash');
+  assert.doesNotMatch(allCopy, /(?:어요|아요|예요|에요|해요)/u, 'strict D1 합니다체 (no 해요체)');
+});

@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
+import { openBridgeSettings } from './egdesk-bridge-settings.mjs'
 import { createDecisionBudget } from './egdesk-decision-client.mjs'
-import { openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
-import { createDecisionHttpHandler } from './egdesk-decision-http.mjs'
+import { createGeminiTierCredentialStore, openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
+import { createDecisionGeminiTier, createDecisionHttpHandler, decisionGeminiTierEnabled } from './egdesk-decision-http.mjs'
 
 const KEY = 'sk-proj-TESTKEY-0123456789abcdefWXYZ'
 
@@ -144,5 +145,132 @@ test('a saved key is replaced only by a verified key; an unusable new key leaves
   const same = fixture(t, 'no_credit')
   same.store.save(KEY)
   assert.equal((await same.call('POST', '/decision/credential', { apiKey: KEY })).status, 200)
+})
+
+test('geminiTier off-path: /decision/gemini-tier answers 404 and /decision/status omits geminiTier', async t => {
+  assert.equal(decisionGeminiTierEnabled({}), false)
+  assert.equal(decisionGeminiTierEnabled({ EGDESK_DECISION_GEMINI_TIER: 'true' }), false)
+  assert.equal(decisionGeminiTierEnabled({ EGDESK_DECISION_GEMINI_TIER: 'on' }), true)
+  const f = fixture(t)
+  const st = await f.call('GET', '/decision/status')
+  assert.equal(st.status, 200)
+  assert.ok(!('geminiTier' in st.data))
+  assert.equal((await f.call('GET', '/decision/gemini-tier')).status, 404)
+  assert.equal((await f.call('POST', '/decision/gemini-tier', { tier: 'free' })).status, 404)
+})
+
+test('geminiTier routes: independent paid/free save & delete, manual switch, fail-closed status, file key protection, never leaks raw keys', async t => {
+  const root = createPrivateQaTempDirectory('egdesk-http-tier-')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dataDir = path.join(root, 'settings')
+  const PAID_KEY = 'egd-synthetic-gemini-paid-key-0001-PAID'
+  const FREE_KEY = 'egd-synthetic-gemini-free-key-0002-FREE'
+  const FILE_KEY = 'egd-synthetic-gemini-file-key-0003-FILE'
+  const settings = openBridgeSettings({ dataDir, log: () => {} })
+  const paidStore = openDecisionCredentialStore({ dataDir, provider: 'gemini_paid', log: () => {} })
+  const freeStore = openDecisionCredentialStore({ dataDir, provider: 'gemini', log: () => {} })
+  const activeStore = createGeminiTierCredentialStore({ paidStore, freeStore, getTier: () => settings.decisionGeminiTier.tier })
+  const verified = []
+  let invalidations = 0, changes = 0
+  const verifyKey = async key => { verified.push(key); return { status: 'verified', retryable: false } }
+  const geminiTier = createDecisionGeminiTier({ settings: settings.decisionGeminiTier, paidStore, freeStore, verifyKey })
+  const handler = createDecisionHttpHandler({
+    store: activeStore, verifyKey, model: 'gemini-decision-1', mode: settings.decisionContext, geminiTier,
+    boardPresentation: { invalidate: () => { invalidations++ }, settingsRevision: () => 'r'.repeat(64) },
+    onSettingsChanged: () => { changes++ },
+  })
+  const call = async (method, url, body) => {
+    const res = fakeResponse()
+    const handled = await handler(fakeRequest(method, url, body), res, new URL(url, 'http://127.0.0.1:39218'))
+    return { handled, status: res.status, raw: res.body, data: res.body ? JSON.parse(res.body) : null }
+  }
+
+  // Default tier is paid, both slots empty
+  const initTier = await call('GET', '/decision/gemini-tier')
+  assert.equal(initTier.status, 200)
+  assert.deepEqual(initTier.data, {
+    tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'],
+    keys: { paid: { saved: false, hint: null, source: null }, free: { saved: false, hint: null, source: null } },
+  })
+
+  // Save only free key while paid tier is active → status stays configured: false (fail-closed!)
+  const saveFree = await call('POST', '/decision/credential', { apiKey: FREE_KEY, provider: 'gemini_free' })
+  assert.equal(saveFree.status, 200)
+  assert.equal(saveFree.data.configured, false, 'paid tier active with empty paid key must not fall back to free key')
+  assert.equal(saveFree.data.geminiTier.keys.free.saved, true)
+  assert.equal(saveFree.data.geminiTier.keys.free.hint, '…FREE')
+  assert.equal(saveFree.data.geminiTier.keys.paid.saved, false)
+  assert.ok(!saveFree.raw.includes(FREE_KEY))
+
+  // Invalid tier and invalid method refused
+  assert.equal((await call('POST', '/decision/gemini-tier', { tier: 'enterprise' })).data.code, 'DECISION_GEMINI_TIER_INVALID')
+  assert.equal((await call('DELETE', '/decision/gemini-tier')).status, 405)
+  assert.equal((await call('POST', '/decision/credential', { apiKey: PAID_KEY, provider: 'bogus' })).data.code, 'DECISION_PROVIDER_INVALID')
+
+  // Switch to free → immediately configured with free key; board invalidated & settings notified
+  const invBefore = invalidations, chgBefore = changes
+  const toFree = await call('POST', '/decision/gemini-tier', { tier: 'free' })
+  assert.equal(toFree.status, 200)
+  assert.equal(toFree.data.tier, 'free')
+  assert.equal(toFree.data.configured, true)
+  assert.equal(toFree.data.keyHint, '…FREE')
+  assert.equal(toFree.data.geminiTier.tier, 'free')
+  assert.equal(activeStore.getApiKey(), FREE_KEY)
+  assert.equal(invalidations, invBefore + 1)
+  assert.equal(changes, chgBefore + 1)
+  assert.ok(!toFree.raw.includes(FREE_KEY))
+
+  // Save paid key independently while free is active → free stays active until switched
+  const savePaid = await call('POST', '/decision/credential', { apiKey: PAID_KEY, provider: 'gemini_paid' })
+  assert.equal(savePaid.status, 200)
+  assert.equal(savePaid.data.keyHint, '…FREE')
+  assert.equal(savePaid.data.geminiTier.keys.paid.saved, true)
+  assert.equal(savePaid.data.geminiTier.keys.paid.hint, '…PAID')
+  assert.ok(!savePaid.raw.includes(PAID_KEY) && !savePaid.raw.includes(FREE_KEY))
+
+  // Switch back to paid → immediately switches to paid key
+  const toPaid = await call('POST', '/decision/gemini-tier', { tier: 'paid' })
+  assert.equal(toPaid.status, 200)
+  assert.equal(toPaid.data.configured, true)
+  assert.equal(toPaid.data.keyHint, '…PAID')
+  assert.equal(activeStore.getApiKey(), PAID_KEY)
+
+  // Delete paid key leaves free key untouched and paid tier fail-closed
+  const delPaid = await call('DELETE', '/decision/credential?provider=gemini_paid')
+  assert.equal(delPaid.status, 200)
+  assert.equal(delPaid.data.configured, false)
+  assert.equal(delPaid.data.geminiTier.keys.paid.saved, false)
+  assert.equal(delPaid.data.geminiTier.keys.free.saved, true)
+  assert.equal(freeStore.getApiKey(), FREE_KEY)
+
+  // Key file protection on gemini_free: 409 DECISION_KEY_FILE_IN_USE without calling verifyKey, paid still writable
+  const root2 = createPrivateQaTempDirectory('egdesk-http-file-')
+  t.after(() => rmSync(root2, { recursive: true, force: true }))
+  const dir2 = path.join(root2, 'settings')
+  const keyFile = path.join(root2, 'gemini-decision-key.txt')
+  writeFileSync(keyFile, `GEMINI_API_KEY=${FILE_KEY}\n`, { mode: 0o600 })
+  chmodSync(keyFile, 0o600)
+  const s2 = openBridgeSettings({ dataDir: dir2, log: () => {} })
+  const p2 = openDecisionCredentialStore({ dataDir: dir2, provider: 'gemini_paid', log: () => {} })
+  const f2 = openDecisionCredentialStore({ dataDir: dir2, provider: 'gemini', keyFile, keyFilePriority: true, log: () => {} })
+  const a2 = createGeminiTierCredentialStore({ paidStore: p2, freeStore: f2, getTier: () => s2.decisionGeminiTier.tier })
+  let verifyCalls2 = 0
+  const v2 = async () => { verifyCalls2++; return { status: 'verified', retryable: false } }
+  const h2 = createDecisionHttpHandler({ store: a2, verifyKey: v2, geminiTier: createDecisionGeminiTier({ settings: s2.decisionGeminiTier, paidStore: p2, freeStore: f2, verifyKey: v2 }) })
+  const call2 = async (method, url, body) => { const res = fakeResponse(); await h2(fakeRequest(method, url, body), res, new URL(url, 'http://127.0.0.1:39218')); return { status: res.status, raw: res.body, data: res.body ? JSON.parse(res.body) : null } }
+  assert.equal((await call2('POST', '/decision/credential', { apiKey: FREE_KEY, provider: 'gemini_free' })).status, 409)
+  assert.equal((await call2('DELETE', '/decision/credential?provider=gemini_free')).data.code, 'DECISION_KEY_FILE_IN_USE')
+  assert.equal(verifyCalls2, 0)
+  assert.equal((await call2('POST', '/decision/credential', { apiKey: PAID_KEY, provider: 'gemini_paid' })).status, 200)
+  assert.equal(verifyCalls2, 1)
+  assert.equal(p2.getApiKey(), PAID_KEY)
+  assert.equal(f2.getApiKey(), FILE_KEY)
+
+  // Bridge wiring check
+  const bridgeSrc = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(bridgeSrc, /decisionGeminiTierEnabled\(process\.env\)/)
+  assert.match(bridgeSrc, /createGeminiTierCredentialStore\(/)
+  assert.match(bridgeSrc, /geminiTier: decisionGeminiTier/)
+  assert.match(bridgeSrc, /decisionGeminiTier: true/)
 })
 

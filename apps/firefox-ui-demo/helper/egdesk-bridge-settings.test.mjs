@@ -297,3 +297,34 @@ test('a decision mode write refusal reports the previous mode remains active', t
     `${BRIDGE_SETTINGS_FILE} could not be saved (ENOENT); the previous decision mode remains active`,
   ])
 })
+
+test('decisionGeminiTier defaults to paid, persists free/paid alongside other settings, and refuses invalid values', posixOnly, async t => {
+  const f = fixture(t)
+  const first = f.open()
+  assert.equal(first.decisionGeminiTier.tier, 'paid')
+  assert.equal(first.decisionGeminiTier.saved, false)
+  assert.equal(first.decisionGeminiTier.persisted, true)
+  assert.equal(first.decisionContext.save('on'), true)
+  assert.deepEqual(JSON.parse(readFileSync(f.file, 'utf8')), { version: 1, decisionContext: 'on' }, 'untouched tier is not written to existing settings')
+
+  assert.equal(first.decisionGeminiTier.save('free'), true)
+  assert.deepEqual(JSON.parse(readFileSync(f.file, 'utf8')), { version: 1, decisionContext: 'on', decisionGeminiTier: 'free' })
+  assert.equal(statSync(f.file).mode & 0o777, 0o600)
+  assert.throws(() => first.decisionGeminiTier.save('enterprise'), TypeError)
+
+  const second = f.open()
+  assert.equal(second.status, 'loaded')
+  assert.equal(second.decisionGeminiTier.tier, 'free')
+  assert.equal(second.decisionGeminiTier.saved, true)
+  assert.equal(second.decisionContext.mode, 'on')
+
+  assert.equal(second.decisionGeminiTier.save('paid'), true)
+  assert.equal(f.open().decisionGeminiTier.tier, 'paid')
+
+  // Hand-edited invalid tier is treated as corrupt and falls back to default 'paid'.
+  f.plant(JSON.stringify({ version: 1, decisionGeminiTier: 'bad' }))
+  const recovered = f.open()
+  assert.equal(recovered.status, 'recovered')
+  assert.equal(recovered.decisionGeminiTier.tier, 'paid')
+  assert.equal(recovered.decisionGeminiTier.saved, false)
+})

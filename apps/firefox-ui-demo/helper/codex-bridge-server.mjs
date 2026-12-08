@@ -50,7 +50,7 @@ import { decisionCallLogFromEnv, recordDecisionCalls } from './egdesk-decision-c
 import { createFallbackDecisionClient, decisionFallbackEnabled, stampCalibrationProvider } from './egdesk-decision-provider-fallback.mjs' // round l (L102)
 import { createDecisionTransport } from './egdesk-decision-transport.mjs'
 import { createDecisionActivity, createDecisionWarmup, warmupConfigFromEnv } from './egdesk-decision-warmup.mjs'
-import { openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
+import { createGeminiTierCredentialStore, openDecisionCredentialStore } from './egdesk-decision-credential.mjs'
 import { createDecisionProviderUi, decisionProviderUiEnabled } from './egdesk-decision-provider-ui.mjs'
 import { applyUpperBundle, describeUpperBundle, hudRoutingCapability, modeGatedClient as modeGatedClientBase } from './egdesk-upper-bundle.mjs'
 import { createQaTalkLog, qaTalkLogOn, qaTimedClient } from './egdesk-qa-talk-log.mjs'
@@ -71,7 +71,7 @@ import { resolveBridgePorts, appServerWsUrl } from './egdesk-bridge-ports.mjs'
 import { createUserGuidanceHttpHandler } from './egdesk-user-guidance.mjs'
 import { createTurnMemoryConfig, turnMemoryFlagsFromEnv } from './egdesk-turn-memory-wiring.mjs'
 import { createBrowserEntryConfig } from './egdesk-browser-entry-wiring.mjs'
-import { createDecisionHttpHandler } from './egdesk-decision-http.mjs'
+import { createDecisionGeminiTier, createDecisionHttpHandler, decisionGeminiTierEnabled } from './egdesk-decision-http.mjs'
 import { createBoardPresentationHttpHandler } from './egdesk-board-presentation-http.mjs'
 import { briefingDeps } from './egdesk-briefing-engine.mjs'
 import { createWorkPlacement, createWorkPlacementHttpHandler } from './egdesk-work-placement.mjs'
@@ -320,11 +320,20 @@ const bridgeSettings = openBridgeSettings({ dataDir: path.join(dataDir, 'setting
 // Provider (temporary name EGDESK_DECISION_PROVIDER=gemini; default openai = unchanged behavior). The key store, client, send-target binding and
 // Board client all follow the same provider; each provider has its own key file. EGDESK_GEMINI_DECISION_KEY_FILE (temporary name) may point at a
 // file with a GEMINI_API_KEY=... line (default <data>/settings/gemini-decision-key.txt), used only while no Gemini key is saved in the store.
-const decisionProvider = decisionProviderFromEnv(process.env, { hasGeminiKey: () => openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: 'gemini',
-  keyFile: process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null, keyFileName: 'gemini-decision-key.txt' }).getApiKey() !== null }) // L110: the key is only tested for presence, and only with EGDESK_DECISION_PROVIDER_AUTO=on
 const decisionProviderUiOn = decisionProviderUiEnabled(process.env) // round l (L121, flag EGDESK_DECISION_PROVIDER_UI=on, default off): provider status line and per-provider key save/clear; a Gemini key file then wins and is never overwritten
+const decisionGeminiTierOn = decisionGeminiTierEnabled(process.env) // Z-GEMINI-DUAL-KEY (flag EGDESK_DECISION_GEMINI_TIER=on, default off): paid/free dual Gemini key slots with fail-closed manual switching
+const geminiKeyFile = process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null
+const geminiFreeStore = decisionGeminiTierOn ? openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: 'gemini',
+  keyFile: geminiKeyFile, keyFileName: 'gemini-decision-key.txt', keyFilePriority: decisionProviderUiOn || decisionGeminiTierOn }) : null
+const geminiPaidStore = decisionGeminiTierOn ? openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: 'gemini_paid',
+  keyFile: null, keyFileName: null, keyFilePriority: false }) : null
+const geminiTierStore = decisionGeminiTierOn ? createGeminiTierCredentialStore({ paidStore: geminiPaidStore, freeStore: geminiFreeStore,
+  getTier: () => bridgeSettings.decisionGeminiTier.tier }) : null
+const decisionProvider = decisionProviderFromEnv(process.env, { hasGeminiKey: () => (geminiTierStore ?? openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: 'gemini',
+  keyFile: geminiKeyFile, keyFileName: 'gemini-decision-key.txt' })).getApiKey() !== null }) // L110: the key is only tested for presence, and only with EGDESK_DECISION_PROVIDER_AUTO=on
 const decisionCredentials = openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: decisionProvider,
-  keyFile: process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null, keyFileName: 'gemini-decision-key.txt', keyFilePriority: decisionProviderUiOn })
+  keyFile: geminiKeyFile, keyFileName: 'gemini-decision-key.txt', keyFilePriority: decisionProviderUiOn,
+  ...(decisionGeminiTierOn && decisionProvider === 'gemini' ? { existingStore: geminiTierStore } : {}) })
 const decisionEndpoint = DECISION_PROVIDERS[decisionProvider].endpoint
 const decisionBudgetStore = openDecisionBudgetStore({ dataDir: path.join(dataDir, 'settings') })
 // Content-free threshold-calibration record (canon 5.3): numbers and closed words only, own 0600 file, never exported.
@@ -346,7 +355,8 @@ const decisionMainClient = createDecisionClient({ provider: decisionProvider, ge
 const decisionFallbackOn = decisionFallbackEnabled(process.env)
 const decisionOtherProvider = decisionProvider === 'gemini' ? 'openai' : 'gemini'
 const decisionOtherStore = (decisionFallbackOn || decisionProviderUiOn) ? openDecisionCredentialStore({ dataDir: path.join(dataDir, 'settings'), provider: decisionOtherProvider,
-  keyFile: decisionOtherProvider === 'gemini' ? (process.env.EGDESK_GEMINI_DECISION_KEY_FILE || null) : null, keyFileName: 'gemini-decision-key.txt', keyFilePriority: decisionProviderUiOn }) : null
+  keyFile: decisionOtherProvider === 'gemini' ? geminiKeyFile : null, keyFileName: 'gemini-decision-key.txt', keyFilePriority: decisionProviderUiOn,
+  ...(decisionGeminiTierOn && decisionOtherProvider === 'gemini' ? { existingStore: geminiTierStore } : {}) }) : null
 const decisionOtherCredentials = decisionFallbackOn ? decisionOtherStore : null
 const decisionConfigured = () => decisionCredentials.getApiKey() !== null || (decisionOtherCredentials !== null && decisionOtherCredentials.getApiKey() !== null)
 const decisionClientBase = !decisionFallbackOn ? decisionMainClient : createFallbackDecisionClient({
@@ -369,6 +379,12 @@ const decisionProviderUi = !decisionProviderUiOn ? null : (() => {
   const stores = { [decisionProvider]: decisionCredentials, [decisionOtherProvider]: decisionOtherStore }
   return createDecisionProviderUi({ main: decisionProvider, stores, fallback: decisionFallbackOn ? decisionClientBase.fallback : null,
     verifiers: { [decisionProvider]: key => decisionClient.verifyKey(key), [decisionOtherProvider]: key => checker(decisionOtherProvider).verifyKey(key) } })
+})()
+const decisionGeminiTier = !decisionGeminiTierOn ? null : (() => {
+  const geminiVerify = decisionProvider === 'gemini'
+    ? key => decisionMainClient.verifyKey(key)
+    : (() => { const checker = createDecisionClient({ provider: 'gemini', getApiKey: () => null, budget: decisionBudget, fetchImpl: decisionTransport.fetch }); return key => checker.verifyKey(key) })()
+  return createDecisionGeminiTier({ settings: bridgeSettings.decisionGeminiTier, paidStore: geminiPaidStore, freeStore: geminiFreeStore, verifyKey: geminiVerify })
 })()
 // the calibration log's entries name the provider that answered (closed word; the turn's own answer when the call log knows the turn, else the latest)
 const decisionCalibrationLog = decisionFallbackOn ? stampCalibrationProvider(decisionCalibrationLogBase, () => decisionClientBase.fallback.lastProvider()) : decisionCalibrationLogBase
@@ -893,7 +909,7 @@ const handleRoomAccountHttp = createRoomAccountHttpHandler({ chat, enabled: () =
 // Settings → 결정 모델 · OpenAI Decisions: key status/save/remove and the mode (works signed out).
 const handleDecisionHttp = createDecisionHttpHandler({ store: decisionCredentials, verifyKey: key => decisionClient.verifyKey(key),
   budget: decisionBudget, model: decisionClient.model, mode: bridgeSettings.decisionContext, port: BRIDGE_PORT, boardPresentation: handleBoardPresentationHttp,
-  providerUi: decisionProviderUi, warmup: decisionWarmup, onSettingsChanged: () => { browserDecisionGeneration++ } })
+  providerUi: decisionProviderUi, geminiTier: decisionGeminiTier, warmup: decisionWarmup, onSettingsChanged: () => { browserDecisionGeneration++ } })
 // Round j (L71, flag EGDESK_MEMBRAIN_ONTOLOGY=on, default off): the person's confirmation of a proposed plan change starts MemBrain's background ontology
 // job. The decision model picks what changes; the subscription engine writes the new text on a private one-off turn of the confirming conversation
 // (chat.internalText, no run or message); the store's write path applies it. Flag off: no object, no route, no capability.
@@ -1837,6 +1853,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PLAN_SINGLE_APPROVAL === 'on' ? { planSingleApproval: true } : {}),
         // Z-S13 (EGDESK_TYPE_SCALE_INTEGER, default off): snaps half-pixel font sizes and typography tokens to integer px steps.
         ...(process.env.EGDESK_TYPE_SCALE_INTEGER === 'on' ? { typeScaleInteger: true } : {}),
+        // Z-GEMINI-DUAL-KEY (EGDESK_DECISION_GEMINI_TIER, default off): dual paid/free Gemini API key slots with manual switching.
+        ...(decisionGeminiTierOn ? { decisionGeminiTier: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

@@ -627,11 +627,95 @@ export function decisionProviderView(providers, { now = Date.now() } = {}) {
   return { main: providers.main.provider, line: [`${T.main(mainName)} ${model}`.trim(), `${T.fallbackLabel} ${fallback}`, ...rows.map(row => row.text.replace(/ \(키 파일\)$/, ''))].join(' · '), rows };
 }
 
+export const DECISION_GEMINI_TIER_TEXT = Object.freeze({
+  groupLabel: 'Gemini API 키 선택',
+  tiers: Object.freeze({
+    paid: '유료 키 (권장 · 학습 미사용)',
+    free: '무료 키 (테스트용)',
+  }),
+  slotLabels: Object.freeze({
+    gemini_paid: 'Gemini 유료 키',
+    gemini_free: 'Gemini 무료 키',
+  }),
+  placeholder: 'AIza…',
+  saveButton: '확인 후 저장',
+  savingButton: '확인하는 중…',
+  deleteButton: '삭제',
+  statusSaved: hint => (hint ? `저장됨 (${hint})` : '저장됨'),
+  statusFile: hint => (hint ? `키 파일 (${hint})` : '키 파일'),
+  statusEmpty: '없음',
+  missingWarning: Object.freeze({
+    paid: '현재 유료 키가 선택되어 있지만 저장된 유료 키가 없습니다. 유료 키를 저장하거나 무료 키로 전환해 주세요.',
+    free: '현재 무료 키가 선택되어 있지만 저장된 무료 키가 없습니다. 무료 키를 저장하거나 유료 키로 전환해 주세요.',
+  }),
+  switched: Object.freeze({
+    paid: 'Gemini 유료 키로 전환했습니다.',
+    free: 'Gemini 무료 키로 전환했습니다.',
+  }),
+  switchFailed: 'Gemini 키 선택을 저장하지 못했습니다.',
+  deleted: Object.freeze({
+    gemini_paid: 'Gemini 유료 키를 삭제했습니다.',
+    gemini_free: 'Gemini 무료 키를 삭제했습니다.',
+  }),
+  verifyNote: '확인 후 저장을 누르면 키 확인을 위해 Gemini에 요청을 보냅니다.',
+});
+
+const GEMINI_TIER_WORDS = Object.freeze(['paid', 'free']);
+
+/**
+ * decisionGeminiTierView(geminiTier) → pure view model for dual-slot Gemini paid/free keys (Z-GEMINI-DUAL-KEY).
+ * Returns null when absent or malformed (flag off → zero UI change).
+ */
+export function decisionGeminiTierView(geminiTier) {
+  if (!object(geminiTier) || !GEMINI_TIER_WORDS.includes(geminiTier.tier) || !object(geminiTier.keys)) return null;
+  const T = DECISION_GEMINI_TIER_TEXT;
+  const activeTier = geminiTier.tier;
+  const tiers = GEMINI_TIER_WORDS.map(value => ({
+    value,
+    label: T.tiers[value],
+    selected: value === activeTier,
+  }));
+  const slots = [
+    { tier: 'paid', provider: 'gemini_paid' },
+    { tier: 'free', provider: 'gemini_free' },
+  ].map(({ tier, provider }) => {
+    const key = object(geminiTier.keys[tier]) ? geminiTier.keys[tier] : {};
+    const saved = key.saved === true;
+    const fromFile = saved && key.source === 'file';
+    const hint = saved && typeof key.hint === 'string' && key.hint.startsWith('…') && key.hint.length <= 8 ? key.hint : null;
+    const statusText = !saved ? T.statusEmpty : fromFile ? T.statusFile(hint) : T.statusSaved(hint);
+    return {
+      tier,
+      provider,
+      label: T.slotLabels[provider],
+      active: tier === activeTier,
+      saved,
+      fromFile,
+      hint,
+      statusText,
+      placeholder: T.placeholder,
+      canSave: !fromFile,
+      canDelete: saved && !fromFile,
+    };
+  });
+  const activeSlot = slots.find(slot => slot.tier === activeTier);
+  const warning = activeSlot && !activeSlot.saved ? T.missingWarning[activeTier] : null;
+  return {
+    tier: activeTier,
+    persisted: geminiTier.persisted !== false,
+    groupLabel: T.groupLabel,
+    tiers,
+    slots,
+    warning,
+    verifyNote: T.verifyNote,
+  };
+}
+
 /** Korean line for a /decision/credential verification status. */
 export function decisionVerificationText(status, provider = null) {
   const base = DECISION_VERIFICATION_TEXT[status] || DECISION_VERIFICATION_TEXT.unreachable;
-  // L121: with a provider named (flag on) the same sentences speak of that provider and its model; without one, exactly the old text
-  if (provider !== 'gemini') return base;
+  // L121 / Z-GEMINI-DUAL-KEY: with a Gemini provider named (flag on) the same sentences speak of Gemini; without one, exactly the old text
+  if (provider !== 'gemini' && provider !== 'gemini_paid' && provider !== 'gemini_free') return base;
   return base.replaceAll('OpenAI', DECISION_PROVIDER_UI_TEXT.names.gemini).replace('gpt-6-luna', 'Gemini 결정 모델');
 }
 
@@ -647,6 +731,7 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   const hint = configured && typeof status.keyHint === 'string' ? status.keyHint : null;
   const budget = known && object(status.budget) && Number.isSafeInteger(status.budget.inputTokens) ? status.budget : null;
   const providers = known ? decisionProviderView(status.providers, { now }) : null;
+  const geminiTier = known ? decisionGeminiTierView(status.geminiTier) : null;
   // L133 (flag on only: `providers` exists): title and mode notes name the main provider; the OpenAI credit note does not apply to a Gemini key
   const T = DECISION_PROVIDER_UI_TEXT, mainWord = providers ? providers.main : null, gemini = mainWord === 'gemini';
   const modeChoices = !providers ? DECISION_MODES : DECISION_MODES.map(choice => {
@@ -655,6 +740,7 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   });
   return {
     ...(providers ? { providers, title: T.sectionTitle(T.destinations[mainWord]) } : {}),
+    ...(geminiTier ? { geminiTier } : {}),
     scopeNote: '일반 대화나 보드에서 일부 자동 선별에 쓰는 별도 API입니다. 이 설정과 관계없이 자료를 직접 고르거나 로컬 기록을 볼 수 있습니다.',
     invocationNote: '저장된 모드와 키는 실행 기록이 아닙니다. 실제 선별 기록이 있으면 해당 실행의 활동 기록에서 볼 수 있습니다.',
     keyActionNote: '확인 후 저장을 누르면 키 확인을 위해 OpenAI에 요청을 보냅니다.',
