@@ -971,7 +971,9 @@ test('13. V9-ONTOLOGYDARK bridges dark tokens into Ontology Map V2, highlights b
   assert.equal(cardShell.color, 'var(--egdv-onto-on-surface)');
   assert.equal(cardShell['--egdv-b-head-top'], 'var(--egdv-onto-surface-elevated)');
   assert.equal(cardShell['--egdv-b-head-base'], 'var(--egdv-onto-surface)');
-  assert.equal(cardShell['--egdv-a2-ink'], 'var(--egdv-onto-on-surface)');
+  const boardMenu = declMap(findPlain((s) => s.endsWith('.egd-desk-window-board-menu')));
+  assert.equal(boardMenu.color, 'var(--egdv-onto-on-surface)');
+  assert.equal(boardMenu.background, 'color-mix(in srgb, var(--egdv-onto-on-surface) 5%, transparent)');
 
   const stage = declMap(findPlain((s) => s.includes(':is(.egd-ontology-body, .egd-ontology-stage)')));
   assert.equal(stage.background, 'var(--egdv-onto-surface)');

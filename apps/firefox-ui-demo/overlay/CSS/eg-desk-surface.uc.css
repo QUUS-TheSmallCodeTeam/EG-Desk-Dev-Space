@@ -22896,14 +22896,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   --egdv-b-title-rest: color-mix(in srgb, var(--egdv-onto-on-surface) 78%, var(--egdv-onto-on-surface-variant));
   --egdv-b-icon-rest: color-mix(in srgb, var(--egdv-onto-on-surface-variant) 86%, transparent);
   --egdv-b-icon-live: var(--egdv-onto-primary);
-  --egdv-a2-ink: var(--egdv-onto-on-surface);
-  --egdv-a2-pill: color-mix(in srgb, var(--egdv-onto-on-surface) 5%, transparent);
-  --egdv-a2-pill-hover: color-mix(in srgb, var(--egdv-onto-on-surface) 9%, transparent);
-  --egdv-a2-pill-press: color-mix(in srgb, var(--egdv-onto-on-surface) 12%, transparent);
-  --egdv-a2-hair: color-mix(in srgb, var(--egdv-onto-on-surface) 6%, transparent);
-  --egdv-a2-ring: color-mix(in srgb, var(--egdv-onto-primary) 24%, transparent);
-  --egdv-a2-face: var(--egdv-onto-surface-elevated);
-  --egdv-a2-well: color-mix(in srgb, var(--egdv-onto-on-surface) 4%, var(--egdv-onto-surface-elevated));
 }
 :root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2):not(.egd-entity-active, :hover, :focus-within) .egd-card-dot {
   background-color: color-mix(in srgb, var(--egd-window-dot-live, var(--egdv-onto-on-surface-variant)) 38%, var(--egdv-onto-outline));
@@ -22916,8 +22908,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) .egd-desk-window-board {
   color: var(--egdv-onto-on-surface-variant);
 }
-:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) .egd-desk-window-board-menu:is(:hover, [aria-expanded="true"]) {
+:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) .egd-desk-window-board-menu {
+  background: color-mix(in srgb, var(--egdv-onto-on-surface) 5%, transparent);
   color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) .egd-desk-window-board-menu:is(:hover, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--egdv-onto-on-surface) 9%, transparent);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) .egd-desk-window-board-menu:active {
+  background: color-mix(in srgb, var(--egdv-onto-on-surface) 12%, transparent);
 }
 :root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) :is(.egd-ontology-body, .egd-ontology-stage) {
   background: var(--egdv-onto-surface);
