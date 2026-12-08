@@ -12,6 +12,7 @@ import {
   createTalkUndoLayout,
   talkUndoLayoutInput,
 } from './egdesk-talk-undo-layout.mjs';
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs';
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs';
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs';
 import {
@@ -257,4 +258,95 @@ test('decision question semantic boundaries: colloquial redo when canUndo=false/
     client: fakeClient('redo_layout', 0.55, 0.45),
   });
   assert.equal(unsure.status, 'uncertain');
+});
+
+test('Z-TALK-REL-B: 4s foreground timeout, aborted/non-function client guards, prompt exclusions, and fallback retry', async () => {
+  const client = fakeClient('undo_layout');
+  const handler = createTalkUndoLayout({ enabled: () => true, client });
+  const body = { clientThreadId: 'dm-rel', message: '원래 위치로', canUndo: true, canRedo: false, lastLabel: 'move', turn: { runId: 'r-timeout' } };
+  const first = await handler.intent(body);
+  assert.equal(first.status, 'undo_layout');
+  assert.equal(first.apply, true);
+  assert.equal(client.calls.length, 1);
+  assert.equal(client.calls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS);
+
+  // Non-function client.decide returns not_configured
+  assert.deepEqual(
+    await askTalkUndoLayout({ message: '원래대로', canUndo: true, client: {} }),
+    { status: 'fallback', reason: 'not_configured' }
+  );
+  assert.deepEqual(
+    await askTalkUndoLayout({ message: '원래대로', canUndo: true, client: { decide: 'bad' } }),
+    { status: 'fallback', reason: 'not_configured' }
+  );
+
+  // Pre-aborted and mid-call aborted signal returns aborted
+  const preAbort = new AbortController();
+  preAbort.abort();
+  const unusedClient = fakeClient('undo_layout');
+  assert.deepEqual(
+    await askTalkUndoLayout({ message: '원래대로', canUndo: true, client: unusedClient, signal: preAbort.signal }),
+    { status: 'fallback', reason: 'aborted' }
+  );
+  assert.equal(unusedClient.calls.length, 0);
+
+  const midAbort = new AbortController();
+  const midClient = { decide: async () => { midAbort.abort(); throw new Error('aborted'); } };
+  assert.deepEqual(
+    await askTalkUndoLayout({ message: '원래대로', canUndo: true, client: midClient, signal: midAbort.signal }),
+    { status: 'fallback', reason: 'aborted' }
+  );
+
+  // Prompt explicitly reinforces pure negations, quoted examples, and non-layout undo exclusions
+  assert.match(TALK_UNDO_LAYOUT_QUESTION, /pure negations/i);
+  assert.match(TALK_UNDO_LAYOUT_QUESTION, /quoted/i);
+  assert.match(TALK_UNDO_LAYOUT_QUESTION, /undoing Board membership/i);
+  assert.match(TALK_UNDO_LAYOUT_QUESTION, /undoing a memo card/i);
+  assert.match(TALK_UNDO_LAYOUT_QUESTION, /reverting git or code changes/i);
+
+  // Transient fallback and uncertain clear seen so same turn retries; accepted none stays cached
+  let attempt = 0;
+  const flaky = {
+    async decide() {
+      attempt += 1;
+      if (attempt === 1) throw new Error('timeout');
+      if (attempt === 2) {
+        return {
+          answers: {
+            talk_undo_layout_intent: {
+              type: 'choice',
+              choice: 'undo_layout',
+              confidence: 0.52,
+              probabilities: [{ value: 'undo_layout', probability: 0.52 }, { value: 'none', probability: 0.48 }],
+            },
+          },
+        };
+      }
+      return {
+        answers: {
+          talk_undo_layout_intent: {
+            type: 'choice',
+            choice: 'undo_layout',
+            confidence: 0.94,
+            probabilities: [{ value: 'undo_layout', probability: 0.94 }, { value: 'none', probability: 0.06 }],
+          },
+        },
+      };
+    },
+  };
+  const retrying = createTalkUndoLayout({ enabled: () => true, client: flaky });
+  const retryBody = { ...body, turn: { runId: 'r-retry' } };
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'none' });
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'none' });
+  const recovered = await retrying.intent(retryBody);
+  assert.equal(recovered.status, 'undo_layout');
+  assert.equal(recovered.apply, true);
+  assert.equal(attempt, 3);
+
+  const noneClient = fakeClient('none');
+  const cachedNone = createTalkUndoLayout({ enabled: () => true, client: noneClient });
+  const noneBody = { ...body, turn: { runId: 'r-none-cache' } };
+  assert.deepEqual(await cachedNone.intent(noneBody), { status: 'none' });
+  assert.deepEqual(await cachedNone.intent(noneBody), { status: 'none', apply: false });
+  assert.equal(noneClient.calls.length, 1);
 });

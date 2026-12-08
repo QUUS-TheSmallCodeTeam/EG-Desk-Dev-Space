@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
-import { SHOW_BY_TALK_TEXT, askShowCard, createShowByTalk, showCards } from './egdesk-show-by-talk.mjs'
+import { SHOW_BY_TALK_TEXT, SHOW_QUESTION, askShowCard, createShowByTalk, showCards } from './egdesk-show-by-talk.mjs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { showTalkCards, showTalkEnabled, showTalkPlan, showTalkRequest, createShowByTalkController } from '../overlay/resources/EGDeskShowByTalk.sys.mjs'
 import { revealRectPan } from '../overlay/resources/EGDeskSurfaceState.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
@@ -129,4 +130,82 @@ test('off identity: the engine note and the other helpers outside this lane are 
     const text = readFileSync(new URL(file, import.meta.url), 'utf8')
     assert.doesNotMatch(text, /\u2014|\/Users\/|@[a-z0-9-]+\.(com|io|cloud)/)
   }
+})
+
+test('Z-TALK-REL-B: foreground 4s timeout, aborted/non-function client guards, card_ambiguous block, prompt bounds, and fallback retry', async () => {
+  const calls = []
+  const body = { message: '메모 카드 보여줘', clientThreadId: 'room-rel', cards: CARDS, turn: { runId: 'run-timeout' } }
+  const talk = createShowByTalk({ enabled: () => true, client: fake('card_3', calls) })
+  assert.deepEqual(await talk.intent(body), { status: 'show', cardId: 'egd-memo-2', apply: true })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS)
+
+  // Non-function client.decide returns not_configured without throwing
+  assert.deepEqual(await ask({ client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await ask({ client: { decide: 'bad' } }), { status: 'fallback', reason: 'not_configured' })
+
+  // Pre-aborted signal returns aborted without invoking client.decide
+  const preAbort = new AbortController()
+  preAbort.abort()
+  const abortCalls = []
+  assert.deepEqual(await ask({ client: fake('card_3', abortCalls), signal: preAbort.signal }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+
+  // Signal aborted mid-call maps catch to aborted instead of unreachable
+  const midAbort = new AbortController()
+  const midClient = { decide: async () => { midAbort.abort(); throw new Error('aborted') } }
+  assert.deepEqual(await ask({ client: midClient, signal: midAbort.signal }), { status: 'fallback', reason: 'aborted' })
+
+  // Identical (kind, self, focused) descriptor blocks positional-bias selection
+  const dupCards = [
+    { id: 'c-chat', kind: 'chat', focused: false, self: true },
+    { id: 'c-b1', kind: 'browser', focused: false, self: false },
+    { id: 'c-b2', kind: 'browser', focused: false, self: false },
+  ]
+  const ambig = await ask({ cards: dupCards, client: fake('card_2') })
+  assert.equal(ambig.status, 'none')
+  assert.equal(ambig.reason, 'card_ambiguous')
+  assert.equal(ambig.cardId, undefined)
+  assert.equal(ambig.receipt?.useCase, 'chat.show_card')
+
+  // Same kind with distinct focus state remains unambiguous
+  const focusedDiff = [
+    { id: 'c-b1', kind: 'browser', focused: true, self: false },
+    { id: 'c-b2', kind: 'browser', focused: false, self: false },
+  ]
+  const clear = await ask({ cards: focusedDiff, client: fake('card_1') })
+  assert.equal(clear.status, 'show')
+  assert.equal(clear.cardId, 'c-b1')
+
+  // Prompt explicitly covers ambiguous unfocused same-kind cards, pure negations, and quoted examples
+  assert.match(SHOW_QUESTION, /multiple unfocused cards have the same kind/i)
+  assert.match(SHOW_QUESTION, /pure negations/i)
+  assert.match(SHOW_QUESTION, /quoted/i)
+  const noneChoice = calls[0].questions[0].choices.find(c => c.value === 'none')
+  assert.match(noneChoice.description, /multiple unfocused cards of the same kind/i)
+  assert.match(noneChoice.description, /pure negations/i)
+
+  // Transient fallback and uncertain clear seen so the turn can retry; accepted none stays cached
+  let attempt = 0
+  const flaky = {
+    decide: async () => {
+      attempt += 1
+      if (attempt === 1) throw new Error('timeout')
+      if (attempt === 2) return { answers: { show_card_pick: choice('card_3', 0.5) } }
+      return { answers: { show_card_pick: choice('card_3', 0.95) } }
+    },
+  }
+  const retrying = createShowByTalk({ enabled: () => true, client: flaky })
+  const retryBody = { ...body, turn: { runId: 'run-retry' } }
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'none' })
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'none' })
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'show', cardId: 'egd-memo-2', apply: true })
+  assert.equal(attempt, 3)
+
+  const noneCalls = []
+  const cachedNone = createShowByTalk({ enabled: () => true, client: fake('none', noneCalls) })
+  const noneBody = { ...body, turn: { runId: 'run-none-cache' } }
+  assert.deepEqual(await cachedNone.intent(noneBody), { status: 'none' })
+  assert.deepEqual(await cachedNone.intent(noneBody), { status: 'none', apply: false })
+  assert.equal(noneCalls.length, 1)
 })

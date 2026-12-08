@@ -1,3 +1,4 @@
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
 // Undoing or redoing manual card placement by talking (flag EGDESK_TALK_UNDO_LAYOUT, default off; DM conversations only; round z+ Z-S4 / G2-10).
@@ -17,7 +18,7 @@ export const TALK_UNDO_LAYOUT_TEXT = Object.freeze({
 
 export const TALK_UNDO_LAYOUT_LABELS = Object.freeze(['move', 'resize', 'arrange', 'group'])
 
-export const TALK_UNDO_LAYOUT_QUESTION = 'Does the Message ask the assistant to UNDO or REDO a recent manual card placement, move, resize, or layout change on the Desk? Answer undo_layout when the Message asks to cancel or revert the most recent manual card placement, move, resize, or layout change back to the layout before that change. Answer redo_layout when the Message asks to re-apply, redo, or restore a card placement, move, resize, or layout change that was just undone on the Desk, including colloquial requests to restore or return to the previously moved or changed arrangement, especially when Facts show undo is no and redo is yes. Answer none for everything else, including undoing text edits, cancelling a memory record, changing or undoing Board membership, switching Boards, deleting or removing a memo card, requesting a new card move, resize, or arrangement, reverting git or code changes, or general conversation. Use Facts only to distinguish undo_layout from redo_layout when the Message is about Desk card layout; still answer undo_layout or redo_layout for a clear layout undo or redo request even when both Facts are no, and never let Facts turn a non-layout message into undo_layout or redo_layout.'
+export const TALK_UNDO_LAYOUT_QUESTION = 'Does the Message ask the assistant to UNDO or REDO a recent manual card placement, move, resize, or layout change on the Desk? Answer undo_layout when the Message asks to cancel or revert the most recent manual card placement, move, resize, or layout change back to the layout before that change. Answer redo_layout when the Message asks to re-apply, redo, or restore a card placement, move, resize, or layout change that was just undone on the Desk, including colloquial requests to restore or return to the previously moved or changed arrangement, especially when Facts show undo is no and redo is yes. Answer none for everything else, including pure negations asking not to undo or redo card layout or to leave the current layout as is, quoted or hypothetical examples of undo or redo requests, undoing text edits, cancelling a memory record, changing or undoing Board membership, switching Boards, deleting, removing, or undoing a memo card, requesting a new card move, resize, or arrangement, reverting git or code changes, or general conversation. Use Facts only to distinguish undo_layout from redo_layout when the Message is about Desk card layout; still answer undo_layout or redo_layout for a clear layout undo or redo request even when both Facts are no, and never let Facts turn a non-layout message into undo_layout or redo_layout.'
 
 const safeLabel = value => (typeof value === 'string' && TALK_UNDO_LAYOUT_LABELS.includes(value) ? value : 'none')
 
@@ -29,7 +30,7 @@ export function talkUndoLayoutInput({ message, canUndo = false, canRedo = false,
 const question = choiceQuestion('talk_undo_layout_intent', TALK_UNDO_LAYOUT_QUESTION, [
   { value: 'undo_layout', description: 'The Message asks to cancel or revert the most recent manual card placement, move, resize, or layout change on the Desk back to the earlier layout before that change.' },
   { value: 'redo_layout', description: 'The Message asks to re-apply, redo, or restore an undone manual card layout change on the Desk, including colloquial requests to return to the previously moved or changed arrangement, especially when undo is no and redo is yes.' },
-  { value: 'none', description: 'The Message is about anything else: text undo, cancelling a memory record, Board membership changes, switching Boards, deleting a memo card, a new card move or arrangement, reverting git or code, or general conversation.' },
+  { value: 'none', description: 'The Message is about anything else: pure negations not to undo or redo layout, quoted examples, text undo, cancelling a memory record, Board membership changes or undo, switching Boards, deleting or undoing a memo card, a new card move or arrangement, reverting git or code, or general conversation.' },
 ])
 
 /**
@@ -38,7 +39,8 @@ const question = choiceQuestion('talk_undo_layout_intent', TALK_UNDO_LAYOUT_QUES
  * One choice question. Unsure, unreadable, or failed answers never change layout; no keyword matching ever substitutes for the decision model.
  */
 export async function askTalkUndoLayout({ message, canUndo = false, canRedo = false, lastLabel = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
-  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
   const text = typeof message === 'string' ? message.trim() : ''
   if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
   const thresholds = decisionThresholds(overrides)
@@ -51,7 +53,7 @@ export async function askTalkUndoLayout({ message, canUndo = false, canRedo = fa
       signal,
     })
   } catch {
-    return { status: 'fallback', reason: 'unreachable' }
+    return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' }
   }
   const read = readChoice(result?.answers, 'talk_undo_layout_intent', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.talk_undo_layout', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
@@ -68,14 +70,14 @@ export async function askTalkUndoLayout({ message, canUndo = false, canRedo = fa
 }
 
 /** Once per turn: first call returns apply=true; repeats for the same turn return apply=false without calling the decision model again. */
-export function createTalkUndoLayout({ enabled = () => false, client, thresholds, log } = {}) {
+export function createTalkUndoLayout({ enabled = () => false, client, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
   const keep = (key, value) => {
     seen.set(key, value)
     if (seen.size > 200) seen.delete(seen.keys().next().value)
   }
   return {
-    async intent(body) {
+    async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
       const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
@@ -90,6 +92,8 @@ export function createTalkUndoLayout({ enabled = () => false, client, thresholds
         lastLabel: body.lastLabel ?? null,
         client,
         thresholds: typeof thresholds === 'function' ? thresholds() : thresholds,
+        timeoutMs,
+        signal,
       })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
@@ -103,6 +107,7 @@ export function createTalkUndoLayout({ enabled = () => false, client, thresholds
         keep(key, out)
         return { ...out, apply: true }
       }
+      if (pub.status === 'fallback' || pub.status === 'uncertain') seen.delete(key)
       return { status: 'none' }
     },
   }

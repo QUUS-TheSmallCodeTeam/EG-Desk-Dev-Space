@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { MEMORY_SHOW_QUESTION, MEMORY_SHOW_TALK_TEXT, SHOW_MAX_CONCEPTS, askMemoryShow, createMemoryShowTalk, memoryShowConcepts } from './egdesk-memory-show-talk.mjs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { memoryShowEnabled, memoryShowRequest, createMemoryShowTalkController } from '../overlay/resources/EGDeskMemoryShowTalk.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
 import { talkRequestsNote, TALK_NOTE_MEMSHOW, TALK_NOTE_HEAD, TALK_NOTE_TAIL, TALK_NOTE_SHOW } from './egdesk-talk-note.mjs'
@@ -158,4 +159,77 @@ test('Z-BB-MS-tune: question and choice descriptions explicitly exclude Desk flo
     assert.equal(res.conceptId, 'company-server')
     assert.equal(calls.length, 1)
   }
+})
+
+test('Z-TALK-REL-B: 4s foreground timeout, aborted/non-function client guards, concept_ambiguous, prompt negations, and fallback retry', async () => {
+  const calls = []
+  const body = { message: '회사 서버 메모리 기억 보여줘', clientThreadId: 'room-rel', turn: { runId: 'run-timeout' } }
+  const talk = createMemoryShowTalk({ enabled: () => true, client: fake('concept_1', calls), graph: async () => GRAPH })
+  assert.deepEqual(await talk.intent(body), { status: 'show', conceptId: 'company-server', apply: true })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS)
+
+  // Non-function client.decide returns not_configured
+  assert.deepEqual(await ask({ client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await ask({ client: { decide: 42 } }), { status: 'fallback', reason: 'not_configured' })
+
+  // Pre-aborted and mid-call aborted signal returns aborted
+  const preAbort = new AbortController()
+  preAbort.abort()
+  const abortCalls = []
+  assert.deepEqual(await ask({ client: fake('concept_1', abortCalls), signal: preAbort.signal }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+
+  const midAbort = new AbortController()
+  const midClient = { decide: async () => { midAbort.abort(); throw new Error('aborted') } }
+  assert.deepEqual(await ask({ client: midClient, signal: midAbort.signal }), { status: 'fallback', reason: 'aborted' })
+
+  // Duplicate concept title under NFKC + lowercase blocked as concept_ambiguous
+  const dupGraph = {
+    nodes: [
+      { id: 'api-1', label: 'ＡＰＩ', type: 'concept' },
+      { id: 'api-2', label: 'api', type: 'concept' },
+      { id: 'srv-1', label: '회사 서버', type: 'concept' },
+    ],
+  }
+  const ambig = await ask({ graph: dupGraph, client: fake('concept_1') })
+  assert.equal(ambig.status, 'none')
+  assert.equal(ambig.reason, 'concept_ambiguous')
+  assert.equal(ambig.conceptId, undefined)
+  assert.equal(ambig.receipt?.useCase, 'chat.memory_show')
+  const distinct = await ask({ graph: dupGraph, client: fake('concept_3') })
+  assert.equal(distinct.status, 'show')
+  assert.equal(distinct.conceptId, 'srv-1')
+
+  // Prompt explicitly reinforces pure negation, contrastive negation, and quoted examples
+  assert.match(MEMORY_SHOW_QUESTION, /contrastive negation/i)
+  assert.match(MEMORY_SHOW_QUESTION, /pure negations/i)
+  assert.match(MEMORY_SHOW_QUESTION, /quoted/i)
+  const noneChoice = calls[0].questions[0].choices.find(c => c.value === 'none')
+  assert.match(noneChoice.description, /pure negations/i)
+  assert.match(noneChoice.description, /quoted/i)
+
+  // Transient fallback and uncertain clear seen so same turn retries; accepted none stays cached
+  let attempt = 0
+  const flaky = {
+    decide: async () => {
+      attempt += 1
+      if (attempt === 1) throw new Error('timeout')
+      if (attempt === 2) return { answers: { memory_show_pick: choice('concept_1', 0.5) } }
+      return { answers: { memory_show_pick: choice('concept_1', 0.95) } }
+    },
+  }
+  const retrying = createMemoryShowTalk({ enabled: () => true, client: flaky, graph: async () => GRAPH })
+  const retryBody = { ...body, turn: { runId: 'run-retry' } }
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'none' })
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'none' })
+  assert.deepEqual(await retrying.intent(retryBody), { status: 'show', conceptId: 'company-server', apply: true })
+  assert.equal(attempt, 3)
+
+  const noneCalls = []
+  const cachedNone = createMemoryShowTalk({ enabled: () => true, client: fake('none', noneCalls), graph: async () => GRAPH })
+  const noneBody = { ...body, turn: { runId: 'run-none-cache' } }
+  assert.deepEqual(await cachedNone.intent(noneBody), { status: 'none' })
+  assert.deepEqual(await cachedNone.intent(noneBody), { status: 'none', apply: false })
+  assert.equal(noneCalls.length, 1)
 })
