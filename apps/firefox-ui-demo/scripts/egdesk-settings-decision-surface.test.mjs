@@ -418,3 +418,101 @@ test('Z-GEMINI-DUAL-KEY-UX-polish: with both geminiTier and providers active, hi
   assert.equal(m.server.posts.at(-1), 'delete?provider=openai')
   assert.ok(text(q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')).includes('저장됨 (…FREE)'))
 })
+
+test('Z-GEMINI-KEY-FEEDBACK-UX: inline slot outcome directly below input with no bottom duplicate, active badge, button transition, and inline error', async () => {
+  const PAID_KEY = 'egd-synthetic-gemini-paid-key-0008-PAID'
+  const FREE_KEY = 'egd-synthetic-gemini-free-key-0008-FREE'
+  const BAD_KEY = 'egd-synthetic-gemini-bad-key-0008-BAD0'
+  const OPENAI_KEY = 'egd-synthetic-openai-key-0008-OAI8'
+  const m = await mount({
+    mode: 'on', configured: false, savedKey: false, model: 'gemini-decision-1',
+    providers: providerBlock({ state: 'off', reason: null, until: null }, { gemini: { saved: false, source: null }, openai: { saved: false, source: null } }),
+    geminiTier: {
+      tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'],
+      keys: {
+        paid: { saved: false, hint: null, source: null },
+        free: { saved: false, hint: null, source: null },
+      },
+    },
+  })
+  m.openSettings('key'); await drain()
+  const card = settingsCard(m)
+
+  // Before save: both buttons say '확인 후 저장', no active badge, no inline outcome
+  assert.equal(text(q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_paid"]')), '확인 후 저장')
+  assert.equal(text(q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_free"]')), '확인 후 저장')
+  assert.equal(card.querySelectorAll('[data-testid="settings-decision-gemini-active-badge"]').length, 0)
+  assert.equal(card.querySelectorAll('[data-testid="settings-decision-gemini-outcome"]').length, 0)
+
+  // Save paid key (verified)
+  m.server.scenario = 'verified'
+  const paidInput = q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]')
+  paidInput.focus(); paidInput.value = PAID_KEY
+  q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_paid"]').click(); await drain()
+
+  // Inline banner appears directly below gemini_paid input row; no duplicate in bottom result
+  const paidOutcome = q(card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_paid"]')
+  assert.ok(paidOutcome, 'inline outcome rendered for gemini_paid')
+  assert.equal(paidOutcome.getAttribute('role'), 'status')
+  assert.ok(paidOutcome.classList.contains('egd-settings-decision-result-ok'))
+  assert.equal(text(paidOutcome), 'Gemini 유료 키(…PAID)를 확인하고 저장했습니다.')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_free"]'), null)
+  assert.equal(q(card, '[data-testid="settings-decision-result"]'), null, 'no duplicate outcome in bottom common area')
+
+  // Verify DOM order: gemini_paid input row immediately precedes inline outcome, which precedes gemini_free slot row
+  const section = q(card, '[data-testid="settings-decision"]')
+  const paidInputRow = q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]').parent
+  const freeSlotRow = q(card, '[data-testid="settings-decision-gemini-slot"][data-provider="gemini_free"]')
+  const idxInput = section.children.indexOf(paidInputRow)
+  const idxOutcome = section.children.indexOf(paidOutcome)
+  const idxFreeSlot = section.children.indexOf(freeSlotRow)
+  assert.ok(idxInput >= 0 && idxOutcome === idxInput + 1 && idxOutcome < idxFreeSlot, 'inline outcome sits immediately below paid input row')
+
+  // Active badge '사용 중' on paid slot only, and paid save button becomes '키 변경'
+  const paidBadge = q(card, '[data-testid="settings-decision-gemini-active-badge"][data-provider="gemini_paid"]')
+  assert.equal(text(paidBadge), '사용 중')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-active-badge"][data-provider="gemini_free"]'), null)
+  assert.equal(text(q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_paid"]')), '키 변경')
+  assert.equal(text(q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_free"]')), '확인 후 저장')
+
+  // Error on gemini_paid save shows inline error banner directly below gemini_paid input row, no bottom duplicate
+  m.server.scenario = 'invalid_key'
+  const paidInputAfter = q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]')
+  paidInputAfter.focus(); paidInputAfter.value = BAD_KEY
+  q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_paid"]').click(); await drain()
+  const paidErr = q(card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_paid"]')
+  assert.ok(paidErr, 'inline error rendered for gemini_paid')
+  assert.ok(paidErr.classList.contains('egd-settings-decision-result-error'))
+  assert.equal(paidErr.getAttribute('role'), 'alert')
+  assert.match(text(paidErr), /키가 올바르지 않습니다/)
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_paid"]').getAttribute('aria-describedby'), paidErr.id)
+  assert.equal(q(card, '[data-testid="settings-decision-result"]'), null, 'no duplicate error in bottom area')
+
+  // Save free key (verified) moves inline banner under gemini_free; active badge remains on paid until tier switches
+  m.server.scenario = 'verified'
+  const freeInput = q(card, '[data-testid="settings-decision-gemini-key"][data-provider="gemini_free"]')
+  freeInput.focus(); freeInput.value = FREE_KEY
+  q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_free"]').click(); await drain()
+  const freeOutcome = q(card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_free"]')
+  assert.ok(freeOutcome)
+  assert.equal(text(freeOutcome), 'Gemini 무료 키(…FREE)를 확인하고 저장했습니다.')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-outcome"][data-provider="gemini_paid"]'), null)
+  assert.equal(q(card, '[data-testid="settings-decision-result"]'), null)
+  assert.equal(text(q(card, '[data-testid="settings-decision-gemini-save"][data-provider="gemini_free"]')), '키 변경')
+  assert.equal(text(q(card, '[data-testid="settings-decision-gemini-active-badge"][data-provider="gemini_paid"]')), '사용 중')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-active-badge"][data-provider="gemini_free"]'), null)
+
+  // Tier switch outcome displays in bottom result and moves active badge to free
+  q(card, '[data-testid="settings-decision-gemini-tier-option"][data-tier="free"]').click(); await drain()
+  assert.equal(card.querySelectorAll('[data-testid="settings-decision-gemini-outcome"]').length, 0)
+  assert.equal(text(q(card, '[data-testid="settings-decision-result"]')), 'Gemini 무료 키로 전환했습니다.')
+  assert.equal(q(card, '[data-testid="settings-decision-gemini-active-badge"][data-provider="gemini_paid"]'), null)
+  assert.equal(text(q(card, '[data-testid="settings-decision-gemini-active-badge"][data-provider="gemini_free"]')), '사용 중')
+
+  // OpenAI save still displays legacy '확인됨' in bottom result with no Gemini inline outcome
+  const openaiInput = q(card, '[data-testid="settings-decision-key"]')
+  openaiInput.focus(); openaiInput.value = OPENAI_KEY
+  q(card, '[data-testid="settings-decision-save"]').click(); await drain()
+  assert.equal(card.querySelectorAll('[data-testid="settings-decision-gemini-outcome"]').length, 0)
+  assert.equal(text(q(card, '[data-testid="settings-decision-result"]')), '확인됨')
+})

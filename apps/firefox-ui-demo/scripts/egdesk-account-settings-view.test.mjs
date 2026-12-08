@@ -701,3 +701,98 @@ test('Z-GEMINI-DUAL-KEY-UX-polish: providers.line reflects active Gemini tier sl
   }, { connected: true });
   assert.equal(bothReady.providers.line, '주력 Gemini gemini-decision-1 · 대체 준비됨 · Gemini 유료 키 저장됨 · OpenAI 키 저장됨');
 });
+
+test('Z-GEMINI-KEY-FEEDBACK-UX: dual-key verified/warning outcomes, activeBadge, saveLabel, and legacy 확인됨 regression', () => {
+  // Dual-key verified copy with hint (from geminiTier or keyHint) and without hint
+  const paidWithTier = View.decisionCredentialOutcome({
+    provider: 'gemini_paid',
+    result: {
+      verification: 'verified',
+      mode: 'on',
+      keyHint: '…FREE',
+      geminiTier: { tier: 'free', keys: { paid: { saved: true, hint: '…PAID' }, free: { saved: true, hint: '…FREE' } } },
+    },
+  });
+  assert.deepEqual(paidWithTier, {
+    phase: 'done',
+    verification: 'verified',
+    text: 'Gemini 유료 키(…PAID)를 확인하고 저장했습니다.',
+  });
+
+  const paidWithKeyHint = View.decisionCredentialOutcome({
+    provider: 'gemini_paid',
+    result: { verification: 'verified', keyHint: '…1234' },
+  });
+  assert.equal(paidWithKeyHint.phase, 'done');
+  assert.equal(paidWithKeyHint.text, 'Gemini 유료 키(…1234)를 확인하고 저장했습니다.');
+
+  const freeNoHint = View.decisionCredentialOutcome({
+    provider: 'gemini_free',
+    result: { verification: 'verified' },
+  });
+  assert.equal(freeNoHint.phase, 'done');
+  assert.equal(freeNoHint.text, 'Gemini 무료 키를 확인하고 저장했습니다.');
+
+  const paidModeOff = View.decisionCredentialOutcome({
+    provider: 'gemini_paid',
+    result: { verification: 'verified', keyHint: '…9999', mode: 'off' },
+  });
+  assert.equal(paidModeOff.text, 'Gemini 유료 키(…9999)를 확인하고 저장했습니다. 모드가 ‘끔’이라 아직 쓰이지 않습니다. 아래에서 ‘사용’을 고르면 쓸 수 있습니다.');
+
+  // Warning states include slot label and strict D1 합니다체
+  for (const verification of ['no_credit', 'spend_limit_reached', 'rate_limited']) {
+    const out = View.decisionCredentialOutcome({
+      provider: 'gemini_free',
+      result: { verification, keyHint: '…FREE' },
+    });
+    assert.equal(out.phase, 'warning');
+    assert.ok(out.text.includes('Gemini 무료 키(…FREE)'), `${verification}: ${out.text}`);
+    assert.ok(out.text.includes('저장했습니다.'), `${verification}: ${out.text}`);
+    assert.doesNotMatch(out.text, /(?:어요|아요|예요|에요|해요|하세요)/u, `D1 합니다체 (${verification})`);
+  }
+
+  // Legacy openai / gemini / null paths stay exactly '확인됨'
+  for (const provider of [null, undefined, 'openai', 'gemini']) {
+    assert.deepEqual(
+      View.decisionCredentialOutcome({ result: { verification: 'verified', keyHint: '…WXYZ' }, provider }),
+      { phase: 'done', verification: 'verified', text: '확인됨' },
+    );
+  }
+
+  // decisionGeminiTierView exposes activeBadge and saveLabel
+  const paidActiveUnsaved = View.decisionGeminiTierView({
+    tier: 'paid', saved: false, persisted: true, tiers: ['paid', 'free'],
+    keys: {
+      paid: { saved: false, hint: null, source: null },
+      free: { saved: true, hint: '…FREE', source: 'saved' },
+    },
+  });
+  assert.deepEqual(paidActiveUnsaved.slots.map(s => [s.provider, s.activeBadge, s.saveLabel]), [
+    ['gemini_paid', null, '확인 후 저장'],
+    ['gemini_free', null, '키 변경'],
+  ]);
+
+  const paidActiveSaved = View.decisionGeminiTierView({
+    tier: 'paid', saved: true, persisted: true, tiers: ['paid', 'free'],
+    keys: {
+      paid: { saved: true, hint: '…PAID', source: 'saved' },
+      free: { saved: false, hint: null, source: null },
+    },
+  });
+  assert.deepEqual(paidActiveSaved.slots.map(s => [s.provider, s.activeBadge, s.saveLabel]), [
+    ['gemini_paid', '사용 중', '키 변경'],
+    ['gemini_free', null, '확인 후 저장'],
+  ]);
+
+  const freeActiveFromFile = View.decisionGeminiTierView({
+    tier: 'free', saved: true, persisted: true, tiers: ['paid', 'free'],
+    keys: {
+      paid: { saved: true, hint: '…PAID', source: 'saved' },
+      free: { saved: true, hint: '…FILE', source: 'file' },
+    },
+  });
+  assert.deepEqual(freeActiveFromFile.slots.map(s => [s.provider, s.activeBadge, s.saveLabel, s.canSave]), [
+    ['gemini_paid', null, '키 변경', true],
+    ['gemini_free', '사용 중', '키 변경', false],
+  ]);
+});

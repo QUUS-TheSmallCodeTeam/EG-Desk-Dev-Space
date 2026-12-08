@@ -645,8 +645,10 @@ export const DECISION_GEMINI_TIER_TEXT = Object.freeze({
   }),
   placeholder: 'AIza…',
   saveButton: '확인 후 저장',
+  changeButton: '키 변경',
   savingButton: '확인하는 중…',
   deleteButton: '삭제',
+  activeBadge: '사용 중',
   statusSaved: hint => (hint ? `저장됨 (${hint})` : '저장됨'),
   statusFile: hint => (hint ? `키 파일 (${hint})` : '키 파일'),
   statusEmpty: '없음',
@@ -662,6 +664,12 @@ export const DECISION_GEMINI_TIER_TEXT = Object.freeze({
   deleted: Object.freeze({
     gemini_paid: 'Gemini 유료 키를 삭제했습니다.',
     gemini_free: 'Gemini 무료 키를 삭제했습니다.',
+  }),
+  savedOutcome: Object.freeze({
+    verified: (label, hint) => `${label || ''}${hint ? `(${hint})` : ''}를 확인하고 저장했습니다.`,
+    no_credit: (label, hint) => `${label || ''}${hint ? `(${hint})` : ''}를 저장했습니다. 크레딧이 없어 크레딧이 생기면 바로 사용할 수 있습니다.`,
+    spend_limit_reached: (label, hint) => `${label || ''}${hint ? `(${hint})` : ''}를 저장했습니다. 지출·사용 한도에 도달해 한도를 올리거나 다음 달 초기화 뒤에 사용할 수 있습니다.`,
+    rate_limited: (label, hint) => `${label || ''}${hint ? `(${hint})` : ''}를 저장했습니다. 요청 한도에 걸려 잠시 뒤 다시 시도해 주세요.`,
   }),
   verifyNote: '확인 후 저장을 누르면 키 확인을 위해 Gemini에 요청을 보냅니다.',
 });
@@ -690,16 +698,19 @@ export function decisionGeminiTierView(geminiTier) {
     const fromFile = saved && key.source === 'file';
     const hint = saved && typeof key.hint === 'string' && key.hint.startsWith('…') && key.hint.length <= 8 ? key.hint : null;
     const statusText = !saved ? T.statusEmpty : fromFile ? T.statusFile(hint) : T.statusSaved(hint);
+    const active = tier === activeTier;
     return {
       tier,
       provider,
       label: T.slotLabels[provider],
-      active: tier === activeTier,
+      active,
+      activeBadge: active && saved ? T.activeBadge : null,
       saved,
       fromFile,
       hint,
       statusText,
       placeholder: T.placeholder,
+      saveLabel: saved ? T.changeButton : T.saveButton,
       canSave: !fromFile,
       canDelete: saved && !fromFile,
     };
@@ -768,6 +779,16 @@ export function decisionSettingsView(status, { connected = false, now = Date.now
   };
 }
 
+const isGeminiTierProvider = provider => provider === 'gemini_paid' || provider === 'gemini_free';
+function geminiTierSlotHint(result, provider) {
+  const slotTier = provider === 'gemini_paid' ? 'paid' : provider === 'gemini_free' ? 'free' : null;
+  if (!slotTier || !object(result)) return null;
+  const raw = object(result.geminiTier?.keys)
+    ? result.geminiTier.keys[slotTier]?.hint
+    : (typeof result.keyHint === 'string' ? result.keyHint : result.hint);
+  return typeof raw === 'string' && raw.startsWith('…') && raw.length <= 8 ? raw : null;
+}
+
 /**
  * decisionCredentialOutcome({ result?, error? }) → { phase: 'done'|'error', text }
  * result: the 200 answer of POST /decision/credential; error: a failed request
@@ -777,7 +798,10 @@ export function decisionCredentialOutcome({ result = null, error = null, provide
   if (result && !error) {
     const verification = typeof result.verification === 'string' ? result.verification : 'verified';
     // A key alone does nothing while the mode is 끔: say so next to the switch the person has to use.
-    const base = decisionVerificationText(verification, provider);
+    const slotLabel = isGeminiTierProvider(provider) ? DECISION_GEMINI_TIER_TEXT.slotLabels[provider] : null;
+    const base = slotLabel && Object.hasOwn(DECISION_GEMINI_TIER_TEXT.savedOutcome, verification)
+      ? DECISION_GEMINI_TIER_TEXT.savedOutcome[verification](slotLabel, geminiTierSlotHint(result, provider))
+      : decisionVerificationText(verification, provider);
     const modeHint = result.mode === 'off' ? `${/[.。]$/.test(base) ? ' ' : ' · '}모드가 ‘끔’이라 아직 쓰이지 않습니다. 아래에서 ‘사용’을 고르면 쓸 수 있습니다.` : '';
     return { phase: verification === 'verified' ? 'done' : 'warning', verification, text: base + modeHint };
   }

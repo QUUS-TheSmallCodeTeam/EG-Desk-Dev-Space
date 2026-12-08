@@ -17821,6 +17821,39 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-FLAG-END EGDESK_TYPE_SCALE_INTEGER */
 
+/* EGD-FLAG-BEGIN EGDESK_DECISION_GEMINI_TIER */
+/* Z-GEMINI-KEY-FEEDBACK-UX (flag EGDESK_DECISION_GEMINI_TIER): inline slot outcome banner and active badge using existing tokens only. */
+.egd-settings-decision-result-ok { color: var(--egd-success-ink); }
+.egd-settings-decision-gemini-outcome {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: 6px;
+  background: var(--egd-window-alt);
+}
+.egd-settings-decision-gemini-outcome.egd-settings-decision-result-ok {
+  border-color: color-mix(in srgb, var(--egd-success-ink) 22%, transparent);
+  background: var(--egd-success-bg);
+}
+.egd-settings-decision-gemini-outcome.egd-settings-decision-result-warning,
+.egd-settings-decision-gemini-outcome.egd-settings-decision-result-error {
+  border-color: var(--egd-note-line);
+  background: var(--egd-note-soft);
+}
+.egd-settings-decision-active-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--egd-success-ink) 22%, transparent);
+  border-radius: 999px;
+  background: var(--egd-success-bg);
+  color: var(--egd-success-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+/* EGD-FLAG-END EGDESK_DECISION_GEMINI_TIER */
+
 /* ==== EGD-DESIGN-VIRTUAL-BEGIN ====
    Round m (L184), pref egdesk.design.virtual (boolean, default off). The 'virtual' look: cards and chrome read as objects floating
    over the desk (height, light, material, motion) instead of form boxes. Every rule from this marker to the end of the file is
