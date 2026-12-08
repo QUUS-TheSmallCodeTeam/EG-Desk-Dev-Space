@@ -1831,6 +1831,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_CALM_CONTENT_SURFACE === 'on' ? { calmContentSurface: true } : {}),
         // Z-S7 (EGDESK_CHAT_HEADER_SINGLE_LINE, default off): simplifies Canvas Chat card dual header chrome into a single row while preserving Browser card 2-line (title + URL) header.
         ...(process.env.EGDESK_CHAT_HEADER_SINGLE_LINE === 'on' ? { chatHeaderSingleLine: true } : {}),
+        // Z-S10 (EGDESK_PLAN_SINGLE_APPROVAL, default off): collapses redundant 2-step plan approval into 1 explicit approval for unchanged safe plans while preserving all safety, prohibition, permission, and rejection gates.
+        ...(process.env.EGDESK_PLAN_SINGLE_APPROVAL === 'on' ? { planSingleApproval: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
