@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, rmSync } from 'node:fs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { BIND_NONE, BIND_QUESTION, BOARD_BIND_TALK_TEXT, askBoardBind, bindCandidates, createBoardBindTalk, undoable } from './egdesk-board-bind-talk.mjs'
 import { createBoardBindTalkController, boardBindHeadName, boardBindTalkEnabled, boardBindTalkRequest } from '../overlay/resources/EGDeskBoardThread.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
@@ -126,7 +127,7 @@ test('6: flag off: no request, no write, no receipt; an unsaved record means no 
   assert.equal(calls.length, 0); assert.deepEqual(off.receipts('room1'), []); assert.deepEqual(h.store.listBoardBindTalk('room1'), []); assert.equal(h.store.getRoomBoard('room1'), null)
   assert.deepEqual(JSON.stringify(h.store.listEvents('room1')), before)
   const noRoom = createBoardBindTalk({ enabled: () => true, client: fake('to_2', calls), store: () => h.store })
-  assert.deepEqual(await noRoom.intent(body('r1', { clientThreadId: 'never-made' })), { status: 'none' }) // the record could not be kept: nothing is applied
+  assert.deepEqual(await noRoom.intent(body('r1', { clientThreadId: 'never-made' })), { status: 'none', reason: 'not_stored' }) // the record could not be kept: nothing is applied
   assert.deepEqual(await noRoom.intent({ message: 'x' }), { status: 'none', reason: 'invalid_input' })
 })
 
@@ -241,4 +242,61 @@ test('Z-BB-MS-tune: question and choice descriptions explicitly exclude Board op
     client: fake('undo'),
   })
   assert.equal(undo.status, 'undo'); assert.equal(undo.boardId, 'b-dev')
+})
+
+test('Z-TALK-REL-A: 4s timeout, abort/client guards, board_ambiguous (NFKC+lower), not_stored retry, inserted:false, empty answerId', async t => {
+  // Non-function client.decide and signal?.aborted guards
+  assert.deepEqual(await ask({ client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await ask({ client: { decide: 123 } }), { status: 'fallback', reason: 'not_configured' })
+  const preAborted = new AbortController(); preAborted.abort()
+  const abortCalls = []
+  assert.deepEqual(await ask({ client: fake('to_2', abortCalls), signal: preAborted.signal }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+  const midAbort = new AbortController()
+  assert.deepEqual(await ask({ client: { decide: async () => { midAbort.abort(); throw new Error('aborted') } }, signal: midAbort.signal }), { status: 'fallback', reason: 'aborted' })
+
+  // NFKC + lowercase duplicate board titles -> board_ambiguous
+  const dupBoards = [{ id: 'b-1', title: '물류 Board' }, { id: 'b-2', title: '물류 board' }, { id: 'b-3', title: 'ＡＢ' }, { id: 'b-4', title: 'ab' }]
+  const amb1 = await ask({ boards: dupBoards, currentBoardId: null, client: fake('to_1') })
+  assert.equal(amb1.status, 'none'); assert.equal(amb1.reason, 'board_ambiguous'); assert.ok(amb1.receipt)
+  const amb2 = await ask({ boards: dupBoards, currentBoardId: null, client: fake('to_3') })
+  assert.equal(amb2.status, 'none'); assert.equal(amb2.reason, 'board_ambiguous'); assert.ok(amb2.receipt)
+
+  // Default FOREGROUND_DECISION_TIMEOUT_MS, not_stored clears seen for retry, inserted:false -> apply:false
+  const calls = []
+  let writeMode = 'null'
+  const mockStore = {
+    listBoardBindTalk: () => [],
+    getRoomBoard: () => 'b-plan',
+    recordBoardBindTalk: () => {
+      if (writeMode === 'null') return null
+      if (writeMode === 'throw') throw new Error('disk full')
+      if (writeMode === 'dup') return { runId: 'r1', action: 'bind', boardId: 'b-ship', text: BOARD_BIND_TALK_TEXT.bound('출고 점검'), inserted: false }
+      return { runId: 'r1', action: 'bind', boardId: 'b-ship', text: BOARD_BIND_TALK_TEXT.bound('출고 점검'), inserted: true }
+    },
+  }
+  const talk = createBoardBindTalk({ enabled: () => true, client: fake('to_2', calls), store: mockStore })
+  assert.deepEqual(await talk.intent(body('r1')), { status: 'none', reason: 'not_stored' })
+  assert.equal(calls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS)
+  writeMode = 'throw'
+  assert.deepEqual(await talk.intent(body('r1')), { status: 'none', reason: 'not_stored' })
+  writeMode = 'dup'
+  const dup = await talk.intent(body('r1'))
+  assert.equal(dup.status, 'bind'); assert.equal(dup.boardId, 'b-ship'); assert.equal(dup.apply, false)
+  assert.equal(calls.length, 3)
+
+  // Empty answerId '' normalized to null so real openChatStore persists cleanly
+  const h = storeFor(t)
+  h.store.createConversation({ clientThreadId: 'room-empty', title: 't', createdAt: 1 })
+  say(h.store, 'room-empty')
+  const live = createBoardBindTalk({ enabled: () => true, client: fake('to_2'), store: () => h.store })
+  const res = await live.intent(body('r-empty', { clientThreadId: 'room-empty', turn: { conversationId: 'c1', runId: 'r-empty', answerId: '' } }))
+  assert.equal(res.status, 'bind'); assert.equal(res.apply, true)
+  assert.deepEqual(h.store.listBoardBindTalk('room-empty')[0].answerId, null)
+
+  // Prompt covers pure/contrastive negation, quoting, and non-bind undo crosstalk
+  assert.match(BIND_QUESTION, /contrastive negation/i)
+  assert.match(BIND_QUESTION, /pure negations/i)
+  assert.match(BIND_QUESTION, /quoting/i)
+  assert.match(BIND_QUESTION, /undoing something else/i)
 })

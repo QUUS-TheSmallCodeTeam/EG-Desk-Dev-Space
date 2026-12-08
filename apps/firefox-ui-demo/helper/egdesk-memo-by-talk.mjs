@@ -1,3 +1,4 @@
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
 // Keeping something as a memo by talking (flag EGDESK_MEMO_BY_TALK, default off; DM conversations only; round p lane MEMOBYTALK).
@@ -15,7 +16,7 @@ export const MEMO_BY_TALK_TEXT = Object.freeze({
 })
 
 export const MEMO_UNDO_TURNS = 3
-export const MEMO_QUESTION = 'Does the Message ask the assistant to KEEP SOMETHING AS A MEMO card on the Desk, or to take back the memo that was just kept? Answer words when the Message asks to keep the person\'s own words as a memo (for example the text it gives to note down), before when it asks to keep an answer the assistant gave EARLIER in this conversation (the answer that came before this Message, for example "keep that answer just above"), answer when it asks to keep the answer to this very Message (the answer the assistant is giving now to what this Message asks), undo when it asks to remove the memo that was just kept, and none when the Message is about anything else, including remembering something for later conversations, a question about memos, editing a memo that is already open, or work to do with a card. Facts about what exists are given only so you know what can be kept or removed.'
+export const MEMO_QUESTION = 'Does the Message ask the assistant to KEEP SOMETHING AS A MEMO card on the Desk, or to take back the memo that was just kept? Answer words when the Message asks to keep the person\'s own words as a memo (for example the text it gives to note down), before when it asks to keep an answer the assistant gave EARLIER in this conversation (the answer that came before this Message, for example "keep that answer just above"), answer when it asks to keep the answer to this very Message (the answer the assistant is giving now to what this Message asks), undo when it asks to remove the memo that was just kept, and none when the Message is about anything else, including remembering something for later conversations, a question about memos, editing a memo that is already open, work to do with a card, pure negations asking NOT to keep or make a memo, quoting or mentioning such phrases without asking to keep a memo, or undoing something else (such as card layout, Board changes, or code edits). Facts about what exists are given only so you know what can be kept or removed.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 
@@ -28,8 +29,8 @@ const questionFor = ({ hasAnswer, hasBefore = false, canUndo }) => choiceQuestio
   { value: 'words', description: 'The Message asks to keep the person\'s own words as a memo.' },
   ...(hasBefore ? [{ value: 'before', description: 'The Message asks to keep the answer the assistant gave before this Message as a memo.' }] : []),
   ...(hasAnswer ? [{ value: 'answer', description: 'The Message asks to keep the answer to this very Message as a memo.' }] : []),
-  ...(canUndo ? [{ value: 'undo', description: 'The Message asks to remove the memo that was just kept.' }] : []),
-  { value: 'none', description: 'The Message is about something else.' },
+  ...(canUndo ? [{ value: 'undo', description: 'The Message asks to remove the memo that was just kept (not undoing card layout, Board changes, or code edits).' }] : []),
+  { value: 'none', description: 'The Message is about something else, including pure negations not to make a memo, quotes, or undoing something else.' },
 ])
 
 /**
@@ -48,7 +49,8 @@ export function memoUndoable({ last, open = [] } = {}) {
  * One question. Unsure, unreadable or failed answers never change anything; neither does an answer the facts do not allow.
  */
 export async function askMemoByTalk({ message, hasAnswer: givenAnswer, hasBefore: givenBefore, memoId, open = [], last = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
-  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
   const text = typeof message === 'string' ? message.trim() : ''
   if (!text || text.length > 4000 || !idOk(memoId)) return { status: 'none', reason: 'invalid_input' }
   const hasAnswer = givenAnswer === true
@@ -57,7 +59,7 @@ export async function askMemoByTalk({ message, hasAnswer: givenAnswer, hasBefore
   const thresholds = decisionThresholds(overrides)
   let result
   try { result = await client.decide({ input: memoInput({ message: text, hasAnswer, hasBefore, canUndo }), questions: [questionFor({ hasAnswer, hasBefore, canUndo })], timeoutMs, signal }) }
-  catch { return { status: 'fallback', reason: 'unreachable' } }
+  catch { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' } }
   const read = readChoice(result?.answers, 'memo_by_talk_intent', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.memo_by_talk', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
@@ -79,7 +81,7 @@ export function listMemoTalkReceipts({ store, clientThreadId } = {}) {
 }
 
 /** Once per turn: the first answer is applied by the screen, a repeat (reload, bridge restart) only shows the same receipt. */
-export function createMemoByTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now } = {}) {
+export function createMemoByTalk({ enabled = () => false, client, thresholds, log, store = null, now = Date.now, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
   const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
   return {
@@ -87,26 +89,36 @@ export function createMemoByTalk({ enabled = () => false, client, thresholds, lo
     async intent(body) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
-      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      const runId = idOk(body?.turn?.runId) ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
+      const answerId = idOk(body?.turn?.answerId) ? body.turn.answerId : null
       const key = `${room}/${runId}`
       if (seen.has(key)) return { ...seen.get(key), apply: false }
       // The store is the record: a turn that already made or removed a memo is never applied twice, also after a bridge restart.
       let rows = []
-      try { rows = targetOf(store)?.listMemoTalk?.(room) ?? [] } catch { return { status: 'none' } }
+      try { const s = typeof store === 'function' ? store() : store; rows = s?.listMemoTalk?.(room) ?? [] } catch { return { status: 'none' } }
       const kept = rows.find(row => row.runId === runId)
       if (kept) return { status: kept.action, memoId: kept.memoId, receiptText: kept.text, apply: false }
       keep(key, { status: 'none' }) // a second request of the same turn never asks again while the first is being answered
-      const result = await askMemoByTalk({ message: body.message, hasAnswer: body.hasAnswer === true, hasBefore: body.hasBefore === true, memoId: body.memoId, open: openOf(body.open), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const result = await askMemoByTalk({ message: body.message, hasAnswer: body.hasAnswer === true, hasBefore: body.hasBefore === true, memoId: body.memoId, open: openOf(body.open), last: rows.at(-1) ?? null, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
       if (!CHANGES.has(pub.status)) { const none = { status: 'none' }; if (pub.status !== 'none') seen.delete(key); return none }
       const out = { status: pub.status, memoId: pub.memoId, receiptText: pub.receiptText, ...(pub.source ? { source: pub.source } : {}) }
       // Without the record the memo could be made twice after a restart and could not be taken back: no record, no change.
+      let saved
       try {
-        const saved = targetOf(store)?.recordMemoTalk?.({ clientThreadId: room, runId, answerId: typeof body.turn.answerId === 'string' ? body.turn.answerId : null, action: pub.status, memoId: pub.memoId, text: pub.receiptText, ts: now() })
-        if (!saved) { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+        const s = typeof store === 'function' ? store() : store
+        saved = s?.recordMemoTalk?.({ clientThreadId: room, runId, answerId, action: pub.status, memoId: pub.memoId, text: pub.receiptText, ts: now() })
       } catch { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+      if (!saved) { seen.delete(key); return { status: 'none', reason: 'not_stored' } }
+      if (saved.inserted === false) {
+        const existing = typeof saved.action === 'string' && typeof saved.memoId === 'string' && typeof saved.text === 'string'
+          ? { status: saved.action, memoId: saved.memoId, receiptText: saved.text }
+          : out
+        keep(key, existing)
+        return { ...existing, apply: false }
+      }
       keep(key, out)
       return { ...out, apply: true }
     },

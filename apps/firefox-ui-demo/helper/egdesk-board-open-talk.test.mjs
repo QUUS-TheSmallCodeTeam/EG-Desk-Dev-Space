@@ -4,7 +4,8 @@ import { execFileSync } from 'node:child_process'
 import { execGitSyncCached } from '../scripts/egdesk-git-show-cache.support.mjs';
 import { readFileSync } from 'node:fs'
 import { Readable } from 'node:stream'
-import { BOARD_OPEN_TALK_TEXT, askBoardOpen, backable, createBoardOpenTalk, openCandidates } from './egdesk-board-open-talk.mjs'
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
+import { BOARD_OPEN_TALK_TEXT, OPEN_QUESTION, askBoardOpen, backable, createBoardOpenTalk, openCandidates } from './egdesk-board-open-talk.mjs'
 import { boardOpenEnabled, boardOpenFacts, boardOpenRequest, createBoardOpenTalkController } from '../overlay/resources/EGDeskBoardOpenTalk.sys.mjs'
 import { EGRESS_SITES } from './egdesk-decision-egress.mjs'
 import { handleOntologyHttp } from './egdesk-ontology-http.mjs'
@@ -149,4 +150,49 @@ test('off identity: the engine note and the other helpers keep the base text; ad
     const text = readFileSync(new URL(file, import.meta.url), 'utf8')
     assert.doesNotMatch(text, /\u2014|\/Users\/|@[a-z0-9-]+\.(com|io|cloud)/)
   }
+})
+
+test('Z-TALK-REL-A: 4s timeout, abort/client guards, board_ambiguous (NFKC+lower), fallback/uncertain retry, prompt guards', async () => {
+  // Non-function client.decide and signal?.aborted guards
+  assert.deepEqual(await ask({ client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await ask({ client: { decide: null } }), { status: 'fallback', reason: 'not_configured' })
+  const preAborted = new AbortController(); preAborted.abort()
+  const abortCalls = []
+  assert.deepEqual(await ask({ client: fake('open_1', abortCalls), signal: preAborted.signal }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+  const midAbort = new AbortController()
+  assert.deepEqual(await ask({ client: { decide: async () => { midAbort.abort(); throw new Error('aborted') } }, signal: midAbort.signal }), { status: 'fallback', reason: 'aborted' })
+
+  // NFKC + lowercase duplicate board titles -> board_ambiguous
+  const dupBoards = [{ id: 'b-1', title: '물류 Board' }, { id: 'b-2', title: '물류 board' }, { id: 'b-3', title: 'ＡＢ' }, { id: 'b-4', title: 'ab' }]
+  const amb1 = await ask({ boards: dupBoards, currentBoardId: null, client: fake('open_1') })
+  assert.equal(amb1.status, 'none'); assert.equal(amb1.reason, 'board_ambiguous'); assert.ok(amb1.receipt)
+  const amb2 = await ask({ boards: dupBoards, currentBoardId: null, client: fake('open_3') })
+  assert.equal(amb2.status, 'none'); assert.equal(amb2.reason, 'board_ambiguous'); assert.ok(amb2.receipt)
+
+  // Default FOREGROUND_DECISION_TIMEOUT_MS + fallback/uncertain deletes seen to allow retry while none stays cached
+  const calls = []
+  const outcomes = [
+    () => { throw new Error('timeout') },
+    () => ({ answers: { board_open_pick: choice('open_1', 0.4) } }),
+    () => ({ answers: { board_open_pick: choice('open_1', 0.95) } }),
+    () => ({ answers: { board_open_pick: choice('none', 0.95) } }),
+  ]
+  const client = { decide: async req => { calls.push(req); return outcomes.shift()() } }
+  const talk = createBoardOpenTalk({ enabled: () => true, client })
+  const makeBody = runId => ({ message: '물류 Board 열어줘', clientThreadId: 'room-retry', boards: BOARDS, currentBoardId: 'b-memo', turn: { runId } })
+  assert.deepEqual(await talk.intent(makeBody('r1')), { status: 'none' }) // fallback -> seen deleted
+  assert.equal(calls[0].timeoutMs, FOREGROUND_DECISION_TIMEOUT_MS)
+  assert.deepEqual(await talk.intent(makeBody('r1')), { status: 'none' }) // uncertain -> seen deleted
+  assert.deepEqual(await talk.intent(makeBody('r1')), { status: 'open', boardId: 'b-logi', apply: true }) // retry succeeds
+  assert.equal(calls.length, 3)
+  assert.deepEqual(await talk.intent(makeBody('r2')), { status: 'none' }) // none is cached
+  assert.deepEqual(await talk.intent(makeBody('r2')), { status: 'none', apply: false })
+  assert.equal(calls.length, 4)
+
+  // Prompt covers pure/contrastive negation, quoting, and crosstalk
+  assert.match(OPEN_QUESTION, /contrastive negation/i)
+  assert.match(OPEN_QUESTION, /pure negations/i)
+  assert.match(OPEN_QUESTION, /quoting/i)
+  assert.match(OPEN_QUESTION, /undoing something else/i)
 })

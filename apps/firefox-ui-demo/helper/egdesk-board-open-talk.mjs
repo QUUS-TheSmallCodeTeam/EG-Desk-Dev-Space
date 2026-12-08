@@ -1,3 +1,4 @@
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
 // Opening a saved Board by talking (flag EGDESK_BOARD_OPEN_BY_TALK, default off; DM conversations only; round p lane BOARDOPEN).
@@ -16,10 +17,15 @@ export const OPEN_MAX_BOARDS = 40
 export const OPEN_TITLE_CHARS = 80
 export const OPEN_BACK = 'back'
 export const OPEN_NONE = 'none'
-export const OPEN_QUESTION = 'Does the Message ask the assistant to OPEN or SWITCH the screen to one of the listed saved Boards, that is, to go to that Board (answer open_N with that Board\'s number), or to go back to the Board that was in view before the last switch made this way (back)? Answer none when the Message is about anything else, including a question about a Board, work to do on a Board, putting a card or this conversation into a Board, showing a card, creating, renaming, closing or deleting a Board, and when it does not make clear which listed Board it means. Boards and what is in view are given only so you know what exists.'
+export const OPEN_QUESTION = 'Does the Message ask the assistant to OPEN or SWITCH the screen to one of the listed saved Boards, that is, to go to that Board (answer open_N with that Board\'s number; for contrastive negation such as "not A, open B", choose B), or to go back to the Board that was in view before the last switch made this way (back)? Answer none when the Message is about anything else, including a question about a Board, work to do on a Board, running a task or command in a Board\'s project, putting a card or this conversation into a Board, showing a card, creating, renaming, closing or deleting a Board, pure negations asking NOT to open or switch a Board, quoting or mentioning such phrases without asking to open a Board, undoing something else (such as card layout, memos, or code edits), and when it does not make clear which listed Board it means. Boards and what is in view are given only so you know what exists.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, OPEN_TITLE_CHARS)
+const normalizedBoardTitle = title => String(title ?? '').normalize('NFKC').toLowerCase()
+const boardTitleAmbiguous = (boards, target) => {
+  const key = normalizedBoardTitle(target?.title)
+  return boards.filter(item => normalizedBoardTitle(item.title) === key).length > 1
+}
 
 /** The Boards that can be meant: [{ id, title }] with a valid id and a name, first OPEN_MAX_BOARDS, ids once. */
 export function openCandidates(boards) {
@@ -51,9 +57,9 @@ export function openInput({ message, boards, currentBoardId = null, prevBoardId 
 }
 
 const optionsFor = (boards, canBack) => [
-  ...boards.map((board, i) => ({ value: `open_${i + 1}`, description: `The Message asks to open or switch to Board ${i + 1}.` })),
-  ...(canBack ? [{ value: OPEN_BACK, description: 'The Message asks to go back to the Board that was in view before the last switch made by talk.' }] : []),
-  { value: OPEN_NONE, description: 'The Message asks to open no listed Board.' },
+  ...boards.map((board, i) => ({ value: `open_${i + 1}`, description: `The Message asks to open or switch to Board ${i + 1} (not a negated Board).` })),
+  ...(canBack ? [{ value: OPEN_BACK, description: 'The Message asks to go back to the Board that was in view before the last switch made by talk (not undoing card layout, memos, or code edits).' }] : []),
+  { value: OPEN_NONE, description: 'The Message asks to open no listed Board (including pure negations, quotes, running a project task, or undoing something else).' },
 ]
 
 /**
@@ -63,7 +69,8 @@ const optionsFor = (boards, canBack) => [
  * or a 'back' the facts do not allow.
  */
 export async function askBoardOpen({ message, boards: given, currentBoardId = null, last = null, client, thresholds: overrides, timeoutMs, signal } = {}) {
-  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
   const text = typeof message === 'string' ? message.trim() : ''
   const boards = openCandidates(given)
   const current = idOk(currentBoardId) ? currentBoardId : null
@@ -74,13 +81,14 @@ export async function askBoardOpen({ message, boards: given, currentBoardId = nu
   const thresholds = decisionThresholds(overrides)
   let result
   try { result = await client.decide({ input: openInput({ message: text, boards, currentBoardId: current, prevBoardId: canBack ? last.prevBoardId : null }), questions: [choiceQuestion('board_open_pick', OPEN_QUESTION, optionsFor(boards, canBack))], timeoutMs, signal }) }
-  catch { return { status: 'fallback', reason: 'unreachable' } }
+  catch { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' } }
   const read = readChoice(result?.answers, 'board_open_pick', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.board_open', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
   if (read.value === OPEN_BACK) return canBack ? { status: 'back', boardId: last.prevBoardId, prevBoardId: current, receipt } : { status: 'none', receipt }
   const picked = /^open_(\d{1,3})$/.exec(String(read.value))
   const board = picked ? boards[Number(picked[1]) - 1] : null
+  if (board && boardTitleAmbiguous(boards, board)) return { status: 'none', reason: 'board_ambiguous', receipt }
   if (!board || board.id === current) return { status: 'none', receipt }
   return { status: 'open', boardId: board.id, prevBoardId: current, receipt }
 }
@@ -89,7 +97,7 @@ export async function askBoardOpen({ message, boards: given, currentBoardId = nu
  * Once per turn: the first answer is applied by the screen, a repeat only says the same without applying. Nothing is stored on disk; only the last
  * switch of each conversation is kept in memory for the 3-turn 'back' (a bridge restart forgets it, then 'back' is simply not offered).
  */
-export function createBoardOpenTalk({ enabled = () => false, client, thresholds, log } = {}) {
+export function createBoardOpenTalk({ enabled = () => false, client, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
   const rooms = new Map() // room -> { turns, last: { boardId, prevBoardId, turn } | null }
   const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
@@ -102,18 +110,25 @@ export function createBoardOpenTalk({ enabled = () => false, client, thresholds,
     async intent(body) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
-      const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
+      const runId = idOk(body?.turn?.runId) ? body.turn.runId : null
       if (!room || !runId) return { status: 'none', reason: 'invalid_input' }
       const key = `${room}/${runId}`
       if (seen.has(key)) return { ...seen.get(key), apply: false }
-      keep(key, { status: 'none' }) // a second request of the same turn never asks again, whatever the first one answers
+      keep(key, { status: 'none' }) // in-flight guard while the first request is being answered
       const entry = roomOf(room)
-      entry.turns += 1
-      const last = entry.last ? { boardId: entry.last.boardId, prevBoardId: entry.last.prevBoardId, turnsSince: entry.turns - entry.last.turn } : null
-      const result = await askBoardOpen({ message: body.message, boards: body.boards, currentBoardId: body.currentBoardId, last, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const nextTurn = entry.turns + 1
+      const last = entry.last ? { boardId: entry.last.boardId, prevBoardId: entry.last.prevBoardId, turnsSince: nextTurn - entry.last.turn } : null
+      const result = await askBoardOpen({ message: body.message, boards: body.boards, currentBoardId: body.currentBoardId, last, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
-      if (pub.status !== 'open' && pub.status !== 'back') return { status: 'none' }
+      if (pub.status !== 'open' && pub.status !== 'back') {
+        if (pub.status === 'fallback' || pub.status === 'uncertain') { seen.delete(key); return { status: 'none' } }
+        entry.turns = nextTurn
+        const none = pub.reason === 'board_ambiguous' ? { status: 'none', reason: 'board_ambiguous' } : { status: 'none' }
+        keep(key, none)
+        return none
+      }
+      entry.turns = nextTurn
       entry.last = pub.status === 'back' ? null : { boardId: pub.boardId, prevBoardId: pub.prevBoardId, turn: entry.turns } // going back is not itself taken back
       const out = { status: pub.status, boardId: pub.boardId }
       keep(key, out)
