@@ -1835,6 +1835,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_CHAT_HEADER_SINGLE_LINE === 'on' ? { chatHeaderSingleLine: true } : {}),
         // Z-S10 (EGDESK_PLAN_SINGLE_APPROVAL, default off): collapses redundant 2-step plan approval into 1 explicit approval for unchanged safe plans while preserving all safety, prohibition, permission, and rejection gates.
         ...(process.env.EGDESK_PLAN_SINGLE_APPROVAL === 'on' ? { planSingleApproval: true } : {}),
+        // Z-S13 (EGDESK_TYPE_SCALE_INTEGER, default off): snaps half-pixel font sizes and typography tokens to integer px steps.
+        ...(process.env.EGDESK_TYPE_SCALE_INTEGER === 'on' ? { typeScaleInteger: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),
