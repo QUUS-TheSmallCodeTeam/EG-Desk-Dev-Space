@@ -140,7 +140,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, and Z-DESIGN-B4 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, and Z-DESIGN-V3 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -1847,8 +1847,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),
         // Z-S5 (EGDESK_CALM_CONTENT_SURFACE, Z-DESIGN-B4 default on; opt out with =off/0/false/no/disabled): removes residual backdrop-filter blur and frosted translucency on the open HUD drawer, modals, and content-layer panels.
         ...(isDefaultOnFlag(process.env.EGDESK_CALM_CONTENT_SURFACE) ? { calmContentSurface: true } : {}),
-        // Z-S7 (EGDESK_CHAT_HEADER_SINGLE_LINE, default off): simplifies Canvas Chat card dual header chrome into a single row while preserving Browser card 2-line (title + URL) header.
-        ...(process.env.EGDESK_CHAT_HEADER_SINGLE_LINE === 'on' ? { chatHeaderSingleLine: true } : {}),
+        // Z-S7 (EGDESK_CHAT_HEADER_SINGLE_LINE, Z-DESIGN-V3 default on; opt out with =off/0/false/no/disabled): simplifies Canvas Chat card dual header chrome into a single row while preserving Browser card 2-line (title + URL) header.
+        ...(isDefaultOnFlag(process.env.EGDESK_CHAT_HEADER_SINGLE_LINE) ? { chatHeaderSingleLine: true } : {}),
         // Z-S10 (EGDESK_PLAN_SINGLE_APPROVAL, default off): collapses redundant 2-step plan approval into 1 explicit approval for unchanged safe plans while preserving all safety, prohibition, permission, and rejection gates.
         ...(process.env.EGDESK_PLAN_SINGLE_APPROVAL === 'on' ? { planSingleApproval: true } : {}),
         // Z-S13 (EGDESK_TYPE_SCALE_INTEGER, Z-DESIGN-B4 default on; opt out with =off/0/false/no/disabled): snaps half-pixel font sizes and typography tokens to integer px steps.

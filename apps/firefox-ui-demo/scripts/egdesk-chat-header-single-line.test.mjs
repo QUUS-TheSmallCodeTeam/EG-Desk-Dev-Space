@@ -1,4 +1,4 @@
-// Z-S7 (Z-S1 G2-05) acceptance tests for EGDESK_CHAT_HEADER_SINGLE_LINE (default off):
+// Z-S7 (Z-S1 G2-05) acceptance tests for EGDESK_CHAT_HEADER_SINGLE_LINE (Z-DESIGN-V3 default on; opt out with =off/0/false/no/disabled):
 // Simplifies Canvas Chat card dual header chrome (traffic lights row + conversation head row)
 // into a single 40px row under :root.egd-design-virtual[data-egd-chat-header-single-line="1"],
 // leaving Browser card 2-line header (title + URL) untouched and documenting the P5/P7 exception.
@@ -111,9 +111,11 @@ function makeMockHarness({ lookOn = true } = {}) {
 }
 
 function evalBridgeCapability(envVal) {
-  const lineMatch = bridgeSrc.match(/\.\.\.\((process\.env\.EGDESK_CHAT_HEADER_SINGLE_LINE\s*===\s*'on'\s*\?\s*\{\s*chatHeaderSingleLine:\s*true\s*\}\s*:\s*\{\})\),/);
-  assert.ok(lineMatch, 'codex-bridge-server.mjs must expose chatHeaderSingleLine strictly behind EGDESK_CHAT_HEADER_SINGLE_LINE === \'on\'');
-  const caps = new Function('process', `return { ...(${lineMatch[1]}) };`)({
+  const helperDecl = bridgeSrc.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'codex-bridge-server.mjs must define isDefaultOnFlag');
+  const lineMatch = bridgeSrc.match(/\.\.\.\((isDefaultOnFlag\(process\.env\.EGDESK_CHAT_HEADER_SINGLE_LINE\)\s*\?\s*\{\s*chatHeaderSingleLine:\s*true\s*\}\s*:\s*\{\})\),/);
+  assert.ok(lineMatch, 'codex-bridge-server.mjs must expose chatHeaderSingleLine behind isDefaultOnFlag(process.env.EGDESK_CHAT_HEADER_SINGLE_LINE)');
+  const caps = new Function('process', `${helperDecl}; return { ...(${lineMatch[1]}) };`)({
     env: envVal === undefined ? {} : { EGDESK_CHAT_HEADER_SINGLE_LINE: envVal },
   });
   return caps;
@@ -140,13 +142,13 @@ function resolveFontPx(val, rootProps) {
   return pxMatch ? Number(pxMatch[1]) : null;
 }
 
-test('1. Default OFF (unset / off): capability absent, root attr absent, zero DOM writes, registered in BRIDGE_COMPOSITION', () => {
+test('1. Explicit opt-out OFF (=off/0/false/no/disabled): capability absent, root attr absent, zero DOM writes, registered in BRIDGE_COMPOSITION', () => {
   assert.ok(
     BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_CHAT_HEADER_SINGLE_LINE'),
     'EGDESK_CHAT_HEADER_SINGLE_LINE must be registered in BRIDGE_COMPOSITION.notReproduced.flags',
   );
 
-  for (const val of [undefined, '', 'off', 'false', '0', '1', 'true', 'ON']) {
+  for (const val of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
     const caps = evalBridgeCapability(val);
     assert.equal(Object.hasOwn(caps, 'chatHeaderSingleLine'), false, `OFF value ${String(val)} must not set chatHeaderSingleLine`);
     assert.equal(Boolean(caps.chatHeaderSingleLine), false, `OFF value ${String(val)} must keep chatHeaderSingleLine false`);
@@ -162,9 +164,11 @@ test('1. Default OFF (unset / off): capability absent, root attr absent, zero DO
   assert.deepEqual(h.writes, [], 'OFF path must perform zero DOM writes');
 });
 
-test('2. Flag ON (EGDESK_CHAT_HEADER_SINGLE_LINE=on): capability true, root attr=1 only with canonical virtual look, clean toggle-off', () => {
-  const caps = evalBridgeCapability('on');
-  assert.equal(caps.chatHeaderSingleLine, true);
+test('2. Flag ON (default unset & EGDESK_CHAT_HEADER_SINGLE_LINE=on): capability true, root attr=1 only with canonical virtual look, clean toggle-off', () => {
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+    const caps = evalBridgeCapability(onVal);
+    assert.equal(caps.chatHeaderSingleLine, true, `ON value ${String(onVal)} must expose chatHeaderSingleLine: true`);
+  }
 
   let pos = 0;
   let sites = 0;
@@ -308,7 +312,7 @@ test('3. CSS block strictly scoped inside EGD-DESIGN-VIRTUAL, single-line layout
   }
 });
 
-test('4. Philosophy doc P5 documents Browser card 2-line URL exception (P7) and EGDESK_CHAT_HEADER_SINGLE_LINE default-off flag', () => {
+test('4. Philosophy doc P5 documents Browser card 2-line URL exception (P7) and EGDESK_CHAT_HEADER_SINGLE_LINE default-on flag with opt-out', () => {
   const p5Start = philosophySrc.indexOf('### P5.');
   const p6Start = philosophySrc.indexOf('### P6.');
   assert.ok(p5Start >= 0 && p6Start > p5Start, 'P5 and P6 sections must exist in EGDESK_UIUX_PHILOSOPHY.md');
@@ -317,7 +321,8 @@ test('4. Philosophy doc P5 documents Browser card 2-line URL exception (P7) and 
   assert.match(p5Section, /도메인.*보안|P7/, 'P5 must cite domain/security (P7) rationale for Browser card 2-line header');
   assert.match(p5Section, /제목\+URL 2줄|2줄/, 'P5 must allow 2 lines (title + URL) for Browser cards');
   assert.match(p5Section, /EGDESK_CHAT_HEADER_SINGLE_LINE/, 'P5 must reference EGDESK_CHAT_HEADER_SINGLE_LINE');
-  assert.match(p5Section, /기본 꺼짐/, 'P5 must note EGDESK_CHAT_HEADER_SINGLE_LINE is default off');
+  assert.match(p5Section, /기본 켬/, 'P5 must note EGDESK_CHAT_HEADER_SINGLE_LINE is default on');
+  assert.match(p5Section, /off.*끄기|끄기 지원/, 'P5 must note EGDESK_CHAT_HEADER_SINGLE_LINE supports explicit opt-out');
 });
 
 // Compute CSS Selectors Level 4 specificity [idCount, classAttrPseudoCount, typeCount]

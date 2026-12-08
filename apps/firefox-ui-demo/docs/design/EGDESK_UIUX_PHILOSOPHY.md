@@ -86,7 +86,7 @@ P1~P9는 기본, P10~P14는 시각적 상호작용, P15~P16은 기억과 온톨�
 ### P5. 내용이 주인공이고 크롬은 물러난다 (단 hover-only 남용 금지)
 - 화면에서 뜻하는 것: 제목, 본문, 웹페이지가 가장 크고 선명하다. 모든 컨트롤을 같은 중요도로 늘어놓지 않는다. 쉬는 카드의 크롬은 옅어지고, 중복 컨트롤은 한쪽만 남긴다. 구조는 보이는 게 아니라 느껴져야 한다(테두리와 구분선 수를 줄이고 대비를 낮춘다). 단 크롬을 전부 hover에서만 보이게 하지 않는다. 컨트롤 자리는 고정해 두고 불투명도만 바꾼다. 레이아웃이 움직이면 불안정하다.
 - 하지 마라(모양 규칙, 2026-12-02): 캡슐과 테두리 상자는 누를 수 있는 것과 실제 상태에만 쓴다. 누를 수 없는 라벨은 상자가 아니라 글자 굵기와 색으로 구분한다. 출처: gemini-frontend-design 검토(`docs/references/reference-adoption-map.md` 2026-12-02 절).
-- 카드 머리 1줄화 예외(2026-12-08): 단, 브라우저 카드는 도메인·보안 확인(P7)을 위해 제목+URL 2줄을 예외 허용하며 대화 카드 1줄화는 `EGDESK_CHAT_HEADER_SINGLE_LINE`(기본 꺼짐) 뒤 구현한다.
+- 카드 머리 1줄화 예외(2026-12-08, `Z-DESIGN-V3` 기본 켬 승격): 단, 브라우저 카드는 도메인·보안 확인(P7)을 위해 제목+URL 2줄을 예외 허용하며 대화 카드 1줄화는 `EGDESK_CHAT_HEADER_SINGLE_LINE`(기본 켬, `off`/`0`/`false`/`no`/`disabled` 끄기 지원)으로 적용한다.
 - 근거: G L36-37 "quiet 32px secondary strip", G L143 "Do not make every control look equally important.". VP L54 "four quiet rings". Linear(2026-03-12) https://linear.app/now/behind-the-latest-design-refresh : "얻지 않은 주목을 다투지 마라", 구조는 느껴지게. Figma UI3(2024-06-26) https://www.figma.com/blog/behind-our-redesign-ui3 : hover 전용 극단 미니멀은 불안정해 폐기. Dia(2025-06-17) https://browsercompany.substack.com/p/the-strategy-behind-dias-design : 의도가 보일 때만 아이콘, 한 작업에 한 길. IDEO(2025-10-21) https://edges.ideo.com/posts/the-ambient-revolution-why-calm-technology-matters-more-in-the-age-of-ai : calm은 invisible이 아니다.
 
 ### P6. 카드는 공간의 물체다 (내용 층 유리 금지, 깊이는 위계에만)
@@ -243,7 +243,7 @@ P2는 "영수증을 남기고 말로 고친다"까지 말한다. 무엇을 기�
 | 3 | 채팅 머리 "AI 설정" 칩과 패널, 방 목록 엔진 배지(P1, P5) | 기본값 자동, 바꿀 때만 메뉴. "더 꼼꼼하게"를 말로 받아 올리고 한 줄 기록. 배지는 중복이라 제거 | B |
 | 4 | "실행 프로젝트" 줄(P1, P3) | Board 상속으로 정해지면 숨김, 모호할 때만 Agent 질문(실행 권한 범위라 질문 자체는 남김) | B |
 | 5 | MemBrain "확인/닫기/되돌리기/공통으로 올리기" 칩(P2) | 닫기 칩 제거, 기록은 영수증+대화 정정으로. 기억 승인이 필요한 경우만 답변 끝 질문. 되돌리기는 유지 | B |
-| 6 | 카드 머리 2단과 상시 칩(신호등, 핸들, 소속, 절차, 분할, 더보기, 칩 3개)(P5) | 칩 색 배경 제거와 크기 한 단계 축소는 [A]. 쉬는 카드의 크롬 옅게는 [A]. 자리 고정+hover 때 불투명도는 [B]. 에이전트 정체성 칩 3개는 흐린 텍스트 1개로 통합. 캔버스 대화 카드 1줄 40px 머리글 통일은 `Z-S7`(`6ae63bd3`)·`Z-S7-fix`(`8ee2b013`)로 `EGDESK_CHAT_HEADER_SINGLE_LINE`(기본 꺼짐) 뒤 구현 완료(`Main-z-final-5-qa` ON/OFF 통과, 활성/비활성 카드 비차폐·겹침 0px 확인; 브라우저 카드 2줄 예외는 P5/P7 유지). 기본 켬 승격과 잔여 칩 통합은 후속 과제 | A와 B |
+| 6 | 카드 머리 2단과 상시 칩(신호등, 핸들, 소속, 절차, 분할, 더보기, 칩 3개)(P5) | 칩 색 배경 제거와 크기 한 단계 축소는 [A]. 쉬는 카드의 크롬 옅게는 [A]. 자리 고정+hover 때 불투명도는 [B]. 에이전트 정체성 칩 3개는 흐린 텍스트 1개로 통합. 캔버스 대화 카드 1줄 40px 머리글 통일은 `Z-S7`(`6ae63bd3`)·`Z-S7-fix`(`8ee2b013`)로 구현하고 `Z-DESIGN-V3-PROMOTE`에서 `EGDESK_CHAT_HEADER_SINGLE_LINE` 기본 켬(`off`/`0`/`false`/`no`/`disabled` 끄기 지원)으로 승격 완료(`Main-z-final-17` 실화면 395px 폭 잘림 0건 + 헤드리스 Gecko 360px/410px 검증 통과; 브라우저 카드 2줄 예외는 P5/P7 유지). 잔여 칩 통합은 후속 과제 | A와 B |
 | 7 | 브라우저 카드 주소줄 전체 상시, 웹페이지와 경계 약함(P5, P6) | 포커스 카드만 대비와 그림자를 올리고 나머지는 가라앉힘(A). URL 한 줄만 상시, 나머지는 URL 영역 hover(B) | A와 B |
 | 8 | 상단 바 단추 줄과 새로고침 아이콘 중복, 하단 도구, 왼쪽 레일 상시 라벨(P5) | W5(`ambientDeskChrome`, D1 `46b39868`)와 W14(`focusViewQuietChrome`, D3 `d3b03d85`) 기본 켬으로 크롬 물러남·집중 보기 숨김 반영 완료(경고 시 링 알약 등 사실 표시는 유지). 남은 잔여 중복 정리만 후속 확인 | A와 B |
 | 9 | "자료 추천을 불러오지 못했어요 ... 닫기" 안내줄(P3, P7) | 조용히 재시도. 결과에 영향이 있을 때만 Agent가 한 번 질문. 사실 표시 자체는 유지. `Z-S9`(`1a9e7741`, `EGDESK_QUIET_SUGGEST_RETRY` 기본 꺼짐)로 자료 추천 1회 조용 재시도 및 실패 안내줄 억제(입력·스레드 전환·언로드 시 즉시 취소) 구현 완료(`Main-z-final-5-qa` ON/OFF 통과). 기본 켬 승격은 후속 결정 대기 | B |
@@ -467,6 +467,7 @@ Desk 원칙 1 재측정(16:08): 재시작 전후 카드 21장의 월드 좌표�
 | 정수 글자 크기 스케일(V5/P13) | `Z-S13`, `Z-DESIGN-B4-PROMOTE` | `EGDESK_TYPE_SCALE_INTEGER`(`typeScaleInteger`) 기본 켬 승격(42곳 반픽셀 -> 정수 스케일 스냅, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | `Main-z-final-6` 실창 확인 통과 |
 | 내용 층 블러 제거(G1-01/P6) | `Z-S5`(`d56b8594`), `Z-DESIGN-B4-PROMOTE` | `EGDESK_CALM_CONTENT_SURFACE`(`calmContentSurface`) 기본 켬 승격(열린 HUD·모달·팝업 잔여 `backdrop-filter` 제거 및 불투명 시맨틱 토큰 적용, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | `Main-z-final-2-qa` ON/OFF 통과 |
 | 강조색 역할 규율(V6/P13) | `W18`, `Z-DESIGN-B4-PROMOTE` | `EGDESK_ACCENT_ROLE_DISCIPLINE`(`accentRoleDiscipline`) 기본 켬 승격(상단 저장 버튼·검색 팝업·메모 강조색 남용 해소, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | 실창 QA 통과 |
+| 대화 카드 1줄 머리글(G2-05/P5) | `Z-S7`(`6ae63bd3`), `Z-S7-fix`(`8ee2b013`), `Z-DESIGN-V3-PROMOTE` | `EGDESK_CHAT_HEADER_SINGLE_LINE`(`chatHeaderSingleLine`) 기본 켬 승격(캔버스 대화 카드 1줄 40px 머리글 통일, 브라우저 카드 2줄 예외는 P5/P7 유지, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | `Main-z-final-17` 실화면 육안 검수(395px 폭 잘림 0건) + 헤드리스 Gecko(360px/410px) 통과 |
 
 ##### 기본 꺼짐 플래그 뒤 구현 완료 (독립 검토·실창 QA 통과)
 
@@ -474,7 +475,6 @@ Desk 원칙 1 재측정(16:08): 재시작 전후 카드 21장의 월드 좌표�
 |---|---|---|---|---|
 | G2-10 / P12 | `Z-S4`(`5c7542d7`) | `EGDESK_TALK_UNDO_LAYOUT` | 수동 카드 이동·크기 조절 배치 이력(`canvasLayoutHistory`)을 대화 `"undo_layout"`/`"redo_layout"` 결정 경로에 연결 | `Main-z-final-2-qa` ON/OFF 통과 |
 | G2-14 / P16·V15 | `Z-S6`(`79f68708`) | `EGDESK_MULTI_AGENT_CONFLICT` | 다중 Agent 동일 카드 충돌 배지 및 대기 대상 한 줄(쉴 때 비노출) | `Main-z-final-2-qa` ON/OFF 통과 |
-| G2-05 / P5·`(d)` 6번 | `Z-S7`(`6ae63bd3`) + `Z-S7-fix`(`8ee2b013`) | `EGDESK_CHAT_HEADER_SINGLE_LINE` | 캔버스 대화 카드 1줄 40px 머리글 통일(브라우저 카드 2줄 예외는 P5/P7 유지) | `Main-z-final-5-qa` ON/OFF 통과(활성/비활성 카드 비차폐·겹침 0px 확인) |
 | G2-13 / V2·P10·P15 | `Z-S8`(`7bd35ade`) | `EGDESK_RECEIPT_CARD_JUMP` | 영수증·기억 근거 줄 클릭으로 일반 카드(`browser`/`file`/`memo`/`terminal`) 이동 | `Main-z-final-5-qa` ON/OFF 통과 |
 | G2-03 / P3·`(d)` 9번 | `Z-S9`(`1a9e7741`) | `EGDESK_QUIET_SUGGEST_RETRY` | 자료 추천 1회 조용 재시도 및 실패 안내줄 억제(입력·스레드 전환·언로드 시 즉시 취소) | `Main-z-final-5-qa` ON/OFF 통과 |
 | G2-03 / P3·`(d)` 10번 | `Z-S10`(`80547ca2`) | `EGDESK_PLAN_SINGLE_APPROVAL` | 계획 1회 승인(SHA-256 지문+버전+`planId` 일치 검증, P4·금지·파괴적·외부전송·결제 게이트 유지) | `Main-z-final-5-qa` ON/OFF 통과 |
