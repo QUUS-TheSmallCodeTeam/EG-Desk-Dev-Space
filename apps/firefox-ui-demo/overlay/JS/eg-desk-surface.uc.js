@@ -6392,6 +6392,44 @@
     return planSingleApprovalStore().consumeApproval(entry, { enabled: true, context });
   }
   // EGD-DESIGN-V9-PLANSINGLEAPPROVAL-JS-END
+  // EGD-DESIGN-V9-TYPESCALEINTEGER-JS-BEGIN (round z+ Z-S13, G1-03/G2-11/V5; flag EGDESK_TYPE_SCALE_INTEGER, capability typeScaleInteger, default off):
+  // Toggles document.documentElement class 'egd-type-scale-integer' when bridge capabilities.typeScaleInteger === true
+  // (synced into state.codex.typeScaleInteger). Flag off: no state key and zero DOM writes on initial off state.
+  const TYPE_SCALE_INTEGER_ROOT_CLASS = 'egd-type-scale-integer';
+  let typeScaleIntegerCap = false;
+  let typeScaleIntegerEverActive = false;
+
+  function syncTypeScaleIntegerRootClass(nextOn) {
+    const active = typeof nextOn === 'boolean' ? nextOn : state.codex?.typeScaleInteger === true;
+    const root = document?.documentElement;
+    const classList = root?.classList;
+    if (!classList) return active;
+    try {
+      if (active) {
+        typeScaleIntegerEverActive = true;
+        if (!classList.contains?.(TYPE_SCALE_INTEGER_ROOT_CLASS)) {
+          classList.add(TYPE_SCALE_INTEGER_ROOT_CLASS);
+        }
+      } else {
+        if (classList.contains?.(TYPE_SCALE_INTEGER_ROOT_CLASS)) {
+          classList.remove(TYPE_SCALE_INTEGER_ROOT_CLASS);
+        }
+        typeScaleIntegerEverActive = false;
+      }
+    } catch { /* display only */ }
+    return active;
+  }
+
+  function bridgeTypeScaleIntegerField(bridgeState) {
+    const on = bridgeState?.capabilities?.typeScaleInteger === true;
+    const prev = typeScaleIntegerCap;
+    typeScaleIntegerCap = on;
+    if (on || prev || typeScaleIntegerEverActive || document?.documentElement?.classList?.contains?.(TYPE_SCALE_INTEGER_ROOT_CLASS)) {
+      syncTypeScaleIntegerRootClass(on);
+    }
+    return on || state.codex?.typeScaleInteger !== undefined ? { typeScaleInteger: on } : {};
+  }
+  // EGD-DESIGN-V9-TYPESCALEINTEGER-JS-END
   // EGD-DESIGN-V9-MBFAIL-JS-BEGIN
   function bridgeMembrainFailLineField(bridgeState) {
     const on = bridgeState?.capabilities?.membrainFailLine === true;
@@ -33696,6 +33734,7 @@
           ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
           ...(typeof bridgeChatHeaderSingleLineField === 'function' ? bridgeChatHeaderSingleLineField(bridgeState) : {}), // EGDESK_CHAT_HEADER_SINGLE_LINE (default off): no key
           ...(typeof bridgePlanSingleApprovalField === 'function' ? bridgePlanSingleApprovalField(bridgeState) : {}), // EGDESK_PLAN_SINGLE_APPROVAL (default off): no key
+          ...(typeof bridgeTypeScaleIntegerField === 'function' ? bridgeTypeScaleIntegerField(bridgeState) : {}), // EGDESK_TYPE_SCALE_INTEGER (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
@@ -36353,6 +36392,7 @@
           ...(typeof bridgeCalmContentSurfaceField === 'function' ? bridgeCalmContentSurfaceField(bridgeState) : {}), // EGDESK_CALM_CONTENT_SURFACE (default off): no key
           ...(typeof bridgeChatHeaderSingleLineField === 'function' ? bridgeChatHeaderSingleLineField(bridgeState) : {}), // EGDESK_CHAT_HEADER_SINGLE_LINE (default off): no key
           ...(typeof bridgePlanSingleApprovalField === 'function' ? bridgePlanSingleApprovalField(bridgeState) : {}), // EGDESK_PLAN_SINGLE_APPROVAL (default off): no key
+          ...(typeof bridgeTypeScaleIntegerField === 'function' ? bridgeTypeScaleIntegerField(bridgeState) : {}), // EGDESK_TYPE_SCALE_INTEGER (default off): no key
           ...(typeof bridgeEngineWaitField === 'function' ? bridgeEngineWaitField(bridgeState) : {}),
           ...(typeof bridgeLongWaitField === 'function' ? bridgeLongWaitField(bridgeState) : {}), // EGDESK_LONG_WAIT_LINE (default off): no key
           ...(typeof bridgeMemoByTalkField === 'function' ? bridgeMemoByTalkField(bridgeState) : {}), // EGDESK_MEMO_BY_TALK (default off): no key
