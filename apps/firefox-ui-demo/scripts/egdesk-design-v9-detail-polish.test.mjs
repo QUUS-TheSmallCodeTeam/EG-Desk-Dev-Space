@@ -1,6 +1,6 @@
 // Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS detail polish invariants:
 // Verifies the seven V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
-// CHATHEADERCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2) inside EGD-DESIGN-VIRTUAL, all eight
+// HUDCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2) inside EGD-DESIGN-VIRTUAL, all eight
 // virtual-look invariants, WCAG contrast ratios in light and dark schemes, high-contrast
 // twin rules, and zero off-path CSS mutations.
 import test from 'node:test';
@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const PREV_END = '/* EGD-DESIGN-V9-V3DURCLEANUP-END */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const V1_BLOCK_NAMES = ['MEMOPOLISH', 'RAILCRAFT', 'SETTINGSUI', 'CHROMECRAFT'];
-const V2_BLOCK_NAMES = ['CHATHEADERCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
+const V2_BLOCK_NAMES = ['HUDCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
 const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
@@ -575,8 +575,8 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1 and V2
   }
 });
 
-test('9. V9-CHATHEADERCRAFT prevents Korean label clipping in 410px single-line chat headers with 0px overflow and HC parity', () => {
-  const rules = readCssRules(extractV9Block('CHATHEADERCRAFT').text);
+test('9. V9-HUDCRAFT prevents Korean label clipping in 410px single-line chat headers with 0px overflow and HC parity', () => {
+  const rules = readCssRules(extractV9Block('HUDCRAFT').text);
   const plain = rules.filter((r) => r.media.length === 0);
   const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
   const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
