@@ -81,6 +81,13 @@ function build({ entryMode, hang = false, withClient = true, outcomes = null, fa
         return { ok: true, text: async () => JSON.stringify({ answers: entryWire(wire.questions, { web: /세금계산서|두 번째/.test(msg) ? 0.95 : 0.05 }) }) } // c20: the entry predicates
       }
       if (q0.name === 'task_resume') return { ok: true, text: async () => JSON.stringify({ answers: [choice('task_resume', 'resume_task', 0.95)] }) }
+      if (q0.name === 'browser_requested_motion') return { ok: true, text: async () => JSON.stringify({ answers: [choice('browser_requested_motion', 'none', 0.95)] }) }
+      if (q0.name === 'browser_choice_reply') {
+        const reply = /Person's reply:\n([\s\S]*)$/.exec(evidence)?.[1]?.trim() ?? ''
+        const pickVal = /두\s?번째|2번|둘째/.test(reply) ? 'option_2' : /첫\s?번째|1번|첫째/.test(reply) ? 'option_1' : 'none'
+        const value = q0.choices.some(c => c.value === pickVal) ? pickVal : 'none'
+        return { ok: true, text: async () => JSON.stringify({ answers: [choice('browser_choice_reply', value, 0.95)] }) }
+      }
       const url = /URL: (\S+)/.exec(evidence)?.[1], ctx = /Context the user gave in the chat \(not page text\):\n([\s\S]*?)\n\n/.exec(evidence)?.[1] ?? ''
       let next, goalMet = 0
       if (/\/download\//.test(url)) { next = 'goal_met'; goalMet = 0.95 }
@@ -177,7 +184,7 @@ test('C9 on: pre-turn quiet binding, objective loop first, closed note only in t
   const start = w.h.calls.find(c => c.method === 'thread/start').params
   // order: bind (pre-turn), entry decision, one objective step, only then the native turn
   const order = w.timeline.filter(x => /^(ui:bind|decide:|native:turn\/start)/.test(x))
-  assert.deepEqual(order, ['ui:bind', 'decide:browser_entry', 'decide:next_step', 'native:turn/start'])
+  assert.deepEqual(order, ['ui:bind', 'decide:browser_entry', 'decide:browser_requested_motion', 'decide:next_step', 'native:turn/start'])
   assert.equal(w.uiKinds.filter(k => k.kind === 'bind').length, 1, 'one bind: the single-use selection is not bound twice')
   assert.deepEqual(w.acts, [], 'asking the user needs no action')
   // the only difference to the off-mode input: one application key carrying the closed note
@@ -295,7 +302,7 @@ test('C10 end to end: advisory records only; month 1 asks and persists the outco
   assert.deepEqual([note2.status, note2.code], ['done', undefined])
   assert.deepEqual(w2.acts.map(x => [x.type, x.url]), [['navigate', `${O}/biz/2`], ['navigate', `${O}/download/2.pdf`]])
   // c16: on /invoices the recorded choice is taken by code; that request asks the page-state predicates and goal_met, never "which" (4 requests, as before)
-  assert.deepEqual(w2.decisions.reduce((m, d) => (m[d.q] = (m[d.q] || 0) + 1, m), {}), { browser_entry: 1, ps_sign_in: 1, next_step: 2 })
+  assert.deepEqual(w2.decisions.reduce((m, d) => (m[d.q] = (m[d.q] || 0) + 1, m), {}), { browser_entry: 1, browser_requested_motion: 1, ps_sign_in: 1, next_step: 2 })
   assert.equal(w2.acts.filter(x => x.type === 'fill' || x.ref === 's1').length, 0)
   assert.ok(m2.log.length >= 1, 'the general memory feature ran its own Decisions calls')
   await new Promise(resolve => setTimeout(resolve, 50))
@@ -387,7 +394,7 @@ test('C14 turn memory on + onePacket + at-page: the browser hook still gets last
   // the general turn-memory packet and the one-packet merge are for ordinary turns: a bounded browser turn gets neither
   assert.deepEqual(Object.keys(turn.additionalContext).filter(k => /memory|decision|context/i.test(k)), [])
   // c16: on /invoices the recorded choice is taken by code; that request asks the page-state predicates and goal_met, never "which" (4 requests, as before)
-  assert.deepEqual(w2.decisions.reduce((m, d) => (m[d.q] = (m[d.q] || 0) + 1, m), {}), { browser_entry: 1, ps_sign_in: 1, next_step: 2 })
+  assert.deepEqual(w2.decisions.reduce((m, d) => (m[d.q] = (m[d.q] || 0) + 1, m), {}), { browser_entry: 1, browser_requested_motion: 1, ps_sign_in: 1, next_step: 2 })
 })
 
 test('quiet entry flushes request-scoped closed steps before adoption, without a UI channel', async t => {
