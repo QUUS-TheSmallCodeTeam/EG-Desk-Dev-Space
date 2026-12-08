@@ -1,4 +1,4 @@
-// W18 (flag EGDESK_ACCENT_ROLE_DISCIPLINE, capability accentRoleDiscipline, default off):
+// W18 (flag EGDESK_ACCENT_ROLE_DISCIPLINE, capability accentRoleDiscipline, default on with =off/0/false/no/disabled opt-out):
 // Reserves --egd-primary strictly for selection and keyboard focus across three remaining
 // accent-mixed surfaces from V2 section 2 #4:
 //   1) Search popup (#egd-rail-search-results): Board/Canvas/File/Agent type badges, current chip, hover.
@@ -221,12 +221,26 @@ function makeHarness(src, { lookOn = true, buttons = [] } = {}) {
 // ---------------------------------------------------------------------------------------------------------------------
 // 1. Flag registration, V9 hook scope, fixed first lines, and single copy constant
 // ---------------------------------------------------------------------------------------------------------------------
-test('flag registration: BRIDGE_COMPOSITION lists EGDESK_ACCENT_ROLE_DISCIPLINE and bridge exposes default-off conditional spread', () => {
+test('flag registration: BRIDGE_COMPOSITION lists EGDESK_ACCENT_ROLE_DISCIPLINE and bridge exposes isDefaultOnFlag conditional spread with opt-out', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_ACCENT_ROLE_DISCIPLINE'));
   assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === 'EGDESK_ACCENT_ROLE_DISCIPLINE').length, 1);
   const bridge = workingText(BRIDGE_REL);
-  assert.match(bridge, /^ {8}\.\.\.\(process\.env\.EGDESK_ACCENT_ROLE_DISCIPLINE === 'on' \? \{ accentRoleDiscipline: true \} : \{\}\),$/m);
+  assert.match(bridge, /^ {8}\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_ACCENT_ROLE_DISCIPLINE\) \? \{ accentRoleDiscipline: true \} : \{\}\),$/m);
   assert.equal((bridge.match(/EGDESK_ACCENT_ROLE_DISCIPLINE/g) || []).length, 2, 'comment + condition only');
+  const helperDecl = bridge.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'isDefaultOnFlag helper must exist');
+  const spread = '...(isDefaultOnFlag(process.env.EGDESK_ACCENT_ROLE_DISCIPLINE) ? { accentRoleDiscipline: true } : {})';
+  const evalCap = envVal => new Function('process', `${helperDecl}; return { ${spread} };`)({
+    env: envVal === undefined ? {} : { EGDESK_ACCENT_ROLE_DISCIPLINE: envVal },
+  });
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+    assert.deepEqual(evalCap(onVal), { accentRoleDiscipline: true }, `ON value ${String(onVal)} enables accentRoleDiscipline`);
+  }
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
+    const caps = evalCap(offVal);
+    assert.deepEqual(caps, {}, `opt-out value ${offVal} must omit accentRoleDiscipline`);
+    assert.equal(Object.hasOwn(caps, 'accentRoleDiscipline'), false);
+  }
 });
 
 test('V9 hook scope, fixed first lines, designVirtualWatch look check, and single copy constant', () => {

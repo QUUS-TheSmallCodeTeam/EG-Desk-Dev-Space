@@ -1,7 +1,7 @@
 // D2: default-on promotion for S11 (EGDESK_PROGRESSIVE_DISCLOSURE), W6 (EGDESK_ZOOM_CONTENT_LANDMARKS),
 // and S10 Stage-1 base engine (EGDESK_ENGINE_ANTIGRAVITY) with explicit =off/0/false opt-out,
-// strict default-off preservation for S10 Stage-2 (RESUME, MCP, MCP_LIVE) and W7/W8/W11/W12/W13/W16/W18/zoomRailCardClearance
-// (W9, W10, W14, W15 promoted in D3), and preservation of D1 (W1..W5) default-on flags.
+// strict default-off preservation for S10 Stage-2 (RESUME, MCP, MCP_LIVE) and W7/W8/W11/W12/W13/W16/zoomRailCardClearance
+// (W9, W10, W14, W15 promoted in D3; W18 promoted in Z-DESIGN-B4), and preservation of D1 (W1..W5) default-on flags.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -46,7 +46,6 @@ const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W12', flag: 'EGDESK_FIRST_RUN_CALM_ONBOARDING', cap: 'firstRunCalmOnboarding' },
   { wave: 'W13', flag: 'EGDESK_CHAT_FIRST_COMPOSER', cap: 'chatFirstComposer' },
   { wave: 'W16', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
-  { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
   { wave: 'W8B', flag: 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', cap: 'zoomRailCardClearance' },
 ]);
 
@@ -164,7 +163,7 @@ test('D2: S10 Stage-1 (EGDESK_ENGINE_ANTIGRAVITY) defaults ON with =off/0/false 
   }
 });
 
-test('D2+D3 boundary: W7, W8, W11, W12, W13, W16, W18, and zoomRailCardClearance strictly remain default-off', () => {
+test('D2+D3+B4 boundary: W7, W8, W11, W12, W13, W16, and zoomRailCardClearance strictly remain default-off', () => {
   for (const { wave, flag, cap } of MUST_STAY_DEFAULT_OFF_CAPS) {
     assert.deepEqual(evalCapabilitySpread(flag, cap, {}), {}, `${wave} ${flag} must stay default-off`);
     assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: '1' }), {}, `${wave} ${flag}=1 must stay off`);

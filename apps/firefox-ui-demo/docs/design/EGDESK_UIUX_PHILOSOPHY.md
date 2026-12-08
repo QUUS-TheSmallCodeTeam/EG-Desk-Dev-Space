@@ -311,7 +311,7 @@ Main이 기존 플래그 60개와 새 플래그를 켠 격리 창에서 확인�
 | REOPEN (13), REOPEN2 | 빨간 점이나 Dock에서 닫은 마지막 카드는 Cmd+Shift+T 또는 Dock 옆에 8초간 뜨는 아이콘으로 다시 열리며, 자리·크기·내용이 그대로이고 고리가 한 번 생긴다. | Desk, P10, P13 | 16:45 확인. 두 줄 메모가 같은 id·자리·크기·글로 돌아왔고 사용한 아이콘은 사라짐. 17:10 칩이 사라진 뒤 Cmd+Shift+T를 누르자 메모가 같은 자리와 글로 돌아옴. 17:14 Dock의 ‘선택한 창 닫기’ 뒤 칩으로 메모 복원. 17:51 REOPEN2 확인: Chat 카드의 빨간 점을 누르고 2.8초 뒤 칩을 한 번 누르자 같은 카드가 제자리로 돌아옴. 보내지 않은 초안이 남았고 연결된 메모의 대상도 ‘대상 없음’에서 ‘Codex 149’로 돌아옴 | `EGDESK_REOPEN_CLOSED` |
 | MBFAIL (16) | 자동 기록 작업이 실패하면 그 답 아래에 조용한 한 줄 “기억하려 했지만 남기지 못했어요”가 생긴다(승인 대기). 개발 로그(EGDESK_TALK_JUDGMENT_LOG)에는 실패 이유와 세부 검사 이름이 한 줄로 남는다. | P7, P15 | 18:12 확인. 계획 문장이 실패하며 줄이 떴고 로그는 reason=engine_draft_rejected, detail=components_empty였다. 계획 기록 실패의 원인이 이것으로 드러났다 | EGDESK_MEMBRAIN_FAIL_LINE |
 | PLANPARTS (17) | 부품이 없는 새 계획(교육, 회식, 조사 같은 일)도 기록된다. 현재 상태와 사실 기록은 그대로다(기본 꺼짐 시 미적용, `EGDESK_MEMBRAIN_PLAN_NO_PARTS=on`으로 구현 완료). | P15 | 18:22 확인. “다음 주 목요일에 물류팀 안전 교육을 해.” 뒤 “온톨로지에 기록했어요: 물류팀 안전 교육 · 미래”. 18:25 MBUNSURE의 ‘기록하기’도 이 플래그와 함께 “물류팀 회식 · 미래”로 기록됐다(불확실 판정은 시험 사본의 기준 변경으로만 재현) | `EGDESK_MEMBRAIN_PLAN_NO_PARTS` |
-| BOARDOPENICON (18) | 상단의 ‘저장된 Board 열기’가 되감기 화살표 대신 열린 폴더로 보인다. 되감기 화살표는 시계 바늘이 있는 ‘복구 기록’만 뜻한다. | P13 | 18:37 확인. 단추 위치, 동작, 이름은 그대로 | EGDESK_BOARD_OPEN_ICON |
+| BOARDOPENICON (18) | 상단의 ‘저장된 Board 열기’가 되감기 화살표 대신 열린 폴더로 보인다. 되감기 화살표는 시계 바늘이 있는 ‘복구 기록’만 뜻한다. | P13 | 18:37 확인. 단추 위치, 동작, 이름은 그대로 | `EGDESK_BOARD_OPEN_ICON` (`Z-DESIGN-B4` 기본 켬 승격, `=off` 끄기 지원) |
 | MENUVIEW (19) | 카드 안의 메뉴(Board Thread의 Agent 초대와 멤버, 대화방, 메시지, Board 연결, 엔진 설정, Agent 프로필, 설정 계정 메뉴)가 누른 자리 곁에 열린다. | P7, P8 | 18:38 발견: ‘초대’를 누르면 메뉴가 화면 밖(x=2007, y=3044)에 열렸다(11-14부터, 카메라 변환 안의 position: fixed). 18:49 확인: 메뉴가 단추 아래(600,352)에 7개 항목과 함께 보였다 | EGDESK_MENU_IN_VIEW |
 
 채팅 엔진 모델(주인 요청 18:0x, “이지데스크 안에 채팅도 코덱스 6.2 아스트라로”): EG-Desk 채팅 엔진은 EGDESK_CODEX_MODEL로 정한다. 개인 플래그 파일이 점이 든 값을 버려서 모델 이름(gpt-6.2-astra)을 받도록 고쳤다(0ad216e7). 시험 사본에서 파일에만 적고 재시작하니 엔진 상태가 verified, 설정·실제 모델 모두 gpt-6.2-astra, 추론 깊이는 상속값 ultra였다. 간단한 질문 응답은 39~68초로 이전(36~37초)보다 느린 경우가 있었다(측정 4회, 원인 미확인).
@@ -395,7 +395,7 @@ Desk 원칙 1 재측정(16:08): 재시작 전후 카드 21장의 월드 좌표�
 |---|---|---|---|
 | V3 | DURTOKENS(3d8aa858) | 합쳐짐(정본 겉모습 아래 시간 값을 `--egdv-dur-fast` 150ms와 `--egdv-dur` 190ms로 옮김; `transition: all` 0건, 일반 구간 raw 전환 시간 57곳은 점진 정리 과제) | 2026-12-07 실화면 확인(줌·패널 전환 체감 지연 없음) |
 | V5 | TOKENS180(07257fdc) | 합쳐짐(Agent 얼굴 8px에서 10px). 글자 크기 단계는 사람 결정 대기 | 실창 확인 전 |
-| V6 | STATETABLE(be3bea31), 후속 W9(`stateTokenUnification`, D3 `d3b03d85` 기본 켬) | W9 기본 켬 구현 완료(선택·초점·경고·위험 상태 토큰 통일; 잔여 `--egd-primary` 479건 정리인 W18은 별도 기본 꺼짐 추적) | 2026-12-07 실화면 확인(라이트·다크 테마 선택 테두리·상태 토큰 적용) |
+| V6 | STATETABLE(be3bea31), 후속 W9(`stateTokenUnification`, D3 `d3b03d85` 기본 켬), W18(`accentRoleDiscipline`, `Z-DESIGN-B4` 기본 켬) | W9·W18 기본 켬 구현 완료(선택·초점·경고·위험 상태 토큰 통일 및 상단 저장 버튼·검색 팝업·메모 강조색 남용 해소, `=off` 끄기 지원) | 2026-12-07 실화면 확인(라이트·다크 테마 선택 테두리·상태 토큰 적용) |
 | V7 | STATETABLE(be3bea31), 후속 W9(`stateTokenUnification`, D3 `d3b03d85` 기본 켬) | W9 기본 켬 구현 완료(`data-egd-state-token-unification=1`, 상태 위계 토큰 적용) | 2026-12-07 실화면 확인(라이트·다크 테마 상태 위계 안정) |
 | V11 | LONGWAIT(6336cfdc, e0fa1ba4), BROWSERWAIT(5e90a303, 86084ffd, 3dbe82ca), SCOPEFIX(fe00ac6f). 플래그 `EGDESK_LONG_WAIT_LINE` | 합쳐짐. 10초 뒤 기다림 줄. 손으로 친 터미널 명령은 카드가 명령을 몰라 대상이 아님 | Browser 실창 확인: 30초 걸리는 페이지에서 8초가 지나도 "불러오는 중"과 멈춤 단추가 남고, "127.0.0.1 · 0:10" 줄이 10.2초에 나타나 세다가 30.2초에 끝남. File과 Terminal은 실창 확인 전 |
 | V13 | MEMSOURCE2(209a455f). 플래그 `EGDESK_MEMORY_SOURCE_LINK` | 합쳐짐(라운드 n에서 막혔던 곳을 뚫음). 저장된 답 하나에만 전달된 '기억 근거' 줄은 그 답으로 이어짐. 문구 `MEMORY_SOURCE_LINK_TEXT` "이 근거를 받은 답으로" 승인 대기 | 실창 확인 전 |
@@ -463,13 +463,16 @@ Desk 원칙 1 재측정(16:08): 재시작 전후 카드 21장의 월드 좌표�
 | 접근성·표시 결함(V5/G1-03, P4/P15/G1-05) | `Z-S3`(`5be0b1b2`), `Z-S3b`(`6b7b4f5e`), `Z-S3c`(`4a1e467a`) | `aria-label` 한국어 조사(`로`/`으로`)·중복 수정, 복구 기록 모달 행 겹침 수정, 최대화 배지 제목 잘림 수정, `< 10px` 글자(`G1-03`) 제거, W7 금지 항목 유령 행(`G1-05`) 제거 | 실창 QA 통과 |
 | 전환 시간 토큰화(V3/G1-13, P11) | `Z-S11`(`51590c8f`) | 안전 CSS 구역 잔여 raw 전환 시간(19규칙/34값)을 `--egd-dur-*` 토큰으로 치환 완료 | `Main-z-final-5-qa` 무회귀 확인 |
 | 프라이버시·명시 금지(P4) | `astra-f7-1206`(`00ef1b3e`, 9커밋 `00afa35e..724c7236`) | 명시 금지 최우선 차단·재노출 방지·위키/창 로그 유출 차단 통합 | 실창 검증 통과 |
+| 저장된 보드 열기 아이콘(P13) | `BOARDOPENICON`(`31f73dcb`), `Z-DESIGN-B4-PROMOTE` | `EGDESK_BOARD_OPEN_ICON`(`boardOpenIcon`) 기본 켬 승격(상단 저장된 보드 열기 열린 폴더 아이콘, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | 실창 확인 통과 |
+| 정수 글자 크기 스케일(V5/P13) | `Z-S13`, `Z-DESIGN-B4-PROMOTE` | `EGDESK_TYPE_SCALE_INTEGER`(`typeScaleInteger`) 기본 켬 승격(42곳 반픽셀 -> 정수 스케일 스냅, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | `Main-z-final-6` 실창 확인 통과 |
+| 내용 층 블러 제거(G1-01/P6) | `Z-S5`(`d56b8594`), `Z-DESIGN-B4-PROMOTE` | `EGDESK_CALM_CONTENT_SURFACE`(`calmContentSurface`) 기본 켬 승격(열린 HUD·모달·팝업 잔여 `backdrop-filter` 제거 및 불투명 시맨틱 토큰 적용, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | `Main-z-final-2-qa` ON/OFF 통과 |
+| 강조색 역할 규율(V6/P13) | `W18`, `Z-DESIGN-B4-PROMOTE` | `EGDESK_ACCENT_ROLE_DISCIPLINE`(`accentRoleDiscipline`) 기본 켬 승격(상단 저장 버튼·검색 팝업·메모 강조색 남용 해소, `off`/`0`/`false`/`no`/`disabled` 끄기 지원) | 실창 QA 통과 |
 
 ##### 기본 꺼짐 플래그 뒤 구현 완료 (독립 검토·실창 QA 통과)
 
 | 항목(원칙·빈 곳) | 레인(커밋) | 플래그(기본 꺼짐) | 반영 내용 | 실창 QA |
 |---|---|---|---|---|
 | G2-10 / P12 | `Z-S4`(`5c7542d7`) | `EGDESK_TALK_UNDO_LAYOUT` | 수동 카드 이동·크기 조절 배치 이력(`canvasLayoutHistory`)을 대화 `"undo_layout"`/`"redo_layout"` 결정 경로에 연결 | `Main-z-final-2-qa` ON/OFF 통과 |
-| G1-01 / P6 | `Z-S5`(`d56b8594`) | `EGDESK_CALM_CONTENT_SURFACE` | 열린 HUD·모달 잔여 `backdrop-filter` 제거 및 불투명 시맨틱 토큰 적용 | `Main-z-final-2-qa` ON/OFF 통과 |
 | G2-14 / P16·V15 | `Z-S6`(`79f68708`) | `EGDESK_MULTI_AGENT_CONFLICT` | 다중 Agent 동일 카드 충돌 배지 및 대기 대상 한 줄(쉴 때 비노출) | `Main-z-final-2-qa` ON/OFF 통과 |
 | G2-05 / P5·`(d)` 6번 | `Z-S7`(`6ae63bd3`) + `Z-S7-fix`(`8ee2b013`) | `EGDESK_CHAT_HEADER_SINGLE_LINE` | 캔버스 대화 카드 1줄 40px 머리글 통일(브라우저 카드 2줄 예외는 P5/P7 유지) | `Main-z-final-5-qa` ON/OFF 통과(활성/비활성 카드 비차폐·겹침 0px 확인) |
 | G2-13 / V2·P10·P15 | `Z-S8`(`7bd35ade`) | `EGDESK_RECEIPT_CARD_JUMP` | 영수증·기억 근거 줄 클릭으로 일반 카드(`browser`/`file`/`memo`/`terminal`) 이동 | `Main-z-final-5-qa` ON/OFF 통과 |

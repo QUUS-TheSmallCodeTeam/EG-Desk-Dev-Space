@@ -1,7 +1,7 @@
 // Round z+ Z-S13 (G1-03 / G2-11 / V5):
 // 1. Safe-region raw font-size tokenization (EGD-FLAG-* and non-pinned EGD-DESIGN-V9-* blocks)
 //    using existing root --egd-text-* tokens with exact fallback px values (0px computed change).
-// 2. Default-off flag EGDESK_TYPE_SCALE_INTEGER aligning half-pixel typography tokens
+// 2. Default-on flag EGDESK_TYPE_SCALE_INTEGER (opt-out with =off/0/false/no/disabled) aligning half-pixel typography tokens
 //    (--egd-text-xs / --egd-text-md) and all base half-pixel selectors to integer px steps
 //    under :root.egd-type-scale-integer.
 import test from 'node:test';
@@ -85,27 +85,31 @@ function makeSurfaceHarness(initialClasses = []) {
   return { root, state, api };
 }
 
-test('bridge: EGDESK_TYPE_SCALE_INTEGER omits capability when off and exposes typeScaleInteger: true only when === "on"', () => {
+test('bridge: EGDESK_TYPE_SCALE_INTEGER defaults on via isDefaultOnFlag and omits capability on explicit opt-out (=off/0/false/no/disabled)', () => {
+  const helperDecl = bridgeSrc.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'isDefaultOnFlag declaration must exist');
   const line = bridgeSrc
     .split('\n')
     .map((l) => l.trim())
     .find((l) => l.includes('EGDESK_TYPE_SCALE_INTEGER') && !l.startsWith('//'));
   assert.equal(
     line,
-    "...(process.env.EGDESK_TYPE_SCALE_INTEGER === 'on' ? { typeScaleInteger: true } : {}),",
+    '...(isDefaultOnFlag(process.env.EGDESK_TYPE_SCALE_INTEGER) ? { typeScaleInteger: true } : {}),',
   );
 
   const evalCap = (envVal) => {
     const mockProcess = { env: envVal === undefined ? {} : { EGDESK_TYPE_SCALE_INTEGER: envVal } };
-    return new Function('process', `return { ${line} };`)(mockProcess);
+    return new Function('process', `${helperDecl}; return { ${line} };`)(mockProcess);
   };
 
-  for (const offVal of [undefined, '', 'off', '0', 'false', '1', 'true', 'ON']) {
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+    assert.deepEqual(evalCap(onVal), { typeScaleInteger: true }, `ON value ${String(onVal)} must expose typeScaleInteger: true`);
+  }
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
     const caps = evalCap(offVal);
     assert.deepEqual(caps, {}, `OFF value ${String(offVal)} must omit typeScaleInteger key`);
     assert.equal('typeScaleInteger' in caps, false);
   }
-  assert.deepEqual(evalCap('on'), { typeScaleInteger: true });
 
   assert.match(
     realEngineCheckSrc,

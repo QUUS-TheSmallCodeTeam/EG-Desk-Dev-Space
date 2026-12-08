@@ -65,8 +65,23 @@ test('capability received before rail creation is reflected on the first render'
   assert.deepEqual(paths(w.button().firstElementChild), paths(w.icon('boardOpen')));
   assert.deepEqual(paths(w.history().firstElementChild), paths(w.icon('recovery')));
 });
-test('bridge advertises only exact on; both observation hooks resolve the top-level helper and checker lists the screen flag', () => {
-  assert.match(read('helper/codex-bridge-server.mjs'), /\.\.\.\(process\.env\.EGDESK_BOARD_OPEN_ICON === 'on' \? \{ boardOpenIcon: true \} : \{\}\)/);
+test('bridge defaults on with explicit opt-out; both observation hooks resolve the top-level helper and checker lists the screen flag', () => {
+  const bridgeSrc = read('helper/codex-bridge-server.mjs');
+  const helperDecl = bridgeSrc.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'isDefaultOnFlag helper must exist');
+  const capLine = '...(isDefaultOnFlag(process.env.EGDESK_BOARD_OPEN_ICON) ? { boardOpenIcon: true } : {}),';
+  assert.ok(bridgeSrc.includes(capLine), 'bridge must expose boardOpenIcon via isDefaultOnFlag');
+  const evalCap = envVal => new Function('process', `${helperDecl}; return { ${capLine} };`)({
+    env: envVal === undefined ? {} : { EGDESK_BOARD_OPEN_ICON: envVal },
+  });
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+    assert.deepEqual(evalCap(onVal), { boardOpenIcon: true }, `ON value ${String(onVal)} enables boardOpenIcon`);
+  }
+  for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
+    const caps = evalCap(offVal);
+    assert.deepEqual(caps, {}, `opt-out value ${offVal} must omit boardOpenIcon`);
+    assert.equal(Object.hasOwn(caps, 'boardOpenIcon'), false);
+  }
   assert.match(read('helper/egdesk-real-engine-check.mjs'), /'EGDESK_BOARD_OPEN_ICON',/);
   assert.equal(js.match(/typeof bridgeBoardOpenIconField === 'function' \? bridgeBoardOpenIconField\(bridgeState\)/g)?.length, 2);
   assert.match(js, /\n  function bridgeBoardOpenIconField\(/); assert.match(js, /\n  function syncBoardOpenIcon\(/);
