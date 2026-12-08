@@ -22125,7 +22125,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     background: var(--egd-surface-elevated);
   }
   :root.egd-design-virtual .egd-memo-card .egd-memo-thread {
-    border-top-color: var(--egd-note-line);
+    border-top: 1px solid var(--egd-note-line);
   }
   :root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send:disabled,
   :root.egd-design-virtual #egd-canvas-layer .egd-memo-card button.egd-memo-ask-send:disabled {

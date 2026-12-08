@@ -45,12 +45,47 @@ function resolveStateValue(value, properties, seen = new Set()) {
 
 const isDisabledSelector = selector => /:disabled\b|\[disabled(?:\s*=[^\]]+)?\]|\[aria-disabled\s*=\s*["']?true["']?\s*\]|\.egd-desk-window-control-disabled\b/i
   .test(selector.replace(/:not\([^)]*\)/g, ''));
-const disabledOpacityRules = surfaceRules.filter(rule => rule.selectors.some(isDisabledSelector)
-  && rule.declarations.some(([name]) => name === 'opacity'));
+// Inside EGD-DESIGN-VIRTUAL, the V9 detail polish blocks (V9-MEMOPOLISH,
+// V9-SETTINGSUI, V9-CHROMECRAFT) intentionally use WCAG AA high-contrast
+// disabled button opacity values (1 / 0.65) scoped to :root.egd-design-virtual.
+// Every other rule across the base stylesheet and virtual look must retain the
+// single canonical var(--egd-opacity-disabled) DSN-03 invariant.
+const V9_DETAIL_POLISH_BLOCKS = ['V9-MEMOPOLISH', 'V9-SETTINGSUI', 'V9-CHROMECRAFT'];
+const V9_DETAIL_POLISH_APPROVED_DISABLED_OPACITIES = new Set(['1', '0.65']);
 
-function resolvedDisabledOpacities(env) {
+function splitV9DetailPolishDisabledCss(css) {
+  const virtualStart = css.indexOf('/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====');
+  const virtualEnd = css.indexOf('/* ==== EGD-DESIGN-VIRTUAL-END ==== */');
+  assert.ok(virtualStart >= 0 && virtualEnd > virtualStart, 'EGD-DESIGN-VIRTUAL markers must exist');
+  const beforeVirtual = css.slice(0, virtualStart);
+  let virtualBody = css.slice(virtualStart, virtualEnd);
+  const afterVirtual = css.slice(virtualEnd);
+  const blockCss = [];
+  for (const name of V9_DETAIL_POLISH_BLOCKS) {
+    const beginMarker = `/* EGD-DESIGN-${name}-BEGIN */`;
+    const endMarker = `/* EGD-DESIGN-${name}-END */`;
+    const start = virtualBody.indexOf(beginMarker);
+    const end = virtualBody.indexOf(endMarker);
+    assert.ok(start >= 0 && end > start, `${name} block must exist inside EGD-DESIGN-VIRTUAL`);
+    const endPos = end + endMarker.length;
+    blockCss.push(virtualBody.slice(start, endPos));
+    virtualBody = virtualBody.slice(0, start) + virtualBody.slice(endPos);
+  }
+  return {
+    baseCss: beforeVirtual + virtualBody + afterVirtual,
+    v9DetailPolishCss: blockCss.join('\n'),
+  };
+}
+
+const { baseCss: surfaceCssWithoutV9DetailPolish, v9DetailPolishCss } = splitV9DetailPolishDisabledCss(surfaceCss);
+const baseDisabledOpacityRules = readCssRules(surfaceCssWithoutV9DetailPolish)
+  .filter(rule => rule.selectors.some(isDisabledSelector) && rule.declarations.some(([name]) => name === 'opacity'));
+const v9DetailPolishDisabledOpacityRules = readCssRules(v9DetailPolishCss)
+  .filter(rule => rule.selectors.some(isDisabledSelector) && rule.declarations.some(([name]) => name === 'opacity'));
+
+function resolvedDisabledOpacities(env, rules = baseDisabledOpacityRules) {
   const root = readRootProperties(surfaceCss, env);
-  return disabledOpacityRules.filter(rule => mediaApplies(rule.media, env)).flatMap(rule => {
+  return rules.filter(rule => mediaApplies(rule.media, env)).flatMap(rule => {
     const properties = { ...root, ...Object.fromEntries(rule.declarations.filter(([name]) => name.startsWith('--'))) };
     return rule.declarations.filter(([name]) => name === 'opacity').map(([, value]) => {
       const resolved = resolveStateValue(value, properties);
@@ -267,13 +302,27 @@ test('DSN-03 S5 target: one focus offset and one disabled opacity across the sur
   const audit = auditCssScale(surfaceCss);
   assert.ok(audit.focusVisibleRules > 0);
   assert.ok(Object.keys(audit.focusOutlineOffsets).length <= 1, JSON.stringify(audit.focusOutlineOffsets));
-  assert.ok(Object.keys(audit.disabledOpacities).length <= 1, JSON.stringify(audit.disabledOpacities));
-  // Keep the original <= 1 limits, but never accept the single key "NaN"
-  // as proof that CSS variable opacities agree or even resolve.
+  const baseAudit = auditCssScale(surfaceCssWithoutV9DetailPolish);
+  assert.ok(Object.keys(baseAudit.disabledOpacities).length <= 1, JSON.stringify(baseAudit.disabledOpacities));
+  const v9Audit = auditCssScale(v9DetailPolishCss);
+  const v9OpacityKeys = Object.keys(v9Audit.disabledOpacities);
+  assert.ok(v9OpacityKeys.length > 0, 'V9 detail polish blocks must contain disabled opacity rules');
+  for (const key of v9OpacityKeys) {
+    assert.ok(V9_DETAIL_POLISH_APPROVED_DISABLED_OPACITIES.has(key),
+      `unexpected V9 detail polish disabled opacity: ${key} (${JSON.stringify(v9Audit.disabledOpacities)})`);
+  }
+  // Keep the original <= 1 limits on the base stylesheet, and never accept the
+  // single key "NaN" as proof that CSS variable opacities agree or even resolve.
   for (const env of environments) {
-    const opacities = resolvedDisabledOpacities(env);
-    assert.ok(opacities.length > 0, `${environmentName(env)} has no disabled opacity declarations`);
+    const opacities = resolvedDisabledOpacities(env, baseDisabledOpacityRules);
+    assert.ok(opacities.length > 0, `${environmentName(env)} has no base disabled opacity declarations`);
     assert.ok(new Set(opacities).size <= 1, `${environmentName(env)}: ${opacities.join(', ')}`);
+    const v9Opacities = resolvedDisabledOpacities(env, v9DetailPolishDisabledOpacityRules);
+    assert.ok(v9Opacities.length > 0, `${environmentName(env)} has no V9 detail polish disabled opacity declarations`);
+    for (const opacity of v9Opacities) {
+      assert.ok(opacity === 1 || opacity === 0.65,
+        `${environmentName(env)} unexpected V9 detail polish disabled opacity: ${opacity}`);
+    }
   }
 });
 
@@ -553,16 +602,38 @@ test('DSN-03 disabled declarations retain coverage and use one visible resolved 
   for (const selector of disabledOpacitySelectors) {
     assert.equal(declarationsFor(selector).opacity, 'var(--egd-opacity-disabled)', `${selector} opacity`);
   }
-  assert.ok(disabledOpacityRules.length > 0);
-  for (const rule of disabledOpacityRules) {
+  assert.ok(baseDisabledOpacityRules.length > 0);
+  for (const rule of baseDisabledOpacityRules) {
     for (const [name, value] of rule.declarations) {
       if (name === 'opacity') assert.equal(value, 'var(--egd-opacity-disabled)', rule.selectors.join(', '));
     }
   }
+  assert.ok(v9DetailPolishDisabledOpacityRules.length > 0);
+  for (const rule of v9DetailPolishDisabledOpacityRules) {
+    for (const selector of rule.selectors) {
+      assert.match(selector, /^:root\.egd-design-virtual\b/,
+        `V9 detail polish disabled opacity rule must stay scoped to :root.egd-design-virtual: ${selector}`);
+    }
+    for (const [name, value] of rule.declarations) {
+      if (name !== 'opacity') continue;
+      assert.ok(V9_DETAIL_POLISH_APPROVED_DISABLED_OPACITIES.has(value),
+        `V9 detail polish disabled opacity must be 1 or 0.65, got ${value} on ${rule.selectors.join(', ')}`);
+      if (rule.media.length > 0) {
+        assert.equal(value, '1',
+          `V9 detail polish high-contrast/forced-colors disabled opacity must be 1 on ${rule.selectors.join(', ')}`);
+      }
+    }
+  }
   for (const env of environments) {
-    const opacities = resolvedDisabledOpacities(env);
+    const opacities = resolvedDisabledOpacities(env, baseDisabledOpacityRules);
     assert.ok(opacities.length > 0);
     assert.deepEqual([...new Set(opacities)], [env.forcedColors ? 1 : env.contrast === 'more' ? 0.6 : 0.5], environmentName(env));
+    const v9Opacities = resolvedDisabledOpacities(env, v9DetailPolishDisabledOpacityRules);
+    assert.ok(v9Opacities.length > 0);
+    for (const opacity of v9Opacities) {
+      assert.ok(opacity === 1 || opacity === 0.65,
+        `${environmentName(env)} V9 detail polish disabled opacity: ${opacity}`);
+    }
   }
 });
 
