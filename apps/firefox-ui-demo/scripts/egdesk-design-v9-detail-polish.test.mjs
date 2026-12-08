@@ -1,0 +1,400 @@
+// Round z+ Z-DESIGN-B1-CSS detail polish invariants:
+// Verifies the four V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT)
+// inside EGD-DESIGN-VIRTUAL, all eight virtual-look invariants, WCAG contrast ratios
+// in light and dark schemes, high-contrast twin rules, and zero off-path CSS mutations.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  compositeOver,
+  contrastRatio,
+  readCssRules,
+  readRootProperties,
+  resolveColor,
+} from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
+const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\n');
+
+const BASE_COMMIT = '86421b9888be2c124013fe458cab06245e2bcc51';
+const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
+const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
+const PREV_END = '/* EGD-DESIGN-V9-V3DURCLEANUP-END */';
+const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
+const BLOCK_NAMES = ['MEMOPOLISH', 'RAILCRAFT', 'SETTINGSUI', 'CHROMECRAFT'];
+const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
+const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
+
+const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
+const norm = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+const declMap = (rule) => Object.fromEntries(rule.declarations);
+
+function extractV9Block(name) {
+  const beginMark = `/* EGD-DESIGN-V9-${name}-BEGIN */`;
+  const endMark = `/* EGD-DESIGN-V9-${name}-END */`;
+  const start = css.indexOf(beginMark);
+  const end = css.indexOf(endMark);
+  assert.ok(start > 0 && end > start, `missing V9 block ${name}`);
+  assert.equal(css.split(`EGD-DESIGN-V9-${name}-BEGIN`).length - 1, 1, `${name} BEGIN appears once`);
+  assert.equal(css.split(`EGD-DESIGN-V9-${name}-END`).length - 1, 1, `${name} END appears once`);
+  // BEGIN marker must sit alone on its line with no trailing description.
+  const lineStart = css.lastIndexOf('\n', start) + 1;
+  const lineEnd = css.indexOf('\n', start);
+  assert.equal(css.slice(lineStart, lineEnd), beginMark, `${name} BEGIN marker sits cleanly on its own line`);
+  return {
+    name,
+    beginMark,
+    endMark,
+    start,
+    end: end + endMark.length,
+    text: css.slice(start, end + endMark.length),
+  };
+}
+
+function resolveVirtualProps(scheme) {
+  const props = { ...readRootProperties(css, { scheme }) };
+  const lookBegin = css.indexOf(LOOK_BEGIN);
+  const lookEnd = css.lastIndexOf(LOOK_END);
+  for (const rule of readCssRules(css.slice(lookBegin, lookEnd))) {
+    if (rule.media.length === 0 && rule.selectors.length === 1 && rule.selectors[0] === ':root.egd-design-virtual') {
+      for (const [k, v] of rule.declarations) {
+        if (k.startsWith('--')) props[k] = v;
+      }
+    }
+  }
+  return props;
+}
+
+test('1. Four V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
+  const lookBegin = css.indexOf(LOOK_BEGIN);
+  const lookEnd = css.lastIndexOf(LOOK_END);
+  const prevEnd = css.indexOf(PREV_END);
+  const revealBegin = css.indexOf(REVEAL_BEGIN);
+
+  assert.ok(lookBegin > 0 && prevEnd > lookBegin && revealBegin > prevEnd && lookEnd > revealBegin);
+  assert.equal(css.slice(lookEnd + LOOK_END.length).trim(), '', 'nothing follows EGD-DESIGN-VIRTUAL-END');
+
+  let cursor = prevEnd + PREV_END.length;
+  for (const name of BLOCK_NAMES) {
+    const b = extractV9Block(name);
+    assert.ok(b.start > cursor, `${name} starts after previous boundary`);
+    assert.ok(b.end < revealBegin, `${name} ends before REVEAL-BEGIN`);
+    cursor = b.end;
+  }
+
+  const between = css.slice(prevEnd + PREV_END.length, revealBegin);
+  const stripped = between.replace(/\/\* EGD-DESIGN-V9-([A-Z0-9-]+)-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-\1-END \*\//g, '').trim();
+  assert.equal(stripped, '', 'only properly marked V9 blocks sit between V3DURCLEANUP-END and REVEAL-BEGIN');
+});
+
+test('2. All four blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
+  for (const name of BLOCK_NAMES) {
+    const b = extractV9Block(name);
+    const bare = stripComments(b.text);
+    const rules = readCssRules(b.text);
+    assert.ok(rules.length >= 5, `${name} defines expected rules (${rules.length})`);
+
+    // Hygiene and forbidden literal checks
+    assert.equal(/\u2014/.test(b.text), false, `${name} has zero em-dash`);
+    assert.doesNotMatch(b.text, /\/Users\//, `${name} has zero personal home paths`);
+    assert.doesNotMatch(bare, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(/i, `${name} has zero color literals`);
+    assert.doesNotMatch(bare, /prefers-color-scheme|data-egd-theme/, `${name} has zero scheme selectors`);
+    assert.doesNotMatch(bare, /!important/i, `${name} has zero !important`);
+    assert.doesNotMatch(bare, /transition\s*:\s*all\b/i, `${name} has zero transition: all`);
+    assert.doesNotMatch(bare, /prefers-reduced-motion\s*:\s*reduce/i, `${name} adds no reduced-motion media rule`);
+    assert.doesNotMatch(bare, /prefers-reduced-transparency/i, `${name} adds no reduced-transparency media rule`);
+    assert.doesNotMatch(bare, /backdrop-filter/i, `${name} adds no backdrop-filter`);
+    assert.doesNotMatch(bare, /@keyframes\b/i, `${name} adds no keyframes`);
+
+    // Custom property declarations must use --egdv- prefix only
+    for (const m of bare.matchAll(/(--[a-z0-9-]+)\s*:/gi)) {
+      assert.match(m[1], /^--egdv-/, `${name} custom property ${m[1]} must start with --egdv-`);
+    }
+
+    // Rule-level checks
+    let hasContrastPair = false;
+    for (const rule of rules) {
+      if (rule.media.includes(CONTRAST_MEDIA)) hasContrastPair = true;
+      for (const sel of rule.selectors) {
+        assert.match(sel, SCOPED, `${name} unscoped selector: ${sel}`);
+        assert.notEqual(norm(sel), ':root.egd-design-virtual .egd-canvas-card.egd-entity-active',
+          `${name} must not add a standalone active-card selector`);
+      }
+      for (const [prop, rawVal] of rule.declarations) {
+        const val = norm(rawVal);
+        assert.notEqual(prop, 'filter', `${name} must not use filter property`);
+        if (prop === 'outline' || prop === 'outline-width' || prop === 'outline-style') {
+          assert.doesNotMatch(val, /^(?:none|0)\b/i, `${name} must not strip focus outlines`);
+        }
+        if (prop === 'opacity') {
+          assert.doesNotMatch(val, /^0(?:\.0+)?$/, `${name} must not hide via opacity: 0 outside REVEAL`);
+        }
+        if (prop === 'visibility') {
+          assert.notEqual(val, 'hidden', `${name} must not hide via visibility: hidden outside REVEAL`);
+        }
+        if (prop === 'font-size') {
+          assert.doesNotMatch(val, /\d+\.\d+px/i, `${name} must not use half-pixel font-size: ${val}`);
+          const pxMatch = /^(\d+)px$/i.exec(val);
+          if (pxMatch) assert.ok(Number(pxMatch[1]) >= 10, `${name} font-size >= 10px: ${val}`);
+        }
+      }
+    }
+    assert.equal(hasContrastPair, true, `${name} includes a high-contrast / forced-colors media pair`);
+  }
+});
+
+test('3. V9-MEMOPOLISH fixes reply timestamp clipping, ask-row overflow, disabled contrast, and paper-well rhythm', () => {
+  const rules = readCssRules(extractV9Block('MEMOPOLISH').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const findByTail = (tail) => plain.find((r) => r.selectors.some((s) => s.endsWith(tail)));
+
+  const detail = declMap(findByTail('.egd-memo-detail'));
+  assert.equal(detail['min-width'], '0');
+  assert.equal(detail['overflow-x'], 'hidden');
+  assert.equal(detail['padding-bottom'], '6px');
+  assert.equal(detail.gap, '8px');
+
+  const replyHead = declMap(findByTail('.egd-memo-reply-head'));
+  assert.equal(replyHead['min-width'], '0');
+  assert.equal(replyHead.gap, '6px');
+
+  const replyName = declMap(findByTail('.egd-memo-reply-name'));
+  assert.equal(replyName.flex, '1 1 auto');
+  assert.equal(replyName['min-width'], '0');
+  assert.equal(replyName.overflow, 'hidden');
+  assert.equal(replyName['text-overflow'], 'ellipsis');
+  assert.equal(replyName['white-space'], 'nowrap');
+
+  const replyTime = declMap(findByTail('.egd-memo-reply-time'));
+  assert.equal(replyTime.flex, '0 0 auto');
+  assert.equal(replyTime['white-space'], 'nowrap');
+  assert.equal(replyTime['font-variant-numeric'], 'tabular-nums');
+
+  const ask = declMap(findByTail('.egd-memo-ask'));
+  assert.equal(ask['flex-wrap'], 'wrap');
+  assert.equal(ask['min-width'], '0');
+
+  const askAgent = declMap(findByTail('.egd-memo-ask-agent'));
+  assert.equal(askAgent.flex, '1 1 104px');
+  assert.equal(askAgent['min-width'], '0');
+  assert.equal(askAgent['max-width'], '100%');
+
+  const askQuestion = declMap(findByTail('.egd-memo-ask-question'));
+  assert.equal(askQuestion.flex, '1 1 120px');
+  assert.equal(askQuestion.width, '0');
+  assert.equal(askQuestion['min-width'], '96px');
+
+  const askSend = declMap(findByTail('button.egd-memo-ask-send'));
+  assert.equal(askSend.flex, '0 1 auto');
+  assert.equal(askSend['max-width'], '100%');
+  assert.equal(askSend['text-overflow'], 'ellipsis');
+
+  const askDisabled = declMap(findByTail('button.egd-memo-ask-send:disabled'));
+  assert.equal(askDisabled.opacity, '1');
+  assert.equal(askDisabled.background, 'var(--egdv-well)');
+  assert.equal(askDisabled.color, 'var(--egd-on-surface-variant)');
+  assert.equal(askDisabled.border, '1px solid var(--egdv-edge)');
+
+  const memoText = declMap(findByTail('.egd-memo-text:not(:focus-visible)'));
+  assert.equal(memoText['border-color'], 'transparent');
+  assert.match(memoText.background, /color-mix\(in srgb,/);
+
+  assert.ok(findByTail('.egd-memo-thread'), 'memo thread spacing and boundary rule exists');
+  assert.ok(findByTail('.egd-memo-reply-input'), 'memo reply input spacing rule exists');
+});
+
+test('4. V9-RAILCRAFT widens desktop rail to 84px, keeps 64px <=700px, and balances open-board status dots', () => {
+  const rules = readCssRules(extractV9Block('RAILCRAFT').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const narrow = rules.filter((r) => r.media.includes('(max-width: 700px)'));
+
+  const bag = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-preset-bag')));
+  assert.equal(bag.width, '84px');
+  assert.equal(bag.padding, '10px 6px');
+
+  const chips = declMap(plain.find((r) => r.selectors.some((s) => s.includes(':is(.egd-bag-header, .egd-bag-chip, .egd-bag-chip.egd-bag-board)'))));
+  assert.equal(chips.width, '70px');
+  assert.equal(chips.padding, '6px 5px 5px');
+  assert.equal(chips.gap, '4px');
+
+  const openDot = declMap(plain.find((r) => r.selectors.some((s) => s.endsWith('.egd-bag-board[data-open="true"]::after'))));
+  assert.equal(openDot.top, '6px');
+  assert.equal(openDot.right, '11px');
+  assert.equal(openDot.width, '5px');
+  assert.equal(openDot.height, '5px');
+  assert.equal(openDot.background, 'var(--egd-on-surface-variant)');
+
+  const activeDot = declMap(plain.find((r) => r.selectors.some((s) => s.endsWith('.egd-bag-board.egd-bag-chip-active[data-open="true"]::after'))));
+  assert.equal(activeDot.background, 'var(--egd-primary)');
+
+  const narrowBag = declMap(narrow.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-preset-bag')));
+  assert.equal(narrowBag.width, '64px');
+});
+
+test('5. V9-SETTINGSUI refines header/tabs/scroll-fade/sections/decision-modes/disabled-button/inline-feedback', () => {
+  const rules = readCssRules(extractV9Block('SETTINGSUI').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const findPlain = (tail) => plain.find((r) => r.selectors.some((s) => s.endsWith(tail)));
+
+  assert.equal(declMap(findPlain('.egd-settings-header')).padding, '11px 18px 6px');
+  assert.equal(declMap(findPlain('.egd-settings-tabs')).padding, '0 18px 10px');
+  assert.equal(declMap(findPlain('.egd-settings-tab:not(.egd-settings-tab-active)'))['border-color'], 'transparent');
+  assert.equal(declMap(findPlain('.egd-settings-shell')).position, 'relative');
+
+  const fade = declMap(findPlain('.egd-settings-shell::after'));
+  assert.equal(fade.height, '18px');
+  assert.equal(fade['pointer-events'], 'none');
+  assert.match(fade.background, /linear-gradient\(to top, var\(--egd-surface-elevated\), transparent\)/);
+
+  const content = declMap(findPlain('.egd-settings-content'));
+  assert.equal(content.padding, '16px 18px 34px');
+  assert.equal(content['scroll-padding-bottom'], '24px');
+
+  const sectionSep = declMap(findPlain('.egd-settings-section + .egd-settings-section'));
+  assert.equal(sectionSep['padding-top'], '16px');
+  assert.equal(sectionSep['border-top'], '1px solid var(--egdv-edge-soft)');
+
+  const modes = declMap(findPlain('.egd-settings-decision-modes'));
+  assert.equal(modes.padding, '2px');
+  assert.equal(modes.background, 'var(--egdv-well)');
+  const modeBtn = declMap(findPlain('.egd-settings-decision-mode'));
+  assert.equal(modeBtn['min-height'], '26px');
+  assert.equal(modeBtn.padding, '4px 12px');
+
+  const disabledPrimary = declMap(findPlain('.egd-settings-btn-primary[disabled]'));
+  assert.equal(disabledPrimary.opacity, '1');
+  assert.equal(disabledPrimary.background, 'var(--egdv-well)');
+  assert.equal(disabledPrimary.color, 'var(--egd-on-surface-variant)');
+
+  const feedbackOk = declMap(findPlain('.egd-settings-inline-feedback-ok'));
+  assert.equal(feedbackOk.background, 'var(--egd-success-bg)');
+  assert.equal(feedbackOk.color, 'var(--egd-success-ink)');
+  assert.ok(findPlain('.egd-settings-inline-feedback-info'), 'inline feedback info variant exists');
+
+  // High contrast clears fade and restores tab borders
+  assert.ok(contrast.some((r) => r.selectors.some((s) => s.endsWith('.egd-settings-tab:not(.egd-settings-tab-active)'))));
+  assert.ok(contrast.some((r) => r.selectors.some((s) => s.endsWith('.egd-settings-shell::after')) && declMap(r).background === 'none'));
+});
+
+test('6. V9-CHROMECRAFT balances chat 1-line header, aligns 32px resource capsule, dock/zoom contrast, and 10px floor', () => {
+  const rules = readCssRules(extractV9Block('CHROMECRAFT').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
+
+  const chBase = declMap(findPlain((s) => s.includes('data-egd-chat-header-single-line="1"') && !s.includes('data-owned="none"') && !s.includes('.egd-codex-conversation-hud-title') && !s.includes('.egd-codex-conversation-hud-sub') && !s.includes('.egd-codex-conversation-hud-badges') && !s.includes('egd-codex-engine-chip')));
+  assert.equal(chBase['--egdv-ch1-pad-start'], '74px');
+  assert.equal(chBase['--egdv-ch1-pad-end'], '88px');
+
+  const chUnowned = declMap(findPlain((s) => s.includes('data-owned="none"')));
+  assert.equal(chUnowned['--egdv-ch1-pad-end'], '74px');
+
+  const chTitle = declMap(findPlain((s) => s.endsWith('.egd-codex-conversation-hud-title')));
+  assert.equal(chTitle.flex, '1 1 78px');
+  assert.equal(chTitle['min-width'], '64px');
+
+  const chSub = declMap(findPlain((s) => s.endsWith('.egd-codex-conversation-hud-sub')));
+  assert.equal(chSub.flex, '0 1 auto');
+  assert.equal(chSub['min-width'], '52px');
+
+  const chChip = declMap(findPlain((s) => s.endsWith('button.egd-codex-engine-chip')));
+  assert.equal(chChip.flex, '0 1 auto');
+  assert.equal(chChip['max-width'], '112px');
+
+  const gadget = declMap(findPlain((s) => s.endsWith('#egd-desk-rail .egd-resource-gadget')));
+  assert.equal(gadget.height, '32px');
+  assert.equal(gadget.padding, '2px 5px');
+  assert.equal(gadget.gap, '4px');
+
+  const resBtn = declMap(findPlain((s) => s.endsWith('.egd-resource-button')));
+  assert.equal(resBtn.width, '24px');
+  assert.equal(resBtn.height, '26px');
+
+  const resRing = declMap(findPlain((s) => s.endsWith('.egd-resource-ring')));
+  assert.equal(resRing.width, '18px');
+  assert.equal(resRing.height, '18px');
+
+  const resRingAfter = declMap(findPlain((s) => s.endsWith('.egd-resource-ring::after')));
+  assert.equal(resRingAfter.inset, '2.5px');
+
+  const resDisk = declMap(findPlain((s) => s.endsWith('.egd-resource-disk.egd-resource-unmeasured')));
+  assert.equal(resDisk.width, '18px');
+  assert.equal(resDisk.height, '14px');
+
+  const resNet = declMap(findPlain((s) => s.endsWith('.egd-resource-network')));
+  assert.equal(resNet.width, '18px');
+  assert.equal(resNet.height, '18px');
+
+  const disabledDockZoom = findPlain((s) => s.includes('.egd-dock-btn[aria-disabled="true"]'));
+  assert.equal(declMap(disabledDockZoom).opacity, '0.65');
+  assert.ok(disabledDockZoom.selectors.every((s) => s.includes(':not(:focus-visible)')),
+    'disabled dock/zoom opacity rule preserves full visibility on keyboard focus');
+
+  const typeFloor = findPlain((s) => s.endsWith('.egd-codex-thread-menu-avatar'));
+  assert.equal(declMap(typeFloor)['font-size'], 'var(--egd-text-2xs)');
+  assert.ok(typeFloor.selectors.some((s) => s.includes('.egd-browser-agent-face')));
+
+  const sendDisabled = declMap(findPlain((s) => s.endsWith('.egd-codex-send:disabled')));
+  assert.equal(sendDisabled.opacity, '1');
+  assert.equal(sendDisabled.background, 'var(--egdv-well)');
+  assert.equal(sendDisabled.color, 'var(--egd-on-surface-variant)');
+});
+
+test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 text, >= 3.0:1 non-text)', () => {
+  for (const scheme of ['light', 'dark']) {
+    const props = resolveVirtualProps(scheme);
+    const c = (expr) => {
+      const resolved = resolveColor(expr, props);
+      assert.ok(resolved, `${scheme} resolves ${expr}`);
+      return resolved;
+    };
+    const paper = c('var(--egd-surface-elevated)');
+    const note = c('var(--egd-note)');
+    const well = compositeOver(c('var(--egdv-well)'), paper);
+    const muted = c('var(--egd-on-surface-variant)');
+    const ink = c('var(--egd-on-surface)');
+    const okBg = compositeOver(c('var(--egd-success-bg)'), paper);
+    const okInk = c('var(--egd-success-ink)');
+    const memoWell = compositeOver(c('color-mix(in srgb, var(--egd-surface-elevated) 36%, var(--egd-note))'), note);
+    const disabledIconInk = c('color-mix(in srgb, var(--egd-on-surface) 35%, var(--egd-on-surface-variant))');
+    const disabledIcon65 = compositeOver({ ...disabledIconInk, a: 0.65 }, paper);
+
+    assert.ok(contrastRatio(muted, well) >= 4.5, `${scheme} disabled button contrast >= 4.5`);
+    assert.ok(contrastRatio(okInk, okBg) >= 4.5, `${scheme} inline ok feedback contrast >= 4.5`);
+    assert.ok(contrastRatio(ink, memoWell) >= 4.5, `${scheme} memo paper-well ink contrast >= 4.5`);
+    assert.ok(contrastRatio(muted, memoWell) >= 4.5, `${scheme} memo paper-well muted contrast >= 4.5`);
+    assert.ok(contrastRatio(disabledIcon65, paper) >= 3.0, `${scheme} disabled dock/zoom icon contrast >= 3.0`);
+  }
+});
+
+test('8. Off-path byte-identity: stripping the 4 new V9 blocks yields exact baseline CSS (EGUARD-safe)', (t) => {
+  let baseCss;
+  try {
+    const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim();
+    const rel = path.relative(repoRoot, path.join(appDir, CSS_REL));
+    baseCss = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 1 << 28,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).replace(/\r\n/g, '\n');
+  } catch (error) {
+    if (error?.code === 'EGUARD') {
+      t.skip('git is blocked by the test guard');
+      return;
+    }
+    t.skip(`baseline commit ${BASE_COMMIT} not reachable in this checkout`);
+    return;
+  }
+
+  let stripped = css;
+  for (const name of BLOCK_NAMES) {
+    const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
+    stripped = stripped.replace(re, '');
+  }
+  assert.equal(stripped, baseCss, 'removing the 4 new V9 polish blocks reproduces baseline CSS byte for byte');
+});

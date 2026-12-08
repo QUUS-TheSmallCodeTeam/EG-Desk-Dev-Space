@@ -22042,6 +22042,369 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-V3DURCLEANUP-END */
 
+/* EGD-DESIGN-V9-MEMOPOLISH-BEGIN */
+/* Z-DESIGN-B1-CSS (D-01, D-05, D-09): memo reply timestamp clipping fix, zero horizontal overflow
+   in 320px memo ask row, WCAG AA disabled ask button contrast, and softer paper-well rhythm. */
+:root.egd-design-virtual .egd-memo-card .egd-memo-detail {
+  min-width: 0;
+  overflow-x: hidden;
+  padding-bottom: 6px;
+  gap: 8px;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply-head {
+  min-width: 0;
+  gap: 6px;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply-time {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-ask {
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px;
+  padding-top: 4px;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-ask-agent {
+  flex: 1 1 104px;
+  min-width: 0;
+  max-width: 100%;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-ask-question {
+  flex: 1 1 120px;
+  width: 0;
+  min-width: 96px;
+}
+:root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send:disabled,
+:root.egd-design-virtual #egd-canvas-layer .egd-memo-card button.egd-memo-ask-send:disabled {
+  opacity: 1;
+  background: var(--egdv-well);
+  color: var(--egd-on-surface-variant);
+  border: 1px solid var(--egdv-edge);
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-text:not(:focus-visible) {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-control);
+  padding: 7px 9px;
+  background: color-mix(in srgb, var(--egd-surface-elevated) 36%, var(--egd-note));
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-text:focus-visible {
+  border-radius: var(--egdv-radius-control);
+  padding: 7px 9px;
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-thread {
+  gap: 7px;
+  padding-top: 8px;
+  padding-bottom: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--egd-note-line) 58%, transparent);
+}
+:root.egd-design-virtual .egd-memo-card .egd-memo-reply-input {
+  margin-top: 2px;
+  border-radius: var(--egdv-radius-control);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-memo-card .egd-memo-text:not(:focus-visible) {
+    border-color: var(--egd-note-line);
+    background: var(--egd-surface-elevated);
+  }
+  :root.egd-design-virtual .egd-memo-card .egd-memo-thread {
+    border-top-color: var(--egd-note-line);
+  }
+  :root.egd-design-virtual .egd-memo-card button.egd-memo-ask-send:disabled,
+  :root.egd-design-virtual #egd-canvas-layer .egd-memo-card button.egd-memo-ask-send:disabled {
+    border-color: var(--egd-outline);
+    color: var(--egd-on-surface);
+  }
+}
+/* EGD-DESIGN-V9-MEMOPOLISH-END */
+
+/* EGD-DESIGN-V9-RAILCRAFT-BEGIN */
+/* Z-DESIGN-B1-CSS (D-02): wider left board rail for readable board labels and balanced open-board dots. */
+:root.egd-design-virtual #egd-preset-bag {
+  width: 84px;
+  padding: 10px 6px;
+}
+:root.egd-design-virtual #egd-preset-bag :is(.egd-bag-header, .egd-bag-chip, .egd-bag-chip.egd-bag-board) {
+  width: 70px;
+  padding: 6px 5px 5px;
+  gap: 4px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+:root.egd-design-virtual #egd-preset-bag .egd-bag-divider {
+  width: 56px;
+}
+:root.egd-design-virtual #egd-preset-bag .egd-bag-board[data-open="true"]::after {
+  top: 6px;
+  right: 11px;
+  width: 5px;
+  height: 5px;
+  background: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-preset-bag .egd-bag-board.egd-bag-chip-active[data-open="true"]::after {
+  background: var(--egd-primary);
+}
+@media (max-width: 700px) {
+  :root.egd-design-virtual #egd-preset-bag {
+    width: 64px;
+    padding: 10px 4px;
+  }
+  :root.egd-design-virtual #egd-preset-bag :is(.egd-bag-header, .egd-bag-chip, .egd-bag-chip.egd-bag-board) {
+    width: 54px;
+    padding: 6px 3px 5px;
+  }
+  :root.egd-design-virtual #egd-preset-bag .egd-bag-divider {
+    width: 44px;
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-preset-bag .egd-bag-board[data-open="true"]::after {
+    background: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual #egd-preset-bag .egd-bag-board.egd-bag-chip-active[data-open="true"]::after {
+    background: var(--egd-primary);
+  }
+}
+/* EGD-DESIGN-V9-RAILCRAFT-END */
+
+/* EGD-DESIGN-V9-SETTINGSUI-BEGIN */
+/* Z-DESIGN-B1-CSS (D-03, D-05, D-07, D-15, D-16): compact settings header and calm tabs,
+   scroll-edge fade with bottom breathing room, section hairlines, segmented decision modes,
+   WCAG AA disabled primary buttons, and shared inline feedback styles. */
+:root.egd-design-virtual .egd-settings-header {
+  padding: 11px 18px 6px;
+}
+:root.egd-design-virtual .egd-settings-tabs {
+  padding: 0 18px 10px;
+  gap: 6px;
+  border-bottom-color: var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-settings-tab:not(.egd-settings-tab-active) {
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-settings-tab:not(.egd-settings-tab-active):hover {
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-settings-shell {
+  position: relative;
+}
+:root.egd-design-virtual .egd-settings-shell::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  height: 18px;
+  background: linear-gradient(to top, var(--egd-surface-elevated), transparent);
+  pointer-events: none;
+}
+:root.egd-design-virtual .egd-settings-content {
+  padding: 16px 18px 34px;
+  scroll-padding-bottom: 24px;
+}
+:root.egd-design-virtual .egd-settings-section + .egd-settings-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-settings-decision-modes {
+  padding: 2px;
+  gap: 2px;
+  border-color: var(--egdv-edge);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual .egd-settings-decision-mode {
+  min-height: 26px;
+  padding: 4px 12px;
+  border-radius: var(--egdv-radius-pill);
+}
+:root.egd-design-virtual .egd-settings-btn-primary:disabled,
+:root.egd-design-virtual .egd-settings-btn-primary[disabled] {
+  opacity: 1;
+  background: var(--egdv-well);
+  border-color: var(--egdv-edge);
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-settings-inline-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--egdv-edge);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface-variant);
+  font-size: var(--egd-text-base);
+  line-height: 1.4;
+}
+:root.egd-design-virtual .egd-settings-inline-feedback-ok {
+  border-color: color-mix(in srgb, var(--egd-success) 32%, var(--egdv-edge));
+  background: var(--egd-success-bg);
+  color: var(--egd-success-ink);
+}
+:root.egd-design-virtual .egd-settings-inline-feedback-info {
+  border-color: var(--egdv-edge);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface-variant);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-settings-tab:not(.egd-settings-tab-active) {
+    border-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-settings-shell::after {
+    background: none;
+    height: 0;
+  }
+  :root.egd-design-virtual .egd-settings-section + .egd-settings-section {
+    border-top-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-settings-decision-modes {
+    border-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-settings-btn-primary:disabled,
+  :root.egd-design-virtual .egd-settings-btn-primary[disabled] {
+    border-color: var(--egd-outline);
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-settings-inline-feedback {
+    border-color: var(--egd-outline);
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-settings-inline-feedback-ok {
+    border-color: var(--egd-success-ink);
+    color: var(--egd-success-ink);
+  }
+}
+/* EGD-DESIGN-V9-SETTINGSUI-END */
+
+/* EGD-DESIGN-V9-CHROMECRAFT-BEGIN */
+/* Z-DESIGN-B1-CSS (D-06, D-08, D-10, D-11, D-13, D-17): single-line chat header width balance,
+   optical alignment for topbar resource capsule and searchbar, bottom dock and zoom bar polish,
+   disabled send button contrast, and 10px minimum type floor. */
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) {
+  --egdv-ch1-pad-start: 74px;
+  --egdv-ch1-pad-end: 88px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)):not(:has(> .egd-chat-card-head .egd-desk-window-board:not([hidden]))):has(> .egd-chat-card-head .egd-desk-window-board-menu[data-owned="none"]):not(:has(> .egd-chat-card-head .egd-proc-toolbar)) {
+  --egdv-ch1-pad-end: 74px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-title {
+  flex: 1 1 78px;
+  min-width: 64px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-sub {
+  flex: 0 1 auto;
+  min-width: 52px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-conversation-hud-badges {
+  flex: 0 1 auto;
+  max-width: 54%;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head) > button.egd-codex-engine-chip {
+  flex: 0 1 auto;
+  max-width: 112px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-gadget {
+  height: 32px;
+  padding: 2px 5px;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-gadget .egd-resource-button {
+  width: 24px;
+  height: 26px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-ring {
+  width: 18px;
+  height: 18px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-ring::after {
+  inset: 2.5px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-disk.egd-resource-unmeasured {
+  width: 18px;
+  height: 14px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-disk::after {
+  inset: auto 2.5px 2px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-network {
+  width: 18px;
+  height: 18px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-detail {
+  top: 36px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-rail-search {
+  gap: 9px;
+  padding: 0 8px 0 11px;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-rail-kbd {
+  margin-inline-end: 2px;
+  padding: 2px 7px;
+}
+:root.egd-design-virtual #egd-dock .egd-dock-btn-active {
+  box-shadow: inset 0 -2px 0 var(--egd-primary), inset 0 0 0 1px var(--egdv-edge);
+}
+:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:not(:focus-visible),
+:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:hover:not(:focus-visible),
+:root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"]:active:not(:focus-visible),
+:root.egd-design-virtual #egd-zoom-indicator .egd-zoom-button:disabled:not(:focus-visible) {
+  color: color-mix(in srgb, var(--egd-on-surface) 35%, var(--egd-on-surface-variant));
+  opacity: 0.65;
+}
+:root.egd-design-virtual[class] #egd-dock .egd-dock-divider {
+  background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--egd-on-surface) 18%, transparent), transparent);
+}
+:root.egd-design-virtual #egd-zoom-indicator .egd-zoom-divider {
+  margin: 0 4px;
+  background: color-mix(in srgb, var(--egd-on-surface) 18%, transparent);
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-file-agent-chip) .egd-browser-agent-face,
+:root.egd-design-virtual .egd-browser-agent-face,
+:root.egd-design-virtual .egd-codex-thread-menu-avatar {
+  font-size: var(--egd-text-2xs);
+}
+:root.egd-design-virtual .egd-codex-send:disabled,
+:root.egd-design-virtual .egd-codex-chat-main[data-kind="dm"] .egd-codex-send:disabled {
+  opacity: 1;
+  background: var(--egdv-well);
+  color: var(--egd-on-surface-variant);
+  border: 1px solid var(--egdv-edge);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual[class] #egd-dock .egd-dock-divider,
+  :root.egd-design-virtual #egd-zoom-indicator .egd-zoom-divider {
+    background: var(--egd-outline);
+  }
+  :root.egd-design-virtual #egd-dock .egd-dock-btn[aria-disabled="true"],
+  :root.egd-design-virtual #egd-zoom-indicator .egd-zoom-button:disabled {
+    opacity: 1;
+    color: var(--egd-on-surface-variant);
+  }
+  :root.egd-design-virtual .egd-codex-send:disabled,
+  :root.egd-design-virtual .egd-codex-chat-main[data-kind="dm"] .egd-codex-send:disabled {
+    border-color: var(--egd-outline);
+    color: var(--egd-on-surface);
+  }
+}
+/* EGD-DESIGN-V9-CHROMECRAFT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
