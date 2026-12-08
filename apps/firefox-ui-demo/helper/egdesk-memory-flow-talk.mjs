@@ -1,8 +1,16 @@
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { memoryShowConcepts, memoryShowInput } from './egdesk-memory-show-talk.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
+export const MEMORY_FLOW_QUESTION = 'Does the person ask to arrange a remembered thing visually on the Desk, as a flow diagram or laid-out timeline (e.g. 흐름도로 정리해줘, 타임라인으로 데스크에 펼쳐줘)? Select the one clearly intended concept. Just opening the memory map, asking for a plain text summary or prose, pure negations asking not to draw a diagram or lay it out on the Desk, quoted or hypothetical examples, editing memory, showing a card, opening a Board, saving a memo, undoing card layout, or ambiguity means none.'
+
 const list = value => Array.isArray(value) ? value : []
 const clip = (value, max = 160) => typeof value === 'string' ? value.trim().slice(0, max) : ''
+const normalizedConceptTitle = title => String(title ?? '').normalize('NFKC').toLowerCase()
+const conceptTitleAmbiguous = (concepts, target) => {
+  const key = normalizedConceptTitle(target?.title)
+  return concepts.filter(item => normalizedConceptTitle(item.title) === key).length > 1
+}
 const slices = ['past', 'present', 'future']
 export function buildMemoryFlow(graph, id) {
   const concept = memoryShowConcepts(graph).find(c => c.id === id)
@@ -29,23 +37,72 @@ export function buildMemoryFlow(graph, id) {
   return { title:concept.title, snapshots, facts:facts.map(({next,...f}) => ({...f, next:ids.has(next) ? next : null})) }
 }
 
-export function createMemoryFlowTalk({enabled = () => false, client, graph, thresholds, log} = {}) {
+export async function askMemoryFlow({ message, graph, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
+  const text = clip(message, 4000)
+  if (!text || typeof message !== 'string' || message.length > 4000) return { status: 'none', reason: 'invalid_input' }
+  const concepts = memoryShowConcepts(graph)
+  if (!concepts.length) return { status: 'none', reason: 'no_concepts' }
+  const question = choiceQuestion('memory_flow_pick', MEMORY_FLOW_QUESTION, [
+    ...concepts.map((_, i) => ({ value: `concept_${i + 1}`, description: `Lay out concept ${i + 1} on the Desk.` })),
+    { value: 'none', description: 'No visual Desk diagram or timeline requested (including plain text summaries, opening the memory map, pure negations, quoted examples, or ambiguity).' },
+  ])
+  const t = decisionThresholds(overrides)
+  let result
+  try { result = await client.decide({ input: memoryShowInput({ message: text, concepts }), questions: [question], timeoutMs, signal }) }
+  catch { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' } }
+  const r = readChoice(result?.answers, 'memory_flow_pick', { minConfidence: t.choice, minMargin: t.margin })
+  const receipt = { useCase: 'chat.memory_flow', usage: result?.usage, value: r.value, state: r.state, confidence: r.confidence }
+  if (r.state !== 'accepted') return { status: 'uncertain', receipt }
+  const picked = /^concept_(\d+)$/.exec(String(r.value))
+  const concept = picked ? concepts[Number(picked[1]) - 1] : null
+  if (!concept) return { status: 'none', receipt }
+  if (conceptTitleAmbiguous(concepts, concept)) return { status: 'none', reason: 'concept_ambiguous', receipt }
+  const flow = buildMemoryFlow(graph, concept.id)
+  return flow ? { status: 'flow', flow, receipt } : { status: 'none', receipt }
+}
+
+export function createMemoryFlowTalk({ enabled = () => false, client, graph, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS, signal } = {}) {
   const seen = new Set()
-  return { async intent(body) {
-    const room = body?.clientThreadId, run = body?.turn?.runId, message = body?.message
-    if (!enabled() || !client || !clip(room,300) || room.length>300 || !clip(run,512) || run.length>512 || !clip(message) || message.length>4000) return {status:'none'}
-    const key = JSON.stringify([room,run]); if (seen.has(key)) return {status:'none'}
-    seen.add(key); if (seen.size>200) seen.delete(seen.values().next().value)
-    try {
-      const g = await graph(), concepts = memoryShowConcepts(g); if (!concepts.length) return {status:'none'}
-      const question = choiceQuestion('memory_flow_pick', 'Does the person ask to arrange a remembered thing visually on the Desk, as a flow diagram or laid-out timeline (e.g. 흐름도로 정리해줘, 정리해서 보여줘)? Select the one clearly intended concept. Just opening the memory map, asking for prose, editing memory or ambiguity means none.', [...concepts.map((_,i) => ({value:`concept_${i+1}`,description:`Lay out concept ${i+1} on the Desk.`})), {value:'none',description:'No diagram requested.'}])
-      const result = await client.decide({input:memoryShowInput({message,concepts}), questions:[question]})
-      const t = decisionThresholds(typeof thresholds === 'function' ? thresholds() : thresholds)
-      const r = readChoice(result?.answers,'memory_flow_pick',{minConfidence:t.choice,minMargin:t.margin})
-      log?.({useCase:'chat.memory_flow',usage:result?.usage,value:r.value,state:r.state,confidence:r.confidence})
-      const picked = r.state === 'accepted' && /^concept_(\d+)$/.exec(r.value)
-      const flow = picked && buildMemoryFlow(g,concepts[Number(picked[1])-1]?.id)
-      return flow ? {status:'flow',apply:true,flow} : {status:'none'}
-    } catch { return {status:'none'} }
-  } }
+  return {
+    async intent(body, { signal: callSignal } = {}) {
+      if (!enabled()) return { status: 'none' }
+      const activeSignal = callSignal ?? signal
+      if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+      if (activeSignal?.aborted) return { status: 'fallback', reason: 'aborted' }
+      const room = body?.clientThreadId, run = body?.turn?.runId, message = body?.message
+      if (typeof room !== 'string' || !clip(room, 300) || room.length > 300 || room.includes('\0')
+          || typeof run !== 'string' || !clip(run, 512) || run.length > 512 || run.includes('\0')
+          || typeof message !== 'string' || !clip(message) || message.length > 4000) return { status: 'none' }
+      const key = JSON.stringify([room, run])
+      if (seen.has(key)) return { status: 'none' }
+      seen.add(key)
+      if (seen.size > 200) seen.delete(seen.values().next().value)
+      let g
+      try { g = typeof graph === 'function' ? await graph() : null }
+      catch { seen.delete(key); return { status: 'none' } }
+      const result = await askMemoryFlow({
+        message,
+        graph: g,
+        client,
+        thresholds: typeof thresholds === 'function' ? thresholds() : thresholds,
+        timeoutMs,
+        signal: activeSignal,
+      })
+      if (result.receipt && typeof log === 'function') { try { log(result.receipt) } catch { /* log only */ } }
+      if (result.status === 'fallback') {
+        seen.delete(key)
+        return { status: 'fallback', reason: result.reason }
+      }
+      if (result.status === 'uncertain') {
+        seen.delete(key)
+        return { status: 'none' }
+      }
+      if (result.status !== 'flow') {
+        return result.reason === 'concept_ambiguous' ? { status: 'none', reason: 'concept_ambiguous' } : { status: 'none' }
+      }
+      return { status: 'flow', apply: true, flow: result.flow }
+    },
+  }
 }

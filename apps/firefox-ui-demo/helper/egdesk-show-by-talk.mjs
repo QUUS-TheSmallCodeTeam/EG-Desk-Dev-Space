@@ -1,3 +1,4 @@
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
 // Showing a card by talking (flag EGDESK_SHOW_BY_TALK, default off; DM conversations only, round o lane SHOWBYTALK).
@@ -12,9 +13,11 @@ export const SHOW_BY_TALK_TEXT = Object.freeze({ receipt: null })
 
 export const SHOW_MAX_CARDS = 30
 export const SHOW_KINDS = Object.freeze(['browser', 'terminal', 'settings', 'ontology', 'chat', 'input-evidence', 'result', 'memo', 'file', 'card'])
-export const SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person a card that is on the Desk, that is, to bring it into view or say where it is on the screen? Name that card with its number (card_N). Answer none when the Message is about anything else, including work to do with a card, putting a card into a Board, opening a new card, closing or arranging cards, or a card that is not listed, and when it does not make clear which listed card it means. Cards are given only as numbers with their kind so you know what exists.'
+export const SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person a card that is on the Desk, that is, to bring it into view or say where it is on the screen? Name that card with its number (card_N). Answer none when the Message is about anything else, including work to do with a card, putting a card into a Board, opening or switching to a Board, viewing what is remembered about a concept in the memory map, opening a new card, closing or arranging cards, pure negations asking not to show a card, quoted or hypothetical examples of show requests, or a card that is not listed, and when multiple unfocused cards have the same kind so it is ambiguous which listed card is meant or it does not make clear which listed card it means. Cards are given only as numbers with their kind so you know what exists.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
+const sameCardDescriptor = (a, b) => a.kind === b.kind && a.self === b.self && a.focused === b.focused
+const cardDescriptorAmbiguous = (cards, target) => cards.filter(item => sameCardDescriptor(item, target)).length > 1
 
 /** The cards that can be meant: [{ id, kind, focused, self }] with a valid id, ids once, first SHOW_MAX_CARDS. No name is kept. */
 export function showCards(cards) {
@@ -37,7 +40,7 @@ export function showInput({ message, cards } = {}) {
 
 const questionFor = cards => choiceQuestion('show_card_pick', SHOW_QUESTION, [
   ...cards.map((card, i) => ({ value: `card_${i + 1}`, description: `The Message asks to be shown card ${i + 1}.` })),
-  { value: 'none', description: 'The Message asks to be shown no listed card.' },
+  { value: 'none', description: 'The Message asks to be shown no listed card (including pure negations, quoted examples, opening a Board, viewing a concept in the memory map, or when multiple unfocused cards of the same kind make the target ambiguous).' },
 ])
 
 /**
@@ -45,7 +48,8 @@ const questionFor = cards => choiceQuestion('show_card_pick', SHOW_QUESTION, [
  * One question. An unsure, unreadable or failed answer shows nothing; neither does 'none' or a number that is not listed.
  */
 export async function askShowCard({ message, cards: givenCards, client, thresholds: overrides, timeoutMs, signal } = {}) {
-  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
   const text = typeof message === 'string' ? message.trim() : ''
   const cards = showCards(givenCards)
   if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
@@ -53,22 +57,23 @@ export async function askShowCard({ message, cards: givenCards, client, threshol
   const thresholds = decisionThresholds(overrides)
   let result
   try { result = await client.decide({ input: showInput({ message: text, cards }), questions: [questionFor(cards)], timeoutMs, signal }) }
-  catch { return { status: 'fallback', reason: 'unreachable' } }
+  catch { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' } }
   const read = readChoice(result?.answers, 'show_card_pick', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.show_card', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
   const pick = /^card_(\d{1,2})$/.exec(String(read.value))
   const card = pick ? cards[Number(pick[1]) - 1] : null
   if (!card) return { status: 'none', receipt }
+  if (cardDescriptorAmbiguous(cards, card)) return { status: 'none', reason: 'card_ambiguous', receipt }
   return { status: 'show', cardId: card.id, receipt }
 }
 
 /** Once per turn: the first answer is applied by the screen, a repeat only says the same without applying. Nothing is stored. */
-export function createShowByTalk({ enabled = () => false, client, thresholds, log } = {}) {
+export function createShowByTalk({ enabled = () => false, client, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
   const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
   return {
-    async intent(body) {
+    async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
       const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
@@ -76,10 +81,13 @@ export function createShowByTalk({ enabled = () => false, client, thresholds, lo
       const key = `${room}/${runId}`
       if (seen.has(key)) return { ...seen.get(key), apply: false }
       keep(key, { status: 'none' }) // a second request of the same turn never asks again, whatever the first one answers
-      const result = await askShowCard({ message: body.message, cards: body.cards, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const result = await askShowCard({ message: body.message, cards: body.cards, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs, signal })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
-      if (pub.status !== 'show') return { status: 'none' }
+      if (pub.status !== 'show') {
+        if (pub.status === 'fallback' || pub.status === 'uncertain') seen.delete(key)
+        return { status: 'none' }
+      }
       const out = { status: 'show', cardId: pub.cardId }
       keep(key, out)
       return { ...out, apply: true }

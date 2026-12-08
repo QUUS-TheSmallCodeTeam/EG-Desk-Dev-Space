@@ -1,3 +1,4 @@
+import { FOREGROUND_DECISION_TIMEOUT_MS } from './egdesk-decision-client.mjs'
 import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
 // Seeing a remembered thing by talking (flag EGDESK_MEMORY_SHOW_BY_TALK, default off; DM conversations only; round p lane MEMSHOW).
@@ -13,10 +14,15 @@ export const MEMORY_SHOW_TALK_TEXT = Object.freeze({ receipt: null })
 
 export const SHOW_MAX_CONCEPTS = 40
 export const SHOW_TITLE_CHARS = 80
-export const MEMORY_SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person what is remembered about one of the listed concepts, that is, to open or look at the record of that thing in the memory map (answer concept_N with that concept\'s number)? Answer none when the Message is about anything else, including arranging or laying out a remembered thing on the Desk as a visual flow diagram or timeline, a plain question that only wants an answer in words, a request to remember, change or forget something, showing a card or a Board, and when it does not make clear which listed concept it means. Concepts are given only so you know what exists.'
+export const MEMORY_SHOW_QUESTION = 'Does the Message ask the assistant to SHOW the person what is remembered about one of the listed concepts, that is, to open or look at the record of that thing in the memory map (answer concept_N with that concept\'s number)? When the Message uses a contrastive negation (such as asking not for one concept but for another), choose only the affirmatively requested listed concept. Answer none when the Message is about anything else, including arranging or laying out a remembered thing on the Desk as a visual flow diagram or timeline, a plain question that only wants an answer in words, a request to remember, change or forget something, showing a card or a Board, pure negations asking not to open the memory map or not to show remembered records, quoted or hypothetical examples of memory requests, and when it does not make clear which listed concept it means. Concepts are given only so you know what exists.'
 
 const idOk = value => typeof value === 'string' && !!value.trim() && value.length <= 512 && !value.includes('\0')
 const titleOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, SHOW_TITLE_CHARS)
+const normalizedConceptTitle = title => String(title ?? '').normalize('NFKC').toLowerCase()
+const conceptTitleAmbiguous = (concepts, target) => {
+  const key = normalizedConceptTitle(target?.title)
+  return concepts.filter(item => normalizedConceptTitle(item.title) === key).length > 1
+}
 const NOT_CONCEPT = new Set(['fact', 'agent_note', 'place'])
 
 /**
@@ -47,7 +53,7 @@ export function memoryShowInput({ message, concepts } = {}) {
 
 const questionFor = concepts => choiceQuestion('memory_show_pick', MEMORY_SHOW_QUESTION, [
   ...concepts.map((item, i) => ({ value: `concept_${i + 1}`, description: `The Message asks to see what is remembered about concept ${i + 1} in the memory map (not to arrange or lay it out on the Desk as a visual flow diagram or timeline).` })),
-  { value: 'none', description: 'The Message does not ask to open or view a listed concept\'s record in the memory map (including requests to arrange or lay out a remembered thing on the Desk as a visual flow diagram or timeline, plain questions, memory edits, showing a card or Board, or unclear targets).' },
+  { value: 'none', description: 'The Message does not ask to open or view a listed concept\'s record in the memory map (including requests to arrange or lay out a remembered thing on the Desk as a visual flow diagram or timeline, plain questions, memory edits, showing a card or Board, pure negations, quoted examples, or unclear targets).' },
 ])
 
 /**
@@ -55,7 +61,8 @@ const questionFor = concepts => choiceQuestion('memory_show_pick', MEMORY_SHOW_Q
  * One question. An unsure, unreadable or failed answer shows nothing; neither does 'none' or a number that is not listed.
  */
 export async function askMemoryShow({ message, graph, client, thresholds: overrides, timeoutMs, signal } = {}) {
-  if (!client) return { status: 'fallback', reason: 'not_configured' }
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
   const text = typeof message === 'string' ? message.trim() : ''
   if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
   const concepts = memoryShowConcepts(graph)
@@ -63,22 +70,23 @@ export async function askMemoryShow({ message, graph, client, thresholds: overri
   const thresholds = decisionThresholds(overrides)
   let result
   try { result = await client.decide({ input: memoryShowInput({ message: text, concepts }), questions: [questionFor(concepts)], timeoutMs, signal }) }
-  catch { return { status: 'fallback', reason: 'unreachable' } }
+  catch { return { status: 'fallback', reason: signal?.aborted ? 'aborted' : 'unreachable' } }
   const read = readChoice(result?.answers, 'memory_show_pick', { minConfidence: thresholds.choice, minMargin: thresholds.margin })
   const receipt = { useCase: 'chat.memory_show', usage: result?.usage, value: read.value, confidence: read.confidence, state: read.state }
   if (read.state !== 'accepted') return { status: 'uncertain', receipt }
   const pick = /^concept_(\d{1,2})$/.exec(String(read.value))
   const concept = pick ? concepts[Number(pick[1]) - 1] : null
   if (!concept) return { status: 'none', receipt }
+  if (conceptTitleAmbiguous(concepts, concept)) return { status: 'none', reason: 'concept_ambiguous', receipt }
   return { status: 'show', conceptId: concept.id, receipt }
 }
 
 /** Once per turn: the first answer is applied by the screen, a repeat only says the same without applying. Nothing is stored. graph: () => the store's current graph (or null). */
-export function createMemoryShowTalk({ enabled = () => false, client, graph, thresholds, log } = {}) {
+export function createMemoryShowTalk({ enabled = () => false, client, graph, thresholds, log, timeoutMs = FOREGROUND_DECISION_TIMEOUT_MS } = {}) {
   const seen = new Map()
   const keep = (key, value) => { seen.set(key, value); if (seen.size > 200) seen.delete(seen.keys().next().value) }
   return {
-    async intent(body) {
+    async intent(body, { signal } = {}) {
       if (!enabled()) return { status: 'none', reason: 'off' }
       const room = typeof body?.clientThreadId === 'string' && body.clientThreadId.trim() && body.clientThreadId.length <= 300 && !body.clientThreadId.includes('\0') ? body.clientThreadId : null
       const runId = typeof body?.turn?.runId === 'string' && body.turn.runId ? body.turn.runId : null
@@ -88,10 +96,13 @@ export function createMemoryShowTalk({ enabled = () => false, client, graph, thr
       keep(key, { status: 'none' }) // a second request of the same turn never asks again, whatever the first one answers
       let current = null
       try { current = typeof graph === 'function' ? await graph() : null } catch { current = null }
-      const result = await askMemoryShow({ message: body.message, graph: current, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds })
+      const result = await askMemoryShow({ message: body.message, graph: current, client, thresholds: typeof thresholds === 'function' ? thresholds() : thresholds, timeoutMs, signal })
       const { receipt, ...pub } = result
       if (receipt && typeof log === 'function') { try { log(receipt) } catch { /* log only */ } }
-      if (pub.status !== 'show') return { status: 'none' }
+      if (pub.status !== 'show') {
+        if (pub.status === 'fallback' || pub.status === 'uncertain') seen.delete(key)
+        return { status: 'none' }
+      }
       const out = { status: 'show', conceptId: pub.conceptId }
       keep(key, out)
       return { ...out, apply: true }
