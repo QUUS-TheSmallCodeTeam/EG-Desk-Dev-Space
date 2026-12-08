@@ -102,9 +102,12 @@ async function newWorld(t, { count, out } = {}) {
           if (w.hooks.resolveDecision) return w.hooks.resolveDecision(request)
           if (w.hooks.hasHistoryStage?.()) return w.hooks.resolveHistory(request)
           const answers = {}
-          for (const q of request.questions) answers[q.name] = w.hooks.choice?.(q, request) ?? (q.type === 'choice'
-            ? { type: 'choice', choice: q.name === 'time_intent' ? 'present' : 'answer', confidence: 0.95, probabilities: [{ value: q.name === 'time_intent' ? 'present' : 'answer', probability: 0.95 }] }
-            : { type: 'predicate', probability: 0.02 }) // relevance never selects: only the explicit (mandatory) handle can attach
+          for (const q of request.questions) {
+            const fallbackChoice = q.name === 'time_intent' ? 'present' : q.name === 'memory_evidence_followup' ? 'none' : 'answer'
+            answers[q.name] = w.hooks.choice?.(q, request) ?? (q.type === 'choice'
+              ? { type: 'choice', choice: fallbackChoice, confidence: 0.95, probabilities: [{ value: fallbackChoice, probability: 0.95 }] }
+              : { type: 'predicate', probability: 0.02 }) // relevance never selects: only the explicit (mandatory) handle can attach
+          }
           return { answers, model: 'synthetic-decision', usage: { inputTokens: 1 }, latencyMs: 1 }
         } },
         collect: async ({ body, context, memoryEvidenceFor, speech }) => {
@@ -318,6 +321,14 @@ test('the actual Board send planner and lead dispatch do not resolve a DM source
 
 test('implicit retrieval: the same verified DM asks without any selected source, reopens the DB and cites only its preceding public answer', async t => {
   const w = await newWorld(t)
+  const followupCalls = []
+  w.hooks.choice = (q, request) => {
+    if (q.name !== 'memory_evidence_followup') return null
+    followupCalls.push(String(request.input))
+    const pick = String(request.input).includes('왜 28개야?') ? 'prior_answer_evidence' : 'none'
+    const other = pick === 'none' ? 'prior_answer_evidence' : 'none'
+    return { type: 'choice', choice: pick, confidence: 0.95, probabilities: [{ value: pick, probability: 0.95 }, { value: other, probability: 0.05 }] }
+  }
   await w.ask('안녕하세요', null)
   const hints = { clientThreadId: DM, conversationId: w.conv[DM], expectedProfileId: AGENT }
   const authority = w.chat.memoryDmAuthority(hints); assert.deepEqual(authority.scope, w.scope()); authority.assertCurrent()
@@ -326,11 +337,15 @@ test('implicit retrieval: the same verified DM asks without any selected source,
   const { handle } = await w.bindStandard({ discovery: { label: 'A창고 재고', terms: ['재고','몇 개'] } })
   const a = await w.ask('지금 재고는 몇 개야?', null)
   assert.equal(a.text, '지금 28개예요.'); assert.ok(hasPinned(a)); assert.doesNotMatch(w.decisionInputs.join('\n'), /A창고 재고|memrow:|COUNT item/)
+  assert.equal(followupCalls.length, 0, 'prior turn had no stored memory evidence so followup model is not called')
   w.restart(); const b = await w.ask('왜 28개야?', null)
   assert.equal(b.text, '9시 실사에서 30개였고, 이후 2개가 출고됐어요.'); assert.deepEqual(a.fields, b.fields)
+  assert.equal(followupCalls.length, 1, 'followup model was called once when prior answer had memory evidence')
   assert.equal(w.chat.memoryDmAuthority(hints).recentEvidence()?.id, handle)
   noPinned(await w.ask('점심 메뉴 알려줘', null)); assert.equal(w.chat.memoryDmAuthority(hints).recentEvidence(), null)
+  assert.equal(followupCalls.length, 2, 'model returned none for unrelated question after evidenced turn')
   noPinned(await w.ask('왜?', null))
+  assert.equal(followupCalls.length, 2, 'prior answer had no stored memory evidence so followup model is skipped')
   assert.ok(w.evidence.revoke(w.scope(), handle)); w.restart(); const c = await w.ask('지금 재고는 몇 개야?', null)
   assert.ok(!c.none); noPinned(c); assertPublicClean(w)
 })
@@ -889,7 +904,7 @@ function decideLiveTopic(body) {
     if (need) return { type:'predicate', name:q.name,
       probability:needed && history.pairs[Number(need[1])]?.alias === needed.alias ? .98 : .02 }
     if (q.type === 'predicate') return { type:'predicate', name:q.name, probability:.02 }
-    return chosenAnswer(q, q.name === 'time_intent' ? 'present' : 'answer')
+    return chosenAnswer(q, q.name === 'time_intent' ? 'present' : q.name === 'memory_evidence_followup' ? 'none' : 'answer')
   })
 }
 async function liveTopicWorld(t) {
@@ -1261,7 +1276,9 @@ for (const [phase, hasFileGrant, changedAnswerOwner = false] of [
       const freshChild = ['서가에서 새 대여 규칙을 별도로 다루자.', '새 규칙을 따로 기록했어요.']
       const newWires = w.liveWires.length
       assertNoLiveTopicPrompt(await topicSay(w, newRoot))
-      assert.equal(w.liveWires.length, newWires, 'new generation starts cold')
+      const coldWires = w.liveWires.slice(newWires)
+      assert.equal(coldWires.filter(b => b.questions.some(q => q.name !== 'memory_evidence_followup')).length, 0, 'new generation starts cold')
+      assert.equal(coldWires.length, hasFileGrant && !changedAnswerOwner ? 1 : 0, 'only memory_evidence_followup runs when the prior turn completed with stored file evidence')
       const root = assertTopicAppend(w, newGeneration, newRoot)
       assert.equal(root.topic, root.key); assert.equal(root.parent, null); assert.deepEqual(root.needs, [])
       const rooted = topicState(w), followAttempt = w.liveAttempts.length

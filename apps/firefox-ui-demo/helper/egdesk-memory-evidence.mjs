@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
+import { choiceQuestion, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
 // A grant selects evidence to inspect; neither a grant nor a relation is a receipt of truth.
 const require = createRequire(import.meta.url)
@@ -625,4 +626,70 @@ export class MemoryEvidenceStore {
     } catch { return false }
   }
   close() { this.#closed = true; this.#db?.close(); this.#db = null; this.#dbLocation = null }
+}
+
+// Decides whether a human message is a short follow-up asking for the reason,
+// evidence, calculation method, or source of the immediately preceding assistant answer.
+// Only the person's message leaves the device (run_text). Never uses regex or keyword lists.
+export const MEMORY_EVIDENCE_FOLLOWUP_QUESTION =
+  'Does the Message ask for the reason, evidence, basis, calculation method, or source behind the immediately preceding assistant answer (for example: "왜?", "그 근거가 뭐야?", "어떻게 계산했어?", "그 숫자 어디서 나왔어?", "Why?", "What is the basis for that?")? Answer prior_answer_evidence only when the Message is a follow-up asking why the previous answer is what it is, how it was calculated, or what source or evidence supports it. Answer none for everything else, including a new topic question, a new task or instruction, ordinary conversation, or any message that does not ask for justification of the immediately preceding answer.'
+
+export const MEMORY_EVIDENCE_FOLLOWUP_OPTIONS = Object.freeze([
+  Object.freeze({
+    value: 'none',
+    description: 'The Message is a new topic question, a new task or instruction, ordinary conversation, or anything other than asking for the reason, basis, calculation method, or source of the immediately preceding assistant answer.',
+  }),
+  Object.freeze({
+    value: 'prior_answer_evidence',
+    description: 'The Message is a short follow-up asking for the reason, evidence, basis, calculation method, or source of the immediately preceding assistant answer.',
+  }),
+])
+
+const memoryEvidenceFollowupQuestion = choiceQuestion(
+  'memory_evidence_followup',
+  MEMORY_EVIDENCE_FOLLOWUP_QUESTION,
+  MEMORY_EVIDENCE_FOLLOWUP_OPTIONS,
+)
+
+export function memoryEvidenceFollowupInput(message) {
+  return `Message:\n${String(message).trim()}`
+}
+
+/**
+ * askMemoryEvidenceFollowup({ message, client, thresholds?, timeoutMs?, signal? })
+ *  -> { status: 'prior_answer_evidence'|'none'|'uncertain'|'fallback', reason?, receipt? }
+ * One choice question with 'none' as the first safe default. Unconfigured client,
+ * failure, uncertainty, or 'none' safely falls back with zero regex or keyword matching.
+ */
+export async function askMemoryEvidenceFollowup({ message, client, thresholds: overrides, timeoutMs, signal } = {}) {
+  if (!client || typeof client.decide !== 'function') return { status: 'fallback', reason: 'not_configured' }
+  if (signal?.aborted) return { status: 'fallback', reason: 'aborted' }
+  const text = typeof message === 'string' ? message.normalize('NFKC').trim() : ''
+  if (!text || text.length > 4000) return { status: 'none', reason: 'invalid_input' }
+  const thresholds = decisionThresholds(overrides)
+  let result
+  try {
+    result = await client.decide({
+      input: memoryEvidenceFollowupInput(text),
+      questions: [memoryEvidenceFollowupQuestion],
+      timeoutMs,
+      signal,
+    })
+  } catch {
+    return { status: 'fallback', reason: 'unreachable' }
+  }
+  const read = readChoice(result?.answers, 'memory_evidence_followup', {
+    minConfidence: thresholds.choice,
+    minMargin: thresholds.margin,
+  })
+  const receipt = {
+    useCase: 'memory_evidence.followup',
+    usage: result?.usage,
+    value: read.value,
+    confidence: read.confidence,
+    state: read.state,
+  }
+  if (read.state !== 'accepted') return { status: 'uncertain', receipt }
+  if (read.value === 'prior_answer_evidence') return { status: 'prior_answer_evidence', receipt }
+  return { status: 'none', receipt }
 }
