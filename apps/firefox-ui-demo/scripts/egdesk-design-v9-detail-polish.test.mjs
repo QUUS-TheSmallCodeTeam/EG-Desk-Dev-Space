@@ -1,8 +1,8 @@
-// Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS + Z-DESIGN-V3-CSS + Z-DESIGN-V4-CSS detail polish invariants:
-// Verifies the nine V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
-// HUDCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2, SURFACEDETAILS, ONTOLOGYDARK) inside EGD-DESIGN-VIRTUAL,
+// Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS + Z-DESIGN-V3-CSS + Z-DESIGN-V4-CSS + Z-DESIGN-V5-CSS detail polish invariants:
+// Verifies the ten V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
+// HUDCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2, SURFACEDETAILS, ONTOLOGYDARK, ACTIVEPOLISH) inside EGD-DESIGN-VIRTUAL,
 // all eight virtual-look invariants, WCAG contrast ratios in light and dark schemes,
-// high-contrast twin rules, and zero off-path CSS mutations.
+// high-contrast twin rules, Headless Gecko computed styles, and zero off-path CSS mutations.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -16,6 +16,7 @@ import {
   readRootProperties,
   resolveColor,
 } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CSS_REL = 'overlay/CSS/eg-desk-surface.uc.css';
@@ -25,6 +26,7 @@ const BASE_COMMIT = '86421b9888be2c124013fe458cab06245e2bcc51';
 const V2_BASE_COMMIT = '847195b0b8343b9f407d7176e3571d393bca7921';
 const V3_BASE_COMMIT = '5b1e08ab772e99528629d77701cf6dec32d69a88';
 const V4_BASE_COMMIT = 'ca102a25265929ba15e0b6a06f6212550f9be121';
+const V5_BASE_COMMIT = 'bb88709b5b07094f8796d6a7d5ccbdabc72ebf62';
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
 const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const PREV_END = '/* EGD-DESIGN-V9-V3DURCLEANUP-END */';
@@ -33,7 +35,8 @@ const V1_BLOCK_NAMES = ['MEMOPOLISH', 'RAILCRAFT', 'SETTINGSUI', 'CHROMECRAFT'];
 const V2_BLOCK_NAMES = ['HUDCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
 const V3_BLOCK_NAMES = ['SURFACEDETAILS'];
 const V4_BLOCK_NAMES = ['ONTOLOGYDARK'];
-const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES];
+const V5_BLOCK_NAMES = ['ACTIVEPOLISH'];
+const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 
@@ -180,7 +183,7 @@ function resolveVirtualProps(scheme) {
   return props;
 }
 
-test('1. Nine V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
+test('1. Ten V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
   const lookBegin = css.indexOf(LOOK_BEGIN);
   const lookEnd = css.lastIndexOf(LOOK_END);
   const prevEnd = css.indexOf(PREV_END);
@@ -202,7 +205,7 @@ test('1. Nine V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-
   assert.equal(stripped, '', 'only properly marked V9 blocks sit between V3DURCLEANUP-END and REVEAL-BEGIN');
 });
 
-test('2. All nine blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
+test('2. All ten blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
   for (const name of BLOCK_NAMES) {
     const b = extractV9Block(name);
     const bare = stripComments(b.text);
@@ -577,6 +580,20 @@ test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 
     assert.ok(contrastRatio(ontoDangerInk, ontoDangerBg) >= 4.5, `${scheme} ontology mapv2 error banner >= 4.5`);
     assert.ok(contrastRatio(primary, primaryContainer) >= 4.5, `${scheme} board switcher active filter pill >= 4.5`);
     assert.ok(contrastRatio(ink, hover) >= 4.5, `${scheme} board switcher filter hover >= 4.5`);
+
+    // V9-ACTIVEPOLISH: active Ontology Map V2 titlebar & AI settings selected model row
+    const ontoActiveHeadTop = c('color-mix(in srgb, var(--egdv-onto-primary) 4%, var(--egdv-onto-surface-elevated))');
+    const ontoTitleRest = c('color-mix(in srgb, var(--egdv-onto-on-surface) 78%, var(--egdv-onto-on-surface-variant))');
+    const modelSelBg = compositeOver(c('color-mix(in srgb, var(--egd-primary) 12%, var(--egd-surface-elevated))'), windowAlt);
+    assert.ok(contrastRatio(ontoInk, ontoActiveHeadTop) >= 4.5, `${scheme} active ontology mapv2 title on active header top >= 4.5`);
+    assert.ok(contrastRatio(ontoInk, ontoElevated) >= 4.5, `${scheme} active ontology mapv2 title on elevated header >= 4.5`);
+    assert.ok(contrastRatio(ontoMuted, ontoActiveHeadTop) >= 4.5, `${scheme} active ontology mapv2 lens/grip on active header top >= 4.5`);
+    assert.ok(contrastRatio(ontoPrimary, ontoActiveHeadTop) >= 4.5, `${scheme} active ontology mapv2 kind icon on active header top >= 4.5`);
+    assert.ok(contrastRatio(ontoTitleRest, ontoElevated) >= 4.5, `${scheme} inactive ontology mapv2 title on elevated header >= 4.5`);
+    assert.ok(contrastRatio(ink, modelSelBg) >= 4.5, `${scheme} AI settings selected model name contrast >= 4.5`);
+    assert.ok(contrastRatio(muted, modelSelBg) >= 4.5, `${scheme} AI settings selected model note contrast >= 4.5`);
+    assert.ok(contrastRatio(primary, modelSelBg) >= 4.5, `${scheme} AI settings selected model check contrast >= 4.5`);
+    assert.ok(contrastRatio(primary, windowAlt) >= 3.0, `${scheme} AI settings selected model border vs list background >= 3.0`);
   }
 
   // Dark ontology mapv2 tokens must resolve to dark surfaces distinct from light mode
@@ -594,11 +611,12 @@ test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 
   );
 });
 
-test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V3, and V4 baseline CSS byte-for-byte (EGUARD-safe)', (t) => {
+test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V3, V4, and V5 baseline CSS byte-for-byte (EGUARD-safe)', (t) => {
   let baseCss;
   let v2BaseCss = null;
   let v3BaseCss = null;
   let v4BaseCss = null;
+  let v5BaseCss = null;
   try {
     const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim();
     const rel = path.relative(repoRoot, path.join(appDir, CSS_REL));
@@ -638,6 +656,16 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
     } catch {
       v4BaseCss = null;
     }
+    try {
+      v5BaseCss = execFileSync('git', ['show', `${V5_BASE_COMMIT}:${rel}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).replace(/\r\n/g, '\n');
+    } catch {
+      v5BaseCss = null;
+    }
   } catch (error) {
     if (error?.code === 'EGUARD') {
       t.skip('git is blocked by the test guard');
@@ -652,36 +680,47 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
     const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
     strippedAll = strippedAll.replace(re, '');
   }
-  assert.equal(strippedAll, baseCss, 'removing all 9 V9 polish blocks reproduces V1 baseline CSS byte for byte');
+  assert.equal(strippedAll, baseCss, 'removing all 10 V9 polish blocks reproduces V1 baseline CSS byte for byte');
 
   if (v2BaseCss !== null) {
-    let strippedV2V3V4 = css;
-    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES]) {
+    let strippedV2V3V4V5 = css;
+    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV2V3V4 = strippedV2V3V4.replace(re, '');
+      strippedV2V3V4V5 = strippedV2V3V4V5.replace(re, '');
     }
-    assert.equal(strippedV2V3V4, v2BaseCss, 'removing the V2, V3, and V4 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
+    assert.equal(strippedV2V3V4V5, v2BaseCss, 'removing V2-V5 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
   }
 
   if (v3BaseCss !== null) {
-    let strippedV3V4 = css;
-    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES]) {
+    let strippedV3V4V5 = css;
+    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV3V4 = strippedV3V4.replace(re, '');
+      strippedV3V4V5 = strippedV3V4V5.replace(re, '');
     }
-    assert.equal(strippedV3V4, v3BaseCss, 'removing the V3 and V4 blocks reproduces Main-z-final-17 baseline CSS byte for byte');
+    assert.equal(strippedV3V4V5, v3BaseCss, 'removing V3-V5 blocks reproduces Main-z-final-17 baseline CSS byte for byte');
   }
 
   if (v4BaseCss !== null) {
-    let strippedV4 = css;
-    for (const name of V4_BLOCK_NAMES) {
+    let strippedV4V5 = css;
+    for (const name of [...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV4 = strippedV4.replace(re, '');
+      strippedV4V5 = strippedV4V5.replace(re, '');
     }
-    assert.equal(strippedV4, v4BaseCss, 'removing the V4 ONTOLOGYDARK block reproduces Main-z-final-18 baseline CSS byte for byte');
+    assert.equal(strippedV4V5, v4BaseCss, 'removing V4-V5 blocks reproduces Main-z-final-18 baseline CSS byte for byte');
+  }
+
+  if (v5BaseCss !== null) {
+    let strippedV5 = css;
+    for (const name of V5_BLOCK_NAMES) {
+      const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
+      strippedV5 = strippedV5.replace(re, '');
+    }
+    assert.equal(strippedV5, v5BaseCss, 'removing the V5 ACTIVEPOLISH block reproduces Main-z-final-19 baseline CSS byte for byte');
 
     const lookBegin = css.indexOf(LOOK_BEGIN);
-    assert.equal(css.slice(0, lookBegin), v4BaseCss.slice(0, v4BaseCss.indexOf(LOOK_BEGIN)), 'L1~L17856 base CSS is byte-identical');
+    assert.equal(css.slice(0, lookBegin), v5BaseCss.slice(0, v5BaseCss.indexOf(LOOK_BEGIN)), 'L1~L17856 base CSS is byte-identical');
+    const lookEnd = css.lastIndexOf(LOOK_END);
+    assert.equal(css.slice(lookEnd), v5BaseCss.slice(v5BaseCss.lastIndexOf(LOOK_END)), 'EGD-DESIGN-VIRTUAL-END tail is byte-identical');
   }
 });
 
@@ -1054,4 +1093,271 @@ test('13. V9-ONTOLOGYDARK bridges dark tokens into Ontology Map V2, highlights b
   const hcOntoReturn = contrast.find((r) => r.selectors.some((s) => s.endsWith('.egd-ontology-human-return-btn:hover:not(:disabled)')));
   assert.ok(hcOntoReturn && rules.indexOf(hcOntoReturn) > rules.indexOf(returnBtnRule),
     'HC ontology return button & hover twin follows normal rules');
+});
+
+test('14. V9-ACTIVEPOLISH fixes active Ontology Map V2 dark header specificity/tokens and refines AI settings model row selection & focus', () => {
+  const rules = readCssRules(extractV9Block('ACTIVEPOLISH').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
+  const maxSpec = (sels) => sels.map(selectorSpecificity).reduce((best, cur) => (compareSpecificity(cur, best) > 0 ? cur : best), [0, 0, 0]);
+
+  // Every ontology selector stays strictly scoped via :has(.egd-ontology-mapv2) so legacy 3D SVG lens is unaffected
+  for (const rule of rules) {
+    for (const sel of rule.selectors) {
+      if (sel.includes('egd-ontology')) {
+        assert.match(sel, /\.egd-ontology-card(?:\.egd-entity-active)?:has\(\.egd-ontology-mapv2\)/,
+          `ACTIVEPOLISH ontology selector stays scoped via :has(.egd-ontology-mapv2): ${sel}`);
+      }
+    }
+  }
+
+  // 1. Active Ontology Map V2 header rule beats EGDESK_AMBIENT_DESK_CHROME & EGDESK_STATE_TOKEN_UNIFICATION (1, 6, 0)
+  const activeHeaderRule = findPlain((s) => s.includes('#egd-canvas-layer') && s.includes('.egd-ontology-card.egd-entity-active:has(.egd-ontology-mapv2) > .egd-card-header'));
+  assert.ok(activeHeaderRule, 'active Ontology Map V2 header rule exists with #egd-canvas-layer scope');
+  assert.ok(compareSpecificity(maxSpec(activeHeaderRule.selectors), [1, 6, 0]) > 0,
+    'active Ontology Map V2 header rule strictly exceeds (1, 6, 0) ambient/state-token active header specificity');
+  const activeHeaderDecls = declMap(activeHeaderRule);
+  assert.equal(activeHeaderDecls['background-color'], 'var(--egdv-onto-surface-elevated)');
+  assert.equal(activeHeaderDecls.color, 'var(--egdv-onto-on-surface)');
+  assert.match(activeHeaderDecls.background, /var\(--egdv-onto-surface-elevated\)/);
+  assert.match(activeHeaderDecls.background, /var\(--egdv-onto-surface\)/);
+
+  const activeTitleRule = findPlain((s) => s.includes('.egd-ontology-card.egd-entity-active:has(.egd-ontology-mapv2) > .egd-card-header .egd-ontology-title'));
+  assert.ok(activeTitleRule, 'active Ontology Map V2 title rule exists');
+  assert.equal(declMap(activeTitleRule).color, 'var(--egdv-onto-on-surface)');
+
+  const activeIconRule = findPlain((s) => s.includes('#egd-canvas-layer') && s.includes('.egd-window-kind-icon'));
+  assert.ok(activeIconRule, 'active/hover/focus Ontology Map V2 kind icon rule exists');
+  assert.ok(compareSpecificity(maxSpec(activeIconRule.selectors), [1, 7, 0]) > 0,
+    'active Ontology Map V2 kind icon rule strictly beats (1, 7, 0) ambient/state-token icon rules');
+  assert.equal(declMap(activeIconRule).color, 'var(--egdv-onto-primary)');
+
+  const hcActiveHeader = contrast.find((r) => r.selectors.some((s) => s.includes('.egd-ontology-card.egd-entity-active:has(.egd-ontology-mapv2) > .egd-card-header')));
+  assert.ok(hcActiveHeader && rules.indexOf(hcActiveHeader) > rules.indexOf(activeHeaderRule),
+    'HC active Ontology Map V2 header twin follows normal rule');
+  assert.ok(compareSpecificity(maxSpec(hcActiveHeader.selectors), maxSpec(activeHeaderRule.selectors)) >= 0,
+    'HC active header specificity >= normal rule');
+  assert.equal(declMap(hcActiveHeader)['background-color'], 'var(--egdv-onto-surface-elevated)');
+  assert.equal(declMap(hcActiveHeader)['box-shadow'], 'none');
+
+  // 2. AI settings selected model row uses calm forest-green tint + refined single primary border + clean inset focus ring
+  const modelSelRule = findPlain((s) => s.includes('button.egd-codex-engine-model-choice:is(.egd-codex-engine-model-choice-selected, [aria-checked="true"], [aria-selected="true"])') && !s.includes(':focus-visible') && !s.includes('.egd-codex-engine-model-note') && !s.includes('.egd-codex-engine-model-check'));
+  assert.ok(modelSelRule, 'AI settings selected model row rule covers class, aria-checked, and aria-selected');
+  const modelSel = declMap(modelSelRule);
+  assert.equal(modelSel['border-color'], 'var(--egd-primary)');
+  assert.equal(modelSel.background, 'color-mix(in srgb, var(--egd-primary) 12%, var(--egd-surface-elevated))');
+  assert.equal(modelSel.color, 'var(--egd-on-surface)');
+  assert.equal(modelSel['box-shadow'], 'none');
+
+  const modelFocusRule = findPlain((s) => s.includes('button.egd-codex-engine-model-choice') && s.includes(':focus-visible'));
+  assert.ok(modelFocusRule && rules.indexOf(modelFocusRule) > rules.indexOf(modelSelRule),
+    'AI settings model row :focus-visible rule follows selected row rule');
+  assert.ok(compareSpecificity(maxSpec(modelFocusRule.selectors), maxSpec(modelSelRule.selectors)) >= 0,
+    'AI settings model row :focus-visible specificity >= selected row rule');
+  const modelsList = declMap(findPlain((s) => s.endsWith('.egd-codex-engine-panel .egd-codex-engine-models')));
+  assert.equal(modelsList.padding, '4px');
+  assert.equal(modelsList.gap, '4px');
+
+  const modelFocus = declMap(modelFocusRule);
+  assert.equal(modelFocus['border-color'], 'transparent');
+  assert.equal(modelFocus.outline, 'var(--egd-focus-outline)');
+  assert.equal(modelFocus['outline-offset'], 'var(--egd-focus-outline-offset)');
+  assert.equal(modelFocus['box-shadow'], 'none');
+
+  assert.ok(rules.some((r) => r.media.includes('(prefers-reduced-motion: no-preference)')
+    && r.selectors.some((s) => s.includes(':not([data-egd-motion="reduce"])') && s.endsWith('button.egd-codex-engine-model-choice'))),
+    'AI settings model row transition stays guarded by prefers-reduced-motion: no-preference and data-egd-motion');
+
+  const hcModelSel = contrast.find((r) => r.selectors.some((s) => s.includes('button.egd-codex-engine-model-choice:is(.egd-codex-engine-model-choice-selected, [aria-checked="true"], [aria-selected="true"])') && !s.includes(':focus-visible')));
+  const hcModelFocus = contrast.find((r) => r.selectors.some((s) => s.includes('button.egd-codex-engine-model-choice') && s.includes(':focus-visible')));
+  assert.ok(hcModelSel && hcModelFocus, 'HC twin rules cover AI settings selected model row and focus ring');
+  assert.ok(compareSpecificity(maxSpec(hcModelSel.selectors), maxSpec(modelSelRule.selectors)) >= 0,
+    'HC model selected specificity >= normal rule');
+  assert.ok(compareSpecificity(maxSpec(hcModelFocus.selectors), maxSpec(modelFocusRule.selectors)) >= 0,
+    'HC model focus specificity >= normal rule');
+});
+
+function parseGeckoRgb(str) {
+  const s = String(str || '').trim();
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(s);
+  if (rgb) {
+    return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]), a: rgb[4] !== undefined ? Number(rgb[4]) : 1 };
+  }
+  const srgb = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/i.exec(s);
+  if (srgb) {
+    return {
+      r: Math.round(Number(srgb[1]) * 255),
+      g: Math.round(Number(srgb[2]) * 255),
+      b: Math.round(Number(srgb[3]) * 255),
+      a: srgb[4] !== undefined ? Number(srgb[4]) : 1,
+    };
+  }
+  return null;
+}
+
+test('15. Headless Gecko computed style proof: active dark Ontology Map V2 header has zero white leak (>= 4.5:1) and AI model selection avoids double border (EGUARD-safe)', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'z-design-v5-gecko-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)};
+    document.head.append(style);
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual', 'egd-ambient-desk-chrome', 'egd-state-token-unification', 'egd-accent-role-discipline');
+    root.setAttribute('data-egd-ambient-chrome', 'on');
+    root.setAttribute('data-egd-state-token-unification', '1');
+    root.setAttribute('data-egd-accent-role-discipline', '1');
+    root.setAttribute('data-egd-calm-content-surface', '1');
+    root.setAttribute('data-egd-motion', 'reduce');
+    root.setAttribute('data-egd-theme', 'dark');
+    document.body.innerHTML = \`
+      <div id="egd-canvas-layer">
+        <div id="onto-v2-active" class="egd-canvas-card egd-ontology-card egd-entity-active">
+          <div class="egd-card-header egd-desk-window-header egd-ontology-header">
+            <div class="egd-card-topbar egd-desk-window-titlebar">
+              <div class="egd-card-dots-shell"><div class="egd-card-dots"><button type="button" class="egd-card-dot"></button></div></div>
+              <span class="egd-window-grip"><svg class="egd-ui-icon"></svg></span>
+              <div class="egd-desk-window-identity egd-ontology-titlebar-identity">
+                <svg class="egd-ui-icon egd-window-kind-icon"></svg>
+                <div class="egd-ontology-title">기억 지도</div>
+                <div class="egd-ontology-header-lens">과거 · 현재 · 미래</div>
+              </div>
+              <button type="button" class="egd-desk-window-board-menu"><span>소속 없음</span></button>
+            </div>
+          </div>
+          <div class="egd-card-body egd-ontology-body"><div class="egd-ontology-stage"><div class="egd-ontology-mapv2"></div></div></div>
+        </div>
+        <div id="onto-3d-active" class="egd-canvas-card egd-ontology-card egd-entity-active">
+          <div class="egd-card-header egd-desk-window-header egd-ontology-header">
+            <div class="egd-card-topbar egd-desk-window-titlebar">
+              <div class="egd-desk-window-identity egd-ontology-titlebar-identity">
+                <div class="egd-ontology-title">기억 지도 3D</div>
+              </div>
+            </div>
+          </div>
+          <div class="egd-card-body egd-ontology-body"><div class="egd-ontology-stage"><svg></svg></div></div>
+        </div>
+        <div id="file-active" class="egd-canvas-card egd-file-card egd-entity-active">
+          <div class="egd-card-header egd-desk-window-header"><div class="egd-card-topbar egd-desk-window-titlebar"></div></div>
+        </div>
+        <div id="browser-active" class="egd-canvas-card egd-browser-card egd-entity-active">
+          <div class="egd-card-header egd-desk-window-header"><div class="egd-card-topbar egd-desk-window-titlebar"></div></div>
+        </div>
+        <div class="egd-canvas-card egd-chat-card egd-entity-active">
+          <div class="egd-codex-chat-shell">
+            <div class="egd-codex-engine-panel" role="dialog">
+              <div class="egd-codex-engine-models" role="radiogroup">
+                <button id="model-sel" type="button" class="egd-codex-engine-model-choice egd-codex-engine-model-choice-selected" role="radio" aria-checked="true">
+                  <span class="egd-codex-engine-model-name">GPT-6.2-Astra</span>
+                  <span class="egd-codex-engine-model-note">기본</span>
+                  <svg class="egd-codex-engine-model-check"></svg>
+                </button>
+                <button id="model-unsel" type="button" class="egd-codex-engine-model-choice" role="radio" aria-checked="false">
+                  <span class="egd-codex-engine-model-name">GPT-6.2-Mini</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    \`;
+  `);
+  await gecko.setEmulatedMedia([{ name: 'prefers-color-scheme', value: 'dark' }]);
+
+  const dark = await gecko.eval(`(() => {
+    const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    const head = cs('#onto-v2-active > .egd-card-header');
+    const title = cs('#onto-v2-active .egd-ontology-title');
+    const lens = cs('#onto-v2-active .egd-ontology-header-lens');
+    const grip = cs('#onto-v2-active .egd-window-grip');
+    const icon = cs('#onto-v2-active .egd-window-kind-icon');
+    const onto3dHead = cs('#onto-3d-active > .egd-card-header');
+    const fileHead = cs('#file-active > .egd-card-header');
+    const browserHead = cs('#browser-active > .egd-card-header');
+    const modelBtn = document.querySelector('#model-sel');
+    modelBtn.blur();
+    const modelUnfocused = cs('#model-sel');
+    const modelNote = cs('#model-sel .egd-codex-engine-model-note');
+    const unfocusedSnap = {
+      bg: modelUnfocused.backgroundColor,
+      color: modelUnfocused.color,
+      noteColor: modelNote.color,
+      borderColor: modelUnfocused.borderTopColor,
+      borderWidth: modelUnfocused.borderTopWidth,
+      shadow: modelUnfocused.boxShadow,
+    };
+    modelBtn.focus();
+    const modelFocused = cs('#model-sel');
+    return {
+      headBg: head.backgroundColor,
+      headBgImg: head.backgroundImage,
+      titleColor: title.color,
+      lensColor: lens.color,
+      gripColor: grip.color,
+      iconColor: icon.color,
+      onto3dHeadBgImg: onto3dHead.backgroundImage,
+      fileHeadBgImg: fileHead.backgroundImage,
+      browserHeadBgImg: browserHead.backgroundImage,
+      modelUnfocused: unfocusedSnap,
+      modelFocused: {
+        borderColor: modelFocused.borderTopColor,
+        outlineWidth: modelFocused.outlineWidth,
+        outlineStyle: modelFocused.outlineStyle,
+        outlineOffset: modelFocused.outlineOffset,
+        shadow: modelFocused.boxShadow,
+        focusVisible: modelBtn.matches(':focus-visible'),
+      },
+    };
+  })()`);
+
+  // Dark active Ontology Map V2 header must be dark (#363934 = rgb(54, 57, 52)), zero white leak, >= 4.5:1 contrast
+  const headBg = parseGeckoRgb(dark.headBg);
+  const titleInk = parseGeckoRgb(dark.titleColor);
+  const lensInk = parseGeckoRgb(dark.lensColor);
+  const gripInk = parseGeckoRgb(dark.gripColor);
+  const iconInk = parseGeckoRgb(dark.iconColor);
+  assert.ok(headBg && headBg.r <= 64 && headBg.g <= 68 && headBg.b <= 64,
+    `dark active Ontology Map V2 header backgroundColor is dark (${dark.headBg})`);
+  assert.doesNotMatch(dark.headBgImg, /255,\s*254,\s*250|0\.957/,
+    `dark active Ontology Map V2 header backgroundImage has zero white leak (${dark.headBgImg})`);
+  assert.ok(titleInk && contrastRatio(titleInk, headBg) >= 4.5,
+    `dark active Ontology Map V2 title contrast >= 4.5 (got ${contrastRatio(titleInk, headBg).toFixed(2)}: ${dark.titleColor} on ${dark.headBg})`);
+  assert.ok(lensInk && contrastRatio(lensInk, headBg) >= 4.5,
+    `dark active Ontology Map V2 lens contrast >= 4.5 (${dark.lensColor} on ${dark.headBg})`);
+  assert.ok(gripInk && contrastRatio(gripInk, headBg) >= 4.5,
+    `dark active Ontology Map V2 grip contrast >= 4.5 (${dark.gripColor} on ${dark.headBg})`);
+  assert.ok(iconInk && contrastRatio(iconInk, headBg) >= 4.5,
+    `dark active Ontology Map V2 icon contrast >= 4.5 (${dark.iconColor} on ${dark.headBg})`);
+
+  // Legacy 3D SVG ontology card stays light; file/browser active headers stay dark
+  assert.match(dark.onto3dHeadBgImg, /255,\s*254,\s*250/, 'legacy 3D SVG ontology header stays light');
+  assert.doesNotMatch(dark.fileHeadBgImg, /255,\s*254,\s*250/, 'dark active file card header has zero white leak');
+  assert.doesNotMatch(dark.browserHeadBgImg, /255,\s*254,\s*250/, 'dark active browser card header has zero white leak');
+
+  // AI settings selected model row: refined single border when unfocused, inset focus ring with transparent border when focused
+  const modelBg = parseGeckoRgb(dark.modelUnfocused.bg);
+  const modelInk = parseGeckoRgb(dark.modelUnfocused.color);
+  const modelNoteInk = parseGeckoRgb(dark.modelUnfocused.noteColor);
+  assert.ok(modelBg && modelInk && contrastRatio(modelInk, modelBg) >= 4.5,
+    `dark AI settings selected model name contrast >= 4.5 (${dark.modelUnfocused.color} on ${dark.modelUnfocused.bg})`);
+  assert.ok(modelBg && modelNoteInk && contrastRatio(modelNoteInk, modelBg) >= 4.5,
+    `dark AI settings selected model note contrast >= 4.5 (${dark.modelUnfocused.noteColor} on ${dark.modelUnfocused.bg})`);
+  assert.equal(dark.modelUnfocused.borderWidth, '1px');
+  assert.equal(dark.modelUnfocused.shadow, 'none');
+  if (dark.modelFocused.focusVisible) {
+    assert.equal(dark.modelFocused.borderColor, 'rgba(0, 0, 0, 0)', 'focused model row clears border so focus ring never doubles');
+    assert.equal(dark.modelFocused.outlineWidth, '2px');
+    assert.equal(dark.modelFocused.outlineStyle, 'solid');
+    assert.equal(dark.modelFocused.outlineOffset, '2px');
+    assert.equal(dark.modelFocused.shadow, 'none');
+  }
 });
