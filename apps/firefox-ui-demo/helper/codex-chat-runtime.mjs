@@ -193,6 +193,7 @@ import { placeCandidates } from './egdesk-decision-candidates.mjs'
 import { filterPlaceTopics, placeTopicPicks, placeTopicsEnabled } from './egdesk-place-topics.mjs'
 import { recordPlaceTopicsGraph } from './egdesk-place-topics-graph.mjs'
 import { DECISION_CONTEXT_KEY, decisionContextActivity, dmQuotedEventFlagOn, evidenceForSpeaker, prepareTurnContext, quotedEventTimeMs } from './egdesk-context-setup.mjs'
+import { askMemoryEvidenceFollowup } from './egdesk-memory-evidence.mjs'
 import { planScreenContext } from './egdesk-screen-context.mjs'
 
 const ontologySelfSkipOn = setup => {
@@ -5372,7 +5373,8 @@ export class CodexChatRuntime {
     const screenWalk = !browserOnly && mode === 'on' && setup.screenContext ? this.startScreenContext(setup, body, context, controller.signal, deadline) : null
     const work = (async () => {
       speech = !browserOnly && mode === 'on' ? this.directSpeech(body, context, controller.signal) : null
-      const memoryEvidenceFor = !browserOnly && mode === 'on' ? this.directEvidenceReader(body, context, controller.signal) : null
+      const memoryEvidenceFor = !browserOnly && mode === 'on' ? this.directEvidenceReader(body, context, controller.signal, { deadline }) : null
+      if (memoryEvidenceFor) await memoryEvidenceFor.prepareDiscover?.(body?.message)
       const dmQuotedEventOn = !browserOnly && mode === 'on' && this.dmQuotedEventOn?.(setup) === true
       const quotedEventSource = dmQuotedEventOn ? (this.directQuotedEventSource?.(body, context, controller.signal, speech, setup) ?? null) : null
       // Only this message's explicitly selected cards, never the global graph, folder or Board.
@@ -5930,7 +5932,7 @@ export class CodexChatRuntime {
 
   // A client-selected row is not authority. Current account, validated Agent,
   // positive DM destination and a durable per-row grant must all agree.
-  directEvidenceReader(body, context, signal) {
+  directEvidenceReader(body, context, signal, { deadline } = {}) {
     if (!this.store || context.stateless || context.channelKind !== 'direct' || !context.localConversationId ||
         context.board || body.boardId != null || Object.hasOwn(context, 'boardActor') || !context.profileRun?.binding?.profileId) return null
     const engineId = context.engine.id, engineProfileId = context.route.engineProfileId
@@ -5959,17 +5961,56 @@ export class CodexChatRuntime {
         return evidence && mayRead() ? JSON.stringify(evidence) : null
       } }
     }
+    let preparedFollowup = null
+    read.prepareDiscover = async message => {
+      preparedFollowup = null
+      try {
+        if (typeof message !== 'string' || signal.aborted || !scope.agentId) return null
+        if (body?.selectedSources?.length || body?.attachments?.length || body?.contextSnapshotIds?.length) return null
+        const store = this.decisionContext.memoryEvidence
+        if (!store) return null
+        const q = message.normalize('NFKC').trim()
+        if (!q) return null
+        // Bare requests for justification refer to the answer immediately before this question, even after restart.
+        // Only invoke the decision model when the preceding public answer actually has active stored evidence;
+        // otherwise skip the model call (0 extra requests) and let discover fall straight through to store.find.
+        const priorRun = this.store.previousPublicAnswerRun?.(scope.clientThreadId, context.localMessageId)
+        const priorMatch = priorRun ? store.forTurn?.(scope, priorRun) : null
+        if (!priorMatch?.id) return null
+        const remainingMs = typeof deadline === 'number' && Number.isFinite(deadline)
+          ? Math.ceil(deadline - performance.now())
+          : (typeof this.decisionContext.budgetMs === 'number' && Number.isFinite(this.decisionContext.budgetMs) ? this.decisionContext.budgetMs : undefined)
+        if (remainingMs !== undefined && remainingMs <= 0) return null
+        const rawClient = this.decisionContext.mode?.() === 'on' && this.decisionContext.configured?.() === true
+          ? this.decisionContext.client
+          : null
+        const client = typeof rawClient?.decide === 'function'
+          ? createEgressGate(modelDataPermissions({ runActive: true })).guardClient(rawClient, ['run_text'])
+          : null
+        const verdict = await askMemoryEvidenceFollowup({
+          message: q,
+          client,
+          thresholds: typeof this.decisionContext.thresholds === 'function' ? this.decisionContext.thresholds() : this.decisionContext.thresholds,
+          timeoutMs: remainingMs,
+          signal,
+        })
+        if (signal.aborted) return null
+        if (verdict.status === 'prior_answer_evidence') {
+          preparedFollowup = { message: q, priorId: priorMatch.id }
+          return read(priorMatch.id)
+        }
+        return null
+      } catch { return null }
+    }
     read.discover = message => {
       try {
         if (typeof message !== 'string' || signal.aborted || !scope.agentId) return null
         const store = this.decisionContext.memoryEvidence
         if (!store) return null
         const q = message.normalize('NFKC').trim()
-        // Bare requests for justification refer to the answer immediately before this question, even after restart.
-        // If the provenance is unavailable we do not silently choose another row by topic.
-        const followup = /^(?:왜(?:요|죠|\s*\d+(?:[.,]\d+)?\s*개(?:야|예요|인가요|죠)?)?|(?:그\s*)?근거(?:는|가\s*뭐야|가\s*뭐예요|를?\s*보여\s*줘)?|어떻게\s*계산(?:했어|했어요|한\s*거야))[?？!.\s]*$/u.test(q)
-        const prior = followup && this.store.previousPublicAnswerRun?.(scope.clientThreadId, context.localMessageId)
-        const match = followup ? prior && store.forTurn?.(scope, prior) : store.find?.(scope, q)
+        if (!q) return null
+        if (preparedFollowup && preparedFollowup.message === q) return read(preparedFollowup.priorId)
+        const match = store.find?.(scope, q)
         return match?.id ? read(match.id) : null
       } catch { return null }
     }
