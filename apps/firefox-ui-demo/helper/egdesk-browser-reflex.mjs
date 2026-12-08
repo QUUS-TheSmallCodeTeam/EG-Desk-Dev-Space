@@ -949,7 +949,8 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
   // default, and an expired deadline aborts the socket, so the next call is cold again): give it the
   // foreground deadline once; later decisions of the run reuse the warm connection and the default.
   let warmed = false
-  let resolvedMotion
+  let resolvedMotion = seed.motion && seed.motion.goal === goal && (seed.motion.value === null || ['back', 'forward', 'top', 'bottom', 'up', 'down'].includes(seed.motion.value))
+    ? seed.motion.value : undefined
   const resolveMotion = async () => {
     if (resolvedMotion !== undefined) return resolvedMotion
     resolvedMotion = await askRequestedMotion({ goal, client, thresholds, timeoutMs: timeoutMs ?? (warmed ? undefined : FOREGROUND_DECISION_TIMEOUT_MS), signal, authorizeDispatch })
@@ -961,7 +962,7 @@ export async function runBrowserReflex({ cardId, goal, authority, namedButtonReq
   const typedTexts = arr(seed.typedTexts).slice(-MAX_VALUES) // a2: the texts this run typed (typedSearch below)
   let arrival = seed.arrival?.goal === goal ? seed.arrival : null
   const finish = (outcome, extra = {}) => ({ outcome, steps, decisions: steps.filter(step => step.decision).length,
-    state: { ...(typedTexts.length ? { typedTexts: typedTexts.slice(-MAX_VALUES) } : {}), ...(arrival ? { arrival } : {}), pending: [...pending], assigned: [...assigned], attemptedRefs: [...attemptedRefs], unmatched: [...unmatched], history: history.slice(-8), ...(notEditable.size ? { notEditable: [...notEditable] } : {}) },
+    state: { ...(typedTexts.length ? { typedTexts: typedTexts.slice(-MAX_VALUES) } : {}), ...(arrival ? { arrival } : {}), ...(resolvedMotion !== undefined ? { motion: { goal, value: resolvedMotion } } : {}), pending: [...pending], assigned: [...assigned], attemptedRefs: [...attemptedRefs], unmatched: [...unmatched], history: history.slice(-8), ...(notEditable.size ? { notEditable: [...notEditable] } : {}) },
     ...(unmatched.size ? { unmatchedValues: [...unmatched] } : {}), ...extra })
 
   // One tool call; two consecutive failures with the same code stop the loop.

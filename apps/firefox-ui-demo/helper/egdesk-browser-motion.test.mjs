@@ -117,15 +117,22 @@ test('askRequestedMotion uses browser_requested_motion choice question and safel
   }
 })
 
-test('Z-DM-1 hardening: prompt clarifies pure negations vs contrastive single motion and excludes in-page button/pagination clicks', () => {
-  assert.match(BROWSER_MOTION_QUESTION, /pure negations with no replacement motion/i)
-  assert.match(BROWSER_MOTION_QUESTION, /contrastive corrections that still ask for one sole motion/i)
-  assert.match(BROWSER_MOTION_QUESTION, /in-page button or pagination link/i)
+test('Z-DM-1 hardening: prompt clarifies pure negations vs contrastive single motion, polite indirect requests, and excludes in-page button/pagination clicks within 5b1e08ab byte budget', () => {
+  assert.match(BROWSER_MOTION_QUESTION, /polite indirect/i)
+  assert.match(BROWSER_MOTION_QUESTION, /contrastive replacement/i)
+  assert.match(BROWSER_MOTION_QUESTION, /pure negation without replacement/i)
+  assert.match(BROWSER_MOTION_QUESTION, /in-page "Back"\/"Next"\/"Top" button\/pagination click/i)
+  assert.match(BROWSER_MOTION_QUESTION, /quote, wording\/meta, multi-step task, form, search, read/i)
   const byValue = Object.fromEntries(BROWSER_MOTION_OPTIONS.map(o => [o.value, o.description]))
-  assert.match(byValue.none, /pure negation with no replacement motion/i)
-  assert.match(byValue.none, /in-page button or pagination click/i)
-  assert.match(byValue.back, /not clicking an in-page Back link or button/i)
-  assert.match(byValue.forward, /not clicking an in-page Next or Forward link or button/i)
+  assert.match(byValue.none, /pure negation/i)
+  assert.match(byValue.none, /in-page button\/pagination/i)
+  assert.match(byValue.none, /quote, meta, task, form, search, read/i)
+  assert.match(byValue.back, /not in-page Back/i)
+  assert.match(byValue.forward, /not in-page Next\/Forward/i)
+  assert.match(byValue.up, /partway \(not top\)/i)
+  assert.match(byValue.down, /partway \(not bottom\)/i)
+  const promptBytes = Buffer.byteLength(BROWSER_MOTION_QUESTION + BROWSER_MOTION_OPTIONS.map(o => o.description).join(''), 'utf8')
+  assert.ok(promptBytes <= 572, `motion prompt bytes ${promptBytes} must stay <= 5b1e08ab baseline (572)`)
 })
 
 test('Z-DM-1 hardening: askRequestedMotion forwards authorizeDispatch/timeoutMs, enforces threshold boundaries, compacts >500-char goal, and handles non-string goal, refusal, and in-flight abort', async () => {
@@ -299,6 +306,61 @@ test('when motion classification is none, uncertain, or fails, runBrowserReflex 
     assert.equal(motionCalls.length, 1, mode + ': motion asked once per turn')
     assert.equal(stepCalls.length, 2, mode + ': normal multi-step reflex proceeded')
   }
+})
+
+test('resumeState caches resolved motion for the same goal and re-queries when goal changes', async () => {
+  const motionGoals = []
+  let obs = 0
+  const client = {
+    async decide(r) {
+      if (r.questions.some(q => q.name === 'browser_requested_motion')) {
+        const text = r.input[1].content
+        motionGoals.push(text)
+        return { latencyMs: 1, answers: { browser_requested_motion: motionChoice(text.includes('맨 위로') ? 'top' : 'none') } }
+      }
+      const nextQ = r.questions.find(q => q.name === 'next_step')
+      const pick = nextQ.choices.some(c => c.value === 'move_top') ? 'move_top' : 'needs_user_context'
+      return {
+        latencyMs: 1,
+        answers: {
+          ...pageStateAnswers('content', 0.99),
+          goal_met: { type: 'predicate', probability: 0.01 },
+          next_step: { type: 'choice', choice: pick, confidence: 0.99, probabilities: [{ value: pick, probability: 0.99 }, { value: 'blocked', probability: 0.01 }] },
+        },
+      }
+    },
+  }
+  const callTool = async tool => {
+    if (tool === 'egdesk_browser_observe') {
+      obs++
+      return {
+        observationId: 'obs' + obs,
+        snapshot: {
+          url: base,
+          revision: obs,
+          documentId: 'doc1',
+          scroll: { y: 0, maxY: 1000 },
+          interactiveElements: [{ ref: 'l1', role: 'link', tag: 'a', label: '보고서', href: base + 'report', disabled: false }],
+        },
+      }
+    }
+    return { status: 'postcondition-observed' }
+  }
+  const first = await runBrowserReflex({ goal: '보고서 열어줘', cardId: 'card', client, callTool })
+  assert.equal(first.outcome, 'needs_user_context')
+  assert.deepEqual(first.state.motion, { goal: '보고서 열어줘', value: null })
+  assert.equal(motionGoals.length, 1)
+
+  // Resuming the same goal reuses cached motion without an extra browser_requested_motion call
+  const resumed = await runBrowserReflex({ goal: '보고서 열어줘', cardId: 'card', client, callTool, resumeState: first.state })
+  assert.equal(resumed.outcome, 'needs_user_context')
+  assert.equal(motionGoals.length, 1)
+
+  // Changing the goal re-queries askRequestedMotion for the new goal
+  const changed = await runBrowserReflex({ goal: '맨 위로', cardId: 'card', client, callTool, resumeState: first.state })
+  assert.equal(changed.outcome, 'done')
+  assert.equal(motionGoals.length, 2)
+  assert.match(motionGoals[1], /맨 위로/)
 })
 
 // Exercise the chrome handler with its own closure dependencies, without starting Firefox.
