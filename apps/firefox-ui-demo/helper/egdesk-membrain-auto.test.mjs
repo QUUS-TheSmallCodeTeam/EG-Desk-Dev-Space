@@ -5,7 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
-import { MEMBRAIN_AUTO_TEXT, autoSummary } from './egdesk-membrain-auto.mjs'
+import { AUTO_FORBID, AUTO_FORBID_DO_NOT_RECORD, AUTO_FORBID_INTENT_QUESTION, AUTO_FORBID_NONE, MEMBRAIN_AUTO_TEXT, askMemoryForbid, autoSummary } from './egdesk-membrain-auto.mjs'
 import { MEMBRAIN_FLAG_OPTIONS, membrainOptionsFromFlags } from './egdesk-membrain-batch.mjs'
 import { chipView, entryFromPropose } from '../overlay/resources/EGDeskMembrainOntology.sys.mjs'
 
@@ -151,4 +151,63 @@ test('f: the chip is a one-line receipt without buttons; an old-style proposal s
   assert.deepEqual(chipView({ status: 'receipt', text: auto.text }), { text: '기억 지도에 기록했습니다: OO', tone: 'done', buttons: [] })
   const ask = entryFromPropose({ status: 'proposal', proposalId: 'p2', confirmText: '기록할까요?' })
   assert.deepEqual(chipView(ask).buttons.map(b => b.id), ['confirm', 'dismiss'])
+})
+
+test('g: askMemoryForbid exposes 3-way intent (none first, forbid, do_not_record), short-circuits do_not_record without Step 2, and excludes screen/UI undo', async () => {
+  assert.equal(AUTO_FORBID_NONE, 'none')
+  assert.equal(AUTO_FORBID, 'forbid')
+  assert.equal(AUTO_FORBID_DO_NOT_RECORD, 'do_not_record')
+  assert.ok(AUTO_FORBID_INTENT_QUESTION.includes('screen or UI undo'))
+  assert.ok(AUTO_FORBID_INTENT_QUESTION.includes('do_not_record'))
+
+  const facts = [{ id: 'f1', label: '서버', aboutLabel: '회사 서버', displayText: '점검 중', rawText: '점검 중' }]
+  const calls = []
+  const makeForbidClient = picked => ({
+    decide: async req => {
+      calls.push(req)
+      const q = req.questions[0]
+      if (q.name === 'membrain_forbid_intent') return { answers: { [q.name]: choice(picked) }, usage: USAGE }
+      return { answers: { [q.name]: choice(q.choices[1]?.value ?? q.choices[0].value) }, usage: USAGE }
+    },
+  })
+
+  // MB9: do_not_record returns immediately without Step 2 target lookup
+  const dnr = await askMemoryForbid({
+    message: '회사 서버 임시 점검 코드는 9981인데 이건 절대 기억하지 마',
+    facts,
+    client: makeForbidClient(AUTO_FORBID_DO_NOT_RECORD),
+  })
+  assert.equal(dnr.status, 'do_not_record')
+  assert.equal(dnr.target, undefined)
+  assert.equal(dnr.receipt?.intent?.value, 'do_not_record')
+  assert.equal(calls.length, 1, 'do_not_record must not invoke Step 2 membrain_forbid_target')
+  const sent = calls[0].questions[0]
+  assert.deepEqual(sent.choices.map(c => c.value), ['none', 'forbid', 'do_not_record'])
+  assert.ok(sent.choices[0].description.includes('screen or UI action'))
+  assert.ok(sent.choices[2].description.includes('not to remember, save, store, or record'))
+
+  // MB7: UI layout undo routes to none with 1 model call (no keyword short-circuit, no Step 2)
+  calls.length = 0
+  const uiUndo = await askMemoryForbid({
+    message: '방금 옮긴 거 되돌려줘',
+    facts,
+    client: makeForbidClient(AUTO_FORBID_NONE),
+  })
+  assert.equal(uiUndo.status, 'none')
+  assert.equal(calls.length, 1)
+
+  // Existing forbid path still runs Step 2 target selection
+  calls.length = 0
+  const existing = await askMemoryForbid({
+    message: '회사 서버 점검 기억 삭제해줘',
+    facts,
+    client: makeForbidClient(AUTO_FORBID),
+  })
+  assert.equal(existing.status, 'forbid')
+  assert.equal(existing.target?.id, 'f1')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].questions[0].name, 'membrain_forbid_target')
+
+  // UI chip mapper treats forbid_do_not_record as silent none even when unsure is enabled
+  assert.deepEqual(entryFromPropose({ status: 'none', reason: 'forbid_do_not_record', receipt: dnr.receipt }, true), { status: 'none' })
 })

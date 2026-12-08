@@ -6,7 +6,7 @@ import { planTimeSuffix } from './egdesk-membrain-plan-time.mjs'
 import { MEMBRAIN_PAST_TEXT, partWithBelow, readChangeTime, checkCreateDraft, conceptPool, createConfirmText, createPrompt, cleanRecent, createWrite, planCreate, subjectsOfGraph } from './egdesk-membrain-create.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_PART } from './egdesk-membrain-branch.mjs'
 import { buildSplitBatch, createProbeClient, createReplayClient } from './egdesk-membrain-split-batch.mjs'
-import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, MEMBRAIN_AUTO_TEXT, askCorrection, askMemoryForbid, autoSummary, judgedOf, memoryActionResultBlock, recordDetail, recordSummary, recordValue, recordTarget } from './egdesk-membrain-auto.mjs'
+import { AUTO_CANCEL, AUTO_CORRECT, AUTO_CORRECTION_TURNS, AUTO_FORBID_DO_NOT_RECORD, MEMBRAIN_AUTO_TEXT, askCorrection, askMemoryForbid, autoSummary, judgedOf, memoryActionResultBlock, recordDetail, recordSummary, recordValue, recordTarget } from './egdesk-membrain-auto.mjs'
 import { CONFLICT_MODES, conflictReceiptText, planConflict } from './egdesk-membrain-conflict.mjs'
 import { windowLogProvenance } from './egdesk-ontology-window-log.mjs'
 import { choiceQuestion, compactText, decisionInput, decisionThresholds, readChoice, RECENT_ONLY_THIS, uniqueOptions } from './egdesk-decision-questions.mjs'
@@ -389,7 +389,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     if (!clean) return false
     const hit = autoAnswers.get(`${conversationId}/${sha(clean)}`)
     const status = hit?.answer?.status
-    return status === 'reverted' || status === 'revert_failed' || status === 'forbid_failed'
+    return status === 'reverted' || status === 'revert_failed' || status === 'forbid_failed' || hit?.answer?.reason === 'forbid_do_not_record'
   }
   const earlierOf = async (turn, self = '') => { if (typeof recentOf !== 'function') return []; const cid = turnOf(turn).conversationId; try { return cleanRecent((await recentOf(turn) ?? []).filter(item => typeof item !== 'string' || (item.trim() !== self && !isMemoryControlEarlier(cid, item)))) } catch { return [] } }
   // a sentence piece is judged with the whole message as the last piece of context (L194); without a whole message this is exactly earlierOf
@@ -935,6 +935,11 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
     const verdict = await askMemoryForbid({ message: text, facts, client, thresholds })
     const mark = id => { forbidSeen.set(`${id}/${hash}`, reqId || true); trim(forbidSeen, MAX_PENDING * 2) }
     if (conversationId) mark(conversationId); else args.onBound?.(mark)
+    if (verdict.status === AUTO_FORBID_DO_NOT_RECORD) {
+      const answer = { status: 'none', reason: 'forbid_do_not_record', receipt: verdict.receipt }
+      cacheMemoryAnswer(conversationId, hash, answer, reqId, args.onBound)
+      return { answered: answer }
+    }
     if (verdict.status === 'forbid' && verdict.target) {
       const summary = verdict.target.aboutLabel || verdict.target.displayText || verdict.target.label || ''
       if (!target || typeof target.applyMemoryForbid !== 'function') {
