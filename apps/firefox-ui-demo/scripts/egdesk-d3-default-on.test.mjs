@@ -2,8 +2,9 @@
 // W10 (EGDESK_CANVAS_ANSWER_BRIEFING), W14 (EGDESK_FOCUS_VIEW_QUIET_CHROME),
 // and W15 (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT) with explicit =off/0/false opt-out,
 // preservation of D1 (W1..W5) and D2 (W6, S11, S10 Stage-1) default-on flags,
-// and strict default-off preservation for W7, W8, W11/W17, W12, W13, W16, W18,
-// zoomRailCardClearance, remaining perf/membrain flags, and S10 Stage-2 (RESUME, MCP, MCP_LIVE).
+// and strict default-off preservation for W7, W8, W11/W17, W12, W13, W16,
+// zoomRailCardClearance, remaining perf/membrain flags, and S10 Stage-2 (RESUME, MCP, MCP_LIVE)
+// (W18 promoted in Z-DESIGN-B4).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -44,6 +45,10 @@ const PRIOR_DEFAULT_ON_CAPS = Object.freeze([
   { wave: 'W5', flag: 'EGDESK_AMBIENT_DESK_CHROME', cap: 'ambientDeskChrome' },
   { wave: 'W6', flag: 'EGDESK_ZOOM_CONTENT_LANDMARKS', cap: 'zoomContentLandmarks' },
   { wave: 'S11', flag: 'EGDESK_PROGRESSIVE_DISCLOSURE', cap: 'progressiveDisclosure' },
+  { wave: 'B4-ICON', flag: 'EGDESK_BOARD_OPEN_ICON', cap: 'boardOpenIcon' },
+  { wave: 'B4-TYPE', flag: 'EGDESK_TYPE_SCALE_INTEGER', cap: 'typeScaleInteger' },
+  { wave: 'B4-CALM', flag: 'EGDESK_CALM_CONTENT_SURFACE', cap: 'calmContentSurface' },
+  { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
 ]);
 
 const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
@@ -53,7 +58,6 @@ const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W12', flag: 'EGDESK_FIRST_RUN_CALM_ONBOARDING', cap: 'firstRunCalmOnboarding' },
   { wave: 'W13', flag: 'EGDESK_CHAT_FIRST_COMPOSER', cap: 'chatFirstComposer' },
   { wave: 'W16', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
-  { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
   { wave: 'W8B', flag: 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', cap: 'zoomRailCardClearance' },
   { wave: 'W10B', flag: 'EGDESK_MEMBRAIN_FACT_SPLIT', cap: 'membrainFactSplit' },
   { wave: 'E7B', flag: 'EGDESK_PERF_BOARD_SCALE', cap: 'perfBoardScale' },
@@ -109,7 +113,7 @@ test('D3: W9, W10, W14, W15 default ON and opt out cleanly with =off/0/false whi
   }
 });
 
-test('D3 boundary: W7, W8, W11/W17, W12, W13, W16, W18, zoomRailCardClearance, remaining perf/membrain flags, and S10 Stage-2 strictly remain default-off', () => {
+test('D3+B4 boundary: W7, W8, W11/W17, W12, W13, W16, zoomRailCardClearance, remaining perf/membrain flags, and S10 Stage-2 strictly remain default-off', () => {
   for (const { wave, flag, cap } of MUST_STAY_DEFAULT_OFF_CAPS) {
     assert.deepEqual(evalCapabilitySpread(flag, cap, {}), {}, `${wave} ${flag} must stay default-off`);
     assert.deepEqual(evalCapabilitySpread(flag, cap, { [flag]: '1' }), {}, `${wave} ${flag}=1 must stay off`);

@@ -140,7 +140,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, and Z-C2 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, and Z-DESIGN-B4 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -1757,7 +1757,7 @@ const bridgeServer = createServer(async (req, res) => {
         // Flag EGDESK_SPAWN_BACK (default off): a card the person made from the Dock or the 새 카드 menu, closed untouched with its dot while the camera is where the spawn put it, sends the camera back to where it was.
         ...(process.env.EGDESK_SPAWN_BACK === 'on' ? { spawnBack: true } : {}),
         ...(process.env.EGDESK_REOPEN_CLOSED === 'on' ? { reopenClosed: true } : {}),
-        ...(process.env.EGDESK_BOARD_OPEN_ICON === 'on' ? { boardOpenIcon: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_BOARD_OPEN_ICON) ? { boardOpenIcon: true } : {}),
         ...(process.env.EGDESK_MEMORY_QUIET === 'on' ? { memoryQuiet: true } : {}),
         ...(process.env.EGDESK_MENU_IN_VIEW === 'on' ? { menuInView: true } : {}),
         // Flag EGDESK_RUN_PROJECT_BY_TALK (default off): the screen hides the run project chip behind one origin line and asks before a send whether the message names another project.
@@ -1829,8 +1829,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT) ? { zoomTileAndRailCraft: true } : {}),
         // W16 (EGDESK_BOARD_SWITCHER_CALM, default off): the Board switcher popup keeps switch, search and new Board in view, moves save, quick arrange, share, list views and trash behind (...), reveals row actions on hover or focus, and paints on a solid token background.
         ...(process.env.EGDESK_BOARD_SWITCHER_CALM === 'on' ? { boardSwitcherCalm: true } : {}),
-        // W18 (EGDESK_ACCENT_ROLE_DISCIPLINE, default off): reserve --egd-primary for selection and keyboard focus by neutralizing search popup type/current badges and pointer hover, memo ask send button fill and truncation, and topbar save button accent fill.
-        ...(process.env.EGDESK_ACCENT_ROLE_DISCIPLINE === 'on' ? { accentRoleDiscipline: true } : {}),
+        // W18 (EGDESK_ACCENT_ROLE_DISCIPLINE, Z-DESIGN-B4 default on; opt out with =off/0/false/no/disabled): reserve --egd-primary for selection and keyboard focus by neutralizing search popup type/current badges and pointer hover, memo ask send button fill and truncation, and topbar save button accent fill.
+        ...(isDefaultOnFlag(process.env.EGDESK_ACCENT_ROLE_DISCIPLINE) ? { accentRoleDiscipline: true } : {}),
         // Zoom-out left rail card clearance (EGDESK_ZOOM_RAIL_CARD_CLEARANCE, default off): visually yields #egd-preset-bag when zoomed-out left-side cards or landmark proxies overlap it, without moving stored card coordinates, restoring immediately on hover, focus, drag or open menu.
         ...(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' ? { zoomRailCardClearance: true } : {}),
         // Round w 10b (EGDESK_MEMBRAIN_FACT_SPLIT, default off): separates model-normalized displayFact from verbatim provenance quote in MemBrain/DREAM and W2 memory card.
@@ -1845,14 +1845,14 @@ const bridgeServer = createServer(async (req, res) => {
         // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
         ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),
         ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),
-        // Z-S5 (EGDESK_CALM_CONTENT_SURFACE, default off): removes residual backdrop-filter blur and frosted translucency on the open HUD drawer, modals, and content-layer panels.
-        ...(process.env.EGDESK_CALM_CONTENT_SURFACE === 'on' ? { calmContentSurface: true } : {}),
+        // Z-S5 (EGDESK_CALM_CONTENT_SURFACE, Z-DESIGN-B4 default on; opt out with =off/0/false/no/disabled): removes residual backdrop-filter blur and frosted translucency on the open HUD drawer, modals, and content-layer panels.
+        ...(isDefaultOnFlag(process.env.EGDESK_CALM_CONTENT_SURFACE) ? { calmContentSurface: true } : {}),
         // Z-S7 (EGDESK_CHAT_HEADER_SINGLE_LINE, default off): simplifies Canvas Chat card dual header chrome into a single row while preserving Browser card 2-line (title + URL) header.
         ...(process.env.EGDESK_CHAT_HEADER_SINGLE_LINE === 'on' ? { chatHeaderSingleLine: true } : {}),
         // Z-S10 (EGDESK_PLAN_SINGLE_APPROVAL, default off): collapses redundant 2-step plan approval into 1 explicit approval for unchanged safe plans while preserving all safety, prohibition, permission, and rejection gates.
         ...(process.env.EGDESK_PLAN_SINGLE_APPROVAL === 'on' ? { planSingleApproval: true } : {}),
-        // Z-S13 (EGDESK_TYPE_SCALE_INTEGER, default off): snaps half-pixel font sizes and typography tokens to integer px steps.
-        ...(process.env.EGDESK_TYPE_SCALE_INTEGER === 'on' ? { typeScaleInteger: true } : {}),
+        // Z-S13 (EGDESK_TYPE_SCALE_INTEGER, Z-DESIGN-B4 default on; opt out with =off/0/false/no/disabled): snaps half-pixel font sizes and typography tokens to integer px steps.
+        ...(isDefaultOnFlag(process.env.EGDESK_TYPE_SCALE_INTEGER) ? { typeScaleInteger: true } : {}),
         // Z-GEMINI-DUAL-KEY (EGDESK_DECISION_GEMINI_TIER, default off): dual paid/free Gemini API key slots with manual switching.
         ...(decisionGeminiTierOn ? { decisionGeminiTier: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],

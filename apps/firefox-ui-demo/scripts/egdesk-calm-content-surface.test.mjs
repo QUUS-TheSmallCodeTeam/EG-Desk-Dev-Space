@@ -327,17 +327,19 @@ function makeEl({ id = '', classes = [], attrs = {}, tag = 'div', isRoot = false
 }
 
 function evalBridgeCapability(envVal) {
-  const lineMatch = bridgeSrc.match(/\.\.\.\((process\.env\.EGDESK_CALM_CONTENT_SURFACE\s*===\s*'on'\s*\?\s*\{\s*calmContentSurface:\s*true\s*\}\s*:\s*\{\})\),/);
-  assert.ok(lineMatch, 'codex-bridge-server.mjs must expose calmContentSurface strictly behind EGDESK_CALM_CONTENT_SURFACE === \'on\'');
-  const caps = new Function('process', `return { ...(${lineMatch[1]}) };`)({
+  const helperDecl = bridgeSrc.match(/^const isDefaultOnFlag = .+$/m)?.[0];
+  assert.ok(helperDecl, 'codex-bridge-server.mjs must define isDefaultOnFlag');
+  const lineMatch = bridgeSrc.match(/\.\.\.\((isDefaultOnFlag\(process\.env\.EGDESK_CALM_CONTENT_SURFACE\)\s*\?\s*\{\s*calmContentSurface:\s*true\s*\}\s*:\s*\{\})\),/);
+  assert.ok(lineMatch, 'codex-bridge-server.mjs must expose calmContentSurface behind isDefaultOnFlag(process.env.EGDESK_CALM_CONTENT_SURFACE)');
+  const caps = new Function('process', `${helperDecl}; return { ...(${lineMatch[1]}) };`)({
     env: envVal === undefined ? {} : { EGDESK_CALM_CONTENT_SURFACE: envVal },
   });
   return caps;
 }
 
-test('1. Default OFF (unset / off): capability inactive, root attribute absent, zero DOM writes, OFF CSS cascade & Z-C3 untouched', () => {
-  // Bridge flag OFF checks
-  for (const val of [undefined, '', 'off', 'false', '0', '1', 'true', 'ON']) {
+test('1. Explicit opt-out OFF (=off/0/false/no/disabled): capability inactive, root attribute absent, zero DOM writes, OFF CSS cascade & Z-C3 untouched', () => {
+  // Bridge flag explicit opt-out OFF checks
+  for (const val of ['off', 'false', '0', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
     const caps = evalBridgeCapability(val);
     assert.equal(Object.hasOwn(caps, 'calmContentSurface'), false, `OFF value ${String(val)} must not set calmContentSurface`);
     assert.equal(Boolean(caps.calmContentSurface), false, `OFF value ${String(val)} evaluates calmContentSurface to false`);
@@ -364,9 +366,11 @@ test('1. Default OFF (unset / off): capability inactive, root attribute absent, 
   assert.equal(closedOff['-webkit-backdrop-filter'], 'none', 'OFF path preserves Z-C3 closed drawer -webkit-backdrop-filter: none');
 });
 
-test('2. Flag ON (EGDESK_CALM_CONTENT_SURFACE=on): capability true, root attr=1, clean toggle-off and unload cleanup', () => {
-  const caps = evalBridgeCapability('on');
-  assert.equal(caps.calmContentSurface, true);
+test('2. Flag ON (default unset & EGDESK_CALM_CONTENT_SURFACE=on): capability true, root attr=1, clean toggle-off and unload cleanup', () => {
+  for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+    const caps = evalBridgeCapability(onVal);
+    assert.equal(caps.calmContentSurface, true, `ON value ${String(onVal)} must expose calmContentSurface: true`);
+  }
 
   // Both bridge update sites wire bridgeCalmContentSurfaceField after bridgeDesignVirtualField
   let pos = 0;

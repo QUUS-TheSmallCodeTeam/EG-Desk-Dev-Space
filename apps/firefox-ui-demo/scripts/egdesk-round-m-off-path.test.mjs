@@ -275,14 +275,40 @@ withBase('bridge: every capability key added after the base sits behind its own 
   const lookLine = /^\.\.\.\(process\.env\.EGDESK_DESIGN_VIRTUAL === 'off' \? \{ designVirtual: false \} : process\.env\.EGDESK_DESIGN_VIRTUAL === 'on' \? \{ designVirtual: true \} : \{\}\),?$/
   // Lane GAP: designArrangeGap is the one key that carries a number (screen pixels); its condition is the flag's own parser, null (no key) unless the flag is 'on' or 16~48.
   const gapLine = /^\.\.\.\(parseArrangeGapFlag\(process\.env\.EGDESK_DESIGN_ARRANGE_GAP\) \? \{ designArrangeGap: parseArrangeGapFlag\(process\.env\.EGDESK_DESIGN_ARRANGE_GAP\) \} : \{\}\),?$/
-  // D1 (W1..W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a performance, and Z-C2 (E7a) default-on keys use isDefaultOnFlag(process.env.EGDESK_...) and omit their key when opted out (=off/0/false/no/disabled).
+  // D1 (W1..W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a performance, Z-C2 (E7a), and Z-DESIGN-B4 design default-on keys use isDefaultOnFlag(process.env.EGDESK_...) and omit their key when opted out (=off/0/false/no/disabled).
   const defaultOnLine = /^\.\.\.\(isDefaultOnFlag\(process\.env\.(EGDESK_[A-Z0-9_]+)\) \? \{ ([A-Za-z]+): true \} : \{\}\),?$/
   assert.equal(code.filter(line => gapLine.test(line)).length, 1)
   for (const line of code) if (!lookLine.test(line) && !gapLine.test(line)) assert.match(line, /^\.\.\.\(.+\? \{ [A-Za-z]+: true \} : \{\}\),?$/, `conditional spread only: ${line}`)
   assert.ok(code.some(line => lookLine.test(line)))
   const defaultOnKeys = code.filter(line => defaultOnLine.test(line)).map(line => line.match(defaultOnLine)[2]).sort()
-  assert.deepEqual(defaultOnKeys, ['agentOnsitePresence', 'ambientDeskChrome', 'canvasAnswerBriefing', 'deskAutosaveNotice', 'deskObjectPhysics', 'deskRevealTransition', 'focusViewQuietChrome', 'idleQuietPolling', 'ontologyHumanMap', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'progressiveDisclosure', 'stateTokenUnification', 'zoomContentLandmarks', 'zoomTileAndRailCraft'])
-  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['accentRoleDiscipline', 'agentOnsitePresence', 'ambientDeskChrome', 'boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'boardSwitcherCalm', 'calmContentSurface', 'canvasAnswerBriefing', 'chatFirstComposer', 'chatHeaderSingleLine', 'chatSettingsTalk', 'decisionGeminiTier', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'deskAutosaveNotice', 'deskObjectPhysics', 'deskRevealTransition', 'engineWaitStatus', 'firstRunCalmOnboarding', 'focusViewQuietChrome', 'idleQuietPolling', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFactSplit', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'multiAgentConflict', 'ontologyHumanMap', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'ontologyWorldLoop', 'perfAsyncStartupProbe', 'perfBoardScale', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'placeObjectOntology', 'planSingleApproval', 'procedureByTalk', 'progressiveDisclosure', 'quietSuggestRetry', 'receiptCardJump', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'stateTokenUnification', 'talkResultsToEngine', 'talkUndoLayout', 'typeScaleInteger', 'unifiedDebugDrawer', 'zoomContentLandmarks', 'zoomRailCardClearance', 'zoomTileAndRailCraft']) // D1 switches W1..W5, D2 switches W6 + S11, D3 switches W9 + W10 + W14 + W15, D4a switches four performance keys, and Z-C2 switches deskAutosaveNotice to default-on with =off/0/false/no/disabled opt-out; all other conditional keys remain default off.
+  assert.deepEqual(defaultOnKeys, ['accentRoleDiscipline', 'agentOnsitePresence', 'ambientDeskChrome', 'boardOpenIcon', 'calmContentSurface', 'canvasAnswerBriefing', 'deskAutosaveNotice', 'deskObjectPhysics', 'deskRevealTransition', 'focusViewQuietChrome', 'idleQuietPolling', 'ontologyHumanMap', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'progressiveDisclosure', 'stateTokenUnification', 'typeScaleInteger', 'zoomContentLandmarks', 'zoomTileAndRailCraft'])
+  assert.deepEqual(code.filter(line => !lookLine.test(line) && !gapLine.test(line)).map(line => line.match(/\{ ([A-Za-z]+): true \}/)[1]).sort(), ['accentRoleDiscipline', 'agentOnsitePresence', 'ambientDeskChrome', 'boardBindByTalk', 'boardMembershipByTalk', 'boardOpenByTalk', 'boardOpenIcon', 'boardSwitcherCalm', 'calmContentSurface', 'canvasAnswerBriefing', 'chatFirstComposer', 'chatHeaderSingleLine', 'chatSettingsTalk', 'decisionGeminiTier', 'designHeaderOne', 'designLooseGrid', 'designQuietEmpty', 'deskAutosaveNotice', 'deskObjectPhysics', 'deskRevealTransition', 'engineWaitStatus', 'firstRunCalmOnboarding', 'focusViewQuietChrome', 'idleQuietPolling', 'jumpBack', 'longWaitLine', 'membrainConflict', 'membrainFactSplit', 'membrainFailLine', 'membrainUnsure', 'memoAskByTalk', 'memoByTalk', 'memoryFlowByTalk', 'memoryQuiet', 'memoryShowByTalk', 'memorySourceLink', 'memoryUsedFacts', 'memoryUsedMark', 'menuInView', 'multiAgentConflict', 'ontologyHumanMap', 'ontologyLint', 'ontologyLogLink', 'ontologySince', 'ontologyWorldLoop', 'perfAsyncStartupProbe', 'perfBoardScale', 'perfCameraBatch', 'perfDrawerReuse', 'perfZoomComposite', 'placeObjectOntology', 'planSingleApproval', 'procedureByTalk', 'progressiveDisclosure', 'quietSuggestRetry', 'receiptCardJump', 'receiptValue', 'reopenClosed', 'runProjectTalk', 'screenMap', 'showByTalk', 'spawnBack', 'stateTokenUnification', 'talkResultsToEngine', 'talkUndoLayout', 'typeScaleInteger', 'unifiedDebugDrawer', 'zoomContentLandmarks', 'zoomRailCardClearance', 'zoomTileAndRailCraft']) // D1 switches W1..W5, D2 switches W6 + S11, D3 switches W9 + W10 + W14 + W15, D4a switches four performance keys, Z-C2 switches deskAutosaveNotice, and Z-DESIGN-B4 switches accentRoleDiscipline + boardOpenIcon + calmContentSurface + typeScaleInteger to default-on with =off/0/false/no/disabled opt-out; all other conditional keys remain default off.
+})
+
+test('bridge: Z-DESIGN-B4 promoted design flags default on and omit capability key on explicit opt-out (=off/0/false/no/disabled)', () => {
+  const curText = fs.readFileSync(path.join(appDir, 'helper/codex-bridge-server.mjs'), 'utf8')
+  const helperDecl = curText.match(/^const isDefaultOnFlag = .+$/m)?.[0]
+  assert.ok(helperDecl, 'isDefaultOnFlag declaration must exist')
+  const promoted = [
+    ['EGDESK_BOARD_OPEN_ICON', 'boardOpenIcon'],
+    ['EGDESK_TYPE_SCALE_INTEGER', 'typeScaleInteger'],
+    ['EGDESK_CALM_CONTENT_SURFACE', 'calmContentSurface'],
+    ['EGDESK_ACCENT_ROLE_DISCIPLINE', 'accentRoleDiscipline'],
+  ]
+  for (const [flag, cap] of promoted) {
+    const line = curText.split('\n').map(l => l.trim()).find(l => l.startsWith('...(') && l.includes(`process.env.${flag}`) && l.includes(`{ ${cap}: true }`))
+    assert.ok(line, `capability spread for ${flag} -> ${cap}`)
+    const evalCap = env => new Function('process', `${helperDecl}; return { ${line.replace(/,$/, '')} };`)({ env })
+    for (const onVal of [undefined, '', 'on', '1', 'true', 'ON']) {
+      const env = onVal === undefined ? {} : { [flag]: onVal }
+      assert.deepEqual(evalCap(env), { [cap]: true }, `${flag}=${String(onVal)} enables ${cap}`)
+    }
+    for (const offVal of ['off', '0', 'false', 'no', 'disabled', 'OFF', 'False', ' NO ', 'Disabled', ' off ', ' 0 ', ' false ', ' disabled ']) {
+      const caps = evalCap({ [flag]: offVal })
+      assert.deepEqual(caps, {}, `${flag}=${offVal} omits ${cap}`)
+      assert.equal(Object.hasOwn(caps, cap), false, `${flag}=${offVal} leaves ${cap} absent`)
+    }
+  }
 })
 
 test('bridge: the conditions are false with the flags unset (EGDESK_SCREEN_MAP); EGDESK_DESIGN_VIRTUAL unset adds no key (screen defaults on)', async () => {
