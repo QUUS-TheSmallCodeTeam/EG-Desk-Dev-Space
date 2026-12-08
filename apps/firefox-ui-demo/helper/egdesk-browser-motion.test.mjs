@@ -117,6 +117,77 @@ test('askRequestedMotion uses browser_requested_motion choice question and safel
   }
 })
 
+test('Z-DM-1 hardening: prompt clarifies pure negations vs contrastive single motion and excludes in-page button/pagination clicks', () => {
+  assert.match(BROWSER_MOTION_QUESTION, /pure negations with no replacement motion/i)
+  assert.match(BROWSER_MOTION_QUESTION, /contrastive corrections that still ask for one sole motion/i)
+  assert.match(BROWSER_MOTION_QUESTION, /in-page button or pagination link/i)
+  const byValue = Object.fromEntries(BROWSER_MOTION_OPTIONS.map(o => [o.value, o.description]))
+  assert.match(byValue.none, /pure negation with no replacement motion/i)
+  assert.match(byValue.none, /in-page button or pagination click/i)
+  assert.match(byValue.back, /not clicking an in-page Back link or button/i)
+  assert.match(byValue.forward, /not clicking an in-page Next or Forward link or button/i)
+})
+
+test('Z-DM-1 hardening: askRequestedMotion forwards authorizeDispatch/timeoutMs, enforces threshold boundaries, compacts >500-char goal, and handles non-string goal, refusal, and in-flight abort', async () => {
+  // Non-string goals -> null without calling decide
+  let calls = 0
+  const spy = { async decide() { calls++; return { answers: { browser_requested_motion: motionChoice('back') } } } }
+  for (const badGoal of [null, undefined, 123, {}, ['뒤로']]) {
+    assert.equal(await askRequestedMotion({ goal: badGoal, client: spy }), null)
+  }
+  assert.equal(calls, 0)
+
+  // authorizeDispatch + timeoutMs forwarding and >500-char goal truncation
+  const seen = []
+  const authFn = () => true
+  const okClient = {
+    async decide(req) {
+      seen.push(req)
+      return { answers: { browser_requested_motion: motionChoice('down', 0.9, 0.05) } }
+    },
+  }
+  const longGoal = '조금 내려줘 ' + '가'.repeat(600)
+  assert.equal(await askRequestedMotion({ goal: longGoal, client: okClient, timeoutMs: 2500, authorizeDispatch: authFn }), 'down')
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].timeoutMs, 2500)
+  assert.equal(seen[0].authorizeDispatch, authFn)
+  const sentGoal = seen[0].input[1].content.slice('Request: '.length)
+  assert.equal(sentGoal.length, 500)
+  assert.ok(sentGoal.endsWith('…'))
+
+  // authorizeDispatch denied -> DecisionError('evidence_unavailable') caught -> null
+  const deniedClient = {
+    async decide(req) {
+      assert.equal(req.authorizeDispatch, authFn)
+      throw new DecisionError('evidence_unavailable', 'denied')
+    },
+  }
+  assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client: deniedClient, authorizeDispatch: authFn }), null)
+
+  // Refusal answer -> null
+  const refusalClient = { async decide() { return { answers: { browser_requested_motion: { type: 'refusal' } } } } }
+  assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client: refusalClient }), null)
+
+  // Threshold boundaries: default confidence 0.75 / margin 0.20 and custom override
+  const withAns = (conf, runnerUp) => ({ async decide() { return { answers: { browser_requested_motion: motionChoice('top', conf, runnerUp) } } } })
+  assert.equal(await askRequestedMotion({ goal: '맨 위로', client: withAns(0.75, 0.25) }), 'top')
+  assert.equal(await askRequestedMotion({ goal: '맨 위로', client: withAns(0.749, 0.25) }), null)
+  assert.equal(await askRequestedMotion({ goal: '맨 위로', client: withAns(0.80, 0.60) }), 'top')
+  assert.equal(await askRequestedMotion({ goal: '맨 위로', client: withAns(0.80, 0.601) }), null)
+  assert.equal(await askRequestedMotion({ goal: '맨 위로', client: withAns(0.70, 0.20), thresholds: { choice: 0.70, margin: 0.15 } }), 'top')
+
+  // In-flight signal abort rejects -> safely returns null
+  const ac = new AbortController()
+  const abortClient = {
+    async decide({ signal }) {
+      ac.abort()
+      if (signal?.aborted) throw new DecisionError('aborted', 'cancelled')
+      return { answers: { browser_requested_motion: motionChoice('back') } }
+    },
+  }
+  assert.equal(await askRequestedMotion({ goal: '뒤로 가줘', client: abortClient, signal: ac.signal }), null)
+})
+
 test('single granted card entry relies on decision model predicates, not regex codeEntryCard shortcut', () => {
   const cards = [{ cardId: 'card', host: 'example.com' }]
   assert.equal(codeEntryCard('뒤로 가줘', cards), null)

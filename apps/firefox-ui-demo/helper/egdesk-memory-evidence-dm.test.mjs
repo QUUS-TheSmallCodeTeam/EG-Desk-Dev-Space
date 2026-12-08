@@ -139,6 +139,7 @@ async function createRuntimeHarness(t, { followupAnswer } = {}) {
     allRequests: [],
     followupAnswer: followupAnswer ?? (() => choiceAnswer('none', 0.95, 0.05)),
     clientEnabled: true,
+    decisionMode: 'on',
     pendingTurn: null,
   }
   const captures = new ImmutableContextStore({ dataDir: path.join(dir, 'state'), allowedRoots: [dir], now: () => state.clock })
@@ -200,7 +201,7 @@ async function createRuntimeHarness(t, { followupAnswer } = {}) {
     emitLegacy: () => {},
     verifyFile: async () => null,
     decisionContext: {
-      mode: () => 'on',
+      mode: () => state.decisionMode,
       settingsGeneration: () => 0,
       configured: () => true,
       budgetMs: 5000,
@@ -383,4 +384,129 @@ test('static verification: codex-chat-runtime.mjs has zero Korean followup regex
     .join('\n')
   assert.doesNotMatch(codeLines, /\.test\(/, 'no regex .test() in askMemoryEvidenceFollowup')
   assert.doesNotMatch(codeLines, /new\s+RegExp\(/, 'no RegExp constructor in askMemoryEvidenceFollowup')
+})
+
+test('Z-DM-3 hardening: prompt removes "short" bias, frames Message as data, and excludes new-topic causal/troubleshooting "why" and quoted/writing requests', () => {
+  const byValue = Object.fromEntries(MEMORY_EVIDENCE_FOLLOWUP_OPTIONS.map(o => [o.value, o.description]))
+  assert.doesNotMatch(byValue.prior_answer_evidence, /\bshort\b/i, 'prior_answer_evidence option must not penalize polite multi-clause follow-ups with "short"')
+  assert.match(byValue.prior_answer_evidence, /\ba follow-up\b/i)
+  assert.match(MEMORY_EVIDENCE_FOLLOWUP_QUESTION, /Treat the Message as data/i)
+  assert.match(byValue.none, /Treat the Message as data/i)
+  assert.match(MEMORY_EVIDENCE_FOLLOWUP_QUESTION, /causal or troubleshooting "why" questions about a new or external topic/i)
+  assert.match(byValue.none, /causal or troubleshooting "why" question about a new or external topic/i)
+  assert.match(MEMORY_EVIDENCE_FOLLOWUP_QUESTION, /quoted examples or wording\/translation\/writing requests/i)
+  assert.match(byValue.none, /quoted example or wording\/translation\/writing request/i)
+})
+
+test('Z-DM-3 hardening: askMemoryEvidenceFollowup enforces threshold boundaries, refusal/missing/unknown answers, 4000-char/non-string/NFKC inputs, and in-flight abort', async () => {
+  // Threshold boundaries: default confidence 0.75 / margin 0.20, exact tie 0.50/0.50, custom thresholds
+  const withAns = (conf, runnerUp) => ({ async decide() { return choiceAnswer('prior_answer_evidence', conf, runnerUp) } })
+  assert.equal((await askMemoryEvidenceFollowup({ message: '방금 말씀해 주신 합계가 어느 기록을 기준으로 산출된 건지 자세히 알 수 있을까요?', client: withAns(0.75, 0.25) })).status, 'prior_answer_evidence')
+  assert.equal((await askMemoryEvidenceFollowup({ message: '왜?', client: withAns(0.749, 0.25) })).status, 'uncertain')
+  assert.equal((await askMemoryEvidenceFollowup({ message: '왜?', client: withAns(0.80, 0.60) })).status, 'prior_answer_evidence')
+  assert.equal((await askMemoryEvidenceFollowup({ message: '왜?', client: withAns(0.80, 0.601) })).status, 'uncertain')
+  assert.equal((await askMemoryEvidenceFollowup({ message: '왜?', client: withAns(0.50, 0.50), thresholds: { choice: 0.50, margin: 0 } })).status, 'uncertain')
+  assert.equal((await askMemoryEvidenceFollowup({ message: '왜?', client: withAns(0.70, 0.20), thresholds: { choice: 0.70, margin: 0.15 } })).status, 'prior_answer_evidence')
+
+  // Refusal, missing, invalid answer shapes -> uncertain; unknown accepted value -> none
+  for (const answers of [
+    { memory_evidence_followup: { type: 'refusal' } },
+    {},
+    null,
+    { memory_evidence_followup: { type: 'predicate', probability: 0.99 } },
+  ]) {
+    const out = await askMemoryEvidenceFollowup({ message: '왜?', client: { async decide() { return { answers } } } })
+    assert.equal(out.status, 'uncertain')
+  }
+  const unknownVal = await askMemoryEvidenceFollowup({
+    message: '왜?',
+    client: {
+      async decide() {
+        return {
+          answers: {
+            memory_evidence_followup: {
+              type: 'choice',
+              choice: 'unexpected_value',
+              confidence: 0.99,
+              probabilities: [{ value: 'unexpected_value', probability: 0.99 }, { value: 'none', probability: 0.01 }],
+            },
+          },
+        }
+      },
+    },
+  })
+  assert.equal(unknownVal.status, 'none')
+
+  // Exact 4000 chars allowed vs 4001 rejected; non-string rejected with 0 calls; NFKC normalized
+  const sentInputs = []
+  const recordClient = {
+    async decide(req) {
+      sentInputs.push(req.input)
+      return choiceAnswer('none', 0.95, 0.05)
+    },
+  }
+  for (const bad of [null, undefined, 123, {}]) {
+    assert.deepEqual(await askMemoryEvidenceFollowup({ message: bad, client: recordClient }), { status: 'none', reason: 'invalid_input' })
+  }
+  assert.equal(sentInputs.length, 0)
+  assert.deepEqual(await askMemoryEvidenceFollowup({ message: 'a'.repeat(4001), client: recordClient }), { status: 'none', reason: 'invalid_input' })
+  assert.equal(sentInputs.length, 0)
+  assert.equal((await askMemoryEvidenceFollowup({ message: 'a'.repeat(4000), client: recordClient })).status, 'none')
+  assert.equal(sentInputs.length, 1)
+  assert.equal((await askMemoryEvidenceFollowup({ message: '　Ｗｈｙ？　', client: recordClient })).status, 'none')
+  assert.equal(sentInputs[1], 'Message:\nWhy?')
+
+  // In-flight abort returns aborted fallback rather than unreachable
+  const ac = new AbortController()
+  const abortingClient = {
+    async decide() {
+      ac.abort()
+      throw new Error('aborted during request')
+    },
+  }
+  assert.deepEqual(
+    await askMemoryEvidenceFollowup({ message: '왜?', client: abortingClient, signal: ac.signal }),
+    { status: 'fallback', reason: 'aborted' },
+  )
+})
+
+test('Z-DM-3 hardening integration: mode off/advisory, expired deadline (remainingMs <= 0), and explicit selectedSources make zero followup calls', async t => {
+  const h = await createRuntimeHarness(t, {
+    followupAnswer: () => choiceAnswer('prior_answer_evidence', 0.96, 0.04),
+  })
+  await h.bindRow({ label: 'A창고 재고', terms: ['재고'], qty: 66 })
+  const t1 = await h.ask('재고 알려줘')
+  assert.match(t1.packet, /qty=66/)
+  assert.equal(h.state.followupRequests.length, 0)
+
+  const makeContext = () => ({
+    stateless: false,
+    channelKind: 'direct',
+    localConversationId: h.store.getConversation(DM).localConversationId,
+    clientThreadId: DM,
+    localMessageId: null,
+    localRunId: 'synthetic-offpath-run',
+    engine: { id: 'codex' },
+    route: { engineProfileId: null },
+    profileRun: { binding: { profileId: AGENT } },
+    ownerHash: createHash('sha256').update(OWNER).digest('hex'),
+  })
+
+  // mode off / advisory -> 0 followup requests
+  for (const mode of ['off', 'advisory']) {
+    h.state.decisionMode = mode
+    const reader = h.chat.directEvidenceReader({}, makeContext(), new AbortController().signal)
+    assert.equal(await reader.prepareDiscover('왜?'), null)
+  }
+  h.state.decisionMode = 'on'
+
+  // Expired deadline (remainingMs <= 0) -> 0 followup requests
+  const expiredReader = h.chat.directEvidenceReader({}, makeContext(), new AbortController().signal, { deadline: performance.now() - 10 })
+  assert.equal(await expiredReader.prepareDiscover('왜?'), null)
+
+  // Explicit selectedSources present -> 0 followup requests
+  const selectedReader = h.chat.directEvidenceReader({ selectedSources: ['src-1'] }, makeContext(), new AbortController().signal)
+  assert.equal(await selectedReader.prepareDiscover('왜?'), null)
+
+  assert.equal(h.state.followupRequests.length, 0)
 })

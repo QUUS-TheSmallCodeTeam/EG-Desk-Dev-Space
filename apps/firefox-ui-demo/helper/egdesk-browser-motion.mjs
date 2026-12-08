@@ -1,12 +1,12 @@
 import { isBrowserUserHold } from './egdesk-browser-tool-runtime.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice } from './egdesk-decision-questions.mjs'
 
-export const BROWSER_MOTION_QUESTION = 'Is the whole request purely one standalone history move or scroll on this card? Pick back, forward, top, bottom, up, or down only for that sole motion; pick none for quotes, negations, wording questions, larger tasks, clicks, forms, search, or reading.'
+export const BROWSER_MOTION_QUESTION = 'Is the whole request purely one standalone browser card history move or scroll? Pick back, forward, top, bottom, up, or down only for that sole motion, including polite indirect requests and contrastive corrections that still ask for one sole motion (e.g., "don\'t go back, just scroll down a bit" picks down). Pick none for quotes, pure negations with no replacement motion (e.g., "don\'t go back"), wording or meta questions, larger or multi-step tasks, clicking an in-page button or pagination link (even one labeled "Back", "Next", or "Top"), forms, search, or reading.'
 
 export const BROWSER_MOTION_OPTIONS = Object.freeze([
-  Object.freeze({ value: 'none', description: 'Not a sole history move or scroll (quote, negation, wording, larger task, click, form, search, or read).' }),
-  Object.freeze({ value: 'back', description: 'Go back one entry in card history.' }),
-  Object.freeze({ value: 'forward', description: 'Go forward one entry in card history.' }),
+  Object.freeze({ value: 'none', description: 'Not a sole browser card history move or scroll (quote, pure negation with no replacement motion, wording or meta question, larger or multi-step task, in-page button or pagination click, form, search, or read).' }),
+  Object.freeze({ value: 'back', description: 'Go back one entry in browser card history (not clicking an in-page Back link or button).' }),
+  Object.freeze({ value: 'forward', description: 'Go forward one entry in browser card history (not clicking an in-page Next or Forward link or button).' }),
   Object.freeze({ value: 'top', description: 'Scroll all the way to the top.' }),
   Object.freeze({ value: 'bottom', description: 'Scroll all the way to the bottom or end.' }),
   Object.freeze({ value: 'up', description: 'Scroll up partway (not to the top).' }),
