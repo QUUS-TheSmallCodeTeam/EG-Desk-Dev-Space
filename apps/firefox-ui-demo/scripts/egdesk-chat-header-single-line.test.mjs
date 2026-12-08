@@ -274,7 +274,7 @@ test('3. CSS block strictly scoped inside EGD-DESIGN-VIRTUAL, single-line layout
       hasConversationHeadRow = true;
     }
     if (rule.selectors.some(s => s.endsWith('.egd-codex-conversation-hud-title'))
-      && declMap['min-width'] === '0'
+      && /^(?:0|min\(\s*100%\s*,\s*[0-9]+(?:\.[0-9]+)?px\s*\))$/i.test(String(declMap['min-width'] || '').trim())
       && declMap.overflow === 'hidden'
       && declMap['white-space'] === 'nowrap'
       && declMap['text-overflow'] === 'ellipsis') {
@@ -318,4 +318,323 @@ test('4. Philosophy doc P5 documents Browser card 2-line URL exception (P7) and 
   assert.match(p5Section, /제목\+URL 2줄|2줄/, 'P5 must allow 2 lines (title + URL) for Browser cards');
   assert.match(p5Section, /EGDESK_CHAT_HEADER_SINGLE_LINE/, 'P5 must reference EGDESK_CHAT_HEADER_SINGLE_LINE');
   assert.match(p5Section, /기본 꺼짐/, 'P5 must note EGDESK_CHAT_HEADER_SINGLE_LINE is default off');
+});
+
+// Compute CSS Selectors Level 4 specificity [idCount, classAttrPseudoCount, typeCount]
+// for a single complex selector, including :is(), :not(), :has(), and :where().
+function splitSelectorListTopLevel(str) {
+  const out = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const ch = str[i];
+    if (ch === '(' || ch === '[') depth += 1;
+    else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      const part = str.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = str.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function compareSpecificity(a, b) {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+function selectorSpecificity(selector) {
+  let a = 0;
+  let b = 0;
+  let c = 0;
+  let i = 0;
+  const s = selector.trim();
+  while (i < s.length) {
+    const ch = s[i];
+    if (/\s|>|\+|~/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      b += 1;
+      const close = s.indexOf(']', i + 1);
+      i = close >= 0 ? close + 1 : s.length;
+      continue;
+    }
+    if (ch === '#') {
+      a += 1;
+      i += 1;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      continue;
+    }
+    if (ch === '.') {
+      b += 1;
+      i += 1;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      continue;
+    }
+    if (ch === ':') {
+      const isPseudoEl = s[i + 1] === ':';
+      i += isPseudoEl ? 2 : 1;
+      const nameStart = i;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      const name = s.slice(nameStart, i).toLowerCase();
+      if (s[i] === '(') {
+        let depth = 1;
+        const argStart = i + 1;
+        i += 1;
+        while (i < s.length && depth > 0) {
+          if (s[i] === '(') depth += 1;
+          else if (s[i] === ')') depth -= 1;
+          i += 1;
+        }
+        const arg = s.slice(argStart, i - 1);
+        if (name === 'where') {
+          // :where() always contributes (0, 0, 0)
+        } else if (name === 'is' || name === 'not' || name === 'has') {
+          let best = [0, 0, 0];
+          for (const branch of splitSelectorListTopLevel(arg)) {
+            const sp = selectorSpecificity(branch);
+            if (compareSpecificity(sp, best) > 0) best = sp;
+          }
+          a += best[0];
+          b += best[1];
+          c += best[2];
+        } else {
+          b += 1;
+        }
+      } else if (isPseudoEl) {
+        c += 1;
+      } else {
+        b += 1;
+      }
+      continue;
+    }
+    if (ch === '*') {
+      i += 1;
+      if (s[i] === '|') {
+        i += 1;
+        if (s[i] === '*') i += 1;
+        else if (/[A-Za-z_-]/.test(s[i] || '')) {
+          c += 1;
+          while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+        }
+      }
+      continue;
+    }
+    if (/[A-Za-z_-]/.test(ch)) {
+      const start = i;
+      while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+      if (s[i] === '|') {
+        i += 1;
+        if (s[i] === '*') i += 1;
+        else if (/[A-Za-z_-]/.test(s[i] || '')) {
+          c += 1;
+          while (i < s.length && /[A-Za-z0-9_-]/.test(s[i])) i += 1;
+        }
+      } else if (i > start) {
+        c += 1;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return [a, b, c];
+}
+
+// Validate CSS Namespaces Level 3/4 compound selector syntax & match an element's namespace + tag + class.
+// Under @namespace url("http://www.w3.org/1999/xhtml"), unprefixed .class binds to XHTML and misses SVG;
+// bare `*|.class` is a syntax error (namespace prefix requires `*` or element ident before `.class`).
+function matchesCompoundUnderDefaultNs(compound, { defaultNs, elementNs, tagName, classes }) {
+  const token = compound.trim();
+  if (!token) return false;
+  const classNames = [...token.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]);
+  if (!classNames.length || !classNames.every(c => classes.includes(c))) return false;
+  const head = token.split(/[.:[#]/)[0];
+  if (head.includes('|')) {
+    const parts = head.split('|');
+    if (parts.length !== 2) return false;
+    const [prefix, local] = parts;
+    // CSS grammar: namespace_prefix must be followed by `*` or element local name, never empty (`*|.foo` is invalid).
+    if (!local) return false;
+    if (prefix !== '*' && prefix !== 'svg') return false;
+    if (local !== '*' && local.toLowerCase() !== tagName.toLowerCase()) return false;
+    return true;
+  }
+  if (elementNs !== defaultNs) return false;
+  if (head && head !== '*' && head.toLowerCase() !== tagName.toLowerCase()) return false;
+  return true;
+}
+
+function parsePxProp(val) {
+  const m = /^([0-9]+(?:\.[0-9]+)?)px$/i.exec(String(val || '').trim());
+  return m ? Number(m[1]) : null;
+}
+
+function parseFlexShorthand(val) {
+  const parts = String(val || '').trim().split(/\s+/);
+  if (parts.length < 2) return null;
+  const grow = Number(parts[0]);
+  const shrink = Number(parts[1]);
+  if (!Number.isFinite(grow) || !Number.isFinite(shrink)) return null;
+  return { grow, shrink, basis: parts[2] || 'auto' };
+}
+
+test('5. Live QA regression 1 (Z-S7-fix): active #egd-canvas-layer .egd-entity-active header stays transparent over competing ID gradient rules', () => {
+  const block = extractCssBlock(cssSrc);
+  const blockRules = readCssRules(block);
+  const allRules = readCssRules(cssSrc);
+  const blockStart = cssSrc.indexOf(CSS_BEGIN);
+
+  // Competing rules outside EGD-DESIGN-V9-CHATSINGLEHEAD (e.g., ambient-desk-chrome & state-token-unification).
+  const competingSpecs = [];
+  for (const rule of allRules) {
+    const declMap = Object.fromEntries(rule.declarations);
+    const bg = declMap.background || declMap['background-image'] || '';
+    if (!/linear-gradient/i.test(bg)) continue;
+    for (const sel of rule.selectors) {
+      if (sel.includes('#egd-canvas-layer') && sel.includes('.egd-chat-card.egd-entity-active') && sel.includes('.egd-chat-card-header')) {
+        competingSpecs.push({ sel, spec: selectorSpecificity(sel) });
+      }
+    }
+  }
+  assert.ok(competingSpecs.length >= 2, `expected >= 2 competing #egd-canvas-layer active chat header gradient rules, found ${competingSpecs.length}`);
+
+  const overlayRule = blockRules.find(r =>
+    r.selectors.some(s => s.endsWith('> .egd-chat-card-header'))
+    && Object.fromEntries(r.declarations).position === 'absolute',
+  );
+  assert.ok(overlayRule, 'single-line .egd-chat-card-header overlay rule must exist');
+  const overlayDecls = Object.fromEntries(overlayRule.declarations);
+  assert.equal(overlayDecls.background, 'transparent', 'overlay header must keep background: transparent');
+  assert.equal(overlayDecls['background-image'], 'none', 'overlay header must explicitly clear background-image: none');
+
+  const activeCanvasOverlaySelectors = overlayRule.selectors.filter(s =>
+    s.includes('#egd-canvas-layer')
+    && s.includes('.egd-chat-card.egd-entity-active')
+    && s.endsWith('> .egd-chat-card-header'),
+  );
+  assert.ok(activeCanvasOverlaySelectors.length >= 1,
+    'overlay header rule must include an #egd-canvas-layer .egd-chat-card.egd-entity-active selector');
+
+  const nonActiveCanvasOverlaySelectors = overlayRule.selectors.filter(s =>
+    s.includes('#egd-canvas-layer')
+    && !s.includes('.egd-entity-active')
+    && s.endsWith('> .egd-chat-card-header'),
+  );
+  assert.ok(nonActiveCanvasOverlaySelectors.length >= 1,
+    'overlay header rule must include an #egd-canvas-layer .egd-chat-card selector');
+
+  const maxOverlayActiveSpec = activeCanvasOverlaySelectors
+    .map(selectorSpecificity)
+    .reduce((best, cur) => (compareSpecificity(cur, best) > 0 ? cur : best), [0, 0, 0]);
+  for (const comp of competingSpecs) {
+    assert.ok(compareSpecificity(maxOverlayActiveSpec, comp.spec) > 0,
+      `single-line active overlay specificity ${JSON.stringify(maxOverlayActiveSpec)} must beat ${comp.sel} ${JSON.stringify(comp.spec)}`);
+  }
+  assert.ok(blockStart > cssSrc.indexOf('#egd-canvas-layer .egd-chat-card.egd-entity-active .egd-chat-card-header'),
+    'EGD-DESIGN-V9-CHATSINGLEHEAD must appear after competing active header gradient rules');
+});
+
+test('6. Live QA regression 2 (Z-S7-fix): *|*.egd-window-kind-icon matches SVG namespace under XHTML @namespace so kind icon never overlaps back button', () => {
+  const block = extractCssBlock(cssSrc);
+  const blockRules = readCssRules(block);
+
+  const nsMatch = /@namespace\s+url\(["']([^"']+)["']\)\s*;/.exec(cssSrc);
+  assert.ok(nsMatch && nsMatch[1] === 'http://www.w3.org/1999/xhtml', 'stylesheet must declare XHTML default @namespace');
+  const defaultNs = nsMatch[1];
+  const svgIconEl = { defaultNs, elementNs: 'http://www.w3.org/2000/svg', tagName: 'svg', classes: ['egd-ui-icon', 'egd-window-kind-icon'] };
+
+  // Sensitivity checks: unprefixed selector misses SVG; bare `*|.class` is syntactically invalid CSS.
+  assert.equal(matchesCompoundUnderDefaultNs('.egd-window-kind-icon', svgIconEl), false,
+    'unprefixed .egd-window-kind-icon fails to match SVG under XHTML @namespace');
+  assert.equal(matchesCompoundUnderDefaultNs('*|.egd-window-kind-icon', svgIconEl), false,
+    'bare *|.egd-window-kind-icon without universal * is invalid CSS syntax');
+  assert.equal(matchesCompoundUnderDefaultNs('*|*.egd-window-kind-icon', svgIconEl), true,
+    '*|*.egd-window-kind-icon matches SVG namespace validly');
+
+  const hideTitleGroupRules = blockRules.filter(r =>
+    Object.fromEntries(r.declarations).display === 'none'
+    && r.selectors.some(s => s.includes('.egd-chat-card-title-group')),
+  );
+  assert.ok(hideTitleGroupRules.length >= 1, 'title-group hide rule must exist');
+
+  const hideTargets = hideTitleGroupRules.flatMap(r => r.selectors).flatMap(sel => {
+    const tail = sel.split('>').at(-1).trim();
+    const isMatch = /^:is\((.+)\)$/.exec(tail);
+    return isMatch ? splitSelectorListTopLevel(isMatch[1]) : [tail];
+  });
+  assert.ok(hideTargets.some(t => matchesCompoundUnderDefaultNs(t, svgIconEl)),
+    `title-group hide rule must match SVG .egd-window-kind-icon with *|*.egd-window-kind-icon, got targets: ${JSON.stringify(hideTargets)}`);
+  assert.ok(hideTargets.some(t => t.trim() === '.egd-chat-card-title'),
+    'title-group hide rule must also hide .egd-chat-card-title');
+});
+
+test('7. Live QA regression 3 (Z-S7-fix): right gutter >= 136px for board menu + proc toolbar (0px overlap) and readable title width budget', () => {
+  const block = extractCssBlock(cssSrc);
+  const blockRules = readCssRules(block);
+
+  let basePadStart = null;
+  let basePadEnd = null;
+  let boardOnlyPadEnd = null;
+  let procOnlyPadEnd = null;
+  let boardAndProcPadEnd = null;
+  for (const rule of blockRules) {
+    const declMap = Object.fromEntries(rule.declarations);
+    if (!declMap['--egdv-ch1-pad-end']) continue;
+    const px = parsePxProp(declMap['--egdv-ch1-pad-end']);
+    assert.ok(px !== null, `--egdv-ch1-pad-end must be px, got ${declMap['--egdv-ch1-pad-end']}`);
+    const sel = rule.selectors[0];
+    const hasBoard = sel.includes('.egd-desk-window-board:not([hidden])');
+    const hasProc = sel.includes('.egd-proc-toolbar');
+    if (!hasBoard && !hasProc) {
+      basePadEnd = px;
+      basePadStart = parsePxProp(declMap['--egdv-ch1-pad-start']);
+    } else if (hasBoard && !hasProc) {
+      boardOnlyPadEnd = px;
+    } else if (!hasBoard && hasProc) {
+      procOnlyPadEnd = px;
+    } else if (hasBoard && hasProc) {
+      boardAndProcPadEnd = px;
+    }
+  }
+  assert.ok(basePadStart !== null && basePadStart >= 76, `base --egdv-ch1-pad-start must be >= 76px, got ${basePadStart}`);
+  assert.ok(basePadEnd !== null && basePadEnd >= 80, `base --egdv-ch1-pad-end must be >= 80px, got ${basePadEnd}`);
+  assert.ok(procOnlyPadEnd !== null && procOnlyPadEnd >= 136,
+    `proc-toolbar --egdv-ch1-pad-end must be >= 136px to prevent 13.5px overlap with board menu, got ${procOnlyPadEnd}`);
+  assert.ok(boardOnlyPadEnd !== null && boardOnlyPadEnd >= basePadEnd + 64,
+    `board-only --egdv-ch1-pad-end (${boardOnlyPadEnd}) must reserve >= 64px over base (${basePadEnd})`);
+  assert.ok(boardAndProcPadEnd !== null && boardAndProcPadEnd >= procOnlyPadEnd + 64,
+    `board+proc --egdv-ch1-pad-end (${boardAndProcPadEnd}) must reserve >= 64px over proc-only (${procOnlyPadEnd})`);
+
+  // Title non-over-compression: flex-grow >= 1, readable min-width floor bounded by 100%, badges yield first, secondary chips shrinkable
+  const titleRule = blockRules.find(r => r.selectors.some(s => s.endsWith('.egd-codex-conversation-hud-title')));
+  assert.ok(titleRule, 'conversation title rule must exist');
+  const titleDecls = Object.fromEntries(titleRule.declarations);
+  const titleFlex = parseFlexShorthand(titleDecls.flex);
+  assert.ok(titleFlex && titleFlex.grow >= 1 && titleFlex.shrink >= 1,
+    `conversation title must use flex: 1 1 ... so it takes primary width, got ${titleDecls.flex}`);
+  const minWidthFloorMatch = /^min\(\s*100%\s*,\s*([0-9]+(?:\.[0-9]+)?)px\s*\)$/i.exec(String(titleDecls['min-width'] || '').trim());
+  assert.ok(minWidthFloorMatch && Number(minWidthFloorMatch[1]) >= 60,
+    `conversation title must preserve a readable min-width floor via min(100%, >=60px), got ${titleDecls['min-width']}`);
+
+  const badgesRule = blockRules.find(r => r.selectors.some(s => s.endsWith('.egd-codex-conversation-hud-badges')));
+  assert.ok(badgesRule, 'conversation badges rule must exist');
+  const badgesFlex = parseFlexShorthand(Object.fromEntries(badgesRule.declarations).flex);
+  assert.ok(badgesFlex && badgesFlex.grow === 0 && badgesFlex.shrink > titleFlex.shrink,
+    `conversation badges must yield width before title (shrink > ${titleFlex.shrink}), got ${Object.fromEntries(badgesRule.declarations).flex}`);
+
+  const engineChipRule = blockRules.find(r =>
+    r.selectors.some(s => s.endsWith('> button.egd-codex-engine-chip')),
+  );
+  assert.ok(engineChipRule, 'engine chip rule must exist');
+  const engineChipDecls = Object.fromEntries(engineChipRule.declarations);
+  const engineChipFlex = parseFlexShorthand(engineChipDecls.flex);
+  assert.ok(engineChipFlex && engineChipFlex.shrink >= 1 && engineChipDecls['min-width'] === '0',
+    `engine chip must be shrinkable (flex-shrink >= 1, min-width: 0) so title is not crushed, got flex=${engineChipDecls.flex} min-width=${engineChipDecls['min-width']}`);
 });
