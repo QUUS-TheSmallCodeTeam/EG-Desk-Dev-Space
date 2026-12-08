@@ -161,7 +161,7 @@ test('all features on, one session: memory, briefing, a browser task, a long com
   // ---- b1/b2. the browser task, in a conversation of its own (see b0): entry, a question to the person, the reply inside the same run ----
   w.step('b1'); w.use(BROWSER_DM)
   await w.send(Q.portal, w.browserExtra()); await w.idle(); await w.answer(A.ask); await w.idle(); close('b1')
-  assert.deepEqual(w.byFeature('b1'), { memory_fetch: 1, browser_entry: 1, browser_step: 1 })
+  assert.deepEqual(w.byFeature('b1'), { memory_fetch: 1, browser_entry: 1, browser_motion: 1, browser_step: 1 })
   assert.equal(w.note().status, 'need_context'); assert.equal(w.note().next, 'ask_user_in_chat')
   assert.equal(w.eventsIn('b1').at(-1), 'reply.opened')
   w.step('b2')
@@ -169,7 +169,7 @@ test('all features on, one session: memory, briefing, a browser task, a long com
   assert.deepEqual([reply.inRun, reply.accepted, reply.runId], [true, true, w.runs().at(-1).runId], 'the reply goes into the run that asked')
   await w.idle(); await w.answer(A.got); await new Promise(resolve => setTimeout(resolve, 60)); await w.idle(); close('b2')
   // L7 c17: the task outcome is stored by a code rule (no write-judgment request); the page itself is asserted below
-  assert.deepEqual(w.byFeature('b2'), { browser_resume: 1, browser_step: 3 })
+  assert.deepEqual(w.byFeature('b2'), { browser_resume: 1, browser_motion: 1, browser_step: 3 })
   assert.deepEqual(w.subjectiveTurnsIn('b1').main + w.subjectiveTurnsIn('b2').main, 2, 'the task start and its continuation after the reply')
   assert.equal(w.note().status, 'done')
   assert.deepEqual(w.acts.map(a => [a.type, a.url]), [['navigate', 'https://portal.example.test/biz/2'], ['navigate', 'https://portal.example.test/download/2.pdf']])
