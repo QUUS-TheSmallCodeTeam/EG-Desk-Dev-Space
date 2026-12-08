@@ -1,8 +1,8 @@
-// Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS detail polish invariants:
-// Verifies the seven V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
-// HUDCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2) inside EGD-DESIGN-VIRTUAL, all eight
-// virtual-look invariants, WCAG contrast ratios in light and dark schemes, high-contrast
-// twin rules, and zero off-path CSS mutations.
+// Round z+ Z-DESIGN-B1-CSS + Z-DESIGN-V2-CSS + Z-DESIGN-V3-CSS detail polish invariants:
+// Verifies the eight V9 polish blocks (MEMOPOLISH, RAILCRAFT, SETTINGSUI, CHROMECRAFT,
+// HUDCRAFT, ONTOLOGYCRAFT, SETTINGSPOLISH2, SURFACEDETAILS) inside EGD-DESIGN-VIRTUAL,
+// all eight virtual-look invariants, WCAG contrast ratios in light and dark schemes,
+// high-contrast twin rules, and zero off-path CSS mutations.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -23,13 +23,15 @@ const css = readFileSync(path.join(appDir, CSS_REL), 'utf8').replace(/\r\n/g, '\
 
 const BASE_COMMIT = '86421b9888be2c124013fe458cab06245e2bcc51';
 const V2_BASE_COMMIT = '847195b0b8343b9f407d7176e3571d393bca7921';
+const V3_BASE_COMMIT = '5b1e08ab772e99528629d77701cf6dec32d69a88';
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
 const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const PREV_END = '/* EGD-DESIGN-V9-V3DURCLEANUP-END */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const V1_BLOCK_NAMES = ['MEMOPOLISH', 'RAILCRAFT', 'SETTINGSUI', 'CHROMECRAFT'];
 const V2_BLOCK_NAMES = ['HUDCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
-const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES];
+const V3_BLOCK_NAMES = ['SURFACEDETAILS'];
+const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 
@@ -176,7 +178,7 @@ function resolveVirtualProps(scheme) {
   return props;
 }
 
-test('1. Seven V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
+test('1. Eight V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL-BEGIN inside EGD-DESIGN-VIRTUAL', () => {
   const lookBegin = css.indexOf(LOOK_BEGIN);
   const lookEnd = css.lastIndexOf(LOOK_END);
   const prevEnd = css.indexOf(PREV_END);
@@ -198,7 +200,7 @@ test('1. Seven V9 polish blocks sit in order between V3DURCLEANUP-END and REVEAL
   assert.equal(stripped, '', 'only properly marked V9 blocks sit between V3DURCLEANUP-END and REVEAL-BEGIN');
 });
 
-test('2. All seven blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
+test('2. All eight blocks obey the 8 virtual-look invariants, zero color literals, zero hygiene issues', () => {
   for (const name of BLOCK_NAMES) {
     const b = extractV9Block(name);
     const bare = stripComments(b.text);
@@ -510,6 +512,8 @@ test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 
     const disabledIcon65 = compositeOver({ ...disabledIconInk, a: 0.65 }, paper);
     const linkHoverBg = compositeOver(c('color-mix(in srgb, var(--egd-primary) 8%, var(--egd-surface-elevated))'), paper);
     const returnHoverBg = compositeOver(c('color-mix(in srgb, var(--egd-primary) 18%, var(--egd-surface-elevated))'), paper);
+    const searchActiveBg = compositeOver(c('color-mix(in srgb, var(--egd-primary) 12%, var(--egd-surface-elevated))'), paper);
+    const searchActiveBorder = compositeOver(c('color-mix(in srgb, var(--egd-primary) 60%, var(--egd-outline))'), paper);
 
     assert.ok(contrastRatio(muted, well) >= 4.5, `${scheme} disabled button & static ontology badge contrast >= 4.5`);
     assert.ok(contrastRatio(okInk, okBg) >= 4.5, `${scheme} inline ok feedback contrast >= 4.5`);
@@ -524,12 +528,19 @@ test('7. Computed WCAG contrast passes in both light and dark schemes (>= 4.5:1 
     assert.ok(contrastRatio(primary, windowAlt) >= 4.5, `${scheme} settings link on data row contrast >= 4.5`);
     assert.ok(contrastRatio(primary, paper) >= 4.5, `${scheme} settings link on paper contrast >= 4.5`);
     assert.ok(contrastRatio(primary, linkHoverBg) >= 4.5, `${scheme} settings link hover contrast >= 4.5`);
+    assert.ok(contrastRatio(ink, searchActiveBg) >= 4.5, `${scheme} search active row title contrast >= 4.5`);
+    assert.ok(contrastRatio(muted, searchActiveBg) >= 4.5, `${scheme} search active row subtitle contrast >= 4.5`);
+    assert.ok(contrastRatio(searchActiveBorder, paper) >= 3.0, `${scheme} search active row border contrast >= 3.0`);
+    assert.notDeepEqual(searchActiveBg, hover, `${scheme} search active row stays distinct from neutral hover`);
+    assert.ok(contrastRatio(muted, paper) >= 4.5, `${scheme} notice/memory close button and body copy contrast >= 4.5`);
+    assert.ok(contrastRatio(ink, well) >= 4.5, `${scheme} memory status/trace well ink contrast >= 4.5`);
   }
 });
 
-test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1 and V2 baseline CSS byte-for-byte (EGUARD-safe)', (t) => {
+test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, and V3 baseline CSS byte-for-byte (EGUARD-safe)', (t) => {
   let baseCss;
   let v2BaseCss = null;
+  let v3BaseCss = null;
   try {
     const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim();
     const rel = path.relative(repoRoot, path.join(appDir, CSS_REL));
@@ -549,6 +560,16 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1 and V2
     } catch {
       v2BaseCss = null;
     }
+    try {
+      v3BaseCss = execFileSync('git', ['show', `${V3_BASE_COMMIT}:${rel}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).replace(/\r\n/g, '\n');
+    } catch {
+      v3BaseCss = null;
+    }
   } catch (error) {
     if (error?.code === 'EGUARD') {
       t.skip('git is blocked by the test guard');
@@ -563,15 +584,24 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1 and V2
     const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
     strippedAll = strippedAll.replace(re, '');
   }
-  assert.equal(strippedAll, baseCss, 'removing all 7 V9 polish blocks reproduces V1 baseline CSS byte for byte');
+  assert.equal(strippedAll, baseCss, 'removing all 8 V9 polish blocks reproduces V1 baseline CSS byte for byte');
 
   if (v2BaseCss !== null) {
-    let strippedV2 = css;
-    for (const name of V2_BLOCK_NAMES) {
+    let strippedV2V3 = css;
+    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV2 = strippedV2.replace(re, '');
+      strippedV2V3 = strippedV2V3.replace(re, '');
     }
-    assert.equal(strippedV2, v2BaseCss, 'removing the 3 V2 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
+    assert.equal(strippedV2V3, v2BaseCss, 'removing the V2 and V3 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
+  }
+
+  if (v3BaseCss !== null) {
+    let strippedV3 = css;
+    for (const name of V3_BLOCK_NAMES) {
+      const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
+      strippedV3 = strippedV3.replace(re, '');
+    }
+    assert.equal(strippedV3, v3BaseCss, 'removing the V3 SURFACEDETAILS block reproduces Main-z-final-17 baseline CSS byte for byte');
   }
 });
 
@@ -724,4 +754,93 @@ test('11. V9-SETTINGSPOLISH2 unifies Settings input focus rings, styles warn inl
   assert.equal(declMap(hcFocus)['box-shadow'], 'none');
   assert.equal(declMap(hcWarn).color, 'var(--egd-on-surface)');
   assert.equal(declMap(hcLink)['text-decoration-color'], 'currentColor');
+});
+
+test('12. V9-SURFACEDETAILS polishes board notice toast, search active row, memory drawer, and tabular/focus alignment', () => {
+  const rules = readCssRules(extractV9Block('SURFACEDETAILS').text);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.includes(CONTRAST_MEDIA));
+  const findPlain = (pred) => plain.find((r) => r.selectors.some(pred));
+
+  // 1. Top notice toast (#egd-board-notice) single-row flex layout & pill close button
+  const noticeRule = findPlain((s) => s.endsWith('#egd-board-notice:not([hidden])'));
+  assert.ok(noticeRule, 'board notice rule uses :not([hidden]) so hidden attribute remains respected');
+  const notice = declMap(noticeRule);
+  assert.equal(notice.display, 'flex');
+  assert.equal(notice['align-items'], 'center');
+  assert.equal(notice['justify-content'], 'space-between');
+  assert.equal(notice.gap, '10px');
+  assert.match(notice['max-width'], /420px/);
+
+  const noticeBtn = declMap(findPlain((s) => s.endsWith('#egd-board-notice button')));
+  assert.equal(noticeBtn.flex, '0 0 auto');
+  assert.equal(noticeBtn.display, 'inline-flex');
+  assert.equal(noticeBtn['align-items'], 'center');
+  assert.equal(noticeBtn['justify-content'], 'center');
+  assert.equal(noticeBtn.width, '28px');
+  assert.equal(noticeBtn.height, '28px');
+  assert.equal(noticeBtn['border-radius'], 'var(--egdv-radius-pill)');
+
+  const noticeBtnFocus = declMap(findPlain((s) => s.endsWith('#egd-board-notice button:focus-visible')));
+  assert.equal(noticeBtnFocus.outline, 'var(--egd-focus-outline)');
+  assert.equal(noticeBtnFocus['outline-offset'], 'var(--egd-focus-outline-offset)');
+
+  // 2. Search palette active row beats EGDESK_ACCENT_ROLE_DISCIPLINE (1, 4, 0) black border with calm primary tokens
+  const searchActiveRule = findPlain((s) => s.endsWith('button.egd-rail-search-result.egd-rail-search-result-active'));
+  assert.ok(searchActiveRule, 'search active row rule exists');
+  assert.ok(compareSpecificity(selectorSpecificity(searchActiveRule.selectors[0]), [1, 4, 0]) > 0,
+    'search active row specificity strictly exceeds EGDESK_ACCENT_ROLE_DISCIPLINE (1, 4, 0)');
+  const searchActive = declMap(searchActiveRule);
+  assert.match(searchActive['border-color'], /color-mix\(in srgb, var\(--egd-primary\)/);
+  assert.match(searchActive.background, /color-mix\(in srgb, var\(--egd-primary\)/);
+  assert.match(searchActive['box-shadow'], /inset 0 0 0 1px color-mix\(in srgb, var\(--egd-primary\)/);
+
+  // 3. Memory evidence drawer header, pill close button, section rhythm, and allow buttons
+  const memHeader = declMap(findPlain((s) => s.endsWith('#egd-memory-evidence > header')));
+  assert.equal(memHeader['border-bottom'], '1px solid var(--egdv-edge-soft)');
+
+  const memClose = declMap(findPlain((s) => s.endsWith('#egd-memory-evidence > header > button[data-eg-memory="close"]')));
+  assert.equal(memClose['border-radius'], 'var(--egdv-radius-pill)');
+  assert.equal(memClose['min-height'], '28px');
+
+  const memSectionDiv = declMap(findPlain((s) => s.includes('section:not(:empty) ~ section:not(:empty)')));
+  assert.equal(memSectionDiv['border-top'], '1px solid var(--egdv-edge-soft)');
+
+  const memAllowRule = findPlain((s) => s.includes('data-eg-memory="speech-enable"') && !s.includes(':hover'));
+  const memAllow = declMap(memAllowRule);
+  assert.equal(memAllow.background, 'var(--egd-primary-container)');
+  assert.equal(memAllow.color, 'var(--egd-primary)');
+
+  const memFocus = declMap(findPlain((s) => s.includes('#egd-memory-evidence :is(button, input, select, h3[tabindex]):focus-visible')));
+  assert.equal(memFocus.outline, 'var(--egd-focus-outline)');
+  assert.equal(memFocus['outline-offset'], 'var(--egd-focus-outline-offset)');
+
+  // 4. Tabular numerals on resource popover/detail metrics and canonical focus rings on switcher & popup menus
+  const tabularRule = findPlain((s) => s.includes('.egd-resource-popover') && s.includes('.egd-resource-detail'));
+  assert.ok(tabularRule, 'tabular-nums rule covers resource popover, detail, and switcher metrics');
+  assert.equal(declMap(tabularRule)['font-variant-numeric'], 'tabular-nums');
+
+  const chromeFocusRule = findPlain((s) => s.endsWith('.egd-rail-switcher:focus-visible'));
+  assert.ok(chromeFocusRule.selectors.some((s) => s.includes('.egd-agenda-switch-filter')));
+  assert.ok(chromeFocusRule.selectors.some((s) => s.includes('.egd-dock-menu')));
+  assert.equal(declMap(chromeFocusRule).outline, 'var(--egd-focus-outline)');
+  assert.equal(declMap(chromeFocusRule)['outline-offset'], 'var(--egd-focus-outline-offset)');
+
+  // Motion transition guard
+  assert.ok(rules.some((r) => r.media.includes('(prefers-reduced-motion: no-preference)')
+    && r.selectors.some((s) => s.includes(':not([data-egd-motion="reduce"])') && s.endsWith('#egd-board-notice button'))
+    && r.selectors.some((s) => s.includes(':not([data-egd-motion="reduce"])') && s.endsWith('#egd-memory-evidence button'))),
+    'notice and memory drawer button transitions stay guarded by prefers-reduced-motion: no-preference and data-egd-motion');
+
+  // High-contrast twin rules exist after normal rules with >= specificity
+  const hcSearchActive = contrast.find((r) => r.selectors.some((s) => s.endsWith('button.egd-rail-search-result.egd-rail-search-result-active')));
+  const hcMemClose = contrast.find((r) => r.selectors.some((s) => s.endsWith('#egd-memory-evidence > header > button[data-eg-memory="close"]')));
+  const hcMemAllow = contrast.find((r) => r.selectors.some((s) => s.includes('data-eg-memory="speech-enable"')));
+  assert.ok(hcSearchActive && hcMemClose && hcMemAllow, 'high-contrast twin rules cover search active row, notice/memory close, and memory allow buttons');
+  assert.ok(rules.indexOf(hcSearchActive) > rules.indexOf(searchActiveRule), 'HC search active rule follows normal rule');
+  assert.ok(compareSpecificity(selectorSpecificity(hcSearchActive.selectors[0]), selectorSpecificity(searchActiveRule.selectors[0])) >= 0,
+    'HC search active specificity >= normal rule');
+  assert.equal(declMap(hcSearchActive)['box-shadow'], 'none');
+  assert.ok(compareSpecificity(selectorSpecificity(hcMemAllow.selectors[0]), selectorSpecificity(memAllowRule.selectors[0])) >= 0,
+    'HC memory allow specificity >= normal rule');
 });
