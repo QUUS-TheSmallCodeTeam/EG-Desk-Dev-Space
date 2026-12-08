@@ -658,3 +658,80 @@ test('22: question and none choice explicitly exclude explanation/question/compa
     assert.deepEqual([picked.status, picked.index, picked.name], ['pick', index, name])
   }
 })
+
+test('23: Z-DM-HARDEN-B P2: abort/client/timeout guards, duplicate candidateLabel ambiguity guard, prompt exclusions, and choice/input boundaries', async t => {
+  // Prompt hardening invariants: negations/staying in Current Project, quoted examples, multiple projects at once
+  assert.match(RUN_PROJECT_QUESTION, /negations asking not to use a listed project or to stay in the Current Project/)
+  assert.match(RUN_PROJECT_QUESTION, /quoted example or wording question/)
+  assert.match(RUN_PROJECT_QUESTION, /asks to run in multiple listed projects at once/)
+
+  for (const message of [
+    'logistics-app 말고 지금 프로젝트에서 실행해줘',
+    'logistics-app이랑 ledger 둘 다 서버 띄워줘',
+    "'logistics-app에서 실행해줘'라고 말하면 어떻게 돼?",
+  ]) {
+    const calls = []
+    const r = await askRunProjectPick({ ...ask({ message }), client: fake(RUN_PROJECT_NONE, calls) })
+    assert.equal(calls.length, 1, 'decision model is called directly with no keyword/regex bypass')
+    const noneChoice = calls[0].questions[0].choices.find(c => c.value === RUN_PROJECT_NONE)
+    assert.match(noneChoice?.description || '', /negations asking not to use a listed project or to stay in the Current Project/)
+    assert.match(noneChoice?.description || '', /quoted examples/)
+    assert.match(noneChoice?.description || '', /requests asking to run in multiple listed projects at once/)
+    assert.equal(r.status, 'none')
+  }
+
+  // Pre-aborted signal, mid-flight abort, non-function client.decide, and timeoutMs forwarding
+  const ac = new AbortController(); ac.abort()
+  const abortCalls = []
+  assert.deepEqual(await askRunProjectPick({ ...ask(), signal: ac.signal, client: fake('project_1', abortCalls) }), { status: 'fallback', reason: 'aborted' })
+  assert.equal(abortCalls.length, 0)
+  const midAc = new AbortController()
+  assert.deepEqual(await askRunProjectPick({ ...ask(), signal: midAc.signal, client: { decide: async () => { midAc.abort(); throw new Error('aborted') } } }), { status: 'fallback', reason: 'aborted' })
+  assert.deepEqual(await askRunProjectPick({ ...ask(), client: {} }), { status: 'fallback', reason: 'not_configured' })
+  assert.deepEqual(await askRunProjectPick({ ...ask(), client: { decide: 42 } }), { status: 'fallback', reason: 'not_configured' })
+
+  const directCalls = []
+  await askRunProjectPick({ ...ask(), timeoutMs: 2222, client: fake('none', directCalls) })
+  assert.equal(directCalls[0].timeoutMs, 2222)
+  const h = storeFor(t)
+  const talkDefaultCalls = []
+  await createRunProjectTalk({ enabled: () => true, client: fake('none', talkDefaultCalls), store: () => h.store }).pick(ask())
+  assert.equal(talkDefaultCalls[0].timeoutMs, 4000)
+  const talkCustomCalls = []
+  await createRunProjectTalk({ enabled: () => true, client: fake('none', talkCustomCalls), store: () => h.store, timeoutMs: 3100 }).pick(ask())
+  assert.equal(talkCustomCalls[0].timeoutMs, 3100)
+
+  // Duplicate candidateLabel ambiguity guard (including case/equivalent board-only vs project==board)
+  const dupCandidates = [
+    { board: '물류 보드', project: 'app' },
+    { board: '물류 보드', project: 'APP' },
+    { board: '회계 보드', project: 'ledger' },
+  ]
+  const dupPick = await askRunProjectPick({ ...ask({ candidates: dupCandidates }), client: fake('project_1') })
+  assert.equal(dupPick.status, 'none'); assert.equal(dupPick.reason, 'ambiguous_candidate')
+  const dupSameForm = await askRunProjectPick({ ...ask({ candidates: [{ board: 'app', project: null }, { board: 'app', project: 'app' }] }), client: fake('project_2') })
+  assert.equal(dupSameForm.status, 'none'); assert.equal(dupSameForm.reason, 'ambiguous_candidate')
+  const uniquePick = await askRunProjectPick({ ...ask({ candidates: dupCandidates }), client: fake('project_3') })
+  assert.deepEqual([uniquePick.status, uniquePick.index, uniquePick.name], ['pick', 2, 'ledger'])
+  const bridgeDup = await createRunProjectTalk({ enabled: () => true, client: fake('project_1'), store: () => h.store }).pick(ask({ candidates: dupCandidates }))
+  assert.deepEqual(bridgeDup, { status: 'none' })
+
+  // Input boundaries: message (empty, non-string, 4000 vs 4001) & current (empty, newline, 121 chars)
+  for (const bad of [{ message: '   ' }, { message: null }, { message: 123 }, { message: '가'.repeat(4001) }, { current: '' }, { current: 'a\nb' }, { current: 'a'.repeat(121) }]) {
+    const calls = []
+    assert.deepEqual(await askRunProjectPick({ ...ask(bad), client: fake('project_1', calls) }), { status: 'none', reason: 'invalid_input' }, JSON.stringify(bad))
+    assert.equal(calls.length, 0)
+  }
+  assert.equal((await askRunProjectPick({ ...ask({ message: '가'.repeat(4000) }), client: fake('none') })).status, 'none')
+
+  // readChoice boundaries: narrow margin, exact tie, refusal, missing, out-of-range project_9, custom thresholds
+  const withAnswer = answer => ({ decide: async () => ({ answers: { run_project_pick: answer } }) })
+  const narrow = { type: 'choice', choice: 'project_1', confidence: 0.80, probabilities: [{ value: 'project_1', probability: 0.80 }, { value: 'none', probability: 0.70 }] }
+  const tie = { type: 'choice', choice: 'project_1', confidence: 0.50, probabilities: [{ value: 'project_1', probability: 0.50 }, { value: 'none', probability: 0.50 }] }
+  assert.equal((await askRunProjectPick({ ...ask(), client: withAnswer(narrow) })).status, 'uncertain')
+  assert.equal((await askRunProjectPick({ ...ask(), client: withAnswer(tie) })).status, 'uncertain')
+  assert.equal((await askRunProjectPick({ ...ask(), client: withAnswer({ type: 'refusal' }) })).status, 'uncertain')
+  assert.equal((await askRunProjectPick({ ...ask(), client: { decide: async () => ({ answers: {} }) } })).status, 'uncertain')
+  assert.equal((await askRunProjectPick({ ...ask(), client: fake('project_9') })).status, 'none')
+  assert.equal((await askRunProjectPick({ ...ask(), client: withAnswer(narrow), thresholds: { choice: 0.75, margin: 0.05 } })).status, 'pick')
+})
