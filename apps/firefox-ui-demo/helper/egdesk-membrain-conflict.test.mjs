@@ -8,6 +8,8 @@ import { createMembrainOntology } from './egdesk-membrain-ontology.mjs'
 import { MEMBRAIN_AUTO_TEXT } from './egdesk-membrain-auto.mjs'
 import { MEMBRAIN_FLAG_OPTIONS } from './egdesk-membrain-batch.mjs'
 import { MEMBRAIN_CONFLICT_TEXT, planConflict, priorFacts, conflictReceiptText } from './egdesk-membrain-conflict.mjs'
+import { planTimelineTransition, PLAN_QUESTION_CONFLICT_FACT, TRANSITION_CHANGED_CONFLICT_FACT } from './egdesk-context-setup.mjs'
+import { planFact, FACT_KIND_FACT_BROAD, FACT_KIND_CHANGED_BROAD } from './egdesk-membrain-facts.mjs'
 
 // Flag EGDESK_MEMBRAIN_CONFLICT (round o, lane ONTOCONFLICT). Fake decision client and fake writer; made-up sentences, no real model.
 const seedGraph = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'))
@@ -217,4 +219,266 @@ test('h: the store refuses a conflict on a fact of another thing or an unknown o
   assert.equal(conflictReceiptText({ provenance: {} }, 'S'), null)
   assert.equal(conflictReceiptText({ provenance: { conflict: 'replace' } }, 'S'), MEMBRAIN_CONFLICT_TEXT.replaced('S'))
   assert.equal(conflictReceiptText(null, 'S'), null)
+})
+
+// ---- Z-MB-FACT-fix regression tests (MB2 non-numeric lasting facts + MB3 completeCheck=off correction & changed-plan disambiguation) ----
+function fullSeedFixture(t) {
+  const dir = realpathSync.native(mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'egdesk-membrain-zmb-')))
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') })
+  store.importGraph(clone(seedGraph))
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }) })
+  return { store }
+}
+
+test('Z-MB-FACT-fix (MB2): non-numeric lasting fact (owner/responsible team/department) is covered on conflict/broadFact path and recorded without falling back to create', async t => {
+  const MB2 = '회사 서버 운영 담당 부서는 플랫폼 인프라팀이야.'
+  for (const changeFact of [true, false]) {
+    const fx = fullSeedFixture(t)
+    const calls = []
+    const stub = {
+      decide: async request => {
+        calls.push(request)
+        const answers = Object.create(null)
+        for (const q of request.questions) {
+          if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+          else if (q.name === 'plan') answers[q.name] = choice('no listed plan')
+          else if (q.name === 'transition_kind') answers[q.name] = choice('none')
+          else if (q.name === 'membrain_fact_kind') {
+            const factDesc = q.choices.find(c => c.value === 'fact')?.description ?? ''
+            const coversOrgRole = /responsible team or department/i.test(factDesc) && /owner|role|schedule|relation/i.test(factDesc)
+            answers[q.name] = choice(coversOrgRole ? 'fact' : 'other')
+          } else if (q.name === 'membrain_fact_target') answers[q.name] = choice('회사 서버')
+          else if (q.name === 'statement') answers[q.name] = choice('neither')
+          else answers[q.name] = choice(q.choices[0].value)
+        }
+        return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+      },
+    }
+    const m = createMembrainOntology({
+      enabled: () => true, factsEnabled: () => true, createEnabled: () => true, auto: () => true, conflict: () => true,
+      ...(changeFact ? { changeFact: () => true } : {}),
+      store: () => fx.store, client: stub, writeText: async () => null,
+    })
+    const p = await m.propose({ message: MB2, turn: turnN(1) })
+    assert.equal(p.status, 'proposal', `changeFact=${changeFact}: ${JSON.stringify(p)}`)
+    assert.equal(p.kind, 'fact')
+    assert.equal(p.title, '회사 서버')
+    const job = await waitJob(m, p.jobId)
+    assert.equal(job.status, 'done', JSON.stringify(job))
+    const factNode = graphOf(fx).nodes.find(n => n.type === 'fact' && n.value === MB2)
+    assert.ok(factNode, 'MB2 non-numeric fact must be recorded')
+    assert.equal(factNode.about, 'server')
+    assert.equal(calls.some(c => c.questions.some(q => q.name === 'statement')), false, 'must not fall back to planCreate')
+    const kindReq = calls.find(c => c.questions.some(q => q.name === 'membrain_fact_kind'))
+    assert.ok(kindReq.questions.find(q => q.name === 'membrain_fact_kind').choices.find(c => c.value === 'fact').description.includes(FACT_KIND_FACT_BROAD.trim()))
+    if (changeFact) {
+      assert.ok(kindReq.questions.find(q => q.name === 'membrain_fact_kind').choices.find(c => c.value === 'changed').description.includes(FACT_KIND_CHANGED_BROAD.trim()))
+    }
+  }
+  // Off-path: planFact without broadFact keeps request bytes identical
+  const offA = [], offB = []
+  await planFact({ graph: clone(seedGraph), message: MB2, client: client({ answer: 'add' }, offA), changeFact: true })
+  await planFact({ graph: clone(seedGraph), message: MB2, client: client({ answer: 'add' }, offB), changeFact: true, broadFact: false })
+  assert.equal(JSON.stringify(offA), JSON.stringify(offB))
+  assert.equal(JSON.stringify(offA).includes('responsible team or department'), false)
+})
+
+test('Z-MB-FACT-fix (MB3-1): with completeCheck=off and conflict+changeFact=on, AUTO_CORRECT preserves prior fact for CONFLICT_REPLACE instead of early revert', async t => {
+  const MB1 = '회사 서버 정기 백업 주기는 매일 새벽 2시야.'
+  const MB3 = '아 정정할게, 회사 서버 정기 백업 주기가 매일 새벽 4시로 바뀌었어.'
+  const fx = fullSeedFixture(t)
+  const calls = []
+  const stub = {
+    decide: async request => {
+      calls.push(request)
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_correction') answers[q.name] = choice('correct')
+        else if (q.name === 'plan') answers[q.name] = choice('no listed plan')
+        else if (q.name === 'transition_kind') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_fact_kind') answers[q.name] = choice(request.input.includes('4시') ? 'changed' : 'fact')
+        else if (q.name === 'membrain_fact_target') answers[q.name] = choice('회사 서버')
+        else if (q.name === 'membrain_fact_conflict') answers[q.name] = choice('replace')
+        else answers[q.name] = choice(q.choices[0].value)
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+  const m = createMembrainOntology({
+    enabled: () => true, factsEnabled: () => true, changeFact: () => true, auto: () => true, conflict: () => true,
+    completeCheck: () => false,
+    store: () => fx.store, client: stub, writeText: async () => null,
+  })
+  const first = await record(m, MB1, 1)
+  const second = await record(m, MB3, 2)
+  assert.equal(conflictCalls(calls).length, 1, 'prior fact must survive maybeCorrect so planConflict runs')
+  const g = graphOf(fx)
+  const firstRow = g.membrainLog.find(r => r.changeId === first.job.changeId)
+  const secondRow = g.membrainLog.find(r => r.changeId === second.job.changeId)
+  assert.equal(firstRow.revertedAt, undefined, 'MB1 must NOT be prematurely reverted by maybeCorrect')
+  assert.equal(secondRow.provenance.conflict, 'replace')
+  const mb1Node = g.nodes.find(n => n.type === 'fact' && n.value === MB1)
+  const mb3Node = g.nodes.find(n => n.type === 'fact' && n.value === MB3)
+  assert.ok(mb1Node && mb3Node)
+  assert.equal(mb1Node.supersededBy, mb3Node.id)
+  assert.equal(second.job.receiptText.startsWith(MEMBRAIN_CONFLICT_TEXT.replaced('')), true)
+  // Explicit cancel still reverts normally even with completeCheck=off and conflict+changeFact=on
+  const fx2 = fullSeedFixture(t)
+  let cancelMode = false
+  const cancelStub = {
+    decide: async request => {
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_correction') answers[q.name] = choice(cancelMode ? 'cancel' : 'keep')
+        else if (q.name === 'plan') answers[q.name] = choice('no listed plan')
+        else if (q.name === 'transition_kind') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_fact_kind') answers[q.name] = choice('fact')
+        else if (q.name === 'membrain_fact_target') answers[q.name] = choice('회사 서버')
+        else answers[q.name] = choice(q.choices[0].value)
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+  const m2 = createMembrainOntology({
+    enabled: () => true, factsEnabled: () => true, changeFact: () => true, auto: () => true, conflict: () => true,
+    completeCheck: () => false,
+    store: () => fx2.store, client: cancelStub, writeText: async () => null,
+  })
+  const r1 = await record(m2, MB1, 1)
+  cancelMode = true
+  const cancelled = await m2.propose({ message: '방금 기록 취소해줘.', turn: turnN(2) })
+  assert.equal(cancelled.status, 'reverted')
+  assert.equal(cancelled.changeId, r1.job.changeId)
+  assert.ok(graphOf(fx2).membrainLog.find(r => r.changeId === r1.job.changeId).revertedAt)
+})
+
+test('Z-MB-FACT-fix (MB3-2): fact/schedule correction is not intercepted by open future plan changed transition, while genuine plan change still proposes change', async t => {
+  const MB1 = '회사 서버 정기 백업 주기는 매일 새벽 2시야.'
+  const MB3 = '아 정정할게, 회사 서버 정기 백업 주기가 매일 새벽 4시로 바뀌었어.'
+  const PLAN_CHG = '회사 서버 미래 계획에서 서버 랙 말고 NAS로 바꾸기로 했어.'
+
+  // Subcase A: planTimelineTransition conflictFact wording guides model to no listed plan; off-path stays byte-identical
+  const items = [{ id: 'ontology-snapshot:company-server@future', title: '회사 서버 · 미래', summary: '서버 랙으로 바꿀 계획', timeSlice: 'planned', kind: 'snapshot' }]
+  const rec = () => { const log = []; return { log, client: { decide: async r => { log.push(r); return { answers: {}, usage: USAGE } } } } }
+  const offA = rec(), offB = rec(), onFact = rec()
+  await planTimelineTransition({ message: MB3, openItems: items, client: offA.client })
+  await planTimelineTransition({ message: MB3, openItems: items, client: offB.client, conflictFact: false })
+  await planTimelineTransition({ message: MB3, openItems: items, client: onFact.client, conflictFact: true })
+  assert.equal(JSON.stringify(offA.log), JSON.stringify(offB.log))
+  assert.ok(onFact.log[0].questions.find(q => q.name === 'plan').instructions.includes(PLAN_QUESTION_CONFLICT_FACT))
+  assert.ok(onFact.log[0].questions.find(q => q.name === 'transition_kind').choices.find(c => c.value === 'changed').description.includes(TRANSITION_CHANGED_CONFLICT_FACT))
+  assert.equal(JSON.stringify(offA.log).includes(PLAN_QUESTION_CONFLICT_FACT), false)
+
+  // Subcase B: even when planTimelineTransition still returns changed (needs_reasoning) on 회사 서버 · 미래,
+  // planCompleteTarget({ checkChange: true }) disambiguates it to fact -> planFact -> CONFLICT_REPLACE (even with split fact/changed probability and writeText=null)
+  const fx = fullSeedFixture(t)
+  const beforeSnapshots = clone(graphOf(fx).snapshots)
+  const calls = []
+  let writeCalls = 0
+  const stub = {
+    decide: async request => {
+      calls.push(request)
+      const isCorrection = request.input.includes('4시')
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_correction') answers[q.name] = choice('correct')
+        else if (q.name === 'plan') answers[q.name] = choice(isCorrection ? '회사 서버 · 미래' : 'no listed plan')
+        else if (q.name === 'transition_kind') answers[q.name] = choice(isCorrection ? 'changed' : 'none')
+        else if (q.name === 'plan_target') {
+          const changedDesc = q.choices.find(c => c.value === 'changed')?.description ?? ''
+          const hasScheduleGuidance = /operating setting|recurring schedule|cadence|standalone fact/i.test(changedDesc)
+          answers[q.name] = choice(hasScheduleGuidance ? 'changed' : 'plan_change')
+        } else if (q.name === 'membrain_fact_kind') {
+          // Simulate a positive probability split between changed (0.55) and fact (0.40) on MB3
+          answers[q.name] = isCorrection
+            ? { type: 'choice', choice: 'changed', confidence: 0.55, probabilities: [{ value: 'changed', probability: 0.55 }, { value: 'fact', probability: 0.40 }, { value: 'other', probability: 0.05 }] }
+            : choice('fact')
+        } else if (q.name === 'membrain_fact_target') answers[q.name] = choice('회사 서버')
+        else if (q.name === 'membrain_fact_conflict') answers[q.name] = choice('replace')
+        else answers[q.name] = choice(q.choices[0].value)
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+  const m = createMembrainOntology({
+    enabled: () => true, factsEnabled: () => true, changeFact: () => true, auto: () => true, conflict: () => true,
+    completeCheck: () => false,
+    store: () => fx.store, client: stub, writeText: async () => { writeCalls += 1; return null },
+  })
+  const first = await record(m, MB1, 1)
+  const second = await record(m, MB3, 2)
+  assert.equal(second.p.kind, 'fact', 'MB3 must route to fact, never kind=change')
+  assert.equal(writeCalls, 0, 'fact update must not invoke writeText / fail with engine_unavailable')
+  assert.ok(calls.some(c => c.questions.some(q => q.name === 'plan_target')), 'change-vs-fact disambiguation must run when transition_kind=changed')
+  const after = graphOf(fx)
+  assert.deepEqual(after.snapshots, beforeSnapshots, '회사 서버 · 미래 snapshot must remain planned and untouched')
+  assert.equal(after.membrainLog.find(r => r.changeId === first.job.changeId).revertedAt, undefined)
+  assert.equal(after.membrainLog.find(r => r.changeId === second.job.changeId).provenance.conflict, 'replace')
+  const mb1Node = after.nodes.find(n => n.type === 'fact' && n.value === MB1)
+  const mb3Node = after.nodes.find(n => n.type === 'fact' && n.value === MB3)
+  assert.ok(mb1Node && mb3Node && mb1Node.supersededBy === mb3Node.id)
+
+  // Subcase C: genuine plan change (plan_target chooses plan_change) still proposes kind='change'
+  const fxPlan = fullSeedFixture(t)
+  const planStub = {
+    decide: async request => {
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+        else if (q.name === 'plan') answers[q.name] = choice('회사 서버 · 미래')
+        else if (q.name === 'transition_kind') answers[q.name] = choice('changed')
+        else if (q.name === 'plan_target') answers[q.name] = choice('plan_change')
+        else if (q.name === 'plan_part') answers[q.name] = choice('해당 없음')
+        else answers[q.name] = choice(q.choices[0].value)
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+  const mPlan = createMembrainOntology({
+    enabled: () => true, factsEnabled: () => true, changeFact: () => true, auto: () => true, conflict: () => true,
+    completeCheck: () => false,
+    store: () => fxPlan.store, client: planStub, writeText: async () => '# 회사 서버 · 미래\n\nNAS로 바꿀 계획이다.',
+  })
+  const planProp = await mPlan.propose({ message: PLAN_CHG, turn: turnN(3) })
+  assert.equal(planProp.status, 'proposal')
+  assert.equal(planProp.kind, 'change')
+  const planJob = await waitJob(mPlan, planProp.jobId)
+  assert.equal(planJob.status, 'done', JSON.stringify(planJob))
+
+  // Subcase D: uncertain plan_target ('none') rests safely without losing MB1 or falsely editing the plan
+  const fxRest = fullSeedFixture(t)
+  let restTurn = 1
+  const restStub = {
+    decide: async request => {
+      const answers = Object.create(null)
+      for (const q of request.questions) {
+        if (q.name === 'membrain_forbid_intent') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_correction') answers[q.name] = choice('correct')
+        else if (q.name === 'plan') answers[q.name] = choice(restTurn === 1 ? 'no listed plan' : '회사 서버 · 미래')
+        else if (q.name === 'transition_kind') answers[q.name] = choice(restTurn === 1 ? 'none' : 'changed')
+        else if (q.name === 'plan_target') answers[q.name] = choice('none')
+        else if (q.name === 'membrain_fact_kind') answers[q.name] = choice('fact')
+        else if (q.name === 'membrain_fact_target') answers[q.name] = choice('회사 서버')
+        else answers[q.name] = choice(q.choices[0].value)
+      }
+      return { answers, model: 'fake', usage: USAGE, latencyMs: 1 }
+    },
+  }
+  const mRest = createMembrainOntology({
+    enabled: () => true, factsEnabled: () => true, changeFact: () => true, auto: () => true, conflict: () => true,
+    completeCheck: () => false,
+    store: () => fxRest.store, client: restStub, writeText: async () => null,
+  })
+  const firstRest = await record(mRest, MB1, 1)
+  const beforeRest = clone(graphOf(fxRest))
+  restTurn = 2
+  const outRest = await mRest.propose({ message: MB3, turn: turnN(2) })
+  assert.equal(outRest.status, 'uncertain')
+  assert.equal(outRest.reason, 'change_or_fact')
+  assert.equal(outRest.jobId, undefined)
+  assert.deepEqual(graphOf(fxRest), beforeRest, 'uncertain disambiguation must preserve MB1 and alter nothing')
+  assert.equal(graphOf(fxRest).membrainLog.find(r => r.changeId === firstRest.job.changeId).revertedAt, undefined)
 })

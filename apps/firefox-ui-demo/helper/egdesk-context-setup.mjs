@@ -822,6 +822,9 @@ export async function judgeBranchSave({ message, answerText, client, thresholds:
 // made the model read 'we decided to change the plan' as less about the plan. planQuestion = true asks 'is the message about' with the meaning spelled out, and pairs the none option with it.
 export const PLAN_QUESTION_ABOUT = 'Which planned item is the message about? A message is about a plan when it says that the plan happened, that it was cancelled, or that it is changed (a part of it is replaced by something else, or its date is moved). A message that names something the plan does not hold is still about that plan when it changes that plan.'
 export const NO_PLAN_DESCRIPTION_ABOUT = 'The message does not say that any listed plan happened, was cancelled or is changed.'
+// Round z (Z-MB-FACT-fix, gated on conflictFact / EGDESK_MEMBRAIN_CONFLICT): standalone fact / operating setting / schedule updates are not future-plan changes; off paths stay byte-identical.
+export const PLAN_QUESTION_CONFLICT_FACT = ' Updating or correcting a standalone fact, operating setting, recurring schedule or cadence, policy or rule, owner, responsible team or department, location, or numeric value about the same subject is NOT about the listed future plan; choose "no listed plan" unless the message says the listed future plan itself happened, was cancelled, or changed its planned parts or target date.'
+export const TRANSITION_CHANGED_CONFLICT_FACT = ' This does NOT include updating or correcting a standalone fact, operating setting, recurring schedule or cadence, rule, owner, team, location, or numeric value that does not change the planned composition or schedule of the plan itself.'
 // Round l (L148, flag EGDESK_MEMBRAIN_PARTIAL_STEP, default off; English model instruction only): measured, 'we raised the server memory to 64GB' was read as the whole plan done.
 // partialStep = true adds a 'partial' kind (a part of the plan happened, the plan as a whole did not) and words 'completed' as the whole plan. The decision model chooses; 'partial' proposes no completion (status 'none').
 export const TRANSITION_KINDS_PARTIAL = Object.freeze({
@@ -831,7 +834,7 @@ export const TRANSITION_KINDS_PARTIAL = Object.freeze({
   changed: TRANSITION_KINDS.changed,
   none: TRANSITION_KINDS.none,
 })
-export async function planTimelineTransition({ message, openItems = [], client, thresholds: overrides, timeoutMs, signal, recent = [], planQuestion = false, partialStep = false } = {}) {
+export async function planTimelineTransition({ message, openItems = [], client, thresholds: overrides, timeoutMs, signal, recent = [], planQuestion = false, partialStep = false, conflictFact = false } = {}) {
   const thresholds = decisionThresholds(overrides)
   if (!client) return { status: 'skipped', reason: 'not_configured' }
   const items = normalizeAll(openItems).filter(item => item.timeSlice === 'planned').slice(0, MAX_CHOICE_ITEMS)
@@ -840,13 +843,14 @@ export async function planTimelineTransition({ message, openItems = [], client, 
     { label: NO_PLAN, description: planQuestion === true ? NO_PLAN_DESCRIPTION_ABOUT : 'The message is not about any listed plan.', item: null },
     ...items.map(item => ({ label: item.title, description: item.summary || 'planned item', item })),
   ])
+  const conflictKinds = conflictFact === true ? { ...(partialStep === true ? TRANSITION_KINDS_PARTIAL : TRANSITION_KINDS), changed: (partialStep === true ? TRANSITION_KINDS_PARTIAL : TRANSITION_KINDS).changed + TRANSITION_CHANGED_CONFLICT_FACT } : null
   let result
   try {
     result = await client.decide({
       input: decisionInput(message, recent),
       questions: [
-        choiceQuestion('plan', (planQuestion === true ? PLAN_QUESTION_ABOUT : 'Which planned item does the message report on?') + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), options),
-        choiceQuestion('transition_kind', 'What does the message say happened to that plan?' + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), tableOptions(partialStep === true ? TRANSITION_KINDS_PARTIAL : TRANSITION_KINDS)),
+        choiceQuestion('plan', (planQuestion === true ? PLAN_QUESTION_ABOUT : 'Which planned item does the message report on?') + (conflictFact === true ? PLAN_QUESTION_CONFLICT_FACT : '') + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), options),
+        choiceQuestion('transition_kind', 'What does the message say happened to that plan?' + (cleanRecent(recent).length ? RECENT_ONLY_THIS : ''), tableOptions(conflictKinds ?? (partialStep === true ? TRANSITION_KINDS_PARTIAL : TRANSITION_KINDS))),
       ],
       timeoutMs, signal,
     })
