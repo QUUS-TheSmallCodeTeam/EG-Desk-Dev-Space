@@ -13,7 +13,7 @@
 //   egdesk-brief-cli.mjs health [--port 39218]
 //   egdesk-brief-cli.mjs setup [--agent claude-code|antigravity|all]
 
-import { readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { resolveBriefBridgeOrigin } from '../helper/egdesk-brief-mcp-core.mjs'
@@ -46,7 +46,7 @@ export function parseCliArgs(argv = []) {
     } else {
       const key = tok.slice(2)
       const next = args[i + 1]
-      if (next !== undefined && !next.startsWith('--') && !['stdin', 'md-stdin', 'pin', 'dry-run', 'json', 'help', 'skill'].includes(key)) {
+      if (next !== undefined && !next.startsWith('--') && !['stdin', 'md-stdin', 'pin', 'dry-run', 'json', 'help', 'skill', 'install', 'apply'].includes(key)) {
         flags[key] = next
         i++
       } else {
@@ -78,6 +78,65 @@ async function fetchJson(url, { method = 'GET', body = null, fetchImpl = fetch, 
     try { data = JSON.parse(text) } catch { data = null }
   }
   return { ok: res.ok, status: res.status, data, rawText: text }
+}
+
+export function buildSkillMarkdown() {
+  return [
+    '---',
+    'name: egdesk-visual-brief',
+    'description: Express complex explanations, architectures, diffs, decisions, charts, and timelines as live visual EG-Desk Briefs.',
+    '---',
+    'When explaining a system architecture, multi-file refactor, diff, trade-off decision, metrics comparison, or bug root cause:',
+    '1. Optionally call `egdesk_canvas_context` to inspect open Desk cards (`cardId`, `kind`, `title`, `host`) for live spotlight linking.',
+    '2. Call `egdesk_present_brief` with structured visual blocks (`hero`, `metrics`, `flow`, `compare`, `code`, `checklist`, `callout`, `spotlight`, `bar-chart`, `timeline`) OR pass `markdown` shorthand.',
+    '3. Call `egdesk_brief_templates` first if you need starter templates.',
+    '4. Keep text concise and visual-first; use `displayMode: "side-dock"` when the user is reading alongside a canvas card.',
+  ].join('\n')
+}
+
+export function buildInstallPlan({
+  agent = 'antigravity',
+  nodePath = process.execPath,
+  mcpScriptPath = MCP_STDIO_PATH,
+  port = null,
+  skill = false,
+  existingText = null,
+} = {}) {
+  if (skill) {
+    return {
+      format: 'markdown',
+      content: `${buildSkillMarkdown()}\n`,
+    }
+  }
+  const normalizedAgent = agent === 'claude' || agent === 'claude-code' ? 'claude-code' : 'antigravity'
+  const entry = {
+    command: nodePath,
+    args: [mcpScriptPath],
+    env: {
+      EGDESK_BRIEF_AGENT: normalizedAgent,
+      ...(port ? { EGDESK_BRIDGE_PORT: String(port) } : {}),
+    },
+  }
+  let base = {}
+  if (typeof existingText === 'string' && existingText.trim()) {
+    try {
+      const parsed = JSON.parse(existingText)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed
+    } catch {
+      throw new Error('Existing target JSON file could not be parsed; aborting safe merge')
+    }
+  }
+  const merged = {
+    ...base,
+    mcpServers: {
+      ...(base.mcpServers && typeof base.mcpServers === 'object' && !Array.isArray(base.mcpServers) ? base.mcpServers : {}),
+      'egdesk-brief': entry,
+    },
+  }
+  return {
+    format: 'json',
+    content: `${JSON.stringify(merged, null, 2)}\n`,
+  }
 }
 
 export function buildSetupInstructions({ agent = 'all', nodePath = process.execPath, mcpScriptPath = MCP_STDIO_PATH, port = null, includeSkill = false } = {}) {
@@ -123,14 +182,7 @@ export function buildSetupInstructions({ agent = 'all', nodePath = process.execP
     sections.push(
       '',
       '=== Ready-to-Save Agent Skill (Antigravity SKILL.md / Claude Code CLAUDE.md) ===',
-      '---',
-      'name: egdesk-visual-brief',
-      'description: Express complex explanations, architectures, diffs, decisions, and walkthroughs as live visual EG-Desk Briefs.',
-      '---',
-      'When explaining a system architecture, multi-file refactor, diff, trade-off decision, or bug root cause:',
-      '1. Call `egdesk_present_brief` with structured visual blocks (`hero`, `metrics`, `flow`, `compare`, `code`, `checklist`, `callout`, `spotlight`) OR pass `markdown` shorthand.',
-      '2. Call `egdesk_brief_templates` first if you need starter templates.',
-      '3. Keep text concise and visual-first; use `displayMode: "side-dock"` when the user is reading alongside a canvas card.',
+      buildSkillMarkdown(),
     )
   }
   return sections.join('\n')
@@ -159,9 +211,11 @@ export async function runBriefCli(argv = process.argv.slice(2), {
       '  templates  List starter templates (--name <name> --json)',
       '  list       List briefs stored in running EG-Desk (--limit 10 --port <port> --json)',
       '  latest     Fetch the latest brief (--port <port> --json)',
+      '  context    Read sanitized open board & cards metadata from EG-Desk (--port <port> --json)',
       '  dismiss    Dismiss a brief by ID (dismiss <id> --port <port>)',
       '  health     Check whether EG-Desk bridge is reachable & visualBrief capability is enabled',
-      '  setup      Print copy-paste MCP config for Claude Code & Antigravity (--agent claude-code|antigravity|all)',
+      '  setup      Print copy-paste MCP config (--agent claude-code|antigravity|all --skill)',
+      '             Safe installer: setup --install [--agent ...] [--skill] (dry-run by default; writes ONLY with --apply --out <path>)',
     ].join('\n'))
     return 0
   }
@@ -174,6 +228,46 @@ export async function runBriefCli(argv = process.argv.slice(2), {
 
   if (command === 'setup') {
     const agent = typeof flags.agent === 'string' ? flags.agent.toLowerCase() : 'all'
+    if (flags.install === true) {
+      const outPath = typeof flags.out === 'string' && flags.out.trim() ? path.resolve(flags.out.trim()) : null
+      const apply = flags.apply === true
+      if (apply && !outPath) {
+        writeErr('Safety guard: setup --install --apply requires an explicit --out <path> (never auto-mutates ~/.claude or ~/.gemini).')
+        return 1
+      }
+      let existingText = null
+      if (outPath && existsSync(outPath)) {
+        try { existingText = readFile(outPath) } catch {}
+      }
+      let plan
+      try {
+        plan = buildInstallPlan({
+          agent: agent === 'all' ? 'antigravity' : agent,
+          port: parsedPort,
+          skill: flags.skill === true,
+          existingText,
+        })
+      } catch (error) {
+        writeErr(error.message)
+        return 1
+      }
+      if (!apply) {
+        if (flags.json) {
+          writeOut(JSON.stringify({ ok: true, dryRun: true, outPath, format: plan.format, content: plan.content }, null, 2))
+        } else {
+          writeOut(`[dry-run] Would write ${plan.format} config${outPath ? ` to ${outPath}` : ' (pass --apply --out <path> to write)'}:\n\n${plan.content.trimEnd()}`)
+        }
+        return 0
+      }
+      mkdirSync(path.dirname(outPath), { recursive: true })
+      writeFileSync(outPath, plan.content, 'utf8')
+      if (flags.json) {
+        writeOut(JSON.stringify({ ok: true, dryRun: false, written: outPath, format: plan.format }, null, 2))
+      } else {
+        writeOut(`Wrote EG-Desk Visual Brief ${plan.format} config to ${outPath}`)
+      }
+      return 0
+    }
     writeOut(buildSetupInstructions({ agent, port: parsedPort, includeSkill: flags.skill === true }))
     return 0
   }
@@ -251,6 +345,30 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         return 2
       }
       writeOut(JSON.stringify(res.data, null, 2))
+      return 0
+    } catch {
+      writeErr(`EG-Desk bridge unreachable at ${origin}`)
+      return 2
+    }
+  }
+
+  if (command === 'context') {
+    try {
+      const res = await fetchJson(`${origin}/v1/brief/context`, { fetchImpl })
+      if (!res.ok) {
+        writeErr(res.data?.error || `HTTP ${res.status}`)
+        return 2
+      }
+      if (flags.json) {
+        writeOut(JSON.stringify(res.data, null, 2))
+      } else {
+        const board = res.data?.board?.title || '(no active board)'
+        const cards = Array.isArray(res.data?.cards) ? res.data.cards : []
+        writeOut(`Board: ${board} (${cards.length} open cards)`)
+        for (const c of cards) {
+          writeOut(`- [${c.kind}] ${c.title} (id=${c.cardId}${c.host ? `, host=${c.host}` : ''}${c.pinned ? ', pinned' : ''})`)
+        }
+      }
       return 0
     } catch {
       writeErr(`EG-Desk bridge unreachable at ${origin}`)

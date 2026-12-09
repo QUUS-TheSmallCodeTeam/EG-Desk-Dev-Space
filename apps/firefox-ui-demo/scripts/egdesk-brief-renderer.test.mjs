@@ -114,6 +114,36 @@ test('computeFlowLayout computes deterministic horizontal, vertical, and cycle-s
   })
   assert.equal(vert.nodes.length, 2)
   assert.ok(vert.height >= 150)
+
+  // Swimlane layout (grouped nodes)
+  const swam = computeFlowLayout({
+    direction: 'horizontal',
+    nodes: [
+      { id: 'a1', label: 'Antigravity', group: 'External Agents' },
+      { id: 'b1', label: 'Bridge', group: 'EG-Desk Runtime' },
+      { id: 'b2', label: 'Surface', group: 'EG-Desk Runtime' },
+    ],
+    edges: [
+      { from: 'a1', to: 'b1' },
+      { from: 'b1', to: 'b2' },
+    ],
+  })
+  assert.equal(swam.lanes.length, 2)
+  assert.equal(swam.lanes[0].label, 'External Agents')
+  assert.equal(swam.lanes[1].label, 'EG-Desk Runtime')
+  assert.ok(swam.lanes[1].y > swam.lanes[0].y)
+
+  // Vertical swimlane layout
+  const swamVert = computeFlowLayout({
+    direction: 'vertical',
+    nodes: [
+      { id: 'v1', label: 'A', group: 'Left Zone' },
+      { id: 'v2', label: 'B', group: 'Right Zone' },
+    ],
+    edges: [{ from: 'v1', to: 'v2' }],
+  })
+  assert.equal(swamVert.lanes.length, 2)
+  assert.ok(swamVert.lanes[1].x > swamVert.lanes[0].x)
 })
 
 test('resolveBriefTargetCard matches by cardId, cardType, titleMatch, and urlMatch', () => {
@@ -162,8 +192,8 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
           type: 'flow',
           title: 'Flow',
           nodes: [
-            { id: 'a', label: 'Source', kind: 'agent', spotlightCardId: 'card-a' },
-            { id: 'b', label: 'Target', kind: 'end' },
+            { id: 'a', label: 'Source', kind: 'agent', group: 'Agent Lane', cardRef: { cardType: 'ontology', titleMatch: '기억 지도' } },
+            { id: 'b', label: 'Target', kind: 'end', group: 'Desk Lane' },
           ],
           edges: [{ from: 'a', to: 'b', label: 'pushes' }],
         },
@@ -198,6 +228,25 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
         },
         { id: 'call1', type: 'callout', tone: 'warning', title: 'Note', body: xssPayload, bullets: ['Bullet 1'] },
         { id: 'sp1', type: 'spotlight', targets: [{ label: 'Live Browser', cardType: 'browser', note: 'Check UI' }] },
+        {
+          id: 'bc1',
+          type: 'bar-chart',
+          title: 'Perf Comparison',
+          unit: 'ms',
+          items: [
+            { label: 'SSE Push', value: 18, tone: 'success' },
+            { label: 'Legacy Poll', value: 1200, tone: 'warning' },
+          ],
+        },
+        {
+          id: 'tl1',
+          type: 'timeline',
+          title: 'Milestones',
+          items: [
+            { time: '15:30', title: 'Core Merged', status: 'done' },
+            { time: '16:10', title: 'Inspect Card', status: 'active', cardRef: { cardType: 'file', titleMatch: 'bridge' } },
+          ],
+        },
       ],
       steps: [
         { id: 'step-1', title: 'Start', caption: 'Step 1 caption', blockIds: ['h1', 'f1'] },
@@ -213,10 +262,26 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(view.element.querySelectorAll('img').length, 0)
   assert.ok(view.element.textContent.includes(xssPayload))
 
-  // All 9 blocks rendered + SVG flow rendered
-  assert.equal(view.element.querySelectorAll('.egd-vbrief-block').length, 9)
+  // All 11 blocks rendered + SVG flow with swimlanes + bar-chart SVG + timeline
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-block').length, 11)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-svg').length, 1)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-lane').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-node').length, 2)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-barchart-svg').length, 2)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-timeline-item').length, 2)
+
+  // Clicking flow node with cardRef invokes onSpotlight with cardRef
+  const flowNodes = view.element.querySelectorAll('.egd-vbrief-flow-node')
+  assert.equal(flowNodes[0].getAttribute('data-has-card-ref'), 'true')
+  flowNodes[0].dispatch('click')
+  assert.equal(spotlightCalls.length, 1)
+  assert.equal(spotlightCalls[0].target.titleMatch, '기억 지도')
+
+  // Clicking timeline item cardRef invokes onSpotlight
+  const tlJump = view.element.querySelector('[data-testid="vbrief-timeline-spotlight"]')
+  tlJump.dispatch('click')
+  assert.equal(spotlightCalls.length, 2)
+  assert.equal(spotlightCalls[1].target.cardType, 'file')
 
   // Diff line classification
   const codeLines = view.element.querySelectorAll('.egd-vbrief-code-line')
@@ -228,18 +293,28 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
 
   // Step tour navigation triggers block activation, spotlight, and Jump-Back reveal
   const jumpBtn = view.element.querySelector('[data-testid="vbrief-jump-back"]')
+  assert.equal(jumpBtn.hidden, false) // already visible after flow/timeline cardRef click
+  jumpBtn.dispatch('click')
   assert.equal(jumpBtn.hidden, true)
+  const beforeStepSpotlights = spotlightCalls.length
   const nextBtn = view.element.querySelector('[data-testid="vbrief-step-next"]')
   nextBtn.dispatch('click')
   assert.equal(view.getStepIndex(), 1)
-  assert.equal(spotlightCalls.length, 1)
-  assert.equal(spotlightCalls[0].target.cardType, 'browser')
+  assert.equal(spotlightCalls.length, beforeStepSpotlights + 1)
+  assert.equal(spotlightCalls[spotlightCalls.length - 1].target.cardType, 'browser')
   assert.equal(jumpBtn.hidden, false)
 
   // Clicking Jump-Back calls handler and hides Jump-Back button again
   jumpBtn.dispatch('click')
-  assert.equal(jumpBackCount, 1)
+  assert.equal(jumpBackCount, 2)
   assert.equal(jumpBtn.hidden, true)
+
+  // Copy as Markdown button gives proximate feedback
+  const copyMdBtn = view.element.querySelector('[data-testid="vbrief-copy-md"]')
+  assert.equal(copyMdBtn.textContent, '마크다운 복사')
+  copyMdBtn.dispatch('click')
+  assert.equal(copyMdBtn.textContent, '복사했습니다')
+  assert.equal(copyMdBtn.dataset.copied, 'true')
 
   // Pin to Side-Dock & switch hostMode -> Unpin button appears
   const pinBtn = view.element.querySelector('[data-testid="vbrief-pin-side-dock"]')

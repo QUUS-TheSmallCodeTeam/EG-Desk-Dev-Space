@@ -23,7 +23,7 @@ import {
 } from './egdesk-brief-schema.mjs'
 
 export const BRIEF_MCP_SERVER_NAME = 'egdesk-brief'
-export const BRIEF_MCP_SERVER_VERSION = '2.0.0'
+export const BRIEF_MCP_SERVER_VERSION = '2.5.0'
 export const BRIEF_MCP_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
 
 const JSONRPC = '2.0'
@@ -73,7 +73,7 @@ export function resolveBriefBridgeOrigin({ baseUrl = null, port = null, env = pr
 export const BRIEF_MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'egdesk_present_brief',
-    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 8 XSS-safe composable blocks: hero, metrics, flow (auto-layout SVG node-edge diagram), compare (before/after or side-by-side), code (snippet or diff), checklist (checklist or decision matrix), callout, and spotlight (jump to live Desk cards).',
+    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 10 XSS-safe composable blocks: hero, metrics, flow (auto-layout SVG node-edge diagram with optional group swimlanes & clickable cardRef links), compare (before/after or side-by-side), code (snippet or diff), checklist (checklist or decision matrix), callout, spotlight (jump to live Desk cards), bar-chart (SVG horizontal bars), and timeline (chronological milestones). Also supports markdown shorthand.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -164,7 +164,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_templates',
-    description: 'Get the EG-Desk Visual Brief v2 schema reference, all 8 visual block types, layout modes, and 5 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough). Works even offline without EG-Desk running.',
+    description: 'Get the EG-Desk Visual Brief v2.5 schema reference, all 10 visual block types, layout modes, and 5 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough). Works even offline without EG-Desk running.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -230,6 +230,21 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
     annotations: Object.freeze({
       readOnlyHint: false,
       destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
+  Object.freeze({
+    name: 'egdesk_canvas_context',
+    description: 'Read a sanitized metadata snapshot of the user\'s active EG-Desk board and open cards (cardId, kind, title, public host, pinned). Never returns file contents or secrets. Use this before egdesk_present_brief to wire spotlight targets and flow cardRef links directly to real cards on the user\'s Desk.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      properties: {},
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: true,
+      destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
     }),
@@ -457,6 +472,19 @@ export function createBriefMcpServer({
         origin,
         pathname: `/v1/brief/${encodeURIComponent(id)}`,
         method: 'DELETE',
+        fetchImpl,
+        timeoutMs,
+        signal,
+      })
+      if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
+      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+    }
+
+    if (name === 'egdesk_canvas_context') {
+      const res = await bridgeJsonFetch({
+        origin,
+        pathname: '/v1/brief/context',
+        method: 'GET',
         fetchImpl,
         timeoutMs,
         signal,

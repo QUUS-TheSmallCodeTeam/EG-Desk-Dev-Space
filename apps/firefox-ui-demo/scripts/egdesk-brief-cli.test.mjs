@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { PassThrough } from 'node:stream'
 
 import { createVisualBriefStore } from '../helper/egdesk-brief-store.mjs'
@@ -32,7 +35,16 @@ async function startBriefServer() {
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   port = server.address().port
-  handler = createVisualBriefHttpHandler({ store, port, clientCount: () => 1 })
+  handler = createVisualBriefHttpHandler({
+    store,
+    port,
+    clientCount: () => 1,
+    getCanvasContext: () => ({
+      board: { id: 'b1', title: 'Main Board' },
+      cards: [{ cardId: 'c1', kind: 'ontology', title: '기억 지도' }],
+      capturedAt: 1700000000000,
+    }),
+  })
   return { server, port, store, close: () => new Promise(resolve => server.close(resolve)) }
 }
 
@@ -80,6 +92,40 @@ test('CLI parseCliArgs, setup instructions, templates, and dry-run work offline'
   assert.equal(dry.dryRun, true)
   assert.equal(dry.brief.displayMode, 'side-dock')
   assert.equal(dry.brief.source.agent, 'claude-code')
+
+  // setup --install safety: dry-run by default; --apply without --out rejected; --apply --out merges cleanly
+  const outDryInstall = makeCaptureStream()
+  assert.equal(
+    await runBriefCli(['setup', '--install', '--agent', 'antigravity', '--json'], { stdout: outDryInstall.stream, stderr: makeCaptureStream().stream }),
+    0
+  )
+  assert.equal(JSON.parse(outDryInstall.text()).dryRun, true)
+
+  const errNoOut = makeCaptureStream()
+  assert.equal(
+    await runBriefCli(['setup', '--install', '--apply'], { stdout: makeCaptureStream().stream, stderr: errNoOut.stream }),
+    1
+  )
+  assert.ok(errNoOut.text().includes('--out'))
+
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-brief-setup-'))
+  try {
+    const targetJson = path.join(tmpDir, 'mcp_config.json')
+    writeFileSync(targetJson, JSON.stringify({ mcpServers: { existing: { command: 'echo' } } }), 'utf8')
+    const outApply = makeCaptureStream()
+    assert.equal(
+      await runBriefCli(
+        ['setup', '--install', '--agent', 'claude-code', '--apply', '--out', targetJson, '--json'],
+        { stdout: outApply.stream, stderr: makeCaptureStream().stream }
+      ),
+      0
+    )
+    const written = JSON.parse(readFileSync(targetJson, 'utf8'))
+    assert.ok(written.mcpServers.existing)
+    assert.equal(written.mcpServers['egdesk-brief'].env.EGDESK_BRIEF_AGENT, 'claude-code')
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
 })
 
 test('CLI present/health/list/latest/dismiss work against live loopback server and fail gracefully when unreachable', async () => {
@@ -115,6 +161,13 @@ test('CLI present/health/list/latest/dismiss work against live loopback server a
     const outLat = makeCaptureStream()
     assert.equal(await runBriefCli(['latest', '--port', String(srv.port)], { stdout: outLat.stream, stderr: makeCaptureStream().stream }), 0)
     assert.equal(JSON.parse(outLat.text()).brief.id, 'cli-brief-1')
+
+    // context command
+    const outCtx = makeCaptureStream()
+    assert.equal(await runBriefCli(['context', '--port', String(srv.port), '--json'], { stdout: outCtx.stream, stderr: makeCaptureStream().stream }), 0)
+    const ctxObj = JSON.parse(outCtx.text())
+    assert.equal(ctxObj.board.title, 'Main Board')
+    assert.equal(ctxObj.cards[0].cardId, 'c1')
 
     const outD = makeCaptureStream()
     assert.equal(await runBriefCli(['dismiss', 'cli-brief-1', '--port', String(srv.port)], { stdout: outD.stream, stderr: makeCaptureStream().stream }), 0)

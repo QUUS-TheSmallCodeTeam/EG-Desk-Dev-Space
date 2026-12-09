@@ -21,6 +21,7 @@ import {
   VISUAL_BRIEF_SCHEMA_VERSION,
   VISUAL_BRIEF_TEMPLATES,
   VISUAL_BRIEF_TONES,
+  sanitizeCanvasContext,
 } from './egdesk-brief-schema.mjs'
 
 const ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
@@ -33,6 +34,7 @@ export function createVisualBriefHttpHandler({
   readBody = readJsonBody,
   broadcast = () => {},
   clientCount = () => 0,
+  getCanvasContext = null,
 } = {}) {
   if (!store || typeof store.present !== 'function') {
     throw new TypeError('createVisualBriefHttpHandler requires a visual brief store')
@@ -170,6 +172,25 @@ export function createVisualBriefHttpHandler({
         limits: VISUAL_BRIEF_LIMITS,
         templates: VISUAL_BRIEF_TEMPLATES,
       })
+      return true
+    }
+
+    // GET /v1/brief/context (sanitized open board + cards metadata for Antigravity & Claude Code)
+    if (pathname === '/v1/brief/context') {
+      if (req.method !== 'GET') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/context' })
+        return true
+      }
+      if (typeof getCanvasContext !== 'function') {
+        send(res, 200, sanitizeCanvasContext(null))
+        return true
+      }
+      try {
+        const raw = await getCanvasContext()
+        send(res, 200, sanitizeCanvasContext(raw))
+      } catch {
+        send(res, 200, sanitizeCanvasContext(null))
+      }
       return true
     }
 

@@ -23,7 +23,10 @@ export const VISUAL_BRIEF_BLOCK_TYPES = Object.freeze([
   'checklist',
   'callout',
   'spotlight',
+  'bar-chart',
+  'timeline',
 ]);
+export const VISUAL_BRIEF_TIMELINE_STATUSES = Object.freeze(['done', 'active', 'upcoming', 'warn']);
 export const VISUAL_BRIEF_FLOW_DIRECTIONS = Object.freeze(['horizontal', 'vertical']);
 export const VISUAL_BRIEF_FLOW_NODE_KINDS = Object.freeze(['start', 'process', 'decision', 'store', 'agent', 'end']);
 export const VISUAL_BRIEF_FLOW_EDGE_STYLES = Object.freeze(['solid', 'dashed']);
@@ -53,6 +56,9 @@ export const VISUAL_BRIEF_LIMITS = Object.freeze({
   maxMatrixRows: 12,
   maxCalloutBullets: 6,
   maxSpotlightTargets: 6,
+  maxBarChartItems: 12,
+  maxTimelineItems: 16,
+  maxContextCards: 60,
   maxBadges: 6,
   maxIdChars: 96,
   maxBodyBytes: 128 * 1024,
@@ -257,7 +263,19 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         nodeIds.add(nodeId);
         const sublabel = cleanSingleLine(n.sublabel, 80);
         const badge = cleanSingleLine(n.badge, 24);
+        const group = cleanSingleLine(n.group, 48);
         const spotlightCardId = cleanToken(n.spotlightCardId);
+        let cardRef = null;
+        if (PLAIN_OBJ(n.cardRef)) {
+          const refErrors = [];
+          const normalizedRef = normalizeSpotlightTarget(
+            { label: n.cardRef.label || label, ...n.cardRef },
+            i,
+            refErrors,
+            `${prefix}.nodes[${i}].cardRef`
+          );
+          if (normalizedRef) cardRef = normalizedRef;
+        }
         nodes.push({
           id: nodeId,
           label,
@@ -265,7 +283,9 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           tone: pickEnum(n.tone, VISUAL_BRIEF_TONES, 'neutral'),
           ...(sublabel ? { sublabel } : {}),
           ...(badge ? { badge } : {}),
+          ...(group ? { group } : {}),
           ...(spotlightCardId ? { spotlightCardId } : {}),
+          ...(cardRef ? { cardRef } : {}),
         });
       }
       if (!nodes.length) {
@@ -478,6 +498,98 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       if (!targets.length) return null;
       const caption = cleanSingleLine(raw.caption, 240);
       return { ...base, ...(caption ? { caption } : {}), targets };
+    }
+
+    case 'bar-chart': {
+      if (!Array.isArray(raw.items) || raw.items.length === 0) {
+        errors.push(`${prefix}.items: bar-chart block requires 1..${VISUAL_BRIEF_LIMITS.maxBarChartItems} items`);
+        return null;
+      }
+      const items = [];
+      for (const [i, item] of raw.items.slice(0, VISUAL_BRIEF_LIMITS.maxBarChartItems).entries()) {
+        if (!PLAIN_OBJ(item)) {
+          errors.push(`${prefix}.items[${i}]: must be an object`);
+          continue;
+        }
+        const label = cleanSingleLine(item.label, 64);
+        const num = typeof item.value === 'number' ? item.value : Number(item.value);
+        if (!label || !FINITE(num) || num < 0) {
+          errors.push(`${prefix}.items[${i}]: requires non-empty label and non-negative finite numeric value`);
+          continue;
+        }
+        const value = Math.round(num * 100) / 100;
+        const valueText = cleanSingleLine(item.valueText, 32);
+        const caption = cleanSingleLine(item.caption, 120);
+        items.push({
+          label,
+          value,
+          tone: pickEnum(item.tone, VISUAL_BRIEF_TONES, 'primary'),
+          ...(valueText ? { valueText } : {}),
+          ...(caption ? { caption } : {}),
+        });
+      }
+      if (!items.length) {
+        errors.push(`${prefix}.items: no valid bar-chart items`);
+        return null;
+      }
+      const subtitle = cleanSingleLine(raw.subtitle, 180);
+      const unit = cleanSingleLine(raw.unit, 20);
+      const rawMax = typeof raw.max === 'number' ? raw.max : Number(raw.max);
+      const maxVal = FINITE(rawMax) && rawMax > 0 ? Math.round(rawMax * 100) / 100 : null;
+      return {
+        ...base,
+        ...(subtitle ? { subtitle } : {}),
+        ...(unit ? { unit } : {}),
+        ...(maxVal !== null ? { max: maxVal } : {}),
+        items,
+      };
+    }
+
+    case 'timeline': {
+      if (!Array.isArray(raw.items) || raw.items.length === 0) {
+        errors.push(`${prefix}.items: timeline block requires 1..${VISUAL_BRIEF_LIMITS.maxTimelineItems} items`);
+        return null;
+      }
+      const items = [];
+      for (const [i, item] of raw.items.slice(0, VISUAL_BRIEF_LIMITS.maxTimelineItems).entries()) {
+        if (!PLAIN_OBJ(item)) {
+          errors.push(`${prefix}.items[${i}]: must be an object`);
+          continue;
+        }
+        const itemTitle = cleanSingleLine(item.title, 120);
+        if (!itemTitle) {
+          errors.push(`${prefix}.items[${i}].title: required`);
+          continue;
+        }
+        const time = cleanSingleLine(item.time, 40);
+        const detail = cleanSingleLine(item.detail, 300);
+        const badge = cleanSingleLine(item.badge, 32);
+        let cardRef = null;
+        if (PLAIN_OBJ(item.cardRef)) {
+          const refErrors = [];
+          const normalizedRef = normalizeSpotlightTarget(
+            { label: item.cardRef.label || itemTitle, ...item.cardRef },
+            i,
+            refErrors,
+            `${prefix}.items[${i}].cardRef`
+          );
+          if (normalizedRef) cardRef = normalizedRef;
+        }
+        items.push({
+          id: cleanToken(item.id) || `tl-${i + 1}`,
+          title: itemTitle,
+          status: pickEnum(item.status, VISUAL_BRIEF_TIMELINE_STATUSES, 'done'),
+          ...(time ? { time } : {}),
+          ...(detail ? { detail } : {}),
+          ...(badge ? { badge } : {}),
+          ...(cardRef ? { cardRef } : {}),
+        });
+      }
+      if (!items.length) {
+        errors.push(`${prefix}.items: no valid timeline items`);
+        return null;
+      }
+      return { ...base, items };
     }
 
     default:
@@ -1162,4 +1274,212 @@ export function markdownToVisualBrief(markdown, {
     ...(Array.isArray(tags) && tags.length ? { tags } : {}),
     blocks,
   }, { now, assignId: true });
+}
+
+const SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.|signin\.|auth\.|sso\.|oauth\.|vault\.)/i;
+const ALLOWED_CONTEXT_KINDS = Object.freeze(['browser', 'file', 'terminal', 'memo', 'ontology', 'chat', 'brief', 'result', 'card']);
+
+function safePublicHost(rawUrlOrHost) {
+  if (typeof rawUrlOrHost !== 'string') return '';
+  const trimmed = rawUrlOrHost.trim();
+  if (!trimmed) return '';
+  let hostname = '';
+  if (trimmed.includes('://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+      hostname = parsed.hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+  } else {
+    // Host-only string: strip any path/query/userinfo defensively
+    hostname = trimmed.split(/[/?#@]/)[0].split(':')[0].toLowerCase().trim();
+  }
+  if (!hostname || hostname.length > 120 || !/^[a-z0-9.-]+$/.test(hostname)) return '';
+  if (SENSITIVE_HOST_RE.test(hostname)) return '';
+  return hostname;
+}
+
+/**
+ * Pure allowlist sanitizer for GET /v1/brief/context.
+ * Keeps ONLY active board title/id and open card metadata (cardId, kind, title, public host, pinned).
+ * Never returns private file bodies, URL paths/queries, cookies, or secrets.
+ */
+export function sanitizeCanvasContext(raw) {
+  if (!PLAIN_OBJ(raw)) {
+    return { ok: true, available: false, board: null, cards: [], capturedAt: null };
+  }
+  let board = null;
+  if (PLAIN_OBJ(raw.board)) {
+    const title = cleanSingleLine(raw.board.title ?? raw.board.name, 120);
+    const id = cleanToken(raw.board.id);
+    if (title || id) {
+      board = { ...(id ? { id } : {}), title: title || id };
+    }
+  } else if (typeof raw.boardTitle === 'string' && raw.boardTitle.trim()) {
+    board = { title: cleanSingleLine(raw.boardTitle, 120) };
+  }
+
+  const cards = [];
+  const seen = new Set();
+  for (const item of (Array.isArray(raw.cards) ? raw.cards : []).slice(0, VISUAL_BRIEF_LIMITS.maxContextCards)) {
+    if (!PLAIN_OBJ(item)) continue;
+    const cardId = cleanToken(item.cardId ?? item.id);
+    if (!cardId || seen.has(cardId)) continue;
+    seen.add(cardId);
+    const rawKind = String(item.kind ?? item.type ?? 'card').toLowerCase().trim();
+    const kind = ALLOWED_CONTEXT_KINDS.includes(rawKind) ? rawKind : 'card';
+    const title = cleanSingleLine(item.title ?? item.label, 120) || cardId;
+    const host = safePublicHost(item.host ?? item.url ?? '');
+    const entry = {
+      cardId,
+      kind,
+      title,
+      ...(host ? { host } : {}),
+      ...(item.pinned === true ? { pinned: true } : {}),
+    };
+    cards.push(entry);
+  }
+
+  const capturedAt = Number.isSafeInteger(raw.capturedAt) && raw.capturedAt > 0 ? raw.capturedAt : null;
+  const available = raw.available !== false && (board !== null || cards.length > 0 || capturedAt !== null);
+  return { ok: true, available, board, cards, capturedAt };
+}
+
+/**
+ * Pure deterministic serializer converting a Visual Brief v2/v2.5 object into clean GitHub-Flavored Markdown.
+ */
+export function briefToMarkdown(brief) {
+  if (!PLAIN_OBJ(brief)) return '';
+  const out = [];
+  if (brief.title) out.push(`# ${brief.title}`);
+  if (brief.subtitle) out.push(`*${brief.subtitle}*`);
+  if (Array.isArray(brief.tags) && brief.tags.length) {
+    out.push(brief.tags.map(t => `\`#${t}\``).join(' '));
+  }
+  if (brief.summary) out.push('', brief.summary);
+
+  for (const block of Array.isArray(brief.blocks) ? brief.blocks : []) {
+    if (!PLAIN_OBJ(block)) continue;
+    out.push('');
+    if (block.title && block.type !== 'hero' && block.type !== 'callout') {
+      out.push(`## ${block.title}`);
+    }
+    switch (block.type) {
+      case 'hero': {
+        if (block.eyebrow) out.push(`**${block.eyebrow}**`);
+        if (block.headline && block.headline !== brief.title) out.push(`## ${block.headline}`);
+        if (block.lead) out.push(block.lead);
+        if (Array.isArray(block.badges) && block.badges.length) {
+          out.push(block.badges.map(b => `\`${b}\``).join(' '));
+        }
+        break;
+      }
+      case 'metrics': {
+        out.push('| Metric | Value | Delta |');
+        out.push('| --- | --- | --- |');
+        for (const m of block.items || []) {
+          const val = [m.value, m.unit].filter(Boolean).join(' ');
+          const delta = m.delta || (m.trend ? m.trend : '-');
+          out.push(`| ${m.label} | ${val} | ${delta} |`);
+        }
+        break;
+      }
+      case 'flow': {
+        const nodeLabel = new Map((block.nodes || []).map(n => [n.id, n.group ? `[${n.group}] ${n.label}` : n.label]));
+        if (Array.isArray(block.edges) && block.edges.length) {
+          for (const e of block.edges) {
+            const from = nodeLabel.get(e.from) || e.from;
+            const to = nodeLabel.get(e.to) || e.to;
+            out.push(`- ${from} -> ${to}${e.label ? ` (${e.label})` : ''}`);
+          }
+        } else {
+          out.push((block.nodes || []).map(n => n.label).join(' -> '));
+        }
+        break;
+      }
+      case 'compare': {
+        const renderSide = side => {
+          if (!side) return;
+          out.push(`### ${side.heading}${side.badge ? ` (${side.badge})` : ''}`);
+          if (side.summary) out.push(side.summary);
+          for (const p of side.points || []) out.push(`- ${p}`);
+          if (side.code?.content) {
+            out.push(`\`\`\`${side.code.language || ''}`, side.code.content, '```');
+          }
+        };
+        renderSide(block.left);
+        renderSide(block.right);
+        if (block.verdict) out.push(`> **Verdict**: ${block.verdict}`);
+        break;
+      }
+      case 'code': {
+        const lang = block.kind === 'diff' ? 'diff' : (block.language || '');
+        const meta = block.filename ? ` ${block.filename}` : '';
+        out.push(`\`\`\`${lang}${meta}`, block.content || '', '```');
+        break;
+      }
+      case 'checklist': {
+        if (block.variant === 'matrix') {
+          const cols = block.columns || [];
+          out.push(`| Option | ${cols.join(' | ')} |`);
+          out.push(`| --- | ${cols.map(() => '---').join(' | ')} |`);
+          for (const r of block.rows || []) {
+            const name = r.recommended ? `**${r.label}** (Recommended)` : r.label;
+            const cells = (r.cells || []).map(c => (typeof c === 'string' ? c : c.text));
+            out.push(`| ${name} | ${cells.join(' | ')} |`);
+          }
+        } else {
+          for (const item of block.items || []) {
+            const box = item.status === 'done' ? 'x' : item.status === 'in-progress' ? '~' : ' ';
+            const suffix = [item.detail, item.owner ? `(${item.owner})` : ''].filter(Boolean).join(' ');
+            out.push(`- [${box}] ${item.label}${suffix ? ` - ${suffix}` : ''}`);
+          }
+        }
+        break;
+      }
+      case 'callout': {
+        const tag = block.tone === 'warning' ? 'WARNING' : block.tone === 'danger' ? 'CAUTION' : block.tone === 'tip' ? 'TIP' : 'NOTE';
+        out.push(`> [!${tag}]${block.title ? ` ${block.title}` : ''}`);
+        if (block.body) {
+          for (const line of String(block.body).split('\n')) out.push(`> ${line}`);
+        }
+        for (const b of block.bullets || []) out.push(`> - ${b}`);
+        break;
+      }
+      case 'spotlight': {
+        if (block.caption) out.push(block.caption);
+        for (const t of block.targets || []) {
+          out.push(`- **${t.label}**${t.cardType ? ` [${t.cardType}]` : ''}${t.note ? `: ${t.note}` : ''}`);
+        }
+        break;
+      }
+      case 'bar-chart': {
+        if (block.subtitle) out.push(`*${block.subtitle}*`);
+        for (const item of block.items || []) {
+          const val = item.valueText || `${item.value}${block.unit ? ` ${block.unit}` : ''}`;
+          out.push(`- **${item.label}**: ${val}${item.caption ? ` (${item.caption})` : ''}`);
+        }
+        break;
+      }
+      case 'timeline': {
+        for (const item of block.items || []) {
+          const prefix = [item.time, `[${item.status || 'done'}]`].filter(Boolean).join(' ');
+          out.push(`- ${prefix} **${item.title}**${item.detail ? `: ${item.detail}` : ''}`);
+        }
+        break;
+      }
+    }
+  }
+
+  if (Array.isArray(brief.steps) && brief.steps.length) {
+    out.push('', '## Guided Steps');
+    for (let i = 0; i < brief.steps.length; i++) {
+      const s = brief.steps[i];
+      out.push(`${i + 1}. **${s.title}**${s.caption ? ` - ${s.caption}` : ''}`);
+    }
+  }
+
+  return out.join('\n').trim() + '\n';
 }

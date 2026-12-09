@@ -8,7 +8,7 @@
 //   - Host-mode agnostic: works identically as a Canvas deck (`hostMode: 'canvas'`) or
 //     inside Viewport Side-Dock (`hostMode: 'side-dock'`).
 
-import { validateVisualBrief } from './EGDeskBriefSchema.sys.mjs';
+import { briefToMarkdown, validateVisualBrief } from './EGDeskBriefSchema.sys.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -56,6 +56,13 @@ const LAYOUT_LABELS = Object.freeze({
   story: '스토리',
   compare: '비교',
   'flow-detail': '흐름',
+});
+
+const TIMELINE_STATUS_LABELS = Object.freeze({
+  done: '완료',
+  active: '진행 중',
+  upcoming: '예정',
+  warn: '주의',
 });
 
 const CARD_TYPE_LABELS = Object.freeze({
@@ -170,33 +177,112 @@ export function computeFlowLayout(block) {
     layers.get(r).push(n);
   }
   const sortedRanks = [...layers.keys()].sort((a, b) => a - b);
-  const maxPerLayer = Math.max(1, ...sortedRanks.map(r => layers.get(r).length));
+
+  // Swimlane detection: when any node declares `group`, organize secondary axis into labeled bands.
+  const groupNames = [];
+  for (const n of nodes) {
+    if (n.group && !groupNames.includes(n.group)) groupNames.push(n.group);
+  }
+  const hasSwimlanes = groupNames.length > 0;
+  const hasUngrouped = hasSwimlanes && nodes.some(n => !n.group);
+  const allLaneKeys = hasSwimlanes ? [...groupNames, ...(hasUngrouped ? [''] : [])] : [];
 
   const positioned = [];
   const posById = new Map();
+  const lanes = [];
 
-  for (let layerIdx = 0; layerIdx < sortedRanks.length; layerIdx++) {
-    const list = layers.get(sortedRanks[layerIdx]);
-    const count = list.length;
-    for (let slot = 0; slot < count; slot++) {
-      const node = list[slot];
-      let x, y;
-      if (direction === 'horizontal') {
-        const colSpan = maxPerLayer * nodeH + (maxPerLayer - 1) * gapSecondary;
-        const thisSpan = count * nodeH + (count - 1) * gapSecondary;
-        const offsetY = (colSpan - thisSpan) / 2;
-        x = padX + layerIdx * (nodeW + gapPrimary);
-        y = padY + offsetY + slot * (nodeH + gapSecondary);
-      } else {
-        const rowSpan = maxPerLayer * nodeW + (maxPerLayer - 1) * gapSecondary;
-        const thisSpan = count * nodeW + (count - 1) * gapSecondary;
-        const offsetX = (rowSpan - thisSpan) / 2;
-        x = padX + offsetX + slot * (nodeW + gapSecondary);
-        y = padY + layerIdx * (nodeH + gapPrimary);
+  if (hasSwimlanes) {
+    const laneHeader = 26;
+    const lanePad = 14;
+    const laneGap = 18;
+    const rankIndex = new Map(sortedRanks.map((r, idx) => [r, idx]));
+    const primarySpan = Math.max(1, sortedRanks.length);
+
+    if (direction === 'horizontal') {
+      let curY = padY;
+      const laneW = primarySpan * nodeW + (primarySpan - 1) * gapPrimary + lanePad * 2;
+      for (let lIdx = 0; lIdx < allLaneKeys.length; lIdx++) {
+        const laneKey = allLaneKeys[lIdx];
+        const laneNodes = nodes.filter(n => (n.group || '') === laneKey);
+        const byCol = new Map();
+        for (const n of laneNodes) {
+          const c = rankIndex.get(rank.get(n.id) || 0) ?? 0;
+          if (!byCol.has(c)) byCol.set(c, []);
+          byCol.get(c).push(n);
+        }
+        const maxStack = Math.max(1, ...[...byCol.values()].map(arr => arr.length));
+        const innerTop = curY + (laneKey ? laneHeader : lanePad);
+        const laneH = (laneKey ? laneHeader : lanePad) + maxStack * nodeH + (maxStack - 1) * gapSecondary + lanePad;
+        if (laneKey) {
+          lanes.push({ id: `lane-${lIdx + 1}`, label: laneKey, x: padX, y: Math.round(curY), width: Math.round(laneW), height: Math.round(laneH) });
+        }
+        for (const [colIdx, colList] of byCol.entries()) {
+          for (let slot = 0; slot < colList.length; slot++) {
+            const node = colList[slot];
+            const x = padX + lanePad + colIdx * (nodeW + gapPrimary);
+            const y = innerTop + slot * (nodeH + gapSecondary);
+            const box = { ...node, x: Math.round(x), y: Math.round(y), width: nodeW, height: nodeH };
+            positioned.push(box);
+            posById.set(node.id, box);
+          }
+        }
+        curY += laneH + laneGap;
       }
-      const box = { ...node, x: Math.round(x), y: Math.round(y), width: nodeW, height: nodeH };
-      positioned.push(box);
-      posById.set(node.id, box);
+    } else {
+      let curX = padX;
+      const laneH = laneHeader + primarySpan * nodeH + (primarySpan - 1) * gapPrimary + lanePad;
+      for (let lIdx = 0; lIdx < allLaneKeys.length; lIdx++) {
+        const laneKey = allLaneKeys[lIdx];
+        const laneNodes = nodes.filter(n => (n.group || '') === laneKey);
+        const byRow = new Map();
+        for (const n of laneNodes) {
+          const r = rankIndex.get(rank.get(n.id) || 0) ?? 0;
+          if (!byRow.has(r)) byRow.set(r, []);
+          byRow.get(r).push(n);
+        }
+        const maxStack = Math.max(1, ...[...byRow.values()].map(arr => arr.length));
+        const laneW = maxStack * nodeW + (maxStack - 1) * gapSecondary + lanePad * 2;
+        if (laneKey) {
+          lanes.push({ id: `lane-${lIdx + 1}`, label: laneKey, x: Math.round(curX), y: padY, width: Math.round(laneW), height: Math.round(laneH) });
+        }
+        for (const [rowIdx, rowList] of byRow.entries()) {
+          for (let slot = 0; slot < rowList.length; slot++) {
+            const node = rowList[slot];
+            const x = curX + lanePad + slot * (nodeW + gapSecondary);
+            const y = padY + laneHeader + rowIdx * (nodeH + gapPrimary);
+            const box = { ...node, x: Math.round(x), y: Math.round(y), width: nodeW, height: nodeH };
+            positioned.push(box);
+            posById.set(node.id, box);
+          }
+        }
+        curX += laneW + laneGap;
+      }
+    }
+  } else {
+    const maxPerLayer = Math.max(1, ...sortedRanks.map(r => layers.get(r).length));
+    for (let layerIdx = 0; layerIdx < sortedRanks.length; layerIdx++) {
+      const list = layers.get(sortedRanks[layerIdx]);
+      const count = list.length;
+      for (let slot = 0; slot < count; slot++) {
+        const node = list[slot];
+        let x, y;
+        if (direction === 'horizontal') {
+          const colSpan = maxPerLayer * nodeH + (maxPerLayer - 1) * gapSecondary;
+          const thisSpan = count * nodeH + (count - 1) * gapSecondary;
+          const offsetY = (colSpan - thisSpan) / 2;
+          x = padX + layerIdx * (nodeW + gapPrimary);
+          y = padY + offsetY + slot * (nodeH + gapSecondary);
+        } else {
+          const rowSpan = maxPerLayer * nodeW + (maxPerLayer - 1) * gapSecondary;
+          const thisSpan = count * nodeW + (count - 1) * gapSecondary;
+          const offsetX = (rowSpan - thisSpan) / 2;
+          x = padX + offsetX + slot * (nodeW + gapSecondary);
+          y = padY + layerIdx * (nodeH + gapPrimary);
+        }
+        const box = { ...node, x: Math.round(x), y: Math.round(y), width: nodeW, height: nodeH };
+        positioned.push(box);
+        posById.set(node.id, box);
+      }
     }
   }
 
@@ -242,14 +328,16 @@ export function computeFlowLayout(block) {
 
   const width = Math.max(
     280,
-    ...positioned.map(n => n.x + n.width + padX)
+    ...positioned.map(n => n.x + n.width + padX),
+    ...lanes.map(l => l.x + l.width + padX)
   );
   const height = Math.max(
     110,
-    ...positioned.map(n => n.y + n.height + padY)
+    ...positioned.map(n => n.y + n.height + padY),
+    ...lanes.map(l => l.y + l.height + padY)
   );
 
-  return { width, height, direction, nodes: positioned, edges: laidEdges };
+  return { width, height, direction, lanes, nodes: positioned, edges: laidEdges };
 }
 
 /**
@@ -397,6 +485,29 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
       defs.appendChild(marker);
       svg.appendChild(defs);
 
+      if (Array.isArray(layout.lanes) && layout.lanes.length > 0) {
+        const lanesGroup = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-lanes' });
+        for (const lane of layout.lanes) {
+          const laneG = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-lane', 'data-lane-id': lane.id });
+          laneG.appendChild(createSvgEl(doc, 'rect', {
+            x: lane.x,
+            y: lane.y,
+            width: lane.width,
+            height: lane.height,
+            rx: 12,
+            ry: 12,
+            class: 'egd-vbrief-flow-lane-rect',
+          }));
+          laneG.appendChild(createSvgEl(doc, 'text', {
+            x: lane.x + 12,
+            y: lane.y + 17,
+            class: 'egd-vbrief-flow-lane-label',
+          }, lane.label));
+          lanesGroup.appendChild(laneG);
+        }
+        svg.appendChild(lanesGroup);
+      }
+
       const edgesGroup = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-edges' });
       for (const edge of layout.edges) {
         const edgeG = createSvgEl(doc, 'g', {
@@ -423,13 +534,15 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
 
       const nodesGroup = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-nodes' });
       for (const node of layout.nodes) {
-        const clickable = Boolean(node.spotlightCardId && typeof onSpotlight === 'function');
+        const refTarget = node.cardRef || (node.spotlightCardId ? { label: node.label, cardId: node.spotlightCardId, emphasis: 'spotlight' } : null);
+        const clickable = Boolean(refTarget && typeof onSpotlight === 'function');
         const g = createSvgEl(doc, 'g', {
           class: 'egd-vbrief-flow-node',
           'data-node-id': node.id,
           'data-kind': node.kind || 'process',
           'data-tone': node.tone || 'neutral',
-          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button' } : {}),
+          ...(refTarget ? { 'data-has-card-ref': 'true' } : {}),
+          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button', 'aria-label': `${node.label} 카드로 이동` } : {}),
         });
         const rx = node.kind === 'start' || node.kind === 'end' ? 18 : 10;
         g.appendChild(createSvgEl(doc, 'rect', {
@@ -463,9 +576,16 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
             'text-anchor': 'end',
             class: 'egd-vbrief-flow-node-badge',
           }, node.badge));
+        } else if (refTarget) {
+          g.appendChild(createSvgEl(doc, 'text', {
+            x: node.x + node.width - 8,
+            y: node.y + 14,
+            'text-anchor': 'end',
+            class: 'egd-vbrief-flow-node-link',
+          }, '↗'));
         }
         if (clickable) {
-          const trigger = () => onSpotlight({ label: node.label, cardId: node.spotlightCardId, emphasis: 'spotlight' });
+          const trigger = () => onSpotlight(refTarget);
           g.addEventListener('click', trigger);
           g.addEventListener('keydown', ev => {
             if (ev.key === 'Enter' || ev.key === ' ') {
@@ -728,6 +848,108 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
       section.appendChild(list);
       break;
     }
+
+    case 'bar-chart': {
+      if (block.subtitle) {
+        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-barchart-sub', text: block.subtitle }));
+      }
+      const items = Array.isArray(block.items) ? block.items : [];
+      const computedMax = Math.max(
+        block.max || 0,
+        ...items.map(i => (typeof i.value === 'number' && Number.isFinite(i.value) ? i.value : 0)),
+        1
+      );
+      const list = createEl(doc, 'div', { className: 'egd-vbrief-barchart-list', attrs: { role: 'list' } });
+      for (const item of items) {
+        const pct = Math.max(0, Math.min(100, Math.round((item.value / computedMax) * 1000) / 10));
+        const displayVal = item.valueText || `${item.value}${block.unit ? ` ${block.unit}` : ''}`;
+        const row = createEl(doc, 'div', {
+          className: 'egd-vbrief-barchart-row',
+          attrs: { role: 'listitem' },
+          data: { tone: item.tone || 'primary' },
+        });
+        row.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-barchart-row-head' }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-barchart-label', text: item.label }),
+          createEl(doc, 'span', { className: 'egd-vbrief-barchart-value', text: displayVal }),
+        ]));
+        const barSvg = createSvgEl(doc, 'svg', {
+          class: 'egd-vbrief-barchart-svg',
+          viewBox: '0 0 100 10',
+          preserveAspectRatio: 'none',
+          role: 'progressbar',
+          'aria-label': item.label,
+          'aria-valuenow': String(item.value),
+          'aria-valuemin': '0',
+          'aria-valuemax': String(computedMax),
+        });
+        barSvg.appendChild(createSvgEl(doc, 'rect', {
+          x: 0,
+          y: 0,
+          width: 100,
+          height: 10,
+          rx: 5,
+          ry: 5,
+          class: 'egd-vbrief-barchart-track',
+        }));
+        barSvg.appendChild(createSvgEl(doc, 'rect', {
+          x: 0,
+          y: 0,
+          width: pct,
+          height: 10,
+          rx: 5,
+          ry: 5,
+          class: 'egd-vbrief-barchart-fill',
+          'data-tone': item.tone || 'primary',
+        }));
+        row.appendChild(barSvg);
+        if (item.caption) {
+          row.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-barchart-caption', text: item.caption }));
+        }
+        list.appendChild(row);
+      }
+      section.appendChild(list);
+      break;
+    }
+
+    case 'timeline': {
+      const ol = createEl(doc, 'ol', { className: 'egd-vbrief-timeline' });
+      for (const item of block.items || []) {
+        const status = item.status || 'done';
+        const li = createEl(doc, 'li', {
+          className: 'egd-vbrief-timeline-item',
+          data: { status, timelineId: item.id },
+        });
+        li.appendChild(createEl(doc, 'span', {
+          className: 'egd-vbrief-timeline-dot',
+          attrs: { 'aria-label': TIMELINE_STATUS_LABELS[status] || status, title: TIMELINE_STATUS_LABELS[status] || status },
+        }));
+        const body = createEl(doc, 'div', { className: 'egd-vbrief-timeline-body' });
+        if (item.time || item.badge) {
+          body.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-timeline-meta' }, [
+            item.time ? createEl(doc, 'span', { className: 'egd-vbrief-timeline-time', text: item.time }) : null,
+            item.badge ? createEl(doc, 'span', { className: 'egd-vbrief-badge', text: item.badge }) : null,
+          ]));
+        }
+        body.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-timeline-title', text: item.title }));
+        if (item.detail) {
+          body.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-timeline-detail', text: item.detail }));
+        }
+        if (item.cardRef && typeof onSpotlight === 'function') {
+          const jump = createEl(doc, 'button', {
+            className: 'egd-vbrief-btn',
+            attrs: { type: 'button' },
+            data: { testid: 'vbrief-timeline-spotlight' },
+            text: '카드 보기',
+          });
+          jump.addEventListener('click', () => onSpotlight(item.cardRef));
+          body.appendChild(jump);
+        }
+        li.appendChild(body);
+        ol.appendChild(li);
+      }
+      section.appendChild(ol);
+      break;
+    }
   }
 
   return section;
@@ -898,6 +1120,33 @@ export function createVisualBriefView({
       });
       actions.appendChild(select);
     }
+
+    // Copy as Markdown button with proximate feedback
+    const copyMdBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-btn egd-vbrief-btn-copy-md',
+      attrs: { type: 'button', title: '브리프 전체를 마크다운으로 복사합니다' },
+      data: { testid: 'vbrief-copy-md' },
+      text: '마크다운 복사',
+    });
+    copyMdBtn.addEventListener('click', () => {
+      const md = briefToMarkdown(currentBrief);
+      const nav = win?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+      const done = () => {
+        copyMdBtn.textContent = '복사했습니다';
+        copyMdBtn.dataset.copied = 'true';
+        const setT = win?.setTimeout || setTimeout;
+        setT(() => {
+          copyMdBtn.textContent = '마크다운 복사';
+          delete copyMdBtn.dataset.copied;
+        }, 1400);
+      };
+      if (nav?.clipboard?.writeText) {
+        Promise.resolve(nav.clipboard.writeText(md)).then(done).catch(() => {});
+      } else {
+        done();
+      }
+    });
+    actions.appendChild(copyMdBtn);
 
     // Quick layout switcher (story -> compare -> flow-detail)
     const layoutBtn = createEl(doc, 'button', {

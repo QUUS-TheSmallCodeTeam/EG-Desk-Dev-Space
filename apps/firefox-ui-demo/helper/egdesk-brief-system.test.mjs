@@ -9,8 +9,10 @@ import { PassThrough } from 'node:stream'
 import {
   VISUAL_BRIEF_BLOCK_TYPES,
   VISUAL_BRIEF_TEMPLATES,
+  briefToMarkdown,
   getVisualBriefTemplate,
   markdownToVisualBrief,
+  sanitizeCanvasContext,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
 import { createVisualBriefStore } from './egdesk-brief-store.mjs'
@@ -143,7 +145,7 @@ function sampleFullBrief(overrides = {}) {
   }
 }
 
-async function startTestBriefServer({ dataDir = null, enabled = true } = {}) {
+async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasContext = null } = {}) {
   const store = createVisualBriefStore({ dataDir })
   const events = []
   let port = 0
@@ -153,6 +155,7 @@ async function startTestBriefServer({ dataDir = null, enabled = true } = {}) {
     port: undefined, // overridden dynamically below
     broadcast: ev => events.push(ev),
     clientCount: () => 2,
+    getCanvasContext,
   })
   // Wrap handler with actual bound port after listen.
   let boundHandler = handler
@@ -172,6 +175,7 @@ async function startTestBriefServer({ dataDir = null, enabled = true } = {}) {
     port,
     broadcast: ev => events.push(ev),
     clientCount: () => 2,
+    getCanvasContext,
   })
   return {
     server,
@@ -183,8 +187,8 @@ async function startTestBriefServer({ dataDir = null, enabled = true } = {}) {
   }
 }
 
-test('schema validates all 8 block types, templates, and strips control chars', () => {
-  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 8)
+test('schema validates all 10 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
+  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 10)
   assert.equal(VISUAL_BRIEF_TEMPLATES.length, 5)
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
@@ -198,6 +202,66 @@ test('schema validates all 8 block types, templates, and strips control chars', 
   assert.equal(full.brief.title, 'Hello World Line2')
   assert.equal(full.brief.blocks.length, 9)
   assert.equal(full.brief.steps.length, 2)
+
+  // v2.5 bar-chart, timeline, flow swimlanes + cardRef, briefToMarkdown, sanitizeCanvasContext
+  const v25 = validateVisualBrief({
+    title: 'Phase 3 Brief',
+    blocks: [
+      {
+        id: 'bc1',
+        type: 'bar-chart',
+        title: 'Latency',
+        unit: 'ms',
+        items: [
+          { label: 'SSE Push', value: 18, tone: 'success' },
+          { label: 'Polling', value: 2000, tone: 'warning' },
+        ],
+      },
+      {
+        id: 'tl1',
+        type: 'timeline',
+        title: 'Rollout',
+        items: [
+          { time: '15:30', title: 'Wave 1 Merged', status: 'done' },
+          { time: '16:10', title: 'Live QA', status: 'active', cardRef: { cardType: 'ontology', titleMatch: '기억 지도' } },
+        ],
+      },
+      {
+        id: 'fl1',
+        type: 'flow',
+        nodes: [
+          { id: 'n1', label: 'Agent', group: 'External', cardRef: { cardType: 'chat', titleMatch: 'Room' } },
+          { id: 'n2', label: 'Bridge', group: 'Local' },
+        ],
+        edges: [{ from: 'n1', to: 'n2', label: 'HTTP' }],
+      },
+    ],
+  })
+  assert.equal(v25.ok, true)
+  assert.equal(v25.brief.blocks[2].nodes[0].group, 'External')
+  assert.equal(v25.brief.blocks[2].nodes[0].cardRef.cardType, 'chat')
+  const md = briefToMarkdown(v25.brief)
+  assert.ok(md.includes('# Phase 3 Brief'))
+  assert.ok(md.includes('SSE Push'))
+  assert.ok(md.includes('Wave 1 Merged'))
+  assert.ok(md.includes('[External] Agent -> [Local] Bridge'))
+
+  const ctx = sanitizeCanvasContext({
+    board: { id: 'b-main', title: 'Sprint Board', secretField: 'DROP' },
+    cards: [
+      { cardId: 'c1', kind: 'browser', title: 'Docs', url: ['https://', 'user:pass', '@', 'docs.example.com/private/path?token=xyz'].join(''), fileContent: 'SECRET' },
+      { cardId: 'c2', kind: 'browser', title: 'Auth', url: 'https://accounts.google.com/signin' },
+      { cardId: 'c3', kind: 'ontology', title: '기억 지도', pinned: true },
+    ],
+    capturedAt: 1700000000000,
+  })
+  assert.equal(ctx.available, true)
+  assert.equal(ctx.board.title, 'Sprint Board')
+  assert.equal(ctx.board.secretField, undefined)
+  assert.equal(ctx.cards[0].host, 'docs.example.com')
+  assert.equal(ctx.cards[0].fileContent, undefined)
+  assert.equal(ctx.cards[1].host, undefined) // auth-opaque host stripped
+  assert.equal(ctx.cards[2].pinned, true)
 
   // Invalid payloads return actionable errors
   const bad = validateVisualBrief({ title: '', blocks: [{ type: 'bogus' }] })
@@ -304,6 +368,12 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     assert.equal(delRes.status, 200)
     assert.equal((await delRes.json()).deleted, true)
 
+    // GET /v1/brief/context returns available:false gracefully when getCanvasContext is not wired
+    const ctxEmpty = await (await fetch(`${srv.origin}/v1/brief/context`)).json()
+    assert.equal(ctxEmpty.ok, true)
+    assert.equal(ctxEmpty.available, false)
+    assert.deepEqual(ctxEmpty.cards, [])
+
     // Invalid payload returns 400
     const badRes = await fetch(`${srv.origin}/v1/brief/present`, {
       method: 'POST',
@@ -328,14 +398,23 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
   }
 })
 
-test('MCP stdio server handles initialize, tools/list, and all 5 tools end-to-end + enforces loopback', async () => {
-  assert.equal(BRIEF_MCP_TOOLS.length, 5)
-  assert.equal(EGDESK_BRIEF_TOOL_SPECS.length, 5)
+test('MCP stdio server handles initialize, tools/list, and all 6 tools end-to-end + enforces loopback', async () => {
+  assert.equal(BRIEF_MCP_TOOLS.length, 6)
+  assert.equal(EGDESK_BRIEF_TOOL_SPECS.length, 6)
   assert.equal(isLoopbackOrigin('http://127.0.0.1:39218/'), true)
   assert.equal(isLoopbackOrigin('https://example.com/'), false)
   assert.throws(() => createBriefMcpServer({ baseUrl: 'http://192.168.1.5:39218' }))
 
-  const srv = await startTestBriefServer()
+  const srv = await startTestBriefServer({
+    getCanvasContext: async () => ({
+      board: { id: 'desk-1', title: 'Visual Workspace' },
+      cards: [
+        { cardId: 'onto-1', kind: 'ontology', title: '기억 지도', pinned: true },
+        { cardId: 'web-1', kind: 'browser', title: 'Spec', url: 'https://developer.mozilla.org/en-US/docs?secret=1' },
+      ],
+      capturedAt: 1700000000100,
+    }),
+  })
   const input = new PassThrough()
   const output = new PassThrough()
   const replies = []
@@ -379,7 +458,17 @@ test('MCP stdio server handles initialize, tools/list, and all 5 tools end-to-en
       'egdesk_brief_list',
       'egdesk_brief_get',
       'egdesk_brief_dismiss',
+      'egdesk_canvas_context',
     ])
+
+    // Live canvas context tool returns sanitized open board & cards (no query string)
+    const ctxReply = await sendRpc({ jsonrpc: '2.0', id: 25, method: 'tools/call', params: { name: 'egdesk_canvas_context', arguments: {} } })
+    assert.equal(ctxReply.result.isError, undefined)
+    const ctxData = JSON.parse(ctxReply.result.content[0].text)
+    assert.equal(ctxData.available, true)
+    assert.equal(ctxData.board.title, 'Visual Workspace')
+    assert.equal(ctxData.cards.length, 2)
+    assert.equal(ctxData.cards[1].host, 'developer.mozilla.org')
 
     // Templates tool works locally
     const tplReply = await sendRpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'egdesk_brief_templates', arguments: { name: 'architecture-explainer' } } })
