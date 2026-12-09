@@ -1671,7 +1671,7 @@ function tryParseMetricsBullets(bullets, heading, nextId) {
   const parsed = [];
   for (const raw of bullets) {
     const clean = stripInlineMd(raw);
-    const m = /^([^:]{1,64}):\s*([+-]?\d[\d.,/]*)(?:\s*([A-Za-z%가-힣/]{1,16}))?(?:\s*(?:->|→)\s*([+-]?\d[\d.,/]*)(?:\s*([A-Za-z%가-힣/]{1,16}))?)?(?:\s*\(([^)]{1,80})\))?$/.exec(clean);
+    const m = /^([^:]{1,64}):\s*([+-]?[$₩€]?\d[\d.,/]*)(?:\s*([A-Za-z%가-힣/]{1,16}))?(?:\s*(?:->|→)\s*([+-]?[$₩€]?\d[\d.,/]*)(?:\s*([A-Za-z%가-힣/]{1,16}))?)?(?:\s*\(([^)]{1,80})\))?$/.exec(clean);
     if (!m) return null;
     const label = cleanSingleLine(m[1], 64);
     const firstVal = m[2];
@@ -1680,8 +1680,8 @@ function tryParseMetricsBullets(bullets, heading, nextId) {
     const secondUnit = m[5] || firstUnit;
     const note = m[6] || '';
     if (secondVal) {
-      const n1 = Number(firstVal.replace(/,/g, ''));
-      const n2 = Number(secondVal.replace(/,/g, ''));
+      const n1 = Number(firstVal.replace(/[,$₩€]/g, ''));
+      const n2 = Number(secondVal.replace(/[,$₩€]/g, ''));
       const trend = Number.isFinite(n1) && Number.isFinite(n2) ? (n2 > n1 ? 'up' : n2 < n1 ? 'down' : 'flat') : undefined;
       parsed.push({
         label,
@@ -1697,7 +1697,7 @@ function tryParseMetricsBullets(bullets, heading, nextId) {
         value: firstVal,
         ...(firstUnit ? { unit: firstUnit } : {}),
         ...(note ? { delta: note } : {}),
-        tone: /fail|error|실패|오류/i.test(label) && firstVal !== '0' ? 'danger' : 'success',
+        tone: /fail|error|실패|오류/i.test(label) && !/^[$₩€]?0(?:\.0+)?$/.test(firstVal) ? 'danger' : 'success',
       });
     }
   }
@@ -1717,7 +1717,7 @@ function tryParseTimelineItems(rawEntries, heading, nextId) {
     let time = entry.time || '';
     let title = '';
     let detail = '';
-    const tsMatch = /^(\d{1,2}:\d{2}(?:\s*[A-Za-z]{2,4})?|\d+단계|Phase\s*\d+|Step\s*\d+|Wave\s*\d+)\s*[:|-]\s*(.+)$/i.exec(clean);
+    const tsMatch = /^(\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*[A-Za-z]{2,4})?|\d+단계|Phase\s*\d+|Step\s*\d+|Wave\s*\d+)\s*[:|-]\s*(.+)$/i.exec(clean);
     if (tsMatch) {
       time = cleanSingleLine(tsMatch[1], 40);
       const rest = tsMatch[2];
@@ -1804,6 +1804,157 @@ function parseSequenceLines(rawLines, heading, nextId) {
     ...(heading ? { title: heading } : {}),
     actors,
     messages,
+  };
+}
+
+function parseQuadrantLines(rawLines, heading, nextId) {
+  let xAxis = { low: 'Low', high: 'High' };
+  let yAxis = { low: 'Low', high: 'High' };
+  let quadrants = null;
+  const points = [];
+  for (const rawLine of rawLines) {
+    const trimmed = String(rawLine || '').trim();
+    if (!trimmed) continue;
+    const xMatch = /^x(?:Axis)?\s*:\s*(.+?)\s*(?:->|→|\|)\s*(.+)$/i.exec(trimmed);
+    if (xMatch) {
+      xAxis = { low: cleanSingleLine(xMatch[1], 32) || 'Low', high: cleanSingleLine(xMatch[2], 32) || 'High' };
+      continue;
+    }
+    const yMatch = /^y(?:Axis)?\s*:\s*(.+?)\s*(?:->|→|\|)\s*(.+)$/i.exec(trimmed);
+    if (yMatch) {
+      yAxis = { low: cleanSingleLine(yMatch[1], 32) || 'Low', high: cleanSingleLine(yMatch[2], 32) || 'High' };
+      continue;
+    }
+    const qMatch = /^quadrants?\s*:\s*(.+)$/i.exec(trimmed);
+    if (qMatch) {
+      const parts = qMatch[1].split('|').map(s => cleanSingleLine(s, 36));
+      if (parts.length >= 2) quadrants = [parts[0] || '', parts[1] || '', parts[2] || '', parts[3] || ''];
+      continue;
+    }
+    const ptMatch = /^(?:[-*+]\s+)?(.+?)\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)(?:\s*(?:\||:|-)\s*(.+))?$/.exec(trimmed);
+    if (ptMatch) {
+      const label = cleanSingleLine(stripInlineMd(ptMatch[1]), 40);
+      const x = Number(ptMatch[2]);
+      const y = Number(ptMatch[3]);
+      const detail = ptMatch[4] ? cleanSingleLine(stripInlineMd(ptMatch[4]), 140) : '';
+      if (label && Number.isFinite(x) && Number.isFinite(y)) {
+        const tone = y >= 65 && x <= 50 ? 'success' : y >= 65 ? 'primary' : y <= 35 && x >= 60 ? 'danger' : 'neutral';
+        points.push({
+          id: `qp-${points.length + 1}`,
+          label,
+          x: Math.max(0, Math.min(100, x)),
+          y: Math.max(0, Math.min(100, y)),
+          tone,
+          ...(detail ? { detail } : {}),
+        });
+      }
+      if (points.length >= VISUAL_BRIEF_LIMITS.maxQuadrantPoints) break;
+    }
+  }
+  if (!points.length) return null;
+  return {
+    id: nextId('quad'),
+    type: 'quadrant',
+    ...(heading ? { title: heading } : {}),
+    xAxis,
+    yAxis,
+    ...(quadrants ? { quadrants } : {}),
+    points,
+  };
+}
+
+function looksLikeUnifiedDiff(codeLines) {
+  let adds = 0;
+  let dels = 0;
+  for (const line of codeLines) {
+    if (/^@@\s+-\d+/.test(line)) return true;
+    if (line.startsWith('+') && !line.startsWith('+++')) adds++;
+    else if (line.startsWith('-') && !line.startsWith('---')) dels++;
+  }
+  return adds >= 1 && dels >= 1 && (adds + dels) >= 2;
+}
+
+function inferMatrixCellTone(text) {
+  if (/^(?:pass|ok|done|yes|instant|clean|100%|완료|통과|개선|추천|권장|0\s*fail)/i.test(text)) return 'success';
+  if (/^(?:fail|error|blocked|no|none|unsafe|실패|오류|차단|불가)/i.test(text)) return 'danger';
+  if (/^(?:warn|slow|partial|legacy|주의|지연|보통)/i.test(text)) return 'warning';
+  return 'neutral';
+}
+
+function parseMarkdownTableBlock(headers, rawRows, heading, nextId) {
+  if (!Array.isArray(headers) || headers.length < 2 || !Array.isArray(rawRows) || rawRows.length === 0) return null;
+  const cleanHeaders = headers.map(h => cleanSingleLine(stripInlineMd(h), 48));
+  const cleanRows = rawRows.map(cols => cols.map(c => cleanSingleLine(stripInlineMd(c), 120)));
+
+  // 2-column compare table (e.g. | Before | After | or | 장점 | 단점 |)
+  if (cleanHeaders.length === 2 && COMPARE_LEFT_RE.test(cleanHeaders[0]) && COMPARE_RIGHT_RE.test(cleanHeaders[1])) {
+    const mode = /pros?|장점/i.test(cleanHeaders[0]) ? 'pros-cons' : 'before-after';
+    const leftPoints = cleanRows.map(r => r[0]).filter(Boolean).slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
+    const rightPoints = cleanRows.map(r => r[1]).filter(Boolean).slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
+    if (leftPoints.length > 0 && rightPoints.length > 0) {
+      return {
+        id: nextId('cmp'),
+        type: 'compare',
+        ...(heading ? { title: heading } : { title: `${cleanHeaders[0]} vs ${cleanHeaders[1]}` }),
+        mode,
+        left: { heading: cleanHeaders[0], tone: mode === 'before-after' ? 'warning' : 'success', points: leftPoints },
+        right: { heading: cleanHeaders[1], tone: mode === 'pros-cons' ? 'warning' : 'success', points: rightPoints },
+      };
+    }
+  }
+
+  // 3-column Before/After comparison table (e.g. | 항목 | 수정 전 | 수정 후 |)
+  if (cleanHeaders.length === 3 && COMPARE_LEFT_RE.test(cleanHeaders[1]) && COMPARE_RIGHT_RE.test(cleanHeaders[2])) {
+    const mode = /pros?|장점/i.test(cleanHeaders[1]) ? 'pros-cons' : 'before-after';
+    const leftPoints = cleanRows
+      .map(r => (r[0] && r[1] ? `${r[0]}: ${r[1]}` : r[1]))
+      .filter(Boolean)
+      .slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
+    const rightPoints = cleanRows
+      .map(r => (r[0] && r[2] ? `${r[0]}: ${r[2]}` : r[2]))
+      .filter(Boolean)
+      .slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
+    if (leftPoints.length > 0 && rightPoints.length > 0) {
+      return {
+        id: nextId('cmp'),
+        type: 'compare',
+        ...(heading ? { title: heading } : { title: `${cleanHeaders[1]} vs ${cleanHeaders[2]}` }),
+        mode,
+        left: { heading: cleanHeaders[1], tone: mode === 'before-after' ? 'warning' : 'success', points: leftPoints },
+        right: { heading: cleanHeaders[2], tone: mode === 'pros-cons' ? 'warning' : 'success', points: rightPoints },
+      };
+    }
+  }
+
+  // 2-column KPI table -> metrics strip when all values parse as KPI metrics
+  if (cleanHeaders.length === 2 && cleanRows.length >= 2 && cleanRows.length <= VISUAL_BRIEF_LIMITS.maxMetrics) {
+    const asBullets = cleanRows.filter(r => r[0] && r[1]).map(r => `${r[0]}: ${r[1]}`);
+    const maybeMetrics = tryParseMetricsBullets(asBullets, heading, nextId);
+    if (maybeMetrics) return maybeMetrics;
+  }
+
+  // General 2+ column decision/spec matrix
+  const matrixCols = cleanHeaders.slice(1, 1 + VISUAL_BRIEF_LIMITS.maxMatrixCols);
+  const matrixRows = [];
+  for (const r of cleanRows.slice(0, VISUAL_BRIEF_LIMITS.maxMatrixRows)) {
+    const rawLabel = r[0];
+    if (!rawLabel) continue;
+    const recommended = /(?:\(추천\)|\[추천\]|recommended|★|⭐)/i.test(rawLabel);
+    const label = cleanSingleLine(rawLabel.replace(/\s*(?:\(추천\)|\[추천\]|\(recommended\)|★|⭐)\s*/gi, ' '), 80) || rawLabel;
+    const cells = matrixCols.map((_, idx) => {
+      const text = r[idx + 1] || '-';
+      return { text, tone: inferMatrixCellTone(text) };
+    });
+    matrixRows.push({ label, ...(recommended ? { recommended: true } : {}), cells });
+  }
+  if (!matrixCols.length || !matrixRows.length) return null;
+  return {
+    id: nextId('matrix'),
+    type: 'checklist',
+    variant: 'matrix',
+    ...(heading ? { title: heading } : {}),
+    columns: matrixCols,
+    rows: matrixRows,
   };
 }
 
@@ -1935,8 +2086,8 @@ export function markdownToVisualBrief(markdown, {
     // Smart auto-design for pure bullet groups (skip if heading is a Compare side like Before/After)
     const isCompareSide = currentHeading && (COMPARE_LEFT_RE.test(currentHeading.trim()) || COMPARE_RIGHT_RE.test(currentHeading.trim()));
     if (!prose && rawBullets.length >= 2 && !isCompareSide) {
-      // 1) Timestamped bullet list -> timeline
-      const allTimestamped = rawBullets.every(b => /^\d{1,2}:\d{2}(?:\s*[A-Za-z]{2,4})?\s*[:|-]\s*/.test(stripInlineMd(b)));
+      // 1) Timestamped / phase-prefixed bullet list -> timeline
+      const allTimestamped = rawBullets.every(b => /^(?:\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?:\s*[A-Za-z]{2,4})?|\d+단계|Phase\s*\d+|Step\s*\d+|Wave\s*\d+)\s*[:|-]\s*/i.test(stripInlineMd(b)));
       if (allTimestamped) {
         const tl = tryParseTimelineItems(rawBullets.map(b => ({ text: b })), currentHeading, nextId);
         if (tl) { blocks.push(tl); return; }
@@ -1993,24 +2144,43 @@ export function markdownToVisualBrief(markdown, {
     const raw = lines[i];
     const trimmed = raw.trim();
 
-    // Fenced code block
-    const fence = /^```([A-Za-z0-9_.-]*)\s*(.*)$/.exec(trimmed);
+    // Ignore pure Markdown horizontal rules (---, ***, ___)
+    if (/^([-*_])(?:\s*\1){2,}$/.test(trimmed)) {
+      flushBuffers();
+      i++;
+      continue;
+    }
+
+    // Fenced code block (``` or ~~~)
+    const fence = /^(`{3,}|~{3,})([A-Za-z0-9_.-]*)\s*(.*)$/.exec(trimmed);
     if (fence) {
       flushBuffers();
-      const lang = fence[1].toLowerCase();
-      const fenceMeta = cleanSingleLine(fence[2], 120);
+      const fenceChar = fence[1][0];
+      const fenceLen = fence[1].length;
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      const lang = fence[2].toLowerCase();
+      const rawMeta = cleanSingleLine(fence[3], 120);
+      const metaMatch = /^(?:filename|file|title)=["']?([^"'\s]+)["']?/i.exec(rawMeta);
+      const fenceMeta = metaMatch ? cleanSingleLine(metaMatch[1], 120) : rawMeta;
       const codeLines = [];
       i++;
-      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+      while (i < lines.length && !closeRe.test(lines[i].trim())) {
         codeLines.push(lines[i]);
         i++;
       }
-      i++; // consume closing fence
+      if (i < lines.length) i++; // consume closing fence
       const joined = codeLines.join('\n').trim();
       if ((lang === 'sequence' || lang === 'seq') && joined) {
         const seqBlock = parseSequenceLines(codeLines, currentHeading, nextId);
         if (seqBlock) {
           blocks.push(seqBlock);
+          continue;
+        }
+      }
+      if ((lang === 'quadrant' || lang === 'matrix2x2') && joined) {
+        const quadBlock = parseQuadrantLines(codeLines, currentHeading, nextId);
+        if (quadBlock) {
+          blocks.push(quadBlock);
           continue;
         }
       }
@@ -2047,43 +2217,36 @@ export function markdownToVisualBrief(markdown, {
         }
       }
       if (joined) {
+        const isDiff = lang === 'diff' || lang === 'patch' || (!lang && looksLikeUnifiedDiff(codeLines));
         blocks.push({
           id: nextId('code'),
           type: 'code',
           ...(currentHeading ? { title: currentHeading } : {}),
           ...(fenceMeta ? { filename: fenceMeta } : {}),
           ...(lang ? { language: lang } : {}),
-          kind: lang === 'diff' ? 'diff' : 'snippet',
+          kind: isDiff ? 'diff' : 'snippet',
           content: codeLines.join('\n'),
         });
       }
       continue;
     }
 
-    // Markdown pipe table (header + separator + >=1 row) -> matrix block
-    if (trimmed.startsWith('|') && i + 2 < lines.length && /^\|[\s:|-]+\|?$/.test(lines[i + 1].trim())) {
+    // Markdown pipe table (with or without outer pipes: header + separator + >=1 row)
+    if (trimmed.includes('|') && i + 2 < lines.length && /^\|?[\s:]*-{3,}[\s:]*(?:\|[\s:]*-{3,}[\s:]*)+\|?$/.test(lines[i + 1].trim())) {
       flushBuffers();
       const splitCells = rowLine => rowLine.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => cleanSingleLine(c, 120));
       const headers = splitCells(trimmed);
       i += 2; // skip header & separator
-      const tableRows = [];
-      while (i < lines.length && lines[i].trim().startsWith('|')) {
+      const rawTableRows = [];
+      while (i < lines.length && lines[i].trim().includes('|') && !/^([-*_])(?:\s*\1){2,}$/.test(lines[i].trim())) {
         const cols = splitCells(lines[i]);
-        if (cols.length >= 2 && cols[0]) {
-          tableRows.push({ label: cols[0], cells: cols.slice(1) });
+        if (cols.length >= 2 && cols.some(Boolean)) {
+          rawTableRows.push(cols);
         }
         i++;
       }
-      if (headers.length >= 3 && tableRows.length > 0) {
-        blocks.push({
-          id: nextId('matrix'),
-          type: 'checklist',
-          variant: 'matrix',
-          ...(currentHeading ? { title: currentHeading } : {}),
-          columns: headers.slice(1, 1 + VISUAL_BRIEF_LIMITS.maxMatrixCols),
-          rows: tableRows,
-        });
-      }
+      const tableBlock = parseMarkdownTableBlock(headers, rawTableRows, currentHeading, nextId);
+      if (tableBlock) blocks.push(tableBlock);
       continue;
     }
 
@@ -2124,8 +2287,8 @@ export function markdownToVisualBrief(markdown, {
       continue;
     }
 
-    // Headings
-    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    // Headings (H1..H4)
+    const hMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
     if (hMatch) {
       flushBuffers();
       const level = hMatch[1].length;

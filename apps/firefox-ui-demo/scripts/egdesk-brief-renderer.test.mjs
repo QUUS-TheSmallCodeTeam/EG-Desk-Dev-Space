@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  buildBriefAskChatPrompt,
   collectBriefCanvasTourStops,
   computeFlowLayout,
   computeQuadrantLayout,
@@ -993,4 +994,49 @@ test('Phase 13: Guided Canvas Tour controller, studio-architecture-tour template
   }
   const barLabel = hardView.element.querySelector('.egd-vbrief-barchart-label')
   assert.equal(barLabel.getAttribute('title'), 'Long Korean and English metric label for 420px side-dock')
+
+  // Phase 14: Structured ask-chat handoff preserves concise brief summary + active step/tour context cleanly
+  const askPrompt = buildBriefAskChatPrompt(
+    {
+      title: 'Studio Craft Summary',
+      summary: 'Replaces ERP boxes with tonal layering\n\u0007and adds Guided Canvas Tour.',
+      steps: [{ title: 'Compare View' }],
+    },
+    { activeStepIndex: 0 }
+  )
+  assert.ok(askPrompt.startsWith('[브리프: Studio Craft Summary] (Compare View) - Replaces ERP boxes'))
+  assert.equal(/[\u0000-\u001f]/.test(askPrompt), false)
+
+  const tourAskPrompt = buildBriefAskChatPrompt(
+    {
+      title: 'Architecture Tour',
+      blocks: [{ type: 'hero', headline: 'Headline', lead: 'Compact hero lead summary.' }],
+    },
+    { canvasTourStop: { title: 'Bridge File' }, userPrompt: '리스크를 점검해 주세요.' }
+  )
+  assert.equal(
+    tourAskPrompt,
+    '[브리프: Architecture Tour] (투어: Bridge File) - Compact hero lead summary.\n리스크를 점검해 주세요.'
+  )
+
+  // Verify live [이 브리프로 질문] and ask-chat action button both pass concise structured context
+  const handedPrompts = []
+  const askView = createVisualBriefView({
+    document: doc,
+    brief: {
+      title: 'Handoff Test',
+      summary: 'Concise summary line for chat context.',
+      blocks: [
+        { type: 'spotlight', targets: [{ label: 'Card A', cardType: 'browser' }, { label: 'Card B', cardType: 'file' }] },
+        { type: 'actions', items: [{ label: 'Ask', type: 'ask-chat', prompt: '다음 단계는?' }] },
+      ],
+    },
+    onAskAboutBrief: (_b, prompt) => handedPrompts.push(prompt),
+  })
+  askView.startCanvasTour(1)
+  askView.element.querySelector('[data-testid="vbrief-ask-chat"]').dispatch('click')
+  askView.element.querySelector('[data-testid="vbrief-action-btn"]').dispatch('click')
+  assert.equal(handedPrompts.length, 2)
+  assert.equal(handedPrompts[0], '[브리프: Handoff Test] (투어: Card B) - Concise summary line for chat context. ')
+  assert.equal(handedPrompts[1], '[브리프: Handoff Test] (투어: Card B) - Concise summary line for chat context.\n다음 단계는?')
 })

@@ -865,6 +865,108 @@ test('markdownToVisualBrief auto-designs KPI metrics, Before/After compare, perc
   assert.ok(Array.isArray(res.brief.steps) && res.brief.steps.length >= 3, 'expected auto-generated guided steps')
 })
 
+test('Phase 14 Smart Markdown Auto-Designer upgrades 2/3-col tables, KPI tables, quadrant fences, unlabeled diffs, bullet timelines, and XSS text safely', () => {
+  const md = [
+    '# Phase 14 Smart Markdown',
+    'Turns real agent explanations into composable Studio Craft blocks.',
+    '',
+    '---',
+    '',
+    '#### 비용 및 안정성',
+    '| 지표 | 수치 |',
+    '| --- | --- |',
+    '| API 비용 | $0 (0 KRW) |',
+    '| 테스트 통과 | 986/986 |',
+    '',
+    '## 구조 비교',
+    '| 항목 | 수정 전 | 수정 후 |',
+    '| --- | --- | --- |',
+    '| 헤더 | 7개 버튼 | 핵심 2개 + 오버플로 |',
+    '| 사분면 | 라벨 겹침 | 2D 자동 회피 |',
+    '',
+    '## 장점 비교',
+    '| 장점 | 단점 |',
+    '| --- | --- |',
+    '| 즉시 SSE 푸시 | 로컬 브리지 필요 |',
+    '| 제로 innerHTML | - |',
+    '',
+    '## 옵션 매트릭스',
+    '방식 | 속도 | 상태',
+    ':--- | :---: | ---:',
+    'Loopback SSE ★ | Instant | PASS',
+    'Polling | Slow | FAIL',
+    '',
+    '## 우선순위 매트릭스',
+    '```quadrant',
+    'x: Low Effort -> High Effort',
+    'y: Low Impact -> High Impact',
+    'quadrants: Quick Wins | Strategic | Fill-Ins | Defer',
+    '- Smart Markdown (22, 92) | Tables & diffs',
+    '- Focus Capsule (48, 86) | Unified bar',
+    '```',
+    '',
+    '## 패치 내역',
+    '~~~ filename=EGDeskBriefSchema.sys.mjs',
+    '@@ -10,2 +10,2 @@',
+    '-if (headers.length >= 3)',
+    '+if (headers.length >= 2)',
+    '~~~',
+    '',
+    '## 단계별 일정',
+    '- **Phase 12**: 사분면 겹침 해결',
+    '- **Phase 13**: 캔버스 투어 연동 (진행 중)',
+    '- **Phase 14**: 스마트 마크다운 강화 (예정)',
+    '',
+    '> [!WARNING] <script>alert(1)</script> raw HTML stays inert text.',
+  ].join('\n')
+
+  const res = markdownToVisualBrief(md, { source: { agent: 'antigravity' } })
+  assert.equal(res.ok, true, res.errors?.join('; '))
+
+  const metricsBlock = res.brief.blocks.find(b => b.type === 'metrics')
+  assert.ok(metricsBlock, 'expected 2-col KPI table to become metrics block')
+  assert.equal(metricsBlock.items[0].value, '$0')
+  assert.equal(metricsBlock.items[1].value, '986/986')
+
+  const compares = res.brief.blocks.filter(b => b.type === 'compare')
+  assert.equal(compares.length, 2, 'expected both 3-col Before/After and 2-col Pros/Cons tables to become compare blocks')
+  assert.equal(compares[0].mode, 'before-after')
+  assert.ok(compares[0].right.points[0].includes('핵심 2개 + 오버플로'))
+  assert.equal(compares[1].mode, 'pros-cons')
+
+  const matrix = res.brief.blocks.find(b => b.type === 'checklist' && b.variant === 'matrix')
+  assert.ok(matrix, 'expected outer-pipe-free table to become matrix block')
+  assert.equal(matrix.rows[0].recommended, true)
+  assert.equal(matrix.rows[0].label, 'Loopback SSE')
+  assert.equal(matrix.rows[0].cells[1].tone, 'success')
+  assert.equal(matrix.rows[1].cells[0].tone, 'warning')
+  assert.equal(matrix.rows[1].cells[1].tone, 'danger')
+
+  const quad = res.brief.blocks.find(b => b.type === 'quadrant')
+  assert.ok(quad, 'expected ```quadrant fence to become quadrant block')
+  assert.equal(quad.xAxis.low, 'Low Effort')
+  assert.equal(quad.quadrants[0], 'Quick Wins')
+  assert.equal(quad.points.length, 2)
+  assert.equal(quad.points[0].x, 22)
+
+  const diff = res.brief.blocks.find(b => b.type === 'code')
+  assert.ok(diff, 'expected ~~~ fence to become diff code block')
+  assert.equal(diff.kind, 'diff')
+  assert.equal(diff.filename, 'EGDeskBriefSchema.sys.mjs')
+
+  const tl = res.brief.blocks.find(b => b.type === 'timeline')
+  assert.ok(tl, 'expected Phase-prefixed bullets to become timeline block')
+  assert.equal(tl.items.length, 3)
+  assert.equal(tl.items[0].time, 'Phase 12')
+  assert.equal(tl.items[1].status, 'active')
+  assert.equal(tl.items[2].status, 'upcoming')
+
+  // Horizontal rule --- did not create a junk callout; warning callout preserves inert text
+  assert.equal(res.brief.blocks.some(b => b.body === '---'), false)
+  const warn = res.brief.blocks.find(b => b.type === 'callout' && b.tone === 'warning')
+  assert.ok(warn && warn.body.includes('<script>alert(1)</script>'))
+})
+
 test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async t => {
   const srv = await startTestBriefServer({
     getCanvasContext: () => ({

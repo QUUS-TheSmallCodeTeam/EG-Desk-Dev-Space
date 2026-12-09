@@ -666,6 +666,35 @@ export function collectBriefCanvasTourStops(brief) {
 }
 
 /**
+ * Pure helper building a concise, structured chat handoff prompt from a Visual Brief,
+ * preserving active tour/step context and a 1-line summary snippet without dumping walls of text.
+ */
+export function buildBriefAskChatPrompt(brief, { activeStepIndex = 0, canvasTourStop = null, userPrompt = '' } = {}) {
+  const cleanLine = (raw, maxLen) => {
+    const s = String(raw || '').replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    return s.length > maxLen ? `${s.slice(0, maxLen - 1).trimEnd()}…` : s;
+  };
+  const title = cleanLine(brief?.title, 100) || 'Visual Brief';
+  const activeStep = Array.isArray(brief?.steps) ? brief.steps[activeStepIndex] : null;
+  const focusHint = canvasTourStop?.title
+    ? ` (투어: ${cleanLine(canvasTourStop.title, 48)})`
+    : activeStep?.title
+      ? ` (${cleanLine(activeStep.title, 48)})`
+      : '';
+  const heroBlock = Array.isArray(brief?.blocks) ? brief.blocks.find(b => b?.type === 'hero') : null;
+  const rawSummary = brief?.summary || heroBlock?.lead || heroBlock?.headline || brief?.subtitle || '';
+  const summary = cleanLine(rawSummary, 120);
+  const summaryPart = summary && summary.toLowerCase() !== title.toLowerCase() ? ` - ${summary}` : '';
+  const header = `[브리프: ${title}]${focusHint}${summaryPart}`;
+  const cleanPrompt = cleanLine(userPrompt, 300);
+  if (cleanPrompt) {
+    return cleanPrompt.startsWith('[브리프:') ? cleanPrompt : `${header}\n${cleanPrompt}`;
+  }
+  return `${header} `;
+}
+
+/**
  * Pure helper for eg-desk-surface.uc.js to match an external agent's Spotlight target
  * against live Canvas cards ({ id, type, title, url, geometry }).
  */
@@ -2160,9 +2189,11 @@ export function createVisualBriefView({
         text: '이 브리프로 질문',
       });
       askBtn.addEventListener('click', () => {
-        const activeStep = Array.isArray(currentBrief.steps) ? currentBrief.steps[activeStepIndex] : null;
-        const stepHint = activeStep?.title ? ` (${activeStep.title})` : '';
-        const prompt = `[브리프: ${currentBrief.title}]${stepHint} `;
+        const activeTourStop = canvasTourActive ? canvasTourStops[canvasTourIndex] || null : null;
+        const prompt = buildBriefAskChatPrompt(currentBrief, {
+          activeStepIndex,
+          canvasTourStop: activeTourStop,
+        });
         setMoreOpen(false);
         onAskAboutBrief(currentBrief, prompt);
       });
@@ -2486,7 +2517,13 @@ export function createVisualBriefView({
       if (action.type === 'spotlight-card' && action.target && typeof onSpotlight === 'function') {
         triggerSpotlight(action.target, null);
       } else if (action.type === 'ask-chat' && action.prompt && typeof onAskAboutBrief === 'function') {
-        onAskAboutBrief(currentBrief, action.prompt);
+        const activeTourStop = canvasTourActive ? canvasTourStops[canvasTourIndex] || null : null;
+        const structuredPrompt = buildBriefAskChatPrompt(currentBrief, {
+          activeStepIndex,
+          canvasTourStop: activeTourStop,
+          userPrompt: action.prompt,
+        });
+        onAskAboutBrief(currentBrief, structuredPrompt);
       }
     };
 
