@@ -451,6 +451,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-ontology-human-related"><div class="egd-ontology-human-related-list"><button id="onto-rel-chip" type="button" class="egd-ontology-human-related-chip"><span class="egd-ontology-human-related-chip-name">오리온-QA</span><span id="onto-rel-count" class="egd-ontology-human-related-chip-count">3</span></button></div></div>
               <div class="egd-ontology-human-prov-head"><div class="egd-ontology-human-prov-heading"><strong id="onto-prov-title" class="egd-ontology-human-prov-title">긴 한국어 사실 제목이 사이드 패널에서 잘리지 않고 줄바꿈됩니다.</strong></div></div>
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
+              <span id="onto-conflict-cand" class="egd-ontology-loop-badge egd-ontology-loop-conflict-candidate">충돌 후보 1/2</span>
               <div id="onto-talk-actions" class="egd-ontology-loop-talk-actions"><button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button></div>
               <div class="egd-ontology-human-empty" data-empty-onboarding="true"><span class="egd-ontology-human-empty-msg">기억 없음</span><button id="onto-empty-cta" type="button" class="egd-ontology-human-empty-cta">+ 첫 기억 추가</button></div>
             </div>
@@ -688,6 +689,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbPresenterBodyMaxWDark: cs('#vb-presenter-body').maxWidth,
       vbPresenterBarPosDark: cs('#vb-presenter-bar').position,
       vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
+      ontoConflictCandNumDark: cs('#onto-conflict-cand').fontVariantNumeric,
     };
   })()`);
 
@@ -842,6 +844,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbPresenterBodyMaxWDark: cs('#vb-presenter-body').maxWidth,
       vbPresenterBarPosDark: cs('#vb-presenter-bar').position,
       vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
+      ontoConflictCandNumDark: cs('#onto-conflict-cand').fontVariantNumeric,
     };
   })()`);
 
@@ -1166,6 +1169,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       settingsUsageBorderHC: cs('#settings-usage-card').borderTopColor,
       vbPresenterExitBgHC: cs('#vb-presenter-exit').backgroundColor,
       vbPresenterExitColorHC: cs('#vb-presenter-exit').color,
+      ontoConflictCandBgHC: cs('#onto-conflict-cand').backgroundColor,
+      ontoConflictCandColorHC: cs('#onto-conflict-cand').color,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1336,7 +1341,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.notEqual(hcDark.settingsUsageBorderHC, 'rgba(0, 0, 0, 0)', 'Settings Tab 1 quota usage card restores solid outline in High-Contrast');
   assert.equal(dark.vbPresenterTitleSizeDark, '28px', 'Presenter Mode elevates Visual Brief title to Keynote 28px');
   assert.equal(dark.vbPresenterBodyMaxWDark, '920px', 'Presenter Mode centers 920px editorial reading stage');
-  assert.equal(dark.vbPresenterBarPosDark, 'fixed', 'Presenter Mode floating step bar anchors fixed at viewport bottom');
+  assert.equal(dark.vbPresenterBarPosDark, 'sticky', 'Presenter Mode floating step bar uses sticky positioning so it stays visible inside Focus scrollport');
   assert.match(dark.vbPresenterProgNumDark, /tabular-nums/, 'Presenter Mode step progress uses tabular-nums');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbPresenterExitColorHC), parseGeckoRgb(hcDark.vbPresenterExitBgHC)) >= 4.5, 'HC dark Presenter Mode exit pill contrast >= 4.5');
+  assert.match(dark.ontoConflictCandNumDark, /tabular-nums/, 'Ontology conflict candidate badge uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoConflictCandColorHC), parseGeckoRgb(hcDark.ontoConflictCandBgHC)) >= 4.5, 'HC dark Ontology conflict candidate badge contrast >= 4.5');
 });
