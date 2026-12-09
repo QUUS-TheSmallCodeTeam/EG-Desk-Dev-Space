@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -361,6 +361,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <input id="board-draw-name" class="egd-board-draw-name" aria-invalid="true" value="" />
         <div id="auth-card" class="egd-codex-auth-card"><div class="egd-codex-auth-title">로그인</div><div id="auth-code" class="egd-codex-auth-code">ABCD-1234</div></div>
         <div id="acct-card" class="egd-settings-account-card"><div class="egd-settings-account-copy"><div class="egd-settings-account-title">Codex</div></div></div>
+        <div id="mention-menu" class="egd-codex-mention-menu"><div id="mention-opt-sel" class="egd-codex-mention-option" aria-selected="true"><span class="egd-codex-mention-option-name">Codex</span><span id="mention-opt-hint" class="egd-codex-mention-option-hint">대표</span></div></div>
+        <button id="member-chip" type="button" class="egd-codex-thread-member egd-codex-thread-member-clickable">Codex</button>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -648,6 +650,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       authCodeBg: cs('#auth-code').backgroundColor,
       authCodeColor: cs('#auth-code').color,
       acctCardBg: cs('#acct-card').backgroundColor,
+      mentionSelBg: cs('#mention-opt-sel').backgroundColor,
+      mentionSelColor: cs('#mention-opt-sel').color,
+      mentionHintColor: cs('#mention-opt-hint').color,
+      memberChipBorder: cs('#member-chip').borderTopColor,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -664,4 +670,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.match(hcDark.authCodeNumeric, /tabular-nums/, 'OAuth device code uses tabular-nums');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.authCodeColor), parseGeckoRgb(hcDark.authCodeBg)) >= 4.5, 'HC dark OAuth code contrast >= 4.5');
   assert.equal(hcDark.acctCardBg, 'rgb(54, 57, 52)', `HC dark Settings account card flattens to elevated surface (got ${hcDark.acctCardBg})`);
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.mentionSelColor), parseGeckoRgb(hcDark.mentionSelBg)) >= 4.5, 'HC dark @ mention active option contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.mentionHintColor), parseGeckoRgb(hcDark.mentionSelBg)) >= 4.5, 'HC dark @ mention active hint contrast >= 4.5');
+  assert.equal(hcDark.memberChipBorder, 'rgb(237, 236, 231)', `HC dark Board Room member chip shows solid outline (got ${hcDark.memberChipBorder})`);
 });
