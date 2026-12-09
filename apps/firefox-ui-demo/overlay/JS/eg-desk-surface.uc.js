@@ -38383,7 +38383,13 @@
       deskIcon,
       readPref: (key) => (typeof readSurfacePref === 'function' ? readSurfacePref(key) : null),
       writePref: (key, val) => { if (typeof writeSurfacePref === 'function') writeSurfacePref(key, val); },
-      onCardLabel: (card) => (typeof cardLabelForViewportRail === 'function' ? cardLabelForViewportRail(card) : null),
+      onCardLabel: (card) => {
+        const raw = typeof focusSwitcherCardTitle === 'function'
+          ? focusSwitcherCardTitle(card)
+          : (typeof cardLabelForViewportRail === 'function' ? cardLabelForViewportRail(card) : null);
+        if (!raw) return null;
+        return raw.length > 22 ? `${raw.slice(0, 21).trimEnd()}…` : raw;
+      },
       onRequestCanvasHost: () => document.getElementById('egd-canvas-layer') || document.documentElement,
       quickActions: [
         {

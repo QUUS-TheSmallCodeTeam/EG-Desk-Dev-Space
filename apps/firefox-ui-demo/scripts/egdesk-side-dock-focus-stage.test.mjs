@@ -378,6 +378,7 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /restoreSideDockSession/);
   assert.match(surfaceSource, /ensureFocusCardSwitcher/);
   assert.match(surfaceSource, /function focusSwitcherCardTitle\(card\)/);
+  assert.match(surfaceSource, /onCardLabel: \(card\) => \{\r?\n\s*const raw = typeof focusSwitcherCardTitle === 'function'/);
   assert.match(surfaceSource, /spawnMemoCard\(\{ point: computeFreeMemoPoint\(\), text: markdown \}\)/);
   assert.match(surfaceSource, /\bonOpenVisualBrief,/);
 });
