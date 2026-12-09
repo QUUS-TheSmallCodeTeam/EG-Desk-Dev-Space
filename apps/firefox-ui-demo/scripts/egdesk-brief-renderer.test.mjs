@@ -315,6 +315,12 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
             { label: 'Open Server File', type: 'open-file', path: 'helper/server.mjs', line: 10 },
             { label: 'Open Docs', type: 'open-url', url: 'https://example.org/docs' },
             { label: 'Ask Follow-up', type: 'ask-chat', prompt: 'Explain sequence flow' },
+            {
+              label: 'Browser + File 분할 보기',
+              type: 'focus-split',
+              primary: { label: 'Live Browser', cardType: 'browser' },
+              secondary: { label: 'Server File', cardType: 'file' },
+            },
           ],
         },
       ],
@@ -341,7 +347,7 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(view.element.querySelectorAll('.egd-vbrief-seq-svg').length, 1)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-seq-actor').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-seq-msg-bg').length, 2)
-  assert.equal(view.element.querySelectorAll('.egd-vbrief-action-btn').length, 3)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-action-btn').length, 4)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-barchart-svg').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-timeline-item').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-tab-btn').length, 2)
@@ -468,6 +474,11 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   actionBtns[1].dispatch('click')
   assert.equal(actionCalls[1].action.type, 'open-url')
   assert.equal(actionCalls[1].action.url, 'https://example.org/docs')
+  actionBtns[3].dispatch('click')
+  assert.equal(actionCalls[2].action.type, 'focus-split')
+  assert.equal(actionCalls[2].action.primary.cardType, 'browser')
+  assert.equal(actionCalls[2].action.secondary.cardType, 'file')
+  assert.equal(actionBtns[3].dataset.actionType, 'focus-split')
 
   // Quick layout toggle cycles flow-detail -> story -> compare
   const layoutBtn = view.element.querySelector('[data-testid="vbrief-layout-toggle"]')

@@ -31,7 +31,7 @@ export const VISUAL_BRIEF_BLOCK_TYPES = Object.freeze([
   'actions',
 ]);
 export const VISUAL_BRIEF_TIMELINE_STATUSES = Object.freeze(['done', 'active', 'upcoming', 'warn']);
-export const VISUAL_BRIEF_ACTION_TYPES = Object.freeze(['open-file', 'open-url', 'spotlight-card', 'ask-chat']);
+export const VISUAL_BRIEF_ACTION_TYPES = Object.freeze(['open-file', 'open-url', 'spotlight-card', 'ask-chat', 'focus-split']);
 export const VISUAL_BRIEF_SEQ_ACTOR_KINDS = Object.freeze(['user', 'agent', 'service', 'store', 'ui']);
 export const VISUAL_BRIEF_FLOW_DIRECTIONS = Object.freeze(['horizontal', 'vertical']);
 export const VISUAL_BRIEF_FLOW_NODE_KINDS = Object.freeze(['start', 'process', 'decision', 'store', 'agent', 'end']);
@@ -247,6 +247,31 @@ function normalizeActionItem(raw, index, errors, pathPrefix) {
       return null;
     }
     return { id, type, label: label || '채팅으로 질문', tone, prompt, ...(detail ? { detail } : {}) };
+  }
+
+  if (type === 'focus-split') {
+    const primary = PLAIN_OBJ(raw.primary)
+      ? normalizeSpotlightTarget(raw.primary, index, errors, `${pathPrefix}.primary`)
+      : null;
+    const secondary = PLAIN_OBJ(raw.secondary)
+      ? normalizeSpotlightTarget(raw.secondary, index + 1, errors, `${pathPrefix}.secondary`)
+      : null;
+    if (!primary || !secondary) {
+      if (!PLAIN_OBJ(raw.primary)) errors.push(`${pathPrefix}.primary: focus-split requires a valid primary target`);
+      if (!PLAIN_OBJ(raw.secondary)) errors.push(`${pathPrefix}.secondary: focus-split requires a valid secondary target`);
+      return null;
+    }
+    const ratio = FINITE(raw.ratio) && raw.ratio >= 0.2 && raw.ratio <= 0.8 ? Math.round(raw.ratio * 100) / 100 : undefined;
+    return {
+      id,
+      type,
+      label: label || `${primary.label} + ${secondary.label}`,
+      tone,
+      primary,
+      secondary,
+      ...(ratio !== undefined ? { ratio } : {}),
+      ...(detail ? { detail } : {}),
+    };
   }
 
   return null;
@@ -1295,6 +1320,92 @@ export const VISUAL_BRIEF_TEMPLATES = Object.freeze([
       ],
     },
   }),
+  Object.freeze({
+    name: 'code-review-workbench',
+    description: 'Interactive code review blueprint combining hero summary, SVG sequence diagram, Before/After compare, diff snippet, and 1-click focus-split / open-file / ask-chat workbench actions.',
+    recommendedLayout: 'story',
+    example: {
+      title: 'Interactive Code Review Workbench',
+      subtitle: 'Inspect the patch, trace the interaction sequence, and open a 2-pane 1x Focus Split in one click',
+      layout: 'story',
+      accent: 'primary',
+      displayMode: 'side-dock',
+      source: { agent: 'claude-code', label: 'Claude Code Review' },
+      tags: ['code-review', 'workbench', 'focus-split'],
+      blocks: [
+        {
+          id: 'cr-hero',
+          type: 'hero',
+          eyebrow: 'CODE REVIEW',
+          headline: 'Loopback Event Push & 2-Pane Split Verification',
+          lead: 'Review the interaction sequence and diff below, then launch the Browser + File 2-pane workbench right beside this brief.',
+          tone: 'primary',
+          badges: ['Zero innerHTML', '1x Focus Split', 'Interactive'],
+        },
+        {
+          id: 'cr-seq',
+          type: 'sequence',
+          title: 'Interaction Sequence',
+          actors: [
+            { id: 'agent', label: 'Agent', kind: 'agent', tone: 'primary' },
+            { id: 'bridge', label: 'Bridge', kind: 'service', tone: 'info' },
+            { id: 'surface', label: 'EG-Desk', kind: 'ui', tone: 'success' },
+          ],
+          messages: [
+            { from: 'agent', to: 'bridge', label: 'POST /v1/brief/present', style: 'solid', tone: 'primary' },
+            { from: 'bridge', to: 'surface', label: 'SSE brief.presented', style: 'dashed', tone: 'success' },
+          ],
+        },
+        {
+          id: 'cr-cmp',
+          type: 'compare',
+          title: 'Before vs After',
+          mode: 'before-after',
+          left: { heading: 'Before', tone: 'warning', points: ['Static text review in chat', 'Manual window switching'] },
+          right: { heading: 'After', tone: 'success', points: ['Visual sequence + diff card', '1-click Browser + File 2-pane split'] },
+          verdict: 'Review code and live UI side-by-side without losing context.',
+        },
+        {
+          id: 'cr-diff',
+          type: 'code',
+          title: 'Key Diff',
+          filename: 'helper/egdesk-brief-http.mjs',
+          language: 'js',
+          kind: 'diff',
+          content: '@@ -220,2 +220,4 @@\n-return handleLegacy(req)\n+if (pathname === "/v1/brief/present") {\n+  broadcast({ type: "brief.presented", brief })\n+}',
+        },
+        {
+          id: 'cr-actions',
+          type: 'actions',
+          title: 'Workbench Actions',
+          caption: 'Launch linked views directly from this review brief',
+          items: [
+            {
+              label: 'Browser + File 분할 보기',
+              detail: 'Live preview and source file side-by-side at 1.0x',
+              type: 'focus-split',
+              tone: 'primary',
+              primary: { label: 'Live Browser', cardType: 'browser' },
+              secondary: { label: 'Source File', cardType: 'file' },
+            },
+            {
+              label: '브리지 핸들러 열기',
+              type: 'open-file',
+              tone: 'info',
+              path: 'apps/firefox-ui-demo/helper/egdesk-brief-http.mjs',
+              line: 1,
+            },
+            {
+              label: '후속 리뷰 질문하기',
+              type: 'ask-chat',
+              tone: 'neutral',
+              prompt: '이 변경에서 edge case나 롤백 리스크가 있는지 더 점검해 주세요.',
+            },
+          ],
+        },
+      ],
+    },
+  }),
 ]);
 
 export function getVisualBriefTemplate(name) {
@@ -2137,7 +2248,12 @@ export function briefToMarkdown(brief) {
       case 'actions': {
         if (block.caption) out.push(block.caption);
         for (const act of block.items || []) {
-          const target = act.url || (act.path ? `${act.path}${act.line ? `:${act.line}` : ''}` : act.prompt || act.target?.label || '');
+          const target = act.url
+            || (act.path ? `${act.path}${act.line ? `:${act.line}` : ''}` : '')
+            || (act.primary && act.secondary ? `${act.primary.label} + ${act.secondary.label}` : '')
+            || act.prompt
+            || act.target?.label
+            || '';
           out.push(`- **${act.label}** [${act.type}]${target ? `: ${target}` : ''}`);
         }
         break;

@@ -70,6 +70,7 @@ const ACTION_KIND_LABELS = Object.freeze({
   'open-url': '링크 열기',
   'spotlight-card': '카드 이동',
   'ask-chat': '채팅 질문',
+  'focus-split': '분할 보기',
 });
 
 const CARD_TYPE_LABELS = Object.freeze({

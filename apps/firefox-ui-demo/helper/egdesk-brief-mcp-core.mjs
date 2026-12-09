@@ -23,7 +23,7 @@ import {
 } from './egdesk-brief-schema.mjs'
 
 export const BRIEF_MCP_SERVER_NAME = 'egdesk-brief'
-export const BRIEF_MCP_SERVER_VERSION = '4.0.0'
+export const BRIEF_MCP_SERVER_VERSION = '4.1.0'
 export const BRIEF_MCP_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
 
 const JSONRPC = '2.0'
@@ -164,7 +164,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_templates',
-    description: 'Get the EG-Desk Visual Brief v4 schema reference, all 14 visual block types, layout modes, and 5 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough). Works even offline without EG-Desk running.',
+    description: 'Get the EG-Desk Visual Brief v4.1 schema reference, all 14 visual block types, layout modes, and 6 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough, code-review-workbench). Works even offline without EG-Desk running.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,

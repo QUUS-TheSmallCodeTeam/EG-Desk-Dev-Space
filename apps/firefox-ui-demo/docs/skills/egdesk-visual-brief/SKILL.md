@@ -3,7 +3,7 @@ name: egdesk-visual-brief
 description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
 ---
 
-# EG-Desk Visual Brief Skill (v4.0)
+# EG-Desk Visual Brief Skill (v4.1)
 
 Use this skill whenever the user asks you to explain a system architecture, summarize a multi-file refactor/diff, compare engineering options, present metrics/benchmarks, walk through an incident timeline, or guide them across live cards on their EG-Desk workspace.
 
@@ -13,7 +13,7 @@ Use this skill whenever the user asks you to explain a system architecture, summ
    - Call MCP tool `egdesk_canvas_context` (or CLI `egdesk-brief context`) to read the sanitized active board title and open cards (`cardId`, `kind`, `title`, `host`, `pinned`).
    - Use real `cardId` / `titleMatch` / `cardType` values in `spotlight` blocks or `cardRef` links on `flow`, `layers`, `tabs`, and `timeline` items so clicking an element glides EG-Desk's camera straight to that live card.
 2. **Compose a Visual-First Brief**
-   - Call `egdesk_brief_templates` if you want starter templates (`architecture-explainer`, `before-after-diff`, `decision-matrix`, `incident-postmortem`, `step-walkthrough`).
+   - Call `egdesk_brief_templates` if you want starter templates (`architecture-explainer`, `before-after-diff`, `decision-matrix`, `incident-postmortem`, `step-walkthrough`, `code-review-workbench`).
    - Prefer structured `blocks[]` using the 12 composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
 3. **Present or Progressively Update Live in EG-Desk**
    - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`) to create a live Visual Brief.
@@ -33,7 +33,7 @@ Every block is strictly validated and rendered with **zero `innerHTML`** and **s
 | `sequence` | Client-server / agent interaction SVG diagram | `actors: [{ id, label, sublabel, cardRef }]`, `messages: [{ from, to, label, style }]` |
 | `layers` | Stacked architecture layer bands | `layers: [{ name, tone, badge, items: [{ label, detail, cardRef }] }]` |
 | `tabs` | Multi-file diffs / role views without scroll walls | `tabs: [{ id, label, summary, items[], code, cardRef }]` |
-| `actions` | Interactive follow-up buttons | `items: [{ label, type: 'open-file'\|'open-url'\|'spotlight-card'\|'ask-chat', ... }]` |
+| `actions` | Interactive follow-up & workbench buttons | `items: [{ label, type: 'open-file'\|'open-url'\|'spotlight-card'\|'ask-chat'\|'focus-split', primary?, secondary?, ... }]` |
 | `compare` | Before/After, Pros/Cons, A vs B | `mode`, `left`, `right`, `verdict` |
 | `bar-chart` | Proportional SVG comparisons (ms, %, scores) | `unit`, `max`, `items: [{ label, value, tone, caption }]` |
 | `timeline` | Chronological phases / incident stories | `items: [{ time, title, detail, status, badge, cardRef }]` |

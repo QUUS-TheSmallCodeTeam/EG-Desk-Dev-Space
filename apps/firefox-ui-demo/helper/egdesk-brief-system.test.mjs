@@ -192,7 +192,7 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
 
 test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
   assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 14)
-  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 5)
+  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 6)
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
     assert.ok(getVisualBriefTemplate(tpl.name))
@@ -283,6 +283,12 @@ test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeC
           { label: 'Open Spec', type: 'open-url', url: 'https://example.org/spec' },
           { label: 'Jump to Ontology', type: 'spotlight-card', cardType: 'ontology', titleMatch: '기억 지도' },
           { label: 'Ask Follow-up', type: 'ask-chat', prompt: 'Explain the SSE reconnect flow' },
+          {
+            label: 'Browser + File 분할 보기',
+            type: 'focus-split',
+            primary: { label: 'Live Browser', cardType: 'browser' },
+            secondary: { label: 'Bridge File', cardType: 'file', titleMatch: 'bridge' },
+          },
         ],
       },
     ],
@@ -294,14 +300,20 @@ test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeC
   assert.equal(v25.brief.blocks[4].layers.length, 2)
   assert.equal(v25.brief.blocks[5].actors.length, 3)
   assert.equal(v25.brief.blocks[5].messages.length, 3)
-  assert.equal(v25.brief.blocks[6].items.length, 4)
+  assert.equal(v25.brief.blocks[6].items.length, 5)
+  assert.equal(v25.brief.blocks[6].items[4].type, 'focus-split')
 
-  // Reject unsafe javascript: URL in actions block
+  // Reject unsafe javascript: URL and incomplete focus-split in actions block
   const unsafeAct = validateVisualBrief({
     title: 'Bad Action',
     blocks: [{ type: 'actions', items: [{ label: 'Bad', type: 'open-url', url: 'javascript:alert(1)' }] }],
   })
   assert.equal(unsafeAct.ok, false)
+  const badSplit = validateVisualBrief({
+    title: 'Bad Split',
+    blocks: [{ type: 'actions', items: [{ label: 'Split', type: 'focus-split', primary: { cardType: 'browser' } }] }],
+  })
+  assert.equal(badSplit.ok, false)
 
   const md = briefToMarkdown(v25.brief)
   assert.ok(md.includes('# Phase 3 Brief'))
@@ -313,6 +325,7 @@ test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeC
   assert.ok(md.includes('```sequence'))
   assert.ok(md.includes('Antigravity ->> Bridge: POST /v1/brief/present'))
   assert.ok(md.includes('Open Bridge Server'))
+  assert.ok(md.includes('Live Browser + Bridge File'))
 
   // Built-in starter / external-agent connect guide brief validates cleanly and honors custom port
   const guideDefault = buildAgentConnectGuideBrief()
@@ -415,7 +428,7 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     assert.equal(tplRes.status, 200)
     const tplJson = await tplRes.json()
     assert.equal(tplJson.ok, true)
-    assert.equal(tplJson.templates.length, 5)
+    assert.equal(tplJson.templates.length, 6)
 
     // POST present
     const presRes = await fetch(`${srv.origin}/v1/brief/present`, {
