@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -407,7 +407,16 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           </div>
         </aside>
         <button id="egd-side-dock-toggle" type="button" class="egd-rail-icon"><span class="egd-ui-icon" style="display:inline-block;width:16px;height:16px;"></span><span id="sd-count-badge" class="egd-side-dock-count-badge">2</span></button>
+        <div id="egd-zoom-indicator">100%</div>
         <div id="egd-board-notice">알림 테스트</div>
+        <div id="egd-ontology-quick-add-modal" class="egd-ontology-quick-add-backdrop">
+          <div id="onto-qa-dialog" class="egd-ontology-quick-add-dialog" role="dialog" aria-modal="true">
+            <div class="egd-ontology-quick-add-foot"><button id="onto-qa-submit" type="button" class="egd-ontology-quick-add-submit">저장</button></div>
+          </div>
+        </div>
+        <div id="egd-focus-split-divider" class="egd-focus-split-divider" role="separator"></div>
+        <button id="egd-focus-split-toggle" type="button" class="egd-focus-split-toggle" aria-pressed="true">분할 닫기</button>
+        <div id="egd-focus-split-menu" class="egd-focus-split-menu" role="menu"></div>
         <div id="onto-human-card" class="egd-canvas-card egd-ontology-card">
           <div id="onto-human-root" class="egd-ontology-human" data-compact="true" data-provenance-open="true">
             <div id="onto-human-bar" class="egd-ontology-human-bar">
@@ -426,6 +435,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
                 <button id="onto-copy-btn" type="button" class="egd-ontology-human-copy-btn" data-copied="true">복사했습니다</button>
                 <button id="onto-brief-btn" type="button" class="egd-ontology-human-brief-btn">브리프로 요약</button>
               </div>
+              <div class="egd-ontology-human-related"><div class="egd-ontology-human-related-list"><button id="onto-rel-chip" type="button" class="egd-ontology-human-related-chip"><span class="egd-ontology-human-related-chip-name">오리온-QA</span><span id="onto-rel-count" class="egd-ontology-human-related-chip-count">3</span></button></div></div>
               <div class="egd-ontology-human-prov-head"><div class="egd-ontology-human-prov-heading"><strong id="onto-prov-title" class="egd-ontology-human-prov-title">긴 한국어 사실 제목이 사이드 패널에서 잘리지 않고 줄바꿈됩니다.</strong></div></div>
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
             </div>
@@ -495,6 +505,19 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
                     <button id="vb-layer-pill" type="button" class="egd-vbrief-layer-pill" data-clickable="true" data-has-card-ref="true"><span class="egd-vbrief-layer-pill-label">Side-Dock</span><span class="egd-vbrief-layer-pill-link">↗</span></button>
                   </div>
                 </div>
+              </div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="sequence">
+              <div class="egd-vbrief-seq-wrap">
+                <svg class="egd-vbrief-seq-svg" viewBox="0 0 240 120">
+                  <g class="egd-vbrief-seq-actor" data-tone="primary" data-clickable="true"><rect id="vb-seq-actor-rect" class="egd-vbrief-seq-actor-rect" x="10" y="10" width="80" height="30"></rect></g>
+                  <g class="egd-vbrief-seq-msg" data-tone="primary"><rect id="vb-seq-msg-bg" class="egd-vbrief-seq-msg-bg" x="50" y="60" width="90" height="18"></rect></g>
+                </svg>
+              </div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="actions">
+              <div class="egd-vbrief-actions-grid">
+                <button id="vb-action-btn" type="button" class="egd-vbrief-action-btn" data-action-type="open-file" data-tone="primary"><span class="egd-vbrief-action-kind">파일</span><span class="egd-vbrief-action-body"><span class="egd-vbrief-action-label">열기</span></span><span class="egd-vbrief-action-arrow">↗</span></button>
               </div>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="checklist">
@@ -935,6 +958,32 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbEdgeBgFill: cs('#vb-edge-bg').fill,
       vbEdgeBgStroke: cs('#vb-edge-bg').stroke,
       ontoOverviewBriefWs: cs('#onto-overview-brief-btn').whiteSpace,
+      vbSeqActorFill: cs('#vb-seq-actor-rect').fill,
+      vbSeqMsgStroke: cs('#vb-seq-msg-bg').stroke,
+      vbActionCursor: cs('#vb-action-btn').cursor,
+      vbActionBg: cs('#vb-action-btn').backgroundColor,
+      vbActionColor: cs('#vb-action-btn').color,
+      focusSplitOutside: (() => {
+        document.documentElement.classList.remove('egd-card-focus-active');
+        const d = cs('#egd-focus-split-toggle').display;
+        document.documentElement.classList.add('egd-card-focus-active');
+        return d;
+      })(),
+      focusSplitBg: cs('#egd-focus-split-toggle').backgroundColor,
+      focusSplitColor: cs('#egd-focus-split-toggle').color,
+      sideDockLeftCheck: (() => {
+        document.documentElement.classList.add('egd-side-dock-open', 'egd-side-dock-left');
+        const res = {
+          dockLeft: cs('#egd-side-dock').left,
+          noticeRight: cs('#egd-board-notice').right,
+          zoomLeft: cs('#egd-zoom-indicator').left,
+        };
+        document.documentElement.classList.remove('egd-side-dock-open', 'egd-side-dock-left');
+        return res;
+      })(),
+      ontoQaSubmitBg: cs('#onto-qa-submit').backgroundColor,
+      ontoQaSubmitColor: cs('#onto-qa-submit').color,
+      ontoRelCountNumeric: cs('#onto-rel-count').fontVariantNumeric,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -1023,4 +1072,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.vbEdgeBgFill, 'rgb(54, 57, 52)', `XHTML-safe SVG flow edge label bg uses elevated surface in HC dark (got ${hcDark.vbEdgeBgFill})`);
   assert.equal(hcDark.vbEdgeBgStroke, 'rgb(237, 236, 231)', `XHTML-safe SVG flow edge label bg uses outline stroke in HC dark (got ${hcDark.vbEdgeBgStroke})`);
   assert.equal(hcDark.ontoOverviewBriefWs, 'nowrap', 'Ontology overview brief button stays single-line in top bar');
+  assert.equal(hcDark.vbSeqActorFill, 'rgb(54, 57, 52)', `XHTML-safe sequence actor rect matches HC dark surface (got ${hcDark.vbSeqActorFill})`);
+  assert.equal(hcDark.vbSeqMsgStroke, 'rgb(237, 236, 231)', `XHTML-safe sequence msg pill matches HC dark outline (got ${hcDark.vbSeqMsgStroke})`);
+  assert.equal(hcDark.vbActionCursor, 'pointer', 'Visual Brief v4 action button uses pointer cursor');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbActionColor), parseGeckoRgb(hcDark.vbActionBg)) >= 4.5, 'HC dark Visual Brief v4 action button contrast >= 4.5');
+  assert.equal(hcDark.focusSplitOutside, 'none', 'Focus 2-Pane Split toggle hides automatically outside Focus Mode');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.focusSplitColor), parseGeckoRgb(hcDark.focusSplitBg)) >= 4.5, 'HC dark Focus Split active toggle contrast >= 4.5');
+  assert.equal(hcDark.sideDockLeftCheck.dockLeft, '0px', 'Left Side-Dock anchors flush to left edge');
+  assert.equal(hcDark.sideDockLeftCheck.noticeRight, '16px', 'Left Side-Dock keeps right-side #egd-board-notice unshifted');
+  assert.ok(parseFloat(hcDark.sideDockLeftCheck.zoomLeft) >= 335, `Left Side-Dock shifts bottom-left #egd-zoom-indicator clear of dock (got ${hcDark.sideDockLeftCheck.zoomLeft})`);
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoQaSubmitColor), parseGeckoRgb(hcDark.ontoQaSubmitBg)) >= 4.5, 'HC dark Ontology Quick-Add submit button contrast >= 4.5');
+  assert.match(hcDark.ontoRelCountNumeric, /tabular-nums/, 'Ontology related-subject count uses tabular-nums');
 });
