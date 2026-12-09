@@ -38602,8 +38602,14 @@
       },
       onSaveAsMemo: (markdown) => {
         if (typeof spawnMemoCard === 'function' && markdown) {
-          const created = spawnMemoCard({ point: computeFreeMemoPoint(), text: markdown, keepFocus: true });
+          const prevActive = document.activeElement;
+          const prevEntity = state.activeEntityId ? document.getElementById(state.activeEntityId) : null;
+          const created = spawnMemoCard({ point: computeFreeMemoPoint(), text: markdown });
           if (created) {
+            if (state.cardFullscreen && prevEntity?.isConnected) setActiveEntity(prevEntity);
+            if (prevActive?.isConnected && prevActive !== document.body) {
+              try { prevActive.focus?.({ preventScroll: true }); } catch {}
+            }
             markAgendaDirty('save-brief-memo', created);
             if (typeof boardNotice === 'function') boardNotice('브리프를 메모 카드로 저장했습니다.');
           }
