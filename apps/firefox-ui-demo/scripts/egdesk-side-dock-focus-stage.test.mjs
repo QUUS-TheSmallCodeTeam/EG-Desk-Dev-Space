@@ -201,7 +201,7 @@ test('EGDeskSideDock pins live cards without losing coordinates, switches tabs, 
 
   // Create two live canvas cards with saved geometry
   const chatCard = el('div', { id: 'egd-chat-1', class: 'egd-canvas-card egd-chat-card' });
-  Object.assign(chatCard.style, { left: '120px', top: '80px', width: '410px', height: '620px', zIndex: '101' });
+  Object.assign(chatCard.style, { left: '120px', top: '80px', width: '410px', height: '620px', maxHeight: '583px', zIndex: '101' });
   canvas.appendChild(chatCard);
 
   const memoCard = el('div', { id: 'egd-memo-1', class: 'egd-canvas-card egd-memo-card' });
@@ -214,9 +214,10 @@ test('EGDeskSideDock pins live cards without losing coordinates, switches tabs, 
   assert.equal(dock.isPinned(chatCard), true);
   assert.equal(dock.isVisible(), true);
   assert.equal(dock.reservedWidth(), 420);
-  assert.deepEqual(chatCard._sideDockSnapshot, { left: '120px', top: '80px', width: '410px', height: '620px', zIndex: '101' });
+  assert.deepEqual(chatCard._sideDockSnapshot, { left: '120px', top: '80px', width: '410px', height: '620px', maxWidth: '', maxHeight: '583px', zIndex: '101' });
   assert.equal(chatCard.style.left, '', 'inline left cleared for zero-!important CSS');
   assert.equal(chatCard.style.width, '', 'inline width cleared for zero-!important CSS');
+  assert.equal(chatCard.style.maxHeight, '', 'inline maxHeight cleared so Chat fills Side-Dock height');
   assert.ok(chatCard.classList.contains('egd-side-dock-card'));
   assert.ok(doc.documentElement.classList.contains('egd-side-dock-open'));
   assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-width'), '420px');
@@ -269,6 +270,7 @@ test('EGDeskSideDock pins live cards without losing coordinates, switches tabs, 
   assert.equal(chatCard.style.top, '80px');
   assert.equal(chatCard.style.width, '410px');
   assert.equal(chatCard.style.height, '620px');
+  assert.equal(chatCard.style.maxHeight, '583px');
   assert.equal(chatCard.style.zIndex, '101');
   assert.equal(chatCard._sideDockSnapshot, undefined);
   assert.equal(chatCard.classList.contains('egd-side-dock-card'), false);
@@ -280,8 +282,10 @@ test('EGDeskSideDock pins live cards without losing coordinates, switches tabs, 
 
 test('EGDeskFocusStage frames Focus Mode at native 1x scale (0px gutters), respects Side-Dock, and animates smoothly with reduced-motion bypass', () => {
   assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'focus', initialBrowserFocus: false }), true);
+  assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'maximized', initialBrowserFocus: false }), true);
   assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'focus', initialBrowserFocus: true }), false);
-  assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'maximized', initialBrowserFocus: false }), false);
+  assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'maximized', initialBrowserFocus: true }), false);
+  assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: null, initialBrowserFocus: false }), false);
 
   // Full 1440x900 focus frame (no Side-Dock)
   const full = FocusStage.computeCrispFocusFrame({ x: 350, y: 180 }, { left: 0, top: 0, width: 1440, height: 900 });
@@ -341,7 +345,7 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /if \(options\.avoidSideDock !== false && typeof sideDockReservedWidthNow === 'function'\)/);
   assert.match(surfaceSource, /if \(typeof focusStageSyncFrame === 'function' && focusStageSyncFrame\(card, fullscreen, safe\)\)/);
   assert.match(surfaceSource, /if \(typeof unpinCardBeforeFullscreen === 'function'\) unpinCardBeforeFullscreen\(card\);/);
-  assert.match(surfaceSource, /if \(typeof focusStageCleanup === 'function'\) focusStageCleanup\(fullscreenCard\);/);
+  assert.match(surfaceSource, /if \(typeof focusStageCleanup === 'function'\) focusStageCleanup\(fullscreenCard, fullscreen\);/);
   assert.match(surfaceSource, /try \{ if \(typeof sideDockInstance !== 'undefined' && sideDockInstance\?\.isPinned\?\.\(card\)\) sideDockInstance\.removeTab\(card, \{ restoreCard: false \}\); \} catch \{\}/);
   assert.match(surfaceSource, /id: 'egd-side-dock-toggle'/);
   assert.match(surfaceSource, /id: 'egd-focus-side-dock-toggle'/);

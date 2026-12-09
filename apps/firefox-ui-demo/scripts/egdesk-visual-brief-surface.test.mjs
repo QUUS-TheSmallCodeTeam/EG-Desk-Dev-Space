@@ -1,0 +1,476 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { createSideDock } from '../overlay/resources/EGDeskSideDock.sys.mjs';
+import {
+  VISUAL_BRIEF_CARD_ID,
+  VISUAL_BRIEF_RING_CLASS,
+  VISUAL_BRIEF_TAB_ID,
+  collectBriefCardDescriptors,
+  computeSpotlightCameraTarget,
+  createVisualBriefHost,
+  resolveBriefHostMode,
+} from '../overlay/resources/EGDeskVisualBriefHost.sys.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DEMO_DIR = path.resolve(HERE, '..');
+const SURFACE_JS = path.join(DEMO_DIR, 'overlay', 'JS', 'eg-desk-surface.uc.js');
+const HOST_MJS = path.join(DEMO_DIR, 'overlay', 'resources', 'EGDeskVisualBriefHost.sys.mjs');
+
+function miniDOM({ innerWidth = 1440, innerHeight = 900 } = {}) {
+  const byId = new Map();
+  const makeClassList = (node) => {
+    const set = new Set();
+    const sync = () => { node._className = [...set].join(' '); };
+    return {
+      add: (...cs) => { for (const c of cs) if (c) set.add(c); sync(); },
+      remove: (...cs) => { for (const c of cs) set.delete(c); sync(); },
+      toggle: (c, force) => {
+        const on = force === undefined ? !set.has(c) : Boolean(force);
+        if (on) set.add(c);
+        else set.delete(c);
+        sync();
+        return on;
+      },
+      contains: (c) => set.has(c),
+      _setFromString: (str) => {
+        set.clear();
+        for (const c of String(str || '').split(/\s+/).filter(Boolean)) set.add(c);
+        sync();
+      },
+    };
+  };
+
+  function makeNode(tag) {
+    const listeners = new Map();
+    const attrs = new Map();
+    const styleProps = new Map();
+    const datasetObj = {};
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      parentNode: null,
+      children: [],
+      _id: '',
+      _className: '',
+      _text: '',
+      hidden: false,
+      disabled: false,
+      value: '',
+      dataset: datasetObj,
+      get id() { return this._id; },
+      set id(v) {
+        if (this._id && byId.get(this._id) === this) byId.delete(this._id);
+        this._id = String(v || '');
+        if (this._id) byId.set(this._id, this);
+      },
+      get className() { return this._className; },
+      set className(v) { this.classList._setFromString(v); },
+      get textContent() {
+        if (this.children.length === 0) return this._text;
+        return this._text + this.children.map(c => c.textContent).join('');
+      },
+      set textContent(v) {
+        this._text = String(v ?? '');
+        this.children = [];
+      },
+      get isConnected() {
+        let p = this;
+        while (p) {
+          if (p === doc.documentElement) return true;
+          p = p.parentNode;
+        }
+        return false;
+      },
+      style: {
+        setProperty: (k, v) => styleProps.set(k, String(v)),
+        removeProperty: (k) => styleProps.delete(k),
+        getPropertyValue: (k) => styleProps.get(k) || '',
+      },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k === 'id') this.id = String(v);
+        if (k === 'class') this.className = String(v);
+        if (k.startsWith('data-')) {
+          const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          this.dataset[camel] = String(v);
+        }
+      },
+      getAttribute(k) {
+        if (k === 'id') return this._id || null;
+        if (k === 'class') return this._className || null;
+        return attrs.has(k) ? attrs.get(k) : null;
+      },
+      hasAttribute(k) { return attrs.has(k) || (k === 'id' && Boolean(this._id)); },
+      removeAttribute(k) { attrs.delete(k); },
+      appendChild(child) {
+        if (!child) return child;
+        if (typeof child === 'string') {
+          this._text += child;
+          return child;
+        }
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const i = this.children.indexOf(child);
+        if (i >= 0) this.children.splice(i, 1);
+        child.parentNode = null;
+        return child;
+      },
+      replaceChildren(...nodes) {
+        for (const c of [...this.children]) c.parentNode = null;
+        this.children = [];
+        this._text = '';
+        for (const n of nodes) if (n) this.appendChild(n);
+      },
+      remove() {
+        if (this.parentNode) this.parentNode.removeChild(this);
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type).add(fn);
+      },
+      removeEventListener(type, fn) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev) {
+        const event = { target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...ev };
+        for (const fn of [...(listeners.get(event.type) || [])]) fn(event);
+      },
+      click() { this.dispatchEvent({ type: 'click', button: 0 }); },
+      focus() { doc.activeElement = this; },
+      scrollIntoView() {},
+      querySelectorAll(selector) {
+        const out = [];
+        const matchOne = (el, sel) => {
+          const s = sel.trim();
+          const testIdMatch = /^\[data-testid="([^"]+)"\]$/.exec(s);
+          if (testIdMatch) return el.dataset?.testid === testIdMatch[1];
+          if (s.startsWith('.')) return el.classList.contains(s.slice(1));
+          if (s.startsWith('#')) return el.id === s.slice(1);
+          return el.tagName === s.toUpperCase();
+        };
+        const selectors = selector.split(',').map(s => s.trim()).filter(Boolean);
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (selectors.some(sel => matchOne(c, sel))) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(selector) {
+        return this.querySelectorAll(selector)[0] || null;
+      },
+    };
+    node.classList = makeClassList(node);
+    return node;
+  }
+
+  const doc = {
+    documentElement: null,
+    activeElement: null,
+    createElement: (tag) => makeNode(tag),
+    createElementNS: (_ns, tag) => makeNode(tag),
+    createTextNode: (text) => String(text),
+    getElementById: (id) => {
+      const n = byId.get(id) || null;
+      return n && n.isConnected ? n : null;
+    },
+  };
+  doc.documentElement = makeNode('html');
+  const canvasLayer = makeNode('div');
+  canvasLayer.id = 'egd-canvas-layer';
+  doc.documentElement.appendChild(canvasLayer);
+
+  const winListeners = new Map();
+  const win = {
+    innerWidth,
+    innerHeight,
+    setTimeout: (fn, ms) => setTimeout(fn, ms),
+    clearTimeout: (id) => clearTimeout(id),
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+  };
+
+  const el = (tag, attrs = {}, ...kids) => {
+    const n = doc.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === undefined || v === null) continue;
+      if (k === 'class') n.className = v;
+      else if (k === 'data' && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) n.dataset[dk] = String(dv);
+      } else if (k === 'hidden') n.hidden = Boolean(v);
+      else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2).toLowerCase(), v);
+      else n.setAttribute(k, v);
+    }
+    for (const k of kids) if (k !== null && k !== undefined && k !== false) n.appendChild(k);
+    return n;
+  };
+  const deskIcon = (name) => el('span', { class: `icon-${name}` });
+
+  return { doc, win, el, deskIcon, canvasLayer };
+}
+
+function sampleBrief(overrides = {}) {
+  return {
+    schemaVersion: 2,
+    id: 'brief-arch-01',
+    title: 'Side-Dock + Brief 아키텍처 요약',
+    subtitle: '실시간 캔버스 스포트라이트 연동',
+    summary: '외부 에이전트가 구조화된 브리프를 EG-Desk로 푸시합니다.',
+    layout: 'story',
+    displayMode: 'auto',
+    source: { agent: 'antigravity', label: 'Antigravity' },
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: 'Visual Brief v2 준비 완료', lead: '사이드 패널과 캔버스 양쪽에서 즉시 표시됩니다.' },
+      {
+        id: 'b-spot',
+        type: 'spotlight',
+        title: '관련 캔버스 카드',
+        targets: [
+          { label: '온톨로지 카드 보기', cardId: 'card-onto-1', cardType: 'ontology', emphasis: 'spotlight' },
+          { label: '채팅 카드 보기', cardId: 'card-chat-1', cardType: 'chat', emphasis: 'spotlight' },
+        ],
+      },
+    ],
+    ...overrides,
+  };
+}
+
+test('pure helpers: resolveBriefHostMode, collectBriefCardDescriptors, computeSpotlightCameraTarget', () => {
+  assert.equal(resolveBriefHostMode({ displayMode: 'auto' }, { preferSideDock: true }), 'side-dock');
+  assert.equal(resolveBriefHostMode({ displayMode: 'auto' }, { preferSideDock: false }), 'canvas');
+  assert.equal(resolveBriefHostMode({ displayMode: 'canvas' }, { preferSideDock: true }), 'canvas');
+  assert.equal(resolveBriefHostMode({ displayMode: 'side-dock' }, { preferSideDock: false }), 'canvas');
+
+  const { doc, canvasLayer } = miniDOM();
+  const c1 = doc.createElement('div');
+  c1.id = 'card-onto-1';
+  c1.dataset.deskWindowKind = 'ontology';
+  c1._windowTitle = '기억 지도';
+  canvasLayer.appendChild(c1);
+
+  const briefSelf = doc.createElement('div');
+  briefSelf.id = VISUAL_BRIEF_CARD_ID;
+  canvasLayer.appendChild(briefSelf);
+
+  const descriptors = collectBriefCardDescriptors([c1, briefSelf], {
+    getGeometry: () => ({ x: 400, y: 200, width: 640, height: 480 }),
+  });
+  assert.equal(descriptors.length, 1);
+  assert.equal(descriptors[0].id, 'card-onto-1');
+  assert.equal(descriptors[0].type, 'ontology');
+  assert.equal(descriptors[0].title, '기억 지도');
+  assert.deepEqual(descriptors[0].geometry, { x: 400, y: 200, width: 640, height: 480 });
+
+  const cam = computeSpotlightCameraTarget(
+    { x: 400, y: 200, width: 600, height: 400 },
+    { left: 0, top: 0, width: 1000, height: 800 },
+    { zoom: 1 }
+  );
+  // Center of rect is (700, 400); center of viewport is (500, 400) -> pan.x = -200, pan.y = 0 at zoom 1
+  assert.equal(cam.zoom, 1);
+  assert.deepEqual(cam.pan, { x: -200, y: 0 });
+
+  // Oversized rect zooms out cleanly so it fits inside safe viewport
+  const zoomedOut = computeSpotlightCameraTarget(
+    { x: 0, y: 0, width: 2000, height: 1200 },
+    { left: 0, top: 0, width: 1000, height: 700 },
+    { zoom: 1 }
+  );
+  assert.ok(zoomedOut.zoom < 0.6 && zoomedOut.zoom >= 0.45);
+});
+
+test('VisualBriefHost full lifecycle: SSE push -> Side-Dock <-> Canvas -> Spotlight + Jump-Back -> POST dismiss', async () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  // Live Canvas ontology card & pinned chat card
+  const ontoCard = el('div', { id: 'card-onto-1', class: 'egd-canvas-card', data: { deskWindowKind: 'ontology' } });
+  ontoCard._windowTitle = '기억 지도';
+  canvasLayer.appendChild(ontoCard);
+
+  const chatCard = el('div', { id: 'card-chat-1', class: 'egd-canvas-card egd-chat-card', data: { deskWindowKind: 'chat' } });
+  chatCard._windowTitle = '대화';
+  canvasLayer.appendChild(chatCard);
+  dock.pinCard(chatCard);
+
+  const camera = { pan: { x: 10, y: 20 }, zoom: 1 };
+  const focused = [];
+  const fetchCalls = [];
+  const notices = [];
+  let spawnedCanvasBrief = null;
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    spawnCanvasBriefCard: (brief, viewEl, { cardId, onClose }) => {
+      const card = el('div', { id: cardId, class: 'egd-canvas-card egd-visual-brief-card' });
+      const content = el('div', { class: 'egd-visual-brief-card-body' });
+      content.appendChild(viewEl);
+      card.appendChild(content);
+      card._deskWindowShell = { slots: { content }, setTitle: () => {} };
+      card._cleanup = onClose;
+      canvasLayer.appendChild(card);
+      spawnedCanvasBrief = card;
+      return card;
+    },
+    closeCanvasCard: (card) => {
+      card._cleanup?.();
+      card.remove();
+      if (spawnedCanvasBrief === card) spawnedCanvasBrief = null;
+    },
+    listCanvasCards: () => [ontoCard, chatCard],
+    getCardGeometry: (card) => (card === ontoCard ? { x: 900, y: 300, width: 600, height: 420 } : { x: 0, y: 0, width: 420, height: 600 }),
+    getCamera: () => ({ pan: { ...camera.pan }, zoom: camera.zoom }),
+    setCamera: (next) => { camera.pan = { ...next.pan }; camera.zoom = next.zoom; },
+    getSafeViewport: () => ({ left: 0, top: 44, width: 1000, height: 800 }),
+    focusCard: (card) => focused.push(card.id),
+    notify: (msg) => notices.push(msg),
+    ringDurationMs: 0,
+    fetchJson: async (p, opts) => {
+      fetchCalls.push({ path: p, method: opts?.method || 'GET', body: opts?.body });
+      return { ok: true };
+    },
+  });
+
+  // 1. SSE brief.presented -> renders inside Side-Dock tab
+  const handled = host.handleBridgeEvent({
+    type: 'brief.presented',
+    brief: sampleBrief(),
+    replaceActive: true,
+    seq: 1,
+  });
+  assert.equal(handled, true);
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  assert.equal(dock.isVisible(), true);
+  assert.equal(host.getActive().id, 'brief-arch-01');
+
+  const renderedBrief = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+  assert.ok(renderedBrief, 'Rendered Visual Brief root should be mounted in Side-Dock');
+  assert.equal(renderedBrief.dataset.egdBriefHost, 'side-dock');
+
+  // 2. Spotlight on Canvas card -> focuses card, adds ring, moves camera, enables Jump-Back
+  const spotlightBtns = renderedBrief.querySelectorAll('[data-testid="vbrief-spotlight-btn"]');
+  assert.equal(spotlightBtns.length, 2);
+  spotlightBtns[0].click();
+  assert.equal(focused.at(-1), 'card-onto-1');
+  assert.equal(ontoCard.classList.contains(VISUAL_BRIEF_RING_CLASS), true);
+  assert.notDeepEqual(camera.pan, { x: 10, y: 20 });
+
+  const jumpBackBtn = renderedBrief.querySelector('[data-testid="vbrief-jump-back"]');
+  assert.equal(jumpBackBtn.hidden, false);
+  jumpBackBtn.click();
+  assert.deepEqual(camera.pan, { x: 10, y: 20 });
+  assert.equal(ontoCard.classList.contains(VISUAL_BRIEF_RING_CLASS), false);
+
+  // 3. Spotlight on a Side-Dock pinned card -> activates that Side-Dock tab!
+  spotlightBtns[1].click();
+  assert.equal(dock.activeEntry().id, 'card-chat-1');
+  assert.equal(chatCard.classList.contains(VISUAL_BRIEF_RING_CLASS), true);
+
+  // Switch back to brief tab and test 1-click Unpin to Canvas <-> Pin to Side-Dock
+  dock.selectTab(VISUAL_BRIEF_TAB_ID);
+  const unpinBtn = renderedBrief.querySelector('[data-testid="vbrief-unpin-canvas"]');
+  assert.ok(unpinBtn);
+  unpinBtn.click();
+  assert.equal(host.getHostMode(), 'canvas');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), false);
+  assert.ok(spawnedCanvasBrief && spawnedCanvasBrief.isConnected);
+  assert.equal(renderedBrief.dataset.egdBriefHost, 'canvas');
+
+  const pinBtn = renderedBrief.querySelector('[data-testid="vbrief-pin-side-dock"]');
+  assert.ok(pinBtn);
+  pinBtn.click();
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  assert.equal(spawnedCanvasBrief, null);
+
+  // 4. Dismiss via rendered button -> MUST send POST /v1/brief/:id/dismiss (NEVER DELETE!)
+  const dismissBtn = renderedBrief.querySelector('[data-testid="vbrief-dismiss"]');
+  assert.ok(dismissBtn);
+  dismissBtn.click();
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(host.getActive(), null);
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), false);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].method, 'POST');
+  assert.equal(fetchCalls[0].path, '/v1/brief/brief-arch-01/dismiss');
+
+  // 5. SSE brief.dismissed closes active brief without sending a duplicate HTTP request
+  host.handleBridgeEvent({ type: 'brief.presented', brief: sampleBrief({ id: 'brief-arch-02' }), seq: 2 });
+  assert.equal(host.getActive().id, 'brief-arch-02');
+  host.handleBridgeEvent({ type: 'brief.dismissed', id: 'brief-arch-02' });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(host.getActive(), null);
+  assert.equal(fetchCalls.length, 1, 'SSE brief.dismissed must not loop back an HTTP dismiss');
+
+  // 6. Startup syncFromBridge fetches /v1/brief/latest?includeHistory=1 & respects capability disable
+  const syncHost = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    fetchJson: async (p) => {
+      if (p.startsWith('/v1/brief/latest')) {
+        return {
+          ok: true,
+          seq: 5,
+          brief: sampleBrief({ id: 'brief-synced-5', title: '복원된 브리프' }),
+          history: [{ id: 'brief-synced-5', title: '복원된 브리프' }],
+        };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+  const synced = await syncHost.syncFromBridge();
+  assert.equal(synced, true);
+  assert.equal(syncHost.getActive().id, 'brief-synced-5');
+  syncHost.setCapabilities({ visualBrief: false });
+  assert.equal(syncHost.getActive(), null);
+  assert.equal(syncHost.present(sampleBrief({ id: 'brief-blocked' })).ok, false);
+
+  host.dispose();
+  syncHost.dispose();
+  dock.dispose();
+});
+
+test('surface wiring contracts: distinct pin icon (#159), SSE brief hooks, zero innerHTML', () => {
+  const hostSrc = fs.readFileSync(HOST_MJS, 'utf8');
+  assert.doesNotMatch(hostSrc, /\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b/, 'EGDeskVisualBriefHost must stay 100% XSS-safe');
+  assert.match(hostSrc, /\/v1\/brief\/\$\{encodeURIComponent\(targetId\)\}\/dismiss/);
+  assert.doesNotMatch(hostSrc, /method:\s*['"]DELETE['"]/i, 'Firefox overlay must never call DELETE on /v1/brief');
+
+  const surfaceSrc = fs.readFileSync(SURFACE_JS, 'utf8');
+  assert.match(surfaceSrc, /EGDeskVisualBriefHost\.sys\.mjs/);
+  assert.match(surfaceSrc, /event\?\.type === 'brief\.presented' \|\| event\?\.type === 'brief\.dismissed'/);
+  assert.match(surfaceSrc, /syncVisualBriefFromBridge/);
+  assert.match(surfaceSrc, /bridgeVisualBriefField/);
+
+  // #159 UX catch: window-pin-side-dock must use distinct 'pin' icon, NOT 'sidepanel' next to chat-move-to-panel
+  const chatPinBlock = surfaceSrc.slice(
+    surfaceSrc.indexOf("testid: 'window-pin-side-dock'"),
+    surfaceSrc.indexOf("testid: 'chat-move-to-panel'")
+  );
+  assert.match(chatPinBlock, /deskIcon\('pin'\)/, 'Chat Side-Dock pin button must use distinct pin icon');
+  assert.doesNotMatch(chatPinBlock, /deskIcon\('sidepanel'\)/, 'Chat Side-Dock pin button must not duplicate sidepanel icon');
+});

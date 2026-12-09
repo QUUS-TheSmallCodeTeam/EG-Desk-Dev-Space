@@ -81,6 +81,8 @@
   const MaximizeHud = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMaximizeHud.sys.mjs');
   const SideDock = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSideDock.sys.mjs');
   const FocusStage = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusStage.sys.mjs');
+  let visualBriefHostModule = null;
+  const VisualBriefHost = new Proxy({}, { get: (_, key) => (visualBriefHostModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualBriefHost.sys.mjs'))[key] });
   const AccountSettingsView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAccountSettingsView.sys.mjs');
   // var (not const) so the standalone first-run block below can keep its self-contained import for isolated tests while avoiding TDZ.
   var FirstRun = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFirstRun.sys.mjs');
@@ -7953,6 +7955,8 @@
     send: [['path', { d: 'M12 19V5m-5 5 5-5 5 5' }]],
     detach: [['path', { d: 'M13 4.5h6.5V11M19.5 4.5 10 14' }], ['path', { d: 'M19.5 14.5V18a1.5 1.5 0 0 1-1.5 1.5H6A1.5 1.5 0 0 1 4.5 18V6A1.5 1.5 0 0 1 6 4.5h3.5' }]],
     sidepanel: [['rect', { x: '3.5', y: '4.5', width: '17', height: '15', rx: '2' }], ['path', { d: 'M14.5 4.5v15' }], ['path', { d: 'M6.5 12h4.5M9 9.8l2.2 2.2L9 14.2' }]],
+    pin: [['path', { d: 'M12 17v5' }], ['path', { d: 'M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 1 1 0 0 0 1-1V4a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 1 1 0 0 1 1 1z' }]],
+    brief: [['rect', { x: '4', y: '3.5', width: '16', height: '17', rx: '2' }], ['path', { d: 'M8 8h8M8 12h8M8 16h5' }], ['circle', { cx: '16.5', cy: '16', r: '1.2' }]],
     result: [['rect', { x: '5', y: '3', width: '14', height: '18', rx: '2' }], ['path', { d: 'M9 8h6M9 12h6M9 16h3' }]],
     account: [['circle', { cx: '12', cy: '8', r: '3' }], ['path', { d: 'M5.5 20a6.5 6.5 0 0 1 13 0' }]],
     computer: [['rect', { x: '3', y: '4', width: '18', height: '12', rx: '2' }], ['path', { d: 'M8 20h8M12 16v4' }]],
@@ -34072,6 +34076,7 @@
           ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
+          ...(typeof bridgeVisualBriefField === 'function' ? bridgeVisualBriefField(bridgeState) : {}), // EGDESK_VISUAL_BRIEF + EGDESK_SIDE_DOCK (default on): no extra codex key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
@@ -34199,6 +34204,7 @@
             void loadLocalHistory([], { force: true });
           }
         } else void loadLocalHistory();
+        if (typeof syncVisualBriefFromBridge === 'function') void syncVisualBriefFromBridge();
       });
 
       const fileEventStreamCurrent = () => epochScope.valid(streamEpoch) && source === connectionSource && streamReady &&
@@ -34211,6 +34217,10 @@
           if (event?.type === 'workflow.event') {
             const pending = surfaceZones.fileCard?.onWorkflowEvent?.(event, fileEventStreamCurrent);
             pending?.catch?.(error => console.warn(TAG, 'file watcher dispatch failed', error));
+            return;
+          }
+          if (event?.type === 'brief.presented' || event?.type === 'brief.dismissed') {
+            if (typeof handleVisualBriefBridgeEvent === 'function') handleVisualBriefBridgeEvent(event);
             return;
           }
           handleEvent(event);
@@ -36749,6 +36759,7 @@
           ...(typeof bridgePlaceObjectOntologyField === 'function' ? bridgePlaceObjectOntologyField(bridgeState) : {}), // EGDESK_PLACE_OBJECT_ONTOLOGY (default off): no key
           ...(typeof bridgeStateTokenUnificationField === 'function' ? bridgeStateTokenUnificationField(bridgeState) : {}), // EGDESK_STATE_TOKEN_UNIFICATION (default off): no key
           ...(typeof bridgeCanvasAnswerBriefingField === 'function' ? bridgeCanvasAnswerBriefingField(bridgeState) : {}), // EGDESK_CANVAS_ANSWER_BRIEFING (default off): no key
+          ...(typeof bridgeVisualBriefField === 'function' ? bridgeVisualBriefField(bridgeState) : {}), // EGDESK_VISUAL_BRIEF + EGDESK_SIDE_DOCK (default on): no extra codex key
           ...(typeof bridgeUnifiedDebugDrawerField === 'function' ? bridgeUnifiedDebugDrawerField(bridgeState) : {}), // EGDESK_UNIFIED_DEBUG_DRAWER (default off): no key
           ...(typeof bridgeFirstRunCalmOnboardingField === 'function' ? bridgeFirstRunCalmOnboardingField(bridgeState) : {}), // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off): no key
           ...(typeof bridgeChatFirstComposerField === 'function' ? bridgeChatFirstComposerField(bridgeState) : {}), // EGDESK_CHAT_FIRST_COMPOSER (default off): no key
@@ -37849,7 +37860,7 @@
             ev.stopPropagation();
             pinCardToSideDock(card);
           },
-        }, deskIcon('sidepanel')) : null,
+        }, deskIcon('pin')) : null,
         el('button', {
           type: 'button',
           class: 'egd-chat-card-action',
@@ -38145,9 +38156,9 @@
     const focusToggle = document.getElementById('egd-focus-side-dock-toggle');
     if (focusToggle) {
       const inFocus = state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus;
-      focusToggle.hidden = !(has && inFocus);
+      focusToggle.hidden = !inFocus;
       focusToggle.setAttribute('aria-pressed', String(vis));
-      focusToggle.textContent = vis ? '사이드 패널 접기' : '사이드 패널 열기';
+      focusToggle.textContent = vis ? '사이드 패널 접기' : (has ? '사이드 패널 열기' : '사이드 패널');
       if (focusToggle.style) focusToggle.style.right = `calc(140px + ${vis ? sideDockReservedWidthNow() : 0}px)`;
     }
   }
@@ -38245,6 +38256,170 @@
     toggleSideDockFromUserAction();
   }, true);
 
+  // ============ Visual Brief v2 Surface Host (Side-Dock + Canvas + SSE Push) ============
+  let visualBriefHostInstance = null;
+  let visualBriefLastCaps = null;
+
+  async function briefFetchJson(path, options = {}) {
+    try {
+      const method = options.method || 'GET';
+      const init = {
+        method,
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      };
+      if (options.body !== undefined && method !== 'GET' && method !== 'HEAD') {
+        init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
+      }
+      const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), init);
+      if (!response?.ok) return { ok: false, status: response?.status || 0 };
+      return await response.json();
+    } catch {
+      return { ok: false, status: 0 };
+    }
+  }
+
+  function spawnVisualBriefCanvasCard(brief, viewEl, { cardId, onClose } = {}) {
+    const placement = resolveCanvasCardPlacement('result', {});
+    const width = Math.max(640, Math.min(840, placement.width || 720));
+    const height = Math.max(480, Math.min(680, placement.height || 580));
+    const shell = spawnDeskWindowShell({
+      id: cardId || 'egd-visual-brief-card',
+      kind: 'brief',
+      className: 'egd-visual-brief-card',
+      bodyClassName: 'egd-visual-brief-card-body',
+      minWidth: 420,
+      minHeight: 320,
+      pinnable: false,
+      style: { left: `${placement.x}px`, top: `${placement.y}px`, width: `${width}px`, height: `${height}px` },
+    });
+    const titleSpan = el('strong', { class: 'egd-desk-window-title' }, brief?.title || 'Visual Brief');
+    shell.slots.identity.appendChild(titleSpan);
+    shell.setTitle = (nextTitle) => {
+      const text = String(nextTitle || 'Visual Brief');
+      titleSpan.textContent = text;
+      titleSpan.setAttribute('title', text);
+      shell.root._windowTitle = text;
+    };
+    shell.setTitle(brief?.title || 'Visual Brief');
+    shell.slots.content.replaceChildren(viewEl);
+    shell.root._cleanup = () => { try { onClose?.(); } catch {} };
+    revealPlacedCanvasCard(shell.root, { ...placement, width, height }, { kind: 'brief' });
+    focusCanvasCard(shell.root);
+    return shell.root;
+  }
+
+  function deskVisualBriefHost() {
+    if (visualBriefHostInstance) return visualBriefHostInstance;
+    if (typeof VisualBriefHost === 'undefined') return null;
+    visualBriefHostInstance = VisualBriefHost.createVisualBriefHost({
+      document,
+      window,
+      getSideDock: () => deskSideDock(),
+      spawnCanvasBriefCard: spawnVisualBriefCanvasCard,
+      closeCanvasCard: (card) => closeCanvasCard(card),
+      listCanvasCards: () => {
+        const layer = document.getElementById('egd-canvas-layer');
+        const onCanvas = layer ? Array.from(layer.querySelectorAll('.egd-canvas-card')) : [];
+        const dockEntries = sideDockInstance?.listEntries?.() || [];
+        const pinned = [];
+        for (const entry of dockEntries) {
+          if (entry?.isCard) {
+            const node = document.getElementById(entry.id);
+            if (node && !onCanvas.includes(node)) pinned.push(node);
+          }
+        }
+        return [...onCanvas, ...pinned];
+      },
+      getCardGeometry: (card) => persistentEntityGeometry(card),
+      getCamera: () => ({ pan: { x: state.panTarget.x, y: state.panTarget.y }, zoom: state.zoomTarget }),
+      setCamera: (camera) => {
+        if (!camera) return;
+        const immediate = typeof focusReducedMotionNow === 'function' ? focusReducedMotionNow() : false;
+        state.setCanvasViewportTarget?.(camera, immediate ? { immediate: true } : undefined);
+      },
+      getSafeViewport: () => safeViewportRect(),
+      focusCard: (card) => focusCanvasCard(card),
+      notify: (text) => { if (typeof boardNotice === 'function') boardNotice(text); },
+      fetchJson: briefFetchJson,
+    });
+    if (visualBriefLastCaps) visualBriefHostInstance.setCapabilities(visualBriefLastCaps);
+    window.addEventListener?.('unload', () => { try { visualBriefHostInstance?.dispose?.(); } catch {} }, { once: true });
+    return visualBriefHostInstance;
+  }
+
+  function syncVisualBriefCapabilities(capabilities) {
+    if (!capabilities || typeof capabilities !== 'object') return;
+    visualBriefLastCaps = capabilities;
+    if (visualBriefHostInstance) visualBriefHostInstance.setCapabilities(capabilities);
+  }
+
+  function bridgeVisualBriefField(bridgeState) {
+    if (bridgeState?.capabilities) syncVisualBriefCapabilities(bridgeState.capabilities);
+    return {};
+  }
+
+  function handleVisualBriefBridgeEvent(event) {
+    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.dismissed')) return false;
+    if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
+    const host = deskVisualBriefHost();
+    if (!host) return false;
+    const ok = host.handleBridgeEvent(event);
+    syncSideDockTriggers();
+    return ok;
+  }
+
+  async function syncVisualBriefFromBridge() {
+    if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
+    const host = deskVisualBriefHost();
+    if (!host) return false;
+    const ok = await host.syncFromBridge();
+    if (ok) syncSideDockTriggers();
+    return ok;
+  }
+
+  state.visualBrief = {
+    present: (brief, opts) => {
+      const host = deskVisualBriefHost();
+      const res = host ? host.present(brief, opts) : { ok: false, reason: 'unavailable' };
+      syncSideDockTriggers();
+      return res;
+    },
+    dismiss: async (id, opts) => {
+      const host = deskVisualBriefHost();
+      const ok = host ? await host.dismiss(id, opts) : false;
+      syncSideDockTriggers();
+      return ok;
+    },
+    pinToSideDock: (brief) => {
+      const host = deskVisualBriefHost();
+      const ok = host ? host.pinToSideDock(brief) : false;
+      syncSideDockTriggers();
+      return ok;
+    },
+    unpinToCanvas: (brief) => {
+      const host = deskVisualBriefHost();
+      const ok = host ? host.unpinToCanvas(brief) : false;
+      syncSideDockTriggers();
+      return ok;
+    },
+    spotlight: (target) => deskVisualBriefHost()?.spotlight?.(target) === true,
+    jumpBack: () => deskVisualBriefHost()?.jumpBack?.() === true,
+    selectBrief: (id) => deskVisualBriefHost()?.selectBrief?.(id),
+    syncFromBridge: () => syncVisualBriefFromBridge(),
+    getActive: () => visualBriefHostInstance?.getActive?.() || null,
+    getHistory: () => visualBriefHostInstance?.getHistory?.() || [],
+    getState: () => visualBriefHostInstance?.getState?.() || {
+      enabled: visualBriefLastCaps?.visualBrief !== false,
+      sideDockAllowed: visualBriefLastCaps?.sideDock !== false,
+      activeBriefId: null,
+      hostMode: 'side-dock',
+      historyCount: 0,
+      hasSpotlightRing: false,
+      hasJumpBack: false,
+      lastSyncedSeq: -1,
+    },
+  };
+
   function focusStageSyncFrame(card, fullscreen, safe) {
     if (!card || !fullscreen) return false;
     if (!FocusStage.shouldUseCrispFocusStage({ mode: fullscreen.mode, initialBrowserFocus: !!state.surface?.initialBrowserFocus })) {
@@ -38252,10 +38427,17 @@
     }
     const worldOrigin = { x: parsePxNumber(fullscreen.rect?.left), y: parsePxNumber(fullscreen.rect?.top) };
     const frame = FocusStage.computeCrispFocusFrame(worldOrigin, safe);
+    if (!fullscreen._focusStageApplied) {
+      fullscreen._savedMaxWidth = card.style.maxWidth || '';
+      fullscreen._savedMaxHeight = card.style.maxHeight || '';
+    }
+    card.style.maxWidth = '';
+    card.style.maxHeight = '';
     card.style.width = `${frame.width}px`;
     card.style.height = `${frame.height}px`;
-    card.classList.add(FocusStage.FOCUS_FRAMED_CLASS);
-    document.documentElement.classList.add(FocusStage.FOCUS_STAGE_CLASS);
+    const isEdgeFocus = fullscreen.mode === 'focus';
+    card.classList.toggle(FocusStage.FOCUS_FRAMED_CLASS, isEdgeFocus);
+    document.documentElement.classList.toggle(FocusStage.FOCUS_STAGE_CLASS, isEdgeFocus);
     document.documentElement.style?.setProperty?.('--egd-focus-width', `${frame.width}px`);
     document.documentElement.style?.setProperty?.('--egd-focus-height', `${frame.height}px`);
     const animator = ensureFocusStageAnimator();
@@ -38271,8 +38453,12 @@
     return true;
   }
 
-  function focusStageCleanup(card) {
+  function focusStageCleanup(card, fullscreen = null) {
     focusStageAnimator?.cancel?.();
+    if (card?.style && fullscreen?._focusStageApplied) {
+      if ('_savedMaxWidth' in fullscreen) card.style.maxWidth = fullscreen._savedMaxWidth;
+      if ('_savedMaxHeight' in fullscreen) card.style.maxHeight = fullscreen._savedMaxHeight;
+    }
     card?.classList?.remove?.(FocusStage.FOCUS_FRAMED_CLASS);
     document.documentElement?.classList?.remove?.(FocusStage.FOCUS_STAGE_CLASS);
     document.documentElement?.classList?.remove?.(FocusStage.FOCUS_TRANSITION_CLASS);
@@ -38392,7 +38578,7 @@
     document.documentElement.classList.remove('egd-card-focus-active');
     document.documentElement.classList.remove('egd-maximize-hud-peek');
     document.documentElement.classList.remove('egd-maximize-hud-pinned');
-    if (typeof focusStageCleanup === 'function') focusStageCleanup(fullscreenCard);
+    if (typeof focusStageCleanup === 'function') focusStageCleanup(fullscreenCard, fullscreen);
     state.cardFullscreen = null;
     restoreHudAfterCardFullscreen(fullscreen);
     // 크게 보는 동안 사용자가 미니맵을 다시 열었으면 그대로 둔다(토글로 닫지 않는다).
@@ -38987,7 +39173,7 @@
     };
 
     const identity = el('div', { class: 'egd-desk-window-identity' });
-    identity.appendChild(deskIcon({ browser: 'browser', ontology: 'ontology', file: 'file', 'input-evidence': 'file', result: 'result', memo: 'note', terminal: 'terminal' }[kind] || 'square', 'egd-ui-icon egd-window-kind-icon'));
+    identity.appendChild(deskIcon({ browser: 'browser', ontology: 'ontology', file: 'file', 'input-evidence': 'file', result: 'result', brief: 'brief', memo: 'note', terminal: 'terminal' }[kind] || 'square', 'egd-ui-icon egd-window-kind-icon'));
     const boardMetadata = el('span', { class: 'egd-desk-window-board', role: 'note', hidden: true, data: { testid: 'window-board' } });
     // CNV-03: the Board control after the name. It opens '넣기 / 빼기'; without a
     // recorded owner it says '소속 없음' so the bar never implies a Board.
@@ -39011,7 +39197,7 @@
           ev.stopPropagation();
           pinCardToSideDock(root);
         },
-      }, deskIcon('sidepanel'))
+      }, deskIcon('pin'))
       : null;
     const topbar = el('div', { class: 'egd-card-topbar egd-desk-window-titlebar' },
       el('div', { class: 'egd-card-dots-shell' },

@@ -72,6 +72,8 @@ function captureCardSnapshot(card) {
     top: card.style?.top || `${card.offsetTop || 0}px`,
     width: card.style?.width || `${card.offsetWidth || 420}px`,
     height: card.style?.height || `${card.offsetHeight || 360}px`,
+    maxWidth: card.style?.maxWidth || '',
+    maxHeight: card.style?.maxHeight || '',
     zIndex: card.style?.zIndex || '',
   };
 }
@@ -82,6 +84,8 @@ function restoreCardSnapshot(card, snapshot) {
   card.style.top = snapshot.top;
   card.style.width = snapshot.width;
   card.style.height = snapshot.height;
+  if ('maxWidth' in snapshot) card.style.maxWidth = snapshot.maxWidth;
+  if ('maxHeight' in snapshot) card.style.maxHeight = snapshot.maxHeight;
   card.style.zIndex = snapshot.zIndex;
 }
 
@@ -383,6 +387,8 @@ export function createSideDock({
       card.style.top = '';
       card.style.width = '';
       card.style.height = '';
+      card.style.maxWidth = '';
+      card.style.maxHeight = '';
       card.style.zIndex = '';
     }
     card.classList?.add?.('egd-side-dock-card');

@@ -15,11 +15,12 @@ export const FOCUS_STAGE_TEXT = Object.freeze({
 });
 
 /**
- * True for user-triggered Focus Mode (`mode === 'focus'`), excluding the
- * first-run initial Browser screen (whose camera fit contract is pinned).
+ * True for user-triggered Focus Mode (`mode === 'focus'`) and green-dot Maximize
+ * (`mode === 'maximized'`), excluding the first-run initial Browser screen (whose
+ * camera fit contract is pinned).
  */
 export function shouldUseCrispFocusStage({ mode = null, initialBrowserFocus = false } = {}) {
-  return mode === 'focus' && initialBrowserFocus !== true;
+  return (mode === 'focus' || mode === 'maximized') && initialBrowserFocus !== true;
 }
 
 export function clamp01(value) {

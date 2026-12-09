@@ -1,0 +1,627 @@
+// Surface host controller for EG-Desk Visual Briefs v2.
+// Bridges SSE `brief.presented` / `brief.dismissed` events and `GET /v1/brief/*`
+// to `EGDeskBriefRenderer.sys.mjs` across both Viewport Side-Dock and Canvas Card hosts.
+//
+// Security & contract guarantees:
+//   - Zero raw HTML string injection; uses DOM createElement/textContent only.
+//   - Always dismisses via POST /v1/brief/:id/dismiss (never DELETE, preserving pinned CORS OPTIONS).
+//   - Cleanly coexists with Focus Mode and Side-Dock without corrupting saved Canvas coordinates.
+
+import {
+  createVisualBriefView,
+  resolveBriefTargetCard,
+} from './EGDeskBriefRenderer.sys.mjs';
+
+export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
+export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
+export const VISUAL_BRIEF_RING_CLASS = 'egd-vbrief-canvas-ring';
+export const VISUAL_BRIEF_DEFAULT_RING_MS = 6000;
+
+export const VISUAL_BRIEF_HOST_TEXT = Object.freeze({
+  tabLabel: '브리프',
+  cardTitle: 'Visual Brief',
+  spotlightMissing: '대상 카드를 캔버스에서 찾지 못했습니다.',
+  newBriefNotice: (title) => `새 Visual Brief가 도착했습니다: ${title}`,
+});
+
+function finiteOr(value, fallback) {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Decide whether a brief opens in Viewport Side-Dock or as a Canvas card.
+ */
+export function resolveBriefHostMode(brief, { preferSideDock = true } = {}) {
+  const mode = brief?.displayMode;
+  if (mode === 'canvas') return 'canvas';
+  if (mode === 'side-dock') return preferSideDock ? 'side-dock' : 'canvas';
+  return preferSideDock ? 'side-dock' : 'canvas';
+}
+
+function normalizeCardType(card) {
+  const raw = String(
+    card?.dataset?.deskWindowKind
+    || card?.dataset?.cardKind
+    || card?.dataset?.kind
+    || ''
+  ).toLowerCase();
+  if (raw) {
+    if (raw === 'chat' || raw === 'codex-chat') return 'chat';
+    if (raw === 'ontology' || raw === 'ontology-map') return 'ontology';
+    if (raw === 'file' || raw === 'input-evidence') return 'file';
+    if (raw === 'terminal') return 'terminal';
+    if (raw === 'memo' || raw === 'note') return 'memo';
+    if (raw === 'browser') return 'browser';
+    return raw;
+  }
+  if (card?.classList?.contains?.('egd-chat-card')) return 'chat';
+  if (card?.classList?.contains?.('egd-browser-card')) return 'browser';
+  if (card?.classList?.contains?.('egd-terminal-card')) return 'terminal';
+  if (card?.classList?.contains?.('egd-memo-card')) return 'memo';
+  if (card?.classList?.contains?.('egd-file-card')) return 'file';
+  if (card?.classList?.contains?.('egd-ontology-card')) return 'ontology';
+  return '';
+}
+
+function readCardTitle(card) {
+  if (!card) return '';
+  if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
+  const titleEl = card.querySelector?.('.egd-desk-window-title, .egd-chat-card-title, .egd-card-title');
+  if (titleEl?.textContent?.trim()) return titleEl.textContent.trim();
+  if (typeof card.dataset?.title === 'string' && card.dataset.title.trim()) return card.dataset.title.trim();
+  return card.id || '';
+}
+
+function readCardUrl(card) {
+  if (!card) return '';
+  if (typeof card._browserUrl === 'string' && card._browserUrl) return card._browserUrl;
+  if (typeof card.dataset?.url === 'string' && card.dataset.url) return card.dataset.url;
+  if (typeof card.dataset?.sourceUrl === 'string' && card.dataset.sourceUrl) return card.dataset.sourceUrl;
+  return '';
+}
+
+/**
+ * Build pure card descriptors for `resolveBriefTargetCard(target, cards)`.
+ */
+export function collectBriefCardDescriptors(cards = [], { getGeometry = null } = {}) {
+  const out = [];
+  if (!cards) return out;
+  for (const card of cards) {
+    if (!card || card.isConnected === false) continue;
+    const id = String(card.id || card.dataset?.cardId || '');
+    if (!id || id === VISUAL_BRIEF_CARD_ID) continue;
+    let geometry = null;
+    if (typeof getGeometry === 'function') {
+      try { geometry = getGeometry(card) || null; } catch { geometry = null; }
+    }
+    out.push({
+      id,
+      type: normalizeCardType(card),
+      title: readCardTitle(card),
+      url: readCardUrl(card),
+      geometry,
+      element: card,
+    });
+  }
+  return out;
+}
+
+/**
+ * Compute target `{ pan: { x, y }, zoom }` to center a canvas rect comfortably inside the safe viewport.
+ */
+export function computeSpotlightCameraTarget(rect, viewport, {
+  zoom = 1,
+  minZoom = 0.45,
+  maxZoom = 1.25,
+  padding = 48,
+} = {}) {
+  const rx = finiteOr(rect?.x, 0);
+  const ry = finiteOr(rect?.y, 0);
+  const rw = Math.max(120, finiteOr(rect?.width ?? rect?.w, 480));
+  const rh = Math.max(100, finiteOr(rect?.height ?? rect?.h, 360));
+
+  const vLeft = finiteOr(viewport?.left, 0);
+  const vTop = finiteOr(viewport?.top, 0);
+  const vWidth = Math.max(240, finiteOr(viewport?.width, 1280));
+  const vHeight = Math.max(200, finiteOr(viewport?.height, 800));
+
+  const availW = Math.max(120, vWidth - padding * 2);
+  const availH = Math.max(120, vHeight - padding * 2);
+  const fitZoom = Math.min(availW / rw, availH / rh, maxZoom);
+  const currentZoom = finiteOr(zoom, 1);
+  // Keep user zoom when the target already fits comfortably; zoom out smoothly if larger than safe viewport.
+  const targetZoom = Math.max(
+    minZoom,
+    Math.min(maxZoom, fitZoom < currentZoom ? fitZoom : Math.max(currentZoom, Math.min(1, fitZoom)))
+  );
+  const roundedZoom = Math.round(targetZoom * 1000) / 1000;
+
+  const centerWorldX = rx + rw / 2;
+  const centerWorldY = ry + rh / 2;
+  const centerScreenX = vLeft + vWidth / 2;
+  const centerScreenY = vTop + vHeight / 2;
+
+  return {
+    pan: {
+      x: Math.round(centerScreenX - centerWorldX * roundedZoom),
+      y: Math.round(centerScreenY - centerWorldY * roundedZoom),
+    },
+    zoom: roundedZoom,
+  };
+}
+
+function summarizeBrief(brief) {
+  return {
+    id: brief.id,
+    title: brief.title || VISUAL_BRIEF_HOST_TEXT.cardTitle,
+    subtitle: brief.subtitle || '',
+    updatedAt: brief.updatedAt || brief.createdAt || null,
+  };
+}
+
+function upsertHistory(list, entry, maxItems = 20) {
+  if (!entry || !entry.id) return list;
+  const next = [entry, ...list.filter(item => item && item.id !== entry.id)];
+  return next.slice(0, maxItems);
+}
+
+/**
+ * Create the Visual Brief Surface Host controller.
+ */
+export function createVisualBriefHost({
+  document: doc,
+  window: win = null,
+  getSideDock = () => null,
+  spawnCanvasBriefCard = null,
+  closeCanvasCard = null,
+  listCanvasCards = () => [],
+  getCardGeometry = () => null,
+  getCamera = () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+  setCamera = () => {},
+  getSafeViewport = () => ({ left: 0, top: 0, width: 1280, height: 800 }),
+  focusCard = () => {},
+  notify = null,
+  fetchJson = null,
+  canUseSideDock = () => true,
+  ringDurationMs = VISUAL_BRIEF_DEFAULT_RING_MS,
+  renderer = null,
+} = {}) {
+  const createView = renderer?.createVisualBriefView || createVisualBriefView;
+  const resolveTarget = renderer?.resolveBriefTargetCard || resolveBriefTargetCard;
+
+  let enabled = true;
+  let sideDockAllowed = true;
+  let activeBrief = null;
+  let hostMode = 'side-dock';
+  let history = [];
+  const briefCache = new Map();
+  let view = null;
+  let canvasCard = null;
+  let jumpBackCamera = null;
+  let ringEl = null;
+  let ringTimer = 0;
+  let lastSyncedSeq = -1;
+  let switchingHost = false;
+  let disposed = false;
+
+  const clearRing = () => {
+    if (ringTimer) {
+      try { (win?.clearTimeout || clearTimeout)(ringTimer); } catch {}
+      ringTimer = 0;
+    }
+    if (ringEl) {
+      ringEl.classList?.remove?.(VISUAL_BRIEF_RING_CLASS);
+      ringEl = null;
+    }
+  };
+
+  const applyRing = (node) => {
+    clearRing();
+    if (!node || !node.classList) return;
+    node.classList.add(VISUAL_BRIEF_RING_CLASS);
+    ringEl = node;
+    if (ringDurationMs > 0) {
+      ringTimer = (win?.setTimeout || setTimeout)(() => {
+        if (ringEl === node) clearRing();
+      }, ringDurationMs);
+    }
+  };
+
+  const detachCanvasCard = ({ silent = false } = {}) => {
+    const card = canvasCard;
+    if (!card) return;
+    canvasCard = null;
+    const prev = switchingHost;
+    if (silent) switchingHost = true;
+    try {
+      if (typeof closeCanvasCard === 'function') closeCanvasCard(card);
+      else card.remove?.();
+    } finally {
+      switchingHost = prev;
+    }
+  };
+
+  const detachSideDockTab = ({ silent = false } = {}) => {
+    const dock = getSideDock?.();
+    if (!dock?.isPinned?.(VISUAL_BRIEF_TAB_ID)) return;
+    const prev = switchingHost;
+    if (silent) switchingHost = true;
+    try {
+      dock.removeTab(VISUAL_BRIEF_TAB_ID);
+    } finally {
+      switchingHost = prev;
+    }
+  };
+
+  const clearActivePresentation = () => {
+    clearRing();
+    jumpBackCamera = null;
+    activeBrief = null;
+    if (view) {
+      try { view.destroy?.(); } catch {}
+      view = null;
+    }
+  };
+
+  const sideDockAvailable = () => {
+    if (!sideDockAllowed) return false;
+    if (typeof canUseSideDock === 'function' && canUseSideDock() === false) return false;
+    return Boolean(getSideDock?.());
+  };
+
+  function handleSpotlight(target) {
+    if (disposed || !target || typeof target !== 'object') return false;
+    if (!jumpBackCamera) {
+      const cam = getCamera?.();
+      if (cam && cam.pan) {
+        jumpBackCamera = {
+          pan: { x: finiteOr(cam.pan.x, 0), y: finiteOr(cam.pan.y, 0) },
+          zoom: finiteOr(cam.zoom, 1),
+        };
+      }
+    }
+
+    const rawCards = listCanvasCards?.() || [];
+    const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
+    const matched = resolveTarget(target, descriptors);
+    if (matched?.element) {
+      const card = matched.element;
+      const dock = getSideDock?.();
+      if (dock?.isPinned?.(card)) {
+        dock.setCollapsed?.(false);
+        dock.selectTab?.(card);
+        applyRing(card);
+        return true;
+      }
+      try { focusCard?.(card); } catch {}
+      applyRing(card);
+      const rect = matched.geometry || getCardGeometry?.(card);
+      if (rect && typeof setCamera === 'function') {
+        const currentCam = getCamera?.() || { zoom: 1 };
+        const nextCam = computeSpotlightCameraTarget(rect, getSafeViewport?.(), { zoom: currentCam.zoom });
+        setCamera(nextCam);
+      }
+      return true;
+    }
+
+    if (target.canvasRect && typeof setCamera === 'function') {
+      clearRing();
+      const currentCam = getCamera?.() || { zoom: 1 };
+      const nextCam = computeSpotlightCameraTarget(target.canvasRect, getSafeViewport?.(), { zoom: currentCam.zoom });
+      setCamera(nextCam);
+      return true;
+    }
+
+    notify?.(VISUAL_BRIEF_HOST_TEXT.spotlightMissing);
+    return false;
+  }
+
+  function handleJumpBack() {
+    clearRing();
+    if (!jumpBackCamera) return false;
+    const target = jumpBackCamera;
+    jumpBackCamera = null;
+    setCamera?.(target);
+    return true;
+  }
+
+  function ensureView(brief, targetMode) {
+    if (view) {
+      if (view.getHostMode?.() !== targetMode) {
+        view.setHostMode(targetMode);
+      }
+      const res = view.updateBrief(brief, { history });
+      if (!res?.ok) return res;
+      return { ok: true, brief: res.brief };
+    }
+    try {
+      view = createView({
+        document: doc,
+        window: win,
+        brief,
+        hostMode: targetMode,
+        history,
+        onSpotlight: (target) => handleSpotlight(target),
+        onJumpBack: () => handleJumpBack(),
+        onPinToSideDock: () => pinToSideDock(),
+        onUnpinToCanvas: () => unpinToCanvas(),
+        onDismiss: (id) => { void dismiss(id, { remote: true }); },
+        onSelectBrief: (id) => { void selectBrief(id); },
+      });
+      return { ok: true, brief: view.getBrief?.() || brief };
+    } catch (error) {
+      return { ok: false, errors: [String(error?.message || error)] };
+    }
+  }
+
+  function mountInHost(targetMode, brief) {
+    if (!view?.element) return false;
+    hostMode = targetMode;
+
+    if (targetMode === 'side-dock' && sideDockAvailable()) {
+      detachCanvasCard({ silent: true });
+      const dock = getSideDock();
+      const ok = dock.mountCustomTab({
+        id: VISUAL_BRIEF_TAB_ID,
+        kind: 'brief',
+        label: brief?.title ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${brief.title.slice(0, 18)}` : VISUAL_BRIEF_HOST_TEXT.tabLabel,
+        node: view.element,
+        activate: true,
+        onRemove: () => {
+          if (switchingHost) return;
+          clearActivePresentation();
+        },
+      });
+      dock.setCollapsed?.(false);
+      return ok;
+    }
+
+    // Canvas card host
+    hostMode = 'canvas';
+    if (view.getHostMode?.() !== 'canvas') view.setHostMode('canvas');
+    detachSideDockTab({ silent: true });
+
+    if (canvasCard && canvasCard.isConnected !== false) {
+      const content = canvasCard._deskWindowShell?.slots?.content || canvasCard;
+      if (view.element.parentNode !== content) {
+        content.replaceChildren?.(view.element);
+      }
+      try { canvasCard._deskWindowShell?.setTitle?.(brief?.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
+      try { focusCard?.(canvasCard); } catch {}
+      return true;
+    }
+
+    if (typeof spawnCanvasBriefCard === 'function') {
+      canvasCard = spawnCanvasBriefCard(brief, view.element, {
+        cardId: VISUAL_BRIEF_CARD_ID,
+        onClose: () => {
+          if (switchingHost) return;
+          canvasCard = null;
+          clearActivePresentation();
+        },
+      });
+      return Boolean(canvasCard);
+    }
+    return false;
+  }
+
+  function present(rawBrief, options = {}) {
+    if (disposed || !enabled || !rawBrief || typeof rawBrief !== 'object') {
+      return { ok: false, reason: disposed ? 'disposed' : !enabled ? 'disabled' : 'invalid' };
+    }
+    const replaceActive = options.replaceActive !== false;
+    if (Array.isArray(options.history)) {
+      history = options.history.map(item => ({ id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null }));
+    }
+
+    const desiredMode = options.hostMode === 'canvas' || options.hostMode === 'side-dock'
+      ? options.hostMode
+      : resolveBriefHostMode(rawBrief, { preferSideDock: sideDockAvailable() });
+
+    if (!replaceActive && activeBrief && rawBrief.id && activeBrief.id !== rawBrief.id) {
+      briefCache.set(rawBrief.id, rawBrief);
+      history = upsertHistory(history, summarizeBrief(rawBrief));
+      if (view && activeBrief) {
+        view.updateBrief(activeBrief, { history });
+      }
+      notify?.(VISUAL_BRIEF_HOST_TEXT.newBriefNotice(rawBrief.title || VISUAL_BRIEF_HOST_TEXT.cardTitle));
+      return { ok: true, brief: rawBrief, deferred: true };
+    }
+
+    const tempBriefSummary = rawBrief.id ? summarizeBrief(rawBrief) : null;
+    if (tempBriefSummary) history = upsertHistory(history, tempBriefSummary);
+
+    const updated = ensureView(rawBrief, desiredMode);
+    if (!updated?.ok) return updated || { ok: false, errors: ['Failed to render Visual Brief'] };
+
+    const normalized = updated.brief || rawBrief;
+    activeBrief = normalized;
+    if (normalized.id) {
+      briefCache.set(normalized.id, normalized);
+      history = upsertHistory(history, summarizeBrief(normalized));
+      // Sync history into rendered view if new id was assigned during validation
+      if (!tempBriefSummary) view.updateBrief(normalized, { history });
+    }
+    jumpBackCamera = null;
+    clearRing();
+
+    const mounted = mountInHost(desiredMode, normalized);
+    return { ok: mounted, brief: normalized, hostMode };
+  }
+
+  function pinToSideDock(briefArg = null) {
+    if (disposed || !enabled) return false;
+    const target = briefArg || activeBrief;
+    if (!target || !sideDockAvailable()) return false;
+    if (hostMode === 'side-dock' && getSideDock?.()?.isPinned?.(VISUAL_BRIEF_TAB_ID)) {
+      getSideDock()?.setCollapsed?.(false);
+      getSideDock()?.selectTab?.(VISUAL_BRIEF_TAB_ID);
+      return true;
+    }
+    switchingHost = true;
+    try {
+      view?.setHostMode?.('side-dock');
+      return mountInHost('side-dock', target);
+    } finally {
+      switchingHost = false;
+    }
+  }
+
+  function unpinToCanvas(briefArg = null) {
+    if (disposed || !enabled) return false;
+    const target = briefArg || activeBrief;
+    if (!target) return false;
+    switchingHost = true;
+    try {
+      view?.setHostMode?.('canvas');
+      return mountInHost('canvas', target);
+    } finally {
+      switchingHost = false;
+    }
+  }
+
+  async function selectBrief(id) {
+    if (disposed || !enabled || !id) return false;
+    if (briefCache.has(id)) {
+      return present(briefCache.get(id), { hostMode }).ok;
+    }
+    if (typeof fetchJson !== 'function') return false;
+    try {
+      const res = await fetchJson(`/v1/brief/${encodeURIComponent(id)}`, { method: 'GET' });
+      if (res?.ok && res.brief) {
+        return present(res.brief, { hostMode }).ok;
+      }
+    } catch {}
+    return false;
+  }
+
+  async function dismiss(id = null, { remote = true } = {}) {
+    const targetId = id || activeBrief?.id;
+    if (!targetId) return false;
+    briefCache.delete(targetId);
+    history = history.filter(item => item.id !== targetId);
+
+    if (activeBrief?.id === targetId) {
+      switchingHost = true;
+      try {
+        detachSideDockTab({ silent: true });
+        detachCanvasCard({ silent: true });
+      } finally {
+        switchingHost = false;
+      }
+      clearActivePresentation();
+    } else if (view && activeBrief) {
+      view.updateBrief(activeBrief, { history });
+    }
+
+    if (remote && typeof fetchJson === 'function') {
+      try {
+        // Firefox overlay MUST use POST /v1/brief/:id/dismiss (never DELETE) to preserve pinned CORS OPTIONS.
+        await fetchJson(`/v1/brief/${encodeURIComponent(targetId)}/dismiss`, {
+          method: 'POST',
+          body: {},
+        });
+      } catch {}
+    }
+    return true;
+  }
+
+  function handleBridgeEvent(event) {
+    if (disposed || !event || typeof event !== 'object') return false;
+    if (event.type === 'brief.presented' && event.brief) {
+      if (typeof event.seq === 'number' && event.seq > lastSyncedSeq) {
+        lastSyncedSeq = event.seq;
+      }
+      present(event.brief, { replaceActive: event.replaceActive !== false });
+      return true;
+    }
+    if (event.type === 'brief.dismissed' && typeof event.id === 'string' && event.id) {
+      void dismiss(event.id, { remote: false });
+      return true;
+    }
+    return false;
+  }
+
+  async function syncFromBridge() {
+    if (disposed || !enabled || typeof fetchJson !== 'function') return false;
+    try {
+      const res = await fetchJson('/v1/brief/latest?includeHistory=1', { method: 'GET' });
+      if (!res?.ok) return false;
+      if (Array.isArray(res.history)) {
+        history = res.history.map(item => ({ id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null }));
+      }
+      const seq = typeof res.seq === 'number' ? res.seq : 0;
+      if (res.brief && (!activeBrief || seq > lastSyncedSeq)) {
+        lastSyncedSeq = seq;
+        present(res.brief, { replaceActive: !activeBrief || activeBrief.id === res.brief.id, history });
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  function setCapabilities(capabilities) {
+    if (!capabilities || typeof capabilities !== 'object') return;
+    if (typeof capabilities.sideDock === 'boolean') {
+      sideDockAllowed = capabilities.sideDock;
+    }
+    if (typeof capabilities.visualBrief === 'boolean') {
+      const prev = enabled;
+      enabled = capabilities.visualBrief;
+      if (prev && !enabled) {
+        switchingHost = true;
+        try {
+          detachSideDockTab({ silent: true });
+          detachCanvasCard({ silent: true });
+        } finally {
+          switchingHost = false;
+        }
+        clearActivePresentation();
+      }
+    }
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    switchingHost = true;
+    try {
+      detachSideDockTab({ silent: true });
+      detachCanvasCard({ silent: true });
+    } finally {
+      switchingHost = false;
+    }
+    clearActivePresentation();
+    briefCache.clear();
+    history = [];
+  }
+
+  return {
+    present,
+    dismiss,
+    pinToSideDock,
+    unpinToCanvas,
+    spotlight: handleSpotlight,
+    jumpBack: handleJumpBack,
+    selectBrief,
+    handleBridgeEvent,
+    syncFromBridge,
+    setCapabilities,
+    getActive: () => activeBrief,
+    getHistory: () => [...history],
+    getHostMode: () => hostMode,
+    getState: () => ({
+      enabled,
+      sideDockAllowed,
+      activeBriefId: activeBrief?.id || null,
+      hostMode,
+      historyCount: history.length,
+      hasSpotlightRing: Boolean(ringEl),
+      hasJumpBack: Boolean(jumpBackCamera),
+      lastSyncedSeq,
+    }),
+    dispose,
+  };
+}
