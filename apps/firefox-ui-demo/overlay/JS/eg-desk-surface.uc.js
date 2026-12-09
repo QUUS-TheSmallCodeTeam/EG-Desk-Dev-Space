@@ -8339,17 +8339,6 @@
 
   function applyPersistentEntityGeometry(entity, geometry = {}) {
     if (!entity || !geometry) return;
-    if (entity._sideDockSnapshot && entity.dataset?.sideDockPinned === 'true') {
-      if (Number.isFinite(geometry.x)) entity._sideDockSnapshot.left = Math.round(geometry.x) + 'px';
-      if (Number.isFinite(geometry.y)) entity._sideDockSnapshot.top = Math.round(geometry.y) + 'px';
-      if (Number.isFinite(geometry.width)) entity._sideDockSnapshot.width = Math.max(12, Math.round(geometry.width)) + 'px';
-      if (Number.isFinite(geometry.height)) entity._sideDockSnapshot.height = Math.max(12, Math.round(geometry.height)) + 'px';
-      if (Number.isFinite(geometry.zIndex)) {
-        entity._sideDockSnapshot.zIndex = String(Math.round(geometry.zIndex));
-        cardZ = Math.max(cardZ, Math.round(geometry.zIndex));
-      }
-      return;
-    }
     if (Number.isFinite(geometry.x)) entity.style.left = Math.round(geometry.x) + 'px';
     if (Number.isFinite(geometry.y)) entity.style.top = Math.round(geometry.y) + 'px';
     if (Number.isFinite(geometry.width)) entity.style.width = Math.max(12, Math.round(geometry.width)) + 'px';

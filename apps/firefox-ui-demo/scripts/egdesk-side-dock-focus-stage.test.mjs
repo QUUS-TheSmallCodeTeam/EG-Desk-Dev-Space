@@ -365,7 +365,6 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /if \(typeof unpinCardBeforeFullscreen === 'function'\) unpinCardBeforeFullscreen\(card\);/);
   assert.match(surfaceSource, /if \(typeof focusStageCleanup === 'function'\) focusStageCleanup\(fullscreenCard, fullscreen\);\r?\n\s*state\.cardFullscreen = null;\r?\n\s*if \(typeof syncSideDockTriggers === 'function'\) syncSideDockTriggers\(\);/);
   assert.match(surfaceSource, /if \(card\.classList\?\.contains\?\.\('egd-side-dock-card'\) \|\| card\.dataset\?\.sideDockPinned === 'true'\) return false;/);
-  assert.match(surfaceSource, /if \(entity\._sideDockSnapshot && entity\.dataset\?\.sideDockPinned === 'true'\)/);
   assert.match(surfaceSource, /try \{ if \(typeof sideDockInstance !== 'undefined' && sideDockInstance\?\.isPinned\?\.\(card\)\) sideDockInstance\.removeTab\(card, \{ restoreCard: false \}\); \} catch \{\}/);
   assert.match(surfaceSource, /id: 'egd-side-dock-toggle'/);
   assert.match(surfaceSource, /egd-side-dock-count-badge/);
