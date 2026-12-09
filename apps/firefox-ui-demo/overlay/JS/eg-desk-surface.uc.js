@@ -38835,7 +38835,8 @@
       onOpenUrl: (url) => {
         if (!url || typeof spawnBrowserCard !== 'function') return false;
         if (state.cardFullscreen) exitCardFullscreen(null, { immediate: true, preserveCamera: true, skipFocusRestore: true });
-        spawnBrowserCard(url, { openMode: 'focus-existing', applySiteDefault: true });
+        if (typeof openUrlInBrowserCard === 'function') openUrlInBrowserCard(url, { openMode: 'focus-existing' });
+        else spawnBrowserCard(url, { openMode: 'focus-existing' });
         return true;
       },
       onOpenFile: (filePath, opts = {}) => {
