@@ -693,14 +693,14 @@
   }
 
   function createCodexThread(type, title, subtitle = '', options = {}) {
-    const displayTitle = type === 'group' && typeof BoardThread !== 'undefined' && typeof BoardThread?.cleanDuplicateBoardThreadTitle === 'function'
-      ? BoardThread.cleanDuplicateBoardThreadTitle(title)
-      : title;
     const participants = Array.isArray(options.participants) && options.participants.length > 0
       ? uniqueNames(options.participants)
       : type === 'group'
         ? [SELF_MEMBER, 'Codex 어시스턴트', '디자인 리뷰어']
-        : [SELF_MEMBER, displayTitle];
+        : [SELF_MEMBER, title];
+    const displayTitle = type === 'group' && typeof BoardThread !== 'undefined' && typeof BoardThread?.cleanDuplicateBoardThreadTitle === 'function'
+      ? BoardThread.cleanDuplicateBoardThreadTitle(title)
+      : title;
     const participantRoles = { ...(options.participantRoles || {}) };
     for (const member of participants) {
       if (!participantRoles[member]) {
