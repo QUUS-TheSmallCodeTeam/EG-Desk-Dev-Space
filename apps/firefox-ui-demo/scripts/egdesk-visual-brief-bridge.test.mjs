@@ -884,3 +884,270 @@ test('Phase 8-9 bridge contract: Visual Brief HTTP accepts v4/v4.1 sequence + ac
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Phase 10 hardening: POST /ontology/fact/edit enforces origin, auth, payload bounds, null-store 503, windowLog=off 404, duplicate_fact 409, superseded 409, and lossless revert', async () => {
+  const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) }
+  const makeReq = ({
+    method = 'POST',
+    pathname = '/ontology/fact/edit',
+    origin = 'chrome://browser',
+    profileId = binding.profileId,
+    token = binding.token,
+    body = '{}',
+    contentType = 'application/json',
+  } = {}) => ({
+    method,
+    url: pathname,
+    headers: {
+      host: '127.0.0.1:39999',
+      origin,
+      'x-egdesk-ontology-profile': profileId,
+      'x-egdesk-ontology-token': token,
+      ...(method === 'POST' ? { 'content-type': contentType } : {}),
+    },
+    socket: { remoteAddress: '127.0.0.1' },
+    async *[Symbol.asyncIterator]() {
+      if (body !== null) yield Buffer.from(body)
+    },
+  })
+
+  const callRoute = async (reqOpts = {}, handlerOpts = {}) => {
+    let reply = null
+    const pathname = reqOpts.pathname || '/ontology/fact/edit'
+    const req = makeReq({ ...reqOpts, pathname })
+    await handleOntologyHttp(req, new URL(`http://127.0.0.1:39999${pathname}`), {
+      binding,
+      port: 39999,
+      store: null,
+      windowLog: () => true,
+      send: (status, data, headers) => { reply = { status, data, headers: headers || {} } },
+      ...handlerOpts,
+    })
+    return reply
+  }
+
+  // 1. Non-loopback Origin -> 403 ONTOLOGY_LOOPBACK_REQUIRED
+  const evil = await callRoute({ origin: 'https://evil.example', body: JSON.stringify({ factId: 'f1', newFactText: 'Blocked' }) })
+  assert.equal(evil.status, 403)
+  assert.equal(evil.data.code, 'ONTOLOGY_LOOPBACK_REQUIRED')
+
+  // 2. Profile mismatch -> 409; invalid token -> 403
+  const badProfile = await callRoute({ profileId: 'c'.repeat(64) })
+  assert.equal(badProfile.status, 409)
+  assert.equal(badProfile.data.code, 'ONTOLOGY_PROFILE_MISMATCH')
+
+  const badToken = await callRoute({ token: 'd'.repeat(64) })
+  assert.equal(badToken.status, 403)
+  assert.equal(badToken.data.code, 'ONTOLOGY_TOKEN_REQUIRED')
+
+  // 3. Malformed JSON -> 400 ONTOLOGY_REQUEST_INVALID
+  const badJson = await callRoute({ body: '{broken-json' })
+  assert.equal(badJson.status, 400)
+  assert.equal(badJson.data.code, 'ONTOLOGY_REQUEST_INVALID')
+
+  // 4. Oversized payload (> 8KB) -> 400 ONTOLOGY_REQUEST_INVALID
+  const huge = await callRoute({ body: JSON.stringify({ factId: 'f1', newFactText: 'x'.repeat(12 * 1024) }) })
+  assert.equal(huge.status, 400)
+  assert.equal(huge.data.code, 'ONTOLOGY_REQUEST_INVALID')
+
+  // 5. Null store or failing store provider -> 503 ONTOLOGY_STORE_UNAVAILABLE
+  const noStore = await callRoute({ body: JSON.stringify({ factId: 'f1', newFactText: 'Updated text' }) }, { store: null })
+  assert.equal(noStore.status, 503)
+  assert.equal(noStore.data.code, 'ONTOLOGY_STORE_UNAVAILABLE')
+
+  const failingStore = await callRoute(
+    { body: JSON.stringify({ factId: 'f1', newFactText: 'Updated text' }) },
+    { store: async () => { throw new Error('store offline') } },
+  )
+  assert.equal(failingStore.status, 503)
+  assert.equal(failingStore.data.code, 'ONTOLOGY_STORE_UNAVAILABLE')
+
+  // 6. windowLog=off, wrong method, or query string -> 404 ONTOLOGY_ROUTE_NOT_FOUND
+  const flagOff = await callRoute({ body: JSON.stringify({ factId: 'f1', newFactText: 'Updated text' }) }, { windowLog: () => false })
+  assert.equal(flagOff.status, 404)
+  assert.equal(flagOff.data.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
+
+  const wrongMethod = await callRoute({ method: 'GET', body: null })
+  assert.equal(wrongMethod.status, 404)
+  assert.equal(wrongMethod.data.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
+
+  const withQuery = await callRoute({ pathname: '/ontology/fact/edit?extra=1' })
+  assert.equal(withQuery.status, 404)
+  assert.equal(withQuery.data.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
+
+  // 7. Live SQLite store: unknown fact -> 404, no-op duplicate -> 409 duplicate_fact, valid edit -> 200, superseded edit -> 409, revert -> exact pre-edit restore
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-onto-p10-'))
+  let store = null
+  try {
+    const seed = JSON.parse(fs.readFileSync(path.join(appDir, 'overlay/resources/ontology/graph.json'), 'utf8'))
+    store = openOntologyStore({ dbPath: path.join(tmpDir, 'ontology.sqlite') })
+    store.importGraph(seed)
+
+    const missing = await callRoute(
+      { body: JSON.stringify({ factId: 'no-such-fact-id', newFactText: 'Updated value' }) },
+      { store },
+    )
+    assert.equal(missing.status, 404)
+
+    const created = await callRoute(
+      {
+        pathname: '/ontology/fact/record',
+        body: JSON.stringify({
+          subjectTitle: 'Sprint P10 Edit',
+          factText: 'Release window is Thursday 15:00',
+          timeSlice: 'future',
+        }),
+      },
+      { store },
+    )
+    assert.equal(created.status, 200)
+    const afterRecord = store.readGraph()
+
+    // Exact normalized no-op edit -> 409 ONTOLOGY_DUPLICATE_FACT with zero DB writes
+    const noopDup = await callRoute(
+      {
+        body: JSON.stringify({
+          factId: created.data.factId,
+          newFactText: '  release   window is THURSDAY 15:00  ',
+          timeSlice: 'future',
+        }),
+      },
+      { store },
+    )
+    assert.equal(noopDup.status, 409)
+    assert.equal(noopDup.headers['X-EGDesk-Ontology-Profile'], binding.profileId)
+    assert.equal(noopDup.data.ok, false)
+    assert.equal(noopDup.data.code, 'ONTOLOGY_DUPLICATE_FACT')
+    assert.equal(noopDup.data.reason, 'duplicate_fact')
+    assert.equal(noopDup.data.existingFactId, created.data.factId)
+    const afterDup = store.readGraph()
+    assert.equal(afterDup.nodes.length, afterRecord.nodes.length)
+    assert.equal(afterDup.edges.length, afterRecord.edges.length)
+
+    // Valid edit -> 200, supersedes old fact and keeps history
+    const edited = await callRoute(
+      {
+        body: JSON.stringify({
+          factId: created.data.factId,
+          newFactText: 'Release window moved to Friday 10:00',
+          timeSlice: 'future',
+        }),
+      },
+      { store },
+    )
+    assert.equal(edited.status, 200)
+    assert.equal(edited.headers['X-EGDesk-Ontology-Profile'], binding.profileId)
+    assert.ok(edited.data.factId && edited.data.factId !== created.data.factId)
+    assert.ok(edited.data.changeId)
+
+    const afterEdit = store.readGraph()
+    const oldNode = afterEdit.nodes.find(n => n.id === created.data.factId)
+    const newNode = afterEdit.nodes.find(n => n.id === edited.data.factId)
+    assert.equal(oldNode.supersededBy, edited.data.factId)
+    assert.equal(newNode.humanDecision, true)
+    assert.equal(newNode.decisionOwner, 'person')
+    assert.equal(newNode.value, 'Release window moved to Friday 10:00')
+
+    // Re-editing already superseded fact -> 409
+    const staleEdit = await callRoute(
+      {
+        body: JSON.stringify({
+          factId: created.data.factId,
+          newFactText: 'Another change on old fact',
+        }),
+      },
+      { store },
+    )
+    assert.equal(staleEdit.status, 409)
+
+    // Lossless revert restores exact pre-edit graph state
+    const reverted = await callRoute(
+      { pathname: '/ontology/log/revert', body: JSON.stringify({ changeId: edited.data.changeId }) },
+      { store },
+    )
+    assert.equal(reverted.status, 200)
+    assert.equal(reverted.data.status, 'reverted')
+    const afterRevert = store.readGraph()
+    assert.equal(afterRevert.nodes.length, afterRecord.nodes.length)
+    assert.equal(afterRevert.edges.length, afterRecord.edges.length)
+    const restoredOld = afterRevert.nodes.find(n => n.id === created.data.factId)
+    assert.equal(restoredOld.supersededBy, undefined)
+  } finally {
+    try { store?.close() } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Phase 10 bridge contract: Visual Brief v5 HTTP exposes 15 block types and accepts quadrant + steps[].callout', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-vb-p10-'))
+  let port = 0
+  const store = createVisualBriefStore({ dataDir: tmpDir })
+  let handler = null
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://127.0.0.1:${port}`)
+    if (await handler(req, res, url)) return
+    sendJson(res, 404, { error: 'Not found' })
+  })
+
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    port = server.address().port
+    handler = createVisualBriefHttpHandler({
+      store,
+      enabled: () => true,
+      port,
+      send: sendJson,
+      readBody: readJsonBody,
+      broadcast: () => {},
+      clientCount: () => 1,
+    })
+    const base = `http://127.0.0.1:${port}`
+
+    const tplRes = await fetch(`${base}/v1/brief/templates`)
+    assert.equal(tplRes.status, 200)
+    const tplJson = await tplRes.json()
+    assert.equal(tplJson.blockTypes.length, 15)
+    assert.ok(tplJson.blockTypes.includes('quadrant'))
+
+    const presentRes = await fetch(`${base}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Phase 10 Quadrant & Callouts',
+        blocks: [
+          {
+            id: 'q-main',
+            type: 'quadrant',
+            title: 'Impact vs Effort',
+            xAxis: { low: 'Low Effort', high: 'High Effort' },
+            yAxis: { low: 'Low Impact', high: 'High Impact' },
+            quadrants: ['Quick Wins', 'Major Bets', 'Fill-Ins', 'Avoid'],
+            points: [
+              { label: 'Focus Capsule', x: 25, y: 90, tone: 'positive', cardRef: { cardId: 'card-a', label: 'Card A' } },
+              { label: 'Clamped Point', x: 150, y: -20, tone: 'warning' },
+            ],
+          },
+        ],
+        steps: [
+          {
+            title: 'Inspect Focus Capsule',
+            blockId: 'q-main',
+            spotlight: { cardId: 'card-a', label: 'Card A' },
+            callout: 'Check the unified capsule at bottom-right.',
+          },
+        ],
+      }),
+    })
+    assert.equal(presentRes.status, 201)
+    const body = await presentRes.json()
+    assert.equal(body.ok, true)
+    assert.equal(body.brief.blocks[0].type, 'quadrant')
+    assert.equal(body.brief.blocks[0].points[1].x, 100)
+    assert.equal(body.brief.blocks[0].points[1].y, 0)
+    assert.equal(body.brief.steps[0].callout, 'Check the unified capsule at bottom-right.')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
