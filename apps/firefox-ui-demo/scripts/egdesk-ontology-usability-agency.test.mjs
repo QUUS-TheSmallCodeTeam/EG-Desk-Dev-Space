@@ -3004,13 +3004,141 @@ test('Phase 17: [최근 변경] drawer uses crisp Korean action labels with zero
   assert.ok(savedEntry && savedEntry.dataset.worldLoopHighlight === 'true', 'saved fact is immediately selected and highlighted');
 });
 
+// ---- 22. Phase 18: Direct-Origin Provenance Polish + 25-Topic / 120-Fact Scale & Latency Stress Benchmark ----
 
+test('Phase 18: direct record/edit Provenance shows warm Korean labels & 25-topic/120-fact/6-conflict/40-change stress benchmark stays sub-15ms', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p18-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  store.importGraph(JSON.parse(JSON.stringify(SEED)));
+  t.after(() => store.close());
 
+  // 1. Direct record & direct edit Provenance labels (never blank, never raw 'manual'/'user_direct'/'대화 기록')
+  const rec = store.recordPersonFact({ subjectTitle: '릴리스 정책', factText: '주간 배포는 수요일 14시' });
+  assert.equal(rec.status, 'recorded');
+  const wlRec = MapV2.buildOntologyWorldLoopModel(store.readGraph(), { subjectId: rec.subjectId });
+  const recItem = wlRec.itemsByKey.get(`fact:${rec.factId}`);
+  assert.ok(recItem.provenance.originLine.includes('직접 기록한 기억'), `expected 직접 기록한 기억, got ${recItem.provenance.originLine}`);
+  assert.equal(recItem.provenance.roomLabel, '직접 기록한 기억');
+  assert.doesNotMatch(recItem.provenance.originLine, /manual|user_direct|ontology-person-record/i);
 
+  const ed = store.editPersonFact({ factId: rec.factId, newFactText: '주간 배포는 목요일 11시' });
+  assert.equal(ed.status, 'edited');
+  const wlEd = MapV2.buildOntologyWorldLoopModel(store.readGraph(), { subjectId: rec.subjectId });
+  const edItem = wlEd.itemsByKey.get(`fact:${ed.factId}`);
+  assert.ok(edItem.provenance.originLine.includes('직접 수정한 기억'), `expected 직접 수정한 기억, got ${edItem.provenance.originLine}`);
+  assert.equal(edItem.provenance.roomLabel, '직접 수정한 기억');
+  assert.doesNotMatch(edItem.provenance.originLine, /manual|user_direct|ontology-person-edit/i);
 
+  // 2. Build 25-topic / 120-fact / 6-conflict / 40-recent-change stress store (+ prohibited item)
+  const stressDir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p18-stress-'));
+  t.after(() => fs.rmSync(stressDir, { recursive: true, force: true }));
+  const stressStore = openOntologyStore({ dbPath: path.join(stressDir, 'ontology.sqlite') });
+  t.after(() => stressStore.close());
+  const g = { schemaVersion: SEED.schemaVersion, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [], membrainLog: [], prohibitions: [] };
+  const slices = ['past', 'present', 'future'];
+  let factCounter = 0;
+  for (let s = 1; s <= 25; s++) {
+    const sid = `stress-subj-${String(s).padStart(2, '0')}`;
+    g.nodes.push({ id: sid, label: `운영 도메인 ${s}`, type: 'world_subject', layer: 'virtual', summary: `운영 도메인 ${s}` });
+    const count = s <= 20 ? 5 : 4; // 20*5 + 5*4 = 120 facts
+    for (let f = 1; f <= count; f++) {
+      factCounter += 1;
+      const fid = `stress-fact-${String(factCounter).padStart(3, '0')}`;
+      g.nodes.push({
+        id: fid,
+        label: `속성 ${f}`,
+        type: 'fact',
+        layer: 'virtual',
+        about: sid,
+        subjectId: sid,
+        timeSlice: slices[f % 3],
+        value: `도메인 ${s} 기준 설정 값 ${f} 확인 완료`,
+        summary: `도메인 ${s} 기준 설정 값 ${f} 확인 완료`,
+        ...(f === 1 ? { humanDecision: true, decisionOwner: 'person' } : {}),
+      });
+      g.edges.push({ id: `${fid}:about:${sid}`, source: fid, target: sid, relation: 'about', declaredBy: null, kind: 'fact' });
+    }
+  }
+  assert.equal(factCounter, 120);
+  // 6 active conflicts across subjects 1..6 (pair fact #1 vs fact #2 on each)
+  for (let c = 1; c <= 6; c++) {
+    const baseIdx = (c - 1) * 5;
+    const f1 = `stress-fact-${String(baseIdx + 1).padStart(3, '0')}`;
+    const f2 = `stress-fact-${String(baseIdx + 2).padStart(3, '0')}`;
+    g.edges.push({ id: `${f1}:contradicts:${f2}`, source: f1, target: f2, relation: 'contradicts', declaredBy: null, kind: 'contradicts' });
+  }
+  // Multi-hop superseded chain on subject 7 (fact 33 -> superseded by 32 -> superseded by 31)
+  g.nodes.find((n) => n.id === 'stress-fact-033').supersededBy = 'stress-fact-032';
+  g.nodes.find((n) => n.id === 'stress-fact-032').supersededBy = 'stress-fact-031';
+  // 40 recent changes in membrainLog
+  for (let l = 1; l <= 40; l++) {
+    const targetFact = `stress-fact-${String(l).padStart(3, '0')}`;
+    const targetSubj = `stress-subj-${String(Math.ceil(l / 5)).padStart(2, '0')}`;
+    g.membrainLog.push({
+      changeId: `chg-stress-${String(l).padStart(4, '0')}`,
+      at: new Date(Date.now() - (41 - l) * 60000).toISOString(),
+      kind: l % 2 === 0 ? 'person_record' : 'fact_note',
+      subjectId: targetSubj,
+      aboutConceptId: targetSubj,
+      about: `운영 도메인 ${Math.ceil(l / 5)}: 항목 ${l}`,
+      provenance: { source: l % 2 === 0 ? 'ontology-person-record' : 'membrain-auto', confirmedByPerson: l % 2 === 0 },
+      added: [{ collection: 'nodes', key: targetFact }],
+      changes: [],
+    });
+  }
+  // Add a prohibited secret node to confirm 0 leaks under stress
+  g.nodes.push(
+    { id: 'stress-secret-subj', label: '비공개 기밀', type: 'world_subject', layer: 'virtual', prohibited: true },
+    { id: 'stress-secret-fact', label: '기밀', type: 'fact', about: 'stress-secret-subj', subjectId: 'stress-secret-subj', value: 'STRESS-SECRET-ZERO-LEAK', timeSlice: 'present', prohibited: true },
+  );
+  stressStore.importGraph(g);
+  const stressGraph = stressStore.readGraph();
 
+  // Warm up JIT once before measuring
+  MapV2.buildOntologyWorldLoopModel(stressGraph);
+  MapV2.buildOntologyWorldLoopModel(stressGraph, { query: '도메인 14 기준 설정' });
+  MapV2.formatAllMemoriesMarkdown(stressGraph);
 
+  const tModel0 = performance.now();
+  const wlStress = MapV2.buildOntologyWorldLoopModel(stressGraph);
+  const modelMs = performance.now() - tModel0;
+  assert.equal(wlStress.topics.length, 25);
+  assert.equal(wlStress.totalConflictCount, 12, '6 conflict pairs = 12 conflicting facts');
+  assert.ok(modelMs < 15, `buildOntologyWorldLoopModel on 25 topics/120 facts must be < 15ms (got ${modelMs.toFixed(2)}ms)`);
 
+  const tSearch0 = performance.now();
+  const wlSearch = MapV2.buildOntologyWorldLoopModel(stressGraph, { query: '도메인14기준설정' });
+  const searchMs = performance.now() - tSearch0;
+  assert.equal(wlSearch.topics.length, 1);
+  assert.equal(wlSearch.topics[0].id, 'stress-subj-14');
+  assert.ok(searchMs < 5, `space-insensitive Korean search must stay < 5ms (got ${searchMs.toFixed(2)}ms)`);
+
+  const tMd0 = performance.now();
+  const allMd = MapV2.formatAllMemoriesMarkdown(stressGraph);
+  const mdMs = performance.now() - tMd0;
+  assert.ok(mdMs < 10, `formatAllMemoriesMarkdown on 25 topics/120 facts must be < 10ms (got ${mdMs.toFixed(2)}ms)`);
+  assert.equal(allMd.includes('STRESS-SECRET-ZERO-LEAK'), false, 'zero P4/P15 leaks in stress Markdown export');
+  assert.equal(allMd.includes('비공개 기밀'), false);
+  assert.match(allMd, /총 25개 주제/);
+
+  // 3. Deterministic conflict resolve -> undo -> multi-hop restore -> undo round-trip on the 120-fact store
+  const preResolveNodes = JSON.stringify(stressStore.readGraph().nodes);
+  const resolved = stressStore.resolveFactConflict({ keepFactId: 'stress-fact-001', supersedeFactIds: ['stress-fact-002'] });
+  assert.equal(resolved.status, 'resolved');
+  assert.equal(MapV2.buildOntologyWorldLoopModel(stressStore.readGraph()).totalConflictCount, 10);
+  assert.equal(windowLogRevert({ store: stressStore, changeId: resolved.changeId }).status, 'reverted');
+  assert.equal(JSON.stringify(stressStore.readGraph().nodes), preResolveNodes, 'resolve -> undo byte-exact');
+
+  const preRestoreNodes = JSON.stringify(stressStore.readGraph().nodes);
+  const restored = stressStore.resolveFactConflict({ keepFactId: 'stress-fact-033' });
+  assert.equal(restored.status, 'resolved');
+  const afterRestore = stressStore.readGraph();
+  assert.equal(afterRestore.nodes.find((n) => n.id === 'stress-fact-033').supersededBy, null);
+  assert.equal(afterRestore.nodes.find((n) => n.id === 'stress-fact-031').supersededBy, 'stress-fact-033');
+  assert.equal(windowLogRevert({ store: stressStore, changeId: restored.changeId }).status, 'reverted');
+  assert.equal(JSON.stringify(stressStore.readGraph().nodes), preRestoreNodes, 'multi-hop restore -> undo byte-exact');
+});
 
 
 

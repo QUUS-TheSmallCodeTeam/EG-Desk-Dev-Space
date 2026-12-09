@@ -1557,13 +1557,28 @@ export function buildHumanProvenance(evidence, { resolveRoomName = null, nowMs =
   const rawRoomName = hasEntries
     ? (str(activeEntries.find((e) => str(e.roomName))?.roomName) || null)
     : ev.roomName;
-  const isSeed = hasEntries
-    ? (activeEntries.length === 0 || Boolean(ev.isSeed && !conversationId && !quotes.length))
-    : Boolean(ev.isSeed && !conversationId && !quotes.length);
-  const roomLabel = isSeed ? '' : resolveHumanRoomLabel(rawRoomName, conversationId, resolveRoomName);
+  const isDirectOrigin = (() => {
+    for (let i = activeEntries.length - 1; i >= 0; i -= 1) {
+      const k = str(activeEntries[i]?.kind);
+      if (k === 'person_edit') return ONTOLOGY_AGENCY_TEXT.directEditOrigin;
+      if (k === 'person_record') return ONTOLOGY_AGENCY_TEXT.directRecordOrigin;
+      const src = str(activeEntries[i]?.source || activeEntries[i]?.provenance?.source).toLowerCase();
+      if (src === 'ontology-person-edit' || src === 'ontology-ui-person-edit') return ONTOLOGY_AGENCY_TEXT.directEditOrigin;
+      if (src === 'ontology-person-record' || src === 'ontology-ui-person-record' || src === 'manual' || src === 'user_direct') return ONTOLOGY_AGENCY_TEXT.directRecordOrigin;
+    }
+    return '';
+  })();
+  const isSeed = isDirectOrigin
+    ? false
+    : (hasEntries
+      ? (activeEntries.length === 0 || Boolean(ev.isSeed && !conversationId && !quotes.length))
+      : Boolean(ev.isSeed && !conversationId && !quotes.length));
+  const roomLabel = (!conversationId && !rawRoomName && isDirectOrigin)
+    ? isDirectOrigin
+    : (isSeed ? '' : resolveHumanRoomLabel(rawRoomName, conversationId, resolveRoomName));
   const originLine = isSeed
     ? T.seedOrigin
-    : (T.sourceMeta(whenLabel, roomLabel) || T.unknownRoom);
+    : (T.sourceMeta(whenLabel, roomLabel) || roomLabel || T.unknownRoom);
 
   return {
     isSeed,
@@ -3039,12 +3054,34 @@ export function buildOntologyWorldLoopModel(graph, {
         quotes: [],
       };
     }
-    const sourceLabel = baseProv.isSeed ? H.seedOrigin : (baseProv.roomLabel || H.unknownRoom);
-    const asOfLine = baseProv.isSeed
+    const directOrigin = (() => {
+      if (baseProv.conversationId) return '';
+      const activeRawLogs = (Array.isArray(rawLogs) ? rawLogs : []).filter((e) => e && !e.revertedAt && !e.reverted);
+      for (let i = activeRawLogs.length - 1; i >= 0; i -= 1) {
+        const entry = activeRawLogs[i];
+        const k = str(entry?.kind);
+        if (k === 'person_edit') return ONTOLOGY_AGENCY_TEXT.directEditOrigin;
+        if (k === 'person_record') return ONTOLOGY_AGENCY_TEXT.directRecordOrigin;
+        const src = str(entry?.provenance?.source).toLowerCase();
+        if (src === 'ontology-person-edit' || src === 'ontology-ui-person-edit') return ONTOLOGY_AGENCY_TEXT.directEditOrigin;
+        if (src === 'ontology-person-record' || src === 'ontology-ui-person-record' || src === 'manual' || src === 'user_direct') return ONTOLOGY_AGENCY_TEXT.directRecordOrigin;
+      }
+      const nodeSrc = str(rawNode?.source).toLowerCase();
+      if (nodeSrc === 'ontology-person-edit' || nodeSrc === 'ontology-ui-person-edit') return ONTOLOGY_AGENCY_TEXT.directEditOrigin;
+      if (nodeSrc === 'ontology-person-record' || nodeSrc === 'ontology-ui-person-record' || nodeSrc === 'manual' || nodeSrc === 'user_direct') return ONTOLOGY_AGENCY_TEXT.directRecordOrigin;
+      return '';
+    })();
+    const effectiveSeed = directOrigin ? false : baseProv.isSeed;
+    const hasSpecificRoom = Boolean(baseProv.roomLabel && baseProv.roomLabel !== H.unknownRoom);
+    const effectiveRoom = hasSpecificRoom ? baseProv.roomLabel : (directOrigin || baseProv.roomLabel || '');
+    const sourceLabel = effectiveSeed ? H.seedOrigin : (effectiveRoom || H.unknownRoom);
+    const asOfLine = effectiveSeed
       ? (safeTime ? C.asOfSource(safeTime, sourceLabel) : sourceLabel)
-      : (C.asOfSource(safeTime, sourceLabel) || baseProv.originLine || H.unknownRoom);
+      : (C.asOfSource(safeTime, sourceLabel) || baseProv.originLine || sourceLabel || H.unknownRoom);
     return {
       ...baseProv,
+      isSeed: effectiveSeed,
+      roomLabel: effectiveRoom,
       whenLabel: safeTime,
       originLine: asOfLine,
       asOfLine,
@@ -3471,6 +3508,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   quickAddValidation: '주제와 기억할 내용을 모두 입력해 주세요.',
   quickAddDuplicate: '같은 내용의 기억이 이미 있습니다.',
   quickAddFailed: '기억을 저장하지 못했습니다. 다시 시도해 주세요.',
+  directRecordOrigin: '직접 기록한 기억',
+  directEditOrigin: '직접 수정한 기억',
   editDirect: '직접 고치기',
   editTitle: '기억 직접 수정',
   editSubmit: '수정 저장',
@@ -4114,38 +4153,155 @@ export function formatAllMemoriesMarkdown(graphOrModel, options = {}) {
   const rawGraph = options.graph || (Array.isArray(graphOrModel.nodes) ? graphOrModel : null);
   if (!rawGraph) return '';
   const safeGraph = filterProhibitedGraph(rawGraph);
-  const base = buildOntologyWorldLoopModel(safeGraph, {
-    resolveRoomName: options.resolveRoomName || null,
-    ...(options.factSplit !== undefined ? { factSplit: options.factSplit === true } : {}),
+  const factSplitOn = options.factSplit === undefined ? safeGraph?.factSplit === true : options.factSplit === true;
+  const resolveRoomName = typeof options.resolveRoomName === 'function' ? options.resolveRoomName : null;
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const world = buildOntologyWorldModel(safeGraph, {
+    roomId: 'all',
+    subjectId: null,
+    resolveRoomName,
+    ...(options.factSplit !== undefined ? { factSplit: factSplitOn } : {}),
+    _alreadyFiltered: true,
   });
-  const topics = Array.isArray(base.topics) ? base.topics : [];
-  const totalActive = topics.reduce((acc, t) => acc + (t.activeFactCount || 0), 0);
-  const totalConflicts = Number(base.totalConflictCount) || 0;
-  let totalConfirmed = 0;
-  const topicSections = [];
-  for (const t of topics) {
-    const tModel = buildOntologyWorldLoopModel(safeGraph, {
-      subjectId: t.id,
-      resolveRoomName: options.resolveRoomName || null,
-      ...(options.factSplit !== undefined ? { factSplit: options.factSplit === true } : {}),
-    });
-    const focused = tModel?.focusedTopic;
-    if (!focused) continue;
-    for (const sl of Array.isArray(focused.slices) ? focused.slices : []) {
-      for (const e of Array.isArray(sl.entries) ? sl.entries : []) {
-        if (e && !e.superseded && (e.humanProtected === true || e.humanConfirmed === true)) totalConfirmed += 1;
-      }
-    }
-    const md = formatSubjectMemoryMarkdown(tModel, t.id, { graph: safeGraph });
-    if (md) {
-      // Demote heading levels by 1 so each subject sits cleanly under `# 기억 지도 전체 백업`
-      topicSections.push(md.replace(/^## /gm, '### ').replace(/^# /gm, '## '));
+  const rawNodesById = new Map((Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).map((n) => [n?.id, n]));
+  const rawLogsByNode = new Map();
+  for (const entry of Array.isArray(safeGraph?.membrainLog) ? safeGraph.membrainLog : []) {
+    if (!entry || entry.revertedAt) continue;
+    for (const item of [...(entry.added || []), ...(entry.changes || [])]) {
+      if (item?.collection === 'nodes' && item.key) pushMapList(rawLogsByNode, item.key, entry);
     }
   }
+  const provOpts = { resolveRoomName, nowMs };
+  const subjectKindRank = { snapshot: 0, world: 1, concept: 2 };
+  const orderedSubjects = (Array.isArray(world.subjects) ? world.subjects : [])
+    .map((s, idx) => ({
+      s,
+      idx,
+      conflicts: Array.isArray(s.facts) ? s.facts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0).length : 0,
+      kindRank: subjectKindRank[s?.kind] ?? 2,
+    }))
+    .sort((a, b) => {
+      const ca = a.conflicts > 0 ? 1 : 0;
+      const cb = b.conflicts > 0 ? 1 : 0;
+      if (cb !== ca) return cb - ca;
+      if (b.conflicts !== a.conflicts) return b.conflicts - a.conflicts;
+      if (a.kindRank !== b.kindRank) return a.kindRank - b.kindRank;
+      return a.idx - b.idx;
+    })
+    .map((item) => item.s);
+
+  let totalActive = 0;
+  let totalConfirmed = 0;
+  let totalConflicts = 0;
+  const topicSections = [];
+
+  for (const subj of orderedSubjects) {
+    const topicLabel = briefSingleLine(sanitizeHumanLabel(subj.label), 96);
+    if (!topicLabel) continue;
+    const allEntries = [];
+    for (const slice of TIME_COLUMNS) {
+      const col = subj.timeColumns?.[slice];
+      if (!col) continue;
+      for (const f of orderFactsForHuman(col.facts || [])) {
+        const rn = rawNodesById.get(f.id) || null;
+        const rl = rawLogsByNode.get(f.id) || [];
+        const confirmed = Boolean(f.humanDecision || isHumanProtectedFact(rn, rl));
+        const hasConflict = Boolean(Array.isArray(f.contradicts) && f.contradicts.length);
+        const prov = buildHumanProvenance(f.evidence, provOpts);
+        allEntries.push({
+          title: formatHumanFactTitle(f, { factSplit: factSplitOn }),
+          superseded: Boolean(f.supersededBy),
+          humanConfirmed: confirmed,
+          contradicts: hasConflict,
+          meta: prov.originLine || '',
+          parts: [],
+          _slice: slice,
+        });
+      }
+      for (const sn of col.snapshots || []) {
+        const cleanTitle = stripSliceTail(sn.label);
+        const heading = cleanTitle && cleanTitle !== topicLabel && !looksLikeInternalKey(cleanTitle)
+          ? cleanTitle
+          : ONTOLOGY_HUMAN_MAP_TEXT.partsHeading;
+        allEntries.push({
+          title: heading,
+          superseded: sn.status === 'superseded' || sn.status === 'cancelled',
+          humanConfirmed: false,
+          contradicts: false,
+          meta: sn.plannedTime || sn.pastTime || '',
+          parts: [...(sn.parts?.physical || []), ...(sn.parts?.virtual || [])],
+          _slice: slice,
+        });
+      }
+      for (const th of col.thoughts || []) {
+        allEntries.push({
+          title: sanitizeHumanLabel(th.statement || th.topic),
+          superseded: Boolean(th.supersededBy),
+          humanConfirmed: false,
+          contradicts: false,
+          meta: th.kindLabel || '',
+          parts: [],
+          _slice: slice,
+        });
+      }
+    }
+    const active = allEntries.filter((e) => !e.superseded);
+    const confirmed = active.filter((e) => e.humanConfirmed);
+    const conflicts = active.filter((e) => e.contradicts);
+    totalActive += active.length;
+    totalConfirmed += confirmed.length;
+    totalConflicts += conflicts.length;
+
+    const presentActive = active.filter((e) => e._slice === 'present');
+    const pastAndOld = allEntries.filter((e) => e._slice === 'past' || (e._slice === 'present' && e.superseded));
+    const futureActive = active.filter((e) => e._slice === 'future');
+    const extras = [
+      ...(subj.timeColumns?.possible?.thoughts || []).filter((th) => !th.supersededBy).map((th) => sanitizeHumanLabel(th.statement || th.topic)),
+      ...(subj.sourceStatements || []).map((st) => sanitizeHumanLabel(st.statement)),
+    ].filter(Boolean);
+
+    const formatLine = (e) => {
+      const tags = [];
+      if (e.humanConfirmed) tags.push(`**[${ONTOLOGY_AGENCY_TEXT.confirmedByMe}]**`);
+      if (e.contradicts) tags.push(`**[${ONTOLOGY_AGENCY_TEXT.briefCopy.conflictBadge}]**`);
+      else if (e.superseded) tags.push(`[${ONTOLOGY_AGENCY_TEXT.briefCopy.oldBadge}]`);
+      const title = briefSingleLine(e.title, 180);
+      const meta = briefSingleLine(e.meta, 120);
+      const parts = e.parts.length
+        ? `: ${e.parts.map((p) => briefSingleLine(sanitizeHumanLabel(p.label), 40)).filter(Boolean).join(', ')}`
+        : '';
+      const prefix = tags.length ? `${tags.join(' ')} ` : '';
+      const tail = meta && meta !== title ? ` (${meta})` : '';
+      return `- ${prefix}${title}${parts}${tail}`;
+    };
+
+    const lines = [`## ${topicLabel}`, '', M.summaryLine(active.length, confirmed.length, conflicts.length)];
+    if (presentActive.length) {
+      lines.push('', `### ${M.currentHeading}`);
+      for (const e of presentActive) lines.push(formatLine(e));
+    }
+    if (pastAndOld.length) {
+      lines.push('', `### ${M.pastHeading}`);
+      for (const e of pastAndOld) lines.push(formatLine(e));
+    }
+    if (futureActive.length) {
+      lines.push('', `### ${M.futureHeading}`);
+      for (const e of futureActive) lines.push(formatLine(e));
+    }
+    if (extras.length) {
+      lines.push('', `### ${M.extrasHeading}`);
+      for (const x of extras) lines.push(`- ${briefSingleLine(x, 180)}`);
+    }
+    if (!presentActive.length && !pastAndOld.length && !futureActive.length && !extras.length) {
+      lines.push('', M.emptyLine);
+    }
+    topicSections.push(lines.join('\n'));
+  }
+
   const header = [
     `# ${M.allTitle}`,
     '',
-    M.allSummaryLine(topics.length, totalActive, totalConfirmed, totalConflicts),
+    M.allSummaryLine(orderedSubjects.length, totalActive, totalConfirmed, totalConflicts),
   ];
   if (!topicSections.length) {
     header.push('', M.allEmptyLine);
