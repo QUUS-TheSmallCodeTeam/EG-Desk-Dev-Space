@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -410,7 +410,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="egd-zoom-indicator">100%</div>
         <div id="egd-dock">Dock</div>
         <div id="egd-board-notice">알림 테스트</div>
-        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-browser-card egd-card-focus-split-secondary"></div></div>
+        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-browser-card egd-card-focus-split-secondary" data-focus-pane-active="true"><div id="vb-canvas-callout" class="egd-vbrief-canvas-callout"><span id="vb-callout-step" class="egd-vbrief-canvas-callout-step">2/4</span><span class="egd-vbrief-canvas-callout-text">이 파일 확인</span><button id="vb-callout-next" type="button" class="egd-vbrief-canvas-callout-next">다음 →</button></div></div></div>
         <div id="egd-ontology-quick-add-modal" class="egd-ontology-quick-add-backdrop">
           <div id="onto-qa-dialog" class="egd-ontology-quick-add-dialog" role="dialog" aria-modal="true">
             <div class="egd-ontology-quick-add-foot"><button id="onto-qa-submit" type="button" class="egd-ontology-quick-add-submit">저장</button></div>
@@ -441,6 +441,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-ontology-human-related"><div class="egd-ontology-human-related-list"><button id="onto-rel-chip" type="button" class="egd-ontology-human-related-chip"><span class="egd-ontology-human-related-chip-name">오리온-QA</span><span id="onto-rel-count" class="egd-ontology-human-related-chip-count">3</span></button></div></div>
               <div class="egd-ontology-human-prov-head"><div class="egd-ontology-human-prov-heading"><strong id="onto-prov-title" class="egd-ontology-human-prov-title">긴 한국어 사실 제목이 사이드 패널에서 잘리지 않고 줄바꿈됩니다.</strong></div></div>
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
+              <button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button>
+              <div class="egd-ontology-human-empty" data-empty-onboarding="true"><span class="egd-ontology-human-empty-msg">기억 없음</span><button id="onto-empty-cta" type="button" class="egd-ontology-human-empty-cta">+ 첫 기억 추가</button></div>
             </div>
           </div>
         </div>
@@ -522,6 +524,12 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-vbrief-actions-grid">
                 <button id="vb-action-btn" type="button" class="egd-vbrief-action-btn" data-action-type="open-file" data-tone="primary"><span class="egd-vbrief-action-kind">파일</span><span class="egd-vbrief-action-body"><span class="egd-vbrief-action-label">열기</span></span><span class="egd-vbrief-action-arrow">↗</span></button>
                 <button id="vb-action-split" type="button" class="egd-vbrief-action-btn" data-action-type="focus-split"><span id="vb-action-split-kind" class="egd-vbrief-action-kind">분할</span><span class="egd-vbrief-action-body"><span class="egd-vbrief-action-label">나란히 보기</span></span><span class="egd-vbrief-action-arrow">↗</span></button>
+              </div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="quadrant" data-collapsed="true">
+              <div class="egd-vbrief-toc"><button id="vb-toc-active" type="button" class="egd-vbrief-toc-chip" data-active="true">우선순위</button></div>
+              <div id="vb-quad-content" class="egd-vbrief-block-content" hidden>
+                <div class="egd-vbrief-quad-wrap"><svg class="egd-vbrief-quad-svg" viewBox="0 0 240 160"><rect id="vb-quad-bg" class="egd-vbrief-quad-bg" x="10" y="10" width="220" height="140"></rect><g class="egd-vbrief-quad-point" data-tone="success" data-clickable="true"><circle id="vb-quad-dot" class="egd-vbrief-quad-dot" cx="120" cy="80" r="6"></circle></g></svg></div>
               </div>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="checklist">
@@ -1008,10 +1016,23 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           right: cs('#egd-focus-split-swap').right,
           bg: cs('#egd-focus-split-swap').backgroundColor,
           color: cs('#egd-focus-split-swap').color,
+          activePaneShadow: cs('#focus-split-sec').boxShadow,
         };
         document.documentElement.classList.remove('egd-card-focus-split', 'egd-side-dock-open', 'egd-side-dock-left');
         return res;
       })(),
+      vbQuadBgFill: cs('#vb-quad-bg').fill,
+      vbQuadDotStroke: cs('#vb-quad-dot').stroke,
+      vbQuadCollapsedDisplay: cs('#vb-quad-content').display,
+      vbTocActiveBg: cs('#vb-toc-active').backgroundColor,
+      vbTocActiveColor: cs('#vb-toc-active').color,
+      vbCalloutStepNumeric: cs('#vb-callout-step').fontVariantNumeric,
+      vbCalloutNextBg: cs('#vb-callout-next').backgroundColor,
+      vbCalloutNextColor: cs('#vb-callout-next').color,
+      ontoEditBg: cs('#onto-edit-btn').backgroundColor,
+      ontoEditColor: cs('#onto-edit-btn').color,
+      ontoEmptyCtaBg: cs('#onto-empty-cta').backgroundColor,
+      ontoEmptyCtaColor: cs('#onto-empty-cta').color,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -1121,4 +1142,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.splitSwapLeftDock.display, 'flex', 'Focus Split swap pill shows when split is active');
   assert.equal(hcDark.splitSwapLeftDock.right, '532px', 'Left Side-Dock keeps Focus Split swap pill unshifted on the right');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.splitSwapLeftDock.color), parseGeckoRgb(hcDark.splitSwapLeftDock.bg)) >= 4.5, 'HC dark Focus Split swap pill contrast >= 4.5');
+  assert.ok(hcDark.splitSwapLeftDock.activePaneShadow && hcDark.splitSwapLeftDock.activePaneShadow !== 'none', `Active Focus Split pane renders inset top hairline (${hcDark.splitSwapLeftDock.activePaneShadow})`);
+  assert.equal(hcDark.vbQuadBgFill, 'rgb(54, 57, 52)', `XHTML-safe quadrant SVG bg matches HC dark surface (got ${hcDark.vbQuadBgFill})`);
+  assert.equal(hcDark.vbQuadDotStroke, 'rgb(237, 236, 231)', `XHTML-safe quadrant SVG dot matches HC dark ink stroke (got ${hcDark.vbQuadDotStroke})`);
+  assert.equal(hcDark.vbQuadCollapsedDisplay, 'none', 'Collapsed Visual Brief block content hides cleanly even over display:flex');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbTocActiveColor), parseGeckoRgb(hcDark.vbTocActiveBg)) >= 4.5, 'HC dark Visual Brief TOC active chip contrast >= 4.5');
+  assert.match(hcDark.vbCalloutStepNumeric, /tabular-nums/, 'On-site Canvas callout step counter uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCalloutNextColor), parseGeckoRgb(hcDark.vbCalloutNextBg)) >= 4.5, 'HC dark On-site Canvas callout Next button contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoEditColor), parseGeckoRgb(hcDark.ontoEditBg)) >= 4.5, 'HC dark Ontology direct edit button contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoEmptyCtaColor), parseGeckoRgb(hcDark.ontoEmptyCtaBg)) >= 4.5, 'HC dark Ontology empty-memory CTA contrast >= 4.5');
 });
