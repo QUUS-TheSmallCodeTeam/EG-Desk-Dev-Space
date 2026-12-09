@@ -38245,7 +38245,7 @@
     listEntries: () => sideDockInstance?.listEntries?.() || [],
   };
 
-  window.addEventListener?.('keydown', (ev) => {
+  if (typeof window !== 'undefined') window.addEventListener?.('keydown', (ev) => {
     if (ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return;
     const isMac = typeof servicesRef === 'function' ? servicesRef()?.appinfo?.OS === 'Darwin' : true;
     const mod = isMac ? (ev.metaKey && !ev.ctrlKey) : (ev.ctrlKey && !ev.metaKey);
@@ -38270,7 +38270,10 @@
       if (options.body !== undefined && method !== 'GET' && method !== 'HEAD') {
         init.body = typeof options.body === 'string' ? options.body : JSON.stringify(options.body);
       }
-      const response = await fetch(bridgeUrl(`http://127.0.0.1:39218${path}`), init);
+      const origin = typeof VisualBriefHost !== 'undefined' && VisualBriefHost.VISUAL_BRIEF_BRIDGE_ORIGIN
+        ? VisualBriefHost.VISUAL_BRIEF_BRIDGE_ORIGIN
+        : `http://127.0.0.1:${Number.isInteger(bridgePortOverride) ? bridgePortOverride : 39218}`;
+      const response = await fetch(bridgeUrl(`${origin}${path}`), init);
       if (!response?.ok) return { ok: false, status: response?.status || 0 };
       return await response.json();
     } catch {

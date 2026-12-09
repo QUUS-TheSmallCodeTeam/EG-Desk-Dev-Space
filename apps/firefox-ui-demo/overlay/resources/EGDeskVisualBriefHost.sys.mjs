@@ -16,6 +16,7 @@ export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
 export const VISUAL_BRIEF_RING_CLASS = 'egd-vbrief-canvas-ring';
 export const VISUAL_BRIEF_DEFAULT_RING_MS = 6000;
+export const VISUAL_BRIEF_BRIDGE_ORIGIN = 'http://127.0.0.1:39218';
 
 export const VISUAL_BRIEF_HOST_TEXT = Object.freeze({
   tabLabel: '브리프',
