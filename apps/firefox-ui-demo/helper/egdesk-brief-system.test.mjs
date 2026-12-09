@@ -12,6 +12,7 @@ import {
   VISUAL_BRIEF_BLOCK_TYPES,
   VISUAL_BRIEF_TEMPLATES,
   briefToMarkdown,
+  buildAgentConnectGuideBrief,
   getVisualBriefTemplate,
   markdownToVisualBrief,
   sanitizeCanvasContext,
@@ -270,6 +271,16 @@ test('schema validates all 12 block types, templates, briefToMarkdown, sanitizeC
   assert.ok(md.includes('[External] Agent -> [Local] Bridge'))
   assert.ok(md.includes('### Backend (Node)'))
   assert.ok(md.includes('**External Agents**'))
+
+  // Built-in starter / external-agent connect guide brief validates cleanly and honors custom port
+  const guideDefault = buildAgentConnectGuideBrief()
+  assert.equal(validateVisualBrief(guideDefault).ok, true)
+  assert.equal(guideDefault.id, 'brief-agent-connect-guide')
+  assert.equal(guideDefault.displayMode, 'side-dock')
+  assert.ok(guideDefault.blocks.some(b => b.type === 'flow'))
+  assert.ok(guideDefault.blocks.some(b => b.type === 'tabs' && b.tabs.length === 3))
+  const guideCustom = buildAgentConnectGuideBrief({ port: 39228 })
+  assert.ok(JSON.stringify(guideCustom).includes('39228'))
 
   const ctx = sanitizeCanvasContext({
     board: { id: 'b-main', title: 'Sprint Board', secretField: 'DROP' },

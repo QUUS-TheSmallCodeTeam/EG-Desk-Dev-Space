@@ -96,6 +96,14 @@ function createEl(doc, tag, { className = '', attrs = null, data = null, text = 
   return node;
 }
 
+function measureSvgUnits(raw) {
+  let units = 0;
+  for (const ch of String(raw || '')) {
+    units += /[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(ch) ? 1.65 : 1;
+  }
+  return units;
+}
+
 function fitSvgText(raw, maxUnits) {
   const str = String(raw || '').trim();
   if (!str) return '';
@@ -537,12 +545,25 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, s
           'marker-end': `url(#${markerId})`,
         }));
         if (edge.label) {
+          const fittedEdge = fitSvgText(edge.label, 12);
+          const pillW = Math.max(28, Math.round(measureSvgUnits(fittedEdge) * 6.2 + 12));
+          const pillH = 16;
+          edgeG.appendChild(createSvgEl(doc, 'title', {}, edge.label));
+          edgeG.appendChild(createSvgEl(doc, 'rect', {
+            x: Math.round(edge.midX - pillW / 2),
+            y: Math.round(edge.midY - pillH / 2),
+            width: pillW,
+            height: pillH,
+            rx: 8,
+            ry: 8,
+            class: 'egd-vbrief-flow-edge-bg',
+          }));
           edgeG.appendChild(createSvgEl(doc, 'text', {
             x: edge.midX,
-            y: edge.midY - 6,
+            y: edge.midY + 3.5,
             'text-anchor': 'middle',
             class: 'egd-vbrief-flow-edge-label',
-          }, edge.label));
+          }, fittedEdge));
         }
         edgesGroup.appendChild(edgeG);
       }

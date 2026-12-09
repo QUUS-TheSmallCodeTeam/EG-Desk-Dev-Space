@@ -294,6 +294,7 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-svg').length, 1)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-lane').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-node').length, 2)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-edge-bg').length, 1)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-barchart-svg').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-timeline-item').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-tab-btn').length, 2)

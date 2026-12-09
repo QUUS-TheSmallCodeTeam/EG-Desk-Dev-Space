@@ -1898,3 +1898,111 @@ export function briefToMarkdown(brief) {
 
   return out.join('\n').trim() + '\n';
 }
+
+/**
+ * Pure built-in starter Visual Brief shown when a user opens Visual Brief before
+ * any external agent has pushed a brief yet (zero-dead-end self-demonstrating guide).
+ */
+export function buildAgentConnectGuideBrief({ port = 39218, now = Date.now() } = {}) {
+  const safePort = Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 39218;
+  const portArg = safePort === 39218 ? '' : ` --port ${safePort}`;
+  const checked = validateVisualBrief({
+    id: 'brief-agent-connect-guide',
+    title: 'EG-Desk Visual Brief 연결 가이드',
+    subtitle: 'Antigravity와 Claude Code의 설명을 12종 시각 블록으로 실시간 표현합니다',
+    layout: 'story',
+    accent: 'primary',
+    displayMode: 'side-dock',
+    source: { agent: 'egdesk', label: 'EG-Desk Guide' },
+    tags: ['antigravity', 'claude-code', 'mcp', 'visual-brief'],
+    blocks: [
+      {
+        id: 'guide-hero',
+        type: 'hero',
+        eyebrow: 'VISUAL BRIEF READY',
+        headline: '긴 텍스트 대신, 클릭 가능한 시각 브리프로 설명 받기',
+        lead: 'Antigravity나 Claude Code를 로컬 MCP 서버에 연결하면 아키텍처 흐름도, 비교표, 차트, 타임라인, 카드 스포트라이트가 이 패널에 실시간으로 나타납니다.',
+        tone: 'primary',
+        badges: ['12종 시각 블록', '실시간 SSE', '로컬 127.0.0.1 전용'],
+      },
+      {
+        id: 'guide-flow',
+        type: 'flow',
+        title: '연결 구조',
+        direction: 'horizontal',
+        nodes: [
+          { id: 'ext', label: 'AGY / Claude', sublabel: '외부 에이전트', kind: 'agent', tone: 'primary', group: 'External' },
+          { id: 'mcp', label: 'MCP / CLI', sublabel: 'egdesk-brief', kind: 'process', tone: 'info', group: 'External' },
+          { id: 'brg', label: '로컬 브리지', sublabel: `127.0.0.1:${safePort}`, kind: 'store', tone: 'success', group: 'EG-Desk' },
+          { id: 'ui', label: 'Visual Brief', sublabel: '사이드패널 · 캔버스', kind: 'end', tone: 'primary', group: 'EG-Desk' },
+        ],
+        edges: [
+          { from: 'ext', to: 'mcp', label: 'JSON-RPC' },
+          { from: 'mcp', to: 'brg', label: 'HTTP' },
+          { from: 'brg', to: 'ui', label: 'SSE', tone: 'success' },
+        ],
+      },
+      {
+        id: 'guide-setup-tabs',
+        type: 'tabs',
+        title: '에이전트별 1분 연결 방법',
+        defaultTabId: 'tab-claude',
+        tabs: [
+          {
+            id: 'tab-claude',
+            label: 'Claude Code',
+            badge: 'MCP',
+            summary: '터미널에서 아래 명령으로 MCP 설정 명령과 .mcp.json 스니펫을 바로 출력할 수 있습니다.',
+            items: [
+              'egdesk_canvas_context로 현재 열린 Desk 카드를 파악합니다.',
+              'egdesk_present_brief / egdesk_update_brief로 실시간 시각 설명을 보냅니다.',
+            ],
+            code: {
+              language: 'bash',
+              filename: 'claude-code-setup.sh',
+              content: `node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent claude-code --skill${portArg}`,
+            },
+          },
+          {
+            id: 'tab-agy',
+            label: 'Antigravity',
+            badge: 'MCP + Skill',
+            summary: 'Antigravity mcp_config.json 항목과 전용 SKILL.md를 안전하게 미리 보고 설치할 수 있습니다.',
+            items: [
+              '기본값은 --dry-run이며, --apply --out <경로>를 명시할 때만 파일을 기록합니다.',
+              '정본 스킬 문서: apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md',
+            ],
+            code: {
+              language: 'bash',
+              filename: 'antigravity-setup.sh',
+              content: `node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent antigravity --skill${portArg}`,
+            },
+          },
+          {
+            id: 'tab-http',
+            label: 'CLI / HTTP',
+            badge: '즉시 테스트',
+            summary: 'MCP 없이도 CLI나 curl로 구조화된 JSON 또는 Markdown을 바로 보낼 수 있습니다.',
+            items: [
+              'Markdown만 보내도 KPI 지표, 차트, Before/After 비교, 타임라인으로 자동 디자인됩니다.',
+            ],
+            code: {
+              language: 'bash',
+              filename: 'quick-test.sh',
+              content: `node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --template architecture-explainer --pin${portArg}`,
+            },
+          },
+        ],
+      },
+      {
+        id: 'guide-tip',
+        type: 'callout',
+        tone: 'tip',
+        title: '대화 중에도 바로 변환할 수 있습니다',
+        body: 'EG-Desk 채팅 답변의 ⋯ 메뉴에서 [브리프로 보기]를 누르거나, 기억 지도의 [브리프로 요약] 버튼을 누르면 즉시 이 패널에 시각 브리프가 열립니다.',
+      },
+    ],
+  }, { now, assignId: false });
+
+  return checked.brief;
+}
