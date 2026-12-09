@@ -24,6 +24,61 @@ export function createOntologyZone(deps) {
     });
   }
   // agent-records:end
+  const ENTITY_FRAME_PROMOTE_EVENT = ['egdesk', 'ontology', 'promote', 'frame'].join('-');
+  const ENTITY_FRAME_PROMOTE_COPY = Object.freeze({
+    label: '캔버스에 묶기',
+    hint: '이 주제를 캔버스 엔티티 프레임으로 묶어 카드를 함께 정리합니다',
+  });
+  function buildPromoteFrameDetail(hvm) {
+    const topic = hvm?.focusedTopic;
+    if (!topic || !topic.id) return null;
+    const topicMeta = (Array.isArray(hvm?.topics) ? hvm.topics : []).find((t) => t?.id === topic.id) || null;
+    const slices = Array.isArray(topic.slices) ? topic.slices : [];
+    const orderedSlices = [
+      ...slices.filter((s) => s?.slice === 'present'),
+      ...slices.filter((s) => s?.slice !== 'present'),
+    ];
+    let computedCount = 0;
+    const snippets = [];
+    for (const sl of orderedSlices) {
+      for (const entry of Array.isArray(sl?.entries) ? sl.entries : []) {
+        if (!entry || entry.superseded) continue;
+        computedCount += 1;
+        if (snippets.length < 3) {
+          const part = String(entry.title || entry.bodyText || entry.note || '').replace(/\s+/g, ' ').trim();
+          if (part) snippets.push(part);
+        }
+      }
+    }
+    const factCount = Number.isFinite(topicMeta?.activeFactCount) ? topicMeta.activeFactCount : computedCount;
+    const rawSummary = snippets.join(' · ');
+    const summary = rawSummary.length > 140 ? `${rawSummary.slice(0, 139)}…` : rawSummary;
+    return {
+      subjectId: String(topic.id),
+      label: String(topic.label || topic.id),
+      factCount,
+      summary,
+    };
+  }
+  function dispatchPromoteFrameEvent(detail, targets, callback) {
+    if (!detail) return false;
+    if (typeof callback === 'function') {
+      try { callback(detail); } catch { /* caller callback isolation */ }
+    }
+    for (const target of targets) {
+      if (!target || typeof target.dispatchEvent !== 'function') continue;
+      try {
+        const CustomEventCtor = target.ownerDocument?.defaultView?.CustomEvent
+          || (typeof CustomEvent === 'function' ? CustomEvent : null);
+        const evt = CustomEventCtor
+          ? new CustomEventCtor(ENTITY_FRAME_PROMOTE_EVENT, { bubbles: true, cancelable: true, detail })
+          : { type: ENTITY_FRAME_PROMOTE_EVENT, bubbles: true, cancelable: true, detail };
+        target.dispatchEvent(evt);
+        return true;
+      } catch { /* fallback to next target */ }
+    }
+    return typeof callback === 'function';
+  }
   // EGD-DESIGN-V9-CONFLICTVIS-JS-BEGIN
   // Lane CONFLICTVIS (philosophy P17: the result is shown, not explained; lane ONTOCONFLICT writes the marks, flag EGDESK_MEMBRAIN_CONFLICT). A fact the graph says was replaced
   // (supersededBy) is drawn faded behind the one that replaced it; two facts joined by a 'contradicts' edge are drawn side by side with a dashed line between them. The marks
@@ -2178,7 +2233,24 @@ export function createOntologyZone(deps) {
               },
             }, A.briefSummary)
             : null;
-          const topicActions = [copySummaryBtn, briefBtn].filter(Boolean);
+          const promoteFrameHandler = typeof onPromoteEntityFrame === 'function'
+            ? onPromoteEntityFrame
+            : (typeof recordLinks?.promoteEntityFrame === 'function' ? recordLinks.promoteEntityFrame : null);
+          const promoteFrameBtn = hvm.focusedTopic?.id
+            ? el('button', {
+              type: 'button',
+              class: 'egd-ontology-human-promote-frame egd-ontology-human-ghost-btn',
+              title: ENTITY_FRAME_PROMOTE_COPY.hint,
+              data: { testid: 'ontology-promote-frame', subjectId: hvm.focusedTopic.id },
+              onclick: (ev) => {
+                ev?.stopPropagation?.();
+                const detail = buildPromoteFrameDetail(hvm);
+                if (!detail) return;
+                dispatchPromoteFrameEvent(detail, [ev?.currentTarget || promoteFrameBtn, stage, humanCard], promoteFrameHandler);
+              },
+            }, ENTITY_FRAME_PROMOTE_COPY.label)
+            : null;
+          const topicActions = [copySummaryBtn, briefBtn, promoteFrameBtn].filter(Boolean);
           mainChildren.push(
             el('div', { class: 'egd-ontology-human-topic-head' },
               el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-human-topic-title' } }, ...hlText(hvm.focusedTopic.label)),
@@ -3263,6 +3335,7 @@ export function createOntologyZone(deps) {
     focusCanvasCard,
     focusOpenSourceCard,
     onOpenVisualBrief,
+    onPromoteEntityFrame,
     ontologyRecordLinks,
     raiseCardZ,
     resolveCanvasCardPlacement,

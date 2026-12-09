@@ -1,0 +1,1113 @@
+// EGDeskEntityFrames: pure spatial model + DOM frame controller for live
+// Ontology-on-Canvas Entity Group Frames (e.g. a subject frame wrapping live
+// Browser/File/Terminal cards, drag-to-bind by card center hit-test, group
+// movement, semantic tile collapse/expand, and JSON persistence snapshots).
+// Pure ES module: cross-realm safe (no built-in instanceof checks, no DOM
+// globals required for pure math/store helpers).
+
+export const ENTITY_FRAME_STORAGE_VERSION = 1;
+export const ENTITY_FRAME_EVENT_PROMOTE = ['egdesk', 'ontology', 'promote', 'frame'].join('-');
+export const ENTITY_FRAME_EVENT_SYNC = ['egdesk', 'entity', 'frame', 'sync'].join('-');
+
+export const ENTITY_FRAME_DEFAULT_PAD = Object.freeze({
+  padX: 24,
+  padTop: 44,
+  padBottom: 24,
+});
+
+export const ENTITY_FRAME_DEFAULT_EMPTY_SIZE = Object.freeze({
+  width: 320,
+  height: 180,
+});
+
+export const ENTITY_FRAME_COLLAPSED_SIZE = Object.freeze({
+  width: 240,
+  height: 84,
+});
+
+export const ENTITY_FRAME_COPY = Object.freeze({
+  promoteButton: '캔버스에 묶기',
+  promoteHint: '이 주제를 캔버스 엔티티 프레임으로 묶어 카드를 함께 정리합니다',
+  cardCountBadge: (count) => `${Math.max(0, Math.floor(Number(count) || 0))}개 카드`,
+  factCountBadge: (count) => `사실 ${Math.max(0, Math.floor(Number(count) || 0))}건`,
+  collapseLabel: '접기',
+  expandLabel: '펼치기',
+  emptyHint: '카드를 끌어다 놓아 묶기',
+  untitled: '이름 없는 주제',
+});
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function finiteNumber(value, fallback) {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function nonNegativeInt(value, fallback = 0) {
+  const num = Math.floor(Number(value));
+  return Number.isFinite(num) && num >= 0 ? num : fallback;
+}
+
+function cleanString(value, fallback = '') {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return trimmed || fallback;
+}
+
+function slugifyId(raw) {
+  const safe = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9가-힣_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return safe || 'entity';
+}
+
+function uniqueStringIds(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    const id = cleanString(String(raw ?? ''));
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+/**
+ * Normalizes a rect in { x, y, width, height }, { left, top, width, height },
+ * or { left, top, right, bottom } form into a plain { x, y, width, height } rect.
+ */
+export function normalizeEntityRect(value) {
+  if (!isPlainObject(value)) return null;
+  let x;
+  let y;
+  let width;
+  let height;
+  if (
+    Number.isFinite(Number(value.x))
+    && Number.isFinite(Number(value.y))
+    && Number.isFinite(Number(value.width))
+    && Number.isFinite(Number(value.height))
+  ) {
+    x = Number(value.x);
+    y = Number(value.y);
+    width = Number(value.width);
+    height = Number(value.height);
+  } else if (
+    Number.isFinite(Number(value.left))
+    && Number.isFinite(Number(value.top))
+    && Number.isFinite(Number(value.width))
+    && Number.isFinite(Number(value.height))
+  ) {
+    x = Number(value.left);
+    y = Number(value.top);
+    width = Number(value.width);
+    height = Number(value.height);
+  } else if (
+    Number.isFinite(Number(value.left))
+    && Number.isFinite(Number(value.top))
+    && Number.isFinite(Number(value.right))
+    && Number.isFinite(Number(value.bottom))
+  ) {
+    x = Number(value.left);
+    y = Number(value.top);
+    width = Number(value.right) - Number(value.left);
+    height = Number(value.bottom) - Number(value.top);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(y) || width < 0 || height < 0) return null;
+  return { x, y, width, height };
+}
+
+/**
+ * Computes the padded bounding rect around one or more card rects.
+ * Accepts an array of rects or a Map / plain dictionary of { [cardId]: rect }.
+ */
+export function computeEntityFrameBounds(
+  cardRects,
+  {
+    padX = ENTITY_FRAME_DEFAULT_PAD.padX,
+    padTop = ENTITY_FRAME_DEFAULT_PAD.padTop,
+    padBottom = ENTITY_FRAME_DEFAULT_PAD.padBottom,
+    minWidth = 0,
+    minHeight = 0,
+    fallbackRect = null,
+  } = {},
+) {
+  const rawList = [];
+  if (Array.isArray(cardRects)) {
+    rawList.push(...cardRects);
+  } else if (cardRects && typeof cardRects.values === 'function') {
+    for (const val of cardRects.values()) rawList.push(val);
+  } else if (isPlainObject(cardRects)) {
+    for (const val of Object.values(cardRects)) rawList.push(val);
+  }
+
+  const rects = rawList.map(normalizeEntityRect).filter(Boolean);
+  if (!rects.length) {
+    return normalizeEntityRect(fallbackRect);
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  for (const r of rects) {
+    if (r.x < minX) minX = r.x;
+    if (r.y < minY) minY = r.y;
+    if (r.x + r.width > maxX) maxX = r.x + r.width;
+    if (r.y + r.height > maxY) maxY = r.y + r.height;
+  }
+
+  const px = Math.max(0, finiteNumber(padX, ENTITY_FRAME_DEFAULT_PAD.padX));
+  const pt = Math.max(0, finiteNumber(padTop, ENTITY_FRAME_DEFAULT_PAD.padTop));
+  const pb = Math.max(0, finiteNumber(padBottom, ENTITY_FRAME_DEFAULT_PAD.padBottom));
+  const mw = Math.max(0, finiteNumber(minWidth, 0));
+  const mh = Math.max(0, finiteNumber(minHeight, 0));
+
+  return {
+    x: minX - px,
+    y: minY - pt,
+    width: Math.max(mw, (maxX - minX) + px * 2),
+    height: Math.max(mh, (maxY - minY) + pt + pb),
+  };
+}
+
+/**
+ * Returns the center point { x, y } of a world rect, or null if invalid.
+ */
+export function rectCenter(rect) {
+  const normalized = normalizeEntityRect(rect);
+  if (!normalized) return null;
+  return {
+    x: normalized.x + normalized.width / 2,
+    y: normalized.y + normalized.height / 2,
+  };
+}
+
+/**
+ * Returns true if a point { x, y } lies inside rect (expanded by optional margin).
+ */
+export function isPointInsideRect(point, rect, margin = 0) {
+  if (!isPlainObject(point)) return false;
+  const px = Number(point.x);
+  const py = Number(point.y);
+  const normalized = normalizeEntityRect(rect);
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !normalized) return false;
+  const m = finiteNumber(margin, 0);
+  return (
+    px >= normalized.x - m
+    && px <= normalized.x + normalized.width + m
+    && py >= normalized.y - m
+    && py <= normalized.y + normalized.height + m
+  );
+}
+
+/**
+ * Returns the displayed world rect of a frame: anchored at top-left (bounds.x, bounds.y)
+ * using collapsedSize when collapsed, or full bounds when expanded.
+ */
+export function resolveEntityFrameDisplayRect(frame) {
+  if (!isPlainObject(frame)) return null;
+  const bounds = normalizeEntityRect(frame.bounds);
+  if (!bounds) return null;
+  if (frame.collapsed === true) {
+    const cw = Math.max(120, finiteNumber(frame.collapsedSize?.width, ENTITY_FRAME_COLLAPSED_SIZE.width));
+    const ch = Math.max(48, finiteNumber(frame.collapsedSize?.height, ENTITY_FRAME_COLLAPSED_SIZE.height));
+    return { x: bounds.x, y: bounds.y, width: cw, height: ch };
+  }
+  return { ...bounds };
+}
+
+/**
+ * Hit-tests a dragged card's center against a list of frames.
+ * When multiple frames overlap the center, returns the smallest-area (innermost) frame.
+ */
+export function hitTestEntityFrameForCard(frames, cardRect, { excludeCollapsed = false, margin = 0 } = {}) {
+  const center = rectCenter(cardRect);
+  if (!center) return null;
+  const list = Array.isArray(frames) ? frames : [];
+  let best = null;
+  let bestArea = Infinity;
+
+  for (const frame of list) {
+    if (!isPlainObject(frame) || !cleanString(frame.frameId)) continue;
+    if (excludeCollapsed === true && frame.collapsed === true) continue;
+    const displayRect = resolveEntityFrameDisplayRect(frame);
+    if (!displayRect) continue;
+    if (!isPointInsideRect(center, displayRect, margin)) continue;
+    const area = displayRect.width * displayRect.height;
+    if (area < bestArea || (area === bestArea && (frame.updatedAt || 0) >= (best?.updatedAt || 0))) {
+      best = frame;
+      bestArea = area;
+    }
+  }
+
+  if (!best) return null;
+  return {
+    frame: best,
+    frameId: best.frameId,
+    subjectId: best.subjectId,
+    center,
+  };
+}
+
+function cloneFrame(frame) {
+  if (!frame) return null;
+  return {
+    frameId: frame.frameId,
+    subjectId: frame.subjectId,
+    label: frame.label,
+    cardIds: frame.cardIds.slice(),
+    factCount: frame.factCount,
+    factSummary: frame.factSummary,
+    bounds: { ...frame.bounds },
+    collapsed: frame.collapsed === true,
+    collapsedSize: { ...frame.collapsedSize },
+    colorTone: frame.colorTone,
+    createdAt: frame.createdAt,
+    updatedAt: frame.updatedAt,
+  };
+}
+
+function lookupCardRect(cardId, cardRects, getCardRect) {
+  if (cardRects) {
+    if (typeof cardRects.get === 'function') {
+      const hit = normalizeEntityRect(cardRects.get(cardId));
+      if (hit) return hit;
+    } else if (isPlainObject(cardRects) && Object.hasOwn(cardRects, cardId)) {
+      const hit = normalizeEntityRect(cardRects[cardId]);
+      if (hit) return hit;
+    }
+  }
+  if (typeof getCardRect === 'function') {
+    const hit = normalizeEntityRect(getCardRect(cardId));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Pure spatial state store for live Canvas Entity Frames.
+ * Enforces single-frame ownership per card, lossless bounds preservation on
+ * collapse, group movement of bound cards, and versioned JSON snapshots.
+ */
+export function createEntityFrameStore(options = {}) {
+  const getCardRect = typeof options.getCardRect === 'function' ? options.getCardRect : null;
+  const setCardPosition = typeof options.setCardPosition === 'function' ? options.setCardPosition : null;
+  const onChange = typeof options.onChange === 'function' ? options.onChange : null;
+  const now = typeof options.now === 'function' ? options.now : () => Date.now();
+  const pad = {
+    padX: Math.max(0, finiteNumber(options.pad?.padX, ENTITY_FRAME_DEFAULT_PAD.padX)),
+    padTop: Math.max(0, finiteNumber(options.pad?.padTop, ENTITY_FRAME_DEFAULT_PAD.padTop)),
+    padBottom: Math.max(0, finiteNumber(options.pad?.padBottom, ENTITY_FRAME_DEFAULT_PAD.padBottom)),
+  };
+  const emptySize = {
+    width: Math.max(160, finiteNumber(options.emptySize?.width, ENTITY_FRAME_DEFAULT_EMPTY_SIZE.width)),
+    height: Math.max(100, finiteNumber(options.emptySize?.height, ENTITY_FRAME_DEFAULT_EMPTY_SIZE.height)),
+  };
+  const defaultCollapsedSize = {
+    width: Math.max(140, finiteNumber(options.collapsedSize?.width, ENTITY_FRAME_COLLAPSED_SIZE.width)),
+    height: Math.max(56, finiteNumber(options.collapsedSize?.height, ENTITY_FRAME_COLLAPSED_SIZE.height)),
+  };
+
+  const frames = new Map();
+  let seq = 0;
+
+  const emit = (detail) => {
+    if (!onChange) return;
+    try {
+      onChange(detail);
+    } catch {
+      /* listener isolation */
+    }
+  };
+
+  const findInternalBySubject = (subjectId) => {
+    const clean = cleanString(subjectId);
+    if (!clean) return null;
+    for (const frame of frames.values()) {
+      if (frame.subjectId === clean) return frame;
+    }
+    return null;
+  };
+
+  const findInternalForCard = (cardId) => {
+    const clean = cleanString(cardId);
+    if (!clean) return null;
+    for (const frame of frames.values()) {
+      if (frame.cardIds.includes(clean)) return frame;
+    }
+    return null;
+  };
+
+  const nextFrameId = (subjectId, explicitFrameId) => {
+    const explicit = cleanString(explicitFrameId);
+    if (explicit) return explicit;
+    const base = `eframe:${slugifyId(subjectId)}`;
+    if (!frames.has(base)) return base;
+    seq += 1;
+    let candidate = `${base}-${seq}`;
+    while (frames.has(candidate)) {
+      seq += 1;
+      candidate = `${base}-${seq}`;
+    }
+    return candidate;
+  };
+
+  const collectRectsForFrame = (frame, cardRects, extraCardId = null, extraCardRect = null) => {
+    const out = [];
+    for (const cid of frame.cardIds) {
+      let rect = null;
+      if (extraCardId && cid === extraCardId && extraCardRect) {
+        rect = normalizeEntityRect(extraCardRect);
+      }
+      if (!rect) rect = lookupCardRect(cid, cardRects, getCardRect);
+      if (rect) out.push(rect);
+    }
+    return out;
+  };
+
+  const detachCardFromOtherFrames = (cardId, keepFrameId, cardRects) => {
+    let previousFrameId = null;
+    for (const other of frames.values()) {
+      if (other.frameId === keepFrameId) continue;
+      const idx = other.cardIds.indexOf(cardId);
+      if (idx < 0) continue;
+      other.cardIds.splice(idx, 1);
+      previousFrameId = other.frameId;
+      const remainingRects = collectRectsForFrame(other, cardRects);
+      if (remainingRects.length) {
+        other.bounds = computeEntityFrameBounds(remainingRects, pad);
+      }
+      other.updatedAt = now();
+    }
+    return previousFrameId;
+  };
+
+  const promoteSubjectToFrame = ({
+    subjectId,
+    label,
+    cardIds = [],
+    factCount,
+    factSummary,
+    cardRects = null,
+    origin = null,
+    bounds = null,
+    frameId = null,
+    colorTone = null,
+  } = {}) => {
+    const cleanSubject = cleanString(subjectId);
+    const cleanLabel = cleanString(label) || cleanSubject || ENTITY_FRAME_COPY.untitled;
+    const normalizedSubject = cleanSubject || `subject:${slugifyId(cleanLabel)}`;
+    const cleanCards = uniqueStringIds(cardIds);
+    const ts = now();
+
+    const existing = cleanString(frameId)
+      ? frames.get(cleanString(frameId)) || findInternalBySubject(normalizedSubject)
+      : findInternalBySubject(normalizedSubject);
+
+    if (existing) {
+      existing.label = cleanLabel;
+      if (factCount !== undefined) existing.factCount = nonNegativeInt(factCount, existing.factCount);
+      if (typeof factSummary === 'string') existing.factSummary = factSummary.trim();
+      if (colorTone !== undefined && colorTone !== null) existing.colorTone = cleanString(colorTone, null);
+      for (const cid of cleanCards) {
+        detachCardFromOtherFrames(cid, existing.frameId, cardRects);
+        if (!existing.cardIds.includes(cid)) existing.cardIds.push(cid);
+      }
+      const rects = collectRectsForFrame(existing, cardRects);
+      if (rects.length) {
+        existing.bounds = computeEntityFrameBounds(rects, pad);
+      } else if (normalizeEntityRect(bounds)) {
+        existing.bounds = normalizeEntityRect(bounds);
+      }
+      existing.updatedAt = ts;
+      const snapshot = cloneFrame(existing);
+      emit({ type: 'promote', created: false, frameId: existing.frameId, subjectId: existing.subjectId, frame: snapshot });
+      return { frame: snapshot, created: false };
+    }
+
+    const id = nextFrameId(normalizedSubject, frameId);
+    for (const cid of cleanCards) {
+      detachCardFromOtherFrames(cid, id, cardRects);
+    }
+
+    const initialRects = [];
+    for (const cid of cleanCards) {
+      const r = lookupCardRect(cid, cardRects, getCardRect);
+      if (r) initialRects.push(r);
+    }
+    const explicitBounds = normalizeEntityRect(bounds);
+    const defaultOriginX = finiteNumber(origin?.x, 120);
+    const defaultOriginY = finiteNumber(origin?.y, 120);
+    const fallback = explicitBounds || {
+      x: defaultOriginX,
+      y: defaultOriginY,
+      width: emptySize.width,
+      height: emptySize.height,
+    };
+    const computedBounds = initialRects.length
+      ? computeEntityFrameBounds(initialRects, { ...pad, fallbackRect: fallback })
+      : fallback;
+
+    const record = {
+      frameId: id,
+      subjectId: normalizedSubject,
+      label: cleanLabel,
+      cardIds: cleanCards.slice(),
+      factCount: nonNegativeInt(factCount, 0),
+      factSummary: typeof factSummary === 'string' ? factSummary.trim() : '',
+      bounds: computedBounds,
+      collapsed: false,
+      collapsedSize: { ...defaultCollapsedSize },
+      colorTone: cleanString(colorTone, null),
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    frames.set(id, record);
+    const snapshot = cloneFrame(record);
+    emit({ type: 'promote', created: true, frameId: id, subjectId: record.subjectId, frame: snapshot });
+    return { frame: snapshot, created: true };
+  };
+
+  const bindCardToFrame = (
+    frameId,
+    cardId,
+    { cardRect = null, cardRects = null, requireHitTest = false, margin = 0 } = {},
+  ) => {
+    const frame = frames.get(cleanString(frameId));
+    const cleanCard = cleanString(cardId);
+    if (!frame || !cleanCard) {
+      return { bound: false, reason: !frame ? 'frame-not-found' : 'invalid-card-id', frame: null };
+    }
+
+    const resolvedRect = normalizeEntityRect(cardRect) || lookupCardRect(cleanCard, cardRects, getCardRect);
+    if (requireHitTest === true) {
+      const center = rectCenter(resolvedRect);
+      const targetRect = resolveEntityFrameDisplayRect(frame);
+      if (!center || !targetRect || !isPointInsideRect(center, targetRect, margin)) {
+        return { bound: false, reason: 'outside-frame', frame: cloneFrame(frame) };
+      }
+    }
+
+    const previousFrameId = detachCardFromOtherFrames(cleanCard, frame.frameId, cardRects);
+    const alreadyBound = frame.cardIds.includes(cleanCard);
+    if (!alreadyBound) frame.cardIds.push(cleanCard);
+
+    const rects = collectRectsForFrame(frame, cardRects, cleanCard, resolvedRect);
+    if (rects.length) {
+      frame.bounds = computeEntityFrameBounds(rects, pad);
+    }
+    frame.updatedAt = now();
+
+    const snapshot = cloneFrame(frame);
+    emit({
+      type: 'bind',
+      frameId: frame.frameId,
+      subjectId: frame.subjectId,
+      cardId: cleanCard,
+      previousFrameId,
+      alreadyBound,
+      frame: snapshot,
+    });
+    return { bound: true, previousFrameId, alreadyBound, frame: snapshot };
+  };
+
+  const unbindCardFromFrame = (frameId, cardId, { cardRects = null } = {}) => {
+    const cleanCard = cleanString(cardId);
+    const frame = cleanString(frameId) ? frames.get(cleanString(frameId)) : findInternalForCard(cleanCard);
+    if (!frame || !cleanCard) {
+      return { unbound: false, reason: !frame ? 'frame-not-found' : 'invalid-card-id', frame: null };
+    }
+    const idx = frame.cardIds.indexOf(cleanCard);
+    if (idx < 0) {
+      return { unbound: false, reason: 'card-not-bound', frame: cloneFrame(frame) };
+    }
+    frame.cardIds.splice(idx, 1);
+    const rects = collectRectsForFrame(frame, cardRects);
+    if (rects.length) {
+      frame.bounds = computeEntityFrameBounds(rects, pad);
+    } else {
+      frame.bounds = {
+        x: frame.bounds.x,
+        y: frame.bounds.y,
+        width: Math.max(emptySize.width, Math.min(frame.bounds.width, emptySize.width)),
+        height: Math.max(emptySize.height, Math.min(frame.bounds.height, emptySize.height)),
+      };
+    }
+    frame.updatedAt = now();
+    const snapshot = cloneFrame(frame);
+    emit({
+      type: 'unbind',
+      frameId: frame.frameId,
+      subjectId: frame.subjectId,
+      cardId: cleanCard,
+      frame: snapshot,
+    });
+    return { unbound: true, frame: snapshot };
+  };
+
+  const bindCardByDrop = (
+    cardId,
+    cardRect,
+    { cardRects = null, margin = 0, excludeCollapsed = false, autoUnbindOutside = false } = {},
+  ) => {
+    const cleanCard = cleanString(cardId);
+    if (!cleanCard) return { action: 'none', frameId: null, frame: null };
+    const hit = hitTestEntityFrameForCard(Array.from(frames.values()), cardRect, { excludeCollapsed, margin });
+    if (hit) {
+      const res = bindCardToFrame(hit.frameId, cleanCard, { cardRect, cardRects });
+      return {
+        action: res.bound ? 'bound' : 'none',
+        frameId: hit.frameId,
+        previousFrameId: res.previousFrameId || null,
+        frame: res.frame,
+      };
+    }
+    const existingOwner = findInternalForCard(cleanCard);
+    if (autoUnbindOutside === true && existingOwner) {
+      const prevId = existingOwner.frameId;
+      const res = unbindCardFromFrame(prevId, cleanCard, { cardRects });
+      return {
+        action: res.unbound ? 'unbound' : 'none',
+        frameId: null,
+        previousFrameId: prevId,
+        frame: res.frame,
+      };
+    }
+    return {
+      action: 'none',
+      frameId: existingOwner ? existingOwner.frameId : null,
+      frame: existingOwner ? cloneFrame(existingOwner) : null,
+    };
+  };
+
+  const moveFrameWithCards = (frameId, dx, dy, { cardRects = null } = {}) => {
+    const frame = frames.get(cleanString(frameId));
+    const deltaX = Number(dx);
+    const deltaY = Number(dy);
+    if (!frame || !Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
+      return { moved: false, frame: frame ? cloneFrame(frame) : null, dx: 0, dy: 0, movedCards: [] };
+    }
+    if (deltaX === 0 && deltaY === 0) {
+      return { moved: false, frame: cloneFrame(frame), dx: 0, dy: 0, movedCards: [] };
+    }
+
+    frame.bounds = {
+      ...frame.bounds,
+      x: frame.bounds.x + deltaX,
+      y: frame.bounds.y + deltaY,
+    };
+    const movedCards = [];
+    for (const cid of frame.cardIds) {
+      const rect = lookupCardRect(cid, cardRects, getCardRect);
+      const nextX = rect ? rect.x + deltaX : null;
+      const nextY = rect ? rect.y + deltaY : null;
+      movedCards.push({ cardId: cid, dx: deltaX, dy: deltaY, x: nextX, y: nextY });
+      if (setCardPosition) {
+        try {
+          setCardPosition(cid, nextX, nextY, deltaX, deltaY);
+        } catch {
+          /* caller position setter isolation */
+        }
+      }
+    }
+    frame.updatedAt = now();
+    const snapshot = cloneFrame(frame);
+    emit({
+      type: 'move',
+      frameId: frame.frameId,
+      subjectId: frame.subjectId,
+      dx: deltaX,
+      dy: deltaY,
+      cardIds: snapshot.cardIds,
+      movedCards,
+      frame: snapshot,
+    });
+    return { moved: true, frame: snapshot, dx: deltaX, dy: deltaY, movedCards };
+  };
+
+  const toggleFrameCollapsed = (frameId, forceCollapsed = undefined) => {
+    const frame = frames.get(cleanString(frameId));
+    if (!frame) {
+      return { toggled: false, collapsed: false, frame: null, displayRect: null, hiddenCardIds: [], revealedCardIds: [] };
+    }
+    const nextCollapsed = typeof forceCollapsed === 'boolean' ? forceCollapsed : !frame.collapsed;
+    const changed = frame.collapsed !== nextCollapsed;
+    frame.collapsed = nextCollapsed;
+    if (changed) frame.updatedAt = now();
+    const snapshot = cloneFrame(frame);
+    const displayRect = resolveEntityFrameDisplayRect(snapshot);
+    const hiddenCardIds = nextCollapsed ? snapshot.cardIds.slice() : [];
+    const revealedCardIds = nextCollapsed ? [] : snapshot.cardIds.slice();
+    if (changed) {
+      emit({
+        type: 'collapse',
+        frameId: frame.frameId,
+        subjectId: frame.subjectId,
+        collapsed: nextCollapsed,
+        cardIds: snapshot.cardIds,
+        hiddenCardIds,
+        revealedCardIds,
+        displayRect,
+        frame: snapshot,
+      });
+    }
+    return {
+      toggled: changed,
+      collapsed: nextCollapsed,
+      frame: snapshot,
+      displayRect,
+      hiddenCardIds,
+      revealedCardIds,
+    };
+  };
+
+  const recomputeFrameBounds = (frameId, cardRects = null) => {
+    const frame = frames.get(cleanString(frameId));
+    if (!frame) return null;
+    const rects = collectRectsForFrame(frame, cardRects);
+    if (!rects.length) return cloneFrame(frame);
+    const next = computeEntityFrameBounds(rects, pad);
+    const changed = (
+      next.x !== frame.bounds.x
+      || next.y !== frame.bounds.y
+      || next.width !== frame.bounds.width
+      || next.height !== frame.bounds.height
+    );
+    if (changed) {
+      frame.bounds = next;
+      frame.updatedAt = now();
+      emit({ type: 'bounds', frameId: frame.frameId, subjectId: frame.subjectId, frame: cloneFrame(frame) });
+    }
+    return cloneFrame(frame);
+  };
+
+  const updateFrameMetadata = (frameId, { label, factCount, factSummary, colorTone } = {}) => {
+    const frame = frames.get(cleanString(frameId));
+    if (!frame) return null;
+    let changed = false;
+    const cleanLbl = cleanString(label);
+    if (cleanLbl && cleanLbl !== frame.label) {
+      frame.label = cleanLbl;
+      changed = true;
+    }
+    if (factCount !== undefined) {
+      const nextCount = nonNegativeInt(factCount, frame.factCount);
+      if (nextCount !== frame.factCount) {
+        frame.factCount = nextCount;
+        changed = true;
+      }
+    }
+    if (typeof factSummary === 'string') {
+      const nextSummary = factSummary.trim();
+      if (nextSummary !== frame.factSummary) {
+        frame.factSummary = nextSummary;
+        changed = true;
+      }
+    }
+    if (colorTone !== undefined) {
+      const nextTone = cleanString(colorTone, null);
+      if (nextTone !== frame.colorTone) {
+        frame.colorTone = nextTone;
+        changed = true;
+      }
+    }
+    if (changed) {
+      frame.updatedAt = now();
+      emit({ type: 'metadata', frameId: frame.frameId, subjectId: frame.subjectId, frame: cloneFrame(frame) });
+    }
+    return cloneFrame(frame);
+  };
+
+  const removeFrame = (frameId) => {
+    const id = cleanString(frameId);
+    const existing = frames.get(id);
+    if (!existing) return { removed: false, frame: null };
+    frames.delete(id);
+    const snapshot = cloneFrame(existing);
+    emit({ type: 'remove', frameId: id, subjectId: existing.subjectId, frame: snapshot });
+    return { removed: true, frame: snapshot };
+  };
+
+  const serialize = () => ({
+    version: ENTITY_FRAME_STORAGE_VERSION,
+    frames: Array.from(frames.values()).map(cloneFrame),
+  });
+
+  const hydrate = (input) => {
+    let parsed = input;
+    if (typeof input === 'string') {
+      try {
+        parsed = JSON.parse(input);
+      } catch {
+        return { ok: false, reason: 'invalid-json', count: frames.size, frames: listFrames() };
+      }
+    }
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.frames)) {
+      return { ok: false, reason: 'invalid-snapshot', count: frames.size, frames: listFrames() };
+    }
+    frames.clear();
+    const ownedCards = new Set();
+    const ts = now();
+
+    for (const raw of parsed.frames) {
+      if (!isPlainObject(raw)) continue;
+      const subjectId = cleanString(raw.subjectId);
+      const label = cleanString(raw.label) || subjectId || ENTITY_FRAME_COPY.untitled;
+      const normalizedSubject = subjectId || `subject:${slugifyId(label)}`;
+      const id = nextFrameId(normalizedSubject, raw.frameId);
+      const cardIds = uniqueStringIds(raw.cardIds).filter((cid) => {
+        if (ownedCards.has(cid)) return false;
+        ownedCards.add(cid);
+        return true;
+      });
+      const bounds = normalizeEntityRect(raw.bounds) || {
+        x: 120,
+        y: 120,
+        width: emptySize.width,
+        height: emptySize.height,
+      };
+      const collapsedSize = {
+        width: Math.max(120, finiteNumber(raw.collapsedSize?.width, defaultCollapsedSize.width)),
+        height: Math.max(48, finiteNumber(raw.collapsedSize?.height, defaultCollapsedSize.height)),
+      };
+      frames.set(id, {
+        frameId: id,
+        subjectId: normalizedSubject,
+        label,
+        cardIds,
+        factCount: nonNegativeInt(raw.factCount, 0),
+        factSummary: typeof raw.factSummary === 'string' ? raw.factSummary.trim() : '',
+        bounds,
+        collapsed: raw.collapsed === true,
+        collapsedSize,
+        colorTone: cleanString(raw.colorTone, null),
+        createdAt: finiteNumber(raw.createdAt, ts),
+        updatedAt: finiteNumber(raw.updatedAt, ts),
+      });
+    }
+
+    const list = listFrames();
+    emit({ type: 'hydrate', count: list.length, frames: list });
+    return { ok: true, count: list.length, frames: list };
+  };
+
+  const buildOntologySyncPayload = (frameId) => {
+    const frame = frames.get(cleanString(frameId));
+    if (!frame) return null;
+    return {
+      kind: 'entity_frame_sync',
+      version: ENTITY_FRAME_STORAGE_VERSION,
+      frameId: frame.frameId,
+      subjectId: frame.subjectId,
+      label: frame.label,
+      boundCardIds: frame.cardIds.slice(),
+      factCount: frame.factCount,
+      collapsed: frame.collapsed === true,
+      bounds: { ...frame.bounds },
+      updatedAt: frame.updatedAt,
+    };
+  };
+
+  const getFrame = (frameId) => cloneFrame(frames.get(cleanString(frameId)) || null);
+  const getFrameBySubject = (subjectId) => cloneFrame(findInternalBySubject(subjectId));
+  const getFrameForCard = (cardId) => cloneFrame(findInternalForCard(cardId));
+  const listFrames = () => Array.from(frames.values()).map(cloneFrame);
+
+  return {
+    promoteSubjectToFrame,
+    bindCardToFrame,
+    bindCardByDrop,
+    unbindCardFromFrame,
+    moveFrameWithCards,
+    toggleFrameCollapsed,
+    recomputeFrameBounds,
+    updateFrameMetadata,
+    removeFrame,
+    getFrame,
+    getFrameBySubject,
+    getFrameForCard,
+    listFrames,
+    serialize,
+    hydrate,
+    buildOntologySyncPayload,
+  };
+}
+
+/**
+ * DOM controller managing live `div.egd-entity-frame` nodes on the canvas layer.
+ * Keeps DOM synchronized with store state, handles collapse/expand toggles,
+ * drop-target hover feedback, and pointer-based frame+cards group dragging.
+ */
+export function createEntityFrameController(doc, options = {}) {
+  const store = options.store || createEntityFrameStore(options);
+  const container = options.container || null;
+  const onToggleCollapse = typeof options.onToggleCollapse === 'function' ? options.onToggleCollapse : null;
+  const onCardVisibilityChange = typeof options.onCardVisibilityChange === 'function' ? options.onCardVisibilityChange : null;
+  const onFrameMove = typeof options.onFrameMove === 'function' ? options.onFrameMove : null;
+  const onOpenSubject = typeof options.onOpenSubject === 'function' ? options.onOpenSubject : null;
+
+  const nodes = new Map();
+  let activeDropFrameId = null;
+  let dragSession = null;
+
+  const createFrameElement = (frame) => {
+    if (!doc || typeof doc.createElement !== 'function') return null;
+    const root = doc.createElement('div');
+    root.className = 'egd-entity-frame';
+    root.setAttribute('data-testid', 'entity-frame');
+    root.setAttribute('data-frame-id', frame.frameId);
+    root.setAttribute('data-entity-id', frame.subjectId);
+    root.setAttribute('data-collapsed', frame.collapsed ? 'true' : 'false');
+    root.setAttribute('data-drop-active', 'false');
+    root.setAttribute('role', 'region');
+    root.setAttribute('aria-label', frame.label);
+
+    const header = doc.createElement('div');
+    header.className = 'egd-entity-frame-header';
+    header.setAttribute('data-testid', 'entity-frame-header');
+
+    const titleEl = doc.createElement('span');
+    titleEl.className = 'egd-entity-frame-title';
+    titleEl.setAttribute('data-testid', 'entity-frame-title');
+    header.appendChild(titleEl);
+
+    const metaEl = doc.createElement('div');
+    metaEl.className = 'egd-entity-frame-meta';
+
+    const cardBadgeEl = doc.createElement('span');
+    cardBadgeEl.className = 'egd-entity-frame-card-badge';
+    cardBadgeEl.setAttribute('data-testid', 'entity-frame-card-count');
+    metaEl.appendChild(cardBadgeEl);
+
+    const factBadgeEl = doc.createElement('button');
+    factBadgeEl.type = 'button';
+    factBadgeEl.className = 'egd-entity-frame-fact-badge';
+    factBadgeEl.setAttribute('data-testid', 'entity-frame-fact-count');
+    factBadgeEl.addEventListener?.('click', (ev) => {
+      ev?.stopPropagation?.();
+      const current = store.getFrame(frame.frameId);
+      if (current && onOpenSubject) onOpenSubject(current);
+    });
+    metaEl.appendChild(factBadgeEl);
+
+    const collapseBtn = doc.createElement('button');
+    collapseBtn.type = 'button';
+    collapseBtn.className = 'egd-entity-frame-collapse-btn';
+    collapseBtn.setAttribute('data-testid', 'entity-frame-collapse-toggle');
+    collapseBtn.addEventListener?.('click', (ev) => {
+      ev?.stopPropagation?.();
+      toggleCollapse(frame.frameId);
+    });
+    metaEl.appendChild(collapseBtn);
+
+    header.appendChild(metaEl);
+    root.appendChild(header);
+
+    const summaryEl = doc.createElement('div');
+    summaryEl.className = 'egd-entity-frame-summary';
+    summaryEl.setAttribute('data-testid', 'entity-frame-summary');
+    root.appendChild(summaryEl);
+
+    const emptyEl = doc.createElement('div');
+    emptyEl.className = 'egd-entity-frame-empty';
+    emptyEl.setAttribute('data-testid', 'entity-frame-empty');
+    emptyEl.textContent = ENTITY_FRAME_COPY.emptyHint;
+    root.appendChild(emptyEl);
+
+    if (container && typeof container.appendChild === 'function') {
+      container.appendChild(root);
+    }
+
+    const entry = { root, header, titleEl, cardBadgeEl, factBadgeEl, collapseBtn, summaryEl, emptyEl };
+    nodes.set(frame.frameId, entry);
+    return entry;
+  };
+
+  const applyFrameToDom = (frame) => {
+    let entry = nodes.get(frame.frameId);
+    if (!entry) entry = createFrameElement(frame);
+    if (!entry) return null;
+
+    const { root, titleEl, cardBadgeEl, factBadgeEl, collapseBtn, summaryEl, emptyEl } = entry;
+    const displayRect = resolveEntityFrameDisplayRect(frame);
+    const collapsed = frame.collapsed === true;
+    const isDropActive = activeDropFrameId === frame.frameId;
+
+    root.setAttribute('data-frame-id', frame.frameId);
+    root.setAttribute('data-entity-id', frame.subjectId);
+    root.setAttribute('data-collapsed', collapsed ? 'true' : 'false');
+    root.setAttribute('data-card-count', String(frame.cardIds.length));
+    root.setAttribute('data-fact-count', String(frame.factCount));
+    root.setAttribute('data-drop-active', isDropActive ? 'true' : 'false');
+    root.setAttribute('aria-label', frame.label);
+    if (frame.colorTone) {
+      root.setAttribute('data-tone', frame.colorTone);
+    } else {
+      root.removeAttribute?.('data-tone');
+    }
+
+    root.classList?.toggle?.('egd-entity-frame-collapsed', collapsed);
+    root.classList?.toggle?.('egd-entity-frame-drop-target', isDropActive);
+
+    if (displayRect && root.style) {
+      root.style.left = `${Math.round(displayRect.x)}px`;
+      root.style.top = `${Math.round(displayRect.y)}px`;
+      root.style.width = `${Math.round(displayRect.width)}px`;
+      root.style.height = `${Math.round(displayRect.height)}px`;
+    }
+
+    titleEl.textContent = frame.label;
+    cardBadgeEl.textContent = ENTITY_FRAME_COPY.cardCountBadge(frame.cardIds.length);
+    factBadgeEl.textContent = ENTITY_FRAME_COPY.factCountBadge(frame.factCount);
+    factBadgeEl.hidden = frame.factCount <= 0;
+
+    collapseBtn.textContent = collapsed ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
+    collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+
+    summaryEl.textContent = frame.factSummary || '';
+    summaryEl.hidden = !collapsed || !frame.factSummary;
+
+    emptyEl.hidden = collapsed || frame.cardIds.length > 0;
+
+    return root;
+  };
+
+  const syncFrame = (frameId) => {
+    const frame = store.getFrame(frameId);
+    if (!frame) {
+      const existing = nodes.get(frameId);
+      if (existing) {
+        existing.root.remove?.();
+        nodes.delete(frameId);
+      }
+      return null;
+    }
+    return applyFrameToDom(frame);
+  };
+
+  const syncAll = () => {
+    const currentFrames = store.listFrames();
+    const keepIds = new Set(currentFrames.map((f) => f.frameId));
+    for (const [id, entry] of Array.from(nodes.entries())) {
+      if (!keepIds.has(id)) {
+        entry.root.remove?.();
+        nodes.delete(id);
+      }
+    }
+    for (const frame of currentFrames) {
+      applyFrameToDom(frame);
+    }
+    return currentFrames.length;
+  };
+
+  const setDropTarget = (frameId) => {
+    const next = cleanString(frameId, null);
+    if (next === activeDropFrameId) return activeDropFrameId;
+    const prev = activeDropFrameId;
+    activeDropFrameId = next;
+    if (prev) syncFrame(prev);
+    if (next) syncFrame(next);
+    return activeDropFrameId;
+  };
+
+  const toggleCollapse = (frameId, forceCollapsed = undefined) => {
+    const result = store.toggleFrameCollapsed(frameId, forceCollapsed);
+    if (!result.frame) return result;
+    applyFrameToDom(result.frame);
+    if (onCardVisibilityChange) {
+      for (const cid of result.frame.cardIds) {
+        try {
+          onCardVisibilityChange(cid, result.collapsed, result.frame);
+        } catch {
+          /* listener isolation */
+        }
+      }
+    }
+    if (onToggleCollapse) {
+      try {
+        onToggleCollapse(result.frame, result.collapsed);
+      } catch {
+        /* listener isolation */
+      }
+    }
+    return result;
+  };
+
+  const beginFrameDrag = (frameId, clientX, clientY) => {
+    const frame = store.getFrame(frameId);
+    if (!frame || !Number.isFinite(Number(clientX)) || !Number.isFinite(Number(clientY))) {
+      dragSession = null;
+      return false;
+    }
+    dragSession = {
+      frameId: frame.frameId,
+      lastClientX: Number(clientX),
+      lastClientY: Number(clientY),
+    };
+    return true;
+  };
+
+  const stepFrameDrag = (clientX, clientY, { zoom = 1, cardRects = null } = {}) => {
+    if (!dragSession) return { moved: false, dx: 0, dy: 0, movedCards: [] };
+    const cx = Number(clientX);
+    const cy = Number(clientY);
+    const safeZoom = Number.isFinite(Number(zoom)) && Number(zoom) > 0 ? Number(zoom) : 1;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) {
+      return { moved: false, dx: 0, dy: 0, movedCards: [] };
+    }
+    const dx = (cx - dragSession.lastClientX) / safeZoom;
+    const dy = (cy - dragSession.lastClientY) / safeZoom;
+    dragSession.lastClientX = cx;
+    dragSession.lastClientY = cy;
+    const result = store.moveFrameWithCards(dragSession.frameId, dx, dy, { cardRects });
+    if (result.frame) applyFrameToDom(result.frame);
+    if (result.moved && onFrameMove) {
+      try {
+        onFrameMove(result.frame, result.dx, result.dy, result.movedCards);
+      } catch {
+        /* listener isolation */
+      }
+    }
+    return result;
+  };
+
+  const endFrameDrag = () => {
+    const ended = dragSession ? dragSession.frameId : null;
+    dragSession = null;
+    return ended;
+  };
+
+  const destroy = () => {
+    dragSession = null;
+    activeDropFrameId = null;
+    for (const entry of nodes.values()) {
+      entry.root.remove?.();
+    }
+    nodes.clear();
+  };
+
+  return {
+    store,
+    syncAll,
+    syncFrame,
+    setDropTarget,
+    toggleCollapse,
+    beginFrameDrag,
+    stepFrameDrag,
+    endFrameDrag,
+    getElement: (frameId) => nodes.get(frameId)?.root || null,
+    getDropTarget: () => activeDropFrameId,
+    destroy,
+  };
+}
