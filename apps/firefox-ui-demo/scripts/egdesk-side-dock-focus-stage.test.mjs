@@ -1,0 +1,349 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import * as SideDock from '../overlay/resources/EGDeskSideDock.sys.mjs';
+import * as FocusStage from '../overlay/resources/EGDeskFocusStage.sys.mjs';
+
+const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+
+function miniDOM() {
+  const byId = new Map();
+  class Node {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.attrs = new Map();
+      this.dataset = {};
+      this.listeners = new Map();
+      this.style = {
+        props: new Map(),
+        setProperty(k, v) { this.props.set(k, String(v)); },
+        getPropertyValue(k) { return this.props.get(k) || ''; },
+      };
+      this.hidden = false;
+      this.textContent = '';
+      this._classes = new Set();
+      this.focused = 0;
+      const self = this;
+      this.classList = {
+        add(...names) { for (const n of names) if (n) self._classes.add(n); },
+        remove(...names) { for (const n of names) self._classes.delete(n); },
+        contains(n) { return self._classes.has(n); },
+        toggle(n, force) {
+          const on = force === undefined ? !self._classes.has(n) : !!force;
+          if (on) self._classes.add(n); else self._classes.delete(n);
+          return on;
+        },
+      };
+    }
+    get isConnected() { return this === doc.documentElement || (this.parentNode?.isConnected ?? false); }
+    set id(val) {
+      if (this._id && byId.get(this._id) === this) byId.delete(this._id);
+      this._id = val;
+      if (val) byId.set(val, this);
+    }
+    get id() { return this._id || ''; }
+    set className(val) {
+      this._classes = new Set(String(val || '').split(/\s+/).filter(Boolean));
+    }
+    get className() { return [...this._classes].join(' '); }
+    setAttribute(k, v) {
+      if (k === 'id') this.id = String(v);
+      else if (k === 'class') this.className = String(v);
+      else this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      if (k === 'id') return this.id || null;
+      if (k === 'class') return this.className;
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    appendChild(child) {
+      if (!child) return child;
+      if (child.parentNode) child.parentNode.removeChild(child);
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) { this.children.splice(idx, 1); child.parentNode = null; }
+      return child;
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+    replaceChildren(...nodes) {
+      for (const c of [...this.children]) this.removeChild(c);
+      for (const n of nodes.flat()) {
+        if (n == null || n === false) continue;
+        if (typeof n === 'string') { this.textContent += n; continue; }
+        this.appendChild(n);
+      }
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatch(type, init = {}) {
+      const ev = {
+        type,
+        target: this,
+        currentTarget: this,
+        defaultPrevented: false,
+        stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+        ...init,
+      };
+      for (const fn of [...(this.listeners.get(type) || [])]) fn(ev);
+      return ev;
+    }
+    focus() {
+      this.focused += 1;
+      doc.activeElement = this;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.children) {
+          if (matches(c, sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  function matches(node, sel) {
+    if (sel === '[role="tab"]') return node.getAttribute('role') === 'tab';
+    if (sel === '[aria-selected="true"]') return node.getAttribute('aria-selected') === 'true';
+    const testId = /^\[data-testid="([^"]+)"\]$/.exec(sel);
+    if (testId) return node.dataset.testid === testId[1];
+    if (sel.startsWith('.')) return node.classList.contains(sel.slice(1));
+    if (sel.startsWith('#')) return node.id === sel.slice(1);
+    return false;
+  }
+  const doc = {
+    activeElement: null,
+    documentElement: null,
+    getElementById(id) { const n = byId.get(id); return n && n.isConnected ? n : null; },
+  };
+  doc.documentElement = new Node('html');
+  const canvas = new Node('div');
+  canvas.id = 'egd-canvas-layer';
+  doc.documentElement.appendChild(canvas);
+
+  const el = (tag, attrs = {}, ...children) => {
+    const node = new Node(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'data' && typeof v === 'object') Object.assign(node.dataset, v);
+      else if (k === 'hidden') node.hidden = Boolean(v);
+      else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v);
+    }
+    for (const c of children.flat()) {
+      if (c == null || c === false) continue;
+      if (typeof c === 'string') node.textContent += c;
+      else node.appendChild(c);
+    }
+    return node;
+  };
+  return { doc, canvas, el };
+}
+
+test('EGDeskSideDock pure width clamping, prefs normalization, and roving tab index', () => {
+  assert.equal(SideDock.clampSideDockWidth(200, 1440), 320);
+  assert.equal(SideDock.clampSideDockWidth(440, 1440), 440);
+  assert.equal(SideDock.clampSideDockWidth(900, 1440), 640);
+  assert.equal(SideDock.clampSideDockWidth(600, 900), 450, 'clamped to 50% of 900px viewport');
+  assert.deepEqual(SideDock.normalizeSideDockPrefs({ width: 510, collapsed: true }, 1440), { width: 510, collapsed: true });
+  assert.deepEqual(SideDock.normalizeSideDockPrefs(null, 1440), { width: 420, collapsed: false });
+  assert.equal(SideDock.sideDockReservedWidth({ open: true, collapsed: false, width: 420, viewportWidth: 1440 }), 420);
+  assert.equal(SideDock.sideDockReservedWidth({ open: true, collapsed: true, width: 420, viewportWidth: 1440 }), 0);
+  assert.equal(SideDock.sideDockReservedWidth({ open: false, collapsed: false, width: 420, viewportWidth: 1440 }), 0);
+  assert.equal(SideDock.nextSideDockTabIndex('ArrowRight', 0, 3), 1);
+  assert.equal(SideDock.nextSideDockTabIndex('ArrowRight', 2, 3), 0);
+  assert.equal(SideDock.nextSideDockTabIndex('ArrowLeft', 0, 3), 2);
+  assert.equal(SideDock.nextSideDockTabIndex('Home', 2, 3), 0);
+  assert.equal(SideDock.nextSideDockTabIndex('End', 0, 3), 2);
+});
+
+test('EGDeskSideDock pins live cards without losing coordinates, switches tabs, resizes, collapses, and unpins cleanly', () => {
+  const { doc, canvas, el } = miniDOM();
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1440,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+  let savedPref = null;
+  const layoutEvents = [];
+  const unpinnedCards = [];
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => ({ width: 420, collapsed: false }),
+    writePref: (_key, value) => { savedPref = value; },
+    onLayoutChange: (info) => layoutEvents.push(info),
+    onUnpinCard: (card, meta) => unpinnedCards.push({ card, meta }),
+  });
+
+  // Create two live canvas cards with saved geometry
+  const chatCard = el('div', { id: 'egd-chat-1', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(chatCard.style, { left: '120px', top: '80px', width: '410px', height: '620px', zIndex: '101' });
+  canvas.appendChild(chatCard);
+
+  const memoCard = el('div', { id: 'egd-memo-1', class: 'egd-canvas-card egd-memo-card' });
+  memoCard.dataset.deskWindowKind = 'memo';
+  Object.assign(memoCard.style, { left: '600px', top: '200px', width: '320px', height: '280px', zIndex: '102' });
+  canvas.appendChild(memoCard);
+
+  // 1. Pin chatCard -> clears inline rect, preserves snapshot, sets root classes & CSS vars
+  assert.equal(dock.pinCard(chatCard, { label: '대화', kind: 'chat' }), true);
+  assert.equal(dock.isPinned(chatCard), true);
+  assert.equal(dock.isVisible(), true);
+  assert.equal(dock.reservedWidth(), 420);
+  assert.deepEqual(chatCard._sideDockSnapshot, { left: '120px', top: '80px', width: '410px', height: '620px', zIndex: '101' });
+  assert.equal(chatCard.style.left, '', 'inline left cleared for zero-!important CSS');
+  assert.equal(chatCard.style.width, '', 'inline width cleared for zero-!important CSS');
+  assert.ok(chatCard.classList.contains('egd-side-dock-card'));
+  assert.ok(doc.documentElement.classList.contains('egd-side-dock-open'));
+  assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-width'), '420px');
+  assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-offset'), '420px');
+
+  // 2. Pin memoCard + mount custom Visual Brief tab -> inactive panes stay attached with hidden=true
+  assert.equal(dock.pinCard(memoCard, { label: '메모', kind: 'memo' }), true);
+  const briefNode = el('div', { class: 'egd-vbrief' }, 'Visual Brief');
+  assert.equal(dock.mountCustomTab({ id: 'visual-brief', kind: 'brief', label: '브리프', node: briefNode }), true);
+  assert.equal(dock.listEntries().length, 3);
+  assert.equal(briefNode.hidden, false);
+  assert.equal(chatCard.hidden, true, 'inactive card hidden without detaching DOM');
+  assert.equal(memoCard.hidden, true);
+  assert.equal(chatCard.parentNode, doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-stage"]'));
+
+  // 3. Keyboard arrow tab switching works
+  const tabs = doc.getElementById('egd-side-dock').querySelectorAll('[role="tab"]');
+  assert.equal(tabs.length, 3);
+  tabs[2].dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(dock.activeEntry().id, 'egd-memo-1');
+  assert.equal(memoCard.hidden, false);
+  assert.equal(briefNode.hidden, true);
+
+  // 4. Splitter drag + keyboard resize + double-click reset persists width
+  const splitter = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-splitter"]');
+  splitter.dispatch('mousedown', { button: 0, clientX: 1020 });
+  win.fire('mousemove', { clientX: 940 });
+  assert.equal(dock.reservedWidth(), 500);
+  win.fire('mouseup', {});
+  assert.deepEqual(savedPref, { width: 500, collapsed: false });
+  splitter.dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(dock.reservedWidth(), 524);
+  splitter.dispatch('dblclick', {});
+  assert.equal(dock.reservedWidth(), 420);
+
+  // 5. Collapse hides panel, clears reservedWidth/offset, shows collapsed edge tab
+  dock.setCollapsed(true);
+  assert.equal(dock.isVisible(), false);
+  assert.equal(dock.reservedWidth(), 0);
+  assert.equal(doc.documentElement.classList.contains('egd-side-dock-collapsed'), true);
+  assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-offset'), '0px');
+  assert.equal(doc.getElementById('egd-side-dock-collapsed-tab').hidden, false);
+
+  // 6. Expand & unpin chatCard restores exact canvas geometry back to #egd-canvas-layer
+  doc.getElementById('egd-side-dock-collapsed-tab').dispatch('click');
+  assert.equal(dock.isVisible(), true);
+  assert.equal(dock.unpinCard(chatCard), true);
+  assert.equal(chatCard.parentNode, canvas);
+  assert.equal(chatCard.style.left, '120px');
+  assert.equal(chatCard.style.top, '80px');
+  assert.equal(chatCard.style.width, '410px');
+  assert.equal(chatCard.style.height, '620px');
+  assert.equal(chatCard.style.zIndex, '101');
+  assert.equal(chatCard._sideDockSnapshot, undefined);
+  assert.equal(chatCard.classList.contains('egd-side-dock-card'), false);
+  assert.equal(unpinnedCards.length, 1);
+
+  dock.dispose();
+  assert.equal(doc.getElementById('egd-side-dock'), null);
+});
+
+test('EGDeskFocusStage frames Focus Mode at native 1x scale (0px gutters), respects Side-Dock, and animates smoothly with reduced-motion bypass', () => {
+  assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'focus', initialBrowserFocus: false }), true);
+  assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'focus', initialBrowserFocus: true }), false);
+  assert.equal(FocusStage.shouldUseCrispFocusStage({ mode: 'maximized', initialBrowserFocus: false }), false);
+
+  // Full 1440x900 focus frame (no Side-Dock)
+  const full = FocusStage.computeCrispFocusFrame({ x: 350, y: 180 }, { left: 0, top: 0, width: 1440, height: 900 });
+  assert.deepEqual(full, { x: 350, y: 180, width: 1440, height: 900, camera: { pan: { x: -350, y: -180 }, zoom: 1 } });
+  // Screen top-left check: pan.x + x * zoom === 0, pan.y + y * zoom === 0
+  assert.equal(full.camera.pan.x + full.x * full.camera.zoom, 0);
+  assert.equal(full.camera.pan.y + full.y * full.camera.zoom, 0);
+
+  // Focus Mode split alongside 420px Side-Dock -> exact 1020x900 left pane at 1x
+  const split = FocusStage.computeCrispFocusFrame({ x: 350, y: 180 }, { left: 0, top: 0, width: 1020, height: 900 });
+  assert.deepEqual(split, { x: 350, y: 180, width: 1020, height: 900, camera: { pan: { x: -350, y: -180 }, zoom: 1 } });
+
+  // Easing & interpolation monotonic
+  assert.equal(FocusStage.easeOutCubic(0), 0);
+  assert.equal(FocusStage.easeOutCubic(1), 1);
+  assert.ok(FocusStage.easeOutCubic(0.5) > 0.5 && FocusStage.easeOutCubic(0.5) < 1);
+  const mid = FocusStage.interpolateFocusCamera({ pan: { x: 0, y: 0 }, zoom: 0.5 }, { pan: { x: -350, y: -180 }, zoom: 1 }, 0.5);
+  assert.ok(mid.zoom > 0.5 && mid.zoom < 1);
+
+  // Animator respects reduced motion (0ms immediate) and runs rAF glide when motion allowed
+  const { doc } = miniDOM();
+  let reduced = true;
+  const frames = [];
+  const applied = [];
+  let fakeNow = 0;
+  const win = {
+    performance: { now: () => fakeNow },
+    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length; },
+    cancelAnimationFrame: () => {},
+  };
+  const animator = FocusStage.createFocusAnimator({
+    window: win,
+    document: doc,
+    prefersReducedMotion: () => reduced,
+    applyCamera: (cam) => applied.push(cam),
+    durationMs: 200,
+  });
+  assert.equal(animator.animate({ pan: { x: 0, y: 0 }, zoom: 0.5 }, full.camera), false, 'reduced motion snaps immediately');
+  assert.equal(applied.length, 1);
+  assert.deepEqual(applied[0], full.camera);
+
+  reduced = false;
+  assert.equal(animator.animate({ pan: { x: 0, y: 0 }, zoom: 0.5 }, full.camera), true, 'motion enabled runs rAF glide');
+  assert.equal(doc.documentElement.classList.contains(FocusStage.FOCUS_TRANSITION_CLASS), true);
+  fakeNow = 100;
+  frames.shift()(fakeNow);
+  assert.equal(animator.isActive(), true);
+  fakeNow = 220;
+  frames.shift()(fakeNow);
+  assert.equal(animator.isActive(), false);
+  assert.equal(doc.documentElement.classList.contains(FocusStage.FOCUS_TRANSITION_CLASS), false);
+  assert.deepEqual(applied.at(-1), full.camera);
+});
+
+test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-unpins before Focus, and keeps isolated test harnesses safe', () => {
+  assert.match(surfaceSource, /const savedRect = fullscreenRect \|\| entity\?._sideDockSnapshot \|\| null;/);
+  assert.match(surfaceSource, /if \(options\.avoidSideDock !== false && typeof sideDockReservedWidthNow === 'function'\)/);
+  assert.match(surfaceSource, /if \(typeof focusStageSyncFrame === 'function' && focusStageSyncFrame\(card, fullscreen, safe\)\)/);
+  assert.match(surfaceSource, /if \(typeof unpinCardBeforeFullscreen === 'function'\) unpinCardBeforeFullscreen\(card\);/);
+  assert.match(surfaceSource, /if \(typeof focusStageCleanup === 'function'\) focusStageCleanup\(fullscreenCard\);/);
+  assert.match(surfaceSource, /try \{ if \(typeof sideDockInstance !== 'undefined' && sideDockInstance\?\.isPinned\?\.\(card\)\) sideDockInstance\.removeTab\(card, \{ restoreCard: false \}\); \} catch \{\}/);
+  assert.match(surfaceSource, /id: 'egd-side-dock-toggle'/);
+  assert.match(surfaceSource, /id: 'egd-focus-side-dock-toggle'/);
+  assert.match(surfaceSource, /data: \{ testid: 'window-pin-side-dock', noWindowDrag: 'true' \}/);
+});

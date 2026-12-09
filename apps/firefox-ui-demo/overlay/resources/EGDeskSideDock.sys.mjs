@@ -1,0 +1,560 @@
+// EGDeskSideDock: fixed 1x right-side viewport dock for pinning Chat, Visual Brief,
+// Memo, Ontology, File, Terminal, Browser, or Settings cards alongside the infinite
+// Canvas AND Focus Mode without losing live DOM/editor/PTY state or saved coordinates.
+
+export const SIDE_DOCK_MIN_WIDTH = 320;
+export const SIDE_DOCK_MAX_WIDTH = 640;
+export const SIDE_DOCK_DEFAULT_WIDTH = 420;
+export const SIDE_DOCK_MAX_VIEWPORT_RATIO = 0.5;
+export const SIDE_DOCK_PREF_KEY = 'egdesk.sideDock.v1';
+
+export const SIDE_DOCK_TEXT = Object.freeze({
+  panelLabel: '사이드 고정 패널',
+  tabsLabel: '고정된 패널 목록',
+  splitterLabel: '사이드 패널 너비 조절',
+  pinButton: '사이드에 고정',
+  pinButtonTitle: '오른쪽 사이드 패널에 1배 크기로 고정합니다',
+  unpinButton: '캔버스로 보내기',
+  unpinButtonTitle: '고정을 풀고 원래 캔버스 자리로 되돌립니다',
+  collapseButton: '접기',
+  collapseButtonTitle: '사이드 패널 접기 (⌘⇧\\)',
+  expandButton: '사이드 패널 열기',
+  expandButtonTitle: '고정된 사이드 패널 펼치기 (⌘⇧\\)',
+  closeTabTitle: '탭 닫기',
+  emptyText: '카드 상단의 고정 버튼을 누르면 여기에 1배 크기로 고정됩니다.',
+  kindLabels: Object.freeze({
+    chat: '대화',
+    brief: '브리프',
+    memo: '메모',
+    ontology: '기억 지도',
+    file: '파일',
+    terminal: '터미널',
+    browser: '브라우저',
+    settings: '설정',
+    card: '카드',
+  }),
+});
+
+export function clampSideDockWidth(width, viewportWidth = 1440) {
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  const maxByViewport = Math.max(SIDE_DOCK_MIN_WIDTH, Math.floor(vw * SIDE_DOCK_MAX_VIEWPORT_RATIO));
+  const maxWidth = Math.min(SIDE_DOCK_MAX_WIDTH, maxByViewport);
+  const raw = Number.isFinite(Number(width)) ? Number(width) : SIDE_DOCK_DEFAULT_WIDTH;
+  return Math.round(Math.max(SIDE_DOCK_MIN_WIDTH, Math.min(maxWidth, raw)));
+}
+
+export function normalizeSideDockPrefs(raw, viewportWidth = 1440) {
+  const obj = raw && typeof raw === 'object' ? raw : {};
+  return {
+    width: clampSideDockWidth(obj.width, viewportWidth),
+    collapsed: obj.collapsed === true,
+  };
+}
+
+export function sideDockReservedWidth({ open = false, collapsed = false, width = SIDE_DOCK_DEFAULT_WIDTH, viewportWidth = 1440 } = {}) {
+  if (!open || collapsed) return 0;
+  return clampSideDockWidth(width, viewportWidth);
+}
+
+export function nextSideDockTabIndex(key, current, count) {
+  if (!Number.isInteger(count) || count <= 0) return -1;
+  const idx = Number.isInteger(current) && current >= 0 && current < count ? current : 0;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (idx + 1) % count;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return (idx - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return -1;
+}
+
+function captureCardSnapshot(card) {
+  return {
+    left: card.style?.left || `${card.offsetLeft || 0}px`,
+    top: card.style?.top || `${card.offsetTop || 0}px`,
+    width: card.style?.width || `${card.offsetWidth || 420}px`,
+    height: card.style?.height || `${card.offsetHeight || 360}px`,
+    zIndex: card.style?.zIndex || '',
+  };
+}
+
+function restoreCardSnapshot(card, snapshot) {
+  if (!card || !snapshot || !card.style) return;
+  card.style.left = snapshot.left;
+  card.style.top = snapshot.top;
+  card.style.width = snapshot.width;
+  card.style.height = snapshot.height;
+  card.style.zIndex = snapshot.zIndex;
+}
+
+function defaultLabelForCard(card, kind) {
+  const mapped = SIDE_DOCK_TEXT.kindLabels[kind] || SIDE_DOCK_TEXT.kindLabels.card;
+  const titleEl = card?.querySelector?.('.egd-chat-card-title, .egd-desk-window-title, .egd-memo-title, .egd-card-title');
+  const raw = String(titleEl?.textContent || '').replace(/\s+/g, ' ').trim();
+  if (!raw) return mapped;
+  return raw.length > 22 ? `${raw.slice(0, 21).trimEnd()}…` : raw;
+}
+
+export function createSideDock({
+  window: win,
+  document: doc,
+  el,
+  deskIcon = () => null,
+  readPref = () => null,
+  writePref = () => {},
+  onLayoutChange = () => {},
+  onUnpinCard = () => {},
+  onRequestCanvasHost = () => doc.getElementById('egd-canvas-layer') || doc.documentElement,
+  onCardLabel = null,
+} = {}) {
+  const viewportWidth = () => Number(win?.innerWidth) || Number(doc?.documentElement?.clientWidth) || 1440;
+  const initial = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY), viewportWidth());
+
+  let width = initial.width;
+  let collapsed = initial.collapsed;
+  let activeId = null;
+  let disposed = false;
+  const entries = [];
+
+  let panel = null;
+  let tabsEl = null;
+  let stageEl = null;
+  let unpinBtn = null;
+  let collapseBtn = null;
+  let splitterEl = null;
+  let collapsedTabEl = null;
+  let dragState = null;
+
+  const persistPrefs = () => {
+    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed }); } catch {}
+  };
+
+  const hasTabs = () => entries.length > 0;
+  const isVisible = () => hasTabs() && !collapsed;
+  const reservedWidth = () => sideDockReservedWidth({ open: hasTabs(), collapsed, width, viewportWidth: viewportWidth() });
+
+  const findEntry = (cardOrId) => {
+    if (!cardOrId) return null;
+    if (typeof cardOrId === 'string') return entries.find(e => e.id === cardOrId) || null;
+    return entries.find(e => e.card === cardOrId || e.id === cardOrId.id) || null;
+  };
+
+  const syncRootState = () => {
+    const root = doc?.documentElement;
+    if (!root) return;
+    const clamped = clampSideDockWidth(width, viewportWidth());
+    width = clamped;
+    const open = hasTabs();
+    const visible = open && !collapsed;
+    root.classList?.toggle?.('egd-side-dock-open', visible);
+    root.classList?.toggle?.('egd-side-dock-collapsed', open && collapsed);
+    if (root.style?.setProperty) {
+      const offset = `${visible ? clamped : 0}px`;
+      root.style.setProperty('--egd-side-dock-width', offset);
+      root.style.setProperty('--egd-side-dock-offset', offset);
+    }
+    if (panel) {
+      panel.hidden = !visible;
+      if (panel.style) panel.style.width = `${clamped}px`;
+    }
+    if (splitterEl) {
+      const maxWidth = Math.min(SIDE_DOCK_MAX_WIDTH, Math.max(SIDE_DOCK_MIN_WIDTH, Math.floor(viewportWidth() * SIDE_DOCK_MAX_VIEWPORT_RATIO)));
+      splitterEl.setAttribute?.('aria-valuemin', String(SIDE_DOCK_MIN_WIDTH));
+      splitterEl.setAttribute?.('aria-valuemax', String(maxWidth));
+      splitterEl.setAttribute?.('aria-valuenow', String(clamped));
+    }
+    if (collapsedTabEl) {
+      collapsedTabEl.hidden = !(open && collapsed);
+      const countText = entries.length > 1 ? ` (${entries.length})` : '';
+      collapsedTabEl.textContent = `사이드 패널${countText}`;
+      collapsedTabEl.setAttribute?.('aria-label', `${SIDE_DOCK_TEXT.expandButton}${countText}`);
+    }
+  };
+
+  const notifyLayout = (reason) => {
+    syncRootState();
+    try { onLayoutChange({ reason, open: hasTabs(), visible: isVisible(), collapsed, width: reservedWidth(), activeId }); } catch {}
+  };
+
+  const renderTabsAndStage = () => {
+    if (!panel || !tabsEl || !stageEl) return;
+    if (entries.length && !entries.some(e => e.id === activeId)) {
+      activeId = entries[entries.length - 1].id;
+    }
+    if (!entries.length) activeId = null;
+
+    const tabNodes = entries.map((entry, idx) => {
+      const selected = entry.id === activeId;
+      const tab = el('button', {
+        type: 'button',
+        class: `egd-side-dock-tab${selected ? ' egd-side-dock-tab-active' : ''}`,
+        role: 'tab',
+        tabindex: selected ? '0' : '-1',
+        'aria-selected': String(selected),
+        title: entry.label,
+        data: { testid: 'side-dock-tab', tabId: entry.id, kind: entry.kind },
+        onclick: () => selectTab(entry.id),
+        onkeydown: (ev) => {
+          const next = nextSideDockTabIndex(ev.key, idx, entries.length);
+          if (next < 0) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          selectTab(entries[next].id);
+          tabsEl.querySelectorAll?.('[role="tab"]')?.[next]?.focus?.({ preventScroll: true });
+        },
+      },
+      el('span', { class: 'egd-side-dock-tab-label' }, entry.label));
+      return tab;
+    });
+    tabsEl.replaceChildren(...tabNodes);
+
+    const activeEntry = entries.find(e => e.id === activeId) || null;
+    if (unpinBtn) {
+      unpinBtn.hidden = !(activeEntry && activeEntry.card);
+    }
+
+    for (const entry of entries) {
+      const node = entry.card || entry.customNode;
+      if (!node) continue;
+      const isActive = entry.id === activeId;
+      if (node.parentNode !== stageEl) stageEl.appendChild(node);
+      node.hidden = !isActive;
+      node.classList?.toggle?.('egd-side-dock-active-pane', isActive);
+    }
+
+    if (activeEntry?.onActivate) {
+      try { activeEntry.onActivate(); } catch {}
+    }
+  };
+
+  const onSplitterMove = (ev) => {
+    if (!dragState) return;
+    const dx = dragState.startX - ev.clientX;
+    const next = clampSideDockWidth(dragState.startWidth + dx, viewportWidth());
+    if (next === width) return;
+    width = next;
+    notifyLayout('resize');
+  };
+
+  const stopSplitterDrag = () => {
+    if (!dragState) return;
+    dragState = null;
+    if (splitterEl?.dataset) delete splitterEl.dataset.resizing;
+    panel?.classList?.remove?.('egd-side-dock-resizing');
+    win?.removeEventListener?.('mousemove', onSplitterMove, true);
+    win?.removeEventListener?.('mouseup', stopSplitterDrag, true);
+    persistPrefs();
+    notifyLayout('resize-end');
+  };
+
+  const ensureMounted = () => {
+    if (panel && panel.isConnected !== false) return panel;
+    splitterEl = el('div', {
+      class: 'egd-side-dock-splitter',
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'vertical',
+      'aria-label': SIDE_DOCK_TEXT.splitterLabel,
+      title: SIDE_DOCK_TEXT.splitterLabel,
+      data: { testid: 'side-dock-splitter' },
+      onmousedown: (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        dragState = { startX: ev.clientX, startWidth: width };
+        if (splitterEl?.dataset) splitterEl.dataset.resizing = 'true';
+        panel?.classList?.add?.('egd-side-dock-resizing');
+        win?.addEventListener?.('mousemove', onSplitterMove, true);
+        win?.addEventListener?.('mouseup', stopSplitterDrag, true);
+      },
+      ondblclick: (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setWidth(SIDE_DOCK_DEFAULT_WIDTH, { persist: true });
+      },
+      onkeydown: (ev) => {
+        if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const step = ev.shiftKey ? 60 : 24;
+        if (ev.key === 'ArrowLeft') setWidth(width + step, { persist: true });
+        else if (ev.key === 'ArrowRight') setWidth(width - step, { persist: true });
+        else if (ev.key === 'Home') setWidth(SIDE_DOCK_MIN_WIDTH, { persist: true });
+        else if (ev.key === 'End') setWidth(SIDE_DOCK_MAX_WIDTH, { persist: true });
+      },
+    });
+
+    tabsEl = el('div', {
+      class: 'egd-side-dock-tabs',
+      role: 'tablist',
+      'aria-label': SIDE_DOCK_TEXT.tabsLabel,
+      data: { testid: 'side-dock-tabs' },
+    });
+
+    unpinBtn = el('button', {
+      type: 'button',
+      class: 'egd-side-dock-btn egd-side-dock-unpin-btn',
+      title: SIDE_DOCK_TEXT.unpinButtonTitle,
+      'aria-label': SIDE_DOCK_TEXT.unpinButton,
+      data: { testid: 'side-dock-unpin' },
+      hidden: true,
+      onclick: (ev) => {
+        ev.stopPropagation();
+        const cur = entries.find(e => e.id === activeId);
+        if (cur?.card) unpinCard(cur.card, { focus: true });
+      },
+    }, deskIcon('detach', 'egd-ui-icon'), el('span', {}, SIDE_DOCK_TEXT.unpinButton));
+
+    collapseBtn = el('button', {
+      type: 'button',
+      class: 'egd-side-dock-btn egd-side-dock-collapse-btn',
+      title: SIDE_DOCK_TEXT.collapseButtonTitle,
+      'aria-label': SIDE_DOCK_TEXT.collapseButton,
+      data: { testid: 'side-dock-collapse' },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        setCollapsed(true);
+        collapsedTabEl?.focus?.({ preventScroll: true });
+      },
+    }, deskIcon('chevron', 'egd-ui-icon'));
+
+    const head = el('div', { class: 'egd-side-dock-head' },
+      tabsEl,
+      el('div', { class: 'egd-side-dock-actions' }, unpinBtn, collapseBtn),
+    );
+
+    stageEl = el('div', { class: 'egd-side-dock-stage', data: { testid: 'side-dock-stage' } });
+
+    panel = el('aside', {
+      id: 'egd-side-dock',
+      class: 'egd-edge egd-frosted',
+      role: 'complementary',
+      'aria-label': SIDE_DOCK_TEXT.panelLabel,
+      hidden: true,
+      data: { testid: 'side-dock' },
+    }, splitterEl, head, stageEl);
+
+    collapsedTabEl = el('button', {
+      id: 'egd-side-dock-collapsed-tab',
+      type: 'button',
+      class: 'egd-edge egd-frosted',
+      title: SIDE_DOCK_TEXT.expandButtonTitle,
+      'aria-label': SIDE_DOCK_TEXT.expandButton,
+      hidden: true,
+      data: { testid: 'side-dock-expand' },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        setCollapsed(false);
+        tabsEl?.querySelector?.('[aria-selected="true"]')?.focus?.({ preventScroll: true });
+      },
+    }, '사이드 패널');
+
+    doc.documentElement.appendChild(panel);
+    doc.documentElement.appendChild(collapsedTabEl);
+    syncRootState();
+    return panel;
+  };
+
+  const onWindowResize = () => {
+    if (!hasTabs()) return;
+    notifyLayout('window-resize');
+  };
+  win?.addEventListener?.('resize', onWindowResize);
+
+  function pinCard(card, { label = null, kind = null, activate = true } = {}) {
+    if (disposed || !card) return false;
+    ensureMounted();
+    const existing = findEntry(card);
+    if (existing) {
+      if (activate) activeId = existing.id;
+      collapsed = false;
+      persistPrefs();
+      renderTabsAndStage();
+      notifyLayout('activate');
+      return true;
+    }
+
+    const cardKind = kind || card.dataset?.deskWindowKind || (card.classList?.contains?.('egd-chat-card') ? 'chat' : 'card');
+    if (card._deskWindowShell?.isCollapsed?.()) {
+      try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
+    }
+    const snapshot = captureCardSnapshot(card);
+    card._sideDockSnapshot = snapshot;
+    if (card.style) {
+      card.style.left = '';
+      card.style.top = '';
+      card.style.width = '';
+      card.style.height = '';
+      card.style.zIndex = '';
+    }
+    card.classList?.add?.('egd-side-dock-card');
+    if (card.dataset) card.dataset.sideDockPinned = 'true';
+    card.querySelector?.('.egd-desk-window-pin-side')?.setAttribute?.('aria-pressed', 'true');
+
+    const resolvedLabel = label || (typeof onCardLabel === 'function' ? onCardLabel(card, cardKind) : null) || defaultLabelForCard(card, cardKind);
+    const id = card.id || `side-dock-${entries.length + 1}`;
+    const entry = { id, kind: cardKind, label: resolvedLabel, card, customNode: null, snapshot, onRemove: null, onActivate: null };
+    entries.push(entry);
+    if (activate || !activeId) activeId = id;
+    collapsed = false;
+    persistPrefs();
+    renderTabsAndStage();
+    notifyLayout('pin');
+    return true;
+  }
+
+  function unpinCard(cardOrId, { focus = true, restoreToHost = true } = {}) {
+    const entry = findEntry(cardOrId);
+    if (!entry || !entry.card) return false;
+    const idx = entries.indexOf(entry);
+    if (idx >= 0) entries.splice(idx, 1);
+
+    const card = entry.card;
+    const snapshot = card._sideDockSnapshot || entry.snapshot;
+    card.hidden = false;
+    card.classList?.remove?.('egd-side-dock-card');
+    card.classList?.remove?.('egd-side-dock-active-pane');
+    if (card.dataset) delete card.dataset.sideDockPinned;
+    card.querySelector?.('.egd-desk-window-pin-side')?.setAttribute?.('aria-pressed', 'false');
+    delete card._sideDockSnapshot;
+
+    if (restoreToHost) {
+      const host = onRequestCanvasHost();
+      if (host && card.parentNode !== host) host.appendChild(card);
+      restoreCardSnapshot(card, snapshot);
+    }
+
+    if (activeId === entry.id) {
+      activeId = entries[Math.min(idx, entries.length - 1)]?.id || null;
+    }
+    if (!entries.length) collapsed = false;
+    persistPrefs();
+    renderTabsAndStage();
+    notifyLayout('unpin');
+    try { onUnpinCard(card, { snapshot, focus }); } catch {}
+    return true;
+  }
+
+  function mountCustomTab({ id, kind = 'brief', label = SIDE_DOCK_TEXT.kindLabels.brief, node, activate = true, onRemove = null, onActivate = null } = {}) {
+    if (disposed || !id || !node) return false;
+    ensureMounted();
+    const existing = findEntry(id);
+    if (existing) {
+      if (existing.customNode && existing.customNode !== node) existing.customNode.remove?.();
+      existing.customNode = node;
+      existing.label = label;
+      existing.kind = kind;
+      existing.onRemove = onRemove;
+      existing.onActivate = onActivate;
+    } else {
+      entries.push({ id, kind, label, card: null, customNode: node, snapshot: null, onRemove, onActivate });
+    }
+    node.classList?.add?.('egd-side-dock-custom');
+    if (activate || !activeId) activeId = id;
+    collapsed = false;
+    persistPrefs();
+    renderTabsAndStage();
+    notifyLayout('mount-custom');
+    return true;
+  }
+
+  function removeTab(cardOrId, { restoreCard = false } = {}) {
+    const entry = findEntry(cardOrId);
+    if (!entry) return false;
+    if (entry.card) {
+      return unpinCard(entry.card, { focus: false, restoreToHost: restoreCard });
+    }
+    const idx = entries.indexOf(entry);
+    if (idx >= 0) entries.splice(idx, 1);
+    entry.customNode?.remove?.();
+    try { entry.onRemove?.(); } catch {}
+    if (activeId === entry.id) {
+      activeId = entries[Math.min(idx, entries.length - 1)]?.id || null;
+    }
+    if (!entries.length) collapsed = false;
+    persistPrefs();
+    renderTabsAndStage();
+    notifyLayout('remove');
+    return true;
+  }
+
+  function selectTab(id) {
+    const entry = findEntry(id);
+    if (!entry) return false;
+    activeId = entry.id;
+    if (collapsed) {
+      collapsed = false;
+      persistPrefs();
+    }
+    renderTabsAndStage();
+    notifyLayout('select');
+    return true;
+  }
+
+  function setCollapsed(next) {
+    const want = next === true;
+    if (collapsed === want) return false;
+    collapsed = want;
+    persistPrefs();
+    notifyLayout(collapsed ? 'collapse' : 'expand');
+    return true;
+  }
+
+  function toggleCollapsed() {
+    if (!hasTabs()) return false;
+    return setCollapsed(!collapsed);
+  }
+
+  function setWidth(nextWidth, { persist = true } = {}) {
+    const clamped = clampSideDockWidth(nextWidth, viewportWidth());
+    if (clamped === width) return width;
+    width = clamped;
+    if (persist) persistPrefs();
+    notifyLayout('width');
+    return width;
+  }
+
+  function refreshTabLabel(cardOrId, label) {
+    const entry = findEntry(cardOrId);
+    if (!entry || !label) return false;
+    entry.label = label;
+    renderTabsAndStage();
+    return true;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    stopSplitterDrag();
+    win?.removeEventListener?.('resize', onWindowResize);
+    for (const entry of [...entries]) {
+      if (entry.card) unpinCard(entry.card, { focus: false, restoreToHost: true });
+      else removeTab(entry.id);
+    }
+    panel?.remove?.();
+    collapsedTabEl?.remove?.();
+    panel = null;
+    collapsedTabEl = null;
+    syncRootState();
+  }
+
+  return {
+    pinCard,
+    unpinCard,
+    mountCustomTab,
+    removeTab,
+    selectTab,
+    setCollapsed,
+    toggleCollapsed,
+    setWidth,
+    refreshTabLabel,
+    isPinned: (cardOrId) => !!findEntry(cardOrId),
+    hasTabs,
+    isVisible,
+    isCollapsed: () => collapsed,
+    reservedWidth,
+    getWidth: () => width,
+    activeEntry: () => entries.find(e => e.id === activeId) || null,
+    listEntries: () => entries.map(({ id, kind, label, card }) => ({ id, kind, label, isCard: !!card })),
+    getElement: () => panel,
+    dispose,
+  };
+}
