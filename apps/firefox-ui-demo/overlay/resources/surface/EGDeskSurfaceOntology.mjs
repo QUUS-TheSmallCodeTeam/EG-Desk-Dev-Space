@@ -2233,8 +2233,8 @@ export function createOntologyZone(deps) {
               },
             }, A.briefSummary)
             : null;
-          const promoteFrameHandler = typeof onPromoteEntityFrame === 'function'
-            ? onPromoteEntityFrame
+          const promoteFrameHandler = typeof deps?.onPromoteEntityFrame === 'function'
+            ? deps.onPromoteEntityFrame
             : (typeof recordLinks?.promoteEntityFrame === 'function' ? recordLinks.promoteEntityFrame : null);
           const promoteFrameBtn = hvm.focusedTopic?.id
             ? el('button', {
@@ -3335,7 +3335,6 @@ export function createOntologyZone(deps) {
     focusCanvasCard,
     focusOpenSourceCard,
     onOpenVisualBrief,
-    onPromoteEntityFrame,
     ontologyRecordLinks,
     raiseCardZ,
     resolveCanvasCardPlacement,
