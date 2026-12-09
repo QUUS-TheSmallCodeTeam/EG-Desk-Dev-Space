@@ -698,10 +698,37 @@ export function createVisualBriefHost({
       if (typeof event.seq === 'number' && event.seq > lastSyncedSeq) {
         lastSyncedSeq = event.seq;
       }
-      if (event.brief.id) briefCache.set(event.brief.id, event.brief);
+      if (event.brief.id) {
+        briefCache.set(event.brief.id, event.brief);
+        history = history.map(item => (item && item.id === event.brief.id ? summarizeBrief(event.brief) : item));
+        if (!history.some(item => item && item.id === event.brief.id)) {
+          history = upsertHistory(history, summarizeBrief(event.brief));
+        }
+      }
       if (activeBrief && event.brief.id === activeBrief.id && view) {
+        const prevStep = typeof view.getStepIndex === 'function' ? view.getStepIndex() : 0;
+        const prevScrollTop = typeof view.element?.scrollTop === 'number' ? view.element.scrollTop : 0;
+        const prevParentScrollTop = typeof view.element?.parentNode?.scrollTop === 'number' ? view.element.parentNode.scrollTop : 0;
         const res = view.updateBrief(event.brief, { history });
-        if (res?.ok && res.brief) activeBrief = res.brief;
+        if (res?.ok && res.brief) {
+          activeBrief = res.brief;
+          if (res.brief.id) briefCache.set(res.brief.id, res.brief);
+          if (prevStep > 0 && Array.isArray(res.brief.steps) && res.brief.steps.length > 0 && typeof view.selectStep === 'function') {
+            view.selectStep(Math.min(prevStep, res.brief.steps.length - 1), { fireSpotlight: false });
+          }
+          if (view.element && typeof view.element.scrollTop === 'number') view.element.scrollTop = prevScrollTop;
+          if (view.element?.parentNode && typeof view.element.parentNode.scrollTop === 'number') {
+            view.element.parentNode.scrollTop = prevParentScrollTop;
+          }
+          if (hostMode === 'side-dock') {
+            const label = res.brief.title
+              ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${res.brief.title.slice(0, 18)}`
+              : VISUAL_BRIEF_HOST_TEXT.tabLabel;
+            getSideDock?.()?.refreshTabLabel?.(VISUAL_BRIEF_TAB_ID, label);
+          } else if (canvasCard && canvasCard.isConnected !== false) {
+            try { canvasCard._deskWindowShell?.setTitle?.(res.brief.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
+          }
+        }
       }
       return true;
     }

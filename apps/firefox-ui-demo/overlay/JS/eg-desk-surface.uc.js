@@ -34241,7 +34241,7 @@
             pending?.catch?.(error => console.warn(TAG, 'file watcher dispatch failed', error));
             return;
           }
-          if (event?.type === 'brief.presented' || event?.type === 'brief.dismissed' || event?.type === 'brief.checklist.updated') {
+          if (event?.type === 'brief.presented' || event?.type === 'brief.updated' || event?.type === 'brief.dismissed' || event?.type === 'brief.checklist.updated') {
             if (typeof handleVisualBriefBridgeEvent === 'function') handleVisualBriefBridgeEvent(event);
             return;
           }
@@ -37717,7 +37717,7 @@
 
   function fitCodexChatCardToReadableViewport(card, safe, bodyFontPx) {
     if (!card || !safe || !Number.isFinite(safe.height) || safe.height <= 0) return false;
-    if (card.classList.contains('egd-card-fullscreen')) {
+    if (card.classList.contains('egd-card-fullscreen') || card.classList.contains('egd-side-dock-card')) {
       if (!card.style.maxHeight) return false;
       card.style.maxHeight = '';
       return true;
@@ -38693,7 +38693,7 @@
   }
 
   function handleVisualBriefBridgeEvent(event) {
-    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated')) return false;
+    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.updated' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated')) return false;
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
     const host = deskVisualBriefHost();
     if (!host) return false;
@@ -40119,7 +40119,7 @@
     const position = MemoState.memoPosition(memo, cards);
     const anchorState = memo.anchor.kind !== 'card' ? 'free' : !position || position.missing ? 'missing' : 'attached';
     root.dataset.memoAnchor = anchorState;
-    if (position && anchorState === 'attached') {
+    if (position && anchorState === 'attached' && root.dataset?.sideDockPinned !== 'true') {
       const left = `${Math.round(position.x)}px`, top = `${Math.round(position.y)}px`;
       if (root.style.left !== left) root.style.left = left;
       if (root.style.top !== top) root.style.top = top;
@@ -40137,8 +40137,10 @@
 
   function syncMemoCardFrame(root) {
     const frame = MemoState.memoFrame(root._memoRecord);
-    root.style.width = `${frame.width}px`;
-    root.style.height = `${frame.height}px`;
+    if (root.dataset?.sideDockPinned !== 'true' && !(typeof isCardFullscreen === 'function' && isCardFullscreen(root))) {
+      root.style.width = `${frame.width}px`;
+      root.style.height = `${frame.height}px`;
+    }
     root.dataset.memoExpanded = root._memoRecord?.expanded === true ? 'true' : 'false';
   }
 

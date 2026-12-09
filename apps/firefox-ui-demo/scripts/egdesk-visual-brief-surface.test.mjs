@@ -477,7 +477,7 @@ test('surface wiring contracts: distinct pin icon (#159), SSE brief hooks, zero 
 
   const surfaceSrc = fs.readFileSync(SURFACE_JS, 'utf8');
   assert.match(surfaceSrc, /EGDeskVisualBriefHost\.sys\.mjs/);
-  assert.match(surfaceSrc, /event\?\.type === 'brief\.presented' \|\| event\?\.type === 'brief\.dismissed' \|\| event\?\.type === 'brief\.checklist\.updated'/);
+  assert.match(surfaceSrc, /event\?\.type === 'brief\.presented' \|\| event\?\.type === 'brief\.updated' \|\| event\?\.type === 'brief\.dismissed' \|\| event\?\.type === 'brief\.checklist\.updated'/);
   assert.match(surfaceSrc, /syncVisualBriefFromBridge/);
   assert.match(surfaceSrc, /bridgeVisualBriefField/);
   assert.match(surfaceSrc, /onAskAboutBrief:/);
@@ -671,6 +671,64 @@ test('VisualBriefHost Phase 5: askAboutBrief prefill, POST /v1/brief/:id/checkli
   assert.equal(host.handleBridgeEvent({ type: 'brief.checklist.updated', id: 'brief-p5-chk', brief: sseBrief, seq: 9 }), true);
   assert.equal(host.getActive().blocks[1].items[1].status, 'todo');
   assert.equal(fetchCalls.length, 1);
+
+  host.dispose();
+  dock.dispose();
+});
+
+test('VisualBriefHost Phase 6: SSE brief.updated updates in-place preserving step index, scroll position, and host mode', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+  });
+
+  const initialBrief = sampleBrief({
+    id: 'brief-p6-live',
+    title: '초기 분석 브리프',
+    steps: [
+      { id: 's1', title: '1단계', caption: '첫 단계', blockIds: ['b-hero'] },
+      { id: 's2', title: '2단계', caption: '둘째 단계', blockIds: ['b-spot'] },
+    ],
+  });
+  host.present(initialBrief);
+  const root = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+  root.scrollTop = 180;
+  // Advance to step 2 (index 1)
+  root.querySelector('[data-testid="vbrief-step-next"]').click();
+  assert.equal(root.querySelector('[data-testid="vbrief-step-counter"]').textContent, '2 / 2');
+
+  // Receive SSE brief.updated with refined title & extra block
+  const updatedBrief = sampleBrief({
+    id: 'brief-p6-live',
+    title: '최종 분석 브리프',
+    steps: [
+      { id: 's1', title: '1단계', caption: '첫 단계', blockIds: ['b-hero'] },
+      { id: 's2', title: '2단계', caption: '둘째 단계 (업데이트)', blockIds: ['b-spot'] },
+    ],
+  });
+  assert.equal(host.handleBridgeEvent({ type: 'brief.updated', id: 'brief-p6-live', brief: updatedBrief, seq: 12 }), true);
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(host.getActive().title, '최종 분석 브리프');
+  assert.equal(root.querySelector('[data-testid="vbrief-step-counter"]').textContent, '2 / 2', 'preserves active step index on in-place update');
+  assert.equal(root.scrollTop, 180, 'preserves scroll position on in-place update');
+  assert.equal(dock.activeEntry().label, '브리프: 최종 분석 브리프');
+  assert.equal(host.getHistory()[0].title, '최종 분석 브리프');
+
+  // Updating a different brief in background updates cache/history without yanking active brief
+  const otherBrief = sampleBrief({ id: 'brief-p6-other', title: '다른 브리프' });
+  assert.equal(host.handleBridgeEvent({ type: 'brief.updated', id: 'brief-p6-other', brief: otherBrief, seq: 13 }), true);
+  assert.equal(host.getActive().id, 'brief-p6-live');
+  assert.ok(host.getHistory().some(h => h.id === 'brief-p6-other'));
 
   host.dispose();
   dock.dispose();
