@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -416,6 +416,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div class="egd-ontology-quick-add-foot"><button id="onto-qa-submit" type="button" class="egd-ontology-quick-add-submit">저장</button></div>
           </div>
         </div>
+        <div id="egd-focus-capsule" class="egd-focus-capsule" role="toolbar">
+          <button id="cap-exit" type="button">집중 보기 종료</button>
+        </div>
         <div id="egd-focus-split-divider" class="egd-focus-split-divider" role="separator"></div>
         <button id="egd-focus-split-toggle" type="button" class="egd-focus-split-toggle" aria-pressed="true">분할 닫기</button>
         <button id="egd-focus-split-swap" type="button" class="egd-focus-split-swap">좌우 전환</button>
@@ -425,6 +428,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div id="onto-human-bar" class="egd-ontology-human-bar">
               <span id="onto-human-summary" class="egd-ontology-human-summary">4개 주제 · 12개 사실</span>
               <button id="onto-overview-brief-btn" type="button" class="egd-ontology-human-brief-btn">전체 브리프</button>
+              <div class="egd-ontology-human-more-wrap"><button type="button" class="egd-ontology-human-more-btn">⋯</button><div id="onto-more-hidden" class="egd-ontology-human-more-menu" role="menu" hidden></div></div>
               <div id="onto-lint-ok" class="egd-ontology-human-action-status" data-tone="ok">2건 정리했습니다.</div>
             </div>
             <div id="onto-human-main" class="egd-ontology-human-main" hidden>
@@ -461,6 +465,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div class="egd-vbrief-actions">
               <button id="vb-copy-md" type="button" class="egd-vbrief-btn egd-vbrief-btn-copy-md" data-copied="true">복사했습니다</button>
               <button id="vb-ask-chat" type="button" class="egd-vbrief-btn egd-vbrief-btn-ask-chat">이 브리프로 질문</button>
+              <div class="egd-vbrief-more-wrap"><button type="button" class="egd-vbrief-btn egd-vbrief-btn-more">⋯</button><div id="vb-more-hidden" class="egd-vbrief-more-menu" role="menu" hidden></div></div>
             </div>
           </header>
           <nav class="egd-vbrief-tour"><div class="egd-vbrief-tour-nav"><button id="vb-pill-active" class="egd-vbrief-tour-pill" data-active="true">1. 개요</button></div></nav>
@@ -1033,6 +1038,17 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoEditColor: cs('#onto-edit-btn').color,
       ontoEmptyCtaBg: cs('#onto-empty-cta').backgroundColor,
       ontoEmptyCtaColor: cs('#onto-empty-cta').color,
+      vbMetricSize: cs('#vb-metric-val').fontSize,
+      vbMoreHiddenDisplay: cs('#vb-more-hidden').display,
+      ontoMoreHiddenDisplay: cs('#onto-more-hidden').display,
+      focusCapsulePos: cs('#egd-focus-capsule').position,
+      focusCapsuleOpacityHC: cs('#egd-focus-capsule').opacity,
+      focusCapsuleOutside: (() => {
+        document.documentElement.classList.remove('egd-card-focus-active');
+        const d = cs('#egd-focus-capsule').display;
+        document.documentElement.classList.add('egd-card-focus-active');
+        return d;
+      })(),
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -1151,4 +1167,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCalloutNextColor), parseGeckoRgb(hcDark.vbCalloutNextBg)) >= 4.5, 'HC dark On-site Canvas callout Next button contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoEditColor), parseGeckoRgb(hcDark.ontoEditBg)) >= 4.5, 'HC dark Ontology direct edit button contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoEmptyCtaColor), parseGeckoRgb(hcDark.ontoEmptyCtaBg)) >= 4.5, 'HC dark Ontology empty-memory CTA contrast >= 4.5');
+  assert.equal(hcDark.vbMetricSize, '26px', 'Studio Craft elevates Visual Brief KPI numeral to airy 26px');
+  assert.equal(hcDark.vbMoreHiddenDisplay, 'none', 'Visual Brief overflow menu hides cleanly over display:flex');
+  assert.equal(hcDark.ontoMoreHiddenDisplay, 'none', 'Ontology overflow menu hides cleanly over display:flex');
+  assert.equal(hcDark.focusCapsulePos, 'fixed', 'Unified Focus Capsule anchors fixed bottom-right');
+  assert.equal(hcDark.focusCapsuleOpacityHC, '1', 'Unified Focus Capsule restores full opacity 1 in High-Contrast');
+  assert.equal(hcDark.focusCapsuleOutside, 'none', 'Unified Focus Capsule hides automatically outside Focus Mode');
 });
