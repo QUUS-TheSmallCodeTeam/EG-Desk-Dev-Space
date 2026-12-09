@@ -175,6 +175,8 @@ function captureCardSnapshot(card) {
     top: card.style?.top || `${card.offsetTop || 0}px`,
     width: card.style?.width || `${card.offsetWidth || 420}px`,
     height: card.style?.height || `${card.offsetHeight || 360}px`,
+    minWidth: card.style?.minWidth || '',
+    minHeight: card.style?.minHeight || '',
     maxWidth: card.style?.maxWidth || '',
     maxHeight: card.style?.maxHeight || '',
     zIndex: card.style?.zIndex || '',
@@ -187,9 +189,24 @@ function restoreCardSnapshot(card, snapshot) {
   card.style.top = snapshot.top;
   card.style.width = snapshot.width;
   card.style.height = snapshot.height;
+  if ('minWidth' in snapshot) card.style.minWidth = snapshot.minWidth;
+  if ('minHeight' in snapshot) card.style.minHeight = snapshot.minHeight;
   if ('maxWidth' in snapshot) card.style.maxWidth = snapshot.maxWidth;
   if ('maxHeight' in snapshot) card.style.maxHeight = snapshot.maxHeight;
   card.style.zIndex = snapshot.zIndex;
+}
+
+function clearPinnedCardInlineBox(card) {
+  if (!card?.style) return;
+  card.style.left = '';
+  card.style.top = '';
+  card.style.width = '';
+  card.style.height = '';
+  card.style.minWidth = '';
+  card.style.minHeight = '';
+  card.style.maxWidth = '';
+  card.style.maxHeight = '';
+  card.style.zIndex = '';
 }
 
 function defaultLabelForCard(card, kind) {
@@ -350,6 +367,7 @@ export function createSideDock({
     for (const entry of entries) {
       const node = entry.card || entry.customNode;
       if (!node) continue;
+      if (entry.card) clearPinnedCardInlineBox(entry.card);
       const isActive = entry.id === activeId;
       if (node.parentNode !== stageEl) stageEl.appendChild(node);
       node.hidden = !isActive;
@@ -544,15 +562,7 @@ export function createSideDock({
     }
     const snapshot = captureCardSnapshot(card);
     card._sideDockSnapshot = snapshot;
-    if (card.style) {
-      card.style.left = '';
-      card.style.top = '';
-      card.style.width = '';
-      card.style.height = '';
-      card.style.maxWidth = '';
-      card.style.maxHeight = '';
-      card.style.zIndex = '';
-    }
+    clearPinnedCardInlineBox(card);
     card.classList?.add?.('egd-side-dock-card');
     if (card.dataset) card.dataset.sideDockPinned = 'true';
     card.querySelector?.('.egd-desk-window-pin-side')?.setAttribute?.('aria-pressed', 'true');

@@ -8339,6 +8339,17 @@
 
   function applyPersistentEntityGeometry(entity, geometry = {}) {
     if (!entity || !geometry) return;
+    if (entity._sideDockSnapshot && entity.dataset?.sideDockPinned === 'true') {
+      if (Number.isFinite(geometry.x)) entity._sideDockSnapshot.left = Math.round(geometry.x) + 'px';
+      if (Number.isFinite(geometry.y)) entity._sideDockSnapshot.top = Math.round(geometry.y) + 'px';
+      if (Number.isFinite(geometry.width)) entity._sideDockSnapshot.width = Math.max(12, Math.round(geometry.width)) + 'px';
+      if (Number.isFinite(geometry.height)) entity._sideDockSnapshot.height = Math.max(12, Math.round(geometry.height)) + 'px';
+      if (Number.isFinite(geometry.zIndex)) {
+        entity._sideDockSnapshot.zIndex = String(Math.round(geometry.zIndex));
+        cardZ = Math.max(cardZ, Math.round(geometry.zIndex));
+      }
+      return;
+    }
     if (Number.isFinite(geometry.x)) entity.style.left = Math.round(geometry.x) + 'px';
     if (Number.isFinite(geometry.y)) entity.style.top = Math.round(geometry.y) + 'px';
     if (Number.isFinite(geometry.width)) entity.style.width = Math.max(12, Math.round(geometry.width)) + 'px';
@@ -17441,6 +17452,7 @@
         || card.dataset?.ontologyMapV2 === 'true';
       if (!active) return false;
       if (typeof isCardFullscreen === 'function' && isCardFullscreen(card)) return false;
+      if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
       const mod = typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null;
       if (!mod || typeof mod.fitOntologyCardWidth !== 'function') return false;
       const rect = persistentEntityGeometry(card);
@@ -38195,9 +38207,18 @@
       if (activeRoom) return activeRoom;
       return card.querySelector?.('.egd-chat-card-title')?.textContent?.trim() || '대화';
     }
+    if (card.classList.contains('egd-file-card')) {
+      const fileName = card._fileRecord?.root?.name || card.querySelector?.('.egd-file-card-name, .egd-desk-window-title')?.textContent?.trim();
+      if (fileName) return fileName;
+    }
     if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
-    const domTitle = card.querySelector?.('.egd-desk-window-title, .egd-desk-window-identity, .egd-result-card-title')?.textContent?.replace(/\s+/g, ' ')?.trim();
-    if (domTitle) return domTitle;
+    const domTitleEl = card.querySelector?.('.egd-desk-window-title, .egd-result-card-title, .egd-desk-window-identity');
+    if (domTitleEl) {
+      const joined = domTitleEl.childNodes?.length > 1
+        ? Array.from(domTitleEl.childNodes).map(n => String(n.textContent || '').trim()).filter(Boolean).join(' · ')
+        : String(domTitleEl.textContent || '').replace(/\s+/g, ' ').trim();
+      if (joined) return joined;
+    }
     if (typeof presentationBadgeLabel === 'function') return presentationBadgeLabel(card);
     return typeof cardLabelForViewportRail === 'function' ? cardLabelForViewportRail(card) : (card.id || '카드');
   }
@@ -38930,6 +38951,7 @@
     document.documentElement.classList.remove('egd-maximize-hud-pinned');
     if (typeof focusStageCleanup === 'function') focusStageCleanup(fullscreenCard, fullscreen);
     state.cardFullscreen = null;
+    if (typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
     restoreHudAfterCardFullscreen(fullscreen);
     // 크게 보는 동안 사용자가 미니맵을 다시 열었으면 그대로 둔다(토글로 닫지 않는다).
     if (fullscreen.previousMinimapOpen && !document.getElementById('egd-desk-minimap')) toggleDeskMinimap();
