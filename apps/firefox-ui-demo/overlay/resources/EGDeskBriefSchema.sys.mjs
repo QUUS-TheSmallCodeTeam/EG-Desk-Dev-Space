@@ -2622,6 +2622,8 @@ export function sanitizeCanvasContext(raw) {
  */
 export function briefToMarkdown(brief) {
   if (!PLAIN_OBJ(brief)) return '';
+  const safeCell = value => String(value ?? '').replace(/\r?\n/g, ' ').replace(/\|/g, '\\|').trim();
+  const safeFence = content => (String(content || '').includes('```') ? '````' : '```');
   const out = [];
   if (brief.title) out.push(`# ${brief.title}`);
   if (brief.subtitle) out.push(`*${brief.subtitle}*`);
@@ -2652,7 +2654,7 @@ export function briefToMarkdown(brief) {
         for (const m of block.items || []) {
           const val = [m.value, m.unit].filter(Boolean).join(' ');
           const delta = m.delta || (m.trend ? m.trend : '-');
-          out.push(`| ${m.label} | ${val} | ${delta} |`);
+          out.push(`| ${safeCell(m.label)} | ${safeCell(val)} | ${safeCell(delta)} |`);
         }
         break;
       }
@@ -2676,7 +2678,8 @@ export function briefToMarkdown(brief) {
           if (side.summary) out.push(side.summary);
           for (const p of side.points || []) out.push(`- ${p}`);
           if (side.code?.content) {
-            out.push(`\`\`\`${side.code.language || ''}`, side.code.content, '```');
+            const f = safeFence(side.code.content);
+            out.push(`${f}${side.code.language || ''}`, side.code.content, f);
           }
         };
         renderSide(block.left);
@@ -2687,22 +2690,29 @@ export function briefToMarkdown(brief) {
       case 'code': {
         const lang = block.kind === 'diff' ? 'diff' : (block.language || '');
         const meta = block.filename ? ` ${block.filename}` : '';
-        out.push(`\`\`\`${lang}${meta}`, block.content || '', '```');
+        const f = safeFence(block.content);
+        out.push(`${f}${lang}${meta}`, block.content || '', f);
         break;
       }
       case 'checklist': {
         if (block.variant === 'matrix') {
-          const cols = block.columns || [];
+          const cols = (block.columns || []).map(safeCell);
           out.push(`| Option | ${cols.join(' | ')} |`);
           out.push(`| --- | ${cols.map(() => '---').join(' | ')} |`);
           for (const r of block.rows || []) {
-            const name = r.recommended ? `**${r.label}** (Recommended)` : r.label;
-            const cells = (r.cells || []).map(c => (typeof c === 'string' ? c : c.text));
+            const name = r.recommended ? `**${safeCell(r.label)}** (Recommended)` : safeCell(r.label);
+            const cells = (r.cells || []).map(c => safeCell(typeof c === 'string' ? c : (c?.text ?? '')));
             out.push(`| ${name} | ${cells.join(' | ')} |`);
           }
         } else {
           for (const item of block.items || []) {
-            const box = item.status === 'done' ? 'x' : item.status === 'in-progress' ? '~' : ' ';
+            const box = item.status === 'done'
+              ? 'x'
+              : item.status === 'in-progress'
+                ? '~'
+                : (item.status === 'warn' || item.status === 'blocked')
+                  ? '!'
+                  : ' ';
             const suffix = [item.detail, item.owner ? `(${item.owner})` : ''].filter(Boolean).join(' ');
             out.push(`- [${box}] ${item.label}${suffix ? ` - ${suffix}` : ''}`);
           }
@@ -2747,7 +2757,8 @@ export function briefToMarkdown(brief) {
           for (const it of tab.items || []) out.push(`- ${it}`);
           if (tab.code?.content) {
             const lang = tab.code.kind === 'diff' ? 'diff' : (tab.code.language || '');
-            out.push(`\`\`\`${lang}`, tab.code.content, '```');
+            const f = safeFence(tab.code.content);
+            out.push(`${f}${lang}`, tab.code.content, f);
           }
         }
         break;
@@ -2786,12 +2797,16 @@ export function briefToMarkdown(brief) {
       }
       case 'quadrant': {
         if (block.subtitle) out.push(`*${block.subtitle}*`);
-        if (block.xAxis && block.yAxis) {
-          out.push(`- Axes: X (${block.xAxis.low} -> ${block.xAxis.high}), Y (${block.yAxis.low} -> ${block.yAxis.high})`);
+        out.push('```quadrant');
+        if (block.xAxis) out.push(`x: ${block.xAxis.low} -> ${block.xAxis.high}`);
+        if (block.yAxis) out.push(`y: ${block.yAxis.low} -> ${block.yAxis.high}`);
+        if (Array.isArray(block.quadrants) && block.quadrants.some(Boolean)) {
+          out.push(`quadrants: ${block.quadrants.join(' | ')}`);
         }
         for (const p of block.points || []) {
-          out.push(`- **${p.label}** (x=${p.x}, y=${p.y})${p.detail ? `: ${p.detail}` : ''}`);
+          out.push(`- ${p.label} (${p.x}, ${p.y})${p.detail ? ` | ${p.detail}` : ''}`);
         }
+        out.push('```');
         break;
       }
     }
@@ -2801,7 +2816,8 @@ export function briefToMarkdown(brief) {
     out.push('', '## Guided Steps');
     for (let i = 0; i < brief.steps.length; i++) {
       const s = brief.steps[i];
-      out.push(`${i + 1}. **${s.title}**${s.caption ? ` - ${s.caption}` : ''}`);
+      const note = s.callout && s.callout !== s.caption ? ` (${s.callout})` : '';
+      out.push(`${i + 1}. **${s.title}**${s.caption ? ` - ${s.caption}` : ''}${note}`);
     }
   }
 
