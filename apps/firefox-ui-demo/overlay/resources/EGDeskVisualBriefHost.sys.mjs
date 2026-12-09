@@ -25,6 +25,7 @@ export const VISUAL_BRIEF_HOST_TEXT = Object.freeze({
   tabLabel: '브리프',
   cardTitle: 'Visual Brief',
   spotlightMissing: '대상 카드를 캔버스에서 찾지 못했습니다.',
+  focusSplitMissing: '분할 보기할 두 카드가 캔버스에 열려 있어야 합니다.',
   newBriefNotice: (title) => `새 Visual Brief가 도착했습니다: ${title}`,
 });
 
@@ -227,6 +228,7 @@ export function createVisualBriefHost({
   onChecklistChange = null,
   onOpenUrl = null,
   onOpenFile = null,
+  onFocusSplit = null,
   onAction = null,
   notify = null,
   fetchJson = null,
@@ -674,6 +676,33 @@ export function createVisualBriefHost({
     if (type === 'ask-chat' || type === 'ask-brief') {
       const prompt = typeof action.prompt === 'string' ? action.prompt : (typeof action.text === 'string' ? action.text : null);
       return askAboutBrief(brief, prompt);
+    }
+    if (type === 'focus-split') {
+      const primaryRef = action.primary || action.left || null;
+      const secondaryRef = action.secondary || action.right || null;
+      if (!primaryRef || !secondaryRef || typeof primaryRef !== 'object' || typeof secondaryRef !== 'object') {
+        try { notify?.(VISUAL_BRIEF_HOST_TEXT.focusSplitMissing); } catch {}
+        return false;
+      }
+      const rawCards = listCanvasCards?.() || [];
+      const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
+      const primaryMatch = resolveTarget(primaryRef, descriptors);
+      const remaining = primaryMatch?.element
+        ? descriptors.filter(d => d.element !== primaryMatch.element)
+        : descriptors;
+      const secondaryMatch = resolveTarget(secondaryRef, remaining);
+      if (!primaryMatch?.element || !secondaryMatch?.element || primaryMatch.element === secondaryMatch.element) {
+        try { notify?.(VISUAL_BRIEF_HOST_TEXT.focusSplitMissing); } catch {}
+        return false;
+      }
+      if (typeof onFocusSplit === 'function') {
+        try {
+          return onFocusSplit(primaryMatch.element, secondaryMatch.element, { ratio: action.ratio, action, brief }) !== false;
+        } catch {
+          return false;
+        }
+      }
+      return false;
     }
     if (typeof onAction === 'function') {
       try { return onAction(action, { brief, ...(ctx || {}) }) !== false; } catch { return false; }

@@ -399,6 +399,9 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /function ensureFocusSplitControls\(/);
   assert.match(surfaceSource, /testid: 'rail-search-pin-card'/);
   assert.match(surfaceSource, /class: 'egd-rail-search-pin-btn'/);
+  assert.match(surfaceSource, /function swapFocusSplit\(\)/);
+  assert.match(surfaceSource, /focusSplit\?\.swapBtnEl/);
+  assert.match(surfaceSource, /onFocusSplit:/);
   assert.doesNotMatch(surfaceSource, /egd-focus-split-toggle[\s\S]{0,120}innerHTML/);
 });
 
@@ -834,4 +837,75 @@ test('Phase 8: EGDeskFocusStage 2-Pane Split View pure framing and interactive c
   assert.equal(closedCount, 1);
 
   split.dispose();
+});
+
+test('Phase 9: Focus Split Swap button + Left Side-Dock 1024x768 clamping (zero overflow)', () => {
+  // 1024x768 with Left Side-Dock at 420px -> safeRect width 604px, starts at x=420
+  const compactLeft = FocusStage.computeCrispFocusSplitFrames(
+    { x: 120, y: 40 },
+    { left: 420, top: 0, width: 604, height: 768 },
+    0.5,
+    8
+  );
+  assert.equal(compactLeft.camera.zoom, 1);
+  assert.equal(compactLeft.camera.pan.x + compactLeft.primary.x, 420);
+  assert.equal(compactLeft.primary.width + compactLeft.divider.width + compactLeft.secondary.width, 604);
+  assert.equal(compactLeft.divider.left, 420 + compactLeft.primary.width);
+
+  // 1024x768 with max 50% (512px) Left Side-Dock -> safeRect width 512px, exact fit zero overflow
+  const extremeLeft = FocusStage.computeCrispFocusSplitFrames(
+    { x: 100, y: 20 },
+    { left: 512, top: 0, width: 512, height: 768 },
+    0.5,
+    8
+  );
+  assert.equal(extremeLeft.primary.width + extremeLeft.divider.width + extremeLeft.secondary.width, 512);
+  assert.equal(extremeLeft.primary.width, 252);
+  assert.equal(extremeLeft.secondary.width, 252);
+  assert.equal(extremeLeft.divider.left, 512 + 252);
+
+  // Swap button visibility, right-offset shift, and callback
+  const { doc, el } = miniDOM();
+  let swaps = 0;
+  const split = FocusStage.createFocusSplitControls({
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    el,
+    onSwapSplit: () => { swaps += 1; },
+  });
+  doc.documentElement.appendChild(split.swapBtnEl);
+  doc.documentElement.appendChild(split.buttonEl);
+
+  assert.equal(split.swapBtnEl.hidden, true);
+  split.sync({ visible: true, isSplit: false, rightOffsetPx: 420 });
+  assert.equal(split.swapBtnEl.hidden, true, 'swap button hidden before split activates');
+
+  // Right Side-Dock open -> shifts left by rightOffsetPx
+  split.sync({
+    visible: true,
+    isSplit: true,
+    splitRatio: 0.5,
+    dividerRect: { left: 500, top: 0, width: 8, height: 768 },
+    safeRect: { left: 0, top: 0, width: 1020, height: 768 },
+    rightOffsetPx: 420,
+  });
+  assert.equal(split.swapBtnEl.hidden, false);
+  assert.equal(split.swapBtnEl.dataset.testid, 'focus-split-swap');
+  assert.equal(split.swapBtnEl.style.right, 'calc(532px + 420px)');
+
+  // Left Side-Dock open -> rightOffsetPx = 0
+  split.sync({
+    visible: true,
+    isSplit: true,
+    splitRatio: 0.5,
+    dividerRect: { left: 718, top: 0, width: 8, height: 768 },
+    safeRect: { left: 420, top: 0, width: 604, height: 768 },
+    rightOffsetPx: 0,
+  });
+  assert.equal(split.swapBtnEl.style.right, 'calc(532px + 0px)');
+  split.swapBtnEl.dispatch('click');
+  assert.equal(swaps, 1);
+
+  split.dispose();
+  assert.equal(doc.getElementById('egd-focus-split-swap'), null);
 });

@@ -38243,6 +38243,48 @@
     return true;
   }
 
+  function swapFocusSplit() {
+    const fullscreen = state.cardFullscreen;
+    const split = fullscreen?.split;
+    if (!fullscreen || fullscreen.mode !== 'focus' || !split?.cardId) return false;
+    const oldPrimary = document.getElementById(fullscreen.cardId);
+    const oldSecondary = document.getElementById(split.cardId);
+    if (!oldPrimary || !oldPrimary.isConnected || !oldSecondary || !oldSecondary.isConnected || oldPrimary === oldSecondary) {
+      return false;
+    }
+    const oldPrimaryRect = fullscreen.rect;
+    const oldPrimaryMaxW = '_savedMaxWidth' in fullscreen ? fullscreen._savedMaxWidth : '';
+    const oldPrimaryMaxH = '_savedMaxHeight' in fullscreen ? fullscreen._savedMaxHeight : '';
+    const oldSecondaryRect = split.rect;
+    const oldSecondaryMaxW = '_savedMaxWidth' in split ? split._savedMaxWidth : '';
+    const oldSecondaryMaxH = '_savedMaxHeight' in split ? split._savedMaxHeight : '';
+
+    oldPrimary.classList.remove('egd-card-fullscreen', FocusStage.FOCUS_FRAMED_CLASS);
+    oldPrimary.classList.add(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
+    oldSecondary.classList.remove(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
+    oldSecondary.classList.add('egd-card-fullscreen', FocusStage.FOCUS_FRAMED_CLASS);
+
+    if (oldSecondaryRect && oldSecondary.style) {
+      oldSecondary.style.left = oldSecondaryRect.left;
+      oldSecondary.style.top = oldSecondaryRect.top;
+    }
+    fullscreen.cardId = oldSecondary.id;
+    fullscreen.rect = oldSecondaryRect;
+    fullscreen._savedMaxWidth = oldSecondaryMaxW;
+    fullscreen._savedMaxHeight = oldSecondaryMaxH;
+    fullscreen.split = {
+      cardId: oldPrimary.id,
+      rect: oldPrimaryRect,
+      _savedMaxWidth: oldPrimaryMaxW,
+      _savedMaxHeight: oldPrimaryMaxH,
+      ratio: FocusStage.clampFocusSplitRatio(split.ratio),
+    };
+    document.documentElement.classList.toggle('egd-browser-fullscreen-active', oldSecondary.classList.contains('egd-browser-card'));
+    setActiveEntity(oldSecondary);
+    syncCardFullscreenLayout({ reframe: true });
+    return true;
+  }
+
   function ensureFocusSplitControls() {
     if (focusSplitControlsInstance) return focusSplitControlsInstance;
     if (typeof FocusStage === 'undefined' || typeof FocusStage.createFocusSplitControls !== 'function') return null;
@@ -38253,6 +38295,7 @@
       listCandidates: () => listFocusSwitchableCards().filter(entry => !entry.current),
       onPickSplit: (entry) => { if (entry?.card?.isConnected) enterFocusSplit(entry.card); },
       onCloseSplit: () => exitFocusSplit({ reframe: true }),
+      onSwapSplit: () => swapFocusSplit(),
       onRatioChange: (nextRatio) => {
         if (state.cardFullscreen?.split) {
           state.cardFullscreen.split.ratio = FocusStage.clampFocusSplitRatio(nextRatio);
@@ -38672,6 +38715,7 @@
   state.focusSplit = {
     enter: (card, opts) => enterFocusSplit(card, opts),
     exit: (opts) => exitFocusSplit(opts),
+    swap: () => swapFocusSplit(),
     isActive: () => Boolean(state.cardFullscreen?.split?.cardId),
     getState: () => (state.cardFullscreen?.split
       ? { primaryCardId: state.cardFullscreen.cardId, secondaryCardId: state.cardFullscreen.split.cardId, ratio: state.cardFullscreen.split.ratio }
@@ -38856,6 +38900,20 @@
         }
         if (typeof boardNotice === 'function') boardNotice(`파일 경로: ${filePath}`);
         return true;
+      },
+      onFocusSplit: (primaryCard, secondaryCard, opts = {}) => {
+        if (!primaryCard?.isConnected || !secondaryCard?.isConnected || primaryCard === secondaryCard) return false;
+        if (typeof unpinCardBeforeFullscreen === 'function') {
+          unpinCardBeforeFullscreen(primaryCard);
+          unpinCardBeforeFullscreen(secondaryCard);
+        }
+        state.cardFocusIntent = primaryCard.id;
+        if (state.cardFullscreen && state.cardFullscreen.cardId === primaryCard.id && state.cardFullscreen.mode === 'focus') {
+          state.cardFocusIntent = null;
+        } else {
+          enterCardFullscreen(primaryCard);
+        }
+        return enterFocusSplit(secondaryCard, { ratio: opts?.ratio });
       },
       notify: (text) => { if (typeof boardNotice === 'function') boardNotice(text); },
       fetchJson: briefFetchJson,
@@ -39439,7 +39497,7 @@
       ? ensureFocusSplitControls()
       : null;
     // HUD는 아직 화면에 붙기 전이다. 붙은 뒤 같은 자리(Desk 도구 층)에 나란히 둔다.
-    Promise.resolve().then(() => hud.parentNode?.append(...[edge, focusSplit?.dividerEl, focusSplit?.buttonEl, focusSplit?.menuEl, focusSwitcher?.buttonEl, focusSwitcher?.menuEl, focusSideDockToggle, focusExit].filter(Boolean)));
+    Promise.resolve().then(() => hud.parentNode?.append(...[edge, focusSplit?.dividerEl, focusSplit?.swapBtnEl, focusSplit?.buttonEl, focusSplit?.menuEl, focusSwitcher?.buttonEl, focusSwitcher?.menuEl, focusSideDockToggle, focusExit].filter(Boolean)));
 
     // 가장자리로 연 엿보기는 마우스가 채팅 밖으로 나가면 유예 뒤 들어간다. 입력 중이면 두고 본다.
     window.addEventListener('mousemove', (ev) => {

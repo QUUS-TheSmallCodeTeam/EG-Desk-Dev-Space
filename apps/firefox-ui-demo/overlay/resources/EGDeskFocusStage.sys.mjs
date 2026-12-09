@@ -26,6 +26,8 @@ export const FOCUS_STAGE_TEXT = Object.freeze({
   splitOpenTitle: '다른 카드를 나란히 2분할로 봅니다',
   splitCloseLabel: '분할 닫기',
   splitCloseTitle: '2분할 보기를 닫고 1개 카드로 돌아갑니다',
+  splitSwapLabel: '좌우 전환',
+  splitSwapTitle: '분할된 두 카드의 좌우 위치를 바꿉니다',
   splitMenuLabel: '나란히 볼 카드 선택',
   splitEmpty: '분할할 다른 열린 카드가 없습니다.',
   splitDividerLabel: '분할 화면 비율 조절',
@@ -93,13 +95,14 @@ export function computeCrispFocusSplitFrames(worldOrigin, safeRect, ratio = FOCU
   const y = Number.isFinite(worldOrigin?.y) ? worldOrigin.y : 0;
   const left = Number.isFinite(safeRect?.left) ? safeRect.left : 0;
   const top = Number.isFinite(safeRect?.top) ? safeRect.top : 0;
-  const totalW = Math.max(520, Math.round(Number.isFinite(safeRect?.width) ? safeRect.width : 1280));
+  const totalW = Math.max(360, Math.round(Number.isFinite(safeRect?.width) ? safeRect.width : 1280));
   const totalH = Math.max(240, Math.round(Number.isFinite(safeRect?.height) ? safeRect.height : 720));
   const gap = Math.max(0, Math.round(Number.isFinite(dividerPx) ? dividerPx : FOCUS_SPLIT_DIVIDER_PX));
   const clampedRatio = clampFocusSplitRatio(ratio);
-  const availW = Math.max(400, totalW - gap);
-  const primaryW = Math.max(240, Math.min(availW - 240, Math.round(availW * clampedRatio)));
-  const secondaryW = Math.max(240, availW - primaryW);
+  const availW = Math.max(320, totalW - gap);
+  const minPaneW = Math.min(240, Math.floor(availW / 2));
+  const primaryW = Math.max(minPaneW, Math.min(availW - minPaneW, Math.round(availW * clampedRatio)));
+  const secondaryW = Math.max(minPaneW, availW - primaryW);
 
   return {
     ratio: clampedRatio,
@@ -242,6 +245,21 @@ export function createFocusCardSwitcher({
     },
   }, labelEl, caretEl);
 
+  const swapBtnEl = el('button', {
+    id: 'egd-focus-split-swap',
+    class: 'egd-focus-split-swap',
+    type: 'button',
+    hidden: true,
+    title: FOCUS_STAGE_TEXT.splitSwapTitle,
+    'aria-label': FOCUS_STAGE_TEXT.splitSwapLabel,
+    data: { testid: 'focus-split-swap' },
+    onclick: (ev) => {
+      ev.stopPropagation();
+      if (!splitActive) return;
+      try { onSwapSplit(); } catch {}
+    },
+  }, FOCUS_STAGE_TEXT.splitSwapLabel);
+
   const menuEl = el('div', {
     id: 'egd-focus-switcher-menu',
     class: 'egd-focus-switcher-menu',
@@ -375,6 +393,7 @@ export function createFocusSplitControls({
   listCandidates = () => [],
   onPickSplit = () => {},
   onCloseSplit = () => {},
+  onSwapSplit = () => {},
   onRatioChange = () => {},
   onEscapeLayerSync = () => {},
 } = {}) {
@@ -407,6 +426,21 @@ export function createFocusSplitControls({
       else openMenu();
     },
   }, FOCUS_STAGE_TEXT.splitOpenLabel);
+
+  const swapBtnEl = el('button', {
+    id: 'egd-focus-split-swap',
+    class: 'egd-focus-split-swap',
+    type: 'button',
+    hidden: true,
+    title: FOCUS_STAGE_TEXT.splitSwapTitle,
+    'aria-label': FOCUS_STAGE_TEXT.splitSwapLabel,
+    data: { testid: 'focus-split-swap' },
+    onclick: (ev) => {
+      ev.stopPropagation();
+      if (!splitActive) return;
+      try { onSwapSplit(); } catch {}
+    },
+  }, FOCUS_STAGE_TEXT.splitSwapLabel);
 
   const menuEl = el('div', {
     id: 'egd-focus-split-menu',
@@ -566,6 +600,8 @@ export function createFocusSplitControls({
     const offset = Number.isFinite(rightOffsetPx) ? Math.max(0, Math.round(rightOffsetPx)) : 0;
     if (buttonEl.style) buttonEl.style.right = `calc(432px + ${offset}px)`;
     if (menuEl.style) menuEl.style.right = `calc(432px + ${offset}px)`;
+    swapBtnEl.hidden = !splitActive;
+    if (swapBtnEl.style) swapBtnEl.style.right = `calc(532px + ${offset}px)`;
 
     dividerEl.hidden = !(splitActive && dividerRect);
     if (splitActive && dividerRect && dividerEl.style) {
@@ -585,12 +621,14 @@ export function createFocusSplitControls({
     stopDrag();
     closeMenu({ restoreFocus: false });
     buttonEl.remove?.();
+    swapBtnEl.remove?.();
     menuEl.remove?.();
     dividerEl.remove?.();
   }
 
   return {
     buttonEl,
+    swapBtnEl,
     menuEl,
     dividerEl,
     openMenu,

@@ -847,3 +847,72 @@ test('VisualBriefHost Phase 8: isSafeBriefExternalUrl allowlist and triggerActio
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost Phase 9: focus-split action resolves two distinct cards, keeps Brief pinned, and notifies if missing', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const browserCard = el('div', { id: 'card-browser-p9', class: 'egd-canvas-card egd-browser-card', data: { deskWindowKind: 'browser' } });
+  browserCard._windowTitle = 'GitHub PR';
+  canvasLayer.appendChild(browserCard);
+
+  const fileCard = el('div', { id: 'card-file-p9', class: 'egd-canvas-card egd-file-card', data: { deskWindowKind: 'file' } });
+  fileCard._windowTitle = 'app.js';
+  canvasLayer.appendChild(fileCard);
+
+  const splitCalls = [];
+  const notices = [];
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    listCanvasCards: () => [browserCard, fileCard],
+    getCardGeometry: () => ({ x: 100, y: 100, width: 640, height: 480 }),
+    onFocusSplit: (primary, secondary, meta) => {
+      splitCalls.push({ primaryId: primary.id, secondaryId: secondary.id, ratio: meta?.ratio });
+      return true;
+    },
+    notify: (msg) => notices.push(msg),
+    ringDurationMs: 0,
+  });
+
+  host.present(sampleBrief({ id: 'brief-p9-split' }));
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+
+  // Valid focus-split action resolves both cards and keeps Brief pinned in Side-Dock
+  assert.equal(host.triggerAction({
+    type: 'focus-split',
+    primary: { cardType: 'browser' },
+    secondary: { titleMatch: 'app.js' },
+    ratio: 0.45,
+  }), true);
+  assert.deepEqual(splitCalls, [{ primaryId: 'card-browser-p9', secondaryId: 'card-file-p9', ratio: 0.45 }]);
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  assert.equal(notices.length, 0);
+
+  // Missing secondary card notifies user cleanly instead of failing silently
+  assert.equal(host.triggerAction({
+    type: 'focus-split',
+    primary: { cardId: 'card-browser-p9' },
+    secondary: { cardId: 'card-does-not-exist' },
+  }), false);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0], /분할 보기할 두 카드/);
+
+  // Duplicate card reference (same card twice) returns false and notifies
+  assert.equal(host.triggerAction({
+    type: 'focus-split',
+    primary: { cardId: 'card-browser-p9' },
+    secondary: { cardId: 'card-browser-p9' },
+  }), false);
+  assert.equal(notices.length, 2);
+
+  host.dispose();
+  dock.dispose();
+});
