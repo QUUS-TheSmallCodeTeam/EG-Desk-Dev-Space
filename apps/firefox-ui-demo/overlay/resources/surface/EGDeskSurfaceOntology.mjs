@@ -875,6 +875,16 @@ export function createOntologyZone(deps) {
         data: { testid: 'ontology-loop-human-protected', owner: 'person' },
       }, entry.ownerLabel || entry.protectedLabel));
     }
+    if (entry.conflictCandidateBadge && (entry.conflictKind === 'contradicts' || entry.conflictKind === 'protected_conflict')) {
+      nodes.push(el('span', {
+        class: 'egd-ontology-loop-badge egd-ontology-loop-conflict-candidate',
+        data: {
+          testid: 'ontology-loop-conflict-candidate',
+          index: String(entry.conflictCandidateIndex || 1),
+          total: String(entry.conflictCandidateTotal || 2),
+        },
+      }, entry.conflictCandidateBadge));
+    }
     if (entry.conflictLabel && entry.conflictKind && entry.conflictKind !== 'superseded') {
       nodes.push(el('span', {
         class: 'egd-ontology-loop-conflict-note',
@@ -902,6 +912,16 @@ export function createOntologyZone(deps) {
         data: { testid: 'ontology-loop-prov-protected', owner: 'person' },
       }, selected.ownerLabel || selected.protectedLabel));
     }
+    if (selected.conflictCandidateBadge && (selected.conflictKind === 'contradicts' || selected.conflictKind === 'protected_conflict')) {
+      metaParts.push(el('span', {
+        class: 'egd-ontology-loop-badge egd-ontology-loop-conflict-candidate',
+        data: {
+          testid: 'ontology-loop-prov-conflict-candidate',
+          index: String(selected.conflictCandidateIndex || 1),
+          total: String(selected.conflictCandidateTotal || 2),
+        },
+      }, selected.conflictCandidateBadge));
+    }
     if (selected.sourceDeleted) {
       metaParts.push(el('span', {
         class: 'egd-ontology-loop-source-deleted',
@@ -920,6 +940,7 @@ export function createOntologyZone(deps) {
             class: 'egd-ontology-loop-prov-conflict-row',
             data: { testid: 'ontology-loop-prov-conflict', ...(peer.itemKey ? { itemKey: peer.itemKey } : {}), ...(peer.humanProtected ? { humanProtected: 'true' } : {}) },
           },
+          ...(peer.candidateBadge ? [el('span', { class: 'egd-ontology-loop-badge egd-ontology-loop-conflict-candidate', data: { testid: 'ontology-loop-prov-peer-candidate' } }, peer.candidateBadge)] : []),
           el('span', { class: 'egd-ontology-loop-prov-conflict-title' }, peer.title),
           ...(peer.asOfLine ? [el('span', { class: 'egd-ontology-loop-prov-conflict-asof' }, peer.asOfLine)] : []),
           );
@@ -1713,7 +1734,36 @@ export function createOntologyZone(deps) {
             },
           }, agencyCopy.quickAddBtn)
           : null;
-        const moreMenuItems = [humanLogToggleBtn, overviewBriefBtn, humanRefreshBtn, debugToggleBtn].filter(Boolean);
+        const exportAllMdBtn = typeof mapV2.formatAllMemoriesMarkdown === 'function' && agencyCopy?.exportAllMd
+          ? el('button', {
+            type: 'button',
+            role: 'menuitem',
+            class: 'egd-ontology-human-export-btn egd-ontology-human-more-item',
+            title: agencyCopy.exportAllMdHint || '',
+            data: { testid: 'ontology-human-export-md' },
+            onclick: (ev) => {
+              ev?.stopPropagation?.();
+              v2.humanMoreOpen = false;
+              const md = mapV2.formatAllMemoriesMarkdown(graph, {
+                resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
+                ...(factSplitActive ? { factSplit: true } : {}),
+              });
+              if (md) {
+                const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
+                try {
+                  if (copyTextHandler) {
+                    void Promise.resolve(copyTextHandler(md));
+                  } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
+                    void Promise.resolve(navigator.clipboard.writeText(md)).catch(() => {});
+                  }
+                } catch { /* clipboard unavailable */ }
+                v2.bannerNote = agencyCopy.exportAllMdDone ? { text: agencyCopy.exportAllMdDone, tone: 'ok' } : null;
+              }
+              humanRerender();
+            },
+          }, agencyCopy.exportAllMd)
+          : null;
+        const moreMenuItems = [humanLogToggleBtn, overviewBriefBtn, exportAllMdBtn, humanRefreshBtn, debugToggleBtn].filter(Boolean);
         const moreMenuBtn = el('button', {
           type: 'button',
           class: 'egd-ontology-human-more-btn',

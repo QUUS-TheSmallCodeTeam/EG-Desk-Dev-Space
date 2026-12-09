@@ -3111,9 +3111,31 @@ export function buildOntologyWorldLoopModel(graph, {
                 itemKey: peer.itemKey,
                 title: formatHumanFactTitle(peer, { factSplit: factSplitOn }),
                 asOfLine: peerProv.asOfLine,
+                sourceLabel: peerProv.roomLabel || peerProv.originLine || '',
                 humanProtected: protectedByFactId.get(peer.id) === true,
               };
             });
+          const conflictGroupIds = fact?.id && conflictPeers.length > 0
+            ? [...new Set([fact.id, ...conflictPeers.map((p) => p.id)])].sort((a, b) => {
+              const pa = protectedByFactId.get(a) === true ? 0 : 1;
+              const pb = protectedByFactId.get(b) === true ? 0 : 1;
+              if (pa !== pb) return pa - pb;
+              return String(a).localeCompare(String(b));
+            })
+            : [];
+          const conflictCandidateTotal = conflictGroupIds.length >= 2 ? conflictGroupIds.length : 0;
+          const conflictCandidateIndex = conflictCandidateTotal ? (conflictGroupIds.indexOf(fact.id) + 1) : 0;
+          const conflictCandidateBadge = conflictCandidateTotal
+            ? ONTOLOGY_AGENCY_TEXT.conflictCandidateBadge(conflictCandidateIndex, conflictCandidateTotal)
+            : '';
+          if (conflictCandidateTotal) {
+            for (const peer of conflictPeers) {
+              const pIdx = conflictGroupIds.indexOf(peer.id) + 1;
+              peer.candidateIndex = pIdx;
+              peer.candidateTotal = conflictCandidateTotal;
+              peer.candidateBadge = ONTOLOGY_AGENCY_TEXT.conflictCandidateBadge(pIdx, conflictCandidateTotal);
+            }
+          }
           const olderLinks = fact ? (olderVersionsById.get(fact.id) || []) : [];
           const olderVersions = olderLinks
             .map(({ id: oldId, depth }) => {
@@ -3173,6 +3195,9 @@ export function buildOntologyWorldLoopModel(graph, {
           entry.ownerLabel = humanProtected ? ONTOLOGY_AGENCY_TEXT.confirmedByMe : '';
           entry.conflictKind = conflictKind;
           entry.conflictLabel = conflictLabel;
+          entry.conflictCandidateIndex = conflictCandidateIndex;
+          entry.conflictCandidateTotal = conflictCandidateTotal;
+          entry.conflictCandidateBadge = conflictCandidateBadge;
           entry.conflictPeers = conflictPeers;
           entry.olderVersions = olderVersions;
           entry.chainDepth = chainDepth;
@@ -3193,6 +3218,9 @@ export function buildOntologyWorldLoopModel(graph, {
             reg.ownerLabel = entry.ownerLabel;
             reg.conflictKind = conflictKind;
             reg.conflictLabel = conflictLabel;
+            reg.conflictCandidateIndex = conflictCandidateIndex;
+            reg.conflictCandidateTotal = conflictCandidateTotal;
+            reg.conflictCandidateBadge = conflictCandidateBadge;
             reg.conflictPeers = conflictPeers;
             reg.olderVersions = olderVersions;
             reg.chainDepth = chainDepth;
@@ -3401,6 +3429,7 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   forbidFailed: '지우지 못했습니다. 다시 시도해 주세요.',
   revertDone: '최근 변경을 되돌렸습니다.',
   conflictPeersHeading: '충돌하는 기록',
+  conflictCandidateBadge: (idx, total) => `충돌 후보 ${idx}/${total}`,
   olderVersionsHeading: '이전 값 기록',
   olderStepLabel: (depth) => `${depth}단계 전`,
   peerInspectHint: '눌러서 이 기록 보기',
@@ -3445,12 +3474,18 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   emptyTopicAddCta: '+ 기억 추가',
   moreMenuLabel: '더 보기',
   moreMenuAriaLabel: '기억 지도 추가 도구',
+  exportAllMd: '마크다운 내보내기',
+  exportAllMdHint: '모든 주제의 기억을 마크다운으로 복사하기',
+  exportAllMdDone: '전체 기억을 마크다운으로 복사했습니다.',
   relatedSubjectsHeading: '연결된 주제',
   relatedFlowTitle: '주제 연결 지도',
   relatedEdgeLabel: (n) => `연결 ${n}건`,
   relatedSubjectHint: (label) => `"${label}" 주제로 이동`,
   markdownCopy: Object.freeze({
     summaryLine: (active, confirmed, conflicts) => `- 활성 기억: ${active}건 · 내가 확정: ${confirmed}건 · 충돌: ${conflicts}건`,
+    allTitle: '기억 지도 전체 백업',
+    allSummaryLine: (topics, active, confirmed, conflicts) => `- 총 ${topics}개 주제 · 활성 기억 ${active}건 · 내가 확정 ${confirmed}건 · 충돌 ${conflicts}건`,
+    allEmptyLine: '- 저장된 기억 주제가 아직 없습니다.',
     currentHeading: '현재 기억',
     pastHeading: '이전 기록',
     futureHeading: '향후 계획',
@@ -4047,6 +4082,56 @@ export function formatSubjectMemoryMarkdown(modelOrGraph, subjectId = null, opti
     lines.push('', M.emptyLine);
   }
   return lines.join('\n');
+}
+
+/**
+ * formatAllMemoriesMarkdown(graphOrModel, options) -> clean full-store Markdown export string.
+ * Strictly P4/P15 prohibited-filtered with zero raw UUIDs or internal change IDs.
+ */
+export function formatAllMemoriesMarkdown(graphOrModel, options = {}) {
+  if (!graphOrModel || typeof graphOrModel !== 'object') return '';
+  const M = ONTOLOGY_AGENCY_TEXT.markdownCopy;
+  const rawGraph = options.graph || (Array.isArray(graphOrModel.nodes) ? graphOrModel : null);
+  if (!rawGraph) return '';
+  const safeGraph = filterProhibitedGraph(rawGraph);
+  const base = buildOntologyWorldLoopModel(safeGraph, {
+    resolveRoomName: options.resolveRoomName || null,
+    ...(options.factSplit !== undefined ? { factSplit: options.factSplit === true } : {}),
+  });
+  const topics = Array.isArray(base.topics) ? base.topics : [];
+  const totalActive = topics.reduce((acc, t) => acc + (t.activeFactCount || 0), 0);
+  const totalConflicts = Number(base.totalConflictCount) || 0;
+  let totalConfirmed = 0;
+  const topicSections = [];
+  for (const t of topics) {
+    const tModel = buildOntologyWorldLoopModel(safeGraph, {
+      subjectId: t.id,
+      resolveRoomName: options.resolveRoomName || null,
+      ...(options.factSplit !== undefined ? { factSplit: options.factSplit === true } : {}),
+    });
+    const focused = tModel?.focusedTopic;
+    if (!focused) continue;
+    for (const sl of Array.isArray(focused.slices) ? focused.slices : []) {
+      for (const e of Array.isArray(sl.entries) ? sl.entries : []) {
+        if (e && !e.superseded && (e.humanProtected === true || e.humanConfirmed === true)) totalConfirmed += 1;
+      }
+    }
+    const md = formatSubjectMemoryMarkdown(tModel, t.id, { graph: safeGraph });
+    if (md) {
+      // Demote heading levels by 1 so each subject sits cleanly under `# 기억 지도 전체 백업`
+      topicSections.push(md.replace(/^## /gm, '### ').replace(/^# /gm, '## '));
+    }
+  }
+  const header = [
+    `# ${M.allTitle}`,
+    '',
+    M.allSummaryLine(topics.length, totalActive, totalConfirmed, totalConflicts),
+  ];
+  if (!topicSections.length) {
+    header.push('', M.allEmptyLine);
+    return header.join('\n');
+  }
+  return [...header, '', ...topicSections.flatMap((sec, idx) => (idx === 0 ? [sec] : ['', sec]))].join('\n');
 }
 
 /**

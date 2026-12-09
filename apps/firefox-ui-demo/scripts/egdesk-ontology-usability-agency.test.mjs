@@ -2604,6 +2604,129 @@ test('Phase 14: buildSubjectVisualBrief & buildOverviewVisualBrief emit Studio C
   }
 });
 
+// ---- 19. Phase 15: Multi-Value Conflict Candidate Clarity & 1-Click Full Markdown Export in Overflow Menu ----
+
+test('Phase 15: multi-value conflict candidate badges (1/2, 2/2) at 420px & [마크다운 내보내기] full P4/P15-filtered export inside ⋯ menu', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p15-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seeded = JSON.parse(JSON.stringify(SEED));
+  seeded.nodes.push(
+    { id: 'subj-conf-p15', label: '운영 DB', type: 'world_subject', layer: 'virtual', summary: '운영 DB' },
+    { id: 'f-p15-1', type: 'fact', about: 'subj-conf-p15', subjectId: 'subj-conf-p15', label: '버전', value: 'PostgreSQL 16 사용', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+    { id: 'f-p15-2', type: 'fact', about: 'subj-conf-p15', subjectId: 'subj-conf-p15', label: '버전', value: 'PostgreSQL 17 업그레이드', timeSlice: 'present' },
+    { id: 'subj-other-p15', label: '백업 정책', type: 'world_subject', layer: 'virtual', summary: '백업 정책' },
+    { id: 'f-p15-3', type: 'fact', about: 'subj-other-p15', subjectId: 'subj-other-p15', label: '백업', value: '매일 새벽 3시 스냅샷', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+    { id: 'subj-secret-p15', label: '금지된 항목', type: 'world_subject', layer: 'virtual', prohibited: true },
+    { id: 'f-secret-p15', type: 'fact', about: 'subj-secret-p15', subjectId: 'subj-secret-p15', label: '비밀', value: 'NEVER-EXPORT-P15', timeSlice: 'present', prohibited: true },
+  );
+  seeded.edges.push(
+    { id: 'e-p15-1', source: 'f-p15-1', target: 'subj-conf-p15', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p15-2', source: 'f-p15-2', target: 'subj-conf-p15', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p15-3', source: 'f-p15-3', target: 'subj-other-p15', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p15-conf', source: 'f-p15-1', target: 'f-p15-2', relation: 'contradicts', declaredBy: null, kind: 'contradicts' },
+  );
+  if (seeded.nodeCount !== undefined) seeded.nodeCount = seeded.nodes.length;
+  if (seeded.edgeCount !== undefined) seeded.edgeCount = seeded.edges.length;
+  store.importGraph(seeded);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+
+  const copied = [];
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card egd-side-dock-card' });
+  root.clientWidth = 420;
+  body.clientWidth = 420;
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+      copyText: (txt) => { copied.push(txt); return true; },
+    },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // 1. Conflicted topic '운영 DB' auto-ranks first and shows candidate badges 1/2 & 2/2 with zero forms
+  assert.equal(byTest(body, 'ontology-human-topic-title')[0].textContent, '운영 DB');
+  const candBadges = byTest(body, 'ontology-loop-conflict-candidate').map((b) => b.textContent);
+  assert.deepEqual(candBadges, ['충돌 후보 1/2', '충돌 후보 2/2']);
+  assert.equal(body.find((n) => ['form', 'textarea', 'select'].includes(n.tag)).length, 0);
+
+  // Open candidate 1 in Provenance -> shows candidate 1/2 pill, peer 2/2 pill, and [이 값으로 확정]
+  const entry1 = byTest(body, 'ontology-human-entry').find((e) => e.dataset.factId === 'f-p15-1');
+  click(entry1);
+  assert.equal(byTest(body, 'ontology-loop-prov-conflict-candidate')[0].textContent, '충돌 후보 1/2');
+  assert.equal(byTest(body, 'ontology-loop-prov-peer-candidate')[0].textContent, '충돌 후보 2/2');
+  assert.ok(byTest(body, 'ontology-loop-resolve-keep')[0]);
+
+  // 2. [마크다운 내보내기] tucked inside ⋯ overflow menu copies full multi-topic P4/P15-filtered Markdown!
+  const moreMenu = byTest(body, 'ontology-human-more-menu')[0];
+  assert.equal('hidden' in moreMenu.attrs, true);
+  click(byTest(body, 'ontology-human-more')[0]);
+  const exportBtn = byTest(body, 'ontology-human-export-md')[0];
+  assert.ok(exportBtn && exportBtn.attrs.role === 'menuitem');
+  click(exportBtn);
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /# 기억 지도 전체 백업/);
+  assert.match(copied[0], /## 운영 DB/);
+  assert.match(copied[0], /PostgreSQL 16 사용/);
+  assert.match(copied[0], /## 백업 정책/);
+  assert.match(copied[0], /매일 새벽 3시 스냅샷/);
+  assert.equal(copied[0].includes('NEVER-EXPORT-P15'), false, 'never leaks prohibited facts');
+  assert.equal(copied[0].includes('금지된 항목'), false, 'never leaks prohibited subjects');
+  assert.doesNotMatch(copied[0], /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i);
+  assert.equal('hidden' in byTest(body, 'ontology-human-more-menu')[0].attrs, true, 'overflow menu closes after export');
+  assert.equal(byTest(body, 'ontology-human-banner-status')[0].textContent.includes(MapV2.ONTOLOGY_AGENCY_TEXT.exportAllMdDone), true);
+});
+
+
 
 
 
