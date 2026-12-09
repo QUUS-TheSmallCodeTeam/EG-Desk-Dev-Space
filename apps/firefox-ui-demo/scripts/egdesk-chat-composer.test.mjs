@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {
   MENTION_LIST_LABEL, mentionNames, mentionQueryAt, mentionMatches, emptyMention, nextMention, moveMention, dismissMention,
-  applyMention, mentionKeyAction,
+  applyMention, mentionKeyAction, ATTACHMENT_CHIP_REMOVE_GLYPH, formatAttachmentChipLabel, formatAttachmentChipTitle,
 } from '../overlay/resources/EGDeskChatComposer.sys.mjs';
 import { mentionSpans, threadAgentNames } from '../overlay/resources/EGDeskThreadRouting.sys.mjs';
 
@@ -315,4 +315,16 @@ test('wiring: the composer mounts the list for its room, redraws resync it, and 
   for (const selector of ['.egd-codex-mention-menu', '.egd-codex-mention-option', '.egd-codex-mention-option-hint']) {
     assert.doesNotMatch(rule(selector), /#[0-9a-f]{3,8}\b|rgba?\(/i, `${selector} uses tokens only`);
   }
+});
+
+test('Wave 2-C: compact attachment chip helpers keep crisp title and remove glyph without verbose unsent text', () => {
+  assert.equal(ATTACHMENT_CHIP_REMOVE_GLYPH, '×');
+  assert.equal(formatAttachmentChipLabel({ kind: 'file', label: 'plan.md' }), 'plan.md');
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'browser', label: 'Browser · docs', browserToolPermission: 'interact' }),
+    'Browser · docs · 조작 허용',
+  );
+  assert.equal(formatAttachmentChipTitle({ label: 'plan.md' }, '/docs/plan.md'), '/docs/plan.md · 미전송');
+  assert.match(surfaceSource, /class: 'egd-chat-chip-remove'/);
+  assert.match(surfaceSource, /ChatComposer\?\.ATTACHMENT_CHIP_REMOVE_GLYPH \|\| '×'/);
 });

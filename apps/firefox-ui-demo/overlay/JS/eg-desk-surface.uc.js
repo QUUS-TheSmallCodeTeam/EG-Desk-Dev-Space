@@ -1543,6 +1543,26 @@
       if (node) node.dataset.rest = rest;
     } catch {}
   }
+  function calmChatStatusRow(conversation) {
+    try {
+      if (!designLookOn() || typeof ChatStatusView?.calmRunStatusView !== 'function') return;
+      const row = conversation?.querySelector?.('[data-testid="chat-run-status"]');
+      if (!row || row.dataset?.rest === 'done') return;
+      const labelSpan = row.querySelector?.(':scope > span');
+      const firstText = labelSpan?.firstChild;
+      const rawStatus = firstText?.nodeType === 3 ? String(firstText.nodeValue || '') : '';
+      const actBtn = row.querySelector?.('[data-testid="chat-activity-open"]');
+      const rawAct = actBtn ? String(actBtn.textContent || '') : '';
+      const calm = ChatStatusView.calmRunStatusView(rawStatus, rawAct);
+      if (firstText && calm.text && calm.text !== rawStatus) {
+        firstText.nodeValue = calm.text;
+        if (calm.title && !row.title) row.title = calm.title;
+      }
+      if (actBtn && calm.activityLabel && calm.activityLabel !== rawAct) {
+        actBtn.textContent = calm.activityLabel;
+      }
+    } catch {}
+  }
 
   // `opener` is the Chat card whose artifact was pressed; a new Browser keeps
   // it in sight when the camera follows (revealPlacedCanvasCard).
@@ -2955,21 +2975,21 @@
       const changed = InputContext.attachmentChange(source, sourceChanges);
       tray.appendChild(el('div', { class: 'egd-chat-input-chip', data: { testid: 'chat-attachment', sourceId: source.id, ...(changed ? { changed: 'true' } : {}) } },
         changed ? el('span', { class: 'egd-chat-source-changed', title: changed.title, 'aria-label': changed.title, data: { testid: 'chat-attachment-changed' } }, changed.label) : null,
-        el('button', { type: 'button', title: InputContext.inputSourceLocation(source), 'aria-label': `첨부 내용 확인: ${source.label}`,
+        el('button', { type: 'button', class: 'egd-chat-chip-inspect', title: typeof ChatComposer?.formatAttachmentChipTitle === 'function' ? ChatComposer.formatAttachmentChipTitle(source, InputContext.inputSourceLocation(source)) : InputContext.inputSourceLocation(source), 'aria-label': `첨부 내용 확인: ${source.label}`,
           data: { testid: 'chat-attachment-inspect' }, onclick: async () => {
             try {
               const refs = await bridge.captureInputs(thread.id, [source]);
               if (refs?.length) await bridge.inspectInput(thread.id, refs[0]);
             }
             catch (error) { boardNotice(error.message); }
-          } }, `${source.label}${source.kind === 'browser' && source.browserToolPermission === 'interact' ? ' · 이번 대화 조작 허용' : ''} · 미전송`),
-        el('button', { type: 'button', 'aria-label': `첨부 제거: ${source.label}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },
-          onclick: () => bridge.removeInputSource(thread.id, source.id) }, '빼기')));
+          } }, typeof ChatComposer?.formatAttachmentChipLabel === 'function' ? ChatComposer.formatAttachmentChipLabel(source) : `${source.label}${source.kind === 'browser' && source.browserToolPermission === 'interact' ? ' · 조작 허용' : ''}`),
+        el('button', { type: 'button', class: 'egd-chat-chip-remove', 'aria-label': `첨부 제거: ${source.label}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },
+          onclick: () => bridge.removeInputSource(thread.id, source.id) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')));
     }
     for (const reference of thread.briefingInputs || []) {
       tray.appendChild(el('div', { class: 'egd-chat-input-chip', data: { testid: 'chat-briefing-input', sourceId: reference.sourceId } },
-        el('button', { type: 'button', 'aria-label': '브리핑의 고정 근거 확인', onclick: () => bridge.inspectInput(thread.id, reference) }, '브리핑 근거 · 미전송'),
-        el('button', { type: 'button', 'aria-label': '브리핑 근거 첨부 제거', title: '브리핑 근거 첨부 제거', onclick: () => bridge.removeBriefingInput(thread.id, reference.sourceId) }, '빼기')));
+        el('button', { type: 'button', class: 'egd-chat-chip-inspect', title: '브리핑 근거 · 미전송', 'aria-label': '브리핑의 고정 근거 확인', onclick: () => bridge.inspectInput(thread.id, reference) }, '브리핑 근거'),
+        el('button', { type: 'button', class: 'egd-chat-chip-remove', 'aria-label': '브리핑 근거 첨부 제거', title: '브리핑 근거 첨부 제거', onclick: () => bridge.removeBriefingInput(thread.id, reference.sourceId) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')));
     }
     const scope = typeof bridge.refreshContextSources === 'function' ? buildChatSendScope(thread, bridge) : null;
     if (scope) tray.appendChild(scope);
@@ -15166,6 +15186,17 @@
       onmousedown: (ev) => { if (ev.target?.closest?.('button')) ev.preventDefault(); } },
       el('div', { class: 'egd-minimap-header' },
         el('div', { class: 'egd-minimap-title' }, '미니맵'),
+        el('button', {
+          type: 'button',
+          class: 'egd-minimap-fit',
+          title: '열린 창 전체 맞춤',
+          'aria-label': '열린 창 전체 맞춤',
+          data: { testid: 'minimap-fit-all' },
+          onclick: () => {
+            const fitBtn = document.querySelector?.('#egd-zoom-indicator button[aria-label="열린 창 전체 보기"]');
+            fitBtn?.click?.();
+          },
+        }, '전체 맞춤'),
         el('button', { class: 'egd-minimap-close', title: '미니맵 닫기', 'aria-label': '미니맵 닫기', onclick: closeDeskMinimap }, deskIcon('close')),
       ),
       el('div', { class: 'egd-minimap-map' }),
@@ -31615,6 +31646,7 @@
           unobservedPreviousRun: !run && !!codex.chatProtocol.unobservedPreviousRun, approvals: run?.pendingApprovals?.length || 0,
           questions: ChatState.pendingUserInputCount(run), blocked: subAgents.blocked, scope: resultScope });
         if (typeof chatWaitSync === 'function') chatWaitSync(body, run);
+        if (typeof calmChatStatusRow === 'function') calmChatStatusRow(conversation);
         const answerNotice = run?.activities?.find(activity => activity.kind === 'hostNotice' && activity.id === 'host:topic-answer-grounding');
         if (answerNotice?.detail?.text) conversation.appendChild(el('div', {
           class: 'egd-codex-run-status', role: 'status', data: { testid: 'chat-topic-answer-notice', runId: run.runId },
@@ -41764,6 +41796,7 @@
 
     const contentArea = el('div', { class: 'egd-settings-content' });
     let activeTab = ['agents', 'display', 'data'].includes(options.tab) ? options.tab : 'account';
+    let advancedDiagnosticsOpen = false;
     const bridge = () => state.codexBridge || null;
 
     // --- 계정: the signed-in ChatGPT account as the bridge reports it ---
@@ -43531,7 +43564,19 @@
           row.tab ? el('button', { class: 'egd-settings-link egd-settings-data-tab-link', type: 'button', data: { testid: `settings-data-open-${row.tab}` },
             onclick: () => { card._settingsShowTab(row.tab); tabs.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true }); } }, row.tabLabel) : null));
       }
-      contentArea.replaceChildren(
+      const advSection = typeof AccountSettingsView?.buildAdvancedDiagnosticsSection === 'function'
+        ? AccountSettingsView.buildAdvancedDiagnosticsSection(el, {
+          onOpenDebugDrawer: typeof openUnifiedDebugDrawer === 'function'
+            ? () => { openUnifiedDebugDrawer({ tab: 'diagnostics', opener: card.querySelector('[data-testid="settings-open-debug-drawer"]') }); }
+            : null,
+          onOpenRecovery: typeof openDeskRecoveryEntry === 'function'
+            ? () => { openDeskRecoveryEntry(); }
+            : null,
+          open: advancedDiagnosticsOpen,
+          onToggle: (v) => { advancedDiagnosticsOpen = v; },
+        })
+        : null;
+      contentArea.replaceChildren(...[
         el('section', { class: 'egd-settings-section', 'aria-label': '보관하는 것' },
           el('div', { class: 'egd-settings-section-title' }, '보관하는 것'), list),
         el('section', { class: 'egd-settings-section', 'aria-label': '초기화' },
@@ -43540,7 +43585,9 @@
           displayResetRow(() => {
             renderDataTab();
             contentArea.querySelector('[data-testid="settings-display-reset-note"]')?.focus?.({ preventScroll: true });
-          })));
+          })),
+        advSection,
+      ].filter(Boolean));
     };
 
     const tabs = el('div', { class: 'egd-settings-tabs', role: 'tablist' });
@@ -52318,12 +52365,15 @@
       type: 'button', class: 'egd-board-menu-item', role: 'menuitem', title, 'aria-label': title, data: { testid },
       onclick: (ev) => { ev.stopPropagation(); closeDeskMenu(); action(); },
     }, label);
-    const items = [
+    const rawItems = [
       portableExportReady() ? item('내보내기…', '책상 전체를 .egdesk 파일로 내보내기', 'desk-export', () => openPortableExport({ scope: 'desk' })) : null,
       portableImportReady() ? item('가져오기…', '.egdesk 파일을 새 사본으로 가져오기', 'desk-import', () => openPortableImport()) : null,
       reviewHandoffReady() ? item('검토 파일 열기…', '검토 요청 또는 회신 파일 열기', 'desk-review-open', () => openReviewDialog('file', anchor)) : null,
       typeof unifiedDebugDeskMenuItem === 'function' ? unifiedDebugDeskMenuItem(item, anchor) : null, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     ].filter(Boolean);
+    const items = (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true)
+      ? rawItems.filter((node) => node?.dataset?.testid !== 'desk-debug-drawer-open')
+      : rawItems;
     if (!items.length) return null;
     const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), reviewHandoffReady() ? 176 : 152, items.length * 36 + 4);
     const menu = el('div', {

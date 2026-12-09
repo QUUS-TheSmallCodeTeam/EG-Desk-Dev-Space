@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT', 'WAVE2CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -1461,4 +1461,37 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(parseFloat(dark.vbFilterDimOpacityDark) < 0.5, `Non-matching Brief block dims cleanly during quick-filter (got ${dark.vbFilterDimOpacityDark})`);
   assert.notEqual(hcDark.vbTocFilterBorderHC, 'rgba(0, 0, 0, 0)', 'Brief TOC quick-filter input restores solid outline in High-Contrast');
   assert.equal(hcDark.vbFilterDimOpacityHC, '1', 'High-Contrast mode keeps non-matching Brief blocks at full opacity 1');
+});
+
+test('5. Wave 2-C Anti-AI-Slop contracts: Chat, Topbar/Settings, Minimap, Left Rail, and Inspector Brief', () => {
+  const js = readFileSync(path.join(appDir, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
+  const w2 = extractBlock('WAVE2CRAFT').text;
+  const w2Bare = stripComments(w2);
+
+  // 1. Active Chat overhaul CSS & JS
+  assert.match(w2Bare, /\.egd-codex-bubble-assistant\s*\{[^}]*background:\s*transparent;/);
+  assert.match(w2Bare, /\.egd-codex-compose-actions\s*>\s*\.egd-codex-compose-hint\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(w2Bare, /\.egd-chat-send-scope\[data-changed="0"\]:not\(\[open\]\)\s*\{\s*display:\s*none;\s*\}/);
+  assert.match(w2Bare, /\.egd-codex-run-status\s*\{[^}]*min-height:\s*28px;/);
+
+  // 2. Topbar declutter + Settings Tab 4 Advanced Diagnostics wiring
+  assert.match(js, /AccountSettingsView\?\.buildAdvancedDiagnosticsSection/);
+  assert.match(js, /node\?\.dataset\?\.testid !== 'desk-debug-drawer-open'/);
+  for (const hiddenSel of ['#egd-unified-debug-drawer-open', '#egd-recovery-open', '.egd-rail-restore-btn', '.egd-rail-close-agenda-btn', '.egd-rail-notice-btn']) {
+    assert.ok(w2Bare.includes(hiddenSel), `WAVE2CRAFT hides redundant topbar control ${hiddenSel}`);
+  }
+
+  // 3. Minimap spatial-only declutter + 1-click fit-all button
+  assert.match(js, /testid:\s*'minimap-fit-all'/);
+  assert.match(w2Bare, /#egd-desk-minimap :is\([^)]*\.egd-minimap-search[^)]*\.egd-minimap-list[^)]*\)\s*\{\s*display:\s*none;\s*\}/);
+
+  // 4. Left rail (#egd-preset-bag) jitter-free stabilization
+  assert.match(w2Bare, /#egd-preset-bag[\s\S]*?opacity:\s*1;\s*scale:\s*1;/);
+
+  // 5. Native Side-Dock Visual Brief inspector flattening + visible scrollbar + scroll cues
+  assert.match(w2Bare, /\.egd-vbrief\[data-brief-surface="inspector"\] \.egd-vbrief-block\s*\{[^}]*border:\s*0;[^}]*border-top:\s*1px solid var\(--egdv-edge-soft\);[^}]*background:\s*transparent;/);
+  assert.match(w2Bare, /\.egd-vbrief\[data-brief-surface="inspector"\] \.egd-vbrief-tour\[data-compact="true"\]\s*\{[^}]*min-height:\s*32px;/);
+  assert.match(w2Bare, /\.egd-vbrief,\s*\n:root\.egd-design-virtual #egd-side-dock \.egd-side-dock-stage\s*\{\s*scrollbar-width:\s*auto;/);
+  assert.match(w2Bare, /\.egd-vbrief\[data-scroll-top="true"\]/);
+  assert.match(w2Bare, /\.egd-vbrief\[data-scroll-bottom="true"\]/);
 });

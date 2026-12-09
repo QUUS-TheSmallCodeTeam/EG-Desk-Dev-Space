@@ -262,3 +262,35 @@ test('the connection notice draws that one line and the conversation drops its s
   assert.match(css, /\.egd-codex-connection-details\[open\] \{[^}]*flex: 1 0 100%;/);
   assert.match(css, /\.egd-codex-connection-details summary:focus-visible \{[^}]*outline: var\(--egd-focus-outline\);/);
 });
+
+test('Wave 2-C: calmRunStatusView shortens verbose run-status jargon while preserving clock suffix and tooltip copy', () => {
+  assert.deepEqual(
+    StatusView.calmRunStatusView('연결 끊김 · 실행 상태 확인 필요 · 03:12 확인', '활동 기록'),
+    {
+      text: '응답 확인 필요 · 03:12 확인',
+      title: '연결 끊김 · 실행 상태 확인 필요 · 03:12 확인',
+      activityLabel: '활동 보기',
+      changed: true,
+    },
+  );
+  assert.deepEqual(
+    StatusView.calmRunStatusView('실행 상태 확인 필요', '활동 기록 · 승인 1건'),
+    {
+      text: '응답 확인 필요',
+      title: '실행 상태 확인 필요',
+      activityLabel: '활동 기록 · 승인 1건',
+      changed: true,
+    },
+  );
+  assert.deepEqual(
+    StatusView.calmRunStatusView('응답 중', '활동 기록'),
+    {
+      text: '응답 중',
+      title: '',
+      activityLabel: '활동 보기',
+      changed: true,
+    },
+  );
+  assert.equal(StatusView.calmRunStatusView('승인 대기', '활동 보기').changed, false);
+  assert.match(surfaceSource, /if \(typeof calmChatStatusRow === 'function'\) calmChatStatusRow\(conversation\);/);
+});

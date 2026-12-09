@@ -10,8 +10,23 @@ import { profileRunnable } from './EGDeskChatState.sys.mjs';
 
 export const MENTION_LIST_LABEL = '부를 대상';
 export const MAX_MENTION_QUERY = 40;
+export const ATTACHMENT_CHIP_REMOVE_GLYPH = '×';
 const AGENT_HINT = 'Agent';
 const fold = value => String(value).toLocaleLowerCase();
+
+// Compact composer attachment chip copy: keeps the card title crisp on the pill
+// while preserving unsent context for the accessible title tooltip.
+export function formatAttachmentChipLabel(source) {
+  const label = typeof source?.label === 'string' ? source.label.trim() : '';
+  const interact = source?.kind === 'browser' && source?.browserToolPermission === 'interact';
+  return `${label}${interact ? ' · 조작 허용' : ''}`;
+}
+
+export function formatAttachmentChipTitle(source, location = '') {
+  const loc = typeof location === 'string' ? location.trim() : '';
+  const base = loc || (typeof source?.label === 'string' ? source.label.trim() : '');
+  return base ? `${base} · 미전송` : '미전송';
+}
 
 // Offer only selections that produce a single explicit profile address. The
 // room-engine fallback is not a person to call; nor are self or legacy names.

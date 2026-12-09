@@ -167,3 +167,40 @@ export function taskAttention({ keys = [], seen = [], open = false } = {}) {
   const changed = fresh || current.length !== known.size;
   return { open: open === true || fresh, opened: fresh && open !== true, seen: current, changed };
 }
+
+export const CALM_RUN_STATUS_LABELS = Object.freeze({
+  '연결 끊김 · 실행 상태 확인 필요': '응답 확인 필요',
+  '실행 상태 확인 필요': '응답 확인 필요',
+  '이전 연결의 실행 상태 미확인': '이전 응답 확인 필요',
+  '지난 실행 · 현재 상태 미확인': '이전 실행 확인 필요',
+  '첨부 캡처 준비 중 · 아직 전송하지 않음': '첨부 준비 중',
+  '로컬 기록 · 연결 확인 필요': '연결 확인 필요',
+});
+
+export const CALM_ACTIVITY_ACTION_LABEL = '활동 보기';
+
+/**
+ * Calm inline status-row copy for the canonical surface look: replaces verbose
+ * runtime jargon with concise human copy while preserving any checked clock
+ * suffix and returning the original full text for tooltip/title.
+ */
+export function calmRunStatusView(statusText, activityLabel = '') {
+  const rawStatus = typeof statusText === 'string' ? statusText.trim() : '';
+  const rawActivity = typeof activityLabel === 'string' ? activityLabel.trim() : '';
+  let nextStatus = rawStatus;
+  let changed = false;
+  const clockMatch = rawStatus.match(/^(.*?)( · \d\d:\d\d 확인)$/);
+  const base = clockMatch ? clockMatch[1] : rawStatus;
+  const suffix = clockMatch ? clockMatch[2] : '';
+  if (Object.hasOwn(CALM_RUN_STATUS_LABELS, base)) {
+    nextStatus = `${CALM_RUN_STATUS_LABELS[base]}${suffix}`;
+    changed = nextStatus !== rawStatus;
+  }
+  const nextActivity = rawActivity === '활동 기록' ? CALM_ACTIVITY_ACTION_LABEL : rawActivity;
+  return {
+    text: nextStatus,
+    title: changed ? rawStatus : '',
+    activityLabel: nextActivity,
+    changed: changed || nextActivity !== rawActivity,
+  };
+}
