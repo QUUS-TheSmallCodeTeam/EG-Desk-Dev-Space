@@ -259,20 +259,35 @@ test('pure helpers: resolveBriefHostMode, collectBriefCardDescriptors, computeSp
   const c1 = doc.createElement('div');
   c1.id = 'card-onto-1';
   c1.dataset.deskWindowKind = 'ontology';
-  c1._windowTitle = '기억 지도';
+  const ident = doc.createElement('div');
+  ident.className = 'egd-desk-window-identity';
+  ident.textContent = '기억 지도';
+  c1.appendChild(ident);
   canvasLayer.appendChild(c1);
+
+  const c2 = doc.createElement('div');
+  c2.id = 'card-chat-room';
+  c2.className = 'egd-chat-card';
+  const roomTitle = doc.createElement('span');
+  roomTitle.className = 'egd-codex-thread-active-title';
+  roomTitle.textContent = '  프로젝트   브리프  ';
+  c2.appendChild(roomTitle);
+  canvasLayer.appendChild(c2);
 
   const briefSelf = doc.createElement('div');
   briefSelf.id = VISUAL_BRIEF_CARD_ID;
   canvasLayer.appendChild(briefSelf);
 
-  const descriptors = collectBriefCardDescriptors([c1, briefSelf], {
+  const descriptors = collectBriefCardDescriptors([c1, c2, briefSelf], {
     getGeometry: () => ({ x: 400, y: 200, width: 640, height: 480 }),
   });
-  assert.equal(descriptors.length, 1);
+  assert.equal(descriptors.length, 2);
   assert.equal(descriptors[0].id, 'card-onto-1');
   assert.equal(descriptors[0].type, 'ontology');
   assert.equal(descriptors[0].title, '기억 지도');
+  assert.equal(descriptors[1].id, 'card-chat-room');
+  assert.equal(descriptors[1].type, 'chat');
+  assert.equal(descriptors[1].title, '프로젝트 브리프');
   assert.deepEqual(descriptors[0].geometry, { x: 400, y: 200, width: 640, height: 480 });
 
   const cam = computeSpotlightCameraTarget(

@@ -67,8 +67,11 @@ function normalizeCardType(card) {
 function readCardTitle(card) {
   if (!card) return '';
   if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
-  const titleEl = card.querySelector?.('.egd-desk-window-title, .egd-chat-card-title, .egd-card-title');
-  if (titleEl?.textContent?.trim()) return titleEl.textContent.trim();
+  const titleEl = card.querySelector?.(
+    '.egd-desk-window-title, .egd-desk-window-identity, .egd-codex-thread-active-title, .egd-chat-card-title, .egd-result-card-title, .egd-memo-title, .egd-card-title'
+  );
+  const titleText = String(titleEl?.textContent || '').replace(/\s+/g, ' ').trim();
+  if (titleText) return titleText;
   if (typeof card.dataset?.title === 'string' && card.dataset.title.trim()) return card.dataset.title.trim();
   return card.id || '';
 }
