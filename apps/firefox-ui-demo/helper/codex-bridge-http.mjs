@@ -3,6 +3,7 @@ import { chatError, publicErrorKind, publicText, validateChatCwd } from './codex
 import { applyRateLimitsUpdate, normalizeRateLimits } from './codex-account-usage.mjs'
 import { ACCESS_FAILURE_KINDS, accessCause, accessFailureScope, publicAccessFailure, publicAuthIdentityKey } from './codex-auth-state.mjs'
 import { BOARD_MEMBERS_PATH, readBoardMembers, writeBoardMembers } from './egdesk-board-members.mjs'
+import { isAuthOpaqueUrl } from './egdesk-auth-opaque.mjs'
 
 // Verified Firefox chrome and local CLI callers can omit Origin.
 // Ordinary web origins must match this loopback service; never echo arbitrary origins.
@@ -484,5 +485,78 @@ export function createReconnectBackoff({ now = Date.now, ...delay } = {}) {
     attempting() { nextAttemptAt = null },
     reset() { failures = 0; nextAttemptAt = null },
     snapshot() { return { consecutiveFailures: failures, nextAttemptAt } },
+  }
+}
+
+function safeBrowserHost(uri) {
+  if (typeof uri !== 'string' || !uri.trim() || isAuthOpaqueUrl(uri)) return null
+  try {
+    const parsed = new URL(uri)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.hostname || null
+  } catch {
+    return null
+  }
+}
+
+function firstNonEmptyText(candidates, maxLen = 140) {
+  for (const value of candidates) {
+    if (typeof value !== 'string') continue
+    const clean = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()
+    if (clean) return clean.slice(0, maxLen)
+  }
+  return ''
+}
+
+/**
+ * Extract a sanitized open-board + card metadata snapshot for GET /v1/brief/context.
+ * Never exposes memo/file/chat body text, secrets, credentials, URL paths/queries,
+ * or auth-opaque hostnames.
+ */
+export function extractVisualBriefCanvasContext({ screenSnapshot = null, deskCurrent = null } = {}) {
+  if (screenSnapshot && typeof screenSnapshot === 'object' && Array.isArray(screenSnapshot.windows) && screenSnapshot.windows.length > 0) {
+    return {
+      board: {
+        id: null,
+        title: firstNonEmptyText([screenSnapshot.activeBoard], 120),
+      },
+      cards: screenSnapshot.windows.slice(0, 60).map(win => ({
+        cardId: firstNonEmptyText([win?.id], 160),
+        kind: firstNonEmptyText([win?.kind], 40) || 'card',
+        title: firstNonEmptyText([win?.title, win?.kind], 140),
+      })).filter(card => card.cardId),
+      capturedAt: screenSnapshot.capturedAt ?? null,
+    }
+  }
+
+  const state = deskCurrent && typeof deskCurrent === 'object' && deskCurrent.state && typeof deskCurrent.state === 'object'
+    ? deskCurrent.state
+    : null
+  if (!state) return null
+
+  const boardId = firstNonEmptyText([state.agenda?.id, state.desk?.activeAgendaId], 128) || null
+  const boardTitle = firstNonEmptyText([state.agenda?.title], 120)
+  const rawCards = Array.isArray(state.cards) ? state.cards : []
+  const cards = []
+  for (const card of rawCards.slice(0, 60)) {
+    if (!card || typeof card !== 'object' || Array.isArray(card)) continue
+    const cardId = firstNonEmptyText([card.id], 160)
+    if (!cardId) continue
+    const kind = firstNonEmptyText([card.type], 40) || 'card'
+    const rs = card.runtimeState && typeof card.runtimeState === 'object' ? card.runtimeState : {}
+    const sr = card.sourceRef && typeof card.sourceRef === 'object' ? card.sourceRef : {}
+    const host = kind === 'browser' ? safeBrowserHost(rs.uri ?? sr.uri) : null
+    const title = firstNonEmptyText([card.title, card.label, card.name, rs.title, rs.label, rs.name, rs.root?.name, sr.title, sr.label, host, kind], 140)
+    cards.push({
+      cardId,
+      kind,
+      title,
+      ...(host ? { host } : {}),
+    })
+  }
+  return {
+    board: { id: boardId, title: boardTitle },
+    cards,
+    capturedAt: deskCurrent.createdAt ?? state.savedAt ?? null,
   }
 }

@@ -22,7 +22,7 @@ import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mj
 import { fixtureBrowserQaFromEnv } from './codex-browser-fixture-qa.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
 import { createScreenSnapshotHttp, createScreenSnapshotStore } from './egdesk-screen-snapshot.mjs'
-import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, guardBridgeRequest, guardBridgeRoute, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
+import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, extractVisualBriefCanvasContext, guardBridgeRequest, guardBridgeRoute, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { bridgeBuildState, expectedOverlayBuild, startBridgeBuild, startDeferredBridgeBuild, waitForBridgeBuild } from './egdesk-bridge-build.mjs'
 import { createInheritedMcpSync } from './codex-inherited-mcp.mjs'
 import { BoundedSseClient } from './codex-bridge-sse.mjs'
@@ -1029,8 +1029,8 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
   ...(memoryFlowTalk ? { memoryFlowTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): the window's MemBrain log and its revert path.
   windowLog: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_WINDOW_LOG),
-  // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT=on, default off): GET /ontology/lint and the findings on the graph for the window log.
-  lint: () => process.env.EGDESK_ONTOLOGY_LINT === 'on',
+  // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT, default on; opt out with =off/0/false/no/disabled): GET /ontology/lint, POST /ontology/lint/repair, and findings on the graph.
+  lint: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LINT),
   // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled; only with the window log): a log row names its fact and links to it on the window's graph.
   logLink: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LOG_LINK),
   // Flag EGDESK_ONTOLOGY_MAP_V2: marks /ontology/graph for the power-user ontology world debug view.
@@ -1583,6 +1583,10 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   readBody: readJsonBody,
   broadcast: event => broadcast(event),
   clientCount: () => clients.size,
+  getCanvasContext: () => extractVisualBriefCanvasContext({
+    screenSnapshot: screenSnapshotStore.get(),
+    deskCurrent: deskStore ? deskStore.current() : null,
+  }),
 })
 
 const bridgeServer = createServer(async (req, res) => {
@@ -1772,8 +1776,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(talkUndoLayout && decisionUsable() ? { talkUndoLayout: true } : {}),
         // Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off): each turn tells the engine the talk receipts of the conversation's last turns (nothing changes on the screen).
         ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
-        // Flag EGDESK_ONTOLOGY_LINT (default off): the ontology window log lists the store's structure findings (read-only; GET /ontology/lint).
-        ...(process.env.EGDESK_ONTOLOGY_LINT === 'on' ? { ontologyLint: true } : {}),
+        // Flag EGDESK_ONTOLOGY_LINT (default on; opt out with =off/0/false/no/disabled): read-only structure findings of the ontology store (GET /ontology/lint & Map V2 lint panel).
+        ...(isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LINT) ? { ontologyLint: true } : {}),
         // Flag EGDESK_ONTOLOGY_LOG_LINK (Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled; coupled with EGDESK_ONTOLOGY_WINDOW_LOG): a record row of the ontology window log is a quiet link to its fact on the window's graph.
         ...(isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LOG_LINK) && isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_WINDOW_LOG) ? { ontologyLogLink: true } : {}),
         // Flag EGDESK_ONTOLOGY_SINCE (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): the Ontology window rings, once, the concepts that changed since the person last saw the graph (screen only, nothing is stored).

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { createServer } from 'node:http'
 import { createVisualBriefStore } from '../helper/egdesk-brief-store.mjs'
 import { createVisualBriefHttpHandler } from '../helper/egdesk-brief-http.mjs'
-import { guardBridgeRequest, readJsonBody, sendJson } from '../helper/codex-bridge-http.mjs'
+import { extractVisualBriefCanvasContext, guardBridgeRequest, readJsonBody, sendJson } from '../helper/codex-bridge-http.mjs'
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs'
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -20,6 +20,7 @@ test('Visual Brief v2 and Side-Dock flags default ON, opt out cleanly, and regis
   for (const [flag, cap] of [
     ['EGDESK_VISUAL_BRIEF', 'visualBrief'],
     ['EGDESK_SIDE_DOCK', 'sideDock'],
+    ['EGDESK_ONTOLOGY_LINT', 'ontologyLint'],
   ]) {
     assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(flag), `${flag} registered in BRIDGE_COMPOSITION`)
     const spreadLine = bridgeSrc
@@ -45,6 +46,8 @@ test('codex-bridge-server wires Visual Brief store/HTTP in dispatchBridgeRoute w
   assert.match(bridgeSrc, /import \{ createVisualBriefHttpHandler \} from '\.\/egdesk-brief-http\.mjs'/)
   assert.match(bridgeSrc, /const visualBriefStore = createVisualBriefStore\(\{ dataDir \}\)/)
   assert.match(bridgeSrc, /enabled: \(\) => isDefaultOnFlag\(process\.env\.EGDESK_VISUAL_BRIEF\)/)
+  assert.match(bridgeSrc, /getCanvasContext: \(\) => extractVisualBriefCanvasContext\(/)
+  assert.match(bridgeSrc, /lint: \(\) => isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_LINT\),/)
   assert.match(bridgeSrc, /'Access-Control-Allow-Methods': 'GET,POST,PUT,OPTIONS'/, 'pinned CORS preflight header preserved')
 
   const dispatchStart = bridgeSrc.indexOf('async function dispatchBridgeRoute(req, res, url) {')
@@ -82,9 +85,56 @@ test('Visual Brief bridge HTTP handler supports present, latest, list, templates
       readBody: readJsonBody,
       broadcast: event => events.push(event),
       clientCount: () => 2,
+      getCanvasContext: () => extractVisualBriefCanvasContext({
+        deskCurrent: {
+          createdAt: 1700000000000,
+          state: {
+            agenda: { id: 'board-ops', title: '물류 보드' },
+            cards: [
+              {
+                id: 'egd-browser-1',
+                type: 'browser',
+                runtimeState: { title: 'Docs', uri: `https://${['user', 'pass'].join(':')}@${'docs.example.com'}/private/path?token=secret123` },
+              },
+              {
+                id: 'egd-browser-auth',
+                type: 'browser',
+                runtimeState: { title: 'Auth Tab', uri: 'https://accounts.google.com/o/oauth2/auth?client_id=123' },
+              },
+              {
+                id: 'egd-memo-1',
+                type: 'memo',
+                runtimeState: { title: 'Memo Title', text: 'PRIVATE_MEMO_BODY_MUST_NOT_LEAK' },
+              },
+              {
+                id: 'egd-ontology-1',
+                type: 'ontology',
+                runtimeState: { title: '기억 지도' },
+              },
+            ],
+          },
+        },
+      }),
     })
 
     const base = `http://127.0.0.1:${port}`
+
+    // 0. GET /v1/brief/context exposes sanitized open-board + card metadata only
+    const ctxRes = await fetch(`${base}/v1/brief/context`)
+    assert.equal(ctxRes.status, 200)
+    const ctxJson = await ctxRes.json()
+    assert.equal(ctxJson.ok, true)
+    assert.equal(ctxJson.available, true)
+    assert.equal(ctxJson.board.id, 'board-ops')
+    assert.equal(ctxJson.board.title, '물류 보드')
+    assert.equal(ctxJson.cards.length, 4)
+    assert.equal(ctxJson.cards[0].host, 'docs.example.com')
+    assert.equal(ctxJson.cards[1].host, undefined, 'auth-opaque host stripped')
+    const serializedCtx = JSON.stringify(ctxJson)
+    assert.equal(serializedCtx.includes('PRIVATE_MEMO_BODY_MUST_NOT_LEAK'), false)
+    assert.equal(serializedCtx.includes('secret123'), false)
+    assert.equal(serializedCtx.includes('user:pass'), false)
+    assert.equal(serializedCtx.includes('accounts.google.com'), false)
 
     // 1. Present via local CLI/MCP (no Origin header)
     const presentRes = await fetch(`${base}/v1/brief/present`, {
