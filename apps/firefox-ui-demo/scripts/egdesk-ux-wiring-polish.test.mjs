@@ -829,8 +829,8 @@ test('Wave 3: File Card tree supports Home/End keys and scriptPanel closes on Es
       nextCursor: null,
     }),
     search: async () => ({ matches: [], truncated: false }),
-    readFile: async () => ({ id: 'f1', fileId: 'f1', name: 'a.js', size: 1, sha256: 'a'.repeat(64), diskRevision: 'r0', kind: 'text', text: 'x' }),
-    createDraft: async () => ({ id: 'd1', fileId: 'f1', rootId: 'r1', name: 'a.js', head: 'h0', text: 'x', baseText: 'x', bufferRevision: 0, savedRevision: 0, sourceHash: 'a'.repeat(64), sourceRevision: 'r0' }),
+    readFile: async ({ fileId }) => ({ id: fileId, fileId, name: `${fileId}.js`, size: 1, sha256: 'a'.repeat(64), diskRevision: 'r0', kind: 'text', text: 'x' }),
+    createDraft: async ({ fileId }) => ({ id: `d-${fileId}`, fileId, rootId: 'r1', name: `${fileId}.js`, head: 'h0', text: 'x', baseText: 'x', bufferRevision: 0, savedRevision: 0, sourceHash: 'a'.repeat(64), sourceRevision: 'r0' }),
     updateDraft: async () => ({}),
     saveDraft: async () => ({}),
     saveAs: async () => ({}),
@@ -857,4 +857,22 @@ test('Wave 3: File Card tree supports Home/End keys and scriptPanel closes on Es
   // Verify Escape handler for scriptPanel exists in EGDeskFileView source
   const fvSrc = readFileSync(new URL('../overlay/resources/EGDeskFileView.sys.mjs', import.meta.url), 'utf8');
   assert.match(fvSrc, /event\.key === 'Escape' && !scriptPanel\.hidden && scriptPanel\.contains\(document\.activeElement\)[\s\S]{0,200}scriptSettingsButton/);
+
+  // Wave 3b (#51 #1): opening a file marks its treeitem aria-selected/aria-current and clears siblings
+  await view.openFile('f1');
+  assert.equal(items[0].getAttribute('aria-selected'), 'true');
+  assert.equal(items[0].getAttribute('aria-current'), 'true');
+  assert.equal(items[1].getAttribute('aria-selected'), null);
+  await view.openFile('f2');
+  assert.equal(items[0].getAttribute('aria-selected'), null);
+  assert.equal(items[0].getAttribute('aria-current'), null);
+  assert.equal(items[1].getAttribute('aria-selected'), 'true');
+  assert.equal(items[1].getAttribute('aria-current'), 'true');
+});
+
+test('Wave 3b (#51 #2): Cmd+K Command Palette and Board Switcher mutually close each other', () => {
+  const openRailSrc = extractSection('  function openRailSearchPanel()', '  function setRailSearchQuery(');
+  assert.match(openRailSrc, /if \(state\.agenda\?\.switcherOpen && typeof closeAgendaSwitcher === 'function'\) closeAgendaSwitcher\(\{ restoreFocus: false \}\);/);
+  const toggleSwitcherSrc = extractSection('  function toggleAgendaSwitcher(', '  function markAgendaDirty(');
+  assert.match(toggleSwitcherSrc, /if \(state\.railSearch\?\.open && typeof closeRailSearchPanel === 'function'\) closeRailSearchPanel\(\{ restoreFocus: false \}\);/);
 });

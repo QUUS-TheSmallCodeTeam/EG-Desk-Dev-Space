@@ -715,6 +715,22 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     item.setAttribute('aria-label', label ? `${item.dataset.name}, ${label.label}` : item.dataset.name)
   }
 
+  function syncActiveTreeItem() {
+    for (const node of tree.querySelectorAll('[role="treeitem"]')) {
+      const selected = Boolean(activeFileId && itemHandles.get(node) === activeFileId)
+      if (selected) {
+        node.setAttribute('aria-selected', 'true')
+        node.setAttribute('aria-current', 'true')
+      } else if (typeof node.removeAttribute === 'function') {
+        node.removeAttribute('aria-selected')
+        node.removeAttribute('aria-current')
+      } else {
+        node.setAttribute('aria-selected', 'false')
+        node.setAttribute('aria-current', 'false')
+      }
+    }
+  }
+
   function makeTreeItem(entry, parentPath) {
     const item = el('li', `egdesk-file-tree-item egdesk-file-${entry.kind}`, entry.name)
     item.setAttribute('role', 'treeitem')
@@ -724,6 +740,10 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     item.dataset.name = entry.name
     item.dataset.relativePath = joinRelative(parentPath, entry.name)
     if (entry.id) itemHandles.set(item, entry.id)
+    if (activeFileId && entry.id === activeFileId) {
+      item.setAttribute('aria-selected', 'true')
+      item.setAttribute('aria-current', 'true')
+    }
     const badge = el('span', 'egdesk-file-tree-state')
     badge.setAttribute('aria-hidden', 'true')
     badge.hidden = true
@@ -1170,6 +1190,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     // No asynchronous work occurs between changing the identity/title and its
     // visible buffer. A failed load or preservation write leaves A intact.
     activeFileId = fileId
+    syncActiveTreeItem()
     sourceDisconnected = disconnected
     pendingReconnect = false
     readReceipt = { name: read.name, size: read.size, sha256: read.sha256, diskRevision: read.diskRevision }
@@ -1222,6 +1243,7 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     draftsByFile.delete(previousFileId); draftsByFile.set(fileId, reconnected.draft)
     if (!present(generation) || draft?.id !== targetDraftId) return
     draft = reconnected.draft; activeFileId = fileId; readReceipt = reconnected.source
+    syncActiveTreeItem()
     sourceDisconnected = false; pendingReconnect = false
     setTitle(reconnected.source.name)
     renderFileMeta(reconnected.source.size, reconnected.source.sha256)

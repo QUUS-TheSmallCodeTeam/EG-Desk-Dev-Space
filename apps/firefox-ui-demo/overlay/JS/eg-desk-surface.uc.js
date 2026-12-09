@@ -12000,6 +12000,7 @@
 
   function openRailSearchPanel() {
     let panel = document.getElementById('egd-rail-search-results');
+    if (state.agenda?.switcherOpen && typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher({ restoreFocus: false });
     if (!panel) {
   // DRAWER-REUSE-BEGIN
       if (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeRailSearchPanel.cache) {
@@ -12903,6 +12904,7 @@
       closeAgendaSwitcher();
       return;
     }
+    if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
     const panel = (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeAgendaSwitcher.cache) || el('div', { id: 'egd-agenda-switcher', class: 'egd-edge egd-frosted' });
     if (typeof drawerReuseOn === 'function' && drawerReuseOn()) closeAgendaSwitcher.cache = null; // DRAWER-REUSE
     renderAgendaSwitcherPanel(panel);
