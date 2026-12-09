@@ -493,3 +493,130 @@ test('Phase 5 persistence & disk safety: POST /v1/brief/:id/checklist persists a
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+test('Phase 6 live updates: POST /v1/brief/:id/update updates in place, broadcasts SSE brief.updated, persists atomically, and enforces guards', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-vb-p6-'))
+  let enabled = true
+  let port = 0
+  const events = []
+  let clock = 1700000100000
+  const store = createVisualBriefStore({ dataDir: tmpDir, now: () => (clock += 500) })
+  let handler = null
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://127.0.0.1:${port}`)
+    if (await handler(req, res, url)) return
+    sendJson(res, 404, { error: 'Not found' })
+  })
+
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    port = server.address().port
+    handler = createVisualBriefHttpHandler({
+      store,
+      enabled: () => enabled,
+      port,
+      send: sendJson,
+      readBody: readJsonBody,
+      broadcast: event => events.push(event),
+      clientCount: () => 3,
+    })
+    const base = `http://127.0.0.1:${port}`
+
+    // 1. Present initial brief
+    const presentRes = await fetch(`${base}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'brief-live-p6',
+        title: 'Initial Draft',
+        blocks: [{ type: 'hero', headline: 'Step 1', summary: 'Starting analysis' }],
+      }),
+    })
+    assert.equal(presentRes.status, 201)
+    const initial = (await presentRes.json()).brief
+
+    // 2. Non-loopback Origin rejected -> 403
+    const evil = await fetch(`${base}/v1/brief/brief-live-p6/update`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Blocked' }),
+    })
+    assert.equal(evil.status, 403)
+
+    // 3. Wrong method GET -> 405
+    const wrongMethod = await fetch(`${base}/v1/brief/brief-live-p6/update`)
+    assert.equal(wrongMethod.status, 405)
+
+    // 4. Unknown brief id -> 404 BRIEF_NOT_FOUND
+    const unknown = await fetch(`${base}/v1/brief/no-such-brief/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Missing' }),
+    })
+    assert.equal(unknown.status, 404)
+    assert.equal((await unknown.json()).code, 'BRIEF_NOT_FOUND')
+
+    // 5. Oversized update payload -> 413 BODY_TOO_LARGE
+    const huge = await fetch(`${base}/v1/brief/brief-live-p6/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ summary: 'x'.repeat(VISUAL_BRIEF_LIMITS.maxBodyBytes + 1024) }),
+    })
+    assert.equal(huge.status, 413)
+
+    // 6. Valid in-place update with appendBlocks -> preserves id + createdAt, bumps updatedAt, broadcasts SSE brief.updated
+    const updRes = await fetch(`${base}/v1/brief/brief-live-p6/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Refined Brief',
+        appendBlocks: [{ type: 'callout', tone: 'tip', title: 'Update', body: 'Added findings in place' }],
+      }),
+    })
+    assert.equal(updRes.status, 200)
+    const updJson = await updRes.json()
+    assert.equal(updJson.ok, true)
+    assert.equal(updJson.deliveredClients, 3)
+    assert.equal(updJson.brief.id, 'brief-live-p6')
+    assert.equal(updJson.brief.title, 'Refined Brief')
+    assert.equal(updJson.brief.createdAt, initial.createdAt)
+    assert.ok(updJson.brief.updatedAt > initial.createdAt, 'updatedAt strictly advances past createdAt')
+    assert.equal(updJson.brief.blocks.length, 2)
+    assert.equal(store.stats().count, 1, 'in-place update creates zero duplicate briefs')
+
+    const updatedEvt = events.at(-1)
+    assert.equal(updatedEvt.type, 'brief.updated')
+    assert.equal(updatedEvt.id, 'brief-live-p6')
+    assert.equal(updatedEvt.brief.blocks.length, 2)
+
+    // 7. Markdown shorthand update replaces blocks cleanly and persists to disk
+    const mdUpd = await fetch(`${base}/v1/brief/brief-live-p6/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        markdown: '# Final Brief\n\nSummary.\n\n> [!TIP] Persisted live update!\n',
+      }),
+    })
+    assert.equal(mdUpd.status, 200)
+    const reloaded = createVisualBriefStore({ dataDir: tmpDir })
+    const saved = reloaded.get('brief-live-p6')
+    assert.equal(saved.title, 'Refined Brief', 'markdown update without explicit title preserves existing title')
+    assert.ok(saved.blocks.some(b => b.type === 'callout' && b.tone === 'tip'))
+    const leftovers = fs.readdirSync(path.join(tmpDir, 'briefs')).filter(f => f.endsWith('.tmp'))
+    assert.deepEqual(leftovers, [])
+
+    // 8. Opt-out returns 404 VISUAL_BRIEF_DISABLED
+    enabled = false
+    const offRes = await fetch(`${base}/v1/brief/brief-live-p6/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Disabled' }),
+    })
+    assert.equal(offRes.status, 404)
+    assert.equal((await offRes.json()).code, 'VISUAL_BRIEF_DISABLED')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
