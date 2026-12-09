@@ -644,6 +644,7 @@ test('startBoardDraw shows visible armed status banner and cancels cleanly via b
   assert.equal(doc.documentElement.dataset.egdBoardDraw, 'armed');
   const banner = doc.getElementById('egd-board-draw-banner');
   assert.ok(banner, 'visible armed banner mounted');
+  assert.ok(Number(banner.style.zIndex) >= 100002, 'banner z-index clears canvas viewport (30000) and desk rail (100001)');
   assert.match(banner.textContent, /드래그해 새 보드 영역/);
   banner.byTestId('board-draw-cancel')[0].dispatch('click');
   assert.equal(doc.getElementById('egd-board-draw-banner'), null, 'cancel button dismisses banner');

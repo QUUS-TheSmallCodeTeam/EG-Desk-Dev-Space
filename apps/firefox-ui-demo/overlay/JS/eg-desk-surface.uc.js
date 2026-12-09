@@ -12340,7 +12340,7 @@
       data: { testid: 'board-draw-banner', stage },
       style: {
         position: 'fixed', top: '58px', left: '50%', transform: 'translateX(-50%)',
-        zIndex: '6000', display: 'flex', alignItems: 'center', gap: '10px',
+        zIndex: '100002', display: 'flex', alignItems: 'center', gap: '10px',
         padding: '7px 14px', borderRadius: '999px', fontSize: '12px',
         pointerEvents: 'auto',
       },
