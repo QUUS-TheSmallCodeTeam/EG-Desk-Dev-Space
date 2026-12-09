@@ -796,3 +796,84 @@ test('Z-GEMINI-KEY-FEEDBACK-UX: dual-key verified/warning outcomes, activeBadge,
     ['gemini_free', '사용 중', '키 변경', false],
   ]);
 });
+
+test('Settings Tab 4 Advanced Diagnostics view model and collapsed disclosure builder', () => {
+  const calls = [];
+  const defaultView = View.advancedDiagnosticsView();
+  assert.equal(defaultView.sectionTitle, '고급 · 진단');
+  assert.equal(defaultView.summary, '고급 · 개발자 진단');
+  assert.equal(defaultView.open, false);
+  assert.equal(defaultView.sectionTestId, 'settings-advanced-diagnostics');
+  assert.equal(defaultView.disclosureTestId, 'settings-advanced-diagnostics-details');
+  assert.equal(defaultView.summaryTestId, 'settings-advanced-diagnostics-summary');
+  assert.doesNotMatch(defaultView.hint, /(?:어요|아요|예요|에요|해요|하세요)/u, 'D1 합니다체');
+  assert.deepEqual(
+    defaultView.actions.map(action => [action.id, action.label, action.testid, action.enabled]),
+    [
+      ['debug-drawer', '진단 서랍 열기', 'settings-open-debug-drawer', false],
+      ['recovery', '복구 기록 보기', 'settings-open-recovery', false],
+    ],
+  );
+  // Optional callbacks safely no-op when omitted
+  assert.doesNotThrow(() => { for (const action of defaultView.actions) action.run(); });
+
+  const fakeEl = (tag, props = {}, ...children) => ({
+    tag,
+    props,
+    data: props.data || {},
+    children: children.filter(child => child != null),
+  });
+  const walk = (node, list = []) => {
+    if (!node || typeof node === 'string') return list;
+    list.push(node);
+    for (const child of node.children) walk(child, list);
+    return list;
+  };
+
+  assert.equal(View.buildAdvancedDiagnosticsSection(null), null);
+
+  const section = View.buildAdvancedDiagnosticsSection(fakeEl, {
+    onOpenDebugDrawer: () => calls.push('debug-drawer'),
+    onOpenRecovery: () => calls.push('recovery'),
+    onToggle: (open) => calls.push(['toggle', open]),
+  });
+  assert.equal(section.tag, 'section');
+  assert.equal(section.data.testid, 'settings-advanced-diagnostics');
+  assert.equal(section.props['aria-label'], '고급 · 진단');
+
+  const nodes = walk(section);
+  const details = nodes.find(node => node.tag === 'details');
+  assert.ok(details);
+  assert.equal(details.data.testid, 'settings-advanced-diagnostics-details');
+  assert.equal(details.props.open, null, 'collapsed by default for zero visual noise');
+
+  const summary = nodes.find(node => node.tag === 'summary');
+  assert.equal(summary.data.testid, 'settings-advanced-diagnostics-summary');
+  assert.deepEqual(summary.children, ['고급 · 개발자 진단']);
+
+  const debugBtn = nodes.find(node => node.data.testid === 'settings-open-debug-drawer');
+  const recoveryBtn = nodes.find(node => node.data.testid === 'settings-open-recovery');
+  assert.ok(debugBtn && recoveryBtn);
+  assert.equal(debugBtn.props.type, 'button');
+  assert.equal(debugBtn.props.disabled, null);
+  assert.deepEqual(debugBtn.children, ['진단 서랍 열기']);
+  assert.equal(recoveryBtn.props.type, 'button');
+  assert.equal(recoveryBtn.props.disabled, null);
+  assert.deepEqual(recoveryBtn.children, ['복구 기록 보기']);
+
+  debugBtn.props.onclick();
+  recoveryBtn.props.onclick();
+  details.props.ontoggle({ currentTarget: { open: true, isConnected: true } });
+  details.props.ontoggle({ currentTarget: { open: false, isConnected: false } });
+  assert.deepEqual(calls, ['debug-drawer', 'recovery', ['toggle', true]]);
+
+  // Missing callbacks render disabled buttons that safely no-op on click; open: true sets open attr
+  const unwired = View.buildAdvancedDiagnosticsSection(fakeEl, { open: true });
+  const unwiredNodes = walk(unwired);
+  assert.equal(unwiredNodes.find(node => node.tag === 'details').props.open, '');
+  const disabledDebug = unwiredNodes.find(node => node.data.testid === 'settings-open-debug-drawer');
+  const disabledRecovery = unwiredNodes.find(node => node.data.testid === 'settings-open-recovery');
+  assert.equal(disabledDebug.props.disabled, 'true');
+  assert.equal(disabledRecovery.props.disabled, 'true');
+  assert.doesNotThrow(() => { disabledDebug.props.onclick(); disabledRecovery.props.onclick(); });
+});

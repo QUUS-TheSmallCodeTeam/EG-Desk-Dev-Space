@@ -23,12 +23,12 @@ const row = (type, key, extra = {}) => ({ key: `${type}:${key}`, type, section: 
 
 test('scope: three choices, unknown values read as 전체', () => {
   assert.deepEqual(RailSearchView.RAIL_SEARCH_SCOPES.map(scope => [scope.id, scope.label]),
-    [['all', '전체'], ['canvas', '캔버스'], ['boards', '저장한 보드']]);
+    [['all', '전체'], ['canvas', '카드'], ['boards', '저장한 보드']]);
   assert.ok(RailSearchView.RAIL_SEARCH_SCOPES.every(scope => scope.title), 'every chip explains itself');
   assert.match(RailSearchView.RAIL_SEARCH_SCOPES.find(scope => scope.id === 'all').title, /이 컴퓨터에서 먼저.*해당 행을 열 때만/);
   for (const value of [undefined, null, '', 'library', 'constructor']) assert.equal(RailSearchView.normalizeScope(value), 'all');
   assert.equal(RailSearchView.normalizeScope('boards'), 'boards');
-  assert.equal(RailSearchView.scopeLabel('canvas'), '캔버스');
+  assert.equal(RailSearchView.scopeLabel('canvas'), '카드');
   assert.equal(RailSearchView.scopeLabel('nope'), '전체');
 });
 
@@ -106,7 +106,7 @@ test('empty state: a narrowed scope with nothing found names the scope and offer
   const ask = RailSearchView.askRow('정리', RailSearchView.askRecipient({ threads: [codex] }));
   assert.equal(RailSearchView.emptyState({ scope: 'canvas', results: [row('card', 'c')] }), null);
   assert.deepEqual(RailSearchView.emptyState({ scope: 'canvas', results: [ask] }),
-    { message: "'캔버스' 범위에서 찾은 것이 없습니다", widenLabel: '범위를 전체로' });
+    { message: "'카드' 범위에서 찾은 것이 없습니다", widenLabel: '범위를 전체로' });
   assert.deepEqual(RailSearchView.emptyState({ scope: 'boards', results: [] }),
     { message: "'저장한 보드' 범위에서 찾은 것이 없습니다", widenLabel: '범위를 전체로' });
   assert.deepEqual(RailSearchView.emptyState({ scope: 'all', results: [] }), { message: '결과 없음', widenLabel: null });
@@ -274,10 +274,10 @@ test('panel drawing: chips show the chosen scope; an empty narrowed scope offers
   renderRailSearchPanel(panel);
   const chips = () => collect(panel.nodes, 'egd-rail-search-scope');
   assert.deepEqual(chips().map(chip => [textOf(chip), chip.props['aria-pressed'], chip.props.type]),
-    [['전체', 'false', 'button'], ['캔버스', 'true', 'button'], ['저장한 보드', 'false', 'button']]);
+    [['전체', 'false', 'button'], ['카드', 'true', 'button'], ['저장한 보드', 'false', 'button']]);
   assert.ok(chips().every((chip, index) => chip.props.title.endsWith(`(Alt/⌥ ${index + 1})`)), 'each chip names its key');
   assert.equal(panel.nodes[0].props.role, 'group');
-  assert.equal(textOf(collect(panel.nodes, 'egd-rail-search-empty')[0].children[0]), "'캔버스' 범위에서 찾은 것이 없습니다");
+  assert.equal(textOf(collect(panel.nodes, 'egd-rail-search-empty')[0].children[0]), "'카드' 범위에서 찾은 것이 없습니다");
   const rows = () => collect(panel.nodes, 'egd-rail-search-result');
   assert.deepEqual(rows().map(item => item.dataset.type), ['ask']);
   assert.ok(rows()[0].classList.contains('egd-rail-search-result-active'), 'the lone request row is the Enter target');

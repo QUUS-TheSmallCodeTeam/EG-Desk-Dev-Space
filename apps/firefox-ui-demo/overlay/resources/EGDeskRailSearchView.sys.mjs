@@ -4,7 +4,7 @@
 
 export const RAIL_SEARCH_SCOPES = Object.freeze([
   Object.freeze({ id: 'all', label: '전체', title: '이 컴퓨터에서 먼저 찾습니다. 웹 검색이나 주소 이동은 해당 행을 열 때만 실행합니다.' }),
-  Object.freeze({ id: 'canvas', label: '캔버스', title: '지금 캔버스에 열려 있는 카드에서만 찾기' }),
+  Object.freeze({ id: 'canvas', label: '카드', title: '지금 캔버스에 열려 있는 카드에서만 찾기' }),
   Object.freeze({ id: 'boards', label: '저장한 보드', title: '저장한 보드와 그 안에 저장된 브라우저에서만 찾기' }),
 ]);
 

@@ -12002,7 +12002,7 @@ test('Board, search and minimap copy map to Korean words while internal ids stay
   assert.equal(Surface.boardSaveStatusTitle(true), '저장하지 않은 변경이 있습니다');
   assert.equal(Surface.boardSaveStatusTitle(false), '저장됨');
   assert.deepEqual(['agenda', 'card', 'history', 'file', 'thread', 'web', 'constructor', undefined].map(Surface.railSearchSectionLabel),
-    ['보드', '캔버스', '방문 기록', '파일', '대화', '웹', '기타', '기타']);
+    ['보드', '카드', '방문 기록', '파일', '대화', '웹', '기타', '기타']);
   assert.equal(Surface.deskMinimapCaption(1.234, 5), '123% · 대상 5개');
   assert.equal(Surface.deskMinimapCaption(NaN, -1), '100% · 대상 0개');
 

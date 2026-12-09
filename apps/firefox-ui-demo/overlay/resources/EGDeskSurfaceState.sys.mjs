@@ -613,7 +613,7 @@ export function boardSaveStatusTitle(dirty) {
 }
 
 const RAIL_SEARCH_SECTIONS = Object.freeze({
-  agenda: '보드', card: '캔버스', history: '방문 기록', file: CARD_KIND_LABELS.file, thread: CARD_KIND_LABELS.chat, web: '웹',
+  agenda: '보드', card: '카드', history: '방문 기록', file: CARD_KIND_LABELS.file, thread: CARD_KIND_LABELS.chat, web: '웹',
 });
 export function railSearchSectionLabel(type) {
   return Object.hasOwn(RAIL_SEARCH_SECTIONS, type) ? RAIL_SEARCH_SECTIONS[type] : '기타';

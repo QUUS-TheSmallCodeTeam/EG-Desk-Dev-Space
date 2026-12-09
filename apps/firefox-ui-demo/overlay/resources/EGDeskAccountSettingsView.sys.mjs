@@ -866,3 +866,99 @@ export function shellReadyToType({ idleMs = null, editorReady = null } = {}, { q
   if (editorReady === false) return idleMs !== null && idleMs >= noEditorIdleMs;
   return idleMs !== null && idleMs >= quietMs;
 }
+
+// --- Settings Tab 4 ('데이터와 초기화'): Advanced Diagnostics disclosure -----
+// Quiet, collapsed-by-default home for developer/diagnostic tools (debug drawer
+// and recovery log) so regular users see zero extra chrome noise on the topbar
+// or Settings screen.
+export const SETTINGS_ADVANCED_DIAGNOSTICS_COPY = Object.freeze({
+  sectionTitle: '고급 · 진단',
+  summary: '고급 · 개발자 진단',
+  hint: '일반 사용에서는 열 필요가 없습니다. 연결·상태 점검이나 복구 기록을 확인할 때만 사용합니다.',
+  openDebugDrawerLabel: '진단 서랍 열기',
+  openRecoveryLabel: '복구 기록 보기',
+});
+
+export const SETTINGS_ADVANCED_DIAGNOSTICS_TESTIDS = Object.freeze({
+  section: 'settings-advanced-diagnostics',
+  disclosure: 'settings-advanced-diagnostics-details',
+  summary: 'settings-advanced-diagnostics-summary',
+  openDebugDrawer: 'settings-open-debug-drawer',
+  openRecovery: 'settings-open-recovery',
+});
+
+/**
+ * Pure view model for the collapsed Advanced Diagnostics section inside
+ * Settings Tab 4 ('데이터와 초기화').
+ */
+export function advancedDiagnosticsView({ onOpenDebugDrawer = null, onOpenRecovery = null, open = false } = {}) {
+  const C = SETTINGS_ADVANCED_DIAGNOSTICS_COPY;
+  const T = SETTINGS_ADVANCED_DIAGNOSTICS_TESTIDS;
+  return {
+    sectionTitle: C.sectionTitle,
+    summary: C.summary,
+    hint: C.hint,
+    open: open === true,
+    sectionTestId: T.section,
+    disclosureTestId: T.disclosure,
+    summaryTestId: T.summary,
+    actions: [
+      {
+        id: 'debug-drawer',
+        label: C.openDebugDrawerLabel,
+        testid: T.openDebugDrawer,
+        enabled: typeof onOpenDebugDrawer === 'function',
+        run: () => onOpenDebugDrawer?.(),
+      },
+      {
+        id: 'recovery',
+        label: C.openRecoveryLabel,
+        testid: T.openRecovery,
+        enabled: typeof onOpenRecovery === 'function',
+        run: () => onOpenRecovery?.(),
+      },
+    ],
+  };
+}
+
+/**
+ * Builds the collapsed-by-default Advanced Diagnostics disclosure section for
+ * Settings Tab 4 ('데이터와 초기화') using the surface's `el(tag, props, ...children)`.
+ */
+export function buildAdvancedDiagnosticsSection(el, {
+  onOpenDebugDrawer = null,
+  onOpenRecovery = null,
+  open = false,
+  onToggle = null,
+} = {}) {
+  if (typeof el !== 'function') return null;
+  const view = advancedDiagnosticsView({ onOpenDebugDrawer, onOpenRecovery, open });
+  const buttons = view.actions.map(action => el('button', {
+    class: 'egd-settings-btn',
+    type: 'button',
+    disabled: action.enabled ? null : 'true',
+    data: { testid: action.testid },
+    onclick: () => { action.run(); },
+  }, action.label));
+  return el('section', {
+    class: 'egd-settings-section egd-settings-advanced-section',
+    'aria-label': view.sectionTitle,
+    data: { testid: view.sectionTestId },
+  },
+    el('details', {
+      class: 'egd-settings-pending-line egd-settings-tech-details egd-settings-advanced-details',
+      open: view.open ? '' : null,
+      data: { testid: view.disclosureTestId },
+      ontoggle: typeof onToggle === 'function'
+        ? (event) => {
+          if (event?.currentTarget?.isConnected !== false) onToggle(Boolean(event?.currentTarget?.open));
+        }
+        : null,
+    },
+      el('summary', {
+        class: 'egd-settings-advanced-summary',
+        data: { testid: view.summaryTestId },
+      }, view.summary),
+      el('p', { class: 'egd-settings-form-hint' }, view.hint),
+      el('div', { class: 'egd-settings-reset-row egd-settings-advanced-actions' }, ...buttons)));
+}

@@ -155,9 +155,9 @@ test('D2-5, D2-6, D2-7: 대화/대화방/보드 스레드, 캔버스 (JSON Canva
   assert.equal(BROWSER_GRANT_PATHS.observe.item, '대화에 읽기 첨부');
   assert.ok(read('overlay/JS/eg-desk-surface.uc.js').includes("el('div', { class: 'egd-codex-thread-home-title' }, '대화')"));
 
-  // D2-6
-  assert.equal(SurfaceState.railSearchSectionLabel('card'), '캔버스');
-  assert.equal(RailSearchView.scopeLabel('canvas'), '캔버스');
+  // D2-6 (W2-A: search palette distinguishes 전체 / 카드 / 저장한 보드; canvas is the whole space)
+  assert.equal(SurfaceState.railSearchSectionLabel('card'), '카드');
+  assert.equal(RailSearchView.scopeLabel('canvas'), '카드');
   assert.equal(BriefingState.briefingRegionLabel({}, 0).rangeText, '캔버스 영역');
   assert.equal(LeftRail.boardRailRows([{ id: 'b1', title: '샘플', saved: true, count: 1 }], { openBoardIds: ['b1'] })[0].tooltip, '샘플 · 캔버스에 열려 있음 · 항목 1개');
   assert.ok(read('overlay/resources/EGDeskBoardExport.sys.mjs').includes('JSON Canvas 파일을 저장했습니다.'));
