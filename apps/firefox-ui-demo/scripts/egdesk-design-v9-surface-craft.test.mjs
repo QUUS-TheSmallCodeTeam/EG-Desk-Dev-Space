@@ -410,7 +410,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="egd-zoom-indicator">100%</div>
         <div id="egd-dock">Dock</div>
         <div id="egd-board-notice">알림 테스트</div>
-        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-card-focus-split-secondary"></div></div>
+        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-browser-card egd-card-focus-split-secondary"></div></div>
         <div id="egd-ontology-quick-add-modal" class="egd-ontology-quick-add-backdrop">
           <div id="onto-qa-dialog" class="egd-ontology-quick-add-dialog" role="dialog" aria-modal="true">
             <div class="egd-ontology-quick-add-foot"><button id="onto-qa-submit" type="button" class="egd-ontology-quick-add-submit">저장</button></div>
@@ -989,9 +989,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       splitSecVisibility: (() => {
         document.documentElement.classList.add('egd-card-fullscreen-active', 'egd-card-focus-split');
         const v = cs('#focus-split-sec').visibility;
+        const mw = cs('#focus-split-sec').minWidth;
         document.documentElement.classList.remove('egd-card-fullscreen-active', 'egd-card-focus-split');
-        return v;
+        return { v, mw };
       })(),
+      focusSwMaxW: cs('#egd-focus-switcher-btn').maxWidth,
       ontoQaZIndex: cs('#egd-ontology-quick-add-modal').zIndex,
       ontoQaSubmitBg: cs('#onto-qa-submit').backgroundColor,
       ontoQaSubmitColor: cs('#onto-qa-submit').color,
@@ -1108,7 +1110,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.sideDockLeftCheck.noticeRight, '16px', 'Left Side-Dock keeps right-side #egd-board-notice unshifted');
   assert.ok(parseFloat(hcDark.sideDockLeftCheck.zoomLeft) >= 335, `Left Side-Dock shifts bottom-left #egd-zoom-indicator clear of dock (got ${hcDark.sideDockLeftCheck.zoomLeft})`);
   assert.ok(parseFloat(hcDark.sideDockLeftCheck.bottomDockLeft) > parseFloat(hcDark.sideDockLeftCheck.zoomLeft) + 120, `Left Side-Dock re-centers #egd-dock clear of #egd-zoom-indicator (dock=${hcDark.sideDockLeftCheck.bottomDockLeft}, zoom=${hcDark.sideDockLeftCheck.zoomLeft})`);
-  assert.equal(hcDark.splitSecVisibility, 'visible', 'Focus 2-Pane Split secondary card overrides Focus Mode canvas-layer visibility:hidden');
+  assert.equal(hcDark.splitSecVisibility.v, 'visible', 'Focus 2-Pane Split secondary card overrides Focus Mode canvas-layer visibility:hidden');
+  assert.equal(hcDark.splitSecVisibility.mw, '0px', 'Focus 2-Pane Split secondary Browser card clears 320px min-width for 1024x768 fit');
+  assert.ok(parseFloat(hcDark.focusSwMaxW) <= 156, `Focus Switcher pill caps width <= 156px so long titles never overlap Split toggle (got ${hcDark.focusSwMaxW})`);
   assert.ok(Number(hcDark.ontoQaZIndex) >= 2147483500, `Ontology Quick-Add modal z-index sits above canvas chrome (got ${hcDark.ontoQaZIndex})`);
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoQaSubmitColor), parseGeckoRgb(hcDark.ontoQaSubmitBg)) >= 4.5, 'HC dark Ontology Quick-Add submit button contrast >= 4.5');
   assert.match(hcDark.ontoRelCountNumeric, /tabular-nums/, 'Ontology related-subject count uses tabular-nums');

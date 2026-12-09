@@ -28450,6 +28450,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-primary);
   color: var(--egd-on-primary);
 }
+:root.egd-design-virtual.egd-card-focus-active #egd-focus-switcher-btn {
+  max-width: 156px;
+}
+:root.egd-design-virtual.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer :is(.egd-canvas-card.egd-card-focus-framed, .egd-canvas-card.egd-card-focus-split-secondary) {
+  min-width: 0;
+  min-height: 0;
+}
 :root.egd-design-virtual #egd-focus-split-swap {
   position: fixed;
   top: auto;
