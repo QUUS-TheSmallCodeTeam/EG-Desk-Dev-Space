@@ -1173,3 +1173,13 @@ test('Wave 7: Korean IME (isComposing / keyCode 229) guards all text-input Enter
   assert.match(ontoSrc, /ev\?\.key === 'Escape' && v2\.searchQuery && !ev\?\.isComposing && ev\?\.keyCode !== 229/);
   assert.match(ontoSrc, /ev\?\.key !== 'Escape' \|\| ev\?\.isComposing \|\| ev\?\.keyCode === 229 \|\| !v2\.selectedKey/);
 });
+
+test('Wave 8: Settings account & Claude confirms support Escape with focus restore, and Chat auth refresh guards in-flight clicks', () => {
+  const accountSrc = extractSection("        if (accountAction?.phase === 'confirm') {", '        const ring = ChatState.usageRingView(auth);');
+  assert.match(accountSrc, /ev\.key !== 'Escape' \|\| ev\.isComposing \|\| ev\.keyCode === 229/);
+  assert.match(accountSrc, /contentArea\.querySelector\?\.\('\.egd-settings-account-menu-summary'\)\?\.focus\?\.\(\{ preventScroll: true \}\);/);
+  const claudeConfirmSrc = extractSection('        claudeKeyConfirm ? el(\'div\', {', '        claudeUsage &&');
+  assert.match(claudeConfirmSrc, /ev\.key !== 'Escape' \|\| ev\.isComposing \|\| ev\.keyCode === 229 \|\| claudeBusy/);
+  assert.match(claudeConfirmSrc, /runClaudeAction\('keyDecline'\)/);
+  assert.match(surfaceSource, /testid: 'chat-auth-refresh'[\s\S]{0,360}btn\.disabled = true; btn\.textContent = '확인 중…';[\s\S]{0,160}codexBridge\.refreshAuthStatus\(\)/);
+});

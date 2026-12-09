@@ -29907,7 +29907,16 @@
               : null,
             isHudConversationView && activeThread?.type === 'dm' ? el('button', {
               class: 'egd-codex-chip egd-codex-chip-subtle', type: 'button',
-              data: { testid: 'chat-auth-refresh' }, onclick: () => codexBridge.refreshAuthStatus(),
+              data: { testid: 'chat-auth-refresh' },
+              onclick: async (ev) => {
+                const btn = ev?.currentTarget;
+                if (btn?.disabled) return;
+                if (btn) { btn.disabled = true; btn.textContent = '확인 중…'; }
+                try { await codexBridge.refreshAuthStatus(); }
+                finally {
+                  if (btn?.isConnected) { btn.disabled = false; btn.textContent = '상태 새로고침'; }
+                }
+              },
             }, '상태 새로고침') : null,
           )
         : null;
@@ -40682,6 +40691,7 @@
                 accountAction = { action: item.id, phase: 'confirm',
                   busy: AccountSettingsView.busyRunSummary({ threads: state.codex.threads, protocol: state.codex.chatProtocol }) };
                 renderAccountTab();
+                contentArea.querySelector?.('[data-testid="settings-account-confirm-cancel"]')?.focus?.({ preventScroll: true });
               },
             }, item.label))));
         if (typeof bindAccountMenuInView === 'function') bindAccountMenuInView(menu); // EGDESK_MENU_IN_VIEW
@@ -40697,9 +40707,20 @@
           menu));
         if (accountAction?.phase === 'confirm') {
           const confirm = AccountSettingsView.accountActionConfirm(accountAction.action, { email, busy: accountAction.busy });
+          const cancelAccountConfirm = () => {
+            accountAction = null;
+            renderAccountTab();
+            contentArea.querySelector?.('.egd-settings-account-menu-summary')?.focus?.({ preventScroll: true });
+          };
           section.appendChild(el('div', {
             class: `egd-settings-account-confirm egd-settings-account-confirm-${confirm.tone}`, role: 'group', 'aria-label': confirm.title,
             data: { testid: 'settings-account-confirm', action: confirm.action, busyRuns: String(confirm.busyCount) },
+            onkeydown: (ev) => {
+              if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229) return;
+              ev.preventDefault();
+              ev.stopPropagation();
+              cancelAccountConfirm();
+            },
           },
           el('div', { class: 'egd-settings-account-confirm-title' }, confirm.title),
           ...confirm.lines.map((line) => el('div', { class: 'egd-settings-account-confirm-line' }, line)),
@@ -40707,7 +40728,7 @@
             el('button', { class: 'egd-settings-btn egd-settings-btn-danger', type: 'button', data: { testid: 'settings-account-confirm-ok' },
               onclick: () => { void runAccountAction(confirm.action); } }, confirm.confirmLabel),
             el('button', { class: 'egd-settings-btn', type: 'button', data: { testid: 'settings-account-confirm-cancel' },
-              onclick: () => { accountAction = null; renderAccountTab(); } }, confirm.cancelLabel))));
+              onclick: cancelAccountConfirm }, confirm.cancelLabel))));
         }
         const ring = ChatState.usageRingView(auth);
         const usage = auth.usage && typeof auth.usage === 'object' ? auth.usage : {};
@@ -40766,6 +40787,12 @@
         claudeKeyConfirm ? el('div', {
           class: `egd-settings-account-confirm egd-settings-account-confirm-${claudeKeyConfirm.tone}`, role: 'group', 'aria-label': claudeKeyConfirm.title,
           data: { testid: 'settings-claude-key-confirm' },
+          onkeydown: (ev) => {
+            if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || claudeBusy) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            void runClaudeAction('keyDecline');
+          },
         },
         el('div', { class: 'egd-settings-account-confirm-title' }, claudeKeyConfirm.title,
           el('span', { class: 'egd-settings-plan-badge egd-settings-billing-badge' }, claudeKeyConfirm.billingLabel)),
