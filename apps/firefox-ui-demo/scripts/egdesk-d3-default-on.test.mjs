@@ -51,6 +51,17 @@ const PRIOR_DEFAULT_ON_CAPS = Object.freeze([
   { wave: 'W18', flag: 'EGDESK_ACCENT_ROLE_DISCIPLINE', cap: 'accentRoleDiscipline' },
   { wave: 'V3-CH1', flag: 'EGDESK_CHAT_HEADER_SINGLE_LINE', cap: 'chatHeaderSingleLine' },
   { wave: 'V4-MENUVIEW', flag: 'EGDESK_MENU_IN_VIEW', cap: 'menuInView' },
+  { wave: 'W1-REOPEN', flag: 'EGDESK_REOPEN_CLOSED', cap: 'reopenClosed' },
+  { wave: 'W1-JUMPBACK', flag: 'EGDESK_JUMP_BACK', cap: 'jumpBack' },
+  { wave: 'W1-SPAWNBACK', flag: 'EGDESK_SPAWN_BACK', cap: 'spawnBack' },
+  { wave: 'W1-RCPTJUMP', flag: 'EGDESK_RECEIPT_CARD_JUMP', cap: 'receiptCardJump' },
+  { wave: 'W1-QUIETRETRY', flag: 'EGDESK_QUIET_SUGGEST_RETRY', cap: 'quietSuggestRetry' },
+  { wave: 'W1-CONFLICT', flag: 'EGDESK_MULTI_AGENT_CONFLICT', cap: 'multiAgentConflict' },
+  { wave: 'W1-LONGWAIT', flag: 'EGDESK_LONG_WAIT_LINE', cap: 'longWaitLine' },
+  { wave: 'W1-MEMUSED', flag: 'EGDESK_MEMORY_USED_MARK', cap: 'memoryUsedMark' },
+  { wave: 'W1-MEMSOURCE', flag: 'EGDESK_MEMORY_SOURCE_LINK', cap: 'memorySourceLink' },
+  { wave: 'W1-ONTOSINCE', flag: 'EGDESK_ONTOLOGY_SINCE', cap: 'ontologySince' },
+  { wave: 'E7B', flag: 'EGDESK_PERF_BOARD_SCALE', cap: 'perfBoardScale' },
 ]);
 
 const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
@@ -62,7 +73,6 @@ const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W16', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
   { wave: 'W8B', flag: 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', cap: 'zoomRailCardClearance' },
   { wave: 'W10B', flag: 'EGDESK_MEMBRAIN_FACT_SPLIT', cap: 'membrainFactSplit' },
-  { wave: 'E7B', flag: 'EGDESK_PERF_BOARD_SCALE', cap: 'perfBoardScale' },
   { wave: 'E5B', flag: 'EGDESK_PERF_ASYNC_STARTUP_PROBE', cap: 'perfAsyncStartupProbe' },
 ]);
 

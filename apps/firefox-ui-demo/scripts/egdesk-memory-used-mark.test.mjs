@@ -26,7 +26,8 @@ const JS_BEGIN = '  // EGD-DESIGN-V9-MEMUSED-JS-BEGIN', JS_END = '  // EGD-DESIG
 const FIELD_HOOK = "          ...(typeof bridgeMemoryUsedField === 'function' ? bridgeMemoryUsedField(bridgeState) : {}), // EGDESK_MEMORY_USED_MARK (default off): no key without the capability\n";
 const DRAW_HOOK = "            if (typeof memUsedMark === 'function') memUsedMark(meta, message, activeThread, body); // EGDESK_MEMORY_USED_MARK (default off): the newest answer that received memory rows says so at the end of its time line\n";
 const READ_HOOK = "      readMemoryUsed(threadId, answerId) { return typeof memUsedRead === 'function' ? memUsedRead(threadId, answerId, fetchJson, emit) : false; }, // EGDESK_MEMORY_USED_MARK (default off): one state read per finished answer\n";
-const CAP_LINE = "        ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),\n";
+const CAP_LINE = "        ...(isDefaultOnFlag(process.env.EGDESK_MEMORY_USED_MARK) ? { memoryUsedMark: true } : {}),\n";
+const LANE_CAP_LINE = "        ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),\n";
 const section = text => text.slice(text.indexOf(JS_BEGIN), text.indexOf(JS_END) + JS_END.length);
 const wait = () => new Promise(resolve => setImmediate(resolve));
 
@@ -195,9 +196,9 @@ test('flag off is the base: outside the marked ranges the narrowed places equal 
   const begin = laneCss.indexOf(BEGIN), end = laneCss.indexOf(END) + END.length;
   assert.equal(laneCss.slice(end, end + 2), '\n\n'); assert.equal(laneCss.slice(0, begin) + laneCss.slice(end + 2), baseCss);
   // Bridge: one comment line and one condition.
-  const at = laneBridge.indexOf(CAP_LINE), commentFrom = laneBridge.lastIndexOf('\n', at - 2) + 1;
+  const at = laneBridge.indexOf(LANE_CAP_LINE), commentFrom = laneBridge.lastIndexOf('\n', at - 2) + 1;
   assert.match(laneBridge.slice(commentFrom, at), /^        \/\/ Flag EGDESK_MEMORY_USED_MARK \(default off\)/);
-  assert.equal(laneBridge.slice(0, commentFrom) + laneBridge.slice(at + CAP_LINE.length), baseBridge);
+  assert.equal(laneBridge.slice(0, commentFrom) + laneBridge.slice(at + LANE_CAP_LINE.length), baseBridge);
   // The panel module and the memory route of the helper are read, not changed.
   for (const rel of ['overlay/resources/EGDeskMemoryEvidence.sys.mjs', 'helper/egdesk-memory-http.mjs', 'helper/egdesk-memory-evidence.mjs', 'helper/codex-chat-runtime.mjs', 'helper/egdesk-chat-store.mjs']) {
     const lane = gitBlob(LANE_COMMIT, rel), base = gitBlob(BASE_COMMIT, rel);

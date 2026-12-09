@@ -161,7 +161,7 @@ test('static: hook lines, capability line, one section, hook scope', () => {
   assert.equal(js.split("...(typeof bridgeJumpBackField === 'function' ? bridgeJumpBackField(bridgeState) : {}), // EGDESK_JUMP_BACK (default off): no key without the capability\n").length - 1, 2);
   assert.equal(js.split("if (typeof jumpBackRemember === 'function') jumpBackRemember();").length - 1, 3, 'exactly the three jump sites');
   assert.equal(js.split('jumpBackFly(zoomReturnButton)').length - 1, 1);
-  assert.equal(bridge.split("...(process.env.EGDESK_JUMP_BACK === 'on' ? { jumpBack: true } : {}),").length - 1, 1);
+  assert.equal(bridge.split("...(isDefaultOnFlag(process.env.EGDESK_JUMP_BACK) ? { jumpBack: true } : {}),").length - 1, 1);
   assert.equal(bridge.split('EGDESK_JUMP_BACK').length - 1, 2, 'a comment and the capability');
   const sec = section(js);
   assert.doesNotMatch(sec, /classList|setAttribute|setTimeout|createElement/, 'the section makes no element, class or timer itself (the FLY helper does)');

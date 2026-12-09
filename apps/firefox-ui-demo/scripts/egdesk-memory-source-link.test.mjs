@@ -28,7 +28,8 @@ const JS_BEGIN = '  // EGD-DESIGN-V9-MEMSOURCE-JS-BEGIN', JS_END = '  // EGD-DES
 const section = text => text.slice(text.indexOf(JS_BEGIN), text.indexOf(JS_END) + JS_END.length);
 const FIELD_HOOK = "          ...(typeof bridgeMemorySourceField === 'function' ? bridgeMemorySourceField(bridgeState) : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): no key without the capability\n";
 const OPEN_HOOK = "          ...(typeof memSourceOpen === 'function' ? { openSource: memSourceOpen() } : {}), // EGDESK_MEMORY_SOURCE_LINK (default off): a row's link back to its answer\n";
-const CAP_LINE = "        ...(process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' ? { memorySourceLink: true } : {}),\n";
+const CAP_LINE = "        ...(isDefaultOnFlag(process.env.EGDESK_MEMORY_SOURCE_LINK) ? { memorySourceLink: true } : {}),\n";
+const LANE_CAP_LINE = "        ...(process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' ? { memorySourceLink: true } : {}),\n";
 const wait = () => new Promise(resolve => setImmediate(resolve));
 
 // ---- a real evidence store and the real route handler, no server ----
@@ -165,7 +166,7 @@ test('surface section: no key and no opener without the capability; with it the 
 test('static: hooks, the capability line, the CSS block inside the look before REVEAL, the section only reads', () => {
   assert.equal(js.split(FIELD_HOOK).length - 1, 2); assert.equal(js.split(OPEN_HOOK).length - 1, 1);
   assert.equal(bridge.split(CAP_LINE).length - 1, 1); assert.equal(bridge.split('EGDESK_MEMORY_SOURCE_LINK').length - 1, 3, 'a comment, the route option and the capability');
-  assert.equal(bridge.split("sourceLink: () => process.env.EGDESK_MEMORY_SOURCE_LINK === 'on'").length - 1, 1);
+  assert.equal(bridge.split("sourceLink: () => isDefaultOnFlag(process.env.EGDESK_MEMORY_SOURCE_LINK)").length - 1, 1);
   const begin = css.indexOf('/* EGD-DESIGN-V9-MEMSOURCE-BEGIN */'), end = css.indexOf('/* EGD-DESIGN-V9-MEMSOURCE-END */'), reveal = css.indexOf('/* EGD-DESIGN-V9-REVEAL-BEGIN */');
   assert.ok(begin > 0 && end > begin && reveal > end, 'inside the look, before REVEAL');
   const block = css.slice(begin, end);
@@ -185,7 +186,7 @@ test('off identity: outside the marked ranges and hook lines the files equal the
   if (js === null || css === null || bridge === null) return t.skip('lane commit not in this checkout');
   assert.equal(strip(js, [[JS_BEGIN, JS_END]]).split(FIELD_HOOK).join('').replace(OPEN_HOOK, ''), baseJs);
   assert.equal(css.replace(/\/\* EGD-DESIGN-V9-MEMSOURCE-BEGIN \*\/[\s\S]*?\/\* EGD-DESIGN-V9-MEMSOURCE-END \*\/\n/, ''), baseCss);
-  const stripped = bridge.replace(CAP_LINE, '').replace("        // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.\n", '')
+  const stripped = bridge.replace(LANE_CAP_LINE, '').replace("        // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.\n", '')
     .replace(", sourceLink: () => process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' })", ' })');
   assert.equal(stripped, baseBridge);
   // The route, the store and the panel module: the new names are the only difference (the base has none of them).

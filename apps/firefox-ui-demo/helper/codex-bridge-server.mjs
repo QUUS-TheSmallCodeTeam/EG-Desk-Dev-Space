@@ -140,7 +140,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, and Z-DESIGN-V4 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, Z-DESIGN-V4, and Z-FLAG-W1 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -1041,7 +1041,7 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
-  getMode: () => bridgeSettings.decisionContext.mode, sourceLink: () => process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' })
+  getMode: () => bridgeSettings.decisionContext.mode, sourceLink: () => isDefaultOnFlag(process.env.EGDESK_MEMORY_SOURCE_LINK) })
 const handleContextHttp = createContextHttpHandler(contexts, ensureChatAuth, { port: BRIDGE_PORT })
 // Like /chat/history, profiles stay editable while Codex is signed out.
 const handleProfileHttp = createProfileHttpHandler({ store: () => profileStore, port: BRIDGE_PORT })
@@ -1051,13 +1051,13 @@ const handleDeskHttp = createDeskHttpHandler({ store: () => deskStore, port: BRI
 const placeGraphOn = () => placeTopicsGraphEnabled(process.env.EGDESK_PLACE_TOPICS_GRAPH, process.env.EGDESK_PLACE_TOPICS)
 function syncPlaceGraphSoon(req) {
   if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
-  setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}) }) })
+  setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(isDefaultOnFlag(process.env.EGDESK_PERF_BOARD_SCALE) ? { perfBoardScale: true } : {}) }) })
 }
 function syncPlaceGraphAfter(req, res) {
   if (req.method === 'GET' || !placeGraphOn() || !/\/boards\/|board-agent|ask/i.test(String(req.url ?? ''))) return
   res.once('finish', () => { if (res.statusCode < 400) syncPlaceGraphSoon(req) })
 }
-if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}) }) })
+if (placeGraphOn()) setImmediate(() => { syncPlaceGraph({ ontology: ensureOntologyStore, desk: () => deskStore, ...(isDefaultOnFlag(process.env.EGDESK_PERF_BOARD_SCALE) ? { perfBoardScale: true } : {}) }) })
 // RT-03 .egdesk export/inspect/import over the same local stores (signed out too).
 // Exports go to ~/Downloads/EG-Desk, or <app data>/exports without a Downloads folder.
 // RT-03 opt-in extras: captures of the signed-in account and local File drafts (off unless asked, D-R3).
@@ -1740,23 +1740,23 @@ const bridgeServer = createServer(async (req, res) => {
         ...(process.env.EGDESK_ONTOLOGY_LINT === 'on' ? { ontologyLint: true } : {}),
         // Flag EGDESK_ONTOLOGY_LOG_LINK (default off; with EGDESK_ONTOLOGY_WINDOW_LOG): a record row of the ontology window log is a quiet link to its fact on the window's graph.
         ...(process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on' && process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' ? { ontologyLogLink: true } : {}),
-        // Flag EGDESK_ONTOLOGY_SINCE (default off): the Ontology window rings, once, the concepts that changed since the person last saw the graph (screen only, nothing is stored).
-        ...(process.env.EGDESK_ONTOLOGY_SINCE === 'on' ? { ontologySince: true } : {}),
-        // Flag EGDESK_MEMORY_USED_MARK (default off): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
-        ...(process.env.EGDESK_MEMORY_USED_MARK === 'on' ? { memoryUsedMark: true } : {}),
+        // Flag EGDESK_ONTOLOGY_SINCE (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): the Ontology window rings, once, the concepts that changed since the person last saw the graph (screen only, nothing is stored).
+        ...(isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_SINCE) ? { ontologySince: true } : {}),
+        // Flag EGDESK_MEMORY_USED_MARK (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
+        ...(isDefaultOnFlag(process.env.EGDESK_MEMORY_USED_MARK) ? { memoryUsedMark: true } : {}),
         // Flag EGDESK_MEMORY_USED_FACTS (default off; listed only while the Decision model is usable; the screen draws it only with the memory-used mark): the mark also counts the ontology facts the run record says were given to the turn and opens the Ontology window on them.
         ...(process.env.EGDESK_MEMORY_USED_FACTS === 'on' && decisionUsable() ? { memoryUsedFacts: true } : {}),
         // Flag EGDESK_RECEIPT_VALUE (default off): the MemBrain receipt line under an answer adds the fact's own value (else its label, cut short) so a person can tell what was recorded.
         ...(process.env.EGDESK_RECEIPT_VALUE === 'on' ? { receiptValue: true } : {}),
-        // Flag EGDESK_MEMORY_SOURCE_LINK (default off): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.
-        ...(process.env.EGDESK_MEMORY_SOURCE_LINK === 'on' ? { memorySourceLink: true } : {}),
-        // Flag EGDESK_JUMP_BACK (default off): the receipt link to a memo, the talk 'show me' reveal and the record link to the Chat card remember the view they leave, so the zoom bar's back button returns; the button is reached by one short flight.
+        // Flag EGDESK_MEMORY_SOURCE_LINK (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): a '기억 근거' row that was delivered to exactly one saved answer links back to that answer.
+        ...(isDefaultOnFlag(process.env.EGDESK_MEMORY_SOURCE_LINK) ? { memorySourceLink: true } : {}),
+        // Flag EGDESK_JUMP_BACK (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): the receipt link to a memo, the talk 'show me' reveal and the record link to the Chat card remember the view they leave, so the zoom bar's back button returns; the button is reached by one short flight.
         ...(process.env.EGDESK_MEMBRAIN_AUTO === 'on' && process.env.EGDESK_MEMBRAIN_UNSURE === 'on' ? { membrainUnsure: true } : {}),
         ...(process.env.EGDESK_MEMBRAIN_AUTO === 'on' && process.env.EGDESK_MEMBRAIN_FAIL_LINE === 'on' ? { membrainFailLine: true } : {}),
-        ...(process.env.EGDESK_JUMP_BACK === 'on' ? { jumpBack: true } : {}),
-        // Flag EGDESK_SPAWN_BACK (default off): a card the person made from the Dock or the 새 카드 menu, closed untouched with its dot while the camera is where the spawn put it, sends the camera back to where it was.
-        ...(process.env.EGDESK_SPAWN_BACK === 'on' ? { spawnBack: true } : {}),
-        ...(process.env.EGDESK_REOPEN_CLOSED === 'on' ? { reopenClosed: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_JUMP_BACK) ? { jumpBack: true } : {}),
+        // Flag EGDESK_SPAWN_BACK (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): a card the person made from the Dock or the 새 카드 menu, closed untouched with its dot while the camera is where the spawn put it, sends the camera back to where it was.
+        ...(isDefaultOnFlag(process.env.EGDESK_SPAWN_BACK) ? { spawnBack: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_REOPEN_CLOSED) ? { reopenClosed: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_BOARD_OPEN_ICON) ? { boardOpenIcon: true } : {}),
         ...(process.env.EGDESK_MEMORY_QUIET === 'on' ? { memoryQuiet: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_MENU_IN_VIEW) ? { menuInView: true } : {}),
@@ -1774,9 +1774,9 @@ const bridgeServer = createServer(async (req, res) => {
         ...(screenSnapshotStore.enabled() ? { screenMap: true } : {}),
         // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen only while this is listed.
         ...(process.env.EGDESK_DESIGN_QUIET_EMPTY === 'on' ? { designQuietEmpty: true } : {}),
-        // Flag EGDESK_LONG_WAIT_LINE (default off, round p lane LONGWAIT): after 10 seconds of waiting a File or Terminal card shows the facts it knows and the elapsed time.
+        // Flag EGDESK_LONG_WAIT_LINE (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled, round p lane LONGWAIT): after 10 seconds of waiting a File or Terminal card shows the facts it knows and the elapsed time.
         ...(process.env.EGDESK_ENGINE_WAIT_STATUS === 'on' ? { engineWaitStatus: true } : {}),
-        ...(process.env.EGDESK_LONG_WAIT_LINE === 'on' ? { longWaitLine: true } : {}),
+        ...(isDefaultOnFlag(process.env.EGDESK_LONG_WAIT_LINE) ? { longWaitLine: true } : {}),
         // Round k (L78): the screen offers the Board consent choice only while this is listed (EGDESK_BOARD_CONSENT=on, default off).
         ...(process.env.EGDESK_BOARD_CONSENT === 'on' ? { boardConsent: true } : {}),
         // Round l (L126): the consent menu lists the two topic choices only while this is listed (EGDESK_BOARD_TOPIC=on and EGDESK_BOARD_CONSENT=on, default off).
@@ -1797,12 +1797,12 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_DESK_OBJECT_PHYSICS) ? { deskObjectPhysics: true } : {}),
         // W4 (EGDESK_AGENT_ONSITE_PRESENCE, D1 default on; opt out with =off/0/false): unified on-site agent presence across cards and edge completion cue without completion toast.
         ...(isDefaultOnFlag(process.env.EGDESK_AGENT_ONSITE_PRESENCE) ? { agentOnsitePresence: true } : {}),
-        // Z-S6 (EGDESK_MULTI_AGENT_CONFLICT, default off): show conflict badge and waiting-agent line on a card when 2+ agents contend for it.
-        ...(process.env.EGDESK_MULTI_AGENT_CONFLICT === 'on' ? { multiAgentConflict: true } : {}),
-        // Z-S8 (EGDESK_RECEIPT_CARD_JUMP, default off): click-to-jump from chat receipts, memory evidence, and read receipts to general canvas cards (browser, file, memo, terminal).
-        ...(process.env.EGDESK_RECEIPT_CARD_JUMP === 'on' ? { receiptCardJump: true } : {}),
-        // Z-S9 (EGDESK_QUIET_SUGGEST_RETRY, default off): suppress composer context-suggest failure banner and silently retry transient failures with bounded backoff.
-        ...(process.env.EGDESK_QUIET_SUGGEST_RETRY === 'on' ? { quietSuggestRetry: true } : {}),
+        // Z-S6 (EGDESK_MULTI_AGENT_CONFLICT, Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): show conflict badge and waiting-agent line on a card when 2+ agents contend for it.
+        ...(isDefaultOnFlag(process.env.EGDESK_MULTI_AGENT_CONFLICT) ? { multiAgentConflict: true } : {}),
+        // Z-S8 (EGDESK_RECEIPT_CARD_JUMP, Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): click-to-jump from chat receipts, memory evidence, and read receipts to general canvas cards (browser, file, memo, terminal).
+        ...(isDefaultOnFlag(process.env.EGDESK_RECEIPT_CARD_JUMP) ? { receiptCardJump: true } : {}),
+        // Z-S9 (EGDESK_QUIET_SUGGEST_RETRY, Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): suppress composer context-suggest failure banner and silently retry transient failures with bounded backoff.
+        ...(isDefaultOnFlag(process.env.EGDESK_QUIET_SUGGEST_RETRY) ? { quietSuggestRetry: true } : {}),
         // W5 (EGDESK_AMBIENT_DESK_CHROME, D1 default on; opt out with =off/0/false): ambient 4-edge desk chrome quieting, primary/secondary chrome hierarchy, Board popup overflow fix, left-rail clearance, M1-M9 state hierarchy and dark-mode rings.
         ...(isDefaultOnFlag(process.env.EGDESK_AMBIENT_DESK_CHROME) ? { ambientDeskChrome: true } : {}),
         // W6 (EGDESK_ZOOM_CONTENT_LANDMARKS, D2 default on; opt out with =off/0/false): visual landmark LOD zoom-out tiles with sensitive page masking.
@@ -1842,8 +1842,8 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_PERF_CAMERA_BATCH) ? { perfCameraBatch: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { idleQuietPolling: true } : {}),
         ...(isDefaultOnFlag(process.env.EGDESK_DESK_AUTOSAVE_413_NOTICE) ? { deskAutosaveNotice: true } : {}),
-        // Round w-E7b (EGDESK_PERF_BOARD_SCALE, default off): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
-        ...(process.env.EGDESK_PERF_BOARD_SCALE === 'on' ? { perfBoardScale: true } : {}),
+        // Round w-E7b (EGDESK_PERF_BOARD_SCALE, Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): board-scale performance optimizations (indexed/batched syncPlaceGraph, 2D spatial grid nearestFreeCanvasSpot, and invalidation-key agenda store parse cache).
+        ...(isDefaultOnFlag(process.env.EGDESK_PERF_BOARD_SCALE) ? { perfBoardScale: true } : {}),
         ...(process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on' ? { perfAsyncStartupProbe: true } : {}),
         // Z-S5 (EGDESK_CALM_CONTENT_SURFACE, Z-DESIGN-B4 default on; opt out with =off/0/false/no/disabled): removes residual backdrop-filter blur and frosted translucency on the open HUD drawer, modals, and content-layer panels.
         ...(isDefaultOnFlag(process.env.EGDESK_CALM_CONTENT_SURFACE) ? { calmContentSurface: true } : {}),

@@ -216,9 +216,9 @@ test('default-off flag wiring: bridge capability, real-engine-check, and receipt
   assert.equal(RECEIPT_CARD_JUMP_CAPABILITY, 'receiptCardJump');
   assert.deepEqual(GENERAL_CARD_KINDS, ['browser', 'file', 'memo', 'terminal']);
 
-  // Bridge exposes receiptCardJump only when EGDESK_RECEIPT_CARD_JUMP === 'on'
-  const capMatch = BRIDGE_SOURCE.match(/\.\.\.\(process\.env\.EGDESK_RECEIPT_CARD_JUMP === 'on' \? \{ receiptCardJump: true \} : \{\}\),?/);
-  assert.ok(capMatch, 'codex-bridge-server.mjs must conditionally expose receiptCardJump: true behind EGDESK_RECEIPT_CARD_JUMP === "on"');
+  // Bridge exposes receiptCardJump by default via isDefaultOnFlag with explicit =off/0/false/no/disabled opt-out
+  const capMatch = BRIDGE_SOURCE.match(/\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_RECEIPT_CARD_JUMP\) \? \{ receiptCardJump: true \} : \{\}\),?/);
+  assert.ok(capMatch, 'codex-bridge-server.mjs must conditionally expose receiptCardJump: true behind isDefaultOnFlag(process.env.EGDESK_RECEIPT_CARD_JUMP)');
 
   // Registered in BRIDGE_COMPOSITION.notReproduced.flags
   assert.ok(

@@ -276,11 +276,11 @@ test('default-off flag wiring: bridge capability, real-engine-check, lazy Proxy,
 
   const bridgeSource = readText(BRIDGE_PATH);
   const capMatch = bridgeSource.match(
-    /\.\.\.\(process\.env\.EGDESK_QUIET_SUGGEST_RETRY === 'on' \? \{ quietSuggestRetry: true \} : \{\}\),?/,
+    /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_QUIET_SUGGEST_RETRY\) \? \{ quietSuggestRetry: true \} : \{\}\),?/,
   );
   assert.ok(
     capMatch,
-    'codex-bridge-server.mjs must conditionally expose quietSuggestRetry: true only when EGDESK_QUIET_SUGGEST_RETRY === "on"',
+    'codex-bridge-server.mjs must conditionally expose quietSuggestRetry: true behind isDefaultOnFlag(process.env.EGDESK_QUIET_SUGGEST_RETRY)',
   );
 
   assert.ok(

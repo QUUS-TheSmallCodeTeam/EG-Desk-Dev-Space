@@ -155,7 +155,7 @@ test('hooks: two bridge-state lines, one option on the file view, one watched re
   assert.equal(card.split("onLongWait: typeof state.longWait?.watch === 'function' ? (promise, row) => state.longWait.watch(card, String(row?.textContent || '').trim(), promise) : undefined,").length - 1, 1);
   assert.equal(card.split("if (typeof state.longWait?.watch === 'function') { state.longWait.watch(card, script.command, running); state.longWait.watch(terminalCard, script.command, running); }").length - 1, 1);
   assert.equal(view.split("typeof onLongWait === 'function' ? onLongWait(service.readFile({ fileId }), treeRow) : service.readFile({ fileId })").length - 1, 1);
-  assert.match(bridge, /\.\.\.\(process\.env\.EGDESK_LONG_WAIT_LINE === 'on' \? \{ longWaitLine: true \} : \{\}\),/);
+  assert.match(bridge, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_LONG_WAIT_LINE\) \? \{ longWaitLine: true \} : \{\}\),/);
   assert.equal(bridge.split('EGDESK_LONG_WAIT_LINE').length - 1, 2, 'the flag is read once (plus its comment)');
 });
 

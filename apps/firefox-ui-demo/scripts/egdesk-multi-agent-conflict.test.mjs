@@ -234,12 +234,12 @@ async function createSurfaceSectionHarness({ lookOn = true } = {}) {
 
 // ---- 1. Default OFF path: capability, registry, root attribute, and zero DOM ----
 
-test('default off: bridge exposes multiAgentConflict only when EGDESK_MULTI_AGENT_CONFLICT === "on" and real-engine-check registers flag', () => {
+test('bridge exposes multiAgentConflict via isDefaultOnFlag(EGDESK_MULTI_AGENT_CONFLICT) and real-engine-check registers flag', () => {
   const bridgeSrc = readText(BRIDGE_PATH);
   assert.match(
     bridgeSrc,
-    /\.\.\.\(process\.env\.EGDESK_MULTI_AGENT_CONFLICT === 'on' \? \{ multiAgentConflict: true \} : \{\}\),/,
-    'codex-bridge-server.mjs must conditionally spread multiAgentConflict behind EGDESK_MULTI_AGENT_CONFLICT === "on"',
+    /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_MULTI_AGENT_CONFLICT\) \? \{ multiAgentConflict: true \} : \{\}\),/,
+    'codex-bridge-server.mjs must conditionally spread multiAgentConflict behind isDefaultOnFlag(process.env.EGDESK_MULTI_AGENT_CONFLICT)',
   );
   assert.ok(
     BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_MULTI_AGENT_CONFLICT'),

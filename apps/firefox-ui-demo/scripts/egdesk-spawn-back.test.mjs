@@ -276,7 +276,7 @@ test('static: hook lines, capability line, one section, hook scope', () => {
   assert.equal(js.split("if (spawnBack && typeof spawnBackSettle === 'function') spawnBackSettle(card, camera);").length - 1, 1, 'one settle call, first line of the reveal timer');
   assert.equal(js.split("if (typeof spawnBackIntentBegin === 'function') spawnBackIntentBegin(item.id);").length - 1, 1, 'one Dock hook (the 새 카드 rows use the same button)');
   assert.equal(js.split("if (card._spawnBack && typeof spawnBackOnClose === 'function') spawnBackOnClose(card);").length - 1, 1, 'one close hook');
-  assert.equal(bridge.split("...(process.env.EGDESK_SPAWN_BACK === 'on' ? { spawnBack: true } : {}),").length - 1, 1);
+  assert.equal(bridge.split("...(isDefaultOnFlag(process.env.EGDESK_SPAWN_BACK) ? { spawnBack: true } : {}),").length - 1, 1);
   assert.equal(bridge.split('EGDESK_SPAWN_BACK').length - 1, 2, 'a comment and the capability');
   const sec = section(js);
   // Main (real window 16:27): one 0 ms task clears the dot flag after the click's dispatch (a microtask ran before the dot's own handler); no other timer

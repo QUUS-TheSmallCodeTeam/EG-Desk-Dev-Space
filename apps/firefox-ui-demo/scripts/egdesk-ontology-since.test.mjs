@@ -213,7 +213,7 @@ test('the camera and the layout are never touched: no pan, focus, selection or r
 });
 
 test('wiring: bridge capability, surface field (both capability copies), record-link entries, no new CSS', () => {
-  assert.equal(bridge.split("...(process.env.EGDESK_ONTOLOGY_SINCE === 'on' ? { ontologySince: true } : {}),").length - 1, 1);
+  assert.equal(bridge.split("...(isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_SINCE) ? { ontologySince: true } : {}),").length - 1, 1);
   assert.equal(bridge.split('ontologySince').length - 1, 1);
   assert.equal(js.split("...(typeof bridgeOntologySinceField === 'function' ? bridgeOntologySinceField(bridgeState) : {})").length - 1, 2);
   const field = section(js, 'ONTOSINCE');

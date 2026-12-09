@@ -860,9 +860,9 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
     if (scope === 'down' || scope === 'tree') for (const down of descendantsOf(map, id)) out.add(down)
     return out
   }
-  // EGDESK_PERF_BOARD_SCALE-P1-BEGIN (default off): single-pass kids adjacency list (O(B)) and immutable head_revision metadata cache (no DDL change).
+  // EGDESK_PERF_BOARD_SCALE-P1-BEGIN (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): single-pass kids adjacency list (O(B)) and immutable head_revision metadata cache (no DDL change).
   const perfBoardScaleOpt = arguments[0]?.perfBoardScale
-  const perfBoardScaleOn = () => perfBoardScaleOpt === true || (perfBoardScaleOpt === undefined && process.env.EGDESK_PERF_BOARD_SCALE === 'on')
+  const perfBoardScaleOn = () => perfBoardScaleOpt === true || (perfBoardScaleOpt === undefined && !['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_PERF_BOARD_SCALE ?? '').trim().toLowerCase()))
   const perfBoardMetaCache = new Map()
   let perfBoardsWithHeadStmt = null
   const perfCloneAgents = agents => agents.length ? agents.map(agent => ({ profileId: agent.profileId, scope: agent.scope })) : []

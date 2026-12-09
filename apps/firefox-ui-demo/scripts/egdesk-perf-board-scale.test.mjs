@@ -687,7 +687,7 @@ test('static invariants: BRIDGE_COMPOSITION, bridge capability, V9 hook scope, p
   assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === 'EGDESK_PERF_BOARD_SCALE').length, 1);
 
   const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
-  assert.match(bridgeSrc, /\.\.\.\(process\.env\.EGDESK_PERF_BOARD_SCALE === 'on' \? \{ perfBoardScale: true \} : \{\}\),/);
+  assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_PERF_BOARD_SCALE\) \? \{ perfBoardScale: true \} : \{\}\),/);
 
   const surfaceJs = readApp('overlay/JS/eg-desk-surface.uc.js');
   const v9Block = extractBetween(

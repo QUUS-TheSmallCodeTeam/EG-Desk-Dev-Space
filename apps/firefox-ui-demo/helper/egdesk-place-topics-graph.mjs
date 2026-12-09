@@ -84,7 +84,7 @@ export function syncPlaceGraph({ ontology, desk, selfSkip } = {}) {
     const filterOpts = skipOn ? { selfSkip: true, graph: safeGraphOf(store) } : null
     // EGDESK_PERF_BOARD_SCALE-BEGIN
     const perfArg = arguments[0]?.perfBoardScale
-    if (perfArg === true || (perfArg === undefined && process.env.EGDESK_PERF_BOARD_SCALE === 'on')) return syncPlaceGraphBatched(store, source, filterOpts)
+    if (perfArg === true || (perfArg === undefined && !['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_PERF_BOARD_SCALE ?? '').trim().toLowerCase()))) return syncPlaceGraphBatched(store, source, filterOpts)
     // EGDESK_PERF_BOARD_SCALE-END
     const boards = aliveBoards(source)
     const result = store.syncPlaces({ boards })
