@@ -281,6 +281,84 @@ const matchesTokens = (tokens, fields) => {
   const hayCompact = hay.replace(/\s+/g, '');
   return tokens.every((tok) => hay.includes(tok) || (tok.length >= 2 && hayCompact.includes(tok)));
 };
+export function splitTextBySearchQuery(text, query) {
+  const raw = text == null ? '' : String(text);
+  if (!raw) return [];
+  const tokens = searchTokens(query);
+  if (!tokens.length) return [{ text: raw, match: false }];
+
+  const normChars = [];
+  const compactChars = [];
+  for (let i = 0; i < raw.length;) {
+    const cp = raw.codePointAt(i);
+    const ch = cp > 0xffff ? raw.slice(i, i + 2) : raw[i];
+    const start = i;
+    const end = i + ch.length;
+    const normCh = ch.normalize('NFKC').toLowerCase();
+    for (let j = 0; j < normCh.length; j += 1) {
+      const c = normCh[j];
+      const slot = { ch: c, start, end };
+      normChars.push(slot);
+      if (!/\s/.test(c)) compactChars.push(slot);
+    }
+    i = end;
+  }
+
+  let normStr = '';
+  for (let i = 0; i < normChars.length; i += 1) normStr += normChars[i].ch;
+  let compactStr = '';
+  for (let i = 0; i < compactChars.length; i += 1) compactStr += compactChars[i].ch;
+
+  const ranges = [];
+  const addMatches = (haystack, mapArr, needle) => {
+    if (!needle || !haystack) return false;
+    let found = false;
+    let pos = 0;
+    while (pos <= haystack.length - needle.length) {
+      const idx = haystack.indexOf(needle, pos);
+      if (idx < 0) break;
+      const start = mapArr[idx].start;
+      const end = mapArr[idx + needle.length - 1].end;
+      if (end > start) {
+        ranges.push([start, end]);
+        found = true;
+      }
+      pos = idx + needle.length;
+    }
+    return found;
+  };
+
+  for (const tok of tokens) {
+    const directHit = addMatches(normStr, normChars, tok);
+    if (!directHit && tok.length >= 2) {
+      addMatches(compactStr, compactChars, tok);
+    }
+  }
+
+  if (!ranges.length) return [{ text: raw, match: false }];
+
+  ranges.sort((a, b) => (a[0] - b[0]) || (b[1] - a[1]));
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i += 1) {
+    const prev = merged[merged.length - 1];
+    const cur = ranges[i];
+    if (cur[0] <= prev[1]) {
+      if (cur[1] > prev[1]) prev[1] = cur[1];
+    } else {
+      merged.push(cur);
+    }
+  }
+
+  const segments = [];
+  let cursor = 0;
+  for (const [start, end] of merged) {
+    if (start > cursor) segments.push({ text: raw.slice(cursor, start), match: false });
+    if (end > start) segments.push({ text: raw.slice(start, end), match: true });
+    cursor = end;
+  }
+  if (cursor < raw.length) segments.push({ text: raw.slice(cursor), match: false });
+  return segments;
+}
 const NON_MUTATING_AUDIT_KINDS = new Set([
   'dream_gate',
   'dream_empty',

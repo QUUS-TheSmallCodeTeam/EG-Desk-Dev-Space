@@ -3140,6 +3140,121 @@ test('Phase 18: direct record/edit Provenance shows warm Korean labels & 25-topi
   assert.equal(JSON.stringify(stressStore.readGraph().nodes), preRestoreNodes, 'multi-hop restore -> undo byte-exact');
 });
 
+// ---- 23. Phase 19: XSS-Safe Space-Insensitive Korean Search Match Highlighting (<mark class="egd-ontology-search-hit">) ----
+
+test('Phase 19: splitTextBySearchQuery & Human Map UI render XSS-safe <mark class="egd-ontology-search-hit"> for space-insensitive Korean queries', async (t) => {
+  // 1. Pure segmenter unit checks
+  assert.deepEqual(MapV2.splitTextBySearchQuery('회사 서버 매일 백업', ''), [{ text: '회사 서버 매일 백업', match: false }]);
+  assert.deepEqual(MapV2.splitTextBySearchQuery('회사 서버 매일 백업', '회사서버'), [
+    { text: '회사 서버', match: true },
+    { text: ' 매일 백업', match: false },
+  ]);
+  assert.deepEqual(MapV2.splitTextBySearchQuery('새벽3시에 자동 실행', '새벽 3시'), [
+    { text: '새벽3시', match: true },
+    { text: '에 자동 실행', match: false },
+  ]);
+  const nfkcSegs = MapV2.splitTextBySearchQuery('ＡＢＣ 서버 도메인 14 기준 설정', 'abc 도메인14기준');
+  assert.equal(nfkcSegs.map((s) => s.text).join(''), 'ＡＢＣ 서버 도메인 14 기준 설정');
+  assert.deepEqual(nfkcSegs.filter((s) => s.match).map((s) => s.text), ['ＡＢＣ', '도메인 14 기준']);
+
+  const xssText = '<img src=x onerror=alert(1)> <script>evil()</script> 회사 서버 배포';
+  const xssSegs = MapV2.splitTextBySearchQuery(xssText, 'onerror 회사서버');
+  assert.equal(xssSegs.map((s) => s.text).join(''), xssText, 'exact reconstruction invariant');
+  assert.deepEqual(xssSegs.filter((s) => s.match).map((s) => s.text), ['onerror', '회사 서버']);
+
+  // 2. Full Human Map UI rendering test with adversarial XSS fact + space-insensitive Korean search
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p19-hl-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  store.importGraph(JSON.parse(JSON.stringify(SEED)));
+  t.after(() => store.close());
+
+  const rec1 = store.recordPersonFact({ subjectTitle: '회사 서버', factText: '매일 새벽 3시에 자동 백업 실행' });
+  assert.equal(rec1.status, 'recorded');
+  const rec2 = store.recordPersonFact({ subjectTitle: '회사 서버', factText: '<img src=x onerror=alert(1)> <script>evil()</script> 보안 필터 확인' });
+  assert.equal(rec2.status, 'recorded');
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true, worldLoop: true });
+  };
+  const fakeDoc = {
+    activeElement: null,
+    documentElement: new Element('html'),
+    body: new Element('body'),
+    addEventListener() {},
+    removeEventListener() {},
+    getElementById() { return null; },
+  };
+  globalThis.document = fakeDoc;
+
+  const identity = new Element('div');
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled();
+  await settled();
+
+  // Baseline: empty search -> 0 <mark> elements
+  assert.equal(body.find((n) => n.tag === 'mark').length, 0, 'no <mark> when search query is empty');
+
+  // Space-insensitive Korean query '회사서버' -> highlights '회사 서버' inside topic tab/title
+  const search = byTest(body, 'ontology-human-search')[0];
+  assert.ok(search);
+  inputText(search, '회사서버');
+  const marksSpace = body.find((n) => n.tag === 'mark' && n.classList.contains('egd-ontology-search-hit'));
+  assert.ok(marksSpace.length >= 2, `expected >= 2 <mark class="egd-ontology-search-hit"> hits for 회사서버, got ${marksSpace.length}`);
+  assert.ok(marksSpace.every((m) => m.textContent === '회사 서버'), 'space-insensitive hit preserves original spacing');
+
+  // Space-insensitive Korean query inside fact body: '새벽3시' -> highlights '새벽 3시'
+  inputText(byTest(body, 'ontology-human-search')[0], '새벽3시');
+  const marksFact = body.find((n) => n.tag === 'mark' && n.classList.contains('egd-ontology-search-hit'));
+  assert.ok(marksFact.length >= 1, 'expected <mark> inside matched fact');
+  assert.equal(marksFact[0].textContent, '새벽 3시');
+
+  // XSS inertness: query 'onerror' matches literal text inside <img ...> without creating <img> or <script> nodes!
+  inputText(byTest(body, 'ontology-human-search')[0], 'onerror');
+  const marksXss = body.find((n) => n.tag === 'mark' && n.classList.contains('egd-ontology-search-hit'));
+  assert.ok(marksXss.length >= 1, 'expected <mark> for onerror');
+  assert.equal(marksXss[0].textContent, 'onerror');
+  assert.equal(body.find((n) => n.tag === 'img' || n.tag === 'script').length, 0, 'XSS payload must stay pure text (zero <img>/<script> nodes)');
+  const xssEntry = byTest(body, 'ontology-human-entry').find((e) => e.textContent.includes('onerror=alert(1)'));
+  assert.ok(xssEntry && xssEntry.textContent.includes('<img src=x onerror=alert(1)>'), 'literal payload text preserved safely');
+
+  // Clearing search removes all <mark> elements cleanly
+  inputText(byTest(body, 'ontology-human-search')[0], '');
+  assert.equal(body.find((n) => n.tag === 'mark').length, 0, 'clearing search removes all <mark> nodes');
+
+  // Static invariant: EGDeskSurfaceOntology.mjs must never use innerHTML for search highlighting
+  const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay', 'resources', 'surface', 'EGDeskSurfaceOntology.mjs'), 'utf8');
+  assert.equal(/innerHTML/.test(surfaceSrc), false, 'EGDeskSurfaceOntology.mjs must contain zero innerHTML');
+});
+
 
 
 

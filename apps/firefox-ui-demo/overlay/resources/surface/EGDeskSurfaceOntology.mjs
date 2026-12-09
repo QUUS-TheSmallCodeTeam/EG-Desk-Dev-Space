@@ -1509,6 +1509,16 @@ export function createOntologyZone(deps) {
           }
           updateProvenancePane({ restoreFocus: nextKey && hvm.compact ? 'prov-back' : null });
         };
+        const hlText = (text) => {
+          const raw = text == null ? '' : String(text);
+          if (!raw) return [];
+          if (!v2.searchQuery || typeof mapV2.splitTextBySearchQuery !== 'function') return [raw];
+          const segs = mapV2.splitTextBySearchQuery(raw, v2.searchQuery);
+          if (!segs.length) return [raw];
+          return segs.map((seg) => (seg.match
+            ? el('mark', { class: 'egd-ontology-search-hit', data: { testid: 'ontology-search-hit' } }, seg.text)
+            : seg.text));
+        };
         const humanBtn = (cls, testid, itemKey, data, ...children) => {
           const active = v2.humanSelectedKey === itemKey;
           const btn = el('button', {
@@ -1588,7 +1598,7 @@ export function createOntologyZone(deps) {
               if (nextTopic) activateTopic(nextTopic.id);
             },
           },
-            el('span', { class: 'egd-ontology-human-topic-label' }, topic.label),
+            el('span', { class: 'egd-ontology-human-topic-label' }, ...hlText(topic.label)),
             ...(topic.conflictCount > 0 ? [el('span', {
               class: 'egd-ontology-human-topic-badge',
               'aria-label': H.conflictBadge(topic.conflictCount),
@@ -2083,7 +2093,7 @@ export function createOntologyZone(deps) {
           const topicActions = [copySummaryBtn, briefBtn].filter(Boolean);
           mainChildren.push(
             el('div', { class: 'egd-ontology-human-topic-head' },
-              el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-human-topic-title' } }, hvm.focusedTopic.label),
+              el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-human-topic-title' } }, ...hlText(hvm.focusedTopic.label)),
               ...(topicActions.length ? [el('div', { class: 'egd-ontology-human-topic-actions' }, ...topicActions)] : []),
             ),
           );
@@ -2100,9 +2110,9 @@ export function createOntologyZone(deps) {
                     'ontology-human-entry',
                     entry.itemKey,
                     { kind: entry.kind, timeSlice: sl.slice, superseded: entry.superseded ? 'true' : 'false', ...(groupHl ? { worldLoopHighlight: 'true' } : {}) },
-                    el('span', { class: 'egd-ontology-human-entry-title' }, entry.title),
-                    ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, entry.bodyText)] : []),
-                    ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, entry.note)] : []),
+                    el('span', { class: 'egd-ontology-human-entry-title' }, ...hlText(entry.title)),
+                    ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, ...hlText(entry.bodyText))] : []),
+                    ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, ...hlText(entry.note))] : []),
                   ),
                   el('div', { class: 'egd-ontology-human-parts', data: { testid: 'ontology-human-parts' } },
                     ...entry.parts.map((part) => {
@@ -2112,7 +2122,7 @@ export function createOntologyZone(deps) {
                         'ontology-human-part',
                         part.itemKey,
                         { layer: part.layer, timeSlice: sl.slice, ...(partHl ? { worldLoopHighlight: 'true' } : {}) },
-                        part.label,
+                        ...hlText(part.label),
                       );
                     }),
                   ),
@@ -2131,9 +2141,9 @@ export function createOntologyZone(deps) {
                 'ontology-human-entry',
                 entry.itemKey,
                 { kind: entry.kind, timeSlice: sl.slice, superseded: entry.superseded ? 'true' : 'false', ...wl.data }, // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
-                el('span', { class: 'egd-ontology-human-entry-title' }, entry.title),
-                ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, entry.bodyText)] : []),
-                ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, entry.note)] : []),
+                el('span', { class: 'egd-ontology-human-entry-title' }, ...hlText(entry.title)),
+                ...(entry.bodyText ? [el('span', { class: 'egd-ontology-human-entry-note', data: { testid: 'ontology-human-snapshot-body' } }, ...hlText(entry.bodyText))] : []),
+                ...(entry.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, ...hlText(entry.note))] : []),
                 ...ownerFallbackNodes,
                 ...wl.nodes, // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
               );
@@ -2209,8 +2219,8 @@ export function createOntologyZone(deps) {
                   'ontology-human-entry',
                   item.itemKey,
                   { kind: item.kind, superseded: item.superseded ? 'true' : 'false' },
-                  el('span', { class: 'egd-ontology-human-entry-title' }, item.title),
-                  ...(item.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, item.note)] : []),
+                  el('span', { class: 'egd-ontology-human-entry-title' }, ...hlText(item.title)),
+                  ...(item.note ? [el('span', { class: 'egd-ontology-human-entry-note' }, ...hlText(item.note))] : []),
                 )),
               ),
             ));
