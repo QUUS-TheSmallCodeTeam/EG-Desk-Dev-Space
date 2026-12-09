@@ -35,9 +35,6 @@ const MUST_STAY_DEFAULT_OFF_CAPS = Object.freeze([
   { wave: 'W7', flag: 'EGDESK_ONTOLOGY_WORLD_LOOP', cap: 'ontologyWorldLoop' },
   { wave: 'W8', flag: 'EGDESK_PLACE_OBJECT_ONTOLOGY', cap: 'placeObjectOntology' },
   { wave: 'W11', flag: 'EGDESK_UNIFIED_DEBUG_DRAWER', cap: 'unifiedDebugDrawer' },
-  { wave: 'W12', flag: 'EGDESK_FIRST_RUN_CALM_ONBOARDING', cap: 'firstRunCalmOnboarding' },
-  { wave: 'W13', flag: 'EGDESK_CHAT_FIRST_COMPOSER', cap: 'chatFirstComposer' },
-  { wave: 'W16', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
 ]);
 
 const S10_STAGE2_DEFAULT_OFF_FLAGS = Object.freeze([

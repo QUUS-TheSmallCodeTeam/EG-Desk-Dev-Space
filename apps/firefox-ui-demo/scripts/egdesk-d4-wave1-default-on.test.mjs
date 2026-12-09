@@ -49,10 +49,6 @@ const KEPT_DEFAULT_OFF_CAPS = Object.freeze([
   { reason: 'opt-in', flag: 'EGDESK_MEMBRAIN_FACT_SPLIT', cap: 'membrainFactSplit' },
   { reason: 'opt-in', flag: 'EGDESK_RECEIPT_VALUE', cap: 'receiptValue' },
   { reason: 'opt-in', flag: 'EGDESK_PERF_ASYNC_STARTUP_PROBE', cap: 'perfAsyncStartupProbe' },
-  { reason: 'wave2-hold', flag: 'EGDESK_BOARD_SWITCHER_CALM', cap: 'boardSwitcherCalm' },
-  { reason: 'wave2-hold', flag: 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE', cap: 'zoomRailCardClearance' },
-  { reason: 'wave2-hold', flag: 'EGDESK_FIRST_RUN_CALM_ONBOARDING', cap: 'firstRunCalmOnboarding' },
-  { reason: 'wave2-hold', flag: 'EGDESK_CHAT_FIRST_COMPOSER', cap: 'chatFirstComposer' },
 ]);
 
 function evalCapabilitySpread(flag, cap, env) {

@@ -140,7 +140,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, Z-DESIGN-V4, and Z-FLAG-W1 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, Z-DESIGN-V4, Z-FLAG-W1, and Z-FLAG-W2 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -1819,20 +1819,20 @@ const bridgeServer = createServer(async (req, res) => {
         ...(isDefaultOnFlag(process.env.EGDESK_CANVAS_ANSWER_BRIEFING) ? { canvasAnswerBriefing: true } : {}),
         // W11 (EGDESK_UNIFIED_DEBUG_DRAWER, default off): power-user unified hidden debug drawer (world/ontology debug, execution context & decision trace, engine/MCP/resources, recovery/bridge diagnostics).
         ...(process.env.EGDESK_UNIFIED_DEBUG_DRAWER === 'on' ? { unifiedDebugDrawer: true } : {}),
-        // W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, default off): behavior-driven first-3-minute calm onboarding (V10 empty-state spec, P14 empty/loading/error separation, quiet one-shot milestone glow, P7 fact protection, shortcut/search natural unlock).
-        ...(process.env.EGDESK_FIRST_RUN_CALM_ONBOARDING === 'on' ? { firstRunCalmOnboarding: true } : {}),
-        // W13 (EGDESK_CHAT_FIRST_COMPOSER, default off): chat-first composer quieting (collapses idle manual attach/project strip behind a single trigger, auto-reveals on active items or P7 facts, and offers non-intrusive speech intent hints).
-        ...(process.env.EGDESK_CHAT_FIRST_COMPOSER === 'on' ? { chatFirstComposer: true } : {}),
+        // W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, Z-FLAG-W2 default on; opt out with =off/0/false/no/disabled): behavior-driven first-3-minute calm onboarding (V10 empty-state spec, P14 empty/loading/error separation, quiet one-shot milestone glow, P7 fact protection, shortcut/search natural unlock).
+        ...(isDefaultOnFlag(process.env.EGDESK_FIRST_RUN_CALM_ONBOARDING) ? { firstRunCalmOnboarding: true } : {}),
+        // W13 (EGDESK_CHAT_FIRST_COMPOSER, Z-FLAG-W2 default on; opt out with =off/0/false/no/disabled): chat-first composer quieting (collapses idle manual attach/project strip behind a single trigger, auto-reveals on active items or P7 facts, and offers non-intrusive speech intent hints).
+        ...(isDefaultOnFlag(process.env.EGDESK_CHAT_FIRST_COMPOSER) ? { chatFirstComposer: true } : {}),
         // W14 (EGDESK_FOCUS_VIEW_QUIET_CHROME, D3 default on; opt out with =off/0/false): hide resource rings inside focus view browser toolbar (preserving P7 warning/error/critical alerts), dismiss lingering zoom tooltips, and avoid 35% zoom board label overlaps.
         ...(isDefaultOnFlag(process.env.EGDESK_FOCUS_VIEW_QUIET_CHROME) ? { focusViewQuietChrome: true } : {}),
         // W15 (EGDESK_ZOOM_TILE_AND_RAIL_CRAFT, D3 default on; opt out with =off/0/false): 20%/35% zoom landmark tile readability (narrow chat line, settings text spacing, 35% memo preview with sensitive guard), left-rail single-line label ellipsis, and stale pending memo distinction.
         ...(isDefaultOnFlag(process.env.EGDESK_ZOOM_TILE_AND_RAIL_CRAFT) ? { zoomTileAndRailCraft: true } : {}),
-        // W16 (EGDESK_BOARD_SWITCHER_CALM, default off): the Board switcher popup keeps switch, search and new Board in view, moves save, quick arrange, share, list views and trash behind (...), reveals row actions on hover or focus, and paints on a solid token background.
-        ...(process.env.EGDESK_BOARD_SWITCHER_CALM === 'on' ? { boardSwitcherCalm: true } : {}),
+        // W16 (EGDESK_BOARD_SWITCHER_CALM, Z-FLAG-W2 default on; opt out with =off/0/false/no/disabled): the Board switcher popup keeps switch, search and new Board in view, moves save, quick arrange, share, list views and trash behind (...), reveals row actions on hover or focus, and paints on a solid token background.
+        ...(isDefaultOnFlag(process.env.EGDESK_BOARD_SWITCHER_CALM) ? { boardSwitcherCalm: true } : {}),
         // W18 (EGDESK_ACCENT_ROLE_DISCIPLINE, Z-DESIGN-B4 default on; opt out with =off/0/false/no/disabled): reserve --egd-primary for selection and keyboard focus by neutralizing search popup type/current badges and pointer hover, memo ask send button fill and truncation, and topbar save button accent fill.
         ...(isDefaultOnFlag(process.env.EGDESK_ACCENT_ROLE_DISCIPLINE) ? { accentRoleDiscipline: true } : {}),
-        // Zoom-out left rail card clearance (EGDESK_ZOOM_RAIL_CARD_CLEARANCE, default off): visually yields #egd-preset-bag when zoomed-out left-side cards or landmark proxies overlap it, without moving stored card coordinates, restoring immediately on hover, focus, drag or open menu.
-        ...(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' ? { zoomRailCardClearance: true } : {}),
+        // Zoom-out left rail card clearance (EGDESK_ZOOM_RAIL_CARD_CLEARANCE, Z-FLAG-W2 default on; opt out with =off/0/false/no/disabled): visually yields #egd-preset-bag when zoomed-out left-side cards or landmark proxies overlap it, without moving stored card coordinates, restoring immediately on hover, focus, drag or open menu.
+        ...(isDefaultOnFlag(process.env.EGDESK_ZOOM_RAIL_CARD_CLEARANCE) ? { zoomRailCardClearance: true } : {}),
         // Round w 10b (EGDESK_MEMBRAIN_FACT_SPLIT, default off): separates model-normalized displayFact from verbatim provenance quote in MemBrain/DREAM and W2 memory card.
         ...(process.env.EGDESK_MEMBRAIN_FACT_SPLIT === 'on' ? { membrainFactSplit: true } : {}),
         // Round w-perf-e (EGDESK_PERF_ZOOM_COMPOSITE, default on): while the camera glides, card and tile shadow transitions stand still and the camera CSS variables are stepped or throttled; the settled look is unchanged (screen only).

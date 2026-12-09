@@ -676,9 +676,9 @@ test('static invariants: BRIDGE_COMPOSITION, bridge capability, V9 hook scope, p
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_ZOOM_RAIL_CARD_CLEARANCE'));
   assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === 'EGDESK_ZOOM_RAIL_CARD_CLEARANCE').length, 1);
 
-  // 2. Conditional capability in codex-bridge-server.mjs
+  // 2. Conditional capability in codex-bridge-server.mjs (Z-FLAG-W2 default on with explicit opt-out)
   const bridgeSrc = readApp('helper/codex-bridge-server.mjs');
-  assert.match(bridgeSrc, /\.\.\.\(process\.env\.EGDESK_ZOOM_RAIL_CARD_CLEARANCE === 'on' \? \{ zoomRailCardClearance: true \} : \{\}\),/);
+  assert.match(bridgeSrc, /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_ZOOM_RAIL_CARD_CLEARANCE\) \? \{ zoomRailCardClearance: true \} : \{\}\),/);
 
   // 3. V9 hook scope rules
   const jsSrc = readApp('overlay/JS/eg-desk-surface.uc.js');

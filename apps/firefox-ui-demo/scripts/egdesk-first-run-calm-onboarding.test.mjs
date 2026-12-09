@@ -712,7 +712,7 @@ test('W12 surface runtime: ⌘K search, keyboard shortcuts, and Stage 0 P7 fact 
 
 test('W12 static guards: BRIDGE_COMPOSITION, capability, hook scope, bridgeDesignVirtualField order, CSS invariants, and hygiene', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_FIRST_RUN_CALM_ONBOARDING'), 'registered in BRIDGE_COMPOSITION');
-  assert.match(bridgeSrc, /process\.env\.EGDESK_FIRST_RUN_CALM_ONBOARDING === 'on' \? \{ firstRunCalmOnboarding: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_FIRST_RUN_CALM_ONBOARDING\) \? \{ firstRunCalmOnboarding: true \} : \{\}/);
 
   // V9 hook scope & pinned first line of onCodexChange
   assert.deepEqual(scopeProblems(jsSrc).problems, []);

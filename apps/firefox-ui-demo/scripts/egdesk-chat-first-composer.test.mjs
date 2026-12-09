@@ -597,7 +597,7 @@ test('W13 bridge capability, BRIDGE_COMPOSITION, JS hook order, hook scope, and 
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_CHAT_FIRST_COMPOSER'));
 
   const capLines = bridgeSrc.split('\n').map(l => l.trim()).filter(l => l.includes('chatFirstComposer') && !l.startsWith('//'));
-  assert.deepEqual(capLines, [`...(process.env.EGDESK_CHAT_FIRST_COMPOSER === 'on' ? { chatFirstComposer: true } : {}),`]);
+  assert.deepEqual(capLines, [`...(isDefaultOnFlag(process.env.EGDESK_CHAT_FIRST_COMPOSER) ? { chatFirstComposer: true } : {}),`]);
 
   // bridgeDesignVirtualField runs before bridgeChatFirstComposerField at both state read sites
   const dvIdx = [...jsSrc.matchAll(/\.\.\.bridgeDesignVirtualField\(bridgeState\),/g)].map(m => m.index);

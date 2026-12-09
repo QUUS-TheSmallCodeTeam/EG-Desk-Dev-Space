@@ -709,12 +709,12 @@ test('V9 hook scope: no hook sits before a pinned first line (every function B h
   assert.match(CAND_JS, /const onCodexChange = \(\) => \{\n\s*refreshDecisionOnTurnEnd\(\);/);
 });
 
-test('flag registration: BRIDGE_COMPOSITION lists EGDESK_BOARD_SWITCHER_CALM; the bridge capability is a default-off conditional spread; W8 and W15 flags stay registered', () => {
+test('flag registration: BRIDGE_COMPOSITION lists EGDESK_BOARD_SWITCHER_CALM; the bridge capability uses isDefaultOnFlag with explicit opt-out; W8 and W15 flags stay registered', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_BOARD_SWITCHER_CALM'));
   assert.equal(BRIDGE_COMPOSITION.notReproduced.flags.filter(f => f === 'EGDESK_BOARD_SWITCHER_CALM').length, 1);
   for (const f of ['EGDESK_PLACE_OBJECT_ONTOLOGY', 'EGDESK_ZOOM_TILE_AND_RAIL_CRAFT']) assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes(f), f);
   const bridge = workingText(BRIDGE_REL);
-  assert.match(bridge, /^ {8}\.\.\.\(process\.env\.EGDESK_BOARD_SWITCHER_CALM === 'on' \? \{ boardSwitcherCalm: true \} : \{\}\),$/m);
+  assert.match(bridge, /^ {8}\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_BOARD_SWITCHER_CALM\) \? \{ boardSwitcherCalm: true \} : \{\}\),$/m);
   assert.equal((bridge.match(/EGDESK_BOARD_SWITCHER_CALM/g) || []).length, 2, 'comment + condition only');
 });
 
