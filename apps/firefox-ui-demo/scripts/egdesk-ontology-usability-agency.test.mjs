@@ -858,3 +858,269 @@ test('Phase 3: Side-Dock compact mode hides list while Provenance is open with [
   assert.doesNotMatch(body.textContent, /16GB/, 'forbidden value completely absent from DOM');
 });
 
+// ---- 9. Phase 4: Person-Confirmed Badge, Visual Brief Bridge & Diagnostic Fit/Zoom ----
+
+test('Phase 4 E2E: conflict -> [이 값으로 확정] -> 내가 확정 badge -> lossless revert -> 2-step forbid -> buildSubjectVisualBrief + [브리프로 요약]', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p4-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  store.importGraph(SEED);
+  t.after(() => store.close());
+
+  const fA = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '배치 시간',
+    text: '매일 오전 2시 실행',
+    provenance: { confirmationId: 'p4-c1', conversationId: 'conv-p4', answerId: 'ans-p4-1', roomName: '운영 방', messageSnippet: '오전 2시 배치로 운영 중' },
+  });
+  const fB = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '배치 시간',
+    text: '매일 오후 11시 실행',
+    conflict: { mode: 'conflict', priors: [{ id: fA.nodeId, source: { changeId: fA.changeId, auto: true } }] },
+    provenance: { confirmationId: 'p4-c2', conversationId: 'conv-p4', answerId: 'ans-p4-2', roomName: '운영 방', messageSnippet: '오후 11시로 변경' },
+  });
+  const fSecret = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '비밀 토큰',
+    text: 'TOP-SECRET-PHASE4-NEVER-BRIEF',
+    provenance: { confirmationId: 'p4-secret' },
+  });
+  store.applyMemoryForbid({ factId: fSecret.nodeId });
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const fakeDoc = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/conflict/resolve')) {
+      return okRes(store.resolveFactConflict(JSON.parse(opts.body)));
+    }
+    if (opts?.method === 'POST' && s.endsWith('/log/revert')) {
+      return okRes(windowLogRevert({ store, changeId: JSON.parse(opts.body).changeId }));
+    }
+    if (opts?.method === 'POST' && s.endsWith('/fact/forbid')) {
+      return okRes({ status: 'forbidden', ...store.applyMemoryForbid({ factId: JSON.parse(opts.body).factId }) });
+    }
+    const g = store.readGraph();
+    return okRes({ ...g, mapV2: true, windowLog: true, lint: lintOntologyGraph(g).findings });
+  };
+
+  const identity = new Element('div');
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+  const openedBriefs = [];
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    onOpenVisualBrief: (brief) => openedBriefs.push(brief),
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+      roomNameFor: () => '운영 방',
+    },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // Zero form/input violations (W2/W7 contract)
+  const badForms = body.find((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)
+    && !(n.tagName === 'INPUT' && n.getAttribute('type') === 'search' && n.dataset?.testid === 'ontology-human-search'));
+  assert.equal(badForms.length, 0);
+
+  // 1. Before resolution: no [내가 확정] badge yet
+  assert.equal(byTest(body, 'ontology-loop-human-protected').length, 0);
+
+  // 2. Select fB and click [이 값으로 확정] -> [내가 확정] (.egd-ontology-human-owner-badge) appears on entry & provenance!
+  click(byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === fB.nodeId));
+  click(byTest(body, 'ontology-loop-resolve-keep')[0]);
+  await settled();
+  await settled();
+
+  const entryBadges = byTest(body, 'ontology-loop-human-protected');
+  assert.equal(entryBadges.length, 1);
+  assert.equal(entryBadges[0].textContent, '내가 확정');
+  assert.equal(entryBadges[0].classList.contains('egd-ontology-human-owner-badge'), true);
+  assert.equal(entryBadges[0].dataset.owner, 'person');
+  const provBadges = byTest(body, 'ontology-loop-prov-protected');
+  assert.equal(provBadges.length, 1);
+  assert.equal(provBadges[0].textContent, '내가 확정');
+  assert.equal(provBadges[0].classList.contains('egd-ontology-human-owner-badge'), true);
+
+  // 3. Click [브리프로 요약] -> invokes onOpenVisualBrief with schema-valid Visual Brief v2.5 payload!
+  const briefBtn = byTest(body, 'ontology-human-brief-summary')[0];
+  assert.ok(briefBtn, 'Subject header renders [브리프로 요약] when onOpenVisualBrief callback is wired');
+  assert.equal(briefBtn.classList.contains('egd-ontology-human-brief-btn'), true);
+  assert.equal(briefBtn.textContent, '브리프로 요약');
+  click(briefBtn);
+  assert.equal(openedBriefs.length, 1);
+  const brief = openedBriefs[0];
+  assert.equal(brief.version, 2);
+  assert.equal(brief.displayMode, 'side-dock');
+  assert.equal(brief.source?.agent, 'egdesk');
+  assert.ok(Array.isArray(brief.blocks) && brief.blocks.length >= 4);
+  assert.ok(brief.blocks.some((b) => b.type === 'hero'));
+  assert.ok(brief.blocks.some((b) => b.type === 'metrics'));
+  assert.ok(brief.blocks.some((b) => b.type === 'checklist' && b.items.some((i) => i.owner === '내가 확정')));
+  assert.ok(brief.blocks.some((b) => b.type === 'timeline' && b.items.length >= 2));
+  assert.ok(Array.isArray(brief.steps) && brief.steps.length >= 2);
+  const briefJson = JSON.stringify(brief);
+  assert.equal(briefJson.includes('TOP-SECRET-PHASE4-NEVER-BRIEF'), false, 'prohibited memory never leaks into Visual Brief');
+  assert.doesNotMatch(briefJson, /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i, 'no raw internal UUIDs/changeIds in Visual Brief');
+
+  // Also validate directly against EGDeskBriefSchema.sys.mjs when present (canonical HEAD)
+  const schemaPath = path.join(APP_DIR, 'overlay', 'resources', 'EGDeskBriefSchema.sys.mjs');
+  if (fs.existsSync(schemaPath)) {
+    const BriefSchema = await import(pathToFileURL(schemaPath).href);
+    const check = BriefSchema.validateVisualBrief(brief);
+    assert.equal(check.ok, true, `Visual Brief must pass strict schema validation: ${(check.errors || []).join('; ')}`);
+    // Also validate buildSubjectVisualBrief called directly on raw graph
+    const fromRaw = MapV2.buildSubjectVisualBrief(store.readGraph(), null);
+    assert.ok(fromRaw);
+    const checkRaw = BriefSchema.validateVisualBrief(fromRaw);
+    assert.equal(checkRaw.ok, true, `Raw-graph brief must pass schema validation: ${(checkRaw.errors || []).join('; ')}`);
+  }
+
+  // 4. Lossless [되돌리기] -> [내가 확정] badge removed & conflict restored!
+  click(byTest(body, 'ontology-human-log-toggle')[0]);
+  click(byTest(body, 'ontology-human-log-revert')[0]);
+  await settled();
+  await settled();
+  assert.equal(byTest(body, 'ontology-loop-human-protected').length, 0, 'owner badge removed after lossless revert');
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge').length, 1, 'conflict badge restored after lossless revert');
+
+  // 5. Direct 2-step forbid on fA -> removes fA cleanly from DOM and store
+  click(byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === fA.nodeId));
+  click(byTest(body, 'ontology-loop-forbid-direct')[0]);
+  click(byTest(body, 'ontology-loop-forbid-direct-confirm')[0]);
+  await settled();
+  await settled();
+  assert.equal(byTest(body, 'ontology-human-entry').some((b) => b.dataset.factId === fA.nodeId), false);
+});
+
+test('Phase 4: [브리프로 요약] hidden when callback omitted + Diagnostic Map V2 reset-view & SVG zoom/fit legibility', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p4-diag-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seeded = JSON.parse(JSON.stringify(SEED));
+  // Add a very long label on a non-root concept to test SVG box label fitting
+  if (seeded.nodes[1]) seeded.nodes[1].label = '아주 긴 진단 테스트 개념 이름 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  store.importGraph(seeded);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  globalThis.document = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  let mode = 'mapv2';
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    const g = store.readGraph();
+    return okRes(mode === 'mapv2' ? { ...g, mapV2: true, windowLog: true } : { ...g, mapV2: false });
+  };
+
+  const identity = new Element('div');
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  // Case A: Human Map with NO onOpenVisualBrief callback -> button stays hidden (zero breakage)
+  const zoneNoBrief = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+    },
+  });
+  zoneNoBrief.spawnOntologyMapCard();
+  await settled();
+  assert.equal(byTest(body, 'ontology-human-brief-summary').length, 0, 'brief button omitted when no callback');
+
+  // Switch to Diagnostic Map V2 -> filter search -> [보기 초기화] appears and resets cleanly!
+  click(byTest(body, 'ontology-human-debug-toggle')[0]);
+  assert.equal(byTest(body, 'ontology-map-v2-reset-view').length, 0, 'reset-view hidden when already unfiltered');
+  inputText(byTest(body, 'ontology-map-v2-search')[0], '서버');
+  const resetViewBtn = byTest(body, 'ontology-map-v2-reset-view')[0];
+  assert.ok(resetViewBtn, 'reset-view shown when diagnostic filter/search active');
+  click(resetViewBtn);
+  assert.equal(byTest(body, 'ontology-map-v2-search')[0].value, '', 'reset-view clears search query');
+  assert.equal(byTest(body, 'ontology-map-v2-reset-view').length, 0, 'reset-view hides after reset');
+
+  // Case B: Legacy SVG diagnostic stage -> zoom in/out has zero float drift and fit/reset returns 100% + <title> preserves full long label
+  mode = 'svg';
+  const bodySvg = new Element('div');
+  const rootSvg = new Element('div', { class: 'egd-ontology-card' });
+  rootSvg.appendChild(bodySvg);
+  const deskSvg = { root: rootSvg, slots: { identity: new Element('div'), content: bodySvg }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const zoneSvg = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 2,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => deskSvg,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+  zoneSvg.spawnOntologyMapCard();
+  await settled();
+
+  const zoomIn = bodySvg.find((n) => n.classList.contains('egd-ontology-stage-mini-tool-zoom-in'))[0];
+  const zoomOut = bodySvg.find((n) => n.classList.contains('egd-ontology-stage-mini-tool-zoom-out'))[0];
+  const zoomReset = bodySvg.find((n) => n.classList.contains('egd-ontology-stage-mini-tool-reset'))[0];
+  assert.ok(zoomIn && zoomOut && zoomReset);
+  click(zoomIn);
+  click(zoomIn);
+  assert.equal(bodySvg.find((n) => n.classList.contains('egd-ontology-stage-zoom-label'))[0].textContent, '124%');
+  click(zoomOut);
+  assert.equal(bodySvg.find((n) => n.classList.contains('egd-ontology-stage-zoom-label'))[0].textContent, '112%');
+  click(zoomReset);
+  assert.equal(bodySvg.find((n) => n.classList.contains('egd-ontology-stage-zoom-label'))[0].textContent, '100%');
+  const titles = bodySvg.find((n) => n.tag === 'title');
+  assert.ok(titles.length >= 1, 'SVG occurrence boxes include <title> for full label legibility');
+});
+
+

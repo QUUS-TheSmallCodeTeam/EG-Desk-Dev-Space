@@ -42,6 +42,7 @@ export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
   allSubjects: '전체 주체',
   refresh: '새로고침',
   refreshing: COMMON_STATUS_COPY.loading,
+  resetView: '보기 초기화',
   expand: '펼치기',
   collapse: '접기',
   counts: Object.freeze({
@@ -879,6 +880,12 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       recurrence: str(node.recurrence) || null,
       progress: str(node.progress) || null,
       layer: factLayer,
+      humanDecision: Boolean(
+        node.humanDecision === true
+        || node.protectedByHuman === true
+        || WORLD_LOOP_HUMAN_OWNERS.has(str(node.decisionOwner).toLowerCase())
+        || WORLD_LOOP_HUMAN_OWNERS.has(str(node.authority).toLowerCase()),
+      ),
       supersededBy: str(node.supersededBy) || null,
       contradicts: (contradictsById.get(node.id) || []).slice(),
       scope: node.scope || null,
@@ -1694,13 +1701,14 @@ export function buildOntologyHumanModel(graph, {
           note: notes.join(' · '),
           superseded: Boolean(fact.supersededBy),
           contradicts: Boolean(fact.contradicts?.length),
+          humanConfirmed: Boolean(fact.humanDecision),
           parts: [],
           provenance,
           ...(revertChangeId ? { revertChangeId } : {}),
           ...(hasSplitFact ? { hasSplitFact: true } : {}),
         };
         entries.push(entry);
-        register(fact.itemKey, { title, factId: fact.id, sliceLabel: sliceName, provenance, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
+        register(fact.itemKey, { title, factId: fact.id, sliceLabel: sliceName, humanConfirmed: Boolean(fact.humanDecision), provenance, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
       }
 
       // 2. Snapshots & parts (clean composition without nested boxes)
@@ -2177,13 +2185,16 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
       if (changes.some(logItemTouchesBlocked)) return false;
       return true;
     });
-  const filteredLint = graph.lint && typeof graph.lint === 'object' && Array.isArray(graph.lint.findings)
-    ? {
-      ...graph.lint,
-      findings: graph.lint.findings.filter((f) => f && typeof f === 'object'
-        && !hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId)),
-    }
-    : undefined;
+  const filteredLint = Array.isArray(graph.lint)
+    ? graph.lint.filter((f) => f && typeof f === 'object'
+      && !hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId))
+    : (graph.lint && typeof graph.lint === 'object' && Array.isArray(graph.lint.findings)
+      ? {
+        ...graph.lint,
+        findings: graph.lint.findings.filter((f) => f && typeof f === 'object'
+          && !hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId)),
+      }
+      : undefined);
   return {
     ...graph,
     nodes,
@@ -2208,6 +2219,15 @@ export function isHumanProtectedFact(rawNode, rawLogs = []) {
   }
   for (const entry of Array.isArray(rawLogs) ? rawLogs : []) {
     if (!entry || entry.revertedAt || entry.reverted) continue;
+    if (str(entry.kind) === 'conflict_resolve') {
+      const nodeId = str(rawNode?.id);
+      if (!nodeId) continue;
+      const keptByEntry = (Array.isArray(entry.changes) ? entry.changes : []).some(
+        (c) => c?.collection === 'nodes' && c.key === nodeId && (c.after?.humanDecision === true || WORLD_LOOP_HUMAN_OWNERS.has(str(c.after?.decisionOwner).toLowerCase())),
+      );
+      if (keptByEntry) return true;
+      continue;
+    }
     if (str(entry.kind) === 'human_decision') return true;
     const p = entry.provenance && typeof entry.provenance === 'object' ? entry.provenance : null;
     if (p?.humanDecision === true || p?.protectedByHuman === true) return true;
@@ -2987,7 +3007,9 @@ export function buildOntologyWorldLoopModel(graph, {
           entry.superseded = effectiveSuperseded;
           entry.contradicts = hasContradiction;
           entry.humanProtected = humanProtected;
+          entry.humanConfirmed = humanProtected;
           entry.protectedLabel = humanProtected ? C.humanDecisionProtected : '';
+          entry.ownerLabel = humanProtected ? ONTOLOGY_AGENCY_TEXT.confirmedByMe : '';
           entry.conflictKind = conflictKind;
           entry.conflictLabel = conflictLabel;
           entry.conflictPeers = conflictPeers;
@@ -3005,7 +3027,9 @@ export function buildOntologyWorldLoopModel(graph, {
             reg.superseded = effectiveSuperseded;
             reg.provenance = provenance;
             reg.humanProtected = humanProtected;
+            reg.humanConfirmed = humanProtected;
             reg.protectedLabel = entry.protectedLabel;
+            reg.ownerLabel = entry.ownerLabel;
             reg.conflictKind = conflictKind;
             reg.conflictLabel = conflictLabel;
             reg.conflictPeers = conflictPeers;
@@ -3192,4 +3216,401 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   olderVersionsHeading: '이전 값 기록',
   olderStepLabel: (depth) => `${depth}단계 전`,
   peerInspectHint: '눌러서 이 기록 보기',
+  confirmedByMe: '내가 확정',
+  confirmedByMeHint: '내가 직접 확정한 기억입니다. Agent 추론으로 자동 덮어쓰기 되지 않습니다.',
+  briefSummary: '브리프로 요약',
+  briefSummaryHint: '이 주제의 기억을 시각 브리프로 정리해 보기',
+  briefCopy: Object.freeze({
+    eyebrow: '기억 지도 요약',
+    sourceLabel: '기억 지도',
+    tagMain: '기억 지도',
+    tagConfirmed: '내가 확정',
+    tagConflict: '충돌 확인',
+    titleSuffix: '기억 요약',
+    metricsTitle: '기억 현황',
+    metricActive: '활성 기억',
+    metricConfirmed: '내가 확정',
+    metricConflict: '충돌',
+    metricTimeline: '시간 기록',
+    unitCount: '건',
+    badgeActive: (n) => `활성 ${n}건`,
+    badgeConfirmed: (n) => `내가 확정 ${n}건`,
+    badgeConflict: (n) => `충돌 ${n}건`,
+    badgeHistory: (n) => `이전 값 ${n}건`,
+    conflictTitle: '확인이 필요한 충돌 기억',
+    conflictBody: '같은 주제에 서로 다른 값이 함께 기록되어 있습니다. 기억 지도에서 원하는 값을 확정할 수 있습니다.',
+    activeListTitle: '현재 기억과 확정 결정',
+    timelineTitle: '시간 흐름 (과거 · 현재 · 미래)',
+    lintTitle: '구조 점검 참고',
+    emptyBody: '아직 이 주제에 기록된 기억이 없습니다.',
+    spotlightTitle: '원본 기억 지도',
+    spotlightLabel: (topic) => `${topic} 기억 지도`,
+    oldBadge: '이전 값',
+    conflictBadge: '충돌',
+    stepOverview: '핵심 현황',
+    stepActive: '현재 기억 · 충돌',
+    stepTimeline: '시간 흐름 · 점검',
+  }),
 });
+
+function briefSingleLine(value, max = 140) {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+/**
+ * buildSubjectVisualBrief(modelOrGraph, subjectId, options) -> Visual Brief v2.5 payload or null.
+ * Pure builder converting any Ontology subject (from a Human/WorldLoop view-model, World model,
+ * or raw graph) into a schema-valid Visual Brief (`hero` + `metrics` + `callout`/`checklist` + `timeline`).
+ * Never exposes prohibited memories or raw internal UUIDs.
+ */
+export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options = {}) {
+  if (!modelOrGraph || typeof modelOrGraph !== 'object') return null;
+  const B = ONTOLOGY_AGENCY_TEXT.briefCopy;
+  const slicesCopy = ONTOLOGY_HUMAN_MAP_TEXT.slices;
+
+  let hvm = null;
+  if (Array.isArray(modelOrGraph.topics) && ('focusedTopic' in modelOrGraph)) {
+    if (subjectId && modelOrGraph.focusedTopic?.id !== subjectId && options.graph) {
+      hvm = buildOntologyWorldLoopModel(options.graph, { subjectId, ...options });
+    } else {
+      hvm = modelOrGraph;
+    }
+  } else if (Array.isArray(modelOrGraph.subjects)) {
+    // World model passed directly; prefer raw graph if available so P4/P15 & World Loop decoration apply
+    if (options.graph) {
+      hvm = buildOntologyWorldLoopModel(options.graph, { subjectId, ...options });
+    } else {
+      const targetSubj = (subjectId ? modelOrGraph.subjects.find((s) => s.id === subjectId) : null) || modelOrGraph.subjects[0] || null;
+      if (!targetSubj) return null;
+      const toEntry = (f, slice) => ({
+        itemKey: f.itemKey,
+        factId: f.id,
+        kind: 'fact',
+        title: formatHumanFactTitle(f, { factSplit: Boolean(options.factSplit) }),
+        superseded: Boolean(f.supersededBy),
+        contradicts: Boolean(Array.isArray(f.contradicts) && f.contradicts.length),
+        humanProtected: Boolean(f.humanDecision),
+        humanConfirmed: Boolean(f.humanDecision),
+        conflictKind: (Array.isArray(f.contradicts) && f.contradicts.length) ? 'contradicts' : (f.supersededBy ? 'superseded' : null),
+        conflictLabel: (Array.isArray(f.contradicts) && f.contradicts.length) ? ONTOLOGY_WORLD_LOOP_COPY.conflictUndecided : '',
+        asOfLine: f.time && !looksLikeInternalKey(f.time) ? f.time : '',
+        olderVersions: [],
+        provenance: { originLine: f.time && !looksLikeInternalKey(f.time) ? f.time : '' },
+        slice,
+      });
+      hvm = {
+        focusedTopic: {
+          id: targetSubj.id,
+          label: sanitizeHumanLabel(targetSubj.label),
+          slices: TIME_COLUMNS.map((slice) => ({
+            slice,
+            label: slicesCopy[slice],
+            entries: [
+              ...(targetSubj.timeColumns?.[slice]?.facts || []).map((f) => toEntry(f, slice)),
+              ...(targetSubj.timeColumns?.[slice]?.snapshots || []).map((sn) => ({
+                itemKey: sn.itemKey,
+                kind: 'snapshot',
+                title: sanitizeHumanLabel(stripSliceTail(sn.label) || sn.label),
+                bodyText: sn.planText ? sanitizeHumanLabel(sn.planText, '') : '',
+                superseded: sn.status === 'superseded' || sn.status === 'cancelled',
+                contradicts: false,
+                humanConfirmed: false,
+                olderVersions: [],
+                provenance: { originLine: sn.plannedTime || sn.pastTime || '' },
+              })),
+            ],
+          })),
+          extras: (targetSubj.thoughts || []).map((th) => ({
+            itemKey: th.itemKey,
+            kind: th.kind,
+            title: sanitizeHumanLabel(th.statement || th.topic),
+            note: th.kindLabel || '',
+            superseded: Boolean(th.supersededBy),
+            provenance: {},
+          })),
+        },
+        topics: [{ id: targetSubj.id, label: sanitizeHumanLabel(targetSubj.label), active: true }],
+      };
+    }
+  } else if (Array.isArray(modelOrGraph.nodes)) {
+    hvm = buildOntologyWorldLoopModel(modelOrGraph, { subjectId, ...options });
+  } else {
+    return null;
+  }
+
+  const focused = hvm?.focusedTopic || null;
+  if (!focused) return null;
+  if (subjectId && focused.id !== subjectId) return null;
+
+  const topicLabel = briefSingleLine(sanitizeHumanLabel(focused.label), 96);
+  if (!topicLabel) return null;
+
+  const allEntries = [];
+  for (const sl of Array.isArray(focused.slices) ? focused.slices : []) {
+    for (const entry of Array.isArray(sl.entries) ? sl.entries : []) {
+      if (!entry) continue;
+      allEntries.push({ ...entry, _slice: sl.slice, _sliceLabel: sl.label || slicesCopy[sl.slice] || '' });
+    }
+  }
+  const activeEntries = allEntries.filter((e) => !e.superseded);
+  const supersededEntries = allEntries.filter((e) => e.superseded);
+  const confirmedEntries = activeEntries.filter((e) => e.humanProtected === true || e.humanConfirmed === true);
+  const conflictEntries = activeEntries.filter((e) => e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true);
+  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded) : [];
+
+  // Optional subject-scoped lint findings (never exposes prohibited subjects)
+  const rawGraph = options.graph || (Array.isArray(modelOrGraph.nodes) ? modelOrGraph : null);
+  let lintItems = [];
+  if (Array.isArray(options.lintFindings)) {
+    lintItems = options.lintFindings;
+  } else if (rawGraph) {
+    const safeForLint = filterProhibitedGraph(rawGraph);
+    const rawLintList = Array.isArray(safeForLint?.lint)
+      ? safeForLint.lint
+      : (Array.isArray(safeForLint?.lint?.findings) ? safeForLint.lint.findings : []);
+    if (rawLintList.length) {
+      const nodeMap = new Map((Array.isArray(safeForLint.nodes) ? safeForLint.nodes : []).map((n) => [n?.id, n]));
+      lintItems = rawLintList
+        .filter((item) => item && typeof item === 'object' && ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind])
+        .filter((item) => item.subject === focused.id || (Array.isArray(item.refs) && item.refs.includes(focused.id)))
+        .map((item) => {
+          const sLabel = sanitizeHumanLabel(nodeMap.get(item.subject)?.label || topicLabel);
+          const refLabels = (Array.isArray(item.refs) ? item.refs : [])
+            .filter((r) => r && r !== item.subject)
+            .map((r) => sanitizeHumanLabel(nodeMap.get(r)?.label || '', ''))
+            .filter(Boolean);
+          return {
+            id: str(item.id),
+            kind: item.kind,
+            kindLabel: ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind],
+            text: [sLabel, ...refLabels].filter(Boolean).join(' · '),
+          };
+        });
+    }
+  }
+
+  const badges = [
+    B.badgeActive(activeEntries.length),
+    ...(confirmedEntries.length > 0 ? [B.badgeConfirmed(confirmedEntries.length)] : []),
+    ...(conflictEntries.length > 0 ? [B.badgeConflict(conflictEntries.length)] : []),
+    ...(supersededEntries.length > 0 ? [B.badgeHistory(supersededEntries.length)] : []),
+  ].slice(0, 6);
+
+  const leadParts = [
+    `${topicLabel}에 대해 활성 기억 ${activeEntries.length}건이 정리되어 있습니다.`,
+    ...(confirmedEntries.length > 0 ? [`직접 확정한 기억 ${confirmedEntries.length}건은 Agent 추론으로 덮어쓰기 되지 않습니다.`] : []),
+    ...(conflictEntries.length > 0 ? [`확인이 필요한 충돌 ${conflictEntries.length}건이 있습니다.`] : []),
+  ];
+  const lead = briefSingleLine(leadParts.join(' '), 460);
+
+  const blocks = [
+    {
+      id: 'hero-subject',
+      type: 'hero',
+      eyebrow: B.eyebrow,
+      headline: topicLabel,
+      lead,
+      tone: conflictEntries.length > 0 ? 'warning' : 'primary',
+      ...(badges.length ? { badges } : {}),
+    },
+    {
+      id: 'metrics-memory',
+      type: 'metrics',
+      title: B.metricsTitle,
+      items: [
+        { label: B.metricActive, value: String(activeEntries.length), unit: B.unitCount, tone: 'primary' },
+        { label: B.metricConfirmed, value: String(confirmedEntries.length), unit: B.unitCount, tone: confirmedEntries.length > 0 ? 'success' : 'neutral' },
+        { label: B.metricConflict, value: String(conflictEntries.length), unit: B.unitCount, tone: conflictEntries.length > 0 ? 'warning' : 'neutral' },
+        { label: B.metricTimeline, value: String(allEntries.length), unit: B.unitCount, tone: 'info' },
+      ],
+    },
+  ];
+
+  if (conflictEntries.length > 0) {
+    blocks.push({
+      id: 'callout-conflicts',
+      type: 'callout',
+      tone: 'warning',
+      title: B.conflictTitle,
+      body: B.conflictBody,
+      bullets: conflictEntries.slice(0, 6).map((e) => {
+        const detail = e.asOfLine || e.provenance?.originLine || '';
+        return briefSingleLine(detail ? `${e.title} (${detail})` : e.title, 170);
+      }).filter(Boolean),
+    });
+  }
+
+  const checklistItems = [];
+  const orderedActive = [
+    ...confirmedEntries,
+    ...conflictEntries.filter((e) => !confirmedEntries.includes(e)),
+    ...activeEntries.filter((e) => !confirmedEntries.includes(e) && !conflictEntries.includes(e)),
+  ];
+  for (const [idx, e] of orderedActive.slice(0, 12).entries()) {
+    const isConfirmed = e.humanProtected === true || e.humanConfirmed === true;
+    const isConflict = e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true;
+    const label = briefSingleLine(e.title, 170);
+    if (!label) continue;
+    const detail = briefSingleLine(
+      [e._sliceLabel, e.bodyText || '', e.asOfLine || e.provenance?.originLine || e.note || ''].filter(Boolean).join(' · '),
+      220,
+    );
+    checklistItems.push({
+      id: `mem-${idx + 1}`,
+      label,
+      status: isConflict ? 'warn' : isConfirmed ? 'done' : (e._slice === 'future' ? 'todo' : 'in-progress'),
+      ...(isConfirmed ? { owner: ONTOLOGY_AGENCY_TEXT.confirmedByMe } : {}),
+      ...(detail ? { detail } : {}),
+    });
+  }
+  for (const [idx, x] of extras.slice(0, Math.max(0, 12 - checklistItems.length)).entries()) {
+    const label = briefSingleLine(x.title, 170);
+    if (!label) continue;
+    checklistItems.push({
+      id: `ext-${idx + 1}`,
+      label,
+      status: 'todo',
+      ...(x.note ? { detail: briefSingleLine(x.note, 200) } : {}),
+    });
+  }
+  if (checklistItems.length > 0) {
+    blocks.push({
+      id: 'checklist-active',
+      type: 'checklist',
+      variant: 'checklist',
+      title: B.activeListTitle,
+      items: checklistItems,
+    });
+  } else {
+    blocks.push({
+      id: 'callout-empty',
+      type: 'callout',
+      tone: 'info',
+      title: topicLabel,
+      body: B.emptyBody,
+    });
+  }
+
+  // Chronological timeline (past -> superseded older -> present -> future)
+  const timelineItems = [];
+  const pastEntries = allEntries.filter((e) => e._slice === 'past');
+  const presentOld = allEntries.filter((e) => e._slice === 'present' && e.superseded);
+  const presentActive = allEntries.filter((e) => e._slice === 'present' && !e.superseded);
+  const futureEntries = allEntries.filter((e) => e._slice === 'future');
+  const orderedTimeline = [...pastEntries, ...presentOld, ...presentActive, ...futureEntries].slice(0, 14);
+  for (const [idx, e] of orderedTimeline.entries()) {
+    const title = briefSingleLine(e.title, 115);
+    if (!title) continue;
+    const isConfirmed = e.humanProtected === true || e.humanConfirmed === true;
+    const isConflict = e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true;
+    const status = isConflict
+      ? 'warn'
+      : e.superseded || e._slice === 'past'
+        ? 'done'
+        : e._slice === 'future'
+          ? 'upcoming'
+          : 'active';
+    const badge = isConflict
+      ? B.conflictBadge
+      : e.superseded
+        ? B.oldBadge
+        : isConfirmed
+          ? ONTOLOGY_AGENCY_TEXT.confirmedByMe
+          : e._sliceLabel;
+    const time = briefSingleLine(e.provenance?.whenLabel || e._sliceLabel, 38);
+    const detail = briefSingleLine(e.asOfLine || e.provenance?.originLine || e.bodyText || '', 260);
+    timelineItems.push({
+      id: `tl-${idx + 1}`,
+      title,
+      status,
+      ...(time ? { time } : {}),
+      ...(badge ? { badge: briefSingleLine(badge, 30) } : {}),
+      ...(detail && detail !== title ? { detail } : {}),
+    });
+  }
+  if (timelineItems.length > 0) {
+    blocks.push({
+      id: 'timeline-history',
+      type: 'timeline',
+      title: B.timelineTitle,
+      items: timelineItems,
+    });
+  }
+
+  if (lintItems.length > 0) {
+    blocks.push({
+      id: 'callout-lint',
+      type: 'callout',
+      tone: 'info',
+      title: B.lintTitle,
+      bullets: lintItems.slice(0, 6).map((item) => briefSingleLine(`${item.kindLabel}: ${item.text}`, 170)).filter(Boolean),
+    });
+  }
+
+  if (options.includeSpotlight !== false) {
+    blocks.push({
+      id: 'spotlight-ontology',
+      type: 'spotlight',
+      title: B.spotlightTitle,
+      targets: [
+        {
+          label: briefSingleLine(B.spotlightLabel(topicLabel), 110),
+          cardType: 'ontology',
+          titleMatch: '기억 지도',
+          emphasis: 'spotlight',
+        },
+      ],
+    });
+  }
+
+  const blockIds = new Set(blocks.map((b) => b.id));
+  const steps = [];
+  steps.push({
+    id: 'step-overview',
+    title: B.stepOverview,
+    caption: briefSingleLine(`${topicLabel}의 활성 기억과 확정 상태를 한눈에 봅니다.`, 240),
+    blockIds: ['hero-subject', 'metrics-memory'].filter((id) => blockIds.has(id)),
+  });
+  const activeStepBlocks = ['callout-conflicts', 'checklist-active', 'callout-empty'].filter((id) => blockIds.has(id));
+  if (activeStepBlocks.length) {
+    steps.push({
+      id: 'step-active',
+      title: B.stepActive,
+      caption: briefSingleLine(conflictEntries.length > 0 ? B.conflictBody : B.activeListTitle, 240),
+      blockIds: activeStepBlocks,
+    });
+  }
+  const historyStepBlocks = ['timeline-history', 'callout-lint', 'spotlight-ontology'].filter((id) => blockIds.has(id));
+  if (historyStepBlocks.length) {
+    steps.push({
+      id: 'step-timeline',
+      title: B.stepTimeline,
+      caption: briefSingleLine(B.timelineTitle, 240),
+      blockIds: historyStepBlocks,
+    });
+  }
+
+  const tags = [
+    B.tagMain,
+    ...(confirmedEntries.length > 0 ? [B.tagConfirmed] : []),
+    ...(conflictEntries.length > 0 ? [B.tagConflict] : []),
+  ].slice(0, 6);
+
+  return {
+    version: 2,
+    title: briefSingleLine(`${topicLabel} · ${B.titleSuffix}`, 140),
+    subtitle: briefSingleLine(badges.join(' · '), 260),
+    summary: lead,
+    source: { agent: 'egdesk', label: B.sourceLabel },
+    layout: 'story',
+    accent: conflictEntries.length > 0 ? 'warning' : 'primary',
+    displayMode: 'side-dock',
+    tags,
+    blocks,
+    steps,
+  };
+}
