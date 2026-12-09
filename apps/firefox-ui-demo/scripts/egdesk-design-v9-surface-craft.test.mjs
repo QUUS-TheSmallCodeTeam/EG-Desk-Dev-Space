@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -390,18 +390,30 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div id="sd-hidden-custom" class="egd-side-dock-custom" hidden></div>
           </div>
         </aside>
-        <button id="egd-side-dock-toggle" type="button"><span id="sd-count-badge" class="egd-side-dock-count-badge">2</span></button>
+        <button id="egd-side-dock-toggle" type="button" class="egd-rail-icon"><span class="egd-ui-icon" style="display:inline-block;width:16px;height:16px;"></span><span id="sd-count-badge" class="egd-side-dock-count-badge">2</span></button>
         <div id="egd-board-notice">알림 테스트</div>
         <div id="onto-human-card" class="egd-canvas-card egd-ontology-card">
           <div id="onto-human-root" class="egd-ontology-human" data-compact="true" data-provenance-open="true">
+            <div id="onto-human-bar" class="egd-ontology-human-bar"></div>
             <div id="onto-human-main" class="egd-ontology-human-main" hidden>
+              <div id="onto-human-timeline" class="egd-ontology-human-timeline"></div>
               <section id="onto-human-log-drawer" class="egd-ontology-human-log-drawer"><div class="egd-ontology-human-log-row"><button type="button" class="egd-ontology-human-filter-btn">최근 변경</button></div></section>
             </div>
             <div id="onto-human-prov" class="egd-ontology-human-provenance">
               <button id="onto-prov-back" type="button" class="egd-ontology-human-prov-back">← 목록으로</button>
+              <span id="onto-owner-badge" class="egd-ontology-human-owner-badge">내가 확정</span>
+              <button id="onto-brief-btn" type="button" class="egd-ontology-human-brief-btn">브리프로 요약</button>
+              <div class="egd-ontology-human-prov-head"><div class="egd-ontology-human-prov-heading"><strong id="onto-prov-title" class="egd-ontology-human-prov-title">긴 한국어 사실 제목이 사이드 패널에서 잘리지 않고 줄바꿈됩니다.</strong></div></div>
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
             </div>
           </div>
+        </div>
+        <button id="egd-focus-switcher-btn" type="button" class="egd-focus-switcher-btn"><span class="egd-focus-switcher-label">기억 지도</span><span class="egd-focus-switcher-caret">▾</span></button>
+        <div id="egd-focus-switcher-menu" class="egd-focus-switcher-menu" role="menu">
+          <button id="focus-sw-current" type="button" class="egd-focus-switcher-item" role="menuitem" aria-current="true"><span class="egd-focus-switcher-item-kind">기억</span><span class="egd-focus-switcher-item-title">기억 지도</span></button>
+        </div>
+        <div class="egd-canvas-card egd-visual-brief-card egd-card-focus-framed">
+          <article class="egd-vbrief"><div id="vb-focus-body" class="egd-vbrief-body"></div></article>
         </div>
         <button id="egd-focus-side-dock-toggle" type="button" class="egd-focus-side-dock-toggle" aria-pressed="true">사이드 패널 접기</button>
         <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
@@ -813,7 +825,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       sdCountBadgeBg: cs('#sd-count-badge').backgroundColor,
       sdCountBadgeColor: cs('#sd-count-badge').color,
       sdCountBadgeNumeric: cs('#sd-count-badge').fontVariantNumeric,
+      sdToggleWidth: document.querySelector('#egd-side-dock-toggle').getBoundingClientRect().width,
       ontoHumanDrawerBg: cs('#onto-human-log-drawer').backgroundColor,
+      ontoHumanBarWrap: cs('#onto-human-bar').flexWrap,
+      ontoProvTitleWhiteSpace: cs('#onto-prov-title').whiteSpace,
+      ontoProvTitleWordBreak: cs('#onto-prov-title').wordBreak,
       ontoCompactMainDisplay: cs('#onto-human-main').display,
       ontoCompactProvMaxH: cs('#onto-human-prov').maxHeight,
       noticeRightOpen: (() => {
@@ -822,6 +838,20 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         document.documentElement.classList.remove('egd-side-dock-open');
         return r;
       })(),
+      focusSwPos: cs('#egd-focus-switcher-btn').position,
+      focusSwRightOpen: (() => {
+        document.documentElement.classList.add('egd-side-dock-open');
+        const r = cs('#egd-focus-switcher-btn').right;
+        document.documentElement.classList.remove('egd-side-dock-open');
+        return r;
+      })(),
+      focusSwItemBg: cs('#focus-sw-current').backgroundColor,
+      focusSwItemColor: cs('#focus-sw-current').color,
+      vbFocusMaxW: cs('#vb-focus-body').maxWidth,
+      ontoOwnerBg: cs('#onto-owner-badge').backgroundColor,
+      ontoOwnerColor: cs('#onto-owner-badge').color,
+      ontoBriefBg: cs('#onto-brief-btn').backgroundColor,
+      ontoBriefColor: cs('#onto-brief-btn').color,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -873,8 +903,18 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.sdQuickGridDisplay, 'grid', 'Side-Dock empty state renders 2-col quick-pin grid');
   assert.match(hcDark.sdCountBadgeNumeric, /tabular-nums/, 'Side-Dock toggle count badge uses tabular-nums');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.sdCountBadgeColor), parseGeckoRgb(hcDark.sdCountBadgeBg)) >= 4.5, 'HC dark Side-Dock count badge contrast >= 4.5');
+  assert.ok(hcDark.sdToggleWidth > 34, `Side-Dock rail toggle expands cleanly for icon + count pill (got ${hcDark.sdToggleWidth}px)`);
   assert.equal(hcDark.ontoHumanDrawerBg, 'rgb(54, 57, 52)', `Human Map Recent Changes drawer matches dark elevated surface (got ${hcDark.ontoHumanDrawerBg})`);
+  assert.equal(hcDark.ontoHumanBarWrap, 'wrap', 'Compact Ontology Human Map top bar wraps cleanly at 420px');
+  assert.equal(hcDark.ontoProvTitleWhiteSpace, 'normal', 'Compact Ontology Provenance title wraps instead of clipping');
+  assert.equal(hcDark.ontoProvTitleWordBreak, 'keep-all', 'Compact Ontology Provenance title preserves Korean word boundaries');
   assert.equal(hcDark.ontoCompactMainDisplay, 'none', 'Compact Ontology Provenance hides main pane cleanly');
   assert.equal(hcDark.ontoCompactProvMaxH, 'none', 'Compact Ontology Provenance expands full height');
   assert.ok(parseFloat(hcDark.noticeRightOpen) >= 336, `Open Side-Dock shifts #egd-board-notice clear of header (got ${hcDark.noticeRightOpen})`);
+  assert.equal(hcDark.focusSwPos, 'fixed', 'Focus Card Switcher pill anchors fixed bottom-right');
+  assert.ok(parseFloat(hcDark.focusSwRightOpen) >= 594, `Open Side-Dock shifts Focus Card Switcher pill clear of dock (got ${hcDark.focusSwRightOpen})`);
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.focusSwItemColor), parseGeckoRgb(hcDark.focusSwItemBg)) >= 4.5, 'HC dark Focus Card Switcher active item contrast >= 4.5');
+  assert.equal(hcDark.vbFocusMaxW, '960px', 'Focused Visual Brief centers readable 960px editorial column');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoOwnerColor), parseGeckoRgb(hcDark.ontoOwnerBg)) >= 4.5, 'HC dark Ontology owner badge contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoBriefColor), parseGeckoRgb(hcDark.ontoBriefBg)) >= 4.5, 'HC dark Ontology brief summary CTA contrast >= 4.5');
 });
