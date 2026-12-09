@@ -45,17 +45,17 @@ export function createVisualBriefStore({
 
   function persistToDisk() {
     if (!filePath) return
+    const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`
     try {
       const dir = path.dirname(filePath)
       mkdirSync(dir, { recursive: true })
-      const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`
       const payload = JSON.stringify({ version: 2, seq, briefs: items }, null, 2)
       writeFileSync(tmp, payload, { encoding: 'utf8', mode: 0o600 })
       renameSync(tmp, filePath)
     } catch {
       try {
-        // Best-effort cleanup if rename failed.
-        if (filePath) unlinkSync(`${filePath}.${process.pid}.tmp`)
+        // Best-effort cleanup if write or rename failed.
+        unlinkSync(tmp)
       } catch {}
     }
   }

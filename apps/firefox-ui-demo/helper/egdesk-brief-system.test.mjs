@@ -10,6 +10,7 @@ import {
   VISUAL_BRIEF_BLOCK_TYPES,
   VISUAL_BRIEF_TEMPLATES,
   getVisualBriefTemplate,
+  markdownToVisualBrief,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
 import { createVisualBriefStore } from './egdesk-brief-store.mjs'
@@ -434,6 +435,47 @@ test('MCP stdio server handles initialize, tools/list, and all 5 tools end-to-en
     })
     assert.equal(unreachableRes.isError, true)
     assert.equal(JSON.parse(unreachableRes.content[0].text).error.code, 'EGDESK_BRIDGE_UNREACHABLE')
+
+    // Markdown shorthand via MCP egdesk_present_brief
+    const mdMcp = await offlineMcp.callTool('egdesk_present_brief', {
+      dryRun: true,
+      markdown: [
+        '# Deploy Architecture',
+        'Visual summary of the rollout.',
+        '',
+        '## Pipeline',
+        'Agent -> MCP -> EG-Desk',
+        '',
+        '> [!TIP] Pin It',
+        '> Keep this brief pinned to Side-Dock.',
+        '',
+        '## Matrix',
+        '| Option | Speed | Safety |',
+        '| --- | --- | --- |',
+        '| SSE | Instant | Loopback |',
+        '',
+        '## Tasks',
+        '- [x] Validate schema',
+        '- [ ] Run QA',
+        '',
+        '```diff handler.mjs',
+        '-old()',
+        '+new()',
+        '```',
+      ].join('\n'),
+    })
+    assert.equal(mdMcp.isError, undefined)
+    const mdParsed = JSON.parse(mdMcp.content[0].text)
+    assert.equal(mdParsed.dryRun, true)
+    assert.equal(mdParsed.brief.title, 'Deploy Architecture')
+    const types = mdParsed.brief.blocks.map(b => b.type)
+    assert.ok(types.includes('hero'))
+    assert.ok(types.includes('flow'))
+    assert.ok(types.includes('callout'))
+    assert.ok(types.includes('checklist'))
+    assert.ok(types.includes('code'))
+    assert.equal(mdParsed.brief.blocks.find(b => b.type === 'code').kind, 'diff')
+    assert.equal(markdownToVisualBrief('').ok, false)
   } finally {
     bridge.close()
     await srv.close()

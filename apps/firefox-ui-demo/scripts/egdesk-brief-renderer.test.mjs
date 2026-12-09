@@ -257,4 +257,24 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   const dismissBtn = view.element.querySelector('[data-testid="vbrief-dismiss"]')
   dismissBtn.dispatch('click')
   assert.equal(dismissedId, 'render-test-1')
+
+  // SVG preserveAspectRatio for narrow Side-Dock scaling
+  const svg = view.element.querySelector('.egd-vbrief-flow-svg')
+  assert.equal(svg.getAttribute('preserveAspectRatio'), 'xMidYMid meet')
+
+  // Interactive checklist toggle + live progress counter
+  const progress = view.element.querySelector('[data-testid="vbrief-check-progress"]')
+  assert.equal(progress.textContent, '1 / 1 완료')
+  const checkBtn = view.element.querySelector('[data-testid="vbrief-check-toggle"]')
+  checkBtn.dispatch('click')
+  assert.equal(progress.textContent, '0 / 1 완료')
+  assert.equal(checkBtn.getAttribute('aria-checked'), 'false')
+
+  // Quick layout toggle cycles flow-detail -> story -> compare
+  const layoutBtn = view.element.querySelector('[data-testid="vbrief-layout-toggle"]')
+  assert.equal(view.element.dataset.egdBriefLayout, 'flow-detail')
+  layoutBtn.dispatch('click')
+  assert.equal(view.element.dataset.egdBriefLayout, 'story')
+  layoutBtn.dispatch('click')
+  assert.equal(view.element.dataset.egdBriefLayout, 'compare')
 })

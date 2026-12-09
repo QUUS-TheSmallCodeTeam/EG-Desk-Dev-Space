@@ -51,6 +51,13 @@ const TREND_ARROWS = Object.freeze({
   flat: '→',
 });
 
+const LAYOUT_CYCLE = Object.freeze(['story', 'compare', 'flow-detail']);
+const LAYOUT_LABELS = Object.freeze({
+  story: '스토리',
+  compare: '비교',
+  'flow-detail': '흐름',
+});
+
 const CARD_TYPE_LABELS = Object.freeze({
   browser: 'Browser',
   file: 'File',
@@ -369,6 +376,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
         viewBox: `0 0 ${layout.width} ${layout.height}`,
         width: layout.width,
         height: layout.height,
+        preserveAspectRatio: 'xMidYMid meet',
         role: 'img',
         'aria-label': block.title || 'Visual architecture flow diagram',
       });
@@ -600,17 +608,41 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
         wrap.appendChild(table);
         section.appendChild(wrap);
       } else {
+        const items = Array.isArray(block.items) ? block.items : [];
+        const progressEl = createEl(doc, 'div', {
+          className: 'egd-vbrief-check-progress',
+          data: { testid: 'vbrief-check-progress' },
+        });
+        const updateProgress = () => {
+          const doneCount = Array.from(ul.children || []).filter(c => c.dataset?.status === 'done').length;
+          progressEl.textContent = `${doneCount} / ${items.length} 완료`;
+        };
         const ul = createEl(doc, 'ul', { className: 'egd-vbrief-checklist' });
-        for (const item of block.items || []) {
+        for (const item of items) {
           const status = item.status || 'todo';
           const li = createEl(doc, 'li', {
             className: 'egd-vbrief-check-item',
             data: { status, checkId: item.id },
           });
-          const icon = createEl(doc, 'span', {
+          const icon = createEl(doc, 'button', {
             className: 'egd-vbrief-check-icon',
-            attrs: { 'aria-label': CHECK_LABELS[status] || status, title: CHECK_LABELS[status] || status },
+            attrs: {
+              type: 'button',
+              role: 'checkbox',
+              'aria-checked': status === 'done' ? 'true' : 'false',
+              'aria-label': `${item.label} (${CHECK_LABELS[status] || status})`,
+              title: CHECK_LABELS[status] || status,
+            },
+            data: { testid: 'vbrief-check-toggle' },
             text: CHECK_ICONS[status] || '○',
+          });
+          icon.addEventListener('click', () => {
+            const nextStatus = li.dataset.status === 'done' ? 'todo' : 'done';
+            li.dataset.status = nextStatus;
+            icon.textContent = CHECK_ICONS[nextStatus];
+            icon.setAttribute('aria-checked', nextStatus === 'done' ? 'true' : 'false');
+            icon.setAttribute('title', CHECK_LABELS[nextStatus]);
+            updateProgress();
           });
           const content = createEl(doc, 'div', { className: 'egd-vbrief-check-content' }, [
             createEl(doc, 'div', { className: 'egd-vbrief-check-label', text: item.label }),
@@ -632,6 +664,8 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
           }
           ul.appendChild(li);
         }
+        updateProgress();
+        section.appendChild(progressEl);
         section.appendChild(ul);
       }
       break;
@@ -864,6 +898,22 @@ export function createVisualBriefView({
       });
       actions.appendChild(select);
     }
+
+    // Quick layout switcher (story -> compare -> flow-detail)
+    const layoutBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-btn',
+      attrs: { type: 'button', title: '브리프 레이아웃 전환 (스토리 / 비교 / 흐름)' },
+      data: { testid: 'vbrief-layout-toggle' },
+      text: LAYOUT_LABELS[currentBrief.layout] || LAYOUT_LABELS.story,
+    });
+    layoutBtn.addEventListener('click', () => {
+      const idx = LAYOUT_CYCLE.indexOf(currentBrief.layout);
+      const nextLayout = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length];
+      currentBrief = { ...currentBrief, layout: nextLayout };
+      root.dataset.egdBriefLayout = nextLayout;
+      layoutBtn.textContent = LAYOUT_LABELS[nextLayout];
+    });
+    actions.appendChild(layoutBtn);
 
     // Jump-Back button (hidden until user spotlights a canvas card)
     if (typeof onJumpBack === 'function') {

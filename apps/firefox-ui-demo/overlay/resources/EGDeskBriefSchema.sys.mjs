@@ -873,3 +873,293 @@ export function getVisualBriefTemplate(name) {
   const key = name.trim().toLowerCase();
   return VISUAL_BRIEF_TEMPLATES.find(t => t.name === key) || null;
 }
+
+const ALERT_TONE_MAP = Object.freeze({
+  NOTE: 'info',
+  TIP: 'tip',
+  IMPORTANT: 'info',
+  WARNING: 'warning',
+  CAUTION: 'danger',
+});
+
+/**
+ * Pure deterministic converter from structured Markdown into a validated Visual Brief v2 payload.
+ * Supports:
+ *   - `# Heading` + lead text -> `hero` block
+ *   - Fenced code blocks (`diff` -> diff code block, `flow` -> SVG flow diagram, others -> snippet)
+ *   - GFM callouts (`> [!TIP]`, `> [!WARNING]`, `> [!CAUTION]`, `> [!NOTE]`) -> `callout` blocks
+ *   - Markdown pipe tables -> `checklist` (`variant: 'matrix'`) decision matrix
+ *   - Task lists (`- [x]`, `- [ ]`, `- [~]`) -> `checklist` block
+ *   - Arrow pipelines (`A -> B -> C`) -> `flow` SVG node-edge diagram
+ *   - Sections (`## Heading` + bullets/prose) -> `callout` info cards
+ */
+export function markdownToVisualBrief(markdown, {
+  title = '',
+  subtitle = '',
+  layout = 'story',
+  displayMode = 'auto',
+  accent = 'primary',
+  source = null,
+  tags = [],
+  now = Date.now(),
+} = {}) {
+  if (typeof markdown !== 'string' || !markdown.trim()) {
+    return { ok: false, errors: ['markdown: non-empty markdown string is required'] };
+  }
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
+  let detectedTitle = cleanSingleLine(title, VISUAL_BRIEF_LIMITS.maxTitleChars);
+  const blocks = [];
+  let blockSeq = 0;
+  let currentHeading = '';
+  let proseBuf = [];
+  let bulletBuf = [];
+  let taskBuf = [];
+
+  const nextId = prefix => `${prefix}-${++blockSeq}`;
+
+  const flushBuffers = () => {
+    if (taskBuf.length > 0) {
+      blocks.push({
+        id: nextId('chk'),
+        type: 'checklist',
+        ...(currentHeading ? { title: currentHeading } : {}),
+        items: taskBuf.slice(0, VISUAL_BRIEF_LIMITS.maxChecklistItems),
+      });
+      taskBuf = [];
+    }
+    const prose = proseBuf.join('\n').trim();
+    const bullets = bulletBuf.slice(0, VISUAL_BRIEF_LIMITS.maxCalloutBullets);
+    proseBuf = [];
+    bulletBuf = [];
+
+    if (!prose && bullets.length === 0) return;
+
+    // First prose block right after H1 becomes Hero
+    if (blocks.length === 0 && detectedTitle && !currentHeading) {
+      blocks.push({
+        id: nextId('hero'),
+        type: 'hero',
+        headline: detectedTitle,
+        ...(prose ? { lead: prose } : {}),
+        ...(bullets.length ? { badges: bullets.slice(0, VISUAL_BRIEF_LIMITS.maxBadges).map(b => b.slice(0, 36)) } : {}),
+        tone: accent || 'primary',
+      });
+      return;
+    }
+
+    // Arrow chain shortcut: `A -> B -> C`
+    if (prose && !bullets.length && /^[^\n]+(?:->|=>)[^\n]+$/.test(prose) && !prose.includes('\n')) {
+      const parts = prose.split(/\s*(?:->|=>)\s*/).map(s => cleanSingleLine(s, 60)).filter(Boolean);
+      if (parts.length >= 2) {
+        blocks.push({
+          id: nextId('flow'),
+          type: 'flow',
+          ...(currentHeading ? { title: currentHeading } : {}),
+          direction: 'horizontal',
+          nodes: parts.slice(0, VISUAL_BRIEF_LIMITS.maxFlowNodes).map((label, idx) => ({
+            id: `n${idx + 1}`,
+            label,
+            kind: idx === 0 ? 'start' : idx === parts.length - 1 ? 'end' : 'process',
+            tone: idx === 0 || idx === parts.length - 1 ? 'primary' : 'neutral',
+          })),
+        });
+        return;
+      }
+    }
+
+    blocks.push({
+      id: nextId('sec'),
+      type: 'callout',
+      tone: 'info',
+      ...(currentHeading ? { title: currentHeading } : {}),
+      ...(prose ? { body: prose } : {}),
+      ...(bullets.length ? { bullets } : {}),
+    });
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+
+    // Fenced code block
+    const fence = /^```([A-Za-z0-9_.-]*)\s*(.*)$/.exec(trimmed);
+    if (fence) {
+      flushBuffers();
+      const lang = fence[1].toLowerCase();
+      const fenceMeta = cleanSingleLine(fence[2], 120);
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      i++; // consume closing fence
+      const joined = codeLines.join('\n').trim();
+      if (lang === 'flow' && joined) {
+        const nodes = [];
+        const nodeSet = new Set();
+        const edges = [];
+        for (const fl of codeLines) {
+          const arrowParts = fl.split(/\s*(?:->|=>)\s*/).map(s => cleanSingleLine(s, 60)).filter(Boolean);
+          if (arrowParts.length < 2) continue;
+          for (let k = 0; k < arrowParts.length; k++) {
+            const label = arrowParts[k];
+            const id = `n_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `${nodes.length + 1}`}`.slice(0, 32);
+            if (!nodeSet.has(id)) {
+              nodeSet.add(id);
+              nodes.push({ id, label, kind: k === 0 ? 'start' : k === arrowParts.length - 1 ? 'end' : 'process' });
+            }
+            if (k > 0) {
+              const prevLabel = arrowParts[k - 1];
+              const prevId = `n_${prevLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || '1'}`.slice(0, 32);
+              if (prevId !== id) edges.push({ from: prevId, to: id });
+            }
+          }
+        }
+        if (nodes.length >= 2) {
+          blocks.push({
+            id: nextId('flow'),
+            type: 'flow',
+            ...(currentHeading ? { title: currentHeading } : {}),
+            nodes,
+            edges,
+          });
+          continue;
+        }
+      }
+      if (joined) {
+        blocks.push({
+          id: nextId('code'),
+          type: 'code',
+          ...(currentHeading ? { title: currentHeading } : {}),
+          ...(fenceMeta ? { filename: fenceMeta } : {}),
+          ...(lang ? { language: lang } : {}),
+          kind: lang === 'diff' ? 'diff' : 'snippet',
+          content: codeLines.join('\n'),
+        });
+      }
+      continue;
+    }
+
+    // Markdown pipe table (header + separator + >=1 row) -> matrix block
+    if (trimmed.startsWith('|') && i + 2 < lines.length && /^\|[\s:|-]+\|?$/.test(lines[i + 1].trim())) {
+      flushBuffers();
+      const splitCells = rowLine => rowLine.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => cleanSingleLine(c, 120));
+      const headers = splitCells(trimmed);
+      i += 2; // skip header & separator
+      const tableRows = [];
+      while (i < lines.length && lines[i].trim().startsWith('|')) {
+        const cols = splitCells(lines[i]);
+        if (cols.length >= 2 && cols[0]) {
+          tableRows.push({ label: cols[0], cells: cols.slice(1) });
+        }
+        i++;
+      }
+      if (headers.length >= 3 && tableRows.length > 0) {
+        blocks.push({
+          id: nextId('matrix'),
+          type: 'checklist',
+          variant: 'matrix',
+          ...(currentHeading ? { title: currentHeading } : {}),
+          columns: headers.slice(1, 1 + VISUAL_BRIEF_LIMITS.maxMatrixCols),
+          rows: tableRows,
+        });
+      }
+      continue;
+    }
+
+    // Blockquote / GFM Alert (> [!TIP], > [!WARNING], etc.)
+    if (trimmed.startsWith('>')) {
+      flushBuffers();
+      const quoteLines = [];
+      while (i < lines.length && lines[i].trim().startsWith('>')) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
+        i++;
+      }
+      let tone = 'info';
+      let calloutTitle = currentHeading || '';
+      const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(quoteLines[0] || '');
+      if (alertMatch) {
+        tone = ALERT_TONE_MAP[alertMatch[1].toUpperCase()] || 'info';
+        calloutTitle = cleanSingleLine(alertMatch[2], 120) || alertMatch[1].toUpperCase();
+        quoteLines.shift();
+      }
+      const body = quoteLines.join('\n').trim();
+      if (body) {
+        blocks.push({
+          id: nextId('callout'),
+          type: 'callout',
+          tone,
+          ...(calloutTitle ? { title: calloutTitle } : {}),
+          body,
+        });
+      }
+      continue;
+    }
+
+    // Headings
+    const hMatch = /^(#{1,3})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      flushBuffers();
+      const level = hMatch[1].length;
+      const text = cleanSingleLine(hMatch[2], 140);
+      if (level === 1 && !detectedTitle) {
+        detectedTitle = text;
+        currentHeading = '';
+      } else {
+        currentHeading = text;
+      }
+      i++;
+      continue;
+    }
+
+    // Task list items
+    const taskMatch = /^[-*+]\s+\[([ xX~!])\]\s+(.+)$/.exec(trimmed);
+    if (taskMatch) {
+      const mark = taskMatch[1].toLowerCase();
+      const status = mark === 'x' ? 'done' : mark === '~' ? 'in-progress' : mark === '!' ? 'warn' : 'todo';
+      taskBuf.push({ label: cleanSingleLine(taskMatch[2], 180), status });
+      i++;
+      continue;
+    }
+
+    // Regular bullets
+    const bulletMatch = /^[-*+]\s+(.+)$/.exec(trimmed);
+    if (bulletMatch) {
+      bulletBuf.push(cleanSingleLine(bulletMatch[1], 180));
+      i++;
+      continue;
+    }
+
+    if (!trimmed) {
+      flushBuffers();
+    } else {
+      proseBuf.push(trimmed);
+    }
+    i++;
+  }
+  flushBuffers();
+
+  const finalTitle = detectedTitle || currentHeading || 'EG-Desk Visual Brief';
+  if (blocks.length === 0) {
+    blocks.push({
+      id: 'hero-1',
+      type: 'hero',
+      headline: finalTitle,
+      lead: cleanMultiLine(markdown, 500),
+      tone: accent || 'primary',
+    });
+  }
+
+  return validateVisualBrief({
+    title: finalTitle,
+    ...(subtitle ? { subtitle } : {}),
+    layout,
+    displayMode,
+    accent,
+    ...(source ? { source } : {}),
+    ...(Array.isArray(tags) && tags.length ? { tags } : {}),
+    blocks,
+  }, { now, assignId: true });
+}

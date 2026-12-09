@@ -20,6 +20,7 @@ import { resolveBriefBridgeOrigin } from '../helper/egdesk-brief-mcp-core.mjs'
 import {
   VISUAL_BRIEF_TEMPLATES,
   getVisualBriefTemplate,
+  markdownToVisualBrief,
   validateVisualBrief,
 } from '../helper/egdesk-brief-schema.mjs'
 
@@ -45,7 +46,7 @@ export function parseCliArgs(argv = []) {
     } else {
       const key = tok.slice(2)
       const next = args[i + 1]
-      if (next !== undefined && !next.startsWith('--') && !['stdin', 'pin', 'dry-run', 'json', 'help'].includes(key)) {
+      if (next !== undefined && !next.startsWith('--') && !['stdin', 'md-stdin', 'pin', 'dry-run', 'json', 'help', 'skill'].includes(key)) {
         flags[key] = next
         i++
       } else {
@@ -79,7 +80,7 @@ async function fetchJson(url, { method = 'GET', body = null, fetchImpl = fetch, 
   return { ok: res.ok, status: res.status, data, rawText: text }
 }
 
-export function buildSetupInstructions({ agent = 'all', nodePath = process.execPath, mcpScriptPath = MCP_STDIO_PATH, port = null } = {}) {
+export function buildSetupInstructions({ agent = 'all', nodePath = process.execPath, mcpScriptPath = MCP_STDIO_PATH, port = null, includeSkill = false } = {}) {
   const portEnvClaude = port ? ` -e EGDESK_BRIDGE_PORT=${port}` : ''
   const envAgy = port ? { EGDESK_BRIEF_AGENT: 'antigravity', EGDESK_BRIDGE_PORT: String(port) } : { EGDESK_BRIEF_AGENT: 'antigravity' }
 
@@ -116,6 +117,20 @@ export function buildSetupInstructions({ agent = 'all', nodePath = process.execP
     sections.push(
       '=== Antigravity MCP Setup (~/.gemini/antigravity/mcp_config.json) ===',
       JSON.stringify(agyConfig, null, 2),
+    )
+  }
+  if (includeSkill) {
+    sections.push(
+      '',
+      '=== Ready-to-Save Agent Skill (Antigravity SKILL.md / Claude Code CLAUDE.md) ===',
+      '---',
+      'name: egdesk-visual-brief',
+      'description: Express complex explanations, architectures, diffs, decisions, and walkthroughs as live visual EG-Desk Briefs.',
+      '---',
+      'When explaining a system architecture, multi-file refactor, diff, trade-off decision, or bug root cause:',
+      '1. Call `egdesk_present_brief` with structured visual blocks (`hero`, `metrics`, `flow`, `compare`, `code`, `checklist`, `callout`, `spotlight`) OR pass `markdown` shorthand.',
+      '2. Call `egdesk_brief_templates` first if you need starter templates.',
+      '3. Keep text concise and visual-first; use `displayMode: "side-dock"` when the user is reading alongside a canvas card.',
     )
   }
   return sections.join('\n')
@@ -159,7 +174,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
 
   if (command === 'setup') {
     const agent = typeof flags.agent === 'string' ? flags.agent.toLowerCase() : 'all'
-    writeOut(buildSetupInstructions({ agent, port: parsedPort }))
+    writeOut(buildSetupInstructions({ agent, port: parsedPort, includeSkill: flags.skill === true }))
     return 0
   }
 
@@ -280,6 +295,26 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         writeErr(`Failed to parse JSON from stdin: ${error.message}`)
         return 1
       }
+    } else if (typeof flags.markdown === 'string' || flags['md-stdin']) {
+      let mdText = ''
+      try {
+        mdText = flags['md-stdin'] ? await readStreamText(stdin) : readFile(flags.markdown)
+      } catch (error) {
+        writeErr(`Failed to read markdown input: ${error.message}`)
+        return 1
+      }
+      const mdRes = markdownToVisualBrief(mdText, {
+        title: typeof flags.title === 'string' ? flags.title : '',
+        subtitle: typeof flags.subtitle === 'string' ? flags.subtitle : '',
+        layout: typeof flags.layout === 'string' ? flags.layout : 'story',
+        displayMode: flags.pin ? 'side-dock' : 'auto',
+        source: typeof flags.source === 'string' ? { agent: flags.source } : { agent: 'cli' },
+      })
+      if (!mdRes.ok) {
+        writeErr(`Markdown conversion failed:\n- ${mdRes.errors.join('\n- ')}`)
+        return 1
+      }
+      rawPayload = mdRes.brief
     } else if (typeof flags.template === 'string') {
       const tpl = getVisualBriefTemplate(flags.template)
       if (!tpl) {

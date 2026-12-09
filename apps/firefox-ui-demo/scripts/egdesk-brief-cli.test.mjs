@@ -43,10 +43,25 @@ test('CLI parseCliArgs, setup instructions, templates, and dry-run work offline'
   assert.equal(parsed.flags.pin, true)
   assert.equal(parsed.flags.port, '41234')
 
-  const setup = buildSetupInstructions({ agent: 'all', port: 41234 })
+  const setup = buildSetupInstructions({ agent: 'all', port: 41234, includeSkill: true })
   assert.ok(setup.includes('claude mcp add egdesk-brief'))
   assert.ok(setup.includes('egdesk-brief-mcp-stdio.mjs'))
   assert.ok(setup.includes('41234'))
+  assert.ok(setup.includes('name: egdesk-visual-brief'))
+
+  // Markdown stdin dry-run
+  const mdIn = new PassThrough()
+  mdIn.end('# Quick Visual Brief\n\nIntro lead.\n\n## Flow\nClaude -> Bridge -> Canvas\n')
+  const outMd = makeCaptureStream()
+  const codeMd = await runBriefCli(
+    ['present', '--md-stdin', '--pin', '--dry-run'],
+    { stdin: mdIn, stdout: outMd.stream, stderr: makeCaptureStream().stream }
+  )
+  assert.equal(codeMd, 0)
+  const mdJson = JSON.parse(outMd.text())
+  assert.equal(mdJson.brief.title, 'Quick Visual Brief')
+  assert.equal(mdJson.brief.displayMode, 'side-dock')
+  assert.ok(mdJson.brief.blocks.some(b => b.type === 'flow'))
 
   const out1 = makeCaptureStream()
   const err1 = makeCaptureStream()

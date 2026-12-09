@@ -18,6 +18,7 @@ import {
   VISUAL_BRIEF_TEMPLATES,
   VISUAL_BRIEF_TONES,
   getVisualBriefTemplate,
+  markdownToVisualBrief,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
 
@@ -76,12 +77,15 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
-      required: ['title', 'blocks'],
       properties: {
         id: { type: 'string', description: 'Optional stable ID to update an existing brief in place.' },
-        title: { type: 'string', description: 'Concise brief headline (<= 140 chars).' },
+        title: { type: 'string', description: 'Concise brief headline (<= 140 chars). Optional when markdown includes a # Heading.' },
         subtitle: { type: 'string', description: 'Optional 1-line subtitle (<= 280 chars).' },
         summary: { type: 'string', description: 'Optional executive TL;DR paragraph (<= 600 chars).' },
+        markdown: {
+          type: 'string',
+          description: 'Optional structured Markdown shorthand (headings, ```diff/```flow/```code, > [!TIP] alerts, pipe tables, task lists) auto-converted into rich Visual Brief blocks when blocks[] is omitted.',
+        },
         layout: {
           type: 'string',
           enum: [...VISUAL_BRIEF_LAYOUTS],
@@ -350,12 +354,25 @@ export function createBriefMcpServer({
     }
 
     if (name === 'egdesk_present_brief') {
-      const { replaceActive = true, dryRun = false, ...briefFields } = args
-      const candidate = {
-        ...briefFields,
-        source: briefFields.source || { agent: defaultAgent },
+      const { replaceActive = true, dryRun = false, markdown = null, ...briefFields } = args
+      const source = briefFields.source || { agent: defaultAgent }
+      let checked
+      if (typeof markdown === 'string' && markdown.trim() && !Array.isArray(briefFields.blocks)) {
+        checked = markdownToVisualBrief(markdown, {
+          title: briefFields.title || '',
+          subtitle: briefFields.subtitle || '',
+          layout: briefFields.layout || 'story',
+          displayMode: briefFields.displayMode || 'auto',
+          accent: briefFields.accent || 'primary',
+          source,
+          tags: briefFields.tags || [],
+        })
+        if (checked.ok && typeof briefFields.id === 'string' && briefFields.id.trim()) {
+          checked = validateVisualBrief({ ...checked.brief, id: briefFields.id.trim() }, { assignId: true })
+        }
+      } else {
+        checked = validateVisualBrief({ ...briefFields, source }, { assignId: true })
       }
-      const checked = validateVisualBrief(candidate, { assignId: true })
       if (!checked.ok) {
         return toolError(
           'INVALID_BRIEF',

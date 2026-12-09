@@ -35,6 +35,12 @@ node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --template archit
 # Pipe custom JSON from stdin
 cat my-brief.json | node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --stdin --source claude-code
 
+# Or convert structured Markdown directly into rich visual blocks (Hero, SVG Flow, Diff, Matrix, Callouts, Checklists)
+cat explanation.md | node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --md-stdin --source antigravity --pin
+
+# Print copy-paste MCP config + ready-to-save Antigravity SKILL.md / CLAUDE.md block
+node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent all --skill
+
 # Validate offline without EG-Desk running
 node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --file my-brief.json --dry-run
 ```
