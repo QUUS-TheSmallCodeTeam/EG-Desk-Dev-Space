@@ -59,13 +59,20 @@ function resolveConflictTarget(priors, targetRead) {
 export function priorFacts(graph, aboutId, scope = null) {
   if (!graph || typeof aboutId !== 'string' || !aboutId) return []
   const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
-  const rowOf = id => log.find(row => !row?.revertedAt && Array.isArray(row?.added) && row.added.some(item => item?.collection === 'nodes' && item.key === id))
+  const rowByNodeId = new Map()
+  for (const row of log) {
+    if (!row || row.revertedAt || !Array.isArray(row.added)) continue
+    for (const item of row.added) {
+      if (item?.collection === 'nodes' && typeof item.key === 'string' && !rowByNodeId.has(item.key)) rowByNodeId.set(item.key, row)
+    }
+  }
   const sameScope = node => (scope ? node.scope?.agentProfileId === scope.profileId || node.scope?.agentProfileId === scope.agentProfileId : node.scope == null)
+  const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node?.decisionOwner ?? '').toLowerCase())
   const out = []
   for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
     if (node?.type !== 'fact' || node.about !== aboutId || node.supersededBy || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
-    const row = rowOf(node.id)
-    const auto = row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
+    const row = rowByNodeId.get(node.id)
+    const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
     out.push({ id: node.id, value: node.value.trim(), at: row?.at ?? null, source: row ? { changeId: row.changeId, at: row.at ?? null, auto } : { changeId: null, at: null, auto: false }, confirmedByPerson: !auto })
   }
   return out.slice(-CONFLICT_MAX_PRIORS)

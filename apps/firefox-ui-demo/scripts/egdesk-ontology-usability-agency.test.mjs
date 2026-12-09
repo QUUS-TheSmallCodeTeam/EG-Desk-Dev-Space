@@ -1,0 +1,688 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs';
+import { windowLogRevert, isReversibleLogEntry } from '../helper/egdesk-ontology-window-log.mjs';
+import { handleOntologyHttp } from '../helper/egdesk-ontology-http.mjs';
+import { lintOntologyGraph } from '../helper/egdesk-ontology-lint.mjs';
+import { priorFacts } from '../helper/egdesk-membrain-conflict.mjs';
+import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
+import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const APP_DIR = path.resolve(HERE, '..');
+const { conflictReadView } = await import(pathToFileURL(path.join(APP_DIR, 'helper', ['egdesk', 'membrain', 'conflict', 'read.mjs'].join('-'))));
+const SEED = JSON.parse(fs.readFileSync(path.join(APP_DIR, 'overlay/resources/ontology/graph.json'), 'utf8'));
+
+const PROFILE = 'a'.repeat(64);
+const TOKEN = 'b'.repeat(64);
+
+class ClassList {
+  constructor(owner) { this.owner = owner; }
+  _parts() { return String(this.owner.className || '').split(/\s+/).filter(Boolean); }
+  contains(c) { return this._parts().includes(c); }
+  add(...cs) { const s = new Set(this._parts()); cs.forEach((c) => c && s.add(c)); this.owner.className = [...s].join(' '); }
+  remove(...cs) { const s = new Set(this._parts()); cs.forEach((c) => s.delete(c)); this.owner.className = [...s].join(' '); }
+}
+
+class Element {
+  constructor(tag, props = {}, children = []) {
+    this.tagName = String(tag).toUpperCase();
+    this.tag = String(tag).toLowerCase();
+    this.children = [];
+    this.parentNode = null;
+    this.attrs = {};
+    this.dataset = {};
+    this.style = { setProperty() {}, removeProperty() {} };
+    this.className = '';
+    this.classList = new ClassList(this);
+    this.listeners = new Map();
+    this.scrollTop = 0;
+    this.scrollLeft = 0;
+    this.clientWidth = 960;
+    this.clientHeight = 640;
+    this.hidden = false;
+    this.isConnected = true;
+    this.value = '';
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') this.className = String(v);
+      else if (k === 'data') Object.assign(this.dataset, v);
+      else if (k === 'style' && typeof v === 'object') Object.assign(this.style, v);
+      else if (k === 'value') this.value = String(v);
+      else if (k.startsWith('on') && typeof v === 'function') this.addEventListener(k.slice(2).toLowerCase(), v);
+      else this.attrs[k] = v === true ? '' : String(v);
+    }
+    for (const child of children.flat()) this.appendChild(child);
+  }
+  set textContent(v) { this.children = v ? [String(v)] : []; }
+  get textContent() { return this.children.map((c) => (typeof c === 'string' ? c : c.textContent)).join(''); }
+  appendChild(c) {
+    if (c == null || c === false) return c;
+    if (typeof c === 'object') c.parentNode = this;
+    this.children.push(c);
+    return c;
+  }
+  append(...cs) { cs.forEach((c) => this.appendChild(c)); }
+  remove() {
+    if (!this.parentNode) return;
+    const i = this.parentNode.children.indexOf(this);
+    if (i >= 0) this.parentNode.children.splice(i, 1);
+    this.parentNode = null;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'hidden') this.hidden = true; }
+  removeAttribute(k) { delete this.attrs[k]; if (k === 'hidden') this.hidden = false; }
+  getAttribute(k) { return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
+  addEventListener(t, fn) {
+    let list = this.listeners.get(t);
+    if (!list) { list = []; this.listeners.set(t, list); }
+    list.push(fn);
+  }
+  removeEventListener(t, fn) {
+    const list = this.listeners.get(t);
+    if (!list) return;
+    const i = list.indexOf(fn);
+    if (i >= 0) list.splice(i, 1);
+  }
+  dispatchEvent(ev) {
+    const event = { target: this, currentTarget: this, stopPropagation() {}, preventDefault() {}, ...ev };
+    for (const fn of (this.listeners.get(event.type) || []).slice()) fn(event);
+    return true;
+  }
+  focus() {}
+  setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+  closest(sel) {
+    const parts = String(sel || '').split(',').map((s) => s.trim()).filter(Boolean);
+    let cur = this;
+    while (cur) {
+      if (parts.some((p) => cur._matchesSimple(p))) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  _matchesSimple(sel) {
+    if (!sel) return false;
+    const tagMatch = /^([a-z][a-z0-9-]*)/i.exec(sel);
+    if (tagMatch && this.tag !== tagMatch[1].toLowerCase()) return false;
+    for (const m of sel.matchAll(/\.([A-Za-z0-9_-]+)/g)) {
+      if (!this.classList.contains(m[1])) return false;
+    }
+    return true;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentNode; }
+    return false;
+  }
+  find(pred, out = []) {
+    if (pred(this)) out.push(this);
+    for (const c of this.children) if (c instanceof Element) c.find(pred, out);
+    return out;
+  }
+  querySelectorAll(sel) {
+    const parts = String(sel || '').split(',').map((s) => s.trim()).filter(Boolean);
+    return this.find((node) => node !== this && parts.some((p) => node._matchesSimple(p)));
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+const byTest = (root, id) => root.find((e) => e.dataset?.testid === id);
+const click = (node) => node.dispatchEvent({ type: 'click' });
+const inputText = (node, val) => {
+  node.value = val;
+  node.selectionStart = val.length;
+  node.selectionEnd = val.length;
+  node.dispatchEvent({ type: 'input', target: node });
+};
+const settled = () => new Promise((r) => setImmediate(r));
+const okRes = (body) => ({
+  ok: true,
+  status: 200,
+  json: async () => body,
+  headers: { get: (n) => (n.toLowerCase() === 'x-egdesk-ontology-profile' ? PROFILE : null) },
+});
+
+function makeStore(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-agency-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  store.importGraph(JSON.parse(JSON.stringify(SEED)));
+  t.after(() => store.close());
+  return store;
+}
+
+function fakeReq(method, pathname, bodyObj = null) {
+  const payload = bodyObj ? Buffer.from(JSON.stringify(bodyObj), 'utf8') : null;
+  const req = {
+    method,
+    url: pathname,
+    socket: { remoteAddress: '127.0.0.1' },
+    headers: {
+      host: '127.0.0.1:39218',
+      'x-egdesk-ontology-profile': PROFILE,
+      'x-egdesk-ontology-token': TOKEN,
+      ...(payload ? { 'content-type': 'application/json', 'content-length': String(payload.length) } : {}),
+    },
+    [Symbol.asyncIterator]: async function* () {
+      if (payload) yield payload;
+    },
+  };
+  return req;
+}
+
+// ---- 1. Revert Slot Fix: DREAM audit rows never hijack newest user revert ----
+
+test('DREAM audit rows (dream_gate, dream_empty, dream_rejected) never block reverting the newest user record', (t) => {
+  const store = makeStore(t);
+  const f = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: 'RAM 용량',
+    text: '회사 서버 RAM은 64GB야.',
+    provenance: { confirmationId: 'conf-1', roomName: '인프라 Board', messageSnippet: '회사 서버 RAM은 64GB야.' },
+  });
+  store.dreamAudit('gate', { confirmationId: 'conf-gate-1' }, { reason: 'skip', write: false, steps: [] });
+  store.dreamAudit('empty', { confirmationId: 'conf-empty-1' }, 'nothing_to_record');
+  store.dreamAudit('rejected', { confirmationId: 'conf-rej-1' }, 'low_confidence');
+
+  // Verify helper classifier
+  const log = store.changeLog();
+  assert.equal(isReversibleLogEntry(log.find((r) => r.changeId === f.changeId)), true);
+  assert.equal(isReversibleLogEntry(log.find((r) => r.kind === 'dream_gate')), false);
+  assert.equal(isReversibleLogEntry(log.find((r) => r.kind === 'dream_empty')), false);
+  assert.equal(isReversibleLogEntry(log.find((r) => r.kind === 'dream_rejected')), false);
+
+  // Verify UI model marks the actual fact_note as canRevert=true (and audit rows false)
+  const graph = { ...store.readGraph(), mapV2: true, windowLog: true };
+  const world = MapV2.buildOntologyWorldModel(graph);
+  const factLogRow = world.logs.find((r) => r.changeId === f.changeId);
+  const gateLogRow = world.logs.find((r) => r.kind === 'dream_gate');
+  assert.equal(factLogRow?.canRevert, true, 'fact_note remains revertible after dream_gate/empty/rejected');
+  assert.equal(gateLogRow?.canRevert, false, 'dream_gate is never marked revertible');
+
+  // Backend refuses reverting dream_gate and succeeds reverting actual fact_note
+  const gateAttempt = windowLogRevert({ store, changeId: gateLogRow.changeId });
+  assert.equal(gateAttempt.status, 'refused');
+  assert.equal(gateAttempt.reason, 'refused');
+
+  const ok = windowLogRevert({ store, changeId: f.changeId });
+  assert.equal(ok.status, 'reverted');
+  assert.equal(store.readGraph().nodes.some((n) => n.id === f.nodeId), false);
+});
+
+// ---- 2. Transactional Conflict Resolution + Person Protection + Lossless Revert ----
+
+test('resolveFactConflict resolves contradicts pair transactionally, protects winner from auto-overwrite, and reverts byte-for-byte', async (t) => {
+  const store = makeStore(t);
+  const f1 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: 'RAM 용량',
+    text: '매일 새벽 3시 백업',
+    provenance: { confirmationId: 'conf-c1', auto: true, confirmedByPerson: false },
+  });
+  const f2 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: 'RAM 용량',
+    text: '매주 일요일 백업',
+    provenance: { confirmationId: 'conf-c2', auto: true, confirmedByPerson: false },
+    conflict: { mode: 'conflict', priors: [{ id: f1.nodeId, source: { changeId: f1.changeId, auto: true } }] },
+  });
+
+  const beforeGraph = store.readGraph();
+  assert.equal(beforeGraph.edges.filter((e) => e.relation === 'contradicts').length, 1);
+
+  // Resolve via HTTP endpoint POST /ontology/conflict/resolve
+  let sentStatus = 0;
+  let sentData = null;
+  const handled = await handleOntologyHttp(
+    fakeReq('POST', '/ontology/conflict/resolve', { keepFactId: f2.nodeId }),
+    new URL('http://127.0.0.1:39218/ontology/conflict/resolve'),
+    {
+      binding: { profileId: PROFILE, token: TOKEN },
+      store,
+      windowLog: true,
+      send: (status, data) => { sentStatus = status; sentData = data; },
+    },
+  );
+  assert.equal(handled, true);
+  assert.equal(sentStatus, 200);
+  assert.equal(sentData.status, 'resolved');
+  assert.deepEqual(sentData.supersededIds, [f1.nodeId]);
+
+  const afterGraph = store.readGraph();
+  assert.equal(afterGraph.edges.filter((e) => e.relation === 'contradicts').length, 0, 'contradicts edge removed');
+  assert.equal(afterGraph.edges.filter((e) => e.relation === 'supersedes' && e.source === f2.nodeId && e.target === f1.nodeId).length, 1, 'supersedes edge added');
+  const winner = afterGraph.nodes.find((n) => n.id === f2.nodeId);
+  const loser = afterGraph.nodes.find((n) => n.id === f1.nodeId);
+  assert.equal(winner.humanDecision, true);
+  assert.equal(winner.decisionOwner, 'person');
+  assert.equal(loser.supersededBy, f2.nodeId);
+
+  // Verify priorFacts and conflictReadView now protect winner as person-confirmed!
+  const priors = priorFacts(afterGraph, 'ram');
+  const winnerPrior = priors.find((p) => p.id === f2.nodeId);
+  assert.ok(winnerPrior);
+  assert.equal(winnerPrior.confirmedByPerson, true, 'resolved winner must be protected as confirmedByPerson');
+  const readView = conflictReadView(afterGraph);
+  assert.equal(readView.hidden.has(f1.nodeId), true, 'auto loser is hidden from recall');
+  assert.equal(readView.hidden.has(f2.nodeId), false, 'person-resolved winner stays active in recall');
+  assert.equal(readView.notes.size, 0, 'no disagreement notes after resolution');
+
+  // Verify lossless revert restores contradicts edge and clears supersededBy / humanDecision!
+  const rev = windowLogRevert({ store, changeId: sentData.changeId });
+  assert.equal(rev.status, 'reverted');
+  const revertedGraph = store.readGraph();
+  assert.equal(revertedGraph.edges.filter((e) => e.relation === 'contradicts').length, 1);
+  assert.equal(revertedGraph.nodes.find((n) => n.id === f1.nodeId).supersededBy, undefined);
+  assert.equal(revertedGraph.nodes.find((n) => n.id === f2.nodeId).humanDecision, undefined);
+});
+
+// ---- 3. Direct P4/P15 Forbid Route + Off-Path 404 Guard + Transitive n.about Blocking ----
+
+test('POST /ontology/fact/forbid removes fact with P4/P15 redaction (404 when windowLog off), and filterProhibitedGraph blocks n.about', async (t) => {
+  const store = makeStore(t);
+  const f = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '민감 메모',
+    text: '비밀코드-778899',
+    provenance: { confirmationId: 'conf-forbid-1' },
+  });
+
+  // Off-path: windowLog=false returns 404
+  let offStatus = 0;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/forbid', { factId: f.nodeId }),
+    new URL('http://127.0.0.1:39218/ontology/fact/forbid'),
+    {
+      binding: { profileId: PROFILE, token: TOKEN },
+      store,
+      windowLog: false,
+      send: (status) => { offStatus = status; },
+    },
+  );
+  assert.equal(offStatus, 404);
+
+  // On-path: windowLog=true forbids and redacts
+  let onStatus = 0;
+  let onData = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/forbid', { factId: f.nodeId }),
+    new URL('http://127.0.0.1:39218/ontology/fact/forbid'),
+    {
+      binding: { profileId: PROFILE, token: TOKEN },
+      store,
+      windowLog: true,
+      send: (status, data) => { onStatus = status; onData = data; },
+    },
+  );
+  assert.equal(onStatus, 200);
+  assert.equal(onData.status, 'forbidden');
+  assert.equal(JSON.stringify(store.readGraph()).includes('비밀코드-778899'), false);
+
+  // P4/P15 transitive blocking via node.about
+  const graphWithAbout = {
+    schemaVersion: 3,
+    nodes: [
+      { id: 'secret-concept', label: '비공개 프로젝트', type: 'concept_handle', prohibited: true },
+      { id: 'fact-linked-via-about', label: '비공개 사실', type: 'fact', about: 'secret-concept', value: 'TOP-SECRET-ABOUT-VALUE' },
+      { id: 'safe-concept', label: '공개 프로젝트', type: 'world_subject' },
+    ],
+    edges: [],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  };
+  const filtered = MapV2.filterProhibitedGraph(graphWithAbout);
+  assert.equal(filtered.nodes.some((n) => n.id === 'fact-linked-via-about'), false, 'fact linked via n.about must be transitively blocked');
+  assert.equal(JSON.stringify(filtered).includes('TOP-SECRET-ABOUT-VALUE'), false);
+  assert.equal(filtered.nodes.some((n) => n.id === 'safe-concept'), true);
+});
+
+// ---- 4. Deterministic Lint Repair + Reversible ----
+
+test('repairLintFindings & POST /ontology/lint/repair clean duplicate_relation and self_relation reversibly', async (t) => {
+  const dirty = JSON.parse(JSON.stringify(SEED));
+  const firstNode = dirty.nodes[0].id;
+  const secondNode = dirty.nodes[1].id;
+  dirty.edges.push(
+    { id: 'test-self-edge', source: firstNode, target: firstNode, relation: 'refers_to', declaredBy: null, kind: 'reference' },
+    { id: 'test-dup-a', source: firstNode, target: secondNode, relation: 'uses', declaredBy: null, kind: 'reference' },
+    { id: 'test-dup-b', source: firstNode, target: secondNode, relation: 'uses', declaredBy: null, kind: 'reference' },
+  );
+  if (dirty.edgeCount !== undefined) dirty.edgeCount = dirty.edges.length;
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-lint-repair-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  store.importGraph(dirty);
+  t.after(() => store.close());
+
+  const beforeLint = lintOntologyGraph(store.readGraph());
+  assert.ok(beforeLint.counts.self_relation >= 1);
+  assert.ok(beforeLint.counts.duplicate_relation >= 1);
+
+  let status = 0;
+  let data = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/lint/repair', {}),
+    new URL('http://127.0.0.1:39218/ontology/lint/repair'),
+    {
+      binding: { profileId: PROFILE, token: TOKEN },
+      store,
+      lint: true,
+      send: (s, d) => { status = s; data = d; },
+    },
+  );
+  assert.equal(status, 200);
+  assert.equal(data.status, 'repaired');
+  assert.ok(data.repairedCount >= 2);
+
+  const afterLint = lintOntologyGraph(store.readGraph());
+  assert.equal(afterLint.counts.self_relation, 0);
+  assert.equal(afterLint.counts.duplicate_relation, 0);
+
+  // Revert restores them
+  const rev = store.revertChange(data.changeId);
+  assert.equal(rev.reverted, true);
+  const restoredLint = lintOntologyGraph(store.readGraph());
+  assert.ok(restoredLint.counts.self_relation >= 1);
+  assert.ok(restoredLint.counts.duplicate_relation >= 1);
+});
+
+// ---- 5. Human Map & Map V2 Usability + Direct Agency UI End-to-End ----
+
+test('Human Map UI: space-insensitive & quote search, search-empty clear button, conflict filters, clickable peers, direct resolve/forbid/revert, zero forms', async (t) => {
+  const store = makeStore(t);
+  const convId = '11111111-2222-4333-8444-555555555555';
+  const f1 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '백업 주기',
+    text: '매일 새벽 3시 백업',
+    provenance: {
+      confirmationId: 'conf-u1',
+      conversationId: convId,
+      roomName: '인프라 Board',
+      answerId: 'ans-1',
+      auto: true,
+      confirmedByPerson: false,
+      evidence: [{ turnId: 't1', quote: '우리 서버 백업은 매일 새벽 3시에 돌려.' }],
+    },
+  });
+  const f2 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '백업 주기',
+    text: '매주 일요일 백업',
+    provenance: {
+      confirmationId: 'conf-u2',
+      conversationId: convId,
+      roomName: '인프라 Board',
+      answerId: 'ans-2',
+      auto: true,
+      confirmedByPerson: false,
+      evidence: [{ turnId: 't2', quote: '백업은 매주 일요일로 바꿨어.' }],
+    },
+    conflict: { mode: 'conflict', priors: [{ id: f1.nodeId, source: { changeId: f1.changeId, auto: true } }] },
+  });
+
+  const posted = [];
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST') {
+      const payload = JSON.parse(opts.body);
+      posted.push({ url: s, payload });
+      if (s.endsWith('/conflict/resolve')) {
+        const res = store.resolveFactConflict({ keepFactId: payload.keepFactId, supersedeFactIds: payload.supersedeFactIds });
+        return okRes(res);
+      }
+      if (s.endsWith('/fact/forbid')) {
+        const res = store.applyMemoryForbid({ factId: payload.factId });
+        return okRes({ status: 'forbidden', ...res });
+      }
+      if (s.endsWith('/log/revert')) {
+        const res = windowLogRevert({ store, changeId: payload.changeId });
+        return okRes(res);
+      }
+    }
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+  globalThis.document = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+
+  const identity = new Element('div');
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(identity);
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+
+  t.after(() => {
+    cleanup.forEach((fn) => fn());
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 960, height: 640 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({}),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      roomNameFor: (cid) => (cid === convId ? '인프라 Board' : null),
+      openSource: () => true,
+      composeMemoryTalk: () => true,
+    },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // Header lens updated to clean Human Map copy (no legacy physical/virtual jargon)
+  assert.equal(identity.querySelector('.egd-ontology-header-lens')?.textContent, MapV2.ONTOLOGY_HUMAN_MAP_TEXT.headerLensHuman);
+
+  // Zero inline edit forms/inputs/textareas/selects (only search input allowed)
+  const formNodes = body.find((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)
+    && !(n.tagName === 'INPUT' && n.getAttribute('type') === 'search' && n.dataset?.testid === 'ontology-human-search'));
+  assert.equal(formNodes.length, 0);
+
+  // Topic conflict badge & conflict filter bar appear
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge').length, 1);
+  assert.equal(byTest(body, 'ontology-human-filter-conflicts').length, 1);
+
+  // Space-insensitive Korean search ("회사서버" matches "회사 서버") + quote search ("새벽 3시에 돌려")
+  const search = byTest(body, 'ontology-human-search')[0];
+  assert.equal(search.getAttribute('placeholder'), MapV2.ONTOLOGY_HUMAN_MAP_TEXT.searchPlaceholder);
+  inputText(search, '회사서버');
+  assert.equal(byTest(body, 'ontology-human-topic').length, 1);
+  inputText(byTest(body, 'ontology-human-search')[0], '새벽 3시에 돌려');
+  assert.equal(byTest(body, 'ontology-human-topic').length, 1);
+
+  // Unmatched search shows proper search-empty message + clear button (NOT emptyWorld!)
+  inputText(byTest(body, 'ontology-human-search')[0], '완전없는검색어999');
+  const emptyNode = byTest(body, 'ontology-human-empty')[0];
+  assert.ok(emptyNode);
+  assert.doesNotMatch(emptyNode.textContent, /아직 기록된 기억이 없습니다/);
+  assert.match(emptyNode.textContent, /완전없는검색어999/);
+  const clearBtn = byTest(body, 'ontology-human-search-clear')[0];
+  assert.ok(clearBtn);
+  click(clearBtn);
+  assert.equal(byTest(body, 'ontology-human-topic').length, 1);
+
+  // Conflict filter narrows entries to conflicting facts only
+  click(byTest(body, 'ontology-human-filter-conflicts')[0]);
+  const conflictEntries = byTest(body, 'ontology-human-entry');
+  assert.equal(conflictEntries.length, 2);
+  click(byTest(body, 'ontology-human-filter-all')[0]);
+
+  // Select f2 -> provenance shows clickable conflict peer (f1) + 1-click [이 값으로 확정] + [되돌리기] + [지금 지우기]
+  const f2Btn = byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === f2.nodeId);
+  assert.ok(f2Btn);
+  click(f2Btn);
+  const peerBtn = byTest(body, 'ontology-loop-prov-conflict')[0];
+  assert.equal(peerBtn.tag, 'button', 'conflict peer must be clickable button');
+  click(peerBtn);
+  assert.match(byTest(body, 'ontology-human-provenance-title')[0].textContent, /매일 새벽 3시/);
+
+  // Click back to f2 and resolve conflict with 1 click!
+  click(byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === f2.nodeId));
+  const resolveBtn = byTest(body, 'ontology-loop-resolve-keep')[0];
+  assert.ok(resolveBtn);
+  click(resolveBtn);
+  await settled();
+  await settled();
+  assert.equal(posted.some((p) => p.url.endsWith('/conflict/resolve') && p.payload.keepFactId === f2.nodeId), true);
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge').length, 0, 'conflict badge disappears after resolution');
+
+  // Toggle Recent Changes drawer -> shows human-friendly rows with zero UUIDs/chg- and reversible button
+  const logToggle = byTest(body, 'ontology-human-log-toggle')[0];
+  assert.ok(logToggle);
+  click(logToggle);
+  const drawer = byTest(body, 'ontology-human-log-drawer')[0];
+  assert.ok(drawer);
+  assert.doesNotMatch(drawer.textContent, /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i);
+  assert.equal(byTest(drawer, 'ontology-human-log-revert').length, 1);
+
+  // Direct 2-step P4/P15 forbid button on f1 works cleanly
+  click(byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === f1.nodeId));
+  click(byTest(body, 'ontology-loop-forbid-direct')[0]);
+  const confirmForbid = byTest(body, 'ontology-loop-forbid-direct-confirm')[0];
+  assert.ok(confirmForbid);
+  click(confirmForbid);
+  await settled();
+  await settled();
+  assert.equal(posted.some((p) => p.url.endsWith('/fact/forbid') && p.payload.factId === f1.nodeId), true);
+  assert.equal(byTest(body, 'ontology-human-entry').some((b) => b.dataset.factId === f1.nodeId), false);
+});
+
+// ---- 6. Map V2: Revert Refusal Error Display & Lint Panel + Auto-Repair ----
+
+test('Map V2 displays revert refusal error note and renders Lint findings with 1-click repair', async (t) => {
+  const dirty = JSON.parse(JSON.stringify(SEED));
+  const firstNode = dirty.nodes[0].id;
+  dirty.edges.push({ id: 'self-edge-ui', source: firstNode, target: firstNode, relation: 'refers_to', declaredBy: null, kind: 'reference' });
+  if (dirty.edgeCount !== undefined) dirty.edgeCount = dirty.edges.length;
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-mapv2-lint-ui-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  store.importGraph(dirty);
+  t.after(() => store.close());
+  const f = store.applyFactNote({ aboutConceptId: 'ram', label: '테스트', text: '값 1', provenance: { confirmationId: 'c-lint-1' } });
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/log/revert')) return okRes({ status: 'refused', reason: 'changed_since' });
+    if (opts?.method === 'POST' && s.endsWith('/lint/repair')) return okRes(store.repairLintFindings({}));
+    const g = store.readGraph();
+    return okRes({ ...g, mapV2: true, windowLog: true, lint: lintOntologyGraph(g).findings });
+  };
+  globalThis.document = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+
+  const identity = new Element('div');
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 960, height: 640 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({}),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, designOn: () => true, humanMapOn: () => false },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // Lint section renders with repair button; clicking repair cleans finding
+  assert.equal(byTest(body, 'ontology-map-v2-lint').length, 1);
+  assert.ok(byTest(body, 'ontology-map-v2-lint-item').length >= 1);
+  click(byTest(body, 'ontology-map-v2-lint-repair')[0]);
+  await settled();
+  await settled();
+  assert.equal(byTest(body, 'ontology-map-v2-lint').length, 0, 'lint section disappears once clean');
+
+  // Open logs and click revert -> refusal note is rendered visibly (no silent failure!)
+  click(byTest(body, 'ontology-map-v2-logs-toggle')[0]);
+  const revBtn = byTest(body, 'ontology-map-v2-log-revert').find((b) => b.dataset.changeId === f.changeId)
+    || byTest(body, 'ontology-map-v2-log-revert')[0];
+  assert.ok(revBtn);
+  click(revBtn);
+  await settled();
+  await settled();
+  const note = byTest(body, 'ontology-map-v2-log-note')[0];
+  assert.ok(note, 'Map V2 must visibly display revert refusal reason');
+  assert.match(note.textContent, /이후에 바뀐 내용이 있어 되돌릴 수 없습니다/);
+});
+
+// ---- 7. Scale Performance Guard (50 subjects / 1250 nodes / 500 logs) ----
+
+test('buildOntologyWorldLoopModel stays fast (< 50ms) on a 50-subject / 1250-node / 500-log store', () => {
+  const nodes = [];
+  const snapshots = [];
+  const occurrences = [];
+  const membrainLog = [];
+  for (let s = 0; s < 50; s += 1) {
+    const sid = `subj-${s}`;
+    nodes.push({ id: sid, label: `주제 ${s}`, type: 'world_subject', layer: 'virtual' });
+    for (const slice of ['present', 'future']) {
+      const snapId = `${sid}@${slice}`;
+      const rootRef = `${slice}.${sid}`;
+      snapshots.push({ snapshotId: snapId, id: `snap.${snapId}`, subjectId: sid, timeSlice: slice, status: slice === 'present' ? 'observed' : 'planned', label: `주제 ${s}`, rootRef });
+      nodes.push({ id: `snap.${snapId}`, label: `주제 ${s}`, type: 'snapshot', snapshotId: snapId, subjectId: sid, timeSlice: slice });
+      occurrences.push({ refId: rootRef, snapshotId: snapId, conceptId: sid, parentRef: null, layer: 'virtual', label: `주제 ${s}` });
+      for (let p = 0; p < 6; p += 1) {
+        const pid = `${sid}-p-${p}`;
+        nodes.push({ id: pid, label: `부품 ${s}-${p}`, type: 'hardware_resource', layer: 'physical' });
+        occurrences.push({ refId: `${rootRef}.p${p}`, snapshotId: snapId, conceptId: pid, parentRef: rootRef, layer: 'physical', label: `부품 ${s}-${p}` });
+      }
+    }
+    for (let f = 0; f < 10; f += 1) {
+      const fid = `fact-${s}-${f}`;
+      nodes.push({ id: fid, type: 'fact', about: sid, subjectId: sid, timeSlice: 'present', attribute: `속성 ${f}`, value: `값 ${s}-${f}`, label: `값 ${s}-${f}` });
+      membrainLog.push({ changeId: `chg-${s}-${f}`, at: '2026-12-09T05:00:00.000Z', kind: 'fact_note', aboutConceptId: sid, provenance: { conversationId: `conv-${s % 5}`, roomName: `방 ${s % 5}` }, added: [{ collection: 'nodes', key: fid, record: { id: fid, type: 'fact', about: sid, value: `값 ${s}-${f}` } }], changes: [] });
+    }
+  }
+  const graph = { schemaVersion: 3, mapV2: true, windowLog: true, nodes, edges: [], snapshots, occurrences, referenceEdges: [], membrainLog };
+  // Warm up JIT once, then time 5 runs
+  MapV2.buildOntologyWorldLoopModel(graph);
+  const t0 = performance.now();
+  for (let i = 0; i < 5; i += 1) MapV2.buildOntologyWorldLoopModel(graph);
+  const avgMs = (performance.now() - t0) / 5;
+  assert.ok(avgMs < 50, `Expected buildOntologyWorldLoopModel avg < 50ms, got ${avgMs.toFixed(2)}ms`);
+});

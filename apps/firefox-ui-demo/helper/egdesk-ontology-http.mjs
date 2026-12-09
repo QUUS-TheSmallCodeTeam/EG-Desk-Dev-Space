@@ -429,6 +429,49 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     try { activeStore = typeof store === 'function' ? await store() : store }
     catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
     send(200, windowLogRevert({ store: activeStore, changeId: body?.changeId }))
+  } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/conflict/resolve' && !url.search) {
+    // Direct user conflict resolution: keeps the chosen fact as a person-confirmed decision and supersedes conflicting peer(s) reversibly.
+    let body
+    try { body = await readJsonBody(req, { maxBytes: 8 * 1024 }) }
+    catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }); return true }
+    let activeStore
+    try { activeStore = typeof store === 'function' ? await store() : store }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
+    if (!activeStore || typeof activeStore.resolveFactConflict !== 'function') {
+      send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true
+    }
+    try {
+      const result = activeStore.resolveFactConflict({
+        keepFactId: body?.keepFactId,
+        ...(Array.isArray(body?.supersedeFactIds) ? { supersedeFactIds: body.supersedeFactIds } : {}),
+        provenance: { source: 'ontology-ui-conflict-resolve' },
+      })
+      send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    } catch (error) {
+      const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
+      send(status, { code: error?.code || 'ONTOLOGY_CONFLICT_RESOLVE_FAILED', error: error?.message || 'Could not resolve conflict' })
+    }
+  } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/fact/forbid' && !url.search) {
+    // Direct P4/P15 user forbid action from Ontology UI: removes and permanently blocks a fact without keeping its text.
+    let body
+    try { body = await readJsonBody(req, { maxBytes: 4 * 1024 }) }
+    catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }); return true }
+    let activeStore
+    try { activeStore = typeof store === 'function' ? await store() : store }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
+    if (!activeStore || typeof activeStore.applyMemoryForbid !== 'function') {
+      send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true
+    }
+    try {
+      const result = activeStore.applyMemoryForbid({
+        factId: body?.factId,
+        provenance: { source: 'ontology-ui-forbid' },
+      })
+      send(200, { status: 'forbidden', ...result }, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    } catch (error) {
+      const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
+      send(status, { code: error?.code || 'ONTOLOGY_FORBID_FAILED', error: error?.message || 'Could not forbid memory' })
+    }
   } else if (windowLogOn(lint) && req.method === 'GET' && url.pathname === '/ontology/lint' && !url.search) {
     // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT): read-only structure findings of the store's current graph. Absent flag: this path is an unknown route.
     try {
@@ -437,6 +480,27 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       if (result.status === 'ok') send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
       else send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' })
     } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
+  } else if (windowLogOn(lint) && req.method === 'POST' && url.pathname === '/ontology/lint/repair' && !url.search) {
+    // Safe, deterministic, reversible structural cleanup for mechanical lint findings (duplicate_relation, self_relation).
+    let body = {}
+    try { body = await readJsonBody(req, { maxBytes: 4 * 1024 }) || {} }
+    catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }); return true }
+    let activeStore
+    try { activeStore = typeof store === 'function' ? await store() : store }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
+    if (!activeStore || typeof activeStore.repairLintFindings !== 'function') {
+      send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true
+    }
+    try {
+      const result = activeStore.repairLintFindings({
+        ...(Array.isArray(body?.kinds) ? { kinds: body.kinds } : {}),
+        provenance: { source: 'ontology-ui-lint-repair' },
+      })
+      send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    } catch (error) {
+      const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
+      send(status, { code: error?.code || 'ONTOLOGY_LINT_REPAIR_FAILED', error: error?.message || 'Could not repair lint findings' })
+    }
   } else if (req.method !== 'GET' || !['/ontology/graph', '/ontology/health'].includes(url.pathname) || url.search) {
     send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
   } else {

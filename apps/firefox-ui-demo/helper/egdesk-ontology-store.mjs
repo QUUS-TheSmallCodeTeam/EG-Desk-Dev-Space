@@ -1312,6 +1312,238 @@ export class OntologyStore {
     }
   }
 
+  resolveFactConflict({ keepFactId, supersedeFactIds = null, provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    textId(keepFactId, 'keepFactId');
+    if (supersedeFactIds !== null && (!Array.isArray(supersedeFactIds) || supersedeFactIds.length > 20)) {
+      fail('INVALID_ONTOLOGY_CHANGE', 'supersedeFactIds must be an array of at most 20 ids');
+    }
+    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
+      const keepFact = nodesById.get(keepFactId);
+      if (!keepFact || keepFact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      const peerSet = new Set();
+      if (Array.isArray(supersedeFactIds)) {
+        for (const pid of supersedeFactIds) {
+          textId(pid, 'supersedeFactIds[]');
+          if (pid === keepFactId) fail('INVALID_ONTOLOGY_CHANGE', 'Cannot supersede a fact with itself');
+          const peer = nodesById.get(pid);
+          if (!peer || peer.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown conflicting fact', 404);
+          peerSet.add(pid);
+        }
+      } else {
+        for (const edge of graph.edges) {
+          if (edge?.relation !== 'contradicts') continue;
+          if (edge.source === keepFactId && nodesById.get(edge.target)?.type === 'fact') peerSet.add(edge.target);
+          else if (edge.target === keepFactId && nodesById.get(edge.source)?.type === 'fact') peerSet.add(edge.source);
+        }
+        if (typeof keepFact.supersededBy === 'string' && keepFact.supersededBy && nodesById.get(keepFact.supersededBy)?.type === 'fact') {
+          peerSet.add(keepFact.supersededBy);
+        }
+        for (const node of graph.nodes) {
+          if (node?.type === 'fact' && node.id !== keepFactId && node.supersededBy === keepFactId) {
+            const hasReverseContradict = graph.edges.some(e => e?.relation === 'contradicts' && ((e.source === keepFactId && e.target === node.id) || (e.source === node.id && e.target === keepFactId)));
+            if (hasReverseContradict) peerSet.add(node.id);
+          }
+        }
+      }
+      if (!peerSet.size) {
+        this.#db.exec('COMMIT');
+        return { status: 'noop', alreadyResolved: true, keepFactId, supersededIds: [], changed: 0 };
+      }
+      const peerIds = [...peerSet];
+      const nowIso = new Date().toISOString();
+      const removed = [];
+      const removedEdgeIds = new Set();
+      graph.edges.forEach((edge, index) => {
+        if (!edge) return;
+        const isContradict = edge.relation === 'contradicts' && (
+          (edge.source === keepFactId && peerSet.has(edge.target))
+          || (edge.target === keepFactId && peerSet.has(edge.source))
+        );
+        const isReverseSupersede = edge.relation === 'supersedes' && peerSet.has(edge.source) && edge.target === keepFactId;
+        if (isContradict || isReverseSupersede) {
+          removedEdgeIds.add(edge.id);
+          removed.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
+        }
+      });
+      const patchNode = (node, updates) => {
+        const before = {};
+        const after = {};
+        const absentBefore = [];
+        for (const [field, nextVal] of Object.entries(updates)) {
+          const had = Object.prototype.hasOwnProperty.call(node, field);
+          if (had && JSON.stringify(node[field]) === JSON.stringify(nextVal)) continue;
+          if (had) before[field] = structuredClone(node[field]);
+          else absentBefore.push(field);
+          after[field] = nextVal;
+        }
+        if (!Object.keys(after).length) return null;
+        return { collection: 'nodes', key: node.id, before, after, ...(absentBefore.length ? { absentBefore } : {}) };
+      };
+      const changes = [];
+      const keepUpdates = { humanDecision: true, decisionOwner: 'person' };
+      if (typeof keepFact.supersededBy === 'string' && peerSet.has(keepFact.supersededBy)) {
+        keepUpdates.supersededBy = null;
+        keepUpdates.supersededAt = null;
+      }
+      const keepPatch = patchNode(keepFact, keepUpdates);
+      if (keepPatch) changes.push(keepPatch);
+      const existingEdgeIds = new Set(graph.edges.filter(e => e && !removedEdgeIds.has(e.id)).map(e => e.id));
+      const added = [];
+      for (const pid of peerIds) {
+        const peer = nodesById.get(pid);
+        const peerPatch = patchNode(peer, { supersededBy: keepFactId, supersededAt: nowIso });
+        if (peerPatch) changes.push(peerPatch);
+        const alreadySupersedes = graph.edges.some(e => e && !removedEdgeIds.has(e.id) && e.relation === 'supersedes' && e.source === keepFactId && e.target === pid);
+        if (!alreadySupersedes) {
+          let edgeId = `${keepFactId}:supersedes:${pid}`;
+          let suffix = 2;
+          while (existingEdgeIds.has(edgeId)) edgeId = `${keepFactId}:supersedes:${pid}:${suffix++}`;
+          existingEdgeIds.add(edgeId);
+          added.push({
+            collection: 'edges',
+            key: edgeId,
+            record: { id: edgeId, source: keepFactId, target: pid, relation: 'supersedes', declaredBy: null, kind: 'supersedes', at: nowIso, resolvedBy: 'person' },
+          });
+        }
+      }
+      const entry = {
+        changeId: `chg-${sha256(`conflict_resolve\0${keepFactId}\0${peerIds.join(',')}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: nowIso,
+        kind: 'conflict_resolve',
+        subjectId: keepFact.subjectId ?? null,
+        snapshotId: keepFact.snapshotId ?? null,
+        aboutConceptId: keepFact.about ?? null,
+        provenance: JSON.parse(jsonText({ source: 'ontology-conflict-resolve', humanDecision: true, decisionOwner: 'person', ...provenance })),
+        changes,
+        added,
+        removed,
+      };
+      this.#writeChanges(graph, entry.changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { status: 'resolved', changeId: entry.changeId, kind: 'conflict_resolve', keepFactId, supersededIds: peerIds, removedEdges: removed.length, changed: changes.length + added.length + removed.length };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  repairLintFindings({ kinds = ['duplicate_relation', 'self_relation'], provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    const allowed = new Set(['duplicate_relation', 'self_relation']);
+    const activeKinds = new Set((Array.isArray(kinds) ? kinds : []).filter(k => allowed.has(k)));
+    if (!activeKinds.size) fail('INVALID_ONTOLOGY_CHANGE', 'At least one repairable lint kind is required');
+    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const removed = [];
+      const changes = [];
+      const repairedKinds = new Set();
+      const seenEdge = new Set();
+      graph.edges.forEach((edge, index) => {
+        if (!edge) return;
+        const isSelf = activeKinds.has('self_relation') && typeof edge.source === 'string' && edge.source === edge.target;
+        const sig = JSON.stringify([edge.source, edge.relation, edge.target]);
+        const isDup = activeKinds.has('duplicate_relation') && seenEdge.has(sig);
+        if (isSelf || isDup) {
+          removed.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
+          repairedKinds.add(isSelf ? 'self_relation' : 'duplicate_relation');
+        } else {
+          seenEdge.add(sig);
+        }
+      });
+      if (activeKinds.has('self_relation')) {
+        graph.referenceEdges.forEach((edge, index) => {
+          if (edge && typeof edge.sourceRef === 'string' && edge.sourceRef === edge.targetRef) {
+            removed.push({ collection: 'referenceEdges', key: edge.id, record: structuredClone(edge), index });
+            repairedKinds.add('self_relation');
+          }
+        });
+      }
+      for (const node of graph.nodes) {
+        if (!node || typeof node !== 'object') continue;
+        let changedRel = false;
+        const nextRelations = node.relations && typeof node.relations === 'object' ? {} : null;
+        if (nextRelations) {
+          for (const [rel, targets] of Object.entries(node.relations)) {
+            if (!Array.isArray(targets)) { nextRelations[rel] = targets; continue; }
+            const seen = new Set();
+            const kept = [];
+            for (const target of targets) {
+              if (activeKinds.has('self_relation') && target === node.id) { changedRel = true; repairedKinds.add('self_relation'); continue; }
+              if (activeKinds.has('duplicate_relation') && seen.has(target)) { changedRel = true; repairedKinds.add('duplicate_relation'); continue; }
+              seen.add(target);
+              kept.push(target);
+            }
+            nextRelations[rel] = kept;
+          }
+        }
+        let changedMap = false;
+        let nextRelationEdges = null;
+        if (Array.isArray(node.relationEdges)) {
+          const mapSeen = new Set();
+          nextRelationEdges = [];
+          for (const edge of node.relationEdges) {
+            if (!edge || typeof edge !== 'object') { nextRelationEdges.push(edge); continue; }
+            const isSelf = activeKinds.has('self_relation') && typeof edge.source === 'string' && edge.source === edge.target;
+            const sig = JSON.stringify([edge.source, edge.relation, edge.target]);
+            const isDup = activeKinds.has('duplicate_relation') && mapSeen.has(sig);
+            if (isSelf || isDup) {
+              changedMap = true;
+              repairedKinds.add(isSelf ? 'self_relation' : 'duplicate_relation');
+              continue;
+            }
+            mapSeen.add(sig);
+            nextRelationEdges.push(edge);
+          }
+        }
+        if (changedRel || changedMap) {
+          const before = {};
+          const after = {};
+          if (changedRel) { before.relations = structuredClone(node.relations); after.relations = nextRelations; }
+          if (changedMap) { before.relationEdges = structuredClone(node.relationEdges); after.relationEdges = nextRelationEdges; }
+          changes.push({ collection: 'nodes', key: node.id, before, after });
+        }
+      }
+      if (!removed.length && !changes.length) {
+        this.#db.exec('COMMIT');
+        return { status: 'clean', repairedCount: 0, repairedKinds: [] };
+      }
+      const nowIso = new Date().toISOString();
+      const entry = {
+        changeId: `chg-${sha256(`lint_repair\0${removed.length}\0${changes.length}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: nowIso,
+        kind: 'lint_repair',
+        subjectId: null,
+        snapshotId: null,
+        aboutConceptId: null,
+        provenance: JSON.parse(jsonText({ source: 'ontology-lint-repair', repairedKinds: [...repairedKinds], ...provenance })),
+        changes,
+        added: [],
+        removed,
+      };
+      this.#writeChanges(graph, entry.changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return { status: 'repaired', changeId: entry.changeId, repairedCount: removed.length + changes.length, repairedKinds: [...repairedKinds] };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   revertChange(changeId, { provenance } = {}) {
     this.#open();
     textId(changeId, 'changeId');

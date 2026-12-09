@@ -23,11 +23,18 @@ export function conflictReadView(graph) {
   const nodes = (Array.isArray(graph.nodes) ? graph.nodes : []).filter(node => record(node) && node.type === 'fact' && typeof node.id === 'string')
   const byId = new Map(nodes.map(node => [node.id, node]))
   const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
-  const rowOf = id => log.find(row => record(row) && !row.revertedAt && Array.isArray(row.added) && row.added.some(item => item?.collection === 'nodes' && item.key === id)) ?? null
+  const rowByNodeId = new Map()
+  for (const row of log) {
+    if (!record(row) || row.revertedAt || !Array.isArray(row.added)) continue
+    for (const item of row.added) {
+      if (item?.collection === 'nodes' && typeof item.key === 'string' && !rowByNodeId.has(item.key)) rowByNodeId.set(item.key, row)
+    }
+  }
+  const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node?.decisionOwner ?? '').toLowerCase())
   const info = new Map()
   for (const node of nodes) {
-    const row = rowOf(node.id)
-    const auto = row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
+    const row = rowByNodeId.get(node.id) ?? null
+    const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
     info.set(node.id, { at: typeof row?.at === 'string' ? row.at : null, auto, changeId: typeof row?.changeId === 'string' ? row.changeId : null })
     if (typeof node.supersededBy === 'string' && node.supersededBy && auto) hidden.add(node.id)
   }

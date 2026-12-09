@@ -16,6 +16,8 @@ export const ONTOLOGY_SHARED_COPY = Object.freeze({
     fact_note: '사실',
     place_topics: '논의 관측',
     place_sync: '장소 정리',
+    conflict_resolve: '충돌 해결',
+    lint_repair: '구조 정리',
   }),
   reverted: '되돌림',
   revert: '되돌리기',
@@ -63,7 +65,22 @@ export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
     questionsHolds: '저장된 질문과 보류',
     logs: '변경 로그',
     evidence: '근거',
+    lint: '구조 점검',
   }),
+  lintKinds: Object.freeze({
+    missing_ref: '없는 참조',
+    orphan: '이어지지 않음',
+    shared_name: '이름 겹침',
+    self_relation: '자기 연결',
+    duplicate_relation: '중복 연결',
+    parent_cycle: '순환',
+  }),
+  lintRepair: '자동 정리',
+  lintRepairing: '정리 중…',
+  lintRepaired: (n) => `${n}건 정리했습니다.`,
+  lintClean: '구조 이상 없음',
+  lintRepairFailed: '구조를 정리하지 못했습니다. 다시 시도하세요.',
+  searchPlaceholder: '주제 · 사실 · 인용 검색',
   timeSlices: Object.freeze({
     past: '과거',
     present: '현재',
@@ -256,8 +273,25 @@ const searchTokens = (query) => normSearch(query).split(/\s+/).filter(Boolean);
 const matchesTokens = (tokens, fields) => {
   if (!tokens.length) return true;
   const hay = fields.filter(Boolean).map(normSearch).join('\n');
-  return tokens.every((tok) => hay.includes(tok));
+  const hayCompact = hay.replace(/\s+/g, '');
+  return tokens.every((tok) => hay.includes(tok) || (tok.length >= 2 && hayCompact.includes(tok)));
 };
+const NON_MUTATING_AUDIT_KINDS = new Set([
+  'dream_gate',
+  'dream_empty',
+  'dream_rejected',
+  'dream_failed',
+  'dream_timeout',
+]);
+const isReversibleRawLog = (raw) => Boolean(
+  raw
+  && typeof raw === 'object'
+  && !raw.revertedAt
+  && raw.kind !== 'forbid'
+  && !NON_MUTATING_AUDIT_KINDS.has(raw.kind)
+  && raw.redacted !== true
+  && !(Array.isArray(raw.removed) && raw.removed.some((row) => !row?.record)),
+);
 const GENERIC_ROOM_NAMES = new Set(['Codex', 'Claude']);
 const sliceLabel = (v) => ONTOLOGY_MAP_V2_TEXT.timeSlices[v] || ONTOLOGY_MAP_V2_TEXT.timeSlices.unknown;
 const layerOf = (layer, type) => {
@@ -405,18 +439,22 @@ function summarizeLogEntry(entry, index) {
 function mergeEvidence(logEntries, extra = {}) {
   const entries = (Array.isArray(logEntries) ? logEntries : []).slice().sort((a, b) => b.index - a.index);
   const conversationIds = [];
+  const convSeen = new Set();
   const turnIds = [];
+  const turnSeen = new Set();
   const answerIds = [];
+  const ansSeen = new Set();
   const quotes = [];
   const quoteKeys = new Set();
   const messageSnippets = [];
+  const snipSeen = new Set();
   let roomName = null;
   for (const entry of entries) {
-    if (entry.conversationId && !conversationIds.includes(entry.conversationId)) conversationIds.push(entry.conversationId);
+    if (entry.conversationId && !convSeen.has(entry.conversationId)) { convSeen.add(entry.conversationId); conversationIds.push(entry.conversationId); }
     if (!roomName && entry.roomName) roomName = entry.roomName;
-    for (const tid of entry.turnIds) if (!turnIds.includes(tid)) turnIds.push(tid);
-    if (entry.answerId && !answerIds.includes(entry.answerId)) answerIds.push(entry.answerId);
-    if (entry.messageSnippet && !messageSnippets.includes(entry.messageSnippet)) messageSnippets.push(entry.messageSnippet);
+    for (const tid of entry.turnIds) if (!turnSeen.has(tid)) { turnSeen.add(tid); turnIds.push(tid); }
+    if (entry.answerId && !ansSeen.has(entry.answerId)) { ansSeen.add(entry.answerId); answerIds.push(entry.answerId); }
+    if (entry.messageSnippet && !snipSeen.has(entry.messageSnippet)) { snipSeen.add(entry.messageSnippet); messageSnippets.push(entry.messageSnippet); }
     for (const span of entry.evidence) {
       const k = `${span.turnId || ''}\0${span.start ?? ''}\0${span.end ?? ''}\0${span.quote}`;
       if (quoteKeys.has(k)) continue;
@@ -452,8 +490,8 @@ function pushMapList(map, key, value) {
   if (!arr.includes(value)) arr.push(value);
 }
 
-function buildSnapshotParts(snapshot, allOccurrences, nodesById, logsByRef, logsByNode, factsByOccurrence) {
-  const own = allOccurrences.filter((o) => o && o.snapshotId === snapshot.snapshotId);
+function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logsByNode, factsByOccurrence) {
+  const own = Array.isArray(ownOccurrences) ? ownOccurrences : [];
   const byRef = new Map(own.map((o) => [o.refId, o]));
   const childrenByParent = new Map();
   for (const occ of own) {
@@ -513,13 +551,16 @@ function buildSnapshotParts(snapshot, allOccurrences, nodesById, logsByRef, logs
  * buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null })
  * Builds the complete power-user debugging view model from a stored ontology graph.
  */
-export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null, factSplit, resolveRoomName = null, query = '' } = {}) {
+export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = null, factSplit, resolveRoomName = null, query = '', _alreadyFiltered = false } = {}) {
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
   const tokens = searchTokens(query);
-  const prohibited = collectProhibitedRecords(graph);
-  const safeGraph = prohibited.ids.size > 0 || prohibited.hasProhibited === true
-    ? filterProhibitedGraph(graph, prohibited.ids)
-    : graph;
+  let safeGraph = graph;
+  if (_alreadyFiltered !== true) {
+    const prohibited = collectProhibitedRecords(graph);
+    if (prohibited.ids.size > 0 || prohibited.hasProhibited === true) {
+      safeGraph = filterProhibitedGraph(graph, prohibited.ids);
+    }
+  }
   const nodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
   const edges = Array.isArray(safeGraph?.edges) ? safeGraph.edges.filter((e) => e && typeof e === 'object') : [];
   const snapshots = Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots.filter((s) => s && typeof s === 'object') : [];
@@ -529,12 +570,29 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   const nodesById = new Map(nodes.map((n) => [n.id, n]));
   const snapshotsById = new Map(snapshots.map((s) => [s.snapshotId, s]));
   const occurrencesByRef = new Map(occurrences.map((o) => [o.refId, o]));
+  const occurrencesBySnapshot = new Map();
+  for (const occ of occurrences) {
+    if (!occ.snapshotId) continue;
+    let list = occurrencesBySnapshot.get(occ.snapshotId);
+    if (!list) { list = []; occurrencesBySnapshot.set(occ.snapshotId, list); }
+    list.push(occ);
+  }
 
   // 1. Index log entries & rooms
   const logSummaries = rawLog.map((entry, index) => summarizeLogEntry(entry, index));
   const isPlaceObsKind = (kind) => kind === 'place_topics' || kind === 'place_sync';
-  const newestNonRevertedUser = [...logSummaries].reverse().find((item) => !item.reverted && !isPlaceObsKind(item.kind)) || null;
-  const newestNonRevertedPlace = [...logSummaries].reverse().find((item) => !item.reverted && isPlaceObsKind(item.kind)) || null;
+  let newestNonRevertedUser = null;
+  let newestNonRevertedPlace = null;
+  for (let i = rawLog.length - 1; i >= 0; i -= 1) {
+    if (!isReversibleRawLog(rawLog[i])) continue;
+    const summary = logSummaries[i];
+    if (isPlaceObsKind(summary.kind)) {
+      if (!newestNonRevertedPlace) newestNonRevertedPlace = summary;
+    } else if (!newestNonRevertedUser) {
+      newestNonRevertedUser = summary;
+    }
+    if (newestNonRevertedUser && newestNonRevertedPlace) break;
+  }
   const logsByNode = new Map();
   const logsBySnapshot = new Map();
   const logsByRef = new Map();
@@ -681,13 +739,13 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   for (const snap of snapshots) {
     const sid = str(snap.subjectId);
     if (!sid) continue;
-    const rootOcc = occurrencesByRef.get(snap.rootRef) || occurrences.find((o) => o.snapshotId === snap.snapshotId && !o.parentRef) || null;
+    const snapOccs = occurrencesBySnapshot.get(snap.snapshotId) || [];
+    const rootOcc = occurrencesByRef.get(snap.rootRef) || snapOccs.find((o) => !o.parentRef) || null;
     const rootNode = rootOcc ? nodesById.get(rootOcc.conceptId) : nodesById.get(sid);
     const label = str(rootOcc?.label) || str(rootNode?.label) || stripSliceTail(snap.label) || sid;
     const subj = ensureSubject(sid, { label, kind: 'snapshot', layer: layerOf(rootOcc?.layer || rootNode?.layer, rootNode?.type), node: rootNode || null });
     if (rootOcc?.conceptId) rootConceptToSubject.set(rootOcc.conceptId, sid);
-    for (const occ of occurrences) {
-      if (occ.snapshotId !== snap.snapshotId) continue;
+    for (const occ of snapOccs) {
       if (occ.conceptId) pushMapList(occConceptToSubjects, occ.conceptId, sid);
     }
     const snapLogs = [...(logsBySnapshot.get(snap.snapshotId) || []), ...(logsByNode.get(snap.id) || [])];
@@ -841,7 +899,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   for (const snap of snapshots) {
     const subj = subjectsById.get(snap.subjectId);
     if (!subj) continue;
-    const parts = buildSnapshotParts(snap, occurrences, nodesById, logsByRef, logsByNode, factsByOccurrence);
+    const parts = buildSnapshotParts(snap, occurrencesBySnapshot.get(snap.snapshotId) || [], nodesById, logsByRef, logsByNode, factsByOccurrence);
     const snapLogs = [...(logsBySnapshot.get(snap.snapshotId) || []), ...(logsByNode.get(snap.id) || [])];
     const snapNode = nodesById.get(snap.id) || null;
     const slice = TIME_COLUMNS.includes(snap.timeSlice) ? snap.timeSlice : 'present';
@@ -1070,11 +1128,16 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   let outClaims = claims;
   let outQuestionsAndHolds = questionsAndHolds;
   if (tokens.length > 0) {
-    const factMatches = (f, subjLabel = '') => matchesTokens(tokens, [f.displayFact, f.value, f.attribute, f.label, f.occurrenceLabel, f.time, subjLabel, f.id]);
-    const partMatches = (p, subjLabel = '') => matchesTokens(tokens, [p.label, p.conceptId, p.parentLabel, subjLabel, ...(p.facts || []).map((f) => f.displayFact || f.value)]);
-    const snapMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subjLabel, ...(s.parts?.all || []).map((p) => p.label)]);
-    const thoughtMatches = (t, subjLabel = '') => matchesTokens(tokens, [t.statement, t.topic, t.kindLabel, t.facetLabel, subjLabel]);
-    const sourceMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.statement, s.source, s.topic, subjLabel]);
+    const evFields = (ev) => [
+      ev?.roomName,
+      ...(Array.isArray(ev?.quotes) ? ev.quotes.map((q) => q?.quote) : []),
+      ...(Array.isArray(ev?.messageSnippets) ? ev.messageSnippets : []),
+    ];
+    const factMatches = (f, subjLabel = '') => matchesTokens(tokens, [f.displayFact, f.value, f.attribute, f.label, f.occurrenceLabel, f.time, subjLabel, f.id, ...evFields(f.evidence)]);
+    const partMatches = (p, subjLabel = '') => matchesTokens(tokens, [p.label, p.conceptId, p.parentLabel, subjLabel, ...(p.facts || []).map((f) => f.displayFact || f.value), ...evFields(p.evidence)]);
+    const snapMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subjLabel, ...(s.parts?.all || []).map((p) => p.label), ...evFields(s.evidence)]);
+    const thoughtMatches = (t, subjLabel = '') => matchesTokens(tokens, [t.statement, t.topic, t.kindLabel, t.facetLabel, subjLabel, ...evFields(t.evidence)]);
+    const sourceMatches = (s, subjLabel = '') => matchesTokens(tokens, [s.statement, s.source, s.topic, subjLabel, ...evFields(s.evidence)]);
     const claimMatches = (c) => matchesTokens(tokens, [c.title, c.text, c.context, c.kindLabel]);
     const qhMatches = (q) => matchesTokens(tokens, [q.reason, q.about, q.kindLabel]);
 
@@ -1089,7 +1152,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       for (const slice of [...TIME_COLUMNS, 'possible']) {
         const col = subj.timeColumns[slice];
         const colSnaps = (col.snapshots || []).filter((s) => snapMatches(s, subj.label)).map((s) => {
-          const snapSelf = matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subj.label]);
+          const snapSelf = matchesTokens(tokens, [s.label, s.planText, s.plannedTime, s.pastTime, subj.label, ...evFields(s.evidence)]);
           if (snapSelf) return s;
           return {
             ...s,
@@ -1127,7 +1190,11 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     }
     const matchedSubjectIds = new Set(filteredSubjects.map((s) => s.id));
     outSubjects = filteredSubjects;
-    outFacts = allFacts.filter((f) => (f.subjectId && matchedSubjectIds.has(f.subjectId) && matchesTokens(tokens, [subjectsById.get(f.subjectId)?.label])) || factMatches(f, f.subjectId ? subjectsById.get(f.subjectId)?.label : ''));
+    outFacts = allFacts.filter((f) => {
+      const subjObj = f.subjectId ? subjectsById.get(f.subjectId) : null;
+      return (f.subjectId && matchedSubjectIds.has(f.subjectId) && matchesTokens(tokens, [subjObj?.label, subjObj?.id, subjObj?.kindLabel]))
+        || factMatches(f, subjObj?.label || '');
+    });
     outSourceStatements = sourceStatements.filter((s) => sourceMatches(s));
     outThoughts = thoughts.filter((t) => thoughtMatches(t, t.subjectId ? subjectsById.get(t.subjectId)?.label : ''));
     outClaims = claims.filter(claimMatches);
@@ -1182,6 +1249,31 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     register(l, { title: `${l.kindLabel}${l.reason ? ` · ${l.reason}` : l.about ? ` · ${l.about}` : ''}`, subtitle: [l.changeId, l.at].filter(Boolean).join(' · '), kind: 'log' });
   }
 
+  const rawLint = Array.isArray(safeGraph?.lint) ? safeGraph.lint : (Array.isArray(safeGraph?.lint?.findings) ? safeGraph.lint.findings : []);
+  const lintFindings = rawLint
+    .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind])
+    .map((item) => {
+      const subjectNode = nodesById.get(item.subject) || null;
+      const subjectLabel = str(subjectNode?.label) || str(item.subject) || ONTOLOGY_MAP_V2_TEXT.evidenceFields.unnamed;
+      const refLabels = (Array.isArray(item.refs) ? item.refs : [])
+        .filter((ref) => ref && ref !== item.subject)
+        .map((ref) => str(nodesById.get(ref)?.label) || str(ref));
+      const targetSubjectId = subjectsById.has(item.subject)
+        ? item.subject
+        : (rootConceptToSubject.get(item.subject) || occConceptToSubjects.get(item.subject)?.[0] || null);
+      return {
+        id: item.id,
+        kind: item.kind,
+        kindLabel: ONTOLOGY_MAP_V2_TEXT.lintKinds[item.kind],
+        subject: str(item.subject),
+        subjectLabel,
+        text: [subjectLabel, ...refLabels].filter(Boolean).join(' · '),
+        targetSubjectId,
+        repairable: item.kind === 'duplicate_relation' || item.kind === 'self_relation',
+      };
+    });
+  const repairableLintCount = lintFindings.filter((item) => item.repairable).length;
+
   return {
     activeRoom,
     selectedSubjectId,
@@ -1193,6 +1285,8 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     claims: outClaims,
     questionsAndHolds: outQuestionsAndHolds,
     logs: filteredLogs,
+    lintFindings,
+    repairableLintCount,
     counts: {
       concepts: nodes.length,
       subjects: outSubjects.length,
@@ -1204,6 +1298,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       questionsHolds: outQuestionsAndHolds.length,
       totalLogs: activeLogCount,
       filteredLogs: activeFilteredLogCount,
+      lintFindings: lintFindings.length,
     },
     itemsByKey,
   };
@@ -1246,6 +1341,28 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   sourceMeta: (when, room) => [when, room].filter(Boolean).join(' · '),
   quotedBy: (who) => `${who}의 말`,
   originalQuoteLabel: '원래 한 말',
+  searchPlaceholder: '기억 검색',
+  searchAriaLabel: '기억 검색',
+  emptySearch: (q) => `'${q}'에 해당하는 기억이 없습니다.`,
+  clearSearch: '검색 초기화',
+  searchSummary: (topics, items) => `주제 ${topics}개 · 기억 ${items}건`,
+  filterAll: '전체',
+  filterConflicts: (n) => `충돌 ${n}`,
+  hideSuperseded: '옛 값 숨기기',
+  showSuperseded: (n) => `옛 값 보기 (${n})`,
+  filterEmpty: '해당 조건의 기억이 없습니다.',
+  clearFilter: '필터 해제',
+  refresh: '새로고침',
+  refreshing: '불러오는 중…',
+  recentChanges: (n) => `최근 변경 ${n}`,
+  recentChangesTitle: '최근 변경 기록',
+  recentChangesEmpty: '아직 변경 기록이 없습니다.',
+  revertChange: ONTOLOGY_SHARED_COPY.revert,
+  revertingChange: ONTOLOGY_SHARED_COPY.reverting,
+  revertedMark: ONTOLOGY_SHARED_COPY.reverted,
+  revertFailed: '되돌리지 못했습니다. 다시 시도해 주세요.',
+  conflictBadge: (n) => `충돌 ${n}`,
+  headerLensHuman: '과거 · 현재 · 미래',
 });
 
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -1486,29 +1603,49 @@ export function buildOntologyHumanModel(graph, {
   layoutWidth = null,
   factSplit,
   query = '',
+  filter = 'all',
+  hideSuperseded = false,
+  _precomputedWorld = null,
+  _alreadyFiltered = false,
 } = {}) {
   const T = ONTOLOGY_HUMAN_MAP_TEXT;
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
-  const world = buildOntologyWorldModel(graph, {
-    roomId: 'all',
-    subjectId: null,
-    ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
-    ...(resolveRoomName ? { resolveRoomName } : {}),
-    ...(query ? { query } : {}),
-  });
+  const world = (_precomputedWorld && !query)
+    ? _precomputedWorld
+    : buildOntologyWorldModel(graph, {
+      roomId: 'all',
+      subjectId: null,
+      ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
+      ...(resolveRoomName ? { resolveRoomName } : {}),
+      ...(query ? { query } : {}),
+      ...(_alreadyFiltered === true ? { _alreadyFiltered: true } : {}),
+    });
   const provOpts = { resolveRoomName, nowMs };
+  const canRevertIds = new Set(world.logs.filter((l) => l.canRevert).map((l) => l.changeId));
+  const revertIdForEvidence = (ev) => {
+    const entries = Array.isArray(ev?.logEntries) ? ev.logEntries : [];
+    const hit = entries.find((e) => e && !e.reverted && canRevertIds.has(e.changeId));
+    return hit ? hit.changeId : null;
+  };
+  const conflictCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0).length : 0);
+  const totalConflictCount = world.subjects.reduce((acc, s) => acc + conflictCountOfSubject(s), 0);
+  const activeFilter = filter === 'conflicts' ? 'conflicts' : 'all';
+  const eligibleSubjects = activeFilter === 'conflicts'
+    ? world.subjects.filter((s) => conflictCountOfSubject(s) > 0)
+    : world.subjects;
 
   const focusedHit = findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId });
-  const resolvedSubjectId = (focusedHit.subjectId && world.subjects.some((s) => s.id === focusedHit.subjectId))
+  const resolvedSubjectId = (focusedHit.subjectId && eligibleSubjects.some((s) => s.id === focusedHit.subjectId))
     ? focusedHit.subjectId
-    : (subjectId && world.subjects.some((s) => s.id === subjectId))
+    : (subjectId && eligibleSubjects.some((s) => s.id === subjectId))
       ? subjectId
-      : (world.subjects[0]?.id || null);
+      : (eligibleSubjects[0]?.id || null);
 
-  const topics = world.subjects.map((subj) => ({
+  const topics = eligibleSubjects.map((subj) => ({
     id: subj.id,
     label: sanitizeHumanLabel(subj.label),
     active: subj.id === resolvedSubjectId,
+    conflictCount: conflictCountOfSubject(subj),
   }));
 
   const itemsByKey = new Map();
@@ -1516,8 +1653,10 @@ export function buildOntologyHumanModel(graph, {
     if (itemKey) itemsByKey.set(itemKey, { itemKey, ...meta });
   };
 
-  const subj = resolvedSubjectId ? world.subjects.find((s) => s.id === resolvedSubjectId) || null : null;
+  const subj = resolvedSubjectId ? eligibleSubjects.find((s) => s.id === resolvedSubjectId) || null : null;
   let focusedTopic = null;
+  let supersededCount = 0;
+  let hiddenSupersededCount = 0;
 
   if (subj) {
     const subjLabel = sanitizeHumanLabel(subj.label);
@@ -1543,8 +1682,10 @@ export function buildOntologyHumanModel(graph, {
           if (fallbackQuote && fallbackQuote !== title) provenance = { ...provenance, quotes: [fallbackQuote] };
         }
         const hasSplitFact = Boolean(splitFactActive && provenance.quotes.some((q) => q !== title));
+        const revertChangeId = revertIdForEvidence(fact.evidence);
         const entry = {
           itemKey: fact.itemKey,
+          factId: fact.id,
           kind: 'fact',
           title,
           note: notes.join(' · '),
@@ -1552,10 +1693,11 @@ export function buildOntologyHumanModel(graph, {
           contradicts: Boolean(fact.contradicts?.length),
           parts: [],
           provenance,
+          ...(revertChangeId ? { revertChangeId } : {}),
           ...(hasSplitFact ? { hasSplitFact: true } : {}),
         };
         entries.push(entry);
-        register(fact.itemKey, { title, sliceLabel: sliceName, provenance, ...(hasSplitFact ? { hasSplitFact: true } : {}) });
+        register(fact.itemKey, { title, factId: fact.id, sliceLabel: sliceName, provenance, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
       }
 
       // 2. Snapshots & parts (clean composition without nested boxes)
@@ -1678,16 +1820,52 @@ export function buildOntologyHumanModel(graph, {
       register(st.itemKey, { title, sliceLabel: note, provenance });
     }
 
+    for (const sl of slices) {
+      for (const e of sl.entries) if (e.superseded) supersededCount += 1;
+      if (activeFilter === 'conflicts') {
+        sl.entries = sl.entries.filter((e) => e.contradicts === true);
+      }
+      if (hideSuperseded === true) {
+        const beforeLen = sl.entries.length;
+        sl.entries = sl.entries.filter((e) => !e.superseded);
+        hiddenSupersededCount += beforeLen - sl.entries.length;
+      }
+    }
+
     focusedTopic = {
       id: subj.id,
       itemKey: subj.itemKey,
       label: subjLabel,
       slices,
-      extras,
-      isEmpty: slices.every((s) => s.entries.length === 0) && extras.length === 0,
+      extras: activeFilter === 'conflicts' ? [] : extras,
+      isEmpty: slices.every((s) => s.entries.length === 0) && (activeFilter === 'conflicts' || extras.length === 0),
     };
   }
 
+  const recentChanges = world.logs
+    .filter((l) => l.kind !== 'place_topics' && l.kind !== 'place_sync' && !NON_MUTATING_AUDIT_KINDS.has(l.kind) && l.kind !== 'seed_import')
+    .slice(0, 8)
+    .map((l) => {
+      const hit = findSubjectAndItemForFocus(world, { pendingChangeId: l.changeId });
+      const subjMatch = hit.subjectId ? world.subjects.find((s) => s.id === hit.subjectId) : null;
+      const snippet = sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || '', '');
+      const subjName = subjMatch ? sanitizeHumanLabel(subjMatch.label, '') : '';
+      const summary = [subjName, snippet].filter(Boolean).join(' · ') || l.kindLabel;
+      return {
+        changeId: l.changeId,
+        kind: l.kind,
+        kindLabel: l.kindLabel,
+        summary,
+        whenLabel: formatHumanTime(l.at, nowMs),
+        roomLabel: l.conversationId ? resolveHumanRoomLabel(l.roomName, l.conversationId, resolveRoomName) : '',
+        reverted: l.reverted,
+        canRevert: l.canRevert,
+        subjectId: hit.subjectId || null,
+        itemKey: hit.itemKey || null,
+      };
+    });
+
+  const matchedItemCount = eligibleSubjects.reduce((acc, s) => acc + s.facts.length + s.snapshots.length + s.thoughts.length, 0);
   const candidateKey = focusedHit.itemKey || selectedKey || null;
   const resolvedSelectedKey = candidateKey && itemsByKey.has(candidateKey) ? candidateKey : null;
   const layout = (Number.isFinite(layoutWidth) && layoutWidth > 0 && layoutWidth <= ONTOLOGY_HUMAN_NARROW_MAX_WIDTH)
@@ -1702,6 +1880,14 @@ export function buildOntologyHumanModel(graph, {
     selectedProvenance: resolvedSelectedKey ? itemsByKey.get(resolvedSelectedKey) : null,
     itemsByKey,
     isEmpty: !focusedTopic,
+    query: str(query),
+    activeFilter,
+    hideSuperseded: hideSuperseded === true,
+    totalConflictCount,
+    supersededCount,
+    hiddenSupersededCount,
+    matchedItemCount,
+    recentChanges,
   };
 }
 
@@ -1755,6 +1941,18 @@ export const ONTOLOGY_WORLD_LOOP_COPY = Object.freeze({
     : factText
       ? `이 기억("${factText}")은 앞으로 기억하지 마.`
       : '이 내용은 앞으로 기억하지 마.'),
+  resolveKeepThis: '이 값으로 확정',
+  resolvingConflict: '확정 중…',
+  resolvedConflict: '이 값으로 확정했습니다.',
+  resolveConflictFailed: '충돌을 해결하지 못했습니다. 다시 시도해 주세요.',
+  forbidDirect: '지금 지우기',
+  forbidConfirm: '정말 지우기',
+  forbidCancel: '취소',
+  forbidding: '지우는 중…',
+  forbidFailed: '지우지 못했습니다. 다시 시도해 주세요.',
+  conflictPeersHeading: '충돌하는 기록',
+  olderVersionsHeading: '이전 값 기록',
+  peerInspectHint: '눌러서 이 기록 보기',
 });
 
 const WORLD_LOOP_ONTOLOGY_PREFIX = 'ontology:';
@@ -1880,7 +2078,7 @@ function collectTransitiveProhibitedIds(graph, initialProhibitedIds = null) {
     prevSize = blocked.size;
     for (const n of rawNodes) {
       if (!n || typeof n !== 'object') continue;
-      if (isProhibitedMemoryNode(n) || hasBlocked(n.id, n.subjectId, n.aboutConceptId, n.partId, n.targetId, n.snapshotId)) {
+      if (isProhibitedMemoryNode(n) || hasBlocked(n.id, n.subjectId, n.about, n.aboutConceptId, n.partId, n.targetId, n.snapshotId)) {
         addBlocked(n.id);
       }
     }
@@ -1908,7 +2106,7 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
   const nodes = [];
   for (const n of rawNodes) {
     if (!n || typeof n !== 'object') continue;
-    if (isProhibitedMemoryNode(n) || hasBlocked(n.id, n.subjectId, n.aboutConceptId, n.partId, n.targetId, n.snapshotId)) {
+    if (isProhibitedMemoryNode(n) || hasBlocked(n.id, n.subjectId, n.about, n.aboutConceptId, n.partId, n.targetId, n.snapshotId)) {
       continue;
     }
     nodes.push(str(n.supersededBy) && hasBlocked(n.supersededBy) ? { ...n, supersededBy: null } : n);
@@ -2566,11 +2764,15 @@ export function buildOntologyWorldLoopModel(graph, {
   layoutWidth = null,
   factSplit,
   query = '',
+  filter = 'all',
+  hideSuperseded = false,
 } = {}) {
   const C = ONTOLOGY_WORLD_LOOP_COPY;
   const H = ONTOLOGY_HUMAN_MAP_TEXT;
   const prohibited = collectProhibitedRecords(graph);
-  const safeGraph = filterProhibitedGraph(graph, prohibited.ids);
+  const safeGraph = prohibited.ids.size > 0 || prohibited.hasProhibited === true
+    ? filterProhibitedGraph(graph, prohibited.ids)
+    : graph;
   const factSplitOn = factSplit === undefined ? safeGraph?.factSplit === true : factSplit === true;
   const deletedSources = collectDeletedSourceIds(safeGraph);
 
@@ -2590,7 +2792,13 @@ export function buildOntologyWorldLoopModel(graph, {
     if (str(entry.subjectId)) pushMapList(rawLogsByNode, str(entry.subjectId), entry);
   }
 
-  const world = buildOntologyWorldModel(safeGraph, { roomId: 'all', subjectId: null, ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}) });
+  const world = buildOntologyWorldModel(safeGraph, {
+    roomId: 'all',
+    subjectId: null,
+    ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
+    ...(resolveRoomName ? { resolveRoomName } : {}),
+    _alreadyFiltered: true,
+  });
   const usedHit = findSubjectAndItemsForUsedMemory(world, {
     pendingFactIds,
     pendingSnapshotIds,
@@ -2602,6 +2810,8 @@ export function buildOntologyWorldLoopModel(graph, {
   const effectiveSubjectId = usedHit.subjectId || subjectId;
   const effectiveSelectedKey = usedHit.itemKey || selectedKey;
 
+  const activeFilter = filter === 'conflicts' ? 'conflicts' : 'all';
+  // Pass filter:'all' to base so protected_conflict facts are also decorated before conflict filtering
   const base = buildOntologyHumanModel(safeGraph, {
     subjectId: effectiveSubjectId,
     selectedKey: effectiveSelectedKey,
@@ -2613,6 +2823,10 @@ export function buildOntologyWorldLoopModel(graph, {
     layoutWidth,
     ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
     ...(query ? { query } : {}),
+    filter: 'all',
+    hideSuperseded: false,
+    _precomputedWorld: query ? null : world,
+    _alreadyFiltered: true,
   });
 
   const highlightedSet = new Set(usedHit.highlightedKeys);
@@ -2792,6 +3006,7 @@ export function buildOntologyWorldLoopModel(graph, {
           entry.talkActions = talkActions;
           const reg = base.itemsByKey.get(entry.itemKey);
           if (reg) {
+            reg.factId = entry.factId;
             reg.provenance = provenance;
             reg.humanProtected = humanProtected;
             reg.protectedLabel = entry.protectedLabel;
@@ -2885,8 +3100,72 @@ export function buildOntologyWorldLoopModel(graph, {
     }
   }
 
+  // Recompute conflict counts including protected_conflict across all visible topics, and apply activeFilter / hideSuperseded
+  const countProtectedAndContradicts = (subj) => {
+    if (!subj || !Array.isArray(subj.facts)) return 0;
+    const protMap = new Map();
+    const agentMap = new Map();
+    for (const f of subj.facts) {
+      const rn = rawNodesById.get(f.id) || null;
+      const rl = rawLogsByNode.get(f.id) || [];
+      protMap.set(f.id, isHumanProtectedFact(rn, rl));
+      agentMap.set(f.id, isAgentInferredFact(rn, rl));
+    }
+    const conflicted = new Set();
+    for (const f of subj.facts) {
+      if (Array.isArray(f.contradicts) && f.contradicts.length) conflicted.add(f.id);
+      if (f.supersededBy && protMap.get(f.id) === true && agentMap.get(f.supersededBy) === true) {
+        conflicted.add(f.id);
+        conflicted.add(f.supersededBy);
+      }
+    }
+    return conflicted.size;
+  };
+  const worldById = new Map(world.subjects.map((s) => [s.id, s]));
+  let totalConflictCount = 0;
+  for (const topic of base.topics) {
+    topic.conflictCount = countProtectedAndContradicts(worldById.get(topic.id));
+    totalConflictCount += topic.conflictCount;
+  }
+  let outTopics = base.topics;
+  let outFocusedTopic = base.focusedTopic;
+  let outSupersededCount = 0;
+  let outHiddenSupersededCount = 0;
+  if (outFocusedTopic) {
+    for (const sl of outFocusedTopic.slices) {
+      for (const entry of sl.entries) if (entry.superseded) outSupersededCount += 1;
+      if (activeFilter === 'conflicts') {
+        sl.entries = sl.entries.filter((entry) => entry.conflictKind === 'contradicts' || entry.conflictKind === 'protected_conflict');
+      }
+      if (hideSuperseded === true) {
+        const beforeLen = sl.entries.length;
+        sl.entries = sl.entries.filter((entry) => !entry.superseded);
+        outHiddenSupersededCount += beforeLen - sl.entries.length;
+      }
+    }
+    if (activeFilter === 'conflicts') {
+      outFocusedTopic = {
+        ...outFocusedTopic,
+        extras: [],
+        isEmpty: outFocusedTopic.slices.every((s) => s.entries.length === 0),
+      };
+    }
+  }
+  if (activeFilter === 'conflicts') {
+    outTopics = base.topics.filter((t) => t.conflictCount > 0);
+    if (!outTopics.length) outFocusedTopic = null;
+  }
+
   return {
     ...base,
+    topics: outTopics,
+    focusedTopic: outFocusedTopic,
+    isEmpty: !outFocusedTopic,
+    activeFilter,
+    hideSuperseded: hideSuperseded === true,
+    totalConflictCount,
+    supersededCount: outSupersededCount,
+    hiddenSupersededCount: outHiddenSupersededCount,
     worldLoop: true,
     highlightedKeys: [...highlightedSet],
     usedMemories: usedHit.usedMemories,
