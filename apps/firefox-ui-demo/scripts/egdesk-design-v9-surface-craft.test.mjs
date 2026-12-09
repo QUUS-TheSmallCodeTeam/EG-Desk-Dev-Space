@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -418,6 +418,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         </div>
         <div id="egd-focus-split-divider" class="egd-focus-split-divider" role="separator"></div>
         <button id="egd-focus-split-toggle" type="button" class="egd-focus-split-toggle" aria-pressed="true">분할 닫기</button>
+        <button id="egd-focus-split-swap" type="button" class="egd-focus-split-swap">좌우 전환</button>
         <div id="egd-focus-split-menu" class="egd-focus-split-menu" role="menu"></div>
         <div id="onto-human-card" class="egd-canvas-card egd-ontology-card">
           <div id="onto-human-root" class="egd-ontology-human" data-compact="true" data-provenance-open="true">
@@ -520,6 +521,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <section class="egd-vbrief-block" data-brief-block-type="actions">
               <div class="egd-vbrief-actions-grid">
                 <button id="vb-action-btn" type="button" class="egd-vbrief-action-btn" data-action-type="open-file" data-tone="primary"><span class="egd-vbrief-action-kind">파일</span><span class="egd-vbrief-action-body"><span class="egd-vbrief-action-label">열기</span></span><span class="egd-vbrief-action-arrow">↗</span></button>
+                <button id="vb-action-split" type="button" class="egd-vbrief-action-btn" data-action-type="focus-split"><span id="vb-action-split-kind" class="egd-vbrief-action-kind">분할</span><span class="egd-vbrief-action-body"><span class="egd-vbrief-action-label">나란히 보기</span></span><span class="egd-vbrief-action-arrow">↗</span></button>
               </div>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="checklist">
@@ -994,6 +996,20 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoQaSubmitBg: cs('#onto-qa-submit').backgroundColor,
       ontoQaSubmitColor: cs('#onto-qa-submit').color,
       ontoRelCountNumeric: cs('#onto-rel-count').fontVariantNumeric,
+      vbSplitKindBg: cs('#vb-action-split-kind').backgroundColor,
+      vbSplitKindColor: cs('#vb-action-split-kind').color,
+      splitSwapOutside: cs('#egd-focus-split-swap').display,
+      splitSwapLeftDock: (() => {
+        document.documentElement.classList.add('egd-card-focus-active', 'egd-card-focus-split', 'egd-side-dock-open', 'egd-side-dock-left');
+        const res = {
+          display: cs('#egd-focus-split-swap').display,
+          right: cs('#egd-focus-split-swap').right,
+          bg: cs('#egd-focus-split-swap').backgroundColor,
+          color: cs('#egd-focus-split-swap').color,
+        };
+        document.documentElement.classList.remove('egd-card-focus-split', 'egd-side-dock-open', 'egd-side-dock-left');
+        return res;
+      })(),
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -1096,4 +1112,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(Number(hcDark.ontoQaZIndex) >= 2147483500, `Ontology Quick-Add modal z-index sits above canvas chrome (got ${hcDark.ontoQaZIndex})`);
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoQaSubmitColor), parseGeckoRgb(hcDark.ontoQaSubmitBg)) >= 4.5, 'HC dark Ontology Quick-Add submit button contrast >= 4.5');
   assert.match(hcDark.ontoRelCountNumeric, /tabular-nums/, 'Ontology related-subject count uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbSplitKindColor), parseGeckoRgb(hcDark.vbSplitKindBg)) >= 4.5, 'HC dark Visual Brief focus-split kind badge contrast >= 4.5');
+  assert.equal(hcDark.splitSwapOutside, 'none', 'Focus Split swap pill hides automatically when split is inactive');
+  assert.equal(hcDark.splitSwapLeftDock.display, 'flex', 'Focus Split swap pill shows when split is active');
+  assert.equal(hcDark.splitSwapLeftDock.right, '532px', 'Left Side-Dock keeps Focus Split swap pill unshifted on the right');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.splitSwapLeftDock.color), parseGeckoRgb(hcDark.splitSwapLeftDock.bg)) >= 4.5, 'HC dark Focus Split swap pill contrast >= 4.5');
 });

@@ -28433,6 +28433,103 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-PHASE8CRAFT-END */
 
+/* EGD-DESIGN-V9-PHASE9CRAFT-BEGIN */
+/* Phase 9 Craft: Visual Brief v4.1 focus-split workbench action card, Focus Split swap pill
+   (#egd-focus-split-swap) with automatic split-active visibility guard, Left Side-Dock + Focus
+   Split alignment, and 1024x768 compact Focus pill fit with zero !important, zero raw colors,
+   reduced-motion gating, and Light/Dark/High-Contrast AA parity. */
+:root.egd-design-virtual button.egd-vbrief-action-btn[data-action-type="focus-split"] {
+  border-color: color-mix(in srgb, var(--egd-primary) 46%, var(--egdv-edge));
+  background: color-mix(in srgb, var(--egd-primary) 8%, var(--egdv-well));
+}
+:root.egd-design-virtual button.egd-vbrief-action-btn[data-action-type="focus-split"]:hover {
+  border-color: var(--egd-primary);
+  background: var(--egd-primary-container);
+}
+:root.egd-design-virtual button.egd-vbrief-action-btn[data-action-type="focus-split"] .egd-vbrief-action-kind {
+  background: var(--egd-primary);
+  color: var(--egd-on-primary);
+}
+:root.egd-design-virtual #egd-focus-split-swap {
+  position: fixed;
+  top: auto;
+  left: auto;
+  right: 532px;
+  bottom: 14px;
+  z-index: 100125;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--egdv-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+  font: 600 12px/1 var(--egd-font);
+  cursor: pointer;
+}
+:root.egd-design-virtual #egd-focus-split-swap[hidden],
+:root.egd-design-virtual:not(.egd-card-focus-active) #egd-focus-split-swap,
+:root.egd-design-virtual:not(.egd-card-focus-split) #egd-focus-split-swap,
+:root.egd-design-virtual.egd-initial-browser-focus #egd-focus-split-swap {
+  display: none;
+}
+:root.egd-design-virtual #egd-focus-split-swap:hover {
+  border-color: var(--egd-primary);
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-focus-split-swap:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-focus-split-swap {
+  right: calc(532px + clamp(320px, var(--egd-side-dock-width, 420px), 50vw));
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-focus-split-toggle {
+  right: 432px;
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-focus-split-swap {
+  right: 532px;
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-focus-split-menu {
+  right: 18px;
+}
+@media (max-width: 1120px) {
+  :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed) :is(#egd-focus-view-exit, #egd-focus-side-dock-toggle, #egd-focus-switcher-btn, #egd-focus-split-toggle, #egd-focus-split-swap) {
+    padding: 0 9px;
+    font-size: 11px;
+  }
+  :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed) #egd-focus-switcher-btn {
+    max-width: 132px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-focus-split-swap {
+    transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), right var(--egdv-dur-fast) var(--egdv-ease);
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-focus-split-swap,
+  :root.egd-design-virtual button.egd-vbrief-action-btn[data-action-type="focus-split"] {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual button.egd-vbrief-action-btn[data-action-type="focus-split"] .egd-vbrief-action-kind {
+    border: 1px solid var(--egd-primary);
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+  }
+  :root.egd-design-virtual #egd-focus-split-divider::before {
+    background: var(--egd-outline);
+  }
+}
+/* EGD-DESIGN-V9-PHASE9CRAFT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
