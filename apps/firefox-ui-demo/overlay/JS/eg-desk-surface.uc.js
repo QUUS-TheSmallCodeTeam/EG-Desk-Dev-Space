@@ -81,6 +81,20 @@
   const MaximizeHud = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMaximizeHud.sys.mjs');
   const SideDock = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSideDock.sys.mjs');
   const FocusStage = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusStage.sys.mjs');
+  let DragSnap = null;
+  try { DragSnap = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDragSnap.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.dragSnap', error); }
+  let EdgePan = null;
+  try { EdgePan = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskEdgePan.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.edgePan', error); }
+  let CardMinimize = null;
+  try { CardMinimize = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskCardMinimize.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.cardMinimize', error); }
+  let ZoomOutControls = null;
+  try { ZoomOutControls = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskZoomTileRailCraft.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.zoomOutControls', error); }
+  let EntityFrames = null;
+  try { EntityFrames = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskEntityFrames.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.entityFrames', error); }
+  let AgentCameraFollow = null;
+  try { AgentCameraFollow = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentCameraFollow.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.agentCameraFollow', error); }
+  let PreziTour = null;
+  try { PreziTour = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPreziTour.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.preziTour', error); }
   let visualBriefHostModule = null;
   const VisualBriefHost = new Proxy({}, { get: (_, key) => (visualBriefHostModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualBriefHost.sys.mjs'))[key] });
   const AccountSettingsView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAccountSettingsView.sys.mjs');
@@ -417,22 +431,40 @@
   // its bubble, outside it, as an answer's name sits.
   // A44: a run waiting on 대표님 adds `ask` — what it asks in one line and the
   // button that goes to answer it (the decision itself stays in the record).
-  function codexAgentWorkingRow(working, { runId = '', conversationId = '', name = 'Codex', avatar = null, showName = false, onOpen, workScreen = null, ask = null, onAnswer } = {}) {
+  function codexAgentWorkingRow(working, { runId = '', conversationId = '', name = 'Codex', avatar = null, showName = false, onOpen, onFollow = null, following = false, workScreen = null, ask = null, onAnswer } = {}) {
     const face = codexMessageAvatarFace(avatar, name);
     const focusId = conversationId ? ChatState.displayRunKey({ conversationId, runId }) : runId;
+    const followWired = typeof onFollow === 'function';
+    const bubbleTitle = followWired
+      ? (following
+        ? (typeof AgentCameraFollow !== 'undefined' && AgentCameraFollow?.AGENT_FOLLOW_COPY?.bubbleFollowingTitle || '에이전트 따라보는 중 · 클릭해서 멈추기')
+        : (typeof AgentCameraFollow !== 'undefined' && AgentCameraFollow?.AGENT_FOLLOW_COPY?.bubbleFollowTitle || '에이전트 작업 실시간 따라보기'))
+      : '활동 기록 열기';
+    const bubbleData = { testid: 'chat-agent-working-open', focusKey: `agent-working-${focusId}` };
+    if (followWired) {
+      bubbleData.agentFollowing = following ? 'true' : 'false';
+      if (runId) bubbleData.runId = runId;
+    }
     return el('div', { class: 'egd-codex-working-row', data: { testid: 'chat-agent-working', runId, conversationId, state: working.state } },
       el('span', { class: `egd-codex-message-avatar${face.toneClass}`, 'aria-hidden': 'true' },
         face.photo ? el('img', { class: 'egd-profile-avatar-image', src: face.photo, alt: '', draggable: 'false' }) : face.text),
       el('div', { class: 'egd-codex-working-stack' },
         showName ? el('div', { class: 'egd-codex-message-role egd-codex-working-name', data: { testid: 'chat-agent-working-name' } }, name) : null,
         el('button', {
-          class: 'egd-codex-working-bubble', type: 'button', title: '활동 기록 열기',
-          'aria-label': `${name} · ${working.text} · 활동 기록 열기`,
-          data: { testid: 'chat-agent-working-open', focusKey: `agent-working-${focusId}` },
-          onclick: (ev) => { ev.stopPropagation(); onOpen?.(); },
+          class: 'egd-codex-working-bubble', type: 'button', title: bubbleTitle,
+          'aria-label': followWired ? `${name} · ${working.text} · ${bubbleTitle}` : `${name} · ${working.text} · 활동 기록 열기`,
+          'aria-pressed': followWired ? (following ? 'true' : 'false') : null,
+          data: bubbleData,
+          onclick: (ev) => { ev.stopPropagation(); (followWired ? onFollow : onOpen)?.(); },
         },
         el('span', { class: 'egd-codex-typing-dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span')),
         el('span', { class: 'egd-codex-working-text' }, working.text)),
+        followWired && typeof onOpen === 'function' ? el('button', {
+          class: 'egd-codex-working-activity-btn', type: 'button', title: '활동 기록 열기',
+          'aria-label': `${name} · 활동 보기`,
+          data: { testid: 'chat-agent-working-activity', focusKey: `agent-working-activity-${focusId}` },
+          onclick: (ev) => { ev.stopPropagation(); onOpen?.(); },
+        }, '활동 보기') : null,
         ask ? el('div', { class: 'egd-codex-working-ask', data: { testid: 'chat-agent-working-ask', kind: ask.kind } },
           el('span', { class: 'egd-codex-working-ask-text' }, ask.detail),
           ask.moreText ? el('span', { class: 'egd-codex-working-ask-more' }, ask.moreText) : null,
@@ -9228,6 +9260,7 @@
     openUnifiedDebugDrawer: opts => (typeof openUnifiedDebugDrawer === 'function' ? openUnifiedDebugDrawer(opts) : false), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     closeUnifiedDebugDrawer: opts => (typeof closeUnifiedDebugDrawer === 'function' ? closeUnifiedDebugDrawer(opts) : false), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     syncCalmEmptyStates: scope => { if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(scope); }, // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+    promoteEntityFrame: detail => (typeof promoteEntityFrameFromDetail === 'function' ? promoteEntityFrameFromDetail(detail) : null),
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
@@ -31525,6 +31558,11 @@
               avatar: workingRun.authorAvatar || roomProfile?.avatar || null, showName: !!currentWorkingRow?.showName,
               // The record opens on this run's head (CHAT-07 activity record, AGENT-05).
               onOpen: () => codexBridge.openActivity(activeThread.id, { conversationId: workingRun.conversationId, runId: workingRun.runId }),
+              onFollow: typeof toggleAgentCameraFollow === 'function'
+                ? () => toggleAgentCameraFollow({ agentName: workingRun.authorName || roomProfile?.name || 'Codex', runId: workingRun.runId || '', label: working.text })
+                : null,
+              following: state.agentCameraFollow?.isFollowing?.() === true
+                && (!state.agentCameraFollow?.getState?.()?.session?.runId || !workingRun.runId || state.agentCameraFollow?.getState?.()?.session?.runId === workingRun.runId),
               workScreen: typeof codexRunWorkScreenButton === 'function' ? codexRunWorkScreenButton(workingRun, { testid: 'chat-agent-work-screen' }) : null,
               ...workingAskProps(working, workingRun),
             }));
@@ -31534,6 +31572,11 @@
             messages.appendChild(codexAgentWorkingRow(row, {
               conversationId: row.conversationId, runId: row.runId, name: row.name, avatar: row.avatar, showName: row.showName,
               onOpen: () => codexBridge.openActivity(activeThread.id, { conversationId: row.conversationId, runId: row.runId }),
+              onFollow: typeof toggleAgentCameraFollow === 'function'
+                ? () => toggleAgentCameraFollow({ agentName: row.name || 'Codex', runId: row.runId || '', label: row.text })
+                : null,
+              following: state.agentCameraFollow?.isFollowing?.() === true
+                && (!state.agentCameraFollow?.getState?.()?.session?.runId || !row.runId || state.agentCameraFollow?.getState?.()?.session?.runId === row.runId),
               workScreen: typeof codexRunWorkScreenButton === 'function' ? codexRunWorkScreenButton(runsByKey.get(displayKey(row)), { busy: true, testid: 'chat-agent-work-screen' }) : null,
               ...workingAskProps(row, runsByKey.get(displayKey(row))),
             }));
@@ -37973,6 +38016,12 @@
       // Folding a maximized window first returns it to its own size.
       if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
       card.classList.toggle('egd-card-collapsed', next);
+      if (typeof syncCardMinimizedTile === 'function') {
+        syncCardMinimizedTile(card, next, {
+          onExpand: () => setCollapsed(false),
+          onClose: () => closeCanvasCard(card, cleanup),
+        });
+      }
       syncWindowControls();
       if (!quiet) markAgendaDirty(next ? 'collapse-chat-window' : 'expand-chat-window', card);
       return next;
@@ -38132,15 +38181,26 @@
       return true;
     };
     let drag = null;
-    header.addEventListener('mousedown', (ev) => {
+    card._egdAddDragOriginDelta = (dx, dy) => {
+      if (!drag) return;
+      if (Number.isFinite(dx)) drag.left += dx;
+      if (Number.isFinite(dy)) drag.top += dy;
+    };
+    const beginChatWindowDrag = (ev) => {
       if (startPanIfNeeded(ev)) return;
       if (isCardFullscreen(card)) return;
       if (ev.button !== 0 || ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
       focusCard();
       drag = { x: ev.clientX, y: ev.clientY, left: card.offsetLeft, top: card.offsetTop };
       ev.preventDefault();
-    });
+    };
+    header.addEventListener('mousedown', beginChatWindowDrag);
     installCardHeaderFullscreenToggle(card, header);
+    card.addEventListener?.('mousedown', (ev) => {
+      if (!card.classList?.contains?.('egd-card-collapsed')) return;
+      if (!ev.target?.closest?.('.egd-minimized-tile')) return;
+      beginChatWindowDrag(ev);
+    });
     // Eight edges resize the window down to its CSS minimum, as on other Desk Windows.
     let resize = null;
     for (const hit of resizeHits) {
@@ -38891,6 +38951,15 @@
     setSide: (s, opts) => deskSideDock().setSide(s, opts),
     toggleSide: () => deskSideDock().toggleSide(),
     getSide: () => sideDockInstance?.getSide?.() || 'right',
+    setLayoutMode: (mode, opts) => { const ok = deskSideDock().setLayoutMode?.(mode, opts); syncSideDockTriggers(); return ok; },
+    getLayoutMode: () => sideDockInstance?.getLayoutMode?.() || 'tabs',
+    toggleLayoutMode: () => { const next = deskSideDock().toggleLayoutMode?.(); syncSideDockTriggers(); return next; },
+    isStackItemCollapsed: (id) => sideDockInstance?.isStackItemCollapsed?.(id) === true,
+    setStackItemCollapsed: (id, v) => deskSideDock().setStackItemCollapsed?.(id, v) === true,
+    toggleStackItemCollapsed: (id) => deskSideDock().toggleStackItemCollapsed?.(id) === true,
+    getStackVisibleIds: () => sideDockInstance?.getStackVisibleIds?.() || [],
+    getStackWeights: () => sideDockInstance?.getStackWeights?.() || {},
+    setStackWeights: (map) => deskSideDock().setStackWeights?.(map) || {},
     isPinned: (cardOrId) => sideDockInstance?.isPinned?.(cardOrId) === true,
     isVisible: () => sideDockInstance?.isVisible?.() === true,
     hasTabs: () => sideDockInstance?.hasTabs?.() === true,
@@ -39522,6 +39591,23 @@
         && typeof state.setCanvasViewportTarget === 'function') {
       // The first Browser's restoreRect may be the full initial viewport at
       // world (0, 0). Fit the camera into Desk chrome; never rewrite that rect.
+      const revealPlan = typeof FirstRun !== 'undefined' && typeof FirstRun?.buildFirstDeskRevealPlan === 'function'
+        ? FirstRun.buildFirstDeskRevealPlan({
+          viewport: {
+            width: typeof window !== 'undefined' ? window.innerWidth : 1440,
+            height: typeof window !== 'undefined' ? window.innerHeight : 900,
+          },
+          browserCard: persistentEntityGeometry(fullscreenCard),
+          hasOtherCards: (document.querySelectorAll?.('#egd-canvas-layer > .egd-canvas-card')?.length || 0) > 1,
+          sideDockHasTabs: state.sideDock?.hasTabs?.() === true,
+          sideDockWidth: state.sideDock?.reservedWidth?.() || (typeof SideDock !== 'undefined' ? SideDock?.SIDE_DOCK_DEFAULT_WIDTH : 420) || 420,
+          reducedMotion: typeof prefersReducedMotion === 'function' ? prefersReducedMotion() : false,
+        })
+        : null;
+      state.surface.lastFirstDeskRevealPlan = revealPlan;
+      if (revealPlan?.suppressCanvasHintArrows && document.documentElement?.dataset) {
+        document.documentElement.dataset.egdSuppressEmptyArrows = 'true';
+      }
       const camera = SurfaceState.fitSurfaceCamera(
         persistentEntityGeometry(fullscreenCard), safeViewportRect({ avoidHud: false }));
       state.setCanvasViewportTarget(camera, { immediate: true });
@@ -40135,6 +40221,12 @@
       // Folding a maximized window first returns it to its own size.
       if (next && isCardFullscreen(root)) toggleCardFullscreen(root);
       root.classList.toggle('egd-card-collapsed', next);
+      if (typeof syncCardMinimizedTile === 'function') {
+        syncCardMinimizedTile(root, next, {
+          onExpand: () => setCollapsed(false),
+          onClose: requestClose,
+        });
+      }
       syncWindowControls();
       // Adapters hear nothing while folded; they get the real size back on open.
       if (!next) notifyResize();
@@ -40243,6 +40335,11 @@
 
     let drag = null;
     let resize = null;
+    root._egdAddDragOriginDelta = (dx, dy) => {
+      if (!drag) return;
+      if (Number.isFinite(dx)) drag.left += dx;
+      if (Number.isFinite(dy)) drag.top += dy;
+    };
     const beginWindowDrag = (ev) => {
       if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card') || root.classList.contains('egd-card-focus-split-secondary')) return;
       if (drag || ev.target.closest('.egd-desk-window-toolbar')) return;
@@ -40257,6 +40354,11 @@
       ev.preventDefault();
     };
     header.addEventListener('mousedown', beginWindowDrag);
+    root.addEventListener('mousedown', (ev) => {
+      if (!root.classList.contains('egd-card-collapsed')) return;
+      if (!ev.target.closest?.('.egd-minimized-tile')) return;
+      beginWindowDrag(ev);
+    });
     installCardHeaderFullscreenToggle(root, topbar);
     installCardHeaderFullscreenToggle(root, header);
 
@@ -41756,6 +41858,12 @@
       if (next === isCollapsed()) return next;
       if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
       card.classList.toggle('egd-card-collapsed', next);
+      if (typeof syncCardMinimizedTile === 'function') {
+        syncCardMinimizedTile(card, next, {
+          onExpand: () => setCollapsed(false),
+          onClose: () => closeCanvasCard(card),
+        });
+      }
       const label = next ? '카드 펼치기' : '카드 접기';
       minimizeControl.setAttribute('title', label);
       minimizeControl.setAttribute('aria-label', label);
@@ -43723,12 +43831,23 @@
 
     // Drag support
     let drag = null;
-    header.addEventListener('mousedown', (ev) => {
-      if (ev.target.closest('input, button, .egd-card-dot')) return;
+    card._egdAddDragOriginDelta = (dx, dy) => {
+      if (!drag) return;
+      if (Number.isFinite(dx)) drag.left += dx;
+      if (Number.isFinite(dy)) drag.top += dy;
+    };
+    const beginSettingsDrag = (ev) => {
+      if (ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
       if (isCardFullscreen(card)) return;
       focusCanvasCard(card, { skipClearance: true });
       drag = { x: ev.clientX, y: ev.clientY, left: card.offsetLeft, top: card.offsetTop };
       ev.preventDefault();
+    };
+    header.addEventListener('mousedown', beginSettingsDrag);
+    card.addEventListener('mousedown', (ev) => {
+      if (!card.classList.contains('egd-card-collapsed')) return;
+      if (!ev.target.closest?.('.egd-minimized-tile')) return;
+      beginSettingsDrag(ev);
     });
     installCardHeaderFullscreenToggle(card, header);
     // Resize from any edge or corner, like every other Desk window. The
@@ -49622,7 +49741,7 @@
         restoreOwnedAttribute(child, 'inert', previous, ''); entry.inertChildren.delete(child);
       }
       for (const child of entry.card.children) {
-        if (child === entry.proxy) continue;
+        if (child === entry.proxy || child === entry.zoomOutControls) continue;
         if (!entry.ariaChildren.has(child)) entry.ariaChildren.set(child, child.getAttribute('aria-hidden'));
         if (child.getAttribute('aria-hidden') !== 'true') child.setAttribute('aria-hidden', 'true');
         // aria-hidden alone does not remove native summary/embedded controls
@@ -49639,7 +49758,7 @@
         }
       }
       for (const node of entry.card.querySelectorAll(tabStopSelector)) {
-        if (entry.proxy.contains(node)) continue;
+        if (entry.proxy.contains(node) || entry.zoomOutControls?.contains?.(node)) continue;
         if (!entry.tabStops.has(node)) entry.tabStops.set(node, node.getAttribute('tabindex'));
         if (node.getAttribute('tabindex') !== '-1') node.setAttribute('tabindex', '-1');
       }
@@ -49800,6 +49919,8 @@
       restoreProjectionAccessibility(entry);
       if (typeof zoomLandmarksCleanupEntry === 'function') zoomLandmarksCleanupEntry(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
       if (typeof zoomTileRailCraftDetachFallbackMemoProxy === 'function') zoomTileRailCraftDetachFallbackMemoProxy(entry); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
+      entry.zoomOutControls?.remove?.();
+      entry.zoomOutControls = null;
       entry.proxy.remove();
       delete card.dataset.egdSemanticLevel;
       entries.delete(card);
@@ -49997,6 +50118,7 @@
           entry.inView = false;
           entry.level = null;
           if (!proxy.hidden) proxy.hidden = true;
+          if (entry.zoomOutControls && !entry.zoomOutControls.hidden) entry.zoomOutControls.hidden = true;
           if (card.hasAttribute('data-egd-semantic-level')) delete card.dataset.egdSemanticLevel;
           continue;
         }
@@ -50075,6 +50197,7 @@
           if (!proxy.hidden) proxy.hidden = true;
           if (typeof zoomLandmarksDetailTick === 'function') zoomLandmarksDetailTick(entry); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
           if (typeof zoomTileRailCraftDetachFallbackMemoProxy === 'function') zoomTileRailCraftDetachFallbackMemoProxy(entry); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
+          if (typeof syncCardZoomOutControls === 'function') syncCardZoomOutControls(entry, zoom, { inView: true, level });
           continue;
         }
         const cx = rect.x + rect.width / 2;
@@ -50100,6 +50223,7 @@
         if (level === 'marker') visibleMarkers.push({ id: card.id, cx, cy, width: markerSize, height: markerSize });
         if (typeof zoomLandmarksSyncProxy === 'function') zoomLandmarksSyncProxy(entry, { level, rect, zoom, marker, width: pw, height: ph }); // EGDESK_ZOOM_CONTENT_LANDMARKS (default off)
         if (typeof zoomTileRailCraftSyncFallbackMemoProxy === 'function') zoomTileRailCraftSyncFallbackMemoProxy(entry, { level, marker, width: pw, height: ph }); // EGDESK_ZOOM_TILE_AND_RAIL_CRAFT (default off)
+        if (typeof syncCardZoomOutControls === 'function') syncCardZoomOutControls(entry, zoom, { inView, level });
       }
       const clustered = new Set();
       const currentClusters = new Set();
@@ -50270,6 +50394,7 @@
       } // EGDESK_PERF_ZOOM_COMPOSITE
       const boardLabelMode = boardLabel.far ? 'far' : 'near';
       if (layer.dataset.egdBoardLabel !== boardLabelMode) layer.dataset.egdBoardLabel = boardLabelMode;
+      if (typeof syncZoomOutControlScaleCss === 'function') syncZoomOutControlScaleCss(state.zoom, viewport);
       state.renderSemanticProjections?.();
       refreshDeskMinimap();
       scheduleViewportBoardSync();
@@ -53277,11 +53402,31 @@
       state.surface.recoveryAcknowledged = recovery.backupKey ? false : !!deskSession?.surface?.recoveryAcknowledged;
       state.surface.recoveryReason = recovery.reason;
       const mode = SurfaceState.initialSurfaceMode({ lifecycle, deskSession, legacyStore });
-      const focusInitialBrowser = SurfaceState.shouldFocusInitialBrowser({ lifecycle, deskSession, legacyStore, recoveryProtected: recovery.protected });
+      const focusInitialBrowser = SurfaceState.shouldFocusInitialBrowser({ lifecycle, deskSession, legacyStore, recoveryProtected: recovery.protected })
+        || (typeof FirstRun?.shouldLaunchIntoBrowserFocus === 'function'
+          && FirstRun.shouldLaunchIntoBrowserFocus({
+            lifecycle,
+            deskSession,
+            legacyStore,
+            recoveryProtected: recovery.protected,
+            liveCards: Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')),
+            startUri: EGDESK_START_URI,
+          }));
       state.surface.browserCardId = deskSession?.surface?.browserCardId || lifecycle?.browserCardId || null;
       if (focusInitialBrowser) {
+        const launchPlan = typeof FirstRun?.buildBrowserFocusLaunchPlan === 'function'
+          ? FirstRun.buildBrowserFocusLaunchPlan({
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            startUri: EGDESK_START_URI,
+            existingBrowserCardId: state.surface.browserCardId,
+          })
+          : null;
+        state.surface.browserFocusLaunchPlan = launchPlan;
+        if (launchPlan?.suppressEmptyCanvasArrows) {
+          document.documentElement.dataset.egdSuppressEmptyArrows = 'true';
+        }
         let card = document.getElementById(state.surface.browserCardId) || document.querySelector('.egd-browser-card');
-        if (!card) card = spawnBrowserCard(EGDESK_START_URI, { firstUse: true });
+        if (!card) card = spawnBrowserCard(launchPlan?.startUri || EGDESK_START_URI, { firstUse: true });
         focusInitialBrowserCard(card);
         window.setTimeout(() => {
           if (!card.isConnected || state.surface.browserCardId !== card.id) return;
@@ -53465,6 +53610,711 @@
     };
   }
 
+  // ============ Wave 3 & Wave 4 Spatial Surface Wiring ============
+  // 0. OS-Style Drag-to-Snap (EGDeskDragSnap) + StarCraft Edge Panning (EGDeskEdgePan)
+  // Standalone gesture coordinator kept outside installCanvasPanZoom's base-identity snap block.
+  let cardDragSnapRuntime = null;
+  function installCardDragSnapAndEdgePan(canvasViewport, canvasLayer) {
+    if (cardDragSnapRuntime) return cardDragSnapRuntime;
+    const DRAG_HEADER_SELECTOR = '.egd-card-header, .egd-chat-card-header, .egd-desk-window-titlebar';
+    const DRAG_NO_SELECTOR = 'input, textarea, select, button, a, .egd-card-dot, .egd-desk-window-toolbar, [data-no-window-drag], [contenteditable="true"]';
+    const dragSnapPreview = DragSnap?.createDragSnapPreview?.(document, { mountRoot: document.documentElement }) || null;
+    let activeDrag = null;
+
+    const cardRect = (card) => {
+      if (!card?.isConnected) return null;
+      return persistentEntityGeometry(card);
+    };
+
+    const evaluateDragSnap = (ev = null) => {
+      if (!activeDrag || activeDrag.members.length > 0 || activeDrag.snapCancelled || !DragSnap?.resolveDragSnapZone) {
+        if (activeDrag) activeDrag.snapZone = null;
+        dragSnapPreview?.hide?.();
+        return null;
+      }
+      const clientX = Number.isFinite(ev?.clientX) ? ev.clientX : activeDrag.lastClientX;
+      const clientY = Number.isFinite(ev?.clientY) ? ev.clientY : activeDrag.lastClientY;
+      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) {
+        activeDrag.snapZone = null;
+        dragSnapPreview?.hide?.();
+        return null;
+      }
+      const nextSnap = DragSnap.resolveDragSnapZone({
+        clientX,
+        clientY,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        sideDockSide: state.sideDock?.getSide?.() || 'right',
+        sideDockWidth: state.sideDock?.reservedWidth?.() || DragSnap.DRAG_SNAP_DEFAULT_SIDE_DOCK_WIDTH,
+        sideDockOpen: state.sideDock?.isVisible?.() === true,
+        altKey: ev?.altKey === true || activeDrag.free === true,
+        cardEligibleForFocus: !isCardFullscreen(activeDrag.card) && !activeDrag.card.classList?.contains?.('egd-card-collapsed'),
+        cardEligibleForSideDock: !activeDrag.card.dataset?.jointManaged && !activeDrag.card.classList?.contains?.('egd-side-dock-card'),
+        activeZone: activeDrag.snapZone,
+      });
+      activeDrag.snapZone = nextSnap;
+      if (nextSnap) dragSnapPreview?.show?.(nextSnap);
+      else dragSnapPreview?.hide?.();
+      return nextSnap;
+    };
+
+    const edgePanLoop = EdgePan?.createEdgePanLoop?.({
+      requestFrame: (fn) => window.requestAnimationFrame(fn),
+      cancelFrame: (id) => window.cancelAnimationFrame(id),
+      getState: () => {
+        if (!activeDrag || !activeDrag.card?.isConnected) return null;
+        if (!Number.isFinite(activeDrag.lastClientX) || !Number.isFinite(activeDrag.lastClientY)) return null;
+        return {
+          clientX: activeDrag.lastClientX,
+          clientY: activeDrag.lastClientY,
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight,
+          zoom: state.zoom || 1,
+          snapZoneActive: activeDrag.snapZone,
+        };
+      },
+      onStep: ({ dxPan, dyPan, dxWorld, dyWorld }) => {
+        if (!activeDrag || !activeDrag.card?.isConnected) return;
+        state.setCanvasPanTarget?.({ x: state.pan.x + dxPan, y: state.pan.y + dyPan }, { immediate: true });
+        if (dxWorld !== 0 || dyWorld !== 0) {
+          const cur = cardRect(activeDrag.card);
+          if (cur) applyPersistentEntityGeometry(activeDrag.card, { x: cur.x + dxWorld, y: cur.y + dyWorld });
+          activeDrag.card._egdAddDragOriginDelta?.(dxWorld, dyWorld);
+          for (const member of activeDrag.members) {
+            if (!member?.isConnected) continue;
+            const mCur = cardRect(member);
+            if (mCur) applyPersistentEntityGeometry(member, { x: mCur.x + dxWorld, y: mCur.y + dyWorld });
+          }
+        }
+      },
+    }) || null;
+
+    const endCardDrag = (ev = null) => {
+      const drag = activeDrag;
+      if (!drag) return;
+      activeDrag = null;
+      edgePanLoop?.stop?.();
+      dragSnapPreview?.hide?.();
+      state.entityFrames?.setDropTarget?.(null);
+      const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
+      const snapZone = !cancelled && !drag.free && !drag.snapCancelled ? drag.snapZone : null;
+      if (snapZone && drag.card?.isConnected) {
+        if (drag.start) applyPersistentEntityGeometry(drag.card, drag.start);
+        if (snapZone.zone === 'focus' && typeof enterCardFocusView === 'function') {
+          enterCardFocusView(drag.card);
+          return;
+        }
+        if (snapZone.zone === 'side-dock' && typeof pinCardToSideDock === 'function') {
+          pinCardToSideDock(drag.card);
+          return;
+        }
+      }
+      if (!cancelled && drag.card?.isConnected) {
+        const after = cardRect(drag.card);
+        if (after && drag.start && (Math.abs(after.x - drag.start.x) > 1 || Math.abs(after.y - drag.start.y) > 1)) {
+          state.entityFrames?.bindCardByDrop?.(drag.card.id, after);
+        }
+      }
+    };
+
+    const onPointerDown = (ev) => {
+      if (ev.button !== 0 || ev.isPrimary === false) return;
+      if (state.panModifier || (ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey)) return;
+      const card = ev.target?.closest?.('.egd-canvas-card');
+      if (!card?.id || !card.isConnected || isCardFullscreen(card) || card.classList?.contains?.('egd-side-dock-card')) return;
+      if (ev.target?.closest?.('.egd-card-resize-hit')) return;
+      const inHeader = Boolean(ev.target?.closest?.(DRAG_HEADER_SELECTOR) && !ev.target?.closest?.(DRAG_NO_SELECTOR));
+      const inMinTile = Boolean(card.classList?.contains?.('egd-card-collapsed') && ev.target?.closest?.('.egd-minimized-tile') && !ev.target?.closest?.(DRAG_NO_SELECTOR));
+      const inProxy = Boolean(card.dataset?.egdSemanticLevel === 'outline' && ev.target?.closest?.('.egd-semantic-proxy'));
+      if (!inHeader && !inMinTile && !inProxy) return;
+      const start = cardRect(card);
+      if (!start) return;
+      const memberIds = typeof CanvasLayout?.expandCanvasGroupSelection === 'function'
+        ? CanvasLayout.expandCanvasGroupSelection(state.canvasGroups, [card.id])
+        : [card.id];
+      const members = memberIds
+        .map(id => document.getElementById(id))
+        .filter(node => node && node !== card && node.isConnected && !isCardFullscreen(node));
+      activeDrag = {
+        card,
+        start,
+        members,
+        free: ev.altKey === true,
+        lastClientX: ev.clientX,
+        lastClientY: ev.clientY,
+        snapZone: null,
+        snapCancelled: false,
+      };
+      state.agentCameraFollow?.onUserInput?.('drag');
+      edgePanLoop?.start?.();
+    };
+
+    const onPointerMove = (ev) => {
+      if (!activeDrag) return;
+      activeDrag.free = ev.altKey === true;
+      activeDrag.lastClientX = ev.clientX;
+      activeDrag.lastClientY = ev.clientY;
+      evaluateDragSnap(ev);
+      if (activeDrag.card?.isConnected) {
+        state.entityFrames?.updateDropTargetForCard?.(activeDrag.card, cardRect(activeDrag.card));
+      }
+    };
+
+    const onKeyEvent = (ev) => {
+      if (!activeDrag) return;
+      if (ev.key === 'Escape' && ev.type === 'keydown') {
+        activeDrag.snapCancelled = true;
+        activeDrag.snapZone = null;
+        dragSnapPreview?.hide?.();
+        edgePanLoop?.stop?.();
+        state.entityFrames?.setDropTarget?.(null);
+        return;
+      }
+      if (ev.key === 'Alt') {
+        activeDrag.free = ev.type === 'keydown';
+        evaluateDragSnap({ clientX: activeDrag.lastClientX, clientY: activeDrag.lastClientY, altKey: activeDrag.free });
+      }
+    };
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointermove', onPointerMove, true);
+    window.addEventListener('keydown', onKeyEvent, true);
+    window.addEventListener('keyup', onKeyEvent, true);
+    for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.addEventListener(type, endCardDrag, true);
+    window.addEventListener('blur', endCardDrag);
+
+    state.dragSnap = {
+      resolveZone: (opts) => DragSnap?.resolveDragSnapZone?.(opts) || null,
+      preview: dragSnapPreview,
+      isActive: () => dragSnapPreview?.isVisible?.() === true,
+      getCurrent: () => dragSnapPreview?.getCurrent?.() || null,
+    };
+    state.edgePan = {
+      isRunning: () => edgePanLoop?.isRunning?.() === true,
+      computeVelocity: (opts) => EdgePan?.computeEdgePanVelocity?.(opts) || null,
+    };
+
+    cardDragSnapRuntime = {
+      dragSnapPreview,
+      edgePanLoop,
+      destroy: () => {
+        endCardDrag(null);
+        window.removeEventListener('pointerdown', onPointerDown, true);
+        window.removeEventListener('pointermove', onPointerMove, true);
+        window.removeEventListener('keydown', onKeyEvent, true);
+        window.removeEventListener('keyup', onKeyEvent, true);
+        for (const type of ['pointerup', 'pointercancel', 'mouseup']) window.removeEventListener(type, endCardDrag, true);
+        window.removeEventListener('blur', endCardDrag);
+        dragSnapPreview?.destroy?.();
+      },
+    };
+    return cardDragSnapRuntime;
+  }
+
+  // 1. 96x96 Square-Icon Minimize (EGDeskCardMinimize.sys.mjs)
+  function syncCardMinimizedTile(card, collapsed, { onExpand = null, onClose = null } = {}) {
+    if (!card || !CardMinimize?.syncMinimizedCardTileDom) return null;
+    try {
+      return CardMinimize.syncMinimizedCardTileDom(card, document, {
+        collapsed: !!collapsed,
+        onExpand,
+        onClose,
+        createKindGlyph: (iconName) => (typeof deskIcon === 'function' ? deskIcon(iconName, 'egd-minimized-tile-glyph-svg') : null),
+      });
+    } catch (error) {
+      console.warn(TAG, 'w34.syncCardMinimizedTile', error);
+      return null;
+    }
+  }
+
+  // 2. Zoom-Out Usable Card Controls (EGDeskZoomTileRailCraft.sys.mjs)
+  let lastZoomControlScaleStr = '';
+  let lastZoomControlActive = null;
+  function syncZoomOutControlScaleCss(zoom, viewportEl = null) {
+    const z = Number(zoom);
+    const threshold = ZoomOutControls?.ZOOM_OUT_CONTROL_THRESHOLD ?? 0.65;
+    const scale = typeof ZoomOutControls?.computeZoomOutControlScale === 'function'
+      ? ZoomOutControls.computeZoomOutControlScale(z)
+      : (Number.isFinite(z) && z > 0 && z < threshold ? Math.min(2.2, Math.max(1, Math.round((1 / z) * 10000) / 10000)) : 1);
+    const active = Number.isFinite(z) && z > 0 && z < threshold;
+    const scaleStr = String(scale);
+    const rootEl = document.documentElement;
+    const vp = viewportEl || document.getElementById('egd-canvas-viewport');
+    if (scaleStr !== lastZoomControlScaleStr) {
+      lastZoomControlScaleStr = scaleStr;
+      rootEl?.style?.setProperty?.('--egd-zoom-control-scale', scaleStr);
+      vp?.style?.setProperty?.('--egd-zoom-control-scale', scaleStr);
+    }
+    if (active !== lastZoomControlActive) {
+      lastZoomControlActive = active;
+      if (active) rootEl?.setAttribute?.('data-egd-zoom-controls', 'active');
+      else rootEl?.removeAttribute?.('data-egd-zoom-controls');
+    }
+    return { active, scale, cssScaleValue: scaleStr };
+  }
+
+  function syncCardZoomOutControls(entry, zoom, { inView = true } = {}) {
+    if (!entry?.card || !ZoomOutControls?.resolveZoomOutCardControls) return;
+    const card = entry.card;
+    const eligible = inView
+      && !isCardFullscreen(card)
+      && !card.classList?.contains?.('egd-side-dock-card')
+      && !card.classList?.contains?.('egd-card-collapsed');
+    const resolved = eligible
+      ? ZoomOutControls.resolveZoomOutCardControls({
+        zoom,
+        canFocus: !isCardFullscreen(card),
+        canSideDock: !card.dataset?.jointManaged && typeof pinCardToSideDock === 'function',
+        canClose: true,
+      })
+      : { active: false, scale: 1, cssScaleValue: '1', actions: [] };
+
+    if (!resolved.active || !resolved.actions.length) {
+      if (entry.zoomOutControls && !entry.zoomOutControls.hidden) {
+        entry.zoomOutControls.hidden = true;
+        entry.zoomOutControls.setAttribute('aria-hidden', 'true');
+      }
+      return;
+    }
+
+    let bar = entry.zoomOutControls;
+    const sig = resolved.actions.map(a => a.id).join('|');
+    if (!bar) {
+      bar = el('div', {
+        class: 'egd-zoom-out-controls',
+        role: 'toolbar',
+        'aria-label': '축소 카드 빠른 작업',
+        data: { testid: 'card-zoom-out-controls', noWindowDrag: 'true' },
+      });
+      bar.addEventListener('pointerdown', (ev) => { ev.stopPropagation(); });
+      bar.addEventListener('mousedown', (ev) => { ev.stopPropagation(); });
+      card.appendChild(bar);
+      entry.zoomOutControls = bar;
+    }
+    if (bar._egdActionsSig !== sig) {
+      bar._egdActionsSig = sig;
+      while (bar.firstChild) bar.removeChild(bar.firstChild);
+      for (const action of resolved.actions) {
+        const btn = el('button', {
+          type: 'button',
+          class: 'egd-zoom-out-control-btn',
+          title: action.label,
+          'aria-label': action.ariaLabel || action.label,
+          data: {
+            testid: action.testid,
+            action: action.id,
+            tone: action.tone || 'default',
+            noWindowDrag: 'true',
+          },
+          onclick: (ev) => {
+            ev.stopPropagation();
+            if (action.id === 'focus') enterCardFocusView(card);
+            else if (action.id === 'side-dock') pinCardToSideDock(card);
+            else if (action.id === 'close') closeCanvasCard(card);
+          },
+        }, action.label);
+        bar.appendChild(btn);
+      }
+    }
+    bar.hidden = false;
+    bar.setAttribute('aria-hidden', 'false');
+  }
+
+  // 3. Ontology-on-Canvas Entity Frames + Prezi Hierarchy SVG Connectors
+  const ENTITY_FRAMES_PREF_KEY = 'egdesk.entityFrames.v1';
+  let entityFramesRuntime = null;
+  let preziConnectorsLayer = null;
+  let preziArcPlayerInstance = null;
+
+  function renderPreziHierarchyConnectors(links = []) {
+    const svg = preziConnectorsLayer || document.getElementById('egd-prezi-connectors-layer');
+    if (!svg || !PreziTour?.computeHierarchyConnectorPath) return 0;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    let count = 0;
+    for (const link of Array.isArray(links) ? links : []) {
+      const parentRect = link?.parentRect || (link?.parentId ? persistentEntityGeometry(document.getElementById(link.parentId)) : null);
+      const childRect = link?.childRect || (link?.childId ? persistentEntityGeometry(document.getElementById(link.childId)) : null);
+      if (!parentRect || !childRect) continue;
+      const geom = PreziTour.computeHierarchyConnectorPath(parentRect, childRect, link?.options || {});
+      if (!geom?.d) continue;
+      const path = svgEl('path', {
+        class: 'egd-prezi-connector-path',
+        d: geom.d,
+        'data-active': link?.active === true ? 'true' : 'false',
+      });
+      svg.appendChild(path);
+      count += 1;
+    }
+    return count;
+  }
+
+  function glideCameraWithPreziArc(targetRect, options = {}) {
+    if (!PreziTour?.computeRectFramingCamera || !PreziTour?.planPreziCameraArc) return null;
+    const viewport = safeViewportRect();
+    const fromCamera = { pan: { x: state.pan.x, y: state.pan.y }, zoom: state.zoom || 1 };
+    const toCamera = PreziTour.computeRectFramingCamera(targetRect, viewport, options);
+    if (!toCamera) return null;
+    const reduced = prefersReducedMotion() || options.immediate === true;
+    const arc = PreziTour.planPreziCameraArc({
+      fromCamera,
+      toCamera,
+      viewport,
+      reducedMotion: reduced,
+      durationMs: options.durationMs ?? null,
+    });
+    if (!arc) return null;
+    if (reduced || !preziArcPlayerInstance) {
+      state.setCanvasViewportTarget?.(toCamera, { immediate: reduced });
+    } else {
+      preziArcPlayerInstance.play(arc);
+    }
+    return arc;
+  }
+
+  const promotedEntityFrameDetails = new WeakSet();
+  function promoteEntityFrameFromDetail(detail = {}) {
+    if (detail && typeof detail === 'object') {
+      if (promotedEntityFrameDetails.has(detail)) return null;
+      promotedEntityFrameDetails.add(detail);
+    }
+    const runtime = entityFramesRuntime || installEntityFrames(document.getElementById('egd-canvas-layer'));
+    if (!runtime) return null;
+    const { store, controller } = runtime;
+    let cardIds = Array.isArray(detail.cardIds) ? detail.cardIds.filter(Boolean) : [];
+    if (!cardIds.length) {
+      const selected = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card.egd-entity-selected'))
+        .filter(card => !card.classList.contains('egd-ontology-card'))
+        .map(card => card.id)
+        .filter(Boolean);
+      cardIds = selected;
+    }
+    const vp = safeViewportRect();
+    const zoom = Math.max(0.05, state.zoom || 1);
+    const origin = detail.origin || {
+      x: Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom - 160),
+      y: Math.round(((vp.top + vp.height / 2) - state.pan.y) / zoom - 90),
+    };
+    const result = store.promoteSubjectToFrame({
+      subjectId: detail.subjectId,
+      label: detail.label,
+      cardIds,
+      factCount: detail.factCount,
+      factSummary: detail.summary ?? detail.factSummary ?? '',
+      origin,
+      bounds: detail.bounds || null,
+      frameId: detail.frameId || null,
+      colorTone: detail.colorTone || null,
+    });
+    controller.syncAll();
+    if (result?.frame?.bounds) {
+      glideCameraWithPreziArc(result.frame.bounds, { paddingPx: 64, maxZoom: 1.05 });
+    }
+    return result;
+  }
+
+  function installEntityFrames(canvasLayer) {
+    if (entityFramesRuntime) return entityFramesRuntime;
+    if (!canvasLayer || !EntityFrames?.createEntityFrameStore || !EntityFrames?.createEntityFrameController) return null;
+
+    let framesLayer = document.getElementById('egd-entity-frames-layer');
+    if (!framesLayer) {
+      framesLayer = el('div', {
+        id: 'egd-entity-frames-layer',
+        class: 'egd-entity-frames-layer',
+        data: { testid: 'entity-frames-layer' },
+      });
+      canvasLayer.prepend(framesLayer);
+    }
+    preziConnectorsLayer = document.getElementById('egd-prezi-connectors-layer');
+    if (!preziConnectorsLayer) {
+      preziConnectorsLayer = svgEl('svg', {
+        id: 'egd-prezi-connectors-layer',
+        class: 'egd-prezi-connector-svg',
+        'aria-hidden': 'true',
+      });
+      framesLayer.after(preziConnectorsLayer);
+    }
+
+    const persistEntityFrames = () => {
+      try { writeSurfacePref(ENTITY_FRAMES_PREF_KEY, store.serialize()); } catch {}
+    };
+
+    const store = EntityFrames.createEntityFrameStore({
+      getCardRect: (cardId) => {
+        const card = document.getElementById(cardId);
+        return card?.isConnected ? persistentEntityGeometry(card) : null;
+      },
+      setCardPosition: (cardId, nextX, nextY) => {
+        const card = document.getElementById(cardId);
+        if (!card?.isConnected) return;
+        const x = typeof nextX === 'object' && nextX !== null ? nextX.x : nextX;
+        const y = typeof nextX === 'object' && nextX !== null ? nextX.y : nextY;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        applyPersistentEntityGeometry(card, { x, y });
+        markAgendaDirty('move-entity-frame-card', card);
+      },
+      onChange: (change) => {
+        persistEntityFrames();
+        try {
+          const payload = change?.frameId ? store.buildOntologySyncPayload(change.frameId) : null;
+          if (payload && typeof CustomEvent === 'function') {
+            window.dispatchEvent(new CustomEvent(EntityFrames.ENTITY_FRAME_EVENT_SYNC, { detail: payload }));
+          }
+        } catch {}
+      },
+    });
+
+    const controller = EntityFrames.createEntityFrameController(document, {
+      store,
+      container: framesLayer,
+      onCardVisibilityChange: (cardId, collapsed) => {
+        const card = document.getElementById(cardId);
+        if (!card) return;
+        card.hidden = collapsed === true;
+        if (collapsed) card.dataset.egdEntityFrameHidden = 'true';
+        else delete card.dataset.egdEntityFrameHidden;
+        state.refreshSemanticProjections?.();
+      },
+      onFrameMove: () => {
+        state.refreshSemanticProjections?.();
+        refreshDeskMinimap?.();
+      },
+      onOpenSubject: (frame) => {
+        if (frame?.subjectId && typeof spawnOntologyMapCard === 'function') {
+          spawnOntologyMapCard({ subjectId: frame.subjectId });
+        }
+      },
+    });
+
+    let draggingFrame = false;
+    const onFramePointerDown = (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target?.closest?.('button, input, a')) return;
+      const header = ev.target?.closest?.('.egd-entity-frame-header');
+      const frameEl = header?.closest?.('.egd-entity-frame');
+      const frameId = frameEl?.getAttribute?.('data-frame-id');
+      if (!frameId) return;
+      if (controller.beginFrameDrag(frameId, ev.clientX, ev.clientY)) {
+        draggingFrame = true;
+        ev.preventDefault();
+        ev.stopPropagation();
+      }
+    };
+    const onFramePointerMove = (ev) => {
+      if (!draggingFrame) return;
+      controller.stepFrameDrag(ev.clientX, ev.clientY, { zoom: state.zoom || 1 });
+    };
+    const onFramePointerUp = () => {
+      if (!draggingFrame) return;
+      draggingFrame = false;
+      controller.endFrameDrag();
+      persistEntityFrames();
+    };
+    framesLayer.addEventListener('pointerdown', onFramePointerDown);
+    window.addEventListener('pointermove', onFramePointerMove, true);
+    window.addEventListener('pointerup', onFramePointerUp, true);
+    window.addEventListener('pointercancel', onFramePointerUp, true);
+
+    const onPromoteEvent = (ev) => {
+      if (!ev?.detail) return;
+      promoteEntityFrameFromDetail(ev.detail);
+    };
+    window.addEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
+
+    try {
+      const saved = readSurfacePref(ENTITY_FRAMES_PREF_KEY);
+      if (saved) {
+        store.hydrate(saved);
+        controller.syncAll();
+      }
+    } catch {}
+
+    entityFramesRuntime = {
+      store,
+      controller,
+      layer: framesLayer,
+      destroy: () => {
+        framesLayer.removeEventListener('pointerdown', onFramePointerDown);
+        window.removeEventListener('pointermove', onFramePointerMove, true);
+        window.removeEventListener('pointerup', onFramePointerUp, true);
+        window.removeEventListener('pointercancel', onFramePointerUp, true);
+        window.removeEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
+        controller.destroy();
+      },
+    };
+
+    state.entityFrames = {
+      store,
+      controller,
+      layer: framesLayer,
+      promoteSubject: (detail) => promoteEntityFrameFromDetail(detail),
+      bindCardByDrop: (cardId, cardRect, opts) => {
+        const res = store.bindCardByDrop(cardId, cardRect, opts);
+        controller.syncAll();
+        return res;
+      },
+      moveFrameWithCards: (frameId, dx, dy, opts) => {
+        const res = store.moveFrameWithCards(frameId, dx, dy, opts);
+        controller.syncAll();
+        return res;
+      },
+      updateDropTargetForCard: (card, cardRect) => {
+        if (!card || !cardRect || card.classList?.contains?.('egd-ontology-card')) {
+          controller.setDropTarget(null);
+          return null;
+        }
+        const hit = EntityFrames.hitTestEntityFrameForCard(store.listFrames(), cardRect, { excludeCollapsed: true });
+        controller.setDropTarget(hit?.frameId || null);
+        return hit;
+      },
+      setDropTarget: (frameId) => controller.setDropTarget(frameId),
+      toggleCollapse: (frameId, force) => controller.toggleCollapse(frameId, force),
+      listFrames: () => store.listFrames(),
+      getFrame: (frameId) => store.getFrame(frameId),
+      getFrameBySubject: (subjectId) => store.getFrameBySubject(subjectId),
+      getFrameForCard: (cardId) => store.getFrameForCard(cardId),
+      removeFrame: (frameId) => { const ok = store.removeFrame(frameId); controller.syncAll(); return ok; },
+      serialize: () => store.serialize(),
+      hydrate: (snapshot) => { const res = store.hydrate(snapshot); controller.syncAll(); return res; },
+      syncAll: () => controller.syncAll(),
+    };
+
+    return entityFramesRuntime;
+  }
+
+  // 4. Opt-In Real-Time Agent Camera Follow & Prezi Zoom Arcs
+  let agentCameraFollowInstance = null;
+
+  function syncWorkingBubbleFollowState() {
+    const ctrl = agentCameraFollowInstance;
+    const isFollowing = ctrl?.isFollowing?.() === true;
+    const activeRunId = ctrl?.getState?.()?.session?.runId || '';
+    const titleOn = AgentCameraFollow?.AGENT_FOLLOW_COPY?.bubbleFollowingTitle || '에이전트 따라보는 중 · 클릭해서 멈추기';
+    const titleOff = AgentCameraFollow?.AGENT_FOLLOW_COPY?.bubbleFollowTitle || '에이전트 작업 실시간 따라보기';
+    for (const bubble of document.querySelectorAll('.egd-codex-working-bubble')) {
+      const bubbleRunId = bubble.dataset?.runId || '';
+      const matched = isFollowing && (!activeRunId || !bubbleRunId || activeRunId === bubbleRunId);
+      bubble.dataset.agentFollowing = matched ? 'true' : 'false';
+      bubble.setAttribute('aria-pressed', matched ? 'true' : 'false');
+      bubble.setAttribute('title', matched ? titleOn : titleOff);
+    }
+  }
+
+  function toggleAgentCameraFollow(opts = {}) {
+    if (!agentCameraFollowInstance) return false;
+    const next = agentCameraFollowInstance.toggleFollowing(opts);
+    syncWorkingBubbleFollowState();
+    return next;
+  }
+
+  function routeBrowserAgentActionToFollow(detail) {
+    if (!agentCameraFollowInstance || !detail || typeof detail !== 'object') return null;
+    const rawActionType = String(detail.action?.type || detail.action?.action || detail.notification?.actionType || 'focus-card').toLowerCase();
+    let stepType = 'focus-card';
+    if (rawActionType.includes('scroll')) stepType = 'scroll-card';
+    else if (['click', 'fill', 'type', 'submit', 'press', 'select'].some(k => rawActionType.includes(k))) stepType = 'click-target';
+    else if (['done', 'complete', 'finish'].some(k => rawActionType.includes(k))) stepType = 'done';
+    const cardId = detail.cardId || detail.notification?.cardId || null;
+    const label = detail.title || detail.notification?.title || detail.notification?.summary || rawActionType;
+    const scrollDeltaY = Number(detail.action?.deltaY ?? detail.action?.dy ?? detail.action?.y ?? 0) || 0;
+    return agentCameraFollowInstance.onAgentStep({
+      type: stepType,
+      cardId,
+      scrollDeltaY,
+      label,
+      runId: detail.runId || null,
+    });
+  }
+
+  function installAgentCameraFollow(canvasViewport) {
+    if (PreziTour?.createPreziArcPlayer && !preziArcPlayerInstance) {
+      preziArcPlayerInstance = PreziTour.createPreziArcPlayer({
+        setCamera: (camera) => {
+          state.setCanvasViewportTarget?.(camera, { immediate: true });
+        },
+        requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
+        cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
+      });
+    }
+    if (PreziTour) {
+      state.preziTour = {
+        planArc: (opts = {}) => PreziTour.planPreziCameraArc({
+          fromCamera: { pan: { x: state.pan.x, y: state.pan.y }, zoom: state.zoom || 1 },
+          viewport: safeViewportRect(),
+          reducedMotion: prefersReducedMotion(),
+          ...opts,
+        }),
+        sampleArc: (arc, t) => PreziTour.samplePreziArc(arc, t),
+        computeFramingCamera: (rect, opts) => PreziTour.computeRectFramingCamera(rect, safeViewportRect(), opts),
+        computeConnectorPath: (parentRect, childRect, opts) => PreziTour.computeHierarchyConnectorPath(parentRect, childRect, opts),
+        renderConnectors: (links) => renderPreziHierarchyConnectors(links),
+        clearConnectors: () => renderPreziHierarchyConnectors([]),
+        glideToRect: (rect, opts) => glideCameraWithPreziArc(rect, opts),
+        cancel: () => preziArcPlayerInstance?.cancel?.(),
+        resolveLevelForZoom: (zoom) => PreziTour.resolveHierarchyLevelForZoom(zoom),
+        buildPath: (nodes) => PreziTour.buildHierarchyPath(nodes),
+        levels: PreziTour.PREZI_HIERARCHY_LEVELS,
+      };
+    }
+
+    if (!AgentCameraFollow?.createAgentCameraFollowController) return null;
+    if (agentCameraFollowInstance) return agentCameraFollowInstance;
+
+    agentCameraFollowInstance = AgentCameraFollow.createAgentCameraFollowController({
+      document,
+      mountRoot: document.documentElement,
+      eventTarget: window,
+      getViewport: () => safeViewportRect(),
+      getCamera: () => ({ pan: { x: state.pan.x, y: state.pan.y }, zoom: state.zoom || 1 }),
+      setCameraTarget: (camera, opts = {}) => {
+        state.setCanvasViewportTarget?.(camera, { immediate: opts?.immediate === true });
+      },
+      resolveCardElement: (cardId) => document.getElementById(cardId),
+      resolveCardRect: (cardId) => {
+        const card = document.getElementById(cardId);
+        return card?.isConnected ? persistentEntityGeometry(card) : null;
+      },
+      onStart: () => {
+        preziArcPlayerInstance?.cancel?.();
+        syncWorkingBubbleFollowState();
+      },
+      onStop: () => {
+        preziArcPlayerInstance?.cancel?.();
+        syncWorkingBubbleFollowState();
+      },
+      usePreziArc: true,
+      requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
+      cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
+    });
+
+    if (canvasViewport) agentCameraFollowInstance.attachInputListeners(canvasViewport);
+    window.addEventListener('keydown', (ev) => {
+      if ((ev.key === 'Escape' || ev.code === 'Escape') && agentCameraFollowInstance?.isFollowing?.()) {
+        if (agentCameraFollowInstance.onUserInput('escape')) {
+          ev.preventDefault();
+        }
+      }
+    }, true);
+    window.addEventListener('egdesk:browser-agent-action', (ev) => {
+      routeBrowserAgentActionToFollow(ev?.detail);
+    });
+
+    state.agentCameraFollow = {
+      startFollowing: (opts) => agentCameraFollowInstance.startFollowing(opts),
+      stopFollowing: (reason) => agentCameraFollowInstance.stopFollowing(reason),
+      toggleFollowing: (opts) => toggleAgentCameraFollow(opts),
+      onAgentStep: (step) => agentCameraFollowInstance.onAgentStep(step),
+      onUserInput: (reason) => agentCameraFollowInstance.onUserInput(reason),
+      routeBrowserAgentAction: (detail) => routeBrowserAgentActionToFollow(detail),
+      isFollowing: () => agentCameraFollowInstance.isFollowing(),
+      getState: () => agentCameraFollowInstance.getState(),
+      getHistory: () => agentCameraFollowInstance.getHistory(),
+      get pillElement() { return agentCameraFollowInstance.pillElement; },
+    };
+
+    return agentCameraFollowInstance;
+  }
+
   function boot() {
     try {
       if (document.getElementById('egd-desk-rail')) return;
@@ -53484,6 +54334,9 @@
       host.appendChild(canvasViewport);
       const semantic = installSemanticZoom(canvasViewport, canvasLayer);
       installCanvasPanZoom(canvasViewport, canvasLayer);
+      installCardDragSnapAndEdgePan(canvasViewport, canvasLayer);
+      installEntityFrames(canvasLayer);
+      installAgentCameraFollow(canvasViewport);
       installEmptyCanvasHint(canvasViewport, canvasLayer);
       installDeskCloseShortcut();
       installEmergencyStopShortcut();
