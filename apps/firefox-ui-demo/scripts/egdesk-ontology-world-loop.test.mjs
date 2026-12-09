@@ -997,7 +997,7 @@ test('static guards: BRIDGE_COMPOSITION, bridge capability, single copy constant
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
 
   assert.match(checkSrc, /'EGDESK_ONTOLOGY_WORLD_LOOP'/);
-  assert.match(bridgeSrc, /process\.env\.EGDESK_ONTOLOGY_WORLD_LOOP === 'on' \? \{ ontologyWorldLoop: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_WORLD_LOOP\) \? \{ ontologyWorldLoop: true \} : \{\}/);
 
   // Single copy constant in EGDeskOntologyMapV2.sys.mjs
   const loopModelBlock = mapV2Src.match(/\/\/ EGDESK_ONTOLOGY_WORLD_LOOP-BEGIN[\s\S]*?\/\/ EGDESK_ONTOLOGY_WORLD_LOOP-END/)?.[0];

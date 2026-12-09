@@ -31,9 +31,7 @@ const WAVE2_DEFAULT_ON_FLAGS = Object.freeze([
 ]);
 
 const REMAINING_OPT_IN_CAPS = Object.freeze([
-  { wave: 'W7', flag: 'EGDESK_ONTOLOGY_WORLD_LOOP', cap: 'ontologyWorldLoop' },
   { wave: 'W8', flag: 'EGDESK_PLACE_OBJECT_ONTOLOGY', cap: 'placeObjectOntology' },
-  { wave: 'W11', flag: 'EGDESK_UNIFIED_DEBUG_DRAWER', cap: 'unifiedDebugDrawer' },
   { wave: 'W10B', flag: 'EGDESK_MEMBRAIN_FACT_SPLIT', cap: 'membrainFactSplit' },
   { wave: 'RCPTV', flag: 'EGDESK_RECEIPT_VALUE', cap: 'receiptValue' },
   { wave: 'E5B', flag: 'EGDESK_PERF_ASYNC_STARTUP_PROBE', cap: 'perfAsyncStartupProbe' },

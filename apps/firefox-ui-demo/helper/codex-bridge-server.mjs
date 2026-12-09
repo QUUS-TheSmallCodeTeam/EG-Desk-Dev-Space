@@ -140,7 +140,7 @@ import { BROWSER_STEP_FRAME_TYPE, browserStepsUiMode, createBrowserStepsChannel 
 import { windowLogRoomName, windowLogRunRoomName } from './egdesk-ontology-window-log.mjs'
 // Lane GAP (EGDESK_DESIGN_ARRANGE_GAP, default off): 'on' is 24 screen pixels, a whole number 16~48 is itself, anything else is off. Same rule as overlay/resources/EGDeskArrangeGap.sys.mjs parseArrangeGapFlag.
 const parseArrangeGapFlag = value => value === 'on' ? 24 : typeof value === 'string' && /^[1-9][0-9]$/.test(value) && Number(value) >= 16 && Number(value) <= 48 ? Number(value) : null
-// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, Z-DESIGN-V4, Z-FLAG-W1, and Z-FLAG-W2 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
+// D1 (W1-W5), D2 (W6, S11), D3 (W9, W10, W14, W15), D4a, Z-C2, Z-DESIGN-B4, Z-DESIGN-V3, Z-DESIGN-V4, Z-FLAG-W1, Z-FLAG-W2, and Z-FLAG-W3 default-on flags: enabled when unset or not explicitly 'off', '0', 'false', 'no', or 'disabled' (case-insensitive, trimmed).
 const isDefaultOnFlag = value => !['off', '0', 'false', 'no', 'disabled'].includes(String(value ?? '').trim().toLowerCase())
 
 // Ignore prerelease variables; do not pass them on in direct bridge launches.
@@ -937,8 +937,8 @@ const membrainOntology = dreamOn || process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on
   ? createMembrainOntology({ dreamFor: dreamOn ? turn => chat.dreamEligible(chat.runFor(turn || {})) : null, dreamQuestions: dreamOn ? (conversationId => process.env.EGDESK_MEMORY_QUIET === 'on' ? [] : (ensureOntologyStore()?.changeLog() ?? []).filter(r => r.kind === 'dream_question' && !r.revertedAt && r.provenance.conversationId === conversationId && r.provenance.answerId).map(r=>({ answerId:r.provenance.answerId, changeId:r.changeId, state:'question', text:DREAM_QUESTION_TEXT }))) : null, enabled: () => process.env.EGDESK_MEMBRAIN_ONTOLOGY === 'on', createEnabled: () => process.env.EGDESK_MEMBRAIN_CREATE === 'on', planTime: () => process.env.EGDESK_MEMBRAIN_PLAN_TIME === 'on', planNoParts: () => process.env.EGDESK_MEMBRAIN_PLAN_NO_PARTS === 'on', factsEnabled: () => process.env.EGDESK_MEMBRAIN_FACTS === 'on', factSplit: factSplitOn, past: () => process.env.EGDESK_MEMBRAIN_PAST === 'on', replace: () => process.env.EGDESK_MEMBRAIN_REPLACE === 'on', recentContext: () => process.env.EGDESK_MEMBRAIN_RECENT_CONTEXT === 'on', completeCheck: () => process.env.EGDESK_MEMBRAIN_COMPLETE_CHECK === 'on', planSummary: () => process.env.EGDESK_MEMBRAIN_PLAN_SUMMARY === 'on', planQuestion: () => process.env.EGDESK_MEMBRAIN_PLAN_QUESTION === 'on', partialStep: () => process.env.EGDESK_MEMBRAIN_PARTIAL_STEP === 'on', structureQuestion: () => process.env.EGDESK_MEMBRAIN_STRUCTURE_QUESTION === 'on', subjectDetail: () => process.env.EGDESK_MEMBRAIN_SUBJECT_DETAIL === 'on', factTargets: () => process.env.EGDESK_MEMBRAIN_FACT_TARGETS === 'on', changeFact: () => process.env.EGDESK_MEMBRAIN_CHANGE_FACT === 'on', newThing: () => process.env.EGDESK_MEMBRAIN_NEW_THING === 'on', factRecent: () => process.env.EGDESK_MEMBRAIN_FACT_RECENT === 'on', multiThing: () => process.env.EGDESK_MEMBRAIN_MULTI_THING === 'on', rememberPrev: () => process.env.EGDESK_MEMBRAIN_REMEMBER_PREV === 'on', guide: () => process.env.EGDESK_MEMBRAIN_GUIDE === 'on', split: () => process.env.EGDESK_MEMBRAIN_SPLIT === 'on', splitBatch: () => process.env.EGDESK_MEMBRAIN_SPLIT_BATCH === 'on', research: () => process.env.EGDESK_MEMBRAIN_RESEARCH === 'on', auto: () => process.env.EGDESK_MEMBRAIN_AUTO === 'on', unsure: () => process.env.EGDESK_MEMBRAIN_UNSURE === 'on', failLine: () => process.env.EGDESK_MEMBRAIN_FAIL_LINE === 'on', failLog: qaTalkLogOn() ? line => console.error(line) : null, conflict: () => process.env.EGDESK_MEMBRAIN_CONFLICT === 'on', receiptValue: () => process.env.EGDESK_RECEIPT_VALUE === 'on', store: ensureOntologyStore,
     // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): the Agent of the turn a proposal came from (its run's binding), so a DM report is written as that Agent's own record.
     agentScope: () => agentScopeOn(),
-    // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the conversation's title (the room's name) goes into the change record for the ontology window.
-    windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
+    // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): the conversation's title (the room's name) goes into the change record for the ontology window.
+    windowLog: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_WINDOW_LOG),
     roomOf: turn => { const run = chat.runFor(turn ?? {}); return windowLogRunRoomName({ run, titleOf: id => chat.store?.getConversation?.(id)?.title,
       boardTitleOf: room => { const boardId = chat.store?.getRoomBoard?.(room); return boardId ? (ensureOntologyStore()?.placeNodes?.().find(place => place.boardId === boardId)?.label ?? null) : null } }) || null },
     // Round m (L169, flag EGDESK_MEMBRAIN_REMEMBER_PREV): the assistant's last finished answer before this turn's message, in this turn's own conversation ('' when there is none; the caller masks and clips it).
@@ -1025,12 +1025,12 @@ const talkUndoLayout = talkUndoLayoutOn()
   : null
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoryShowTalk ? { memoryShowTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}), ...(talkUndoLayout ? { talkUndoLayout } : {}),
   ...(memoryFlowTalk ? { memoryFlowTalk } : {}),
-  // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG=on, default off): the window's MemBrain log and its revert path.
-  windowLog: () => process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on',
+  // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): the window's MemBrain log and its revert path.
+  windowLog: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_WINDOW_LOG),
   // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT=on, default off): GET /ontology/lint and the findings on the graph for the window log.
   lint: () => process.env.EGDESK_ONTOLOGY_LINT === 'on',
-  // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK=on, default off; only with the window log): a log row names its fact and links to it on the window's graph.
-  logLink: () => process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on',
+  // Lane CONFLICT2 (EGDESK_ONTOLOGY_LOG_LINK, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled; only with the window log): a log row names its fact and links to it on the window's graph.
+  logLink: () => isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LOG_LINK),
   // Flag EGDESK_ONTOLOGY_MAP_V2: marks /ontology/graph for the power-user ontology world debug view.
   // Enabled by default via EGDESK_ONTOLOGY_HUMAN_MAP (W2, D1 default on unless =off/0/false/no/disabled) unless explicitly disabled by EGDESK_ONTOLOGY_MAP_V2=off/0/false/no/disabled.
   mapV2: () => process.env.EGDESK_ONTOLOGY_MAP_V2 === 'on'
@@ -1749,8 +1749,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(talkResultsOn() ? { talkResultsToEngine: true } : {}),
         // Flag EGDESK_ONTOLOGY_LINT (default off): the ontology window log lists the store's structure findings (read-only; GET /ontology/lint).
         ...(process.env.EGDESK_ONTOLOGY_LINT === 'on' ? { ontologyLint: true } : {}),
-        // Flag EGDESK_ONTOLOGY_LOG_LINK (default off; with EGDESK_ONTOLOGY_WINDOW_LOG): a record row of the ontology window log is a quiet link to its fact on the window's graph.
-        ...(process.env.EGDESK_ONTOLOGY_LOG_LINK === 'on' && process.env.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' ? { ontologyLogLink: true } : {}),
+        // Flag EGDESK_ONTOLOGY_LOG_LINK (Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled; coupled with EGDESK_ONTOLOGY_WINDOW_LOG): a record row of the ontology window log is a quiet link to its fact on the window's graph.
+        ...(isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_LOG_LINK) && isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_WINDOW_LOG) ? { ontologyLogLink: true } : {}),
         // Flag EGDESK_ONTOLOGY_SINCE (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): the Ontology window rings, once, the concepts that changed since the person last saw the graph (screen only, nothing is stored).
         ...(isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_SINCE) ? { ontologySince: true } : {}),
         // Flag EGDESK_MEMORY_USED_MARK (Z-FLAG-W1 default on; opt out with =off/0/false/no/disabled): the screen marks the newest answer of an Agent DM that received memory rows (one '/memory-evidence/state' read per finished answer).
@@ -1779,8 +1779,8 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(process.env.EGDESK_PLACE_TOPICS === 'on' ? { placeTopics: true } : {}),
         // Round k (L77): the screen shows and sets a Board Thread's Board only while this is listed (EGDESK_BOARD_THREAD_BIND=on, default off).
         ...(process.env.EGDESK_BOARD_THREAD_BIND === 'on' ? { boardThreadBind: true } : {}),
-        // Round l (L127): a Board's chat card reopens its saved conversation only while this is listed (EGDESK_BOARD_CHAT_RESTORE=on, default off).
-        ...(process.env.EGDESK_BOARD_CHAT_RESTORE === 'on' ? { boardChatRestore: true } : {}),
+        // Round l (L127, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): a Board's chat card reopens its saved conversation while this is listed (EGDESK_BOARD_CHAT_RESTORE).
+        ...(isDefaultOnFlag(process.env.EGDESK_BOARD_CHAT_RESTORE) ? { boardChatRestore: true } : {}),
         // Round m (L162): the screen sends its summary only while this is listed (EGDESK_SCREEN_MAP=on, default off).
         ...(screenSnapshotStore.enabled() ? { screenMap: true } : {}),
         // Flag EGDESK_DESIGN_QUIET_EMPTY (default off): head cells that hold no value rest unseen only while this is listed.
@@ -1820,16 +1820,16 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_ZOOM_CONTENT_LANDMARKS) ? { zoomContentLandmarks: true } : {}),
         // S11 (EGDESK_PROGRESSIVE_DISCLOSURE, D2 default on; opt out with =off/0/false): progressive disclosure of advanced tools (workspace tools, engine selector, ontology map, diagnostics/debug) behind usage milestones and a minimal Dock menu escape hatch.
         ...(isDefaultOnFlag(process.env.EGDESK_PROGRESSIVE_DISCLOSURE) ? { progressiveDisclosure: true } : {}),
-        // W7 (EGDESK_ONTOLOGY_WORLD_LOOP, default off): bidirectional chat-memory-source loop (used-memory receipt line, fact conflicts/as-of/deleted-source/P4 protection, talk-based correction and forbid).
-        ...(process.env.EGDESK_ONTOLOGY_WORLD_LOOP === 'on' ? { ontologyWorldLoop: true } : {}),
+        // W7 (EGDESK_ONTOLOGY_WORLD_LOOP, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): bidirectional chat-memory-source loop (used-memory receipt line, fact conflicts/as-of/deleted-source/P4 protection, talk-based correction and forbid).
+        ...(isDefaultOnFlag(process.env.EGDESK_ONTOLOGY_WORLD_LOOP) ? { ontologyWorldLoop: true } : {}),
         // W8 (EGDESK_PLACE_OBJECT_ONTOLOGY, default off): place (Board) x object (Card) visual ontology, Desk principle 5 membership clarity, 1:N object-place references, and lightweight place switcher.
         ...(process.env.EGDESK_PLACE_OBJECT_ONTOLOGY === 'on' ? { placeObjectOntology: true } : {}),
         // W9 (EGDESK_STATE_TOKEN_UNIFICATION, D3 default on; opt out with =off/0/false): V6 accent meaning separation, V7 5-level state hierarchy (M1-M9), and object craft polish.
         ...(isDefaultOnFlag(process.env.EGDESK_STATE_TOKEN_UNIFICATION) ? { stateTokenUnification: true } : {}),
         // W10 (EGDESK_CANVAS_ANSWER_BRIEFING, D3 default on; opt out with =off/0/false): spatial answer briefing step chips under chat answers with ephemeral canvas on-site annotations, interruptible glide, JUMPBACK return, and one-line follow-up ask.
         ...(isDefaultOnFlag(process.env.EGDESK_CANVAS_ANSWER_BRIEFING) ? { canvasAnswerBriefing: true } : {}),
-        // W11 (EGDESK_UNIFIED_DEBUG_DRAWER, default off): power-user unified hidden debug drawer (world/ontology debug, execution context & decision trace, engine/MCP/resources, recovery/bridge diagnostics).
-        ...(process.env.EGDESK_UNIFIED_DEBUG_DRAWER === 'on' ? { unifiedDebugDrawer: true } : {}),
+        // W11 (EGDESK_UNIFIED_DEBUG_DRAWER, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): power-user unified hidden debug drawer (world/ontology debug, execution context & decision trace, engine/MCP/resources, recovery/bridge diagnostics).
+        ...(isDefaultOnFlag(process.env.EGDESK_UNIFIED_DEBUG_DRAWER) ? { unifiedDebugDrawer: true } : {}),
         // W12 (EGDESK_FIRST_RUN_CALM_ONBOARDING, Z-FLAG-W2 default on; opt out with =off/0/false/no/disabled): behavior-driven first-3-minute calm onboarding (V10 empty-state spec, P14 empty/loading/error separation, quiet one-shot milestone glow, P7 fact protection, shortcut/search natural unlock).
         ...(isDefaultOnFlag(process.env.EGDESK_FIRST_RUN_CALM_ONBOARDING) ? { firstRunCalmOnboarding: true } : {}),
         // W13 (EGDESK_CHAT_FIRST_COMPOSER, Z-FLAG-W2 default on; opt out with =off/0/false/no/disabled): chat-first composer quieting (collapses idle manual attach/project strip behind a single trigger, auto-reveals on active items or P7 facts, and offers non-intrusive speech intent hints).

@@ -770,7 +770,7 @@ test('W11 + W2 integration: clicking W2 [디버그] opens unified drawer Tab 1 w
 
 test('W11 static & CSS guards: BRIDGE_COMPOSITION, capability, ordering, hook scope, tokens, WCAG AA light+dark, high-contrast, reduced-motion, narrow width, hygiene', () => {
   assert.ok(BRIDGE_COMPOSITION.notReproduced.flags.includes('EGDESK_UNIFIED_DEBUG_DRAWER'), 'registered in BRIDGE_COMPOSITION');
-  assert.match(bridgeSrc, /process\.env\.EGDESK_UNIFIED_DEBUG_DRAWER === 'on' \? \{ unifiedDebugDrawer: true \} : \{\}/);
+  assert.match(bridgeSrc, /isDefaultOnFlag\(process\.env\.EGDESK_UNIFIED_DEBUG_DRAWER\) \? \{ unifiedDebugDrawer: true \} : \{\}/);
 
   // V9 hook scope & pinned first line of onCodexChange
   const { problems } = scopeProblems(jsSrc);

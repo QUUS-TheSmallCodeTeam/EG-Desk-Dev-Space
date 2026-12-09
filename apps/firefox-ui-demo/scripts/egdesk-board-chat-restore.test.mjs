@@ -8,7 +8,7 @@ const check = readFileSync(new URL('../helper/egdesk-real-engine-check.mjs', imp
 const mount = surface.slice(surface.indexOf('function mountBoardMember('), surface.indexOf('// Most recently activated Board projections'));
 
 test('L127 chat member restore sits behind EGDESK_BOARD_CHAT_RESTORE and needs a stored conversation', () => {
-  assert.match(server, /process\.env\.EGDESK_BOARD_CHAT_RESTORE === 'on' \? \{ boardChatRestore: true \} : \{\}/);
+  assert.match(server, /isDefaultOnFlag\(process\.env\.EGDESK_BOARD_CHAT_RESTORE\) \? \{ boardChatRestore: true \} : \{\}/);
   assert.match(check, /'EGDESK_BOARD_CHAT_RESTORE'/);
   assert.match(surface, /function bridgeBoardChatRestoreField\(bridgeState\) \{[\s\S]*?capabilities\?\.boardChatRestore === true/);
   assert.equal((surface.match(/\.\.\.bridgeBoardChatRestoreField\(bridgeState\),/g) || []).length, 2);

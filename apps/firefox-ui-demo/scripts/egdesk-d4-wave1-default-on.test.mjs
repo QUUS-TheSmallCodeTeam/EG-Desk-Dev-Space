@@ -208,10 +208,10 @@ test('Z-FLAG-W1 boundary: opt-in and Wave 2 held flags stay strictly default-off
   assert.equal(decisionGeminiTierEnabled({ EGDESK_DECISION_GEMINI_TIER: 'true' }), false);
   assert.equal(decisionGeminiTierEnabled({ EGDESK_DECISION_GEMINI_TIER: 'on' }), true);
 
-  // EGDESK_ONTOLOGY_LOG_LINK stays strictly opt-in (gated with EGDESK_ONTOLOGY_WINDOW_LOG)
+  // EGDESK_ONTOLOGY_LOG_LINK coupled with EGDESK_ONTOLOGY_WINDOW_LOG (both promoted in Z-FLAG-W3 with explicit opt-out)
   assert.match(
     bridgeSrc,
-    /\.\.\.\(process\.env\.EGDESK_ONTOLOGY_LOG_LINK === 'on' && process\.env\.EGDESK_ONTOLOGY_WINDOW_LOG === 'on' \? \{ ontologyLogLink: true \} : \{\}\),/,
+    /\.\.\.\(isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_LOG_LINK\) && isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_WINDOW_LOG\) \? \{ ontologyLogLink: true \} : \{\}\),/,
   );
 
   // EGDESK_PERF_FAST_BRIDGE_BOOT stays strictly opt-in

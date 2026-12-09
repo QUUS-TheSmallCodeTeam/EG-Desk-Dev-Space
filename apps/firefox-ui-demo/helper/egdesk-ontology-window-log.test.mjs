@@ -126,7 +126,7 @@ test('bridge: graph carries windowLog and the revert path exists only while the 
 
 test('wiring: bridge passes the flag to http and the membrain job; real-engine check lists it', () => {
   const server = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
-  assert.match(server, /windowLog: \(\) => process\.env\.EGDESK_ONTOLOGY_WINDOW_LOG === 'on'/)
+  assert.match(server, /windowLog: \(\) => isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_WINDOW_LOG\)/)
   assert.match(server, /roomOf: turn => \{ const run = chat\.runFor/)
   assert.match(readFileSync(new URL('./egdesk-real-engine-check.mjs', import.meta.url), 'utf8'), /'EGDESK_ONTOLOGY_WINDOW_LOG'/)
 })
