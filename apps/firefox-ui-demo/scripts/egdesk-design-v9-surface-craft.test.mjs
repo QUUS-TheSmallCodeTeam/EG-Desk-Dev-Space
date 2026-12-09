@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -385,6 +385,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               </div>
             </div>
             <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card" style="width: 834px; height: 900px;"></div>
+            <div id="sd-file-card" class="egd-canvas-card egd-file-card egd-side-dock-card"><div id="sd-file-view" class="egdesk-file-view"><div class="egdesk-file-tree-panel"></div><div class="egdesk-file-workspace"></div></div></div>
+            <div id="sd-memo-card" class="egd-canvas-card egd-memo-card egd-side-dock-card" data-memo-expanded="true"><div class="egd-card-body"><div class="egd-memo-body"><textarea id="sd-memo-text" class="egd-memo-text"></textarea></div></div></div>
+            <div id="sd-term-card" class="egd-canvas-card egd-terminal-card egd-side-dock-card"><div id="sd-term-body" class="egd-card-body"></div></div>
             <div id="sd-hidden-card" class="egd-canvas-card egd-side-dock-card" hidden></div>
             <article id="sd-vbrief-custom" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock" style="width: 420px; box-sizing: border-box;">
               <header class="egd-vbrief-header">
@@ -418,7 +421,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div id="onto-human-prov" class="egd-ontology-human-provenance">
               <button id="onto-prov-back" type="button" class="egd-ontology-human-prov-back">← 목록으로</button>
               <span id="onto-owner-badge" class="egd-ontology-human-owner-badge">내가 확정</span>
-              <button id="onto-brief-btn" type="button" class="egd-ontology-human-brief-btn">브리프로 요약</button>
+              <div class="egd-ontology-human-topic-actions">
+                <button id="onto-copy-btn" type="button" class="egd-ontology-human-copy-btn" data-copied="true">복사했습니다</button>
+                <button id="onto-brief-btn" type="button" class="egd-ontology-human-brief-btn">브리프로 요약</button>
+              </div>
               <div class="egd-ontology-human-prov-head"><div class="egd-ontology-human-prov-heading"><strong id="onto-prov-title" class="egd-ontology-human-prov-title">긴 한국어 사실 제목이 사이드 패널에서 잘리지 않고 줄바꿈됩니다.</strong></div></div>
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
             </div>
@@ -435,7 +441,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
         <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas" data-egd-brief-layout="compare">
           <header class="egd-vbrief-header">
-            <div class="egd-vbrief-title-group"><h2 id="vb-title" class="egd-vbrief-title">EG-Desk 시각 브리핑 v2.5</h2></div>
+            <div class="egd-vbrief-title-group"><div class="egd-vbrief-meta-row"><span id="vb-updated-badge" class="egd-vbrief-updated-badge">업데이트됨</span></div><h2 id="vb-title" class="egd-vbrief-title">EG-Desk 시각 브리핑 v2.5</h2></div>
             <div class="egd-vbrief-actions">
               <button id="vb-copy-md" type="button" class="egd-vbrief-btn egd-vbrief-btn-copy-md" data-copied="true">복사했습니다</button>
               <button id="vb-ask-chat" type="button" class="egd-vbrief-btn egd-vbrief-btn-ask-chat">이 브리프로 질문</button>
@@ -917,6 +923,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoSummaryNumeric: cs('#onto-human-summary').fontVariantNumeric,
       ontoLintOkBg: cs('#onto-lint-ok').backgroundColor,
       ontoLintOkColor: cs('#onto-lint-ok').color,
+      sdFileCols: cs('#sd-file-view').gridTemplateColumns,
+      sdMemoMaxH: cs('#sd-memo-text').maxHeight,
+      sdTermBodyBg: cs('#sd-term-body').backgroundColor,
+      ontoCopyBg: cs('#onto-copy-btn').backgroundColor,
+      ontoCopyColor: cs('#onto-copy-btn').color,
+      vbUpdatedBg: cs('#vb-updated-badge').backgroundColor,
+      vbUpdatedColor: cs('#vb-updated-badge').color,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -996,4 +1009,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbAskChatColor), parseGeckoRgb(hcDark.vbAskChatBg)) >= 4.5, 'HC dark Visual Brief Ask-Chat button contrast >= 4.5');
   assert.match(hcDark.ontoSummaryNumeric, /tabular-nums/, 'Ontology overview summary pill uses tabular-nums');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoLintOkColor), parseGeckoRgb(hcDark.ontoLintOkBg)) >= 4.5, 'HC dark Ontology Lint ok confirmation contrast >= 4.5');
+  assert.equal(hcDark.sdFileCols.trim().split(/\s+/).length, 1, `Pinned Side-Dock File card stacks tree over workspace in 1 column (got ${hcDark.sdFileCols})`);
+  assert.equal(hcDark.sdMemoMaxH, 'none', 'Pinned Side-Dock Memo expands full height without 72px cap');
+  const sdTermBg = parseGeckoRgb(hcDark.sdTermBodyBg);
+  assert.ok(sdTermBg && sdTermBg.r <= 64 && sdTermBg.g <= 68 && sdTermBg.b <= 64, `Pinned Side-Dock Terminal body stays dark with zero white leak (${hcDark.sdTermBodyBg})`);
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoCopyColor), parseGeckoRgb(hcDark.ontoCopyBg)) >= 4.5, 'HC dark Ontology copy-summary copied confirmation contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbUpdatedColor), parseGeckoRgb(hcDark.vbUpdatedBg)) >= 4.5, 'HC dark Visual Brief updated pill contrast >= 4.5');
 });

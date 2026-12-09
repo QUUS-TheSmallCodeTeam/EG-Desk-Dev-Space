@@ -27647,6 +27647,142 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-PHASE5CRAFT-END */
 
+/* EGD-DESIGN-V9-PHASE6CRAFT-BEGIN */
+/* Phase 6 Craft: Pinned Chat header padding & empty-members invite alignment inside Side-Dock (#254),
+   native stacked File / full-height Memo / full-bleed dark Terminal layouts inside Side-Dock,
+   Ontology copy-summary action pill & topic action group (#261), and Visual Brief updated pill (#262)
+   with zero !important, zero raw color literals, reduced-motion gating, and Light/Dark/HC AA parity. */
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-card.egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) {
+  --egdv-ch1-pad-end: 132px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-chat-card .egd-codex-thread-members-row {
+  margin-top: 0;
+  padding: 2px 10px 4px;
+  gap: 6px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-chat-card .egd-codex-thread-members-row:has(> .egd-codex-thread-members:empty) {
+  justify-content: flex-start;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-chat-card .egd-codex-thread-members-row:has(> .egd-codex-thread-members:empty) > .egd-codex-thread-members {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-file-card .egdesk-file-view:not([data-file-state="empty"], [data-file-state="unconnected"]) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(110px, 28%) minmax(0, 1fr) auto;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-file-card .egdesk-file-toolbar {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-file-card .egdesk-file-tree-panel {
+  grid-column: 1;
+  grid-row: 2;
+  border-right: 0;
+  border-bottom: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-file-card .egdesk-file-workspace {
+  grid-column: 1;
+  grid-row: 3;
+  padding: 10px 12px;
+  overscroll-behavior: contain;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-memo-card .egd-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-memo-card .egd-memo-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-memo-card .egd-memo-text {
+  flex: 1 1 auto;
+  min-height: 160px;
+  max-height: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-terminal-card,
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-terminal-card .egd-card-body {
+  background: var(--egd-terminal-bg);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-terminal-card .egd-card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-copy-btn {
+  min-height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--egdv-onto-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-onto-surface-elevated);
+  color: var(--egdv-onto-on-surface-variant);
+  font: 600 11px/1 var(--egd-font);
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-copy-btn:hover {
+  border-color: var(--egdv-onto-outline);
+  background: var(--egdv-onto-hover);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-copy-btn[data-copied="true"] {
+  border-color: var(--egdv-onto-primary);
+  background: var(--egdv-onto-primary-container);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-copy-btn:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-vbrief-updated-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--egd-success-ink) 32%, var(--egdv-edge-soft));
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-success-bg);
+  color: var(--egd-success-ink);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-human-copy-btn {
+    transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-side-dock .egd-side-dock-card.egd-file-card .egdesk-file-tree-panel {
+    border-bottom-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-copy-btn {
+    border-color: var(--egdv-onto-outline);
+    background: var(--egdv-onto-surface-elevated);
+    color: var(--egdv-onto-on-surface);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-copy-btn[data-copied="true"] {
+    border-color: var(--egdv-onto-primary);
+    background: var(--egdv-onto-primary);
+    color: var(--egdv-onto-surface-elevated);
+  }
+  :root.egd-design-virtual .egd-vbrief-updated-badge {
+    border-color: var(--egd-primary);
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+  }
+}
+/* EGD-DESIGN-V9-PHASE6CRAFT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
