@@ -373,15 +373,22 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div class="egd-side-dock-tabs">
               <button id="sd-tab-active" type="button" class="egd-side-dock-tab" aria-selected="true"><span class="egd-side-dock-tab-label">대화</span></button>
             </div>
+            <div class="egd-side-dock-actions">
+              <button id="sd-unpin-hidden" type="button" class="egd-side-dock-btn egd-side-dock-unpin-btn" hidden>캔버스로 보내기</button>
+            </div>
           </div>
           <div class="egd-side-dock-stage">
             <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card"></div>
+            <div id="sd-hidden-card" class="egd-canvas-card egd-side-dock-card" hidden></div>
+            <article id="sd-vbrief-custom" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock"></article>
+            <div id="sd-hidden-custom" class="egd-side-dock-custom" hidden></div>
           </div>
         </aside>
+        <button id="egd-focus-side-dock-toggle" type="button" class="egd-focus-side-dock-toggle" aria-pressed="true">사이드 패널 접기</button>
         <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
-        <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas">
+        <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas" data-egd-brief-layout="compare">
           <nav class="egd-vbrief-tour"><div class="egd-vbrief-tour-nav"><button id="vb-pill-active" class="egd-vbrief-tour-pill" data-active="true">1. 개요</button></div></nav>
-          <div class="egd-vbrief-body">
+          <div id="vb-body" class="egd-vbrief-body">
             <section class="egd-vbrief-block" data-brief-block-type="metrics">
               <div class="egd-vbrief-metrics-grid"><div class="egd-vbrief-metric" data-tone="primary"><span id="vb-metric-val" class="egd-vbrief-metric-value">99.8</span></div></div>
             </section>
@@ -392,6 +399,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="code">
               <div class="egd-vbrief-code-card"><pre class="egd-vbrief-code-pre"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span class="egd-vbrief-code-text">+ok</span></div></pre></div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="checklist">
+              <div id="vb-check-progress" class="egd-vbrief-check-progress">1 / 2 완료</div>
+              <ul class="egd-vbrief-checklist"><li class="egd-vbrief-check-item" data-status="done"><button id="vb-check-btn" type="button" role="checkbox" aria-checked="true" class="egd-vbrief-check-icon">✓</button><div class="egd-vbrief-check-content"><div class="egd-vbrief-check-label">검증 완료</div></div></li></ul>
             </section>
           </div>
         </article>
@@ -727,6 +738,14 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       sdTabBg: cs('#sd-tab-active').backgroundColor,
       sdTabColor: cs('#sd-tab-active').color,
       sdCardRadius: cs('#sd-pinned-card').borderTopLeftRadius,
+      sdHiddenCardDisplay: cs('#sd-hidden-card').display,
+      sdHiddenCustomDisplay: cs('#sd-hidden-custom').display,
+      sdVbriefCustomOverflowY: cs('#sd-vbrief-custom').overflowY,
+      sdUnpinHiddenDisplay: cs('#sd-unpin-hidden').display,
+      focusSdTogglePos: cs('#egd-focus-side-dock-toggle').position,
+      focusSdToggleBottom: cs('#egd-focus-side-dock-toggle').bottom,
+      focusSdToggleBg: cs('#egd-focus-side-dock-toggle').backgroundColor,
+      focusSdToggleColor: cs('#egd-focus-side-dock-toggle').color,
       focusBarBottom: cs('#focus-bar').bottom,
       ontoResolveBg: cs('#onto-resolve').backgroundColor,
       ontoResolveColor: cs('#onto-resolve').color,
@@ -739,6 +758,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbFlowStroke: cs('#vb-flow-rect').stroke,
       vbDiffAddBg: cs('#vb-diff-add').backgroundColor,
       vbDiffAddColor: cs('#vb-diff-add').color,
+      vbBodyDisplay: cs('#vb-body').display,
+      vbCheckProgNumeric: cs('#vb-check-progress').fontVariantNumeric,
+      vbCheckBtnCursor: cs('#vb-check-btn').cursor,
+      vbCheckBtnBg: cs('#vb-check-btn').backgroundColor,
+      vbCheckBtnColor: cs('#vb-check-btn').color,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -760,6 +784,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.memberChipBorder, 'rgb(237, 236, 231)', `HC dark Board Room member chip shows solid outline (got ${hcDark.memberChipBorder})`);
   assert.equal(hcDark.sdPos, 'fixed', 'Side-Dock anchors fixed to viewport');
   assert.equal(hcDark.sdCardRadius, '0px', 'Pinned Side-Dock card strips corner radius');
+  assert.equal(hcDark.sdHiddenCardDisplay, 'none', 'Inactive Side-Dock pinned card hides cleanly even over author display:flex');
+  assert.equal(hcDark.sdHiddenCustomDisplay, 'none', 'Inactive Side-Dock custom pane hides cleanly');
+  assert.equal(hcDark.sdVbriefCustomOverflowY, 'auto', 'Visual Brief custom tab scrolls vertically inside Side-Dock');
+  assert.equal(hcDark.sdUnpinHiddenDisplay, 'none', 'Side-Dock unpin button hides cleanly on custom tabs');
+  assert.equal(hcDark.focusSdTogglePos, 'fixed', 'Focus Mode Side-Dock toggle anchors fixed bottom-right');
+  assert.equal(hcDark.focusSdToggleBottom, '14px', 'Focus Mode Side-Dock toggle aligns with focus-exit bottom');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.focusSdToggleColor), parseGeckoRgb(hcDark.focusSdToggleBg)) >= 4.5, 'HC dark Focus Side-Dock active toggle contrast >= 4.5');
   assert.equal(hcDark.focusBarBottom, '14px', 'Focus bar anchors bottom-right without titlebar collision');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.sdTabColor), parseGeckoRgb(hcDark.sdTabBg)) >= 4.5, 'HC dark Side-Dock active tab contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoResolveColor), parseGeckoRgb(hcDark.ontoResolveBg)) >= 4.5, 'HC dark Ontology conflict-resolve CTA contrast >= 4.5');
@@ -770,4 +801,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.vbFlowFill, 'rgb(54, 57, 52)', `XHTML-safe SVG flow node rect matches in Gecko HC dark (got ${hcDark.vbFlowFill})`);
   assert.equal(hcDark.vbFlowStroke, 'rgb(237, 236, 231)', `XHTML-safe SVG flow node stroke uses primary ink in HC dark (got ${hcDark.vbFlowStroke})`);
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbDiffAddColor), parseGeckoRgb(hcDark.vbDiffAddBg)) >= 4.5, 'Dark Visual Brief diff-add line contrast >= 4.5');
+  assert.equal(hcDark.vbBodyDisplay, 'grid', 'Canvas Visual Brief compare layout activates 2-column CSS Grid');
+  assert.match(hcDark.vbCheckProgNumeric, /tabular-nums/, 'Visual Brief checklist progress badge uses tabular-nums');
+  assert.equal(hcDark.vbCheckBtnCursor, 'pointer', 'Interactive Visual Brief checklist checkbox uses pointer cursor');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCheckBtnColor), parseGeckoRgb(hcDark.vbCheckBtnBg)) >= 4.5, 'HC dark Visual Brief done checklist toggle contrast >= 4.5');
 });
