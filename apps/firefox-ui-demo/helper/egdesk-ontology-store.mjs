@@ -1531,6 +1531,30 @@ export class OntologyStore {
         target = createdSubject;
       }
       const resolvedSubjectId = target.id;
+      const normFactText = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+      const wantedFactKey = normFactText(cleanFactText);
+      const existingDup = !createdSubject
+        ? graph.nodes.find(node => (
+          node
+          && node.type === 'fact'
+          && !node.supersededBy
+          && !node.prohibited
+          && !node.forbidden
+          && node.scope == null
+          && (node.about === resolvedSubjectId || node.subjectId === resolvedSubjectId)
+          && normFactText(typeof node.value === 'string' && node.value.trim() ? node.value : node.summary) === wantedFactKey
+        ))
+        : null;
+      if (existingDup) {
+        this.#db.exec('COMMIT');
+        return {
+          ok: false,
+          status: 'duplicate',
+          reason: 'duplicate_fact',
+          existingFactId: existingDup.id,
+          subjectId: resolvedSubjectId,
+        };
+      }
       forbidFactWrite(graph, null, resolvedSubjectId, [cleanFactText, cleanNote || null], taken);
       const factLabel = cleanCategoryRaw || target.label || cleanSubjectTitle || resolvedSubjectId;
       const factId = conceptSlug('fact-' + factLabel, taken);

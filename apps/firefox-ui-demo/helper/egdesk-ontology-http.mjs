@@ -493,6 +493,10 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
         ...(typeof body?.note === 'string' ? { note: body.note } : {}),
         provenance: { source: 'ontology-ui-person-record' },
       })
+      if (result?.ok === false && result?.reason === 'duplicate_fact') {
+        send(409, { ok: false, code: 'ONTOLOGY_DUPLICATE_FACT', reason: 'duplicate_fact', error: 'Duplicate fact already exists', existingFactId: result.existingFactId, subjectId: result.subjectId }, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+        return true
+      }
       send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400

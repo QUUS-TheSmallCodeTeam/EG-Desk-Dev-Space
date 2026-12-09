@@ -4896,6 +4896,7 @@ export function createOntologyZone(deps) {
       setError('');
       let ok = false;
       let resData = null;
+      let duplicate = false;
       try {
         const res = await postOntologyAction('fact/record', {
           ...(selectedSubjectId ? { subjectId: selectedSubjectId } : {}),
@@ -4906,6 +4907,8 @@ export function createOntologyZone(deps) {
         if (res.ok && res.result?.status === 'recorded') {
           ok = true;
           resData = res.result;
+        } else if (res.result?.reason === 'duplicate_fact' || (res.status === 409 && res.result?.code === 'ONTOLOGY_DUPLICATE_FACT')) {
+          duplicate = true;
         }
       } catch { ok = false; }
       busy = false;
@@ -4918,6 +4921,11 @@ export function createOntologyZone(deps) {
         v2.bannerNote = A.quickAddDone ? { text: A.quickAddDone, tone: 'ok' } : null;
         v2.pendingHumanFocus = resData.factId ? { kind: 'item', itemKey: `fact:${resData.factId}` } : { kind: 'topic', subjectId: resData.subjectId };
         try { await stage._ontologyReloadLog?.(); } catch { rerender?.(); }
+        return;
+      }
+      if (duplicate) {
+        setError(A.quickAddDuplicate || A.quickAddFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed);
+        factInput.focus?.();
         return;
       }
       setError(A.quickAddFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed);

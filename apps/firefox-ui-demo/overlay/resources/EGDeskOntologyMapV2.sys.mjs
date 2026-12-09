@@ -3396,8 +3396,11 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   quickAddCancel: '취소',
   quickAddDone: '직접 기억을 추가했습니다.',
   quickAddValidation: '주제와 기억할 내용을 모두 입력해 주세요.',
+  quickAddDuplicate: '같은 내용의 기억이 이미 있습니다.',
   quickAddFailed: '기억을 저장하지 못했습니다. 다시 시도해 주세요.',
   relatedSubjectsHeading: '연결된 주제',
+  relatedFlowTitle: '주제 연결 지도',
+  relatedEdgeLabel: (n) => `연결 ${n}건`,
   relatedSubjectHint: (label) => `"${label}" 주제로 이동`,
   markdownCopy: Object.freeze({
     summaryLine: (active, confirmed, conflicts) => `- 활성 기억: ${active}건 · 내가 확정: ${confirmed}건 · 충돌: ${conflicts}건`,
@@ -3750,6 +3753,44 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     });
   }
 
+  const subjectRelated = Array.isArray(focused.relatedSubjects) ? focused.relatedSubjects.slice(0, 8) : [];
+  if (subjectRelated.length > 0) {
+    const relNodes = [
+      {
+        id: 'rel-0',
+        label: briefSingleLine(topicLabel, 56),
+        kind: 'start',
+        tone: conflictEntries.length > 0 ? 'warning' : 'primary',
+        badge: B.badgeActive(activeEntries.length),
+        cardRef: { label: briefSingleLine(topicLabel, 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight' },
+      },
+      ...subjectRelated.map((rel, idx) => ({
+        id: `rel-${idx + 1}`,
+        label: briefSingleLine(sanitizeHumanLabel(rel.label), 56),
+        kind: 'process',
+        tone: 'info',
+        ...(rel.sharedLabel ? { sublabel: briefSingleLine(rel.sharedLabel, 72) } : {}),
+        ...(rel.relationCount > 1 ? { badge: ONTOLOGY_AGENCY_TEXT.relatedEdgeLabel(rel.relationCount) } : {}),
+        cardRef: { label: briefSingleLine(sanitizeHumanLabel(rel.label), 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight' },
+      })),
+    ];
+    const relEdges = subjectRelated.map((rel, idx) => ({
+      from: 'rel-0',
+      to: `rel-${idx + 1}`,
+      style: 'solid',
+      tone: 'primary',
+      ...(rel.relationCount > 1 ? { label: briefSingleLine(ONTOLOGY_AGENCY_TEXT.relatedEdgeLabel(rel.relationCount), 44) } : {}),
+    }));
+    blocks.push({
+      id: 'flow-relations',
+      type: 'flow',
+      title: ONTOLOGY_AGENCY_TEXT.relatedFlowTitle,
+      direction: 'horizontal',
+      nodes: relNodes,
+      edges: relEdges,
+    });
+  }
+
   if (lintItems.length > 0) {
     blocks.push({
       id: 'callout-lint',
@@ -3793,7 +3834,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
       blockIds: activeStepBlocks,
     });
   }
-  const historyStepBlocks = ['timeline-history', 'callout-lint', 'spotlight-ontology'].filter((id) => blockIds.has(id));
+  const historyStepBlocks = ['timeline-history', 'flow-relations', 'callout-lint', 'spotlight-ontology'].filter((id) => blockIds.has(id));
   if (historyStepBlocks.length) {
     steps.push({
       id: 'step-timeline',
@@ -3972,6 +4013,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
       conflictCount,
       itemCount,
       lastUpdatedMs,
+      relatedSubjects: Array.isArray(subj.relatedSubjects) ? subj.relatedSubjects.slice() : [],
       idx,
     };
   }).sort((a, b) => {
@@ -4059,6 +4101,66 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     });
   }
 
+  // Cross-subject relationship flow diagram when >= 1 link exists across visible subjects
+  const summaryById = new Map(subjectSummaries.map((s) => [s.id, s]));
+  const rawOverviewEdges = [];
+  const seenOverviewPairs = new Set();
+  for (const s of subjectSummaries) {
+    for (const rel of s.relatedSubjects || []) {
+      if (!rel?.id || rel.id === s.id || !summaryById.has(rel.id)) continue;
+      const pairKey = s.id < rel.id ? `${s.id}\0${rel.id}` : `${rel.id}\0${s.id}`;
+      if (seenOverviewPairs.has(pairKey)) continue;
+      seenOverviewPairs.add(pairKey);
+      rawOverviewEdges.push({ fromId: s.id, toId: rel.id, count: Number(rel.relationCount) || 1 });
+    }
+  }
+  if (rawOverviewEdges.length > 0) {
+    const connectedIds = [];
+    const seenConn = new Set();
+    for (const e of rawOverviewEdges) {
+      for (const sid of [e.fromId, e.toId]) {
+        if (!seenConn.has(sid) && connectedIds.length < 10) {
+          seenConn.add(sid);
+          connectedIds.push(sid);
+        }
+      }
+    }
+    const flowIdBySubject = new Map(connectedIds.map((sid, idx) => [sid, `sub-${idx + 1}`]));
+    const flowNodes = connectedIds.map((sid) => {
+      const s = summaryById.get(sid);
+      return {
+        id: flowIdBySubject.get(sid),
+        label: briefSingleLine(s.label, 56),
+        kind: s.conflictCount > 0 ? 'decision' : (s.confirmedCount > 0 ? 'store' : 'process'),
+        tone: s.conflictCount > 0 ? 'warning' : (s.confirmedCount > 0 ? 'success' : 'primary'),
+        ...(s.conflictCount > 0
+          ? { badge: B.badgeConflict(s.conflictCount) }
+          : (s.confirmedCount > 0 ? { badge: B.badgeConfirmed(s.confirmedCount) } : {})),
+        cardRef: { label: briefSingleLine(s.label, 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight' },
+      };
+    });
+    const flowEdges = rawOverviewEdges
+      .filter((e) => flowIdBySubject.has(e.fromId) && flowIdBySubject.has(e.toId))
+      .slice(0, 16)
+      .map((e) => ({
+        from: flowIdBySubject.get(e.fromId),
+        to: flowIdBySubject.get(e.toId),
+        style: 'solid',
+        tone: 'primary',
+        ...(e.count > 1 ? { label: briefSingleLine(ONTOLOGY_AGENCY_TEXT.relatedEdgeLabel(e.count), 44) } : {}),
+      }));
+    if (flowNodes.length >= 2 && flowEdges.length >= 1) {
+      blocks.push({
+        id: 'flow-relations',
+        type: 'flow',
+        title: ONTOLOGY_AGENCY_TEXT.relatedFlowTitle,
+        direction: 'horizontal',
+        nodes: flowNodes,
+        edges: flowEdges,
+      });
+    }
+  }
+
   if (subjectSummaries.length > 0) {
     blocks.push({
       id: 'checklist-topics',
@@ -4140,7 +4242,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
       blockIds: ['hero-overview', 'metrics-overview'].filter((id) => blockIds.has(id)),
     },
   ];
-  const midBlocks = ['chart-topics', 'callout-hotspots', 'checklist-topics', 'callout-empty'].filter((id) => blockIds.has(id));
+  const midBlocks = ['chart-topics', 'flow-relations', 'callout-hotspots', 'checklist-topics', 'callout-empty'].filter((id) => blockIds.has(id));
   if (midBlocks.length) {
     steps.push({
       id: 'step-topics',

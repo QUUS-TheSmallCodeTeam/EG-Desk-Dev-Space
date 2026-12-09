@@ -1801,6 +1801,164 @@ test('Phase 8 UI: detached #egd-ontology-quick-add-modal (zero in-card forms), E
   assert.ok(v2Related.length >= 1, 'Map V2 diagnostic view renders clickable related-subject chips');
 });
 
+// ---- 14. Phase 9: Ontology Relationship Flow in Visual Brief + Quick-Add Duplicate Safety ----
+
+test('Phase 9: buildSubjectVisualBrief & buildOverviewVisualBrief emit schema-valid flow-relations (주제 연결 지도) when cross-subject links exist', async () => {
+  const graph = {
+    schemaVersion: 3,
+    nodes: [
+      { id: 'subj-srv', label: '운영 서버', type: 'world_subject', layer: 'physical' },
+      { id: 'subj-ci', label: '배포 파이프라인', type: 'world_subject', layer: 'virtual' },
+      { id: 'subj-sec', label: '보안 정책', type: 'world_subject', layer: 'virtual' },
+      { id: 'subj-hidden', label: '비공개 기밀', type: 'world_subject', layer: 'virtual', prohibited: true },
+      { id: 'f-1', type: 'fact', about: 'subj-srv', subjectId: 'subj-srv', label: 'RAM', value: '64GB', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+      { id: 'f-2', type: 'fact', about: 'subj-ci', subjectId: 'subj-ci', label: '배포', value: '금요일 금지', timeSlice: 'present' },
+      { id: 'f-3', type: 'fact', about: 'subj-sec', subjectId: 'subj-sec', label: '인증', value: '하드웨어 키', timeSlice: 'present' },
+    ],
+    edges: [
+      { id: 'e-1', source: 'subj-srv', target: 'subj-ci', relation: 'deploys_to', kind: 'reference' },
+      { id: 'e-2', source: 'subj-srv', target: 'subj-ci', relation: 'monitored_by', kind: 'reference' },
+      { id: 'e-3', source: 'subj-ci', target: 'subj-sec', relation: 'enforces', kind: 'reference' },
+      { id: 'e-secret', source: 'subj-srv', target: 'subj-hidden', relation: 'links', kind: 'reference' },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  };
+
+  const subjBrief = MapV2.buildSubjectVisualBrief(graph, 'subj-srv');
+  const subjFlow = subjBrief.blocks.find((b) => b.id === 'flow-relations' && b.type === 'flow');
+  assert.ok(subjFlow, 'buildSubjectVisualBrief emits flow-relations when relatedSubjects exist');
+  assert.equal(subjFlow.title, '주제 연결 지도');
+  assert.equal(subjFlow.nodes.length, 2);
+  assert.equal(subjFlow.edges.length, 1);
+  assert.equal(subjFlow.edges[0].label, '연결 2건');
+  assert.equal(JSON.stringify(subjBrief).includes('비공개 기밀'), false, 'prohibited subject never leaks into subject flow');
+
+  const ovBrief = MapV2.buildOverviewVisualBrief(graph);
+  const ovFlow = ovBrief.blocks.find((b) => b.id === 'flow-relations' && b.type === 'flow');
+  assert.ok(ovFlow, 'buildOverviewVisualBrief emits flow-relations when cross-subject links exist');
+  assert.equal(ovFlow.title, '주제 연결 지도');
+  assert.equal(ovFlow.nodes.length, 3);
+  assert.equal(ovFlow.edges.length, 2);
+  assert.equal(JSON.stringify(ovBrief).includes('비공개 기밀'), false, 'prohibited subject never leaks into overview flow');
+
+  // Strict Visual Brief v2.5 schema validation
+  const schemaPath = path.join(APP_DIR, 'overlay', 'resources', 'EGDeskBriefSchema.sys.mjs');
+  const BriefSchema = await import(pathToFileURL(schemaPath).href);
+  const sCheck = BriefSchema.validateVisualBrief(subjBrief);
+  assert.equal(sCheck.ok, true, `Subject brief with flow must pass schema: ${(sCheck.errors || []).join('; ')}`);
+  assert.equal(sCheck.warnings.length, 0);
+  const oCheck = BriefSchema.validateVisualBrief(ovBrief);
+  assert.equal(oCheck.ok, true, `Overview brief with flow must pass schema: ${(oCheck.errors || []).join('; ')}`);
+  assert.equal(oCheck.warnings.length, 0);
+});
+
+test('Phase 9: recordPersonFact & Quick-Add modal reject active duplicates cleanly with duplicate_fact and Korean alert', async (t) => {
+  const store = makeStore(t);
+  const first = store.recordPersonFact({ subjectTitle: '배포 정책', factText: '금요일 배포 금지' });
+  assert.equal(first.status, 'recorded');
+  const countAfterFirst = store.readGraph().nodes.length;
+
+  // Store-level duplicate check (whitespace-normalized) returns { ok: false, reason: 'duplicate_fact' } with zero extra nodes!
+  const dup = store.recordPersonFact({ subjectTitle: '배포 정책', factText: '  금요일   배포   금지  ' });
+  assert.equal(dup.ok, false);
+  assert.equal(dup.reason, 'duplicate_fact');
+  assert.equal(dup.existingFactId, first.factId);
+  assert.equal(store.readGraph().nodes.length, countAfterFirst, 'duplicate attempt must not insert a redundant node');
+
+  // HTTP-level POST /ontology/fact/record returns 409 { ok: false, reason: 'duplicate_fact' }
+  let dupStatus = 0;
+  let dupPayload = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/record', { subjectTitle: '배포 정책', factText: '금요일 배포 금지' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/record'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (s, d) => { dupStatus = s; dupPayload = d; } },
+  );
+  assert.equal(dupStatus, 409);
+  assert.equal(dupPayload.ok, false);
+  assert.equal(dupPayload.reason, 'duplicate_fact');
+
+  // UI Quick-Add modal surfaces "같은 내용의 기억이 이미 있습니다." and keeps modal open & focused on textarea
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/fact/record')) {
+      const r = store.recordPersonFact(JSON.parse(opts.body));
+      if (r?.ok === false && r?.reason === 'duplicate_fact') {
+        return { ok: false, status: 409, json: async () => ({ ok: false, code: 'ONTOLOGY_DUPLICATE_FACT', reason: 'duplicate_fact' }), headers: { get: () => PROFILE } };
+      }
+      return okRes(r);
+    }
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanup = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  click(byTest(body, 'ontology-human-quick-add')[0]);
+  const modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  inputText(byTest(modal, 'ontology-quick-add-subject')[0], '배포 정책');
+  inputText(byTest(modal, 'ontology-quick-add-fact')[0], '금요일 배포 금지');
+  click(byTest(modal, 'ontology-quick-add-submit')[0]);
+  await settled();
+  await settled();
+  assert.ok(fakeDoc.getElementById('egd-ontology-quick-add-modal'), 'modal stays open on duplicate error');
+  const errEl = byTest(modal, 'ontology-quick-add-error')[0];
+  assert.equal(errEl.hidden, false);
+  assert.equal(errEl.textContent, '같은 내용의 기억이 이미 있습니다.');
+  assert.equal(fakeDoc.activeElement, byTest(modal, 'ontology-quick-add-fact')[0], 'focus returns to fact textarea on duplicate');
+
+  // After reverting the first record, recording the same text succeeds again!
+  assert.equal(windowLogRevert({ store, changeId: first.changeId }).status, 'reverted');
+  const afterUndo = store.recordPersonFact({ subjectTitle: '배포 정책', factText: '금요일 배포 금지' });
+  assert.equal(afterUndo.status, 'recorded');
+});
+
+
 
 
 
