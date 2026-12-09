@@ -62,7 +62,7 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 | `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`blocks[]` or `markdown` shorthand; `dryRun: true` validates offline). |
 | `egdesk_update_brief` | Progressively update an existing Visual Brief in place by `id` (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) via SSE `brief.updated`. |
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
-| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 7 ready-to-use templates (works offline). |
+| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 8 ready-to-use templates (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
 | `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including a computed 2-way `decisionSummary` for checklist feedback. |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
@@ -78,7 +78,7 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `POST /v1/brief/present` | Validate, persist (`<dataDir>/briefs/visual-briefs.json`, bounded to 40 briefs), and broadcast SSE `brief.presented`. |
 | `GET /v1/brief/latest` | Return the newest brief (`?includeHistory=1` also returns compact history). |
 | `GET /v1/brief/list` | Return brief summaries (`?limit=20`, `?full=1`). |
-| `GET /v1/brief/templates` | Return schema metadata and 7 starter templates. |
+| `GET /v1/brief/templates` | Return schema metadata and 8 starter templates. |
 | `GET /v1/brief/context` | Return sanitized open board + cards metadata (`board.{id,title}`, `cards[].{cardId,kind,title,host,pinned}`; zero file bodies or secrets). |
 | `GET /v1/brief/:id` | Fetch one brief by ID (includes 2-way `decisionSummary` when checklist items exist). |
 | `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |

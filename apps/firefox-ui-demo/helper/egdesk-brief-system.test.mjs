@@ -15,6 +15,7 @@ import {
   buildAgentConnectGuideBrief,
   getVisualBriefTemplate,
   markdownToVisualBrief,
+  parseMarkdownToBrief,
   sanitizeCanvasContext,
   summarizeBriefDecisions,
   validateVisualBrief,
@@ -193,8 +194,10 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
 
 test('schema validates all 15 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
   assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 15)
-  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 7)
+  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 8)
   assert.ok(getVisualBriefTemplate('studio-architecture-tour'))
+  assert.ok(getVisualBriefTemplate('decision-tradeoff-studio'))
+  assert.equal(summarizeBriefDecisions(getVisualBriefTemplate('decision-tradeoff-studio').example).totalCount, 3)
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
     assert.ok(getVisualBriefTemplate(tpl.name))
@@ -465,7 +468,7 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     assert.equal(tplRes.status, 200)
     const tplJson = await tplRes.json()
     assert.equal(tplJson.ok, true)
-    assert.equal(tplJson.templates.length, 7)
+    assert.equal(tplJson.templates.length, 8)
 
     // POST present
     const presRes = await fetch(`${srv.origin}/v1/brief/present`, {
@@ -1034,6 +1037,54 @@ test('Phase 16: 2-way checklist decisionSummary across schema, HTTP routes, and 
   } finally {
     await srv.close()
   }
+})
+
+test('Phase 17 Smart Markdown v5.3 compiles all 5 GFM alerts with nested bullets and task lists into 2-way interactive checklists', () => {
+  const md = [
+    '# Phase 17 Trade-Off Review',
+    'Auto-parsed alerts and interactive checklists.',
+    '',
+    '> [!NOTE] Context',
+    '> Loopback bridge runs on port 39218.',
+    '',
+    '> [!TIP] Pin this brief for 1x readability.',
+    '',
+    '> [!IMPORTANT] Guardrails',
+    '> - Keep zero innerHTML',
+    '> - Restore HC AA borders',
+    '',
+    '> [!WARNING] Watch token budget on narrow docks.',
+    '',
+    '> [!CAUTION] Never push to remote automatically.',
+    '',
+    '## Sign-Off Tasks',
+    '- [x] **Approve SSE Push** - Low complexity and <20ms',
+    '1. [ ] **Run Live Firefox QA**: Verify Light, Dark, HC Dark',
+    '- [~] **Document Skill** - Sync to AGY and Claude Code',
+  ].join('\n')
+
+  const parsed = parseMarkdownToBrief(md)
+  assert.equal(parsed.ok, true, parsed.errors?.join('; '))
+  const callouts = parsed.brief.blocks.filter(b => b.type === 'callout')
+  assert.equal(callouts.length, 5)
+  assert.deepEqual(callouts.map(c => c.tone), ['info', 'tip', 'info', 'warning', 'danger'])
+  assert.deepEqual(callouts[2].bullets, ['Keep zero innerHTML', 'Restore HC AA borders'])
+
+  const chk = parsed.brief.blocks.find(b => b.type === 'checklist' && b.variant !== 'matrix')
+  assert.ok(chk, 'expected interactive checklist block')
+  assert.equal(chk.items.length, 3)
+  assert.equal(chk.items[0].label, 'Approve SSE Push')
+  assert.equal(chk.items[0].detail, 'Low complexity and <20ms')
+  assert.equal(chk.items[0].status, 'done')
+  assert.equal(chk.items[1].label, 'Run Live Firefox QA')
+  assert.equal(chk.items[1].detail, 'Verify Light, Dark, HC Dark')
+  assert.equal(chk.items[1].status, 'todo')
+  assert.equal(chk.items[2].status, 'in-progress')
+
+  const summary = summarizeBriefDecisions(parsed.brief)
+  assert.equal(summary.checkedCount, 1)
+  assert.equal(summary.totalCount, 3)
+  assert.deepEqual(summary.checkedLabels, ['Approve SSE Push'])
 })
 
 test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async t => {

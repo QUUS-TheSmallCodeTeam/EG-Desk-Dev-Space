@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  BRIEF_PRESENTER_CHANGE_EVENT,
   buildBriefAskChatPrompt,
   collectBriefCanvasTourStops,
   computeFlowLayout,
@@ -1175,4 +1176,91 @@ test('Phase 15: 1-click code copy feedback + aria-live + clipboard fallback and 
   const toggles = chkView.element.querySelectorAll('[data-testid="vbrief-check-toggle"]')
   toggles[1].dispatch('click')
   assert.equal(footer.textContent, '2 / 2 선택됨 · 에이전트와 공유됨')
+
+  // Phase 17: empty .egd-vbrief-history-dot (no Unicode double-dot) + Presenter Studio Mode ergonomics
+  const dotEl = view.element.querySelector('.egd-vbrief-history-dot')
+  assert.ok(dotEl)
+  assert.equal(dotEl.textContent, '')
+
+  const dtTpl = getVisualBriefTemplate('decision-tradeoff-studio')
+  assert.ok(dtTpl && dtTpl.example)
+  const presenterEvents = []
+  let scrolledCount = 0
+  let presentCallbackFired = 0
+  const pView = createVisualBriefView({
+    document: doc,
+    brief: dtTpl.example,
+    onPresentFocus: () => { presentCallbackFired++ },
+  })
+  for (const blk of pView.element.querySelectorAll('.egd-vbrief-block')) {
+    blk.scrollIntoView = () => { scrolledCount++ }
+  }
+  pView.element.addEventListener(BRIEF_PRESENTER_CHANGE_EVENT, ev => presenterEvents.push(ev.detail))
+
+  const pBar = pView.element.querySelector('[data-testid="vbrief-presenter-bar"]')
+  assert.equal(pBar.hidden, true)
+  assert.equal(pView.element.dataset.presenter, 'false')
+
+  // Clicking [발표] activates Presenter Mode + fires callback + dispatches presenter change event
+  pView.element.querySelector('[data-testid="vbrief-present-focus"]').dispatch('click')
+  assert.equal(presentCallbackFired, 1)
+  assert.equal(pView.isPresenterMode(), true)
+  assert.equal(pView.element.dataset.presenter, 'true')
+  assert.ok(pView.element.className.includes('egd-vbrief-presenter'))
+  assert.equal(pBar.hidden, false)
+  assert.equal(presenterEvents.length, 1)
+  assert.equal(presenterEvents[0].active, true)
+
+  const pProg = pView.element.querySelector('[data-testid="vbrief-presenter-progress"]')
+  assert.ok(pProg.textContent.startsWith('1 / 3'))
+
+  // Space advances step, Shift+Space goes back, ArrowRight advances, scrollIntoView called
+  pView.element.dispatch('keydown', { key: ' ', code: 'Space' })
+  assert.equal(pView.getStepIndex(), 1)
+  assert.ok(pProg.textContent.startsWith('2 / 3'))
+  assert.ok(scrolledCount >= 1)
+
+  pView.element.dispatch('keydown', { key: ' ', code: 'Space', shiftKey: true })
+  assert.equal(pView.getStepIndex(), 0)
+
+  pView.element.dispatch('keydown', { key: 'ArrowRight' })
+  assert.equal(pView.getStepIndex(), 1)
+
+  // Escape exits Presenter Mode and emits active: false
+  let escStopped = false
+  pView.element.dispatch('keydown', { key: 'Escape', stopPropagation: () => { escStopped = true } })
+  assert.equal(escStopped, true)
+  assert.equal(pView.isPresenterMode(), false)
+  assert.equal(pBar.hidden, true)
+  assert.equal(presenterEvents.length, 2)
+  assert.equal(presenterEvents[1].active, false)
+
+  // Re-enter via setPresenterMode(true) and exit via [발표 종료] button
+  pView.setPresenterMode(true)
+  assert.equal(pView.isPresenterMode(), true)
+  pView.element.querySelector('[data-testid="vbrief-presenter-exit"]').dispatch('click')
+  assert.equal(pView.isPresenterMode(), false)
+  assert.equal(presenterEvents[presenterEvents.length - 1].active, false)
+
+  // Silent reset does not emit extra event
+  pView.setPresenterMode(true, { silent: true })
+  const countBeforeSilent = presenterEvents.length
+  pView.setPresenterMode(false, { silent: true })
+  assert.equal(presenterEvents.length, countBeforeSilent)
+
+  // Stepless multi-block brief also steps cleanly block-by-block in Presenter Mode
+  const stepless = createVisualBriefView({
+    document: doc,
+    brief: {
+      title: 'Stepless Presenter',
+      blocks: [
+        { id: 'sb1', type: 'hero', headline: 'Slide 1' },
+        { id: 'sb2', type: 'callout', tone: 'tip', title: 'Slide 2', body: 'Details' },
+      ],
+    },
+  })
+  stepless.setPresenterMode(true)
+  assert.ok(stepless.element.querySelector('[data-testid="vbrief-presenter-progress"]').textContent.startsWith('1 / 2'))
+  stepless.element.dispatch('keydown', { key: ' ', code: 'Space' })
+  assert.ok(stepless.element.querySelector('[data-testid="vbrief-presenter-progress"]').textContent.startsWith('2 / 2'))
 })

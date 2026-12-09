@@ -1646,6 +1646,99 @@ export const VISUAL_BRIEF_TEMPLATES = Object.freeze([
       ],
     },
   }),
+  Object.freeze({
+    name: 'decision-tradeoff-studio',
+    description: 'Studio Craft 2-way decision brief combining hero framing, Option A vs Option B compare, 2x2 Risk vs Value quadrant, and interactive 2-way checklist for live decisionSummary readback.',
+    recommendedLayout: 'compare',
+    example: {
+      title: 'Architecture Decision & Trade-Off Studio',
+      subtitle: 'Compare options visually, inspect Risk vs Value, and check off your decision for instant agent feedback',
+      layout: 'compare',
+      accent: 'primary',
+      displayMode: 'side-dock',
+      source: { agent: 'claude-code', label: 'Claude Code Advisor' },
+      tags: ['decision', 'trade-off', '2-way-checklist'],
+      blocks: [
+        {
+          id: 'dt-hero',
+          type: 'hero',
+          eyebrow: 'DECISION STUDIO',
+          headline: 'Choose the Best Path with Live 2-Way Sign-Off',
+          lead: 'Review the option comparison and 2x2 value map below, then check off your approval items so the agent reads back your live decisionSummary.',
+          tone: 'primary',
+          badges: ['Compare', '2x2 Matrix', '2-Way Checklist'],
+        },
+        {
+          id: 'dt-compare',
+          type: 'compare',
+          title: 'Option A vs Option B',
+          mode: 'side-by-side',
+          left: {
+            heading: 'Option A: Incremental SSE Push',
+            badge: 'Recommended',
+            tone: 'success',
+            summary: 'Reuse existing loopback bridge + atomic JSON store.',
+            points: ['Zero extra daemon or port', 'Instant live updates (<20ms)', 'Clean rollback in 1 commit'],
+          },
+          right: {
+            heading: 'Option B: Separate WebSocket Hub',
+            badge: 'Heavier',
+            tone: 'warning',
+            summary: 'Introduce a dedicated stateful socket server.',
+            points: ['Higher operational overhead', 'Requires new auth handshake', 'Better only for >50 concurrent clients'],
+          },
+          verdict: 'Option A delivers 95% of the benefit at 20% of the complexity.',
+        },
+        {
+          id: 'dt-quad',
+          type: 'quadrant',
+          title: 'Risk vs Value Map',
+          subtitle: 'Strategic positioning of each candidate',
+          xAxis: { low: 'Low Risk', high: 'High Risk' },
+          yAxis: { low: 'Low Value', high: 'High Value' },
+          quadrants: ['Clear Winners', 'High-Reward Bets', 'Safe Fillers', 'Avoid'],
+          points: [
+            { id: 'dt-p1', label: 'Option A (SSE)', x: 22, y: 90, tone: 'success', detail: 'Fastest & safest path' },
+            { id: 'dt-p2', label: 'Option B (WS)', x: 74, y: 78, tone: 'warning', detail: 'High setup complexity' },
+            { id: 'dt-p3', label: 'Polling', x: 30, y: 24, tone: 'neutral', detail: 'Stale UX' },
+          ],
+        },
+        {
+          id: 'dt-check',
+          type: 'checklist',
+          title: 'Decision Sign-Off (Synced to Agent)',
+          items: [
+            { id: 'dec-1', label: 'Approve Option A (Incremental SSE Push)', detail: 'Keeps single loopback bridge and zero new ports', status: 'todo' },
+            { id: 'dec-2', label: 'Keep High-Contrast AA verification required', detail: 'Mandatory before merge', status: 'done' },
+            { id: 'dec-3', label: 'Proceed to implementation right away', detail: 'Agent reads this via egdesk_brief_get decisionSummary', status: 'todo' },
+          ],
+        },
+      ],
+      steps: [
+        {
+          id: 'dt-step-1',
+          title: 'Frame the Trade-Off',
+          caption: 'Compare Option A and Option B side-by-side.',
+          callout: '두 대안의 핵심 장단점을 먼저 비교합니다',
+          blockIds: ['dt-hero', 'dt-compare'],
+        },
+        {
+          id: 'dt-step-2',
+          title: 'Check Risk vs Value',
+          caption: 'Inspect where each candidate lands on the 2x2 quadrant.',
+          callout: '낮은 리스크 + 높은 가치 영역을 확인하세요',
+          blockIds: ['dt-quad'],
+        },
+        {
+          id: 'dt-step-3',
+          title: 'Sign Off Decisions',
+          caption: 'Toggle checkboxes to share decisions live with the agent.',
+          callout: '체크한 결정이 에이전트에 즉시 전달됩니다',
+          blockIds: ['dt-check'],
+        },
+      ],
+    },
+  }),
 ]);
 
 export function getVisualBriefTemplate(name) {
@@ -2313,8 +2406,8 @@ export function markdownToVisualBrief(markdown, {
         tone = ALERT_TONE_MAP[alertMatch[1].toUpperCase()] || 'info';
         const inlineRest = cleanSingleLine(alertMatch[2], 600);
         quoteLines.shift();
-        const remainingBody = quoteLines.join('\n').trim();
-        if (remainingBody) {
+        const remainingNonEmpty = quoteLines.some(l => l.trim().length > 0);
+        if (remainingNonEmpty) {
           calloutTitle = cleanSingleLine(inlineRest, 120) || alertMatch[1].toUpperCase();
         } else if (inlineRest) {
           // Support single-line alerts like `> [!TIP] Keep this brief pinned.`
@@ -2322,14 +2415,25 @@ export function markdownToVisualBrief(markdown, {
           quoteLines.push(inlineRest);
         }
       }
-      const body = quoteLines.join('\n').trim();
-      if (body) {
+      const alertProse = [];
+      const alertBullets = [];
+      for (const qLine of quoteLines) {
+        const qb = /^[-*+]\s+(.+)$/.exec(qLine.trim());
+        if (qb) {
+          alertBullets.push(cleanSingleLine(stripInlineMd(qb[1]), 220));
+        } else if (qLine.trim()) {
+          alertProse.push(stripInlineMd(qLine));
+        }
+      }
+      const body = alertProse.join('\n').trim();
+      if (body || alertBullets.length > 0) {
         blocks.push({
           id: nextId('callout'),
           type: 'callout',
           tone,
           ...(calloutTitle ? { title: calloutTitle } : {}),
-          body,
+          ...(body ? { body } : {}),
+          ...(alertBullets.length ? { bullets: alertBullets.slice(0, VISUAL_BRIEF_LIMITS.maxCalloutBullets) } : {}),
         });
       }
       continue;
@@ -2351,12 +2455,28 @@ export function markdownToVisualBrief(markdown, {
       continue;
     }
 
-    // Task list items
-    const taskMatch = /^[-*+]\s+\[([ xX~!])\]\s+(.+)$/.exec(trimmed);
+    // Task list items (`- [x] ...`, `1. [ ] ...`, `  - [~] ...`) -> interactive 2-way checklist
+    const taskMatch = /^(?:[-*+]|\d+[.)])\s+\[([ xX~!])\]\s+(.+)$/.exec(trimmed);
     if (taskMatch) {
       const mark = taskMatch[1].toLowerCase();
       const status = mark === 'x' ? 'done' : mark === '~' ? 'in-progress' : mark === '!' ? 'warn' : 'todo';
-      taskBuf.push({ label: cleanSingleLine(taskMatch[2], 180), status });
+      const cleaned = stripInlineMd(taskMatch[2]);
+      const splitDash = cleaned.indexOf(' - ');
+      const splitColon = cleaned.indexOf(': ');
+      let label = cleaned;
+      let detail = '';
+      if (splitDash > 2 && splitDash < 90) {
+        label = cleaned.slice(0, splitDash);
+        detail = cleaned.slice(splitDash + 3);
+      } else if (splitColon > 2 && splitColon < 90) {
+        label = cleaned.slice(0, splitColon);
+        detail = cleaned.slice(splitColon + 2);
+      }
+      taskBuf.push({
+        label: cleanSingleLine(label, 180),
+        ...(detail ? { detail: cleanSingleLine(detail, 260) } : {}),
+        status,
+      });
       i++;
       continue;
     }
@@ -2423,6 +2543,8 @@ export function markdownToVisualBrief(markdown, {
     blocks,
   }, { now, assignId: true });
 }
+
+export const parseMarkdownToBrief = markdownToVisualBrief;
 
 const SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.|signin\.|auth\.|sso\.|oauth\.|vault\.)/i;
 const ALLOWED_CONTEXT_KINDS = Object.freeze(['browser', 'file', 'terminal', 'memo', 'ontology', 'chat', 'brief', 'result', 'card']);

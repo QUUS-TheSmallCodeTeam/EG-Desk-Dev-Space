@@ -11,6 +11,7 @@
 import { briefToMarkdown, validateVisualBrief } from './EGDeskBriefSchema.sys.mjs';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+export const BRIEF_PRESENTER_CHANGE_EVENT = ['egdesk', 'brief', 'presenter', 'change'].join('-');
 
 const AGENT_LABELS = Object.freeze({
   antigravity: 'Antigravity',
@@ -1910,6 +1911,80 @@ export function createVisualBriefView({
   let canvasTourActive = false;
   let canvasTourIndex = 0;
   let syncCanvasTourBar = null;
+  let presenterActive = false;
+  let presenterBlockIndex = 0;
+
+  function syncPresenterChrome() {
+    root.dataset.presenter = presenterActive ? 'true' : 'false';
+    const baseCls = 'egd-vbrief';
+    root.className = presenterActive ? `${baseCls} egd-vbrief-presenter` : baseCls;
+    const bar = root.querySelector?.('[data-testid="vbrief-presenter-bar"]');
+    if (!bar) return;
+    bar.hidden = !presenterActive;
+    const steps = Array.isArray(currentBrief?.steps) ? currentBrief.steps : [];
+    const blocks = Array.isArray(currentBrief?.blocks) ? currentBrief.blocks : [];
+    const useSteps = steps.length > 0;
+    const total = useSteps ? steps.length : blocks.length;
+    const idx = useSteps ? activeStepIndex : presenterBlockIndex;
+    const progressEl = bar.querySelector?.('[data-testid="vbrief-presenter-progress"]');
+    const prevBtn = bar.querySelector?.('[data-testid="vbrief-presenter-prev"]');
+    const nextBtn = bar.querySelector?.('[data-testid="vbrief-presenter-next"]');
+    if (progressEl) {
+      const label = useSteps
+        ? (steps[idx]?.title || '')
+        : (blocks[idx]?.title || blocks[idx]?.headline || TOC_BLOCK_LABELS[blocks[idx]?.type] || '');
+      progressEl.textContent = total > 0 ? `${idx + 1} / ${total}${label ? ` · ${label}` : ''}` : '0 / 0';
+    }
+    if (prevBtn) prevBtn.disabled = idx <= 0;
+    if (nextBtn) nextBtn.disabled = idx >= Math.max(0, total - 1);
+  }
+
+  function stepPresenter(delta) {
+    if (!currentBrief) return;
+    const steps = Array.isArray(currentBrief.steps) ? currentBrief.steps : [];
+    if (steps.length > 0) {
+      applyActiveStep(activeStepIndex + delta);
+      syncPresenterChrome();
+      return;
+    }
+    const blocks = Array.isArray(currentBrief.blocks) ? currentBrief.blocks : [];
+    if (blocks.length === 0) return;
+    const bounded = Math.max(0, Math.min(presenterBlockIndex + delta, blocks.length - 1));
+    presenterBlockIndex = bounded;
+    const targetBlockId = blocks[bounded]?.id;
+    const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+    for (const bNode of blockNodes) {
+      const match = Boolean(targetBlockId && bNode.dataset?.briefBlockId === targetBlockId);
+      if (match) {
+        bNode._setBriefCollapsed?.(false);
+        bNode.dataset.briefActive = 'true';
+        try { bNode.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); } catch {}
+      } else if (bNode.dataset && Object.hasOwn(bNode.dataset, 'briefActive')) {
+        delete bNode.dataset.briefActive;
+      }
+    }
+    syncPresenterChrome();
+  }
+
+  function setPresenterMode(active, { silent = false } = {}) {
+    const next = Boolean(active);
+    const changed = presenterActive !== next;
+    presenterActive = next;
+    syncPresenterChrome();
+    if (next && currentBrief) {
+      if (Array.isArray(currentBrief.steps) && currentBrief.steps.length > 0) {
+        applyActiveStep(activeStepIndex, { fireSpotlight: false });
+      } else {
+        stepPresenter(0);
+      }
+    }
+    if (changed && !silent) {
+      emitBriefCustomEvent(BRIEF_PRESENTER_CHANGE_EVENT, {
+        active: presenterActive,
+        briefId: currentBrief?.id || null,
+      });
+    }
+  }
 
   function emitBriefCustomEvent(name, detail) {
     if (typeof root.dispatchEvent !== 'function') return;
@@ -1977,17 +2052,29 @@ export function createVisualBriefView({
 
   // Presenter keyboard tour navigation on root (IME-safe, never hijacks editable controls or tablist).
   root.addEventListener('keydown', ev => {
-    if (!currentBrief || !Array.isArray(currentBrief.steps) || currentBrief.steps.length < 2) return;
+    if (!currentBrief) return;
     if (ev.isComposing === true || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const tag = String(ev.target?.tagName || '').toUpperCase();
     const targetRole = typeof ev.target?.getAttribute === 'function' ? ev.target.getAttribute('role') : ev.target?.role;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.target?.isContentEditable || targetRole === 'tab') return;
+    if (presenterActive && ev.key === 'Escape') {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      setPresenterMode(false);
+      return;
+    }
+    const hasSteps = Array.isArray(currentBrief.steps) && currentBrief.steps.length >= 2;
+    const hasBlocks = presenterActive && Array.isArray(currentBrief.blocks) && currentBrief.blocks.length >= 2;
+    if (!hasSteps && !hasBlocks) return;
     if (ev.key === 'ArrowLeft') {
       ev.preventDefault?.();
-      applyActiveStep(activeStepIndex - 1);
+      stepPresenter(-1);
     } else if (ev.key === 'ArrowRight') {
       ev.preventDefault?.();
-      applyActiveStep(activeStepIndex + 1);
+      stepPresenter(1);
+    } else if (presenterActive && (ev.key === ' ' || ev.code === 'Space') && tag !== 'BUTTON' && tag !== 'A') {
+      ev.preventDefault?.();
+      stepPresenter(ev.shiftKey ? -1 : 1);
     }
   });
 
@@ -2110,6 +2197,7 @@ export function createVisualBriefView({
     if (fireSpotlight && Array.isArray(step.spotlight) && step.spotlight.length > 0) {
       triggerSpotlight(step.spotlight[0], step);
     }
+    syncPresenterChrome();
   }
 
   function render() {
@@ -2186,7 +2274,10 @@ export function createVisualBriefView({
         data: { testid: 'vbrief-present-focus' },
         text: '발표',
       });
-      presentBtn.addEventListener('click', () => onPresentFocus(currentBrief));
+      presentBtn.addEventListener('click', () => {
+        setPresenterMode(true);
+        onPresentFocus(currentBrief);
+      });
       actions.appendChild(presentBtn);
     }
 
@@ -2371,7 +2462,6 @@ export function createVisualBriefView({
           createEl(doc, 'span', {
             className: 'egd-vbrief-history-dot',
             attrs: { 'aria-hidden': 'true' },
-            text: isActive ? '●' : '○',
           }),
           createEl(doc, 'span', {
             className: 'egd-vbrief-history-title',
@@ -2650,6 +2740,41 @@ export function createVisualBriefView({
     }
     root.appendChild(body);
 
+    // Floating Presenter bottom step bar (visible when presenterActive === true)
+    const pPrevBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-presenter-btn',
+      attrs: { type: 'button', 'aria-label': '이전 발표 단계', title: '이전 단계 (←)' },
+      data: { testid: 'vbrief-presenter-prev' },
+      text: '←',
+    });
+    pPrevBtn.addEventListener('click', () => stepPresenter(-1));
+    const pProgress = createEl(doc, 'span', {
+      className: 'egd-vbrief-presenter-progress',
+      data: { testid: 'vbrief-presenter-progress' },
+    });
+    const pNextBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-presenter-btn',
+      attrs: { type: 'button', 'aria-label': '다음 발표 단계', title: '다음 단계 (→ / Space)' },
+      data: { testid: 'vbrief-presenter-next' },
+      text: '→',
+    });
+    pNextBtn.addEventListener('click', () => stepPresenter(1));
+    const pExitBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-presenter-exit',
+      attrs: { type: 'button', 'aria-label': '발표 모드 종료', title: '발표 모드 종료 (Esc)' },
+      data: { testid: 'vbrief-presenter-exit' },
+      text: '발표 종료',
+    });
+    pExitBtn.addEventListener('click', () => setPresenterMode(false));
+    const presenterBar = createEl(doc, 'div', {
+      className: 'egd-vbrief-presenter-bar',
+      attrs: { role: 'toolbar', 'aria-label': '발표 모드 제어' },
+      data: { testid: 'vbrief-presenter-bar' },
+    }, [pPrevBtn, pProgress, pNextBtn, pExitBtn]);
+    presenterBar.hidden = !presenterActive;
+    root.appendChild(presenterBar);
+    syncPresenterChrome();
+
     if (Array.isArray(currentBrief.steps) && currentBrief.steps.length > 0) {
       applyActiveStep(activeStepIndex, { fireSpotlight: false });
     }
@@ -2711,10 +2836,13 @@ export function createVisualBriefView({
     startCanvasTour: (idx = 0) => applyCanvasTourStop(idx),
     endCanvasTour,
     getCanvasTourState: () => ({ active: canvasTourActive, index: canvasTourIndex, total: canvasTourStops.length }),
+    setPresenterMode,
+    isPresenterMode: () => presenterActive,
     setHostMode,
     updateBrief,
     destroy: () => {
       endCanvasTour({ silent: false });
+      setPresenterMode(false, { silent: true });
       cleanupMoreMenuListeners?.();
       cleanupMoreMenuListeners = null;
       root.replaceChildren();
