@@ -359,6 +359,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           </form>
           <div id="settings-agent-row" class="egd-settings-agent-row">Agent</div>
           <div id="settings-mcp-row" class="egd-settings-mcp-row">MCP</div>
+          <div id="settings-usage-card" class="egd-settings-usage">주간 한도 · 84%</div>
         </div>
         <div id="approval-standalone" class="egd-codex-approval-pending"><p>실행 승인</p></div>
         <div id="choice-standalone" class="egd-codex-user-input"><strong>선택</strong></div>
@@ -462,6 +463,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div class="egd-canvas-card egd-visual-brief-card egd-card-focus-framed">
           <article class="egd-vbrief"><div id="vb-focus-body" class="egd-vbrief-body"></div></article>
         </div>
+        <article id="vb-presenter-root" class="egd-vbrief egd-vbrief-presenter" data-presenter="true">
+          <header class="egd-vbrief-header"><h2 id="vb-presenter-title" class="egd-vbrief-title">발표 제목</h2></header>
+          <div id="vb-presenter-body" class="egd-vbrief-body"></div>
+          <div id="vb-presenter-bar" class="egd-vbrief-presenter-bar" role="toolbar">
+            <button type="button" class="egd-vbrief-presenter-btn">←</button>
+            <span id="vb-presenter-progress" class="egd-vbrief-presenter-progress">1 / 4</span>
+            <button id="vb-presenter-exit" type="button" class="egd-vbrief-presenter-exit">발표 종료</button>
+          </div>
+        </article>
         <button id="egd-focus-side-dock-toggle" type="button" class="egd-focus-side-dock-toggle" aria-pressed="true">사이드 패널 접기</button>
         <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
         <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas" data-egd-brief-layout="compare">
@@ -673,6 +683,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       settingsMcpBorderDark: cs('#settings-mcp-row').borderTopColor,
       focusSplitMenuBottomDark: cs('#egd-focus-split-menu').bottom,
       ontoTopicShrinkDark: cs('#onto-topics > .egd-ontology-human-topic').flexShrink,
+      settingsUsageBorderDark: cs('#settings-usage-card').borderTopColor,
+      vbPresenterTitleSizeDark: cs('#vb-presenter-title').fontSize,
+      vbPresenterBodyMaxWDark: cs('#vb-presenter-body').maxWidth,
+      vbPresenterBarPosDark: cs('#vb-presenter-bar').position,
+      vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
     };
   })()`);
 
@@ -822,6 +837,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       settingsMcpBorderDark: cs('#settings-mcp-row').borderTopColor,
       focusSplitMenuBottomDark: cs('#egd-focus-split-menu').bottom,
       ontoTopicShrinkDark: cs('#onto-topics > .egd-ontology-human-topic').flexShrink,
+      settingsUsageBorderDark: cs('#settings-usage-card').borderTopColor,
+      vbPresenterTitleSizeDark: cs('#vb-presenter-title').fontSize,
+      vbPresenterBodyMaxWDark: cs('#vb-presenter-body').maxWidth,
+      vbPresenterBarPosDark: cs('#vb-presenter-bar').position,
+      vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
     };
   })()`);
 
@@ -1143,6 +1163,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbCodeWrapBgHC: cs('#vb-code-wrap-btn').backgroundColor,
       vbCodeWrapColorHC: cs('#vb-code-wrap-btn').color,
       settingsAgentBorderHC: cs('#settings-agent-row').borderTopColor,
+      settingsUsageBorderHC: cs('#settings-usage-card').borderTopColor,
+      vbPresenterExitBgHC: cs('#vb-presenter-exit').backgroundColor,
+      vbPresenterExitColorHC: cs('#vb-presenter-exit').color,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1309,4 +1332,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(dark.focusSplitMenuBottomDark, '58px', 'Focus Split picker popover clears #egd-focus-capsule at 58px bottom');
   assert.equal(dark.ontoTopicShrinkDark, '0', 'Ontology 15+ topic chips never squash below content width');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCodeWrapColorHC), parseGeckoRgb(hcDark.vbCodeWrapBgHC)) >= 4.5, 'HC dark Visual Brief active code-wrap toggle contrast >= 4.5');
+  assert.equal(dark.settingsUsageBorderDark, 'rgba(0, 0, 0, 0)', 'Settings Tab 1 quota usage card is borderless tonal well in Studio Craft');
+  assert.notEqual(hcDark.settingsUsageBorderHC, 'rgba(0, 0, 0, 0)', 'Settings Tab 1 quota usage card restores solid outline in High-Contrast');
+  assert.equal(dark.vbPresenterTitleSizeDark, '28px', 'Presenter Mode elevates Visual Brief title to Keynote 28px');
+  assert.equal(dark.vbPresenterBodyMaxWDark, '920px', 'Presenter Mode centers 920px editorial reading stage');
+  assert.equal(dark.vbPresenterBarPosDark, 'fixed', 'Presenter Mode floating step bar anchors fixed at viewport bottom');
+  assert.match(dark.vbPresenterProgNumDark, /tabular-nums/, 'Presenter Mode step progress uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbPresenterExitColorHC), parseGeckoRgb(hcDark.vbPresenterExitBgHC)) >= 4.5, 'HC dark Presenter Mode exit pill contrast >= 4.5');
 });
