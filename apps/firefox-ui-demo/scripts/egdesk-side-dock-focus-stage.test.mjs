@@ -411,6 +411,8 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /id: 'egd-focus-capsule'/);
   assert.match(surfaceSource, /function toggleCardFocusView\(/);
   assert.match(surfaceSource, /isFocusTitlebarDblClickEligible/);
+  assert.match(surfaceSource, /installCardHeaderFullscreenToggle\(root, header\)/);
+  assert.match(surfaceSource, /const humanTitle = typeof focusSwitcherCardTitle === 'function'/);
   assert.match(surfaceSource, /pane === 'side-dock'/);
   assert.match(surfaceSource, /onFocusSplit:/);
   assert.doesNotMatch(surfaceSource, /egd-focus-split-toggle[\s\S]{0,120}innerHTML/);
@@ -1022,10 +1024,14 @@ test('Phase 13: isFocusTitlebarDblClickEligible and Alt+1/Alt+2/Alt+3 Side-Dock 
   const closeBtn = el('button', { class: 'egd-card-dot' });
   const renameInput = el('input', { class: 'egd-desk-window-title-input' });
   const noDragEl = el('span', { data: { noWindowDrag: 'true' } });
+  const omniboxEl = el('div', { class: 'egd-card-omnibox' });
+  const gadgetEl = el('div', { class: 'egd-resource-gadget' });
   header.appendChild(titleSpan);
   header.appendChild(closeBtn);
   header.appendChild(renameInput);
   header.appendChild(noDragEl);
+  header.appendChild(omniboxEl);
+  header.appendChild(gadgetEl);
   card.appendChild(header);
   canvas.appendChild(card);
 
@@ -1038,12 +1044,16 @@ test('Phase 13: isFocusTitlebarDblClickEligible and Alt+1/Alt+2/Alt+3 Side-Dock 
   attachClosest(closeBtn, true);
   attachClosest(renameInput, true);
   attachClosest(noDragEl, true);
+  attachClosest(omniboxEl, true);
+  attachClosest(gadgetEl, true);
 
   assert.equal(FocusStage.isFocusTitlebarDblClickEligible(header, card), true);
   assert.equal(FocusStage.isFocusTitlebarDblClickEligible(titleSpan, card), true);
   assert.equal(FocusStage.isFocusTitlebarDblClickEligible(closeBtn, card), false);
   assert.equal(FocusStage.isFocusTitlebarDblClickEligible(renameInput, card), false);
   assert.equal(FocusStage.isFocusTitlebarDblClickEligible(noDragEl, card), false);
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(omniboxEl, card), false);
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(gadgetEl, card), false);
 
   // Pinned Side-Dock card and Board Region are never eligible
   card.classList.add('egd-side-dock-card');
@@ -1072,4 +1082,102 @@ test('Phase 13: isFocusTitlebarDblClickEligible and Alt+1/Alt+2/Alt+3 Side-Dock 
   FocusStage.syncFocusSplitActivePane(primary, secondary, 'primary', sideDockPanel);
   assert.equal(primary.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), 'true');
   assert.equal(sideDockPanel.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+});
+
+test('Phase 14: Cmd+K rail search displays real Browser/File/Memo titles (still searchable by kind) and header dblclick toggles 1x Focus', () => {
+  const extractFn = (src, name) => {
+    const start = src.indexOf(`  function ${name}(`);
+    assert.ok(start >= 0, `expected function ${name}`);
+    let depth = 0;
+    let i = src.indexOf('{', start);
+    for (; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`unclosed function ${name}`);
+  };
+
+  const { doc, canvas, el } = miniDOM();
+  const browser1 = el('div', { id: 'egd-browser-1', class: 'egd-canvas-card egd-browser-card' },
+    el('div', { class: 'egd-card-page-title' }, 'The Internet'),
+    Object.assign(el('input', { class: 'egd-card-url' }), { value: 'https://the-internet.herokuapp.com/' }),
+  );
+  const browser2 = el('div', { id: 'egd-browser-2', class: 'egd-canvas-card egd-browser-card' },
+    Object.assign(el('input', { class: 'egd-card-url' }), { value: 'https://example.com/docs' }),
+  );
+  const fileCard = el('div', { id: 'egd-file-1', class: 'egd-canvas-card egd-file-card' },
+    el('button', { class: 'egdesk-file-tab is-active', 'aria-selected': 'true' }, 'app.js ×'),
+  );
+  fileCard._fileRecord = { path: '/tmp/demo-workspace/app.js', root: { name: 'demo-workspace', displayPath: '/tmp/demo-workspace' } };
+  const memoCard = el('div', { id: 'egd-memo-1', class: 'egd-canvas-card egd-memo-card' },
+    el('strong', { class: 'egd-memo-title' }, '메모'),
+  );
+  memoCard._memoRecord = { text: '# Sprint 14 체크리스트\n상세 내용' };
+  canvas.appendChild(browser1);
+  canvas.appendChild(browser2);
+  canvas.appendChild(fileCard);
+  canvas.appendChild(memoCard);
+
+  doc.querySelectorAll = (sel) => doc.documentElement.querySelectorAll(sel);
+  const compiledSearch = new Function(
+    'document', 'state', 'SurfaceState', 'railSearchMatches',
+    [
+      extractFn(surfaceSource, 'cardLabelForViewportRail'),
+      extractFn(surfaceSource, 'cardSubtitleForRailSearch'),
+      extractFn(surfaceSource, 'railSearchUrlTitle'),
+      extractFn(surfaceSource, 'focusSwitcherCardTitle'),
+      extractFn(surfaceSource, 'buildRailSearchCardResults'),
+      'return { buildRailSearchCardResults };',
+    ].join('\n'),
+  )(
+    doc,
+    { activeEntityId: 'egd-browser-1', boards: { projections: {} }, codex: {} },
+    { railSearchSectionLabel: () => '열린 카드' },
+    (q, fields) => !q || fields.some(f => String(f || '').toLowerCase().includes(String(q).toLowerCase())),
+  );
+
+  const all = compiledSearch.buildRailSearchCardResults('');
+  assert.deepEqual(all.map(r => r.title), ['The Internet', 'example.com/docs', 'app.js', '메모 · Sprint 14 체크리스트']);
+
+  // Searching Korean kind name "브라우저" still matches both Browser cards even with real page titles!
+  const browsers = compiledSearch.buildRailSearchCardResults('브라우저');
+  assert.deepEqual(browsers.map(r => r.title), ['The Internet', 'example.com/docs']);
+
+  // Header dblclick invokes toggleCardFocusView on quiet header, ignores blocked targets & pinned cards
+  const focused = [];
+  const toggled = [];
+  const compiledDbl = new Function(
+    'FocusStage', 'sideDockInstance', 'focusCanvasCard', 'toggleCardFocusView', 'toggleCardFullscreen',
+    `${extractFn(surfaceSource, 'installCardHeaderFullscreenToggle')}\nreturn installCardHeaderFullscreenToggle;`,
+  )(
+    FocusStage,
+    { isPinned: (c) => c.dataset?.sideDockPinned === 'true' },
+    (c) => focused.push(c.id),
+    (c) => toggled.push(c.id),
+    () => { throw new Error('should prefer toggleCardFocusView over maximized toggleCardFullscreen'); },
+  );
+
+  const header = el('div', { class: 'egd-card-header egd-desk-window-header' });
+  header.closest = () => null;
+  const omnibox = el('div', { class: 'egd-card-omnibox' });
+  omnibox.closest = () => omnibox;
+  header.appendChild(omnibox);
+  browser1.appendChild(header);
+  compiledDbl(browser1, header);
+
+  header.dispatch('dblclick', { button: 0, target: header });
+  assert.deepEqual(toggled, ['egd-browser-1']);
+  assert.deepEqual(focused, ['egd-browser-1']);
+
+  // Double-clicking inside URL omnibox does NOT toggle Focus Mode
+  header.dispatch('dblclick', { button: 0, target: omnibox });
+  assert.deepEqual(toggled, ['egd-browser-1']);
+
+  // Double-clicking a Side-Dock pinned card does NOT toggle Focus Mode
+  browser1.dataset.sideDockPinned = 'true';
+  header.dispatch('dblclick', { button: 0, target: header });
+  assert.deepEqual(toggled, ['egd-browser-1']);
 });

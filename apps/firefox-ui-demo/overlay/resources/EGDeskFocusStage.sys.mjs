@@ -140,6 +140,8 @@ export function isFocusTitlebarDblClickEligible(target, card) {
     '.egd-card-dot',
     '.egd-card-dots-shell',
     '.egd-card-resize-hit',
+    '.egd-card-omnibox',
+    '.egd-resource-gadget',
     '.egd-desk-window-title-input',
     '.egd-board-rename-input',
   ].join(', ');

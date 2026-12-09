@@ -11563,6 +11563,10 @@
       return active ? `${codexThreadLongLabel(active.type)} · ${codexThreadSessionLabel(active)}` : '대화 카드';
     }
     if (card.classList.contains('egd-ontology-card')) return '기억 지도';
+    if (card.classList.contains('egd-file-card')) {
+      return card._fileRecord?.root?.displayPath || card._fileRecord?.root?.name || card._sourceRef?.path || '파일 카드';
+    }
+    if (card.classList.contains('egd-memo-card')) return '메모 카드';
     if (card.classList.contains('egd-terminal-card')) return '터미널 카드';
     if (card.classList.contains('egd-settings-card')) return '설정 카드';
     return card._sourceRef?.uri || card._sourceRef?.id || card.id || '캔버스 카드';
@@ -11606,15 +11610,24 @@
   function buildRailSearchCardResults(query) {
     return Array.from(document.querySelectorAll('.egd-canvas-card'))
       .map((card) => {
-        const title = cardLabelForViewportRail(card);
+        const fallbackTitle = cardLabelForViewportRail(card);
+        const humanTitle = typeof focusSwitcherCardTitle === 'function'
+          ? focusSwitcherCardTitle(card)
+          : (card.classList?.contains?.('egd-browser-card')
+            ? (card.querySelector?.('.egd-card-page-title')?.textContent?.trim()
+              || (card.querySelector?.('.egd-card-url')?.value ? railSearchUrlTitle(card.querySelector('.egd-card-url').value) : '')
+              || fallbackTitle)
+            : fallbackTitle);
+        const title = (typeof humanTitle === 'string' && humanTitle.trim()) ? humanTitle.trim() : fallbackTitle;
         // The Board a card belongs to is named (and searchable) only while that Board is open.
         const boardTitle = card.dataset.projectionId ? state.boards.projections[card.dataset.projectionId]?.title || '' : '';
         const subtitle = [cardSubtitleForRailSearch(card), boardTitle ? `${boardTitle} 보드` : ''].filter(Boolean).join(' · ');
         const sourceRef = card._sourceRef || {};
-        return { card, title, subtitle, sourceRef };
+        return { card, title, fallbackTitle, subtitle, sourceRef };
       })
-      .filter(({ card, title, subtitle, sourceRef }) => railSearchMatches(query, [
+      .filter(({ card, title, fallbackTitle, subtitle, sourceRef }) => railSearchMatches(query, [
         title,
+        fallbackTitle,
         subtitle,
         card.id,
         sourceRef.kind,
@@ -38377,11 +38390,15 @@
     if (!card) return '카드';
     if (card.classList.contains('egd-browser-card')) {
       const pageTitle = card.querySelector?.('.egd-card-page-title')?.textContent?.trim();
-      if (pageTitle) return pageTitle;
-      const rawUrl = card.querySelector?.('.egd-card-url')?.value || card._browserUrl || card.dataset?.url || '';
+      if (pageTitle && pageTitle !== 'about:blank') return pageTitle;
+      const rawUrl = card.querySelector?.('.egd-card-url')?.value || card._browserUrl || card._sourceRef?.uri || card.dataset?.url || '';
       if (rawUrl && typeof browserDisplayHost === 'function') {
         const host = browserDisplayHost(rawUrl);
         if (host) return host;
+      }
+      if (rawUrl && typeof railSearchUrlTitle === 'function') {
+        const urlTitle = railSearchUrlTitle(rawUrl);
+        if (urlTitle) return urlTitle;
       }
       return '브라우저';
     }
@@ -38411,7 +38428,14 @@
       return card.querySelector?.('.egd-chat-card-title')?.textContent?.trim() || '대화';
     }
     if (card.classList.contains('egd-file-card')) {
-      const fileName = card._fileRecord?.root?.name || card.querySelector?.('.egd-file-card-name, .egd-desk-window-title')?.textContent?.trim();
+      const activeTab = card.querySelector?.('.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active');
+      const activeTabName = activeTab?.textContent?.replace(/[×✕]\s*$/, '').trim();
+      const rawPath = card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || '';
+      const basePathName = rawPath ? String(rawPath).split(/[\\/]/).filter(Boolean).pop() : '';
+      const fileName = activeTabName
+        || basePathName
+        || card._fileRecord?.root?.name
+        || card.querySelector?.('.egd-file-card-name, .egd-desk-window-title')?.textContent?.trim();
       if (fileName) return fileName;
     }
     if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
@@ -39832,20 +39856,21 @@
 
   function installCardHeaderFullscreenToggle(card, header) {
     header.addEventListener('dblclick', (ev) => {
-      if (ev.button !== 0) return;
+      if (ev.button !== 0 || ev._egdHeaderDblHandled) return;
       if (typeof FocusStage !== 'undefined' && typeof FocusStage.isFocusTitlebarDblClickEligible === 'function') {
         if (!FocusStage.isFocusTitlebarDblClickEligible(ev.target, card)) return;
       } else if (ev.target.closest('input, button, .egd-card-dot')) {
         return;
       }
       if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(card)) return;
+      ev._egdHeaderDblHandled = true;
       focusCanvasCard(card);
       // A folded window opens again from its title row; it is not maximized from there.
       if (card._deskWindowShell?.isCollapsed?.()) card._deskWindowShell.setCollapsed(false);
       else if (typeof toggleCardFocusView === 'function') toggleCardFocusView(card);
       else toggleCardFullscreen(card);
-      ev.preventDefault();
-      ev.stopPropagation();
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
     });
   }
 
@@ -40096,6 +40121,7 @@
     };
     header.addEventListener('mousedown', beginWindowDrag);
     installCardHeaderFullscreenToggle(root, topbar);
+    installCardHeaderFullscreenToggle(root, header);
 
     const minWidth = Number.isFinite(options.minWidth) ? options.minWidth : 320;
     const minHeight = Number.isFinite(options.minHeight) ? options.minHeight : 250;
