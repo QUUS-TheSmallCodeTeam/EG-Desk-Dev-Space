@@ -27981,7 +27981,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 700;
   color: var(--egd-primary);
 }
-:root.egd-design-virtual.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary {
+:root.egd-design-virtual.egd-card-focus-split .egd-canvas-card.egd-card-focus-split-secondary,
+:root.egd-design-virtual.egd-card-fullscreen-active.egd-card-focus-split #egd-canvas-layer .egd-canvas-card.egd-card-focus-split-secondary {
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
   border: 0;
   border-radius: 0;
   box-shadow: none;
@@ -28133,6 +28137,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-zoom-indicator {
   left: calc(15px + var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)));
 }
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-dock {
+  left: calc((100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-dock {
+  left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
+}
 :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-attention-notice {
   left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
 }
@@ -28178,7 +28188,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-ontology-quick-add-modal {
   position: fixed;
   inset: 0;
-  z-index: 100200;
+  z-index: 2147483600;
   display: flex;
   align-items: center;
   justify-content: center;

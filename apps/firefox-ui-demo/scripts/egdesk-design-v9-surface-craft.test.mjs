@@ -408,7 +408,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         </aside>
         <button id="egd-side-dock-toggle" type="button" class="egd-rail-icon"><span class="egd-ui-icon" style="display:inline-block;width:16px;height:16px;"></span><span id="sd-count-badge" class="egd-side-dock-count-badge">2</span></button>
         <div id="egd-zoom-indicator">100%</div>
+        <div id="egd-dock">Dock</div>
         <div id="egd-board-notice">알림 테스트</div>
+        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-card-focus-split-secondary"></div></div>
         <div id="egd-ontology-quick-add-modal" class="egd-ontology-quick-add-backdrop">
           <div id="onto-qa-dialog" class="egd-ontology-quick-add-dialog" role="dialog" aria-modal="true">
             <div class="egd-ontology-quick-add-foot"><button id="onto-qa-submit" type="button" class="egd-ontology-quick-add-submit">저장</button></div>
@@ -977,10 +979,18 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           dockLeft: cs('#egd-side-dock').left,
           noticeRight: cs('#egd-board-notice').right,
           zoomLeft: cs('#egd-zoom-indicator').left,
+          bottomDockLeft: cs('#egd-dock').left,
         };
         document.documentElement.classList.remove('egd-side-dock-open', 'egd-side-dock-left');
         return res;
       })(),
+      splitSecVisibility: (() => {
+        document.documentElement.classList.add('egd-card-fullscreen-active', 'egd-card-focus-split');
+        const v = cs('#focus-split-sec').visibility;
+        document.documentElement.classList.remove('egd-card-fullscreen-active', 'egd-card-focus-split');
+        return v;
+      })(),
+      ontoQaZIndex: cs('#egd-ontology-quick-add-modal').zIndex,
       ontoQaSubmitBg: cs('#onto-qa-submit').backgroundColor,
       ontoQaSubmitColor: cs('#onto-qa-submit').color,
       ontoRelCountNumeric: cs('#onto-rel-count').fontVariantNumeric,
@@ -1081,6 +1091,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.sideDockLeftCheck.dockLeft, '0px', 'Left Side-Dock anchors flush to left edge');
   assert.equal(hcDark.sideDockLeftCheck.noticeRight, '16px', 'Left Side-Dock keeps right-side #egd-board-notice unshifted');
   assert.ok(parseFloat(hcDark.sideDockLeftCheck.zoomLeft) >= 335, `Left Side-Dock shifts bottom-left #egd-zoom-indicator clear of dock (got ${hcDark.sideDockLeftCheck.zoomLeft})`);
+  assert.ok(parseFloat(hcDark.sideDockLeftCheck.bottomDockLeft) > parseFloat(hcDark.sideDockLeftCheck.zoomLeft) + 120, `Left Side-Dock re-centers #egd-dock clear of #egd-zoom-indicator (dock=${hcDark.sideDockLeftCheck.bottomDockLeft}, zoom=${hcDark.sideDockLeftCheck.zoomLeft})`);
+  assert.equal(hcDark.splitSecVisibility, 'visible', 'Focus 2-Pane Split secondary card overrides Focus Mode canvas-layer visibility:hidden');
+  assert.ok(Number(hcDark.ontoQaZIndex) >= 2147483500, `Ontology Quick-Add modal z-index sits above canvas chrome (got ${hcDark.ontoQaZIndex})`);
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoQaSubmitColor), parseGeckoRgb(hcDark.ontoQaSubmitBg)) >= 4.5, 'HC dark Ontology Quick-Add submit button contrast >= 4.5');
   assert.match(hcDark.ontoRelCountNumeric, /tabular-nums/, 'Ontology related-subject count uses tabular-nums');
 });
