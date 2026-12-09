@@ -1175,7 +1175,8 @@ export function createVisualBriefView({
       });
       saveMemoBtn.addEventListener('click', () => {
         const md = briefToMarkdown(currentBrief);
-        onSaveAsMemo(currentBrief, md);
+        const saved = onSaveAsMemo(currentBrief, md);
+        if (saved === false) return;
         saveMemoBtn.textContent = '저장됨';
         saveMemoBtn.dataset.saved = 'true';
         const setT = win?.setTimeout || setTimeout;

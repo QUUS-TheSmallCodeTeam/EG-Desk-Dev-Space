@@ -376,6 +376,23 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     assert.equal(ctxEmpty.available, false)
     assert.deepEqual(ctxEmpty.cards, [])
 
+    // POST /v1/brief/present accepts raw { markdown } shorthand directly (curl / HTTP callers)
+    const mdHttpRes = await fetch(`${srv.origin}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'brief-http-md',
+        source: { agent: 'antigravity' },
+        markdown: '# Direct HTTP Markdown\n\nIntro.\n\n## Scores\n- Coverage: 95%\n- Pass: 100%\n\n> [!TIP] Works over plain curl too!\n',
+      }),
+    })
+    assert.equal(mdHttpRes.status, 201)
+    const mdHttpJson = await mdHttpRes.json()
+    assert.equal(mdHttpJson.brief.id, 'brief-http-md')
+    assert.ok(mdHttpJson.brief.blocks.some(b => b.type === 'bar-chart'))
+    assert.ok(mdHttpJson.brief.blocks.some(b => b.type === 'callout' && b.tone === 'tip'))
+    await fetch(`${srv.origin}/v1/brief/brief-http-md`, { method: 'DELETE' })
+
     // Invalid payload returns 400
     const badRes = await fetch(`${srv.origin}/v1/brief/present`, {
       method: 'POST',

@@ -21,6 +21,7 @@ import {
   VISUAL_BRIEF_SCHEMA_VERSION,
   VISUAL_BRIEF_TEMPLATES,
   VISUAL_BRIEF_TONES,
+  markdownToVisualBrief,
   sanitizeCanvasContext,
 } from './egdesk-brief-schema.mjs'
 
@@ -72,11 +73,36 @@ export function createVisualBriefHttpHandler({
         return true
       }
 
-      // Accept either `{ brief: {...}, replaceActive? }` or a top-level brief object directly.
-      const payload = body && typeof body.brief === 'object' && body.brief !== null && !Array.isArray(body.brief)
+      // Accept `{ brief: {...}, replaceActive? }`, a top-level brief object, OR `{ markdown, ... }` shorthand!
+      let payload = body && typeof body.brief === 'object' && body.brief !== null && !Array.isArray(body.brief)
         ? body.brief
         : body
       const replaceActive = body?.replaceActive !== false
+
+      if (payload && typeof payload.markdown === 'string' && payload.markdown.trim() && !Array.isArray(payload.blocks)) {
+        const mdRes = markdownToVisualBrief(payload.markdown, {
+          title: typeof payload.title === 'string' ? payload.title : '',
+          subtitle: typeof payload.subtitle === 'string' ? payload.subtitle : '',
+          layout: typeof payload.layout === 'string' ? payload.layout : 'story',
+          displayMode: typeof payload.displayMode === 'string' ? payload.displayMode : 'auto',
+          accent: typeof payload.accent === 'string' ? payload.accent : 'primary',
+          source: payload.source || null,
+          tags: Array.isArray(payload.tags) ? payload.tags : [],
+          autoSteps: payload.autoSteps !== false,
+        })
+        if (!mdRes.ok) {
+          send(res, 400, {
+            ok: false,
+            code: 'INVALID_BRIEF',
+            error: 'Visual Brief markdown conversion failed',
+            errors: mdRes.errors,
+          })
+          return true
+        }
+        payload = typeof payload.id === 'string' && payload.id.trim()
+          ? { ...mdRes.brief, id: payload.id.trim() }
+          : mdRes.brief
+      }
 
       const result = store.present(payload, { replaceActive })
       if (!result.ok) {
