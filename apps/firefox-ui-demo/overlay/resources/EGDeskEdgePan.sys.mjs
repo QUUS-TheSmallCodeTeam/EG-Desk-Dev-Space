@@ -1,0 +1,208 @@
+// EGDeskEdgePan: pure StarCraft-style viewport edge panning velocity math and
+// lightweight rAF loop helper for card dragging across the 2D infinite canvas.
+// Pure ES module: cross-realm safe, no DOM global assumptions.
+
+export const EDGE_PAN_DEFAULT_MARGIN_PX = 48;
+export const EDGE_PAN_DEFAULT_MIN_SPEED_PX = 4;
+export const EDGE_PAN_DEFAULT_MAX_SPEED_PX = 18;
+export const EDGE_PAN_REFERENCE_FRAME_MS = 1000 / 60;
+export const EDGE_PAN_MAX_FRAME_DELTA_MS = 50;
+export const EDGE_PAN_MIN_ZOOM = 0.05;
+
+function cleanZero(value) {
+  return Object.is(value, -0) || Math.abs(value) < 1e-12 ? 0 : value;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function resolveSnapZoneKind(snapZoneActive) {
+  if (snapZoneActive === true) return 'any';
+  if (snapZoneActive === 'focus' || snapZoneActive === 'side-dock') return snapZoneActive;
+  if (snapZoneActive && typeof snapZoneActive === 'object') {
+    if (snapZoneActive.zone === 'focus' || snapZoneActive.zone === 'side-dock') {
+      return snapZoneActive.zone;
+    }
+  }
+  return null;
+}
+
+function edgeSpeedForDepth(depth, marginPx, minSpeedPx, maxSpeedPx) {
+  if (depth <= 0 || marginPx <= 0) return 0;
+  const t = clamp(depth / marginPx, 0, 1);
+  // Smooth ease-in blend: gentle precision near outer edge, brisk glide at border.
+  const eased = 0.35 * t + 0.65 * t * t;
+  return minSpeedPx + (maxSpeedPx - minSpeedPx) * eased;
+}
+
+function zeroVelocity(yieldedToSnap = false) {
+  return {
+    dxPan: 0,
+    dyPan: 0,
+    dxWorld: 0,
+    dyWorld: 0,
+    active: false,
+    yieldedToSnap,
+    edges: { left: false, right: false, top: false, bottom: false },
+  };
+}
+
+/**
+ * Computes per-frame viewport pan delta (screen px) and matching world-space
+ * dragged-card offset (-dxPan / zoom, -dyPan / zoom) so the dragged card stays
+ * locked under the cursor during StarCraft-style edge panning.
+ *
+ * Canvas transform convention:
+ *   screen = pan + world * zoom
+ * Dragging near the right edge pans the camera left (dxPan < 0) to reveal +worldX,
+ * so the dragged card moves +dxWorld = -dxPan / zoom to stay under the pointer.
+ */
+export function computeEdgePanVelocity({
+  clientX,
+  clientY,
+  viewportWidth,
+  viewportHeight,
+  zoom = 1,
+  snapZoneActive = null,
+  edgeMarginPx = EDGE_PAN_DEFAULT_MARGIN_PX,
+  minSpeedPx = EDGE_PAN_DEFAULT_MIN_SPEED_PX,
+  maxSpeedPx = EDGE_PAN_DEFAULT_MAX_SPEED_PX,
+  frameDeltaMs = EDGE_PAN_REFERENCE_FRAME_MS,
+  maxFrameDeltaMs = EDGE_PAN_MAX_FRAME_DELTA_MS,
+} = {}) {
+  const snapKind = resolveSnapZoneKind(snapZoneActive);
+  if (snapKind !== null) {
+    return zeroVelocity(true);
+  }
+
+  const x = Number(clientX);
+  const y = Number(clientY);
+  const vw = Number(viewportWidth);
+  const vh = Number(viewportHeight);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(vw) || !Number.isFinite(vh)) {
+    return zeroVelocity(false);
+  }
+  if (vw <= 0 || vh <= 0) return zeroVelocity(false);
+
+  const margin = Number.isFinite(Number(edgeMarginPx)) && Number(edgeMarginPx) > 0
+    ? Math.min(Number(edgeMarginPx), Math.min(vw, vh) * 0.45)
+    : EDGE_PAN_DEFAULT_MARGIN_PX;
+  const rawMin = Number.isFinite(Number(minSpeedPx)) ? Math.max(0, Number(minSpeedPx)) : EDGE_PAN_DEFAULT_MIN_SPEED_PX;
+  const rawMax = Number.isFinite(Number(maxSpeedPx)) ? Math.max(rawMin, Number(maxSpeedPx)) : Math.max(rawMin, EDGE_PAN_DEFAULT_MAX_SPEED_PX);
+  const safeZoom = Number.isFinite(Number(zoom)) && Number(zoom) > 0
+    ? Math.max(EDGE_PAN_MIN_ZOOM, Number(zoom))
+    : 1;
+
+  const maxDt = Number.isFinite(Number(maxFrameDeltaMs)) && Number(maxFrameDeltaMs) > 0
+    ? Number(maxFrameDeltaMs)
+    : EDGE_PAN_MAX_FRAME_DELTA_MS;
+  const rawDt = Number.isFinite(Number(frameDeltaMs)) ? Number(frameDeltaMs) : EDGE_PAN_REFERENCE_FRAME_MS;
+  const clampedDt = clamp(rawDt, 0, maxDt);
+  if (clampedDt <= 0) return zeroVelocity(false);
+
+  const frameScale = clampedDt / EDGE_PAN_REFERENCE_FRAME_MS;
+  const maxStepPx = rawMax * (maxDt / EDGE_PAN_REFERENCE_FRAME_MS);
+
+  const leftDepth = margin - x;
+  const rightDepth = x - (vw - margin);
+  const topDepth = margin - y;
+  const bottomDepth = y - (vh - margin);
+
+  let rawDx = 0;
+  let rawDy = 0;
+  const edges = { left: false, right: false, top: false, bottom: false };
+
+  if (leftDepth > 0 && leftDepth >= rightDepth) {
+    rawDx = edgeSpeedForDepth(leftDepth, margin, rawMin, rawMax);
+    edges.left = true;
+  } else if (rightDepth > 0) {
+    rawDx = -edgeSpeedForDepth(rightDepth, margin, rawMin, rawMax);
+    edges.right = true;
+  }
+
+  if (topDepth > 0 && topDepth >= bottomDepth) {
+    rawDy = edgeSpeedForDepth(topDepth, margin, rawMin, rawMax);
+    edges.top = true;
+  } else if (bottomDepth > 0) {
+    rawDy = -edgeSpeedForDepth(bottomDepth, margin, rawMin, rawMax);
+    edges.bottom = true;
+  }
+
+  const dxPan = cleanZero(clamp(rawDx * frameScale, -maxStepPx, maxStepPx));
+  const dyPan = cleanZero(clamp(rawDy * frameScale, -maxStepPx, maxStepPx));
+  const active = dxPan !== 0 || dyPan !== 0;
+
+  return {
+    dxPan,
+    dyPan,
+    dxWorld: cleanZero(dxPan === 0 ? 0 : -dxPan / safeZoom),
+    dyWorld: cleanZero(dyPan === 0 ? 0 : -dyPan / safeZoom),
+    active,
+    yieldedToSnap: false,
+    edges,
+  };
+}
+
+/**
+ * Lightweight requestAnimationFrame controller for driving edge panning during a
+ * single card move gesture. Accepts injectable timers for deterministic unit tests.
+ */
+export function createEdgePanLoop({
+  getState,
+  onStep,
+  requestFrame = fn => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(() => fn(Date.now()), 16)),
+  cancelFrame = id => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id)),
+  now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
+} = {}) {
+  let rafId = null;
+  let running = false;
+  let lastTs = null;
+
+  const stop = () => {
+    running = false;
+    lastTs = null;
+    if (rafId !== null) {
+      cancelFrame(rafId);
+      rafId = null;
+    }
+  };
+
+  const tick = ts => {
+    if (!running) return null;
+    rafId = null;
+    const currentTs = Number.isFinite(ts) ? ts : now();
+    const frameDeltaMs = lastTs === null ? EDGE_PAN_REFERENCE_FRAME_MS : Math.max(0, currentTs - lastTs);
+    lastTs = currentTs;
+
+    const input = typeof getState === 'function' ? getState() : null;
+    if (!input) {
+      stop();
+      return null;
+    }
+
+    const velocity = computeEdgePanVelocity({ ...input, frameDeltaMs });
+    if (velocity.active && typeof onStep === 'function') {
+      onStep(velocity);
+    }
+
+    if (running) {
+      rafId = requestFrame(tick);
+    }
+    return velocity;
+  };
+
+  const start = () => {
+    if (running) return;
+    running = true;
+    lastTs = null;
+    rafId = requestFrame(tick);
+  };
+
+  return {
+    start,
+    stop,
+    tick,
+    isRunning: () => running,
+  };
+}

@@ -1,0 +1,557 @@
+// EGDeskCardMinimize: Square Desktop Iconification metadata, lossless geometry
+// snapshot, and lightweight DOM tile helper for collapsed canvas cards.
+// Pure ES module: cross-realm safe, no innerHTML, no DOM globals required for pure helpers.
+
+export const MINIMIZED_TILE_SIZE_PX = 96;
+export const MINIMIZED_TILE_MAX_TITLE_CHARS = 34;
+export const MINIMIZED_TILE_CLASS = 'egd-minimized-tile';
+export const MINIMIZED_RESTORE_DATA_ATTR = 'data-egd-restore-geometry';
+
+export const MINIMIZED_CARD_KINDS = Object.freeze({
+  browser: Object.freeze({ iconName: 'browser', kindLabel: '웹 페이지', fallbackTitle: '웹 페이지' }),
+  chat: Object.freeze({ iconName: 'chat', kindLabel: '대화', fallbackTitle: 'Agent 대화' }),
+  file: Object.freeze({ iconName: 'file', kindLabel: '파일', fallbackTitle: '문서 파일' }),
+  memo: Object.freeze({ iconName: 'note', kindLabel: '메모', fallbackTitle: '빠른 메모' }),
+  terminal: Object.freeze({ iconName: 'terminal', kindLabel: '터미널', fallbackTitle: '터미널' }),
+  ontology: Object.freeze({ iconName: 'ontology', kindLabel: '기억 지도', fallbackTitle: '기억 지도' }),
+  brief: Object.freeze({ iconName: 'brief', kindLabel: '브리프', fallbackTitle: '비주얼 브리프' }),
+  settings: Object.freeze({ iconName: 'settings', kindLabel: '설정', fallbackTitle: '환경 설정' }),
+  result: Object.freeze({ iconName: 'result', kindLabel: '결과', fallbackTitle: '작업 결과' }),
+  card: Object.freeze({ iconName: 'square', kindLabel: '카드', fallbackTitle: '작업 카드' }),
+});
+
+export const MINIMIZED_TILE_COPY = Object.freeze({
+  protectedMemo: '보호된 메모',
+  expandButton: '펼치기',
+  closeButton: '닫기',
+  expandHintSuffix: '펼치기 (더블클릭)',
+});
+
+const GENERIC_TITLES = new Set([
+  '브라우저',
+  '브라우저 카드',
+  '웹 브라우저',
+  '새 탭',
+  '새 브라우저',
+  'browser',
+  'browser card',
+  'new tab',
+  'about:blank',
+  'untitled',
+  '파일 카드',
+  '메모 카드',
+  '터미널 카드',
+  '대화 카드',
+  '설정 카드',
+  '카드',
+]);
+
+const SAFE_FAVICON_PROTOCOL_RE = /^(?:https?:|data:image\/(?:png|jpeg|jpg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);|chrome:|moz-icon:|page-icon:)/i;
+const PEM_PRIVATE_KEY_RE = /-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----/i;
+const SECRET_ASSIGN_RE = /\b([A-Za-z0-9_]*(?:PASS(?:WORD|WD)?|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|AUTH)[A-Za-z0-9_]*[ \t]*[=:][ \t]*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\r\n]+)/gi;
+
+function cleanLine(value, maxChars = MINIMIZED_TILE_MAX_TITLE_CHARS) {
+  const clean = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  const chars = Array.from(clean);
+  if (chars.length <= maxChars) return clean;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}\u2026`;
+}
+
+function isGenericTitle(value) {
+  const normalized = String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return !normalized || GENERIC_TITLES.has(normalized);
+}
+
+function sanitizeInlineSnippet(value) {
+  const raw = String(value ?? '');
+  if (!raw) return '';
+  if (PEM_PRIVATE_KEY_RE.test(raw)) return MINIMIZED_TILE_COPY.protectedMemo;
+  return raw.replace(SECRET_ASSIGN_RE, '$1***');
+}
+
+function isSensitiveCard(card) {
+  if (!card || typeof card !== 'object') return false;
+  if (card.sensitive === true) return true;
+  if (card.dataset?.sensitive === 'true' || card.dataset?.private === 'true') return true;
+  if (card.dataset?.egdExcluded === 'true' || card.dataset?.egdLandmarkSensitive === 'true') return true;
+  if (card.dataset?.codexRole === 'auth') return true;
+  if (card._browserState?.privateBrowsing === true || card._browserState?.sensitive === true) return true;
+  if (card._memoRecord?.sensitive === true || card._memoRecord?.protected === true) return true;
+  return false;
+}
+
+function sanitizeFaviconUrl(rawUrl, sensitive) {
+  if (sensitive) return '';
+  const url = String(rawUrl ?? '').trim();
+  if (!url || url.length > 4096) return '';
+  if (!SAFE_FAVICON_PROTOCOL_RE.test(url)) return '';
+  return url;
+}
+
+function extractUrlLabel(rawUrl) {
+  const urlStr = String(rawUrl ?? '').trim();
+  if (!urlStr || /^about:blank$/i.test(urlStr)) return '';
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol === 'file:') {
+      const seg = decodeURIComponent(parsed.pathname || '').split('/').filter(Boolean).pop() || '';
+      return seg || '로컬 파일';
+    }
+    const host = (parsed.hostname || '').replace(/^www\./i, '');
+    const firstSegment = (parsed.pathname || '')
+      .split('/')
+      .map(part => part.trim())
+      .filter(Boolean)[0] || '';
+    if (host && firstSegment && host.length + firstSegment.length + 1 <= 28) {
+      return `${host}/${firstSegment}`;
+    }
+    return host || urlStr;
+  } catch {
+    return urlStr.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split(/[?#]/)[0] || '';
+  }
+}
+
+function extractBasename(rawPath) {
+  const str = String(rawPath ?? '').trim();
+  if (!str) return '';
+  const parts = str.split(/[/\\]+/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : str;
+}
+
+function queryText(card, selector) {
+  try {
+    const node = card?.querySelector?.(selector);
+    if (!node) return '';
+    if (typeof node.value === 'string' && node.value.trim()) return node.value.trim();
+    return String(node.textContent ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function detectMinimizedCardKind(card) {
+  if (!card || typeof card !== 'object') return 'card';
+  const rawKind = String(card.kind || card.dataset?.deskWindowKind || card.dataset?.kind || '').trim().toLowerCase();
+  if (rawKind && Object.prototype.hasOwnProperty.call(MINIMIZED_CARD_KINDS, rawKind)) {
+    return rawKind;
+  }
+  if (rawKind === 'input-evidence') return 'file';
+  const hasClass = name => card.classList?.contains?.(name) === true;
+  if (hasClass('egd-browser-card')) return 'browser';
+  if (hasClass('egd-chat-card')) return 'chat';
+  if (hasClass('egd-file-card')) return 'file';
+  if (hasClass('egd-memo-card')) return 'memo';
+  if (hasClass('egd-terminal-card')) return 'terminal';
+  if (hasClass('egd-ontology-card')) return 'ontology';
+  if (hasClass('egd-brief-card') || hasClass('egd-vbrief-card')) return 'brief';
+  if (hasClass('egd-settings-card')) return 'settings';
+  if (hasClass('egd-result-card')) return 'result';
+  return 'card';
+}
+
+function readStyleValue(card, prop, numericFallback) {
+  const inline = card?.style?.[prop];
+  if (typeof inline === 'string' && inline.trim()) return inline.trim();
+  if (Number.isFinite(numericFallback) && numericFallback > 0) {
+    return `${Math.round(numericFallback)}px`;
+  }
+  return '';
+}
+
+function parseSavedGeometryAttr(card) {
+  if (!card || typeof card !== 'object') return null;
+  if (card._egdMinimizedRestoreGeometry && typeof card._egdMinimizedRestoreGeometry === 'object') {
+    return { ...card._egdMinimizedRestoreGeometry };
+  }
+  const raw = card.dataset?.egdRestoreGeometry || card.getAttribute?.(MINIMIZED_RESTORE_DATA_ATTR);
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return {
+          left: String(parsed.left || ''),
+          top: String(parsed.top || ''),
+          width: String(parsed.width || ''),
+          height: String(parsed.height || ''),
+          minWidth: String(parsed.minWidth || ''),
+          minHeight: String(parsed.minHeight || ''),
+          maxWidth: String(parsed.maxWidth || ''),
+          maxHeight: String(parsed.maxHeight || ''),
+        };
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Captures a lossless pre-collapse geometry snapshot of a card. If the card is
+ * already collapsed and carries an existing restore snapshot, returns that
+ * original snapshot so repeated collapse calls never overwrite real dimensions
+ * with 96x96.
+ */
+export function captureCardRestoreGeometry(card) {
+  if (!card || typeof card !== 'object') {
+    return { left: '', top: '', width: '', height: '', minWidth: '', minHeight: '', maxWidth: '', maxHeight: '' };
+  }
+  const existing = parseSavedGeometryAttr(card);
+  if (existing && (existing.width || existing.height)) {
+    return existing;
+  }
+  return {
+    left: readStyleValue(card, 'left', card.offsetLeft),
+    top: readStyleValue(card, 'top', card.offsetTop),
+    width: readStyleValue(card, 'width', card.offsetWidth),
+    height: readStyleValue(card, 'height', card.offsetHeight),
+    minWidth: String(card.style?.minWidth || ''),
+    minHeight: String(card.style?.minHeight || ''),
+    maxWidth: String(card.style?.maxWidth || ''),
+    maxHeight: String(card.style?.maxHeight || ''),
+  };
+}
+
+/**
+ * Restores a card's pre-collapse width/height (and min/max constraints) cleanly.
+ * By default keeps the card's current (left, top) so dragging a minimized icon
+ * tile to a new spot on the canvas expands in place at the new spot.
+ */
+export function restoreCardGeometry(card, snapshot, { restorePosition = false } = {}) {
+  if (!card || !card.style) return false;
+  const target = snapshot && typeof snapshot === 'object' ? snapshot : parseSavedGeometryAttr(card);
+  if (!target) return false;
+  if (restorePosition) {
+    if (target.left) card.style.left = target.left;
+    if (target.top) card.style.top = target.top;
+  }
+  if (target.width) card.style.width = target.width;
+  if (target.height) card.style.height = target.height;
+  if ('minWidth' in target) card.style.minWidth = target.minWidth;
+  if ('minHeight' in target) card.style.minHeight = target.minHeight;
+  if ('maxWidth' in target) card.style.maxWidth = target.maxWidth;
+  if ('maxHeight' in target) card.style.maxHeight = target.maxHeight;
+  return true;
+}
+
+function resolveCardTitleAndSubtitle(card, kind, sensitive) {
+  const meta = MINIMIZED_CARD_KINDS[kind] || MINIMIZED_CARD_KINDS.card;
+
+  if (kind === 'browser') {
+    const rawUrl = String(
+      card?._browserState?.url
+      || card?._xulBrowser?.currentURI?.spec
+      || queryText(card, '.egd-card-url')
+      || card?._sourceRef?.uri
+      || card?.dataset?.url
+      || card?.url
+      || '',
+    ).trim();
+    const hostLabel = sensitive ? '' : extractUrlLabel(rawUrl);
+    const candidates = [
+      card?._browserState?.title,
+      card?.title,
+      card?.dataset?.pageTitle,
+      card?.dataset?.title,
+      queryText(card, '.egd-browser-card-title, .egd-card-title, .egd-window-title, .egd-desk-window-title'),
+      hostLabel,
+    ];
+    for (const candidate of candidates) {
+      const cleaned = cleanLine(candidate);
+      if (cleaned && !isGenericTitle(cleaned)) {
+        return { title: cleaned, subtitle: hostLabel && hostLabel !== cleaned ? cleanLine(hostLabel, 36) : '' };
+      }
+    }
+    return { title: meta.fallbackTitle, subtitle: hostLabel ? cleanLine(hostLabel, 36) : '' };
+  }
+
+  if (kind === 'file') {
+    const rawPath = String(
+      card?._fileRecord?.root?.name
+      || card?._fileRecord?.root?.displayPath
+      || card?._sourceRef?.path
+      || card?.dataset?.filePath
+      || card?.filePath
+      || '',
+    ).trim();
+    const baseName = extractBasename(rawPath);
+    const candidates = [
+      baseName,
+      card?.title,
+      card?.dataset?.title,
+      queryText(card, '.egd-file-card-title, .egd-card-title, .egd-window-title, .egd-desk-window-title'),
+    ];
+    for (const candidate of candidates) {
+      const cleaned = cleanLine(candidate);
+      if (cleaned && !isGenericTitle(cleaned)) {
+        return { title: cleaned, subtitle: cleanLine(rawPath, 42) };
+      }
+    }
+    return { title: meta.fallbackTitle, subtitle: '' };
+  }
+
+  if (kind === 'memo') {
+    if (sensitive) {
+      return { title: MINIMIZED_TILE_COPY.protectedMemo, subtitle: meta.kindLabel };
+    }
+    const rawBody = String(
+      queryText(card, '.egd-memo-text')
+      || card?._memoRecord?.text
+      || card?.memoText
+      || '',
+    );
+    const firstLine = rawBody
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map(line => cleanLine(sanitizeInlineSnippet(line)))
+      .find(Boolean) || '';
+    const candidates = [
+      card?._memoRecord?.title,
+      queryText(card, '.egd-memo-title'),
+      card?.title,
+      card?.dataset?.title,
+      firstLine,
+    ];
+    for (const candidate of candidates) {
+      const cleaned = cleanLine(sanitizeInlineSnippet(candidate));
+      if (cleaned && !isGenericTitle(cleaned)) {
+        return { title: cleaned, subtitle: meta.kindLabel };
+      }
+    }
+    return { title: meta.fallbackTitle, subtitle: meta.kindLabel };
+  }
+
+  if (kind === 'chat') {
+    const candidates = [
+      card?._chatTitle,
+      card?.dataset?.threadTitle,
+      card?.title,
+      queryText(card, '.egd-chat-card-title, .egd-card-title'),
+    ];
+    for (const candidate of candidates) {
+      const cleaned = cleanLine(candidate);
+      if (cleaned && !isGenericTitle(cleaned)) {
+        return { title: cleaned, subtitle: meta.kindLabel };
+      }
+    }
+    return { title: meta.fallbackTitle, subtitle: meta.kindLabel };
+  }
+
+  if (kind === 'terminal') {
+    const candidates = [
+      card?._terminalTitle,
+      queryText(card, '.egd-terminal-session, .egd-card-title, .egd-window-title'),
+      card?.title,
+      card?.dataset?.title,
+    ];
+    for (const candidate of candidates) {
+      const cleaned = cleanLine(candidate);
+      if (cleaned && !isGenericTitle(cleaned)) {
+        return { title: cleaned, subtitle: meta.kindLabel };
+      }
+    }
+    return { title: meta.fallbackTitle, subtitle: meta.kindLabel };
+  }
+
+  if (kind === 'brief') {
+    const candidates = [
+      card?._briefTitle,
+      queryText(card, '.egd-vbrief-title, .egd-card-title, .egd-window-title, h1'),
+      card?.title,
+      card?.dataset?.title,
+    ];
+    for (const candidate of candidates) {
+      const cleaned = cleanLine(candidate);
+      if (cleaned && !isGenericTitle(cleaned)) {
+        return { title: cleaned, subtitle: meta.kindLabel };
+      }
+    }
+    return { title: meta.fallbackTitle, subtitle: meta.kindLabel };
+  }
+
+  const fallbackCandidates = [
+    card?.title,
+    card?.dataset?.title,
+    queryText(card, '.egd-card-title, .egd-window-title, .egd-desk-window-title, strong'),
+  ];
+  for (const candidate of fallbackCandidates) {
+    const cleaned = cleanLine(candidate);
+    if (cleaned && !isGenericTitle(cleaned)) {
+      return { title: cleaned, subtitle: meta.kindLabel };
+    }
+  }
+  return { title: meta.fallbackTitle, subtitle: meta.kindLabel };
+}
+
+/**
+ * Pure metadata resolver for rendering a collapsed card as a crisp 96x96
+ * macOS-style square desktop icon tile.
+ */
+export function resolveMinimizedCardTile(card) {
+  const kind = detectMinimizedCardKind(card);
+  const meta = MINIMIZED_CARD_KINDS[kind] || MINIMIZED_CARD_KINDS.card;
+  const sensitive = isSensitiveCard(card);
+  const { title, subtitle } = resolveCardTitleAndSubtitle(card, kind, sensitive);
+  const rawFavicon = kind === 'browser'
+    ? (card?._browserState?.faviconUrl || card?._xulBrowser?.mIconURL || card?.faviconUrl || card?.dataset?.faviconUrl || '')
+    : '';
+  const faviconUrl = sanitizeFaviconUrl(rawFavicon, sensitive);
+  const restoreGeometry = captureCardRestoreGeometry(card);
+
+  return {
+    id: String(card?.id || ''),
+    kind,
+    kindLabel: meta.kindLabel,
+    iconName: meta.iconName,
+    faviconUrl,
+    title,
+    subtitle,
+    sensitive,
+    tileSizePx: MINIMIZED_TILE_SIZE_PX,
+    restoreGeometry,
+    ariaLabel: `${title} ${MINIMIZED_TILE_COPY.expandHintSuffix}`,
+  };
+}
+
+/**
+ * Synchronizes the `.egd-minimized-tile` square desktop icon DOM element inside
+ * a card when toggled between collapsed and expanded states.
+ */
+export function syncMinimizedCardTileDom(card, doc, {
+  collapsed = false,
+  onExpand = null,
+  onClose = null,
+  createKindGlyph = null,
+} = {}) {
+  if (!card || typeof card !== 'object') return null;
+
+  const existing = card.querySelector?.(`.${MINIMIZED_TILE_CLASS}`) || null;
+
+  if (!collapsed) {
+    if (existing) {
+      existing.hidden = true;
+      existing.setAttribute?.('aria-hidden', 'true');
+    }
+    const saved = parseSavedGeometryAttr(card);
+    if (saved) {
+      restoreCardGeometry(card, saved, { restorePosition: false });
+      try {
+        delete card._egdMinimizedRestoreGeometry;
+        card.removeAttribute?.(MINIMIZED_RESTORE_DATA_ATTR);
+      } catch {}
+    }
+    return null;
+  }
+
+  const tile = resolveMinimizedCardTile(card);
+  try {
+    card._egdMinimizedRestoreGeometry = tile.restoreGeometry;
+    card.setAttribute?.(MINIMIZED_RESTORE_DATA_ATTR, JSON.stringify(tile.restoreGeometry));
+  } catch {}
+
+  if (!doc || typeof doc.createElement !== 'function') return tile;
+
+  let container = existing;
+  if (!container) {
+    container = doc.createElement('div');
+    container.className = MINIMIZED_TILE_CLASS;
+    container.setAttribute('data-testid', 'card-minimized-tile');
+    container.setAttribute('role', 'group');
+
+    const actions = doc.createElement('div');
+    actions.className = 'egd-minimized-tile-actions';
+
+    const expandBtn = doc.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'egd-minimized-tile-btn egd-minimized-tile-expand';
+    expandBtn.setAttribute('data-testid', 'card-minimized-expand');
+    expandBtn.setAttribute('data-no-window-drag', 'true');
+    expandBtn.setAttribute('aria-label', MINIMIZED_TILE_COPY.expandButton);
+    expandBtn.setAttribute('title', MINIMIZED_TILE_COPY.expandButton);
+    expandBtn.textContent = '+';
+    expandBtn.addEventListener?.('click', ev => {
+      ev?.stopPropagation?.();
+      if (typeof container._onExpand === 'function') container._onExpand(card);
+    });
+
+    const closeBtn = doc.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'egd-minimized-tile-btn egd-minimized-tile-close';
+    closeBtn.setAttribute('data-testid', 'card-minimized-close');
+    closeBtn.setAttribute('data-no-window-drag', 'true');
+    closeBtn.setAttribute('aria-label', MINIMIZED_TILE_COPY.closeButton);
+    closeBtn.setAttribute('title', MINIMIZED_TILE_COPY.closeButton);
+    closeBtn.textContent = '\u00d7';
+    closeBtn.addEventListener?.('click', ev => {
+      ev?.stopPropagation?.();
+      if (typeof container._onClose === 'function') container._onClose(card);
+    });
+
+    actions.appendChild(expandBtn);
+    actions.appendChild(closeBtn);
+
+    const iconWrap = doc.createElement('div');
+    iconWrap.className = 'egd-minimized-tile-icon';
+    iconWrap.setAttribute('aria-hidden', 'true');
+
+    const titleEl = doc.createElement('div');
+    titleEl.className = 'egd-minimized-tile-title';
+
+    container.appendChild(actions);
+    container.appendChild(iconWrap);
+    container.appendChild(titleEl);
+
+    container.addEventListener?.('dblclick', ev => {
+      ev?.stopPropagation?.();
+      if (typeof container._onExpand === 'function') container._onExpand(card);
+    });
+
+    card.appendChild?.(container);
+  }
+
+  container._onExpand = onExpand;
+  container._onClose = onClose;
+  container.hidden = false;
+  container.setAttribute('aria-hidden', 'false');
+  container.setAttribute('aria-label', tile.ariaLabel);
+  container.setAttribute('data-kind', tile.kind);
+  container.setAttribute('data-icon', tile.iconName);
+
+  const iconWrap = container.querySelector?.('.egd-minimized-tile-icon');
+  if (iconWrap) {
+    while (iconWrap.firstChild) iconWrap.removeChild(iconWrap.firstChild);
+    if (tile.faviconUrl) {
+      const img = doc.createElement('img');
+      img.className = 'egd-minimized-tile-favicon';
+      img.setAttribute('alt', '');
+      img.setAttribute('src', tile.faviconUrl);
+      iconWrap.appendChild(img);
+    } else if (typeof createKindGlyph === 'function') {
+      const customGlyph = createKindGlyph(tile.iconName, tile.kind);
+      if (customGlyph) iconWrap.appendChild(customGlyph);
+    } else {
+      const badge = doc.createElement('span');
+      badge.className = 'egd-minimized-tile-glyph';
+      badge.setAttribute('data-icon', tile.iconName);
+      badge.textContent = tile.kindLabel.slice(0, 2);
+      iconWrap.appendChild(badge);
+    }
+  }
+
+  const titleEl = container.querySelector?.('.egd-minimized-tile-title');
+  if (titleEl) {
+    titleEl.textContent = tile.title;
+    titleEl.setAttribute?.('title', tile.subtitle ? `${tile.title} (${tile.subtitle})` : tile.title);
+  }
+
+  const closeBtn = container.querySelector?.('.egd-minimized-tile-close');
+  if (closeBtn) {
+    closeBtn.hidden = typeof onClose !== 'function';
+  }
+
+  return tile;
+}

@@ -356,3 +356,97 @@ export function partitionPendingMemoAsks(pending = [], ctx = {}) {
   }
   return { active, stale, byAskId };
 }
+
+// Wave 3-A: Zoom-out usable card controls (video 00:31-01:03).
+// Below ZOOM_OUT_CONTROL_THRESHOLD (< 0.65), card headers and traffic lights shrink
+// past comfortable pointer reach; inverse-zoom compensation keeps the floating
+// hover action bar screen-readable and clickable.
+export const ZOOM_OUT_CONTROL_THRESHOLD = 0.65;
+export const ZOOM_OUT_CONTROL_MIN_SCALE = 1;
+export const ZOOM_OUT_CONTROL_MAX_SCALE = 2.2;
+
+export const ZOOM_OUT_CONTROL_ACTION_COPY = Object.freeze({
+  focus: '집중 보기',
+  sideDock: '사이드 고정',
+  close: '닫기',
+});
+
+export const ZOOM_OUT_CONTROL_ACTIONS = Object.freeze([
+  Object.freeze({
+    id: 'focus',
+    label: ZOOM_OUT_CONTROL_ACTION_COPY.focus,
+    ariaLabel: ZOOM_OUT_CONTROL_ACTION_COPY.focus,
+    icon: 'maximize',
+    testid: 'zoom-out-action-focus',
+    tone: 'default',
+  }),
+  Object.freeze({
+    id: 'side-dock',
+    label: ZOOM_OUT_CONTROL_ACTION_COPY.sideDock,
+    ariaLabel: ZOOM_OUT_CONTROL_ACTION_COPY.sideDock,
+    icon: 'side-dock',
+    testid: 'zoom-out-action-side-dock',
+    tone: 'default',
+  }),
+  Object.freeze({
+    id: 'close',
+    label: ZOOM_OUT_CONTROL_ACTION_COPY.close,
+    ariaLabel: ZOOM_OUT_CONTROL_ACTION_COPY.close,
+    icon: 'close',
+    testid: 'zoom-out-action-close',
+    tone: 'danger',
+  }),
+]);
+
+/**
+ * Computes an inverse-zoom compensation scale factor for zoomed-out card controls.
+ * - zoom >= threshold (default 0.65) or invalid/non-positive zoom: returns minScale (1).
+ * - zoom < threshold: returns 1 / zoom clamped to [minScale, maxScale] ([1, 2.2]).
+ */
+export function computeZoomOutControlScale(zoom, {
+  threshold = ZOOM_OUT_CONTROL_THRESHOLD,
+  minScale = ZOOM_OUT_CONTROL_MIN_SCALE,
+  maxScale = ZOOM_OUT_CONTROL_MAX_SCALE,
+} = {}) {
+  const z = Number(zoom);
+  const lo = Number.isFinite(Number(minScale)) && Number(minScale) > 0 ? Number(minScale) : ZOOM_OUT_CONTROL_MIN_SCALE;
+  const hi = Number.isFinite(Number(maxScale)) && Number(maxScale) >= lo ? Number(maxScale) : Math.max(lo, ZOOM_OUT_CONTROL_MAX_SCALE);
+  const cutoff = Number.isFinite(Number(threshold)) && Number(threshold) > 0 ? Number(threshold) : ZOOM_OUT_CONTROL_THRESHOLD;
+  if (!Number.isFinite(z) || z <= 0 || z >= cutoff) {
+    return lo;
+  }
+  const raw = 1 / z;
+  const clamped = Math.max(lo, Math.min(hi, raw));
+  return Math.round(clamped * 10000) / 10000;
+}
+
+/**
+ * Resolves visibility, inverse scale, and eligible action descriptors
+ * ('집중 보기', '사이드 고정', '닫기') for a card's zoomed-out quick-control bar.
+ */
+export function resolveZoomOutCardControls({
+  zoom,
+  canFocus = true,
+  canSideDock = true,
+  canClose = true,
+  threshold = ZOOM_OUT_CONTROL_THRESHOLD,
+  minScale = ZOOM_OUT_CONTROL_MIN_SCALE,
+  maxScale = ZOOM_OUT_CONTROL_MAX_SCALE,
+} = {}) {
+  const z = Number(zoom);
+  const cutoff = Number.isFinite(Number(threshold)) && Number(threshold) > 0 ? Number(threshold) : ZOOM_OUT_CONTROL_THRESHOLD;
+  const active = Number.isFinite(z) && z > 0 && z < cutoff;
+  const scale = computeZoomOutControlScale(z, { threshold: cutoff, minScale, maxScale });
+  const actions = ZOOM_OUT_CONTROL_ACTIONS.filter(action => {
+    if (action.id === 'focus') return canFocus !== false;
+    if (action.id === 'side-dock') return canSideDock !== false;
+    if (action.id === 'close') return canClose !== false;
+    return true;
+  });
+  return {
+    active,
+    scale,
+    cssScaleValue: String(scale),
+    actions,
+  };
+}
