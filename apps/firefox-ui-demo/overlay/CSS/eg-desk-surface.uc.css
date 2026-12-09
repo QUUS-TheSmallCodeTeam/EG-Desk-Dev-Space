@@ -25368,8 +25368,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   position: relative;
   inset: auto;
   flex: 1 1 auto;
+  box-sizing: border-box;
   width: 100%;
+  max-width: 100%;
   height: 100%;
+  max-height: 100%;
   min-width: 0;
   min-height: 0;
   margin: 0;
@@ -27600,6 +27603,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage > .egd-side-dock-custom {
   overscroll-behavior: contain;
+}
+:root.egd-design-virtual:not(.egd-card-focus-active) :is(#egd-focus-side-dock-toggle, #egd-focus-switcher-btn, #egd-focus-switcher-menu),
+:root.egd-design-virtual.egd-initial-browser-focus :is(#egd-focus-side-dock-toggle, #egd-focus-switcher-btn, #egd-focus-switcher-menu) {
+  display: none;
 }
 :root.egd-design-virtual :is(button.egd-vbrief-tab-btn, .egd-vbrief-layer-pill:is([data-clickable="true"], [data-has-card-ref="true"]), .egd-vbrief-btn-ask-chat):focus-visible,
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-topic, .egd-ontology-human-entry, .egd-ontology-human-part):focus-visible {

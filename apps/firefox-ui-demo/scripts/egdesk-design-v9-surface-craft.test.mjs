@@ -367,7 +367,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="acct-card" class="egd-settings-account-card"><div class="egd-settings-account-copy"><div class="egd-settings-account-title">Codex</div></div></div>
         <div id="mention-menu" class="egd-codex-mention-menu"><div id="mention-opt-sel" class="egd-codex-mention-option" aria-selected="true"><span class="egd-codex-mention-option-name">Codex</span><span id="mention-opt-hint" class="egd-codex-mention-option-hint">대표</span></div></div>
         <button id="member-chip" type="button" class="egd-codex-thread-member egd-codex-thread-member-clickable">Codex</button>
-        <aside id="egd-side-dock">
+        <aside id="egd-side-dock" style="width: 460px;">
           <div class="egd-side-dock-splitter"></div>
           <div class="egd-side-dock-head">
             <div class="egd-side-dock-tabs">
@@ -384,7 +384,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
                 <button id="sd-quick-brief" type="button" class="egd-side-dock-quick-btn" data-quick-action="brief">최신 브리프 보기</button>
               </div>
             </div>
-            <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card"></div>
+            <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card" style="width: 834px; height: 900px;"></div>
             <div id="sd-hidden-card" class="egd-canvas-card egd-side-dock-card" hidden></div>
             <article id="sd-vbrief-custom" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock" style="width: 420px; box-sizing: border-box;">
               <header class="egd-vbrief-header">
@@ -827,6 +827,18 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       sdTabBg: cs('#sd-tab-active').backgroundColor,
       sdTabColor: cs('#sd-tab-active').color,
       sdCardRadius: cs('#sd-pinned-card').borderTopLeftRadius,
+      sdCardClampedWidth: document.querySelector('#sd-pinned-card').getBoundingClientRect().width,
+      sdStageWidth: document.querySelector('#egd-side-dock .egd-side-dock-stage').getBoundingClientRect().width,
+      focusPillsOutsideFocus: (() => {
+        document.documentElement.classList.remove('egd-card-focus-active');
+        const res = {
+          toggle: cs('#egd-focus-side-dock-toggle').display,
+          switcher: cs('#egd-focus-switcher-btn').display,
+          menu: cs('#egd-focus-switcher-menu').display,
+        };
+        document.documentElement.classList.add('egd-card-focus-active');
+        return res;
+      })(),
       sdHiddenCardDisplay: cs('#sd-hidden-card').display,
       sdHiddenCustomDisplay: cs('#sd-hidden-custom').display,
       sdVbriefCustomOverflowY: cs('#sd-vbrief-custom').overflowY,
@@ -926,6 +938,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.memberChipBorder, 'rgb(237, 236, 231)', `HC dark Board Room member chip shows solid outline (got ${hcDark.memberChipBorder})`);
   assert.equal(hcDark.sdPos, 'fixed', 'Side-Dock anchors fixed to viewport');
   assert.equal(hcDark.sdCardRadius, '0px', 'Pinned Side-Dock card strips corner radius');
+  assert.ok(hcDark.sdCardClampedWidth <= hcDark.sdStageWidth + 1 && hcDark.sdCardClampedWidth <= 460, `Pinned card with inline 834px width clamps cleanly inside 460px Side-Dock without !important (card=${hcDark.sdCardClampedWidth}, stage=${hcDark.sdStageWidth})`);
+  assert.equal(hcDark.focusPillsOutsideFocus.toggle, 'none', 'Focus Side-Dock toggle hides automatically outside Focus Mode');
+  assert.equal(hcDark.focusPillsOutsideFocus.switcher, 'none', 'Focus Card Switcher hides automatically outside Focus Mode');
+  assert.equal(hcDark.focusPillsOutsideFocus.menu, 'none', 'Focus Card Switcher menu hides automatically outside Focus Mode');
   assert.equal(hcDark.sdHiddenCardDisplay, 'none', 'Inactive Side-Dock pinned card hides cleanly even over author display:flex');
   assert.equal(hcDark.sdHiddenCustomDisplay, 'none', 'Inactive Side-Dock custom pane hides cleanly');
   assert.equal(hcDark.sdVbriefCustomOverflowY, 'auto', 'Visual Brief custom tab scrolls vertically inside Side-Dock');
