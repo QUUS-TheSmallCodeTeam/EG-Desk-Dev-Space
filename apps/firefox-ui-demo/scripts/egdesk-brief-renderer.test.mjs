@@ -53,6 +53,13 @@ function createStrictFakeDocument() {
       if (!this.listeners.has(type)) this.listeners.set(type, [])
       this.listeners.get(type).push(fn)
     }
+    contains(target) {
+      if (target === this) return true
+      for (const child of this.children) {
+        if (child.contains(target)) return true
+      }
+      return false
+    }
     dispatch(type, event = {}) {
       for (const fn of this.listeners.get(type) || []) fn(event)
     }
@@ -78,9 +85,26 @@ function createStrictFakeDocument() {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null }
   }
 
+  const docListeners = new Map()
   return {
     createElement: tag => new FakeNode(tag, null),
     createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, [])
+      docListeners.get(type).push(fn)
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type)
+      if (!list) return
+      const idx = list.indexOf(fn)
+      if (idx >= 0) list.splice(idx, 1)
+    },
+    dispatch(type, event = {}) {
+      for (const fn of [...(docListeners.get(type) || [])]) fn(event)
+    },
+    listenerCount(type) {
+      return (docListeners.get(type) || []).length
+    },
   }
 }
 
@@ -668,4 +692,128 @@ test('Phase 10 v5: quadrant SVG plot, auto dense-brief TOC, collapsible blocks, 
   assert.equal(step1Meta.callout, 'Inspect Quadrant')
   assert.equal(step1Meta.nextStep, null)
   assert.equal(typeof step1Meta.prevStep, 'function')
+})
+
+test('Phase 11 Studio Craft: calm overflow menu, compact Side-Dock TOC, airier SVG radii, and clean listener disposal', () => {
+  const doc = createStrictFakeDocument()
+  const brief = {
+    id: 'brief-studio-1',
+    title: 'Studio Craft Brief',
+    blocks: [
+      { id: 'h1', type: 'hero', headline: 'Airy Editorial Layout' },
+      {
+        id: 'f1',
+        type: 'flow',
+        title: 'Flow',
+        nodes: [
+          { id: 'a', label: 'Start', kind: 'start' },
+          { id: 'b', label: 'Process', kind: 'process' },
+        ],
+        edges: [{ from: 'a', to: 'b' }],
+      },
+      {
+        id: 's1',
+        type: 'sequence',
+        title: 'Seq',
+        actors: [
+          { id: 'u', label: 'User' },
+          { id: 'd', label: 'Desk' },
+        ],
+        messages: [{ from: 'u', to: 'd', label: 'Present' }],
+      },
+      {
+        id: 'q1',
+        type: 'quadrant',
+        title: 'Matrix',
+        points: [{ label: 'Studio', x: 20, y: 80 }],
+      },
+    ],
+  }
+
+  let asked = false
+  let selectedId = null
+  const view = createVisualBriefView({
+    document: doc,
+    brief,
+    hostMode: 'side-dock',
+    history: [
+      { id: 'brief-studio-1', title: 'Studio Craft Brief' },
+      { id: 'brief-prev', title: 'Previous Brief' },
+    ],
+    onPresentFocus: () => {},
+    onUnpinToCanvas: () => {},
+    onAskAboutBrief: () => { asked = true },
+    onSaveAsMemo: () => true,
+    onSelectBrief: id => { selectedId = id },
+    onDismiss: () => {},
+  })
+
+  // Calm header: overflow menu is closed at rest and holds all secondary tools + history
+  const moreBtn = view.element.querySelector('[data-testid="vbrief-more-menu-btn"]')
+  const moreMenu = view.element.querySelector('[data-testid="vbrief-more-menu"]')
+  assert.ok(moreBtn && moreMenu)
+  assert.equal(moreMenu.hidden, true)
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false')
+  assert.ok(moreMenu.querySelector('[data-testid="vbrief-ask-chat"]'))
+  assert.ok(moreMenu.querySelector('[data-testid="vbrief-save-memo"]'))
+  assert.ok(moreMenu.querySelector('[data-testid="vbrief-copy-md"]'))
+  assert.ok(moreMenu.querySelector('[data-testid="vbrief-layout-toggle"]'))
+  assert.ok(moreMenu.querySelector('[data-testid="vbrief-history-select"]'))
+  assert.equal(view.element.querySelector('[data-testid="vbrief-dismiss"]').textContent, '×')
+
+  // Open via click -> stays open on inside pointerdown -> closes on Escape (stopping propagation)
+  moreBtn.dispatch('click', {})
+  assert.equal(moreMenu.hidden, false)
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'true')
+  doc.dispatch('pointerdown', { target: moreMenu.querySelector('[data-testid="vbrief-copy-md"]') })
+  assert.equal(moreMenu.hidden, false)
+  let escStopped = false
+  doc.dispatch('keydown', { key: 'Escape', stopPropagation: () => { escStopped = true } })
+  assert.equal(escStopped, true)
+  assert.equal(moreMenu.hidden, true)
+  assert.equal(moreBtn.getAttribute('aria-expanded'), 'false')
+
+  // Open again -> outside pointerdown closes cleanly
+  moreBtn.dispatch('click', {})
+  assert.equal(moreMenu.hidden, false)
+  doc.dispatch('pointerdown', { target: doc.createElement('div') })
+  assert.equal(moreMenu.hidden, true)
+
+  // Secondary menu item triggers work and close menu where appropriate
+  moreBtn.dispatch('click', {})
+  moreMenu.querySelector('[data-testid="vbrief-ask-chat"]').dispatch('click')
+  assert.equal(asked, true)
+  assert.equal(moreMenu.hidden, true)
+  const histSel = moreMenu.querySelector('[data-testid="vbrief-history-select"]')
+  histSel.value = 'brief-prev'
+  histSel.dispatch('change')
+  assert.equal(selectedId, 'brief-prev')
+
+  // Compact Side-Dock TOC: collapsed by default so Hero & diagrams own the first screen
+  const toc = view.element.querySelector('[data-testid="vbrief-toc"]')
+  const tocToggle = view.element.querySelector('[data-testid="vbrief-toc-toggle"]')
+  const tocChips = view.element.querySelector('[data-testid="vbrief-toc-chips"]')
+  assert.equal(toc.dataset.compact, 'true')
+  assert.ok(tocToggle)
+  assert.equal(tocToggle.getAttribute('aria-expanded'), 'false')
+  assert.equal(tocChips.hidden, true)
+  tocToggle.dispatch('click')
+  assert.equal(tocToggle.getAttribute('aria-expanded'), 'true')
+  assert.equal(tocChips.hidden, false)
+
+  // Airier SVG radii
+  const flowRects = view.element.querySelectorAll('.egd-vbrief-flow-node-rect')
+  assert.equal(flowRects[0].getAttribute('rx'), '20')
+  assert.equal(flowRects[1].getAttribute('rx'), '12')
+  const seqRect = view.element.querySelector('.egd-vbrief-seq-actor-rect')
+  assert.equal(seqRect.getAttribute('rx'), '12')
+  const quadBg = view.element.querySelector('.egd-vbrief-quad-bg')
+  assert.equal(quadBg.getAttribute('rx'), '14')
+
+  // Destroy cleans up all document listeners (zero leaks)
+  assert.equal(doc.listenerCount('pointerdown'), 1)
+  assert.equal(doc.listenerCount('keydown'), 1)
+  view.destroy()
+  assert.equal(doc.listenerCount('pointerdown'), 0)
+  assert.equal(doc.listenerCount('keydown'), 0)
 })

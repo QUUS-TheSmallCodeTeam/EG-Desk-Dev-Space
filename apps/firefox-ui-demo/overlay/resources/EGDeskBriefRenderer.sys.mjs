@@ -167,10 +167,10 @@ export function computeFlowLayout(block) {
 
   const nodeW = direction === 'vertical' ? 220 : 164;
   const nodeH = 64;
-  const gapPrimary = direction === 'vertical' ? 48 : 56;
-  const gapSecondary = direction === 'vertical' ? 28 : 24;
-  const padX = 20;
-  const padY = 20;
+  const gapPrimary = direction === 'vertical' ? 54 : 64;
+  const gapSecondary = direction === 'vertical' ? 32 : 28;
+  const padX = 24;
+  const padY = 24;
 
   const byId = new Map(nodes.map(n => [n.id, n]));
   const inDegree = new Map(nodes.map(n => [n.id, 0]));
@@ -398,14 +398,14 @@ export function computeSequenceLayout(block) {
   const actors = Array.isArray(block?.actors) ? block.actors : [];
   const messages = Array.isArray(block?.messages) ? block.messages : [];
 
-  const padX = 18;
-  const padY = 16;
+  const padX = 22;
+  const padY = 20;
   const actorW = 128;
-  const actorH = 44;
-  const colGap = 28;
-  const rowStart = padY + actorH + 28;
-  const rowStep = 44;
-  const bottomPad = 24;
+  const actorH = 48;
+  const colGap = 32;
+  const rowStart = padY + actorH + 32;
+  const rowStep = 52;
+  const bottomPad = 28;
 
   const laidActors = actors.map((a, idx) => {
     const x = padX + idx * (actorW + colGap);
@@ -479,11 +479,11 @@ export function computeSequenceLayout(block) {
  */
 export function computeQuadrantLayout(block) {
   const width = 380;
-  const height = 268;
+  const height = 280;
   const plotX = 48;
-  const plotY = 26;
+  const plotY = 30;
   const plotW = 296;
-  const plotH = 198;
+  const plotH = 204;
   const midX = plotX + plotW / 2;
   const midY = plotY + plotH / 2;
   const points = (Array.isArray(block?.points) ? block.points : []).map(p => {
@@ -691,8 +691,8 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
             y: lane.y,
             width: lane.width,
             height: lane.height,
-            rx: 12,
-            ry: 12,
+            rx: 14,
+            ry: 14,
             class: 'egd-vbrief-flow-lane-rect',
           }));
           laneG.appendChild(createSvgEl(doc, 'text', {
@@ -754,7 +754,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           ...(refTarget ? { 'data-has-card-ref': 'true' } : {}),
           ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button', 'aria-label': `${node.label} 카드로 이동` } : {}),
         });
-        const rx = node.kind === 'start' || node.kind === 'end' ? 18 : 10;
+        const rx = node.kind === 'start' || node.kind === 'end' ? 20 : 12;
         g.appendChild(createSvgEl(doc, 'rect', {
           x: node.x,
           y: node.y,
@@ -1445,20 +1445,20 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           y: actor.y,
           width: actor.width,
           height: actor.height,
-          rx: 10,
-          ry: 10,
+          rx: 12,
+          ry: 12,
           class: 'egd-vbrief-seq-actor-rect',
         }));
         g.appendChild(createSvgEl(doc, 'text', {
           x: actor.cx,
-          y: actor.sublabel ? actor.y + 19 : actor.y + 26,
+          y: actor.sublabel ? actor.y + 20 : actor.y + 28,
           'text-anchor': 'middle',
           class: 'egd-vbrief-seq-actor-label',
         }, fitSvgText(actor.label, 14)));
         if (actor.sublabel) {
           g.appendChild(createSvgEl(doc, 'text', {
             x: actor.cx,
-            y: actor.y + 34,
+            y: actor.y + 36,
             'text-anchor': 'middle',
             class: 'egd-vbrief-seq-actor-sub',
           }, fitSvgText(actor.sublabel, 16)));
@@ -1531,8 +1531,8 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         y: layout.plotY,
         width: layout.plotW,
         height: layout.plotH,
-        rx: 10,
-        ry: 10,
+        rx: 14,
+        ry: 14,
         class: 'egd-vbrief-quad-bg',
       }));
       svg.appendChild(createSvgEl(doc, 'line', {
@@ -1610,7 +1610,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         g.appendChild(createSvgEl(doc, 'circle', {
           cx: pt.cx,
           cy: pt.cy,
-          r: clickable ? 7 : 6,
+          r: clickable ? 7.5 : 6.5,
           class: 'egd-vbrief-quad-dot',
         }));
         g.appendChild(createSvgEl(doc, 'text', {
@@ -1669,6 +1669,7 @@ export function createVisualBriefView({
   let activeStepIndex = 0;
   let hasJumped = false;
   let renderSeq = 0;
+  let cleanupMoreMenuListeners = null;
 
   const root = createEl(doc, 'article', {
     className: 'egd-vbrief',
@@ -1788,6 +1789,8 @@ export function createVisualBriefView({
 
   function render() {
     renderSeq++;
+    cleanupMoreMenuListeners?.();
+    cleanupMoreMenuListeners = null;
     root.replaceChildren();
     if (!currentBrief) {
       root.appendChild(createEl(doc, 'div', {
@@ -1833,30 +1836,153 @@ export function createVisualBriefView({
 
     const actions = createEl(doc, 'div', { className: 'egd-vbrief-actions' });
 
-    // Optional history dropdown when multiple briefs exist
-    if (currentHistory.length > 1 && typeof onSelectBrief === 'function') {
-      const select = createEl(doc, 'select', {
-        className: 'egd-vbrief-history-select',
-        attrs: { 'aria-label': '브리프 목록 전환' },
-        data: { testid: 'vbrief-history-select' },
+    // Jump-Back button (hidden until user spotlights a canvas card)
+    if (typeof onJumpBack === 'function') {
+      const jumpBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', title: '카메라를 원래 시점으로 되돌립니다' },
+        data: { testid: 'vbrief-jump-back' },
+        text: '원래 시점',
       });
-      for (const item of currentHistory) {
-        const opt = createEl(doc, 'option', {
-          attrs: { value: item.id, ...(item.id === currentBrief.id ? { selected: true } : {}) },
-          text: item.title,
-        });
-        select.appendChild(opt);
-      }
-      select.addEventListener('change', () => {
-        if (select.value && select.value !== currentBrief.id) onSelectBrief(select.value);
+      jumpBtn.hidden = !hasJumped;
+      jumpBtn.addEventListener('click', () => {
+        hasJumped = false;
+        updateJumpBackVisibility();
+        onJumpBack({ brief: currentBrief });
       });
-      actions.appendChild(select);
+      actions.appendChild(jumpBtn);
     }
 
-    // Copy as Markdown button with proximate feedback
+    // Primary calm header action 1: Presenter Focus Mode (when wired)
+    if (typeof onPresentFocus === 'function') {
+      const presentBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn egd-vbrief-btn-present',
+        attrs: { type: 'button', title: '1x 집중 발표 모드로 봅니다' },
+        data: { testid: 'vbrief-present-focus' },
+        text: '발표',
+      });
+      presentBtn.addEventListener('click', () => onPresentFocus(currentBrief));
+      actions.appendChild(presentBtn);
+    }
+
+    // Primary calm header action 2: Pin to Side-Dock / Unpin to Canvas
+    if (currentHostMode === 'canvas' && typeof onPinToSideDock === 'function') {
+      const pinBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', title: '뷰포트 사이드 패널에 고정' },
+        data: { testid: 'vbrief-pin-side-dock' },
+        text: '사이드 고정',
+      });
+      pinBtn.addEventListener('click', () => onPinToSideDock(currentBrief));
+      actions.appendChild(pinBtn);
+    } else if (currentHostMode === 'side-dock' && typeof onUnpinToCanvas === 'function') {
+      const unpinBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', title: '캔버스 카드로 보내기' },
+        data: { testid: 'vbrief-unpin-canvas' },
+        text: '캔버스로',
+      });
+      unpinBtn.addEventListener('click', () => onUnpinToCanvas(currentBrief));
+      actions.appendChild(unpinBtn);
+    }
+
+    // Overflow menu (`⋯`) holding secondary editorial utilities (Ask Chat, Save Memo, Copy MD, Layout, History)
+    const moreWrap = createEl(doc, 'div', { className: 'egd-vbrief-more-wrap' });
+    const moreBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-btn egd-vbrief-btn-more',
+      attrs: {
+        type: 'button',
+        'aria-label': '브리프 더 보기 메뉴',
+        'aria-haspopup': 'menu',
+        'aria-expanded': 'false',
+        title: '추가 작업 (질문, 메모 저장, 복사, 레이아웃)',
+      },
+      data: { testid: 'vbrief-more-menu-btn' },
+      text: '⋯',
+    });
+    const moreMenu = createEl(doc, 'div', {
+      className: 'egd-vbrief-more-menu',
+      attrs: { role: 'menu', 'aria-label': '브리프 추가 작업' },
+      data: { testid: 'vbrief-more-menu' },
+    });
+    moreMenu.hidden = true;
+
+    const setMoreOpen = open => {
+      moreMenu.hidden = !open;
+      moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+    const onDocPointerDown = ev => {
+      if (moreMenu.hidden) return;
+      if (typeof moreWrap.contains === 'function' && ev?.target && moreWrap.contains(ev.target)) return;
+      setMoreOpen(false);
+    };
+    const onDocKeyDown = ev => {
+      if (moreMenu.hidden) return;
+      if (ev?.key === 'Escape') {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        setMoreOpen(false);
+        moreBtn.focus?.();
+      }
+    };
+    moreBtn.addEventListener('click', ev => {
+      ev?.stopPropagation?.();
+      setMoreOpen(moreMenu.hidden);
+    });
+    if (typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
+      doc.addEventListener('pointerdown', onDocPointerDown);
+      doc.addEventListener('keydown', onDocKeyDown, true);
+      cleanupMoreMenuListeners = () => {
+        doc.removeEventListener('pointerdown', onDocPointerDown);
+        doc.removeEventListener('keydown', onDocKeyDown, true);
+      };
+    }
+
+    // Secondary item 1: Ask Chat about Brief (when wired)
+    if (typeof onAskAboutBrief === 'function') {
+      const askBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-more-item egd-vbrief-btn-ask-chat',
+        attrs: { type: 'button', role: 'menuitem', title: '이 브리프 내용을 바탕으로 채팅에서 질문합니다' },
+        data: { testid: 'vbrief-ask-chat' },
+        text: '이 브리프로 질문',
+      });
+      askBtn.addEventListener('click', () => {
+        const activeStep = Array.isArray(currentBrief.steps) ? currentBrief.steps[activeStepIndex] : null;
+        const stepHint = activeStep?.title ? ` (${activeStep.title})` : '';
+        const prompt = `[브리프: ${currentBrief.title}]${stepHint} `;
+        setMoreOpen(false);
+        onAskAboutBrief(currentBrief, prompt);
+      });
+      moreMenu.appendChild(askBtn);
+    }
+
+    // Secondary item 2: Save as Memo (when wired)
+    if (typeof onSaveAsMemo === 'function') {
+      const saveMemoBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-more-item egd-vbrief-btn-save-memo',
+        attrs: { type: 'button', role: 'menuitem', title: '브리프를 메모 카드로 저장합니다' },
+        data: { testid: 'vbrief-save-memo' },
+        text: '메모로 저장',
+      });
+      saveMemoBtn.addEventListener('click', () => {
+        const md = briefToMarkdown(currentBrief);
+        const saved = onSaveAsMemo(currentBrief, md);
+        if (saved === false) return;
+        saveMemoBtn.textContent = '저장됨';
+        saveMemoBtn.dataset.saved = 'true';
+        const setT = win?.setTimeout || setTimeout;
+        setT(() => {
+          saveMemoBtn.textContent = '메모로 저장';
+          delete saveMemoBtn.dataset.saved;
+        }, 1400);
+      });
+      moreMenu.appendChild(saveMemoBtn);
+    }
+
+    // Secondary item 3: Copy as Markdown
     const copyMdBtn = createEl(doc, 'button', {
-      className: 'egd-vbrief-btn egd-vbrief-btn-copy-md',
-      attrs: { type: 'button', title: '브리프 전체를 마크다운으로 복사합니다' },
+      className: 'egd-vbrief-more-item egd-vbrief-btn-copy-md',
+      attrs: { type: 'button', role: 'menuitem', title: '브리프 전체를 마크다운으로 복사합니다' },
       data: { testid: 'vbrief-copy-md' },
       text: '마크다운 복사',
     });
@@ -1878,120 +2004,60 @@ export function createVisualBriefView({
         done();
       }
     });
-    actions.appendChild(copyMdBtn);
+    moreMenu.appendChild(copyMdBtn);
 
-    // Optional Ask Chat about Brief button (wired by surface host)
-    if (typeof onAskAboutBrief === 'function') {
-      const askBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn egd-vbrief-btn-ask-chat',
-        attrs: { type: 'button', title: '이 브리프 내용을 바탕으로 채팅에서 질문합니다' },
-        data: { testid: 'vbrief-ask-chat' },
-        text: '이 브리프로 질문',
-      });
-      askBtn.addEventListener('click', () => {
-        const activeStep = Array.isArray(currentBrief.steps) ? currentBrief.steps[activeStepIndex] : null;
-        const stepHint = activeStep?.title ? ` (${activeStep.title})` : '';
-        const prompt = `[브리프: ${currentBrief.title}]${stepHint} `;
-        onAskAboutBrief(currentBrief, prompt);
-      });
-      actions.appendChild(askBtn);
-    }
-
-    // Optional Save as Memo button (wired by surface host)
-    if (typeof onSaveAsMemo === 'function') {
-      const saveMemoBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn egd-vbrief-btn-save-memo',
-        attrs: { type: 'button', title: '브리프를 메모 카드로 저장합니다' },
-        data: { testid: 'vbrief-save-memo' },
-        text: '메모로 저장',
-      });
-      saveMemoBtn.addEventListener('click', () => {
-        const md = briefToMarkdown(currentBrief);
-        const saved = onSaveAsMemo(currentBrief, md);
-        if (saved === false) return;
-        saveMemoBtn.textContent = '저장됨';
-        saveMemoBtn.dataset.saved = 'true';
-        const setT = win?.setTimeout || setTimeout;
-        setT(() => {
-          saveMemoBtn.textContent = '메모로 저장';
-          delete saveMemoBtn.dataset.saved;
-        }, 1400);
-      });
-      actions.appendChild(saveMemoBtn);
-    }
-
-    // Optional Presenter Focus Mode button (wired by surface host)
-    if (typeof onPresentFocus === 'function') {
-      const presentBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn egd-vbrief-btn-present',
-        attrs: { type: 'button', title: '1x 집중 발표 모드로 봅니다' },
-        data: { testid: 'vbrief-present-focus' },
-        text: '발표 모드',
-      });
-      presentBtn.addEventListener('click', () => onPresentFocus(currentBrief));
-      actions.appendChild(presentBtn);
-    }
-
-    // Quick layout switcher (story -> compare -> flow-detail)
+    // Secondary item 4: Layout switcher (story -> compare -> flow-detail)
     const layoutBtn = createEl(doc, 'button', {
-      className: 'egd-vbrief-btn',
-      attrs: { type: 'button', title: '브리프 레이아웃 전환 (스토리 / 비교 / 흐름)' },
+      className: 'egd-vbrief-more-item',
+      attrs: { type: 'button', role: 'menuitem', title: '브리프 레이아웃 전환 (스토리 / 비교 / 흐름)' },
       data: { testid: 'vbrief-layout-toggle' },
-      text: LAYOUT_LABELS[currentBrief.layout] || LAYOUT_LABELS.story,
+      text: `레이아웃 · ${LAYOUT_LABELS[currentBrief.layout] || LAYOUT_LABELS.story}`,
     });
     layoutBtn.addEventListener('click', () => {
       const idx = LAYOUT_CYCLE.indexOf(currentBrief.layout);
       const nextLayout = LAYOUT_CYCLE[(idx + 1) % LAYOUT_CYCLE.length];
       currentBrief = { ...currentBrief, layout: nextLayout };
       root.dataset.egdBriefLayout = nextLayout;
-      layoutBtn.textContent = LAYOUT_LABELS[nextLayout];
+      layoutBtn.textContent = `레이아웃 · ${LAYOUT_LABELS[nextLayout]}`;
     });
-    actions.appendChild(layoutBtn);
+    moreMenu.appendChild(layoutBtn);
 
-    // Jump-Back button (hidden until user spotlights a canvas card)
-    if (typeof onJumpBack === 'function') {
-      const jumpBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn',
-        attrs: { type: 'button', title: '카메라를 원래 시점으로 되돌립니다' },
-        data: { testid: 'vbrief-jump-back' },
-        text: '원래 시점',
+    // Secondary item 5: Optional history switcher when multiple briefs exist
+    if (currentHistory.length > 1 && typeof onSelectBrief === 'function') {
+      const select = createEl(doc, 'select', {
+        className: 'egd-vbrief-history-select',
+        attrs: { 'aria-label': '브리프 목록 전환' },
+        data: { testid: 'vbrief-history-select' },
       });
-      jumpBtn.hidden = !hasJumped;
-      jumpBtn.addEventListener('click', () => {
-        hasJumped = false;
-        updateJumpBackVisibility();
-        onJumpBack({ brief: currentBrief });
+      for (const item of currentHistory) {
+        const opt = createEl(doc, 'option', {
+          attrs: { value: item.id, ...(item.id === currentBrief.id ? { selected: true } : {}) },
+          text: item.title,
+        });
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => {
+        setMoreOpen(false);
+        if (select.value && select.value !== currentBrief.id) onSelectBrief(select.value);
       });
-      actions.appendChild(jumpBtn);
+      moreMenu.appendChild(
+        createEl(doc, 'div', { className: 'egd-vbrief-more-section' }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-more-label', text: '이전 브리프' }),
+          select,
+        ])
+      );
     }
 
-    // Pin to Side-Dock / Unpin to Canvas button
-    if (currentHostMode === 'canvas' && typeof onPinToSideDock === 'function') {
-      const pinBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn',
-        attrs: { type: 'button', title: '뷰포트 사이드 패널에 고정' },
-        data: { testid: 'vbrief-pin-side-dock' },
-        text: '사이드 고정',
-      });
-      pinBtn.addEventListener('click', () => onPinToSideDock(currentBrief));
-      actions.appendChild(pinBtn);
-    } else if (currentHostMode === 'side-dock' && typeof onUnpinToCanvas === 'function') {
-      const unpinBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn',
-        attrs: { type: 'button', title: '캔버스 카드로 보내기' },
-        data: { testid: 'vbrief-unpin-canvas' },
-        text: '캔버스로',
-      });
-      unpinBtn.addEventListener('click', () => onUnpinToCanvas(currentBrief));
-      actions.appendChild(unpinBtn);
-    }
+    moreWrap.appendChild(moreBtn);
+    moreWrap.appendChild(moreMenu);
+    actions.appendChild(moreWrap);
 
     if (typeof onDismiss === 'function') {
       const closeBtn = createEl(doc, 'button', {
         className: 'egd-vbrief-btn egd-vbrief-btn-close',
-        attrs: { type: 'button', 'aria-label': '브리프 닫기' },
+        attrs: { type: 'button', 'aria-label': '브리프 닫기', title: '브리프 닫기' },
         data: { testid: 'vbrief-dismiss' },
-        text: '닫기',
+        text: '×',
       });
       closeBtn.addEventListener('click', () => onDismiss(currentBrief.id));
       actions.appendChild(closeBtn);
@@ -2070,13 +2136,35 @@ export function createVisualBriefView({
       root.appendChild(tour);
     }
 
-    // Auto Jump-to-Section TOC strip for dense briefs (>= 4 blocks)
+    // Auto Jump-to-Section TOC strip for dense briefs (>= 4 blocks);
+    // collapsed behind an inline disclosure trigger in narrow side-dock so Hero & diagrams own the first screen.
     if (Array.isArray(currentBrief.blocks) && currentBrief.blocks.length >= 4) {
+      const isCompact = currentHostMode === 'side-dock';
       const toc = createEl(doc, 'nav', {
         className: 'egd-vbrief-toc',
         attrs: { 'aria-label': '섹션 바로가기' },
-        data: { testid: 'vbrief-toc' },
+        data: { testid: 'vbrief-toc', compact: isCompact ? 'true' : 'false' },
       });
+      const chipsWrap = createEl(doc, 'div', {
+        className: 'egd-vbrief-toc-chips',
+        data: { testid: 'vbrief-toc-chips' },
+      });
+      if (isCompact) {
+        chipsWrap.hidden = true;
+        const tocToggle = createEl(doc, 'button', {
+          className: 'egd-vbrief-toc-toggle',
+          attrs: { type: 'button', 'aria-expanded': 'false' },
+          data: { testid: 'vbrief-toc-toggle' },
+          text: `목차 · ${currentBrief.blocks.length}개 섹션 ▾`,
+        });
+        tocToggle.addEventListener('click', () => {
+          const nextOpen = chipsWrap.hidden;
+          chipsWrap.hidden = !nextOpen;
+          tocToggle.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+          tocToggle.textContent = `목차 · ${currentBrief.blocks.length}개 섹션 ${nextOpen ? '▴' : '▾'}`;
+        });
+        toc.appendChild(tocToggle);
+      }
       for (const blk of currentBrief.blocks) {
         const chipLabel = blk.title || blk.headline || TOC_BLOCK_LABELS[blk.type] || blk.type;
         const chip = createEl(doc, 'button', {
@@ -2086,7 +2174,7 @@ export function createVisualBriefView({
           text: chipLabel.length > 22 ? `${chipLabel.slice(0, 21)}…` : chipLabel,
         });
         chip.addEventListener('click', () => {
-          for (const c of toc.querySelectorAll?.('.egd-vbrief-toc-chip') || []) {
+          for (const c of chipsWrap.querySelectorAll?.('.egd-vbrief-toc-chip') || []) {
             c.dataset.active = c === chip ? 'true' : 'false';
           }
           const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
@@ -2101,8 +2189,9 @@ export function createVisualBriefView({
             }
           }
         });
-        toc.appendChild(chip);
+        chipsWrap.appendChild(chip);
       }
+      toc.appendChild(chipsWrap);
       root.appendChild(toc);
     }
 
@@ -2199,6 +2288,10 @@ export function createVisualBriefView({
     selectStep: (idx, opts) => applyActiveStep(idx, opts),
     setHostMode,
     updateBrief,
-    destroy: () => { root.replaceChildren(); },
+    destroy: () => {
+      cleanupMoreMenuListeners?.();
+      cleanupMoreMenuListeners = null;
+      root.replaceChildren();
+    },
   };
 }
