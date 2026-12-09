@@ -3,7 +3,7 @@ name: egdesk-visual-brief
 description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
 ---
 
-# EG-Desk Visual Brief Skill (v3.5)
+# EG-Desk Visual Brief Skill (v4.0)
 
 Use this skill whenever the user asks you to explain a system architecture, summarize a multi-file refactor/diff, compare engineering options, present metrics/benchmarks, walk through an incident timeline, or guide them across live cards on their EG-Desk workspace.
 
@@ -21,7 +21,7 @@ Use this skill whenever the user asks you to explain a system architecture, summ
    - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, or `displayMode: "canvas"` for a wide standalone presentation.
    - If EG-Desk is not running, the tool returns `EGDESK_BRIDGE_UNREACHABLE`: gracefully fall back to a concise Markdown answer in chat without retrying in a loop.
 
-## 2. The 12 Composable Visual Design Blocks
+## 2. The 14 Composable Visual Design Blocks
 
 Every block is strictly validated and rendered with **zero `innerHTML`** and **semantic design tokens only** (never pass raw HTML or hex colors):
 
@@ -30,8 +30,10 @@ Every block is strictly validated and rendered with **zero `innerHTML`** and **s
 | `hero` | Executive summary banner | `eyebrow`, `headline`, `lead`, `tone`, `badges[]` |
 | `metrics` | 2-6 headline KPIs / speedups | `items: [{ label, value, unit, delta, trend, tone }]` |
 | `flow` | Architecture / data-flow SVG diagram | `direction`, `nodes: [{ id, label, sublabel, kind, group, cardRef }]`, `edges[]` |
+| `sequence` | Client-server / agent interaction SVG diagram | `actors: [{ id, label, sublabel, cardRef }]`, `messages: [{ from, to, label, style }]` |
 | `layers` | Stacked architecture layer bands | `layers: [{ name, tone, badge, items: [{ label, detail, cardRef }] }]` |
 | `tabs` | Multi-file diffs / role views without scroll walls | `tabs: [{ id, label, summary, items[], code, cardRef }]` |
+| `actions` | Interactive follow-up buttons | `items: [{ label, type: 'open-file'\|'open-url'\|'spotlight-card'\|'ask-chat', ... }]` |
 | `compare` | Before/After, Pros/Cons, A vs B | `mode`, `left`, `right`, `verdict` |
 | `bar-chart` | Proportional SVG comparisons (ms, %, scores) | `unit`, `max`, `items: [{ label, value, tone, caption }]` |
 | `timeline` | Chronological phases / incident stories | `items: [{ time, title, detail, status, badge, cardRef }]` |

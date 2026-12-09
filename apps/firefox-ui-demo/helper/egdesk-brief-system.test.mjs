@@ -190,8 +190,8 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
   }
 }
 
-test('schema validates all 12 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
-  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 12)
+test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
+  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 14)
   assert.equal(VISUAL_BRIEF_TEMPLATES.length, 5)
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
@@ -257,6 +257,34 @@ test('schema validates all 12 block types, templates, briefToMarkdown, sanitizeC
           { name: 'EG-Desk Surface', tone: 'success', items: [{ label: 'Side-Dock' }, { label: 'Canvas' }] },
         ],
       },
+      {
+        id: 'seq1',
+        type: 'sequence',
+        title: 'MCP Handshake',
+        subtitle: 'Request/Reply flow',
+        actors: [
+          { id: 'agy', label: 'Antigravity', kind: 'agent', tone: 'primary' },
+          { id: 'brg', label: 'Bridge', kind: 'service', tone: 'info' },
+          { id: 'desk', label: 'EG-Desk', kind: 'ui', tone: 'success', cardRef: { cardType: 'ontology', titleMatch: '기억 지도' } },
+        ],
+        messages: [
+          { from: 'agy', to: 'brg', label: 'POST /v1/brief/present', style: 'solid', tone: 'primary' },
+          { from: 'brg', to: 'desk', label: 'SSE brief.presented', style: 'dashed', tone: 'success' },
+          { from: 'desk', to: 'desk', label: 'Render 14 blocks', style: 'solid', tone: 'info' },
+        ],
+      },
+      {
+        id: 'act1',
+        type: 'actions',
+        title: 'Next Actions',
+        caption: 'Jump straight into files or chat',
+        items: [
+          { label: 'Open Bridge Server', type: 'open-file', path: 'apps/firefox-ui-demo/helper/codex-bridge-server.mjs', line: 42 },
+          { label: 'Open Spec', type: 'open-url', url: 'https://example.org/spec' },
+          { label: 'Jump to Ontology', type: 'spotlight-card', cardType: 'ontology', titleMatch: '기억 지도' },
+          { label: 'Ask Follow-up', type: 'ask-chat', prompt: 'Explain the SSE reconnect flow' },
+        ],
+      },
     ],
   })
   assert.equal(v25.ok, true)
@@ -264,6 +292,17 @@ test('schema validates all 12 block types, templates, briefToMarkdown, sanitizeC
   assert.equal(v25.brief.blocks[2].nodes[0].cardRef.cardType, 'chat')
   assert.equal(v25.brief.blocks[3].tabs.length, 2)
   assert.equal(v25.brief.blocks[4].layers.length, 2)
+  assert.equal(v25.brief.blocks[5].actors.length, 3)
+  assert.equal(v25.brief.blocks[5].messages.length, 3)
+  assert.equal(v25.brief.blocks[6].items.length, 4)
+
+  // Reject unsafe javascript: URL in actions block
+  const unsafeAct = validateVisualBrief({
+    title: 'Bad Action',
+    blocks: [{ type: 'actions', items: [{ label: 'Bad', type: 'open-url', url: 'javascript:alert(1)' }] }],
+  })
+  assert.equal(unsafeAct.ok, false)
+
   const md = briefToMarkdown(v25.brief)
   assert.ok(md.includes('# Phase 3 Brief'))
   assert.ok(md.includes('SSE Push'))
@@ -271,6 +310,9 @@ test('schema validates all 12 block types, templates, briefToMarkdown, sanitizeC
   assert.ok(md.includes('[External] Agent -> [Local] Bridge'))
   assert.ok(md.includes('### Backend (Node)'))
   assert.ok(md.includes('**External Agents**'))
+  assert.ok(md.includes('```sequence'))
+  assert.ok(md.includes('Antigravity ->> Bridge: POST /v1/brief/present'))
+  assert.ok(md.includes('Open Bridge Server'))
 
   // Built-in starter / external-agent connect guide brief validates cleanly and honors custom port
   const guideDefault = buildAgentConnectGuideBrief()
@@ -735,6 +777,12 @@ test('markdownToVisualBrief auto-designs KPI metrics, Before/After compare, perc
     '2. **2단계**: 브리지 SSE 연동 (진행 중)',
     '3. **3단계**: 라이브 Firefox QA (예정)',
     '',
+    '## 시퀀스 흐름',
+    '```sequence',
+    'Agent ->> Bridge: POST /v1/brief/present',
+    'Bridge -->> Firefox: SSE brief.presented',
+    '```',
+    '',
     '> [!TIP] 단일 줄 GFM 알림도 바로 Callout으로 변환됩니다.',
   ].join('\n')
 
@@ -744,6 +792,9 @@ test('markdownToVisualBrief auto-designs KPI metrics, Before/After compare, perc
   for (const b of res.brief.blocks) {
     if (!byType.has(b.type)) byType.set(b.type, b)
   }
+  assert.ok(byType.has('sequence'), 'expected auto-designed sequence block from ```sequence')
+  assert.equal(byType.get('sequence').actors.length, 3)
+  assert.equal(byType.get('sequence').messages[1].style, 'dashed')
   assert.ok(byType.has('callout'), 'expected single-line > [!TIP] callout block')
   assert.equal(byType.get('callout').tone, 'tip')
   assert.equal(byType.get('callout').body, '단일 줄 GFM 알림도 바로 Callout으로 변환됩니다.')

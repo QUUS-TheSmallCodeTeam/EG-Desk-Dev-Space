@@ -27,8 +27,12 @@ export const VISUAL_BRIEF_BLOCK_TYPES = Object.freeze([
   'timeline',
   'tabs',
   'layers',
+  'sequence',
+  'actions',
 ]);
 export const VISUAL_BRIEF_TIMELINE_STATUSES = Object.freeze(['done', 'active', 'upcoming', 'warn']);
+export const VISUAL_BRIEF_ACTION_TYPES = Object.freeze(['open-file', 'open-url', 'spotlight-card', 'ask-chat']);
+export const VISUAL_BRIEF_SEQ_ACTOR_KINDS = Object.freeze(['user', 'agent', 'service', 'store', 'ui']);
 export const VISUAL_BRIEF_FLOW_DIRECTIONS = Object.freeze(['horizontal', 'vertical']);
 export const VISUAL_BRIEF_FLOW_NODE_KINDS = Object.freeze(['start', 'process', 'decision', 'store', 'agent', 'end']);
 export const VISUAL_BRIEF_FLOW_EDGE_STYLES = Object.freeze(['solid', 'dashed']);
@@ -64,6 +68,9 @@ export const VISUAL_BRIEF_LIMITS = Object.freeze({
   maxTabItems: 10,
   maxLayers: 8,
   maxLayerItems: 8,
+  maxSeqActors: 6,
+  maxSeqMessages: 20,
+  maxActions: 8,
   maxContextCards: 60,
   maxBadges: 6,
   maxIdChars: 96,
@@ -166,6 +173,83 @@ function normalizeSpotlightTarget(raw, index, errors, pathPrefix) {
   const note = cleanSingleLine(raw.note, 260);
   if (note) target.note = note;
   return target;
+}
+
+function normalizeSafeHttpUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > 2048) return null;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeActionItem(raw, index, errors, pathPrefix) {
+  if (!PLAIN_OBJ(raw)) {
+    errors.push(`${pathPrefix}: action must be an object`);
+    return null;
+  }
+  const type = raw.type;
+  if (typeof type !== 'string' || !VISUAL_BRIEF_ACTION_TYPES.includes(type)) {
+    errors.push(`${pathPrefix}.type: must be one of ${VISUAL_BRIEF_ACTION_TYPES.join(', ')}`);
+    return null;
+  }
+  const id = cleanToken(raw.id) || `act-${index + 1}`;
+  const label = cleanSingleLine(raw.label ?? raw.title, 60);
+  const detail = cleanSingleLine(raw.detail, 140);
+  const tone = pickEnum(raw.tone, VISUAL_BRIEF_TONES, 'primary');
+
+  if (type === 'open-url') {
+    const url = normalizeSafeHttpUrl(raw.url);
+    if (!url) {
+      errors.push(`${pathPrefix}.url: open-url requires a valid http(s) URL without credentials`);
+      return null;
+    }
+    return { id, type, label: label || url.slice(0, 60), tone, url, ...(detail ? { detail } : {}) };
+  }
+
+  if (type === 'open-file') {
+    const filePath = cleanSingleLine(raw.path ?? raw.filePath, 400);
+    if (!filePath) {
+      errors.push(`${pathPrefix}.path: open-file requires a non-empty file path`);
+      return null;
+    }
+    const line = Number.isSafeInteger(raw.line) && raw.line > 0 && raw.line <= 1000000 ? raw.line : undefined;
+    return {
+      id,
+      type,
+      label: label || filePath.split('/').pop() || filePath.slice(0, 60),
+      tone,
+      path: filePath,
+      ...(line !== undefined ? { line } : {}),
+      ...(detail ? { detail } : {}),
+    };
+  }
+
+  if (type === 'spotlight-card') {
+    const rawTarget = PLAIN_OBJ(raw.target)
+      ? raw.target
+      : PLAIN_OBJ(raw.cardRef)
+        ? raw.cardRef
+        : { cardId: raw.cardId, cardType: raw.cardType, titleMatch: raw.titleMatch, urlMatch: raw.urlMatch, label };
+    const target = normalizeSpotlightTarget({ label: rawTarget.label || label, ...rawTarget }, index, errors, `${pathPrefix}.target`);
+    if (!target) return null;
+    return { id, type, label: label || target.label, tone, target, ...(detail ? { detail } : {}) };
+  }
+
+  if (type === 'ask-chat') {
+    const prompt = cleanMultiLine(raw.prompt ?? raw.text, 500);
+    if (!prompt) {
+      errors.push(`${pathPrefix}.prompt: ask-chat requires a non-empty prompt`);
+      return null;
+    }
+    return { id, type, label: label || '채팅으로 질문', tone, prompt, ...(detail ? { detail } : {}) };
+  }
+
+  return null;
 }
 
 function normalizeBlock(raw, index, errors, usedBlockIds) {
@@ -734,6 +818,97 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       return { ...base, ...(subtitle ? { subtitle } : {}), layers };
     }
 
+    case 'sequence': {
+      if (!Array.isArray(raw.actors) || raw.actors.length < 2) {
+        errors.push(`${prefix}.actors: sequence block requires 2..${VISUAL_BRIEF_LIMITS.maxSeqActors} actors`);
+        return null;
+      }
+      const actors = [];
+      const actorIds = new Set();
+      for (const [i, rawActor] of raw.actors.slice(0, VISUAL_BRIEF_LIMITS.maxSeqActors).entries()) {
+        if (typeof rawActor === 'string') {
+          const lbl = cleanSingleLine(rawActor, 40);
+          if (!lbl) continue;
+          const actorId = `a${i + 1}`;
+          actorIds.add(actorId);
+          actors.push({ id: actorId, label: lbl, kind: 'service', tone: 'neutral' });
+          continue;
+        }
+        if (!PLAIN_OBJ(rawActor)) continue;
+        const lbl = cleanSingleLine(rawActor.label ?? rawActor.name, 40);
+        if (!lbl) continue;
+        let actorId = cleanToken(rawActor.id) || `a${i + 1}`;
+        if (actorIds.has(actorId)) actorId = `${actorId}-${i + 1}`;
+        actorIds.add(actorId);
+        const sublabel = cleanSingleLine(rawActor.sublabel, 48);
+        let cardRef = null;
+        if (PLAIN_OBJ(rawActor.cardRef)) {
+          const refErrors = [];
+          const normalizedRef = normalizeSpotlightTarget(
+            { label: rawActor.cardRef.label || lbl, ...rawActor.cardRef },
+            i,
+            refErrors,
+            `${prefix}.actors[${i}].cardRef`
+          );
+          if (normalizedRef) cardRef = normalizedRef;
+        }
+        actors.push({
+          id: actorId,
+          label: lbl,
+          kind: pickEnum(rawActor.kind, VISUAL_BRIEF_SEQ_ACTOR_KINDS, 'service'),
+          tone: pickEnum(rawActor.tone, VISUAL_BRIEF_TONES, 'neutral'),
+          ...(sublabel ? { sublabel } : {}),
+          ...(cardRef ? { cardRef } : {}),
+        });
+      }
+      if (actors.length < 2) {
+        errors.push(`${prefix}.actors: at least 2 valid actors required`);
+        return null;
+      }
+      const messages = [];
+      for (const [mIdx, m] of (Array.isArray(raw.messages) ? raw.messages : []).slice(0, VISUAL_BRIEF_LIMITS.maxSeqMessages).entries()) {
+        if (!PLAIN_OBJ(m)) continue;
+        const from = cleanToken(m.from);
+        const to = cleanToken(m.to);
+        const label = cleanSingleLine(m.label ?? m.text, 80);
+        if (!from || !to || !label || !actorIds.has(from) || !actorIds.has(to)) {
+          errors.push(`${prefix}.messages[${mIdx}]: requires valid from/to actor ids and non-empty label`);
+          continue;
+        }
+        const note = cleanSingleLine(m.note, 120);
+        messages.push({
+          from,
+          to,
+          label,
+          style: pickEnum(m.style, VISUAL_BRIEF_FLOW_EDGE_STYLES, 'solid'),
+          tone: pickEnum(m.tone, VISUAL_BRIEF_TONES, 'neutral'),
+          ...(note ? { note } : {}),
+        });
+      }
+      if (!messages.length) {
+        errors.push(`${prefix}.messages: sequence block requires at least 1 valid message`);
+        return null;
+      }
+      const subtitle = cleanSingleLine(raw.subtitle, 180);
+      return { ...base, ...(subtitle ? { subtitle } : {}), actors, messages };
+    }
+
+    case 'actions': {
+      const rawItems = Array.isArray(raw.items) ? raw.items : Array.isArray(raw.actions) ? raw.actions : [];
+      if (rawItems.length === 0) {
+        errors.push(`${prefix}.items: actions block requires 1..${VISUAL_BRIEF_LIMITS.maxActions} items`);
+        return null;
+      }
+      const items = [];
+      for (const [i, item] of rawItems.slice(0, VISUAL_BRIEF_LIMITS.maxActions).entries()) {
+        const norm = normalizeActionItem(item, i, errors, `${prefix}.items[${i}]`);
+        if (norm) items.push(norm);
+      }
+      if (!items.length) return null;
+      const caption = cleanSingleLine(raw.caption, 200);
+      return { ...base, ...(caption ? { caption } : {}), items };
+    }
+
     default:
       return null;
   }
@@ -1149,6 +1324,8 @@ const BLOCK_STEP_LABELS = Object.freeze({
   timeline: '진행 타임라인',
   tabs: '멀티 뷰 탭',
   layers: '아키텍처 계층',
+  sequence: '시퀀스 다이어그램',
+  actions: '빠른 실행',
 });
 
 const COMPARE_LEFT_RE = /^(?:before|수정\s*전|변경\s*전|기존|현재|pros?|장점|as[- ]?is|option\s*a)$/i;
@@ -1278,6 +1455,51 @@ function tryParseTimelineItems(rawEntries, heading, nextId) {
     type: 'timeline',
     ...(heading ? { title: heading } : {}),
     items,
+  };
+}
+
+const SEQ_LINE_RE = /^([^-:]+?)\s*(-->>|->>|-->|->)\s*([^:]+?)\s*:\s*(.+)$/;
+
+function parseSequenceLines(rawLines, heading, nextId) {
+  const actors = [];
+  const actorMap = new Map();
+  const messages = [];
+  const ensureActor = rawLabel => {
+    const label = cleanSingleLine(rawLabel, 40);
+    if (!label) return null;
+    const key = label.toLowerCase();
+    if (actorMap.has(key)) return actorMap.get(key);
+    if (actors.length >= VISUAL_BRIEF_LIMITS.maxSeqActors) return null;
+    const id = `a${actors.length + 1}`;
+    actors.push({ id, label, kind: actors.length === 0 ? 'agent' : 'service', tone: actors.length === 0 ? 'primary' : 'neutral' });
+    actorMap.set(key, id);
+    return id;
+  };
+  for (const line of rawLines) {
+    const trimmed = String(line || '').trim();
+    if (!trimmed || /^participant\s+/i.test(trimmed)) continue;
+    const m = SEQ_LINE_RE.exec(trimmed);
+    if (!m) continue;
+    const from = ensureActor(m[1]);
+    const to = ensureActor(m[3]);
+    const msgLabel = cleanSingleLine(m[4], 80);
+    if (!from || !to || !msgLabel) continue;
+    messages.push({
+      from,
+      to,
+      label: msgLabel,
+      style: m[2].startsWith('--') ? 'dashed' : 'solid',
+      tone: m[2].startsWith('--') ? 'success' : 'neutral',
+    });
+    if (messages.length >= VISUAL_BRIEF_LIMITS.maxSeqMessages) break;
+  }
+  if (actors.length < 2 || messages.length < 1) return null;
+  return {
+    id: nextId('seq'),
+    type: 'sequence',
+    ...(heading ? { title: heading } : {}),
+    actors,
+    messages,
   };
 }
 
@@ -1423,6 +1645,15 @@ export function markdownToVisualBrief(markdown, {
       if (metrics) { blocks.push(metrics); return; }
     }
 
+    // Sequence lines shortcut: `A ->> B: message` / `B -->> A: reply`
+    if (prose && !bullets.length) {
+      const proseLines = prose.split('\n').map(l => l.trim()).filter(Boolean);
+      if (proseLines.length >= 1 && proseLines.every(l => /^[^-:]+?\s*(?:-->>|->>)\s*[^:]+?\s*:\s*.+$/.test(l))) {
+        const seqBlock = parseSequenceLines(proseLines, currentHeading, nextId);
+        if (seqBlock) { blocks.push(seqBlock); return; }
+      }
+    }
+
     // Arrow chain shortcut: `A -> B -> C`
     if (prose && !bullets.length && /^[^\n]+(?:->|=>)[^\n]+$/.test(prose) && !prose.includes('\n')) {
       const parts = prose.split(/\s*(?:->|=>)\s*/).map(s => cleanSingleLine(s, 60)).filter(Boolean);
@@ -1472,6 +1703,13 @@ export function markdownToVisualBrief(markdown, {
       }
       i++; // consume closing fence
       const joined = codeLines.join('\n').trim();
+      if ((lang === 'sequence' || lang === 'seq') && joined) {
+        const seqBlock = parseSequenceLines(codeLines, currentHeading, nextId);
+        if (seqBlock) {
+          blocks.push(seqBlock);
+          continue;
+        }
+      }
       if (lang === 'flow' && joined) {
         const nodes = [];
         const nodeSet = new Set();
@@ -1882,6 +2120,25 @@ export function briefToMarkdown(brief) {
         for (const layer of block.layers || []) {
           const itemsStr = (layer.items || []).map(it => it.detail ? `${it.label} (${it.detail})` : it.label).join(', ');
           out.push(`- **${layer.name}**${layer.badge ? ` [${layer.badge}]` : ''}: ${itemsStr}`);
+        }
+        break;
+      }
+      case 'sequence': {
+        if (block.subtitle) out.push(`*${block.subtitle}*`);
+        const actorNames = new Map((block.actors || []).map(a => [a.id, a.label]));
+        out.push('```sequence');
+        for (const m of block.messages || []) {
+          const arrow = m.style === 'dashed' ? '-->>' : '->>';
+          out.push(`${actorNames.get(m.from) || m.from} ${arrow} ${actorNames.get(m.to) || m.to}: ${m.label}`);
+        }
+        out.push('```');
+        break;
+      }
+      case 'actions': {
+        if (block.caption) out.push(block.caption);
+        for (const act of block.items || []) {
+          const target = act.url || (act.path ? `${act.path}${act.line ? `:${act.line}` : ''}` : act.prompt || act.target?.label || '');
+          out.push(`- **${act.label}** [${act.type}]${target ? `: ${target}` : ''}`);
         }
         break;
       }

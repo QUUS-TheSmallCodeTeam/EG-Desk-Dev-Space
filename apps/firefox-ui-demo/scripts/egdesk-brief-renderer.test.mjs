@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   computeFlowLayout,
+  computeSequenceLayout,
   createVisualBriefView,
   resolveBriefTargetCard,
 } from '../overlay/resources/EGDeskBriefRenderer.sys.mjs'
@@ -144,6 +145,23 @@ test('computeFlowLayout computes deterministic horizontal, vertical, and cycle-s
   })
   assert.equal(swamVert.lanes.length, 2)
   assert.ok(swamVert.lanes[1].x > swamVert.lanes[0].x)
+
+  // Sequence layout (horizontal arrows + self-loop)
+  const seq = computeSequenceLayout({
+    actors: [
+      { id: 'a1', label: 'Agent' },
+      { id: 'a2', label: 'Bridge' },
+    ],
+    messages: [
+      { from: 'a1', to: 'a2', label: 'POST /present', style: 'solid' },
+      { from: 'a2', to: 'a2', label: 'Validate', style: 'solid' },
+      { from: 'a2', to: 'a1', label: '201 Created', style: 'dashed' },
+    ],
+  })
+  assert.equal(seq.actors.length, 2)
+  assert.equal(seq.messages.length, 3)
+  assert.equal(seq.messages[1].selfLoop, true)
+  assert.ok(seq.height > seq.lifelineY1)
 })
 
 test('resolveBriefTargetCard matches by cardId, cardType, titleMatch, and urlMatch', () => {
@@ -169,6 +187,7 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   let savedMemoArgs = null
   let askedChatArgs = null
   const checklistChanges = []
+  const actionCalls = []
 
   const xssPayload = '<script>alert("xss")</script><img src=x onerror=alert(1)>'
 
@@ -184,6 +203,7 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
     onSaveAsMemo: (b, md) => { savedMemoArgs = { b, md } },
     onAskAboutBrief: (b, prompt) => { askedChatArgs = { b, prompt } },
     onChecklistChange: (briefId, blockId, itemIndex, status) => checklistChanges.push({ briefId, blockId, itemIndex, status }),
+    onAction: (action, ctx) => actionCalls.push({ action, ctx }),
     brief: {
       id: 'render-test-1',
       title: `Brief ${xssPayload}`,
@@ -274,6 +294,29 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
             { name: 'Runtime', tone: 'success', items: [{ label: 'Bridge', detail: '127.0.0.1' }] },
           ],
         },
+        {
+          id: 'seq1',
+          type: 'sequence',
+          title: 'MCP Sequence',
+          actors: [
+            { id: 'c', label: 'Client', cardRef: { cardType: 'terminal', titleMatch: 'Shell' } },
+            { id: 's', label: 'Server' },
+          ],
+          messages: [
+            { from: 'c', to: 's', label: 'Call tool', style: 'solid' },
+            { from: 's', to: 'c', label: 'SSE push', style: 'dashed' },
+          ],
+        },
+        {
+          id: 'act1',
+          type: 'actions',
+          title: 'Quick Actions',
+          items: [
+            { label: 'Open Server File', type: 'open-file', path: 'helper/server.mjs', line: 10 },
+            { label: 'Open Docs', type: 'open-url', url: 'https://example.org/docs' },
+            { label: 'Ask Follow-up', type: 'ask-chat', prompt: 'Explain sequence flow' },
+          ],
+        },
       ],
       steps: [
         { id: 'step-1', title: 'Start', caption: 'Step 1 caption', blockIds: ['h1', 'f1'] },
@@ -289,12 +332,16 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(view.element.querySelectorAll('img').length, 0)
   assert.ok(view.element.textContent.includes(xssPayload))
 
-  // All 13 blocks rendered + SVG flow with swimlanes + bar-chart SVG + timeline + tabs + layers
-  assert.equal(view.element.querySelectorAll('.egd-vbrief-block').length, 13)
+  // All 15 blocks rendered + SVG flow + sequence SVG + actions buttons
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-block').length, 15)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-svg').length, 1)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-lane').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-node').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-edge-bg').length, 1)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-seq-svg').length, 1)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-seq-actor').length, 2)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-seq-msg-bg').length, 2)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-action-btn').length, 3)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-barchart-svg').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-timeline-item').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-tab-btn').length, 2)
@@ -405,6 +452,22 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   askBtn.dispatch('click')
   assert.equal(askedChatArgs.b.id, 'render-test-1')
   assert.ok(askedChatArgs.prompt.includes('[브리프:'))
+
+  // Sequence clickable actor invokes onSpotlight; actions buttons invoke onAction
+  const seqActors = view.element.querySelectorAll('.egd-vbrief-seq-actor')
+  const spotsBeforeSeq = spotlightCalls.length
+  seqActors[0].dispatch('click')
+  assert.equal(spotlightCalls.length, spotsBeforeSeq + 1)
+  assert.equal(spotlightCalls[spotlightCalls.length - 1].target.cardType, 'terminal')
+
+  const actionBtns = view.element.querySelectorAll('[data-testid="vbrief-action-btn"]')
+  actionBtns[0].dispatch('click')
+  assert.equal(actionCalls.length, 1)
+  assert.equal(actionCalls[0].action.type, 'open-file')
+  assert.equal(actionCalls[0].action.line, 10)
+  actionBtns[1].dispatch('click')
+  assert.equal(actionCalls[1].action.type, 'open-url')
+  assert.equal(actionCalls[1].action.url, 'https://example.org/docs')
 
   // Quick layout toggle cycles flow-detail -> story -> compare
   const layoutBtn = view.element.querySelector('[data-testid="vbrief-layout-toggle"]')

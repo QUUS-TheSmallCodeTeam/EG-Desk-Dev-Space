@@ -88,22 +88,24 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 
 ---
 
-## 4. The 12 Composable Visual Design Blocks
+## 4. The 14 Composable Visual Design Blocks
 
 Every block is validated by `EGDeskBriefSchema.sys.mjs` and rendered by `EGDeskBriefRenderer.sys.mjs` using **strict DOM/SVG APIs only (`createElement`, `createElementNS`, `textContent`; zero `innerHTML` and zero raw CSS color strings)**.
 
 1. **`hero`** - Editorial headline banner (`eyebrow`, `headline`, `lead`, `tone`, `badges[]`).
 2. **`metrics`** - 1-6 KPI/stat cards (`label`, `value`, `unit`, `delta`, `trend: up|down|flat`, `tone`, `caption`).
 3. **`flow`** - Auto-laid-out SVG node-edge architecture/pipeline diagram (`direction: horizontal|vertical`, `nodes[]` with `kind`, optional `group` swimlane bands, and clickable `cardRef` / `spotlightCardId` links to live Desk cards, plus `edges[]` with `style: solid|dashed`).
-4. **`layers`** - Stacked architecture layer bands (`layers: [{ name, tone?, badge?, caption?, items: [{ label, detail?, tone?, cardRef? }] }]`).
-5. **`tabs`** - Accessible multi-view tabbed panels (`tabs: [{ id?, label, badge?, summary?, items?, code?, cardRef? }]`) with isolated `ArrowLeft`/`ArrowRight` keyboard navigation.
-6. **`compare`** - 2-column comparison (`mode: before-after|side-by-side|pros-cons`, `left`, `right` with `heading`, `badge`, `summary`, `points[]`, optional `code`, plus bottom `verdict`).
-7. **`code`** - Code or diff snippet (`filename`, `language`, `kind: snippet|diff`, `content` or `lines[]`, `highlightLines[]`, 1-click Copy button, automatic `+`/`-`/`@@` diff styling).
-8. **`checklist`** - Persistent interactive action checklist with progress counter (`items: [{ label, detail, status: done|in-progress|todo|blocked|warn, owner, spotlightCardId }]`) **OR** Decision Matrix (`variant: 'matrix'`, `columns[]`, `rows: [{ label, recommended, cells }]`).
-9. **`callout`** - Semantic callout box (`tone: info|tip|success|warning|danger`, `title`, `body`, `bullets[]`).
-10. **`spotlight`** - Live Canvas Card linker (`targets: [{ label, cardId?, cardType?, titleMatch?, urlMatch?, canvasRect?, annotationSetId?, note? }]`) with smooth camera glide + on-site highlight ring + 1-click **Jump-Back (`원래 시점`)**.
-11. **`bar-chart`** - Horizontal SVG bar/proportion comparison chart (`subtitle`, `unit`, `max`, `items: [{ label, value, valueText?, tone, caption? }]`).
-12. **`timeline`** - Chronological milestone trail (`items: [{ time?, title, detail?, status: done|active|upcoming|warn, badge?, cardRef? }]`).
+4. **`sequence`** - Auto-laid-out SVG sequence diagram for agent/API/client-server interactions (`actors[]`, `messages: [{ from, to, label, style: solid|dashed, tone? }]`). Also auto-parsed from ```` ```sequence ```` or `A ->> B: msg` Markdown!
+5. **`layers`** - Stacked architecture layer bands (`layers: [{ name, tone?, badge?, caption?, items: [{ label, detail?, tone?, cardRef? }] }]`).
+6. **`tabs`** - Accessible multi-view tabbed panels (`tabs: [{ id?, label, badge?, summary?, items?, code?, cardRef? }]`) with isolated `ArrowLeft`/`ArrowRight` keyboard navigation.
+7. **`actions`** - Interactive follow-up action buttons (`items: [{ label, detail?, tone?, type: 'open-file'|'open-url'|'spotlight-card'|'ask-chat', path?, line?, url?, target?, prompt? }]`).
+8. **`compare`** - 2-column comparison (`mode: before-after|side-by-side|pros-cons`, `left`, `right` with `heading`, `badge`, `summary`, `points[]`, optional `code`, plus bottom `verdict`).
+9. **`code`** - Code or diff snippet (`filename`, `language`, `kind: snippet|diff`, `content` or `lines[]`, `highlightLines[]`, 1-click Copy button, automatic `+`/`-`/`@@` diff styling).
+10. **`checklist`** - Persistent interactive action checklist with progress counter (`items: [{ label, detail, status: done|in-progress|todo|blocked|warn, owner, spotlightCardId }]`) **OR** Decision Matrix (`variant: 'matrix'`, `columns[]`, `rows: [{ label, recommended, cells }]`).
+11. **`callout`** - Semantic callout box (`tone: info|tip|success|warning|danger`, `title`, `body`, `bullets[]`).
+12. **`spotlight`** - Live Canvas Card linker (`targets: [{ label, cardId?, cardType?, titleMatch?, urlMatch?, canvasRect?, annotationSetId?, note? }]`) with smooth camera glide + on-site highlight ring + 1-click **Jump-Back (`원래 시점`)**.
+13. **`bar-chart`** - Horizontal SVG bar/proportion comparison chart (`subtitle`, `unit`, `max`, `items: [{ label, value, valueText?, tone, caption? }]`).
+14. **`timeline`** - Chronological milestone trail (`items: [{ time?, title, detail?, status: done|active|upcoming|warn, badge?, cardRef? }]`).
 
 See also the ready-to-install agent skill at [`docs/skills/egdesk-visual-brief/SKILL.md`](./skills/egdesk-visual-brief/SKILL.md).
 

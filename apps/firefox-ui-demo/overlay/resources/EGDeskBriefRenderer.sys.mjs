@@ -65,6 +65,13 @@ const TIMELINE_STATUS_LABELS = Object.freeze({
   warn: '주의',
 });
 
+const ACTION_KIND_LABELS = Object.freeze({
+  'open-file': '파일 열기',
+  'open-url': '링크 열기',
+  'spotlight-card': '카드 이동',
+  'ask-chat': '채팅 질문',
+});
+
 const CARD_TYPE_LABELS = Object.freeze({
   browser: 'Browser',
   file: 'File',
@@ -365,6 +372,89 @@ export function computeFlowLayout(block) {
 }
 
 /**
+ * Pure deterministic layout engine for `sequence` SVG diagrams.
+ * Computes actor boxes, vertical lifelines, horizontal message arrows (and self-loops), and pill labels.
+ */
+export function computeSequenceLayout(block) {
+  const actors = Array.isArray(block?.actors) ? block.actors : [];
+  const messages = Array.isArray(block?.messages) ? block.messages : [];
+
+  const padX = 18;
+  const padY = 16;
+  const actorW = 128;
+  const actorH = 44;
+  const colGap = 28;
+  const rowStart = padY + actorH + 28;
+  const rowStep = 44;
+  const bottomPad = 24;
+
+  const laidActors = actors.map((a, idx) => {
+    const x = padX + idx * (actorW + colGap);
+    return {
+      ...a,
+      x,
+      y: padY,
+      width: actorW,
+      height: actorH,
+      cx: Math.round(x + actorW / 2),
+    };
+  });
+  const byId = new Map(laidActors.map(a => [a.id, a]));
+
+  const laidMessages = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    const src = byId.get(m.from);
+    const dst = byId.get(m.to);
+    if (!src || !dst) continue;
+    const y = rowStart + i * rowStep;
+    if (src.id === dst.id) {
+      const loopW = 36;
+      const loopH = 22;
+      const pathD = `M ${src.cx} ${y - 6} C ${src.cx + loopW} ${y - 6}, ${src.cx + loopW} ${y + loopH - 6}, ${src.cx + 4} ${y + loopH - 6}`;
+      laidMessages.push({
+        ...m,
+        selfLoop: true,
+        y,
+        pathD,
+        labelX: src.cx + Math.round(loopW * 0.9),
+        labelY: y + 4,
+      });
+    } else {
+      const dir = dst.cx > src.cx ? 1 : -1;
+      const x1 = src.cx;
+      const x2 = dst.cx - dir * 4;
+      const pathD = `M ${x1} ${y} L ${x2} ${y}`;
+      laidMessages.push({
+        ...m,
+        selfLoop: false,
+        y,
+        pathD,
+        labelX: Math.round((x1 + x2) / 2),
+        labelY: y - 10,
+      });
+    }
+  }
+
+  const lifelineY1 = padY + actorH;
+  const lifelineY2 = rowStart + Math.max(1, laidMessages.length) * rowStep + 6;
+  const width = Math.max(
+    300,
+    padX * 2 + Math.max(1, laidActors.length) * actorW + Math.max(0, laidActors.length - 1) * colGap
+  );
+  const height = lifelineY2 + bottomPad;
+
+  return {
+    width,
+    height,
+    lifelineY1,
+    lifelineY2,
+    actors: laidActors,
+    messages: laidMessages,
+  };
+}
+
+/**
  * Pure helper for eg-desk-surface.uc.js to match an external agent's Spotlight target
  * against live Canvas cards ({ id, type, title, url, geometry }).
  */
@@ -408,7 +498,7 @@ function classifyDiffLine(line) {
   return 'ctx';
 }
 
-function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, svgMarkerPrefix }) {
+function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, onAction, svgMarkerPrefix }) {
   const section = createEl(doc, 'section', {
     className: 'egd-vbrief-block',
     data: { briefBlockId: block.id, briefBlockType: block.type },
@@ -1174,6 +1264,168 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, s
       section.appendChild(stack);
       break;
     }
+
+    case 'sequence': {
+      if (block.subtitle) {
+        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-seq-sub', text: block.subtitle }));
+      }
+      const layout = computeSequenceLayout(block);
+      const wrap = createEl(doc, 'div', { className: 'egd-vbrief-seq-wrap' });
+      const markerId = `${svgMarkerPrefix}-seq-arrow-${block.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+      const svg = createSvgEl(doc, 'svg', {
+        class: 'egd-vbrief-seq-svg',
+        viewBox: `0 0 ${layout.width} ${layout.height}`,
+        width: layout.width,
+        height: layout.height,
+        preserveAspectRatio: 'xMidYMid meet',
+        role: 'img',
+        'aria-label': block.title || 'Visual sequence diagram',
+      });
+      const defs = createSvgEl(doc, 'defs');
+      const marker = createSvgEl(doc, 'marker', {
+        id: markerId,
+        viewBox: '0 0 10 10',
+        refX: 8.5,
+        refY: 5,
+        markerWidth: 6,
+        markerHeight: 6,
+        orient: 'auto-start-reverse',
+      });
+      marker.appendChild(createSvgEl(doc, 'path', {
+        d: 'M 0 1.5 L 8.5 5 L 0 8.5 z',
+        class: 'egd-vbrief-seq-arrow',
+      }));
+      defs.appendChild(marker);
+      svg.appendChild(defs);
+
+      const linesG = createSvgEl(doc, 'g', { class: 'egd-vbrief-seq-lifelines' });
+      for (const actor of layout.actors) {
+        linesG.appendChild(createSvgEl(doc, 'line', {
+          x1: actor.cx,
+          y1: layout.lifelineY1,
+          x2: actor.cx,
+          y2: layout.lifelineY2,
+          class: 'egd-vbrief-seq-lifeline',
+        }));
+      }
+      svg.appendChild(linesG);
+
+      const msgsG = createSvgEl(doc, 'g', { class: 'egd-vbrief-seq-messages' });
+      for (const msg of layout.messages) {
+        const msgG = createSvgEl(doc, 'g', {
+          class: 'egd-vbrief-seq-msg',
+          'data-style': msg.style || 'solid',
+          'data-tone': msg.tone || 'neutral',
+        });
+        msgG.appendChild(createSvgEl(doc, 'title', {}, msg.note ? `${msg.label} (${msg.note})` : msg.label));
+        msgG.appendChild(createSvgEl(doc, 'path', {
+          d: msg.pathD,
+          class: 'egd-vbrief-seq-msg-path',
+          'marker-end': `url(#${markerId})`,
+        }));
+        const fitted = fitSvgText(msg.label, 20);
+        const pillW = Math.max(36, Math.round(measureSvgUnits(fitted) * 6.0 + 12));
+        const pillH = 16;
+        msgG.appendChild(createSvgEl(doc, 'rect', {
+          x: Math.round(msg.labelX - pillW / 2),
+          y: Math.round(msg.labelY - pillH / 2),
+          width: pillW,
+          height: pillH,
+          rx: 8,
+          ry: 8,
+          class: 'egd-vbrief-seq-msg-bg',
+        }));
+        msgG.appendChild(createSvgEl(doc, 'text', {
+          x: msg.labelX,
+          y: msg.labelY + 3.5,
+          'text-anchor': 'middle',
+          class: 'egd-vbrief-seq-msg-label',
+        }, fitted));
+        msgsG.appendChild(msgG);
+      }
+      svg.appendChild(msgsG);
+
+      const actorsG = createSvgEl(doc, 'g', { class: 'egd-vbrief-seq-actors' });
+      for (const actor of layout.actors) {
+        const clickable = Boolean(actor.cardRef && typeof onSpotlight === 'function');
+        const g = createSvgEl(doc, 'g', {
+          class: 'egd-vbrief-seq-actor',
+          'data-actor-id': actor.id,
+          'data-kind': actor.kind || 'service',
+          'data-tone': actor.tone || 'neutral',
+          ...(actor.cardRef ? { 'data-has-card-ref': 'true' } : {}),
+          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button', 'aria-label': `${actor.label} 카드로 이동` } : {}),
+        });
+        g.appendChild(createSvgEl(doc, 'title', {}, actor.sublabel ? `${actor.label} - ${actor.sublabel}` : actor.label));
+        g.appendChild(createSvgEl(doc, 'rect', {
+          x: actor.x,
+          y: actor.y,
+          width: actor.width,
+          height: actor.height,
+          rx: 10,
+          ry: 10,
+          class: 'egd-vbrief-seq-actor-rect',
+        }));
+        g.appendChild(createSvgEl(doc, 'text', {
+          x: actor.cx,
+          y: actor.sublabel ? actor.y + 19 : actor.y + 26,
+          'text-anchor': 'middle',
+          class: 'egd-vbrief-seq-actor-label',
+        }, fitSvgText(actor.label, 14)));
+        if (actor.sublabel) {
+          g.appendChild(createSvgEl(doc, 'text', {
+            x: actor.cx,
+            y: actor.y + 34,
+            'text-anchor': 'middle',
+            class: 'egd-vbrief-seq-actor-sub',
+          }, fitSvgText(actor.sublabel, 16)));
+        }
+        if (clickable) {
+          const trigger = () => onSpotlight(actor.cardRef);
+          g.addEventListener('click', trigger);
+          g.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
+          });
+        }
+        actorsG.appendChild(g);
+      }
+      svg.appendChild(actorsG);
+      wrap.appendChild(svg);
+      section.appendChild(wrap);
+      break;
+    }
+
+    case 'actions': {
+      if (block.caption) {
+        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-actions-caption', text: block.caption }));
+      }
+      const grid = createEl(doc, 'div', { className: 'egd-vbrief-actions-grid' });
+      for (const act of block.items || []) {
+        const btn = createEl(doc, 'button', {
+          className: 'egd-vbrief-action-btn',
+          attrs: { type: 'button' },
+          data: {
+            testid: 'vbrief-action-btn',
+            actionId: act.id,
+            actionType: act.type,
+            tone: act.tone || 'primary',
+          },
+        }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-action-kind', text: ACTION_KIND_LABELS[act.type] || act.type }),
+          createEl(doc, 'span', { className: 'egd-vbrief-action-body' }, [
+            createEl(doc, 'span', { className: 'egd-vbrief-action-label', text: act.label }),
+            act.detail ? createEl(doc, 'span', { className: 'egd-vbrief-action-detail', text: act.detail }) : null,
+          ]),
+          createEl(doc, 'span', { className: 'egd-vbrief-action-arrow', attrs: { 'aria-hidden': 'true' }, text: '→' }),
+        ]);
+        btn.addEventListener('click', () => {
+          if (typeof onAction === 'function') onAction(act, block);
+        });
+        grid.appendChild(btn);
+      }
+      section.appendChild(grid);
+      break;
+    }
   }
 
   return section;
@@ -1198,6 +1450,7 @@ export function createVisualBriefView({
   onSaveAsMemo = null,
   onAskAboutBrief = null,
   onChecklistChange = null,
+  onAction = null,
 } = {}) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new TypeError('createVisualBriefView requires a DOM document');
@@ -1595,6 +1848,23 @@ export function createVisualBriefView({
     // Blocks body
     const body = createEl(doc, 'div', { className: 'egd-vbrief-body' });
     const svgMarkerPrefix = `egdb-${renderSeq}`;
+    const dispatchAction = (action, block) => {
+      if (!action) return;
+      if (action.type === 'spotlight-card' && action.target) {
+        hasJumped = true;
+        updateJumpBackVisibility();
+      }
+      if (typeof onAction === 'function') {
+        onAction(action, { brief: currentBrief, block });
+        return;
+      }
+      if (action.type === 'spotlight-card' && action.target && typeof onSpotlight === 'function') {
+        onSpotlight(action.target, { brief: currentBrief, step: null });
+      } else if (action.type === 'ask-chat' && action.prompt && typeof onAskAboutBrief === 'function') {
+        onAskAboutBrief(currentBrief, action.prompt);
+      }
+    };
+
     for (const block of currentBrief.blocks || []) {
       body.appendChild(renderBlock(doc, block, {
         onSpotlight: target => triggerSpotlight(target, null),
@@ -1604,6 +1874,7 @@ export function createVisualBriefView({
             onChecklistChange(currentBrief.id, blockId, itemIndex, status);
           }
         },
+        onAction: dispatchAction,
         svgMarkerPrefix,
       }));
     }
