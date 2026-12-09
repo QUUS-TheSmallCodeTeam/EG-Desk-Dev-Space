@@ -2726,6 +2726,146 @@ test('Phase 15: multi-value conflict candidate badges (1/2, 2/2) at 420px & [마
   assert.equal(byTest(body, 'ontology-human-banner-status')[0].textContent.includes(MapV2.ONTOLOGY_AGENCY_TEXT.exportAllMdDone), true);
 });
 
+// ---- 20. Phase 16: 16-Topic Scalability, Wheel Horizontal Scroll & Live Conflict Resolve -> Undo Round-Trip ----
+
+test('Phase 16: 16-topic 420px Side-Dock wheel scroll, search match highlight + auto-scroll, and live conflict resolve -> undo badge sync', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p16-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seeded = JSON.parse(JSON.stringify(SEED));
+  for (let i = 1; i <= 16; i++) {
+    const sid = `subj-p16-${String(i).padStart(2, '0')}`;
+    const fid = `f-p16-${String(i).padStart(2, '0')}`;
+    seeded.nodes.push(
+      { id: sid, label: `프로젝트 주제 ${i}`, type: 'world_subject', layer: 'virtual', summary: `프로젝트 주제 ${i}` },
+      { id: fid, type: 'fact', about: sid, subjectId: sid, label: `항목 ${i}`, value: `세부 메모 ${i} 확인`, timeSlice: 'present' },
+    );
+    seeded.edges.push({ id: `e-p16-${i}`, source: fid, target: sid, relation: 'about', declaredBy: null, kind: 'fact' });
+  }
+  // Add a conflict pair on topic 16 so it ranks #1 under smart conflict-first sorting
+  seeded.nodes.push(
+    { id: 'f-p16-16-alt', type: 'fact', about: 'subj-p16-16', subjectId: 'subj-p16-16', label: '항목 16', value: '세부 메모 16 대안 값', timeSlice: 'present' },
+  );
+  seeded.edges.push(
+    { id: 'e-p16-16-alt', source: 'f-p16-16-alt', target: 'subj-p16-16', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p16-16-conf', source: 'f-p16-16', target: 'f-p16-16-alt', relation: 'contradicts', declaredBy: null, kind: 'contradicts' },
+  );
+  if (seeded.nodeCount !== undefined) seeded.nodeCount = seeded.nodes.length;
+  if (seeded.edgeCount !== undefined) seeded.edgeCount = seeded.edges.length;
+  store.importGraph(seeded);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/conflict/resolve')) return okRes(store.resolveFactConflict(JSON.parse(opts.body)));
+    if (opts?.method === 'POST' && s.endsWith('/log/revert')) return okRes(windowLogRevert({ store, changeId: JSON.parse(opts.body).changeId }));
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+
+  const scrolledTabs = [];
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card egd-side-dock-card' });
+  root.clientWidth = 420;
+  body.clientWidth = 420;
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    n.scrollIntoView = () => { if (n.dataset?.subjectId) scrolledTabs.push(n.dataset.subjectId); };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // 1. All 16+ topics render cleanly at 420px; wheel pans horizontally when overflowing
+  const topicsStrip = byTest(body, 'ontology-human-topics')[0];
+  assert.ok(Number(topicsStrip.dataset.count) >= 16);
+  topicsStrip.scrollWidth = 1800;
+  topicsStrip.clientWidth = 380;
+  topicsStrip.scrollLeft = 0;
+  let prevented = false;
+  topicsStrip.dispatchEvent({ type: 'wheel', deltaY: 140, deltaX: 0, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true, 'wheel prevents vertical scroll when panning topic strip horizontally');
+  assert.equal(topicsStrip.scrollLeft, 140);
+
+  // 2. Search marks matched tabs with data-search-match="true" and auto-scrolls matched tab into view
+  inputText(byTest(body, 'ontology-human-search')[0], '프로젝트 주제 14');
+  const matchedTabs = byTest(body, 'ontology-human-topic');
+  assert.equal(matchedTabs.length, 1);
+  assert.equal(matchedTabs[0].dataset.subjectId, 'subj-p16-14');
+  assert.equal(matchedTabs[0].dataset.searchMatch, 'true');
+  assert.equal(scrolledTabs.at(-1), 'subj-p16-14', 'active search-matched topic auto-scrolls into view');
+
+  // Clear search -> back to full 16+ topics with conflict topic 16 ranked first
+  inputText(byTest(body, 'ontology-human-search')[0], '');
+  assert.ok(byTest(body, 'ontology-human-topic').length >= 16);
+
+  // 3. Live Conflict Filter -> Resolve last conflict -> auto-exits empty conflicts filter & drops badge to 0 -> Undo restores conflict badge!
+  const confFilterBtn = byTest(body, 'ontology-human-filter-conflicts')[0];
+  assert.ok(confFilterBtn && confFilterBtn.dataset.count === '2');
+  click(confFilterBtn);
+  assert.equal(byTest(body, 'ontology-human-topic').length, 1);
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge')[0].textContent, '2');
+
+  const cand1 = byTest(body, 'ontology-human-entry').find((e) => e.dataset.factId === 'f-p16-16');
+  click(cand1);
+  click(byTest(body, 'ontology-loop-resolve-keep')[0]);
+  await settled();
+  await settled();
+  // Conflict filter auto-cleared because 0 conflicts remain, showing confirmed fact with 내가 확정 badge
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge').length, 0, 'conflict badge disappears live after resolve');
+  assert.equal(byTest(body, 'ontology-human-filter-conflicts').length, 0, 'conflicts filter pill hides when 0 conflicts remain');
+  assert.ok(byTest(body, 'ontology-loop-human-protected').length >= 1, 'confirmed winner displays 내가 확정 badge');
+
+  // Undo via ⋯ -> 최근 변경 -> 되돌리기 restores conflict badge & filter pill live!
+  click(byTest(body, 'ontology-human-more')[0]);
+  click(byTest(body, 'ontology-human-log-toggle')[0]);
+  const revertBtn = byTest(body, 'ontology-human-log-revert')[0];
+  assert.ok(revertBtn, 'recent change drawer exposes revert button for conflict_resolve');
+  click(revertBtn);
+  await settled();
+  await settled();
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge')[0].textContent, '2', 'conflict badge restores live after undo');
+  assert.equal(byTest(body, 'ontology-human-filter-conflicts')[0].dataset.count, '2');
+});
+
+
 
 
 
