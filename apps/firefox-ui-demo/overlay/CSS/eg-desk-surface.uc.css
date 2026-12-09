@@ -29104,6 +29104,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: transparent;
   border-radius: var(--egdv-radius-card);
 }
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card :is(.egd-card-dots-shell, .egd-window-grip) {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card > :is(.egd-card-header, .egd-chat-card-head > .egd-chat-card-header) {
+  min-height: 32px;
+  padding: 4px 12px;
+  border-bottom-color: transparent;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
 :root.egd-design-virtual #egd-focus-capsule {
   position: fixed;
   top: auto;
@@ -29271,12 +29282,78 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) button.egd-ontology-human-related-chip {
   border-color: transparent;
 }
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topics {
+  gap: 10px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic {
+  padding: 7px 10px 9px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-prov-actions, .egd-ontology-loop-talk-actions) {
+  gap: 6px 10px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-loop-talk-btn {
+  padding: 5px 11px;
+  border-color: transparent;
+  background: var(--egdv-onto-well);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-loop-talk-btn:hover {
+  border-color: transparent;
+  background: var(--egdv-onto-hover);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-loop-forbid-btn {
+  background: transparent;
+  color: var(--egdv-onto-on-surface-variant);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-loop-forbid-btn:hover {
+  border-color: transparent;
+  background: var(--egdv-onto-danger-bg);
+  color: var(--egdv-onto-danger-ink);
+}
+:root.egd-design-virtual :is(.egd-card-focus-framed, .egd-card-focus-split-secondary, .egd-browser-card.egd-card-fullscreen) .egd-resource-gadget {
+  display: none;
+}
+:root.egd-design-virtual .egd-file-card :is(.egdesk-file-code-editor, .egdesk-file-editor) {
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-card);
+}
+:root.egd-design-virtual .egd-file-card :is(.egdesk-file-toolbar, .egdesk-file-tree-panel, .egdesk-file-tabs, .egdesk-file-status) {
+  border-color: var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-actions button {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-file-card .egdesk-file-actions button:hover:not(:disabled):not([aria-disabled="true"]) {
+  border-color: transparent;
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual .egd-canvas-card:not(.egd-browser-card):is(.egd-card-focus-framed, .egd-card-focus-split-secondary) > :is(.egd-card-body, .egd-chat-card-body) {
+  padding-bottom: 58px;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-file-card:is(.egd-card-focus-framed, .egd-card-focus-split-secondary) > .egd-card-body {
+  background: var(--egd-surface-elevated);
+}
 :root.egd-design-virtual :is(.egd-file-chat-attach, .egd-codex-thread-members-action) {
   border-color: transparent;
   background: var(--egdv-well);
 }
 :root.egd-design-virtual :is(.egd-file-chat-attach, .egd-codex-thread-members-action):hover {
   background: var(--egd-hover);
+}
+@media (prefers-contrast: no-preference) {
+  :root.egd-design-virtual #egd-canvas-layer .egd-canvas-card:is(.egd-visual-brief-card, .egd-ontology-card, .egd-file-card, .egd-chat-card).egd-entity-active:not(.egd-card-fullscreen, .egd-side-dock-card, .egd-card-dragging, [data-egd-task-working="true"], .egd-talkfx-pulse):where(:not(:has(> .egd-agent-onsite[data-egd-onsite-state]))) {
+    border-color: var(--egdv-edge);
+    outline: calc(1px / var(--egd-camera-zoom, 1)) solid color-mix(in srgb, var(--egd-primary) 26%, transparent);
+    outline-offset: 0;
+    box-shadow: 0 0 0 calc(1px / var(--egd-camera-zoom, 1)) color-mix(in srgb, var(--egd-primary) 12%, transparent), var(--egdv-shadow-lift);
+  }
 }
 :root.egd-design-virtual :is(button.egd-vbrief-more-item, button.egd-vbrief-toc-toggle, button.egd-ontology-human-more-btn, button.egd-ontology-human-more-item):focus-visible {
   outline: var(--egd-focus-outline);
@@ -29336,7 +29413,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     background: var(--egd-surface-elevated);
     color: var(--egd-on-surface);
   }
-  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-search-input, .egd-ontology-human-filter-btn, .egd-ontology-human-refresh-btn, .egd-ontology-human-log-btn, .egd-ontology-human-jump-btn, .egd-ontology-human-search-clear, .egd-ontology-human-copy-btn, .egd-ontology-human-more-btn, .egd-ontology-human-more-menu, .egd-ontology-human-prov-back, .egd-ontology-loop-restore-btn, .egd-ontology-human-summary, .egd-ontology-human-entry, .egd-ontology-human-log-drawer, button.egd-ontology-human-related-chip) {
+  :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card > :is(.egd-card-header, .egd-chat-card-head > .egd-chat-card-header) {
+    border-bottom: 1px solid var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-file-card :is(.egdesk-file-code-editor, .egdesk-file-editor, .egdesk-file-toolbar, .egdesk-file-tree-panel, .egdesk-file-tabs, .egdesk-file-status) {
+    border-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-file-card .egdesk-file-actions button {
+    border: 1px solid var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-search-input, .egd-ontology-human-filter-btn, .egd-ontology-human-refresh-btn, .egd-ontology-human-log-btn, .egd-ontology-human-jump-btn, .egd-ontology-human-search-clear, .egd-ontology-human-copy-btn, .egd-ontology-human-more-btn, .egd-ontology-human-more-menu, .egd-ontology-human-prov-back, .egd-ontology-loop-restore-btn, .egd-ontology-loop-talk-btn, .egd-ontology-loop-forbid-btn, .egd-ontology-human-summary, .egd-ontology-human-entry, .egd-ontology-human-log-drawer, button.egd-ontology-human-related-chip) {
     border: 1px solid var(--egdv-onto-outline);
     background: var(--egdv-onto-surface-elevated);
     color: var(--egdv-onto-on-surface);

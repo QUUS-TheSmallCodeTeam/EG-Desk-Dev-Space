@@ -384,7 +384,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
                 <button id="sd-quick-brief" type="button" class="egd-side-dock-quick-btn" data-quick-action="brief">최신 브리프 보기</button>
               </div>
             </div>
-            <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card" style="width: 834px; height: 900px;"></div>
+            <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card" style="width: 834px; height: 900px;"><div id="sd-pinned-head" class="egd-card-header"><div id="sd-pinned-dots" class="egd-card-dots-shell"></div><span id="sd-pinned-grip" class="egd-window-grip"></span></div></div>
             <div id="sd-file-card" class="egd-canvas-card egd-file-card egd-side-dock-card"><div id="sd-file-view" class="egdesk-file-view"><div class="egdesk-file-tree-panel"></div><div class="egdesk-file-workspace"></div></div></div>
             <div id="sd-memo-card" class="egd-canvas-card egd-memo-card egd-side-dock-card" data-memo-expanded="true"><div class="egd-card-body"><div class="egd-memo-body"><textarea id="sd-memo-text" class="egd-memo-text"></textarea></div></div></div>
             <div id="sd-term-card" class="egd-canvas-card egd-terminal-card egd-side-dock-card"><div id="sd-term-body" class="egd-card-body"></div></div>
@@ -410,7 +410,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="egd-zoom-indicator">100%</div>
         <div id="egd-dock">Dock</div>
         <div id="egd-board-notice">알림 테스트</div>
-        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-browser-card egd-card-focus-split-secondary" data-focus-pane-active="true"><div id="vb-canvas-callout" class="egd-vbrief-canvas-callout"><span id="vb-callout-step" class="egd-vbrief-canvas-callout-step">2/4</span><span class="egd-vbrief-canvas-callout-text">이 파일 확인</span><button id="vb-callout-next" type="button" class="egd-vbrief-canvas-callout-next">다음 →</button></div></div></div>
+        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-browser-card egd-card-focus-split-secondary" data-focus-pane-active="true"><div id="focus-browser-gadget" class="egd-resource-gadget"></div><div id="vb-canvas-callout" class="egd-vbrief-canvas-callout"><span id="vb-callout-step" class="egd-vbrief-canvas-callout-step">2/4</span><span class="egd-vbrief-canvas-callout-text">이 파일 확인</span><button id="vb-callout-next" type="button" class="egd-vbrief-canvas-callout-next">다음 →</button></div></div><div id="focus-file-card" class="egd-canvas-card egd-file-card egd-card-focus-framed"><div id="focus-file-body" class="egd-card-body"><div class="egdesk-file-view"><div class="egdesk-file-actions"><button id="focus-file-act" type="button">열기</button></div></div></div></div><div id="canvas-active-card" class="egd-canvas-card egd-ontology-card egd-entity-active"></div></div>
         <div id="egd-ontology-quick-add-modal" class="egd-ontology-quick-add-backdrop">
           <div id="onto-qa-dialog" class="egd-ontology-quick-add-dialog" role="dialog" aria-modal="true">
             <div class="egd-ontology-quick-add-foot"><button id="onto-qa-submit" type="button" class="egd-ontology-quick-add-submit">저장</button></div>
@@ -432,6 +432,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div id="onto-lint-ok" class="egd-ontology-human-action-status" data-tone="ok">2건 정리했습니다.</div>
             </div>
             <div id="onto-human-main" class="egd-ontology-human-main" hidden>
+              <div id="onto-topics" class="egd-ontology-human-topics"><button type="button" class="egd-ontology-human-topic">회사 서버</button><button type="button" class="egd-ontology-human-topic">오리온-QA</button></div>
               <div id="onto-human-timeline" class="egd-ontology-human-timeline"></div>
               <section id="onto-human-log-drawer" class="egd-ontology-human-log-drawer"><div class="egd-ontology-human-log-row"><button type="button" class="egd-ontology-human-filter-btn">최근 변경</button></div></section>
             </div>
@@ -445,7 +446,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-ontology-human-related"><div class="egd-ontology-human-related-list"><button id="onto-rel-chip" type="button" class="egd-ontology-human-related-chip"><span class="egd-ontology-human-related-chip-name">오리온-QA</span><span id="onto-rel-count" class="egd-ontology-human-related-chip-count">3</span></button></div></div>
               <div class="egd-ontology-human-prov-head"><div class="egd-ontology-human-prov-heading"><strong id="onto-prov-title" class="egd-ontology-human-prov-title">긴 한국어 사실 제목이 사이드 패널에서 잘리지 않고 줄바꿈됩니다.</strong></div></div>
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
-              <button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button>
+              <div id="onto-talk-actions" class="egd-ontology-loop-talk-actions"><button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button></div>
               <div class="egd-ontology-human-empty" data-empty-onboarding="true"><span class="egd-ontology-human-empty-msg">기억 없음</span><button id="onto-empty-cta" type="button" class="egd-ontology-human-empty-cta">+ 첫 기억 추가</button></div>
             </div>
           </div>
@@ -633,6 +634,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       brMenuRight: document.querySelector('#br-menu').getBoundingClientRect().right,
       brHeadRight: document.querySelector('#br-head').getBoundingClientRect().right,
       brMembersTop: document.querySelector('#br-members').getBoundingClientRect().top,
+      canvasActiveOutlineDark: cs('#canvas-active-card').outlineColor,
+      focusFileActBorderDark: cs('#focus-file-act').borderTopColor,
     };
   })()`);
 
@@ -753,6 +756,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       brMenuRight: document.querySelector('#br-menu').getBoundingClientRect().right,
       brHeadRight: document.querySelector('#br-head').getBoundingClientRect().right,
       brMembersTop: document.querySelector('#br-members').getBoundingClientRect().top,
+      canvasActiveOutlineDark: cs('#canvas-active-card').outlineColor,
+      focusFileActBorderDark: cs('#focus-file-act').borderTopColor,
     };
   })()`);
 
@@ -1049,6 +1054,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         document.documentElement.classList.add('egd-card-focus-active');
         return d;
       })(),
+      sdDotsDisplay: cs('#sd-pinned-dots').display,
+      sdGripDisplay: cs('#sd-pinned-grip').display,
+      ontoTopicsGap: cs('#onto-topics').columnGap,
+      ontoTalkWrap: cs('#onto-talk-actions').flexWrap,
+      ontoTalkPadTop: cs('#onto-talk-actions').paddingTop,
+      focusGadgetDisplay: cs('#focus-browser-gadget').display,
+      focusFileBodyPadBottom: cs('#focus-file-body').paddingBottom,
+      focusFileActBorderHC: cs('#focus-file-act').borderTopColor,
+      canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -1173,4 +1187,14 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.focusCapsulePos, 'fixed', 'Unified Focus Capsule anchors fixed bottom-right');
   assert.equal(hcDark.focusCapsuleOpacityHC, '1', 'Unified Focus Capsule restores full opacity 1 in High-Contrast');
   assert.equal(hcDark.focusCapsuleOutside, 'none', 'Unified Focus Capsule hides automatically outside Focus Mode');
+  assert.equal(hcDark.sdDotsDisplay, 'none', 'Side-Dock hides redundant canvas traffic-light dots on pinned cards');
+  assert.equal(hcDark.sdGripDisplay, 'none', 'Side-Dock hides redundant canvas drag grip on pinned cards');
+  assert.equal(hcDark.ontoTopicsGap, '10px', 'Ontology topic tabs keep generous 10px spacing so labels never collide');
+  assert.equal(hcDark.ontoTalkWrap, 'wrap', 'Ontology Provenance talk actions wrap cleanly in narrow Side-Dock');
+  assert.equal(hcDark.ontoTalkPadTop, '8px', 'Ontology Provenance talk actions keep 8px top breathing room');
+  assert.equal(hcDark.focusGadgetDisplay, 'none', 'Focus browser panes hide 0% 0MB resource gadget clutter');
+  assert.equal(hcDark.focusFileBodyPadBottom, '58px', 'Focus non-browser card body reserves 58px bottom clearance above Focus Capsule');
+  assert.equal(dark.focusFileActBorderDark, 'rgba(0, 0, 0, 0)', 'File secondary action pills are borderless tonal pills in Studio Craft');
+  assert.notEqual(hcDark.focusFileActBorderHC, 'rgba(0, 0, 0, 0)', 'File secondary action pills restore crisp solid outline in High-Contrast');
+  assert.notEqual(dark.canvasActiveOutlineDark, hcDark.canvasActiveOutlineHC, 'Active canvas card softens outline in normal mode while keeping full contrast outline in HC');
 });
