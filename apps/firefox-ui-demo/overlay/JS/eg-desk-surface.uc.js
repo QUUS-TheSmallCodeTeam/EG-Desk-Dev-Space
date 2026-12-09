@@ -13659,17 +13659,23 @@
   }
   for (const type of ['mouseover', 'mouseout', 'focusin', 'focusout']) document.addEventListener(type, contextSuggestOutlineEvent, true);
 
-  function resolveFloatingMenuPlacement(anchorRect, menuWidth = 152, menuHeight = 156) {
+  function resolveFloatingMenuPlacement(anchorRect, menuWidth = 152, menuHeight = 156, boundsRect = null) {
     const margin = 8;
     const viewportW = window.innerWidth || 1280;
     const viewportH = window.innerHeight || 720;
+    const hasBounds = boundsRect && Number.isFinite(boundsRect.left) && Number.isFinite(boundsRect.right) && boundsRect.right > boundsRect.left;
+    const minLeft = hasBounds ? Math.max(margin, boundsRect.left + margin) : margin;
+    const maxRight = hasBounds ? Math.min(viewportW - margin, boundsRect.right - margin) : viewportW - margin;
+    const minTop = hasBounds && Number.isFinite(boundsRect.top) ? Math.max(margin, boundsRect.top + margin) : margin;
+    const maxBottom = hasBounds && Number.isFinite(boundsRect.bottom) ? Math.min(viewportH - margin, boundsRect.bottom - margin) : viewportH - margin;
+    const maxLeft = Math.max(minLeft, maxRight - menuWidth);
     const left = Math.max(
-      margin,
-      Math.min(viewportW - menuWidth - margin, anchorRect.right - menuWidth)
+      minLeft,
+      Math.min(maxLeft, anchorRect.right - menuWidth)
     );
     let top = anchorRect.bottom + 6;
-    if (top + menuHeight > viewportH - margin) {
-      top = Math.max(margin, anchorRect.top - menuHeight - 6);
+    if (top + menuHeight > maxBottom) {
+      top = Math.max(minTop, anchorRect.top - menuHeight - 6);
     }
     return { left, top };
   }
@@ -13734,7 +13740,19 @@
     menu.popover = 'manual';
     Object.assign(menu.style, { position: 'fixed', inset: 'auto', left: '0px', top: '0px', margin: '0', boxSizing: 'border-box' });
     menu.showPopover();
-    const safe = safeViewportRect({ margin: 8 });
+    const sideDock = typeof menu.closest === 'function' ? menu.closest('#egd-side-dock') : null;
+    const dockRect = sideDock?.getBoundingClientRect?.();
+    let safe;
+    if (dockRect && Number.isFinite(dockRect.left) && Number.isFinite(dockRect.right) && dockRect.width > 0 && dockRect.height > 0) {
+      const pad = 8;
+      const dLeft = Math.max(pad, dockRect.left + pad);
+      const dRight = Math.max(dLeft + 1, dockRect.right - pad);
+      const dTop = Math.max(pad, dockRect.top + pad);
+      const dBottom = Math.max(dTop + 1, dockRect.bottom - pad);
+      safe = { left: dLeft, right: dRight, top: dTop, bottom: dBottom, width: dRight - dLeft, height: dBottom - dTop };
+    } else {
+      safe = safeViewportRect({ margin: 8 });
+    }
     let box = menu.getBoundingClientRect();
     if (box.width > safe.width) Object.assign(menu.style, { minWidth: '0', maxWidth: safe.width + 'px', overflowX: 'auto' });
     box = menu.getBoundingClientRect();
@@ -13781,7 +13799,8 @@
     const scaleY = rect.height / menu.offsetHeight;
     if (![rect.left, rect.top, anchorRect.right, anchorRect.top, anchorRect.bottom, scaleX, scaleY].every(Number.isFinite)
         || scaleX <= 0 || scaleY <= 0) return false;
-    const target = resolveFloatingMenuPlacement(anchorRect, rect.width, rect.height);
+    const dockBounds = typeof menu.closest === 'function' ? (menu.closest('#egd-side-dock')?.getBoundingClientRect?.() || null) : null;
+    const target = resolveFloatingMenuPlacement(anchorRect, rect.width, rect.height, dockBounds);
     // Fixed descendants of the transformed Canvas use its containing block,
     // not viewport coordinates. Correct the measured screen-space delta in
     // that block's units; the same calculation also covers the unscaled HUD.
@@ -36149,8 +36168,9 @@
           state.codex.threadMenu = null;
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
+          const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
           const placement = rect
-            ? resolveFloatingMenuPlacement(rect, 230, 288)
+            ? resolveFloatingMenuPlacement(rect, 230, 288, dockBounds)
             : { left: 12, top: 12 };
           state.codex.threadMenu = { threadId, ...placement };
           if (typeof rememberMenuInView === 'function') rememberMenuInView('threadMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
@@ -36185,8 +36205,9 @@
           state.codex.memberMenu = null;
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
+          const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
           const placement = rect
-            ? resolveFloatingMenuPlacement(rect, 152, 160)
+            ? resolveFloatingMenuPlacement(rect, 152, 160, dockBounds)
             : { left: 12, top: 12 };
           state.codex.memberMenu = { threadId, memberName, ...placement };
           if (typeof rememberMenuInView === 'function') rememberMenuInView('memberMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
@@ -36208,7 +36229,8 @@
           state.codex.memberMenu = null;
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
-          state.codex.memberMenu = { threadId, memberName: null, invite: true, ...(rect ? resolveFloatingMenuPlacement(rect, 248, 300) : { left: 12, top: 12 }) };
+          const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
+          state.codex.memberMenu = { threadId, memberName: null, invite: true, ...(rect ? resolveFloatingMenuPlacement(rect, 248, 300, dockBounds) : { left: 12, top: 12 }) };
           if (typeof rememberMenuInView === 'function') rememberMenuInView('memberMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
           state.codex.threadMenu = null;
           state.codex.engineMenu = null;
@@ -36225,10 +36247,11 @@
           state.codex.engineMenu = null;
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
+          const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
           const antigravityFocusOn = Array.isArray(state.codex.engines) && state.codex.engines.some((row) => row?.id === 'antigravity'); // EGDESK_ENGINE_ANTIGRAVITY (default off)
           state.codex.engineMenu = {
             threadId,
-            ...(rect ? resolveFloatingMenuPlacement(rect, 264, 320) : { left: 12, top: 12 }),
+            ...(rect ? resolveFloatingMenuPlacement(rect, 264, 320, dockBounds) : { left: 12, top: 12 }),
             ...(antigravityFocusOn ? { focusPanel: true } : {}),
           };
           if (typeof rememberMenuInView === 'function') rememberMenuInView('engineMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
@@ -36375,7 +36398,8 @@
           state.codex.messageMenu = null;
         } else {
           const rect = anchorEl?.getBoundingClientRect?.();
-          state.codex.messageMenu = { threadId, messageId, ...(rect ? resolveFloatingMenuPlacement(rect, 230, 120) : { left: 12, top: 12 }) };
+          const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
+          state.codex.messageMenu = { threadId, messageId, ...(rect ? resolveFloatingMenuPlacement(rect, 230, 120, dockBounds) : { left: 12, top: 12 }) };
           if (typeof rememberMenuInView === 'function') rememberMenuInView('messageMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
           state.codex.threadMenu = null;
           state.codex.memberMenu = null;
@@ -36418,7 +36442,8 @@
         const chosen = (Array.isArray(ids) ? ids : []).filter(id => thread?.messages.some(message => message.id === id));
         if (!thread || thread.type !== 'dm' || !chosen.length) return;
         const rect = anchorEl?.getBoundingClientRect?.();
-        state.codex.boardMove = { threadId, ids: chosen, busy: false, error: null, ...(rect ? resolveFloatingMenuPlacement(rect, 260, 240) : { left: 12, top: 12 }) };
+        const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
+        state.codex.boardMove = { threadId, ids: chosen, busy: false, error: null, ...(rect ? resolveFloatingMenuPlacement(rect, 260, 240, dockBounds) : { left: 12, top: 12 }) };
         if (typeof rememberMenuInView === 'function') rememberMenuInView('boardMove', anchorEl, rect); // EGDESK_MENU_IN_VIEW
         state.codex.messageMenu = null;
         state.codex.threadMenu = null;
@@ -36429,7 +36454,8 @@
         if (state.codex.boardThreadBindUi !== true) return;
         if (state.codex.boardBindMenu?.threadId === threadId) { state.codex.boardBindMenu = null; emit(); return; }
         const rect = anchorEl?.getBoundingClientRect?.();
-        state.codex.boardBindMenu = { threadId, ...(rect ? resolveFloatingMenuPlacement(rect, 220, 200) : { left: 12, top: 12 }) };
+        const dockBounds = anchorEl?.closest?.('#egd-side-dock')?.getBoundingClientRect?.() || null;
+        state.codex.boardBindMenu = { threadId, ...(rect ? resolveFloatingMenuPlacement(rect, 220, 200, dockBounds) : { left: 12, top: 12 }) };
         if (typeof rememberMenuInView === 'function') rememberMenuInView('boardBindMenu', anchorEl, rect); // EGDESK_MENU_IN_VIEW
         state.codex.threadMenu = null;
         state.codex.memberMenu = null;
@@ -39625,6 +39651,9 @@
   // (원래 자리·카메라 기억은 그대로), 아니면 집중 보기로 바로 들어간다.
   function enterCardFocusView(card) {
     if (!card || !card.isConnected) return false;
+    if (card._deskWindowShell?.isCollapsed?.()) {
+      try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
+    }
     if (!isCardFullscreen(card)) {
       state.cardFocusIntent = card.id;
       enterCardFullscreen(card);
@@ -40168,7 +40197,7 @@
     let drag = null;
     let resize = null;
     const beginWindowDrag = (ev) => {
-      if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card')) return;
+      if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card') || root.classList.contains('egd-card-focus-split-secondary')) return;
       if (drag || ev.target.closest('.egd-desk-window-toolbar')) return;
       if (ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
       focus({ skipClearance: true });
@@ -40188,7 +40217,7 @@
     const minHeight = Number.isFinite(options.minHeight) ? options.minHeight : 250;
     for (const hit of resizeHits) {
       hit.addEventListener('mousedown', (ev) => {
-        if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card')) return;
+        if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card') || root.classList.contains('egd-card-focus-split-secondary')) return;
         focus({ skipClearance: true });
         resize = {
           edges: JSON.parse(hit.dataset.edges),
@@ -40669,8 +40698,10 @@
   function syncMemoCardFrame(root) {
     const frame = MemoState.memoFrame(root._memoRecord);
     if (root.dataset?.sideDockPinned !== 'true' && !(typeof isCardFullscreen === 'function' && isCardFullscreen(root))) {
-      root.style.width = `${frame.width}px`;
-      root.style.height = `${frame.height}px`;
+      if (!root.classList?.contains?.('egd-card-focus-split-secondary')) {
+        root.style.width = `${frame.width}px`;
+        root.style.height = `${frame.height}px`;
+      }
     }
     root.dataset.memoExpanded = root._memoRecord?.expanded === true ? 'true' : 'false';
   }

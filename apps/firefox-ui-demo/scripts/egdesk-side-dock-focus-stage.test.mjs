@@ -1835,3 +1835,189 @@ test('Phase 20: Left-docked Side-Dock + 2-Pane Focus Split geometry has zero ove
   splitCtrl.dispose();
   dock.dispose();
 });
+
+test('Phase 21: Side-Dock pinned Chat popovers clamp strictly inside #egd-side-dock (Right, Left, and Narrow 320px) with 0px Canvas spill', () => {
+  // 1. Pure helper computeSideDockMenuBounds
+  assert.deepEqual(
+    SideDock.computeSideDockMenuBounds({ left: 1020, right: 1440, top: 0, bottom: 900, width: 420, height: 900 }, { viewportWidth: 1440, viewportHeight: 900 }),
+    { left: 1028, right: 1432, top: 8, bottom: 892, width: 404, height: 884 },
+  );
+  assert.deepEqual(
+    SideDock.computeSideDockMenuBounds({ left: 0, right: 420, top: 0, bottom: 900, width: 420, height: 900 }, { viewportWidth: 1440, viewportHeight: 900 }),
+    { left: 8, right: 412, top: 8, bottom: 892, width: 404, height: 884 },
+  );
+  assert.equal(SideDock.computeSideDockMenuBounds(null), null);
+
+  // 2. Compile real placeChatMenusInView from EGD-DESIGN-V9-MENUVIEW-JS and verify 0px Canvas spill
+  const sectionMatch = surfaceSource.match(/^  \/\/ EGD-DESIGN-V9-MENUVIEW-JS-BEGIN[\s\S]*?^  \/\/ EGD-DESIGN-V9-MENUVIEW-JS-END\n/m);
+  assert.ok(sectionMatch, 'EGD-DESIGN-V9-MENUVIEW-JS section exists');
+
+  const runMenuPlacement = ({ dockRect, canvasSafe, anchorRect, menuWidth = 240, menuHeight = 160, kind = 'messageMenu' }) => {
+    const state = { codex: { menuInViewUi: true } };
+    const doc = { documentElement: { classList: { contains: () => true } } };
+    const designVirtualWatch = { isOn: () => true };
+    const api = new Function('state', 'document', 'safeViewportRect', 'designVirtualWatch', `${sectionMatch[0]}\nreturn { rememberMenuInView, placeChatMenusInView };`)(
+      state,
+      doc,
+      () => canvasSafe,
+      designVirtualWatch,
+    );
+    const sideDockEl = dockRect ? { getBoundingClientRect: () => dockRect } : null;
+    const card = { id: 'egd-chat-1' };
+    const menu = {
+      isConnected: true,
+      style: { left: '0px', top: '0px' },
+      closest: (sel) => (sel === '#egd-side-dock' ? sideDockEl : null),
+      showPopover() { this.raised = true; },
+      getBoundingClientRect() {
+        const w = Math.min(menuWidth, parseFloat(this.style.maxWidth) || menuWidth);
+        const h = Math.min(menuHeight, parseFloat(this.style.maxHeight) || menuHeight);
+        return {
+          left: parseFloat(this.style.left) || 0,
+          top: parseFloat(this.style.top) || 0,
+          width: w,
+          height: h,
+        };
+      },
+    };
+    const body = {
+      closest: (sel) => (sel === '.egd-canvas-card' ? card : sel === '#egd-side-dock' ? sideDockEl : null),
+      querySelector: () => menu,
+    };
+    api.rememberMenuInView(kind, body, anchorRect);
+    api.placeChatMenusInView(body, { [kind]: {} });
+    return { menu, rect: menu.getBoundingClientRect() };
+  };
+
+  // Right-docked Side-Dock (1020..1440): canvasSafe stops at 1012, yet Chat turn menu MUST stay inside [1028, 1432]
+  const rightDock = { left: 1020, right: 1440, top: 0, bottom: 900, width: 420, height: 900 };
+  const rightCanvasSafe = { left: 8, right: 1012, top: 44, bottom: 892, width: 1004, height: 848 };
+  for (const kind of ['messageMenu', 'threadMenu', 'memberMenu', 'boardMove']) {
+    const { rect } = runMenuPlacement({
+      dockRect: rightDock,
+      canvasSafe: rightCanvasSafe,
+      anchorRect: { left: 1060, right: 1090, top: 420, bottom: 444 },
+      menuWidth: 240,
+      menuHeight: 160,
+      kind,
+    });
+    assert.ok(rect.left >= rightDock.left + 8, `${kind} left (${rect.left}) never spills left onto Canvas (< 1028)`);
+    assert.ok(rect.left + rect.width <= rightDock.right - 8, `${kind} right (${rect.left + rect.width}) stays inside right dock (<= 1432)`);
+  }
+
+  // Left-docked Side-Dock (0..420): canvasSafe starts at 428, yet Chat turn menu MUST stay inside [8, 412]
+  const leftDock = { left: 0, right: 420, top: 0, bottom: 900, width: 420, height: 900 };
+  const leftCanvasSafe = { left: 428, right: 1432, top: 44, bottom: 892, width: 1004, height: 848 };
+  const leftRes = runMenuPlacement({
+    dockRect: leftDock,
+    canvasSafe: leftCanvasSafe,
+    anchorRect: { left: 370, right: 398, top: 420, bottom: 444 },
+    menuWidth: 240,
+    menuHeight: 160,
+  });
+  assert.ok(leftRes.rect.left >= 8, `left-dock menu left (${leftRes.rect.left}) >= 8`);
+  assert.ok(leftRes.rect.left + leftRes.rect.width <= leftDock.right - 8, `left-dock menu right (${leftRes.rect.left + leftRes.rect.width}) never spills onto Canvas (> 412)`);
+
+  // Narrow 320px Side-Dock: oversized 360px menu shrinks maxWidth to 304px and stays strictly inside [1128, 1432]
+  const narrowDock = { left: 1120, right: 1440, top: 0, bottom: 900, width: 320, height: 900 };
+  const narrowRes = runMenuPlacement({
+    dockRect: narrowDock,
+    canvasSafe: { left: 8, right: 1112, top: 44, bottom: 892, width: 1104, height: 848 },
+    anchorRect: { left: 1380, right: 1410, top: 300, bottom: 324 },
+    menuWidth: 360,
+    menuHeight: 160,
+  });
+  assert.equal(narrowRes.menu.style.maxWidth, '304px');
+  assert.equal(narrowRes.rect.left, 1128);
+  assert.equal(narrowRes.rect.left + narrowRes.rect.width, 1432);
+
+  // Canvas Chat card (dockRect = null) still uses canvasSafe untouched
+  const canvasRes = runMenuPlacement({
+    dockRect: null,
+    canvasSafe: rightCanvasSafe,
+    anchorRect: { left: 950, right: 980, top: 300, bottom: 324 },
+    menuWidth: 240,
+    menuHeight: 160,
+  });
+  assert.equal(canvasRes.rect.left, 740);
+
+  // 3. Fallback resolveFloatingMenuPlacement also honors optional boundsRect (Right & Left Side-Dock)
+  const fnStart = surfaceSource.indexOf('  function resolveFloatingMenuPlacement(');
+  const fnEnd = surfaceSource.indexOf('\n  // EGD-DESIGN-V9-MEMQUIET-JS-BEGIN', fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const resolveFn = new Function('window', `${surfaceSource.slice(fnStart, fnEnd)}\nreturn resolveFloatingMenuPlacement;`)({ innerWidth: 1440, innerHeight: 900 });
+  const fbRight = resolveFn({ left: 1040, right: 1068, top: 400, bottom: 424 }, 230, 120, rightDock);
+  assert.equal(fbRight.left, 1028, 'fallback placement clamps right-docked anchor to dock left + 8');
+  const fbLeft = resolveFn({ left: 370, right: 410, top: 400, bottom: 424 }, 230, 120, leftDock);
+  assert.ok(fbLeft.left >= 8 && fbLeft.left + 230 <= 412, 'fallback placement keeps left-docked menu inside [8, 412]');
+});
+
+test('Phase 21: Focus Mode all-6-card-types audit (Browser, File, Chat, Ontology, Memo, Terminal) verifies framing, focus routing, capsule clearance, and Escape/split guards', () => {
+  const { doc, el } = miniDOM();
+  const cssSource = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+
+  const cardSpecs = [
+    { kind: 'browser', cls: 'egd-browser-card', focusTag: 'browser', focusCls: '' },
+    { kind: 'file', cls: 'egd-file-card', focusTag: 'div', focusCls: 'cm-content', attrs: { contenteditable: 'true' } },
+    { kind: 'chat', cls: 'egd-chat-card', focusTag: 'textarea', focusCls: 'egd-codex-input' },
+    { kind: 'ontology', cls: 'egd-ontology-card', focusTag: 'input', focusCls: 'egd-ontology-search-input' },
+    { kind: 'memo', cls: 'egd-memo-card', focusTag: 'textarea', focusCls: 'egd-memo-text' },
+    { kind: 'terminal', cls: 'egd-terminal-card', focusTag: 'textarea', focusCls: 'xterm-helper-textarea' },
+  ];
+
+  // Extend miniDOM card querySelector matching for tag/attribute selectors used by focusBestElementInCard
+  const safe1440 = { left: 0, top: 0, width: 1440, height: 900 };
+  for (const spec of cardSpecs) {
+    const card = el('div', { id: `egd-audit-${spec.kind}`, class: `egd-canvas-card ${spec.cls}` });
+    card.dataset.deskWindowKind = spec.kind;
+    const header = el('div', { class: 'egd-card-header' });
+    const titleSpan = el('span', { class: 'egd-desk-window-title' }, spec.kind);
+    const btn = el('button', { type: 'button' }, 'x');
+    header.appendChild(titleSpan);
+    header.appendChild(btn);
+    card.appendChild(header);
+
+    const target = el(spec.focusTag, { class: spec.focusCls, ...(spec.attrs || {}) });
+    card.appendChild(target);
+    doc.documentElement.appendChild(card);
+
+    // Override querySelector on card to resolve CSS compound selectors accurately in Node test
+    card.querySelector = (sel) => {
+      if (sel.includes('.cm-content') && spec.kind === 'file') return target;
+      if (sel.includes('.egd-codex-input') && spec.kind === 'chat') return target;
+      if (sel.includes('.xterm-helper-textarea') && spec.kind === 'terminal') return target;
+      if (sel.startsWith('textarea') && spec.kind === 'memo') return target;
+      if (sel === 'browser' && spec.kind === 'browser') return target;
+      if (sel.startsWith('input') && spec.kind === 'ontology') return target;
+      return null;
+    };
+
+    // 1. Quiet titlebar double-click eligible; buttons blocked
+    titleSpan.closest = () => null;
+    btn.closest = (s) => (s.includes('button') ? btn : null);
+    assert.equal(FocusStage.isFocusTitlebarDblClickEligible(titleSpan, card), true, `${spec.kind} titlebar dblclick eligible`);
+    assert.equal(FocusStage.isFocusTitlebarDblClickEligible(btn, card), false, `${spec.kind} button dblclick ignored`);
+
+    // 2. Crisp 1.0x framing with zero gutters
+    const frame = FocusStage.computeCrispFocusFrame({ x: 180, y: 90 }, safe1440);
+    assert.equal(frame.camera.zoom, 1, `${spec.kind} Focus zoom is crisp 1.0x`);
+    assert.equal(frame.width, 1440, `${spec.kind} fills full viewport width`);
+    assert.equal(frame.height, 900, `${spec.kind} fills full viewport height`);
+
+    // 3. focusBestElementInCard lands on natural interactive editor/input
+    assert.equal(FocusStage.focusBestElementInCard(card), true, `${spec.kind} focuses primary interactive element`);
+    assert.equal(doc.activeElement, target, `${spec.kind} activeElement is ${spec.focusTag}.${spec.focusCls}`);
+  }
+
+  // 4. Capsule bottom clearance CSS covers all non-browser cards (.egd-card-body & .egd-chat-card-body)
+  assert.match(cssSource, /\.egd-canvas-card:not\(\.egd-browser-card\):is\(\.egd-card-focus-framed,\s*\.egd-card-focus-split-secondary\)\s*>\s*:is\(\.egd-card-body,\s*\.egd-chat-card-body\)\s*\{\s*padding-bottom:\s*58px;/);
+
+  // 5. Surface Focus Mode guards across all card types:
+  //    - collapsed card unfolds on enterCardFocusView
+  //    - secondary split pane blocks window drag/resize and Memo frame reset
+  //    - focus-view Escape layer exits cleanly via exitCardFullscreen()
+  assert.match(surfaceSource, /function enterCardFocusView\(card\) \{\r?\n\s*if \(!card \|\| !card\.isConnected\) return false;\r?\n\s*if \(card\._deskWindowShell\?\.isCollapsed\?\.\(\)\)/);
+  assert.match(surfaceSource, /root\.classList\.contains\('egd-side-dock-card'\) \|\| root\.classList\.contains\('egd-card-focus-split-secondary'\)/);
+  assert.match(surfaceSource, /function syncMemoCardFrame\(root\)[\s\S]{0,300}!root\.classList\?\.contains\?\.\('egd-card-focus-split-secondary'\)/);
+  assert.match(surfaceSource, /id: 'focus-view', kind: 'focus',[\s\S]{0,160}dismiss: \(\) => exitCardFullscreen\(\),/);
+});

@@ -171,6 +171,34 @@ export function sideDockReservedWidth({ open = false, collapsed = false, width =
   return clampSideDockWidth(width, viewportWidth);
 }
 
+/**
+ * Computes the safe inner bounding rect for floating popovers/menus opened from a card
+ * pinned inside `#egd-side-dock` (both right-docked and left-docked), keeping 0px spill
+ * onto the Canvas.
+ */
+export function computeSideDockMenuBounds(dockRect, { viewportWidth = 1440, viewportHeight = 900, pad = 8 } = {}) {
+  if (!dockRect || !Number.isFinite(dockRect.left) || !Number.isFinite(dockRect.right) || dockRect.width <= 0) {
+    return null;
+  }
+  const margin = Number.isFinite(pad) && pad >= 0 ? Math.round(pad) : 8;
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
+  const vh = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 900;
+  const left = Math.max(margin, Math.round(dockRect.left) + margin);
+  const right = Math.max(left + 1, Math.min(vw - margin, Math.round(dockRect.right) - margin));
+  const rawTop = Number.isFinite(dockRect.top) ? Math.round(dockRect.top) : 0;
+  const rawBottom = Number.isFinite(dockRect.bottom) ? Math.round(dockRect.bottom) : vh;
+  const top = Math.max(margin, rawTop + margin);
+  const bottom = Math.max(top + 1, Math.min(vh - margin, rawBottom - margin));
+  return {
+    left,
+    right,
+    top,
+    bottom,
+    width: right - left,
+    height: bottom - top,
+  };
+}
+
 export function nextSideDockTabIndex(key, current, count) {
   if (!Number.isInteger(count) || count <= 0) return -1;
   const idx = Number.isInteger(current) && current >= 0 && current < count ? current : 0;
