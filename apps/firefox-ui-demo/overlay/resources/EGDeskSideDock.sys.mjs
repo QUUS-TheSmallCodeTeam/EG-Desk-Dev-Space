@@ -175,6 +175,18 @@ export function nextSideDockTabIndex(key, current, count) {
   return -1;
 }
 
+/**
+ * IME-safe and macOS Option-key-safe keyboard shortcut resolver for cycling Side-Dock tabs.
+ * Returns -1 for Alt+[, +1 for Alt+], or 0 otherwise.
+ */
+export function sideDockCycleKeyDelta(ev) {
+  if (!ev || ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return 0;
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return 0;
+  if (ev.code === 'BracketLeft' || ev.key === '[') return -1;
+  if (ev.code === 'BracketRight' || ev.key === ']') return 1;
+  return 0;
+}
+
 function captureCardSnapshot(card) {
   return {
     left: card.style?.left || `${card.offsetLeft || 0}px`,
@@ -742,6 +754,17 @@ export function createSideDock({
     return true;
   }
 
+  function cycleTab(delta = 1) {
+    if (disposed || !isVisible() || entries.length < 2) return null;
+    const step = Number(delta) < 0 ? -1 : 1;
+    const cur = entries.findIndex(e => e.id === activeId);
+    const nextIdx = ((cur < 0 ? 0 : cur) + step + entries.length) % entries.length;
+    const target = entries[nextIdx];
+    if (!target) return null;
+    selectTab(target.id);
+    return target.id;
+  }
+
   function setCollapsed(next) {
     const want = next === true;
     if (collapsed === want) return false;
@@ -917,6 +940,7 @@ export function createSideDock({
     mountCustomTab,
     removeTab,
     selectTab,
+    cycleTab,
     openEmpty,
     closeEmpty,
     isEmptyOpen: () => !hasTabs() && emptyOpen,

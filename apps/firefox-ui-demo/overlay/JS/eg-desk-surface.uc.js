@@ -38679,6 +38679,7 @@
           label: qText.chat || '채팅 고정',
           icon: 'chat',
           run: () => {
+            if (state.hudOpen && state.hudApp === 'chat' && typeof toggleHUD === 'function') toggleHUD(null);
             const card = (state.codex?.chatCardEntityId && document.getElementById(state.codex.chatCardEntityId))
               || spawnCodexChatCard?.();
             if (card) pinCardToSideDock(card);
@@ -38699,7 +38700,8 @@
           label: qText.ontology || '기억 지도 고정',
           icon: 'ontology',
           run: () => {
-            const card = document.querySelector('#egd-canvas-layer .egd-ontology-card') || spawnOntologyMapCard?.();
+            const card = document.querySelector('#egd-canvas-layer .egd-ontology-card')
+              || (typeof spawnOntologyMapCard === 'function' ? spawnOntologyMapCard({}) : null);
             if (card) pinCardToSideDock(card);
           },
         },
@@ -38798,6 +38800,7 @@
     mountCustomTab: (spec) => { const ok = deskSideDock().mountCustomTab(spec); syncSideDockTriggers(); return ok; },
     removeTab: (id, opts) => { const ok = deskSideDock().removeTab(id, opts); syncSideDockTriggers(); return ok; },
     selectTab: (id) => deskSideDock().selectTab(id),
+    cycleTab: (delta) => deskSideDock().cycleTab(delta),
     openEmpty: () => { const ok = deskSideDock().openEmpty(); syncSideDockTriggers(); return ok; },
     closeEmpty: () => { const ok = deskSideDock().closeEmpty(); syncSideDockTriggers(); return ok; },
     isEmptyOpen: () => sideDockInstance?.isEmptyOpen?.() === true,
@@ -38861,6 +38864,15 @@
             ev.stopPropagation();
             return;
           }
+        }
+      }
+      if (typeof SideDock !== 'undefined' && typeof SideDock.sideDockCycleKeyDelta === 'function' && sideDockInstance?.isVisible?.() && sideDockInstance.tabCount() >= 2) {
+        const cycleDelta = SideDock.sideDockCycleKeyDelta(ev);
+        if (cycleDelta !== 0) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sideDockInstance.cycleTab(cycleDelta);
+          return;
         }
       }
       const isMac = typeof servicesRef === 'function' ? servicesRef()?.appinfo?.OS === 'Darwin' : true;
@@ -38983,6 +38995,11 @@
       },
       onPresentFocus: (briefCard) => {
         if (briefCard?.isConnected) enterCardFocusView(briefCard);
+      },
+      onExitPresentFocus: (briefCard) => {
+        if (briefCard && state.cardFullscreen?.cardId === briefCard.id) {
+          exitCardFullscreen(briefCard, { deskRevealCommit: true });
+        }
       },
       onSaveAsMemo: (markdown) => {
         if (typeof spawnMemoCard === 'function' && markdown) {
@@ -39155,6 +39172,12 @@
     presentInFocus: (brief) => {
       const host = deskVisualBriefHost();
       const ok = host ? host.presentInFocus(brief) : false;
+      syncSideDockTriggers();
+      return ok;
+    },
+    exitPresentFocus: (opts) => {
+      const host = visualBriefHostInstance;
+      const ok = host ? host.exitPresentFocus(opts) : false;
       syncSideDockTriggers();
       return ok;
     },
@@ -39409,6 +39432,10 @@
     if (typeof focusStageCleanup === 'function') focusStageCleanup(fullscreenCard, fullscreen);
     state.cardFullscreen = null;
     if (typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
+    if (fullscreenCard && typeof visualBriefHostInstance !== 'undefined' && visualBriefHostInstance?.isPresenting?.()
+        && fullscreenCard.id === (typeof visualBriefHostModule !== 'undefined' ? visualBriefHostModule?.VISUAL_BRIEF_CARD_ID : 'egd-visual-brief-card')) {
+      try { visualBriefHostInstance.exitPresentFocus({ fromFocusExit: true }); } catch {}
+    }
     restoreHudAfterCardFullscreen(fullscreen);
     // 크게 보는 동안 사용자가 미니맵을 다시 열었으면 그대로 둔다(토글로 닫지 않는다).
     if (fullscreen.previousMinimapOpen && !document.getElementById('egd-desk-minimap')) toggleDeskMinimap();

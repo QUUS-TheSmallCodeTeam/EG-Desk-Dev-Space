@@ -19,6 +19,7 @@ export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
 export const VISUAL_BRIEF_RING_CLASS = 'egd-vbrief-canvas-ring';
 export const VISUAL_BRIEF_CALLOUT_CLASS = 'egd-vbrief-canvas-callout';
+export const VISUAL_BRIEF_PRESENTER_EVENT = ['egdesk', 'brief', 'presenter', 'change'].join('-');
 export const VISUAL_BRIEF_DEFAULT_RING_MS = 6000;
 export const VISUAL_BRIEF_BRIDGE_ORIGIN = 'http://127.0.0.1:39218';
 
@@ -226,6 +227,7 @@ export function createVisualBriefHost({
   focusCard = () => {},
   beforeSpotlightCard = null,
   onPresentFocus = null,
+  onExitPresentFocus = null,
   onSaveAsMemo = null,
   onAskAboutBrief = null,
   onChecklistChange = null,
@@ -258,6 +260,8 @@ export function createVisualBriefHost({
   let calloutCard = null;
   let tourActive = false;
   let tourEndCallback = null;
+  let presenterActive = false;
+  let presenterReturnMode = null;
   let boundTourViewEl = null;
   let lastSyncedSeq = -1;
   let switchingHost = false;
@@ -441,11 +445,22 @@ export function createVisualBriefHost({
     void selectBrief(briefId);
   };
 
+  const onBriefPresenterChange = (ev) => {
+    if (disposed || !enabled) return;
+    const active = ev?.detail?.active === true;
+    if (active) {
+      if (!presenterActive) presentInFocus();
+    } else if (presenterActive) {
+      exitPresentFocus({ fromFocusExit: false });
+    }
+  };
+
   const unbindTourListeners = () => {
     if (!boundTourViewEl) return;
     try { boundTourViewEl.removeEventListener?.('egdesk-brief-tour-step', onBriefTourStep); } catch {}
     try { boundTourViewEl.removeEventListener?.('egdesk-brief-tour-end', onBriefTourEnd); } catch {}
     try { boundTourViewEl.removeEventListener?.('egdesk-brief-select', onBriefSelectEvent); } catch {}
+    try { boundTourViewEl.removeEventListener?.(VISUAL_BRIEF_PRESENTER_EVENT, onBriefPresenterChange); } catch {}
     boundTourViewEl = null;
   };
 
@@ -456,6 +471,7 @@ export function createVisualBriefHost({
     node.addEventListener('egdesk-brief-tour-step', onBriefTourStep);
     node.addEventListener('egdesk-brief-tour-end', onBriefTourEnd);
     node.addEventListener('egdesk-brief-select', onBriefSelectEvent);
+    node.addEventListener(VISUAL_BRIEF_PRESENTER_EVENT, onBriefPresenterChange);
     boundTourViewEl = node;
   };
 
@@ -463,6 +479,8 @@ export function createVisualBriefHost({
     unbindTourListeners();
     tourActive = false;
     tourEndCallback = null;
+    presenterActive = false;
+    presenterReturnMode = null;
     clearRing();
     clearCallout();
     jumpBackCamera = null;
@@ -772,16 +790,50 @@ export function createVisualBriefHost({
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
     if (!target || typeof onPresentFocus !== 'function') return false;
-    if (hostMode !== 'canvas' || !canvasCard || canvasCard.isConnected === false) {
-      if (!unpinToCanvas(target)) return false;
+    if (!presenterActive) {
+      presenterReturnMode = hostMode;
     }
-    if (!canvasCard) return false;
+    presenterActive = true;
+    try { view?.setPresenterMode?.(true, { silent: true }); } catch {}
+    if (hostMode !== 'canvas' || !canvasCard || canvasCard.isConnected === false) {
+      if (!unpinToCanvas(target)) {
+        presenterActive = false;
+        presenterReturnMode = null;
+        try { view?.setPresenterMode?.(false, { silent: true }); } catch {}
+        return false;
+      }
+    }
+    if (!canvasCard) {
+      presenterActive = false;
+      presenterReturnMode = null;
+      return false;
+    }
     try {
       onPresentFocus(canvasCard, target);
       return true;
     } catch {
+      presenterActive = false;
+      presenterReturnMode = null;
+      try { view?.setPresenterMode?.(false, { silent: true }); } catch {}
       return false;
     }
+  }
+
+  function exitPresentFocus({ fromFocusExit = false } = {}) {
+    if (!presenterActive) return false;
+    const returnMode = presenterReturnMode;
+    const cardRef = canvasCard;
+    const briefRef = activeBrief;
+    presenterActive = false;
+    presenterReturnMode = null;
+    try { view?.setPresenterMode?.(false, { silent: true }); } catch {}
+    if (!fromFocusExit && typeof onExitPresentFocus === 'function') {
+      try { onExitPresentFocus(cardRef, briefRef); } catch {}
+    }
+    if (returnMode === 'side-dock' && briefRef && sideDockAvailable()) {
+      pinToSideDock(briefRef);
+    }
+    return true;
   }
 
   function saveAsMemo(briefArg = null, markdownArg = null) {
@@ -1097,6 +1149,8 @@ export function createVisualBriefHost({
     pinToSideDock,
     unpinToCanvas,
     presentInFocus,
+    exitPresentFocus,
+    isPresenting: () => presenterActive,
     saveAsMemo,
     askAboutBrief,
     triggerAction,
@@ -1120,6 +1174,7 @@ export function createVisualBriefHost({
       historyCount: history.length,
       hasSpotlightRing: Boolean(ringEl),
       hasCallout: Boolean(calloutEl && calloutEl.isConnected),
+      isPresenting: presenterActive,
       hasJumpBack: Boolean(jumpBackCamera),
       lastSyncedSeq,
     }),

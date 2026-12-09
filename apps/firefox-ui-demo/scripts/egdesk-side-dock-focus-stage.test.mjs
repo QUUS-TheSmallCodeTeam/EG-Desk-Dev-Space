@@ -414,6 +414,9 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /installCardHeaderFullscreenToggle\(root, header\)/);
   assert.match(surfaceSource, /const humanTitle = typeof focusSwitcherCardTitle === 'function'/);
   assert.match(surfaceSource, /exitCardFullscreen\(card, \{ deskRevealCommit: true \}\)/);
+  assert.match(surfaceSource, /SideDock\.sideDockCycleKeyDelta\(ev\)/);
+  assert.match(surfaceSource, /onExitPresentFocus:/);
+  assert.match(surfaceSource, /spawnOntologyMapCard\(\{\}\)/);
   assert.match(surfaceSource, /unifiedDebugOpen = true;\r?\n\s*if \(state\.railSearch\?\.open && typeof closeRailSearchPanel === 'function'\) closeRailSearchPanel\(\{ restoreFocus: false \}\);/);
   assert.match(surfaceSource, /pane === 'side-dock'/);
   assert.match(surfaceSource, /onFocusSplit:/);
@@ -1352,5 +1355,57 @@ test('Phase 16: Side-Dock inline tab unpin × + middle-click unpin without tab-s
   assert.equal(items[0].getAttribute('title'), 'The Internet · https://the-internet.herokuapp.com/');
 
   split.dispose();
+  dock.dispose();
+});
+
+test('Phase 17: Side-Dock Alt+[/Alt+] tab cycling (IME/macOS-safe) & fresh-board empty-state 2x2 quick-pin spawning', () => {
+  // 1. sideDockCycleKeyDelta handles BracketLeft/BracketRight (including macOS Option+[ / Option+]) and blocks IME/extra mods
+  assert.equal(SideDock.sideDockCycleKeyDelta({ altKey: true, code: 'BracketLeft', key: '“' }), -1);
+  assert.equal(SideDock.sideDockCycleKeyDelta({ altKey: true, code: 'BracketRight', key: '‘' }), 1);
+  assert.equal(SideDock.sideDockCycleKeyDelta({ altKey: true, key: '[' }), -1);
+  assert.equal(SideDock.sideDockCycleKeyDelta({ altKey: true, key: ']' }), 1);
+  assert.equal(SideDock.sideDockCycleKeyDelta({ altKey: true, metaKey: true, code: 'BracketLeft' }), 0);
+  assert.equal(SideDock.sideDockCycleKeyDelta({ altKey: true, isComposing: true, code: 'BracketRight' }), 0);
+  assert.equal(SideDock.sideDockCycleKeyDelta({ altKey: false, code: 'BracketRight' }), 0);
+
+  // 2. cycleTab wraps cleanly across 3 pinned tabs and no-ops when collapsed or <2 tabs
+  const { doc, canvas, el } = miniDOM();
+  const win = { innerWidth: 1440, innerHeight: 900, addEventListener() {}, removeEventListener() {} };
+  const spawned = [];
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    quickActions: [
+      { id: 'chat', label: '채팅 고정', run: () => { const c = el('div', { id: 'fresh-chat', class: 'egd-canvas-card' }); canvas.appendChild(c); spawned.push('chat'); dock.pinCard(c, { label: '대화', kind: 'chat' }); } },
+      { id: 'memo', label: '메모 고정', run: () => { const c = el('div', { id: 'fresh-memo', class: 'egd-canvas-card' }); canvas.appendChild(c); spawned.push('memo'); dock.pinCard(c, { label: '메모', kind: 'memo' }); } },
+      { id: 'ontology', label: '기억 지도 고정', run: () => { const c = el('div', { id: 'fresh-onto', class: 'egd-canvas-card' }); canvas.appendChild(c); spawned.push('ontology'); dock.pinCard(c, { label: '기억 지도', kind: 'ontology' }); } },
+      { id: 'brief', label: '최신 브리프 보기', run: () => { spawned.push('brief'); dock.mountCustomTab({ id: 'visual-brief', label: '브리프', kind: 'brief', node: el('div') }); } },
+    ],
+  });
+
+  // Fresh board empty-state 2x2 grid: all 4 quick-pin buttons spawn & pin cleanly
+  dock.openEmpty();
+  const btns = doc.getElementById('egd-side-dock-empty').querySelectorAll('.egd-side-dock-quick-btn');
+  assert.equal(btns.length, 4);
+  btns[0].dispatch('click');
+  assert.equal(dock.cycleTab(1), null, 'single tab does not cycle');
+  btns[1].dispatch('click');
+  btns[2].dispatch('click');
+  btns[3].dispatch('click');
+  assert.deepEqual(spawned, ['chat', 'memo', 'ontology', 'brief']);
+  assert.equal(dock.tabCount(), 4);
+  assert.equal(dock.activeEntry().id, 'visual-brief');
+
+  // Cycle forward wraps to first tab; cycle backward returns to last tab
+  assert.equal(dock.cycleTab(1), 'fresh-chat');
+  assert.equal(dock.cycleTab(1), 'fresh-memo');
+  assert.equal(dock.cycleTab(-1), 'fresh-chat');
+  assert.equal(dock.cycleTab(-1), 'visual-brief');
+
+  // Collapsed Side-Dock does not cycle
+  dock.setCollapsed(true);
+  assert.equal(dock.cycleTab(1), null);
+
   dock.dispose();
 });

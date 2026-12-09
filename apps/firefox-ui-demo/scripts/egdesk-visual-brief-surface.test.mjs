@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createSideDock } from '../overlay/resources/EGDeskSideDock.sys.mjs';
 import {
   VISUAL_BRIEF_CARD_ID,
+  VISUAL_BRIEF_PRESENTER_EVENT,
   VISUAL_BRIEF_RING_CLASS,
   VISUAL_BRIEF_TAB_ID,
   collectBriefCardDescriptors,
@@ -1144,6 +1145,90 @@ test('VisualBriefHost Phase 15: egdesk-brief-select switches session history & p
   viewEl.dispatchEvent({ type: 'egdesk-brief-select', detail: { briefId: firstBriefId } });
   await new Promise(r => setTimeout(r, 10));
   assert.equal(host.getActive().id, firstBriefId, 'egdesk-brief-select switches active brief in 1 click');
+
+  host.dispose();
+  dock.dispose();
+});
+
+test('VisualBriefHost Phase 17: seamless Side-Dock <-> Focus Presenter round-trip via presenter-change event & Focus exit', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const focusEnters = [];
+  const focusExits = [];
+  const presenterModes = [];
+  const mockViewEl = el('article', { class: 'egd-vbrief', data: { testid: 'egd-visual-brief' } });
+  let mockPresenter = false;
+  const mockRenderer = {
+    createVisualBriefView: ({ brief }) => ({
+      element: mockViewEl,
+      getBrief: () => brief,
+      getHostMode: () => 'side-dock',
+      setHostMode() {},
+      updateBrief: (b) => ({ ok: true, brief: b }),
+      setPresenterMode: (active) => { mockPresenter = Boolean(active); presenterModes.push(mockPresenter); },
+      isPresenterMode: () => mockPresenter,
+      destroy() {},
+    }),
+  };
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    spawnCanvasBriefCard: (brief, viewEl, { cardId, onClose }) => {
+      const card = el('div', { id: cardId, class: 'egd-canvas-card egd-visual-brief-card' });
+      const content = el('div', { class: 'egd-visual-brief-card-body' });
+      content.appendChild(viewEl);
+      card.appendChild(content);
+      card._deskWindowShell = { slots: { content }, setTitle: () => {} };
+      card._cleanup = onClose;
+      canvasLayer.appendChild(card);
+      return card;
+    },
+    closeCanvasCard: (card) => { card._cleanup?.(); card.remove(); },
+    onPresentFocus: (card, brief) => focusEnters.push({ cardId: card.id, briefId: brief.id }),
+    onExitPresentFocus: (card, brief) => focusExits.push({ cardId: card?.id || null, briefId: brief?.id || null }),
+    renderer: mockRenderer,
+    ringDurationMs: 0,
+  });
+
+  // 1. Brief starts in Side-Dock
+  host.present(sampleBrief({ id: 'brief-p17-pres', displayMode: 'side-dock' }));
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+
+  // 2. Dispatch presenter-change { active: true } -> unpins to Canvas + enters Focus Presenter
+  mockViewEl.dispatchEvent({ type: VISUAL_BRIEF_PRESENTER_EVENT, detail: { active: true, briefId: 'brief-p17-pres' } });
+  assert.equal(host.isPresenting(), true);
+  assert.equal(host.getState().isPresenting, true);
+  assert.equal(host.getHostMode(), 'canvas');
+  assert.equal(focusEnters.length, 1);
+  assert.equal(mockPresenter, true);
+
+  // 3. Dispatch presenter-change { active: false } -> exits Focus AND smoothly restores back to Side-Dock!
+  mockViewEl.dispatchEvent({ type: VISUAL_BRIEF_PRESENTER_EVENT, detail: { active: false, briefId: 'brief-p17-pres' } });
+  assert.equal(host.isPresenting(), false);
+  assert.equal(focusExits.length, 1);
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  assert.equal(mockPresenter, false);
+
+  // 4. Starting on Canvas: Focus exit (fromFocusExit: true) keeps Brief on Canvas without forcing Side-Dock
+  host.unpinToCanvas();
+  assert.equal(host.getHostMode(), 'canvas');
+  host.presentInFocus();
+  assert.equal(host.isPresenting(), true);
+  host.exitPresentFocus({ fromFocusExit: true });
+  assert.equal(host.isPresenting(), false);
+  assert.equal(host.getHostMode(), 'canvas', 'Canvas-origin brief stays on Canvas after Presenter exit');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), false);
 
   host.dispose();
   dock.dispose();
