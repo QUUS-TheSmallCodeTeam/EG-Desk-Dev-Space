@@ -1638,11 +1638,46 @@ export function buildOntologyHumanModel(graph, {
     return hit ? hit.changeId : null;
   };
   const conflictCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0).length : 0);
+  const lastUpdatedMsOfSubject = (s) => {
+    let latest = 0;
+    const scanLogs = (ev) => {
+      for (const l of Array.isArray(ev?.logEntries) ? ev.logEntries : []) {
+        if (!l || l.reverted) continue;
+        const t = Date.parse(l.at);
+        if (Number.isFinite(t) && t > latest) latest = t;
+      }
+    };
+    scanLogs(s?.evidence);
+    for (const f of Array.isArray(s?.facts) ? s.facts : []) scanLogs(f?.evidence);
+    for (const th of Array.isArray(s?.thoughts) ? s.thoughts : []) scanLogs(th?.evidence);
+    for (const sn of Array.isArray(s?.snapshots) ? s.snapshots : []) scanLogs(sn?.evidence);
+    return latest;
+  };
+  const activeFactCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => !f.supersededBy).length : 0);
   const totalConflictCount = world.subjects.reduce((acc, s) => acc + conflictCountOfSubject(s), 0);
   const activeFilter = filter === 'conflicts' ? 'conflicts' : 'all';
-  const eligibleSubjects = activeFilter === 'conflicts'
+  const rawEligible = activeFilter === 'conflicts'
     ? world.subjects.filter((s) => conflictCountOfSubject(s) > 0)
     : world.subjects;
+  const subjectKindRank = { snapshot: 0, world: 1, concept: 2 };
+  const eligibleSubjects = rawEligible
+    .map((s, idx) => ({
+      s,
+      idx,
+      conflicts: conflictCountOfSubject(s),
+      kindRank: subjectKindRank[s?.kind] ?? 2,
+      updatedMs: lastUpdatedMsOfSubject(s),
+    }))
+    .sort((a, b) => {
+      const ca = a.conflicts > 0 ? 1 : 0;
+      const cb = b.conflicts > 0 ? 1 : 0;
+      if (cb !== ca) return cb - ca;
+      if (b.conflicts !== a.conflicts) return b.conflicts - a.conflicts;
+      if (a.kindRank !== b.kindRank) return a.kindRank - b.kindRank;
+      if (b.updatedMs !== a.updatedMs) return b.updatedMs - a.updatedMs;
+      return a.idx - b.idx;
+    })
+    .map((entry) => entry.s);
 
   const focusedHit = findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId });
   const resolvedSubjectId = (focusedHit.subjectId && eligibleSubjects.some((s) => s.id === focusedHit.subjectId))
@@ -1656,7 +1691,17 @@ export function buildOntologyHumanModel(graph, {
     label: sanitizeHumanLabel(subj.label),
     active: subj.id === resolvedSubjectId,
     conflictCount: conflictCountOfSubject(subj),
+    kindRank: subjectKindRank[subj?.kind] ?? 2,
+    lastUpdatedMs: lastUpdatedMsOfSubject(subj),
+    activeFactCount: activeFactCountOfSubject(subj),
   }));
+  const overviewFactCount = topics.reduce((acc, t) => acc + (t.activeFactCount || 0), 0);
+  const overviewSummary = {
+    subjectCount: topics.length,
+    factCount: overviewFactCount,
+    conflictCount: totalConflictCount,
+    label: ONTOLOGY_AGENCY_TEXT.overviewSummary(topics.length, overviewFactCount),
+  };
 
   const itemsByKey = new Map();
   const register = (itemKey, meta) => {
@@ -1897,6 +1942,7 @@ export function buildOntologyHumanModel(graph, {
     activeFilter,
     hideSuperseded: hideSuperseded === true,
     totalConflictCount,
+    overviewSummary,
     supersededCount,
     hiddenSupersededCount,
     matchedItemCount,
@@ -3147,7 +3193,21 @@ export function buildOntologyWorldLoopModel(graph, {
     topic.conflictCount = countProtectedAndContradicts(worldById.get(topic.id));
     totalConflictCount += topic.conflictCount;
   }
-  let outTopics = base.topics;
+  const reorderedTopics = base.topics
+    .map((t, idx) => ({ t, idx }))
+    .sort((a, b) => {
+      const ca = a.t.conflictCount > 0 ? 1 : 0;
+      const cb = b.t.conflictCount > 0 ? 1 : 0;
+      if (cb !== ca) return cb - ca;
+      if (b.t.conflictCount !== a.t.conflictCount) return b.t.conflictCount - a.t.conflictCount;
+      const ka = Number.isFinite(a.t.kindRank) ? a.t.kindRank : 2;
+      const kb = Number.isFinite(b.t.kindRank) ? b.t.kindRank : 2;
+      if (ka !== kb) return ka - kb;
+      if ((b.t.lastUpdatedMs || 0) !== (a.t.lastUpdatedMs || 0)) return (b.t.lastUpdatedMs || 0) - (a.t.lastUpdatedMs || 0);
+      return a.idx - b.idx;
+    })
+    .map((item) => item.t);
+  let outTopics = reorderedTopics;
   let outFocusedTopic = base.focusedTopic;
   let outSupersededCount = 0;
   let outHiddenSupersededCount = 0;
@@ -3172,9 +3232,16 @@ export function buildOntologyWorldLoopModel(graph, {
     }
   }
   if (activeFilter === 'conflicts') {
-    outTopics = base.topics.filter((t) => t.conflictCount > 0);
+    outTopics = reorderedTopics.filter((t) => t.conflictCount > 0);
     if (!outTopics.length) outFocusedTopic = null;
   }
+  const outOverviewFacts = outTopics.reduce((acc, t) => acc + (t.activeFactCount || 0), 0);
+  const outOverviewSummary = {
+    subjectCount: outTopics.length,
+    factCount: outOverviewFacts,
+    conflictCount: totalConflictCount,
+    label: ONTOLOGY_AGENCY_TEXT.overviewSummary(outTopics.length, outOverviewFacts),
+  };
 
   return {
     ...base,
@@ -3184,6 +3251,7 @@ export function buildOntologyWorldLoopModel(graph, {
     activeFilter,
     hideSuperseded: hideSuperseded === true,
     totalConflictCount,
+    overviewSummary: outOverviewSummary,
     supersededCount: outSupersededCount,
     hiddenSupersededCount: outHiddenSupersededCount,
     worldLoop: true,
@@ -3218,6 +3286,7 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   peerInspectHint: '눌러서 이 기록 보기',
   confirmedByMe: '내가 확정',
   confirmedByMeHint: '내가 직접 확정한 기억입니다. Agent 추론으로 자동 덮어쓰기 되지 않습니다.',
+  overviewSummary: (subjects, facts) => `${subjects}개 주제 · ${facts}개 사실`,
   briefSummary: '브리프로 요약',
   briefSummaryHint: '이 주제의 기억을 시각 브리프로 정리해 보기',
   briefCopy: Object.freeze({

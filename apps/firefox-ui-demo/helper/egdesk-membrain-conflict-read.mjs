@@ -31,12 +31,18 @@ export function conflictReadView(graph) {
     }
   }
   const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node?.decisionOwner ?? '').toLowerCase())
+  const personSuperseded = new Set()
+  for (const edge of Array.isArray(graph.edges) ? graph.edges : []) {
+    if (record(edge) && edge.relation === 'supersedes' && edge.resolvedBy === 'person' && typeof edge.target === 'string') {
+      personSuperseded.add(edge.target)
+    }
+  }
   const info = new Map()
   for (const node of nodes) {
     const row = rowByNodeId.get(node.id) ?? null
     const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
     info.set(node.id, { at: typeof row?.at === 'string' ? row.at : null, auto, changeId: typeof row?.changeId === 'string' ? row.changeId : null })
-    if (typeof node.supersededBy === 'string' && node.supersededBy && auto) hidden.add(node.id)
+    if (typeof node.supersededBy === 'string' && node.supersededBy && (auto || personSuperseded.has(node.id))) hidden.add(node.id)
   }
   const partners = new Map()
   const join = (a, b) => { if (!partners.has(a)) partners.set(a, []); const list = partners.get(a); if (!list.includes(b)) list.push(b) }

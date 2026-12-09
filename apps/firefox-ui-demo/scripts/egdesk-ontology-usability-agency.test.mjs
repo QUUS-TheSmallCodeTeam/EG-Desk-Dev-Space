@@ -629,13 +629,17 @@ test('Map V2 displays revert refusal error note and renders Lint findings with 1
   zone.spawnOntologyMapCard();
   await settled();
 
-  // Lint section renders with repair button; clicking repair cleans finding
+  // Lint section renders with repair button; clicking repair cleans finding and keeps confirmation banner visible with focus inside card
   assert.equal(byTest(body, 'ontology-map-v2-lint').length, 1);
   assert.ok(byTest(body, 'ontology-map-v2-lint-item').length >= 1);
   click(byTest(body, 'ontology-map-v2-lint-repair')[0]);
   await settled();
   await settled();
-  assert.equal(byTest(body, 'ontology-map-v2-lint').length, 0, 'lint section disappears once clean');
+  assert.equal(byTest(body, 'ontology-map-v2-lint-item').length, 0, 'all repairable lint items cleaned');
+  assert.equal(byTest(body, 'ontology-map-v2-lint-repair').length, 0, 'repair button hidden once clean');
+  const lintStatus = byTest(body, 'ontology-map-v2-lint-status')[0];
+  assert.ok(lintStatus, 'Korean confirmation banner remains visible after repairing the last lint finding');
+  assert.match(lintStatus.textContent, /1건 정리했습니다/);
 
   // Open logs and click revert -> refusal note is rendered visibly (no silent failure!)
   click(byTest(body, 'ontology-map-v2-logs-toggle')[0]);
@@ -1122,5 +1126,182 @@ test('Phase 4: [브리프로 요약] hidden when callback omitted + Diagnostic M
   const titles = bodySvg.find((n) => n.tag === 'title');
   assert.ok(titles.length >= 1, 'SVG occurrence boxes include <title> for full label legibility');
 });
+
+// ---- 10. Phase 5: Smart Subject Ordering, Overview Summary, Keyboard Traversal & Lint/Recall Integrity ----
+
+test('Phase 5: smart subject ordering (conflicts first, then recency), overview summary pill, and full Human Map keyboard navigation', async (t) => {
+  const graph = {
+    schemaVersion: 3,
+    mapV2: true,
+    windowLog: true,
+    nodes: [
+      { id: 'subj-alpha', label: '알파 프로젝트', type: 'world_subject', layer: 'virtual' },
+      { id: 'subj-beta', label: '베타 서버', type: 'world_subject', layer: 'physical' },
+      { id: 'subj-gamma', label: '감마 서비스', type: 'world_subject', layer: 'virtual' },
+      { id: 'f-alpha-1', type: 'fact', about: 'subj-alpha', subjectId: 'subj-alpha', label: '담당자', value: '김철수', timeSlice: 'present' },
+      { id: 'f-beta-1', type: 'fact', about: 'subj-beta', subjectId: 'subj-beta', label: '포트', value: '8080', timeSlice: 'present' },
+      { id: 'f-beta-2', type: 'fact', about: 'subj-beta', subjectId: 'subj-beta', label: '포트', value: '9090', timeSlice: 'present' },
+      { id: 'f-gamma-1', type: 'fact', about: 'subj-gamma', subjectId: 'subj-gamma', label: '상태', value: '운영 중', timeSlice: 'present' },
+      { id: 'f-gamma-2', type: 'fact', about: 'subj-gamma', subjectId: 'subj-gamma', label: '지역', value: '서울', timeSlice: 'present' },
+    ],
+    edges: [
+      { id: 'e-beta-conflict', source: 'f-beta-2', target: 'f-beta-1', relation: 'contradicts', kind: 'contradicts' },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [
+      { changeId: 'chg-old-alpha', kind: 'fact_note', at: '2026-01-01T00:00:00Z', added: [{ collection: 'nodes', key: 'f-alpha-1', record: {} }] },
+      { changeId: 'chg-new-gamma', kind: 'fact_note', at: '2026-06-15T12:00:00Z', added: [{ collection: 'nodes', key: 'f-gamma-1', record: {} }] },
+    ],
+  };
+
+  // 1. Verify smart ordering: subj-beta (unresolved conflict) -> subj-gamma (most recent) -> subj-alpha (oldest)
+  const hvm = MapV2.buildOntologyWorldLoopModel(graph, {});
+  assert.deepEqual(hvm.topics.map((tp) => tp.id), ['subj-beta', 'subj-gamma', 'subj-alpha']);
+  assert.equal(hvm.focusedTopic.id, 'subj-beta', 'auto-focuses unresolved conflict subject first');
+  assert.deepEqual(hvm.overviewSummary, {
+    subjectCount: 3,
+    factCount: 5,
+    conflictCount: 2,
+    label: '3개 주제 · 5개 사실',
+  });
+
+  // 2. Mount in UI and verify overview summary pill + full keyboard navigation across tabs & fact cards
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const fakeDoc = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes(graph);
+  };
+
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  const summaryEl = byTest(body, 'ontology-human-summary')[0];
+  assert.ok(summaryEl, 'overview summary pill renders when >= 2 topics exist');
+  assert.equal(summaryEl.textContent, '3개 주제 · 5개 사실');
+
+  const tabs = byTest(body, 'ontology-human-topic');
+  assert.deepEqual(tabs.map((tb) => tb.dataset.subjectId), ['subj-beta', 'subj-gamma', 'subj-alpha']);
+
+  // ArrowRight on tab 0 -> activates & focuses subj-gamma (tab 1)
+  tabs[0].dispatchEvent({ type: 'keydown', key: 'ArrowRight' });
+  assert.equal(fakeDoc.activeElement?.dataset?.subjectId, 'subj-gamma');
+  assert.equal(byTest(body, 'ontology-human-topic-title')[0].textContent, '감마 서비스');
+
+  // ArrowDown on active tab -> jumps focus to first fact card inside subj-gamma!
+  fakeDoc.activeElement.dispatchEvent({ type: 'keydown', key: 'ArrowDown' });
+  const gammaEntries = byTest(body, 'ontology-human-entry');
+  assert.equal(gammaEntries.length, 2);
+  assert.equal(fakeDoc.activeElement, gammaEntries[0], 'ArrowDown from tab focuses first fact card');
+
+  // ArrowDown inside humanMain -> moves focus to second fact card, ArrowUp -> back to first, End -> last, Home -> first
+  const humanMain = byTest(body, 'ontology-human-main')[0];
+  humanMain.dispatchEvent({ type: 'keydown', key: 'ArrowDown', target: gammaEntries[0] });
+  assert.equal(fakeDoc.activeElement, gammaEntries[1], 'ArrowDown moves focus to next fact card');
+  humanMain.dispatchEvent({ type: 'keydown', key: 'ArrowUp', target: gammaEntries[1] });
+  assert.equal(fakeDoc.activeElement, gammaEntries[0], 'ArrowUp moves focus to previous fact card');
+  humanMain.dispatchEvent({ type: 'keydown', key: 'End', target: gammaEntries[0] });
+  assert.equal(fakeDoc.activeElement, gammaEntries[1]);
+  humanMain.dispatchEvent({ type: 'keydown', key: 'Home', target: gammaEntries[1] });
+  assert.equal(fakeDoc.activeElement, gammaEntries[0]);
+
+  // Open Provenance on entry 0, then Escape -> restores focus to entry 0
+  click(gammaEntries[0]);
+  assert.equal(byTest(body, 'ontology-human-provenance')[0].hidden, false);
+  byTest(body, 'ontology-human-map')[0].dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(byTest(body, 'ontology-human-provenance')[0].hidden, true);
+  assert.equal(fakeDoc.activeElement, gammaEntries[0], 'Escape from Provenance restores focus to exact fact card');
+});
+
+test('Phase 5: repairLintFindings idempotency + node.relations revert + conflictReadView hides person-resolved loser until undone', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p5-integrity-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const dirty = JSON.parse(JSON.stringify(SEED));
+  const firstId = dirty.nodes[0].id;
+  const secondId = dirty.nodes[1].id;
+  dirty.nodes[0].relations = { refers_to: [firstId, secondId, secondId] };
+  dirty.edges.push({ id: 'self-edge-p5', source: firstId, target: firstId, relation: 'refers_to', declaredBy: null, kind: 'reference' });
+  if (dirty.edgeCount !== undefined) dirty.edgeCount = dirty.edges.length;
+  store.importGraph(dirty);
+  t.after(() => store.close());
+
+  // 1. Repair removes self-edge + self/duplicate node.relations; repeated repair is idempotent ('clean'); revert restores exact relations!
+  const rep1 = store.repairLintFindings({});
+  assert.equal(rep1.status, 'repaired');
+  assert.ok(rep1.repairedCount >= 2);
+  const afterRep = store.readGraph();
+  assert.deepEqual(afterRep.nodes.find((n) => n.id === firstId).relations.refers_to, [secondId]);
+  const rep2 = store.repairLintFindings({});
+  assert.equal(rep2.status, 'clean');
+  assert.equal(rep2.repairedCount, 0);
+  const undoneRep = store.revertChange(rep1.changeId);
+  assert.equal(undoneRep.reverted, true);
+  assert.deepEqual(store.readGraph().nodes.find((n) => n.id === firstId).relations.refers_to, [firstId, secondId, secondId]);
+
+  // 2. Person-resolved conflict hides non-auto loser from MemBrain conflictReadView, and lossless revert restores it!
+  const conflictReadMod = await import(pathToFileURL(path.join(APP_DIR, 'helper', ['egdesk', 'membrain', 'conflict', 'read.mjs'].join('-'))).href);
+  const f1 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '담당자',
+    text: '홍길동',
+    provenance: { confirmationId: 'p5-m1' }, // non-auto (confirmed by person earlier)
+  });
+  const f2 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: '담당자',
+    text: '이영희',
+    conflict: { mode: 'conflict', priors: [{ id: f1.nodeId, source: { changeId: f1.changeId, auto: false } }] },
+    provenance: { confirmationId: 'p5-m2' },
+  });
+  const beforeView = conflictReadMod.conflictReadView(store.readGraph());
+  assert.equal(beforeView.hidden.has(f1.nodeId), false);
+  assert.equal(beforeView.notes.has(f1.nodeId), true);
+  assert.equal(beforeView.notes.has(f2.nodeId), true);
+
+  const resolved = store.resolveFactConflict({ keepFactId: f2.nodeId, supersedeFactIds: [f1.nodeId] });
+  assert.equal(resolved.status, 'resolved');
+  const afterView = conflictReadMod.conflictReadView(store.readGraph());
+  assert.equal(afterView.hidden.has(f1.nodeId), true, 'person-resolved loser must be hidden from MemBrain recall even if non-auto');
+  assert.equal(afterView.hidden.has(f2.nodeId), false);
+  assert.equal(afterView.notes.size, 0, 'disagreement note cleared once resolved');
+
+  store.revertChange(resolved.changeId);
+  const revertedView = conflictReadMod.conflictReadView(store.readGraph());
+  assert.equal(revertedView.hidden.has(f1.nodeId), false, 'reverted resolution restores loser to recall');
+  assert.equal(revertedView.notes.has(f1.nodeId), true);
+});
+
 
 

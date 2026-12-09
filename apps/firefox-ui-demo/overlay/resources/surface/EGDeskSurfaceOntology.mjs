@@ -1214,11 +1214,13 @@ export function createOntologyZone(deps) {
           else if (hvm.focusedTopic?.id) restoreFocus = { kind: 'topic', subjectId: hvm.focusedTopic.id }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         } // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         const humanButtonsByKey = new Map();
+        const humanButtonsOrder = [];
         const registerHumanBtn = (itemKey, node) => {
           if (!itemKey || !node) return;
           let list = humanButtonsByKey.get(itemKey);
           if (!list) { list = []; humanButtonsByKey.set(itemKey, list); }
           list.push(node);
+          humanButtonsOrder.push(node);
         };
         let provenanceBackBtn = null;
         let provenanceCloseBtn = null;
@@ -1466,8 +1468,17 @@ export function createOntologyZone(deps) {
               activateTopic(topic.id);
             },
             onkeydown: (ev) => {
-              if (!hvm.topics.length) return;
+              if (!hvm.topics.length || ev?.isComposing || ev?.keyCode === 229) return;
               const key = ev?.key;
+              if (key === 'ArrowDown') {
+                const firstEntry = humanButtonsOrder[0] || null;
+                if (firstEntry) {
+                  ev?.preventDefault?.();
+                  ev?.stopPropagation?.();
+                  firstEntry.focus?.();
+                }
+                return;
+              }
               let nextIdx = -1;
               if (key === 'ArrowRight') nextIdx = (idx + 1) % hvm.topics.length;
               else if (key === 'ArrowLeft') nextIdx = (idx - 1 + hvm.topics.length) % hvm.topics.length;
@@ -1577,6 +1588,16 @@ export function createOntologyZone(deps) {
             },
           }, H.recentChanges(recentChanges.length))
           : null;
+        const overviewSummaryEl = hvm.topics.length >= 2 && hvm.overviewSummary?.label
+          ? el('span', {
+            class: 'egd-ontology-human-summary',
+            data: {
+              testid: 'ontology-human-summary',
+              subjects: String(hvm.overviewSummary.subjectCount || hvm.topics.length),
+              facts: String(hvm.overviewSummary.factCount || 0),
+            },
+          }, hvm.overviewSummary.label)
+          : null;
         const topicBar = el('div', { class: 'egd-ontology-human-bar', data: { testid: 'ontology-human-bar' } },
           el('div', {
             class: 'egd-ontology-human-topics',
@@ -1585,6 +1606,7 @@ export function createOntologyZone(deps) {
           },
             ...topicTabNodes,
           ),
+          ...(overviewSummaryEl ? [overviewSummaryEl] : []),
           humanSearchInput,
           ...(humanLogToggleBtn ? [humanLogToggleBtn] : []),
           humanRefreshBtn,
@@ -1846,6 +1868,23 @@ export function createOntologyZone(deps) {
           ...(hasTopics ? { role: 'tabpanel', ...(activeTabId ? { 'aria-labelledby': activeTabId } : {}) } : {}),
           class: 'egd-ontology-human-main',
           data: { testid: 'ontology-human-main' },
+          onkeydown: (ev) => {
+            if (!humanButtonsOrder.length || ev?.isComposing || ev?.keyCode === 229) return;
+            const key = ev?.key;
+            if (!['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(key)) return;
+            const cur = ev?.target;
+            const idx = humanButtonsOrder.indexOf(cur);
+            if (idx < 0) return;
+            let nextIdx = -1;
+            if (key === 'ArrowDown' || key === 'ArrowRight') nextIdx = (idx + 1) % humanButtonsOrder.length;
+            else if (key === 'ArrowUp' || key === 'ArrowLeft') nextIdx = (idx - 1 + humanButtonsOrder.length) % humanButtonsOrder.length;
+            else if (key === 'Home') nextIdx = 0;
+            else if (key === 'End') nextIdx = humanButtonsOrder.length - 1;
+            if (nextIdx < 0 || nextIdx === idx) return;
+            ev?.preventDefault?.();
+            ev?.stopPropagation?.();
+            humanButtonsOrder[nextIdx]?.focus?.();
+          },
         }, ...mainChildren);
         humanRootEl = el('div', {
           class: 'egd-ontology-human',
@@ -2173,7 +2212,17 @@ export function createOntologyZone(deps) {
       onclick: (ev) => { ev?.stopPropagation?.(); v2.debugMode = false; v2.pendingHumanFocus = { kind: 'debug-toggle' }; rerender(); }, // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     }, mapV2.ONTOLOGY_HUMAN_MAP_TEXT.humanToggle) : null; // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     // 1. Header: title, exact counts bar, room filter
-    const countsBar = el('div', { class: 'egd-ontology-mapv2-counts', data: { testid: 'ontology-map-v2-counts' } },
+      const mapV2RefreshBtn = el('button', {
+        type: 'button',
+        class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn egd-ontology-mapv2-refresh-btn',
+        data: { testid: 'ontology-map-v2-refresh' },
+        ...(v2.reloading ? { disabled: true } : {}),
+        onclick: (ev) => {
+          if (v2.actionNote?.key === 'lint') v2.actionNote = null;
+          void triggerRefresh(ev);
+        },
+      }, v2.reloading ? T.refreshing : T.refresh);
+      const countsBar = el('div', { class: 'egd-ontology-mapv2-counts', data: { testid: 'ontology-map-v2-counts' } },
       el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-concepts' } }, T.counts.concepts(vm.counts.concepts)),
       el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-subjects' } }, T.counts.subjects(vm.counts.subjects)),
       el('span', { class: 'egd-ontology-mapv2-pill', data: { testid: 'ontology-map-v2-count-snapshots' } }, T.counts.snapshots(vm.counts.snapshots)),
@@ -2193,13 +2242,7 @@ export function createOntologyZone(deps) {
           rerender();
         },
       }, T.counts.logs(vm.counts.filteredLogs, vm.counts.totalLogs)),
-      el('button', {
-        type: 'button',
-        class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn egd-ontology-mapv2-refresh-btn',
-        data: { testid: 'ontology-map-v2-refresh' },
-        ...(v2.reloading ? { disabled: true } : {}),
-        onclick: (ev) => { void triggerRefresh(ev); },
-      }, v2.reloading ? T.refreshing : T.refresh),
+      mapV2RefreshBtn,
       ...((v2.roomId !== 'all' || v2.subjectId || v2.searchQuery) && T.resetView ? [el('button', {
         type: 'button',
         class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn',
@@ -2210,6 +2253,7 @@ export function createOntologyZone(deps) {
           v2.subjectId = null;
           v2.searchQuery = '';
           v2.selectedKey = null;
+          if (v2.actionNote?.key === 'lint') v2.actionNote = null;
           v2.resetWorldScroll = true;
           v2.resetAllScroll = true;
           rerender();
@@ -2489,7 +2533,15 @@ export function createOntologyZone(deps) {
     );
 
     const lintFindings = Array.isArray(vm.lintFindings) ? vm.lintFindings : [];
-    const lintSection = lintFindings.length > 0
+    const lintStatusEl = v2.actionNote?.key === 'lint'
+      ? el('div', {
+        class: 'egd-ontology-human-action-status',
+        role: 'status',
+        tabindex: '-1',
+        data: { testid: 'ontology-map-v2-lint-status', tone: v2.actionNote.tone || 'info' },
+      }, v2.actionNote.text)
+      : null;
+    const lintSection = (lintFindings.length > 0 || Boolean(lintStatusEl))
       ? el('section', { class: 'egd-ontology-mapv2-section egd-ontology-mapv2-lint', data: { testid: 'ontology-map-v2-lint' } },
         el('div', { class: 'egd-ontology-mapv2-section-head egd-ontology-mapv2-section-head-row' },
           el('span', {}, `${T.sections.lint} (${lintFindings.length})`),
@@ -2501,9 +2553,7 @@ export function createOntologyZone(deps) {
             onclick: (ev) => { ev?.stopPropagation?.(); void repairLintAction(stage, localState, rerender, mapV2); },
           }, v2.actionBusyKey === 'lint' ? T.lintRepairing : T.lintRepair)] : []),
         ),
-        ...(v2.actionNote?.key === 'lint'
-          ? [el('div', { class: 'egd-ontology-human-action-status', role: 'status', data: { testid: 'ontology-map-v2-lint-status', tone: v2.actionNote.tone || 'info' } }, v2.actionNote.text)]
-          : []),
+        ...(lintStatusEl ? [lintStatusEl] : []),
         ...lintFindings.map((item) => el('button', {
           type: 'button',
           class: 'egd-ontology-mapv2-item',
@@ -2603,6 +2653,9 @@ export function createOntologyZone(deps) {
       if (Number.isFinite(df.start) && Number.isFinite(df.end)) {
         try { mapV2SearchInput?.setSelectionRange?.(df.start, df.end); } catch { /* plain element */ }
       }
+    } else if (v2.pendingDebugFocus?.kind === 'lint-done') {
+      v2.pendingDebugFocus = null;
+      (lintStatusEl || mapV2RefreshBtn)?.focus?.({ preventScroll: true });
     }
     if (humanMapOn && v2.pendingHumanFocus?.kind === 'debug-toggle') { v2.pendingHumanFocus = null; humanReturnBtn?.focus?.(); } // EGDESK_ONTOLOGY_HUMAN_MAP (default off)
     if (typeof ontoSinceSync === 'function') ontoSinceSync(stage, graph);
@@ -4549,10 +4602,12 @@ export function createOntologyZone(deps) {
     v2.actionBusyKey = null;
     if (repairedCount >= 0) {
       v2.actionNote = { key: 'lint', text: repairedCount > 0 ? T.lintRepaired(repairedCount) : T.lintClean, tone: 'ok' };
+      v2.pendingDebugFocus = { kind: 'lint-done' };
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
       return;
     }
     v2.actionNote = { key: 'lint', text: T?.lintRepairFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
+    v2.pendingDebugFocus = { kind: 'lint-done' };
     rerender();
   }
 
