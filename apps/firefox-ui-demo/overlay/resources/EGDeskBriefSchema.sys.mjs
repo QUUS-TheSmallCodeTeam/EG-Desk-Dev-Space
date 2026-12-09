@@ -1414,8 +1414,16 @@ export function markdownToVisualBrief(markdown, {
       const alertMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(quoteLines[0] || '');
       if (alertMatch) {
         tone = ALERT_TONE_MAP[alertMatch[1].toUpperCase()] || 'info';
-        calloutTitle = cleanSingleLine(alertMatch[2], 120) || alertMatch[1].toUpperCase();
+        const inlineRest = cleanSingleLine(alertMatch[2], 600);
         quoteLines.shift();
+        const remainingBody = quoteLines.join('\n').trim();
+        if (remainingBody) {
+          calloutTitle = cleanSingleLine(inlineRest, 120) || alertMatch[1].toUpperCase();
+        } else if (inlineRest) {
+          // Support single-line alerts like `> [!TIP] Keep this brief pinned.`
+          calloutTitle = alertMatch[1].toUpperCase();
+          quoteLines.push(inlineRest);
+        }
       }
       const body = quoteLines.join('\n').trim();
       if (body) {

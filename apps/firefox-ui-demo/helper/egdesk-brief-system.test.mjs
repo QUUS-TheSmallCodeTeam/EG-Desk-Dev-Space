@@ -599,6 +599,8 @@ test('markdownToVisualBrief auto-designs KPI metrics, Before/After compare, perc
     '1. **1단계**: 스키마 및 렌더러 구현',
     '2. **2단계**: 브리지 SSE 연동 (진행 중)',
     '3. **3단계**: 라이브 Firefox QA (예정)',
+    '',
+    '> [!TIP] 단일 줄 GFM 알림도 바로 Callout으로 변환됩니다.',
   ].join('\n')
 
   const res = markdownToVisualBrief(md, { source: { agent: 'claude-code' } })
@@ -607,6 +609,9 @@ test('markdownToVisualBrief auto-designs KPI metrics, Before/After compare, perc
   for (const b of res.brief.blocks) {
     if (!byType.has(b.type)) byType.set(b.type, b)
   }
+  assert.ok(byType.has('callout'), 'expected single-line > [!TIP] callout block')
+  assert.equal(byType.get('callout').tone, 'tip')
+  assert.equal(byType.get('callout').body, '단일 줄 GFM 알림도 바로 Callout으로 변환됩니다.')
   assert.ok(byType.has('hero'))
   assert.ok(byType.has('metrics'), 'expected auto-designed metrics block')
   assert.equal(byType.get('metrics').items[1].value, '4.15')
