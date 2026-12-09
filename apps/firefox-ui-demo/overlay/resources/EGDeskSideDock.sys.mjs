@@ -21,7 +21,14 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   expandButton: '사이드 패널 열기',
   expandButtonTitle: '고정된 사이드 패널 펼치기 (⌘⇧\\)',
   closeTabTitle: '탭 닫기',
-  emptyText: '카드 상단의 고정 버튼을 누르면 여기에 1배 크기로 고정됩니다.',
+  emptyTitle: '사이드 고정 패널',
+  emptyText: '자주 참고하는 창을 오른쪽에 1배 크기로 고정해 두고 캔버스와 함께 보세요.',
+  quickActions: Object.freeze({
+    chat: '채팅 고정',
+    memo: '메모 고정',
+    ontology: '기억 지도 고정',
+    brief: '최신 브리프 보기',
+  }),
   kindLabels: Object.freeze({
     chat: '대화',
     brief: '브리프',
@@ -108,12 +115,14 @@ export function createSideDock({
   onUnpinCard = () => {},
   onRequestCanvasHost = () => doc.getElementById('egd-canvas-layer') || doc.documentElement,
   onCardLabel = null,
+  quickActions = [],
 } = {}) {
   const viewportWidth = () => Number(win?.innerWidth) || Number(doc?.documentElement?.clientWidth) || 1440;
   const initial = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY), viewportWidth());
 
   let width = initial.width;
   let collapsed = initial.collapsed;
+  let emptyOpen = false;
   let activeId = null;
   let disposed = false;
   const entries = [];
@@ -121,6 +130,7 @@ export function createSideDock({
   let panel = null;
   let tabsEl = null;
   let stageEl = null;
+  let emptyEl = null;
   let unpinBtn = null;
   let collapseBtn = null;
   let splitterEl = null;
@@ -132,8 +142,9 @@ export function createSideDock({
   };
 
   const hasTabs = () => entries.length > 0;
-  const isVisible = () => hasTabs() && !collapsed;
-  const reservedWidth = () => sideDockReservedWidth({ open: hasTabs(), collapsed, width, viewportWidth: viewportWidth() });
+  const isOpen = () => hasTabs() || emptyOpen;
+  const isVisible = () => isOpen() && !collapsed;
+  const reservedWidth = () => sideDockReservedWidth({ open: isOpen(), collapsed, width, viewportWidth: viewportWidth() });
 
   const findEntry = (cardOrId) => {
     if (!cardOrId) return null;
@@ -146,10 +157,10 @@ export function createSideDock({
     if (!root) return;
     const clamped = clampSideDockWidth(width, viewportWidth());
     width = clamped;
-    const open = hasTabs();
+    const open = isOpen();
     const visible = open && !collapsed;
     root.classList?.toggle?.('egd-side-dock-open', visible);
-    root.classList?.toggle?.('egd-side-dock-collapsed', open && collapsed);
+    root.classList?.toggle?.('egd-side-dock-collapsed', hasTabs() && collapsed);
     if (root.style?.setProperty) {
       const offset = `${visible ? clamped : 0}px`;
       root.style.setProperty('--egd-side-dock-width', offset);
@@ -166,7 +177,7 @@ export function createSideDock({
       splitterEl.setAttribute?.('aria-valuenow', String(clamped));
     }
     if (collapsedTabEl) {
-      collapsedTabEl.hidden = !(open && collapsed);
+      collapsedTabEl.hidden = !(hasTabs() && collapsed);
       const countText = entries.length > 1 ? ` (${entries.length})` : '';
       collapsedTabEl.textContent = `사이드 패널${countText}`;
       collapsedTabEl.setAttribute?.('aria-label', `${SIDE_DOCK_TEXT.expandButton}${countText}`);
@@ -175,7 +186,7 @@ export function createSideDock({
 
   const notifyLayout = (reason) => {
     syncRootState();
-    try { onLayoutChange({ reason, open: hasTabs(), visible: isVisible(), collapsed, width: reservedWidth(), activeId }); } catch {}
+    try { onLayoutChange({ reason, open: isOpen(), hasTabs: hasTabs(), tabCount: entries.length, visible: isVisible(), collapsed, width: reservedWidth(), activeId }); } catch {}
   };
 
   const renderTabsAndStage = () => {
@@ -213,6 +224,12 @@ export function createSideDock({
     const activeEntry = entries.find(e => e.id === activeId) || null;
     if (unpinBtn) {
       unpinBtn.hidden = !(activeEntry && activeEntry.card);
+    }
+
+    if (emptyEl) {
+      const showEmpty = entries.length === 0 && emptyOpen;
+      emptyEl.hidden = !showEmpty;
+      if (showEmpty && emptyEl.parentNode !== stageEl) stageEl.appendChild(emptyEl);
     }
 
     for (const entry of entries) {
@@ -315,6 +332,10 @@ export function createSideDock({
       data: { testid: 'side-dock-collapse' },
       onclick: (ev) => {
         ev.stopPropagation();
+        if (!hasTabs() && emptyOpen) {
+          closeEmpty();
+          return;
+        }
         setCollapsed(true);
         collapsedTabEl?.focus?.({ preventScroll: true });
       },
@@ -325,7 +346,32 @@ export function createSideDock({
       el('div', { class: 'egd-side-dock-actions' }, unpinBtn, collapseBtn),
     );
 
-    stageEl = el('div', { class: 'egd-side-dock-stage', data: { testid: 'side-dock-stage' } });
+    const resolvedActions = Array.isArray(quickActions) ? quickActions.filter(a => a && typeof a.run === 'function') : [];
+    const quickGrid = resolvedActions.length
+      ? el('div', { class: 'egd-side-dock-quick-grid', role: 'group', 'aria-label': SIDE_DOCK_TEXT.panelLabel },
+        ...resolvedActions.map(action => el('button', {
+          type: 'button',
+          class: 'egd-side-dock-quick-btn',
+          title: action.title || action.label,
+          data: { quickAction: action.id, testid: `side-dock-quick-${action.id}` },
+          onclick: (ev) => {
+            ev.stopPropagation();
+            try { action.run(); } catch {}
+          },
+        }, action.icon ? deskIcon(action.icon, 'egd-ui-icon') : null, el('span', {}, action.label))))
+      : null;
+
+    emptyEl = el('div', {
+      id: 'egd-side-dock-empty',
+      class: 'egd-side-dock-empty',
+      hidden: true,
+      data: { testid: 'side-dock-empty' },
+    },
+    el('div', { class: 'egd-side-dock-empty-title' }, SIDE_DOCK_TEXT.emptyTitle),
+    el('p', { class: 'egd-side-dock-empty-desc' }, SIDE_DOCK_TEXT.emptyText),
+    quickGrid);
+
+    stageEl = el('div', { class: 'egd-side-dock-stage', data: { testid: 'side-dock-stage' } }, emptyEl);
 
     panel = el('aside', {
       id: 'egd-side-dock',
@@ -399,6 +445,7 @@ export function createSideDock({
     const id = card.id || `side-dock-${entries.length + 1}`;
     const entry = { id, kind: cardKind, label: resolvedLabel, card, customNode: null, snapshot, onRemove: null, onActivate: null };
     entries.push(entry);
+    emptyOpen = false;
     if (activate || !activeId) activeId = id;
     collapsed = false;
     persistPrefs();
@@ -454,6 +501,7 @@ export function createSideDock({
       entries.push({ id, kind, label, card: null, customNode: node, snapshot: null, onRemove, onActivate });
     }
     node.classList?.add?.('egd-side-dock-custom');
+    emptyOpen = false;
     if (activate || !activeId) activeId = id;
     collapsed = false;
     persistPrefs();
@@ -504,8 +552,32 @@ export function createSideDock({
     return true;
   }
 
+  function openEmpty() {
+    if (disposed) return false;
+    if (hasTabs()) {
+      setCollapsed(false);
+      return true;
+    }
+    ensureMounted();
+    emptyOpen = true;
+    collapsed = false;
+    renderTabsAndStage();
+    notifyLayout('open-empty');
+    return true;
+  }
+
+  function closeEmpty() {
+    if (!emptyOpen) return false;
+    emptyOpen = false;
+    renderTabsAndStage();
+    notifyLayout('close-empty');
+    return true;
+  }
+
   function toggleCollapsed() {
-    if (!hasTabs()) return false;
+    if (!hasTabs()) {
+      return emptyOpen ? closeEmpty() : openEmpty();
+    }
     return setCollapsed(!collapsed);
   }
 
@@ -548,6 +620,10 @@ export function createSideDock({
     mountCustomTab,
     removeTab,
     selectTab,
+    openEmpty,
+    closeEmpty,
+    isEmptyOpen: () => !hasTabs() && emptyOpen,
+    tabCount: () => entries.length,
     setCollapsed,
     toggleCollapsed,
     setWidth,

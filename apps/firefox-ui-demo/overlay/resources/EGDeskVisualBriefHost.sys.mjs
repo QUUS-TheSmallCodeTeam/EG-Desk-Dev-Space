@@ -11,6 +11,7 @@ import {
   createVisualBriefView,
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
+import { markdownToVisualBrief } from './EGDeskBriefSchema.sys.mjs';
 
 export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
@@ -184,6 +185,7 @@ export function createVisualBriefHost({
   setCamera = () => {},
   getSafeViewport = () => ({ left: 0, top: 0, width: 1280, height: 800 }),
   focusCard = () => {},
+  beforeSpotlightCard = null,
   notify = null,
   fetchJson = null,
   canUseSideDock = () => true,
@@ -275,15 +277,6 @@ export function createVisualBriefHost({
 
   function handleSpotlight(target) {
     if (disposed || !target || typeof target !== 'object') return false;
-    if (!jumpBackCamera) {
-      const cam = getCamera?.();
-      if (cam && cam.pan) {
-        jumpBackCamera = {
-          pan: { x: finiteOr(cam.pan.x, 0), y: finiteOr(cam.pan.y, 0) },
-          zoom: finiteOr(cam.zoom, 1),
-        };
-      }
-    }
 
     const rawCards = listCanvasCards?.() || [];
     const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
@@ -297,6 +290,18 @@ export function createVisualBriefHost({
         applyRing(card);
         return true;
       }
+      if (typeof beforeSpotlightCard === 'function') {
+        try { beforeSpotlightCard(card); } catch {}
+      }
+      if (!jumpBackCamera) {
+        const cam = getCamera?.();
+        if (cam && cam.pan) {
+          jumpBackCamera = {
+            pan: { x: finiteOr(cam.pan.x, 0), y: finiteOr(cam.pan.y, 0) },
+            zoom: finiteOr(cam.zoom, 1),
+          };
+        }
+      }
       try { focusCard?.(card); } catch {}
       applyRing(card);
       const rect = matched.geometry || getCardGeometry?.(card);
@@ -309,6 +314,18 @@ export function createVisualBriefHost({
     }
 
     if (target.canvasRect && typeof setCamera === 'function') {
+      if (typeof beforeSpotlightCard === 'function') {
+        try { beforeSpotlightCard(null); } catch {}
+      }
+      if (!jumpBackCamera) {
+        const cam = getCamera?.();
+        if (cam && cam.pan) {
+          jumpBackCamera = {
+            pan: { x: finiteOr(cam.pan.x, 0), y: finiteOr(cam.pan.y, 0) },
+            zoom: finiteOr(cam.zoom, 1),
+          };
+        }
+      }
       clearRing();
       const currentCam = getCamera?.() || { zoom: 1 };
       const nextCam = computeSpotlightCameraTarget(target.canvasRect, getSafeViewport?.(), { zoom: currentCam.zoom });
@@ -451,6 +468,33 @@ export function createVisualBriefHost({
 
     const mounted = mountInHost(desiredMode, normalized);
     return { ok: mounted, brief: normalized, hostMode };
+  }
+
+  function presentLocal(markdownOrBrief, options = {}) {
+    if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
+    if (typeof markdownOrBrief === 'string') {
+      const text = markdownOrBrief.trim();
+      if (!text) return { ok: false, reason: 'empty' };
+      const built = markdownToVisualBrief(text, {
+        id: options.id,
+        title: options.title,
+        subtitle: options.subtitle,
+        source: options.source || { agent: 'egdesk', label: 'EG-Desk Chat' },
+        displayMode: options.displayMode || 'side-dock',
+        layout: options.layout || 'story',
+      });
+      if (!built?.ok || !built.brief) {
+        return { ok: false, errors: built?.errors || ['Markdown conversion failed'] };
+      }
+      return present(built.brief, { hostMode: options.hostMode || built.brief.displayMode, replaceActive: true });
+    }
+    if (markdownOrBrief && typeof markdownOrBrief === 'object') {
+      if (typeof markdownOrBrief.markdown === 'string') {
+        return presentLocal(markdownOrBrief.markdown, { ...markdownOrBrief, ...options });
+      }
+      return present(markdownOrBrief, { hostMode: options.hostMode || 'side-dock', replaceActive: true });
+    }
+    return { ok: false, reason: 'invalid' };
   }
 
   function pinToSideDock(briefArg = null) {
@@ -604,6 +648,7 @@ export function createVisualBriefHost({
 
   return {
     present,
+    presentLocal,
     dismiss,
     pinToSideDock,
     unpinToCanvas,

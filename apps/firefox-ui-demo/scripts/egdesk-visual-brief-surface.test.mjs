@@ -488,4 +488,72 @@ test('surface wiring contracts: distinct pin icon (#159), SSE brief hooks, zero 
   );
   assert.match(chatPinBlock, /deskIcon\('pin'\)/, 'Chat Side-Dock pin button must use distinct pin icon');
   assert.doesNotMatch(chatPinBlock, /deskIcon\('sidepanel'\)/, 'Chat Side-Dock pin button must not duplicate sidepanel icon');
+
+  // Phase 3 (#176): Chat assistant ⋯ menu exposes '브리프로 보기' -> state.visualBrief.presentLocal
+  assert.match(surfaceSrc, /testid: 'chat-message-visual-brief'/);
+  assert.match(surfaceSrc, /state\.visualBrief\.presentLocal\(/);
+  assert.match(surfaceSrc, /beforeSpotlightCard:/);
+});
+
+test('VisualBriefHost presentLocal converts Chat Markdown offline and invokes beforeSpotlightCard for Canvas targets only', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const ontoCard = el('div', { id: 'card-onto-p3', class: 'egd-canvas-card', data: { deskWindowKind: 'ontology' } });
+  const ontoIdent = el('div', { class: 'egd-desk-window-identity' }, '기억 지도');
+  ontoCard.appendChild(ontoIdent);
+  canvasLayer.appendChild(ontoCard);
+
+  const chatCard = el('div', { id: 'card-chat-p3', class: 'egd-canvas-card egd-chat-card', data: { deskWindowKind: 'chat' } });
+  chatCard._windowTitle = '대화';
+  canvasLayer.appendChild(chatCard);
+  dock.pinCard(chatCard);
+
+  const beforeSpotlightCalls = [];
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    listCanvasCards: () => [ontoCard, chatCard],
+    getCardGeometry: () => ({ x: 500, y: 120, width: 640, height: 480 }),
+    beforeSpotlightCard: (card) => beforeSpotlightCalls.push(card?.id || null),
+    ringDurationMs: 0,
+  });
+
+  const md = [
+    '# EG-Desk Phase 3 요약',
+    '',
+    '입력 -> 브릿지 -> 사이드 패널',
+    '',
+    '- [x] 사이드 패널 빈 상태 빠른 고정',
+    '- [x] 채팅 답변 브리프 변환',
+    '',
+    '> [!TIP] 로컬 마크다운도 오프라인으로 즉시 렌더링됩니다.',
+  ].join('\n');
+
+  const res = host.presentLocal(md, { title: 'Phase 3 요약' });
+  assert.equal(res.ok, true);
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  const rendered = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+  assert.ok(rendered);
+  assert.ok(rendered.textContent.includes('Phase 3 요약'));
+  assert.ok(rendered.textContent.includes('사이드 패널 빈 상태 빠른 고정'));
+
+  // Spotlighting pinned Chat card does NOT call beforeSpotlightCard (keeps Focus Mode intact!)
+  assert.equal(host.spotlight({ label: '채팅', cardId: 'card-chat-p3' }), true);
+  assert.deepEqual(beforeSpotlightCalls, []);
+
+  // Spotlighting Canvas Ontology card by titleMatch DOES invoke beforeSpotlightCard so Focus Mode transitions cleanly
+  assert.equal(host.spotlight({ label: '기억 지도', titleMatch: '기억 지도' }), true);
+  assert.deepEqual(beforeSpotlightCalls, ['card-onto-p3']);
+
+  host.dispose();
+  dock.dispose();
 });

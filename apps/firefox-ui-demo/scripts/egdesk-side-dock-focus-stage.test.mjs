@@ -348,6 +348,66 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /if \(typeof focusStageCleanup === 'function'\) focusStageCleanup\(fullscreenCard, fullscreen\);/);
   assert.match(surfaceSource, /try \{ if \(typeof sideDockInstance !== 'undefined' && sideDockInstance\?\.isPinned\?\.\(card\)\) sideDockInstance\.removeTab\(card, \{ restoreCard: false \}\); \} catch \{\}/);
   assert.match(surfaceSource, /id: 'egd-side-dock-toggle'/);
+  assert.match(surfaceSource, /egd-side-dock-count-badge/);
+  assert.match(surfaceSource, /syncSideDockEmptyEscapeLayer/);
   assert.match(surfaceSource, /id: 'egd-focus-side-dock-toggle'/);
   assert.match(surfaceSource, /data: \{ testid: 'window-pin-side-dock', noWindowDrag: 'true' \}/);
+  assert.match(surfaceSource, /if \(typeof transitionFocusForTargetCard === 'function' && transitionFocusForTargetCard\(card\)\) return;/);
+});
+
+test('EGDeskSideDock actionable empty state (#egd-side-dock-empty) opens, triggers quick-pin actions, and closes cleanly', () => {
+  const { win, doc, el, canvas } = miniDOM();
+  const clicked = [];
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    quickActions: [
+      { id: 'chat', label: '채팅 고정', icon: 'chat', run: () => clicked.push('chat') },
+      { id: 'memo', label: '메모 고정', icon: 'note', run: () => clicked.push('memo') },
+      { id: 'ontology', label: '기억 지도 고정', icon: 'ontology', run: () => clicked.push('ontology') },
+      { id: 'brief', label: '최신 브리프 보기', icon: 'brief', run: () => clicked.push('brief') },
+    ],
+  });
+
+  assert.equal(dock.isVisible(), false);
+  assert.equal(dock.isEmptyOpen(), false);
+  assert.equal(dock.tabCount(), 0);
+
+  // Open empty quick-pin panel
+  assert.equal(dock.openEmpty(), true);
+  assert.equal(dock.isVisible(), true);
+  assert.equal(dock.isEmptyOpen(), true);
+  assert.equal(dock.reservedWidth(), SideDock.SIDE_DOCK_DEFAULT_WIDTH);
+  const emptyBox = doc.getElementById('egd-side-dock-empty');
+  assert.ok(emptyBox && emptyBox.hidden === false);
+  const quickBtns = emptyBox.querySelectorAll('.egd-side-dock-quick-btn');
+  assert.equal(quickBtns.length, 4);
+  quickBtns[0].dispatch('click');
+  quickBtns[3].dispatch('click');
+  assert.deepEqual(clicked, ['chat', 'brief']);
+
+  // Pinning a card automatically exits empty state and updates tabCount
+  const card = el('div', { id: 'egd-memo-q1', class: 'egd-canvas-card egd-memo-card' });
+  Object.assign(card.style, { left: '10px', top: '20px', width: '320px', height: '260px', zIndex: '10' });
+  canvas.appendChild(card);
+  dock.pinCard(card, { label: '메모', kind: 'memo' });
+  assert.equal(dock.isEmptyOpen(), false);
+  assert.equal(dock.tabCount(), 1);
+  assert.equal(emptyBox.hidden, true);
+
+  // Unpinning returns to closed state; re-opening empty & closing via collapseBtn hides cleanly
+  dock.unpinCard(card);
+  assert.equal(dock.tabCount(), 0);
+  assert.equal(dock.isVisible(), false);
+  dock.toggleCollapsed();
+  assert.equal(dock.isEmptyOpen(), true);
+  assert.equal(dock.isVisible(), true);
+  const collapseBtn = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-collapse"]');
+  collapseBtn.dispatch('click');
+  assert.equal(dock.isEmptyOpen(), false);
+  assert.equal(dock.isVisible(), false);
+  assert.equal(dock.reservedWidth(), 0);
+
+  dock.dispose();
 });
