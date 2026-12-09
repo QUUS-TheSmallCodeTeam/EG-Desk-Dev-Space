@@ -38228,8 +38228,9 @@
     fullscreen.split = null;
     const primaryCard = document.getElementById(fullscreen.cardId);
     const secondCard = document.getElementById(split.cardId);
+    const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
     if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
-      FocusStage.syncFocusSplitActivePane(primaryCard, secondCard, null);
+      FocusStage.syncFocusSplitActivePane(primaryCard, secondCard, null, sideDockPanel);
     }
     if (secondCard) {
       secondCard.classList.remove(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
@@ -38295,6 +38296,27 @@
   function setFocusSplitActivePane(pane, { focus = false } = {}) {
     const fullscreen = state.cardFullscreen;
     const split = fullscreen?.split;
+    const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
+    if (pane === 'side-dock') {
+      if (!fullscreen || fullscreen.mode !== 'focus') return false;
+      if (!sideDockInstance?.isVisible?.() || !sideDockPanel) return false;
+      const primaryCard = document.getElementById(fullscreen.cardId);
+      const secondCard = split?.cardId ? document.getElementById(split.cardId) : null;
+      if (split) split.activePane = 'side-dock';
+      if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
+        FocusStage.syncFocusSplitActivePane(primaryCard, secondCard, 'side-dock', sideDockPanel);
+      }
+      if (focus && typeof FocusStage !== 'undefined' && typeof FocusStage.focusBestElementInCard === 'function') {
+        const activeEntry = sideDockInstance.activeEntry?.();
+        const activeCard = activeEntry?.id ? document.getElementById(activeEntry.id) : null;
+        const stage = sideDockPanel.querySelector?.('[data-testid="side-dock-stage"]') || sideDockPanel;
+        const visibleChild = activeCard?.isConnected && !activeCard.hidden
+          ? activeCard
+          : (Array.from(stage.children || []).find(ch => ch && !ch.hidden) || sideDockPanel);
+        FocusStage.focusBestElementInCard(visibleChild);
+      }
+      return true;
+    }
     if (!fullscreen || !split?.cardId) return false;
     const resolved = pane === 'secondary' ? 'secondary' : 'primary';
     const primaryCard = document.getElementById(fullscreen.cardId);
@@ -38302,7 +38324,7 @@
     if (!primaryCard || !secondCard) return false;
     split.activePane = resolved;
     if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
-      FocusStage.syncFocusSplitActivePane(primaryCard, secondCard, resolved);
+      FocusStage.syncFocusSplitActivePane(primaryCard, secondCard, resolved, sideDockPanel);
     }
     const targetCard = resolved === 'secondary' ? secondCard : primaryCard;
     setActiveEntity(targetCard);
@@ -38769,7 +38791,10 @@
       if (!split?.cardId || !ev?.target) return;
       const primaryCard = document.getElementById(fullscreen.cardId);
       const secondCard = document.getElementById(split.cardId);
-      if (secondCard && typeof secondCard.contains === 'function' && secondCard.contains(ev.target)) {
+      const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
+      if (sideDockPanel && sideDockInstance?.isVisible?.() && typeof sideDockPanel.contains === 'function' && sideDockPanel.contains(ev.target)) {
+        if (split.activePane !== 'side-dock') setFocusSplitActivePane('side-dock');
+      } else if (secondCard && typeof secondCard.contains === 'function' && secondCard.contains(ev.target)) {
         if (split.activePane !== 'secondary') setFocusSplitActivePane('secondary');
       } else if (primaryCard && typeof primaryCard.contains === 'function' && primaryCard.contains(ev.target)) {
         if (split.activePane !== 'primary') setFocusSplitActivePane('primary');
@@ -38779,13 +38804,14 @@
     window.addEventListener?.('pointerdown', syncSplitPaneFromEventTarget, true);
     window.addEventListener?.('keydown', (ev) => {
       if (ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return;
-      if (state.cardFullscreen?.split?.cardId && typeof FocusStage !== 'undefined' && typeof FocusStage.focusSplitPaneKeyTarget === 'function') {
+      if (state.cardFullscreen?.mode === 'focus' && typeof FocusStage !== 'undefined' && typeof FocusStage.focusSplitPaneKeyTarget === 'function') {
         const paneTarget = FocusStage.focusSplitPaneKeyTarget(ev);
-        if (paneTarget) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          setFocusSplitActivePane(paneTarget, { focus: true });
-          return;
+        if (paneTarget && (paneTarget === 'side-dock' || state.cardFullscreen?.split?.cardId)) {
+          if (setFocusSplitActivePane(paneTarget, { focus: true })) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            return;
+          }
         }
       }
       const isMac = typeof servicesRef === 'function' ? servicesRef()?.appinfo?.OS === 'Darwin' : true;
@@ -38811,7 +38837,7 @@
         kind: 'popover',
         isOpen: () => visualBriefHostInstance?.hasCallout?.() === true,
         contains: (target) => !!target?.closest?.('.egd-vbrief-canvas-callout'),
-        dismiss: () => { visualBriefHostInstance?.clearCallout?.(); },
+        dismiss: () => { visualBriefHostInstance?.clearCallout?.({ endTour: true }); },
       });
     } else if (!open && visualBriefCalloutEscapeId) {
       try { escapeLayers.remove(visualBriefCalloutEscapeId); } catch {}
@@ -39151,7 +39177,8 @@
       secondCard.classList.add(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
       document.documentElement.classList.add(FocusStage.FOCUS_SPLIT_CLASS);
       if (typeof FocusStage.syncFocusSplitActivePane === 'function') {
-        FocusStage.syncFocusSplitActivePane(card, secondCard, split.activePane || 'primary');
+        const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
+        FocusStage.syncFocusSplitActivePane(card, secondCard, split.activePane || 'primary', sideDockPanel);
       }
       split._lastDividerRect = splitFrames.divider;
       split._lastSafeRect = safe;
@@ -39164,7 +39191,8 @@
       card.style.height = `${frame.height}px`;
       document.documentElement.classList.remove(FocusStage.FOCUS_SPLIT_CLASS);
       if (typeof FocusStage.syncFocusSplitActivePane === 'function') {
-        FocusStage.syncFocusSplitActivePane(card, null, null);
+        const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
+        FocusStage.syncFocusSplitActivePane(card, null, null, sideDockPanel);
       }
       document.documentElement.style?.setProperty?.('--egd-focus-width', `${frame.width}px`);
       document.documentElement.style?.setProperty?.('--egd-focus-height', `${frame.height}px`);
@@ -39206,7 +39234,8 @@
       if ('_savedMaxHeight' in fullscreen) card.style.maxHeight = fullscreen._savedMaxHeight;
     }
     if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
-      FocusStage.syncFocusSplitActivePane(card, null, null);
+      const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
+      FocusStage.syncFocusSplitActivePane(card, null, null, sideDockPanel);
     }
     card?.classList?.remove?.(FocusStage.FOCUS_FRAMED_CLASS);
     document.documentElement?.classList?.remove?.(FocusStage.FOCUS_STAGE_CLASS);
@@ -39530,6 +39559,13 @@
     return true;
   }
 
+  function toggleCardFocusView(card) {
+    if (!card || !card.isConnected) return false;
+    if (isCardFocusView(card)) return exitCardFullscreen(card);
+    if (state.cardFullscreen?.split?.cardId === card.id) return exitCardFullscreen();
+    return enterCardFocusView(card);
+  }
+
   // 상단 바의 '○○ · 크게 보는 중' 표시(누르면 원래 크기)와 그 옆 [집중 보기].
   // Board 목록 버튼 안에 넣으면 버튼 속 버튼이 되므로 그 옆에 따로 둔다.
   function ensureCardPresentationBadge() {
@@ -39797,10 +39833,16 @@
   function installCardHeaderFullscreenToggle(card, header) {
     header.addEventListener('dblclick', (ev) => {
       if (ev.button !== 0) return;
-      if (ev.target.closest('input, button, .egd-card-dot')) return;
+      if (typeof FocusStage !== 'undefined' && typeof FocusStage.isFocusTitlebarDblClickEligible === 'function') {
+        if (!FocusStage.isFocusTitlebarDblClickEligible(ev.target, card)) return;
+      } else if (ev.target.closest('input, button, .egd-card-dot')) {
+        return;
+      }
+      if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(card)) return;
       focusCanvasCard(card);
       // A folded window opens again from its title row; it is not maximized from there.
       if (card._deskWindowShell?.isCollapsed?.()) card._deskWindowShell.setCollapsed(false);
+      else if (typeof toggleCardFocusView === 'function') toggleCardFocusView(card);
       else toggleCardFullscreen(card);
       ev.preventDefault();
       ev.stopPropagation();

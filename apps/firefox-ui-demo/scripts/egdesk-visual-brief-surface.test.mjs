@@ -993,3 +993,108 @@ test('VisualBriefHost Phase 10: on-site guided callout badge mounts on spotlight
   assert.equal(ontoCard.querySelector('[data-testid="vbrief-canvas-callout"]'), null);
   dock.dispose();
 });
+
+test('VisualBriefHost Phase 13: listens to egdesk-brief-tour-step / egdesk-brief-tour-end and syncs callout + endCanvasTour', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const ontoCard = el('div', { id: 'card-onto-p13', class: 'egd-canvas-card', data: { deskWindowKind: 'ontology' } });
+  ontoCard._windowTitle = '기억 지도';
+  canvasLayer.appendChild(ontoCard);
+
+  let nextCalled = 0;
+  let endTourCalls = 0;
+  const mockViewEl = el('section', { class: 'egd-vbrief', data: { testid: 'egd-visual-brief' } });
+  const mockRenderer = {
+    createVisualBriefView: ({ brief }) => ({
+      element: mockViewEl,
+      getBrief: () => brief,
+      getHostMode: () => 'side-dock',
+      setHostMode() {},
+      updateBrief: (b) => ({ ok: true, brief: b }),
+      endCanvasTour: () => { endTourCalls += 1; },
+      destroy() {},
+    }),
+  };
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    listCanvasCards: () => [ontoCard],
+    getCardGeometry: () => ({ x: 180, y: 90, width: 640, height: 480 }),
+    renderer: mockRenderer,
+    ringDurationMs: 0,
+  });
+
+  host.present(sampleBrief({ id: 'brief-p13-tour' }));
+
+  // 1. Dispatch egdesk-brief-tour-step on view.element -> spotlights card & mounts floating callout
+  mockViewEl.dispatchEvent({
+    type: 'egdesk-brief-tour-step',
+    detail: {
+      briefId: 'brief-p13-tour',
+      cardRef: { cardId: 'card-onto-p13' },
+      title: '기억 지도',
+      note: '1단계: 연결된 주제를 먼저 확인합니다.',
+      stepIndex: 0,
+      totalSteps: 3,
+      nextStep: () => { nextCalled += 1; },
+      prevStep: null,
+    },
+  });
+  assert.equal(ontoCard.classList.contains(VISUAL_BRIEF_RING_CLASS), true);
+  assert.equal(host.hasCallout(), true);
+  const callout = ontoCard.querySelector('[data-testid="vbrief-canvas-callout"]');
+  assert.ok(callout);
+  assert.equal(callout.querySelector('[data-testid="vbrief-callout-step"]').textContent, '1/3');
+  assert.ok(callout.textContent.includes('1단계: 연결된 주제를 먼저 확인합니다.'));
+
+  // Clicking "다음 →" advances tour without calling endCanvasTour
+  callout.querySelector('[data-testid="vbrief-callout-next"]').click();
+  assert.equal(nextCalled, 1);
+  assert.equal(endTourCalls, 0);
+
+  // 2. Re-enter step 2 and close via "×" -> syncs view.endCanvasTour({ silent: true })
+  mockViewEl.dispatchEvent({
+    type: 'egdesk-brief-tour-step',
+    detail: {
+      briefId: 'brief-p13-tour',
+      cardRef: { cardId: 'card-onto-p13' },
+      title: '기억 지도',
+      note: '2단계: 출처 확인',
+      stepIndex: 1,
+      totalSteps: 3,
+    },
+  });
+  assert.equal(host.hasCallout(), true);
+  ontoCard.querySelector('[data-testid="vbrief-callout-close"]').click();
+  assert.equal(host.hasCallout(), false);
+  assert.equal(endTourCalls, 1);
+
+  // 3. egdesk-brief-tour-end clears both callout and spotlight ring
+  mockViewEl.dispatchEvent({
+    type: 'egdesk-brief-tour-step',
+    detail: {
+      briefId: 'brief-p13-tour',
+      cardRef: { cardId: 'card-onto-p13' },
+      title: '기억 지도',
+      note: '3단계: 마무리',
+      stepIndex: 2,
+      totalSteps: 3,
+    },
+  });
+  assert.equal(host.hasCallout(), true);
+  mockViewEl.dispatchEvent({ type: 'egdesk-brief-tour-end', detail: { briefId: 'brief-p13-tour' } });
+  assert.equal(host.hasCallout(), false);
+  assert.equal(ontoCard.classList.contains(VISUAL_BRIEF_RING_CLASS), false);
+
+  host.dispose();
+  dock.dispose();
+});

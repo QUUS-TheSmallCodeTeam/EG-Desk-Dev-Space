@@ -119,21 +119,51 @@ export function computeCrispFocusSplitFrames(worldOrigin, safeRect, ratio = FOCU
 }
 
 /**
- * IME-safe and macOS Option-key-safe keyboard shortcut resolver for 2-Pane Focus Split.
- * Returns 'primary' for Alt+1, 'secondary' for Alt+2, or null otherwise.
+ * Pure predicate deciding whether a titlebar double-click should toggle 1.0x Focus Mode.
+ * Ignores buttons, inputs, traffic lights, rename inputs, resize hits, Side-Dock pinned cards,
+ * and board regions / joint-managed shells.
+ */
+export function isFocusTitlebarDblClickEligible(target, card) {
+  if (!target || !card || card.isConnected === false) return false;
+  if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') return false;
+  if (card.classList?.contains?.('egd-board-region') || card.dataset?.jointManaged === 'true') return false;
+  const blockedSelector = [
+    'input',
+    'textarea',
+    'select',
+    'button',
+    'a',
+    '[contenteditable="true"]',
+    '[role="button"]',
+    '[role="menuitem"]',
+    '[data-no-window-drag="true"]',
+    '.egd-card-dot',
+    '.egd-card-dots-shell',
+    '.egd-card-resize-hit',
+    '.egd-desk-window-title-input',
+    '.egd-board-rename-input',
+  ].join(', ');
+  if (typeof target.closest === 'function' && target.closest(blockedSelector)) return false;
+  return true;
+}
+
+/**
+ * IME-safe and macOS Option-key-safe keyboard shortcut resolver for Focus Split + Side-Dock workbench.
+ * Returns 'primary' for Alt+1, 'secondary' for Alt+2, 'side-dock' for Alt+3, or null otherwise.
  */
 export function focusSplitPaneKeyTarget(ev) {
   if (!ev || ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return null;
   if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return null;
   if (ev.code === 'Digit1' || ev.key === '1') return 'primary';
   if (ev.code === 'Digit2' || ev.key === '2') return 'secondary';
+  if (ev.code === 'Digit3' || ev.key === '3') return 'side-dock';
   return null;
 }
 
 /**
- * Syncs `data-focus-pane-active="true"` on the active Focus Split pane card.
+ * Syncs `data-focus-pane-active="true"` on the active Focus Split pane or Side-Dock panel.
  */
-export function syncFocusSplitActivePane(primaryCard, secondaryCard, activePane = null) {
+export function syncFocusSplitActivePane(primaryCard, secondaryCard, activePane = null, sideDockPanel = null) {
   const apply = (node, active) => {
     if (!node) return;
     if (active) {
@@ -146,6 +176,7 @@ export function syncFocusSplitActivePane(primaryCard, secondaryCard, activePane 
   };
   apply(primaryCard, activePane === 'primary');
   apply(secondaryCard, activePane === 'secondary');
+  if (sideDockPanel) apply(sideDockPanel, activePane === 'side-dock');
 }
 
 /**

@@ -409,6 +409,9 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /syncVisualBriefCalloutEscapeLayer/);
   assert.match(surfaceSource, /focusSplit\?\.swapBtnEl/);
   assert.match(surfaceSource, /id: 'egd-focus-capsule'/);
+  assert.match(surfaceSource, /function toggleCardFocusView\(/);
+  assert.match(surfaceSource, /isFocusTitlebarDblClickEligible/);
+  assert.match(surfaceSource, /pane === 'side-dock'/);
   assert.match(surfaceSource, /onFocusSplit:/);
   assert.doesNotMatch(surfaceSource, /egd-focus-split-toggle[\s\S]{0,120}innerHTML/);
 });
@@ -1009,4 +1012,64 @@ test('Phase 11 Studio Craft: unified #egd-focus-capsule clears child inline righ
   switcher.dispose();
   split.dispose();
   dock.dispose();
+});
+
+test('Phase 13: isFocusTitlebarDblClickEligible and Alt+1/Alt+2/Alt+3 Side-Dock workbench routing', () => {
+  const { canvas, el } = miniDOM();
+  const card = el('div', { id: 'card-p13-1', class: 'egd-canvas-card' });
+  const header = el('div', { class: 'egd-card-header' });
+  const titleSpan = el('span', { class: 'egd-desk-window-title' }, '문서');
+  const closeBtn = el('button', { class: 'egd-card-dot' });
+  const renameInput = el('input', { class: 'egd-desk-window-title-input' });
+  const noDragEl = el('span', { data: { noWindowDrag: 'true' } });
+  header.appendChild(titleSpan);
+  header.appendChild(closeBtn);
+  header.appendChild(renameInput);
+  header.appendChild(noDragEl);
+  card.appendChild(header);
+  canvas.appendChild(card);
+
+  // Add simple closest() helper to mock nodes for predicate test
+  const attachClosest = (node, blocked) => {
+    node.closest = () => (blocked ? node : null);
+  };
+  attachClosest(header, false);
+  attachClosest(titleSpan, false);
+  attachClosest(closeBtn, true);
+  attachClosest(renameInput, true);
+  attachClosest(noDragEl, true);
+
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(header, card), true);
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(titleSpan, card), true);
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(closeBtn, card), false);
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(renameInput, card), false);
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(noDragEl, card), false);
+
+  // Pinned Side-Dock card and Board Region are never eligible
+  card.classList.add('egd-side-dock-card');
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(header, card), false);
+  card.classList.remove('egd-side-dock-card');
+  card.dataset.sideDockPinned = 'true';
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(header, card), false);
+  delete card.dataset.sideDockPinned;
+  card.classList.add('egd-board-region');
+  assert.equal(FocusStage.isFocusTitlebarDblClickEligible(header, card), false);
+
+  // Alt+3 (including macOS Option+3 '£' via Digit3) routes cleanly to 'side-dock'
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, code: 'Digit3', key: '£' }), 'side-dock');
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, key: '3' }), 'side-dock');
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, isComposing: true, code: 'Digit3' }), null);
+
+  // syncFocusSplitActivePane tracks primary / secondary / side-dock cleanly
+  const primary = el('div', { id: 'p13-p' });
+  const secondary = el('div', { id: 'p13-s' });
+  const sideDockPanel = el('aside', { id: 'egd-side-dock' });
+  FocusStage.syncFocusSplitActivePane(primary, secondary, 'side-dock', sideDockPanel);
+  assert.equal(primary.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+  assert.equal(secondary.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+  assert.equal(sideDockPanel.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), 'true');
+
+  FocusStage.syncFocusSplitActivePane(primary, secondary, 'primary', sideDockPanel);
+  assert.equal(primary.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), 'true');
+  assert.equal(sideDockPanel.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
 });

@@ -256,17 +256,33 @@ export function createVisualBriefHost({
   let ringTimer = 0;
   let calloutEl = null;
   let calloutCard = null;
+  let tourActive = false;
+  let tourEndCallback = null;
+  let boundTourViewEl = null;
   let lastSyncedSeq = -1;
   let switchingHost = false;
   let disposed = false;
 
-  const clearCallout = () => {
+  const endActiveTour = ({ silent = true } = {}) => {
+    if (!tourActive && !tourEndCallback) return;
+    const cb = tourEndCallback;
+    tourActive = false;
+    tourEndCallback = null;
+    if (typeof view?.endCanvasTour === 'function') {
+      try { view.endCanvasTour({ silent }); } catch {}
+    } else if (!silent && typeof cb === 'function') {
+      try { cb(); } catch {}
+    }
+  };
+
+  const clearCallout = ({ endTour = false } = {}) => {
     const had = Boolean(calloutEl);
     if (calloutEl) {
       try { calloutEl.remove?.(); } catch {}
       calloutEl = null;
     }
     calloutCard = null;
+    if (endTour) endActiveTour({ silent: true });
     if (had && typeof onCalloutEscapeLayerSync === 'function') {
       try { onCalloutEscapeLayerSync(false); } catch {}
     }
@@ -332,7 +348,7 @@ export function createVisualBriefHost({
     closeBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
-      clearCallout();
+      clearCallout({ endTour: true });
     });
     badge.appendChild(closeBtn);
 
@@ -394,7 +410,50 @@ export function createVisualBriefHost({
     }
   };
 
+  const onBriefTourStep = (ev) => {
+    if (disposed || !enabled) return;
+    const detail = ev?.detail;
+    if (!detail || typeof detail !== 'object') return;
+    const target = detail.cardRef || detail.target || null;
+    if (!target || typeof target !== 'object') return;
+    tourActive = true;
+    tourEndCallback = typeof detail.endTour === 'function' ? detail.endTour : null;
+    handleSpotlight(target, {
+      callout: detail.callout || detail.note || detail.title || '',
+      stepIndex: detail.stepIndex,
+      totalSteps: detail.totalSteps,
+      nextStep: typeof detail.nextStep === 'function' ? detail.nextStep : null,
+      prevStep: typeof detail.prevStep === 'function' ? detail.prevStep : null,
+    });
+  };
+
+  const onBriefTourEnd = () => {
+    tourActive = false;
+    tourEndCallback = null;
+    clearCallout();
+    clearRing();
+  };
+
+  const unbindTourListeners = () => {
+    if (!boundTourViewEl) return;
+    try { boundTourViewEl.removeEventListener?.('egdesk-brief-tour-step', onBriefTourStep); } catch {}
+    try { boundTourViewEl.removeEventListener?.('egdesk-brief-tour-end', onBriefTourEnd); } catch {}
+    boundTourViewEl = null;
+  };
+
+  const bindTourListeners = (node) => {
+    if (boundTourViewEl === node) return;
+    unbindTourListeners();
+    if (!node || typeof node.addEventListener !== 'function') return;
+    node.addEventListener('egdesk-brief-tour-step', onBriefTourStep);
+    node.addEventListener('egdesk-brief-tour-end', onBriefTourEnd);
+    boundTourViewEl = node;
+  };
+
   const clearActivePresentation = () => {
+    unbindTourListeners();
+    tourActive = false;
+    tourEndCallback = null;
     clearRing();
     clearCallout();
     jumpBackCamera = null;
@@ -515,6 +574,7 @@ export function createVisualBriefHost({
         onAction: (action, ctx) => triggerAction(action, ctx),
         onChecklistChange: (...args) => { void handleChecklistChange(...args); },
       });
+      if (view?.element) bindTourListeners(view.element);
       return { ok: true, brief: view.getBrief?.() || brief };
     } catch (error) {
       return { ok: false, errors: [String(error?.message || error)] };
