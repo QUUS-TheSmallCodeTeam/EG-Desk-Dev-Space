@@ -1019,11 +1019,27 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           col.appendChild(ul);
         }
         if (side.code?.content) {
-          col.appendChild(
+          const cmpCodeCard = createEl(doc, 'div', { className: 'egd-vbrief-code-card', data: { kind: side.code.kind || 'snippet' } });
+          const cmpMeta = [side.code.filename, side.code.language].filter(Boolean).join(' · ') || 'code';
+          const cmpCopyBtn = createEl(doc, 'button', {
+            className: 'egd-vbrief-code-copy',
+            attrs: { type: 'button', 'aria-label': '코드 복사' },
+            data: { testid: 'vbrief-code-copy' },
+            text: '복사',
+          });
+          cmpCopyBtn.addEventListener('click', () => {
+            if (typeof onCopyCode === 'function') onCopyCode(side.code.content, cmpCopyBtn);
+          });
+          cmpCodeCard.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
+            createEl(doc, 'span', { className: 'egd-vbrief-code-meta', text: cmpMeta }),
+            cmpCopyBtn,
+          ]));
+          cmpCodeCard.appendChild(
             createEl(doc, 'pre', { className: 'egd-vbrief-compare-code' }, [
               createEl(doc, 'code', { text: side.code.content }),
             ])
           );
+          col.appendChild(cmpCodeCard);
         }
         return col;
       };
@@ -1420,6 +1436,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           const copyBtn = createEl(doc, 'button', {
             className: 'egd-vbrief-code-copy',
             attrs: { type: 'button', 'aria-label': '코드 복사' },
+            data: { testid: 'vbrief-code-copy' },
             text: '복사',
           });
           copyBtn.addEventListener('click', () => {
@@ -1938,19 +1955,49 @@ export function createVisualBriefView({
     }
   });
 
-  function copyCode(text, btn) {
+  let srLiveEl = null;
+
+  function announceStatus(message) {
+    if (!srLiveEl) return;
+    srLiveEl.textContent = String(message || '');
+  }
+
+  function writeClipboardWithFallback(text, onDone) {
     const nav = win?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
-    const done = () => {
-      if (!btn) return;
-      btn.textContent = '복사됨';
-      const setT = win?.setTimeout || setTimeout;
-      setT(() => { btn.textContent = '복사'; }, 1400);
+    const tryExecFallback = () => {
+      try {
+        if (doc.body && typeof doc.body.appendChild === 'function' && typeof doc.execCommand === 'function') {
+          const ta = doc.createElement('textarea');
+          ta.value = String(text || '');
+          ta.setAttribute('readonly', 'true');
+          doc.body.appendChild(ta);
+          ta.select?.();
+          doc.execCommand('copy');
+          ta.remove?.();
+        }
+      } catch {}
+      onDone();
     };
     if (nav?.clipboard?.writeText) {
-      Promise.resolve(nav.clipboard.writeText(text)).then(done).catch(() => {});
+      Promise.resolve(nav.clipboard.writeText(text)).then(onDone, tryExecFallback);
     } else {
-      done();
+      tryExecFallback();
     }
+  }
+
+  function copyCode(text, btn) {
+    const done = () => {
+      announceStatus('코드를 복사했습니다.');
+      if (!btn) return;
+      btn.textContent = '복사됨 ✓';
+      btn.dataset.copied = 'true';
+      const setT = win?.setTimeout || setTimeout;
+      setT(() => {
+        btn.textContent = '복사';
+        delete btn.dataset.copied;
+      }, 1400);
+    };
+    writeClipboardWithFallback(text, done);
   }
 
   function triggerSpotlight(target, step = null) {
@@ -2232,8 +2279,8 @@ export function createVisualBriefView({
     });
     copyMdBtn.addEventListener('click', () => {
       const md = briefToMarkdown(currentBrief);
-      const nav = win?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
       const done = () => {
+        announceStatus('마크다운을 복사했습니다.');
         copyMdBtn.textContent = '복사했습니다';
         copyMdBtn.dataset.copied = 'true';
         const setT = win?.setTimeout || setTimeout;
@@ -2242,11 +2289,7 @@ export function createVisualBriefView({
           delete copyMdBtn.dataset.copied;
         }, 1400);
       };
-      if (nav?.clipboard?.writeText) {
-        Promise.resolve(nav.clipboard.writeText(md)).then(done).catch(() => {});
-      } else {
-        done();
-      }
+      writeClipboardWithFallback(md, done);
     });
     moreMenu.appendChild(copyMdBtn);
 
@@ -2266,28 +2309,51 @@ export function createVisualBriefView({
     });
     moreMenu.appendChild(layoutBtn);
 
-    // Secondary item 5: Optional history switcher when multiple briefs exist
-    if (currentHistory.length > 1 && typeof onSelectBrief === 'function') {
-      const select = createEl(doc, 'select', {
-        className: 'egd-vbrief-history-select',
-        attrs: { 'aria-label': '브리프 목록 전환' },
-        data: { testid: 'vbrief-history-select' },
+    // Secondary item 5: Calm Session Brief History Switcher inside overflow menu (>= 2 briefs)
+    if (currentHistory.length >= 2) {
+      const histList = createEl(doc, 'div', {
+        className: 'egd-vbrief-history-list',
+        attrs: { role: 'group', 'aria-label': '최근 브리프' },
       });
-      for (const item of currentHistory) {
-        const opt = createEl(doc, 'option', {
-          attrs: { value: item.id, ...(item.id === currentBrief.id ? { selected: true } : {}) },
-          text: item.title,
+      for (const item of currentHistory.slice(0, 8)) {
+        const isActive = item.id === currentBrief.id;
+        const itemTitle = String(item.title || item.id);
+        const histBtn = createEl(doc, 'button', {
+          className: 'egd-vbrief-more-item egd-vbrief-history-item',
+          attrs: {
+            type: 'button',
+            role: 'menuitemradio',
+            'aria-checked': isActive ? 'true' : 'false',
+            title: itemTitle,
+          },
+          data: {
+            testid: 'vbrief-history-item',
+            briefId: item.id,
+            active: isActive ? 'true' : 'false',
+          },
+        }, [
+          createEl(doc, 'span', {
+            className: 'egd-vbrief-history-dot',
+            attrs: { 'aria-hidden': 'true' },
+            text: isActive ? '●' : '○',
+          }),
+          createEl(doc, 'span', {
+            className: 'egd-vbrief-history-title',
+            text: itemTitle.length > 34 ? `${itemTitle.slice(0, 33)}…` : itemTitle,
+          }),
+        ]);
+        histBtn.addEventListener('click', () => {
+          setMoreOpen(false);
+          if (!item.id || item.id === currentBrief.id) return;
+          if (typeof onSelectBrief === 'function') onSelectBrief(item.id);
+          emitBriefCustomEvent('egdesk-brief-select', { briefId: item.id });
         });
-        select.appendChild(opt);
+        histList.appendChild(histBtn);
       }
-      select.addEventListener('change', () => {
-        setMoreOpen(false);
-        if (select.value && select.value !== currentBrief.id) onSelectBrief(select.value);
-      });
       moreMenu.appendChild(
-        createEl(doc, 'div', { className: 'egd-vbrief-more-section' }, [
-          createEl(doc, 'span', { className: 'egd-vbrief-more-label', text: '이전 브리프' }),
-          select,
+        createEl(doc, 'div', { className: 'egd-vbrief-more-section', data: { testid: 'vbrief-history-section' } }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-more-label', text: '최근 브리프' }),
+          histList,
         ])
       );
     }
@@ -2307,6 +2373,12 @@ export function createVisualBriefView({
       actions.appendChild(closeBtn);
     }
 
+    srLiveEl = createEl(doc, 'span', {
+      className: 'egd-vbrief-sr-live',
+      attrs: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
+      data: { testid: 'vbrief-sr-live' },
+    });
+    root.appendChild(srLiveEl);
     root.appendChild(createEl(doc, 'header', { className: 'egd-vbrief-header' }, [titleGroup, actions]));
 
     if (Array.isArray(currentBrief.tags) && currentBrief.tags.length) {

@@ -766,7 +766,8 @@ test('Phase 11 Studio Craft: calm overflow menu, compact Side-Dock TOC, airier S
   assert.ok(moreMenu.querySelector('[data-testid="vbrief-save-memo"]'))
   assert.ok(moreMenu.querySelector('[data-testid="vbrief-copy-md"]'))
   assert.ok(moreMenu.querySelector('[data-testid="vbrief-layout-toggle"]'))
-  assert.ok(moreMenu.querySelector('[data-testid="vbrief-history-select"]'))
+  assert.ok(moreMenu.querySelector('[data-testid="vbrief-history-section"]'))
+  assert.equal(moreMenu.querySelectorAll('[data-testid="vbrief-history-item"]').length, 2)
   assert.equal(view.element.querySelector('[data-testid="vbrief-dismiss"]').textContent, '×')
 
   // Open via click -> stays open on inside pointerdown -> closes on Escape (stopping propagation)
@@ -792,10 +793,19 @@ test('Phase 11 Studio Craft: calm overflow menu, compact Side-Dock TOC, airier S
   moreMenu.querySelector('[data-testid="vbrief-ask-chat"]').dispatch('click')
   assert.equal(asked, true)
   assert.equal(moreMenu.hidden, true)
-  const histSel = moreMenu.querySelector('[data-testid="vbrief-history-select"]')
-  histSel.value = 'brief-prev'
-  histSel.dispatch('change')
+  const selectedEvents = []
+  view.element.addEventListener('egdesk-brief-select', ev => selectedEvents.push(ev.detail))
+  const histItems = moreMenu.querySelectorAll('[data-testid="vbrief-history-item"]')
+  assert.equal(histItems[0].dataset.active, 'true')
+  assert.equal(histItems[0].getAttribute('aria-checked'), 'true')
+  assert.equal(histItems[1].dataset.active, 'false')
+  assert.equal(histItems[1].dataset.briefId, 'brief-prev')
+  moreBtn.dispatch('click', {})
+  histItems[1].dispatch('click')
+  assert.equal(moreMenu.hidden, true)
   assert.equal(selectedId, 'brief-prev')
+  assert.equal(selectedEvents.length, 1)
+  assert.equal(selectedEvents[0].briefId, 'brief-prev')
 
   // Compact Side-Dock TOC: collapsed by default so Hero & diagrams own the first screen
   const toc = view.element.querySelector('[data-testid="vbrief-toc"]')
@@ -1039,4 +1049,91 @@ test('Phase 13: Guided Canvas Tour controller, studio-architecture-tour template
   assert.equal(handedPrompts.length, 2)
   assert.equal(handedPrompts[0], '[브리프: Handoff Test] (투어: Card B) - Concise summary line for chat context. ')
   assert.equal(handedPrompts[1], '[브리프: Handoff Test] (투어: Card B) - Concise summary line for chat context.\n다음 단계는?')
+})
+
+test('Phase 15: 1-click code copy feedback + aria-live + clipboard fallback and overflow History Switcher egdesk-brief-select', async () => {
+  const doc = createStrictFakeDocument()
+  const copiedPayloads = []
+  const fakeWin = {
+    navigator: {
+      clipboard: {
+        writeText: async text => { copiedPayloads.push(text) },
+      },
+    },
+    setTimeout: () => 1, // keep copied state visible during assertion
+  }
+  const view = createVisualBriefView({
+    document: doc,
+    window: fakeWin,
+    brief: {
+      id: 'b-copy-1',
+      title: 'Code Copy & History Test',
+      blocks: [
+        { id: 'c1', type: 'code', title: 'Main Diff', kind: 'diff', filename: 'a.mjs', content: '-old()\n+new()' },
+        {
+          id: 't1',
+          type: 'tabs',
+          title: 'Tabbed Code',
+          tabs: [{ id: 'tb1', label: 'Tab 1', code: { language: 'js', content: 'const x = 1' } }],
+        },
+        {
+          id: 'cmp1',
+          type: 'compare',
+          title: 'Side Code',
+          left: { heading: 'Before', code: { language: 'js', content: 'oldFn()' } },
+          right: { heading: 'After', code: { language: 'js', content: 'newFn()' } },
+        },
+      ],
+    },
+    history: [
+      { id: 'b-copy-1', title: 'Code Copy & History Test' },
+      { id: 'b-older-2', title: 'Older Session Brief' },
+      { id: 'b-older-3', title: 'Oldest Session Brief' },
+    ],
+  })
+
+  // All 4 code blocks (code, tabs code, compare left/right code) render vbrief-code-copy buttons
+  const copyBtns = view.element.querySelectorAll('[data-testid="vbrief-code-copy"]')
+  assert.equal(copyBtns.length, 4)
+  copyBtns[0].dispatch('click')
+  await Promise.resolve()
+  assert.equal(copiedPayloads[0], '-old()\n+new()')
+  assert.equal(copyBtns[0].textContent, '복사됨 ✓')
+  assert.equal(copyBtns[0].dataset.copied, 'true')
+  const srLive = view.element.querySelector('[data-testid="vbrief-sr-live"]')
+  assert.ok(srLive && srLive.getAttribute('aria-live') === 'polite')
+  assert.equal(srLive.textContent, '코드를 복사했습니다.')
+
+  // Compare side code copy also works
+  copyBtns[3].dispatch('click')
+  await Promise.resolve()
+  assert.equal(copiedPayloads[1], 'newFn()')
+  assert.equal(copyBtns[3].textContent, '복사됨 ✓')
+
+  // Clipboard rejection falls back gracefully without throwing and still gives feedback
+  const failWin = {
+    navigator: { clipboard: { writeText: () => Promise.reject(new Error('denied')) } },
+    setTimeout: () => 1,
+  }
+  const failView = createVisualBriefView({
+    document: doc,
+    window: failWin,
+    brief: { title: 'Fallback Copy', blocks: [{ type: 'code', content: 'fallback()' }] },
+  })
+  const fbBtn = failView.element.querySelector('[data-testid="vbrief-code-copy"]')
+  fbBtn.dispatch('click')
+  await new Promise(r => setTimeout(r, 5))
+  assert.equal(fbBtn.textContent, '복사됨 ✓')
+  assert.equal(fbBtn.dataset.copied, 'true')
+
+  // History Switcher dispatches egdesk-brief-select even without onSelectBrief callback; clicking active item is a no-op
+  const events = []
+  view.element.addEventListener('egdesk-brief-select', ev => events.push(ev.detail))
+  const histBtns = view.element.querySelectorAll('[data-testid="vbrief-history-item"]')
+  assert.equal(histBtns.length, 3)
+  histBtns[0].dispatch('click')
+  assert.equal(events.length, 0)
+  histBtns[2].dispatch('click')
+  assert.equal(events.length, 1)
+  assert.equal(events[0].briefId, 'b-older-3')
 })
