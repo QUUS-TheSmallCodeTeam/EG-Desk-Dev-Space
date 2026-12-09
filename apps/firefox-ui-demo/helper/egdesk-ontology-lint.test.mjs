@@ -150,8 +150,8 @@ test('route: off is an unknown route and the graph body is unchanged; on returns
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8')
 test('bridge reads the flag once per use and lists the capability; the window shows rows only from graph.lint', () => {
   const bridge = read('./codex-bridge-server.mjs')
-  assert.match(bridge, /lint: \(\) => process\.env\.EGDESK_ONTOLOGY_LINT === 'on'/)
-  assert.match(bridge, /\.\.\.\(process\.env\.EGDESK_ONTOLOGY_LINT === 'on' \? \{ ontologyLint: true \} : \{\}\),/)
+  assert.match(bridge, /lint: \(\) => (?:isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_LINT\)|process\.env\.EGDESK_ONTOLOGY_LINT === 'on')/)
+  assert.match(bridge, /\.\.\.\((?:isDefaultOnFlag\(process\.env\.EGDESK_ONTOLOGY_LINT\)|process\.env\.EGDESK_ONTOLOGY_LINT === 'on') \? \{ ontologyLint: true \} : \{\}\),/)
   const surface = read('../overlay/resources/surface/EGDeskSurfaceOntology.mjs')
   assert.match(surface, /if \(!Array\.isArray\(graph\?\.lint\)\) return \[\];/)
   assert.equal((surface.match(/ONTOLOGY_LINT_TEXT = Object\.freeze/g) || []).length, 1)

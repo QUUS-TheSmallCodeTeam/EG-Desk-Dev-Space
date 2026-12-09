@@ -1309,6 +1309,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
 // Removes UUIDs, internal keys, KPI count pills, and 3-column debug jargon from the default surface while keeping the
 // existing debug model intact behind the hidden debug layer.
 export const ONTOLOGY_HUMAN_NARROW_MAX_WIDTH = 740;
+export const ONTOLOGY_HUMAN_COMPACT_MAX_WIDTH = 480;
 
 export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   debugToggle: '진단',
@@ -1363,6 +1364,7 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   revertFailed: '되돌리지 못했습니다. 다시 시도해 주세요.',
   conflictBadge: (n) => `충돌 ${n}`,
   headerLensHuman: '과거 · 현재 · 미래',
+  backToList: '← 목록으로',
 });
 
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -1601,6 +1603,7 @@ export function buildOntologyHumanModel(graph, {
   resolveRoomName = null,
   nowMs = Date.now(),
   layoutWidth = null,
+  inSideDock = false,
   factSplit,
   query = '',
   filter = 'all',
@@ -1868,12 +1871,14 @@ export function buildOntologyHumanModel(graph, {
   const matchedItemCount = eligibleSubjects.reduce((acc, s) => acc + s.facts.length + s.snapshots.length + s.thoughts.length, 0);
   const candidateKey = focusedHit.itemKey || selectedKey || null;
   const resolvedSelectedKey = candidateKey && itemsByKey.has(candidateKey) ? candidateKey : null;
-  const layout = (Number.isFinite(layoutWidth) && layoutWidth > 0 && layoutWidth <= ONTOLOGY_HUMAN_NARROW_MAX_WIDTH)
+  const layout = (inSideDock === true || (Number.isFinite(layoutWidth) && layoutWidth > 0 && layoutWidth <= ONTOLOGY_HUMAN_NARROW_MAX_WIDTH))
     ? 'vertical'
     : 'horizontal';
+  const compact = inSideDock === true || (Number.isFinite(layoutWidth) && layoutWidth > 0 && layoutWidth <= ONTOLOGY_HUMAN_COMPACT_MAX_WIDTH);
 
   return {
     layout,
+    compact,
     topics,
     focusedTopic,
     selectedKey: resolvedSelectedKey,
@@ -2750,6 +2755,7 @@ export function buildOntologyWorldLoopModel(graph, {
   sourceExists = null,
   nowMs = Date.now(),
   layoutWidth = null,
+  inSideDock = false,
   factSplit,
   query = '',
   filter = 'all',
@@ -2809,6 +2815,7 @@ export function buildOntologyWorldLoopModel(graph, {
     resolveRoomName,
     nowMs,
     layoutWidth,
+    inSideDock,
     ...(factSplit !== undefined ? { factSplit: factSplitOn } : {}),
     ...(query ? { query } : {}),
     filter: 'all',
@@ -2995,6 +3002,7 @@ export function buildOntologyWorldLoopModel(graph, {
           const reg = base.itemsByKey.get(entry.itemKey);
           if (reg) {
             reg.factId = entry.factId;
+            reg.superseded = effectiveSuperseded;
             reg.provenance = provenance;
             reg.humanProtected = humanProtected;
             reg.protectedLabel = entry.protectedLabel;
@@ -3169,12 +3177,19 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   resolvingConflict: '확정 중…',
   resolvedConflict: '이 값으로 확정했습니다.',
   resolveConflictFailed: '충돌을 해결하지 못했습니다. 다시 시도해 주세요.',
+  restoreOldValue: '이 옛 값으로 복원',
+  restoringOldValue: '복원 중…',
+  restoredOldValue: '이전 값으로 복원했습니다.',
+  restoreOldFailed: '복원하지 못했습니다. 다시 시도해 주세요.',
   forbidDirect: '지금 지우기',
   forbidConfirm: '정말 지우기',
   forbidCancel: '취소',
   forbidding: '지우는 중…',
+  forbidDone: '기억에서 지웠습니다.',
   forbidFailed: '지우지 못했습니다. 다시 시도해 주세요.',
+  revertDone: '최근 변경을 되돌렸습니다.',
   conflictPeersHeading: '충돌하는 기록',
   olderVersionsHeading: '이전 값 기록',
+  olderStepLabel: (depth) => `${depth}단계 전`,
   peerInspectHint: '눌러서 이 기록 보기',
 });

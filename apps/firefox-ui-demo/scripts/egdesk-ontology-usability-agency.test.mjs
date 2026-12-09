@@ -686,3 +686,175 @@ test('buildOntologyWorldLoopModel stays fast (< 50ms) on a 50-subject / 1250-nod
   const avgMs = (performance.now() - t0) / 5;
   assert.ok(avgMs < 50, `Expected buildOntologyWorldLoopModel avg < 50ms, got ${avgMs.toFixed(2)}ms`);
 });
+
+// ---- 8. Phase 3: Narrow / Side-Dock Compact Provenance Back-Nav, Multi-Hop Restore -> Undo, & Focus Preservation ----
+
+test('Phase 3: Side-Dock compact mode hides list while Provenance is open with [← 목록으로] back-nav, multi-hop restore -> undo is lossless, and focus stays inside card', async (t) => {
+  const store = makeStore(t);
+  const f16 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: 'RAM 용량',
+    text: 'RAM 16GB',
+    provenance: { confirmationId: 'conf-p3-1', roomName: '인프라 Board', auto: true, confirmedByPerson: false },
+  });
+  const f32 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: 'RAM 용량',
+    text: 'RAM 32GB',
+    provenance: { confirmationId: 'conf-p3-2', roomName: '인프라 Board', auto: true, confirmedByPerson: false },
+    conflict: { mode: 'replace', priors: [{ id: f16.nodeId, source: { changeId: f16.changeId, auto: true } }] },
+  });
+  const f64 = store.applyFactNote({
+    aboutConceptId: 'ram',
+    label: 'RAM 용량',
+    text: 'RAM 64GB',
+    provenance: { confirmationId: 'conf-p3-3', roomName: '인프라 Board', auto: true, confirmedByPerson: false },
+    conflict: { mode: 'replace', priors: [{ id: f32.nodeId, source: { changeId: f32.changeId, auto: true } }] },
+  });
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const fakeDoc = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  globalThis.document = fakeDoc;
+
+  class FocusElement extends Element {
+    focus() { fakeDoc.activeElement = this; }
+  }
+
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST') {
+      const payload = JSON.parse(opts.body);
+      if (s.endsWith('/conflict/resolve')) {
+        return okRes(store.resolveFactConflict({ keepFactId: payload.keepFactId, ...(Array.isArray(payload.supersedeFactIds) ? { supersedeFactIds: payload.supersedeFactIds } : {}) }));
+      }
+      if (s.endsWith('/fact/forbid')) {
+        return okRes({ status: 'forbidden', ...store.applyMemoryForbid({ factId: payload.factId }) });
+      }
+      if (s.endsWith('/log/revert')) {
+        return okRes(windowLogRevert({ store, changeId: payload.changeId }));
+      }
+    }
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+
+  const identity = new FocusElement('div');
+  const body = new FocusElement('div');
+  // Simulate pinned inside 420px Side-Dock!
+  const root = new FocusElement('div', { class: 'egd-ontology-card egd-side-dock-card' });
+  root.clientWidth = 420;
+  body.clientWidth = 420;
+  root.appendChild(identity);
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity, content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const node = new FocusElement(tag, props, c);
+    if (node.className === 'egd-ontology-stage') node.clientWidth = 420;
+    return node;
+  };
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 420, height: 640 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({}),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      openSource: () => true,
+      composeMemoryTalk: () => true,
+    },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  const humanMap = byTest(body, 'ontology-human-map')[0];
+  assert.equal(humanMap.dataset.compact, 'true', 'Side-Dock card must enter compact mode');
+  assert.equal(humanMap.dataset.provenanceOpen, 'false');
+  assert.equal(byTest(body, 'ontology-human-main')[0].hidden, false);
+
+  // 1. Clicking 64GB fact in compact mode opens Provenance full-pane, hides list, shows [← 목록으로], and moves focus there
+  const f64Btn = byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === f64.nodeId);
+  assert.ok(f64Btn);
+  click(f64Btn);
+  assert.equal(humanMap.dataset.provenanceOpen, 'true');
+  assert.equal(byTest(body, 'ontology-human-main')[0].hidden, true, 'compact mode hides list while Provenance is open');
+  const backBtn = byTest(body, 'ontology-human-provenance-back')[0];
+  assert.ok(backBtn);
+  assert.equal(backBtn.textContent, MapV2.ONTOLOGY_HUMAN_MAP_TEXT.backToList);
+  assert.equal(fakeDoc.activeElement, backBtn, 'focus moves to back button in compact Provenance');
+
+  // Verify chronological step labels (1단계 전, 2단계 전) appear in olderVersions history
+  const histRows = byTest(body, 'ontology-loop-prov-history-item');
+  assert.equal(histRows.length, 2);
+  assert.match(histRows[0].textContent, /1단계 전/);
+  assert.match(histRows[1].textContent, /2단계 전/);
+
+  // 2. Click [← 목록으로] -> returns to list and restores focus to the 64GB entry button!
+  click(backBtn);
+  assert.equal(humanMap.dataset.provenanceOpen, 'false');
+  assert.equal(byTest(body, 'ontology-human-main')[0].hidden, false);
+  assert.equal(fakeDoc.activeElement, f64Btn, 'closing compact Provenance restores focus to item');
+
+  // 3. Re-open 64GB -> click 2-hop older 16GB history item -> click [이 옛 값으로 복원] -> 16GB becomes active head with zero cycles!
+  click(f64Btn);
+  const old16Row = byTest(body, 'ontology-loop-prov-history-item').find((r) => /16GB/.test(r.textContent));
+  assert.ok(old16Row);
+  click(old16Row);
+  const restoreBtn = byTest(body, 'ontology-loop-restore-old')[0];
+  assert.ok(restoreBtn, 'superseded fact exposes [이 옛 값으로 복원] button');
+  click(restoreBtn);
+  await settled();
+  await settled();
+
+  const restoredGraph = store.readGraph();
+  const n16 = restoredGraph.nodes.find((n) => n.id === f16.nodeId);
+  const n64 = restoredGraph.nodes.find((n) => n.id === f64.nodeId);
+  assert.equal(n16.supersededBy, null, 'restored 16GB fact is now active');
+  assert.equal(n16.humanDecision, true, 'restored fact is person-confirmed');
+  assert.equal(n64.supersededBy, f16.nodeId, 'previous 64GB head is now superseded by 16GB without cycles');
+  assert.ok(fakeDoc.activeElement && body.contains(fakeDoc.activeElement), 'focus stays inside Ontology card after restore');
+  assert.match(byTest(body, 'ontology-human-action-status')[0]?.textContent || '', /이전 값으로 복원했습니다/);
+
+  // 4. Undo the restore via [최근 변경] -> [되돌리기] -> 64GB is active again and focus stays inside card!
+  click(byTest(body, 'ontology-human-provenance-back')[0]);
+  click(byTest(body, 'ontology-human-log-toggle')[0]);
+  const revertBtn = byTest(body, 'ontology-human-log-revert')[0];
+  assert.ok(revertBtn);
+  click(revertBtn);
+  await settled();
+  await settled();
+  const undoneGraph = store.readGraph();
+  assert.equal(undoneGraph.nodes.find((n) => n.id === f64.nodeId).supersededBy, undefined, '64GB is active head again after undo');
+  assert.equal(undoneGraph.nodes.find((n) => n.id === f16.nodeId).supersededBy, f32.nodeId, '16GB chain restored byte-for-byte');
+  assert.ok(fakeDoc.activeElement && body.contains(fakeDoc.activeElement), 'focus stays inside card after revert');
+  assert.match(byTest(body, 'ontology-human-banner-status')[0]?.textContent || '', /되돌렸습니다/);
+
+  // 5. 2-step direct forbid focus handoff: [지금 지우기] -> focuses [정말 지우기] -> [취소] -> focuses [지금 지우기] -> confirm -> focuses remaining item!
+  click(byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === f16.nodeId));
+  click(byTest(body, 'ontology-loop-forbid-direct')[0]);
+  assert.equal(fakeDoc.activeElement?.dataset?.testid, 'ontology-loop-forbid-direct-confirm');
+  click(byTest(body, 'ontology-loop-forbid-direct-cancel')[0]);
+  assert.equal(fakeDoc.activeElement?.dataset?.testid, 'ontology-loop-forbid-direct');
+  click(byTest(body, 'ontology-loop-forbid-direct')[0]);
+  click(byTest(body, 'ontology-loop-forbid-direct-confirm')[0]);
+  await settled();
+  await settled();
+  assert.ok(fakeDoc.activeElement && body.contains(fakeDoc.activeElement), 'focus stays inside card after direct forbid');
+  assert.match(byTest(body, 'ontology-human-banner-status')[0]?.textContent || '', /기억에서 지웠습니다/);
+  assert.doesNotMatch(body.textContent, /16GB/, 'forbidden value completely absent from DOM');
+});
+

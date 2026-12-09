@@ -1345,7 +1345,18 @@ export class OntologyStore {
           else if (edge.target === keepFactId && nodesById.get(edge.source)?.type === 'fact') peerSet.add(edge.source);
         }
         if (typeof keepFact.supersededBy === 'string' && keepFact.supersededBy && nodesById.get(keepFact.supersededBy)?.type === 'fact') {
-          peerSet.add(keepFact.supersededBy);
+          // Follow multi-hop supersededBy chain (cycle-safe) to locate the active head so restoring an older fact never creates a cycle.
+          const visited = new Set([keepFactId]);
+          let curId = keepFact.supersededBy;
+          let headId = curId;
+          while (curId && !visited.has(curId)) {
+            visited.add(curId);
+            const curNode = nodesById.get(curId);
+            if (!curNode || curNode.type !== 'fact') break;
+            headId = curId;
+            curId = typeof curNode.supersededBy === 'string' && curNode.supersededBy ? curNode.supersededBy : null;
+          }
+          if (headId && headId !== keepFactId) peerSet.add(headId);
         }
         for (const node of graph.nodes) {
           if (node?.type === 'fact' && node.id !== keepFactId && node.supersededBy === keepFactId) {
@@ -1362,13 +1373,14 @@ export class OntologyStore {
       const nowIso = new Date().toISOString();
       const removed = [];
       const removedEdgeIds = new Set();
+      const directSupersederId = typeof keepFact.supersededBy === 'string' && keepFact.supersededBy ? keepFact.supersededBy : null;
       graph.edges.forEach((edge, index) => {
         if (!edge) return;
         const isContradict = edge.relation === 'contradicts' && (
           (edge.source === keepFactId && peerSet.has(edge.target))
           || (edge.target === keepFactId && peerSet.has(edge.source))
         );
-        const isReverseSupersede = edge.relation === 'supersedes' && peerSet.has(edge.source) && edge.target === keepFactId;
+        const isReverseSupersede = edge.relation === 'supersedes' && (peerSet.has(edge.source) || edge.source === directSupersederId) && edge.target === keepFactId;
         if (isContradict || isReverseSupersede) {
           removedEdgeIds.add(edge.id);
           removed.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
@@ -1390,7 +1402,7 @@ export class OntologyStore {
       };
       const changes = [];
       const keepUpdates = { humanDecision: true, decisionOwner: 'person' };
-      if (typeof keepFact.supersededBy === 'string' && peerSet.has(keepFact.supersededBy)) {
+      if (directSupersederId && (peerSet.has(directSupersederId) || nodesById.get(directSupersederId)?.type === 'fact')) {
         keepUpdates.supersededBy = null;
         keepUpdates.supersededAt = null;
       }
