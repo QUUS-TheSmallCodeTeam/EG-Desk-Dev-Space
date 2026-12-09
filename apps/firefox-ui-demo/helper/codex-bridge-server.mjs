@@ -73,6 +73,8 @@ import { createTurnMemoryConfig, turnMemoryFlagsFromEnv } from './egdesk-turn-me
 import { createBrowserEntryConfig } from './egdesk-browser-entry-wiring.mjs'
 import { createDecisionGeminiTier, createDecisionHttpHandler, decisionGeminiTierEnabled } from './egdesk-decision-http.mjs'
 import { createBoardPresentationHttpHandler } from './egdesk-board-presentation-http.mjs'
+import { createVisualBriefStore } from './egdesk-brief-store.mjs'
+import { createVisualBriefHttpHandler } from './egdesk-brief-http.mjs'
 import { briefingDeps } from './egdesk-briefing-engine.mjs'
 import { createWorkPlacement, createWorkPlacementHttpHandler } from './egdesk-work-placement.mjs'
 import { createHudRouting, createHudRoutingHttpHandler } from './egdesk-hud-routing.mjs'
@@ -1570,6 +1572,19 @@ const screenSnapshotStore = createScreenSnapshotStore()
 
 const handleScreenSnapshotHttp = createScreenSnapshotHttp({ store: screenSnapshotStore, send: sendJson, readBody: readJsonBody, broadcast: event => broadcast(event) })
 
+// Visual Brief v2 (EGDESK_VISUAL_BRIEF, default on; opt out with =off/0/false/no/disabled):
+// localhost-only external/internal Visual Brief store, HTTP routes (/v1/brief/*), and live SSE push.
+const visualBriefStore = createVisualBriefStore({ dataDir })
+const handleVisualBriefHttp = createVisualBriefHttpHandler({
+  store: visualBriefStore,
+  enabled: () => isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF),
+  port: BRIDGE_PORT,
+  send: sendJson,
+  readBody: readJsonBody,
+  broadcast: event => broadcast(event),
+  clientCount: () => clients.size,
+})
+
 const bridgeServer = createServer(async (req, res) => {
   if (!req.url) {
     sendJson(res, 404, { error: 'Not found' })
@@ -1640,6 +1655,9 @@ async function dispatchBridgeRoute(req, res, url) {
 
   // Workflow events and task graph routes have their own loopback/Origin guard.
   if (await workflow.handle(req, res, url)) return
+
+  // Visual Brief v2 routes (/v1/brief/*); loopback-guarded and default-on (EGDESK_VISUAL_BRIEF=off disables).
+  if (await handleVisualBriefHttp(req, res, url)) return
 
   if (req.method === 'POST' && route === '/browser-tool/respond') {
     try {
@@ -1873,6 +1891,10 @@ async function dispatchBridgeRoute(req, res, url) {
         ...(isDefaultOnFlag(process.env.EGDESK_TYPE_SCALE_INTEGER) ? { typeScaleInteger: true } : {}),
         // Z-GEMINI-DUAL-KEY (EGDESK_DECISION_GEMINI_TIER, default off): dual paid/free Gemini API key slots with manual switching.
         ...(decisionGeminiTierOn ? { decisionGeminiTier: true } : {}),
+        // Visual Brief v2 (EGDESK_VISUAL_BRIEF, default on; opt out with =off/0/false/no/disabled): external/internal visual brief endpoints (/v1/brief/*), SSE brief.presented push, and rich 8-block canvas/side-dock renderer.
+        ...(isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF) ? { visualBrief: true } : {}),
+        // Viewport Side-Dock (EGDESK_SIDE_DOCK, default on; opt out with =off/0/false/no/disabled): fixed 1x right-side viewport dock for pinning Chat, Visual Brief, Memo, Ontology, or Tool cards alongside Canvas and Focus Mode.
+        ...(isDefaultOnFlag(process.env.EGDESK_SIDE_DOCK) ? { sideDock: true } : {}),
         desk: deskStore ? ['local-store', 'generations', 'restore', 'board-revisions', 'board-revert', 'prefs-import'] : ['local-store-unavailable'],
         portable: [
           ...(deskStore ? ['export', 'inspect', 'import-as-new', 'passphrase', 'exports-list', 'attachments', 'file-drafts'] : ['local-store-unavailable']),

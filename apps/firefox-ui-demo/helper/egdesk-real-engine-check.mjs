@@ -144,6 +144,8 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_CALM_CONTENT_SURFACE', // Z-S5 (G1-01): removes residual backdrop-filter blur and frosted translucency on the open HUD drawer, modals, and content-layer panels (screen only), default off
            'EGDESK_CHAT_HEADER_SINGLE_LINE', // Z-S7 (G2-05): simplifies Canvas Chat card dual header chrome into a single row while keeping Browser card 2-line (title + URL) header untouched (screen only), default off
            'EGDESK_PERF_FAST_BRIDGE_BOOT', // x-07: in-process profile validation, deferred async bridge build hash, fast warm ontology open and health cache, and parallel engine probes, default off
+           'EGDESK_VISUAL_BRIEF', // Visual Brief v2: external/internal visual brief endpoints (/v1/brief/*), SSE push, and 8-block canvas/side-dock renderer (default on, opt out =off/0/false/no/disabled)
+           'EGDESK_SIDE_DOCK', // Viewport Side-Dock: fixed 1x right-side viewport dock for pinning Chat/Brief/Memo/Ontology/Tool cards alongside Canvas and Focus Mode (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed
            'EGDESK_MEMBRAIN_CREATE', // round l (L101): MemBrain creates subjects and snapshots from a conversation; lives in the bridge's ontology job like the flag above, default off
