@@ -2456,6 +2456,155 @@ test('Phase 13 UI: Diagnostic Map V2 [화면 맞춤], long-label tooltips/trunca
   assert.ok(byTest(body, 'ontology-human-map')[0]);
 });
 
+// ---- 18. Phase 14: Compact 420px Side-Dock Related-Subject Chip Navigation & Studio Craft Brief Upgrade ----
+
+test('Phase 14: compact 420px Side-Dock related-subject chip switches topic out of Provenance/search and shows detail view cleanly', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p14-dock-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seeded = JSON.parse(JSON.stringify(SEED));
+  seeded.nodes.push(
+    { id: 'subj-alpha-p14', label: '알파 서비스', type: 'world_subject', layer: 'virtual', summary: '알파 서비스' },
+    { id: 'f-alpha-p14', type: 'fact', about: 'subj-alpha-p14', subjectId: 'subj-alpha-p14', label: '알파', value: '포트 7000 사용', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+    { id: 'subj-beta-p14', label: '베타 게이트웨이', type: 'world_subject', layer: 'virtual', summary: '베타 게이트웨이' },
+    { id: 'f-beta-p14', type: 'fact', about: 'subj-beta-p14', subjectId: 'subj-beta-p14', label: '베타', value: '프록시 타임아웃 30초', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+  );
+  seeded.edges.push(
+    { id: 'e-p14-a', source: 'f-alpha-p14', target: 'subj-alpha-p14', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p14-b', source: 'f-beta-p14', target: 'subj-beta-p14', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p14-link', source: 'subj-alpha-p14', target: 'subj-beta-p14', relation: 'routes_through', declaredBy: null, kind: 'reference' },
+  );
+  if (seeded.nodeCount !== undefined) seeded.nodeCount = seeded.nodes.length;
+  if (seeded.edgeCount !== undefined) seeded.edgeCount = seeded.edges.length;
+  store.importGraph(seeded);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+
+  let tabScrolled = 0;
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card egd-side-dock-card' });
+  root.clientWidth = 420;
+  body.clientWidth = 420;
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    n.scrollIntoView = () => { tabScrolled += 1; };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // Filter via search so ONLY '알파 서비스' is in topics, open its fact in compact 420px Provenance
+  const searchEl = byTest(body, 'ontology-human-search')[0];
+  inputText(searchEl, '알파');
+  assert.equal(byTest(body, 'ontology-human-map')[0].dataset.compact, 'true');
+  const alphaEntry = byTest(body, 'ontology-human-entry').find((e) => e.dataset.factId === 'f-alpha-p14');
+  assert.ok(alphaEntry);
+  click(alphaEntry);
+  assert.equal(byTest(body, 'ontology-human-main')[0].hidden, true, 'compact Side-Dock hides list while Provenance is open');
+  assert.equal(byTest(body, 'ontology-human-provenance')[0].hidden, false);
+
+  // Click '베타 게이트웨이' related chip inside Provenance -> clears blocking search, closes Provenance, shows Beta detail!
+  const relChip = byTest(body, 'ontology-human-prov-related')[0]
+    ? byTest(byTest(body, 'ontology-human-prov-related')[0], 'ontology-human-related-chip').find((c) => c.dataset.subjectId === 'subj-beta-p14')
+    : null;
+  assert.ok(relChip, 'Provenance renders related-subject chip for 베타 게이트웨이');
+  click(relChip);
+  assert.equal(byTest(body, 'ontology-human-map')[0].dataset.subjectId, 'subj-beta-p14');
+  assert.equal(byTest(body, 'ontology-human-map')[0].dataset.provenanceOpen, 'false');
+  assert.equal(byTest(body, 'ontology-human-main')[0].hidden, false, 'detail view un-hides cleanly after related-subject click');
+  assert.equal(byTest(body, 'ontology-human-provenance')[0].hidden, true);
+  assert.equal(byTest(body, 'ontology-human-topic-title')[0].textContent, '베타 게이트웨이');
+  assert.ok(byTest(body, 'ontology-human-entry').some((e) => e.textContent.includes('프록시 타임아웃 30초')));
+  assert.ok(tabScrolled > 0, 'newly activated topic tab scrolls into view in compact 420px Side-Dock');
+});
+
+test('Phase 14: buildSubjectVisualBrief & buildOverviewVisualBrief emit Studio Craft metrics/flow/callout/actions/steps[].callout with 0 schema warnings', async () => {
+  const BriefSchema = await import(pathToFileURL(path.join(APP_DIR, 'overlay/resources/EGDeskBriefSchema.sys.mjs')).href);
+  const g = {
+    schemaVersion: SEED.schemaVersion,
+    nodes: [
+      { id: 'subj-a', label: '배포 파이프라인', type: 'world_subject', layer: 'virtual', summary: '배포 파이프라인' },
+      { id: 'f-a1', type: 'fact', about: 'subj-a', subjectId: 'subj-a', label: '배포', value: '금요일 배포 금지', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+      { id: 'subj-b', label: '모니터링 스택', type: 'world_subject', layer: 'virtual', summary: '모니터링 스택' },
+      { id: 'f-b1', type: 'fact', about: 'subj-b', subjectId: 'subj-b', label: '알림', value: 'Slack 알림 채널 연동', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+      { id: 'subj-secret', label: '비밀 항목', type: 'world_subject', layer: 'virtual', prohibited: true },
+    ],
+    edges: [
+      { id: 'e1', source: 'f-a1', target: 'subj-a', relation: 'about', kind: 'fact' },
+      { id: 'e2', source: 'f-b1', target: 'subj-b', relation: 'about', kind: 'fact' },
+      { id: 'e3', source: 'subj-a', target: 'subj-b', relation: 'reports_to', kind: 'reference' },
+      { id: 'e4', source: 'subj-a', target: 'subj-secret', relation: 'secret', kind: 'reference' },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  };
+
+  const subjBrief = MapV2.buildSubjectVisualBrief(g, 'subj-a');
+  const ovBrief = MapV2.buildOverviewVisualBrief(g);
+
+  const c1 = BriefSchema.validateVisualBrief(subjBrief);
+  const c2 = BriefSchema.validateVisualBrief(ovBrief);
+  assert.equal(c1.ok, true, `Subject brief errors: ${(c1.errors || []).join('; ')}`);
+  assert.equal((c1.warnings || []).length, 0, `Subject brief warnings: ${(c1.warnings || []).join('; ')}`);
+  assert.equal(c2.ok, true, `Overview brief errors: ${(c2.errors || []).join('; ')}`);
+  assert.equal((c2.warnings || []).length, 0, `Overview brief warnings: ${(c2.warnings || []).join('; ')}`);
+
+  for (const [label, b] of [['subject', subjBrief], ['overview', ovBrief]]) {
+    const types = new Set(b.blocks.map((blk) => blk.type));
+    assert.equal(types.has('metrics'), true, `${label} brief includes metrics`);
+    assert.equal(types.has('flow'), true, `${label} brief includes flow-relations`);
+    assert.equal(types.has('callout'), true, `${label} brief includes editorial callout`);
+    assert.equal(types.has('actions'), true, `${label} brief includes actions`);
+    assert.ok(b.steps.every((st) => typeof st.callout === 'string' && st.callout.length > 0), `${label} brief steps include callout`);
+    assert.equal(JSON.stringify(b).includes('비밀 항목'), false, `${label} brief never leaks prohibited subjects`);
+  }
+});
+
+
 
 
 

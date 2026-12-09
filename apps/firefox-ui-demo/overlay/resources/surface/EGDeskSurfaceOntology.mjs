@@ -1393,7 +1393,7 @@ export function createOntologyZone(deps) {
                   data: { testid: 'ontology-human-related-chip', subjectId: rel.id },
                   onclick: (ev) => {
                     ev?.stopPropagation?.();
-                    activateTopic(rel.id);
+                    navigateRelatedTopic(rel.id);
                   },
                 },
                 el('span', { class: 'egd-ontology-human-related-chip-name' }, rel.label),
@@ -1508,6 +1508,14 @@ export function createOntologyZone(deps) {
           v2.resetHumanScroll = true;
           v2.pendingHumanFocus = { kind: 'topic', subjectId: topicId };
           humanRerender();
+        };
+        const navigateRelatedTopic = (topicId) => {
+          if (!topicId) return;
+          if (!hvm.topics.some((t) => t.id === topicId)) {
+            v2.searchQuery = '';
+            v2.humanFilter = 'all';
+          }
+          activateTopic(topicId);
         };
         let activeTabId = null;
         const topicTabNodes = hvm.topics.map((topic, idx) => {
@@ -2146,7 +2154,7 @@ export function createOntologyZone(deps) {
                   data: { testid: 'ontology-human-related-chip', subjectId: rel.id },
                   onclick: (ev) => {
                     ev?.stopPropagation?.();
-                    activateTopic(rel.id);
+                    navigateRelatedTopic(rel.id);
                   },
                 },
                 el('span', { class: 'egd-ontology-human-related-chip-name' }, rel.label),
@@ -2231,7 +2239,9 @@ export function createOntologyZone(deps) {
         }
         if (restoreFocus) {
           if (restoreFocus.kind === 'topic') {
-            (topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0])?.focus?.();
+            const tabTarget = topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0];
+            try { tabTarget?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch { /* plain element */ }
+            tabTarget?.focus?.();
           } else if (restoreFocus.kind === 'debug-toggle') {
             debugToggleBtn?.focus?.({ preventScroll: true });
             if (typeof document !== 'undefined' && document.activeElement !== debugToggleBtn) {

@@ -3472,6 +3472,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
     chartSubtitle: '상위 주제별 활성 기억 수',
     hotspotTitle: '확인이 필요한 충돌 주제',
     hotspotBody: '충돌이 남아 있는 주제를 우선 확인해 원하는 값을 확정해 주세요.',
+    healthyTitle: '충돌 없는 안정적인 기억 상태',
+    healthyBody: '모든 기억 주제에 미해결 충돌이 없습니다. 직접 확정한 기억은 자동 덮어쓰기에서 보호됩니다.',
     topicsChecklistTitle: '기억 주제 목록',
     recentTimelineTitle: '최근 기억 변경 흐름',
     emptyBody: '아직 저장된 기억 주제가 없습니다.',
@@ -3498,6 +3500,14 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
     badgeHistory: (n) => `이전 값 ${n}건`,
     conflictTitle: '확인이 필요한 충돌 기억',
     conflictBody: '같은 주제에 서로 다른 값이 함께 기록되어 있습니다. 기억 지도에서 원하는 값을 확정할 수 있습니다.',
+    confirmedCalloutTitle: '직접 확정한 핵심 결정',
+    confirmedCalloutBody: '내가 직접 확정한 기억은 Agent 추론으로 자동 덮어쓰기 되지 않고 안전하게 유지됩니다.',
+    actionsTitle: '바로 이어서 하기',
+    askSubjectLabel: (topic) => `${topic} 기억 바탕으로 질문`,
+    askSubjectPrompt: (topic) => `기억 지도에 저장된 "${topic}" 관련 최신 기억을 바탕으로 핵심 현황과 다음 할 일을 정리해 줘.`,
+    askOverviewLabel: '전체 기억 현황 질문하기',
+    askOverviewPrompt: '기억 지도에 정리된 전체 주제와 핵심 결정을 바탕으로 지금 가장 우선 확인해야 할 항목을 요약해 줘.',
+    openOntologyLabel: '기억 지도 열기',
     activeListTitle: '현재 기억과 확정 결정',
     timelineTitle: '시간 흐름 (과거 · 현재 · 미래)',
     lintTitle: '구조 점검 참고',
@@ -3701,6 +3711,15 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
         return briefSingleLine(detail ? `${e.title} (${detail})` : e.title, 170);
       }).filter(Boolean),
     });
+  } else if (confirmedEntries.length > 0) {
+    blocks.push({
+      id: 'callout-confirmed',
+      type: 'callout',
+      tone: 'success',
+      title: B.confirmedCalloutTitle,
+      body: B.confirmedCalloutBody,
+      bullets: confirmedEntries.slice(0, 5).map((e) => briefSingleLine(e.title, 170)).filter(Boolean),
+    });
   }
 
   const checklistItems = [];
@@ -3864,29 +3883,61 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     });
   }
 
+  if (activeEntries.length > 0) {
+    blocks.push({
+      id: 'actions-subject',
+      type: 'actions',
+      title: B.actionsTitle,
+      items: [
+        {
+          id: 'act-ask-subject',
+          type: 'ask-chat',
+          label: briefSingleLine(B.askSubjectLabel(topicLabel), 58),
+          tone: 'primary',
+          prompt: briefSingleLine(B.askSubjectPrompt(topicLabel), 460),
+        },
+        {
+          id: 'act-open-ontology',
+          type: 'spotlight-card',
+          label: B.openOntologyLabel,
+          tone: 'neutral',
+          target: {
+            label: briefSingleLine(B.spotlightLabel(topicLabel), 100),
+            cardType: 'ontology',
+            titleMatch: '기억 지도',
+            emphasis: 'spotlight',
+          },
+        },
+      ],
+    });
+  }
+
   const blockIds = new Set(blocks.map((b) => b.id));
   const steps = [];
   steps.push({
     id: 'step-overview',
     title: B.stepOverview,
     caption: briefSingleLine(`${topicLabel}의 활성 기억과 확정 상태를 한눈에 봅니다.`, 240),
+    callout: briefSingleLine(`${topicLabel} · 활성 ${activeEntries.length}건, 확정 ${confirmedEntries.length}건`, 200),
     blockIds: ['hero-subject', 'metrics-memory'].filter((id) => blockIds.has(id)),
   });
-  const activeStepBlocks = ['callout-conflicts', 'checklist-active', 'callout-empty'].filter((id) => blockIds.has(id));
+  const activeStepBlocks = ['callout-conflicts', 'callout-confirmed', 'checklist-active', 'callout-empty'].filter((id) => blockIds.has(id));
   if (activeStepBlocks.length) {
     steps.push({
       id: 'step-active',
       title: B.stepActive,
       caption: briefSingleLine(conflictEntries.length > 0 ? B.conflictBody : B.activeListTitle, 240),
+      callout: briefSingleLine(conflictEntries.length > 0 ? B.conflictTitle : B.activeListTitle, 200),
       blockIds: activeStepBlocks,
     });
   }
-  const historyStepBlocks = ['timeline-history', 'flow-relations', 'callout-lint', 'spotlight-ontology'].filter((id) => blockIds.has(id));
+  const historyStepBlocks = ['timeline-history', 'flow-relations', 'callout-lint', 'spotlight-ontology', 'actions-subject'].filter((id) => blockIds.has(id));
   if (historyStepBlocks.length) {
     steps.push({
       id: 'step-timeline',
       title: B.stepTimeline,
       caption: briefSingleLine(B.timelineTitle, 240),
+      callout: briefSingleLine(subjectRelated.length > 0 ? `${B.timelineTitle} · ${ONTOLOGY_AGENCY_TEXT.relatedFlowTitle}` : B.timelineTitle, 200),
       blockIds: historyStepBlocks,
     });
   }
@@ -4146,6 +4197,15 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
       body: O.hotspotBody,
       bullets: hotspotSubjects.slice(0, 6).map((s) => briefSingleLine(`${s.label} · 충돌 ${s.conflictCount}건`, 160)),
     });
+  } else if (totalSubjects > 0) {
+    blocks.push({
+      id: 'callout-health',
+      type: 'callout',
+      tone: 'success',
+      title: O.healthyTitle,
+      body: O.healthyBody,
+      bullets: subjectSummaries.slice(0, 4).map((s) => briefSingleLine(`${s.label} · ${B.badgeActive(s.activeFacts)}`, 160)),
+    });
   }
 
   // Cross-subject relationship flow diagram when >= 1 link exists across visible subjects
@@ -4280,30 +4340,62 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     });
   }
 
+  if (totalSubjects > 0) {
+    blocks.push({
+      id: 'actions-overview',
+      type: 'actions',
+      title: B.actionsTitle,
+      items: [
+        {
+          id: 'act-ask-overview',
+          type: 'ask-chat',
+          label: B.askOverviewLabel,
+          tone: 'primary',
+          prompt: B.askOverviewPrompt,
+        },
+        {
+          id: 'act-open-overview',
+          type: 'spotlight-card',
+          label: B.openOntologyLabel,
+          tone: 'neutral',
+          target: {
+            label: B.sourceLabel,
+            cardType: 'ontology',
+            titleMatch: '기억 지도',
+            emphasis: 'spotlight',
+          },
+        },
+      ],
+    });
+  }
+
   const blockIds = new Set(blocks.map((b) => b.id));
   const steps = [
     {
       id: 'step-overview',
       title: O.stepOverview,
       caption: briefSingleLine(lead, 240),
+      callout: briefSingleLine(`${O.metricSubjects} ${totalSubjects}${O.unitSubject} · ${B.badgeActive(totalActive)}`, 200),
       blockIds: ['hero-overview', 'metrics-overview'].filter((id) => blockIds.has(id)),
     },
   ];
-  const midBlocks = ['chart-topics', 'flow-relations', 'callout-hotspots', 'checklist-topics', 'callout-empty'].filter((id) => blockIds.has(id));
+  const midBlocks = ['chart-topics', 'flow-relations', 'callout-hotspots', 'callout-health', 'checklist-topics', 'callout-empty'].filter((id) => blockIds.has(id));
   if (midBlocks.length) {
     steps.push({
       id: 'step-topics',
       title: O.stepTopics,
       caption: briefSingleLine(hotspotSubjects.length > 0 ? O.hotspotBody : O.chartSubtitle, 240),
+      callout: briefSingleLine(hotspotSubjects.length > 0 ? O.hotspotTitle : O.healthyTitle, 200),
       blockIds: midBlocks,
     });
   }
-  const tailBlocks = ['timeline-recent', 'spotlight-ontology'].filter((id) => blockIds.has(id));
+  const tailBlocks = ['timeline-recent', 'spotlight-ontology', 'actions-overview'].filter((id) => blockIds.has(id));
   if (tailBlocks.length) {
     steps.push({
       id: 'step-recent',
       title: O.stepRecent,
       caption: briefSingleLine(O.recentTimelineTitle, 240),
+      callout: briefSingleLine(O.recentTimelineTitle, 200),
       blockIds: tailBlocks,
     });
   }
