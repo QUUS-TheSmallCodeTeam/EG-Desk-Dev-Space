@@ -320,7 +320,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="egd-chat-return"><button class="egd-chat-return-button">대화로 돌아가기</button></div>
         <div id="egd-desk-history" class="egd-store-panel"><div id="store-list" class="egd-store-list"><button class="egd-store-row">12월 9일</button></div></div>
         <section id="egd-joint-panel" class="egd-edge egd-frosted"><header><strong>사람과 공유</strong><button id="joint-close" class="egd-joint-button" data-testid="joint-panel-close">닫기</button></header><div class="egd-joint-panel-body"><button id="joint-connect" class="egd-joint-button" data-testid="joint-connect">이 주소에 연결</button></div></section>
-        <section id="egd-unified-debug-drawer"><div id="ud-tablist" class="egd-ud-tablist"><button id="ud-tab-active" class="egd-ud-tab egd-ud-tab-active">진단</button></div><div class="egd-ud-panel"><div id="ud-metric" class="egd-ud-metric"><span id="ud-metric-label" class="egd-ud-metric-label">지연</span><strong id="ud-metric-val" class="egd-ud-metric-value">12ms</strong></div><div class="egd-ud-row"><span id="ud-row-meta" class="egd-ud-row-meta">09:42:11</span></div><div class="egd-ud-ontology-host"><div class="egd-ontology-mapv2"><button id="mapv2-fit-btn" type="button" class="egd-ontology-mapv2-pill-btn egd-ontology-mapv2-fit-btn">화면 맞춤</button></div></div></div></section>
+        <section id="egd-unified-debug-drawer"><div id="ud-tablist" class="egd-ud-tablist"><button id="ud-tab-active" class="egd-ud-tab egd-ud-tab-active">진단</button></div><div class="egd-ud-panel"><div id="ud-metric" class="egd-ud-metric"><span id="ud-metric-label" class="egd-ud-metric-label">지연</span><strong id="ud-metric-val" class="egd-ud-metric-value">12ms</strong></div><div class="egd-ud-row"><span id="ud-row-meta" class="egd-ud-row-meta">09:42:11</span></div><div class="egd-ud-ontology-host"><div class="egd-ontology-mapv2"><div class="egd-ontology-mapv2-counts"><button id="mapv2-fit-btn" type="button" class="egd-ontology-mapv2-pill-btn egd-ontology-mapv2-fit-btn">화면 맞춤</button></div></div></div></div></section>
         <div class="egd-browser-menu egd-browser-account-menu"><button id="acct-checked" class="egd-browser-menu-item" role="menuitemradio" aria-checked="true">업무</button></div>
         <div class="egd-browser-menu egd-browser-account-menu"><div id="acct-confirm" class="egd-browser-account-confirm"><button id="acct-go" class="egd-browser-menu-item egd-browser-account-confirm-go">분리 환경 바꾸기</button></div></div>
         <div id="egd-dock"><button id="reopen-chip" class="egd-dock-btn egd-reopen-chip">닫은 창 다시 열기</button></div>
@@ -499,7 +499,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               </ol>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="code">
-              <div class="egd-vbrief-code-card"><pre class="egd-vbrief-code-pre"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span class="egd-vbrief-code-text">+ok</span></div></pre></div>
+              <div class="egd-vbrief-code-card"><button id="vb-code-copy-btn" type="button" class="egd-vbrief-code-copy" data-copied="true">복사됨 ✓</button><pre class="egd-vbrief-code-pre"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span class="egd-vbrief-code-text">+ok</span></div></pre></div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="compare">
+              <div class="egd-vbrief-compare-grid"><div id="vb-compare-col-ok" class="egd-vbrief-compare-col" data-tone="success">수정 후</div></div>
+              <div class="egd-vbrief-history-list"><button id="vb-hist-active" type="button" class="egd-vbrief-more-item egd-vbrief-history-item" data-active="true"><span id="vb-hist-dot" class="egd-vbrief-history-dot"></span><span class="egd-vbrief-history-title">Phase 14 브리프</span></button></div>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="tabs">
               <div class="egd-vbrief-tabs">
@@ -650,6 +654,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       udTablistRadiusDark: cs('#ud-tablist').borderTopLeftRadius,
       udMetricValSizeDark: cs('#ud-metric-val').fontSize,
       mapv2FitBorderDark: cs('#mapv2-fit-btn').borderTopColor,
+      vbCompareTopBorderDark: cs('#vb-compare-col-ok').borderTopWidth,
+      ontoBarWrapDark: cs('#onto-human-bar').flexWrap,
+      ontoSearchMinWDark: cs('#onto-human-search').minWidth,
+      vbHistDotBgDark: cs('#vb-hist-dot').backgroundColor,
     };
   })()`);
 
@@ -784,6 +792,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       udTablistRadiusDark: cs('#ud-tablist').borderTopLeftRadius,
       udMetricValSizeDark: cs('#ud-metric-val').fontSize,
       mapv2FitBorderDark: cs('#mapv2-fit-btn').borderTopColor,
+      vbCompareTopBorderDark: cs('#vb-compare-col-ok').borderTopWidth,
+      ontoBarWrapDark: cs('#onto-human-bar').flexWrap,
+      ontoSearchMinWDark: cs('#onto-human-search').minWidth,
+      vbHistDotBgDark: cs('#vb-hist-dot').backgroundColor,
     };
   })()`);
 
@@ -1100,6 +1112,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       mapv2FitBorderHC: cs('#mapv2-fit-btn').borderTopColor,
       udTabActiveBgHC: cs('#ud-tab-active').backgroundColor,
       udTabActiveColorHC: cs('#ud-tab-active').color,
+      vbCodeCopyBgHC: cs('#vb-code-copy-btn').backgroundColor,
+      vbCodeCopyColorHC: cs('#vb-code-copy-btn').color,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1251,4 +1265,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(dark.mapv2FitBorderDark, 'rgba(0, 0, 0, 0)', 'Diagnostic Map V2 toolbar pill is borderless tonal pill in Studio Craft');
   assert.notEqual(hcDark.mapv2FitBorderHC, 'rgba(0, 0, 0, 0)', 'Diagnostic Map V2 toolbar pill restores crisp solid outline in High-Contrast');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.udTabActiveColorHC), parseGeckoRgb(hcDark.udTabActiveBgHC)) >= 4.5, 'HC dark Unified Debug Drawer active tab contrast >= 4.5');
+  assert.equal(dark.vbCompareTopBorderDark, '1px', 'Visual Brief compare column uses uniform 1px top border without corner hook');
+  assert.equal(dark.ontoBarWrapDark, 'wrap', 'Ontology human top bar wraps cleanly so + 기억 추가 never clips on canvas');
+  assert.equal(dark.ontoSearchMinWDark, '108px', 'Ontology search input shrinks cleanly down to 108px');
+  assert.notEqual(dark.vbHistDotBgDark, 'rgba(0, 0, 0, 0)', 'Active Brief history item shows primary indicator dot');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCodeCopyColorHC), parseGeckoRgb(hcDark.vbCodeCopyBgHC)) >= 4.5, 'HC dark Visual Brief code-copy button contrast >= 4.5');
 });
