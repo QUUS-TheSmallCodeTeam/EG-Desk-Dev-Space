@@ -15532,7 +15532,8 @@
           const quietNow = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
           const hiddenNow = document.hidden || (quietNow && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default on)
           if (!hiddenNow) {
-            const nextInterval = quietNow ? idleQuietPollIntervalMs(Boolean(opened)) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default on)
+            const rawInterval = quietNow ? idleQuietPollIntervalMs(Boolean(opened)) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default on)
+            const nextInterval = rawInterval != null && snapshot?.cpu?.status === 'warming' ? Math.min(rawInterval, 1000) : rawInterval;
             if (nextInterval != null) { // EGDESK_IDLE_QUIET_POLLING (default on)
             if (quietNow) lastScheduledIntervalMs = nextInterval; // EGDESK_IDLE_QUIET_POLLING (default on)
             const delay = refreshOnResume ? 0 : Math.max(0, nextInterval - (performance.now() - startedAt));
@@ -15561,6 +15562,16 @@
       }
       render();
     };
+    const onHoverRefresh = () => {
+      if (disposed || pending || document.hidden) return;
+      const quietNow = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn();
+      if (quietNow && idleQuietIsWindowOccluded()) return;
+      if ((performance.now() - lastFetchAt) < 2500) return;
+      if (timer) { window.clearTimeout(timer); timer = null; }
+      refreshOnResume = false;
+      void refresh();
+    };
+    gadget.addEventListener?.('mouseenter', onHoverRefresh);
     document.addEventListener('visibilitychange', onWake);
     window.addEventListener('focus', onWake);
     let quietOcclusionBound = false; // EGDESK_IDLE_QUIET_POLLING (default on)
@@ -15578,6 +15589,7 @@
       disposed = true;
       if (timer) window.clearTimeout(timer);
       pending?.abort();
+      gadget.removeEventListener?.('mouseenter', onHoverRefresh);
       document.removeEventListener('mousedown', onOutside, true);
       document.removeEventListener('keydown', onKeydown, true);
       document.removeEventListener('visibilitychange', onWake);
@@ -39522,6 +39534,7 @@
 
   function toggleCardFullscreen(card) {
     if (isCardFullscreen(card)) exitCardFullscreen(card);
+    else if (typeof enterCardFocusView === 'function') enterCardFocusView(card);
     else enterCardFullscreen(card);
   }
 
@@ -39653,6 +39666,8 @@
     if (!card || !card.isConnected) return false;
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
+    } else if (card.classList?.contains?.('egd-card-collapsed') && typeof card._setWindowCollapsed === 'function') {
+      try { card._setWindowCollapsed(false, { quiet: true }); } catch {}
     }
     if (!isCardFullscreen(card)) {
       state.cardFocusIntent = card.id;
@@ -50658,7 +50673,9 @@
     let marqueeSel = null;
     let shapeDraw = null;
     viewport.addEventListener('mousedown', (ev) => {
-      if (ev.target !== viewport && ev.target !== layer) return;   // 카드/오버레이 클릭은 별도 처리
+      const isDeskBackground = ev.target === viewport || ev.target === layer
+        || !!ev.target?.classList?.contains?.('egd-board-region');
+      if (!isDeskBackground) return;   // 카드/오버레이 클릭은 별도 처리
       if (typeof deskRevealCommitIfActive === 'function') deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       const closedLabel = finishCanvasLabelEdits();
       if (ev.button === 1) {   // 휠클릭(중버튼) 드래그 = 팬 (Miro/Figma 관습)
@@ -50673,7 +50690,7 @@
         beginCanvasPan(ev);
         return;
       }
-      if (state.panModifier || state.activeTool === 'hand') {
+      if (state.panModifier || state.activeTool === 'hand' || state.activeTool === 'select') {
         beginCanvasPan(ev);
         return;
       }
@@ -50827,8 +50844,14 @@
         return false;
       }
       const now = performance.now();
+      if (wheelSession.nativeActive && (now - wheelSession.lastTs) > 800) {
+        wheelSession.nativeActive = false;
+      }
+      const isEmptyDeskTarget = ev.target?.id === 'egd-canvas-viewport' || ev.target?.id === 'egd-canvas-layer'
+        || !!ev.target?.classList?.contains?.('egd-board-region');
       const sessionExpired = !wheelSession.nativeActive
-        && (!wheelSession.owner || (now - wheelSession.lastTs) > WHEEL_SESSION_IDLE_MS);
+        && (!wheelSession.owner || (now - wheelSession.lastTs) > WHEEL_SESSION_IDLE_MS
+          || (wheelSession.owner === 'entity' && isEmptyDeskTarget && (now - wheelSession.lastTs) >= 48));
       // u1: a scroll gesture that started in the active card keeps its owner: one wheel event of that gesture carrying ctrlKey (a trackpad's pinch component) is a scroll, not a zoom that
       // would also hand the rest of the gesture to the canvas. A ctrl/pinch wheel that starts its own gesture (the session had ended) zooms as before. Pref-gated until confirmed in a window.
       const continuesEntityScroll = !sessionExpired && wheelSession.owner === 'entity' && ev.ctrlKey && !ev.metaKey && wheelScrollGuardOn()
@@ -50964,6 +50987,38 @@
     });
     window.addEventListener('blur', () => {
       resetWheelSession();
+      state.panModifier = false;
+      if (!pan) delete document.documentElement.dataset.egdPanDragging;
+      syncPanModeCursor();
+    });
+    // Space+drag canvas pan when focus is not inside a text field, browser/iframe, or interactive control.
+    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"]';
+    let spacePanHeld = false;
+    const isSpacePanBlockedTarget = (node) => {
+      if (!node || typeof node.closest !== 'function') return false;
+      return !!node.closest(SPACE_PAN_BLOCKED_SELECTOR);
+    };
+    window.addEventListener('keydown', (ev) => {
+      if ((ev.code !== 'Space' && ev.key !== ' ') || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || ev.isComposing || ev.keyCode === 229) return;
+      if (state.cardFullscreen?.cardId || state.surface?.initialBrowserFocus) return;
+      if (isSpacePanBlockedTarget(ev.target) || isSpacePanBlockedTarget(document.activeElement)) return;
+      ev.preventDefault();
+      if (!spacePanHeld) {
+        spacePanHeld = true;
+        state.panModifier = true;
+        syncPanModeCursor();
+      }
+    }, true);
+    window.addEventListener('keyup', (ev) => {
+      if (!spacePanHeld || (ev.code !== 'Space' && ev.key !== ' ')) return;
+      spacePanHeld = false;
+      state.panModifier = false;
+      if (!pan) delete document.documentElement.dataset.egdPanDragging;
+      syncPanModeCursor();
+    }, true);
+    window.addEventListener('blur', () => {
+      if (!spacePanHeld) return;
+      spacePanHeld = false;
       state.panModifier = false;
       if (!pan) delete document.documentElement.dataset.egdPanDragging;
       syncPanModeCursor();

@@ -62,6 +62,18 @@ const managed = new Map([
   ['browser.shell.checkDefaultBrowser', false],
   ['browser.shell.skipDefaultBrowserCheckOnFirstRun', true],
   ['browser.startup.upgradeDialog.enabled', false],
+  // EG-Desk manages its own runtime/release lifecycle: disable Firefox auto-update
+  // checks, background updater scheduling, and software-update doorhanger popups.
+  ['app.update.auto', false],
+  ['app.update.enabled', false],
+  ['app.update.doorhanger', false],
+  ['app.update.silent', true],
+  ['app.update.checkInstallTime', false],
+  ['app.update.background.scheduling.enabled', false],
+  ['app.update.notifyDuringDownload', false],
+  ['app.update.auto.migrated', true],
+  ['app.update.badgeWaitTime', 2147483647],
+  ['app.update.promptWaitTime', 2147483647],
 ]);
 const bridgePortPref = 'egdesk.bridge.port';
 const strip = new Set([...managed.keys(), bridgePortPref]);

@@ -512,7 +512,8 @@ export function createSystemResourceMonitor({
             || cachedCountersAt === -Infinity
             || counterAge >= detailCounterIntervalMs
           )
-          const effectiveInterval = detailOpen ? minIntervalMs : Math.max(minIntervalMs, idleMinIntervalMs)
+          const cpuNeedsWarm = !skipExternalCounters && cached?.cpu?.status === 'warming'
+          const effectiveInterval = (detailOpen || cpuNeedsWarm) ? minIntervalMs : Math.max(minIntervalMs, idleMinIntervalMs)
           if (!detailNeedsRefresh && cached && monotonicNow() - cachedAt < effectiveInterval) return Promise.resolve(cached)
           if (inFlight) {
             if (detailOpen && !inFlightDetailOpen) return inFlight.catch(() => null).then(() => runQuietSample())

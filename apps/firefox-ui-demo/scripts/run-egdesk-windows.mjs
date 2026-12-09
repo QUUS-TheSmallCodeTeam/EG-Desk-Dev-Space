@@ -36,6 +36,18 @@ export function normalFirefoxPreferences() {
     ['termsofuse.bypassNotification', false],
     ['widget.windows.window_occlusion_tracking.enabled', true],
     ['browser.shell.checkDefaultBrowser', false],
+    ['browser.shell.skipDefaultBrowserCheckOnFirstRun', true],
+    ['browser.startup.upgradeDialog.enabled', false],
+    ['app.update.auto', false],
+    ['app.update.enabled', false],
+    ['app.update.doorhanger', false],
+    ['app.update.silent', true],
+    ['app.update.checkInstallTime', false],
+    ['app.update.background.scheduling.enabled', false],
+    ['app.update.notifyDuringDownload', false],
+    ['app.update.auto.migrated', true],
+    ['app.update.badgeWaitTime', 2147483647],
+    ['app.update.promptWaitTime', 2147483647],
   ]);
 }
 

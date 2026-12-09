@@ -30529,6 +30529,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-STUDIOCRAFT-END */
 
+/* EGD-DESIGN-V9-P0FIXES-BEGIN */
+/* Hide plain off-screen edge dots on cards/viewport edges (keep active AI agent onsite pills),
+   hide edge dots in Focus Mode for every card type, and improve live resource ring legibility. */
+:root.egd-design-virtual #egd-edge-dots .egd-edge-dot:not([data-agent-onsite]) {
+  display: none;
+}
+:root.egd-design-virtual.egd-card-focus-active #egd-edge-dots {
+  display: none;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-resource-ring:is(.egd-resource-cpu, .egd-resource-memory):not(.egd-resource-unmeasured) {
+  background: conic-gradient(var(--egd-primary) var(--egd-resource-fill, 0%), var(--egdv-edge) 0);
+}
+/* EGD-DESIGN-V9-P0FIXES-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
