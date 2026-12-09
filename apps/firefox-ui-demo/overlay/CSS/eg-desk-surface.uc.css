@@ -24941,6 +24941,63 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-WAVE5CRAFT-END */
 
+/* EGD-DESIGN-V9-WAVE6HC-BEGIN */
+/* Wave 6 final hygiene & high-contrast completeness: Settings data/display rows,
+   Chat approval/choice explicit surface ink & radio focus ring, Board inline rename well,
+   and strict High-Contrast / Forced-Colors specificity parity (active segments, W11 cards, approvals). */
+:root.egd-design-virtual .egd-settings-data-row {
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual .egd-settings-data-row[data-reset="here"] {
+  border-color: var(--egdv-edge);
+  background: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual .egd-codex-approval-pending {
+  color: var(--egd-on-surface);
+  font-size: 12px;
+}
+:root.egd-design-virtual .egd-codex-user-input {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-codex-user-input .egd-input-source-choice > input[type="radio"]:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-agenda-switch-row-rename {
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-settings-data-row,
+  :root.egd-design-virtual .egd-settings-data-row[data-reset="here"],
+  :root.egd-design-virtual .egd-codex-approval-pending,
+  :root.egd-design-virtual .egd-codex-user-input,
+  :root.egd-design-virtual .egd-agenda-switch-row-rename {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-settings-segment-active,
+  :root.egd-design-virtual .egd-settings-segment-active:hover {
+    border: 1px solid var(--egd-primary);
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-unified-debug-drawer :is(.egd-ud-metric, .egd-ud-kv-row, .egd-ud-row, .egd-ud-card):not(.egd-ud-row-attention, .egd-ud-card-attention) {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-codex-user-input-blocking {
+    color: var(--egd-on-surface);
+  }
+}
+/* EGD-DESIGN-V9-WAVE6HC-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

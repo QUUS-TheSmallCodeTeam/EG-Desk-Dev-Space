@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -344,6 +344,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <input id="agent-invalid-input" class="egd-settings-form-input" value="중복" />
               <span id="agent-err" class="egd-settings-field-error">이미 있는 이름입니다</span>
             </div>
+            <div class="egd-settings-segmented">
+              <button id="seg-active" type="button" class="egd-settings-segment egd-settings-segment-active" aria-pressed="true">어둡게</button>
+            </div>
             <div class="egd-settings-swatches">
               <button id="swatch-active" type="button" class="egd-settings-swatch egd-profile-avatar-tone-0 egd-settings-swatch-active" aria-pressed="true"></button>
             </div>
@@ -351,6 +354,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div id="agent-form-actions" class="egd-settings-form-actions"><button type="button" class="egd-settings-btn">취소</button></div>
           </form>
         </div>
+        <div id="approval-standalone" class="egd-codex-approval-pending"><p>실행 승인</p></div>
+        <div id="choice-standalone" class="egd-codex-user-input"><strong>선택</strong></div>
+        <div id="ud-card-hc" class="egd-ud-card"></div>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -597,4 +603,30 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
     const bg = parseGeckoRgb(bgStr);
     assert.ok(fg && bg && contrastRatio(fg, bg) >= 4.5, `${label} contrast >= 4.5 (${fgStr} on ${bgStr})`);
   }
+
+  // Wave 6: High-Contrast (prefers-contrast: more) parity in Dark mode (zero specificity leaks)
+  await gecko.setEmulatedMedia([
+    { name: 'prefers-color-scheme', value: 'dark' },
+    { name: 'prefers-contrast', value: 'more' },
+  ]);
+  const hcDark = await gecko.eval(`(() => {
+    const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    return {
+      segActiveBg: cs('#seg-active').backgroundColor,
+      segActiveColor: cs('#seg-active').color,
+      segActiveBorder: cs('#seg-active').borderTopStyle,
+      udMetricBg: cs('#ud-metric').backgroundColor,
+      approvalColor: cs('#approval-standalone').color,
+      approvalBg: cs('#approval-standalone').backgroundColor,
+      approvalSize: cs('#approval-standalone').fontSize,
+      choiceColor: cs('#choice-standalone').color,
+      choiceBg: cs('#choice-standalone').backgroundColor,
+    };
+  })()`);
+  assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.segActiveColor), parseGeckoRgb(hcDark.segActiveBg)) >= 4.5, 'HC dark active segment contrast >= 4.5');
+  assert.equal(hcDark.udMetricBg, 'rgb(54, 57, 52)', `HC dark W11 metric flattens to elevated surface (got ${hcDark.udMetricBg})`);
+  assert.equal(hcDark.approvalSize, '12px', 'Approval card sets explicit 12px font size');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.approvalColor), parseGeckoRgb(hcDark.approvalBg)) >= 4.5, 'HC dark approval card contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.choiceColor), parseGeckoRgb(hcDark.choiceBg)) >= 4.5, 'HC dark choice card contrast >= 4.5');
 });
