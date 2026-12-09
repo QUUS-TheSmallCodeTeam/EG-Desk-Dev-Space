@@ -28,9 +28,10 @@ export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
   let size = 0
   const chunks = []
   for await (const chunk of req) {
-    size += chunk.length
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    size += buf.length
     if (size > maxBytes) throw chatError('BODY_TOO_LARGE', `Request body exceeds ${maxBytes} bytes`, 413)
-    chunks.push(chunk)
+    chunks.push(buf)
   }
   if (!size) return {}
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
@@ -160,9 +161,9 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
           sendJson(res, result.alreadyImported ? 200 : 201, result)
         }
       } catch (error) {
-        sendJson(res, error.httpStatus || 500, {
-          code: typeof error.code === 'string' ? error.code : 'CHAT_HISTORY_ERROR',
-          error: publicText(error.message, 2000),
+        sendJson(res, error?.httpStatus || 500, {
+          code: typeof error?.code === 'string' ? error.code : 'CHAT_HISTORY_ERROR',
+          error: publicText(error?.message || 'Chat history request failed', 2000),
         })
       }
       return true
@@ -212,7 +213,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
         const query = { conversationId: id('conversationId'), runId: id('runId'), itemId: id('itemId', url.pathname === '/chat/command-output') }
         sendJson(res, 200, url.pathname === '/chat/run-changes' ? chat.runChanges(query) : chat.commandOutput(query))
       } catch (error) {
-        sendJson(res, error.httpStatus || 500, { code: typeof error.code === 'string' ? error.code : 'RUN_OUTPUT_ERROR', error: publicText(error.message, 2000) })
+        sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'RUN_OUTPUT_ERROR', error: publicText(error?.message || 'Run output request failed', 2000) })
       }
       return true
     }
@@ -231,7 +232,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
           sendJson(res, 200, readBoardMembers(chat, url.searchParams.get('clientThreadId')))
         } else sendJson(res, 200, writeBoardMembers(chat, await readJsonBody(req, { maxBytes: 65536 })))
       } catch (error) {
-        sendJson(res, error.httpStatus || 500, { code: typeof error.code === 'string' ? error.code : 'BOARD_MEMBERS_ERROR', error: publicText(error.message, 2000) })
+        sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'BOARD_MEMBERS_ERROR', error: publicText(error?.message || 'Board members request failed', 2000) })
       }
       return true
     }
@@ -260,21 +261,21 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
       // A new branch is created (201); a retried one answers with it (200).
       sendJson(res, SENDS.has(url.pathname) || url.pathname === '/chat/subagent/reassign' ? 202 : url.pathname === '/chat/fork' && !result?.duplicate ? 201 : 200, result)
     } catch (error) {
-      sendJson(res, error.httpStatus || 500, {
+      sendJson(res, error?.httpStatus || 500, {
         accepted: false,
-        conversationId: typeof error.conversationId === 'string' ? error.conversationId : (typeof body.conversationId === 'string' ? body.conversationId : ''),
-        requestId: typeof error.requestId === 'string' ? error.requestId : (typeof body.requestId === 'string' ? body.requestId : null),
-        ...(typeof error.resumeRequired === 'boolean' ? { resumeRequired: error.resumeRequired } : {}),
-        ...(typeof error.stopRequired === 'boolean' ? { stopRequired: error.stopRequired } : {}),
-        ...(typeof error.saved === 'boolean' ? { saved: error.saved } : {}),
-        ...(typeof error.durable === 'boolean' ? { durable: error.durable } : {}),
-        ...(typeof error.dispatchStatus === 'string' ? { dispatchStatus: error.dispatchStatus } : {}),
+        conversationId: typeof error?.conversationId === 'string' ? error.conversationId : (typeof body.conversationId === 'string' ? body.conversationId : ''),
+        requestId: typeof error?.requestId === 'string' ? error.requestId : (typeof body.requestId === 'string' ? body.requestId : null),
+        ...(typeof error?.resumeRequired === 'boolean' ? { resumeRequired: error.resumeRequired } : {}),
+        ...(typeof error?.stopRequired === 'boolean' ? { stopRequired: error.stopRequired } : {}),
+        ...(typeof error?.saved === 'boolean' ? { saved: error.saved } : {}),
+        ...(typeof error?.durable === 'boolean' ? { durable: error.durable } : {}),
+        ...(typeof error?.dispatchStatus === 'string' ? { dispatchStatus: error.dispatchStatus } : {}),
         ...(['clientThreadId', 'localConversationId', 'localRunId', 'localMessageId'].reduce((fields, key) => {
-          if (typeof error[key] === 'string') fields[key] = error[key]
+          if (typeof error?.[key] === 'string') fields[key] = error[key]
           return fields
         }, {})),
-        code: typeof error.code === 'string' ? error.code : 'CHAT_ERROR',
-        error: publicText(error.message, 2000),
+        code: typeof error?.code === 'string' ? error.code : 'CHAT_ERROR',
+        error: publicText(error?.message || 'Chat request failed', 2000),
       })
     }
     return true
@@ -306,7 +307,7 @@ export function createComputerControlHttpHandler(chat, { port = 39218 } = {}) {
       if (Object.keys(body).length !== 1 || !Object.hasOwn(body, 'policy')) throw chatError('INVALID_COMPUTER_CONTROL_POLICY', "Send exactly {policy: 'inherit' | 'off'}", 400)
       sendJson(res, 200, chat.setComputerControlPolicy(body.policy))
     } catch (error) {
-      sendJson(res, error.httpStatus || 500, { code: typeof error.code === 'string' ? error.code : 'SETTINGS_ERROR', error: publicText(error.message, 2000) })
+      sendJson(res, error?.httpStatus || 500, { code: typeof error?.code === 'string' ? error.code : 'SETTINGS_ERROR', error: publicText(error?.message || 'Settings request failed', 2000) })
     }
     return true
   }

@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { readFile } from 'node:fs/promises'
-import { guardBridgeRoute, sendJson } from './codex-bridge-http.mjs'
+import { createChatHttpHandler, createComputerControlHttpHandler, guardBridgeRoute, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import { BoundedSseClient } from './codex-bridge-sse.mjs'
 import { handleDeskHttp } from './egdesk-desk-http.mjs'
 import { handlePortableHttp } from './egdesk-portable-http.mjs'
 import { createTerminalHttpHandler } from './terminal-http.mjs'
@@ -137,4 +139,82 @@ test('codex-bridge-server wires guardBridgeRoute, terminal shutdown stop, and gu
   assert.match(src, /code: 'CLAUDE_REFRESH_FAILED'/)
   const shutdownBody = src.slice(src.indexOf('async function shutdown() {'), src.indexOf('process.on(\'SIGINT\', shutdown)'))
   assert.match(shutdownBody, /terminalRegistry\.requestStopAll\(\)/, 'shutdown stops active terminals before async dispose/exit')
+  assert.match(shutdownBody, /for \(const client of \[\.\.\.clients\]\) \{ try \{ client\.close\('shutdown', true\) \} catch \{\} \}/, 'shutdown closes active SSE clients immediately')
+  assert.match(src, /if \(req\.method === 'GET' && route === '\/events'\) \{\n\s+if \(shuttingDown\) \{\n\s+sendJson\(res, 503, \{ code: 'BRIDGE_SHUTTING_DOWN',/)
+})
+
+test('readJsonBody enforces UTF-8 byte limits on string chunks and Chat/ComputerControl HTTP survive non-object throws', async () => {
+  const stringReq = text => ({
+    headers: { 'content-type': 'application/json' },
+    async *[Symbol.asyncIterator]() { yield text },
+  })
+  // '가' is 3 UTF-8 bytes; {"a":"가가"} is 14 UTF-8 bytes (10 UTF-16 chars).
+  assert.deepEqual(await readJsonBody(stringReq('{"a":"가가"}'), { maxBytes: 14 }), { a: '가가' })
+  await assert.rejects(readJsonBody(stringReq('{"a":"가가"}'), { maxBytes: 12 }), err => err?.code === 'BODY_TOO_LARGE' && err?.httpStatus === 413)
+
+  const chatHandler = createChatHttpHandler(
+    { send() { throw null } },
+    async () => {},
+    { listLocalThreads() { throw undefined } },
+  )
+  const histRes = mockResponse()
+  await chatHandler(
+    { method: 'GET', url: '/chat/history/threads', headers: { host: '127.0.0.1:39999', origin: 'chrome://browser' }, socket: { remoteAddress: '127.0.0.1' } },
+    histRes,
+    new URL('http://127.0.0.1:39999/chat/history/threads'),
+  )
+  assert.equal(histRes.status, 500)
+  assert.equal(histRes.body.code, 'CHAT_HISTORY_ERROR')
+
+  const sendRes = mockResponse()
+  await chatHandler(
+    {
+      method: 'POST',
+      url: '/chat/send',
+      headers: { host: '127.0.0.1:39999', origin: 'chrome://browser', 'content-type': 'application/json' },
+      socket: { remoteAddress: '127.0.0.1' },
+      async *[Symbol.asyncIterator]() { yield Buffer.from('{"conversationId":"conv-1","text":"hi"}') },
+    },
+    sendRes,
+    new URL('http://127.0.0.1:39999/chat/send'),
+  )
+  assert.equal(sendRes.status, 500)
+  assert.equal(sendRes.body.accepted, false)
+  assert.equal(sendRes.body.code, 'CHAT_ERROR')
+
+  const ccHandler = createComputerControlHttpHandler({ setComputerControlPolicy() { throw null } }, { port: 39999 })
+  const ccRes = mockResponse()
+  await ccHandler(
+    {
+      method: 'POST',
+      url: '/settings/computer-control',
+      headers: { host: '127.0.0.1:39999', origin: 'chrome://browser', 'content-type': 'application/json' },
+      socket: { remoteAddress: '127.0.0.1' },
+      async *[Symbol.asyncIterator]() { yield Buffer.from('{"policy":"off"}') },
+    },
+    ccRes,
+    new URL('http://127.0.0.1:39999/settings/computer-control'),
+  )
+  assert.equal(ccRes.status, 500)
+  assert.equal(ccRes.body.code, 'SETTINGS_ERROR')
+})
+
+test('BoundedSseClient leaves zero lingering response listeners across repeated connect/disconnect cycles', () => {
+  const closedReasons = []
+  for (let i = 0; i < 10; i++) {
+    const res = new EventEmitter()
+    res.destroyed = false
+    res.writableEnded = false
+    res.writableLength = 0
+    res.write = () => true
+    res.destroy = () => { res.destroyed = true }
+    const client = new BoundedSseClient(res, { onClose: reason => closedReasons.push(reason) })
+    assert.equal(client.send('event: ready\ndata: {}\n\n'), true)
+    res.emit('close')
+    assert.equal(res.listenerCount('drain'), 0)
+    assert.equal(res.listenerCount('close'), 0)
+    assert.equal(res.listenerCount('error'), 0)
+  }
+  assert.equal(closedReasons.length, 10)
+  assert.ok(closedReasons.every(r => r === 'closed'))
 })

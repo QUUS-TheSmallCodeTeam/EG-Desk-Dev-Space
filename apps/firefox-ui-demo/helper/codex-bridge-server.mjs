@@ -1615,6 +1615,10 @@ async function dispatchBridgeRoute(req, res, url) {
   if (await localFiles.handle(req, res, url)) return
 
   if (req.method === 'GET' && route === '/events') {
+    if (shuttingDown) {
+      sendJson(res, 503, { code: 'BRIDGE_SHUTTING_DOWN', error: 'Bridge is shutting down' })
+      return
+    }
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
@@ -2085,6 +2089,7 @@ async function shutdown() {
   pendingFileRoots.clear()
   try { detachContextServices() }
   catch { console.error('[egdesk-codex-bridge] context services did not detach cleanly') }
+  for (const client of [...clients]) { try { client.close('shutdown', true) } catch {} }
   bridgeServer.close()
   localCapacity.close()
   systemResourceMonitor.close()
