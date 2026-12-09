@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -359,6 +359,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="ud-card-hc" class="egd-ud-card"></div>
         <div id="egd-placement-dialog"><div class="egd-placement-fields"><label>X<input id="place-x" value="120" /></label></div></div>
         <input id="board-draw-name" class="egd-board-draw-name" aria-invalid="true" value="" />
+        <div id="auth-card" class="egd-codex-auth-card"><div class="egd-codex-auth-title">로그인</div><div id="auth-code" class="egd-codex-auth-code">ABCD-1234</div></div>
+        <div id="acct-card" class="egd-settings-account-card"><div class="egd-settings-account-copy"><div class="egd-settings-account-title">Codex</div></div></div>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -641,6 +643,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoSelColor: getComputedStyle(document.querySelector('#w7-chip'), '::selection').color,
       placeInputNumeric: cs('#place-x').fontVariantNumeric,
       drawInvalidBorder: cs('#board-draw-name').borderBottomColor,
+      authCodeFont: cs('#auth-code').fontFamily,
+      authCodeNumeric: cs('#auth-code').fontVariantNumeric,
+      authCodeBg: cs('#auth-code').backgroundColor,
+      authCodeColor: cs('#auth-code').color,
+      acctCardBg: cs('#acct-card').backgroundColor,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -653,4 +660,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoSelColor), parseGeckoRgb(hcDark.ontoSelBg)) >= 4.5, `HC dark Ontology V2 ::selection contrast >= 4.5 (${hcDark.ontoSelColor} on ${hcDark.ontoSelBg})`);
   assert.match(hcDark.placeInputNumeric, /tabular-nums/, 'Placement dialog input uses tabular-nums');
   assert.ok(hcDark.drawInvalidBorder && hcDark.drawInvalidBorder !== 'rgb(0, 0, 0)', 'Board draw invalid input uses danger border token');
+  assert.match(hcDark.authCodeFont, /monospace/i, 'OAuth device code renders in monospace for 0/O and 1/I legibility');
+  assert.match(hcDark.authCodeNumeric, /tabular-nums/, 'OAuth device code uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.authCodeColor), parseGeckoRgb(hcDark.authCodeBg)) >= 4.5, 'HC dark OAuth code contrast >= 4.5');
+  assert.equal(hcDark.acctCardBg, 'rgb(54, 57, 52)', `HC dark Settings account card flattens to elevated surface (got ${hcDark.acctCardBg})`);
 });

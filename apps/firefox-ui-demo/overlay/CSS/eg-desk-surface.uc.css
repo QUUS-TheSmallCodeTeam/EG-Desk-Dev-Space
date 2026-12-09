@@ -25063,6 +25063,64 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-WAVE7CRAFT-END */
 
+/* EGD-DESIGN-V9-WAVE8AUTH-BEGIN */
+/* Wave 8 craft: Chat sign-in / OAuth device-code card monospace clarity & focus ring,
+   and Settings engine account/usage/confirm virtual-look & High-Contrast parity. */
+:root.egd-design-virtual .egd-codex-auth-card {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-well);
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-codex-auth-code {
+  border: 1px solid var(--egdv-edge);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface);
+  color: var(--egd-on-surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual .egd-codex-link-action:focus-visible,
+:root.egd-design-virtual .egd-settings-account-menu > summary:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-codex-auth-card ::selection {
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual :is(.egd-settings-account-card, .egd-settings-usage, .egd-settings-account-confirm) {
+  border-radius: var(--egdv-radius-control);
+}
+:root.egd-design-virtual .egd-settings-account-card:not([data-state="checking"], [data-state="offline"], [data-state="disconnected"]),
+:root.egd-design-virtual .egd-settings-usage:not(.egd-usage-limit),
+:root.egd-design-virtual .egd-settings-account-confirm:not(.egd-settings-account-confirm-danger) {
+  border-color: var(--egdv-edge-soft);
+  background: var(--egdv-well);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual :is(.egd-codex-auth-card, .egd-codex-auth-code, .egd-settings-account-card, .egd-settings-usage, .egd-settings-account-confirm),
+  :root.egd-design-virtual .egd-settings-account-card:not([data-state="checking"], [data-state="offline"], [data-state="disconnected"]),
+  :root.egd-design-virtual .egd-settings-usage:not(.egd-usage-limit),
+  :root.egd-design-virtual .egd-settings-account-confirm:not(.egd-settings-account-confirm-danger) {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual :is(.egd-codex-auth-sub, .egd-codex-auth-note, .egd-settings-account-sub, .egd-settings-usage-sub, .egd-settings-usage-note, .egd-settings-account-confirm-line, .egd-settings-account-result) {
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-codex-auth-card ::selection {
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+  }
+  :root.egd-design-virtual .egd-settings-status-dot {
+    border: 1px solid var(--egd-outline);
+  }
+}
+/* EGD-DESIGN-V9-WAVE8AUTH-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
