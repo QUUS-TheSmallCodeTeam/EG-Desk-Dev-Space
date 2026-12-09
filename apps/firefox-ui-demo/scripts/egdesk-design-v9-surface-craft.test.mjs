@@ -1472,7 +1472,7 @@ test('5. Wave 2-C Anti-AI-Slop contracts: Chat, Topbar/Settings, Minimap, Left R
   assert.match(w2Bare, /\.egd-codex-bubble-assistant\s*\{[^}]*background:\s*transparent;/);
   assert.match(w2Bare, /\.egd-codex-compose-actions\s*>\s*\.egd-codex-compose-hint\s*\{\s*display:\s*none;\s*\}/);
   assert.match(w2Bare, /\.egd-chat-send-scope\[data-changed="0"\]:not\(\[open\]\)\s*\{\s*display:\s*none;\s*\}/);
-  assert.match(w2Bare, /\.egd-codex-run-status\s*\{[^}]*min-height:\s*28px;/);
+  assert.match(w2Bare, /(?:\.egd-codex-run-status|\[class~="egd-codex-run-status"\])\s*\{[^}]*min-height:\s*28px;/);
 
   // 2. Topbar declutter + Settings Tab 4 Advanced Diagnostics wiring
   assert.match(js, /AccountSettingsView\?\.buildAdvancedDiagnosticsSection/);

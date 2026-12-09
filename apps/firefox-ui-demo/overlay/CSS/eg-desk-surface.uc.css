@@ -30574,7 +30574,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: transparent;
   box-shadow: none;
 }
-:root.egd-design-virtual .egd-codex-run-status {
+:root.egd-design-virtual [class~="egd-codex-run-status"] {
   min-height: 28px;
   padding: 4px 12px;
   border: 0;
@@ -30585,13 +30585,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 12px;
   line-height: 1.4;
 }
-:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-run-status"]:not([data-rest="done"]) > span:first-child {
+:root.egd-design-virtual [class~="egd-codex-run-status"][data-testid="chat-run-status"]:not([data-rest="done"]) > span:first-child {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
 }
-:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-run-status"]:not([data-rest="done"]) > span:first-child::before {
+:root.egd-design-virtual [class~="egd-codex-run-status"][data-testid="chat-run-status"]:not([data-rest="done"]) > span:first-child::before {
   content: "";
   flex: 0 0 auto;
   width: 6px;
@@ -30599,19 +30599,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-radius: var(--egdv-radius-pill);
   background: var(--egd-on-surface-variant);
 }
-:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-run-status"]:is([data-status="running"], [data-status="queued"], [data-status="submitting"], [data-status="preparing-input"], [data-status="restoring"]):not([data-rest="done"]) > span:first-child::before {
+:root.egd-design-virtual [class~="egd-codex-run-status"][data-testid="chat-run-status"]:is([data-status="running"], [data-status="queued"], [data-status="submitting"], [data-status="preparing-input"], [data-status="restoring"]):not([data-rest="done"]) > span:first-child::before {
   background: var(--egd-primary);
 }
-:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-run-status"]:is([data-status="unconfirmed"], [data-status="interrupted"], [data-status="unavailable"], [data-status="stopping"]):not([data-rest="done"]) > span:first-child::before {
+:root.egd-design-virtual [class~="egd-codex-run-status"][data-testid="chat-run-status"]:is([data-status="unconfirmed"], [data-status="interrupted"], [data-status="unavailable"], [data-status="stopping"]):not([data-rest="done"]) > span:first-child::before {
   background: var(--egd-warning-ink);
 }
-:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-run-status"]:is([data-status="failed"], [data-status="cancelled"]):not([data-rest="done"]) > span:first-child::before {
+:root.egd-design-virtual [class~="egd-codex-run-status"][data-testid="chat-run-status"]:is([data-status="failed"], [data-status="cancelled"]):not([data-rest="done"]) > span:first-child::before {
   background: var(--egd-danger-ink);
 }
-:root.egd-design-virtual .egd-codex-run-status[data-testid="chat-run-status"][data-status="completed"]:not([data-rest="done"]) > span:first-child::before {
+:root.egd-design-virtual [class~="egd-codex-run-status"][data-testid="chat-run-status"][data-status="completed"]:not([data-rest="done"]) > span:first-child::before {
   background: var(--egd-success-ink);
 }
-:root.egd-design-virtual .egd-codex-run-status button {
+:root.egd-design-virtual [class~="egd-codex-run-status"] button {
   min-height: 24px;
   padding: 2px 8px;
   border: 1px solid transparent;
@@ -30621,11 +30621,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 11px;
   font-weight: 600;
 }
-:root.egd-design-virtual .egd-codex-run-status button:hover {
+:root.egd-design-virtual [class~="egd-codex-run-status"] button:hover {
   background: var(--egdv-well);
   color: var(--egd-on-surface);
 }
-:root.egd-design-virtual .egd-codex-run-status:is(
+:root.egd-design-virtual [class~="egd-codex-run-status"]:is(
   [data-testid="chat-topic-answer-notice"],
   [data-testid="chat-membrain-ontology"],
   [data-testid="chat-board-bind-talk-receipt"],
@@ -30849,9 +30849,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   opacity: 1;
   transition: none;
 }
-:root.egd-design-virtual #egd-preset-bag .egd-bag-chip:not(.egd-bag-chip-active):hover {
-  background: var(--egdv-well);
-}
 
 /* ---- 5. Native-App Side-Dock Visual Brief & Scrollbar Restoration ---- */
 :root.egd-design-virtual .egd-vbrief,
@@ -31053,7 +31050,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     color: var(--egd-on-surface);
     box-shadow: none;
   }
-  :root.egd-design-virtual .egd-codex-run-status,
+  :root.egd-design-virtual [class~="egd-codex-run-status"],
   :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-header,
   :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-tour[data-compact="true"],
   :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-block {

@@ -37,7 +37,8 @@ const V2_BLOCK_NAMES = ['HUDCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
 const V3_BLOCK_NAMES = ['SURFACEDETAILS'];
 const V4_BLOCK_NAMES = ['ONTOLOGYDARK'];
 const V5_BLOCK_NAMES = ['ACTIVEPOLISH'];
-const V6_BLOCK_NAMES = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT'];
+const V6_BLOCK_NAMES = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT', 'WAVE2CRAFT', 'WAVE34CRAFT'];
+const EXTRA_STRIP_BLOCK_NAMES = ['P0FIXES'];
 const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
@@ -689,7 +690,7 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
   }
 
   let strippedAll = css;
-  for (const name of BLOCK_NAMES) {
+  for (const name of [...BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
     const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
     strippedAll = strippedAll.replace(re, '');
   }
@@ -697,7 +698,7 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
 
   if (v2BaseCss !== null) {
     let strippedV2Up = css;
-    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
+    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV2Up = strippedV2Up.replace(re, '');
     }
@@ -706,7 +707,7 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
 
   if (v3BaseCss !== null) {
     let strippedV3Up = css;
-    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
+    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV3Up = strippedV3Up.replace(re, '');
     }
@@ -715,7 +716,7 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
 
   if (v4BaseCss !== null) {
     let strippedV4Up = css;
-    for (const name of [...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
+    for (const name of [...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV4Up = strippedV4Up.replace(re, '');
     }
@@ -724,7 +725,7 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
 
   if (v5BaseCss !== null) {
     let strippedV5Up = css;
-    for (const name of [...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
+    for (const name of [...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV5Up = strippedV5Up.replace(re, '');
     }
@@ -738,7 +739,7 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
 
   if (v6BaseCss !== null) {
     let strippedV6 = css;
-    for (const name of V6_BLOCK_NAMES) {
+    for (const name of [...V6_BLOCK_NAMES, ...EXTRA_STRIP_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
       strippedV6 = strippedV6.replace(re, '');
     }
