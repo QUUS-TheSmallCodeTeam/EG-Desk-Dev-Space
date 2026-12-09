@@ -162,8 +162,18 @@ test('EGDeskSideDock pure width clamping, prefs normalization, and roving tab in
   assert.equal(SideDock.clampSideDockWidth(440, 1440), 440);
   assert.equal(SideDock.clampSideDockWidth(900, 1440), 640);
   assert.equal(SideDock.clampSideDockWidth(600, 900), 450, 'clamped to 50% of 900px viewport');
-  assert.deepEqual(SideDock.normalizeSideDockPrefs({ width: 510, collapsed: true }, 1440), { width: 510, collapsed: true });
-  assert.deepEqual(SideDock.normalizeSideDockPrefs(null, 1440), { width: 420, collapsed: false });
+  assert.deepEqual(SideDock.normalizeSideDockPrefs({ width: 510, collapsed: true, pinnedCardIds: ['c1', 'c1', '', 42], activeTabId: 'c1' }, 1440), {
+    width: 510,
+    collapsed: true,
+    pinnedCardIds: ['c1'],
+    activeTabId: 'c1',
+  });
+  assert.deepEqual(SideDock.normalizeSideDockPrefs(null, 1440), {
+    width: 420,
+    collapsed: false,
+    pinnedCardIds: [],
+    activeTabId: null,
+  });
   assert.equal(SideDock.sideDockReservedWidth({ open: true, collapsed: false, width: 420, viewportWidth: 1440 }), 420);
   assert.equal(SideDock.sideDockReservedWidth({ open: true, collapsed: true, width: 420, viewportWidth: 1440 }), 0);
   assert.equal(SideDock.sideDockReservedWidth({ open: false, collapsed: false, width: 420, viewportWidth: 1440 }), 0);
@@ -247,7 +257,12 @@ test('EGDeskSideDock pins live cards without losing coordinates, switches tabs, 
   win.fire('mousemove', { clientX: 940 });
   assert.equal(dock.reservedWidth(), 500);
   win.fire('mouseup', {});
-  assert.deepEqual(savedPref, { width: 500, collapsed: false });
+  assert.deepEqual(savedPref, {
+    width: 500,
+    collapsed: false,
+    pinnedCardIds: ['egd-chat-1', 'egd-memo-1'],
+    activeTabId: 'egd-memo-1',
+  });
   splitter.dispatch('keydown', { key: 'ArrowLeft' });
   assert.equal(dock.reservedWidth(), 524);
   splitter.dispatch('dblclick', {});
@@ -353,6 +368,119 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /id: 'egd-focus-side-dock-toggle'/);
   assert.match(surfaceSource, /data: \{ testid: 'window-pin-side-dock', noWindowDrag: 'true' \}/);
   assert.match(surfaceSource, /if \(typeof transitionFocusForTargetCard === 'function' && transitionFocusForTargetCard\(card\)\) return;/);
+  assert.match(surfaceSource, /restoreSideDockSession/);
+  assert.match(surfaceSource, /ensureFocusCardSwitcher/);
+  assert.match(surfaceSource, /onOpenVisualBrief:/);
+});
+
+test('EGDeskSideDock persists and safely restores pinnedCardIds, activeTabId, width, and collapsed across sessions', () => {
+  const { win, doc, el, canvas } = miniDOM();
+  let prefStore = null;
+
+  const chat = el('div', { id: 'egd-chat-s1', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(chat.style, { left: '10px', top: '20px', width: '400px', height: '500px', zIndex: '1' });
+  canvas.appendChild(chat);
+
+  const onto = el('div', { id: 'egd-onto-s1', class: 'egd-canvas-card egd-ontology-card' });
+  onto.dataset.deskWindowKind = 'ontology';
+  Object.assign(onto.style, { left: '500px', top: '20px', width: '600px', height: '500px', zIndex: '2' });
+  canvas.appendChild(onto);
+
+  const dock1 = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore,
+    writePref: (_k, v) => { prefStore = v; },
+  });
+  dock1.pinCard(chat, { label: '대화', kind: 'chat' });
+  dock1.pinCard(onto, { label: '기억 지도', kind: 'ontology' });
+  dock1.setWidth(480);
+  dock1.selectTab('egd-chat-s1');
+  assert.deepEqual(prefStore, {
+    width: 480,
+    collapsed: false,
+    pinnedCardIds: ['egd-chat-s1', 'egd-onto-s1'],
+    activeTabId: 'egd-chat-s1',
+  });
+  dock1.dispose();
+
+  // Simulate restart where a deleted card ID is also in prefs -> restored silently without errors
+  prefStore = { ...prefStore, pinnedCardIds: ['egd-deleted-99', 'egd-chat-s1', 'egd-onto-s1'], collapsed: true };
+  const dock2 = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore,
+    writePref: (_k, v) => { prefStore = v; },
+  });
+  const res = dock2.restoreSavedSession({
+    resolveCard: (id) => doc.getElementById(id),
+  });
+  assert.equal(res.restored, 2);
+  assert.deepEqual(res.restoredIds, ['egd-chat-s1', 'egd-onto-s1']);
+  assert.equal(dock2.activeEntry().id, 'egd-chat-s1');
+  assert.equal(dock2.getWidth(), 480);
+  assert.equal(dock2.isCollapsed(), true);
+  assert.deepEqual(prefStore.pinnedCardIds, ['egd-chat-s1', 'egd-onto-s1']);
+
+  // Fresh profile with null prefs never throws
+  const dock3 = SideDock.createSideDock({ window: win, document: doc, el, readPref: () => null });
+  assert.deepEqual(dock3.restoreSavedSession({ resolveCard: () => null }), { restored: 0, restoredIds: [] });
+
+  dock2.dispose();
+  dock3.dispose();
+});
+
+test('EGDeskFocusStage createFocusCardSwitcher supports menu open, keyboard nav, Escape restore, and switching cards', () => {
+  const { win, doc, el } = miniDOM();
+  const selected = [];
+  const escapeStates = [];
+  const switcher = FocusStage.createFocusCardSwitcher({
+    window: win,
+    document: doc,
+    el,
+    listCards: () => [
+      { id: 'card-a', title: '브라우저', kindLabel: '브라우저', current: true },
+      { id: 'card-b', title: '기억 지도', kindLabel: '기억 지도', current: false },
+    ],
+    onSelectCard: (entry) => selected.push(entry.id),
+    onEscapeLayerSync: (isOpen) => escapeStates.push(isOpen),
+  });
+  doc.documentElement.appendChild(switcher.buttonEl);
+  doc.documentElement.appendChild(switcher.menuEl);
+
+  assert.equal(switcher.buttonEl.hidden, true);
+  switcher.sync({ visible: true, currentTitle: '브라우저', sideDockOffsetPx: 420 });
+  assert.equal(switcher.buttonEl.hidden, false);
+  assert.equal(switcher.buttonEl.style.right, 'calc(256px + 420px)');
+
+  // Open menu
+  switcher.buttonEl.dispatch('click');
+  assert.equal(switcher.isOpen(), true);
+  assert.equal(switcher.menuEl.hidden, false);
+  assert.deepEqual(escapeStates, [true]);
+
+  const items = switcher.menuEl.querySelectorAll('.egd-focus-switcher-item');
+  assert.equal(items.length, 2);
+  assert.equal(items[0].getAttribute('aria-current'), 'true');
+  assert.equal(items[1].getAttribute('aria-current'), 'false');
+
+  // Escape closes menu cleanly
+  switcher.menuEl.dispatch('keydown', { key: 'Escape' });
+  assert.equal(switcher.isOpen(), false);
+  assert.equal(switcher.menuEl.hidden, true);
+  assert.deepEqual(escapeStates, [true, false]);
+
+  // Re-open & click card-b
+  switcher.buttonEl.dispatch('click');
+  switcher.menuEl.querySelectorAll('.egd-focus-switcher-item')[1].dispatch('click');
+  assert.deepEqual(selected, ['card-b']);
+  assert.equal(switcher.isOpen(), false);
+
+  switcher.sync({ visible: false });
+  assert.equal(switcher.buttonEl.hidden, true);
+  switcher.dispose();
 });
 
 test('EGDeskSideDock actionable empty state (#egd-side-dock-empty) opens, triggers quick-pin actions, and closes cleanly', () => {

@@ -52,9 +52,26 @@ export function clampSideDockWidth(width, viewportWidth = 1440) {
 
 export function normalizeSideDockPrefs(raw, viewportWidth = 1440) {
   const obj = raw && typeof raw === 'object' ? raw : {};
+  const seen = new Set();
+  const pinnedCardIds = [];
+  if (Array.isArray(obj.pinnedCardIds)) {
+    for (const item of obj.pinnedCardIds) {
+      if (typeof item !== 'string') continue;
+      const id = item.trim();
+      if (!id || id.length > 128 || seen.has(id)) continue;
+      seen.add(id);
+      pinnedCardIds.push(id);
+      if (pinnedCardIds.length >= 12) break;
+    }
+  }
+  const activeTabId = typeof obj.activeTabId === 'string' && obj.activeTabId.trim() && obj.activeTabId.trim().length <= 128
+    ? obj.activeTabId.trim()
+    : null;
   return {
     width: clampSideDockWidth(obj.width, viewportWidth),
     collapsed: obj.collapsed === true,
+    pinnedCardIds,
+    activeTabId,
   };
 }
 
@@ -137,8 +154,12 @@ export function createSideDock({
   let collapsedTabEl = null;
   let dragState = null;
 
+  let restoring = false;
   const persistPrefs = () => {
-    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed }); } catch {}
+    if (restoring) return;
+    const pinnedCardIds = entries.filter(e => e.card && e.id).map(e => e.id);
+    const activeTabId = activeId || null;
+    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed, pinnedCardIds, activeTabId }); } catch {}
   };
 
   const hasTabs = () => entries.length > 0;
@@ -534,10 +555,8 @@ export function createSideDock({
     const entry = findEntry(id);
     if (!entry) return false;
     activeId = entry.id;
-    if (collapsed) {
-      collapsed = false;
-      persistPrefs();
-    }
+    if (collapsed) collapsed = false;
+    persistPrefs();
     renderTabsAndStage();
     notifyLayout('select');
     return true;
@@ -598,6 +617,42 @@ export function createSideDock({
     return true;
   }
 
+  function restoreSavedSession({ resolveCard = null } = {}) {
+    if (disposed || typeof resolveCard !== 'function') return { restored: 0, restoredIds: [] };
+    const saved = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY) || initial, viewportWidth());
+    width = saved.width;
+    if (!saved.pinnedCardIds.length) return { restored: 0, restoredIds: [] };
+
+    const restoredIds = [];
+    restoring = true;
+    try {
+      for (const id of saved.pinnedCardIds) {
+        let card = null;
+        try { card = resolveCard(id); } catch { card = null; }
+        if (!card || card.isConnected === false) continue;
+        if (pinCard(card, { activate: false })) {
+          restoredIds.push(card.id || id);
+        }
+      }
+      if (restoredIds.length > 0) {
+        if (saved.activeTabId && findEntry(saved.activeTabId)) {
+          activeId = saved.activeTabId;
+        } else {
+          activeId = restoredIds[0];
+        }
+        collapsed = saved.collapsed === true;
+        renderTabsAndStage();
+      }
+    } finally {
+      restoring = false;
+    }
+    if (restoredIds.length > 0) {
+      persistPrefs();
+      notifyLayout('restore-session');
+    }
+    return { restored: restoredIds.length, restoredIds };
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -624,6 +679,7 @@ export function createSideDock({
     closeEmpty,
     isEmptyOpen: () => !hasTabs() && emptyOpen,
     tabCount: () => entries.length,
+    restoreSavedSession,
     setCollapsed,
     toggleCollapsed,
     setWidth,

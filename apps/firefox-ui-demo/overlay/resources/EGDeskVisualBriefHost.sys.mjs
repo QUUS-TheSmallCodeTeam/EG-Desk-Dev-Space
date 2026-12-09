@@ -11,7 +11,7 @@ import {
   createVisualBriefView,
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
-import { markdownToVisualBrief } from './EGDeskBriefSchema.sys.mjs';
+import { briefToMarkdown, markdownToVisualBrief } from './EGDeskBriefSchema.sys.mjs';
 
 export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
@@ -186,6 +186,8 @@ export function createVisualBriefHost({
   getSafeViewport = () => ({ left: 0, top: 0, width: 1280, height: 800 }),
   focusCard = () => {},
   beforeSpotlightCard = null,
+  onPresentFocus = null,
+  onSaveAsMemo = null,
   notify = null,
   fetchJson = null,
   canUseSideDock = () => true,
@@ -368,6 +370,8 @@ export function createVisualBriefHost({
         onUnpinToCanvas: () => unpinToCanvas(),
         onDismiss: (id) => { void dismiss(id, { remote: true }); },
         onSelectBrief: (id) => { void selectBrief(id); },
+        ...(typeof onPresentFocus === 'function' ? { onPresentFocus: (b) => presentInFocus(b) } : {}),
+        ...(typeof onSaveAsMemo === 'function' ? { onSaveAsMemo: (b, md) => saveAsMemo(b, md) } : {}),
       });
       return { ok: true, brief: view.getBrief?.() || brief };
     } catch (error) {
@@ -528,6 +532,38 @@ export function createVisualBriefHost({
     }
   }
 
+  function presentInFocus(briefArg = null) {
+    if (disposed || !enabled) return false;
+    const target = briefArg || activeBrief;
+    if (!target || typeof onPresentFocus !== 'function') return false;
+    if (hostMode !== 'canvas' || !canvasCard || canvasCard.isConnected === false) {
+      if (!unpinToCanvas(target)) return false;
+    }
+    if (!canvasCard) return false;
+    try {
+      onPresentFocus(canvasCard, target);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function saveAsMemo(briefArg = null, markdownArg = null) {
+    if (disposed || !enabled) return false;
+    const target = briefArg || activeBrief;
+    if (!target || typeof onSaveAsMemo !== 'function') return false;
+    const markdown = typeof markdownArg === 'string' && markdownArg.trim()
+      ? markdownArg
+      : briefToMarkdown(target);
+    if (!markdown) return false;
+    try {
+      onSaveAsMemo(markdown, target);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function selectBrief(id) {
     if (disposed || !enabled || !id) return false;
     if (briefCache.has(id)) {
@@ -652,6 +688,8 @@ export function createVisualBriefHost({
     dismiss,
     pinToSideDock,
     unpinToCanvas,
+    presentInFocus,
+    saveAsMemo,
     spotlight: handleSpotlight,
     jumpBack: handleJumpBack,
     selectBrief,

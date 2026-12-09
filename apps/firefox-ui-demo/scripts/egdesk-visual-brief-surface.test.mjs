@@ -557,3 +557,53 @@ test('VisualBriefHost presentLocal converts Chat Markdown offline and invokes be
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost presentInFocus unpins to Canvas before Focus Mode and saveAsMemo emits clean Markdown', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const focusCalls = [];
+  const savedMemos = [];
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    spawnCanvasBriefCard: (brief, viewEl, { cardId, onClose }) => {
+      const card = el('div', { id: cardId, class: 'egd-canvas-card egd-visual-brief-card' });
+      const content = el('div', { class: 'egd-visual-brief-card-body' });
+      content.appendChild(viewEl);
+      card.appendChild(content);
+      card._deskWindowShell = { slots: { content }, setTitle: () => {} };
+      card._cleanup = onClose;
+      canvasLayer.appendChild(card);
+      return card;
+    },
+    closeCanvasCard: (card) => { card._cleanup?.(); card.remove(); },
+    onPresentFocus: (card, brief) => focusCalls.push({ cardId: card.id, briefId: brief.id }),
+    onSaveAsMemo: (markdown, brief) => savedMemos.push({ markdown, briefId: brief.id }),
+  });
+
+  host.present(sampleBrief({ id: 'brief-p4-demo', displayMode: 'side-dock' }));
+  assert.equal(host.getHostMode(), 'side-dock');
+
+  // saveAsMemo converts active brief into clean Markdown
+  assert.equal(host.saveAsMemo(), true);
+  assert.equal(savedMemos.length, 1);
+  assert.equal(savedMemos[0].briefId, 'brief-p4-demo');
+  assert.ok(savedMemos[0].markdown.includes('Side-Dock + Brief 아키텍처 요약'));
+
+  // presentInFocus automatically switches host from Side-Dock -> Canvas and enters Focus Mode
+  assert.equal(host.presentInFocus(), true);
+  assert.equal(host.getHostMode(), 'canvas');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), false);
+  assert.deepEqual(focusCalls, [{ cardId: VISUAL_BRIEF_CARD_ID, briefId: 'brief-p4-demo' }]);
+
+  host.dispose();
+  dock.dispose();
+});

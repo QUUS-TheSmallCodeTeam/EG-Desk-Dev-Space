@@ -38150,6 +38150,98 @@
   let sideDockInstance = null;
   let sideDockEmptyEscapeId = null;
   let focusStageAnimator = null;
+  let focusCardSwitcherInstance = null;
+  let focusCardSwitcherEscapeId = null;
+
+  function syncFocusCardSwitcherEscapeLayer(open) {
+    if (typeof escapeLayers === 'undefined' || typeof escapeLayers?.push !== 'function') return;
+    if (open && !focusCardSwitcherEscapeId) {
+      focusCardSwitcherEscapeId = escapeLayers.push({
+        id: 'focus-card-switcher',
+        kind: 'menu',
+        isOpen: () => focusCardSwitcherInstance?.isOpen?.() === true,
+        contains: (target) => !!target?.closest?.('#egd-focus-switcher-btn, #egd-focus-switcher-menu'),
+        dismiss: () => { focusCardSwitcherInstance?.close?.({ restoreFocus: true }); },
+      });
+    } else if (!open && focusCardSwitcherEscapeId) {
+      try { escapeLayers.remove(focusCardSwitcherEscapeId); } catch {}
+      focusCardSwitcherEscapeId = null;
+    }
+  }
+
+  function listFocusSwitchableCards() {
+    const layer = document.getElementById('egd-canvas-layer');
+    if (!layer) return [];
+    const currentId = state.cardFullscreen?.cardId || null;
+    const kindLabels = SideDock?.SIDE_DOCK_TEXT?.kindLabels || {};
+    const out = [];
+    for (const card of Array.from(layer.querySelectorAll('.egd-canvas-card'))) {
+      if (!card || !card.isConnected || card.hidden) continue;
+      if (sideDockInstance?.isPinned?.(card)) continue;
+      const kind = card.dataset?.deskWindowKind || (card.classList.contains('egd-chat-card') ? 'chat' : 'card');
+      const title = typeof cardLabelForViewportRail === 'function'
+        ? cardLabelForViewportRail(card)
+        : (card._windowTitle || card.id);
+      out.push({
+        id: card.id,
+        card,
+        title: title || card.id,
+        kindLabel: kindLabels[kind] || kindLabels.card || '',
+        current: card.id === currentId,
+      });
+    }
+    return out;
+  }
+
+  function ensureFocusCardSwitcher() {
+    if (focusCardSwitcherInstance) return focusCardSwitcherInstance;
+    if (typeof FocusStage === 'undefined' || typeof FocusStage.createFocusCardSwitcher !== 'function') return null;
+    focusCardSwitcherInstance = FocusStage.createFocusCardSwitcher({
+      window,
+      document,
+      el,
+      listCards: listFocusSwitchableCards,
+      onSelectCard: (entry) => {
+        if (entry?.card?.isConnected) enterCardFocusView(entry.card);
+      },
+      onEscapeLayerSync: syncFocusCardSwitcherEscapeLayer,
+    });
+    window.addEventListener?.('unload', () => { try { focusCardSwitcherInstance?.dispose?.(); } catch {} }, { once: true });
+    return focusCardSwitcherInstance;
+  }
+
+  function syncFocusCardSwitcher() {
+    if (!focusCardSwitcherInstance) return;
+    const inFocus = state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus;
+    const currentCard = inFocus && state.cardFullscreen?.cardId ? document.getElementById(state.cardFullscreen.cardId) : null;
+    const currentTitle = currentCard && typeof cardLabelForViewportRail === 'function'
+      ? cardLabelForViewportRail(currentCard)
+      : (currentCard?._windowTitle || '');
+    const vis = sideDockInstance?.isVisible?.() === true;
+    focusCardSwitcherInstance.sync({
+      visible: inFocus,
+      currentTitle,
+      sideDockOffsetPx: vis ? sideDockReservedWidthNow() : 0,
+    });
+  }
+
+  function restoreSideDockSession() {
+    try {
+      const saved = typeof readSurfacePref === 'function' ? readSurfacePref(SideDock.SIDE_DOCK_PREF_KEY) : null;
+      if (!saved || typeof saved !== 'object' || !Array.isArray(saved.pinnedCardIds) || !saved.pinnedCardIds.length) return { restored: 0 };
+      const dock = deskSideDock();
+      const result = dock.restoreSavedSession({
+        resolveCard: (id) => {
+          const node = document.getElementById(id);
+          return node && node.isConnected && node.classList?.contains('egd-canvas-card') && !node.dataset?.jointManaged ? node : null;
+        },
+      });
+      syncSideDockTriggers();
+      return result;
+    } catch {
+      return { restored: 0 };
+    }
+  }
 
   function syncSideDockEmptyEscapeLayer(open) {
     if (typeof escapeLayers === 'undefined' || typeof escapeLayers?.push !== 'function') return;
@@ -38212,6 +38304,7 @@
       focusToggle.textContent = vis ? '사이드 패널 접기' : (has ? `사이드 패널 열기 (${count})` : '사이드 패널');
       if (focusToggle.style) focusToggle.style.right = `calc(140px + ${vis ? sideDockReservedWidthNow() : 0}px)`;
     }
+    syncFocusCardSwitcher();
   }
 
   function deskSideDock() {
@@ -38344,6 +38437,7 @@
     closeEmpty: () => { const ok = deskSideDock().closeEmpty(); syncSideDockTriggers(); return ok; },
     isEmptyOpen: () => sideDockInstance?.isEmptyOpen?.() === true,
     tabCount: () => sideDockInstance?.tabCount?.() || 0,
+    restoreSession: () => restoreSideDockSession(),
     toggleCollapsed: () => toggleSideDockFromUserAction(),
     setCollapsed: (v) => { const ok = deskSideDock().setCollapsed(v); syncSideDockTriggers(); return ok; },
     setWidth: (w, opts) => deskSideDock().setWidth(w, opts),
@@ -38456,6 +38550,15 @@
           exitCardFullscreen(null, { immediate: true, preserveCamera: true, skipFocusRestore: true });
         }
       },
+      onPresentFocus: (briefCard) => {
+        if (briefCard?.isConnected) enterCardFocusView(briefCard);
+      },
+      onSaveAsMemo: (markdown) => {
+        if (typeof spawnMemoCard === 'function' && markdown) {
+          spawnMemoCard({ text: markdown });
+          if (typeof boardNotice === 'function') boardNotice('브리프를 메모 카드로 저장했습니다.');
+        }
+      },
       notify: (text) => { if (typeof boardNotice === 'function') boardNotice(text); },
       fetchJson: briefFetchJson,
     });
@@ -38524,6 +38627,16 @@
       const ok = host ? host.unpinToCanvas(brief) : false;
       syncSideDockTriggers();
       return ok;
+    },
+    presentInFocus: (brief) => {
+      const host = deskVisualBriefHost();
+      const ok = host ? host.presentInFocus(brief) : false;
+      syncSideDockTriggers();
+      return ok;
+    },
+    saveAsMemo: (brief) => {
+      const host = deskVisualBriefHost();
+      return host ? host.saveAsMemo(brief) : false;
     },
     spotlight: (target) => deskVisualBriefHost()?.spotlight?.(target) === true,
     jumpBack: () => deskVisualBriefHost()?.jumpBack?.() === true,
@@ -38955,8 +39068,11 @@
       data: { testid: 'focus-side-dock-toggle' },
       onclick: (ev) => { ev.stopPropagation(); toggleSideDockFromUserAction(); },
     }, FocusStage.FOCUS_STAGE_TEXT.sideDockToggleLabel) : null;
+    const focusSwitcher = typeof FocusStage !== 'undefined' && typeof ensureFocusCardSwitcher === 'function'
+      ? ensureFocusCardSwitcher()
+      : null;
     // HUD는 아직 화면에 붙기 전이다. 붙은 뒤 같은 자리(Desk 도구 층)에 나란히 둔다.
-    Promise.resolve().then(() => hud.parentNode?.append(...[edge, focusSideDockToggle, focusExit].filter(Boolean)));
+    Promise.resolve().then(() => hud.parentNode?.append(...[edge, focusSwitcher?.buttonEl, focusSwitcher?.menuEl, focusSideDockToggle, focusExit].filter(Boolean)));
 
     // 가장자리로 연 엿보기는 마우스가 채팅 밖으로 나가면 유예 뒤 들어간다. 입력 중이면 두고 본다.
     window.addEventListener('mousemove', (ev) => {
@@ -52718,6 +52834,7 @@
       host.appendChild(buildHUD());
       installArrowRowKeys();
       restoreSurfaceEntry(lifecycle, deskSession, legacyStore);
+      window.setTimeout(() => { if (typeof restoreSideDockSession === 'function') restoreSideDockSession(); }, 0);
       installFirstRunDeskEntry();
       state.codex.localHistoryBootReady = true;
       if (state.codex.legacyChatBackupRequired && !state.codex.legacyChatBackupKey) boardNotice(state.codex.localHistoryError);
@@ -52761,6 +52878,7 @@
       ontologyRecordLinks,
       openBoardProjectFileAt,
       openChatInputPanel,
+      onOpenVisualBrief: (brief) => state.visualBrief?.presentLocal?.(brief),
       raiseCardZ,
       resolveCanvasCardPlacement,
       revealOpenCanvasCard,

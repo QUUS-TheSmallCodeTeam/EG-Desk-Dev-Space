@@ -12,6 +12,10 @@ export const FOCUS_STAGE_TEXT = Object.freeze({
   exitTitle: '집중 보기 종료 (Esc)',
   sideDockToggleLabel: '사이드 패널',
   sideDockToggleTitle: '사이드 고정 패널 열기/접기 (⌘⇧\\)',
+  switcherLabel: '집중 보기 카드 전환',
+  switcherTitle: '다른 카드로 집중 보기 전환',
+  switcherMenuLabel: '열린 카드 목록',
+  switcherEmpty: '전환할 다른 카드가 없습니다.',
 });
 
 /**
@@ -150,5 +154,163 @@ export function createFocusAnimator({
     animate,
     cancel,
     isActive: () => active,
+  };
+}
+
+/**
+ * Compact Focus Mode Card Switcher pill + accessible menu popover.
+ * Lets users jump cleanly between open Canvas cards in 1x Focus Mode while
+ * keeping the Viewport Side-Dock open and intact.
+ */
+export function createFocusCardSwitcher({
+  window: win,
+  document: doc,
+  el,
+  listCards = () => [],
+  onSelectCard = () => {},
+  onEscapeLayerSync = () => {},
+} = {}) {
+  let open = false;
+  let disposed = false;
+
+  const labelEl = el('span', { class: 'egd-focus-switcher-label' }, FOCUS_STAGE_TEXT.switcherLabel);
+  const caretEl = el('span', { class: 'egd-focus-switcher-caret', 'aria-hidden': 'true' }, '▾');
+
+  const buttonEl = el('button', {
+    id: 'egd-focus-switcher-btn',
+    class: 'egd-focus-switcher-btn',
+    type: 'button',
+    hidden: true,
+    title: FOCUS_STAGE_TEXT.switcherTitle,
+    'aria-label': FOCUS_STAGE_TEXT.switcherLabel,
+    'aria-haspopup': 'menu',
+    'aria-expanded': 'false',
+    data: { testid: 'focus-card-switcher' },
+    onclick: (ev) => {
+      ev.stopPropagation();
+      if (open) close({ restoreFocus: false });
+      else openMenu();
+    },
+  }, labelEl, caretEl);
+
+  const menuEl = el('div', {
+    id: 'egd-focus-switcher-menu',
+    class: 'egd-focus-switcher-menu',
+    role: 'menu',
+    'aria-label': FOCUS_STAGE_TEXT.switcherMenuLabel,
+    hidden: true,
+    data: { testid: 'focus-card-switcher-menu' },
+    onclick: (ev) => ev.stopPropagation(),
+    onkeydown: (ev) => {
+      if (!open) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        close({ restoreFocus: true });
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
+      const items = Array.from(menuEl.querySelectorAll?.('.egd-focus-switcher-item') || []);
+      if (!items.length) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const idx = Math.max(0, items.indexOf(doc?.activeElement));
+      let next = idx;
+      if (ev.key === 'ArrowDown') next = (idx + 1) % items.length;
+      else if (ev.key === 'ArrowUp') next = (idx - 1 + items.length) % items.length;
+      else if (ev.key === 'Home') next = 0;
+      else if (ev.key === 'End') next = items.length - 1;
+      items[next]?.focus?.({ preventScroll: true });
+    },
+  });
+
+  const onOutsidePointerDown = (ev) => {
+    if (!open) return;
+    const t = ev?.target;
+    if (t && (t === buttonEl || t === menuEl || buttonEl.contains?.(t) || menuEl.contains?.(t))) return;
+    close({ restoreFocus: false });
+  };
+
+  function renderItems() {
+    const cards = Array.isArray(listCards?.()) ? listCards() : [];
+    if (!cards.length) {
+      menuEl.replaceChildren(el('div', { class: 'egd-focus-switcher-empty', role: 'note' }, FOCUS_STAGE_TEXT.switcherEmpty));
+      return [];
+    }
+    const items = cards.map((entry) => el('button', {
+      type: 'button',
+      role: 'menuitem',
+      class: 'egd-focus-switcher-item',
+      'aria-current': entry.current ? 'true' : 'false',
+      data: { cardId: entry.id, testid: 'focus-card-switcher-item' },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        close({ restoreFocus: false });
+        if (!entry.current) {
+          try { onSelectCard(entry); } catch {}
+        }
+      },
+    },
+    entry.kindLabel ? el('span', { class: 'egd-focus-switcher-item-kind' }, entry.kindLabel) : null,
+    el('span', { class: 'egd-focus-switcher-item-title' }, entry.title || entry.id)));
+    menuEl.replaceChildren(...items);
+    return items;
+  }
+
+  function openMenu() {
+    if (disposed || buttonEl.hidden) return false;
+    const items = renderItems();
+    open = true;
+    menuEl.hidden = false;
+    buttonEl.setAttribute('aria-expanded', 'true');
+    win?.addEventListener?.('mousedown', onOutsidePointerDown, true);
+    try { onEscapeLayerSync(true); } catch {}
+    const currentItem = items.find(btn => btn.getAttribute?.('aria-current') === 'true') || items[0];
+    currentItem?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  function close({ restoreFocus = false } = {}) {
+    if (!open) return false;
+    open = false;
+    menuEl.hidden = true;
+    buttonEl.setAttribute('aria-expanded', 'false');
+    win?.removeEventListener?.('mousedown', onOutsidePointerDown, true);
+    try { onEscapeLayerSync(false); } catch {}
+    if (restoreFocus && !buttonEl.hidden) {
+      buttonEl.focus?.({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function sync({ visible = false, currentTitle = '', sideDockOffsetPx = 0 } = {}) {
+    if (disposed) return;
+    buttonEl.hidden = !visible;
+    const text = String(currentTitle || '').trim();
+    const shortTitle = text.length > 22 ? `${text.slice(0, 21).trimEnd()}…` : (text || FOCUS_STAGE_TEXT.switcherLabel);
+    labelEl.textContent = shortTitle;
+    buttonEl.setAttribute('title', text ? `${text} (${FOCUS_STAGE_TEXT.switcherTitle})` : FOCUS_STAGE_TEXT.switcherTitle);
+    const offset = Number.isFinite(sideDockOffsetPx) ? Math.max(0, Math.round(sideDockOffsetPx)) : 0;
+    if (buttonEl.style) buttonEl.style.right = `calc(256px + ${offset}px)`;
+    if (menuEl.style) menuEl.style.right = `calc(256px + ${offset}px)`;
+    if (!visible && open) close({ restoreFocus: false });
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    close({ restoreFocus: false });
+    buttonEl.remove?.();
+    menuEl.remove?.();
+  }
+
+  return {
+    buttonEl,
+    menuEl,
+    open: openMenu,
+    close,
+    sync,
+    isOpen: () => open,
+    dispose,
   };
 }
