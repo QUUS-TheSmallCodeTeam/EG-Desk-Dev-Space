@@ -1502,6 +1502,30 @@ test('Phase 6: multi-finding Map V2 Lint repair -> 0 findings banner + focus -> 
   assert.ok(fakeDoc.activeElement && body.contains(fakeDoc.activeElement), 'focus stays inside Map V2 after revert');
 });
 
+test('Phase 6 (#271): EGDeskDebugInspector reads direct array graph.lint (0 and N findings) instead of 미측정', async () => {
+  const DebugInspector = await import(pathToFileURL(path.join(APP_DIR, 'overlay', 'resources', 'EGDeskDebugInspector.sys.mjs')).href);
+  const vmClean = DebugInspector.buildOntologyDebugSection({
+    ontology: {
+      graph: { schemaVersion: 3, nodes: SEED.nodes, edges: SEED.edges, snapshots: SEED.snapshots, occurrences: SEED.occurrences, referenceEdges: SEED.referenceEdges, membrainLog: [], lint: [] },
+    },
+  });
+  const cleanKpi = vmClean.metrics.find((s) => s.key === 'lintFindings');
+  assert.equal(cleanKpi?.value, 0, 'empty array graph.lint must show 0, not 미측정');
+  assert.equal(cleanKpi?.text, '0');
+  assert.equal(cleanKpi?.measured, true);
+
+  const vmDirty = DebugInspector.buildOntologyDebugSection({
+    ontology: {
+      graph: { schemaVersion: 3, nodes: SEED.nodes, edges: SEED.edges, snapshots: SEED.snapshots, occurrences: SEED.occurrences, referenceEdges: SEED.referenceEdges, membrainLog: [], lint: [{ id: 'f1', kind: 'self_relation', subject: SEED.nodes[0].id, refs: [] }] },
+    },
+  });
+  const dirtyKpi = vmDirty.metrics.find((s) => s.key === 'lintFindings');
+  assert.equal(dirtyKpi?.value, 1);
+  assert.equal(dirtyKpi?.text, '1');
+  assert.equal(dirtyKpi?.measured, true);
+});
+
+
 
 
 

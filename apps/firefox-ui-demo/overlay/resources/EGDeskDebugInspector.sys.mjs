@@ -670,6 +670,7 @@ export function buildOntologyDebugSection(input = {}) {
     || (Array.isArray(rawGraph.membrainLog) && rawGraph.membrainLog.length !== filteredGraph.membrainLog.length)
     || (Array.isArray(rawGraph.facts) && rawGraph.facts.length !== (filteredGraph.facts?.length ?? 0))
     || (Array.isArray(rawGraph.lint?.findings) && rawGraph.lint.findings.length !== (filteredGraph.lint?.findings?.length ?? 0))
+    || (Array.isArray(rawGraph.lint) && rawGraph.lint.length !== (Array.isArray(filteredGraph.lint) ? filteredGraph.lint.length : 0))
   ));
   const graph = filteredGraph && hadProhibited ? { ...filteredGraph, counts: null } : filteredGraph;
   const model = ont.model && typeof ont.model === 'object' ? ont.model : null;
@@ -680,7 +681,9 @@ export function buildOntologyDebugSection(input = {}) {
   const logs = Array.isArray(graph?.membrainLog) ? graph.membrainLog : null;
   const lintList = Array.isArray(ont.lintFindings)
     ? ont.lintFindings
-    : Array.isArray(graph?.lint?.findings) ? graph.lint.findings : null;
+    : Array.isArray(graph?.lint)
+      ? graph.lint
+      : Array.isArray(graph?.lint?.findings) ? graph.lint.findings : null;
 
   const rawSubjectCount = counts?.subjects != null
     ? counts.subjects
