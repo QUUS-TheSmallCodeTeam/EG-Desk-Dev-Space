@@ -2089,7 +2089,7 @@ async function shutdown() {
   pendingFileRoots.clear()
   try { detachContextServices() }
   catch { console.error('[egdesk-codex-bridge] context services did not detach cleanly') }
-  for (const client of [...clients]) { try { client.close('shutdown', true) } catch {} }
+  if (typeof clients !== 'undefined') for (const client of [...clients]) { try { client.close('shutdown', true) } catch {} }
   bridgeServer.close()
   localCapacity.close()
   systemResourceMonitor.close()

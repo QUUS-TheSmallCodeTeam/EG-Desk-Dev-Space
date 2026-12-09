@@ -139,7 +139,7 @@ test('codex-bridge-server wires guardBridgeRoute, terminal shutdown stop, and gu
   assert.match(src, /code: 'CLAUDE_REFRESH_FAILED'/)
   const shutdownBody = src.slice(src.indexOf('async function shutdown() {'), src.indexOf('process.on(\'SIGINT\', shutdown)'))
   assert.match(shutdownBody, /terminalRegistry\.requestStopAll\(\)/, 'shutdown stops active terminals before async dispose/exit')
-  assert.match(shutdownBody, /for \(const client of \[\.\.\.clients\]\) \{ try \{ client\.close\('shutdown', true\) \} catch \{\} \}/, 'shutdown closes active SSE clients immediately')
+  assert.match(shutdownBody, /if \(typeof clients !== 'undefined'\) for \(const client of \[\.\.\.clients\]\) \{ try \{ client\.close\('shutdown', true\) \} catch \{\} \}/, 'shutdown closes active SSE clients immediately')
   assert.match(src, /if \(req\.method === 'GET' && route === '\/events'\) \{\n\s+if \(shuttingDown\) \{\n\s+sendJson\(res, 503, \{ code: 'BRIDGE_SHUTTING_DOWN',/)
 })
 
