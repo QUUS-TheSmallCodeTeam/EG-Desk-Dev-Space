@@ -391,6 +391,18 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div id="sd-file-card" class="egd-canvas-card egd-file-card egd-side-dock-card"><div id="sd-file-view" class="egdesk-file-view"><div class="egdesk-file-tree-panel"></div><div class="egdesk-file-workspace"></div></div></div>
             <div id="sd-memo-card" class="egd-canvas-card egd-memo-card egd-side-dock-card" data-memo-expanded="true"><div class="egd-card-body"><div class="egd-memo-body"><textarea id="sd-memo-text" class="egd-memo-text"></textarea></div></div></div>
             <div id="sd-term-card" class="egd-canvas-card egd-terminal-card egd-side-dock-card"><div id="sd-term-body" class="egd-card-body"></div></div>
+            <div id="sd-chat-card" class="egd-canvas-card egd-chat-card egd-side-dock-card" style="width: 420px; box-sizing: border-box;">
+              <div class="egd-chat-card-head"><div class="egd-chat-card-header"></div></div>
+              <div class="egd-chat-card-body">
+                <div id="sd-chat-head" class="egd-codex-thread-active-head">
+                  <button type="button" class="egd-codex-conversation-back">←</button>
+                  <div class="egd-codex-thread-active-title">물류 보드 대화방 긴 제목 말줄임표 테스트</div>
+                  <button type="button" class="egd-codex-conversation-menu-trigger">⋯</button>
+                  <div id="sd-chat-members-row" class="egd-codex-thread-members-row"><div class="egd-codex-thread-members"></div><button type="button" class="egd-codex-thread-members-action">초대</button></div>
+                </div>
+                <div id="sd-chat-msg-menu" class="egd-codex-thread-menu egd-codex-message-menu" role="menu"><button type="button" class="egd-codex-thread-menu-item">브리프로 보기</button></div>
+              </div>
+            </div>
             <div id="sd-hidden-card" class="egd-canvas-card egd-side-dock-card" hidden></div>
             <article id="sd-vbrief-custom" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock" style="width: 420px; box-sizing: border-box;">
               <header class="egd-vbrief-header">
@@ -454,7 +466,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <span id="onto-conflict-cand" class="egd-ontology-loop-badge egd-ontology-loop-conflict-candidate">충돌 후보 1/2</span>
               <span class="egd-ontology-human-entry-text">테스트 <mark id="onto-search-hit" class="egd-ontology-search-hit">오리온</mark> 검색</span>
               <div id="onto-banner" class="egd-ontology-human-banner egd-ontology-human-banner-status"><span>반영했습니다.</span><button id="onto-banner-undo" type="button" class="egd-ontology-human-banner-undo" data-testid="ontology-human-banner-undo">방금 작업 되돌리기</button></div>
-              <div id="onto-talk-actions" class="egd-ontology-loop-talk-actions"><button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button></div>
+              <div class="egd-ontology-loop-prov-history"><button id="onto-prov-hist-row" type="button" class="egd-ontology-loop-prov-history-row" data-item-key="f-1" data-ontology-since="true"><span class="egd-ontology-loop-prov-step">1단계 전</span><span class="egd-ontology-loop-prov-history-title">이전 기억</span></button></div>
+              <div class="egd-ontology-human-prov-actions">
+                <button id="onto-prov-copy" type="button" class="egd-ontology-human-prov-copy" data-testid="ontology-human-prov-copy">복사</button>
+                <div id="onto-talk-actions" class="egd-ontology-loop-talk-actions">
+                  <button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button>
+                  <button id="onto-talk-btn" type="button" class="egd-ontology-loop-talk-btn" data-item-key="f-1" data-ontology-since="true">대화로 고치기</button>
+                  <button id="onto-forbid-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-forbid-btn" data-item-key="f-1" data-ontology-since="true">이건 기억하지 마</button>
+                </div>
+              </div>
               <div class="egd-ontology-human-empty" data-empty-onboarding="true"><span class="egd-ontology-human-empty-msg">기억 없음</span><button id="onto-empty-cta" type="button" class="egd-ontology-human-empty-cta">+ 첫 기억 추가</button></div>
             </div>
           </div>
@@ -488,9 +508,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             </div>
           </header>
           <nav class="egd-vbrief-tour"><div class="egd-vbrief-tour-nav"><button id="vb-pill-active" class="egd-vbrief-tour-pill" data-active="true">1. 개요</button></div></nav>
+          <div class="egd-vbrief-toc-chips">
+            <div class="egd-vbrief-toc-filter-wrap">
+              <input id="vb-toc-filter" type="search" class="egd-vbrief-toc-filter" data-testid="vbrief-toc-filter" placeholder="섹션 빠르게 찾기…" />
+              <button id="vb-toc-filter-clear" type="button" class="egd-vbrief-toc-filter-clear" data-testid="vbrief-toc-filter-clear" hidden>×</button>
+            </div>
+          </div>
           <div id="vb-canvas-tour" class="egd-vbrief-canvas-tour" data-active="true"><span id="vb-canvas-tour-status" class="egd-vbrief-canvas-tour-status">1 / 3 · 개요</span><div class="egd-vbrief-canvas-tour-controls"><button id="vb-canvas-tour-start" type="button" class="egd-vbrief-canvas-tour-start">투어 시작 · 3단계</button></div></div>
           <div id="vb-body" class="egd-vbrief-body">
-            <section class="egd-vbrief-block" data-brief-block-type="metrics">
+            <section id="vb-filter-dim-block" class="egd-vbrief-block" data-brief-block-type="metrics" data-filter-dim="true">
               <div class="egd-vbrief-metrics-grid"><div class="egd-vbrief-metric" data-tone="primary"><span id="vb-metric-val" class="egd-vbrief-metric-value">99.8</span></div></div>
             </section>
             <section id="vb-flow-active-block" class="egd-vbrief-block" data-brief-block-type="flow" data-brief-active="true">
@@ -698,6 +724,21 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoSearchHitBgDark: cs('#onto-search-hit').backgroundColor,
       ontoBannerDisplayDark: cs('#onto-banner').display,
       vbSeqMsgCursorDark: cs('#vb-seq-msg-ref').cursor,
+      sdChatHeadWrapDark: cs('#sd-chat-head').flexWrap,
+      sdChatMembersBasisDark: cs('#sd-chat-members-row').flexBasis,
+      sdChatMsgMenuMaxWDark: cs('#sd-chat-msg-menu').maxWidth,
+      ontoTalkSinceShadowDark: cs('#onto-talk-btn').boxShadow,
+      ontoForbidSinceShadowDark: cs('#onto-forbid-btn').boxShadow,
+      ontoHistSinceShadowDark: cs('#onto-prov-hist-row').boxShadow,
+      ontoTalkBorderDark: cs('#onto-talk-btn').borderTopColor,
+      ontoForbidBorderDark: cs('#onto-forbid-btn').borderTopColor,
+      ontoProvCopyBorderDark: cs('#onto-prov-copy').borderTopColor,
+      ontoEditBorderDark: cs('#onto-edit-btn').borderTopColor,
+      ontoHistBgDark: cs('#onto-prov-hist-row').backgroundColor,
+      vbTocFilterRadiusDark: cs('#vb-toc-filter').borderTopLeftRadius,
+      vbTocFilterBorderDark: cs('#vb-toc-filter').borderTopColor,
+      vbTocFilterClearHiddenDark: cs('#vb-toc-filter-clear').display,
+      vbFilterDimOpacityDark: cs('#vb-filter-dim-block').opacity,
     };
   })()`);
 
@@ -858,6 +899,21 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoSearchHitBgDark: cs('#onto-search-hit').backgroundColor,
       ontoBannerDisplayDark: cs('#onto-banner').display,
       vbSeqMsgCursorDark: cs('#vb-seq-msg-ref').cursor,
+      sdChatHeadWrapDark: cs('#sd-chat-head').flexWrap,
+      sdChatMembersBasisDark: cs('#sd-chat-members-row').flexBasis,
+      sdChatMsgMenuMaxWDark: cs('#sd-chat-msg-menu').maxWidth,
+      ontoTalkSinceShadowDark: cs('#onto-talk-btn').boxShadow,
+      ontoForbidSinceShadowDark: cs('#onto-forbid-btn').boxShadow,
+      ontoHistSinceShadowDark: cs('#onto-prov-hist-row').boxShadow,
+      ontoTalkBorderDark: cs('#onto-talk-btn').borderTopColor,
+      ontoForbidBorderDark: cs('#onto-forbid-btn').borderTopColor,
+      ontoProvCopyBorderDark: cs('#onto-prov-copy').borderTopColor,
+      ontoEditBorderDark: cs('#onto-edit-btn').borderTopColor,
+      ontoHistBgDark: cs('#onto-prov-hist-row').backgroundColor,
+      vbTocFilterRadiusDark: cs('#vb-toc-filter').borderTopLeftRadius,
+      vbTocFilterBorderDark: cs('#vb-toc-filter').borderTopColor,
+      vbTocFilterClearHiddenDark: cs('#vb-toc-filter-clear').display,
+      vbFilterDimOpacityDark: cs('#vb-filter-dim-block').opacity,
     };
   })()`);
 
@@ -1190,6 +1246,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       focusSwActiveColorHC: cs('#focus-sw-active').color,
       ontoBannerUndoBgHC: cs('#onto-banner-undo').backgroundColor,
       ontoBannerUndoColorHC: cs('#onto-banner-undo').color,
+      sdChatMsgMenuBorderHC: cs('#sd-chat-msg-menu').borderTopColor,
+      ontoTalkBorderHC: cs('#onto-talk-btn').borderTopColor,
+      ontoForbidBorderHC: cs('#onto-forbid-btn').borderTopColor,
+      ontoForbidBgHC: cs('#onto-forbid-btn').backgroundColor,
+      ontoForbidColorHC: cs('#onto-forbid-btn').color,
+      ontoProvCopyBorderHC: cs('#onto-prov-copy').borderTopColor,
+      ontoHistBorderHC: cs('#onto-prov-hist-row').borderTopColor,
+      vbTocFilterBorderHC: cs('#vb-toc-filter').borderTopColor,
+      vbFilterDimOpacityHC: cs('#vb-filter-dim-block').opacity,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1373,4 +1438,27 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(dark.ontoBannerDisplayDark, 'flex', 'Ontology inline banner aligns message and undo CTA in a clean flex row');
   assert.equal(dark.vbSeqMsgCursorDark, 'pointer', 'Card-linked SVG sequence message uses pointer cursor');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoBannerUndoColorHC), parseGeckoRgb(hcDark.ontoBannerUndoBgHC)) >= 4.5, 'HC dark Ontology instant banner undo pill contrast >= 4.5');
+  assert.equal(dark.sdChatHeadWrapDark, 'nowrap', 'Side-Dock Chat sub-header keeps title and empty-member invite on one single row');
+  assert.equal(dark.sdChatMembersBasisDark, 'auto', 'Side-Dock Chat empty-member invite row sits inline without forcing 100% row wrap');
+  assert.ok(parseFloat(dark.sdChatMsgMenuMaxWDark) <= 268, `Side-Dock Chat turn popover constrains max-width <= 268px (got ${dark.sdChatMsgMenuMaxWDark})`);
+  assert.notEqual(hcDark.sdChatMsgMenuBorderHC, 'rgba(0, 0, 0, 0)', 'Side-Dock Chat turn popover restores solid outline in High-Contrast');
+  assert.equal(dark.ontoTalkSinceShadowDark, 'none', 'Ontology Provenance talk button suppresses unintended data-ontology-since dark ring');
+  assert.equal(dark.ontoForbidSinceShadowDark, 'none', 'Ontology Provenance forbid button suppresses unintended data-ontology-since dark ring');
+  assert.equal(dark.ontoHistSinceShadowDark, 'none', 'Ontology Provenance history row suppresses unintended data-ontology-since dark ring');
+  assert.equal(dark.ontoTalkBorderDark, 'rgba(0, 0, 0, 0)', 'Ontology Provenance talk button renders as borderless tonal pill in Studio Craft');
+  assert.equal(dark.ontoForbidBorderDark, 'rgba(0, 0, 0, 0)', 'Ontology Provenance forbid button renders as borderless tonal pill in Studio Craft');
+  assert.equal(dark.ontoProvCopyBorderDark, 'rgba(0, 0, 0, 0)', 'Ontology Provenance single-fact copy button renders as borderless tonal pill');
+  assert.equal(dark.ontoEditBorderDark, 'rgba(0, 0, 0, 0)', 'Ontology Provenance direct-edit button harmonizes into borderless tonal pill');
+  assert.notEqual(dark.ontoHistBgDark, 'rgba(0, 0, 0, 0)', 'Ontology Provenance history row renders as calm tonal well');
+  assert.notEqual(hcDark.ontoTalkBorderHC, 'rgba(0, 0, 0, 0)', 'Ontology Provenance talk button restores solid outline in High-Contrast');
+  assert.notEqual(hcDark.ontoForbidBorderHC, 'rgba(0, 0, 0, 0)', 'Ontology Provenance forbid button restores solid outline in High-Contrast');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoForbidColorHC), parseGeckoRgb(hcDark.ontoForbidBgHC)) >= 4.5, 'HC dark Ontology Provenance forbid button contrast >= 4.5');
+  assert.notEqual(hcDark.ontoProvCopyBorderHC, 'rgba(0, 0, 0, 0)', 'Ontology Provenance copy button restores solid outline in High-Contrast');
+  assert.notEqual(hcDark.ontoHistBorderHC, 'rgba(0, 0, 0, 0)', 'Ontology Provenance history row restores solid outline in High-Contrast');
+  assert.equal(dark.vbTocFilterRadiusDark, '999px', 'Brief TOC quick-filter input renders as pill capsule');
+  assert.equal(dark.vbTocFilterBorderDark, 'rgba(0, 0, 0, 0)', 'Brief TOC quick-filter input is borderless tonal pill in Studio Craft');
+  assert.equal(dark.vbTocFilterClearHiddenDark, 'none', 'Brief TOC quick-filter clear button hides cleanly when empty');
+  assert.ok(parseFloat(dark.vbFilterDimOpacityDark) < 0.5, `Non-matching Brief block dims cleanly during quick-filter (got ${dark.vbFilterDimOpacityDark})`);
+  assert.notEqual(hcDark.vbTocFilterBorderHC, 'rgba(0, 0, 0, 0)', 'Brief TOC quick-filter input restores solid outline in High-Contrast');
+  assert.equal(hcDark.vbFilterDimOpacityHC, '1', 'High-Contrast mode keeps non-matching Brief blocks at full opacity 1');
 });
