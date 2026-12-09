@@ -1278,6 +1278,7 @@ export function openDeskStore({ dataDir, ownerScope, now = Date.now, utcOffsetMi
         if (expected !== undefined && row.head_revision !== expected) revisionConflict(row)
         const head = q.revision.get(row.board_id, row.head_revision)
         if (head.hash === source.hash) return { ...boardResult(row.board_id, row.head_revision, head.hash, true), revertedFrom: null }
+        checkBoardTree(new Map([[row.board_id, body]]))
         const next = appendRevision(row, { json: source.body_json, hash: source.hash, bytes: source.bytes, value: body }, { revertedFrom: source.revision })
         return { ...boardResult(row.board_id, next, source.hash, false), revertedFrom: source.revision }
       })

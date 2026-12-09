@@ -929,3 +929,28 @@ test('tree reads and checks add no table or column and keep user_version', t => 
   assert.ok(!names.some(name => /parent|agent_place|tree/i.test(name)))
   db.close()
 })
+
+test('revertBoard enforces tree cycle and depth checks before writing under both normal and perfBoardScale paths', t => {
+  for (const perfBoardScale of [false, true]) {
+    const store = fixture(t).open({ perfBoardScale })
+    // Create B (root) and A (rev 1: parent B), then detach A (rev 2) and reparent B under A.
+    put(store, 'b', placed('B'))
+    put(store, 'a', placed('A', 'b'))
+    store.saveBoard('a', { body: placed('A'), expectedRevision: 1 })
+    store.saveBoard('b', { body: placed('B', 'a'), expectedRevision: 1 })
+    // Reverting A back to rev 1 (parent B) would create A -> B -> A cycle; must fail closed with zero write.
+    rejects(() => store.revertBoard('a', { revision: 1 }), 'BOARD_PARENT_CYCLE', 409)
+    assert.equal(store.board('a').headRevision, 2)
+    assert.deepEqual(store.boardPath('b').map(p => p.boardId), ['a', 'b'])
+
+    // Depth-limit check on revert: build chain d1..d7, create d8 under d7 (rev 1), detach d8 (rev 2), attach d9 under d8,
+    // move d7 -> d8's old depth so reverting d8 under d7 makes depth 9 (> MAX_BOARD_DEPTH=8).
+    put(store, 'd1', placed('D1'))
+    for (let i = 2; i <= 7; i++) put(store, `d${i}`, placed(`D${i}`, `d${i - 1}`))
+    put(store, 'd8', placed('D8', 'd7'))
+    store.saveBoard('d8', { body: placed('D8'), expectedRevision: 1 })
+    put(store, 'd9', placed('D9', 'd8'))
+    rejects(() => store.revertBoard('d8', { revision: 1 }), 'BOARD_DEPTH_LIMIT', 409)
+    assert.equal(store.board('d8').headRevision, 2)
+  }
+})
