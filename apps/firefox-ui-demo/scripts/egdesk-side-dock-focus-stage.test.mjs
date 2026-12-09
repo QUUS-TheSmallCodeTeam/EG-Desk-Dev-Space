@@ -1284,3 +1284,73 @@ test('Phase 15: header dblclick toggles 1x Focus ON then OFF cleanly (deskReveal
   assert.equal(rsState.railSearch.open, false);
   assert.equal(doc.getElementById('egd-rail-search-results'), null);
 });
+
+test('Phase 16: Side-Dock inline tab unpin × + middle-click unpin without tab-switch, and Focus Split popover viewport clamp', () => {
+  const { doc, canvas, el } = miniDOM();
+  const win = { innerWidth: 1024, innerHeight: 768, addEventListener() {}, removeEventListener() {} };
+  const dock = SideDock.createSideDock({ window: win, document: doc, el });
+
+  const chatCard = el('div', { id: 'egd-chat-p16', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(chatCard.style, { left: '140px', top: '90px', width: '400px', height: '540px', zIndex: '10' });
+  const memoCard = el('div', { id: 'egd-memo-p16', class: 'egd-canvas-card egd-memo-card' });
+  Object.assign(memoCard.style, { left: '620px', top: '120px', width: '320px', height: '280px', zIndex: '11' });
+  canvas.appendChild(chatCard);
+  canvas.appendChild(memoCard);
+
+  dock.pinCard(chatCard, { label: '대화', kind: 'chat' });
+  dock.pinCard(memoCard, { label: '메모', kind: 'memo' });
+  // Active tab is memoCard; chatCard is inactive
+  assert.equal(dock.activeEntry().id, 'egd-memo-p16');
+
+  // 1. Clicking inline × on inactive chatCard tab unpins chatCard cleanly to exact canvas rect WITHOUT switching away from memoCard!
+  const closeBtns = doc.getElementById('egd-side-dock').querySelectorAll('[data-testid="side-dock-tab-close"]');
+  assert.equal(closeBtns.length, 2);
+  assert.equal(closeBtns[0].getAttribute('aria-label'), SideDock.SIDE_DOCK_TEXT.tabUnpinTitle);
+  closeBtns[0].dispatch('click');
+  assert.equal(dock.isPinned(chatCard), false);
+  assert.equal(chatCard.parentNode, canvas);
+  assert.equal(chatCard.style.left, '140px');
+  assert.equal(chatCard.style.top, '90px');
+  assert.equal(dock.activeEntry().id, 'egd-memo-p16', 'active tab stays memoCard without flickering');
+
+  // 2. Middle-clicking (auxclick button 1) memoCard tab unpins memoCard cleanly back to canvas
+  const remainingTabs = doc.getElementById('egd-side-dock').querySelectorAll('[role="tab"]');
+  assert.equal(remainingTabs.length, 1);
+  remainingTabs[0].dispatch('auxclick', { button: 1 });
+  assert.equal(dock.isPinned(memoCard), false);
+  assert.equal(memoCard.parentNode, canvas);
+  assert.equal(memoCard.style.left, '620px');
+  assert.equal(dock.isVisible(), false);
+
+  // 3. Focus Split popover viewport clamp at 1024x768 + 420px Right Side-Dock (0px clipping!)
+  const clampNarrow = FocusStage.computeFocusPopoverClamp(1024, 768, 420);
+  assert.equal(clampNarrow.rightPx, 438);
+  assert.equal(clampNarrow.bottomPx, 58);
+  assert.ok(clampNarrow.maxWidth <= 320 && clampNarrow.rightPx + clampNarrow.maxWidth <= 1024);
+  assert.ok(clampNarrow.maxHeight <= 320 && clampNarrow.bottomPx + clampNarrow.maxHeight <= 768);
+
+  const capsule = el('div', { id: FocusStage.FOCUS_CAPSULE_ID, class: 'egd-focus-capsule' });
+  doc.documentElement.appendChild(capsule);
+  const split = FocusStage.createFocusSplitControls({
+    window: win,
+    document: doc,
+    el,
+    listCandidates: () => [
+      { id: 'b1', title: 'The Internet', tooltip: 'The Internet · https://the-internet.herokuapp.com/', kindLabel: '브라우저' },
+      { id: 'f1', title: 'app.js', tooltip: 'app.js · /tmp/app.js', kindLabel: '파일' },
+    ],
+  });
+  capsule.appendChild(split.buttonEl);
+  doc.documentElement.appendChild(split.menuEl);
+  split.sync({ visible: true, isSplit: false, rightOffsetPx: 420 });
+  assert.equal(split.menuEl.style.bottom, '58px');
+  assert.equal(split.menuEl.style.maxWidth, `${clampNarrow.maxWidth}px`);
+  assert.equal(split.menuEl.style.maxHeight, `${clampNarrow.maxHeight}px`);
+  split.openMenu();
+  const items = split.menuEl.querySelectorAll('.egd-focus-switcher-item');
+  assert.equal(items.length, 2);
+  assert.equal(items[0].getAttribute('title'), 'The Internet · https://the-internet.herokuapp.com/');
+
+  split.dispose();
+  dock.dispose();
+});

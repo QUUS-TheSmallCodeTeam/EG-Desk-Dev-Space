@@ -23,6 +23,7 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   flipSideButton: '좌/우 전환',
   flipSideToLeftTitle: '사이드 패널을 왼쪽으로 옮깁니다',
   flipSideToRightTitle: '사이드 패널을 오른쪽으로 옮깁니다',
+  tabUnpinTitle: '사이드 패널에서 내리기',
   closeTabTitle: '탭 닫기',
   emptyTitle: '사이드 고정 패널',
   emptyText: '자주 참고하는 창을 오른쪽에 1배 크기로 고정해 두고 캔버스와 함께 보세요.',
@@ -354,16 +355,49 @@ export function createSideDock({
 
     const tabNodes = entries.map((entry, idx) => {
       const selected = entry.id === activeId;
-      const tab = el('button', {
+      const dismissEntry = () => {
+        if (entry.card) unpinCard(entry.card, { focus: false });
+        else removeTab(entry.id);
+      };
+      const closeLabel = entry.card ? SIDE_DOCK_TEXT.tabUnpinTitle : SIDE_DOCK_TEXT.closeTabTitle;
+      const closeBtn = el('button', {
         type: 'button',
+        class: 'egd-side-dock-tab-close',
+        tabindex: '-1',
+        title: closeLabel,
+        'aria-label': closeLabel,
+        data: { testid: 'side-dock-tab-close', tabId: entry.id },
+        onmousedown: (ev) => { ev.stopPropagation(); },
+        onclick: (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          dismissEntry();
+        },
+      }, '×');
+      const tab = el('div', {
         class: `egd-side-dock-tab${selected ? ' egd-side-dock-tab-active' : ''}`,
         role: 'tab',
         tabindex: selected ? '0' : '-1',
         'aria-selected': String(selected),
         title: entry.label,
         data: { testid: 'side-dock-tab', tabId: entry.id, kind: entry.kind },
+        onmousedown: (ev) => {
+          if (ev.button === 1) ev.preventDefault();
+        },
+        onauxclick: (ev) => {
+          if (ev.button !== 1) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          dismissEntry();
+        },
         onclick: () => selectTab(entry.id),
         onkeydown: (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            selectTab(entry.id);
+            return;
+          }
           const next = nextSideDockTabIndex(ev.key, idx, entries.length);
           if (next < 0) return;
           ev.preventDefault();
@@ -372,7 +406,8 @@ export function createSideDock({
           tabsEl.querySelectorAll?.('[role="tab"]')?.[next]?.focus?.({ preventScroll: true });
         },
       },
-      el('span', { class: 'egd-side-dock-tab-label' }, entry.label));
+      el('span', { class: 'egd-side-dock-tab-label' }, entry.label),
+      closeBtn);
       return tab;
     });
     tabsEl.replaceChildren(...tabNodes);

@@ -38486,10 +38486,12 @@
       const title = focusSwitcherCardTitle(card) || card.id;
       const rawKindLabel = kindLabels[kind] || '';
       const kindLabel = rawKindLabel && rawKindLabel !== title && !title.startsWith(rawKindLabel) ? rawKindLabel : '';
+      const subtitle = typeof cardSubtitleForRailSearch === 'function' ? cardSubtitleForRailSearch(card) : '';
       out.push({
         id: card.id,
         card,
         title,
+        tooltip: subtitle && subtitle !== title ? `${title} · ${subtitle}` : title,
         kindLabel,
         current: card.id === currentId,
       });

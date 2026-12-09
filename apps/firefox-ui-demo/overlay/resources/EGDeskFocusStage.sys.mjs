@@ -88,6 +88,24 @@ export function clampFocusSplitRatio(ratio) {
 }
 
 /**
+ * Computes safe viewport-clamped bounds for Focus Mode popover menus
+ * (`#egd-focus-split-menu` and `#egd-focus-switcher-menu`) sitting above `#egd-focus-capsule`.
+ */
+export function computeFocusPopoverClamp(viewportWidth = 1440, viewportHeight = 900, rightOffsetPx = 0) {
+  const vw = Math.max(360, Math.round(Number.isFinite(viewportWidth) ? viewportWidth : 1440));
+  const vh = Math.max(320, Math.round(Number.isFinite(viewportHeight) ? viewportHeight : 900));
+  const rightOff = Number.isFinite(rightOffsetPx) ? Math.max(0, Math.round(rightOffsetPx)) : 0;
+  const maxWidth = Math.max(200, Math.min(320, vw - rightOff - 36));
+  const maxHeight = Math.max(160, Math.min(320, vh - 96));
+  return {
+    rightPx: 18 + rightOff,
+    bottomPx: 58,
+    maxWidth,
+    maxHeight,
+  };
+}
+
+/**
  * Computes native 1x side-by-side 2-pane framing for Focus Mode Split View.
  * Primary stays at its world origin `(x, y)`; secondary sits directly to its right
  * separated by `dividerPx`, both at crisp 1.0x zoom inside `safeRect`.
@@ -445,7 +463,15 @@ export function createFocusCardSwitcher({
     const offset = Number.isFinite(sideDockOffsetPx) ? Math.max(0, Math.round(sideDockOffsetPx)) : 0;
     const inCapsule = buttonEl.parentNode?.id === FOCUS_CAPSULE_ID;
     if (buttonEl.style) buttonEl.style.right = inCapsule ? '' : `calc(256px + ${offset}px)`;
-    if (menuEl.style) menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(256px + ${offset}px)`;
+    if (menuEl.style) {
+      menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(256px + ${offset}px)`;
+      if (inCapsule) {
+        const bounds = computeFocusPopoverClamp(win?.innerWidth, win?.innerHeight, offset);
+        menuEl.style.bottom = `${bounds.bottomPx}px`;
+        menuEl.style.maxWidth = `${bounds.maxWidth}px`;
+        menuEl.style.maxHeight = `${bounds.maxHeight}px`;
+      }
+    }
     if (!visible && open) close({ restoreFocus: false });
   }
 
@@ -633,6 +659,7 @@ export function createFocusSplitControls({
         type: 'button',
         role: 'menuitem',
         class: 'egd-focus-switcher-item',
+        title: entry.tooltip || entry.title || entry.id,
         data: { cardId: entry.id, testid: 'focus-split-item' },
         onclick: (ev) => {
           ev.stopPropagation();
@@ -686,7 +713,15 @@ export function createFocusSplitControls({
     const offset = Number.isFinite(rightOffsetPx) ? Math.max(0, Math.round(rightOffsetPx)) : 0;
     const inCapsule = buttonEl.parentNode?.id === FOCUS_CAPSULE_ID;
     if (buttonEl.style) buttonEl.style.right = inCapsule ? '' : `calc(432px + ${offset}px)`;
-    if (menuEl.style) menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(432px + ${offset}px)`;
+    if (menuEl.style) {
+      menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(432px + ${offset}px)`;
+      if (inCapsule) {
+        const bounds = computeFocusPopoverClamp(win?.innerWidth, win?.innerHeight, offset);
+        menuEl.style.bottom = `${bounds.bottomPx}px`;
+        menuEl.style.maxWidth = `${bounds.maxWidth}px`;
+        menuEl.style.maxHeight = `${bounds.maxHeight}px`;
+      }
+    }
     swapBtnEl.hidden = !splitActive;
     if (swapBtnEl.style) swapBtnEl.style.right = inCapsule ? '' : `calc(532px + ${offset}px)`;
 
