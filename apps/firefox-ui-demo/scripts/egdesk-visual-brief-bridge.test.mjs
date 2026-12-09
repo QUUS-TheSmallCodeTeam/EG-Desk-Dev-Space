@@ -10,6 +10,7 @@ import { createVisualBriefHttpHandler } from '../helper/egdesk-brief-http.mjs'
 import { createBriefMcpServer, resolveBriefBridgeOrigin } from '../helper/egdesk-brief-mcp-core.mjs'
 import { VISUAL_BRIEF_LIMITS } from '../helper/egdesk-brief-schema.mjs'
 import { handleOntologyHttp } from '../helper/egdesk-ontology-http.mjs'
+import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs'
 import { extractVisualBriefCanvasContext, guardBridgeRequest, readJsonBody, sendJson } from '../helper/codex-bridge-http.mjs'
 import { BRIDGE_COMPOSITION } from '../helper/egdesk-real-engine-check.mjs'
 
@@ -615,6 +616,269 @@ test('Phase 6 live updates: POST /v1/brief/:id/update updates in place, broadcas
     })
     assert.equal(offRes.status, 404)
     assert.equal((await offRes.json()).code, 'VISUAL_BRIEF_DISABLED')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Phase 8-9 hardening: POST /ontology/fact/record enforces origin, auth, payload bounds, null-store 503, windowLog=off 404, and duplicate_fact 409 rejection', async () => {
+  const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) }
+  const makeReq = ({
+    method = 'POST',
+    pathname = '/ontology/fact/record',
+    origin = 'chrome://browser',
+    profileId = binding.profileId,
+    token = binding.token,
+    body = '{}',
+    contentType = 'application/json',
+  } = {}) => ({
+    method,
+    url: pathname,
+    headers: {
+      host: '127.0.0.1:39999',
+      origin,
+      'x-egdesk-ontology-profile': profileId,
+      'x-egdesk-ontology-token': token,
+      ...(method === 'POST' ? { 'content-type': contentType } : {}),
+    },
+    socket: { remoteAddress: '127.0.0.1' },
+    async *[Symbol.asyncIterator]() {
+      if (body !== null) yield Buffer.from(body)
+    },
+  })
+
+  const callRoute = async (reqOpts = {}, handlerOpts = {}) => {
+    let reply = null
+    const pathname = reqOpts.pathname || '/ontology/fact/record'
+    const req = makeReq({ ...reqOpts, pathname })
+    await handleOntologyHttp(req, new URL(`http://127.0.0.1:39999${pathname}`), {
+      binding,
+      port: 39999,
+      store: null,
+      windowLog: () => true,
+      send: (status, data, headers) => { reply = { status, data, headers: headers || {} } },
+      ...handlerOpts,
+    })
+    return reply
+  }
+
+  // 1. Non-loopback Origin -> 403 ONTOLOGY_LOOPBACK_REQUIRED
+  const evil = await callRoute({ origin: 'https://evil.example', body: JSON.stringify({ subjectTitle: 'Topic', factText: 'Blocked' }) })
+  assert.equal(evil.status, 403)
+  assert.equal(evil.data.code, 'ONTOLOGY_LOOPBACK_REQUIRED')
+
+  // 2. Profile mismatch -> 409; invalid token -> 403
+  const badProfile = await callRoute({ profileId: 'c'.repeat(64) })
+  assert.equal(badProfile.status, 409)
+  assert.equal(badProfile.data.code, 'ONTOLOGY_PROFILE_MISMATCH')
+
+  const badToken = await callRoute({ token: 'd'.repeat(64) })
+  assert.equal(badToken.status, 403)
+  assert.equal(badToken.data.code, 'ONTOLOGY_TOKEN_REQUIRED')
+
+  // 3. Malformed JSON -> 400 ONTOLOGY_REQUEST_INVALID
+  const badJson = await callRoute({ body: '{broken-json' })
+  assert.equal(badJson.status, 400)
+  assert.equal(badJson.data.code, 'ONTOLOGY_REQUEST_INVALID')
+
+  // 4. Oversized payload (> 8KB) -> 400 ONTOLOGY_REQUEST_INVALID
+  const huge = await callRoute({ body: JSON.stringify({ subjectTitle: 'Topic', factText: 'x'.repeat(12 * 1024) }) })
+  assert.equal(huge.status, 400)
+  assert.equal(huge.data.code, 'ONTOLOGY_REQUEST_INVALID')
+
+  // 5. Null store or failing store provider -> 503 ONTOLOGY_STORE_UNAVAILABLE
+  const noStore = await callRoute({ body: JSON.stringify({ subjectTitle: 'Topic', factText: 'Valid text' }) }, { store: null })
+  assert.equal(noStore.status, 503)
+  assert.equal(noStore.data.code, 'ONTOLOGY_STORE_UNAVAILABLE')
+
+  const failingStore = await callRoute(
+    { body: JSON.stringify({ subjectTitle: 'Topic', factText: 'Valid text' }) },
+    { store: async () => { throw new Error('store offline') } },
+  )
+  assert.equal(failingStore.status, 503)
+  assert.equal(failingStore.data.code, 'ONTOLOGY_STORE_UNAVAILABLE')
+
+  // 6. windowLog=off, wrong method, or query string -> 404 ONTOLOGY_ROUTE_NOT_FOUND
+  const flagOff = await callRoute({ body: JSON.stringify({ subjectTitle: 'Topic', factText: 'Valid text' }) }, { windowLog: () => false })
+  assert.equal(flagOff.status, 404)
+  assert.equal(flagOff.data.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
+
+  const wrongMethod = await callRoute({ method: 'GET', body: null })
+  assert.equal(wrongMethod.status, 404)
+  assert.equal(wrongMethod.data.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
+
+  const withQuery = await callRoute({ pathname: '/ontology/fact/record?extra=1' })
+  assert.equal(withQuery.status, 404)
+  assert.equal(withQuery.data.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
+
+  // 7. Live SQLite store: valid record -> 200, normalized duplicate -> 409 duplicate_fact (zero DB writes), revert -> re-record succeeds
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-onto-p9-'))
+  let store = null
+  try {
+    const seed = JSON.parse(fs.readFileSync(path.join(appDir, 'overlay/resources/ontology/graph.json'), 'utf8'))
+    store = openOntologyStore({ dbPath: path.join(tmpDir, 'ontology.sqlite') })
+    store.importGraph(seed)
+    const baseline = store.readGraph()
+
+    const created = await callRoute(
+      {
+        body: JSON.stringify({
+          subjectTitle: 'Sprint Hardening',
+          factText: 'Release window is Thursday 15:00',
+          timeSlice: 'future',
+        }),
+      },
+      { store },
+    )
+    assert.equal(created.status, 200)
+    assert.equal(created.headers['X-EGDesk-Ontology-Profile'], binding.profileId)
+    assert.equal(created.data.status, 'recorded')
+    assert.equal(created.data.createdSubject, true)
+    assert.ok(created.data.factId && created.data.subjectId && created.data.changeId)
+
+    const afterFirst = store.readGraph()
+    const dup = await callRoute(
+      {
+        body: JSON.stringify({
+          subjectTitle: 'Sprint Hardening',
+          factText: '  release   window is THURSDAY 15:00  ',
+          timeSlice: 'future',
+        }),
+      },
+      { store },
+    )
+    assert.equal(dup.status, 409)
+    assert.equal(dup.headers['X-EGDesk-Ontology-Profile'], binding.profileId)
+    assert.equal(dup.data.ok, false)
+    assert.equal(dup.data.code, 'ONTOLOGY_DUPLICATE_FACT')
+    assert.equal(dup.data.reason, 'duplicate_fact')
+    assert.equal(dup.data.existingFactId, created.data.factId)
+    assert.equal(dup.data.subjectId, created.data.subjectId)
+
+    const afterDup = store.readGraph()
+    assert.equal(afterDup.nodes.length, afterFirst.nodes.length, 'duplicate_fact writes zero nodes')
+    assert.equal(afterDup.edges.length, afterFirst.edges.length, 'duplicate_fact writes zero edges')
+
+    // Lossless revert restores exact baseline and allows re-recording the same fact cleanly
+    const reverted = await callRoute(
+      { pathname: '/ontology/log/revert', body: JSON.stringify({ changeId: created.data.changeId }) },
+      { store },
+    )
+    assert.equal(reverted.status, 200)
+    assert.equal(reverted.data.status, 'reverted')
+    const afterRevert = store.readGraph()
+    assert.equal(afterRevert.nodes.length, baseline.nodes.length)
+    assert.equal(afterRevert.edges.length, baseline.edges.length)
+
+    const reRecorded = await callRoute(
+      {
+        body: JSON.stringify({
+          subjectTitle: 'Sprint Hardening',
+          factText: 'Release window is Thursday 15:00',
+          timeSlice: 'future',
+        }),
+      },
+      { store },
+    )
+    assert.equal(reRecorded.status, 200)
+    assert.equal(reRecorded.data.status, 'recorded')
+  } finally {
+    try { store?.close() } catch {}
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('Phase 8-9 bridge contract: Visual Brief HTTP accepts v4/v4.1 sequence + actions (focus-split) and exposes code-review-workbench template', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-vb-p9-'))
+  let port = 0
+  const store = createVisualBriefStore({ dataDir: tmpDir })
+  let handler = null
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://127.0.0.1:${port}`)
+    if (await handler(req, res, url)) return
+    sendJson(res, 404, { error: 'Not found' })
+  })
+
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    port = server.address().port
+    handler = createVisualBriefHttpHandler({
+      store,
+      enabled: () => true,
+      port,
+      send: sendJson,
+      readBody: readJsonBody,
+      broadcast: () => {},
+      clientCount: () => 1,
+    })
+    const base = `http://127.0.0.1:${port}`
+
+    const tplRes = await fetch(`${base}/v1/brief/templates`)
+    assert.equal(tplRes.status, 200)
+    const tplJson = await tplRes.json()
+    assert.ok(tplJson.templates.some(t => t.name === 'code-review-workbench'), 'code-review-workbench template exposed')
+
+    // Reject unsafe javascript: URL in actions block -> 400
+    const unsafeRes = await fetch(`${base}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Unsafe Action',
+        blocks: [
+          {
+            type: 'actions',
+            items: [{ type: 'open-url', label: 'XSS', url: 'javascript:alert(1)' }],
+          },
+        ],
+      }),
+    })
+    assert.equal(unsafeRes.status, 400)
+
+    const presentRes = await fetch(`${base}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Phase 9 Sequence & Actions',
+        blocks: [
+          {
+            type: 'sequence',
+            title: 'Brief Action Flow',
+            actors: [
+              { id: 'agent', label: 'Agent' },
+              { id: 'bridge', label: 'Bridge' },
+            ],
+            messages: [
+              { from: 'agent', to: 'bridge', label: 'POST /v1/brief/present' },
+              { from: 'bridge', to: 'agent', label: '201 Created', style: 'dashed' },
+            ],
+          },
+          {
+            type: 'actions',
+            title: 'Workbench Actions',
+            items: [
+              {
+                type: 'focus-split',
+                label: 'Compare Side-by-Side',
+                primary: { cardId: 'card-a', label: 'Card A' },
+                secondary: { cardId: 'card-b', label: 'Card B' },
+                ratio: 0.5,
+              },
+              { type: 'open-url', label: 'Docs', url: 'https://example.com/docs' },
+            ],
+          },
+        ],
+      }),
+    })
+    assert.equal(presentRes.status, 201)
+    const body = await presentRes.json()
+    assert.equal(body.ok, true)
+    assert.deepEqual(body.brief.blocks.map(b => b.type), ['sequence', 'actions'])
+    assert.equal(body.brief.blocks[1].items[0].type, 'focus-split')
+    assert.equal(body.brief.blocks[1].items[0].primary.cardId, 'card-a')
+    assert.equal(body.brief.blocks[1].items[0].secondary.cardId, 'card-b')
+    assert.equal(body.brief.blocks[1].items[1].url, 'https://example.com/docs')
   } finally {
     await new Promise(resolve => server.close(resolve))
     fs.rmSync(tmpDir, { recursive: true, force: true })
