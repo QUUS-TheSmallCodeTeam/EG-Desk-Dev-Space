@@ -171,15 +171,21 @@ test('EGDeskSideDock pure width clamping, prefs normalization, and roving tab in
     width: 510,
     collapsed: true,
     side: 'left',
+    layoutMode: 'tabs',
+    stackCollapsedIds: [],
+    stackWeights: {},
     pinnedCardIds: ['c1'],
     pinnedCards: [{ id: 'c1', kind: '', sourceKey: null, memoId: null }],
     activeTabId: 'c1',
     activeCard: null,
   });
-  assert.deepEqual(SideDock.normalizeSideDockPrefs({ side: 'invalid' }, 1440), {
+  assert.deepEqual(SideDock.normalizeSideDockPrefs({ side: 'invalid', layoutMode: 'stack', stackCollapsedIds: ['c2', 'c2', ''], stackWeights: { c1: 0.65, bad: -1 } }, 1440), {
     width: 420,
     collapsed: false,
     side: 'right',
+    layoutMode: 'stack',
+    stackCollapsedIds: ['c2'],
+    stackWeights: { c1: 0.65 },
     pinnedCardIds: [],
     pinnedCards: [],
     activeTabId: null,
@@ -189,6 +195,9 @@ test('EGDeskSideDock pure width clamping, prefs normalization, and roving tab in
     width: 420,
     collapsed: false,
     side: 'right',
+    layoutMode: 'tabs',
+    stackCollapsedIds: [],
+    stackWeights: {},
     pinnedCardIds: [],
     pinnedCards: [],
     activeTabId: null,
@@ -2020,4 +2029,221 @@ test('Phase 21: Focus Mode all-6-card-types audit (Browser, File, Chat, Ontology
   assert.match(surfaceSource, /root\.classList\.contains\('egd-side-dock-card'\) \|\| root\.classList\.contains\('egd-card-focus-split-secondary'\)/);
   assert.match(surfaceSource, /function syncMemoCardFrame\(root\)[\s\S]{0,300}!root\.classList\?\.contains\?\.\('egd-card-focus-split-secondary'\)/);
   assert.match(surfaceSource, /id: 'focus-view', kind: 'focus',[\s\S]{0,160}dismiss: \(\) => exitCardFullscreen\(\),/);
+});
+
+test('Wave 3-B: EGDeskSideDock pure vertical stack helpers (max-3 window, weights normalization, pair resize)', () => {
+  // Visible stack window keeps up to 3 items in order and slides to include activeId
+  assert.deepEqual(SideDock.computeSideDockStackVisibleIds(['a', 'b'], 'a'), ['a', 'b']);
+  assert.deepEqual(SideDock.computeSideDockStackVisibleIds(['a', 'b', 'c'], 'b'), ['a', 'b', 'c']);
+  assert.deepEqual(SideDock.computeSideDockStackVisibleIds(['a', 'b', 'c', 'd'], 'a'), ['a', 'b', 'c']);
+  assert.deepEqual(SideDock.computeSideDockStackVisibleIds(['a', 'b', 'c', 'd'], 'd'), ['b', 'c', 'd']);
+
+  // Weight normalization sums to 1.0 and respects min floor
+  const w2 = SideDock.normalizeSideDockStackWeights(['a', 'b'], {});
+  assert.deepEqual(w2, { a: 0.5, b: 0.5 });
+  const wFloor = SideDock.normalizeSideDockStackWeights(['a', 'b', 'c'], { a: 0.01, b: 0.98, c: 0.01 });
+  assert.ok(wFloor.a >= SideDock.SIDE_DOCK_STACK_MIN_RATIO);
+  assert.ok(wFloor.c >= SideDock.SIDE_DOCK_STACK_MIN_RATIO);
+  assert.ok(Math.abs(wFloor.a + wFloor.b + wFloor.c - 1) < 0.001);
+
+  // Pair resize conserves pair sum and clamps cleanly
+  const resized = SideDock.resizeSideDockStackPair({ a: 0.5, b: 0.5 }, 'a', 'b', 0.2);
+  assert.equal(resized.a, 0.7);
+  assert.equal(resized.b, 0.3);
+  const clamped = SideDock.resizeSideDockStackPair({ a: 0.5, b: 0.5 }, 'a', 'b', 0.9);
+  assert.equal(clamped.a, 0.85);
+  assert.equal(clamped.b, 0.15);
+});
+
+test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes, accordion headers, resizers, safe unpin, cold-boot persistence)', () => {
+  const { doc, canvas, el } = miniDOM();
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+  let prefStore = null;
+  const layoutEvents = [];
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore,
+    writePref: (_k, val) => { prefStore = val; },
+    onLayoutChange: (info) => layoutEvents.push(info),
+  });
+
+  const chatCard = el('div', { id: 'egd-stack-chat', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(chatCard.style, { left: '100px', top: '80px', width: '400px', height: '540px', zIndex: '10' });
+  const memoCard = el('div', { id: 'egd-stack-memo', class: 'egd-canvas-card egd-memo-card' });
+  memoCard.dataset.deskWindowKind = 'memo';
+  memoCard._memoRecord = { id: 'memo-stack-1', text: '회의 메모' };
+  Object.assign(memoCard.style, { left: '540px', top: '120px', width: '320px', height: '260px', zIndex: '11' });
+  const ontoCard = el('div', { id: 'egd-stack-onto', class: 'egd-canvas-card egd-ontology-card' });
+  ontoCard.dataset.deskWindowKind = 'ontology';
+  Object.assign(ontoCard.style, { left: '900px', top: '140px', width: '480px', height: '420px', zIndex: '12' });
+  const briefNode = el('div', { class: 'egd-vbrief' }, 'Visual Brief');
+  canvas.appendChild(chatCard);
+  canvas.appendChild(memoCard);
+  canvas.appendChild(ontoCard);
+
+  // Default layoutMode is 'tabs' when pinning first card
+  dock.pinCard(chatCard, { label: '빠른 대화', kind: 'chat' });
+  assert.equal(dock.getLayoutMode(), 'tabs');
+  const panel = doc.getElementById('egd-side-dock');
+  const controls = panel.querySelector('.egd-side-dock-controls');
+  assert.ok(controls, '.egd-side-dock-controls exists');
+  const layoutToggle = controls.querySelector('[data-testid="side-dock-layout-toggle"]');
+  assert.ok(layoutToggle, '[data-testid="side-dock-layout-toggle"] exists inside .egd-side-dock-controls');
+  assert.equal(layoutToggle.hidden, false);
+  assert.equal(layoutToggle.textContent, '스택 보기');
+  assert.equal(layoutToggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(panel.dataset.layout, 'tabs');
+
+  // Pin Memo + Brief (3 total), then 1-click toggle into 'stack' mode
+  dock.pinCard(memoCard, { label: '회의 메모', kind: 'memo' });
+  dock.mountCustomTab({ id: 'visual-brief', kind: 'brief', label: '일일 브리프', node: briefNode });
+  layoutToggle.dispatch('click');
+
+  assert.equal(dock.getLayoutMode(), 'stack');
+  assert.equal(layoutToggle.textContent, '탭 보기');
+  assert.equal(layoutToggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(panel.dataset.layout, 'stack');
+  assert.equal(doc.documentElement.classList.contains('egd-side-dock-stack'), true);
+  assert.equal(prefStore.layoutMode, 'stack');
+
+  // All 3 cards render simultaneously stacked vertically with 2 resizers between them
+  const stage = panel.querySelector('[data-testid="side-dock-stage"]');
+  assert.equal(stage.dataset.layout, 'stack');
+  let stackItems = stage.querySelectorAll('.egd-side-dock-stack-item');
+  let resizers = stage.querySelectorAll('.egd-side-dock-stack-resizer');
+  assert.equal(stackItems.length, 3);
+  assert.equal(resizers.length, 2);
+  assert.equal(chatCard.hidden, false);
+  assert.equal(memoCard.hidden, false);
+  assert.equal(briefNode.hidden, false);
+  assert.equal(stackItems[0].querySelector('.egd-side-dock-stack-kind').textContent, '대화');
+  assert.equal(stackItems[0].querySelector('.egd-side-dock-stack-title').textContent, '빠른 대화');
+  assert.equal(stackItems[0].querySelector('.egd-side-dock-stack-toggle').textContent, '▾');
+  assert.equal(stackItems[1].querySelector('.egd-side-dock-stack-kind').textContent, '메모');
+  assert.equal(stackItems[2].querySelector('.egd-side-dock-stack-kind').textContent, '브리프');
+
+  // Pinning a 4th card caps visible stack at 3 while keeping the 4th attached & hidden
+  dock.pinCard(ontoCard, { label: '기억 지도', kind: 'ontology' });
+  assert.equal(dock.tabCount(), 4);
+  assert.deepEqual(dock.getStackVisibleIds(), ['egd-stack-memo', 'visual-brief', 'egd-stack-onto']);
+  assert.equal(stage.querySelectorAll('.egd-side-dock-stack-item').length, 3);
+  assert.equal(chatCard.hidden, true);
+  assert.equal(chatCard.parentNode, stage, 'overflowed 4th card stays attached in stage');
+
+  // Selecting the 1st tab brings chatCard back into the 3-slot stack window
+  dock.selectTab('egd-stack-chat');
+  assert.deepEqual(dock.getStackVisibleIds(), ['egd-stack-chat', 'egd-stack-memo', 'visual-brief']);
+  assert.equal(chatCard.hidden, false);
+  assert.equal(ontoCard.hidden, true);
+
+  // Clicking a stack header collapses that pane cleanly (chevron flips to ▸), clicking again expands it smoothly
+  stackItems = stage.querySelectorAll('.egd-side-dock-stack-item');
+  const memoHead = stackItems[1].querySelector('[data-testid="side-dock-stack-head"]');
+  memoHead.dispatch('click');
+  assert.equal(dock.isStackItemCollapsed('egd-stack-memo'), true);
+  assert.equal(stackItems[1].dataset.collapsed, 'true');
+  assert.equal(stackItems[1].querySelector('[data-testid="side-dock-stack-body"]').hidden, true);
+  assert.equal(stackItems[1].querySelector('[data-testid="side-dock-stack-toggle"]').textContent, '▸');
+  assert.equal(memoCard.hidden, true);
+  // Remaining two expanded panes (chat + brief) still have 1 resizer between them
+  resizers = stage.querySelectorAll('.egd-side-dock-stack-resizer');
+  assert.equal(resizers.length, 1);
+  assert.equal(resizers[0].dataset.upperId, 'egd-stack-chat');
+  assert.equal(resizers[0].dataset.lowerId, 'visual-brief');
+
+  // Drag vertical split handle between chat and brief (stageHeight defaults to 900 via win.innerHeight)
+  resizers[0].dispatch('mousedown', { button: 0, clientY: 300 });
+  assert.equal(resizers[0].dataset.resizing, 'true');
+  assert.equal(panel.classList.contains('egd-side-dock-stack-resizing'), true);
+  win.fire('mousemove', { clientY: 480 }); // +180 / 900 = +0.2
+  win.fire('mouseup', {});
+  assert.equal(panel.classList.contains('egd-side-dock-stack-resizing'), false);
+  const weightsAfterDrag = dock.getStackWeights();
+  assert.equal(weightsAfterDrag['egd-stack-chat'], 0.7);
+  assert.equal(weightsAfterDrag['visual-brief'], 0.3);
+  assert.equal(resizers[0].getAttribute('aria-valuenow'), '70');
+
+  // Keyboard resize & double-click equal reset
+  resizers[0].dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(dock.getStackWeights()['egd-stack-chat'], 0.65);
+  resizers[0].dispatch('keydown', { key: 'ArrowUp', isComposing: true });
+  assert.equal(dock.getStackWeights()['egd-stack-chat'], 0.65, 'IME composition ignored');
+  resizers[0].dispatch('dblclick', {});
+  assert.equal(dock.getStackWeights()['egd-stack-chat'], 0.5);
+  assert.equal(dock.getStackWeights()['visual-brief'], 0.5);
+
+  // Clicking collapsed memo header expands it smoothly
+  memoHead.dispatch('click');
+  assert.equal(dock.isStackItemCollapsed('egd-stack-memo'), false);
+  assert.equal(memoCard.hidden, false);
+  assert.equal(dock.activeEntry().id, 'egd-stack-memo');
+
+  // Collapse chatCard, then click inline × on memoCard -> memoCard restores exact canvas coords WITHOUT disturbing chatCard's collapsed state
+  dock.setStackItemCollapsed('egd-stack-chat', true);
+  assert.equal(dock.isStackItemCollapsed('egd-stack-chat'), true);
+  const memoUnpinBtn = stage.querySelectorAll('.egd-side-dock-stack-item')[1].querySelector('[data-testid="side-dock-stack-unpin"]');
+  memoUnpinBtn.dispatch('click');
+  assert.equal(dock.isPinned(memoCard), false);
+  assert.equal(memoCard.parentNode, canvas);
+  assert.equal(memoCard.style.left, '540px');
+  assert.equal(memoCard.style.top, '120px');
+  assert.equal(memoCard.style.width, '320px');
+  assert.equal(memoCard.style.height, '260px');
+  assert.equal(memoCard.style.zIndex, '11');
+  assert.equal(dock.isStackItemCollapsed('egd-stack-chat'), true, 'unpinning memo does not disturb chat collapsed state');
+  assert.equal(dock.getLayoutMode(), 'stack');
+
+  // Persist stack state (chat collapsed, onto expanded with custom weight) and verify cold-boot restore with changed DOM IDs!
+  dock.removeTab('visual-brief');
+  dock.setStackWeights({ 'egd-stack-onto': 0.62 }, { persist: true });
+  assert.equal(prefStore.layoutMode, 'stack');
+  assert.deepEqual(prefStore.stackCollapsedIds, ['egd-stack-chat']);
+  dock.dispose();
+
+  const { doc: doc2, canvas: canvas2, el: el2 } = miniDOM();
+  const chatReborn = el2('div', { id: 'egd-chat-reborn', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(chatReborn.style, { left: '100px', top: '80px', width: '400px', height: '540px', zIndex: '10' });
+  const ontoReborn = el2('div', { id: 'egd-onto-reborn', class: 'egd-canvas-card egd-ontology-card' });
+  ontoReborn.dataset.deskWindowKind = 'ontology';
+  Object.assign(ontoReborn.style, { left: '900px', top: '140px', width: '480px', height: '420px', zIndex: '12' });
+  canvas2.appendChild(chatReborn);
+  canvas2.appendChild(ontoReborn);
+
+  const dock2 = SideDock.createSideDock({
+    window: win,
+    document: doc2,
+    el: el2,
+    readPref: () => prefStore,
+    writePref: (_k, val) => { prefStore = val; },
+  });
+  const restored = dock2.restoreSavedSession({
+    resolveCard: (id) => doc2.getElementById(id),
+    listCards: () => canvas2.querySelectorAll('.egd-canvas-card'),
+  });
+  assert.equal(restored.restored, 2);
+  assert.equal(dock2.getLayoutMode(), 'stack');
+  assert.equal(dock2.isStackItemCollapsed('egd-chat-reborn'), true, 'remaps collapsed stack state across changed DOM ID');
+  assert.equal(doc2.getElementById('egd-side-dock').dataset.layout, 'stack');
+
+  // Switching back to tabs mode restores direct-child stage DOM cleanly
+  dock2.setLayoutMode('tabs');
+  assert.equal(dock2.getLayoutMode(), 'tabs');
+  const stage2 = doc2.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-stage"]');
+  assert.equal(stage2.querySelectorAll('.egd-side-dock-stack-item').length, 0);
+  assert.equal(chatReborn.parentNode, stage2);
+  assert.equal(ontoReborn.parentNode, stage2);
+
+  dock2.dispose();
 });

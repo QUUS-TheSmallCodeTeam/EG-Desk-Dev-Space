@@ -45,10 +45,10 @@
   :root[data-egd-motion="reduce"] #start-desk { transition: none; }
 /* EGD-FLAG-END EGDESK_DESK_REVEAL_TRANSITION */
 </style>
-<main>
+<main data-egd-start-surface="browser-first">
   <h1>웹에서 시작하세요</h1>
   <p class="lead">위 주소창에 주소나 검색어를 입력하세요.</p>
-  <div class="desk-entry">
+  <div class="desk-entry" data-testid="start-desk-entry">
     <button id="start-desk" type="button">책상 시작</button>
     <p class="secondary">자료와 도구를 펼치려면 책상 시작을 누르세요. 열어 둔 웹페이지는 그대로 남습니다. 트랙패드에서 축소해도 같은 페이지가 카드로 보입니다.</p>
   </div>

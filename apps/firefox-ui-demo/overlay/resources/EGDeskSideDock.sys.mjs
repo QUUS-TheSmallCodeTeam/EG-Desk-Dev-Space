@@ -9,6 +9,11 @@ export const SIDE_DOCK_MAX_VIEWPORT_RATIO = 0.5;
 export const SIDE_DOCK_SPLITTER_STEP_PX = 24;
 export const SIDE_DOCK_SPLITTER_SHIFT_STEP_PX = 64;
 export const SIDE_DOCK_PREF_KEY = 'egdesk.sideDock.v1';
+export const SIDE_DOCK_LAYOUT_MODES = Object.freeze(['tabs', 'stack']);
+export const SIDE_DOCK_STACK_MAX_VISIBLE = 3;
+export const SIDE_DOCK_STACK_MIN_RATIO = 0.15;
+export const SIDE_DOCK_STACK_RESIZER_STEP = 0.05;
+export const SIDE_DOCK_STACK_RESIZER_SHIFT_STEP = 0.1;
 
 export const SIDE_DOCK_TEXT = Object.freeze({
   panelLabel: '사이드 고정 패널',
@@ -26,6 +31,14 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   flipSideButton: '좌/우 전환',
   flipSideToLeftTitle: '사이드 패널을 왼쪽으로 옮깁니다',
   flipSideToRightTitle: '사이드 패널을 오른쪽으로 옮깁니다',
+  layoutToggleToStack: '스택 보기',
+  layoutToggleToTabs: '탭 보기',
+  layoutToggleToStackTitle: '최대 3개 카드를 세로 스택으로 함께 봅니다',
+  layoutToggleToTabsTitle: '한 번에 한 카드씩 탭으로 봅니다',
+  stackCollapseTitle: '스택 카드 접기',
+  stackExpandTitle: '스택 카드 펼치기',
+  stackResizerLabel: '스택 패널 높이 조절',
+  stackResizerTitle: '스택 패널 높이 조절 (더블클릭: 균등 분할)',
   tabUnpinTitle: '사이드 패널에서 내리기',
   closeTabTitle: '탭 닫기',
   emptyTitle: '사이드 고정 패널',
@@ -155,14 +168,125 @@ export function normalizeSideDockPrefs(raw, viewportWidth = 1440) {
     : null;
   const activeCard = sanitizeDescriptor(obj.activeCard);
   const side = obj.side === 'left' ? 'left' : 'right';
+  const layoutMode = obj.layoutMode === 'stack' ? 'stack' : 'tabs';
+  const stackCollapsedIds = [];
+  const collapsedSeen = new Set();
+  if (Array.isArray(obj.stackCollapsedIds)) {
+    for (const item of obj.stackCollapsedIds) {
+      if (typeof item !== 'string') continue;
+      const id = item.trim();
+      if (!id || id.length > 128 || collapsedSeen.has(id)) continue;
+      collapsedSeen.add(id);
+      stackCollapsedIds.push(id);
+      if (stackCollapsedIds.length >= 12) break;
+    }
+  }
+  const stackWeights = {};
+  if (obj.stackWeights && typeof obj.stackWeights === 'object' && !Array.isArray(obj.stackWeights)) {
+    let count = 0;
+    for (const [rawKey, rawVal] of Object.entries(obj.stackWeights)) {
+      const id = typeof rawKey === 'string' ? rawKey.trim() : '';
+      const num = Number(rawVal);
+      if (!id || id.length > 128 || !Number.isFinite(num) || num <= 0) continue;
+      stackWeights[id] = Math.round(Math.max(SIDE_DOCK_STACK_MIN_RATIO, Math.min(1, num)) * 10000) / 10000;
+      count += 1;
+      if (count >= 12) break;
+    }
+  }
   return {
     width: clampSideDockWidth(obj.width, viewportWidth),
     collapsed: obj.collapsed === true,
     side,
+    layoutMode,
+    stackCollapsedIds,
+    stackWeights,
     pinnedCardIds,
     pinnedCards,
     activeTabId,
     activeCard,
+  };
+}
+
+/**
+ * Selects up to `maxVisible` (default 3) entries to display simultaneously in
+ * vertical `stack` mode, preserving entry order while guaranteeing `activeId`
+ * is always inside the visible window when more than 3 cards are pinned.
+ */
+export function computeSideDockStackVisibleIds(entries = [], activeId = null, maxVisible = SIDE_DOCK_STACK_MAX_VISIBLE) {
+  if (!Array.isArray(entries) || !entries.length) return [];
+  const cap = Number.isInteger(maxVisible) && maxVisible > 0 ? maxVisible : SIDE_DOCK_STACK_MAX_VISIBLE;
+  const ids = entries.map(item => (typeof item === 'string' ? item : item?.id)).filter(Boolean);
+  if (ids.length <= cap) return ids;
+  const activeIdx = activeId ? ids.indexOf(activeId) : -1;
+  if (activeIdx < 0 || activeIdx < cap) return ids.slice(0, cap);
+  return ids.slice(activeIdx - cap + 1, activeIdx + 1);
+}
+
+/**
+ * Normalizes vertical stack flex weights for the currently expanded visible panes
+ * so they sum to 1.0 and every pane satisfies the minimum height ratio floor.
+ */
+export function normalizeSideDockStackWeights(ids = [], savedWeights = {}, minRatio = SIDE_DOCK_STACK_MIN_RATIO) {
+  const list = Array.isArray(ids) ? ids.filter(id => typeof id === 'string' && id) : [];
+  if (!list.length) return {};
+  if (list.length === 1) return { [list[0]]: 1 };
+  const floor = Math.min(Number.isFinite(minRatio) && minRatio > 0 ? minRatio : SIDE_DOCK_STACK_MIN_RATIO, 1 / list.length);
+  const raw = list.map(id => {
+    const val = Number(savedWeights?.[id]);
+    return Number.isFinite(val) && val > 0 ? val : (1 / list.length);
+  });
+  let sum = raw.reduce((acc, v) => acc + v, 0);
+  let ratios = raw.map(v => (sum > 0 ? v / sum : 1 / list.length));
+  // Enforce floor iteratively without breaking total = 1.
+  for (let pass = 0; pass < 3; pass++) {
+    let deficit = 0;
+    let slack = 0;
+    for (let i = 0; i < ratios.length; i++) {
+      if (ratios[i] < floor) {
+        deficit += floor - ratios[i];
+        ratios[i] = floor;
+      } else {
+        slack += ratios[i] - floor;
+      }
+    }
+    if (deficit <= 1e-6 || slack <= 1e-6) break;
+    const scale = Math.max(0, (slack - deficit) / slack);
+    for (let i = 0; i < ratios.length; i++) {
+      if (ratios[i] > floor) ratios[i] = floor + (ratios[i] - floor) * scale;
+    }
+  }
+  const rounded = ratios.map(v => Math.round(v * 10000) / 10000);
+  const roundedSum = rounded.reduce((acc, v) => acc + v, 0);
+  const diff = Math.round((1 - roundedSum) * 10000) / 10000;
+  if (Math.abs(diff) > 0) {
+    rounded[rounded.length - 1] = Math.round((rounded[rounded.length - 1] + diff) * 10000) / 10000;
+  }
+  const out = {};
+  for (let i = 0; i < list.length; i++) out[list[i]] = rounded[i];
+  return out;
+}
+
+/**
+ * Adjusts an adjacent expanded pair (upperId, lowerId) by `deltaRatio`
+ * (positive = drag down = taller upper pane, shorter lower pane), preserving
+ * their combined weight and keeping both panes above `minRatio`.
+ */
+export function resizeSideDockStackPair(weights, upperId, lowerId, deltaRatio, minRatio = SIDE_DOCK_STACK_MIN_RATIO) {
+  if (!weights || typeof weights !== 'object' || !upperId || !lowerId || upperId === lowerId) {
+    return { ...(weights || {}) };
+  }
+  const upper = Number(weights[upperId]);
+  const lower = Number(weights[lowerId]);
+  if (!Number.isFinite(upper) || !Number.isFinite(lower)) return { ...weights };
+  const combined = upper + lower;
+  const floor = Math.min(Number.isFinite(minRatio) && minRatio > 0 ? minRatio : SIDE_DOCK_STACK_MIN_RATIO, combined / 2);
+  const delta = Number.isFinite(Number(deltaRatio)) ? Number(deltaRatio) : 0;
+  const nextUpper = Math.round(Math.max(floor, Math.min(combined - floor, upper + delta)) * 10000) / 10000;
+  const nextLower = Math.round((combined - nextUpper) * 10000) / 10000;
+  return {
+    ...weights,
+    [upperId]: nextUpper,
+    [lowerId]: nextLower,
   };
 }
 
@@ -288,6 +412,9 @@ export function createSideDock({
   let width = initial.width;
   let collapsed = initial.collapsed;
   let side = initial.side;
+  let layoutMode = initial.layoutMode;
+  const stackCollapsedIds = new Set(initial.stackCollapsedIds);
+  let stackWeights = { ...initial.stackWeights };
   let emptyOpen = false;
   let activeId = null;
   let disposed = false;
@@ -297,12 +424,15 @@ export function createSideDock({
   let tabsEl = null;
   let stageEl = null;
   let emptyEl = null;
+  let layoutToggleBtn = null;
   let unpinBtn = null;
   let flipSideBtn = null;
   let collapseBtn = null;
   let splitterEl = null;
   let collapsedTabEl = null;
   let dragState = null;
+  let stackDragState = null;
+  let stackResizers = [];
 
   let restoring = false;
   let restoreTimer = 0;
@@ -324,7 +454,28 @@ export function createSideDock({
     const activeEntry = entries.find(e => e.id === activeId) || null;
     const activeTabId = activeId || null;
     const activeCard = activeEntry?.card ? extractSideDockCardDescriptor(activeEntry.card, activeEntry.kind) : null;
-    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed, side, pinnedCardIds, pinnedCards, activeTabId, activeCard }); } catch {}
+    const liveIds = new Set(entries.map(e => e.id));
+    const savedStackCollapsedIds = [...stackCollapsedIds].filter(id => liveIds.has(id));
+    const savedStackWeights = {};
+    for (const [id, weight] of Object.entries(stackWeights)) {
+      if (liveIds.has(id) && Number.isFinite(weight) && weight > 0) {
+        savedStackWeights[id] = Math.round(weight * 10000) / 10000;
+      }
+    }
+    try {
+      writePref(SIDE_DOCK_PREF_KEY, {
+        width,
+        collapsed,
+        side,
+        layoutMode,
+        stackCollapsedIds: savedStackCollapsedIds,
+        stackWeights: savedStackWeights,
+        pinnedCardIds,
+        pinnedCards,
+        activeTabId,
+        activeCard,
+      });
+    } catch {}
   };
 
   const hasTabs = () => entries.length > 0;
@@ -350,9 +501,11 @@ export function createSideDock({
     const open = isOpen();
     const visible = open && !collapsed;
     const isLeft = side === 'left';
+    const isStack = layoutMode === 'stack';
     root.classList?.toggle?.('egd-side-dock-open', visible);
     root.classList?.toggle?.('egd-side-dock-collapsed', hasTabs() && collapsed);
     root.classList?.toggle?.('egd-side-dock-left', isLeft);
+    root.classList?.toggle?.('egd-side-dock-stack', visible && isStack && hasTabs());
     if (root.style?.setProperty) {
       const offset = `${visible ? clamped : 0}px`;
       const leftOff = `${visible && isLeft ? clamped : 0}px`;
@@ -364,8 +517,24 @@ export function createSideDock({
     }
     if (panel) {
       panel.hidden = !visible;
-      if (panel.dataset) panel.dataset.side = side;
+      if (panel.dataset) {
+        panel.dataset.side = side;
+        panel.dataset.layout = layoutMode;
+      }
       if (panel.style) panel.style.width = `${clamped}px`;
+    }
+    if (stageEl?.dataset) {
+      stageEl.dataset.layout = layoutMode;
+    }
+    if (layoutToggleBtn) {
+      layoutToggleBtn.hidden = !hasTabs();
+      const label = isStack ? SIDE_DOCK_TEXT.layoutToggleToTabs : SIDE_DOCK_TEXT.layoutToggleToStack;
+      const title = isStack ? SIDE_DOCK_TEXT.layoutToggleToTabsTitle : SIDE_DOCK_TEXT.layoutToggleToStackTitle;
+      layoutToggleBtn.textContent = label;
+      layoutToggleBtn.setAttribute?.('title', title);
+      layoutToggleBtn.setAttribute?.('aria-label', label);
+      layoutToggleBtn.setAttribute?.('aria-pressed', String(isStack));
+      if (layoutToggleBtn.dataset) layoutToggleBtn.dataset.layoutMode = layoutMode;
     }
     if (flipSideBtn) {
       const title = isLeft ? SIDE_DOCK_TEXT.flipSideToRightTitle : SIDE_DOCK_TEXT.flipSideToLeftTitle;
@@ -387,9 +556,258 @@ export function createSideDock({
     }
   };
 
+  const getStackVisibleIds = () => (
+    layoutMode === 'stack'
+      ? computeSideDockStackVisibleIds(entries, activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
+      : []
+  );
+
   const notifyLayout = (reason) => {
     syncRootState();
-    try { onLayoutChange({ reason, open: isOpen(), hasTabs: hasTabs(), tabCount: entries.length, visible: isVisible(), collapsed, side, width: reservedWidth(), insets: reservedInsets(), activeId }); } catch {}
+    try {
+      onLayoutChange({
+        reason,
+        open: isOpen(),
+        hasTabs: hasTabs(),
+        tabCount: entries.length,
+        visible: isVisible(),
+        collapsed,
+        side,
+        layoutMode,
+        stackVisibleCount: getStackVisibleIds().length,
+        width: reservedWidth(),
+        insets: reservedInsets(),
+        activeId,
+      });
+    } catch {}
+  };
+
+  const syncStageChildOrder = (desired) => {
+    if (!stageEl) return;
+    const desiredSet = new Set(desired);
+    for (const child of [...(stageEl.children || [])]) {
+      if (!desiredSet.has(child)) child.remove?.();
+    }
+    const current = stageEl.children || [];
+    const alreadyInOrder = current.length === desired.length && desired.every((node, i) => current[i] === node);
+    if (alreadyInOrder) return;
+    for (let i = 0; i < desired.length; i++) {
+      const node = desired[i];
+      const existingAt = stageEl.children?.[i];
+      if (existingAt === node) continue;
+      if (typeof stageEl.insertBefore === 'function' && existingAt) {
+        stageEl.insertBefore(node, existingAt);
+      } else {
+        stageEl.appendChild(node);
+      }
+    }
+  };
+
+  const applyStackWeightsToDOM = ({ writeBack = true } = {}) => {
+    const visibleIds = getStackVisibleIds();
+    const expandedIds = visibleIds.filter(id => !stackCollapsedIds.has(id));
+    if (!expandedIds.length) return;
+    const normalized = normalizeSideDockStackWeights(expandedIds, stackWeights);
+    for (const id of expandedIds) {
+      if (writeBack) stackWeights[id] = normalized[id];
+      const entry = findEntry(id);
+      if (entry?._stackItem?.style) {
+        entry._stackItem.style.flexGrow = String(normalized[id]);
+        entry._stackItem.style.flexShrink = '1';
+        entry._stackItem.style.flexBasis = '0px';
+      }
+    }
+    for (const resizer of stackResizers) {
+      const upperId = resizer?.dataset?.upperId;
+      if (upperId && Number.isFinite(normalized[upperId])) {
+        resizer.setAttribute?.('aria-valuenow', String(Math.round(normalized[upperId] * 100)));
+      }
+    }
+  };
+
+  const onStackResizerMove = (ev) => {
+    if (!stackDragState) return;
+    const dy = ev.clientY - stackDragState.startY;
+    const deltaRatio = dy / Math.max(120, stackDragState.stageHeight);
+    const updated = resizeSideDockStackPair(
+      stackDragState.startWeights,
+      stackDragState.upperId,
+      stackDragState.lowerId,
+      deltaRatio,
+      SIDE_DOCK_STACK_MIN_RATIO,
+    );
+    stackWeights = { ...stackWeights, ...updated };
+    applyStackWeightsToDOM();
+    notifyLayout('stack-resize');
+  };
+
+  const stopStackResizeDrag = ({ persist = true } = {}) => {
+    if (!stackDragState) return;
+    const resizer = stackDragState.resizer;
+    stackDragState = null;
+    if (resizer?.dataset) delete resizer.dataset.resizing;
+    panel?.classList?.remove?.('egd-side-dock-stack-resizing');
+    win?.removeEventListener?.('mousemove', onStackResizerMove, true);
+    win?.removeEventListener?.('mouseup', onStackResizerUp, true);
+    if (persist) persistPrefs();
+    notifyLayout('stack-resize-end');
+  };
+
+  function onStackResizerUp() {
+    stopStackResizeDrag({ persist: true });
+  }
+
+  const clearEntryStackWrapper = (entry) => {
+    if (!entry) return;
+    if (entry._stackItem) {
+      entry._stackItem.remove?.();
+      entry._stackItem = null;
+      entry._stackHead = null;
+      entry._stackKindEl = null;
+      entry._stackTitleEl = null;
+      entry._stackToggleBtn = null;
+      entry._stackUnpinBtn = null;
+      entry._stackBody = null;
+    }
+  };
+
+  const ensureStackItem = (entry) => {
+    if (entry._stackItem) return entry._stackItem;
+    const kindEl = el('span', { class: 'egd-side-dock-stack-kind' });
+    const titleEl = el('span', { class: 'egd-side-dock-stack-title' });
+    const toggleBtn = el('button', {
+      type: 'button',
+      class: 'egd-side-dock-stack-toggle',
+      tabindex: '-1',
+      data: { testid: 'side-dock-stack-toggle', stackId: entry.id },
+      onclick: (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleStackItemCollapsed(entry.id);
+      },
+    }, '▾');
+    const unpinItemBtn = el('button', {
+      type: 'button',
+      class: 'egd-side-dock-stack-unpin',
+      data: { testid: 'side-dock-stack-unpin', stackId: entry.id },
+      onmousedown: (ev) => { ev.stopPropagation(); },
+      onclick: (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (entry.card) unpinCard(entry.card, { focus: false });
+        else removeTab(entry.id);
+      },
+    }, '×');
+    const headEl = el('div', {
+      class: 'egd-side-dock-stack-head',
+      role: 'button',
+      tabindex: '0',
+      'aria-expanded': 'true',
+      data: { testid: 'side-dock-stack-head', stackId: entry.id },
+      onclick: () => toggleStackItemCollapsed(entry.id),
+      onkeydown: (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleStackItemCollapsed(entry.id);
+      },
+    }, kindEl, titleEl, toggleBtn, unpinItemBtn);
+    const bodyEl = el('div', {
+      class: 'egd-side-dock-stack-body',
+      data: { testid: 'side-dock-stack-body', stackId: entry.id },
+      onmousedown: () => {
+        if (activeId !== entry.id) {
+          activeId = entry.id;
+          persistPrefs();
+          renderTabsAndStage();
+          notifyLayout('select');
+        }
+      },
+    });
+    const itemEl = el('section', {
+      class: 'egd-side-dock-stack-item',
+      data: { testid: 'side-dock-stack-item', stackId: entry.id, kind: entry.kind },
+    }, headEl, bodyEl);
+    entry._stackItem = itemEl;
+    entry._stackHead = headEl;
+    entry._stackKindEl = kindEl;
+    entry._stackTitleEl = titleEl;
+    entry._stackToggleBtn = toggleBtn;
+    entry._stackUnpinBtn = unpinItemBtn;
+    entry._stackBody = bodyEl;
+    return itemEl;
+  };
+
+  const createStackResizer = (upperId, lowerId, upperWeight) => {
+    const resizer = el('div', {
+      class: 'egd-side-dock-stack-resizer',
+      role: 'separator',
+      tabindex: '0',
+      'aria-orientation': 'horizontal',
+      'aria-label': SIDE_DOCK_TEXT.stackResizerLabel,
+      'aria-valuemin': String(Math.round(SIDE_DOCK_STACK_MIN_RATIO * 100)),
+      'aria-valuemax': String(Math.round((1 - SIDE_DOCK_STACK_MIN_RATIO) * 100)),
+      'aria-valuenow': String(Math.round((upperWeight || 0.5) * 100)),
+      title: SIDE_DOCK_TEXT.stackResizerTitle,
+      data: { testid: 'side-dock-stack-resizer', upperId, lowerId },
+      onmousedown: (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const visibleIds = getStackVisibleIds();
+        const expandedIds = visibleIds.filter(id => !stackCollapsedIds.has(id));
+        const normalized = normalizeSideDockStackWeights(expandedIds, stackWeights);
+        const stageHeight = Number(stageEl?.clientHeight)
+          || Number(stageEl?.getBoundingClientRect?.()?.height)
+          || Number(win?.innerHeight)
+          || 600;
+        stackDragState = {
+          resizer,
+          upperId,
+          lowerId,
+          startY: ev.clientY,
+          stageHeight,
+          startWeights: normalized,
+        };
+        if (resizer.dataset) resizer.dataset.resizing = 'true';
+        panel?.classList?.add?.('egd-side-dock-stack-resizing');
+        win?.addEventListener?.('mousemove', onStackResizerMove, true);
+        win?.addEventListener?.('mouseup', onStackResizerUp, true);
+      },
+      ondblclick: (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (stackDragState) stopStackResizeDrag({ persist: false });
+        const visibleIds = getStackVisibleIds();
+        const expandedIds = visibleIds.filter(id => !stackCollapsedIds.has(id));
+        for (const id of expandedIds) delete stackWeights[id];
+        applyStackWeightsToDOM();
+        persistPrefs();
+        notifyLayout('stack-resize-reset');
+      },
+      onkeydown: (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown' && ev.key !== 'Home' && ev.key !== 'End') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        const visibleIds = getStackVisibleIds();
+        const expandedIds = visibleIds.filter(id => !stackCollapsedIds.has(id));
+        const normalized = normalizeSideDockStackWeights(expandedIds, stackWeights);
+        const step = ev.shiftKey ? SIDE_DOCK_STACK_RESIZER_SHIFT_STEP : SIDE_DOCK_STACK_RESIZER_STEP;
+        let delta = 0;
+        if (ev.key === 'ArrowDown') delta = step;
+        else if (ev.key === 'ArrowUp') delta = -step;
+        else if (ev.key === 'Home') delta = -1;
+        else if (ev.key === 'End') delta = 1;
+        const updated = resizeSideDockStackPair(normalized, upperId, lowerId, delta, SIDE_DOCK_STACK_MIN_RATIO);
+        stackWeights = { ...stackWeights, ...updated };
+        applyStackWeightsToDOM();
+        persistPrefs();
+        notifyLayout('stack-resize');
+      },
+    });
+    return resizer;
   };
 
   const renderTabsAndStage = () => {
@@ -399,8 +817,14 @@ export function createSideDock({
     }
     if (!entries.length) activeId = null;
 
+    const visibleStackIds = layoutMode === 'stack'
+      ? computeSideDockStackVisibleIds(entries, activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
+      : [];
+    const visibleStackSet = new Set(visibleStackIds);
+
     const tabNodes = entries.map((entry, idx) => {
       const selected = entry.id === activeId;
+      const inStack = visibleStackSet.has(entry.id);
       const dismissEntry = () => {
         if (entry.card) unpinCard(entry.card, { focus: false });
         else removeTab(entry.id);
@@ -421,12 +845,12 @@ export function createSideDock({
         },
       }, '×');
       const tab = el('div', {
-        class: `egd-side-dock-tab${selected ? ' egd-side-dock-tab-active' : ''}`,
+        class: `egd-side-dock-tab${selected ? ' egd-side-dock-tab-active' : ''}${inStack ? ' egd-side-dock-tab-stacked' : ''}`,
         role: 'tab',
         tabindex: selected ? '0' : '-1',
         'aria-selected': String(selected),
         title: entry.label,
-        data: { testid: 'side-dock-tab', tabId: entry.id, kind: entry.kind },
+        data: { testid: 'side-dock-tab', tabId: entry.id, kind: entry.kind, ...(layoutMode === 'stack' ? { inStack: String(inStack) } : {}) },
         onmousedown: (ev) => {
           if (ev.button === 1) ev.preventDefault();
         },
@@ -469,14 +893,104 @@ export function createSideDock({
       if (showEmpty && emptyEl.parentNode !== stageEl) stageEl.appendChild(emptyEl);
     }
 
-    for (const entry of entries) {
-      const node = entry.card || entry.customNode;
-      if (!node) continue;
-      if (entry.card) clearPinnedCardInlineBox(entry.card);
-      const isActive = entry.id === activeId;
-      if (node.parentNode !== stageEl) stageEl.appendChild(node);
-      node.hidden = !isActive;
-      node.classList?.toggle?.('egd-side-dock-active-pane', isActive);
+    if (layoutMode === 'stack' && entries.length > 0) {
+      stackResizers = [];
+      const visibleEntries = visibleStackIds.map(id => findEntry(id)).filter(Boolean);
+      const hiddenEntries = entries.filter(e => !visibleStackSet.has(e.id));
+      const expandedVisibleIds = visibleEntries.filter(e => !stackCollapsedIds.has(e.id)).map(e => e.id);
+      const normalized = normalizeSideDockStackWeights(expandedVisibleIds, stackWeights);
+
+      const desiredChildren = [];
+      for (let i = 0; i < visibleEntries.length; i++) {
+        const entry = visibleEntries[i];
+        const node = entry.card || entry.customNode;
+        if (!node) continue;
+        if (entry.card) clearPinnedCardInlineBox(entry.card);
+
+        const itemEl = ensureStackItem(entry);
+        const isItemCollapsed = stackCollapsedIds.has(entry.id);
+        const isActive = entry.id === activeId;
+        const kindLabel = SIDE_DOCK_TEXT.kindLabels[entry.kind] || SIDE_DOCK_TEXT.kindLabels.card;
+        const closeLabel = entry.card ? SIDE_DOCK_TEXT.tabUnpinTitle : SIDE_DOCK_TEXT.closeTabTitle;
+        const toggleTitle = isItemCollapsed ? SIDE_DOCK_TEXT.stackExpandTitle : SIDE_DOCK_TEXT.stackCollapseTitle;
+
+        entry._stackKindEl.textContent = kindLabel;
+        entry._stackTitleEl.textContent = entry.label;
+        entry._stackHead.setAttribute?.('aria-expanded', String(!isItemCollapsed));
+        if (entry._stackHead.dataset) entry._stackHead.dataset.collapsed = String(isItemCollapsed);
+        entry._stackToggleBtn.textContent = isItemCollapsed ? '▸' : '▾';
+        entry._stackToggleBtn.setAttribute?.('aria-expanded', String(!isItemCollapsed));
+        entry._stackToggleBtn.setAttribute?.('title', toggleTitle);
+        entry._stackToggleBtn.setAttribute?.('aria-label', toggleTitle);
+        entry._stackUnpinBtn.setAttribute?.('title', closeLabel);
+        entry._stackUnpinBtn.setAttribute?.('aria-label', closeLabel);
+
+        if (itemEl.dataset) {
+          itemEl.dataset.stackId = entry.id;
+          itemEl.dataset.kind = entry.kind;
+          itemEl.dataset.collapsed = String(isItemCollapsed);
+          itemEl.dataset.active = String(isActive);
+        }
+        itemEl.classList?.toggle?.('egd-side-dock-stack-item-collapsed', isItemCollapsed);
+        itemEl.classList?.toggle?.('egd-side-dock-stack-item-active', isActive);
+
+        if (itemEl.style) {
+          if (isItemCollapsed) {
+            itemEl.style.flexGrow = '0';
+            itemEl.style.flexShrink = '0';
+            itemEl.style.flexBasis = 'auto';
+          } else {
+            const weight = normalized[entry.id] ?? (1 / Math.max(1, expandedVisibleIds.length));
+            itemEl.style.flexGrow = String(weight);
+            itemEl.style.flexShrink = '1';
+            itemEl.style.flexBasis = '0px';
+          }
+        }
+        entry._stackBody.hidden = isItemCollapsed;
+        if (node.parentNode !== entry._stackBody) entry._stackBody.appendChild(node);
+        node.hidden = isItemCollapsed;
+        node.classList?.toggle?.('egd-side-dock-active-pane', !isItemCollapsed);
+
+        desiredChildren.push(itemEl);
+
+        if (!isItemCollapsed) {
+          const nextExpanded = visibleEntries.slice(i + 1).find(e => !stackCollapsedIds.has(e.id));
+          if (nextExpanded) {
+            const resizer = createStackResizer(entry.id, nextExpanded.id, normalized[entry.id]);
+            stackResizers.push(resizer);
+            desiredChildren.push(resizer);
+          }
+        }
+      }
+
+      for (const entry of hiddenEntries) {
+        const node = entry.card || entry.customNode;
+        if (!node) continue;
+        if (entry.card) clearPinnedCardInlineBox(entry.card);
+        if (node.parentNode !== stageEl) stageEl.appendChild(node);
+        clearEntryStackWrapper(entry);
+        node.hidden = true;
+        node.classList?.toggle?.('egd-side-dock-active-pane', false);
+        desiredChildren.push(node);
+      }
+
+      if (emptyEl) desiredChildren.push(emptyEl);
+      syncStageChildOrder(desiredChildren);
+    } else {
+      stackResizers = [];
+      for (const child of [...(stageEl.children || [])]) {
+        if (child.classList?.contains?.('egd-side-dock-stack-resizer')) child.remove?.();
+      }
+      for (const entry of entries) {
+        const node = entry.card || entry.customNode;
+        if (!node) continue;
+        if (entry.card) clearPinnedCardInlineBox(entry.card);
+        const isActive = entry.id === activeId;
+        if (node.parentNode !== stageEl) stageEl.appendChild(node);
+        clearEntryStackWrapper(entry);
+        node.hidden = !isActive;
+        node.classList?.toggle?.('egd-side-dock-active-pane', isActive);
+      }
     }
 
     if (activeEntry?.onActivate) {
@@ -553,6 +1067,20 @@ export function createSideDock({
       data: { testid: 'side-dock-tabs' },
     });
 
+    layoutToggleBtn = el('button', {
+      type: 'button',
+      class: 'egd-side-dock-btn egd-side-dock-layout-btn',
+      title: layoutMode === 'stack' ? SIDE_DOCK_TEXT.layoutToggleToTabsTitle : SIDE_DOCK_TEXT.layoutToggleToStackTitle,
+      'aria-label': layoutMode === 'stack' ? SIDE_DOCK_TEXT.layoutToggleToTabs : SIDE_DOCK_TEXT.layoutToggleToStack,
+      'aria-pressed': String(layoutMode === 'stack'),
+      hidden: true,
+      data: { testid: 'side-dock-layout-toggle', layoutMode },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        toggleLayoutMode();
+      },
+    }, layoutMode === 'stack' ? SIDE_DOCK_TEXT.layoutToggleToTabs : SIDE_DOCK_TEXT.layoutToggleToStack);
+
     unpinBtn = el('button', {
       type: 'button',
       class: 'egd-side-dock-btn egd-side-dock-unpin-btn',
@@ -599,7 +1127,7 @@ export function createSideDock({
 
     const head = el('div', { class: 'egd-side-dock-head' },
       tabsEl,
-      el('div', { class: 'egd-side-dock-actions' }, unpinBtn, flipSideBtn, collapseBtn),
+      el('div', { class: 'egd-side-dock-actions egd-side-dock-controls' }, layoutToggleBtn, unpinBtn, flipSideBtn, collapseBtn),
     );
 
     const resolvedActions = Array.isArray(quickActions) ? quickActions.filter(a => a && typeof a.run === 'function') : [];
@@ -707,6 +1235,9 @@ export function createSideDock({
     if (!restoring) cancelPendingRestore();
     const entry = findEntry(cardOrId);
     if (!entry || !entry.card) return false;
+    if (stackDragState && (stackDragState.upperId === entry.id || stackDragState.lowerId === entry.id)) {
+      stopStackResizeDrag({ persist: false });
+    }
     const idx = entries.indexOf(entry);
     if (idx >= 0) entries.splice(idx, 1);
 
@@ -724,6 +1255,9 @@ export function createSideDock({
       if (host && card.parentNode !== host) host.appendChild(card);
       restoreCardSnapshot(card, snapshot);
     }
+    clearEntryStackWrapper(entry);
+    stackCollapsedIds.delete(entry.id);
+    delete stackWeights[entry.id];
 
     if (activeId === entry.id) {
       activeId = entries[Math.min(idx, entries.length - 1)]?.id || null;
@@ -766,9 +1300,15 @@ export function createSideDock({
     if (entry.card) {
       return unpinCard(entry.card, { focus: false, restoreToHost: restoreCard });
     }
+    if (stackDragState && (stackDragState.upperId === entry.id || stackDragState.lowerId === entry.id)) {
+      stopStackResizeDrag({ persist: false });
+    }
     const idx = entries.indexOf(entry);
     if (idx >= 0) entries.splice(idx, 1);
     entry.customNode?.remove?.();
+    clearEntryStackWrapper(entry);
+    stackCollapsedIds.delete(entry.id);
+    delete stackWeights[entry.id];
     try { entry.onRemove?.(); } catch {}
     if (activeId === entry.id) {
       activeId = entries[Math.min(idx, entries.length - 1)]?.id || null;
@@ -784,6 +1324,9 @@ export function createSideDock({
     const entry = findEntry(id);
     if (!entry) return false;
     activeId = entry.id;
+    if (layoutMode === 'stack' && stackCollapsedIds.has(entry.id)) {
+      stackCollapsedIds.delete(entry.id);
+    }
     if (collapsed) collapsed = false;
     persistPrefs();
     renderTabsAndStage();
@@ -862,6 +1405,65 @@ export function createSideDock({
     return setSide(side === 'left' ? 'right' : 'left', { persist: true });
   }
 
+  function setLayoutMode(nextMode, { persist = true } = {}) {
+    const resolved = nextMode === 'stack' ? 'stack' : 'tabs';
+    if (layoutMode === resolved) return layoutMode;
+    if (stackDragState) stopStackResizeDrag({ persist: false });
+    layoutMode = resolved;
+    if (persist) persistPrefs();
+    renderTabsAndStage();
+    notifyLayout('layout-mode');
+    return layoutMode;
+  }
+
+  function toggleLayoutMode() {
+    return setLayoutMode(layoutMode === 'stack' ? 'tabs' : 'stack', { persist: true });
+  }
+
+  function isStackItemCollapsed(cardOrId) {
+    const entry = findEntry(cardOrId);
+    if (!entry) return false;
+    return stackCollapsedIds.has(entry.id);
+  }
+
+  function setStackItemCollapsed(cardOrId, nextCollapsed, { persist = true } = {}) {
+    const entry = findEntry(cardOrId);
+    if (!entry) return false;
+    const want = nextCollapsed === true;
+    const cur = stackCollapsedIds.has(entry.id);
+    if (cur === want) return false;
+    if (want) {
+      stackCollapsedIds.add(entry.id);
+    } else {
+      stackCollapsedIds.delete(entry.id);
+      activeId = entry.id;
+    }
+    if (persist) persistPrefs();
+    renderTabsAndStage();
+    notifyLayout(want ? 'stack-item-collapse' : 'stack-item-expand');
+    return true;
+  }
+
+  function toggleStackItemCollapsed(cardOrId) {
+    const entry = findEntry(cardOrId);
+    if (!entry) return false;
+    return setStackItemCollapsed(entry.id, !stackCollapsedIds.has(entry.id), { persist: true });
+  }
+
+  function setStackWeights(nextWeights = {}, { persist = true } = {}) {
+    if (!nextWeights || typeof nextWeights !== 'object') return { ...stackWeights };
+    const merged = { ...stackWeights };
+    for (const [id, val] of Object.entries(nextWeights)) {
+      const num = Number(val);
+      if (id && Number.isFinite(num) && num > 0) merged[id] = num;
+    }
+    stackWeights = merged;
+    if (layoutMode === 'stack') applyStackWeightsToDOM();
+    if (persist) persistPrefs();
+    notifyLayout('stack-weights');
+    return { ...stackWeights };
+  }
+
   function refreshTabLabel(cardOrId, label) {
     const entry = findEntry(cardOrId);
     if (!entry || !label) return false;
@@ -880,6 +1482,11 @@ export function createSideDock({
     const saved = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY) || initial, viewportWidth());
     width = saved.width;
     side = saved.side;
+    layoutMode = saved.layoutMode;
+    stackCollapsedIds.clear();
+    stackWeights = {};
+    const savedCollapsedSet = new Set(saved.stackCollapsedIds);
+    const savedWeightsMap = saved.stackWeights || {};
     const targets = saved.pinnedCards.length
       ? saved.pinnedCards
       : saved.pinnedCardIds.map(id => ({ id, kind: '', sourceKey: null, memoId: null }));
@@ -913,6 +1520,13 @@ export function createSideDock({
           }
           if (pinCard(card, { activate: false })) {
             const actualId = card.id || desc.id;
+            if (savedCollapsedSet.has(desc.id) || savedCollapsedSet.has(actualId)) {
+              stackCollapsedIds.add(actualId);
+            }
+            const savedWeight = savedWeightsMap[actualId] ?? savedWeightsMap[desc.id];
+            if (Number.isFinite(savedWeight) && savedWeight > 0) {
+              stackWeights[actualId] = savedWeight;
+            }
             restoredByTargetIndex.set(i, actualId);
             restoredIds.push(actualId);
             newlyRestored++;
@@ -961,6 +1575,7 @@ export function createSideDock({
     cancelPendingRestore();
     disposed = true;
     stopSplitterDrag();
+    stopStackResizeDrag({ persist: false });
     win?.removeEventListener?.('resize', onWindowResize);
     for (const entry of [...entries]) {
       if (entry.card) unpinCard(entry.card, { focus: false, restoreToHost: true });
@@ -991,6 +1606,15 @@ export function createSideDock({
     setSide,
     toggleSide,
     getSide: () => side,
+    getLayoutMode: () => layoutMode,
+    setLayoutMode,
+    toggleLayoutMode,
+    isStackItemCollapsed,
+    setStackItemCollapsed,
+    toggleStackItemCollapsed,
+    getStackVisibleIds,
+    getStackWeights: () => ({ ...stackWeights }),
+    setStackWeights,
     refreshTabLabel,
     isPinned: (cardOrId) => !!findEntry(cardOrId),
     hasTabs,

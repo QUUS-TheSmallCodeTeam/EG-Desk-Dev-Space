@@ -269,3 +269,188 @@ export function matchCalmSearchToolCommands(query) {
   }
   return out;
 }
+
+// Wave 3-B: Browser-First Clean Launch & Starter Desk Reveal helpers.
+// Clean/empty launches ALWAYS open directly into crisp 1.0x full-viewport
+// Browser Focus Mode (never an empty lonely desk), and exiting Focus Mode onto
+// the Desk for the first time resolves a balanced starter layout with the live
+// Browser card + optional Side Space quick-start ready (zero confusing arrows).
+export const BROWSER_FIRST_DEFAULT_START_URI = 'chrome://userchrome/content/egdesk-start.html';
+
+export const FIRST_RUN_BROWSER_FOCUS_COPY = Object.freeze({
+  focusTitle: '브라우저 집중 보기',
+  exitDeskLabel: '책상',
+  exitDeskTitle: '책상 시작 · 열어 둔 웹페이지는 그대로 남습니다',
+  starterSideDockTitle: '사이드 고정 패널',
+  starterSideDockHint: '대화, 메모, 브리프를 오른쪽 사이드 공간에 세로로 쌓아 두고 캔버스와 함께 쓰세요.',
+});
+
+function hasNonEmptyLegacyStore(legacyStore) {
+  if (!legacyStore) return false;
+  if (Array.isArray(legacyStore)) return legacyStore.length > 0;
+  if (typeof legacyStore !== 'object') return true;
+  const knownCollections = ['cards', 'items', 'boards', 'strokes', 'windows'];
+  let sawKnownKey = false;
+  for (const key of knownCollections) {
+    if (key in legacyStore) {
+      sawKnownKey = true;
+      if (Array.isArray(legacyStore[key]) && legacyStore[key].length > 0) return true;
+    }
+  }
+  if (sawKnownKey) return false;
+  return Object.keys(legacyStore).length > 0;
+}
+
+function hasPopulatedDeskBoards(boards) {
+  if (!Array.isArray(boards) || !boards.length) return false;
+  return boards.some(board => {
+    if (!board || typeof board !== 'object') return false;
+    return (Array.isArray(board.cards) && board.cards.length > 0)
+      || (Array.isArray(board.items) && board.items.length > 0)
+      || (Array.isArray(board.strokes) && board.strokes.length > 0);
+  });
+}
+
+export function isDeskSessionEmpty(deskSession = null, legacyStore = null, liveCards = null) {
+  if (Array.isArray(liveCards) && liveCards.filter(Boolean).length > 0) return false;
+  if (hasNonEmptyLegacyStore(legacyStore)) return false;
+  if (!deskSession || typeof deskSession !== 'object') return true;
+  const cards = Array.isArray(deskSession.cards) ? deskSession.cards.filter(Boolean) : [];
+  if (cards.length > 0) return false;
+  const strokes = Array.isArray(deskSession.strokes) ? deskSession.strokes.filter(Boolean) : [];
+  if (strokes.length > 0) return false;
+  if (hasPopulatedDeskBoards(deskSession.boards)) return false;
+  return true;
+}
+
+export function isUntouchedStartBrowserOnly(deskSession = null, startUri = BROWSER_FIRST_DEFAULT_START_URI) {
+  if (!deskSession || typeof deskSession !== 'object') return false;
+  if (deskSession.surface?.hasEnteredDesk === true) return false;
+  const strokes = Array.isArray(deskSession.strokes) ? deskSession.strokes.filter(Boolean) : [];
+  if (strokes.length > 0 || hasPopulatedDeskBoards(deskSession.boards)) return false;
+  const cards = Array.isArray(deskSession.cards) ? deskSession.cards.filter(Boolean) : [];
+  if (cards.length !== 1) return false;
+  const only = cards[0];
+  const kind = String(only.type || only.kind || '').toLowerCase();
+  if (kind !== 'browser') return false;
+  const url = String(only.url || only.runtimeState?.url || '').trim();
+  return !url || url === startUri || url === 'about:blank';
+}
+
+export function shouldLaunchIntoBrowserFocus({
+  lifecycle = null,
+  deskSession = null,
+  legacyStore = null,
+  recoveryProtected = false,
+  liveCards = null,
+  startUri = BROWSER_FIRST_DEFAULT_START_URI,
+} = {}) {
+  if (recoveryProtected === true) return false;
+  if (
+    lifecycle?.mode === 'browser'
+    || deskSession?.surface?.mode === 'browser'
+    || deskSession?.surface?.initialBrowserFocus === true
+  ) {
+    return true;
+  }
+  if (!deskSession && !legacyStore && (!lifecycle || lifecycle.mode === 'desk')) return true;
+  if (isDeskSessionEmpty(deskSession, legacyStore, liveCards)) return true;
+  if (!hasNonEmptyLegacyStore(legacyStore) && isUntouchedStartBrowserOnly(deskSession, startUri)) return true;
+  return false;
+}
+
+export function buildBrowserFocusLaunchPlan({
+  viewport = { width: 1440, height: 900 },
+  startUri = BROWSER_FIRST_DEFAULT_START_URI,
+  existingBrowserCardId = null,
+} = {}) {
+  const vw = Number.isFinite(Number(viewport?.width)) && Number(viewport.width) > 0
+    ? Math.max(640, Math.round(Number(viewport.width)))
+    : 1440;
+  const vh = Number.isFinite(Number(viewport?.height)) && Number(viewport.height) > 0
+    ? Math.max(480, Math.round(Number(viewport.height)))
+    : 900;
+  const resolvedStartUri = typeof startUri === 'string' && startUri.trim()
+    ? startUri.trim()
+    : BROWSER_FIRST_DEFAULT_START_URI;
+  const reuseCardId = typeof existingBrowserCardId === 'string' && existingBrowserCardId.trim()
+    ? existingBrowserCardId.trim()
+    : null;
+  return {
+    mode: 'focus',
+    zoom: 1,
+    fullViewport: true,
+    chromeHidden: true,
+    suppressEmptyCanvasArrows: true,
+    startUri: resolvedStartUri,
+    reuseCardId,
+    viewport: { width: vw, height: vh },
+    focusUrlInput: true,
+  };
+}
+
+export function buildFirstDeskRevealPlan({
+  viewport = { width: 1440, height: 900 },
+  browserCard = null,
+  hasOtherCards = false,
+  sideDockHasTabs = false,
+  sideDockWidth = 420,
+  reducedMotion = false,
+} = {}) {
+  const vw = Number.isFinite(Number(viewport?.width)) && Number(viewport.width) > 0
+    ? Math.max(640, Math.round(Number(viewport.width)))
+    : 1440;
+  const vh = Number.isFinite(Number(viewport?.height)) && Number(viewport.height) > 0
+    ? Math.max(480, Math.round(Number(viewport.height)))
+    : 900;
+
+  const topRailPx = 52;
+  const leftRailPx = 64;
+  const bottomDockPx = 64;
+  const openQuickStartSideDock = hasOtherCards !== true && sideDockHasTabs !== true && vw >= 1024;
+  const rawDockW = Number.isFinite(Number(sideDockWidth)) && Number(sideDockWidth) > 0
+    ? Math.round(Number(sideDockWidth))
+    : 420;
+  const reservedRightPx = (sideDockHasTabs === true || openQuickStartSideDock)
+    ? Math.min(Math.max(320, rawDockW), Math.floor(vw * 0.42))
+    : 0;
+
+  const workLeft = leftRailPx + 24;
+  const workTop = topRailPx + 20;
+  const workWidth = Math.max(420, vw - workLeft - reservedRightPx - 24);
+  const workHeight = Math.max(320, vh - workTop - bottomDockPx - 20);
+
+  const defaultW = Math.round(Math.min(880, Math.max(480, workWidth * 0.88)));
+  const defaultH = Math.round(Math.min(640, Math.max(380, workHeight * 0.88)));
+  const cardW = Number.isFinite(Number(browserCard?.width)) && Number(browserCard.width) >= 320 && Number(browserCard.width) < vw
+    ? Math.round(Number(browserCard.width))
+    : defaultW;
+  const cardH = Number.isFinite(Number(browserCard?.height)) && Number(browserCard.height) >= 240 && Number(browserCard.height) < vh
+    ? Math.round(Number(browserCard.height))
+    : defaultH;
+  const cardX = Number.isFinite(Number(browserCard?.x)) ? Math.round(Number(browserCard.x)) : 120;
+  const cardY = Number.isFinite(Number(browserCard?.y)) ? Math.round(Number(browserCard.y)) : 80;
+
+  const fitScale = Math.min(1, workWidth / Math.max(1, cardW), workHeight / Math.max(1, cardH));
+  const zoom = Math.round(Math.max(0.75, fitScale) * 1000) / 1000;
+  const panX = Math.round(workLeft + (workWidth - cardW * zoom) / 2 - cardX * zoom);
+  const panY = Math.round(workTop + (workHeight - cardH * zoom) / 2 - cardY * zoom);
+
+  return {
+    browserRect: { x: cardX, y: cardY, width: cardW, height: cardH },
+    camera: { zoom, pan: { x: panX, y: panY } },
+    suppressCanvasHintArrows: true,
+    sideDock: {
+      action: sideDockHasTabs === true
+        ? 'preserve'
+        : (openQuickStartSideDock ? 'open-empty-quickstart' : 'ready-collapsed'),
+      recommendedLayoutMode: 'stack',
+      quickStartActions: ['chat', 'memo', 'ontology', 'brief'],
+      reservedRightPx,
+    },
+    transition: {
+      animate: reducedMotion !== true,
+      durationMs: reducedMotion === true ? 0 : 220,
+    },
+  };
+}

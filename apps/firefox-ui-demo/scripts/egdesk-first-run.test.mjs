@@ -515,3 +515,114 @@ test('the first Browser fills the screen without a selection edge around it', ()
   // The general focused-Browser rule (selection painted inward) stays for every other fullscreen Browser.
   assert.match(surfaceCss, /^\.egd-browser-card\.egd-card-fullscreen:is\(\.egd-entity-active, \.egd-entity-selected\)::after \{\n  content: "";/m);
 });
+
+// ---- Wave 3-B: Browser-First Clean Launch & Starter Desk Reveal ----
+
+test('Wave 3-B: clean and empty launches ALWAYS open directly into crisp 1.0x Browser Focus Mode', () => {
+  // Fresh boot with no saved state
+  assert.equal(FirstRun.shouldLaunchIntoBrowserFocus({}), true);
+  assert.equal(FirstRun.shouldLaunchIntoBrowserFocus({ lifecycle: { mode: 'desk' }, deskSession: null, legacyStore: null }), true);
+  // Empty saved deskSession (0 cards, 0 strokes, 0 populated boards) never lands on an empty lonely void
+  assert.equal(FirstRun.isDeskSessionEmpty({ surface: { mode: 'desk', initialBrowserFocus: false }, cards: [], strokes: [], boards: [{ id: 'b1', cards: [] }] }), true);
+  assert.equal(FirstRun.shouldLaunchIntoBrowserFocus({
+    lifecycle: { mode: 'desk' },
+    deskSession: { surface: { mode: 'desk', initialBrowserFocus: false }, cards: [], strokes: [], boards: [] },
+    legacyStore: { cards: [] },
+  }), true);
+  // Untouched single start-page browser card (never entered Desk) still launches into Browser Focus Mode
+  assert.equal(FirstRun.shouldLaunchIntoBrowserFocus({
+    lifecycle: { mode: 'desk' },
+    deskSession: {
+      surface: { mode: 'desk', initialBrowserFocus: false },
+      cards: [{ id: 'b1', type: 'browser', url: START_URI }],
+      strokes: [],
+    },
+  }), true);
+  // Returning user with real cards or entered Desk lands right back on their Desk
+  assert.equal(FirstRun.shouldLaunchIntoBrowserFocus({
+    lifecycle: { mode: 'desk' },
+    deskSession: {
+      surface: { mode: 'desk', initialBrowserFocus: false, hasEnteredDesk: true },
+      cards: [{ id: 'b1', type: 'browser', url: 'https://example.com' }],
+    },
+  }), false);
+  assert.equal(FirstRun.shouldLaunchIntoBrowserFocus({
+    lifecycle: { mode: 'desk' },
+    deskSession: {
+      surface: { mode: 'desk', initialBrowserFocus: false },
+      cards: [{ id: 'm1', type: 'memo', text: '메모' }],
+    },
+  }), false);
+  // Crash recovery protection never hides recovery UI behind Browser Focus
+  assert.equal(FirstRun.shouldLaunchIntoBrowserFocus({ recoveryProtected: true }), false);
+
+  // Launch plan guarantees crisp 1.0x full-viewport Focus Mode with empty canvas arrows suppressed
+  const plan = FirstRun.buildBrowserFocusLaunchPlan({ viewport: { width: 1440, height: 900 }, existingBrowserCardId: 'egd-browser-1' });
+  assert.deepEqual(plan, {
+    mode: 'focus',
+    zoom: 1,
+    fullViewport: true,
+    chromeHidden: true,
+    suppressEmptyCanvasArrows: true,
+    startUri: START_URI,
+    reuseCardId: 'egd-browser-1',
+    viewport: { width: 1440, height: 900 },
+    focusUrlInput: true,
+  });
+});
+
+test('Wave 3-B: exiting initial Browser Focus produces a balanced starter Desk plan with live Browser card and Side Space ready', () => {
+  // Desktop 1440x900 with no other cards -> live Browser framed cleanly left of Side Space quick-start, zero empty-void arrows
+  const desktop = FirstRun.buildFirstDeskRevealPlan({
+    viewport: { width: 1440, height: 900 },
+    browserCard: { x: 120, y: 80, width: 760, height: 540 },
+    hasOtherCards: false,
+    sideDockHasTabs: false,
+    sideDockWidth: 420,
+    reducedMotion: false,
+  });
+  assert.equal(desktop.suppressCanvasHintArrows, true);
+  assert.equal(desktop.camera.zoom, 1);
+  assert.deepEqual(desktop.browserRect, { x: 120, y: 80, width: 760, height: 540 });
+  assert.equal(desktop.sideDock.action, 'open-empty-quickstart');
+  assert.equal(desktop.sideDock.recommendedLayoutMode, 'stack');
+  assert.equal(desktop.sideDock.reservedRightPx, 420);
+  assert.deepEqual(desktop.sideDock.quickStartActions, ['chat', 'memo', 'ontology', 'brief']);
+  assert.deepEqual(desktop.transition, { animate: true, durationMs: 220 });
+  // Browser screen rect fits cleanly inside the canvas area to the left of the 420px Side-Dock
+  const screenLeft = desktop.browserRect.x * desktop.camera.zoom + desktop.camera.pan.x;
+  const screenRight = screenLeft + desktop.browserRect.width * desktop.camera.zoom;
+  assert.ok(screenLeft >= 88, `screenLeft (${screenLeft}) clears left rail`);
+  assert.ok(screenRight <= 1440 - 420 - 20, `screenRight (${screenRight}) clears Side Space`);
+
+  // Narrow viewport (< 1024px) keeps Side Space ready-collapsed so Browser card stays comfortable
+  const narrow = FirstRun.buildFirstDeskRevealPlan({
+    viewport: { width: 900, height: 700 },
+    hasOtherCards: false,
+    sideDockHasTabs: false,
+    reducedMotion: true,
+  });
+  assert.equal(narrow.sideDock.action, 'ready-collapsed');
+  assert.equal(narrow.sideDock.reservedRightPx, 0);
+  assert.deepEqual(narrow.transition, { animate: false, durationMs: 0 });
+
+  // Existing Side-Dock tabs are preserved without overwriting
+  const withDock = FirstRun.buildFirstDeskRevealPlan({
+    viewport: { width: 1440, height: 900 },
+    sideDockHasTabs: true,
+    sideDockWidth: 460,
+  });
+  assert.equal(withDock.sideDock.action, 'preserve');
+  assert.equal(withDock.sideDock.reservedRightPx, 460);
+
+  // Start page marks browser-first surface and script stays resilient if button is absent
+  assert.match(startPage, /<main data-egd-start-surface="browser-first">/);
+  assert.match(startPage, /data-testid="start-desk-entry"/);
+  const sent = [];
+  class CustomEvent { constructor(type, init) { this.type = type; this.bubbles = init?.bubbles === true; } }
+  compileFunction(startScript, ['document', 'CustomEvent'])(
+    { getElementById: () => null, dispatchEvent: ev => { sent.push(ev.type); return true; } },
+    CustomEvent,
+  );
+  assert.deepEqual(sent, [FirstRun.START_PAGE_READY_EVENT]);
+});
