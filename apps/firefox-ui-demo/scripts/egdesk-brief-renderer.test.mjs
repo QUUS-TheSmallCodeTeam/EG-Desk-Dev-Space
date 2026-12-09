@@ -1358,4 +1358,78 @@ test('Phase 19: Self-contained standalone HTML export covers all 15 blocks, XSS-
   })
   blobView.element.querySelector('[data-testid="vbrief-export-html"]').dispatch('click')
   assert.equal(clickedHref, 'blob:egdesk-test-1')
+
+  // Phase 20: Print/PDF @page & light-ink rules in briefToStandaloneHtml()
+  assert.ok(html.includes('@page{size:A4;margin:16mm 14mm;}'))
+  assert.ok(html.includes('print-color-adjust:exact'))
+  assert.ok(html.includes('break-inside:avoid'))
+
+  // Phase 20: Interactive SVG tooltips, aria-labels, data-card-ref, and click-to-spotlight across quadrant, sequence steps, and bar-chart
+  const spotEvents = []
+  const svgBrief = {
+    id: 'brief-p20-svg',
+    title: 'Interactive SVG Data Points',
+    blocks: [
+      {
+        id: 'p20-seq',
+        type: 'sequence',
+        title: 'API Calls',
+        actors: [
+          { id: 'a1', label: 'Agent', cardRef: { label: 'Chat', cardType: 'chat' } },
+          { id: 'a2', label: 'Bridge' },
+        ],
+        messages: [
+          { from: 'a1', to: 'a2', label: 'POST /v1/brief/present', note: 'Live SSE push', cardRef: { label: 'Bridge File', cardType: 'file', titleMatch: 'bridge' } },
+        ],
+      },
+      {
+        id: 'p20-bar',
+        type: 'bar-chart',
+        title: 'Latency',
+        unit: 'ms',
+        items: [
+          { label: 'SSE Push', value: 18, caption: 'Loopback', cardRef: { label: 'Live Browser', cardType: 'browser' } },
+        ],
+      },
+      {
+        id: 'p20-quad',
+        type: 'quadrant',
+        title: 'Matrix',
+        points: [
+          { id: 'qp-1', label: 'Studio Craft', x: 25, y: 92, detail: 'Zero ERP boxes', cardRef: { label: 'Ontology', cardType: 'ontology' } },
+          { id: 'qp-2', label: 'Static Point', x: 75, y: 30 },
+        ],
+      },
+    ],
+  }
+  const tourStops = collectBriefCanvasTourStops(svgBrief)
+  assert.equal(tourStops.length, 4)
+
+  const p20View = createVisualBriefView({
+    document: doc,
+    brief: svgBrief,
+    onSpotlight: target => spotEvents.push(target),
+  })
+  const seqMsg = p20View.element.querySelector('.egd-vbrief-seq-msg')
+  assert.equal(seqMsg.getAttribute('data-card-ref'), 'bridge')
+  assert.equal(seqMsg.getAttribute('data-clickable'), 'true')
+  assert.ok(seqMsg.getAttribute('aria-label').includes('POST /v1/brief/present'))
+  assert.ok(seqMsg.querySelector('title').textContent.includes('Live SSE push'))
+  seqMsg.dispatch('click')
+  assert.equal(spotEvents[0].cardType, 'file')
+
+  const barRow = p20View.element.querySelector('.egd-vbrief-barchart-row')
+  assert.equal(barRow.dataset.cardRef, 'browser')
+  const barSvg = barRow.querySelector('.egd-vbrief-barchart-svg')
+  assert.ok(barSvg.querySelector('title').textContent.includes('SSE Push: 18 ms'))
+  assert.ok(barSvg.getAttribute('aria-label').includes('SSE Push: 18 ms'))
+  barRow.dispatch('click')
+  assert.equal(spotEvents[1].cardType, 'browser')
+
+  const quadPts = p20View.element.querySelectorAll('.egd-vbrief-quad-point')
+  assert.equal(quadPts[0].getAttribute('data-card-ref'), 'ontology')
+  assert.ok(quadPts[0].getAttribute('aria-label').includes('Studio Craft (25, 92)'))
+  assert.ok(quadPts[1].getAttribute('aria-label').includes('Static Point (75, 30)'))
+  quadPts[0].dispatch('click')
+  assert.equal(spotEvents[2].cardType, 'ontology')
 })

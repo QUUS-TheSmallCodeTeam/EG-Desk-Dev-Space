@@ -637,12 +637,24 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         const value = Math.round(num * 100) / 100;
         const valueText = cleanSingleLine(item.valueText, 32);
         const caption = cleanSingleLine(item.caption, 120);
+        let cardRef = null;
+        if (PLAIN_OBJ(item.cardRef)) {
+          const refErrors = [];
+          const normalizedRef = normalizeSpotlightTarget(
+            { label: item.cardRef.label || label, ...item.cardRef },
+            i,
+            refErrors,
+            `${prefix}.items[${i}].cardRef`
+          );
+          if (normalizedRef) cardRef = normalizedRef;
+        }
         items.push({
           label,
           value,
           tone: pickEnum(item.tone, VISUAL_BRIEF_TONES, 'primary'),
           ...(valueText ? { valueText } : {}),
           ...(caption ? { caption } : {}),
+          ...(cardRef ? { cardRef } : {}),
         });
       }
       if (!items.length) {
@@ -903,6 +915,17 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           continue;
         }
         const note = cleanSingleLine(m.note, 120);
+        let cardRef = null;
+        if (PLAIN_OBJ(m.cardRef)) {
+          const refErrors = [];
+          const normalizedRef = normalizeSpotlightTarget(
+            { label: m.cardRef.label || label, ...m.cardRef },
+            mIdx,
+            refErrors,
+            `${prefix}.messages[${mIdx}].cardRef`
+          );
+          if (normalizedRef) cardRef = normalizedRef;
+        }
         messages.push({
           from,
           to,
@@ -910,6 +933,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           style: pickEnum(m.style, VISUAL_BRIEF_FLOW_EDGE_STYLES, 'solid'),
           tone: pickEnum(m.tone, VISUAL_BRIEF_TONES, 'neutral'),
           ...(note ? { note } : {}),
+          ...(cardRef ? { cardRef } : {}),
         });
       }
       if (!messages.length) {

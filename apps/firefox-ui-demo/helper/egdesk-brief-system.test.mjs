@@ -1087,12 +1087,32 @@ test('Phase 17 Smart Markdown v5.3 compiles all 5 GFM alerts with nested bullets
   assert.equal(summary.totalCount, 3)
   assert.deepEqual(summary.checkedLabels, ['Approve SSE Push'])
 
-  // Standalone HTML export of Smart Markdown brief stays 100% XSS-safe with zero <script>
+  // Standalone HTML export of Smart Markdown brief stays 100% XSS-safe with zero <script> and Print/PDF @page CSS
   const standalone = briefToStandaloneHtml(parsed.brief)
   assert.ok(standalone.includes('<!DOCTYPE html>'))
+  assert.ok(standalone.includes('@page{size:A4;margin:16mm 14mm;}'))
   assert.equal(/<script\b/i.test(standalone), false)
   assert.ok(standalone.includes('Approve SSE Push'))
   assert.ok(standalone.includes('1 / 3 완료'))
+
+  // Phase 20 schema: sequence message cardRef & bar-chart item cardRef validate cleanly
+  const p20Schema = validateVisualBrief({
+    title: 'Interactive SVG Schema',
+    blocks: [
+      {
+        type: 'sequence',
+        actors: [{ id: 'a1', label: 'A' }, { id: 'a2', label: 'B' }],
+        messages: [{ from: 'a1', to: 'a2', label: 'Step', cardRef: { cardType: 'file', titleMatch: 'bridge' } }],
+      },
+      {
+        type: 'bar-chart',
+        items: [{ label: 'Latency', value: 12, cardRef: { cardType: 'browser' } }],
+      },
+    ],
+  })
+  assert.equal(p20Schema.ok, true)
+  assert.equal(p20Schema.brief.blocks[0].messages[0].cardRef.cardType, 'file')
+  assert.equal(p20Schema.brief.blocks[1].items[0].cardRef.cardType, 'browser')
 })
 
 test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async t => {

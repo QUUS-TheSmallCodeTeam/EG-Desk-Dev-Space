@@ -633,6 +633,15 @@ export function collectBriefCanvasTourStops(brief) {
         for (const a of block.actors || []) {
           if (a.cardRef) pushStop(a.cardRef, a.label, a.sublabel || block.title, block.id);
         }
+        for (const m of block.messages || []) {
+          if (m.cardRef) pushStop(m.cardRef, m.label, m.note || block.title, block.id);
+        }
+        break;
+      }
+      case 'bar-chart': {
+        for (const it of block.items || []) {
+          if (it.cardRef) pushStop(it.cardRef, it.label, it.caption || block.title, block.id);
+        }
         break;
       }
       case 'layers': {
@@ -927,12 +936,13 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       for (const node of layout.nodes) {
         const refTarget = node.cardRef || (node.spotlightCardId ? { label: node.label, cardId: node.spotlightCardId, emphasis: 'spotlight' } : null);
         const clickable = Boolean(refTarget && typeof onSpotlight === 'function');
+        const refAttr = refTarget ? (refTarget.cardId || refTarget.titleMatch || refTarget.cardType || refTarget.label || 'card') : '';
         const g = createSvgEl(doc, 'g', {
           class: 'egd-vbrief-flow-node',
           'data-node-id': node.id,
           'data-kind': node.kind || 'process',
           'data-tone': node.tone || 'neutral',
-          ...(refTarget ? { 'data-has-card-ref': 'true' } : {}),
+          ...(refTarget ? { 'data-has-card-ref': 'true', 'data-card-ref': refAttr } : {}),
           ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button', 'aria-label': `${node.label} 카드로 이동` } : {}),
         });
         const rx = node.kind === 'start' || node.kind === 'end' ? 20 : 12;
@@ -1297,10 +1307,19 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       for (const item of items) {
         const pct = Math.max(0, Math.min(100, Math.round((item.value / computedMax) * 1000) / 10));
         const displayVal = item.valueText || `${item.value}${block.unit ? ` ${block.unit}` : ''}`;
+        const barTip = `${item.label}: ${displayVal}${item.caption ? ` - ${item.caption}` : ''}`;
+        const refAttr = item.cardRef ? (item.cardRef.cardId || item.cardRef.titleMatch || item.cardRef.cardType || item.label) : '';
+        const clickable = Boolean(item.cardRef && typeof onSpotlight === 'function');
         const row = createEl(doc, 'div', {
           className: 'egd-vbrief-barchart-row',
-          attrs: { role: 'listitem' },
-          data: { tone: item.tone || 'primary' },
+          attrs: clickable
+            ? { role: 'button', tabindex: '0', 'aria-label': `${barTip} - 카드로 이동`, title: barTip }
+            : { role: 'listitem' },
+          data: {
+            tone: item.tone || 'primary',
+            ...(item.cardRef ? { hasCardRef: 'true', cardRef: refAttr } : {}),
+            ...(clickable ? { clickable: 'true' } : {}),
+          },
         });
         row.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-barchart-row-head' }, [
           createEl(doc, 'span', { className: 'egd-vbrief-barchart-label', attrs: { title: item.label }, text: item.label }),
@@ -1311,11 +1330,12 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           viewBox: '0 0 100 10',
           preserveAspectRatio: 'none',
           role: 'progressbar',
-          'aria-label': item.label,
+          'aria-label': barTip,
           'aria-valuenow': String(item.value),
           'aria-valuemin': '0',
           'aria-valuemax': String(computedMax),
         });
+        barSvg.appendChild(createSvgEl(doc, 'title', {}, barTip));
         barSvg.appendChild(createSvgEl(doc, 'rect', {
           x: 0,
           y: 0,
@@ -1338,6 +1358,13 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         row.appendChild(barSvg);
         if (item.caption) {
           row.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-barchart-caption', text: item.caption }));
+        }
+        if (clickable) {
+          const trigger = () => onSpotlight(item.cardRef);
+          row.addEventListener('click', trigger);
+          row.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
+          });
         }
         list.appendChild(row);
       }
@@ -1629,12 +1656,18 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
 
       const msgsG = createSvgEl(doc, 'g', { class: 'egd-vbrief-seq-messages' });
       for (const msg of layout.messages) {
+        const msgTip = msg.note ? `${msg.label} (${msg.note})` : msg.label;
+        const refAttr = msg.cardRef ? (msg.cardRef.cardId || msg.cardRef.titleMatch || msg.cardRef.cardType || msg.label) : '';
+        const clickable = Boolean(msg.cardRef && typeof onSpotlight === 'function');
         const msgG = createSvgEl(doc, 'g', {
           class: 'egd-vbrief-seq-msg',
           'data-style': msg.style || 'solid',
           'data-tone': msg.tone || 'neutral',
+          'aria-label': clickable ? `${msgTip} - 카드로 이동` : msgTip,
+          ...(msg.cardRef ? { 'data-has-card-ref': 'true', 'data-card-ref': refAttr } : {}),
+          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button' } : {}),
         });
-        msgG.appendChild(createSvgEl(doc, 'title', {}, msg.note ? `${msg.label} (${msg.note})` : msg.label));
+        msgG.appendChild(createSvgEl(doc, 'title', {}, msgTip));
         msgG.appendChild(createSvgEl(doc, 'path', {
           d: msg.pathD,
           class: 'egd-vbrief-seq-msg-path',
@@ -1659,19 +1692,27 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           'text-anchor': 'middle',
           class: 'egd-vbrief-seq-msg-label',
         }, fitted));
+        if (clickable) {
+          const trigger = () => onSpotlight(msg.cardRef);
+          msgG.addEventListener('click', trigger);
+          msgG.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
+          });
+        }
         msgsG.appendChild(msgG);
       }
       svg.appendChild(msgsG);
 
       const actorsG = createSvgEl(doc, 'g', { class: 'egd-vbrief-seq-actors' });
       for (const actor of layout.actors) {
+        const refAttr = actor.cardRef ? (actor.cardRef.cardId || actor.cardRef.titleMatch || actor.cardRef.cardType || actor.label) : '';
         const clickable = Boolean(actor.cardRef && typeof onSpotlight === 'function');
         const g = createSvgEl(doc, 'g', {
           class: 'egd-vbrief-seq-actor',
           'data-actor-id': actor.id,
           'data-kind': actor.kind || 'service',
           'data-tone': actor.tone || 'neutral',
-          ...(actor.cardRef ? { 'data-has-card-ref': 'true' } : {}),
+          ...(actor.cardRef ? { 'data-has-card-ref': 'true', 'data-card-ref': refAttr } : {}),
           ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button', 'aria-label': `${actor.label} 카드로 이동` } : {}),
         });
         g.appendChild(createSvgEl(doc, 'title', {}, actor.sublabel ? `${actor.label} - ${actor.sublabel}` : actor.label));
@@ -1834,15 +1875,17 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       // Plotted points
       const ptsG = createSvgEl(doc, 'g', { class: 'egd-vbrief-quad-points' });
       for (const pt of layout.points) {
+        const tip = `${pt.label} (${pt.x}, ${pt.y})${pt.detail ? ` - ${pt.detail}` : ''}`;
+        const refAttr = pt.cardRef ? (pt.cardRef.cardId || pt.cardRef.titleMatch || pt.cardRef.cardType || pt.label) : '';
         const clickable = Boolean(pt.cardRef && typeof onSpotlight === 'function');
         const g = createSvgEl(doc, 'g', {
           class: 'egd-vbrief-quad-point',
           'data-point-id': pt.id,
           'data-tone': pt.tone || 'primary',
-          ...(pt.cardRef ? { 'data-has-card-ref': 'true' } : {}),
-          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button', 'aria-label': `${pt.label} 카드로 이동` } : {}),
+          'aria-label': clickable ? `${tip} - 카드로 이동` : tip,
+          ...(pt.cardRef ? { 'data-has-card-ref': 'true', 'data-card-ref': refAttr } : {}),
+          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button' } : {}),
         });
-        const tip = `${pt.label} (${pt.x}, ${pt.y})${pt.detail ? ` - ${pt.detail}` : ''}`;
         g.appendChild(createSvgEl(doc, 'title', {}, tip));
         g.appendChild(createSvgEl(doc, 'circle', {
           cx: pt.cx,
@@ -3187,7 +3230,8 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
     '.tl-li{display:flex;gap:12px;align-items:flex-start;background:var(--surf);border:1px solid var(--edge);border-radius:12px;padding:12px 14px;}.tl-dot{width:10px;height:10px;border-radius:999px;background:var(--pri);margin-top:6px;flex:0 0 auto;}.tl-li[data-status="done"] .tl-dot{background:var(--ok);}.tl-li[data-status="warn"] .tl-dot{background:var(--warn);}.tl-title{font-weight:600;}.tl-det{margin:4px 0 0;font-size:13.5px;color:var(--muted);}',
     '.layer-pill{display:inline-flex;align-items:center;padding:5px 10px;border-radius:999px;background:var(--well);font-size:13px;}.act-row a{color:var(--pri);font-weight:600;text-decoration:none;}.act-row a:hover{text-decoration:underline;}',
     '.steps-ol{list-style:decimal;padding-left:20px;}footer{margin-top:36px;padding-top:14px;border-top:1px solid var(--edge);font-size:12px;color:var(--muted);}',
-    '@media print{body{background:#fff;color:#000;}main{padding:12px;}.block{break-inside:avoid;}}',
+    '@page{size:A4;margin:16mm 14mm;}',
+    '@media print{:root{--bg:#ffffff;--surf:#ffffff;--well:#f5f5f3;--ink:#111111;--muted:#444444;--edge:#d0d0cc;}body{background:#fff;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact;}main{max-width:none;padding:0;}h1,h2,h3,.sec-title{break-after:avoid;page-break-after:avoid;}.block,.hero,.metric,.cmp-col,.code-card,.callout,.svg-wrap,.tab-card,.layer,.chk-li,.tl-li{break-inside:avoid;page-break-inside:avoid;}a[href]::after{content:" (" attr(href) ")";font-size:11px;color:#555;}}',
   ].join('\n');
 
   return [
