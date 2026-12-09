@@ -27376,6 +27376,270 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-PHASE4CRAFT-END */
 
+/* EGD-DESIGN-V9-PHASE5CRAFT-BEGIN */
+/* Phase 5 Craft: Visual Brief v3.5 blocks (Block 11 tabs, Block 12 stacked architecture layers
+   with clickable cardRef pills, Ask-Chat header CTA), Ontology overview summary pill & Lint ok
+   status + keyboard focus cues, and Side-Dock/Focus transition smoothness (overscroll isolation,
+   active splitter drag guard) with zero !important, zero raw colors, reduced-motion gating, and HC AA. */
+:root.egd-design-virtual .egd-vbrief {
+  overscroll-behavior: contain;
+}
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="canvas"][data-egd-brief-layout="compare"] .egd-vbrief-body > .egd-vbrief-block[data-brief-block-type="layers"] {
+  grid-column: 1 / -1;
+}
+:root.egd-design-virtual .egd-vbrief-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-vbrief-tabs-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--egd-outline) transparent;
+}
+:root.egd-design-virtual button.egd-vbrief-tab-btn {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--egdv-radius-control);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font: 600 12px/1 var(--egd-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual button.egd-vbrief-tab-btn:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual button.egd-vbrief-tab-btn[aria-selected="true"] {
+  border-color: var(--egdv-edge);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egdv-sheen);
+}
+:root.egd-design-virtual .egd-vbrief-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface);
+}
+:root.egd-design-virtual .egd-vbrief-tab-panel[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-vbrief-tab-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--egd-on-surface);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+:root.egd-design-virtual .egd-vbrief-tab-items {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-vbrief-layers-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--egd-on-surface-variant);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+:root.egd-design-virtual .egd-vbrief-layers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-vbrief-layer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-inline-start: 4px solid var(--egdv-edge);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual .egd-vbrief-layer:is([data-tone="primary"], [data-tone="info"]) {
+  border-inline-start-color: var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 5%, var(--egdv-well));
+}
+:root.egd-design-virtual .egd-vbrief-layer[data-tone="success"] {
+  border-inline-start-color: var(--egd-success-ink);
+  background: var(--egd-success-bg);
+}
+:root.egd-design-virtual .egd-vbrief-layer[data-tone="warning"] {
+  border-inline-start-color: var(--egd-warning-ink);
+  background: var(--egd-note-soft);
+}
+:root.egd-design-virtual .egd-vbrief-layer[data-tone="danger"] {
+  border-inline-start-color: var(--egd-danger-ink);
+  background: var(--egd-danger-bg);
+}
+:root.egd-design-virtual .egd-vbrief-layer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+:root.egd-design-virtual .egd-vbrief-layer-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--egd-on-surface);
+  letter-spacing: 0.01em;
+}
+:root.egd-design-virtual .egd-vbrief-layer-caption {
+  font-size: 11px;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-vbrief-layer-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-vbrief-layer-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--egdv-edge);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font: 600 12px/1.3 var(--egd-font);
+  text-align: left;
+}
+:root.egd-design-virtual .egd-vbrief-layer-pill:is([data-clickable="true"], [data-has-card-ref="true"]) {
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-vbrief-layer-pill:is([data-clickable="true"], [data-has-card-ref="true"]):hover {
+  border-color: var(--egd-primary);
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-vbrief-layer-pill-label {
+  font-weight: 650;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-vbrief-layer-pill-detail {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-vbrief-layer-pill-link {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-vbrief-btn-ask-chat {
+  border-color: color-mix(in srgb, var(--egd-primary) 38%, var(--egdv-edge));
+  background: var(--egd-surface-elevated);
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-vbrief-btn-ask-chat:hover {
+  border-color: var(--egd-primary);
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--egdv-onto-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-onto-well);
+  color: var(--egdv-onto-on-surface-variant);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-action-status[data-tone="ok"] {
+  border: 1px solid color-mix(in srgb, var(--egdv-onto-primary) 35%, var(--egdv-onto-outline-variant));
+  background: var(--egdv-onto-primary-container);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-side-dock-card.egd-ontology-card .egd-ontology-mapv2-lint {
+  flex-direction: column;
+  align-items: stretch;
+}
+:root.egd-design-virtual #egd-side-dock.egd-side-dock-resizing {
+  user-select: none;
+}
+:root.egd-design-virtual #egd-side-dock.egd-side-dock-resizing .egd-side-dock-splitter::after {
+  width: 3px;
+  height: 56px;
+  background: var(--egd-primary);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage > .egd-side-dock-custom {
+  overscroll-behavior: contain;
+}
+:root.egd-design-virtual :is(button.egd-vbrief-tab-btn, .egd-vbrief-layer-pill:is([data-clickable="true"], [data-has-card-ref="true"]), .egd-vbrief-btn-ask-chat):focus-visible,
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-topic, .egd-ontology-human-entry, .egd-ontology-human-part):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(button.egd-vbrief-tab-btn, .egd-vbrief-layer-pill, .egd-vbrief-btn-ask-chat) {
+    transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual :is(.egd-vbrief-tabs-list, .egd-vbrief-tab-panel, .egd-vbrief-layer, .egd-vbrief-layer-pill, .egd-vbrief-btn-ask-chat) {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual button.egd-vbrief-tab-btn[aria-selected="true"] {
+    border-color: var(--egd-primary);
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-vbrief-layer-pill-link {
+    color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-summary {
+    border-color: var(--egdv-onto-outline);
+    background: var(--egdv-onto-surface-elevated);
+    color: var(--egdv-onto-on-surface);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-action-status[data-tone="ok"] {
+    border-color: var(--egdv-onto-primary);
+    background: var(--egdv-onto-primary);
+    color: var(--egdv-onto-surface-elevated);
+  }
+}
+/* EGD-DESIGN-V9-PHASE5CRAFT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

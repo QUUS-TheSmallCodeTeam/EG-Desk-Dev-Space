@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -407,7 +407,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="egd-board-notice">알림 테스트</div>
         <div id="onto-human-card" class="egd-canvas-card egd-ontology-card">
           <div id="onto-human-root" class="egd-ontology-human" data-compact="true" data-provenance-open="true">
-            <div id="onto-human-bar" class="egd-ontology-human-bar"></div>
+            <div id="onto-human-bar" class="egd-ontology-human-bar">
+              <span id="onto-human-summary" class="egd-ontology-human-summary">4개 주제 · 12개 사실</span>
+              <div id="onto-lint-ok" class="egd-ontology-human-action-status" data-tone="ok">2건 정리했습니다.</div>
+            </div>
             <div id="onto-human-main" class="egd-ontology-human-main" hidden>
               <div id="onto-human-timeline" class="egd-ontology-human-timeline"></div>
               <section id="onto-human-log-drawer" class="egd-ontology-human-log-drawer"><div class="egd-ontology-human-log-row"><button type="button" class="egd-ontology-human-filter-btn">최근 변경</button></div></section>
@@ -433,7 +436,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas" data-egd-brief-layout="compare">
           <header class="egd-vbrief-header">
             <div class="egd-vbrief-title-group"><h2 id="vb-title" class="egd-vbrief-title">EG-Desk 시각 브리핑 v2.5</h2></div>
-            <div class="egd-vbrief-actions"><button id="vb-copy-md" type="button" class="egd-vbrief-btn egd-vbrief-btn-copy-md" data-copied="true">복사했습니다</button></div>
+            <div class="egd-vbrief-actions">
+              <button id="vb-copy-md" type="button" class="egd-vbrief-btn egd-vbrief-btn-copy-md" data-copied="true">복사했습니다</button>
+              <button id="vb-ask-chat" type="button" class="egd-vbrief-btn egd-vbrief-btn-ask-chat">이 브리프로 질문</button>
+            </div>
           </header>
           <nav class="egd-vbrief-tour"><div class="egd-vbrief-tour-nav"><button id="vb-pill-active" class="egd-vbrief-tour-pill" data-active="true">1. 개요</button></div></nav>
           <div id="vb-body" class="egd-vbrief-body">
@@ -463,6 +469,25 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="code">
               <div class="egd-vbrief-code-card"><pre class="egd-vbrief-code-pre"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span class="egd-vbrief-code-text">+ok</span></div></pre></div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="tabs">
+              <div class="egd-vbrief-tabs">
+                <div class="egd-vbrief-tabs-list" role="tablist">
+                  <button id="vb-tab-active" type="button" class="egd-vbrief-tab-btn" role="tab" aria-selected="true">아키텍처</button>
+                </div>
+                <div class="egd-vbrief-tab-panel" role="tabpanel"><p class="egd-vbrief-tab-summary">요약</p></div>
+                <div id="vb-tab-hidden" class="egd-vbrief-tab-panel" role="tabpanel" hidden></div>
+              </div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="layers">
+              <div class="egd-vbrief-layers">
+                <div class="egd-vbrief-layer" data-tone="primary">
+                  <div class="egd-vbrief-layer-head"><span class="egd-vbrief-layer-name">Overlay</span></div>
+                  <div class="egd-vbrief-layer-items">
+                    <button id="vb-layer-pill" type="button" class="egd-vbrief-layer-pill" data-clickable="true" data-has-card-ref="true"><span class="egd-vbrief-layer-pill-label">Side-Dock</span><span class="egd-vbrief-layer-pill-link">↗</span></button>
+                  </div>
+                </div>
+              </div>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="checklist">
               <div id="vb-check-progress" class="egd-vbrief-check-progress">1 / 2 완료</div>
@@ -868,6 +893,18 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoOwnerColor: cs('#onto-owner-badge').color,
       ontoBriefBg: cs('#onto-brief-btn').backgroundColor,
       ontoBriefColor: cs('#onto-brief-btn').color,
+      vbOverscrollY: cs('#vbrief-root').overscrollBehaviorY,
+      vbTabActiveBg: cs('#vb-tab-active').backgroundColor,
+      vbTabActiveColor: cs('#vb-tab-active').color,
+      vbTabHiddenDisplay: cs('#vb-tab-hidden').display,
+      vbLayerPillCursor: cs('#vb-layer-pill').cursor,
+      vbLayerPillBg: cs('#vb-layer-pill').backgroundColor,
+      vbLayerPillColor: cs('#vb-layer-pill').color,
+      vbAskChatBg: cs('#vb-ask-chat').backgroundColor,
+      vbAskChatColor: cs('#vb-ask-chat').color,
+      ontoSummaryNumeric: cs('#onto-human-summary').fontVariantNumeric,
+      ontoLintOkBg: cs('#onto-lint-ok').backgroundColor,
+      ontoLintOkColor: cs('#onto-lint-ok').color,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -935,4 +972,12 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.vbFocusMaxW, '960px', 'Focused Visual Brief centers readable 960px editorial column');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoOwnerColor), parseGeckoRgb(hcDark.ontoOwnerBg)) >= 4.5, 'HC dark Ontology owner badge contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoBriefColor), parseGeckoRgb(hcDark.ontoBriefBg)) >= 4.5, 'HC dark Ontology brief summary CTA contrast >= 4.5');
+  assert.equal(hcDark.vbOverscrollY, 'contain', 'Visual Brief contains vertical overscroll so canvas never wheel-drifts');
+  assert.equal(hcDark.vbTabHiddenDisplay, 'none', 'Inactive Visual Brief tab panel hides cleanly even over author display:flex');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbTabActiveColor), parseGeckoRgb(hcDark.vbTabActiveBg)) >= 4.5, 'HC dark Visual Brief active tab contrast >= 4.5');
+  assert.equal(hcDark.vbLayerPillCursor, 'pointer', 'Clickable Visual Brief layers cardRef pill uses pointer cursor');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbLayerPillColor), parseGeckoRgb(hcDark.vbLayerPillBg)) >= 4.5, 'HC dark Visual Brief layer pill contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbAskChatColor), parseGeckoRgb(hcDark.vbAskChatBg)) >= 4.5, 'HC dark Visual Brief Ask-Chat button contrast >= 4.5');
+  assert.match(hcDark.ontoSummaryNumeric, /tabular-nums/, 'Ontology overview summary pill uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoLintOkColor), parseGeckoRgb(hcDark.ontoLintOkBg)) >= 4.5, 'HC dark Ontology Lint ok confirmation contrast >= 4.5');
 });
