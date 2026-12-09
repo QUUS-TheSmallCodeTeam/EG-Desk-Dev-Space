@@ -230,6 +230,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
     root.classList.add('egd-design-virtual', 'egd-card-focus-active', 'egd-zoom-content-landmarks');
     root.setAttribute('data-egd-motion', 'reduce');
     root.setAttribute('data-egd-theme', 'light');
+    root.setAttribute('data-egd-chat-header-single-line', '1');
     document.body.innerHTML = \`
       <button id="egd-focus-view-exit" type="button">집중 보기 나가기</button>
       <div id="egd-canvas-layer">
@@ -363,6 +364,25 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="acct-card" class="egd-settings-account-card"><div class="egd-settings-account-copy"><div class="egd-settings-account-title">Codex</div></div></div>
         <div id="mention-menu" class="egd-codex-mention-menu"><div id="mention-opt-sel" class="egd-codex-mention-option" aria-selected="true"><span class="egd-codex-mention-option-name">Codex</span><span id="mention-opt-hint" class="egd-codex-mention-option-hint">대표</span></div></div>
         <button id="member-chip" type="button" class="egd-codex-thread-member egd-codex-thread-member-clickable">Codex</button>
+        <div id="board-room-410" class="egd-canvas-card egd-chat-card egd-entity-active" style="width: 410px; box-sizing: border-box;">
+          <div class="egd-chat-card-head"><div class="egd-chat-card-header"></div></div>
+          <div class="egd-chat-card-body" style="width: 100%;">
+            <div class="egd-codex-chat-shell" style="width: 100%;">
+              <div class="egd-codex-chat-main" style="width: 100%;">
+                <div class="egd-codex-conversation-pane" style="width: 100%;">
+                  <div id="br-head" class="egd-codex-thread-active-head" style="width: 100%; box-sizing: border-box;">
+                    <button id="br-back" class="egd-codex-conversation-back">←</button>
+                    <div id="br-title" class="egd-codex-thread-active-title">물류 보드 대화</div>
+                    <button id="br-engine" class="egd-codex-engine-chip">Codex · GPT-5.4</button>
+                    <button id="br-usage" class="egd-usage-meter"><span class="egd-usage-ring"></span><span class="egd-usage-text">사용량 80%</span></button>
+                    <button id="br-menu" class="egd-codex-conversation-menu-trigger">⋯</button>
+                    <div id="br-members" class="egd-codex-thread-members-row"><div class="egd-codex-thread-members"><span class="egd-codex-thread-member">나</span></div></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -427,6 +447,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoSelColor: getComputedStyle(document.querySelector('#w7-chip'), '::selection').color,
       chatSelBg: getComputedStyle(document.querySelector('#long-url-p'), '::selection').backgroundColor,
       chatSelColor: getComputedStyle(document.querySelector('#long-url-p'), '::selection').color,
+      brTitleW: document.querySelector('#br-title').getBoundingClientRect().width,
+      brBackTop: document.querySelector('#br-back').getBoundingClientRect().top,
+      brBackBottom: document.querySelector('#br-back').getBoundingClientRect().bottom,
+      brMenuTop: document.querySelector('#br-menu').getBoundingClientRect().top,
+      brMenuRight: document.querySelector('#br-menu').getBoundingClientRect().right,
+      brHeadRight: document.querySelector('#br-head').getBoundingClientRect().right,
+      brMembersTop: document.querySelector('#br-members').getBoundingClientRect().top,
     };
   })()`);
 
@@ -468,6 +495,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   const agentFooterBg = parseGeckoRgb(light.agentFooterBg);
   assert.ok(agentFooterBg && agentFooterBg.a === 1, `Agent form sticky footer is opaque (${light.agentFooterBg})`);
   assert.match(light.swatchActiveShadow, /4px/, `Selected Agent avatar swatch renders crisp 4px outer ring (${light.swatchActiveShadow})`);
+  assert.ok(light.brTitleW >= 72, `410px Board Room title preserves >= 72px width (got ${light.brTitleW})`);
+  assert.ok(Math.abs(light.brMenuTop - light.brBackTop) <= 4, `410px Board Room ellipsis stays on Row 1 beside back button (menuTop=${light.brMenuTop}, backTop=${light.brBackTop})`);
+  assert.ok(light.brMenuRight <= light.brHeadRight + 1, `410px Board Room header fits without overflow (menuRight=${light.brMenuRight}, headRight=${light.brHeadRight})`);
+  assert.ok(light.brMembersTop >= light.brBackBottom - 1, `Board Room participant row wraps cleanly to Row 2 (membersTop=${light.brMembersTop}, backBottom=${light.brBackBottom})`);
 
   const termRunBg = parseGeckoRgb(light.termRunBg);
   const termRunInk = parseGeckoRgb(light.termRunColor);
@@ -536,6 +567,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoSelColor: getComputedStyle(document.querySelector('#w7-chip'), '::selection').color,
       chatSelBg: getComputedStyle(document.querySelector('#long-url-p'), '::selection').backgroundColor,
       chatSelColor: getComputedStyle(document.querySelector('#long-url-p'), '::selection').color,
+      brTitleW: document.querySelector('#br-title').getBoundingClientRect().width,
+      brBackTop: document.querySelector('#br-back').getBoundingClientRect().top,
+      brBackBottom: document.querySelector('#br-back').getBoundingClientRect().bottom,
+      brMenuTop: document.querySelector('#br-menu').getBoundingClientRect().top,
+      brMenuRight: document.querySelector('#br-menu').getBoundingClientRect().right,
+      brHeadRight: document.querySelector('#br-head').getBoundingClientRect().right,
+      brMembersTop: document.querySelector('#br-members').getBoundingClientRect().top,
     };
   })()`);
 

@@ -25155,6 +25155,36 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-codex-thread-member-clickable:active {
   background: var(--egd-primary-container);
 }
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row) {
+  gap: 3px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row) .egd-codex-thread-active-title {
+  display: block;
+  flex: 1 1 68px;
+  min-width: min(100%, 68px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row) > button.egd-codex-engine-chip {
+  max-width: 68px;
+  padding: 0 4px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row) > .egd-usage-meter {
+  flex: 0 0 auto;
+  width: 24px;
+  min-width: 24px;
+  padding: 0;
+  justify-content: center;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row) > .egd-usage-meter .egd-usage-text {
+  display: none;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row) > :is(.egd-codex-return-dm, .egd-codex-board-bind-chip) {
+  max-width: 52px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-design-virtual .egd-codex-mention-menu {
     border-color: var(--egd-outline);
