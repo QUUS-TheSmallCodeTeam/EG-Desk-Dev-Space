@@ -1111,3 +1111,29 @@ test('Wave 5: Settings Agent form & delete confirm support IME-safe Escape/Cmd+S
   assert.match(surfaceSource, /class: 'egd-hud-close',[\s\S]{0,80}title: '닫기 \(Esc\)'/);
   assert.match(surfaceSource, /class: 'egd-rail-focus-view',[\s\S]{0,160}Esc로 종료/);
 });
+
+test('Wave 6: Memo close flushes pending draft before reopen snapshot and Bridge connect avoids doomed EventSource when offline', () => {
+  // 1. Memo card defines _flushMemoDraft and closeCanvasCard flushes it before reopenKeep
+  const memoSrc = extractSection('  function spawnMemoCard(options = {}) {', '  function spawnMemoFromDock() {');
+  assert.match(memoSrc, /root\._flushMemoDraft = \(\) => \{\s*if \(saveTimer\) \{ clearTimeout\(saveTimer\); saveTimer = 0; \}\s*try \{ stageText\(\); \} catch \{\}\s*\};/);
+  assert.match(memoSrc, /shell\.registerCleanup\(\(\) => \{[\s\S]{0,200}root\._flushMemoDraft\?\.\(\);/);
+  const closeSrc = extractSection('  function closeCanvasCard(', '  function installEmergencyStopShortcut() {');
+  assert.match(closeSrc, /try \{ card\._flushMemoDraft\?\.\(\); \} catch \{\}\s*if \(card\._spawnBack/);
+
+  // 2. Bridge connect() returns early after offline fallback failure (no doomed EventSource leak) and closes stale source
+  const connectSrc = extractSection('    const connect = async () => {', '    const clearMemoManualSendNotice =');
+  assert.match(connectSrc, /bridgeFailures: \(state\.codex\.bridgeFailures \|\| 0\) \+ 1,[\s\S]{0,140}scheduleReconnect\(\);\s*return;/);
+  assert.match(connectSrc, /if \(source\) \{\s*try \{ source\.close\(\); \} catch \{\}\s*source = null;\s*\}/);
+
+  // 3. Bridge scheduleReconnect uses bounded exponential backoff (1.2s -> 2.4s -> 4.8s -> 8s cap)
+  const reconnectSrc = extractSection('    const scheduleReconnect = () => {', '    // SSE engine.status replaces');
+  assert.match(reconnectSrc, /const delay = failures <= 1 \? 1200 : Math\.min\(8000, 1200 \* Math\.pow\(2, Math\.min\(3, failures - 1\)\)\);/);
+
+  // 4. Zero interactive native confirm/alert/prompt calls remain in overlay (only guarded programmatic fallbacks)
+  const nativeDialogs = [...surfaceSource.matchAll(/window\.(confirm|alert|prompt)\(/g)];
+  assert.equal(nativeDialogs.length, 4, 'only the 4 guarded programmatic backward-compat fallbacks remain');
+  assert.match(surfaceSource, /providedTitle !== null \? providedTitle : \(window\.prompt\(/);
+  assert.match(surfaceSource, /const shouldDelete = confirmed \|\| window\.confirm\(/);
+  assert.match(surfaceSource, /if \(!confirmed && action === 'delete' && !window\.confirm\(/);
+  assert.match(surfaceSource, /if \(plan\.action === 'confirm' && !confirmed && !window\.confirm\(/);
+});

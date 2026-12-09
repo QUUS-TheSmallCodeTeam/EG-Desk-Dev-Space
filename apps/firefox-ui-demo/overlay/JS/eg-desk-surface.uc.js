@@ -33701,10 +33701,12 @@
 
     const scheduleReconnect = () => {
       if (reconnectTimer) return;
+      const failures = state.codex.bridgeFailures || 0;
+      const delay = failures <= 1 ? 1200 : Math.min(8000, 1200 * Math.pow(2, Math.min(3, failures - 1)));
       reconnectTimer = window.setTimeout(() => {
         reconnectTimer = null;
         connect();
-      }, 1200);
+      }, delay);
     };
 
     // SSE engine.status replaces engines[] (models included); a brief '로그인 필요'
@@ -34112,12 +34114,17 @@
             bridgeError: String(fallbackError?.message || fallbackError || ''),
           });
           scheduleReconnect();
+          return;
         }
       }
 
       if (!epochScope.valid(token)) return;
       if (state.codex.connected) void loadProfileCatalog();
       const streamEpoch = epochScope.current();
+      if (source) {
+        try { source.close(); } catch {}
+        source = null;
+      }
       try {
         source = new EventSource(bridgeUrl('http://127.0.0.1:39218/events?chatProtocol=2'));
       } catch (error) {
@@ -38497,6 +38504,7 @@
         return false;
       });
     }
+    try { card._flushMemoDraft?.(); } catch {}
     if (card._spawnBack && typeof spawnBackOnClose === 'function') spawnBackOnClose(card); // EGDESK_SPAWN_BACK (default off)
     if (typeof reopenKeep === 'function') reopenKeep(card); // EGDESK_REOPEN_CLOSED
     if (isCardFullscreen(card)) exitCardFullscreen(card, { restoreRect: false });
@@ -40026,6 +40034,10 @@
       }
       catch (error) { boardNotice(error.message); }
     };
+    root._flushMemoDraft = () => {
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = 0; }
+      try { stageText(); } catch {}
+    };
     const textarea = el('textarea', {
       class: 'egd-memo-text', placeholder: '메모를 입력합니다', 'aria-label': '메모 본문', maxlength: String(MemoState.MEMO_LIMITS.text),
       data: { testid: 'memo-text' },
@@ -40137,7 +40149,7 @@
     shell.registerCleanup(() => {
       shell.slots.header.removeEventListener('mousedown', onHeaderDown);
       window.removeEventListener('mouseup', onDrop);
-      if (saveTimer) clearTimeout(saveTimer);
+      root._flushMemoDraft?.();
       if (memoRelink?.root === root) memoRelink.stop();
       root._memoTether?.remove();
       for (const line of root._memoLinkLines?.values() || []) line.remove();
