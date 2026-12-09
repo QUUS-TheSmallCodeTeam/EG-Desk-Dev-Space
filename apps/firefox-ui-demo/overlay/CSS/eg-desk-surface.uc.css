@@ -23287,13 +23287,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-radius: 0;
 }
 :root.egd-design-virtual #egd-focus-view-exit {
-  top: 6px;
-  right: auto;
-  bottom: auto;
-  left: 50%;
-  transform: translateX(-50%);
-  min-height: 26px;
-  padding: 0 12px;
+  top: auto;
+  right: 18px;
+  bottom: 14px;
+  left: auto;
+  transform: none;
+  min-height: 28px;
+  padding: 0 13px;
   border-color: var(--egdv-edge);
   border-radius: var(--egdv-radius-pill);
   background: var(--egd-surface-elevated);

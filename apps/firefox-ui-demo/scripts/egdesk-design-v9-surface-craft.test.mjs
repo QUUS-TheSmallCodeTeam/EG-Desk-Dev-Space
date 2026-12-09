@@ -189,8 +189,10 @@ test('3. Static contract: Focus View exit placement, approval pre max-height, bo
   const focusRules = readCssRules(extractBlock('FOCUSCRAFT').text).filter((r) => r.media.length === 0);
   const exitRule = focusRules.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-focus-view-exit'));
   assert.ok(exitRule, 'exit pill rule exists');
-  assert.equal(declMap(exitRule).top, '6px');
-  assert.equal(declMap(exitRule).bottom, 'auto');
+  assert.equal(declMap(exitRule).top, 'auto');
+  assert.equal(declMap(exitRule).right, '18px');
+  assert.equal(declMap(exitRule).bottom, '14px');
+  assert.equal(declMap(exitRule).left, 'auto');
   assert.equal(declMap(exitRule).opacity, '1');
 
   const chatRules = readCssRules(extractBlock('CHATMARKDOWN').text).filter((r) => r.media.length === 0);
@@ -310,7 +312,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   const light = await gecko.eval(`(() => {
     const cs = (sel) => getComputedStyle(document.querySelector(sel));
     return {
-      exitTop: cs('#egd-focus-view-exit').top,
+      exitRight: cs('#egd-focus-view-exit').right,
       exitBottom: cs('#egd-focus-view-exit').bottom,
       exitOpacity: cs('#egd-focus-view-exit').opacity,
       focusRadius: cs('#focus-chat').borderTopLeftRadius,
@@ -330,7 +332,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
     };
   })()`);
 
-  assert.equal(light.exitTop, '6px');
+  assert.equal(light.exitRight, '18px');
+  assert.equal(light.exitBottom, '14px');
   assert.equal(light.exitOpacity, '1');
   assert.equal(light.focusRadius, '0px');
   assert.equal(light.approvalMaxH, '220px');
