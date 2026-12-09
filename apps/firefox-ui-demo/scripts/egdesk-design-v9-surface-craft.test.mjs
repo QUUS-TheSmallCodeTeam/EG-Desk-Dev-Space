@@ -410,7 +410,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="egd-zoom-indicator">100%</div>
         <div id="egd-dock">Dock</div>
         <div id="egd-board-notice">알림 테스트</div>
-        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-browser-card egd-card-focus-split-secondary" data-focus-pane-active="true"><div id="focus-browser-gadget" class="egd-resource-gadget"></div><div id="vb-canvas-callout" class="egd-vbrief-canvas-callout"><span id="vb-callout-step" class="egd-vbrief-canvas-callout-step">2/4</span><span class="egd-vbrief-canvas-callout-text">이 파일 확인</span><button id="vb-callout-next" type="button" class="egd-vbrief-canvas-callout-next">다음 →</button></div></div><div id="focus-file-card" class="egd-canvas-card egd-file-card egd-card-focus-framed"><div id="focus-file-body" class="egd-card-body"><div class="egdesk-file-view"><div class="egdesk-file-actions"><button id="focus-file-act" type="button">열기</button></div></div></div></div><div id="canvas-active-card" class="egd-canvas-card egd-ontology-card egd-entity-active"></div></div>
+        <div id="egd-canvas-layer"><div id="focus-split-sec" class="egd-canvas-card egd-browser-card egd-card-focus-split-secondary" data-focus-pane-active="true"><div id="focus-browser-gadget" class="egd-resource-gadget"></div><div id="vb-canvas-callout" class="egd-vbrief-canvas-callout"><span id="vb-callout-step" class="egd-vbrief-canvas-callout-step">2/4</span><span class="egd-vbrief-canvas-callout-text">이 파일 확인</span><button id="vb-callout-next" type="button" class="egd-vbrief-canvas-callout-next">다음 →</button></div></div><div id="focus-file-card" class="egd-canvas-card egd-file-card egd-card-focus-framed"><div id="focus-file-body" class="egd-card-body"><div class="egdesk-file-view"><div class="egdesk-file-toolbar"><button id="focus-file-tb-btn" type="button">보드 프로젝트 연결</button></div><div id="focus-code-editor" class="egdesk-file-code-editor"><div class="cm-editor cm-focused"><input id="focus-code-input" type="text" /></div></div><div class="egdesk-file-actions"><button id="focus-file-act" type="button">열기</button></div></div></div></div><div id="canvas-active-card" class="egd-canvas-card egd-ontology-card egd-entity-active"></div></div>
         <div id="egd-ontology-quick-add-modal" class="egd-ontology-quick-add-backdrop">
           <div id="onto-qa-dialog" class="egd-ontology-quick-add-dialog" role="dialog" aria-modal="true">
             <div class="egd-ontology-quick-add-foot"><button id="onto-qa-submit" type="button" class="egd-ontology-quick-add-submit">저장</button></div>
@@ -426,6 +426,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="onto-human-card" class="egd-canvas-card egd-ontology-card">
           <div id="onto-human-root" class="egd-ontology-human" data-compact="true" data-provenance-open="true">
             <div id="onto-human-bar" class="egd-ontology-human-bar">
+              <input id="onto-human-search" class="egd-ontology-human-search" type="search" />
               <span id="onto-human-summary" class="egd-ontology-human-summary">4개 주제 · 12개 사실</span>
               <button id="onto-overview-brief-btn" type="button" class="egd-ontology-human-brief-btn">전체 브리프</button>
               <div class="egd-ontology-human-more-wrap"><button type="button" class="egd-ontology-human-more-btn">⋯</button><div id="onto-more-hidden" class="egd-ontology-human-more-menu" role="menu" hidden></div></div>
@@ -470,6 +471,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             </div>
           </header>
           <nav class="egd-vbrief-tour"><div class="egd-vbrief-tour-nav"><button id="vb-pill-active" class="egd-vbrief-tour-pill" data-active="true">1. 개요</button></div></nav>
+          <div id="vb-canvas-tour" class="egd-vbrief-canvas-tour" data-active="true"><span id="vb-canvas-tour-status" class="egd-vbrief-canvas-tour-status">1 / 3 · 개요</span><div class="egd-vbrief-canvas-tour-controls"><button id="vb-canvas-tour-start" type="button" class="egd-vbrief-canvas-tour-start">투어 시작 · 3단계</button></div></div>
           <div id="vb-body" class="egd-vbrief-body">
             <section class="egd-vbrief-block" data-brief-block-type="metrics">
               <div class="egd-vbrief-metrics-grid"><div class="egd-vbrief-metric" data-tone="primary"><span id="vb-metric-val" class="egd-vbrief-metric-value">99.8</span></div></div>
@@ -636,6 +638,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       brMembersTop: document.querySelector('#br-members').getBoundingClientRect().top,
       canvasActiveOutlineDark: cs('#canvas-active-card').outlineColor,
       focusFileActBorderDark: cs('#focus-file-act').borderTopColor,
+      focusFileTbBorderDark: cs('#focus-file-tb-btn').borderTopColor,
+      ontoSearchBorderDark: cs('#onto-human-search').borderTopColor,
+      ontoSearchRadiusDark: cs('#onto-human-search').borderTopLeftRadius,
+      focusCodeEditorOutlineDark: (() => {
+        document.querySelector('#focus-code-input').focus();
+        return cs('#focus-code-editor').outlineWidth;
+      })(),
     };
   })()`);
 
@@ -758,6 +767,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       brMembersTop: document.querySelector('#br-members').getBoundingClientRect().top,
       canvasActiveOutlineDark: cs('#canvas-active-card').outlineColor,
       focusFileActBorderDark: cs('#focus-file-act').borderTopColor,
+      focusFileTbBorderDark: cs('#focus-file-tb-btn').borderTopColor,
+      ontoSearchBorderDark: cs('#onto-human-search').borderTopColor,
+      ontoSearchRadiusDark: cs('#onto-human-search').borderTopLeftRadius,
+      focusCodeEditorOutlineDark: (() => {
+        document.querySelector('#focus-code-input').focus();
+        return cs('#focus-code-editor').outlineWidth;
+      })(),
     };
   })()`);
 
@@ -1062,6 +1078,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       focusGadgetDisplay: cs('#focus-browser-gadget').display,
       focusFileBodyPadBottom: cs('#focus-file-body').paddingBottom,
       focusFileActBorderHC: cs('#focus-file-act').borderTopColor,
+      focusFileTbBorderHC: cs('#focus-file-tb-btn').borderTopColor,
+      ontoSearchBorderHC: cs('#onto-human-search').borderTopColor,
+      focusCodeEditorOutlineHC: (() => {
+        document.querySelector('#focus-code-input').focus();
+        return cs('#focus-code-editor').outlineWidth;
+      })(),
+      vbCanvasTourStatusNum: cs('#vb-canvas-tour-status').fontVariantNumeric,
+      vbCanvasTourStartBg: cs('#vb-canvas-tour-start').backgroundColor,
+      vbCanvasTourStartColor: cs('#vb-canvas-tour-start').color,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1197,4 +1222,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(dark.focusFileActBorderDark, 'rgba(0, 0, 0, 0)', 'File secondary action pills are borderless tonal pills in Studio Craft');
   assert.notEqual(hcDark.focusFileActBorderHC, 'rgba(0, 0, 0, 0)', 'File secondary action pills restore crisp solid outline in High-Contrast');
   assert.notEqual(dark.canvasActiveOutlineDark, hcDark.canvasActiveOutlineHC, 'Active canvas card softens outline in normal mode while keeping full contrast outline in HC');
+  assert.equal(dark.focusFileTbBorderDark, 'rgba(0, 0, 0, 0)', 'File toolbar buttons are borderless tonal pills in Studio Craft');
+  assert.notEqual(hcDark.focusFileTbBorderHC, 'rgba(0, 0, 0, 0)', 'File toolbar buttons restore crisp solid outline in High-Contrast');
+  assert.equal(dark.ontoSearchBorderDark, 'rgba(0, 0, 0, 0)', 'Ontology .egd-ontology-human-search input is borderless tonal pill in Studio Craft');
+  assert.equal(dark.ontoSearchRadiusDark, '999px', 'Ontology .egd-ontology-human-search input uses pill radius');
+  assert.notEqual(hcDark.ontoSearchBorderHC, 'rgba(0, 0, 0, 0)', 'Ontology .egd-ontology-human-search restores crisp solid outline in High-Contrast');
+  assert.equal(dark.focusCodeEditorOutlineDark, '1px', 'Focused CodeMirror host uses sleek 1px hairline in Studio Craft');
+  assert.equal(hcDark.focusCodeEditorOutlineHC, '2px', 'Focused CodeMirror host restores full 2px focus outline in High-Contrast');
+  assert.match(hcDark.vbCanvasTourStatusNum, /tabular-nums/, 'Visual Brief Guided Canvas Tour status uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCanvasTourStartColor), parseGeckoRgb(hcDark.vbCanvasTourStartBg)) >= 4.5, 'HC dark Visual Brief Guided Canvas Tour button contrast >= 4.5');
 });
