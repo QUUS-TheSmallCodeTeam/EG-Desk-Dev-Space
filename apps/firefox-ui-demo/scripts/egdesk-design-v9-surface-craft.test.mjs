@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -305,6 +305,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <div id="w7-used-list" class="egd-ontology-loop-used-list">
               <button id="w7-chip" class="egd-ontology-loop-used-chip">메모 #1</button>
               <button id="w7-talk" class="egd-ontology-loop-talk-btn">고치기</button>
+              <button id="onto-resolve" class="egd-ontology-loop-resolve-btn">이 값으로 확정</button>
+              <span id="onto-topic-badge" class="egd-ontology-human-topic-badge">2</span>
+              <div id="onto-log-drawer" class="egd-ontology-human-log-drawer"><div class="egd-ontology-human-log-row">방금 기록</div></div>
             </div>
           </div>
         </div>
@@ -364,6 +367,18 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="acct-card" class="egd-settings-account-card"><div class="egd-settings-account-copy"><div class="egd-settings-account-title">Codex</div></div></div>
         <div id="mention-menu" class="egd-codex-mention-menu"><div id="mention-opt-sel" class="egd-codex-mention-option" aria-selected="true"><span class="egd-codex-mention-option-name">Codex</span><span id="mention-opt-hint" class="egd-codex-mention-option-hint">대표</span></div></div>
         <button id="member-chip" type="button" class="egd-codex-thread-member egd-codex-thread-member-clickable">Codex</button>
+        <aside id="egd-side-dock">
+          <div class="egd-side-dock-splitter"></div>
+          <div class="egd-side-dock-head">
+            <div class="egd-side-dock-tabs">
+              <button id="sd-tab-active" type="button" class="egd-side-dock-tab" aria-selected="true"><span class="egd-side-dock-tab-label">대화</span></button>
+            </div>
+          </div>
+          <div class="egd-side-dock-stage">
+            <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card"></div>
+          </div>
+        </aside>
+        <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
         <div id="board-room-410" class="egd-canvas-card egd-chat-card egd-entity-active" style="width: 410px; box-sizing: border-box;">
           <div class="egd-chat-card-head"><div class="egd-chat-card-header"></div></div>
           <div class="egd-chat-card-body" style="width: 100%;">
@@ -692,6 +707,15 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       mentionSelColor: cs('#mention-opt-sel').color,
       mentionHintColor: cs('#mention-opt-hint').color,
       memberChipBorder: cs('#member-chip').borderTopColor,
+      sdPos: cs('#egd-side-dock').position,
+      sdTabBg: cs('#sd-tab-active').backgroundColor,
+      sdTabColor: cs('#sd-tab-active').color,
+      sdCardRadius: cs('#sd-pinned-card').borderTopLeftRadius,
+      focusBarBottom: cs('#focus-bar').bottom,
+      ontoResolveBg: cs('#onto-resolve').backgroundColor,
+      ontoResolveColor: cs('#onto-resolve').color,
+      ontoLogDrawerBg: cs('#onto-log-drawer').backgroundColor,
+      ontoTopicBadgeNumeric: cs('#onto-topic-badge').fontVariantNumeric,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -711,4 +735,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.mentionSelColor), parseGeckoRgb(hcDark.mentionSelBg)) >= 4.5, 'HC dark @ mention active option contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.mentionHintColor), parseGeckoRgb(hcDark.mentionSelBg)) >= 4.5, 'HC dark @ mention active hint contrast >= 4.5');
   assert.equal(hcDark.memberChipBorder, 'rgb(237, 236, 231)', `HC dark Board Room member chip shows solid outline (got ${hcDark.memberChipBorder})`);
+  assert.equal(hcDark.sdPos, 'fixed', 'Side-Dock anchors fixed to viewport');
+  assert.equal(hcDark.sdCardRadius, '0px', 'Pinned Side-Dock card strips corner radius');
+  assert.equal(hcDark.focusBarBottom, '14px', 'Focus bar anchors bottom-right without titlebar collision');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.sdTabColor), parseGeckoRgb(hcDark.sdTabBg)) >= 4.5, 'HC dark Side-Dock active tab contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoResolveColor), parseGeckoRgb(hcDark.ontoResolveBg)) >= 4.5, 'HC dark Ontology conflict-resolve CTA contrast >= 4.5');
+  assert.equal(hcDark.ontoLogDrawerBg, 'rgb(54, 57, 52)', `Dark Ontology log drawer has zero white leak (got ${hcDark.ontoLogDrawerBg})`);
+  assert.match(hcDark.ontoTopicBadgeNumeric, /tabular-nums/, 'Ontology conflict topic badge uses tabular-nums');
 });
