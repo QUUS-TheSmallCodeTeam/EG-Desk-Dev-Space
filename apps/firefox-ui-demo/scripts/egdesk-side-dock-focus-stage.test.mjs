@@ -162,17 +162,28 @@ test('EGDeskSideDock pure width clamping, prefs normalization, and roving tab in
   assert.equal(SideDock.clampSideDockWidth(440, 1440), 440);
   assert.equal(SideDock.clampSideDockWidth(900, 1440), 640);
   assert.equal(SideDock.clampSideDockWidth(600, 900), 450, 'clamped to 50% of 900px viewport');
-  assert.deepEqual(SideDock.normalizeSideDockPrefs({ width: 510, collapsed: true, pinnedCardIds: ['c1', 'c1', '', 42], activeTabId: 'c1' }, 1440), {
+  assert.deepEqual(SideDock.normalizeSideDockPrefs({ width: 510, collapsed: true, side: 'left', pinnedCardIds: ['c1', 'c1', '', 42], activeTabId: 'c1' }, 1440), {
     width: 510,
     collapsed: true,
+    side: 'left',
     pinnedCardIds: ['c1'],
     pinnedCards: [{ id: 'c1', kind: '', sourceKey: null, memoId: null }],
     activeTabId: 'c1',
     activeCard: null,
   });
+  assert.deepEqual(SideDock.normalizeSideDockPrefs({ side: 'invalid' }, 1440), {
+    width: 420,
+    collapsed: false,
+    side: 'right',
+    pinnedCardIds: [],
+    pinnedCards: [],
+    activeTabId: null,
+    activeCard: null,
+  });
   assert.deepEqual(SideDock.normalizeSideDockPrefs(null, 1440), {
     width: 420,
     collapsed: false,
+    side: 'right',
     pinnedCardIds: [],
     pinnedCards: [],
     activeTabId: null,
@@ -381,6 +392,14 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /onCardLabel: \(card\) => \{\r?\n\s*const raw = typeof focusSwitcherCardTitle === 'function'/);
   assert.match(surfaceSource, /spawnMemoCard\(\{ point: computeFreeMemoPoint\(\), text: markdown \}\)/);
   assert.match(surfaceSource, /\bonOpenVisualBrief,/);
+  // Phase 8: Side-Dock left/right insets, Focus 2-Pane Split View, and Cmd+K Quick-Pin
+  assert.match(surfaceSource, /function sideDockReservedInsetsNow\(\)/);
+  assert.match(surfaceSource, /function enterFocusSplit\(/);
+  assert.match(surfaceSource, /function exitFocusSplit\(/);
+  assert.match(surfaceSource, /function ensureFocusSplitControls\(/);
+  assert.match(surfaceSource, /testid: 'rail-search-pin-card'/);
+  assert.match(surfaceSource, /class: 'egd-rail-search-pin-btn'/);
+  assert.doesNotMatch(surfaceSource, /egd-focus-split-toggle[\s\S]{0,120}innerHTML/);
 });
 
 test('EGDeskSideDock persists and safely restores pinnedCardIds, activeTabId, width, and collapsed across sessions', () => {
@@ -622,4 +641,197 @@ test('EGDeskSideDock actionable empty state (#egd-side-dock-empty) opens, trigge
   assert.equal(dock.reservedWidth(), 0);
 
   dock.dispose();
+});
+
+test('Phase 8: EGDeskSideDock left/right toggle updates root classes, CSS insets, splitter direction, and persists across restart', () => {
+  const { doc, canvas, el } = miniDOM();
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1440,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+  let prefStore = null;
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore,
+    writePref: (_k, v) => { prefStore = v; },
+  });
+
+  const card = el('div', { id: 'egd-chat-side', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(card.style, { left: '10px', top: '20px', width: '400px', height: '500px', zIndex: '1' });
+  canvas.appendChild(card);
+
+  dock.pinCard(card, { label: '대화', kind: 'chat' });
+  assert.equal(dock.getSide(), 'right');
+  assert.deepEqual(dock.reservedInsets(), { left: 0, right: 420 });
+  assert.equal(doc.documentElement.classList.contains('egd-side-dock-left'), false);
+  assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-left-offset'), '0px');
+  assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-right-offset'), '420px');
+
+  // Click 1-click flip-side button -> switches to left side
+  const flipBtn = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-flip-side"]');
+  assert.ok(flipBtn, 'flip-side button must exist in Side-Dock header');
+  flipBtn.dispatch('click');
+  assert.equal(dock.getSide(), 'left');
+  assert.deepEqual(dock.reservedInsets(), { left: 420, right: 0 });
+  assert.equal(doc.documentElement.classList.contains('egd-side-dock-left'), true);
+  assert.equal(doc.getElementById('egd-side-dock').dataset.side, 'left');
+  assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-left-offset'), '420px');
+  assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-right-offset'), '0px');
+  assert.equal(prefStore.side, 'left');
+
+  // On left side, dragging splitter RIGHT widens the panel, and ArrowRight widens
+  const splitter = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-splitter"]');
+  splitter.dispatch('mousedown', { button: 0, clientX: 420 });
+  win.fire('mousemove', { clientX: 480 });
+  assert.equal(dock.reservedWidth(), 480);
+  assert.deepEqual(dock.reservedInsets(), { left: 480, right: 0 });
+  win.fire('mouseup', {});
+  splitter.dispatch('keydown', { key: 'ArrowRight' });
+  assert.equal(dock.reservedWidth(), 504);
+  splitter.dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(dock.reservedWidth(), 480);
+
+  dock.dispose();
+
+  // Restart restores saved left side + width cleanly
+  const dock2 = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore,
+    writePref: (_k, v) => { prefStore = v; },
+  });
+  dock2.restoreSavedSession({ resolveCard: (id) => doc.getElementById(id) });
+  assert.equal(dock2.getSide(), 'left');
+  assert.deepEqual(dock2.reservedInsets(), { left: 480, right: 0 });
+  assert.equal(doc.documentElement.classList.contains('egd-side-dock-left'), true);
+  dock2.dispose();
+});
+
+test('Phase 8: EGDeskFocusStage 2-Pane Split View pure framing and interactive controls', () => {
+  assert.equal(FocusStage.clampFocusSplitRatio(0.1), FocusStage.FOCUS_SPLIT_MIN_RATIO);
+  assert.equal(FocusStage.clampFocusSplitRatio(0.9), FocusStage.FOCUS_SPLIT_MAX_RATIO);
+  assert.equal(FocusStage.clampFocusSplitRatio('bad'), FocusStage.FOCUS_SPLIT_DEFAULT_RATIO);
+
+  // Full 1440x900 2-pane split at 50/50 with 8px divider
+  const frames = FocusStage.computeCrispFocusSplitFrames(
+    { x: 200, y: 100 },
+    { left: 0, top: 0, width: 1440, height: 900 },
+    0.5,
+    8
+  );
+  assert.equal(frames.camera.zoom, 1);
+  assert.deepEqual(frames.camera.pan, { x: -200, y: -100 });
+  assert.deepEqual(frames.primary, { x: 200, y: 100, width: 716, height: 900 });
+  assert.deepEqual(frames.secondary, { x: 200 + 716 + 8, y: 100, width: 716, height: 900 });
+  assert.deepEqual(frames.divider, { left: 716, top: 0, width: 8, height: 900 });
+
+  // 3-pane workbench with Left Side-Dock (420px inset): safeRect starts at left=420, width=1020
+  const leftDockFrames = FocusStage.computeCrispFocusSplitFrames(
+    { x: 300, y: 50 },
+    { left: 420, top: 0, width: 1020, height: 900 },
+    0.5,
+    8
+  );
+  assert.equal(leftDockFrames.camera.zoom, 1);
+  assert.equal(leftDockFrames.camera.pan.x + leftDockFrames.primary.x, 420, 'primary left aligns to left Side-Dock edge');
+  assert.equal(leftDockFrames.divider.left, 420 + leftDockFrames.primary.width);
+
+  // Interactive controls: menu open, keyboard nav, Escape focus restore, pick companion, divider drag/keys/dblclick, close split
+  const { doc, el } = miniDOM();
+  const winListeners = new Map();
+  const win = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+  const picked = [];
+  let closedCount = 0;
+  const ratios = [];
+  const escapeStates = [];
+  const split = FocusStage.createFocusSplitControls({
+    window: win,
+    document: doc,
+    el,
+    listCandidates: () => [
+      { id: 'card-memo', title: '회의 메모', kindLabel: '메모' },
+      { id: 'card-onto', title: '기억 지도', kindLabel: '기억 지도' },
+    ],
+    onPickSplit: (entry) => picked.push(entry.id),
+    onCloseSplit: () => { closedCount += 1; },
+    onRatioChange: (r) => ratios.push(r),
+    onEscapeLayerSync: (open) => escapeStates.push(open),
+  });
+  doc.documentElement.appendChild(split.buttonEl);
+  doc.documentElement.appendChild(split.menuEl);
+  doc.documentElement.appendChild(split.dividerEl);
+
+  split.sync({ visible: true, isSplit: false, rightOffsetPx: 420 });
+  assert.equal(split.buttonEl.hidden, false);
+  assert.equal(split.buttonEl.textContent, FocusStage.FOCUS_STAGE_TEXT.splitOpenLabel);
+  assert.equal(split.buttonEl.style.right, 'calc(432px + 420px)');
+  assert.equal(split.dividerEl.hidden, true);
+
+  // Click "+ 분할 보기" opens menu and focuses first candidate
+  split.buttonEl.dispatch('click');
+  assert.equal(split.isMenuOpen(), true);
+  assert.equal(split.menuEl.hidden, false);
+  assert.deepEqual(escapeStates, [true]);
+  const items = split.menuEl.querySelectorAll('.egd-focus-switcher-item');
+  assert.equal(items.length, 2);
+
+  // Escape closes menu and restores focus to toggle button
+  split.menuEl.dispatch('keydown', { key: 'Escape' });
+  assert.equal(split.isMenuOpen(), false);
+  assert.equal(doc.activeElement, split.buttonEl);
+  assert.deepEqual(escapeStates, [true, false]);
+
+  // Re-open & pick second candidate
+  split.buttonEl.dispatch('click');
+  split.menuEl.querySelectorAll('.egd-focus-switcher-item')[1].dispatch('click');
+  assert.deepEqual(picked, ['card-onto']);
+  assert.equal(split.isMenuOpen(), false);
+
+  // Enter active split state -> button flips to "분할 닫기" and divider appears
+  split.sync({
+    visible: true,
+    isSplit: true,
+    splitRatio: 0.5,
+    dividerRect: { left: 716, top: 0, width: 8, height: 900 },
+    safeRect: { left: 0, top: 0, width: 1440, height: 900 },
+    rightOffsetPx: 0,
+  });
+  assert.equal(split.buttonEl.textContent, FocusStage.FOCUS_STAGE_TEXT.splitCloseLabel);
+  assert.equal(split.buttonEl.getAttribute('aria-pressed'), 'true');
+  assert.equal(split.dividerEl.hidden, false);
+
+  // Divider mouse drag, keyboard resize, and double-click reset to 0.5
+  split.dividerEl.dispatch('mousedown', { button: 0, clientX: 716 });
+  assert.equal(split.dividerEl.dataset.resizing, 'true');
+  win.fire('mousemove', { clientX: 860 });
+  assert.ok(ratios.at(-1) > 0.55);
+  win.fire('mouseup', {});
+  assert.equal(split.dividerEl.dataset.resizing, undefined);
+
+  split.dividerEl.dispatch('keydown', { key: 'ArrowLeft' });
+  assert.ok(ratios.at(-1) < ratios.at(-2));
+  split.dividerEl.dispatch('dblclick', {});
+  assert.equal(ratios.at(-1), 0.5);
+
+  // Clicking "분할 닫기" triggers onCloseSplit
+  split.buttonEl.dispatch('click');
+  assert.equal(closedCount, 1);
+
+  split.dispose();
 });

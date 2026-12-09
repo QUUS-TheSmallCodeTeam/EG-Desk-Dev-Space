@@ -33,6 +33,21 @@ function finiteOr(value, fallback) {
 }
 
 /**
+ * Strictly allowlist http/https external URLs for Visual Brief actions (blocks javascript:/chrome:/data:/file:).
+ */
+export function isSafeBriefExternalUrl(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Decide whether a brief opens in Viewport Side-Dock or as a Canvas card.
  */
 export function resolveBriefHostMode(brief, { preferSideDock = true } = {}) {
@@ -210,6 +225,9 @@ export function createVisualBriefHost({
   onSaveAsMemo = null,
   onAskAboutBrief = null,
   onChecklistChange = null,
+  onOpenUrl = null,
+  onOpenFile = null,
+  onAction = null,
   notify = null,
   fetchJson = null,
   canUseSideDock = () => true,
@@ -395,6 +413,9 @@ export function createVisualBriefHost({
         ...(typeof onPresentFocus === 'function' ? { onPresentFocus: (b) => presentInFocus(b) } : {}),
         ...(typeof onSaveAsMemo === 'function' ? { onSaveAsMemo: (b, md) => saveAsMemo(b, md) } : {}),
         ...(typeof onAskAboutBrief === 'function' ? { onAskAboutBrief: (b, prompt) => askAboutBrief(b, prompt) } : {}),
+        ...(typeof onOpenUrl === 'function' ? { onOpenUrl: (url, meta) => triggerAction({ type: 'open-url', url, ...(meta || {}) }) } : {}),
+        ...(typeof onOpenFile === 'function' ? { onOpenFile: (filePath, meta) => triggerAction({ type: 'open-file', path: filePath, ...(meta || {}) }) } : {}),
+        onAction: (action, ctx) => triggerAction(action, ctx),
         onChecklistChange: (...args) => { void handleChecklistChange(...args); },
       });
       return { ok: true, brief: view.getBrief?.() || brief };
@@ -626,6 +647,40 @@ export function createVisualBriefHost({
     }
   }
 
+  function triggerAction(action, ctx = null) {
+    if (disposed || !enabled || !action || typeof action !== 'object') return false;
+    const type = String(action.type || action.kind || '').trim().toLowerCase();
+    const brief = ctx?.brief || activeBrief;
+    if (type === 'open-url') {
+      const url = typeof action.url === 'string' ? action.url.trim() : '';
+      if (!isSafeBriefExternalUrl(url)) return false;
+      if (typeof onOpenUrl === 'function') {
+        try { return onOpenUrl(url, { action, brief }) !== false; } catch { return false; }
+      }
+      return false;
+    }
+    if (type === 'open-file') {
+      const filePath = typeof action.path === 'string' ? action.path.trim() : (typeof action.filePath === 'string' ? action.filePath.trim() : '');
+      if (!filePath || filePath.length > 1024 || filePath.includes('\0')) return false;
+      if (typeof onOpenFile === 'function') {
+        try { return onOpenFile(filePath, { line: action.line, action, brief }) !== false; } catch { return false; }
+      }
+      return false;
+    }
+    if (type === 'spotlight-card' || type === 'spotlight') {
+      const target = action.target || action.cardRef || (action.cardId || action.titleMatch || action.cardType || action.urlMatch || action.canvasRect ? action : null);
+      return target ? handleSpotlight(target) : false;
+    }
+    if (type === 'ask-chat' || type === 'ask-brief') {
+      const prompt = typeof action.prompt === 'string' ? action.prompt : (typeof action.text === 'string' ? action.text : null);
+      return askAboutBrief(brief, prompt);
+    }
+    if (typeof onAction === 'function') {
+      try { return onAction(action, { brief, ...(ctx || {}) }) !== false; } catch { return false; }
+    }
+    return false;
+  }
+
   async function handleChecklistChange(arg0, arg1, arg2, arg3) {
     if (disposed || !enabled) return false;
     let briefId = activeBrief?.id || null;
@@ -849,6 +904,7 @@ export function createVisualBriefHost({
     presentInFocus,
     saveAsMemo,
     askAboutBrief,
+    triggerAction,
     updateChecklist: handleChecklistChange,
     spotlight: handleSpotlight,
     jumpBack: handleJumpBack,

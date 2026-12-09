@@ -12,6 +12,7 @@ import {
   collectBriefCardDescriptors,
   computeSpotlightCameraTarget,
   createVisualBriefHost,
+  isSafeBriefExternalUrl,
   resolveBriefHostMode,
 } from '../overlay/resources/EGDeskVisualBriefHost.sys.mjs';
 
@@ -502,6 +503,10 @@ test('surface wiring contracts: distinct pin icon (#159), SSE brief hooks, zero 
   assert.match(surfaceSrc, /testid: 'chat-message-visual-brief'/);
   assert.match(surfaceSrc, /state\.visualBrief\.presentLocal\(/);
   assert.match(surfaceSrc, /beforeSpotlightCard:/);
+  // Phase 8: Visual Brief v4 actionable callbacks wired in surface
+  assert.match(surfaceSrc, /onOpenUrl:/);
+  assert.match(surfaceSrc, /onOpenFile:/);
+  assert.match(surfaceSrc, /triggerAction:\s*\(action\)/);
 });
 
 test('VisualBriefHost presentLocal converts Chat Markdown offline and invokes beforeSpotlightCard for Canvas targets only', () => {
@@ -764,6 +769,80 @@ test('VisualBriefHost Phase 7: presentStarterGuide shows zero-dead-end connect g
   const rendered = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
   assert.ok(rendered);
   assert.ok(rendered.textContent.includes('39228') || rendered.textContent.includes('Antigravity'));
+
+  host.dispose();
+  dock.dispose();
+});
+
+test('VisualBriefHost Phase 8: isSafeBriefExternalUrl allowlist and triggerAction callbacks (open-url, open-file, spotlight-card, ask-chat)', () => {
+  assert.equal(isSafeBriefExternalUrl('https://example.com/docs?q=1'), true);
+  assert.equal(isSafeBriefExternalUrl('http://127.0.0.1:8080/health'), true);
+  assert.equal(isSafeBriefExternalUrl('javascript:alert(1)'), false);
+  assert.equal(isSafeBriefExternalUrl('chrome://browser/content/browser.xhtml'), false);
+  assert.equal(isSafeBriefExternalUrl('data:text/html,<script>alert(1)</script>'), false);
+  assert.equal(isSafeBriefExternalUrl('file:///etc/passwd'), false);
+  assert.equal(isSafeBriefExternalUrl(''), false);
+  assert.equal(isSafeBriefExternalUrl(null), false);
+
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const ontoCard = el('div', { id: 'card-onto-p8', class: 'egd-canvas-card', data: { deskWindowKind: 'ontology' } });
+  ontoCard._windowTitle = '기억 지도';
+  canvasLayer.appendChild(ontoCard);
+
+  const openedUrls = [];
+  const openedFiles = [];
+  const asked = [];
+  const focused = [];
+  const customActions = [];
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    listCanvasCards: () => [ontoCard],
+    getCardGeometry: () => ({ x: 200, y: 120, width: 640, height: 480 }),
+    focusCard: (card) => focused.push(card.id),
+    onOpenUrl: (url) => { openedUrls.push(url); return true; },
+    onOpenFile: (filePath, meta) => { openedFiles.push({ filePath, line: meta?.line }); return true; },
+    onAskAboutBrief: (brief, prompt) => { asked.push({ briefId: brief?.id, prompt }); return true; },
+    onAction: (action) => { customActions.push(action); return true; },
+    ringDurationMs: 0,
+  });
+
+  host.present(sampleBrief({ id: 'brief-p8-actions' }));
+
+  // 1. open-url allows https/http and strictly blocks javascript:/file:/chrome:
+  assert.equal(host.triggerAction({ type: 'open-url', url: 'https://example.org/guide' }), true);
+  assert.equal(host.triggerAction({ type: 'open-url', url: 'javascript:alert(1)' }), false);
+  assert.equal(host.triggerAction({ type: 'open-url', url: 'chrome://settings' }), false);
+  assert.deepEqual(openedUrls, ['https://example.org/guide']);
+
+  // 2. open-file forwards clean path + line and rejects null bytes / empty path
+  assert.equal(host.triggerAction({ type: 'open-file', path: 'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js', line: 42 }), true);
+  assert.equal(host.triggerAction({ type: 'open-file', path: 'bad\0path.js' }), false);
+  assert.equal(host.triggerAction({ type: 'open-file', path: '   ' }), false);
+  assert.deepEqual(openedFiles, [{ filePath: 'apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js', line: 42 }]);
+
+  // 3. spotlight-card focuses matching card & applies canvas ring
+  assert.equal(host.triggerAction({ type: 'spotlight-card', cardId: 'card-onto-p8' }), true);
+  assert.deepEqual(focused, ['card-onto-p8']);
+  assert.equal(ontoCard.classList.contains(VISUAL_BRIEF_RING_CLASS), true);
+
+  // 4. ask-chat forwards custom prompt into Chat prefill
+  assert.equal(host.triggerAction({ type: 'ask-chat', prompt: '이 구조를 단계별로 설명해 주세요.' }), true);
+  assert.deepEqual(asked, [{ briefId: 'brief-p8-actions', prompt: '이 구조를 단계별로 설명해 주세요.' }]);
+
+  // 5. Unknown custom action delegates cleanly to onAction hook
+  assert.equal(host.triggerAction({ type: 'custom-noop', payload: 1 }), true);
+  assert.equal(customActions.length, 1);
 
   host.dispose();
   dock.dispose();

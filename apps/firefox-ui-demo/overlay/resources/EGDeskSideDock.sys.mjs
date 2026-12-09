@@ -20,6 +20,9 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   collapseButtonTitle: '사이드 패널 접기 (⌘⇧\\)',
   expandButton: '사이드 패널 열기',
   expandButtonTitle: '고정된 사이드 패널 펼치기 (⌘⇧\\)',
+  flipSideButton: '좌/우 전환',
+  flipSideToLeftTitle: '사이드 패널을 왼쪽으로 옮깁니다',
+  flipSideToRightTitle: '사이드 패널을 오른쪽으로 옮깁니다',
   closeTabTitle: '탭 닫기',
   emptyTitle: '사이드 고정 패널',
   emptyText: '자주 참고하는 창을 오른쪽에 1배 크기로 고정해 두고 캔버스와 함께 보세요.',
@@ -144,9 +147,11 @@ export function normalizeSideDockPrefs(raw, viewportWidth = 1440) {
     ? obj.activeTabId.trim()
     : null;
   const activeCard = sanitizeDescriptor(obj.activeCard);
+  const side = obj.side === 'left' ? 'left' : 'right';
   return {
     width: clampSideDockWidth(obj.width, viewportWidth),
     collapsed: obj.collapsed === true,
+    side,
     pinnedCardIds,
     pinnedCards,
     activeTabId,
@@ -235,6 +240,7 @@ export function createSideDock({
 
   let width = initial.width;
   let collapsed = initial.collapsed;
+  let side = initial.side;
   let emptyOpen = false;
   let activeId = null;
   let disposed = false;
@@ -245,6 +251,7 @@ export function createSideDock({
   let stageEl = null;
   let emptyEl = null;
   let unpinBtn = null;
+  let flipSideBtn = null;
   let collapseBtn = null;
   let splitterEl = null;
   let collapsedTabEl = null;
@@ -270,13 +277,17 @@ export function createSideDock({
     const activeEntry = entries.find(e => e.id === activeId) || null;
     const activeTabId = activeId || null;
     const activeCard = activeEntry?.card ? extractSideDockCardDescriptor(activeEntry.card, activeEntry.kind) : null;
-    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed, pinnedCardIds, pinnedCards, activeTabId, activeCard }); } catch {}
+    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed, side, pinnedCardIds, pinnedCards, activeTabId, activeCard }); } catch {}
   };
 
   const hasTabs = () => entries.length > 0;
   const isOpen = () => hasTabs() || emptyOpen;
   const isVisible = () => isOpen() && !collapsed;
   const reservedWidth = () => sideDockReservedWidth({ open: isOpen(), collapsed, width, viewportWidth: viewportWidth() });
+  const reservedInsets = () => {
+    const w = reservedWidth();
+    return { left: side === 'left' ? w : 0, right: side === 'right' ? w : 0 };
+  };
 
   const findEntry = (cardOrId) => {
     if (!cardOrId) return null;
@@ -291,16 +302,29 @@ export function createSideDock({
     width = clamped;
     const open = isOpen();
     const visible = open && !collapsed;
+    const isLeft = side === 'left';
     root.classList?.toggle?.('egd-side-dock-open', visible);
     root.classList?.toggle?.('egd-side-dock-collapsed', hasTabs() && collapsed);
+    root.classList?.toggle?.('egd-side-dock-left', isLeft);
     if (root.style?.setProperty) {
       const offset = `${visible ? clamped : 0}px`;
+      const leftOff = `${visible && isLeft ? clamped : 0}px`;
+      const rightOff = `${visible && !isLeft ? clamped : 0}px`;
       root.style.setProperty('--egd-side-dock-width', offset);
       root.style.setProperty('--egd-side-dock-offset', offset);
+      root.style.setProperty('--egd-side-dock-left-offset', leftOff);
+      root.style.setProperty('--egd-side-dock-right-offset', rightOff);
     }
     if (panel) {
       panel.hidden = !visible;
+      if (panel.dataset) panel.dataset.side = side;
       if (panel.style) panel.style.width = `${clamped}px`;
+    }
+    if (flipSideBtn) {
+      const title = isLeft ? SIDE_DOCK_TEXT.flipSideToRightTitle : SIDE_DOCK_TEXT.flipSideToLeftTitle;
+      flipSideBtn.setAttribute?.('title', title);
+      flipSideBtn.setAttribute?.('aria-label', title);
+      flipSideBtn.setAttribute?.('aria-pressed', String(isLeft));
     }
     if (splitterEl) {
       const maxWidth = Math.min(SIDE_DOCK_MAX_WIDTH, Math.max(SIDE_DOCK_MIN_WIDTH, Math.floor(viewportWidth() * SIDE_DOCK_MAX_VIEWPORT_RATIO)));
@@ -318,7 +342,7 @@ export function createSideDock({
 
   const notifyLayout = (reason) => {
     syncRootState();
-    try { onLayoutChange({ reason, open: isOpen(), hasTabs: hasTabs(), tabCount: entries.length, visible: isVisible(), collapsed, width: reservedWidth(), activeId }); } catch {}
+    try { onLayoutChange({ reason, open: isOpen(), hasTabs: hasTabs(), tabCount: entries.length, visible: isVisible(), collapsed, side, width: reservedWidth(), insets: reservedInsets(), activeId }); } catch {}
   };
 
   const renderTabsAndStage = () => {
@@ -381,7 +405,7 @@ export function createSideDock({
 
   const onSplitterMove = (ev) => {
     if (!dragState) return;
-    const dx = dragState.startX - ev.clientX;
+    const dx = side === 'left' ? (ev.clientX - dragState.startX) : (dragState.startX - ev.clientX);
     const next = clampSideDockWidth(dragState.startWidth + dx, viewportWidth());
     if (next === width) return;
     width = next;
@@ -429,8 +453,10 @@ export function createSideDock({
         ev.preventDefault();
         ev.stopPropagation();
         const step = ev.shiftKey ? 60 : 24;
-        if (ev.key === 'ArrowLeft') setWidth(width + step, { persist: true });
-        else if (ev.key === 'ArrowRight') setWidth(width - step, { persist: true });
+        const widenKey = side === 'left' ? 'ArrowRight' : 'ArrowLeft';
+        const narrowKey = side === 'left' ? 'ArrowLeft' : 'ArrowRight';
+        if (ev.key === widenKey) setWidth(width + step, { persist: true });
+        else if (ev.key === narrowKey) setWidth(width - step, { persist: true });
         else if (ev.key === 'Home') setWidth(SIDE_DOCK_MIN_WIDTH, { persist: true });
         else if (ev.key === 'End') setWidth(SIDE_DOCK_MAX_WIDTH, { persist: true });
       },
@@ -457,6 +483,19 @@ export function createSideDock({
       },
     }, deskIcon('detach', 'egd-ui-icon'), el('span', {}, SIDE_DOCK_TEXT.unpinButton));
 
+    flipSideBtn = el('button', {
+      type: 'button',
+      class: 'egd-side-dock-btn egd-side-dock-side-btn',
+      title: side === 'left' ? SIDE_DOCK_TEXT.flipSideToRightTitle : SIDE_DOCK_TEXT.flipSideToLeftTitle,
+      'aria-label': SIDE_DOCK_TEXT.flipSideButton,
+      'aria-pressed': String(side === 'left'),
+      data: { testid: 'side-dock-flip-side' },
+      onclick: (ev) => {
+        ev.stopPropagation();
+        toggleSide();
+      },
+    }, deskIcon('sidepanel', 'egd-ui-icon'));
+
     collapseBtn = el('button', {
       type: 'button',
       class: 'egd-side-dock-btn egd-side-dock-collapse-btn',
@@ -476,7 +515,7 @@ export function createSideDock({
 
     const head = el('div', { class: 'egd-side-dock-head' },
       tabsEl,
-      el('div', { class: 'egd-side-dock-actions' }, unpinBtn, collapseBtn),
+      el('div', { class: 'egd-side-dock-actions' }, unpinBtn, flipSideBtn, collapseBtn),
     );
 
     const resolvedActions = Array.isArray(quickActions) ? quickActions.filter(a => a && typeof a.run === 'function') : [];
@@ -715,6 +754,19 @@ export function createSideDock({
     return width;
   }
 
+  function setSide(nextSide, { persist = true } = {}) {
+    const resolved = nextSide === 'left' ? 'left' : 'right';
+    if (side === resolved) return side;
+    side = resolved;
+    if (persist) persistPrefs();
+    notifyLayout('side');
+    return side;
+  }
+
+  function toggleSide() {
+    return setSide(side === 'left' ? 'right' : 'left', { persist: true });
+  }
+
   function refreshTabLabel(cardOrId, label) {
     const entry = findEntry(cardOrId);
     if (!entry || !label) return false;
@@ -732,6 +784,7 @@ export function createSideDock({
 
     const saved = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY) || initial, viewportWidth());
     width = saved.width;
+    side = saved.side;
     const targets = saved.pinnedCards.length
       ? saved.pinnedCards
       : saved.pinnedCardIds.map(id => ({ id, kind: '', sourceKey: null, memoId: null }));
@@ -837,12 +890,16 @@ export function createSideDock({
     setCollapsed,
     toggleCollapsed,
     setWidth,
+    setSide,
+    toggleSide,
+    getSide: () => side,
     refreshTabLabel,
     isPinned: (cardOrId) => !!findEntry(cardOrId),
     hasTabs,
     isVisible,
     isCollapsed: () => collapsed,
     reservedWidth,
+    reservedInsets,
     getWidth: () => width,
     activeEntry: () => entries.find(e => e.id === activeId) || null,
     listEntries: () => entries.map(({ id, kind, label, card }) => ({ id, kind, label, isCard: !!card })),

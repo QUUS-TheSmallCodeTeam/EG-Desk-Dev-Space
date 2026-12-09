@@ -4,8 +4,14 @@
 
 export const FOCUS_STAGE_CLASS = 'egd-card-focus-stage';
 export const FOCUS_FRAMED_CLASS = 'egd-card-focus-framed';
+export const FOCUS_SPLIT_CLASS = 'egd-card-focus-split';
+export const FOCUS_SPLIT_SECONDARY_CLASS = 'egd-card-focus-split-secondary';
 export const FOCUS_TRANSITION_CLASS = 'egd-focus-transitioning';
 export const FOCUS_TRANSITION_MS = 220;
+export const FOCUS_SPLIT_MIN_RATIO = 0.25;
+export const FOCUS_SPLIT_MAX_RATIO = 0.75;
+export const FOCUS_SPLIT_DEFAULT_RATIO = 0.5;
+export const FOCUS_SPLIT_DIVIDER_PX = 8;
 
 export const FOCUS_STAGE_TEXT = Object.freeze({
   exitLabel: '집중 보기 종료',
@@ -16,6 +22,13 @@ export const FOCUS_STAGE_TEXT = Object.freeze({
   switcherTitle: '다른 카드로 집중 보기 전환',
   switcherMenuLabel: '열린 카드 목록',
   switcherEmpty: '전환할 다른 카드가 없습니다.',
+  splitOpenLabel: '+ 분할 보기',
+  splitOpenTitle: '다른 카드를 나란히 2분할로 봅니다',
+  splitCloseLabel: '분할 닫기',
+  splitCloseTitle: '2분할 보기를 닫고 1개 카드로 돌아갑니다',
+  splitMenuLabel: '나란히 볼 카드 선택',
+  splitEmpty: '분할할 다른 열린 카드가 없습니다.',
+  splitDividerLabel: '분할 화면 비율 조절',
 });
 
 /**
@@ -57,6 +70,42 @@ export function computeCrispFocusFrame(worldOrigin, safeRect) {
     y,
     width,
     height,
+    camera: {
+      pan: { x: left - x, y: top - y },
+      zoom: 1,
+    },
+  };
+}
+
+export function clampFocusSplitRatio(ratio) {
+  const n = Number(ratio);
+  if (!Number.isFinite(n)) return FOCUS_SPLIT_DEFAULT_RATIO;
+  return Math.round(Math.max(FOCUS_SPLIT_MIN_RATIO, Math.min(FOCUS_SPLIT_MAX_RATIO, n)) * 1000) / 1000;
+}
+
+/**
+ * Computes native 1x side-by-side 2-pane framing for Focus Mode Split View.
+ * Primary stays at its world origin `(x, y)`; secondary sits directly to its right
+ * separated by `dividerPx`, both at crisp 1.0x zoom inside `safeRect`.
+ */
+export function computeCrispFocusSplitFrames(worldOrigin, safeRect, ratio = FOCUS_SPLIT_DEFAULT_RATIO, dividerPx = FOCUS_SPLIT_DIVIDER_PX) {
+  const x = Number.isFinite(worldOrigin?.x) ? worldOrigin.x : 0;
+  const y = Number.isFinite(worldOrigin?.y) ? worldOrigin.y : 0;
+  const left = Number.isFinite(safeRect?.left) ? safeRect.left : 0;
+  const top = Number.isFinite(safeRect?.top) ? safeRect.top : 0;
+  const totalW = Math.max(520, Math.round(Number.isFinite(safeRect?.width) ? safeRect.width : 1280));
+  const totalH = Math.max(240, Math.round(Number.isFinite(safeRect?.height) ? safeRect.height : 720));
+  const gap = Math.max(0, Math.round(Number.isFinite(dividerPx) ? dividerPx : FOCUS_SPLIT_DIVIDER_PX));
+  const clampedRatio = clampFocusSplitRatio(ratio);
+  const availW = Math.max(400, totalW - gap);
+  const primaryW = Math.max(240, Math.min(availW - 240, Math.round(availW * clampedRatio)));
+  const secondaryW = Math.max(240, availW - primaryW);
+
+  return {
+    ratio: clampedRatio,
+    primary: { x, y, width: primaryW, height: totalH },
+    secondary: { x: x + primaryW + gap, y, width: secondaryW, height: totalH },
+    divider: { left: left + primaryW, top, width: gap, height: totalH },
     camera: {
       pan: { x: left - x, y: top - y },
       zoom: 1,
@@ -311,6 +360,243 @@ export function createFocusCardSwitcher({
     close,
     sync,
     isOpen: () => open,
+    dispose,
+  };
+}
+
+/**
+ * Focus Mode 2-Pane Split View controls: "+ 분할 보기" / "분할 닫기" button,
+ * companion card picker menu, and draggable/keyboard-accessible vertical divider.
+ */
+export function createFocusSplitControls({
+  window: win,
+  document: doc,
+  el,
+  listCandidates = () => [],
+  onPickSplit = () => {},
+  onCloseSplit = () => {},
+  onRatioChange = () => {},
+  onEscapeLayerSync = () => {},
+} = {}) {
+  let menuOpen = false;
+  let splitActive = false;
+  let ratio = FOCUS_SPLIT_DEFAULT_RATIO;
+  let safeSpan = { left: 0, width: 1280 };
+  let dragState = null;
+  let disposed = false;
+
+  const buttonEl = el('button', {
+    id: 'egd-focus-split-toggle',
+    class: 'egd-focus-split-toggle',
+    type: 'button',
+    hidden: true,
+    title: FOCUS_STAGE_TEXT.splitOpenTitle,
+    'aria-label': FOCUS_STAGE_TEXT.splitOpenLabel,
+    'aria-pressed': 'false',
+    'aria-haspopup': 'menu',
+    'aria-expanded': 'false',
+    data: { testid: 'focus-split-toggle' },
+    onclick: (ev) => {
+      ev.stopPropagation();
+      if (splitActive) {
+        closeMenu({ restoreFocus: false });
+        try { onCloseSplit(); } catch {}
+        return;
+      }
+      if (menuOpen) closeMenu({ restoreFocus: false });
+      else openMenu();
+    },
+  }, FOCUS_STAGE_TEXT.splitOpenLabel);
+
+  const menuEl = el('div', {
+    id: 'egd-focus-split-menu',
+    class: 'egd-focus-split-menu',
+    role: 'menu',
+    'aria-label': FOCUS_STAGE_TEXT.splitMenuLabel,
+    hidden: true,
+    data: { testid: 'focus-split-menu' },
+    onclick: (ev) => ev.stopPropagation(),
+    onkeydown: (ev) => {
+      if (!menuOpen) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeMenu({ restoreFocus: true });
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(ev.key)) return;
+      const items = Array.from(menuEl.querySelectorAll?.('.egd-focus-switcher-item') || []);
+      if (!items.length) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const idx = Math.max(0, items.indexOf(doc?.activeElement));
+      let next = idx;
+      if (ev.key === 'ArrowDown') next = (idx + 1) % items.length;
+      else if (ev.key === 'ArrowUp') next = (idx - 1 + items.length) % items.length;
+      else if (ev.key === 'Home') next = 0;
+      else if (ev.key === 'End') next = items.length - 1;
+      items[next]?.focus?.({ preventScroll: true });
+    },
+  });
+
+  const onDragMove = (ev) => {
+    if (!dragState) return;
+    const span = Math.max(320, safeSpan.width - FOCUS_SPLIT_DIVIDER_PX);
+    const next = clampFocusSplitRatio((ev.clientX - safeSpan.left) / span);
+    if (next === ratio) return;
+    ratio = next;
+    try { onRatioChange(ratio); } catch {}
+  };
+
+  const stopDrag = () => {
+    if (!dragState) return;
+    dragState = null;
+    if (dividerEl.dataset) delete dividerEl.dataset.resizing;
+    win?.removeEventListener?.('mousemove', onDragMove, true);
+    win?.removeEventListener?.('mouseup', stopDrag, true);
+  };
+
+  const dividerEl = el('div', {
+    id: 'egd-focus-split-divider',
+    class: 'egd-focus-split-divider',
+    role: 'separator',
+    tabindex: '0',
+    'aria-orientation': 'vertical',
+    'aria-label': FOCUS_STAGE_TEXT.splitDividerLabel,
+    'aria-valuemin': String(Math.round(FOCUS_SPLIT_MIN_RATIO * 100)),
+    'aria-valuemax': String(Math.round(FOCUS_SPLIT_MAX_RATIO * 100)),
+    'aria-valuenow': String(Math.round(FOCUS_SPLIT_DEFAULT_RATIO * 100)),
+    hidden: true,
+    data: { testid: 'focus-split-divider' },
+    onmousedown: (ev) => {
+      if (ev.button !== 0 || !splitActive) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      dragState = { startX: ev.clientX };
+      if (dividerEl.dataset) dividerEl.dataset.resizing = 'true';
+      win?.addEventListener?.('mousemove', onDragMove, true);
+      win?.addEventListener?.('mouseup', stopDrag, true);
+    },
+    ondblclick: (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ratio = FOCUS_SPLIT_DEFAULT_RATIO;
+      try { onRatioChange(ratio); } catch {}
+    },
+    onkeydown: (ev) => {
+      if (!splitActive || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const step = ev.shiftKey ? 0.1 : 0.04;
+      if (ev.key === 'ArrowLeft') ratio = clampFocusSplitRatio(ratio - step);
+      else if (ev.key === 'ArrowRight') ratio = clampFocusSplitRatio(ratio + step);
+      else if (ev.key === 'Home') ratio = FOCUS_SPLIT_MIN_RATIO;
+      else if (ev.key === 'End') ratio = FOCUS_SPLIT_MAX_RATIO;
+      try { onRatioChange(ratio); } catch {}
+    },
+  });
+
+  const onOutsidePointerDown = (ev) => {
+    if (!menuOpen) return;
+    const t = ev?.target;
+    if (t && (t === buttonEl || t === menuEl || buttonEl.contains?.(t) || menuEl.contains?.(t))) return;
+    closeMenu({ restoreFocus: false });
+  };
+
+  function openMenu() {
+    if (disposed || buttonEl.hidden || splitActive) return false;
+    const candidates = Array.isArray(listCandidates?.()) ? listCandidates() : [];
+    if (!candidates.length) {
+      menuEl.replaceChildren(el('div', { class: 'egd-focus-switcher-empty', role: 'note' }, FOCUS_STAGE_TEXT.splitEmpty));
+    } else {
+      menuEl.replaceChildren(...candidates.map((entry) => el('button', {
+        type: 'button',
+        role: 'menuitem',
+        class: 'egd-focus-switcher-item',
+        data: { cardId: entry.id, testid: 'focus-split-item' },
+        onclick: (ev) => {
+          ev.stopPropagation();
+          closeMenu({ restoreFocus: false });
+          try { onPickSplit(entry); } catch {}
+        },
+      },
+      entry.kindLabel ? el('span', { class: 'egd-focus-switcher-item-kind' }, entry.kindLabel) : null,
+      el('span', { class: 'egd-focus-switcher-item-title' }, entry.title || entry.id))));
+    }
+    menuOpen = true;
+    menuEl.hidden = false;
+    buttonEl.setAttribute('aria-expanded', 'true');
+    win?.addEventListener?.('mousedown', onOutsidePointerDown, true);
+    try { onEscapeLayerSync(true); } catch {}
+    menuEl.querySelector?.('.egd-focus-switcher-item')?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  function closeMenu({ restoreFocus = false } = {}) {
+    if (!menuOpen) return false;
+    menuOpen = false;
+    menuEl.hidden = true;
+    buttonEl.setAttribute('aria-expanded', 'false');
+    win?.removeEventListener?.('mousedown', onOutsidePointerDown, true);
+    try { onEscapeLayerSync(false); } catch {}
+    if (restoreFocus && !buttonEl.hidden) {
+      buttonEl.focus?.({ preventScroll: true });
+    }
+    return true;
+  }
+
+  function sync({
+    visible = false,
+    isSplit = false,
+    splitRatio = FOCUS_SPLIT_DEFAULT_RATIO,
+    dividerRect = null,
+    safeRect = null,
+    rightOffsetPx = 0,
+  } = {}) {
+    if (disposed) return;
+    splitActive = Boolean(visible && isSplit);
+    ratio = clampFocusSplitRatio(splitRatio);
+    if (safeRect) safeSpan = { left: Number(safeRect.left) || 0, width: Number(safeRect.width) || 1280 };
+
+    buttonEl.hidden = !visible;
+    buttonEl.textContent = splitActive ? FOCUS_STAGE_TEXT.splitCloseLabel : FOCUS_STAGE_TEXT.splitOpenLabel;
+    buttonEl.setAttribute('title', splitActive ? FOCUS_STAGE_TEXT.splitCloseTitle : FOCUS_STAGE_TEXT.splitOpenTitle);
+    buttonEl.setAttribute('aria-label', splitActive ? FOCUS_STAGE_TEXT.splitCloseLabel : FOCUS_STAGE_TEXT.splitOpenLabel);
+    buttonEl.setAttribute('aria-pressed', String(splitActive));
+    const offset = Number.isFinite(rightOffsetPx) ? Math.max(0, Math.round(rightOffsetPx)) : 0;
+    if (buttonEl.style) buttonEl.style.right = `calc(432px + ${offset}px)`;
+    if (menuEl.style) menuEl.style.right = `calc(432px + ${offset}px)`;
+
+    dividerEl.hidden = !(splitActive && dividerRect);
+    if (splitActive && dividerRect && dividerEl.style) {
+      dividerEl.style.left = `${Math.round(dividerRect.left)}px`;
+      dividerEl.style.top = `${Math.round(dividerRect.top)}px`;
+      dividerEl.style.width = `${Math.round(dividerRect.width)}px`;
+      dividerEl.style.height = `${Math.round(dividerRect.height)}px`;
+      dividerEl.setAttribute('aria-valuenow', String(Math.round(ratio * 100)));
+    }
+    if ((!visible || splitActive) && menuOpen) closeMenu({ restoreFocus: false });
+    if (!splitActive) stopDrag();
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    stopDrag();
+    closeMenu({ restoreFocus: false });
+    buttonEl.remove?.();
+    menuEl.remove?.();
+    dividerEl.remove?.();
+  }
+
+  return {
+    buttonEl,
+    menuEl,
+    dividerEl,
+    openMenu,
+    closeMenu,
+    sync,
+    isMenuOpen: () => menuOpen,
     dispose,
   };
 }
