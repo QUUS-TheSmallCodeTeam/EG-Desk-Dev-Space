@@ -4,7 +4,13 @@
 
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { VISUAL_BRIEF_CHECK_STATUSES, summarizeVisualBrief, validateVisualBrief } from './egdesk-brief-schema.mjs'
+import {
+  VISUAL_BRIEF_CHECK_STATUSES,
+  VISUAL_BRIEF_LIMITS,
+  markdownToVisualBrief,
+  summarizeVisualBrief,
+  validateVisualBrief,
+} from './egdesk-brief-schema.mjs'
 
 export const DEFAULT_MAX_BRIEFS = 40
 
@@ -144,6 +150,82 @@ export function createVisualBriefStore({
       seq += 1
       persistToDisk()
       return { ok: true, brief: structuredClone(brief), seq }
+    },
+
+    updateBrief(id, patch = {}) {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
+      }
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        return { ok: false, code: 'INVALID_BRIEF_PATCH', error: 'Update patch must be a JSON object' }
+      }
+      const existingIdx = items.findIndex(item => item.id === id)
+      if (existingIdx < 0) {
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+      }
+      const existing = items[existingIdx]
+      const ts = Math.max(now(), (existing.updatedAt || existing.createdAt || 0) + 1)
+
+      let nextCandidate = structuredClone(existing)
+
+      if (typeof patch.markdown === 'string' && patch.markdown.trim() && !Array.isArray(patch.blocks)) {
+        const mdRes = markdownToVisualBrief(patch.markdown, {
+          title: typeof patch.title === 'string' ? patch.title : existing.title,
+          subtitle: typeof patch.subtitle === 'string' ? patch.subtitle : (existing.subtitle || ''),
+          layout: typeof patch.layout === 'string' ? patch.layout : existing.layout,
+          displayMode: typeof patch.displayMode === 'string' ? patch.displayMode : existing.displayMode,
+          accent: typeof patch.accent === 'string' ? patch.accent : existing.accent,
+          source: patch.source || existing.source,
+          tags: Array.isArray(patch.tags) ? patch.tags : (existing.tags || []),
+          autoSteps: patch.autoSteps !== false,
+          now: ts,
+        })
+        if (!mdRes.ok) {
+          return { ok: false, code: 'INVALID_BRIEF', error: 'Visual Brief markdown conversion failed', errors: mdRes.errors }
+        }
+        nextCandidate = {
+          ...mdRes.brief,
+          id: existing.id,
+          createdAt: existing.createdAt,
+          updatedAt: ts,
+        }
+      } else {
+        for (const field of ['title', 'subtitle', 'summary', 'layout', 'accent', 'displayMode', 'source', 'tags', 'steps']) {
+          if (Object.hasOwn(patch, field) && patch[field] !== undefined) {
+            nextCandidate[field] = patch[field]
+          }
+        }
+        if (Array.isArray(patch.blocks)) {
+          nextCandidate.blocks = patch.blocks
+        }
+        if (Array.isArray(patch.appendBlocks) && patch.appendBlocks.length > 0) {
+          nextCandidate.blocks = [
+            ...(Array.isArray(nextCandidate.blocks) ? nextCandidate.blocks : []),
+            ...patch.appendBlocks,
+          ].slice(0, VISUAL_BRIEF_LIMITS.maxBlocks)
+        }
+        nextCandidate.id = existing.id
+        nextCandidate.createdAt = existing.createdAt
+        nextCandidate.updatedAt = ts
+      }
+
+      const checked = validateVisualBrief(nextCandidate, { now: ts, assignId: false })
+      if (!checked.ok) {
+        return { ok: false, code: 'INVALID_BRIEF', error: 'Visual Brief update validation failed', errors: checked.errors }
+      }
+      checked.brief.createdAt = existing.createdAt
+      checked.brief.updatedAt = ts
+
+      items.splice(existingIdx, 1)
+      items.unshift(checked.brief)
+      seq += 1
+      persistToDisk()
+      return {
+        ok: true,
+        brief: structuredClone(checked.brief),
+        warnings: checked.warnings,
+        seq,
+      }
     },
 
     clear() {

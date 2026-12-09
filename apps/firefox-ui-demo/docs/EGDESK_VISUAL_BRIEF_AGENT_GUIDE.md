@@ -60,6 +60,7 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 | Tool | Purpose |
 |---|---|
 | `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`blocks[]` or `markdown` shorthand; `dryRun: true` validates offline). |
+| `egdesk_update_brief` | Progressively update an existing Visual Brief in place by `id` (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) via SSE `brief.updated`. |
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
 | `egdesk_brief_templates` | Inspect schema limits, all 10 visual block types, layouts, and 5 ready-to-use templates (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
@@ -80,6 +81,7 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `GET /v1/brief/templates` | Return schema metadata and 5 starter templates. |
 | `GET /v1/brief/context` | Return sanitized open board + cards metadata (`board.{id,title}`, `cards[].{cardId,kind,title,host,pinned}`; zero file bodies or secrets). |
 | `GET /v1/brief/:id` | Fetch one brief by ID. |
+| `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |
 | `POST /v1/brief/:id/checklist` | Persist interactive checklist item status (`{ blockId, itemIndex, status }`) and broadcast SSE `brief.checklist.updated`. |
 | `DELETE /v1/brief/:id` | Dismiss brief (CLI/MCP) and broadcast SSE `brief.dismissed`. |
 | `POST /v1/brief/:id/dismiss` | Dismiss brief (Firefox overlay; preserves pinned CORS `OPTIONS` contract). |

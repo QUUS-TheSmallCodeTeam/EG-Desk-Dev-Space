@@ -15,8 +15,9 @@ Use this skill whenever the user asks you to explain a system architecture, summ
 2. **Compose a Visual-First Brief**
    - Call `egdesk_brief_templates` if you want starter templates (`architecture-explainer`, `before-after-diff`, `decision-matrix`, `incident-postmortem`, `step-walkthrough`).
    - Prefer structured `blocks[]` using the 12 composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
-3. **Present Live to EG-Desk**
-   - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`).
+3. **Present or Progressively Update Live in EG-Desk**
+   - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`) to create a live Visual Brief.
+   - As you investigate, refine, or complete steps, call `egdesk_update_brief` (or CLI `egdesk-brief update <id>` / `POST /v1/brief/:id/update` with `appendBlocks`, updated `blocks`, or `markdown`) to progressively refine the **same** live Brief in place (zero duplicate spam; preserves the user's current tour step and scroll position!).
    - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, or `displayMode: "canvas"` for a wide standalone presentation.
    - If EG-Desk is not running, the tool returns `EGDESK_BRIDGE_UNREACHABLE`: gracefully fall back to a concise Markdown answer in chat without retrying in a loop.
 

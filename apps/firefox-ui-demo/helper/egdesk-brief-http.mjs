@@ -220,6 +220,67 @@ export function createVisualBriefHttpHandler({
       return true
     }
 
+    // POST /v1/brief/:id/update (live in-place brief update + broadcast SSE brief.updated)
+    const updateMatch = /^\/v1\/brief\/([^/]+)\/update$/.exec(pathname)
+    if (updateMatch) {
+      if (req.method !== 'POST') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/update' })
+        return true
+      }
+      let id
+      try { id = decodeURIComponent(updateMatch[1]) } catch { id = '' }
+      if (!ID_SEGMENT_RE.test(id)) {
+        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
+        return true
+      }
+      let body
+      try {
+        body = await readBody(req, { maxBytes: VISUAL_BRIEF_LIMITS.maxBodyBytes })
+      } catch (error) {
+        send(res, error?.httpStatus || 400, {
+          ok: false,
+          code: error?.code || 'INVALID_BODY',
+          error: error?.message || 'Invalid JSON body',
+        })
+        return true
+      }
+      if (typeof store.updateBrief !== 'function') {
+        send(res, 501, { ok: false, code: 'BRIEF_UPDATE_UNSUPPORTED', error: 'Store does not support brief updates' })
+        return true
+      }
+      const patch = body && typeof body.brief === 'object' && body.brief !== null && !Array.isArray(body.brief)
+        ? body.brief
+        : body
+      const updated = store.updateBrief(id, patch)
+      if (!updated.ok) {
+        const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404 : 400
+        send(res, statusCode, {
+          ok: false,
+          code: updated.code || 'INVALID_BRIEF',
+          error: updated.error || 'Visual Brief update failed',
+          ...(updated.errors ? { errors: updated.errors } : {}),
+        })
+        return true
+      }
+      try {
+        broadcast({
+          type: 'brief.updated',
+          id,
+          brief: updated.brief,
+          seq: updated.seq,
+        })
+      } catch {}
+      const deliveredClients = typeof clientCount === 'function' ? Number(clientCount()) || 0 : 0
+      send(res, 200, {
+        ok: true,
+        brief: updated.brief,
+        warnings: updated.warnings || [],
+        seq: updated.seq,
+        deliveredClients,
+      })
+      return true
+    }
+
     // POST /v1/brief/:id/checklist (persist interactive checklist item status + broadcast SSE)
     const checklistMatch = /^\/v1\/brief\/([^/]+)\/checklist$/.exec(pathname)
     if (checklistMatch) {

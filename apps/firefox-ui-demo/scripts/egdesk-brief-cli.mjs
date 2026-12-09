@@ -214,6 +214,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
       '  present    Send a Visual Brief (--file <path> | --stdin | --template <name> | --title "..." --summary "...")',
       '             Options: --subtitle, --layout story|compare|flow-detail, --source antigravity|claude-code|cli,',
       '                      --pin (displayMode=side-dock), --port <port>, --dry-run, --json',
+      '  update     Update an existing Visual Brief in place (update <id> --file|--stdin|--markdown|--md-stdin|--title ...)',
       '  templates  List starter templates (--name <name> --json)',
       '  list       List briefs stored in running EG-Desk (--limit 10 --port <port> --json)',
       '  latest     Fetch the latest brief (--port <port> --json)',
@@ -395,6 +396,63 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         return 2
       }
       writeOut(JSON.stringify(res.data, null, 2))
+      return 0
+    } catch {
+      writeErr(`EG-Desk bridge unreachable at ${origin}`)
+      return 2
+    }
+  }
+
+  if (command === 'update') {
+    const id = positional[0] || (typeof flags.id === 'string' ? flags.id : '')
+    if (!id) {
+      writeErr('Usage: egdesk-brief-cli.mjs update <briefId> [--file <patch.json> | --stdin | --markdown <file.md> | --md-stdin | --title "..."]')
+      return 1
+    }
+    let patch = {}
+    if (typeof flags.file === 'string') {
+      try { patch = JSON.parse(readFile(flags.file)) } catch (error) {
+        writeErr(`Failed to read JSON file '${flags.file}': ${error.message}`)
+        return 1
+      }
+    } else if (flags.stdin) {
+      try { patch = JSON.parse(await readStreamText(stdin)) } catch (error) {
+        writeErr(`Failed to parse JSON from stdin: ${error.message}`)
+        return 1
+      }
+    } else if (typeof flags.markdown === 'string' || flags['md-stdin']) {
+      try {
+        patch.markdown = flags['md-stdin'] ? await readStreamText(stdin) : readFile(flags.markdown)
+      } catch (error) {
+        writeErr(`Failed to read markdown input: ${error.message}`)
+        return 1
+      }
+    }
+    if (typeof flags.title === 'string') patch.title = flags.title
+    if (typeof flags.subtitle === 'string') patch.subtitle = flags.subtitle
+    if (typeof flags.summary === 'string') patch.summary = flags.summary
+    if (typeof flags.layout === 'string') patch.layout = flags.layout
+    if (flags.pin) patch.displayMode = 'side-dock'
+    if (Object.keys(patch).length === 0) {
+      writeErr('Provide at least one update field (--file, --stdin, --markdown, --md-stdin, --title, --subtitle, --summary, --layout, or --pin)')
+      return 1
+    }
+    try {
+      const res = await fetchJson(`${origin}/v1/brief/${encodeURIComponent(id)}/update`, {
+        method: 'POST',
+        body: patch,
+        fetchImpl,
+      })
+      if (!res.ok) {
+        writeErr(res.data?.error || `HTTP ${res.status}`)
+        return 2
+      }
+      if (flags.json) {
+        writeOut(JSON.stringify(res.data, null, 2))
+      } else {
+        const b = res.data?.brief
+        writeOut(`Updated Visual Brief "${b?.title || id}" (${id}) -> ${origin} (${res.data?.deliveredClients ?? 0} live UI clients)`)
+      }
       return 0
     } catch {
       writeErr(`EG-Desk bridge unreachable at ${origin}`)

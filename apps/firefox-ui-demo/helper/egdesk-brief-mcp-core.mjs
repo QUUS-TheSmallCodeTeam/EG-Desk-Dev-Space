@@ -249,6 +249,35 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
       openWorldHint: false,
     }),
   }),
+  Object.freeze({
+    name: 'egdesk_update_brief',
+    description: 'Progressively update an existing live EG-Desk Visual Brief in place by id (broadcasts SSE brief.updated without creating duplicate briefs). Supports updating title/subtitle/summary/layout/tags/steps, replacing blocks[], appending appendBlocks[], or passing markdown shorthand.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: 'Existing Visual Brief ID to update in place.' },
+        title: { type: 'string' },
+        subtitle: { type: 'string' },
+        summary: { type: 'string' },
+        layout: { type: 'string', enum: [...VISUAL_BRIEF_LAYOUTS] },
+        accent: { type: 'string', enum: [...VISUAL_BRIEF_TONES] },
+        displayMode: { type: 'string', enum: [...VISUAL_BRIEF_DISPLAY_MODES] },
+        tags: { type: 'array', items: { type: 'string' } },
+        blocks: { type: 'array', items: { type: 'object', required: ['type'] } },
+        appendBlocks: { type: 'array', description: 'Append 1+ new blocks onto the existing brief.', items: { type: 'object', required: ['type'] } },
+        steps: { type: 'array', items: { type: 'object' } },
+        markdown: { type: 'string', description: 'Optional Smart Markdown shorthand replacing the brief content.' },
+      },
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
 ])
 
 /** Codex/Claude internal dynamicTool specs matching egdesk-claude-mcp.mjs format. */
@@ -491,6 +520,38 @@ export function createBriefMcpServer({
       })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
       return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+    }
+
+    if (name === 'egdesk_update_brief') {
+      const id = typeof args.id === 'string' ? args.id.trim() : ''
+      if (!ID_RE.test(id)) {
+        return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
+      }
+      const { id: _ignore, ...patch } = args
+      const res = await bridgeJsonFetch({
+        origin,
+        pathname: `/v1/brief/${encodeURIComponent(id)}/update`,
+        method: 'POST',
+        body: patch,
+        fetchImpl,
+        timeoutMs,
+        signal,
+      })
+      if (!res.ok) {
+        return toolError(res.code, res.message, {
+          bridgeOrigin: origin,
+          ...(res.details ? { validationErrors: res.details } : {}),
+        })
+      }
+      return toolOk({
+        ok: true,
+        bridgeOrigin: origin,
+        briefId: res.data?.brief?.id || id,
+        title: res.data?.brief?.title || '',
+        blockCount: res.data?.brief?.blocks?.length ?? 0,
+        updatedAt: res.data?.brief?.updatedAt ?? null,
+        deliveredClients: res.data?.deliveredClients ?? 0,
+      })
     }
 
     return toolError('UNKNOWN_TOOL', `Unknown tool '${String(name)}'`)

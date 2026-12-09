@@ -323,8 +323,21 @@ test('store enforces ring cap, preserves createdAt on update, persists atomicall
     // Persist checklist item update across disk reload
     const chkUpd = reloaded.updateChecklistItem('b2', { blockId: 'b-check', itemIndex: 1, status: 'done' })
     assert.equal(chkUpd.ok, true)
+
+    // In-place updateBrief appends blocks, preserves createdAt, bumps updatedAt > createdAt, persists
+    const liveUpd = reloaded.updateBrief('b2', {
+      title: 'Second Live Refined',
+      appendBlocks: [{ id: 'appended-1', type: 'callout', tone: 'tip', body: 'Progressive update' }],
+    })
+    assert.equal(liveUpd.ok, true)
+    assert.equal(liveUpd.brief.createdAt, origCreated)
+    assert.ok(liveUpd.brief.updatedAt > origCreated)
+    assert.ok(liveUpd.brief.blocks.some(b => b.id === 'appended-1'))
+
     const reloaded2 = createVisualBriefStore({ dataDir: dir, maxBriefs: 3 })
     assert.equal(reloaded2.get('b2').blocks.find(b => b.id === 'b-check').items[1].status, 'done')
+    assert.equal(reloaded2.get('b2').title, 'Second Live Refined')
+    assert.equal(reloaded2.updateBrief('no-such-id', { title: 'x' }).code, 'BRIEF_NOT_FOUND')
 
     assert.equal(reloaded.dismiss('b2'), true)
     assert.equal(reloaded.get('b2'), null)
@@ -397,6 +410,30 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     })
     assert.equal(badChk.status, 400)
 
+    // POST /v1/brief/:id/update updates in-place + broadcasts SSE brief.updated
+    const updRes = await fetch(`${srv.origin}/v1/brief/brief-http-1/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Visual Brief v2 Live Updated',
+        appendBlocks: [{ id: 'upd-callout', type: 'callout', tone: 'success', body: 'Appended live' }],
+      }),
+    })
+    assert.equal(updRes.status, 200)
+    const updJson = await updRes.json()
+    assert.equal(updJson.brief.title, 'Visual Brief v2 Live Updated')
+    assert.ok(updJson.brief.updatedAt > updJson.brief.createdAt)
+    assert.ok(updJson.brief.blocks.some(b => b.id === 'upd-callout'))
+    assert.equal(srv.events[srv.events.length - 1].type, 'brief.updated')
+
+    // Unknown brief id update returns 404
+    const missingUpd = await fetch(`${srv.origin}/v1/brief/missing-id/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Nope' }),
+    })
+    assert.equal(missingUpd.status, 404)
+
     // Reject untrusted web Origin with 403
     const evilRes = await fetch(`${srv.origin}/v1/brief/latest`, {
       headers: { Origin: 'https://evil.example' },
@@ -467,9 +504,9 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
   }
 })
 
-test('MCP stdio server handles initialize, tools/list, and all 6 tools end-to-end + enforces loopback', async () => {
-  assert.equal(BRIEF_MCP_TOOLS.length, 6)
-  assert.equal(EGDESK_BRIEF_TOOL_SPECS.length, 6)
+test('MCP stdio server handles initialize, tools/list, and all 7 tools end-to-end + enforces loopback', async () => {
+  assert.equal(BRIEF_MCP_TOOLS.length, 7)
+  assert.equal(EGDESK_BRIEF_TOOL_SPECS.length, 7)
   assert.equal(isLoopbackOrigin('http://127.0.0.1:39218/'), true)
   assert.equal(isLoopbackOrigin('https://example.com/'), false)
   assert.throws(() => createBriefMcpServer({ baseUrl: 'http://192.168.1.5:39218' }))
@@ -528,6 +565,7 @@ test('MCP stdio server handles initialize, tools/list, and all 6 tools end-to-en
       'egdesk_brief_get',
       'egdesk_brief_dismiss',
       'egdesk_canvas_context',
+      'egdesk_update_brief',
     ])
 
     // Live canvas context tool returns sanitized open board & cards (no query string)
@@ -570,6 +608,25 @@ test('MCP stdio server handles initialize, tools/list, and all 6 tools end-to-en
 
     const getReply = await sendRpc({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'egdesk_brief_get', arguments: { id: 'mcp-brief-1' } } })
     assert.equal(JSON.parse(getReply.result.content[0].text).brief.title, 'MCP Live Brief')
+
+    // Update live brief in-place via egdesk_update_brief
+    const updReply = await sendRpc({
+      jsonrpc: '2.0',
+      id: 65,
+      method: 'tools/call',
+      params: {
+        name: 'egdesk_update_brief',
+        arguments: {
+          id: 'mcp-brief-1',
+          title: 'MCP Live Brief v2',
+          appendBlocks: [{ type: 'callout', tone: 'tip', body: 'Updated in-place via MCP' }],
+        },
+      },
+    })
+    assert.equal(updReply.result.isError, undefined)
+    const updData = JSON.parse(updReply.result.content[0].text)
+    assert.equal(updData.title, 'MCP Live Brief v2')
+    assert.equal(updData.blockCount, 2)
 
     const dismissReply = await sendRpc({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'egdesk_brief_dismiss', arguments: { id: 'mcp-brief-1' } } })
     assert.equal(JSON.parse(dismissReply.result.content[0].text).deleted, true)

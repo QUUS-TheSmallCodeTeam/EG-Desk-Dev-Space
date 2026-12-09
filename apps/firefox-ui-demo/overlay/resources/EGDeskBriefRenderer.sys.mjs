@@ -96,6 +96,22 @@ function createEl(doc, tag, { className = '', attrs = null, data = null, text = 
   return node;
 }
 
+function fitSvgText(raw, maxUnits) {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  let units = 0;
+  let out = '';
+  for (const ch of str) {
+    const w = /[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(ch) ? 1.65 : 1;
+    if (units + w > maxUnits) {
+      return `${out.trimEnd()}…`;
+    }
+    units += w;
+    out += ch;
+  }
+  return out;
+}
+
 function createSvgEl(doc, tag, attrs = {}, text = null) {
   const node = doc.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -554,20 +570,21 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, s
           ry: rx,
           class: 'egd-vbrief-flow-node-rect',
         }));
+        g.appendChild(createSvgEl(doc, 'title', {}, node.sublabel ? `${node.label} - ${node.sublabel}` : node.label));
         const labelY = node.sublabel ? node.y + 26 : node.y + 37;
         g.appendChild(createSvgEl(doc, 'text', {
           x: node.x + node.width / 2,
           y: labelY,
           'text-anchor': 'middle',
           class: 'egd-vbrief-flow-node-label',
-        }, node.label));
+        }, fitSvgText(node.label, node.width >= 200 ? 22 : 16)));
         if (node.sublabel) {
           g.appendChild(createSvgEl(doc, 'text', {
             x: node.x + node.width / 2,
             y: node.y + 46,
             'text-anchor': 'middle',
             class: 'egd-vbrief-flow-node-sub',
-          }, node.sublabel));
+          }, fitSvgText(node.sublabel, node.width >= 200 ? 28 : 20)));
         }
         if (node.badge) {
           g.appendChild(createSvgEl(doc, 'text', {
@@ -1297,8 +1314,18 @@ export function createVisualBriefView({
       text: sourceLabel,
     });
 
+    const isUpdated = Number.isSafeInteger(currentBrief.updatedAt) && Number.isSafeInteger(currentBrief.createdAt)
+      && currentBrief.updatedAt > currentBrief.createdAt;
+    const updatedBadge = isUpdated
+      ? createEl(doc, 'span', {
+          className: 'egd-vbrief-updated-badge',
+          data: { testid: 'vbrief-updated-badge' },
+          text: '업데이트됨',
+        })
+      : null;
+
     const titleGroup = createEl(doc, 'div', { className: 'egd-vbrief-title-group' }, [
-      createEl(doc, 'div', { className: 'egd-vbrief-meta-row' }, [sourceBadge]),
+      createEl(doc, 'div', { className: 'egd-vbrief-meta-row' }, [sourceBadge, updatedBadge]),
       createEl(doc, 'h1', { className: 'egd-vbrief-title', text: currentBrief.title }),
       currentBrief.subtitle
         ? createEl(doc, 'p', { className: 'egd-vbrief-subtitle', text: currentBrief.subtitle })
@@ -1579,10 +1606,21 @@ export function createVisualBriefView({
     if (!checked.ok) {
       return { ok: false, errors: checked.errors };
     }
+    const sameBrief = currentBrief && currentBrief.id === checked.brief.id;
+    const prevScrollTop = typeof root.scrollTop === 'number' ? root.scrollTop : 0;
+    const prevStep = activeStepIndex;
     currentBrief = checked.brief;
-    activeStepIndex = 0;
-    hasJumped = false;
+    if (sameBrief) {
+      const maxIdx = Math.max(0, (currentBrief.steps?.length || 1) - 1);
+      activeStepIndex = Math.max(0, Math.min(prevStep, maxIdx));
+    } else {
+      activeStepIndex = 0;
+      hasJumped = false;
+    }
     render();
+    if (sameBrief && typeof root.scrollTop === 'number') {
+      try { root.scrollTop = prevScrollTop; } catch {}
+    }
     return { ok: true, brief: currentBrief };
   }
 

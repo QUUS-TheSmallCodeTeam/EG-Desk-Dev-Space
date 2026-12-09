@@ -445,4 +445,17 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(minimalView.element.querySelector('[data-testid="vbrief-present-focus"]'), null)
   assert.equal(minimalView.element.querySelector('[data-testid="vbrief-save-memo"]'), null)
   assert.equal(minimalView.element.querySelector('[data-testid="vbrief-ask-chat"]'), null)
+  assert.equal(minimalView.element.querySelector('[data-testid="vbrief-updated-badge"]'), null)
+
+  // Live in-place update preserves activeStepIndex and renders '업데이트됨' badge when updatedAt > createdAt
+  const curr = view.getBrief()
+  assert.equal(view.getStepIndex(), 1)
+  view.updateBrief({
+    ...curr,
+    title: 'Brief Live Updated',
+    createdAt: 1000,
+    updatedAt: 2000,
+  })
+  assert.equal(view.getStepIndex(), 1)
+  assert.equal(view.element.querySelector('[data-testid="vbrief-updated-badge"]').textContent, '업데이트됨')
 })

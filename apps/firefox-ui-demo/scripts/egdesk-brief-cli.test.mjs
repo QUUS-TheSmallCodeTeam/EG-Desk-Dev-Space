@@ -182,6 +182,20 @@ test('CLI present/health/list/latest/dismiss work against live loopback server a
     assert.equal(ctxObj.board.title, 'Main Board')
     assert.equal(ctxObj.cards[0].cardId, 'c1')
 
+    // update live brief in-place via CLI
+    const outUpd = makeCaptureStream()
+    assert.equal(
+      await runBriefCli(
+        ['update', 'cli-brief-1', '--title', 'Updated From CLI', '--pin', '--port', String(srv.port), '--json'],
+        { stdout: outUpd.stream, stderr: makeCaptureStream().stream }
+      ),
+      0
+    )
+    const updObj = JSON.parse(outUpd.text())
+    assert.equal(updObj.brief.title, 'Updated From CLI')
+    assert.equal(updObj.brief.displayMode, 'side-dock')
+    assert.ok(updObj.brief.updatedAt > updObj.brief.createdAt)
+
     const outD = makeCaptureStream()
     assert.equal(await runBriefCli(['dismiss', 'cli-brief-1', '--port', String(srv.port)], { stdout: outD.stream, stderr: makeCaptureStream().stream }), 0)
     assert.equal(JSON.parse(outD.text()).deleted, true)
