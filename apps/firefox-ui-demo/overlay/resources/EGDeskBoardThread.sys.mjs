@@ -622,6 +622,14 @@ export function foldBoardMemberAnswers(roomThread, memberMessages, member, { pro
 // ── Round k (L77): a Board Thread bound to a Board (flag EGDESK_BOARD_THREAD_BIND, default off) ──
 // The bridge's chat store keeps the Board id (GET/POST /chat/board/members, field boardId); the screen mirrors it on the
 // thread as `boundBoardId`. Every new phrase of this feature is in BOARD_BIND_TEXT.
+export function cleanDuplicateBoardThreadTitle(title) {
+  const clean = String(title ?? '').trim();
+  if (!clean) return clean;
+  // Collapse duplicated trailing "Board Board" / "보드 보드" / "Board 보드" (with optional "대화")
+  // into a single D2 "보드" without touching valid single-word titles like "물류 Board 대화".
+  return clean.replace(/(?:\s+(?:board|보드)){2,}(\s+대화)?$/iu, (_, suffix) => ` 보드${suffix || ''}`);
+}
+
 export const BOARD_BIND_TEXT = Object.freeze({
   chipNone: '보드 묶기',
   chipUnknown: '묶인 보드',
@@ -634,7 +642,7 @@ export const BOARD_BIND_TEXT = Object.freeze({
   menuOpenTitle: '이 보드에 묶인 보드 대화를 엽니다. 없으면 새로 만듭니다',
   // A Board whose name already ends in Board/보드 is named once (avoids duplicate "Board Board" / "보드 보드"). New titles only.
   newThreadTitle: title => {
-    const clean = String(title ?? '').trim();
+    const clean = cleanDuplicateBoardThreadTitle(title);
     return /(?:board|보드)$/iu.test(clean) ? `${clean} 대화` : `${clean} 보드 대화`;
   },
   listBoard: title => `보드 · ${title}`,

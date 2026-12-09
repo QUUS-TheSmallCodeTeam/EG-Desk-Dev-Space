@@ -7,6 +7,8 @@ import * as Markdown from '../overlay/resources/EGDeskMarkdown.sys.mjs';
 import * as OntologyMapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import * as AccountContext from '../overlay/resources/EGDeskBrowserAccountContext.sys.mjs';
 import * as Identity from '../overlay/resources/EGDeskBrowserIdentity.sys.mjs';
+import * as BoardThread from '../overlay/resources/EGDeskBoardThread.sys.mjs';
+import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
 
 const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
@@ -260,6 +262,10 @@ test('Chat Markdown renders tables, blockquotes, hr, complex fences, and one-cli
   assert.equal(root.all('h6').length, 1);
   assert.equal(root.all('blockquote').length, 1);
   assert.equal(root.all('hr').length, 1);
+  // Mixed symbols like *-* are NOT thematic breaks (verifier nit)
+  const mixedHrRoot = doc.createElement('div');
+  appendRichText(mixedHrRoot, '*-*\n\n* * *', { role: 'assistant' }, { id: 't1', type: 'dm' });
+  assert.equal(mixedHrRoot.all('hr').length, 1, 'only matching --- / * * * renders <hr>, never *-*');
   assert.equal(root.all('table').length, 1);
   assert.equal(root.all('th').length, 3);
   assert.equal(root.all('td').length, 6);
@@ -662,4 +668,71 @@ test('Proximate clipboard feedback and default Board Switcher focus/outside-hand
   assert.match(closeSwitcher, /if \(restoreFocus && !\(typeof boardSwitcherCalmOn === 'function' && boardSwitcherCalmOn\(\)\)/);
   const toggleSwitcher = extractSection('  function toggleAgendaSwitcher(', '  function markAgendaDirty(');
   assert.match(toggleSwitcher, /if \(panel\.isConnected && panel\._outsideHandler === outsideHandler\) window\.addEventListener\('mousedown', outsideHandler, true\);/);
+});
+
+test('Wave 2: duplicate Board/보드 thread titles collapse cleanly while preserving valid single-word titles', () => {
+  assert.equal(BoardThread.cleanDuplicateBoardThreadTitle('물류 Board Board 대화'), '물류 보드 대화');
+  assert.equal(BoardThread.cleanDuplicateBoardThreadTitle('물류 보드 보드 대화'), '물류 보드 대화');
+  assert.equal(BoardThread.cleanDuplicateBoardThreadTitle('물류 Board 보드 대화'), '물류 보드 대화');
+  assert.equal(BoardThread.cleanDuplicateBoardThreadTitle('물류 Board 대화'), '물류 Board 대화');
+  assert.equal(BoardThread.cleanDuplicateBoardThreadTitle('물류 보드 대화'), '물류 보드 대화');
+  assert.equal(BoardThread.BOARD_BIND_TEXT.newThreadTitle('물류 Board Board'), '물류 보드 대화');
+  assert.equal(BoardThread.BOARD_BIND_TEXT.newThreadTitle('물류 Board'), '물류 Board 대화');
+  assert.equal(BoardThread.BOARD_BIND_TEXT.newThreadTitle('물류'), '물류 보드 대화');
+});
+
+test('Wave 2: 20% zoom landmarks avoid duplicate protected-page label and mid-sentence terminal restore truncation', () => {
+  const { el } = miniDOM();
+  // Terminal restore landmark condenses the long two-sentence terminal-ended reason to concise restorePending
+  const termRestore = SurfaceState.buildCardLandmarkModel({
+    kind: 'restore',
+    isRestore: true,
+    title: '터미널',
+    restoreReason: '이전 터미널 연결은 이어지지 않았습니다. 이전 명령은 다시 실행하지 않습니다.',
+  });
+  assert.equal(termRestore.statusLine, SurfaceState.ZOOM_LANDMARK_TEXT.restorePending);
+  assert.equal(termRestore.statusLine, '다시 연결 필요');
+  // Short custom restore reasons stay intact
+  const customRestore = SurfaceState.buildCardLandmarkModel({
+    kind: 'restore',
+    isRestore: true,
+    title: '파일',
+    restoreReason: '다시 확인한 뒤 열 수 있습니다.',
+  });
+  assert.equal(customRestore.statusLine, '다시 확인한 뒤 열 수 있습니다.');
+
+  // Protected browser landmark without visible host avoids duplicating '보호된 페이지' in body
+  const renderSrc = extractSection('  function zoomLandmarksRenderBody(', '  function zoomLandmarksBuildShell(');
+  const renderBody = runInNewContext(`${renderSrc}\nzoomLandmarksRenderBody;`, {
+    el,
+    deskIcon: name => el('span', { class: `icon-${name}` }),
+  });
+  const hiddenHostModel = SurfaceState.buildCardLandmarkModel({
+    kind: 'browser',
+    sensitive: true,
+    protectedReason: 'auth-card',
+    host: 'accounts.google.com',
+  });
+  assert.equal(hiddenHostModel.title, SurfaceState.ZOOM_LANDMARK_TEXT.sensitiveProtected);
+  const bodyNoDup = renderBody(hiddenHostModel, 'outline');
+  assert.ok(bodyNoDup.matches('[data-testid="landmark-browser-protected"]'));
+  assert.equal(bodyNoDup.querySelector('.egd-landmark-shield-text'), null, 'no duplicate protected label when header already shows it');
+
+  // Protected browser landmark WITH visible host still shows the shield badge in body
+  const visibleHostModel = SurfaceState.buildCardLandmarkModel({
+    kind: 'browser',
+    sensitive: true,
+    protectedReason: 'sensitive-url',
+    host: 'accounts.google.com',
+  });
+  assert.equal(visibleHostModel.title, 'accounts.google.com');
+  const bodyWithBadge = renderBody(visibleHostModel, 'outline');
+  assert.equal(bodyWithBadge.querySelector('.egd-landmark-shield-text')?.textContent, SurfaceState.ZOOM_LANDMARK_TEXT.sensitiveProtected);
+});
+
+test('Wave 2: Memo card supports Enter-to-ask and Cmd/Ctrl+S immediate save with IME guard', () => {
+  const memoSection = extractSection('    const textarea = el(\'textarea\', {', '    const askRow = el(\'div\', { class: \'egd-memo-ask\'');
+  assert.match(memoSection, /\(ev\.metaKey \|\| ev\.ctrlKey\) && ev\.key\?\.toLowerCase\?\.\(\) === 's' && !ev\.isComposing/);
+  assert.match(memoSection, /boardDoneNotice\('메모를 저장했습니다\.'\)/);
+  assert.match(memoSection, /testid: 'memo-ask-question'[\s\S]{0,600}ev\.key !== 'Enter' \|\| ev\.isComposing[\s\S]{0,600}askButton\.click\(\)/);
 });

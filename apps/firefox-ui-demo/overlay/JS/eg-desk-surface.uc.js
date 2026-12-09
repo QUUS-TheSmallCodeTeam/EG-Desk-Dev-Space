@@ -693,11 +693,14 @@
   }
 
   function createCodexThread(type, title, subtitle = '', options = {}) {
+    const displayTitle = type === 'group' && typeof BoardThread !== 'undefined' && typeof BoardThread?.cleanDuplicateBoardThreadTitle === 'function'
+      ? BoardThread.cleanDuplicateBoardThreadTitle(title)
+      : title;
     const participants = Array.isArray(options.participants) && options.participants.length > 0
       ? uniqueNames(options.participants)
       : type === 'group'
         ? [SELF_MEMBER, 'Codex 어시스턴트', '디자인 리뷰어']
-        : [SELF_MEMBER, title];
+        : [SELF_MEMBER, displayTitle];
     const participantRoles = { ...(options.participantRoles || {}) };
     for (const member of participants) {
       if (!participantRoles[member]) {
@@ -717,7 +720,7 @@
     return {
       id: `thread-${type}-${Math.random().toString(36).slice(2, 9)}`,
       type,
-      title,
+      title: displayTitle,
       subtitle: safeSubtitle,
       participants,
       participantRoles,
@@ -16520,7 +16523,7 @@
     const item = line => /^ {0,3}(?:([0-9]{1,9})[.)]|[-+*])[ \t]+(\S.*)$/.exec(line);
     const heading = line => /^ {0,3}(#{1,6})[ \t]+(\S.*)$/.exec(line);
     const fence = line => /^ {0,3}(`{3,}(?![`~])|~{3,}(?![`~]))(.*)$/.exec(line);
-    const hrule = line => /^ {0,3}(?:([-*_])[ \t]*){3,}$/.test(line);
+    const hrule = line => /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(line);
     const quote = line => /^ {0,3}>(?:[ \t]?(.*))?$/.exec(line);
     const splitTableRow = line => {
       const trimmed = line.trim();
@@ -19652,12 +19655,13 @@
     if (layoutMode === 'marker' || layoutMode === 'compact') return null;
     if (model.kind === 'browser') {
       if (model.previewKind === 'protected') {
+        const repeatInHead = Boolean(model.badgeText && model.title === model.badgeText);
         return el('span', { class: 'egd-landmark-body egd-landmark-browser-protected', data: { testid: 'landmark-browser-protected' } },
-          el('span', { class: 'egd-landmark-shield-badge' },
+          repeatInHead ? null : el('span', { class: 'egd-landmark-shield-badge' },
             el('span', { class: 'egd-landmark-shield-icon', 'aria-hidden': 'true' }, deskIcon('lock')),
             el('span', { class: 'egd-landmark-shield-text' }, model.badgeText),
           ),
-          layoutMode === 'rich' ? el('span', { class: 'egd-landmark-shield-bars', 'aria-hidden': 'true' },
+          (layoutMode === 'rich' || repeatInHead) ? el('span', { class: 'egd-landmark-shield-bars', 'aria-hidden': 'true' },
             el('span', { class: 'egd-landmark-bar egd-landmark-bar-long' }),
             el('span', { class: 'egd-landmark-bar egd-landmark-bar-mid' }),
           ) : null,
@@ -32842,8 +32846,12 @@
           DEFAULT_CODEX_AGENT_PROFILE_ID
         ) : null;
         const agentProfile = codexAgentProfile(agentProfileId);
+        const normalizedTitle = thread.type === 'group' && typeof BoardThread !== 'undefined' && typeof BoardThread?.cleanDuplicateBoardThreadTitle === 'function'
+          ? BoardThread.cleanDuplicateBoardThreadTitle(thread.title)
+          : thread.title;
         return {
           ...normalizeChatRequestProjectDraft(thread),
+          title: normalizedTitle,
           participants,
           participantRoles,
           profileEnabled: thread.profileEnabled === true,
@@ -39948,6 +39956,15 @@
         try { stageText(); } catch (error) { boardNotice(error.message); return; }
         if (saveTimer) clearTimeout(saveTimer); saveTimer = setTimeout(saveText, 400);
       },
+      onkeydown: (ev) => {
+        if ((ev.metaKey || ev.ctrlKey) && ev.key?.toLowerCase?.() === 's' && !ev.isComposing && !composingMemoBody && ev.keyCode !== 229) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (saveTimer) { clearTimeout(saveTimer); }
+          saveText();
+          if (typeof boardDoneNotice === 'function') boardDoneNotice('메모를 저장했습니다.');
+        }
+      },
       onblur: () => { if (saveTimer) { clearTimeout(saveTimer); saveText(); } },
     });
     textarea.value = memo.text;
@@ -39977,7 +39994,20 @@
       onchange: () => { delete root._memoAskNotice; renderMemoCard(root); } });
     const question = el('input', { type: 'text', class: 'egd-memo-ask-question', placeholder: '질문 (선택)', 'aria-label': '질문', maxlength: String(MemoState.MEMO_LIMITS.question),
       data: { testid: 'memo-ask-question' },
-      oninput: () => { if (root._memoAskNotice || state.codex?.memoAskTalkUi === true) { delete root._memoAskNotice; renderMemoCard(root); } } });
+      oninput: () => { if (root._memoAskNotice || state.codex?.memoAskTalkUi === true) { delete root._memoAskNotice; renderMemoCard(root); } },
+      onkeydown: (ev) => {
+        if (ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229 || ev.shiftKey) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (askButton.disabled) {
+          if (root.dataset.memoAsking !== 'true') {
+            boardNotice('물어볼 Agent를 골라 주세요.');
+            if (!select.hidden) select.focus();
+          }
+          return;
+        }
+        askButton.click();
+      } });
     const askButton = el('button', { type: 'button', class: 'egd-memo-ask-send', disabled: true, data: { testid: 'memo-ask-send' },
       title: '선택한 Agent의 대화방으로 이 메모와 질문을 보냅니다. 저장만으로는 아무 Agent도 부르지 않습니다.',
       onclick: async (ev) => {

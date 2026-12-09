@@ -1224,6 +1224,7 @@ export const ZOOM_LANDMARK_TEXT = Object.freeze({
   emptyMemo: '빈 메모',
   emptyTerminal: '대기 중',
   restorePending: '다시 연결 필요',
+  terminalEndedPrefix: '이전 터미널 연결은 이어지지',
 });
 
 const LANDMARK_KIND_KEYS = Object.freeze({
@@ -1670,7 +1671,11 @@ export function buildCardLandmarkModel({
   }
 
   if (resolvedKind === 'restore') {
-    const reason = landmarkTrimLine(restoreReason, 84) || ZOOM_LANDMARK_TEXT.restorePending;
+    const rawReason = String(restoreReason || '').trim();
+    const compactTerminal = rawReason.includes(ZOOM_LANDMARK_TEXT.terminalEndedPrefix)
+      ? ZOOM_LANDMARK_TEXT.restorePending
+      : rawReason;
+    const reason = landmarkTrimLine(compactTerminal, 84) || ZOOM_LANDMARK_TEXT.restorePending;
     return {
       kind: 'restore',
       kindLabel,
