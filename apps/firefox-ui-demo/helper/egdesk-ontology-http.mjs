@@ -422,11 +422,13 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
     await handleMembrainRoute(req, url, membrain, send)
   } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/log/revert' && !url.search) {
     // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG): the window's revert of the newest MemBrain log entry. Absent flag: this path is an unknown route.
-    try {
-      const body = await readJsonBody(req, { maxBytes: 4 * 1024 })
-      const activeStore = typeof store === 'function' ? await store() : store
-      send(200, windowLogRevert({ store: activeStore, changeId: body?.changeId }))
-    } catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
+    let body
+    try { body = await readJsonBody(req, { maxBytes: 4 * 1024 }) }
+    catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }); return true }
+    let activeStore
+    try { activeStore = typeof store === 'function' ? await store() : store }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
+    send(200, windowLogRevert({ store: activeStore, changeId: body?.changeId }))
   } else if (windowLogOn(lint) && req.method === 'GET' && url.pathname === '/ontology/lint' && !url.search) {
     // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT): read-only structure findings of the store's current graph. Absent flag: this path is an unknown route.
     try {

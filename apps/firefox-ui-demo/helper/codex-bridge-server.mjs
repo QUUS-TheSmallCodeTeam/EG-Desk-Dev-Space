@@ -2080,6 +2080,7 @@ async function shutdown() {
   if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
   try { screenRecording.closing() } catch {} // a running recording is told to stop and finish its file
   boardAgentAsk.close()
+  try { terminalRegistry.requestStopAll() } catch {}
   acceptingFileRoots = false
   pendingFileRoots.clear()
   try { detachContextServices() }

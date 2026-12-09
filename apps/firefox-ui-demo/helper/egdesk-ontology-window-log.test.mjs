@@ -153,3 +153,46 @@ test('room name of a Board member run falls back to the bound Board name before 
   assert.equal(windowLogRunRoomName({ run, titleOf: () => null, boardTitleOf: () => { throw new Error('x') } }), 'Claude')
   assert.equal(windowLogRunRoomName({ run, titleOf: () => null }), 'Claude')
 })
+
+test('windowLogRevert and POST /ontology/log/revert distinguish unavailable store from invalid request', async () => {
+  assert.deepEqual(windowLogRevert({ store: null, changeId: 'chg-valid' }), { status: 'refused', reason: 'store_unavailable' })
+  assert.deepEqual(windowLogRevert({ store: null, changeId: '' }), { status: 'refused', reason: 'bad_request' })
+
+  const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) }
+  const postRevert = async (storeOpt, bodyText = '{"changeId":"chg-1"}') => {
+    let reply = null
+    const req = {
+      method: 'POST',
+      url: '/ontology/log/revert',
+      headers: {
+        host: '127.0.0.1:39218',
+        origin: 'chrome://browser',
+        'content-type': 'application/json',
+        'x-egdesk-ontology-profile': binding.profileId,
+        'x-egdesk-ontology-token': binding.token,
+      },
+      socket: { remoteAddress: '127.0.0.1' },
+      async *[Symbol.asyncIterator]() { yield Buffer.from(bodyText) },
+    }
+    await handleOntologyHttp(req, new URL('http://127.0.0.1:39218/ontology/log/revert'), {
+      binding,
+      store: storeOpt,
+      runtime: { ok: true },
+      windowLog: () => true,
+      send: (status, data) => { reply = { status, data } },
+    })
+    return reply
+  }
+
+  const throwingStore = await postRevert(() => { throw new Error('sqlite busy') })
+  assert.equal(throwingStore.status, 503)
+  assert.equal(throwingStore.data.code, 'ONTOLOGY_STORE_UNAVAILABLE')
+
+  const nullStore = await postRevert(() => null)
+  assert.equal(nullStore.status, 200)
+  assert.deepEqual(nullStore.data, { status: 'refused', reason: 'store_unavailable' })
+
+  const badJson = await postRevert(() => null, '{not-json')
+  assert.equal(badJson.status, 400)
+  assert.equal(badJson.data.code, 'ONTOLOGY_REQUEST_INVALID')
+})

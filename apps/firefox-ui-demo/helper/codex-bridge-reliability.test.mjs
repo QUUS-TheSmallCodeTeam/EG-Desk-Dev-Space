@@ -129,10 +129,12 @@ test('Desk, Portable, and Terminal HTTP handlers survive non-object throws witho
   assert.equal(termRes.body.code, 'TERMINAL_OPERATION_FAILED')
 })
 
-test('codex-bridge-server wires guardBridgeRoute and guards /health ontologyHealth and /engines/claude/refresh', async () => {
+test('codex-bridge-server wires guardBridgeRoute, terminal shutdown stop, and guards /health ontologyHealth and /engines/claude/refresh', async () => {
   const src = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(src, /await guardBridgeRoute\(res, \(\) => dispatchBridgeRoute\(req, res, url\),/)
   assert.match(src, /async function dispatchBridgeRoute\(req, res, url\) \{/)
   assert.match(src, /let ontology = \{ profileId: ontologyBinding\?\.profileId \?\? null, ready: false, sqlite: sqliteRuntime \}/)
   assert.match(src, /code: 'CLAUDE_REFRESH_FAILED'/)
+  const shutdownBody = src.slice(src.indexOf('async function shutdown() {'), src.indexOf('process.on(\'SIGINT\', shutdown)'))
+  assert.match(shutdownBody, /terminalRegistry\.requestStopAll\(\)/, 'shutdown stops active terminals before async dispose/exit')
 })

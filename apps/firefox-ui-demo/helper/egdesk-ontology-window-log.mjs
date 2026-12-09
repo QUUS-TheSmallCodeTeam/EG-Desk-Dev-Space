@@ -38,7 +38,8 @@ const isPlaceObservation = item => item?.kind === 'place_topics' || item?.kind =
 
 /** Reverts one change from the window. Background place observation logs (`place_topics`, `place_sync`) have their own newest slot so they do not block reverting the newest user/MemBrain record; the store's own rule (rows changed since -> refused) still applies. -> { status: 'reverted', ... } | { status: 'refused', reason } */
 export function windowLogRevert({ store, changeId, now = Date.now } = {}) {
-  if (!store || typeof changeId !== 'string' || !changeId || changeId.length > 80) return { status: 'refused', reason: 'bad_request' }
+  if (typeof changeId !== 'string' || !changeId || changeId.length > 80) return { status: 'refused', reason: 'bad_request' }
+  if (!store) return { status: 'refused', reason: 'store_unavailable' }
   let log
   try { log = store.changeLog() } catch { return { status: 'refused', reason: 'store_unavailable' } }
   const known = log.find(item => item?.changeId === changeId)

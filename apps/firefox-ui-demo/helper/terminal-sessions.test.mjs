@@ -312,3 +312,22 @@ test('c35: a pipe session is held across a window restart like a PTY one and can
   assert.equal(registry.attachLocal('pipe', 'desk-a', 'view-2', instance).status !== undefined, true)
   assert.notEqual(registry.attachLocal('pipe', 'desk-a', 'view-3', instance).code, 'ORIGINAL_UNAVAILABLE')
 })
+
+test('requestStopAll cancels pending detached timers before issuing kills', () => {
+  const cancelled = []
+  let nextTimer = 1
+  const registry = new TerminalSessionRegistry({
+    now: () => 1000,
+    detachedTtlMs: 60_000,
+    schedule: () => nextTimer++,
+    cancel: handle => cancelled.push(handle),
+  })
+  const proc = register(registry, new PtyProcess(), 'held-1')
+  registry.ownLocal('held-1', 'desk-a', 'view-1')
+  assert.equal(registry.detachLocal('held-1', 'desk-a', 'view-1', registry.bridgeInstance).status, 'HELD')
+  cancelled.length = 0
+  registry.requestStopAll()
+  assert.deepEqual(cancelled, [1])
+  assert.equal(proc.killCalls, 1)
+  assert.equal(registry.active.get('held-1').local.timer, null)
+})

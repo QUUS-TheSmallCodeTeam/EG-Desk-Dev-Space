@@ -354,7 +354,14 @@ export class TerminalSessionRegistry {
   }
 
   requestStopAll() {
-    for (const id of [...this.active.keys()]) this.kill(id)
+    for (const id of [...this.active.keys()]) {
+      const entry = this.active.get(id)
+      if (entry?.local?.timer != null) {
+        this.cancel(entry.local.timer)
+        entry.local.timer = null
+      }
+      this.kill(id)
+    }
   }
 }
 
