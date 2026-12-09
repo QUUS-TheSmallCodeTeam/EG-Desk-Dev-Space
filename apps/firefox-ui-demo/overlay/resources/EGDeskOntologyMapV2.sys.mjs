@@ -3555,6 +3555,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   forbidDone: '기억에서 지웠습니다.',
   forbidFailed: '지우지 못했습니다. 다시 시도해 주세요.',
   revertDone: '최근 변경을 되돌렸습니다.',
+  bannerUndo: '방금 작업 되돌리기',
+  bannerUndoing: '되돌리는 중…',
   conflictPeersHeading: '충돌하는 기록',
   conflictCandidateBadge: (idx, total) => `충돌 후보 ${idx}/${total}`,
   olderVersionsHeading: '이전 값 기록',

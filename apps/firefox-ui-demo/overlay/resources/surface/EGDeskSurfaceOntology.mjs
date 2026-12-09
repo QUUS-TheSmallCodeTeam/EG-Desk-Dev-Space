@@ -1492,7 +1492,7 @@ export function createOntologyZone(deps) {
           v2.humanSelectedKey = nextKey || null;
           v2.jumpMissingKey = null;
           v2.forbidConfirmKey = null;
-          v2.bannerNote = null;
+          if (nextKey) v2.bannerNote = null;
           if (v2.actionNote && v2.actionNote.key !== nextKey) v2.actionNote = null;
           if (worldLoopOn) worldLoopClearHighlight(stage, v2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           if (prevKey && humanButtonsByKey.has(prevKey)) {
@@ -1840,19 +1840,52 @@ export function createOntologyZone(deps) {
 
         const mainChildren = [];
         if (v2.bannerNote?.text) {
-          mainChildren.push(el('div', {
-            class: 'egd-ontology-human-banner-status',
-            role: 'status',
-            data: { testid: 'ontology-human-banner-status', tone: v2.bannerNote.tone || 'ok' },
-          },
-          el('span', {}, v2.bannerNote.text),
-          el('button', {
+          const bannerChangeId = v2.bannerNote.changeId || null;
+          const bannerCanUndo = Boolean(
+            bannerChangeId
+            && graph?.windowLog === true
+            && recentChanges.some((row) => row.changeId === bannerChangeId && row.canRevert === true),
+          );
+          const bannerUndoing = Boolean(bannerCanUndo && localState.logBusy === bannerChangeId);
+          const bannerActions = [];
+          if (bannerCanUndo && agencyCopy?.bannerUndo) {
+            bannerActions.push(el('button', {
+              type: 'button',
+              class: 'egd-ontology-human-banner-undo',
+              data: { testid: 'ontology-human-banner-undo', changeId: bannerChangeId },
+              ...(bannerUndoing ? { disabled: true } : {}),
+              onclick: (ev) => {
+                ev?.stopPropagation?.();
+                void revertWindowLogEntry(stage, localState, bannerChangeId, humanRerender);
+              },
+            }, bannerUndoing ? (agencyCopy.bannerUndoing || H.revertingChange) : agencyCopy.bannerUndo));
+          }
+          bannerActions.push(el('button', {
             type: 'button',
             class: 'egd-ontology-human-prov-close',
             'aria-label': H.closeProvenance,
+            data: { testid: 'ontology-human-banner-close' },
             onclick: (ev) => { ev?.stopPropagation?.(); v2.bannerNote = null; humanRerender(); },
-          }, '\u00D7'),
+          }, '\u00D7'));
+          mainChildren.push(el('div', {
+            class: 'egd-ontology-human-banner egd-ontology-human-banner-status',
+            role: 'status',
+            data: {
+              testid: 'ontology-human-banner-status',
+              tone: v2.bannerNote.tone || 'ok',
+              ...(bannerCanUndo ? { reversible: 'true' } : {}),
+            },
+          },
+          el('span', { class: 'egd-ontology-human-banner-text' }, v2.bannerNote.text),
+          el('div', { class: 'egd-ontology-human-banner-actions' }, ...bannerActions),
           ));
+          if (bannerChangeId && localState.logNote?.changeId === bannerChangeId) {
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-action-status',
+              role: 'status',
+              data: { testid: 'ontology-human-banner-error', tone: 'error' },
+            }, localState.logNote.text));
+          }
         }
         const availSlices = Array.isArray(hvm.focusedTopic?.availableSlices) ? hvm.focusedTopic.availableSlices : [];
         const activeSlice = v2.humanSliceFilter || 'all';
@@ -5041,18 +5074,24 @@ export function createOntologyZone(deps) {
     v2.actionNote = null;
     rerender();
     let ok = false;
+    let resolvedChangeId = null;
     try {
       const res = await postOntologyAction('conflict/resolve', {
         keepFactId,
         ...(Array.isArray(peerIds) && peerIds.length ? { supersedeFactIds: peerIds } : {}),
       });
-      if (res.ok && (res.result?.status === 'resolved' || res.result?.status === 'noop')) ok = true;
+      if (res.ok && (res.result?.status === 'resolved' || res.result?.status === 'noop')) {
+        ok = true;
+        if (res.result?.status === 'resolved' && typeof res.result?.changeId === 'string' && res.result.changeId) {
+          resolvedChangeId = res.result.changeId;
+        }
+      }
     } catch { ok = false; }
     v2.actionBusyKey = null;
     if (ok) {
       const msg = mode === 'restore' ? (A?.restoredOldValue || A?.resolvedConflict) : A?.resolvedConflict;
       v2.actionNote = msg ? { key: keepFactId, text: msg, tone: 'ok' } : null;
-      v2.bannerNote = msg ? { text: msg, tone: 'ok' } : null;
+      v2.bannerNote = msg ? { text: msg, tone: 'ok', ...(resolvedChangeId ? { changeId: resolvedChangeId } : {}) } : null;
       v2.pendingHumanFocus = { kind: 'item', itemKey: `fact:${keepFactId}` };
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
       return;
@@ -5314,7 +5353,8 @@ export function createOntologyZone(deps) {
           v2.worldLoopHighlightedKeys = new Set([savedKey]);
         }
         const doneText = isEdit ? (A.editDone || A.quickAddDone) : A.quickAddDone;
-        v2.bannerNote = doneText ? { text: doneText, tone: 'ok' } : null;
+        const doneChangeId = typeof resData.changeId === 'string' && resData.changeId ? resData.changeId : null;
+        v2.bannerNote = doneText ? { text: doneText, tone: 'ok', ...(doneChangeId ? { changeId: doneChangeId } : {}) } : null;
         v2.pendingHumanFocus = savedKey ? { kind: 'item', itemKey: savedKey } : { kind: 'topic', subjectId: resData.subjectId };
         try { await stage._ontologyReloadLog?.(); } catch { rerender?.(); }
         return;
@@ -5391,15 +5431,23 @@ export function createOntologyZone(deps) {
     v2.actionNote = null;
     rerender();
     let repairedCount = -1;
+    let repairedChangeId = null;
     try {
       const res = await postOntologyAction('lint/repair', {});
       if (res.ok && (res.result?.status === 'repaired' || res.result?.status === 'clean')) {
         repairedCount = Number(res.result?.repairedCount) || 0;
+        if (res.result?.status === 'repaired' && typeof res.result?.changeId === 'string' && res.result.changeId) {
+          repairedChangeId = res.result.changeId;
+        }
       }
     } catch { repairedCount = -1; }
     v2.actionBusyKey = null;
     if (repairedCount >= 0) {
-      v2.actionNote = { key: 'lint', text: repairedCount > 0 ? T.lintRepaired(repairedCount) : T.lintClean, tone: 'ok' };
+      const lintMsg = repairedCount > 0 ? T.lintRepaired(repairedCount) : T.lintClean;
+      v2.actionNote = { key: 'lint', text: lintMsg, tone: 'ok' };
+      if (repairedCount > 0) {
+        v2.bannerNote = { text: lintMsg, tone: 'ok', ...(repairedChangeId ? { changeId: repairedChangeId } : {}) };
+      }
       v2.pendingDebugFocus = { kind: 'lint-done' };
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
       return;

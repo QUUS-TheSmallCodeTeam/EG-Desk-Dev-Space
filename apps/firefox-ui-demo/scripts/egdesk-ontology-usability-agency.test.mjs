@@ -3255,6 +3255,189 @@ test('Phase 19: splitTextBySearchQuery & Human Map UI render XSS-safe <mark clas
   assert.equal(/innerHTML/.test(surfaceSrc), false, 'EGDeskSurfaceOntology.mjs must contain zero innerHTML');
 });
 
+// ---- 24. Phase 20: Instant Inline [방금 작업 되돌리기] Undo CTA inside .egd-ontology-human-banner ----
+
+test('Phase 20 E2E: .egd-ontology-human-banner surfaces instant [방금 작업 되돌리기] for conflict/add/edit/lint and omits it for non-reversible forbid', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onto-p20-banner-undo-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seed = JSON.parse(JSON.stringify(SEED));
+  // Add a conflicting pair + a mechanical self_relation lint finding
+  seed.nodes.push(
+    { id: 'p20-subj', label: '배포 일정', type: 'world_subject', layer: 'virtual', summary: '배포 일정' },
+    { id: 'p20-f1', label: '배포 일정', type: 'fact', layer: 'virtual', about: 'p20-subj', subjectId: 'p20-subj', timeSlice: 'present', value: '화요일 오전 10시 배포', summary: '화요일 오전 10시 배포' },
+    { id: 'p20-f2', label: '배포 일정', type: 'fact', layer: 'virtual', about: 'p20-subj', subjectId: 'p20-subj', timeSlice: 'present', value: '수요일 오후 3시 배포', summary: '수요일 오후 3시 배포' },
+  );
+  seed.edges.push(
+    { id: 'p20-f1:about:p20-subj', source: 'p20-f1', target: 'p20-subj', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'p20-f2:about:p20-subj', source: 'p20-f2', target: 'p20-subj', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'p20-f1:contradicts:p20-f2', source: 'p20-f1', target: 'p20-f2', relation: 'contradicts', declaredBy: null, kind: 'contradicts' },
+    { id: 'p20-self-lint', source: 'p20-subj', target: 'p20-subj', relation: 'refers_to', declaredBy: null, kind: 'reference' },
+  );
+  if (seed.nodeCount !== undefined) seed.nodeCount = seed.nodes.length;
+  if (seed.edgeCount !== undefined) seed.edgeCount = seed.edges.length;
+  store.importGraph(seed);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const posted = [];
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST') {
+      const payload = JSON.parse(opts.body || '{}');
+      posted.push({ url: s, payload });
+      if (s.endsWith('/conflict/resolve')) return okRes(store.resolveFactConflict(payload));
+      if (s.endsWith('/fact/record')) return okRes(store.recordPersonFact(payload));
+      if (s.endsWith('/fact/edit')) return okRes(store.editPersonFact(payload));
+      if (s.endsWith('/fact/forbid')) return okRes({ status: 'forbidden', ...store.applyMemoryForbid(payload) });
+      if (s.endsWith('/lint/repair')) return okRes(store.repairLintFindings(payload));
+      if (s.endsWith('/log/revert')) return okRes(windowLogRevert({ store, changeId: payload.changeId }));
+    }
+    const g = store.readGraph();
+    return okRes({ ...g, mapV2: true, windowLog: true, worldLoop: true, lint: lintOntologyGraph(g).findings });
+  };
+  const docEl = new Element('html');
+  const docBody = new Element('body');
+  docEl.appendChild(docBody);
+  const fakeDoc = {
+    activeElement: null,
+    documentElement: docEl,
+    body: docBody,
+    addEventListener() {},
+    removeEventListener() {},
+    getElementById(id) { return docEl.find((n) => n.attrs?.id === id)[0] || null; },
+    querySelector(sel) { return sel.startsWith('#') ? this.getElementById(sel.slice(1)) : null; },
+  };
+  globalThis.document = fakeDoc;
+
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled();
+  await settled();
+
+  // 1. Conflict confirm -> instant banner [방금 작업 되돌리기] -> 1-click undo restores conflict byte-for-byte
+  const beforeConflictNodes = JSON.stringify(store.readGraph().nodes);
+  const f1Entry = byTest(body, 'ontology-human-entry').find((e) => e.dataset.factId === 'p20-f1');
+  assert.ok(f1Entry);
+  click(f1Entry);
+  click(byTest(body, 'ontology-loop-resolve-keep')[0]);
+  await settled();
+  await settled();
+  let banner = byTest(body, 'ontology-human-banner-status')[0];
+  assert.ok(banner && banner.classList.contains('egd-ontology-human-banner'));
+  assert.equal(banner.dataset.reversible, 'true');
+  let bannerUndo = byTest(banner, 'ontology-human-banner-undo')[0];
+  assert.ok(bannerUndo, 'inline banner undo button must appear after conflict confirm');
+  assert.equal(bannerUndo.textContent, '방금 작업 되돌리기');
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge').length, 0);
+
+  click(bannerUndo);
+  await settled();
+  await settled();
+  assert.equal(JSON.stringify(store.readGraph().nodes), beforeConflictNodes, 'banner undo restores conflict nodes byte-for-byte');
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge').length, 1, 'conflict badge restored after 1-click banner undo');
+  banner = byTest(body, 'ontology-human-banner-status')[0];
+  assert.match(banner.textContent, /되돌렸습니다/);
+  assert.equal(byTest(banner, 'ontology-human-banner-undo').length, 0, 'banner undo hidden after undo completes');
+
+  // 2. Quick-Add -> instant banner [방금 작업 되돌리기] -> 1-click undo removes added fact
+  const beforeAddNodes = JSON.stringify(store.readGraph().nodes);
+  click(byTest(body, 'ontology-human-quick-add')[0]);
+  let modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  assert.ok(modal);
+  inputText(byTest(modal, 'ontology-quick-add-fact')[0], '금요일 오후 코드 프리징');
+  click(byTest(modal, 'ontology-quick-add-submit')[0]);
+  await settled();
+  await settled();
+  banner = byTest(body, 'ontology-human-banner-status')[0];
+  bannerUndo = byTest(banner, 'ontology-human-banner-undo')[0];
+  assert.ok(bannerUndo, 'inline banner undo button must appear after quick-add');
+  click(bannerUndo);
+  await settled();
+  await settled();
+  assert.equal(JSON.stringify(store.readGraph().nodes), beforeAddNodes, 'banner undo reverts quick-add cleanly');
+
+  // 3. Direct Edit -> instant banner [방금 작업 되돌리기] -> 1-click undo restores original fact
+  const beforeEditNodes = JSON.stringify(store.readGraph().nodes);
+  click(byTest(body, 'ontology-human-entry').find((e) => e.dataset.factId === 'p20-f2'));
+  click(byTest(body, 'ontology-loop-edit-fact')[0]);
+  modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  assert.ok(modal);
+  inputText(byTest(modal, 'ontology-quick-add-fact')[0], '목요일 오후 4시 배포');
+  click(byTest(modal, 'ontology-quick-add-submit')[0]);
+  await settled();
+  await settled();
+  banner = byTest(body, 'ontology-human-banner-status')[0];
+  bannerUndo = byTest(banner, 'ontology-human-banner-undo')[0];
+  assert.ok(bannerUndo, 'inline banner undo button must appear after direct edit');
+  click(bannerUndo);
+  await settled();
+  await settled();
+  assert.equal(JSON.stringify(store.readGraph().nodes), beforeEditNodes, 'banner undo reverts direct edit cleanly');
+
+  // 4. Lint repair in Map V2 -> back to Human Map -> instant banner [방금 작업 되돌리기] -> 1-click undo restores lint edge
+  click(byTest(body, 'ontology-human-more')[0]);
+  click(byTest(body, 'ontology-human-debug-toggle')[0]);
+  const repairBtn = byTest(body, 'ontology-map-v2-lint-repair')[0];
+  assert.ok(repairBtn);
+  click(repairBtn);
+  await settled();
+  await settled();
+  assert.equal(lintOntologyGraph(store.readGraph()).findings.some((f) => f.kind === 'self_relation'), false);
+  click(byTest(body, 'ontology-human-debug-toggle')[0]);
+  banner = byTest(body, 'ontology-human-banner-status')[0];
+  bannerUndo = byTest(banner, 'ontology-human-banner-undo')[0];
+  assert.ok(bannerUndo, 'inline banner undo button must appear after returning from lint repair');
+  click(bannerUndo);
+  await settled();
+  await settled();
+  assert.equal(lintOntologyGraph(store.readGraph()).findings.some((f) => f.kind === 'self_relation'), true, 'banner undo restores repaired lint edge');
+
+  // 5. Non-reversible P4/P15 forbid -> banner shows confirmation with ZERO undo button
+  click(byTest(body, 'ontology-human-entry').find((e) => e.dataset.factId === 'p20-f2'));
+  click(byTest(body, 'ontology-loop-forbid-direct')[0]);
+  click(byTest(body, 'ontology-loop-forbid-direct-confirm')[0]);
+  await settled();
+  await settled();
+  banner = byTest(body, 'ontology-human-banner-status')[0];
+  assert.match(banner.textContent, /기억에서 지웠습니다/);
+  assert.equal(byTest(banner, 'ontology-human-banner-undo').length, 0, 'non-reversible P4/P15 forbid must never show undo button');
+
+  // 6. Contract invariants: zero inline forms & exact 18 keys on ONTOLOGY_WORLD_LOOP_COPY
+  assert.equal(body.find((n) => ['form', 'textarea', 'select'].includes(n.tag)).length, 0);
+  assert.equal(Object.keys(MapV2.ONTOLOGY_WORLD_LOOP_COPY).length, 18);
+});
+
 
 
 
