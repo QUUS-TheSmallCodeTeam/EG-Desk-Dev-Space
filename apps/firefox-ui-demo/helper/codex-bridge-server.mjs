@@ -1583,10 +1583,13 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   readBody: readJsonBody,
   broadcast: event => broadcast(event),
   clientCount: () => clients.size,
-  getCanvasContext: () => extractVisualBriefCanvasContext({
-    screenSnapshot: screenSnapshotStore.get(),
-    deskCurrent: deskStore ? deskStore.current() : null,
-  }),
+  getCanvasContext: () => {
+    let screenSnapshot = null
+    let deskCurrent = null
+    try { screenSnapshot = screenSnapshotStore.get() } catch {}
+    try { deskCurrent = deskStore ? deskStore.current() : null } catch {}
+    return extractVisualBriefCanvasContext({ screenSnapshot, deskCurrent })
+  },
 })
 
 const bridgeServer = createServer(async (req, res) => {
@@ -1683,7 +1686,8 @@ async function dispatchBridgeRoute(req, res, url) {
       const { profileId, ready, sqlite } = await ontologyHealth({ binding: ontologyBinding, store: ontologyStore, runtime: sqliteRuntime })
       ontology = { profileId, ready, sqlite }
     } catch {}
-    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology })
+    const visualBriefEnabled = isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF)
+    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null })
     return
   }
 
