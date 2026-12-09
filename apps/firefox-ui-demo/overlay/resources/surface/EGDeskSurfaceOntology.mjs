@@ -2067,7 +2067,58 @@ export function createOntologyZone(deps) {
               ),
             );
           });
-          mainChildren.push(el('div', { class: 'egd-ontology-human-timeline', data: { testid: 'ontology-human-timeline' } }, ...sliceNodes));
+          const isTopicFiltered = v2.humanFilter === 'conflicts' || v2.humanHideSuperseded === true || (v2.humanSliceFilter && v2.humanSliceFilter !== 'all');
+          if (hvm.focusedTopic.isEmpty === true && isTopicFiltered) {
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-empty egd-ontology-human-search-empty',
+              data: { testid: 'ontology-human-topic-filter-empty' },
+            },
+            el('span', { class: 'egd-ontology-human-empty-msg' }, H.filterEmpty),
+            el('button', {
+              type: 'button',
+              class: 'egd-ontology-human-search-clear',
+              data: { testid: 'ontology-human-filter-clear' },
+              onclick: (ev) => {
+                ev?.stopPropagation?.();
+                v2.humanFilter = 'all';
+                v2.humanSliceFilter = 'all';
+                v2.humanHideSuperseded = false;
+                humanRerender();
+              },
+            }, H.clearFilter),
+            ));
+          } else if (hvm.focusedTopic.isEmpty === true) {
+            const topicEmptyMsg = typeof A?.emptyTopicMsg === 'function' ? A.emptyTopicMsg(hvm.focusedTopic.label) : H.emptySlice;
+            const topicAddBtn = graph?.windowLog === true && A?.emptyTopicAddCta
+              ? el('button', {
+                type: 'button',
+                class: 'egd-ontology-human-empty-cta',
+                title: A.quickAddBtnHint || '',
+                data: { testid: 'ontology-human-topic-empty-add', subjectId: hvm.focusedTopic.id },
+                onclick: (ev) => {
+                  ev?.stopPropagation?.();
+                  v2.humanMoreOpen = false;
+                  openQuickAddModal({
+                    stage,
+                    localState,
+                    hvm,
+                    mapV2,
+                    opener: ev?.currentTarget || topicAddBtn,
+                    rerender: humanRerender,
+                  });
+                },
+              }, A.emptyTopicAddCta)
+              : null;
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-empty egd-ontology-human-topic-empty',
+              data: { testid: 'ontology-human-topic-empty', ...(topicAddBtn ? { emptyOnboarding: 'true' } : {}) },
+            },
+            el('span', { class: 'egd-ontology-human-empty-msg' }, topicEmptyMsg),
+            ...(topicAddBtn ? [topicAddBtn] : []),
+            ));
+          } else {
+            mainChildren.push(el('div', { class: 'egd-ontology-human-timeline', data: { testid: 'ontology-human-timeline' } }, ...sliceNodes));
+          }
           if (hvm.focusedTopic.extras.length) {
             mainChildren.push(el('section', { class: 'egd-ontology-human-extras', data: { testid: 'ontology-human-extras' } },
               el('div', { class: 'egd-ontology-human-extras-label' }, H.extrasHeading),
@@ -2455,12 +2506,39 @@ export function createOntologyZone(deps) {
         }
       }
     };
+    const clipMapV2Label = (value, max = 96) => {
+      const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+      if (!clean || clean.length <= max) return clean;
+      return `${clean.slice(0, max - 1)}\u2026`;
+    };
+    const conflictCountOfMapV2Subject = (subj) => (
+      Array.isArray(subj?.facts)
+        ? subj.facts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0).length
+        : 0
+    );
+    let totalMapV2Conflicts = 0;
+    let firstMapV2Conflict = null;
+    for (const subj of vm.subjects) {
+      const cFacts = Array.isArray(subj?.facts) ? subj.facts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0) : [];
+      totalMapV2Conflicts += cFacts.length;
+      if (!firstMapV2Conflict && cFacts.length > 0) {
+        firstMapV2Conflict = { subjectId: subj.id, itemKey: cFacts[0].itemKey };
+      }
+    }
     const isSelected = (itemKey) => v2.selectedKey === itemKey;
     const itemBtn = (cls, testid, itemKey, data, ...children) => {
+      const titleAttr = data && data._title ? String(data._title) : '';
+      const restData = {};
+      if (data && typeof data === 'object') {
+        for (const [k, v] of Object.entries(data)) {
+          if (k !== '_title') restData[k] = v;
+        }
+      }
       const btn = el('button', {
         type: 'button',
         class: `${cls}${isSelected(itemKey) ? ' egd-ontology-mapv2-selected' : ''}`,
-        data: { testid, itemKey, ...data },
+        ...(titleAttr ? { title: titleAttr } : {}),
+        data: { testid, itemKey, ...restData },
         'aria-pressed': isSelected(itemKey) ? 'true' : 'false',
         onclick: (ev) => selectItem(itemKey, ev),
       }, ...children);
@@ -2507,6 +2585,33 @@ export function createOntologyZone(deps) {
         },
       }, T.counts.logs(vm.counts.filteredLogs, vm.counts.totalLogs)),
       mapV2RefreshBtn,
+      ...(T.fitView ? [el('button', {
+        type: 'button',
+        class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn egd-ontology-mapv2-fit-btn',
+        data: { testid: 'ontology-map-v2-fit-view' },
+        onclick: (ev) => {
+          ev?.stopPropagation?.();
+          if (card) recordLinks?.fitCardToViewport?.(card);
+          if (v2.actionNote?.key === 'lint') v2.actionNote = null;
+          v2.resetWorldScroll = true;
+          v2.resetAllScroll = true;
+          rerender();
+        },
+      }, T.fitView)] : []),
+      ...(totalMapV2Conflicts > 0 && typeof T.conflictCount === 'function' ? [el('button', {
+        type: 'button',
+        class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn egd-ontology-mapv2-conflict-pill',
+        data: { testid: 'ontology-map-v2-count-conflicts', count: String(totalMapV2Conflicts) },
+        onclick: (ev) => {
+          ev?.stopPropagation?.();
+          if (firstMapV2Conflict) {
+            v2.subjectId = firstMapV2Conflict.subjectId;
+            v2.selectedKey = firstMapV2Conflict.itemKey;
+            v2.resetWorldScroll = true;
+            rerender();
+          }
+        },
+      }, T.conflictCount(totalMapV2Conflicts))] : []),
       ...((v2.roomId !== 'all' || v2.subjectId || v2.searchQuery) && T.resetView ? [el('button', {
         type: 'button',
         class: 'egd-ontology-mapv2-pill egd-ontology-mapv2-pill-btn',
@@ -2598,10 +2703,12 @@ export function createOntologyZone(deps) {
         onclick: (ev) => { ev?.stopPropagation?.(); v2.subjectId = null; v2.resetWorldScroll = true; rerender(); },
       }, `${T.allSubjects} (${vm.subjects.length})`),
       ...vm.subjects.map((subj) => {
+        const subjConflicts = conflictCountOfMapV2Subject(subj);
         const subjBtn = el('button', {
           type: 'button',
-          class: `egd-ontology-mapv2-subj-btn${vm.selectedSubjectId === subj.id ? ' egd-ontology-mapv2-active' : ''}${isSelected(subj.itemKey) ? ' egd-ontology-mapv2-selected' : ''}`,
-          data: { testid: 'ontology-map-v2-subject-item', subjectId: subj.id, itemKey: subj.itemKey },
+          class: `egd-ontology-mapv2-subj-btn${vm.selectedSubjectId === subj.id ? ' egd-ontology-mapv2-active' : ''}${isSelected(subj.itemKey) ? ' egd-ontology-mapv2-selected' : ''}${subjConflicts > 0 ? ' egd-ontology-mapv2-has-conflict' : ''}`,
+          title: subj.label,
+          data: { testid: 'ontology-map-v2-subject-item', subjectId: subj.id, itemKey: subj.itemKey, ...(subjConflicts > 0 ? { conflictCount: String(subjConflicts) } : {}) },
           'aria-pressed': vm.selectedSubjectId === subj.id ? 'true' : 'false',
           onclick: (ev) => {
             ev?.stopPropagation?.();
@@ -2611,8 +2718,11 @@ export function createOntologyZone(deps) {
             rerender();
           },
         },
-          el('span', { class: 'egd-ontology-mapv2-subj-name' }, subj.label),
+          el('span', { class: 'egd-ontology-mapv2-subj-name' }, clipMapV2Label(subj.label, 48)),
           el('span', { class: 'egd-ontology-mapv2-subj-meta' }, `${subj.kindLabel} · ${subj.layerLabel}`),
+          ...(subjConflicts > 0 && typeof T.conflictCount === 'function'
+            ? [el('span', { class: 'egd-ontology-mapv2-mini-badge egd-ontology-mapv2-conflict-badge', data: { testid: 'ontology-map-v2-subj-conflict-badge' } }, T.conflictCount(subjConflicts))]
+            : []),
         );
         registerButton(subj.itemKey, subjBtn, true);
         return subjBtn;
@@ -2627,8 +2737,8 @@ export function createOntologyZone(deps) {
         if (!list.length) continue;
         blocks.push(el('div', { class: `egd-ontology-mapv2-part-group egd-ontology-mapv2-layer-${layer}`, data: { testid: `${testPrefix}-${layer}`, layer } },
           el('span', { class: 'egd-ontology-mapv2-layer-tag' }, T.layers[layer]),
-          ...list.map((part) => itemBtn('egd-ontology-mapv2-part-chip', 'ontology-map-v2-part', part.itemKey, { partId: part.id, layer: part.layer },
-            el('span', { class: 'egd-ontology-mapv2-part-label' }, part.label),
+          ...list.map((part) => itemBtn('egd-ontology-mapv2-part-chip', 'ontology-map-v2-part', part.itemKey, { partId: part.id, layer: part.layer, _title: part.label },
+            el('span', { class: 'egd-ontology-mapv2-part-label' }, clipMapV2Label(part.label, 44)),
             ...(part.facts.length ? [el('span', { class: 'egd-ontology-mapv2-mini-badge' }, String(part.facts.length))] : []),
           )),
         ));
@@ -2638,20 +2748,22 @@ export function createOntologyZone(deps) {
 
     // Helper: render a fact item
     const renderFactItem = (fact) => {
+      const hasConflict = Array.isArray(fact.contradicts) && fact.contradicts.length > 0;
       const meta = [fact.kindLabel, T.layers[fact.layer]];
       if (fact.humanDecision && mapV2.ONTOLOGY_AGENCY_TEXT?.confirmedByMe) meta.push(mapV2.ONTOLOGY_AGENCY_TEXT.confirmedByMe);
       if (fact.occurrenceLabel) meta.push(fact.occurrenceLabel);
       if (fact.time) meta.push(T.evidenceFields.timeTag(fact.time));
       if (fact.supersededBy) meta.push(T.evidenceFields.superseded);
-      if (fact.contradicts?.length) meta.push(T.evidenceFields.contradicts);
+      if (hasConflict) meta.push(T.evidenceFields.contradicts);
       const label = fact.displayFact || (fact.attribute ? `${fact.attribute}: ${fact.value}` : fact.value);
       return itemBtn(
-        `egd-ontology-mapv2-item egd-ontology-mapv2-fact${fact.supersededBy ? ' egd-ontology-mapv2-superseded' : ''}`,
+        `egd-ontology-mapv2-item egd-ontology-mapv2-fact${fact.supersededBy ? ' egd-ontology-mapv2-superseded' : ''}${hasConflict ? ' egd-ontology-mapv2-conflict' : ''}`,
         'ontology-map-v2-fact',
         fact.itemKey,
-        { factId: fact.id, timeSlice: fact.timeSlice, layer: fact.layer },
+        { factId: fact.id, timeSlice: fact.timeSlice, layer: fact.layer, ...(hasConflict ? { conflict: 'true' } : {}), _title: label },
         el('span', { class: 'egd-ontology-mapv2-item-meta' }, meta.join(' · ')),
-        el('span', { class: 'egd-ontology-mapv2-item-text' }, label),
+        el('span', { class: 'egd-ontology-mapv2-item-text' }, clipMapV2Label(label, 110)),
+        ...(hasConflict ? [el('span', { class: 'egd-ontology-mapv2-mini-badge egd-ontology-mapv2-conflict-badge', data: { testid: 'ontology-map-v2-conflict-badge' } }, T.evidenceFields.contradicts)] : []),
       );
     };
 
@@ -2661,13 +2773,14 @@ export function createOntologyZone(deps) {
       if (thought.facetLabel) meta.push(thought.facetLabel);
       if (thought.topic) meta.push(thought.topic);
       if (thought.supersededBy) meta.push(T.evidenceFields.superseded);
+      const thoughtText = thought.statement || thought.topic;
       return itemBtn(
         `egd-ontology-mapv2-item egd-ontology-mapv2-thought${thought.supersededBy ? ' egd-ontology-mapv2-superseded' : ''}`,
         'ontology-map-v2-thought',
         thought.itemKey,
-        { thoughtId: thought.id, kind: thought.kind, timeSlice: thought.timeSlice },
+        { thoughtId: thought.id, kind: thought.kind, timeSlice: thought.timeSlice, _title: thoughtText },
         el('span', { class: 'egd-ontology-mapv2-item-meta' }, meta.join(' · ')),
-        el('span', { class: 'egd-ontology-mapv2-item-text' }, thought.statement || thought.topic),
+        el('span', { class: 'egd-ontology-mapv2-item-text' }, clipMapV2Label(thoughtText, 110)),
       );
     };
 
@@ -2677,8 +2790,8 @@ export function createOntologyZone(deps) {
       const timeCols = mapV2.TIME_COLUMNS.map((slice) => {
         const col = subj.timeColumns[slice];
         const snapEls = col.snapshots.map((snap) => el('div', { class: 'egd-ontology-mapv2-snapshot', data: { testid: 'ontology-map-v2-snapshot', snapshotId: snap.snapshotId, timeSlice: slice } },
-          itemBtn('egd-ontology-mapv2-snap-head', 'ontology-map-v2-snapshot-btn', snap.itemKey, { snapshotId: snap.snapshotId },
-            el('strong', {}, snap.label),
+          itemBtn('egd-ontology-mapv2-snap-head', 'ontology-map-v2-snapshot-btn', snap.itemKey, { snapshotId: snap.snapshotId, _title: snap.label },
+            el('strong', {}, clipMapV2Label(snap.label, 64)),
             el('span', { class: 'egd-ontology-mapv2-mini-badge' }, snap.statusLabel),
           ),
           ...(snap.plannedTime ? [el('div', { class: 'egd-ontology-mapv2-time-note' }, T.evidenceFields.plannedTime(snap.plannedTime))] : []),
@@ -2696,11 +2809,15 @@ export function createOntologyZone(deps) {
       });
       const worldParts = subj.snapshots.length === 0 ? renderPartsGroup(subj.parts, 'ontology-map-v2-world-parts') : [];
       const possibleThoughts = subj.timeColumns.possible.thoughts.map(renderThoughtItem);
-      return el('section', { class: 'egd-ontology-mapv2-subject-card', data: { testid: 'ontology-map-v2-subject-card', subjectId: subj.id, kind: subj.kind } },
-        itemBtn('egd-ontology-mapv2-subject-head', 'ontology-map-v2-subject-head', subj.itemKey, { subjectId: subj.id },
-          el('strong', { class: 'egd-ontology-mapv2-subject-title' }, subj.label),
+      const subjCardConflicts = conflictCountOfMapV2Subject(subj);
+      return el('section', { class: `egd-ontology-mapv2-subject-card${subjCardConflicts > 0 ? ' egd-ontology-mapv2-has-conflict' : ''}`, data: { testid: 'ontology-map-v2-subject-card', subjectId: subj.id, kind: subj.kind, ...(subjCardConflicts > 0 ? { conflictCount: String(subjCardConflicts) } : {}) } },
+        itemBtn('egd-ontology-mapv2-subject-head', 'ontology-map-v2-subject-head', subj.itemKey, { subjectId: subj.id, _title: subj.label },
+          el('strong', { class: 'egd-ontology-mapv2-subject-title' }, clipMapV2Label(subj.label, 64)),
           el('span', { class: 'egd-ontology-mapv2-mini-badge' }, subj.kindLabel),
           el('span', { class: 'egd-ontology-mapv2-mini-badge' }, subj.layerLabel),
+          ...(subjCardConflicts > 0 && typeof T.conflictCount === 'function'
+            ? [el('span', { class: 'egd-ontology-mapv2-mini-badge egd-ontology-mapv2-conflict-badge' }, T.conflictCount(subjCardConflicts))]
+            : []),
           ...((subj.parts.physical.length || subj.parts.virtual.length)
             ? [el('span', { class: 'egd-ontology-mapv2-mini-badge' }, T.evidenceFields.partSummary(subj.parts.physical.length, subj.parts.virtual.length))]
             : []),

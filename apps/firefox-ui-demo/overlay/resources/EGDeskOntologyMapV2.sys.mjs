@@ -44,7 +44,9 @@ export const ONTOLOGY_MAP_V2_TEXT = Object.freeze({
   allSubjects: '전체 주체',
   refresh: '새로고침',
   refreshing: COMMON_STATUS_COPY.loading,
+  fitView: '화면 맞춤',
   resetView: '보기 초기화',
+  conflictCount: (n) => `충돌 ${n}`,
   expand: '펼치기',
   collapse: '접기',
   counts: Object.freeze({
@@ -3439,6 +3441,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   sliceFilterAriaLabel: '시점 필터',
   emptyAddCta: '+ 첫 기억 추가',
   emptyAddCtaHint: '직접 확인한 첫 기억을 바로 기록해 보세요.',
+  emptyTopicMsg: (label) => `"${label}" 주제에 아직 기록된 기억이 없습니다.`,
+  emptyTopicAddCta: '+ 기억 추가',
   moreMenuLabel: '더 보기',
   moreMenuAriaLabel: '기억 지도 추가 도구',
   relatedSubjectsHeading: '연결된 주제',

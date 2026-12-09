@@ -2322,6 +2322,141 @@ test('Phase 11 UI: calm header overflow menu (⋯) hides secondary actions until
   assert.equal('hidden' in byTest(body, 'ontology-human-more-menu')[0].attrs, true);
 });
 
+// ---- 17. Phase 13: Diagnostic Map V2 Fit-to-View, Label Truncation/Tooltips, Conflict Emphasis & 0-Fact Topic Polish ----
+
+test('Phase 13 UI: Diagnostic Map V2 [화면 맞춤], long-label tooltips/truncation, conflict emphasis + jump pill, and Human Map 0-fact topic empty CTA', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p13-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seeded = JSON.parse(JSON.stringify(SEED));
+  const longSubj = '초장문 주제 이름 테스트 · 아주 긴 설명이 포함된 운영 인프라 아키텍처 기준 문서 저장소';
+  const longFact = '매우 긴 사실 내용 테스트: '.repeat(10) + '최종 확인 완료';
+  seeded.nodes.push(
+    { id: 'subj-long-p13', label: longSubj, type: 'world_subject', layer: 'virtual', summary: longSubj },
+    { id: 'f-p13-long', type: 'fact', about: 'subj-long-p13', subjectId: 'subj-long-p13', label: '운영', value: longFact, timeSlice: 'present' },
+    { id: 'f-p13-c1', type: 'fact', about: 'subj-long-p13', subjectId: 'subj-long-p13', label: '포트', value: 'API 포트 8080', timeSlice: 'present' },
+    { id: 'f-p13-c2', type: 'fact', about: 'subj-long-p13', subjectId: 'subj-long-p13', label: '포트', value: 'API 포트 9090', timeSlice: 'present' },
+    { id: 'subj-empty-p13', label: '빈 주제 테스트', type: 'world_subject', layer: 'virtual', summary: '빈 주제 테스트' },
+  );
+  seeded.edges.push(
+    { id: 'e-p13-1', source: 'f-p13-long', target: 'subj-long-p13', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p13-2', source: 'f-p13-c1', target: 'subj-long-p13', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p13-3', source: 'f-p13-c2', target: 'subj-long-p13', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'e-p13-conf', source: 'f-p13-c1', target: 'f-p13-c2', relation: 'contradicts', declaredBy: null, kind: 'contradicts' },
+  );
+  if (seeded.nodeCount !== undefined) seeded.nodeCount = seeded.nodes.length;
+  if (seeded.edgeCount !== undefined) seeded.edgeCount = seeded.edges.length;
+  store.importGraph(seeded);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+
+  let fitCalls = 0;
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+      fitCardToViewport: () => { fitCalls += 1; },
+    },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // 1. Human Map 0-fact topic renders editorial empty prompt + [+ 기억 추가] CTA
+  const emptyTopicTab = byTest(body, 'ontology-human-topic').find((b) => b.dataset.subjectId === 'subj-empty-p13');
+  assert.ok(emptyTopicTab);
+  click(emptyTopicTab);
+  const emptyBox = byTest(body, 'ontology-human-topic-empty')[0];
+  assert.ok(emptyBox, '0-fact topic renders editorial empty box');
+  const emptyAddBtn = byTest(body, 'ontology-human-topic-empty-add')[0];
+  assert.ok(emptyAddBtn, '0-fact topic renders [+ 기억 추가] CTA');
+  click(emptyAddBtn);
+  const addModal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  assert.ok(addModal && byTest(addModal, 'ontology-quick-add-subject')[0].value === '빈 주제 테스트');
+  addModal.remove();
+
+  // 2. Switch to Diagnostic Map V2 -> verify [화면 맞춤], truncation/tooltips, and conflict emphasis + jump pill
+  click(byTest(body, 'ontology-human-debug-toggle')[0]);
+  const fitBtn = byTest(body, 'ontology-map-v2-fit-view')[0];
+  assert.ok(fitBtn && fitBtn.textContent === MapV2.ONTOLOGY_MAP_V2_TEXT.fitView);
+  const prevFits = fitCalls;
+  click(fitBtn);
+  assert.ok(fitCalls > prevFits, '[화면 맞춤] invokes fitCardToViewport');
+  assert.equal(byTest(body, 'ontology-map-v2-reset-view').length, 0, 'reset-view stays hidden when unfiltered');
+
+  // Truncated sidebar subject + full title tooltip + conflict badge
+  const longSubjBtn = byTest(body, 'ontology-map-v2-subject-item').find((b) => b.dataset.subjectId === 'subj-long-p13');
+  assert.ok(longSubjBtn);
+  assert.equal(longSubjBtn.attrs.title, longSubj);
+  assert.equal(longSubjBtn.classList.contains('egd-ontology-mapv2-has-conflict'), true);
+  assert.ok(byTest(longSubjBtn, 'ontology-map-v2-subj-conflict-badge')[0]);
+
+  // Conflict count pill in header jumps straight to conflicting subject & fact
+  const confPill = byTest(body, 'ontology-map-v2-count-conflicts')[0];
+  assert.ok(confPill, 'header renders conflict jump pill when conflicts exist');
+  click(confPill);
+  const longFactEl = byTest(body, 'ontology-map-v2-fact').find((b) => b.dataset.factId === 'f-p13-long');
+  assert.ok(longFactEl);
+  assert.equal(longFactEl.attrs.title, longFact, 'long fact preserves full text in title tooltip');
+  assert.ok(longFactEl.textContent.includes('…'), 'long fact label is cleanly truncated');
+  const confFactEl = byTest(body, 'ontology-map-v2-fact').find((b) => b.dataset.factId === 'f-p13-c1');
+  assert.equal(confFactEl.classList.contains('egd-ontology-mapv2-conflict'), true);
+  assert.equal(confFactEl.dataset.conflict, 'true');
+  assert.ok(byTest(confFactEl, 'ontology-map-v2-conflict-badge')[0]);
+
+  // Smooth return to Human Map preserves debug-toggle focus contract
+  click(byTest(body, 'ontology-human-debug-toggle')[0]);
+  assert.ok(byTest(body, 'ontology-human-map')[0]);
+});
+
+
 
 
 
