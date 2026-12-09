@@ -217,6 +217,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
       '  update     Update an existing Visual Brief in place (update <id> --file|--stdin|--markdown|--md-stdin|--title ...)',
       '  templates  List starter templates (--name <name> --json)',
       '  list       List briefs stored in running EG-Desk (--limit 10 --port <port> --json)',
+      '  get        Fetch one brief by ID (or latest if omitted) with 2-way checklist decisionSummary (--port <port> --json)',
       '  latest     Fetch the latest brief (--port <port> --json)',
       '  context    Read sanitized open board & cards metadata from EG-Desk (--port <port> --json)',
       '  dismiss    Dismiss a brief by ID (dismiss <id> --port <port>)',
@@ -334,7 +335,44 @@ export async function runBriefCli(argv = process.argv.slice(2), {
         const briefs = res.data?.briefs || []
         if (!briefs.length) writeOut('No Visual Briefs currently presented.')
         for (const b of briefs) {
-          writeOut(`${b.id}  [${b.source?.agent || 'external'} · ${b.layout}]  ${b.title} (${b.blockCount} blocks)`)
+          const ds = b.decisionSummary
+          const decBadge = ds ? `  [선택됨: ${ds.checkedCount}/${ds.totalCount}]` : ''
+          writeOut(`${b.id}  [${b.source?.agent || 'external'} · ${b.layout}]  ${b.title} (${b.blockCount} blocks)${decBadge}`)
+          if (ds && Array.isArray(ds.checkedLabels) && ds.checkedLabels.length) {
+            writeOut(`    ✓ ${ds.checkedLabels.join(', ')}`)
+          }
+        }
+      }
+      return 0
+    } catch {
+      writeErr(`EG-Desk bridge unreachable at ${origin}`)
+      return 2
+    }
+  }
+
+  if (command === 'get') {
+    const id = positional[0] || (typeof flags.id === 'string' ? flags.id : '')
+    const endpoint = id ? `/v1/brief/${encodeURIComponent(id)}` : '/v1/brief/latest'
+    try {
+      const res = await fetchJson(`${origin}${endpoint}`, { fetchImpl })
+      if (!res.ok) {
+        writeErr(res.data?.error || `HTTP ${res.status}`)
+        return 2
+      }
+      if (flags.json) {
+        writeOut(JSON.stringify(res.data, null, 2))
+      } else {
+        const b = res.data?.brief
+        if (!b) {
+          writeOut('No Visual Brief currently presented.')
+          return 0
+        }
+        writeOut(`${b.id}  [${b.source?.agent || 'external'} · ${b.layout}]  ${b.title} (${Array.isArray(b.blocks) ? b.blocks.length : 0} blocks)`)
+        const ds = res.data?.decisionSummary
+        if (ds) {
+          writeOut(`선택됨: ${ds.checkedCount}/${ds.totalCount}`)
+          for (const lbl of ds.checkedLabels || []) writeOut(`  [x] ${lbl}`)
+          for (const lbl of ds.uncheckedLabels || []) writeOut(`  [ ] ${lbl}`)
         }
       }
       return 0

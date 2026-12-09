@@ -199,6 +199,43 @@ test('CLI present/health/list/latest/dismiss work against live loopback server a
     const outD = makeCaptureStream()
     assert.equal(await runBriefCli(['dismiss', 'cli-brief-1', '--port', String(srv.port)], { stdout: outD.stream, stderr: makeCaptureStream().stream }), 0)
     assert.equal(JSON.parse(outD.text()).deleted, true)
+
+    // Phase 21: CLI get & list display 2-way checklist decisionSummary cleanly
+    const chkStdin = new PassThrough()
+    chkStdin.end(JSON.stringify({
+      id: 'cli-decision-1',
+      title: 'CLI Decision Brief',
+      blocks: [
+        {
+          id: 'chk-cli',
+          type: 'checklist',
+          title: 'Sign-Off',
+          items: [
+            { id: 'c1', label: 'Approve SSE', status: 'done' },
+            { id: 'c2', label: 'Run Final QA', status: 'todo' },
+          ],
+        },
+      ],
+    }))
+    assert.equal(
+      await runBriefCli(['present', '--stdin', '--port', String(srv.port), '--json'], { stdin: chkStdin, stdout: makeCaptureStream().stream, stderr: makeCaptureStream().stream }),
+      0
+    )
+
+    const outGetText = makeCaptureStream()
+    assert.equal(await runBriefCli(['get', 'cli-decision-1', '--port', String(srv.port)], { stdout: outGetText.stream, stderr: makeCaptureStream().stream }), 0)
+    assert.ok(outGetText.text().includes('선택됨: 1/2'))
+    assert.ok(outGetText.text().includes('[x] Approve SSE'))
+    assert.ok(outGetText.text().includes('[ ] Run Final QA'))
+
+    const outGetJson = makeCaptureStream()
+    assert.equal(await runBriefCli(['get', 'cli-decision-1', '--port', String(srv.port), '--json'], { stdout: outGetJson.stream, stderr: makeCaptureStream().stream }), 0)
+    assert.equal(JSON.parse(outGetJson.text()).decisionSummary.checkedCount, 1)
+
+    const outListText = makeCaptureStream()
+    assert.equal(await runBriefCli(['list', '--port', String(srv.port)], { stdout: outListText.stream, stderr: makeCaptureStream().stream }), 0)
+    assert.ok(outListText.text().includes('[선택됨: 1/2]'))
+    assert.ok(outListText.text().includes('Approve SSE'))
   } finally {
     await srv.close()
   }

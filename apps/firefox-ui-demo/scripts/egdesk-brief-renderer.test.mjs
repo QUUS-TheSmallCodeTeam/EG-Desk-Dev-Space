@@ -1432,4 +1432,44 @@ test('Phase 19: Self-contained standalone HTML export covers all 15 blocks, XSS-
   assert.ok(quadPts[1].getAttribute('aria-label').includes('Static Point (75, 30)'))
   quadPts[0].dispatch('click')
   assert.equal(spotEvents[2].cardType, 'ontology')
+
+  // Phase 21: Dense-brief TOC quick-filter filters chips + highlights/dims blocks + resets via clear button or Escape
+  const filterView = createVisualBriefView({
+    document: doc,
+    brief: allBlocksBrief,
+    hostMode: 'side-dock',
+  })
+  const tocFilter = filterView.element.querySelector('[data-testid="vbrief-toc-filter"]')
+  const tocClear = filterView.element.querySelector('[data-testid="vbrief-toc-filter-clear"]')
+  assert.ok(tocFilter && tocClear)
+  assert.equal(tocClear.hidden, true)
+
+  tocFilter.value = '2x2'
+  tocFilter.dispatch('input')
+  assert.equal(tocClear.hidden, false)
+  const visibleChips = filterView.element.querySelectorAll('[data-testid="vbrief-toc-chip"]').filter(c => !c.hidden)
+  assert.equal(visibleChips.length, 1)
+  assert.equal(visibleChips[0].dataset.targetBlockId, 'q1')
+  const matchedBlocks = filterView.element.querySelectorAll('.egd-vbrief-block').filter(b => b.dataset.filterMatch === 'true')
+  const dimmedBlocks = filterView.element.querySelectorAll('.egd-vbrief-block').filter(b => b.dataset.filterDim === 'true')
+  assert.equal(matchedBlocks.length, 1)
+  assert.equal(matchedBlocks[0].dataset.briefBlockId, 'q1')
+  assert.equal(dimmedBlocks.length, allBlocksBrief.blocks.length - 1)
+
+  // Escape inside filter clears query & stops propagation
+  let filterEscStopped = false
+  tocFilter.dispatch('keydown', { key: 'Escape', stopPropagation: () => { filterEscStopped = true } })
+  assert.equal(filterEscStopped, true)
+  assert.equal(tocFilter.value, '')
+  assert.equal(tocClear.hidden, true)
+  assert.equal(filterView.element.querySelectorAll('[data-testid="vbrief-toc-chip"]').filter(c => !c.hidden).length, allBlocksBrief.blocks.length)
+  assert.equal(filterView.element.querySelectorAll('.egd-vbrief-block').filter(b => b.dataset.filterDim === 'true').length, 0)
+
+  // Clear button also resets filter cleanly
+  tocFilter.value = 'milestones'
+  tocFilter.dispatch('input')
+  assert.equal(filterView.element.querySelectorAll('[data-testid="vbrief-toc-chip"]').filter(c => !c.hidden).length, 1)
+  tocClear.dispatch('click')
+  assert.equal(tocFilter.value, '')
+  assert.equal(filterView.element.querySelectorAll('[data-testid="vbrief-toc-chip"]').filter(c => !c.hidden).length, allBlocksBrief.blocks.length)
 })

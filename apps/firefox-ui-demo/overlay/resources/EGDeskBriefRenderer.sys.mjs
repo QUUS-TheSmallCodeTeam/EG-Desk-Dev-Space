@@ -2756,6 +2756,69 @@ export function createVisualBriefView({
         });
         toc.appendChild(tocToggle);
       }
+      const filterInput = createEl(doc, 'input', {
+        className: 'egd-vbrief-toc-filter',
+        attrs: {
+          type: 'search',
+          placeholder: '섹션 빠르게 찾기…',
+          'aria-label': '브리프 섹션 필터',
+        },
+        data: { testid: 'vbrief-toc-filter' },
+      });
+      const filterClearBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-toc-filter-clear',
+        attrs: { type: 'button', 'aria-label': '섹션 필터 지우기', title: '필터 초기화' },
+        data: { testid: 'vbrief-toc-filter-clear' },
+        text: '×',
+      });
+      filterClearBtn.hidden = true;
+
+      const tocChipEntries = [];
+      const applyTocFilter = rawQuery => {
+        const q = String(rawQuery || '').trim().toLowerCase();
+        filterClearBtn.hidden = !q;
+        const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+        const matchedIds = new Set();
+        for (const entry of tocChipEntries) {
+          const bNode = blockNodes.find(n => n.dataset?.briefBlockId === entry.blockId);
+          const haystack = `${entry.searchText} ${bNode?.textContent || ''}`.toLowerCase();
+          const match = !q || haystack.includes(q);
+          entry.chip.hidden = !match;
+          if (match) matchedIds.add(entry.blockId);
+        }
+        for (const bNode of blockNodes) {
+          if (!q) {
+            if (bNode.dataset) {
+              delete bNode.dataset.filterMatch;
+              delete bNode.dataset.filterDim;
+            }
+          } else if (matchedIds.has(bNode.dataset?.briefBlockId)) {
+            bNode.dataset.filterMatch = 'true';
+            delete bNode.dataset.filterDim;
+          } else {
+            delete bNode.dataset.filterMatch;
+            bNode.dataset.filterDim = 'true';
+          }
+        }
+      };
+      filterInput.addEventListener('input', () => applyTocFilter(filterInput.value));
+      filterInput.addEventListener('keydown', ev => {
+        if (ev?.key === 'Escape' && filterInput.value) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          filterInput.value = '';
+          applyTocFilter('');
+        }
+      });
+      filterClearBtn.addEventListener('click', () => {
+        filterInput.value = '';
+        applyTocFilter('');
+        filterInput.focus?.();
+      });
+      chipsWrap.appendChild(
+        createEl(doc, 'div', { className: 'egd-vbrief-toc-filter-wrap' }, [filterInput, filterClearBtn])
+      );
+
       for (const blk of currentBrief.blocks) {
         const chipLabel = blk.title || blk.headline || TOC_BLOCK_LABELS[blk.type] || blk.type;
         const chip = createEl(doc, 'button', {
@@ -2763,6 +2826,11 @@ export function createVisualBriefView({
           attrs: { type: 'button', title: chipLabel },
           data: { testid: 'vbrief-toc-chip', targetBlockId: blk.id },
           text: chipLabel.length > 22 ? `${chipLabel.slice(0, 21)}…` : chipLabel,
+        });
+        tocChipEntries.push({
+          blockId: blk.id,
+          chip,
+          searchText: `${chipLabel} ${blk.type} ${TOC_BLOCK_LABELS[blk.type] || ''}`,
         });
         chip.addEventListener('click', () => {
           for (const c of chipsWrap.querySelectorAll?.('.egd-vbrief-toc-chip') || []) {

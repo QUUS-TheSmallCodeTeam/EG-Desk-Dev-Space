@@ -1172,6 +1172,7 @@ export function validateVisualBrief(input, { now = Date.now(), assignId = true }
  */
 export function summarizeVisualBrief(brief) {
   if (!PLAIN_OBJ(brief)) return null;
+  const decisionSummary = summarizeBriefDecisions(brief);
   return {
     id: brief.id,
     version: brief.version ?? VISUAL_BRIEF_SCHEMA_VERSION,
@@ -1185,6 +1186,7 @@ export function summarizeVisualBrief(brief) {
     blockCount: Array.isArray(brief.blocks) ? brief.blocks.length : 0,
     blockTypes: Array.isArray(brief.blocks) ? [...new Set(brief.blocks.map(b => b.type))] : [],
     stepCount: Array.isArray(brief.steps) ? brief.steps.length : 0,
+    ...(decisionSummary ? { decisionSummary } : {}),
     createdAt: brief.createdAt ?? 0,
     updatedAt: brief.updatedAt ?? 0,
   };
