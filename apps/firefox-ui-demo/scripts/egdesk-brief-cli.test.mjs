@@ -61,6 +61,18 @@ test('CLI parseCliArgs, setup instructions, templates, and dry-run work offline'
   assert.ok(setup.includes('41234'))
   assert.ok(setup.includes('name: egdesk-visual-brief'))
 
+  // Verify standalone agent setup outputs contain valid parseable JSON blocks
+  const agySetup = buildSetupInstructions({ agent: 'antigravity', port: 41234 })
+  const agyJsonStart = agySetup.indexOf('{')
+  const agyParsed = JSON.parse(agySetup.slice(agyJsonStart))
+  assert.equal(agyParsed.mcpServers['egdesk-brief'].env.EGDESK_BRIEF_AGENT, 'antigravity')
+  assert.equal(agyParsed.mcpServers['egdesk-brief'].env.EGDESK_BRIDGE_PORT, '41234')
+
+  const claudeSetup = buildSetupInstructions({ agent: 'claude-code', port: 41234 })
+  const claudeJsonStart = claudeSetup.indexOf('{')
+  const claudeParsed = JSON.parse(claudeSetup.slice(claudeJsonStart))
+  assert.equal(claudeParsed.mcpServers['egdesk-brief'].env.EGDESK_BRIEF_AGENT, 'claude-code')
+
   // Markdown stdin dry-run
   const mdIn = new PassThrough()
   mdIn.end('# Quick Visual Brief\n\nIntro lead.\n\n## Flow\nClaude -> Bridge -> Canvas\n')

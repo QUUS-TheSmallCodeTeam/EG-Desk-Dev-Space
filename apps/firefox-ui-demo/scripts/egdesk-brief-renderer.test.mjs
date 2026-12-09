@@ -165,6 +165,8 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   let pinnedBrief = null
   let unpinnedBrief = null
   let dismissedId = null
+  let presentedFocusBrief = null
+  let savedMemoArgs = null
 
   const xssPayload = '<script>alert("xss")</script><img src=x onerror=alert(1)>'
 
@@ -176,6 +178,8 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
     onPinToSideDock: b => { pinnedBrief = b },
     onUnpinToCanvas: b => { unpinnedBrief = b },
     onDismiss: id => { dismissedId = id },
+    onPresentFocus: b => { presentedFocusBrief = b },
+    onSaveAsMemo: (b, md) => { savedMemoArgs = { b, md } },
     brief: {
       id: 'render-test-1',
       title: `Brief ${xssPayload}`,
@@ -352,4 +356,36 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(view.element.dataset.egdBriefLayout, 'story')
   layoutBtn.dispatch('click')
   assert.equal(view.element.dataset.egdBriefLayout, 'compare')
+
+  // Presenter keyboard tour on root (ArrowLeft/ArrowRight, IME-safe, input-safe) + tour hint
+  assert.equal(view.element.querySelector('[data-testid="vbrief-tour-hint"]').textContent, '←/→ 단계 이동')
+  assert.equal(view.getStepIndex(), 1)
+  view.element.dispatch('keydown', { key: 'ArrowLeft', isComposing: true }) // IME composing ignored
+  assert.equal(view.getStepIndex(), 1)
+  view.element.dispatch('keydown', { key: 'ArrowLeft', target: { tagName: 'INPUT' } }) // editable ignored
+  assert.equal(view.getStepIndex(), 1)
+  view.element.dispatch('keydown', { key: 'ArrowLeft' })
+  assert.equal(view.getStepIndex(), 0)
+  view.element.dispatch('keydown', { key: 'ArrowRight' })
+  assert.equal(view.getStepIndex(), 1)
+
+  // Optional Presenter Focus & Save as Memo header hooks
+  const presentBtn = view.element.querySelector('[data-testid="vbrief-present-focus"]')
+  presentBtn.dispatch('click')
+  assert.equal(presentedFocusBrief.id, 'render-test-1')
+
+  const saveMemoBtn = view.element.querySelector('[data-testid="vbrief-save-memo"]')
+  saveMemoBtn.dispatch('click')
+  assert.equal(savedMemoArgs.b.id, 'render-test-1')
+  assert.ok(savedMemoArgs.md.includes('# Brief'))
+  assert.equal(saveMemoBtn.textContent, '저장됨')
+  assert.equal(saveMemoBtn.dataset.saved, 'true')
+
+  // Verify optional buttons stay omitted when callbacks are not provided
+  const minimalView = createVisualBriefView({
+    document: doc,
+    brief: { title: 'Minimal', blocks: [{ type: 'hero', headline: 'Hello' }] },
+  })
+  assert.equal(minimalView.element.querySelector('[data-testid="vbrief-present-focus"]'), null)
+  assert.equal(minimalView.element.querySelector('[data-testid="vbrief-save-memo"]'), null)
 })

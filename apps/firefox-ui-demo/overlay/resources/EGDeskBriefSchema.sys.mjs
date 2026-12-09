@@ -994,16 +994,201 @@ const ALERT_TONE_MAP = Object.freeze({
   CAUTION: 'danger',
 });
 
+const BLOCK_STEP_LABELS = Object.freeze({
+  hero: '개요',
+  metrics: '핵심 지표',
+  flow: '흐름도',
+  compare: '비교',
+  code: '코드',
+  checklist: '체크리스트',
+  callout: '핵심 노트',
+  spotlight: '관련 카드',
+  'bar-chart': '비교 차트',
+  timeline: '진행 타임라인',
+});
+
+const COMPARE_LEFT_RE = /^(?:before|수정\s*전|변경\s*전|기존|현재|pros?|장점|as[- ]?is|option\s*a)$/i;
+const COMPARE_RIGHT_RE = /^(?:after|수정\s*후|변경\s*후|개선|제안|cons?|단점|to[- ]?be|option\s*b)$/i;
+
+function stripInlineMd(str) {
+  return String(str || '').replace(/\*\*([^*]+)\*\*/g, '$1').replace(/`([^`]+)`/g, '$1').trim();
+}
+
+function tryParseBarChartBullets(bullets, heading, nextId) {
+  if (!Array.isArray(bullets) || bullets.length < 2 || bullets.length > VISUAL_BRIEF_LIMITS.maxBarChartItems) return null;
+  const parsed = [];
+  for (const raw of bullets) {
+    const clean = stripInlineMd(raw);
+    const m = /^([^:]{1,64}):\s*(\d+(?:\.\d+)?)\s*(%)(?:\s*\(([^)]{1,100})\))?$/.exec(clean);
+    if (!m) return null;
+    const val = Number(m[2]);
+    if (!Number.isFinite(val) || val < 0) return null;
+    const tone = val >= 85 ? 'success' : val >= 50 ? 'primary' : val >= 25 ? 'warning' : 'danger';
+    parsed.push({
+      label: cleanSingleLine(m[1], 64),
+      value: val,
+      tone,
+      ...(m[4] ? { caption: cleanSingleLine(m[4], 120) } : {}),
+    });
+  }
+  return {
+    id: nextId('chart'),
+    type: 'bar-chart',
+    ...(heading ? { title: heading } : {}),
+    unit: '%',
+    max: 100,
+    items: parsed,
+  };
+}
+
+function tryParseMetricsBullets(bullets, heading, nextId) {
+  if (!Array.isArray(bullets) || bullets.length < 2 || bullets.length > VISUAL_BRIEF_LIMITS.maxMetrics) return null;
+  const parsed = [];
+  for (const raw of bullets) {
+    const clean = stripInlineMd(raw);
+    const m = /^([^:]{1,64}):\s*([+-]?\d[\d.,/]*)(?:\s*([A-Za-z%가-힣/]{1,16}))?(?:\s*(?:->|→)\s*([+-]?\d[\d.,/]*)(?:\s*([A-Za-z%가-힣/]{1,16}))?)?(?:\s*\(([^)]{1,80})\))?$/.exec(clean);
+    if (!m) return null;
+    const label = cleanSingleLine(m[1], 64);
+    const firstVal = m[2];
+    const firstUnit = m[3] || '';
+    const secondVal = m[4] || '';
+    const secondUnit = m[5] || firstUnit;
+    const note = m[6] || '';
+    if (secondVal) {
+      const n1 = Number(firstVal.replace(/,/g, ''));
+      const n2 = Number(secondVal.replace(/,/g, ''));
+      const trend = Number.isFinite(n1) && Number.isFinite(n2) ? (n2 > n1 ? 'up' : n2 < n1 ? 'down' : 'flat') : undefined;
+      parsed.push({
+        label,
+        value: secondVal,
+        ...(secondUnit ? { unit: secondUnit } : {}),
+        delta: note || `${firstVal}${firstUnit} -> ${secondVal}${secondUnit}`,
+        ...(trend ? { trend } : {}),
+        tone: 'primary',
+      });
+    } else {
+      parsed.push({
+        label,
+        value: firstVal,
+        ...(firstUnit ? { unit: firstUnit } : {}),
+        ...(note ? { delta: note } : {}),
+        tone: /fail|error|실패|오류/i.test(label) && firstVal !== '0' ? 'danger' : 'success',
+      });
+    }
+  }
+  return {
+    id: nextId('kpi'),
+    type: 'metrics',
+    ...(heading ? { title: heading } : {}),
+    items: parsed,
+  };
+}
+
+function tryParseTimelineItems(rawEntries, heading, nextId) {
+  if (!Array.isArray(rawEntries) || rawEntries.length < 2) return null;
+  const items = [];
+  for (const entry of rawEntries.slice(0, VISUAL_BRIEF_LIMITS.maxTimelineItems)) {
+    const clean = stripInlineMd(entry.text);
+    let time = entry.time || '';
+    let title = '';
+    let detail = '';
+    const tsMatch = /^(\d{1,2}:\d{2}(?:\s*[A-Za-z]{2,4})?|\d+단계|Phase\s*\d+|Step\s*\d+|Wave\s*\d+)\s*[:|-]\s*(.+)$/i.exec(clean);
+    if (tsMatch) {
+      time = cleanSingleLine(tsMatch[1], 40);
+      const rest = tsMatch[2];
+      const splitIdx = rest.indexOf(': ');
+      if (splitIdx > 0 && splitIdx < 80) {
+        title = cleanSingleLine(rest.slice(0, splitIdx), 120);
+        detail = cleanSingleLine(rest.slice(splitIdx + 2), 300);
+      } else {
+        title = cleanSingleLine(rest, 120);
+      }
+    } else {
+      const colonIdx = clean.indexOf(': ');
+      const dashIdx = clean.indexOf(' - ');
+      if (colonIdx > 0 && colonIdx < 80) {
+        title = cleanSingleLine(clean.slice(0, colonIdx), 120);
+        detail = cleanSingleLine(clean.slice(colonIdx + 2), 300);
+      } else if (dashIdx > 0 && dashIdx < 80) {
+        title = cleanSingleLine(clean.slice(0, dashIdx), 120);
+        detail = cleanSingleLine(clean.slice(dashIdx + 3), 300);
+      } else {
+        title = cleanSingleLine(clean, 120);
+      }
+    }
+    if (!title) continue;
+    let status = 'done';
+    if (/\((?:진행\s*중|active|in[- ]progress)\)/i.test(clean)) status = 'active';
+    else if (/\((?:예정|upcoming|todo|planned)\)/i.test(clean)) status = 'upcoming';
+    else if (/\((?:주의|경고|warn|warning|blocked)\)/i.test(clean)) status = 'warn';
+    items.push({
+      ...(time ? { time } : {}),
+      title,
+      ...(detail ? { detail } : {}),
+      status,
+    });
+  }
+  if (items.length < 2) return null;
+  return {
+    id: nextId('tl'),
+    type: 'timeline',
+    ...(heading ? { title: heading } : {}),
+    items,
+  };
+}
+
+function coalesceCompareBlocks(blocks, nextId) {
+  const out = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const a = blocks[i];
+    const b = blocks[i + 1];
+    if (
+      a && b
+      && a.type === 'callout' && b.type === 'callout'
+      && typeof a.title === 'string' && typeof b.title === 'string'
+      && COMPARE_LEFT_RE.test(a.title.trim()) && COMPARE_RIGHT_RE.test(b.title.trim())
+    ) {
+      const mode = /pros?|장점/i.test(a.title) ? 'pros-cons' : /before|전|기존|as[- ]?is/i.test(a.title) ? 'before-after' : 'side-by-side';
+      out.push({
+        id: nextId('cmp'),
+        type: 'compare',
+        title: `${a.title} vs ${b.title}`,
+        mode,
+        left: {
+          heading: a.title,
+          tone: mode === 'before-after' ? 'warning' : 'neutral',
+          ...(a.body ? { summary: a.body } : {}),
+          ...(Array.isArray(a.bullets) && a.bullets.length ? { points: a.bullets } : {}),
+        },
+        right: {
+          heading: b.title,
+          tone: mode === 'pros-cons' ? 'warning' : 'success',
+          ...(b.body ? { summary: b.body } : {}),
+          ...(Array.isArray(b.bullets) && b.bullets.length ? { points: b.bullets } : {}),
+        },
+      });
+      i++; // consume pair
+    } else {
+      out.push(a);
+    }
+  }
+  return out;
+}
+
 /**
- * Pure deterministic converter from structured Markdown into a validated Visual Brief v2 payload.
- * Supports:
+ * Pure deterministic converter from structured Markdown into a validated Visual Brief v2.5/v3 payload.
+ * Automatically upgrades real-world Markdown into rich visual blocks:
  *   - `# Heading` + lead text -> `hero` block
+ *   - Percentage bullet lists (`- UI: 85%`) -> `bar-chart` SVG block
+ *   - Numeric KPI / transition bullets (`- **속도**: 10ms -> 4ms`) -> `metrics` KPI strip
+ *   - Paired `### Before` / `### After` (or `수정 전`/`수정 후`, `장점`/`단점`) -> 2-col `compare` block
+ *   - Numbered phase lists / timestamped entries -> `timeline` block
  *   - Fenced code blocks (`diff` -> diff code block, `flow` -> SVG flow diagram, others -> snippet)
  *   - GFM callouts (`> [!TIP]`, `> [!WARNING]`, `> [!CAUTION]`, `> [!NOTE]`) -> `callout` blocks
  *   - Markdown pipe tables -> `checklist` (`variant: 'matrix'`) decision matrix
  *   - Task lists (`- [x]`, `- [ ]`, `- [~]`) -> `checklist` block
  *   - Arrow pipelines (`A -> B -> C`) -> `flow` SVG node-edge diagram
- *   - Sections (`## Heading` + bullets/prose) -> `callout` info cards
+ *   - Auto-generates guided `steps[]` when >= 3 blocks are produced (unless `autoSteps: false`)
  */
 export function markdownToVisualBrief(markdown, {
   title = '',
@@ -1013,6 +1198,7 @@ export function markdownToVisualBrief(markdown, {
   accent = 'primary',
   source = null,
   tags = [],
+  autoSteps = true,
   now = Date.now(),
 } = {}) {
   if (typeof markdown !== 'string' || !markdown.trim()) {
@@ -1020,12 +1206,13 @@ export function markdownToVisualBrief(markdown, {
   }
   const lines = markdown.replace(/\r\n?/g, '\n').split('\n');
   let detectedTitle = cleanSingleLine(title, VISUAL_BRIEF_LIMITS.maxTitleChars);
-  const blocks = [];
+  let blocks = [];
   let blockSeq = 0;
   let currentHeading = '';
   let proseBuf = [];
   let bulletBuf = [];
   let taskBuf = [];
+  let orderedBuf = [];
 
   const nextId = prefix => `${prefix}-${++blockSeq}`;
 
@@ -1039,12 +1226,28 @@ export function markdownToVisualBrief(markdown, {
       });
       taskBuf = [];
     }
+    if (orderedBuf.length > 0) {
+      const tl = tryParseTimelineItems(orderedBuf, currentHeading, nextId);
+      if (tl) {
+        blocks.push(tl);
+      } else {
+        blocks.push({
+          id: nextId('sec'),
+          type: 'callout',
+          tone: 'info',
+          ...(currentHeading ? { title: currentHeading } : {}),
+          bullets: orderedBuf.map(o => stripInlineMd(o.text)).slice(0, VISUAL_BRIEF_LIMITS.maxCalloutBullets),
+        });
+      }
+      orderedBuf = [];
+    }
     const prose = proseBuf.join('\n').trim();
-    const bullets = bulletBuf.slice(0, VISUAL_BRIEF_LIMITS.maxCalloutBullets);
+    const rawBullets = bulletBuf.slice();
+    const bullets = rawBullets.map(b => stripInlineMd(b)).slice(0, VISUAL_BRIEF_LIMITS.maxCalloutBullets);
     proseBuf = [];
     bulletBuf = [];
 
-    if (!prose && bullets.length === 0) return;
+    if (!prose && rawBullets.length === 0) return;
 
     // First prose block right after H1 becomes Hero
     if (blocks.length === 0 && detectedTitle && !currentHeading) {
@@ -1057,6 +1260,23 @@ export function markdownToVisualBrief(markdown, {
         tone: accent || 'primary',
       });
       return;
+    }
+
+    // Smart auto-design for pure bullet groups (skip if heading is a Compare side like Before/After)
+    const isCompareSide = currentHeading && (COMPARE_LEFT_RE.test(currentHeading.trim()) || COMPARE_RIGHT_RE.test(currentHeading.trim()));
+    if (!prose && rawBullets.length >= 2 && !isCompareSide) {
+      // 1) Timestamped bullet list -> timeline
+      const allTimestamped = rawBullets.every(b => /^\d{1,2}:\d{2}(?:\s*[A-Za-z]{2,4})?\s*[:|-]\s*/.test(stripInlineMd(b)));
+      if (allTimestamped) {
+        const tl = tryParseTimelineItems(rawBullets.map(b => ({ text: b })), currentHeading, nextId);
+        if (tl) { blocks.push(tl); return; }
+      }
+      // 2) Uniform percentage list -> bar-chart
+      const chart = tryParseBarChartBullets(rawBullets, currentHeading, nextId);
+      if (chart) { blocks.push(chart); return; }
+      // 3) Numeric KPI / transition bullets -> metrics strip
+      const metrics = tryParseMetricsBullets(rawBullets, currentHeading, nextId);
+      if (metrics) { blocks.push(metrics); return; }
     }
 
     // Arrow chain shortcut: `A -> B -> C`
@@ -1236,10 +1456,18 @@ export function markdownToVisualBrief(markdown, {
       continue;
     }
 
+    // Numbered chronological/phase list items (1. **1단계**: ...)
+    const orderedMatch = /^(\d+)[.)]\s+(.+)$/.exec(trimmed);
+    if (orderedMatch) {
+      orderedBuf.push({ time: `Step ${orderedMatch[1]}`, text: orderedMatch[2] });
+      i++;
+      continue;
+    }
+
     // Regular bullets
     const bulletMatch = /^[-*+]\s+(.+)$/.exec(trimmed);
     if (bulletMatch) {
-      bulletBuf.push(cleanSingleLine(bulletMatch[1], 180));
+      bulletBuf.push(cleanSingleLine(bulletMatch[1], 220));
       i++;
       continue;
     }
@@ -1253,6 +1481,9 @@ export function markdownToVisualBrief(markdown, {
   }
   flushBuffers();
 
+  // Coalesce consecutive Before/After or Pros/Cons sections into 2-column compare blocks
+  blocks = coalesceCompareBlocks(blocks, nextId);
+
   const finalTitle = detectedTitle || currentHeading || 'EG-Desk Visual Brief';
   if (blocks.length === 0) {
     blocks.push({
@@ -1264,6 +1495,17 @@ export function markdownToVisualBrief(markdown, {
     });
   }
 
+  // Auto-generate guided tour steps when >= 3 content blocks are present
+  let steps;
+  if (autoSteps !== false && blocks.length >= 3) {
+    steps = blocks.slice(0, VISUAL_BRIEF_LIMITS.maxSteps).map((b, idx) => ({
+      id: `auto-step-${idx + 1}`,
+      title: cleanSingleLine(b.title || b.headline || BLOCK_STEP_LABELS[b.type] || `Step ${idx + 1}`, 80),
+      caption: cleanSingleLine(b.lead || b.subtitle || b.verdict || b.body || `${BLOCK_STEP_LABELS[b.type] || b.type} 블록을 확인합니다.`, 200),
+      blockIds: [b.id],
+    }));
+  }
+
   return validateVisualBrief({
     title: finalTitle,
     ...(subtitle ? { subtitle } : {}),
@@ -1272,6 +1514,7 @@ export function markdownToVisualBrief(markdown, {
     accent,
     ...(source ? { source } : {}),
     ...(Array.isArray(tags) && tags.length ? { tags } : {}),
+    ...(steps ? { steps } : {}),
     blocks,
   }, { now, assignId: true });
 }

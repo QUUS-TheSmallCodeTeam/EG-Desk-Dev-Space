@@ -1,10 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 
 import {
   VISUAL_BRIEF_BLOCK_TYPES,
@@ -567,6 +569,158 @@ test('MCP stdio server handles initialize, tools/list, and all 6 tools end-to-en
     assert.equal(markdownToVisualBrief('').ok, false)
   } finally {
     bridge.close()
+    await srv.close()
+  }
+})
+
+test('markdownToVisualBrief auto-designs KPI metrics, Before/After compare, percentage bar-chart, timeline, and guided steps', () => {
+  const md = [
+    '# Sprint Performance Upgrade',
+    'Auto-designed visual summary straight from Markdown.',
+    '',
+    '## 핵심 지표',
+    '- **통과율**: 986/986 (100%)',
+    '- **속도**: 10.0ms -> 4.15ms (2.4x)',
+    '',
+    '## 영역별 커버리지',
+    '- UI: 85%',
+    '- Backend: 95%',
+    '- Tests: 100%',
+    '',
+    '### 수정 전',
+    '- 수동 폴링으로 지연 발생',
+    '- 텍스트 로그만 표시',
+    '',
+    '### 수정 후',
+    '- SSE 실시간 푸시',
+    '- 10종 시각 블록 + 스포트라이트',
+    '',
+    '## 진행 타임라인',
+    '1. **1단계**: 스키마 및 렌더러 구현',
+    '2. **2단계**: 브리지 SSE 연동 (진행 중)',
+    '3. **3단계**: 라이브 Firefox QA (예정)',
+  ].join('\n')
+
+  const res = markdownToVisualBrief(md, { source: { agent: 'claude-code' } })
+  assert.equal(res.ok, true, res.errors?.join('; '))
+  const byType = new Map()
+  for (const b of res.brief.blocks) {
+    if (!byType.has(b.type)) byType.set(b.type, b)
+  }
+  assert.ok(byType.has('hero'))
+  assert.ok(byType.has('metrics'), 'expected auto-designed metrics block')
+  assert.equal(byType.get('metrics').items[1].value, '4.15')
+  assert.equal(byType.get('metrics').items[1].trend, 'down')
+  assert.ok(byType.has('bar-chart'), 'expected auto-designed bar-chart block')
+  assert.equal(byType.get('bar-chart').items.length, 3)
+  assert.equal(byType.get('bar-chart').unit, '%')
+  assert.ok(byType.has('compare'), 'expected Before/After compare block')
+  assert.equal(byType.get('compare').mode, 'before-after')
+  assert.equal(byType.get('compare').left.heading, '수정 전')
+  assert.equal(byType.get('compare').right.heading, '수정 후')
+  assert.ok(byType.has('timeline'), 'expected timeline block')
+  assert.equal(byType.get('timeline').items.length, 3)
+  assert.equal(byType.get('timeline').items[1].status, 'active')
+  assert.equal(byType.get('timeline').items[2].status, 'upcoming')
+  assert.ok(Array.isArray(res.brief.steps) && res.brief.steps.length >= 3, 'expected auto-generated guided steps')
+})
+
+test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async () => {
+  const srv = await startTestBriefServer({
+    getCanvasContext: () => ({
+      board: { id: 'live-board', title: 'Engineering Desk' },
+      cards: [
+        { cardId: 'onto-42', kind: 'ontology', title: '기억 지도', pinned: true },
+        { cardId: 'file-7', kind: 'file', title: 'codex-bridge-server.mjs' },
+      ],
+      capturedAt: 1700000000200,
+    }),
+  })
+  const mcpScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'egdesk-brief-mcp-stdio.mjs')
+  const child = spawn(process.execPath, [mcpScript], {
+    env: { ...process.env, EGDESK_BRIDGE_PORT: String(srv.port), EGDESK_BRIEF_AGENT: 'antigravity' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+
+  const replies = []
+  let outBuf = ''
+  child.stdout.on('data', chunk => {
+    outBuf += chunk.toString('utf8')
+    let idx
+    while ((idx = outBuf.indexOf('\n')) >= 0) {
+      const line = outBuf.slice(0, idx).trim()
+      outBuf = outBuf.slice(idx + 1)
+      if (line) replies.push(JSON.parse(line))
+    }
+  })
+
+  async function rpc(msg) {
+    const before = replies.length
+    child.stdin.write(`${JSON.stringify(msg)}\n`)
+    for (let i = 0; i < 200; i++) {
+      if (replies.length > before) return replies[replies.length - 1]
+      await new Promise(r => setTimeout(r, 15))
+    }
+    throw new Error(`Subprocess MCP timed out waiting for ${msg.method}`)
+  }
+
+  try {
+    const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+    assert.equal(init.result.serverInfo.name, 'egdesk-brief')
+
+    const ctxRes = await rpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'egdesk_canvas_context', arguments: {} } })
+    const ctx = JSON.parse(ctxRes.result.content[0].text)
+    assert.equal(ctx.board.title, 'Engineering Desk')
+    assert.equal(ctx.cards.length, 2)
+
+    const p1 = await rpc({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'egdesk_present_brief',
+        arguments: {
+          id: 'subproc-blocks',
+          title: 'Subprocess Blocks Brief',
+          blocks: [
+            { type: 'bar-chart', title: 'Scores', unit: '%', items: [{ label: 'Pass', value: 100 }] },
+            { type: 'timeline', items: [{ time: '16:20', title: 'Verified', status: 'done' }] },
+          ],
+        },
+      },
+    })
+    assert.equal(p1.result.isError, undefined)
+    assert.equal(JSON.parse(p1.result.content[0].text).briefId, 'subproc-blocks')
+
+    const p2 = await rpc({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'egdesk_present_brief',
+        arguments: {
+          id: 'subproc-md',
+          markdown: '# Auto Designed\n\nLead text.\n\n## Ratios\n- A: 70%\n- B: 90%\n\n### Before\n- Slow\n\n### After\n- Fast\n',
+        },
+      },
+    })
+    assert.equal(p2.result.isError, undefined)
+    const storedMd = srv.store.get('subproc-md')
+    assert.ok(storedMd.blocks.some(b => b.type === 'bar-chart'))
+    assert.ok(storedMd.blocks.some(b => b.type === 'compare'))
+    assert.equal(storedMd.source.agent, 'antigravity')
+
+    const listRes = await rpc({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'egdesk_brief_list', arguments: {} } })
+    assert.equal(JSON.parse(listRes.result.content[0].text).briefs.length, 2)
+
+    const d1 = await rpc({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'egdesk_brief_dismiss', arguments: { id: 'subproc-blocks' } } })
+    const d2 = await rpc({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'egdesk_brief_dismiss', arguments: { id: 'subproc-md' } } })
+    assert.equal(JSON.parse(d1.result.content[0].text).deleted, true)
+    assert.equal(JSON.parse(d2.result.content[0].text).deleted, true)
+    assert.equal(srv.store.stats().count, 0)
+  } finally {
+    child.kill('SIGTERM')
+    await new Promise(resolve => child.once('exit', resolve))
     await srv.close()
   }
 })

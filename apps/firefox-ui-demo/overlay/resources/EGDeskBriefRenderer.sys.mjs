@@ -970,6 +970,8 @@ export function createVisualBriefView({
   onUnpinToCanvas = null,
   onDismiss = null,
   onSelectBrief = null,
+  onPresentFocus = null,
+  onSaveAsMemo = null,
 } = {}) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new TypeError('createVisualBriefView requires a DOM document');
@@ -984,11 +986,26 @@ export function createVisualBriefView({
 
   const root = createEl(doc, 'article', {
     className: 'egd-vbrief',
-    attrs: { role: 'region', 'aria-label': 'EG-Desk Visual Brief' },
+    attrs: { role: 'region', 'aria-label': 'EG-Desk Visual Brief', tabindex: '-1' },
     data: {
       testid: 'egd-visual-brief',
       egdBriefHost: currentHostMode,
     },
+  });
+
+  // Presenter keyboard tour navigation on root (IME-safe, never hijacks editable controls).
+  root.addEventListener('keydown', ev => {
+    if (!currentBrief || !Array.isArray(currentBrief.steps) || currentBrief.steps.length < 2) return;
+    if (ev.isComposing === true || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const tag = String(ev.target?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.target?.isContentEditable) return;
+    if (ev.key === 'ArrowLeft') {
+      ev.preventDefault?.();
+      applyActiveStep(activeStepIndex - 1);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault?.();
+      applyActiveStep(activeStepIndex + 1);
+    }
   });
 
   function copyCode(text, btn) {
@@ -1148,6 +1165,40 @@ export function createVisualBriefView({
     });
     actions.appendChild(copyMdBtn);
 
+    // Optional Save as Memo button (wired by surface host)
+    if (typeof onSaveAsMemo === 'function') {
+      const saveMemoBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn egd-vbrief-btn-save-memo',
+        attrs: { type: 'button', title: '브리프를 메모 카드로 저장합니다' },
+        data: { testid: 'vbrief-save-memo' },
+        text: '메모로 저장',
+      });
+      saveMemoBtn.addEventListener('click', () => {
+        const md = briefToMarkdown(currentBrief);
+        onSaveAsMemo(currentBrief, md);
+        saveMemoBtn.textContent = '저장됨';
+        saveMemoBtn.dataset.saved = 'true';
+        const setT = win?.setTimeout || setTimeout;
+        setT(() => {
+          saveMemoBtn.textContent = '메모로 저장';
+          delete saveMemoBtn.dataset.saved;
+        }, 1400);
+      });
+      actions.appendChild(saveMemoBtn);
+    }
+
+    // Optional Presenter Focus Mode button (wired by surface host)
+    if (typeof onPresentFocus === 'function') {
+      const presentBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn egd-vbrief-btn-present',
+        attrs: { type: 'button', title: '1x 집중 발표 모드로 봅니다' },
+        data: { testid: 'vbrief-present-focus' },
+        text: '발표 모드',
+      });
+      presentBtn.addEventListener('click', () => onPresentFocus(currentBrief));
+      actions.appendChild(presentBtn);
+    }
+
     // Quick layout switcher (story -> compare -> flow-detail)
     const layoutBtn = createEl(doc, 'button', {
       className: 'egd-vbrief-btn',
@@ -1270,6 +1321,11 @@ export function createVisualBriefView({
           text: `1 / ${currentBrief.steps.length}`,
         }),
         nextBtn,
+        createEl(doc, 'span', {
+          className: 'egd-vbrief-tour-hint',
+          data: { testid: 'vbrief-tour-hint' },
+          text: '←/→ 단계 이동',
+        }),
         pillsWrap,
       ]);
       tour.appendChild(navRow);
@@ -1278,10 +1334,6 @@ export function createVisualBriefView({
         data: { testid: 'vbrief-step-caption' },
         text: currentBrief.steps[0].caption || currentBrief.steps[0].title,
       }));
-      tour.addEventListener('keydown', ev => {
-        if (ev.key === 'ArrowLeft') { ev.preventDefault?.(); applyActiveStep(activeStepIndex - 1); }
-        else if (ev.key === 'ArrowRight') { ev.preventDefault?.(); applyActiveStep(activeStepIndex + 1); }
-      });
       root.appendChild(tour);
     }
 
@@ -1298,7 +1350,7 @@ export function createVisualBriefView({
     root.appendChild(body);
 
     if (Array.isArray(currentBrief.steps) && currentBrief.steps.length > 0) {
-      applyActiveStep(0, { fireSpotlight: false });
+      applyActiveStep(activeStepIndex, { fireSpotlight: false });
     }
   }
 
