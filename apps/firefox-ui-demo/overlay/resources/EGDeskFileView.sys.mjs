@@ -687,6 +687,10 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
     const index = items.indexOf(item)
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault(); items[Math.max(0, Math.min(items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus()
+    } else if (event.key === 'Home') {
+      event.preventDefault(); items[0]?.focus()
+    } else if (event.key === 'End') {
+      event.preventDefault(); items[items.length - 1]?.focus()
     } else if (event.key === 'ArrowRight' && item.dataset.kind === 'directory') {
       event.preventDefault(); if (item.getAttribute('aria-expanded') !== 'true') item.click()
       else item.querySelector('[role="treeitem"]')?.focus()
@@ -1744,6 +1748,12 @@ export function createEGDeskFileView({ document, service, chooseRoot, chooseProj
 
   root.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.isComposing || composing || event.keyCode === 229 || Date.now() - compositionEndedAt < 100) return
+    if (event.key === 'Escape' && !scriptPanel.hidden && scriptPanel.contains(document.activeElement)) {
+      event.preventDefault(); event.stopPropagation()
+      scriptPanel.hidden = true
+      ;(scriptSettingsButton?.isConnected && !scriptSettingsButton.hidden ? scriptSettingsButton : projectCheckButton)?.focus?.()
+      return
+    }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's' && root.contains(document.activeElement)) {
       event.preventDefault(); act(save)
     }

@@ -9,6 +9,8 @@ import * as AccountContext from '../overlay/resources/EGDeskBrowserAccountContex
 import * as Identity from '../overlay/resources/EGDeskBrowserIdentity.sys.mjs';
 import * as BoardThread from '../overlay/resources/EGDeskBoardThread.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
+import * as RailSearchView from '../overlay/resources/EGDeskRailSearchView.sys.mjs';
+import * as FileView from '../overlay/resources/EGDeskFileView.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
 
 const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
@@ -114,11 +116,14 @@ function miniDOM() {
       return false;
     }
     matches(sel) {
+      if (sel === '[hidden]') return this.hidden;
       if (sel.startsWith('#')) return this.id === sel.slice(1) || this.attributes.id === sel.slice(1);
       if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
-      if (sel.startsWith('[data-testid="')) {
-        const m = sel.match(/^\[data-testid="([^"]+)"\]$/);
-        return m ? (this.dataset.testid === m[1] || this.attributes['data-testid'] === m[1]) : false;
+      const attrMatch = sel.match(/^\[([a-z0-9-]+)="([^"]+)"\]$/i);
+      if (attrMatch) {
+        const [, attrName, attrVal] = attrMatch;
+        if (attrName === 'data-testid') return this.dataset.testid === attrVal || this.attributes['data-testid'] === attrVal;
+        return this.attributes[attrName] === attrVal;
       }
       return this.localName === sel.toLowerCase();
     }
@@ -736,4 +741,120 @@ test('Wave 2: Memo card supports Enter-to-ask and Cmd/Ctrl+S immediate save with
   assert.match(memoSection, /\(ev\.metaKey \|\| ev\.ctrlKey\) && ev\.key\?\.toLowerCase\?\.\(\) === 's' && !ev\.isComposing/);
   assert.match(memoSection, /boardDoneNotice\('메모를 저장했습니다\.'\)/);
   assert.match(memoSection, /testid: 'memo-ask-question'[\s\S]{0,600}ev\.key !== 'Enter' \|\| ev\.isComposing[\s\S]{0,600}askButton\.click\(\)/);
+});
+
+test('Wave 3: Command Palette (Cmd+K) executes selected item on empty query, restores focus on Escape, and guards detached outside handler', () => {
+  const { doc, el } = miniDOM();
+  const prevBtn = el('button', { type: 'button', id: 'prev-work' }, '작업 버튼');
+  const searchInput = el('input', { type: 'search', class: 'egd-rail-search-input' });
+  const searchBox = el('div', { class: 'egd-rail-search' }, searchInput);
+  doc.body.append(prevBtn, searchBox);
+  prevBtn.focus();
+
+  const state = { railSearch: { query: '', open: false, activeIndex: 0, scope: 'all', previousFocus: null } };
+  const executed = [];
+  const winListeners = {};
+  const rsSrc = [
+    extractSection('  function closeRailSearchPanel(', '  function executeRailSearchResult('),
+    extractSection('  function openRailSearchPanel()', '  function setRailSearchQuery('),
+    extractSection('  function handleRailSearchKeydown(', '  function closeAgendaSwitcher('),
+  ].join('\n');
+
+  const ctx = {
+    document: doc,
+    Element: prevBtn.constructor,
+    el,
+    state,
+    RailSearchView,
+    window: {
+      addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
+      removeEventListener: (type, fn) => { if (winListeners[type]) winListeners[type] = winListeners[type].filter(cb => cb !== fn); },
+    },
+    setTimeout: fn => fn(),
+    renderRailSearchPanel() {},
+    updateRailSearchPanelPlacement() {},
+    railSearchQuery: v => String(v || '').trim(),
+    buildRailSearchResults: () => [{ key: 'board:1', type: 'board' }, { key: 'board:2', type: 'board' }],
+    executeRailSearchResult: r => { executed.push(r.key); return true; },
+    railSearchBrowserUrl: q => `https://${q}`,
+    browserSourceRef: uri => ({ uri }),
+    focusOpenSourceCard: () => null,
+    setRailSearchScope() {},
+  };
+  runInNewContext(`${rsSrc}\nglobalThis.api = { closeRailSearchPanel, openRailSearchPanel, handleRailSearchKeydown, installRailSearchShortcut };`, ctx);
+
+  // 1. Cmd+K captures previousFocus and opens palette
+  ctx.api.installRailSearchShortcut();
+  const keydown = winListeners.keydown[0];
+  keydown({ metaKey: true, key: 'k', preventDefault() {}, stopPropagation() {} });
+  assert.equal(state.railSearch.open, true);
+  assert.equal(state.railSearch.previousFocus, prevBtn);
+  assert.equal(doc.activeElement, searchInput);
+
+  // 2. ArrowDown + Enter on empty query executes highlighted 2nd result!
+  ctx.api.handleRailSearchKeydown({ key: 'ArrowDown', preventDefault() {}, stopPropagation() {} }, searchInput);
+  assert.equal(state.railSearch.activeIndex, 1);
+  ctx.api.handleRailSearchKeydown({ key: 'Enter', preventDefault() {}, stopPropagation() {} }, searchInput);
+  assert.deepEqual(executed, ['board:2'], 'Enter on open empty palette executes active item');
+
+  // 3. Re-open via Cmd+K from prevBtn -> Escape restores focus back to prevBtn!
+  prevBtn.focus();
+  keydown({ metaKey: true, key: 'k', preventDefault() {}, stopPropagation() {} });
+  const before = prevBtn.focused;
+  ctx.api.handleRailSearchKeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} }, searchInput);
+  assert.equal(state.railSearch.open, false);
+  assert.equal(prevBtn.focused, before + 1, 'Escape on empty Cmd+K restores focus to previous element');
+  assert.equal(doc.activeElement, prevBtn);
+
+  // 4. OpenRailSearchPanel default path guards disconnected panel
+  assert.match(extractSection('  function openRailSearchPanel()', '  function setRailSearchQuery('),
+    /setTimeout\(\(\) => \{ if \(panel\.isConnected\) window\.addEventListener\('mousedown', panel\._outsideHandler, true\); \}, 0\);/);
+});
+
+test('Wave 3: Browser URL bar guards Korean IME composition and returns focus to browser on Escape', () => {
+  const urlBlock = extractSection("    urlInput.addEventListener('keydown', (ev) => {", "    urlInput.addEventListener('focus', () => {");
+  assert.match(urlBlock, /if \(ev\.isComposing \|\| ev\.keyCode === 229\) return;/, 'IME composition guard runs before Enter/Escape');
+  assert.match(urlBlock, /card\._xulBrowser\?\.focus\?\.\(\)/, 'Escape returns focus to browser element');
+});
+
+test('Wave 3: File Card tree supports Home/End keys and scriptPanel closes on Escape with focus restore', async (t) => {
+  const { doc } = miniDOM();
+  const service = {
+    listDirectory: async () => ({
+      entries: [
+        { id: 'f1', name: 'a.js', kind: 'file' },
+        { id: 'f2', name: 'b.js', kind: 'file' },
+        { id: 'f3', name: 'c.js', kind: 'file' },
+      ],
+      nextCursor: null,
+    }),
+    search: async () => ({ matches: [], truncated: false }),
+    readFile: async () => ({ id: 'f1', fileId: 'f1', name: 'a.js', size: 1, sha256: 'a'.repeat(64), diskRevision: 'r0', kind: 'text', text: 'x' }),
+    createDraft: async () => ({ id: 'd1', fileId: 'f1', rootId: 'r1', name: 'a.js', head: 'h0', text: 'x', baseText: 'x', bufferRevision: 0, savedRevision: 0, sourceHash: 'a'.repeat(64), sourceRevision: 'r0' }),
+    updateDraft: async () => ({}),
+    saveDraft: async () => ({}),
+    saveAs: async () => ({}),
+    diffDraft: async () => ({ hunks: [] }),
+  };
+  const view = FileView.createEGDeskFileView({
+    document: doc,
+    service,
+    parts: { diffView: null, runResult: null, changeReview: null },
+    loadCodeEditor: () => null,
+  });
+  doc.body.appendChild(view.element);
+  t.after(() => view.close());
+
+  await view.openRoot({ rootId: 'r1', directoryId: 'dir-1', name: 'demo' });
+  const items = view.element.querySelectorAll('[role="treeitem"]');
+  assert.equal(items.length, 3);
+  items[0].focus();
+  items[0].dispatch('keydown', { key: 'End' });
+  assert.equal(doc.activeElement, items[2], 'End focuses last visible treeitem');
+  items[2].dispatch('keydown', { key: 'Home' });
+  assert.equal(doc.activeElement, items[0], 'Home focuses first visible treeitem');
+
+  // Verify Escape handler for scriptPanel exists in EGDeskFileView source
+  const fvSrc = readFileSync(new URL('../overlay/resources/EGDeskFileView.sys.mjs', import.meta.url), 'utf8');
+  assert.match(fvSrc, /event\.key === 'Escape' && !scriptPanel\.hidden && scriptPanel\.contains\(document\.activeElement\)[\s\S]{0,200}scriptSettingsButton/);
 });

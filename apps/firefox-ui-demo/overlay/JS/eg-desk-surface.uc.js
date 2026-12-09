@@ -11847,6 +11847,13 @@
     state.railSearch.open = false;
     if (options.clearQuery) state.railSearch.query = '';
     document.querySelector('.egd-rail-search')?.classList.remove('egd-rail-search-open');
+    const prevFocus = state.railSearch.previousFocus;
+    if (options.restoreFocus && prevFocus?.isConnected && !prevFocus.hidden && typeof prevFocus.focus === 'function') {
+      state.railSearch.previousFocus = null;
+      try { prevFocus.focus({ preventScroll: true }); } catch {}
+    } else if (options.restoreFocus !== false) {
+      state.railSearch.previousFocus = null;
+    }
   }
 
   function executeRailSearchResult(resultOrKey) {
@@ -12016,7 +12023,7 @@
       } // DRAWER-REUSE
       document.documentElement.appendChild(panel);
       if (typeof drawerReuseOn === 'function' && drawerReuseOn()) setTimeout(() => { if (panel.isConnected) window.addEventListener('mousedown', panel._outsideHandler, true); }, 0); else // DRAWER-REUSE
-      setTimeout(() => window.addEventListener('mousedown', panel._outsideHandler, true), 0);
+      setTimeout(() => { if (panel.isConnected) window.addEventListener('mousedown', panel._outsideHandler, true); }, 0);
       window.addEventListener('resize', panel._resizeHandler);
     }
     state.railSearch.open = true;
@@ -12046,10 +12053,11 @@
     const q = railSearchQuery(input?.value || state.railSearch.query);
     if (ev.key === 'Escape') {
       if (state.railSearch.open) {
-        closeRailSearchPanel();
+        closeRailSearchPanel({ restoreFocus: !q });
       } else if (input) {
         input.value = '';
         state.railSearch.query = '';
+        closeRailSearchPanel({ restoreFocus: true });
       }
       ev.preventDefault();
       ev.stopPropagation();
@@ -12094,7 +12102,7 @@
       return;
     }
 
-    if (ev.key === 'Enter' && q) {
+    if (ev.key === 'Enter' && (q || state.railSearch.open)) {
       const results = buildRailSearchResults(q);
       // Ctrl/⌘ Enter goes straight to the request row; plain Enter runs the selected row.
       const ask = ev.metaKey || ev.ctrlKey ? results.find((entry) => entry.type === 'ask') : null;
@@ -12114,6 +12122,10 @@
       if (!(ev.metaKey || ev.ctrlKey) || ev.key?.toLowerCase?.() !== 'k') return;
       const input = document.querySelector('.egd-rail-search-input');
       if (!input) return;
+      const activeEl = typeof Element !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null;
+      if (activeEl && !activeEl.closest?.('.egd-rail-search, #egd-rail-search-results')) {
+        state.railSearch.previousFocus = activeEl;
+      }
       ev.preventDefault();
       ev.stopPropagation();
       input.focus();
@@ -47249,6 +47261,7 @@
     }
 
     urlInput.addEventListener('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key === 'Escape') {
         const revealFromEmptyUrl = typeof deskRevealTransitionOn === 'function'
           && typeof deskRevealInFocusContext === 'function'
@@ -47261,6 +47274,7 @@
         }
         urlInput.value = browserVisibleAddress(browserState.uri);
         urlInput.blur();
+        try { card._xulBrowser?.focus?.(); } catch {}
         ev.preventDefault();
         ev.stopPropagation();
         return;
