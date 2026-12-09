@@ -320,7 +320,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="egd-chat-return"><button class="egd-chat-return-button">대화로 돌아가기</button></div>
         <div id="egd-desk-history" class="egd-store-panel"><div id="store-list" class="egd-store-list"><button class="egd-store-row">12월 9일</button></div></div>
         <section id="egd-joint-panel" class="egd-edge egd-frosted"><header><strong>사람과 공유</strong><button id="joint-close" class="egd-joint-button" data-testid="joint-panel-close">닫기</button></header><div class="egd-joint-panel-body"><button id="joint-connect" class="egd-joint-button" data-testid="joint-connect">이 주소에 연결</button></div></section>
-        <section id="egd-unified-debug-drawer"><div class="egd-ud-tablist"><button id="ud-tab-active" class="egd-ud-tab egd-ud-tab-active">진단</button></div><div class="egd-ud-panel"><div id="ud-metric" class="egd-ud-metric"><span id="ud-metric-label" class="egd-ud-metric-label">지연</span><strong class="egd-ud-metric-value">12ms</strong></div><div class="egd-ud-row"><span id="ud-row-meta" class="egd-ud-row-meta">09:42:11</span></div></div></section>
+        <section id="egd-unified-debug-drawer"><div id="ud-tablist" class="egd-ud-tablist"><button id="ud-tab-active" class="egd-ud-tab egd-ud-tab-active">진단</button></div><div class="egd-ud-panel"><div id="ud-metric" class="egd-ud-metric"><span id="ud-metric-label" class="egd-ud-metric-label">지연</span><strong id="ud-metric-val" class="egd-ud-metric-value">12ms</strong></div><div class="egd-ud-row"><span id="ud-row-meta" class="egd-ud-row-meta">09:42:11</span></div><div class="egd-ud-ontology-host"><div class="egd-ontology-mapv2"><button id="mapv2-fit-btn" type="button" class="egd-ontology-mapv2-pill-btn egd-ontology-mapv2-fit-btn">화면 맞춤</button></div></div></div></section>
         <div class="egd-browser-menu egd-browser-account-menu"><button id="acct-checked" class="egd-browser-menu-item" role="menuitemradio" aria-checked="true">업무</button></div>
         <div class="egd-browser-menu egd-browser-account-menu"><div id="acct-confirm" class="egd-browser-account-confirm"><button id="acct-go" class="egd-browser-menu-item egd-browser-account-confirm-go">분리 환경 바꾸기</button></div></div>
         <div id="egd-dock"><button id="reopen-chip" class="egd-dock-btn egd-reopen-chip">닫은 창 다시 열기</button></div>
@@ -476,7 +476,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <section class="egd-vbrief-block" data-brief-block-type="metrics">
               <div class="egd-vbrief-metrics-grid"><div class="egd-vbrief-metric" data-tone="primary"><span id="vb-metric-val" class="egd-vbrief-metric-value">99.8</span></div></div>
             </section>
-            <section class="egd-vbrief-block" data-brief-block-type="flow">
+            <section id="vb-flow-active-block" class="egd-vbrief-block" data-brief-block-type="flow" data-brief-active="true">
               <div class="egd-vbrief-flow-wrap">
                 <svg class="egd-vbrief-flow-svg" viewBox="0 0 200 100">
                   <g class="egd-vbrief-flow-lanes"><rect id="vb-lane-rect" class="egd-vbrief-flow-lane-rect" x="2" y="2" width="196" height="96"></rect></g>
@@ -645,6 +645,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         document.querySelector('#focus-code-input').focus();
         return cs('#focus-code-editor').outlineWidth;
       })(),
+      vbActiveBlockShadowDark: cs('#vb-flow-active-block').boxShadow,
+      vbActiveBlockBorderLeftDark: cs('#vb-flow-active-block').borderLeftWidth,
+      udTablistRadiusDark: cs('#ud-tablist').borderTopLeftRadius,
+      udMetricValSizeDark: cs('#ud-metric-val').fontSize,
+      mapv2FitBorderDark: cs('#mapv2-fit-btn').borderTopColor,
     };
   })()`);
 
@@ -774,6 +779,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         document.querySelector('#focus-code-input').focus();
         return cs('#focus-code-editor').outlineWidth;
       })(),
+      vbActiveBlockShadowDark: cs('#vb-flow-active-block').boxShadow,
+      vbActiveBlockBorderLeftDark: cs('#vb-flow-active-block').borderLeftWidth,
+      udTablistRadiusDark: cs('#ud-tablist').borderTopLeftRadius,
+      udMetricValSizeDark: cs('#ud-metric-val').fontSize,
+      mapv2FitBorderDark: cs('#mapv2-fit-btn').borderTopColor,
     };
   })()`);
 
@@ -1087,6 +1097,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbCanvasTourStatusNum: cs('#vb-canvas-tour-status').fontVariantNumeric,
       vbCanvasTourStartBg: cs('#vb-canvas-tour-start').backgroundColor,
       vbCanvasTourStartColor: cs('#vb-canvas-tour-start').color,
+      mapv2FitBorderHC: cs('#mapv2-fit-btn').borderTopColor,
+      udTabActiveBgHC: cs('#ud-tab-active').backgroundColor,
+      udTabActiveColorHC: cs('#ud-tab-active').color,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1231,4 +1244,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.focusCodeEditorOutlineHC, '2px', 'Focused CodeMirror host restores full 2px focus outline in High-Contrast');
   assert.match(hcDark.vbCanvasTourStatusNum, /tabular-nums/, 'Visual Brief Guided Canvas Tour status uses tabular-nums');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCanvasTourStartColor), parseGeckoRgb(hcDark.vbCanvasTourStartBg)) >= 4.5, 'HC dark Visual Brief Guided Canvas Tour button contrast >= 4.5');
+  assert.equal(dark.vbActiveBlockShadowDark, 'none', 'Active Visual Brief rounded block drops inset crescent-hook left shadow');
+  assert.equal(dark.vbActiveBlockBorderLeftDark, '1px', 'Active Visual Brief rounded block uses uniform 1px hairline border');
+  assert.equal(dark.udTablistRadiusDark, '999px', 'Unified Debug Drawer tablist renders as sleek pill capsule');
+  assert.equal(dark.udMetricValSizeDark, '20px', 'Unified Debug Drawer KPI numeral elevates to crisp 20px');
+  assert.equal(dark.mapv2FitBorderDark, 'rgba(0, 0, 0, 0)', 'Diagnostic Map V2 toolbar pill is borderless tonal pill in Studio Craft');
+  assert.notEqual(hcDark.mapv2FitBorderHC, 'rgba(0, 0, 0, 0)', 'Diagnostic Map V2 toolbar pill restores crisp solid outline in High-Contrast');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.udTabActiveColorHC), parseGeckoRgb(hcDark.udTabActiveBgHC)) >= 4.5, 'HC dark Unified Debug Drawer active tab contrast >= 4.5');
 });

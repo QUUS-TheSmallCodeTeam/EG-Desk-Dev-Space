@@ -29010,16 +29010,15 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-vbrief-block[data-brief-active="true"] {
   padding: 12px 14px;
-  border-top: 0;
+  border: 1px solid color-mix(in srgb, var(--egd-primary) 26%, var(--egdv-edge-soft));
   border-radius: var(--egdv-radius-card);
   background: color-mix(in srgb, var(--egd-primary) 5%, var(--egd-surface-elevated));
-  box-shadow: inset 3px 0 0 var(--egd-primary);
+  box-shadow: none;
 }
 :root.egd-design-virtual .egd-vbrief-hero {
   gap: 10px;
   padding: 18px 20px;
-  border: 0;
-  border-inline-start: 3px solid var(--egd-primary);
+  border: 1px solid var(--egdv-edge-soft);
   border-radius: var(--egdv-radius-card);
   background: var(--egdv-well);
 }
@@ -29047,12 +29046,15 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-vbrief-callout {
   gap: 6px;
   padding: 14px 16px;
-  border: 0;
-  border-inline-start: 3px solid var(--egd-primary);
+  border: 1px solid var(--egdv-edge-soft);
   border-radius: var(--egdv-radius-card);
 }
-:root.egd-design-virtual :is(.egd-vbrief-compare-col, .egd-vbrief-check-item, .egd-vbrief-layer, .egd-vbrief-spotlight-item, button.egd-vbrief-action-btn) {
+:root.egd-design-virtual :is(.egd-vbrief-compare-col, .egd-vbrief-check-item, .egd-vbrief-spotlight-item, button.egd-vbrief-action-btn) {
   border-color: transparent;
+  border-radius: var(--egdv-radius-card);
+}
+:root.egd-design-virtual .egd-vbrief-layer {
+  border: 1px solid var(--egdv-edge-soft);
   border-radius: var(--egdv-radius-card);
 }
 :root.egd-design-virtual :is(.egd-vbrief-flow-wrap, .egd-vbrief-seq-wrap, .egd-vbrief-quad-wrap, .egd-vbrief-tabs-list, .egd-vbrief-tab-panel, .egd-vbrief-matrix-wrap, .egd-vbrief-code-card) {
@@ -29561,6 +29563,145 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface-variant);
   cursor: default;
 }
+:root.egd-design-virtual #egd-unified-debug-drawer {
+  border-color: var(--egdv-edge-soft);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-header {
+  padding: 14px 18px 8px;
+  border-bottom-color: transparent;
+  background: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-btn {
+  padding: 5px 12px;
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-btn:hover {
+  border-color: transparent;
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-tablist {
+  margin: 0 18px 10px;
+  padding: 3px;
+  gap: 3px;
+  border: 0;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-tab {
+  padding: 6px 12px;
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-tab:hover {
+  border-color: transparent;
+  background: var(--egdv-well-hover);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-tab.egd-ud-tab-active {
+  border-color: transparent;
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-rest);
+  font-weight: 700;
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-panel {
+  padding: 6px 18px 16px;
+  gap: 14px;
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-metric {
+  padding: 12px 14px;
+  border-color: transparent;
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-metric-value {
+  font-size: 20px;
+  font-weight: 750;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual #egd-unified-debug-drawer :is(.egd-ud-kv-row, .egd-ud-row, .egd-ud-card) {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-card);
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-ontology-host {
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-footer {
+  border-top-color: var(--egdv-edge-soft);
+  background: transparent;
+}
+:root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-header, .egd-ontology-mapv2-rooms, .egd-ontology-mapv2-sidebar, .egd-ontology-mapv2-evidence) {
+  border-color: var(--egdv-edge-soft);
+  background: transparent;
+}
+:root.egd-design-virtual .egd-ontology-mapv2 .egd-ontology-mapv2-pill {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-pill-btn, .egd-ontology-mapv2-fit-btn, .egd-ontology-mapv2-refresh-btn, .egd-ontology-mapv2-room-btn, .egd-ontology-mapv2-toggle-btn, .egd-ontology-mapv2-revert-btn) {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-pill-btn, .egd-ontology-mapv2-fit-btn, .egd-ontology-mapv2-refresh-btn, .egd-ontology-mapv2-room-btn, .egd-ontology-mapv2-toggle-btn, .egd-ontology-mapv2-revert-btn):hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 .egd-ontology-mapv2-subj-btn {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 .egd-ontology-mapv2-subj-btn:hover {
+  border-color: transparent;
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-room-btn.egd-ontology-mapv2-active, .egd-ontology-mapv2-subj-btn.egd-ontology-mapv2-active, .egd-ontology-mapv2-pill-btn[aria-expanded="true"], .egd-ontology-mapv2-pill-btn.egd-ontology-human-return-btn) {
+  border-color: transparent;
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+  font-weight: 650;
+}
+:root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-conflict-pill, .egd-ontology-mapv2-conflict-badge) {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual .egd-ontology-mapv2 .egd-ontology-mapv2-search:not(:focus-visible) {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-subject-card, .egd-ontology-mapv2-section) {
+  padding: 12px 14px;
+  border-color: transparent;
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 .egd-ontology-mapv2-time-col {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-snapshot, .egd-ontology-mapv2-item) {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-control);
+}
+:root.egd-design-virtual .egd-ontology-mapv2 .egd-ontology-mapv2-part-chip {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+}
 :root.egd-design-virtual .egd-canvas-card:not(.egd-browser-card):is(.egd-card-focus-framed, .egd-card-focus-split-secondary) > :is(.egd-card-body, .egd-chat-card-body) {
   padding-bottom: 58px;
   box-sizing: border-box;
@@ -29668,10 +29809,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual .egd-browser-card .egd-card-omnibox:not(:hover, :focus-within),
   :root.egd-design-virtual .egd-settings-card :is(.egd-settings-tab.egd-settings-tab-active, .egd-settings-data-row, .egd-settings-account-card, .egd-settings-notice, .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger), .egd-settings-form-input:not(:focus, :focus-visible), .egd-settings-form-textarea:not(:focus, :focus-visible)),
   :root.egd-design-virtual #egd-rail-search-results :is(.egd-rail-search-scope, .egd-rail-search-type),
-  :root.egd-design-virtual :is(.egd-vbrief-canvas-tour, button.egd-vbrief-canvas-tour-start, button.egd-vbrief-canvas-tour-btn) {
+  :root.egd-design-virtual :is(.egd-vbrief-canvas-tour, button.egd-vbrief-canvas-tour-start, button.egd-vbrief-canvas-tour-btn),
+  :root.egd-design-virtual #egd-unified-debug-drawer :is(.egd-ud-btn, .egd-ud-tablist, .egd-ud-tab, .egd-ud-metric, .egd-ud-kv-row, .egd-ud-row, .egd-ud-card, .egd-ud-ontology-host),
+  :root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-pill, .egd-ontology-mapv2-pill-btn, .egd-ontology-mapv2-fit-btn, .egd-ontology-mapv2-refresh-btn, .egd-ontology-mapv2-room-btn, .egd-ontology-mapv2-subj-btn, .egd-ontology-mapv2-toggle-btn, .egd-ontology-mapv2-revert-btn, .egd-ontology-mapv2-search:not(:focus-visible), .egd-ontology-mapv2-subject-card, .egd-ontology-mapv2-section, .egd-ontology-mapv2-time-col, .egd-ontology-mapv2-snapshot, .egd-ontology-mapv2-item, .egd-ontology-mapv2-part-chip, .egd-ontology-mapv2-conflict-pill, .egd-ontology-mapv2-conflict-badge) {
     border: 1px solid var(--egd-outline);
     background: var(--egd-surface-elevated);
     color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-unified-debug-drawer .egd-ud-tab.egd-ud-tab-active,
+  :root.egd-design-virtual .egd-ontology-mapv2 :is(.egd-ontology-mapv2-room-btn.egd-ontology-mapv2-active, .egd-ontology-mapv2-subj-btn.egd-ontology-mapv2-active, .egd-ontology-mapv2-pill-btn[aria-expanded="true"], .egd-ontology-mapv2-pill-btn.egd-ontology-human-return-btn) {
+    border: 1px solid var(--egd-primary);
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
     box-shadow: none;
   }
   :root.egd-design-virtual .egd-memo-card :is(.egd-desk-window-header, .egd-memo-targetbar) {
