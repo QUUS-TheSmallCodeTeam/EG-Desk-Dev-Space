@@ -38566,13 +38566,20 @@
         badge.hidden = count <= 0;
       }
     }
+    const inFocus = state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus;
+    const rightInset = sideDockReservedInsetsNow().right;
+    const focusCapsule = document.getElementById('egd-focus-capsule');
+    if (focusCapsule) {
+      focusCapsule.hidden = !inFocus;
+      if (focusCapsule.style) focusCapsule.style.right = `calc(18px + ${rightInset}px)`;
+    }
     const focusToggle = document.getElementById('egd-focus-side-dock-toggle');
     if (focusToggle) {
-      const inFocus = state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus;
       focusToggle.hidden = !inFocus;
       focusToggle.setAttribute('aria-pressed', String(vis));
-      focusToggle.textContent = vis ? '사이드 패널 접기' : (has ? `사이드 패널 열기 (${count})` : '사이드 패널');
-      if (focusToggle.style) focusToggle.style.right = `calc(140px + ${sideDockReservedInsetsNow().right}px)`;
+      focusToggle.textContent = vis ? '패널 접기' : (has ? `패널 · ${count}` : '사이드 패널');
+      const inCapsule = focusToggle.parentNode?.id === 'egd-focus-capsule';
+      if (focusToggle.style) focusToggle.style.right = inCapsule ? '' : `calc(140px + ${rightInset}px)`;
     }
     syncFocusCardSwitcher();
   }
@@ -39582,8 +39589,16 @@
     const focusSplit = typeof FocusStage !== 'undefined' && typeof ensureFocusSplitControls === 'function'
       ? ensureFocusSplitControls()
       : null;
+    const focusCapsule = el('div', {
+      id: 'egd-focus-capsule',
+      class: 'egd-focus-capsule',
+      role: 'toolbar',
+      'aria-label': '집중 보기 도구',
+      hidden: true,
+      data: { testid: 'focus-capsule' },
+    }, ...[focusSplit?.swapBtnEl, focusSplit?.buttonEl, focusSwitcher?.buttonEl, focusSideDockToggle, focusExit].filter(Boolean));
     // HUD는 아직 화면에 붙기 전이다. 붙은 뒤 같은 자리(Desk 도구 층)에 나란히 둔다.
-    Promise.resolve().then(() => hud.parentNode?.append(...[edge, focusSplit?.dividerEl, focusSplit?.swapBtnEl, focusSplit?.buttonEl, focusSplit?.menuEl, focusSwitcher?.buttonEl, focusSwitcher?.menuEl, focusSideDockToggle, focusExit].filter(Boolean)));
+    Promise.resolve().then(() => hud.parentNode?.append(...[edge, focusSplit?.dividerEl, focusCapsule, focusSplit?.menuEl, focusSwitcher?.menuEl].filter(Boolean)));
 
     // 가장자리로 연 엿보기는 마우스가 채팅 밖으로 나가면 유예 뒤 들어간다. 입력 중이면 두고 본다.
     window.addEventListener('mousemove', (ev) => {

@@ -473,7 +473,7 @@ export function createSideDock({
       type: 'button',
       class: 'egd-side-dock-btn egd-side-dock-unpin-btn',
       title: SIDE_DOCK_TEXT.unpinButtonTitle,
-      'aria-label': SIDE_DOCK_TEXT.unpinButton,
+      'aria-label': SIDE_DOCK_TEXT.unpinButtonTitle,
       data: { testid: 'side-dock-unpin' },
       hidden: true,
       onclick: (ev) => {
@@ -481,7 +481,7 @@ export function createSideDock({
         const cur = entries.find(e => e.id === activeId);
         if (cur?.card) unpinCard(cur.card, { focus: true });
       },
-    }, deskIcon('detach', 'egd-ui-icon'), el('span', {}, SIDE_DOCK_TEXT.unpinButton));
+    }, deskIcon('detach', 'egd-ui-icon'));
 
     flipSideBtn = el('button', {
       type: 'button',

@@ -408,6 +408,7 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /function setFocusSplitActivePane\(/);
   assert.match(surfaceSource, /syncVisualBriefCalloutEscapeLayer/);
   assert.match(surfaceSource, /focusSplit\?\.swapBtnEl/);
+  assert.match(surfaceSource, /id: 'egd-focus-capsule'/);
   assert.match(surfaceSource, /onFocusSplit:/);
   assert.doesNotMatch(surfaceSource, /egd-focus-split-toggle[\s\S]{0,120}innerHTML/);
 });
@@ -953,4 +954,59 @@ test('Phase 10: Focus Split active-pane tracking, IME/macOS-safe Alt+1/Alt+2 key
   FocusStage.syncFocusSplitActivePane(primaryCard, secondaryCard, null);
   assert.equal(primaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
   assert.equal(secondaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+});
+
+test('Phase 11 Studio Craft: unified #egd-focus-capsule clears child inline right offsets & Side-Dock actions stay icon-only', () => {
+  const { doc, el } = miniDOM();
+  const capsule = el('div', { id: FocusStage.FOCUS_CAPSULE_ID, class: 'egd-focus-capsule' });
+  doc.documentElement.appendChild(capsule);
+
+  const switcher = FocusStage.createFocusCardSwitcher({
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    el,
+    listCards: () => [{ id: 'c1', title: '브라우저', current: true }],
+  });
+  const split = FocusStage.createFocusSplitControls({
+    window: { addEventListener() {}, removeEventListener() {} },
+    document: doc,
+    el,
+  });
+  capsule.appendChild(split.swapBtnEl);
+  capsule.appendChild(split.buttonEl);
+  capsule.appendChild(switcher.buttonEl);
+  doc.documentElement.appendChild(switcher.menuEl);
+  doc.documentElement.appendChild(split.menuEl);
+
+  switcher.sync({ visible: true, currentTitle: '브라우저', sideDockOffsetPx: 420 });
+  split.sync({
+    visible: true,
+    isSplit: true,
+    splitRatio: 0.5,
+    dividerRect: { left: 500, top: 0, width: 8, height: 900 },
+    safeRect: { left: 0, top: 0, width: 1020, height: 900 },
+    rightOffsetPx: 420,
+  });
+
+  // Inside #egd-focus-capsule: flex container owns positioning -> children have empty inline right!
+  assert.equal(switcher.buttonEl.style.right, '');
+  assert.equal(split.buttonEl.style.right, '');
+  assert.equal(split.swapBtnEl.style.right, '');
+  // Popover menus stay cleanly aligned to right edge + Side-Dock offset
+  assert.equal(switcher.menuEl.style.right, 'calc(18px + 420px)');
+  assert.equal(split.menuEl.style.right, 'calc(18px + 420px)');
+
+  // Calm Side-Dock header: all 3 action buttons are icon-only (zero text clutter)
+  const dock = SideDock.createSideDock({ window: { innerWidth: 1440, addEventListener() {}, removeEventListener() {} }, document: doc, el });
+  dock.openEmpty();
+  const unpin = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-unpin"]');
+  const flip = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-flip-side"]');
+  const collapse = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-collapse"]');
+  assert.ok(unpin && flip && collapse);
+  assert.equal(unpin.textContent.trim(), '', 'unpin action stays icon-only with tooltip/aria-label');
+  assert.ok(unpin.getAttribute('aria-label'));
+
+  switcher.dispose();
+  split.dispose();
+  dock.dispose();
 });

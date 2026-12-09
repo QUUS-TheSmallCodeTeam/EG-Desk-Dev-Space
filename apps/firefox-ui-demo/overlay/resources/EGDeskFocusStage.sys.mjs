@@ -4,6 +4,7 @@
 
 export const FOCUS_STAGE_CLASS = 'egd-card-focus-stage';
 export const FOCUS_FRAMED_CLASS = 'egd-card-focus-framed';
+export const FOCUS_CAPSULE_ID = 'egd-focus-capsule';
 export const FOCUS_SPLIT_CLASS = 'egd-card-focus-split';
 export const FOCUS_SPLIT_SECONDARY_CLASS = 'egd-card-focus-split-secondary';
 export const FOCUS_SPLIT_ACTIVE_PANE_ATTR = 'data-focus-pane-active';
@@ -311,21 +312,6 @@ export function createFocusCardSwitcher({
     },
   }, labelEl, caretEl);
 
-  const swapBtnEl = el('button', {
-    id: 'egd-focus-split-swap',
-    class: 'egd-focus-split-swap',
-    type: 'button',
-    hidden: true,
-    title: FOCUS_STAGE_TEXT.splitSwapTitle,
-    'aria-label': FOCUS_STAGE_TEXT.splitSwapLabel,
-    data: { testid: 'focus-split-swap' },
-    onclick: (ev) => {
-      ev.stopPropagation();
-      if (!splitActive) return;
-      try { onSwapSplit(); } catch {}
-    },
-  }, FOCUS_STAGE_TEXT.splitSwapLabel);
-
   const menuEl = el('div', {
     id: 'egd-focus-switcher-menu',
     class: 'egd-focus-switcher-menu',
@@ -424,8 +410,9 @@ export function createFocusCardSwitcher({
     labelEl.textContent = shortTitle;
     buttonEl.setAttribute('title', text ? `${text} (${FOCUS_STAGE_TEXT.switcherTitle})` : FOCUS_STAGE_TEXT.switcherTitle);
     const offset = Number.isFinite(sideDockOffsetPx) ? Math.max(0, Math.round(sideDockOffsetPx)) : 0;
-    if (buttonEl.style) buttonEl.style.right = `calc(256px + ${offset}px)`;
-    if (menuEl.style) menuEl.style.right = `calc(256px + ${offset}px)`;
+    const inCapsule = buttonEl.parentNode?.id === FOCUS_CAPSULE_ID;
+    if (buttonEl.style) buttonEl.style.right = inCapsule ? '' : `calc(256px + ${offset}px)`;
+    if (menuEl.style) menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(256px + ${offset}px)`;
     if (!visible && open) close({ restoreFocus: false });
   }
 
@@ -664,10 +651,11 @@ export function createFocusSplitControls({
     buttonEl.setAttribute('aria-label', splitActive ? FOCUS_STAGE_TEXT.splitCloseLabel : FOCUS_STAGE_TEXT.splitOpenLabel);
     buttonEl.setAttribute('aria-pressed', String(splitActive));
     const offset = Number.isFinite(rightOffsetPx) ? Math.max(0, Math.round(rightOffsetPx)) : 0;
-    if (buttonEl.style) buttonEl.style.right = `calc(432px + ${offset}px)`;
-    if (menuEl.style) menuEl.style.right = `calc(432px + ${offset}px)`;
+    const inCapsule = buttonEl.parentNode?.id === FOCUS_CAPSULE_ID;
+    if (buttonEl.style) buttonEl.style.right = inCapsule ? '' : `calc(432px + ${offset}px)`;
+    if (menuEl.style) menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(432px + ${offset}px)`;
     swapBtnEl.hidden = !splitActive;
-    if (swapBtnEl.style) swapBtnEl.style.right = `calc(532px + ${offset}px)`;
+    if (swapBtnEl.style) swapBtnEl.style.right = inCapsule ? '' : `calc(532px + ${offset}px)`;
 
     dividerEl.hidden = !(splitActive && dividerRect);
     if (splitActive && dividerRect && dividerEl.style) {
