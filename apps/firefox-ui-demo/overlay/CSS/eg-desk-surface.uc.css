@@ -27648,9 +27648,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 /* EGD-DESIGN-V9-PHASE5CRAFT-END */
 
 /* EGD-DESIGN-V9-PHASE6CRAFT-BEGIN */
-/* Phase 6 Craft: Pinned Chat header padding & empty-members invite alignment inside Side-Dock (#254),
+/* Phase 6 Craft: Pinned Chat header padding & empty-members invite alignment inside Side-Dock (post 254),
    native stacked File / full-height Memo / full-bleed dark Terminal layouts inside Side-Dock,
-   Ontology copy-summary action pill & topic action group (#261), and Visual Brief updated pill (#262)
+   Ontology copy-summary action pill & topic action group (post 261), and Visual Brief updated pill (post 262)
    with zero !important, zero raw color literals, reduced-motion gating, and Light/Dark/HC AA parity. */
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-card.egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)):has(> .egd-chat-card-body :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head)) {
   --egdv-ch1-pad-end: 132px;
