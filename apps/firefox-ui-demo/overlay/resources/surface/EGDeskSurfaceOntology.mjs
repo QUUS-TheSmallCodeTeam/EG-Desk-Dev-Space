@@ -711,6 +711,7 @@ export function createOntologyZone(deps) {
           resetWorldScroll: false,
           lastAutoReloadAt: 0,
           humanFilter: 'all',
+          humanSliceFilter: 'all',
           humanHideSuperseded: false,
           humanLogsOpen: false,
           forbidConfirmKey: null,
@@ -986,6 +987,16 @@ export function createOntologyZone(deps) {
     }
     const talk = selected.talkActions || null;
     const actionButtons = [];
+    if (directCtx?.canMutate === true && selected.factId && selected.superseded !== true && typeof directCtx?.onEditDirect === 'function' && A.editDirect) {
+      const editDirectBtn = el('button', {
+        type: 'button',
+        class: 'egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn',
+        data: { testid: 'ontology-loop-edit-fact', factId: selected.factId },
+        onclick: (ev) => { ev?.stopPropagation?.(); directCtx.onEditDirect(selected, ev?.currentTarget || editDirectBtn); },
+      }, A.editDirect);
+      if (talkRefs && typeof talkRefs === 'object') talkRefs.editDirectBtn = editDirectBtn;
+      actionButtons.push(editDirectBtn);
+    }
     if (talk && typeof recordLinks?.composeMemoryTalk === 'function') {
       const triggerTalk = (action, promptText, ev) => {
         ev?.stopPropagation?.();
@@ -1153,6 +1164,7 @@ export function createOntologyZone(deps) {
           ...(inSideDock ? { inSideDock: true } : {}),
           ...(v2.searchQuery ? { query: v2.searchQuery } : {}),
           ...(v2.humanFilter && v2.humanFilter !== 'all' ? { filter: v2.humanFilter } : {}),
+          ...(v2.humanSliceFilter && v2.humanSliceFilter !== 'all' ? { sliceFilter: v2.humanSliceFilter } : {}),
           ...(v2.humanHideSuperseded === true ? { hideSuperseded: true } : {}),
           ...(factSplitActive ? { factSplit: true } : (graph?.factSplit === true ? { factSplit: false } : {})), // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
         }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1228,11 +1240,12 @@ export function createOntologyZone(deps) {
         let provenanceJumpBtn = null;
         let humanMain = null;
         let humanRootEl = null;
-        const worldLoopTalkRefs = { correctBtn: null, forbidBtn: null, forbidDirectBtn: null, forbidDirectConfirmBtn: null }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+        const worldLoopTalkRefs = { editDirectBtn: null, correctBtn: null, forbidBtn: null, forbidDirectBtn: null, forbidDirectConfirmBtn: null }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         const buildProvenanceChildren = (selected) => {
           provenanceBackBtn = null;
           provenanceCloseBtn = null;
           provenanceJumpBtn = null;
+          worldLoopTalkRefs.editDirectBtn = null;
           worldLoopTalkRefs.correctBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           worldLoopTalkRefs.forbidBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           worldLoopTalkRefs.forbidDirectBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1296,6 +1309,25 @@ export function createOntologyZone(deps) {
             },
             onForbidDirect: (factId) => {
               void forbidFactAction(stage, localState, factId, humanRerender, mapV2);
+            },
+            onEditDirect: (item, openerEl) => {
+              if (!item?.factId) return;
+              openQuickAddModal({
+                stage,
+                localState,
+                hvm,
+                mapV2,
+                opener: openerEl || null,
+                rerender: humanRerender,
+                mode: 'edit',
+                editFact: {
+                  factId: item.factId,
+                  factText: item.editValue || item.title || '',
+                  timeSlice: item.timeSlice || 'present',
+                  subjectId: hvm.focusedTopic?.id || null,
+                  subjectTitle: hvm.focusedTopic?.label || '',
+                },
+              });
             },
           };
           const wlExtras = worldLoopOn ? worldLoopProvenanceExtras(selected, mapV2, v2, hvm.focusedTopic?.label || '', updateProvenancePane, worldLoopTalkRefs, directCtx) : []; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1385,6 +1417,7 @@ export function createOntologyZone(deps) {
           const hadForbidTalkFocus = worldLoopOn && (provFocus === 'forbid-talk' || prevActive?.dataset?.testid === 'ontology-loop-forbid-talk'); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           const hadForbidDirectFocus = worldLoopOn && (provFocus === 'forbid-direct' || prevActive?.dataset?.testid === 'ontology-loop-forbid-direct');
           const hadForbidConfirmFocus = worldLoopOn && (provFocus === 'forbid-direct-confirm' || prevActive?.dataset?.testid === 'ontology-loop-forbid-direct-confirm');
+          const hadEditDirectFocus = worldLoopOn && (provFocus === 'edit-direct' || prevActive?.dataset?.testid === 'ontology-loop-edit-fact');
           const selected = v2.humanSelectedKey ? (hvm.itemsByKey.get(v2.humanSelectedKey) || null) : null;
           provenancePane.textContent = '';
           if (humanRootEl?.dataset) humanRootEl.dataset.provenanceOpen = selected ? 'true' : 'false';
@@ -1399,6 +1432,7 @@ export function createOntologyZone(deps) {
             provenanceBackBtn = null;
             provenanceCloseBtn = null;
             provenanceJumpBtn = null;
+            worldLoopTalkRefs.editDirectBtn = null;
             worldLoopTalkRefs.correctBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
             worldLoopTalkRefs.forbidBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
             worldLoopTalkRefs.forbidDirectBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1415,6 +1449,7 @@ export function createOntologyZone(deps) {
           else if (provFocus === 'prov-back') provenanceBackBtn?.focus?.();
           else if (hadForbidConfirmFocus) worldLoopTalkRefs.forbidDirectConfirmBtn?.focus?.();
           else if (hadForbidDirectFocus) worldLoopTalkRefs.forbidDirectBtn?.focus?.();
+          else if (hadEditDirectFocus) worldLoopTalkRefs.editDirectBtn?.focus?.();
           else if (hadBackFocus) provenanceBackBtn?.focus?.();
           else if (hadJumpFocus) provenanceJumpBtn?.focus?.();
           else if (hadCloseFocus) provenanceCloseBtn?.focus?.();
@@ -1465,6 +1500,7 @@ export function createOntologyZone(deps) {
         const activateTopic = (topicId) => {
           v2.humanSubjectId = topicId;
           v2.humanSelectedKey = null;
+          v2.humanSliceFilter = 'all';
           v2.jumpMissingKey = null;
           if (worldLoopOn) worldLoopClearHighlight(stage, v2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           v2.resetHumanScroll = true;
@@ -1690,7 +1726,10 @@ export function createOntologyZone(deps) {
           }, '\u00D7'),
           ));
         }
-        const showFilterBar = hvm.totalConflictCount > 0 || hvm.supersededCount > 0 || Boolean(v2.searchQuery) || v2.humanFilter !== 'all' || v2.humanHideSuperseded === true;
+        const availSlices = Array.isArray(hvm.focusedTopic?.availableSlices) ? hvm.focusedTopic.availableSlices : [];
+        const activeSlice = v2.humanSliceFilter || 'all';
+        const showSliceFilters = availSlices.length >= 2 || activeSlice !== 'all';
+        const showFilterBar = hvm.totalConflictCount > 0 || hvm.supersededCount > 0 || showSliceFilters || Boolean(v2.searchQuery) || v2.humanFilter !== 'all' || v2.humanHideSuperseded === true;
         if (showFilterBar) {
           const filterNodes = [];
           if (hvm.totalConflictCount > 0 || v2.humanFilter === 'conflicts') {
@@ -1710,6 +1749,24 @@ export function createOntologyZone(deps) {
                 onclick: (ev) => { ev?.stopPropagation?.(); v2.humanFilter = v2.humanFilter === 'conflicts' ? 'all' : 'conflicts'; v2.resetHumanScroll = true; humanRerender(); },
               }, H.filterConflicts(hvm.totalConflictCount)),
             );
+          }
+          if (showSliceFilters) {
+            const sliceChoices = ['all', 'past', 'present', 'future'];
+            for (const sl of sliceChoices) {
+              const label = sl === 'all' ? (agencyCopy?.sliceFilterAll || H.filterAll) : (H.slices?.[sl] || sl);
+              filterNodes.push(el('button', {
+                type: 'button',
+                class: 'egd-ontology-human-filter-btn',
+                'aria-pressed': activeSlice === sl ? 'true' : 'false',
+                data: { testid: 'ontology-human-slice-filter', slice: sl },
+                onclick: (ev) => {
+                  ev?.stopPropagation?.();
+                  v2.humanSliceFilter = sl === 'all' ? 'all' : (v2.humanSliceFilter === sl ? 'all' : sl);
+                  v2.resetHumanScroll = true;
+                  humanRerender();
+                },
+              }, label));
+            }
           }
           if (hvm.supersededCount > 0 || v2.humanHideSuperseded === true) {
             filterNodes.push(
@@ -1805,7 +1862,7 @@ export function createOntologyZone(deps) {
                 },
               }, H.clearSearch),
             ));
-          } else if (v2.humanFilter === 'conflicts' || v2.humanHideSuperseded === true) {
+          } else if (v2.humanFilter === 'conflicts' || v2.humanHideSuperseded === true || (v2.humanSliceFilter && v2.humanSliceFilter !== 'all')) {
             mainChildren.push(el('div', { class: 'egd-ontology-human-empty egd-ontology-human-search-empty', data: { testid: 'ontology-human-empty' } },
               el('span', {}, H.filterEmpty),
               el('button', {
@@ -1815,13 +1872,39 @@ export function createOntologyZone(deps) {
                 onclick: (ev) => {
                   ev?.stopPropagation?.();
                   v2.humanFilter = 'all';
+                  v2.humanSliceFilter = 'all';
                   v2.humanHideSuperseded = false;
                   humanRerender();
                 },
               }, H.clearFilter),
             ));
           } else {
-            mainChildren.push(el('div', { class: 'egd-ontology-human-empty', data: { testid: 'ontology-human-empty' } }, H.emptyWorld));
+            const emptyAddBtn = graph?.windowLog === true && agencyCopy?.emptyAddCta
+              ? el('button', {
+                type: 'button',
+                class: 'egd-ontology-human-empty-cta',
+                title: agencyCopy.emptyAddCtaHint || '',
+                data: { testid: 'ontology-human-empty-add' },
+                onclick: (ev) => {
+                  ev?.stopPropagation?.();
+                  openQuickAddModal({
+                    stage,
+                    localState,
+                    hvm,
+                    mapV2,
+                    opener: ev?.currentTarget || emptyAddBtn,
+                    rerender: humanRerender,
+                  });
+                },
+              }, agencyCopy.emptyAddCta)
+              : null;
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-empty',
+              data: { testid: 'ontology-human-empty', ...(emptyAddBtn ? { emptyOnboarding: 'true' } : {}) },
+            },
+              el('span', { class: 'egd-ontology-human-empty-msg' }, H.emptyWorld),
+              ...(emptyAddBtn ? [emptyAddBtn] : []),
+            ));
           }
         } else {
           const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
@@ -4743,7 +4826,7 @@ export function createOntologyZone(deps) {
     }
   }
 
-  function openQuickAddModal({ stage, localState, hvm, mapV2, opener = null, rerender }) {
+  function openQuickAddModal({ stage, localState, hvm, mapV2, opener = null, rerender, mode = 'add', editFact = null }) {
     if (typeof document === 'undefined') return null;
     const host = document.documentElement || document.body;
     if (!host || typeof host.appendChild !== 'function') return null;
@@ -4753,12 +4836,16 @@ export function createOntologyZone(deps) {
     const H = mapV2?.ONTOLOGY_HUMAN_MAP_TEXT || {};
     const topics = Array.isArray(hvm?.topics) ? hvm.topics : [];
     const focused = hvm?.focusedTopic || null;
+    const isEdit = mode === 'edit' && Boolean(editFact?.factId);
 
-    let selectedSubjectId = focused?.id || null;
-    let subjectVal = focused?.label || '';
-    let factVal = '';
-    let sliceVal = 'present';
+    let selectedSubjectId = isEdit ? (editFact.subjectId || focused?.id || null) : (focused?.id || null);
+    let subjectVal = isEdit ? String(editFact.subjectTitle || focused?.label || '') : (focused?.label || '');
+    let factVal = isEdit ? String(editFact.factText || '') : '';
+    let sliceVal = isEdit && ['past', 'present', 'future'].includes(editFact.timeSlice) ? editFact.timeSlice : 'present';
     let busy = false;
+    const modalTitle = isEdit ? (A.editTitle || A.quickAddTitle || '') : (A.quickAddTitle || '');
+    const submitLabel = isEdit ? (A.editSubmit || A.quickAddSubmit || '') : (A.quickAddSubmit || '');
+    const submittingLabel = isEdit ? (A.editSubmitting || A.quickAddSubmitting || submitLabel) : (A.quickAddSubmitting || submitLabel);
 
     const errorEl = el('div', {
       class: 'egd-ontology-quick-add-error',
@@ -4791,7 +4878,9 @@ export function createOntologyZone(deps) {
       placeholder: A.quickAddSubjectPlaceholder || '',
       'aria-label': A.quickAddSubjectLabel || '',
       data: { testid: 'ontology-quick-add-subject' },
+      ...(isEdit ? { readonly: true, disabled: true } : {}),
       oninput: (ev) => {
+        if (isEdit) return;
         subjectVal = String(ev?.target?.value ?? '');
         const match = topics.find((tp) => tp.label.trim().toLowerCase() === subjectVal.trim().toLowerCase());
         selectedSubjectId = match ? match.id : null;
@@ -4819,6 +4908,10 @@ export function createOntologyZone(deps) {
         }
       },
     });
+    if (factVal) {
+      factInput.value = factVal;
+      if (!factInput.textContent) factInput.textContent = factVal;
+    }
 
     const sliceButtons = [];
     const slicesList = ['past', 'present', 'future'];
@@ -4842,23 +4935,25 @@ export function createOntologyZone(deps) {
       sliceButtons.push(btn);
     }
 
-    for (const tp of topics.slice(0, 8)) {
-      const chip = el('button', {
-        type: 'button',
-        class: 'egd-ontology-quick-add-chip',
-        'aria-pressed': tp.id === selectedSubjectId ? 'true' : 'false',
-        data: { testid: 'ontology-quick-add-chip', subjectId: tp.id, selected: tp.id === selectedSubjectId ? 'true' : 'false' },
-        onclick: (ev) => {
-          ev?.stopPropagation?.();
-          selectedSubjectId = tp.id;
-          subjectVal = tp.label;
-          subjectInput.value = tp.label;
-          syncChips();
-          setError('');
-          factInput.focus?.();
-        },
-      }, tp.label);
-      chipButtons.push(chip);
+    if (!isEdit) {
+      for (const tp of topics.slice(0, 8)) {
+        const chip = el('button', {
+          type: 'button',
+          class: 'egd-ontology-quick-add-chip',
+          'aria-pressed': tp.id === selectedSubjectId ? 'true' : 'false',
+          data: { testid: 'ontology-quick-add-chip', subjectId: tp.id, selected: tp.id === selectedSubjectId ? 'true' : 'false' },
+          onclick: (ev) => {
+            ev?.stopPropagation?.();
+            selectedSubjectId = tp.id;
+            subjectVal = tp.label;
+            subjectInput.value = tp.label;
+            syncChips();
+            setError('');
+            factInput.focus?.();
+          },
+        }, tp.label);
+        chipButtons.push(chip);
+      }
     }
 
     const submitBtn = el('button', {
@@ -4869,7 +4964,7 @@ export function createOntologyZone(deps) {
         ev?.stopPropagation?.();
         void handleSubmit();
       },
-    }, A.quickAddSubmit || '');
+    }, submitLabel);
     const cancelBtn = el('button', {
       type: 'button',
       class: 'egd-ontology-quick-add-cancel',
@@ -4884,63 +4979,75 @@ export function createOntologyZone(deps) {
       if (busy) return;
       const cleanSubj = String(subjectInput.value ?? subjectVal).trim();
       const cleanFact = String(factInput.value ?? factVal).trim();
-      if (!cleanSubj || !cleanFact) {
+      if ((!isEdit && !cleanSubj) || !cleanFact) {
         setError(A.quickAddValidation || '');
-        if (!cleanSubj) subjectInput.focus?.();
+        if (!isEdit && !cleanSubj) subjectInput.focus?.();
         else factInput.focus?.();
         return;
       }
       busy = true;
       submitBtn.disabled = true;
-      submitBtn.textContent = A.quickAddSubmitting || A.quickAddSubmit || '';
+      submitBtn.textContent = submittingLabel;
       setError('');
       let ok = false;
       let resData = null;
       let duplicate = false;
+      let duplicateSame = false;
       try {
-        const res = await postOntologyAction('fact/record', {
-          ...(selectedSubjectId ? { subjectId: selectedSubjectId } : {}),
-          subjectTitle: cleanSubj,
-          factText: cleanFact,
-          timeSlice: sliceVal,
-        });
-        if (res.ok && res.result?.status === 'recorded') {
+        const res = isEdit
+          ? await postOntologyAction('fact/edit', {
+            factId: editFact.factId,
+            newFactText: cleanFact,
+            timeSlice: sliceVal,
+          })
+          : await postOntologyAction('fact/record', {
+            ...(selectedSubjectId ? { subjectId: selectedSubjectId } : {}),
+            subjectTitle: cleanSubj,
+            factText: cleanFact,
+            timeSlice: sliceVal,
+          });
+        if (res.ok && (isEdit ? res.result?.status === 'edited' : res.result?.status === 'recorded')) {
           ok = true;
           resData = res.result;
         } else if (res.result?.reason === 'duplicate_fact' || (res.status === 409 && res.result?.code === 'ONTOLOGY_DUPLICATE_FACT')) {
           duplicate = true;
+          duplicateSame = isEdit && res.result?.existingFactId === editFact.factId;
         }
       } catch { ok = false; }
       busy = false;
       submitBtn.disabled = false;
-      submitBtn.textContent = A.quickAddSubmit || '';
+      submitBtn.textContent = submitLabel;
       if (ok && resData) {
         closeQuickAddModal(false);
         v2.humanSubjectId = resData.subjectId || v2.humanSubjectId;
         v2.humanSelectedKey = resData.factId ? `fact:${resData.factId}` : null;
-        v2.bannerNote = A.quickAddDone ? { text: A.quickAddDone, tone: 'ok' } : null;
+        const doneText = isEdit ? (A.editDone || A.quickAddDone) : A.quickAddDone;
+        v2.bannerNote = doneText ? { text: doneText, tone: 'ok' } : null;
         v2.pendingHumanFocus = resData.factId ? { kind: 'item', itemKey: `fact:${resData.factId}` } : { kind: 'topic', subjectId: resData.subjectId };
         try { await stage._ontologyReloadLog?.(); } catch { rerender?.(); }
         return;
       }
       if (duplicate) {
-        setError(A.quickAddDuplicate || A.quickAddFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed);
+        const dupMsg = duplicateSame
+          ? (A.editNoChange || A.quickAddDuplicate || A.editFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed)
+          : (A.quickAddDuplicate || (isEdit ? A.editFailed : A.quickAddFailed) || ONTOLOGY_WINDOW_LOG_TEXT.failed);
+        setError(dupMsg);
         factInput.focus?.();
         return;
       }
-      setError(A.quickAddFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed);
+      setError((isEdit ? A.editFailed : A.quickAddFailed) || ONTOLOGY_WINDOW_LOG_TEXT.failed);
     }
 
     const dialog = el('div', {
       class: 'egd-ontology-quick-add-dialog',
       role: 'dialog',
       'aria-modal': 'true',
-      'aria-label': A.quickAddTitle || '',
-      data: { testid: 'ontology-quick-add-dialog' },
+      'aria-label': modalTitle,
+      data: { testid: 'ontology-quick-add-dialog', mode: isEdit ? 'edit' : 'add' },
       onclick: (ev) => ev?.stopPropagation?.(),
     },
       el('div', { class: 'egd-ontology-quick-add-head' },
-        el('strong', { class: 'egd-ontology-quick-add-title' }, A.quickAddTitle || ''),
+        el('strong', { class: 'egd-ontology-quick-add-title' }, modalTitle),
         el('button', {
           type: 'button',
           class: 'egd-ontology-quick-add-close',
@@ -4968,7 +5075,7 @@ export function createOntologyZone(deps) {
     const backdrop = el('div', {
       id: 'egd-ontology-quick-add-modal',
       class: 'egd-ontology-quick-add-backdrop',
-      data: { testid: 'ontology-quick-add-modal' },
+      data: { testid: 'ontology-quick-add-modal', mode: isEdit ? 'edit' : 'add' },
       onclick: () => closeQuickAddModal(true),
       onkeydown: (ev) => {
         if (ev?.key === 'Escape' && !ev?.isComposing && ev?.keyCode !== 229) {
@@ -4980,7 +5087,7 @@ export function createOntologyZone(deps) {
     }, dialog);
     backdrop._opener = opener;
     host.appendChild(backdrop);
-    (subjectVal ? factInput : subjectInput).focus?.();
+    (isEdit || subjectVal ? factInput : subjectInput).focus?.();
     return backdrop;
   }
 

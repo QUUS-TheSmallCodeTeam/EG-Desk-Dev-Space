@@ -1635,6 +1635,208 @@ export class OntologyStore {
     }
   }
 
+  // Phase 10: direct person-verified fact edit from Ontology UI (transactional, preserves history in supersededBy chain, 100% lossless-reversible via revertChange).
+  editPersonFact({ factId, newFactText = '', timeSlice = undefined, note = '', provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    textId(factId, 'factId');
+    const cleanFactText = typeof newFactText === 'string' ? newFactText.trim() : '';
+    if (!cleanFactText || cleanFactText.length > MAX_BODY_CHARS || cleanFactText.includes('\0')) {
+      fail('INVALID_ONTOLOGY_CHANGE', `newFactText must be 1..${MAX_BODY_CHARS} characters`);
+    }
+    if (timeSlice !== undefined && timeSlice !== null && !['past', 'present', 'future'].includes(timeSlice)) {
+      fail('INVALID_ONTOLOGY_CHANGE', 'timeSlice must be past, present, or future');
+    }
+    const cleanNote = typeof note === 'string' ? note.trim() : '';
+    if (cleanNote && (cleanNote.length > 500 || cleanNote.includes('\0'))) {
+      fail('INVALID_ONTOLOGY_CHANGE', 'note must be at most 500 characters');
+    }
+    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const oldFact = graph.nodes.find(node => node && node.id === factId);
+      if (!oldFact || oldFact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
+      if (oldFact.prohibited || oldFact.forbidden || oldFact.scope != null) {
+        fail('ONTOLOGY_CHANGE_REFUSED', 'Fact cannot be edited', 409);
+      }
+      if (typeof oldFact.supersededBy === 'string' && oldFact.supersededBy) {
+        fail('ONTOLOGY_CHANGE_REFUSED', 'Superseded fact cannot be edited directly', 409);
+      }
+      const resolvedSubjectId = (typeof oldFact.about === 'string' && oldFact.about)
+        || (typeof oldFact.subjectId === 'string' && oldFact.subjectId)
+        || null;
+      const targetSubject = resolvedSubjectId ? (graph.nodes.find(node => node?.id === resolvedSubjectId) || null) : null;
+      const oldSlice = ['past', 'present', 'future'].includes(oldFact.timeSlice) ? oldFact.timeSlice : 'present';
+      const nextSlice = ['past', 'present', 'future'].includes(timeSlice) ? timeSlice : oldSlice;
+      const normFactText = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+      const oldValText = typeof oldFact.value === 'string' && oldFact.value.trim() ? oldFact.value : oldFact.summary;
+      const wantedFactKey = normFactText(cleanFactText);
+      if (normFactText(oldValText) === wantedFactKey && nextSlice === oldSlice) {
+        this.#db.exec('COMMIT');
+        return {
+          ok: false,
+          status: 'duplicate',
+          reason: 'duplicate_fact',
+          existingFactId: oldFact.id,
+          subjectId: resolvedSubjectId,
+        };
+      }
+      const existingDup = resolvedSubjectId
+        ? graph.nodes.find(node => (
+          node
+          && node.id !== oldFact.id
+          && node.type === 'fact'
+          && !node.supersededBy
+          && !node.prohibited
+          && !node.forbidden
+          && node.scope == null
+          && (node.about === resolvedSubjectId || node.subjectId === resolvedSubjectId)
+          && normFactText(typeof node.value === 'string' && node.value.trim() ? node.value : node.summary) === wantedFactKey
+        ))
+        : null;
+      if (existingDup) {
+        this.#db.exec('COMMIT');
+        return {
+          ok: false,
+          status: 'duplicate',
+          reason: 'duplicate_fact',
+          existingFactId: existingDup.id,
+          subjectId: resolvedSubjectId,
+        };
+      }
+      const taken = new Set(graph.nodes.map(node => node.id));
+      forbidFactWrite(graph, null, resolvedSubjectId || oldFact.id, [cleanFactText, cleanNote || null], taken);
+      const factLabel = (typeof oldFact.label === 'string' && oldFact.label.trim())
+        || targetSubject?.label
+        || resolvedSubjectId
+        || 'fact';
+      const newFactId = conceptSlug('fact-' + factLabel, taken);
+      taken.add(newFactId);
+      const firstLine = cleanFactText.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? factLabel;
+      const nowIso = new Date().toISOString();
+      const newFactRecord = {
+        id: newFactId,
+        label: factLabel,
+        type: 'fact',
+        layer: oldFact.layer ?? targetSubject?.layer ?? 'virtual',
+        summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+        aliases: [],
+        abbreviations: {},
+        path: 'ontology/facts/' + newFactId + '.md',
+        ontologyPath: 'facts/' + newFactId + '.md',
+        relations: {},
+        relationEdges: [],
+        viewCells: [],
+        subjectId: resolvedSubjectId,
+        snapshotId: oldFact.snapshotId ?? null,
+        timeSlice: nextSlice,
+        snapshotStatus: null,
+        continuesFrom: null,
+        rootRef: null,
+        occurrences: [],
+        referenceEdges: [],
+        wikiLinks: [],
+        body: '# ' + factLabel + '\n\n' + cleanFactText + (cleanNote ? '\n\n' + cleanNote : ''),
+        about: resolvedSubjectId,
+        value: cleanFactText,
+        humanDecision: true,
+        decisionOwner: 'person',
+        ...(typeof oldFact.attribute === 'string' && oldFact.attribute ? { attribute: oldFact.attribute } : {}),
+        ...(cleanNote ? { note: cleanNote } : {}),
+      };
+      const existingEdgeIds = new Set(graph.edges.filter(Boolean).map(e => e.id));
+      const uniqueEdgeId = (base) => {
+        let id = base;
+        let suffix = 2;
+        while (existingEdgeIds.has(id)) id = `${base}:${suffix++}`;
+        existingEdgeIds.add(id);
+        return id;
+      };
+      const added = [{ collection: 'nodes', key: newFactId, record: newFactRecord }];
+      if (resolvedSubjectId && targetSubject) {
+        const aboutEdgeId = uniqueEdgeId(`${newFactId}:about:${resolvedSubjectId}`);
+        added.push({
+          collection: 'edges',
+          key: aboutEdgeId,
+          record: {
+            id: aboutEdgeId,
+            source: newFactId,
+            target: resolvedSubjectId,
+            relation: 'about',
+            declaredBy: null,
+            kind: 'fact',
+          },
+        });
+      }
+      const supersedesEdgeId = uniqueEdgeId(`${newFactId}:supersedes:${oldFact.id}`);
+      added.push({
+        collection: 'edges',
+        key: supersedesEdgeId,
+        record: {
+          id: supersedesEdgeId,
+          source: newFactId,
+          target: oldFact.id,
+          relation: 'supersedes',
+          declaredBy: null,
+          kind: 'supersedes',
+          at: nowIso,
+          resolvedBy: 'person',
+        },
+      });
+      const patchNode = (node, updates) => {
+        const before = {};
+        const after = {};
+        const absentBefore = [];
+        for (const [field, nextVal] of Object.entries(updates)) {
+          const had = Object.prototype.hasOwnProperty.call(node, field);
+          if (had && JSON.stringify(node[field]) === JSON.stringify(nextVal)) continue;
+          if (had) before[field] = structuredClone(node[field]);
+          else absentBefore.push(field);
+          after[field] = nextVal;
+        }
+        if (!Object.keys(after).length) return null;
+        return { collection: 'nodes', key: node.id, before, after, ...(absentBefore.length ? { absentBefore } : {}) };
+      };
+      const changes = [];
+      const oldPatch = patchNode(oldFact, { supersededBy: newFactId, supersededAt: nowIso });
+      if (oldPatch) changes.push(oldPatch);
+      const entry = {
+        changeId: `chg-${sha256(`person_edit\0${oldFact.id}\0${newFactId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: nowIso,
+        kind: 'person_edit',
+        subjectId: resolvedSubjectId,
+        snapshotId: oldFact.snapshotId ?? null,
+        aboutConceptId: resolvedSubjectId,
+        about: `${targetSubject?.label || factLabel}: ${newFactRecord.summary}`,
+        provenance: JSON.parse(jsonText({ source: 'ontology-person-edit', humanDecision: true, decisionOwner: 'person', confirmedByPerson: true, ...provenance })),
+        changes,
+        added,
+        removed: [],
+      };
+      this.#writeChanges(graph, entry.changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return {
+        status: 'edited',
+        changeId: entry.changeId,
+        kind: 'person_edit',
+        subjectId: resolvedSubjectId,
+        subjectTitle: targetSubject?.label || factLabel,
+        previousFactId: oldFact.id,
+        factId: newFactId,
+        nodeId: newFactId,
+        timeSlice: nextSlice,
+        changed: changes.length + added.length,
+      };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   repairLintFindings({ kinds = ['duplicate_relation', 'self_relation'], provenance = {}, expectedGraphHash } = {}) {
     this.#open();
     const allowed = new Set(['duplicate_relation', 'self_relation']);

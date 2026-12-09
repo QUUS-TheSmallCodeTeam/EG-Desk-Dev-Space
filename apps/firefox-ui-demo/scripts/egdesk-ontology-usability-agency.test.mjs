@@ -1958,6 +1958,263 @@ test('Phase 9: recordPersonFact & Quick-Add modal reject active duplicates clean
   assert.equal(afterUndo.status, 'recorded');
 });
 
+// ---- 15. Phase 10: Direct 1-Click Fact Edit ([직접 고치기]), Time-Slice Filters & Empty-Memory Onboarding CTA ----
+
+test('Phase 10: editPersonFact & POST /ontology/fact/edit preserve history, protect new fact only, guard duplicates with 409, and revert byte-for-byte', async (t) => {
+  const store = makeStore(t);
+  const first = store.recordPersonFact({ subjectTitle: '서버 구성', factText: 'GPU RTX 4090', timeSlice: 'present' });
+  assert.equal(first.status, 'recorded');
+  const sibling = store.recordPersonFact({ subjectTitle: '서버 구성', factText: 'RAM 64GB', timeSlice: 'present' });
+  assert.equal(sibling.status, 'recorded');
+
+  const preEdit = store.readGraph();
+  const preNodesJson = JSON.stringify(preEdit.nodes);
+  const preEdgesJson = JSON.stringify(preEdit.edges);
+  const preLint = lintOntologyGraph(preEdit).findings.length;
+
+  // 1. Flag OFF -> 404
+  let offStatus = 0;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/edit', { factId: first.factId, newFactText: 'GPU RTX 5090' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/edit'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: false, send: (status) => { offStatus = status; } },
+  );
+  assert.equal(offStatus, 404);
+
+  // 2. Exact normalized no-op (same text + same timeSlice) -> 409 duplicate_fact, zero DB writes
+  let noopStatus = 0;
+  let noopBody = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/edit', { factId: first.factId, newFactText: '  gpu   RTX 4090  ', timeSlice: 'present' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/edit'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (status, data) => { noopStatus = status; noopBody = data; } },
+  );
+  assert.equal(noopStatus, 409);
+  assert.equal(noopBody.code, 'ONTOLOGY_DUPLICATE_FACT');
+  assert.equal(noopBody.reason, 'duplicate_fact');
+  assert.equal(noopBody.existingFactId, first.factId);
+  assert.equal(store.readGraph().nodes.length, preEdit.nodes.length, 'no-op edit writes nothing');
+
+  // 3. Duplicate against another active sibling fact on same subject -> 409 duplicate_fact
+  let sibDupStatus = 0;
+  let sibDupBody = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/edit', { factId: first.factId, newFactText: 'ram 64gb', timeSlice: 'present' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/edit'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (status, data) => { sibDupStatus = status; sibDupBody = data; } },
+  );
+  assert.equal(sibDupStatus, 409);
+  assert.equal(sibDupBody.reason, 'duplicate_fact');
+  assert.equal(sibDupBody.existingFactId, sibling.factId);
+
+  // 4. Valid edit -> creates new person-confirmed fact, supersedes old fact, lint-clean, logs person_edit ('직접 수정')
+  assert.equal(MapV2.ONTOLOGY_SHARED_COPY.logKinds.person_edit, '직접 수정');
+  let editStatus = 0;
+  let editRes = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/edit', { factId: first.factId, newFactText: 'GPU RTX 5090', timeSlice: 'future' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/edit'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (status, data) => { editStatus = status; editRes = data; } },
+  );
+  assert.equal(editStatus, 200);
+  assert.equal(editRes.status, 'edited');
+  assert.equal(editRes.kind, 'person_edit');
+  assert.equal(editRes.previousFactId, first.factId);
+  assert.equal(editRes.timeSlice, 'future');
+  assert.ok(editRes.factId && editRes.factId !== first.factId);
+
+  const afterEdit = store.readGraph();
+  const newNode = afterEdit.nodes.find((n) => n.id === editRes.factId);
+  const oldNode = afterEdit.nodes.find((n) => n.id === first.factId);
+  assert.equal(newNode.value, 'GPU RTX 5090');
+  assert.equal(newNode.timeSlice, 'future');
+  assert.equal(newNode.humanDecision, true);
+  assert.equal(newNode.decisionOwner, 'person');
+  assert.equal(oldNode.supersededBy, editRes.factId);
+  assert.ok(afterEdit.edges.some((e) => e.source === editRes.factId && e.target === first.factId && e.relation === 'supersedes' && e.resolvedBy === 'person'));
+  assert.equal(lintOntologyGraph(afterEdit).findings.length, preLint, 'editPersonFact introduces zero lint findings');
+
+  // 5. isHumanProtectedFact: editing an unconfirmed fact protects ONLY the new edited fact, never the superseded old one!
+  const editEntry = afterEdit.membrainLog.find((l) => l.changeId === editRes.changeId);
+  assert.equal(MapV2.isHumanProtectedFact({ id: first.factId, type: 'fact', value: 'old' }, [editEntry]), false, 'superseded old fact must not inherit 내가 확정 from person_edit');
+  assert.equal(MapV2.isHumanProtectedFact(newNode, [editEntry]), true, 'new edited fact gets 내가 확정');
+
+  // 6. Superseded fact cannot be edited directly -> 409; unknown fact -> 404
+  let supStatus = 0;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/edit', { factId: first.factId, newFactText: 'GPU RTX 6000' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/edit'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (status) => { supStatus = status; } },
+  );
+  assert.equal(supStatus, 409);
+
+  let missStatus = 0;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/edit', { factId: 'nonexistent-fact', newFactText: 'GPU RTX 6000' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/edit'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (status) => { missStatus = status; } },
+  );
+  assert.equal(missStatus, 404);
+
+  // 7. Lossless revert restores nodes & edges byte-for-byte!
+  assert.equal(windowLogRevert({ store, changeId: editRes.changeId }).status, 'reverted');
+  const reverted = store.readGraph();
+  assert.equal(JSON.stringify(reverted.nodes), preNodesJson, 'nodes restored byte-for-byte after reverting person_edit');
+  assert.equal(JSON.stringify(reverted.edges), preEdgesJson, 'edges restored byte-for-byte after reverting person_edit');
+});
+
+test('Phase 10 UI: [직접 고치기] detached edit modal, Time-Slice filter pills, and empty-memory [+ 첫 기억 추가] CTA', async (t) => {
+  const store = makeStore(t);
+  const fPast = store.recordPersonFact({ subjectTitle: '배포 일정', factText: 'v1 배포 완료', timeSlice: 'past' });
+  const fPres = store.recordPersonFact({ subjectTitle: '배포 일정', factText: '현재 v2 테스트 중', timeSlice: 'present' });
+  const fFut = store.recordPersonFact({ subjectTitle: '배포 일정', factText: '다음 주 v3 예정', timeSlice: 'future' });
+  assert.equal(fPast.status, 'recorded');
+  assert.equal(fPres.status, 'recorded');
+  assert.equal(fFut.status, 'recorded');
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+
+  let customGraph = null;
+  let windowLogFlag = true;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/fact/edit')) {
+      const r = store.editPersonFact(JSON.parse(opts.body));
+      if (r?.ok === false && r?.reason === 'duplicate_fact') {
+        return { ok: false, status: 409, json: async () => ({ ok: false, code: 'ONTOLOGY_DUPLICATE_FACT', reason: 'duplicate_fact', existingFactId: r.existingFactId }), headers: { get: () => PROFILE } };
+      }
+      return okRes(r);
+    }
+    if (opts?.method === 'POST' && s.endsWith('/fact/record')) return okRes(store.recordPersonFact(JSON.parse(opts.body)));
+    const g = customGraph || store.readGraph();
+    return okRes({ ...g, mapV2: true, windowLog: windowLogFlag });
+  };
+
+  const allCleanups = [];
+  const mount = async () => {
+    const body = new Element('div');
+    const root = new Element('div', { class: 'egd-ontology-card' });
+    root.appendChild(body);
+    docBody.appendChild(root);
+    const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => allCleanups.push(fn) };
+    const el = (tag, props = {}, ...c) => {
+      const n = new Element(tag, props, c);
+      n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+      return n;
+    };
+    const zone = createOntologyZone({
+      ONTOLOGY_GRAPH_URL: 'x',
+      allocCardSeq: () => 1,
+      el,
+      focusCanvasCard() {},
+      focusOpenSourceCard: () => null,
+      raiseCardZ: () => 1,
+      resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+      revealPlacedCanvasCard() {},
+      singletonSourceRef: () => ({ kind: 'ontology' }),
+      spawnDeskWindowShell: () => desk,
+      svgEl: el,
+      syncOntologyPresentationState() {},
+      ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+    });
+    const card = zone.spawnOntologyMapCard();
+    await settled();
+    return { body, card };
+  };
+  t.after(() => { allCleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const { body } = await mount();
+  // Select topic '배포 일정'
+  const topicBtn = byTest(body, 'ontology-human-topic').find((b) => b.dataset.subjectId === fPres.subjectId);
+  assert.ok(topicBtn);
+  click(topicBtn);
+
+  // 1. Time-Slice Filter Pills appear because '배포 일정' spans past/present/future (>= 2 slices)
+  const sliceBtns = byTest(body, 'ontology-human-slice-filter');
+  assert.equal(sliceBtns.length, 4, 'renders 전체/과거/현재/미래 pills');
+  assert.equal(sliceBtns.find((b) => b.dataset.slice === 'all').attrs['aria-pressed'], 'true');
+  assert.equal(byTest(body, 'ontology-human-slice').length, 3);
+
+  // Clicking 미래 filters to only the future slice
+  click(sliceBtns.find((b) => b.dataset.slice === 'future'));
+  assert.equal(byTest(body, 'ontology-human-slice').length, 1);
+  assert.equal(byTest(body, 'ontology-human-slice')[0].dataset.timeSlice, 'future');
+  assert.equal(byTest(body, 'ontology-human-slice-filter').find((b) => b.dataset.slice === 'future').attrs['aria-pressed'], 'true');
+
+  // Clicking 전체 restores all 3 slices
+  click(byTest(body, 'ontology-human-slice-filter').find((b) => b.dataset.slice === 'all'));
+  assert.equal(byTest(body, 'ontology-human-slice').length, 3);
+
+  // 2. Open Provenance for active fact -> [직접 고치기] button present, zero forms inside card
+  const presEntry = byTest(body, 'ontology-human-entry').find((b) => b.dataset.factId === fPres.factId);
+  assert.ok(presEntry);
+  click(presEntry);
+  const editBtn = byTest(body, 'ontology-loop-edit-fact')[0];
+  assert.ok(editBtn, 'Provenance renders [직접 고치기] for active fact');
+  assert.equal(editBtn.classList.contains('egd-ontology-loop-edit-btn'), true);
+  assert.equal(body.find((n) => ['form', 'textarea', 'select'].includes(n.tag)).length, 0, 'zero forms inside card');
+
+  // 3. Click [직접 고치기] -> opens detached modal in edit mode on documentElement, prefilled!
+  click(editBtn);
+  const modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  assert.ok(modal, 'edit modal mounts on documentElement');
+  assert.equal(modal.dataset.mode, 'edit');
+  const subjInput = byTest(modal, 'ontology-quick-add-subject')[0];
+  const factTextarea = byTest(modal, 'ontology-quick-add-fact')[0];
+  assert.equal('readonly' in subjInput.attrs && 'disabled' in subjInput.attrs, true);
+  assert.equal(factTextarea.value, '현재 v2 테스트 중');
+
+  // Submitting unchanged value -> keeps modal open with Korean editNoChange alert
+  click(byTest(modal, 'ontology-quick-add-submit')[0]);
+  await settled();
+  await settled();
+  assert.ok(fakeDoc.getElementById('egd-ontology-quick-add-modal'), 'modal stays open on unchanged submit');
+  const errEl = byTest(modal, 'ontology-quick-add-error')[0];
+  assert.equal(errEl.hidden, false);
+  assert.equal(errEl.textContent, MapV2.ONTOLOGY_AGENCY_TEXT.editNoChange);
+
+  // Submitting edited value -> closes modal, updates card with 내가 확정 + 이전 값 기록!
+  inputText(factTextarea, '현재 v2.1 최종 검증 중');
+  click(byTest(modal, 'ontology-quick-add-submit')[0]);
+  await settled();
+  await settled();
+  assert.equal(fakeDoc.getElementById('egd-ontology-quick-add-modal'), null, 'modal closes after edit');
+  assert.ok(byTest(body, 'ontology-human-entry').some((e) => e.textContent.includes('현재 v2.1 최종 검증 중')));
+  assert.ok(byTest(body, 'ontology-loop-prov-history-item').some((h) => h.textContent.includes('현재 v2 테스트 중')), 'old value preserved in 이전 값 기록');
+
+  // 4. Empty-memory onboarding CTA: shown when windowLog=true, hidden when windowLog=false
+  customGraph = { schemaVersion: SEED.schemaVersion, nodes: [], edges: [], snapshots: [], occurrences: [], referenceEdges: [], membrainLog: [] };
+  windowLogFlag = true;
+  const emptyOn = await mount();
+  const emptyCta = byTest(emptyOn.body, 'ontology-human-empty-add')[0];
+  assert.ok(emptyCta, 'true empty state renders [+ 첫 기억 추가] when windowLog is true');
+  assert.equal(emptyCta.classList.contains('egd-ontology-human-empty-cta'), true);
+  click(emptyCta);
+  const addModal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  assert.ok(addModal && addModal.dataset.mode === 'add', 'clicking empty CTA opens detached Quick-Add modal');
+  addModal.remove();
+
+  windowLogFlag = false;
+  const emptyOff = await mount();
+  assert.equal(byTest(emptyOff.body, 'ontology-human-empty-add').length, 0, 'empty CTA hidden when windowLog is false');
+});
+
+
 
 
 

@@ -19,6 +19,7 @@ export const ONTOLOGY_SHARED_COPY = Object.freeze({
     conflict_resolve: '충돌 해결',
     lint_repair: '구조 정리',
     person_record: '직접 기록',
+    person_edit: '직접 수정',
   }),
   reverted: '되돌림',
   revert: '되돌리기',
@@ -1702,6 +1703,7 @@ export function buildOntologyHumanModel(graph, {
   query = '',
   filter = 'all',
   hideSuperseded = false,
+  sliceFilter = 'all',
   _precomputedWorld = null,
   _alreadyFiltered = false,
 } = {}) {
@@ -1743,6 +1745,7 @@ export function buildOntologyHumanModel(graph, {
   const activeFactCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => !f.supersededBy).length : 0);
   const totalConflictCount = world.subjects.reduce((acc, s) => acc + conflictCountOfSubject(s), 0);
   const activeFilter = filter === 'conflicts' ? 'conflicts' : 'all';
+  const activeSliceFilter = ['past', 'present', 'future'].includes(sliceFilter) ? sliceFilter : 'all';
   const rawEligible = activeFilter === 'conflicts'
     ? world.subjects.filter((s) => conflictCountOfSubject(s) > 0)
     : world.subjects;
@@ -1825,11 +1828,14 @@ export function buildOntologyHumanModel(graph, {
         }
         const hasSplitFact = Boolean(splitFactActive && provenance.quotes.some((q) => q !== title));
         const revertChangeId = revertIdForEvidence(fact.evidence);
+        const editValue = sanitizeHumanLabel(fact.value, '') || title;
         const entry = {
           itemKey: fact.itemKey,
           factId: fact.id,
           kind: 'fact',
+          timeSlice: slice,
           title,
+          editValue,
           note: notes.join(' · '),
           superseded: Boolean(fact.supersededBy),
           contradicts: Boolean(fact.contradicts?.length),
@@ -1840,7 +1846,7 @@ export function buildOntologyHumanModel(graph, {
           ...(hasSplitFact ? { hasSplitFact: true } : {}),
         };
         entries.push(entry);
-        register(fact.itemKey, { title, factId: fact.id, sliceLabel: sliceName, humanConfirmed: Boolean(fact.humanDecision), provenance, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
+        register(fact.itemKey, { title, editValue, factId: fact.id, timeSlice: slice, sliceLabel: sliceName, humanConfirmed: Boolean(fact.humanDecision), provenance, ...(revertChangeId ? { revertChangeId } : {}), ...(hasSplitFact ? { hasSplitFact: true } : {}) });
       }
 
       // 2. Snapshots & parts (clean composition without nested boxes)
@@ -1975,14 +1981,20 @@ export function buildOntologyHumanModel(graph, {
       }
     }
 
+    const availableSlices = slices.filter((sl) => sl.entries.length > 0).map((sl) => sl.slice);
+    const visibleSlices = activeSliceFilter !== 'all'
+      ? slices.filter((sl) => sl.slice === activeSliceFilter)
+      : slices;
+
     focusedTopic = {
       id: subj.id,
       itemKey: subj.itemKey,
       label: subjLabel,
-      slices,
+      slices: visibleSlices,
+      availableSlices,
       extras: activeFilter === 'conflicts' ? [] : extras,
       relatedSubjects: Array.isArray(subj.relatedSubjects) ? subj.relatedSubjects.slice() : [],
-      isEmpty: slices.every((s) => s.entries.length === 0) && (activeFilter === 'conflicts' || extras.length === 0),
+      isEmpty: visibleSlices.every((s) => s.entries.length === 0) && (activeFilter === 'conflicts' || activeSliceFilter !== 'all' || extras.length === 0),
     };
   }
 
@@ -2028,6 +2040,7 @@ export function buildOntologyHumanModel(graph, {
     isEmpty: !focusedTopic,
     query: str(query),
     activeFilter,
+    activeSliceFilter,
     hideSuperseded: hideSuperseded === true,
     totalConflictCount,
     overviewSummary,
@@ -2360,6 +2373,15 @@ export function isHumanProtectedFact(rawNode, rawLogs = []) {
         (c) => c?.collection === 'nodes' && c.key === nodeId && (c.after?.humanDecision === true || WORLD_LOOP_HUMAN_OWNERS.has(str(c.after?.decisionOwner).toLowerCase())),
       );
       if (keptByEntry) return true;
+      continue;
+    }
+    if (str(entry.kind) === 'person_edit') {
+      const nodeId = str(rawNode?.id);
+      if (!nodeId) continue;
+      const createdByEntry = (Array.isArray(entry.added) ? entry.added : []).some(
+        (a) => a?.collection === 'nodes' && a.key === nodeId && (a.record?.humanDecision === true || WORLD_LOOP_HUMAN_OWNERS.has(str(a.record?.decisionOwner).toLowerCase())),
+      );
+      if (createdByEntry) return true;
       continue;
     }
     if (str(entry.kind) === 'human_decision') return true;
@@ -2914,6 +2936,7 @@ export function buildOntologyWorldLoopModel(graph, {
   query = '',
   filter = 'all',
   hideSuperseded = false,
+  sliceFilter = 'all',
 } = {}) {
   const C = ONTOLOGY_WORLD_LOOP_COPY;
   const H = ONTOLOGY_HUMAN_MAP_TEXT;
@@ -2959,7 +2982,8 @@ export function buildOntologyWorldLoopModel(graph, {
   const effectiveSelectedKey = usedHit.itemKey || selectedKey;
 
   const activeFilter = filter === 'conflicts' ? 'conflicts' : 'all';
-  // Pass filter:'all' to base so protected_conflict facts are also decorated before conflict filtering
+  const activeSliceFilter = ['past', 'present', 'future'].includes(sliceFilter) ? sliceFilter : 'all';
+  // Pass filter:'all' and sliceFilter:'all' to base so protected_conflict & cross-slice chains are decorated before filtering
   const base = buildOntologyHumanModel(safeGraph, {
     subjectId: effectiveSubjectId,
     selectedKey: effectiveSelectedKey,
@@ -2974,6 +2998,7 @@ export function buildOntologyWorldLoopModel(graph, {
     ...(query ? { query } : {}),
     filter: 'all',
     hideSuperseded: false,
+    sliceFilter: 'all',
     _precomputedWorld: query ? null : world,
     _alreadyFiltered: true,
   });
@@ -3311,13 +3336,17 @@ export function buildOntologyWorldLoopModel(graph, {
         outHiddenSupersededCount += beforeLen - sl.entries.length;
       }
     }
-    if (activeFilter === 'conflicts') {
-      outFocusedTopic = {
-        ...outFocusedTopic,
-        extras: [],
-        isEmpty: outFocusedTopic.slices.every((s) => s.entries.length === 0),
-      };
-    }
+    const wlAvailableSlices = outFocusedTopic.slices.filter((s) => s.entries.length > 0).map((s) => s.slice);
+    const wlVisibleSlices = activeSliceFilter !== 'all'
+      ? outFocusedTopic.slices.filter((s) => s.slice === activeSliceFilter)
+      : outFocusedTopic.slices;
+    outFocusedTopic = {
+      ...outFocusedTopic,
+      slices: wlVisibleSlices,
+      availableSlices: wlAvailableSlices,
+      extras: activeFilter === 'conflicts' ? [] : outFocusedTopic.extras,
+      isEmpty: wlVisibleSlices.every((s) => s.entries.length === 0) && (activeFilter === 'conflicts' || activeSliceFilter !== 'all' || outFocusedTopic.extras.length === 0),
+    };
   }
   if (activeFilter === 'conflicts') {
     outTopics = reorderedTopics.filter((t) => t.conflictCount > 0);
@@ -3337,6 +3366,7 @@ export function buildOntologyWorldLoopModel(graph, {
     focusedTopic: outFocusedTopic,
     isEmpty: !outFocusedTopic,
     activeFilter,
+    activeSliceFilter,
     hideSuperseded: hideSuperseded === true,
     totalConflictCount,
     overviewSummary: outOverviewSummary,
@@ -3398,6 +3428,17 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   quickAddValidation: '주제와 기억할 내용을 모두 입력해 주세요.',
   quickAddDuplicate: '같은 내용의 기억이 이미 있습니다.',
   quickAddFailed: '기억을 저장하지 못했습니다. 다시 시도해 주세요.',
+  editDirect: '직접 고치기',
+  editTitle: '기억 직접 수정',
+  editSubmit: '수정 저장',
+  editSubmitting: '수정 중…',
+  editDone: '기억을 직접 수정했습니다.',
+  editNoChange: '기존 내용과 같습니다. 바꿀 내용을 입력해 주세요.',
+  editFailed: '기억을 수정하지 못했습니다. 다시 시도해 주세요.',
+  sliceFilterAll: '전체',
+  sliceFilterAriaLabel: '시점 필터',
+  emptyAddCta: '+ 첫 기억 추가',
+  emptyAddCtaHint: '직접 확인한 첫 기억을 바로 기록해 보세요.',
   relatedSubjectsHeading: '연결된 주제',
   relatedFlowTitle: '주제 연결 지도',
   relatedEdgeLabel: (n) => `연결 ${n}건`,

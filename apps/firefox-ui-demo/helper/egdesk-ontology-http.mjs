@@ -502,6 +502,34 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
       send(status, { code: error?.code || 'ONTOLOGY_RECORD_FAILED', error: error?.message || 'Could not record memory' })
     }
+  } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/fact/edit' && !url.search) {
+    // Phase 10: direct person-verified fact edit from Ontology UI (transactional, preserves history, lossless-reversible via revertChange).
+    let body
+    try { body = await readJsonBody(req, { maxBytes: 8 * 1024 }) }
+    catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }); return true }
+    let activeStore
+    try { activeStore = typeof store === 'function' ? await store() : store }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
+    if (!activeStore || typeof activeStore.editPersonFact !== 'function') {
+      send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true
+    }
+    try {
+      const result = activeStore.editPersonFact({
+        factId: body?.factId,
+        newFactText: body?.newFactText,
+        ...(typeof body?.timeSlice === 'string' && body.timeSlice.trim() ? { timeSlice: body.timeSlice.trim() } : {}),
+        ...(typeof body?.note === 'string' ? { note: body.note } : {}),
+        provenance: { source: 'ontology-ui-person-edit' },
+      })
+      if (result?.ok === false && result?.reason === 'duplicate_fact') {
+        send(409, { ok: false, code: 'ONTOLOGY_DUPLICATE_FACT', reason: 'duplicate_fact', error: 'Duplicate fact already exists', existingFactId: result.existingFactId, subjectId: result.subjectId }, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+        return true
+      }
+      send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    } catch (error) {
+      const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
+      send(status, { code: error?.code || 'ONTOLOGY_EDIT_FAILED', error: error?.message || 'Could not edit memory' })
+    }
   } else if (windowLogOn(lint) && req.method === 'GET' && url.pathname === '/ontology/lint' && !url.search) {
     // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT): read-only structure findings of the store's current graph. Absent flag: this path is an unknown route.
     try {
