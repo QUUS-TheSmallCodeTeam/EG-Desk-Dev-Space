@@ -412,6 +412,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           <div id="onto-human-root" class="egd-ontology-human" data-compact="true" data-provenance-open="true">
             <div id="onto-human-bar" class="egd-ontology-human-bar">
               <span id="onto-human-summary" class="egd-ontology-human-summary">4개 주제 · 12개 사실</span>
+              <button id="onto-overview-brief-btn" type="button" class="egd-ontology-human-brief-btn">전체 브리프</button>
               <div id="onto-lint-ok" class="egd-ontology-human-action-status" data-tone="ok">2건 정리했습니다.</div>
             </div>
             <div id="onto-human-main" class="egd-ontology-human-main" hidden>
@@ -456,6 +457,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-vbrief-flow-wrap">
                 <svg class="egd-vbrief-flow-svg" viewBox="0 0 200 100">
                   <g class="egd-vbrief-flow-lanes"><rect id="vb-lane-rect" class="egd-vbrief-flow-lane-rect" x="2" y="2" width="196" height="96"></rect></g>
+                  <g class="egd-vbrief-flow-edge"><rect id="vb-edge-bg" class="egd-vbrief-flow-edge-bg" x="40" y="64" width="60" height="16" rx="4"></rect></g>
                   <g class="egd-vbrief-flow-node" data-tone="primary" data-has-card-ref="true"><rect id="vb-flow-rect" class="egd-vbrief-flow-node-rect" x="10" y="10" width="120" height="50"></rect><text id="vb-flow-label" class="egd-vbrief-flow-node-label" x="70" y="38">Bridge</text></g>
                 </svg>
               </div>
@@ -930,6 +932,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoCopyColor: cs('#onto-copy-btn').color,
       vbUpdatedBg: cs('#vb-updated-badge').backgroundColor,
       vbUpdatedColor: cs('#vb-updated-badge').color,
+      vbEdgeBgFill: cs('#vb-edge-bg').fill,
+      vbEdgeBgStroke: cs('#vb-edge-bg').stroke,
+      ontoOverviewBriefWs: cs('#onto-overview-brief-btn').whiteSpace,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -1015,4 +1020,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(sdTermBg && sdTermBg.r <= 64 && sdTermBg.g <= 68 && sdTermBg.b <= 64, `Pinned Side-Dock Terminal body stays dark with zero white leak (${hcDark.sdTermBodyBg})`);
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoCopyColor), parseGeckoRgb(hcDark.ontoCopyBg)) >= 4.5, 'HC dark Ontology copy-summary copied confirmation contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbUpdatedColor), parseGeckoRgb(hcDark.vbUpdatedBg)) >= 4.5, 'HC dark Visual Brief updated pill contrast >= 4.5');
+  assert.equal(hcDark.vbEdgeBgFill, 'rgb(54, 57, 52)', `XHTML-safe SVG flow edge label bg uses elevated surface in HC dark (got ${hcDark.vbEdgeBgFill})`);
+  assert.equal(hcDark.vbEdgeBgStroke, 'rgb(237, 236, 231)', `XHTML-safe SVG flow edge label bg uses outline stroke in HC dark (got ${hcDark.vbEdgeBgStroke})`);
+  assert.equal(hcDark.ontoOverviewBriefWs, 'nowrap', 'Ontology overview brief button stays single-line in top bar');
 });

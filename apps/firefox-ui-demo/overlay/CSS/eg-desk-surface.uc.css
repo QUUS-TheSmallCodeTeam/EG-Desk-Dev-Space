@@ -27719,6 +27719,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 6px;
   flex-wrap: wrap;
 }
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-bar .egd-ontology-human-brief-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-copy-btn {
   min-height: 26px;
   padding: 0 9px;
@@ -27756,6 +27760,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+:root.egd-design-virtual *|*.egd-vbrief-flow-edge-bg {
+  fill: var(--egd-surface-elevated);
+  stroke: var(--egdv-edge-soft);
+  stroke-width: 1;
+}
 @media (prefers-reduced-motion: no-preference) {
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-ontology-human-copy-btn {
     transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
@@ -27779,6 +27788,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     border-color: var(--egd-primary);
     background: var(--egd-primary);
     color: var(--egd-on-primary);
+  }
+  :root.egd-design-virtual *|*.egd-vbrief-flow-edge-bg {
+    fill: var(--egd-surface-elevated);
+    stroke: var(--egd-outline);
   }
 }
 /* EGD-DESIGN-V9-PHASE6CRAFT-END */
