@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -357,6 +357,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="approval-standalone" class="egd-codex-approval-pending"><p>실행 승인</p></div>
         <div id="choice-standalone" class="egd-codex-user-input"><strong>선택</strong></div>
         <div id="ud-card-hc" class="egd-ud-card"></div>
+        <div id="egd-placement-dialog"><div class="egd-placement-fields"><label>X<input id="place-x" value="120" /></label></div></div>
+        <input id="board-draw-name" class="egd-board-draw-name" aria-invalid="true" value="" />
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -417,6 +419,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       agentContentPadBottom: cs('#settings-content-form').paddingBottom,
       agentFooterBg: cs('#agent-form-actions').backgroundColor,
       swatchActiveShadow: cs('#swatch-active').boxShadow,
+      ontoSelBg: getComputedStyle(document.querySelector('#w7-chip'), '::selection').backgroundColor,
+      ontoSelColor: getComputedStyle(document.querySelector('#w7-chip'), '::selection').color,
+      chatSelBg: getComputedStyle(document.querySelector('#long-url-p'), '::selection').backgroundColor,
+      chatSelColor: getComputedStyle(document.querySelector('#long-url-p'), '::selection').color,
     };
   })()`);
 
@@ -522,6 +528,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       agentContentPadBottom: cs('#settings-content-form').paddingBottom,
       agentFooterBg: cs('#agent-form-actions').backgroundColor,
       swatchActiveShadow: cs('#swatch-active').boxShadow,
+      ontoSelBg: getComputedStyle(document.querySelector('#w7-chip'), '::selection').backgroundColor,
+      ontoSelColor: getComputedStyle(document.querySelector('#w7-chip'), '::selection').color,
+      chatSelBg: getComputedStyle(document.querySelector('#long-url-p'), '::selection').backgroundColor,
+      chatSelColor: getComputedStyle(document.querySelector('#long-url-p'), '::selection').color,
     };
   })()`);
 
@@ -594,15 +604,19 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   const udMetricBg = parseGeckoRgb(dark.udMetricBg);
   assert.ok(udMetricBg && udMetricBg.r <= 72 && udMetricBg.g <= 76 && udMetricBg.b <= 72, `dark W11 metric well has zero white leak (${dark.udMetricBg})`);
 
-  // Wave 5: Dark jump-bottom pill & invalid Settings Agent form input AA
+  // Wave 5 + Wave 7: Dark jump-bottom pill, invalid Agent input, and ::selection AA (zero light-flash on Ontology V2)
   for (const [label, fgStr, bgStr] of [
     ['dark jump-bottom pill', dark.jumpBottomColor, dark.jumpBottomBg],
     ['dark Agent invalid input', dark.agentInvalidColor, dark.agentInvalidBg],
+    ['dark Chat ::selection', dark.chatSelColor, dark.chatSelBg],
+    ['dark Ontology V2 ::selection', dark.ontoSelColor, dark.ontoSelBg],
   ]) {
     const fg = parseGeckoRgb(fgStr);
     const bg = parseGeckoRgb(bgStr);
     assert.ok(fg && bg && contrastRatio(fg, bg) >= 4.5, `${label} contrast >= 4.5 (${fgStr} on ${bgStr})`);
   }
+  const darkOntoSel = parseGeckoRgb(dark.ontoSelBg);
+  assert.ok(darkOntoSel && darkOntoSel.r <= 90 && darkOntoSel.g <= 95 && darkOntoSel.b <= 90, `dark Ontology V2 ::selection has zero light-flash (${dark.ontoSelBg})`);
 
   // Wave 6: High-Contrast (prefers-contrast: more) parity in Dark mode (zero specificity leaks)
   await gecko.setEmulatedMedia([
@@ -621,6 +635,12 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       approvalSize: cs('#approval-standalone').fontSize,
       choiceColor: cs('#choice-standalone').color,
       choiceBg: cs('#choice-standalone').backgroundColor,
+      chatSelBg: getComputedStyle(document.querySelector('#long-url-p'), '::selection').backgroundColor,
+      chatSelColor: getComputedStyle(document.querySelector('#long-url-p'), '::selection').color,
+      ontoSelBg: getComputedStyle(document.querySelector('#w7-chip'), '::selection').backgroundColor,
+      ontoSelColor: getComputedStyle(document.querySelector('#w7-chip'), '::selection').color,
+      placeInputNumeric: cs('#place-x').fontVariantNumeric,
+      drawInvalidBorder: cs('#board-draw-name').borderBottomColor,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -629,4 +649,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.approvalSize, '12px', 'Approval card sets explicit 12px font size');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.approvalColor), parseGeckoRgb(hcDark.approvalBg)) >= 4.5, 'HC dark approval card contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.choiceColor), parseGeckoRgb(hcDark.choiceBg)) >= 4.5, 'HC dark choice card contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.chatSelColor), parseGeckoRgb(hcDark.chatSelBg)) >= 4.5, `HC dark chat ::selection contrast >= 4.5 (${hcDark.chatSelColor} on ${hcDark.chatSelBg})`);
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoSelColor), parseGeckoRgb(hcDark.ontoSelBg)) >= 4.5, `HC dark Ontology V2 ::selection contrast >= 4.5 (${hcDark.ontoSelColor} on ${hcDark.ontoSelBg})`);
+  assert.match(hcDark.placeInputNumeric, /tabular-nums/, 'Placement dialog input uses tabular-nums');
+  assert.ok(hcDark.drawInvalidBorder && hcDark.drawInvalidBorder !== 'rgb(0, 0, 0)', 'Board draw invalid input uses danger border token');
 });

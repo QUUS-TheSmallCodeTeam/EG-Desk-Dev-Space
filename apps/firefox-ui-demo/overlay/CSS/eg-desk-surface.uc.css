@@ -24998,6 +24998,71 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-WAVE6HC-END */
 
+/* EGD-DESIGN-V9-WAVE7CRAFT-BEGIN */
+/* Wave 7 craft: Cohesive AA ::selection across reading, modal, HUD, debug drawer, and Ontology Map V2
+   surfaces (leaving CodeMirror .cm-selectionBackground untouched), plus placement dialog and board-draw
+   inline name polish with Light, Dark, and High-Contrast parity. */
+:root.egd-design-virtual :is(.egd-codex-bubble, .egd-memo-card, .egd-file-card .egdesk-file-viewer, .egd-settings-card, #egd-hud, #egd-unified-debug-drawer, .egd-store-panel, #egd-joint-panel, #egd-rail-search-results, #egd-board-notice, #egd-attention-notice, #egd-placement-dialog, .egd-agenda-close-panel) ::selection,
+:root.egd-design-virtual .egd-file-card .egdesk-file-editor::selection {
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) ::selection {
+  background: var(--egdv-onto-primary-container);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-board-draw-name:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-board-draw-name[aria-invalid="true"] {
+  border-bottom-color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual :is(#egd-board-scope, #egd-placement-dialog) {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-card);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual #egd-placement-dialog .egd-placement-fields input {
+  border-color: var(--egd-outline);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface);
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual #egd-placement-dialog .egd-placement-fields input:focus-visible,
+:root.egd-design-virtual #egd-placement-dialog .egd-placement-nudge:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual #egd-placement-dialog .egd-placement-nudge {
+  border-radius: var(--egdv-radius-control);
+}
+:root.egd-design-virtual #egd-placement-dialog .egd-placement-nudge:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual :is(.egd-codex-bubble, .egd-memo-card, .egd-file-card .egdesk-file-viewer, .egd-settings-card, #egd-hud, #egd-unified-debug-drawer, .egd-store-panel, #egd-joint-panel, #egd-rail-search-results, #egd-board-notice, #egd-attention-notice, #egd-placement-dialog, .egd-agenda-close-panel) ::selection,
+  :root.egd-design-virtual .egd-file-card .egdesk-file-editor::selection {
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) ::selection {
+    background: var(--egdv-onto-primary);
+    color: var(--egdv-onto-surface-elevated);
+  }
+  :root.egd-design-virtual :is(#egd-board-scope, #egd-placement-dialog) {
+    border-color: var(--egd-outline);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-placement-dialog :is(.egd-placement-fields input, .egd-placement-nudge) {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+  }
+}
+/* EGD-DESIGN-V9-WAVE7CRAFT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
