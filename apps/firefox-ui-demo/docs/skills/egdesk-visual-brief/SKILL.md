@@ -3,7 +3,7 @@ name: egdesk-visual-brief
 description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
 ---
 
-# EG-Desk Visual Brief Skill (v5.1)
+# EG-Desk Visual Brief Skill (v5.2)
 
 Use this skill whenever the user asks you to explain a system architecture, summarize a multi-file refactor/diff, compare engineering options, present metrics/benchmarks, walk through an incident timeline, or guide them across live cards on their EG-Desk workspace.
 
@@ -19,6 +19,7 @@ Use this skill whenever the user asks you to explain a system architecture, summ
    - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`) to create a live Visual Brief.
    - As you investigate, refine, or complete steps, call `egdesk_update_brief` (or CLI `egdesk-brief update <id>` / `POST /v1/brief/:id/update` with `appendBlocks`, updated `blocks`, or `markdown`) to progressively refine the **same** live Brief in place (zero duplicate spam; preserves the user's current tour step and scroll position!).
    - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, or `displayMode: "canvas"` for a wide standalone presentation.
+   - **2-Way Decision Feedback Loop**: When you include a `checklist` block, the user's live checkboxes sync directly back to EG-Desk (`N / M 선택됨 · 에이전트와 공유됨`). Call `egdesk_brief_get` (with `id` or omitted for latest) to read `decisionSummary` (`{ checkedCount, totalCount, checkedLabels, uncheckedLabels }`) without parsing raw blocks!
    - If EG-Desk is not running, the tool returns `EGDESK_BRIDGE_UNREACHABLE`: gracefully fall back to a concise Markdown answer in chat without retrying in a loop.
 
 ## 2. The 15 Composable Visual Design Blocks

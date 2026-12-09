@@ -16,6 +16,7 @@ import {
   getVisualBriefTemplate,
   markdownToVisualBrief,
   sanitizeCanvasContext,
+  summarizeBriefDecisions,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
 import { createVisualBriefStore } from './egdesk-brief-store.mjs'
@@ -965,6 +966,74 @@ test('Phase 14 Smart Markdown Auto-Designer upgrades 2/3-col tables, KPI tables,
   assert.equal(res.brief.blocks.some(b => b.body === '---'), false)
   const warn = res.brief.blocks.find(b => b.type === 'callout' && b.tone === 'warning')
   assert.ok(warn && warn.body.includes('<script>alert(1)</script>'))
+})
+
+test('Phase 16: 2-way checklist decisionSummary across schema, HTTP routes, and MCP egdesk_brief_get', async () => {
+  assert.equal(summarizeBriefDecisions({ title: 'No Checklist', blocks: [{ type: 'hero', headline: 'Hi' }] }), null)
+  assert.equal(
+    summarizeBriefDecisions({
+      title: 'Matrix Only',
+      blocks: [{ type: 'checklist', variant: 'matrix', columns: ['A'], rows: [{ label: 'Opt', cells: [{ text: '1' }] }] }],
+    }),
+    null
+  )
+
+  const srv = await startTestBriefServer()
+  try {
+    const presentRes = await fetch(`${srv.origin}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'brief-2way-decisions',
+        title: 'Release Checklist',
+        blocks: [
+          {
+            id: 'chk-rel',
+            type: 'checklist',
+            title: 'Approval Gates',
+            items: [
+              { id: 'i1', label: 'Run unit tests', status: 'done' },
+              { id: 'i2', label: 'Approve rollout', status: 'todo' },
+            ],
+          },
+        ],
+      }),
+    })
+    assert.equal(presentRes.status, 201)
+
+    // Initial GET /v1/brief/:id exposes 1/2 checked
+    const get1 = await (await fetch(`${srv.origin}/v1/brief/brief-2way-decisions`)).json()
+    assert.equal(get1.decisionSummary.checkedCount, 1)
+    assert.equal(get1.decisionSummary.totalCount, 2)
+    assert.deepEqual(get1.decisionSummary.checkedLabels, ['Run unit tests'])
+    assert.deepEqual(get1.decisionSummary.uncheckedLabels, ['Approve rollout'])
+
+    // User toggles item 1 -> done via POST /v1/brief/:id/checklist
+    const toggleRes = await (await fetch(`${srv.origin}/v1/brief/brief-2way-decisions/checklist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'chk-rel', itemIndex: 1, status: 'done' }),
+    })).json()
+    assert.equal(toggleRes.ok, true)
+    assert.equal(toggleRes.decisionSummary.checkedCount, 2)
+    assert.deepEqual(toggleRes.decisionSummary.uncheckedLabels, [])
+
+    // External agent reads back live decisions via MCP egdesk_brief_get (latest & by id)
+    const mcp = createBriefMcpServer({ port: srv.port })
+    const mcpRes = await mcp.callTool('egdesk_brief_get', { id: 'brief-2way-decisions' })
+    assert.equal(mcpRes.isError, undefined)
+    const mcpData = JSON.parse(mcpRes.content[0].text)
+    assert.equal(mcpData.decisionSummary.checkedCount, 2)
+    assert.equal(mcpData.decisionSummary.totalCount, 2)
+    assert.deepEqual(mcpData.decisionSummary.checkedLabels, ['Run unit tests', 'Approve rollout'])
+    assert.deepEqual(mcpData.decisionSummary.uncheckedLabels, [])
+
+    // GET /v1/brief/latest also includes decisionSummary
+    const latestRes = await (await fetch(`${srv.origin}/v1/brief/latest`)).json()
+    assert.equal(latestRes.decisionSummary.checkedCount, 2)
+  } finally {
+    await srv.close()
+  }
 })
 
 test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async t => {

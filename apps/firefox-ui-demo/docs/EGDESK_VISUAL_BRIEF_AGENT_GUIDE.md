@@ -64,7 +64,7 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
 | `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 7 ready-to-use templates (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
-| `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`). |
+| `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including a computed 2-way `decisionSummary` for checklist feedback. |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
 
 ---
@@ -80,7 +80,7 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `GET /v1/brief/list` | Return brief summaries (`?limit=20`, `?full=1`). |
 | `GET /v1/brief/templates` | Return schema metadata and 7 starter templates. |
 | `GET /v1/brief/context` | Return sanitized open board + cards metadata (`board.{id,title}`, `cards[].{cardId,kind,title,host,pinned}`; zero file bodies or secrets). |
-| `GET /v1/brief/:id` | Fetch one brief by ID. |
+| `GET /v1/brief/:id` | Fetch one brief by ID (includes 2-way `decisionSummary` when checklist items exist). |
 | `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |
 | `POST /v1/brief/:id/checklist` | Persist interactive checklist item status (`{ blockId, itemIndex, status }`) and broadcast SSE `brief.checklist.updated`. |
 | `DELETE /v1/brief/:id` | Dismiss brief (CLI/MCP) and broadcast SSE `brief.dismissed`. |

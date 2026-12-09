@@ -23,6 +23,7 @@ import {
   VISUAL_BRIEF_TONES,
   markdownToVisualBrief,
   sanitizeCanvasContext,
+  summarizeBriefDecisions,
 } from './egdesk-brief-schema.mjs'
 
 const ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
@@ -143,10 +144,12 @@ export function createVisualBriefHttpHandler({
       }
       const includeHistory = url.searchParams.get('includeHistory') === '1'
       const latest = store.latest()
+      const decisionSummary = summarizeBriefDecisions(latest)
       const stats = store.stats()
       send(res, 200, {
         ok: true,
         brief: latest,
+        ...(decisionSummary ? { decisionSummary } : {}),
         count: stats.count,
         seq: stats.seq,
         ...(includeHistory ? { history: store.list({ limit: 20, full: false }) } : {}),
@@ -330,7 +333,13 @@ export function createVisualBriefHttpHandler({
           seq: updated.seq,
         })
       } catch {}
-      send(res, 200, { ok: true, brief: updated.brief, seq: updated.seq })
+      const decisionSummary = summarizeBriefDecisions(updated.brief)
+      send(res, 200, {
+        ok: true,
+        brief: updated.brief,
+        ...(decisionSummary ? { decisionSummary } : {}),
+        seq: updated.seq,
+      })
       return true
     }
 
@@ -372,7 +381,8 @@ export function createVisualBriefHttpHandler({
           send(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
           return true
         }
-        send(res, 200, { ok: true, brief })
+        const decisionSummary = summarizeBriefDecisions(brief)
+        send(res, 200, { ok: true, brief, ...(decisionSummary ? { decisionSummary } : {}) })
         return true
       }
       if (req.method === 'DELETE') {

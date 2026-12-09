@@ -1167,6 +1167,54 @@ export function summarizeVisualBrief(brief) {
 }
 
 /**
+ * Pure 2-way feedback helper summarizing user-checked checklist decisions
+ * across a Visual Brief so external agents (Antigravity / Claude Code) can
+ * immediately read back `{ checkedCount, totalCount, checkedLabels, uncheckedLabels }`.
+ * Returns `null` when the brief contains no actionable checklist items.
+ */
+export function summarizeBriefDecisions(brief) {
+  if (!PLAIN_OBJ(brief) || !Array.isArray(brief.blocks)) return null;
+  let checkedCount = 0;
+  let totalCount = 0;
+  const checkedLabels = [];
+  const uncheckedLabels = [];
+  const byBlock = [];
+
+  for (const block of brief.blocks) {
+    if (!PLAIN_OBJ(block) || block.type !== 'checklist' || block.variant === 'matrix') continue;
+    const items = Array.isArray(block.items) ? block.items : [];
+    if (items.length === 0) continue;
+    let blockChecked = 0;
+    for (const item of items) {
+      if (!PLAIN_OBJ(item) || !item.label) continue;
+      totalCount++;
+      if (item.status === 'done') {
+        checkedCount++;
+        blockChecked++;
+        checkedLabels.push(item.label);
+      } else {
+        uncheckedLabels.push(item.label);
+      }
+    }
+    byBlock.push({
+      blockId: block.id || '',
+      title: block.title || '',
+      checkedCount: blockChecked,
+      totalCount: items.length,
+    });
+  }
+
+  if (totalCount === 0) return null;
+  return {
+    checkedCount,
+    totalCount,
+    checkedLabels,
+    uncheckedLabels,
+    byBlock,
+  };
+}
+
+/**
  * Ready-to-use structural templates for Antigravity & Claude Code.
  */
 export const VISUAL_BRIEF_TEMPLATES = Object.freeze([

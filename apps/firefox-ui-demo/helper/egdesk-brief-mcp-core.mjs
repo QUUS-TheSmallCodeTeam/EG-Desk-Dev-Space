@@ -19,11 +19,12 @@ import {
   VISUAL_BRIEF_TONES,
   getVisualBriefTemplate,
   markdownToVisualBrief,
+  summarizeBriefDecisions,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
 
 export const BRIEF_MCP_SERVER_NAME = 'egdesk-brief'
-export const BRIEF_MCP_SERVER_VERSION = '5.1.0'
+export const BRIEF_MCP_SERVER_VERSION = '5.2.0'
 export const BRIEF_MCP_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
 
 const JSONRPC = '2.0'
@@ -202,7 +203,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_get',
-    description: 'Fetch a full Visual Brief from the running EG-Desk instance by id, or omit id to fetch the latest brief.',
+    description: 'Fetch a full Visual Brief from the running EG-Desk instance by id (or omit id for latest). Also returns a computed 2-way `decisionSummary` ({ checkedCount, totalCount, checkedLabels, uncheckedLabels }) whenever the brief has checklist blocks so you can immediately read back the user\'s checked decisions.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -490,7 +491,13 @@ export function createBriefMcpServer({
         signal,
       })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
-      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+      const decisionSummary = res.data?.decisionSummary ?? summarizeBriefDecisions(res.data?.brief)
+      return toolOk({
+        ok: true,
+        bridgeOrigin: origin,
+        ...res.data,
+        ...(decisionSummary ? { decisionSummary } : {}),
+      })
     }
 
     if (name === 'egdesk_brief_dismiss') {

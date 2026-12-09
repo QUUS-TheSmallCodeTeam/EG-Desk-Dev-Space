@@ -1136,4 +1136,43 @@ test('Phase 15: 1-click code copy feedback + aria-live + clipboard fallback and 
   histBtns[2].dispatch('click')
   assert.equal(events.length, 1)
   assert.equal(events[0].briefId, 'b-older-3')
+
+  // Phase 16: Code block [줄바꿈] wrap toggle across code & tabs blocks + 2-way checklist feedback footer
+  const wrapBtns = view.element.querySelectorAll('[data-testid="vbrief-code-wrap"]')
+  assert.equal(wrapBtns.length, 2)
+  const codePres = view.element.querySelectorAll('.egd-vbrief-code-pre')
+  assert.equal(codePres[0].dataset.wrap, 'false')
+  assert.equal(wrapBtns[0].getAttribute('aria-pressed'), 'false')
+  wrapBtns[0].dispatch('click')
+  assert.equal(codePres[0].dataset.wrap, 'true')
+  assert.equal(wrapBtns[0].getAttribute('aria-pressed'), 'true')
+  assert.equal(wrapBtns[0].dataset.active, 'true')
+  wrapBtns[0].dispatch('click')
+  assert.equal(codePres[0].dataset.wrap, 'false')
+  assert.equal(wrapBtns[0].getAttribute('aria-pressed'), 'false')
+
+  const chkView = createVisualBriefView({
+    document: doc,
+    brief: {
+      id: 'b-chk-2way',
+      title: 'Decision Feedback Test',
+      blocks: [
+        {
+          id: 'chk-1',
+          type: 'checklist',
+          title: 'Decisions',
+          items: [
+            { id: 'd1', label: 'Option A', status: 'done' },
+            { id: 'd2', label: 'Option B', status: 'todo' },
+          ],
+        },
+      ],
+    },
+  })
+  const footer = chkView.element.querySelector('[data-testid="vbrief-check-footer"]')
+  assert.ok(footer)
+  assert.equal(footer.textContent, '1 / 2 선택됨 · 에이전트와 공유됨')
+  const toggles = chkView.element.querySelectorAll('[data-testid="vbrief-check-toggle"]')
+  toggles[1].dispatch('click')
+  assert.equal(footer.textContent, '2 / 2 선택됨 · 에이전트와 공유됨')
 })
