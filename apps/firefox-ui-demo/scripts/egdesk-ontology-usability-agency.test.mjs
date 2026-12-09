@@ -1303,5 +1303,205 @@ test('Phase 5: repairLintFindings idempotency + node.relations revert + conflict
   assert.equal(revertedView.notes.has(f1.nodeId), true);
 });
 
+// ---- 11. Phase 6: Multi-Subject Overview Brief, Copy Subject Summary & Multi-Finding Lint Roundtrip ----
+
+test('Phase 6: buildOverviewVisualBrief + formatSubjectMemoryMarkdown + [요약 복사] UI button + focus preservation', async (t) => {
+  const graph = {
+    schemaVersion: 3,
+    mapV2: true,
+    windowLog: true,
+    nodes: [
+      { id: 'subj-a', label: '운영 서버', type: 'world_subject', layer: 'physical' },
+      { id: 'subj-b', label: '배포 정책', type: 'world_subject', layer: 'virtual' },
+      { id: 'f-a1', type: 'fact', about: 'subj-a', subjectId: 'subj-a', label: '메모리', value: '64GB', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+      { id: 'f-a2', type: 'fact', about: 'subj-a', subjectId: 'subj-a', label: '백업', value: '새벽 3시', timeSlice: 'present' },
+      { id: 'f-a3', type: 'fact', about: 'subj-a', subjectId: 'subj-a', label: '백업', value: '일요일 자정', timeSlice: 'present' },
+      { id: 'f-a-old', type: 'fact', about: 'subj-a', subjectId: 'subj-a', label: '메모리', value: '32GB', timeSlice: 'present', supersededBy: 'f-a1' },
+      { id: 'f-b1', type: 'fact', about: 'subj-b', subjectId: 'subj-b', label: '승인', value: '2인 리뷰 필수', timeSlice: 'present' },
+      { id: 'f-b-future', type: 'fact', about: 'subj-b', subjectId: 'subj-b', label: '자동 배포', value: '다음 분기 도입', timeSlice: 'future' },
+      { id: 'f-secret', type: 'fact', about: 'subj-a', subjectId: 'subj-a', label: '비밀키', value: 'SECRET-PHASE6-NEVER-SHOW', prohibited: true },
+    ],
+    edges: [
+      { id: 'e-con-a', source: 'f-a3', target: 'f-a2', relation: 'contradicts', kind: 'contradicts' },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [
+      { changeId: 'chg-p6-1', kind: 'fact_note', at: '2026-06-10T09:00:00Z', about: '운영 서버 메모리 64GB', added: [{ collection: 'nodes', key: 'f-a1', record: {} }] },
+      { changeId: 'chg-p6-2', kind: 'fact_note', at: '2026-06-11T10:00:00Z', about: '배포 정책 2인 리뷰', added: [{ collection: 'nodes', key: 'f-b1', record: {} }] },
+    ],
+  };
+
+  // 1. Overview Visual Brief covers all topics, bar-chart, conflict hotspot callout, checklist, timeline, spotlight, steps; zero secrets/UUIDs
+  const overview = MapV2.buildOverviewVisualBrief(graph, { nowMs: Date.parse('2026-06-12T10:00:00Z') });
+  assert.ok(overview);
+  assert.equal(overview.version, 2);
+  assert.equal(overview.displayMode, 'side-dock');
+  assert.ok(overview.blocks.some((b) => b.type === 'hero'));
+  assert.ok(overview.blocks.some((b) => b.type === 'metrics'));
+  assert.ok(overview.blocks.some((b) => b.type === 'bar-chart' && b.items.length === 2));
+  assert.ok(overview.blocks.some((b) => b.type === 'callout' && b.id === 'callout-hotspots'));
+  assert.ok(overview.blocks.some((b) => b.type === 'checklist' && b.items.length === 2));
+  assert.ok(overview.blocks.some((b) => b.type === 'timeline' && b.items.length >= 2));
+  assert.ok(overview.blocks.some((b) => b.type === 'spotlight'));
+  assert.ok(Array.isArray(overview.steps) && overview.steps.length === 3);
+  const overviewJson = JSON.stringify(overview);
+  assert.equal(overviewJson.includes('SECRET-PHASE6-NEVER-SHOW'), false, 'prohibited fact never leaks into overview brief');
+  assert.doesNotMatch(overviewJson, /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i, 'no raw internal IDs in overview brief');
+
+  const schemaPath = path.join(APP_DIR, 'overlay', 'resources', 'EGDeskBriefSchema.sys.mjs');
+  if (fs.existsSync(schemaPath)) {
+    const BriefSchema = await import(pathToFileURL(schemaPath).href);
+    const check = BriefSchema.validateVisualBrief(overview);
+    assert.equal(check.ok, true, `Overview brief must pass strict schema: ${(check.errors || []).join('; ')}`);
+  }
+
+  // 2. formatSubjectMemoryMarkdown produces clean Korean Markdown without secrets or UUIDs
+  const md = MapV2.formatSubjectMemoryMarkdown(graph, 'subj-a');
+  assert.match(md, /^# 운영 서버/);
+  assert.match(md, /\*\*\[내가 확정\]\*\*/);
+  assert.match(md, /\*\*\[충돌\]\*\*/);
+  assert.match(md, /## 이전 기록/);
+  assert.equal(md.includes('SECRET-PHASE6-NEVER-SHOW'), false);
+  assert.doesNotMatch(md, /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i);
+
+  // 3. UI [요약 복사] button copies Markdown, flips data-copied="true" + '복사했습니다', preserves focus, zero forms
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const fakeDoc = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes(graph);
+  };
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  const copied = [];
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    onOpenVisualBrief() {},
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true, copyText: (txt) => copied.push(txt) },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  const badForms = body.find((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)
+    && !(n.tagName === 'INPUT' && n.getAttribute('type') === 'search' && n.dataset?.testid === 'ontology-human-search'));
+  assert.equal(badForms.length, 0);
+
+  const copyBtn = byTest(body, 'ontology-human-copy-summary')[0];
+  assert.ok(copyBtn, '[요약 복사] button renders inside topic header');
+  assert.equal(copyBtn.dataset.copied, 'false');
+  assert.equal(copyBtn.textContent, '요약 복사');
+  click(copyBtn);
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /^# 운영 서버/);
+  const copyBtnAfter = byTest(body, 'ontology-human-copy-summary')[0];
+  assert.equal(copyBtnAfter.dataset.copied, 'true');
+  assert.equal(copyBtnAfter.textContent, '복사했습니다');
+  assert.equal(fakeDoc.activeElement, copyBtnAfter, 'focus stays on [요약 복사] button after click');
+});
+
+test('Phase 6: multi-finding Map V2 Lint repair -> 0 findings banner + focus -> lossless revert clears stale banner and restores findings', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p6-lint-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const dirty = JSON.parse(JSON.stringify(SEED));
+  const n0 = dirty.nodes[0].id;
+  const n1 = dirty.nodes[1].id;
+  dirty.edges.push(
+    { id: 'self-p6', source: n0, target: n0, relation: 'refers_to', declaredBy: null, kind: 'reference' },
+    { id: 'dup-p6-a', source: n0, target: n1, relation: 'relates_p6', declaredBy: null, kind: 'reference' },
+    { id: 'dup-p6-b', source: n0, target: n1, relation: 'relates_p6', declaredBy: null, kind: 'reference' },
+  );
+  if (dirty.edgeCount !== undefined) dirty.edgeCount = dirty.edges.length;
+  store.importGraph(dirty);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const fakeDoc = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/lint/repair')) return okRes(store.repairLintFindings({}));
+    if (opts?.method === 'POST' && s.endsWith('/log/revert')) return okRes(windowLogRevert({ store, changeId: JSON.parse(opts.body).changeId }));
+    const g = store.readGraph();
+    return okRes({ ...g, mapV2: true, windowLog: true, lint: lintOntologyGraph(g).findings });
+  };
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  const cleanup = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, designOn: () => true, humanMapOn: () => false },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  assert.ok(byTest(body, 'ontology-map-v2-lint-item').length >= 2, 'multiple repairable lint findings shown');
+  click(byTest(body, 'ontology-map-v2-lint-repair')[0]);
+  await settled();
+  await settled();
+  assert.equal(byTest(body, 'ontology-map-v2-lint-item').length, 0);
+  const statusBanner = byTest(body, 'ontology-map-v2-lint-status')[0];
+  assert.ok(statusBanner);
+  assert.match(statusBanner.textContent, /2건 정리했습니다/);
+  assert.equal(fakeDoc.activeElement, statusBanner, 'focus stays inside Map V2 on confirmation banner after lint repair');
+
+  // Open logs and click [되돌리기] -> clears stale lint confirmation banner and restores exact findings!
+  click(byTest(body, 'ontology-map-v2-logs-toggle')[0]);
+  click(byTest(body, 'ontology-map-v2-log-revert')[0]);
+  await settled();
+  await settled();
+  assert.equal(byTest(body, 'ontology-map-v2-lint-status').length, 0, 'stale lint confirmation cleared on revert');
+  assert.ok(byTest(body, 'ontology-map-v2-lint-item').length >= 2, 'reverted lint repair restores exact findings');
+  assert.ok(fakeDoc.activeElement && body.contains(fakeDoc.activeElement), 'focus stays inside Map V2 after revert');
+});
+
+
 
 

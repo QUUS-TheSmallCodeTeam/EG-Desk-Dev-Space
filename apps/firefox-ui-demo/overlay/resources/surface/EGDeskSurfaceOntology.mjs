@@ -1727,6 +1727,7 @@ export function createOntologyZone(deps) {
           humanRerender(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         }) : null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         if (usedListBar) mainChildren.push(usedListBar); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+        let copySummaryBtn = null;
         if (hvm.isEmpty || !hvm.focusedTopic) {
           if (v2.searchQuery) {
             mainChildren.push(el('div', { class: 'egd-ontology-human-empty egd-ontology-human-search-empty', data: { testid: 'ontology-human-empty' } },
@@ -1765,7 +1766,48 @@ export function createOntologyZone(deps) {
           const openBriefHandler = typeof onOpenVisualBrief === 'function'
             ? onOpenVisualBrief
             : (typeof recordLinks?.openVisualBrief === 'function' ? recordLinks.openVisualBrief : null);
+          const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
           const A = mapV2.ONTOLOGY_AGENCY_TEXT;
+          const isCopied = v2.copiedSubjectId === hvm.focusedTopic.id;
+          copySummaryBtn = typeof mapV2.formatSubjectMemoryMarkdown === 'function' && A?.copySummary
+            ? el('button', {
+              type: 'button',
+              class: 'egd-ontology-human-copy-btn',
+              title: A.copySummaryHint || '',
+              data: {
+                testid: 'ontology-human-copy-summary',
+                subjectId: hvm.focusedTopic.id,
+                copied: isCopied ? 'true' : 'false',
+              },
+              onclick: (ev) => {
+                ev?.stopPropagation?.();
+                const md = mapV2.formatSubjectMemoryMarkdown(hvm, hvm.focusedTopic.id, { graph });
+                if (!md) return;
+                try {
+                  if (copyTextHandler) {
+                    void Promise.resolve(copyTextHandler(md));
+                  } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
+                    void Promise.resolve(navigator.clipboard.writeText(md)).catch(() => {});
+                  }
+                } catch { /* clipboard unavailable */ }
+                if (v2.copiedTimer) {
+                  try { clearTimeout(v2.copiedTimer); } catch { /* ignore */ }
+                  v2.copiedTimer = null;
+                }
+                v2.copiedSubjectId = hvm.focusedTopic.id;
+                v2.pendingHumanFocus = { kind: 'copy-summary' };
+                v2.copiedTimer = setTimeout(() => {
+                  v2.copiedTimer = null;
+                  if (v2.copiedSubjectId === hvm.focusedTopic.id) {
+                    v2.copiedSubjectId = null;
+                    if (stage.isConnected !== false) humanRerender();
+                  }
+                }, 1600);
+                v2.copiedTimer?.unref?.();
+                humanRerender();
+              },
+            }, isCopied ? (A.copiedSummary || A.copySummary) : A.copySummary)
+            : null;
           const briefBtn = openBriefHandler && typeof mapV2.buildSubjectVisualBrief === 'function' && A?.briefSummary
             ? el('button', {
               type: 'button',
@@ -1779,10 +1821,11 @@ export function createOntologyZone(deps) {
               },
             }, A.briefSummary)
             : null;
+          const topicActions = [copySummaryBtn, briefBtn].filter(Boolean);
           mainChildren.push(
             el('div', { class: 'egd-ontology-human-topic-head' },
               el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-human-topic-title' } }, hvm.focusedTopic.label),
-              ...(briefBtn ? [briefBtn] : []),
+              ...(topicActions.length ? [el('div', { class: 'egd-ontology-human-topic-actions' }, ...topicActions)] : []),
             ),
           );
           const sliceNodes = hvm.focusedTopic.slices.map((sl) => {
@@ -1951,6 +1994,8 @@ export function createOntologyZone(deps) {
           } else if (restoreFocus.kind === 'after-revert') {
             const targetAfterRevert = humanLogToggleBtn || topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0] || humanSearchInput;
             targetAfterRevert?.focus?.({ preventScroll: true });
+          } else if (restoreFocus.kind === 'copy-summary') {
+            (copySummaryBtn || topicButtonsById.get(v2.humanSubjectId) || topicTabNodes[0])?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'item') {
             const itemBtnEl = humanButtonsByKey.get(restoreFocus.itemKey)?.[0];
             if (hvm.compact && v2.humanSelectedKey === restoreFocus.itemKey && provenanceBackBtn) {
@@ -4625,8 +4670,10 @@ export function createOntologyZone(deps) {
       localState.logNote = null;
       if (localState._mapV2) {
         const A = recordLinks?.mapV2Module?.()?.ONTOLOGY_AGENCY_TEXT;
+        if (localState._mapV2.actionNote?.key === 'lint') localState._mapV2.actionNote = null;
         localState._mapV2.bannerNote = A?.revertDone ? { text: A.revertDone, tone: 'ok' } : null;
         localState._mapV2.pendingHumanFocus = { kind: 'after-revert', subjectId: localState._mapV2.humanSubjectId || null };
+        localState._mapV2.pendingDebugFocus = { kind: 'lint-done' };
       }
       try { await stage._ontologyReloadLog?.(); } catch { /* the next open reloads */ }
       return;

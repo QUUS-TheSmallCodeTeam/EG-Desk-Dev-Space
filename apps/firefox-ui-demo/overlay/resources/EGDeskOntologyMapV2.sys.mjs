@@ -3287,8 +3287,41 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   confirmedByMe: '내가 확정',
   confirmedByMeHint: '내가 직접 확정한 기억입니다. Agent 추론으로 자동 덮어쓰기 되지 않습니다.',
   overviewSummary: (subjects, facts) => `${subjects}개 주제 · ${facts}개 사실`,
+  copySummary: '요약 복사',
+  copiedSummary: '복사했습니다',
+  copySummaryHint: '이 주제의 기억을 마크다운으로 복사',
   briefSummary: '브리프로 요약',
   briefSummaryHint: '이 주제의 기억을 시각 브리프로 정리해 보기',
+  markdownCopy: Object.freeze({
+    summaryLine: (active, confirmed, conflicts) => `- 활성 기억: ${active}건 · 내가 확정: ${confirmed}건 · 충돌: ${conflicts}건`,
+    currentHeading: '현재 기억',
+    pastHeading: '이전 기록',
+    futureHeading: '향후 계획',
+    extrasHeading: '목표 · 메모',
+    emptyLine: '- 기록된 기억이 아직 없습니다.',
+  }),
+  overviewBriefCopy: Object.freeze({
+    eyebrow: '기억 지도 전체 요약',
+    title: '기억 지도 · 전체 현황',
+    headline: '전체 기억 현황',
+    metricsTitle: '전체 요약 지표',
+    metricSubjects: '기억 주제',
+    metricActive: '활성 기억',
+    metricConfirmed: '내가 확정',
+    metricConflicts: '충돌 핫스팟',
+    unitSubject: '개',
+    unitCount: '건',
+    chartTitle: '주제별 기억 분포',
+    chartSubtitle: '상위 주제별 활성 기억 수',
+    hotspotTitle: '확인이 필요한 충돌 주제',
+    hotspotBody: '충돌이 남아 있는 주제를 우선 확인해 원하는 값을 확정해 주세요.',
+    topicsChecklistTitle: '기억 주제 목록',
+    recentTimelineTitle: '최근 기억 변경 흐름',
+    emptyBody: '아직 저장된 기억 주제가 없습니다.',
+    stepOverview: '전체 현황',
+    stepTopics: '주제 분포 · 충돌',
+    stepRecent: '최근 변경 흐름',
+  }),
   briefCopy: Object.freeze({
     eyebrow: '기억 지도 요약',
     sourceLabel: '기억 지도',
@@ -3677,6 +3710,362 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     source: { agent: 'egdesk', label: B.sourceLabel },
     layout: 'story',
     accent: conflictEntries.length > 0 ? 'warning' : 'primary',
+    displayMode: 'side-dock',
+    tags,
+    blocks,
+    steps,
+  };
+}
+
+/**
+ * formatSubjectMemoryMarkdown(modelOrGraph, subjectId, options) -> clean Markdown string.
+ * Formats a subject's active/confirmed/conflicting/past/future memories for pasting into
+ * Antigravity, Claude Code, or a Desk Memo. Never exposes prohibited memories or raw UUIDs.
+ */
+export function formatSubjectMemoryMarkdown(modelOrGraph, subjectId = null, options = {}) {
+  if (!modelOrGraph || typeof modelOrGraph !== 'object') return '';
+  const M = ONTOLOGY_AGENCY_TEXT.markdownCopy;
+  let hvm = null;
+  if (Array.isArray(modelOrGraph.topics) && ('focusedTopic' in modelOrGraph)) {
+    if (subjectId && modelOrGraph.focusedTopic?.id !== subjectId && options.graph) {
+      hvm = buildOntologyWorldLoopModel(options.graph, { subjectId, ...options });
+    } else {
+      hvm = modelOrGraph;
+    }
+  } else if (Array.isArray(modelOrGraph.nodes)) {
+    hvm = buildOntologyWorldLoopModel(modelOrGraph, { subjectId, ...options });
+  } else if (Array.isArray(modelOrGraph.subjects) && options.graph) {
+    hvm = buildOntologyWorldLoopModel(options.graph, { subjectId, ...options });
+  } else {
+    return '';
+  }
+
+  const focused = hvm?.focusedTopic || null;
+  if (!focused) return '';
+  if (subjectId && focused.id !== subjectId) return '';
+
+  const topicLabel = briefSingleLine(sanitizeHumanLabel(focused.label), 96);
+  if (!topicLabel) return '';
+
+  const allEntries = [];
+  for (const sl of Array.isArray(focused.slices) ? focused.slices : []) {
+    for (const entry of Array.isArray(sl.entries) ? sl.entries : []) {
+      if (!entry) continue;
+      allEntries.push({ ...entry, _slice: sl.slice });
+    }
+  }
+  const active = allEntries.filter((e) => !e.superseded);
+  const confirmed = active.filter((e) => e.humanProtected === true || e.humanConfirmed === true);
+  const conflicts = active.filter((e) => e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true);
+  const presentActive = active.filter((e) => e._slice === 'present');
+  const pastAndOld = allEntries.filter((e) => e._slice === 'past' || (e._slice === 'present' && e.superseded));
+  const futureActive = active.filter((e) => e._slice === 'future');
+  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded) : [];
+
+  const formatEntryLine = (e) => {
+    const tags = [];
+    if (e.humanProtected === true || e.humanConfirmed === true) tags.push(`**[${ONTOLOGY_AGENCY_TEXT.confirmedByMe}]**`);
+    if (e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true) tags.push(`**[${ONTOLOGY_AGENCY_TEXT.briefCopy.conflictBadge}]**`);
+    else if (e.superseded) tags.push(`[${ONTOLOGY_AGENCY_TEXT.briefCopy.oldBadge}]`);
+    const title = briefSingleLine(e.title, 180);
+    const meta = briefSingleLine(e.asOfLine || e.provenance?.originLine || '', 120);
+    const parts = Array.isArray(e.parts) && e.parts.length
+      ? `: ${e.parts.map((p) => briefSingleLine(p.label, 40)).filter(Boolean).join(', ')}`
+      : '';
+    const prefix = tags.length ? `${tags.join(' ')} ` : '';
+    const tail = meta && meta !== title ? ` (${meta})` : '';
+    return `- ${prefix}${title}${parts}${tail}`;
+  };
+
+  const lines = [`# ${topicLabel}`, '', M.summaryLine(active.length, confirmed.length, conflicts.length)];
+  if (presentActive.length) {
+    lines.push('', `## ${M.currentHeading}`);
+    for (const e of presentActive) lines.push(formatEntryLine(e));
+  }
+  if (pastAndOld.length) {
+    lines.push('', `## ${M.pastHeading}`);
+    for (const e of pastAndOld) lines.push(formatEntryLine(e));
+  }
+  if (futureActive.length) {
+    lines.push('', `## ${M.futureHeading}`);
+    for (const e of futureActive) lines.push(formatEntryLine(e));
+  }
+  if (extras.length) {
+    lines.push('', `## ${M.extrasHeading}`);
+    for (const x of extras) {
+      const title = briefSingleLine(x.title, 180);
+      if (title) lines.push(`- ${title}`);
+    }
+  }
+  if (!presentActive.length && !pastAndOld.length && !futureActive.length && !extras.length) {
+    lines.push('', M.emptyLine);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * buildOverviewVisualBrief(modelOrGraph, options) -> Visual Brief v2.5 payload summarizing ALL
+ * remembered topics, conflict hotspots, topic distribution bar-chart, and recent change timeline.
+ * 100% P4/P15 prohibited-filtered and zero raw UUIDs / changeIds.
+ */
+export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
+  if (!modelOrGraph || typeof modelOrGraph !== 'object') return null;
+  const B = ONTOLOGY_AGENCY_TEXT.briefCopy;
+  const O = ONTOLOGY_AGENCY_TEXT.overviewBriefCopy;
+
+  const rawGraph = options.graph || (Array.isArray(modelOrGraph.nodes) ? modelOrGraph : null);
+  const safeGraph = rawGraph ? filterProhibitedGraph(rawGraph) : null;
+  const world = safeGraph
+    ? buildOntologyWorldModel(safeGraph, {
+      roomId: 'all',
+      subjectId: null,
+      resolveRoomName: options.resolveRoomName || null,
+      ...(options.factSplit !== undefined ? { factSplit: options.factSplit === true } : {}),
+      _alreadyFiltered: true,
+    })
+    : (Array.isArray(modelOrGraph.subjects) ? modelOrGraph : null);
+
+  if (!world) return null;
+
+  const rawNodesById = new Map((Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : []).map((n) => [n?.id, n]));
+  const rawLogsByNode = new Map();
+  for (const entry of Array.isArray(safeGraph?.membrainLog) ? safeGraph.membrainLog : []) {
+    if (!entry || entry.revertedAt) continue;
+    for (const item of [...(entry.added || []), ...(entry.changes || [])]) {
+      if (item?.collection === 'nodes' && item.key) {
+        if (!rawLogsByNode.has(item.key)) rawLogsByNode.set(item.key, []);
+        rawLogsByNode.get(item.key).push(entry);
+      }
+    }
+  }
+
+  const subjectSummaries = (Array.isArray(world.subjects) ? world.subjects : []).map((subj, idx) => {
+    const label = briefSingleLine(sanitizeHumanLabel(subj.label), 60);
+    const facts = Array.isArray(subj.facts) ? subj.facts : [];
+    const activeFacts = facts.filter((f) => !f.supersededBy);
+    const confirmedCount = activeFacts.filter((f) => {
+      const rn = rawNodesById.get(f.id) || null;
+      const rl = rawLogsByNode.get(f.id) || [];
+      return Boolean(f.humanDecision || isHumanProtectedFact(rn, rl));
+    }).length;
+    const conflictCount = activeFacts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0).length;
+    const snapCount = Array.isArray(subj.snapshots) ? subj.snapshots.filter((s) => s.status !== 'superseded' && s.status !== 'cancelled').length : 0;
+    const itemCount = activeFacts.length + snapCount;
+    let lastUpdatedMs = 0;
+    for (const l of Array.isArray(subj.evidence?.logEntries) ? subj.evidence.logEntries : []) {
+      if (l?.reverted) continue;
+      const t = Date.parse(l?.at);
+      if (Number.isFinite(t) && t > lastUpdatedMs) lastUpdatedMs = t;
+    }
+    return {
+      id: subj.id,
+      label: label || ONTOLOGY_HUMAN_MAP_TEXT.untitledTopic,
+      activeFacts: activeFacts.length,
+      confirmedCount,
+      conflictCount,
+      itemCount,
+      lastUpdatedMs,
+      idx,
+    };
+  }).sort((a, b) => {
+    const ca = a.conflictCount > 0 ? 1 : 0;
+    const cb = b.conflictCount > 0 ? 1 : 0;
+    if (cb !== ca) return cb - ca;
+    if (b.conflictCount !== a.conflictCount) return b.conflictCount - a.conflictCount;
+    if (b.itemCount !== a.itemCount) return b.itemCount - a.itemCount;
+    if (b.lastUpdatedMs !== a.lastUpdatedMs) return b.lastUpdatedMs - a.lastUpdatedMs;
+    return a.idx - b.idx;
+  });
+
+  const totalSubjects = subjectSummaries.length;
+  const totalActive = subjectSummaries.reduce((acc, s) => acc + s.activeFacts, 0);
+  const totalConfirmed = subjectSummaries.reduce((acc, s) => acc + s.confirmedCount, 0);
+  const totalConflicts = subjectSummaries.reduce((acc, s) => acc + s.conflictCount, 0);
+  const hotspotSubjects = subjectSummaries.filter((s) => s.conflictCount > 0);
+
+  const badges = [
+    `${O.metricSubjects} ${totalSubjects}${O.unitSubject}`,
+    B.badgeActive(totalActive),
+    ...(totalConfirmed > 0 ? [B.badgeConfirmed(totalConfirmed)] : []),
+    ...(totalConflicts > 0 ? [B.badgeConflict(totalConflicts)] : []),
+  ].slice(0, 6);
+
+  const leadParts = [
+    `기억 지도에 총 ${totalSubjects}개 주제, 활성 기억 ${totalActive}건이 정리되어 있습니다.`,
+    ...(totalConfirmed > 0 ? [`직접 확정한 기억 ${totalConfirmed}건이 보호되고 있습니다.`] : []),
+    ...(hotspotSubjects.length > 0 ? [`충돌 확인이 필요한 주제 ${hotspotSubjects.length}개가 상단에 표시됩니다.`] : []),
+  ];
+  const lead = briefSingleLine(leadParts.join(' '), 460);
+
+  const blocks = [
+    {
+      id: 'hero-overview',
+      type: 'hero',
+      eyebrow: O.eyebrow,
+      headline: O.headline,
+      lead,
+      tone: totalConflicts > 0 ? 'warning' : 'primary',
+      ...(badges.length ? { badges } : {}),
+    },
+    {
+      id: 'metrics-overview',
+      type: 'metrics',
+      title: O.metricsTitle,
+      items: [
+        { label: O.metricSubjects, value: String(totalSubjects), unit: O.unitSubject, tone: 'info' },
+        { label: O.metricActive, value: String(totalActive), unit: O.unitCount, tone: 'primary' },
+        { label: O.metricConfirmed, value: String(totalConfirmed), unit: O.unitCount, tone: totalConfirmed > 0 ? 'success' : 'neutral' },
+        { label: O.metricConflicts, value: String(totalConflicts), unit: O.unitCount, tone: totalConflicts > 0 ? 'warning' : 'neutral' },
+      ],
+    },
+  ];
+
+  const chartItems = subjectSummaries
+    .filter((s) => s.itemCount > 0)
+    .slice(0, 10)
+    .map((s) => ({
+      label: s.label,
+      value: s.itemCount,
+      valueText: `${s.itemCount}${O.unitCount}`,
+      tone: s.conflictCount > 0 ? 'warning' : (s.confirmedCount > 0 ? 'success' : 'primary'),
+      ...(s.conflictCount > 0 ? { caption: `충돌 ${s.conflictCount}건` } : {}),
+    }));
+  if (chartItems.length > 0) {
+    blocks.push({
+      id: 'chart-topics',
+      type: 'bar-chart',
+      title: O.chartTitle,
+      subtitle: O.chartSubtitle,
+      unit: O.unitCount,
+      items: chartItems,
+    });
+  }
+
+  if (hotspotSubjects.length > 0) {
+    blocks.push({
+      id: 'callout-hotspots',
+      type: 'callout',
+      tone: 'warning',
+      title: O.hotspotTitle,
+      body: O.hotspotBody,
+      bullets: hotspotSubjects.slice(0, 6).map((s) => briefSingleLine(`${s.label} · 충돌 ${s.conflictCount}건`, 160)),
+    });
+  }
+
+  if (subjectSummaries.length > 0) {
+    blocks.push({
+      id: 'checklist-topics',
+      type: 'checklist',
+      variant: 'checklist',
+      title: O.topicsChecklistTitle,
+      items: subjectSummaries.slice(0, 12).map((s, idx) => ({
+        id: `topic-${idx + 1}`,
+        label: s.label,
+        status: s.conflictCount > 0 ? 'warn' : (s.confirmedCount > 0 ? 'done' : 'in-progress'),
+        ...(s.confirmedCount > 0 ? { owner: B.badgeConfirmed(s.confirmedCount) } : {}),
+        detail: briefSingleLine([
+          B.badgeActive(s.activeFacts),
+          ...(s.conflictCount > 0 ? [B.badgeConflict(s.conflictCount)] : []),
+        ].join(' · '), 200),
+      })),
+    });
+  } else {
+    blocks.push({
+      id: 'callout-empty',
+      type: 'callout',
+      tone: 'info',
+      title: O.headline,
+      body: O.emptyBody,
+    });
+  }
+
+  // Recent changes timeline (human-readable, zero UUIDs/chg-)
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const recentLogs = (Array.isArray(world.logs) ? world.logs : [])
+    .filter((l) => l && !l.reverted && !NON_MUTATING_AUDIT_KINDS.has(l.kind))
+    .slice(0, 10);
+  if (recentLogs.length > 0) {
+    const tlItems = recentLogs.map((l, idx) => {
+      const cleanSummary = briefSingleLine(sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || l.kindLabel, l.kindLabel), 110);
+      const when = formatHumanTime(l.at, nowMs);
+      const detail = briefSingleLine([l.kindLabel, l.roomName && !looksLikeInternalKey(l.roomName) ? l.roomName : ''].filter(Boolean).join(' · '), 200);
+      return {
+        id: `recent-${idx + 1}`,
+        title: cleanSummary || l.kindLabel,
+        status: l.kind === 'conflict_resolve' ? 'done' : 'active',
+        ...(when ? { time: briefSingleLine(when, 36) } : {}),
+        badge: briefSingleLine(l.kindLabel, 30),
+        ...(detail && detail !== cleanSummary ? { detail } : {}),
+      };
+    });
+    if (tlItems.length) {
+      blocks.push({
+        id: 'timeline-recent',
+        type: 'timeline',
+        title: O.recentTimelineTitle,
+        items: tlItems,
+      });
+    }
+  }
+
+  if (options.includeSpotlight !== false) {
+    blocks.push({
+      id: 'spotlight-ontology',
+      type: 'spotlight',
+      title: B.spotlightTitle,
+      targets: [
+        {
+          label: B.sourceLabel,
+          cardType: 'ontology',
+          titleMatch: '기억 지도',
+          emphasis: 'spotlight',
+        },
+      ],
+    });
+  }
+
+  const blockIds = new Set(blocks.map((b) => b.id));
+  const steps = [
+    {
+      id: 'step-overview',
+      title: O.stepOverview,
+      caption: briefSingleLine(lead, 240),
+      blockIds: ['hero-overview', 'metrics-overview'].filter((id) => blockIds.has(id)),
+    },
+  ];
+  const midBlocks = ['chart-topics', 'callout-hotspots', 'checklist-topics', 'callout-empty'].filter((id) => blockIds.has(id));
+  if (midBlocks.length) {
+    steps.push({
+      id: 'step-topics',
+      title: O.stepTopics,
+      caption: briefSingleLine(hotspotSubjects.length > 0 ? O.hotspotBody : O.chartSubtitle, 240),
+      blockIds: midBlocks,
+    });
+  }
+  const tailBlocks = ['timeline-recent', 'spotlight-ontology'].filter((id) => blockIds.has(id));
+  if (tailBlocks.length) {
+    steps.push({
+      id: 'step-recent',
+      title: O.stepRecent,
+      caption: briefSingleLine(O.recentTimelineTitle, 240),
+      blockIds: tailBlocks,
+    });
+  }
+
+  const tags = [
+    B.tagMain,
+    ...(totalConfirmed > 0 ? [B.tagConfirmed] : []),
+    ...(totalConflicts > 0 ? [B.tagConflict] : []),
+  ].slice(0, 6);
+
+  return {
+    version: 2,
+    title: O.title,
+    subtitle: briefSingleLine(badges.join(' · '), 260),
+    summary: lead,
+    source: { agent: 'egdesk', label: B.sourceLabel },
+    layout: 'story',
+    accent: totalConflicts > 0 ? 'warning' : 'primary',
     displayMode: 'side-dock',
     tags,
     blocks,
