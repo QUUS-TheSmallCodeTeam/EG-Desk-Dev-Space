@@ -697,7 +697,7 @@ test('markdownToVisualBrief auto-designs KPI metrics, Before/After compare, perc
   assert.ok(Array.isArray(res.brief.steps) && res.brief.steps.length >= 3, 'expected auto-generated guided steps')
 })
 
-test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async () => {
+test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async t => {
   const srv = await startTestBriefServer({
     getCanvasContext: () => ({
       board: { id: 'live-board', title: 'Engineering Desk' },
@@ -709,34 +709,44 @@ test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> presen
     }),
   })
   const mcpScript = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'egdesk-brief-mcp-stdio.mjs')
-  const child = spawn(process.execPath, [mcpScript], {
-    env: { ...process.env, EGDESK_BRIDGE_PORT: String(srv.port), EGDESK_BRIEF_AGENT: 'antigravity' },
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
-
-  const replies = []
-  let outBuf = ''
-  child.stdout.on('data', chunk => {
-    outBuf += chunk.toString('utf8')
-    let idx
-    while ((idx = outBuf.indexOf('\n')) >= 0) {
-      const line = outBuf.slice(0, idx).trim()
-      outBuf = outBuf.slice(idx + 1)
-      if (line) replies.push(JSON.parse(line))
-    }
-  })
-
-  async function rpc(msg) {
-    const before = replies.length
-    child.stdin.write(`${JSON.stringify(msg)}\n`)
-    for (let i = 0; i < 200; i++) {
-      if (replies.length > before) return replies[replies.length - 1]
-      await new Promise(r => setTimeout(r, 15))
-    }
-    throw new Error(`Subprocess MCP timed out waiting for ${msg.method}`)
-  }
+  let child = null
 
   try {
+    try {
+      child = spawn(process.execPath, [mcpScript], {
+        env: { ...process.env, EGDESK_BRIDGE_PORT: String(srv.port), EGDESK_BRIEF_AGENT: 'antigravity' },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+    } catch (error) {
+      if (error?.code === 'EGUARD' || /EGUARD/i.test(String(error?.message || ''))) {
+        t.skip('subprocess spawn disabled under EGUARD')
+        return
+      }
+      throw error
+    }
+
+    const replies = []
+    let outBuf = ''
+    child.stdout.on('data', chunk => {
+      outBuf += chunk.toString('utf8')
+      let idx
+      while ((idx = outBuf.indexOf('\n')) >= 0) {
+        const line = outBuf.slice(0, idx).trim()
+        outBuf = outBuf.slice(idx + 1)
+        if (line) replies.push(JSON.parse(line))
+      }
+    })
+
+    async function rpc(msg) {
+      const before = replies.length
+      child.stdin.write(`${JSON.stringify(msg)}\n`)
+      for (let i = 0; i < 200; i++) {
+        if (replies.length > before) return replies[replies.length - 1]
+        await new Promise(r => setTimeout(r, 15))
+      }
+      throw new Error(`Subprocess MCP timed out waiting for ${msg.method}`)
+    }
+
     const init = await rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
     assert.equal(init.result.serverInfo.name, 'egdesk-brief')
 
@@ -791,8 +801,10 @@ test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> presen
     assert.equal(JSON.parse(d2.result.content[0].text).deleted, true)
     assert.equal(srv.store.stats().count, 0)
   } finally {
-    child.kill('SIGTERM')
-    await new Promise(resolve => child.once('exit', resolve))
+    if (child) {
+      child.kill('SIGTERM')
+      await new Promise(resolve => child.once('exit', resolve))
+    }
     await srv.close()
   }
 })
