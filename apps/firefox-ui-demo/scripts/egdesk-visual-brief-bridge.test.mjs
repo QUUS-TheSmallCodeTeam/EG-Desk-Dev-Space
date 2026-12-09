@@ -363,3 +363,133 @@ test('Phase 4 hardening: Ontology Phase 2-3 agency routes enforce origin, payloa
   assert.equal(resolveOff.status, 404)
   assert.equal(resolveOff.data.code, 'ONTOLOGY_ROUTE_NOT_FOUND')
 })
+
+test('Phase 5 persistence & disk safety: POST /v1/brief/:id/checklist persists across reload, broadcasts SSE, survives concurrent toggles, and recovers from corrupt JSON', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-vb-p5-'))
+  const briefsDir = path.join(tmpDir, 'briefs')
+  const jsonFile = path.join(briefsDir, 'visual-briefs.json')
+  fs.mkdirSync(briefsDir, { recursive: true })
+  // Seed corrupted truncated JSON on disk to verify safe cold-boot recovery.
+  fs.writeFileSync(jsonFile, '{"version":2,"briefs":[{"id":"broken"', 'utf8')
+
+  let enabled = true
+  let port = 0
+  const events = []
+  const store = createVisualBriefStore({ dataDir: tmpDir })
+  assert.equal(store.stats().count, 0, 'corrupt visual-briefs.json recovers cleanly to empty store')
+
+  let handler = null
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://127.0.0.1:${port}`)
+    if (await handler(req, res, url)) return
+    sendJson(res, 404, { error: 'Not found' })
+  })
+
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    port = server.address().port
+    handler = createVisualBriefHttpHandler({
+      store,
+      enabled: () => enabled,
+      port,
+      send: sendJson,
+      readBody: readJsonBody,
+      broadcast: event => events.push(event),
+      clientCount: () => 1,
+    })
+    const base = `http://127.0.0.1:${port}`
+
+    // Present a brief with a 4-item checklist
+    const presentRes = await fetch(`${base}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: 'Phase 5 Checklist Persistence',
+        blocks: [
+          {
+            id: 'chk-main',
+            type: 'checklist',
+            title: 'Rollout Tasks',
+            items: [
+              { label: 'Step A', status: 'todo' },
+              { label: 'Step B', status: 'todo' },
+              { label: 'Step C', status: 'todo' },
+              { label: 'Step D', status: 'done' },
+            ],
+          },
+        ],
+      }),
+    })
+    assert.equal(presentRes.status, 201)
+    const { brief } = await presentRes.json()
+
+    // Non-loopback Origin rejected -> 403
+    const evil = await fetch(`${base}/v1/brief/${encodeURIComponent(brief.id)}/checklist`, {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'chk-main', itemIndex: 0, status: 'done' }),
+    })
+    assert.equal(evil.status, 403)
+
+    // Oversized > 4KB body rejected -> 413
+    const tooBig = await fetch(`${base}/v1/brief/${encodeURIComponent(brief.id)}/checklist`, {
+      method: 'POST',
+      headers: { Origin: 'chrome://browser', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'chk-main', itemIndex: 0, status: 'done', pad: 'x'.repeat(5000) }),
+    })
+    assert.equal(tooBig.status, 413)
+
+    // Invalid status -> 400; out-of-range index -> 404
+    const badStatus = await fetch(`${base}/v1/brief/${encodeURIComponent(brief.id)}/checklist`, {
+      method: 'POST',
+      headers: { Origin: 'chrome://browser', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'chk-main', itemIndex: 0, status: 'invalid-status' }),
+    })
+    assert.equal(badStatus.status, 400)
+
+    const missingIdx = await fetch(`${base}/v1/brief/${encodeURIComponent(brief.id)}/checklist`, {
+      method: 'POST',
+      headers: { Origin: 'chrome://browser', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'chk-main', itemIndex: 99, status: 'done' }),
+    })
+    assert.equal(missingIdx.status, 404)
+
+    // Concurrent checklist updates across items 0, 1, 2 -> all succeed + broadcast SSE
+    const updates = await Promise.all([
+      { itemIndex: 0, status: 'done' },
+      { itemIndex: 1, status: 'in-progress' },
+      { itemIndex: 2, status: 'done' },
+      { itemIndex: 3, status: 'todo' },
+    ].map(payload => fetch(`${base}/v1/brief/${encodeURIComponent(brief.id)}/checklist`, {
+      method: 'POST',
+      headers: { Origin: 'chrome://browser', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'chk-main', ...payload }),
+    }).then(async r => ({ status: r.status, body: await r.json() }))))
+    assert.ok(updates.every(u => u.status === 200 && u.body.ok === true))
+
+    const checklistEvents = events.filter(e => e.type === 'brief.checklist.updated')
+    assert.equal(checklistEvents.length, 4)
+
+    // Reload brand-new store from disk -> every toggle persisted cleanly, zero .tmp leftovers
+    const reloaded = createVisualBriefStore({ dataDir: tmpDir })
+    const saved = reloaded.get(brief.id)
+    assert.ok(saved)
+    const chk = saved.blocks.find(b => b.id === 'chk-main')
+    assert.deepEqual(chk.items.map(i => i.status), ['done', 'in-progress', 'done', 'todo'])
+    const leftovers = fs.readdirSync(briefsDir).filter(f => f.endsWith('.tmp'))
+    assert.deepEqual(leftovers, [], 'atomic persistence leaves zero .tmp files behind')
+
+    // Opt-out disables checklist route cleanly
+    enabled = false
+    const offRes = await fetch(`${base}/v1/brief/${encodeURIComponent(brief.id)}/checklist`, {
+      method: 'POST',
+      headers: { Origin: 'chrome://browser', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'chk-main', itemIndex: 0, status: 'todo' }),
+    })
+    assert.equal(offRes.status, 404)
+    assert.equal((await offRes.json()).code, 'VISUAL_BRIEF_DISABLED')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
