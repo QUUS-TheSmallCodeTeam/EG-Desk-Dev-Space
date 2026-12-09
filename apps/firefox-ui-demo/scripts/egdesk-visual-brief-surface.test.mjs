@@ -268,9 +268,14 @@ test('pure helpers: resolveBriefHostMode, collectBriefCardDescriptors, computeSp
   const c2 = doc.createElement('div');
   c2.id = 'card-chat-room';
   c2.className = 'egd-chat-card';
-  const roomTitle = doc.createElement('span');
+  const roomTitle = doc.createElement('div');
   roomTitle.className = 'egd-codex-thread-active-title';
-  roomTitle.textContent = '  프로젝트   브리프  ';
+  roomTitle.childNodes = [
+    { nodeType: 3, nodeValue: '  물류 보드 대화  ' },
+    { nodeType: 1, textContent: '보드 스레드' },
+    { nodeType: 1, textContent: '이어진 대화' },
+  ];
+  roomTitle.textContent = '물류 보드 대화보드 스레드이어진 대화';
   c2.appendChild(roomTitle);
   canvasLayer.appendChild(c2);
 
@@ -287,7 +292,7 @@ test('pure helpers: resolveBriefHostMode, collectBriefCardDescriptors, computeSp
   assert.equal(descriptors[0].title, '기억 지도');
   assert.equal(descriptors[1].id, 'card-chat-room');
   assert.equal(descriptors[1].type, 'chat');
-  assert.equal(descriptors[1].title, '프로젝트 브리프');
+  assert.equal(descriptors[1].title, '물류 보드 대화', 'excludes nested badge spans from Chat room title');
   assert.deepEqual(descriptors[0].geometry, { x: 400, y: 200, width: 640, height: 480 });
 
   const cam = computeSpotlightCameraTarget(
@@ -482,6 +487,8 @@ test('surface wiring contracts: distinct pin icon (#159), SSE brief hooks, zero 
   assert.match(surfaceSrc, /bridgeVisualBriefField/);
   assert.match(surfaceSrc, /onAskAboutBrief:/);
   assert.match(surfaceSrc, /retryDelaysMs: \[150, 500, 1200, 2500\]/);
+  assert.match(surfaceSrc, /presentStarterGuide\?\.\(\{ port \}\)/);
+  assert.match(surfaceSrc, /n\.nodeType === 3/);
 
   // #159 UX catch: window-pin-side-dock must use distinct 'pin' icon, NOT 'sidepanel' next to chat-move-to-panel
   const chatPinBlock = surfaceSrc.slice(
@@ -729,6 +736,34 @@ test('VisualBriefHost Phase 6: SSE brief.updated updates in-place preserving ste
   assert.equal(host.handleBridgeEvent({ type: 'brief.updated', id: 'brief-p6-other', brief: otherBrief, seq: 13 }), true);
   assert.equal(host.getActive().id, 'brief-p6-live');
   assert.ok(host.getHistory().some(h => h.id === 'brief-p6-other'));
+
+  host.dispose();
+  dock.dispose();
+});
+
+test('VisualBriefHost Phase 7: presentStarterGuide shows zero-dead-end connect guide Brief in Side-Dock', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+  });
+
+  const res = host.presentStarterGuide({ port: 39228 });
+  assert.equal(res.ok, true);
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  const rendered = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+  assert.ok(rendered);
+  assert.ok(rendered.textContent.includes('39228') || rendered.textContent.includes('Antigravity'));
 
   host.dispose();
   dock.dispose();

@@ -38192,8 +38192,19 @@
       return base;
     }
     if (card.classList.contains('egd-chat-card')) {
-      const activeRoom = card.querySelector?.('.egd-codex-thread-active-title')?.textContent?.trim();
-      if (activeRoom) return activeRoom;
+      const activeTitleEl = card.querySelector?.('.egd-codex-thread-active-title');
+      if (activeTitleEl) {
+        let primaryText = '';
+        if (activeTitleEl.childNodes?.length) {
+          primaryText = Array.from(activeTitleEl.childNodes)
+            .filter(n => n && (typeof n === 'string' || n.nodeType === 3))
+            .map(n => String(typeof n === 'string' ? n : (n.nodeValue ?? n.textContent ?? '')).trim())
+            .filter(Boolean)
+            .join(' ');
+        }
+        const activeRoom = primaryText || activeTitleEl.textContent?.trim();
+        if (activeRoom) return activeRoom;
+      }
       return card.querySelector?.('.egd-chat-card-title')?.textContent?.trim() || '대화';
     }
     if (card.classList.contains('egd-file-card')) {
@@ -38427,7 +38438,11 @@
           icon: 'brief',
           run: () => {
             void syncVisualBriefFromBridge().then((ok) => {
-              if (!ok && typeof boardNotice === 'function') boardNotice('표시할 최신 Visual Brief가 아직 없습니다.');
+              if (!ok) {
+                const port = Number.isInteger(bridgePortOverride) ? bridgePortOverride : 39218;
+                const shown = state.visualBrief?.presentStarterGuide?.({ port });
+                if (!shown?.ok && typeof boardNotice === 'function') boardNotice('표시할 최신 Visual Brief가 아직 없습니다.');
+              }
             });
           },
         },
@@ -38727,6 +38742,12 @@
     presentLocal: (markdownOrBrief, opts) => {
       const host = deskVisualBriefHost();
       const res = host ? host.presentLocal(markdownOrBrief, opts) : { ok: false, reason: 'unavailable' };
+      syncSideDockTriggers();
+      return res;
+    },
+    presentStarterGuide: (opts) => {
+      const host = deskVisualBriefHost();
+      const res = host ? host.presentStarterGuide(opts) : { ok: false, reason: 'unavailable' };
       syncSideDockTriggers();
       return res;
     },

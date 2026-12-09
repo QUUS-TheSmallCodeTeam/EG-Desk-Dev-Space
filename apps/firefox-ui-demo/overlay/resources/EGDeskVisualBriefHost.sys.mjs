@@ -11,7 +11,9 @@ import {
   createVisualBriefView,
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
-import { briefToMarkdown, markdownToVisualBrief } from './EGDeskBriefSchema.sys.mjs';
+import * as BriefSchema from './EGDeskBriefSchema.sys.mjs';
+
+const { briefToMarkdown, markdownToVisualBrief } = BriefSchema;
 
 export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
@@ -65,13 +67,31 @@ function normalizeCardType(card) {
   return '';
 }
 
+function readElementPrimaryText(node) {
+  if (!node) return '';
+  if (node.childNodes && node.childNodes.length > 0) {
+    const textParts = [];
+    for (const child of Array.from(node.childNodes)) {
+      if (typeof child === 'string') {
+        const s = child.trim();
+        if (s) textParts.push(s);
+      } else if (child?.nodeType === 3) {
+        const s = String(child.nodeValue ?? child.textContent ?? '').trim();
+        if (s) textParts.push(s);
+      }
+    }
+    if (textParts.length) return textParts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+  return String(node.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
 function readCardTitle(card) {
   if (!card) return '';
   if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
   const titleEl = card.querySelector?.(
     '.egd-desk-window-title, .egd-desk-window-identity, .egd-codex-thread-active-title, .egd-chat-card-title, .egd-result-card-title, .egd-memo-title, .egd-card-title'
   );
-  const titleText = String(titleEl?.textContent || '').replace(/\s+/g, ' ').trim();
+  const titleText = readElementPrimaryText(titleEl);
   if (titleText) return titleText;
   if (typeof card.dataset?.title === 'string' && card.dataset.title.trim()) return card.dataset.title.trim();
   return card.id || '';
@@ -505,6 +525,30 @@ export function createVisualBriefHost({
     return { ok: false, reason: 'invalid' };
   }
 
+  function presentStarterGuide({ port = 39218, hostMode: targetHost = 'side-dock' } = {}) {
+    if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
+    const safePort = Number.isInteger(port) && port > 0 && port <= 65535 ? port : 39218;
+    if (typeof BriefSchema.buildAgentConnectGuideBrief === 'function') {
+      const built = BriefSchema.buildAgentConnectGuideBrief({ port: safePort });
+      const guideBrief = built?.brief || built;
+      if (guideBrief && typeof guideBrief === 'object') {
+        return presentLocal(guideBrief, { hostMode: targetHost });
+      }
+    }
+    const fallbackMd = [
+      '# EG-Desk Visual Brief 연결 가이드',
+      '',
+      'Antigravity / Claude Code -> MCP / CLI -> EG-Desk Visual Brief',
+      '',
+      '```bash',
+      `EGDESK_BRIDGE_PORT=${safePort} node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent antigravity`,
+      '```',
+      '',
+      '> [!TIP] 외부 에이전트가 브리프를 보내면 이 사이드 패널에 실시간으로 표시됩니다.',
+    ].join('\n');
+    return presentLocal(fallbackMd, { title: 'EG-Desk Visual Brief 연결 가이드', hostMode: targetHost });
+  }
+
   function pinToSideDock(briefArg = null) {
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
@@ -798,6 +842,7 @@ export function createVisualBriefHost({
   return {
     present,
     presentLocal,
+    presentStarterGuide,
     dismiss,
     pinToSideDock,
     unpinToCanvas,
