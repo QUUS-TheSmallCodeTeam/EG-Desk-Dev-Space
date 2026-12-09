@@ -29174,10 +29174,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-variant-numeric: tabular-nums;
   color: var(--egd-on-surface-variant);
 }
+:root.egd-design-virtual .egd-visual-brief-card.egd-card-focus-framed .egd-vbrief:is([data-presenter="true"], .egd-vbrief-presenter),
 :root.egd-design-virtual .egd-vbrief:is([data-presenter="true"], .egd-vbrief-presenter) {
-  padding: 36px 40px 28px;
+  min-height: 100%;
+  padding: 36px 40px 18px;
   gap: 24px;
 }
+:root.egd-design-virtual .egd-visual-brief-card.egd-card-focus-framed .egd-vbrief:is([data-presenter="true"], .egd-vbrief-presenter) > :is(.egd-vbrief-header, .egd-vbrief-tags, .egd-vbrief-summary, .egd-vbrief-tour, .egd-vbrief-canvas-tour, .egd-vbrief-toc, .egd-vbrief-body),
 :root.egd-design-virtual .egd-vbrief:is([data-presenter="true"], .egd-vbrief-presenter) > :is(.egd-vbrief-header, .egd-vbrief-tags, .egd-vbrief-summary, .egd-vbrief-tour, .egd-vbrief-canvas-tour, .egd-vbrief-toc, .egd-vbrief-body) {
   width: 100%;
   max-width: 920px;
@@ -29206,10 +29209,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-vbrief-presenter-bar {
   position: sticky;
   left: auto;
-  bottom: 20px;
+  bottom: 12px;
   transform: none;
   align-self: center;
-  margin-top: auto;
+  margin-top: 24px;
   z-index: 6;
   display: inline-flex;
   align-items: center;
@@ -29322,6 +29325,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: var(--egdv-edge-soft);
   border-radius: var(--egdv-radius-card);
   box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual :is(#egd-focus-split-menu, #egd-focus-switcher-menu) :is(.egd-focus-switcher-item, .egd-focus-menu-item)[data-active="true"] {
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-tab[aria-selected="true"] {
   border-color: transparent;
@@ -29539,6 +29547,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egdv-onto-danger-ink);
   font-size: 12px;
   line-height: 1.45;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) mark.egd-ontology-search-hit,
+:root.egd-design-virtual mark.egd-ontology-search-hit {
+  padding: 0 2px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--egd-primary) 22%, transparent);
+  color: inherit;
+  font-weight: 600;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-log-drawer {
   border-color: transparent;
@@ -30089,6 +30105,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding-bottom: 58px;
   box-sizing: border-box;
 }
+:root.egd-design-virtual .egd-visual-brief-card:is(.egd-card-focus-framed, .egd-card-focus-split-secondary) > .egd-card-body:has(.egd-vbrief-presenter) {
+  padding-bottom: 14px;
+}
 :root.egd-design-virtual .egd-file-card:is(.egd-card-focus-framed, .egd-card-focus-split-secondary) > .egd-card-body {
   background: var(--egd-surface-elevated);
 }
@@ -30148,11 +30167,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     border-radius: var(--egdv-radius-card);
   }
   :root.egd-design-virtual :is(.egd-vbrief-tour-pill[data-active="true"], button.egd-vbrief-toc-chip[data-active="true"], button.egd-vbrief-code-wrap[aria-pressed="true"], button.egd-vbrief-code-wrap[data-active="true"]),
+  :root.egd-design-virtual :is(#egd-focus-split-menu, #egd-focus-switcher-menu) :is(.egd-focus-switcher-item, .egd-focus-menu-item)[data-active="true"],
   :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-segment.egd-settings-segment-active {
     border: 1px solid var(--egd-primary);
     background: var(--egd-primary);
     color: var(--egd-on-primary);
     box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) mark.egd-ontology-search-hit,
+  :root.egd-design-virtual mark.egd-ontology-search-hit {
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+    text-decoration: underline;
   }
   :root.egd-design-virtual #egd-side-dock .egd-side-dock-head {
     border-bottom: 1px solid var(--egd-outline);

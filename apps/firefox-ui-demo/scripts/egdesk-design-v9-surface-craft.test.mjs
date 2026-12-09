@@ -452,6 +452,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-ontology-human-prov-head"><div class="egd-ontology-human-prov-heading"><strong id="onto-prov-title" class="egd-ontology-human-prov-title">긴 한국어 사실 제목이 사이드 패널에서 잘리지 않고 줄바꿈됩니다.</strong></div></div>
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
               <span id="onto-conflict-cand" class="egd-ontology-loop-badge egd-ontology-loop-conflict-candidate">충돌 후보 1/2</span>
+              <span class="egd-ontology-human-entry-text">테스트 <mark id="onto-search-hit" class="egd-ontology-search-hit">오리온</mark> 검색</span>
               <div id="onto-talk-actions" class="egd-ontology-loop-talk-actions"><button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button></div>
               <div class="egd-ontology-human-empty" data-empty-onboarding="true"><span class="egd-ontology-human-empty-msg">기억 없음</span><button id="onto-empty-cta" type="button" class="egd-ontology-human-empty-cta">+ 첫 기억 추가</button></div>
             </div>
@@ -460,11 +461,12 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <button id="egd-focus-switcher-btn" type="button" class="egd-focus-switcher-btn"><span class="egd-focus-switcher-label">기억 지도</span><span class="egd-focus-switcher-caret">▾</span></button>
         <div id="egd-focus-switcher-menu" class="egd-focus-switcher-menu" role="menu">
           <button id="focus-sw-current" type="button" class="egd-focus-switcher-item" role="menuitem" aria-current="true"><span class="egd-focus-switcher-item-kind">기억</span><span class="egd-focus-switcher-item-title">기억 지도</span></button>
+          <button id="focus-sw-active" type="button" class="egd-focus-switcher-item" role="menuitem" data-active="true"><span class="egd-focus-switcher-item-kind">파일</span><span class="egd-focus-switcher-item-title">app.js</span></button>
         </div>
         <div class="egd-canvas-card egd-visual-brief-card egd-card-focus-framed">
           <article class="egd-vbrief"><div id="vb-focus-body" class="egd-vbrief-body"></div></article>
         </div>
-        <article id="vb-presenter-root" class="egd-vbrief egd-vbrief-presenter" data-presenter="true">
+        <div class="egd-canvas-card egd-visual-brief-card egd-card-focus-framed"><div id="vb-presenter-card-body" class="egd-card-body"><article id="vb-presenter-root" class="egd-vbrief egd-vbrief-presenter" data-presenter="true">
           <header class="egd-vbrief-header"><h2 id="vb-presenter-title" class="egd-vbrief-title">발표 제목</h2></header>
           <div id="vb-presenter-body" class="egd-vbrief-body"></div>
           <div id="vb-presenter-bar" class="egd-vbrief-presenter-bar" role="toolbar">
@@ -472,7 +474,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <span id="vb-presenter-progress" class="egd-vbrief-presenter-progress">1 / 4</span>
             <button id="vb-presenter-exit" type="button" class="egd-vbrief-presenter-exit">발표 종료</button>
           </div>
-        </article>
+        </article></div></div>
         <button id="egd-focus-side-dock-toggle" type="button" class="egd-focus-side-dock-toggle" aria-pressed="true">사이드 패널 접기</button>
         <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
         <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas" data-egd-brief-layout="compare">
@@ -688,8 +690,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbPresenterTitleSizeDark: cs('#vb-presenter-title').fontSize,
       vbPresenterBodyMaxWDark: cs('#vb-presenter-body').maxWidth,
       vbPresenterBarPosDark: cs('#vb-presenter-bar').position,
+      vbPresenterBarBottomDark: cs('#vb-presenter-bar').bottom,
+      vbPresenterCardBodyPadBottomDark: cs('#vb-presenter-card-body').paddingBottom,
       vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
       ontoConflictCandNumDark: cs('#onto-conflict-cand').fontVariantNumeric,
+      ontoSearchHitBgDark: cs('#onto-search-hit').backgroundColor,
     };
   })()`);
 
@@ -843,8 +848,11 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbPresenterTitleSizeDark: cs('#vb-presenter-title').fontSize,
       vbPresenterBodyMaxWDark: cs('#vb-presenter-body').maxWidth,
       vbPresenterBarPosDark: cs('#vb-presenter-bar').position,
+      vbPresenterBarBottomDark: cs('#vb-presenter-bar').bottom,
+      vbPresenterCardBodyPadBottomDark: cs('#vb-presenter-card-body').paddingBottom,
       vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
       ontoConflictCandNumDark: cs('#onto-conflict-cand').fontVariantNumeric,
+      ontoSearchHitBgDark: cs('#onto-search-hit').backgroundColor,
     };
   })()`);
 
@@ -1171,6 +1179,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbPresenterExitColorHC: cs('#vb-presenter-exit').color,
       ontoConflictCandBgHC: cs('#onto-conflict-cand').backgroundColor,
       ontoConflictCandColorHC: cs('#onto-conflict-cand').color,
+      ontoSearchHitBgHC: cs('#onto-search-hit').backgroundColor,
+      ontoSearchHitColorHC: cs('#onto-search-hit').color,
+      focusSwActiveBgHC: cs('#focus-sw-active').backgroundColor,
+      focusSwActiveColorHC: cs('#focus-sw-active').color,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1342,8 +1354,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(dark.vbPresenterTitleSizeDark, '28px', 'Presenter Mode elevates Visual Brief title to Keynote 28px');
   assert.equal(dark.vbPresenterBodyMaxWDark, '920px', 'Presenter Mode centers 920px editorial reading stage');
   assert.equal(dark.vbPresenterBarPosDark, 'sticky', 'Presenter Mode floating step bar uses sticky positioning so it stays visible inside Focus scrollport');
+  assert.equal(dark.vbPresenterBarBottomDark, '12px', 'Presenter Mode sticky bar sits at 12px bottom baseline clear of checklist items');
+  assert.equal(dark.vbPresenterCardBodyPadBottomDark, '14px', 'Presenter Mode Focus card body lowers bottom padding to 14px so sticky bar aligns with Focus Capsule');
   assert.match(dark.vbPresenterProgNumDark, /tabular-nums/, 'Presenter Mode step progress uses tabular-nums');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbPresenterExitColorHC), parseGeckoRgb(hcDark.vbPresenterExitBgHC)) >= 4.5, 'HC dark Presenter Mode exit pill contrast >= 4.5');
   assert.match(dark.ontoConflictCandNumDark, /tabular-nums/, 'Ontology conflict candidate badge uses tabular-nums');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoConflictCandColorHC), parseGeckoRgb(hcDark.ontoConflictCandBgHC)) >= 4.5, 'HC dark Ontology conflict candidate badge contrast >= 4.5');
+  assert.notEqual(dark.ontoSearchHitBgDark, 'rgba(0, 0, 0, 0)', 'Ontology XSS-safe search highlight <mark> paints subtle primary tint');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoSearchHitColorHC), parseGeckoRgb(hcDark.ontoSearchHitBgHC)) >= 4.5, 'HC dark Ontology search highlight <mark> contrast >= 4.5');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.focusSwActiveColorHC), parseGeckoRgb(hcDark.focusSwActiveBgHC)) >= 4.5, 'HC dark Focus popover keyboard-active row contrast >= 4.5');
 });
