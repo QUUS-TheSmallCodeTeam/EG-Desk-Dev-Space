@@ -84,12 +84,12 @@ export const EGDESK_CODE_EDITOR_THEME = Object.freeze({
   '.cm-scroller': { fontFamily: 'ui-monospace, monospace', lineHeight: '1.55' },
   '.cm-content': { caretColor: 'var(--egd-on-surface)' },
   '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--egd-on-surface)' },
-  '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection': { backgroundColor: 'var(--egd-card-selection)' },
+  '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection': { backgroundColor: 'var(--egd-card-active-ring)' },
   '.cm-activeLine': { backgroundColor: 'var(--egd-hover)' },
   '.cm-gutters': { color: 'var(--egd-on-surface-variant)', backgroundColor: 'var(--egd-surface)', borderRight: '1px solid var(--egd-outline-variant)' },
   '.cm-activeLineGutter': { backgroundColor: 'var(--egd-hover)', color: 'var(--egd-on-surface)' },
-  '.cm-searchMatch': { backgroundColor: 'var(--egd-primary-container)', outline: '1px solid var(--egd-primary)' },
-  '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--egd-card-selection)' },
+  '.cm-searchMatch': { backgroundColor: 'var(--egd-primary-container)', outline: '1px solid var(--egd-outline)' },
+  '.cm-searchMatch.cm-searchMatch-selected': { backgroundColor: 'var(--egd-card-active-ring)', outline: '2px solid var(--egd-primary)' },
   '.cm-selectionMatch': { backgroundColor: 'var(--egd-primary-container)' },
   '.cm-matchingBracket, &.cm-focused .cm-matchingBracket': { backgroundColor: 'var(--egd-primary-container)', outline: '1px solid var(--egd-outline)' },
   '.cm-panels': { color: 'var(--egd-on-surface)', backgroundColor: 'var(--egd-surface)' },
@@ -99,18 +99,25 @@ export const EGDESK_CODE_EDITOR_THEME = Object.freeze({
 })
 
 const HIGHLIGHT = [
-  [['keyword', 'operatorKeyword', 'controlKeyword', 'definitionKeyword', 'moduleKeyword'], { color: 'var(--egd-primary-strong)', fontWeight: '600' }],
-  [['string', 'special(string)', 'regexp', 'attributeValue'], { color: 'var(--egd-success-ink)' }],
+  [['keyword', 'operatorKeyword', 'controlKeyword', 'definitionKeyword', 'moduleKeyword', 'modifier'], { color: 'var(--egd-primary-strong)', fontWeight: '600' }],
+  [['string', 'special(string)', 'regexp', 'attributeValue', 'character'], { color: 'var(--egd-success-ink)' }],
   [['comment', 'lineComment', 'blockComment', 'docComment'], { color: 'var(--egd-on-surface-variant)', fontStyle: 'italic' }],
-  [['number', 'bool', 'null', 'atom'], { color: 'var(--egd-warning-ink)' }],
-  [['function(variableName)', 'function(propertyName)', 'definition(function(variableName))'], { color: 'var(--egd-primary)' }],
-  [['typeName', 'className', 'tagName', 'namespace'], { color: 'var(--egd-danger-ink)' }],
-  [['propertyName', 'attributeName'], { color: 'var(--egd-secondary)' }],
+  [['number', 'integer', 'float', 'bool', 'null', 'atom', 'unit', 'color', 'escape'], { color: 'var(--egd-warning-ink)' }],
+  [['function(variableName)', 'function(propertyName)', 'definition(function(variableName))', 'macroName'], { color: 'var(--egd-primary)' }],
+  [['typeName', 'className', 'tagName', 'namespace', 'labelName'], { color: 'var(--egd-danger-ink)' }],
+  [['propertyName', 'attributeName', 'definition(propertyName)'], { color: 'var(--egd-secondary)' }],
+  [['variableName', 'definition(variableName)', 'local(variableName)', 'self', 'list', 'monospace'], { color: 'var(--egd-on-surface)' }],
+  [['operator', 'punctuation', 'bracket', 'squareBracket', 'paren', 'brace', 'angleBracket', 'separator', 'meta', 'processingInstruction', 'annotation', 'contentSeparator'], { color: 'var(--egd-on-surface-variant)' }],
   [['heading'], { color: 'var(--egd-primary-strong)', fontWeight: '700' }],
   [['emphasis'], { fontStyle: 'italic' }],
   [['strong'], { fontWeight: '700' }],
+  [['strikethrough'], { textDecoration: 'line-through' }],
+  [['quote'], { color: 'var(--egd-on-surface-variant)', fontStyle: 'italic' }],
   [['link', 'url'], { color: 'var(--egd-primary)', textDecoration: 'underline' }],
-  [['invalid'], { color: 'var(--egd-danger)' }],
+  [['inserted'], { color: 'var(--egd-success-ink)' }],
+  [['deleted'], { color: 'var(--egd-danger-ink)' }],
+  [['changed'], { color: 'var(--egd-warning-ink)' }],
+  [['invalid'], { color: 'var(--egd-danger-ink)' }],
 ]
 
 // "function(variableName)" → tags.function(tags.variableName); unknown names
@@ -160,7 +167,7 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
     return [
       b.lineNumbers(), b.highlightActiveLineGutter(), b.highlightSpecialChars(), b.history(), b.foldGutter(), b.drawSelection(),
       b.indentOnInput(), b.bracketMatching(), b.highlightActiveLine(), b.highlightSelectionMatches(), b.search({ top: true }),
-      b.syntaxHighlighting(b.HighlightStyle.define(egdeskHighlightSpec(b.tags))), b.syntaxHighlighting(b.defaultHighlightStyle, { fallback: true }),
+      b.syntaxHighlighting(b.HighlightStyle.define(egdeskHighlightSpec(b.tags))),
       // Tab is left to focus navigation (no indentWithTab keyboard trap).
       b.keymap.of([...b.defaultKeymap, ...b.historyKeymap, ...b.searchKeymap, ...b.foldKeymap]),
       b.EditorState.phrases.of(EGDESK_CODE_EDITOR_PHRASES),

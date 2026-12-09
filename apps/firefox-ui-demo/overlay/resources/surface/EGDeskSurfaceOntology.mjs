@@ -1595,7 +1595,20 @@ export function createOntologyZone(deps) {
       list.push({ node, isSubjectFilter });
     };
     const buildEvidenceChildren = (inspected) => {
-      const children = [el('div', { class: 'egd-ontology-mapv2-section-head' }, T.sections.evidence)];
+      const children = [
+        inspected
+          ? el('div', { class: 'egd-ontology-mapv2-section-head egd-ontology-mapv2-section-head-row' },
+              el('span', {}, T.sections.evidence),
+              el('button', {
+                type: 'button',
+                class: 'egd-ontology-mapv2-toggle-btn',
+                'aria-label': T.evidenceFields.clearSelection,
+                data: { testid: 'ontology-map-v2-evidence-clear' },
+                onclick: (ev) => { ev?.stopPropagation?.(); clearSelectedItem({ restoreFocus: true }); },
+              }, T.evidenceFields.clearSelection),
+            )
+          : el('div', { class: 'egd-ontology-mapv2-section-head' }, T.sections.evidence),
+      ];
       if (!inspected) {
         children.push(el('div', { class: 'egd-ontology-mapv2-empty', data: { testid: 'ontology-map-v2-evidence-empty' } }, T.evidenceFields.selectPrompt));
         return children;
@@ -1675,6 +1688,26 @@ export function createOntologyZone(deps) {
     const evidencePane = el('aside', { class: 'egd-ontology-mapv2-evidence', 'aria-label': T.sections.evidence, data: { testid: 'ontology-map-v2-evidence' } },
       ...buildEvidenceChildren(v2.selectedKey ? vm.itemsByKey.get(v2.selectedKey) || null : null),
     );
+    const clearSelectedItem = ({ restoreFocus = false } = {}) => {
+      const prevKey = v2.selectedKey;
+      if (!prevKey) return false;
+      v2.selectedKey = null;
+      let focusTarget = null;
+      if (buttonsByKey.has(prevKey)) {
+        for (const entry of buttonsByKey.get(prevKey)) {
+          entry.node.classList.remove('egd-ontology-mapv2-selected');
+          if (!entry.isSubjectFilter) entry.node.setAttribute('aria-pressed', 'false');
+          if (!focusTarget) focusTarget = entry.node;
+        }
+      }
+      evidencePane.textContent = '';
+      for (const child of buildEvidenceChildren(null)) {
+        evidencePane.appendChild(child);
+      }
+      evidencePane.scrollTop = 0;
+      if (restoreFocus) focusTarget?.focus?.();
+      return true;
+    };
     const selectItem = (itemKey, ev) => {
       ev?.stopPropagation?.();
       const prevKey = v2.selectedKey;
@@ -2033,9 +2066,25 @@ export function createOntologyZone(deps) {
       )) : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]) : []),
     );
 
+    const emptySubjectsNode = v2.searchQuery
+      ? el('div', { class: 'egd-ontology-mapv2-empty', data: { testid: 'ontology-map-v2-search-empty' } },
+          el('span', {}, T.evidenceFields.emptySearch(v2.searchQuery)),
+          el('button', {
+            type: 'button',
+            class: 'egd-ontology-mapv2-toggle-btn',
+            data: { testid: 'ontology-map-v2-search-clear' },
+            onclick: (ev) => {
+              ev?.stopPropagation?.();
+              v2.searchQuery = '';
+              v2.pendingDebugFocus = { kind: 'search', start: 0, end: 0 };
+              rerender();
+            },
+          }, T.evidenceFields.clearSearch),
+        )
+      : el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection);
     const worldMain = el('div', { class: 'egd-ontology-mapv2-world', data: { testid: 'ontology-map-v2-world' } },
       el('div', { class: 'egd-ontology-mapv2-subject-cards', data: { testid: 'ontology-map-v2-subject-cards' } },
-        ...(subjectCards.length ? subjectCards : [el('div', { class: 'egd-ontology-mapv2-empty' }, T.evidenceFields.emptySection)]),
+        ...(subjectCards.length ? subjectCards : [emptySubjectsNode]),
       ),
       sourceSection,
       thoughtSection,
@@ -2049,6 +2098,14 @@ export function createOntologyZone(deps) {
     stage.appendChild(el('div', {
       class: 'egd-ontology-mapv2',
       data: { testid: 'ontology-map-v2', look: designOn ? 'virtual' : 'base', activeRoom: vm.activeRoom },
+      onkeydown: (ev) => {
+        if (ev?.key !== 'Escape' || ev?.isComposing || !v2.selectedKey) return;
+        const tag = String(ev?.target?.localName || ev?.target?.tagName || '').toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        clearSelectedItem({ restoreFocus: true });
+      },
     },
       header,
       el('div', { class: 'egd-ontology-mapv2-body' }, subjectSidebar, worldMain, evidencePane),
@@ -4183,7 +4240,14 @@ export function createOntologyZone(deps) {
     let notice = null;
     let loadGeneration = 0;
     let disposed = false;
+    let bootRetryTimer = null;
+    let bootRetryCount = 0;
+    const BOOT_RETRY_DELAYS = [800, 1600, 3000];
+    const clearBootRetry = () => {
+      if (bootRetryTimer != null) { clearTimeout(bootRetryTimer); bootRetryTimer = null; }
+    };
     const loadGraph = async () => {
+      clearBootRetry();
       const generation = ++loadGeneration;
       card._ontologyReloading = true;
       try {
@@ -4199,12 +4263,16 @@ export function createOntologyZone(deps) {
           throw error;
         }
         card._ontologyGraph = graph;
+        bootRetryCount = 0;
         notice?.remove();
         notice = null;
       } catch (error) {
         if (disposed || generation !== loadGeneration) return;
         if (!card._ontologyGraph) stage.textContent = '';
         notice?.remove();
+        const isTerminalAuth = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
+          || error?.code === 'ONTOLOGY_TOKEN_REQUIRED'
+          || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE';
         const message = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
           ? ONTOLOGY_SURFACE_COPY.bridgeProfileMismatch
           : error?.code === 'ONTOLOGY_TOKEN_REQUIRED' || error?.code === 'ONTOLOGY_PROFILE_UNAVAILABLE'
@@ -4219,6 +4287,13 @@ export function createOntologyZone(deps) {
         }, el('span', {}, message), el('button', { type: 'button', onclick: () => { void loadGraph(); } }, '다시 시도'));
         body.appendChild(notice);
         recordLinks?.syncCalmEmptyStates?.(body); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
+        if (!card._ontologyGraph && !isTerminalAuth && bootRetryCount < BOOT_RETRY_DELAYS.length) {
+          const delay = BOOT_RETRY_DELAYS[bootRetryCount++];
+          bootRetryTimer = setTimeout(() => {
+            bootRetryTimer = null;
+            if (!disposed && !card._ontologyGraph && generation === loadGeneration) void loadGraph();
+          }, delay);
+        }
       } finally {
         if (generation === loadGeneration) card._ontologyReloading = false;
       }
@@ -4226,7 +4301,7 @@ export function createOntologyZone(deps) {
     card._ontologyReload = loadGraph;
     stage._ontologyReloadLog = loadGraph;
     card._renderUnifiedOntologyDebug = (host, nextGraph) => { if (!host) return false; host._unifiedDebugDrawerHost = true; const g = nextGraph || card._ontologyGraph; if (!g) return false; const dState = { ...localState, _mapV2: { ...(localState._mapV2 || {}), debugMode: true } }; return renderOntologyMapV2(host, g, dState); }; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
-    deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; card._mapV2Cleanup?.(); });
+    deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; clearBootRetry(); card._mapV2Cleanup?.(); });
     void loadGraph();
 
     return card;

@@ -12134,6 +12134,10 @@
     if (typeof placeOntologyOnSwitcherClose === 'function') placeOntologyOnSwitcherClose({ restoreFocus }); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     if (typeof placeOntologySyncSwitcherTrigger === 'function') placeOntologySyncSwitcherTrigger(false); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     if (typeof boardSwitcherCalmSyncTrigger === 'function') boardSwitcherCalmSyncTrigger(false); // EGDESK_BOARD_SWITCHER_CALM (default off)
+    if (restoreFocus && !(typeof boardSwitcherCalmOn === 'function' && boardSwitcherCalmOn())
+      && !(typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn())) {
+      try { document.querySelector('.egd-rail-switcher')?.focus?.({ preventScroll: true }); } catch {}
+    }
   }
 
   function showAgendaTransitionGuard({
@@ -12310,9 +12314,48 @@
   // (BoardDraw lazy proxy declared at top of IIFE.)
   let boardDrawSession = null; // { stage: 'armed' | 'drawing' | 'naming', box, off() }
 
+  function syncBoardDrawBanner(stage = null) {
+    const existing = document.getElementById('egd-board-draw-banner');
+    if (stage !== 'armed' && stage !== 'drawing') {
+      existing?.remove();
+      return;
+    }
+    const text = stage === 'drawing'
+      ? '영역을 놓으면 보드 이름을 입력합니다 · Esc로 취소'
+      : '빈 캔버스를 드래그해 새 보드 영역을 만드세요 · Esc로 취소';
+    if (existing) {
+      const msg = existing.querySelector('.egd-board-draw-banner-text');
+      if (msg) msg.textContent = text;
+      existing.dataset.stage = stage;
+      return;
+    }
+    const banner = el('div', {
+      id: 'egd-board-draw-banner',
+      class: 'egd-board-draw-banner egd-edge egd-frosted',
+      role: 'status',
+      'aria-live': 'polite',
+      data: { testid: 'board-draw-banner', stage },
+      style: {
+        position: 'fixed', top: '58px', left: '50%', transform: 'translateX(-50%)',
+        zIndex: '6000', display: 'flex', alignItems: 'center', gap: '10px',
+        padding: '7px 14px', borderRadius: '999px', fontSize: '12px',
+        pointerEvents: 'auto',
+      },
+    },
+    el('span', { class: 'egd-board-draw-banner-text' }, text),
+    el('button', {
+      type: 'button',
+      class: 'egd-codex-chip egd-codex-chip-subtle',
+      data: { testid: 'board-draw-cancel' },
+      onclick: (ev) => { ev.stopPropagation(); boardDrawEnd(); },
+    }, '취소'));
+    document.documentElement?.appendChild?.(banner);
+  }
+
   function boardDrawEnd() {
     const session = boardDrawSession;
     boardDrawSession = null;
+    syncBoardDrawBanner(null);
     if (!session) return;
     session.off?.();
     session.box?.remove();
@@ -12326,6 +12369,7 @@
     window.addEventListener('keydown', onKey, true);
     boardDrawSession = { stage: 'armed', box: null, off: () => window.removeEventListener('keydown', onKey, true) };
     document.documentElement.dataset.egdBoardDraw = 'armed';
+    syncBoardDrawBanner('armed');
     return true;
   }
 
@@ -12346,6 +12390,7 @@
       boardDrawSession.off = () => window.removeEventListener('keydown', esc, true);
     }
     document.documentElement.dataset.egdBoardDraw = 'drawing';
+    syncBoardDrawBanner('drawing');
     const paint = point => {
       const rect = BoardDraw.drawRect(startPoint, point, { minSize: 0 });
       Object.assign(box.style, rect ? { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` } : {});
@@ -12369,6 +12414,7 @@
 
   function boardDrawName(session, rect) {
     session.stage = 'naming';
+    syncBoardDrawBanner(null);
     const box = session.box;
     Object.assign(box.style, { left: `${rect.x}px`, top: `${rect.y}px`, width: `${rect.width}px`, height: `${rect.height}px` });
     box.classList.add('egd-board-draw-named');
@@ -12854,12 +12900,13 @@
     if (typeof stateTokenSyncSwitcherExpanded === 'function') stateTokenSyncSwitcherExpanded(true); // EGDESK_STATE_TOKEN_UNIFICATION (default off)
     if (typeof placeOntologySyncSwitcherTrigger === 'function') placeOntologySyncSwitcherTrigger(true); // EGDESK_PLACE_OBJECT_ONTOLOGY (default off)
     if (typeof boardSwitcherCalmSyncTrigger === 'function') boardSwitcherCalmSyncTrigger(true); // EGDESK_BOARD_SWITCHER_CALM (default off)
-    panel._outsideHandler = (event) => {
+    const outsideHandler = (event) => {
       if (event.target?.closest?.('#egd-agenda-switcher, .egd-rail-switcher, #egd-board-confirm')) return;
       closeAgendaSwitcher();
     };
+    panel._outsideHandler = outsideHandler;
     if (typeof drawerReuseOn === 'function' && drawerReuseOn()) { const handler = panel._outsideHandler; setTimeout(() => { if (panel.isConnected && panel._outsideHandler === handler) window.addEventListener('mousedown', handler, true); }, 0); } else // DRAWER-REUSE
-    setTimeout(() => window.addEventListener('mousedown', panel._outsideHandler, true), 0);
+    setTimeout(() => { if (panel.isConnected && panel._outsideHandler === outsideHandler) window.addEventListener('mousedown', outsideHandler, true); }, 0);
   }
 
   function markAgendaDirty(reason = 'canvas-change', entity = null) {
@@ -13881,7 +13928,7 @@
       id: 'chat-menu', kind: 'menu',
       isOpen: () => CHAT_MENU_KEYS.some(key => !!state.codex?.[key]),
       // The Agent profile returns focus to the face that opened it by itself.
-      contains: within('.egd-codex-agent-peek'),
+      contains: target => !!target?.closest?.('.egd-codex-agent-peek') || !!target?.closest?.('.egd-codex-thread-menu-inline-form'),
       dismiss: (reason) => {
         const bridge = state.codexBridge;
         const opener = returnsFocus(reason) ? document.querySelector(CHAT_MENU_OPENER) : null;
@@ -13955,10 +14002,7 @@
       dismiss: () => {
         if (typeof placeOntologyHandleEscapeLayer === 'function' && placeOntologyHandleEscapeLayer()) return;
         if (typeof boardSwitcherCalmHandleEscapeLayer === 'function' && boardSwitcherCalmHandleEscapeLayer()) return;
-        closeAgendaSwitcher({
-          restoreFocus: (typeof boardSwitcherCalmOn === 'function' && boardSwitcherCalmOn())
-            || (typeof placeObjectOntologyOn === 'function' && placeObjectOntologyOn()),
-        });
+        closeAgendaSwitcher({ restoreFocus: true });
       },
     });
     registerEscapeLayer({
@@ -16457,15 +16501,16 @@
         return false;
       },
       openWeb: url => openUrlInBrowserCard(url),
+      ...(typeof copyTextToClipboard === 'function' ? { copyCode: code => copyTextToClipboard(code) } : {}),
     };
-    if (thread?.type === 'dm' && message?.role === 'assistant' && message.status !== 'streaming') {
+    if ((thread?.type === 'dm' || thread?.type === 'group') && message?.role === 'assistant' && typeof appendChatAnswerBlocks === 'function') {
       appendChatAnswerBlocks(container, text, context);
     } else Markdown.appendMarkdown(container, text, context);
   }
 
-  // Small display-only Markdown subset for finished DM answers. Inline links
+  // Small display-only Markdown subset for DM and Board assistant answers. Inline links
   // and code still go through the existing renderer and verification context.
-  function appendChatAnswerBlocks(container, text, context) {
+  function appendChatAnswerBlocks(container, text, context, depth = 0) {
     const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
     const append = (tag, value, attributes = {}) => {
       const node = el(tag, attributes);
@@ -16475,6 +16520,40 @@
     const item = line => /^ {0,3}(?:([0-9]{1,9})[.)]|[-+*])[ \t]+(\S.*)$/.exec(line);
     const heading = line => /^ {0,3}(#{1,6})[ \t]+(\S.*)$/.exec(line);
     const fence = line => /^ {0,3}(`{3,}(?![`~])|~{3,}(?![`~]))(.*)$/.exec(line);
+    const hrule = line => /^ {0,3}(?:([-*_])[ \t]*){3,}$/.test(line);
+    const quote = line => /^ {0,3}>(?:[ \t]?(.*))?$/.exec(line);
+    const splitTableRow = line => {
+      const trimmed = line.trim();
+      if (!trimmed.includes('|')) return null;
+      const body = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+      const cells = [];
+      let cur = '';
+      for (let k = 0; k < body.length; k++) {
+        if (body[k] === '\\' && body[k + 1] === '|') { cur += '|'; k++; continue; }
+        if (body[k] === '|') { cells.push(cur.trim()); cur = ''; continue; }
+        cur += body[k];
+      }
+      cells.push(cur.trim());
+      return cells.length ? cells : null;
+    };
+    const parseTableAlign = line => {
+      const cells = splitTableRow(line);
+      if (!cells || !cells.length) return null;
+      if (cells.length === 1 && !line.trim().startsWith('|') && !line.trim().endsWith('|')) return null;
+      const aligns = [];
+      for (const cell of cells) {
+        if (!/^:?-{3,}:?$/.test(cell)) return null;
+        aligns.push(cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : cell.startsWith(':') ? 'left' : '');
+      }
+      return aligns;
+    };
+    const startsTableAt = idx => {
+      if (idx + 1 >= lines.length) return null;
+      const headerCells = splitTableRow(lines[idx]);
+      const aligns = headerCells ? parseTableAlign(lines[idx + 1]) : null;
+      if (!headerCells || !aligns || headerCells.length !== aligns.length) return null;
+      return { headerCells, aligns };
+    };
     for (let i = 0; i < lines.length;) {
       const line = lines[i];
       if (!line.trim()) { i++; continue; }
@@ -16496,9 +16575,12 @@
           continue;
         }
         const source = lines.slice(i, end + 1).join('\n');
-        if (end < lines.length && mark === '`' && count === 3 && /^[-\w+]*\s*$/.test(delimiter[2])) {
+        const info = delimiter[2] || '';
+        const validFence = end < lines.length && (mark === '`' ? !/[`~]/.test(info) : true);
+        if (validFence) {
           const body = lines.slice(i + 1, end).join('\n');
-          container.appendChild(el('pre', { class: 'egd-codex-code-block', tabindex: '0' }, el('code', {}, body)));
+          if (typeof Markdown.appendCodeBlock === 'function') Markdown.appendCodeBlock(container, body, info, context);
+          else container.appendChild(el('pre', { class: 'egd-codex-code-block', tabindex: '0' }, el('code', {}, body)));
         } else container.appendChild(el('p', {}, source));
         i = end + 1;
         continue;
@@ -16507,6 +16589,49 @@
       if (head) {
         append(`h${Math.min(6, head[1].length + 3)}`, head[2].replace(/[ \t]+#+[ \t]*$/, ''));
         i++;
+        continue;
+      }
+      if (hrule(line)) {
+        container.appendChild(el('hr', { class: 'egd-codex-hr' }));
+        i++;
+        continue;
+      }
+      const qMatch = quote(line);
+      if (qMatch) {
+        const quoteLines = [];
+        for (let qm; i < lines.length && (qm = quote(lines[i])); i++) quoteLines.push(qm[1] ?? '');
+        const bq = el('blockquote', { class: 'egd-codex-blockquote' });
+        if (depth < 4) appendChatAnswerBlocks(bq, quoteLines.join('\n'), context, depth + 1);
+        else Markdown.appendMarkdown(bq, quoteLines.join('\n'), context);
+        container.appendChild(bq);
+        continue;
+      }
+      const tableStart = startsTableAt(i);
+      if (tableStart) {
+        const theadRow = el('tr', {});
+        tableStart.headerCells.forEach((cellText, colIdx) => {
+          const align = tableStart.aligns[colIdx];
+          const th = el('th', align ? { 'data-align': align } : {});
+          Markdown.appendMarkdown(th, cellText, context);
+          theadRow.appendChild(th);
+        });
+        const tbody = el('tbody', {});
+        i += 2;
+        while (i < lines.length && lines[i].trim() && lines[i].includes('|') && !fence(lines[i]) && !heading(lines[i]) && !quote(lines[i])) {
+          const rowCells = splitTableRow(lines[i]);
+          if (!rowCells) break;
+          const tr = el('tr', {});
+          for (let colIdx = 0; colIdx < tableStart.headerCells.length; colIdx++) {
+            const align = tableStart.aligns[colIdx];
+            const td = el('td', align ? { 'data-align': align } : {});
+            Markdown.appendMarkdown(td, rowCells[colIdx] ?? '', context);
+            tr.appendChild(td);
+          }
+          tbody.appendChild(tr);
+          i++;
+        }
+        container.appendChild(el('div', { class: 'egd-codex-table-wrap' },
+          el('table', { class: 'egd-codex-table' }, el('thead', {}, theadRow), tbody)));
         continue;
       }
       const first = item(line);
@@ -16522,7 +16647,7 @@
         continue;
       }
       const start = i++;
-      while (i < lines.length && lines[i].trim() && !heading(lines[i]) && !item(lines[i]) && !fence(lines[i])) i++;
+      while (i < lines.length && lines[i].trim() && !heading(lines[i]) && !item(lines[i]) && !fence(lines[i]) && !hrule(lines[i]) && !quote(lines[i]) && !startsTableAt(i)) i++;
       append('p', lines.slice(start, i).join('\n'));
     }
   }
@@ -29713,8 +29838,24 @@
               ? el('div', { class: 'egd-codex-auth-code-row' },
                   el('code', { class: 'egd-codex-auth-code' }, codex.authStatus.userCode),
                   el('button', {
+                    type: 'button',
                     class: 'egd-codex-chip',
-                    onclick: () => copyPlainText(codex.authStatus.userCode),
+                    data: { testid: 'chat-auth-code-copy' },
+                    onclick: (ev) => {
+                      const btn = ev.currentTarget;
+                      const ok = copyPlainText(codex.authStatus.userCode);
+                      if (btn) {
+                        btn.textContent = ok ? '복사했습니다' : '복사 실패';
+                        btn.dataset.copied = ok ? 'true' : 'error';
+                        window.setTimeout(() => {
+                          if (!btn.isConnected) return;
+                          btn.textContent = '코드 복사';
+                          delete btn.dataset.copied;
+                        }, 1800);
+                      }
+                      if (ok && typeof boardDoneNotice === 'function') boardDoneNotice('인증 코드를 복사했습니다.');
+                      else if (!ok && typeof boardNotice === 'function') boardNotice('인증 코드를 복사하지 못했습니다.');
+                    },
                   }, '코드 복사'),
                 )
               : null,
@@ -29818,6 +29959,99 @@
       const renderThreadMenu = (thread) => {
         const activeProfile = codexThreadAgentProfile(thread);
         const lockedLead = thread.type === 'group' && !!(thread.conversationId || thread.retainedNativeBinding);
+        const menuMode = codex.threadMenu?.threadId === thread.id ? codex.threadMenu?.mode || null : null;
+        const onlyThread = (codex.threads || []).length <= 1;
+        const menuPositionStyle = {
+          left: `${Math.round(codex.threadMenu?.left ?? 12)}px`,
+          top: `${Math.round(codex.threadMenu?.top ?? 12)}px`,
+        };
+        if (menuMode === 'rename') {
+          const draftValue = typeof codex.threadMenu?.draftTitle === 'string' ? codex.threadMenu.draftTitle : (thread.title || '');
+          const submitRename = () => {
+            const value = (renameInput.value || '').trim();
+            if (!value) { renameInput.focus(); return; }
+            codexBridge.renameThread(thread.id, { title: value });
+          };
+          const cancelRename = () => {
+            if (typeof codexBridge.setThreadMenuMode === 'function') codexBridge.setThreadMenuMode(null);
+            else codexBridge.closeThreadMenu();
+          };
+          const renameInput = el('input', {
+            type: 'text',
+            class: 'egd-codex-thread-menu-input',
+            value: draftValue,
+            maxlength: '80',
+            'aria-label': '대화방 이름',
+            placeholder: '대화방 이름',
+            data: { testid: 'chat-thread-rename-input' },
+            oninput: (ev) => {
+              if (state.codex.threadMenu) state.codex.threadMenu.draftTitle = ev.currentTarget.value;
+            },
+            onkeydown: (ev) => {
+              if (ev.isComposing || ev.keyCode === 229) return;
+              if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); submitRename(); }
+              else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancelRename(); }
+            },
+          });
+          window.setTimeout(() => { if (renameInput.isConnected) { renameInput.focus(); renameInput.select?.(); } }, 0);
+          return el('div', {
+            class: 'egd-codex-thread-menu egd-codex-thread-menu-inline-form',
+            role: 'group',
+            'aria-label': '대화방 이름 변경',
+            data: { testid: 'chat-thread-rename-form' },
+            style: menuPositionStyle,
+            onclick: (ev) => ev.stopPropagation(),
+          },
+          el('div', { class: 'egd-codex-thread-menu-label' }, '대화방 이름 변경'),
+          renameInput,
+          el('div', { class: 'egd-codex-thread-menu-actions' },
+            el('button', {
+              type: 'button',
+              class: 'egd-codex-thread-menu-item egd-codex-thread-menu-item-active',
+              data: { testid: 'chat-thread-rename-save' },
+              onclick: submitRename,
+            }, '저장'),
+            el('button', {
+              type: 'button',
+              class: 'egd-codex-thread-menu-item',
+              data: { testid: 'chat-thread-rename-cancel' },
+              onclick: cancelRename,
+            }, '취소'),
+          ));
+        }
+        if (menuMode === 'delete') {
+          const cancelDelete = () => {
+            if (typeof codexBridge.setThreadMenuMode === 'function') codexBridge.setThreadMenuMode(null);
+            else codexBridge.closeThreadMenu();
+          };
+          const confirmBtn = el('button', {
+            type: 'button',
+            class: 'egd-codex-thread-menu-item egd-codex-thread-menu-item-danger',
+            data: { testid: 'chat-thread-delete-go' },
+            onclick: () => codexBridge.deleteThread(thread.id, { confirmed: true }),
+          }, '삭제 실행');
+          const cancelBtn = el('button', {
+            type: 'button',
+            class: 'egd-codex-thread-menu-item',
+            data: { testid: 'chat-thread-delete-cancel' },
+            onclick: cancelDelete,
+          }, '취소');
+          window.setTimeout(() => { if (cancelBtn.isConnected) cancelBtn.focus(); }, 0);
+          return el('div', {
+            class: 'egd-codex-thread-menu egd-codex-thread-menu-inline-form',
+            role: 'group',
+            'aria-label': '대화방 삭제 확인',
+            data: { testid: 'chat-thread-delete-confirm' },
+            style: menuPositionStyle,
+            onclick: (ev) => ev.stopPropagation(),
+            onkeydown: (ev) => {
+              if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); cancelDelete(); }
+            },
+          },
+          el('div', { class: 'egd-codex-thread-menu-label' }, '대화방 삭제'),
+          el('div', { class: 'egd-codex-thread-menu-note', role: 'note' }, `'${thread.title}' 대화방을 삭제합니다. 되돌릴 수 없습니다.`),
+          el('div', { class: 'egd-codex-thread-menu-actions' }, confirmBtn, cancelBtn));
+        }
         const menuChildren = [
           el('button', {
             class: `egd-codex-thread-menu-item${thread.pinned ? ' egd-codex-thread-menu-item-active' : ''}`,
@@ -29825,7 +30059,10 @@
           }, thread.pinned ? '대화방 고정 해제' : '대화방 고정'),
           el('button', {
             class: 'egd-codex-thread-menu-item',
-            onclick: () => codexBridge.renameThread(thread.id),
+            data: { testid: 'chat-thread-rename-open' },
+            onclick: () => (typeof codexBridge.setThreadMenuMode === 'function'
+              ? codexBridge.setThreadMenuMode('rename', thread.title)
+              : codexBridge.renameThread(thread.id)),
           }, '대화방 이름 변경'),
           el('div', { class: 'egd-codex-thread-menu-label' }, 'Agent'),
           ...(lockedLead ? [el('div', { class: 'egd-codex-thread-menu-note' }, '다른 Agent는 @로 부르세요. 대표 Agent를 바꾸려면 새 보드 대화에서 시작하세요.')] : [el('button', {
@@ -29851,8 +30088,14 @@
           ...renderForkMenuItems(thread, null, '대화 분기', '지금까지의 대화를 새 대화방으로 이어 갑니다.'),
           el('button', {
             class: 'egd-codex-thread-menu-item egd-codex-thread-menu-item-danger',
-            onclick: () => codexBridge.deleteThread(thread.id),
+            disabled: onlyThread ? 'true' : null,
+            'aria-disabled': onlyThread ? 'true' : null,
+            data: { testid: 'chat-thread-delete-open' },
+            onclick: () => (typeof codexBridge.setThreadMenuMode === 'function'
+              ? codexBridge.setThreadMenuMode('delete')
+              : codexBridge.deleteThread(thread.id)),
           }, '대화방 삭제'),
+          onlyThread ? el('div', { class: 'egd-codex-thread-menu-note', role: 'note' }, '최소 1개의 대화방은 남아 있어야 합니다.') : null,
           el('button', {
             class: 'egd-codex-thread-menu-item',
             onclick: () => codexBridge.closeThreadMenu(),
@@ -29860,10 +30103,7 @@
         ];
         return el('div', {
           class: 'egd-codex-thread-menu',
-          style: {
-            left: `${Math.round(codex.threadMenu?.left ?? 12)}px`,
-            top: `${Math.round(codex.threadMenu?.top ?? 12)}px`,
-          },
+          style: menuPositionStyle,
           onclick: (ev) => ev.stopPropagation(),
         }, thread.type === 'dm' ? chatHeadUsageRing(ChatState.chatThreadReadiness(thread, codex), codex, 'routine') : null,
         ...menuChildren);
@@ -35715,6 +35955,15 @@
         state.codex.threadMenu = null;
         emit();
       },
+      setThreadMenuMode(mode = null, draftTitle = null) {
+        if (!state.codex.threadMenu) return;
+        state.codex.threadMenu = {
+          ...state.codex.threadMenu,
+          mode: mode || null,
+          ...(typeof draftTitle === 'string' ? { draftTitle } : {}),
+        };
+        emit();
+      },
       toggleMemberMenu(threadId, memberName, anchorEl = null) {
         if (!threadId || !memberName) return;
         const alreadyOpen = state.codex.memberMenu
@@ -36155,7 +36404,9 @@
         if (!threadId) return;
         const thread = getCodexThreadById(state.codex, threadId);
         if (!thread) return;
-        const nextTitle = (window.prompt('대화방 이름 변경', thread.title) || '').trim();
+        const providedTitle = arguments[1] && typeof arguments[1] === 'object' && typeof arguments[1].title === 'string'
+          ? arguments[1].title : null;
+        const nextTitle = (providedTitle !== null ? providedTitle : (window.prompt('대화방 이름 변경', thread.title) || '')).trim();
         if (!nextTitle || nextTitle === thread.title) {
           state.codex.threadMenu = null;
           emit();
@@ -36182,13 +36433,15 @@
           };
         });
         state.codex.threadMenu = null;
+        if (typeof boardDoneNotice === 'function') boardDoneNotice('대화방 이름을 변경했습니다.');
         emit();
       },
       deleteThread(threadId) {
         if (!threadId) return;
         const thread = getCodexThreadById(state.codex, threadId);
         if (!thread) return;
-        const shouldDelete = window.confirm(`'${thread.title}' 대화방을 완전히 삭제할까요?`);
+        const confirmed = arguments[1]?.confirmed === true;
+        const shouldDelete = confirmed || window.confirm(`'${thread.title}' 대화방을 완전히 삭제할까요?`);
         if (!shouldDelete) {
           state.codex.threadMenu = null;
           emit();
@@ -36219,6 +36472,7 @@
         const active = getActiveCodexThread(state.codex);
         state.codex.conversationId = active?.conversationId || null;
         state.codex.draft = getCodexThreadDraft(state.codex, active?.id || null);
+        if (typeof boardDoneNotice === 'function') boardDoneNotice('대화방을 삭제했습니다.');
         emit();
       },
       openFreshRoomAfterAccountHold(threadId) {
@@ -37779,12 +38033,15 @@
     const isBrowserCard = card.classList.contains('egd-browser-card');
     const focusView = state.cardFocusIntent === card.id || (!!state.surface.initialBrowserFocus && isBrowserCard);
     state.cardFocusIntent = null;
+    const previousActiveElement = typeof Element !== 'undefined' && document.activeElement instanceof Element
+      ? document.activeElement : null;
     state.cardFullscreen = {
       cardId: card.id,
       rect: getCardRect(card),
       previousCamera: { pan: { ...state.pan }, zoom: state.zoom },
       previousHudHidden,
       previousMinimapOpen,
+      previousActiveElement,
       zIndex: ++cardZ,
       mode: focusView ? 'focus' : 'maximized',
       hudMode: 'hidden',
@@ -37842,6 +38099,18 @@
       state.setCanvasViewportTarget?.(fullscreen.previousCamera, { immediate: true });
     }
     if (fullscreenCard?.isConnected) setActiveEntity(fullscreenCard);
+    if (!options.skipFocusRestore && options.restoreRect !== false) {
+      const prevEl = fullscreen.previousActiveElement;
+      if (prevEl?.isConnected && !prevEl.hidden && typeof prevEl.focus === 'function') {
+        try { prevEl.focus({ preventScroll: true }); } catch {}
+      } else if (fullscreenCard?.isConnected) {
+        const active = document.activeElement;
+        if (!active || active === document.body || active === document.documentElement) {
+          const fallbackTarget = fullscreenCard.querySelector?.('.egd-card-fullscreen-btn, .egd-browser-more-btn, button') || fullscreenCard;
+          try { fallbackTarget?.focus?.({ preventScroll: true }); } catch {}
+        }
+      }
+    }
     syncViewportAgendaRail();
     if (initialBrowserFocus) scheduleDeskSessionSave();
     if (typeof deskRevealAfterExit === 'function') deskRevealAfterExit(fullscreenCard, initialBrowserFocus, options); // EGDESK_DESK_REVEAL_TRANSITION (default off)
@@ -43305,7 +43574,8 @@
       targetUserContextId: target.userContextId, url, formState: 'unknown' });
     if (plan.action === 'unchanged') return card;
     if (plan.action === 'blocked') { boardNotice(plan.message || '이 브라우저의 분리 환경을 바꿀 수 없습니다.'); return null; }
-    if (plan.action === 'confirm' && !window.confirm(plan.message)) return null;
+    const confirmed = arguments[2]?.confirmed === true;
+    if (plan.action === 'confirm' && !confirmed && !window.confirm(plan.message)) return null;
     let identity = null;
     try {
       if (target.userContextId !== 0) identity = browserIdentityForContext(target.userContextId, target.label, { register: true });
@@ -43372,12 +43642,63 @@
       panel.remove();
       if (restoreFocus && anchor?.isConnected) anchor.focus();
     };
-    const row = (label, attrs, action) => el('button', { type: 'button', class: 'egd-browser-menu-item', ...attrs,
+    let confirmingItem = null;
+    const renderMainList = (focusUserContextId = null) => {
+      confirmingItem = null;
+      const nodes = [el('div', { class: 'egd-browser-account-note', role: 'presentation' }, model.note), ...items, remember].filter(Boolean);
+      panel.replaceChildren(...nodes);
+      const targetBtn = focusUserContextId != null
+        ? items.find(node => node.dataset?.userContextId === String(focusUserContextId))
+        : (items.find(node => node.getAttribute('aria-checked') === 'true') || items[0]);
+      targetBtn?.focus();
+    };
+    const renderConfirm = (item, message) => {
+      confirmingItem = item;
+      const goBtn = el('button', {
+        type: 'button',
+        class: 'egd-browser-menu-item egd-browser-account-confirm-go',
+        data: { testid: 'browser-account-confirm-go' },
+        onmousedown: ev => { if (ev.button === 0) { ev.preventDefault(); ev.currentTarget.focus(); } },
+        onclick: ev => { ev.stopPropagation(); close(); switchBrowserCardAccount(card, item, { confirmed: true }); },
+      }, '분리 환경 바꾸기');
+      const cancelBtn = el('button', {
+        type: 'button',
+        class: 'egd-browser-menu-item',
+        data: { testid: 'browser-account-confirm-cancel' },
+        onmousedown: ev => { if (ev.button === 0) { ev.preventDefault(); ev.currentTarget.focus(); } },
+        onclick: ev => { ev.stopPropagation(); renderMainList(item.userContextId); },
+      }, '취소');
+      panel.replaceChildren(el('div', {
+        class: 'egd-browser-account-confirm',
+        role: 'group',
+        'aria-label': '분리 환경 전환 확인',
+        data: { testid: 'browser-account-confirm' },
+      },
+      el('div', { class: 'egd-browser-account-note', role: 'note' }, message),
+      goBtn,
+      cancelBtn));
+      cancelBtn.focus();
+    };
+    const row = (label, attrs, action, { keepOpen = false } = {}) => el('button', { type: 'button', class: 'egd-browser-menu-item', ...attrs,
       onmousedown: ev => { if (ev.button === 0) { ev.preventDefault(); ev.currentTarget.focus(); } },
-      onclick: ev => { ev.stopPropagation(); close(); action(); } }, label);
+      onclick: ev => { ev.stopPropagation(); if (!keepOpen) close(); action(); } }, label);
     const items = model.items.map(item => row(item.remembered ? `${item.label} · 이 사이트 기본` : item.label,
       { role: 'menuitemradio', 'aria-checked': String(item.checked), data: { testid: 'browser-account-option', userContextId: String(item.userContextId) } },
-      () => switchBrowserCardAccount(card, item)));
+      () => {
+        if (card?.dataset?.codexRole !== 'auth') {
+          try {
+            const plan = browserAccountContextModule().planAccountSwitch({
+              currentUserContextId: browserCardUserContextId(card),
+              targetUserContextId: item.userContextId,
+              url: card._browserState?.uri || '',
+              formState: 'unknown',
+            });
+            if (plan?.action === 'confirm') { renderConfirm(item, plan.message); return; }
+          } catch {}
+        }
+        close();
+        switchBrowserCardAccount(card, item);
+      }, { keepOpen: true }));
     const remember = model.remember ? row(model.remember.label,
       { role: 'menuitemcheckbox', 'aria-checked': String(model.remember.checked), class: 'egd-browser-menu-item egd-browser-account-remember',
         title: '끄면 이 사이트는 기본 환경으로 열리고, 카드에서 계정을 직접 고릅니다.', data: { testid: 'browser-account-remember' } },
@@ -43393,7 +43714,13 @@
     panel.addEventListener('keydown', ev => {
       const enabled = Array.from(panel.querySelectorAll('button'));
       const at = enabled.indexOf(document.activeElement);
-      if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); close({ restoreFocus: true }); return; }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (confirmingItem) renderMainList(confirmingItem.userContextId);
+        else close({ restoreFocus: true });
+        return;
+      }
       const nextIndex = ev.key === 'ArrowDown' ? (at + 1) % enabled.length : ev.key === 'ArrowUp' ? (at - 1 + enabled.length) % enabled.length : -1;
       if (nextIndex < 0) return;
       ev.preventDefault();
@@ -45899,7 +46226,12 @@
         { testid: 'browser-grant-revoke' }) : null;
       const items = [
         item('복제', '현재 URL을 새 브라우저 카드로 열기', safeDuplicateBrowser),
-        item('URL 복사', browserState.uri, () => copyTextToClipboard(browserState.uri)),
+        item('URL 복사', browserState.uri, () => {
+          const ok = copyTextToClipboard(browserState.uri);
+          if (ok && typeof boardDoneNotice === 'function') boardDoneNotice('URL을 복사했습니다.');
+          else if (!ok && typeof boardNotice === 'function') boardNotice('URL을 복사하지 못했습니다.');
+          return ok;
+        }),
         item('대화에 읽기 첨부', '현재 브라우저의 읽기 자료만 다음 대화에 선택합니다. 기존 조작 허용이 있으면 읽기 전용으로 바뀝니다.',
           () => { endAgentHold(); return selectBrowserForChat('observe'); }),
         interactItem,

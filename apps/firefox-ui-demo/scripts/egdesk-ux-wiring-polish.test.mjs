@@ -1,0 +1,665 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import * as CodeEditor from '../overlay/resources/EGDeskCodeEditor.sys.mjs';
+import * as Markdown from '../overlay/resources/EGDeskMarkdown.sys.mjs';
+import * as OntologyMapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
+import * as AccountContext from '../overlay/resources/EGDeskBrowserAccountContext.sys.mjs';
+import * as Identity from '../overlay/resources/EGDeskBrowserIdentity.sys.mjs';
+import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
+
+const surfaceSource = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+const ONTO_SEED = JSON.parse(readFileSync(new URL('../overlay/resources/ontology/graph.json', import.meta.url), 'utf8'));
+
+function extractSection(start, end) {
+  const a = surfaceSource.indexOf(start);
+  const b = surfaceSource.indexOf(end, a);
+  assert.ok(a >= 0 && b > a, `missing section: ${start}`);
+  return surfaceSource.slice(a, b);
+}
+
+function miniDOM() {
+  const doc = {
+    activeElement: null,
+    body: null,
+    documentElement: null,
+    createElement: tag => new Node(tag),
+    createTextNode: value => new Node('#text', value),
+    querySelector: sel => doc.documentElement.querySelector(sel),
+    querySelectorAll: sel => doc.documentElement.querySelectorAll(sel),
+    getElementById: id => doc.documentElement.querySelector(`#${id}`),
+  };
+  class ClassList {
+    constructor(node) { this.node = node; this.set = new Set(); }
+    add(...names) { for (const n of names) if (n) this.set.add(n); this.sync(); }
+    remove(...names) { for (const n of names) this.set.delete(n); this.sync(); }
+    toggle(n, force) {
+      const next = force === undefined ? !this.set.has(n) : !!force;
+      if (next) this.set.add(n); else this.set.delete(n);
+      this.sync();
+      return next;
+    }
+    contains(n) { return this.set.has(n); }
+    sync() { this.node.attributes.class = [...this.set].join(' '); }
+  }
+  class Node {
+    constructor(tag, value = '') {
+      this.tagName = tag.toUpperCase();
+      this.localName = tag.toLowerCase();
+      this.tag = tag;
+      this.value = value;
+      this.ownerDocument = doc;
+      this.parentNode = null;
+      this.children = [];
+      this.attributes = {};
+      this.dataset = {};
+      this.style = {};
+      this.listeners = {};
+      this.classList = new ClassList(this);
+      this.hidden = false;
+      this.disabled = false;
+      this.focused = 0;
+      this.scrollTop = 0;
+      this.scrollLeft = 0;
+      this.selectionStart = 0;
+      this.selectionEnd = 0;
+    }
+    get isConnected() { return this === doc.documentElement || this === doc.body || !!this.parentNode?.isConnected; }
+    set className(val) {
+      this.classList.set = new Set(String(val || '').split(/\s+/).filter(Boolean));
+      this.classList.sync();
+    }
+    get className() { return this.attributes.class || ''; }
+    set textContent(val) {
+      this.children = [];
+      this.value = String(val ?? '');
+    }
+    get textContent() { return (this.value || '') + this.children.map(c => c.textContent).join(''); }
+    appendChild(child) {
+      if (!child) return child;
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    append(...nodes) { for (const n of nodes) if (n) this.appendChild(n); }
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      for (const n of nodes) if (n) this.appendChild(n);
+    }
+    remove() {
+      if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(c => c !== this);
+      this.parentNode = null;
+    }
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+      if (name === 'class') this.className = value;
+      if (name === 'data-testid') this.dataset.testid = String(value);
+      if (name === 'disabled') this.disabled = true;
+    }
+    getAttribute(name) { return this.attributes[name] ?? null; }
+    hasAttribute(name) { return name in this.attributes; }
+    getBoundingClientRect() { return { width: 960, height: 640, left: 0, top: 0, right: 960, bottom: 640 }; }
+    removeAttribute(name) { delete this.attributes[name]; if (name === 'disabled') this.disabled = false; }
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+    removeEventListener(type, fn) { if (this.listeners[type]) this.listeners[type] = this.listeners[type].filter(cb => cb !== fn); }
+    focus() { this.focused += 1; doc.activeElement = this; }
+    select() {}
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+    contains(target) {
+      for (let cur = target; cur; cur = cur.parentNode) if (cur === this) return true;
+      return false;
+    }
+    matches(sel) {
+      if (sel.startsWith('#')) return this.id === sel.slice(1) || this.attributes.id === sel.slice(1);
+      if (sel.startsWith('.')) return this.classList.contains(sel.slice(1));
+      if (sel.startsWith('[data-testid="')) {
+        const m = sel.match(/^\[data-testid="([^"]+)"\]$/);
+        return m ? (this.dataset.testid === m[1] || this.attributes['data-testid'] === m[1]) : false;
+      }
+      return this.localName === sel.toLowerCase();
+    }
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentNode) if (cur.matches(sel)) return cur;
+      return null;
+    }
+    querySelectorAll(sel) {
+      const parts = sel.split(',').map(s => s.trim()).filter(Boolean);
+      const out = [];
+      const walk = node => {
+        for (const child of node.children) {
+          if (parts.some(p => child.matches(p))) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    all(tag) { return this.children.flatMap(c => [...(c.localName === tag.toLowerCase() ? [c] : []), ...c.all(tag)]); }
+    byTestId(id) { return this.querySelectorAll(`[data-testid="${id}"]`); }
+    dispatch(type, extra = {}) {
+      const ev = {
+        type, target: this, currentTarget: this, defaultPrevented: false, stopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.stopped = true; },
+        ...extra,
+      };
+      for (let cur = this; cur; cur = cur.parentNode) {
+        ev.currentTarget = cur;
+        for (const fn of cur.listeners[type] || []) fn(ev);
+        if (ev.stopped) break;
+      }
+      return ev;
+    }
+  }
+  doc.documentElement = doc.createElement('html');
+  doc.body = doc.createElement('body');
+  doc.documentElement.appendChild(doc.body);
+  const el = (tag, attrs = {}, ...children) => {
+    const node = doc.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'data' && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) {
+          if (dv === null || dv === undefined) continue;
+          node.dataset[dk] = String(dv);
+          const kebab = dk.replace(/[A-Z]/g, ch => '-' + ch.toLowerCase());
+          node.setAttribute(`data-${kebab}`, String(dv));
+        }
+      } else if (k === 'style' && typeof v === 'object') {
+        Object.assign(node.style, v);
+      } else if (k.startsWith('on') && typeof v === 'function') {
+        node.addEventListener(k.slice(2), v);
+      } else if (k === 'id') {
+        node.id = String(v);
+        node.setAttribute('id', String(v));
+      } else if (k === 'value') {
+        node.value = String(v);
+      } else if (k === 'disabled') {
+        node.disabled = Boolean(v);
+        if (v) node.setAttribute('disabled', '');
+      } else {
+        node.setAttribute(k, String(v));
+      }
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      node.appendChild(typeof child === 'string' ? doc.createTextNode(child) : child);
+    }
+    return node;
+  };
+  return { doc, el };
+}
+
+test('CodeMirror theme uses readable translucent selection and drops light-only defaultHighlightStyle fallback', async () => {
+  const selRule = CodeEditor.EGDESK_CODE_EDITOR_THEME['.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, ::selection'];
+  assert.equal(selRule.backgroundColor, 'var(--egd-card-active-ring)');
+  assert.notEqual(selRule.backgroundColor, 'var(--egd-card-selection)');
+  const searchSel = CodeEditor.EGDESK_CODE_EDITOR_THEME['.cm-searchMatch.cm-searchMatch-selected'];
+  assert.equal(searchSel.backgroundColor, 'var(--egd-card-active-ring)');
+  assert.equal(searchSel.outline, '2px solid var(--egd-primary)');
+
+  const tags = new Proxy({}, {
+    get: (_, name) => (name === 'function' || name === 'definition' || name === 'special' || name === 'local')
+      ? inner => ({ tag: `${name}(${inner.tag})` }) : { tag: name },
+  });
+  const spec = CodeEditor.egdeskHighlightSpec(tags);
+  assert.ok(spec.length >= 15, 'expanded highlight rules cover common syntax tags');
+  const invalidRule = spec.find(r => r.tag.some(t => t.tag === 'invalid'));
+  assert.equal(invalidRule?.color, 'var(--egd-danger-ink)', 'invalid uses dark-safe danger ink');
+  const varRule = spec.find(r => r.tag.some(t => t.tag === 'variableName'));
+  assert.equal(varRule?.color, 'var(--egd-on-surface)');
+  for (const rule of spec) {
+    if (rule.color) assert.match(rule.color, /^var\(--egd-[a-z0-9-]+\)$/);
+  }
+  // Source verification: defaultHighlightStyle is not attached as a light-color fallback
+  const editorSrc = readFileSync(new URL('../overlay/resources/EGDeskCodeEditor.sys.mjs', import.meta.url), 'utf8');
+  assert.equal(editorSrc.includes('defaultHighlightStyle'), false, 'no light-only defaultHighlightStyle fallback');
+});
+
+test('Chat Markdown renders tables, blockquotes, hr, complex fences, and one-click code copy for DM and Board Thread answers', () => {
+  const { doc, el } = miniDOM();
+  const copied = [];
+  const blockSrc = extractSection('  function appendRichText(', '  function formatMessageTime(');
+  const { appendRichText } = runInNewContext(`${blockSrc}\nglobalThis.out = { appendRichText, appendChatAnswerBlocks };`, {
+    el,
+    Markdown,
+    ChatState: { nativeBindingHeld: () => false },
+    codexRuns: () => [],
+    getCodexThreadById: () => null,
+    state: { codex: {} },
+    openCodexResultLink: () => false,
+    openUrlInBrowserCard: () => {},
+    copyTextToClipboard: value => { copied.push(value); return true; },
+  });
+
+  const md = [
+    '### 요약',
+    '',
+    '> 중요한 안내문',
+    '> **굵은 인용**',
+    '',
+    '---',
+    '',
+    '| 항목 | 상태 | 비고 |',
+    '| :--- | :---: | ---: |',
+    '| 빌드 | **통과** | `0 fail` |',
+    '| 보안 | <script>alert(1)</script> | 확인 |',
+    '',
+    '```ts title="demo.ts"',
+    'const x: number = 42;',
+    '```',
+  ].join('\n');
+
+  // Board Thread (group) + streaming still uses rich block renderer
+  const root = doc.createElement('div');
+  appendRichText(root, md, { role: 'assistant', status: 'streaming' }, { id: 't1', type: 'group' });
+
+  assert.equal(root.all('h6').length, 1);
+  assert.equal(root.all('blockquote').length, 1);
+  assert.equal(root.all('hr').length, 1);
+  assert.equal(root.all('table').length, 1);
+  assert.equal(root.all('th').length, 3);
+  assert.equal(root.all('td').length, 6);
+  assert.equal(root.all('th')[1].getAttribute('data-align'), 'center');
+  assert.equal(root.all('td')[2].getAttribute('data-align'), 'right');
+  assert.equal(root.all('script').length, 0, 'raw HTML inside table stays text');
+
+  const wrap = root.querySelector('.egd-codex-code-wrap');
+  assert.ok(wrap, 'code block is wrapped');
+  assert.equal(wrap.querySelector('.egd-codex-code-lang')?.textContent, 'ts title="demo.ts"');
+  assert.equal(root.all('pre')[0].textContent, 'const x: number = 42;');
+  const copyBtn = wrap.querySelector('[data-testid="chat-code-copy"]');
+  assert.ok(copyBtn);
+  assert.equal(copyBtn.textContent, '복사');
+  copyBtn.dispatch('click');
+  assert.deepEqual(copied, ['const x: number = 42;']);
+  assert.equal(copyBtn.textContent, '복사했습니다');
+  assert.equal(copyBtn.getAttribute('data-copied'), 'true');
+});
+
+test('Chat thread menu inline rename and delete avoid window.prompt and window.confirm', () => {
+  const { doc, el } = miniDOM();
+  let promptCalls = 0;
+  let confirmCalls = 0;
+  const notices = [];
+  const state = {
+    codex: {
+      threads: [
+        { id: 't1', type: 'dm', title: 'Codex 1', participants: ['나', 'Codex 1'], participantRoles: { 'Codex 1': 'member' }, messages: [] },
+        { id: 't2', type: 'dm', title: 'Codex 2', participants: ['나', 'Codex 2'], participantRoles: { 'Codex 2': 'member' }, messages: [] },
+      ],
+      activeThreadId: 't1',
+      threadMenu: { threadId: 't1', left: 10, top: 10 },
+      memberMenu: null,
+      messageThreadMap: {},
+      threadDrafts: {},
+      conversationId: null,
+      draft: '',
+    },
+  };
+  const renameSrc = extractSection('      renameThread(threadId) {', '      openFreshRoomAfterAccountHold(threadId) {');
+  const menuModeSrc = extractSection('      setThreadMenuMode(mode = null, draftTitle = null) {', '      toggleMemberMenu(');
+  const renderMenuSrc = extractSection('      const renderThreadMenu = (thread) => {', '      // The room\'s AI engine (SUB-07):');
+
+  const bridge = runInNewContext(`({
+    ${menuModeSrc}
+    ${renameSrc}
+    closeThreadMenu() { state.codex.threadMenu = null; emit(); },
+    toggleThreadPin() {},
+    setThreadAgentProfile() {},
+  })`, {
+    state,
+    SELF_MEMBER: '나',
+    getCodexThreadById: (codex, id) => codex.threads.find(t => t.id === id) || null,
+    getActiveCodexThread: codex => codex.threads.find(t => t.id === codex.activeThreadId) || null,
+    getCodexThreadDraft: () => '',
+    updateThreadById: (id, fn) => { state.codex.threads = state.codex.threads.map(t => t.id === id ? fn(t) : t); },
+    buildThreadSubtitle: () => '',
+    ForgetQueue: () => ({ enqueue() {} }),
+    ChatState: { clientThreadBinding: t => t.id },
+    boardDoneNotice: msg => notices.push(msg),
+    window: {
+      prompt: () => { promptCalls += 1; return 'should-not-run'; },
+      confirm: () => { confirmCalls += 1; return false; },
+    },
+    update() {},
+    emit() {},
+  });
+
+  const renderThreadMenu = runInNewContext(`${renderMenuSrc}\nrenderThreadMenu;`, {
+    el,
+    codex: state.codex,
+    state,
+    codexBridge: bridge,
+    codexThreadAgentProfile: () => ({ id: 'default', name: 'Codex', server: false }),
+    codexAgentProfileChoices: () => [],
+    codexProfileAvatar: () => null,
+    spawnSettingsCard: () => {},
+    renderForkMenuItems: () => [],
+    chatHeadUsageRing: () => null,
+    ChatState: { chatThreadReadiness: () => ({}) },
+    window: { setTimeout: fn => fn() },
+  });
+
+  // 1. Open inline rename form -> save -> zero window.prompt
+  const menu1 = renderThreadMenu(state.codex.threads[0]);
+  menu1.byTestId('chat-thread-rename-open')[0].dispatch('click');
+  assert.equal(state.codex.threadMenu.mode, 'rename');
+  const renameForm = renderThreadMenu(state.codex.threads[0]);
+  const input = renameForm.byTestId('chat-thread-rename-input')[0];
+  assert.equal(input.value, 'Codex 1');
+  input.value = '리서치 방';
+  renameForm.byTestId('chat-thread-rename-save')[0].dispatch('click');
+  assert.equal(promptCalls, 0, 'window.prompt never called');
+  assert.equal(state.codex.threads[0].title, '리서치 방');
+  assert.ok(notices.includes('대화방 이름을 변경했습니다.'));
+
+  // 2. Open inline delete confirm -> Escape cancels -> confirm deletes without window.confirm
+  state.codex.threadMenu = { threadId: 't1', left: 10, top: 10 };
+  const menu2 = renderThreadMenu(state.codex.threads[0]);
+  menu2.byTestId('chat-thread-delete-open')[0].dispatch('click');
+  assert.equal(state.codex.threadMenu.mode, 'delete');
+  const confirmForm = renderThreadMenu(state.codex.threads[0]);
+  confirmForm.dispatch('keydown', { key: 'Escape' });
+  assert.equal(state.codex.threadMenu.mode, null, 'Escape returns to main menu');
+
+  state.codex.threadMenu.mode = 'delete';
+  const confirmForm2 = renderThreadMenu(state.codex.threads[0]);
+  confirmForm2.byTestId('chat-thread-delete-go')[0].dispatch('click');
+  assert.equal(confirmCalls, 0, 'window.confirm never called');
+  assert.equal(state.codex.threads.length, 1);
+  assert.equal(state.codex.threads[0].id, 't2');
+  assert.ok(notices.includes('대화방을 삭제했습니다.'));
+
+  // 3. Last remaining thread disables delete button cleanly
+  state.codex.threadMenu = { threadId: 't2', left: 10, top: 10 };
+  const lastMenu = renderThreadMenu(state.codex.threads[0]);
+  assert.equal(lastMenu.byTestId('chat-thread-delete-open')[0].disabled, true);
+});
+
+test('Browser account menu uses inline confirm instead of window.confirm and restores list on Escape', () => {
+  const { doc, el } = miniDOM();
+  let confirmCalls = 0;
+  const switched = [];
+  const brw02 = extractSection('  // BRW-02: per-card account context and the remembered', '  function browserCookieImportSourceAllowed(');
+  const KEY7 = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const SCOPE = '11111111-2222-4333-8444-555555555555';
+  const identityService = {
+    getPublicIdentities: () => [{ userContextId: 7, public: true, name: '업무' }],
+    create() {},
+  };
+  const card = {
+    id: 'egd-browser-card-1',
+    style: {},
+    dataset: {},
+    _xulBrowser: {
+      getAttribute: () => null,
+      browsingContext: { originAttributes: { userContextId: 0 }, currentWindowGlobal: { hasBeforeUnload: false, hasUserInteraction: false } },
+    },
+    _browserState: { uri: 'https://mail.example.com/inbox' },
+  };
+  const anchor = el('button', { type: 'button' }, '계정');
+  doc.body.appendChild(anchor);
+  anchor.getBoundingClientRect = () => ({ left: 10, top: 10, right: 80, bottom: 36, width: 70, height: 26 });
+
+  const ctx = {
+    console, Object, Array, Map, Set, JSON, String, Math, Error, Number,
+    document: doc,
+    el,
+    ChromeUtils: {
+      importESModule: uri => uri.endsWith('EGDeskBrowserAccountContext.sys.mjs') ? AccountContext : Identity,
+    },
+    servicesRef: () => ({
+      prefs: { getStringPref: () => '', setStringPref() {}, getBoolPref: () => true },
+      eTLD: { getBaseDomainFromHost: host => host.split('.').slice(-2).join('.') },
+    }),
+    browserIdentityModule: () => ({
+      ...Identity,
+      resolveContextualIdentityService: () => identityService,
+      createBrowserIdentityAdapter: () => Identity.createBrowserIdentityAdapter({ identityService, services: { prefs: { getBoolPref: () => true } } }),
+    }),
+    browserIdentityRegistry: () => ({ version: 1, profileScopeId: SCOPE, entries: { 7: KEY7 } }),
+    browserIdentityUsable: () => true,
+    registerImportedBrowserIdentity: () => ({ version: 1, userContextId: 7, profileScopeId: SCOPE, browserIdentityKey: KEY7, containerName: '업무' }),
+    resolveFloatingMenuPlacement: () => ({ left: 10, top: 40 }),
+    boardNotice() {},
+    window: {
+      confirm: () => { confirmCalls += 1; return false; },
+      setTimeout() {},
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    state: { boards: { projections: {} } },
+    isCardFullscreen: () => false,
+    exitCardFullscreen() {},
+    persistentEntityGeometry: () => ({ x: 0, y: 0, width: 800, height: 600, zIndex: 5 }),
+    spawnBrowserCard: (url, opts) => { switched.push({ url, opts }); return { id: 'egd-browser-card-2', style: {}, dataset: {} }; },
+    remapRestoredBoardMember: () => true,
+    bindViewToBoard() {},
+    syncDeskWindowBoardMetadata() {},
+    revokeBrowserToolGrants() {},
+    closeCanvasCard: () => true,
+    markAgendaDirty() {},
+    setActiveEntity() {},
+  };
+  runInNewContext(`${brw02}\nglobalThis.openBrowserAccountMenu = openBrowserAccountMenu;`, ctx);
+  const panel = ctx.openBrowserAccountMenu(card, anchor);
+  const workOption = panel.byTestId('browser-account-option').find(n => n.dataset.userContextId === '7');
+  assert.ok(workOption);
+  workOption.dispatch('click');
+  assert.equal(confirmCalls, 0, 'window.confirm not called on menu pick');
+  assert.equal(panel.byTestId('browser-account-confirm').length, 1, 'inline confirm rendered');
+  // Escape returns to main list without closing menu
+  panel.dispatch('keydown', { key: 'Escape' });
+  assert.equal(panel.byTestId('browser-account-confirm').length, 0);
+  assert.ok(panel.byTestId('browser-account-option').length >= 2);
+  // Pick again and confirm
+  panel.byTestId('browser-account-option').find(n => n.dataset.userContextId === '7').dispatch('click');
+  panel.byTestId('browser-account-confirm-go')[0].dispatch('click');
+  assert.equal(confirmCalls, 0, 'window.confirm never called on inline confirm');
+  assert.equal(switched.length, 1);
+});
+
+test('Focus View enter/exit captures and restores keyboard focus cleanly', () => {
+  const { doc, el } = miniDOM();
+  const card = el('div', { id: 'card-1', class: 'egd-canvas-card' });
+  const triggerBtn = el('button', { class: 'egd-card-fullscreen-btn' }, '크게 보기');
+  card.appendChild(triggerBtn);
+  doc.body.appendChild(card);
+  triggerBtn.focus();
+
+  const state = {
+    pan: { x: 0, y: 0 },
+    zoom: 1,
+    cardFullscreen: null,
+    cardFocusIntent: null,
+    surface: { initialBrowserFocus: false },
+    setCanvasViewportTarget() {},
+  };
+  const fnSrc = extractSection('  function enterCardFullscreen(card) {', '  function restoreHudAfterCardFullscreen(');
+  const ctx = {
+    document: doc,
+    Element: triggerBtn.constructor,
+    state,
+    cardZ: 10,
+    isCardFullscreen: c => state.cardFullscreen?.cardId === c?.id,
+    getCardRect: () => ({ x: 10, y: 20, width: 600, height: 400 }),
+    applyCardRect() {},
+    setActiveEntity() {},
+    setHudPresentationHidden() {},
+    closeDeskMinimap() {},
+    syncCardFullscreenLayout() {},
+    syncViewportAgendaRail() {},
+    restoreHudAfterCardFullscreen() {},
+    toggleDeskMinimap() {},
+    scheduleDeskSessionSave() {},
+  };
+  runInNewContext(`${fnSrc}\nglobalThis.api = { enterCardFullscreen, exitCardFullscreen };`, ctx);
+  ctx.api.enterCardFullscreen(card);
+  assert.equal(state.cardFullscreen.previousActiveElement, triggerBtn);
+  doc.activeElement = doc.body;
+  const focusBefore = triggerBtn.focused;
+  ctx.api.exitCardFullscreen(card);
+  assert.equal(triggerBtn.focused, focusBefore + 1, 'focus restored to previous active element');
+  assert.equal(doc.activeElement, triggerBtn);
+});
+
+test('Ontology Map V2: selection clear button, Escape deselect with focus restore, empty-search reset, and boot auto-retry', async (t) => {
+  const { doc, el } = miniDOM();
+  const identity = el('div');
+  const body = el('div', { class: 'egd-ontology-body' });
+  const card = el('div', { id: 'egd-ontology-card-1', class: 'egd-ontology-card' }, body);
+  doc.body.appendChild(card);
+  const cleanups = [];
+
+  const graph = {
+    ...structuredClone(ONTO_SEED),
+    mapV2: true,
+    changeLog: [],
+  };
+
+  const PROFILE = 'a'.repeat(64);
+  const TOKEN = 'b'.repeat(64);
+  const okRes = (payload) => ({
+    ok: true,
+    status: 200,
+    json: async () => payload,
+    headers: { get: (n) => (n.toLowerCase() === 'x-egdesk-ontology-profile' ? PROFILE : null) },
+  });
+  let graphAttempts = 0;
+  const origFetch = globalThis.fetch;
+  const origDoc = globalThis.document;
+  globalThis.document = doc;
+  doc.addEventListener = () => {};
+  doc.removeEventListener = () => {};
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    graphAttempts += 1;
+    if (graphAttempts === 1) throw new Error('ECONNREFUSED');
+    return okRes(graph);
+  };
+  t.after(() => {
+    cleanups.forEach(fn => fn());
+    globalThis.fetch = origFetch;
+    globalThis.document = origDoc;
+  });
+
+  const onto = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: '/ontology',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 960, height: 640 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({}),
+    spawnDeskWindowShell: () => ({
+      root: card,
+      slots: { identity, content: body },
+      onResize() {},
+      registerCleanup: fn => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      text: () => ({}),
+      flashMs: () => 60,
+      mapV2Module: () => OntologyMapV2,
+      designOn: () => true,
+    },
+  });
+
+  onto.spawnOntologyMapCard();
+  // First fetch fails transiently (bridge warming up) -> error notice appears, then auto-retry recovers automatically!
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(graphAttempts, 1);
+  assert.ok(body.querySelector('.egd-ontology-error'), 'transient error notice shown initially');
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal(graphAttempts, 2, 'boot auto-retry triggered after transient failure');
+  assert.equal(body.querySelector('.egd-ontology-error'), null, 'error notice cleared after auto-retry succeeded');
+
+  const stage = body.querySelector('.egd-ontology-stage') || body;
+
+  // 1. Select a subject/item -> evidence panel shows clear button -> Escape deselects & restores focus
+  const itemBtn = stage.byTestId('ontology-map-v2-part')[0] || stage.byTestId('ontology-map-v2-snapshot-btn')[0] || stage.byTestId('ontology-map-v2-subject-head')[0];
+  assert.ok(itemBtn);
+  itemBtn.dispatch('click');
+  assert.equal(stage.byTestId('ontology-map-v2-evidence-clear').length, 1);
+  assert.equal(itemBtn.getAttribute('aria-pressed'), 'true');
+  const mapRoot = stage.byTestId('ontology-map-v2')[0];
+  const focusBefore = itemBtn.focused;
+  mapRoot.dispatch('keydown', { key: 'Escape' });
+  assert.equal(stage.byTestId('ontology-map-v2-evidence-clear').length, 0);
+  assert.equal(stage.byTestId('ontology-map-v2-evidence-empty').length, 1);
+  assert.equal(itemBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(itemBtn.focused, focusBefore + 1, 'Escape returns focus to selected item button');
+
+  // 2. Click clear button directly -> also deselects
+  itemBtn.dispatch('click');
+  stage.byTestId('ontology-map-v2-evidence-clear')[0].dispatch('click');
+  assert.equal(stage.byTestId('ontology-map-v2-evidence-empty').length, 1);
+
+  // 3. Search with no match -> shows empty search state with one-click reset button
+  const searchInput = stage.byTestId('ontology-map-v2-search')[0];
+  searchInput.value = '존재하지않는주체';
+  searchInput.dispatch('input', { target: searchInput });
+  assert.equal(stage.byTestId('ontology-map-v2-search-empty').length, 1);
+  const clearSearchBtn = stage.byTestId('ontology-map-v2-search-clear')[0];
+  assert.ok(clearSearchBtn);
+  clearSearchBtn.dispatch('click');
+  assert.equal(stage.byTestId('ontology-map-v2-search-empty').length, 0);
+  assert.ok(stage.byTestId('ontology-map-v2-subject-card').length >= 1);
+});
+
+test('startBoardDraw shows visible armed status banner and cancels cleanly via button or Escape', () => {
+  const { doc, el } = miniDOM();
+  const drawSrc = extractSection('  let boardDrawSession = null;', '  function boardDrawBegins(');
+  const keyListeners = [];
+  const ctx = {
+    document: doc,
+    el,
+    closeAgendaSwitcher() {},
+    window: {
+      addEventListener: (type, fn) => { if (type === 'keydown') keyListeners.push(fn); },
+      removeEventListener: (type, fn) => {
+        if (type === 'keydown') {
+          const idx = keyListeners.indexOf(fn);
+          if (idx >= 0) keyListeners.splice(idx, 1);
+        }
+      },
+    },
+  };
+  runInNewContext(`${drawSrc}\nglobalThis.api = { startBoardDraw, boardDrawEnd };`, ctx);
+  ctx.api.startBoardDraw();
+  assert.equal(doc.documentElement.dataset.egdBoardDraw, 'armed');
+  const banner = doc.getElementById('egd-board-draw-banner');
+  assert.ok(banner, 'visible armed banner mounted');
+  assert.match(banner.textContent, /드래그해 새 보드 영역/);
+  banner.byTestId('board-draw-cancel')[0].dispatch('click');
+  assert.equal(doc.getElementById('egd-board-draw-banner'), null, 'cancel button dismisses banner');
+  assert.equal(doc.documentElement.dataset.egdBoardDraw, undefined);
+
+  // Re-arm and cancel via Escape
+  ctx.api.startBoardDraw();
+  assert.ok(doc.getElementById('egd-board-draw-banner'));
+  let prevented = false;
+  keyListeners[0]?.({ key: 'Escape', isComposing: false, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(doc.getElementById('egd-board-draw-banner'), null, 'Escape dismisses banner');
+});
+
+test('Proximate clipboard feedback and default Board Switcher focus/outside-handler safety', () => {
+  // Verify Browser More menu URL copy notifies user
+  assert.match(surfaceSource, /item\('URL 복사', browserState\.uri, \(\) => \{\s*const ok = copyTextToClipboard\(browserState\.uri\);\s*if \(ok && typeof boardDoneNotice === 'function'\) boardDoneNotice\('URL을 복사했습니다\.'\);/);
+  // Verify Chat auth device code copy gives button + notice feedback
+  assert.match(surfaceSource, /testid: 'chat-auth-code-copy'[\s\S]{0,400}btn\.textContent = ok \? '복사했습니다' : '복사 실패'/);
+  // Verify Board Switcher restores focus when W16/W18 flags are off and guards default outsideHandler
+  const closeSwitcher = extractSection('  function closeAgendaSwitcher(', '  function showAgendaTransitionGuard(');
+  assert.match(closeSwitcher, /if \(restoreFocus && !\(typeof boardSwitcherCalmOn === 'function' && boardSwitcherCalmOn\(\)\)/);
+  const toggleSwitcher = extractSection('  function toggleAgendaSwitcher(', '  function markAgendaDirty(');
+  assert.match(toggleSwitcher, /if \(panel\.isConnected && panel\._outsideHandler === outsideHandler\) window\.addEventListener\('mousedown', outsideHandler, true\);/);
+});

@@ -152,6 +152,74 @@ function plainInline(tokens) {
   return tokens.map(token => token.children ? plainInline(token.children) : token.type === 'link' ? plainInline(inlineMarkdown(token.label, false)) : token.value || '').join('');
 }
 
+function parseFenceLang(info) {
+  const trimmed = String(info || '').trim();
+  if (!trimmed) return { label: '', className: '' };
+  const token = trimmed.split(/\s+/)[0] || '';
+  const safeClass = token.toLowerCase().replace(/[^a-z0-9_+#.-]/g, '');
+  const label = trimmed.length > 32 ? token.slice(0, 32) : trimmed;
+  return { label, className: safeClass ? `language-${safeClass}` : '' };
+}
+
+export function appendCodeBlock(container, body, infoString = '', context = {}) {
+  const doc = container.ownerDocument;
+  const element = (tag, className) => { const node = doc.createElement(tag); if (className) node.setAttribute('class', className); return node; };
+  const cleanBody = String(body || '').replace(/\n$/, '');
+  const { label: langLabel, className: langClass } = parseFenceLang(infoString);
+  const wrap = element('div', 'egd-codex-code-wrap');
+  const head = element('div', 'egd-codex-code-head');
+  if (langLabel) {
+    const langNode = element('span', 'egd-codex-code-lang');
+    langNode.appendChild(doc.createTextNode(langLabel));
+    head.appendChild(langNode);
+  }
+  const copyBtn = element('button', 'egd-codex-code-copy');
+  copyBtn.setAttribute('type', 'button');
+  copyBtn.setAttribute('data-testid', 'chat-code-copy');
+  copyBtn.setAttribute('aria-label', langLabel ? `${langLabel} 코드 복사` : '코드 복사');
+  const copyLabel = doc.createTextNode('복사');
+  copyBtn.appendChild(copyLabel);
+  const setLabel = value => {
+    if ('nodeValue' in copyLabel) copyLabel.nodeValue = value;
+    else copyLabel.value = value;
+  };
+  let resetTimer = null;
+  copyBtn.addEventListener('click', event => {
+    event?.stopPropagation?.();
+    let ok = false;
+    try {
+      if (typeof context?.copyCode === 'function') {
+        ok = context.copyCode(cleanBody) !== false;
+      } else {
+        const writeText = doc?.defaultView?.navigator?.clipboard?.writeText;
+        if (typeof writeText === 'function') { void writeText.call(doc.defaultView.navigator.clipboard, cleanBody); ok = true; }
+      }
+    } catch { ok = false; }
+    setLabel(ok ? '복사했습니다' : '복사 실패');
+    copyBtn.setAttribute('data-copied', ok ? 'true' : 'error');
+    if (resetTimer && typeof globalThis.clearTimeout === 'function') globalThis.clearTimeout(resetTimer);
+    if (typeof globalThis.setTimeout === 'function') {
+      resetTimer = globalThis.setTimeout(() => {
+        resetTimer = null;
+        if (copyBtn.isConnected === false) return;
+        setLabel('복사');
+        if (typeof copyBtn.removeAttribute === 'function') copyBtn.removeAttribute('data-copied');
+        else copyBtn.setAttribute('data-copied', 'false');
+      }, 1800);
+    }
+  });
+  head.appendChild(copyBtn);
+  wrap.appendChild(head);
+  const pre = element('pre', 'egd-codex-code-block');
+  pre.setAttribute('tabindex', '0');
+  const code = element('code', langClass);
+  if (cleanBody) code.appendChild(doc.createTextNode(cleanBody));
+  pre.appendChild(code);
+  wrap.appendChild(pre);
+  container.appendChild(wrap);
+  return wrap;
+}
+
 export function appendMarkdown(container, text, context = {}) {
   text = String(text || '');
   const doc = container.ownerDocument;
@@ -191,13 +259,11 @@ export function appendMarkdown(container, text, context = {}) {
       parent.appendChild(node);
     }
   };
-  const fence = /```([\w+-]*)\n?([\s\S]*?)```/g;
+  const fence = /```([^\n`~]*)\n?([\s\S]*?)```/g;
   let last = 0;
   for (const match of text.matchAll(fence)) {
     render(container, inlineMarkdown(text.slice(last, match.index)));
-    const pre = element('pre', 'egd-codex-code-block');
-    const code = element('code', match[1] ? `language-${match[1]}` : '');
-    literal(code, match[2].replace(/\n$/, ''), false); pre.appendChild(code); container.appendChild(pre);
+    appendCodeBlock(container, match[2], match[1], context);
     last = match.index + match[0].length;
   }
   render(container, inlineMarkdown(text.slice(last)));
