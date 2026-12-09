@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT', 'WAVE2CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT', 'PHASE4CRAFT', 'PHASE5CRAFT', 'PHASE6CRAFT', 'PHASE8CRAFT', 'PHASE9CRAFT', 'PHASE10CRAFT', 'STUDIOCRAFT', 'WAVE2CRAFT', 'WAVE34CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -1494,4 +1494,367 @@ test('5. Wave 2-C Anti-AI-Slop contracts: Chat, Topbar/Settings, Minimap, Left R
   assert.match(w2Bare, /\.egd-vbrief,\s*\n:root\.egd-design-virtual #egd-side-dock \.egd-side-dock-stage\s*\{\s*scrollbar-width:\s*auto;/);
   assert.match(w2Bare, /\.egd-vbrief\[data-scroll-top="true"\]/);
   assert.match(w2Bare, /\.egd-vbrief\[data-scroll-bottom="true"\]/);
+});
+
+test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Controls, Stack Side Space, Entity Frames, Agent Follow, and Prezi Connectors in Headless Gecko (Light, Dark, High-Contrast)', async (t) => {
+  const w34 = extractBlock('WAVE34CRAFT').text;
+  const w34Bare = stripComments(w34);
+
+  // Zero #NNN inside CSS comments too
+  const commentsOnly = (w34.match(/\/\*[\s\S]*?\*\//g) || []).join('\n');
+  assert.doesNotMatch(commentsOnly, /#[0-9]{2,}\b/, 'WAVE34CRAFT comments contain zero #NNN references');
+  assert.match(w34Bare, /@media\s*\(prefers-reduced-motion:\s*no-preference\)/, 'gates motion under prefers-reduced-motion: no-preference');
+  assert.match(w34Bare, /var\(--egd-zoom-control-scale,\s*1\)/, 'uses --egd-zoom-control-scale inverse scaling');
+
+  // Token-level WCAG AA contrast checks in Light & Dark
+  for (const scheme of ['light', 'dark']) {
+    const props = resolveVirtualProps(scheme);
+    const col = (expr) => {
+      const c = resolveColor(expr, props);
+      assert.ok(c, `${scheme} resolves ${expr}`);
+      return c;
+    };
+    const elevated = col('var(--egd-surface-elevated)');
+    const well = compositeOver(col('var(--egdv-well)'), elevated);
+    const onSurface = col('var(--egd-on-surface)');
+    const onVariant = col('var(--egd-on-surface-variant)');
+    const primaryContainer = compositeOver(col('var(--egd-primary-container)'), elevated);
+    const dangerBg = compositeOver(col('var(--egd-danger-bg)'), elevated);
+    const dangerInk = col('var(--egd-danger-ink)');
+    const ontoElevated = col('var(--egdv-onto-surface-elevated)');
+    const ontoVar = col('var(--egdv-onto-on-surface-variant)');
+
+    assert.ok(contrastRatio(onSurface, elevated) >= 4.5, `${scheme} pill/tile ink on elevated >= 4.5`);
+    assert.ok(contrastRatio(onSurface, well) >= 4.5, `${scheme} zoom-out/stop button ink on well >= 4.5`);
+    assert.ok(contrastRatio(onVariant, well) >= 4.5, `${scheme} stack head / card badge muted ink on well >= 4.5`);
+    assert.ok(contrastRatio(onSurface, primaryContainer) >= 4.5, `${scheme} entity fact badge / follow bubble ink on primary container >= 4.5`);
+    assert.ok(contrastRatio(dangerInk, dangerBg) >= 4.5, `${scheme} zoom-out close danger button ink on danger-bg >= 4.5`);
+    assert.ok(contrastRatio(ontoVar, ontoElevated) >= 4.5, `${scheme} Human Map promote button ink on ontology elevated >= 4.5`);
+  }
+
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'v9-w34-craft-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)};
+    document.head.append(style);
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual', 'egd-side-dock-open', 'egd-side-dock-stack');
+    root.setAttribute('data-egd-motion', 'reduce');
+    root.setAttribute('data-egd-theme', 'light');
+    root.setAttribute('data-egd-zoom-controls', 'active');
+    root.style.setProperty('--egd-zoom-control-scale', '2');
+    root.style.setProperty('--egd-camera-zoom', '0.5');
+
+    document.body.innerHTML = \`
+      <div id="egd-drag-snap-preview" class="egd-drag-snap-preview egd-drag-snap-preview-visible" data-zone="focus" data-reduced-motion="true">
+        <div id="snap-rect" class="egd-drag-snap-preview-rect" style="left: 10px; top: 10px; width: 640px; height: 480px;">
+          <span id="snap-pill" class="egd-drag-snap-preview-pill">놓으면 전체 집중 보기</span>
+        </div>
+      </div>
+      <div id="egd-drag-snap-hidden" hidden></div>
+
+      <div id="egd-canvas-layer" style="position: relative; width: 1200px; height: 800px;">
+        <div id="egd-entity-frames-layer">
+          <div id="ef-expanded" class="egd-entity-frame" data-testid="entity-frame" data-collapsed="false" data-drop-active="false" style="left: 40px; top: 40px; width: 520px; height: 340px;">
+            <div id="ef-exp-head" class="egd-entity-frame-header" data-testid="entity-frame-header">
+              <span id="ef-exp-title" class="egd-entity-frame-title">서버</span>
+              <div class="egd-entity-frame-meta">
+                <span id="ef-exp-cards" class="egd-entity-frame-card-badge">2개 카드</span>
+                <button id="ef-exp-facts" type="button" class="egd-entity-frame-fact-badge">사실 4건</button>
+                <button id="ef-exp-collapse" type="button" class="egd-entity-frame-collapse-btn" aria-expanded="true">접기</button>
+              </div>
+            </div>
+            <div class="egd-entity-frame-summary" hidden></div>
+            <div class="egd-entity-frame-empty" hidden>카드를 끌어다 놓아 묶기</div>
+          </div>
+          <div id="ef-drop" class="egd-entity-frame egd-entity-frame-drop-target" data-testid="entity-frame" data-collapsed="false" data-drop-active="true" data-drop-target="true" style="left: 600px; top: 40px; width: 320px; height: 180px;"></div>
+          <div id="ef-collapsed" class="egd-entity-frame egd-entity-frame-collapsed" data-testid="entity-frame" data-collapsed="true" style="left: 40px; top: 420px;">
+            <div id="ef-col-head" class="egd-entity-frame-header">
+              <span id="ef-col-title" class="egd-entity-frame-title">결제</span>
+              <div class="egd-entity-frame-meta">
+                <span class="egd-entity-frame-card-badge">3개 카드</span>
+                <button type="button" class="egd-entity-frame-collapse-btn" aria-expanded="false">펼치기</button>
+              </div>
+            </div>
+            <div id="ef-col-summary" class="egd-entity-frame-summary">Stripe 웹훅 지연 이슈</div>
+          </div>
+        </div>
+
+        <div id="egd-prezi-connectors-layer">
+          <svg class="egd-prezi-connector-svg" viewBox="0 0 1200 800">
+            <path id="prezi-path" class="egd-prezi-connector-path" d="M 40 40 C 120 40, 120 140, 200 140"></path>
+            <path id="prezi-path-active" class="egd-prezi-connector-path" data-active="true" d="M 40 80 C 120 80, 120 180, 200 180"></path>
+          </svg>
+        </div>
+
+        <div id="min-card" class="egd-canvas-card egd-browser-card egd-card-collapsed" style="position: absolute; left: 20px; top: 20px; width: 920px; height: 640px;">
+          <div id="min-legacy-head" class="egd-card-header"><span class="egd-card-title">GitHub</span></div>
+          <div id="min-tile" class="egd-minimized-tile" data-testid="card-minimized-tile" data-kind="browser">
+            <div id="min-actions" class="egd-minimized-tile-actions">
+              <button type="button" class="egd-minimized-tile-btn egd-minimized-tile-expand">+</button>
+              <button type="button" class="egd-minimized-tile-btn egd-minimized-tile-close">×</button>
+            </div>
+            <div id="min-icon" class="egd-minimized-tile-icon"><span class="egd-minimized-tile-glyph">웹</span></div>
+            <div id="min-title" class="egd-minimized-tile-title">GitHub Pull Request Review</div>
+          </div>
+        </div>
+
+        <div id="zoom-card" class="egd-canvas-card egd-browser-card egd-entity-active" data-agent-follow-target="true" style="position: absolute; left: 160px; top: 20px; width: 420px; height: 320px;">
+          <div id="zoom-controls" class="egd-zoom-out-controls" data-testid="card-zoom-out-controls">
+            <button id="zoom-focus-btn" type="button" class="egd-zoom-out-control-btn" data-testid="zoom-out-action-focus" data-action="focus" data-tone="default">집중 보기</button>
+            <button id="zoom-dock-btn" type="button" class="egd-zoom-out-control-btn" data-testid="zoom-out-action-side-dock" data-action="side-dock" data-tone="default">사이드 고정</button>
+            <button id="zoom-close-btn" type="button" class="egd-zoom-out-control-btn" data-testid="zoom-out-action-close" data-action="close" data-tone="danger">닫기</button>
+          </div>
+        </div>
+
+        <div class="egd-canvas-card egd-ontology-card" style="position: absolute; left: 620px; top: 260px; width: 460px; height: 280px;">
+          <div class="egd-ontology-human">
+            <button id="onto-promote" type="button" class="egd-ontology-human-promote-frame egd-ontology-human-ghost-btn" data-testid="ontology-promote-frame">캔버스에 묶기</button>
+          </div>
+        </div>
+
+        <div class="egd-canvas-card egd-chat-card" style="position: absolute; left: 620px; top: 560px; width: 420px; height: 180px;">
+          <button id="work-bubble" type="button" class="egd-codex-working-bubble" data-agent-following="true">따라보는 중</button>
+          <button id="work-activity" type="button" class="egd-codex-working-activity-btn" data-testid="chat-agent-working-activity">활동 보기</button>
+        </div>
+      </div>
+
+      <aside id="egd-side-dock" data-layout="stack" style="position: fixed; top: 0; right: 0; bottom: 0; width: 420px; display: flex; flex-direction: column;">
+        <div class="egd-side-dock-head">
+          <div class="egd-side-dock-actions egd-side-dock-controls">
+            <button id="sd-layout-btn" type="button" class="egd-side-dock-btn egd-side-dock-layout-btn" data-testid="side-dock-layout-toggle" aria-pressed="true">탭 보기</button>
+          </div>
+        </div>
+        <div id="sd-stage" class="egd-side-dock-stage" data-layout="stack">
+          <section id="sd-item-1" class="egd-side-dock-stack-item egd-side-dock-stack-item-active" data-collapsed="false" data-active="true" style="flex: 1 1 0%;">
+            <div id="sd-head-1" class="egd-side-dock-stack-head" role="button" aria-expanded="true">
+              <span id="sd-kind-1" class="egd-side-dock-stack-kind">대화</span>
+              <span id="sd-title-1" class="egd-side-dock-stack-title">아주 긴 사이드 공간 스택 제목 테스트입니다</span>
+              <button type="button" class="egd-side-dock-stack-toggle">▾</button>
+              <button type="button" class="egd-side-dock-stack-unpin">×</button>
+            </div>
+            <div class="egd-side-dock-stack-body">
+              <div id="sd-live-card" class="egd-canvas-card egd-side-dock-card">
+                <div id="sd-live-dots" class="egd-card-dots-shell"></div>
+              </div>
+            </div>
+          </section>
+          <div id="sd-resizer" class="egd-side-dock-stack-resizer" role="separator" aria-orientation="horizontal"></div>
+          <section id="sd-item-2" class="egd-side-dock-stack-item egd-side-dock-stack-item-collapsed" data-collapsed="true" data-active="false">
+            <div class="egd-side-dock-stack-head" role="button" aria-expanded="false">
+              <span class="egd-side-dock-stack-kind">메모</span>
+              <span class="egd-side-dock-stack-title">빠른 메모</span>
+              <button type="button" class="egd-side-dock-stack-toggle">▸</button>
+              <button type="button" class="egd-side-dock-stack-unpin">×</button>
+            </div>
+            <div id="sd-body-2" class="egd-side-dock-stack-body" hidden></div>
+          </section>
+        </div>
+      </aside>
+
+      <div id="egd-agent-follow-pill" class="egd-agent-follow-pill egd-agent-follow-pill-visible" data-testid="agent-follow-pill" data-reduced-motion="true" role="status" aria-live="polite">
+        <span id="follow-label" class="egd-agent-follow-pill-label">에이전트 따라보는 중 · 로그 확인 중 · ESC로 해제</span>
+        <button id="follow-stop" type="button" class="egd-agent-follow-stop-btn" data-testid="agent-follow-stop">그만 보기</button>
+      </div>
+    \`;
+  `);
+
+  const probeScript = `
+    (() => {
+      const cs = (id) => getComputedStyle(document.getElementById(id));
+      const rect = (id) => document.getElementById(id).getBoundingClientRect();
+      const minCard = document.getElementById('min-card');
+      const minRestDisplay = cs('min-actions').display;
+      minCard.classList.add('egd-entity-active');
+      const minActiveDisplay = cs('min-actions').display;
+      minCard.classList.remove('egd-entity-active');
+
+      const pill = document.getElementById('egd-agent-follow-pill');
+      const pillVisibleDisplay = getComputedStyle(pill).display;
+      pill.hidden = true;
+      const pillHiddenDisplay = getComputedStyle(pill).display;
+      pill.hidden = false;
+
+      return {
+        snapRectRadius: cs('snap-rect').borderTopLeftRadius,
+        snapRectBg: cs('snap-rect').backgroundColor,
+        snapRectAnim: cs('snap-rect').animationName,
+        snapPillRadius: cs('snap-pill').borderTopLeftRadius,
+        snapPillColor: cs('snap-pill').color,
+        snapPillBg: cs('snap-pill').backgroundColor,
+
+        minCardW: rect('min-card').width,
+        minCardH: rect('min-card').height,
+        minCardRadius: cs('min-card').borderTopLeftRadius,
+        minLegacyHeadDisplay: cs('min-legacy-head').display,
+        minIconW: rect('min-icon').width,
+        minIconH: rect('min-icon').height,
+        minTitleColor: cs('min-title').color,
+        minTileBg: cs('min-tile').backgroundColor,
+        minRestDisplay,
+        minActiveDisplay,
+
+        zoomControlsDisplay: cs('zoom-controls').display,
+        zoomControlsTransform: cs('zoom-controls').transform,
+        zoomFocusColor: cs('zoom-focus-btn').color,
+        zoomFocusBg: cs('zoom-focus-btn').backgroundColor,
+        zoomCloseColor: cs('zoom-close-btn').color,
+        zoomCloseBg: cs('zoom-close-btn').backgroundColor,
+
+        sdLayoutPadL: cs('sd-layout-btn').paddingLeft,
+        sdLayoutColor: cs('sd-layout-btn').color,
+        sdLayoutBg: cs('sd-layout-btn').backgroundColor,
+        sdStageDir: cs('sd-stage').flexDirection,
+        sdHeadH: rect('sd-head-1').height,
+        sdHeadColor: cs('sd-title-1').color,
+        sdHeadBg: cs('sd-head-1').backgroundColor,
+        sdTitleOverflow: cs('sd-title-1').textOverflow,
+        sdResizerH: rect('sd-resizer').height,
+        sdResizerCursor: cs('sd-resizer').cursor,
+        sdLiveDotsDisplay: cs('sd-live-dots').display,
+        sdBody2Hidden: cs('sd-body-2').display,
+
+        efExpRadius: cs('ef-expanded').borderTopLeftRadius,
+        efExpPointer: cs('ef-expanded').pointerEvents,
+        efExpHeadPointer: cs('ef-exp-head').pointerEvents,
+        efExpTitleColor: cs('ef-exp-title').color,
+        efExpHeadBg: cs('ef-exp-head').backgroundColor,
+        efExpFactsColor: cs('ef-exp-facts').color,
+        efExpFactsBg: cs('ef-exp-facts').backgroundColor,
+        efDropShadow: cs('ef-drop').boxShadow,
+        efDropBorderW: cs('ef-drop').borderTopWidth,
+        efColW: rect('ef-collapsed').width,
+        efColH: rect('ef-collapsed').height,
+        efColPointer: cs('ef-collapsed').pointerEvents,
+        ontoPromoteColor: cs('onto-promote').color,
+        ontoPromoteBg: cs('onto-promote').backgroundColor,
+        ontoPromoteBorder: cs('onto-promote').borderTopColor,
+
+        followPos: cs('egd-agent-follow-pill').position,
+        followBottom: cs('egd-agent-follow-pill').bottom,
+        followRadius: cs('egd-agent-follow-pill').borderTopLeftRadius,
+        followVisibleDisplay: pillVisibleDisplay,
+        followHiddenDisplay: pillHiddenDisplay,
+        followLabelColor: cs('follow-label').color,
+        followPillBg: cs('egd-agent-follow-pill').backgroundColor,
+        followStopColor: cs('follow-stop').color,
+        followStopBg: cs('follow-stop').backgroundColor,
+        followTargetShadow: cs('zoom-card').boxShadow,
+        followTargetBorderW: cs('zoom-card').borderTopWidth,
+        workBubbleColor: cs('work-bubble').color,
+        workBubbleBg: cs('work-bubble').backgroundColor,
+        preziFill: cs('prezi-path').fill,
+        preziStroke: cs('prezi-path').stroke,
+        preziStrokeW: cs('prezi-path').strokeWidth,
+        preziActiveStrokeW: cs('prezi-path-active').strokeWidth,
+        preziLinecap: cs('prezi-path').strokeLinecap,
+      };
+    })()
+  `;
+
+  await gecko.setEmulatedMedia([
+    { name: 'prefers-color-scheme', value: 'light' },
+    { name: 'prefers-contrast', value: 'no-preference' },
+  ]);
+  const light = await gecko.eval(probeScript);
+  await gecko.exec(`document.documentElement.setAttribute('data-egd-theme', 'dark');`);
+  await gecko.setEmulatedMedia([
+    { name: 'prefers-color-scheme', value: 'dark' },
+    { name: 'prefers-contrast', value: 'no-preference' },
+  ]);
+  const dark = await gecko.eval(probeScript);
+
+  // Real Gecko High-Contrast media emulation (prefers-contrast: more)
+  await gecko.setEmulatedMedia([
+    { name: 'prefers-color-scheme', value: 'dark' },
+    { name: 'prefers-contrast', value: 'more' },
+  ]);
+  const hcDark = await gecko.eval(probeScript);
+
+  const checkAA = (fg, bg, msg) => {
+    const fgRgb = parseGeckoRgb(fg);
+    const bgRgb = parseGeckoRgb(bg);
+    assert.ok(fgRgb && bgRgb, `${msg} (parsed fg=${fg}, bg=${bg})`);
+    const ratio = contrastRatio(fgRgb, bgRgb);
+    assert.ok(ratio >= 4.5, `${msg} (got ${ratio.toFixed(2)}, fg=${fg}, bg=${bg})`);
+  };
+
+  for (const [label, snap] of [['light', light], ['dark', dark], ['hcDark', hcDark]]) {
+    // 1. Drag-to-Snap Preview
+    assert.equal(snap.snapRectRadius, '16px', `${label} drag-snap preview radius is 16px`);
+    assert.equal(snap.snapRectAnim, 'none', `${label} drag-snap honors data-reduced-motion=true`);
+    assert.equal(snap.snapPillRadius, '999px', `${label} drag-snap pill uses pill radius`);
+    checkAA(snap.snapPillColor, snap.snapPillBg, `${label} drag-snap pill AA contrast >= 4.5`);
+
+    // 2. 96x96 Square Desktop Icon Minimize
+    assert.ok(Math.abs(snap.minCardW - 96) <= 0.5, `${label} collapsed card width clamped to 96px (got ${snap.minCardW})`);
+    assert.ok(Math.abs(snap.minCardH - 96) <= 0.5, `${label} collapsed card height is 96px (got ${snap.minCardH})`);
+    assert.equal(snap.minCardRadius, '18px', `${label} collapsed icon tile radius is 18px`);
+    assert.equal(snap.minLegacyHeadDisplay, 'none', `${label} collapsed icon hides legacy header bar`);
+    assert.equal(snap.minIconW, 32, `${label} minimized tile icon is 32px wide`);
+    assert.equal(snap.minIconH, 32, `${label} minimized tile icon is 32px tall`);
+    assert.equal(snap.minActiveDisplay, 'flex', `${label} minimized tile actions appear on active/hover`);
+    checkAA(snap.minTitleColor, snap.minTileBg, `${label} minimized tile title AA contrast >= 4.5`);
+
+    // 3. Zoom-Out Usable Card Controls
+    assert.equal(snap.zoomControlsDisplay, 'flex', `${label} zoom-out controls visible on active card when zoom < 0.65`);
+    assert.equal(snap.zoomControlsTransform, 'matrix(2, 0, 0, 2, 0, 0)', `${label} zoom-out controls inverse-scaled by --egd-zoom-control-scale`);
+    checkAA(snap.zoomFocusColor, snap.zoomFocusBg, `${label} zoom-out focus button AA contrast >= 4.5`);
+    checkAA(snap.zoomCloseColor, snap.zoomCloseBg, `${label} zoom-out close danger button AA contrast >= 4.5`);
+
+    // 4. KakaoTalk Vertical Stack Side Space
+    assert.ok(parseFloat(snap.sdLayoutPadL) >= 8, `${label} side-dock layout toggle keeps horizontal padding (${snap.sdLayoutPadL})`);
+    assert.equal(snap.sdStageDir, 'column', `${label} side-dock stack stage lays out as vertical flex column`);
+    assert.equal(snap.sdHeadH, 32, `${label} side-dock stack accordion header is 32px`);
+    assert.equal(snap.sdTitleOverflow, 'ellipsis', `${label} side-dock stack title truncates cleanly`);
+    assert.equal(snap.sdResizerH, 6, `${label} side-dock stack horizontal splitter is 6px`);
+    assert.equal(snap.sdResizerCursor, 'row-resize', `${label} side-dock stack horizontal splitter uses row-resize cursor`);
+    assert.equal(snap.sdLiveDotsDisplay, 'none', `${label} side-dock stack hides canvas traffic dots on live cards`);
+    assert.equal(snap.sdBody2Hidden, 'none', `${label} collapsed side-dock stack body hides cleanly`);
+    checkAA(snap.sdHeadColor, snap.sdHeadBg, `${label} side-dock stack header AA contrast >= 4.5`);
+
+    // 5. Ontology-on-Canvas Entity Frames & Human Map Promote Button
+    assert.equal(snap.efExpRadius, '18px', `${label} entity frame radius is 18px`);
+    assert.equal(snap.efExpPointer, 'none', `${label} expanded entity frame interior passes pointer events through`);
+    assert.equal(snap.efExpHeadPointer, 'auto', `${label} entity frame header pill accepts pointer events`);
+    assert.equal(snap.efColW, 240, `${label} collapsed entity frame semantic tile width is 240px`);
+    assert.equal(snap.efColH, 84, `${label} collapsed entity frame semantic tile height is 84px`);
+    assert.equal(snap.efColPointer, 'auto', `${label} collapsed entity frame semantic tile accepts pointer events`);
+    checkAA(snap.efExpTitleColor, snap.efExpHeadBg, `${label} entity frame title pill AA contrast >= 4.5`);
+    checkAA(snap.efExpFactsColor, snap.efExpFactsBg, `${label} entity frame fact badge AA contrast >= 4.5`);
+
+    // 6. Agent Camera Follow Pill, Target Highlight & Prezi SVG Connectors
+    assert.equal(snap.followPos, 'fixed', `${label} agent follow pill is fixed bottom-center`);
+    assert.equal(snap.followBottom, '20px', `${label} agent follow pill sits at 20px bottom`);
+    assert.equal(snap.followRadius, '999px', `${label} agent follow pill uses pill radius`);
+    assert.equal(snap.followVisibleDisplay, 'flex', `${label} agent follow pill shows as flex`);
+    assert.equal(snap.followHiddenDisplay, 'none', `${label} agent follow pill hides cleanly when [hidden]`);
+    checkAA(snap.followLabelColor, snap.followPillBg, `${label} agent follow pill label AA contrast >= 4.5`);
+    checkAA(snap.followStopColor, snap.followStopBg, `${label} agent follow stop button AA contrast >= 4.5`);
+    checkAA(snap.workBubbleColor, snap.workBubbleBg, `${label} working bubble follow state AA contrast >= 4.5`);
+    assert.equal(snap.preziFill, 'none', `${label} Prezi SVG hierarchy connector has fill:none`);
+    assert.equal(snap.preziLinecap, 'round', `${label} Prezi SVG hierarchy connector uses round linecap`);
+    assert.notEqual(snap.preziStroke, 'none', `${label} Prezi SVG hierarchy connector paints visible stroke`);
+    assert.equal(snap.preziActiveStrokeW, '2.5px', `${label} active Prezi SVG connector thickens to 2.5px`);
+  }
+
+  // Normal vs High-Contrast specific checks
+  assert.equal(light.minRestDisplay, 'none', 'Minimized tile hover actions stay quiet at rest in normal mode');
+  assert.equal(hcDark.minRestDisplay, 'flex', 'Minimized tile actions stay visible in High-Contrast mode');
+  assert.notEqual(dark.efDropShadow, 'none', 'Entity frame drop target paints primary glow in normal mode');
+  assert.equal(hcDark.efDropBorderW, '2px', 'Entity frame drop target paints crisp 2px border in High-Contrast');
+  assert.notEqual(dark.followTargetShadow, 'none', 'Agent follow target card paints primary highlight halo in normal mode');
+  assert.equal(hcDark.followTargetBorderW, '2px', 'Agent follow target card paints crisp 2px border in High-Contrast');
+  assert.equal(dark.ontoPromoteBorder, 'rgba(0, 0, 0, 0)', 'Human Map promote button stays borderless ghost pill in normal mode');
+  assert.notEqual(hcDark.ontoPromoteBorder, 'rgba(0, 0, 0, 0)', 'Human Map promote button restores solid outline in High-Contrast');
+  checkAA(hcDark.sdLayoutColor, hcDark.sdLayoutBg, 'HC dark active side-dock layout toggle AA contrast >= 4.5');
 });
