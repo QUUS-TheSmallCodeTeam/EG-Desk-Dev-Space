@@ -816,4 +816,38 @@ test('Phase 11 Studio Craft: calm overflow menu, compact Side-Dock TOC, airier S
   view.destroy()
   assert.equal(doc.listenerCount('pointerdown'), 0)
   assert.equal(doc.listenerCount('keydown'), 0)
+
+  // Dense quadrant cluster collision avoidance (#374/#376): labels never overlap each other or neighbor dots
+  for (const cluster of [
+    [
+      { id: 'q-a', label: 'Quadrant SVG', x: 35, y: 78 },
+      { id: 'q-b', label: 'Direct Edit', x: 58, y: 82 },
+      { id: 'q-c', label: 'Focus Capsule', x: 78, y: 88 },
+      { id: 'q-d', label: 'Compact TOC', x: 25, y: 60 },
+    ],
+    [
+      { id: 'c-1', label: 'Quadrant SVG', x: 72, y: 78 },
+      { id: 'c-2', label: 'Focus Capsule', x: 84, y: 82 },
+      { id: 'c-3', label: 'Direct Edit', x: 78, y: 76 },
+    ],
+  ]) {
+    const denseQuad = computeQuadrantLayout({
+      quadrants: ['빠른 승리', '전략적 핵심', '보류', '재검토'],
+      points: cluster,
+    })
+    const boxes = denseQuad.points.map(pt => {
+      const w = pt.label.length * 6.5
+      const x1 = pt.textAnchor === 'end' ? pt.labelX - w : pt.textAnchor === 'middle' ? pt.labelX - w / 2 : pt.labelX
+      const y1 = pt.labelY - 10
+      return { id: pt.id, x1, y1, x2: x1 + w, y2: y1 + 14 }
+    })
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i]
+        const b = boxes[j]
+        const overlap = a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1
+        assert.equal(overlap, false, `Expected zero label overlap between ${a.id} and ${b.id}`)
+      }
+    }
+  }
 })

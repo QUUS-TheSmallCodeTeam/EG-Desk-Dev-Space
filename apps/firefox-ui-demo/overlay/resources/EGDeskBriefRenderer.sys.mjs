@@ -486,19 +486,85 @@ export function computeQuadrantLayout(block) {
   const plotH = 204;
   const midX = plotX + plotW / 2;
   const midY = plotY + plotH / 2;
-  const points = (Array.isArray(block?.points) ? block.points : []).map(p => {
-    const cx = Math.round(plotX + (Math.max(0, Math.min(100, p.x)) / 100) * plotW);
-    const cy = Math.round(plotY + ((100 - Math.max(0, Math.min(100, p.y))) / 100) * plotH);
-    const nearRight = p.x >= 72;
+
+  const rawPoints = (Array.isArray(block?.points) ? block.points : []).map(p => {
+    const clampedX = Math.max(0, Math.min(100, p.x));
+    const clampedY = Math.max(0, Math.min(100, p.y));
+    const cx = Math.round(plotX + (clampedX / 100) * plotW);
+    const cy = Math.round(plotY + ((100 - clampedY) / 100) * plotH);
+    const fitted = fitSvgText(p.label, 14);
+    const labelW = Math.max(24, Math.round(measureSvgUnits(fitted) * 6.6));
+    return { ...p, cx, cy, labelW };
+  });
+
+  const labelH = 14;
+  const placedBoxes = [];
+  const boxFor = (labelX, labelY, anchor, labelW) => {
+    const x1 = anchor === 'end' ? labelX - labelW : anchor === 'middle' ? labelX - labelW / 2 : labelX;
+    const y1 = labelY - 10;
+    return { x1, y1, x2: x1 + labelW, y2: y1 + labelH };
+  };
+  const boxesOverlap = (a, b, padX = 4, padY = 3) => (
+    a.x1 - padX < b.x2 && a.x2 + padX > b.x1 && a.y1 - padY < b.y2 && a.y2 + padY > b.y1
+  );
+
+  const points = rawPoints.map((p, idx) => {
+    const nearRight = p.cx > plotX + plotW - 96;
+    const clampedMidX = Math.max(plotX + p.labelW / 2 + 4, Math.min(plotX + plotW - p.labelW / 2 - 4, p.cx));
+    const candidates = [
+      nearRight
+        ? { labelX: p.cx - 10, labelY: p.cy + 3.5, textAnchor: 'end', pref: 0 }
+        : { labelX: p.cx + 10, labelY: p.cy + 3.5, textAnchor: 'start', pref: 0 },
+      nearRight
+        ? { labelX: p.cx + 10, labelY: p.cy + 3.5, textAnchor: 'start', pref: 1 }
+        : { labelX: p.cx - 10, labelY: p.cy + 3.5, textAnchor: 'end', pref: 1 },
+      { labelX: clampedMidX, labelY: p.cy - 11, textAnchor: 'middle', pref: 2 },
+      { labelX: clampedMidX, labelY: p.cy + 19, textAnchor: 'middle', pref: 2.2 },
+      { labelX: p.cx - 10, labelY: p.cy - 9, textAnchor: 'end', pref: 3 },
+      { labelX: p.cx + 10, labelY: p.cy + 16, textAnchor: 'start', pref: 3.1 },
+      { labelX: clampedMidX, labelY: p.cy - 23, textAnchor: 'middle', pref: 4 },
+      { labelX: clampedMidX, labelY: p.cy + 31, textAnchor: 'middle', pref: 4.1 },
+    ];
+
+    let best = candidates[0];
+    let bestScore = Infinity;
+    for (const cand of candidates) {
+      const box = boxFor(cand.labelX, cand.labelY, cand.textAnchor, p.labelW);
+      let score = cand.pref;
+      // Keep inside plot frame
+      if (box.x1 < plotX + 3) score += 60 + (plotX + 3 - box.x1);
+      if (box.x2 > plotX + plotW - 3) score += 60 + (box.x2 - (plotX + plotW - 3));
+      if (box.y1 < plotY + 18) score += 25; // avoid top quadrant corner captions
+      if (box.y2 > plotY + plotH - 16) score += 25; // avoid bottom quadrant corner captions
+      if (box.y1 < plotY + 2 || box.y2 > plotY + plotH - 2) score += 80;
+      // Avoid crossing other dots
+      for (let j = 0; j < rawPoints.length; j++) {
+        if (j === idx) continue;
+        const other = rawPoints[j];
+        const dotBox = { x1: other.cx - 8, y1: other.cy - 8, x2: other.cx + 8, y2: other.cy + 8 };
+        if (boxesOverlap(box, dotBox, 2, 2)) score += 100;
+      }
+      // Avoid overlapping already-placed labels
+      for (const prev of placedBoxes) {
+        if (boxesOverlap(box, prev, 4, 3)) score += 120;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = cand;
+      }
+    }
+
+    const chosenBox = boxFor(best.labelX, best.labelY, best.textAnchor, p.labelW);
+    placedBoxes.push(chosenBox);
+    const { labelW: _ignoredW, ...cleanPoint } = p;
     return {
-      ...p,
-      cx,
-      cy,
-      labelX: nearRight ? cx - 9 : cx + 9,
-      labelY: cy + 3.5,
-      textAnchor: nearRight ? 'end' : 'start',
+      ...cleanPoint,
+      labelX: Math.round(best.labelX),
+      labelY: Math.round(best.labelY * 10) / 10,
+      textAnchor: best.textAnchor,
     };
   });
+
   return {
     width,
     height,
