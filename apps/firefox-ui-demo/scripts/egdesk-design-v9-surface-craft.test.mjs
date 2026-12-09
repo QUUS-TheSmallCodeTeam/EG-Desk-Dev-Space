@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -164,6 +164,24 @@ test('2. WCAG AA >= 4.5:1 contrast across Light and Dark schemes for Terminal Ru
     assert.ok(contrastRatio(ontoVar, ontoWell) >= 4.5, `${scheme} ontology pill text on bridged well`);
     assert.ok(contrastRatio(ontoInk, ontoSurface) >= 4.5, `${scheme} ontology overlays text on surface`);
     assert.ok(contrastRatio(ontoVar, ontoSurface) >= 4.5, `${scheme} ontology empty/hint text on surface`);
+
+    // V9-LIVEQAFIX: All 6 semantic avatar tones keep >= 4.5:1 in BOTH light and dark schemes
+    const avatarBgs = [
+      'var(--egd-avatar-bg)',
+      'var(--egd-note)',
+      'color-mix(in srgb, var(--egd-account) 22%, var(--egd-surface-elevated))',
+      'var(--egd-wood)',
+      'var(--egd-primary-container)',
+      'var(--egd-danger-bg)',
+    ];
+    for (let tone = 0; tone < avatarBgs.length; tone += 1) {
+      const bg = compositeOver(col(avatarBgs[tone]), elevated);
+      const ratio = contrastRatio(onSurface, bg);
+      assert.ok(ratio >= 4.5, `${scheme} avatar tone ${tone} contrast >= 4.5 (got ${ratio.toFixed(2)})`);
+      if (scheme === 'dark') {
+        assert.ok(bg.r <= 115 && bg.g <= 125 && bg.b <= 115, `dark avatar tone ${tone} has zero white flash (${bg.r},${bg.g},${bg.b})`);
+      }
+    }
   }
 });
 
@@ -256,6 +274,33 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           </div>
         </div>
         <div id="board-menu" class="egd-board-menu"><button class="egd-board-menu-item">열기</button></div>
+        <div id="memo-exp" class="egd-canvas-card egd-memo-card" data-memo-expanded="true" style="width:320px;height:280px;">
+          <div id="memo-body" class="egd-card-body">
+            <div class="egd-memo-body"><textarea class="egd-memo-text">메모</textarea></div>
+            <div id="memo-detail" class="egd-memo-detail"><div class="egd-memo-ask">ask</div></div>
+          </div>
+        </div>
+        <div id="browser-zoom" class="egd-canvas-card egd-browser-card egd-entity-active" data-egd-browser-presentation="1">
+          <div class="egd-card-header" style="--egd-browser-ui-scale: 2.857;">
+            <div class="egd-desk-window-titlebar">
+              <button id="zoom-dot" class="egd-card-dot egd-desk-window-control egd-card-dot-close"></button>
+            </div>
+          </div>
+        </div>
+        <div id="avatar-0" class="egd-profile-avatar egd-profile-avatar-tone-0">C</div>
+        <div id="avatar-2" class="egd-profile-avatar egd-profile-avatar-tone-2">PM</div>
+        <div id="board-missing" class="egd-canvas-card egd-board-missing" data-testid="board-missing-member"><strong>터미널</strong><button>열기</button></div>
+        <div id="onto-err-card" class="egd-canvas-card egd-ontology-card egd-entity-active">
+          <div class="egd-card-header"><div class="egd-ontology-title">기억 지도</div></div>
+          <div class="egd-ontology-body"><div class="egd-ontology-stage"><div id="onto-err-box" class="egd-ontology-error"><span>불러오지 못했습니다</span><button>다시 시도</button></div></div></div>
+        </div>
+        <div id="onto-proxy-card" class="egd-canvas-card egd-ontology-card" data-egd-semantic-level="outline">
+          <button id="onto-proxy-tile" class="egd-semantic-proxy" data-lod="outline"><span class="egd-semantic-label">기억 지도</span></button>
+        </div>
+      </div>
+      <div id="egd-canvas-hint" data-visible="true">
+        <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
+        <div class="egd-canvas-hint-cue" data-cue="dock" data-direction="down"><svg id="hint-arrow-down" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>Dock</span></div>
       </div>
     \`;
   `);
@@ -278,6 +323,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       threadTimeOpacity: cs('#thread-time').opacity,
       boardMenuMinW: cs('#board-menu').minWidth,
       ontoEmptySize: cs('#onto-empty').fontSize,
+      memoOverflowY: cs('#memo-body').overflowY,
+      zoomDotWidth: cs('#zoom-dot').width,
+      missingDisplay: cs('#board-missing').display,
+      missingAlign: cs('#board-missing').alignItems,
     };
   })()`);
 
@@ -288,6 +337,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(light.threadTimeOpacity, '1');
   assert.equal(light.boardMenuMinW, '184px');
   assert.equal(light.ontoEmptySize, '12px', 'Ontology Map V2 empty text is visible (not 0px)');
+  assert.equal(light.memoOverflowY, 'auto', 'Memo card body scrolls vertically so .egd-memo-ask never clips');
+  assert.ok(parseFloat(light.zoomDotWidth) <= 54, `zoomed-out active browser dot clamped <= 54px world (got ${light.zoomDotWidth})`);
+  assert.equal(light.missingDisplay, 'flex');
+  assert.equal(light.missingAlign, 'center');
 
   const termRunBg = parseGeckoRgb(light.termRunBg);
   const termRunInk = parseGeckoRgb(light.termRunColor);
@@ -318,6 +371,14 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       codeCopyColor: cs('#code-copy').color,
       quoteBg: cs('#md-quote').backgroundColor,
       quoteColor: cs('#md-quote').color,
+      avatar0Bg: cs('#avatar-0').backgroundColor,
+      avatar0Color: cs('#avatar-0').color,
+      avatar2Bg: cs('#avatar-2').backgroundColor,
+      avatar2Color: cs('#avatar-2').color,
+      ontoErrCardBg: cs('#onto-err-card').backgroundColor,
+      ontoProxyBg: cs('#onto-proxy-tile').backgroundColor,
+      hintArrowLeftTf: cs('#hint-arrow-left').transform,
+      hintArrowDownTf: cs('#hint-arrow-down').transform,
     };
   })()`);
 
@@ -338,4 +399,22 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   const copyBg = parseGeckoRgb(dark.codeCopyBg);
   const copyInk = parseGeckoRgb(dark.codeCopyColor);
   assert.ok(copyBg && copyInk && contrastRatio(copyInk, copyBg) >= 4.5, 'dark copied button contrast >= 4.5');
+
+  for (const [label, bgStr, fgStr] of [
+    ['avatar-0', dark.avatar0Bg, dark.avatar0Color],
+    ['avatar-2', dark.avatar2Bg, dark.avatar2Color],
+  ]) {
+    const bg = parseGeckoRgb(bgStr);
+    const fg = parseGeckoRgb(fgStr);
+    assert.ok(bg && bg.r <= 115 && bg.g <= 125 && bg.b <= 115, `dark ${label} has zero white flash (${bgStr})`);
+    assert.ok(fg && contrastRatio(fg, bg) >= 4.5, `dark ${label} contrast >= 4.5 (${fgStr} on ${bgStr})`);
+  }
+
+  // #23 bonus fixes: dark ontology error-state & 20% proxy zero white flash, SVG hint arrow rotation
+  for (const [label, bgStr] of [['ontoErrCardBg', dark.ontoErrCardBg], ['ontoProxyBg', dark.ontoProxyBg]]) {
+    const c = parseGeckoRgb(bgStr);
+    assert.ok(c && c.r <= 72 && c.g <= 76 && c.b <= 72, `dark ${label} has zero white flash (${bgStr})`);
+  }
+  assert.notEqual(dark.hintArrowLeftTf, 'none', 'left hint SVG arrow rotates -90deg in xhtml namespace');
+  assert.notEqual(dark.hintArrowDownTf, 'none', 'down hint SVG arrow rotates 180deg in xhtml namespace');
 });
