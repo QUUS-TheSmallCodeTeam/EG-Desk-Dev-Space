@@ -89,19 +89,41 @@ export function clampFocusSplitRatio(ratio) {
 
 /**
  * Computes safe viewport-clamped bounds for Focus Mode popover menus
- * (`#egd-focus-split-menu` and `#egd-focus-switcher-menu`) sitting above `#egd-focus-capsule`.
+ * (`#egd-focus-split-menu` and `#egd-focus-switcher-menu`) sitting above `#egd-focus-capsule`,
+ * respecting both right-docked and left-docked Side-Dock reserved insets.
  */
-export function computeFocusPopoverClamp(viewportWidth = 1440, viewportHeight = 900, rightOffsetPx = 0) {
+export function computeFocusPopoverClamp(viewportWidth = 1440, viewportHeight = 900, rightOffsetPx = 0, leftOffsetPx = 0) {
   const vw = Math.max(360, Math.round(Number.isFinite(viewportWidth) ? viewportWidth : 1440));
   const vh = Math.max(320, Math.round(Number.isFinite(viewportHeight) ? viewportHeight : 900));
   const rightOff = Number.isFinite(rightOffsetPx) ? Math.max(0, Math.round(rightOffsetPx)) : 0;
-  const maxWidth = Math.max(200, Math.min(320, vw - rightOff - 36));
+  const leftOff = Number.isFinite(leftOffsetPx) ? Math.max(0, Math.round(leftOffsetPx)) : 0;
+  const maxWidth = Math.max(200, Math.min(320, vw - rightOff - leftOff - 36));
   const maxHeight = Math.max(160, Math.min(320, vh - 96));
   return {
     rightPx: 18 + rightOff,
     bottomPx: 58,
     maxWidth,
     maxHeight,
+  };
+}
+
+/**
+ * Computes safe horizontal placement & max-width bounds for `#egd-focus-capsule`
+ * so it stays strictly inside the Focus stage safe span without overlapping a
+ * left-docked or right-docked Side-Dock.
+ */
+export function computeFocusCapsuleLayout(viewportWidth = 1440, { left = 0, right = 0 } = {}) {
+  const vw = Math.max(360, Math.round(Number.isFinite(viewportWidth) ? viewportWidth : 1440));
+  const leftOff = Number.isFinite(left) ? Math.max(0, Math.round(left)) : 0;
+  const rightOff = Number.isFinite(right) ? Math.max(0, Math.round(right)) : 0;
+  const maxWidthPx = Math.max(200, vw - leftOff - rightOff - 36);
+  const safeRightPx = vw - rightOff - 18;
+  const safeLeftPx = Math.max(leftOff + 18, safeRightPx - maxWidthPx);
+  return {
+    rightPx: 18 + rightOff,
+    maxWidthPx,
+    safeLeftPx,
+    safeRightPx,
   };
 }
 
@@ -504,7 +526,7 @@ export function createFocusCardSwitcher({
     return true;
   }
 
-  function sync({ visible = false, currentTitle = '', sideDockOffsetPx = 0 } = {}) {
+  function sync({ visible = false, currentTitle = '', sideDockOffsetPx = 0, leftOffsetPx = 0 } = {}) {
     if (disposed) return;
     buttonEl.hidden = !visible;
     const text = String(currentTitle || '').trim();
@@ -512,12 +534,13 @@ export function createFocusCardSwitcher({
     labelEl.textContent = shortTitle;
     buttonEl.setAttribute('title', text ? `${text} (${FOCUS_STAGE_TEXT.switcherTitle})` : FOCUS_STAGE_TEXT.switcherTitle);
     const offset = Number.isFinite(sideDockOffsetPx) ? Math.max(0, Math.round(sideDockOffsetPx)) : 0;
+    const leftOff = Number.isFinite(leftOffsetPx) ? Math.max(0, Math.round(leftOffsetPx)) : 0;
     const inCapsule = buttonEl.parentNode?.id === FOCUS_CAPSULE_ID;
     if (buttonEl.style) buttonEl.style.right = inCapsule ? '' : `calc(256px + ${offset}px)`;
     if (menuEl.style) {
       menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(256px + ${offset}px)`;
       if (inCapsule) {
-        const bounds = computeFocusPopoverClamp(win?.innerWidth, win?.innerHeight, offset);
+        const bounds = computeFocusPopoverClamp(win?.innerWidth, win?.innerHeight, offset, leftOff);
         menuEl.style.bottom = `${bounds.bottomPx}px`;
         menuEl.style.maxWidth = `${bounds.maxWidth}px`;
         menuEl.style.maxHeight = `${bounds.maxHeight}px`;
@@ -785,6 +808,7 @@ export function createFocusSplitControls({
     dividerRect = null,
     safeRect = null,
     rightOffsetPx = 0,
+    leftOffsetPx = 0,
   } = {}) {
     if (disposed) return;
     splitActive = Boolean(visible && isSplit);
@@ -797,12 +821,13 @@ export function createFocusSplitControls({
     buttonEl.setAttribute('aria-label', splitActive ? FOCUS_STAGE_TEXT.splitCloseLabel : FOCUS_STAGE_TEXT.splitOpenLabel);
     buttonEl.setAttribute('aria-pressed', String(splitActive));
     const offset = Number.isFinite(rightOffsetPx) ? Math.max(0, Math.round(rightOffsetPx)) : 0;
+    const leftOff = Number.isFinite(leftOffsetPx) ? Math.max(0, Math.round(leftOffsetPx)) : 0;
     const inCapsule = buttonEl.parentNode?.id === FOCUS_CAPSULE_ID;
     if (buttonEl.style) buttonEl.style.right = inCapsule ? '' : `calc(432px + ${offset}px)`;
     if (menuEl.style) {
       menuEl.style.right = inCapsule ? `calc(18px + ${offset}px)` : `calc(432px + ${offset}px)`;
       if (inCapsule) {
-        const bounds = computeFocusPopoverClamp(win?.innerWidth, win?.innerHeight, offset);
+        const bounds = computeFocusPopoverClamp(win?.innerWidth, win?.innerHeight, offset, leftOff);
         menuEl.style.bottom = `${bounds.bottomPx}px`;
         menuEl.style.maxWidth = `${bounds.maxWidth}px`;
         menuEl.style.maxHeight = `${bounds.maxHeight}px`;

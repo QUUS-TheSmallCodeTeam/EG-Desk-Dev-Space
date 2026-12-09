@@ -1607,3 +1607,231 @@ test('Phase 19: Focus Capsule popovers support full Arrow/Home/End/Enter/Escape 
   assert.equal(doc.activeElement, split.buttonEl);
   split.dispose();
 });
+
+test('Phase 20: #egd-side-dock-splitter dblclick resets to 420px persisted and Arrow/Shift+Arrow resize in 24px/64px steps with aria-valuenow sync', () => {
+  const { doc, canvas, el } = miniDOM();
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1440,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+  let savedPref = null;
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => ({ width: 420, collapsed: false, side: 'right' }),
+    writePref: (_key, value) => { savedPref = value; },
+  });
+
+  const card = el('div', { id: 'egd-p20-card', class: 'egd-canvas-card egd-memo-card' });
+  Object.assign(card.style, { left: '100px', top: '80px', width: '360px', height: '280px', zIndex: '10' });
+  canvas.appendChild(card);
+  dock.pinCard(card, { label: '메모', kind: 'memo' });
+
+  const splitter = doc.getElementById('egd-side-dock-splitter');
+  assert.ok(splitter, '#egd-side-dock-splitter mounted with explicit id');
+  assert.equal(splitter.getAttribute('role'), 'separator');
+  assert.equal(splitter.getAttribute('tabindex'), '0');
+  assert.equal(splitter.getAttribute('aria-orientation'), 'vertical');
+  assert.equal(splitter.getAttribute('aria-valuemin'), '320');
+  assert.equal(splitter.getAttribute('aria-valuemax'), '640');
+  assert.equal(splitter.getAttribute('aria-valuenow'), '420');
+  assert.equal(SideDock.SIDE_DOCK_SPLITTER_STEP_PX, 24);
+  assert.equal(SideDock.SIDE_DOCK_SPLITTER_SHIFT_STEP_PX, 64);
+
+  // Right-docked: ArrowLeft widens +24px, Shift+ArrowLeft widens +64px, Shift+ArrowRight narrows -64px, ArrowRight narrows -24px
+  splitter.dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(dock.getWidth(), 444);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '444');
+  assert.equal(savedPref.width, 444);
+
+  splitter.dispatch('keydown', { key: 'ArrowLeft', shiftKey: true });
+  assert.equal(dock.getWidth(), 508);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '508');
+  assert.equal(savedPref.width, 508);
+
+  // IME composition events must not hijack width
+  splitter.dispatch('keydown', { key: 'ArrowLeft', isComposing: true });
+  assert.equal(dock.getWidth(), 508);
+
+  splitter.dispatch('keydown', { key: 'ArrowRight', shiftKey: true });
+  assert.equal(dock.getWidth(), 444);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '444');
+
+  splitter.dispatch('keydown', { key: 'ArrowRight' });
+  assert.equal(dock.getWidth(), 420);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '420');
+
+  // Home / End clamp cleanly and dblclick resets smoothly to default 420px (persisted, resizing class cleared)
+  splitter.dispatch('keydown', { key: 'End' });
+  assert.equal(dock.getWidth(), 640);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '640');
+  splitter.dispatch('mousedown', { button: 0, clientX: 800 });
+  assert.equal(doc.getElementById('egd-side-dock').classList.contains('egd-side-dock-resizing'), true);
+  splitter.dispatch('dblclick', {});
+  assert.equal(dock.getWidth(), 420);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '420');
+  assert.equal(savedPref.width, 420);
+  assert.equal(doc.getElementById('egd-side-dock').classList.contains('egd-side-dock-resizing'), false);
+
+  // Left-docked: ArrowRight widens +24px, Shift+ArrowRight widens +64px, Shift+ArrowLeft narrows -64px, dblclick resets to 420px
+  dock.setSide('left');
+  splitter.dispatch('keydown', { key: 'ArrowRight' });
+  assert.equal(dock.getWidth(), 444);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '444');
+  splitter.dispatch('keydown', { key: 'ArrowRight', shiftKey: true });
+  assert.equal(dock.getWidth(), 508);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '508');
+  splitter.dispatch('keydown', { key: 'ArrowLeft', shiftKey: true });
+  assert.equal(dock.getWidth(), 444);
+  splitter.dispatch('keydown', { key: 'Home' });
+  assert.equal(dock.getWidth(), 320);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '320');
+  splitter.dispatch('dblclick', {});
+  assert.equal(dock.getWidth(), 420);
+  assert.equal(splitter.getAttribute('aria-valuenow'), '420');
+  assert.equal(savedPref.side, 'left');
+  assert.equal(savedPref.width, 420);
+
+  dock.dispose();
+});
+
+test('Phase 20: Left-docked Side-Dock + 2-Pane Focus Split geometry has zero overlap across primary, divider, secondary, capsule, and popovers', () => {
+  const { doc, canvas, el } = miniDOM();
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => ({ width: 420, collapsed: false, side: 'left' }),
+    writePref: () => {},
+  });
+  const pinnedCard = el('div', { id: 'egd-p20-docked', class: 'egd-canvas-card egd-chat-card' });
+  canvas.appendChild(pinnedCard);
+  dock.pinCard(pinnedCard, { label: '대화', kind: 'chat' });
+
+  const auditLeftDockSplit = (vw, vh, requestedDockW) => {
+    win.innerWidth = vw;
+    win.innerHeight = vh;
+    dock.setWidth(requestedDockW, { persist: false });
+    win.fire('resize', {});
+    const insets = dock.reservedInsets();
+    assert.equal(insets.right, 0);
+    assert.ok(insets.left >= SideDock.SIDE_DOCK_MIN_WIDTH && insets.left <= Math.floor(vw * 0.5));
+    assert.equal(doc.documentElement.classList.contains('egd-side-dock-left'), true);
+    assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-left-offset'), `${insets.left}px`);
+    assert.equal(doc.documentElement.style.getPropertyValue('--egd-side-dock-right-offset'), '0px');
+
+    const safe = { left: insets.left, top: 0, right: vw, bottom: vh, width: vw - insets.left, height: vh };
+    for (const ratio of [0.25, 0.5, 0.75]) {
+      const worldOrigin = { x: 240, y: 120 };
+      const frames = FocusStage.computeCrispFocusSplitFrames(worldOrigin, safe, ratio);
+      const primaryScreenLeft = frames.primary.x + frames.camera.pan.x;
+      const primaryScreenRight = primaryScreenLeft + frames.primary.width;
+      const dividerLeft = frames.divider.left;
+      const dividerRight = dividerLeft + frames.divider.width;
+      const secondaryScreenLeft = frames.secondary.x + frames.camera.pan.x;
+      const secondaryScreenRight = secondaryScreenLeft + frames.secondary.width;
+
+      assert.equal(frames.camera.zoom, 1);
+      assert.equal(primaryScreenLeft, insets.left, `primary starts flush after left Side-Dock (${vw}x${vh}, ratio=${ratio})`);
+      assert.equal(dividerLeft, primaryScreenRight, `divider sits flush after primary (${vw}x${vh}, ratio=${ratio})`);
+      assert.equal(secondaryScreenLeft, dividerRight, `secondary sits flush after divider (${vw}x${vh}, ratio=${ratio})`);
+      assert.equal(secondaryScreenRight, vw, `secondary ends flush at right viewport edge (${vw}x${vh}, ratio=${ratio})`);
+      assert.ok(frames.primary.width >= 240 && frames.secondary.width >= 240);
+    }
+
+    const capsule = FocusStage.computeFocusCapsuleLayout(vw, insets);
+    assert.equal(capsule.rightPx, 18);
+    assert.ok(capsule.safeLeftPx >= insets.left + 18, `capsule stays clear of left Side-Dock (${vw}x${vh})`);
+    assert.equal(capsule.safeRightPx, vw - 18);
+    assert.equal(capsule.maxWidthPx, Math.max(200, vw - insets.left - 36));
+  };
+
+  // Audit standard desktop 1440x900 (420px left dock) and narrow 1024x768 (512px left dock)
+  auditLeftDockSplit(1440, 900, 420);
+  auditLeftDockSplit(1024, 768, 640);
+
+  // Narrow viewport popover clamp respects leftOffsetPx so menus never collide with left Side-Dock
+  const narrowPopover = FocusStage.computeFocusPopoverClamp(680, 720, 0, 320);
+  assert.equal(narrowPopover.rightPx, 18);
+  assert.ok(narrowPopover.maxWidth <= 680 - 320 - 36, 'popover maxWidth clears left Side-Dock');
+
+  // Interactive Focus Split divider drag & switcher/split popover sync under Left Side-Dock
+  win.innerWidth = 1440;
+  win.innerHeight = 900;
+  dock.setWidth(420, { persist: false });
+  const safe1440 = { left: 420, top: 0, width: 1020, height: 900 };
+  const initialFrames = FocusStage.computeCrispFocusSplitFrames({ x: 100, y: 50 }, safe1440, 0.5);
+  const ratioUpdates = [];
+  const capsuleEl = el('div', { id: FocusStage.FOCUS_CAPSULE_ID });
+  doc.documentElement.appendChild(capsuleEl);
+  const splitCtrl = FocusStage.createFocusSplitControls({
+    window: win,
+    document: doc,
+    el,
+    onRatioChange: (r) => ratioUpdates.push(r),
+  });
+  capsuleEl.appendChild(splitCtrl.buttonEl);
+  capsuleEl.appendChild(splitCtrl.swapBtnEl);
+  doc.documentElement.appendChild(splitCtrl.menuEl);
+  doc.documentElement.appendChild(splitCtrl.dividerEl);
+
+  splitCtrl.sync({
+    visible: true,
+    isSplit: true,
+    splitRatio: 0.5,
+    dividerRect: initialFrames.divider,
+    safeRect: safe1440,
+    rightOffsetPx: 0,
+    leftOffsetPx: 420,
+  });
+  assert.equal(splitCtrl.dividerEl.style.left, '926px');
+  assert.equal(splitCtrl.dividerEl.getAttribute('aria-valuenow'), '50');
+  // Dragging divider to clientX = 420 + 253 (25% of 1012px avail) maps cleanly to ratio 0.25
+  splitCtrl.dividerEl.dispatch('mousedown', { button: 0, clientX: 926 });
+  win.fire('mousemove', { clientX: 673 });
+  win.fire('mouseup', {});
+  assert.equal(ratioUpdates.at(-1), 0.25);
+
+  // Narrow sync updates popover maxWidth respecting leftOffsetPx
+  win.innerWidth = 680;
+  splitCtrl.sync({
+    visible: true,
+    isSplit: false,
+    rightOffsetPx: 0,
+    leftOffsetPx: 320,
+  });
+  assert.equal(splitCtrl.menuEl.style.maxWidth, '320px');
+  win.innerWidth = 640;
+  splitCtrl.sync({
+    visible: true,
+    isSplit: false,
+    rightOffsetPx: 0,
+    leftOffsetPx: 320,
+  });
+  assert.equal(splitCtrl.menuEl.style.maxWidth, '284px');
+
+  // Surface wiring passes leftOffsetPx and clamps #egd-focus-capsule maxWidth by left+right insets
+  assert.match(surfaceSource, /leftOffsetPx:\s*leftInset/);
+  assert.match(surfaceSource, /focusCapsule\.style\.maxWidth\s*=\s*`calc\(100vw - \$\{leftInset \+ rightInset \+ 36\}px\)`/);
+
+  splitCtrl.dispose();
+  dock.dispose();
+});

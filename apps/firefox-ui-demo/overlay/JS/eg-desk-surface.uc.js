@@ -38520,12 +38520,15 @@
     const inFocus = state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus;
     const currentCard = inFocus && state.cardFullscreen?.cardId ? document.getElementById(state.cardFullscreen.cardId) : null;
     const currentTitle = currentCard ? focusSwitcherCardTitle(currentCard) : '';
-    const rightInset = sideDockReservedInsetsNow().right;
+    const insets = sideDockReservedInsetsNow();
+    const rightInset = insets.right;
+    const leftInset = insets.left;
     if (focusCardSwitcherInstance) {
       focusCardSwitcherInstance.sync({
         visible: inFocus,
         currentTitle,
         sideDockOffsetPx: rightInset,
+        leftOffsetPx: leftInset,
       });
     }
     if (focusSplitControlsInstance) {
@@ -38537,6 +38540,7 @@
         dividerRect: split?._lastDividerRect || null,
         safeRect: split?._lastSafeRect || null,
         rightOffsetPx: rightInset,
+        leftOffsetPx: leftInset,
       });
     }
   }
@@ -38638,11 +38642,16 @@
       }
     }
     const inFocus = state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus;
-    const rightInset = sideDockReservedInsetsNow().right;
+    const insets = sideDockReservedInsetsNow();
+    const rightInset = insets.right;
+    const leftInset = insets.left;
     const focusCapsule = document.getElementById('egd-focus-capsule');
     if (focusCapsule) {
       focusCapsule.hidden = !inFocus;
-      if (focusCapsule.style) focusCapsule.style.right = `calc(18px + ${rightInset}px)`;
+      if (focusCapsule.style) {
+        focusCapsule.style.right = `calc(18px + ${rightInset}px)`;
+        focusCapsule.style.maxWidth = `calc(100vw - ${leftInset + rightInset + 36}px)`;
+      }
     }
     const focusToggle = document.getElementById('egd-focus-side-dock-toggle');
     if (focusToggle) {

@@ -6,12 +6,15 @@ export const SIDE_DOCK_MIN_WIDTH = 320;
 export const SIDE_DOCK_MAX_WIDTH = 640;
 export const SIDE_DOCK_DEFAULT_WIDTH = 420;
 export const SIDE_DOCK_MAX_VIEWPORT_RATIO = 0.5;
+export const SIDE_DOCK_SPLITTER_STEP_PX = 24;
+export const SIDE_DOCK_SPLITTER_SHIFT_STEP_PX = 64;
 export const SIDE_DOCK_PREF_KEY = 'egdesk.sideDock.v1';
 
 export const SIDE_DOCK_TEXT = Object.freeze({
   panelLabel: '사이드 고정 패널',
   tabsLabel: '고정된 패널 목록',
   splitterLabel: '사이드 패널 너비 조절',
+  splitterTitle: '사이드 패널 너비 조절 (더블클릭: 기본 420px)',
   pinButton: '사이드에 고정',
   pinButtonTitle: '오른쪽 사이드 패널에 1배 크기로 고정합니다',
   unpinButton: '캔버스로 보내기',
@@ -476,12 +479,13 @@ export function createSideDock({
   const ensureMounted = () => {
     if (panel && panel.isConnected !== false) return panel;
     splitterEl = el('div', {
+      id: 'egd-side-dock-splitter',
       class: 'egd-side-dock-splitter',
       role: 'separator',
       tabindex: '0',
       'aria-orientation': 'vertical',
       'aria-label': SIDE_DOCK_TEXT.splitterLabel,
-      title: SIDE_DOCK_TEXT.splitterLabel,
+      title: SIDE_DOCK_TEXT.splitterTitle || SIDE_DOCK_TEXT.splitterLabel,
       data: { testid: 'side-dock-splitter' },
       onmousedown: (ev) => {
         if (ev.button !== 0) return;
@@ -496,13 +500,15 @@ export function createSideDock({
       ondblclick: (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (dragState) stopSplitterDrag();
         setWidth(SIDE_DOCK_DEFAULT_WIDTH, { persist: true });
       },
       onkeydown: (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight' && ev.key !== 'Home' && ev.key !== 'End') return;
         ev.preventDefault();
         ev.stopPropagation();
-        const step = ev.shiftKey ? 60 : 24;
+        const step = ev.shiftKey ? SIDE_DOCK_SPLITTER_SHIFT_STEP_PX : SIDE_DOCK_SPLITTER_STEP_PX;
         const widenKey = side === 'left' ? 'ArrowRight' : 'ArrowLeft';
         const narrowKey = side === 'left' ? 'ArrowLeft' : 'ArrowRight';
         if (ev.key === widenKey) setWidth(width + step, { persist: true });
