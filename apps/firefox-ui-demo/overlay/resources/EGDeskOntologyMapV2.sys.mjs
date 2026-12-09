@@ -3292,6 +3292,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   copySummaryHint: '이 주제의 기억을 마크다운으로 복사',
   briefSummary: '브리프로 요약',
   briefSummaryHint: '이 주제의 기억을 시각 브리프로 정리해 보기',
+  overviewBrief: '전체 브리프',
+  overviewBriefHint: '모든 주제의 기억 현황을 시각 브리프로 보기',
   markdownCopy: Object.freeze({
     summaryLine: (active, confirmed, conflicts) => `- 활성 기억: ${active}건 · 내가 확정: ${confirmed}건 · 충돌: ${conflicts}건`,
     currentHeading: '현재 기억',

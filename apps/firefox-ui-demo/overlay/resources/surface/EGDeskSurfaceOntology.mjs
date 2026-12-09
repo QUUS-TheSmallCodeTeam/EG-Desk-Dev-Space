@@ -1588,6 +1588,10 @@ export function createOntologyZone(deps) {
             },
           }, H.recentChanges(recentChanges.length))
           : null;
+        const openBriefHandler = typeof onOpenVisualBrief === 'function'
+          ? onOpenVisualBrief
+          : (typeof recordLinks?.openVisualBrief === 'function' ? recordLinks.openVisualBrief : null);
+        const agencyCopy = mapV2.ONTOLOGY_AGENCY_TEXT;
         const overviewSummaryEl = hvm.topics.length >= 2 && hvm.overviewSummary?.label
           ? el('span', {
             class: 'egd-ontology-human-summary',
@@ -1597,6 +1601,19 @@ export function createOntologyZone(deps) {
               facts: String(hvm.overviewSummary.factCount || 0),
             },
           }, hvm.overviewSummary.label)
+          : null;
+        const overviewBriefBtn = openBriefHandler && typeof mapV2.buildOverviewVisualBrief === 'function' && hvm.topics.length >= 2 && agencyCopy?.overviewBrief
+          ? el('button', {
+            type: 'button',
+            class: 'egd-ontology-human-brief-btn egd-ontology-human-overview-brief-btn',
+            title: agencyCopy.overviewBriefHint || '',
+            data: { testid: 'ontology-human-overview-brief' },
+            onclick: (ev) => {
+              ev?.stopPropagation?.();
+              const payload = mapV2.buildOverviewVisualBrief(hvm, { graph });
+              if (payload) openBriefHandler(payload);
+            },
+          }, agencyCopy.overviewBrief)
           : null;
         const topicBar = el('div', { class: 'egd-ontology-human-bar', data: { testid: 'ontology-human-bar' } },
           el('div', {
@@ -1608,6 +1625,7 @@ export function createOntologyZone(deps) {
           ),
           ...(overviewSummaryEl ? [overviewSummaryEl] : []),
           humanSearchInput,
+          ...(overviewBriefBtn ? [overviewBriefBtn] : []),
           ...(humanLogToggleBtn ? [humanLogToggleBtn] : []),
           humanRefreshBtn,
           debugToggleBtn,
@@ -1763,11 +1781,8 @@ export function createOntologyZone(deps) {
             mainChildren.push(el('div', { class: 'egd-ontology-human-empty', data: { testid: 'ontology-human-empty' } }, H.emptyWorld));
           }
         } else {
-          const openBriefHandler = typeof onOpenVisualBrief === 'function'
-            ? onOpenVisualBrief
-            : (typeof recordLinks?.openVisualBrief === 'function' ? recordLinks.openVisualBrief : null);
           const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
-          const A = mapV2.ONTOLOGY_AGENCY_TEXT;
+          const A = agencyCopy;
           const isCopied = v2.copiedSubjectId === hvm.focusedTopic.id;
           copySummaryBtn = typeof mapV2.formatSubjectMemoryMarkdown === 'function' && A?.copySummary
             ? el('button', {

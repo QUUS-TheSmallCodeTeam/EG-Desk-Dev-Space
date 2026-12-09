@@ -1525,6 +1525,105 @@ test('Phase 6 (#271): EGDeskDebugInspector reads direct array graph.lint (0 and 
   assert.equal(dirtyKpi?.measured, true);
 });
 
+// ---- 12. Phase 7: 1-Click [전체 브리프] Button in Human Map Bar ----
+
+test('Phase 7: [전체 브리프] button renders when >= 2 topics & callback wired, opens valid overview brief, and hides on 1 topic or no callback', async (t) => {
+  const twoTopicGraph = {
+    schemaVersion: 3,
+    mapV2: true,
+    windowLog: true,
+    nodes: [
+      { id: 'subj-1', label: '운영 서버', type: 'world_subject', layer: 'physical' },
+      { id: 'subj-2', label: '배포 규칙', type: 'world_subject', layer: 'virtual' },
+      { id: 'f-1', type: 'fact', about: 'subj-1', subjectId: 'subj-1', label: 'RAM', value: '64GB', timeSlice: 'present', humanDecision: true, decisionOwner: 'person' },
+      { id: 'f-2', type: 'fact', about: 'subj-2', subjectId: 'subj-2', label: '리뷰', value: '2인 승인', timeSlice: 'present' },
+      { id: 'f-secret', type: 'fact', about: 'subj-1', subjectId: 'subj-1', label: '비밀', value: 'SECRET-P7-NEVER', prohibited: true },
+    ],
+    edges: [],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [
+      { changeId: 'chg-p7-1', kind: 'fact_note', at: '2026-06-11T10:00:00Z', about: '운영 서버 64GB', added: [{ collection: 'nodes', key: 'f-1', record: {} }] },
+    ],
+  };
+  const oneTopicGraph = {
+    ...twoTopicGraph,
+    nodes: [twoTopicGraph.nodes[0], twoTopicGraph.nodes[2]],
+  };
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  globalThis.document = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  let activeGraph = twoTopicGraph;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes(activeGraph);
+  };
+  const cleanup = [];
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const mountCard = async ({ withCallback = true } = {}) => {
+    const body = new Element('div');
+    const root = new Element('div', { class: 'egd-ontology-card' });
+    root.appendChild(body);
+    const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+    const el = (tag, props = {}, ...c) => new Element(tag, props, c);
+    const briefs = [];
+    const zone = createOntologyZone({
+      ONTOLOGY_GRAPH_URL: 'x',
+      allocCardSeq: () => 1,
+      el,
+      focusCanvasCard() {},
+      focusOpenSourceCard: () => null,
+      ...(withCallback ? { onOpenVisualBrief: (b) => briefs.push(b) } : {}),
+      raiseCardZ: () => 1,
+      resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+      revealPlacedCanvasCard() {},
+      singletonSourceRef: () => ({ kind: 'ontology' }),
+      spawnDeskWindowShell: () => desk,
+      svgEl: el,
+      syncOntologyPresentationState() {},
+      ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+    });
+    zone.spawnOntologyMapCard();
+    await settled();
+    return { body, briefs };
+  };
+
+  // 1. >= 2 topics + callback -> renders [전체 브리프] inside .egd-ontology-human-bar, opens valid overview brief, zero forms
+  const r1 = await mountCard({ withCallback: true });
+  const bar = byTest(r1.body, 'ontology-human-bar')[0];
+  const ovBtn = byTest(bar, 'ontology-human-overview-brief')[0];
+  assert.ok(ovBtn, '[전체 브리프] button renders inside human bar when >= 2 topics and callback wired');
+  assert.equal(ovBtn.textContent, '전체 브리프');
+  assert.equal(ovBtn.classList.contains('egd-ontology-human-brief-btn'), true);
+  click(ovBtn);
+  assert.equal(r1.briefs.length, 1);
+  const brief = r1.briefs[0];
+  assert.equal(brief.version, 2);
+  assert.ok(brief.blocks.some((b) => b.type === 'bar-chart' && b.items.length === 2));
+  assert.equal(JSON.stringify(brief).includes('SECRET-P7-NEVER'), false);
+  assert.doesNotMatch(JSON.stringify(brief), /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i);
+
+  const schemaPath = path.join(APP_DIR, 'overlay', 'resources', 'EGDeskBriefSchema.sys.mjs');
+  if (fs.existsSync(schemaPath)) {
+    const BriefSchema = await import(pathToFileURL(schemaPath).href);
+    const check = BriefSchema.validateVisualBrief(brief);
+    assert.equal(check.ok, true, `Overview brief from button must pass schema: ${(check.errors || []).join('; ')}`);
+  }
+
+  // 2. Callback omitted -> button hidden
+  const r2 = await mountCard({ withCallback: false });
+  assert.equal(byTest(r2.body, 'ontology-human-overview-brief').length, 0);
+
+  // 3. Only 1 topic -> button hidden
+  activeGraph = oneTopicGraph;
+  const r3 = await mountCard({ withCallback: true });
+  assert.equal(byTest(r3.body, 'ontology-human-overview-brief').length, 0);
+});
+
+
 
 
 
