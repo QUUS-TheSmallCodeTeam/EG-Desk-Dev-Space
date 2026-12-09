@@ -386,7 +386,20 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             </div>
             <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card"></div>
             <div id="sd-hidden-card" class="egd-canvas-card egd-side-dock-card" hidden></div>
-            <article id="sd-vbrief-custom" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock"></article>
+            <article id="sd-vbrief-custom" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock" style="width: 420px; box-sizing: border-box;">
+              <header class="egd-vbrief-header">
+                <div class="egd-vbrief-title-group"><h2 class="egd-vbrief-title">회사 서버 · 기억 요약</h2></div>
+                <div id="sd-vb-actions" class="egd-vbrief-actions">
+                  <select class="egd-vbrief-history-select"><option>회사 서버 · 기억 요약</option></select>
+                  <button type="button" class="egd-vbrief-btn egd-vbrief-btn-copy-md">마크다운 복사</button>
+                  <button type="button" class="egd-vbrief-btn egd-vbrief-btn-save-memo">메모로 저장</button>
+                  <button type="button" class="egd-vbrief-btn egd-vbrief-btn-present">발표 모드</button>
+                  <button type="button" class="egd-vbrief-btn">스토리</button>
+                  <button type="button" class="egd-vbrief-btn">캔버스로</button>
+                  <button id="sd-vb-close-btn" type="button" class="egd-vbrief-btn">닫기</button>
+                </div>
+              </header>
+            </article>
             <div id="sd-hidden-custom" class="egd-side-dock-custom" hidden></div>
           </div>
         </aside>
@@ -792,6 +805,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       sdHiddenCardDisplay: cs('#sd-hidden-card').display,
       sdHiddenCustomDisplay: cs('#sd-hidden-custom').display,
       sdVbriefCustomOverflowY: cs('#sd-vbrief-custom').overflowY,
+      sdVbActionsRight: document.querySelector('#sd-vb-actions').getBoundingClientRect().right,
+      sdVbCloseRight: document.querySelector('#sd-vb-close-btn').getBoundingClientRect().right,
+      sdVbRootRight: document.querySelector('#sd-vbrief-custom').getBoundingClientRect().right,
       sdUnpinHiddenDisplay: cs('#sd-unpin-hidden').display,
       focusSdTogglePos: cs('#egd-focus-side-dock-toggle').position,
       focusSdToggleBottom: cs('#egd-focus-side-dock-toggle').bottom,
@@ -876,6 +892,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(hcDark.sdHiddenCardDisplay, 'none', 'Inactive Side-Dock pinned card hides cleanly even over author display:flex');
   assert.equal(hcDark.sdHiddenCustomDisplay, 'none', 'Inactive Side-Dock custom pane hides cleanly');
   assert.equal(hcDark.sdVbriefCustomOverflowY, 'auto', 'Visual Brief custom tab scrolls vertically inside Side-Dock');
+  assert.ok(hcDark.sdVbActionsRight <= hcDark.sdVbRootRight + 1, `Side-Dock Visual Brief actions wrap cleanly within 420px (actionsRight=${hcDark.sdVbActionsRight}, rootRight=${hcDark.sdVbRootRight})`);
+  assert.ok(hcDark.sdVbCloseRight <= hcDark.sdVbRootRight + 1, `Side-Dock Visual Brief last button stays inside 420px without clip (closeRight=${hcDark.sdVbCloseRight}, rootRight=${hcDark.sdVbRootRight})`);
   assert.equal(hcDark.sdUnpinHiddenDisplay, 'none', 'Side-Dock unpin button hides cleanly on custom tabs');
   assert.equal(hcDark.focusSdTogglePos, 'fixed', 'Focus Mode Side-Dock toggle anchors fixed bottom-right');
   assert.equal(hcDark.focusSdToggleBottom, '14px', 'Focus Mode Side-Dock toggle aligns with focus-exit bottom');

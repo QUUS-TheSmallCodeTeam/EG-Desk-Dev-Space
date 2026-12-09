@@ -25924,11 +25924,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow-wrap: break-word;
 }
 :root.egd-design-virtual .egd-vbrief-actions {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="side-dock"] .egd-vbrief-actions {
+  flex: 1 1 100%;
+  max-width: 100%;
 }
 :root.egd-design-virtual .egd-vbrief-history-select {
   max-width: 180px;
@@ -27160,6 +27166,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-visual-brief-card.egd-card-focus-framed .egd-vbrief-hero-headline {
   font-size: 24px;
+}
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="side-dock"] .egd-vbrief-tour-nav {
+  flex-wrap: wrap;
+}
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="side-dock"] .egd-vbrief-tour-pills {
+  flex: 1 0 100%;
 }
 :root.egd-design-virtual .egd-vbrief-tour-hint {
   flex: 0 0 auto;
