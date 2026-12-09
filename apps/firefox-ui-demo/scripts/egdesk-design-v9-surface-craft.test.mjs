@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -299,6 +299,21 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div id="onto-proxy-card" class="egd-canvas-card egd-ontology-card" data-egd-semantic-level="outline">
           <button id="onto-proxy-tile" class="egd-semantic-proxy" data-lod="outline"><span class="egd-semantic-label">기억 지도</span></button>
         </div>
+        <div id="onto-w7-card" class="egd-canvas-card egd-ontology-card">
+          <div class="egd-ontology-mapv2">
+            <div id="w7-used-list" class="egd-ontology-loop-used-list">
+              <button id="w7-chip" class="egd-ontology-loop-used-chip">메모 #1</button>
+              <button id="w7-talk" class="egd-ontology-loop-talk-btn">고치기</button>
+            </div>
+          </div>
+        </div>
+        <div id="file-card" class="egd-canvas-card egd-file-card">
+          <div class="egdesk-file-view">
+            <div class="egdesk-file-code-editor"><div class="cm-editor"><div id="cm-gutters" class="cm-gutters">1</div></div></div>
+            <div id="file-viewer" class="egdesk-file-viewer"><pre id="file-pre"><code>const a = 1;</code></pre></div>
+          </div>
+        </div>
+        <div id="egd-chat-return"><button class="egd-chat-return-button">대화로 돌아가기</button></div>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -382,6 +397,14 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoProxyBg: cs('#onto-proxy-tile').backgroundColor,
       hintArrowLeftTf: cs('#hint-arrow-left').transform,
       hintArrowDownTf: cs('#hint-arrow-down').transform,
+      w7ListBg: cs('#w7-used-list').backgroundColor,
+      w7ChipBg: cs('#w7-chip').backgroundColor,
+      w7ChipColor: cs('#w7-chip').color,
+      w7TalkColor: cs('#w7-talk').color,
+      cmGuttersBg: cs('#cm-gutters').backgroundColor,
+      fileViewerColor: cs('#file-viewer').color,
+      filePreBg: cs('#file-pre').backgroundColor,
+      chatReturnRadius: cs('#egd-chat-return').borderTopLeftRadius,
     };
   })()`);
 
@@ -420,4 +443,22 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   }
   assert.notEqual(dark.hintArrowLeftTf, 'none', 'left hint SVG arrow rotates -90deg in xhtml namespace');
   assert.notEqual(dark.hintArrowDownTf, 'none', 'down hint SVG arrow rotates 180deg in xhtml namespace');
+
+  // Wave 3: W7 Ontology Loop dark-mode bridging + File/CodeMirror + Jump-Back pill
+  for (const [label, bgStr] of [
+    ['w7ListBg', dark.w7ListBg],
+    ['w7ChipBg', dark.w7ChipBg],
+    ['cmGuttersBg', dark.cmGuttersBg],
+    ['filePreBg', dark.filePreBg],
+  ]) {
+    const c = parseGeckoRgb(bgStr);
+    assert.ok(c && c.r <= 72 && c.g <= 76 && c.b <= 72, `dark ${label} has zero white leak (${bgStr})`);
+  }
+  const w7ChipBg = parseGeckoRgb(dark.w7ChipBg);
+  const w7ChipInk = parseGeckoRgb(dark.w7ChipColor);
+  assert.ok(w7ChipBg && w7ChipInk && contrastRatio(w7ChipInk, w7ChipBg) >= 4.5, 'dark W7 used-chip contrast >= 4.5');
+  const filePreBg = parseGeckoRgb(dark.filePreBg);
+  const fileViewerInk = parseGeckoRgb(dark.fileViewerColor);
+  assert.ok(filePreBg && fileViewerInk && contrastRatio(fileViewerInk, filePreBg) >= 4.5, 'dark File viewer contrast >= 4.5');
+  assert.equal(dark.chatReturnRadius, '999px', 'Jump-Back pill uses virtual pill radius');
 });
