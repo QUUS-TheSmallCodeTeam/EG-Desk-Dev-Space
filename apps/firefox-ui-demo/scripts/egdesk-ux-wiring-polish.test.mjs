@@ -1105,8 +1105,9 @@ test('Wave 5: Settings Agent form & delete confirm support IME-safe Escape/Cmd+S
   const agentDetailSrc = extractSection('    const renderAgentDetail = () => {', '    const renderAgentModelEditor =');
   assert.match(agentDetailSrc, /testid: 'settings-agent-delete-confirm'[\s\S]{0,400}ev\.key !== 'Escape' \|\| ev\.isComposing \|\| ev\.keyCode === 229 \|\| agents\.busy/);
   // Icon-only controls & shortcut hints
-  assert.match(surfaceSource, /class: 'egd-board-region-menu-button', title: '보드 작업', 'aria-label': '보드 작업'/);
+  assert.match(surfaceSource, /region\.querySelector\('\.egd-board-region-menu-button'\)\?\.setAttribute\('aria-label', `\$\{projection\.title\} 보드 작업`\)/);
   assert.match(surfaceSource, /class: 'egd-rail-search-input',[\s\S]{0,160}title: '검색 또는 AI에게 요청 \(⌘K\)',[\s\S]{0,80}'aria-label': '검색 또는 AI에게 요청 \(⌘K\)'/);
   assert.match(surfaceSource, /class: 'egd-rail-search-clear',[\s\S]{0,120}'aria-label': '검색어 지우기'/);
   assert.match(surfaceSource, /class: 'egd-hud-close',[\s\S]{0,80}title: '닫기 \(Esc\)'/);
+  assert.match(surfaceSource, /class: 'egd-rail-focus-view',[\s\S]{0,160}Esc로 종료/);
 });

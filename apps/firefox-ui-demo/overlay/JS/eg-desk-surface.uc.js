@@ -9584,7 +9584,7 @@
         el('span', { class: 'egd-board-region-current', hidden: true }, '현재 보드'),
         el('span', { class: 'egd-board-region-unsaved', hidden: true }, '저장 안 됨'),
         buildBoardRegionProjectChip(projection),
-        el('button', { type: 'button', class: 'egd-board-region-menu-button', title: '보드 작업', 'aria-label': '보드 작업',
+        el('button', { type: 'button', class: 'egd-board-region-menu-button', title: '보드 작업',
           'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { testid: 'board-menu', projectionId: projection.id },
           onclick: (ev) => {
             ev.stopPropagation();
