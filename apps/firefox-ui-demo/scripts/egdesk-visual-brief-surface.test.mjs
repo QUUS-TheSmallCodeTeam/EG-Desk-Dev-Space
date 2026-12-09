@@ -916,3 +916,80 @@ test('VisualBriefHost Phase 9: focus-split action resolves two distinct cards, k
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost Phase 10: on-site guided callout badge mounts on spotlighted Canvas card, advances nextStep, and clears cleanly', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const ontoCard = el('div', { id: 'card-onto-p10', class: 'egd-canvas-card', data: { deskWindowKind: 'ontology' } });
+  ontoCard._windowTitle = '기억 지도';
+  canvasLayer.appendChild(ontoCard);
+
+  const escapeSyncEvents = [];
+  let nextStepClicks = 0;
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    listCanvasCards: () => [ontoCard],
+    getCardGeometry: () => ({ x: 200, y: 120, width: 640, height: 480 }),
+    onCalloutEscapeLayerSync: (open) => escapeSyncEvents.push(open),
+    ringDurationMs: 0,
+  });
+
+  host.present(sampleBrief({ id: 'brief-p10-callout' }));
+
+  // Spotlight with guided tour callout meta mounts floating badge directly inside spotlighted Canvas card
+  assert.equal(host.spotlight(
+    { cardId: 'card-onto-p10' },
+    {
+      stepIndex: 1,
+      totalSteps: 4,
+      callout: '이 카드에서 주제 연결 구조를 확인하세요.',
+      nextStep: () => { nextStepClicks += 1; },
+    }
+  ), true);
+
+  assert.equal(host.hasCallout(), true);
+  assert.equal(host.getState().hasCallout, true);
+  assert.deepEqual(escapeSyncEvents, [true]);
+  const callout = ontoCard.querySelector('[data-testid="vbrief-canvas-callout"]');
+  assert.ok(callout, 'floating guided callout must mount inside spotlighted card');
+  assert.equal(callout.dataset.noWindowDrag, 'true');
+  assert.equal(callout.querySelector('[data-testid="vbrief-callout-step"]').textContent, '2/4');
+  assert.ok(callout.textContent.includes('이 카드에서 주제 연결 구조를 확인하세요.'));
+
+  // Clicking "다음 →" clears current callout and invokes nextStep
+  const nextBtn = callout.querySelector('[data-testid="vbrief-callout-next"]');
+  assert.ok(nextBtn);
+  nextBtn.click();
+  assert.equal(nextStepClicks, 1);
+  assert.equal(host.hasCallout(), false);
+  assert.deepEqual(escapeSyncEvents, [true, false]);
+
+  // Final step omits "다음 →" button, and "×" closes callout cleanly
+  host.spotlight(
+    { cardId: 'card-onto-p10' },
+    { stepIndex: 3, totalSteps: 4, callout: '마지막 단계입니다.', nextStep: () => { nextStepClicks += 1; } }
+  );
+  const lastCallout = ontoCard.querySelector('[data-testid="vbrief-canvas-callout"]');
+  assert.ok(lastCallout);
+  assert.equal(lastCallout.querySelector('[data-testid="vbrief-callout-next"]'), null, 'final step must omit next button');
+  lastCallout.querySelector('[data-testid="vbrief-callout-close"]').click();
+  assert.equal(host.hasCallout(), false);
+  assert.equal(ontoCard.querySelector('[data-testid="vbrief-canvas-callout"]'), null);
+
+  // Dismissing brief also cleans up any open callout
+  host.spotlight({ cardId: 'card-onto-p10' }, { callout: '브리프 닫기 시 자동 정리' });
+  assert.equal(host.hasCallout(), true);
+  host.dispose();
+  assert.equal(host.hasCallout(), false);
+  assert.equal(ontoCard.querySelector('[data-testid="vbrief-canvas-callout"]'), null);
+  dock.dispose();
+});

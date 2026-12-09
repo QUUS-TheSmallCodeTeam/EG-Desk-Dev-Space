@@ -38212,6 +38212,7 @@
         _savedMaxWidth: secondCard.style.maxWidth || '',
         _savedMaxHeight: secondCard.style.maxHeight || '',
         ratio: FocusStage.clampFocusSplitRatio(ratio ?? FocusStage.FOCUS_SPLIT_DEFAULT_RATIO),
+        activePane: 'primary',
       };
     } else if (ratio !== undefined) {
       fullscreen.split.ratio = FocusStage.clampFocusSplitRatio(ratio);
@@ -38225,7 +38226,11 @@
     const split = fullscreen?.split;
     if (!split) return false;
     fullscreen.split = null;
+    const primaryCard = document.getElementById(fullscreen.cardId);
     const secondCard = document.getElementById(split.cardId);
+    if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
+      FocusStage.syncFocusSplitActivePane(primaryCard, secondCard, null);
+    }
     if (secondCard) {
       secondCard.classList.remove(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
       if (restoreRect && split.rect) applyCardRect(secondCard, split.rect);
@@ -38272,16 +38277,38 @@
     fullscreen.rect = oldSecondaryRect;
     fullscreen._savedMaxWidth = oldSecondaryMaxW;
     fullscreen._savedMaxHeight = oldSecondaryMaxH;
+    const prevActivePane = split.activePane === 'secondary' ? 'primary' : 'secondary';
     fullscreen.split = {
       cardId: oldPrimary.id,
       rect: oldPrimaryRect,
       _savedMaxWidth: oldPrimaryMaxW,
       _savedMaxHeight: oldPrimaryMaxH,
       ratio: FocusStage.clampFocusSplitRatio(split.ratio),
+      activePane: prevActivePane,
     };
     document.documentElement.classList.toggle('egd-browser-fullscreen-active', oldSecondary.classList.contains('egd-browser-card'));
-    setActiveEntity(oldSecondary);
+    setActiveEntity(prevActivePane === 'secondary' ? oldPrimary : oldSecondary);
     syncCardFullscreenLayout({ reframe: true });
+    return true;
+  }
+
+  function setFocusSplitActivePane(pane, { focus = false } = {}) {
+    const fullscreen = state.cardFullscreen;
+    const split = fullscreen?.split;
+    if (!fullscreen || !split?.cardId) return false;
+    const resolved = pane === 'secondary' ? 'secondary' : 'primary';
+    const primaryCard = document.getElementById(fullscreen.cardId);
+    const secondCard = document.getElementById(split.cardId);
+    if (!primaryCard || !secondCard) return false;
+    split.activePane = resolved;
+    if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
+      FocusStage.syncFocusSplitActivePane(primaryCard, secondCard, resolved);
+    }
+    const targetCard = resolved === 'secondary' ? secondCard : primaryCard;
+    setActiveEntity(targetCard);
+    if (focus && typeof FocusStage !== 'undefined' && typeof FocusStage.focusBestElementInCard === 'function') {
+      FocusStage.focusBestElementInCard(targetCard);
+    }
     return true;
   }
 
@@ -38716,26 +38743,74 @@
     enter: (card, opts) => enterFocusSplit(card, opts),
     exit: (opts) => exitFocusSplit(opts),
     swap: () => swapFocusSplit(),
+    focusPane: (pane) => setFocusSplitActivePane(pane, { focus: true }),
     isActive: () => Boolean(state.cardFullscreen?.split?.cardId),
     getState: () => (state.cardFullscreen?.split
-      ? { primaryCardId: state.cardFullscreen.cardId, secondaryCardId: state.cardFullscreen.split.cardId, ratio: state.cardFullscreen.split.ratio }
+      ? {
+        primaryCardId: state.cardFullscreen.cardId,
+        secondaryCardId: state.cardFullscreen.split.cardId,
+        ratio: state.cardFullscreen.split.ratio,
+        activePane: state.cardFullscreen.split.activePane || 'primary',
+      }
       : null),
   };
 
-  if (typeof window !== 'undefined') window.addEventListener?.('keydown', (ev) => {
-    if (ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return;
-    const isMac = typeof servicesRef === 'function' ? servicesRef()?.appinfo?.OS === 'Darwin' : true;
-    const mod = isMac ? (ev.metaKey && !ev.ctrlKey) : (ev.ctrlKey && !ev.metaKey);
-    if (!mod || !ev.shiftKey || ev.altKey) return;
-    if (ev.code !== 'Backslash' && ev.key !== '\\' && ev.key !== '|') return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    toggleSideDockFromUserAction();
-  }, true);
+  if (typeof window !== 'undefined') {
+    const syncSplitPaneFromEventTarget = (ev) => {
+      const fullscreen = state.cardFullscreen;
+      const split = fullscreen?.split;
+      if (!split?.cardId || !ev?.target) return;
+      const primaryCard = document.getElementById(fullscreen.cardId);
+      const secondCard = document.getElementById(split.cardId);
+      if (secondCard && typeof secondCard.contains === 'function' && secondCard.contains(ev.target)) {
+        if (split.activePane !== 'secondary') setFocusSplitActivePane('secondary');
+      } else if (primaryCard && typeof primaryCard.contains === 'function' && primaryCard.contains(ev.target)) {
+        if (split.activePane !== 'primary') setFocusSplitActivePane('primary');
+      }
+    };
+    window.addEventListener?.('focusin', syncSplitPaneFromEventTarget, true);
+    window.addEventListener?.('pointerdown', syncSplitPaneFromEventTarget, true);
+    window.addEventListener?.('keydown', (ev) => {
+      if (ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return;
+      if (state.cardFullscreen?.split?.cardId && typeof FocusStage !== 'undefined' && typeof FocusStage.focusSplitPaneKeyTarget === 'function') {
+        const paneTarget = FocusStage.focusSplitPaneKeyTarget(ev);
+        if (paneTarget) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          setFocusSplitActivePane(paneTarget, { focus: true });
+          return;
+        }
+      }
+      const isMac = typeof servicesRef === 'function' ? servicesRef()?.appinfo?.OS === 'Darwin' : true;
+      const mod = isMac ? (ev.metaKey && !ev.ctrlKey) : (ev.ctrlKey && !ev.metaKey);
+      if (!mod || !ev.shiftKey || ev.altKey) return;
+      if (ev.code !== 'Backslash' && ev.key !== '\\' && ev.key !== '|') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      toggleSideDockFromUserAction();
+    }, true);
+  }
 
   // ============ Visual Brief v2 Surface Host (Side-Dock + Canvas + SSE Push) ============
   let visualBriefHostInstance = null;
   let visualBriefLastCaps = null;
+  let visualBriefCalloutEscapeId = null;
+
+  function syncVisualBriefCalloutEscapeLayer(open) {
+    if (typeof escapeLayers === 'undefined' || typeof escapeLayers?.push !== 'function') return;
+    if (open && !visualBriefCalloutEscapeId) {
+      visualBriefCalloutEscapeId = escapeLayers.push({
+        id: 'visual-brief-callout',
+        kind: 'popover',
+        isOpen: () => visualBriefHostInstance?.hasCallout?.() === true,
+        contains: (target) => !!target?.closest?.('.egd-vbrief-canvas-callout'),
+        dismiss: () => { visualBriefHostInstance?.clearCallout?.(); },
+      });
+    } else if (!open && visualBriefCalloutEscapeId) {
+      try { escapeLayers.remove(visualBriefCalloutEscapeId); } catch {}
+      visualBriefCalloutEscapeId = null;
+    }
+  }
 
   async function briefFetchJson(path, options = {}) {
     try {
@@ -38915,6 +38990,7 @@
         }
         return enterFocusSplit(secondaryCard, { ratio: opts?.ratio });
       },
+      onCalloutEscapeLayerSync: syncVisualBriefCalloutEscapeLayer,
       notify: (text) => { if (typeof boardNotice === 'function') boardNotice(text); },
       fetchJson: briefFetchJson,
     });
@@ -39015,7 +39091,8 @@
       return host ? host.updateChecklist(briefId, blockId, itemIndex, status) : Promise.resolve(false);
     },
     triggerAction: (action) => deskVisualBriefHost()?.triggerAction?.(action) === true,
-    spotlight: (target) => deskVisualBriefHost()?.spotlight?.(target) === true,
+    spotlight: (target, meta) => deskVisualBriefHost()?.spotlight?.(target, meta) === true,
+    clearCallout: () => visualBriefHostInstance?.clearCallout?.() === true,
     jumpBack: () => deskVisualBriefHost()?.jumpBack?.() === true,
     selectBrief: (id) => deskVisualBriefHost()?.selectBrief?.(id),
     syncFromBridge: () => syncVisualBriefFromBridge(),
@@ -39066,6 +39143,9 @@
       secondCard.style.zIndex = String(fullscreen.zIndex || ++cardZ);
       secondCard.classList.add(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
       document.documentElement.classList.add(FocusStage.FOCUS_SPLIT_CLASS);
+      if (typeof FocusStage.syncFocusSplitActivePane === 'function') {
+        FocusStage.syncFocusSplitActivePane(card, secondCard, split.activePane || 'primary');
+      }
       split._lastDividerRect = splitFrames.divider;
       split._lastSafeRect = safe;
       document.documentElement.style?.setProperty?.('--egd-focus-width', `${splitFrames.primary.width}px`);
@@ -39076,6 +39156,9 @@
       card.style.width = `${frame.width}px`;
       card.style.height = `${frame.height}px`;
       document.documentElement.classList.remove(FocusStage.FOCUS_SPLIT_CLASS);
+      if (typeof FocusStage.syncFocusSplitActivePane === 'function') {
+        FocusStage.syncFocusSplitActivePane(card, null, null);
+      }
       document.documentElement.style?.setProperty?.('--egd-focus-width', `${frame.width}px`);
       document.documentElement.style?.setProperty?.('--egd-focus-height', `${frame.height}px`);
       targetCamera = frame.camera;
@@ -39114,6 +39197,9 @@
     if (card?.style && fullscreen?._focusStageApplied) {
       if ('_savedMaxWidth' in fullscreen) card.style.maxWidth = fullscreen._savedMaxWidth;
       if ('_savedMaxHeight' in fullscreen) card.style.maxHeight = fullscreen._savedMaxHeight;
+    }
+    if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
+      FocusStage.syncFocusSplitActivePane(card, null, null);
     }
     card?.classList?.remove?.(FocusStage.FOCUS_FRAMED_CLASS);
     document.documentElement?.classList?.remove?.(FocusStage.FOCUS_STAGE_CLASS);

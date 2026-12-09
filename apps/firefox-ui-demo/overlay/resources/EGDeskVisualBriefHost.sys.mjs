@@ -18,6 +18,7 @@ const { briefToMarkdown, markdownToVisualBrief } = BriefSchema;
 export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
 export const VISUAL_BRIEF_RING_CLASS = 'egd-vbrief-canvas-ring';
+export const VISUAL_BRIEF_CALLOUT_CLASS = 'egd-vbrief-canvas-callout';
 export const VISUAL_BRIEF_DEFAULT_RING_MS = 6000;
 export const VISUAL_BRIEF_BRIDGE_ORIGIN = 'http://127.0.0.1:39218';
 
@@ -26,6 +27,8 @@ export const VISUAL_BRIEF_HOST_TEXT = Object.freeze({
   cardTitle: 'Visual Brief',
   spotlightMissing: '대상 카드를 캔버스에서 찾지 못했습니다.',
   focusSplitMissing: '분할 보기할 두 카드가 캔버스에 열려 있어야 합니다.',
+  calloutNextLabel: '다음 →',
+  calloutCloseLabel: '안내 닫기',
   newBriefNotice: (title) => `새 Visual Brief가 도착했습니다: ${title}`,
 });
 
@@ -230,6 +233,7 @@ export function createVisualBriefHost({
   onOpenFile = null,
   onFocusSplit = null,
   onAction = null,
+  onCalloutEscapeLayerSync = null,
   notify = null,
   fetchJson = null,
   canUseSideDock = () => true,
@@ -250,9 +254,96 @@ export function createVisualBriefHost({
   let jumpBackCamera = null;
   let ringEl = null;
   let ringTimer = 0;
+  let calloutEl = null;
+  let calloutCard = null;
   let lastSyncedSeq = -1;
   let switchingHost = false;
   let disposed = false;
+
+  const clearCallout = () => {
+    const had = Boolean(calloutEl);
+    if (calloutEl) {
+      try { calloutEl.remove?.(); } catch {}
+      calloutEl = null;
+    }
+    calloutCard = null;
+    if (had && typeof onCalloutEscapeLayerSync === 'function') {
+      try { onCalloutEscapeLayerSync(false); } catch {}
+    }
+    return had;
+  };
+
+  const mountCallout = (card, meta) => {
+    clearCallout();
+    const rawText = typeof meta?.callout === 'string'
+      ? meta.callout
+      : (typeof meta?.step?.callout === 'string' ? meta.step.callout : '');
+    const text = rawText.trim();
+    if (!text || !card || !doc?.createElement) return null;
+
+    const badge = doc.createElement('div');
+    badge.className = VISUAL_BRIEF_CALLOUT_CLASS;
+    badge.setAttribute('role', 'status');
+    badge.setAttribute('aria-live', 'polite');
+    badge.setAttribute('data-testid', 'vbrief-canvas-callout');
+    badge.setAttribute('data-no-window-drag', 'true');
+    badge.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    badge.addEventListener('click', (ev) => ev.stopPropagation());
+
+    const stepIndex = Number.isInteger(meta?.stepIndex) ? meta.stepIndex : null;
+    const totalSteps = Number.isInteger(meta?.totalSteps) ? meta.totalSteps : null;
+    if (stepIndex !== null && totalSteps !== null && totalSteps > 1) {
+      const stepPill = doc.createElement('span');
+      stepPill.className = 'egd-vbrief-canvas-callout-step';
+      stepPill.setAttribute('data-testid', 'vbrief-callout-step');
+      stepPill.textContent = `${stepIndex + 1}/${totalSteps}`;
+      badge.appendChild(stepPill);
+    }
+
+    const body = doc.createElement('span');
+    body.className = 'egd-vbrief-canvas-callout-text';
+    body.textContent = text;
+    badge.appendChild(body);
+
+    const hasNext = typeof meta?.nextStep === 'function'
+      && (stepIndex === null || totalSteps === null || stepIndex + 1 < totalSteps);
+    if (hasNext) {
+      const nextBtn = doc.createElement('button');
+      nextBtn.setAttribute('type', 'button');
+      nextBtn.className = 'egd-vbrief-canvas-callout-next';
+      nextBtn.setAttribute('data-testid', 'vbrief-callout-next');
+      nextBtn.textContent = VISUAL_BRIEF_HOST_TEXT.calloutNextLabel;
+      nextBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        clearCallout();
+        try { meta.nextStep(); } catch {}
+      });
+      badge.appendChild(nextBtn);
+    }
+
+    const closeBtn = doc.createElement('button');
+    closeBtn.setAttribute('type', 'button');
+    closeBtn.className = 'egd-vbrief-canvas-callout-close';
+    closeBtn.setAttribute('aria-label', VISUAL_BRIEF_HOST_TEXT.calloutCloseLabel);
+    closeBtn.setAttribute('title', VISUAL_BRIEF_HOST_TEXT.calloutCloseLabel);
+    closeBtn.setAttribute('data-testid', 'vbrief-callout-close');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearCallout();
+    });
+    badge.appendChild(closeBtn);
+
+    card.appendChild(badge);
+    calloutEl = badge;
+    calloutCard = card;
+    if (typeof onCalloutEscapeLayerSync === 'function') {
+      try { onCalloutEscapeLayerSync(true); } catch {}
+    }
+    return badge;
+  };
 
   const clearRing = () => {
     if (ringTimer) {
@@ -305,6 +396,7 @@ export function createVisualBriefHost({
 
   const clearActivePresentation = () => {
     clearRing();
+    clearCallout();
     jumpBackCamera = null;
     activeBrief = null;
     if (view) {
@@ -319,8 +411,9 @@ export function createVisualBriefHost({
     return Boolean(getSideDock?.());
   };
 
-  function handleSpotlight(target) {
+  function handleSpotlight(target, meta = null) {
     if (disposed || !target || typeof target !== 'object') return false;
+    clearCallout();
 
     const rawCards = listCanvasCards?.() || [];
     const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
@@ -348,6 +441,7 @@ export function createVisualBriefHost({
       }
       try { focusCard?.(card); } catch {}
       applyRing(card);
+      if (meta && typeof meta === 'object') mountCallout(card, meta);
       const rect = matched.geometry || getCardGeometry?.(card);
       if (rect && typeof setCamera === 'function') {
         const currentCam = getCamera?.() || { zoom: 1 };
@@ -383,6 +477,7 @@ export function createVisualBriefHost({
 
   function handleJumpBack() {
     clearRing();
+    clearCallout();
     if (!jumpBackCamera) return false;
     const target = jumpBackCamera;
     jumpBackCamera = null;
@@ -406,7 +501,7 @@ export function createVisualBriefHost({
         brief,
         hostMode: targetMode,
         history,
-        onSpotlight: (target) => handleSpotlight(target),
+        onSpotlight: (target, meta) => handleSpotlight(target, meta),
         onJumpBack: () => handleJumpBack(),
         onPinToSideDock: () => pinToSideDock(),
         onUnpinToCanvas: () => unpinToCanvas(),
@@ -516,6 +611,7 @@ export function createVisualBriefHost({
     }
     jumpBackCamera = null;
     clearRing();
+    clearCallout();
 
     const mounted = mountInHost(desiredMode, normalized);
     return { ok: mounted, brief: normalized, hostMode };
@@ -671,7 +767,8 @@ export function createVisualBriefHost({
     }
     if (type === 'spotlight-card' || type === 'spotlight') {
       const target = action.target || action.cardRef || (action.cardId || action.titleMatch || action.cardType || action.urlMatch || action.canvasRect ? action : null);
-      return target ? handleSpotlight(target) : false;
+      const meta = action.callout ? { callout: action.callout, ...(ctx || {}) } : ctx;
+      return target ? handleSpotlight(target, meta) : false;
     }
     if (type === 'ask-chat' || type === 'ask-brief') {
       const prompt = typeof action.prompt === 'string' ? action.prompt : (typeof action.text === 'string' ? action.text : null);
@@ -936,6 +1033,8 @@ export function createVisualBriefHost({
     triggerAction,
     updateChecklist: handleChecklistChange,
     spotlight: handleSpotlight,
+    clearCallout,
+    hasCallout: () => Boolean(calloutEl && calloutEl.isConnected),
     jumpBack: handleJumpBack,
     selectBrief,
     handleBridgeEvent,
@@ -951,6 +1050,7 @@ export function createVisualBriefHost({
       hostMode,
       historyCount: history.length,
       hasSpotlightRing: Boolean(ringEl),
+      hasCallout: Boolean(calloutEl && calloutEl.isConnected),
       hasJumpBack: Boolean(jumpBackCamera),
       lastSyncedSeq,
     }),

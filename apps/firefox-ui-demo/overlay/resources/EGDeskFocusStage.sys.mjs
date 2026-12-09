@@ -6,6 +6,7 @@ export const FOCUS_STAGE_CLASS = 'egd-card-focus-stage';
 export const FOCUS_FRAMED_CLASS = 'egd-card-focus-framed';
 export const FOCUS_SPLIT_CLASS = 'egd-card-focus-split';
 export const FOCUS_SPLIT_SECONDARY_CLASS = 'egd-card-focus-split-secondary';
+export const FOCUS_SPLIT_ACTIVE_PANE_ATTR = 'data-focus-pane-active';
 export const FOCUS_TRANSITION_CLASS = 'egd-focus-transitioning';
 export const FOCUS_TRANSITION_MS = 220;
 export const FOCUS_SPLIT_MIN_RATIO = 0.25;
@@ -114,6 +115,71 @@ export function computeCrispFocusSplitFrames(worldOrigin, safeRect, ratio = FOCU
       zoom: 1,
     },
   };
+}
+
+/**
+ * IME-safe and macOS Option-key-safe keyboard shortcut resolver for 2-Pane Focus Split.
+ * Returns 'primary' for Alt+1, 'secondary' for Alt+2, or null otherwise.
+ */
+export function focusSplitPaneKeyTarget(ev) {
+  if (!ev || ev.isComposing || ev.keyCode === 229 || ev.repeat || ev.defaultPrevented) return null;
+  if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return null;
+  if (ev.code === 'Digit1' || ev.key === '1') return 'primary';
+  if (ev.code === 'Digit2' || ev.key === '2') return 'secondary';
+  return null;
+}
+
+/**
+ * Syncs `data-focus-pane-active="true"` on the active Focus Split pane card.
+ */
+export function syncFocusSplitActivePane(primaryCard, secondaryCard, activePane = null) {
+  const apply = (node, active) => {
+    if (!node) return;
+    if (active) {
+      if (typeof node.setAttribute === 'function') node.setAttribute(FOCUS_SPLIT_ACTIVE_PANE_ATTR, 'true');
+      else if (node.dataset) node.dataset.focusPaneActive = 'true';
+    } else {
+      if (typeof node.removeAttribute === 'function') node.removeAttribute(FOCUS_SPLIT_ACTIVE_PANE_ATTR);
+      if (node.dataset && 'focusPaneActive' in node.dataset) delete node.dataset.focusPaneActive;
+    }
+  };
+  apply(primaryCard, activePane === 'primary');
+  apply(secondaryCard, activePane === 'secondary');
+}
+
+/**
+ * Focuses the most natural interactive editor/control inside a Focus Split pane card.
+ */
+export function focusBestElementInCard(card) {
+  if (!card || card.isConnected === false) return false;
+  const preferredSelectors = [
+    '.cm-content[contenteditable="true"]',
+    '.egd-codex-input',
+    '.xterm-helper-textarea',
+    'textarea:not([disabled])',
+    'browser',
+    '.egd-card-url',
+    'input:not([disabled]):not([type="hidden"])',
+    '[tabindex]:not([tabindex="-1"])',
+    'button:not([disabled])',
+  ];
+  for (const sel of preferredSelectors) {
+    let target = null;
+    try { target = card.querySelector?.(sel) || null; } catch {}
+    if (target && !target.hidden && typeof target.focus === 'function') {
+      try {
+        target.focus({ preventScroll: true });
+        return true;
+      } catch {}
+    }
+  }
+  if (typeof card.focus === 'function') {
+    try {
+      card.focus({ preventScroll: true });
+      return true;
+    } catch {}
+  }
+  return false;
 }
 
 /**

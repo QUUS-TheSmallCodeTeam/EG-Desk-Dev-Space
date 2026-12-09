@@ -58,6 +58,11 @@ function miniDOM() {
       if (k === 'class') return this.className;
       return this.attrs.has(k) ? this.attrs.get(k) : null;
     }
+    removeAttribute(k) {
+      if (k === 'id') this.id = '';
+      else if (k === 'class') this.className = '';
+      else this.attrs.delete(k);
+    }
     appendChild(child) {
       if (!child) return child;
       if (child.parentNode) child.parentNode.removeChild(child);
@@ -400,6 +405,8 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /testid: 'rail-search-pin-card'/);
   assert.match(surfaceSource, /class: 'egd-rail-search-pin-btn'/);
   assert.match(surfaceSource, /function swapFocusSplit\(\)/);
+  assert.match(surfaceSource, /function setFocusSplitActivePane\(/);
+  assert.match(surfaceSource, /syncVisualBriefCalloutEscapeLayer/);
   assert.match(surfaceSource, /focusSplit\?\.swapBtnEl/);
   assert.match(surfaceSource, /onFocusSplit:/);
   assert.doesNotMatch(surfaceSource, /egd-focus-split-toggle[\s\S]{0,120}innerHTML/);
@@ -908,4 +915,42 @@ test('Phase 9: Focus Split Swap button + Left Side-Dock 1024x768 clamping (zero 
 
   split.dispose();
   assert.equal(doc.getElementById('egd-focus-split-swap'), null);
+});
+
+test('Phase 10: Focus Split active-pane tracking, IME/macOS-safe Alt+1/Alt+2 key target, and focusBestElementInCard', () => {
+  // Alt+1 / Alt+2 including macOS Option+1 ('¡') / Option+2 ('™') via ev.code
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, code: 'Digit1', key: '¡' }), 'primary');
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, code: 'Digit2', key: '™' }), 'secondary');
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, key: '1' }), 'primary');
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, key: '2' }), 'secondary');
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, metaKey: true, code: 'Digit1' }), null);
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, isComposing: true, code: 'Digit1' }), null);
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: true, keyCode: 229, code: 'Digit2' }), null);
+  assert.equal(FocusStage.focusSplitPaneKeyTarget({ altKey: false, code: 'Digit1' }), null);
+
+  const { doc, canvas, el } = miniDOM();
+  const primaryCard = el('div', { id: 'card-p10-1', class: 'egd-canvas-card egd-card-focus-framed' });
+  const secondaryCard = el('div', { id: 'card-p10-2', class: 'egd-canvas-card egd-card-focus-split-secondary' });
+  const chatInput = el('textarea', { class: 'egd-codex-input' });
+  secondaryCard.appendChild(chatInput);
+  canvas.appendChild(primaryCard);
+  canvas.appendChild(secondaryCard);
+
+  // Sync active pane attribute cleanly
+  FocusStage.syncFocusSplitActivePane(primaryCard, secondaryCard, 'primary');
+  assert.equal(primaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), 'true');
+  assert.equal(secondaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+
+  FocusStage.syncFocusSplitActivePane(primaryCard, secondaryCard, 'secondary');
+  assert.equal(primaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+  assert.equal(secondaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), 'true');
+
+  // focusBestElementInCard focuses preferred editor inside secondary card
+  assert.equal(FocusStage.focusBestElementInCard(secondaryCard), true);
+  assert.equal(doc.activeElement, chatInput);
+
+  // Clearing removes attribute from both panes
+  FocusStage.syncFocusSplitActivePane(primaryCard, secondaryCard, null);
+  assert.equal(primaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+  assert.equal(secondaryCard.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
 });
