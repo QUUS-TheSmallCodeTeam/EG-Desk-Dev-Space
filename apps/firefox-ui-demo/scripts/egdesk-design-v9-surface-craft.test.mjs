@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF', 'PHASE3CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -378,15 +378,38 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             </div>
           </div>
           <div class="egd-side-dock-stage">
+            <div id="egd-side-dock-empty" class="egd-side-dock-empty">
+              <h3 class="egd-side-dock-empty-title">사이드 패널</h3>
+              <div id="sd-quick-grid" class="egd-side-dock-quick-grid">
+                <button id="sd-quick-brief" type="button" class="egd-side-dock-quick-btn" data-quick-action="brief">최신 브리프 보기</button>
+              </div>
+            </div>
             <div id="sd-pinned-card" class="egd-canvas-card egd-side-dock-card"></div>
             <div id="sd-hidden-card" class="egd-canvas-card egd-side-dock-card" hidden></div>
             <article id="sd-vbrief-custom" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock"></article>
             <div id="sd-hidden-custom" class="egd-side-dock-custom" hidden></div>
           </div>
         </aside>
+        <button id="egd-side-dock-toggle" type="button"><span id="sd-count-badge" class="egd-side-dock-count-badge">2</span></button>
+        <div id="egd-board-notice">알림 테스트</div>
+        <div id="onto-human-card" class="egd-canvas-card egd-ontology-card">
+          <div id="onto-human-root" class="egd-ontology-human" data-compact="true" data-provenance-open="true">
+            <div id="onto-human-main" class="egd-ontology-human-main" hidden>
+              <section id="onto-human-log-drawer" class="egd-ontology-human-log-drawer"><div class="egd-ontology-human-log-row"><button type="button" class="egd-ontology-human-filter-btn">최근 변경</button></div></section>
+            </div>
+            <div id="onto-human-prov" class="egd-ontology-human-provenance">
+              <button id="onto-prov-back" type="button" class="egd-ontology-human-prov-back">← 목록으로</button>
+              <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
+            </div>
+          </div>
+        </div>
         <button id="egd-focus-side-dock-toggle" type="button" class="egd-focus-side-dock-toggle" aria-pressed="true">사이드 패널 접기</button>
         <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
         <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas" data-egd-brief-layout="compare">
+          <header class="egd-vbrief-header">
+            <div class="egd-vbrief-title-group"><h2 id="vb-title" class="egd-vbrief-title">EG-Desk 시각 브리핑 v2.5</h2></div>
+            <div class="egd-vbrief-actions"><button id="vb-copy-md" type="button" class="egd-vbrief-btn egd-vbrief-btn-copy-md" data-copied="true">복사했습니다</button></div>
+          </header>
           <nav class="egd-vbrief-tour"><div class="egd-vbrief-tour-nav"><button id="vb-pill-active" class="egd-vbrief-tour-pill" data-active="true">1. 개요</button></div></nav>
           <div id="vb-body" class="egd-vbrief-body">
             <section class="egd-vbrief-block" data-brief-block-type="metrics">
@@ -394,8 +417,24 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="flow">
               <div class="egd-vbrief-flow-wrap">
-                <svg class="egd-vbrief-flow-svg" viewBox="0 0 200 100"><g class="egd-vbrief-flow-node" data-tone="primary"><rect id="vb-flow-rect" class="egd-vbrief-flow-node-rect" x="10" y="10" width="120" height="50"></rect><text id="vb-flow-label" class="egd-vbrief-flow-node-label" x="70" y="38">Bridge</text></g></svg>
+                <svg class="egd-vbrief-flow-svg" viewBox="0 0 200 100">
+                  <g class="egd-vbrief-flow-lanes"><rect id="vb-lane-rect" class="egd-vbrief-flow-lane-rect" x="2" y="2" width="196" height="96"></rect></g>
+                  <g class="egd-vbrief-flow-node" data-tone="primary" data-has-card-ref="true"><rect id="vb-flow-rect" class="egd-vbrief-flow-node-rect" x="10" y="10" width="120" height="50"></rect><text id="vb-flow-label" class="egd-vbrief-flow-node-label" x="70" y="38">Bridge</text></g>
+                </svg>
               </div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="bar-chart">
+              <div class="egd-vbrief-barchart-list">
+                <div class="egd-vbrief-barchart-row">
+                  <div class="egd-vbrief-barchart-row-head"><span class="egd-vbrief-barchart-label">Ontology</span><span id="vb-bar-val" class="egd-vbrief-barchart-value">2.4x</span></div>
+                  <svg class="egd-vbrief-barchart-svg" viewBox="0 0 100 10"><rect class="egd-vbrief-barchart-track" x="0" y="0" width="100" height="10"></rect><rect id="vb-bar-fill" class="egd-vbrief-barchart-fill" data-tone="success" x="0" y="0" width="80" height="10"></rect></svg>
+                </div>
+              </div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="timeline">
+              <ol class="egd-vbrief-timeline">
+                <li class="egd-vbrief-timeline-item" data-status="active"><span id="vb-tl-dot" class="egd-vbrief-timeline-dot"></span><div class="egd-vbrief-timeline-body"><div class="egd-vbrief-timeline-meta"><span id="vb-tl-time" class="egd-vbrief-timeline-time">16:00</span><span class="egd-vbrief-timeline-title">Phase 3</span></div></div></li>
+              </ol>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="code">
               <div class="egd-vbrief-code-card"><pre class="egd-vbrief-code-pre"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span class="egd-vbrief-code-text">+ok</span></div></pre></div>
@@ -763,6 +802,26 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbCheckBtnCursor: cs('#vb-check-btn').cursor,
       vbCheckBtnBg: cs('#vb-check-btn').backgroundColor,
       vbCheckBtnColor: cs('#vb-check-btn').color,
+      vbTitleWordBreak: cs('#vb-title').wordBreak,
+      vbBarValNumeric: cs('#vb-bar-val').fontVariantNumeric,
+      vbBarFill: cs('#vb-bar-fill').fill,
+      vbLaneStroke: cs('#vb-lane-rect').stroke,
+      vbTlTimeNumeric: cs('#vb-tl-time').fontVariantNumeric,
+      vbCopyMdBg: cs('#vb-copy-md').backgroundColor,
+      vbCopyMdColor: cs('#vb-copy-md').color,
+      sdQuickGridDisplay: cs('#sd-quick-grid').display,
+      sdCountBadgeBg: cs('#sd-count-badge').backgroundColor,
+      sdCountBadgeColor: cs('#sd-count-badge').color,
+      sdCountBadgeNumeric: cs('#sd-count-badge').fontVariantNumeric,
+      ontoHumanDrawerBg: cs('#onto-human-log-drawer').backgroundColor,
+      ontoCompactMainDisplay: cs('#onto-human-main').display,
+      ontoCompactProvMaxH: cs('#onto-human-prov').maxHeight,
+      noticeRightOpen: (() => {
+        document.documentElement.classList.add('egd-side-dock-open');
+        const r = cs('#egd-board-notice').right;
+        document.documentElement.classList.remove('egd-side-dock-open');
+        return r;
+      })(),
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -805,4 +864,17 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.match(hcDark.vbCheckProgNumeric, /tabular-nums/, 'Visual Brief checklist progress badge uses tabular-nums');
   assert.equal(hcDark.vbCheckBtnCursor, 'pointer', 'Interactive Visual Brief checklist checkbox uses pointer cursor');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCheckBtnColor), parseGeckoRgb(hcDark.vbCheckBtnBg)) >= 4.5, 'HC dark Visual Brief done checklist toggle contrast >= 4.5');
+  assert.equal(hcDark.vbTitleWordBreak, 'keep-all', 'Visual Brief Korean titles prevent mid-word orphan breaks');
+  assert.match(hcDark.vbBarValNumeric, /tabular-nums/, 'Visual Brief v2.5 bar-chart value uses tabular-nums');
+  assert.equal(hcDark.vbBarFill, 'rgb(237, 236, 231)', `XHTML-safe SVG bar-chart fill uses primary ink in HC dark (got ${hcDark.vbBarFill})`);
+  assert.equal(hcDark.vbLaneStroke, 'rgb(237, 236, 231)', `XHTML-safe SVG swimlane border uses outline in HC dark (got ${hcDark.vbLaneStroke})`);
+  assert.match(hcDark.vbTlTimeNumeric, /tabular-nums/, 'Visual Brief v2.5 timeline timestamp uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCopyMdColor), parseGeckoRgb(hcDark.vbCopyMdBg)) >= 4.5, 'HC dark Copy-Markdown confirmation contrast >= 4.5');
+  assert.equal(hcDark.sdQuickGridDisplay, 'grid', 'Side-Dock empty state renders 2-col quick-pin grid');
+  assert.match(hcDark.sdCountBadgeNumeric, /tabular-nums/, 'Side-Dock toggle count badge uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.sdCountBadgeColor), parseGeckoRgb(hcDark.sdCountBadgeBg)) >= 4.5, 'HC dark Side-Dock count badge contrast >= 4.5');
+  assert.equal(hcDark.ontoHumanDrawerBg, 'rgb(54, 57, 52)', `Human Map Recent Changes drawer matches dark elevated surface (got ${hcDark.ontoHumanDrawerBg})`);
+  assert.equal(hcDark.ontoCompactMainDisplay, 'none', 'Compact Ontology Provenance hides main pane cleanly');
+  assert.equal(hcDark.ontoCompactProvMaxH, 'none', 'Compact Ontology Provenance expands full height');
+  assert.ok(parseFloat(hcDark.noticeRightOpen) >= 336, `Open Side-Dock shifts #egd-board-notice clear of header (got ${hcDark.noticeRightOpen})`);
 });
