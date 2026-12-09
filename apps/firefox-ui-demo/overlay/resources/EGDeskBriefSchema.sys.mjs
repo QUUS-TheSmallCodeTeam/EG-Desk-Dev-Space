@@ -25,6 +25,8 @@ export const VISUAL_BRIEF_BLOCK_TYPES = Object.freeze([
   'spotlight',
   'bar-chart',
   'timeline',
+  'tabs',
+  'layers',
 ]);
 export const VISUAL_BRIEF_TIMELINE_STATUSES = Object.freeze(['done', 'active', 'upcoming', 'warn']);
 export const VISUAL_BRIEF_FLOW_DIRECTIONS = Object.freeze(['horizontal', 'vertical']);
@@ -58,6 +60,10 @@ export const VISUAL_BRIEF_LIMITS = Object.freeze({
   maxSpotlightTargets: 6,
   maxBarChartItems: 12,
   maxTimelineItems: 16,
+  maxTabs: 8,
+  maxTabItems: 10,
+  maxLayers: 8,
+  maxLayerItems: 8,
   maxContextCards: 60,
   maxBadges: 6,
   maxIdChars: 96,
@@ -592,6 +598,142 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       return { ...base, items };
     }
 
+    case 'tabs': {
+      if (!Array.isArray(raw.tabs) || raw.tabs.length === 0) {
+        errors.push(`${prefix}.tabs: tabs block requires 1..${VISUAL_BRIEF_LIMITS.maxTabs} tab entries`);
+        return null;
+      }
+      const tabs = [];
+      const seenTabIds = new Set();
+      for (const [i, rawTab] of raw.tabs.slice(0, VISUAL_BRIEF_LIMITS.maxTabs).entries()) {
+        if (!PLAIN_OBJ(rawTab)) {
+          errors.push(`${prefix}.tabs[${i}]: must be an object`);
+          continue;
+        }
+        const label = cleanSingleLine(rawTab.label ?? rawTab.title, 48);
+        if (!label) {
+          errors.push(`${prefix}.tabs[${i}].label: required`);
+          continue;
+        }
+        let tabId = cleanToken(rawTab.id) || `tab-${i + 1}`;
+        if (seenTabIds.has(tabId)) tabId = `${tabId}-${i + 1}`;
+        seenTabIds.add(tabId);
+        const badge = cleanSingleLine(rawTab.badge, 24);
+        const summary = cleanMultiLine(rawTab.summary ?? rawTab.body, 400);
+        const tabItems = cleanStringList(rawTab.items, VISUAL_BRIEF_LIMITS.maxTabItems, 180);
+        let code = null;
+        if (PLAIN_OBJ(rawTab.code)) {
+          const content = cleanCodeText(rawTab.code.content ?? rawTab.code.code, 4000, 80);
+          if (content) {
+            const language = cleanSingleLine(rawTab.code.language ?? rawTab.code.lang, 24);
+            const filename = cleanSingleLine(rawTab.code.filename, 160);
+            const kind = pickEnum(rawTab.code.kind, VISUAL_BRIEF_CODE_KINDS, language === 'diff' ? 'diff' : 'snippet');
+            code = {
+              kind,
+              content,
+              ...(language ? { language } : {}),
+              ...(filename ? { filename } : {}),
+            };
+          }
+        }
+        let cardRef = null;
+        if (PLAIN_OBJ(rawTab.cardRef)) {
+          const refErrors = [];
+          const normalizedRef = normalizeSpotlightTarget(
+            { label: rawTab.cardRef.label || label, ...rawTab.cardRef },
+            i,
+            refErrors,
+            `${prefix}.tabs[${i}].cardRef`
+          );
+          if (normalizedRef) cardRef = normalizedRef;
+        }
+        tabs.push({
+          id: tabId,
+          label,
+          ...(badge ? { badge } : {}),
+          ...(summary ? { summary } : {}),
+          ...(tabItems.length ? { items: tabItems } : {}),
+          ...(code ? { code } : {}),
+          ...(cardRef ? { cardRef } : {}),
+        });
+      }
+      if (!tabs.length) {
+        errors.push(`${prefix}.tabs: no valid tabs`);
+        return null;
+      }
+      const requestedDefault = cleanToken(raw.defaultTabId);
+      const defaultTabId = requestedDefault && seenTabIds.has(requestedDefault) ? requestedDefault : tabs[0].id;
+      return { ...base, defaultTabId, tabs };
+    }
+
+    case 'layers': {
+      if (!Array.isArray(raw.layers) || raw.layers.length === 0) {
+        errors.push(`${prefix}.layers: layers block requires 1..${VISUAL_BRIEF_LIMITS.maxLayers} layer bands`);
+        return null;
+      }
+      const layers = [];
+      for (const [i, rawLayer] of raw.layers.slice(0, VISUAL_BRIEF_LIMITS.maxLayers).entries()) {
+        if (!PLAIN_OBJ(rawLayer)) {
+          errors.push(`${prefix}.layers[${i}]: must be an object`);
+          continue;
+        }
+        const name = cleanSingleLine(rawLayer.name ?? rawLayer.title, 64);
+        if (!name) {
+          errors.push(`${prefix}.layers[${i}].name: required`);
+          continue;
+        }
+        const layerItems = [];
+        for (const [j, item] of (Array.isArray(rawLayer.items) ? rawLayer.items : []).slice(0, VISUAL_BRIEF_LIMITS.maxLayerItems).entries()) {
+          if (typeof item === 'string') {
+            const lbl = cleanSingleLine(item, 60);
+            if (lbl) layerItems.push({ label: lbl, tone: 'neutral' });
+            continue;
+          }
+          if (!PLAIN_OBJ(item)) continue;
+          const lbl = cleanSingleLine(item.label ?? item.name, 60);
+          if (!lbl) continue;
+          const detail = cleanSingleLine(item.detail, 120);
+          let cardRef = null;
+          if (PLAIN_OBJ(item.cardRef)) {
+            const refErrors = [];
+            const normalizedRef = normalizeSpotlightTarget(
+              { label: item.cardRef.label || lbl, ...item.cardRef },
+              j,
+              refErrors,
+              `${prefix}.layers[${i}].items[${j}].cardRef`
+            );
+            if (normalizedRef) cardRef = normalizedRef;
+          }
+          layerItems.push({
+            label: lbl,
+            tone: pickEnum(item.tone, VISUAL_BRIEF_TONES, 'neutral'),
+            ...(detail ? { detail } : {}),
+            ...(cardRef ? { cardRef } : {}),
+          });
+        }
+        if (!layerItems.length) {
+          errors.push(`${prefix}.layers[${i}].items: requires at least 1 item`);
+          continue;
+        }
+        const badge = cleanSingleLine(rawLayer.badge, 32);
+        const caption = cleanSingleLine(rawLayer.caption, 160);
+        layers.push({
+          id: cleanToken(rawLayer.id) || `layer-${i + 1}`,
+          name,
+          tone: pickEnum(rawLayer.tone, VISUAL_BRIEF_TONES, 'neutral'),
+          ...(badge ? { badge } : {}),
+          ...(caption ? { caption } : {}),
+          items: layerItems,
+        });
+      }
+      if (!layers.length) {
+        errors.push(`${prefix}.layers: no valid layers`);
+        return null;
+      }
+      const subtitle = cleanSingleLine(raw.subtitle, 180);
+      return { ...base, ...(subtitle ? { subtitle } : {}), layers };
+    }
+
     default:
       return null;
   }
@@ -1005,6 +1147,8 @@ const BLOCK_STEP_LABELS = Object.freeze({
   spotlight: '관련 카드',
   'bar-chart': '비교 차트',
   timeline: '진행 타임라인',
+  tabs: '멀티 뷰 탭',
+  layers: '아키텍처 계층',
 });
 
 const COMPARE_LEFT_RE = /^(?:before|수정\s*전|변경\s*전|기존|현재|pros?|장점|as[- ]?is|option\s*a)$/i;
@@ -1718,6 +1862,26 @@ export function briefToMarkdown(brief) {
         for (const item of block.items || []) {
           const prefix = [item.time, `[${item.status || 'done'}]`].filter(Boolean).join(' ');
           out.push(`- ${prefix} **${item.title}**${item.detail ? `: ${item.detail}` : ''}`);
+        }
+        break;
+      }
+      case 'tabs': {
+        for (const tab of block.tabs || []) {
+          out.push(`### ${tab.label}${tab.badge ? ` (${tab.badge})` : ''}`);
+          if (tab.summary) out.push(tab.summary);
+          for (const it of tab.items || []) out.push(`- ${it}`);
+          if (tab.code?.content) {
+            const lang = tab.code.kind === 'diff' ? 'diff' : (tab.code.language || '');
+            out.push(`\`\`\`${lang}`, tab.code.content, '```');
+          }
+        }
+        break;
+      }
+      case 'layers': {
+        if (block.subtitle) out.push(`*${block.subtitle}*`);
+        for (const layer of block.layers || []) {
+          const itemsStr = (layer.items || []).map(it => it.detail ? `${it.label} (${it.detail})` : it.label).join(', ');
+          out.push(`- **${layer.name}**${layer.badge ? ` [${layer.badge}]` : ''}: ${itemsStr}`);
         }
         break;
       }

@@ -189,8 +189,8 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
   }
 }
 
-test('schema validates all 10 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
-  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 10)
+test('schema validates all 12 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
+  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 12)
   assert.equal(VISUAL_BRIEF_TEMPLATES.length, 5)
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
@@ -237,16 +237,39 @@ test('schema validates all 10 block types, templates, briefToMarkdown, sanitizeC
         ],
         edges: [{ from: 'n1', to: 'n2', label: 'HTTP' }],
       },
+      {
+        id: 'tb1',
+        type: 'tabs',
+        title: 'Role Views',
+        tabs: [
+          { id: 't-be', label: 'Backend', badge: 'Node', summary: 'Bridge route', items: ['Loopback only'], code: { lang: 'js', code: 'return 200' } },
+          { id: 't-fe', label: 'Frontend', summary: 'Firefox overlay', cardRef: { cardType: 'browser', titleMatch: 'Docs' } },
+        ],
+      },
+      {
+        id: 'ly1',
+        type: 'layers',
+        title: 'Stack Architecture',
+        subtitle: 'Top to bottom',
+        layers: [
+          { name: 'External Agents', tone: 'primary', items: [{ label: 'Antigravity', detail: 'MCP' }, { label: 'Claude Code', cardRef: { cardType: 'chat', titleMatch: 'Room' } }] },
+          { name: 'EG-Desk Surface', tone: 'success', items: [{ label: 'Side-Dock' }, { label: 'Canvas' }] },
+        ],
+      },
     ],
   })
   assert.equal(v25.ok, true)
   assert.equal(v25.brief.blocks[2].nodes[0].group, 'External')
   assert.equal(v25.brief.blocks[2].nodes[0].cardRef.cardType, 'chat')
+  assert.equal(v25.brief.blocks[3].tabs.length, 2)
+  assert.equal(v25.brief.blocks[4].layers.length, 2)
   const md = briefToMarkdown(v25.brief)
   assert.ok(md.includes('# Phase 3 Brief'))
   assert.ok(md.includes('SSE Push'))
   assert.ok(md.includes('Wave 1 Merged'))
   assert.ok(md.includes('[External] Agent -> [Local] Bridge'))
+  assert.ok(md.includes('### Backend (Node)'))
+  assert.ok(md.includes('**External Agents**'))
 
   const ctx = sanitizeCanvasContext({
     board: { id: 'b-main', title: 'Sprint Board', secretField: 'DROP' },
@@ -296,6 +319,13 @@ test('store enforces ring cap, preserves createdAt on update, persists atomicall
     const reloaded = createVisualBriefStore({ dataDir: dir, maxBriefs: 3 })
     assert.equal(reloaded.stats().count, 3)
     assert.equal(reloaded.latest().title, 'Second Updated')
+
+    // Persist checklist item update across disk reload
+    const chkUpd = reloaded.updateChecklistItem('b2', { blockId: 'b-check', itemIndex: 1, status: 'done' })
+    assert.equal(chkUpd.ok, true)
+    const reloaded2 = createVisualBriefStore({ dataDir: dir, maxBriefs: 3 })
+    assert.equal(reloaded2.get('b2').blocks.find(b => b.id === 'b-check').items[1].status, 'done')
+
     assert.equal(reloaded.dismiss('b2'), true)
     assert.equal(reloaded.get('b2'), null)
 
@@ -347,6 +377,26 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     const oneJson = await (await fetch(`${srv.origin}/v1/brief/brief-http-1`)).json()
     assert.equal(oneJson.brief.title, 'Visual Brief v2 End-to-End')
 
+    // POST /v1/brief/:id/checklist persists status + broadcasts SSE brief.checklist.updated
+    const chkRes = await fetch(`${srv.origin}/v1/brief/brief-http-1/checklist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'b-check', itemIndex: 1, status: 'done' }),
+    })
+    assert.equal(chkRes.status, 200)
+    const chkJson = await chkRes.json()
+    assert.equal(chkJson.ok, true)
+    assert.equal(chkJson.brief.blocks.find(b => b.id === 'b-check').items[1].status, 'done')
+    assert.equal(srv.events[srv.events.length - 1].type, 'brief.checklist.updated')
+
+    // Invalid checklist update returns 400
+    const badChk = await fetch(`${srv.origin}/v1/brief/brief-http-1/checklist`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ blockId: 'b-check', itemIndex: 1, status: 'bogus' }),
+    })
+    assert.equal(badChk.status, 400)
+
     // Reject untrusted web Origin with 403
     const evilRes = await fetch(`${srv.origin}/v1/brief/latest`, {
       headers: { Origin: 'https://evil.example' },
@@ -357,8 +407,8 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     const dismissPost = await fetch(`${srv.origin}/v1/brief/brief-http-1/dismiss`, { method: 'POST' })
     assert.equal(dismissPost.status, 200)
     assert.equal((await dismissPost.json()).deleted, true)
-    assert.equal(srv.events[1].type, 'brief.dismissed')
-    assert.equal(srv.events[1].id, 'brief-http-1')
+    assert.equal(srv.events[srv.events.length - 1].type, 'brief.dismissed')
+    assert.equal(srv.events[srv.events.length - 1].id, 'brief-http-1')
 
     // Present second and dismiss via DELETE /v1/brief/:id (CLI/MCP)
     await fetch(`${srv.origin}/v1/brief/present`, {

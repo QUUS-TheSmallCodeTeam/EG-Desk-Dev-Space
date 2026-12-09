@@ -4,7 +4,7 @@
 
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { summarizeVisualBrief, validateVisualBrief } from './egdesk-brief-schema.mjs'
+import { VISUAL_BRIEF_CHECK_STATUSES, summarizeVisualBrief, validateVisualBrief } from './egdesk-brief-schema.mjs'
 
 export const DEFAULT_MAX_BRIEFS = 40
 
@@ -116,6 +116,34 @@ export function createVisualBriefStore({
       seq += 1
       persistToDisk()
       return true
+    },
+
+    updateChecklistItem(id, { blockId, itemIndex, status } = {}) {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
+      }
+      if (typeof blockId !== 'string' || !blockId.trim()) {
+        return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: 'blockId is required' }
+      }
+      if (!Number.isSafeInteger(itemIndex) || itemIndex < 0) {
+        return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: 'itemIndex must be a non-negative integer' }
+      }
+      if (typeof status !== 'string' || !VISUAL_BRIEF_CHECK_STATUSES.includes(status)) {
+        return { ok: false, code: 'INVALID_CHECKLIST_UPDATE', error: `status must be one of ${VISUAL_BRIEF_CHECK_STATUSES.join(', ')}` }
+      }
+      const brief = items.find(item => item.id === id)
+      if (!brief) {
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+      }
+      const block = (brief.blocks || []).find(b => b.id === blockId && b.type === 'checklist' && b.variant !== 'matrix')
+      if (!block || !Array.isArray(block.items) || itemIndex >= block.items.length) {
+        return { ok: false, code: 'CHECKLIST_ITEM_NOT_FOUND', error: `Checklist item ${blockId}[${itemIndex}] not found` }
+      }
+      block.items[itemIndex] = { ...block.items[itemIndex], status }
+      brief.updatedAt = now()
+      seq += 1
+      persistToDisk()
+      return { ok: true, brief: structuredClone(brief), seq }
     },
 
     clear() {

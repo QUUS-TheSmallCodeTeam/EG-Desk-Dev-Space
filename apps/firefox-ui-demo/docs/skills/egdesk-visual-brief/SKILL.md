@@ -1,0 +1,47 @@
+---
+name: egdesk-visual-brief
+description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
+---
+
+# EG-Desk Visual Brief Skill (v3.5)
+
+Use this skill whenever the user asks you to explain a system architecture, summarize a multi-file refactor/diff, compare engineering options, present metrics/benchmarks, walk through an incident timeline, or guide them across live cards on their EG-Desk workspace.
+
+## 1. 3-Step Workflow
+
+1. **Inspect Live Desk Context (Optional but Recommended)**
+   - Call MCP tool `egdesk_canvas_context` (or CLI `egdesk-brief context`) to read the sanitized active board title and open cards (`cardId`, `kind`, `title`, `host`, `pinned`).
+   - Use real `cardId` / `titleMatch` / `cardType` values in `spotlight` blocks or `cardRef` links on `flow`, `layers`, `tabs`, and `timeline` items so clicking an element glides EG-Desk's camera straight to that live card.
+2. **Compose a Visual-First Brief**
+   - Call `egdesk_brief_templates` if you want starter templates (`architecture-explainer`, `before-after-diff`, `decision-matrix`, `incident-postmortem`, `step-walkthrough`).
+   - Prefer structured `blocks[]` using the 12 composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
+3. **Present Live to EG-Desk**
+   - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`).
+   - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, or `displayMode: "canvas"` for a wide standalone presentation.
+   - If EG-Desk is not running, the tool returns `EGDESK_BRIDGE_UNREACHABLE`: gracefully fall back to a concise Markdown answer in chat without retrying in a loop.
+
+## 2. The 12 Composable Visual Design Blocks
+
+Every block is strictly validated and rendered with **zero `innerHTML`** and **semantic design tokens only** (never pass raw HTML or hex colors):
+
+| Block Type | Best For | Key Fields |
+|---|---|---|
+| `hero` | Executive summary banner | `eyebrow`, `headline`, `lead`, `tone`, `badges[]` |
+| `metrics` | 2-6 headline KPIs / speedups | `items: [{ label, value, unit, delta, trend, tone }]` |
+| `flow` | Architecture / data-flow SVG diagram | `direction`, `nodes: [{ id, label, sublabel, kind, group, cardRef }]`, `edges[]` |
+| `layers` | Stacked architecture layer bands | `layers: [{ name, tone, badge, items: [{ label, detail, cardRef }] }]` |
+| `tabs` | Multi-file diffs / role views without scroll walls | `tabs: [{ id, label, summary, items[], code, cardRef }]` |
+| `compare` | Before/After, Pros/Cons, A vs B | `mode`, `left`, `right`, `verdict` |
+| `bar-chart` | Proportional SVG comparisons (ms, %, scores) | `unit`, `max`, `items: [{ label, value, tone, caption }]` |
+| `timeline` | Chronological phases / incident stories | `items: [{ time, title, detail, status, badge, cardRef }]` |
+| `code` | Highlighted code or `+`/`-` diff card | `filename`, `language`, `kind: 'snippet'|'diff'`, `content`, `highlightLines[]` |
+| `checklist` | Interactive tasks (persisted!) OR decision matrix | `items[]` OR `variant: 'matrix', columns[], rows[]` |
+| `callout` | Warnings, tips, guardrails, verdicts | `tone: 'info'|'tip'|'success'|'warning'|'danger'`, `title`, `body`, `bullets[]` |
+| `spotlight` | Direct jump buttons to live Desk cards | `targets: [{ label, cardId?, cardType?, titleMatch?, urlMatch?, note? }]` |
+
+## 3. Design Principles
+
+- **Show, don't wall-of-text**: Combine 3-6 visual blocks (`hero` + `metrics`/`bar-chart` + `flow`/`layers` + `compare`/`tabs` + `checklist`) instead of long prose paragraphs.
+- **Link to reality**: Attach `cardRef` or a `spotlight` block whenever referencing an open Browser, File, Terminal, Memo, Chat, or Ontology card.
+- **Add Guided Steps (`steps[]`)** for multi-part walkthroughs so the user can step through with `<-` / `->` keys in Presenter Focus Mode.
+- **Keep Copy Crisp**: Use concise Korean or English labels matching the user's language, and use semantic tones (`primary`, `info`, `success`, `warning`, `danger`, `neutral`) that adapt automatically to Light, Dark, and High-Contrast themes.

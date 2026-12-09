@@ -384,7 +384,7 @@ function classifyDiffLine(line) {
   return 'ctx';
 }
 
-function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
+function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, svgMarkerPrefix }) {
   const section = createEl(doc, 'section', {
     className: 'egd-vbrief-block',
     data: { briefBlockId: block.id, briefBlockType: block.type },
@@ -738,7 +738,8 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
           progressEl.textContent = `${doneCount} / ${items.length} 완료`;
         };
         const ul = createEl(doc, 'ul', { className: 'egd-vbrief-checklist' });
-        for (const item of items) {
+        for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+          const item = items[itemIndex];
           const status = item.status || 'todo';
           const li = createEl(doc, 'li', {
             className: 'egd-vbrief-check-item',
@@ -759,10 +760,14 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
           icon.addEventListener('click', () => {
             const nextStatus = li.dataset.status === 'done' ? 'todo' : 'done';
             li.dataset.status = nextStatus;
+            item.status = nextStatus;
             icon.textContent = CHECK_ICONS[nextStatus];
             icon.setAttribute('aria-checked', nextStatus === 'done' ? 'true' : 'false');
             icon.setAttribute('title', CHECK_LABELS[nextStatus]);
             updateProgress();
+            if (typeof onChecklistToggle === 'function') {
+              onChecklistToggle(block.id, itemIndex, nextStatus);
+            }
           });
           const content = createEl(doc, 'div', { className: 'egd-vbrief-check-content' }, [
             createEl(doc, 'div', { className: 'egd-vbrief-check-label', text: item.label }),
@@ -950,6 +955,187 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
       section.appendChild(ol);
       break;
     }
+
+    case 'tabs': {
+      const tabs = Array.isArray(block.tabs) ? block.tabs : [];
+      const container = createEl(doc, 'div', { className: 'egd-vbrief-tabs' });
+      const tabList = createEl(doc, 'div', {
+        className: 'egd-vbrief-tabs-list',
+        attrs: { role: 'tablist', 'aria-label': block.title || '멀티 뷰 탭' },
+      });
+      const tabBtns = [];
+      const tabPanels = [];
+      let activeIdx = Math.max(0, tabs.findIndex(t => t.id === block.defaultTabId));
+
+      const selectTab = (nextIdx, { moveFocus = false } = {}) => {
+        if (!tabs.length) return;
+        activeIdx = ((nextIdx % tabs.length) + tabs.length) % tabs.length;
+        for (let k = 0; k < tabs.length; k++) {
+          const selected = k === activeIdx;
+          tabBtns[k].setAttribute('aria-selected', selected ? 'true' : 'false');
+          tabBtns[k].setAttribute('tabindex', selected ? '0' : '-1');
+          tabPanels[k].hidden = !selected;
+        }
+        if (moveFocus) tabBtns[activeIdx]?.focus?.();
+      };
+
+      for (let tIdx = 0; tIdx < tabs.length; tIdx++) {
+        const tab = tabs[tIdx];
+        const btnId = `${svgMarkerPrefix}-tab-${block.id}-${tab.id}`;
+        const panelId = `${svgMarkerPrefix}-panel-${block.id}-${tab.id}`;
+        const selected = tIdx === activeIdx;
+
+        const btn = createEl(doc, 'button', {
+          className: 'egd-vbrief-tab-btn',
+          attrs: {
+            type: 'button',
+            role: 'tab',
+            id: btnId,
+            'aria-selected': selected ? 'true' : 'false',
+            'aria-controls': panelId,
+            tabindex: selected ? '0' : '-1',
+          },
+          data: { testid: 'vbrief-tab-btn', tabId: tab.id },
+        }, [
+          createEl(doc, 'span', { text: tab.label }),
+          tab.badge ? createEl(doc, 'span', { className: 'egd-vbrief-badge', text: tab.badge }) : null,
+        ]);
+        btn.addEventListener('click', () => selectTab(tIdx));
+        tabBtns.push(btn);
+        tabList.appendChild(btn);
+
+        const panel = createEl(doc, 'div', {
+          className: 'egd-vbrief-tab-panel',
+          attrs: { role: 'tabpanel', id: panelId, 'aria-labelledby': btnId },
+          data: { testid: 'vbrief-tab-panel', tabId: tab.id },
+        });
+        panel.hidden = !selected;
+        if (tab.summary) {
+          panel.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-tab-summary', text: tab.summary }));
+        }
+        if (Array.isArray(tab.items) && tab.items.length) {
+          const ul = createEl(doc, 'ul', { className: 'egd-vbrief-tab-items' });
+          for (const pt of tab.items) ul.appendChild(createEl(doc, 'li', { text: pt }));
+          panel.appendChild(ul);
+        }
+        if (tab.code?.content) {
+          const codeCard = createEl(doc, 'div', {
+            className: 'egd-vbrief-code-card',
+            data: { kind: tab.code.kind || 'snippet' },
+          });
+          const metaText = [tab.code.filename, tab.code.language, tab.code.kind === 'diff' ? 'diff' : '']
+            .filter(Boolean)
+            .join(' · ') || 'code';
+          const copyBtn = createEl(doc, 'button', {
+            className: 'egd-vbrief-code-copy',
+            attrs: { type: 'button', 'aria-label': '코드 복사' },
+            text: '복사',
+          });
+          copyBtn.addEventListener('click', () => {
+            if (typeof onCopyCode === 'function') onCopyCode(tab.code.content, copyBtn);
+          });
+          codeCard.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
+            createEl(doc, 'span', { className: 'egd-vbrief-code-meta', text: metaText }),
+            copyBtn,
+          ]));
+          const pre = createEl(doc, 'pre', { className: 'egd-vbrief-code-pre' });
+          const lines = String(tab.code.content).split('\n');
+          for (let li = 0; li < lines.length; li++) {
+            const lineData = { line: String(li + 1) };
+            if (tab.code.kind === 'diff') lineData.diffLine = classifyDiffLine(lines[li]);
+            pre.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-line', data: lineData }, [
+              createEl(doc, 'span', { className: 'egd-vbrief-code-ln', attrs: { 'aria-hidden': 'true' }, text: String(li + 1) }),
+              createEl(doc, 'span', { className: 'egd-vbrief-code-text', text: lines[li] || ' ' }),
+            ]));
+          }
+          codeCard.appendChild(pre);
+          panel.appendChild(codeCard);
+        }
+        if (tab.cardRef && typeof onSpotlight === 'function') {
+          const jump = createEl(doc, 'button', {
+            className: 'egd-vbrief-btn',
+            attrs: { type: 'button' },
+            data: { testid: 'vbrief-tab-spotlight' },
+            text: '카드 보기',
+          });
+          jump.addEventListener('click', () => onSpotlight(tab.cardRef));
+          panel.appendChild(jump);
+        }
+        tabPanels.push(panel);
+      }
+
+      // Keyboard navigation isolated inside tablist (never triggers root presenter ArrowLeft/ArrowRight!)
+      tabList.addEventListener('keydown', ev => {
+        if (ev.key === 'ArrowRight') {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          selectTab(activeIdx + 1, { moveFocus: true });
+        } else if (ev.key === 'ArrowLeft') {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          selectTab(activeIdx - 1, { moveFocus: true });
+        } else if (ev.key === 'Home') {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          selectTab(0, { moveFocus: true });
+        } else if (ev.key === 'End') {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+          selectTab(tabs.length - 1, { moveFocus: true });
+        }
+      });
+
+      container.appendChild(tabList);
+      for (const panel of tabPanels) container.appendChild(panel);
+      section.appendChild(container);
+      break;
+    }
+
+    case 'layers': {
+      if (block.subtitle) {
+        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-layers-sub', text: block.subtitle }));
+      }
+      const stack = createEl(doc, 'div', { className: 'egd-vbrief-layers', attrs: { role: 'list' } });
+      for (const layer of block.layers || []) {
+        const band = createEl(doc, 'div', {
+          className: 'egd-vbrief-layer',
+          attrs: { role: 'listitem' },
+          data: { tone: layer.tone || 'neutral', layerId: layer.id },
+        });
+        const head = createEl(doc, 'div', { className: 'egd-vbrief-layer-head' }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-layer-name', text: layer.name }),
+          layer.badge ? createEl(doc, 'span', { className: 'egd-vbrief-badge', text: layer.badge }) : null,
+          layer.caption ? createEl(doc, 'span', { className: 'egd-vbrief-layer-caption', text: layer.caption }) : null,
+        ]);
+        band.appendChild(head);
+
+        const itemsRow = createEl(doc, 'div', { className: 'egd-vbrief-layer-items' });
+        for (const item of layer.items || []) {
+          const clickable = Boolean(item.cardRef && typeof onSpotlight === 'function');
+          const pill = createEl(doc, clickable ? 'button' : 'div', {
+            className: 'egd-vbrief-layer-pill',
+            attrs: clickable ? { type: 'button', 'aria-label': `${item.label} 카드로 이동` } : null,
+            data: {
+              tone: item.tone || 'neutral',
+              ...(item.cardRef ? { hasCardRef: 'true' } : {}),
+              ...(clickable ? { clickable: 'true', testid: 'vbrief-layer-pill-btn' } : {}),
+            },
+          }, [
+            createEl(doc, 'span', { className: 'egd-vbrief-layer-pill-label', text: item.label }),
+            item.detail ? createEl(doc, 'span', { className: 'egd-vbrief-layer-pill-detail', text: item.detail }) : null,
+            item.cardRef ? createEl(doc, 'span', { className: 'egd-vbrief-layer-pill-link', attrs: { 'aria-hidden': 'true' }, text: '↗' }) : null,
+          ]);
+          if (clickable) {
+            pill.addEventListener('click', () => onSpotlight(item.cardRef));
+          }
+          itemsRow.appendChild(pill);
+        }
+        band.appendChild(itemsRow);
+        stack.appendChild(band);
+      }
+      section.appendChild(stack);
+      break;
+    }
   }
 
   return section;
@@ -972,6 +1158,8 @@ export function createVisualBriefView({
   onSelectBrief = null,
   onPresentFocus = null,
   onSaveAsMemo = null,
+  onAskAboutBrief = null,
+  onChecklistChange = null,
 } = {}) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new TypeError('createVisualBriefView requires a DOM document');
@@ -993,12 +1181,13 @@ export function createVisualBriefView({
     },
   });
 
-  // Presenter keyboard tour navigation on root (IME-safe, never hijacks editable controls).
+  // Presenter keyboard tour navigation on root (IME-safe, never hijacks editable controls or tablist).
   root.addEventListener('keydown', ev => {
     if (!currentBrief || !Array.isArray(currentBrief.steps) || currentBrief.steps.length < 2) return;
     if (ev.isComposing === true || ev.keyCode === 229 || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     const tag = String(ev.target?.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.target?.isContentEditable) return;
+    const targetRole = typeof ev.target?.getAttribute === 'function' ? ev.target.getAttribute('role') : ev.target?.role;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.target?.isContentEditable || targetRole === 'tab') return;
     if (ev.key === 'ArrowLeft') {
       ev.preventDefault?.();
       applyActiveStep(activeStepIndex - 1);
@@ -1164,6 +1353,23 @@ export function createVisualBriefView({
       }
     });
     actions.appendChild(copyMdBtn);
+
+    // Optional Ask Chat about Brief button (wired by surface host)
+    if (typeof onAskAboutBrief === 'function') {
+      const askBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn egd-vbrief-btn-ask-chat',
+        attrs: { type: 'button', title: '이 브리프 내용을 바탕으로 채팅에서 질문합니다' },
+        data: { testid: 'vbrief-ask-chat' },
+        text: '이 브리프로 질문',
+      });
+      askBtn.addEventListener('click', () => {
+        const activeStep = Array.isArray(currentBrief.steps) ? currentBrief.steps[activeStepIndex] : null;
+        const stepHint = activeStep?.title ? ` (${activeStep.title})` : '';
+        const prompt = `[브리프: ${currentBrief.title}]${stepHint} `;
+        onAskAboutBrief(currentBrief, prompt);
+      });
+      actions.appendChild(askBtn);
+    }
 
     // Optional Save as Memo button (wired by surface host)
     if (typeof onSaveAsMemo === 'function') {
@@ -1345,6 +1551,11 @@ export function createVisualBriefView({
       body.appendChild(renderBlock(doc, block, {
         onSpotlight: target => triggerSpotlight(target, null),
         onCopyCode: copyCode,
+        onChecklistToggle: (blockId, itemIndex, status) => {
+          if (typeof onChecklistChange === 'function' && currentBrief?.id) {
+            onChecklistChange(currentBrief.id, blockId, itemIndex, status);
+          }
+        },
         svgMarkerPrefix,
       }));
     }

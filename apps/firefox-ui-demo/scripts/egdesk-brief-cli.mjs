@@ -26,6 +26,7 @@ import {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const MCP_STDIO_PATH = path.resolve(HERE, '..', 'helper', 'egdesk-brief-mcp-stdio.mjs')
+const CANONICAL_SKILL_PATH = path.resolve(HERE, '..', 'docs', 'skills', 'egdesk-visual-brief', 'SKILL.md')
 const DEFAULT_TIMEOUT_MS = 5000
 
 export function parseCliArgs(argv = []) {
@@ -81,14 +82,19 @@ async function fetchJson(url, { method = 'GET', body = null, fetchImpl = fetch, 
 }
 
 export function buildSkillMarkdown() {
+  try {
+    if (existsSync(CANONICAL_SKILL_PATH)) {
+      return readFileSync(CANONICAL_SKILL_PATH, 'utf8').trimEnd()
+    }
+  } catch {}
   return [
     '---',
     'name: egdesk-visual-brief',
-    'description: Express complex explanations, architectures, diffs, decisions, charts, and timelines as live visual EG-Desk Briefs.',
+    'description: Express complex explanations, architectures, diffs, decisions, charts, tabs, layers, and timelines as live visual EG-Desk Briefs.',
     '---',
     'When explaining a system architecture, multi-file refactor, diff, trade-off decision, metrics comparison, or bug root cause:',
     '1. Optionally call `egdesk_canvas_context` to inspect open Desk cards (`cardId`, `kind`, `title`, `host`) for live spotlight linking.',
-    '2. Call `egdesk_present_brief` with structured visual blocks (`hero`, `metrics`, `flow`, `compare`, `code`, `checklist`, `callout`, `spotlight`, `bar-chart`, `timeline`) OR pass `markdown` shorthand.',
+    '2. Call `egdesk_present_brief` with structured visual blocks (`hero`, `metrics`, `flow`, `layers`, `tabs`, `compare`, `code`, `checklist`, `callout`, `spotlight`, `bar-chart`, `timeline`) OR pass `markdown` shorthand.',
     '3. Call `egdesk_brief_templates` first if you need starter templates.',
     '4. Keep text concise and visual-first; use `displayMode: "side-dock"` when the user is reading alongside a canvas card.',
   ].join('\n')

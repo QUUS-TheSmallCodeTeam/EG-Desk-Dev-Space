@@ -60,6 +60,7 @@ test('CLI parseCliArgs, setup instructions, templates, and dry-run work offline'
   assert.ok(setup.includes('egdesk-brief-mcp-stdio.mjs'))
   assert.ok(setup.includes('41234'))
   assert.ok(setup.includes('name: egdesk-visual-brief'))
+  assert.ok(setup.includes('The 12 Composable Visual Design Blocks'))
 
   // Verify standalone agent setup outputs contain valid parseable JSON blocks
   const agySetup = buildSetupInstructions({ agent: 'antigravity', port: 41234 })

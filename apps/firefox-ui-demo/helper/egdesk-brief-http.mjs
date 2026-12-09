@@ -220,6 +220,59 @@ export function createVisualBriefHttpHandler({
       return true
     }
 
+    // POST /v1/brief/:id/checklist (persist interactive checklist item status + broadcast SSE)
+    const checklistMatch = /^\/v1\/brief\/([^/]+)\/checklist$/.exec(pathname)
+    if (checklistMatch) {
+      if (req.method !== 'POST') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/checklist' })
+        return true
+      }
+      let id
+      try { id = decodeURIComponent(checklistMatch[1]) } catch { id = '' }
+      if (!ID_SEGMENT_RE.test(id)) {
+        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
+        return true
+      }
+      let body
+      try {
+        body = await readBody(req, { maxBytes: 4096 })
+      } catch (error) {
+        send(res, error?.httpStatus || 400, {
+          ok: false,
+          code: error?.code || 'INVALID_BODY',
+          error: error?.message || 'Invalid JSON body',
+        })
+        return true
+      }
+      if (typeof store.updateChecklistItem !== 'function') {
+        send(res, 501, { ok: false, code: 'CHECKLIST_UPDATE_UNSUPPORTED', error: 'Store does not support checklist updates' })
+        return true
+      }
+      const updated = store.updateChecklistItem(id, {
+        blockId: body?.blockId,
+        itemIndex: body?.itemIndex,
+        status: body?.status,
+      })
+      if (!updated.ok) {
+        const statusCode = updated.code === 'BRIEF_NOT_FOUND' || updated.code === 'CHECKLIST_ITEM_NOT_FOUND' ? 404 : 400
+        send(res, statusCode, { ok: false, code: updated.code, error: updated.error })
+        return true
+      }
+      try {
+        broadcast({
+          type: 'brief.checklist.updated',
+          id,
+          blockId: body.blockId,
+          itemIndex: body.itemIndex,
+          status: body.status,
+          brief: updated.brief,
+          seq: updated.seq,
+        })
+      } catch {}
+      send(res, 200, { ok: true, brief: updated.brief, seq: updated.seq })
+      return true
+    }
+
     // POST /v1/brief/:id/dismiss (Firefox overlay safe dismiss route)
     const dismissMatch = /^\/v1\/brief\/([^/]+)\/dismiss$/.exec(pathname)
     if (dismissMatch) {

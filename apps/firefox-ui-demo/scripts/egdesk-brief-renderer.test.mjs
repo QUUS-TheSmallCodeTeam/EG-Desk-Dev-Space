@@ -167,6 +167,8 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   let dismissedId = null
   let presentedFocusBrief = null
   let savedMemoArgs = null
+  let askedChatArgs = null
+  const checklistChanges = []
 
   const xssPayload = '<script>alert("xss")</script><img src=x onerror=alert(1)>'
 
@@ -180,6 +182,8 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
     onDismiss: id => { dismissedId = id },
     onPresentFocus: b => { presentedFocusBrief = b },
     onSaveAsMemo: (b, md) => { savedMemoArgs = { b, md } },
+    onAskAboutBrief: (b, prompt) => { askedChatArgs = { b, prompt } },
+    onChecklistChange: (briefId, blockId, itemIndex, status) => checklistChanges.push({ briefId, blockId, itemIndex, status }),
     brief: {
       id: 'render-test-1',
       title: `Brief ${xssPayload}`,
@@ -251,6 +255,25 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
             { time: '16:10', title: 'Inspect Card', status: 'active', cardRef: { cardType: 'file', titleMatch: 'bridge' } },
           ],
         },
+        {
+          id: 'tabs1',
+          type: 'tabs',
+          title: 'Multi View',
+          tabs: [
+            { id: 'tb-a', label: 'Tab A', summary: 'Summary A', items: ['Item A1'], code: { lang: 'js', code: 'const a = 1' } },
+            { id: 'tb-b', label: 'Tab B', summary: 'Summary B', cardRef: { cardType: 'memo', titleMatch: 'Note' } },
+          ],
+        },
+        {
+          id: 'layers1',
+          type: 'layers',
+          title: 'System Layers',
+          subtitle: '3 tiers',
+          layers: [
+            { name: 'Agents', tone: 'primary', items: [{ label: 'Claude Code', cardRef: { cardType: 'chat', titleMatch: 'Room' } }] },
+            { name: 'Runtime', tone: 'success', items: [{ label: 'Bridge', detail: '127.0.0.1' }] },
+          ],
+        },
       ],
       steps: [
         { id: 'step-1', title: 'Start', caption: 'Step 1 caption', blockIds: ['h1', 'f1'] },
@@ -266,13 +289,15 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(view.element.querySelectorAll('img').length, 0)
   assert.ok(view.element.textContent.includes(xssPayload))
 
-  // All 11 blocks rendered + SVG flow with swimlanes + bar-chart SVG + timeline
-  assert.equal(view.element.querySelectorAll('.egd-vbrief-block').length, 11)
+  // All 13 blocks rendered + SVG flow with swimlanes + bar-chart SVG + timeline + tabs + layers
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-block').length, 13)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-svg').length, 1)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-lane').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-flow-node').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-barchart-svg').length, 2)
   assert.equal(view.element.querySelectorAll('.egd-vbrief-timeline-item').length, 2)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-tab-btn').length, 2)
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-layer').length, 2)
 
   // Clicking flow node with cardRef invokes onSpotlight with cardRef
   const flowNodes = view.element.querySelectorAll('.egd-vbrief-flow-node')
@@ -287,9 +312,9 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   assert.equal(spotlightCalls.length, 2)
   assert.equal(spotlightCalls[1].target.cardType, 'file')
 
-  // Diff line classification
+  // Diff line classification (3 lines in code1 + 1 line in tabs1 code card = 4)
   const codeLines = view.element.querySelectorAll('.egd-vbrief-code-line')
-  assert.equal(codeLines.length, 3)
+  assert.equal(codeLines.length, 4)
   assert.equal(codeLines[0].dataset.diffLine, 'hunk')
   assert.equal(codeLines[1].dataset.diffLine, 'del')
   assert.equal(codeLines[2].dataset.diffLine, 'add')
@@ -348,6 +373,37 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   checkBtn.dispatch('click')
   assert.equal(progress.textContent, '0 / 1 완료')
   assert.equal(checkBtn.getAttribute('aria-checked'), 'false')
+  assert.equal(checklistChanges.length, 1)
+  assert.deepEqual(checklistChanges[0], { briefId: 'render-test-1', blockId: 'chk1', itemIndex: 0, status: 'todo' })
+
+  // Tabs block: switching via click & isolated tablist ArrowRight (does not advance presenter tour!)
+  const tabBtns = view.element.querySelectorAll('.egd-vbrief-tab-btn')
+  const tabPanels = view.element.querySelectorAll('.egd-vbrief-tab-panel')
+  assert.equal(tabBtns[0].getAttribute('aria-selected'), 'true')
+  assert.equal(tabPanels[0].hidden, false)
+  assert.equal(tabPanels[1].hidden, true)
+  const tabList = view.element.querySelector('.egd-vbrief-tabs-list')
+  let stopped = false
+  tabList.dispatch('keydown', { key: 'ArrowRight', stopPropagation: () => { stopped = true } })
+  assert.equal(stopped, true)
+  assert.equal(tabBtns[1].getAttribute('aria-selected'), 'true')
+  assert.equal(tabPanels[1].hidden, false)
+  // Root keydown ignores role="tab" targets
+  view.element.dispatch('keydown', { key: 'ArrowLeft', target: tabBtns[1] })
+  assert.equal(view.getStepIndex(), 1)
+
+  // Layers block: clickable cardRef pill invokes onSpotlight
+  const layerBtn = view.element.querySelector('[data-testid="vbrief-layer-pill-btn"]')
+  const spotsBeforeLayer = spotlightCalls.length
+  layerBtn.dispatch('click')
+  assert.equal(spotlightCalls.length, spotsBeforeLayer + 1)
+  assert.equal(spotlightCalls[spotlightCalls.length - 1].target.cardType, 'chat')
+
+  // Optional Ask Chat button invokes onAskAboutBrief with prebuilt Korean prompt
+  const askBtn = view.element.querySelector('[data-testid="vbrief-ask-chat"]')
+  askBtn.dispatch('click')
+  assert.equal(askedChatArgs.b.id, 'render-test-1')
+  assert.ok(askedChatArgs.prompt.includes('[브리프:'))
 
   // Quick layout toggle cycles flow-detail -> story -> compare
   const layoutBtn = view.element.querySelector('[data-testid="vbrief-layout-toggle"]')
@@ -388,4 +444,5 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   })
   assert.equal(minimalView.element.querySelector('[data-testid="vbrief-present-focus"]'), null)
   assert.equal(minimalView.element.querySelector('[data-testid="vbrief-save-memo"]'), null)
+  assert.equal(minimalView.element.querySelector('[data-testid="vbrief-ask-chat"]'), null)
 })

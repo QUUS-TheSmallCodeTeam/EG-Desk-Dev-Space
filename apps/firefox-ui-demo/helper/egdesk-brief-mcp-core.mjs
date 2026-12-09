@@ -23,7 +23,7 @@ import {
 } from './egdesk-brief-schema.mjs'
 
 export const BRIEF_MCP_SERVER_NAME = 'egdesk-brief'
-export const BRIEF_MCP_SERVER_VERSION = '2.5.0'
+export const BRIEF_MCP_SERVER_VERSION = '3.5.0'
 export const BRIEF_MCP_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
 
 const JSONRPC = '2.0'
@@ -73,7 +73,7 @@ export function resolveBriefBridgeOrigin({ baseUrl = null, port = null, env = pr
 export const BRIEF_MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'egdesk_present_brief',
-    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 10 XSS-safe composable blocks: hero, metrics, flow (auto-layout SVG node-edge diagram with optional group swimlanes & clickable cardRef links), compare (before/after or side-by-side), code (snippet or diff), checklist (checklist or decision matrix), callout, spotlight (jump to live Desk cards), bar-chart (SVG horizontal bars), and timeline (chronological milestones). Also supports markdown shorthand.',
+    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 12 XSS-safe composable blocks: hero, metrics, flow (auto-layout SVG diagram with swimlanes & cardRef links), layers (stacked architecture bands with cardRef pills), tabs (multi-view tabbed panels), compare (before/after or side-by-side), code (snippet or diff), checklist (persistent checklist or decision matrix), callout, spotlight (jump to live Desk cards), bar-chart (SVG horizontal bars), and timeline (chronological milestones). Also supports Smart Markdown shorthand.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -164,7 +164,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_templates',
-    description: 'Get the EG-Desk Visual Brief v2.5 schema reference, all 10 visual block types, layout modes, and 5 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough). Works even offline without EG-Desk running.',
+    description: 'Get the EG-Desk Visual Brief v3.5 schema reference, all 12 visual block types, layout modes, and 5 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough). Works even offline without EG-Desk running.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
