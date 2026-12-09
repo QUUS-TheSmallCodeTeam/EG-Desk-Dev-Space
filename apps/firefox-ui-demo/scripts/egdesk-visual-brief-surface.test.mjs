@@ -1233,3 +1233,52 @@ test('VisualBriefHost Phase 17: seamless Side-Dock <-> Focus Presenter round-tri
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost Phase 19: Chat assistant turn presentLocal({ markdown, title }) auto-designs tables, diffs, GFM alerts & checklists in 1 click', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    ringDurationMs: 0,
+  });
+
+  const chatMarkdown = [
+    '# 채팅 답변 자동 브리프',
+    '',
+    '> [!IMPORTANT] 핵심 변경 사항을 1클릭으로 시각화합니다.',
+    '',
+    '| 항목 | 수정 전 | 수정 후 |',
+    '| --- | --- | --- |',
+    '| 키보드 탐색 | 마우스 의존 | 화살표/Enter 완비 |',
+    '',
+    '- [x] Focus Switcher 키보드 지원',
+    '- [ ] 사용자 최종 확인',
+    '',
+    '```diff',
+    '- items[next]?.focus();',
+    '+ syncFocusMenuActiveItem(items, next, { focus: true });',
+    '```',
+  ].join('\n');
+
+  const res = host.presentLocal({ markdown: chatMarkdown, title: '채팅 답변 요약' });
+  assert.equal(res.ok, true);
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  const blockTypes = new Set(res.brief.blocks.map(b => b.type));
+  assert.ok(blockTypes.has('callout'), 'GFM [!IMPORTANT] alert compiles to callout');
+  assert.ok(blockTypes.has('compare'), '3-col Before/After table compiles to compare');
+  assert.ok(blockTypes.has('checklist'), 'task list compiles to interactive checklist');
+  assert.ok(blockTypes.has('code'), 'diff block compiles to code');
+
+  host.dispose();
+  dock.dispose();
+});

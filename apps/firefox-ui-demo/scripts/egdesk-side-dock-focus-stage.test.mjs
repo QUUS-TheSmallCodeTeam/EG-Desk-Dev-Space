@@ -1523,3 +1523,87 @@ test('Phase 18: Cold-boot stale-ID pruning, 1024x768 & narrow width clamping, an
   assert.equal(liveCard.style.height, '520px');
   dock.dispose();
 });
+
+test('Phase 19: Focus Capsule popovers support full Arrow/Home/End/Enter/Escape keyboard nav with [data-active="true"]', () => {
+  const { doc, el } = miniDOM();
+  const win = { innerWidth: 1440, innerHeight: 900, addEventListener() {}, removeEventListener() {} };
+
+  // 1. Focus Switcher menu: ArrowDown/Up/Home/End moves [data-active="true"], Enter selects, Escape restores focus
+  const switched = [];
+  const switcher = FocusStage.createFocusCardSwitcher({
+    window: win,
+    document: doc,
+    el,
+    listCards: () => [
+      { id: 'c1', title: 'The Internet', kindLabel: '브라우저', current: true },
+      { id: 'c2', title: 'app.js', kindLabel: '파일', current: false },
+      { id: 'c3', title: '기억 지도', kindLabel: '기억 지도', current: false },
+    ],
+    onSelectCard: (entry) => switched.push(entry.id),
+  });
+  doc.documentElement.appendChild(switcher.buttonEl);
+  doc.documentElement.appendChild(switcher.menuEl);
+  switcher.sync({ visible: true, currentTitle: 'The Internet' });
+
+  // Pressing ArrowDown on opener button opens menu and highlights current item [data-active="true"]
+  switcher.buttonEl.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(switcher.isOpen(), true);
+  let swItems = switcher.menuEl.querySelectorAll('.egd-focus-menu-item');
+  assert.equal(swItems.length, 3);
+  assert.equal(swItems[0].getAttribute('data-active'), 'true');
+  assert.equal(doc.activeElement, swItems[0]);
+
+  // ArrowDown -> item 1, End -> item 2, Home -> item 0, ArrowUp wraps -> item 2, Enter selects c3
+  switcher.menuEl.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(swItems[1].getAttribute('data-active'), 'true');
+  assert.equal(swItems[0].getAttribute('data-active'), 'false');
+  switcher.menuEl.dispatch('keydown', { key: 'End' });
+  assert.equal(swItems[2].getAttribute('data-active'), 'true');
+  switcher.menuEl.dispatch('keydown', { key: 'Home' });
+  assert.equal(swItems[0].getAttribute('data-active'), 'true');
+  switcher.menuEl.dispatch('keydown', { key: 'ArrowUp' });
+  assert.equal(swItems[2].getAttribute('data-active'), 'true');
+  switcher.menuEl.dispatch('keydown', { key: 'Enter' });
+  assert.deepEqual(switched, ['c3']);
+  assert.equal(switcher.isOpen(), false);
+
+  // Re-open and press Escape -> restores focus to opener button
+  switcher.open();
+  switcher.menuEl.dispatch('keydown', { key: 'Escape' });
+  assert.equal(switcher.isOpen(), false);
+  assert.equal(doc.activeElement, switcher.buttonEl);
+  switcher.dispose();
+
+  // 2. Focus Split menu: ArrowDown/End/Enter picks companion, Escape restores focus to opener
+  const picked = [];
+  const split = FocusStage.createFocusSplitControls({
+    window: win,
+    document: doc,
+    el,
+    listCandidates: () => [
+      { id: 'f1', title: 'app.js', kindLabel: '파일' },
+      { id: 'm1', title: '회의 메모', kindLabel: '메모' },
+    ],
+    onPickSplit: (entry) => picked.push(entry.id),
+  });
+  doc.documentElement.appendChild(split.buttonEl);
+  doc.documentElement.appendChild(split.menuEl);
+  split.sync({ visible: true, isSplit: false });
+
+  split.buttonEl.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(split.isMenuOpen(), true);
+  const spItems = split.menuEl.querySelectorAll('.egd-focus-menu-item');
+  assert.equal(spItems.length, 2);
+  assert.equal(spItems[0].getAttribute('data-active'), 'true');
+  split.menuEl.dispatch('keydown', { key: 'ArrowDown' });
+  assert.equal(spItems[1].getAttribute('data-active'), 'true');
+  split.menuEl.dispatch('keydown', { key: 'Enter' });
+  assert.deepEqual(picked, ['m1']);
+  assert.equal(split.isMenuOpen(), false);
+
+  split.openMenu();
+  split.menuEl.dispatch('keydown', { key: 'Escape' });
+  assert.equal(split.isMenuOpen(), false);
+  assert.equal(doc.activeElement, split.buttonEl);
+  split.dispose();
+});
