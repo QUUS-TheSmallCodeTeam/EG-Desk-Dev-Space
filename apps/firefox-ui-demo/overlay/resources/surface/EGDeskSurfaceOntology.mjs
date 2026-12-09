@@ -4745,7 +4745,7 @@ export function createOntologyZone(deps) {
 
   function openQuickAddModal({ stage, localState, hvm, mapV2, opener = null, rerender }) {
     if (typeof document === 'undefined') return null;
-    const host = document.body || document.documentElement;
+    const host = document.documentElement || document.body;
     if (!host || typeof host.appendChild !== 'function') return null;
     closeQuickAddModal(false);
     const v2 = ensureMapV2State(localState);

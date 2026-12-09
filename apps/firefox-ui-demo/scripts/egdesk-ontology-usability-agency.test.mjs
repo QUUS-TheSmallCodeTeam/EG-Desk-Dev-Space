@@ -1704,13 +1704,15 @@ test('Phase 8 UI: detached #egd-ontology-quick-add-modal (zero in-card forms), E
 
   const oldFetch = globalThis.fetch;
   const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
   const docBody = new Element('body');
+  docRoot.appendChild(docBody);
   const fakeDoc = {
     body: docBody,
-    documentElement: docBody,
+    documentElement: docRoot,
     activeElement: null,
-    getElementById: (id) => docBody.find((n) => n.attrs?.id === id)[0] || null,
-    querySelector: (sel) => (sel.startsWith('#') ? docBody.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
     addEventListener() {},
     removeEventListener() {},
   };
@@ -1766,7 +1768,8 @@ test('Phase 8 UI: detached #egd-ontology-quick-add-modal (zero in-card forms), E
   assert.ok(addBtn);
   click(addBtn);
   const modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
-  assert.ok(modal, 'detached modal mounted on document.body');
+  assert.ok(modal, 'detached modal mounted on document.documentElement');
+  assert.equal(modal.parentNode, docRoot, 'modal must mount on document.documentElement above #egd-surface, not inside document.body');
   assert.equal(body.contains(modal), false, 'modal lives outside Ontology card so W2/W7 zero-form invariant stays 100% intact');
   const badInCard = body.find((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)
     && !(n.tagName === 'INPUT' && n.getAttribute('type') === 'search' && n.dataset?.testid === 'ontology-human-search'));
