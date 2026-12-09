@@ -2000,19 +2000,31 @@ export function buildOntologyHumanModel(graph, {
     };
   }
 
+  const stripInternalIds = (text) => String(text ?? '')
+    .replace(/\b(?:chg|dream|turn)-[A-Za-z0-9_-]{4,}\b/gi, '')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s·:|-]+|[\s·:|-]+$/g, '')
+    .trim();
+  const recentKindMap = ONTOLOGY_AGENCY_TEXT.recentKindLabels || {};
   const recentChanges = world.logs
     .filter((l) => l.kind !== 'place_topics' && l.kind !== 'place_sync' && !NON_MUTATING_AUDIT_KINDS.has(l.kind) && l.kind !== 'seed_import')
     .slice(0, 8)
     .map((l) => {
       const hit = findSubjectAndItemForFocus(world, { pendingChangeId: l.changeId });
       const subjMatch = hit.subjectId ? world.subjects.find((s) => s.id === hit.subjectId) : null;
-      const snippet = sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || '', '');
-      const subjName = subjMatch ? sanitizeHumanLabel(subjMatch.label, '') : '';
-      const summary = [subjName, snippet].filter(Boolean).join(' · ') || l.kindLabel;
+      const friendlyKind = recentKindMap[l.kind] || l.kindLabel;
+      const rawSnippet = l.kind === 'forbid' ? '' : stripInternalIds(sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || '', ''));
+      const subjName = l.kind === 'forbid' ? '' : stripInternalIds(subjMatch ? sanitizeHumanLabel(subjMatch.label, '') : '');
+      const cleanSnippet = subjName && rawSnippet && rawSnippet.toLowerCase().startsWith(subjName.toLowerCase())
+        ? rawSnippet.slice(subjName.length).replace(/^[\s·:|-]+/, '').trim()
+        : rawSnippet;
+      const joined = [subjName, cleanSnippet].filter(Boolean).join(' · ') || friendlyKind;
+      const summary = joined.length > 88 ? `${joined.slice(0, 87)}…` : joined;
       return {
         changeId: l.changeId,
         kind: l.kind,
-        kindLabel: l.kindLabel,
+        kindLabel: friendlyKind,
         summary,
         whenLabel: formatHumanTime(l.at, nowMs),
         roomLabel: l.conversationId ? resolveHumanRoomLabel(l.roomName, l.conversationId, resolveRoomName) : '',
@@ -3477,6 +3489,14 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   exportAllMd: '마크다운 내보내기',
   exportAllMdHint: '모든 주제의 기억을 마크다운으로 복사하기',
   exportAllMdDone: '전체 기억을 마크다운으로 복사했습니다.',
+  recentKindLabels: Object.freeze({
+    person_record: '기억 추가',
+    fact_note: '기억 추가',
+    person_edit: '직접 수정',
+    conflict_resolve: '충돌 확정',
+    lint_repair: '자동 정리',
+    forbid: '기억 삭제',
+  }),
   relatedSubjectsHeading: '연결된 주제',
   relatedFlowTitle: '주제 연결 지도',
   relatedEdgeLabel: (n) => `연결 ${n}건`,

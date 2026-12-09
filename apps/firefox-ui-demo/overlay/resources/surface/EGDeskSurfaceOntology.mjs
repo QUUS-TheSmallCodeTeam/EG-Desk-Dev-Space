@@ -5151,6 +5151,16 @@ export function createOntologyZone(deps) {
         syncChips();
         if (subjectVal.trim()) setError('');
       },
+      onkeydown: (ev) => {
+        if (ev?.isComposing || ev?.keyCode === 229) return;
+        if (ev?.key === 'Enter') {
+          ev?.preventDefault?.();
+          ev?.stopPropagation?.();
+          const curFact = String(factInput.value ?? factVal).trim();
+          if (curFact) void handleSubmit();
+          else factInput.focus?.();
+        }
+      },
     });
     const factInput = el('textarea', {
       class: 'egd-ontology-quick-add-textarea',
@@ -5165,7 +5175,7 @@ export function createOntologyZone(deps) {
       },
       onkeydown: (ev) => {
         if (ev?.isComposing || ev?.keyCode === 229) return;
-        if (ev?.key === 'Enter' && (ev?.metaKey || ev?.ctrlKey)) {
+        if (ev?.key === 'Enter' && (!ev?.shiftKey || ev?.metaKey || ev?.ctrlKey)) {
           ev?.preventDefault?.();
           ev?.stopPropagation?.();
           void handleSubmit();
@@ -5283,11 +5293,19 @@ export function createOntologyZone(deps) {
       submitBtn.textContent = submitLabel;
       if (ok && resData) {
         closeQuickAddModal(false);
+        v2.searchQuery = '';
+        v2.humanFilter = 'all';
+        v2.humanSliceFilter = 'all';
         v2.humanSubjectId = resData.subjectId || v2.humanSubjectId;
-        v2.humanSelectedKey = resData.factId ? `fact:${resData.factId}` : null;
+        const savedKey = resData.factId ? `fact:${resData.factId}` : null;
+        v2.humanSelectedKey = savedKey;
+        if (savedKey) {
+          v2.worldLoopHighlightKey = savedKey;
+          v2.worldLoopHighlightedKeys = new Set([savedKey]);
+        }
         const doneText = isEdit ? (A.editDone || A.quickAddDone) : A.quickAddDone;
         v2.bannerNote = doneText ? { text: doneText, tone: 'ok' } : null;
-        v2.pendingHumanFocus = resData.factId ? { kind: 'item', itemKey: `fact:${resData.factId}` } : { kind: 'topic', subjectId: resData.subjectId };
+        v2.pendingHumanFocus = savedKey ? { kind: 'item', itemKey: savedKey } : { kind: 'topic', subjectId: resData.subjectId };
         try { await stage._ontologyReloadLog?.(); } catch { rerender?.(); }
         return;
       }

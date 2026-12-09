@@ -2865,6 +2865,146 @@ test('Phase 16: 16-topic 420px Side-Dock wheel scroll, search match highlight + 
   assert.equal(byTest(body, 'ontology-human-filter-conflicts')[0].dataset.count, '2');
 });
 
+// ---- 21. Phase 17: [최근 변경] Human-Readability Audit & Detached Quick-Add/Edit Modal Ergonomics ----
+
+test('Phase 17: [최근 변경] drawer uses crisp Korean action labels with zero raw chg-/UUIDs and Quick-Add Enter/Escape/409/highlight ergonomics', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p17-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seeded = JSON.parse(JSON.stringify(SEED));
+  seeded.edges.push({ id: 'self-p17', source: seeded.nodes[0].id, target: seeded.nodes[0].id, relation: 'dup_self', declaredBy: null, kind: 'reference' });
+  if (seeded.edgeCount !== undefined) seeded.edgeCount = seeded.edges.length;
+  store.importGraph(seeded);
+  t.after(() => store.close());
+
+  // Produce real person_record, person_edit, and lint_repair entries
+  const rep = store.repairLintFindings();
+  assert.equal(rep.status, 'repaired');
+  const rec = store.recordPersonFact({ subjectTitle: '배포 규칙', factText: '화요일 배포 우선' });
+  assert.equal(rec.status, 'recorded');
+  const ed = store.editPersonFact({ factId: rec.factId, newFactText: '수요일 오전 배포' });
+  assert.equal(ed.status, 'edited');
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/fact/record')) {
+      const r = store.recordPersonFact(JSON.parse(opts.body));
+      if (r?.ok === false && r?.reason === 'duplicate_fact') {
+        return { ok: false, status: 409, json: async () => ({ ok: false, code: 'ONTOLOGY_DUPLICATE_FACT', reason: 'duplicate_fact', existingFactId: r.existingFactId }), headers: { get: () => PROFILE } };
+      }
+      return okRes(r);
+    }
+    if (opts?.method === 'POST' && s.endsWith('/log/revert')) return okRes(windowLogRevert({ store, changeId: JSON.parse(opts.body).changeId }));
+    const g = store.readGraph();
+    // Inject an embedded chg-/UUID noise string into the lint_repair reason to prove sanitizer strips it
+    const lintLog = g.membrainLog.find((l) => l.changeId === rep.changeId);
+    if (lintLog) lintLog.reason = '자동 정리 chg-deadbeef12345678 550e8400-e29b-41d4-a716-446655440000 완료';
+    return okRes({ ...g, mapV2: true, windowLog: true });
+  };
+
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // 1. Open [최근 변경] drawer -> verify crisp Korean labels, deduplicated prefix, zero chg-/UUIDs, and 1-click revert
+  click(byTest(body, 'ontology-human-more')[0]);
+  click(byTest(body, 'ontology-human-log-toggle')[0]);
+  const rows = byTest(body, 'ontology-human-log-row');
+  assert.ok(rows.length >= 3);
+  const allRowText = rows.map((r) => r.textContent).join('\n');
+  assert.match(allRowText, /직접 수정/);
+  assert.match(allRowText, /기억 추가/);
+  assert.match(allRowText, /자동 정리/);
+  assert.doesNotMatch(allRowText, /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i, 'recent changes drawer never exposes raw chg-/UUID IDs');
+  assert.equal(allRowText.includes('배포 규칙 · 배포 규칙:'), false, 'no duplicated subject prefix in recent changes');
+  assert.ok(byTest(body, 'ontology-human-log-revert')[0], '1-click revert button present on newest entry');
+
+  // 2. Detached Quick-Add Modal ergonomics: Escape restores focus to opener
+  const addOpener = byTest(body, 'ontology-human-quick-add')[0];
+  click(addOpener);
+  let modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  assert.ok(modal);
+  modal.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(fakeDoc.getElementById('egd-ontology-quick-add-modal'), null);
+  assert.equal(fakeDoc.activeElement, addOpener, 'Escape restores focus to opener button');
+
+  // 3. Plain Enter on subject -> jumps to factInput; Shift+Enter does NOT submit; plain Enter submits & catches 409 preserving text; new text Enter saves & highlights!
+  click(byTest(body, 'ontology-human-quick-add')[0]);
+  modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  const subjIn = byTest(modal, 'ontology-quick-add-subject')[0];
+  const factIn = byTest(modal, 'ontology-quick-add-fact')[0];
+  inputText(subjIn, '배포 규칙');
+  subjIn.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  assert.equal(fakeDoc.activeElement, factIn, 'Enter on subject with empty fact moves focus to factInput');
+
+  inputText(factIn, '수요일 오전 배포');
+  factIn.dispatchEvent({ type: 'keydown', key: 'Enter', shiftKey: true });
+  await settled();
+  assert.ok(fakeDoc.getElementById('egd-ontology-quick-add-modal'), 'Shift+Enter does not submit');
+
+  factIn.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  await settled();
+  await settled();
+  assert.ok(fakeDoc.getElementById('egd-ontology-quick-add-modal'), 'modal stays open on 409 duplicate');
+  assert.equal(factIn.value, '수요일 오전 배포', 'user text preserved on 409 duplicate');
+  assert.equal(byTest(modal, 'ontology-quick-add-error')[0].textContent, MapV2.ONTOLOGY_AGENCY_TEXT.quickAddDuplicate);
+
+  // Submit new topic + fact via Enter -> closes modal, immediately selects target topic & highlights new fact!
+  inputText(subjIn, '신규 런칭');
+  inputText(factIn, '금요일 18시 오픈');
+  factIn.dispatchEvent({ type: 'keydown', key: 'Enter' });
+  await settled();
+  await settled();
+  assert.equal(fakeDoc.getElementById('egd-ontology-quick-add-modal'), null, 'modal closes after Enter submit');
+  assert.equal(byTest(body, 'ontology-human-topic-title')[0].textContent, '신규 런칭');
+  const savedEntry = byTest(body, 'ontology-human-entry').find((e) => e.textContent.includes('금요일 18시 오픈'));
+  assert.ok(savedEntry && savedEntry.dataset.worldLoopHighlight === 'true', 'saved fact is immediately selected and highlighted');
+});
+
+
 
 
 
