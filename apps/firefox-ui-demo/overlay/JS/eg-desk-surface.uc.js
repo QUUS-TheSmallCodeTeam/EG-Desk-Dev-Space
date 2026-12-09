@@ -9584,7 +9584,7 @@
         el('span', { class: 'egd-board-region-current', hidden: true }, '현재 보드'),
         el('span', { class: 'egd-board-region-unsaved', hidden: true }, '저장 안 됨'),
         buildBoardRegionProjectChip(projection),
-        el('button', { type: 'button', class: 'egd-board-region-menu-button', title: '보드 작업',
+        el('button', { type: 'button', class: 'egd-board-region-menu-button', title: '보드 작업', 'aria-label': '보드 작업',
           'aria-haspopup': 'menu', 'aria-expanded': 'false', data: { testid: 'board-menu', projectionId: projection.id },
           onclick: (ev) => {
             ev.stopPropagation();
@@ -15541,6 +15541,8 @@
       type: 'text',
       class: 'egd-rail-search-input',
       placeholder: '검색 또는 AI에게 요청…',
+      title: '검색 또는 AI에게 요청 (⌘K)',
+      'aria-label': '검색 또는 AI에게 요청 (⌘K)',
       value: state.railSearch.query,
       onfocus: () => openRailSearchPanel(),
       oninput: (ev) => setRailSearchQuery(ev.target.value),
@@ -15572,6 +15574,7 @@
           type: 'button',
           class: 'egd-rail-search-clear',
           title: '검색어 지우기 (찾기 범위는 유지)',
+          'aria-label': '검색어 지우기',
           data: { testid: 'rail-search-clear' },
           onmousedown: (ev) => { ev.preventDefault(); ev.stopPropagation(); },
           onclick: (ev) => {
@@ -16257,7 +16260,7 @@
         pinButton,
         el('button', {
           class: 'egd-hud-close',
-          title: '닫기',
+          title: '닫기 (Esc)',
           'aria-label': '닫기',
           onclick: () => toggleHUD(null),
         }, deskIcon('close')),
@@ -24080,6 +24083,7 @@
     unifiedDebugAnswerScope = options.answerScope || null;
     unifiedDebugEntryFallback = options.entryFallback || null;
     unifiedDebugOpen = true;
+    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.push === 'function') {
       try { unifiedDebugEscapeCleanup?.(); } catch {}
       const layerId = escapeLayers.push({
@@ -30399,6 +30403,20 @@
       ...(ChatState.chatMessageForkPoint(thread, message) ? renderForkMenuItems(thread, message.runId, '이 지점에서 분기', message.role === 'user'
         ? '이 요청과 그 응답까지의 대화를 새 대화방으로 이어 갑니다.' : '이 응답까지의 대화를 새 대화방으로 이어 갑니다.') : []),
       ...renderMoveMenuItems(thread, message),
+      typeof message?.content === 'string' && message.content.trim()
+        ? el('button', {
+          class: 'egd-codex-thread-menu-item',
+          type: 'button',
+          data: { testid: 'chat-message-copy' },
+          onclick: (ev) => {
+            ev?.stopPropagation?.();
+            const btn = ev?.currentTarget;
+            const ok = copyPlainText(message.content);
+            if (btn) btn.textContent = ok ? '복사했습니다' : '복사하지 못했습니다';
+            if (ok) window.setTimeout(() => codexBridge.closeMessageMenu(), 700);
+          },
+        }, '메시지 복사')
+        : null,
       el('button', { class: 'egd-codex-thread-menu-item', onclick: () => codexBridge.closeMessageMenu() }, '닫기'));
       const messageMenuAvailable = (thread, message) => ChatState.chatMessageForkPoint(thread, message)
         || (thread.type === 'dm' && ThreadRouting.shareableMessage(message));
@@ -32002,12 +32020,34 @@
           } else msgEl.scrollTop = msgEl.scrollHeight;
         };
         pendingMessageScroll = scrollIntent;
+        let syncJumpBottom = () => {};
+        if (typeof el === 'function' && typeof deskIcon === 'function') {
+          const jumpDock = el('div', { class: 'egd-codex-jump-bottom-dock', hidden: true },
+            el('button', {
+              class: 'egd-codex-jump-bottom', type: 'button', title: '맨 아래로 이동', 'aria-label': '맨 아래로 이동',
+              data: { testid: 'chat-jump-bottom', focusKey: 'chat-jump-bottom' },
+              onclick: (ev) => {
+                ev.stopPropagation();
+                pendingMessageScroll = null;
+                msgEl.scrollTop = msgEl.scrollHeight;
+                jumpDock.hidden = true;
+              },
+            }, el('span', { class: 'egd-codex-jump-bottom-text' }, '맨 아래로'), deskIcon('chevron', 'egd-codex-jump-bottom-icon')));
+          syncJumpBottom = () => {
+            if (!msgEl.isConnected) return;
+            const distance = (Number(msgEl.scrollHeight) || 0) - (Number(msgEl.scrollTop) || 0) - (Number(msgEl.clientHeight) || 0);
+            jumpDock.hidden = !!newMessageNotice || distance <= 160;
+          };
+          msgEl.appendChild(jumpDock);
+          msgEl.addEventListener('scroll', syncJumpBottom, { passive: true });
+        }
         requestAnimationFrame(() => {
           if (!msgEl.isConnected || pendingMessageScroll !== scrollIntent) return;
           scrollIntent.place();
           pendingMessageScroll = null;
           // Lane ONTOLINK: an answer asked for from the ontology window is shown after the log has taken its place (nothing is waiting: one cheap check)
           try { if (typeof applyChatAnswerReveal === 'function' && (revealChatAnswer.pending || revealChatAnswer.shown)) applyChatAnswerReveal(); } catch {}
+          syncJumpBottom();
         });
       }
       else pendingMessageScroll = null; // no log drawn: nothing to carry
@@ -38336,7 +38376,7 @@
       el('button', { class: 'egd-rail-card-badge', type: 'button',
         onclick: (ev) => { ev.stopPropagation(); exitCardFullscreen(); } }),
       el('button', { class: 'egd-rail-focus-view', type: 'button',
-        title: '집중 보기 — 상단 바와 Dock을 숨기고 화면 전체로 봅니다', 'aria-label': '집중 보기',
+        title: '집중 보기 · 상단 바와 Dock을 숨기고 화면 전체로 봅니다 (Esc로 종료)', 'aria-label': '집중 보기',
         onclick: (ev) => {
           ev.stopPropagation();
           const card = state.cardFullscreen?.cardId ? document.getElementById(state.cardFullscreen.cardId) : null;
@@ -41434,7 +41474,7 @@
       el('span', { class: 'egd-settings-readiness-state' }, item.state)))),
       el('div', { class: 'egd-settings-readiness-tools' }, `쓸 수 있는 도구: ${readiness.tools}`)) : null;
       const actions = el('div', { class: 'egd-settings-detail-actions' },
-        editable ? el('button', { class: 'egd-settings-btn', disabled: agents.busy ? 'true' : null, onclick: () => startEdit(detail) }, '편집') : null,
+        editable ? el('button', { class: 'egd-settings-btn', data: { testid: 'settings-agent-edit' }, disabled: agents.busy ? 'true' : null, onclick: () => startEdit(detail) }, '편집') : null,
         detail.lifecycle !== 'deleted' ? el('button', { class: 'egd-settings-btn', type: 'button',
           data: { testid: 'settings-agent-duplicate', profileId: detail.id, revision: String(duplicateRevision || ''), state: duplicateUnknown ? 'unknown' : profileDuplicate ? 'pending' : 'idle' },
           disabled: agents.busy || duplicateUnknown || !duplicateIdentityReady() || !Number.isSafeInteger(duplicateRevision) || !bridge()?.createProfileTransferScope ? 'true' : null,
@@ -41454,12 +41494,21 @@
             if (agents.busy) return;
             agents.confirmDelete = { id: detail.id, name: body.name || 'Agent' };
             renderAgentsTab();
+            contentArea.querySelector?.('[data-testid="settings-agent-delete-confirm-cancel"]')?.focus?.({ preventScroll: true });
           },
         }, '삭제'));
       const deleteConfirmPanel = agents.confirmDelete?.id === detail.id ? el('div', {
         class: 'egd-settings-account-confirm egd-settings-account-confirm-danger', role: 'group',
         'aria-label': `'${agents.confirmDelete.name}' Agent 삭제 확인`,
         data: { testid: 'settings-agent-delete-confirm', profileId: detail.id },
+        onkeydown: (ev) => {
+          if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || agents.busy) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          agents.confirmDelete = null;
+          renderAgentsTab();
+          contentArea.querySelector?.('[data-testid="settings-agent-delete"]')?.focus?.({ preventScroll: true });
+        },
       },
       el('div', { class: 'egd-settings-account-confirm-title' }, `'${agents.confirmDelete.name}' Agent를 삭제하시겠습니까?`),
       el('div', { class: 'egd-settings-account-confirm-line' }, '삭제하면 되돌릴 수 없고, 이 Agent를 쓰던 대화방은 다른 Agent를 골라야 보낼 수 있습니다.'),
@@ -41652,7 +41701,7 @@
           agents.focusField = key;
           renderAgentsTab();
         };
-        input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); add(); } });
+        input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); add(); } });
         return el('div', { class: 'egd-settings-chip-editor' },
           form[key].length ? el('div', { class: 'egd-settings-chip-row' }, ...form[key].map((item, index) => el('span', { class: 'egd-settings-chip' }, item,
             el('button', { class: 'egd-settings-chip-remove', 'aria-label': `${item} 빼기`, onclick: () => {
@@ -41801,6 +41850,16 @@
         : el('div', { class: 'egd-settings-form-hint', data: { testid: 'settings-agent-ceiling-off' } }, ChatState.TOOL_CEILING_OFF_TEXT),
       errorFor('toolCeiling') ? el('div', { class: 'egd-settings-field-error', role: 'alert' }, errorFor('toolCeiling').message) : null);
       const engineSection = renderAgentModelEditor(form, field);
+      const cancelAgentForm = () => {
+        if (agents.profileId) {
+          void openProfile(agents.profileId);
+        } else {
+          agents.mode = 'list';
+          agents.notice = null;
+          renderAgentsTab();
+          contentArea.querySelector?.('[data-testid="settings-agent-create"]')?.focus?.({ preventScroll: true });
+        }
+      };
       // AGENT-02 [예시로 채우기]: fills only the blanks of a new Agent's draft in
       // place. Nothing is saved until [초안 저장].
       const exampleFillRow = () => {
@@ -41821,9 +41880,7 @@
           el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-agent-example-note' } }, view.note));
       };
       const section = el('section', { class: 'egd-settings-section egd-settings-agent-form', data: { testid: 'settings-agent-form' } },
-        el('button', { class: 'egd-settings-link', onclick: () => {
-          if (agents.profileId) void openProfile(agents.profileId); else { agents.mode = 'list'; renderAgentsTab(); }
-        } }, agents.profileId ? '← Agent 상세로' : '← Agent 목록으로'),
+        el('button', { class: 'egd-settings-link', onclick: cancelAgentForm }, agents.profileId ? '← Agent 상세로' : '← Agent 목록으로'),
         el('div', { class: 'egd-settings-detail-name' }, agents.profileId ? 'Agent 편집' : 'Agent 만들기'),
         agents.errors.length ? el('div', { class: 'egd-settings-error-summary', role: 'alert', data: { testid: 'settings-agent-errors' } },
           el('div', {}, '저장하지 못했습니다. 아래 항목을 확인해 주세요.'),
@@ -41858,11 +41915,23 @@
         engineSection,
         ceilingSection,
         el('div', { class: 'egd-settings-form-actions' },
-          el('button', { class: 'egd-settings-btn', data: { testid: 'settings-agent-cancel' }, onclick: () => {
-            if (agents.profileId) void openProfile(agents.profileId); else { agents.mode = 'list'; agents.notice = null; renderAgentsTab(); }
-          } }, '취소'),
+          el('button', { class: 'egd-settings-btn', data: { testid: 'settings-agent-cancel' }, onclick: cancelAgentForm }, '취소'),
           el('button', { class: 'egd-settings-btn egd-settings-btn-primary', data: { testid: 'settings-agent-save' },
             disabled: agents.busy ? 'true' : null, onclick: () => { void saveDraft(); } }, agents.busy ? '저장 확인 중…' : '초안 저장')));
+      section.addEventListener('keydown', (ev) => {
+        if (ev.isComposing || ev.keyCode === 229 || ev.repeat) return;
+        if (ev.key === 'Escape' && !agents.busy) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancelAgentForm();
+          return;
+        }
+        if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && ev.key?.toLowerCase() === 's') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void saveDraft();
+        }
+      });
       contentArea.replaceChildren(section);
     };
 
@@ -51161,6 +51230,7 @@
   function openDeskRecoveryEntry() {
     if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('recovery'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    if (typeof closeUnifiedDebugDrawer === 'function') closeUnifiedDebugDrawer({ restoreFocus: false });
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     if (deskStoreSync().status().ready) return openDeskHistoryPanel();
     renderDeskRecoveryNotice(true);
@@ -51179,6 +51249,7 @@
 
   async function openDeskHistoryPanel() {
     closeDeskHistoryPanel();
+    if (typeof closeUnifiedDebugDrawer === 'function') closeUnifiedDebugDrawer({ restoreFocus: false });
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     Object.assign(deskHistory, { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false,
       message: '복구 기록을 불러오는 중입니다…', failed: false });

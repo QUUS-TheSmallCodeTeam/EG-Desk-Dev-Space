@@ -1027,3 +1027,86 @@ test('Wave 4b (#64): 사람과 공유 (#egd-joint-panel) closes on Escape, resto
 
   unloadHandlers.forEach(fn => fn());
 });
+
+test('Wave 5 (#72): W11 Unified Debug Drawer and Recovery / Joint Share panels close each other cleanly', () => {
+  const openDrawerSrc = extractSection('  function openUnifiedDebugDrawer(options = {}) {', '  function closeUnifiedDebugDrawer(');
+  assert.match(openDrawerSrc, /if \(typeof closeJointPanelIfOpen === 'function'\) closeJointPanelIfOpen\(\);/);
+  const recoveryEntrySrc = extractSection('  function openDeskRecoveryEntry() {', '  const deskHistory = {');
+  assert.match(recoveryEntrySrc, /if \(typeof closeUnifiedDebugDrawer === 'function'\) closeUnifiedDebugDrawer\(\{ restoreFocus: false \}\);/);
+  const openDeskHistorySrc = extractSection('  async function openDeskHistoryPanel() {', '  async function requestDeskHistoryPage(');
+  assert.match(openDeskHistorySrc, /if \(typeof closeUnifiedDebugDrawer === 'function'\) closeUnifiedDebugDrawer\(\{ restoreFocus: false \}\);/);
+});
+
+test('Wave 5: EGDeskDownloads returns structured file-missing and failure statuses when target files vanish', async () => {
+  const { openDownloadsAdapter } = await import('../overlay/resources/EGDeskDownloads.sys.mjs');
+  const notFound = Object.assign(new Error('missing'), { name: 'NotFoundError' });
+  let showErr = notFound;
+  let launchErr = notFound;
+  const dl = {
+    guid: 'dl-1',
+    stopped: true,
+    succeeded: true,
+    canceled: false,
+    error: null,
+    hasBlockedData: false,
+    hasPartialData: false,
+    currentBytes: 42,
+    totalBytes: 42,
+    hasProgress: true,
+    progress: 100,
+    target: { path: '/tmp/report.pdf' },
+    source: { browsingContextId: 1 },
+    async showContainingDirectory() { if (showErr) throw showErr; },
+    async launch() { if (launchErr) throw launchErr; },
+  };
+  const views = new Set();
+  const adapter = await openDownloadsAdapter({
+    downloads: {
+      ALL: 'ALL',
+      async getList() {
+        return {
+          async addView(v) { views.add(v); v.onDownloadAdded(dl); },
+          async removeView(v) { views.delete(v); },
+        };
+      },
+    },
+    ioUtils: {
+      async stat(p) { return { type: 'regular', size: 42, lastModified: 1000, path: p }; },
+    },
+  });
+  await adapter.start();
+  const [item] = await adapter.list();
+  assert.ok(item);
+  assert.deepEqual(await adapter.show(item.id, { explicitUserRequest: true }), { status: 'file-missing' });
+  assert.deepEqual(await adapter.open(item.id, { explicitUserRequest: true }), { status: 'file-missing' });
+  showErr = new Error('permission denied');
+  launchErr = new Error('blocked');
+  assert.deepEqual(await adapter.show(item.id, { explicitUserRequest: true }), { status: 'show-failed' });
+  assert.deepEqual(await adapter.open(item.id, { explicitUserRequest: true }), { status: 'launch-failed' });
+  await adapter.stop();
+});
+
+test('Wave 5: Chat message menu offers proximate-feedback copy and long logs expose jump-to-bottom cue', () => {
+  const menuSrc = extractSection('      const renderMessageMenu = (thread, message) =>', '      const messageMenuAvailable =');
+  assert.match(menuSrc, /testid: 'chat-message-copy'/);
+  assert.match(menuSrc, /const ok = copyPlainText\(message\.content\);/);
+  assert.match(menuSrc, /ok \? '복사했습니다' : '복사하지 못했습니다'/);
+  const msgBlock = extractSection('      const msgEl = body.querySelector(".egd-codex-messages");', "      const newTaskList = body.querySelector('[data-testid=\"chat-task-list\"]');");
+  assert.match(msgBlock, /class: 'egd-codex-jump-bottom-dock', hidden: true/);
+  assert.match(msgBlock, /testid: 'chat-jump-bottom'/);
+  assert.match(msgBlock, /jumpDock\.hidden = !!newMessageNotice \|\| distance <= 160;/);
+});
+
+test('Wave 5: Settings Agent form & delete confirm support IME-safe Escape/Cmd+S and icon-only controls carry aria-labels', () => {
+  const agentFormSrc = extractSection('    const renderAgentForm = () => {', '    const renderAgentsTab = () => {');
+  assert.match(agentFormSrc, /if \(ev\.key === 'Enter' && !ev\.isComposing && ev\.keyCode !== 229\)/);
+  assert.match(agentFormSrc, /if \(ev\.key === 'Escape' && !agents\.busy\) \{\s*ev\.preventDefault\(\);\s*ev\.stopPropagation\(\);\s*cancelAgentForm\(\);/);
+  assert.match(agentFormSrc, /\(ev\.metaKey \|\| ev\.ctrlKey\) && !ev\.altKey && ev\.key\?\.toLowerCase\(\) === 's'/);
+  const agentDetailSrc = extractSection('    const renderAgentDetail = () => {', '    const renderAgentModelEditor =');
+  assert.match(agentDetailSrc, /testid: 'settings-agent-delete-confirm'[\s\S]{0,400}ev\.key !== 'Escape' \|\| ev\.isComposing \|\| ev\.keyCode === 229 \|\| agents\.busy/);
+  // Icon-only controls & shortcut hints
+  assert.match(surfaceSource, /class: 'egd-board-region-menu-button', title: '보드 작업', 'aria-label': '보드 작업'/);
+  assert.match(surfaceSource, /class: 'egd-rail-search-input',[\s\S]{0,160}title: '검색 또는 AI에게 요청 \(⌘K\)',[\s\S]{0,80}'aria-label': '검색 또는 AI에게 요청 \(⌘K\)'/);
+  assert.match(surfaceSource, /class: 'egd-rail-search-clear',[\s\S]{0,120}'aria-label': '검색어 지우기'/);
+  assert.match(surfaceSource, /class: 'egd-hud-close',[\s\S]{0,80}title: '닫기 \(Esc\)'/);
+});

@@ -350,8 +350,12 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
     if (typeof action.download.showContainingDirectory !== 'function') {
       return { status: 'unsupported' };
     }
-    await action.download.showContainingDirectory();
-    return { status: 'show-requested' };
+    try {
+      await action.download.showContainingDirectory();
+      return { status: 'show-requested' };
+    } catch (error) {
+      return { status: missingFile(error) ? 'file-missing' : 'show-failed' };
+    }
   }
 
   async function open(id, { explicitUserRequest } = {}) {
@@ -366,8 +370,12 @@ export async function openDownloadsAdapter({ downloads, ioUtils, onChange } = {}
       return { status: 'not-openable' };
     }
     // Firefox's own launch path retains its platform and download safety policy.
-    await download.launch();
-    return { status: 'launch-requested', file: item.file };
+    try {
+      await download.launch();
+      return { status: 'launch-requested', file: item.file };
+    } catch (error) {
+      return { status: missingFile(error) ? 'file-missing' : 'launch-failed' };
+    }
   }
 
   return { supported, mode, start, stop, get: describe, list: listDownloads, search,
