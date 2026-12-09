@@ -357,6 +357,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
             <span id="agent-count" class="egd-settings-form-count">2 / 40</span>
             <div id="agent-form-actions" class="egd-settings-form-actions"><button type="button" class="egd-settings-btn">취소</button></div>
           </form>
+          <div id="settings-agent-row" class="egd-settings-agent-row">Agent</div>
+          <div id="settings-mcp-row" class="egd-settings-mcp-row">MCP</div>
         </div>
         <div id="approval-standalone" class="egd-codex-approval-pending"><p>실행 승인</p></div>
         <div id="choice-standalone" class="egd-codex-user-input"><strong>선택</strong></div>
@@ -399,6 +401,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
                   <button type="button" class="egd-vbrief-btn egd-vbrief-btn-present">발표 모드</button>
                   <button type="button" class="egd-vbrief-btn">스토리</button>
                   <button type="button" class="egd-vbrief-btn">캔버스로</button>
+                  <div class="egd-vbrief-more-wrap"><button type="button" class="egd-vbrief-btn egd-vbrief-btn-more">⋯</button><div id="sd-vb-more-open" class="egd-vbrief-more-menu" role="menu"><button type="button" class="egd-vbrief-more-item">이 브리프로 질문</button></div></div>
                   <button id="sd-vb-close-btn" type="button" class="egd-vbrief-btn">닫기</button>
                 </div>
               </header>
@@ -499,7 +502,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               </ol>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="code">
-              <div class="egd-vbrief-code-card"><button id="vb-code-copy-btn" type="button" class="egd-vbrief-code-copy" data-copied="true">복사됨 ✓</button><pre class="egd-vbrief-code-pre"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span class="egd-vbrief-code-text">+ok</span></div></pre></div>
+              <div class="egd-vbrief-code-card"><div class="egd-vbrief-code-actions"><button id="vb-code-wrap-btn" type="button" class="egd-vbrief-code-wrap" aria-pressed="true" data-active="true">줄바꿈</button><button id="vb-code-copy-btn" type="button" class="egd-vbrief-code-copy" data-copied="true">복사됨 ✓</button></div><pre id="vb-code-pre-wrap" class="egd-vbrief-code-pre" data-wrap="true"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span id="vb-code-text-wrap" class="egd-vbrief-code-text">+ok</span></div></pre></div>
+              <div id="vb-check-footer" class="egd-vbrief-check-footer">1 / 2 선택됨 · 에이전트와 공유됨</div>
             </section>
             <section class="egd-vbrief-block" data-brief-block-type="compare">
               <div class="egd-vbrief-compare-grid"><div id="vb-compare-col-ok" class="egd-vbrief-compare-col" data-tone="success">수정 후</div></div>
@@ -658,6 +662,17 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoBarWrapDark: cs('#onto-human-bar').flexWrap,
       ontoSearchMinWDark: cs('#onto-human-search').minWidth,
       vbHistDotBgDark: cs('#vb-hist-dot').backgroundColor,
+      sdVbMoreBounds: (() => {
+        const dock = document.querySelector('#sd-vbrief-custom').getBoundingClientRect();
+        const menu = document.querySelector('#sd-vb-more-open').getBoundingClientRect();
+        return { dockLeft: dock.left, dockRight: dock.right, menuLeft: menu.left, menuRight: menu.right, menuWidth: menu.width };
+      })(),
+      vbCodeWrapWsDark: cs('#vb-code-text-wrap').whiteSpace,
+      vbCheckFooterNumDark: cs('#vb-check-footer').fontVariantNumeric,
+      settingsAgentBorderDark: cs('#settings-agent-row').borderTopColor,
+      settingsMcpBorderDark: cs('#settings-mcp-row').borderTopColor,
+      focusSplitMenuBottomDark: cs('#egd-focus-split-menu').bottom,
+      ontoTopicShrinkDark: cs('#onto-topics > .egd-ontology-human-topic').flexShrink,
     };
   })()`);
 
@@ -796,6 +811,17 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoBarWrapDark: cs('#onto-human-bar').flexWrap,
       ontoSearchMinWDark: cs('#onto-human-search').minWidth,
       vbHistDotBgDark: cs('#vb-hist-dot').backgroundColor,
+      sdVbMoreBounds: (() => {
+        const dock = document.querySelector('#sd-vbrief-custom').getBoundingClientRect();
+        const menu = document.querySelector('#sd-vb-more-open').getBoundingClientRect();
+        return { dockLeft: dock.left, dockRight: dock.right, menuLeft: menu.left, menuRight: menu.right, menuWidth: menu.width };
+      })(),
+      vbCodeWrapWsDark: cs('#vb-code-text-wrap').whiteSpace,
+      vbCheckFooterNumDark: cs('#vb-check-footer').fontVariantNumeric,
+      settingsAgentBorderDark: cs('#settings-agent-row').borderTopColor,
+      settingsMcpBorderDark: cs('#settings-mcp-row').borderTopColor,
+      focusSplitMenuBottomDark: cs('#egd-focus-split-menu').bottom,
+      ontoTopicShrinkDark: cs('#onto-topics > .egd-ontology-human-topic').flexShrink,
     };
   })()`);
 
@@ -1114,6 +1140,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       udTabActiveColorHC: cs('#ud-tab-active').color,
       vbCodeCopyBgHC: cs('#vb-code-copy-btn').backgroundColor,
       vbCodeCopyColorHC: cs('#vb-code-copy-btn').color,
+      vbCodeWrapBgHC: cs('#vb-code-wrap-btn').backgroundColor,
+      vbCodeWrapColorHC: cs('#vb-code-wrap-btn').color,
+      settingsAgentBorderHC: cs('#settings-agent-row').borderTopColor,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1270,4 +1299,14 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(dark.ontoSearchMinWDark, '108px', 'Ontology search input shrinks cleanly down to 108px');
   assert.notEqual(dark.vbHistDotBgDark, 'rgba(0, 0, 0, 0)', 'Active Brief history item shows primary indicator dot');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCodeCopyColorHC), parseGeckoRgb(hcDark.vbCodeCopyBgHC)) >= 4.5, 'HC dark Visual Brief code-copy button contrast >= 4.5');
+  assert.ok(dark.sdVbMoreBounds.menuLeft >= dark.sdVbMoreBounds.dockLeft - 0.5 && dark.sdVbMoreBounds.menuRight <= dark.sdVbMoreBounds.dockRight + 0.5 && dark.sdVbMoreBounds.menuWidth >= 200,
+    `Side-Dock Brief overflow menu fits inside 420px dock with 0px left/right clip (menu=${dark.sdVbMoreBounds.menuLeft}..${dark.sdVbMoreBounds.menuRight}, dock=${dark.sdVbMoreBounds.dockLeft}..${dark.sdVbMoreBounds.dockRight})`);
+  assert.equal(dark.vbCodeWrapWsDark, 'pre-wrap', 'Visual Brief code block data-wrap=true wraps long lines cleanly');
+  assert.match(dark.vbCheckFooterNumDark, /tabular-nums/, 'Visual Brief 2-way checklist feedback footer uses tabular-nums');
+  assert.equal(dark.settingsAgentBorderDark, 'rgba(0, 0, 0, 0)', 'Settings Tab 2 agent cards use borderless tonal surfaces in Studio Craft');
+  assert.equal(dark.settingsMcpBorderDark, 'rgba(0, 0, 0, 0)', 'Settings Tab 1 connected-tools rows use borderless tonal surfaces in Studio Craft');
+  assert.notEqual(hcDark.settingsAgentBorderHC, 'rgba(0, 0, 0, 0)', 'Settings Tab 2 agent cards restore crisp solid outline in High-Contrast');
+  assert.equal(dark.focusSplitMenuBottomDark, '58px', 'Focus Split picker popover clears #egd-focus-capsule at 58px bottom');
+  assert.equal(dark.ontoTopicShrinkDark, '0', 'Ontology 15+ topic chips never squash below content width');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbCodeWrapColorHC), parseGeckoRgb(hcDark.vbCodeWrapBgHC)) >= 4.5, 'HC dark Visual Brief active code-wrap toggle contrast >= 4.5');
 });

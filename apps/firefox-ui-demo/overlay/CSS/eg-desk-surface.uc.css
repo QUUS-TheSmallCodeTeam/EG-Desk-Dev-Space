@@ -28907,8 +28907,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   top: calc(100% + 6px);
   right: 0;
   z-index: 30;
+  box-sizing: border-box;
   min-width: 200px;
-  max-width: min(260px, calc(100vw - 32px));
+  max-width: min(280px, calc(100vw - 32px));
+  max-height: min(380px, 65vh);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -28918,6 +28921,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
   box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="side-dock"] .egd-vbrief-actions {
+  position: relative;
+}
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="side-dock"] .egd-vbrief-more-wrap {
+  position: static;
+}
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="side-dock"] .egd-vbrief-more-menu {
+  left: 0;
+  right: auto;
+  width: min(280px, 100%);
+  max-width: 100%;
 }
 :root.egd-design-virtual .egd-vbrief-more-menu[hidden] {
   display: none;
@@ -29111,6 +29126,49 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-success-bg);
   color: var(--egd-success-ink);
 }
+:root.egd-design-virtual .egd-vbrief-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual button.egd-vbrief-code-wrap {
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font: 600 11px/1 var(--egd-font);
+  cursor: pointer;
+}
+:root.egd-design-virtual button.egd-vbrief-code-wrap:hover {
+  border-color: transparent;
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual button.egd-vbrief-code-wrap:is([aria-pressed="true"], [data-active="true"]) {
+  border-color: transparent;
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-vbrief-code-pre {
+  scrollbar-width: thin;
+  scrollbar-color: var(--egdv-edge) transparent;
+}
+:root.egd-design-virtual .egd-vbrief-code-pre[data-wrap="true"],
+:root.egd-design-virtual .egd-vbrief-code-pre[data-wrap="true"] :is(.egd-vbrief-code-line, .egd-vbrief-code-text) {
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-vbrief-check-footer {
+  padding-inline: 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  color: var(--egd-on-surface-variant);
+}
 :root.egd-design-virtual .egd-vbrief-sr-live {
   position: absolute;
   width: 1px;
@@ -29150,10 +29208,28 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-surface-elevated);
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-tab {
-  padding: 0 11px;
+  padding: 0 6px 0 11px;
+  gap: 4px;
   border-color: transparent;
   border-radius: var(--egdv-radius-pill);
   font-weight: 550;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-tab .egd-side-dock-tab-close {
+  min-width: 20px;
+  min-height: 20px;
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-tab .egd-side-dock-tab-close:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual :is(#egd-focus-split-menu, #egd-focus-switcher-menu) {
+  bottom: 58px;
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-card);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-tab[aria-selected="true"] {
   border-color: transparent;
@@ -29361,9 +29437,29 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topics {
   gap: 10px;
+  padding-inline-end: 8px;
+  scroll-padding-inline: 12px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic {
+  flex: 0 0 auto;
   padding: 7px 10px 9px;
+  scroll-snap-align: start;
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal .egd-ontology-quick-add-dialog {
+  border-color: var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-card);
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal :is(input.egd-ontology-quick-add-input, textarea.egd-ontology-quick-add-textarea):not(:focus-visible) {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal :is(button.egd-ontology-quick-add-chip, button.egd-ontology-quick-add-slice, button.egd-ontology-quick-add-cancel) {
+  border-color: transparent;
+  background: var(--egdv-well);
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-prov-actions, .egd-ontology-loop-talk-actions) {
   gap: 6px 10px;
@@ -29532,29 +29628,40 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: transparent;
   border-radius: var(--egdv-radius-pill);
 }
-:root.egd-design-virtual .egd-settings-card .egd-settings-tab {
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-tab {
   border-radius: var(--egdv-radius-pill);
   padding: 6px 13px;
 }
-:root.egd-design-virtual .egd-settings-card .egd-settings-tab.egd-settings-tab-active {
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-tab.egd-settings-tab-active {
   border-color: transparent;
   background: var(--egdv-well-hover);
   color: var(--egd-on-surface);
 }
-:root.egd-design-virtual .egd-settings-card :is(.egd-settings-data-row, .egd-settings-account-card, .egd-settings-notice) {
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) :is(.egd-settings-data-row, .egd-settings-account-card, .egd-settings-notice, .egd-settings-mcp-row, .egd-settings-agent-row) {
   border-color: transparent;
   border-radius: var(--egdv-radius-card);
   background: var(--egdv-well);
 }
-:root.egd-design-virtual .egd-settings-card .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger) {
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-agent-row:hover {
+  background: var(--egdv-well-hover);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-badge {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger) {
   border-color: transparent;
   border-radius: var(--egdv-radius-control);
   background: var(--egdv-well);
 }
-:root.egd-design-virtual .egd-settings-card :is(.egd-settings-form-input, .egd-settings-form-textarea):not(:focus, :focus-visible) {
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) :is(.egd-settings-input, .egd-settings-form-input, .egd-settings-form-textarea):not(:focus, :focus-visible) {
   border-color: transparent;
   border-radius: var(--egdv-radius-control);
   background: var(--egdv-well);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-profile-add .egd-settings-input:not(:focus, :focus-visible) {
+  border-radius: var(--egdv-radius-pill);
 }
 :root.egd-design-virtual #egd-rail-search-results {
   padding: 8px;
@@ -29813,7 +29920,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     box-shadow: 0 0 0 calc(1px / var(--egd-camera-zoom, 1)) color-mix(in srgb, var(--egd-primary) 12%, transparent), var(--egdv-shadow-lift);
   }
 }
-:root.egd-design-virtual :is(button.egd-vbrief-more-item, button.egd-vbrief-toc-toggle, button.egd-vbrief-code-copy, button.egd-vbrief-canvas-tour-start, button.egd-vbrief-canvas-tour-btn, button.egd-ontology-human-more-btn, button.egd-ontology-human-more-item):focus-visible {
+:root.egd-design-virtual :is(button.egd-vbrief-more-item, button.egd-vbrief-toc-toggle, button.egd-vbrief-code-copy, button.egd-vbrief-code-wrap, button.egd-vbrief-canvas-tour-start, button.egd-vbrief-canvas-tour-btn, button.egd-ontology-human-more-btn, button.egd-ontology-human-more-item):focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
 }
@@ -29853,7 +29960,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     padding: 12px 14px;
     border-radius: var(--egdv-radius-card);
   }
-  :root.egd-design-virtual :is(.egd-vbrief-tour-pill[data-active="true"], button.egd-vbrief-toc-chip[data-active="true"]) {
+  :root.egd-design-virtual :is(.egd-vbrief-tour-pill[data-active="true"], button.egd-vbrief-toc-chip[data-active="true"], button.egd-vbrief-code-wrap[aria-pressed="true"], button.egd-vbrief-code-wrap[data-active="true"]) {
     border-color: var(--egd-primary);
     background: var(--egd-primary);
     color: var(--egd-on-primary);
@@ -29896,9 +30003,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual #egd-dock .egd-dock-btn.egd-dock-btn-active,
   :root.egd-design-virtual :is(.egd-codex-input-row:not(:focus-within), .egd-codex-bubble-assistant, .egd-codex-bubble-system),
   :root.egd-design-virtual .egd-browser-card .egd-card-omnibox:not(:hover, :focus-within),
-  :root.egd-design-virtual .egd-settings-card :is(.egd-settings-tab.egd-settings-tab-active, .egd-settings-data-row, .egd-settings-account-card, .egd-settings-notice, .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger), .egd-settings-form-input:not(:focus, :focus-visible), .egd-settings-form-textarea:not(:focus, :focus-visible)),
+  :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) :is(.egd-settings-tab.egd-settings-tab-active, .egd-settings-data-row, .egd-settings-account-card, .egd-settings-notice, .egd-settings-mcp-row, .egd-settings-agent-row, .egd-settings-badge, .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger), .egd-settings-input:not(:focus, :focus-visible), .egd-settings-form-input:not(:focus, :focus-visible), .egd-settings-form-textarea:not(:focus, :focus-visible)),
   :root.egd-design-virtual #egd-rail-search-results :is(.egd-rail-search-scope, .egd-rail-search-type),
-  :root.egd-design-virtual :is(.egd-vbrief-canvas-tour, button.egd-vbrief-canvas-tour-start, button.egd-vbrief-canvas-tour-btn, button.egd-vbrief-code-copy, button.egd-vbrief-code-copy[data-copied="true"]),
+  :root.egd-design-virtual :is(.egd-vbrief-canvas-tour, button.egd-vbrief-canvas-tour-start, button.egd-vbrief-canvas-tour-btn, button.egd-vbrief-code-copy, button.egd-vbrief-code-copy[data-copied="true"], button.egd-vbrief-code-wrap, #egd-focus-split-menu, #egd-focus-switcher-menu),
+  :root.egd-design-virtual #egd-ontology-quick-add-modal :is(.egd-ontology-quick-add-dialog, input.egd-ontology-quick-add-input:not(:focus-visible), textarea.egd-ontology-quick-add-textarea:not(:focus-visible), button.egd-ontology-quick-add-chip, button.egd-ontology-quick-add-slice, button.egd-ontology-quick-add-cancel),
   :root.egd-design-virtual #egd-unified-debug-drawer :is(.egd-ud-btn, .egd-ud-tablist, .egd-ud-tab, .egd-ud-metric, .egd-ud-kv-row, .egd-ud-row, .egd-ud-card, .egd-ud-ontology-host),
   :root.egd-design-virtual .egd-ontology-mapv2 .egd-ontology-mapv2-counts > button.egd-ontology-mapv2-pill-btn,
   :root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-mapv2) .egd-ontology-mapv2-counts > button.egd-ontology-mapv2-pill-btn,
