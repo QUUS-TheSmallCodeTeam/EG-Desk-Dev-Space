@@ -1,0 +1,1050 @@
+// Pure, 100% XSS-safe DOM + SVG renderer & controller for EG-Desk Visual Briefs v2.
+//
+// Security guarantees:
+//   - NEVER uses innerHTML, outerHTML, insertAdjacentHTML, or raw HTML strings.
+//   - Every text node uses textContent; every SVG node uses createElementNS + safe attributes.
+//   - Zero raw color literals in script or attributes; all styling delegates to CSS classes
+//     and semantic data-* attributes (data-tone, data-kind, data-diff-line, data-status).
+//   - Host-mode agnostic: works identically as a Canvas deck (`hostMode: 'canvas'`) or
+//     inside Viewport Side-Dock (`hostMode: 'side-dock'`).
+
+import { validateVisualBrief } from './EGDeskBriefSchema.sys.mjs';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const AGENT_LABELS = Object.freeze({
+  antigravity: 'Antigravity',
+  'claude-code': 'Claude Code',
+  codex: 'Codex',
+  egdesk: 'EG-Desk',
+  cli: 'CLI',
+  external: 'External Agent',
+});
+
+const CALLOUT_ICONS = Object.freeze({
+  info: 'i',
+  tip: '*',
+  success: '✓',
+  warning: '!',
+  danger: '×',
+});
+
+const CHECK_ICONS = Object.freeze({
+  done: '✓',
+  'in-progress': '◐',
+  todo: '○',
+  blocked: '×',
+  warn: '!',
+});
+
+const CHECK_LABELS = Object.freeze({
+  done: '완료',
+  'in-progress': '진행 중',
+  todo: '예정',
+  blocked: '차단됨',
+  warn: '주의',
+});
+
+const TREND_ARROWS = Object.freeze({
+  up: '↑',
+  down: '↓',
+  flat: '→',
+});
+
+const CARD_TYPE_LABELS = Object.freeze({
+  browser: 'Browser',
+  file: 'File',
+  terminal: 'Terminal',
+  memo: 'Memo',
+  ontology: 'Ontology',
+  chat: 'Chat',
+});
+
+function createEl(doc, tag, { className = '', attrs = null, data = null, text = null } = {}, children = []) {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== null && v !== undefined && v !== false) {
+        node.setAttribute(k, v === true ? '' : String(v));
+      }
+    }
+  }
+  if (data) {
+    for (const [k, v] of Object.entries(data)) {
+      if (v !== null && v !== undefined) node.dataset[k] = String(v);
+    }
+  }
+  if (text !== null && text !== undefined) node.textContent = String(text);
+  for (const child of children) {
+    if (child) node.appendChild(child);
+  }
+  return node;
+}
+
+function createSvgEl(doc, tag, attrs = {}, text = null) {
+  const node = doc.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v !== null && v !== undefined) node.setAttribute(k, String(v));
+  }
+  if (text !== null && text !== undefined) node.textContent = String(text);
+  return node;
+}
+
+/**
+ * Pure deterministic layered layout engine for `flow` blocks.
+ * Assigns topological/BFS ranks to nodes and computes crisp SVG coordinates + Bezier edges.
+ * Exported for direct unit testing.
+ */
+export function computeFlowLayout(block) {
+  const nodes = Array.isArray(block?.nodes) ? block.nodes : [];
+  const edges = Array.isArray(block?.edges) ? block.edges : [];
+  const direction = block?.direction === 'vertical' ? 'vertical' : 'horizontal';
+
+  const nodeW = direction === 'vertical' ? 220 : 164;
+  const nodeH = 64;
+  const gapPrimary = direction === 'vertical' ? 48 : 56;
+  const gapSecondary = direction === 'vertical' ? 28 : 24;
+  const padX = 20;
+  const padY = 20;
+
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const inDegree = new Map(nodes.map(n => [n.id, 0]));
+  const outgoing = new Map(nodes.map(n => [n.id, []]));
+
+  for (const e of edges) {
+    if (!byId.has(e.from) || !byId.has(e.to)) continue;
+    outgoing.get(e.from).push(e.to);
+    inDegree.set(e.to, (inDegree.get(e.to) || 0) + 1);
+  }
+
+  // Cycle-safe rank assignment: discover DAG edges first via DFS (ignoring back-edges),
+  // then run longest-path relaxation on the acyclic edge subset so cycles never collapse layers.
+  const color = new Map(nodes.map(n => [n.id, 0])); // 0=unvisited, 1=visiting, 2=done
+  const dagOut = new Map(nodes.map(n => [n.id, []]));
+  const roots = nodes.filter(n => (inDegree.get(n.id) || 0) === 0).map(n => n.id);
+  const dfsOrder = [...roots, ...nodes.map(n => n.id).filter(id => !roots.includes(id))];
+  const dfs = id => {
+    color.set(id, 1);
+    for (const next of outgoing.get(id) || []) {
+      const state = color.get(next);
+      if (state === 1) continue; // back-edge (cycle): skip for ranking
+      dagOut.get(id).push(next);
+      if (state === 0) dfs(next);
+    }
+    color.set(id, 2);
+  };
+  for (const id of dfsOrder) {
+    if (color.get(id) === 0) dfs(id);
+  }
+
+  const rank = new Map(nodes.map(n => [n.id, 0]));
+  const queue = roots.length > 0 ? [...roots] : nodes.length > 0 ? [nodes[0].id] : [];
+  let steps = 0;
+  const maxSteps = nodes.length * nodes.length + 16;
+  while (queue.length > 0 && steps < maxSteps) {
+    steps++;
+    const curr = queue.shift();
+    const currRank = rank.get(curr) || 0;
+    for (const next of dagOut.get(curr) || []) {
+      const candidate = Math.min(currRank + 1, nodes.length - 1);
+      if (candidate > (rank.get(next) || 0)) {
+        rank.set(next, candidate);
+        queue.push(next);
+      }
+    }
+  }
+
+  // Group nodes by rank in original declaration order.
+  const layers = new Map();
+  for (const n of nodes) {
+    const r = rank.get(n.id) || 0;
+    if (!layers.has(r)) layers.set(r, []);
+    layers.get(r).push(n);
+  }
+  const sortedRanks = [...layers.keys()].sort((a, b) => a - b);
+  const maxPerLayer = Math.max(1, ...sortedRanks.map(r => layers.get(r).length));
+
+  const positioned = [];
+  const posById = new Map();
+
+  for (let layerIdx = 0; layerIdx < sortedRanks.length; layerIdx++) {
+    const list = layers.get(sortedRanks[layerIdx]);
+    const count = list.length;
+    for (let slot = 0; slot < count; slot++) {
+      const node = list[slot];
+      let x, y;
+      if (direction === 'horizontal') {
+        const colSpan = maxPerLayer * nodeH + (maxPerLayer - 1) * gapSecondary;
+        const thisSpan = count * nodeH + (count - 1) * gapSecondary;
+        const offsetY = (colSpan - thisSpan) / 2;
+        x = padX + layerIdx * (nodeW + gapPrimary);
+        y = padY + offsetY + slot * (nodeH + gapSecondary);
+      } else {
+        const rowSpan = maxPerLayer * nodeW + (maxPerLayer - 1) * gapSecondary;
+        const thisSpan = count * nodeW + (count - 1) * gapSecondary;
+        const offsetX = (rowSpan - thisSpan) / 2;
+        x = padX + offsetX + slot * (nodeW + gapSecondary);
+        y = padY + layerIdx * (nodeH + gapPrimary);
+      }
+      const box = { ...node, x: Math.round(x), y: Math.round(y), width: nodeW, height: nodeH };
+      positioned.push(box);
+      posById.set(node.id, box);
+    }
+  }
+
+  const laidEdges = [];
+  for (const e of edges) {
+    const src = posById.get(e.from);
+    const dst = posById.get(e.to);
+    if (!src || !dst) continue;
+    let x1, y1, x2, y2, cx1, cy1, cx2, cy2;
+    if (direction === 'horizontal') {
+      if (dst.x >= src.x) {
+        x1 = src.x + src.width;
+        y1 = src.y + src.height / 2;
+        x2 = dst.x;
+        y2 = dst.y + dst.height / 2;
+      } else {
+        x1 = src.x;
+        y1 = src.y + src.height / 2;
+        x2 = dst.x + dst.width;
+        y2 = dst.y + dst.height / 2;
+      }
+      const dx = Math.max(24, Math.abs(x2 - x1) * 0.45);
+      cx1 = dst.x >= src.x ? x1 + dx : x1 - dx;
+      cy1 = y1;
+      cx2 = dst.x >= src.x ? x2 - dx : x2 + dx;
+      cy2 = y2;
+    } else {
+      x1 = src.x + src.width / 2;
+      y1 = src.y + src.height;
+      x2 = dst.x + dst.width / 2;
+      y2 = dst.y;
+      const dy = Math.max(20, Math.abs(y2 - y1) * 0.45);
+      cx1 = x1;
+      cy1 = y1 + dy;
+      cx2 = x2;
+      cy2 = y2 - dy;
+    }
+    const midX = Math.round((x1 + x2) / 2);
+    const midY = Math.round((y1 + y2) / 2);
+    const pathD = `M ${Math.round(x1)} ${Math.round(y1)} C ${Math.round(cx1)} ${Math.round(cy1)}, ${Math.round(cx2)} ${Math.round(cy2)}, ${Math.round(x2)} ${Math.round(y2)}`;
+    laidEdges.push({ ...e, pathD, midX, midY });
+  }
+
+  const width = Math.max(
+    280,
+    ...positioned.map(n => n.x + n.width + padX)
+  );
+  const height = Math.max(
+    110,
+    ...positioned.map(n => n.y + n.height + padY)
+  );
+
+  return { width, height, direction, nodes: positioned, edges: laidEdges };
+}
+
+/**
+ * Pure helper for eg-desk-surface.uc.js to match an external agent's Spotlight target
+ * against live Canvas cards ({ id, type, title, url, geometry }).
+ */
+export function resolveBriefTargetCard(target, cards = []) {
+  if (!target || typeof target !== 'object' || !Array.isArray(cards) || cards.length === 0) return null;
+  if (typeof target.cardId === 'string' && target.cardId) {
+    const exact = cards.find(c => c?.id === target.cardId);
+    if (exact) return exact;
+  }
+  const wantType = typeof target.cardType === 'string' ? target.cardType.toLowerCase() : '';
+  const wantTitle = typeof target.titleMatch === 'string' ? target.titleMatch.trim().toLowerCase() : '';
+  const wantUrl = typeof target.urlMatch === 'string' ? target.urlMatch.trim().toLowerCase() : '';
+
+  let best = null;
+  let bestScore = 0;
+  for (const card of cards) {
+    if (!card || typeof card.id !== 'string') continue;
+    const cType = String(card.type || '').toLowerCase();
+    const cTitle = String(card.title || '').toLowerCase();
+    const cUrl = String(card.url || '').toLowerCase();
+    if (wantType && cType && cType !== wantType) continue;
+
+    let score = 0;
+    if (wantType && cType === wantType) score += 2;
+    if (wantTitle && cTitle.includes(wantTitle)) score += 5;
+    if (wantUrl && cUrl.includes(wantUrl)) score += 5;
+    if (wantTitle && !cTitle.includes(wantTitle) && !wantUrl) continue;
+    if (wantUrl && !cUrl.includes(wantUrl) && !wantTitle) continue;
+    if (score > bestScore) {
+      bestScore = score;
+      best = card;
+    }
+  }
+  return best;
+}
+
+function classifyDiffLine(line) {
+  if (line.startsWith('@@')) return 'hunk';
+  if (line.startsWith('+') && !line.startsWith('+++')) return 'add';
+  if (line.startsWith('-') && !line.startsWith('---')) return 'del';
+  return 'ctx';
+}
+
+function renderBlock(doc, block, { onSpotlight, onCopyCode, svgMarkerPrefix }) {
+  const section = createEl(doc, 'section', {
+    className: 'egd-vbrief-block',
+    data: { briefBlockId: block.id, briefBlockType: block.type },
+  });
+
+  if (block.title && block.type !== 'hero' && block.type !== 'callout') {
+    section.appendChild(
+      createEl(doc, 'div', { className: 'egd-vbrief-block-head' }, [
+        createEl(doc, 'h3', { className: 'egd-vbrief-block-title', text: block.title }),
+      ])
+    );
+  }
+
+  switch (block.type) {
+    case 'hero': {
+      const hero = createEl(doc, 'div', {
+        className: 'egd-vbrief-hero',
+        data: { tone: block.tone || 'primary' },
+      });
+      if (block.eyebrow) {
+        hero.appendChild(createEl(doc, 'span', { className: 'egd-vbrief-hero-eyebrow', text: block.eyebrow }));
+      }
+      hero.appendChild(createEl(doc, 'h2', { className: 'egd-vbrief-hero-headline', text: block.headline }));
+      if (block.lead) {
+        hero.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-hero-lead', text: block.lead }));
+      }
+      if (Array.isArray(block.badges) && block.badges.length) {
+        const badgesRow = createEl(doc, 'div', { className: 'egd-vbrief-hero-badges' });
+        for (const badge of block.badges) {
+          badgesRow.appendChild(createEl(doc, 'span', { className: 'egd-vbrief-badge', text: badge }));
+        }
+        hero.appendChild(badgesRow);
+      }
+      section.appendChild(hero);
+      break;
+    }
+
+    case 'metrics': {
+      const grid = createEl(doc, 'div', { className: 'egd-vbrief-metrics-grid' });
+      for (const item of block.items || []) {
+        const card = createEl(doc, 'div', {
+          className: 'egd-vbrief-metric',
+          data: { tone: item.tone || 'neutral' },
+        });
+        card.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-metric-label', text: item.label }));
+        const valRow = createEl(doc, 'div', { className: 'egd-vbrief-metric-value-row' }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-metric-value', text: item.value }),
+          item.unit ? createEl(doc, 'span', { className: 'egd-vbrief-metric-unit', text: item.unit }) : null,
+        ]);
+        card.appendChild(valRow);
+        if (item.delta || item.trend) {
+          const arrow = item.trend ? `${TREND_ARROWS[item.trend] || ''} ` : '';
+          card.appendChild(createEl(doc, 'div', {
+            className: 'egd-vbrief-metric-delta',
+            data: item.trend ? { trend: item.trend } : null,
+            text: `${arrow}${item.delta || ''}`.trim(),
+          }));
+        }
+        if (item.caption) {
+          card.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-metric-caption', text: item.caption }));
+        }
+        grid.appendChild(card);
+      }
+      section.appendChild(grid);
+      break;
+    }
+
+    case 'flow': {
+      const layout = computeFlowLayout(block);
+      const wrap = createEl(doc, 'div', {
+        className: 'egd-vbrief-flow-wrap',
+        data: { direction: layout.direction },
+      });
+      const markerId = `${svgMarkerPrefix}-arrow-${block.id.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+      const svg = createSvgEl(doc, 'svg', {
+        class: 'egd-vbrief-flow-svg',
+        viewBox: `0 0 ${layout.width} ${layout.height}`,
+        width: layout.width,
+        height: layout.height,
+        role: 'img',
+        'aria-label': block.title || 'Visual architecture flow diagram',
+      });
+      const defs = createSvgEl(doc, 'defs');
+      const marker = createSvgEl(doc, 'marker', {
+        id: markerId,
+        viewBox: '0 0 10 10',
+        refX: 8.5,
+        refY: 5,
+        markerWidth: 6,
+        markerHeight: 6,
+        orient: 'auto-start-reverse',
+      });
+      marker.appendChild(createSvgEl(doc, 'path', {
+        d: 'M 0 1.5 L 8.5 5 L 0 8.5 z',
+        class: 'egd-vbrief-flow-arrow',
+      }));
+      defs.appendChild(marker);
+      svg.appendChild(defs);
+
+      const edgesGroup = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-edges' });
+      for (const edge of layout.edges) {
+        const edgeG = createSvgEl(doc, 'g', {
+          class: 'egd-vbrief-flow-edge',
+          'data-style': edge.style || 'solid',
+          'data-tone': edge.tone || 'neutral',
+        });
+        edgeG.appendChild(createSvgEl(doc, 'path', {
+          d: edge.pathD,
+          class: 'egd-vbrief-flow-edge-path',
+          'marker-end': `url(#${markerId})`,
+        }));
+        if (edge.label) {
+          edgeG.appendChild(createSvgEl(doc, 'text', {
+            x: edge.midX,
+            y: edge.midY - 6,
+            'text-anchor': 'middle',
+            class: 'egd-vbrief-flow-edge-label',
+          }, edge.label));
+        }
+        edgesGroup.appendChild(edgeG);
+      }
+      svg.appendChild(edgesGroup);
+
+      const nodesGroup = createSvgEl(doc, 'g', { class: 'egd-vbrief-flow-nodes' });
+      for (const node of layout.nodes) {
+        const clickable = Boolean(node.spotlightCardId && typeof onSpotlight === 'function');
+        const g = createSvgEl(doc, 'g', {
+          class: 'egd-vbrief-flow-node',
+          'data-node-id': node.id,
+          'data-kind': node.kind || 'process',
+          'data-tone': node.tone || 'neutral',
+          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button' } : {}),
+        });
+        const rx = node.kind === 'start' || node.kind === 'end' ? 18 : 10;
+        g.appendChild(createSvgEl(doc, 'rect', {
+          x: node.x,
+          y: node.y,
+          width: node.width,
+          height: node.height,
+          rx,
+          ry: rx,
+          class: 'egd-vbrief-flow-node-rect',
+        }));
+        const labelY = node.sublabel ? node.y + 26 : node.y + 37;
+        g.appendChild(createSvgEl(doc, 'text', {
+          x: node.x + node.width / 2,
+          y: labelY,
+          'text-anchor': 'middle',
+          class: 'egd-vbrief-flow-node-label',
+        }, node.label));
+        if (node.sublabel) {
+          g.appendChild(createSvgEl(doc, 'text', {
+            x: node.x + node.width / 2,
+            y: node.y + 46,
+            'text-anchor': 'middle',
+            class: 'egd-vbrief-flow-node-sub',
+          }, node.sublabel));
+        }
+        if (node.badge) {
+          g.appendChild(createSvgEl(doc, 'text', {
+            x: node.x + node.width - 8,
+            y: node.y + 14,
+            'text-anchor': 'end',
+            class: 'egd-vbrief-flow-node-badge',
+          }, node.badge));
+        }
+        if (clickable) {
+          const trigger = () => onSpotlight({ label: node.label, cardId: node.spotlightCardId, emphasis: 'spotlight' });
+          g.addEventListener('click', trigger);
+          g.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault?.();
+              trigger();
+            }
+          });
+        }
+        nodesGroup.appendChild(g);
+      }
+      svg.appendChild(nodesGroup);
+      wrap.appendChild(svg);
+      section.appendChild(wrap);
+      break;
+    }
+
+    case 'compare': {
+      const grid = createEl(doc, 'div', {
+        className: 'egd-vbrief-compare-grid',
+        data: { mode: block.mode || 'side-by-side' },
+      });
+      const renderSide = (side, sideKey) => {
+        const col = createEl(doc, 'div', {
+          className: 'egd-vbrief-compare-col',
+          data: { side: sideKey, tone: side.tone || 'neutral' },
+        });
+        const head = createEl(doc, 'div', { className: 'egd-vbrief-compare-head' }, [
+          createEl(doc, 'h4', { className: 'egd-vbrief-compare-heading', text: side.heading }),
+          side.badge ? createEl(doc, 'span', { className: 'egd-vbrief-badge', text: side.badge }) : null,
+        ]);
+        col.appendChild(head);
+        if (side.summary) {
+          col.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-compare-summary', text: side.summary }));
+        }
+        if (Array.isArray(side.points) && side.points.length) {
+          const ul = createEl(doc, 'ul', { className: 'egd-vbrief-compare-points' });
+          for (const pt of side.points) {
+            ul.appendChild(createEl(doc, 'li', { text: pt }));
+          }
+          col.appendChild(ul);
+        }
+        if (side.code?.content) {
+          col.appendChild(
+            createEl(doc, 'pre', { className: 'egd-vbrief-compare-code' }, [
+              createEl(doc, 'code', { text: side.code.content }),
+            ])
+          );
+        }
+        return col;
+      };
+      grid.appendChild(renderSide(block.left, 'left'));
+      grid.appendChild(renderSide(block.right, 'right'));
+      section.appendChild(grid);
+      if (block.verdict) {
+        section.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-compare-verdict', text: block.verdict }));
+      }
+      break;
+    }
+
+    case 'code': {
+      const card = createEl(doc, 'div', {
+        className: 'egd-vbrief-code-card',
+        data: { kind: block.kind || 'snippet' },
+      });
+      const metaText = [block.filename, block.language, block.kind === 'diff' ? 'diff' : '']
+        .filter(Boolean)
+        .join(' · ') || 'code';
+      const copyBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-code-copy',
+        attrs: { type: 'button', 'aria-label': '코드 복사' },
+        data: { testid: 'vbrief-code-copy' },
+        text: '복사',
+      });
+      copyBtn.addEventListener('click', () => {
+        if (typeof onCopyCode === 'function') {
+          onCopyCode(block.content, copyBtn);
+        }
+      });
+      card.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
+        createEl(doc, 'span', { className: 'egd-vbrief-code-meta', text: metaText }),
+        copyBtn,
+      ]));
+
+      const pre = createEl(doc, 'pre', { className: 'egd-vbrief-code-pre' });
+      const highlightSet = new Set(Array.isArray(block.highlightLines) ? block.highlightLines : []);
+      const lines = String(block.content || '').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const lineText = lines[i];
+        const lineNum = i + 1;
+        const lineData = { line: String(lineNum) };
+        if (highlightSet.has(lineNum)) lineData.highlight = 'true';
+        if (block.kind === 'diff') lineData.diffLine = classifyDiffLine(lineText);
+        pre.appendChild(createEl(doc, 'div', {
+          className: 'egd-vbrief-code-line',
+          data: lineData,
+        }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-code-ln', attrs: { 'aria-hidden': 'true' }, text: String(lineNum) }),
+          createEl(doc, 'span', { className: 'egd-vbrief-code-text', text: lineText || ' ' }),
+        ]));
+      }
+      card.appendChild(pre);
+      section.appendChild(card);
+      break;
+    }
+
+    case 'checklist': {
+      if (block.variant === 'matrix') {
+        const wrap = createEl(doc, 'div', { className: 'egd-vbrief-matrix-wrap' });
+        const table = createEl(doc, 'table', { className: 'egd-vbrief-matrix' });
+        const thead = createEl(doc, 'thead');
+        const headRow = createEl(doc, 'tr');
+        headRow.appendChild(createEl(doc, 'th', { attrs: { scope: 'col' }, text: '옵션' }));
+        for (const col of block.columns || []) {
+          headRow.appendChild(createEl(doc, 'th', { attrs: { scope: 'col' }, text: col }));
+        }
+        thead.appendChild(headRow);
+        table.appendChild(thead);
+
+        const tbody = createEl(doc, 'tbody');
+        for (const row of block.rows || []) {
+          const tr = createEl(doc, 'tr', {
+            className: 'egd-vbrief-matrix-row',
+            data: row.recommended ? { recommended: 'true' } : null,
+          });
+          const labelCell = createEl(doc, 'th', { attrs: { scope: 'row' }, className: 'egd-vbrief-matrix-label' }, [
+            createEl(doc, 'span', { text: row.label }),
+            row.recommended ? createEl(doc, 'span', { className: 'egd-vbrief-badge', text: '추천' }) : null,
+          ]);
+          tr.appendChild(labelCell);
+          for (const cell of row.cells || []) {
+            tr.appendChild(createEl(doc, 'td', {
+              className: 'egd-vbrief-matrix-cell',
+              data: { tone: cell.tone || 'neutral' },
+              text: cell.text,
+            }));
+          }
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        wrap.appendChild(table);
+        section.appendChild(wrap);
+      } else {
+        const ul = createEl(doc, 'ul', { className: 'egd-vbrief-checklist' });
+        for (const item of block.items || []) {
+          const status = item.status || 'todo';
+          const li = createEl(doc, 'li', {
+            className: 'egd-vbrief-check-item',
+            data: { status, checkId: item.id },
+          });
+          const icon = createEl(doc, 'span', {
+            className: 'egd-vbrief-check-icon',
+            attrs: { 'aria-label': CHECK_LABELS[status] || status, title: CHECK_LABELS[status] || status },
+            text: CHECK_ICONS[status] || '○',
+          });
+          const content = createEl(doc, 'div', { className: 'egd-vbrief-check-content' }, [
+            createEl(doc, 'div', { className: 'egd-vbrief-check-label', text: item.label }),
+            item.detail ? createEl(doc, 'div', { className: 'egd-vbrief-check-detail', text: item.detail }) : null,
+          ]);
+          li.appendChild(icon);
+          li.appendChild(content);
+          if (item.owner) {
+            li.appendChild(createEl(doc, 'span', { className: 'egd-vbrief-check-owner', text: item.owner }));
+          }
+          if (item.spotlightCardId && typeof onSpotlight === 'function') {
+            const btn = createEl(doc, 'button', {
+              className: 'egd-vbrief-btn',
+              attrs: { type: 'button' },
+              text: '카드 보기',
+            });
+            btn.addEventListener('click', () => onSpotlight({ label: item.label, cardId: item.spotlightCardId, emphasis: 'spotlight' }));
+            li.appendChild(btn);
+          }
+          ul.appendChild(li);
+        }
+        section.appendChild(ul);
+      }
+      break;
+    }
+
+    case 'callout': {
+      const tone = block.tone || 'info';
+      const box = createEl(doc, 'div', {
+        className: 'egd-vbrief-callout',
+        attrs: { role: tone === 'danger' || tone === 'warning' ? 'alert' : 'note' },
+        data: { tone },
+      });
+      const head = createEl(doc, 'div', { className: 'egd-vbrief-callout-head' }, [
+        createEl(doc, 'span', { className: 'egd-vbrief-callout-icon', attrs: { 'aria-hidden': 'true' }, text: CALLOUT_ICONS[tone] || 'i' }),
+        block.title ? createEl(doc, 'strong', { className: 'egd-vbrief-callout-title', text: block.title }) : null,
+      ]);
+      box.appendChild(head);
+      if (block.body) {
+        box.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-callout-body', text: block.body }));
+      }
+      if (Array.isArray(block.bullets) && block.bullets.length) {
+        const ul = createEl(doc, 'ul', { className: 'egd-vbrief-callout-list' });
+        for (const b of block.bullets) {
+          ul.appendChild(createEl(doc, 'li', { text: b }));
+        }
+        box.appendChild(ul);
+      }
+      section.appendChild(box);
+      break;
+    }
+
+    case 'spotlight': {
+      if (block.caption) {
+        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-spotlight-caption', text: block.caption }));
+      }
+      const list = createEl(doc, 'div', { className: 'egd-vbrief-spotlight-list' });
+      for (const target of block.targets || []) {
+        const kindLabel = target.cardType
+          ? CARD_TYPE_LABELS[target.cardType] || target.cardType
+          : target.canvasRect
+            ? 'Canvas Area'
+            : target.annotationSetId
+              ? 'Annotations'
+              : 'Desk Card';
+        const btn = createEl(doc, 'button', {
+          className: 'egd-vbrief-spotlight-item',
+          attrs: { type: 'button' },
+          data: { testid: 'vbrief-spotlight-btn', emphasis: target.emphasis || 'spotlight' },
+        }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-spotlight-kind', text: kindLabel }),
+          createEl(doc, 'span', { className: 'egd-vbrief-spotlight-target', text: target.label }),
+          target.note ? createEl(doc, 'span', { className: 'egd-vbrief-spotlight-note', text: target.note }) : null,
+          createEl(doc, 'span', { className: 'egd-vbrief-spotlight-go', text: '이동 →' }),
+        ]);
+        btn.addEventListener('click', () => {
+          if (typeof onSpotlight === 'function') onSpotlight(target);
+        });
+        list.appendChild(btn);
+      }
+      section.appendChild(list);
+      break;
+    }
+  }
+
+  return section;
+}
+
+/**
+ * Create a live, interactive, XSS-safe Visual Brief DOM view + controller.
+ */
+export function createVisualBriefView({
+  document: doc,
+  window: win = null,
+  brief: rawBrief,
+  hostMode = 'canvas',
+  history = [],
+  onSpotlight = null,
+  onJumpBack = null,
+  onPinToSideDock = null,
+  onUnpinToCanvas = null,
+  onDismiss = null,
+  onSelectBrief = null,
+} = {}) {
+  if (!doc || typeof doc.createElement !== 'function') {
+    throw new TypeError('createVisualBriefView requires a DOM document');
+  }
+
+  let currentHostMode = hostMode === 'side-dock' ? 'side-dock' : 'canvas';
+  let currentBrief = null;
+  let currentHistory = Array.isArray(history) ? history : [];
+  let activeStepIndex = 0;
+  let hasJumped = false;
+  let renderSeq = 0;
+
+  const root = createEl(doc, 'article', {
+    className: 'egd-vbrief',
+    attrs: { role: 'region', 'aria-label': 'EG-Desk Visual Brief' },
+    data: {
+      testid: 'egd-visual-brief',
+      egdBriefHost: currentHostMode,
+    },
+  });
+
+  function copyCode(text, btn) {
+    const nav = win?.navigator || (typeof navigator !== 'undefined' ? navigator : null);
+    const done = () => {
+      if (!btn) return;
+      btn.textContent = '복사됨';
+      const setT = win?.setTimeout || setTimeout;
+      setT(() => { btn.textContent = '복사'; }, 1400);
+    };
+    if (nav?.clipboard?.writeText) {
+      Promise.resolve(nav.clipboard.writeText(text)).then(done).catch(() => {});
+    } else {
+      done();
+    }
+  }
+
+  function triggerSpotlight(target, step = null) {
+    hasJumped = true;
+    updateJumpBackVisibility();
+    if (typeof onSpotlight === 'function') {
+      onSpotlight(target, { brief: currentBrief, step });
+    }
+  }
+
+  function updateJumpBackVisibility() {
+    const btn = root.querySelector?.('[data-testid="vbrief-jump-back"]');
+    if (btn) btn.hidden = !hasJumped;
+  }
+
+  function applyActiveStep(index, { fireSpotlight = true } = {}) {
+    const steps = currentBrief?.steps;
+    if (!Array.isArray(steps) || !steps.length) return;
+    const bounded = Math.max(0, Math.min(index, steps.length - 1));
+    activeStepIndex = bounded;
+    const step = steps[bounded];
+
+    // Highlight linked blocks
+    const linked = new Set(Array.isArray(step.blockIds) ? step.blockIds : []);
+    const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+    let firstActive = null;
+    for (const bNode of blockNodes) {
+      const match = linked.size > 0 && linked.has(bNode.dataset?.briefBlockId);
+      if (match) {
+        bNode.dataset.briefActive = 'true';
+        if (!firstActive) firstActive = bNode;
+      } else if (bNode.dataset && Object.hasOwn(bNode.dataset, 'briefActive')) {
+        delete bNode.dataset.briefActive;
+      }
+    }
+    if (firstActive && typeof firstActive.scrollIntoView === 'function') {
+      try { firstActive.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch {}
+    }
+
+    // Update tour controls
+    const pills = root.querySelectorAll?.('.egd-vbrief-tour-pill') || [];
+    for (const pill of pills) {
+      const isCurrent = Number(pill.dataset?.stepIndex) === bounded;
+      pill.dataset.active = isCurrent ? 'true' : 'false';
+      pill.setAttribute('aria-current', isCurrent ? 'step' : 'false');
+    }
+    const counter = root.querySelector?.('[data-testid="vbrief-step-counter"]');
+    if (counter) counter.textContent = `${bounded + 1} / ${steps.length}`;
+    const caption = root.querySelector?.('[data-testid="vbrief-step-caption"]');
+    if (caption) caption.textContent = step.caption || step.title;
+    const prevBtn = root.querySelector?.('[data-testid="vbrief-step-prev"]');
+    const nextBtn = root.querySelector?.('[data-testid="vbrief-step-next"]');
+    if (prevBtn) prevBtn.disabled = bounded <= 0;
+    if (nextBtn) nextBtn.disabled = bounded >= steps.length - 1;
+
+    if (fireSpotlight && Array.isArray(step.spotlight) && step.spotlight.length > 0) {
+      triggerSpotlight(step.spotlight[0], step);
+    }
+  }
+
+  function render() {
+    renderSeq++;
+    root.replaceChildren();
+    if (!currentBrief) {
+      root.appendChild(createEl(doc, 'div', {
+        className: 'egd-vbrief-empty',
+        text: '표시할 Visual Brief가 없습니다.',
+      }));
+      return;
+    }
+
+    root.dataset.egdBriefHost = currentHostMode;
+    root.dataset.egdBriefLayout = currentBrief.layout || 'story';
+    root.dataset.egdBriefAccent = currentBrief.accent || 'primary';
+    root.dataset.briefId = currentBrief.id;
+    root.setAttribute('aria-label', `Visual Brief: ${currentBrief.title}`);
+
+    // Header
+    const sourceLabel = currentBrief.source?.label
+      || AGENT_LABELS[currentBrief.source?.agent]
+      || AGENT_LABELS.external;
+    const sourceBadge = createEl(doc, 'span', {
+      className: 'egd-vbrief-source-badge',
+      data: { agent: currentBrief.source?.agent || 'external' },
+      text: sourceLabel,
+    });
+
+    const titleGroup = createEl(doc, 'div', { className: 'egd-vbrief-title-group' }, [
+      createEl(doc, 'div', { className: 'egd-vbrief-meta-row' }, [sourceBadge]),
+      createEl(doc, 'h1', { className: 'egd-vbrief-title', text: currentBrief.title }),
+      currentBrief.subtitle
+        ? createEl(doc, 'p', { className: 'egd-vbrief-subtitle', text: currentBrief.subtitle })
+        : null,
+    ]);
+
+    const actions = createEl(doc, 'div', { className: 'egd-vbrief-actions' });
+
+    // Optional history dropdown when multiple briefs exist
+    if (currentHistory.length > 1 && typeof onSelectBrief === 'function') {
+      const select = createEl(doc, 'select', {
+        className: 'egd-vbrief-history-select',
+        attrs: { 'aria-label': '브리프 목록 전환' },
+        data: { testid: 'vbrief-history-select' },
+      });
+      for (const item of currentHistory) {
+        const opt = createEl(doc, 'option', {
+          attrs: { value: item.id, ...(item.id === currentBrief.id ? { selected: true } : {}) },
+          text: item.title,
+        });
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => {
+        if (select.value && select.value !== currentBrief.id) onSelectBrief(select.value);
+      });
+      actions.appendChild(select);
+    }
+
+    // Jump-Back button (hidden until user spotlights a canvas card)
+    if (typeof onJumpBack === 'function') {
+      const jumpBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', title: '카메라를 원래 시점으로 되돌립니다' },
+        data: { testid: 'vbrief-jump-back' },
+        text: '원래 시점',
+      });
+      jumpBtn.hidden = !hasJumped;
+      jumpBtn.addEventListener('click', () => {
+        hasJumped = false;
+        updateJumpBackVisibility();
+        onJumpBack({ brief: currentBrief });
+      });
+      actions.appendChild(jumpBtn);
+    }
+
+    // Pin to Side-Dock / Unpin to Canvas button
+    if (currentHostMode === 'canvas' && typeof onPinToSideDock === 'function') {
+      const pinBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', title: '뷰포트 사이드 패널에 고정' },
+        data: { testid: 'vbrief-pin-side-dock' },
+        text: '사이드 고정',
+      });
+      pinBtn.addEventListener('click', () => onPinToSideDock(currentBrief));
+      actions.appendChild(pinBtn);
+    } else if (currentHostMode === 'side-dock' && typeof onUnpinToCanvas === 'function') {
+      const unpinBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', title: '캔버스 카드로 보내기' },
+        data: { testid: 'vbrief-unpin-canvas' },
+        text: '캔버스로',
+      });
+      unpinBtn.addEventListener('click', () => onUnpinToCanvas(currentBrief));
+      actions.appendChild(unpinBtn);
+    }
+
+    if (typeof onDismiss === 'function') {
+      const closeBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn egd-vbrief-btn-close',
+        attrs: { type: 'button', 'aria-label': '브리프 닫기' },
+        data: { testid: 'vbrief-dismiss' },
+        text: '닫기',
+      });
+      closeBtn.addEventListener('click', () => onDismiss(currentBrief.id));
+      actions.appendChild(closeBtn);
+    }
+
+    root.appendChild(createEl(doc, 'header', { className: 'egd-vbrief-header' }, [titleGroup, actions]));
+
+    if (Array.isArray(currentBrief.tags) && currentBrief.tags.length) {
+      const tagsRow = createEl(doc, 'div', { className: 'egd-vbrief-tags' });
+      for (const tag of currentBrief.tags) {
+        tagsRow.appendChild(createEl(doc, 'span', { className: 'egd-vbrief-tag', text: `#${tag}` }));
+      }
+      root.appendChild(tagsRow);
+    }
+
+    if (currentBrief.summary) {
+      root.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-summary', text: currentBrief.summary }));
+    }
+
+    // Optional interactive guided step tour bar
+    if (Array.isArray(currentBrief.steps) && currentBrief.steps.length > 0) {
+      const tour = createEl(doc, 'nav', {
+        className: 'egd-vbrief-tour',
+        attrs: { 'aria-label': '브리프 단계 이동' },
+        data: { testid: 'vbrief-tour' },
+      });
+      const prevBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', 'aria-label': '이전 단계' },
+        data: { testid: 'vbrief-step-prev' },
+        text: '←',
+      });
+      const nextBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-btn',
+        attrs: { type: 'button', 'aria-label': '다음 단계' },
+        data: { testid: 'vbrief-step-next' },
+        text: '→',
+      });
+      prevBtn.addEventListener('click', () => applyActiveStep(activeStepIndex - 1));
+      nextBtn.addEventListener('click', () => applyActiveStep(activeStepIndex + 1));
+
+      const pillsWrap = createEl(doc, 'div', { className: 'egd-vbrief-tour-pills' });
+      for (let i = 0; i < currentBrief.steps.length; i++) {
+        const s = currentBrief.steps[i];
+        const pill = createEl(doc, 'button', {
+          className: 'egd-vbrief-tour-pill',
+          attrs: { type: 'button', title: s.title },
+          data: { stepIndex: String(i), active: i === 0 ? 'true' : 'false' },
+          text: `${i + 1}. ${s.title}`,
+        });
+        pill.addEventListener('click', () => applyActiveStep(i));
+        pillsWrap.appendChild(pill);
+      }
+
+      const navRow = createEl(doc, 'div', { className: 'egd-vbrief-tour-nav' }, [
+        prevBtn,
+        createEl(doc, 'span', {
+          className: 'egd-vbrief-tour-counter',
+          data: { testid: 'vbrief-step-counter' },
+          text: `1 / ${currentBrief.steps.length}`,
+        }),
+        nextBtn,
+        pillsWrap,
+      ]);
+      tour.appendChild(navRow);
+      tour.appendChild(createEl(doc, 'div', {
+        className: 'egd-vbrief-tour-caption',
+        data: { testid: 'vbrief-step-caption' },
+        text: currentBrief.steps[0].caption || currentBrief.steps[0].title,
+      }));
+      tour.addEventListener('keydown', ev => {
+        if (ev.key === 'ArrowLeft') { ev.preventDefault?.(); applyActiveStep(activeStepIndex - 1); }
+        else if (ev.key === 'ArrowRight') { ev.preventDefault?.(); applyActiveStep(activeStepIndex + 1); }
+      });
+      root.appendChild(tour);
+    }
+
+    // Blocks body
+    const body = createEl(doc, 'div', { className: 'egd-vbrief-body' });
+    const svgMarkerPrefix = `egdb-${renderSeq}`;
+    for (const block of currentBrief.blocks || []) {
+      body.appendChild(renderBlock(doc, block, {
+        onSpotlight: target => triggerSpotlight(target, null),
+        onCopyCode: copyCode,
+        svgMarkerPrefix,
+      }));
+    }
+    root.appendChild(body);
+
+    if (Array.isArray(currentBrief.steps) && currentBrief.steps.length > 0) {
+      applyActiveStep(0, { fireSpotlight: false });
+    }
+  }
+
+  function updateBrief(nextRawBrief, { history: nextHistory = null } = {}) {
+    if (Array.isArray(nextHistory)) currentHistory = nextHistory;
+    if (!nextRawBrief) {
+      currentBrief = null;
+      activeStepIndex = 0;
+      hasJumped = false;
+      render();
+      return { ok: true, brief: null };
+    }
+    const checked = validateVisualBrief(nextRawBrief, { assignId: true });
+    if (!checked.ok) {
+      return { ok: false, errors: checked.errors };
+    }
+    currentBrief = checked.brief;
+    activeStepIndex = 0;
+    hasJumped = false;
+    render();
+    return { ok: true, brief: currentBrief };
+  }
+
+  function setHostMode(nextMode) {
+    currentHostMode = nextMode === 'side-dock' ? 'side-dock' : 'canvas';
+    render();
+  }
+
+  if (rawBrief) {
+    const res = updateBrief(rawBrief);
+    if (!res.ok) {
+      throw new Error(`Invalid Visual Brief: ${res.errors.join('; ')}`);
+    }
+  } else {
+    render();
+  }
+
+  return {
+    element: root,
+    getBrief: () => currentBrief,
+    getHostMode: () => currentHostMode,
+    getStepIndex: () => activeStepIndex,
+    selectStep: (idx, opts) => applyActiveStep(idx, opts),
+    setHostMode,
+    updateBrief,
+    destroy: () => { root.replaceChildren(); },
+  };
+}

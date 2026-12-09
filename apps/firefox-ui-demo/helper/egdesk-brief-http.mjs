@@ -1,0 +1,234 @@
+// Loopback-only HTTP route handler for EG-Desk Visual Briefs.
+// Mounted inside codex-bridge-server.mjs dispatchBridgeRoute (behind default-on
+// EGDESK_VISUAL_BRIEF flag).
+//
+// Routes:
+//   POST   /v1/brief/present       -> validate, store, broadcast SSE `brief.presented`
+//   GET    /v1/brief/latest        -> latest presented Visual Brief (or null)
+//   GET    /v1/brief/list          -> list summaries (?limit=20&full=1)
+//   GET    /v1/brief/templates     -> schema metadata + 5 starter templates
+//   GET    /v1/brief/:id           -> fetch one brief by id
+//   DELETE /v1/brief/:id           -> dismiss/remove brief (CLI / MCP) + SSE `brief.dismissed`
+//   POST   /v1/brief/:id/dismiss   -> dismiss/remove brief (Firefox overlay; preserves pinned OPTIONS header!)
+
+import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
+import {
+  VISUAL_BRIEF_AGENTS,
+  VISUAL_BRIEF_BLOCK_TYPES,
+  VISUAL_BRIEF_DISPLAY_MODES,
+  VISUAL_BRIEF_LAYOUTS,
+  VISUAL_BRIEF_LIMITS,
+  VISUAL_BRIEF_SCHEMA_VERSION,
+  VISUAL_BRIEF_TEMPLATES,
+  VISUAL_BRIEF_TONES,
+} from './egdesk-brief-schema.mjs'
+
+const ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
+
+export function createVisualBriefHttpHandler({
+  store,
+  enabled = () => true,
+  port,
+  send = sendJson,
+  readBody = readJsonBody,
+  broadcast = () => {},
+  clientCount = () => 0,
+} = {}) {
+  if (!store || typeof store.present !== 'function') {
+    throw new TypeError('createVisualBriefHttpHandler requires a visual brief store')
+  }
+
+  return async function handleVisualBriefHttp(req, res, url) {
+    const pathname = url?.pathname || ''
+    if (pathname !== '/v1/brief' && !pathname.startsWith('/v1/brief/')) return false
+
+    if (typeof enabled === 'function' ? enabled() !== true : enabled !== true) {
+      send(res, 404, { ok: false, code: 'VISUAL_BRIEF_DISABLED', error: 'Visual Brief feature is disabled' })
+      return true
+    }
+
+    if (!guardBridgeRequest(req, port)) {
+      send(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED', error: 'Loopback origin required' })
+      return true
+    }
+
+    // POST /v1/brief/present
+    if (pathname === '/v1/brief/present') {
+      if (req.method !== 'POST') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/present' })
+        return true
+      }
+      let body
+      try {
+        body = await readBody(req, { maxBytes: VISUAL_BRIEF_LIMITS.maxBodyBytes })
+      } catch (error) {
+        send(res, error?.httpStatus || 400, {
+          ok: false,
+          code: error?.code || 'INVALID_BODY',
+          error: error?.message || 'Invalid JSON body',
+        })
+        return true
+      }
+
+      // Accept either `{ brief: {...}, replaceActive? }` or a top-level brief object directly.
+      const payload = body && typeof body.brief === 'object' && body.brief !== null && !Array.isArray(body.brief)
+        ? body.brief
+        : body
+      const replaceActive = body?.replaceActive !== false
+
+      const result = store.present(payload, { replaceActive })
+      if (!result.ok) {
+        send(res, 400, {
+          ok: false,
+          code: 'INVALID_BRIEF',
+          error: 'Visual Brief validation failed',
+          errors: result.errors,
+        })
+        return true
+      }
+
+      try {
+        broadcast({
+          type: 'brief.presented',
+          brief: result.brief,
+          replaceActive: result.replaceActive,
+          seq: result.seq,
+        })
+      } catch {}
+
+      const deliveredClients = typeof clientCount === 'function' ? Number(clientCount()) || 0 : 0
+      send(res, 201, {
+        ok: true,
+        brief: result.brief,
+        warnings: result.warnings || [],
+        seq: result.seq,
+        deliveredClients,
+      })
+      return true
+    }
+
+    // GET /v1/brief/latest
+    if (pathname === '/v1/brief/latest') {
+      if (req.method !== 'GET') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/latest' })
+        return true
+      }
+      const includeHistory = url.searchParams.get('includeHistory') === '1'
+      const latest = store.latest()
+      const stats = store.stats()
+      send(res, 200, {
+        ok: true,
+        brief: latest,
+        count: stats.count,
+        seq: stats.seq,
+        ...(includeHistory ? { history: store.list({ limit: 20, full: false }) } : {}),
+      })
+      return true
+    }
+
+    // GET /v1/brief/list
+    if (pathname === '/v1/brief/list') {
+      if (req.method !== 'GET') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/list' })
+        return true
+      }
+      const rawLimit = url.searchParams.get('limit')
+      let limit = 20
+      if (rawLimit !== null) {
+        if (!/^[1-9]\d{0,2}$/.test(rawLimit)) {
+          send(res, 400, { ok: false, code: 'INVALID_QUERY', error: 'limit must be a positive integer' })
+          return true
+        }
+        limit = Number(rawLimit)
+      }
+      const full = url.searchParams.get('full') === '1'
+      const stats = store.stats()
+      send(res, 200, {
+        ok: true,
+        briefs: store.list({ limit, full }),
+        count: stats.count,
+        maxBriefs: stats.maxBriefs,
+        seq: stats.seq,
+      })
+      return true
+    }
+
+    // GET /v1/brief/templates
+    if (pathname === '/v1/brief/templates') {
+      if (req.method !== 'GET') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/templates' })
+        return true
+      }
+      send(res, 200, {
+        ok: true,
+        schemaVersion: VISUAL_BRIEF_SCHEMA_VERSION,
+        layouts: VISUAL_BRIEF_LAYOUTS,
+        displayModes: VISUAL_BRIEF_DISPLAY_MODES,
+        tones: VISUAL_BRIEF_TONES,
+        agents: VISUAL_BRIEF_AGENTS,
+        blockTypes: VISUAL_BRIEF_BLOCK_TYPES,
+        limits: VISUAL_BRIEF_LIMITS,
+        templates: VISUAL_BRIEF_TEMPLATES,
+      })
+      return true
+    }
+
+    // POST /v1/brief/:id/dismiss (Firefox overlay safe dismiss route)
+    const dismissMatch = /^\/v1\/brief\/([^/]+)\/dismiss$/.exec(pathname)
+    if (dismissMatch) {
+      if (req.method !== 'POST') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/dismiss' })
+        return true
+      }
+      let id
+      try { id = decodeURIComponent(dismissMatch[1]) } catch { id = '' }
+      if (!ID_SEGMENT_RE.test(id)) {
+        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
+        return true
+      }
+      const deleted = store.dismiss(id)
+      if (!deleted) {
+        send(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
+        return true
+      }
+      try { broadcast({ type: 'brief.dismissed', id }) } catch {}
+      send(res, 200, { ok: true, id, deleted: true })
+      return true
+    }
+
+    // GET /v1/brief/:id and DELETE /v1/brief/:id
+    const itemMatch = /^\/v1\/brief\/([^/]+)$/.exec(pathname)
+    if (itemMatch) {
+      let id
+      try { id = decodeURIComponent(itemMatch[1]) } catch { id = '' }
+      if (!ID_SEGMENT_RE.test(id)) {
+        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
+        return true
+      }
+      if (req.method === 'GET') {
+        const brief = store.get(id)
+        if (!brief) {
+          send(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
+          return true
+        }
+        send(res, 200, { ok: true, brief })
+        return true
+      }
+      if (req.method === 'DELETE') {
+        const deleted = store.dismiss(id)
+        if (!deleted) {
+          send(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
+          return true
+        }
+        try { broadcast({ type: 'brief.dismissed', id }) } catch {}
+        send(res, 200, { ok: true, id, deleted: true })
+        return true
+      }
+      send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET or DELETE on /v1/brief/:id' })
+      return true
+    }
+
+    send(res, 404, { ok: false, code: 'NOT_FOUND', error: 'Unknown brief route' })
+    return true
+  }
+}

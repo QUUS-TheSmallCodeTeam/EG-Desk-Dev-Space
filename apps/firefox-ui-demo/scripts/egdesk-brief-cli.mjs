@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+// Zero-friction CLI for sending, listing, inspecting, and setting up EG-Desk Visual Briefs
+// from Antigravity, Claude Code, Codex, or any local terminal.
+//
+// Usage:
+//   egdesk-brief-cli.mjs present --file brief.json [--port 39218] [--pin] [--dry-run]
+//   egdesk-brief-cli.mjs present --stdin [--source claude-code]
+//   egdesk-brief-cli.mjs present --template architecture-explainer [--title "..."]
+//   egdesk-brief-cli.mjs templates [--name <name>] [--json]
+//   egdesk-brief-cli.mjs list [--limit 10] [--port 39218] [--json]
+//   egdesk-brief-cli.mjs latest [--port 39218] [--json]
+//   egdesk-brief-cli.mjs dismiss <id> [--port 39218]
+//   egdesk-brief-cli.mjs health [--port 39218]
+//   egdesk-brief-cli.mjs setup [--agent claude-code|antigravity|all]
+
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { resolveBriefBridgeOrigin } from '../helper/egdesk-brief-mcp-core.mjs'
+import {
+  VISUAL_BRIEF_TEMPLATES,
+  getVisualBriefTemplate,
+  validateVisualBrief,
+} from '../helper/egdesk-brief-schema.mjs'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const MCP_STDIO_PATH = path.resolve(HERE, '..', 'helper', 'egdesk-brief-mcp-stdio.mjs')
+const DEFAULT_TIMEOUT_MS = 5000
+
+export function parseCliArgs(argv = []) {
+  const args = Array.isArray(argv) ? argv : []
+  const command = args[0] && !args[0].startsWith('-') ? args[0] : 'help'
+  const positional = []
+  const flags = {}
+  const start = args[0] && !args[0].startsWith('-') ? 1 : 0
+  for (let i = start; i < args.length; i++) {
+    const tok = args[i]
+    if (!tok.startsWith('--')) {
+      positional.push(tok)
+      continue
+    }
+    const eq = tok.indexOf('=')
+    if (eq > 2) {
+      flags[tok.slice(2, eq)] = tok.slice(eq + 1)
+    } else {
+      const key = tok.slice(2)
+      const next = args[i + 1]
+      if (next !== undefined && !next.startsWith('--') && !['stdin', 'pin', 'dry-run', 'json', 'help'].includes(key)) {
+        flags[key] = next
+        i++
+      } else {
+        flags[key] = true
+      }
+    }
+  }
+  return { command, positional, flags }
+}
+
+async function readStreamText(stream) {
+  const chunks = []
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+  }
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+async function fetchJson(url, { method = 'GET', body = null, fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const res = await fetchImpl(url, {
+    method,
+    headers: body !== null ? { 'Content-Type': 'application/json' } : {},
+    body: body !== null ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  const text = await res.text()
+  let data = null
+  if (text) {
+    try { data = JSON.parse(text) } catch { data = null }
+  }
+  return { ok: res.ok, status: res.status, data, rawText: text }
+}
+
+export function buildSetupInstructions({ agent = 'all', nodePath = process.execPath, mcpScriptPath = MCP_STDIO_PATH, port = null } = {}) {
+  const portEnvClaude = port ? ` -e EGDESK_BRIDGE_PORT=${port}` : ''
+  const envAgy = port ? { EGDESK_BRIEF_AGENT: 'antigravity', EGDESK_BRIDGE_PORT: String(port) } : { EGDESK_BRIEF_AGENT: 'antigravity' }
+
+  const claudeCmd = `claude mcp add egdesk-brief -e EGDESK_BRIEF_AGENT=claude-code${portEnvClaude} -- ${JSON.stringify(nodePath)} ${JSON.stringify(mcpScriptPath)}`
+  const agyConfig = {
+    mcpServers: {
+      'egdesk-brief': {
+        command: nodePath,
+        args: [mcpScriptPath],
+        env: envAgy,
+      },
+    },
+  }
+
+  const sections = []
+  if (agent === 'all' || agent === 'claude-code' || agent === 'claude') {
+    sections.push(
+      '=== Claude Code MCP Setup ===',
+      claudeCmd,
+      '',
+      'Or add to .mcp.json in your project:',
+      JSON.stringify({
+        mcpServers: {
+          'egdesk-brief': {
+            command: nodePath,
+            args: [mcpScriptPath],
+            env: { EGDESK_BRIEF_AGENT: 'claude-code', ...(port ? { EGDESK_BRIDGE_PORT: String(port) } : {}) },
+          },
+        },
+      }, null, 2),
+    )
+  }
+  if (agent === 'all' || agent === 'antigravity' || agent === 'agy') {
+    sections.push(
+      '=== Antigravity MCP Setup (~/.gemini/antigravity/mcp_config.json) ===',
+      JSON.stringify(agyConfig, null, 2),
+    )
+  }
+  return sections.join('\n')
+}
+
+export async function runBriefCli(argv = process.argv.slice(2), {
+  stdin = process.stdin,
+  stdout = process.stdout,
+  stderr = process.stderr,
+  env = process.env,
+  fetchImpl = fetch,
+  readFile = p => readFileSync(p, 'utf8'),
+} = {}) {
+  const writeOut = text => stdout.write(`${text}\n`)
+  const writeErr = text => stderr.write(`${text}\n`)
+  const { command, positional, flags } = parseCliArgs(argv)
+
+  if (command === 'help' || flags.help) {
+    writeOut([
+      'EG-Desk Visual Brief CLI (v2)',
+      '',
+      'Commands:',
+      '  present    Send a Visual Brief (--file <path> | --stdin | --template <name> | --title "..." --summary "...")',
+      '             Options: --subtitle, --layout story|compare|flow-detail, --source antigravity|claude-code|cli,',
+      '                      --pin (displayMode=side-dock), --port <port>, --dry-run, --json',
+      '  templates  List starter templates (--name <name> --json)',
+      '  list       List briefs stored in running EG-Desk (--limit 10 --port <port> --json)',
+      '  latest     Fetch the latest brief (--port <port> --json)',
+      '  dismiss    Dismiss a brief by ID (dismiss <id> --port <port>)',
+      '  health     Check whether EG-Desk bridge is reachable & visualBrief capability is enabled',
+      '  setup      Print copy-paste MCP config for Claude Code & Antigravity (--agent claude-code|antigravity|all)',
+    ].join('\n'))
+    return 0
+  }
+
+  const parsedPort = flags.port !== undefined ? Number(flags.port) : null
+  if (flags.port !== undefined && (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535)) {
+    writeErr(`Invalid --port: ${flags.port} (expected integer 1024..65535)`)
+    return 1
+  }
+
+  if (command === 'setup') {
+    const agent = typeof flags.agent === 'string' ? flags.agent.toLowerCase() : 'all'
+    writeOut(buildSetupInstructions({ agent, port: parsedPort }))
+    return 0
+  }
+
+  if (command === 'templates') {
+    if (typeof flags.name === 'string') {
+      const tpl = getVisualBriefTemplate(flags.name)
+      if (!tpl) {
+        writeErr(`Unknown template '${flags.name}'. Available: ${VISUAL_BRIEF_TEMPLATES.map(t => t.name).join(', ')}`)
+        return 1
+      }
+      writeOut(JSON.stringify(tpl, null, 2))
+      return 0
+    }
+    if (flags.json) {
+      writeOut(JSON.stringify(VISUAL_BRIEF_TEMPLATES, null, 2))
+      return 0
+    }
+    for (const t of VISUAL_BRIEF_TEMPLATES) {
+      writeOut(`- ${t.name} [${t.recommendedLayout}]: ${t.description}`)
+    }
+    return 0
+  }
+
+  let origin
+  try {
+    origin = resolveBriefBridgeOrigin({ port: parsedPort, env })
+  } catch (error) {
+    writeErr(error.message)
+    return 1
+  }
+
+  if (command === 'health') {
+    try {
+      const res = await fetchJson(`${origin}/v1/state`, { fetchImpl })
+      const visualBrief = res.data?.capabilities?.visualBrief === true
+      const out = { ok: res.ok && visualBrief, origin, status: res.status, visualBrief }
+      writeOut(JSON.stringify(out, null, 2))
+      return out.ok ? 0 : 2
+    } catch {
+      writeErr(`EG-Desk bridge unreachable at ${origin}. Is EG-Desk running?`)
+      return 2
+    }
+  }
+
+  if (command === 'list') {
+    const limit = flags.limit ? Number(flags.limit) : 10
+    try {
+      const res = await fetchJson(`${origin}/v1/brief/list?limit=${Number.isInteger(limit) && limit > 0 ? limit : 10}`, { fetchImpl })
+      if (!res.ok) {
+        writeErr(res.data?.error || `HTTP ${res.status}`)
+        return 2
+      }
+      if (flags.json) {
+        writeOut(JSON.stringify(res.data, null, 2))
+      } else {
+        const briefs = res.data?.briefs || []
+        if (!briefs.length) writeOut('No Visual Briefs currently presented.')
+        for (const b of briefs) {
+          writeOut(`${b.id}  [${b.source?.agent || 'external'} · ${b.layout}]  ${b.title} (${b.blockCount} blocks)`)
+        }
+      }
+      return 0
+    } catch {
+      writeErr(`EG-Desk bridge unreachable at ${origin}`)
+      return 2
+    }
+  }
+
+  if (command === 'latest') {
+    try {
+      const res = await fetchJson(`${origin}/v1/brief/latest`, { fetchImpl })
+      if (!res.ok) {
+        writeErr(res.data?.error || `HTTP ${res.status}`)
+        return 2
+      }
+      writeOut(JSON.stringify(res.data, null, 2))
+      return 0
+    } catch {
+      writeErr(`EG-Desk bridge unreachable at ${origin}`)
+      return 2
+    }
+  }
+
+  if (command === 'dismiss') {
+    const id = positional[0] || (typeof flags.id === 'string' ? flags.id : '')
+    if (!id) {
+      writeErr('Usage: egdesk-brief-cli.mjs dismiss <briefId>')
+      return 1
+    }
+    try {
+      const res = await fetchJson(`${origin}/v1/brief/${encodeURIComponent(id)}`, { method: 'DELETE', fetchImpl })
+      if (!res.ok) {
+        writeErr(res.data?.error || `HTTP ${res.status}`)
+        return 2
+      }
+      writeOut(JSON.stringify(res.data, null, 2))
+      return 0
+    } catch {
+      writeErr(`EG-Desk bridge unreachable at ${origin}`)
+      return 2
+    }
+  }
+
+  if (command === 'present') {
+    let rawPayload = null
+    if (typeof flags.file === 'string') {
+      try {
+        rawPayload = JSON.parse(readFile(flags.file))
+      } catch (error) {
+        writeErr(`Failed to read JSON file '${flags.file}': ${error.message}`)
+        return 1
+      }
+    } else if (flags.stdin) {
+      try {
+        const text = await readStreamText(stdin)
+        rawPayload = JSON.parse(text)
+      } catch (error) {
+        writeErr(`Failed to parse JSON from stdin: ${error.message}`)
+        return 1
+      }
+    } else if (typeof flags.template === 'string') {
+      const tpl = getVisualBriefTemplate(flags.template)
+      if (!tpl) {
+        writeErr(`Unknown template '${flags.template}'. Available: ${VISUAL_BRIEF_TEMPLATES.map(t => t.name).join(', ')}`)
+        return 1
+      }
+      rawPayload = structuredClone(tpl.example)
+    } else if (typeof flags.title === 'string') {
+      rawPayload = {
+        title: flags.title,
+        ...(typeof flags.subtitle === 'string' ? { subtitle: flags.subtitle } : {}),
+        ...(typeof flags.summary === 'string' ? { summary: flags.summary } : {}),
+        blocks: [
+          {
+            id: 'hero-1',
+            type: 'hero',
+            headline: flags.title,
+            ...(typeof flags.summary === 'string' ? { lead: flags.summary } : {}),
+            tone: 'primary',
+          },
+        ],
+      }
+    } else {
+      writeErr('Provide --file <brief.json>, --stdin, --template <name>, or --title "..."')
+      return 1
+    }
+
+    if (typeof flags.title === 'string') rawPayload.title = flags.title
+    if (typeof flags.subtitle === 'string') rawPayload.subtitle = flags.subtitle
+    if (typeof flags.layout === 'string') rawPayload.layout = flags.layout
+    if (typeof flags.source === 'string') {
+      rawPayload.source = { ...(typeof rawPayload.source === 'object' ? rawPayload.source : {}), agent: flags.source }
+    }
+    if (flags.pin) rawPayload.displayMode = 'side-dock'
+
+    const checked = validateVisualBrief(rawPayload, { assignId: true })
+    if (!checked.ok) {
+      writeErr(`Visual Brief validation failed:\n- ${checked.errors.join('\n- ')}`)
+      return 1
+    }
+
+    if (flags['dry-run']) {
+      writeOut(JSON.stringify({ ok: true, dryRun: true, brief: checked.brief, warnings: checked.warnings }, null, 2))
+      return 0
+    }
+
+    try {
+      const res = await fetchJson(`${origin}/v1/brief/present`, {
+        method: 'POST',
+        body: { brief: checked.brief, replaceActive: true },
+        fetchImpl,
+      })
+      if (!res.ok) {
+        writeErr(res.data?.error || `HTTP ${res.status}`)
+        if (Array.isArray(res.data?.errors)) {
+          for (const e of res.data.errors) writeErr(`  - ${e}`)
+        }
+        return 2
+      }
+      if (flags.json) {
+        writeOut(JSON.stringify(res.data, null, 2))
+      } else {
+        const b = res.data?.brief || checked.brief
+        writeOut(`Presented Visual Brief "${b.title}" (${b.id}) -> ${origin} (${res.data?.deliveredClients ?? 0} live UI clients)`)
+      }
+      return 0
+    } catch {
+      writeErr(`Could not reach EG-Desk bridge at ${origin}. Start EG-Desk or pass --dry-run to validate offline.`)
+      return 2
+    }
+  }
+
+  writeErr(`Unknown command '${command}'. Run with --help for usage.`)
+  return 1
+}
+
+const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+if (isMain) {
+  runBriefCli().then(code => { process.exitCode = code })
+}

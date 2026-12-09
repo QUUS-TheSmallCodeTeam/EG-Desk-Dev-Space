@@ -1,0 +1,89 @@
+# EG-Desk Visual Brief System v2 - Antigravity & Claude Code Guide
+
+Enable **Antigravity** and **Claude Code** (or any local CLI/MCP agent) to express explanations as rich, interactive **EG-Desk Visual Briefs** rendered directly inside your running EG-Desk Canvas or Viewport Side-Dock instead of walls of plain chat text.
+
+---
+
+## 1. Quick Setup (1 Minute)
+
+### Claude Code (MCP Stdio Server)
+Run once from your shell (replace `<REPO>` with your EG-Desk checkout path):
+```bash
+node <REPO>/apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent claude-code
+```
+This prints the exact `claude mcp add egdesk-brief ...` command and `.mcp.json` snippet pointing to `apps/firefox-ui-demo/helper/egdesk-brief-mcp-stdio.mjs`.
+
+Optional snippet for your project's `CLAUDE.md`:
+> When explaining an architecture, multi-file refactor, diff, trade-off decision, root-cause analysis, or multi-step walkthrough, prefer presenting an **EG-Desk Visual Brief** via `egdesk_present_brief` (call `egdesk_brief_templates` first if you need block examples).
+
+### Antigravity (MCP Config + Skill)
+Print the exact `mcp_config.json` entry:
+```bash
+node <REPO>/apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent antigravity
+```
+Add the printed `egdesk-brief` entry into `~/.gemini/antigravity/mcp_config.json`.
+
+### Zero-Friction CLI (No MCP Required)
+Any agent or script with shell access can also send briefs immediately:
+```bash
+# Check EG-Desk bridge health & capability
+node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs health
+
+# Send a starter template pinned to the Side-Dock
+node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --template architecture-explainer --pin
+
+# Pipe custom JSON from stdin
+cat my-brief.json | node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --stdin --source claude-code
+
+# Validate offline without EG-Desk running
+node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --file my-brief.json --dry-run
+```
+Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Desk instance on a non-default port.
+
+---
+
+## 2. MCP Tools (`egdesk-brief`)
+
+| Tool | Purpose |
+|---|---|
+| `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`dryRun: true` validates offline). |
+| `egdesk_brief_templates` | Inspect schema limits, all 8 visual block types, layouts, and 5 ready-to-use templates (works offline). |
+| `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
+| `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`). |
+| `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
+
+---
+
+## 3. Localhost Bridge HTTP + SSE API
+
+All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and guarded by `guardBridgeRequest`. Enabled by default (`EGDESK_VISUAL_BRIEF`; opt out with `EGDESK_VISUAL_BRIEF=off`).
+
+| Method & Path | Description |
+|---|---|
+| `POST /v1/brief/present` | Validate, persist (`<dataDir>/briefs/visual-briefs.json`, bounded to 40 briefs), and broadcast SSE `brief.presented`. |
+| `GET /v1/brief/latest` | Return the newest brief (`?includeHistory=1` also returns compact history). |
+| `GET /v1/brief/list` | Return brief summaries (`?limit=20`, `?full=1`). |
+| `GET /v1/brief/templates` | Return schema metadata and 5 starter templates. |
+| `GET /v1/brief/:id` | Fetch one brief by ID. |
+| `DELETE /v1/brief/:id` | Dismiss brief (CLI/MCP) and broadcast SSE `brief.dismissed`. |
+| `POST /v1/brief/:id/dismiss` | Dismiss brief (Firefox overlay; preserves pinned CORS `OPTIONS` contract). |
+
+---
+
+## 4. The 8 Composable Visual Design Blocks
+
+Every block is validated by `EGDeskBriefSchema.sys.mjs` and rendered by `EGDeskBriefRenderer.sys.mjs` using **strict DOM/SVG APIs only (`createElement`, `createElementNS`, `textContent`; zero `innerHTML` and zero raw CSS color strings)**.
+
+1. **`hero`** - Editorial headline banner (`eyebrow`, `headline`, `lead`, `tone`, `badges[]`).
+2. **`metrics`** - 1-6 KPI/stat cards (`label`, `value`, `unit`, `delta`, `trend: up|down|flat`, `tone`, `caption`).
+3. **`flow`** - Auto-laid-out SVG node-edge architecture/pipeline diagram (`direction: horizontal|vertical`, `nodes[]` with `kind: start|process|decision|store|agent|end` and optional `spotlightCardId`, `edges[]` with `style: solid|dashed` and labels).
+4. **`compare`** - 2-column comparison (`mode: before-after|side-by-side|pros-cons`, `left`, `right` with `heading`, `badge`, `summary`, `points[]`, optional `code`, plus bottom `verdict`).
+5. **`code`** - Code or diff snippet (`filename`, `language`, `kind: snippet|diff`, `content` or `lines[]`, `highlightLines[]`, 1-click Copy button, automatic `+`/`-`/`@@` diff styling).
+6. **`checklist`** - Action checklist (`items: [{ label, detail, status: done|in-progress|todo|blocked|warn, owner, spotlightCardId }]`) **OR** Decision Matrix (`variant: 'matrix'`, `columns[]`, `rows: [{ label, recommended, cells }]`).
+7. **`callout`** - Semantic callout box (`tone: info|tip|success|warning|danger`, `title`, `body`, `bullets[]`).
+8. **`spotlight`** - Live Canvas Card linker (`targets: [{ label, cardId?, cardType?, titleMatch?, urlMatch?, canvasRect?, annotationSetId?, note? }]`) with smooth camera glide + on-site highlight ring + 1-click **Jump-Back (`원래 시점`)**.
+
+### Layouts & Interactive Guided Tour
+- **Layouts**: `story` (vertical narrative), `compare` (2-column emphasis), `flow-detail` (diagram + detail).
+- **Display Modes**: `auto`, `side-dock` (pins into EG-Desk Viewport Side-Dock at 1x scale), `canvas`.
+- **Guided Tour (`steps[]`)**: Optional multi-step navigation bar that highlights linked `blockIds`, glides the Canvas camera to linked live Desk cards, and restores the user's pre-tour camera on **원래 시점**.

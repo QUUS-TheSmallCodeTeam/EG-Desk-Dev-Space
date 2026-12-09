@@ -1,0 +1,509 @@
+// Standalone MCP (Model Context Protocol, JSON-RPC 2.0) core for EG-Desk Visual Briefs.
+// Enables external agents (Antigravity CLI/IDE, Claude Code, Codex CLI) to push rich
+// structured visual explanations directly to a running local EG-Desk over loopback HTTP.
+//
+// Security boundaries:
+//   - Loopback HTTP only (`http://127.0.0.1:<port>` or `http://localhost:<port>`).
+//   - Strict local schema validation (`validateVisualBrief`) before any network call.
+//   - Never reads/prints secrets, never writes arbitrary files, bounded timeouts.
+
+import { configuredBridgePort, bridgeOrigin } from './egdesk-bridge-ports.mjs'
+import {
+  VISUAL_BRIEF_AGENTS,
+  VISUAL_BRIEF_BLOCK_TYPES,
+  VISUAL_BRIEF_DISPLAY_MODES,
+  VISUAL_BRIEF_LAYOUTS,
+  VISUAL_BRIEF_LIMITS,
+  VISUAL_BRIEF_SCHEMA_VERSION,
+  VISUAL_BRIEF_TEMPLATES,
+  VISUAL_BRIEF_TONES,
+  getVisualBriefTemplate,
+  validateVisualBrief,
+} from './egdesk-brief-schema.mjs'
+
+export const BRIEF_MCP_SERVER_NAME = 'egdesk-brief'
+export const BRIEF_MCP_SERVER_VERSION = '2.0.0'
+export const BRIEF_MCP_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
+
+const JSONRPC = '2.0'
+const METHOD_NOT_FOUND = -32601
+const INVALID_PARAMS = -32602
+const INVALID_REQUEST = -32600
+const DEFAULT_TIMEOUT_MS = 6000
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
+
+const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+const jsonRpcId = value => (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : undefined
+
+export function isLoopbackOrigin(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'http:') return false
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) return false
+    const port = Number(parsed.port)
+    return Number.isInteger(port) && port >= 1024 && port <= 65535 && parsed.pathname === '/' && !parsed.search && !parsed.hash
+  } catch {
+    return false
+  }
+}
+
+export function resolveBriefBridgeOrigin({ baseUrl = null, port = null, env = process.env } = {}) {
+  if (typeof baseUrl === 'string' && baseUrl.trim()) {
+    const normalized = baseUrl.trim().replace(/\/+$/, '') + '/'
+    if (!isLoopbackOrigin(normalized)) {
+      throw new TypeError(`EG-Desk Brief bridge URL must be loopback http://127.0.0.1:<port> (got ${baseUrl.slice(0, 80)})`)
+    }
+    return normalized.slice(0, -1)
+  }
+  if (Number.isInteger(port) && port >= 1024 && port <= 65535) {
+    return bridgeOrigin(port)
+  }
+  const envPortRaw = env?.EGDESK_BRIEF_PORT || env?.EGDESK_BRIDGE_PORT
+  if (envPortRaw !== undefined && String(envPortRaw).trim() !== '') {
+    const parsed = Number(String(envPortRaw).trim())
+    if (Number.isInteger(parsed) && parsed >= 1024 && parsed <= 65535) {
+      return bridgeOrigin(parsed)
+    }
+  }
+  return bridgeOrigin(configuredBridgePort(env))
+}
+
+export const BRIEF_MCP_TOOLS = Object.freeze([
+  Object.freeze({
+    name: 'egdesk_present_brief',
+    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 8 XSS-safe composable blocks: hero, metrics, flow (auto-layout SVG node-edge diagram), compare (before/after or side-by-side), code (snippet or diff), checklist (checklist or decision matrix), callout, and spotlight (jump to live Desk cards).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      required: ['title', 'blocks'],
+      properties: {
+        id: { type: 'string', description: 'Optional stable ID to update an existing brief in place.' },
+        title: { type: 'string', description: 'Concise brief headline (<= 140 chars).' },
+        subtitle: { type: 'string', description: 'Optional 1-line subtitle (<= 280 chars).' },
+        summary: { type: 'string', description: 'Optional executive TL;DR paragraph (<= 600 chars).' },
+        layout: {
+          type: 'string',
+          enum: [...VISUAL_BRIEF_LAYOUTS],
+          description: 'Visual layout mode: story (vertical editorial), compare (2-column emphasis), or flow-detail (diagram + detail).',
+        },
+        accent: {
+          type: 'string',
+          enum: [...VISUAL_BRIEF_TONES],
+          description: 'Semantic accent tone (mapped to EG-Desk Light/Dark/High-Contrast design tokens).',
+        },
+        displayMode: {
+          type: 'string',
+          enum: [...VISUAL_BRIEF_DISPLAY_MODES],
+          description: 'Where to show the brief: auto (default), side-dock (pin to side panel), or canvas.',
+        },
+        source: {
+          type: 'object',
+          description: 'Agent provenance badge shown in the brief header.',
+          properties: {
+            agent: { type: 'string', enum: [...VISUAL_BRIEF_AGENTS] },
+            label: { type: 'string' },
+            sessionId: { type: 'string' },
+          },
+        },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Up to 6 short topic tags.',
+        },
+        blocks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: VISUAL_BRIEF_LIMITS.maxBlocks,
+          description: '1..24 composable visual design blocks. Call egdesk_brief_templates to inspect full block schemas & examples.',
+          items: {
+            type: 'object',
+            required: ['type'],
+            properties: {
+              id: { type: 'string' },
+              type: { type: 'string', enum: [...VISUAL_BRIEF_BLOCK_TYPES] },
+              title: { type: 'string' },
+            },
+          },
+        },
+        steps: {
+          type: 'array',
+          maxItems: VISUAL_BRIEF_LIMITS.maxSteps,
+          description: 'Optional interactive guided tour steps linking blockIds and live Canvas card spotlights.',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              caption: { type: 'string' },
+              blockIds: { type: 'array', items: { type: 'string' } },
+              spotlight: { type: 'array', items: { type: 'object' } },
+            },
+          },
+        },
+        replaceActive: {
+          type: 'boolean',
+          description: 'When true (default), immediately brings this brief to the front in EG-Desk.',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'When true, validates and normalizes the brief locally without sending it to EG-Desk.',
+        },
+      },
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
+  Object.freeze({
+    name: 'egdesk_brief_templates',
+    description: 'Get the EG-Desk Visual Brief v2 schema reference, all 8 visual block types, layout modes, and 5 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough). Works even offline without EG-Desk running.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Optional template name to fetch a single starter template in full.',
+        },
+      },
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
+  Object.freeze({
+    name: 'egdesk_brief_list',
+    description: 'List Visual Briefs currently stored in the running EG-Desk instance (newest first).',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 40, description: 'Maximum briefs to return (default 10).' },
+      },
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
+  Object.freeze({
+    name: 'egdesk_brief_get',
+    description: 'Fetch a full Visual Brief from the running EG-Desk instance by id, or omit id to fetch the latest brief.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        id: { type: 'string', description: 'Brief ID (omit for latest).' },
+      },
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
+  Object.freeze({
+    name: 'egdesk_brief_dismiss',
+    description: 'Dismiss and remove a Visual Brief from the running EG-Desk instance by id.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: {
+        id: { type: 'string', description: 'Brief ID to dismiss.' },
+      },
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
+])
+
+/** Codex/Claude internal dynamicTool specs matching egdesk-claude-mcp.mjs format. */
+export const EGDESK_BRIEF_TOOL_SPECS = Object.freeze(
+  BRIEF_MCP_TOOLS.map(tool => Object.freeze({
+    type: 'function',
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+  }))
+)
+
+function toolOk(payload) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+  }
+}
+
+function toolError(code, message, details = null) {
+  return {
+    isError: true,
+    content: [{
+      type: 'text',
+      text: JSON.stringify({
+        ok: false,
+        error: { code, message, ...(details ? { details } : {}) },
+      }, null, 2),
+    }],
+  }
+}
+
+async function bridgeJsonFetch({
+  origin,
+  pathname,
+  method = 'GET',
+  body = null,
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal = null,
+}) {
+  const url = `${origin}${pathname}`
+  const signals = [AbortSignal.timeout(timeoutMs)]
+  if (signal) signals.push(signal)
+  const combined = signals.length === 1 ? signals[0] : AbortSignal.any(signals)
+
+  let response
+  try {
+    response = await fetchImpl(url, {
+      method,
+      headers: body !== null ? { 'Content-Type': 'application/json' } : {},
+      body: body !== null ? JSON.stringify(body) : undefined,
+      signal: combined,
+    })
+  } catch (error) {
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError'
+    return {
+      ok: false,
+      networkError: true,
+      code: timedOut ? 'EGDESK_BRIDGE_TIMEOUT' : 'EGDESK_BRIDGE_UNREACHABLE',
+      message: timedOut
+        ? `Timed out reaching EG-Desk bridge at ${origin} after ${timeoutMs}ms.`
+        : `Could not connect to EG-Desk bridge at ${origin}. Make sure EG-Desk is running (or set EGDESK_BRIDGE_PORT).`,
+    }
+  }
+
+  let data = null
+  const text = await response.text()
+  if (text) {
+    try { data = JSON.parse(text) } catch { data = null }
+  }
+  if (!response.ok) {
+    return {
+      ok: false,
+      status: response.status,
+      code: data?.code || `HTTP_${response.status}`,
+      message: data?.error || `EG-Desk bridge returned HTTP ${response.status}`,
+      details: data?.errors || null,
+    }
+  }
+  return { ok: true, status: response.status, data }
+}
+
+export function createBriefMcpServer({
+  baseUrl = null,
+  port = null,
+  env = process.env,
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  defaultAgent = 'external',
+} = {}) {
+  const origin = resolveBriefBridgeOrigin({ baseUrl, port, env })
+
+  async function callTool(name, rawArgs, { signal = null } = {}) {
+    const args = plainObject(rawArgs) ? rawArgs : {}
+
+    if (name === 'egdesk_brief_templates') {
+      if (typeof args.name === 'string' && args.name.trim()) {
+        const tpl = getVisualBriefTemplate(args.name)
+        if (!tpl) {
+          return toolError('TEMPLATE_NOT_FOUND', `Unknown template '${args.name}'. Available: ${VISUAL_BRIEF_TEMPLATES.map(t => t.name).join(', ')}`)
+        }
+        return toolOk({
+          ok: true,
+          schemaVersion: VISUAL_BRIEF_SCHEMA_VERSION,
+          template: tpl,
+        })
+      }
+      return toolOk({
+        ok: true,
+        schemaVersion: VISUAL_BRIEF_SCHEMA_VERSION,
+        layouts: VISUAL_BRIEF_LAYOUTS,
+        displayModes: VISUAL_BRIEF_DISPLAY_MODES,
+        tones: VISUAL_BRIEF_TONES,
+        blockTypes: VISUAL_BRIEF_BLOCK_TYPES,
+        limits: VISUAL_BRIEF_LIMITS,
+        templates: VISUAL_BRIEF_TEMPLATES,
+      })
+    }
+
+    if (name === 'egdesk_present_brief') {
+      const { replaceActive = true, dryRun = false, ...briefFields } = args
+      const candidate = {
+        ...briefFields,
+        source: briefFields.source || { agent: defaultAgent },
+      }
+      const checked = validateVisualBrief(candidate, { assignId: true })
+      if (!checked.ok) {
+        return toolError(
+          'INVALID_BRIEF',
+          'Visual Brief validation failed. Fix the fields below (or call egdesk_brief_templates for valid examples).',
+          checked.errors
+        )
+      }
+      if (dryRun === true) {
+        return toolOk({
+          ok: true,
+          dryRun: true,
+          brief: checked.brief,
+          warnings: checked.warnings,
+        })
+      }
+      const res = await bridgeJsonFetch({
+        origin,
+        pathname: '/v1/brief/present',
+        method: 'POST',
+        body: { brief: checked.brief, replaceActive: replaceActive !== false },
+        fetchImpl,
+        timeoutMs,
+        signal,
+      })
+      if (!res.ok) {
+        return toolError(res.code, res.message, {
+          bridgeOrigin: origin,
+          hint: 'Verify EG-Desk is running. You can still pass dryRun:true to validate the brief offline.',
+          ...(res.details ? { validationErrors: res.details } : {}),
+        })
+      }
+      return toolOk({
+        ok: true,
+        bridgeOrigin: origin,
+        briefId: res.data?.brief?.id || checked.brief.id,
+        title: res.data?.brief?.title || checked.brief.title,
+        layout: res.data?.brief?.layout || checked.brief.layout,
+        blockCount: res.data?.brief?.blocks?.length || checked.brief.blocks.length,
+        deliveredClients: res.data?.deliveredClients ?? 0,
+        warnings: res.data?.warnings || checked.warnings || [],
+      })
+    }
+
+    if (name === 'egdesk_brief_list') {
+      const limit = Number.isSafeInteger(args.limit) && args.limit >= 1 && args.limit <= 40 ? args.limit : 10
+      const res = await bridgeJsonFetch({
+        origin,
+        pathname: `/v1/brief/list?limit=${limit}`,
+        method: 'GET',
+        fetchImpl,
+        timeoutMs,
+        signal,
+      })
+      if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
+      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+    }
+
+    if (name === 'egdesk_brief_get') {
+      const id = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : null
+      if (id && !ID_RE.test(id)) {
+        return toolError('INVALID_BRIEF_ID', 'id must match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$')
+      }
+      const pathname = id ? `/v1/brief/${encodeURIComponent(id)}` : '/v1/brief/latest'
+      const res = await bridgeJsonFetch({
+        origin,
+        pathname,
+        method: 'GET',
+        fetchImpl,
+        timeoutMs,
+        signal,
+      })
+      if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
+      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+    }
+
+    if (name === 'egdesk_brief_dismiss') {
+      const id = typeof args.id === 'string' ? args.id.trim() : ''
+      if (!ID_RE.test(id)) {
+        return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
+      }
+      const res = await bridgeJsonFetch({
+        origin,
+        pathname: `/v1/brief/${encodeURIComponent(id)}`,
+        method: 'DELETE',
+        fetchImpl,
+        timeoutMs,
+        signal,
+      })
+      if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
+      return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
+    }
+
+    return toolError('UNKNOWN_TOOL', `Unknown tool '${String(name)}'`)
+  }
+
+  async function handleMessage(message, { signal = null } = {}) {
+    if (!plainObject(message) || message.jsonrpc !== JSONRPC || typeof message.method !== 'string') {
+      return { jsonrpc: JSONRPC, id: jsonRpcId(message?.id) ?? null, error: { code: INVALID_REQUEST, message: 'Invalid JSON-RPC 2.0 request' } }
+    }
+    const id = jsonRpcId(message.id)
+    // Notifications have no id and expect no reply.
+    if (id === undefined) {
+      return null
+    }
+
+    switch (message.method) {
+      case 'initialize': {
+        const paramsObj = plainObject(message.params) ? message.params : null
+        const asked = paramsObj?.protocolVersion
+        return {
+          jsonrpc: JSONRPC,
+          id,
+          result: {
+            protocolVersion: BRIEF_MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : BRIEF_MCP_PROTOCOL_VERSIONS[0],
+            capabilities: { tools: { listChanged: false } },
+            serverInfo: { name: BRIEF_MCP_SERVER_NAME, version: BRIEF_MCP_SERVER_VERSION },
+            instructions: 'Use egdesk_brief_templates to inspect the 8 visual blocks, then call egdesk_present_brief to display rich visual explanations directly inside the user\'s running EG-Desk.',
+          },
+        }
+      }
+      case 'ping':
+        return { jsonrpc: JSONRPC, id, result: {} }
+      case 'tools/list':
+        return { jsonrpc: JSONRPC, id, result: { tools: structuredClone(BRIEF_MCP_TOOLS) } }
+      case 'tools/call': {
+        const params = plainObject(message.params) ? message.params : null
+        if (!params || typeof params.name !== 'string' || !params.name) {
+          return { jsonrpc: JSONRPC, id, error: { code: INVALID_PARAMS, message: 'tools/call requires params.name' } }
+        }
+        if (params.arguments !== undefined && !plainObject(params.arguments)) {
+          return { jsonrpc: JSONRPC, id, error: { code: INVALID_PARAMS, message: 'params.arguments must be an object' } }
+        }
+        const toolResult = await callTool(params.name, params.arguments || {}, { signal })
+        return { jsonrpc: JSONRPC, id, result: toolResult }
+      }
+      default:
+        return {
+          jsonrpc: JSONRPC,
+          id,
+          error: { code: METHOD_NOT_FOUND, message: `Method '${message.method.slice(0, 64)}' is not supported` },
+        }
+    }
+  }
+
+  return {
+    origin,
+    tools: BRIEF_MCP_TOOLS,
+    callTool,
+    handleMessage,
+  }
+}
