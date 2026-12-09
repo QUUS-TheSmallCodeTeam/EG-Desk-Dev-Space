@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   computeFlowLayout,
+  computeQuadrantLayout,
   computeSequenceLayout,
   createVisualBriefView,
   resolveBriefTargetCard,
@@ -533,4 +534,138 @@ test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS te
   })
   assert.equal(view.getStepIndex(), 1)
   assert.equal(view.element.querySelector('[data-testid="vbrief-updated-badge"]').textContent, '업데이트됨')
+})
+
+test('Phase 10 v5: quadrant SVG plot, auto dense-brief TOC, collapsible blocks, and enriched onSpotlight callout meta', () => {
+  const layout = computeQuadrantLayout({
+    xAxis: { low: 'Low Effort', high: 'High Effort' },
+    yAxis: { low: 'Low Impact', high: 'High Impact' },
+    quadrants: ['Quick Wins', 'Big Bets', 'Fill-Ins', 'Avoid'],
+    points: [
+      { id: 'pt-left', label: 'Fast Win', x: 20, y: 85, tone: 'success' },
+      { id: 'pt-right', label: 'Heavy Lift', x: 92, y: 70, tone: 'warning' },
+    ],
+  })
+  assert.equal(layout.points.length, 2)
+  assert.equal(layout.points[0].textAnchor, 'start')
+  assert.equal(layout.points[1].textAnchor, 'end')
+  assert.ok(layout.points[0].cy < layout.midY)
+  assert.ok(layout.points[1].cx > layout.midX)
+
+  const doc = createStrictFakeDocument()
+  const spotlightCalls = []
+  const brief = {
+    id: 'brief-v5-test',
+    title: 'Dense Phase 10 Brief',
+    blocks: [
+      { id: 'b1', type: 'hero', headline: 'Top Summary' },
+      { id: 'b2', type: 'metrics', title: 'KPIs', items: [{ label: 'Blocks', value: 15 }] },
+      {
+        id: 'b3',
+        type: 'quadrant',
+        title: 'Impact vs Effort',
+        subtitle: '2x2 Matrix',
+        xAxis: { low: 'Low Effort', high: 'High Effort' },
+        yAxis: { low: 'Low Impact', high: 'High Impact' },
+        quadrants: ['Quick Wins', 'Major', 'Low', 'Drop'],
+        points: [
+          {
+            id: 'q1',
+            label: 'Brief v5',
+            x: 18,
+            y: 92,
+            tone: 'success',
+            cardRef: { label: 'Renderer', cardType: 'file', titleMatch: 'EGDeskBriefRenderer' },
+          },
+          { id: 'q2', label: 'Legacy', x: 80, y: 15, tone: 'danger' },
+        ],
+      },
+      { id: 'b4', type: 'callout', tone: 'tip', title: 'Note', body: 'Dense brief gets TOC.' },
+    ],
+    steps: [
+      {
+        id: 'st1',
+        title: 'Step 1',
+        caption: 'Inspect KPIs',
+        callout: '핵심 KPI를 먼저 확인하세요',
+        blockIds: ['b2'],
+        spotlight: [{ label: 'KPI Card', cardType: 'ontology', titleMatch: '기억 지도' }],
+      },
+      {
+        id: 'st2',
+        title: 'Step 2',
+        caption: 'Inspect Quadrant',
+        blockIds: ['b3'],
+        spotlight: [{ label: 'Renderer', cardType: 'file', titleMatch: 'EGDeskBriefRenderer' }],
+      },
+    ],
+  }
+
+  const view = createVisualBriefView({
+    document: doc,
+    brief,
+    onSpotlight: (target, meta) => spotlightCalls.push({ target, meta }),
+  })
+
+  // Auto TOC strip renders for >= 4 blocks
+  const toc = view.element.querySelector('[data-testid="vbrief-toc"]')
+  assert.ok(toc, 'expected auto TOC strip for 4-block brief')
+  const tocChips = view.element.querySelectorAll('[data-testid="vbrief-toc-chip"]')
+  assert.equal(tocChips.length, 4)
+
+  // Minimal 1-block brief omits TOC strip
+  const smallView = createVisualBriefView({
+    document: doc,
+    brief: { title: 'Short', blocks: [{ type: 'hero', headline: 'Only 1' }] },
+  })
+  assert.equal(smallView.element.querySelector('[data-testid="vbrief-toc"]'), null)
+
+  // Block 15 quadrant SVG + clickable point
+  const quadSvg = view.element.querySelector('.egd-vbrief-quad-svg')
+  assert.ok(quadSvg)
+  const quadPoints = view.element.querySelectorAll('.egd-vbrief-quad-point')
+  assert.equal(quadPoints.length, 2)
+  assert.equal(quadPoints[0].getAttribute('data-clickable'), 'true')
+  quadPoints[0].dispatch('click')
+  assert.equal(spotlightCalls.length, 1)
+  assert.equal(spotlightCalls[0].target.cardType, 'file')
+  assert.equal(spotlightCalls[0].meta.callout, 'Renderer')
+
+  // Collapsible titled block: toggle collapse -> TOC chip click re-expands it
+  const quadBlock = view.element.querySelectorAll('.egd-vbrief-block')[2]
+  const collapseBtn = quadBlock.querySelector('[data-testid="vbrief-block-collapse"]')
+  const contentHost = quadBlock.querySelector('.egd-vbrief-block-content')
+  assert.ok(collapseBtn && contentHost)
+  assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+  assert.equal(contentHost.hidden, false)
+  collapseBtn.dispatch('click')
+  assert.equal(collapseBtn.getAttribute('aria-expanded'), 'false')
+  assert.equal(quadBlock.dataset.collapsed, 'true')
+  assert.equal(contentHost.hidden, true)
+  tocChips[2].dispatch('click')
+  assert.equal(contentHost.hidden, false)
+  assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+  assert.equal(quadBlock.dataset.briefActive, 'true')
+  assert.equal(tocChips[2].dataset.active, 'true')
+
+  // Guided step onSpotlight meta carries callout + stepIndex + totalSteps + callable nextStep/prevStep
+  view.selectStep(0, { fireSpotlight: true })
+  const step0Meta = spotlightCalls[spotlightCalls.length - 1].meta
+  assert.equal(step0Meta.stepIndex, 0)
+  assert.equal(step0Meta.totalSteps, 2)
+  assert.equal(step0Meta.callout, '핵심 KPI를 먼저 확인하세요')
+  assert.equal(step0Meta.prevStep, null)
+  assert.equal(typeof step0Meta.nextStep, 'function')
+
+  // Calling meta.nextStep() advances tour to step 1 and fires spotlight with caption fallback callout
+  collapseBtn.dispatch('click') // collapse b3 first to confirm step navigation auto-expands it
+  assert.equal(contentHost.hidden, true)
+  step0Meta.nextStep()
+  assert.equal(view.getStepIndex(), 1)
+  assert.equal(contentHost.hidden, false)
+  const step1Meta = spotlightCalls[spotlightCalls.length - 1].meta
+  assert.equal(step1Meta.stepIndex, 1)
+  assert.equal(step1Meta.callout, 'Inspect Quadrant')
+  assert.equal(step1Meta.nextStep, null)
+  assert.equal(typeof step1Meta.prevStep, 'function')
 })

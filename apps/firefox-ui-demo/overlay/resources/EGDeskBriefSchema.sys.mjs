@@ -29,6 +29,7 @@ export const VISUAL_BRIEF_BLOCK_TYPES = Object.freeze([
   'layers',
   'sequence',
   'actions',
+  'quadrant',
 ]);
 export const VISUAL_BRIEF_TIMELINE_STATUSES = Object.freeze(['done', 'active', 'upcoming', 'warn']);
 export const VISUAL_BRIEF_ACTION_TYPES = Object.freeze(['open-file', 'open-url', 'spotlight-card', 'ask-chat', 'focus-split']);
@@ -71,6 +72,7 @@ export const VISUAL_BRIEF_LIMITS = Object.freeze({
   maxSeqActors: 6,
   maxSeqMessages: 20,
   maxActions: 8,
+  maxQuadrantPoints: 16,
   maxContextCards: 60,
   maxBadges: 6,
   maxIdChars: 96,
@@ -934,6 +936,78 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       return { ...base, ...(caption ? { caption } : {}), items };
     }
 
+    case 'quadrant': {
+      if (!Array.isArray(raw.points) || raw.points.length === 0) {
+        errors.push(`${prefix}.points: quadrant block requires 1..${VISUAL_BRIEF_LIMITS.maxQuadrantPoints} points`);
+        return null;
+      }
+      const xAxis = PLAIN_OBJ(raw.xAxis)
+        ? {
+            low: cleanSingleLine(raw.xAxis.low, 32) || 'Low',
+            high: cleanSingleLine(raw.xAxis.high, 32) || 'High',
+          }
+        : { low: 'Low', high: 'High' };
+      const yAxis = PLAIN_OBJ(raw.yAxis)
+        ? {
+            low: cleanSingleLine(raw.yAxis.low, 32) || 'Low',
+            high: cleanSingleLine(raw.yAxis.high, 32) || 'High',
+          }
+        : { low: 'Low', high: 'High' };
+      const quadrants = Array.isArray(raw.quadrants)
+        ? [0, 1, 2, 3].map(idx => cleanSingleLine(raw.quadrants[idx], 36))
+        : ['', '', '', ''];
+      const points = [];
+      for (const [i, p] of raw.points.slice(0, VISUAL_BRIEF_LIMITS.maxQuadrantPoints).entries()) {
+        if (!PLAIN_OBJ(p)) {
+          errors.push(`${prefix}.points[${i}]: must be an object`);
+          continue;
+        }
+        const label = cleanSingleLine(p.label ?? p.name, 40);
+        const px = typeof p.x === 'number' ? p.x : Number(p.x);
+        const py = typeof p.y === 'number' ? p.y : Number(p.y);
+        if (!label || !FINITE(px) || !FINITE(py)) {
+          errors.push(`${prefix}.points[${i}]: requires non-empty label and finite x/y (0..100)`);
+          continue;
+        }
+        const x = Math.max(0, Math.min(100, Math.round(px * 10) / 10));
+        const y = Math.max(0, Math.min(100, Math.round(py * 10) / 10));
+        const detail = cleanSingleLine(p.detail, 140);
+        let cardRef = null;
+        if (PLAIN_OBJ(p.cardRef)) {
+          const refErrors = [];
+          const normalizedRef = normalizeSpotlightTarget(
+            { label: p.cardRef.label || label, ...p.cardRef },
+            i,
+            refErrors,
+            `${prefix}.points[${i}].cardRef`
+          );
+          if (normalizedRef) cardRef = normalizedRef;
+        }
+        points.push({
+          id: cleanToken(p.id) || `qp-${i + 1}`,
+          label,
+          x,
+          y,
+          tone: pickEnum(p.tone, VISUAL_BRIEF_TONES, 'primary'),
+          ...(detail ? { detail } : {}),
+          ...(cardRef ? { cardRef } : {}),
+        });
+      }
+      if (!points.length) {
+        errors.push(`${prefix}.points: no valid quadrant points`);
+        return null;
+      }
+      const subtitle = cleanSingleLine(raw.subtitle, 180);
+      return {
+        ...base,
+        ...(subtitle ? { subtitle } : {}),
+        xAxis,
+        yAxis,
+        ...(quadrants.some(Boolean) ? { quadrants } : {}),
+        points,
+      };
+    }
+
     default:
       return null;
   }
@@ -952,8 +1026,9 @@ function normalizeSteps(rawSteps, validBlockIds, errors) {
     if (seen.has(id)) continue;
     const title = cleanSingleLine(s.title, 100);
     const caption = cleanSingleLine(s.caption ?? s.text, 300);
-    if (!title && !caption) {
-      errors.push(`steps[${i}]: requires title or caption`);
+    const callout = cleanSingleLine(s.callout ?? s.note, 240);
+    if (!title && !caption && !callout) {
+      errors.push(`steps[${i}]: requires title, caption, or callout`);
       continue;
     }
     seen.add(id);
@@ -971,6 +1046,7 @@ function normalizeSteps(rawSteps, validBlockIds, errors) {
       id,
       title: title || `Step ${i + 1}`,
       ...(caption ? { caption } : {}),
+      ...(callout ? { callout } : {}),
       ...(blockIds.length ? { blockIds } : {}),
       ...(spotlight.length ? { spotlight } : {}),
     });
@@ -1437,6 +1513,7 @@ const BLOCK_STEP_LABELS = Object.freeze({
   layers: '아키텍처 계층',
   sequence: '시퀀스 다이어그램',
   actions: '빠른 실행',
+  quadrant: '2×2 매트릭스',
 });
 
 const COMPARE_LEFT_RE = /^(?:before|수정\s*전|변경\s*전|기존|현재|pros?|장점|as[- ]?is|option\s*a)$/i;
@@ -2255,6 +2332,16 @@ export function briefToMarkdown(brief) {
             || act.target?.label
             || '';
           out.push(`- **${act.label}** [${act.type}]${target ? `: ${target}` : ''}`);
+        }
+        break;
+      }
+      case 'quadrant': {
+        if (block.subtitle) out.push(`*${block.subtitle}*`);
+        if (block.xAxis && block.yAxis) {
+          out.push(`- Axes: X (${block.xAxis.low} -> ${block.xAxis.high}), Y (${block.yAxis.low} -> ${block.yAxis.high})`);
+        }
+        for (const p of block.points || []) {
+          out.push(`- **${p.label}** (x=${p.x}, y=${p.y})${p.detail ? `: ${p.detail}` : ''}`);
         }
         break;
       }

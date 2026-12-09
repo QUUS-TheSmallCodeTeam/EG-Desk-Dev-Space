@@ -23,7 +23,7 @@ import {
 } from './egdesk-brief-schema.mjs'
 
 export const BRIEF_MCP_SERVER_NAME = 'egdesk-brief'
-export const BRIEF_MCP_SERVER_VERSION = '4.1.0'
+export const BRIEF_MCP_SERVER_VERSION = '5.0.0'
 export const BRIEF_MCP_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
 
 const JSONRPC = '2.0'
@@ -73,7 +73,7 @@ export function resolveBriefBridgeOrigin({ baseUrl = null, port = null, env = pr
 export const BRIEF_MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'egdesk_present_brief',
-    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 14 XSS-safe composable blocks: hero, metrics, flow (SVG diagram with swimlanes & cardRef), sequence (SVG sequence diagram), layers (stacked architecture bands), tabs (multi-view tabbed panels), actions (clickable open-file/open-url/spotlight-card/ask-chat buttons), compare, code (snippet/diff), checklist (persistent checklist/matrix), callout, spotlight, bar-chart, and timeline. Also supports Smart Markdown shorthand (incl. ```sequence / A ->> B: msg).',
+    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 15 XSS-safe composable blocks: hero, metrics, flow (SVG diagram with swimlanes & cardRef), sequence (SVG sequence diagram), layers (stacked architecture bands), tabs (multi-view tabbed panels), actions (clickable open-file/open-url/spotlight-card/ask-chat/focus-split buttons), quadrant (2x2 SVG matrix plot with clickable cardRef points), compare, code (snippet/diff), checklist (persistent checklist/matrix), callout, spotlight, bar-chart, and timeline. Also supports Smart Markdown shorthand (incl. ```sequence / A ->> B: msg).',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -140,6 +140,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
               id: { type: 'string' },
               title: { type: 'string' },
               caption: { type: 'string' },
+              callout: { type: 'string' },
               blockIds: { type: 'array', items: { type: 'string' } },
               spotlight: { type: 'array', items: { type: 'object' } },
             },
@@ -164,7 +165,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_templates',
-    description: 'Get the EG-Desk Visual Brief v4.1 schema reference, all 14 visual block types, layout modes, and 6 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough, code-review-workbench). Works even offline without EG-Desk running.',
+    description: 'Get the EG-Desk Visual Brief v5.0 schema reference, all 15 visual block types (incl. quadrant 2x2 matrix), layout modes, and 6 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough, code-review-workbench). Works even offline without EG-Desk running.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,

@@ -190,8 +190,8 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
   }
 }
 
-test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
-  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 14)
+test('schema validates all 15 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
+  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 15)
   assert.equal(VISUAL_BRIEF_TEMPLATES.length, 6)
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
@@ -291,6 +291,29 @@ test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeC
           },
         ],
       },
+      {
+        id: 'qd1',
+        type: 'quadrant',
+        title: 'Priority Matrix',
+        subtitle: 'Impact vs Effort',
+        xAxis: { low: 'Low Effort', high: 'High Effort' },
+        yAxis: { low: 'Low Impact', high: 'High Impact' },
+        quadrants: ['Quick Wins', 'Major Projects', 'Fill-Ins', 'Reconsider'],
+        points: [
+          { id: 'p1', label: 'Visual Brief v5', x: 25, y: 90, tone: 'success', detail: 'High ROI', cardRef: { cardType: 'file', titleMatch: 'EGDeskBrief' } },
+          { id: 'p2', label: 'Clamped Point', x: 140, y: -10, tone: 'warning' },
+        ],
+      },
+    ],
+    steps: [
+      {
+        id: 'st-callout',
+        title: 'Priority Check',
+        caption: 'Review top-left quick wins',
+        callout: '여기서 바로 Quick Win 카드를 확인하세요',
+        blockIds: ['qd1'],
+        spotlight: [{ label: 'Brief File', cardType: 'file', titleMatch: 'EGDeskBrief' }],
+      },
     ],
   })
   assert.equal(v25.ok, true)
@@ -302,8 +325,13 @@ test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeC
   assert.equal(v25.brief.blocks[5].messages.length, 3)
   assert.equal(v25.brief.blocks[6].items.length, 5)
   assert.equal(v25.brief.blocks[6].items[4].type, 'focus-split')
+  assert.equal(v25.brief.blocks[7].type, 'quadrant')
+  assert.equal(v25.brief.blocks[7].points[0].cardRef.cardType, 'file')
+  assert.equal(v25.brief.blocks[7].points[1].x, 100)
+  assert.equal(v25.brief.blocks[7].points[1].y, 0)
+  assert.equal(v25.brief.steps[0].callout, '여기서 바로 Quick Win 카드를 확인하세요')
 
-  // Reject unsafe javascript: URL and incomplete focus-split in actions block
+  // Reject unsafe javascript: URL, incomplete focus-split, and invalid quadrant points
   const unsafeAct = validateVisualBrief({
     title: 'Bad Action',
     blocks: [{ type: 'actions', items: [{ label: 'Bad', type: 'open-url', url: 'javascript:alert(1)' }] }],
@@ -314,6 +342,11 @@ test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeC
     blocks: [{ type: 'actions', items: [{ label: 'Split', type: 'focus-split', primary: { cardType: 'browser' } }] }],
   })
   assert.equal(badSplit.ok, false)
+  const badQuad = validateVisualBrief({
+    title: 'Bad Quadrant',
+    blocks: [{ type: 'quadrant', points: [{ label: 'Missing coords', x: 'nope', y: 50 }] }],
+  })
+  assert.equal(badQuad.ok, false)
 
   const md = briefToMarkdown(v25.brief)
   assert.ok(md.includes('# Phase 3 Brief'))
@@ -326,6 +359,8 @@ test('schema validates all 14 block types, templates, briefToMarkdown, sanitizeC
   assert.ok(md.includes('Antigravity ->> Bridge: POST /v1/brief/present'))
   assert.ok(md.includes('Open Bridge Server'))
   assert.ok(md.includes('Live Browser + Bridge File'))
+  assert.ok(md.includes('Priority Matrix'))
+  assert.ok(md.includes('Visual Brief v5'))
 
   // Built-in starter / external-agent connect guide brief validates cleanly and honors custom port
   const guideDefault = buildAgentConnectGuideBrief()

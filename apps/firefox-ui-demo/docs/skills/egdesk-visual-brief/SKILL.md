@@ -3,7 +3,7 @@ name: egdesk-visual-brief
 description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
 ---
 
-# EG-Desk Visual Brief Skill (v4.1)
+# EG-Desk Visual Brief Skill (v5.0)
 
 Use this skill whenever the user asks you to explain a system architecture, summarize a multi-file refactor/diff, compare engineering options, present metrics/benchmarks, walk through an incident timeline, or guide them across live cards on their EG-Desk workspace.
 
@@ -11,17 +11,17 @@ Use this skill whenever the user asks you to explain a system architecture, summ
 
 1. **Inspect Live Desk Context (Optional but Recommended)**
    - Call MCP tool `egdesk_canvas_context` (or CLI `egdesk-brief context`) to read the sanitized active board title and open cards (`cardId`, `kind`, `title`, `host`, `pinned`).
-   - Use real `cardId` / `titleMatch` / `cardType` values in `spotlight` blocks or `cardRef` links on `flow`, `layers`, `tabs`, and `timeline` items so clicking an element glides EG-Desk's camera straight to that live card.
+   - Use real `cardId` / `titleMatch` / `cardType` values in `spotlight` blocks or `cardRef` links on `flow`, `sequence`, `layers`, `tabs`, `timeline`, and `quadrant` items so clicking an element glides EG-Desk's camera straight to that live card.
 2. **Compose a Visual-First Brief**
    - Call `egdesk_brief_templates` if you want starter templates (`architecture-explainer`, `before-after-diff`, `decision-matrix`, `incident-postmortem`, `step-walkthrough`, `code-review-workbench`).
-   - Prefer structured `blocks[]` using the 12 composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
+   - Prefer structured `blocks[]` using the 15 composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow/Sequence SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
 3. **Present or Progressively Update Live in EG-Desk**
    - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`) to create a live Visual Brief.
    - As you investigate, refine, or complete steps, call `egdesk_update_brief` (or CLI `egdesk-brief update <id>` / `POST /v1/brief/:id/update` with `appendBlocks`, updated `blocks`, or `markdown`) to progressively refine the **same** live Brief in place (zero duplicate spam; preserves the user's current tour step and scroll position!).
    - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, or `displayMode: "canvas"` for a wide standalone presentation.
    - If EG-Desk is not running, the tool returns `EGDESK_BRIDGE_UNREACHABLE`: gracefully fall back to a concise Markdown answer in chat without retrying in a loop.
 
-## 2. The 14 Composable Visual Design Blocks
+## 2. The 15 Composable Visual Design Blocks
 
 Every block is strictly validated and rendered with **zero `innerHTML`** and **semantic design tokens only** (never pass raw HTML or hex colors):
 
@@ -41,10 +41,11 @@ Every block is strictly validated and rendered with **zero `innerHTML`** and **s
 | `checklist` | Interactive tasks (persisted!) OR decision matrix | `items[]` OR `variant: 'matrix', columns[], rows[]` |
 | `callout` | Warnings, tips, guardrails, verdicts | `tone: 'info'|'tip'|'success'|'warning'|'danger'`, `title`, `body`, `bullets[]` |
 | `spotlight` | Direct jump buttons to live Desk cards | `targets: [{ label, cardId?, cardType?, titleMatch?, urlMatch?, note? }]` |
+| `quadrant` | 2x2 SVG matrix plot (Impact vs Effort, Risk vs Value) | `xAxis: { low, high }`, `yAxis: { low, high }`, `quadrants: [tl, tr, bl, br]`, `points: [{ label, x, y, tone?, detail?, cardRef? }]` |
 
 ## 3. Design Principles
 
-- **Show, don't wall-of-text**: Combine 3-6 visual blocks (`hero` + `metrics`/`bar-chart` + `flow`/`layers` + `compare`/`tabs` + `checklist`) instead of long prose paragraphs.
+- **Show, don't wall-of-text**: Combine 3-6 visual blocks (`hero` + `metrics`/`bar-chart` + `flow`/`layers`/`quadrant` + `compare`/`tabs` + `checklist`) instead of long prose paragraphs. Briefs with 4+ blocks automatically gain a Jump-to-Section TOC chip strip and collapsible sections.
 - **Link to reality**: Attach `cardRef` or a `spotlight` block whenever referencing an open Browser, File, Terminal, Memo, Chat, or Ontology card.
-- **Add Guided Steps (`steps[]`)** for multi-part walkthroughs so the user can step through with `<-` / `->` keys in Presenter Focus Mode.
+- **Add Guided Steps (`steps[]`)** with optional `callout` strings for multi-part walkthroughs so EG-Desk renders a floating on-site callout pill on each spotlighted Canvas card (`<-` / `->` navigation).
 - **Keep Copy Crisp**: Use concise Korean or English labels matching the user's language, and use semantic tones (`primary`, `info`, `success`, `warning`, `danger`, `neutral`) that adapt automatically to Light, Dark, and High-Contrast themes.

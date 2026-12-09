@@ -73,6 +73,24 @@ const ACTION_KIND_LABELS = Object.freeze({
   'focus-split': '분할 보기',
 });
 
+const TOC_BLOCK_LABELS = Object.freeze({
+  hero: '개요',
+  metrics: '핵심 지표',
+  flow: '흐름도',
+  compare: '비교',
+  code: '코드',
+  checklist: '체크리스트',
+  callout: '노트',
+  spotlight: '관련 카드',
+  'bar-chart': '차트',
+  timeline: '타임라인',
+  tabs: '탭',
+  layers: '계층',
+  sequence: '시퀀스',
+  actions: '실행',
+  quadrant: '2×2 매트릭스',
+});
+
 const CARD_TYPE_LABELS = Object.freeze({
   browser: 'Browser',
   file: 'File',
@@ -456,6 +474,48 @@ export function computeSequenceLayout(block) {
 }
 
 /**
+ * Pure deterministic layout engine for `quadrant` 2x2 SVG plot.
+ * Maps x/y (0..100) cleanly onto a bounded SVG plot with axis & quadrant labels.
+ */
+export function computeQuadrantLayout(block) {
+  const width = 380;
+  const height = 268;
+  const plotX = 48;
+  const plotY = 26;
+  const plotW = 296;
+  const plotH = 198;
+  const midX = plotX + plotW / 2;
+  const midY = plotY + plotH / 2;
+  const points = (Array.isArray(block?.points) ? block.points : []).map(p => {
+    const cx = Math.round(plotX + (Math.max(0, Math.min(100, p.x)) / 100) * plotW);
+    const cy = Math.round(plotY + ((100 - Math.max(0, Math.min(100, p.y))) / 100) * plotH);
+    const nearRight = p.x >= 72;
+    return {
+      ...p,
+      cx,
+      cy,
+      labelX: nearRight ? cx - 9 : cx + 9,
+      labelY: cy + 3.5,
+      textAnchor: nearRight ? 'end' : 'start',
+    };
+  });
+  return {
+    width,
+    height,
+    plotX,
+    plotY,
+    plotW,
+    plotH,
+    midX,
+    midY,
+    xAxis: block?.xAxis || { low: 'Low', high: 'High' },
+    yAxis: block?.yAxis || { low: 'Low', high: 'High' },
+    quadrants: Array.isArray(block?.quadrants) ? block.quadrants : ['', '', '', ''],
+    points,
+  };
+}
+
+/**
  * Pure helper for eg-desk-surface.uc.js to match an external agent's Spotlight target
  * against live Canvas cards ({ id, type, title, url, geometry }).
  */
@@ -505,12 +565,34 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
     data: { briefBlockId: block.id, briefBlockType: block.type },
   });
 
-  if (block.title && block.type !== 'hero' && block.type !== 'callout') {
+  const hasCollapsibleHead = Boolean(block.title && block.type !== 'hero' && block.type !== 'callout');
+  const contentHost = hasCollapsibleHead
+    ? createEl(doc, 'div', { className: 'egd-vbrief-block-content' })
+    : section;
+
+  if (hasCollapsibleHead) {
+    const collapseBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-block-collapse',
+      attrs: { type: 'button', 'aria-expanded': 'true', 'aria-label': `${block.title} 접기 또는 펼치기` },
+      data: { testid: 'vbrief-block-collapse' },
+      text: '▾',
+    });
+    const setCollapsed = collapsed => {
+      contentHost.hidden = collapsed;
+      collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      collapseBtn.textContent = collapsed ? '▸' : '▾';
+      if (collapsed) section.dataset.collapsed = 'true';
+      else delete section.dataset.collapsed;
+    };
+    collapseBtn.addEventListener('click', () => setCollapsed(!contentHost.hidden));
+    section._setBriefCollapsed = setCollapsed;
     section.appendChild(
       createEl(doc, 'div', { className: 'egd-vbrief-block-head' }, [
         createEl(doc, 'h3', { className: 'egd-vbrief-block-title', text: block.title }),
+        collapseBtn,
       ])
     );
+    section.appendChild(contentHost);
   }
 
   switch (block.type) {
@@ -563,7 +645,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         }
         grid.appendChild(card);
       }
-      section.appendChild(grid);
+      contentHost.appendChild(grid);
       break;
     }
 
@@ -727,7 +809,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       }
       svg.appendChild(nodesGroup);
       wrap.appendChild(svg);
-      section.appendChild(wrap);
+      contentHost.appendChild(wrap);
       break;
     }
 
@@ -767,9 +849,9 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       };
       grid.appendChild(renderSide(block.left, 'left'));
       grid.appendChild(renderSide(block.right, 'right'));
-      section.appendChild(grid);
+      contentHost.appendChild(grid);
       if (block.verdict) {
-        section.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-compare-verdict', text: block.verdict }));
+        contentHost.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-compare-verdict', text: block.verdict }));
       }
       break;
     }
@@ -816,7 +898,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         ]));
       }
       card.appendChild(pre);
-      section.appendChild(card);
+      contentHost.appendChild(card);
       break;
     }
 
@@ -855,7 +937,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         }
         table.appendChild(tbody);
         wrap.appendChild(table);
-        section.appendChild(wrap);
+        contentHost.appendChild(wrap);
       } else {
         const items = Array.isArray(block.items) ? block.items : [];
         const progressEl = createEl(doc, 'div', {
@@ -919,8 +1001,8 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           ul.appendChild(li);
         }
         updateProgress();
-        section.appendChild(progressEl);
-        section.appendChild(ul);
+        contentHost.appendChild(progressEl);
+        contentHost.appendChild(ul);
       }
       break;
     }
@@ -953,7 +1035,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
 
     case 'spotlight': {
       if (block.caption) {
-        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-spotlight-caption', text: block.caption }));
+        contentHost.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-spotlight-caption', text: block.caption }));
       }
       const list = createEl(doc, 'div', { className: 'egd-vbrief-spotlight-list' });
       for (const target of block.targets || []) {
@@ -979,13 +1061,13 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         });
         list.appendChild(btn);
       }
-      section.appendChild(list);
+      contentHost.appendChild(list);
       break;
     }
 
     case 'bar-chart': {
       if (block.subtitle) {
-        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-barchart-sub', text: block.subtitle }));
+        contentHost.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-barchart-sub', text: block.subtitle }));
       }
       const items = Array.isArray(block.items) ? block.items : [];
       const computedMax = Math.max(
@@ -1041,7 +1123,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         }
         list.appendChild(row);
       }
-      section.appendChild(list);
+      contentHost.appendChild(list);
       break;
     }
 
@@ -1081,7 +1163,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         li.appendChild(body);
         ol.appendChild(li);
       }
-      section.appendChild(ol);
+      contentHost.appendChild(ol);
       break;
     }
 
@@ -1216,13 +1298,13 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
 
       container.appendChild(tabList);
       for (const panel of tabPanels) container.appendChild(panel);
-      section.appendChild(container);
+      contentHost.appendChild(container);
       break;
     }
 
     case 'layers': {
       if (block.subtitle) {
-        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-layers-sub', text: block.subtitle }));
+        contentHost.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-layers-sub', text: block.subtitle }));
       }
       const stack = createEl(doc, 'div', { className: 'egd-vbrief-layers', attrs: { role: 'list' } });
       for (const layer of block.layers || []) {
@@ -1262,13 +1344,13 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         band.appendChild(itemsRow);
         stack.appendChild(band);
       }
-      section.appendChild(stack);
+      contentHost.appendChild(stack);
       break;
     }
 
     case 'sequence': {
       if (block.subtitle) {
-        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-seq-sub', text: block.subtitle }));
+        contentHost.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-seq-sub', text: block.subtitle }));
       }
       const layout = computeSequenceLayout(block);
       const wrap = createEl(doc, 'div', { className: 'egd-vbrief-seq-wrap' });
@@ -1392,13 +1474,13 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       }
       svg.appendChild(actorsG);
       wrap.appendChild(svg);
-      section.appendChild(wrap);
+      contentHost.appendChild(wrap);
       break;
     }
 
     case 'actions': {
       if (block.caption) {
-        section.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-actions-caption', text: block.caption }));
+        contentHost.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-actions-caption', text: block.caption }));
       }
       const grid = createEl(doc, 'div', { className: 'egd-vbrief-actions-grid' });
       for (const act of block.items || []) {
@@ -1424,7 +1506,131 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         });
         grid.appendChild(btn);
       }
-      section.appendChild(grid);
+      contentHost.appendChild(grid);
+      break;
+    }
+
+    case 'quadrant': {
+      if (block.subtitle) {
+        contentHost.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-quad-sub', text: block.subtitle }));
+      }
+      const layout = computeQuadrantLayout(block);
+      const wrap = createEl(doc, 'div', { className: 'egd-vbrief-quad-wrap' });
+      const svg = createSvgEl(doc, 'svg', {
+        class: 'egd-vbrief-quad-svg',
+        viewBox: `0 0 ${layout.width} ${layout.height}`,
+        width: layout.width,
+        height: layout.height,
+        preserveAspectRatio: 'xMidYMid meet',
+        role: 'img',
+        'aria-label': block.title || '2x2 quadrant matrix plot',
+      });
+
+      svg.appendChild(createSvgEl(doc, 'rect', {
+        x: layout.plotX,
+        y: layout.plotY,
+        width: layout.plotW,
+        height: layout.plotH,
+        rx: 10,
+        ry: 10,
+        class: 'egd-vbrief-quad-bg',
+      }));
+      svg.appendChild(createSvgEl(doc, 'line', {
+        x1: layout.midX,
+        y1: layout.plotY,
+        x2: layout.midX,
+        y2: layout.plotY + layout.plotH,
+        class: 'egd-vbrief-quad-axis',
+      }));
+      svg.appendChild(createSvgEl(doc, 'line', {
+        x1: layout.plotX,
+        y1: layout.midY,
+        x2: layout.plotX + layout.plotW,
+        y2: layout.midY,
+        class: 'egd-vbrief-quad-axis',
+      }));
+
+      // Optional 4 quadrant corner labels [topLeft, topRight, bottomLeft, bottomRight]
+      const qPositions = [
+        { x: layout.plotX + 8, y: layout.plotY + 15, anchor: 'start' },
+        { x: layout.plotX + layout.plotW - 8, y: layout.plotY + 15, anchor: 'end' },
+        { x: layout.plotX + 8, y: layout.plotY + layout.plotH - 7, anchor: 'start' },
+        { x: layout.plotX + layout.plotW - 8, y: layout.plotY + layout.plotH - 7, anchor: 'end' },
+      ];
+      for (let qIdx = 0; qIdx < 4; qIdx++) {
+        const qText = layout.quadrants[qIdx];
+        if (!qText) continue;
+        svg.appendChild(createSvgEl(doc, 'text', {
+          x: qPositions[qIdx].x,
+          y: qPositions[qIdx].y,
+          'text-anchor': qPositions[qIdx].anchor,
+          class: 'egd-vbrief-quad-label',
+        }, fitSvgText(qText, 16)));
+      }
+
+      // Axis labels
+      svg.appendChild(createSvgEl(doc, 'text', {
+        x: layout.plotX,
+        y: layout.plotY + layout.plotH + 18,
+        'text-anchor': 'start',
+        class: 'egd-vbrief-quad-axis-label',
+      }, fitSvgText(layout.xAxis.low, 14)));
+      svg.appendChild(createSvgEl(doc, 'text', {
+        x: layout.plotX + layout.plotW,
+        y: layout.plotY + layout.plotH + 18,
+        'text-anchor': 'end',
+        class: 'egd-vbrief-quad-axis-label',
+      }, fitSvgText(layout.xAxis.high, 14)));
+      svg.appendChild(createSvgEl(doc, 'text', {
+        x: layout.plotX + layout.plotW / 2,
+        y: layout.plotY - 8,
+        'text-anchor': 'middle',
+        class: 'egd-vbrief-quad-axis-label',
+      }, fitSvgText(layout.yAxis.high, 16)));
+      svg.appendChild(createSvgEl(doc, 'text', {
+        x: layout.plotX - 6,
+        y: layout.plotY + layout.plotH - 4,
+        'text-anchor': 'end',
+        class: 'egd-vbrief-quad-axis-label',
+      }, fitSvgText(layout.yAxis.low, 8)));
+
+      // Plotted points
+      const ptsG = createSvgEl(doc, 'g', { class: 'egd-vbrief-quad-points' });
+      for (const pt of layout.points) {
+        const clickable = Boolean(pt.cardRef && typeof onSpotlight === 'function');
+        const g = createSvgEl(doc, 'g', {
+          class: 'egd-vbrief-quad-point',
+          'data-point-id': pt.id,
+          'data-tone': pt.tone || 'primary',
+          ...(pt.cardRef ? { 'data-has-card-ref': 'true' } : {}),
+          ...(clickable ? { 'data-clickable': 'true', tabindex: '0', role: 'button', 'aria-label': `${pt.label} 카드로 이동` } : {}),
+        });
+        const tip = `${pt.label} (${pt.x}, ${pt.y})${pt.detail ? ` - ${pt.detail}` : ''}`;
+        g.appendChild(createSvgEl(doc, 'title', {}, tip));
+        g.appendChild(createSvgEl(doc, 'circle', {
+          cx: pt.cx,
+          cy: pt.cy,
+          r: clickable ? 7 : 6,
+          class: 'egd-vbrief-quad-dot',
+        }));
+        g.appendChild(createSvgEl(doc, 'text', {
+          x: pt.labelX,
+          y: pt.labelY,
+          'text-anchor': pt.textAnchor,
+          class: 'egd-vbrief-quad-point-label',
+        }, fitSvgText(pt.label, 14)));
+        if (clickable) {
+          const trigger = () => onSpotlight(pt.cardRef);
+          g.addEventListener('click', trigger);
+          g.addEventListener('keydown', ev => {
+            if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault?.(); trigger(); }
+          });
+        }
+        ptsG.appendChild(g);
+      }
+      svg.appendChild(ptsG);
+      wrap.appendChild(svg);
+      contentHost.appendChild(wrap);
       break;
     }
   }
@@ -1508,7 +1714,20 @@ export function createVisualBriefView({
     hasJumped = true;
     updateJumpBackVisibility();
     if (typeof onSpotlight === 'function') {
-      onSpotlight(target, { brief: currentBrief, step });
+      const steps = Array.isArray(currentBrief?.steps) ? currentBrief.steps : [];
+      const hasStep = Boolean(step && steps.length > 0);
+      const callout = hasStep
+        ? (step.callout || step.caption || step.title || '')
+        : (target?.note || target?.label || '');
+      onSpotlight(target, {
+        brief: currentBrief,
+        step,
+        stepIndex: hasStep ? activeStepIndex : null,
+        totalSteps: steps.length,
+        callout,
+        nextStep: hasStep && activeStepIndex < steps.length - 1 ? () => applyActiveStep(activeStepIndex + 1) : null,
+        prevStep: hasStep && activeStepIndex > 0 ? () => applyActiveStep(activeStepIndex - 1) : null,
+      });
     }
   }
 
@@ -1531,11 +1750,16 @@ export function createVisualBriefView({
     for (const bNode of blockNodes) {
       const match = linked.size > 0 && linked.has(bNode.dataset?.briefBlockId);
       if (match) {
+        bNode._setBriefCollapsed?.(false);
         bNode.dataset.briefActive = 'true';
         if (!firstActive) firstActive = bNode;
       } else if (bNode.dataset && Object.hasOwn(bNode.dataset, 'briefActive')) {
         delete bNode.dataset.briefActive;
       }
+    }
+    const tocChips = root.querySelectorAll?.('.egd-vbrief-toc-chip') || [];
+    for (const chip of tocChips) {
+      chip.dataset.active = linked.has(chip.dataset?.targetBlockId) ? 'true' : 'false';
     }
     if (firstActive && typeof firstActive.scrollIntoView === 'function') {
       try { firstActive.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } catch {}
@@ -1846,6 +2070,42 @@ export function createVisualBriefView({
       root.appendChild(tour);
     }
 
+    // Auto Jump-to-Section TOC strip for dense briefs (>= 4 blocks)
+    if (Array.isArray(currentBrief.blocks) && currentBrief.blocks.length >= 4) {
+      const toc = createEl(doc, 'nav', {
+        className: 'egd-vbrief-toc',
+        attrs: { 'aria-label': '섹션 바로가기' },
+        data: { testid: 'vbrief-toc' },
+      });
+      for (const blk of currentBrief.blocks) {
+        const chipLabel = blk.title || blk.headline || TOC_BLOCK_LABELS[blk.type] || blk.type;
+        const chip = createEl(doc, 'button', {
+          className: 'egd-vbrief-toc-chip',
+          attrs: { type: 'button', title: chipLabel },
+          data: { testid: 'vbrief-toc-chip', targetBlockId: blk.id },
+          text: chipLabel.length > 22 ? `${chipLabel.slice(0, 21)}…` : chipLabel,
+        });
+        chip.addEventListener('click', () => {
+          for (const c of toc.querySelectorAll?.('.egd-vbrief-toc-chip') || []) {
+            c.dataset.active = c === chip ? 'true' : 'false';
+          }
+          const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+          for (const bNode of blockNodes) {
+            const match = bNode.dataset?.briefBlockId === blk.id;
+            if (match) {
+              bNode._setBriefCollapsed?.(false);
+              bNode.dataset.briefActive = 'true';
+              try { bNode.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); } catch {}
+            } else if (bNode.dataset && Object.hasOwn(bNode.dataset, 'briefActive')) {
+              delete bNode.dataset.briefActive;
+            }
+          }
+        });
+        toc.appendChild(chip);
+      }
+      root.appendChild(toc);
+    }
+
     // Blocks body
     const body = createEl(doc, 'div', { className: 'egd-vbrief-body' });
     const svgMarkerPrefix = `egdb-${renderSeq}`;
@@ -1860,7 +2120,7 @@ export function createVisualBriefView({
         return;
       }
       if (action.type === 'spotlight-card' && action.target && typeof onSpotlight === 'function') {
-        onSpotlight(action.target, { brief: currentBrief, step: null });
+        triggerSpotlight(action.target, null);
       } else if (action.type === 'ask-chat' && action.prompt && typeof onAskAboutBrief === 'function') {
         onAskAboutBrief(currentBrief, action.prompt);
       }
