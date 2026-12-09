@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT', 'WAVE6HC', 'WAVE7CRAFT', 'WAVE8AUTH', 'WAVE9MENTION', 'SIDEDOCKFOCUS', 'ONTOV2AGENCY', 'VISUALBRIEF'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -379,6 +379,22 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           </div>
         </aside>
         <div id="focus-bar" class="egd-focus-bar"><button type="button">집중 보기 종료 (Esc)</button></div>
+        <article id="vbrief-root" class="egd-vbrief" data-egd-brief-host="canvas">
+          <nav class="egd-vbrief-tour"><div class="egd-vbrief-tour-nav"><button id="vb-pill-active" class="egd-vbrief-tour-pill" data-active="true">1. 개요</button></div></nav>
+          <div class="egd-vbrief-body">
+            <section class="egd-vbrief-block" data-brief-block-type="metrics">
+              <div class="egd-vbrief-metrics-grid"><div class="egd-vbrief-metric" data-tone="primary"><span id="vb-metric-val" class="egd-vbrief-metric-value">99.8</span></div></div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="flow">
+              <div class="egd-vbrief-flow-wrap">
+                <svg class="egd-vbrief-flow-svg" viewBox="0 0 200 100"><g class="egd-vbrief-flow-node" data-tone="primary"><rect id="vb-flow-rect" class="egd-vbrief-flow-node-rect" x="10" y="10" width="120" height="50"></rect><text id="vb-flow-label" class="egd-vbrief-flow-node-label" x="70" y="38">Bridge</text></g></svg>
+              </div>
+            </section>
+            <section class="egd-vbrief-block" data-brief-block-type="code">
+              <div class="egd-vbrief-code-card"><pre class="egd-vbrief-code-pre"><div id="vb-diff-add" class="egd-vbrief-code-line" data-diff-line="add"><span class="egd-vbrief-code-ln">1</span><span class="egd-vbrief-code-text">+ok</span></div></pre></div>
+            </section>
+          </div>
+        </article>
         <div id="board-room-410" class="egd-canvas-card egd-chat-card egd-entity-active" style="width: 410px; box-sizing: border-box;">
           <div class="egd-chat-card-head"><div class="egd-chat-card-header"></div></div>
           <div class="egd-chat-card-body" style="width: 100%;">
@@ -716,6 +732,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoResolveColor: cs('#onto-resolve').color,
       ontoLogDrawerBg: cs('#onto-log-drawer').backgroundColor,
       ontoTopicBadgeNumeric: cs('#onto-topic-badge').fontVariantNumeric,
+      vbPillBg: cs('#vb-pill-active').backgroundColor,
+      vbPillColor: cs('#vb-pill-active').color,
+      vbMetricNumeric: cs('#vb-metric-val').fontVariantNumeric,
+      vbFlowFill: cs('#vb-flow-rect').fill,
+      vbFlowStroke: cs('#vb-flow-rect').stroke,
+      vbDiffAddBg: cs('#vb-diff-add').backgroundColor,
+      vbDiffAddColor: cs('#vb-diff-add').color,
     };
   })()`);
   assert.equal(hcDark.segActiveBorder, 'solid', 'HC active segment shows crisp solid border');
@@ -742,4 +765,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoResolveColor), parseGeckoRgb(hcDark.ontoResolveBg)) >= 4.5, 'HC dark Ontology conflict-resolve CTA contrast >= 4.5');
   assert.equal(hcDark.ontoLogDrawerBg, 'rgb(54, 57, 52)', `Dark Ontology log drawer has zero white leak (got ${hcDark.ontoLogDrawerBg})`);
   assert.match(hcDark.ontoTopicBadgeNumeric, /tabular-nums/, 'Ontology conflict topic badge uses tabular-nums');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbPillColor), parseGeckoRgb(hcDark.vbPillBg)) >= 4.5, 'HC dark Visual Brief active tour pill contrast >= 4.5');
+  assert.match(hcDark.vbMetricNumeric, /tabular-nums/, 'Visual Brief KPI value uses tabular-nums');
+  assert.equal(hcDark.vbFlowFill, 'rgb(54, 57, 52)', `XHTML-safe SVG flow node rect matches in Gecko HC dark (got ${hcDark.vbFlowFill})`);
+  assert.equal(hcDark.vbFlowStroke, 'rgb(237, 236, 231)', `XHTML-safe SVG flow node stroke uses primary ink in HC dark (got ${hcDark.vbFlowStroke})`);
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.vbDiffAddColor), parseGeckoRgb(hcDark.vbDiffAddBg)) >= 4.5, 'Dark Visual Brief diff-add line contrast >= 4.5');
 });
