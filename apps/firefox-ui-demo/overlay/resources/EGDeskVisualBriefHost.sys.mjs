@@ -497,6 +497,20 @@ export function createVisualBriefHost({
     return Boolean(getSideDock?.());
   };
 
+  const scheduleScrollCueSync = () => {
+    if (disposed || typeof view?.syncScrollCues !== 'function') return;
+    try { view.syncScrollCues(); } catch {}
+    if (typeof win?.requestAnimationFrame === 'function') {
+      try {
+        win.requestAnimationFrame(() => {
+          if (!disposed) {
+            try { view?.syncScrollCues?.(); } catch {}
+          }
+        });
+      } catch {}
+    }
+  };
+
   function handleSpotlight(target, meta = null) {
     if (disposed || !target || typeof target !== 'object') return false;
     clearCallout();
@@ -627,6 +641,7 @@ export function createVisualBriefHost({
         },
       });
       dock.setCollapsed?.(false);
+      if (ok) scheduleScrollCueSync();
       return ok;
     }
 
@@ -642,6 +657,7 @@ export function createVisualBriefHost({
       }
       try { canvasCard._deskWindowShell?.setTitle?.(brief?.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
       try { focusCard?.(canvasCard); } catch {}
+      scheduleScrollCueSync();
       return true;
     }
 
@@ -654,6 +670,7 @@ export function createVisualBriefHost({
           clearActivePresentation();
         },
       });
+      if (canvasCard) scheduleScrollCueSync();
       return Boolean(canvasCard);
     }
     return false;
@@ -762,6 +779,7 @@ export function createVisualBriefHost({
     if (hostMode === 'side-dock' && getSideDock?.()?.isPinned?.(VISUAL_BRIEF_TAB_ID)) {
       getSideDock()?.setCollapsed?.(false);
       getSideDock()?.selectTab?.(VISUAL_BRIEF_TAB_ID);
+      scheduleScrollCueSync();
       return true;
     }
     switchingHost = true;
@@ -1066,6 +1084,7 @@ export function createVisualBriefHost({
           if (view.element?.parentNode && typeof view.element.parentNode.scrollTop === 'number') {
             view.element.parentNode.scrollTop = prevParentScrollTop;
           }
+          scheduleScrollCueSync();
           if (hostMode === 'side-dock') {
             const label = res.brief.title
               ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${res.brief.title.slice(0, 18)}`
@@ -1171,6 +1190,7 @@ export function createVisualBriefHost({
       sideDockAllowed,
       activeBriefId: activeBrief?.id || null,
       hostMode,
+      surface: hostMode === 'side-dock' ? 'inspector' : 'deck',
       historyCount: history.length,
       hasSpotlightRing: Boolean(ringEl),
       hasCallout: Boolean(calloutEl && calloutEl.isConnected),

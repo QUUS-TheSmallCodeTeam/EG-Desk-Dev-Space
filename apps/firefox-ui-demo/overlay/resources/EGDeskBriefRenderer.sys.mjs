@@ -13,6 +13,51 @@ import { briefToMarkdown, validateVisualBrief } from './EGDeskBriefSchema.sys.mj
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const BRIEF_PRESENTER_CHANGE_EVENT = ['egdesk', 'brief', 'presenter', 'change'].join('-');
 
+const MIN_VALID_TIMESTAMP_MS = 946684800000; // 2000-01-01T00:00:00.000Z
+
+/**
+ * Pure helper computing scroll-edge cue states for `.egd-vbrief`.
+ * `scrollTop` is true when scrolled away from top (content hidden above);
+ * `scrollBottom` is true when more scrollable content exists below the fold.
+ */
+export function computeBriefScrollCues({
+  scrollTop = 0,
+  clientHeight = 0,
+  scrollHeight = 0,
+  threshold = 2,
+} = {}) {
+  const st = typeof scrollTop === 'number' && Number.isFinite(scrollTop) ? Math.max(0, scrollTop) : 0;
+  const ch = typeof clientHeight === 'number' && Number.isFinite(clientHeight) ? Math.max(0, clientHeight) : 0;
+  const sh = typeof scrollHeight === 'number' && Number.isFinite(scrollHeight) ? Math.max(0, scrollHeight) : 0;
+  const th = typeof threshold === 'number' && Number.isFinite(threshold) ? Math.max(0, threshold) : 2;
+  const maxScroll = Math.max(0, sh - ch);
+  const scrollable = ch > 0 && maxScroll > th;
+  return {
+    scrollable,
+    scrollTop: scrollable && st > th,
+    scrollBottom: scrollable && st < maxScroll - th,
+  };
+}
+
+/**
+ * Pure helper formatting a quiet compact timestamp (`HH:MM` today, `MM.DD HH:MM` otherwise).
+ * Returns empty string for synthetic or missing timestamps.
+ */
+export function formatBriefTimestamp(timestampMs, nowMs = Date.now()) {
+  if (!Number.isSafeInteger(timestampMs) || timestampMs < MIN_VALID_TIMESTAMP_MS) return '';
+  const dt = new Date(timestampMs);
+  if (Number.isNaN(dt.getTime())) return '';
+  const pad2 = n => String(n).padStart(2, '0');
+  const hhmm = `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+  const now = new Date(Number.isSafeInteger(nowMs) ? nowMs : Date.now());
+  const sameDay = !Number.isNaN(now.getTime())
+    && dt.getFullYear() === now.getFullYear()
+    && dt.getMonth() === now.getMonth()
+    && dt.getDate() === now.getDate();
+  if (sameDay) return hhmm;
+  return `${pad2(dt.getMonth() + 1)}.${pad2(dt.getDate())} ${hhmm}`;
+}
+
 const AGENT_LABELS = Object.freeze({
   antigravity: 'Antigravity',
   'claude-code': 'Claude Code',
@@ -1951,6 +1996,7 @@ export function createVisualBriefView({
   let hasJumped = false;
   let renderSeq = 0;
   let cleanupMoreMenuListeners = null;
+  let resizeObserver = null;
   let canvasTourStops = [];
   let canvasTourActive = false;
   let canvasTourIndex = 0;
@@ -2091,8 +2137,53 @@ export function createVisualBriefView({
     data: {
       testid: 'egd-visual-brief',
       egdBriefHost: currentHostMode,
+      briefSurface: currentHostMode === 'side-dock' ? 'inspector' : 'deck',
+      scrollable: 'false',
+      scrollTop: 'false',
+      scrollBottom: 'false',
     },
   });
+
+  function syncScrollCues() {
+    const cues = computeBriefScrollCues({
+      scrollTop: typeof root.scrollTop === 'number' ? root.scrollTop : 0,
+      clientHeight: typeof root.clientHeight === 'number' ? root.clientHeight : 0,
+      scrollHeight: typeof root.scrollHeight === 'number' ? root.scrollHeight : 0,
+    });
+    const nextScrollable = cues.scrollable ? 'true' : 'false';
+    const nextTop = cues.scrollTop ? 'true' : 'false';
+    const nextBottom = cues.scrollBottom ? 'true' : 'false';
+    if (root.dataset.scrollable !== nextScrollable) root.dataset.scrollable = nextScrollable;
+    if (root.dataset.scrollTop !== nextTop) root.dataset.scrollTop = nextTop;
+    if (root.dataset.scrollBottom !== nextBottom) root.dataset.scrollBottom = nextBottom;
+    return cues;
+  }
+
+  function disconnectResizeObserver() {
+    if (!resizeObserver) return;
+    try { resizeObserver.disconnect?.(); } catch {}
+    resizeObserver = null;
+  }
+
+  function observeScrollTargets(bodyEl = null) {
+    disconnectResizeObserver();
+    const ResizeObsCtor = win?.ResizeObserver || globalThis.ResizeObserver;
+    if (typeof ResizeObsCtor !== 'function') return;
+    try {
+      resizeObserver = new ResizeObsCtor(() => {
+        syncScrollCues();
+      });
+      resizeObserver.observe?.(root);
+      if (bodyEl) resizeObserver.observe?.(bodyEl);
+    } catch {
+      resizeObserver = null;
+    }
+  }
+
+  const onRootScroll = () => {
+    syncScrollCues();
+  };
+  root.addEventListener?.('scroll', onRootScroll, { passive: true });
 
   // Presenter keyboard tour navigation on root (IME-safe, never hijacks editable controls or tablist).
   root.addEventListener('keydown', ev => {
@@ -2231,6 +2322,11 @@ export function createVisualBriefView({
     }
     const counter = root.querySelector?.('[data-testid="vbrief-step-counter"]');
     if (counter) counter.textContent = `${bounded + 1} / ${steps.length}`;
+    const stepTitle = root.querySelector?.('[data-testid="vbrief-step-title"]');
+    if (stepTitle) {
+      stepTitle.textContent = step.title || '';
+      stepTitle.setAttribute('title', step.caption || step.title || '');
+    }
     const caption = root.querySelector?.('[data-testid="vbrief-step-caption"]');
     if (caption) caption.textContent = step.caption || step.title;
     const prevBtn = root.querySelector?.('[data-testid="vbrief-step-prev"]');
@@ -2248,16 +2344,21 @@ export function createVisualBriefView({
     renderSeq++;
     cleanupMoreMenuListeners?.();
     cleanupMoreMenuListeners = null;
+    disconnectResizeObserver();
     root.replaceChildren();
+    const isInspector = currentHostMode === 'side-dock';
+    root.dataset.egdBriefHost = currentHostMode;
+    root.dataset.briefSurface = isInspector ? 'inspector' : 'deck';
     if (!currentBrief) {
       root.appendChild(createEl(doc, 'div', {
         className: 'egd-vbrief-empty',
         text: '표시할 Visual Brief가 없습니다.',
       }));
+      observeScrollTargets(null);
+      syncScrollCues();
       return;
     }
 
-    root.dataset.egdBriefHost = currentHostMode;
     root.dataset.egdBriefLayout = currentBrief.layout || 'story';
     root.dataset.egdBriefAccent = currentBrief.accent || 'primary';
     root.dataset.briefId = currentBrief.id;
@@ -2273,6 +2374,19 @@ export function createVisualBriefView({
       text: sourceLabel,
     });
 
+    const rawTimestamp = Number.isSafeInteger(currentBrief.updatedAt) && currentBrief.updatedAt >= MIN_VALID_TIMESTAMP_MS
+      ? currentBrief.updatedAt
+      : currentBrief.createdAt;
+    const formattedTime = formatBriefTimestamp(rawTimestamp);
+    const timestampEl = formattedTime
+      ? createEl(doc, 'time', {
+          className: 'egd-vbrief-timestamp',
+          attrs: { datetime: new Date(rawTimestamp).toISOString() },
+          data: { testid: 'vbrief-timestamp' },
+          text: formattedTime,
+        })
+      : null;
+
     const isUpdated = Number.isSafeInteger(currentBrief.updatedAt) && Number.isSafeInteger(currentBrief.createdAt)
       && currentBrief.updatedAt > currentBrief.createdAt;
     const updatedBadge = isUpdated
@@ -2283,15 +2397,24 @@ export function createVisualBriefView({
         })
       : null;
 
+    const metaRow = createEl(doc, 'div', { className: 'egd-vbrief-meta-row' }, [
+      sourceBadge,
+      timestampEl,
+      updatedBadge,
+    ]);
+
     const titleGroup = createEl(doc, 'div', { className: 'egd-vbrief-title-group' }, [
-      createEl(doc, 'div', { className: 'egd-vbrief-meta-row' }, [sourceBadge, updatedBadge]),
+      isInspector ? null : metaRow,
       createEl(doc, 'h1', { className: 'egd-vbrief-title', text: currentBrief.title }),
       currentBrief.subtitle
         ? createEl(doc, 'p', { className: 'egd-vbrief-subtitle', text: currentBrief.subtitle })
         : null,
     ]);
 
-    const actions = createEl(doc, 'div', { className: 'egd-vbrief-actions' });
+    const actions = createEl(doc, 'div', {
+      className: 'egd-vbrief-actions',
+      data: { compact: isInspector ? 'true' : 'false' },
+    });
 
     // Jump-Back button (hidden until user spotlights a canvas card)
     if (typeof onJumpBack === 'function') {
@@ -2325,8 +2448,10 @@ export function createVisualBriefView({
       actions.appendChild(presentBtn);
     }
 
-    // Primary calm header action 2: Pin to Side-Dock / Unpin to Canvas
-    if (currentHostMode === 'canvas' && typeof onPinToSideDock === 'function') {
+    // Primary calm header action 2: Pin to Side-Dock when on Canvas
+    // (In Side-Dock inspector mode, '캔버스로' lives cleanly inside the ⋯ overflow menu
+    // so the header stays strictly single-row without wrapping pill clutter.)
+    if (!isInspector && typeof onPinToSideDock === 'function') {
       const pinBtn = createEl(doc, 'button', {
         className: 'egd-vbrief-btn',
         attrs: { type: 'button', title: '뷰포트 사이드 패널에 고정' },
@@ -2335,18 +2460,9 @@ export function createVisualBriefView({
       });
       pinBtn.addEventListener('click', () => onPinToSideDock(currentBrief));
       actions.appendChild(pinBtn);
-    } else if (currentHostMode === 'side-dock' && typeof onUnpinToCanvas === 'function') {
-      const unpinBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn',
-        attrs: { type: 'button', title: '캔버스 카드로 보내기' },
-        data: { testid: 'vbrief-unpin-canvas' },
-        text: '캔버스로',
-      });
-      unpinBtn.addEventListener('click', () => onUnpinToCanvas(currentBrief));
-      actions.appendChild(unpinBtn);
     }
 
-    // Overflow menu (`⋯`) holding secondary editorial utilities (Ask Chat, Save Memo, Copy MD, Layout, History)
+    // Overflow menu (`⋯`) holding secondary editorial utilities (Unpin to Canvas in Side-Dock, Ask Chat, Save Memo, Copy MD, Layout, History)
     const moreWrap = createEl(doc, 'div', { className: 'egd-vbrief-more-wrap' });
     const moreBtn = createEl(doc, 'button', {
       className: 'egd-vbrief-btn egd-vbrief-btn-more',
@@ -2396,6 +2512,21 @@ export function createVisualBriefView({
         doc.removeEventListener('pointerdown', onDocPointerDown);
         doc.removeEventListener('keydown', onDocKeyDown, true);
       };
+    }
+
+    // Secondary item 0 (Side-Dock inspector mode): Move brief to Canvas card
+    if (isInspector && typeof onUnpinToCanvas === 'function') {
+      const unpinBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-more-item egd-vbrief-btn-unpin-canvas',
+        attrs: { type: 'button', role: 'menuitem', title: '캔버스 카드로 보내기' },
+        data: { testid: 'vbrief-unpin-canvas' },
+        text: '캔버스로',
+      });
+      unpinBtn.addEventListener('click', () => {
+        setMoreOpen(false);
+        onUnpinToCanvas(currentBrief);
+      });
+      moreMenu.appendChild(unpinBtn);
     }
 
     // Secondary item 1: Ask Chat about Brief (when wired)
@@ -2592,7 +2723,21 @@ export function createVisualBriefView({
       data: { testid: 'vbrief-sr-live' },
     });
     root.appendChild(srLiveEl);
-    root.appendChild(createEl(doc, 'header', { className: 'egd-vbrief-header' }, [titleGroup, actions]));
+    if (isInspector) {
+      const headerBar = createEl(doc, 'div', {
+        className: 'egd-vbrief-header-bar',
+        data: { testid: 'vbrief-header-bar' },
+      }, [metaRow, actions]);
+      root.appendChild(createEl(doc, 'header', {
+        className: 'egd-vbrief-header',
+        data: { briefHeader: 'inspector' },
+      }, [headerBar, titleGroup]));
+    } else {
+      root.appendChild(createEl(doc, 'header', {
+        className: 'egd-vbrief-header',
+        data: { briefHeader: 'deck' },
+      }, [titleGroup, actions]));
+    }
 
     if (Array.isArray(currentBrief.tags) && currentBrief.tags.length) {
       const tagsRow = createEl(doc, 'div', { className: 'egd-vbrief-tags' });
@@ -2607,61 +2752,95 @@ export function createVisualBriefView({
     }
 
     // Optional interactive guided step tour bar
+    // Side-Dock inspector mode renders a sleek single-line 32px stepper (`◀  1 / N · Step Title  ▶`)
+    // without wrapping horizontal pill overflow or floating card shadow.
     if (Array.isArray(currentBrief.steps) && currentBrief.steps.length > 0) {
+      const firstStep = currentBrief.steps[0];
       const tour = createEl(doc, 'nav', {
         className: 'egd-vbrief-tour',
         attrs: { 'aria-label': '브리프 단계 이동' },
-        data: { testid: 'vbrief-tour' },
+        data: { testid: 'vbrief-tour', compact: isInspector ? 'true' : 'false' },
       });
       const prevBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn',
-        attrs: { type: 'button', 'aria-label': '이전 단계' },
+        className: isInspector ? 'egd-vbrief-btn egd-vbrief-tour-step-btn' : 'egd-vbrief-btn',
+        attrs: { type: 'button', 'aria-label': '이전 단계', title: '이전 단계 (←)' },
         data: { testid: 'vbrief-step-prev' },
-        text: '←',
+        text: isInspector ? '◀' : '←',
       });
       const nextBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-btn',
-        attrs: { type: 'button', 'aria-label': '다음 단계' },
+        className: isInspector ? 'egd-vbrief-btn egd-vbrief-tour-step-btn' : 'egd-vbrief-btn',
+        attrs: { type: 'button', 'aria-label': '다음 단계', title: '다음 단계 (→)' },
         data: { testid: 'vbrief-step-next' },
-        text: '→',
+        text: isInspector ? '▶' : '→',
       });
       prevBtn.addEventListener('click', () => applyActiveStep(activeStepIndex - 1));
       nextBtn.addEventListener('click', () => applyActiveStep(activeStepIndex + 1));
 
-      const pillsWrap = createEl(doc, 'div', { className: 'egd-vbrief-tour-pills' });
-      for (let i = 0; i < currentBrief.steps.length; i++) {
-        const s = currentBrief.steps[i];
-        const pill = createEl(doc, 'button', {
-          className: 'egd-vbrief-tour-pill',
-          attrs: { type: 'button', title: s.title },
-          data: { stepIndex: String(i), active: i === 0 ? 'true' : 'false' },
-          text: `${i + 1}. ${s.title}`,
-        });
-        pill.addEventListener('click', () => applyActiveStep(i));
-        pillsWrap.appendChild(pill);
-      }
-
-      const navRow = createEl(doc, 'div', { className: 'egd-vbrief-tour-nav' }, [
-        prevBtn,
-        createEl(doc, 'span', {
-          className: 'egd-vbrief-tour-counter',
-          data: { testid: 'vbrief-step-counter' },
-          text: `1 / ${currentBrief.steps.length}`,
-        }),
-        nextBtn,
-        createEl(doc, 'span', {
-          className: 'egd-vbrief-tour-hint',
-          data: { testid: 'vbrief-tour-hint' },
-          text: '←/→ 단계 이동',
-        }),
-        pillsWrap,
-      ]);
-      tour.appendChild(navRow);
-      tour.appendChild(createEl(doc, 'div', {
+      const counterEl = createEl(doc, 'span', {
+        className: 'egd-vbrief-tour-counter',
+        data: { testid: 'vbrief-step-counter' },
+        text: `1 / ${currentBrief.steps.length}`,
+      });
+      const hintEl = createEl(doc, 'span', {
+        className: 'egd-vbrief-tour-hint',
+        data: { testid: 'vbrief-tour-hint' },
+        text: '←/→ 단계 이동',
+      });
+      const captionEl = createEl(doc, 'div', {
         className: 'egd-vbrief-tour-caption',
         data: { testid: 'vbrief-step-caption' },
-        text: currentBrief.steps[0].caption || currentBrief.steps[0].title,
-      }));
+        text: firstStep.caption || firstStep.title,
+      });
+
+      if (isInspector) {
+        const stepTitleEl = createEl(doc, 'span', {
+          className: 'egd-vbrief-tour-current-title',
+          attrs: { title: firstStep.caption || firstStep.title || '' },
+          data: { testid: 'vbrief-step-title' },
+          text: firstStep.title || '',
+        });
+        const summaryEl = createEl(doc, 'div', {
+          className: 'egd-vbrief-tour-summary',
+          data: { testid: 'vbrief-step-summary' },
+        }, [
+          counterEl,
+          createEl(doc, 'span', { className: 'egd-vbrief-tour-sep', attrs: { 'aria-hidden': 'true' }, text: '·' }),
+          stepTitleEl,
+        ]);
+        const navRow = createEl(doc, 'div', { className: 'egd-vbrief-tour-nav' }, [
+          prevBtn,
+          summaryEl,
+          nextBtn,
+        ]);
+        hintEl.hidden = true;
+        captionEl.hidden = true;
+        tour.appendChild(navRow);
+        tour.appendChild(hintEl);
+        tour.appendChild(captionEl);
+      } else {
+        const pillsWrap = createEl(doc, 'div', { className: 'egd-vbrief-tour-pills' });
+        for (let i = 0; i < currentBrief.steps.length; i++) {
+          const s = currentBrief.steps[i];
+          const pill = createEl(doc, 'button', {
+            className: 'egd-vbrief-tour-pill',
+            attrs: { type: 'button', title: s.title },
+            data: { stepIndex: String(i), active: i === 0 ? 'true' : 'false' },
+            text: `${i + 1}. ${s.title}`,
+          });
+          pill.addEventListener('click', () => applyActiveStep(i));
+          pillsWrap.appendChild(pill);
+        }
+
+        const navRow = createEl(doc, 'div', { className: 'egd-vbrief-tour-nav' }, [
+          prevBtn,
+          counterEl,
+          nextBtn,
+          hintEl,
+          pillsWrap,
+        ]);
+        tour.appendChild(navRow);
+        tour.appendChild(captionEl);
+      }
       root.appendChild(tour);
     }
 
@@ -2753,6 +2932,7 @@ export function createVisualBriefView({
           chipsWrap.hidden = !nextOpen;
           tocToggle.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
           tocToggle.textContent = `목차 · ${currentBrief.blocks.length}개 섹션 ${nextOpen ? '▴' : '▾'}`;
+          syncScrollCues();
         });
         toc.appendChild(tocToggle);
       }
@@ -2933,6 +3113,8 @@ export function createVisualBriefView({
     if (Array.isArray(currentBrief.steps) && currentBrief.steps.length > 0) {
       applyActiveStep(activeStepIndex, { fireSpotlight: false });
     }
+    observeScrollTargets(body);
+    syncScrollCues();
   }
 
   function updateBrief(nextRawBrief, { history: nextHistory = null } = {}) {
@@ -2965,6 +3147,7 @@ export function createVisualBriefView({
     if (sameBrief && typeof root.scrollTop === 'number') {
       try { root.scrollTop = prevScrollTop; } catch {}
     }
+    syncScrollCues();
     return { ok: true, brief: currentBrief };
   }
 
@@ -2995,11 +3178,14 @@ export function createVisualBriefView({
     isPresenterMode: () => presenterActive,
     setHostMode,
     updateBrief,
+    syncScrollCues,
     destroy: () => {
       endCanvasTour({ silent: false });
       setPresenterMode(false, { silent: true });
       cleanupMoreMenuListeners?.();
       cleanupMoreMenuListeners = null;
+      disconnectResizeObserver();
+      root.removeEventListener?.('scroll', onRootScroll);
       root.replaceChildren();
     },
   };

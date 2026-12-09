@@ -7,10 +7,12 @@ import {
   buildBriefAskChatPrompt,
   buildBriefExportFilename,
   collectBriefCanvasTourStops,
+  computeBriefScrollCues,
   computeFlowLayout,
   computeQuadrantLayout,
   computeSequenceLayout,
   createVisualBriefView,
+  formatBriefTimestamp,
   resolveBriefTargetCard,
 } from '../overlay/resources/EGDeskBriefRenderer.sys.mjs'
 import { getVisualBriefTemplate } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
@@ -55,9 +57,21 @@ function createStrictFakeDocument() {
     getAttribute(k) { return this.attrs.has(String(k)) ? this.attrs.get(String(k)) : null }
     appendChild(child) { this.children.push(child); return child }
     replaceChildren(...nodes) { this.children = [...nodes]; this._textContent = '' }
-    addEventListener(type, fn) {
+    addEventListener(type, fn, opts) {
       if (!this.listeners.has(type)) this.listeners.set(type, [])
       this.listeners.get(type).push(fn)
+      if (!this.listenerOpts) this.listenerOpts = new Map()
+      if (!this.listenerOpts.has(type)) this.listenerOpts.set(type, [])
+      this.listenerOpts.get(type).push(opts)
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type)
+      if (!list) return
+      const idx = list.indexOf(fn)
+      if (idx >= 0) {
+        list.splice(idx, 1)
+        this.listenerOpts?.get(type)?.splice(idx, 1)
+      }
     }
     contains(target) {
       if (target === this) return true
@@ -1472,4 +1486,161 @@ test('Phase 19: Self-contained standalone HTML export covers all 15 blocks, XSS-
   tocClear.dispatch('click')
   assert.equal(tocFilter.value, '')
   assert.equal(filterView.element.querySelectorAll('[data-testid="vbrief-toc-chip"]').filter(c => !c.hidden).length, allBlocksBrief.blocks.length)
+})
+
+test('Wave 2-B Native Inspector Side-Dock: single-row header, compact 1-line stepper, timestamp, and passive scroll + ResizeObserver cues', () => {
+  // 1. Pure helpers: computeBriefScrollCues & formatBriefTimestamp
+  assert.deepEqual(computeBriefScrollCues({ scrollTop: 0, clientHeight: 500, scrollHeight: 480 }), {
+    scrollable: false,
+    scrollTop: false,
+    scrollBottom: false,
+  })
+  assert.deepEqual(computeBriefScrollCues({ scrollTop: 0, clientHeight: 500, scrollHeight: 1200 }), {
+    scrollable: true,
+    scrollTop: false,
+    scrollBottom: true,
+  })
+  assert.deepEqual(computeBriefScrollCues({ scrollTop: 300, clientHeight: 500, scrollHeight: 1200 }), {
+    scrollable: true,
+    scrollTop: true,
+    scrollBottom: true,
+  })
+  assert.deepEqual(computeBriefScrollCues({ scrollTop: 700, clientHeight: 500, scrollHeight: 1200 }), {
+    scrollable: true,
+    scrollTop: true,
+    scrollBottom: false,
+  })
+
+  assert.equal(formatBriefTimestamp(0), '')
+  assert.equal(formatBriefTimestamp(2000), '')
+  const fixedNow = new Date(2026, 11, 10, 14, 30, 0).getTime()
+  const sameDayTs = new Date(2026, 11, 10, 3, 45, 0).getTime()
+  const prevDayTs = new Date(2026, 11, 9, 23, 15, 0).getTime()
+  assert.equal(formatBriefTimestamp(sameDayTs, fixedNow), '03:45')
+  assert.equal(formatBriefTimestamp(prevDayTs, fixedNow), '12.09 23:15')
+
+  // 2. Native Side-Dock Inspector DOM + ResizeObserver + passive scroll cue wiring
+  const doc = createStrictFakeDocument()
+  const observedTargets = []
+  let disconnectCount = 0
+  let activeObserverCb = null
+  class FakeResizeObserver {
+    constructor(cb) {
+      this.cb = cb
+      activeObserverCb = cb
+    }
+    observe(target) { observedTargets.push(target) }
+    disconnect() { disconnectCount++ }
+  }
+
+  let unpinned = null
+  const view = createVisualBriefView({
+    document: doc,
+    window: { ResizeObserver: FakeResizeObserver },
+    hostMode: 'side-dock',
+    onPresentFocus: () => {},
+    onPinToSideDock: () => {},
+    onUnpinToCanvas: b => { unpinned = b },
+    onDismiss: () => {},
+    brief: {
+      id: 'brief-native-inspector-1',
+      title: 'Native Inspector Side-Dock Brief',
+      subtitle: 'Calm hairline editorial surface',
+      createdAt: sameDayTs,
+      updatedAt: sameDayTs,
+      source: { agent: 'antigravity', label: 'Antigravity' },
+      blocks: [
+        { id: 'h1', type: 'hero', headline: 'Inspector Overview' },
+        { id: 'm1', type: 'metrics', title: 'Metrics', items: [{ label: 'Latency', value: '18', unit: 'ms' }] },
+      ],
+      steps: [
+        { id: 's1', title: 'Overview', caption: 'Inspect top summary', blockIds: ['h1'] },
+        { id: 's2', title: 'Metrics', caption: 'Inspect latency numbers', blockIds: ['m1'] },
+        { id: 's3', title: 'Wrap Up', caption: 'Final check', blockIds: ['m1'] },
+      ],
+    },
+  })
+
+  // Root surface contract for Wave 2-C CSS
+  assert.equal(view.element.dataset.egdBriefHost, 'side-dock')
+  assert.equal(view.element.dataset.briefSurface, 'inspector')
+
+  // Single-row eyebrow + utility cluster header; '캔버스로' moved inside ⋯ menu
+  const header = view.element.querySelector('.egd-vbrief-header')
+  assert.equal(header.dataset.briefHeader, 'inspector')
+  const headerBar = view.element.querySelector('[data-testid="vbrief-header-bar"]')
+  assert.ok(headerBar, 'inspector header renders single-row eyebrow+utility bar')
+  const tsEl = headerBar.querySelector('[data-testid="vbrief-timestamp"]')
+  assert.ok(tsEl && tsEl.tagName === 'time')
+  assert.ok(tsEl.getAttribute('datetime'))
+
+  const actions = headerBar.querySelector('.egd-vbrief-actions')
+  assert.equal(actions.dataset.compact, 'true')
+  const moreMenu = actions.querySelector('[data-testid="vbrief-more-menu"]')
+  const unpinInMenu = moreMenu.querySelector('[data-testid="vbrief-unpin-canvas"]')
+  assert.ok(unpinInMenu, 'Side-Dock moves 캔버스로 cleanly inside overflow menu')
+  assert.equal(unpinInMenu.getAttribute('role'), 'menuitem')
+  unpinInMenu.dispatch('click')
+  assert.equal(unpinned?.id, 'brief-native-inspector-1')
+
+  // Compact 1-line stepper bar (◀  1 / N · Step Title  ▶) with zero wrapping pills
+  const tour = view.element.querySelector('[data-testid="vbrief-tour"]')
+  assert.equal(tour.dataset.compact, 'true')
+  assert.equal(tour.querySelectorAll('.egd-vbrief-tour-pill').length, 0)
+  assert.equal(tour.querySelector('[data-testid="vbrief-step-prev"]').textContent, '◀')
+  assert.equal(tour.querySelector('[data-testid="vbrief-step-next"]').textContent, '▶')
+  assert.equal(tour.querySelector('[data-testid="vbrief-step-counter"]').textContent, '1 / 3')
+  assert.equal(tour.querySelector('[data-testid="vbrief-step-title"]').textContent, 'Overview')
+  assert.equal(tour.querySelector('[data-testid="vbrief-tour-hint"]').hidden, true)
+  assert.equal(tour.querySelector('[data-testid="vbrief-step-caption"]').hidden, true)
+
+  tour.querySelector('[data-testid="vbrief-step-next"]').dispatch('click')
+  assert.equal(tour.querySelector('[data-testid="vbrief-step-counter"]').textContent, '2 / 3')
+  assert.equal(tour.querySelector('[data-testid="vbrief-step-title"]').textContent, 'Metrics')
+
+  // Passive scroll listener & ResizeObserver scroll-edge cues
+  const scrollOpts = view.element.listenerOpts?.get('scroll') || []
+  assert.equal(scrollOpts.length, 1)
+  assert.deepEqual(scrollOpts[0], { passive: true })
+  assert.ok(observedTargets.includes(view.element))
+  assert.ok(observedTargets.includes(view.element.querySelector('.egd-vbrief-body')))
+
+  view.element.clientHeight = 400
+  view.element.scrollHeight = 1200
+  view.element.scrollTop = 0
+  activeObserverCb()
+  assert.equal(view.element.dataset.scrollable, 'true')
+  assert.equal(view.element.dataset.scrollTop, 'false')
+  assert.equal(view.element.dataset.scrollBottom, 'true')
+
+  view.element.scrollTop = 260
+  view.element.dispatch('scroll')
+  assert.equal(view.element.dataset.scrollTop, 'true')
+  assert.equal(view.element.dataset.scrollBottom, 'true')
+
+  view.element.scrollTop = 800
+  view.element.dispatch('scroll')
+  assert.equal(view.element.dataset.scrollTop, 'true')
+  assert.equal(view.element.dataset.scrollBottom, 'false')
+
+  view.element.scrollHeight = 360
+  activeObserverCb()
+  assert.equal(view.element.dataset.scrollable, 'false')
+  assert.equal(view.element.dataset.scrollTop, 'false')
+  assert.equal(view.element.dataset.scrollBottom, 'false')
+
+  // Switching to Canvas restores deck surface & horizontal step pills
+  view.setHostMode('canvas')
+  assert.equal(view.element.dataset.briefSurface, 'deck')
+  assert.equal(view.element.querySelector('.egd-vbrief-header').dataset.briefHeader, 'deck')
+  assert.equal(view.element.querySelector('[data-testid="vbrief-header-bar"]'), null)
+  assert.ok(view.element.querySelector('[data-testid="vbrief-pin-side-dock"]'))
+  assert.equal(view.element.querySelector('[data-testid="vbrief-tour"]').dataset.compact, 'false')
+  assert.equal(view.element.querySelectorAll('.egd-vbrief-tour-pill').length, 3)
+
+  // Destroy disconnects ResizeObserver and removes passive scroll listener cleanly
+  const disconnectsBefore = disconnectCount
+  view.destroy()
+  assert.equal(disconnectCount, disconnectsBefore + 1)
+  assert.equal((view.element.listeners.get('scroll') || []).length, 0)
 })

@@ -1282,3 +1282,76 @@ test('VisualBriefHost Phase 19: Chat assistant turn presentLocal({ markdown, tit
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost Wave 2-B: Side-Dock mounts inspector surface, syncs scroll cues on mount/update, and switches to deck on Canvas', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const rafQueue = [];
+  win.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    spawnCanvasBriefCard: (brief, viewEl, { cardId, onClose }) => {
+      const card = el('div', { id: cardId, class: 'egd-canvas-card egd-visual-brief-card' });
+      const content = el('div', { class: 'egd-visual-brief-card-body' });
+      content.appendChild(viewEl);
+      card.appendChild(content);
+      card._deskWindowShell = { slots: { content }, setTitle: () => {} };
+      card._cleanup = onClose;
+      canvasLayer.appendChild(card);
+      return card;
+    },
+    closeCanvasCard: (card) => { card._cleanup?.(); card.remove(); },
+    ringDurationMs: 0,
+  });
+
+  host.present(sampleBrief({ id: 'brief-w2b-host', displayMode: 'side-dock' }));
+  assert.equal(host.getHostMode(), 'side-dock');
+  assert.equal(host.getState().surface, 'inspector');
+
+  const root = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+  assert.ok(root);
+  assert.equal(root.dataset.briefSurface, 'inspector');
+  assert.equal(rafQueue.length, 1, 'schedules post-mount rAF scroll cue sync');
+
+  // Simulate laid-out scrollable Side-Dock container before rAF runs
+  root.clientHeight = 420;
+  root.scrollHeight = 1100;
+  root.scrollTop = 0;
+  rafQueue.shift()();
+  assert.equal(root.dataset.scrollable, 'true');
+  assert.equal(root.dataset.scrollTop, 'false');
+  assert.equal(root.dataset.scrollBottom, 'true');
+
+  // In-place brief.updated preserves scrollTop and refreshes scroll cues immediately
+  root.scrollTop = 220;
+  host.handleBridgeEvent({
+    type: 'brief.updated',
+    id: 'brief-w2b-host',
+    brief: sampleBrief({ id: 'brief-w2b-host', title: '업데이트된 브리프' }),
+    seq: 20,
+  });
+  assert.equal(root.scrollTop, 220);
+  assert.equal(root.dataset.scrollTop, 'true');
+  assert.equal(root.dataset.scrollBottom, 'true');
+
+  // Unpin via overflow menu item switches surface cleanly to deck
+  const unpinBtn = root.querySelector('[data-testid="vbrief-unpin-canvas"]');
+  assert.ok(unpinBtn);
+  unpinBtn.click();
+  assert.equal(host.getHostMode(), 'canvas');
+  assert.equal(host.getState().surface, 'deck');
+  assert.equal(root.dataset.briefSurface, 'deck');
+
+  host.dispose();
+  dock.dispose();
+});
