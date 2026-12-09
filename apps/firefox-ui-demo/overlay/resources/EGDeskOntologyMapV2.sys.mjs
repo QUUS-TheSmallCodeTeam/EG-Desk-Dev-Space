@@ -18,6 +18,7 @@ export const ONTOLOGY_SHARED_COPY = Object.freeze({
     place_sync: '장소 정리',
     conflict_resolve: '충돌 해결',
     lint_repair: '구조 정리',
+    person_record: '직접 기록',
   }),
   reverted: '되돌림',
   revert: '되돌리기',
@@ -1127,6 +1128,92 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   const kindRank = { snapshot: 0, world: 1, concept: 2 };
   subjects.sort((a, b) => (kindRank[a.kind] ?? 3) - (kindRank[b.kind] ?? 3) || a.label.localeCompare(b.label, 'ko'));
 
+  // 10b. Compute cross-subject relationships (direct edges, referenceEdges, shared concept occurrences)
+  const subjectInfoById = new Map(subjects.map((s) => [s.id, s]));
+  const nodeOwners = new Map();
+  const addNodeOwner = (nid, sid) => {
+    if (!nid || !sid || !subjectInfoById.has(sid)) return;
+    let set = nodeOwners.get(nid);
+    if (!set) { set = new Set(); nodeOwners.set(nid, set); }
+    set.add(sid);
+  };
+  const refOwner = new Map();
+  for (const s of subjects) {
+    addNodeOwner(s.id, s.id);
+    for (const f of s.facts || []) addNodeOwner(f.id, s.id);
+    for (const th of s.thoughts || []) addNodeOwner(th.id, s.id);
+    for (const p of [...(s.parts?.physical || []), ...(s.parts?.virtual || [])]) {
+      addNodeOwner(p.id, s.id);
+      if (p.conceptId) addNodeOwner(p.conceptId, s.id);
+    }
+    for (const sn of s.snapshots || []) {
+      addNodeOwner(sn.id, s.id);
+      for (const p of sn.parts?.all || []) {
+        if (p.refId) refOwner.set(p.refId, s.id);
+        if (p.conceptId) addNodeOwner(p.conceptId, s.id);
+      }
+    }
+  }
+  const relPairCounts = new Map(); // sidA -> Map<sidB, { count, sharedLabel }>
+  const bumpPair = (sidA, sidB, sharedLabel = '') => {
+    if (!sidA || !sidB || sidA === sidB) return;
+    if (!subjectInfoById.has(sidA) || !subjectInfoById.has(sidB)) return;
+    for (const [a, b] of [[sidA, sidB], [sidB, sidA]]) {
+      let inner = relPairCounts.get(a);
+      if (!inner) { inner = new Map(); relPairCounts.set(a, inner); }
+      const prev = inner.get(b) || { count: 0, sharedLabel: '' };
+      prev.count += 1;
+      if (!prev.sharedLabel && sharedLabel) prev.sharedLabel = sharedLabel;
+      inner.set(b, prev);
+    }
+  };
+  const IGNORED_REL_LINK = new Set(['discussed_at', 'contradicts', 'supersedes']);
+  for (const edge of edges) {
+    if (!edge || IGNORED_REL_LINK.has(edge.relation)) continue;
+    const srcOwners = nodeOwners.get(edge.source);
+    const tgtOwners = nodeOwners.get(edge.target);
+    if (!srcOwners || !tgtOwners) continue;
+    for (const a of srcOwners) {
+      for (const b of tgtOwners) {
+        if (a !== b) bumpPair(a, b);
+      }
+    }
+  }
+  for (const edge of Array.isArray(safeGraph?.referenceEdges) ? safeGraph.referenceEdges : []) {
+    if (!edge) continue;
+    const a = refOwner.get(edge.sourceRef);
+    const b = refOwner.get(edge.targetRef);
+    if (a && b && a !== b) bumpPair(a, b);
+  }
+  for (const [nid, owners] of nodeOwners) {
+    if (owners.size < 2) continue;
+    const ownerList = [...owners];
+    const sharedNode = nodesById.get(nid);
+    const sharedLabel = sharedNode?.label ? sanitizeHumanLabel(sharedNode.label, '') : '';
+    for (let i = 0; i < ownerList.length; i += 1) {
+      for (let j = i + 1; j < ownerList.length; j += 1) {
+        bumpPair(ownerList[i], ownerList[j], sharedLabel);
+      }
+    }
+  }
+  for (const s of subjects) {
+    const inner = relPairCounts.get(s.id);
+    s.relatedSubjects = inner
+      ? [...inner.entries()]
+        .map(([targetId, meta]) => {
+          const targetSubj = subjectInfoById.get(targetId);
+          return {
+            id: targetId,
+            label: sanitizeHumanLabel(targetSubj?.label || targetId),
+            relationCount: meta.count,
+            ...(meta.sharedLabel ? { sharedLabel: meta.sharedLabel } : {}),
+          };
+        })
+        .sort((a, b) => b.relationCount - a.relationCount || a.label.localeCompare(b.label, 'ko'))
+        .slice(0, 8)
+      : [];
+  }
+
   // Optional live text search filtering (active only when query is non-empty)
   let outSubjects = subjects;
   let outFacts = allFacts;
@@ -1894,6 +1981,7 @@ export function buildOntologyHumanModel(graph, {
       label: subjLabel,
       slices,
       extras: activeFilter === 'conflicts' ? [] : extras,
+      relatedSubjects: Array.isArray(subj.relatedSubjects) ? subj.relatedSubjects.slice() : [],
       isEmpty: slices.every((s) => s.entries.length === 0) && (activeFilter === 'conflicts' || extras.length === 0),
     };
   }
@@ -3294,6 +3382,23 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   briefSummaryHint: '이 주제의 기억을 시각 브리프로 정리해 보기',
   overviewBrief: '전체 브리프',
   overviewBriefHint: '모든 주제의 기억 현황을 시각 브리프로 보기',
+  quickAddBtn: '+ 기억 추가',
+  quickAddBtnHint: '내가 직접 확인한 기억을 바로 기록하기',
+  quickAddTitle: '기억 직접 추가',
+  quickAddClose: '닫기',
+  quickAddSubjectLabel: '주제',
+  quickAddSubjectPlaceholder: '예: 회사 서버, 배포 규칙, 프로젝트 일정',
+  quickAddFactLabel: '기억할 내용',
+  quickAddFactPlaceholder: '확실히 기억해 둘 사실이나 결정을 적어 주세요.',
+  quickAddSliceLabel: '시점',
+  quickAddSubmit: '기억 저장',
+  quickAddSubmitting: '저장 중…',
+  quickAddCancel: '취소',
+  quickAddDone: '직접 기억을 추가했습니다.',
+  quickAddValidation: '주제와 기억할 내용을 모두 입력해 주세요.',
+  quickAddFailed: '기억을 저장하지 못했습니다. 다시 시도해 주세요.',
+  relatedSubjectsHeading: '연결된 주제',
+  relatedSubjectHint: (label) => `"${label}" 주제로 이동`,
   markdownCopy: Object.freeze({
     summaryLine: (active, confirmed, conflicts) => `- 활성 기억: ${active}건 · 내가 확정: ${confirmed}건 · 충돌: ${conflicts}건`,
     currentHeading: '현재 기억',

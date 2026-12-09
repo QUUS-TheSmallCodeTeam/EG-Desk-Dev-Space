@@ -1448,6 +1448,169 @@ export class OntologyStore {
     }
   }
 
+  // Phase 8: direct person-verified memory capture from Ontology UI (transactional, 100% lossless-reversible via revertChange).
+  recordPersonFact({ subjectId = null, subjectTitle = '', factText = '', category = '', timeSlice = 'present', note = '', provenance = {}, expectedGraphHash } = {}) {
+    this.#open();
+    const cleanSubjectId = typeof subjectId === 'string' && subjectId.trim() ? subjectId.trim() : null;
+    const cleanSubjectTitle = typeof subjectTitle === 'string' ? subjectTitle.trim() : '';
+    if (!cleanSubjectId && !cleanSubjectTitle) fail('INVALID_ONTOLOGY_CHANGE', 'subjectId or subjectTitle is required');
+    if (cleanSubjectTitle && (cleanSubjectTitle.length > MAX_CONCEPT_LABEL || /[\r\n\0]/.test(cleanSubjectTitle))) {
+      fail('INVALID_ONTOLOGY_CHANGE', `subjectTitle must be one line of 1..${MAX_CONCEPT_LABEL} characters`);
+    }
+    const cleanFactText = typeof factText === 'string' ? factText.trim() : '';
+    if (!cleanFactText || cleanFactText.length > MAX_BODY_CHARS || cleanFactText.includes('\0')) {
+      fail('INVALID_ONTOLOGY_CHANGE', `factText must be 1..${MAX_BODY_CHARS} characters`);
+    }
+    const cleanCategoryRaw = typeof category === 'string' ? category.trim() : '';
+    if (cleanCategoryRaw && (cleanCategoryRaw.length > 120 || /[\r\n\0]/.test(cleanCategoryRaw))) {
+      fail('INVALID_ONTOLOGY_CHANGE', 'category must be one line of at most 120 characters');
+    }
+    const cleanSlice = ['past', 'present', 'future'].includes(timeSlice) ? timeSlice : 'present';
+    const cleanNote = typeof note === 'string' ? note.trim() : '';
+    if (cleanNote && (cleanNote.length > 500 || cleanNote.includes('\0'))) {
+      fail('INVALID_ONTOLOGY_CHANGE', 'note must be at most 500 characters');
+    }
+    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const taken = new Set(graph.nodes.map(node => node.id));
+      const normKey = value => String(value ?? '').normalize('NFKC').trim().toLowerCase();
+      const isReusableSubject = node => node && node.type !== 'fact' && node.type !== 'agent_note' && node.snapshotId == null && node.scope == null;
+      let target = null;
+      if (cleanSubjectId) {
+        target = graph.nodes.find(node => node.id === cleanSubjectId && isReusableSubject(node)) || null;
+        if (!target) {
+          const snap = (graph.snapshots || []).find(s => s?.subjectId === cleanSubjectId);
+          if (snap) {
+            const rootOcc = (graph.occurrences || []).find(o => o?.refId === snap.rootRef);
+            if (rootOcc) target = graph.nodes.find(node => node.id === rootOcc.conceptId && isReusableSubject(node)) || null;
+          }
+        }
+      }
+      if (!target && cleanSubjectTitle) {
+        const want = normKey(cleanSubjectTitle);
+        target = graph.nodes.find(node => isReusableSubject(node) && (
+          normKey(node.label) === want
+          || (Array.isArray(node.aliases) && node.aliases.some(a => normKey(a) === want))
+        )) || null;
+      }
+      let createdSubject = null;
+      if (!target) {
+        const titleForNew = cleanSubjectTitle || cleanSubjectId;
+        const newSubjectId = conceptSlug(titleForNew, taken);
+        taken.add(newSubjectId);
+        createdSubject = {
+          id: newSubjectId,
+          label: titleForNew,
+          type: 'world_subject',
+          layer: 'virtual',
+          summary: titleForNew.length > 160 ? titleForNew.slice(0, 159) + '…' : titleForNew,
+          aliases: [],
+          abbreviations: {},
+          path: 'ontology/concepts/' + newSubjectId + '.md',
+          ontologyPath: 'concepts/' + newSubjectId + '.md',
+          relations: {},
+          relationEdges: [],
+          viewCells: [],
+          subjectId: null,
+          snapshotId: null,
+          timeSlice: null,
+          snapshotStatus: null,
+          continuesFrom: null,
+          rootRef: null,
+          occurrences: [],
+          referenceEdges: [],
+          wikiLinks: [],
+          body: '# ' + titleForNew + '\n\n' + cleanFactText,
+        };
+        target = createdSubject;
+      }
+      const resolvedSubjectId = target.id;
+      forbidFactWrite(graph, null, resolvedSubjectId, [cleanFactText, cleanNote || null], taken);
+      const factLabel = cleanCategoryRaw || target.label || cleanSubjectTitle || resolvedSubjectId;
+      const factId = conceptSlug('fact-' + factLabel, taken);
+      taken.add(factId);
+      const firstLine = cleanFactText.split('\n').map(line => line.trim()).find(line => line && !line.startsWith('#')) ?? factLabel;
+      const factRecord = {
+        id: factId,
+        label: factLabel,
+        type: 'fact',
+        layer: target.layer ?? 'virtual',
+        summary: firstLine.length > 160 ? firstLine.slice(0, 159) + '…' : firstLine,
+        aliases: [],
+        abbreviations: {},
+        path: 'ontology/facts/' + factId + '.md',
+        ontologyPath: 'facts/' + factId + '.md',
+        relations: {},
+        relationEdges: [],
+        viewCells: [],
+        subjectId: resolvedSubjectId,
+        snapshotId: null,
+        timeSlice: cleanSlice,
+        snapshotStatus: null,
+        continuesFrom: null,
+        rootRef: null,
+        occurrences: [],
+        referenceEdges: [],
+        wikiLinks: [],
+        body: '# ' + factLabel + '\n\n' + cleanFactText + (cleanNote ? '\n\n' + cleanNote : ''),
+        about: resolvedSubjectId,
+        value: cleanFactText,
+        humanDecision: true,
+        decisionOwner: 'person',
+        ...(cleanNote ? { note: cleanNote } : {}),
+      };
+      const aboutEdge = {
+        id: factId + ':about:' + resolvedSubjectId,
+        source: factId,
+        target: resolvedSubjectId,
+        relation: 'about',
+        declaredBy: null,
+        kind: 'fact',
+      };
+      const nowIso = new Date().toISOString();
+      const added = [
+        ...(createdSubject ? [{ collection: 'nodes', key: createdSubject.id, record: createdSubject }] : []),
+        { collection: 'nodes', key: factId, record: factRecord },
+        { collection: 'edges', key: aboutEdge.id, record: aboutEdge },
+      ];
+      const entry = {
+        changeId: `chg-${sha256(`person_record\0${resolvedSubjectId}\0${factId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: nowIso,
+        kind: 'person_record',
+        subjectId: resolvedSubjectId,
+        snapshotId: null,
+        aboutConceptId: resolvedSubjectId,
+        about: `${target.label}: ${factRecord.summary}`,
+        provenance: JSON.parse(jsonText({ source: 'ontology-person-record', humanDecision: true, decisionOwner: 'person', confirmedByPerson: true, ...provenance })),
+        changes: [],
+        added,
+        removed: [],
+      };
+      this.#writeChanges(graph, [], 'after', entry);
+      this.#db.exec('COMMIT');
+      return {
+        status: 'recorded',
+        changeId: entry.changeId,
+        kind: 'person_record',
+        subjectId: resolvedSubjectId,
+        subjectTitle: target.label,
+        factId,
+        nodeId: factId,
+        createdSubject: Boolean(createdSubject),
+        changed: added.length,
+      };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   repairLintFindings({ kinds = ['duplicate_relation', 'self_relation'], provenance = {}, expectedGraphHash } = {}) {
     this.#open();
     const allowed = new Set(['duplicate_relation', 'self_relation']);

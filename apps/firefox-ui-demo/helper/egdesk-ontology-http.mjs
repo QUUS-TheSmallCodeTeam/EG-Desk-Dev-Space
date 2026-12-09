@@ -472,6 +472,32 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
       send(status, { code: error?.code || 'ONTOLOGY_FORBID_FAILED', error: error?.message || 'Could not forbid memory' })
     }
+  } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/fact/record' && !url.search) {
+    // Phase 8: direct person-verified memory capture from Ontology UI (transactional, lossless-reversible via revertChange).
+    let body
+    try { body = await readJsonBody(req, { maxBytes: 8 * 1024 }) }
+    catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }); return true }
+    let activeStore
+    try { activeStore = typeof store === 'function' ? await store() : store }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
+    if (!activeStore || typeof activeStore.recordPersonFact !== 'function') {
+      send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true
+    }
+    try {
+      const result = activeStore.recordPersonFact({
+        ...(typeof body?.subjectId === 'string' && body.subjectId.trim() ? { subjectId: body.subjectId.trim() } : {}),
+        ...(typeof body?.subjectTitle === 'string' ? { subjectTitle: body.subjectTitle } : {}),
+        factText: body?.factText,
+        ...(typeof body?.category === 'string' ? { category: body.category } : {}),
+        ...(typeof body?.timeSlice === 'string' ? { timeSlice: body.timeSlice } : {}),
+        ...(typeof body?.note === 'string' ? { note: body.note } : {}),
+        provenance: { source: 'ontology-ui-person-record' },
+      })
+      send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    } catch (error) {
+      const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
+      send(status, { code: error?.code || 'ONTOLOGY_RECORD_FAILED', error: error?.message || 'Could not record memory' })
+    }
   } else if (windowLogOn(lint) && req.method === 'GET' && url.pathname === '/ontology/lint' && !url.search) {
     // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT): read-only structure findings of the store's current graph. Absent flag: this path is an unknown route.
     try {

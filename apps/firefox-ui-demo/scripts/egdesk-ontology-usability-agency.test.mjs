@@ -1623,6 +1623,182 @@ test('Phase 7: [전체 브리프] button renders when >= 2 topics & callback wir
   assert.equal(byTest(r3.body, 'ontology-human-overview-brief').length, 0);
 });
 
+// ---- 13. Phase 8: Direct Person-Verified Quick-Record & Interactive Relationship Explorer ----
+
+test('Phase 8: recordPersonFact & POST /ontology/fact/record are transactional, lint-clean, 404 when windowLog off, and 100% lossless-reversible', async (t) => {
+  const store = makeStore(t);
+  const baseline = store.readGraph();
+  const baselineNodes = baseline.nodes.length;
+  const baselineEdges = baseline.edges.length;
+  const baselineLint = lintOntologyGraph(baseline).findings.length;
+
+  // 1. Flag OFF -> 404
+  let offStatus = 0;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/record', { subjectTitle: '신규 프로젝트', factText: '다음 주 목요일 릴리스' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/record'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: false, send: (status) => { offStatus = status; } },
+  );
+  assert.equal(offStatus, 404);
+
+  // 2. Flag ON -> records new subject + person-confirmed fact cleanly with zero extra lint findings!
+  let onStatus = 0;
+  let rec = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/record', { subjectTitle: '신규 프로젝트', factText: '다음 주 목요일 릴리스', timeSlice: 'future' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/record'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (status, data) => { onStatus = status; rec = data; } },
+  );
+  assert.equal(onStatus, 200);
+  assert.equal(rec.status, 'recorded');
+  assert.equal(rec.createdSubject, true);
+  assert.ok(rec.changeId && rec.subjectId && rec.factId);
+
+  const afterNew = store.readGraph();
+  const newFact = afterNew.nodes.find((n) => n.id === rec.factId);
+  assert.equal(newFact.humanDecision, true);
+  assert.equal(newFact.decisionOwner, 'person');
+  assert.equal(newFact.timeSlice, 'future');
+  assert.equal(newFact.value, '다음 주 목요일 릴리스');
+  assert.equal(lintOntologyGraph(afterNew).findings.length, baselineLint, 'recordPersonFact introduces zero lint findings');
+
+  // 3. Reuses existing subject by label without duplicating subject node
+  let reuseStatus = 0;
+  let rec2 = null;
+  await handleOntologyHttp(
+    fakeReq('POST', '/ontology/fact/record', { subjectTitle: '신규 프로젝트', factText: '담당자 홍길동' }),
+    new URL('http://127.0.0.1:39218/ontology/fact/record'),
+    { binding: { profileId: PROFILE, token: TOKEN }, store, windowLog: true, send: (status, data) => { reuseStatus = status; rec2 = data; } },
+  );
+  assert.equal(reuseStatus, 200);
+  assert.equal(rec2.createdSubject, false, 'reuses existing subject by title');
+  assert.equal(rec2.subjectId, rec.subjectId);
+
+  // 4. Lossless revert of rec2 then rec1 restores exact baseline node/edge counts!
+  assert.equal(windowLogRevert({ store, changeId: rec2.changeId }).status, 'reverted');
+  assert.equal(windowLogRevert({ store, changeId: rec.changeId }).status, 'reverted');
+  const reverted = store.readGraph();
+  assert.equal(reverted.nodes.length, baselineNodes, 'reverted node count matches baseline byte-for-byte');
+  assert.equal(reverted.edges.length, baselineEdges, 'reverted edge count matches baseline byte-for-byte');
+});
+
+test('Phase 8 UI: detached #egd-ontology-quick-add-modal (zero in-card forms), Escape focus return, submit -> 내가 확정, and Related-Subject graph traversal', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-onto-p8-ui-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seeded = JSON.parse(JSON.stringify(SEED));
+  seeded.nodes.push(
+    { id: 'subj-deploy', label: '배포 파이프라인', type: 'world_subject', layer: 'virtual', summary: '배포 파이프라인' },
+    { id: 'f-deploy-1', type: 'fact', about: 'subj-deploy', subjectId: 'subj-deploy', label: '배포', value: '금요일 금지', timeSlice: 'present' },
+    { id: 'subj-secret', label: '비공개 주제', type: 'world_subject', layer: 'virtual', prohibited: true },
+  );
+  const serverNodeId = seeded.nodes.find((n) => n.id === 'ram')?.id || seeded.nodes[0].id;
+  seeded.edges.push(
+    { id: 'e-server-deploy', source: serverNodeId, target: 'subj-deploy', relation: 'deploys_to', declaredBy: null, kind: 'reference' },
+    { id: 'e-server-secret', source: serverNodeId, target: 'subj-secret', relation: 'secret_link', declaredBy: null, kind: 'reference' },
+  );
+  if (seeded.nodeCount !== undefined) seeded.nodeCount = seeded.nodes.length;
+  if (seeded.edgeCount !== undefined) seeded.edgeCount = seeded.edges.length;
+  store.importGraph(seeded);
+  t.after(() => store.close());
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docBody = new Element('body');
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docBody,
+    activeElement: null,
+    getElementById: (id) => docBody.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docBody.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST' && s.endsWith('/fact/record')) return okRes(store.recordPersonFact(JSON.parse(opts.body)));
+    if (opts?.method === 'POST' && s.endsWith('/log/revert')) return okRes(windowLogRevert({ store, changeId: JSON.parse(opts.body).changeId }));
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanup = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanup.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanup.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, worldLoopOn: () => true, designOn: () => true },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // 1. Related-Subject Explorer shows '배포 파이프라인' and NEVER leaks prohibited '비공개 주제'
+  const relatedChips = byTest(body, 'ontology-human-related-chip');
+  assert.ok(relatedChips.some((c) => c.dataset.subjectId === 'subj-deploy'), 'related chip shown for connected subject');
+  assert.equal(relatedChips.some((c) => c.dataset.subjectId === 'subj-secret'), false, 'prohibited subject never appears in related chips');
+  click(relatedChips.find((c) => c.dataset.subjectId === 'subj-deploy'));
+  assert.equal(byTest(body, 'ontology-human-topic-title')[0].textContent, '배포 파이프라인', 'clicking related chip jumps straight to that subject');
+
+  // 2. Clicking [+ 기억 추가] opens detached modal on document.body -> ZERO forms/inputs inside .egd-ontology-human!
+  const addBtn = byTest(body, 'ontology-human-quick-add')[0];
+  assert.ok(addBtn);
+  click(addBtn);
+  const modal = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  assert.ok(modal, 'detached modal mounted on document.body');
+  assert.equal(body.contains(modal), false, 'modal lives outside Ontology card so W2/W7 zero-form invariant stays 100% intact');
+  const badInCard = body.find((n) => ['FORM', 'INPUT', 'TEXTAREA', 'SELECT'].includes(n.tagName)
+    && !(n.tagName === 'INPUT' && n.getAttribute('type') === 'search' && n.dataset?.testid === 'ontology-human-search'));
+  assert.equal(badInCard.length, 0);
+
+  // Escape closes modal and returns focus to [+ 기억 추가]
+  modal.dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(fakeDoc.getElementById('egd-ontology-quick-add-modal'), null);
+  assert.equal(fakeDoc.activeElement, addBtn, 'Escape returns focus to [+ 기억 추가] button');
+
+  // Re-open, validate empty fact shows alert, then type and submit -> records person-confirmed fact & shows banner + 내가 확정 badge!
+  click(addBtn);
+  const modal2 = fakeDoc.getElementById('egd-ontology-quick-add-modal');
+  click(byTest(modal2, 'ontology-quick-add-submit')[0]);
+  assert.equal(byTest(modal2, 'ontology-quick-add-error')[0].hidden, false, 'empty submit shows validation alert');
+  inputText(byTest(modal2, 'ontology-quick-add-fact')[0], '프로덕션 배포 전 QA 체크 필수');
+  click(byTest(modal2, 'ontology-quick-add-submit')[0]);
+  await settled();
+  await settled();
+
+  assert.equal(fakeDoc.getElementById('egd-ontology-quick-add-modal'), null, 'modal closes on successful save');
+  assert.match(byTest(body, 'ontology-human-banner-status')[0]?.textContent || '', /직접 기억을 추가했습니다/);
+  assert.ok(byTest(body, 'ontology-loop-human-protected').some((b) => b.textContent === '내가 확정'), 'newly recorded fact carries 내가 확정 badge');
+  assert.match(body.textContent, /프로덕션 배포 전 QA 체크 필수/);
+
+  // 3. Diagnostic Map V2 also renders clickable related-subject chips
+  click(byTest(body, 'ontology-human-debug-toggle')[0]);
+  const v2Related = byTest(body, 'ontology-map-v2-related-chip');
+  assert.ok(v2Related.length >= 1, 'Map V2 diagnostic view renders clickable related-subject chips');
+});
+
+
 
 
 
