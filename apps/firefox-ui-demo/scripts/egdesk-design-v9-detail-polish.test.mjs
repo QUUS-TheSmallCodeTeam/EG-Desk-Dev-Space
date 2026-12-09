@@ -27,6 +27,7 @@ const V2_BASE_COMMIT = '847195b0b8343b9f407d7176e3571d393bca7921';
 const V3_BASE_COMMIT = '5b1e08ab772e99528629d77701cf6dec32d69a88';
 const V4_BASE_COMMIT = 'ca102a25265929ba15e0b6a06f6212550f9be121';
 const V5_BASE_COMMIT = 'bb88709b5b07094f8796d6a7d5ccbdabc72ebf62';
+const V6_BASE_COMMIT = '33d2b500';
 const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
 const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const PREV_END = '/* EGD-DESIGN-V9-V3DURCLEANUP-END */';
@@ -36,7 +37,8 @@ const V2_BLOCK_NAMES = ['HUDCRAFT', 'ONTOLOGYCRAFT', 'SETTINGSPOLISH2'];
 const V3_BLOCK_NAMES = ['SURFACEDETAILS'];
 const V4_BLOCK_NAMES = ['ONTOLOGYDARK'];
 const V5_BLOCK_NAMES = ['ACTIVEPOLISH'];
-const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES];
+const V6_BLOCK_NAMES = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2'];
+const BLOCK_NAMES = [...V1_BLOCK_NAMES, ...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES];
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 
@@ -617,6 +619,7 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
   let v3BaseCss = null;
   let v4BaseCss = null;
   let v5BaseCss = null;
+  let v6BaseCss = null;
   try {
     const repoRoot = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: appDir, encoding: 'utf8' }).trim();
     const rel = path.relative(repoRoot, path.join(appDir, CSS_REL));
@@ -666,6 +669,16 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
     } catch {
       v5BaseCss = null;
     }
+    try {
+      v6BaseCss = execFileSync('git', ['show', `${V6_BASE_COMMIT}:${rel}`], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).replace(/\r\n/g, '\n');
+    } catch {
+      v6BaseCss = null;
+    }
   } catch (error) {
     if (error?.code === 'EGUARD') {
       t.skip('git is blocked by the test guard');
@@ -680,47 +693,56 @@ test('8. Off-path byte-identity: stripping V9 polish blocks reproduces V1, V2, V
     const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
     strippedAll = strippedAll.replace(re, '');
   }
-  assert.equal(strippedAll, baseCss, 'removing all 10 V9 polish blocks reproduces V1 baseline CSS byte for byte');
+  assert.equal(strippedAll, baseCss, 'removing all V9 polish blocks reproduces V1 baseline CSS byte for byte');
 
   if (v2BaseCss !== null) {
-    let strippedV2V3V4V5 = css;
-    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES]) {
+    let strippedV2Up = css;
+    for (const name of [...V2_BLOCK_NAMES, ...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV2V3V4V5 = strippedV2V3V4V5.replace(re, '');
+      strippedV2Up = strippedV2Up.replace(re, '');
     }
-    assert.equal(strippedV2V3V4V5, v2BaseCss, 'removing V2-V5 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
+    assert.equal(strippedV2Up, v2BaseCss, 'removing V2-V6 CSS polish blocks reproduces Main-z-final-16 baseline CSS byte for byte');
   }
 
   if (v3BaseCss !== null) {
-    let strippedV3V4V5 = css;
-    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES]) {
+    let strippedV3Up = css;
+    for (const name of [...V3_BLOCK_NAMES, ...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV3V4V5 = strippedV3V4V5.replace(re, '');
+      strippedV3Up = strippedV3Up.replace(re, '');
     }
-    assert.equal(strippedV3V4V5, v3BaseCss, 'removing V3-V5 blocks reproduces Main-z-final-17 baseline CSS byte for byte');
+    assert.equal(strippedV3Up, v3BaseCss, 'removing V3-V6 blocks reproduces Main-z-final-17 baseline CSS byte for byte');
   }
 
   if (v4BaseCss !== null) {
-    let strippedV4V5 = css;
-    for (const name of [...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES]) {
+    let strippedV4Up = css;
+    for (const name of [...V4_BLOCK_NAMES, ...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV4V5 = strippedV4V5.replace(re, '');
+      strippedV4Up = strippedV4Up.replace(re, '');
     }
-    assert.equal(strippedV4V5, v4BaseCss, 'removing V4-V5 blocks reproduces Main-z-final-18 baseline CSS byte for byte');
+    assert.equal(strippedV4Up, v4BaseCss, 'removing V4-V6 blocks reproduces Main-z-final-18 baseline CSS byte for byte');
   }
 
   if (v5BaseCss !== null) {
-    let strippedV5 = css;
-    for (const name of V5_BLOCK_NAMES) {
+    let strippedV5Up = css;
+    for (const name of [...V5_BLOCK_NAMES, ...V6_BLOCK_NAMES]) {
       const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
-      strippedV5 = strippedV5.replace(re, '');
+      strippedV5Up = strippedV5Up.replace(re, '');
     }
-    assert.equal(strippedV5, v5BaseCss, 'removing the V5 ACTIVEPOLISH block reproduces Main-z-final-19 baseline CSS byte for byte');
+    assert.equal(strippedV5Up, v5BaseCss, 'removing V5-V6 blocks reproduces Main-z-final-19 baseline CSS byte for byte');
 
     const lookBegin = css.indexOf(LOOK_BEGIN);
     assert.equal(css.slice(0, lookBegin), v5BaseCss.slice(0, v5BaseCss.indexOf(LOOK_BEGIN)), 'L1~L17856 base CSS is byte-identical');
     const lookEnd = css.lastIndexOf(LOOK_END);
     assert.equal(css.slice(lookEnd), v5BaseCss.slice(v5BaseCss.lastIndexOf(LOOK_END)), 'EGD-DESIGN-VIRTUAL-END tail is byte-identical');
+  }
+
+  if (v6BaseCss !== null) {
+    let strippedV6 = css;
+    for (const name of V6_BLOCK_NAMES) {
+      const re = new RegExp(`\n\\/\\* EGD-DESIGN-V9-${name}-BEGIN \\*\\/[\\s\\S]*?\\/\\* EGD-DESIGN-V9-${name}-END \\*\\/\n`, 'g');
+      strippedV6 = strippedV6.replace(re, '');
+    }
+    assert.equal(strippedV6, v6BaseCss, 'removing V6 blocks reproduces Main-z-final-22 baseline CSS byte for byte');
   }
 });
 

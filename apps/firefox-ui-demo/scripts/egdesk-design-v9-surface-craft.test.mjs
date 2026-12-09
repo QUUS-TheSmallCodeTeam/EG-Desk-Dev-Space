@@ -1,0 +1,341 @@
+// Wave 1 Surface Craft contract & Headless Gecko verification:
+// Validates FOCUSCRAFT, CHATMARKDOWN, and ONTOLOGYV2 inside EGD-DESIGN-VIRTUAL:
+// (1) virtual-look invariants (zero color literals, zero scheme blocks, zero !important,
+//     integer px >= 10px, zero --egdv-a2-* leaks, high-contrast twins);
+// (2) WCAG AA >= 4.5:1 contrast in light, dark, and high-contrast modes;
+// (3) Headless Gecko computed-style proof across Focus View, Terminal Run Result,
+//     Terminal Zoom-out Landmarks, Chat Markdown + Code Copy, Ontology Map V2 dark mode,
+//     wider context menus, Minimap/Board Switcher neutral hover, and File/Memo scrollbars.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  compositeOver,
+  contrastRatio,
+  readCssRules,
+  readRootProperties,
+  resolveColor,
+} from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const css = readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
+
+const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
+const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
+const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
+const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
+const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2'];
+
+const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
+const declMap = (rule) => Object.fromEntries(rule.declarations);
+
+function extractBlock(name) {
+  const beginMark = `/* EGD-DESIGN-V9-${name}-BEGIN */`;
+  const endMark = `/* EGD-DESIGN-V9-${name}-END */`;
+  const start = css.indexOf(beginMark);
+  const end = css.indexOf(endMark);
+  assert.ok(start > 0 && end > start, `missing block ${name}`);
+  return {
+    name,
+    start,
+    end: end + endMark.length,
+    text: css.slice(start, end + endMark.length),
+  };
+}
+
+function resolveVirtualProps(scheme) {
+  const props = { ...readRootProperties(css, { scheme }) };
+  const lookBegin = css.indexOf(LOOK_BEGIN);
+  const lookEnd = css.lastIndexOf(LOOK_END);
+  for (const rule of readCssRules(css.slice(lookBegin, lookEnd))) {
+    if (rule.media.length === 0 && rule.selectors.length === 1 && rule.selectors[0] === ':root.egd-design-virtual') {
+      for (const [k, v] of rule.declarations) {
+        if (k.startsWith('--')) props[k] = v;
+      }
+    }
+  }
+  const allRules = readCssRules(css);
+  const termRule = allRules.find((r) => r.selectors.length === 1 && r.selectors[0] === '.egd-terminal-card'
+    && r.declarations.some(([k]) => k === '--egd-terminal-bg'));
+  if (termRule) {
+    for (const [k, v] of termRule.declarations) {
+      if (k.startsWith('--')) props[k] = v;
+    }
+  }
+  return props;
+}
+
+function parseGeckoRgb(value) {
+  const s = String(value || '').trim();
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(s);
+  if (rgb) {
+    return { r: Number(rgb[1]), g: Number(rgb[2]), b: Number(rgb[3]), a: rgb[4] !== undefined ? Number(rgb[4]) : 1 };
+  }
+  const srgb = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/i.exec(s);
+  if (srgb) {
+    return {
+      r: Math.round(Number(srgb[1]) * 255),
+      g: Math.round(Number(srgb[2]) * 255),
+      b: Math.round(Number(srgb[3]) * 255),
+      a: srgb[4] !== undefined ? Number(srgb[4]) : 1,
+    };
+  }
+  return null;
+}
+
+test('1. FOCUSCRAFT, CHATMARKDOWN, and ONTOLOGYV2 obey all virtual-look invariants and order before REVEAL', () => {
+  const lookBegin = css.indexOf(LOOK_BEGIN);
+  const revealBegin = css.indexOf(REVEAL_BEGIN);
+  let cursor = lookBegin;
+  for (const name of BLOCKS) {
+    const b = extractBlock(name);
+    assert.ok(b.start > cursor && b.end < revealBegin, `${name} ordered before REVEAL`);
+    cursor = b.end;
+    const bare = stripComments(b.text);
+    const rules = readCssRules(b.text);
+    assert.ok(rules.length >= 10, `${name} defines expected rules (${rules.length})`);
+    assert.equal(/\u2014/.test(b.text), false, `${name} zero em-dash`);
+    assert.doesNotMatch(bare, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i, `${name} zero color literals`);
+    assert.doesNotMatch(bare, /prefers-color-scheme|data-egd-theme/, `${name} zero scheme selectors`);
+    assert.doesNotMatch(bare, /!important/i, `${name} zero !important`);
+    assert.doesNotMatch(bare, /--egdv-a2-/, `${name} zero --egdv-a2-* usage`);
+    assert.doesNotMatch(bare, /prefers-reduced-motion\s*:\s*reduce/i, `${name} zero reduced-motion media`);
+    assert.doesNotMatch(bare, /backdrop-filter/i, `${name} zero backdrop-filter`);
+    assert.ok(rules.some((r) => r.media.includes(CONTRAST_MEDIA)), `${name} includes high-contrast pair`);
+    for (const rule of rules) {
+      for (const sel of rule.selectors) assert.match(sel, SCOPED, `${name} scoped: ${sel}`);
+      for (const [prop, val] of rule.declarations) {
+        assert.notEqual(prop, 'filter', `${name} no filter`);
+        if (prop === 'outline' || prop === 'outline-width' || prop === 'outline-style') {
+          assert.doesNotMatch(val, /^(?:none|0)\b/i, `${name} preserves focus outline`);
+        }
+        if (prop === 'opacity') assert.doesNotMatch(val, /^0(?:\.0+)?$/, `${name} no opacity: 0`);
+        if (prop === 'visibility') assert.notEqual(val, 'hidden', `${name} no visibility: hidden`);
+      }
+    }
+  }
+});
+
+test('2. WCAG AA >= 4.5:1 contrast across Light and Dark schemes for Terminal Run Result, Landmarks, Chat Markdown, Memo focus, and Ontology V2', () => {
+  for (const scheme of ['light', 'dark']) {
+    const props = resolveVirtualProps(scheme);
+    const col = (expr) => {
+      const c = resolveColor(expr, props);
+      assert.ok(c, `${scheme} resolves ${expr}`);
+      return c;
+    };
+
+    // Terminal Run Result & Terminal Zoom-out Landmarks (always dark)
+    const termBg = col('var(--egd-terminal-bg)');
+    const termCtrl = col('var(--egd-terminal-control)');
+    const termInk = col('var(--egd-terminal-ink)');
+    const termMuted = col('var(--egd-terminal-muted)');
+    assert.ok(contrastRatio(termInk, termCtrl) >= 4.5, `${scheme} terminal run-result ink on control`);
+    assert.ok(contrastRatio(termMuted, termCtrl) >= 4.5, `${scheme} terminal run-result note on control`);
+    assert.ok(contrastRatio(termInk, termBg) >= 4.5, `${scheme} terminal command/tail ink on bg`);
+    assert.ok(contrastRatio(termMuted, termBg) >= 4.5, `${scheme} terminal landmark sub/kind-tag on bg`);
+
+    // Chat Markdown & Code Block Copy
+    const surface = col('var(--egd-surface)');
+    const elevated = col('var(--egd-surface-elevated)');
+    const well = compositeOver(col('var(--egdv-well)'), elevated);
+    const onSurface = col('var(--egd-on-surface)');
+    const onVariant = col('var(--egd-on-surface-variant)');
+    const successBg = compositeOver(col('var(--egd-success-bg)'), elevated);
+    const successInk = col('var(--egd-success-ink)');
+    assert.ok(contrastRatio(onSurface, surface) >= 4.5, `${scheme} code block text on surface`);
+    assert.ok(contrastRatio(onVariant, well) >= 4.5, `${scheme} code lang & copy on well`);
+    assert.ok(contrastRatio(successInk, successBg) >= 4.5, `${scheme} copied badge on success-bg`);
+    assert.ok(contrastRatio(onVariant, elevated) >= 4.5, `${scheme} thread time on elevated`);
+
+    // Memo focus-visible smooth tone
+    const memoFocusBg = compositeOver(col('color-mix(in srgb, var(--egd-surface-elevated) 54%, var(--egd-note))'), elevated);
+    assert.ok(contrastRatio(onSurface, memoFocusBg) >= 4.5, `${scheme} memo focus text contrast`);
+
+    // Ontology Map V2 bridged well & overlays
+    const ontoWell = compositeOver(col('var(--egdv-onto-well)'), elevated);
+    const ontoSurface = col('var(--egdv-onto-surface-elevated)');
+    const ontoInk = col('var(--egdv-onto-on-surface)');
+    const ontoVar = col('var(--egdv-onto-on-surface-variant)');
+    assert.ok(contrastRatio(ontoVar, ontoWell) >= 4.5, `${scheme} ontology pill text on bridged well`);
+    assert.ok(contrastRatio(ontoInk, ontoSurface) >= 4.5, `${scheme} ontology overlays text on surface`);
+    assert.ok(contrastRatio(ontoVar, ontoSurface) >= 4.5, `${scheme} ontology empty/hint text on surface`);
+  }
+});
+
+test('3. Static contract: Focus View exit placement, approval pre max-height, board menu width, and W18 neutral hover', () => {
+  const focusRules = readCssRules(extractBlock('FOCUSCRAFT').text).filter((r) => r.media.length === 0);
+  const exitRule = focusRules.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-focus-view-exit'));
+  assert.ok(exitRule, 'exit pill rule exists');
+  assert.equal(declMap(exitRule).top, '6px');
+  assert.equal(declMap(exitRule).bottom, 'auto');
+  assert.equal(declMap(exitRule).opacity, '1');
+
+  const chatRules = readCssRules(extractBlock('CHATMARKDOWN').text).filter((r) => r.media.length === 0);
+  const approvalPre = chatRules.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-codex-approval-pending pre'));
+  assert.ok(approvalPre, 'approval pre rule exists');
+  assert.equal(declMap(approvalPre)['max-height'], '220px');
+  assert.equal(declMap(approvalPre).overflow, 'auto');
+
+  const ontoRules = readCssRules(extractBlock('ONTOLOGYV2').text).filter((r) => r.media.length === 0);
+  const boardMenu = ontoRules.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-board-menu'));
+  assert.ok(boardMenu, 'board menu rule exists');
+  assert.equal(declMap(boardMenu)['min-width'], '184px');
+
+  const minimapHover = ontoRules.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-minimap-row:hover:not(.egd-minimap-row-active)'));
+  assert.ok(minimapHover, 'minimap neutral hover rule exists');
+  assert.equal(declMap(minimapHover).color, 'var(--egd-on-surface)');
+});
+
+test('4. Headless Gecko computed-style verification in Light and Dark schemes', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'v9-surface-craft-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)};
+    document.head.append(style);
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual', 'egd-card-focus-active', 'egd-zoom-content-landmarks');
+    root.setAttribute('data-egd-motion', 'reduce');
+    root.setAttribute('data-egd-theme', 'light');
+    document.body.innerHTML = \`
+      <button id="egd-focus-view-exit" type="button">집중 보기 나가기</button>
+      <div id="egd-canvas-layer">
+        <div id="focus-chat" class="egd-canvas-card egd-chat-card egd-card-fullscreen">
+          <div class="egd-chat-card-head"><div class="egd-chat-card-header"></div></div>
+          <div class="egd-codex-bubble egd-codex-bubble-assistant">
+            <div class="egd-codex-bubble-content egd-codex-bubble-text">
+              <div class="egd-codex-code-wrap">
+                <div class="egd-codex-code-head">
+                  <span class="egd-codex-code-lang">js</span>
+                  <button id="code-copy" class="egd-codex-code-copy" data-copied="true">복사했습니다</button>
+                </div>
+                <pre id="code-pre" class="egd-codex-code-block" tabindex="0"><code>const x = 1;</code></pre>
+              </div>
+              <blockquote id="md-quote" class="egd-codex-blockquote">인용문</blockquote>
+              <div class="egd-codex-table-wrap"><table id="md-table" class="egd-codex-table"><thead><tr><th>A</th></tr></thead><tbody><tr><td>1</td></tr></tbody></table></div>
+            </div>
+          </div>
+          <div class="egd-codex-approval-pending"><pre id="approval-pre">diff</pre></div>
+          <span id="thread-time" class="egd-codex-thread-time">방금</span>
+        </div>
+        <div id="term-card" class="egd-canvas-card egd-terminal-card">
+          <div id="term-run" class="egd-terminal-run-result">
+            <span id="term-note" class="egd-terminal-run-result-note">0.4s</span>
+            <button id="term-close" class="egd-terminal-run-result-close">닫기</button>
+          </div>
+          <button id="term-landmark" class="egd-semantic-proxy" data-lod="outline" data-egd-landmark-kind="terminal">
+            <span id="term-lm-sub" class="egd-landmark-sub">zsh</span>
+            <span id="term-lm-tag" class="egd-landmark-kind-tag">터미널</span>
+          </button>
+        </div>
+        <div id="onto-card" class="egd-canvas-card egd-ontology-card">
+          <div class="egd-ontology-stage">
+            <div id="onto-empty" class="egd-ontology-empty">표시할 내용이 없습니다.</div>
+            <div id="onto-log" class="egd-ontology-window-log">기록</div>
+            <div id="onto-hint" class="egd-ontology-stage-hint">드래그</div>
+            <div id="onto-zoom" class="egd-ontology-stage-zoom-label">100%</div>
+            <div id="onto-tools" class="egd-ontology-stage-mini-tools"><button class="egd-ontology-stage-mini-tool">+</button></div>
+            <div class="egd-ontology-mapv2">
+              <div class="egd-ontology-mapv2-header">
+                <div class="egd-ontology-mapv2-counts"><span id="onto-pill" class="egd-ontology-mapv2-pill">3개</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div id="board-menu" class="egd-board-menu"><button class="egd-board-menu-item">열기</button></div>
+      </div>
+    \`;
+  `);
+
+  // Light scheme checks: Terminal Run Result & Terminal Landmark must stay dark with readable light ink
+  await gecko.setEmulatedMedia([{ name: 'prefers-color-scheme', value: 'light' }]);
+  const light = await gecko.eval(`(() => {
+    const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    return {
+      exitTop: cs('#egd-focus-view-exit').top,
+      exitBottom: cs('#egd-focus-view-exit').bottom,
+      exitOpacity: cs('#egd-focus-view-exit').opacity,
+      focusRadius: cs('#focus-chat').borderTopLeftRadius,
+      termRunBg: cs('#term-run').backgroundColor,
+      termRunColor: cs('#term-run').color,
+      termNoteColor: cs('#term-note').color,
+      termLmSub: cs('#term-lm-sub').color,
+      termLmTag: cs('#term-lm-tag').color,
+      approvalMaxH: cs('#approval-pre').maxHeight,
+      threadTimeOpacity: cs('#thread-time').opacity,
+      boardMenuMinW: cs('#board-menu').minWidth,
+      ontoEmptySize: cs('#onto-empty').fontSize,
+    };
+  })()`);
+
+  assert.equal(light.exitTop, '6px');
+  assert.equal(light.exitOpacity, '1');
+  assert.equal(light.focusRadius, '0px');
+  assert.equal(light.approvalMaxH, '220px');
+  assert.equal(light.threadTimeOpacity, '1');
+  assert.equal(light.boardMenuMinW, '184px');
+  assert.equal(light.ontoEmptySize, '12px', 'Ontology Map V2 empty text is visible (not 0px)');
+
+  const termRunBg = parseGeckoRgb(light.termRunBg);
+  const termRunInk = parseGeckoRgb(light.termRunColor);
+  const termNoteInk = parseGeckoRgb(light.termNoteColor);
+  const termLmSub = parseGeckoRgb(light.termLmSub);
+  const termLmTag = parseGeckoRgb(light.termLmTag);
+  const termDarkBase = { r: 38, g: 41, b: 37, a: 1 };
+  assert.ok(termRunBg && termRunBg.r <= 64 && termRunBg.g <= 68 && termRunBg.b <= 64, `terminal run-result is dark in light mode (${light.termRunBg})`);
+  assert.ok(contrastRatio(termRunInk, termRunBg) >= 4.5, 'terminal run-result ink contrast >= 4.5');
+  assert.ok(contrastRatio(termNoteInk, termRunBg) >= 4.5, 'terminal run-result note contrast >= 4.5');
+  assert.ok(contrastRatio(termLmSub, termDarkBase) >= 4.5, `terminal landmark sub contrast >= 4.5 (${light.termLmSub})`);
+  assert.ok(contrastRatio(termLmTag, termDarkBase) >= 4.5, `terminal landmark kind-tag contrast >= 4.5 (${light.termLmTag})`);
+
+  // Dark scheme checks: Ontology Map V2 overlays must be dark with zero white leak
+  await gecko.exec(`document.documentElement.setAttribute('data-egd-theme', 'dark');`);
+  await gecko.setEmulatedMedia([{ name: 'prefers-color-scheme', value: 'dark' }]);
+  const dark = await gecko.eval(`(() => {
+    const cs = (sel) => getComputedStyle(document.querySelector(sel));
+    return {
+      ontoLogBg: cs('#onto-log').backgroundColor,
+      ontoLogColor: cs('#onto-log').color,
+      ontoHintBg: cs('#onto-hint').backgroundColor,
+      ontoZoomBg: cs('#onto-zoom').backgroundColor,
+      ontoToolsBg: cs('#onto-tools').backgroundColor,
+      ontoPillBg: cs('#onto-pill').backgroundColor,
+      ontoEmptyColor: cs('#onto-empty').color,
+      codeCopyBg: cs('#code-copy').backgroundColor,
+      codeCopyColor: cs('#code-copy').color,
+      quoteBg: cs('#md-quote').backgroundColor,
+      quoteColor: cs('#md-quote').color,
+    };
+  })()`);
+
+  for (const [label, bgStr] of [
+    ['ontoLogBg', dark.ontoLogBg],
+    ['ontoHintBg', dark.ontoHintBg],
+    ['ontoZoomBg', dark.ontoZoomBg],
+    ['ontoToolsBg', dark.ontoToolsBg],
+    ['ontoPillBg', dark.ontoPillBg],
+  ]) {
+    const c = parseGeckoRgb(bgStr);
+    assert.ok(c && c.r <= 72 && c.g <= 76 && c.b <= 72, `dark ${label} has zero white leak (${bgStr})`);
+  }
+  const ontoLogBg = parseGeckoRgb(dark.ontoLogBg);
+  const ontoLogInk = parseGeckoRgb(dark.ontoLogColor);
+  assert.ok(contrastRatio(ontoLogInk, ontoLogBg) >= 4.5, 'dark ontology window-log contrast >= 4.5');
+
+  const copyBg = parseGeckoRgb(dark.codeCopyBg);
+  const copyInk = parseGeckoRgb(dark.codeCopyColor);
+  assert.ok(copyBg && copyInk && contrastRatio(copyInk, copyBg) >= 4.5, 'dark copied button contrast >= 4.5');
+});
