@@ -192,6 +192,17 @@ export function createTerminalZone(deps) {
     // (D-X6). The shared result card renders above the terminal; a failure's
     // file:line opens the selected Board's project File at that line.
     const runResultPanel = el('section', { class: 'egd-terminal-run-result', hidden: true, 'aria-label': '명령 결과', data: { testid: 'terminal-run-result' } });
+    const closeRunResult = ({ restoreFocus = false } = {}) => {
+      runResultPanel.hidden = true;
+      runChip.setAttribute('aria-expanded', 'false');
+      if (restoreFocus && !runChip.hidden) runChip.focus?.();
+    };
+    runResultPanel.addEventListener('keydown', (ev) => {
+      if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || runResultPanel.hidden) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      closeRunResult({ restoreFocus: true });
+    });
     let runResultSeq = 0;
     const showRunResult = (runResult) => {
       if (!runResult || typeof runResult !== 'object' || typeof runResult.output !== 'string') return;
@@ -216,7 +227,7 @@ export function createTerminalZone(deps) {
         el('span', { class: 'egd-terminal-run-result-title' }, '명령 결과'),
         el('span', { class: 'egd-terminal-run-result-note' }, '직접 입력한 명령의 출력에서 읽었습니다'),
         el('button', { type: 'button', class: 'egd-terminal-run-result-close', 'aria-label': '명령 결과 닫기', data: { testid: 'terminal-run-result-close' },
-          onclick: (ev) => { ev.stopPropagation(); runResultPanel.hidden = true; runChip.setAttribute('aria-expanded', 'false'); } }, '닫기'));
+          onclick: (ev) => { ev.stopPropagation(); closeRunResult({ restoreFocus: true }); } }, '닫기'));
       runResultPanel.replaceChildren(bar, resultCard);
       runResultPanel.dataset.outcome = summary.outcome;
       runResultPanel.hidden = false;

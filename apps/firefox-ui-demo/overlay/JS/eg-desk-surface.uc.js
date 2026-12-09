@@ -9889,7 +9889,7 @@
     return panel;
   }
 
-  const boardHistory = { boardId: null, title: '', rows: [], page: null, selected: null, record: null, confirming: false, busy: false, message: null, failed: false };
+  const boardHistory = { boardId: null, title: '', rows: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false, message: null, failed: false };
 
   function closeBoardHistoryPanel({ restoreFocus = false } = {}) {
     const panel = document.getElementById('egd-board-history');
@@ -9903,12 +9903,14 @@
   async function openBoardHistoryPanel(boardId) {
     closeBoardHistoryPanel();
     Object.assign(boardHistory, { boardId, title: boardTitleFor(boardId), rows: [], page: null, selected: null, record: null,
-      confirming: false, busy: false, message: '버전 기록을 불러오는 중입니다…', failed: false });
+      confirming: false, busy: false, loading: false, message: '버전 기록을 불러오는 중입니다…', failed: false });
     const panel = el('section', { id: 'egd-board-history', class: 'egd-store-panel', role: 'dialog', 'aria-label': `${boardHistory.title} 버전 기록`, data: { testid: 'board-history', boardId } });
     panel.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
+      if (boardHistory.busy) return;
+      if (boardHistory.confirming) { boardHistory.confirming = false; renderBoardHistoryPanel('revert'); return; }
       closeBoardHistoryPanel({ restoreFocus: true });
     });
     document.documentElement.appendChild(panel);
@@ -9919,7 +9921,15 @@
 
   async function loadBoardHistory({ more = false, focusFirst = false } = {}) {
     const boardId = boardHistory.boardId;
-    const page = await deskStoreSync().boardRevisions(boardId, { before: more ? boardHistory.page?.nextBefore : undefined });
+    if (boardHistory.loading) return;
+    boardHistory.loading = true;
+    if (more) renderBoardHistoryPanel('more');
+    let page;
+    try {
+      page = await deskStoreSync().boardRevisions(boardId, { before: more ? boardHistory.page?.nextBefore : undefined });
+    } finally {
+      if (boardHistory.boardId === boardId) boardHistory.loading = false;
+    }
     if (boardHistory.boardId !== boardId || !document.getElementById('egd-board-history')) return;
     if (page.missing) Object.assign(boardHistory, { rows: [], page: null, failed: false, message: '아직 버전 기록이 없습니다. 이 보드를 저장하면 기록이 시작됩니다.' });
     else if (page.unavailable || page.error) Object.assign(boardHistory, { failed: true, message: '버전 기록을 불러오지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.' });
@@ -9980,7 +9990,7 @@
       boardHistory.message ? el('p', { class: 'egd-store-panel-status', role: 'status' }, boardHistory.message) : null,
       boardHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => loadBoardHistory() }, ChatState.COMMON_STATUS_COPY.retry) : null,
       boardHistoryListView(boardHistory.rows, { selected: boardHistory.selected, onSelect: selectBoardHistoryRow }),
-      boardHistory.page?.hasMore ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'more' }, onclick: () => loadBoardHistory({ more: true }) }, '더 보기') : null,
+      boardHistory.page?.hasMore ? el('button', { type: 'button', class: 'egd-store-more', disabled: boardHistory.loading ? 'true' : null, data: { focusKey: 'more' }, onclick: () => loadBoardHistory({ more: true }) }, boardHistory.loading ? '불러오는 중…' : '더 보기') : null,
       boardHistory.selected == null ? null : boardHistoryPreviewView(boardHistory.record, {
         busy: boardHistory.busy, confirming: boardHistory.confirming, current: !!selectedRow?.current, dirty: !!projection?.dirty,
         onRevert: () => { boardHistory.confirming = true; renderBoardHistoryPanel('confirm'); },
@@ -51143,7 +51153,7 @@
     return null;
   }
 
-  const deskHistory = { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, message: null, failed: false };
+  const deskHistory = { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false, message: null, failed: false };
 
   function closeDeskHistoryPanel({ restoreFocus = false } = {}) {
     const panel = document.getElementById('egd-desk-history');
@@ -51155,14 +51165,14 @@
 
   async function openDeskHistoryPanel() {
     closeDeskHistoryPanel();
-    Object.assign(deskHistory, { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false,
+    Object.assign(deskHistory, { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false,
       message: '복구 기록을 불러오는 중입니다…', failed: false });
   // DRAWER-REUSE-BEGIN
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeDeskHistoryPanel.cache) {
       const panel = closeDeskHistoryPanel.cache; closeDeskHistoryPanel.cache = null;
       document.documentElement.appendChild(panel);
       renderDeskHistoryPanel('close');
-      await loadDeskHistoryPage({ focusFirst: true });
+      await requestDeskHistoryPage({ focusFirst: true });
       return panel;
     }
   // DRAWER-REUSE-END
@@ -51171,12 +51181,26 @@
       if (ev.key !== 'Escape') return;
       ev.preventDefault();
       ev.stopPropagation();
+      if (deskHistory.busy) return;
+      if (deskHistory.confirming) { deskHistory.confirming = false; renderDeskHistoryPanel('restore'); return; }
       closeDeskHistoryPanel({ restoreFocus: true });
     });
     document.documentElement.appendChild(panel);
     renderDeskHistoryPanel('close');
-    await loadDeskHistoryPage({ focusFirst: true });
+    await requestDeskHistoryPage({ focusFirst: true });
     return panel;
+  }
+
+  async function requestDeskHistoryPage({ more = false, focusFirst = false } = {}) {
+    if (deskHistory.loading) return;
+    deskHistory.loading = true;
+    if (more) renderDeskHistoryPanel('more');
+    try {
+      await loadDeskHistoryPage({ more, focusFirst });
+    } finally {
+      deskHistory.loading = false;
+      if (document.getElementById('egd-desk-history')) renderDeskHistoryPanel();
+    }
   }
 
   async function loadDeskHistoryPage({ more = false, focusFirst = false } = {}) {
@@ -51251,9 +51275,9 @@
       // D-R1: what the journal keeps, as the bridge reports it (an older bridge says nothing).
       RecoveryState.deskRetentionText(deskHistory.page?.retention) ? el('p', { class: 'egd-store-panel-copy', data: { testid: 'desk-history-retention' } }, RecoveryState.deskRetentionText(deskHistory.page.retention)) : null,
       deskHistory.message ? el('p', { class: 'egd-store-panel-status', role: 'status' }, deskHistory.message) : null,
-      deskHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => loadDeskHistoryPage() }, ChatState.COMMON_STATUS_COPY.retry) : null,
+      deskHistory.failed ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'retry' }, onclick: () => requestDeskHistoryPage() }, ChatState.COMMON_STATUS_COPY.retry) : null,
       deskHistoryListView(deskHistory.rows, { selected: deskHistory.selected, onSelect: selectDeskHistoryRow }),
-      deskHistory.page?.hasMore ? el('button', { type: 'button', class: 'egd-store-more', data: { focusKey: 'more' }, onclick: () => loadDeskHistoryPage({ more: true }) }, '더 보기') : null,
+      deskHistory.page?.hasMore ? el('button', { type: 'button', class: 'egd-store-more', disabled: deskHistory.loading ? 'true' : null, data: { focusKey: 'more' }, onclick: () => requestDeskHistoryPage({ more: true }) }, deskHistory.loading ? '불러오는 중…' : '더 보기') : null,
       deskHistory.selected == null ? null : deskHistoryPreviewView(deskHistory.record, {
         busy: deskHistory.busy, confirming: deskHistory.confirming, current: !!selectedRow?.current,
         onRestore: () => { deskHistory.confirming = true; renderDeskHistoryPanel('confirm'); },

@@ -876,3 +876,64 @@ test('Wave 3b (#51 #2): Cmd+K Command Palette and Board Switcher mutually close 
   const toggleSwitcherSrc = extractSection('  function toggleAgendaSwitcher(', '  function markAgendaDirty(');
   assert.match(toggleSwitcherSrc, /if \(state\.railSearch\?\.open && typeof closeRailSearchPanel === 'function'\) closeRailSearchPanel\(\{ restoreFocus: false \}\);/);
 });
+
+test('Wave 4: Board History and Desk History guard concurrent load-more and stage Escape during confirm/busy', async () => {
+  const { doc, el } = miniDOM();
+  let revCalls = 0;
+  let resolvePage = null;
+  const bhSrc = extractSection('  const boardHistory = {', '  function boardHistoryListView(');
+  const ctx = {
+    document: doc,
+    el,
+    state: { boards: { projections: {} } },
+    boardTitleFor: () => '테스트 보드',
+    deskStoreSync: () => ({
+      boardRevisions: () => {
+        revCalls += 1;
+        return new Promise(res => { resolvePage = res; });
+      },
+    }),
+    renderBoardHistoryPanel(focusKey) { ctx.lastFocusKey = focusKey; },
+    lastFocusKey: null,
+  };
+  runInNewContext(`${bhSrc}\nglobalThis.api = { boardHistory, openBoardHistoryPanel, closeBoardHistoryPanel, loadBoardHistory };`, ctx);
+
+  // 1. Concurrent loadBoardHistory call while first is in flight is deduplicated
+  const openPromise = ctx.api.openBoardHistoryPanel('b1');
+  assert.equal(revCalls, 1);
+  assert.equal(ctx.api.boardHistory.loading, true);
+  await ctx.api.loadBoardHistory({ more: true });
+  assert.equal(revCalls, 1, 'duplicate in-flight load-more prevented');
+  resolvePage({ rows: [{ revision: 1 }], hasMore: true, nextBefore: 1 });
+  const panel = await openPromise;
+  assert.equal(ctx.api.boardHistory.loading, false);
+
+  // 2. Escape while busy does not close panel
+  ctx.api.boardHistory.busy = true;
+  panel.dispatch('keydown', { key: 'Escape' });
+  assert.ok(doc.getElementById('egd-board-history'), 'Escape ignored while busy');
+  ctx.api.boardHistory.busy = false;
+
+  // 3. Escape while confirming cancels confirm step without closing panel
+  ctx.api.boardHistory.confirming = true;
+  panel.dispatch('keydown', { key: 'Escape' });
+  assert.equal(ctx.api.boardHistory.confirming, false);
+  assert.equal(ctx.lastFocusKey, 'revert');
+  assert.ok(doc.getElementById('egd-board-history'), 'panel remains open after cancelling confirm');
+
+  // 4. Next Escape closes panel cleanly
+  panel.dispatch('keydown', { key: 'Escape' });
+  assert.equal(doc.getElementById('egd-board-history'), null, 'Escape closes panel when not confirming');
+
+  // 5. Verify Desk History has matching busy/confirming Escape & loading guard
+  const dhSrc = extractSection('  const deskHistory = {', '  // One row per saved point;');
+  assert.match(dhSrc, /if \(deskHistory\.busy\) return;/);
+  assert.match(dhSrc, /if \(deskHistory\.confirming\) \{ deskHistory\.confirming = false; renderDeskHistoryPanel\('restore'\); return; \}/);
+  assert.match(dhSrc, /if \(deskHistory\.loading\) return;/);
+});
+
+test('Wave 4: Terminal runResultPanel closes on Escape and restores focus to runChip', () => {
+  const termSrc = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceTerminal.mjs', import.meta.url), 'utf8');
+  assert.match(termSrc, /runResultPanel\.addEventListener\('keydown', \(ev\) => \{\s*if \(ev\.key !== 'Escape' \|\| ev\.isComposing \|\| ev\.keyCode === 229 \|\| runResultPanel\.hidden\) return;[\s\S]{0,160}closeRunResult\(\{ restoreFocus: true \}\);/);
+  assert.match(termSrc, /testid: 'terminal-run-result-close'[\s\S]{0,120}closeRunResult\(\{ restoreFocus: true \}\)/);
+});
