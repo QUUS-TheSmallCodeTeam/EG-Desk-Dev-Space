@@ -370,7 +370,9 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /if \(typeof transitionFocusForTargetCard === 'function' && transitionFocusForTargetCard\(card\)\) return;/);
   assert.match(surfaceSource, /restoreSideDockSession/);
   assert.match(surfaceSource, /ensureFocusCardSwitcher/);
-  assert.match(surfaceSource, /onOpenVisualBrief:/);
+  assert.match(surfaceSource, /function focusSwitcherCardTitle\(card\)/);
+  assert.match(surfaceSource, /spawnMemoCard\(\{ point: computeFreeMemoPoint\(\), text: markdown, keepFocus: true \}\)/);
+  assert.match(surfaceSource, /\bonOpenVisualBrief,/);
 });
 
 test('EGDeskSideDock persists and safely restores pinnedCardIds, activeTabId, width, and collapsed across sessions', () => {

@@ -38169,6 +38169,39 @@
     }
   }
 
+  function focusSwitcherCardTitle(card) {
+    if (!card) return '카드';
+    if (card.classList.contains('egd-browser-card')) {
+      const pageTitle = card.querySelector?.('.egd-card-page-title')?.textContent?.trim();
+      if (pageTitle) return pageTitle;
+      const rawUrl = card.querySelector?.('.egd-card-url')?.value || card._browserUrl || card.dataset?.url || '';
+      if (rawUrl && typeof browserDisplayHost === 'function') {
+        const host = browserDisplayHost(rawUrl);
+        if (host) return host;
+      }
+      return '브라우저';
+    }
+    if (card.classList.contains('egd-memo-card')) {
+      const base = card.querySelector?.('.egd-memo-title')?.textContent?.trim() || '메모';
+      const firstLine = String(card._memoRecord?.text || '').split('\n').map(s => s.replace(/^#+\s*/, '').trim()).find(Boolean) || '';
+      if (firstLine) {
+        const snippet = firstLine.length > 18 ? `${firstLine.slice(0, 17).trimEnd()}…` : firstLine;
+        return `${base} · ${snippet}`;
+      }
+      return base;
+    }
+    if (card.classList.contains('egd-chat-card')) {
+      const activeRoom = card.querySelector?.('.egd-codex-thread-active-title')?.textContent?.trim();
+      if (activeRoom) return activeRoom;
+      return card.querySelector?.('.egd-chat-card-title')?.textContent?.trim() || '대화';
+    }
+    if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
+    const domTitle = card.querySelector?.('.egd-desk-window-title, .egd-desk-window-identity, .egd-result-card-title')?.textContent?.replace(/\s+/g, ' ')?.trim();
+    if (domTitle) return domTitle;
+    if (typeof presentationBadgeLabel === 'function') return presentationBadgeLabel(card);
+    return typeof cardLabelForViewportRail === 'function' ? cardLabelForViewportRail(card) : (card.id || '카드');
+  }
+
   function listFocusSwitchableCards() {
     const layer = document.getElementById('egd-canvas-layer');
     if (!layer) return [];
@@ -38179,14 +38212,14 @@
       if (!card || !card.isConnected || card.hidden) continue;
       if (sideDockInstance?.isPinned?.(card)) continue;
       const kind = card.dataset?.deskWindowKind || (card.classList.contains('egd-chat-card') ? 'chat' : 'card');
-      const title = typeof cardLabelForViewportRail === 'function'
-        ? cardLabelForViewportRail(card)
-        : (card._windowTitle || card.id);
+      const title = focusSwitcherCardTitle(card) || card.id;
+      const rawKindLabel = kindLabels[kind] || '';
+      const kindLabel = rawKindLabel && rawKindLabel !== title && !title.startsWith(rawKindLabel) ? rawKindLabel : '';
       out.push({
         id: card.id,
         card,
-        title: title || card.id,
-        kindLabel: kindLabels[kind] || kindLabels.card || '',
+        title,
+        kindLabel,
         current: card.id === currentId,
       });
     }
@@ -38214,15 +38247,28 @@
     if (!focusCardSwitcherInstance) return;
     const inFocus = state.cardFullscreen?.mode === 'focus' && !state.surface?.initialBrowserFocus;
     const currentCard = inFocus && state.cardFullscreen?.cardId ? document.getElementById(state.cardFullscreen.cardId) : null;
-    const currentTitle = currentCard && typeof cardLabelForViewportRail === 'function'
-      ? cardLabelForViewportRail(currentCard)
-      : (currentCard?._windowTitle || '');
+    const currentTitle = currentCard ? focusSwitcherCardTitle(currentCard) : '';
     const vis = sideDockInstance?.isVisible?.() === true;
     focusCardSwitcherInstance.sync({
       visible: inFocus,
       currentTitle,
       sideDockOffsetPx: vis ? sideDockReservedWidthNow() : 0,
     });
+  }
+
+  function computeFreeMemoPoint() {
+    const folded = (typeof MemoState !== 'undefined' && MemoState?.MEMO_FRAME?.folded) || { width: 280, height: 220 };
+    const safe = typeof safeViewportWorldRect === 'function'
+      ? safeViewportWorldRect()
+      : { left: 0, top: 0, right: 1280, bottom: 800 };
+    const occupied = Array.from(document.querySelectorAll('.egd-canvas-card, .egd-canvas-shape, .egd-board-region'))
+      .map(persistentEntityGeometry);
+    const placement = typeof SurfaceState !== 'undefined' && typeof SurfaceState.placeCanvasView === 'function'
+      ? SurfaceState.placeCanvasView({ size: folded, safe, occupied, gap: 24 })
+      : null;
+    return placement
+      ? { x: placement.x, y: placement.y }
+      : { x: Math.round((safe.left + safe.right) / 2 - folded.width / 2), y: Math.round((safe.top + safe.bottom) / 2 - folded.height / 2) };
   }
 
   function restoreSideDockSession() {
@@ -38335,7 +38381,8 @@
           label: qText.memo || '메모 고정',
           icon: 'note',
           run: () => {
-            const card = document.querySelector('#egd-canvas-layer .egd-memo-card') || spawnMemoCard?.();
+            const card = document.querySelector('#egd-canvas-layer .egd-memo-card')
+              || spawnMemoCard?.({ point: computeFreeMemoPoint() });
             if (card) pinCardToSideDock(card);
           },
         },
@@ -38555,8 +38602,11 @@
       },
       onSaveAsMemo: (markdown) => {
         if (typeof spawnMemoCard === 'function' && markdown) {
-          spawnMemoCard({ text: markdown });
-          if (typeof boardNotice === 'function') boardNotice('브리프를 메모 카드로 저장했습니다.');
+          const created = spawnMemoCard({ point: computeFreeMemoPoint(), text: markdown, keepFocus: true });
+          if (created) {
+            markAgendaDirty('save-brief-memo', created);
+            if (typeof boardNotice === 'function') boardNotice('브리프를 메모 카드로 저장했습니다.');
+          }
         }
       },
       notify: (text) => { if (typeof boardNotice === 'function') boardNotice(text); },
@@ -38565,6 +38615,10 @@
     if (visualBriefLastCaps) visualBriefHostInstance.setCapabilities(visualBriefLastCaps);
     window.addEventListener?.('unload', () => { try { visualBriefHostInstance?.dispose?.(); } catch {} }, { once: true });
     return visualBriefHostInstance;
+  }
+
+  function onOpenVisualBrief(brief) {
+    return state.visualBrief?.presentLocal?.(brief);
   }
 
   function syncVisualBriefCapabilities(capabilities) {
@@ -52834,8 +52888,8 @@
       host.appendChild(buildHUD());
       installArrowRowKeys();
       restoreSurfaceEntry(lifecycle, deskSession, legacyStore);
-      window.setTimeout(() => { if (typeof restoreSideDockSession === 'function') restoreSideDockSession(); }, 0);
       installFirstRunDeskEntry();
+      window.setTimeout(() => { if (typeof restoreSideDockSession === 'function') restoreSideDockSession(); }, 0);
       state.codex.localHistoryBootReady = true;
       if (state.codex.legacyChatBackupRequired && !state.codex.legacyChatBackupKey) boardNotice(state.codex.localHistoryError);
       void state.codexBridge.loadLocalHistory(legacyChatRecords);
@@ -52875,10 +52929,10 @@
       getProjectTarget,
       makeSourceRef,
       markAgendaDirty,
+      onOpenVisualBrief,
       ontologyRecordLinks,
       openBoardProjectFileAt,
       openChatInputPanel,
-      onOpenVisualBrief: (brief) => state.visualBrief?.presentLocal?.(brief),
       raiseCardZ,
       resolveCanvasCardPlacement,
       revealOpenCanvasCard,
