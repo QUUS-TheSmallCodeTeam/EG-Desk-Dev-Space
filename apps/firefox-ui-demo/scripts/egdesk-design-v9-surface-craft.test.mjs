@@ -327,7 +327,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-codex-message-row">
                 <div class="egd-codex-message-stack">
                   <div id="long-url-bubble" class="egd-codex-bubble egd-codex-bubble-assistant">
-                    <div class="egd-codex-bubble-content"><a id="long-url-link" class="egd-codex-inline-link" href="#">https://example.invalid/very-long-unbroken-segment-0123456789/abcdefghijklmnopqrstuvwxyz/0123456789/abcdefghijklmnopqrstuvwxyz/final-segment-path</a></div>
+                    <div class="egd-codex-bubble-content"><p id="long-url-p"><a id="long-url-link" class="egd-codex-inline-link" href="#">https://example.invalid/very-long-unbroken-segment-0123456789/abcdefghijklmnopqrstuvwxyz/0123456789/abcdefghijklmnopqrstuvwxyz/final-segment-path</a></p></div>
                   </div>
                 </div>
               </div>
@@ -337,14 +337,20 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           <div id="resize-se" class="egd-card-resize-hit egd-card-resize-hit-se"></div>
         </div>
         <div id="egd-selection-marquee" style="display:block;width:120px;height:80px;"></div>
-        <form class="egd-settings-agent-form">
-          <div class="egd-settings-field egd-settings-field-invalid">
-            <label id="agent-label" class="egd-settings-form-label">이름</label>
-            <input id="agent-invalid-input" class="egd-settings-form-input" value="중복" />
-            <span id="agent-err" class="egd-settings-field-error">이미 있는 이름입니다</span>
-          </div>
-          <span id="agent-count" class="egd-settings-form-count">2 / 40</span>
-        </form>
+        <div id="settings-content-form" class="egd-settings-content">
+          <form class="egd-settings-agent-form">
+            <div class="egd-settings-field egd-settings-field-invalid">
+              <label id="agent-label" class="egd-settings-form-label">이름</label>
+              <input id="agent-invalid-input" class="egd-settings-form-input" value="중복" />
+              <span id="agent-err" class="egd-settings-field-error">이미 있는 이름입니다</span>
+            </div>
+            <div class="egd-settings-swatches">
+              <button id="swatch-active" type="button" class="egd-settings-swatch egd-profile-avatar-tone-0 egd-settings-swatch-active" aria-pressed="true"></button>
+            </div>
+            <span id="agent-count" class="egd-settings-form-count">2 / 40</span>
+            <div id="agent-form-actions" class="egd-settings-form-actions"><button type="button" class="egd-settings-btn">취소</button></div>
+          </form>
+        </div>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -389,6 +395,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       reopenRadius: cs('#reopen-chip').borderTopLeftRadius,
       chatInlinePad: cs('#chat-inline-form').paddingTop,
       longUrlWrap: cs('#long-url-link').overflowWrap,
+      longUrlPWrap: cs('#long-url-p').overflowWrap,
       longBubbleWidth: document.querySelector('#long-url-bubble').getBoundingClientRect().width,
       jumpBottomRadius: cs('#jump-bottom').borderTopLeftRadius,
       jumpBottomBg: cs('#jump-bottom').backgroundColor,
@@ -401,6 +408,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       agentCountSize: cs('#agent-count').fontSize,
       agentInvalidBg: cs('#agent-invalid-input').backgroundColor,
       agentInvalidColor: cs('#agent-invalid-input').color,
+      agentContentPadBottom: cs('#settings-content-form').paddingBottom,
+      agentFooterBg: cs('#agent-form-actions').backgroundColor,
+      swatchActiveShadow: cs('#swatch-active').boxShadow,
     };
   })()`);
 
@@ -427,6 +437,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(light.reopenRadius, '999px', 'Reopen-closed chip uses virtual pill radius');
   assert.equal(light.chatInlinePad, '10px', 'Chat inline rename/delete form uses 10px breathing room');
   assert.equal(light.longUrlWrap, 'anywhere', 'Long inline links wrap anywhere inside Chat bubbles');
+  assert.equal(light.longUrlPWrap, 'anywhere', 'Chat bubble paragraphs wrap unbroken tokens anywhere');
   assert.ok(light.longBubbleWidth <= 410, `140-char unbroken URL stays within 410px narrow Chat card (got ${light.longBubbleWidth})`);
   assert.equal(light.jumpBottomRadius, '999px', 'Chat jump-to-bottom cue uses virtual pill radius');
   assert.equal(light.jumpBottomDockPos, 'sticky', 'Chat jump-to-bottom dock is sticky over message log');
@@ -437,6 +448,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.equal(light.agentLabelSize, '12px', 'Settings Agent form label uses integer 12px');
   assert.equal(light.agentCountSize, '11px', 'Settings Agent form counter uses integer 11px');
   assert.ok(contrastRatio(parseGeckoRgb(light.agentInvalidColor), parseGeckoRgb(light.agentInvalidBg)) >= 4.5, 'light invalid Agent input contrast >= 4.5');
+  assert.equal(light.agentContentPadBottom, '0px', 'Settings content hosting Agent form keeps 0px bottom padding so sticky footer sits flush');
+  const agentFooterBg = parseGeckoRgb(light.agentFooterBg);
+  assert.ok(agentFooterBg && agentFooterBg.a === 1, `Agent form sticky footer is opaque (${light.agentFooterBg})`);
+  assert.match(light.swatchActiveShadow, /4px/, `Selected Agent avatar swatch renders crisp 4px outer ring (${light.swatchActiveShadow})`);
 
   const termRunBg = parseGeckoRgb(light.termRunBg);
   const termRunInk = parseGeckoRgb(light.termRunColor);
@@ -498,6 +513,9 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       jumpBottomColor: cs('#jump-bottom').color,
       agentInvalidBg: cs('#agent-invalid-input').backgroundColor,
       agentInvalidColor: cs('#agent-invalid-input').color,
+      agentContentPadBottom: cs('#settings-content-form').paddingBottom,
+      agentFooterBg: cs('#agent-form-actions').backgroundColor,
+      swatchActiveShadow: cs('#swatch-active').boxShadow,
     };
   })()`);
 
