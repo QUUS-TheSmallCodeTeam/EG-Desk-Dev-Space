@@ -1334,7 +1334,7 @@ export function createOntologyZone(deps) {
           },
           onkeydown: (ev) => {
             ev?.stopPropagation?.();
-            if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing) {
+            if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing && ev?.keyCode !== 229) {
               ev?.preventDefault?.();
               v2.searchQuery = '';
               v2.pendingHumanFocus = { kind: 'search', start: 0, end: 0 };
@@ -1840,7 +1840,7 @@ export function createOntologyZone(deps) {
       },
       onkeydown: (ev) => {
         ev?.stopPropagation?.();
-        if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing) {
+        if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing && ev?.keyCode !== 229) {
           ev?.preventDefault?.();
           v2.searchQuery = '';
           v2.pendingDebugFocus = { kind: 'search', start: 0, end: 0 };
@@ -2099,7 +2099,7 @@ export function createOntologyZone(deps) {
       class: 'egd-ontology-mapv2',
       data: { testid: 'ontology-map-v2', look: designOn ? 'virtual' : 'base', activeRoom: vm.activeRoom },
       onkeydown: (ev) => {
-        if (ev?.key !== 'Escape' || ev?.isComposing || !v2.selectedKey) return;
+        if (ev?.key !== 'Escape' || ev?.isComposing || ev?.keyCode === 229 || !v2.selectedKey) return;
         const tag = String(ev?.target?.localName || ev?.target?.tagName || '').toLowerCase();
         if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
         ev?.preventDefault?.();

@@ -1137,3 +1137,39 @@ test('Wave 6: Memo close flushes pending draft before reopen snapshot and Bridge
   assert.match(surfaceSource, /if \(!confirmed && action === 'delete' && !window\.confirm\(/);
   assert.match(surfaceSource, /if \(plan\.action === 'confirm' && !confirmed && !window\.confirm\(/);
 });
+
+test('Wave 7: Korean IME (isComposing / keyCode 229) guards all text-input Enter & Escape submit/cancel handlers', async () => {
+  // 1. Live behavior check on EGDeskContextSuggestSettings never-suggest input
+  const ContextSuggest = await import('../overlay/resources/EGDeskContextSuggestSettings.sys.mjs');
+  const { doc } = miniDOM();
+  let added = 0;
+  const sec = ContextSuggest.renderContextSuggestSettings({
+    document: doc,
+    view: { status: 'ready', value: { mode: 'auto', neverSuggest: [] } },
+    onAdd: () => { added += 1; },
+  });
+  const nsInput = sec.querySelector('[data-testid="settings-never-suggest-input"]') || sec.all('input')[0];
+  assert.ok(nsInput, 'never-suggest input rendered');
+  nsInput.value = 'example.com';
+  nsInput.dispatch('keydown', { key: 'Enter', isComposing: true });
+  nsInput.dispatch('keydown', { key: 'Enter', keyCode: 229 });
+  assert.equal(added, 0, 'IME composing Enter / keyCode 229 ignored on never-suggest input');
+  nsInput.dispatch('keydown', { key: 'Enter', isComposing: false, keyCode: 13 });
+  assert.equal(added, 1, 'settled Enter submits once');
+
+  // 2. Contract checks across Board rename, Save-As, Memo reply, Decision key, Portable passphrase, Ontology V2
+  const renameSrc = extractSection('  function buildAgendaRenameField(', '  function handleAgendaRowKey(');
+  assert.match(renameSrc, /if \(ev\.isComposing \|\| ev\.keyCode === 229\) return;\s*if \(ev\.key === 'Enter'\)/);
+  const saveAsSrc = extractSection("class: 'egd-agenda-close-field'", "class: 'egd-agenda-close-panel'");
+  assert.match(saveAsSrc, /if \(ev\.isComposing \|\| ev\.keyCode === 229 \|\| ev\.key !== 'Enter'\) return;/);
+  assert.match(saveAsSrc, /if \(ev\.isComposing \|\| ev\.keyCode === 229 \|\| ev\.key !== 'Escape'\) return;/);
+  const memoSrc = extractSection('  function spawnMemoCard(options = {}) {', '  function spawnMemoFromDock() {');
+  assert.match(memoSrc, /testid: 'memo-reply-input'[\s\S]{0,180}ev\.key !== 'Enter' \|\| ev\.isComposing \|\| ev\.keyCode === 229 \|\| ev\.shiftKey/);
+  assert.match(surfaceSource, /testid: 'settings-decision-key'[\s\S]{0,220}event\.key === 'Enter' && !event\.isComposing && event\.keyCode !== 229/);
+  assert.match(surfaceSource, /testid: 'settings-decision-gemini-key'[\s\S]{0,220}event\.key === 'Enter' && !event\.isComposing && event\.keyCode !== 229/);
+  assert.match(surfaceSource, /for \(const input of \[pass\.input, confirm\.input\]\) input\.addEventListener\('keydown', \(ev\) => \{ if \(ev\.key === 'Enter' && !ev\.isComposing && ev\.keyCode !== 229\)/);
+  assert.match(surfaceSource, /pass\.input\.addEventListener\('keydown', \(ev\) => \{ if \(ev\.key === 'Enter' && !ev\.isComposing && ev\.keyCode !== 229\)/);
+  const ontoSrc = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8');
+  assert.match(ontoSrc, /ev\?\.key === 'Escape' && v2\.searchQuery && !ev\?\.isComposing && ev\?\.keyCode !== 229/);
+  assert.match(ontoSrc, /ev\?\.key !== 'Escape' \|\| ev\?\.isComposing \|\| ev\?\.keyCode === 229 \|\| !v2\.selectedKey/);
+});

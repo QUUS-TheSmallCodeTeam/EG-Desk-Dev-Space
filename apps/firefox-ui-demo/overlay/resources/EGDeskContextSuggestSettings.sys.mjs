@@ -256,7 +256,7 @@ export function renderContextSuggestSettings({ document, view, onMode, onRemove,
   }
   add.addEventListener('click', submit)
   input.addEventListener('keydown', event => {
-    if (event?.key !== 'Enter' || event.isComposing) return undefined
+    if (event?.key !== 'Enter' || event.isComposing || event.keyCode === 229) return undefined
     event.preventDefault?.()
     return submit()
   })

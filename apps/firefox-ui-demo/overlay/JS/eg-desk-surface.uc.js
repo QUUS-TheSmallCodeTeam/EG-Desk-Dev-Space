@@ -10868,6 +10868,7 @@
       onkeydown: (ev) => {
         // Every key stays in the field: the row's own Enter/Space would open the Board.
         ev.stopPropagation();
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Enter') { ev.preventDefault(); settle(true, true); }
         else if (ev.key === 'Escape') { ev.preventDefault(); settle(false, true); }
       },
@@ -11139,7 +11140,7 @@
       data: { testid: 'board-save-as-name' },
       oninput: () => { input.removeAttribute('aria-invalid'); error.hidden = true; },
       onkeydown: (ev) => {
-        if (ev.key !== 'Enter') return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Enter') return;
         ev.preventDefault();
         ev.stopPropagation();
         submit();
@@ -11153,7 +11154,7 @@
       onmousedown: (ev) => { pressedOutside = ev.target === dialog; },
       onclick: (ev) => { if (ev.target === dialog && pressedOutside) closeBoardSaveAs(); },
       onkeydown: (ev) => {
-        if (ev.key !== 'Escape') return;
+        if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Escape') return;
         closeBoardSaveAs();
         ev.preventDefault();
         ev.stopPropagation();
@@ -40070,7 +40071,7 @@
     const replyInput = el('input', { type: 'text', class: 'egd-memo-reply-input', placeholder: '답글 달기 (Enter)', 'aria-label': '내 답글', maxlength: String(MemoState.MEMO_LIMITS.reply),
       data: { testid: 'memo-reply-input' },
       onkeydown: (ev) => {
-        if (ev.key !== 'Enter' || ev.isComposing || ev.shiftKey) return;
+        if (ev.key !== 'Enter' || ev.isComposing || ev.keyCode === 229 || ev.shiftKey) return;
         ev.preventDefault();
         if (!replyInput.value.trim()) return;
         try {
@@ -41022,7 +41023,7 @@
       const input = hideLegacySingleKey ? null : el('input', { type: 'password', class: 'egd-settings-decision-input', autocomplete: 'off', spellcheck: 'false',
         placeholder: inputPlaceholder, 'aria-label': inputLabel, disabled: inputOff ? 'true' : null, data: { testid: 'settings-decision-key' },
         'aria-describedby': !inlineGeminiProvider && decision.outcome?.phase === 'error' ? 'egd-settings-decision-result' : null,
-        onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void saveDecisionKey(input); } } });
+        onkeydown: (event) => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void saveDecisionKey(input); } } });
       const geminiTierNodes = !gt ? [] : [
         el('div', { class: 'egd-settings-decision-modes', role: 'radiogroup', 'aria-label': gt.groupLabel, data: { testid: 'settings-decision-gemini-tier' } },
           ...gt.tiers.map(choice => el('button', { type: 'button', role: 'radio', 'aria-checked': String(choice.selected),
@@ -41044,7 +41045,7 @@
             placeholder: slot.placeholder, 'aria-label': slot.label, disabled: slotOff ? 'true' : null,
             data: { testid: 'settings-decision-gemini-key', provider: slot.provider },
             'aria-describedby': slotOutcome?.phase === 'error' ? slotOutcomeId : null,
-            onkeydown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void saveDecisionKey(slotInput, slot.provider); } } });
+            onkeydown: (event) => { if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); void saveDecisionKey(slotInput, slot.provider); } } });
           return [
             el('div', { class: 'egd-settings-decision-key-row', data: { testid: 'settings-decision-gemini-slot', provider: slot.provider, saved: String(slot.saved), active: String(slot.active) } },
               el('span', { class: 'egd-settings-decision-hint' }, `${slot.label} · ${slot.statusText}`),
@@ -51145,7 +51146,7 @@
         submit.textContent = plain ? '암호 없이 내보내기' : '암호로 잠가 내보내기';
       };
       pass.input.addEventListener('input', sync);
-      for (const input of [pass.input, confirm.input]) input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); submit.click(); } });
+      for (const input of [pass.input, confirm.input]) input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); submit.click(); } });
       sync();
       return { label: title, children: [
         head(title),
@@ -51172,7 +51173,7 @@
       const pass = field('unlockPassphrase', '암호', { autofocus: true, invalid: view.errorField === 'passphrase' });
       const unlock = el('button', { type: 'button', class: 'egd-store-primary', disabled: busy, data: { focusKey: 'unlock', testid: 'portable-unlock' },
         onclick: () => actions.onUnlock?.(pass.input.value) }, '확인');
-      pass.input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); unlock.click(); } });
+      pass.input.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); unlock.click(); } });
       return { label: '암호로 잠긴 파일', children: [
         head('암호로 잠긴 파일'),
         el('p', { class: 'egd-store-panel-copy' }, [view.source?.fileName, view.preview?.sizeText].filter(Boolean).join(' · ')),
