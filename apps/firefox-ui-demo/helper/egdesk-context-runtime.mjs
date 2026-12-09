@@ -64,6 +64,8 @@ const CLAUDE_CONTEXT_NAMES = new Set(['egdesk_list_context', 'egdesk_read_source
 export const CLAUDE_PUBLISH_NAMES = Object.freeze(['egdesk_publish_output', 'egdesk_publish_briefing', 'egdesk_publish_briefing_multi', 'egdesk_publish_briefing_regions'])
 export const claudePublishOn = (env = process.env) => env?.EGDESK_CLAUDE_PUBLISH === 'on'
 const trackingKey = (ownerKey, conversationId) => `${ownerKey}\0${conversationId}`
+const MAX_CONTEXT_BINDINGS = 256
+const MAX_CONTEXT_CALLS = 512
 
 function webLocation(value) {
   if (typeof value !== 'string' || !value) return null
@@ -158,6 +160,7 @@ export class ContextRuntime {
     this.runtime = null
     this.bindings = new Map()
     this.calls = new Map()
+    this.activeCalls = new Set()
     this.resolutions = new Map()
     // Version numbers and comment numbers are assigned one at a time.
     this.outputQueue = Promise.resolve()
@@ -752,7 +755,9 @@ export class ContextRuntime {
         effort: readerConfiguration?.effort || prepared.readPlan.readerConfiguration?.effort || null } : {}) }, prepared.resolver, engineOf(authority))
     this.assertAuthority(authority)
     const value = { ...binding, authority, ownerKey: prepared.ownerKey, controllers: new Set() }
-    this.bindings.set(this.bindingKey(run), value)
+    const bKey = this.bindingKey(run)
+    this.bindings.set(bKey, value)
+    this.pruneBindings(bKey)
     const resolver = binding.resolver ? { resolver: binding.resolver } : {}
     run.context = { bindingId: binding.bindingId, capabilities: binding.capabilities, readerConfiguration: binding.readerConfiguration, captures: binding.captures, packets: [], briefings: [], outputs: [], ...resolver }
     this.runtime.emit(run, 'context.bound', { captures: binding.captures, bindingId: binding.bindingId, ...resolver })
@@ -803,7 +808,9 @@ export class ContextRuntime {
     this.assertAuthority(authority)
     const binding = { ...records[0], authority, ownerKey, sourceIds: [...sourceIds, ...spills.map(spill => spill.sourceId)], captures, spills, expiredSpills, bindingId: records[0].id, controllers: new Set() }
     for (const controller of previous?.controllers || []) controller.abort()
-    this.bindings.set(this.bindingKey(run), binding)
+    const bKey = this.bindingKey(run)
+    this.bindings.set(bKey, binding)
+    this.pruneBindings(bKey)
     const resolver = records.find(record => record.resolver)?.resolver
     run.context = { bindingId: binding.bindingId, capabilities: binding.capabilities, readerConfiguration: binding.readerConfiguration, captures, packets, briefings, outputs, ...(resolver ? { resolver } : {}) }
     // Watching starts again from now; changes while the bridge was down are
@@ -1332,10 +1339,38 @@ export class ContextRuntime {
         this.runtime.emit(run, 'context.read.failed', { code: error.code || 'CONTEXT_FAILED', message: publicText(error.message, 1500), callId: event.callId, deliveryStatus: responseSent ? 'sent-record-failed' : 'not-sent' }, event.callId)
         // A failed/cancelled read never returns a made-up successful packet.
         if (!responseSent) try { this.runtime.respond(event.rpcId, { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify({ error: { code: error.code || 'CONTEXT_FAILED', message: publicText(error.message, 1500) } }) }] }) } catch {}
-      } finally { releaseReservation(); this.bindings.get(this.bindingKey(run))?.controllers.delete(controller) }
+      } finally {
+        releaseReservation()
+        this.bindings.get(this.bindingKey(run))?.controllers.delete(controller)
+        this.activeCalls.delete(key)
+        this.pruneCalls(key)
+      }
     })()
+    this.activeCalls.add(key)
     this.calls.set(key, operation)
+    this.pruneCalls(key)
     return operation
+  }
+
+  pruneBindings(keepKey = null) {
+    if (this.bindings.size <= MAX_CONTEXT_BINDINGS) return
+    for (const [oldKey, entry] of this.bindings) {
+      if (this.bindings.size <= MAX_CONTEXT_BINDINGS) break
+      if (oldKey === keepKey || entry.controllers.size > 0) continue
+      this.bindings.delete(oldKey)
+      for (const callKey of this.calls.keys()) {
+        if (callKey.startsWith(`${oldKey}/`) && !this.activeCalls.has(callKey)) this.calls.delete(callKey)
+      }
+    }
+  }
+
+  pruneCalls(keepKey = null) {
+    if (this.calls.size <= MAX_CONTEXT_CALLS) return
+    for (const oldKey of this.calls.keys()) {
+      if (this.calls.size <= MAX_CONTEXT_CALLS) break
+      if (oldKey === keepKey || this.activeCalls.has(oldKey)) continue
+      this.calls.delete(oldKey)
+    }
   }
 
   cancelRun(run) { for (const controller of this.bindings.get(this.bindingKey(run))?.controllers || []) controller.abort() }
@@ -1345,7 +1380,7 @@ export class ContextRuntime {
   disconnect(options = {}) {
     for (const [key, binding] of this.bindings) if (this.matchesScope(binding.authority, options)) {
       for (const controller of binding.controllers) controller.abort()
-      for (const call of this.calls.keys()) if (call.startsWith(`${key}/`)) this.calls.delete(call)
+      for (const call of this.calls.keys()) if (call.startsWith(`${key}/`)) { this.calls.delete(call); this.activeCalls.delete(call) }
     }
     // L1 c24: a lost profile connection ends THAT profile's reader (when the flag gave it one), not the shared reader of the default account
     for (const engineId of ['codex', 'claude']) if (!options.engineId || options.engineId === engineId) this.readerForEngine(engineId, options.engineProfileId ? { engineProfileId: options.engineProfileId } : null)?.disconnect?.({ ...options, engineId })
@@ -1358,6 +1393,6 @@ export class ContextRuntime {
       for (const [key, value] of map) if (this.matchesScope(this.scopeAuthorities.get(value.ownerKey), options)) map.delete(key)
     }
     for (const [key, authority] of this.scopeAuthorities) if (this.matchesScope(authority, options)) this.scopeAuthorities.delete(key)
-    if (!options.engineId && !options.ownerKey && !options.engineProfileId) this.calls.clear()
+    if (!options.engineId && !options.ownerKey && !options.engineProfileId) { this.calls.clear(); this.activeCalls.clear() }
   }
 }

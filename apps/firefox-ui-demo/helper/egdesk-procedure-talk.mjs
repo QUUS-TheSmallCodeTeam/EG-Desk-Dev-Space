@@ -150,6 +150,7 @@ const receiptText = (change, name, revision, n) => change === 'removed' ? TALK_C
 export function createProcedureTalk({ enabled = () => false, procedures, client, store = null, thresholds, log, now = Date.now, newId = () => randomBytes(8).toString('hex') } = {}) {
   const byThread = new Map() // clientThreadId -> { procedureId, lastStepIndex, undo: { procedureId, before, updatedAt, change, turns } | null, pending: { id, procedureId, kind, stepId, index, confirm, turns } | null }
   const seen = new Map()
+  const keepSeen = (key, out) => { seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value); return out }
   const judged = [] // the last PROCEDURE_TALK_JUDGMENTS judgments (see judgments())
   const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null), word = v => (typeof v === 'string' ? v : null)
   const svc = () => { try { return typeof procedures === 'function' ? procedures() : procedures } catch { return null } }
@@ -215,7 +216,7 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
       // A turn that already left a receipt (before a reload or a bridge restart) is never judged twice.
       const kept = (() => { try { return target()?.listProcedureTalk?.(turn.conversationId)?.find(row => row.runId === turn.runId) ?? null } catch { return null } })()
       if (kept) return { status: 'changed', receiptText: kept.text }
-      const settle = out => { seen.set(key, out); if (seen.size > 200) seen.delete(seen.keys().next().value); return out }
+      const settle = out => keepSeen(key, out)
       const state = slot(clientThreadId)
       // One finished turn passes: the take-back and the waiting question live for 3 turns after the turn that made them.
       if (state.undo && (state.undo.turns -= 1) <= 0) state.undo = null
@@ -255,7 +256,7 @@ export function createProcedureTalk({ enabled = () => false, procedures, client,
       if (body.answer === 'no') { state.pending = null; return { status: 'none' } }
       const out = await applyPending(state, body.turn)
       // the button's receipt replaces what the turn's repeat (a redraw) would answer
-      seen.set(`${body.turn.conversationId}/${body.turn.runId}`, out.status === 'changed' ? out : { status: 'none' })
+      keepSeen(`${body.turn.conversationId}/${body.turn.runId}`, out.status === 'changed' ? out : { status: 'none' })
       return out
     },
   }

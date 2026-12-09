@@ -1306,16 +1306,19 @@ function startLoginPolling() {
       // Keep polling; transient callback timing issues are expected.
     }
   }, 1000)
+  loginPollTimer.unref?.()
 }
 
 function scheduleAppServerReconnect() {
-  if (reconnectTimer || launchConfigBlocked) return
+  if (shuttingDown || reconnectTimer || launchConfigBlocked) return
   // 1s, 2s, 4s … up to 30s with jitter; a ready connection starts over at 1s.
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
+    if (shuttingDown) return
     appServerBackoff.attempting()
     connectToAppServer()
   }, appServerBackoff.next())
+  reconnectTimer.unref?.()
 }
 
 // EGDESK_PERF_ASYNC_STARTUP_PROBE-BEGIN
@@ -2082,6 +2085,8 @@ async function shutdown() {
   if (shuttingDown) return
   shuttingDown = true
   if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
+  if (typeof loginPollTimer !== 'undefined' && loginPollTimer) { clearInterval(loginPollTimer); loginPollTimer = null }
+  if (typeof reconnectTimer !== 'undefined' && reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   try { screenRecording.closing() } catch {} // a running recording is told to stop and finish its file
   boardAgentAsk.close()
   try { terminalRegistry.requestStopAll() } catch {}

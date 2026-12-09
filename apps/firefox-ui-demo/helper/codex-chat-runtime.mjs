@@ -1292,7 +1292,13 @@ export class CodexChatRuntime {
     let memoryOwnerKey = null
     try { memoryOwnerKey = this.store.roomMemoryOwnerKey?.(room) ?? (from ? this.engineOwnerKey(engineId, thread.engineProfileId || null) : null) } catch { memoryOwnerKey = null }
     const switched = this.store.switchRoomAccount({ clientThreadId: room, engineProfileId: slot, memoryOwnerKey })
-    if (from) { this.roomSwitches.set(room, { from }); const left = this.threads.get(from); if (left) left.roomSwitchedAway = true; this.leftThreadSlots?.delete(from) }
+    if (from) {
+      this.roomSwitches.set(room, { from })
+      if (this.roomSwitches.size > 500) this.roomSwitches.delete(this.roomSwitches.keys().next().value)
+      const left = this.threads.get(from)
+      if (left) left.roomSwitchedAway = true
+      this.leftThreadSlots?.delete(from)
+    }
     return { status: 'switched', clientThreadId: room, engineProfileId: slot, previous: switched.previous }
   }
   // The room's first native thread on its new account: what belongs to the room and was keyed by the old native thread comes along.
@@ -1853,7 +1859,7 @@ export class CodexChatRuntime {
       // The call's real end is unknown, so lastAt stays as it was.
       if (this.endComputerCalls(run, false)) this.emitComputerUse(run)
       this.emit(run, 'run.unavailable', { status: run.status, error: run.error })
-      if (this.store && run.localRunId) this.persistedRunStates.set(runKey(run.conversationId, run.runId), { status: run.status, historyComplete: run.historyComplete })
+      if (this.store && run.localRunId) this.recordPersistedRunState(runKey(run.conversationId, run.runId), { status: run.status, historyComplete: run.historyComplete })
       this.emitLegacy({ type: 'assistant-error', conversationId: run.conversationId, messageId: run.answerId, error: run.error.message })
     }
     this.forgetPendingRequests(engineId, scopeMatches)
@@ -1862,12 +1868,18 @@ export class CodexChatRuntime {
     }
   }
 
+  recordPersistedRunState(key, state) {
+    this.persistedRunStates.set(key, state)
+    if (this.persistedRunStates.size > 2000) this.persistedRunStates.delete(this.persistedRunStates.keys().next().value)
+  }
+
   trimRuns() {
     while (this.runs.size > MAX_RUNS) {
       const entry = [...this.runs].find(([, run]) => TERMINAL.has(run.status))
       if (!entry) break
       this.runs.delete(entry[0])
       this.qaOutputMarkersByRun.delete(entry[0])
+      if (entry[1]?.historyComplete === true) this.persistedRunStates.delete(entry[0])
       this.runOutputs.forget(entry[0])
       for (const key of this.rawMessages.keys()) if (key.startsWith(`${entry[0]}/`)) this.rawMessages.delete(key)
       for (const key of this.visibleMessages.keys()) if (key.startsWith(`${entry[0]}/`)) this.visibleMessages.delete(key)
@@ -1925,7 +1937,7 @@ export class CodexChatRuntime {
           engine: prior?.engine,
           board: prior?.board,
         }
-        if (prior) this.persistedRunStates.set(runKey(threadId, turnId), { status: prior.status, historyComplete: prior.historyComplete })
+        if (prior) this.recordPersistedRunState(runKey(threadId, turnId), { status: prior.status, historyComplete: prior.historyComplete })
       }
     }
     run = {
@@ -3884,7 +3896,7 @@ export class CodexChatRuntime {
               })
             } catch { this.storeHealthy = false }
           }
-          this.persistedRunStates.set(runKey(cid, turn.id), { status: run.status, historyComplete: run.historyComplete })
+          this.recordPersistedRunState(runKey(cid, turn.id), { status: run.status, historyComplete: run.historyComplete })
         }
       }
       // Live events/approval requests may be delivered before the resume result.
@@ -8091,6 +8103,7 @@ export class CodexChatRuntime {
     if (!pending.length || !run.clientThreadId) return
     for (const entry of pending) entry.state = 'carried'
     this.carriedInRun.set(run.clientThreadId, [...(this.carriedInRun.get(run.clientThreadId) ?? []), ...pending.map(entry => entry.text)])
+    if (this.carriedInRun.size > 500) this.carriedInRun.delete(this.carriedInRun.keys().next().value)
   }
 
   // Taken once, by the turn that starts next in this conversation (none: the input is as before).
