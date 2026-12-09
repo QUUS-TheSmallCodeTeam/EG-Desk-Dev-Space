@@ -1409,3 +1409,117 @@ test('Phase 17: Side-Dock Alt+[/Alt+] tab cycling (IME/macOS-safe) & fresh-board
 
   dock.dispose();
 });
+
+test('Phase 18: Cold-boot stale-ID pruning, 1024x768 & narrow width clamping, and rapid Focus/Side-Dock transition stress', async () => {
+  // 1. Width clamping leaves >=360px canvas room at narrow widths and caps 512px at 1024x768
+  assert.equal(SideDock.clampSideDockWidth(640, 1024), 512);
+  assert.equal(SideDock.clampSideDockWidth(640, 700), 340);
+  assert.equal(SideDock.clampSideDockWidth(640, 640), 320);
+
+  // 2. Cold boot where ALL saved card IDs are stale/deleted -> prunes prefs cleanly, 0 blank tabs, not visible
+  const { doc, canvas, el } = miniDOM();
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1024,
+    innerHeight: 768,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+
+  let prefStore = {
+    width: 640,
+    collapsed: true,
+    side: 'left',
+    pinnedCardIds: ['deleted-card-1', 'deleted-card-2'],
+    pinnedCards: [
+      { id: 'deleted-card-1', kind: 'browser', sourceKey: 'https://gone.example', memoId: null },
+      { id: 'deleted-card-2', kind: 'memo', sourceKey: null, memoId: 'memo-gone' },
+    ],
+    activeTabId: 'deleted-card-1',
+  };
+
+  const dockStale = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore,
+    writePref: (_k, v) => { prefStore = v; },
+  });
+  const staleRes = dockStale.restoreSavedSession({
+    resolveCard: () => null,
+    listCards: () => [],
+    retryDelaysMs: [15],
+  });
+  assert.equal(staleRes.restored, 0);
+  assert.equal(staleRes.pending, 2);
+  await new Promise(r => setTimeout(r, 35));
+  assert.equal(dockStale.tabCount(), 0);
+  assert.equal(dockStale.isVisible(), false);
+  assert.equal(dockStale.reservedWidth(), 0);
+  assert.deepEqual(prefStore.pinnedCardIds, [], 'stale IDs pruned after retries settle');
+  assert.equal(prefStore.side, 'left', 'saved side preserved');
+  assert.equal(prefStore.width, 512, 'width clamped safely for 1024x768');
+  assert.equal(prefStore.collapsed, false, 'no ghost collapsed state when 0 tabs');
+  dockStale.dispose();
+
+  // 3. Partial stale restore (deleted activeTabId + surviving card) + live resize clamp + rapid flip/collapse stress
+  const liveCard = el('div', { id: 'egd-live-p18', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(liveCard.style, { left: '80px', top: '60px', width: '400px', height: '520px', zIndex: '10' });
+  canvas.appendChild(liveCard);
+
+  let prefStore2 = {
+    width: 640,
+    collapsed: false,
+    side: 'right',
+    pinnedCardIds: ['deleted-active', 'egd-live-p18'],
+    activeTabId: 'deleted-active',
+  };
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore2,
+    writePref: (_k, v) => { prefStore2 = v; },
+  });
+  const partialRes = dock.restoreSavedSession({ resolveCard: (id) => doc.getElementById(id) });
+  assert.equal(partialRes.restored, 1);
+  assert.equal(dock.activeEntry().id, 'egd-live-p18', 'falls back to surviving tab when saved activeTabId is stale');
+  assert.equal(dock.reservedWidth(), 512, 'clamped to 512px on 1024x768');
+  assert.deepEqual(prefStore2.pinnedCardIds, ['egd-live-p18']);
+
+  // Live window resize shrinks width further to 340px at 700px viewport
+  win.innerWidth = 700;
+  win.fire('resize', {});
+  assert.equal(dock.reservedWidth(), 340);
+  win.innerWidth = 1440;
+  win.fire('resize', {});
+
+  // Rapid Left/Right flip + collapse/expand + Focus Split active-pane cycles leave zero corrupted state
+  const paneA = el('div', { id: 'p18-a', class: 'egd-canvas-card egd-card-focus-framed' });
+  const paneB = el('div', { id: 'p18-b', class: 'egd-canvas-card egd-card-focus-split-secondary' });
+  for (let i = 0; i < 4; i++) {
+    dock.toggleSide();
+    dock.toggleCollapsed();
+    dock.toggleCollapsed();
+    FocusStage.syncFocusSplitActivePane(paneA, paneB, i % 2 === 0 ? 'primary' : 'secondary', dock.getElement());
+    FocusStage.syncFocusSplitActivePane(paneA, paneB, 'side-dock', dock.getElement());
+  }
+  assert.equal(dock.getSide(), 'right');
+  assert.equal(dock.isVisible(), true);
+  FocusStage.syncFocusSplitActivePane(paneA, paneB, null, dock.getElement());
+  assert.equal(paneA.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+  assert.equal(paneB.getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+  assert.equal(dock.getElement().getAttribute(FocusStage.FOCUS_SPLIT_ACTIVE_PANE_ATTR), null);
+
+  // Unpin restores exact original saved canvas rect
+  dock.unpinCard(liveCard);
+  assert.equal(liveCard.style.left, '80px');
+  assert.equal(liveCard.style.top, '60px');
+  assert.equal(liveCard.style.width, '400px');
+  assert.equal(liveCard.style.height, '520px');
+  dock.dispose();
+});

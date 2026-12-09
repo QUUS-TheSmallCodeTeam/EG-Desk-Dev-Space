@@ -48,7 +48,10 @@ export const SIDE_DOCK_TEXT = Object.freeze({
 
 export function clampSideDockWidth(width, viewportWidth = 1440) {
   const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1440;
-  const maxByViewport = Math.max(SIDE_DOCK_MIN_WIDTH, Math.floor(vw * SIDE_DOCK_MAX_VIEWPORT_RATIO));
+  const maxByViewport = Math.max(
+    SIDE_DOCK_MIN_WIDTH,
+    Math.min(Math.floor(vw * SIDE_DOCK_MAX_VIEWPORT_RATIO), Math.floor(vw - 360)),
+  );
   const maxWidth = Math.min(SIDE_DOCK_MAX_WIDTH, maxByViewport);
   const raw = Number.isFinite(Number(width)) ? Number(width) : SIDE_DOCK_DEFAULT_WIDTH;
   return Math.round(Math.max(SIDE_DOCK_MIN_WIDTH, Math.min(maxWidth, raw)));
@@ -340,7 +343,7 @@ export function createSideDock({
       flipSideBtn.setAttribute?.('aria-pressed', String(isLeft));
     }
     if (splitterEl) {
-      const maxWidth = Math.min(SIDE_DOCK_MAX_WIDTH, Math.max(SIDE_DOCK_MIN_WIDTH, Math.floor(viewportWidth() * SIDE_DOCK_MAX_VIEWPORT_RATIO)));
+      const maxWidth = clampSideDockWidth(SIDE_DOCK_MAX_WIDTH, viewportWidth());
       splitterEl.setAttribute?.('aria-valuemin', String(SIDE_DOCK_MIN_WIDTH));
       splitterEl.setAttribute?.('aria-valuemax', String(maxWidth));
       splitterEl.setAttribute?.('aria-valuenow', String(clamped));
@@ -623,7 +626,7 @@ export function createSideDock({
   };
 
   const onWindowResize = () => {
-    if (!hasTabs()) return;
+    if (!hasTabs() && !emptyOpen) return;
     notifyLayout('window-resize');
   };
   win?.addEventListener?.('resize', onWindowResize);
@@ -908,8 +911,10 @@ export function createSideDock({
           restoreTimer = 0;
           runAttempt(attemptIndex + 1);
         }, delay);
-      } else if (restoredIds.length > 0) {
+      } else if (restoredIds.length > 0 || pending > 0) {
+        if (!entries.length) collapsed = false;
         persistPrefs();
+        if (!entries.length) syncRootState();
       }
       return { restored: restoredIds.length, restoredIds: [...restoredIds], pending };
     };
