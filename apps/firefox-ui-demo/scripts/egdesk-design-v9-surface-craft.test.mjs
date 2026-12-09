@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT', 'WAVE5CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -321,6 +321,30 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
         <div class="egd-browser-menu egd-browser-account-menu"><div id="acct-confirm" class="egd-browser-account-confirm"><button id="acct-go" class="egd-browser-menu-item egd-browser-account-confirm-go">분리 환경 바꾸기</button></div></div>
         <div id="egd-dock"><button id="reopen-chip" class="egd-dock-btn egd-reopen-chip">닫은 창 다시 열기</button></div>
         <div id="chat-inline-form" class="egd-codex-thread-menu egd-codex-thread-menu-inline-form"><div class="egd-codex-thread-menu-actions"><button id="chat-save" class="egd-codex-thread-menu-item egd-codex-thread-menu-item-active">저장</button><button id="chat-del" class="egd-codex-thread-menu-item egd-codex-thread-menu-item-danger">삭제 실행</button></div></div>
+        <div id="narrow-chat" class="egd-canvas-card egd-chat-card egd-entity-active" style="width: 410px; box-sizing: border-box;">
+          <div class="egd-codex-conversation-pane">
+            <div class="egd-codex-messages">
+              <div class="egd-codex-message-row">
+                <div class="egd-codex-message-stack">
+                  <div id="long-url-bubble" class="egd-codex-bubble egd-codex-bubble-assistant">
+                    <div class="egd-codex-bubble-content"><a id="long-url-link" class="egd-codex-inline-link" href="#">https://example.invalid/very-long-unbroken-segment-0123456789/abcdefghijklmnopqrstuvwxyz/0123456789/abcdefghijklmnopqrstuvwxyz/final-segment-path</a></div>
+                  </div>
+                </div>
+              </div>
+              <div id="jump-bottom-dock" class="egd-codex-jump-bottom-dock"><button id="jump-bottom" class="egd-codex-jump-bottom" data-testid="chat-jump-bottom"><span class="egd-codex-jump-bottom-text">맨 아래로</span><span id="jump-bottom-icon" class="egd-codex-jump-bottom-icon"></span></button></div>
+            </div>
+          </div>
+          <div id="resize-se" class="egd-card-resize-hit egd-card-resize-hit-se"></div>
+        </div>
+        <div id="egd-selection-marquee" style="display:block;width:120px;height:80px;"></div>
+        <form class="egd-settings-agent-form">
+          <div class="egd-settings-field egd-settings-field-invalid">
+            <label id="agent-label" class="egd-settings-form-label">이름</label>
+            <input id="agent-invalid-input" class="egd-settings-form-input" value="중복" />
+            <span id="agent-err" class="egd-settings-field-error">이미 있는 이름입니다</span>
+          </div>
+          <span id="agent-count" class="egd-settings-form-count">2 / 40</span>
+        </form>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -364,6 +388,19 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       acctGoColor: cs('#acct-go').color,
       reopenRadius: cs('#reopen-chip').borderTopLeftRadius,
       chatInlinePad: cs('#chat-inline-form').paddingTop,
+      longUrlWrap: cs('#long-url-link').overflowWrap,
+      longBubbleWidth: document.querySelector('#long-url-bubble').getBoundingClientRect().width,
+      jumpBottomRadius: cs('#jump-bottom').borderTopLeftRadius,
+      jumpBottomBg: cs('#jump-bottom').backgroundColor,
+      jumpBottomColor: cs('#jump-bottom').color,
+      jumpBottomDockPos: cs('#jump-bottom-dock').position,
+      jumpBottomIconW: cs('#jump-bottom-icon').width,
+      marqueeBorderStyle: cs('#egd-selection-marquee').borderTopStyle,
+      resizeGripContent: getComputedStyle(document.querySelector('#resize-se'), '::after').content,
+      agentLabelSize: cs('#agent-label').fontSize,
+      agentCountSize: cs('#agent-count').fontSize,
+      agentInvalidBg: cs('#agent-invalid-input').backgroundColor,
+      agentInvalidColor: cs('#agent-invalid-input').color,
     };
   })()`);
 
@@ -389,6 +426,17 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(contrastRatio(parseGeckoRgb(light.acctGoColor), parseGeckoRgb(light.acctGoBg)) >= 4.5, 'light Browser account confirm CTA contrast >= 4.5');
   assert.equal(light.reopenRadius, '999px', 'Reopen-closed chip uses virtual pill radius');
   assert.equal(light.chatInlinePad, '10px', 'Chat inline rename/delete form uses 10px breathing room');
+  assert.equal(light.longUrlWrap, 'anywhere', 'Long inline links wrap anywhere inside Chat bubbles');
+  assert.ok(light.longBubbleWidth <= 410, `140-char unbroken URL stays within 410px narrow Chat card (got ${light.longBubbleWidth})`);
+  assert.equal(light.jumpBottomRadius, '999px', 'Chat jump-to-bottom cue uses virtual pill radius');
+  assert.equal(light.jumpBottomDockPos, 'sticky', 'Chat jump-to-bottom dock is sticky over message log');
+  assert.equal(light.jumpBottomIconW, '14px', 'Chat jump-to-bottom chevron icon is 14px');
+  assert.ok(contrastRatio(parseGeckoRgb(light.jumpBottomColor), parseGeckoRgb(light.jumpBottomBg)) >= 4.5, 'light jump-bottom pill contrast >= 4.5');
+  assert.equal(light.marqueeBorderStyle, 'solid', 'Selection marquee uses crisp solid border');
+  assert.equal(light.resizeGripContent, '""', 'Active card SE corner resize hit renders whisper-quiet L-grip');
+  assert.equal(light.agentLabelSize, '12px', 'Settings Agent form label uses integer 12px');
+  assert.equal(light.agentCountSize, '11px', 'Settings Agent form counter uses integer 11px');
+  assert.ok(contrastRatio(parseGeckoRgb(light.agentInvalidColor), parseGeckoRgb(light.agentInvalidBg)) >= 4.5, 'light invalid Agent input contrast >= 4.5');
 
   const termRunBg = parseGeckoRgb(light.termRunBg);
   const termRunInk = parseGeckoRgb(light.termRunColor);
@@ -446,6 +494,10 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       chatSaveColor: cs('#chat-save').color,
       chatDelBg: cs('#chat-del').backgroundColor,
       chatDelColor: cs('#chat-del').color,
+      jumpBottomBg: cs('#jump-bottom').backgroundColor,
+      jumpBottomColor: cs('#jump-bottom').color,
+      agentInvalidBg: cs('#agent-invalid-input').backgroundColor,
+      agentInvalidColor: cs('#agent-invalid-input').color,
     };
   })()`);
 
@@ -517,4 +569,14 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   }
   const udMetricBg = parseGeckoRgb(dark.udMetricBg);
   assert.ok(udMetricBg && udMetricBg.r <= 72 && udMetricBg.g <= 76 && udMetricBg.b <= 72, `dark W11 metric well has zero white leak (${dark.udMetricBg})`);
+
+  // Wave 5: Dark jump-bottom pill & invalid Settings Agent form input AA
+  for (const [label, fgStr, bgStr] of [
+    ['dark jump-bottom pill', dark.jumpBottomColor, dark.jumpBottomBg],
+    ['dark Agent invalid input', dark.agentInvalidColor, dark.agentInvalidBg],
+  ]) {
+    const fg = parseGeckoRgb(fgStr);
+    const bg = parseGeckoRgb(bgStr);
+    assert.ok(fg && bg && contrastRatio(fg, bg) >= 4.5, `${label} contrast >= 4.5 (${fgStr} on ${bgStr})`);
+  }
 });

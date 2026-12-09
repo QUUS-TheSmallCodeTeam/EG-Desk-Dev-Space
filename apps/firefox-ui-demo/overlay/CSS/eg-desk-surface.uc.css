@@ -24710,6 +24710,222 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-WAVE4CRAFT-END */
 
+/* EGD-DESIGN-V9-WAVE5CRAFT-BEGIN */
+/* Wave 5 craft: Chat long-content wrapping (unbroken URLs/paths/tables inside narrow cards),
+   error/retry banners, streaming stop & jump-to-bottom pill, canvas marquee & corner resize grip,
+   and Settings Agent add/edit form craft with reduced-motion gating and Light/Dark/HC AA parity. */
+:root.egd-design-virtual .egd-codex-message-stack {
+  min-width: 0;
+  max-width: 100%;
+}
+:root.egd-design-virtual :is(.egd-codex-bubble, .egd-codex-bubble-text, .egd-codex-bubble-content) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual :is(.egd-codex-inline-code, .egd-codex-inline-link) {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+:root.egd-design-virtual .egd-codex-table-wrap {
+  display: block;
+}
+:root.egd-design-virtual :is(.egd-codex-table, .egd-codex-bubble-content table, .egd-codex-bubble-text table) :is(th, td) {
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-codex-error {
+  border-radius: var(--egdv-radius-control);
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-codex-error button {
+  min-height: 26px;
+  padding: 2px 10px;
+  border: 1px solid var(--egd-danger-line);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-danger-ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-codex-error button:hover {
+  border-color: var(--egd-danger-ink);
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual .egd-codex-error button:focus-visible,
+:root.egd-design-virtual .egd-codex-stop:focus-visible,
+:root.egd-design-virtual .egd-codex-jump-bottom:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-codex-bubble-error {
+  border: 1px solid var(--egd-danger-line);
+  border-radius: var(--egdv-radius-card);
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-codex-stop:not(:disabled):hover {
+  border-color: var(--egd-danger-line);
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual .egd-codex-jump-bottom-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex: none;
+  align-self: stretch;
+  height: 0;
+  margin-top: -14px;
+  pointer-events: none;
+}
+:root.egd-design-virtual .egd-codex-jump-bottom-dock[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-codex-jump-bottom {
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--egdv-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font: 600 12px/1 var(--egd-font);
+  white-space: nowrap;
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+  pointer-events: auto;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-codex-jump-bottom:hover {
+  border-color: var(--egd-outline);
+  background: var(--egd-hover);
+}
+:root.egd-design-virtual .egd-codex-jump-bottom-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+:root.egd-design-virtual .egd-codex-jump-bottom-text {
+  line-height: 1;
+}
+:root.egd-design-virtual .egd-codex-new-message {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  font-size: 12px;
+  box-shadow: var(--egdv-sheen), var(--egdv-c-shadow-float);
+}
+:root.egd-design-virtual #egd-selection-marquee {
+  border: 1px solid color-mix(in srgb, var(--egd-primary) 72%, transparent);
+  border-radius: var(--egdv-radius-control);
+  background: color-mix(in srgb, var(--egd-primary) 10%, transparent);
+}
+:root.egd-design-virtual .egd-canvas-group {
+  border-radius: var(--egdv-radius-card);
+}
+:root.egd-design-virtual .egd-arrange-map {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-control);
+}
+:root.egd-design-virtual .egd-canvas-card:is(:hover, .egd-entity-active):not(.egd-card-fullscreen, .egd-card-collapsed) > .egd-card-resize-hit-se::after {
+  content: "";
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--egd-outline);
+  border-bottom: 2px solid var(--egd-outline);
+  border-bottom-right-radius: 3px;
+  pointer-events: none;
+}
+:root.egd-design-virtual .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed) > .egd-card-resize-hit-se:hover::after {
+  border-right-color: var(--egd-primary);
+  border-bottom-color: var(--egd-primary);
+}
+:root.egd-design-virtual :is(.egd-settings-form-label, .egd-settings-field-error, .egd-settings-chip, .egd-settings-agent-desc) {
+  font-size: 12px;
+}
+:root.egd-design-virtual .egd-settings-form-count {
+  font-size: 11px;
+}
+:root.egd-design-virtual .egd-settings-agent-form :is(.egd-settings-form-input, .egd-settings-form-textarea) {
+  border-color: var(--egd-outline);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-settings-agent-form :is(.egd-settings-form-input, .egd-settings-form-textarea, .egd-settings-swatch, .egd-settings-segment, .egd-settings-chip-remove):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-settings-field-invalid :is(.egd-settings-form-input, .egd-settings-form-textarea) {
+  border-color: var(--egd-danger-ink);
+  background: var(--egd-danger-bg);
+}
+:root.egd-design-virtual .egd-settings-error-summary {
+  border-radius: var(--egdv-radius-control);
+}
+:root.egd-design-virtual .egd-settings-segmented {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual .egd-settings-chip {
+  border-color: var(--egdv-edge);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-settings-instructions {
+  scrollbar-width: thin;
+  scrollbar-color: var(--egd-outline) transparent;
+}
+:root.egd-design-virtual .egd-settings-form-actions {
+  border-top-color: var(--egdv-edge-soft);
+}
+:root.egd-design-virtual .egd-settings-version-time {
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-codex-jump-bottom, .egd-codex-error button, .egd-settings-swatch) {
+    transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-codex-jump-bottom,
+  :root.egd-design-virtual .egd-codex-new-message,
+  :root.egd-design-virtual .egd-codex-error,
+  :root.egd-design-virtual .egd-codex-error button,
+  :root.egd-design-virtual .egd-codex-bubble-error,
+  :root.egd-design-virtual .egd-codex-stop,
+  :root.egd-design-virtual .egd-settings-error-summary,
+  :root.egd-design-virtual .egd-settings-segmented,
+  :root.egd-design-virtual .egd-settings-chip,
+  :root.egd-design-virtual .egd-settings-agent-form :is(.egd-settings-form-input, .egd-settings-form-textarea) {
+    border-color: var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual #egd-selection-marquee {
+    border: 2px solid var(--egd-primary);
+    background: transparent;
+  }
+  :root.egd-design-virtual .egd-canvas-card:is(:hover, .egd-entity-active):not(.egd-card-fullscreen, .egd-card-collapsed) > .egd-card-resize-hit-se::after {
+    border-right-color: var(--egd-on-surface);
+    border-bottom-color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-settings-form-actions {
+    border-top-color: var(--egd-outline);
+  }
+}
+/* EGD-DESIGN-V9-WAVE5CRAFT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
