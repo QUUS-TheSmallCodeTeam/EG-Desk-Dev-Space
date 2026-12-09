@@ -23375,7 +23375,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-terminal-hover);
   color: var(--egd-terminal-ink);
 }
-:root.egd-design-virtual .egd-terminal-card :is(.egdesk-run-result-command, .egdesk-run-result-tail) {
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result :is(code, pre) {
   border: 1px solid var(--egd-terminal-line);
   border-radius: var(--egdv-radius-control);
   background: var(--egd-terminal-bg);
@@ -23383,7 +23383,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   scrollbar-width: thin;
   scrollbar-color: var(--egd-terminal-control-line) transparent;
 }
-:root.egd-design-virtual .egd-terminal-card :is(.egdesk-run-result-duration, .egdesk-run-result-exit) {
+:root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result p > span {
   color: var(--egd-terminal-muted);
   font-variant-numeric: tabular-nums;
 }
@@ -23427,12 +23427,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     border-bottom-color: var(--egd-terminal-ink);
   }
   :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result-note,
-  :root.egd-design-virtual .egd-terminal-card :is(.egdesk-run-result-duration, .egdesk-run-result-exit) {
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result p > span {
     color: var(--egd-terminal-ink);
   }
   :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result-close,
   :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result-close:hover,
-  :root.egd-design-virtual .egd-terminal-card :is(.egdesk-run-result-command, .egdesk-run-result-tail) {
+  :root.egd-design-virtual .egd-terminal-card .egd-terminal-run-result :is(code, pre) {
     border-color: var(--egd-terminal-ink);
     background: var(--egd-terminal-bg);
     color: var(--egd-terminal-ink);
