@@ -28,7 +28,7 @@ const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
 const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
 const CONTRAST_MEDIA = '(prefers-contrast: more), (forced-colors: active)';
 const SCOPED = /^(?::root\.egd-design-virtual|:where\(:root\.egd-design-virtual\))(?![\w-])/;
-const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT'];
+const BLOCKS = ['FOCUSCRAFT', 'CHATMARKDOWN', 'ONTOLOGYV2', 'LIVEQAFIX', 'WAVE3CRAFT', 'WAVE4CRAFT'];
 
 const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
 const declMap = (rule) => Object.fromEntries(rule.declarations);
@@ -314,6 +314,13 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
           </div>
         </div>
         <div id="egd-chat-return"><button class="egd-chat-return-button">대화로 돌아가기</button></div>
+        <div id="egd-desk-history" class="egd-store-panel"><div id="store-list" class="egd-store-list"><button class="egd-store-row">12월 9일</button></div></div>
+        <section id="egd-joint-panel" class="egd-edge egd-frosted"><header><strong>사람과 공유</strong><button id="joint-close" class="egd-joint-button" data-testid="joint-panel-close">닫기</button></header><div class="egd-joint-panel-body"><button id="joint-connect" class="egd-joint-button" data-testid="joint-connect">이 주소에 연결</button></div></section>
+        <section id="egd-unified-debug-drawer"><div class="egd-ud-tablist"><button id="ud-tab-active" class="egd-ud-tab egd-ud-tab-active">진단</button></div><div class="egd-ud-panel"><div id="ud-metric" class="egd-ud-metric"><span id="ud-metric-label" class="egd-ud-metric-label">지연</span><strong class="egd-ud-metric-value">12ms</strong></div><div class="egd-ud-row"><span id="ud-row-meta" class="egd-ud-row-meta">09:42:11</span></div></div></section>
+        <div class="egd-browser-menu egd-browser-account-menu"><button id="acct-checked" class="egd-browser-menu-item" role="menuitemradio" aria-checked="true">업무</button></div>
+        <div class="egd-browser-menu egd-browser-account-menu"><div id="acct-confirm" class="egd-browser-account-confirm"><button id="acct-go" class="egd-browser-menu-item egd-browser-account-confirm-go">분리 환경 바꾸기</button></div></div>
+        <div id="egd-dock"><button id="reopen-chip" class="egd-dock-btn egd-reopen-chip">닫은 창 다시 열기</button></div>
+        <div id="chat-inline-form" class="egd-codex-thread-menu egd-codex-thread-menu-inline-form"><div class="egd-codex-thread-menu-actions"><button id="chat-save" class="egd-codex-thread-menu-item egd-codex-thread-menu-item-active">저장</button><button id="chat-del" class="egd-codex-thread-menu-item egd-codex-thread-menu-item-danger">삭제 실행</button></div></div>
       </div>
       <div id="egd-canvas-hint" data-visible="true">
         <div class="egd-canvas-hint-cue" data-cue="board" data-direction="left"><svg id="hint-arrow-left" class="egd-canvas-hint-arrow" viewBox="0 0 12 12"></svg><span>보드</span></div>
@@ -344,6 +351,19 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       zoomDotWidth: cs('#zoom-dot').width,
       missingDisplay: cs('#board-missing').display,
       missingAlign: cs('#board-missing').alignItems,
+      storeListPadTop: cs('#store-list').paddingTop,
+      storeListPadLeft: cs('#store-list').paddingLeft,
+      jointConnectBg: cs('#joint-connect').backgroundColor,
+      jointConnectColor: cs('#joint-connect').color,
+      jointConnectBorder: cs('#joint-connect').borderTopStyle,
+      jointConnectPadLeft: cs('#joint-connect').paddingLeft,
+      udMetricLabelSize: cs('#ud-metric-label').fontSize,
+      udRowMetaNumeric: cs('#ud-row-meta').fontVariantNumeric,
+      acctConfirmBorderTop: cs('#acct-confirm').borderTopWidth,
+      acctGoBg: cs('#acct-go').backgroundColor,
+      acctGoColor: cs('#acct-go').color,
+      reopenRadius: cs('#reopen-chip').borderTopLeftRadius,
+      chatInlinePad: cs('#chat-inline-form').paddingTop,
     };
   })()`);
 
@@ -359,6 +379,16 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.ok(parseFloat(light.zoomDotWidth) <= 54, `zoomed-out active browser dot clamped <= 54px world (got ${light.zoomDotWidth})`);
   assert.equal(light.missingDisplay, 'flex');
   assert.equal(light.missingAlign, 'center');
+  assert.ok(parseFloat(light.storeListPadTop) >= 5 && parseFloat(light.storeListPadLeft) >= 5, `Recovery history list gives >= 5px focus ring breathing room (got ${light.storeListPadTop}/${light.storeListPadLeft})`);
+  assert.equal(light.jointConnectBorder, 'solid', 'Joint share connect button overrides .egd-edge button border reset');
+  assert.ok(parseFloat(light.jointConnectPadLeft) >= 10, `Joint share connect button has pill padding (got ${light.jointConnectPadLeft})`);
+  assert.ok(contrastRatio(parseGeckoRgb(light.jointConnectColor), parseGeckoRgb(light.jointConnectBg)) >= 4.5, 'light Joint share connect button contrast >= 4.5');
+  assert.equal(light.udMetricLabelSize, '11px', 'W11 debug drawer metric label uses integer 11px');
+  assert.match(light.udRowMetaNumeric, /tabular-nums/, 'W11 debug drawer row meta uses tabular-nums');
+  assert.equal(light.acctConfirmBorderTop, '0px', 'Browser account inline confirm removes stray top hairline');
+  assert.ok(contrastRatio(parseGeckoRgb(light.acctGoColor), parseGeckoRgb(light.acctGoBg)) >= 4.5, 'light Browser account confirm CTA contrast >= 4.5');
+  assert.equal(light.reopenRadius, '999px', 'Reopen-closed chip uses virtual pill radius');
+  assert.equal(light.chatInlinePad, '10px', 'Chat inline rename/delete form uses 10px breathing room');
 
   const termRunBg = parseGeckoRgb(light.termRunBg);
   const termRunInk = parseGeckoRgb(light.termRunColor);
@@ -405,6 +435,17 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       fileViewerColor: cs('#file-viewer').color,
       filePreBg: cs('#file-pre').backgroundColor,
       chatReturnRadius: cs('#egd-chat-return').borderTopLeftRadius,
+      jointConnectBg: cs('#joint-connect').backgroundColor,
+      jointConnectColor: cs('#joint-connect').color,
+      udTabBg: cs('#ud-tab-active').backgroundColor,
+      udTabColor: cs('#ud-tab-active').color,
+      udMetricBg: cs('#ud-metric').backgroundColor,
+      acctCheckedBg: cs('#acct-checked').backgroundColor,
+      acctCheckedColor: cs('#acct-checked').color,
+      chatSaveBg: cs('#chat-save').backgroundColor,
+      chatSaveColor: cs('#chat-save').color,
+      chatDelBg: cs('#chat-del').backgroundColor,
+      chatDelColor: cs('#chat-del').color,
     };
   })()`);
 
@@ -461,4 +502,19 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   const fileViewerInk = parseGeckoRgb(dark.fileViewerColor);
   assert.ok(filePreBg && fileViewerInk && contrastRatio(fileViewerInk, filePreBg) >= 4.5, 'dark File viewer contrast >= 4.5');
   assert.equal(dark.chatReturnRadius, '999px', 'Jump-Back pill uses virtual pill radius');
+
+  // Wave 4: Joint Share button, W11 Unified Debug Drawer, Browser Account, Chat inline confirm dark AA
+  for (const [label, fgStr, bgStr] of [
+    ['dark joint-connect', dark.jointConnectColor, dark.jointConnectBg],
+    ['dark W11 active tab', dark.udTabColor, dark.udTabBg],
+    ['dark Browser account checked', dark.acctCheckedColor, dark.acctCheckedBg],
+    ['dark Chat inline save', dark.chatSaveColor, dark.chatSaveBg],
+    ['dark Chat inline delete', dark.chatDelColor, dark.chatDelBg],
+  ]) {
+    const fg = parseGeckoRgb(fgStr);
+    const bg = parseGeckoRgb(bgStr);
+    assert.ok(fg && bg && contrastRatio(fg, bg) >= 4.5, `${label} contrast >= 4.5 (${fgStr} on ${bgStr})`);
+  }
+  const udMetricBg = parseGeckoRgb(dark.udMetricBg);
+  assert.ok(udMetricBg && udMetricBg.r <= 72 && udMetricBg.g <= 76 && udMetricBg.b <= 72, `dark W11 metric well has zero white leak (${dark.udMetricBg})`);
 });
