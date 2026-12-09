@@ -2182,7 +2182,10 @@ export function createOntologyZone(deps) {
           if (restoreFocus.kind === 'topic') {
             (topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0])?.focus?.();
           } else if (restoreFocus.kind === 'debug-toggle') {
-            (v2.humanMoreOpen ? debugToggleBtn : moreMenuBtn)?.focus?.({ preventScroll: true });
+            debugToggleBtn?.focus?.({ preventScroll: true });
+            if (typeof document !== 'undefined' && document.activeElement !== debugToggleBtn) {
+              moreMenuBtn?.focus?.({ preventScroll: true });
+            }
           } else if (restoreFocus.kind === 'more-menu') {
             moreMenuBtn?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'search') {
