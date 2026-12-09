@@ -714,6 +714,7 @@ export function createOntologyZone(deps) {
           humanSliceFilter: 'all',
           humanHideSuperseded: false,
           humanLogsOpen: false,
+          humanMoreOpen: false,
           forbidConfirmKey: null,
           actionBusyKey: null,
           actionNote: null,
@@ -1501,6 +1502,7 @@ export function createOntologyZone(deps) {
           v2.humanSubjectId = topicId;
           v2.humanSelectedKey = null;
           v2.humanSliceFilter = 'all';
+          v2.humanMoreOpen = false;
           v2.jumpMissingKey = null;
           if (worldLoopOn) worldLoopClearHighlight(stage, v2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           v2.resetHumanScroll = true;
@@ -1564,11 +1566,13 @@ export function createOntologyZone(deps) {
         const unifiedDrawerOpen = unifiedDrawerOn && recordLinks?.unifiedDebugDrawerOpen?.() === true; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
         const debugToggleBtn = el('button', {
           type: 'button',
-          class: 'egd-ontology-human-debug-btn',
+          role: 'menuitem',
+          class: 'egd-ontology-human-debug-btn egd-ontology-human-more-item',
           ...(unifiedDrawerOn ? { 'aria-haspopup': 'dialog', 'aria-expanded': unifiedDrawerOpen ? 'true' : 'false', ...(unifiedDrawerOpen ? { 'aria-controls': 'egd-unified-debug-drawer' } : {}) } : { 'aria-pressed': 'false' }), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
           data: { testid: 'ontology-human-debug-toggle' },
           onclick: (ev) => {
             ev?.stopPropagation?.();
+            v2.humanMoreOpen = false;
             if (recordLinks?.unifiedDebugDrawerOn?.() === true && typeof recordLinks?.openUnifiedDebugDrawer === 'function' && recordLinks.openUnifiedDebugDrawer({ tab: 'ontology', opener: ev?.currentTarget || debugToggleBtn, card: humanCard, graph, renderWorldDebug: (host, nextGraph) => { host._unifiedDebugDrawerHost = true; const dState = { ...localState, _mapV2: { ...v2, debugMode: true } }; return renderOntologyMapV2(host, nextGraph || graph, dState); } }) === true) return; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
             v2.debugMode = true;
             v2.pendingHumanFocus = { kind: 'debug-toggle' };
@@ -1611,11 +1615,13 @@ export function createOntologyZone(deps) {
         });
         const humanRefreshBtn = el('button', {
           type: 'button',
-          class: 'egd-ontology-human-refresh-btn',
+          role: 'menuitem',
+          class: 'egd-ontology-human-refresh-btn egd-ontology-human-more-item',
           data: { testid: 'ontology-human-refresh' },
           ...(v2.reloading ? { disabled: true } : {}),
           onclick: async (ev) => {
             ev?.stopPropagation?.();
+            v2.humanMoreOpen = false;
             if (v2.reloading) return;
             const reload = humanCard?._ontologyReload || stage._ontologyReloadLog;
             if (typeof reload !== 'function') return;
@@ -1637,11 +1643,13 @@ export function createOntologyZone(deps) {
         const humanLogToggleBtn = recentChanges.length > 0
           ? el('button', {
             type: 'button',
-            class: 'egd-ontology-human-log-btn',
+            role: 'menuitem',
+            class: 'egd-ontology-human-log-btn egd-ontology-human-more-item',
             'aria-expanded': v2.humanLogsOpen ? 'true' : 'false',
             data: { testid: 'ontology-human-log-toggle', count: String(recentChanges.length) },
             onclick: (ev) => {
               ev?.stopPropagation?.();
+              v2.humanMoreOpen = false;
               v2.humanLogsOpen = !v2.humanLogsOpen;
               humanRerender();
             },
@@ -1664,13 +1672,16 @@ export function createOntologyZone(deps) {
         const overviewBriefBtn = openBriefHandler && typeof mapV2.buildOverviewVisualBrief === 'function' && hvm.topics.length >= 2 && agencyCopy?.overviewBrief
           ? el('button', {
             type: 'button',
-            class: 'egd-ontology-human-brief-btn egd-ontology-human-overview-brief-btn',
+            role: 'menuitem',
+            class: 'egd-ontology-human-brief-btn egd-ontology-human-overview-brief-btn egd-ontology-human-more-item',
             title: agencyCopy.overviewBriefHint || '',
             data: { testid: 'ontology-human-overview-brief' },
             onclick: (ev) => {
               ev?.stopPropagation?.();
+              v2.humanMoreOpen = false;
               const payload = mapV2.buildOverviewVisualBrief(hvm, { graph });
               if (payload) openBriefHandler(payload);
+              humanRerender();
             },
           }, agencyCopy.overviewBrief)
           : null;
@@ -1682,6 +1693,7 @@ export function createOntologyZone(deps) {
             data: { testid: 'ontology-human-quick-add' },
             onclick: (ev) => {
               ev?.stopPropagation?.();
+              v2.humanMoreOpen = false;
               openQuickAddModal({
                 stage,
                 localState,
@@ -1693,6 +1705,34 @@ export function createOntologyZone(deps) {
             },
           }, agencyCopy.quickAddBtn)
           : null;
+        const moreMenuItems = [humanLogToggleBtn, overviewBriefBtn, humanRefreshBtn, debugToggleBtn].filter(Boolean);
+        const moreMenuBtn = el('button', {
+          type: 'button',
+          class: 'egd-ontology-human-more-btn',
+          'aria-label': agencyCopy?.moreMenuLabel || H.debugToggle,
+          'aria-haspopup': 'menu',
+          'aria-expanded': v2.humanMoreOpen ? 'true' : 'false',
+          title: agencyCopy?.moreMenuLabel || '',
+          data: { testid: 'ontology-human-more' },
+          onclick: (ev) => {
+            ev?.stopPropagation?.();
+            v2.humanMoreOpen = !v2.humanMoreOpen;
+            v2.pendingHumanFocus = { kind: 'more-menu' };
+            humanRerender();
+          },
+        }, '\u22EF');
+        const moreMenuEl = el('div', {
+          class: 'egd-ontology-human-more-menu',
+          role: 'menu',
+          'aria-label': agencyCopy?.moreMenuAriaLabel || agencyCopy?.moreMenuLabel || '',
+          ...(v2.humanMoreOpen ? {} : { hidden: true }),
+          data: { testid: 'ontology-human-more-menu' },
+          onclick: (ev) => ev?.stopPropagation?.(),
+        }, ...moreMenuItems);
+        const moreWrapEl = el('div', {
+          class: 'egd-ontology-human-more-wrap',
+          data: { testid: 'ontology-human-more-wrap' },
+        }, moreMenuBtn, moreMenuEl);
         const topicBar = el('div', { class: 'egd-ontology-human-bar', data: { testid: 'ontology-human-bar' } },
           el('div', {
             class: 'egd-ontology-human-topics',
@@ -1704,10 +1744,7 @@ export function createOntologyZone(deps) {
           ...(overviewSummaryEl ? [overviewSummaryEl] : []),
           humanSearchInput,
           ...(quickAddBtn ? [quickAddBtn] : []),
-          ...(overviewBriefBtn ? [overviewBriefBtn] : []),
-          ...(humanLogToggleBtn ? [humanLogToggleBtn] : []),
-          humanRefreshBtn,
-          debugToggleBtn,
+          moreWrapEl,
         );
 
         const mainChildren = [];
@@ -1913,7 +1950,7 @@ export function createOntologyZone(deps) {
           copySummaryBtn = typeof mapV2.formatSubjectMemoryMarkdown === 'function' && A?.copySummary
             ? el('button', {
               type: 'button',
-              class: 'egd-ontology-human-copy-btn',
+              class: 'egd-ontology-human-copy-btn egd-ontology-human-ghost-btn',
               title: A.copySummaryHint || '',
               data: {
                 testid: 'ontology-human-copy-summary',
@@ -1952,7 +1989,7 @@ export function createOntologyZone(deps) {
           const briefBtn = openBriefHandler && typeof mapV2.buildSubjectVisualBrief === 'function' && A?.briefSummary
             ? el('button', {
               type: 'button',
-              class: 'egd-ontology-human-brief-btn',
+              class: 'egd-ontology-human-brief-btn egd-ontology-human-ghost-btn',
               title: A.briefSummaryHint || '',
               data: { testid: 'ontology-human-brief-summary', subjectId: hvm.focusedTopic.id },
               onclick: (ev) => {
@@ -2101,9 +2138,24 @@ export function createOntologyZone(deps) {
             provenanceOpen: v2.humanSelectedKey ? 'true' : 'false',
             subjectId: hvm.focusedTopic?.id || '',
           },
+          onclick: (ev) => {
+            if (!v2.humanMoreOpen) return;
+            if (ev?.target?.closest?.('.egd-ontology-human-more-wrap')) return;
+            v2.humanMoreOpen = false;
+            humanRerender();
+          },
           onkeydown: (ev) => {
-            if (ev?.key !== 'Escape' || !v2.humanSelectedKey) return;
+            if (ev?.key !== 'Escape') return;
             if (ev.isComposing || ev.keyCode === 229) return;
+            if (v2.humanMoreOpen) {
+              ev?.preventDefault?.();
+              ev?.stopPropagation?.();
+              v2.humanMoreOpen = false;
+              v2.pendingHumanFocus = { kind: 'more-menu' };
+              humanRerender();
+              return;
+            }
+            if (!v2.humanSelectedKey) return;
             ev?.preventDefault?.();
             ev?.stopPropagation?.();
             const closedKey = v2.humanSelectedKey;
@@ -2130,7 +2182,9 @@ export function createOntologyZone(deps) {
           if (restoreFocus.kind === 'topic') {
             (topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0])?.focus?.();
           } else if (restoreFocus.kind === 'debug-toggle') {
-            debugToggleBtn?.focus?.();
+            (v2.humanMoreOpen ? debugToggleBtn : moreMenuBtn)?.focus?.({ preventScroll: true });
+          } else if (restoreFocus.kind === 'more-menu') {
+            moreMenuBtn?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'search') {
             humanSearchInput?.focus?.();
             if (Number.isFinite(restoreFocus.start) && Number.isFinite(restoreFocus.end)) {
@@ -2154,7 +2208,7 @@ export function createOntologyZone(deps) {
             const firstRemaining = humanButtonsByKey.values().next().value?.[0] || topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0] || humanSearchInput;
             firstRemaining?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'after-revert') {
-            const targetAfterRevert = humanLogToggleBtn || topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0] || humanSearchInput;
+            const targetAfterRevert = (v2.humanMoreOpen ? humanLogToggleBtn : moreMenuBtn) || topicButtonsById.get(restoreFocus.subjectId) || topicTabNodes[0] || humanSearchInput;
             targetAfterRevert?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'copy-summary') {
             (copySummaryBtn || topicButtonsById.get(v2.humanSubjectId) || topicTabNodes[0])?.focus?.({ preventScroll: true });

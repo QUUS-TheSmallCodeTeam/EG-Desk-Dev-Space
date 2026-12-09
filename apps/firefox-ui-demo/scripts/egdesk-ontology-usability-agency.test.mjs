@@ -2214,6 +2214,115 @@ test('Phase 10 UI: [직접 고치기] detached edit modal, Time-Slice filter pil
   assert.equal(byTest(emptyOff.body, 'ontology-human-empty-add').length, 0, 'empty CTA hidden when windowLog is false');
 });
 
+// ---- 16. Phase 11: Anti-ERP Studio Craft Calm Header Overflow Menu & Quiet Ghost Topic Actions ----
+
+test('Phase 11 UI: calm header overflow menu (⋯) hides secondary actions until opened, closes on Escape/outside/item click, and keeps ghost topic actions', async (t) => {
+  const store = makeStore(t);
+  const f1 = store.recordPersonFact({ subjectTitle: '배포 정책', factText: '금요일 배포 금지', timeSlice: 'present' });
+  const f2 = store.recordPersonFact({ subjectTitle: '서버 구성', factText: 'RTX 5090', timeSlice: 'present' });
+  assert.equal(f1.status, 'recorded');
+  assert.equal(f2.status, 'recorded');
+
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const docRoot = new Element('html');
+  const docBody = new Element('body');
+  docRoot.appendChild(docBody);
+  const fakeDoc = {
+    body: docBody,
+    documentElement: docRoot,
+    activeElement: null,
+    getElementById: (id) => docRoot.find((n) => n.attrs?.id === id)[0] || null,
+    querySelector: (sel) => (sel.startsWith('#') ? docRoot.find((n) => n.attrs?.id === sel.slice(1))[0] || null : null),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true });
+  };
+
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const openedBriefs = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+      openVisualBrief: (payload) => { openedBriefs.push(payload); return true; },
+    },
+  });
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // 1. At rest: search + quick-add + ⋯ overflow trigger visible, secondary menu hidden
+  const moreBtn = byTest(body, 'ontology-human-more')[0];
+  const moreMenu = byTest(body, 'ontology-human-more-menu')[0];
+  assert.ok(moreBtn && moreMenu);
+  assert.equal(moreBtn.attrs['aria-haspopup'], 'menu');
+  assert.equal(moreBtn.attrs['aria-expanded'], 'false');
+  assert.equal('hidden' in moreMenu.attrs, true, 'overflow menu hidden at rest');
+  assert.ok(byTest(moreMenu, 'ontology-human-log-toggle')[0]);
+  assert.ok(byTest(moreMenu, 'ontology-human-overview-brief')[0]);
+  assert.ok(byTest(moreMenu, 'ontology-human-refresh')[0]);
+  assert.ok(byTest(moreMenu, 'ontology-human-debug-toggle')[0]);
+  assert.ok(moreMenu.find((n) => n.classList?.contains?.('egd-ontology-human-more-item') && n.attrs?.role === 'menuitem').length >= 4);
+
+  // 2. Subject-level actions carry quiet ghost button class
+  assert.equal(byTest(body, 'ontology-human-copy-summary')[0].classList.contains('egd-ontology-human-ghost-btn'), true);
+  assert.equal(byTest(body, 'ontology-human-brief-summary')[0].classList.contains('egd-ontology-human-ghost-btn'), true);
+
+  // 3. Open overflow menu -> Escape closes and restores focus to ⋯
+  click(moreBtn);
+  assert.equal(byTest(body, 'ontology-human-more')[0].attrs['aria-expanded'], 'true');
+  assert.equal('hidden' in byTest(body, 'ontology-human-more-menu')[0].attrs, false);
+  byTest(body, 'ontology-human-map')[0].dispatchEvent({ type: 'keydown', key: 'Escape' });
+  assert.equal(byTest(body, 'ontology-human-more')[0].attrs['aria-expanded'], 'false');
+  assert.equal('hidden' in byTest(body, 'ontology-human-more-menu')[0].attrs, true);
+  assert.equal(fakeDoc.activeElement, byTest(body, 'ontology-human-more')[0]);
+
+  // 4. Open overflow menu -> click outside closes cleanly
+  click(byTest(body, 'ontology-human-more')[0]);
+  assert.equal('hidden' in byTest(body, 'ontology-human-more-menu')[0].attrs, false);
+  byTest(body, 'ontology-human-map')[0].dispatchEvent({ type: 'click', target: byTest(body, 'ontology-human-main')[0] });
+  assert.equal('hidden' in byTest(body, 'ontology-human-more-menu')[0].attrs, true);
+
+  // 5. Open overflow menu -> click '전체 브리프' opens brief AND closes menu
+  click(byTest(body, 'ontology-human-more')[0]);
+  click(byTest(body, 'ontology-human-overview-brief')[0]);
+  assert.equal(openedBriefs.length, 1);
+  assert.equal('hidden' in byTest(body, 'ontology-human-more-menu')[0].attrs, true);
+});
+
+
 
 
 

@@ -3439,6 +3439,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   sliceFilterAriaLabel: '시점 필터',
   emptyAddCta: '+ 첫 기억 추가',
   emptyAddCtaHint: '직접 확인한 첫 기억을 바로 기록해 보세요.',
+  moreMenuLabel: '더 보기',
+  moreMenuAriaLabel: '기억 지도 추가 도구',
   relatedSubjectsHeading: '연결된 주제',
   relatedFlowTitle: '주제 연결 지도',
   relatedEdgeLabel: (n) => `연결 ${n}건`,
