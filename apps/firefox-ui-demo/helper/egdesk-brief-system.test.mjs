@@ -192,7 +192,8 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
 
 test('schema validates all 15 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
   assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 15)
-  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 6)
+  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 7)
+  assert.ok(getVisualBriefTemplate('studio-architecture-tour'))
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
     assert.ok(getVisualBriefTemplate(tpl.name))
@@ -463,7 +464,7 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     assert.equal(tplRes.status, 200)
     const tplJson = await tplRes.json()
     assert.equal(tplJson.ok, true)
-    assert.equal(tplJson.templates.length, 6)
+    assert.equal(tplJson.templates.length, 7)
 
     // POST present
     const presRes = await fetch(`${srv.origin}/v1/brief/present`, {

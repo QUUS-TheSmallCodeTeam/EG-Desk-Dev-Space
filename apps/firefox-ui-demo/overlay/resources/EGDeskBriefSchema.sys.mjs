@@ -1482,6 +1482,122 @@ export const VISUAL_BRIEF_TEMPLATES = Object.freeze([
       ],
     },
   }),
+  Object.freeze({
+    name: 'studio-architecture-tour',
+    description: 'Studio Craft guided canvas tour combining hero summary, KPI metrics, swimlane flow diagram with cardRef links, 2x2 priority quadrant, Before/After compare, spotlight jumps, and 1-click focus-split workbench actions.',
+    recommendedLayout: 'story',
+    example: {
+      title: 'Studio Architecture Guided Tour',
+      subtitle: 'Step smoothly across live Desk cards with 2x2 priority matrix and on-site callouts',
+      layout: 'story',
+      accent: 'primary',
+      displayMode: 'side-dock',
+      source: { agent: 'antigravity', label: 'Antigravity Architect' },
+      tags: ['studio-craft', 'guided-tour', 'architecture'],
+      blocks: [
+        {
+          id: 'st-hero',
+          type: 'hero',
+          eyebrow: 'GUIDED TOUR',
+          headline: 'Calm Editorial Architecture Overview',
+          lead: 'Click Start Tour to glide smoothly across each linked Desk card with an on-site floating callout pill.',
+          tone: 'primary',
+          badges: ['15 Blocks', 'Canvas Tour', '2x2 Matrix'],
+        },
+        {
+          id: 'st-kpi',
+          type: 'metrics',
+          title: 'Key Outcomes',
+          items: [
+            { label: 'Blocks', value: 15, unit: 'types', tone: 'primary' },
+            { label: 'Overlap', value: 0, unit: 'px', trend: 'down', tone: 'success' },
+            { label: 'Templates', value: 7, unit: 'starters', tone: 'info' },
+          ],
+        },
+        {
+          id: 'st-flow',
+          type: 'flow',
+          title: 'Live System Flow',
+          direction: 'horizontal',
+          nodes: [
+            { id: 'n-agent', label: 'AGY / Claude', sublabel: 'MCP Client', kind: 'agent', tone: 'primary', group: 'External' },
+            { id: 'n-bridge', label: 'Local Bridge', sublabel: '127.0.0.1', kind: 'process', tone: 'info', group: 'Desk', cardRef: { label: 'Bridge File', cardType: 'file', titleMatch: 'bridge' } },
+            { id: 'n-ui', label: 'EG-Desk', sublabel: 'Side-Dock & Canvas', kind: 'end', tone: 'success', group: 'Desk', cardRef: { label: 'Ontology Map', cardType: 'ontology', titleMatch: '기억 지도' } },
+          ],
+          edges: [
+            { from: 'n-agent', to: 'n-bridge', label: 'HTTP' },
+            { from: 'n-bridge', to: 'n-ui', label: 'SSE', style: 'dashed', tone: 'success' },
+          ],
+        },
+        {
+          id: 'st-quad',
+          type: 'quadrant',
+          title: 'Priority 2x2 Matrix',
+          subtitle: 'Impact vs Implementation Effort',
+          xAxis: { low: 'Low Effort', high: 'High Effort' },
+          yAxis: { low: 'Low Impact', high: 'High Impact' },
+          quadrants: ['Quick Wins', 'Strategic Bets', 'Fill-Ins', 'Defer'],
+          points: [
+            { id: 'qp-1', label: 'Canvas Tour', x: 24, y: 88, tone: 'success', detail: 'Guides user across live cards', cardRef: { label: 'Live Browser', cardType: 'browser' } },
+            { id: 'qp-2', label: 'Focus Capsule', x: 46, y: 82, tone: 'primary', detail: 'Unified floating toolbar' },
+            { id: 'qp-3', label: 'Direct Edit', x: 68, y: 78, tone: 'info', detail: 'Lossless 1-click correction' },
+            { id: 'qp-4', label: 'Compact TOC', x: 22, y: 58, tone: 'neutral', detail: 'Clean narrow Side-Dock' },
+          ],
+        },
+        {
+          id: 'st-cmp',
+          type: 'compare',
+          title: 'Before vs Studio Craft',
+          mode: 'before-after',
+          left: { heading: 'Before', tone: 'warning', points: ['Nested wireframe borders', '7-button header toolbar', 'Manual card hunting'] },
+          right: { heading: 'After', tone: 'success', points: ['Tonal borderless editorial layers', '2 calm primary actions + overflow menu', '1-click Guided Canvas Tour'] },
+          verdict: 'Editorial clarity with zero loss of power.',
+        },
+        {
+          id: 'st-spot',
+          type: 'spotlight',
+          title: 'Linked Desk Cards',
+          targets: [
+            { label: 'Live Browser', cardType: 'browser', note: 'Inspect the live rendered preview' },
+            { label: 'Source File', cardType: 'file', note: 'Review implementation directly' },
+          ],
+        },
+        {
+          id: 'st-actions',
+          type: 'actions',
+          title: 'Workbench Launch',
+          items: [
+            {
+              label: 'Browser + File 분할 보기',
+              detail: 'Open side-by-side 1.0x Focus Split',
+              type: 'focus-split',
+              tone: 'primary',
+              primary: { label: 'Live Browser', cardType: 'browser' },
+              secondary: { label: 'Source File', cardType: 'file' },
+            },
+          ],
+        },
+      ],
+      steps: [
+        {
+          id: 'tour-1',
+          title: 'Inspect Live Browser',
+          caption: 'Glide to the live preview card on the Desk.',
+          callout: '실시간 렌더링 결과를 여기서 바로 확인하세요',
+          blockIds: ['st-hero', 'st-quad'],
+          spotlight: [{ label: 'Live Browser', cardType: 'browser' }],
+        },
+        {
+          id: 'tour-2',
+          title: 'Review Source & Flow',
+          caption: 'Jump to the File card linked from the flow diagram.',
+          callout: '연결된 소스 파일로 바로 이동했습니다',
+          blockIds: ['st-flow', 'st-spot'],
+          spotlight: [{ label: 'Source File', cardType: 'file' }],
+        },
+      ],
+    },
+  }),
 ]);
 
 export function getVisualBriefTemplate(name) {
@@ -2369,7 +2485,7 @@ export function buildAgentConnectGuideBrief({ port = 39218, now = Date.now() } =
   const checked = validateVisualBrief({
     id: 'brief-agent-connect-guide',
     title: 'EG-Desk Visual Brief 연결 가이드',
-    subtitle: 'Antigravity와 Claude Code의 설명을 12종 시각 블록으로 실시간 표현합니다',
+    subtitle: 'Antigravity와 Claude Code의 설명을 15종 시각 블록으로 실시간 표현합니다',
     layout: 'story',
     accent: 'primary',
     displayMode: 'side-dock',
@@ -2381,9 +2497,9 @@ export function buildAgentConnectGuideBrief({ port = 39218, now = Date.now() } =
         type: 'hero',
         eyebrow: 'VISUAL BRIEF READY',
         headline: '긴 텍스트 대신, 클릭 가능한 시각 브리프로 설명 받기',
-        lead: 'Antigravity나 Claude Code를 로컬 MCP 서버에 연결하면 아키텍처 흐름도, 비교표, 차트, 타임라인, 카드 스포트라이트가 이 패널에 실시간으로 나타납니다.',
+        lead: 'Antigravity나 Claude Code를 로컬 MCP 서버에 연결하면 아키텍처 흐름도, 2×2 매트릭스, 비교표, 차트, 타임라인, 가이드 캔버스 투어가 이 패널에 실시간으로 나타납니다.',
         tone: 'primary',
-        badges: ['12종 시각 블록', '실시간 SSE', '로컬 127.0.0.1 전용'],
+        badges: ['15종 시각 블록', '실시간 SSE', '로컬 127.0.0.1 전용'],
       },
       {
         id: 'guide-flow',

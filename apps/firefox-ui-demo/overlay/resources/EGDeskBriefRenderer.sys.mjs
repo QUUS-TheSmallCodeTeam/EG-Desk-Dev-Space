@@ -400,9 +400,9 @@ export function computeSequenceLayout(block) {
 
   const padX = 22;
   const padY = 20;
-  const actorW = 128;
+  const actorW = actors.length >= 5 ? 104 : actors.length === 4 ? 116 : 128;
   const actorH = 48;
-  const colGap = 32;
+  const colGap = actors.length >= 4 ? 22 : 32;
   const rowStart = padY + actorH + 32;
   const rowStep = 52;
   const bottomPad = 28;
@@ -466,6 +466,7 @@ export function computeSequenceLayout(block) {
   return {
     width,
     height,
+    actorW,
     lifelineY1,
     lifelineY2,
     actors: laidActors,
@@ -579,6 +580,89 @@ export function computeQuadrantLayout(block) {
     quadrants: Array.isArray(block?.quadrants) ? block.quadrants : ['', '', '', ''],
     points,
   };
+}
+
+/**
+ * Pure helper collecting all canvas-linked tour stops across a Visual Brief
+ * (`spotlight` targets + `cardRef` / `spotlightCardId` links on flow, sequence,
+ * layers, tabs, timeline, and quadrant blocks) in reading order.
+ */
+export function collectBriefCanvasTourStops(brief) {
+  if (!brief || !Array.isArray(brief.blocks)) return [];
+  const stops = [];
+  const seen = new Set();
+  const pushStop = (cardRef, title, note, blockId) => {
+    if (!cardRef || typeof cardRef !== 'object' || stops.length >= 16) return;
+    const sig = [
+      blockId || '',
+      cardRef.cardId || '',
+      cardRef.cardType || '',
+      cardRef.titleMatch || '',
+      cardRef.urlMatch || '',
+      cardRef.annotationSetId || '',
+      cardRef.canvasRect ? `${cardRef.canvasRect.x},${cardRef.canvasRect.y}` : '',
+    ].join('|');
+    if (seen.has(sig)) return;
+    seen.add(sig);
+    stops.push({
+      cardRef,
+      title: String(title || cardRef.label || 'Desk Card').trim(),
+      note: String(note || cardRef.note || '').trim(),
+      blockId: blockId || '',
+    });
+  };
+
+  for (const block of brief.blocks) {
+    if (!block || typeof block !== 'object') continue;
+    switch (block.type) {
+      case 'spotlight': {
+        for (const t of block.targets || []) {
+          pushStop(t, t.label, t.note || block.caption || block.title, block.id);
+        }
+        break;
+      }
+      case 'flow': {
+        for (const n of block.nodes || []) {
+          const ref = n.cardRef || (n.spotlightCardId ? { label: n.label, cardId: n.spotlightCardId, emphasis: 'spotlight' } : null);
+          if (ref) pushStop(ref, n.label, n.sublabel || block.title, block.id);
+        }
+        break;
+      }
+      case 'sequence': {
+        for (const a of block.actors || []) {
+          if (a.cardRef) pushStop(a.cardRef, a.label, a.sublabel || block.title, block.id);
+        }
+        break;
+      }
+      case 'layers': {
+        for (const l of block.layers || []) {
+          for (const it of l.items || []) {
+            if (it.cardRef) pushStop(it.cardRef, it.label, it.detail || l.name, block.id);
+          }
+        }
+        break;
+      }
+      case 'tabs': {
+        for (const tab of block.tabs || []) {
+          if (tab.cardRef) pushStop(tab.cardRef, tab.label, tab.summary || block.title, block.id);
+        }
+        break;
+      }
+      case 'timeline': {
+        for (const it of block.items || []) {
+          if (it.cardRef) pushStop(it.cardRef, it.title, it.detail || it.time || block.title, block.id);
+        }
+        break;
+      }
+      case 'quadrant': {
+        for (const pt of block.points || []) {
+          if (pt.cardRef) pushStop(pt.cardRef, pt.label, pt.detail || block.title, block.id);
+        }
+        break;
+      }
+    }
+  }
+  return stops;
 }
 
 /**
@@ -787,9 +871,10 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           const fittedEdge = fitSvgText(edge.label, 12);
           const pillW = Math.max(28, Math.round(measureSvgUnits(fittedEdge) * 6.2 + 12));
           const pillH = 16;
+          const pillX = Math.max(6, Math.min(layout.width - pillW - 6, Math.round(edge.midX - pillW / 2)));
           edgeG.appendChild(createSvgEl(doc, 'title', {}, edge.label));
           edgeG.appendChild(createSvgEl(doc, 'rect', {
-            x: Math.round(edge.midX - pillW / 2),
+            x: pillX,
             y: Math.round(edge.midY - pillH / 2),
             width: pillW,
             height: pillH,
@@ -798,7 +883,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
             class: 'egd-vbrief-flow-edge-bg',
           }));
           edgeG.appendChild(createSvgEl(doc, 'text', {
-            x: edge.midX,
+            x: Math.round(pillX + pillW / 2),
             y: edge.midY + 3.5,
             'text-anchor': 'middle',
             class: 'egd-vbrief-flow-edge-label',
@@ -1151,7 +1236,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           data: { tone: item.tone || 'primary' },
         });
         row.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-barchart-row-head' }, [
-          createEl(doc, 'span', { className: 'egd-vbrief-barchart-label', text: item.label }),
+          createEl(doc, 'span', { className: 'egd-vbrief-barchart-label', attrs: { title: item.label }, text: item.label }),
           createEl(doc, 'span', { className: 'egd-vbrief-barchart-value', text: displayVal }),
         ]));
         const barSvg = createSvgEl(doc, 'svg', {
@@ -1475,8 +1560,9 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         const fitted = fitSvgText(msg.label, 20);
         const pillW = Math.max(36, Math.round(measureSvgUnits(fitted) * 6.0 + 12));
         const pillH = 16;
+        const pillX = Math.max(6, Math.min(layout.width - pillW - 6, Math.round(msg.labelX - pillW / 2)));
         msgG.appendChild(createSvgEl(doc, 'rect', {
-          x: Math.round(msg.labelX - pillW / 2),
+          x: pillX,
           y: Math.round(msg.labelY - pillH / 2),
           width: pillW,
           height: pillH,
@@ -1485,7 +1571,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           class: 'egd-vbrief-seq-msg-bg',
         }));
         msgG.appendChild(createSvgEl(doc, 'text', {
-          x: msg.labelX,
+          x: Math.round(pillX + pillW / 2),
           y: msg.labelY + 3.5,
           'text-anchor': 'middle',
           class: 'egd-vbrief-seq-msg-label',
@@ -1515,19 +1601,21 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           ry: 12,
           class: 'egd-vbrief-seq-actor-rect',
         }));
+        const actorLabelUnits = layout.actorW <= 112 ? 11 : 14;
+        const actorSubUnits = layout.actorW <= 112 ? 13 : 16;
         g.appendChild(createSvgEl(doc, 'text', {
           x: actor.cx,
           y: actor.sublabel ? actor.y + 20 : actor.y + 28,
           'text-anchor': 'middle',
           class: 'egd-vbrief-seq-actor-label',
-        }, fitSvgText(actor.label, 14)));
+        }, fitSvgText(actor.label, actorLabelUnits)));
         if (actor.sublabel) {
           g.appendChild(createSvgEl(doc, 'text', {
             x: actor.cx,
             y: actor.y + 36,
             'text-anchor': 'middle',
             class: 'egd-vbrief-seq-actor-sub',
-          }, fitSvgText(actor.sublabel, 16)));
+          }, fitSvgText(actor.sublabel, actorSubUnits)));
         }
         if (clickable) {
           const trigger = () => onSpotlight(actor.cardRef);
@@ -1736,6 +1824,65 @@ export function createVisualBriefView({
   let hasJumped = false;
   let renderSeq = 0;
   let cleanupMoreMenuListeners = null;
+  let canvasTourStops = [];
+  let canvasTourActive = false;
+  let canvasTourIndex = 0;
+  let syncCanvasTourBar = null;
+
+  function emitBriefCustomEvent(name, detail) {
+    if (typeof root.dispatchEvent !== 'function') return;
+    const CustomEvt = win?.CustomEvent || globalThis.CustomEvent;
+    const ev = typeof CustomEvt === 'function'
+      ? new CustomEvt(name, { bubbles: true, detail })
+      : { type: name, bubbles: true, detail };
+    try { root.dispatchEvent(ev); } catch {}
+  }
+
+  function endCanvasTour({ silent = false } = {}) {
+    const wasActive = canvasTourActive;
+    canvasTourActive = false;
+    canvasTourIndex = 0;
+    syncCanvasTourBar?.();
+    if (wasActive && !silent) {
+      emitBriefCustomEvent('egdesk-brief-tour-end', { briefId: currentBrief?.id || null });
+    }
+  }
+
+  function applyCanvasTourStop(index) {
+    if (canvasTourStops.length < 2) return;
+    const bounded = Math.max(0, Math.min(index, canvasTourStops.length - 1));
+    canvasTourActive = true;
+    canvasTourIndex = bounded;
+    hasJumped = true;
+    updateJumpBackVisibility();
+    const stop = canvasTourStops[bounded];
+
+    // Expand and highlight the source block containing this canvas stop
+    const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
+    for (const bNode of blockNodes) {
+      const match = Boolean(stop.blockId && bNode.dataset?.briefBlockId === stop.blockId);
+      if (match) {
+        bNode._setBriefCollapsed?.(false);
+        bNode.dataset.briefActive = 'true';
+        try { bNode.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' }); } catch {}
+      } else if (bNode.dataset && Object.hasOwn(bNode.dataset, 'briefActive')) {
+        delete bNode.dataset.briefActive;
+      }
+    }
+
+    syncCanvasTourBar?.();
+    emitBriefCustomEvent('egdesk-brief-tour-step', {
+      briefId: currentBrief?.id || null,
+      cardRef: stop.cardRef,
+      title: stop.title,
+      note: stop.note,
+      stepIndex: bounded,
+      totalSteps: canvasTourStops.length,
+      nextStep: bounded < canvasTourStops.length - 1 ? () => applyCanvasTourStop(bounded + 1) : null,
+      prevStep: bounded > 0 ? () => applyCanvasTourStop(bounded - 1) : null,
+      endTour: () => endCanvasTour(),
+    });
+  }
 
   const root = createEl(doc, 'article', {
     className: 'egd-vbrief',
@@ -2202,6 +2349,68 @@ export function createVisualBriefView({
       root.appendChild(tour);
     }
 
+    // Guided Canvas Tour bar (auto-shown when brief has >= 2 canvas-linked spotlight/cardRef stops)
+    canvasTourStops = collectBriefCanvasTourStops(currentBrief);
+    syncCanvasTourBar = null;
+    if (canvasTourStops.length >= 2) {
+      const tourBar = createEl(doc, 'div', {
+        className: 'egd-vbrief-canvas-tour',
+        attrs: { role: 'region', 'aria-label': '캔버스 카드 가이드 투어' },
+        data: { testid: 'vbrief-canvas-tour', active: canvasTourActive ? 'true' : 'false' },
+      });
+      const renderTourBarContents = () => {
+        tourBar.replaceChildren();
+        tourBar.dataset.active = canvasTourActive ? 'true' : 'false';
+        if (!canvasTourActive) {
+          const startBtn = createEl(doc, 'button', {
+            className: 'egd-vbrief-canvas-tour-start',
+            attrs: { type: 'button' },
+            data: { testid: 'vbrief-canvas-tour-start' },
+            text: `투어 시작 · ${canvasTourStops.length}단계`,
+          });
+          startBtn.addEventListener('click', () => applyCanvasTourStop(0));
+          tourBar.appendChild(startBtn);
+        } else {
+          const stop = canvasTourStops[canvasTourIndex] || canvasTourStops[0];
+          const status = createEl(doc, 'span', {
+            className: 'egd-vbrief-canvas-tour-status',
+            data: { testid: 'vbrief-canvas-tour-status' },
+            text: `${canvasTourIndex + 1} / ${canvasTourStops.length} · ${stop.title}`,
+          });
+          const prevBtn = createEl(doc, 'button', {
+            className: 'egd-vbrief-canvas-tour-btn egd-vbrief-canvas-tour-prev',
+            attrs: { type: 'button', 'aria-label': '이전 투어 단계', title: '이전 투어 단계' },
+            data: { testid: 'vbrief-canvas-tour-prev' },
+            text: '◀',
+          });
+          prevBtn.disabled = canvasTourIndex <= 0;
+          prevBtn.addEventListener('click', () => applyCanvasTourStop(canvasTourIndex - 1));
+          const nextBtn = createEl(doc, 'button', {
+            className: 'egd-vbrief-canvas-tour-btn egd-vbrief-canvas-tour-next',
+            attrs: { type: 'button', 'aria-label': '다음 투어 단계', title: '다음 투어 단계' },
+            data: { testid: 'vbrief-canvas-tour-next' },
+            text: '▶',
+          });
+          nextBtn.disabled = canvasTourIndex >= canvasTourStops.length - 1;
+          nextBtn.addEventListener('click', () => applyCanvasTourStop(canvasTourIndex + 1));
+          const endBtn = createEl(doc, 'button', {
+            className: 'egd-vbrief-canvas-tour-btn egd-vbrief-canvas-tour-end',
+            attrs: { type: 'button', 'aria-label': '투어 종료' },
+            data: { testid: 'vbrief-canvas-tour-end' },
+            text: '종료',
+          });
+          endBtn.addEventListener('click', () => endCanvasTour());
+          tourBar.appendChild(status);
+          tourBar.appendChild(
+            createEl(doc, 'div', { className: 'egd-vbrief-canvas-tour-controls' }, [prevBtn, nextBtn, endBtn])
+          );
+        }
+      };
+      syncCanvasTourBar = renderTourBarContents;
+      renderTourBarContents();
+      root.appendChild(tourBar);
+    }
+
     // Auto Jump-to-Section TOC strip for dense briefs (>= 4 blocks);
     // collapsed behind an inline disclosure trigger in narrow side-dock so Hero & diagrams own the first screen.
     if (Array.isArray(currentBrief.blocks) && currentBrief.blocks.length >= 4) {
@@ -2304,6 +2513,7 @@ export function createVisualBriefView({
   function updateBrief(nextRawBrief, { history: nextHistory = null } = {}) {
     if (Array.isArray(nextHistory)) currentHistory = nextHistory;
     if (!nextRawBrief) {
+      endCanvasTour({ silent: false });
       currentBrief = null;
       activeStepIndex = 0;
       hasJumped = false;
@@ -2322,6 +2532,7 @@ export function createVisualBriefView({
       const maxIdx = Math.max(0, (currentBrief.steps?.length || 1) - 1);
       activeStepIndex = Math.max(0, Math.min(prevStep, maxIdx));
     } else {
+      endCanvasTour({ silent: true });
       activeStepIndex = 0;
       hasJumped = false;
     }
@@ -2352,9 +2563,13 @@ export function createVisualBriefView({
     getHostMode: () => currentHostMode,
     getStepIndex: () => activeStepIndex,
     selectStep: (idx, opts) => applyActiveStep(idx, opts),
+    startCanvasTour: (idx = 0) => applyCanvasTourStop(idx),
+    endCanvasTour,
+    getCanvasTourState: () => ({ active: canvasTourActive, index: canvasTourIndex, total: canvasTourStops.length }),
     setHostMode,
     updateBrief,
     destroy: () => {
+      endCanvasTour({ silent: false });
       cleanupMoreMenuListeners?.();
       cleanupMoreMenuListeners = null;
       root.replaceChildren();

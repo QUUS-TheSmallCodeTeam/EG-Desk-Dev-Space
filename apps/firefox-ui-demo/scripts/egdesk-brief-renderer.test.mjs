@@ -2,12 +2,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  collectBriefCanvasTourStops,
   computeFlowLayout,
   computeQuadrantLayout,
   computeSequenceLayout,
   createVisualBriefView,
   resolveBriefTargetCard,
 } from '../overlay/resources/EGDeskBriefRenderer.sys.mjs'
+import { getVisualBriefTemplate } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
 
 /**
  * Lightweight strict DOM fake that FORBIDS innerHTML / outerHTML / insertAdjacentHTML.
@@ -62,6 +64,11 @@ function createStrictFakeDocument() {
     }
     dispatch(type, event = {}) {
       for (const fn of this.listeners.get(type) || []) fn(event)
+    }
+    dispatchEvent(event) {
+      if (!event?.type) return false
+      this.dispatch(event.type, event)
+      return true
     }
     matchesSelector(sel) {
       if (sel.startsWith('.')) {
@@ -841,13 +848,149 @@ test('Phase 11 Studio Craft: calm overflow menu, compact Side-Dock TOC, airier S
       const y1 = pt.labelY - 10
       return { id: pt.id, x1, y1, x2: x1 + w, y2: y1 + 14 }
     })
-    for (let i = 0; i < boxes.length; i++) {
-      for (let j = i + 1; j < boxes.length; j++) {
-        const a = boxes[i]
-        const b = boxes[j]
-        const overlap = a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1
-        assert.equal(overlap, false, `Expected zero label overlap between ${a.id} and ${b.id}`)
-      }
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i]
+      const b = boxes[j]
+      const overlap = a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1
+      assert.equal(overlap, false, `Expected zero label overlap between ${a.id} and ${b.id}`)
     }
   }
+  }
+})
+
+test('Phase 13: Guided Canvas Tour controller, studio-architecture-tour template, and 15-block narrow/wide SVG hardening', () => {
+  const tpl = getVisualBriefTemplate('studio-architecture-tour')
+  assert.ok(tpl && tpl.example)
+
+  // collectBriefCanvasTourStops collects & deduplicates spotlight + cardRef stops across blocks
+  const stops = collectBriefCanvasTourStops(tpl.example)
+  assert.ok(stops.length >= 4, `expected >= 4 canvas tour stops, got ${stops.length}`)
+  assert.equal(stops[0].blockId, 'st-flow')
+
+  const doc = createStrictFakeDocument()
+  const tourSteps = []
+  const tourEnds = []
+  const view = createVisualBriefView({
+    document: doc,
+    brief: tpl.example,
+    hostMode: 'side-dock',
+  })
+  view.element.addEventListener('egdesk-brief-tour-step', ev => tourSteps.push(ev.detail))
+  view.element.addEventListener('egdesk-brief-tour-end', ev => tourEnds.push(ev.detail))
+
+  // Tour bar starts inactive with [투어 시작 · N단계]
+  const tourBar = view.element.querySelector('[data-testid="vbrief-canvas-tour"]')
+  assert.ok(tourBar)
+  assert.equal(tourBar.dataset.active, 'false')
+  const startBtn = view.element.querySelector('[data-testid="vbrief-canvas-tour-start"]')
+  assert.ok(startBtn && startBtn.textContent.includes(`${stops.length}단계`))
+
+  // Collapse target block first to confirm starting tour auto-expands & highlights it
+  const flowBlock = view.element.querySelectorAll('.egd-vbrief-block').find(b => b.dataset.briefBlockId === 'st-flow')
+  flowBlock.querySelector('[data-testid="vbrief-block-collapse"]').dispatch('click')
+  assert.equal(flowBlock.querySelector('.egd-vbrief-block-content').hidden, true)
+
+  // Start tour -> dispatches egdesk-brief-tour-step with rich detail & expands block
+  startBtn.dispatch('click')
+  assert.equal(tourBar.dataset.active, 'true')
+  assert.equal(tourSteps.length, 1)
+  assert.equal(tourSteps[0].stepIndex, 0)
+  assert.equal(tourSteps[0].totalSteps, stops.length)
+  assert.equal(tourSteps[0].prevStep, null)
+  assert.equal(typeof tourSteps[0].nextStep, 'function')
+  assert.equal(typeof tourSteps[0].endTour, 'function')
+  assert.equal(flowBlock.querySelector('.egd-vbrief-block-content').hidden, false)
+  assert.equal(flowBlock.dataset.briefActive, 'true')
+
+  // Advance via ▶ button & step back via ◀ button
+  const nextBtn = view.element.querySelector('[data-testid="vbrief-canvas-tour-next"]')
+  nextBtn.dispatch('click')
+  assert.equal(tourSteps.length, 2)
+  assert.equal(tourSteps[1].stepIndex, 1)
+  assert.equal(view.getCanvasTourState().index, 1)
+
+  const prevBtn = view.element.querySelector('[data-testid="vbrief-canvas-tour-prev"]')
+  prevBtn.dispatch('click')
+  assert.equal(tourSteps.length, 3)
+  assert.equal(tourSteps[2].stepIndex, 0)
+
+  // Advance via callback detail.nextStep() and end via [종료]
+  tourSteps[2].nextStep()
+  assert.equal(view.getCanvasTourState().index, 1)
+  view.element.querySelector('[data-testid="vbrief-canvas-tour-end"]').dispatch('click')
+  assert.equal(tourBar.dataset.active, 'false')
+  assert.equal(tourEnds.length, 1)
+  assert.equal(view.getCanvasTourState().active, false)
+
+  // Restart and destroy() while active cleanly emits egdesk-brief-tour-end
+  view.startCanvasTour(0)
+  assert.equal(view.getCanvasTourState().active, true)
+  view.destroy()
+  assert.equal(tourEnds.length, 2)
+
+  // Brief with < 2 canvas stops omits Canvas Tour bar
+  const singleStopView = createVisualBriefView({
+    document: doc,
+    brief: {
+      title: 'Single Spotlight',
+      blocks: [{ type: 'spotlight', targets: [{ label: 'Only One', cardType: 'browser' }] }],
+    },
+  })
+  assert.equal(singleStopView.element.querySelector('[data-testid="vbrief-canvas-tour"]'), null)
+
+  // 15-block narrow/wide SVG hardening: 5-actor sequence adapts actorW & clamps edge message pills inside viewBox
+  const seq5 = computeSequenceLayout({
+    actors: [
+      { id: 'a1', label: 'Antigravity Agent' },
+      { id: 'a2', label: 'MCP Stdio Bridge' },
+      { id: 'a3', label: 'Local HTTP Server' },
+      { id: 'a4', label: 'SSE Event Stream' },
+      { id: 'a5', label: 'Firefox Overlay UI' },
+    ],
+    messages: [
+      { from: 'a1', to: 'a2', label: 'tools/call egdesk_present_brief' },
+      { from: 'a5', to: 'a5', label: 'Render 15 visual blocks safely' },
+    ],
+  })
+  assert.equal(seq5.actorW, 104)
+  const hardView = createVisualBriefView({
+    document: doc,
+    brief: {
+      title: 'SVG Bounds Test',
+      blocks: [
+        {
+          id: 'sq-5',
+          type: 'sequence',
+          title: 'Five Actors',
+          actors: [
+            { id: 'a1', label: 'Antigravity Agent' },
+            { id: 'a2', label: 'MCP Stdio' },
+            { id: 'a3', label: 'HTTP Bridge' },
+            { id: 'a4', label: 'SSE Hub' },
+            { id: 'a5', label: 'Firefox UI' },
+          ],
+          messages: [
+            { from: 'a1', to: 'a2', label: 'Long initial handshake payload' },
+            { from: 'a5', to: 'a5', label: 'Self-loop on far right actor' },
+          ],
+        },
+        {
+          id: 'bc-long',
+          type: 'bar-chart',
+          title: 'Long Labels',
+          items: [{ label: 'Long Korean and English metric label for 420px side-dock', value: 88 }],
+        },
+      ],
+    },
+  })
+  const msgRects = hardView.element.querySelectorAll('.egd-vbrief-seq-msg-bg')
+  for (const rect of msgRects) {
+    const rx = Number(rect.getAttribute('x'))
+    const rw = Number(rect.getAttribute('width'))
+    assert.ok(rx >= 6, `expected clamped pill x >= 6, got ${rx}`)
+    assert.ok(rx + rw <= seq5.width - 6, `expected pill right (${rx + rw}) <= width-6 (${seq5.width - 6})`)
+  }
+  const barLabel = hardView.element.querySelector('.egd-vbrief-barchart-label')
+  assert.equal(barLabel.getAttribute('title'), 'Long Korean and English metric label for 420px side-dock')
 })

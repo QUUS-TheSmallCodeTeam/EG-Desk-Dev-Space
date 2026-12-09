@@ -62,7 +62,7 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 | `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`blocks[]` or `markdown` shorthand; `dryRun: true` validates offline). |
 | `egdesk_update_brief` | Progressively update an existing Visual Brief in place by `id` (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) via SSE `brief.updated`. |
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
-| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 6 ready-to-use templates (works offline). |
+| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 7 ready-to-use templates (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
 | `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`). |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
@@ -78,7 +78,7 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `POST /v1/brief/present` | Validate, persist (`<dataDir>/briefs/visual-briefs.json`, bounded to 40 briefs), and broadcast SSE `brief.presented`. |
 | `GET /v1/brief/latest` | Return the newest brief (`?includeHistory=1` also returns compact history). |
 | `GET /v1/brief/list` | Return brief summaries (`?limit=20`, `?full=1`). |
-| `GET /v1/brief/templates` | Return schema metadata and 6 starter templates. |
+| `GET /v1/brief/templates` | Return schema metadata and 7 starter templates. |
 | `GET /v1/brief/context` | Return sanitized open board + cards metadata (`board.{id,title}`, `cards[].{cardId,kind,title,host,pinned}`; zero file bodies or secrets). |
 | `GET /v1/brief/:id` | Fetch one brief by ID. |
 | `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |
@@ -115,4 +115,4 @@ See also the ready-to-install agent skill at [`docs/skills/egdesk-visual-brief/S
 - **Dense-Brief Usability**: Briefs with 4+ blocks automatically display a Jump-to-Section TOC chip strip (`.egd-vbrief-toc`) and quiet per-block collapse toggles (`aria-expanded`).
 - **Layouts**: `story` (vertical narrative), `compare` (2-column emphasis), `flow-detail` (diagram + detail).
 - **Display Modes**: `auto`, `side-dock` (pins into EG-Desk Viewport Side-Dock at 1x scale), `canvas`.
-- **Guided Tour (`steps[]`) & On-Site Callouts**: Optional multi-step navigation bar that highlights linked `blockIds`, glides the Canvas camera to linked live Desk cards with a floating on-site callout pill (`steps[].callout`), and restores the user's pre-tour camera on **원래 시점**.
+- **Guided Canvas Tour (`투어 시작 · N단계`)**: Automatically appears whenever a brief links 2+ Desk cards (`spotlight` targets or `cardRef` on `flow`, `sequence`, `layers`, `tabs`, `timeline`, `quadrant`), gliding cleanly across each card with floating on-site callouts.
