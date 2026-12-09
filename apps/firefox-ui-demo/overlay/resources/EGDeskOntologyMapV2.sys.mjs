@@ -1941,18 +1941,6 @@ export const ONTOLOGY_WORLD_LOOP_COPY = Object.freeze({
     : factText
       ? `이 기억("${factText}")은 앞으로 기억하지 마.`
       : '이 내용은 앞으로 기억하지 마.'),
-  resolveKeepThis: '이 값으로 확정',
-  resolvingConflict: '확정 중…',
-  resolvedConflict: '이 값으로 확정했습니다.',
-  resolveConflictFailed: '충돌을 해결하지 못했습니다. 다시 시도해 주세요.',
-  forbidDirect: '지금 지우기',
-  forbidConfirm: '정말 지우기',
-  forbidCancel: '취소',
-  forbidding: '지우는 중…',
-  forbidFailed: '지우지 못했습니다. 다시 시도해 주세요.',
-  conflictPeersHeading: '충돌하는 기록',
-  olderVersionsHeading: '이전 값 기록',
-  peerInspectHint: '눌러서 이 기록 보기',
 });
 
 const WORLD_LOOP_ONTOLOGY_PREFIX = 'ontology:';
@@ -3175,3 +3163,18 @@ export function buildOntologyWorldLoopModel(graph, {
   };
 }
 // EGDESK_ONTOLOGY_WORLD_LOOP-END
+
+export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
+  resolveKeepThis: '이 값으로 확정',
+  resolvingConflict: '확정 중…',
+  resolvedConflict: '이 값으로 확정했습니다.',
+  resolveConflictFailed: '충돌을 해결하지 못했습니다. 다시 시도해 주세요.',
+  forbidDirect: '지금 지우기',
+  forbidConfirm: '정말 지우기',
+  forbidCancel: '취소',
+  forbidding: '지우는 중…',
+  forbidFailed: '지우지 못했습니다. 다시 시도해 주세요.',
+  conflictPeersHeading: '충돌하는 기록',
+  olderVersionsHeading: '이전 값 기록',
+  peerInspectHint: '눌러서 이 기록 보기',
+});

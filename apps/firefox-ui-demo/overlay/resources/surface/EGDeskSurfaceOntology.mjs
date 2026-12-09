@@ -886,6 +886,7 @@ export function createOntologyZone(deps) {
   }
   function worldLoopProvenanceExtras(selected, mapV2, v2, topicLabel, updateProvenancePane, talkRefs = null, directCtx = null) {
     const C = mapV2.ONTOLOGY_WORLD_LOOP_COPY;
+    const A = mapV2.ONTOLOGY_AGENCY_TEXT || C;
     const prov = selected?.provenance || {};
     const out = [];
     const metaParts = [];
@@ -908,7 +909,7 @@ export function createOntologyZone(deps) {
         ...selected.conflictPeers.map((peer) => {
           const clickable = Boolean(canInspectPeer && peer.itemKey);
           return el(clickable ? 'button' : 'div', {
-            ...(clickable ? { type: 'button', title: C.peerInspectHint, onclick: (ev) => { ev?.stopPropagation?.(); directCtx.onSelectItem(peer.itemKey, ev); } } : {}),
+            ...(clickable ? { type: 'button', title: A.peerInspectHint, onclick: (ev) => { ev?.stopPropagation?.(); directCtx.onSelectItem(peer.itemKey, ev); } } : {}),
             class: 'egd-ontology-loop-prov-conflict-row',
             data: { testid: 'ontology-loop-prov-conflict', ...(peer.itemKey ? { itemKey: peer.itemKey } : {}), ...(peer.humanProtected ? { humanProtected: 'true' } : {}) },
           },
@@ -938,7 +939,7 @@ export function createOntologyZone(deps) {
             ev?.stopPropagation?.();
             directCtx.onResolveConflict(selected.factId, selected.conflictPeers.map((p) => p.id));
           },
-        }, resolveBusy ? C.resolvingConflict : C.resolveKeepThis),
+        }, resolveBusy ? A.resolvingConflict : A.resolveKeepThis),
       ));
     }
     if (Array.isArray(selected.olderVersions) && selected.olderVersions.length) {
@@ -946,7 +947,7 @@ export function createOntologyZone(deps) {
         ...selected.olderVersions.map((old) => {
           const clickable = Boolean(canInspectPeer && old.itemKey);
           return el(clickable ? 'button' : 'div', {
-            ...(clickable ? { type: 'button', title: C.peerInspectHint, onclick: (ev) => { ev?.stopPropagation?.(); directCtx.onSelectItem(old.itemKey, ev); } } : {}),
+            ...(clickable ? { type: 'button', title: A.peerInspectHint, onclick: (ev) => { ev?.stopPropagation?.(); directCtx.onSelectItem(old.itemKey, ev); } } : {}),
             class: 'egd-ontology-loop-prov-history-row',
             data: { testid: 'ontology-loop-prov-history-item', depth: String(old.depth || 1), ...(old.itemKey ? { itemKey: old.itemKey } : {}) },
           },
@@ -1004,13 +1005,13 @@ export function createOntologyZone(deps) {
             data: { testid: 'ontology-loop-forbid-direct-confirm', factId: selected.factId },
             ...(forbidBusy ? { disabled: true } : {}),
             onclick: (ev) => { ev?.stopPropagation?.(); directCtx.onForbidDirect(selected.factId); },
-          }, forbidBusy ? C.forbidding : C.forbidConfirm),
+          }, forbidBusy ? A.forbidding : A.forbidConfirm),
           el('button', {
             type: 'button',
             class: 'egd-ontology-loop-talk-btn',
             data: { testid: 'ontology-loop-forbid-direct-cancel' },
             onclick: (ev) => { ev?.stopPropagation?.(); v2.forbidConfirmKey = null; updateProvenancePane(); },
-          }, C.forbidCancel),
+          }, A.forbidCancel),
         );
       } else {
         actionButtons.push(el('button', {
@@ -1018,7 +1019,7 @@ export function createOntologyZone(deps) {
           class: 'egd-ontology-loop-talk-btn egd-ontology-loop-forbid-btn',
           data: { testid: 'ontology-loop-forbid-direct', factId: selected.factId },
           onclick: (ev) => { ev?.stopPropagation?.(); v2.forbidConfirmKey = selected.itemKey; updateProvenancePane(); },
-        }, C.forbidDirect));
+        }, A.forbidDirect));
       }
     }
     if (actionButtons.length) {
@@ -4297,7 +4298,7 @@ export function createOntologyZone(deps) {
   async function resolveFactConflictAction(stage, localState, keepFactId, peerIds, rerender, mapV2) {
     const v2 = ensureMapV2State(localState);
     if (v2.actionBusyKey) return;
-    const C = mapV2?.ONTOLOGY_WORLD_LOOP_COPY;
+    const A = mapV2?.ONTOLOGY_AGENCY_TEXT || mapV2?.ONTOLOGY_WORLD_LOOP_COPY;
     v2.actionBusyKey = `resolve:${keepFactId}`;
     v2.actionNote = null;
     rerender();
@@ -4311,18 +4312,18 @@ export function createOntologyZone(deps) {
     } catch { ok = false; }
     v2.actionBusyKey = null;
     if (ok) {
-      v2.actionNote = C?.resolvedConflict ? { key: keepFactId, text: C.resolvedConflict, tone: 'ok' } : null;
+      v2.actionNote = A?.resolvedConflict ? { key: keepFactId, text: A.resolvedConflict, tone: 'ok' } : null;
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
       return;
     }
-    v2.actionNote = { key: keepFactId, text: C?.resolveConflictFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
+    v2.actionNote = { key: keepFactId, text: A?.resolveConflictFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
     rerender();
   }
 
   async function forbidFactAction(stage, localState, factId, rerender, mapV2) {
     const v2 = ensureMapV2State(localState);
     if (v2.actionBusyKey) return;
-    const C = mapV2?.ONTOLOGY_WORLD_LOOP_COPY;
+    const A = mapV2?.ONTOLOGY_AGENCY_TEXT || mapV2?.ONTOLOGY_WORLD_LOOP_COPY;
     v2.actionBusyKey = `forbid:${factId}`;
     v2.actionNote = null;
     rerender();
@@ -4339,7 +4340,7 @@ export function createOntologyZone(deps) {
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
       return;
     }
-    v2.actionNote = { key: factId, text: C?.forbidFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
+    v2.actionNote = { key: factId, text: A?.forbidFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
     rerender();
   }
 
