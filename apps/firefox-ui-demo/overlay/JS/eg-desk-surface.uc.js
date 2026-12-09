@@ -34240,7 +34240,7 @@
             pending?.catch?.(error => console.warn(TAG, 'file watcher dispatch failed', error));
             return;
           }
-          if (event?.type === 'brief.presented' || event?.type === 'brief.dismissed') {
+          if (event?.type === 'brief.presented' || event?.type === 'brief.dismissed' || event?.type === 'brief.checklist.updated') {
             if (typeof handleVisualBriefBridgeEvent === 'function') handleVisualBriefBridgeEvent(event);
             return;
           }
@@ -38274,18 +38274,28 @@
   function restoreSideDockSession() {
     try {
       const saved = typeof readSurfacePref === 'function' ? readSurfacePref(SideDock.SIDE_DOCK_PREF_KEY) : null;
-      if (!saved || typeof saved !== 'object' || !Array.isArray(saved.pinnedCardIds) || !saved.pinnedCardIds.length) return { restored: 0 };
+      if (!saved || typeof saved !== 'object') return { restored: 0, restoredIds: [], pending: 0 };
+      const hasSavedCards = (Array.isArray(saved.pinnedCards) && saved.pinnedCards.length > 0)
+        || (Array.isArray(saved.pinnedCardIds) && saved.pinnedCardIds.length > 0);
+      if (!hasSavedCards) return { restored: 0, restoredIds: [], pending: 0 };
       const dock = deskSideDock();
       const result = dock.restoreSavedSession({
         resolveCard: (id) => {
           const node = document.getElementById(id);
           return node && node.isConnected && node.classList?.contains('egd-canvas-card') && !node.dataset?.jointManaged ? node : null;
         },
+        listCards: () => {
+          const layer = document.getElementById('egd-canvas-layer');
+          if (!layer) return [];
+          return Array.from(layer.querySelectorAll('.egd-canvas-card'))
+            .filter(node => node && node.isConnected && !node.dataset?.jointManaged);
+        },
+        retryDelaysMs: [150, 500, 1200, 2500],
       });
       syncSideDockTriggers();
       return result;
     } catch {
-      return { restored: 0 };
+      return { restored: 0, restoredIds: [], pending: 0 };
     }
   }
 
@@ -38615,6 +38625,40 @@
           }
         }
       },
+      onAskAboutBrief: (brief, prompt) => {
+        const chatCard = (state.codex?.chatCardEntityId && document.getElementById(state.codex.chatCardEntityId))
+          || spawnCodexChatCard?.();
+        if (!chatCard || !chatCard.isConnected) return false;
+        if (state.codex) state.codex.hudView = 'conversation';
+        if (sideDockInstance?.isVisible?.() || visualBriefHostInstance?.getHostMode?.() === 'side-dock') {
+          pinCardToSideDock(chatCard, { activate: true });
+        } else {
+          focusCanvasCard(chatCard);
+          revealOpenCanvasCard?.(chatCard);
+        }
+        const prefill = () => {
+          const input = chatCard.querySelector?.('.egd-codex-input');
+          if (!input) return;
+          const text = String(prompt || '').trim();
+          if (text) {
+            const existing = String(input.value || '').trim();
+            input.value = existing ? `${existing}\n${text}` : `${text} `;
+            try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch {}
+          }
+          try {
+            input.focus({ preventScroll: true });
+            if (typeof input.setSelectionRange === 'function') {
+              const len = input.value.length;
+              input.setSelectionRange(len, len);
+            }
+          } catch {}
+        };
+        prefill();
+        if (!chatCard.querySelector?.('.egd-codex-input')) {
+          window.setTimeout(prefill, 60);
+        }
+        return true;
+      },
       notify: (text) => { if (typeof boardNotice === 'function') boardNotice(text); },
       fetchJson: briefFetchJson,
     });
@@ -38639,7 +38683,7 @@
   }
 
   function handleVisualBriefBridgeEvent(event) {
-    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.dismissed')) return false;
+    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated')) return false;
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
     const host = deskVisualBriefHost();
     if (!host) return false;
@@ -38697,6 +38741,16 @@
     saveAsMemo: (brief) => {
       const host = deskVisualBriefHost();
       return host ? host.saveAsMemo(brief) : false;
+    },
+    askAboutBrief: (brief, prompt) => {
+      const host = deskVisualBriefHost();
+      const ok = host ? host.askAboutBrief(brief, prompt) : false;
+      syncSideDockTriggers();
+      return ok;
+    },
+    updateChecklist: (briefId, blockId, itemIndex, status) => {
+      const host = deskVisualBriefHost();
+      return host ? host.updateChecklist(briefId, blockId, itemIndex, status) : Promise.resolve(false);
     },
     spotlight: (target) => deskVisualBriefHost()?.spotlight?.(target) === true,
     jumpBack: () => deskVisualBriefHost()?.jumpBack?.() === true,

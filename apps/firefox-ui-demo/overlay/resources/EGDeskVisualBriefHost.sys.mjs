@@ -188,6 +188,8 @@ export function createVisualBriefHost({
   beforeSpotlightCard = null,
   onPresentFocus = null,
   onSaveAsMemo = null,
+  onAskAboutBrief = null,
+  onChecklistChange = null,
   notify = null,
   fetchJson = null,
   canUseSideDock = () => true,
@@ -372,6 +374,8 @@ export function createVisualBriefHost({
         onSelectBrief: (id) => { void selectBrief(id); },
         ...(typeof onPresentFocus === 'function' ? { onPresentFocus: (b) => presentInFocus(b) } : {}),
         ...(typeof onSaveAsMemo === 'function' ? { onSaveAsMemo: (b, md) => saveAsMemo(b, md) } : {}),
+        ...(typeof onAskAboutBrief === 'function' ? { onAskAboutBrief: (b, prompt) => askAboutBrief(b, prompt) } : {}),
+        onChecklistChange: (...args) => { void handleChecklistChange(...args); },
       });
       return { ok: true, brief: view.getBrief?.() || brief };
     } catch (error) {
@@ -557,11 +561,82 @@ export function createVisualBriefHost({
       : briefToMarkdown(target);
     if (!markdown) return false;
     try {
-      onSaveAsMemo(markdown, target);
-      return true;
+      const res = onSaveAsMemo(markdown, target);
+      return res !== false;
     } catch {
       return false;
     }
+  }
+
+  function askAboutBrief(briefArg = null, promptArg = null) {
+    if (disposed || !enabled) return false;
+    const target = briefArg || activeBrief;
+    if (!target || typeof onAskAboutBrief !== 'function') return false;
+    const defaultPrompt = `[브리프: ${target.title || VISUAL_BRIEF_HOST_TEXT.cardTitle}] 이 내용에 대해 설명하거나 다음 단계를 제안해 주세요.\n`;
+    const prompt = typeof promptArg === 'string' && promptArg.trim() ? promptArg : defaultPrompt;
+    try {
+      const res = onAskAboutBrief(target, prompt);
+      return res !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  async function handleChecklistChange(arg0, arg1, arg2, arg3) {
+    if (disposed || !enabled) return false;
+    let briefId = activeBrief?.id || null;
+    let blockId = null;
+    let itemIndex = -1;
+    let itemId = null;
+    let status = null;
+
+    if (arg0 && typeof arg0 === 'object') {
+      briefId = arg0.briefId || briefId;
+      blockId = arg0.blockId || null;
+      itemIndex = Number.isInteger(arg0.itemIndex) ? arg0.itemIndex : -1;
+      itemId = arg0.itemId || null;
+      status = arg0.status || null;
+    } else {
+      briefId = typeof arg0 === 'string' && arg0 ? arg0 : briefId;
+      blockId = typeof arg1 === 'string' ? arg1 : null;
+      if (typeof arg2 === 'number') itemIndex = arg2;
+      else if (typeof arg2 === 'string') itemId = arg2;
+      status = typeof arg3 === 'string' ? arg3 : null;
+    }
+    if (!briefId || !blockId || !status) return false;
+
+    const cached = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    if (cached && Array.isArray(cached.blocks)) {
+      const block = cached.blocks.find(b => b && b.id === blockId && b.type === 'checklist');
+      if (block && Array.isArray(block.items)) {
+        const item = itemIndex >= 0
+          ? block.items[itemIndex]
+          : (itemId ? block.items.find(it => it && it.id === itemId) : null);
+        if (item) {
+          item.status = status;
+          if (!itemId && item.id) itemId = item.id;
+        }
+      }
+    }
+
+    if (typeof onChecklistChange === 'function') {
+      try { onChecklistChange({ briefId, blockId, itemIndex, itemId, status }); } catch {}
+    }
+
+    if (typeof fetchJson === 'function') {
+      try {
+        await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/checklist`, {
+          method: 'POST',
+          body: {
+            blockId,
+            ...(itemIndex >= 0 ? { itemIndex } : {}),
+            ...(itemId ? { itemId } : {}),
+            status,
+          },
+        });
+      } catch {}
+    }
+    return true;
   }
 
   async function selectBrief(id) {
@@ -617,6 +692,17 @@ export function createVisualBriefHost({
         lastSyncedSeq = event.seq;
       }
       present(event.brief, { replaceActive: event.replaceActive !== false });
+      return true;
+    }
+    if ((event.type === 'brief.checklist.updated' || event.type === 'brief.updated') && event.brief) {
+      if (typeof event.seq === 'number' && event.seq > lastSyncedSeq) {
+        lastSyncedSeq = event.seq;
+      }
+      if (event.brief.id) briefCache.set(event.brief.id, event.brief);
+      if (activeBrief && event.brief.id === activeBrief.id && view) {
+        const res = view.updateBrief(event.brief, { history });
+        if (res?.ok && res.brief) activeBrief = res.brief;
+      }
       return true;
     }
     if (event.type === 'brief.dismissed' && typeof event.id === 'string' && event.id) {
@@ -690,6 +776,8 @@ export function createVisualBriefHost({
     unpinToCanvas,
     presentInFocus,
     saveAsMemo,
+    askAboutBrief,
+    updateChecklist: handleChecklistChange,
     spotlight: handleSpotlight,
     jumpBack: handleJumpBack,
     selectBrief,

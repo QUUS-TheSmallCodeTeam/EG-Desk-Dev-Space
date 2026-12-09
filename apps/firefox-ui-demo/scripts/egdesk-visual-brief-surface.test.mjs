@@ -477,9 +477,11 @@ test('surface wiring contracts: distinct pin icon (#159), SSE brief hooks, zero 
 
   const surfaceSrc = fs.readFileSync(SURFACE_JS, 'utf8');
   assert.match(surfaceSrc, /EGDeskVisualBriefHost\.sys\.mjs/);
-  assert.match(surfaceSrc, /event\?\.type === 'brief\.presented' \|\| event\?\.type === 'brief\.dismissed'/);
+  assert.match(surfaceSrc, /event\?\.type === 'brief\.presented' \|\| event\?\.type === 'brief\.dismissed' \|\| event\?\.type === 'brief\.checklist\.updated'/);
   assert.match(surfaceSrc, /syncVisualBriefFromBridge/);
   assert.match(surfaceSrc, /bridgeVisualBriefField/);
+  assert.match(surfaceSrc, /onAskAboutBrief:/);
+  assert.match(surfaceSrc, /retryDelaysMs: \[150, 500, 1200, 2500\]/);
 
   // #159 UX catch: window-pin-side-dock must use distinct 'pin' icon, NOT 'sidepanel' next to chat-move-to-panel
   const chatPinBlock = surfaceSrc.slice(
@@ -603,6 +605,72 @@ test('VisualBriefHost presentInFocus unpins to Canvas before Focus Mode and save
   assert.equal(host.getHostMode(), 'canvas');
   assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), false);
   assert.deepEqual(focusCalls, [{ cardId: VISUAL_BRIEF_CARD_ID, briefId: 'brief-p4-demo' }]);
+
+  host.dispose();
+  dock.dispose();
+});
+
+test('VisualBriefHost Phase 5: askAboutBrief prefill, POST /v1/brief/:id/checklist persistence, and SSE brief.checklist.updated', async () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const asked = [];
+  const fetchCalls = [];
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    onAskAboutBrief: (brief, prompt) => asked.push({ briefId: brief.id, prompt }),
+    fetchJson: async (p, opts) => {
+      fetchCalls.push({ path: p, method: opts?.method || 'GET', body: opts?.body });
+      return { ok: true };
+    },
+  });
+
+  const checklistBrief = sampleBrief({
+    id: 'brief-p5-chk',
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: '체크리스트 영속성 테스트' },
+      {
+        id: 'b-chk',
+        type: 'checklist',
+        title: '할 일',
+        items: [
+          { id: 'i1', label: '첫 항목', status: 'todo' },
+          { id: 'i2', label: '둘째 항목', status: 'done' },
+        ],
+      },
+    ],
+  });
+  host.present(checklistBrief);
+
+  // 1. askAboutBrief forwards contextual Korean starter prompt
+  assert.equal(host.askAboutBrief(), true);
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0].briefId, 'brief-p5-chk');
+  assert.match(asked[0].prompt, /\[브리프: Side-Dock \+ Brief 아키텍처 요약\]/);
+
+  // 2. updateChecklist posts to POST /v1/brief/:id/checklist and updates cached item
+  const updated = await host.updateChecklist('brief-p5-chk', 'b-chk', 0, 'done');
+  assert.equal(updated, true);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].method, 'POST');
+  assert.equal(fetchCalls[0].path, '/v1/brief/brief-p5-chk/checklist');
+  assert.deepEqual(fetchCalls[0].body, { blockId: 'b-chk', itemIndex: 0, itemId: 'i1', status: 'done' });
+  assert.equal(host.getActive().blocks[1].items[0].status, 'done');
+
+  // 3. SSE brief.checklist.updated syncs active brief without redundant POST
+  const sseBrief = structuredClone(checklistBrief);
+  sseBrief.blocks[1].items[1].status = 'todo';
+  assert.equal(host.handleBridgeEvent({ type: 'brief.checklist.updated', id: 'brief-p5-chk', brief: sseBrief, seq: 9 }), true);
+  assert.equal(host.getActive().blocks[1].items[1].status, 'todo');
+  assert.equal(fetchCalls.length, 1);
 
   host.dispose();
   dock.dispose();

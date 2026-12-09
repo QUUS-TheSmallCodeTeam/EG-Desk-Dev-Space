@@ -166,13 +166,17 @@ test('EGDeskSideDock pure width clamping, prefs normalization, and roving tab in
     width: 510,
     collapsed: true,
     pinnedCardIds: ['c1'],
+    pinnedCards: [{ id: 'c1', kind: '', sourceKey: null, memoId: null }],
     activeTabId: 'c1',
+    activeCard: null,
   });
   assert.deepEqual(SideDock.normalizeSideDockPrefs(null, 1440), {
     width: 420,
     collapsed: false,
     pinnedCardIds: [],
+    pinnedCards: [],
     activeTabId: null,
+    activeCard: null,
   });
   assert.equal(SideDock.sideDockReservedWidth({ open: true, collapsed: false, width: 420, viewportWidth: 1440 }), 420);
   assert.equal(SideDock.sideDockReservedWidth({ open: true, collapsed: true, width: 420, viewportWidth: 1440 }), 0);
@@ -257,12 +261,11 @@ test('EGDeskSideDock pins live cards without losing coordinates, switches tabs, 
   win.fire('mousemove', { clientX: 940 });
   assert.equal(dock.reservedWidth(), 500);
   win.fire('mouseup', {});
-  assert.deepEqual(savedPref, {
-    width: 500,
-    collapsed: false,
-    pinnedCardIds: ['egd-chat-1', 'egd-memo-1'],
-    activeTabId: 'egd-memo-1',
-  });
+  assert.equal(savedPref.width, 500);
+  assert.equal(savedPref.collapsed, false);
+  assert.deepEqual(savedPref.pinnedCardIds, ['egd-chat-1', 'egd-memo-1']);
+  assert.equal(savedPref.activeTabId, 'egd-memo-1');
+  assert.equal(savedPref.pinnedCards.length, 2);
   splitter.dispatch('keydown', { key: 'ArrowLeft' });
   assert.equal(dock.reservedWidth(), 524);
   splitter.dispatch('dblclick', {});
@@ -399,12 +402,11 @@ test('EGDeskSideDock persists and safely restores pinnedCardIds, activeTabId, wi
   dock1.pinCard(onto, { label: '기억 지도', kind: 'ontology' });
   dock1.setWidth(480);
   dock1.selectTab('egd-chat-s1');
-  assert.deepEqual(prefStore, {
-    width: 480,
-    collapsed: false,
-    pinnedCardIds: ['egd-chat-s1', 'egd-onto-s1'],
-    activeTabId: 'egd-chat-s1',
-  });
+  assert.equal(prefStore.width, 480);
+  assert.equal(prefStore.collapsed, false);
+  assert.deepEqual(prefStore.pinnedCardIds, ['egd-chat-s1', 'egd-onto-s1']);
+  assert.equal(prefStore.activeTabId, 'egd-chat-s1');
+  assert.deepEqual(prefStore.pinnedCards.map(c => c.kind), ['chat', 'ontology']);
   dock1.dispose();
 
   // Simulate restart where a deleted card ID is also in prefs -> restored silently without errors
@@ -428,10 +430,85 @@ test('EGDeskSideDock persists and safely restores pinnedCardIds, activeTabId, wi
 
   // Fresh profile with null prefs never throws
   const dock3 = SideDock.createSideDock({ window: win, document: doc, el, readPref: () => null });
-  assert.deepEqual(dock3.restoreSavedSession({ resolveCard: () => null }), { restored: 0, restoredIds: [] });
+  assert.deepEqual(dock3.restoreSavedSession({ resolveCard: () => null }), { restored: 0, restoredIds: [], pending: 0 });
 
   dock2.dispose();
   dock3.dispose();
+});
+
+test('EGDeskSideDock cold-restart hydration matches cards across changed DOM IDs and bounded async retries', async () => {
+  const { win, doc, el, canvas } = miniDOM();
+  let prefStore = null;
+
+  // Session 1: pin Chat (id=egd-chat-112), Ontology (id=egd-onto-115), Memo (id=egd-memo-118, stable memoId)
+  const chat1 = el('div', { id: 'egd-chat-112', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(chat1.style, { left: '10px', top: '20px', width: '400px', height: '500px', zIndex: '1' });
+  const onto1 = el('div', { id: 'egd-onto-115', class: 'egd-canvas-card egd-ontology-card' });
+  onto1.dataset.deskWindowKind = 'ontology';
+  Object.assign(onto1.style, { left: '500px', top: '20px', width: '600px', height: '500px', zIndex: '2' });
+  const memo1 = el('div', { id: 'egd-memo-118', class: 'egd-canvas-card egd-memo-card' });
+  memo1.dataset.deskWindowKind = 'memo';
+  memo1._memoRecord = { id: 'memo-uuid-99', text: '중요 메모' };
+  Object.assign(memo1.style, { left: '100px', top: '200px', width: '300px', height: '240px', zIndex: '3' });
+  canvas.appendChild(chat1);
+  canvas.appendChild(onto1);
+  canvas.appendChild(memo1);
+
+  const dock1 = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => prefStore,
+    writePref: (_k, v) => { prefStore = v; },
+  });
+  dock1.pinCard(chat1, { label: '대화', kind: 'chat' });
+  dock1.pinCard(onto1, { label: '기억 지도', kind: 'ontology' });
+  dock1.pinCard(memo1, { label: '메모', kind: 'memo' });
+  dock1.setWidth(460);
+  dock1.selectTab('egd-onto-115');
+  dock1.dispose();
+
+  // Session 2: cold restart with NEW sequential DOM IDs; Chat mounts immediately, Ontology & Memo mount asynchronously
+  const { win: win2, doc: doc2, el: el2, canvas: canvas2 } = miniDOM();
+  const chat2 = el2('div', { id: 'egd-chat-1', class: 'egd-canvas-card egd-chat-card' });
+  Object.assign(chat2.style, { left: '10px', top: '20px', width: '400px', height: '500px', zIndex: '1' });
+  canvas2.appendChild(chat2);
+
+  const dock2 = SideDock.createSideDock({
+    window: win2,
+    document: doc2,
+    el: el2,
+    readPref: () => prefStore,
+    writePref: (_k, v) => { prefStore = v; },
+  });
+
+  const initial = dock2.restoreSavedSession({
+    resolveCard: (id) => doc2.getElementById(id),
+    listCards: () => canvas2.querySelectorAll('.egd-canvas-card'),
+    retryDelaysMs: [25, 60],
+  });
+  assert.equal(initial.restored, 1);
+  assert.equal(initial.pending, 2);
+  assert.deepEqual(initial.restoredIds, ['egd-chat-1']);
+
+  // Mount Ontology & Memo asynchronously before first retry fires
+  const onto2 = el2('div', { id: 'egd-onto-2', class: 'egd-canvas-card egd-ontology-card' });
+  onto2.dataset.deskWindowKind = 'ontology';
+  Object.assign(onto2.style, { left: '500px', top: '20px', width: '600px', height: '500px', zIndex: '2' });
+  const memo2 = el2('div', { id: 'egd-memo-3', class: 'egd-canvas-card egd-memo-card' });
+  memo2.dataset.deskWindowKind = 'memo';
+  memo2._memoRecord = { id: 'memo-uuid-99', text: '중요 메모' };
+  Object.assign(memo2.style, { left: '100px', top: '200px', width: '300px', height: '240px', zIndex: '3' });
+  canvas2.appendChild(onto2);
+  canvas2.appendChild(memo2);
+
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(dock2.tabCount(), 3);
+  assert.equal(dock2.getWidth(), 460);
+  assert.equal(dock2.activeEntry().id, 'egd-onto-2', 'restores active Ontology tab despite changed DOM ID');
+  assert.deepEqual(dock2.listEntries().map(e => e.id), ['egd-chat-1', 'egd-onto-2', 'egd-memo-3']);
+
+  dock2.dispose();
 });
 
 test('EGDeskFocusStage createFocusCardSwitcher supports menu open, keyboard nav, Escape restore, and switching cards', () => {

@@ -50,6 +50,65 @@ export function clampSideDockWidth(width, viewportWidth = 1440) {
   return Math.round(Math.max(SIDE_DOCK_MIN_WIDTH, Math.min(maxWidth, raw)));
 }
 
+function sanitizeDescriptor(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() && raw.id.trim().length <= 128 ? raw.id.trim() : '';
+  const kind = typeof raw.kind === 'string' && raw.kind.trim() && raw.kind.trim().length <= 48 ? raw.kind.trim().toLowerCase() : '';
+  const sourceKey = typeof raw.sourceKey === 'string' && raw.sourceKey.trim() && raw.sourceKey.trim().length <= 240 ? raw.sourceKey.trim() : null;
+  const memoId = typeof raw.memoId === 'string' && raw.memoId.trim() && raw.memoId.trim().length <= 128 ? raw.memoId.trim() : null;
+  if (!id && !kind && !sourceKey && !memoId) return null;
+  return { id, kind, sourceKey, memoId };
+}
+
+export function extractSideDockCardDescriptor(card, kind = '') {
+  if (!card) return null;
+  const resolvedKind = String(
+    kind
+    || card.dataset?.deskWindowKind
+    || (card.classList?.contains?.('egd-chat-card') ? 'chat'
+      : card.classList?.contains?.('egd-ontology-card') ? 'ontology'
+        : card.classList?.contains?.('egd-memo-card') ? 'memo'
+          : card.classList?.contains?.('egd-settings-card') ? 'settings'
+            : card.classList?.contains?.('egd-browser-card') ? 'browser'
+              : card.classList?.contains?.('egd-file-card') ? 'file'
+                : card.classList?.contains?.('egd-terminal-card') ? 'terminal' : '')
+  ).toLowerCase();
+  return sanitizeDescriptor({
+    id: card.id || '',
+    kind: resolvedKind,
+    sourceKey: card.dataset?.sourceKey || null,
+    memoId: card._memoRecord?.id || null,
+  });
+}
+
+const SINGLETON_RESTORE_KINDS = new Set(['chat', 'ontology', 'settings']);
+
+/**
+ * Resolve a persisted Side-Dock card descriptor against live Canvas cards across restarts
+ * even when sequential DOM IDs (`egd-ontology-card-N`) change after Firefox reboots.
+ */
+export function matchSideDockDescriptor(descriptor, cards = []) {
+  if (!descriptor || !Array.isArray(cards) || !cards.length) return null;
+  const live = cards.filter(c => c && c.isConnected !== false);
+  if (descriptor.id) {
+    const byId = live.find(c => c.id === descriptor.id);
+    if (byId) return byId;
+  }
+  if (descriptor.memoId) {
+    const byMemo = live.find(c => c._memoRecord?.id === descriptor.memoId);
+    if (byMemo) return byMemo;
+  }
+  if (descriptor.sourceKey) {
+    const bySource = live.find(c => c.dataset?.sourceKey === descriptor.sourceKey);
+    if (bySource) return bySource;
+  }
+  if (descriptor.kind && SINGLETON_RESTORE_KINDS.has(descriptor.kind)) {
+    const byKind = live.find(c => extractSideDockCardDescriptor(c)?.kind === descriptor.kind);
+    if (byKind) return byKind;
+  }
+  return null;
+}
+
 export function normalizeSideDockPrefs(raw, viewportWidth = 1440) {
   const obj = raw && typeof raw === 'object' ? raw : {};
   const seen = new Set();
@@ -64,14 +123,34 @@ export function normalizeSideDockPrefs(raw, viewportWidth = 1440) {
       if (pinnedCardIds.length >= 12) break;
     }
   }
+  const pinnedCards = [];
+  const descSeen = new Set();
+  if (Array.isArray(obj.pinnedCards)) {
+    for (const item of obj.pinnedCards) {
+      const desc = sanitizeDescriptor(item);
+      if (!desc) continue;
+      const key = `${desc.id}|${desc.kind}|${desc.sourceKey || ''}|${desc.memoId || ''}`;
+      if (descSeen.has(key)) continue;
+      descSeen.add(key);
+      pinnedCards.push(desc);
+      if (pinnedCards.length >= 12) break;
+    }
+  } else if (pinnedCardIds.length) {
+    for (const id of pinnedCardIds) {
+      pinnedCards.push({ id, kind: '', sourceKey: null, memoId: null });
+    }
+  }
   const activeTabId = typeof obj.activeTabId === 'string' && obj.activeTabId.trim() && obj.activeTabId.trim().length <= 128
     ? obj.activeTabId.trim()
     : null;
+  const activeCard = sanitizeDescriptor(obj.activeCard);
   return {
     width: clampSideDockWidth(obj.width, viewportWidth),
     collapsed: obj.collapsed === true,
     pinnedCardIds,
+    pinnedCards,
     activeTabId,
+    activeCard,
   };
 }
 
@@ -155,11 +234,26 @@ export function createSideDock({
   let dragState = null;
 
   let restoring = false;
+  let restoreTimer = 0;
+  let restoreSessionCancelled = false;
+
+  const cancelPendingRestore = () => {
+    restoreSessionCancelled = true;
+    if (restoreTimer) {
+      try { (win?.clearTimeout || clearTimeout)(restoreTimer); } catch {}
+      restoreTimer = 0;
+    }
+  };
+
   const persistPrefs = () => {
-    if (restoring) return;
-    const pinnedCardIds = entries.filter(e => e.card && e.id).map(e => e.id);
+    if (restoring || disposed) return;
+    const cardEntries = entries.filter(e => e.card && e.id);
+    const pinnedCardIds = cardEntries.map(e => e.id);
+    const pinnedCards = cardEntries.map(e => extractSideDockCardDescriptor(e.card, e.kind)).filter(Boolean);
+    const activeEntry = entries.find(e => e.id === activeId) || null;
     const activeTabId = activeId || null;
-    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed, pinnedCardIds, activeTabId }); } catch {}
+    const activeCard = activeEntry?.card ? extractSideDockCardDescriptor(activeEntry.card, activeEntry.kind) : null;
+    try { writePref(SIDE_DOCK_PREF_KEY, { width, collapsed, pinnedCardIds, pinnedCards, activeTabId, activeCard }); } catch {}
   };
 
   const hasTabs = () => entries.length > 0;
@@ -432,6 +526,7 @@ export function createSideDock({
 
   function pinCard(card, { label = null, kind = null, activate = true } = {}) {
     if (disposed || !card) return false;
+    if (!restoring) cancelPendingRestore();
     ensureMounted();
     const existing = findEntry(card);
     if (existing) {
@@ -476,6 +571,7 @@ export function createSideDock({
   }
 
   function unpinCard(cardOrId, { focus = true, restoreToHost = true } = {}) {
+    if (!restoring) cancelPendingRestore();
     const entry = findEntry(cardOrId);
     if (!entry || !entry.card) return false;
     const idx = entries.indexOf(entry);
@@ -617,44 +713,92 @@ export function createSideDock({
     return true;
   }
 
-  function restoreSavedSession({ resolveCard = null } = {}) {
-    if (disposed || typeof resolveCard !== 'function') return { restored: 0, restoredIds: [] };
+  function restoreSavedSession({ resolveCard = null, listCards = null, retryDelaysMs = [] } = {}) {
+    if (disposed || (typeof resolveCard !== 'function' && typeof listCards !== 'function')) {
+      return { restored: 0, restoredIds: [], pending: 0 };
+    }
+    cancelPendingRestore();
+    restoreSessionCancelled = false;
+
     const saved = normalizeSideDockPrefs(readPref(SIDE_DOCK_PREF_KEY) || initial, viewportWidth());
     width = saved.width;
-    if (!saved.pinnedCardIds.length) return { restored: 0, restoredIds: [] };
+    const targets = saved.pinnedCards.length
+      ? saved.pinnedCards
+      : saved.pinnedCardIds.map(id => ({ id, kind: '', sourceKey: null, memoId: null }));
+    if (!targets.length) return { restored: 0, restoredIds: [], pending: 0 };
 
+    const restoredByTargetIndex = new Map();
     const restoredIds = [];
-    restoring = true;
-    try {
-      for (const id of saved.pinnedCardIds) {
-        let card = null;
-        try { card = resolveCard(id); } catch { card = null; }
-        if (!card || card.isConnected === false) continue;
-        if (pinCard(card, { activate: false })) {
-          restoredIds.push(card.id || id);
+    const delays = Array.isArray(retryDelaysMs) ? retryDelaysMs.filter(n => typeof n === 'number' && n > 0) : [];
+
+    const runAttempt = (attemptIndex) => {
+      if (disposed || restoreSessionCancelled) return { restored: restoredIds.length, restoredIds: [...restoredIds], pending: 0 };
+      const availableCards = typeof listCards === 'function' ? (listCards() || []) : [];
+      let newlyRestored = 0;
+
+      restoring = true;
+      try {
+        for (let i = 0; i < targets.length; i++) {
+          if (restoredByTargetIndex.has(i)) continue;
+          const desc = targets[i];
+          let card = null;
+          if (typeof resolveCard === 'function' && desc.id) {
+            try { card = resolveCard(desc.id, desc); } catch { card = null; }
+          }
+          if ((!card || card.isConnected === false) && availableCards.length) {
+            card = matchSideDockDescriptor(desc, availableCards);
+          }
+          if (!card || card.isConnected === false) continue;
+          if (findEntry(card)) {
+            restoredByTargetIndex.set(i, card.id);
+            continue;
+          }
+          if (pinCard(card, { activate: false })) {
+            const actualId = card.id || desc.id;
+            restoredByTargetIndex.set(i, actualId);
+            restoredIds.push(actualId);
+            newlyRestored++;
+          }
         }
-      }
-      if (restoredIds.length > 0) {
-        if (saved.activeTabId && findEntry(saved.activeTabId)) {
-          activeId = saved.activeTabId;
-        } else {
-          activeId = restoredIds[0];
+
+        if (newlyRestored > 0) {
+          let desiredActive = null;
+          if (saved.activeTabId && findEntry(saved.activeTabId)) {
+            desiredActive = saved.activeTabId;
+          } else if (saved.activeCard) {
+            const matchedActive = entries.find(e => e.card && matchSideDockDescriptor(saved.activeCard, [e.card]));
+            if (matchedActive) desiredActive = matchedActive.id;
+          }
+          activeId = desiredActive || restoredIds[0] || entries[0]?.id || null;
+          collapsed = saved.collapsed === true;
+          renderTabsAndStage();
         }
-        collapsed = saved.collapsed === true;
-        renderTabsAndStage();
+      } finally {
+        restoring = false;
       }
-    } finally {
-      restoring = false;
-    }
-    if (restoredIds.length > 0) {
-      persistPrefs();
-      notifyLayout('restore-session');
-    }
-    return { restored: restoredIds.length, restoredIds };
+
+      const pending = targets.length - restoredByTargetIndex.size;
+      if (newlyRestored > 0) {
+        notifyLayout('restore-session');
+      }
+      if (pending > 0 && attemptIndex < delays.length) {
+        const delay = delays[attemptIndex];
+        restoreTimer = (win?.setTimeout || setTimeout)(() => {
+          restoreTimer = 0;
+          runAttempt(attemptIndex + 1);
+        }, delay);
+      } else if (restoredIds.length > 0) {
+        persistPrefs();
+      }
+      return { restored: restoredIds.length, restoredIds: [...restoredIds], pending };
+    };
+
+    return runAttempt(0);
   }
 
   function dispose() {
     if (disposed) return;
+    cancelPendingRestore();
     disposed = true;
     stopSplitterDrag();
     win?.removeEventListener?.('resize', onWindowResize);
