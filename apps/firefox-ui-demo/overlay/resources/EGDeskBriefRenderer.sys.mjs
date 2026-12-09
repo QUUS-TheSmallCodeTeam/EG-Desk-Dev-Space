@@ -1895,6 +1895,7 @@ export function createVisualBriefView({
   onAskAboutBrief = null,
   onChecklistChange = null,
   onAction = null,
+  onExportHtml = null,
 } = {}) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new TypeError('createVisualBriefView requires a DOM document');
@@ -2420,6 +2421,49 @@ export function createVisualBriefView({
     });
     moreMenu.appendChild(copyMdBtn);
 
+    // Secondary item 3b: Export Self-Contained Standalone HTML
+    const exportHtmlBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-more-item egd-vbrief-btn-export-html',
+      attrs: { type: 'button', role: 'menuitem', title: '오프라인에서도 볼 수 있는 단일 HTML 파일로 내보냅니다' },
+      data: { testid: 'vbrief-export-html' },
+      text: 'HTML로 내보내기',
+    });
+    exportHtmlBtn.addEventListener('click', () => {
+      const html = briefToStandaloneHtml(currentBrief);
+      const filename = buildBriefExportFilename(currentBrief);
+      if (typeof onExportHtml === 'function') {
+        onExportHtml(currentBrief, html, filename);
+      } else {
+        try {
+          const BlobCtor = win?.Blob || globalThis.Blob;
+          const UrlApi = win?.URL || globalThis.URL;
+          if (typeof BlobCtor === 'function' && typeof UrlApi?.createObjectURL === 'function') {
+            const blob = new BlobCtor([html], { type: 'text/html;charset=utf-8' });
+            const href = UrlApi.createObjectURL(blob);
+            const a = createEl(doc, 'a', { attrs: { href, download: filename } });
+            if (doc.body && typeof doc.body.appendChild === 'function') {
+              doc.body.appendChild(a);
+              a.click?.();
+              a.remove?.();
+            } else {
+              a.click?.();
+            }
+            const setT = win?.setTimeout || setTimeout;
+            setT(() => { try { UrlApi.revokeObjectURL?.(href); } catch {} }, 1000);
+          }
+        } catch {}
+      }
+      announceStatus('HTML 파일로 내보냈습니다.');
+      exportHtmlBtn.textContent = '내보냄 ✓';
+      exportHtmlBtn.dataset.exported = 'true';
+      const setT = win?.setTimeout || setTimeout;
+      setT(() => {
+        exportHtmlBtn.textContent = 'HTML로 내보내기';
+        delete exportHtmlBtn.dataset.exported;
+      }, 1400);
+    });
+    moreMenu.appendChild(exportHtmlBtn);
+
     // Secondary item 4: Layout switcher (story -> compare -> flow-detail)
     const layoutBtn = createEl(doc, 'button', {
       className: 'egd-vbrief-more-item',
@@ -2848,4 +2892,327 @@ export function createVisualBriefView({
       root.replaceChildren();
     },
   };
+}
+
+function escHtml(raw) {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeExportHref(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  return /^https?:\/\/[^\s"'<>]+$/i.test(trimmed) ? trimmed : '';
+}
+
+export function buildBriefExportFilename(brief) {
+  const raw = String(brief?.id || brief?.title || 'egdesk-brief')
+    .replace(/[/\\:*?"<>|\u0000-\u001f]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 64);
+  const slug = raw || 'egdesk-brief';
+  return slug.endsWith('.html') ? slug : `${slug}.html`;
+}
+
+function renderStandaloneCodeHtml(codeObj) {
+  const meta = [codeObj?.filename, codeObj?.language, codeObj?.kind === 'diff' ? 'diff' : '']
+    .filter(Boolean)
+    .join(' · ') || 'code';
+  const lines = String(codeObj?.content || '').split('\n');
+  const hl = new Set(Array.isArray(codeObj?.highlightLines) ? codeObj.highlightLines : []);
+  const rows = lines.map((line, i) => {
+    const ln = i + 1;
+    const diffAttr = codeObj?.kind === 'diff' ? ` data-diff="${escHtml(classifyDiffLine(line))}"` : '';
+    const hlAttr = hl.has(ln) ? ' data-hl="true"' : '';
+    return `<div class="code-line"${diffAttr}${hlAttr}><span class="ln">${ln}</span><span class="tx">${escHtml(line || ' ')}</span></div>`;
+  }).join('');
+  return `<div class="code-card"><div class="code-bar"><span>${escHtml(meta)}</span></div><pre class="code-pre">${rows}</pre></div>`;
+}
+
+function renderStandaloneFlowSvg(block, idx) {
+  const layout = computeFlowLayout(block);
+  const markerId = `flow-arr-${idx}`;
+  const lanesSvg = (layout.lanes || []).map(l => (
+    `<g class="lane"><rect x="${l.x}" y="${l.y}" width="${l.width}" height="${l.height}" rx="14" ry="14" class="lane-rect"/><text x="${l.x + 12}" y="${l.y + 17}" class="lane-label">${escHtml(l.label)}</text></g>`
+  )).join('');
+  const edgesSvg = (layout.edges || []).map(e => {
+    let labelSvg = '';
+    if (e.label) {
+      const fitted = fitSvgText(e.label, 12);
+      const pillW = Math.max(28, Math.round(measureSvgUnits(fitted) * 6.2 + 12));
+      const pillX = Math.max(6, Math.min(layout.width - pillW - 6, Math.round(e.midX - pillW / 2)));
+      labelSvg = `<rect x="${pillX}" y="${Math.round(e.midY - 8)}" width="${pillW}" height="16" rx="8" ry="8" class="pill-bg"/><text x="${Math.round(pillX + pillW / 2)}" y="${e.midY + 3.5}" text-anchor="middle" class="pill-tx">${escHtml(fitted)}</text>`;
+    }
+    return `<g data-style="${escHtml(e.style || 'solid')}" data-tone="${escHtml(e.tone || 'neutral')}"><path d="${escHtml(e.pathD)}" class="edge-path" marker-end="url(#${markerId})"/>${labelSvg}</g>`;
+  }).join('');
+  const nodesSvg = (layout.nodes || []).map(n => {
+    const rx = n.kind === 'start' || n.kind === 'end' ? 20 : 12;
+    const labelY = n.sublabel ? n.y + 26 : n.y + 37;
+    const sub = n.sublabel ? `<text x="${n.x + n.width / 2}" y="${n.y + 46}" text-anchor="middle" class="node-sub">${escHtml(fitSvgText(n.sublabel, n.width >= 200 ? 28 : 20))}</text>` : '';
+    return `<g class="flow-node" data-tone="${escHtml(n.tone || 'neutral')}"><rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${rx}" ry="${rx}" class="node-rect"/><text x="${n.x + n.width / 2}" y="${labelY}" text-anchor="middle" class="node-label">${escHtml(fitSvgText(n.label, n.width >= 200 ? 22 : 16))}</text>${sub}</g>`;
+  }).join('');
+  return `<div class="svg-wrap"><svg viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}" role="img" aria-label="${escHtml(block.title || 'Flow diagram')}"><defs><marker id="${markerId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" class="arr"/></marker></defs>${lanesSvg}${edgesSvg}${nodesSvg}</svg></div>`;
+}
+
+function renderStandaloneSequenceSvg(block, idx) {
+  const layout = computeSequenceLayout(block);
+  const markerId = `seq-arr-${idx}`;
+  const linesSvg = layout.actors.map(a => `<line x1="${a.cx}" y1="${layout.lifelineY1}" x2="${a.cx}" y2="${layout.lifelineY2}" class="lifeline"/>`).join('');
+  const msgsSvg = layout.messages.map(m => {
+    const fitted = fitSvgText(m.label, 20);
+    const pillW = Math.max(36, Math.round(measureSvgUnits(fitted) * 6.0 + 12));
+    const pillX = Math.max(6, Math.min(layout.width - pillW - 6, Math.round(m.labelX - pillW / 2)));
+    return `<g data-style="${escHtml(m.style || 'solid')}" data-tone="${escHtml(m.tone || 'neutral')}"><path d="${escHtml(m.pathD)}" class="edge-path" marker-end="url(#${markerId})"/><rect x="${pillX}" y="${Math.round(m.labelY - 8)}" width="${pillW}" height="16" rx="8" ry="8" class="pill-bg"/><text x="${Math.round(pillX + pillW / 2)}" y="${m.labelY + 3.5}" text-anchor="middle" class="pill-tx">${escHtml(fitted)}</text></g>`;
+  }).join('');
+  const actorUnits = layout.actorW <= 112 ? 11 : 14;
+  const actorsSvg = layout.actors.map(a => {
+    const sub = a.sublabel ? `<text x="${a.cx}" y="${a.y + 36}" text-anchor="middle" class="node-sub">${escHtml(fitSvgText(a.sublabel, actorUnits + 2))}</text>` : '';
+    return `<g class="flow-node" data-tone="${escHtml(a.tone || 'neutral')}"><rect x="${a.x}" y="${a.y}" width="${a.width}" height="${a.height}" rx="12" ry="12" class="node-rect"/><text x="${a.cx}" y="${a.sublabel ? a.y + 20 : a.y + 28}" text-anchor="middle" class="node-label">${escHtml(fitSvgText(a.label, actorUnits))}</text>${sub}</g>`;
+  }).join('');
+  return `<div class="svg-wrap"><svg viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}" role="img" aria-label="${escHtml(block.title || 'Sequence diagram')}"><defs><marker id="${markerId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 8.5 5 L 0 8.5 z" class="arr"/></marker></defs>${linesSvg}${msgsSvg}${actorsSvg}</svg></div>`;
+}
+
+function renderStandaloneQuadrantSvg(block) {
+  const layout = computeQuadrantLayout(block);
+  const qPositions = [
+    { x: layout.plotX + 8, y: layout.plotY + 15, anchor: 'start' },
+    { x: layout.plotX + layout.plotW - 8, y: layout.plotY + 15, anchor: 'end' },
+    { x: layout.plotX + 8, y: layout.plotY + layout.plotH - 7, anchor: 'start' },
+    { x: layout.plotX + layout.plotW - 8, y: layout.plotY + layout.plotH - 7, anchor: 'end' },
+  ];
+  const qLabels = qPositions.map((pos, qIdx) => (
+    layout.quadrants[qIdx]
+      ? `<text x="${pos.x}" y="${pos.y}" text-anchor="${pos.anchor}" class="quad-corner">${escHtml(fitSvgText(layout.quadrants[qIdx], 16))}</text>`
+      : ''
+  )).join('');
+  const ptsSvg = layout.points.map(pt => (
+    `<g data-tone="${escHtml(pt.tone || 'primary')}"><circle cx="${pt.cx}" cy="${pt.cy}" r="6.5" class="quad-dot"/><text x="${pt.labelX}" y="${pt.labelY}" text-anchor="${escHtml(pt.textAnchor)}" class="quad-pt-tx">${escHtml(fitSvgText(pt.label, 14))}</text></g>`
+  )).join('');
+  return `<div class="svg-wrap"><svg viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}" role="img" aria-label="${escHtml(block.title || '2x2 Quadrant Matrix')}"><rect x="${layout.plotX}" y="${layout.plotY}" width="${layout.plotW}" height="${layout.plotH}" rx="14" ry="14" class="quad-bg"/><line x1="${layout.midX}" y1="${layout.plotY}" x2="${layout.midX}" y2="${layout.plotY + layout.plotH}" class="quad-axis"/><line x1="${layout.plotX}" y1="${layout.midY}" x2="${layout.plotX + layout.plotW}" y2="${layout.midY}" class="quad-axis"/>${qLabels}<text x="${layout.plotX}" y="${layout.plotY + layout.plotH + 18}" text-anchor="start" class="quad-ax-tx">${escHtml(fitSvgText(layout.xAxis.low, 14))}</text><text x="${layout.plotX + layout.plotW}" y="${layout.plotY + layout.plotH + 18}" text-anchor="end" class="quad-ax-tx">${escHtml(fitSvgText(layout.xAxis.high, 14))}</text><text x="${layout.plotX + layout.plotW / 2}" y="${layout.plotY - 8}" text-anchor="middle" class="quad-ax-tx">${escHtml(fitSvgText(layout.yAxis.high, 16))}</text><text x="${layout.plotX - 6}" y="${layout.plotY + layout.plotH - 4}" text-anchor="end" class="quad-ax-tx">${escHtml(fitSvgText(layout.yAxis.low, 8))}</text>${ptsSvg}</svg></div>`;
+}
+
+/**
+ * Generate a 100% self-contained, zero-script, zero-external-dependency,
+ * Light/Dark/High-Contrast Studio Craft standalone HTML report for any Visual Brief
+ * covering all 15 composable block types with strict XSS escaping.
+ */
+export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
+  const checked = validateVisualBrief(brief, { assignId: false });
+  const b = checked.ok ? checked.brief : (brief && typeof brief === 'object' ? brief : { title: 'Visual Brief', blocks: [] });
+  const sourceLabel = b.source?.label || AGENT_LABELS[b.source?.agent] || AGENT_LABELS.external;
+  const tagsHtml = Array.isArray(b.tags) && b.tags.length
+    ? `<div class="tags">${b.tags.map(t => `<span class="tag">#${escHtml(t)}</span>`).join('')}</div>`
+    : '';
+  const summaryHtml = b.summary ? `<p class="summary">${escHtml(b.summary)}</p>` : '';
+
+  const blocksHtml = (Array.isArray(b.blocks) ? b.blocks : []).map((block, bIdx) => {
+    if (!block || typeof block !== 'object') return '';
+    const titleHtml = block.title && block.type !== 'hero' && block.type !== 'callout'
+      ? `<h2 class="sec-title">${escHtml(block.title)}</h2>`
+      : '';
+    let inner = '';
+    switch (block.type) {
+      case 'hero': {
+        const eyebrow = block.eyebrow ? `<div class="eyebrow">${escHtml(block.eyebrow)}</div>` : '';
+        const lead = block.lead ? `<p class="hero-lead">${escHtml(block.lead)}</p>` : '';
+        const badges = Array.isArray(block.badges) && block.badges.length
+          ? `<div class="badges">${block.badges.map(bg => `<span class="badge">${escHtml(bg)}</span>`).join('')}</div>`
+          : '';
+        inner = `<div class="hero" data-tone="${escHtml(block.tone || 'primary')}">${eyebrow}<h2 class="hero-hl">${escHtml(block.headline)}</h2>${lead}${badges}</div>`;
+        break;
+      }
+      case 'metrics': {
+        const cards = (block.items || []).map(item => {
+          const arrow = item.trend ? `${TREND_ARROWS[item.trend] || ''} ` : '';
+          const delta = item.delta || item.trend ? `<div class="m-delta" data-trend="${escHtml(item.trend || '')}">${escHtml(`${arrow}${item.delta || ''}`.trim())}</div>` : '';
+          const cap = item.caption ? `<div class="m-cap">${escHtml(item.caption)}</div>` : '';
+          return `<div class="metric" data-tone="${escHtml(item.tone || 'neutral')}"><div class="m-lbl">${escHtml(item.label)}</div><div class="m-val"><span>${escHtml(item.value)}</span>${item.unit ? `<span class="m-unit">${escHtml(item.unit)}</span>` : ''}</div>${delta}${cap}</div>`;
+        }).join('');
+        inner = `<div class="metrics">${cards}</div>`;
+        break;
+      }
+      case 'flow':
+        inner = renderStandaloneFlowSvg(block, bIdx);
+        break;
+      case 'sequence':
+        inner = `${block.subtitle ? `<p class="sub">${escHtml(block.subtitle)}</p>` : ''}${renderStandaloneSequenceSvg(block, bIdx)}`;
+        break;
+      case 'quadrant':
+        inner = `${block.subtitle ? `<p class="sub">${escHtml(block.subtitle)}</p>` : ''}${renderStandaloneQuadrantSvg(block)}`;
+        break;
+      case 'compare': {
+        const renderSide = side => {
+          if (!side) return '';
+          const pts = Array.isArray(side.points) && side.points.length
+            ? `<ul>${side.points.map(p => `<li>${escHtml(p)}</li>`).join('')}</ul>`
+            : '';
+          const code = side.code?.content ? renderStandaloneCodeHtml(side.code) : '';
+          return `<div class="cmp-col" data-tone="${escHtml(side.tone || 'neutral')}"><div class="cmp-head"><h3>${escHtml(side.heading)}</h3>${side.badge ? `<span class="badge">${escHtml(side.badge)}</span>` : ''}</div>${side.summary ? `<p class="cmp-sum">${escHtml(side.summary)}</p>` : ''}${pts}${code}</div>`;
+        };
+        inner = `<div class="cmp-grid">${renderSide(block.left)}${renderSide(block.right)}</div>${block.verdict ? `<div class="verdict">${escHtml(block.verdict)}</div>` : ''}`;
+        break;
+      }
+      case 'code':
+        inner = renderStandaloneCodeHtml(block);
+        break;
+      case 'checklist': {
+        if (block.variant === 'matrix') {
+          const ths = (block.columns || []).map(c => `<th scope="col">${escHtml(c)}</th>`).join('');
+          const trs = (block.rows || []).map(r => {
+            const cells = (r.cells || []).map(c => {
+              const txt = typeof c === 'string' ? c : (c?.text ?? '');
+              const tn = typeof c === 'object' && c?.tone ? c.tone : 'neutral';
+              return `<td data-tone="${escHtml(tn)}">${escHtml(txt)}</td>`;
+            }).join('');
+            return `<tr${r.recommended ? ' data-rec="true"' : ''}><th scope="row">${escHtml(r.label)}${r.recommended ? ' <span class="badge">추천</span>' : ''}</th>${cells}</tr>`;
+          }).join('');
+          inner = `<div class="tbl-wrap"><table><thead><tr><th scope="col">옵션</th>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+        } else {
+          const items = Array.isArray(block.items) ? block.items : [];
+          const doneCount = items.filter(it => it.status === 'done').length;
+          const lis = items.map(it => {
+            const st = it.status || 'todo';
+            const mark = CHECK_ICONS[st] || '○';
+            return `<li class="chk-li" data-status="${escHtml(st)}"><span class="chk-mark" aria-hidden="true">${escHtml(mark)}</span><div class="chk-body"><div class="chk-lbl">${escHtml(it.label)}</div>${it.detail ? `<div class="chk-det">${escHtml(it.detail)}</div>` : ''}</div>${it.owner ? `<span class="badge">${escHtml(it.owner)}</span>` : ''}</li>`;
+          }).join('');
+          inner = `<div class="chk-prog">${doneCount} / ${items.length} 완료</div><ul class="chk-ul">${lis}</ul>`;
+        }
+        break;
+      }
+      case 'callout': {
+        const tone = block.tone || 'info';
+        const bullets = Array.isArray(block.bullets) && block.bullets.length
+          ? `<ul>${block.bullets.map(bl => `<li>${escHtml(bl)}</li>`).join('')}</ul>`
+          : '';
+        inner = `<div class="callout" data-tone="${escHtml(tone)}"><div class="callout-head"><span class="c-ico">${escHtml(CALLOUT_ICONS[tone] || 'i')}</span>${block.title ? `<strong>${escHtml(block.title)}</strong>` : ''}</div>${block.body ? `<p>${escHtml(block.body)}</p>` : ''}${bullets}</div>`;
+        break;
+      }
+      case 'spotlight': {
+        const rows = (block.targets || []).map(t => {
+          const kind = t.cardType ? (CARD_TYPE_LABELS[t.cardType] || t.cardType) : 'Desk Card';
+          return `<div class="spot-row"><span class="badge">${escHtml(kind)}</span><strong>${escHtml(t.label)}</strong>${t.note ? `<span class="muted">${escHtml(t.note)}</span>` : ''}</div>`;
+        }).join('');
+        inner = `${block.caption ? `<p class="sub">${escHtml(block.caption)}</p>` : ''}<div class="spot-list">${rows}</div>`;
+        break;
+      }
+      case 'bar-chart': {
+        const items = Array.isArray(block.items) ? block.items : [];
+        const maxVal = Math.max(block.max || 0, ...items.map(it => (typeof it.value === 'number' && Number.isFinite(it.value) ? it.value : 0)), 1);
+        const rows = items.map(it => {
+          const pct = Math.max(0, Math.min(100, Math.round((it.value / maxVal) * 1000) / 10));
+          const valText = it.valueText || `${it.value}${block.unit ? ` ${block.unit}` : ''}`;
+          return `<div class="bar-row"><div class="bar-head"><span>${escHtml(it.label)}</span><strong>${escHtml(valText)}</strong></div><svg class="bar-svg" viewBox="0 0 100 10" preserveAspectRatio="none"><rect x="0" y="0" width="100" height="10" rx="5" ry="5" class="bar-track"/><rect x="0" y="0" width="${pct}" height="10" rx="5" ry="5" class="bar-fill" data-tone="${escHtml(it.tone || 'primary')}"/></svg>${it.caption ? `<div class="m-cap">${escHtml(it.caption)}</div>` : ''}</div>`;
+        }).join('');
+        inner = `${block.subtitle ? `<p class="sub">${escHtml(block.subtitle)}</p>` : ''}<div class="bar-list">${rows}</div>`;
+        break;
+      }
+      case 'timeline': {
+        const lis = (block.items || []).map(it => (
+          `<li class="tl-li" data-status="${escHtml(it.status || 'done')}"><span class="tl-dot" aria-hidden="true"></span><div><div class="tl-meta">${it.time ? `<span class="muted">${escHtml(it.time)}</span>` : ''}${it.badge ? `<span class="badge">${escHtml(it.badge)}</span>` : ''}</div><div class="tl-title">${escHtml(it.title)}</div>${it.detail ? `<p class="tl-det">${escHtml(it.detail)}</p>` : ''}</div></li>`
+        )).join('');
+        inner = `<ol class="tl-ol">${lis}</ol>`;
+        break;
+      }
+      case 'tabs': {
+        const cards = (block.tabs || []).map(tab => {
+          const pts = Array.isArray(tab.items) && tab.items.length ? `<ul>${tab.items.map(it => `<li>${escHtml(it)}</li>`).join('')}</ul>` : '';
+          const code = tab.code?.content ? renderStandaloneCodeHtml(tab.code) : '';
+          return `<div class="tab-card"><div class="cmp-head"><h3>${escHtml(tab.label)}</h3>${tab.badge ? `<span class="badge">${escHtml(tab.badge)}</span>` : ''}</div>${tab.summary ? `<p class="cmp-sum">${escHtml(tab.summary)}</p>` : ''}${pts}${code}</div>`;
+        }).join('');
+        inner = `<div class="tab-stack">${cards}</div>`;
+        break;
+      }
+      case 'layers': {
+        const bands = (block.layers || []).map(l => {
+          const pills = (l.items || []).map(it => `<span class="layer-pill"><strong>${escHtml(it.label)}</strong>${it.detail ? `<span class="muted"> · ${escHtml(it.detail)}</span>` : ''}</span>`).join('');
+          return `<div class="layer" data-tone="${escHtml(l.tone || 'neutral')}"><div class="cmp-head"><strong>${escHtml(l.name)}</strong>${l.badge ? `<span class="badge">${escHtml(l.badge)}</span>` : ''}${l.caption ? `<span class="muted">${escHtml(l.caption)}</span>` : ''}</div><div class="layer-items">${pills}</div></div>`;
+        }).join('');
+        inner = `${block.subtitle ? `<p class="sub">${escHtml(block.subtitle)}</p>` : ''}<div class="layers">${bands}</div>`;
+        break;
+      }
+      case 'actions': {
+        const acts = (block.items || []).map(act => {
+          const kind = ACTION_KIND_LABELS[act.type] || act.type;
+          const href = act.type === 'open-url' ? safeExportHref(act.url) : '';
+          const targetDesc = act.detail
+            || (act.path ? `${act.path}${act.line ? `:${act.line}` : ''}` : '')
+            || (act.primary && act.secondary ? `${act.primary.label} + ${act.secondary.label}` : '')
+            || act.prompt
+            || act.target?.label
+            || '';
+          const labelHtml = href
+            ? `<a href="${escHtml(href)}" target="_blank" rel="noopener noreferrer">${escHtml(act.label)} ↗</a>`
+            : `<strong>${escHtml(act.label)}</strong>`;
+          return `<div class="act-row"><span class="badge">${escHtml(kind)}</span><div>${labelHtml}${targetDesc ? `<div class="muted">${escHtml(targetDesc)}</div>` : ''}</div></div>`;
+        }).join('');
+        inner = `${block.caption ? `<p class="sub">${escHtml(block.caption)}</p>` : ''}<div class="act-list">${acts}</div>`;
+        break;
+      }
+    }
+    return `<section class="block" data-type="${escHtml(block.type)}">${titleHtml}${inner}</section>`;
+  }).join('\n');
+
+  const stepsHtml = Array.isArray(b.steps) && b.steps.length
+    ? `<section class="block"><h2 class="sec-title">Guided Steps</h2><ol class="steps-ol">${b.steps.map(s => `<li><strong>${escHtml(s.title)}</strong>${s.caption ? `<span> - ${escHtml(s.caption)}</span>` : ''}${s.callout && s.callout !== s.caption ? `<div class="muted">${escHtml(s.callout)}</div>` : ''}</li>`).join('')}</ol></section>`
+    : '';
+
+  const css = [
+    ':root{--bg:#f8f7f3;--surf:#ffffff;--well:#f0eee8;--ink:#1e241f;--muted:#5c665f;--edge:rgba(30,36,31,.11);--pri:#2d6a4f;--pri-s:rgba(45,106,79,.10);--ok:#247a4b;--ok-s:rgba(36,122,75,.11);--warn:#a15c07;--warn-s:rgba(161,92,7,.11);--err:#b42318;--err-s:rgba(180,35,24,.10);--info:#1d5c8c;--info-s:rgba(29,92,140,.10);}',
+    '@media(prefers-color-scheme:dark){:root{--bg:#141614;--surf:#1c1f1c;--well:#242824;--ink:#edece7;--muted:#a2aba4;--edge:rgba(237,236,231,.12);--pri:#6bb892;--pri-s:rgba(107,184,146,.14);--ok:#65c48c;--ok-s:rgba(101,196,140,.14);--warn:#e5a94c;--warn-s:rgba(229,169,76,.14);--err:#f0746c;--err-s:rgba(240,116,108,.14);--info:#72b7e8;--info-s:rgba(114,183,232,.14);}}',
+    '@media(prefers-contrast:more){:root{--edge:currentColor;}}',
+    '*{box-sizing:border-box;}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Segoe UI",sans-serif;word-break:keep-all;}',
+    'main{max-width:880px;margin:0 auto;padding:36px 24px 56px;}header{margin-bottom:24px;padding-bottom:18px;border-bottom:1px solid var(--edge);}',
+    '.src{display:inline-block;padding:3px 10px;border-radius:999px;background:var(--pri-s);color:var(--pri);font-size:12px;font-weight:600;margin-bottom:10px;}',
+    'h1{margin:0 0 6px;font-size:28px;line-height:1.25;letter-spacing:-0.02em;}.subtitle,.summary,.sub,.muted{color:var(--muted);}.subtitle{margin:0;font-size:15px;}.summary{margin:12px 0 0;}',
+    '.tags,.badges,.layer-items{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;}.tag,.badge{display:inline-flex;align-items:center;padding:2px 9px;border-radius:999px;background:var(--well);font-size:12px;color:var(--muted);font-weight:500;}',
+    '.block{margin:22px 0;padding-top:18px;border-top:1px solid var(--edge);}.block:first-of-type{border-top:0;padding-top:0;}.sec-title{margin:0 0 12px;font-size:17px;letter-spacing:-0.01em;}',
+    '.hero{background:var(--surf);border:1px solid var(--edge);border-radius:16px;padding:22px 24px;}.eyebrow{font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--pri);text-transform:uppercase;margin-bottom:6px;}.hero-hl{margin:0 0 8px;font-size:23px;line-height:1.3;}.hero-lead{margin:0;color:var(--muted);}',
+    '.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;}.metric{background:var(--surf);border:1px solid var(--edge);border-radius:14px;padding:14px 16px;}.m-lbl{font-size:12px;color:var(--muted);}.m-val{font-size:26px;font-weight:700;letter-spacing:-0.025em;font-variant-numeric:tabular-nums;margin-top:4px;}.m-unit{font-size:13px;font-weight:500;color:var(--muted);margin-left:4px;}.m-delta{font-size:12px;color:var(--pri);margin-top:4px;}.m-cap{font-size:12px;color:var(--muted);margin-top:4px;}',
+    '.svg-wrap{background:var(--surf);border:1px solid var(--edge);border-radius:14px;padding:14px;overflow-x:auto;}svg{display:block;max-width:100%;height:auto;margin:0 auto;}',
+    '.lane-rect{fill:var(--well);stroke:var(--edge);stroke-width:1;}.lane-label,.quad-corner,.quad-ax-tx,.node-sub{fill:var(--muted);font-size:11px;}.node-rect{fill:var(--surf);stroke:var(--edge);stroke-width:1.2;}[data-tone="primary"] .node-rect{stroke:var(--pri);}[data-tone="success"] .node-rect{stroke:var(--ok);}[data-tone="warning"] .node-rect{stroke:var(--warn);}[data-tone="danger"] .node-rect{stroke:var(--err);}',
+    '.node-label,.quad-pt-tx{fill:var(--ink);font-size:12px;font-weight:600;}.edge-path{fill:none;stroke:var(--muted);stroke-width:1.4;}[data-style="dashed"] .edge-path{stroke-dasharray:5 4;}.arr{fill:var(--muted);}.lifeline{stroke:var(--edge);stroke-dasharray:4 4;stroke-width:1.2;}.pill-bg{fill:var(--well);stroke:var(--edge);stroke-width:.8;}.pill-tx{fill:var(--ink);font-size:10px;font-weight:500;}',
+    '.quad-bg{fill:var(--well);stroke:var(--edge);stroke-width:1;}.quad-axis{stroke:var(--edge);stroke-dasharray:4 4;stroke-width:1;}.quad-dot{fill:var(--pri);}[data-tone="success"] .quad-dot{fill:var(--ok);}[data-tone="warning"] .quad-dot{fill:var(--warn);}[data-tone="danger"] .quad-dot{fill:var(--err);}[data-tone="info"] .quad-dot{fill:var(--info);}[data-tone="neutral"] .quad-dot{fill:var(--muted);}',
+    '.cmp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;}.cmp-col,.tab-card,.layer{background:var(--surf);border:1px solid var(--edge);border-radius:14px;padding:16px 18px;}.cmp-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;}.cmp-head h3{margin:0;font-size:15px;}.cmp-sum{margin:0 0 8px;color:var(--muted);font-size:14px;}.cmp-col ul,.tab-card ul,.callout ul{margin:6px 0 0;padding-left:18px;}.verdict{margin-top:10px;padding:10px 14px;border-radius:10px;background:var(--pri-s);color:var(--pri);font-weight:600;font-size:14px;}',
+    '.code-card{background:var(--surf);border:1px solid var(--edge);border-radius:12px;overflow:hidden;margin-top:8px;}.code-bar{padding:8px 12px;background:var(--well);font-size:12px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;}.code-pre{margin:0;padding:10px 0;overflow-x:auto;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;}.code-line{display:flex;padding:0 12px;white-space:pre;}.code-line[data-diff="add"]{background:var(--ok-s);}.code-line[data-diff="del"]{background:var(--err-s);}.code-line[data-diff="hunk"]{background:var(--info-s);color:var(--info);}.code-line[data-hl="true"]{background:var(--pri-s);}.ln{width:34px;flex:0 0 auto;color:var(--muted);user-select:none;}',
+    '.tbl-wrap{overflow-x:auto;background:var(--surf);border:1px solid var(--edge);border-radius:12px;}table{width:100%;border-collapse:collapse;font-size:14px;}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--edge);}thead th{background:var(--well);font-size:12px;color:var(--muted);}tr[data-rec="true"] th{color:var(--pri);}td[data-tone="success"]{color:var(--ok);font-weight:600;}td[data-tone="warning"]{color:var(--warn);}td[data-tone="danger"]{color:var(--err);}',
+    '.chk-prog{font-size:12px;color:var(--muted);margin-bottom:8px;font-variant-numeric:tabular-nums;}.chk-ul,.tl-ol,.steps-ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;}.chk-li,.spot-row,.act-row{display:flex;align-items:flex-start;gap:10px;background:var(--surf);border:1px solid var(--edge);border-radius:12px;padding:10px 14px;}.chk-mark{font-weight:700;color:var(--pri);}.chk-li[data-status="done"] .chk-mark{color:var(--ok);}.chk-lbl{font-weight:600;}.chk-det{font-size:13px;color:var(--muted);}',
+    '.callout{border-radius:14px;padding:14px 16px;background:var(--info-s);border:1px solid var(--edge);}.callout[data-tone="tip"],.callout[data-tone="success"]{background:var(--ok-s);}.callout[data-tone="warning"]{background:var(--warn-s);}.callout[data-tone="danger"]{background:var(--err-s);}.callout-head{display:flex;align-items:center;gap:8px;margin-bottom:4px;}.callout p{margin:4px 0 0;}',
+    '.bar-list,.spot-list,.tab-stack,.layers,.act-list{display:flex;flex-direction:column;gap:10px;}.bar-row{background:var(--surf);border:1px solid var(--edge);border-radius:12px;padding:10px 14px;}.bar-head{display:flex;justify-content:space-between;font-size:14px;margin-bottom:6px;}.bar-svg{width:100%;height:10px;}.bar-track{fill:var(--well);}.bar-fill{fill:var(--pri);}.bar-fill[data-tone="success"]{fill:var(--ok);}.bar-fill[data-tone="warning"]{fill:var(--warn);}.bar-fill[data-tone="danger"]{fill:var(--err);}.bar-fill[data-tone="info"]{fill:var(--info);}',
+    '.tl-li{display:flex;gap:12px;align-items:flex-start;background:var(--surf);border:1px solid var(--edge);border-radius:12px;padding:12px 14px;}.tl-dot{width:10px;height:10px;border-radius:999px;background:var(--pri);margin-top:6px;flex:0 0 auto;}.tl-li[data-status="done"] .tl-dot{background:var(--ok);}.tl-li[data-status="warn"] .tl-dot{background:var(--warn);}.tl-title{font-weight:600;}.tl-det{margin:4px 0 0;font-size:13.5px;color:var(--muted);}',
+    '.layer-pill{display:inline-flex;align-items:center;padding:5px 10px;border-radius:999px;background:var(--well);font-size:13px;}.act-row a{color:var(--pri);font-weight:600;text-decoration:none;}.act-row a:hover{text-decoration:underline;}',
+    '.steps-ol{list-style:decimal;padding-left:20px;}footer{margin-top:36px;padding-top:14px;border-top:1px solid var(--edge);font-size:12px;color:var(--muted);}',
+    '@media print{body{background:#fff;color:#000;}main{padding:12px;}.block{break-inside:avoid;}}',
+  ].join('\n');
+
+  return [
+    '<!DOCTYPE html>',
+    `<html lang="${escHtml(lang)}">`,
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    `<title>${escHtml(b.title || 'EG-Desk Visual Brief')}</title>`,
+    `<style>\n${css}\n</style>`,
+    '</head>',
+    '<body>',
+    '<main>',
+    '<header>',
+    `<span class="src">${escHtml(sourceLabel)}</span>`,
+    `<h1>${escHtml(b.title || 'EG-Desk Visual Brief')}</h1>`,
+    b.subtitle ? `<p class="subtitle">${escHtml(b.subtitle)}</p>` : '',
+    tagsHtml,
+    summaryHtml,
+    '</header>',
+    blocksHtml,
+    stepsHtml,
+    '<footer>Generated by EG-Desk Visual Brief (Self-Contained Offline Report)</footer>',
+    '</main>',
+    '</body>',
+    '</html>',
+  ].filter(Boolean).join('\n') + '\n';
 }

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 
 import {
   BRIEF_PRESENTER_CHANGE_EVENT,
+  briefToStandaloneHtml,
   buildBriefAskChatPrompt,
+  buildBriefExportFilename,
   collectBriefCanvasTourStops,
   computeFlowLayout,
   computeQuadrantLayout,
@@ -1263,4 +1265,97 @@ test('Phase 15: 1-click code copy feedback + aria-live + clipboard fallback and 
   assert.ok(stepless.element.querySelector('[data-testid="vbrief-presenter-progress"]').textContent.startsWith('1 / 2'))
   stepless.element.dispatch('keydown', { key: ' ', code: 'Space' })
   assert.ok(stepless.element.querySelector('[data-testid="vbrief-presenter-progress"]').textContent.startsWith('2 / 2'))
+})
+
+test('Phase 19: Self-contained standalone HTML export covers all 15 blocks, XSS-escapes payloads, and wires [HTML로 내보내기] menu item', () => {
+  const allBlocksBrief = {
+    id: 'brief/unsafe:id?v1',
+    title: 'Phase 19 <script>alert(1)</script> Standalone Report',
+    subtitle: 'Offline HTML with "quotes" & <img src=x onerror=alert(2)>',
+    summary: 'Zero script, zero CDN, Light/Dark responsive.',
+    tags: ['studio', 'html-export'],
+    blocks: [
+      { id: 'h1', type: 'hero', eyebrow: 'EXPORT', headline: 'Hero <svg onload=alert(3)>', lead: 'Lead copy', badges: ['Offline'] },
+      { id: 'm1', type: 'metrics', title: 'KPIs', items: [{ label: 'Pass', value: '987', unit: '/ 987', trend: 'up', delta: '100%' }] },
+      { id: 'f1', type: 'flow', title: 'Flow', nodes: [{ id: 'a', label: 'Agent', group: 'Ext' }, { id: 'b', label: 'Desk', group: 'Local' }], edges: [{ from: 'a', to: 'b', label: 'SSE' }] },
+      { id: 'sq1', type: 'sequence', title: 'Seq', actors: [{ id: 'a1', label: 'Claude' }, { id: 'a2', label: 'Bridge' }], messages: [{ from: 'a1', to: 'a2', label: 'POST /v1/brief/present' }] },
+      { id: 'q1', type: 'quadrant', title: '2x2 Map', xAxis: { low: 'Low', high: 'High' }, yAxis: { low: 'Low', high: 'High' }, quadrants: ['Quick Wins', 'Strategic', 'Fill', 'Defer'], points: [{ label: 'HTML Export', x: 25, y: 92, tone: 'success' }] },
+      { id: 'bc1', type: 'bar-chart', title: 'Scores', unit: '%', items: [{ label: 'Coverage', value: 100, tone: 'success' }] },
+      { id: 'cmp1', type: 'compare', title: 'Compare', left: { heading: 'Before', points: ['Screenshot only'] }, right: { heading: 'After', points: ['Self-contained HTML'] }, verdict: 'Share anywhere' },
+      { id: 'cd1', type: 'code', title: 'Diff', filename: 'a.mjs', kind: 'diff', content: '-old()\n+<script>xss()</script>' },
+      { id: 'ck1', type: 'checklist', title: 'Sign-Off', items: [{ label: 'Checked Task', status: 'done' }, { label: 'Open Task', status: 'todo' }] },
+      { id: 'mx1', type: 'checklist', variant: 'matrix', title: 'Matrix', columns: ['Speed', 'Offline'], rows: [{ label: 'HTML', recommended: true, cells: [{ text: 'Instant', tone: 'success' }, { text: '100%' }] }] },
+      { id: 'co1', type: 'callout', tone: 'warning', title: 'Security', body: 'All HTML escaped.', bullets: ['Zero script tags'] },
+      { id: 'sp1', type: 'spotlight', title: 'Cards', targets: [{ label: 'Ontology', cardType: 'ontology', note: 'Live graph' }] },
+      { id: 'tl1', type: 'timeline', title: 'Milestones', items: [{ time: '20:15', title: 'HTML Export Shipped', status: 'done' }] },
+      { id: 'tb1', type: 'tabs', title: 'Views', tabs: [{ id: 't1', label: 'Tab A', summary: 'Overview', items: ['Item 1'], code: { language: 'js', content: 'ok()' } }] },
+      { id: 'ly1', type: 'layers', title: 'Layers', layers: [{ name: 'UI', items: [{ label: 'Renderer', detail: 'Zero innerHTML' }] }] },
+      { id: 'ac1', type: 'actions', title: 'Links', items: [{ label: 'Docs', type: 'open-url', url: 'https://example.org/docs' }] },
+    ],
+    steps: [{ id: 's1', title: 'Review Export', caption: 'Open offline', callout: '단일 HTML 파일' }],
+  }
+
+  const filename = buildBriefExportFilename(allBlocksBrief)
+  assert.equal(filename.endsWith('.html'), true)
+  assert.equal(/[/\\:?*"<>|]/.test(filename), false)
+
+  const html = briefToStandaloneHtml(allBlocksBrief)
+  assert.ok(html.startsWith('<!DOCTYPE html>'))
+  assert.ok(html.includes('prefers-color-scheme:dark'))
+  assert.ok(html.includes('prefers-contrast:more'))
+  assert.equal(/<script\b/i.test(html), false, 'standalone HTML must contain ZERO <script> tags')
+  assert.equal(/<img\b/i.test(html), false, 'raw <img> tag must be escaped')
+  assert.equal(/<[^>]*\bon(?:error|load)\s*=/i.test(html), false, 'no unescaped HTML element may carry inline event handlers')
+  assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'))
+  assert.ok(html.includes('&lt;img src=x onerror=alert(2)&gt;'))
+  assert.ok(html.includes('&lt;svg onload=alert(3)&gt;'))
+  assert.ok(html.includes('data-type="quadrant"'))
+  assert.ok(html.includes('data-type="sequence"'))
+  assert.ok(html.includes('data-type="flow"'))
+  assert.ok(html.includes('1 / 2 완료'))
+  assert.ok(html.includes('href="https://example.org/docs"'))
+  assert.equal(html.includes('[object Object]'), false)
+
+  // Verify [HTML로 내보내기] inside ⋯ menu invokes onExportHtml + proximate feedback + aria-live
+  const doc = createStrictFakeDocument()
+  const exported = []
+  const fakeWin = { setTimeout: () => 1 }
+  const view = createVisualBriefView({
+    document: doc,
+    window: fakeWin,
+    brief: allBlocksBrief,
+    onExportHtml: (b, content, fname) => exported.push({ id: b.id, len: content.length, fname }),
+  })
+  const exportBtn = view.element.querySelector('[data-testid="vbrief-export-html"]')
+  assert.ok(exportBtn)
+  exportBtn.dispatch('click')
+  assert.equal(exported.length, 1)
+  assert.ok(exported[0].len > 500)
+  assert.equal(exported[0].fname.endsWith('.html'), true)
+  assert.equal(exportBtn.textContent, '내보냄 ✓')
+  assert.equal(exportBtn.dataset.exported, 'true')
+  assert.equal(view.element.querySelector('[data-testid="vbrief-sr-live"]').textContent, 'HTML 파일로 내보냈습니다.')
+
+  // Also verify graceful default Blob download fallback without onExportHtml callback (never throws)
+  let clickedHref = null
+  const blobView = createVisualBriefView({
+    document: {
+      ...doc,
+      body: {
+        appendChild: node => {
+          node.click = () => { clickedHref = node.getAttribute('href') }
+          node.remove = () => {}
+          return node
+        },
+      },
+    },
+    window: {
+      Blob: class FakeBlob { constructor(parts, opts) { this.parts = parts; this.opts = opts } },
+      URL: { createObjectURL: () => 'blob:egdesk-test-1', revokeObjectURL: () => {} },
+      setTimeout: fn => { fn(); return 1 },
+    },
+    brief: { title: 'Default Download', blocks: [{ type: 'hero', headline: 'Works' }] },
+  })
+  blobView.element.querySelector('[data-testid="vbrief-export-html"]').dispatch('click')
+  assert.equal(clickedHref, 'blob:egdesk-test-1')
 })

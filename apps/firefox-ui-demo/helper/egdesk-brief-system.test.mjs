@@ -29,6 +29,7 @@ import {
   isLoopbackOrigin,
 } from './egdesk-brief-mcp-core.mjs'
 import { startBriefStdioMcp } from './egdesk-brief-mcp-stdio.mjs'
+import { briefToStandaloneHtml } from '../overlay/resources/EGDeskBriefRenderer.sys.mjs'
 
 function sampleFullBrief(overrides = {}) {
   return {
@@ -1085,6 +1086,13 @@ test('Phase 17 Smart Markdown v5.3 compiles all 5 GFM alerts with nested bullets
   assert.equal(summary.checkedCount, 1)
   assert.equal(summary.totalCount, 3)
   assert.deepEqual(summary.checkedLabels, ['Approve SSE Push'])
+
+  // Standalone HTML export of Smart Markdown brief stays 100% XSS-safe with zero <script>
+  const standalone = briefToStandaloneHtml(parsed.brief)
+  assert.ok(standalone.includes('<!DOCTYPE html>'))
+  assert.equal(/<script\b/i.test(standalone), false)
+  assert.ok(standalone.includes('Approve SSE Push'))
+  assert.ok(standalone.includes('1 / 3 완료'))
 })
 
 test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> present (blocks + markdown) -> list -> dismiss lifecycle', async t => {
