@@ -48,6 +48,10 @@
   let jointDesk = null,arrangeUI=null;
   const arrange=()=>arrangeUI??=WorkbenchArrange.createWorkbenchArrange({window,document,canvas:()=>document.getElementById('egd-canvas-layer'),projections:()=>Object.values(state.boards.projections).filter(p=>p.jointAccess),meta:p=>jointDesk?.presentationBoard(p),verifyAuthority:()=>jointDesk?.fresh(),safe:safeViewportRect,camera:()=>({...state.pan,zoom:state.zoom,minZoom:ZOOM_MIN,maxZoom:ZOOM_MAX}),moving:()=>!!state.cardFullscreen?.cardId||Math.abs(state.zoom-state.zoomTarget)>.002||Math.abs(state.pan.x-state.panTarget.x)>1||Math.abs(state.pan.y-state.panTarget.y)>1,context:()=>state.boardSelectionRevision||0,geometry:persistentEntityGeometry,apply:applyPersistentEntityGeometry,history:()=>state.canvasLayoutHistory,pendingRetrieval:()=>{const p=state.briefingRetrievalOffer||null;state.briefingRetrievalOffer=null;return p;},collapse:(n,v)=>{(n._deskWindowShell?.setCollapsed||n._setWindowCollapsed)?.(!!v,{quiet:true})},undoApplied:token=>{const h=state.canvasLayoutHistory;if(h?.top()?.token===token)return state.undoCanvasLayout?.()===true&&h.top()?.token!==token;h?.drop(token);return false;},setCamera:c=>state.setCanvasViewportTarget({pan:{x:c.x,y:c.y},zoom:c.zoom},{immediate:true}),record:n=>jointDesk?.recordPose(n),dirty:n=>markAgendaDirty('layout',n),refresh:()=>{for(const p of Object.values(state.boards.projections))refreshBoardRegion(p);refreshDeskMinimap();},http:deskStoreRequest,notice:boardNotice});
   const jointUI = () => jointDesk || (jointDesk = JointUI.createUI(jointHost()));
+  const closeJointPanelIfOpen = () => {
+    if (jointDesk && typeof jointDesk.closePanel === 'function') jointDesk.closePanel({ restoreFocus: false });
+    else document.getElementById('egd-joint-panel')?.remove();
+  };
   const SurfaceKeys = ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceKeys.mjs', { global: 'current' });
   const MemoLink = ChromeUtils.importESModule('chrome://userchrome/content/surface/EGDeskSurfaceMemoLink.mjs', { global: 'current' });
   // UX-06: which chat events need the person, one notice under the top bar (pure model).
@@ -9902,6 +9906,7 @@
 
   async function openBoardHistoryPanel(boardId) {
     closeBoardHistoryPanel();
+    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     Object.assign(boardHistory, { boardId, title: boardTitleFor(boardId), rows: [], page: null, selected: null, record: null,
       confirming: false, busy: false, loading: false, message: '버전 기록을 불러오는 중입니다…', failed: false });
     const panel = el('section', { id: 'egd-board-history', class: 'egd-store-panel', role: 'dialog', 'aria-label': `${boardHistory.title} 버전 기록`, data: { testid: 'board-history', boardId } });
@@ -10124,6 +10129,7 @@
       byId,
       selected: () => state.boards.projections[state.boards.activeProjectionId],
       select:p=>selectBoardProjection(p.id),presentationSync:()=>arrangeUI?.sync(),
+      onPanelOpen: () => { closeDeskHistoryPanel(); closeBoardHistoryPanel(); },
       dispose,
       removeProjection,
       reconcile,
@@ -12011,6 +12017,7 @@
   function openRailSearchPanel() {
     let panel = document.getElementById('egd-rail-search-results');
     if (state.agenda?.switcherOpen && typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher({ restoreFocus: false });
+    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     if (!panel) {
   // DRAWER-REUSE-BEGIN
       if (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeRailSearchPanel.cache) {
@@ -12915,6 +12922,7 @@
       return;
     }
     if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
+    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     const panel = (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeAgendaSwitcher.cache) || el('div', { id: 'egd-agenda-switcher', class: 'egd-edge egd-frosted' });
     if (typeof drawerReuseOn === 'function' && drawerReuseOn()) closeAgendaSwitcher.cache = null; // DRAWER-REUSE
     renderAgendaSwitcherPanel(panel);
@@ -14109,6 +14117,11 @@
       id: 'memory-evidence', kind: 'panel',
       isOpen: () => !!byId('egd-memory-evidence'), contains: within('#egd-memory-evidence'),
       dismiss: () => forwardEscape(byId('egd-memory-evidence')),
+    });
+    registerEscapeLayer({
+      id: 'joint-panel', kind: 'panel',
+      isOpen: () => !!byId('egd-joint-panel'), contains: within('#egd-joint-panel'),
+      dismiss: () => forwardEscape(byId('egd-joint-panel')),
     });
     // [다시 연결] on a memo waits for a window press; Escape cancels it.
     registerEscapeLayer({
@@ -51148,6 +51161,7 @@
   function openDeskRecoveryEntry() {
     if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('recovery'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     if (deskStoreSync().status().ready) return openDeskHistoryPanel();
     renderDeskRecoveryNotice(true);
     return null;
@@ -51165,6 +51179,7 @@
 
   async function openDeskHistoryPanel() {
     closeDeskHistoryPanel();
+    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     Object.assign(deskHistory, { rows: [], generations: [], page: null, selected: null, record: null, confirming: false, busy: false, loading: false,
       message: '복구 기록을 불러오는 중입니다…', failed: false });
   // DRAWER-REUSE-BEGIN

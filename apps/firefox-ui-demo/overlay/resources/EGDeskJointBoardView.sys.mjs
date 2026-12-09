@@ -31,6 +31,7 @@ export function createUI(h) {
   let view = null,
     page = null,
     materialsContext = null,
+    panelOpener = null,
     refreshing = false,
     busy = false,
     closed = false,
@@ -463,6 +464,7 @@ export function createUI(h) {
   async function openMaterials(p, anchor) {
     if (!selectedJointBoard(p)) return;
     h.select(p);
+    h.onPanelOpen?.();
     hidePanel({restoreFocus:false});
     materialsContext = {projectionId:p.id,scope:instanceScope,anchor};
     const context = materialsContext;
@@ -487,7 +489,9 @@ export function createUI(h) {
   }
   function hidePanel({restoreFocus = true} = {}) {
     const context = materialsContext;
+    const opener = panelOpener;
     materialsContext = null;
+    panelOpener = null;
     d.getElementById('egd-joint-panel')?.remove();
     page = null;
     warn = '';
@@ -501,13 +505,21 @@ export function createUI(h) {
         const anchor = hit && original.contains(hit) ? original : rail && !rail.hidden ? rail : d.querySelector('.egd-rail-switcher');
         anchor?.focus({preventScroll:true});
       }
+    } else if (restoreFocus) {
+      const target = opener && opener.isConnected && opener !== d.body && opener !== d.documentElement
+        ? opener
+        : d.querySelector('.egd-rail-switcher');
+      try { target?.focus?.({preventScroll:true}); } catch {}
     }
   }
   function panel(type = 'hub', ref = null) {
+    const wasOpen = !!d.getElementById('egd-joint-panel');
     if (materialsContext) {
       if (type === 'card' && ref === page?.binding?.id) return form(type, {card:ref});
       hidePanel({restoreFocus:false});
     }
+    if (!wasOpen) panelOpener = d.activeElement || null;
+    h.onPanelOpen?.();
     warn = '';
     if (!view && type !== 'hub') {
       advance = type;
@@ -515,6 +527,12 @@ export function createUI(h) {
     }
     page = { type, ...(type === 'board' ? { board: ref } : type === 'card' ? { card: ref } : {}) };
     draw();
+    if (!wasOpen && !materialsContext) {
+      const box = d.getElementById('egd-joint-panel');
+      const focusTarget = box?.querySelector?.('input, textarea, select, button:not([data-testid="joint-panel-close"])')
+        || box?.querySelector?.('[data-testid="joint-panel-close"]');
+      try { focusTarget?.focus?.({preventScroll:true}); } catch {}
+    }
   }
   function form(type, info = {}) {
     warn = '';
@@ -547,7 +565,7 @@ export function createUI(h) {
       });
       d.documentElement.append(box);
       box.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape') {
+        if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229 && !ev.repeat) {
           ev.preventDefault();
           ev.stopPropagation();
           hidePanel();
@@ -989,7 +1007,7 @@ export function createUI(h) {
   return {
     presence: { snapshot: () => presence.snapshot(), share: (board) => presence.share(board), setShare: (board, level) => presence.setShare(board, level), aliasOn: (board) => presence.aliasOn(board), idle: () => presence.idle(),
       seated: (board, member) => presence.seated(board, member), claimRequest: (tag) => presence.claimRequest(tag), watchRequest: (tag) => presence.watchRequest(tag), requesterOf: (tag) => presence.requesterOf(tag) },
-    audit,structure,inspect,panel,fresh,openMaterials,syncMaterialsControl,presentationBoard(p){const b=api.connected&&p&&getB(p.boardId);return b&&b.epoch===p.jointAccess?{scope:instanceScope,board:b}:null;},
+    audit,structure,inspect,panel,closePanel:(opts)=>hidePanel(opts),fresh,openMaterials,syncMaterialsControl,presentationBoard(p){const b=api.connected&&p&&getB(p.boardId);return b&&b.epoch===p.jointAccess?{scope:instanceScope,board:b}:null;},
     propose(title) {
       proposalTitle = title || '';
       panel('propose');

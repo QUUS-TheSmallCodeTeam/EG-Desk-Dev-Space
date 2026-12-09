@@ -46,6 +46,7 @@ export const ESCAPE_LAYER_REGISTRY = Object.freeze([
   { id: 'portable-dialog', kind: 'dialog', label: '내보내기·가져오기' },
   { id: 'chat-input-panel', kind: 'panel', label: '대화 프로젝트·자료 패널' },
   { id: 'memory-evidence', kind: 'panel', label: 'Agent DM 기억 근거' },
+  { id: 'joint-panel', kind: 'panel', label: '사람과 공유' },
   { id: 'minimap', kind: 'minimap', label: '미니맵' },
   { id: 'desk-history', kind: 'panel', label: '책상 기록' },
   { id: 'board-history', kind: 'panel', label: '보드 기록' },

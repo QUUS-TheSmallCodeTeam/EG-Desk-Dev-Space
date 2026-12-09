@@ -937,3 +937,93 @@ test('Wave 4: Terminal runResultPanel closes on Escape and restores focus to run
   assert.match(termSrc, /runResultPanel\.addEventListener\('keydown', \(ev\) => \{\s*if \(ev\.key !== 'Escape' \|\| ev\.isComposing \|\| ev\.keyCode === 229 \|\| runResultPanel\.hidden\) return;[\s\S]{0,160}closeRunResult\(\{ restoreFocus: true \}\);/);
   assert.match(termSrc, /testid: 'terminal-run-result-close'[\s\S]{0,120}closeRunResult\(\{ restoreFocus: true \}\)/);
 });
+
+test('Wave 4b (#64): 사람과 공유 (#egd-joint-panel) closes on Escape, restores focus, and closes when other top-rail panels open', async () => {
+  const { createUI } = await import('../overlay/resources/EGDeskJointBoardView.sys.mjs');
+  const SurfaceKeys = await import('../overlay/resources/surface/EGDeskSurfaceKeys.mjs');
+  const { doc, el } = miniDOM();
+  doc.documentElement.append = (...nodes) => { for (const n of nodes) doc.documentElement.appendChild(n); };
+  const switcherBtn = el('button', { class: 'egd-rail-switcher' }, '보드 목록');
+  doc.documentElement.appendChild(switcherBtn);
+  switcherBtn.focus();
+
+  const unloadHandlers = [];
+  const win = {
+    fetch: async () => { throw new Error('offline'); },
+    AbortSignal: { timeout: () => undefined },
+    crypto: { randomUUID: () => 'uuid-1' },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    addEventListener: (type, fn) => { if (type === 'unload') unloadHandlers.push(fn); },
+  };
+  let panelOpenEvents = 0;
+  const ui = createUI({
+    window: win,
+    document: doc,
+    el,
+    notice() {},
+    allProjections: () => [],
+    byId: () => null,
+    selected: () => null,
+    select() {},
+    onPanelOpen: () => { panelOpenEvents += 1; },
+    dispose() {},
+    removeProjection() {},
+    reconcile() {},
+    reveal() {},
+    readLayout: () => ({}),
+    writeLayout() {},
+    geometry: () => ({ x: 0, y: 0, width: 300, height: 200, zIndex: 1 }),
+    applyGeometry() {},
+    open: () => false,
+    refreshRegion() {},
+    updateRows() {},
+    memos: () => [],
+    makeWindow() {},
+  });
+
+  // 1. Opening 사람과 공유 notifies host and moves focus into the dialog
+  ui.panel('hub');
+  assert.equal(panelOpenEvents, 1, 'host onPanelOpen notified when joint panel opens');
+  const panel = doc.getElementById('egd-joint-panel');
+  assert.ok(panel, '#egd-joint-panel rendered');
+  assert.ok(panel.contains(doc.activeElement), 'focus moved inside #egd-joint-panel on open');
+
+  // 2. IME composing and key repeat do NOT close the panel
+  panel.dispatch('keydown', { key: 'Escape', isComposing: true });
+  assert.ok(doc.getElementById('egd-joint-panel'), 'IME composing Escape ignored');
+  panel.dispatch('keydown', { key: 'Escape', keyCode: 229 });
+  assert.ok(doc.getElementById('egd-joint-panel'), 'keyCode 229 Escape ignored');
+  panel.dispatch('keydown', { key: 'Escape', repeat: true });
+  assert.ok(doc.getElementById('egd-joint-panel'), 'repeated Escape ignored');
+
+  // 3. Normal Escape closes #egd-joint-panel and restores focus to opener
+  const escEv = panel.dispatch('keydown', { key: 'Escape' });
+  assert.equal(escEv.defaultPrevented, true);
+  assert.equal(doc.getElementById('egd-joint-panel'), null, 'Escape dismissed #egd-joint-panel');
+  assert.equal(doc.activeElement, switcherBtn, 'focus restored to opener on Escape');
+
+  // 4. Programmatic closePanel({ restoreFocus: false }) closes without stealing focus
+  ui.panel('hub');
+  assert.ok(doc.getElementById('egd-joint-panel'));
+  const otherTarget = el('button', { id: 'egd-recovery-open' }, '복구 기록');
+  doc.documentElement.appendChild(otherTarget);
+  otherTarget.focus();
+  ui.closePanel({ restoreFocus: false });
+  assert.equal(doc.getElementById('egd-joint-panel'), null);
+  assert.equal(doc.activeElement, otherTarget, 'focus kept on newly opened surface');
+
+  // 5. Escape layer registry & surface mutual-close wiring
+  assert.deepEqual(SurfaceKeys.escapeLayerSpec('joint-panel'), { id: 'joint-panel', kind: 'panel', label: '사람과 공유' });
+  assert.match(surfaceSource, /registerEscapeLayer\(\{\s*id: 'joint-panel', kind: 'panel',\s*isOpen: \(\) => !!byId\('egd-joint-panel'\), contains: within\('#egd-joint-panel'\),\s*dismiss: \(\) => forwardEscape\(byId\('egd-joint-panel'\)\),\s*\}\);/);
+  const openDeskHistorySrc = extractSection('  async function openDeskHistoryPanel() {', '  async function requestDeskHistoryPage(');
+  assert.match(openDeskHistorySrc, /closeJointPanelIfOpen\(\);/);
+  const openBoardHistorySrc = extractSection('  async function openBoardHistoryPanel(boardId) {', '  async function loadBoardHistory(');
+  assert.match(openBoardHistorySrc, /closeJointPanelIfOpen\(\);/);
+  const openRailSrc = extractSection('  function openRailSearchPanel() {', '  function setRailSearchQuery(');
+  assert.match(openRailSrc, /closeJointPanelIfOpen\(\);/);
+  const toggleSwitcherSrc = extractSection('  function toggleAgendaSwitcher(', '  function markAgendaDirty(');
+  assert.match(toggleSwitcherSrc, /closeJointPanelIfOpen\(\);/);
+
+  unloadHandlers.forEach(fn => fn());
+});
