@@ -1339,10 +1339,22 @@ export class OntologyStore {
           peerSet.add(pid);
         }
       } else {
-        for (const edge of graph.edges) {
-          if (edge?.relation !== 'contradicts') continue;
-          if (edge.source === keepFactId && nodesById.get(edge.target)?.type === 'fact') peerSet.add(edge.target);
-          else if (edge.target === keepFactId && nodesById.get(edge.source)?.type === 'fact') peerSet.add(edge.source);
+        const bfsQueue = [keepFactId];
+        const bfsSeen = new Set([keepFactId]);
+        while (bfsQueue.length) {
+          const curId = bfsQueue.shift();
+          for (const edge of graph.edges) {
+            if (edge?.relation !== 'contradicts') continue;
+            let otherId = null;
+            if (edge.source === curId) otherId = edge.target;
+            else if (edge.target === curId) otherId = edge.source;
+            if (!otherId || bfsSeen.has(otherId)) continue;
+            const otherNode = nodesById.get(otherId);
+            if (!otherNode || otherNode.type !== 'fact') continue;
+            bfsSeen.add(otherId);
+            peerSet.add(otherId);
+            bfsQueue.push(otherId);
+          }
         }
         if (typeof keepFact.supersededBy === 'string' && keepFact.supersededBy && nodesById.get(keepFact.supersededBy)?.type === 'fact') {
           // Follow multi-hop supersededBy chain (cycle-safe) to locate the active head so restoring an older fact never creates a cycle.
@@ -1374,18 +1386,17 @@ export class OntologyStore {
       const removed = [];
       const removedEdgeIds = new Set();
       const directSupersederId = typeof keepFact.supersededBy === 'string' && keepFact.supersededBy ? keepFact.supersededBy : null;
+      const conflictGroupSet = new Set([keepFactId, ...peerSet]);
       graph.edges.forEach((edge, index) => {
         if (!edge) return;
-        const isContradict = edge.relation === 'contradicts' && (
-          (edge.source === keepFactId && peerSet.has(edge.target))
-          || (edge.target === keepFactId && peerSet.has(edge.source))
-        );
+        const isContradict = edge.relation === 'contradicts' && conflictGroupSet.has(edge.source) && conflictGroupSet.has(edge.target);
         const isReverseSupersede = edge.relation === 'supersedes' && (peerSet.has(edge.source) || edge.source === directSupersederId) && edge.target === keepFactId;
         if (isContradict || isReverseSupersede) {
           removedEdgeIds.add(edge.id);
           removed.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
         }
       });
+      removed.reverse();
       const patchNode = (node, updates) => {
         const before = {};
         const after = {};

@@ -3438,6 +3438,167 @@ test('Phase 20 E2E: .egd-ontology-human-banner surfaces instant [방금 작업 �
   assert.equal(Object.keys(MapV2.ONTOLOGY_WORLD_LOOP_COPY).length, 18);
 });
 
+// ---- 25. Phase 21: Provenance Single-Fact 1-Click [복사] & 3-Way Conflict (1/3, 2/3, 3/3) -> Resolve -> Instant Banner Undo ----
+
+test('Phase 21 E2E: Provenance [복사] pill copies single fact cleanly & 3-way conflict (1/3, 2/3, 3/3) resolves and reverts byte-for-byte via instant banner undo', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onto-p21-copy-3way-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  const seed = JSON.parse(JSON.stringify(SEED));
+  // 3-way star conflict (p21-f1 <-> p21-f2, p21-f1 <-> p21-f3) PLUS a separate triangle check below
+  seed.nodes.push(
+    { id: 'p21-subj', label: '클러스터 지역', type: 'world_subject', layer: 'virtual', summary: '클러스터 지역' },
+    { id: 'p21-f1', label: '클러스터 지역', type: 'fact', layer: 'virtual', about: 'p21-subj', subjectId: 'p21-subj', timeSlice: 'present', value: '서울 리전 사용', summary: '서울 리전 사용' },
+    { id: 'p21-f2', label: '클러스터 지역', type: 'fact', layer: 'virtual', about: 'p21-subj', subjectId: 'p21-subj', timeSlice: 'present', value: '도쿄 리전 사용', summary: '도쿄 리전 사용' },
+    { id: 'p21-f3', label: '클러스터 지역', type: 'fact', layer: 'virtual', about: 'p21-subj', subjectId: 'p21-subj', timeSlice: 'present', value: '싱가포르 리전 사용', summary: '싱가포르 리전 사용' },
+  );
+  seed.edges.push(
+    { id: 'p21-f1:about:p21-subj', source: 'p21-f1', target: 'p21-subj', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'p21-f2:about:p21-subj', source: 'p21-f2', target: 'p21-subj', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'p21-f3:about:p21-subj', source: 'p21-f3', target: 'p21-subj', relation: 'about', declaredBy: null, kind: 'fact' },
+    { id: 'p21-f1:contradicts:p21-f2', source: 'p21-f1', target: 'p21-f2', relation: 'contradicts', declaredBy: null, kind: 'contradicts' },
+    { id: 'p21-f1:contradicts:p21-f3', source: 'p21-f1', target: 'p21-f3', relation: 'contradicts', declaredBy: null, kind: 'contradicts' },
+  );
+  if (seed.nodeCount !== undefined) seed.nodeCount = seed.nodes.length;
+  if (seed.edgeCount !== undefined) seed.edgeCount = seed.edges.length;
+  store.importGraph(seed);
+  t.after(() => store.close());
+
+  const copied = [];
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  globalThis.fetch = async (url, opts) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okRes({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (opts?.method === 'POST') {
+      const payload = JSON.parse(opts.body || '{}');
+      if (s.endsWith('/conflict/resolve')) return okRes(store.resolveFactConflict(payload));
+      if (s.endsWith('/log/revert')) return okRes(windowLogRevert({ store, changeId: payload.changeId }));
+    }
+    return okRes({ ...store.readGraph(), mapV2: true, windowLog: true, worldLoop: true });
+  };
+  const docEl = new Element('html');
+  const docBody = new Element('body');
+  docEl.appendChild(docBody);
+  const fakeDoc = {
+    activeElement: null,
+    documentElement: docEl,
+    body: docBody,
+    addEventListener() {},
+    removeEventListener() {},
+    getElementById(id) { return docEl.find((n) => n.attrs?.id === id)[0] || null; },
+    querySelector(sel) { return sel.startsWith('#') ? this.getElementById(sel.slice(1)) : null; },
+  };
+  globalThis.document = fakeDoc;
+
+  const body = new Element('div');
+  const root = new Element('div', { class: 'egd-ontology-card' });
+  root.appendChild(body);
+  docBody.appendChild(root);
+  const cleanups = [];
+  const desk = { root, slots: { identity: new Element('div'), content: body }, onResize() {}, registerCleanup: (fn) => cleanups.push(fn) };
+  const el = (tag, props = {}, ...c) => {
+    const n = new Element(tag, props, c);
+    n.focus = () => { fakeDoc.activeElement = n; n.focused = true; };
+    return n;
+  };
+  t.after(() => { cleanups.forEach((fn) => fn()); globalThis.fetch = oldFetch; globalThis.document = oldDoc; });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'x',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology' }),
+    spawnDeskWindowShell: () => desk,
+    svgEl: el,
+    syncOntologyPresentationState() {},
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+      copyText: (txt) => { copied.push(txt); },
+    },
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled();
+  await settled();
+
+  // 1. All 3 candidates in star 3-way conflict show exact 1/3, 2/3, 3/3 badges!
+  const badges = byTest(body, 'ontology-loop-conflict-candidate').map((n) => n.textContent);
+  assert.deepEqual(badges, ['충돌 후보 1/3', '충돌 후보 2/3', '충돌 후보 3/3']);
+
+  // 2. Select candidate 2/3 (p21-f2) -> Provenance renders [복사] pill & both other peers (1/3, 3/3)
+  click(byTest(body, 'ontology-human-entry').find((e) => e.dataset.factId === 'p21-f2'));
+  const provPeers = byTest(body, 'ontology-loop-prov-conflict');
+  assert.equal(provPeers.length, 2, '3-way conflict candidate 2/3 sees both other peers (1/3 & 3/3)');
+  const copyBtn = byTest(body, 'ontology-human-prov-copy')[0];
+  assert.ok(copyBtn, 'Provenance single-fact [복사] pill must render');
+  assert.equal(copyBtn.textContent, '복사');
+  assert.equal(copyBtn.dataset.copied, 'false');
+
+  // Click [복사] -> copies clean text, updates pill to 복사됨, shows status "기억을 복사했습니다.", keeps focus on copy pill
+  click(copyBtn);
+  assert.equal(copied.length, 1);
+  assert.match(copied[0], /클러스터 지역/);
+  assert.match(copied[0], /도쿄 리전 사용/);
+  assert.doesNotMatch(copied[0], /chg-|[0-9a-f]{8}-[0-9a-f]{4}-/i);
+  const copyBtnAfter = byTest(body, 'ontology-human-prov-copy')[0];
+  assert.equal(copyBtnAfter.textContent, '복사됨');
+  assert.equal(copyBtnAfter.dataset.copied, 'true');
+  assert.equal(fakeDoc.activeElement, copyBtnAfter, 'focus preserved on Provenance [복사] pill');
+  assert.match(byTest(body, 'ontology-human-banner-status')[0].textContent, /기억을 복사했습니다/);
+  assert.equal(byTest(body, 'ontology-human-banner-undo').length, 0, 'non-mutating copy shows no undo button');
+
+  // 3. Confirm candidate 2/3 -> supersedes BOTH p21-f1 & p21-f3, removes all contradicts edges -> instant banner undo restores byte-exact!
+  const beforeNodes = JSON.stringify(store.readGraph().nodes);
+  const beforeEdges = JSON.stringify(store.readGraph().edges);
+  click(byTest(body, 'ontology-loop-resolve-keep')[0]);
+  await settled();
+  await settled();
+  const afterResolve = store.readGraph();
+  assert.equal(afterResolve.nodes.find((n) => n.id === 'p21-f1').supersededBy, 'p21-f2');
+  assert.equal(afterResolve.nodes.find((n) => n.id === 'p21-f3').supersededBy, 'p21-f2');
+  assert.equal(afterResolve.edges.filter((e) => e.relation === 'contradicts').length, 0, 'all contradicts edges cleaned');
+  assert.equal(byTest(body, 'ontology-human-topic-conflict-badge').length, 0);
+
+  const bannerUndo = byTest(body, 'ontology-human-banner-undo')[0];
+  assert.ok(bannerUndo, 'instant banner [방금 작업 되돌리기] appears after 3-way conflict confirm');
+  click(bannerUndo);
+  await settled();
+  await settled();
+  assert.equal(JSON.stringify(store.readGraph().nodes), beforeNodes, '3-way resolve -> banner undo restores nodes byte-for-byte');
+  assert.equal(JSON.stringify(store.readGraph().edges), beforeEdges, '3-way resolve -> banner undo restores edges byte-for-byte');
+  assert.deepEqual(byTest(body, 'ontology-loop-conflict-candidate').map((n) => n.textContent), ['충돌 후보 1/3', '충돌 후보 2/3', '충돌 후보 3/3']);
+
+  // 4. Triangle 3-way conflict (f1<->f2, f2<->f3, f1<->f3) store-level check: removes ALL 3 edges (including peer-to-peer f2<->f3) & reverts cleanly
+  const triDir = fs.mkdtempSync(path.join(os.tmpdir(), 'onto-p21-tri-'));
+  t.after(() => fs.rmSync(triDir, { recursive: true, force: true }));
+  const triStore = openOntologyStore({ dbPath: path.join(triDir, 'ontology.sqlite') });
+  t.after(() => triStore.close());
+  const triSeed = JSON.parse(JSON.stringify(seed));
+  triSeed.edges.push({ id: 'p21-f2:contradicts:p21-f3', source: 'p21-f2', target: 'p21-f3', relation: 'contradicts', declaredBy: null, kind: 'contradicts' });
+  if (triSeed.edgeCount !== undefined) triSeed.edgeCount = triSeed.edges.length;
+  triStore.importGraph(triSeed);
+  const preTriEdges = JSON.stringify(triStore.readGraph().edges);
+  const triRes = triStore.resolveFactConflict({ keepFactId: 'p21-f1' });
+  assert.equal(triRes.status, 'resolved');
+  assert.equal(triStore.readGraph().edges.filter((e) => e.relation === 'contradicts').length, 0, 'triangle resolve removes peer-to-peer contradicts edge too');
+  assert.equal(windowLogRevert({ store: triStore, changeId: triRes.changeId }).status, 'reverted');
+  assert.equal(JSON.stringify(triStore.readGraph().edges), preTriEdges, 'triangle undo restores all 3 contradicts edges byte-for-byte');
+
+  // 5. Contract invariants
+  assert.equal(body.find((n) => ['form', 'textarea', 'select'].includes(n.tag)).length, 0);
+  assert.equal(Object.keys(MapV2.ONTOLOGY_WORLD_LOOP_COPY).length, 18);
+});
+
 
 
 

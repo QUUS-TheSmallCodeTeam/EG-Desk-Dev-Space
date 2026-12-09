@@ -1267,6 +1267,7 @@ export function createOntologyZone(deps) {
         let provenanceBackBtn = null;
         let provenanceCloseBtn = null;
         let provenanceJumpBtn = null;
+        let provenanceCopyBtn = null;
         let humanMain = null;
         let humanRootEl = null;
         const worldLoopTalkRefs = { editDirectBtn: null, correctBtn: null, forbidBtn: null, forbidDirectBtn: null, forbidDirectConfirmBtn: null }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1274,6 +1275,7 @@ export function createOntologyZone(deps) {
           provenanceBackBtn = null;
           provenanceCloseBtn = null;
           provenanceJumpBtn = null;
+          provenanceCopyBtn = null;
           worldLoopTalkRefs.editDirectBtn = null;
           worldLoopTalkRefs.correctBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           worldLoopTalkRefs.forbidBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1374,7 +1376,56 @@ export function createOntologyZone(deps) {
               onclick: (ev) => { ev?.stopPropagation?.(); void revertWindowLogEntry(stage, localState, selected.revertChangeId, humanRerender); },
             }, localState.logBusy === selected.revertChangeId ? H.revertingChange : H.revertChange)
             : null;
-          if (canJump || provRevertBtn) {
+          const provCopyAgency = mapV2.ONTOLOGY_AGENCY_TEXT;
+          const isProvCopied = Boolean(selected.itemKey && v2.copiedItemKey === selected.itemKey);
+          const provCopyBtn = provCopyAgency?.copyFact
+            ? el('button', {
+              type: 'button',
+              class: 'egd-ontology-human-prov-copy egd-ontology-human-log-btn',
+              title: provCopyAgency.copyFactHint || '',
+              data: {
+                testid: 'ontology-human-prov-copy',
+                itemKey: selected.itemKey || '',
+                copied: isProvCopied ? 'true' : 'false',
+              },
+              onclick: (ev) => {
+                ev?.stopPropagation?.();
+                const copyText = typeof mapV2.formatSingleMemoryCopyText === 'function'
+                  ? mapV2.formatSingleMemoryCopyText(selected, hvm.focusedTopic?.label || '')
+                  : String(selected.title || '');
+                if (!copyText) return;
+                const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
+                try {
+                  if (copyTextHandler) {
+                    void Promise.resolve(copyTextHandler(copyText));
+                  } else if (typeof navigator !== 'undefined' && typeof navigator?.clipboard?.writeText === 'function') {
+                    void Promise.resolve(navigator.clipboard.writeText(copyText)).catch(() => {});
+                  }
+                } catch { /* clipboard unavailable */ }
+                if (v2.copiedItemTimer) {
+                  try { clearTimeout(v2.copiedItemTimer); } catch { /* ignore */ }
+                  v2.copiedItemTimer = null;
+                }
+                v2.copiedItemKey = selected.itemKey;
+                if (provCopyAgency.copyFactDone) {
+                  v2.actionNote = { key: selected.itemKey, text: provCopyAgency.copyFactDone, tone: 'ok' };
+                  v2.bannerNote = { text: provCopyAgency.copyFactDone, tone: 'ok' };
+                }
+                v2.pendingHumanFocus = { kind: 'prov-copy' };
+                v2.copiedItemTimer = setTimeout(() => {
+                  v2.copiedItemTimer = null;
+                  if (v2.copiedItemKey === selected.itemKey) {
+                    v2.copiedItemKey = null;
+                    if (stage.isConnected !== false) updateProvenancePane();
+                  }
+                }, 1600);
+                v2.copiedItemTimer?.unref?.();
+                humanRerender();
+              },
+            }, isProvCopied ? (provCopyAgency.copiedFact || provCopyAgency.copyFact) : provCopyAgency.copyFact)
+            : null;
+          provenanceCopyBtn = provCopyBtn;
+          if (canJump || provRevertBtn || provCopyBtn) {
             if (canJump) {
               provenanceJumpBtn = el('button', {
                 type: 'button',
@@ -1395,6 +1446,7 @@ export function createOntologyZone(deps) {
             }
             const actionRow = el('div', { class: 'egd-ontology-human-prov-actions' },
               ...(provenanceJumpBtn ? [provenanceJumpBtn] : []),
+              ...(provCopyBtn ? [provCopyBtn] : []),
               ...(provRevertBtn ? [provRevertBtn] : []),
               ...(v2.jumpMissingKey === selected.itemKey
                 ? [el('span', { class: 'egd-ontology-human-prov-missing', role: 'status', data: { testid: 'ontology-human-jump-missing' } }, H.sourceUnavailable)]
@@ -1440,6 +1492,7 @@ export function createOntologyZone(deps) {
         const updateProvenancePane = ({ restoreFocus: provFocus = null } = {}) => {
           const prevActive = typeof document !== 'undefined' ? document.activeElement : null;
           const hadJumpFocus = provFocus === 'jump' || prevActive?.dataset?.testid === 'ontology-human-jump-source';
+          const hadCopyFocus = provFocus === 'prov-copy' || prevActive?.dataset?.testid === 'ontology-human-prov-copy';
           const hadCloseFocus = provFocus === 'close' || prevActive?.dataset?.testid === 'ontology-human-provenance-close';
           const hadBackFocus = provFocus === 'prov-back' || prevActive?.dataset?.testid === 'ontology-human-provenance-back';
           const hadCorrectTalkFocus = worldLoopOn && (provFocus === 'correct-talk' || prevActive?.dataset?.testid === 'ontology-loop-correct-talk'); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1461,6 +1514,7 @@ export function createOntologyZone(deps) {
             provenanceBackBtn = null;
             provenanceCloseBtn = null;
             provenanceJumpBtn = null;
+            provenanceCopyBtn = null;
             worldLoopTalkRefs.editDirectBtn = null;
             worldLoopTalkRefs.correctBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
             worldLoopTalkRefs.forbidBtn = null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1480,6 +1534,7 @@ export function createOntologyZone(deps) {
           else if (hadForbidDirectFocus) worldLoopTalkRefs.forbidDirectBtn?.focus?.();
           else if (hadEditDirectFocus) worldLoopTalkRefs.editDirectBtn?.focus?.();
           else if (hadBackFocus) provenanceBackBtn?.focus?.();
+          else if (hadCopyFocus) provenanceCopyBtn?.focus?.();
           else if (hadJumpFocus) provenanceJumpBtn?.focus?.();
           else if (hadCloseFocus) provenanceCloseBtn?.focus?.();
           else if (hadCorrectTalkFocus) worldLoopTalkRefs.correctBtn?.focus?.(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -2379,6 +2434,8 @@ export function createOntologyZone(deps) {
             }
           } else if (restoreFocus.kind === 'jump') {
             (provenanceJumpBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.();
+          } else if (restoreFocus.kind === 'prov-copy') {
+            (provenanceCopyBtn || provenanceCloseBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'prov-close') {
             (provenanceCloseBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.();
           } else if (restoreFocus.kind === 'prov-back') {

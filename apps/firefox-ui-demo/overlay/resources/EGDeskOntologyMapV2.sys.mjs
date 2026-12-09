@@ -3220,7 +3220,22 @@ export function buildOntologyWorldLoopModel(graph, {
           const humanProtected = fact ? protectedByFactId.get(fact.id) === true : false;
           const protectedConflict = fact ? Boolean(protectedOverridePeers.get(fact.id)?.size) : false;
           const effectiveSuperseded = Boolean(fact?.supersededBy) && !(humanProtected && protectedOverridePeers.get(fact.id)?.has(fact.supersededBy));
-          const peerIdSet = new Set([...(fact?.contradicts || []), ...(protectedOverridePeers.get(fact?.id) || [])]);
+          const peerIdSet = new Set();
+          if (fact?.id) {
+            const queue = [fact.id];
+            const visited = new Set([fact.id]);
+            while (queue.length) {
+              const curId = queue.shift();
+              const curFact = factsById.get(curId);
+              const directPeers = [...(curFact?.contradicts || []), ...(protectedOverridePeers.get(curId) || [])];
+              for (const pid of directPeers) {
+                if (!pid || visited.has(pid) || prohibited.ids.has(pid) || !factsById.has(pid)) continue;
+                visited.add(pid);
+                peerIdSet.add(pid);
+                queue.push(pid);
+              }
+            }
+          }
           const conflictPeers = [...peerIdSet]
             .filter((pid) => pid && !prohibited.ids.has(pid) && factsById.has(pid))
             .map((pid) => {
@@ -3568,6 +3583,10 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   copySummary: '요약 복사',
   copiedSummary: '복사했습니다',
   copySummaryHint: '이 주제의 기억을 마크다운으로 복사',
+  copyFact: '복사',
+  copiedFact: '복사됨',
+  copyFactHint: '이 기억 내용을 클립보드에 복사',
+  copyFactDone: '기억을 복사했습니다.',
   briefSummary: '브리프로 요약',
   briefSummaryHint: '이 주제의 기억을 시각 브리프로 정리해 보기',
   overviewBrief: '전체 브리프',
@@ -4220,6 +4239,24 @@ export function formatSubjectMemoryMarkdown(modelOrGraph, subjectId = null, opti
   if (!presentActive.length && !pastAndOld.length && !futureActive.length && !extras.length) {
     lines.push('', M.emptyLine);
   }
+  return lines.join('\n');
+}
+
+/**
+ * formatSingleMemoryCopyText(item, topicLabel) -> clean single-fact clipboard copy string.
+ * Strips raw internal IDs/UUIDs/chg- markers while preserving the topic context and origin line.
+ */
+export function formatSingleMemoryCopyText(item, topicLabel = '') {
+  if (!item || typeof item !== 'object') return '';
+  const safeTopic = briefSingleLine(topicLabel, 120);
+  const safeTitle = briefSingleLine(item.title || item.label || '', 240);
+  if (!safeTitle) return '';
+  const head = safeTopic && !safeTitle.startsWith(safeTopic) ? `[${safeTopic}] ${safeTitle}` : safeTitle;
+  const lines = [head];
+  const body = briefSingleLine(item.bodyText || '', 320);
+  if (body && body !== safeTitle) lines.push(body);
+  const origin = briefSingleLine(item.asOfLine || item.provenance?.asOfLine || item.provenance?.originLine || '', 120);
+  if (origin && origin !== safeTitle) lines.push(`(${origin})`);
   return lines.join('\n');
 }
 
