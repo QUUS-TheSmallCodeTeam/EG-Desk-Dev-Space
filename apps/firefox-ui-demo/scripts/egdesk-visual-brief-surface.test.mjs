@@ -1098,3 +1098,53 @@ test('VisualBriefHost Phase 13: listens to egdesk-brief-tour-step / egdesk-brief
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost Phase 15: egdesk-brief-select switches session history & presentLocal handles Smart Markdown tables/diffs', async () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    ringDurationMs: 0,
+  });
+
+  // 1. Rich Chat Markdown (table + diff + timeline) converts cleanly via Smart Markdown Auto-Designer
+  const richMd = [
+    '# Phase 15 스마트 마크다운 테스트',
+    '',
+    '| 항목 | 수정 전 | 수정 후 |',
+    '| --- | --- | --- |',
+    '| 헤더 더블클릭 | 1회만 동작 | ON/OFF 토글 |',
+    '',
+    '```diff',
+    '- exitCardFullscreen(card);',
+    '+ exitCardFullscreen(card, { deskRevealCommit: true });',
+    '```',
+  ].join('\n');
+  const localRes = host.presentLocal(richMd, { id: 'brief-p15-first', title: '첫 번째 브리프' });
+  assert.equal(localRes.ok, true);
+  const firstBriefId = localRes.brief.id;
+  assert.ok(firstBriefId);
+  assert.ok(localRes.brief.blocks.some(b => b.type === 'compare'), '3-col Before/After table compiles to compare block');
+  assert.ok(localRes.brief.blocks.some(b => b.type === 'code'), 'diff fence compiles to code block');
+
+  // 2. Present a second brief, then dispatch egdesk-brief-select on view.element to flip back to first
+  host.present(sampleBrief({ id: 'brief-p15-second', title: '두 번째 브리프' }));
+  assert.equal(host.getActive().id, 'brief-p15-second');
+  const viewEl = dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+  assert.ok(viewEl);
+  viewEl.dispatchEvent({ type: 'egdesk-brief-select', detail: { briefId: firstBriefId } });
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(host.getActive().id, firstBriefId, 'egdesk-brief-select switches active brief in 1 click');
+
+  host.dispose();
+  dock.dispose();
+});

@@ -413,6 +413,8 @@ test('Surface wiring preserves saved geometry, reserves Side-Dock width, auto-un
   assert.match(surfaceSource, /isFocusTitlebarDblClickEligible/);
   assert.match(surfaceSource, /installCardHeaderFullscreenToggle\(root, header\)/);
   assert.match(surfaceSource, /const humanTitle = typeof focusSwitcherCardTitle === 'function'/);
+  assert.match(surfaceSource, /exitCardFullscreen\(card, \{ deskRevealCommit: true \}\)/);
+  assert.match(surfaceSource, /unifiedDebugOpen = true;\r?\n\s*if \(state\.railSearch\?\.open && typeof closeRailSearchPanel === 'function'\) closeRailSearchPanel\(\{ restoreFocus: false \}\);/);
   assert.match(surfaceSource, /pane === 'side-dock'/);
   assert.match(surfaceSource, /onFocusSplit:/);
   assert.doesNotMatch(surfaceSource, /egd-focus-split-toggle[\s\S]{0,120}innerHTML/);
@@ -1089,7 +1091,7 @@ test('Phase 14: Cmd+K rail search displays real Browser/File/Memo titles (still 
     const start = src.indexOf(`  function ${name}(`);
     assert.ok(start >= 0, `expected function ${name}`);
     let depth = 0;
-    let i = src.indexOf('{', start);
+    let i = src.indexOf('{', src.indexOf(')', start));
     for (; i < src.length; i++) {
       if (src[i] === '{') depth++;
       else if (src[i] === '}') {
@@ -1180,4 +1182,105 @@ test('Phase 14: Cmd+K rail search displays real Browser/File/Memo titles (still 
   browser1.dataset.sideDockPinned = 'true';
   header.dispatch('dblclick', { button: 0, target: header });
   assert.deepEqual(toggled, ['egd-browser-1']);
+});
+
+test('Phase 15: header dblclick toggles 1x Focus ON then OFF cleanly (deskRevealCommit) and rail-search Escape/drawer auto-close', () => {
+  const extractFn = (src, name) => {
+    const start = src.indexOf(`  function ${name}(`);
+    assert.ok(start >= 0, `expected function ${name}`);
+    let depth = 0;
+    let i = src.indexOf('{', src.indexOf(')', start));
+    for (; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`unclosed function ${name}`);
+  };
+
+  // 1. Toggle ON -> Toggle OFF via toggleCardFocusView passes deskRevealCommit: true
+  const { doc, canvas, el } = miniDOM();
+  const card = el('div', { id: 'egd-browser-p15', class: 'egd-canvas-card egd-browser-card' });
+  const header = el('div', { class: 'egd-card-header egd-desk-window-header' });
+  header.closest = () => null;
+  card.appendChild(header);
+  canvas.appendChild(card);
+
+  const st = { cardFullscreen: null };
+  const exitCalls = [];
+  const api = new Function(
+    'state', 'FocusStage', 'sideDockInstance', 'focusCanvasCard', 'enterCardFocusView', 'exitCardFullscreen',
+    [
+      extractFn(surfaceSource, 'isCardFullscreen'),
+      extractFn(surfaceSource, 'isCardFocusView'),
+      extractFn(surfaceSource, 'toggleCardFocusView'),
+      extractFn(surfaceSource, 'installCardHeaderFullscreenToggle'),
+      'return { installCardHeaderFullscreenToggle };',
+    ].join('\n'),
+  )(
+    st,
+    FocusStage,
+    { isPinned: () => false },
+    () => {},
+    (c) => { st.cardFullscreen = { cardId: c.id, mode: 'focus' }; return true; },
+    (c, opts) => { exitCalls.push({ cardId: c?.id || null, opts }); st.cardFullscreen = null; return true; },
+  );
+
+  api.installCardHeaderFullscreenToggle(card, header);
+  // 1st dblclick -> enters 1x Focus Mode
+  header.dispatch('dblclick', { button: 0, target: header });
+  assert.equal(st.cardFullscreen?.mode, 'focus');
+  assert.equal(st.cardFullscreen?.cardId, 'egd-browser-p15');
+  // 2nd dblclick -> exits 1x Focus Mode immediately with deskRevealCommit: true
+  header.dispatch('dblclick', { button: 0, target: header });
+  assert.equal(st.cardFullscreen, null);
+  assert.equal(exitCalls.length, 1);
+  assert.equal(exitCalls[0].opts?.deskRevealCommit, true);
+
+  // 2. Rail-search focuses input on open and closes on window Escape even when focus moved out of input
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1440,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    fire(type, ev) { for (const fn of [...(winListeners.get(type) || [])]) fn(ev); },
+  };
+  const searchWrap = el('div', { class: 'egd-rail-search' });
+  const searchInput = el('input', { class: 'egd-rail-search-input' });
+  searchWrap.appendChild(searchInput);
+  doc.documentElement.appendChild(searchWrap);
+  doc.querySelector = (sel) => doc.documentElement.querySelector(sel);
+
+  const rsState = { railSearch: { open: false, query: '', previousFocus: null }, agenda: { switcherOpen: false } };
+  const rsApi = new Function(
+    'window', 'document', 'el', 'state', 'renderRailSearchPanel',
+    [
+      extractFn(surfaceSource, 'closeRailSearchPanel'),
+      extractFn(surfaceSource, 'openRailSearchPanel'),
+      'return { openRailSearchPanel, closeRailSearchPanel };',
+    ].join('\n'),
+  )(win, doc, el, rsState, () => {});
+
+  rsApi.openRailSearchPanel();
+  assert.equal(rsState.railSearch.open, true);
+  assert.equal(doc.activeElement, searchInput, 'opening rail search focuses search input');
+  assert.ok(doc.getElementById('egd-rail-search-results'));
+
+  // Move focus outside input and dispatch Escape -> panel closes cleanly!
+  doc.activeElement = doc.documentElement;
+  let prevented = false;
+  win.fire('keydown', {
+    key: 'Escape',
+    target: { closest: () => null },
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, true);
+  assert.equal(rsState.railSearch.open, false);
+  assert.equal(doc.getElementById('egd-rail-search-results'), null);
 });

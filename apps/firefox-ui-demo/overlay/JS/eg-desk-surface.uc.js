@@ -11884,6 +11884,7 @@
   function closeRailSearchPanel(options = {}) {
     const panel = document.getElementById('egd-rail-search-results');
     if (panel?._outsideHandler) window.removeEventListener('mousedown', panel._outsideHandler, true);
+    if (panel?._escapeHandler) window.removeEventListener('keydown', panel._escapeHandler, true);
     if (panel?._resizeHandler) window.removeEventListener('resize', panel._resizeHandler);
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel) closeRailSearchPanel.cache = panel; // DRAWER-REUSE
     panel?.remove();
@@ -12072,6 +12073,13 @@
         if (event.target?.closest?.('#egd-rail-search-results, .egd-rail-search')) return;
         closeRailSearchPanel();
       };
+      panel._escapeHandler = (ev) => {
+        if (ev.key !== 'Escape' || ev.isComposing || ev.keyCode === 229 || ev.defaultPrevented || !state.railSearch?.open) return;
+        if (ev.target?.closest?.('#egd-unified-debug-drawer, #egd-agenda-switcher, #egd-board-history, #egd-ontology-quick-add-modal, .egd-vbrief-more-menu, .egd-ontology-human-more-menu')) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeRailSearchPanel({ restoreFocus: true });
+      };
       panel._resizeHandler = () => updateRailSearchPanelPlacement(panel);
       // Esc from a scope chip or a row closes the panel and returns to the field.
       panel.addEventListener('keydown', (ev) => {
@@ -12085,10 +12093,16 @@
       document.documentElement.appendChild(panel);
       if (typeof drawerReuseOn === 'function' && drawerReuseOn()) setTimeout(() => { if (panel.isConnected) window.addEventListener('mousedown', panel._outsideHandler, true); }, 0); else // DRAWER-REUSE
       setTimeout(() => { if (panel.isConnected) window.addEventListener('mousedown', panel._outsideHandler, true); }, 0);
+      if (panel._escapeHandler) window.addEventListener('keydown', panel._escapeHandler, true);
       window.addEventListener('resize', panel._resizeHandler);
     }
     state.railSearch.open = true;
     document.querySelector('.egd-rail-search')?.classList.add('egd-rail-search-open');
+    const searchField = document.querySelector?.('.egd-rail-search-input');
+    const curActive = typeof document !== 'undefined' ? document.activeElement : null;
+    if (searchField && typeof searchField.focus === 'function' && !curActive?.closest?.('.egd-rail-search, #egd-rail-search-results')) {
+      try { searchField.focus({ preventScroll: true }); } catch {}
+    }
     if (typeof perfBoardScaleShouldDeferRailRender === 'function' && perfBoardScaleShouldDeferRailRender()) return; // EGDESK_PERF_BOARD_SCALE-P1
     renderRailSearchPanel(panel);
   }
@@ -12964,6 +12978,7 @@
       closeAgendaSwitcher();
       return;
     }
+    if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
     if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     const panel = (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeAgendaSwitcher.cache) || el('div', { id: 'egd-agenda-switcher', class: 'egd-edge egd-frosted' });
@@ -15617,7 +15632,14 @@
         jointDesk?.openMaterials(state.boards.projections[state.boards.activeProjectionId], ev.currentTarget);
       }}, '구성/자료');
     const center = el('div', { class: 'egd-rail-section egd-rail-center' }, materials,
-      el('div', { class: 'egd-rail-search' },
+      el('div', {
+        class: 'egd-rail-search',
+        onclick: (ev) => {
+          if (ev.target?.closest?.('.egd-rail-search-clear')) return;
+          if (document.activeElement !== searchInput) searchInput.focus({ preventScroll: true });
+          if (!state.railSearch?.open) openRailSearchPanel();
+        },
+      },
         el('span', { class: 'egd-rail-search-icon' }, deskIcon('search')),
         searchInput,
         // UX-04 [지우기]: clears the words only; the chosen scope stays. Hidden while empty (CSS).
@@ -24145,6 +24167,7 @@
     unifiedDebugAnswerScope = options.answerScope || null;
     unifiedDebugEntryFallback = options.entryFallback || null;
     unifiedDebugOpen = true;
+    if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
     if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
     if (typeof escapeLayers !== 'undefined' && typeof escapeLayers?.push === 'function') {
       try { unifiedDebugEscapeCleanup?.(); } catch {}
@@ -39585,8 +39608,8 @@
 
   function toggleCardFocusView(card) {
     if (!card || !card.isConnected) return false;
-    if (isCardFocusView(card)) return exitCardFullscreen(card);
-    if (state.cardFullscreen?.split?.cardId === card.id) return exitCardFullscreen();
+    if (isCardFocusView(card)) return exitCardFullscreen(card, { deskRevealCommit: true });
+    if (state.cardFullscreen?.split?.cardId === card.id) return exitCardFullscreen(null, { deskRevealCommit: true });
     return enterCardFocusView(card);
   }
 
@@ -41570,6 +41593,7 @@
 
   function spawnSettingsCard(options = {}) {
     const sourceRef = singletonSourceRef('settings', { kind: 'settings-card' });
+    if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
     const existing = options.openMode === 'new' ? null : focusOpenSourceCard(sourceRef);
     if (existing) {
       if (options.tab) existing._settingsShowTab?.(options.tab);

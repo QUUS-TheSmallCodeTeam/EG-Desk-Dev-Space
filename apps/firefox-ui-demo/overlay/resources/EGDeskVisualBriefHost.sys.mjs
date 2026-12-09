@@ -434,10 +434,18 @@ export function createVisualBriefHost({
     clearRing();
   };
 
+  const onBriefSelectEvent = (ev) => {
+    if (disposed || !enabled) return;
+    const briefId = typeof ev?.detail?.briefId === 'string' ? ev.detail.briefId.trim() : '';
+    if (!briefId || briefId === activeBrief?.id) return;
+    void selectBrief(briefId);
+  };
+
   const unbindTourListeners = () => {
     if (!boundTourViewEl) return;
     try { boundTourViewEl.removeEventListener?.('egdesk-brief-tour-step', onBriefTourStep); } catch {}
     try { boundTourViewEl.removeEventListener?.('egdesk-brief-tour-end', onBriefTourEnd); } catch {}
+    try { boundTourViewEl.removeEventListener?.('egdesk-brief-select', onBriefSelectEvent); } catch {}
     boundTourViewEl = null;
   };
 
@@ -447,6 +455,7 @@ export function createVisualBriefHost({
     if (!node || typeof node.addEventListener !== 'function') return;
     node.addEventListener('egdesk-brief-tour-step', onBriefTourStep);
     node.addEventListener('egdesk-brief-tour-end', onBriefTourEnd);
+    node.addEventListener('egdesk-brief-select', onBriefSelectEvent);
     boundTourViewEl = node;
   };
 
