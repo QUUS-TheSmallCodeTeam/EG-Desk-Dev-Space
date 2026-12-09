@@ -44,6 +44,7 @@ export async function readJsonBody(req, { maxBytes = 65536 } = {}) {
 }
 
 export function sendJson(res, statusCode, data) {
+  if (!res || res.destroyed === true || res.writableEnded === true || res.headersSent === true) return false
   const body = JSON.stringify(data)
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -51,6 +52,17 @@ export function sendJson(res, statusCode, data) {
     'Cache-Control': 'no-store',
   })
   res.end(body)
+  return true
+}
+
+export async function guardBridgeRoute(res, fn, { onError } = {}) {
+  try {
+    return await fn()
+  } catch (error) {
+    try { onError?.(error) } catch {}
+    sendJson(res, 500, { code: 'BRIDGE_INTERNAL_ERROR', error: 'Bridge request could not be completed' })
+    return false
+  }
 }
 
 const queryInteger = (value, name, fallback, maximum) => {

@@ -99,7 +99,7 @@ export async function handlePortableHttp(req, url, { service, reviewService, sig
     else if (action === 'reviewInspect') send(200, await portable.inspectReview(sourceInput(body, false), { signal }))
     else send(201, await portable.importBundle(sourceInput(body, true)))
   } catch (error) {
-    const known = typeof error.code === 'string' && Number.isInteger(error.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599
+    const known = typeof error?.code === 'string' && Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599
     const extra = {}
     if (known) for (const key of EXTRA_FIELDS) {
       const value = error[key]

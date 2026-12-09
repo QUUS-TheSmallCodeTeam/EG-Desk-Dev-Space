@@ -164,7 +164,7 @@ export async function handleDeskHttp(req, url, { store, readJson = readJsonBody,
     }
     send(status, result)
   } catch (error) {
-    const known = typeof error.code === 'string' && Number.isInteger(error.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599
+    const known = typeof error?.code === 'string' && Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599
     send(known ? error.httpStatus : 500, {
       code: known ? error.code : 'DESK_ERROR',
       error: known ? publicText(error.message, 2000) : 'Desk request could not be completed',

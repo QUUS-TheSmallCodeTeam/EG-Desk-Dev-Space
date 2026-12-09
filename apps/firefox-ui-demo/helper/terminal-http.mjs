@@ -102,11 +102,11 @@ export function createTerminalHttpHandler({ registry, factory, port = 39218, url
       }
       sendJson(res, terminalResponseStatus(result), result)
     } catch (error) {
-      sendJson(res, error.httpStatus || 500, { ok: false,
-        code: error.code || 'TERMINAL_OPERATION_FAILED',
-        error: publicText(error.message || 'Terminal operation failed', 2000),
-        ...(error.transport ? { transport: error.transport, usePty: error.usePty, degraded: error.degraded } : {}),
-        ...(Object.hasOwn(error, 'nativeCreated') ? { nativeCreated: error.nativeCreated } : {}),
+      sendJson(res, error?.httpStatus || 500, { ok: false,
+        code: error?.code || 'TERMINAL_OPERATION_FAILED',
+        error: publicText(error?.message || 'Terminal operation failed', 2000),
+        ...(error?.transport ? { transport: error.transport, usePty: error.usePty, degraded: error.degraded } : {}),
+        ...(error && typeof error === 'object' && Object.hasOwn(error, 'nativeCreated') ? { nativeCreated: error.nativeCreated } : {}),
       })
     }
     return true

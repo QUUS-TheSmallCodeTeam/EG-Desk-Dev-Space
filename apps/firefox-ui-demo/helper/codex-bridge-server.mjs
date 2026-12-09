@@ -22,7 +22,7 @@ import { createCodexBrowserToolProvider } from './codex-browser-tool-provider.mj
 import { fixtureBrowserQaFromEnv } from './codex-browser-fixture-qa.mjs'
 import { classifyPublicToolError } from './codex-tool-errors.mjs'
 import { createScreenSnapshotHttp, createScreenSnapshotStore } from './egdesk-screen-snapshot.mjs'
-import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, guardBridgeRequest, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
+import { createAccountAccessTracker, createChatHttpHandler, createComputerControlHttpHandler, createRateLimitSync, createReconnectBackoff, guardBridgeRequest, guardBridgeRoute, readJsonBody, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { bridgeBuildState, expectedOverlayBuild, startBridgeBuild, startDeferredBridgeBuild, waitForBridgeBuild } from './egdesk-bridge-build.mjs'
 import { createInheritedMcpSync } from './codex-inherited-mcp.mjs'
 import { BoundedSseClient } from './codex-bridge-sse.mjs'
@@ -1605,6 +1605,13 @@ const bridgeServer = createServer(async (req, res) => {
 
   // File routes have their own bounded 18 MiB draft reader and local owner.
   // Dispatch before any generic body reader or Codex/account authentication.
+  await guardBridgeRoute(res, () => dispatchBridgeRoute(req, res, url), {
+    onError: error => console.error('[egdesk-codex-bridge] unhandled route error:', error?.code || error?.name || 'Error'),
+  })
+})
+
+async function dispatchBridgeRoute(req, res, url) {
+  const route = url.pathname
   if (await localFiles.handle(req, res, url)) return
 
   if (req.method === 'GET' && route === '/events') {
@@ -1642,8 +1649,12 @@ const bridgeServer = createServer(async (req, res) => {
     // The unauthenticated bridge probe identifies the bound profile, not its
     // graph metadata. Full migration health requires the profile token below.
     if (process.env.EGDESK_PERF_FAST_BRIDGE_BOOT === 'on') await waitForBridgeBuild(bridgeBuild) // EGDESK_PERF_FAST_BRIDGE_BOOT (default off)
-    const { profileId, ready, sqlite } = await ontologyHealth({ binding: ontologyBinding, store: ontologyStore, runtime: sqliteRuntime })
-    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology: { profileId, ready, sqlite } })
+    let ontology = { profileId: ontologyBinding?.profileId ?? null, ready: false, sqlite: sqliteRuntime }
+    try {
+      const { profileId, ready, sqlite } = await ontologyHealth({ binding: ontologyBinding, store: ontologyStore, runtime: sqliteRuntime })
+      ontology = { profileId, ready, sqlite }
+    } catch {}
+    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology })
     return
   }
 
@@ -1940,8 +1951,12 @@ const bridgeServer = createServer(async (req, res) => {
   // 'Check again' for the Claude row (e.g. after `claude auth login` in a
   // terminal): one static check, coalesced, then the public row.
   if (req.method === 'POST' && route === '/engines/claude/refresh') {
-    await claudeEngineStatus.refresh({ force: true })
-    sendJson(res, 200, { engine: publicEngines().find(row => row.id === 'claude') ?? null })
+    try {
+      await claudeEngineStatus.refresh({ force: true })
+      sendJson(res, 200, { engine: publicEngines().find(row => row.id === 'claude') ?? null })
+    } catch (error) {
+      sendJson(res, 500, { code: 'CLAUDE_REFRESH_FAILED', error: publicText(error instanceof Error ? error.message : 'Claude refresh failed', 300) })
+    }
     return
   }
 
@@ -2031,7 +2046,7 @@ const bridgeServer = createServer(async (req, res) => {
   // ── CU-01/02 host activity and control lease (local, works signed out) ──
   if (await handleHostControlHttp(req, res, url)) return
   sendJson(res, 404, { error: 'Not found' })
-})
+}
 
 bridgeServer.on('error', (error) => {
   if (error?.code === 'EADDRINUSE') {
