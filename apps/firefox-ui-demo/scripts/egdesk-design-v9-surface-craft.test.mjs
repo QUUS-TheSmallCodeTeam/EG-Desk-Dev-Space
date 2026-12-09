@@ -453,6 +453,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <button id="onto-restore-btn" type="button" class="egd-ontology-loop-restore-btn">이 옛 값으로 복원</button>
               <span id="onto-conflict-cand" class="egd-ontology-loop-badge egd-ontology-loop-conflict-candidate">충돌 후보 1/2</span>
               <span class="egd-ontology-human-entry-text">테스트 <mark id="onto-search-hit" class="egd-ontology-search-hit">오리온</mark> 검색</span>
+              <div id="onto-banner" class="egd-ontology-human-banner egd-ontology-human-banner-status"><span>반영했습니다.</span><button id="onto-banner-undo" type="button" class="egd-ontology-human-banner-undo" data-testid="ontology-human-banner-undo">방금 작업 되돌리기</button></div>
               <div id="onto-talk-actions" class="egd-ontology-loop-talk-actions"><button id="onto-edit-btn" type="button" class="egd-ontology-loop-talk-btn egd-ontology-loop-edit-btn">직접 고치기</button></div>
               <div class="egd-ontology-human-empty" data-empty-onboarding="true"><span class="egd-ontology-human-empty-msg">기억 없음</span><button id="onto-empty-cta" type="button" class="egd-ontology-human-empty-cta">+ 첫 기억 추가</button></div>
             </div>
@@ -545,7 +546,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
               <div class="egd-vbrief-seq-wrap">
                 <svg class="egd-vbrief-seq-svg" viewBox="0 0 240 120">
                   <g class="egd-vbrief-seq-actor" data-tone="primary" data-clickable="true"><rect id="vb-seq-actor-rect" class="egd-vbrief-seq-actor-rect" x="10" y="10" width="80" height="30"></rect></g>
-                  <g class="egd-vbrief-seq-msg" data-tone="primary"><rect id="vb-seq-msg-bg" class="egd-vbrief-seq-msg-bg" x="50" y="60" width="90" height="18"></rect></g>
+                  <g id="vb-seq-msg-ref" class="egd-vbrief-seq-msg" data-tone="primary" data-card-ref="card-1"><rect id="vb-seq-msg-bg" class="egd-vbrief-seq-msg-bg" x="50" y="60" width="90" height="18"></rect></g>
                 </svg>
               </div>
             </section>
@@ -695,6 +696,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
       ontoConflictCandNumDark: cs('#onto-conflict-cand').fontVariantNumeric,
       ontoSearchHitBgDark: cs('#onto-search-hit').backgroundColor,
+      ontoBannerDisplayDark: cs('#onto-banner').display,
+      vbSeqMsgCursorDark: cs('#vb-seq-msg-ref').cursor,
     };
   })()`);
 
@@ -853,6 +856,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       vbPresenterProgNumDark: cs('#vb-presenter-progress').fontVariantNumeric,
       ontoConflictCandNumDark: cs('#onto-conflict-cand').fontVariantNumeric,
       ontoSearchHitBgDark: cs('#onto-search-hit').backgroundColor,
+      ontoBannerDisplayDark: cs('#onto-banner').display,
+      vbSeqMsgCursorDark: cs('#vb-seq-msg-ref').cursor,
     };
   })()`);
 
@@ -1183,6 +1188,8 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
       ontoSearchHitColorHC: cs('#onto-search-hit').color,
       focusSwActiveBgHC: cs('#focus-sw-active').backgroundColor,
       focusSwActiveColorHC: cs('#focus-sw-active').color,
+      ontoBannerUndoBgHC: cs('#onto-banner-undo').backgroundColor,
+      ontoBannerUndoColorHC: cs('#onto-banner-undo').color,
       canvasActiveOutlineHC: cs('#canvas-active-card').outlineColor,
     };
   })()`);
@@ -1363,4 +1370,7 @@ test('4. Headless Gecko computed-style verification in Light and Dark schemes', 
   assert.notEqual(dark.ontoSearchHitBgDark, 'rgba(0, 0, 0, 0)', 'Ontology XSS-safe search highlight <mark> paints subtle primary tint');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoSearchHitColorHC), parseGeckoRgb(hcDark.ontoSearchHitBgHC)) >= 4.5, 'HC dark Ontology search highlight <mark> contrast >= 4.5');
   assert.ok(contrastRatio(parseGeckoRgb(hcDark.focusSwActiveColorHC), parseGeckoRgb(hcDark.focusSwActiveBgHC)) >= 4.5, 'HC dark Focus popover keyboard-active row contrast >= 4.5');
+  assert.equal(dark.ontoBannerDisplayDark, 'flex', 'Ontology inline banner aligns message and undo CTA in a clean flex row');
+  assert.equal(dark.vbSeqMsgCursorDark, 'pointer', 'Card-linked SVG sequence message uses pointer cursor');
+  assert.ok(contrastRatio(parseGeckoRgb(hcDark.ontoBannerUndoColorHC), parseGeckoRgb(hcDark.ontoBannerUndoBgHC)) >= 4.5, 'HC dark Ontology instant banner undo pill contrast >= 4.5');
 });
