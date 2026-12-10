@@ -427,4 +427,20 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
     contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine')),
     'high-contrast covers ontology visual graph SVG sublabels',
   );
+
+  // 14. Sim 9 micro-polish: smooth right-edge fade for horizontally scrollable Ontology topic tabs
+  const ontoTopicsRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topics'),
+  );
+  assert.ok(ontoTopicsRule, 'EVEMESSYCRAFT .egd-ontology-human-topics rule present');
+  const ontoTopicsDecl = declMap(ontoTopicsRule);
+  assert.equal(ontoTopicsDecl['padding-inline-end'], '22px');
+  assert.match(ontoTopicsDecl['mask-image'] || '', /^linear-gradient\(to right, currentColor calc\(100% - 22px\), transparent 100%\)$/);
+  assert.ok(
+    contrast.some((r) =>
+      r.selectors.includes(':root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topics')
+      && declMap(r)['mask-image'] === 'none',
+    ),
+    'high-contrast clears .egd-ontology-human-topics mask-image fade',
+  );
 });

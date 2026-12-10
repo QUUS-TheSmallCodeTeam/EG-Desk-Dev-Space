@@ -33262,6 +33262,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topics {
   padding-top: 4px;
   padding-bottom: 6px;
+  padding-inline-end: 22px;
+  mask-image: linear-gradient(to right, currentColor calc(100% - 22px), transparent 100%);
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topic {
@@ -34856,6 +34858,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
   :root.egd-design-virtual .egd-ontology-visual-graph .egd-ontology-graph-search-badge:is([data-has-matches="true"], .egd-ontology-graph-search-badge-match) {
     color: var(--egdv-onto-on-surface);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topics,
+  :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topics {
+    mask-image: none;
   }
   :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-minimized-tile .egd-minimized-tile-actions {
     pointer-events: auto;

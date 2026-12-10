@@ -1719,7 +1719,9 @@ export function createOntologyZone(deps) {
       }
 
       const labelX = Number.isFinite(node.labelDx) ? node.labelDx : 0;
-      const labelY = Number.isFinite(node.labelDy) ? node.labelDy : (node.radius + (node.kind === 'subject' ? 15 : 14));
+      const labelY = Number.isFinite(node.labelDy)
+        ? node.labelDy
+        : (node.radius + (node.kind === 'subject' ? 15 : (isLiveRes ? 16 : 14)));
       const labelAnchor = node.labelAnchor || 'middle';
       children.push(svgEl('text', {
         class: `egd-ontology-graph-node-label${isSelected ? ' egd-ontology-graph-node-label-selected' : ''}${isSearchMatch ? ' egd-ontology-graph-node-label-search' : ''}`,
@@ -1737,7 +1739,7 @@ export function createOntologyZone(deps) {
         children.push(svgEl('text', {
           class: `egd-ontology-graph-node-sublabel ${isMachine ? 'egd-ontology-graph-node-sublabel-machine' : 'egd-ontology-graph-node-sublabel-quota'}`,
           x: String(labelX),
-          y: String(labelY + 12),
+          y: String(labelY + 15),
           'text-anchor': labelAnchor,
           fill: isMachine
             ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'

@@ -1645,8 +1645,8 @@ test('Responsive polish: 680px-820px Ontology header wraps into 2 tidy rows (>=8
     let lowestNodeName = '';
     for (const n of gvm.nodes) {
       const fontSize = n.kind === 'subject' ? 12.5 : (n.isLiveResource ? 11 : 10);
-      const ly = Number.isFinite(n.labelDy) ? n.labelDy : (n.radius + (n.kind === 'subject' ? 15 : 14));
-      const labelBottomPad = (n.isLiveResource && n.subLabel) ? 22 : Math.ceil(fontSize * 0.72);
+      const ly = Number.isFinite(n.labelDy) ? n.labelDy : (n.radius + (n.kind === 'subject' ? 15 : (n.isLiveResource ? 16 : 14)));
+      const labelBottomPad = (n.isLiveResource && n.subLabel) ? 26 : Math.ceil(fontSize * 0.72);
       const nodeLabelBottom = Math.max(n.y + n.radius + 8, n.y + ly + labelBottomPad);
       if (nodeLabelBottom > lowestLabelBottom) {
         lowestLabelBottom = nodeLabelBottom;
@@ -2026,7 +2026,12 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
     badge.textContent = '검색 일치 1';
     meta.append(badge);
     wrap.append(svg, meta);
-    card.append(wrap);
+    const humanRoot = document.createElement('div');
+    humanRoot.className = 'egd-ontology-human';
+    const topicsBar = document.createElement('div');
+    topicsBar.className = 'egd-ontology-human-topics';
+    humanRoot.append(topicsBar, wrap);
+    card.append(humanRoot);
 
     const bCard = document.createElement('div');
     bCard.className = 'egd-canvas-card egd-browser-card';
@@ -2057,6 +2062,7 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
       const csBadge = getComputedStyle(badge);
       const csBody = getComputedStyle(bBody);
       const csAfter = getComputedStyle(bBody, '::after');
+      const csTopics = getComputedStyle(topicsBar);
       out[theme] = {
         wrapBg: csWrap.backgroundColor,
         metaBg: csMeta.backgroundColor,
@@ -2067,6 +2073,8 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
         quotaDotFill: csDotQ.fill,
         searchHaloStroke: csHaloS.stroke,
         searchBadgeColor: csBadge.color,
+        topicsPadEnd: csTopics.paddingInlineEnd,
+        topicsMaskImage: csTopics.maskImage,
         browserBodyBg: csBody.backgroundColor,
         browserAfterContent: csAfter.content,
         browserAfterBg: csAfter.backgroundColor,
@@ -2117,6 +2125,8 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
     );
     assert.ok(contrastRatio(machineDot, wrapBg) >= 3.0, `${theme} Gecko machine dot >= 3.0 UI contrast`);
     assert.ok(contrastRatio(quotaDot, wrapBg) >= 3.0, `${theme} Gecko quota dot >= 3.0 UI contrast`);
+    assert.equal(r.topicsPadEnd, '22px', `${theme} Gecko ontology topics padding-inline-end`);
+    assert.match(String(r.topicsMaskImage || ''), /^linear-gradient\(to right,/, `${theme} Gecko ontology topics right-edge fade mask-image`);
   }
 
   // Dark Browser card 1px bottom seam guard active in Dark Mode and absent in Light Mode
@@ -2126,4 +2136,113 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
   assert.equal(results.dark.browserAfterBottom, '0px');
   assert.equal(results.dark.browserAfterPointerEvents, 'none');
   assert.ok(parseFloat(results.dark.browserAfterHeight) >= 3.0, `Dark seam guard scales at 55% zoom (got ${results.dark.browserAfterHeight})`);
+});
+
+test('Sim 9 micro-polish: live resource SVG labels keep subLabelY - labelY >= 14 and clear 680x450 / 680x420 viewBox bottom cleanly', async (t) => {
+  const baseGraph = makeRichGraph();
+  const nowMs = Date.parse('2026-12-10T18:00:00Z');
+  const liveResourceNodes = buildOntologyResourceNodes({
+    nowMs,
+    telemetry: { cpuPct: 17, memUsedRatio: 0.74, diskFreeGb: 180, batteryPct: 89 },
+    quotas: [
+      { engineId: 'codex-day', label: 'Codex 일간', usedRatio: 0.2, perishable: true, resetsAtMs: nowMs + 5 * 3600000 },
+      { engineId: 'claude', label: 'Claude 주간', usedRatio: 0.3, perishable: true, resetsAtMs: nowMs + 14 * 3600000 },
+      { engineId: 'codex', label: 'Codex 주간 한도', usedRatio: 0.4, perishable: true, resetsAtMs: nowMs + 108 * 3600000 },
+    ],
+  });
+  const projectedRes = projectResourceNodesIntoOntologyGraph(baseGraph, liveResourceNodes);
+
+  // 1. Rendered SVG <text> baselines: every live resource node guarantees subLabelY - labelY >= 14
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 920, height: 620 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) {
+      return okJson({ version: 1, profileId: PROFILE, token: TOKEN });
+    }
+    if (s.includes('includeResources=1')) return okJson(projectedRes);
+    return okJson(baseGraph);
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-sim9-micro' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled(10);
+
+  const liveDomNodes = cardBody
+    .querySelectorAll('[data-testid="ontology-graph-node"]')
+    .filter((n) => n.dataset.liveResource === 'true');
+  assert.ok(liveDomNodes.length >= 4, `expected machine + 3 quota nodes, got ${liveDomNodes.length}`);
+  for (const gNode of liveDomNodes) {
+    const dot = gNode.querySelector('.egd-ontology-graph-node-dot');
+    const label = gNode.querySelector('.egd-ontology-graph-node-label');
+    const subLabel = gNode.querySelector('.egd-ontology-graph-node-sublabel');
+    assert.ok(dot && label && subLabel, `node ${gNode.dataset.nodeId} renders dot, label, and sublabel`);
+    const r = Number(dot.getAttribute('r'));
+    const labelY = Number(label.getAttribute('y'));
+    const subLabelY = Number(subLabel.getAttribute('y'));
+    assert.ok(
+      labelY >= r + 15,
+      `${gNode.dataset.nodeId}: primary label baseline (${labelY}) clears circle+halo (r=${r})`,
+    );
+    assert.ok(
+      subLabelY - labelY >= 14,
+      `${gNode.dataset.nodeId}: subLabelY (${subLabelY}) - labelY (${labelY}) >= 14 for non-touching Hangul spacing`,
+    );
+  }
+
+  // 2. Bottom-most live resource node clears SVG viewBox bottom cleanly at 680x450 and 680x420
+  for (const dims of [
+    { name: '680x450', width: 648, height: 354 },
+    { name: '680x420', width: 648, height: 324 },
+  ]) {
+    const gvm = MapV2.buildOntologyVisualGraphModel(baseGraph, {
+      resourceGraph: projectedRes,
+      focusedSubjectId: 'company-server',
+      selectedNodeId: 'company-server',
+      width: dims.width,
+      height: dims.height,
+    });
+    const vbBottom = gvm.viewBox.y + gvm.viewBox.height;
+    for (const n of gvm.nodes) {
+      if (!n.isLiveResource || !n.subLabel) continue;
+      const subLabelDescenderY = n.y + n.radius + 16 + 15 + 4;
+      assert.ok(
+        vbBottom - subLabelDescenderY >= 50,
+        `${dims.name}: live resource ${n.label} sublabel bottom (${subLabelDescenderY.toFixed(1)}) clears viewBox bottom (${vbBottom.toFixed(1)})`,
+      );
+    }
+  }
 });

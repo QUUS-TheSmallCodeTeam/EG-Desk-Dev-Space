@@ -7351,7 +7351,7 @@ export function buildOntologyVisualGraphModel(graph, {
           // Vertical sublabel clearance below live resource nodes (e.g. 로컬 컴퓨터 CPU/RAM line)
           if (a.isLiveResource && Math.abs(b.x - a.x) < 116) {
             const vGap = b.y - a.y;
-            const minVGap = a.radius + b.radius + 46;
+            const minVGap = a.radius + b.radius + 50;
             if (vGap >= -4 && vGap < minVGap) {
               const vPush = (minVGap - vGap) + 0.5;
               a.y -= vPush * wa;
@@ -7360,7 +7360,7 @@ export function buildOntologyVisualGraphModel(graph, {
             }
           } else if (b.isLiveResource && Math.abs(a.x - b.x) < 116) {
             const vGap = a.y - b.y;
-            const minVGap = a.radius + b.radius + 46;
+            const minVGap = a.radius + b.radius + 50;
             if (vGap >= -4 && vGap < minVGap) {
               const vPush = (minVGap - vGap) + 0.5;
               b.y -= vPush * wb;
@@ -7408,7 +7408,9 @@ export function buildOntologyVisualGraphModel(graph, {
     const subW = (n.isLiveResource && n.subLabel) ? estimateLabelPx(n.subLabel, 9.5) : 0;
     const textW = Math.max(labelW, subW);
     const lx = Number.isFinite(n.labelDx) ? n.labelDx : 0;
-    const ly = Number.isFinite(n.labelDy) ? n.labelDy : (n.radius + (n.kind === 'subject' ? 15 : 14));
+    const ly = Number.isFinite(n.labelDy)
+      ? n.labelDy
+      : (n.radius + (n.kind === 'subject' ? 15 : (n.isLiveResource ? 16 : 14)));
     const anchor = n.labelAnchor || 'middle';
     const nMinX = anchor === 'start'
       ? n.x - hr
@@ -7417,7 +7419,7 @@ export function buildOntologyVisualGraphModel(graph, {
       ? n.x + Math.max(hr, lx + textW)
       : (anchor === 'end' ? n.x + hr : n.x + Math.max(hr, textW * 0.5));
     const labelBottomPad = (n.isLiveResource && n.subLabel)
-      ? 22
+      ? 26
       : Math.ceil(fontSize * 0.72);
     const nMinY = Math.min(n.y - hr, n.y + ly - fontSize);
     const nMaxY = Math.max(n.y + hr, n.y + ly + labelBottomPad);
