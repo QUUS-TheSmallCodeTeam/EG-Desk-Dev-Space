@@ -33169,6 +33169,526 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-WAVE34CRAFT-END */
 
+/* EGD-DESIGN-V9-EVEMESSYCRAFT-BEGIN */
+/* Wave 2 messy-desk visual audit fixes and Wave 1/2 component craft:
+   item 1 hides the collapsed side-dock edge tab during Focus Mode;
+   item 2 and item 3 remove duplicated inner headers in stacked Side-Dock panes and tighten chat composer spacing;
+   item 5 rounds Ontology Human Map topic tabs, adds bottom scroll clearance, prevents horizontal overflow, and lifts merge CTA contrast;
+   item 6 separates Settings tabs from scrolled content and improves disabled button legibility;
+   item 7 widens the Resource popover, tints high-pressure rows, and gives the brief CTA tonal contrast;
+   item 8 and item 9 remove Focus Mode edge lines, crisp up the Focus bar hairline, and style clickable stack overflow pills;
+   new Wave 1/2 styles cover Spatial Brief tour HUD, active/dimmed tour nodes, frame grab cursor, and Ontology resource timeline / cleanup pill. */
+
+/* ---- 1. Hide collapsed side-dock tab during Focus Mode ---- */
+:root.egd-design-virtual:is(.egd-card-focus-active, .egd-card-focus-stage) #egd-side-dock-collapsed-tab {
+  display: none;
+}
+
+/* ---- 2. Side-Dock Stack mode deduplicated headers and compact chat composer ---- */
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card > .egd-chat-card-head,
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card :is(.egd-codex-thread-active-head, .egd-codex-conversation-hud-head) {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card .egd-codex-messages {
+  padding: 8px 12px 12px;
+  gap: 8px;
+  scroll-padding-bottom: 12px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card .egd-codex-input-row {
+  padding: 4px 6px;
+  gap: 6px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card .egd-codex-input {
+  min-height: 28px;
+  padding: 4px 2px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card .egd-codex-compose-actions {
+  min-height: 26px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-file-card > :is(.egd-card-header, .egd-file-card-header) {
+  min-height: 24px;
+  padding: 2px 10px;
+  border-bottom: 1px solid var(--egdv-edge-soft);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-file-card > :is(.egd-card-header, .egd-file-card-header) > .egd-desk-window-titlebar {
+  min-height: 22px;
+  padding: 0;
+  gap: 6px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-file-card > :is(.egd-card-header, .egd-file-card-header) :is(.egd-window-kind-icon, .egd-file-card-title, .egd-desk-window-board-menu[data-owned="none"]) {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-file-card > :is(.egd-card-header, .egd-file-card-header) .egd-file-card-state {
+  margin-left: 0;
+}
+
+/* ---- 3. Ontology Human Map topic rounding, overflow guard, bottom clearance, and merge CTA contrast ---- */
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human,
+:root.egd-design-virtual .egd-ontology-human {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-bar,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-bar {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topics,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topics {
+  padding-top: 4px;
+  padding-bottom: 6px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topic {
+  border-radius: var(--egdv-radius-control);
+  padding: 6px 10px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic:hover,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topic:hover {
+  background: var(--egdv-onto-well);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]),
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]) {
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-onto-well);
+  color: var(--egdv-onto-on-surface);
+  font-weight: 700;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic:focus-visible,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topic:focus-visible {
+  border-radius: var(--egdv-radius-control);
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-main,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-main {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  padding-bottom: 40px;
+  scroll-padding-bottom: 32px;
+  scrollbar-width: thin;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-columns, .egd-ontology-human-timeline),
+:root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-human-columns, .egd-ontology-human-timeline) {
+  min-width: 0;
+  max-width: 100%;
+  padding-bottom: 24px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-slice,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-slice {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+  padding-bottom: 18px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-merge-hint,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-merge-hint {
+  border-color: color-mix(in srgb, var(--egdv-onto-primary) 28%, var(--egdv-onto-outline));
+  background: color-mix(in srgb, var(--egdv-onto-primary) 10%, var(--egdv-onto-surface-elevated));
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-merge-btn,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-merge-btn {
+  border-color: color-mix(in srgb, var(--egdv-onto-primary) 42%, var(--egdv-onto-outline));
+  background: var(--egdv-onto-primary-container);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-merge-btn:hover,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-merge-btn:hover {
+  border-color: var(--egdv-onto-primary);
+  background: color-mix(in srgb, var(--egdv-onto-primary) 22%, var(--egdv-onto-surface-elevated));
+  color: var(--egdv-onto-on-surface);
+}
+
+/* ---- 4. Settings tab divider, scroll clearance, and disabled button legibility ---- */
+:root.egd-design-virtual .egd-settings-tabs {
+  position: relative;
+  z-index: 1;
+  background: var(--egd-surface-elevated);
+  border-bottom: 1px solid var(--egd-outline-variant);
+}
+:root.egd-design-virtual .egd-settings-content {
+  padding-top: 18px;
+  scroll-padding-top: 16px;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger)[disabled]:not(:focus-visible) {
+  border-color: var(--egd-outline);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  cursor: default;
+}
+
+/* ---- 5. Resource Popover hierarchy, brief CTA contrast, and high-pressure tint ---- */
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) {
+  width: auto;
+  min-width: 276px;
+  max-width: min(300px, calc(100vw - 20px));
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-text {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-quota {
+  margin: 0;
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  color: var(--egd-primary-strong);
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn):hover {
+  border-color: var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 22%, var(--egd-surface-elevated));
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn)[disabled]:not(:focus-visible) {
+  opacity: var(--egd-opacity-disabled);
+  cursor: default;
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-detail-row[data-pressure="high"] dd,
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(dd, span, strong)[data-pressure="high"] {
+  color: var(--egd-danger-ink);
+  font-weight: 700;
+}
+
+/* ---- 6. Focus Mode borderless viewport, Focus bar hairline, and clickable stack overflow pill ---- */
+:root.egd-design-virtual:is(.egd-card-focus-active, .egd-card-focus-stage) .egd-canvas-card.egd-card-fullscreen,
+:root.egd-design-virtual:is(.egd-card-focus-active, .egd-card-focus-stage) .egd-browser-card.egd-card-fullscreen:is(.egd-entity-active, .egd-entity-selected) {
+  border-width: 0;
+  box-shadow: none;
+}
+:root.egd-design-virtual:is(.egd-card-focus-active, .egd-card-focus-stage) .egd-browser-card.egd-card-fullscreen:is(.egd-entity-active, .egd-entity-selected)::after {
+  display: none;
+}
+:root.egd-design-virtual .egd-focus-bar {
+  border: 1px solid var(--egd-outline-variant);
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-chrome);
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]) {
+  flex: 0 1 auto;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  cursor: pointer;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]):hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline-variant));
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+/* ---- 7. Spatial Brief v2 Tour HUD, node spotlight/dim, frame grab, and Ontology timeline / cleanup pill ---- */
+:root.egd-design-virtual .egd-brief-spatial-frame :is(.egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head) {
+  cursor: grab;
+  user-select: none;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame[data-dragging="true"] :is(.egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head) {
+  cursor: grabbing;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn:hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline-variant));
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn[aria-pressed="true"] {
+  border-color: var(--egd-primary);
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-frame[data-tour-active="true"] {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egdv-edge-soft));
+}
+:root.egd-design-virtual .egd-brief-spatial-node[data-tour-active="true"] {
+  border-color: var(--egd-primary);
+  box-shadow: 0 0 0 2px var(--egdv-glow), var(--egdv-sheen), var(--egdv-shadow-lift);
+  z-index: 6;
+}
+:root.egd-design-virtual .egd-brief-spatial-node[data-tour-dim="true"] {
+  opacity: var(--egd-opacity-disabled);
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  min-height: 36px;
+  padding: 4px 8px 4px 14px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-chrome);
+  pointer-events: auto;
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud .egd-brief-spatial-tour-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--egd-font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud .egd-brief-spatial-tour-controls {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud :is(.egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud .egd-brief-spatial-tour-stop-btn {
+  background: var(--egd-primary-container);
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud :is(.egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn):hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline-variant));
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud :is(.egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn)[disabled]:not(:focus-visible) {
+  opacity: var(--egd-opacity-disabled);
+  cursor: default;
+}
+:root.egd-design-virtual :is(.egd-brief-spatial-tour-btn, .egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  max-width: 100%;
+  padding-bottom: 24px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-band,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-band {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--egdv-onto-outline-variant);
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-onto-surface-elevated);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-title,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-title {
+  margin: 0;
+  font-family: var(--egd-font);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--egdv-onto-primary-strong);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-list,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-item,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--egdv-radius-control);
+  background: var(--egdv-onto-well);
+  color: var(--egdv-onto-on-surface);
+  font-family: var(--egd-font);
+  font-size: 12px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-empty,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-empty {
+  margin: 0;
+  padding: 4px 2px;
+  font-family: var(--egd-font);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--egdv-onto-on-surface-variant);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-actions,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-brief-btn,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-brief-btn,
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-cleanup-pill,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-cleanup-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--egdv-onto-primary) 36%, var(--egdv-onto-outline-variant));
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-onto-primary-container);
+  color: var(--egdv-onto-on-surface);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill):hover,
+:root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill):hover {
+  border-color: var(--egdv-onto-primary);
+  background: color-mix(in srgb, var(--egdv-onto-primary) 22%, var(--egdv-onto-surface-elevated));
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill):focus-visible,
+:root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill)[disabled]:not(:focus-visible),
+:root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill)[disabled]:not(:focus-visible) {
+  opacity: var(--egd-opacity-disabled);
+  cursor: default;
+}
+
+/* ---- 8. Motion and High-Contrast / Forced-Colors Parity ---- */
+@media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-side-dock-stack-summary[data-overflow-action="switch-tabs"], .egd-side-dock-stack-summary[role="button"], .egd-brief-spatial-tour-btn, .egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn, .egd-resource-brief-btn, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill) {
+    transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease);
+  }
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-brief-spatial-node {
+    transition: opacity var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+  }
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual .egd-focus-bar,
+  :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]),
+  :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn),
+  :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn,
+  :root.egd-design-virtual .egd-brief-spatial-tour-hud,
+  :root.egd-design-virtual .egd-brief-spatial-tour-hud :is(.egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn),
+  :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger)[disabled]:not(:focus-visible) {
+    border: 1px solid var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-settings-tabs {
+    border-bottom: 1px solid var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn[aria-pressed="true"] {
+    border: 1px solid var(--egd-primary);
+    background: var(--egd-primary);
+    color: var(--egd-on-primary);
+  }
+  :root.egd-design-virtual .egd-brief-spatial-node[data-tour-active="true"] {
+    border: 2px solid var(--egd-primary);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-detail-row[data-pressure="high"] dd,
+  :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(dd, span, strong)[data-pressure="high"] {
+    color: var(--egd-danger-ink);
+  }
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-merge-hint, .egd-ontology-human-merge-btn, .egd-ontology-resource-timeline-band, .egd-ontology-resource-timeline-item, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill),
+  :root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-human-merge-hint, .egd-ontology-human-merge-btn, .egd-ontology-resource-timeline-band, .egd-ontology-resource-timeline-item, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill) {
+    border: 1px solid var(--egdv-onto-outline);
+    background: var(--egdv-onto-surface-elevated);
+    color: var(--egdv-onto-on-surface);
+    box-shadow: none;
+  }
+}
+/* EGD-DESIGN-V9-EVEMESSYCRAFT-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This

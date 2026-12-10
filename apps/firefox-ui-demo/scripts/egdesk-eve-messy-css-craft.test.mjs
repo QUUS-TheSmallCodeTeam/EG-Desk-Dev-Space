@@ -1,0 +1,138 @@
+// Wave 2 messy-desk CSS craft & Wave 1/2 component styling invariants:
+// Verifies EGD-DESIGN-V9-EVEMESSYCRAFT inside EGD-DESIGN-VIRTUAL:
+// (1) Strict CSS contract (zero !important, zero raw hex/rgb/rgba, zero raw numeric opacity,
+//     zero #NNN in comments, zero backdrop-filter, zero em-dash, canonical focus & disabled rules);
+// (2) All 7 visual-audit fixes and Wave 1/2 component selectors present;
+// (3) WCAG AA >= 4.5:1 contrast in both light and dark schemes for key CTAs and high-pressure tint;
+// (4) High-contrast and reduced-motion parity blocks present.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  compositeOver,
+  contrastRatio,
+  readCssRules,
+  readRootProperties,
+  resolveColor,
+} from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+
+const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const cssPath = path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css');
+const css = readFileSync(cssPath, 'utf8').replace(/\r\n/g, '\n');
+
+const LOOK_BEGIN = '/* ==== EGD-DESIGN-VIRTUAL-BEGIN ====';
+const LOOK_END = '/* ==== EGD-DESIGN-VIRTUAL-END ==== */';
+const REVEAL_BEGIN = '/* EGD-DESIGN-V9-REVEAL-BEGIN */';
+const BEGIN = '/* EGD-DESIGN-V9-EVEMESSYCRAFT-BEGIN */';
+const END = '/* EGD-DESIGN-V9-EVEMESSYCRAFT-END */';
+
+const start = css.indexOf(BEGIN);
+const end = css.indexOf(END);
+const block = start >= 0 && end > start ? css.slice(start, end + END.length) : '';
+const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '');
+const bare = stripComments(block);
+
+test('EVEMESSYCRAFT block sits inside EGD-DESIGN-VIRTUAL right before REVEAL and obeys strict CSS hygiene', () => {
+  assert.ok(start > css.indexOf(LOOK_BEGIN), 'block starts inside EGD-DESIGN-VIRTUAL');
+  assert.ok(end > start && end < css.indexOf(REVEAL_BEGIN), 'block ends before V9-REVEAL');
+  assert.ok(css.indexOf(REVEAL_BEGIN) < css.indexOf(LOOK_END), 'REVEAL stays before EGD-DESIGN-VIRTUAL-END');
+
+  assert.doesNotMatch(bare, /!important/, 'zero !important');
+  assert.doesNotMatch(bare, /backdrop-filter/, 'zero backdrop-filter');
+  assert.doesNotMatch(bare, /#[0-9a-fA-F]{3,8}\b/, 'zero raw hex colors');
+  assert.doesNotMatch(bare, /\brgba?\s*\(/i, 'zero raw rgb/rgba colors');
+  assert.doesNotMatch(bare, /\bhsla?\s*\(|\boklch\s*\(/i, 'zero raw hsl/oklch colors');
+  assert.doesNotMatch(bare, /\bopacity\s*:\s*\d|\bopacity\s*:\s*\./, 'zero raw numeric opacity literals');
+  assert.doesNotMatch(block, /\u2014/, 'zero em-dash characters');
+
+  const comments = [...block.matchAll(/\/\*[\s\S]*?\*\//g)].map((m) => m[0]).join('\n');
+  assert.doesNotMatch(comments, /#[0-9]+\b/, 'zero #NNN references in CSS comments');
+
+  const rules = readCssRules(block);
+  assert.ok(rules.length >= 40, `expected rich craft rule coverage, got ${rules.length}`);
+  for (const rule of rules) {
+    for (const sel of rule.selectors) {
+      assert.ok(sel.startsWith(':root.egd-design-virtual'), `unscoped selector: ${sel}`);
+    }
+    for (const [prop, val] of rule.declarations) {
+      if (prop === 'outline-offset') {
+        assert.equal(val, 'var(--egd-focus-outline-offset)', `canonical outline-offset on ${rule.selectors.join(', ')}`);
+      }
+      if (prop === 'opacity') {
+        assert.match(val, /^var\(--egd-opacity-/, `token opacity only on ${rule.selectors.join(', ')}: ${val}`);
+      }
+    }
+  }
+});
+
+test('EVEMESSYCRAFT fixes all 5-screen messy-desk visual defects and styles Wave 1/2 components', () => {
+  // 1. P0 item 1: hide collapsed side-dock edge tab in Focus Mode
+  assert.match(bare, /:root\.egd-design-virtual:is\(\.egd-card-focus-active,\s*\.egd-card-focus-stage\)\s+#egd-side-dock-collapsed-tab\s*\{\s*display:\s*none;\s*\}/);
+
+  // 2. P0 item 2 & P1 item 3: Side-Dock Stack deduplicated headers + compact chat composer
+  assert.ok(bare.includes('.egd-side-dock-stage[data-layout="stack"]'));
+  assert.ok(bare.includes('.egd-codex-thread-active-head'));
+  assert.ok(bare.includes('.egd-file-card-header'));
+  assert.ok(bare.includes('.egd-codex-input-row'));
+
+  // 3. P1 item 5: Ontology Human Map rounded topics, overflow guard, bottom clearance, merge contrast
+  assert.ok(bare.includes('.egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"])'));
+  assert.ok(bare.includes('.egd-ontology-human-columns'));
+  assert.ok(bare.includes('overflow-x: hidden;'));
+  assert.ok(bare.includes('.egd-ontology-human-merge-hint'));
+  assert.ok(bare.includes('.egd-ontology-human-merge-btn'));
+
+  // 4. P1 item 6: Settings tab bottom border, content top clearance, disabled button legibility
+  assert.ok(bare.includes('.egd-settings-tabs'));
+  assert.ok(bare.includes('border-bottom: 1px solid var(--egd-outline-variant);'));
+  assert.ok(bare.includes('.egd-settings-content'));
+  assert.ok(bare.includes('[disabled]:not(:focus-visible)'));
+
+  // 5. P1 item 7: Resource popover width, brief CTA pill, and high-pressure tint
+  assert.ok(bare.includes('#egd-resource-detail'));
+  assert.ok(bare.includes('min-width: 276px;'));
+  assert.ok(bare.includes('.egd-resource-brief-btn'));
+  assert.ok(bare.includes('.egd-resource-utilization-brief-btn'));
+  assert.ok(bare.includes('[data-pressure="high"]'));
+
+  // 6. P2 item 8 & item 9: Focus Mode borderless fullscreen + focus bar hairline + stack overflow pill
+  assert.ok(bare.includes('.egd-card-fullscreen'));
+  assert.ok(bare.includes('border-width: 0;'));
+  assert.ok(bare.includes('.egd-focus-bar'));
+  assert.ok(bare.includes('[data-overflow-action="switch-tabs"]'));
+  assert.ok(bare.includes('.egd-side-dock-stack-summary'));
+
+  // 7. Wave 1/2 components: Spatial Brief tour HUD + node states + frame header grab + Ontology timeline & cleanup pill
+  assert.ok(bare.includes('.egd-brief-spatial-frame-header'));
+  assert.ok(bare.includes('cursor: grab;'));
+  assert.ok(bare.includes('.egd-brief-spatial-tour-hud'));
+  assert.ok(bare.includes('.egd-brief-spatial-node[data-tour-active="true"]'));
+  assert.ok(bare.includes('.egd-brief-spatial-node[data-tour-dim="true"]'));
+  assert.ok(bare.includes('.egd-ontology-resource-timeline'));
+  assert.ok(bare.includes('.egd-ontology-cleanup-pill'));
+
+  // 8. Reduced-motion & high-contrast parity
+  assert.ok(bare.includes('@media (prefers-reduced-motion: no-preference)'));
+  assert.ok(bare.includes('@media (prefers-contrast: more), (forced-colors: active)'));
+});
+
+test('EVEMESSYCRAFT CTA and high-pressure token pairs pass WCAG AA >= 4.5:1 in light and dark schemes', () => {
+  for (const scheme of ['light', 'dark']) {
+    const props = readRootProperties(css, { scheme });
+    const elevated = resolveColor('var(--egd-surface-elevated)', props);
+    const primaryContainer = compositeOver(resolveColor('var(--egd-primary-container)', props), elevated);
+    const onSurface = resolveColor('var(--egd-on-surface)', props);
+    const dangerInk = compositeOver(resolveColor('var(--egd-danger-ink)', props), elevated);
+
+    assert.ok(
+      contrastRatio(onSurface, primaryContainer) >= 4.5,
+      `${scheme}: --egd-on-surface on --egd-primary-container >= 4.5`
+    );
+    assert.ok(
+      contrastRatio(dangerInk, elevated) >= 4.5,
+      `${scheme}: --egd-danger-ink on --egd-surface-elevated >= 4.5`
+    );
+  }
+});
