@@ -209,7 +209,8 @@ test('DragSnap: right and left edges trigger Side-Dock snap matching sideDockSid
   assert.ok(rightSnap);
   assert.equal(rightSnap.zone, 'side-dock');
   assert.equal(rightSnap.side, 'right');
-  assert.equal(rightSnap.label, '놓으면 사이드 공간에 고정');
+  assert.equal(rightSnap.label, '놓으면 오른쪽 사이드 공간에 고정');
+  assert.equal(rightSnap.cancelHint, 'Option 또는 ESC로 취소');
   assert.deepEqual(rightSnap.previewRect, { left: 1010, top: 10, width: 420, height: 880 });
 
   // Opposite (left) edge must NOT trigger side-dock when sideDockSide === 'right'.
@@ -234,6 +235,8 @@ test('DragSnap: right and left edges trigger Side-Dock snap matching sideDockSid
   assert.ok(leftSnap);
   assert.equal(leftSnap.zone, 'side-dock');
   assert.equal(leftSnap.side, 'left');
+  assert.equal(leftSnap.label, '놓으면 왼쪽 사이드 공간에 고정');
+  assert.equal(leftSnap.cancelHint, 'Option 또는 ESC로 취소');
   assert.deepEqual(leftSnap.previewRect, { left: 10, top: 10, width: 380, height: 880 });
 });
 
@@ -344,10 +347,13 @@ test('DragSnap: createDragSnapPreview manages #egd-drag-snap-preview DOM and pre
 
   const rectEl = root.querySelector('.egd-drag-snap-preview-rect');
   const pillEl = root.querySelector('.egd-drag-snap-preview-pill');
+  const pillLabelEl = pillEl.querySelector('.egd-drag-snap-preview-label');
+  const pillHintEl = pillEl.querySelector('.egd-drag-snap-preview-hint');
   assert.equal(rectEl.style.left, '1010px');
   assert.equal(rectEl.style.width, '420px');
   assert.equal(rectEl.style.transition, 'none');
-  assert.equal(pillEl.textContent, '놓으면 사이드 공간에 고정');
+  assert.equal(pillLabelEl.textContent, '놓으면 오른쪽 사이드 공간에 고정');
+  assert.equal(pillHintEl.textContent, 'Option 또는 ESC로 취소');
 
   preview.hide();
   assert.equal(preview.isVisible(), false);

@@ -425,10 +425,11 @@ test('1. Drag-to-Snap (focus & side-dock, Alt/Esc cancel) + StarCraft Edge Panni
   // Drag toward top edge -> Focus preview -> release enters Focus Mode & restores pre-drag coordinates
   win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: header, clientX: 500, clientY: 200 });
   assert.deepEqual(calls.userInputs, ['drag']);
-  assert.equal(state.edgePan.isRunning(), true);
+  assert.equal(state.edgePan.isRunning(), false, 'edgePan must NOT start on pointerdown at 0px movement');
   card.style.left = '480px';
   card.style.top = '10px';
   win.dispatchEvent({ type: 'pointermove', clientX: 500, clientY: 12, altKey: false });
+  assert.equal(state.edgePan.isRunning(), true, 'edgePan starts only after >= 4px drag movement');
   assert.equal(state.dragSnap.isActive(), true);
   assert.equal(state.dragSnap.getCurrent().zone, 'focus');
   assert.equal(doc.getElementById('egd-drag-snap-preview').getAttribute('data-zone'), 'focus');

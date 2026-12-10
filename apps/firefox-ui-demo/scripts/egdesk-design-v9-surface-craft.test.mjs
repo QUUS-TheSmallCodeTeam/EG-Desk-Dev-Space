@@ -1742,8 +1742,12 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
       const rect = (id) => document.getElementById(id).getBoundingClientRect();
       const minCard = document.getElementById('min-card');
       const minRestDisplay = cs('min-actions').display;
+      const minRestPointerEvents = cs('min-actions').pointerEvents;
+      const minRestClipPath = cs('min-actions').clipPath;
       minCard.classList.add('egd-entity-active');
       const minActiveDisplay = cs('min-actions').display;
+      const minActivePointerEvents = cs('min-actions').pointerEvents;
+      const minActiveClipPath = cs('min-actions').clipPath;
       minCard.classList.remove('egd-entity-active');
 
       const pill = document.getElementById('egd-agent-follow-pill');
@@ -1780,7 +1784,11 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
         minTitleColor: cs('min-title').color,
         minTileBg: cs('min-tile').backgroundColor,
         minRestDisplay,
+        minRestPointerEvents,
+        minRestClipPath,
         minActiveDisplay,
+        minActivePointerEvents,
+        minActiveClipPath,
 
         zoomControlsDisplay: cs('zoom-controls').display,
         zoomControlsTop: cs('zoom-controls').top,
@@ -1989,8 +1997,14 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
   }
 
   // Normal vs High-Contrast specific checks
-  assert.equal(light.minRestDisplay, 'none', 'Minimized tile hover actions stay quiet at rest in normal mode');
+  assert.equal(light.minRestDisplay, 'flex', 'Minimized tile actions stay in Tab order at rest in normal mode');
+  assert.equal(light.minRestPointerEvents, 'none', 'Minimized tile hover actions ignore pointer at rest in normal mode');
+  assert.equal(light.minRestClipPath, 'inset(50%)', 'Minimized tile hover actions stay visually quiet at rest in normal mode');
+  assert.equal(light.minActivePointerEvents, 'auto', 'Minimized tile actions accept pointer when active');
+  assert.equal(light.minActiveClipPath, 'none', 'Minimized tile actions reveal cleanly when active');
   assert.equal(hcDark.minRestDisplay, 'flex', 'Minimized tile actions stay visible in High-Contrast mode');
+  assert.equal(hcDark.minRestPointerEvents, 'auto', 'Minimized tile actions stay interactive in High-Contrast mode');
+  assert.equal(hcDark.minRestClipPath, 'none', 'Minimized tile actions stay unclipped in High-Contrast mode');
   assert.notEqual(dark.efDropShadow, 'none', 'Entity frame drop target paints primary glow in normal mode');
   assert.equal(hcDark.efDropBorderW, '2px', 'Entity frame drop target paints crisp 2px border in High-Contrast');
   assert.notEqual(dark.followTargetShadow, 'none', 'Agent follow target card paints primary highlight halo in normal mode');

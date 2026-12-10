@@ -461,6 +461,7 @@ export function syncMinimizedCardTileDom(card, doc, {
     container.className = MINIMIZED_TILE_CLASS;
     container.setAttribute('data-testid', 'card-minimized-tile');
     container.setAttribute('role', 'group');
+    container.setAttribute('tabindex', '0');
 
     const actions = doc.createElement('div');
     actions.className = 'egd-minimized-tile-actions';
@@ -509,6 +510,18 @@ export function syncMinimizedCardTileDom(card, doc, {
       ev?.stopPropagation?.();
       if (typeof container._onExpand === 'function') container._onExpand(card);
     });
+    container.addEventListener?.('keydown', ev => {
+      if (!ev) return;
+      if (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'Spacebar') return;
+      const target = ev.target;
+      if (target && target !== container) {
+        const tag = String(target.tagName || '').toLowerCase();
+        if (tag === 'button' || target.closest?.('button, .egd-minimized-tile-btn')) return;
+      }
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      if (typeof container._onExpand === 'function') container._onExpand(card);
+    });
 
     card.appendChild?.(container);
   }
@@ -516,10 +529,26 @@ export function syncMinimizedCardTileDom(card, doc, {
   container._onExpand = onExpand;
   container._onClose = onClose;
   container.hidden = false;
+  container.setAttribute('tabindex', '0');
   container.setAttribute('aria-hidden', 'false');
   container.setAttribute('aria-label', tile.ariaLabel);
   container.setAttribute('data-kind', tile.kind);
   container.setAttribute('data-icon', tile.iconName);
+
+  const appendKindFallback = (targetWrap) => {
+    if (typeof createKindGlyph === 'function') {
+      const customGlyph = createKindGlyph(tile.iconName, tile.kind);
+      if (customGlyph) {
+        targetWrap.appendChild(customGlyph);
+        return;
+      }
+    }
+    const badge = doc.createElement('span');
+    badge.className = 'egd-minimized-tile-glyph';
+    badge.setAttribute('data-icon', tile.iconName);
+    badge.textContent = tile.kindLabel.slice(0, 2);
+    targetWrap.appendChild(badge);
+  };
 
   const iconWrap = container.querySelector?.('.egd-minimized-tile-icon');
   if (iconWrap) {
@@ -528,17 +557,23 @@ export function syncMinimizedCardTileDom(card, doc, {
       const img = doc.createElement('img');
       img.className = 'egd-minimized-tile-favicon';
       img.setAttribute('alt', '');
+      let fallbackApplied = false;
+      const applyFaviconFallback = () => {
+        if (fallbackApplied) return;
+        fallbackApplied = true;
+        if (img.parentNode === iconWrap) {
+          try { iconWrap.removeChild(img); } catch {}
+        } else {
+          try { img.remove?.(); } catch {}
+        }
+        if (!iconWrap.firstChild) appendKindFallback(iconWrap);
+      };
+      img.onerror = applyFaviconFallback;
+      img.addEventListener?.('error', applyFaviconFallback);
       img.setAttribute('src', tile.faviconUrl);
       iconWrap.appendChild(img);
-    } else if (typeof createKindGlyph === 'function') {
-      const customGlyph = createKindGlyph(tile.iconName, tile.kind);
-      if (customGlyph) iconWrap.appendChild(customGlyph);
     } else {
-      const badge = doc.createElement('span');
-      badge.className = 'egd-minimized-tile-glyph';
-      badge.setAttribute('data-icon', tile.iconName);
-      badge.textContent = tile.kindLabel.slice(0, 2);
-      iconWrap.appendChild(badge);
+      appendKindFallback(iconWrap);
     }
   }
 

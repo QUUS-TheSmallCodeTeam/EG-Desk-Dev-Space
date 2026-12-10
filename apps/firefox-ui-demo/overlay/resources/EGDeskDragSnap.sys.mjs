@@ -15,7 +15,9 @@ export const DRAG_SNAP_MAX_SIDE_DOCK_WIDTH = 640;
 export const DRAG_SNAP_LABELS = Object.freeze({
   focus: '놓으면 전체 집중 보기',
   sideDock: '놓으면 사이드 공간에 고정',
-  cancelHint: 'Alt 또는 ESC로 취소',
+  sideDockLeft: '놓으면 왼쪽 사이드 공간에 고정',
+  sideDockRight: '놓으면 오른쪽 사이드 공간에 고정',
+  cancelHint: 'Option 또는 ESC로 취소',
 });
 
 function finiteNumber(value, fallback) {
@@ -45,6 +47,7 @@ function buildFocusResult({ viewportWidth, viewportHeight, side, dockWidth, side
     zone: 'focus',
     side: null,
     label: DRAG_SNAP_LABELS.focus,
+    cancelHint: DRAG_SNAP_LABELS.cancelHint,
     previewRect: { left, top, width, height },
     sideDockReservedPx: reserved,
   };
@@ -60,7 +63,8 @@ function buildSideDockResult({ viewportWidth, viewportHeight, side, dockWidth, i
   return {
     zone: 'side-dock',
     side,
-    label: DRAG_SNAP_LABELS.sideDock,
+    label: side === 'left' ? DRAG_SNAP_LABELS.sideDockLeft : DRAG_SNAP_LABELS.sideDockRight,
+    cancelHint: DRAG_SNAP_LABELS.cancelHint,
     previewRect: { left, top, width, height },
     sideDockReservedPx: 0,
   };
@@ -187,6 +191,8 @@ export function createDragSnapPreview(doc, options = {}) {
   let root = null;
   let rectEl = null;
   let pillEl = null;
+  let pillLabelEl = null;
+  let pillHintEl = null;
   let visible = false;
   let current = null;
 
@@ -202,6 +208,8 @@ export function createDragSnapPreview(doc, options = {}) {
       root = existing;
       rectEl = existing.querySelector?.('.egd-drag-snap-preview-rect') || null;
       pillEl = existing.querySelector?.('.egd-drag-snap-preview-pill') || null;
+      pillLabelEl = pillEl?.querySelector?.('.egd-drag-snap-preview-label') || null;
+      pillHintEl = pillEl?.querySelector?.('.egd-drag-snap-preview-hint') || null;
     } else {
       root = doc.createElement('div');
       root.id = DRAG_SNAP_PREVIEW_ID;
@@ -221,6 +229,16 @@ export function createDragSnapPreview(doc, options = {}) {
       pillEl = doc.createElement('span');
       pillEl.className = 'egd-drag-snap-preview-pill';
       rectEl.appendChild(pillEl);
+    }
+    if (!pillLabelEl) {
+      pillLabelEl = doc.createElement('span');
+      pillLabelEl.className = 'egd-drag-snap-preview-label';
+      pillEl.appendChild(pillLabelEl);
+    }
+    if (!pillHintEl) {
+      pillHintEl = doc.createElement('span');
+      pillHintEl.className = 'egd-drag-snap-preview-hint';
+      pillEl.appendChild(pillHintEl);
     }
 
     const mountRoot = options.mountRoot || doc.body || doc.documentElement;
@@ -270,7 +288,13 @@ export function createDragSnapPreview(doc, options = {}) {
       rectEl.style.transition = reduced ? 'none' : '';
     }
 
-    pillEl.textContent = String(snapResult.label || '');
+    const labelText = String(snapResult.label || '');
+    const hintText = String(snapResult.cancelHint ?? DRAG_SNAP_LABELS.cancelHint ?? '');
+    if (pillLabelEl) pillLabelEl.textContent = labelText;
+    if (pillHintEl) {
+      pillHintEl.textContent = hintText;
+      pillHintEl.hidden = !hintText;
+    }
     host.hidden = false;
     host.setAttribute?.('aria-hidden', 'false');
     host.classList?.add?.('egd-drag-snap-preview-visible');
@@ -289,6 +313,8 @@ export function createDragSnapPreview(doc, options = {}) {
     root = null;
     rectEl = null;
     pillEl = null;
+    pillLabelEl = null;
+    pillHintEl = null;
   };
 
   return {

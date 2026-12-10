@@ -38295,12 +38295,20 @@
       if (next === isCollapsed()) return next;
       // Folding a maximized window first returns it to its own size.
       if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
-      card.classList.toggle('egd-card-collapsed', next);
-      if (typeof syncCardMinimizedTile === 'function') {
-        syncCardMinimizedTile(card, next, {
-          onExpand: () => setCollapsed(false),
-          onClose: () => closeCanvasCard(card, cleanup),
-        });
+      const syncTile = () => {
+        if (typeof syncCardMinimizedTile === 'function') {
+          syncCardMinimizedTile(card, next, {
+            onExpand: () => setCollapsed(false),
+            onClose: () => closeCanvasCard(card, cleanup),
+          });
+        }
+      };
+      if (next) {
+        syncTile();
+        card.classList.add('egd-card-collapsed');
+      } else {
+        card.classList.remove('egd-card-collapsed');
+        syncTile();
       }
       syncWindowControls();
       if (!quiet) markAgendaDirty(next ? 'collapse-chat-window' : 'expand-chat-window', card);
@@ -38466,6 +38474,11 @@
       if (Number.isFinite(dx)) drag.left += dx;
       if (Number.isFinite(dy)) drag.top += dy;
     };
+    const cancelChatWindowDrag = () => {
+      drag = null;
+      resize = null;
+    };
+    card._egdCancelDrag = cancelChatWindowDrag;
     const beginChatWindowDrag = (ev) => {
       if (startPanIfNeeded(ev)) return;
       if (isCardFullscreen(card)) return;
@@ -38545,6 +38558,7 @@
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', cancelChatWindowDrag);
 
     const cleanup = () => {
       body?._codexCleanup?.();
@@ -38555,6 +38569,7 @@
       try { controlObserver?.disconnect(); } catch {}
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', cancelChatWindowDrag);
       if (state.activeEntityId === card.id) setActiveEntity(null);
       if (state.codex.chatCardEntityId === card.id) {
         state.codex.chatCardEntityId = null;
@@ -40132,6 +40147,21 @@
         if (!host?.askAboutBrief) return false;
         const ok = host.askAboutBrief(brief, prompt);
         syncSideDockTriggers?.();
+        if (ok && typeof window?.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            const chatCard = state.codex?.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null;
+            const composerInput = chatCard?.querySelector?.('.egd-codex-input')
+              || document.querySelector?.('#egd-side-dock .egd-codex-input, .egd-codex-input');
+            if (!composerInput || composerInput.disabled || composerInput.hidden) return;
+            try {
+              composerInput.focus?.({ preventScroll: true });
+              if (typeof composerInput.setSelectionRange === 'function') {
+                const len = String(composerInput.value || '').length;
+                composerInput.setSelectionRange(len, len);
+              }
+            } catch {}
+          });
+        }
         return ok;
       },
       onSpotlightLiveCard: (cardRef, node) => {
@@ -40523,26 +40553,47 @@
           focusCanvasCard(chatCard);
           revealOpenCanvasCard?.(chatCard);
         }
+        const focusComposerInput = () => {
+          const composerInput = chatCard.querySelector?.('.egd-codex-input')
+            || document.querySelector?.('#egd-side-dock .egd-codex-input, .egd-codex-input');
+          if (!composerInput || composerInput.disabled || composerInput.hidden) return false;
+          try {
+            composerInput.focus?.({ preventScroll: true });
+            if (typeof composerInput.setSelectionRange === 'function') {
+              const len = String(composerInput.value || '').length;
+              composerInput.setSelectionRange(len, len);
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        };
+        const scheduleComposerFocus = () => {
+          if (typeof window?.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(() => {
+              focusComposerInput();
+            });
+          } else {
+            focusComposerInput();
+          }
+        };
         const prefill = () => {
           const input = chatCard.querySelector?.('.egd-codex-input');
-          if (!input) return;
+          if (!input) return false;
           const text = String(prompt || '').trim();
           if (text) {
             const existing = String(input.value || '').trim();
             input.value = existing ? `${existing}\n${text}` : `${text} `;
             try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch {}
           }
-          try {
-            input.focus({ preventScroll: true });
-            if (typeof input.setSelectionRange === 'function') {
-              const len = input.value.length;
-              input.setSelectionRange(len, len);
-            }
-          } catch {}
+          focusComposerInput();
+          scheduleComposerFocus();
+          return true;
         };
-        prefill();
-        if (!chatCard.querySelector?.('.egd-codex-input')) {
-          window.setTimeout(prefill, 60);
+        if (!prefill()) {
+          window.setTimeout(() => {
+            if (!prefill()) scheduleComposerFocus();
+          }, 60);
         }
         return true;
       },
@@ -40948,6 +40999,7 @@
     card.classList.add('egd-card-fullscreen');
     document.documentElement.classList.add('egd-card-fullscreen-active');
     if (focusView) {
+      state.agentCameraFollow?.onUserInput?.('focus');
       document.documentElement.classList.add('egd-card-focus-active');
       // Browser focus view goes Chrome-like: edge-to-edge browser area.
       if (isBrowserCard) document.documentElement.classList.add('egd-browser-fullscreen-active');
@@ -41184,6 +41236,7 @@
   // (원래 자리·카메라 기억은 그대로), 아니면 집중 보기로 바로 들어간다.
   function enterCardFocusView(card) {
     if (!card || !card.isConnected) return false;
+    state.agentCameraFollow?.onUserInput?.('focus');
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
     } else if (card.classList?.contains?.('egd-card-collapsed') && typeof card._setWindowCollapsed === 'function') {
@@ -41623,12 +41676,20 @@
       if (next === isCollapsed()) return next;
       // Folding a maximized window first returns it to its own size.
       if (next && isCardFullscreen(root)) toggleCardFullscreen(root);
-      root.classList.toggle('egd-card-collapsed', next);
-      if (typeof syncCardMinimizedTile === 'function') {
-        syncCardMinimizedTile(root, next, {
-          onExpand: () => setCollapsed(false),
-          onClose: requestClose,
-        });
+      const syncTile = () => {
+        if (typeof syncCardMinimizedTile === 'function') {
+          syncCardMinimizedTile(root, next, {
+            onExpand: () => setCollapsed(false),
+            onClose: requestClose,
+          });
+        }
+      };
+      if (next) {
+        syncTile();
+        root.classList.add('egd-card-collapsed');
+      } else {
+        root.classList.remove('egd-card-collapsed');
+        syncTile();
       }
       syncWindowControls();
       // Adapters hear nothing while folded; they get the real size back on open.
@@ -41743,6 +41804,11 @@
       if (Number.isFinite(dx)) drag.left += dx;
       if (Number.isFinite(dy)) drag.top += dy;
     };
+    const cancelWindowDrag = () => {
+      drag = null;
+      resize = null;
+    };
+    root._egdCancelDrag = cancelWindowDrag;
     const beginWindowDrag = (ev) => {
       if (ev.button !== 0 || isCardFullscreen(root) || root.classList.contains('egd-side-dock-card') || root.classList.contains('egd-card-focus-split-secondary')) return;
       if (drag || ev.target.closest('.egd-desk-window-toolbar')) return;
@@ -41843,6 +41909,7 @@
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', cancelWindowDrag);
 
     const resizeObserver = new ResizeObserver(notifyResize);
     resizeObserver.observe(root);
@@ -41853,6 +41920,7 @@
       root.removeEventListener('mousedown', onRootMouseDown, true);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', cancelWindowDrag);
       try { resizeObserver.disconnect(); } catch {}
       try { controlObserver?.disconnect(); } catch {}
     });
@@ -43266,12 +43334,20 @@
       const next = !!collapsed;
       if (next === isCollapsed()) return next;
       if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
-      card.classList.toggle('egd-card-collapsed', next);
-      if (typeof syncCardMinimizedTile === 'function') {
-        syncCardMinimizedTile(card, next, {
-          onExpand: () => setCollapsed(false),
-          onClose: () => closeCanvasCard(card),
-        });
+      const syncTile = () => {
+        if (typeof syncCardMinimizedTile === 'function') {
+          syncCardMinimizedTile(card, next, {
+            onExpand: () => setCollapsed(false),
+            onClose: () => closeCanvasCard(card),
+          });
+        }
+      };
+      if (next) {
+        syncTile();
+        card.classList.add('egd-card-collapsed');
+      } else {
+        card.classList.remove('egd-card-collapsed');
+        syncTile();
       }
       const label = next ? '카드 펼치기' : '카드 접기';
       minimizeControl.setAttribute('title', label);
@@ -45445,6 +45521,11 @@
       if (Number.isFinite(dx)) drag.left += dx;
       if (Number.isFinite(dy)) drag.top += dy;
     };
+    const cancelSettingsDrag = () => {
+      drag = null;
+      resize = null;
+    };
+    card._egdCancelDrag = cancelSettingsDrag;
     const beginSettingsDrag = (ev) => {
       if (ev.target.closest('input, button, .egd-card-dot, [data-no-window-drag]')) return;
       if (isCardFullscreen(card)) return;
@@ -45515,6 +45596,7 @@
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', cancelSettingsDrag);
     card._cleanup = () => {
       try { controlObserver?.disconnect(); } catch {}
       cancelProfileDuplicate();
@@ -45522,6 +45604,7 @@
       profileTransfer.dispose();
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', cancelSettingsDrag);
       unsubscribeCodex?.();
       unsubscribeCodex = null;
     };
@@ -55288,16 +55371,59 @@
       return nextSnap;
     };
 
+    const EDGE_PAN_BLOCK_SELECTOR = '#egd-side-dock, #egd-desk-minimap, #egd-hud, .egd-rail-popover, [role="dialog"], [role="menu"]';
+    const isFocusModeActive = () => Boolean(
+      document.documentElement?.classList?.contains?.('egd-card-focus-active')
+      || document.documentElement?.classList?.contains?.('egd-card-focus-stage')
+      || state.cardFullscreen?.mode === 'focus',
+    );
+    const isOverlayVisible = (node) => {
+      if (!node || node.isConnected === false || node.hidden || node.getAttribute?.('hidden') !== null) return false;
+      if (node.getAttribute?.('aria-hidden') === 'true' || node.style?.display === 'none' || node.classList?.contains?.('egd-hud-hidden')) return false;
+      const closedDetails = node.closest?.('details');
+      if (closedDetails && !closedDetails.open) return false;
+      return true;
+    };
+    const hasBlockingOverlayOpen = () => {
+      const overlays = document.querySelectorAll?.('.egd-rail-popover, [role="dialog"], [role="alertdialog"], [role="menu"]') || [];
+      for (const node of overlays) {
+        if (isOverlayVisible(node)) return true;
+      }
+      return false;
+    };
+    const resolveSideDockInsets = () => {
+      if (typeof sideDockReservedInsetsNow === 'function') return sideDockReservedInsetsNow();
+      if (typeof state.sideDock?.reservedInsets === 'function') return state.sideDock.reservedInsets();
+      if (state.sideDock?.isVisible?.() === true) {
+        const w = Math.max(0, Number(state.sideDock?.reservedWidth?.()) || 0);
+        return state.sideDock?.getSide?.() === 'left' ? { left: w, right: 0 } : { left: 0, right: w };
+      }
+      return { left: 0, right: 0 };
+    };
+
     const edgePanLoop = EdgePan?.createEdgePanLoop?.({
       requestFrame: (fn) => window.requestAnimationFrame(fn),
       cancelFrame: (id) => window.cancelAnimationFrame(id),
       getState: () => {
-        if (!activeDrag || !activeDrag.card?.isConnected) return null;
+        if (!activeDrag || !activeDrag.moved || activeDrag.snapCancelled || !activeDrag.card?.isConnected) return null;
         if (!Number.isFinite(activeDrag.lastClientX) || !Number.isFinite(activeDrag.lastClientY)) return null;
+        if (isFocusModeActive() || hasBlockingOverlayOpen()) return null;
+        if (typeof document?.elementFromPoint === 'function') {
+          try {
+            const hitEl = document.elementFromPoint(activeDrag.lastClientX, activeDrag.lastClientY);
+            if (hitEl?.closest?.(EDGE_PAN_BLOCK_SELECTOR)) return null;
+          } catch {}
+        }
+        const insets = resolveSideDockInsets();
+        const insetLeft = Math.max(0, Number(insets?.left) || 0);
+        const insetRight = Math.max(0, Number(insets?.right) || 0);
+        const effectiveWidth = Math.max(0, window.innerWidth - insetLeft - insetRight);
+        if (effectiveWidth <= 0) return null;
+        if (activeDrag.lastClientX < insetLeft || activeDrag.lastClientX > window.innerWidth - insetRight) return null;
         return {
-          clientX: activeDrag.lastClientX,
+          clientX: activeDrag.lastClientX - insetLeft,
           clientY: activeDrag.lastClientY,
-          viewportWidth: window.innerWidth,
+          viewportWidth: effectiveWidth,
           viewportHeight: window.innerHeight,
           zoom: state.zoom || 1,
           snapZoneActive: activeDrag.snapZone,
@@ -55328,8 +55454,12 @@
       dragSnapPreview?.hide?.();
       state.entityFrames?.setDropHighlight?.(null);
       const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
+      if (cancelled) {
+        drag.card?._egdCancelDrag?.();
+      }
       const snapZone = !cancelled && !drag.free && !drag.snapCancelled ? drag.snapZone : null;
       if (snapZone && drag.card?.isConnected) {
+        drag.card._egdCancelDrag?.();
         if (drag.start) applyPersistentEntityGeometry(drag.card, drag.start);
         if (snapZone.zone === 'focus' && typeof enterCardFocusView === 'function') {
           enterCardFocusView(drag.card);
@@ -55375,8 +55505,10 @@
     const onPointerDown = (ev) => {
       if (ev.button !== 0 || ev.isPrimary === false) return;
       if (state.panModifier || (ev.shiftKey && !ev.altKey && !ev.ctrlKey && !ev.metaKey)) return;
+      if (isFocusModeActive()) return;
+      if (ev.target?.closest?.('.egd-card-focus-split-secondary')) return;
       const card = ev.target?.closest?.('.egd-canvas-card');
-      if (!card?.id || !card.isConnected || isCardFullscreen(card) || card.classList?.contains?.('egd-side-dock-card')) return;
+      if (!card?.id || !card.isConnected || isCardFullscreen(card) || card.classList?.contains?.('egd-side-dock-card') || card.classList?.contains?.('egd-card-focus-split-secondary')) return;
       if (ev.target?.closest?.('.egd-card-resize-hit')) return;
       const inHeader = Boolean(ev.target?.closest?.(DRAG_HEADER_SELECTOR) && !ev.target?.closest?.(DRAG_NO_SELECTOR));
       const inMinTile = Boolean(card.classList?.contains?.('egd-card-collapsed') && ev.target?.closest?.('.egd-minimized-tile') && !ev.target?.closest?.(DRAG_NO_SELECTOR));
@@ -55395,13 +55527,15 @@
         start,
         members,
         free: ev.altKey === true,
+        startClientX: ev.clientX,
+        startClientY: ev.clientY,
         lastClientX: ev.clientX,
         lastClientY: ev.clientY,
+        moved: false,
         snapZone: null,
         snapCancelled: false,
       };
       state.agentCameraFollow?.onUserInput?.('drag');
-      edgePanLoop?.start?.();
     };
 
     const onPointerMove = (ev) => {
@@ -55409,7 +55543,16 @@
       activeDrag.free = ev.altKey === true;
       activeDrag.lastClientX = ev.clientX;
       activeDrag.lastClientY = ev.clientY;
+      if (!activeDrag.moved) {
+        const dx = ev.clientX - activeDrag.startClientX;
+        const dy = ev.clientY - activeDrag.startClientY;
+        if (Math.hypot(dx, dy) < 4) return;
+        activeDrag.moved = true;
+      }
       evaluateDragSnap(ev);
+      if (!activeDrag.snapCancelled && !edgePanLoop?.isRunning?.()) {
+        edgePanLoop?.start?.();
+      }
       if (activeDrag.card?.isConnected) {
         state.entityFrames?.updateDropTargetForCard?.(activeDrag.card, cardRect(activeDrag.card));
         if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
@@ -55419,16 +55562,23 @@
     const onKeyEvent = (ev) => {
       if (!activeDrag) return;
       if (ev.key === 'Escape' && ev.type === 'keydown') {
+        const hadSnapOrPan = Boolean(activeDrag.snapZone || dragSnapPreview?.isVisible?.() || edgePanLoop?.isRunning?.());
         activeDrag.snapCancelled = true;
         activeDrag.snapZone = null;
         dragSnapPreview?.hide?.();
         edgePanLoop?.stop?.();
         state.entityFrames?.setDropHighlight?.(null);
+        if (hadSnapOrPan) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+        }
         return;
       }
       if (ev.key === 'Alt') {
         activeDrag.free = ev.type === 'keydown';
-        evaluateDragSnap({ clientX: activeDrag.lastClientX, clientY: activeDrag.lastClientY, altKey: activeDrag.free });
+        if (activeDrag.moved) {
+          evaluateDragSnap({ clientX: activeDrag.lastClientX, clientY: activeDrag.lastClientY, altKey: activeDrag.free });
+        }
       }
     };
 
@@ -56531,6 +56681,15 @@
 
   function toggleAgentCameraFollow(opts = {}) {
     if (!agentCameraFollowInstance) return false;
+    const willFollow = agentCameraFollowInstance.isFollowing?.() !== true;
+    const inFocusMode = Boolean(
+      state.cardFullscreen?.mode === 'focus'
+      || document.documentElement?.classList?.contains?.('egd-card-focus-active')
+      || document.documentElement?.classList?.contains?.('egd-card-focus-stage'),
+    );
+    if (willFollow && inFocusMode && typeof exitCardFullscreen === 'function') {
+      exitCardFullscreen(null, { immediate: true, skipFocusRestore: true });
+    }
     const next = agentCameraFollowInstance.toggleFollowing(opts);
     syncWorkingBubbleFollowState();
     return next;
@@ -56544,7 +56703,7 @@
     else if (['click', 'fill', 'type', 'submit', 'press', 'select'].some(k => rawActionType.includes(k))) stepType = 'click-target';
     else if (['done', 'complete', 'finish'].some(k => rawActionType.includes(k))) stepType = 'done';
     const cardId = detail.cardId || detail.notification?.cardId || null;
-    const label = detail.title || detail.notification?.title || detail.notification?.summary || rawActionType;
+    const label = detail.title || detail.notification?.title || detail.notification?.summary || '';
     const scrollDeltaY = Number(detail.action?.deltaY ?? detail.action?.dy ?? detail.action?.y ?? 0) || 0;
     return agentCameraFollowInstance.onAgentStep({
       type: stepType,
