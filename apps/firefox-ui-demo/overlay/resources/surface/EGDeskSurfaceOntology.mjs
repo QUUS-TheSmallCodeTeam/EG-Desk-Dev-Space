@@ -2310,7 +2310,8 @@ export function createOntologyZone(deps) {
           const mergePeers = Array.isArray(hvm.focusedTopic?.nearDuplicatePeers) ? hvm.focusedTopic.nearDuplicatePeers : [];
           const mergePeer = graph?.windowLog === true && mergePeers.length > 0 ? mergePeers[0] : null;
           if (mergePeer && A?.mergeSuggestionPrefix && A?.mergeAction) {
-            const mergeBusyKey = `merge:${hvm.focusedTopic.id}:${mergePeer.id}`;
+            const mergeTargetId = hvm.focusedTopic.mergeNodeId || hvm.focusedTopic.id;
+            const mergeBusyKey = `merge:${mergeTargetId}:${mergePeer.id}`;
             const isMerging = v2.actionBusyKey === mergeBusyKey;
             const anyBusy = Boolean(v2.actionBusyKey);
             mainChildren.push(
@@ -2319,7 +2320,7 @@ export function createOntologyZone(deps) {
                 role: 'status',
                 data: {
                   testid: 'ontology-merge-suggestion',
-                  targetId: hvm.focusedTopic.id,
+                  targetId: mergeTargetId,
                   sourceId: mergePeer.id,
                 },
                 style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexShrink: '0', flexWrap: 'wrap' },
@@ -2330,14 +2331,15 @@ export function createOntologyZone(deps) {
                   class: 'egd-ontology-human-merge-btn egd-ontology-human-ghost-btn',
                   data: {
                     testid: 'ontology-merge-subject-btn',
-                    targetId: hvm.focusedTopic.id,
+                    targetId: mergeTargetId,
                     sourceId: mergePeer.id,
                   },
                   ...(anyBusy ? { disabled: true } : {}),
                   onclick: (ev) => {
                     ev?.stopPropagation?.();
                     void mergeSubjectAction(stage, localState, {
-                      targetId: hvm.focusedTopic.id,
+                      targetId: mergeTargetId,
+                      focusSubjectId: hvm.focusedTopic.id,
                       targetLabel: hvm.focusedTopic.label,
                       sourceId: mergePeer.id,
                       sourceLabel: mergePeer.label,
@@ -5645,7 +5647,7 @@ export function createOntologyZone(deps) {
     return backdrop;
   }
 
-  async function mergeSubjectAction(stage, localState, { targetId, targetLabel, sourceId, sourceLabel }, rerender, mapV2) {
+  async function mergeSubjectAction(stage, localState, { targetId, focusSubjectId, targetLabel, sourceId, sourceLabel }, rerender, mapV2) {
     const v2 = ensureMapV2State(localState);
     if (v2.actionBusyKey || !targetId || !sourceId) return;
     const A = mapV2?.ONTOLOGY_AGENCY_TEXT;
@@ -5665,11 +5667,12 @@ export function createOntologyZone(deps) {
     } catch { ok = false; }
     v2.actionBusyKey = null;
     if (ok) {
-      v2.humanSubjectId = targetId;
+      const nextFocusId = focusSubjectId || targetId;
+      v2.humanSubjectId = nextFocusId;
       v2.humanSelectedKey = null;
       const doneMsg = typeof A?.mergeDone === 'function' ? A.mergeDone(sourceLabel || sourceId, targetLabel || targetId) : '';
       v2.bannerNote = doneMsg ? { text: doneMsg, tone: 'ok', ...(mergedChangeId ? { changeId: mergedChangeId } : {}) } : null;
-      v2.pendingHumanFocus = { kind: 'topic', subjectId: targetId };
+      v2.pendingHumanFocus = { kind: 'topic', subjectId: nextFocusId };
       try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
       return;
     }

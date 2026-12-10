@@ -95,6 +95,8 @@
   try { AgentCameraFollow = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentCameraFollow.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.agentCameraFollow', error); }
   let PreziTour = null;
   try { PreziTour = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPreziTour.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.preziTour', error); }
+  let BriefSpatialCanvas = null;
+  try { BriefSpatialCanvas = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBriefSpatialCanvas.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.briefSpatialCanvas', error); }
   let visualBriefHostModule = null;
   const VisualBriefHost = new Proxy({}, { get: (_, key) => (visualBriefHostModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskVisualBriefHost.sys.mjs'))[key] });
   const AccountSettingsView = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAccountSettingsView.sys.mjs');
@@ -39161,6 +39163,572 @@
   let visualBriefLastCaps = null;
   let visualBriefCalloutEscapeId = null;
   let lastPlayedBriefPreziArc = null;
+  let spatialBriefLayerEl = null;
+  let spatialBriefControllerInstance = null;
+  let syncingSpatialChecklist = false;
+  const SPATIAL_HTML_NS = 'http://www.w3.org/1999/xhtml';
+
+  function createSpatialHtmlEl(doc, tag, { className = '', attrs = null, data = null, text = null } = {}, children = []) {
+    const node = typeof doc?.createElementNS === 'function'
+      ? doc.createElementNS(SPATIAL_HTML_NS, tag)
+      : doc.createElement(tag);
+    if (className) node.className = className;
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== null && v !== undefined && v !== false) {
+          node.setAttribute(k, v === true ? '' : String(v));
+        }
+      }
+    }
+    if (data) {
+      for (const [k, v] of Object.entries(data)) {
+        if (v !== null && v !== undefined) {
+          if (node.dataset) node.dataset[k] = String(v);
+          node.setAttribute(`data-${k.replace(/[A-Z]/g, ch => `-${ch.toLowerCase()}`)}`, String(v));
+        }
+      }
+    }
+    if (text !== null && text !== undefined) node.textContent = String(text);
+    for (const child of children) {
+      if (child) node.appendChild(child);
+    }
+    return node;
+  }
+
+  function ensureSpatialBriefLayer(canvasLayer = null) {
+    const hostLayer = canvasLayer || document.getElementById('egd-canvas-layer');
+    if (!hostLayer) return null;
+    if (spatialBriefLayerEl && spatialBriefLayerEl.isConnected && spatialBriefLayerEl.parentNode === hostLayer) {
+      return spatialBriefLayerEl;
+    }
+    let existing = document.getElementById('egd-spatial-brief-layer');
+    if (!existing) {
+      existing = el('div', {
+        id: 'egd-spatial-brief-layer',
+        class: 'egd-spatial-brief-layer',
+        data: { testid: 'spatial-brief-layer' },
+      });
+      const connectors = document.getElementById('egd-prezi-connectors-layer');
+      const framesLayer = document.getElementById('egd-entity-frames-layer');
+      if (connectors && connectors.parentNode === hostLayer && typeof connectors.after === 'function') {
+        connectors.after(existing);
+      } else if (framesLayer && framesLayer.parentNode === hostLayer && typeof framesLayer.after === 'function') {
+        framesLayer.after(existing);
+      } else {
+        hostLayer.appendChild(existing);
+      }
+    }
+    spatialBriefLayerEl = existing;
+    return spatialBriefLayerEl;
+  }
+
+  function visualBriefCardGeometry(card) {
+    if (!card) return null;
+    if (card.classList?.contains?.('egd-entity-frame')) {
+      const frameId = card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '';
+      const frame = frameId ? entityFramesRuntime?.store?.getFrame?.(frameId) : null;
+      if (frame?.bounds && Number.isFinite(frame.bounds.width) && frame.bounds.width > 0) {
+        return {
+          x: Math.round(frame.bounds.x),
+          y: Math.round(frame.bounds.y),
+          width: Math.round(frame.bounds.width),
+          height: Math.round(frame.bounds.height),
+          zIndex: 0,
+        };
+      }
+    }
+    if (card.classList?.contains?.('egd-brief-spatial-node')) {
+      const dx = Number(card.dataset?.x ?? card.getAttribute?.('data-x'));
+      const dy = Number(card.dataset?.y ?? card.getAttribute?.('data-y'));
+      const dw = Number(card.dataset?.width ?? card.getAttribute?.('data-width'));
+      const dh = Number(card.dataset?.height ?? card.getAttribute?.('data-height'));
+      if (Number.isFinite(dx) && Number.isFinite(dy) && Number.isFinite(dw) && dw > 0 && Number.isFinite(dh) && dh > 0) {
+        return { x: Math.round(dx), y: Math.round(dy), width: Math.round(dw), height: Math.round(dh), zIndex: 0 };
+      }
+    }
+    return persistentEntityGeometry(card);
+  }
+
+  function collectOpenCardsForSpatialBrief() {
+    const layer = document.getElementById('egd-canvas-layer');
+    if (!layer) return [];
+    const cards = [];
+    const seen = new Set();
+    for (const card of Array.from(layer.querySelectorAll('.egd-canvas-card'))) {
+      if (!card || !card.id || card.hidden || seen.has(card.id)) continue;
+      if (card.id === 'egd-visual-brief-card' || card.classList?.contains?.('egd-visual-brief-card')) continue;
+      if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') continue;
+      seen.add(card.id);
+      const geometry = visualBriefCardGeometry(card);
+      const kind = card.dataset?.deskWindowKind
+        || card.dataset?.cardKind
+        || (card.classList?.contains?.('egd-browser-card') ? 'browser'
+          : card.classList?.contains?.('egd-file-card') ? 'file'
+            : card.classList?.contains?.('egd-ontology-card') ? 'ontology'
+              : card.classList?.contains?.('egd-terminal-card') ? 'terminal'
+                : card.classList?.contains?.('egd-memo-card') ? 'memo'
+                  : card.classList?.contains?.('egd-chat-card') ? 'chat' : 'card');
+      const titleEl = card.querySelector?.('.egd-desk-window-title, .egd-chat-card-title, .egd-card-title');
+      const title = String(card._windowTitle || card._browserState?.title || titleEl?.textContent || card.dataset?.title || card.id).trim();
+      const url = String(card._browserUrl || card._browserState?.uri || card.dataset?.url || '').trim();
+      cards.push({ id: card.id, type: kind, kind, cardType: kind, title, url, geometry });
+    }
+    for (const frameEl of Array.from(layer.querySelectorAll('.egd-entity-frame'))) {
+      if (!frameEl || frameEl.hidden) continue;
+      const frameId = frameEl.getAttribute?.('data-frame-id') || frameEl.dataset?.frameId || frameEl.id || '';
+      if (!frameId || seen.has(frameId)) continue;
+      seen.add(frameId);
+      const title = String(frameEl.querySelector?.('.egd-entity-frame-title')?.textContent || frameEl.getAttribute?.('aria-label') || frameId).trim();
+      const subjectId = frameEl.getAttribute?.('data-entity-id') || frameEl.dataset?.entityId || '';
+      const geometry = visualBriefCardGeometry(frameEl);
+      cards.push({ id: frameId, type: 'entity', kind: 'entity-frame', cardType: 'entity', title, subjectId, geometry });
+    }
+    return cards;
+  }
+
+  function computeSpatialBriefOrigin(openCanvasCards = []) {
+    const vp = safeViewportRect();
+    const zoom = Math.max(0.15, state.zoom || 1);
+    const vpCenterX = Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom);
+    const vpCenterY = Math.round(((vp.top + vp.height / 2) - state.pan.y) / zoom);
+    const candW = 920;
+    const candH = 540;
+    let originX = Math.round(vpCenterX - candW / 2);
+    let originY = Math.round(vpCenterY - candH / 2);
+
+    const rects = (Array.isArray(openCanvasCards) ? openCanvasCards : [])
+      .map(c => c?.geometry)
+      .filter(g => g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.width) && g.width > 0 && Number.isFinite(g.height) && g.height > 0);
+    if (!rects.length) return { originX, originY };
+
+    const pad = 48;
+    const collides = (x, y) => rects.some(r =>
+      x < r.x + r.width + pad
+      && x + candW + pad > r.x
+      && y < r.y + r.height + pad
+      && y + candH + pad > r.y
+    );
+
+    if (collides(originX, originY)) {
+      let maxRight = -Infinity;
+      let minTop = Infinity;
+      for (const r of rects) {
+        if (r.x + r.width > maxRight) maxRight = r.x + r.width;
+        if (r.y < minTop) minTop = r.y;
+      }
+      if (Number.isFinite(maxRight)) originX = Math.round(maxRight + 80);
+      if (Number.isFinite(minTop)) originY = Math.round(minTop);
+    }
+    return { originX, originY };
+  }
+
+  function renderSpatialBriefBlockNode(node, meta = {}) {
+    const doc = meta?.doc || document;
+    const block = node?.block && typeof node.block === 'object' ? node.block : {};
+    const wrap = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-node-body' });
+
+    if (node?.isFlowSubNode) {
+      if (node.summary) {
+        wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
+      }
+      const pills = [];
+      if (node.flowNodeKind) {
+        pills.push(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: node.flowNodeKind }));
+      }
+      const activeFn = block.activeFlowNode;
+      if (activeFn?.group) {
+        pills.push(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: activeFn.group }));
+      }
+      if (pills.length) {
+        wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' }, pills));
+      }
+      return wrap;
+    }
+
+    switch (block.type) {
+      case 'hero': {
+        if (block.eyebrow) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-eyebrow', text: block.eyebrow }));
+        }
+        if (block.lead) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.lead }));
+        }
+        if (Array.isArray(block.badges) && block.badges.length) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' },
+            block.badges.slice(0, 4).map(b => createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: b }))));
+        }
+        return wrap;
+      }
+      case 'metrics': {
+        const grid = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-metrics' });
+        for (const item of (Array.isArray(block.items) ? block.items : []).slice(0, 4)) {
+          const valText = `${item.value ?? ''}${item.unit ? ` ${item.unit}` : ''}`.trim();
+          const tileChildren = [
+            createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-metric-label', text: item.label || '' }),
+            createSpatialHtmlEl(doc, 'strong', { className: 'egd-brief-spatial-metric-value', text: valText }),
+          ];
+          if (item.delta) {
+            tileChildren.push(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-metric-delta', text: item.delta }));
+          }
+          grid.appendChild(createSpatialHtmlEl(doc, 'div', {
+            className: 'egd-brief-spatial-metric',
+            data: { tone: item.tone || 'neutral' },
+          }, tileChildren));
+        }
+        wrap.appendChild(grid);
+        return wrap;
+      }
+      case 'flow': {
+        const row = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-flow-steps' });
+        const fnList = (Array.isArray(block.nodes) ? block.nodes : []).slice(0, 5);
+        fnList.forEach((fn, idx) => {
+          if (idx > 0) row.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-flow-arrow', attrs: { 'aria-hidden': 'true' }, text: '→' }));
+          row.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: fn.label || fn.id || '' }));
+        });
+        wrap.appendChild(row);
+        if (node.summary) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
+        }
+        return wrap;
+      }
+      case 'compare': {
+        const makeCol = (col, fallbackHeading) => {
+          const pts = (Array.isArray(col?.points) ? col.points : []).slice(0, 2);
+          const colChildren = [
+            createSpatialHtmlEl(doc, 'strong', { className: 'egd-brief-spatial-compare-heading', text: col?.heading || fallbackHeading }),
+          ];
+          for (const pt of pts) {
+            colChildren.push(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-compare-point', text: `• ${pt}` }));
+          }
+          if (!pts.length && col?.summary) {
+            colChildren.push(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-compare-point', text: col.summary }));
+          }
+          return createSpatialHtmlEl(doc, 'div', {
+            className: 'egd-brief-spatial-compare-col',
+            data: { tone: col?.tone || 'neutral' },
+          }, colChildren);
+        };
+        wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-compare' }, [
+          makeCol(block.left, 'Before'),
+          makeCol(block.right, 'After'),
+        ]));
+        if (block.verdict) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.verdict }));
+        }
+        return wrap;
+      }
+      case 'code': {
+        const metaLabel = [block.filename, block.language].filter(Boolean).join(' · ');
+        if (metaLabel) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-code-meta', text: metaLabel }));
+        }
+        const preview = String(block.content || '').split('\n').slice(0, 6).join('\n');
+        const codeEl = createSpatialHtmlEl(doc, 'code', { text: preview });
+        wrap.appendChild(createSpatialHtmlEl(doc, 'pre', { className: 'egd-brief-spatial-code' }, [codeEl]));
+        return wrap;
+      }
+      case 'checklist': {
+        if (block.variant === 'matrix') {
+          const rows = (Array.isArray(block.rows) ? block.rows : []).slice(0, 4);
+          if (rows.length) {
+            const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
+            for (const row of rows) {
+              const cells = Array.isArray(row.cells) ? row.cells.slice(0, 3).map(c => (typeof c === 'string' ? c : c?.label || c?.value || '')).filter(Boolean).join(' · ') : '';
+              list.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline-item' }, [
+                createSpatialHtmlEl(doc, 'strong', { text: row.label || row.option || '' }),
+                cells ? createSpatialHtmlEl(doc, 'span', { text: cells }) : null,
+              ]));
+            }
+            wrap.appendChild(list);
+          } else if (node.summary) {
+            wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
+          }
+          return wrap;
+        }
+        const list = createSpatialHtmlEl(doc, 'ul', { className: 'egd-brief-spatial-checklist' });
+        const items = Array.isArray(block.items) ? block.items : [];
+        items.slice(0, 5).forEach((item, idx) => {
+          const isDone = item?.status === 'done';
+          const btn = createSpatialHtmlEl(doc, 'button', {
+            className: 'egd-brief-spatial-check-btn',
+            attrs: {
+              type: 'button',
+              'aria-pressed': isDone ? 'true' : 'false',
+              'data-no-spatial-drag': 'true',
+            },
+            data: { checkIndex: String(idx), status: item?.status || 'todo', testid: 'spatial-check-toggle' },
+            text: `${isDone ? '✓' : '○'} ${item?.label || ''}`,
+          });
+          btn.addEventListener('click', ev => {
+            ev?.stopPropagation?.();
+            const nextStatus = item.status === 'done' ? 'todo' : 'done';
+            item.status = nextStatus;
+            btn.setAttribute('aria-pressed', nextStatus === 'done' ? 'true' : 'false');
+            btn.dataset.status = nextStatus;
+            btn.textContent = `${nextStatus === 'done' ? '✓' : '○'} ${item?.label || ''}`;
+            meta?.onChecklistToggle?.({
+              briefId: node.briefId,
+              blockId: node.blockId,
+              itemIndex: idx,
+              itemId: item?.id || null,
+              status: nextStatus,
+            });
+          });
+          list.appendChild(createSpatialHtmlEl(doc, 'li', { className: 'egd-brief-spatial-check-item' }, [btn]));
+        });
+        wrap.appendChild(list);
+        return wrap;
+      }
+      case 'callout': {
+        const calloutBox = createSpatialHtmlEl(doc, 'div', {
+          className: 'egd-brief-spatial-callout',
+          data: { tone: block.tone || 'neutral' },
+        });
+        if (block.body) {
+          calloutBox.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.body }));
+        }
+        if (Array.isArray(block.bullets) && block.bullets.length) {
+          const ul = createSpatialHtmlEl(doc, 'ul', { className: 'egd-brief-spatial-checklist' });
+          for (const b of block.bullets.slice(0, 3)) {
+            ul.appendChild(createSpatialHtmlEl(doc, 'li', { className: 'egd-brief-spatial-check-item', text: `• ${b}` }));
+          }
+          calloutBox.appendChild(ul);
+        }
+        wrap.appendChild(calloutBox);
+        return wrap;
+      }
+      case 'timeline': {
+        const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
+        for (const item of (Array.isArray(block.items) ? block.items : []).slice(0, 4)) {
+          const when = item.time || item.date || item.step || '';
+          list.appendChild(createSpatialHtmlEl(doc, 'div', {
+            className: 'egd-brief-spatial-timeline-item',
+            data: { status: item.status || 'neutral' },
+          }, [
+            when ? createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: when }) : null,
+            createSpatialHtmlEl(doc, 'strong', { text: item.title || item.label || '' }),
+          ]));
+        }
+        wrap.appendChild(list);
+        return wrap;
+      }
+      case 'bar-chart': {
+        const items = (Array.isArray(block.items) ? block.items : []).slice(0, 5);
+        const maxVal = Math.max(1, ...items.map(it => Math.abs(Number(it?.value) || 0)));
+        const chart = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-barchart' });
+        for (const item of items) {
+          const pct = Math.max(6, Math.min(100, Math.round((Math.abs(Number(item?.value) || 0) / maxVal) * 100)));
+          const fill = createSpatialHtmlEl(doc, 'div', {
+            className: 'egd-brief-spatial-bar-fill',
+            data: { tone: item.tone || 'primary' },
+          });
+          if (fill.style) fill.style.width = `${pct}%`;
+          chart.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-bar-row' }, [
+            createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-bar-label', text: item.label || '' }),
+            createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-bar-track' }, [fill]),
+            createSpatialHtmlEl(doc, 'strong', {
+              className: 'egd-brief-spatial-bar-val',
+              text: `${item.value ?? ''}${item.unit ? ` ${item.unit}` : ''}`.trim(),
+            }),
+          ]));
+        }
+        wrap.appendChild(chart);
+        return wrap;
+      }
+      case 'quadrant': {
+        const qBox = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-quadrant' });
+        const axisText = [block.xAxis?.label || block.xLabel, block.yAxis?.label || block.yLabel].filter(Boolean).join(' x ');
+        if (axisText) {
+          qBox.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-eyebrow', text: axisText }));
+        }
+        const pts = (Array.isArray(block.points) ? block.points : []).slice(0, 5);
+        qBox.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' },
+          pts.map(pt => createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: pt.label || pt.id || '' }))));
+        wrap.appendChild(qBox);
+        return wrap;
+      }
+      case 'spotlight': {
+        if (block.caption) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.caption }));
+        }
+        const chips = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-spotlight-chips' });
+        for (const target of (Array.isArray(block.targets) ? block.targets : []).slice(0, 4)) {
+          const btn = createSpatialHtmlEl(doc, 'button', {
+            className: 'egd-brief-spatial-node-ref-btn',
+            attrs: { type: 'button', 'data-no-spatial-drag': 'true' },
+            data: { noSpatialDrag: 'true', testid: 'spatial-spotlight-target' },
+            text: `↗ ${target.label || target.titleMatch || target.cardId || '카드'}`,
+          });
+          btn.addEventListener('click', ev => {
+            ev?.stopPropagation?.();
+            meta?.onSpotlightLiveCard?.(target, node);
+          });
+          chips.appendChild(btn);
+        }
+        wrap.appendChild(chips);
+        return wrap;
+      }
+      case 'tabs': {
+        const tabs = (Array.isArray(block.tabs) ? block.tabs : []).slice(0, 4);
+        if (tabs.length) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' },
+            tabs.map(t => createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: t.label || '' }))));
+          const first = tabs[0];
+          const firstPreview = first?.summary || first?.body || (Array.isArray(first?.bullets) ? first.bullets[0] : '') || '';
+          if (firstPreview) {
+            wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: firstPreview }));
+          }
+        }
+        return wrap;
+      }
+      case 'layers': {
+        const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
+        for (const layer of (Array.isArray(block.layers) ? block.layers : []).slice(0, 4)) {
+          const itemsText = (Array.isArray(layer.items) ? layer.items : []).slice(0, 3).map(it => it?.label || it?.name || '').filter(Boolean).join(' · ');
+          list.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline-item' }, [
+            createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: layer.name || '' }),
+            itemsText ? createSpatialHtmlEl(doc, 'span', { text: itemsText }) : null,
+          ]));
+        }
+        wrap.appendChild(list);
+        return wrap;
+      }
+      case 'sequence': {
+        const actors = (Array.isArray(block.actors) ? block.actors : []).slice(0, 4);
+        if (actors.length) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' },
+            actors.map(a => createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: a.label || a.id || '' }))));
+        }
+        const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
+        for (const msg of (Array.isArray(block.messages) ? block.messages : []).slice(0, 3)) {
+          list.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline-item' }, [
+            createSpatialHtmlEl(doc, 'span', { text: `${msg.from || ''} → ${msg.to || ''}: ${msg.label || ''}` }),
+          ]));
+        }
+        wrap.appendChild(list);
+        return wrap;
+      }
+      case 'actions': {
+        if (block.caption) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.caption }));
+        }
+        const row = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-actions' });
+        for (const act of (Array.isArray(block.items) ? block.items : []).slice(0, 4)) {
+          const btn = createSpatialHtmlEl(doc, 'button', {
+            className: 'egd-brief-spatial-node-ref-btn',
+            attrs: { type: 'button', 'data-no-spatial-drag': 'true' },
+            data: { noSpatialDrag: 'true' },
+            text: act.label || act.type || '실행',
+          });
+          btn.addEventListener('click', ev => {
+            ev?.stopPropagation?.();
+            deskVisualBriefHost()?.triggerAction?.(act);
+          });
+          row.appendChild(btn);
+        }
+        wrap.appendChild(row);
+        return wrap;
+      }
+      default: {
+        if (node?.summary) {
+          wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
+        }
+        return wrap;
+      }
+    }
+  }
+
+  function ensureSpatialBriefController() {
+    if (spatialBriefControllerInstance) return spatialBriefControllerInstance;
+    if (!BriefSpatialCanvas?.createSpatialBriefController) return null;
+    const worldLayer = ensureSpatialBriefLayer();
+    if (!worldLayer) return null;
+    spatialBriefControllerInstance = BriefSpatialCanvas.createSpatialBriefController({
+      doc: document,
+      worldLayer,
+      edgeLayer: worldLayer,
+      renderBlockNode: renderSpatialBriefBlockNode,
+      onNodeClick: (node) => {
+        if (!node) return;
+        spatialBriefControllerInstance?.highlightNode?.(node.nodeId, node.briefId);
+        glideCameraWithPreziArc(
+          { x: node.x, y: node.y, width: node.width, height: node.height },
+          { paddingPx: 96, maxZoom: 1.15 },
+        );
+      },
+      onCollapseToShell: (briefId) => {
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        if (typeof host?.collapseFromSpatialCanvas === 'function') {
+          host.collapseFromSpatialCanvas(briefId);
+        }
+        spatialBriefControllerInstance?.collapse?.(briefId);
+      },
+      onSpotlightLiveCard: (cardRef, node) => {
+        if (!cardRef) return;
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        host?.spotlight?.(cardRef, {
+          level: cardRef.level || node?.level || 'card',
+          parentRef: cardRef.parentRef || node?.parentRef || '',
+          title: cardRef.label || node?.title || '',
+        });
+      },
+      onChecklistToggle: (change) => {
+        if (!change || !change.briefId || !change.blockId) return;
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        if (!host) return;
+        syncingSpatialChecklist = true;
+        try {
+          void host.updateChecklist?.(change);
+          const active = host.getActive?.();
+          if (active && active.id === change.briefId) {
+            host.handleBridgeEvent?.({ type: 'brief.checklist.updated', brief: active });
+          }
+        } finally {
+          syncingSpatialChecklist = false;
+        }
+      },
+    });
+    return spatialBriefControllerInstance;
+  }
+
+  function expandSpatialBriefOnCanvas(brief, ctx = {}) {
+    if (!brief) return null;
+    if (ctx?.isUpdate && syncingSpatialChecklist) return null;
+    const ctrl = ensureSpatialBriefController();
+    if (!ctrl) return null;
+    const openCanvasCards = collectOpenCardsForSpatialBrief();
+    const getZoom = () => Math.max(0.1, state.zoom || 1);
+    if (ctx?.isUpdate) {
+      return ctrl.update(brief, { openCanvasCards, getZoom });
+    }
+    const { originX, originY } = computeSpatialBriefOrigin(openCanvasCards);
+    const expanded = ctrl.expand(brief, { originX, originY, openCanvasCards, getZoom });
+    if (expanded?.plan?.frame) {
+      glideCameraWithPreziArc(expanded.plan.frame, { paddingPx: 72, maxZoom: 0.95 });
+    }
+    return expanded;
+  }
+
+  function collapseSpatialBriefOnCanvas(briefId) {
+    return spatialBriefControllerInstance?.collapse?.(briefId) || { collapsed: false, briefId: briefId || null };
+  }
+
+  function highlightSpatialBriefNode(briefId, blockIndex) {
+    const ctrl = spatialBriefControllerInstance;
+    if (!ctrl) return null;
+    const res = ctrl.highlightNode(blockIndex, briefId);
+    if (res?.ok && res.activeNodeIds?.length) {
+      const nodes = ctrl.getState?.()?.nodesByBrief?.[briefId] || [];
+      const targetNode = nodes.find(n => res.activeNodeIds.includes(n.nodeId));
+      if (targetNode) {
+        glideCameraWithPreziArc(
+          { x: targetNode.x, y: targetNode.y, width: targetNode.width, height: targetNode.height },
+          { paddingPx: 96, maxZoom: 1.1 },
+        );
+      }
+    }
+    return res;
+  }
 
   function isBriefPreziReducedMotion(arc = null) {
     if (arc?.reducedMotion === true || Number(arc?.durationMs) === 0) return true;
@@ -39191,7 +39759,7 @@
     }
     if (info.level === 'entity') {
       const target = info.target || {};
-      const byTargetRef = matchRef(target.entityId) || matchRef(target.subjectId) || matchRef(target.label);
+      const byTargetRef = matchRef(target.entityId) || matchRef(target.subjectId) || matchRef(target.titleMatch) || matchRef(target.label);
       if (byTargetRef) return byTargetRef;
       if (typeof target.cardId === 'string' && target.cardId && typeof store.getFrameForCard === 'function') {
         const byCard = store.getFrameForCard(target.cardId);
@@ -39303,6 +39871,50 @@
       listCanvasCards: () => {
         const layer = document.getElementById('egd-canvas-layer');
         const onCanvas = layer ? Array.from(layer.querySelectorAll('.egd-canvas-card')) : [];
+        const entityFrames = [];
+        const spatialNodes = [];
+        if (layer) {
+          for (const frameEl of Array.from(layer.querySelectorAll('.egd-entity-frame'))) {
+            if (!frameEl || frameEl.hidden) continue;
+            const frameId = frameEl.getAttribute?.('data-frame-id') || frameEl.dataset?.frameId || frameEl.id || '';
+            if (!frameId) continue;
+            const subjectId = frameEl.getAttribute?.('data-entity-id') || frameEl.dataset?.entityId || frameEl.dataset?.subjectId || '';
+            const title = String(
+              frameEl.querySelector?.('.egd-entity-frame-title')?.textContent
+              || frameEl.getAttribute?.('aria-label')
+              || frameEl.dataset?.title
+              || frameId,
+            ).trim();
+            if (frameEl.dataset) {
+              frameEl.dataset.cardId = frameId;
+              frameEl.dataset.kind = 'entity-frame';
+              frameEl.dataset.cardKind = 'entity';
+              frameEl.dataset.title = title;
+              if (subjectId) frameEl.dataset.subjectId = subjectId;
+            }
+            frameEl._windowTitle = title;
+            entityFrames.push(frameEl);
+          }
+          for (const nodeEl of Array.from(layer.querySelectorAll('.egd-brief-spatial-node'))) {
+            if (!nodeEl || nodeEl.hidden) continue;
+            const nodeId = nodeEl.getAttribute?.('data-node-id') || nodeEl.dataset?.nodeId || nodeEl.id || '';
+            if (!nodeId) continue;
+            const title = String(
+              nodeEl.querySelector?.('.egd-brief-spatial-node-title')?.textContent
+              || nodeEl.getAttribute?.('aria-label')
+              || nodeEl.dataset?.title
+              || nodeId,
+            ).trim();
+            if (nodeEl.dataset) {
+              nodeEl.dataset.cardId = nodeId;
+              nodeEl.dataset.kind = 'brief-node';
+              nodeEl.dataset.cardKind = 'brief-node';
+              nodeEl.dataset.title = title;
+            }
+            nodeEl._windowTitle = title;
+            spatialNodes.push(nodeEl);
+          }
+        }
         const dockEntries = sideDockInstance?.listEntries?.() || [];
         const pinned = [];
         for (const entry of dockEntries) {
@@ -39311,12 +39923,27 @@
             if (node && !onCanvas.includes(node)) pinned.push(node);
           }
         }
-        return [...onCanvas, ...pinned];
+        return [...onCanvas, ...entityFrames, ...spatialNodes, ...pinned];
       },
-      getCardGeometry: (card) => persistentEntityGeometry(card),
+      getCardGeometry: (card) => visualBriefCardGeometry(card),
       getCamera: () => ({ pan: { x: state.panTarget.x, y: state.panTarget.y }, zoom: state.zoomTarget }),
       reducedMotion: () => isBriefPreziReducedMotion(null),
       onPreziCameraArc: (arc, info) => handleVisualBriefPreziCameraArc(arc, info),
+      onSpatialExpand: (brief, ctx) => expandSpatialBriefOnCanvas(brief, ctx),
+      onSpatialCollapse: (briefId) => collapseSpatialBriefOnCanvas(briefId),
+      onSpatialHighlightNode: (briefId, blockIndex) => highlightSpatialBriefNode(briefId, blockIndex),
+      onChecklistChange: (change) => {
+        if (syncingSpatialChecklist || !change?.briefId || !spatialBriefControllerInstance) return;
+        const expandedIds = spatialBriefControllerInstance.getState?.()?.expandedBriefIds || [];
+        if (!expandedIds.includes(change.briefId)) return;
+        const active = visualBriefHostInstance?.getActive?.();
+        if (active && active.id === change.briefId) {
+          spatialBriefControllerInstance.update(active, {
+            openCanvasCards: collectOpenCardsForSpatialBrief(),
+            getZoom: () => Math.max(0.1, state.zoom || 1),
+          });
+        }
+      },
       setCamera: (camera, meta = null) => {
         if (!camera) return;
         if (meta?.preziArc) {
@@ -39330,7 +39957,21 @@
         state.setCanvasViewportTarget?.(camera, immediate ? { immediate: true } : undefined);
       },
       getSafeViewport: () => safeViewportRect(),
-      focusCard: (card) => focusCanvasCard(card),
+      focusCard: (card) => {
+        if (!card) return;
+        if (card.classList?.contains?.('egd-entity-frame')) {
+          const frameId = card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '';
+          if (frameId) entityFramesRuntime?.controller?.setPreziActive?.(frameId, { durationMs: 2400 });
+          return;
+        }
+        if (card.classList?.contains?.('egd-brief-spatial-node')) {
+          const nodeId = card.getAttribute?.('data-node-id') || card.dataset?.nodeId || '';
+          const briefId = card.getAttribute?.('data-brief-id') || card.dataset?.briefId || null;
+          if (nodeId) spatialBriefControllerInstance?.highlightNode?.(nodeId, briefId);
+          return;
+        }
+        focusCanvasCard(card);
+      },
       beforeSpotlightCard: (card) => {
         if (state.cardFullscreen && state.cardFullscreen.cardId !== card?.id) {
           exitCardFullscreen(null, { immediate: true, preserveCamera: true, skipFocusRestore: true });
@@ -39512,6 +40153,21 @@
       syncSideDockTriggers();
       return ok;
     },
+    expandToSpatialCanvas: (brief) => {
+      const host = deskVisualBriefHost();
+      return host ? host.expandToSpatialCanvas(brief) : false;
+    },
+    collapseFromSpatialCanvas: (briefId) => {
+      const host = visualBriefHostInstance || deskVisualBriefHost();
+      return host ? host.collapseFromSpatialCanvas(briefId) : false;
+    },
+    getSpatialState: () => spatialBriefControllerInstance?.getState?.() || {
+      expandedBriefIds: [],
+      activeBriefId: null,
+      nodesByBrief: {},
+      frameBounds: {},
+    },
+    refreshSpatialCardEdges: (briefId = null) => spatialBriefControllerInstance?.refreshCardEdges?.(collectOpenCardsForSpatialBrief(), briefId) === true,
     presentInFocus: (brief) => {
       const host = deskVisualBriefHost();
       const ok = host ? host.presentInFocus(brief) : false;
@@ -54410,6 +55066,9 @@
       onFrameMove: () => {
         state.refreshSemanticProjections?.();
         refreshDeskMinimap?.();
+        if (spatialBriefControllerInstance) {
+          spatialBriefControllerInstance.refreshCardEdges(collectOpenCardsForSpatialBrief());
+        }
       },
       onInspectSubject: (frame) => {
         inspectOntologySubjectFromEntityFrame(frame);
@@ -54663,6 +55322,7 @@
       installCanvasPanZoom(canvasViewport, canvasLayer);
       installCardDragSnapAndEdgePan(canvasViewport, canvasLayer);
       installEntityFrames(canvasLayer);
+      ensureSpatialBriefLayer(canvasLayer);
       installAgentCameraFollow(canvasViewport);
       installEmptyCanvasHint(canvasViewport, canvasLayer);
       installDeskCloseShortcut();
