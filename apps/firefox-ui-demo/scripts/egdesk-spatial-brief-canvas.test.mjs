@@ -1566,3 +1566,496 @@ test('UX polish #4: edge label pills clamp long text <= 12 chars with full <titl
 
   ctrl.collapse('brief-ux-edge-safety');
 });
+
+test('Spatial Brief v2 #1: draggable frame header translates whole board (frame + nodes + draggedPositions + origin + internal/card-ref SVG edges), supports moveFrame(), resetLayout(), and window.blur teardown', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const docListenerCounts = new Map();
+  const winListeners = new Map();
+
+  const origDocAdd = doc.addEventListener.bind(doc);
+  const origDocRemove = doc.removeEventListener.bind(doc);
+  doc.addEventListener = (type, fn) => {
+    docListenerCounts.set(type, (docListenerCounts.get(type) || 0) + 1);
+    origDocAdd(type, fn);
+  };
+  doc.removeEventListener = (type, fn) => {
+    docListenerCounts.set(type, Math.max(0, (docListenerCounts.get(type) || 0) - 1));
+    origDocRemove(type, fn);
+  };
+  const fakeWin = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type, ev = {}) {
+      for (const fn of [...(winListeners.get(type) || [])]) fn({ type, ...ev });
+    },
+  };
+  doc.defaultView = fakeWin;
+
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+  const openCanvasCards = [
+    { id: 'card-file-bridge', type: 'file', title: 'egdesk-brief-http.mjs', geometry: { x: 1580, y: 180, width: 420, height: 300 } },
+    { id: 'card-onto-1', type: 'ontology', title: '기억 지도 V2', geometry: { x: 1580, y: 560, width: 460, height: 340 } },
+    { id: 'card-browser-1', type: 'browser', title: 'Live Dashboard', geometry: { x: 1580, y: 980, width: 520, height: 360 } },
+  ];
+
+  const brief = sampleSpatialBrief({ id: 'brief-v2-frame-drag' });
+  const expanded = ctrl.expand(brief, {
+    originX: 120,
+    originY: 100,
+    openCanvasCards,
+    getZoom: () => 0.5,
+  });
+  assert.equal(expanded.ok, true);
+
+  const frameEl = expanded.frameEl;
+  const headerEl = frameEl.querySelector('.egd-brief-spatial-frame-header');
+  const resetBtn = frameEl.querySelector('.egd-brief-spatial-reset-btn');
+  const tourBtn = frameEl.querySelector('[data-spatial-action="start-tour"]');
+  const collapseBtn = frameEl.querySelector('[data-testid="spatial-brief-collapse"]');
+  assert.ok(headerEl && resetBtn && tourBtn && collapseBtn);
+  assert.equal(resetBtn.hidden, true);
+
+  // Snapshot initial clean frame bounds, node coordinates, and all SVG edge paths
+  const initialFrame = { ...ctrl.getState().frameBounds['brief-v2-frame-drag'] };
+  const initialNodeCoords = new Map(
+    worldLayer.querySelectorAll('.egd-brief-spatial-node').map(el => [
+      el.dataset.nodeId,
+      { x: Number(el.dataset.x), y: Number(el.dataset.y) },
+    ])
+  );
+  const initialEdgePaths = new Map(
+    expanded.svgEl.querySelectorAll('.egd-brief-spatial-edge').map(g => [
+      g.getAttribute('data-edge-id'),
+      g.querySelector('.egd-brief-spatial-edge-path').getAttribute('d'),
+    ])
+  );
+
+  // Pointerdown on header buttons or [data-no-spatial-drag="true"] must NOT initiate frame drag
+  tourBtn.dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100, bubbles: true });
+  collapseBtn.dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100, bubbles: true });
+  assert.equal(docListenerCounts.get('pointermove') || 0, 0, 'header buttons must ignore frame drag');
+  assert.equal((winListeners.get('blur') || []).length, 0);
+
+  // Drag one individual node first so we prove draggedPositions translate in lockstep with frame drag
+  const heroEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'b-hero');
+  const heroInitial = initialNodeCoords.get(heroEl.dataset.nodeId);
+  heroEl.dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100 });
+  // zoom=0.5 -> +20 client px = +40 world px
+  doc.dispatch('pointermove', { clientX: 120, clientY: 110 });
+  doc.dispatch('pointerup', { clientX: 120, clientY: 110 });
+  assert.equal(Number(heroEl.dataset.x), heroInitial.x + 40);
+  assert.equal(Number(heroEl.dataset.y), heroInitial.y + 20);
+
+  const frameBeforeDrag = { ...ctrl.getState().frameBounds['brief-v2-frame-drag'] };
+  const nodesBeforeDrag = new Map(
+    worldLayer.querySelectorAll('.egd-brief-spatial-node').map(el => [
+      el.dataset.nodeId,
+      { x: Number(el.dataset.x), y: Number(el.dataset.y) },
+    ])
+  );
+  const edgesBeforeDrag = new Map(
+    expanded.svgEl.querySelectorAll('.egd-brief-spatial-edge').map(g => [
+      g.getAttribute('data-edge-id'),
+      g.querySelector('.egd-brief-spatial-edge-path').getAttribute('d'),
+    ])
+  );
+
+  // Drag the frame header by (+100, +60) screen px at zoom=0.5 -> (+200, +120) world px!
+  headerEl.dispatch('pointerdown', { button: 0, clientX: 300, clientY: 200 });
+  assert.equal(docListenerCounts.get('pointermove'), 1);
+  assert.equal((winListeners.get('blur') || []).length, 1);
+
+  doc.dispatch('pointermove', { clientX: 400, clientY: 260 });
+  assert.equal(frameEl.dataset.dragging, 'true');
+  assert.equal(headerEl.dataset.dragging, 'true');
+  doc.dispatch('pointerup', { clientX: 400, clientY: 260 });
+
+  assert.equal(frameEl.dataset.dragging, undefined);
+  assert.equal(docListenerCounts.get('pointermove'), 0);
+  assert.equal((winListeners.get('blur') || []).length, 0);
+
+  // Frame and EVERY child node moved by exact (+200, +120)
+  const frameAfterDrag = ctrl.getState().frameBounds['brief-v2-frame-drag'];
+  assert.equal(frameAfterDrag.x, frameBeforeDrag.x + 200);
+  assert.equal(frameAfterDrag.y, frameBeforeDrag.y + 120);
+  assert.equal(Number(frameEl.dataset.x), frameBeforeDrag.x + 200);
+  assert.equal(Number(frameEl.dataset.y), frameBeforeDrag.y + 120);
+
+  for (const el of worldLayer.querySelectorAll('.egd-brief-spatial-node')) {
+    const prev = nodesBeforeDrag.get(el.dataset.nodeId);
+    assert.equal(Number(el.dataset.x), prev.x + 200, `node ${el.dataset.nodeId} x translated with frame`);
+    assert.equal(Number(el.dataset.y), prev.y + 120, `node ${el.dataset.nodeId} y translated with frame`);
+  }
+
+  // ALL internal AND external (card-ref) SVG edge paths recomputed live
+  for (const g of expanded.svgEl.querySelectorAll('.egd-brief-spatial-edge')) {
+    const id = g.getAttribute('data-edge-id');
+    const nextD = g.querySelector('.egd-brief-spatial-edge-path').getAttribute('d');
+    assert.notEqual(nextD, edgesBeforeDrag.get(id), `edge ${id} (${g.getAttribute('data-edge-kind')}) recomputed on frame drag`);
+    parseCubicBezierD(nextD);
+  }
+
+  // Programmatic moveFrame(briefId, dx, dy) translates board cleanly too
+  const moveRes = ctrl.moveFrame('brief-v2-frame-drag', -50, 30);
+  assert.equal(moveRes.ok, true);
+  assert.equal(moveRes.frameBounds.x, frameAfterDrag.x - 50);
+  assert.equal(moveRes.frameBounds.y, frameAfterDrag.y + 30);
+  assert.deepEqual(moveRes.frameOffset, { dx: 150, dy: 150 });
+  assert.equal(resetBtn.hidden, false, '[정렬] button stays visible after frame translation');
+
+  // Progressive update() omits originX/originY -> preserves moved origin AND translated draggedPositions!
+  const updatedRes = ctrl.update(
+    sampleSpatialBrief({
+      id: 'brief-v2-frame-drag',
+      blocks: [
+        ...brief.blocks,
+        { id: 'b-extra', type: 'callout', title: 'Appended', body: 'Appears inside moved board' },
+      ],
+    }),
+    { openCanvasCards }
+  );
+  assert.equal(updatedRes.ok, true);
+  const heroAfterUpdate = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'b-hero');
+  assert.equal(Number(heroAfterUpdate.dataset.x), heroInitial.x + 40 + 150, 'hero keeps individual drag + frame offset');
+  assert.equal(Number(heroAfterUpdate.dataset.y), heroInitial.y + 20 + 150, 'hero keeps individual drag + frame offset');
+  const metricsAfterUpdate = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'b-metrics');
+  const metricsInit = initialNodeCoords.get(metricsAfterUpdate.dataset.nodeId);
+  assert.equal(Number(metricsAfterUpdate.dataset.x), metricsInit.x + 150, 'non-dragged node stays at translated origin');
+  assert.equal(Number(metricsAfterUpdate.dataset.y), metricsInit.y + 150, 'non-dragged node stays at translated origin');
+
+  // window.blur safety teardown mid-frame-drag + overlapping pointerdown deduplication
+  const headerAfterUpdate = updatedRes.frameEl.querySelector('.egd-brief-spatial-frame-header');
+  headerAfterUpdate.dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100 });
+  doc.dispatch('pointermove', { clientX: 130, clientY: 120 });
+  assert.equal(updatedRes.frameEl.dataset.dragging, 'true');
+  assert.equal(docListenerCounts.get('pointermove'), 1);
+  assert.equal((winListeners.get('blur') || []).length, 1);
+
+  // Overlapping pointerdown cleans up previous drag without stacking listeners
+  headerAfterUpdate.dispatch('pointerdown', { button: 0, clientX: 200, clientY: 200 });
+  assert.equal(docListenerCounts.get('pointermove'), 1);
+  assert.equal((winListeners.get('blur') || []).length, 1);
+
+  // window.blur stops drag cleanly and removes all listeners
+  fakeWin.dispatch('blur');
+  assert.equal(updatedRes.frameEl.dataset.dragging, undefined);
+  assert.equal(docListenerCounts.get('pointermove'), 0);
+  assert.equal(docListenerCounts.get('pointerup'), 0);
+  assert.equal(docListenerCounts.get('pointercancel'), 0);
+  assert.equal((winListeners.get('blur') || []).length, 0);
+
+  // Re-expand original brief, move frame, then verify [정렬] resets BOTH frame offset and node drags cleanly
+  ctrl.collapse('brief-v2-frame-drag');
+  ctrl.expand(brief, { originX: 120, originY: 100, openCanvasCards });
+  const resetBtn2 = worldLayer.querySelector('.egd-brief-spatial-reset-btn');
+  assert.equal(resetBtn2.hidden, true);
+  ctrl.moveFrame('brief-v2-frame-drag', 180, 90);
+  assert.equal(resetBtn2.hidden, false, '[정렬] reveals after frame move alone');
+  resetBtn2.dispatch('click');
+  assert.equal(resetBtn2.hidden, true, '[정렬] hides after reset');
+  assert.deepEqual(ctrl.getState().frameBounds['brief-v2-frame-drag'], initialFrame);
+  for (const el of worldLayer.querySelectorAll('.egd-brief-spatial-node')) {
+    const clean = initialNodeCoords.get(el.dataset.nodeId);
+    assert.equal(Number(el.dataset.x), clean.x);
+    assert.equal(Number(el.dataset.y), clean.y);
+  }
+  const svgAfterReset = edgeLayer.querySelector('.egd-brief-spatial-edges');
+  for (const g of svgAfterReset.querySelectorAll('.egd-brief-spatial-edge')) {
+    const id = g.getAttribute('data-edge-id');
+    assert.equal(g.querySelector('.egd-brief-spatial-edge-path').getAttribute('d'), initialEdgePaths.get(id));
+  }
+
+  ctrl.dispose();
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
+});
+
+test('Spatial Brief v2 #2: built-in Prezi Tour Player ([발표] button, visual reading order, dimming, HUD bar, keyboard nav with editable guard, and dispose teardown)', () => {
+  const { doc, worldLayer, edgeLayer, FakeNode } = createStrictSpatialDom();
+  let activeElement = null;
+  Object.defineProperty(doc, 'activeElement', { get: () => activeElement, configurable: true });
+
+  const keydownListeners = [];
+  const origDocAdd = doc.addEventListener.bind(doc);
+  const origDocRemove = doc.removeEventListener.bind(doc);
+  doc.addEventListener = (type, fn) => {
+    if (type === 'keydown') keydownListeners.push(fn);
+    origDocAdd(type, fn);
+  };
+  doc.removeEventListener = (type, fn) => {
+    if (type === 'keydown') {
+      const idx = keydownListeners.indexOf(fn);
+      if (idx >= 0) keydownListeners.splice(idx, 1);
+    }
+    origDocRemove(type, fn);
+  };
+
+  const overviewEvents = [];
+  const focusEvents = [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onFrameOverview: payload => overviewEvents.push(payload),
+    onNodeFocus: payload => focusEvents.push(payload),
+  });
+
+  const expanded = ctrl.expand(sampleSpatialBrief({ id: 'brief-v2-tour' }), { originX: 120, originY: 120 });
+  assert.equal(expanded.ok, true);
+
+  const frameEl = expanded.frameEl;
+  const tourBtn = frameEl.querySelector('[data-spatial-action="start-tour"]');
+  assert.ok(tourBtn, '[발표] button mounted in frame header');
+  assert.equal(tourBtn.textContent, '발표');
+  assert.equal(tourBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(ctrl.getTourState('brief-v2-tour').active, false);
+
+  // Clicking [발표] starts tour at stop 0 (전체 조망)
+  tourBtn.dispatch('click');
+  const s0 = ctrl.getTourState('brief-v2-tour');
+  assert.equal(s0.active, true);
+  assert.equal(s0.stepIndex, 0);
+  assert.equal(s0.totalSteps, 8, '1 overview stop + 7 spatial nodes');
+  assert.equal(s0.currentStop.kind, 'overview');
+  assert.equal(tourBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(frameEl.getAttribute('data-tour-active'), 'true');
+  assert.equal(keydownListeners.length, 1, 'attaches exactly one keydown listener while tour is active');
+
+  // Verify visual reading order of tour stops: overview -> hero -> metrics -> 3 flow nodes -> checklist -> spotlight
+  assert.deepEqual(
+    s0.stops.map(st => st.kind === 'overview' ? 'overview' : (st.blockType === 'flow' ? st.nodeId.split('-').slice(-2).join('-') : st.blockId)),
+    ['overview', 'b-hero', 'b-metrics', 'fn-mcp', 'fn-canvas', 'fn-shell', 'b-check', 'b-spot']
+  );
+
+  // Overview stop fires onFrameOverview with zoomHint and dims zero nodes
+  assert.equal(overviewEvents.length, 1);
+  assert.equal(overviewEvents[0].briefId, 'brief-v2-tour');
+  assert.ok(Number.isFinite(overviewEvents[0].zoomHint));
+  assert.equal(overviewEvents[0].fromTour, true);
+  for (const el of worldLayer.querySelectorAll('.egd-brief-spatial-node')) {
+    assert.equal(el.getAttribute('data-tour-active'), null);
+    assert.equal(el.getAttribute('data-tour-dim'), null);
+  }
+
+  // Floating tour HUD bar mounted inside frameEl
+  const hudEl = frameEl.querySelector('.egd-brief-spatial-tour-hud');
+  assert.ok(hudEl, 'floating tour HUD mounted inside frame');
+  const hudLabel = hudEl.querySelector('[data-testid="spatial-brief-tour-label"]');
+  const prevBtn = hudEl.querySelector('[data-testid="spatial-brief-tour-prev"]');
+  const nextBtn = hudEl.querySelector('[data-testid="spatial-brief-tour-next"]');
+  const stopBtn = hudEl.querySelector('[data-testid="spatial-brief-tour-stop"]');
+  assert.equal(hudLabel.textContent, '전체 조망 · 1 / 8');
+  assert.equal(prevBtn.textContent, '이전');
+  assert.equal(nextBtn.textContent, '다음');
+  assert.equal(stopBtn.textContent, '종료');
+  assert.equal(prevBtn.disabled, true);
+  assert.equal(nextBtn.disabled, false);
+
+  // Advance to stop 1 (hero) via HUD [다음] button
+  nextBtn.dispatch('click');
+  const s1 = ctrl.getTourState('brief-v2-tour');
+  assert.equal(s1.stepIndex, 1);
+  assert.equal(s1.currentStop.kind, 'node');
+  assert.equal(s1.currentStop.blockId, 'b-hero');
+  assert.equal(hudLabel.textContent, `${s1.currentStop.title} · 2 / 8`);
+  assert.equal(prevBtn.disabled, false);
+  assert.equal(focusEvents.length, 1);
+  assert.equal(focusEvents[0].node.blockId, 'b-hero');
+  assert.ok(Number.isFinite(focusEvents[0].zoomHint));
+  assert.equal(focusEvents[0].fromTour, true);
+
+  // Active node carries data-tour-active="true", all siblings carry data-tour-dim="true"
+  const nodeEls = worldLayer.querySelectorAll('.egd-brief-spatial-node');
+  for (const el of nodeEls) {
+    if (el.dataset.nodeId === s1.currentStop.nodeId) {
+      assert.equal(el.getAttribute('data-tour-active'), 'true');
+      assert.equal(el.getAttribute('data-tour-dim'), null);
+    } else {
+      assert.equal(el.getAttribute('data-tour-active'), null);
+      assert.equal(el.getAttribute('data-tour-dim'), 'true');
+    }
+  }
+
+  // Keyboard ArrowRight -> stop 2 (metrics), Space -> stop 3 (fn-mcp), ArrowLeft -> stop 2 (metrics)
+  doc.dispatch('keydown', { key: 'ArrowRight' });
+  assert.equal(ctrl.getTourState('brief-v2-tour').stepIndex, 2);
+  assert.equal(ctrl.getTourState('brief-v2-tour').currentStop.blockId, 'b-metrics');
+
+  doc.dispatch('keydown', { key: ' ', code: 'Space' });
+  assert.equal(ctrl.getTourState('brief-v2-tour').stepIndex, 3);
+  assert.equal(ctrl.getTourState('brief-v2-tour').currentStop.title, 'MCP Tool');
+
+  doc.dispatch('keydown', { key: 'ArrowLeft' });
+  assert.equal(ctrl.getTourState('brief-v2-tour').stepIndex, 2);
+
+  // Editable focus guard: <input>, <textarea>, and contenteditable ignore ArrowRight / Space / ArrowLeft / Escape
+  const inputEl = new FakeNode('input', HTML_NS);
+  const textareaEl = new FakeNode('textarea', HTML_NS);
+  const editableDiv = new FakeNode('div', HTML_NS);
+  editableDiv.setAttribute('contenteditable', 'true');
+
+  for (const editable of [inputEl, textareaEl, editableDiv]) {
+    activeElement = editable;
+    doc.dispatch('keydown', { key: 'ArrowRight', target: editable });
+    doc.dispatch('keydown', { key: ' ', code: 'Space', target: editable });
+    doc.dispatch('keydown', { key: 'ArrowLeft', target: editable });
+    doc.dispatch('keydown', { key: 'Escape', target: editable });
+    assert.equal(ctrl.getTourState('brief-v2-tour').active, true);
+    assert.equal(ctrl.getTourState('brief-v2-tour').stepIndex, 2);
+  }
+  activeElement = null;
+
+  // Programmatic prevTourStep back to overview (step 0) fires onFrameOverview again
+  ctrl.prevTourStep('brief-v2-tour');
+  ctrl.prevTourStep('brief-v2-tour');
+  assert.equal(ctrl.getTourState('brief-v2-tour').stepIndex, 0);
+  assert.equal(overviewEvents.length, 2);
+  assert.equal(hudLabel.textContent, '전체 조망 · 1 / 8');
+
+  // Keyboard Escape stops tour cleanly, removes HUD & keydown listener, and clears all tour attributes
+  doc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(ctrl.getTourState('brief-v2-tour').active, false);
+  assert.equal(tourBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(frameEl.getAttribute('data-tour-active'), null);
+  assert.equal(frameEl.querySelector('.egd-brief-spatial-tour-hud'), null);
+  assert.equal(keydownListeners.length, 0, 'Escape removes keydown listener with 0 leaks');
+  for (const el of nodeEls) {
+    assert.equal(el.getAttribute('data-tour-active'), null);
+    assert.equal(el.getAttribute('data-tour-dim'), null);
+  }
+
+  // Start again and verify dispose() tears down active tour + keydown listener + DOM with 0 orphans
+  ctrl.startTour('brief-v2-tour');
+  ctrl.nextTourStep('brief-v2-tour');
+  assert.equal(keydownListeners.length, 1);
+  const disposed = ctrl.dispose();
+  assert.equal(disposed.disposed, true);
+  assert.equal(keydownListeners.length, 0, 'dispose() cleans up active tour keydown listener');
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
+});
+
+test('Spatial Brief v2 #3: attachExternalCardRef() mounts live dashed card-ref SVG arrow, updates on moveFrame/syncExternalCards, and persists across update()', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const brief = sampleSpatialBrief({ id: 'brief-v2-linker' });
+  const expanded = ctrl.expand(brief, { originX: 120, originY: 120, openCanvasCards: [] });
+  assert.equal(expanded.ok, true);
+
+  const svgEl = expanded.svgEl;
+  assert.equal(svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0);
+
+  const metricsNode = expanded.plan.nodes.find(n => n.blockId === 'b-metrics');
+  const checkNode = expanded.plan.nodes.find(n => n.blockId === 'b-check');
+  assert.ok(metricsNode && checkNode);
+
+  // Invalid inputs fail safely without throwing
+  assert.equal(ctrl.attachExternalCardRef('missing-brief', metricsNode.nodeId, { id: 'c1', geometry: { x: 0, y: 0, width: 100, height: 100 } }).ok, false);
+  assert.equal(ctrl.attachExternalCardRef('brief-v2-linker', 'missing-node', { id: 'c1', geometry: { x: 0, y: 0, width: 100, height: 100 } }).ok, false);
+  assert.equal(ctrl.attachExternalCardRef('brief-v2-linker', metricsNode.nodeId, { id: 'c-no-rect' }).ok, false);
+
+  // Attach live ad-hoc card-ref to an open Browser card
+  const browserCard = {
+    id: 'card-live-browser',
+    type: 'browser',
+    title: 'Grafana Live',
+    geometry: { x: 1520, y: 180, width: 420, height: 300 },
+  };
+  const link1 = ctrl.attachExternalCardRef('brief-v2-linker', metricsNode.nodeId, browserCard);
+  assert.equal(link1.ok, true);
+  assert.equal(link1.briefId, 'brief-v2-linker');
+  assert.equal(link1.nodeId, metricsNode.nodeId);
+  assert.equal(link1.targetCardId, 'card-live-browser');
+  assert.equal(link1.edge.kind, 'card-ref');
+  assert.equal(link1.edge.style, 'dashed');
+  parseCubicBezierD(link1.edge.d);
+
+  // Attach a second live ad-hoc card-ref to an open Entity Frame
+  const entityFrame = {
+    id: 'ef-prod-db',
+    type: 'entity',
+    kind: 'entity-frame',
+    cardType: 'entity',
+    title: '운영 DB 클러스터',
+    subjectId: 'prod-db',
+    geometry: { x: 1520, y: 640, width: 500, height: 340 },
+  };
+  const link2 = ctrl.attachExternalCardRef('brief-v2-linker', checkNode.nodeId, entityFrame);
+  assert.equal(link2.ok, true);
+  assert.equal(link2.targetCardId, 'ef-prod-db');
+
+  // Verify SVG structure: 2 dashed card-ref edges, painted BEFORE .egd-brief-spatial-edge-labels, with pill labels & expanded viewBox
+  const cardRefGroups = svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref');
+  assert.equal(cardRefGroups.length, 2);
+  const labelLayer = svgEl.querySelector('.egd-brief-spatial-edge-labels');
+  assert.ok(labelLayer);
+  assert.equal(svgEl.children[svgEl.children.length - 1], labelLayer, 'label layer stays last in SVG paint order');
+  for (const cg of cardRefGroups) {
+    const p = cg.querySelector('.egd-brief-spatial-edge-path');
+    assert.equal(p.getAttribute('stroke-dasharray'), '6 5');
+    assert.ok(svgEl.children.indexOf(cg) < svgEl.children.indexOf(labelLayer));
+  }
+  const [vbX, , vbW] = svgEl.getAttribute('viewBox').split(' ').map(Number);
+  assert.ok(vbX + vbW >= 1520 + 500, 'SVG viewBox expands to cover attached external card');
+
+  // Re-attaching same (nodeId, targetCardId) updates in place without duplicating SVG edge groups
+  const relink1 = ctrl.attachExternalCardRef('brief-v2-linker', metricsNode.nodeId, {
+    ...browserCard,
+    geometry: { x: 1620, y: 210, width: 420, height: 300 },
+  });
+  assert.equal(relink1.ok, true);
+  assert.equal(relink1.edgeId, link1.edgeId);
+  assert.equal(svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 2);
+
+  // Moving the Spatial Brief frame recomputes attached card-ref Bezier path live!
+  const browserEdgeG = cardRefGroups.find(g => g.getAttribute('data-target-card-id') === 'card-live-browser');
+  const browserPathEl = browserEdgeG.querySelector('.egd-brief-spatial-edge-path');
+  const pathBeforeFrameMove = browserPathEl.getAttribute('d');
+  ctrl.moveFrame('brief-v2-linker', 80, 60);
+  const pathAfterFrameMove = browserPathEl.getAttribute('d');
+  assert.notEqual(pathAfterFrameMove, pathBeforeFrameMove, 'moveFrame recomputes attached card-ref SVG path live');
+  parseCubicBezierD(pathAfterFrameMove);
+
+  // syncExternalCards() moves the linked external cards and preserves ad-hoc edges cleanly!
+  const movedExternalCards = [
+    { ...browserCard, geometry: { x: 2040, y: 120, width: 420, height: 300 } },
+    { ...entityFrame, geometry: { x: 2040, y: 740, width: 500, height: 340 } },
+  ];
+  assert.equal(ctrl.syncExternalCards(movedExternalCards, 'brief-v2-linker'), true);
+  const pathAfterSync = browserPathEl.getAttribute('d');
+  assert.notEqual(pathAfterSync, pathAfterFrameMove, 'syncExternalCards updates attached card-ref SVG path live');
+  parseCubicBezierD(pathAfterSync);
+
+  // Partial syncExternalCards() (omitting entityFrame) keeps both ad-hoc links alive without dropping them
+  assert.equal(ctrl.syncExternalCards([movedExternalCards[0]], 'brief-v2-linker'), false);
+  assert.equal(svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 2);
+
+  // Progressive update() preserves attached ad-hoc card-ref edges with their synced coordinates!
+  const updated = ctrl.update(
+    sampleSpatialBrief({
+      id: 'brief-v2-linker',
+      title: 'Updated After Ad-Hoc Link',
+    })
+  );
+  assert.equal(updated.ok, true);
+  const edgesAfterUpdate = updated.svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref');
+  assert.equal(edgesAfterUpdate.length, 2, 'update() preserves ad-hoc attached external card-ref edges');
+  assert.deepEqual(
+    edgesAfterUpdate.map(g => g.getAttribute('data-target-card-id')).sort(),
+    ['card-live-browser', 'ef-prod-db']
+  );
+
+  ctrl.dispose();
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
+});

@@ -485,13 +485,17 @@ test('Spatial Canvas [+ 메모] header button appends a draggable tip callout ca
   assert.equal(addNoteBtn.getAttribute('data-spatial-action'), 'add-note');
   assert.equal(addNoteBtn.textContent, '+ 메모');
 
-  // Verify button sits beside [정렬] and [카드로 접기] in frame actions
+  // Verify buttons sit neatly in frame actions: [+ 메모], [발표], [정렬], [카드로 접기]
   const actionsEl = frameHead.querySelector('.egd-brief-spatial-frame-actions');
   const actionButtons = actionsEl.querySelectorAll('button');
   assert.deepEqual(
     actionButtons.map(b => b.textContent),
-    ['+ 메모', '정렬', '카드로 접기']
+    ['+ 메모', '발표', '정렬', '카드로 접기']
   );
+  const tourBtn = frameHead.querySelector('[data-spatial-action="start-tour"]');
+  assert.ok(tourBtn, 'Header must include [발표] tour button');
+  assert.equal(tourBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(tourBtn.getAttribute('data-no-spatial-drag'), 'true');
 
   // Clicking [+ 메모] fires onAddUserNote and immediately mounts an editable draggable callout card
   addNoteBtn.dispatch('click');
@@ -1312,4 +1316,57 @@ test('End-to-end export parity: Spatial Brief with agent-card user note + user-a
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Spatial Brief v2 Prezi Tour coexists safely with inline node note editing: typing Space/Arrows/Escape in note textarea never hijacks active tour', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
+  const focusCalls = [];
+  const overviewCalls = [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onNodeFocus: payload => focusCalls.push(payload),
+    onFrameOverview: payload => overviewCalls.push(payload),
+  });
+
+  ctrl.expand(sampleCollabBrief({ id: 'brief-tour-collab-guard' }), { originX: 100, originY: 100 });
+  const startRes = ctrl.startTour('brief-tour-collab-guard');
+  assert.equal(startRes.ok, true);
+  assert.equal(startRes.stepIndex, 0);
+  assert.equal(overviewCalls.length, 1);
+
+  ctrl.nextTourStep('brief-tour-collab-guard');
+  assert.equal(ctrl.getTourState('brief-tour-collab-guard').stepIndex, 1);
+  assert.equal(focusCalls.length, 1);
+
+  // Open inline note editor on the first card while tour is active
+  const heroEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'b-hero');
+  heroEl.querySelector('.egd-brief-spatial-note-btn').dispatch('click');
+  const textarea = heroEl.querySelector('textarea');
+  assert.ok(textarea);
+  assert.equal(doc.activeElement, textarea);
+
+  // Dispatch ArrowRight, Space, ArrowLeft, Escape on document while textarea is focused -> tour must NOT advance or stop!
+  doc.dispatch('keydown', { key: 'ArrowRight', target: textarea });
+  doc.dispatch('keydown', { key: ' ', code: 'Space', target: textarea });
+  doc.dispatch('keydown', { key: 'ArrowLeft', target: textarea });
+  doc.dispatch('keydown', { key: 'Escape', target: textarea });
+
+  const stateWhileEditing = ctrl.getTourState('brief-tour-collab-guard');
+  assert.equal(stateWhileEditing.active, true, 'Tour stays active when keys are pressed inside note textarea');
+  assert.equal(stateWhileEditing.stepIndex, 1, 'Tour step must not change while typing in note textarea');
+
+  // Close textarea via Escape on textarea itself, then verify tour Escape stops tour cleanly
+  textarea.dispatch('keydown', { key: 'Escape' });
+  assert.equal(heroEl.querySelector('textarea'), null);
+  // Move focus away from editable input
+  heroEl.focus();
+  doc.dispatch('keydown', { key: 'Escape', target: heroEl });
+  assert.equal(ctrl.getTourState('brief-tour-collab-guard').active, false);
+
+  ctrl.dispose();
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
 });

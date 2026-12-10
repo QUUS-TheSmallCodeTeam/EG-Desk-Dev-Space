@@ -1118,6 +1118,67 @@ function removeDomNode(el) {
   } catch {}
 }
 
+function setDataAttr(el, camelKey, attrName, value) {
+  if (!el) return;
+  const str = String(value);
+  if (el.dataset) el.dataset[camelKey] = str;
+  el.setAttribute?.(attrName, str);
+}
+
+function clearDataAttr(el, camelKey, attrName) {
+  if (!el) return;
+  if (el.dataset) delete el.dataset[camelKey];
+  el.removeAttribute?.(attrName);
+}
+
+function isEditableElement(target) {
+  let curr = target;
+  for (let depth = 0; depth < 6 && curr; depth++) {
+    const tag = String(curr.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      return true;
+    }
+    if (curr.isContentEditable === true) {
+      return true;
+    }
+    const ce = curr.getAttribute?.('contenteditable');
+    if (ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false') {
+      return true;
+    }
+    curr = curr.parentNode || null;
+  }
+  return false;
+}
+
+function orderNodesInVisualReadingOrder(nodes) {
+  if (!Array.isArray(nodes) || nodes.length <= 1) {
+    return Array.isArray(nodes) ? [...nodes] : [];
+  }
+  const indexed = nodes.map((node, idx) => ({
+    node,
+    idx,
+    x: finiteNum(node?.x, 0),
+    y: finiteNum(node?.y, 0),
+  }));
+  indexed.sort((a, b) => (a.y - b.y) || (a.x - b.x) || (a.idx - b.idx));
+  const ROW_BAND_TOLERANCE = 48;
+  const rows = [];
+  for (const item of indexed) {
+    const lastRow = rows[rows.length - 1];
+    if (!lastRow || (item.y - lastRow.anchorY) > ROW_BAND_TOLERANCE) {
+      rows.push({ anchorY: item.y, items: [item] });
+    } else {
+      lastRow.items.push(item);
+    }
+  }
+  const ordered = [];
+  for (const row of rows) {
+    row.items.sort((a, b) => (a.x - b.x) || (a.y - b.y) || (a.idx - b.idx));
+    for (const item of row.items) ordered.push(item.node);
+  }
+  return ordered;
+}
+
 function isInteractiveDragTarget(target) {
   let curr = target;
   for (let depth = 0; depth < 6 && curr; depth++) {
@@ -1334,11 +1395,13 @@ export function createSpatialBriefController({
   }
   const resolvedEdgeLayer = edgeLayer || worldLayer;
 
-  // Map<briefId, { plan, frameEl, nodeEls: Map<nodeId, el>, noteOpeners: Map<nodeId, fn>, activeEditor, svgEl, edgeEls, draggedPositions, activeNodeIds, options, cleanupFns }>
+  // Map<briefId, { plan, frameEl, headerEl, resetBtn, tourBtn, nodeEls, noteOpeners, activeEditor, svgEl, labelLayer, edgeEls, projectedPositions, draggedPositions, initialOrigin, frameOffset, attachedCardRefs, tour, activeNodeIds, options, cleanupFns }>
   const entries = new Map();
   const pendingAutoEditNodeIds = new Set();
   const autoEditedNodeIds = new Set();
   let activeBriefId = null;
+  let activeTourBriefId = null;
+  let adhocEdgeSeq = 0;
 
   function computeSvgBounds(entry) {
     const f = entry.plan.frame;
@@ -1417,10 +1480,36 @@ export function createSpatialBriefController({
     }
   }
 
+  function syncCameraPlanRects(entry) {
+    const cam = entry?.plan?.cameraPlan;
+    if (!cam) return;
+    if (cam.overview && entry.plan.frame) {
+      cam.overview.rect = {
+        x: entry.plan.frame.x,
+        y: entry.plan.frame.y,
+        width: entry.plan.frame.width,
+        height: entry.plan.frame.height,
+      };
+    }
+    if (Array.isArray(cam.nodes)) {
+      for (const camNode of cam.nodes) {
+        const liveNode = entry.plan.nodeById.get(camNode.nodeId);
+        if (liveNode) {
+          camNode.rect = {
+            x: liveNode.x,
+            y: liveNode.y,
+            width: liveNode.width,
+            height: liveNode.height,
+          };
+        }
+      }
+    }
+  }
+
   function refreshFrameAndEdges(entry, movedNodeId = null) {
     const f = computeFrameFromNodes(entry.plan.brief, entry.plan.nodes, {
-      originX: entry.plan.frame.x,
-      originY: entry.plan.frame.y,
+      originX: finiteNum(entry.options?.originX, entry.plan.frame.x),
+      originY: finiteNum(entry.options?.originY, entry.plan.frame.y),
       padTop: entry.plan.frame.padTop ?? SPATIAL_BRIEF_DEFAULTS.padTop,
       padX: entry.plan.frame.padX ?? SPATIAL_BRIEF_DEFAULTS.padX,
       padBottom: entry.plan.frame.padBottom ?? SPATIAL_BRIEF_DEFAULTS.padBottom,
@@ -1434,7 +1523,97 @@ export function createSpatialBriefController({
       }
       updateEdgeGeometryInDom(entry, edge);
     }
+    syncCameraPlanRects(entry);
     syncSvgCanvasBox(entry);
+  }
+
+  function mountSingleEdgeInSvg(entry, edge) {
+    if (!entry?.svgEl || !edge) return null;
+    const briefId = entry.plan.briefId;
+    const solidMarkerId = `sb-arrow-solid-${briefId}`;
+    const refMarkerId = `sb-arrow-ref-${briefId}`;
+    const isCardRef = edge.kind === 'card-ref';
+
+    const g = createSvgEl(doc, 'g', {
+      class: `egd-brief-spatial-edge egd-brief-spatial-edge-${edge.kind}`,
+      'data-edge-id': edge.edgeId,
+      'data-edge-kind': edge.kind,
+      'data-from-node-id': edge.fromNodeId,
+      ...(edge.toNodeId ? { 'data-to-node-id': edge.toNodeId } : {}),
+      ...(edge.targetCardId ? { 'data-target-card-id': edge.targetCardId } : {}),
+      'data-tone': edge.tone || 'neutral',
+      'data-angle-deg': String(edge.angleDeg ?? 0),
+    });
+
+    const pathEl = createSvgEl(doc, 'path', {
+      class: 'egd-brief-spatial-edge-path',
+      d: edge.d,
+      fill: 'none',
+      'marker-end': `url(#${isCardRef ? refMarkerId : solidMarkerId})`,
+      ...(isCardRef || edge.style === 'dashed' ? { 'stroke-dasharray': '6 5' } : {}),
+    });
+    g.appendChild(pathEl);
+
+    const svg = entry.svgEl;
+    const existingLabelLayer = entry.labelLayer;
+    if (existingLabelLayer && existingLabelLayer.parentNode === svg) {
+      if (typeof svg.insertBefore === 'function') {
+        svg.insertBefore(g, existingLabelLayer);
+      } else {
+        svg.appendChild(g);
+        svg.removeChild(existingLabelLayer);
+        svg.appendChild(existingLabelLayer);
+      }
+    } else {
+      svg.appendChild(g);
+    }
+
+    let labelGroup = null;
+    let labelRect = null;
+    let labelText = null;
+    let labelTitle = null;
+    if (edge.label) {
+      if (!entry.labelLayer) {
+        entry.labelLayer = createSvgEl(doc, 'g', {
+          class: 'egd-brief-spatial-edge-labels',
+          'data-testid': 'spatial-brief-edge-labels',
+        });
+      }
+      if (entry.labelLayer.parentNode !== svg) {
+        svg.appendChild(entry.labelLayer);
+      }
+      const pill = resolveEdgeLabelPill(edge.label, edge);
+      labelGroup = createSvgEl(doc, 'g', {
+        class: `egd-brief-spatial-edge-label egd-brief-spatial-edge-label-${edge.kind}`,
+        'data-edge-id': edge.edgeId,
+        'data-edge-kind': edge.kind,
+        ...(pill.truncated ? { 'data-truncated': 'true' } : {}),
+      });
+      labelRect = createSvgEl(doc, 'rect', {
+        x: String(Math.round(edge.midpoint.x - pill.pillWidth / 2)),
+        y: String(Math.round(edge.midpoint.y - 10)),
+        width: String(pill.pillWidth),
+        height: '20',
+        rx: '6',
+        ry: '6',
+        class: 'egd-brief-spatial-edge-label-bg',
+      });
+      labelText = createSvgEl(doc, 'text', {
+        x: String(Math.round(edge.midpoint.x)),
+        y: String(Math.round(edge.midpoint.y + 4)),
+        'text-anchor': 'middle',
+        class: 'egd-brief-spatial-edge-label-text',
+      }, pill.displayLabel);
+      labelTitle = createSvgEl(doc, 'title', {}, pill.fullLabel);
+      labelGroup.appendChild(labelRect);
+      labelGroup.appendChild(labelText);
+      labelGroup.appendChild(labelTitle);
+      entry.labelLayer.appendChild(labelGroup);
+    }
+
+    const domRef = { g, pathEl, labelGroup, labelRect, labelText, labelTitle };
+    entry.edgeEls.set(edge.edgeId, domRef);
+    return domRef;
   }
 
   function buildEdgeSvg(entry) {
@@ -1486,86 +1665,55 @@ export function createSpatialBriefController({
       class: 'egd-brief-spatial-edge-labels',
       'data-testid': 'spatial-brief-edge-labels',
     });
-    let hasLabels = false;
-    for (const edge of entry.plan.edges) {
-      const isCardRef = edge.kind === 'card-ref';
-      const g = createSvgEl(doc, 'g', {
-        class: `egd-brief-spatial-edge egd-brief-spatial-edge-${edge.kind}`,
-        'data-edge-id': edge.edgeId,
-        'data-edge-kind': edge.kind,
-        'data-from-node-id': edge.fromNodeId,
-        ...(edge.toNodeId ? { 'data-to-node-id': edge.toNodeId } : {}),
-        ...(edge.targetCardId ? { 'data-target-card-id': edge.targetCardId } : {}),
-        'data-tone': edge.tone || 'neutral',
-        'data-angle-deg': String(edge.angleDeg ?? 0),
-      });
-
-      const pathEl = createSvgEl(doc, 'path', {
-        class: 'egd-brief-spatial-edge-path',
-        d: edge.d,
-        fill: 'none',
-        'marker-end': `url(#${isCardRef ? refMarkerId : solidMarkerId})`,
-        ...(isCardRef || edge.style === 'dashed' ? { 'stroke-dasharray': '6 5' } : {}),
-      });
-      g.appendChild(pathEl);
-      svg.appendChild(g);
-
-      let labelGroup = null;
-      let labelRect = null;
-      let labelText = null;
-      let labelTitle = null;
-      if (edge.label) {
-        const pill = resolveEdgeLabelPill(edge.label, edge);
-        labelGroup = createSvgEl(doc, 'g', {
-          class: `egd-brief-spatial-edge-label egd-brief-spatial-edge-label-${edge.kind}`,
-          'data-edge-id': edge.edgeId,
-          'data-edge-kind': edge.kind,
-          ...(pill.truncated ? { 'data-truncated': 'true' } : {}),
-        });
-        labelRect = createSvgEl(doc, 'rect', {
-          x: String(Math.round(edge.midpoint.x - pill.pillWidth / 2)),
-          y: String(Math.round(edge.midpoint.y - 10)),
-          width: String(pill.pillWidth),
-          height: '20',
-          rx: '6',
-          ry: '6',
-          class: 'egd-brief-spatial-edge-label-bg',
-        });
-        labelText = createSvgEl(doc, 'text', {
-          x: String(Math.round(edge.midpoint.x)),
-          y: String(Math.round(edge.midpoint.y + 4)),
-          'text-anchor': 'middle',
-          class: 'egd-brief-spatial-edge-label-text',
-        }, pill.displayLabel);
-        labelTitle = createSvgEl(doc, 'title', {}, pill.fullLabel);
-        labelGroup.appendChild(labelRect);
-        labelGroup.appendChild(labelText);
-        labelGroup.appendChild(labelTitle);
-        labelLayer.appendChild(labelGroup);
-        hasLabels = true;
-      }
-
-      edgeEls.set(edge.edgeId, { g, pathEl, labelGroup, labelRect, labelText, labelTitle });
-    }
-    if (hasLabels) {
-      svg.appendChild(labelLayer);
-    }
-
     entry.svgEl = svg;
     entry.edgeEls = edgeEls;
+    entry.labelLayer = labelLayer;
+    for (const edge of entry.plan.edges) {
+      mountSingleEdgeInSvg(entry, edge);
+    }
     syncSvgCanvasBox(entry);
     return svg;
   }
 
   function syncResetButtonVisibility(entry) {
     if (!entry?.resetBtn) return;
-    const hasManualOffsets = entry.draggedPositions.size > 0;
+    const hasFrameOffset = Boolean(entry.frameOffset && (entry.frameOffset.dx !== 0 || entry.frameOffset.dy !== 0));
+    const hasManualOffsets = entry.draggedPositions.size > 0 || hasFrameOffset;
     entry.resetBtn.hidden = !hasManualOffsets;
     if (hasManualOffsets) {
       entry.resetBtn.removeAttribute?.('hidden');
     } else {
       entry.resetBtn.setAttribute?.('hidden', '');
     }
+  }
+
+  function translateFrameEntry(entry, dx, dy) {
+    const intDx = Math.round(finiteNum(dx, 0));
+    const intDy = Math.round(finiteNum(dy, 0));
+    if (!entry || (intDx === 0 && intDy === 0)) return false;
+
+    for (const node of entry.plan.nodes) {
+      node.x = Math.round(node.x + intDx);
+      node.y = Math.round(node.y + intDy);
+      const nodeEl = entry.nodeEls.get(node.nodeId);
+      if (nodeEl) applyBoxGeometry(nodeEl, node);
+    }
+
+    for (const [nodeId, pos] of entry.draggedPositions.entries()) {
+      entry.draggedPositions.set(nodeId, {
+        x: Math.round(pos.x + intDx),
+        y: Math.round(pos.y + intDy),
+      });
+    }
+
+    entry.frameOffset.dx += intDx;
+    entry.frameOffset.dy += intDy;
+    entry.options.originX = Math.round(entry.initialOrigin.x + entry.frameOffset.dx);
+    entry.options.originY = Math.round(entry.initialOrigin.y + entry.frameOffset.dy);
+
+    refreshFrameAndEdges(entry, null);
+    syncResetButtonVisibility(entry);
+    return true;
   }
 
   function buildFrameEl(entry) {
@@ -1598,23 +1746,58 @@ export function createSpatialBriefController({
       addUserNoteCard(frame.briefId);
     });
 
+    const tourBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-tour-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'start-tour',
+        'data-no-spatial-drag': 'true',
+        'aria-pressed': 'false',
+        title: '프레지 발표 투어 시작',
+        'aria-label': '프레지 발표 투어 시작',
+      },
+      data: {
+        testid: 'spatial-brief-start-tour',
+        spatialAction: 'start-tour',
+        noSpatialDrag: 'true',
+        briefId: frame.briefId,
+      },
+      text: '발표',
+    });
+    entry.tourBtn = tourBtn;
+    tourBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    tourBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
+    tourBtn.addEventListener('click', ev => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      if (entry.tour?.active) {
+        stopTour(frame.briefId);
+      } else {
+        startTour(frame.briefId);
+      }
+    });
+
     const resetBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-reset-btn',
       attrs: {
         type: 'button',
         'data-spatial-action': 'reset-layout',
+        'data-no-spatial-drag': 'true',
         title: '카드 배치를 기본 격자로 정렬',
         'aria-label': '카드 배치를 기본 격자로 정렬',
       },
       data: {
         testid: 'spatial-brief-reset-layout',
         spatialAction: 'reset-layout',
+        noSpatialDrag: 'true',
         briefId: frame.briefId,
       },
       text: '정렬',
     });
     entry.resetBtn = resetBtn;
     syncResetButtonVisibility(entry);
+    resetBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    resetBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
     resetBtn.addEventListener('click', ev => {
       ev?.stopPropagation?.();
       resetLayout(frame.briefId);
@@ -1625,15 +1808,19 @@ export function createSpatialBriefController({
       attrs: {
         type: 'button',
         'data-brief-action': 'collapse-spatial',
+        'data-no-spatial-drag': 'true',
         title: '브리프를 카드로 접기',
       },
       data: {
         testid: 'spatial-brief-collapse',
         briefAction: 'collapse-spatial',
+        noSpatialDrag: 'true',
         briefId: frame.briefId,
       },
       text: '카드로 접기',
     });
+    collapseBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    collapseBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
     collapseBtn.addEventListener('click', ev => {
       ev?.stopPropagation?.();
       if (typeof onCollapseToShell === 'function') {
@@ -1664,6 +1851,7 @@ export function createSpatialBriefController({
         text: countText,
       }),
       addNoteBtn,
+      tourBtn,
       resetBtn,
       collapseBtn,
     ]);
@@ -1672,6 +1860,7 @@ export function createSpatialBriefController({
       className: 'egd-brief-spatial-frame-header egd-brief-spatial-frame-head',
       data: { testid: 'spatial-brief-frame-header' },
     }, [headerLeft, headerRight]);
+    entry.headerEl = header;
 
     const frameEl = createHtmlEl(doc, 'section', {
       className: 'egd-brief-spatial-frame',
@@ -1683,6 +1872,89 @@ export function createSpatialBriefController({
         tone: frame.tone || 'primary',
       },
     }, [header]);
+
+    // Whole-board drag via frame header (ignores buttons and [data-no-spatial-drag="true"]).
+    let activeFinishFrameDrag = null;
+    const onHeaderPointerDown = ev => {
+      if (!ev) return;
+      if (typeof ev.button === 'number' && ev.button !== 0) return;
+      if (isInteractiveDragTarget(ev.target)) return;
+      ev.stopPropagation?.();
+      if (activeFinishFrameDrag) {
+        activeFinishFrameDrag();
+      }
+
+      const startX = finiteNum(ev.clientX, 0);
+      const startY = finiteNum(ev.clientY, 0);
+      const scale = Math.max(0.1, finiteNum(
+        typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
+        1
+      ));
+      const win = doc?.defaultView || null;
+      let prevAppliedDx = 0;
+      let prevAppliedDy = 0;
+      let moved = false;
+      let finished = false;
+      let lastEvt = null;
+
+      const finishFrameDrag = () => {
+        if (finished) return;
+        finished = true;
+        if (activeFinishFrameDrag === finishFrameDrag) activeFinishFrameDrag = null;
+        if (typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('pointermove', onPointerMove);
+          doc.removeEventListener('pointerup', onPointerUp);
+          doc.removeEventListener('pointercancel', onPointerUp);
+        }
+        win?.removeEventListener?.('blur', finishFrameDrag);
+        header.removeEventListener?.('pointermove', onPointerMove);
+        header.removeEventListener?.('pointerup', onPointerUp);
+        header.removeEventListener?.('pointercancel', onPointerUp);
+        entry.cleanupFns.delete(finishFrameDrag);
+        clearDataAttr(frameEl, 'dragging', 'data-dragging');
+        clearDataAttr(header, 'dragging', 'data-dragging');
+      };
+
+      const onPointerMove = moveEv => {
+        if (!moveEv || moveEv === lastEvt) return;
+        lastEvt = moveEv;
+        const cx = finiteNum(moveEv.clientX, startX);
+        const cy = finiteNum(moveEv.clientY, startY);
+        const rawDx = (cx - startX) / scale;
+        const rawDy = (cy - startY) / scale;
+        if (!moved && Math.abs(rawDx) + Math.abs(rawDy) < 1) return;
+        moved = true;
+        setDataAttr(frameEl, 'dragging', 'data-dragging', 'true');
+        setDataAttr(header, 'dragging', 'data-dragging', 'true');
+        const targetDx = Math.round(rawDx);
+        const targetDy = Math.round(rawDy);
+        const stepDx = targetDx - prevAppliedDx;
+        const stepDy = targetDy - prevAppliedDy;
+        if (stepDx === 0 && stepDy === 0) return;
+        prevAppliedDx = targetDx;
+        prevAppliedDy = targetDy;
+        translateFrameEntry(entry, stepDx, stepDy);
+      };
+
+      const onPointerUp = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishFrameDrag();
+      };
+
+      activeFinishFrameDrag = finishFrameDrag;
+      entry.cleanupFns.add(finishFrameDrag);
+      if (typeof doc.addEventListener === 'function') {
+        doc.addEventListener('pointermove', onPointerMove);
+        doc.addEventListener('pointerup', onPointerUp);
+        doc.addEventListener('pointercancel', onPointerUp);
+      }
+      win?.addEventListener?.('blur', finishFrameDrag);
+      header.addEventListener?.('pointermove', onPointerMove);
+      header.addEventListener?.('pointerup', onPointerUp);
+      header.addEventListener?.('pointercancel', onPointerUp);
+    };
+    header.addEventListener('pointerdown', onHeaderPointerDown);
 
     frameEl.addEventListener('dblclick', ev => {
       if (isInteractiveDragTarget(ev?.target)) return;
@@ -2183,6 +2455,7 @@ export function createSpatialBriefController({
       if (!ev || ev.target !== nodeEl) return;
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      if (ev.key === ' ' && entry.tour?.active) return;
       ev.preventDefault?.();
       ev.stopPropagation?.();
       highlightNode(node.nodeId, node.briefId);
@@ -2229,6 +2502,13 @@ export function createSpatialBriefController({
       try { fn(); } catch {}
     }
     entry.cleanupFns.clear();
+    if (entry.tour) {
+      removeDomNode(entry.tour.hudEl);
+      entry.tour = null;
+    }
+    if (activeTourBriefId === entry.plan?.briefId) {
+      activeTourBriefId = null;
+    }
     removeDomNode(entry.frameEl);
     for (const nodeEl of entry.nodeEls.values()) {
       removeDomNode(nodeEl);
@@ -2236,11 +2516,100 @@ export function createSpatialBriefController({
     entry.nodeEls.clear();
     removeDomNode(entry.svgEl);
     entry.edgeEls.clear();
+    entry.labelLayer = null;
   }
 
-  function mountPlan(plan, options, { draggedPositions = null, activeNodeIds = null, autoEditNodeId = null } = {}) {
-    // Capture clean projected coordinates before overlaying any user-dragged offsets
-    const projectedPositions = new Map(plan.nodes.map(n => [n.nodeId, { x: n.x, y: n.y }]));
+  function applyAttachedCardRefsToPlan(plan, attachedCardRefs) {
+    if (!plan || !attachedCardRefs || attachedCardRefs.size === 0) return;
+    const existingPairs = new Set();
+    for (const edge of plan.edges) {
+      if (edge.kind === 'card-ref' && edge.fromNodeId && edge.targetCardId) {
+        existingPairs.add(`${edge.fromNodeId}=>${edge.targetCardId}`);
+      }
+    }
+    for (const record of attachedCardRefs.values()) {
+      const node = plan.nodeById.get(record.nodeId);
+      if (!node || !record.targetCardRect) continue;
+      if (!Array.isArray(node.cardRefs)) node.cardRefs = [];
+      if (!node.cardRefs.some(r => r?.cardId && r.cardId === record.targetCardId)) {
+        node.cardRefs.push(record.cardRef);
+      }
+      if (!node.cardRef) node.cardRef = record.cardRef;
+      const pairKey = `${node.nodeId}=>${record.targetCardId}`;
+      if (existingPairs.has(pairKey)) continue;
+      existingPairs.add(pairKey);
+      const geom = computeSpatialEdgePath(node, record.targetCardRect, 'card-ref');
+      adhocEdgeSeq += 1;
+      plan.edges.push({
+        edgeId: `sb-ref-${plan.briefId}-adhoc-${adhocEdgeSeq}`,
+        briefId: plan.briefId,
+        kind: 'card-ref',
+        style: 'dashed',
+        tone: 'primary',
+        adhoc: true,
+        fromNodeId: node.nodeId,
+        targetCardId: record.targetCardId,
+        targetCardTitle: record.targetCardTitle || record.targetCardId,
+        targetCardRect: { ...record.targetCardRect },
+        cardRef: record.cardRef,
+        label: cleanText(record.label || record.targetCardTitle || '', 48),
+        d: geom.d,
+        from: geom.from,
+        to: geom.to,
+        midpoint: geom.midpoint,
+        angleDeg: geom.angleDeg,
+        orientation: geom.orientation,
+      });
+    }
+  }
+
+  function mountPlan(plan, options, {
+    draggedPositions = null,
+    activeNodeIds = null,
+    autoEditNodeId = null,
+    initialOrigin = null,
+    frameOffset = null,
+    attachedCardRefs = null,
+  } = {}) {
+    const resolvedFrameOffset = frameOffset
+      ? { dx: Math.round(finiteNum(frameOffset.dx, 0)), dy: Math.round(finiteNum(frameOffset.dy, 0)) }
+      : { dx: 0, dy: 0 };
+    const resolvedInitialOrigin = initialOrigin
+      ? {
+          x: Math.round(finiteNum(initialOrigin.x, SPATIAL_BRIEF_DEFAULTS.originX)),
+          y: Math.round(finiteNum(initialOrigin.y, SPATIAL_BRIEF_DEFAULTS.originY)),
+          hasExplicitX: Boolean(initialOrigin.hasExplicitX),
+          hasExplicitY: Boolean(initialOrigin.hasExplicitY),
+        }
+      : {
+          x: Math.round(finiteNum(options?.originX, SPATIAL_BRIEF_DEFAULTS.originX)),
+          y: Math.round(finiteNum(options?.originY, SPATIAL_BRIEF_DEFAULTS.originY)),
+          hasExplicitX: typeof options?.originX === 'number' && Number.isFinite(options.originX),
+          hasExplicitY: typeof options?.originY === 'number' && Number.isFinite(options.originY),
+        };
+
+    // Capture clean projected coordinates relative to initialOrigin before overlaying any user-dragged offsets
+    const projectedPositions = new Map(
+      plan.nodes.map(n => [
+        n.nodeId,
+        {
+          x: Math.round(n.x - resolvedFrameOffset.dx),
+          y: Math.round(n.y - resolvedFrameOffset.dy),
+        },
+      ])
+    );
+
+    const preservedAttached = new Map();
+    if (attachedCardRefs) {
+      for (const [k, rec] of attachedCardRefs.entries()) {
+        preservedAttached.set(k, {
+          ...rec,
+          targetCardRect: rec.targetCardRect ? { ...rec.targetCardRect } : null,
+          cardRef: rec.cardRef ? { ...rec.cardRef } : null,
+        });
+      }
+    }
+
     // Overlay preserved user-dragged coordinates when updating in place
     const preservedDrag = draggedPositions || new Map();
     if (preservedDrag.size > 0) {
@@ -2279,21 +2648,33 @@ export function createSpatialBriefController({
       }
     }
 
+    // Re-attach ad-hoc live external card-ref edges after node coordinates settle
+    applyAttachedCardRefsToPlan(plan, preservedAttached);
+
     const entry = {
       plan,
       frameEl: null,
+      headerEl: null,
       resetBtn: null,
+      tourBtn: null,
       nodeEls: new Map(),
       noteOpeners: new Map(),
       activeEditor: null,
       svgEl: null,
+      labelLayer: null,
       edgeEls: new Map(),
       projectedPositions,
       draggedPositions: new Map(preservedDrag),
+      initialOrigin: resolvedInitialOrigin,
+      frameOffset: resolvedFrameOffset,
+      attachedCardRefs: preservedAttached,
+      tour: null,
       activeNodeIds: new Set(activeNodeIds || []),
       options: mergeSpatialOptions(null, options),
       cleanupFns: new Set(),
     };
+
+    syncCameraPlanRects(entry);
 
     entry.frameEl = buildFrameEl(entry);
     worldLayer.appendChild(entry.frameEl);
@@ -2505,10 +2886,30 @@ export function createSpatialBriefController({
     const requestedAutoEditNodeId = typeof options?.autoEditNodeId === 'string' && options.autoEditNodeId.trim()
       ? options.autoEditNodeId.trim()
       : null;
+    const hasExplicitOriginOverride = (typeof options?.originX === 'number' && Number.isFinite(options.originX))
+      || (typeof options?.originY === 'number' && Number.isFinite(options.originY));
     const mergedOptions = mergeSpatialOptions(existing.options, options);
     const plan = projectBriefToSpatialPlan(brief, mergedOptions);
     const preservedDrag = new Map(existing.draggedPositions);
     const preservedActive = new Set(existing.activeNodeIds);
+    const preservedAttached = new Map(existing.attachedCardRefs);
+    const preservedInitialOrigin = hasExplicitOriginOverride
+      ? {
+          x: Math.round(finiteNum(mergedOptions.originX, SPATIAL_BRIEF_DEFAULTS.originX)),
+          y: Math.round(finiteNum(mergedOptions.originY, SPATIAL_BRIEF_DEFAULTS.originY)),
+          hasExplicitX: typeof mergedOptions.originX === 'number' && Number.isFinite(mergedOptions.originX),
+          hasExplicitY: typeof mergedOptions.originY === 'number' && Number.isFinite(mergedOptions.originY),
+        }
+      : { ...existing.initialOrigin };
+    const preservedFrameOffset = hasExplicitOriginOverride
+      ? { dx: 0, dy: 0 }
+      : { ...existing.frameOffset };
+    const preservedTour = existing.tour?.active
+      ? {
+          stepIndex: existing.tour.stepIndex,
+          nodeId: existing.tour.stops[existing.tour.stepIndex]?.nodeId || null,
+        }
+      : null;
     const preservedEditor = existing.activeEditor
       ? {
           nodeId: existing.activeEditor.nodeId,
@@ -2526,7 +2927,19 @@ export function createSpatialBriefController({
       draggedPositions: preservedDrag,
       activeNodeIds: preservedActive,
       autoEditNodeId: requestedAutoEditNodeId,
+      initialOrigin: preservedInitialOrigin,
+      frameOffset: preservedFrameOffset,
+      attachedCardRefs: preservedAttached,
     });
+    if (preservedTour) {
+      const nextStops = buildTourStops(entry);
+      let nextStepIdx = Math.min(Math.max(0, preservedTour.stepIndex), Math.max(0, nextStops.length - 1));
+      if (preservedTour.nodeId) {
+        const matchedIdx = nextStops.findIndex(s => s.nodeId === preservedTour.nodeId);
+        if (matchedIdx >= 0) nextStepIdx = matchedIdx;
+      }
+      startTour(plan.briefId, { stepIndex: nextStepIdx, silent: true });
+    }
     if (preservedEditor && !entry.activeEditor && entry.noteOpeners.has(preservedEditor.nodeId)) {
       entry.noteOpeners.get(preservedEditor.nodeId)(preservedEditor.draft);
     }
@@ -2541,6 +2954,30 @@ export function createSpatialBriefController({
     };
   }
 
+  function moveFrame(briefId = null, dx = 0, dy = 0) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry) {
+      return { ok: false, briefId: targetBriefId || null, dx: 0, dy: 0, frameBounds: null };
+    }
+    const intDx = Math.round(finiteNum(dx, 0));
+    const intDy = Math.round(finiteNum(dy, 0));
+    translateFrameEntry(entry, intDx, intDy);
+    return {
+      ok: true,
+      briefId: entry.plan.briefId,
+      dx: intDx,
+      dy: intDy,
+      frameOffset: { ...entry.frameOffset },
+      frameBounds: {
+        x: entry.plan.frame.x,
+        y: entry.plan.frame.y,
+        width: entry.plan.frame.width,
+        height: entry.plan.frame.height,
+      },
+    };
+  }
+
   function resetLayout(briefId = null) {
     const targetBriefId = briefId || activeBriefId;
     const entry = targetBriefId ? entries.get(targetBriefId) : null;
@@ -2548,6 +2985,15 @@ export function createSpatialBriefController({
       return { ok: false, reset: false, briefId: targetBriefId || null };
     }
     entry.draggedPositions.clear();
+    entry.frameOffset = { dx: 0, dy: 0 };
+    if (entry.initialOrigin) {
+      if (entry.initialOrigin.hasExplicitX) entry.options.originX = entry.initialOrigin.x;
+      else delete entry.options.originX;
+      if (entry.initialOrigin.hasExplicitY) entry.options.originY = entry.initialOrigin.y;
+      else delete entry.options.originY;
+      entry.plan.frame.x = entry.initialOrigin.x;
+      entry.plan.frame.y = entry.initialOrigin.y;
+    }
     for (const node of entry.plan.nodes) {
       const base = entry.projectedPositions?.get(node.nodeId);
       if (base && Number.isFinite(base.x) && Number.isFinite(base.y)) {
@@ -2573,6 +3019,510 @@ export function createSpatialBriefController({
       reset: true,
       briefId: entry.plan.briefId,
       frameBounds,
+    };
+  }
+
+  function buildTourStops(entry) {
+    const { frame, nodes, briefId } = entry.plan;
+    const overviewStop = {
+      index: 0,
+      kind: 'overview',
+      id: `tour-overview-${briefId}`,
+      nodeId: null,
+      title: '전체 조망',
+      label: '전체 조망',
+      zoomHint: finiteNum(entry.plan.cameraPlan?.overview?.zoomHint, nodes.length >= 6 ? 0.58 : 0.72),
+      bounds: { x: frame.x, y: frame.y, width: frame.width, height: frame.height },
+    };
+    const orderedNodes = orderNodesInVisualReadingOrder(nodes);
+    const nodeStops = orderedNodes.map((node, i) => ({
+      index: i + 1,
+      kind: 'node',
+      id: `tour-node-${node.nodeId}`,
+      nodeId: node.nodeId,
+      blockId: node.blockId,
+      blockIndex: node.blockIndex,
+      blockType: node.blockType,
+      title: node.title,
+      label: node.title,
+      zoomHint: finiteNum(node.zoomHint, node.blockType === 'hero' ? 0.92 : 1.0),
+      bounds: { x: node.x, y: node.y, width: node.width, height: node.height },
+    }));
+    return [overviewStop, ...nodeStops];
+  }
+
+  function resolveLiveTourStop(entry, stop) {
+    if (!entry || !stop) return null;
+    if (stop.kind === 'overview') {
+      const f = entry.plan.frame;
+      return {
+        ...stop,
+        bounds: { x: f.x, y: f.y, width: f.width, height: f.height },
+      };
+    }
+    const liveNode = entry.plan.nodeById.get(stop.nodeId);
+    if (!liveNode) return { ...stop, bounds: { ...stop.bounds } };
+    return {
+      ...stop,
+      title: liveNode.title,
+      label: liveNode.title,
+      zoomHint: finiteNum(liveNode.zoomHint, stop.zoomHint),
+      bounds: { x: liveNode.x, y: liveNode.y, width: liveNode.width, height: liveNode.height },
+    };
+  }
+
+  function formatTourState(entry, fallbackBriefId = null) {
+    if (!entry || !entry.tour || !entry.tour.active) {
+      return {
+        active: false,
+        briefId: entry?.plan?.briefId || fallbackBriefId || null,
+        stepIndex: -1,
+        totalSteps: 0,
+        currentStop: null,
+        stops: [],
+      };
+    }
+    const stops = entry.tour.stops.map(s => resolveLiveTourStop(entry, s));
+    const currentStop = stops[entry.tour.stepIndex] || null;
+    return {
+      active: true,
+      briefId: entry.plan.briefId,
+      stepIndex: entry.tour.stepIndex,
+      totalSteps: stops.length,
+      currentStop,
+      stops,
+    };
+  }
+
+  function syncTourDomAndCallbacks(entry, { silent = false } = {}) {
+    const tour = entry?.tour;
+    if (!tour || !tour.active) return;
+    const total = tour.stops.length;
+    const idx = Math.max(0, Math.min(total - 1, tour.stepIndex));
+    tour.stepIndex = idx;
+    const stop = resolveLiveTourStop(entry, tour.stops[idx]);
+
+    setDataAttr(entry.frameEl, 'tourActive', 'data-tour-active', 'true');
+    if (entry.tourBtn) {
+      entry.tourBtn.setAttribute('aria-pressed', 'true');
+      entry.tourBtn.setAttribute('title', '프레지 발표 투어 종료');
+      entry.tourBtn.setAttribute('aria-label', '프레지 발표 투어 종료');
+    }
+
+    if (stop.kind === 'overview') {
+      for (const nodeEl of entry.nodeEls.values()) {
+        clearDataAttr(nodeEl, 'tourActive', 'data-tour-active');
+        clearDataAttr(nodeEl, 'tourDim', 'data-tour-dim');
+      }
+    } else {
+      for (const [nodeId, nodeEl] of entry.nodeEls.entries()) {
+        if (nodeId === stop.nodeId) {
+          setDataAttr(nodeEl, 'tourActive', 'data-tour-active', 'true');
+          clearDataAttr(nodeEl, 'tourDim', 'data-tour-dim');
+        } else {
+          clearDataAttr(nodeEl, 'tourActive', 'data-tour-active');
+          setDataAttr(nodeEl, 'tourDim', 'data-tour-dim', 'true');
+        }
+      }
+      highlightNode(stop.nodeId, entry.plan.briefId);
+    }
+
+    if (tour.labelEl) {
+      const displayTitle = stop.kind === 'overview' ? '전체 조망' : stop.title;
+      tour.labelEl.textContent = `${displayTitle} · ${idx + 1} / ${total}`;
+    }
+    if (tour.prevBtn) {
+      tour.prevBtn.disabled = idx <= 0;
+      if (idx <= 0) tour.prevBtn.setAttribute('disabled', '');
+      else tour.prevBtn.removeAttribute?.('disabled');
+    }
+    if (tour.nextBtn) {
+      tour.nextBtn.disabled = idx >= total - 1;
+      if (idx >= total - 1) tour.nextBtn.setAttribute('disabled', '');
+      else tour.nextBtn.removeAttribute?.('disabled');
+    }
+
+    if (silent) return;
+    if (stop.kind === 'overview') {
+      if (typeof onFrameOverview === 'function') {
+        onFrameOverview({
+          briefId: entry.plan.briefId,
+          frameBounds: { ...stop.bounds },
+          zoomHint: stop.zoomHint,
+          tourStepIndex: idx,
+          totalTourSteps: total,
+          fromTour: true,
+        });
+      }
+    } else {
+      const liveNode = entry.plan.nodeById.get(stop.nodeId);
+      if (liveNode && typeof onNodeFocus === 'function') {
+        onNodeFocus({
+          briefId: entry.plan.briefId,
+          node: liveNode,
+          bounds: { ...stop.bounds },
+          zoomHint: stop.zoomHint,
+          tourStepIndex: idx,
+          totalTourSteps: total,
+          fromTour: true,
+        });
+      }
+    }
+  }
+
+  function stopTour(briefId = null) {
+    const targetBriefId = briefId || activeTourBriefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry || !entry.tour) {
+      return {
+        ok: false,
+        stopped: false,
+        ...formatTourState(entry, targetBriefId),
+      };
+    }
+    const tour = entry.tour;
+    entry.tour = null;
+    if (activeTourBriefId === entry.plan.briefId) {
+      activeTourBriefId = null;
+    }
+    if (tour.keydownHandler && typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('keydown', tour.keydownHandler);
+    }
+    if (tour.teardown) {
+      entry.cleanupFns.delete(tour.teardown);
+    }
+    removeDomNode(tour.hudEl);
+    clearDataAttr(entry.frameEl, 'tourActive', 'data-tour-active');
+    if (entry.tourBtn) {
+      entry.tourBtn.setAttribute('aria-pressed', 'false');
+      entry.tourBtn.setAttribute('title', '프레지 발표 투어 시작');
+      entry.tourBtn.setAttribute('aria-label', '프레지 발표 투어 시작');
+    }
+    for (const nodeEl of entry.nodeEls.values()) {
+      clearDataAttr(nodeEl, 'tourActive', 'data-tour-active');
+      clearDataAttr(nodeEl, 'tourDim', 'data-tour-dim');
+    }
+    return {
+      ok: true,
+      stopped: true,
+      ...formatTourState(entry, targetBriefId),
+    };
+  }
+
+  function startTour(briefId = null, options = {}) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry) {
+      return { ok: false, ...formatTourState(null, targetBriefId) };
+    }
+    if (activeTourBriefId && activeTourBriefId !== entry.plan.briefId) {
+      stopTour(activeTourBriefId);
+    }
+    if (entry.tour?.active) {
+      stopTour(entry.plan.briefId);
+    }
+
+    const stops = buildTourStops(entry);
+    const startIndex = Math.max(
+      0,
+      Math.min(stops.length - 1, Math.round(finiteNum(options?.stepIndex, 0)))
+    );
+
+    const stopDragProp = ev => ev?.stopPropagation?.();
+    const labelEl = createHtmlEl(doc, 'span', {
+      className: 'egd-brief-spatial-tour-label',
+      data: { testid: 'spatial-brief-tour-label' },
+      text: '',
+    });
+    const prevBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-tour-nav-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'tour-prev',
+        'data-no-spatial-drag': 'true',
+        'aria-label': '이전 단계',
+      },
+      data: {
+        testid: 'spatial-brief-tour-prev',
+        spatialAction: 'tour-prev',
+        noSpatialDrag: 'true',
+      },
+      text: '이전',
+    });
+    const nextBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-tour-nav-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'tour-next',
+        'data-no-spatial-drag': 'true',
+        'aria-label': '다음 단계',
+      },
+      data: {
+        testid: 'spatial-brief-tour-next',
+        spatialAction: 'tour-next',
+        noSpatialDrag: 'true',
+      },
+      text: '다음',
+    });
+    const stopBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-tour-stop-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'tour-stop',
+        'data-no-spatial-drag': 'true',
+        'aria-label': '발표 종료',
+      },
+      data: {
+        testid: 'spatial-brief-tour-stop',
+        spatialAction: 'tour-stop',
+        noSpatialDrag: 'true',
+      },
+      text: '종료',
+    });
+
+    for (const btn of [prevBtn, nextBtn, stopBtn]) {
+      btn.addEventListener('pointerdown', stopDragProp);
+      btn.addEventListener('mousedown', stopDragProp);
+      btn.addEventListener('dblclick', stopDragProp);
+    }
+    prevBtn.addEventListener('click', ev => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      prevTourStep(entry.plan.briefId);
+    });
+    nextBtn.addEventListener('click', ev => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      nextTourStep(entry.plan.briefId);
+    });
+    stopBtn.addEventListener('click', ev => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      stopTour(entry.plan.briefId);
+    });
+
+    const controlsEl = createHtmlEl(doc, 'div', {
+      className: 'egd-brief-spatial-tour-controls',
+    }, [prevBtn, nextBtn, stopBtn]);
+
+    const hudEl = createHtmlEl(doc, 'div', {
+      className: 'egd-brief-spatial-tour-hud',
+      attrs: {
+        role: 'toolbar',
+        'aria-label': '프레지 발표 투어 컨트롤',
+        'data-no-spatial-drag': 'true',
+      },
+      data: {
+        testid: 'spatial-brief-tour-hud',
+        noSpatialDrag: 'true',
+        briefId: entry.plan.briefId,
+      },
+    }, [labelEl, controlsEl]);
+    hudEl.addEventListener('pointerdown', stopDragProp);
+    hudEl.addEventListener('mousedown', stopDragProp);
+    hudEl.addEventListener('dblclick', stopDragProp);
+    entry.frameEl?.appendChild(hudEl);
+
+    const onTourKeydown = ev => {
+      if (!ev || !entry.tour?.active) return;
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (isEditableElement(ev.target) || isEditableElement(doc?.activeElement)) return;
+      const isSpace = ev.key === ' ' || ev.code === 'Space';
+      if (isSpace && String(ev.target?.tagName || '').toUpperCase() === 'BUTTON') return;
+      if (ev.key === 'ArrowRight' || isSpace) {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        nextTourStep(entry.plan.briefId);
+      } else if (ev.key === 'ArrowLeft') {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        prevTourStep(entry.plan.briefId);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        stopTour(entry.plan.briefId);
+      }
+    };
+
+    const teardownTour = () => {
+      stopTour(entry.plan.briefId);
+    };
+
+    entry.tour = {
+      active: true,
+      stepIndex: startIndex,
+      stops,
+      hudEl,
+      labelEl,
+      prevBtn,
+      nextBtn,
+      stopBtn,
+      keydownHandler: onTourKeydown,
+      teardown: teardownTour,
+    };
+    activeTourBriefId = entry.plan.briefId;
+    entry.cleanupFns.add(teardownTour);
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('keydown', onTourKeydown);
+    }
+
+    syncTourDomAndCallbacks(entry, { silent: Boolean(options?.silent) });
+    return {
+      ok: true,
+      ...formatTourState(entry, entry.plan.briefId),
+    };
+  }
+
+  function nextTourStep(briefId = null) {
+    const targetBriefId = briefId || activeTourBriefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry || !entry.tour?.active) {
+      return { ok: false, ...formatTourState(entry, targetBriefId) };
+    }
+    const maxIdx = entry.tour.stops.length - 1;
+    if (entry.tour.stepIndex < maxIdx) {
+      entry.tour.stepIndex += 1;
+      syncTourDomAndCallbacks(entry);
+    }
+    return { ok: true, ...formatTourState(entry, entry.plan.briefId) };
+  }
+
+  function prevTourStep(briefId = null) {
+    const targetBriefId = briefId || activeTourBriefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry || !entry.tour?.active) {
+      return { ok: false, ...formatTourState(entry, targetBriefId) };
+    }
+    if (entry.tour.stepIndex > 0) {
+      entry.tour.stepIndex -= 1;
+      syncTourDomAndCallbacks(entry);
+    }
+    return { ok: true, ...formatTourState(entry, entry.plan.briefId) };
+  }
+
+  function getTourState(briefId = null) {
+    const targetBriefId = briefId || activeTourBriefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    return formatTourState(entry, targetBriefId);
+  }
+
+  function attachExternalCardRef(briefId = null, nodeId = null, cardDescriptor = null) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    const cleanNodeKey = typeof nodeId === 'string' ? nodeId.trim() : '';
+    if (!entry || !cleanNodeKey || !isPlainObject(cardDescriptor)) {
+      return { ok: false, briefId: targetBriefId || null, nodeId: cleanNodeKey || null, edge: null };
+    }
+
+    const node = entry.plan.nodeById.get(cleanNodeKey)
+      || entry.plan.nodes.find(n => n.blockId === cleanNodeKey || n.flowNodeId === cleanNodeKey)
+      || null;
+    if (!node) {
+      return { ok: false, briefId: entry.plan.briefId, nodeId: cleanNodeKey, edge: null };
+    }
+
+    const normalized = normalizeOpenCanvasCard(cardDescriptor);
+    if (!normalized) {
+      return { ok: false, briefId: entry.plan.briefId, nodeId: node.nodeId, edge: null };
+    }
+
+    const label = cleanText(
+      cardDescriptor.label ?? cardDescriptor.title ?? normalized.title ?? normalized.id,
+      48
+    );
+    const cardRef = {
+      label: label || normalized.id,
+      cardId: normalized.id,
+      ...(normalized.cardType ? { cardType: normalized.cardType } : {}),
+      ...(normalized.title ? { titleMatch: normalized.title } : {}),
+      ...(normalized.subjectId ? { subjectId: normalized.subjectId } : {}),
+      emphasis: 'spotlight',
+    };
+
+    let targetGeometry = normalized.geometry;
+    if (!targetGeometry && Array.isArray(entry.options?.openCanvasCards)) {
+      const openCards = entry.options.openCanvasCards.map(normalizeOpenCanvasCard).filter(Boolean);
+      const matched = resolveBriefTargetCard(cardRef, openCards);
+      if (matched?.geometry) targetGeometry = { ...matched.geometry };
+    }
+    if (!targetGeometry) {
+      return { ok: false, briefId: entry.plan.briefId, nodeId: node.nodeId, edge: null };
+    }
+
+    if (!Array.isArray(node.cardRefs)) node.cardRefs = [];
+    const existingRefIdx = node.cardRefs.findIndex(r => r?.cardId && r.cardId === normalized.id);
+    if (existingRefIdx >= 0) node.cardRefs[existingRefIdx] = cardRef;
+    else node.cardRefs.push(cardRef);
+    if (!node.cardRef) node.cardRef = cardRef;
+
+    const pairKey = `${node.nodeId}=>${normalized.id}`;
+    const record = {
+      nodeId: node.nodeId,
+      targetCardId: normalized.id,
+      targetCardTitle: normalized.title || normalized.id,
+      targetCardRect: { ...targetGeometry },
+      cardRef,
+      label: label || normalized.title || normalized.id,
+    };
+    entry.attachedCardRefs.set(pairKey, record);
+
+    let edge = entry.plan.edges.find(
+      e => e.kind === 'card-ref' && e.fromNodeId === node.nodeId && e.targetCardId === normalized.id
+    ) || null;
+
+    if (edge) {
+      edge.targetCardTitle = record.targetCardTitle;
+      edge.targetCardRect = { ...targetGeometry };
+      edge.cardRef = cardRef;
+      edge.label = cleanText(record.label, 48);
+      if (!entry.edgeEls.has(edge.edgeId)) {
+        const geom = computeSpatialEdgePath(node, targetGeometry, 'card-ref');
+        edge.d = geom.d;
+        edge.from = geom.from;
+        edge.to = geom.to;
+        edge.midpoint = geom.midpoint;
+        edge.angleDeg = geom.angleDeg;
+        edge.orientation = geom.orientation;
+        mountSingleEdgeInSvg(entry, edge);
+      } else {
+        updateEdgeGeometryInDom(entry, edge);
+      }
+    } else {
+      adhocEdgeSeq += 1;
+      const geom = computeSpatialEdgePath(node, targetGeometry, 'card-ref');
+      edge = {
+        edgeId: `sb-ref-${entry.plan.briefId}-adhoc-${adhocEdgeSeq}`,
+        briefId: entry.plan.briefId,
+        kind: 'card-ref',
+        style: 'dashed',
+        tone: 'primary',
+        adhoc: true,
+        fromNodeId: node.nodeId,
+        targetCardId: normalized.id,
+        targetCardTitle: record.targetCardTitle,
+        targetCardRect: { ...targetGeometry },
+        cardRef,
+        label: cleanText(record.label, 48),
+        d: geom.d,
+        from: geom.from,
+        to: geom.to,
+        midpoint: geom.midpoint,
+        angleDeg: geom.angleDeg,
+        orientation: geom.orientation,
+      };
+      entry.plan.edges.push(edge);
+      mountSingleEdgeInSvg(entry, edge);
+    }
+
+    syncSvgCanvasBox(entry);
+    return {
+      ok: true,
+      briefId: entry.plan.briefId,
+      nodeId: node.nodeId,
+      targetCardId: normalized.id,
+      edgeId: edge.edgeId,
+      edge,
     };
   }
 
@@ -2621,6 +3571,14 @@ export function createSpatialBriefController({
           || (edge.cardRef ? resolveBriefTargetCard(edge.cardRef, normalizedCards) : null);
         if (!liveCard?.geometry) continue;
         if (liveCard.id && liveCard.id !== edge.targetCardId) {
+          const prevKey = `${edge.fromNodeId}=>${edge.targetCardId}`;
+          const nextKey = `${edge.fromNodeId}=>${liveCard.id}`;
+          if (entry.attachedCardRefs?.has(prevKey)) {
+            const rec = entry.attachedCardRefs.get(prevKey);
+            entry.attachedCardRefs.delete(prevKey);
+            rec.targetCardId = liveCard.id;
+            entry.attachedCardRefs.set(nextKey, rec);
+          }
           edge.targetCardId = liveCard.id;
           entry.edgeEls.get(edge.edgeId)?.g?.setAttribute?.('data-target-card-id', liveCard.id);
         }
@@ -2633,6 +3591,10 @@ export function createSpatialBriefController({
           && prev.height === next.height;
         if (!sameRect) {
           edge.targetCardRect = { ...next };
+          const attachKey = `${edge.fromNodeId}=>${edge.targetCardId}`;
+          if (entry.attachedCardRefs?.has(attachKey)) {
+            entry.attachedCardRefs.get(attachKey).targetCardRect = { ...next };
+          }
           updateEdgeGeometryInDom(entry, edge);
           entryChanged = true;
         }
@@ -2643,6 +3605,67 @@ export function createSpatialBriefController({
       }
     }
     return anyChanged;
+  }
+
+  function syncExternalCards(openCanvasCards = [], briefId = null) {
+    const targetEntries = briefId
+      ? (entries.has(briefId) ? [entries.get(briefId)] : [])
+      : [...entries.values()];
+    if (targetEntries.length === 0) return false;
+    const rawList = Array.isArray(openCanvasCards) ? openCanvasCards : [];
+    const normalizedCards = rawList.map(normalizeOpenCanvasCard).filter(Boolean);
+    const cardById = new Map(normalizedCards.map(c => [c.id, c]));
+
+    let anyAdded = false;
+    for (const entry of targetEntries) {
+      entry.options.openCanvasCards = rawList;
+      if (entry.attachedCardRefs && entry.attachedCardRefs.size > 0) {
+        for (const rec of entry.attachedCardRefs.values()) {
+          const liveCard = cardById.get(rec.targetCardId)
+            || (rec.cardRef ? resolveBriefTargetCard(rec.cardRef, normalizedCards) : null);
+          if (liveCard?.geometry) {
+            rec.targetCardRect = { ...liveCard.geometry };
+          }
+          const exists = entry.plan.edges.some(
+            e => e.kind === 'card-ref' && e.fromNodeId === rec.nodeId && e.targetCardId === rec.targetCardId
+          );
+          if (!exists && rec.targetCardRect) {
+            const node = entry.plan.nodeById.get(rec.nodeId);
+            if (node) {
+              adhocEdgeSeq += 1;
+              const geom = computeSpatialEdgePath(node, rec.targetCardRect, 'card-ref');
+              const edge = {
+                edgeId: `sb-ref-${entry.plan.briefId}-adhoc-${adhocEdgeSeq}`,
+                briefId: entry.plan.briefId,
+                kind: 'card-ref',
+                style: 'dashed',
+                tone: 'primary',
+                adhoc: true,
+                fromNodeId: node.nodeId,
+                targetCardId: rec.targetCardId,
+                targetCardTitle: rec.targetCardTitle || rec.targetCardId,
+                targetCardRect: { ...rec.targetCardRect },
+                cardRef: rec.cardRef,
+                label: cleanText(rec.label || rec.targetCardTitle || '', 48),
+                d: geom.d,
+                from: geom.from,
+                to: geom.to,
+                midpoint: geom.midpoint,
+                angleDeg: geom.angleDeg,
+                orientation: geom.orientation,
+              };
+              entry.plan.edges.push(edge);
+              mountSingleEdgeInSvg(entry, edge);
+              syncSvgCanvasBox(entry);
+              anyAdded = true;
+            }
+          }
+        }
+      }
+    }
+
+    const refreshed = refreshCardEdges(rawList, briefId);
+    return refreshed || anyAdded;
   }
 
   function collapse(briefId = null) {
@@ -2666,7 +3689,15 @@ export function createSpatialBriefController({
       collapse(id);
     }
     activeBriefId = null;
+    activeTourBriefId = null;
     return { collapsedIds };
+  }
+
+  function dispose() {
+    const res = clear();
+    pendingAutoEditNodeIds.clear();
+    autoEditedNodeIds.clear();
+    return { disposed: true, collapsedIds: res.collapsedIds };
   }
 
   function getState() {
@@ -2705,14 +3736,23 @@ export function createSpatialBriefController({
   return {
     expand,
     update,
+    moveFrame,
     resetLayout,
     highlightNode,
     refreshCardEdges,
+    syncExternalCards,
+    attachExternalCardRef,
+    startTour,
+    nextTourStep,
+    prevTourStep,
+    stopTour,
+    getTourState,
     openNoteEditor,
     addUserNoteCard,
     removeUserNoteCard,
     collapse,
     clear,
+    dispose,
     getState,
   };
 }
