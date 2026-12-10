@@ -1700,3 +1700,112 @@ test('11. Surface renderSpatialBriefBlockNode localizes flowNodeKind badges to K
   );
   assert.equal(compareBody.querySelector('.egd-brief-spatial-node-summary')?.textContent, '4개 핵심 항목이 모두 표시됩니다.');
 });
+
+test('15. Clicking [발표] Prezi Tour on a live Spatial Brief smoothly glides Overview -> each spatial node via ensureSpatialBriefController', () => {
+  const ensureCtrlSrc = extractFunctionSource(surfaceJs, 'ensureSpatialBriefController');
+  assert.ok(ensureCtrlSrc.includes('fromTour'), 'onNodeFocus and onFrameOverview accept tour context');
+  assert.ok(ensureCtrlSrc.includes('zoomHint'), 'Prezi tour callbacks respect stop zoomHint');
+
+  const { doc, root } = createStrictSurfaceDom();
+  const spatialLayer = doc.createElement('div');
+  spatialLayer.id = 'egd-spatial-brief-layer';
+  root.appendChild(spatialLayer);
+
+  const playedArcs = [];
+  const state = { pan: { x: 0, y: 0 }, zoom: 1.0 };
+  const viewport = { left: 0, top: 0, width: 1440, height: 900 };
+  const player = {
+    play(arc) {
+      playedArcs.push(arc);
+      return arc;
+    },
+    cancel() {},
+  };
+
+  let spatialBriefControllerInstance = null;
+  const ensureSpatialBriefController = new Function(
+    'BriefSpatialCanvas',
+    'document',
+    'ensureSpatialBriefLayer',
+    'renderSpatialBriefBlockNode',
+    'glideCameraWithPreziArc',
+    'ensurePreziArcPlayer',
+    'refreshDeskMinimap',
+    'visualBriefHostInstance',
+    'deskVisualBriefHost',
+    'collapseSpatialBriefOnCanvas',
+    'spotlightSpatialBriefTarget',
+    'getCtrl',
+    'setCtrl',
+    `let spatialBriefControllerInstance = getCtrl();
+    let syncingSpatialChecklist = false;
+    ${ensureCtrlSrc}
+    const out = ensureSpatialBriefController();
+    setCtrl(out);
+    return out;`
+  );
+
+  const ctrl = ensureSpatialBriefController(
+    { createSpatialBriefController },
+    doc,
+    () => spatialLayer,
+    null,
+    (targetRect, opts) => {
+      const toCamera = computeRectFramingCamera(targetRect, viewport, opts);
+      const arc = planPreziCameraArc({
+        fromCamera: { pan: { ...state.pan }, zoom: state.zoom },
+        toCamera,
+        viewport,
+        durationMs: opts?.durationMs ?? null,
+      });
+      player.play(arc);
+      state.pan = { ...toCamera.pan };
+      state.zoom = toCamera.zoom;
+      return arc;
+    },
+    () => player,
+    () => {},
+    null,
+    () => null,
+    () => {},
+    () => {},
+    () => spatialBriefControllerInstance,
+    (v) => { spatialBriefControllerInstance = v; }
+  );
+
+  const expanded = ctrl.expand({
+    id: 'brief-prezi-tour-surface',
+    title: '배포 현황 브리프',
+    blocks: [
+      { id: 'hero-1', type: 'hero', headline: '핵심 요약', lead: '배포 전 최종 점검' },
+      { id: 'metrics-1', type: 'metrics', title: '핵심 지표', items: [{ label: '메모리', value: '70', unit: '%' }] },
+      { id: 'note-1', type: 'callout', title: '다음 조치', body: '모니터링 유지' },
+    ],
+  }, { originX: 140, originY: 120 });
+  assert.equal(expanded.ok, true);
+
+  // Click [발표] button -> enters overview stop and plays smooth Prezi overview glide
+  const tourBtn = spatialLayer.querySelector('[data-testid="spatial-brief-start-tour"]');
+  assert.ok(tourBtn, '[발표] tour button renders in spatial frame header');
+  tourBtn.dispatch('click');
+  assert.equal(ctrl.getTourState('brief-prezi-tour-surface').active, true);
+  assert.equal(ctrl.getTourState('brief-prezi-tour-surface').stepIndex, 0);
+  assert.equal(playedArcs.length, 1);
+  assert.equal(playedArcs[0].durationMs, 560, 'tour overview glide uses smooth 560ms Prezi arc');
+  assert.ok(playedArcs[0].toCamera.zoom <= 0.95);
+
+  // Advance to Node 1 -> glides smoothly to first spatial node
+  ctrl.nextTourStep('brief-prezi-tour-surface');
+  assert.equal(ctrl.getTourState('brief-prezi-tour-surface').stepIndex, 1);
+  assert.equal(playedArcs.length, 2);
+  assert.equal(playedArcs[1].durationMs, 560);
+
+  // Advance to Node 2 -> glides smoothly to second spatial node at 1.0x reading zoom
+  ctrl.nextTourStep('brief-prezi-tour-surface');
+  assert.equal(ctrl.getTourState('brief-prezi-tour-surface').stepIndex, 2);
+  assert.equal(playedArcs.length, 3);
+  assert.equal(playedArcs[2].toCamera.zoom, 1);
+
+  ctrl.stopTour('brief-prezi-tour-surface');
+  ctrl.dispose();
+});

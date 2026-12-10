@@ -1061,6 +1061,63 @@ function resolveEdgeLabelPill(rawLabel, edge = null) {
   };
 }
 
+function getCardRefLabelGroupKey(edge) {
+  if (!edge || edge.kind !== 'card-ref') return null;
+  if (typeof edge.targetCardId === 'string' && edge.targetCardId.trim()) {
+    return `id:${edge.targetCardId.trim()}`;
+  }
+  const r = normalizeRect(edge.targetCardRect);
+  if (r) {
+    return `rect:${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`;
+  }
+  return null;
+}
+
+/**
+ * Selects which edges should render floating SVG label pills:
+ * - Non-`card-ref` labeled edges always render their pill.
+ * - External `card-ref` edges pointing to the same `targetCardId` (or identical target anchor)
+ *   deduplicate to AT MOST ONE pill on the geometric median/middle edge of the bundle.
+ */
+export function selectDeduplicatedEdgeLabelIds(edges = []) {
+  const visibleIds = new Set();
+  const cardRefGroups = new Map();
+  const list = Array.isArray(edges) ? edges : [];
+  for (let i = 0; i < list.length; i++) {
+    const edge = list[i];
+    if (!edge || !edge.edgeId) continue;
+    const fullLabel = cleanText(edge.label, 64);
+    if (!fullLabel) continue;
+    const groupKey = getCardRefLabelGroupKey(edge);
+    if (!groupKey) {
+      visibleIds.add(edge.edgeId);
+      continue;
+    }
+    if (!cardRefGroups.has(groupKey)) cardRefGroups.set(groupKey, []);
+    cardRefGroups.get(groupKey).push({ edge, index: i });
+  }
+  for (const group of cardRefGroups.values()) {
+    if (group.length === 1) {
+      visibleIds.add(group[0].edge.edgeId);
+      continue;
+    }
+    const ordered = [...group].sort((a, b) => {
+      const ay = finiteNum(a.edge.midpoint?.y, finiteNum(a.edge.from?.y, 0));
+      const by = finiteNum(b.edge.midpoint?.y, finiteNum(b.edge.from?.y, 0));
+      if (ay !== by) return ay - by;
+      const ax = finiteNum(a.edge.midpoint?.x, finiteNum(a.edge.from?.x, 0));
+      const bx = finiteNum(b.edge.midpoint?.x, finiteNum(b.edge.from?.x, 0));
+      if (ax !== bx) return ax - bx;
+      return a.index - b.index;
+    });
+    const medianEntry = ordered[Math.floor((ordered.length - 1) / 2)];
+    if (medianEntry?.edge?.edgeId) {
+      visibleIds.add(medianEntry.edge.edgeId);
+    }
+  }
+  return visibleIds;
+}
+
 function mergeSpatialOptions(prevOptions, nextOptions) {
   const merged = { ...(isPlainObject(prevOptions) ? prevOptions : {}) };
   if (isPlainObject(nextOptions)) {
@@ -1463,6 +1520,15 @@ export function createSpatialBriefController({
     if (!domRef) return;
     domRef.pathEl.setAttribute('d', geom.d);
     domRef.g.setAttribute('data-angle-deg', String(geom.angleDeg));
+    const edgeTitleText = cleanText(edge.label || edge.targetCardTitle || '', 64);
+    if (edgeTitleText) {
+      if (!domRef.edgeTitleEl) {
+        domRef.edgeTitleEl = createSvgEl(doc, 'title', {}, edgeTitleText);
+        domRef.g.appendChild(domRef.edgeTitleEl);
+      } else {
+        domRef.edgeTitleEl.textContent = edgeTitleText;
+      }
+    }
     if (domRef.labelRect && domRef.labelText) {
       const pill = resolveEdgeLabelPill(edge.label, edge);
       const pillW = pill.pillWidth || Number(domRef.labelRect.getAttribute('width')) || 44;
@@ -1476,6 +1542,92 @@ export function createSpatialBriefController({
       if (domRef.labelGroup) {
         if (pill.truncated) domRef.labelGroup.setAttribute('data-truncated', 'true');
         else domRef.labelGroup.removeAttribute?.('data-truncated');
+      }
+    }
+  }
+
+  function unmountEdgeLabelPill(domRef) {
+    if (!domRef?.labelGroup) return;
+    removeDomNode(domRef.labelGroup);
+    domRef.labelGroup = null;
+    domRef.labelRect = null;
+    domRef.labelText = null;
+    domRef.labelTitle = null;
+  }
+
+  function ensureEdgeLabelPill(entry, edge, domRef) {
+    if (!entry?.svgEl || !edge || !domRef || !edge.label) return;
+    const svg = entry.svgEl;
+    if (!entry.labelLayer) {
+      entry.labelLayer = createSvgEl(doc, 'g', {
+        class: 'egd-brief-spatial-edge-labels',
+        'data-testid': 'spatial-brief-edge-labels',
+      });
+    }
+    if (entry.labelLayer.parentNode !== svg) {
+      svg.appendChild(entry.labelLayer);
+    }
+    const pill = resolveEdgeLabelPill(edge.label, edge);
+    if (!pill.displayLabel) {
+      unmountEdgeLabelPill(domRef);
+      return;
+    }
+    if (!domRef.labelGroup) {
+      const labelGroup = createSvgEl(doc, 'g', {
+        class: `egd-brief-spatial-edge-label egd-brief-spatial-edge-label-${edge.kind}`,
+        'data-edge-id': edge.edgeId,
+        'data-edge-kind': edge.kind,
+        ...(edge.targetCardId ? { 'data-target-card-id': edge.targetCardId } : {}),
+        ...(pill.truncated ? { 'data-truncated': 'true' } : {}),
+      });
+      const labelRect = createSvgEl(doc, 'rect', {
+        x: String(Math.round(edge.midpoint.x - pill.pillWidth / 2)),
+        y: String(Math.round(edge.midpoint.y - 10)),
+        width: String(pill.pillWidth),
+        height: '20',
+        rx: '6',
+        ry: '6',
+        class: 'egd-brief-spatial-edge-label-bg',
+      });
+      const labelText = createSvgEl(doc, 'text', {
+        x: String(Math.round(edge.midpoint.x)),
+        y: String(Math.round(edge.midpoint.y + 4)),
+        'text-anchor': 'middle',
+        class: 'egd-brief-spatial-edge-label-text',
+      }, pill.displayLabel);
+      const labelTitle = createSvgEl(doc, 'title', {}, pill.fullLabel);
+      labelGroup.appendChild(labelRect);
+      labelGroup.appendChild(labelText);
+      labelGroup.appendChild(labelTitle);
+      entry.labelLayer.appendChild(labelGroup);
+      domRef.labelGroup = labelGroup;
+      domRef.labelRect = labelRect;
+      domRef.labelText = labelText;
+      domRef.labelTitle = labelTitle;
+      return;
+    }
+    if (edge.targetCardId) domRef.labelGroup.setAttribute('data-target-card-id', edge.targetCardId);
+    domRef.labelRect.setAttribute('width', String(pill.pillWidth));
+    domRef.labelRect.setAttribute('x', String(Math.round(edge.midpoint.x - pill.pillWidth / 2)));
+    domRef.labelRect.setAttribute('y', String(Math.round(edge.midpoint.y - 10)));
+    domRef.labelText.setAttribute('x', String(Math.round(edge.midpoint.x)));
+    domRef.labelText.setAttribute('y', String(Math.round(edge.midpoint.y + 4)));
+    domRef.labelText.textContent = pill.displayLabel;
+    if (domRef.labelTitle) domRef.labelTitle.textContent = pill.fullLabel;
+    if (pill.truncated) domRef.labelGroup.setAttribute('data-truncated', 'true');
+    else domRef.labelGroup.removeAttribute?.('data-truncated');
+  }
+
+  function syncEdgeLabelPills(entry) {
+    if (!entry?.plan?.edges || !entry.edgeEls) return;
+    const visibleIds = selectDeduplicatedEdgeLabelIds(entry.plan.edges);
+    for (const edge of entry.plan.edges) {
+      const domRef = entry.edgeEls.get(edge.edgeId);
+      if (!domRef) continue;
+      if (edge.label && visibleIds.has(edge.edgeId)) {
+        ensureEdgeLabelPill(entry, edge, domRef);
+      } else {
+        unmountEdgeLabelPill(domRef);
       }
     }
   }
@@ -1523,11 +1675,12 @@ export function createSpatialBriefController({
       }
       updateEdgeGeometryInDom(entry, edge);
     }
+    syncEdgeLabelPills(entry);
     syncCameraPlanRects(entry);
     syncSvgCanvasBox(entry);
   }
 
-  function mountSingleEdgeInSvg(entry, edge) {
+  function mountSingleEdgeInSvg(entry, edge, { deferLabelSync = false } = {}) {
     if (!entry?.svgEl || !edge) return null;
     const briefId = entry.plan.briefId;
     const solidMarkerId = `sb-arrow-solid-${briefId}`;
@@ -1554,6 +1707,10 @@ export function createSpatialBriefController({
     });
     g.appendChild(pathEl);
 
+    const edgeTitleText = cleanText(edge.label || edge.targetCardTitle || '', 64);
+    const edgeTitleEl = edgeTitleText ? createSvgEl(doc, 'title', {}, edgeTitleText) : null;
+    if (edgeTitleEl) g.appendChild(edgeTitleEl);
+
     const svg = entry.svgEl;
     const existingLabelLayer = entry.labelLayer;
     if (existingLabelLayer && existingLabelLayer.parentNode === svg) {
@@ -1568,51 +1725,19 @@ export function createSpatialBriefController({
       svg.appendChild(g);
     }
 
-    let labelGroup = null;
-    let labelRect = null;
-    let labelText = null;
-    let labelTitle = null;
-    if (edge.label) {
-      if (!entry.labelLayer) {
-        entry.labelLayer = createSvgEl(doc, 'g', {
-          class: 'egd-brief-spatial-edge-labels',
-          'data-testid': 'spatial-brief-edge-labels',
-        });
-      }
-      if (entry.labelLayer.parentNode !== svg) {
-        svg.appendChild(entry.labelLayer);
-      }
-      const pill = resolveEdgeLabelPill(edge.label, edge);
-      labelGroup = createSvgEl(doc, 'g', {
-        class: `egd-brief-spatial-edge-label egd-brief-spatial-edge-label-${edge.kind}`,
-        'data-edge-id': edge.edgeId,
-        'data-edge-kind': edge.kind,
-        ...(pill.truncated ? { 'data-truncated': 'true' } : {}),
-      });
-      labelRect = createSvgEl(doc, 'rect', {
-        x: String(Math.round(edge.midpoint.x - pill.pillWidth / 2)),
-        y: String(Math.round(edge.midpoint.y - 10)),
-        width: String(pill.pillWidth),
-        height: '20',
-        rx: '6',
-        ry: '6',
-        class: 'egd-brief-spatial-edge-label-bg',
-      });
-      labelText = createSvgEl(doc, 'text', {
-        x: String(Math.round(edge.midpoint.x)),
-        y: String(Math.round(edge.midpoint.y + 4)),
-        'text-anchor': 'middle',
-        class: 'egd-brief-spatial-edge-label-text',
-      }, pill.displayLabel);
-      labelTitle = createSvgEl(doc, 'title', {}, pill.fullLabel);
-      labelGroup.appendChild(labelRect);
-      labelGroup.appendChild(labelText);
-      labelGroup.appendChild(labelTitle);
-      entry.labelLayer.appendChild(labelGroup);
-    }
-
-    const domRef = { g, pathEl, labelGroup, labelRect, labelText, labelTitle };
+    const domRef = {
+      g,
+      pathEl,
+      edgeTitleEl,
+      labelGroup: null,
+      labelRect: null,
+      labelText: null,
+      labelTitle: null,
+    };
     entry.edgeEls.set(edge.edgeId, domRef);
+    if (!deferLabelSync) {
+      syncEdgeLabelPills(entry);
+    }
     return domRef;
   }
 
@@ -1669,8 +1794,9 @@ export function createSpatialBriefController({
     entry.edgeEls = edgeEls;
     entry.labelLayer = labelLayer;
     for (const edge of entry.plan.edges) {
-      mountSingleEdgeInSvg(entry, edge);
+      mountSingleEdgeInSvg(entry, edge, { deferLabelSync: true });
     }
+    syncEdgeLabelPills(entry);
     syncSvgCanvasBox(entry);
     return svg;
   }
@@ -3487,6 +3613,7 @@ export function createSpatialBriefController({
         mountSingleEdgeInSvg(entry, edge);
       } else {
         updateEdgeGeometryInDom(entry, edge);
+        syncEdgeLabelPills(entry);
       }
     } else {
       adhocEdgeSeq += 1;
@@ -3581,6 +3708,7 @@ export function createSpatialBriefController({
           }
           edge.targetCardId = liveCard.id;
           entry.edgeEls.get(edge.edgeId)?.g?.setAttribute?.('data-target-card-id', liveCard.id);
+          entryChanged = true;
         }
         const prev = edge.targetCardRect;
         const next = liveCard.geometry;
@@ -3600,6 +3728,7 @@ export function createSpatialBriefController({
         }
       }
       if (entryChanged) {
+        syncEdgeLabelPills(entry);
         syncSvgCanvasBox(entry);
         anyChanged = true;
       }

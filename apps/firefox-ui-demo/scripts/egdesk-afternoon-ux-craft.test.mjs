@@ -182,7 +182,7 @@ function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRe
     _ontologyGraph: { nodes: [] },
     _ontologyRender() { renderCalls += 1; },
   };
-  const fakeDate = { now: () => nowRef.value };
+  const fakeDate = { now: () => nowRef.value, parse: (s) => Date.parse(s) };
   const fakeWindow = { setTimeout: () => 1, clearTimeout() {} };
   const bridgePortModule = {
     DEFAULT_BRIDGE_PORT: 39218,
@@ -650,4 +650,130 @@ test('5. 1-click "현황 브리프" inside Resource Gadget popover shows loading
   assert.equal(briefBtn.textContent, '현황 브리프');
   assert.equal(feedbackEl.hidden, false);
   assert.equal(feedbackEl.textContent, '현황 브리프를 불러오지 못했습니다.');
+});
+
+test('6. Resource Popover reflects macOS vm_stat active memory (data-pressure="high" only >= 0.88), renders expiring quota countdown above [현황 브리프], and exposes openResourceUtilizationBrief cleanly', async () => {
+  const nowRef = { value: Date.UTC(2026, 11, 10, 10, 0, 0) };
+  const activeMemUpdates = [];
+  const queue = [
+    {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        telemetry: {
+          cpuPct: 18,
+          memUsedRatio: 0.7012,
+          memBasis: 'macos-vm-stat-active',
+        },
+        quotas: [
+          {
+            engineId: 'paid-api',
+            label: 'Paid API',
+            remainingRatio: 0.9,
+            perishable: false,
+            isPaidCredit: true,
+            resetsAtMs: nowRef.value + 2 * 3600 * 1000,
+          },
+          {
+            engineId: 'codex',
+            label: 'Codex',
+            usedRatio: 0.21,
+            remainingRatio: 0.79,
+            perishable: true,
+            isPaidCredit: false,
+            resetsAtMs: nowRef.value + 14 * 3600 * 1000,
+          },
+        ],
+        evaluation: {
+          initiative: 0.15,
+          explanation: '기기 여유가 충분해 차분히 진행하고 있습니다.',
+          suggestedBacklogActions: [],
+        },
+      }),
+    },
+    {
+      ok: true,
+      json: async () => ({
+        ok: true,
+        telemetry: {
+          cpuPct: 72,
+          memUsedRatio: 0.91,
+          memBasis: 'macos-vm-stat-active',
+        },
+        evaluation: {
+          initiative: 0.0,
+          explanation: '기기 부담이 매우 높아 배경 작업을 잠시 멈춥니다.',
+          suggestedBacklogActions: [],
+          breakdown: {
+            quotas: [
+              {
+                engineId: 'claude',
+                label: 'Claude',
+                remainingRatio: 0.65,
+                perishable: true,
+                isPaidCredit: false,
+                resetsAt: new Date(nowRef.value + 45 * 60 * 1000).toISOString(),
+              },
+            ],
+          },
+        },
+      }),
+    },
+  ];
+
+  const { api, el } = buildResourceUtilizationHarness({
+    portOverride: 39228,
+    nowRef,
+    fetchImpl: async () => queue.shift(),
+  });
+
+  // Case A: 70% macOS active memory -> NO false high-pressure alarm, expiring quota line sits right above [현황 브리프]
+  const detail = el('section', { class: 'egd-resource-detail' });
+  detail._setActiveMemoryTelemetry = (info) => {
+    activeMemUpdates.push(info);
+    if (info?.highPressure) detail.setAttribute('data-pressure', 'high');
+    else detail.removeAttribute('data-pressure');
+  };
+  await api.syncResourceUtilizationPopoverInsight(detail);
+
+  assert.equal(activeMemUpdates.length, 1);
+  assert.deepEqual(activeMemUpdates[0], {
+    basis: 'macos-vm-stat-active',
+    ratio: 0.7012,
+    activePct: 70,
+    highPressure: false,
+  });
+  assert.equal(detail.getAttribute('data-pressure'), null, '70% active macOS memory must NOT trigger high pressure alarm');
+
+  const row = detail.querySelector('[data-testid="resource-utilization-row"]');
+  const quotaEl = detail.querySelector('[data-testid="resource-utilization-quota"]');
+  const actionsRow = detail.querySelector('[data-testid="resource-utilization-actions"]');
+  assert.ok(row && quotaEl && actionsRow);
+  assert.equal(quotaEl.hidden, false);
+  assert.equal(quotaEl.textContent, '초기화 예정: Codex 79% 남음 · 14시간 후');
+  assert.ok(
+    row.children.indexOf(quotaEl) < row.children.indexOf(actionsRow),
+    'expiring quota line renders directly above [현황 브리프] actions row',
+  );
+
+  // Case B: 91% macOS active memory (>= 0.88) -> sets data-pressure="high", reads fallback evaluation.breakdown.quotas
+  nowRef.value += 20000;
+  await api.syncResourceUtilizationPopoverInsight(detail);
+  assert.equal(activeMemUpdates.length, 2);
+  assert.equal(activeMemUpdates[1].activePct, 91);
+  assert.equal(activeMemUpdates[1].highPressure, true);
+  assert.equal(detail.getAttribute('data-pressure'), 'high');
+  assert.equal(quotaEl.hidden, false);
+  assert.equal(quotaEl.textContent, '초기화 예정: Claude 65% 남음 · 45분 후');
+
+  // Case C: Standalone detail without _setActiveMemoryTelemetry also sets data-mem-basis / data-mem-active-pct / data-pressure cleanly
+  const standaloneDetail = el('section', { class: 'egd-resource-detail' });
+  await api.syncResourceUtilizationPopoverInsight(standaloneDetail);
+  assert.equal(standaloneDetail.getAttribute('data-mem-basis'), 'macos-vm-stat-active');
+  assert.equal(standaloneDetail.getAttribute('data-mem-active-pct'), '91');
+  assert.equal(standaloneDetail.getAttribute('data-pressure'), 'high');
+
+  // Verify surface exposes openResourceUtilizationBrief cleanly on state.visualBrief & onOpenVisualBrief without altering 38-key deps
+  assert.match(surfaceJs, /openResourceUtilizationBrief:\s*\(opts\)\s*=>\s*openResourceUtilizationBrief\(opts\)/);
+  assert.match(surfaceJs, /onOpenVisualBrief\.openResourceBrief\s*=\s*\(opts\)\s*=>\s*openResourceUtilizationBrief\(opts\)/);
 });

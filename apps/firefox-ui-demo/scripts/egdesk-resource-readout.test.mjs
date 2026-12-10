@@ -25,6 +25,7 @@ function fakeNode(tag = 'span') {
     set title(value) { node.writes += 1; node.attributes.set('title', value); },
     setAttribute(name, value) { node.writes += 1; node.attributes.set(name, value); },
     getAttribute(name) { return node.attributes.get(name) ?? null; },
+    removeAttribute(name) { node.writes += 1; node.attributes.delete(name); },
     appendChild(child) { node.writes += 1; node.children.push(child); return child; },
     replaceChildren(...next) { node.writes += 1; node.rebuilt = (node.rebuilt || 0) + 1; node.children = next; },
     querySelector(selector) {
@@ -263,4 +264,42 @@ test('number and unit cells have a fixed width and tabular digits', () => {
   assert.match(rule('.egd-usage-text'), /min-width: 4ch;/);
   assert.match(rule('.egd-usage-meter'), /font-variant-numeric: tabular-nums;/);
   assert.match(rule('.egd-zoom-value'), /min-width: 45px;[\s\S]*font-variant-numeric: tabular-nums;/);
+});
+
+test('buildResourceGadget reflects macOS vm_stat active memory override and gates data-pressure="high" at >= 0.88', async () => {
+  const { build, responses } = gadgetHarness();
+  responses.push(snapshotAt({
+    memory: { status: 'ok', percent: 98.8, usedBytes: 15.8 * 1024 ** 3, totalBytes: 16 * 1024 ** 3, basis: 'total-minus-os-free' },
+  }));
+  const gadget = build();
+  await settle();
+  const buttons = gadget.children.filter(child => child.tag === 'button');
+  const detail = gadget.children.find(child => child.tag === 'section');
+  const memBtn = buttons[1];
+  const memRing = memBtn.children[0];
+  memBtn.onclick({ stopPropagation() {} });
+
+  // Before active-memory override, raw os.freemem reports 99%
+  assert.equal(memRing.style.values.get('--egd-resource-fill'), '99%');
+  assert.equal(detail.getAttribute('data-pressure'), null);
+
+  // Apply 70% macOS vm_stat active memory -> updates ring & title to 70%, zero high-pressure alarm
+  detail._setActiveMemoryTelemetry({ basis: 'macos-vm-stat-active', ratio: 0.7012 });
+  assert.equal(memRing.style.values.get('--egd-resource-fill'), '70%');
+  assert.equal(memBtn.attributes.get('title'), '메모리 사용 (활성) · 70%');
+  assert.equal(detail.getAttribute('data-mem-basis'), 'macos-vm-stat-active');
+  assert.equal(detail.getAttribute('data-mem-active-pct'), '70');
+  assert.equal(detail.getAttribute('data-pressure'), null);
+
+  // Apply 90% macOS active memory (>= 0.88) -> sets data-pressure="high"
+  detail._setActiveMemoryTelemetry({ basis: 'macos-vm-stat-active', ratio: 0.90 });
+  assert.equal(memRing.style.values.get('--egd-resource-fill'), '90%');
+  assert.equal(detail.getAttribute('data-pressure'), 'high');
+  assert.equal(memBtn.getAttribute('data-pressure'), 'high');
+
+  // Drop back to 72% -> clears data-pressure cleanly
+  detail._setActiveMemoryTelemetry({ basis: 'macos-vm-stat-active', ratio: 0.72 });
+  assert.equal(memRing.style.values.get('--egd-resource-fill'), '72%');
+  assert.equal(detail.getAttribute('data-pressure'), null);
+  assert.equal(memBtn.getAttribute('data-pressure'), null);
 });

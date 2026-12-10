@@ -442,6 +442,53 @@ export function createSideDock({
   let restoring = false;
   let restoreTimer = 0;
   let restoreSessionCancelled = false;
+  let chatScrollRaf = 0;
+
+  const cancelPendingChatScroll = () => {
+    if (!chatScrollRaf) return;
+    try { win?.cancelAnimationFrame?.(chatScrollRaf); } catch {}
+    chatScrollRaf = 0;
+  };
+
+  const scrollCardChatTranscriptToBottom = (card) => {
+    if (disposed || !card || card.isConnected === false || card.hidden) return false;
+    const container = card.querySelector?.('.egd-codex-messages')
+      || card.querySelector?.('.egd-codex-thread-messages')
+      || card.querySelector?.('.egd-chat-messages');
+    if (!container) return false;
+    const targetTop = Number(container.scrollHeight);
+    if (!Number.isFinite(targetTop) || targetTop < 0) return false;
+    try {
+      container.scrollTop = targetTop;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const scrollVisibleChatCardsToLatest = () => {
+    if (disposed || !isVisible()) return;
+    const run = () => {
+      chatScrollRaf = 0;
+      if (disposed || !isVisible()) return;
+      const targetEntries = layoutMode === 'stack'
+        ? getStackVisibleIds().map(id => findEntry(id)).filter(e => e && !stackCollapsedIds.has(e.id))
+        : [findEntry(activeId)].filter(Boolean);
+      for (const entry of targetEntries) {
+        if (entry?.card && (entry.kind === 'chat' || entry.card.classList?.contains?.('egd-chat-card'))) {
+          scrollCardChatTranscriptToBottom(entry.card);
+        }
+      }
+    };
+    cancelPendingChatScroll();
+    if (typeof win?.requestAnimationFrame === 'function') {
+      try {
+        chatScrollRaf = win.requestAnimationFrame(run);
+        return;
+      } catch {}
+    }
+    run();
+  };
 
   const cancelPendingRestore = () => {
     restoreSessionCancelled = true;
@@ -590,18 +637,25 @@ export function createSideDock({
         stackSummaryEl.setAttribute?.('role', 'button');
         stackSummaryEl.setAttribute?.('tabindex', '0');
         stackSummaryEl.setAttribute?.('aria-label', `${summaryText}, 탭 보기로 전환`);
+        stackSummaryEl.setAttribute?.('data-overflow-action', 'switch-tabs');
         if (stackSummaryEl.style) stackSummaryEl.style.cursor = 'pointer';
       } else {
         stackSummaryEl.removeAttribute?.('role');
         stackSummaryEl.removeAttribute?.('tabindex');
         stackSummaryEl.removeAttribute?.('aria-label');
+        stackSummaryEl.removeAttribute?.('data-overflow-action');
         if (stackSummaryEl.style) stackSummaryEl.style.cursor = '';
       }
       if (stackSummaryEl.dataset) {
         stackSummaryEl.dataset.count = String(total);
         stackSummaryEl.dataset.visibleCount = String(visibleCount);
-        if (hiddenCount > 0) stackSummaryEl.dataset.overflowCount = String(hiddenCount);
-        else delete stackSummaryEl.dataset.overflowCount;
+        if (hiddenCount > 0) {
+          stackSummaryEl.dataset.overflowCount = String(hiddenCount);
+          stackSummaryEl.dataset.overflowAction = 'switch-tabs';
+        } else {
+          delete stackSummaryEl.dataset.overflowCount;
+          delete stackSummaryEl.dataset.overflowAction;
+        }
       }
     } else {
       stackSummaryEl.textContent = '';
@@ -609,11 +663,13 @@ export function createSideDock({
       stackSummaryEl.removeAttribute?.('role');
       stackSummaryEl.removeAttribute?.('tabindex');
       stackSummaryEl.removeAttribute?.('aria-label');
+      stackSummaryEl.removeAttribute?.('data-overflow-action');
       if (stackSummaryEl.style) stackSummaryEl.style.cursor = '';
       if (stackSummaryEl.dataset) {
         delete stackSummaryEl.dataset.count;
         delete stackSummaryEl.dataset.visibleCount;
         delete stackSummaryEl.dataset.overflowCount;
+        delete stackSummaryEl.dataset.overflowAction;
       }
     }
   };
@@ -1311,6 +1367,7 @@ export function createSideDock({
       persistPrefs();
       renderTabsAndStage();
       notifyLayout('activate');
+      scrollVisibleChatCardsToLatest();
       return true;
     }
 
@@ -1338,6 +1395,7 @@ export function createSideDock({
     persistPrefs();
     renderTabsAndStage();
     notifyLayout('pin');
+    scrollVisibleChatCardsToLatest();
     return true;
   }
 
@@ -1441,6 +1499,7 @@ export function createSideDock({
     persistPrefs();
     renderTabsAndStage();
     notifyLayout('select');
+    scrollVisibleChatCardsToLatest();
     return true;
   }
 
@@ -1461,6 +1520,7 @@ export function createSideDock({
     collapsed = want;
     persistPrefs();
     notifyLayout(collapsed ? 'collapse' : 'expand');
+    if (!collapsed) scrollVisibleChatCardsToLatest();
     return true;
   }
 
@@ -1523,6 +1583,7 @@ export function createSideDock({
     if (persist) persistPrefs();
     renderTabsAndStage();
     notifyLayout('layout-mode');
+    scrollVisibleChatCardsToLatest();
     return layoutMode;
   }
 
@@ -1551,6 +1612,7 @@ export function createSideDock({
     if (persist) persistPrefs();
     renderTabsAndStage();
     notifyLayout(want ? 'stack-item-collapse' : 'stack-item-expand');
+    if (!want) scrollVisibleChatCardsToLatest();
     return true;
   }
 
@@ -1662,6 +1724,7 @@ export function createSideDock({
       const pending = targets.length - restoredByTargetIndex.size;
       if (newlyRestored > 0) {
         notifyLayout('restore-session');
+        scrollVisibleChatCardsToLatest();
       }
       if (pending > 0 && attemptIndex < delays.length) {
         const delay = delays[attemptIndex];
@@ -1683,6 +1746,7 @@ export function createSideDock({
   function dispose() {
     if (disposed) return;
     cancelPendingRestore();
+    cancelPendingChatScroll();
     disposed = true;
     stopSplitterDrag();
     stopStackResizeDrag({ persist: false });

@@ -2273,3 +2273,105 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
 
   dock2.dispose();
 });
+
+test('P0 #2 & P2 #9: Side-Dock auto-scrolls Chat transcript via rAF on mount and tabs<->stack toggle, and marks overflow summary with data-overflow-action="switch-tabs"', () => {
+  const { doc, canvas, el } = miniDOM();
+  const rafQueue = [];
+  let cancelledRafId = 0;
+  const win = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener() {},
+    removeEventListener() {},
+    requestAnimationFrame(fn) {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame(id) {
+      cancelledRafId = id;
+    },
+  };
+  const flushRaf = () => {
+    while (rafQueue.length) {
+      const fn = rafQueue.shift();
+      fn();
+    }
+  };
+
+  const makeChatCard = (id) => {
+    const messages = el('div', { class: 'egd-codex-messages' });
+    messages.scrollTop = 12;
+    messages.scrollHeight = 840;
+    const card = el('div', { id, class: 'egd-canvas-card egd-chat-card' },
+      el('div', { class: 'egd-chat-card-title' }, '배포 점검'),
+      messages);
+    Object.assign(card.style, { left: '120px', top: '90px', width: '400px', height: '520px', zIndex: '10' });
+    canvas.appendChild(card);
+    return { card, messages };
+  };
+  const makeFileCard = (id, title) => {
+    const card = el('div', { id, class: 'egd-canvas-card egd-file-card' },
+      el('div', { class: 'egd-desk-window-title' }, title));
+    card.dataset.deskWindowKind = 'file';
+    Object.assign(card.style, { left: '540px', top: '90px', width: '380px', height: '420px', zIndex: '11' });
+    canvas.appendChild(card);
+    return card;
+  };
+
+  const { card: chatCard, messages: chatMessages } = makeChatCard('egd-chat-scroll-1');
+  const file1 = makeFileCard('egd-file-scroll-1', 'deploy-notes.md');
+  const file2 = makeFileCard('egd-file-scroll-2', 'release-checklist.md');
+  const file3 = makeFileCard('egd-file-scroll-3', 'postmortem.md');
+
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => null,
+    writePref: () => {},
+  });
+
+  // 1. Pin Chat card -> schedules rAF and scrolls transcript cleanly to scrollHeight
+  dock.pinCard(chatCard, { kind: 'chat', activate: true });
+  assert.ok(rafQueue.length >= 1, 'pinning Chat card schedules requestAnimationFrame');
+  flushRaf();
+  assert.equal(chatMessages.scrollTop, 840, 'Chat transcript scrolls to latest reply on Side-Dock mount');
+
+  // 2. Pin 2 more cards in Stack mode and switch tabs <-> stack -> auto-scrolls Chat transcript again
+  dock.pinCard(file1, { kind: 'file', preferStack: true });
+  dock.pinCard(file2, { kind: 'file', preferStack: true });
+  assert.equal(dock.getLayoutMode(), 'stack');
+  const summaryEl = doc.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-stack-summary"]');
+  assert.equal(summaryEl.getAttribute('data-overflow-action'), null, 'no overflow action when 3/3 fit in stack');
+
+  chatMessages.scrollTop = 40;
+  chatMessages.scrollHeight = 1120;
+  dock.setLayoutMode('tabs');
+  dock.selectTab(chatCard.id);
+  flushRaf();
+  assert.equal(chatMessages.scrollTop, 1120, 'tabs mode scrolls active Chat card to latest reply');
+
+  chatMessages.scrollTop = 0;
+  chatMessages.scrollHeight = 1380;
+  dock.setLayoutMode('stack');
+  assert.ok(rafQueue.length >= 1, 'switching tabs -> stack schedules rAF auto-scroll');
+  flushRaf();
+  assert.equal(chatMessages.scrollTop, 1380, 'stack mode scrolls visible Chat card to latest reply');
+
+  // 3. Pin 4th card in stack mode -> overflow summary gets data-overflow-action="switch-tabs"
+  dock.pinCard(file3, { kind: 'file', preferStack: true });
+  assert.equal(summaryEl.getAttribute('data-overflow-action'), 'switch-tabs');
+  assert.equal(summaryEl.dataset.overflowAction, 'switch-tabs');
+  assert.equal(summaryEl.getAttribute('role'), 'button');
+  assert.match(summaryEl.textContent, /3\/4 \(\+1 숨김\)/);
+
+  // Unpin 4th card -> clears data-overflow-action cleanly
+  dock.unpinCard(file3, { focus: false });
+  assert.equal(summaryEl.getAttribute('data-overflow-action'), null);
+  assert.equal(summaryEl.dataset.overflowAction, undefined);
+
+  // Dispose cancels any queued rAF cleanly
+  dock.setLayoutMode('tabs');
+  dock.dispose();
+  assert.ok(cancelledRafId >= 0);
+});

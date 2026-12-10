@@ -2059,3 +2059,86 @@ test('Spatial Brief v2 #3: attachExternalCardRef() mounts live dashed card-ref S
   assert.equal(worldLayer.children.length, 0);
   assert.equal(edgeLayer.children.length, 0);
 });
+
+test('P1 #4: 6 external card-ref edges to 1 Entity Frame emit 6 dashed paths, 6 edge <title> elements, and ONLY 1 deduplicated median label pill', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const openCanvasCards = [
+    {
+      id: 'ef-company-server',
+      type: 'entity-frame',
+      title: '회사 서버',
+      geometry: { x: 1480, y: 180, width: 420, height: 320 },
+    },
+    {
+      id: 'card-inet',
+      type: 'browser',
+      title: 'The Internet',
+      geometry: { x: 1480, y: 580, width: 380, height: 240 },
+    },
+  ];
+
+  const serverRef = { label: '회사 서버', cardId: 'ef-company-server', emphasis: 'spotlight' };
+  const brief = {
+    id: 'brief-dedup-6-to-1',
+    title: '서버 점검 브리프',
+    blocks: [
+      { id: 'n1', type: 'spotlight', title: '노드 1', targets: [serverRef] },
+      { id: 'n2', type: 'spotlight', title: '노드 2', targets: [serverRef] },
+      { id: 'n3', type: 'spotlight', title: '노드 3', targets: [serverRef] },
+      { id: 'n4', type: 'spotlight', title: '노드 4', targets: [serverRef] },
+      { id: 'n5', type: 'spotlight', title: '노드 5', targets: [serverRef] },
+      { id: 'n6', type: 'spotlight', title: '노드 6', targets: [serverRef] },
+    ],
+  };
+
+  const expanded = ctrl.expand(brief, { originX: 120, originY: 120, openCanvasCards });
+  assert.equal(expanded.ok, true);
+
+  const svgEl = edgeLayer.querySelector('.egd-brief-spatial-edges');
+  assert.ok(svgEl);
+
+  const cardRefEdgeGroups = svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref');
+  assert.equal(cardRefEdgeGroups.length, 6, 'all 6 dashed card-ref edge groups stay intact');
+
+  const cardRefPaths = cardRefEdgeGroups.map(g => g.querySelector('.egd-brief-spatial-edge-path')).filter(Boolean);
+  assert.equal(cardRefPaths.length, 6, 'all 6 dashed <path> arrows stay intact');
+  for (const p of cardRefPaths) {
+    assert.equal(p.getAttribute('stroke-dasharray'), '6 5');
+  }
+
+  for (const g of cardRefEdgeGroups) {
+    const titleEl = g.children.find(c => c.tagName === 'title');
+    assert.ok(titleEl, 'every card-ref edge group keeps its <title> element');
+    assert.equal(titleEl.textContent, '회사 서버');
+  }
+
+  const cardRefLabelPills = svgEl.querySelectorAll('.egd-brief-spatial-edge-label-card-ref');
+  assert.equal(cardRefLabelPills.length, 1, '6 edges to 1 target render ONLY 1 floating target label pill');
+  assert.equal(cardRefLabelPills[0].querySelector('.egd-brief-spatial-edge-label-text')?.textContent, '회사 서버');
+  assert.equal(cardRefLabelPills[0].getAttribute('data-target-card-id'), 'ef-company-server');
+
+  // Median pill must be placed on the median/middle edge (ordered by midpoint.y, midpoint.x)
+  const sortedEdges = expanded.plan.edges
+    .filter(e => e.kind === 'card-ref' && e.targetCardId === 'ef-company-server')
+    .sort((a, b) => (a.midpoint.y - b.midpoint.y) || (a.midpoint.x - b.midpoint.x));
+  const expectedMedianEdge = sortedEdges[Math.floor((sortedEdges.length - 1) / 2)];
+  assert.equal(cardRefLabelPills[0].getAttribute('data-edge-id'), expectedMedianEdge.edgeId);
+
+  // Attaching a 2nd distinct target adds 1 pill for that target while keeping 회사 서버 at 1 pill
+  const firstNodeId = expanded.plan.nodes[0].nodeId;
+  const attached = ctrl.attachExternalCardRef('brief-dedup-6-to-1', firstNodeId, openCanvasCards[1]);
+  assert.equal(attached.ok, true);
+  assert.equal(svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 7);
+  const pillsAfterSecondTarget = svgEl.querySelectorAll('.egd-brief-spatial-edge-label-card-ref');
+  assert.equal(pillsAfterSecondTarget.length, 2, '2 distinct targets emit exactly 2 card-ref pills');
+  assert.deepEqual(
+    pillsAfterSecondTarget.map(p => p.getAttribute('data-target-card-id')).sort(),
+    ['card-inet', 'ef-company-server']
+  );
+
+  ctrl.dispose();
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
+});

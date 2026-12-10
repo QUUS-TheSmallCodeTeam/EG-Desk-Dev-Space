@@ -15450,7 +15450,10 @@
     const requestTimeoutMs = 2500;
     const buttons = new Map();
     const overviewValues = new Map();
+    const overviewRows = new Map();
     const rings = new Map();
+    let activeMemoryOverride = null;
+    let activeMemoryPressureApplied = false;
     const put = ResourceReadout.createWriteGate();
     const makeCell = (cell) => el('span', { class: `egd-resource-cell egd-resource-cell-${cell.kind}` }, cell.text);
     const overview = el('dl', { class: 'egd-resource-overview', 'aria-label': '전체 자원 한눈에 보기' });
@@ -15463,6 +15466,28 @@
     const rateOf = (bytes) => ResourceReadout.amountValue(sizeParts(bytes), '/s');
     const percentOf = (metric) => ResourceReadout.percentValue(percentParts(metric));
     const rateText = (bytes) => ResourceReadout.amountText(sizeParts(bytes), '/s');
+    const effectiveMemoryMetric = (metric) => {
+      if (!activeMemoryOverride) return metric;
+      const totalBytes = metricReady(metric) && numeric(metric.totalBytes) ? metric.totalBytes : null;
+      const usedBytes = totalBytes !== null ? Math.round(totalBytes * activeMemoryOverride.ratio) : metric?.usedBytes;
+      return {
+        status: 'ok',
+        percent: activeMemoryOverride.activePct,
+        ...(numeric(usedBytes) ? { usedBytes } : {}),
+        ...(totalBytes !== null ? { totalBytes } : {}),
+        basis: activeMemoryOverride.basis,
+      };
+    };
+    const syncPressureAttr = (node, high) => {
+      if (!node) return;
+      if (high) {
+        node.setAttribute?.('data-pressure', 'high');
+        if (node.dataset) node.dataset.pressure = 'high';
+      } else {
+        node.removeAttribute?.('data-pressure');
+        if (node.dataset) delete node.dataset.pressure;
+      }
+    };
     // 998 ms <-> 1001 ms every second: the number keeps its own cell too.
     const interval = (metric) => ResourceReadout.amountValue(metricReady(metric) && numeric(metric.intervalMs)
       ? { number: String(Math.round(metric.intervalMs)), unit: 'ms' } : null);
@@ -15471,7 +15496,9 @@
       if (metric?.status === 'warming' || (!metric && (pending || refreshOnResume || document.hidden))) return '측정 준비 중';
       return '측정할 수 없음';
     };
-    const title = (id) => id === 'memory' ? '메모리 사용(캐시 포함)' : specs.find(spec => spec.id === id)?.label || id;
+    const title = (id) => id === 'memory'
+      ? (activeMemoryOverride ? '메모리 사용 (활성)' : '메모리 사용(캐시 포함)')
+      : specs.find(spec => spec.id === id)?.label || id;
     // Each row is [label, value]; a value is fixed cells (number | unit) or plain words.
     const rows = (id, metric) => {
       if (id === 'disk') {
@@ -15489,23 +15516,35 @@
           ['저장 공간 대상', words(metric?.target === 'profile-volume' ? 'EG-Desk 데이터 저장 볼륨' : '대상 미확인')],
         ];
       }
-      if (!metricReady(metric)) return [['상태', words(metricStatus(metric))]];
+      const resolvedMetric = id === 'memory' ? effectiveMemoryMetric(metric) : metric;
+      if (!metricReady(resolvedMetric)) return [['상태', words(metricStatus(resolvedMetric))]];
       if (id === 'cpu') return [
-        ['사용률', percentOf(metric)],
-        ['기준', words(metric.basis === 'all-logical-cores' ? '전체 논리 코어' : '기준 미확인')],
-        ['측정 구간', interval(metric)],
+        ['사용률', percentOf(resolvedMetric)],
+        ['기준', words(resolvedMetric.basis === 'all-logical-cores' ? '전체 논리 코어' : '기준 미확인')],
+        ['측정 구간', interval(resolvedMetric)],
       ];
-      if (id === 'memory') return [
-        ['사용량(캐시 포함)', sizeOf(metric.usedBytes)],
-        ['전체', sizeOf(metric.totalBytes)],
-        ['사용률', percentOf(metric)],
-        ['기준', words(metric.basis === 'total-minus-os-free' ? '전체 − OS 여유 메모리 (캐시 포함)' : '기준 미확인')],
-      ];
+      if (id === 'memory') {
+        if (activeMemoryOverride) {
+          const hasSizes = numeric(resolvedMetric.usedBytes) && numeric(resolvedMetric.totalBytes);
+          return [
+            ['활성 사용량', hasSizes ? sizeOf(resolvedMetric.usedBytes) : words(metricStatus(metric))],
+            ['전체', hasSizes ? sizeOf(resolvedMetric.totalBytes) : words(metricStatus(metric))],
+            ['사용률', percentOf(resolvedMetric)],
+            ['기준', words('macOS 활성 메모리 (vm_stat)')],
+          ];
+        }
+        return [
+          ['사용량(캐시 포함)', sizeOf(resolvedMetric.usedBytes)],
+          ['전체', sizeOf(resolvedMetric.totalBytes)],
+          ['사용률', percentOf(resolvedMetric)],
+          ['기준', words(resolvedMetric.basis === 'total-minus-os-free' ? '전체 − OS 여유 메모리 (캐시 포함)' : '기준 미확인')],
+        ];
+      }
       return [
-        ['수신', rateOf(metric.rxBytesPerSecond)],
-        ['송신', rateOf(metric.txBytesPerSecond)],
-        ['인터페이스', words(typeof metric.interface === 'string' && metric.interface ? metric.interface : '미확인')],
-        ['측정 구간', interval(metric)],
+        ['수신', rateOf(resolvedMetric.rxBytesPerSecond)],
+        ['송신', rateOf(resolvedMetric.txBytesPerSecond)],
+        ['인터페이스', words(typeof resolvedMetric.interface === 'string' && resolvedMetric.interface ? resolvedMetric.interface : '미확인')],
+        ['측정 구간', interval(resolvedMetric)],
       ];
     };
     // "전체 자원" line of one metric: a percent, or two speeds on two fixed lines.
@@ -15520,7 +15559,8 @@
         : [throughput?.rxBytesPerSecond, throughput?.txBytesPerSecond];
     };
     const overviewModel = (spec) => {
-      if (spec.id === 'cpu' || spec.id === 'memory') return percentOf(snapshot?.[spec.id]);
+      if (spec.id === 'cpu') return percentOf(snapshot?.cpu);
+      if (spec.id === 'memory') return percentOf(effectiveMemoryMetric(snapshot?.memory));
       const throughput = throughputOf(spec);
       if (!metricReady(throughput)) return ResourceReadout.pairStatusValue(metricStatus(throughput));
       const [firstLabel, secondLabel] = rateLabels(spec);
@@ -15561,6 +15601,42 @@
           el('div', { class: 'egd-resource-detail-row' }, el('dt', {}, label), detailValues[index])));
       }
       list.forEach(([, value], index) => ResourceReadout.syncValue(detailValues[index], value, makeCell));
+      if (activeMemoryOverride || activeMemoryPressureApplied) {
+        const highMem = Boolean(activeMemoryOverride?.highPressure);
+        if (opened === 'memory' && detailValues[2]) {
+          syncPressureAttr(detailValues[2], highMem);
+        }
+      }
+    };
+    const syncActiveMemoryPressure = () => {
+      const highMem = Boolean(activeMemoryOverride?.highPressure);
+      if (!activeMemoryOverride && !activeMemoryPressureApplied) return;
+      activeMemoryPressureApplied = Boolean(activeMemoryOverride);
+      put('memory:pressure', highMem, (isHigh) => {
+        syncPressureAttr(detail, isHigh);
+        syncPressureAttr(overviewRows.get('memory'), isHigh);
+        syncPressureAttr(overviewValues.get('memory'), isHigh);
+        syncPressureAttr(buttons.get('memory'), isHigh);
+      });
+      if (activeMemoryOverride) {
+        put('memory:basis', activeMemoryOverride.basis, (basis) => {
+          detail.setAttribute?.('data-mem-basis', basis);
+          if (detail.dataset) detail.dataset.memBasis = basis;
+        });
+        put('memory:activePct', String(activeMemoryOverride.activePct), (pctStr) => {
+          detail.setAttribute?.('data-mem-active-pct', pctStr);
+          if (detail.dataset) detail.dataset.memActivePct = pctStr;
+        });
+      } else {
+        put('memory:basis', '', () => {
+          detail.removeAttribute?.('data-mem-basis');
+          if (detail.dataset) delete detail.dataset.memBasis;
+        });
+        put('memory:activePct', '', () => {
+          detail.removeAttribute?.('data-mem-active-pct');
+          if (detail.dataset) delete detail.dataset.memActivePct;
+        });
+      }
     };
     const render = () => {
       const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
@@ -15568,7 +15644,7 @@
       discardStale();
       for (const spec of specs) {
         const button = buttons.get(spec.id);
-        const metric = snapshot?.[spec.id];
+        const metric = spec.id === 'memory' ? effectiveMemoryMetric(snapshot?.memory) : snapshot?.[spec.id];
         const isRate = spec.id === 'disk' || spec.id === 'network';
         const throughput = throughputOf(spec);
         const [firstLabel, secondLabel] = rateLabels(spec);
@@ -15576,7 +15652,9 @@
         const value = isRate
           ? metricReady(throughput) ? `${firstLabel} ${rateText(firstRate)}, ${secondLabel} ${rateText(secondRate)}` : metricStatus(throughput)
           : ResourceReadout.amountText(percentParts(metric));
-        const label = spec.id === 'memory' ? '메모리 사용(캐시 포함)' : spec.label;
+        const label = spec.id === 'memory'
+          ? (activeMemoryOverride ? '메모리 사용 (활성)' : '메모리 사용(캐시 포함)')
+          : spec.label;
         put(`${spec.id}:aria`, `${label} ${value}, 상세 보기`, (text) => button.setAttribute('aria-label', text));
         put(`${spec.id}:title`, `${label} · ${value}`, (text) => { button.title = text; });
         if (!quietActive || opened) ResourceReadout.syncValue(overviewValues.get(spec.id), overviewModel(spec), makeCell); // EGDESK_IDLE_QUIET_POLLING (default on)
@@ -15593,9 +15671,30 @@
             (off) => ring.classList.toggle('egd-resource-unmeasured', off));
         }
       }
+      syncActiveMemoryPressure();
       renderDetail();
       if (typeof focusViewQuietChromeOnResourceSnapshot === 'function') focusViewQuietChromeOnResourceSnapshot(gadget, snapshot); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
       if (typeof progressiveDisclosureOnResourceSnapshot === 'function') progressiveDisclosureOnResourceSnapshot(gadget, snapshot); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    };
+    detail._setActiveMemoryTelemetry = (info) => {
+      if (info && info.basis === 'macos-vm-stat-active' && typeof info.ratio === 'number' && Number.isFinite(info.ratio)) {
+        const clampedRatio = Math.max(0, Math.min(1, info.ratio));
+        const activePct = Math.round(clampedRatio * 100);
+        const highPressure = clampedRatio >= 0.88;
+        const unchanged = activeMemoryOverride
+          && activeMemoryOverride.activePct === activePct
+          && activeMemoryOverride.highPressure === highPressure;
+        activeMemoryOverride = {
+          basis: 'macos-vm-stat-active',
+          ratio: clampedRatio,
+          activePct,
+          highPressure,
+        };
+        if (!unchanged) render();
+      } else if (activeMemoryOverride) {
+        activeMemoryOverride = null;
+        render();
+      }
     };
     const close = (restoreFocus = false) => {
       if (!opened) return;
@@ -15614,7 +15713,9 @@
       overviewValues.set(spec.id, overviewValue);
       ResourceReadout.syncValue(overviewValue, spec.id === 'disk' || spec.id === 'network'
         ? ResourceReadout.pairStatusValue('측정 준비 중') : percentOf(null), makeCell);
-      overview.appendChild(el('div', { class: 'egd-resource-detail-row' }, el('dt', {}, spec.label), overviewValue));
+      const overviewRow = el('div', { class: 'egd-resource-detail-row', 'data-resource-metric': spec.id }, el('dt', {}, spec.label), overviewValue);
+      overviewRows.set(spec.id, overviewRow);
+      overview.appendChild(overviewRow);
       const button = el('button', {
         type: 'button', class: `egd-resource-button egd-resource-button-${spec.id}`, title: `${title(spec.id)} · 측정 대기`,
         'aria-label': `${title(spec.id)} 측정 대기, 상세 보기`,
@@ -39029,15 +39130,58 @@
         }
         markAgendaDirty('unpin-side-dock', card);
       },
-      onLayoutChange: () => {
+      onLayoutChange: (info = {}) => {
         syncSideDockTriggers();
         if (state.cardFullscreen) syncCardFullscreenLayout({ reframe: true });
         try { refreshDeskMinimap?.(); } catch {}
         try { syncViewportAgendaRail?.(); } catch {}
+        const reason = info?.reason || '';
+        if (
+          info?.visible
+          && (reason === 'pin' || reason === 'layout-mode' || reason === 'expand' || reason === 'stack-item-expand' || reason === 'restore-session')
+        ) {
+          scheduleSideDockChatScrollToLatest();
+        }
       },
     });
-    window.addEventListener?.('unload', () => { try { sideDockInstance?.dispose?.(); } catch {} }, { once: true });
+    window.addEventListener?.('unload', () => {
+      if (sideDockChatScrollRaf) {
+        try { window.cancelAnimationFrame?.(sideDockChatScrollRaf); } catch {}
+        sideDockChatScrollRaf = 0;
+      }
+      try { sideDockInstance?.dispose?.(); } catch {}
+    }, { once: true });
     return sideDockInstance;
+  }
+
+  let sideDockChatScrollRaf = 0;
+  function scheduleSideDockChatScrollToLatest() {
+    const scrollNow = () => {
+      sideDockChatScrollRaf = 0;
+      const dockEl = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
+      if (!dockEl || dockEl.hidden) return;
+      const chatCards = dockEl.querySelectorAll?.('.egd-side-dock-card.egd-chat-card, .egd-chat-card[data-side-dock-pinned="true"]') || [];
+      for (const card of chatCards) {
+        if (!card || card.hidden || card.isConnected === false) continue;
+        const transcript = card.querySelector?.('.egd-codex-messages')
+          || card.querySelector?.('.egd-codex-thread-messages')
+          || card.querySelector?.('.egd-chat-messages');
+        if (!transcript) continue;
+        const targetTop = Number(transcript.scrollHeight);
+        if (Number.isFinite(targetTop) && targetTop >= 0) {
+          try { transcript.scrollTop = targetTop; } catch {}
+        }
+      }
+    };
+    if (sideDockChatScrollRaf) {
+      try { window.cancelAnimationFrame?.(sideDockChatScrollRaf); } catch {}
+      sideDockChatScrollRaf = 0;
+    }
+    if (typeof window?.requestAnimationFrame === 'function') {
+      sideDockChatScrollRaf = window.requestAnimationFrame(scrollNow);
+    } else {
+      scrollNow();
+    }
   }
 
   function sideDockReservedWidthNow() {
@@ -39904,24 +40048,31 @@
           { paddingPx: 96, maxZoom: 1.15 },
         );
       },
-      onNodeFocus: ({ briefId, node, bounds } = {}) => {
+      onNodeFocus: ({ briefId, node, bounds, zoomHint, fromTour } = {}) => {
         if (!node) return;
         const targetRect = bounds || { x: node.x, y: node.y, width: node.width, height: node.height };
         spatialBriefControllerInstance?.highlightNode?.(node.nodeId, briefId || node.briefId);
         if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+        const tourZoom = fromTour && typeof zoomHint === 'number' && Number.isFinite(zoomHint) && zoomHint > 0
+          ? Math.max(0.5, Math.min(1.15, zoomHint))
+          : null;
         glideCameraWithPreziArc(targetRect, {
           paddingPx: 96,
           preferredZoom: 1.0,
-          maxZoom: 1.0,
+          ...(tourZoom ? { preferredZoom: tourZoom, maxZoom: Math.max(1.0, tourZoom), durationMs: 560 } : { maxZoom: 1.0 }),
           level: 'card',
         });
       },
-      onFrameOverview: ({ briefId, frameBounds } = {}) => {
+      onFrameOverview: ({ briefId, frameBounds, zoomHint, fromTour } = {}) => {
         const rect = frameBounds || spatialBriefControllerInstance?.getState?.()?.frameBounds?.[briefId];
         if (!rect) return;
         if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+        const tourZoom = fromTour && typeof zoomHint === 'number' && Number.isFinite(zoomHint) && zoomHint > 0
+          ? Math.max(0.25, Math.min(0.95, zoomHint))
+          : null;
         glideCameraWithPreziArc(rect, {
           paddingPx: 72,
+          ...(tourZoom ? { preferredZoom: tourZoom, durationMs: 560 } : {}),
           maxZoom: 0.95,
           level: 'entity',
         });
@@ -40421,8 +40572,20 @@
   }
 
   function onOpenVisualBrief(brief) {
+    if (brief && typeof brief === 'object' && (brief.kind === 'resource-utilization' || brief.type === 'resource-utilization-brief')) {
+      return openResourceUtilizationBrief(brief);
+    }
     return state.visualBrief?.presentLocal?.(brief);
   }
+  onOpenVisualBrief.openResourceBrief = (opts) => openResourceUtilizationBrief(opts);
+  onOpenVisualBrief.openResourceUtilizationBrief = (opts) => openResourceUtilizationBrief(opts);
+  const onOpenResourceBriefEvent = (ev) => {
+    void openResourceUtilizationBrief(ev?.detail || {}).catch(() => null);
+  };
+  window.addEventListener?.('egdesk-open-resource-brief', onOpenResourceBriefEvent);
+  window.addEventListener?.('unload', () => {
+    window.removeEventListener?.('egdesk-open-resource-brief', onOpenResourceBriefEvent);
+  }, { once: true });
 
   function syncVisualBriefCapabilities(capabilities) {
     if (!capabilities || typeof capabilities !== 'object') return;
@@ -40539,6 +40702,8 @@
     jumpBack: () => deskVisualBriefHost()?.jumpBack?.() === true,
     selectBrief: (id) => deskVisualBriefHost()?.selectBrief?.(id),
     syncFromBridge: () => syncVisualBriefFromBridge(),
+    openResourceUtilizationBrief: (opts) => openResourceUtilizationBrief(opts),
+    openResourceBrief: (opts) => openResourceUtilizationBrief(opts),
     getActive: () => visualBriefHostInstance?.getActive?.() || null,
     getHistory: () => visualBriefHostInstance?.getHistory?.() || [],
     getState: () => visualBriefHostInstance?.getState?.() || {
@@ -55756,6 +55921,71 @@
     return card;
   }
 
+  function formatResourceQuotaCountdown(diffMs) {
+    if (typeof diffMs !== 'number' || !Number.isFinite(diffMs) || diffMs <= 0) return '';
+    const totalMinutes = Math.max(1, Math.round(diffMs / 60000));
+    if (totalMinutes < 60) return `${totalMinutes}분 후`;
+    const totalHours = Math.round(diffMs / 3600000);
+    if (totalHours < 48) return `${totalHours}시간 후`;
+    const days = Math.floor(totalHours / 24);
+    const remHours = totalHours % 24;
+    return remHours > 0 ? `${days}일 ${remHours}시간 후` : `${days}일 후`;
+  }
+
+  function formatExpiringQuotaSummary(payload, nowMs) {
+    const rawQuotas = Array.isArray(payload?.quotas) && payload.quotas.length > 0
+      ? payload.quotas
+      : (Array.isArray(payload?.evaluation?.breakdown?.quotas) ? payload.evaluation.breakdown.quotas : []);
+    if (!rawQuotas.length) return '';
+    const effectiveNow = typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs > 0
+      ? nowMs
+      : (typeof Date?.now === 'function' ? Date.now() : 0);
+    const active = [];
+    for (const q of rawQuotas) {
+      if (!q || typeof q !== 'object') continue;
+      if (q.isPaidCredit === true || q.perishable === false) continue;
+      const resetMs = typeof q.resetsAtMs === 'number' && Number.isFinite(q.resetsAtMs)
+        ? q.resetsAtMs
+        : (typeof q.resetsAt === 'string' && q.resetsAt
+          ? (typeof Date?.parse === 'function' ? Date.parse(q.resetsAt) : (typeof Date === 'function' ? Number(new Date(q.resetsAt)) : NaN))
+          : NaN);
+      if (!Number.isFinite(resetMs) || resetMs <= effectiveNow) continue;
+      const rawRemaining = typeof q.remainingRatio === 'number' && Number.isFinite(q.remainingRatio)
+        ? q.remainingRatio
+        : (typeof q.usedRatio === 'number' && Number.isFinite(q.usedRatio) ? 1 - q.usedRatio : NaN);
+      if (!Number.isFinite(rawRemaining)) continue;
+      const remainingRatio = Math.max(0, Math.min(1, rawRemaining));
+      if (remainingRatio <= 0) continue;
+      const label = String(q.label || q.engineId || '').trim();
+      if (!label) continue;
+      active.push({
+        label,
+        remainingPct: Math.round(remainingRatio * 100),
+        diffMs: resetMs - effectiveNow,
+      });
+    }
+    if (!active.length) return '';
+    active.sort((a, b) => a.diffMs - b.diffMs);
+    const top = active[0];
+    const countdown = formatResourceQuotaCountdown(top.diffMs);
+    if (!countdown) return '';
+    const suffix = active.length > 1 ? ` (외 ${active.length - 1}건)` : '';
+    return `초기화 예정: ${top.label} ${top.remainingPct}% 남음 · ${countdown}${suffix}`;
+  }
+
+  function extractMacActiveMemoryTelemetry(payload) {
+    const telemetry = payload?.telemetry && typeof payload.telemetry === 'object' ? payload.telemetry : null;
+    if (!telemetry || telemetry.memBasis !== 'macos-vm-stat-active') return null;
+    if (typeof telemetry.memUsedRatio !== 'number' || !Number.isFinite(telemetry.memUsedRatio)) return null;
+    const ratio = Math.max(0, Math.min(1, telemetry.memUsedRatio));
+    return {
+      basis: 'macos-vm-stat-active',
+      ratio,
+      activePct: Math.round(ratio * 100),
+      highPressure: ratio >= 0.88,
+    };
+  }
+
   function ensureResourceUtilizationRow(detail, closePopover) {
     if (!detail) return null;
     if (detail._resourceUtilizationUi) {
@@ -55763,9 +55993,11 @@
       return detail._resourceUtilizationUi;
     }
     const ui = {
+      detail,
       closePopover: typeof closePopover === 'function' ? closePopover : null,
       row: null,
       textEl: null,
+      quotaEl: null,
       actionsRow: null,
       briefBtn: null,
       actionBtn: null,
@@ -55774,6 +56006,11 @@
     const textEl = el('p', {
       class: 'egd-resource-utilization-text',
       data: { testid: 'resource-utilization-text' },
+    });
+    const quotaEl = el('p', {
+      class: 'egd-resource-utilization-quota',
+      hidden: true,
+      data: { testid: 'resource-utilization-quota' },
     });
     const feedbackEl = el('p', {
       class: 'egd-resource-utilization-text',
@@ -55812,10 +56049,11 @@
       class: 'egd-resource-utilization-row',
       hidden: true,
       data: { testid: 'resource-utilization-row' },
-    }, textEl, actionsRow, feedbackEl);
+    }, textEl, quotaEl, actionsRow, feedbackEl);
     detail.appendChild(row);
     ui.row = row;
     ui.textEl = textEl;
+    ui.quotaEl = quotaEl;
     ui.actionsRow = actionsRow;
     ui.briefBtn = briefBtn;
     ui.actionBtn = actionBtn;
@@ -55826,15 +56064,59 @@
 
   function applyResourceUtilizationInsight(ui, payload) {
     if (!ui?.row || !ui.textEl || !ui.actionBtn) return false;
+    const activeMem = payload?.ok === true ? extractMacActiveMemoryTelemetry(payload) : null;
+    if (ui.detail) {
+      if (typeof ui.detail._setActiveMemoryTelemetry === 'function') {
+        ui.detail._setActiveMemoryTelemetry(activeMem);
+      } else {
+        const memRow = ui.detail.querySelector?.('[data-resource-metric="memory"]') || null;
+        if (activeMem) {
+          ui.detail.setAttribute?.('data-mem-basis', activeMem.basis);
+          ui.detail.setAttribute?.('data-mem-active-pct', String(activeMem.activePct));
+          if (ui.detail.dataset) {
+            ui.detail.dataset.memBasis = activeMem.basis;
+            ui.detail.dataset.memActivePct = String(activeMem.activePct);
+          }
+          if (activeMem.highPressure) {
+            ui.detail.setAttribute?.('data-pressure', 'high');
+            if (ui.detail.dataset) ui.detail.dataset.pressure = 'high';
+            memRow?.setAttribute?.('data-pressure', 'high');
+            if (memRow?.dataset) memRow.dataset.pressure = 'high';
+          } else {
+            ui.detail.removeAttribute?.('data-pressure');
+            if (ui.detail.dataset) delete ui.detail.dataset.pressure;
+            memRow?.removeAttribute?.('data-pressure');
+            if (memRow?.dataset) delete memRow.dataset.pressure;
+          }
+        } else {
+          ui.detail.removeAttribute?.('data-mem-basis');
+          ui.detail.removeAttribute?.('data-mem-active-pct');
+          ui.detail.removeAttribute?.('data-pressure');
+          if (ui.detail.dataset) {
+            delete ui.detail.dataset.memBasis;
+            delete ui.detail.dataset.memActivePct;
+            delete ui.detail.dataset.pressure;
+          }
+          memRow?.removeAttribute?.('data-pressure');
+          if (memRow?.dataset) delete memRow.dataset.pressure;
+        }
+      }
+    }
     const evaluation = payload?.ok === true && payload?.evaluation && typeof payload.evaluation === 'object'
       ? payload.evaluation
       : null;
     const explanation = typeof evaluation?.explanation === 'string' ? evaluation.explanation.trim() : '';
+    const nowMs = typeof Date?.now === 'function' ? Date.now() : 0;
+    const quotaSummary = payload?.ok === true ? formatExpiringQuotaSummary(payload, nowMs) : '';
     if (!explanation) {
       ui.row.hidden = true;
       if (ui.briefBtn) ui.briefBtn.hidden = true;
       ui.actionBtn.hidden = true;
       ui.textEl.textContent = '';
+      if (ui.quotaEl) {
+        ui.quotaEl.hidden = true;
+        ui.quotaEl.textContent = '';
+      }
       if (ui.feedbackEl) {
         ui.feedbackEl.hidden = true;
         ui.feedbackEl.textContent = '';
@@ -55842,6 +56124,10 @@
       return false;
     }
     ui.textEl.textContent = explanation;
+    if (ui.quotaEl) {
+      ui.quotaEl.textContent = quotaSummary;
+      ui.quotaEl.hidden = !quotaSummary;
+    }
     if (ui.briefBtn) ui.briefBtn.hidden = false;
     const showAction = Number(evaluation.initiative) >= 0.25
       && Array.isArray(evaluation.suggestedBacklogActions)
