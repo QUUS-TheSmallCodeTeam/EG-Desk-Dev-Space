@@ -34723,7 +34723,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-visual-graph .egd-ontology-graph-search-badge:is([data-has-matches="true"], .egd-ontology-graph-search-badge-match) {
   color: var(--egdv-onto-graph-search-ink);
 }
-:root.egd-design-virtual[data-egd-theme="dark"] .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after {
+:root.egd-design-virtual .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after {
   content: "";
   position: absolute;
   inset: auto 0 0 0;
@@ -34731,17 +34731,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-surface-elevated);
   pointer-events: none;
   z-index: 15;
-}
-@media (prefers-color-scheme: dark) {
-  :root.egd-design-virtual:not([data-egd-theme="light"]) .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 0 0;
-    height: clamp(1.5px, calc(2px / var(--egd-camera-zoom, 1)), 4px);
-    background: var(--egd-surface-elevated);
-    pointer-events: none;
-    z-index: 15;
-  }
 }
 
 /* ---- 8. Motion and High-Contrast / Forced-Colors Parity ---- */

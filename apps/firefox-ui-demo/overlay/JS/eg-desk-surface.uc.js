@@ -16559,15 +16559,16 @@
   const EMPTY_CANVAS_HINT_SETTLE_MS = 300;
 
   function emptyCanvasHintState() {
-    const spatialBriefDomCount = Number(document.querySelectorAll('#egd-spatial-brief-layer .egd-brief-spatial-frame')?.length) || 0;
-    const spatialBriefStateCount = typeof spatialBriefControllerInstance !== 'undefined'
-      ? (Number(spatialBriefControllerInstance?.getState?.()?.expandedBriefIds?.length) || 0)
-      : 0;
     const counts = {
       cards: document.querySelectorAll('.egd-canvas-card').length,
       shapes: document.querySelectorAll('.egd-canvas-shape').length,
       boards: document.querySelectorAll('.egd-board-region').length,
-      spatialBriefs: Math.max(spatialBriefDomCount, spatialBriefStateCount),
+      spatialBriefs: Math.max(
+        Number(document.querySelectorAll('#egd-spatial-brief-layer .egd-brief-spatial-frame')?.length) || 0,
+        typeof spatialBriefControllerInstance !== 'undefined'
+          ? (Number(spatialBriefControllerInstance?.getState?.()?.expandedBriefIds?.length) || 0)
+          : 0,
+      ),
     };
     const empty = counts.cards + counts.shapes + counts.boards + counts.spatialBriefs === 0;
     return LeftRail.emptyCanvasHint({

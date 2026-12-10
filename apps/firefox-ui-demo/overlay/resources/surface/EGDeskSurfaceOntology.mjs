@@ -1739,7 +1739,7 @@ export function createOntologyZone(deps) {
         children.push(svgEl('text', {
           class: `egd-ontology-graph-node-sublabel ${isMachine ? 'egd-ontology-graph-node-sublabel-machine' : 'egd-ontology-graph-node-sublabel-quota'}`,
           x: String(labelX),
-          y: String(labelY + 15),
+          y: String(labelY + 18),
           'text-anchor': labelAnchor,
           fill: isMachine
             ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'

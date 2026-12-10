@@ -1646,7 +1646,7 @@ test('Responsive polish: 680px-820px Ontology header wraps into 2 tidy rows (>=8
     for (const n of gvm.nodes) {
       const fontSize = n.kind === 'subject' ? 12.5 : (n.isLiveResource ? 11 : 10);
       const ly = Number.isFinite(n.labelDy) ? n.labelDy : (n.radius + (n.kind === 'subject' ? 15 : (n.isLiveResource ? 16 : 14)));
-      const labelBottomPad = (n.isLiveResource && n.subLabel) ? 26 : Math.ceil(fontSize * 0.72);
+      const labelBottomPad = (n.isLiveResource && n.subLabel) ? 29 : Math.ceil(fontSize * 0.72);
       const nodeLabelBottom = Math.max(n.y + n.radius + 8, n.y + ly + labelBottomPad);
       if (nodeLabelBottom > lowestLabelBottom) {
         lowestLabelBottom = nodeLabelBottom;
@@ -1990,16 +1990,31 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
     wrap.style.background = 'var(--egd-surface-elevated)';
     const svg = document.createElementNS(NS_SVG, 'svg');
     svg.setAttribute('class', 'egd-ontology-svg egd-ontology-v2-svg');
+    svg.setAttribute('width', '320');
+    svg.setAttribute('height', '160');
+    svg.setAttribute('viewBox', '0 0 320 160');
     const gM = document.createElementNS(NS_SVG, 'g');
     gM.setAttribute('class', 'egd-ontology-graph-node egd-ontology-graph-node-resource-machine');
+    gM.setAttribute('transform', 'translate(160 40)');
     gM.setAttribute('opacity', '0.9');
     const dotM = document.createElementNS(NS_SVG, 'circle');
     dotM.setAttribute('class', 'egd-ontology-graph-node-dot');
+    dotM.setAttribute('r', '14');
     const lblM = document.createElementNS(NS_SVG, 'text');
     lblM.setAttribute('class', 'egd-ontology-graph-node-label');
+    lblM.setAttribute('x', '0');
+    lblM.setAttribute('y', '30');
+    lblM.setAttribute('text-anchor', 'middle');
+    lblM.setAttribute('font-size', '11');
+    lblM.setAttribute('font-weight', '600');
     lblM.textContent = '로컬 컴퓨터';
     const subM = document.createElementNS(NS_SVG, 'text');
     subM.setAttribute('class', 'egd-ontology-graph-node-sublabel egd-ontology-graph-node-sublabel-machine');
+    subM.setAttribute('x', '0');
+    subM.setAttribute('y', '48');
+    subM.setAttribute('text-anchor', 'middle');
+    subM.setAttribute('font-size', '9.5');
+    subM.setAttribute('font-weight', '600');
     subM.textContent = 'CPU 13% · RAM 73%';
     gM.append(dotM, lblM, subM);
 
@@ -2081,6 +2096,7 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
         browserAfterHeight: csAfter.height,
         browserAfterBottom: csAfter.bottom,
         browserAfterPointerEvents: csAfter.pointerEvents,
+        machineLabelSubRectGapPx: subM.getBoundingClientRect().top - lblM.getBoundingClientRect().bottom,
       };
     }
     return out;
@@ -2129,13 +2145,19 @@ test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in L
     assert.match(String(r.topicsMaskImage || ''), /^linear-gradient\(to right,/, `${theme} Gecko ontology topics right-edge fade mask-image`);
   }
 
-  // Dark Browser card 1px bottom seam guard active in Dark Mode and absent in Light Mode
-  assert.equal(results.light.browserAfterContent, 'none', 'Light mode leaves browser card body unmasked');
-  assert.equal(results.dark.browserAfterContent, '""', 'Dark mode activates bottom hairline seam guard');
-  assert.equal(results.dark.browserAfterBg, results.dark.browserBodyBg, 'Dark seam guard matches --egd-surface-elevated exactly');
-  assert.equal(results.dark.browserAfterBottom, '0px');
-  assert.equal(results.dark.browserAfterPointerEvents, 'none');
-  assert.ok(parseFloat(results.dark.browserAfterHeight) >= 3.0, `Dark seam guard scales at 55% zoom (got ${results.dark.browserAfterHeight})`);
+  // Token-driven Browser card 1px bottom seam guard blends with --egd-surface-elevated in both Light & Dark modes (zero scheme selectors)
+  for (const theme of ['light', 'dark']) {
+    const r = results[theme];
+    assert.equal(r.browserAfterContent, '""', `${theme} mode activates token-driven bottom hairline seam guard`);
+    assert.equal(r.browserAfterBg, r.browserBodyBg, `${theme} seam guard matches --egd-surface-elevated exactly`);
+    assert.equal(r.browserAfterBottom, '0px');
+    assert.equal(r.browserAfterPointerEvents, 'none');
+    assert.ok(parseFloat(r.browserAfterHeight) >= 3.0, `${theme} seam guard scales at 55% zoom (got ${r.browserAfterHeight})`);
+    assert.ok(
+      r.machineLabelSubRectGapPx > 0,
+      `${theme} Gecko getBoundingClientRect vertical gap between 로컬 컴퓨터 and CPU/RAM > 0 (got ${r.machineLabelSubRectGapPx.toFixed(2)}px)`,
+    );
+  }
 });
 
 test('Sim 9 micro-polish: live resource SVG labels keep subLabelY - labelY >= 14 and clear 680x450 / 680x420 viewBox bottom cleanly', async (t) => {
@@ -2218,8 +2240,8 @@ test('Sim 9 micro-polish: live resource SVG labels keep subLabelY - labelY >= 14
       `${gNode.dataset.nodeId}: primary label baseline (${labelY}) clears circle+halo (r=${r})`,
     );
     assert.ok(
-      subLabelY - labelY >= 14,
-      `${gNode.dataset.nodeId}: subLabelY (${subLabelY}) - labelY (${labelY}) >= 14 for non-touching Hangul spacing`,
+      subLabelY - labelY >= 18,
+      `${gNode.dataset.nodeId}: subLabelY (${subLabelY}) - labelY (${labelY}) >= 18 for strict Gecko Hangul rect clearance`,
     );
   }
 
@@ -2238,7 +2260,7 @@ test('Sim 9 micro-polish: live resource SVG labels keep subLabelY - labelY >= 14
     const vbBottom = gvm.viewBox.y + gvm.viewBox.height;
     for (const n of gvm.nodes) {
       if (!n.isLiveResource || !n.subLabel) continue;
-      const subLabelDescenderY = n.y + n.radius + 16 + 15 + 4;
+      const subLabelDescenderY = n.y + n.radius + 16 + 18 + 4;
       assert.ok(
         vbBottom - subLabelDescenderY >= 50,
         `${dims.name}: live resource ${n.label} sublabel bottom (${subLabelDescenderY.toFixed(1)}) clears viewBox bottom (${vbBottom.toFixed(1)})`,

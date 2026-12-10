@@ -409,19 +409,13 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
   assert.ok(quotaSubRule && declMap(quotaSubRule).fill === 'var(--egdv-onto-graph-quota-ink)', 'namespace-safe *|text quota sublabel rule present');
   assert.ok(searchBadgeRule && declMap(searchBadgeRule).color === 'var(--egdv-onto-graph-search-ink)', 'search match badge rule present');
 
-  const darkBrowserSeamAttr = plain.find((r) =>
-    r.selectors.includes(':root.egd-design-virtual[data-egd-theme="dark"] .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after'),
+  const browserSeamGuard = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after'),
   );
-  const darkBrowserSeamMedia = rules.find((r) =>
-    r.media.some((m) => m.includes('prefers-color-scheme: dark'))
-    && r.selectors.includes(':root.egd-design-virtual:not([data-egd-theme="light"]) .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after'),
-  );
-  assert.ok(darkBrowserSeamAttr, 'explicit dark theme browser card bottom seam guard present');
-  assert.ok(darkBrowserSeamMedia, 'OS prefers-color-scheme dark browser card bottom seam guard present');
-  assert.equal(declMap(darkBrowserSeamAttr).background, 'var(--egd-surface-elevated)');
-  assert.equal(declMap(darkBrowserSeamAttr)['pointer-events'], 'none');
-  assert.equal(declMap(darkBrowserSeamMedia).background, 'var(--egd-surface-elevated)');
-  assert.equal(declMap(darkBrowserSeamMedia)['pointer-events'], 'none');
+  assert.ok(browserSeamGuard, 'token-driven browser card bottom seam guard present without scheme selectors');
+  assert.equal(declMap(browserSeamGuard).background, 'var(--egd-surface-elevated)');
+  assert.equal(declMap(browserSeamGuard)['pointer-events'], 'none');
+  assert.equal(declMap(browserSeamGuard).height, 'clamp(1.5px, calc(2px / var(--egd-camera-zoom, 1)), 4px)');
 
   assert.ok(
     contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine')),
