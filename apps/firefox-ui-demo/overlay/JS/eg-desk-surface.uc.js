@@ -55409,6 +55409,248 @@
       return persistentEntityGeometry(card);
     };
 
+    const isEligibleForChatDrop = (card) => {
+      if (!card || card.isConnected === false) return false;
+      if (card.classList?.contains?.('egd-chat-card')) return false;
+      if (card.classList?.contains?.('egd-side-dock-card')) return false;
+      if (card.classList?.contains?.('egd-settings-card')) return false;
+      return true;
+    };
+
+    const findCanvasChatDropTarget = ({ clientX, clientY, draggedCard = null } = {}) => {
+      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+      const inRect = (rect) => Boolean(
+        rect && rect.width > 0 && rect.height > 0
+        && clientX >= rect.left && clientX <= rect.right
+        && clientY >= rect.top && clientY <= rect.bottom,
+      );
+      const dockPanel = state.sideDock?.getElement?.()
+        || document.getElementById?.('egd-side-dock')
+        || null;
+      const dockVisible = Boolean(
+        dockPanel
+        && dockPanel.isConnected !== false
+        && !dockPanel.hidden
+        && dockPanel.style?.display !== 'none'
+        && !dockPanel.classList?.contains?.('egd-side-dock-collapsed')
+        && !document.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
+        && dockPanel.dataset?.collapsed !== 'true'
+        && dockPanel.getAttribute?.('data-collapsed') !== 'true'
+        && (!state.sideDock?.isVisible || state.sideDock.isVisible() === true),
+      );
+      if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
+        const hasChatInDock = Boolean(
+          dockPanel.querySelector?.('.egd-chat-card, .egd-codex-input')
+          || state.sideDock?.listEntries?.()?.some?.(e => e?.kind === 'chat')
+          || dockPanel.dataset?.chatAvailable === 'true',
+        );
+        if (hasChatInDock) return dockPanel;
+      }
+      const chatCards = typeof document.querySelectorAll === 'function'
+        ? Array.from(document.querySelectorAll('.egd-chat-card'))
+        : [];
+      for (let i = chatCards.length - 1; i >= 0; i -= 1) {
+        const card = chatCards[i];
+        if (!card || card === draggedCard || card.isConnected === false || card.hidden) continue;
+        if (card.style?.display === 'none' || card.classList?.contains?.('egd-card-collapsed')) continue;
+        if (dockPanel && typeof dockPanel.contains === 'function' && dockPanel.contains(card)) continue;
+        if (typeof card.getBoundingClientRect === 'function' && inRect(card.getBoundingClientRect())) {
+          return card;
+        }
+      }
+      return null;
+    };
+
+    const setCanvasChatDropHighlight = (prevEl, nextEl) => {
+      if (prevEl === nextEl) return nextEl;
+      if (prevEl) {
+        prevEl.classList?.remove?.('egd-chat-drop-active');
+        if (prevEl.dataset) delete prevEl.dataset.chatDropActive;
+        prevEl.removeAttribute?.('data-chat-drop-active');
+      }
+      if (nextEl) {
+        nextEl.classList?.add?.('egd-chat-drop-active');
+        if (nextEl.dataset) nextEl.dataset.chatDropActive = 'true';
+        nextEl.setAttribute?.('data-chat-drop-active', 'true');
+      }
+      return nextEl;
+    };
+
+    const sanitizeChatDropText = (raw, maxLen = 220) => {
+      const text = String(raw || '')
+        .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED_KEY]')
+        .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{24,}|ghp_[A-Za-z0-9]{24,})\b/g, '[REDACTED]')
+        .replace(/\u2014/g, '-')
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!text) return '';
+      return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+    };
+
+    const buildCanvasCardChatPrompt = (card, opts = {}) => {
+      if (!card) return '';
+      const isEntityFrame = Boolean(card.classList?.contains?.('egd-entity-frame') || opts.frameId);
+      if (isEntityFrame) {
+        const frameId = opts.frameId || card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '';
+        const frameTitle = sanitizeChatDropText(
+          card.querySelector?.('.egd-entity-frame-title')?.textContent
+          || card.getAttribute?.('aria-label')
+          || card.dataset?.title
+          || frameId
+          || '주제 프레임',
+          80,
+        );
+        const frameRecord = frameId ? state.entityFrames?.getFrame?.(frameId) : null;
+        const memberTitles = (Array.isArray(frameRecord?.cardIds) ? frameRecord.cardIds : [])
+          .slice(0, 4)
+          .map(cid => {
+            const memberEl = document.getElementById?.(cid);
+            if (!memberEl) return '';
+            return sanitizeChatDropText(
+              memberEl._windowTitle
+              || memberEl._fileTitle
+              || memberEl._browserState?.title
+              || memberEl.querySelector?.('.egd-card-page-title, .egd-desk-window-title, .egd-file-card-title, .egd-memo-title, .egd-card-title')?.textContent
+              || memberEl.dataset?.title
+              || '',
+              40,
+            );
+          })
+          .filter(Boolean);
+        const membersPart = memberTitles.length ? ` (포함 카드: ${memberTitles.join(', ')})` : '';
+        return sanitizeChatDropText(`[주제 프레임: ${frameTitle}]${membersPart} - 이 주제 그룹을 바탕으로 이어서 논의해 주세요.`, 520);
+      }
+
+      const kind = card.dataset?.deskWindowKind
+        || card.dataset?.cardKind
+        || (card.classList?.contains?.('egd-browser-card') ? 'browser'
+          : card.classList?.contains?.('egd-file-card') ? 'file'
+            : card.classList?.contains?.('egd-memo-card') ? 'memo'
+              : card.classList?.contains?.('egd-ontology-card') ? 'ontology'
+                : card.classList?.contains?.('egd-terminal-card') ? 'terminal'
+                  : 'card');
+
+      const title = sanitizeChatDropText(
+        card._windowTitle
+        || card._fileTitle
+        || card._browserState?.title
+        || card.querySelector?.('.egd-card-page-title, .egd-file-card-title, .egd-memo-title, .egd-desk-window-title, .egd-ontology-title, .egd-terminal-title, .egd-result-card-title, .egd-card-title')?.textContent
+        || card.dataset?.title
+        || card.id
+        || '카드',
+        90,
+      );
+
+      if (kind === 'browser') {
+        const rawUrl = card._browserUrl
+          || card._browserState?.url
+          || card._browserState?.uri
+          || card.querySelector?.('.egd-card-url')?.value
+          || card.dataset?.url
+          || '';
+        const cleanUrl = sanitizeChatDropText(rawUrl, 180);
+        const urlPart = cleanUrl && cleanUrl !== 'about:blank' ? ` (${cleanUrl})` : '';
+        return sanitizeChatDropText(`[브라우저: ${title}]${urlPart} - 이 페이지 내용을 바탕으로 이어서 논의해 주세요.`, 520);
+      }
+
+      if (kind === 'file') {
+        const filePath = sanitizeChatDropText(
+          card._filePath
+          || card.dataset?.filePath
+          || card.dataset?.path
+          || card.querySelector?.('.egd-file-card-path')?.textContent
+          || '',
+          160,
+        );
+        const snippet = sanitizeChatDropText(
+          card._fileSnippet
+          || card.querySelector?.('.egd-file-card-preview, .egdesk-file-view pre, .egdesk-file-view code')?.textContent
+          || '',
+          180,
+        );
+        const pathPart = filePath ? ` (${filePath})` : '';
+        const snippetPart = snippet ? ` | 발췌: ${snippet}` : '';
+        return sanitizeChatDropText(`[파일: ${title}]${pathPart}${snippetPart} - 이 파일 내용을 바탕으로 이어서 논의해 주세요.`, 560);
+      }
+
+      if (kind === 'memo') {
+        const memoText = sanitizeChatDropText(
+          card._memoRecord?.text
+          || card.querySelector?.('.egd-memo-text')?.value
+          || card.querySelector?.('.egd-memo-text')?.textContent
+          || '',
+          240,
+        );
+        const bodyPart = memoText ? ` | 내용: ${memoText}` : '';
+        return sanitizeChatDropText(`[메모: ${title}]${bodyPart} - 이 메모를 바탕으로 이어서 논의해 주세요.`, 560);
+      }
+
+      return sanitizeChatDropText(`[카드: ${title}] - 이 카드를 바탕으로 이어서 논의해 주세요.`, 520);
+    };
+
+    const resolveChatComposerForTarget = (dropTarget) => {
+      const direct = dropTarget?.querySelector?.('.egd-codex-input');
+      if (direct && !direct.disabled && !direct.hidden) return direct;
+      const chatCardId = state.codex?.chatCardEntityId || '';
+      const activeChatCard = chatCardId ? document.getElementById?.(chatCardId) : null;
+      const fromActive = activeChatCard?.querySelector?.('.egd-codex-input');
+      if (fromActive && !fromActive.disabled && !fromActive.hidden) return fromActive;
+      const fallback = document.querySelector?.('#egd-side-dock .egd-codex-input, .egd-chat-card .egd-codex-input, .egd-codex-input');
+      if (fallback && !fallback.disabled && !fallback.hidden) return fallback;
+      return null;
+    };
+
+    const focusChatComposerSafely = (dropTarget) => {
+      const composerInput = resolveChatComposerForTarget(dropTarget);
+      if (!composerInput) return false;
+      try {
+        composerInput.focus?.({ preventScroll: true });
+        if (typeof composerInput.setSelectionRange === 'function') {
+          const len = String(composerInput.value || '').length;
+          composerInput.setSelectionRange(len, len);
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const discussCanvasCardInChat = (card, dropTarget, opts = {}) => {
+      const prompt = buildCanvasCardChatPrompt(card, opts);
+      if (!prompt) return false;
+      if (typeof state.onCardDropToChat === 'function') {
+        try {
+          const handled = state.onCardDropToChat({ card, dropTarget, prompt, ...opts });
+          if (handled === true) return true;
+        } catch {}
+      }
+      if (dropTarget?.id === 'egd-side-dock') {
+        state.sideDock?.setCollapsed?.(false);
+        const chatEntry = state.sideDock?.listEntries?.()?.find?.(e => e?.kind === 'chat');
+        if (chatEntry?.id && typeof state.sideDock?.selectTab === 'function') {
+          try { state.sideDock.selectTab(chatEntry.id); } catch {}
+        }
+      } else if (dropTarget?.classList?.contains?.('egd-chat-card') && typeof focusCanvasCard === 'function') {
+        try { focusCanvasCard(dropTarget); } catch {}
+      }
+      const composerInput = resolveChatComposerForTarget(dropTarget);
+      if (!composerInput) return false;
+      const existing = String(composerInput.value || '').trim();
+      composerInput.value = existing ? `${existing}\n${prompt}` : `${prompt} `;
+      try {
+        const inputEv = typeof Event === 'function' ? new Event('input', { bubbles: true }) : { type: 'input', bubbles: true };
+        composerInput.dispatchEvent?.(inputEv);
+      } catch {}
+      focusChatComposerSafely(dropTarget);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          focusChatComposerSafely(dropTarget);
+        });
+      }
+      return true;
+    };
+
     const evaluateDragSnap = (ev = null) => {
       if (!activeDrag || activeDrag.members.length > 0 || activeDrag.snapCancelled || !DragSnap?.resolveDragSnapZone) {
         if (activeDrag) activeDrag.snapZone = null;
@@ -55496,7 +55738,7 @@
           viewportWidth: effectiveWidth,
           viewportHeight: window.innerHeight,
           zoom: state.zoom || 1,
-          snapZoneActive: activeDrag.snapZone,
+          snapZoneActive: activeDrag.snapZone || (activeDrag.chatDropTarget ? { zone: 'chat-drop' } : null),
         };
       },
       onStep: ({ dxPan, dyPan, dxWorld, dyWorld }) => {
@@ -55522,6 +55764,8 @@
       activeDrag = null;
       edgePanLoop?.stop?.();
       dragSnapPreview?.hide?.();
+      const chatDropTarget = drag.chatDropTarget || null;
+      setCanvasChatDropHighlight(chatDropTarget, null);
       state.entityFrames?.setDropHighlight?.(null);
       const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
       if (cancelled) {
@@ -55543,6 +55787,15 @@
           }
           return;
         }
+      }
+      if (!cancelled && !drag.snapCancelled && drag.moved && chatDropTarget && drag.card?.isConnected && isEligibleForChatDrop(drag.card)) {
+        drag.card._egdCancelDrag?.();
+        if (drag.start) applyPersistentEntityGeometry(drag.card, drag.start);
+        discussCanvasCardInChat(drag.card, chatDropTarget);
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+          scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+        }
+        return;
       }
       if (!cancelled && drag.card?.isConnected) {
         const after = cardRect(drag.card);
@@ -55603,6 +55856,7 @@
         lastClientY: ev.clientY,
         moved: false,
         snapZone: null,
+        chatDropTarget: null,
         snapCancelled: false,
       };
       state.agentCameraFollow?.onUserInput?.('drag');
@@ -55619,12 +55873,26 @@
         if (Math.hypot(dx, dy) < 4) return;
         activeDrag.moved = true;
       }
-      evaluateDragSnap(ev);
+      const snapZone = evaluateDragSnap(ev);
+      if (snapZone || activeDrag.snapCancelled || activeDrag.members.length > 0 || !isEligibleForChatDrop(activeDrag.card)) {
+        activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
+      } else {
+        const nextChatTarget = findCanvasChatDropTarget({
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+          draggedCard: activeDrag.card,
+        });
+        activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, nextChatTarget);
+      }
       if (!activeDrag.snapCancelled && !edgePanLoop?.isRunning?.()) {
         edgePanLoop?.start?.();
       }
       if (activeDrag.card?.isConnected) {
-        state.entityFrames?.updateDropTargetForCard?.(activeDrag.card, cardRect(activeDrag.card));
+        if (activeDrag.chatDropTarget) {
+          state.entityFrames?.setDropHighlight?.(null);
+        } else {
+          state.entityFrames?.updateDropTargetForCard?.(activeDrag.card, cardRect(activeDrag.card));
+        }
         if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
       }
     };
@@ -55632,9 +55900,10 @@
     const onKeyEvent = (ev) => {
       if (!activeDrag) return;
       if (ev.key === 'Escape' && ev.type === 'keydown') {
-        const hadSnapOrPan = Boolean(activeDrag.snapZone || dragSnapPreview?.isVisible?.() || edgePanLoop?.isRunning?.());
+        const hadSnapOrPan = Boolean(activeDrag.snapZone || activeDrag.chatDropTarget || dragSnapPreview?.isVisible?.() || edgePanLoop?.isRunning?.());
         activeDrag.snapCancelled = true;
         activeDrag.snapZone = null;
+        activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
         dragSnapPreview?.hide?.();
         edgePanLoop?.stop?.();
         state.entityFrames?.setDropHighlight?.(null);
@@ -55668,6 +55937,13 @@
     state.edgePan = {
       isRunning: () => edgePanLoop?.isRunning?.() === true,
       computeVelocity: (opts) => EdgePan?.computeEdgePanVelocity?.(opts) || null,
+    };
+    state.cardDragToChat = {
+      isEligibleCard: isEligibleForChatDrop,
+      findChatDropTarget: findCanvasChatDropTarget,
+      setChatDropHighlight: setCanvasChatDropHighlight,
+      buildCardPrompt: buildCanvasCardChatPrompt,
+      discussCardInChat: discussCanvasCardInChat,
     };
 
     cardDragSnapRuntime = {
@@ -56111,7 +56387,7 @@
       },
     });
 
-    let draggingFrame = false;
+    let draggingFrame = null;
     const onFramePointerDown = (ev) => {
       if (ev.button !== 0) return;
       if (ev.target?.closest?.('button, input, a')) return;
@@ -56119,8 +56395,18 @@
       const frameEl = header?.closest?.('.egd-entity-frame');
       const frameId = frameEl?.getAttribute?.('data-frame-id');
       if (!frameId) return;
+      const startFrame = store.getFrame(frameId);
+      const startBounds = startFrame?.bounds ? { ...startFrame.bounds } : null;
       if (controller.beginFrameDrag(frameId, ev.clientX, ev.clientY)) {
-        draggingFrame = true;
+        draggingFrame = {
+          frameId,
+          frameEl,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          startBounds,
+          moved: false,
+          chatDropTarget: null,
+        };
         ev.preventDefault();
         ev.stopPropagation();
       }
@@ -56128,27 +56414,62 @@
     const onFramePointerMove = (ev) => {
       if (!draggingFrame) return;
       controller.stepFrameDrag(ev.clientX, ev.clientY, { zoom: state.zoom || 1 });
+      if (!draggingFrame.moved) {
+        const dx = ev.clientX - draggingFrame.startX;
+        const dy = ev.clientY - draggingFrame.startY;
+        if (Math.hypot(dx, dy) >= 4) draggingFrame.moved = true;
+      }
+      if (draggingFrame.moved && state.cardDragToChat?.findChatDropTarget) {
+        const nextChatTarget = state.cardDragToChat.findChatDropTarget({
+          clientX: ev.clientX,
+          clientY: ev.clientY,
+          draggedCard: draggingFrame.frameEl,
+        });
+        draggingFrame.chatDropTarget = state.cardDragToChat.setChatDropHighlight(
+          draggingFrame.chatDropTarget,
+          nextChatTarget,
+        );
+      }
     };
-    const onFramePointerUp = () => {
+    const onFramePointerUp = (ev = null) => {
       if (!draggingFrame) return;
-      draggingFrame = false;
+      const drag = draggingFrame;
+      draggingFrame = null;
+      state.cardDragToChat?.setChatDropHighlight?.(drag.chatDropTarget, null);
       controller.endFrameDrag();
+      const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
+      if (!cancelled && drag.moved && drag.chatDropTarget) {
+        const curFrame = store.getFrame(drag.frameId);
+        if (curFrame?.bounds && drag.startBounds) {
+          const undoDx = Math.round(drag.startBounds.x - curFrame.bounds.x);
+          const undoDy = Math.round(drag.startBounds.y - curFrame.bounds.y);
+          if (undoDx !== 0 || undoDy !== 0) {
+            store.moveFrameWithCards(drag.frameId, undoDx, undoDy);
+            controller.syncAll();
+          }
+        }
+        state.cardDragToChat?.discussCardInChat?.(drag.frameEl, drag.chatDropTarget, { frameId: drag.frameId });
+      }
       persistEntityFrames();
       if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
         scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
       }
     };
     framesLayer.addEventListener('pointerdown', onFramePointerDown);
-    window.addEventListener('pointermove', onFramePointerMove, true);
-    window.addEventListener('pointerup', onFramePointerUp, true);
-    window.addEventListener('pointercancel', onFramePointerUp, true);
-    window.addEventListener('blur', onFramePointerUp);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pointermove', onFramePointerMove, true);
+      window.addEventListener('pointerup', onFramePointerUp, true);
+      window.addEventListener('pointercancel', onFramePointerUp, true);
+      window.addEventListener('blur', onFramePointerUp);
+    }
 
     const onPromoteEvent = (ev) => {
       if (!ev?.detail) return;
       promoteEntityFrameFromDetail(ev.detail);
     };
-    window.addEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
+    if (typeof window !== 'undefined') {
+      window.addEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
+    }
 
     try {
       const saved = readSurfacePref(ENTITY_FRAMES_PREF_KEY);
@@ -56164,15 +56485,18 @@
       layer: framesLayer,
       destroy: () => {
         if (draggingFrame) {
-          draggingFrame = false;
+          state.cardDragToChat?.setChatDropHighlight?.(draggingFrame.chatDropTarget, null);
+          draggingFrame = null;
           controller.endFrameDrag();
         }
         framesLayer.removeEventListener('pointerdown', onFramePointerDown);
-        window.removeEventListener('pointermove', onFramePointerMove, true);
-        window.removeEventListener('pointerup', onFramePointerUp, true);
-        window.removeEventListener('pointercancel', onFramePointerUp, true);
-        window.removeEventListener('blur', onFramePointerUp);
-        window.removeEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
+        if (typeof window !== 'undefined') {
+          window.removeEventListener('pointermove', onFramePointerMove, true);
+          window.removeEventListener('pointerup', onFramePointerUp, true);
+          window.removeEventListener('pointercancel', onFramePointerUp, true);
+          window.removeEventListener('blur', onFramePointerUp);
+          window.removeEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
+        }
         controller.destroy();
       },
     };

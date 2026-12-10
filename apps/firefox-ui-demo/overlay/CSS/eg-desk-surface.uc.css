@@ -34151,7 +34151,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: none;
 }
 
-/* Tactile Card-Edge Connector Handle, Live Rubber-Band Arrow & Open Card Link Drop Target */
+/* Tactile Card-Edge Connector Handles (Left + Right), Live Rubber-Band Arrow & Open Card Link Drop Target */
 :root.egd-design-virtual .egd-brief-spatial-node:has(.egd-brief-spatial-port) {
   overflow: visible;
 }
@@ -34159,7 +34159,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   position: absolute;
   top: 50%;
   right: -6px;
-  transform: translateY(-50%) scale(0.84);
+  transform: translateY(-50%) scale(0.76);
   width: 12px;
   min-width: 12px;
   height: 12px;
@@ -34170,25 +34170,35 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 2px solid var(--egd-primary);
   border-radius: var(--egdv-radius-pill);
   background: var(--egd-surface-elevated);
+  color: transparent;
+  overflow: hidden;
+  clip-path: circle(0% at 50% 50%);
   box-shadow: 0 0 0 2px var(--egd-surface-elevated), var(--egdv-shadow-chrome);
   cursor: crosshair;
   z-index: 8;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port[data-port-side="right"] {
+  left: auto;
+  right: -6px;
 }
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port[data-port-side="left"] {
   right: auto;
   left: -6px;
 }
-:root.egd-design-virtual .egd-brief-spatial-node:is(:hover, :focus-within, [data-spatial-active="true"]) .egd-brief-spatial-port {
+:root.egd-design-virtual .egd-brief-spatial-node:is(:hover, :focus-within, [data-spatial-active="true"], [data-connecting="true"], [data-has-links="true"]) .egd-brief-spatial-port {
+  clip-path: none;
   transform: translateY(-50%) scale(1);
   box-shadow: 0 0 0 3px var(--egdv-glow-soft), var(--egdv-shadow-chrome);
 }
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port:is(:hover, [data-connecting="true"]) {
+  clip-path: none;
   border-color: var(--egd-primary);
   background: var(--egd-primary);
   transform: translateY(-50%) scale(1.25);
   box-shadow: 0 0 0 4px var(--egdv-glow), var(--egdv-shadow-chrome);
 }
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port:focus-visible {
+  clip-path: none;
   transform: translateY(-50%) scale(1.2);
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
@@ -34217,6 +34227,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-shadow: 0 0 0 6px var(--egdv-glow-soft), 0 0 24px var(--egdv-glow), var(--egdv-shadow-lift);
 }
 
+/* Korean keep-all typography across Spatial Brief cards, metrics, compare bullets, timeline details & Post-it notes */
+:root.egd-design-virtual .egd-brief-spatial-node :is(.egd-brief-spatial-node-title, .egd-brief-spatial-node-body, .egd-brief-spatial-eyebrow, .egd-brief-spatial-node-summary, .egd-brief-spatial-callout, .egd-brief-spatial-check-item, .egd-brief-spatial-check-btn, .egd-brief-spatial-metric-label, .egd-brief-spatial-metric-value, .egd-brief-spatial-metric-delta, .egd-brief-spatial-compare-col, .egd-brief-spatial-compare-heading, .egd-brief-spatial-compare-point, .egd-brief-spatial-timeline-item, .egd-brief-spatial-user-note, .egd-brief-spatial-user-note-text, .egd-brief-spatial-note-input) {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
 /* Warm Post-it Memo Card */
 :root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"] {
   border-color: var(--egd-note-line);
@@ -34228,9 +34244,25 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: color-mix(in srgb, var(--egd-warning-ink) 42%, var(--egd-note-line));
   box-shadow: var(--egdv-sheen), var(--egdv-shadow-hover);
 }
+:root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"][data-editing="true"] {
+  border-color: color-mix(in srgb, var(--egd-warning-ink) 56%, var(--egd-note-line));
+  box-shadow: 0 0 0 3px var(--egdv-glow-soft), var(--egdv-sheen), var(--egdv-shadow-hover);
+}
 :root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"] .egd-brief-spatial-node-badge {
   background: color-mix(in srgb, var(--egd-warning-ink) 12%, var(--egd-note));
   color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"] .egd-brief-spatial-callout {
+  padding: 2px 0;
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"] .egd-brief-spatial-node-summary {
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"] .egd-brief-spatial-note-editor {
+  border-color: var(--egd-note-line);
+  background: color-mix(in srgb, var(--egd-surface-elevated) 72%, var(--egd-note));
 }
 
 /* Chat Drop-to-Discuss Visual Glow (active ONLY while dragging over Chat) */
@@ -34371,6 +34403,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     clip-path: none;
   }
   :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port {
+    clip-path: none;
     transform: translateY(-50%) scale(1);
   }
 }
@@ -34382,7 +34415,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     transition: opacity var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
   }
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-brief-spatial-node .egd-brief-spatial-port {
-    transition: transform var(--egdv-dur-fast) var(--egdv-ease), background-color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
+    transition: transform var(--egdv-dur-fast) var(--egdv-ease), clip-path var(--egdv-dur-fast) var(--egdv-ease), background-color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
   }
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(#egd-side-dock, .egd-chat-card).egd-chat-drop-active,
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-card-link-drop-target {
@@ -34436,6 +34469,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     box-shadow: none;
   }
   :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port {
+    clip-path: none;
+    transform: translateY(-50%) scale(1);
     border: 2px solid var(--egd-primary);
     background: var(--egd-surface-elevated);
     box-shadow: none;

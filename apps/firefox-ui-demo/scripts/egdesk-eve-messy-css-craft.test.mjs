@@ -301,4 +301,39 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
   assert.ok(contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-icon-btn')));
   assert.ok(contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"]')));
   assert.ok(contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-ontology-view-switch')));
+
+  // 8. Korean keep-all typography across Spatial Brief summaries, metrics, compare bullets, timeline details & Post-it notes
+  const keepAllRule = plain.find((r) =>
+    r.selectors.some((s) =>
+      s.includes('.egd-brief-spatial-node-summary')
+      && s.includes('.egd-brief-spatial-callout')
+      && s.includes('.egd-brief-spatial-metric-label')
+      && s.includes('.egd-brief-spatial-compare-point')
+      && s.includes('.egd-brief-spatial-timeline-item')
+      && s.includes('.egd-brief-spatial-user-note-text'),
+    ),
+  );
+  assert.ok(keepAllRule, 'Spatial Brief Korean keep-all typography rule present in EVEMESSYCRAFT');
+  assert.equal(declMap(keepAllRule)['word-break'], 'keep-all');
+  assert.equal(declMap(keepAllRule)['overflow-wrap'], 'break-word');
+
+  // 9. Bidirectional left + right tactile edge ports revealed gently on card hover/focus/active
+  const leftPortRule = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port[data-port-side="left"]'));
+  const rightPortRule = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port[data-port-side="right"]'));
+  assert.ok(leftPortRule && declMap(leftPortRule).left === '-6px', 'left edge port anchored at left: -6px');
+  assert.ok(rightPortRule && declMap(rightPortRule).right === '-6px', 'right edge port anchored at right: -6px');
+  assert.equal(port['clip-path'], 'circle(0% at 50% 50%)', 'resting edge ports stay gently tucked until card hover/focus');
+  const revealPortRule = plain.find((r) =>
+    r.selectors.some((s) => s.includes(':is(:hover, :focus-within,') && s.endsWith('.egd-brief-spatial-port')),
+  );
+  assert.ok(revealPortRule, 'hover/focus reveal rule present for bidirectional ports');
+  assert.equal(declMap(revealPortRule)['clip-path'], 'none');
+  assert.equal(declMap(revealPortRule).transform, 'translateY(-50%) scale(1)');
+
+  // 10. Calm Post-it Memo card inner callout & editing state
+  const postItCallout = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"] .egd-brief-spatial-callout'));
+  assert.ok(postItCallout, 'calm borderless inner callout rule for Post-it Memo card');
+  assert.equal(declMap(postItCallout).background, 'transparent');
+  const postItEditing = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"][data-editing="true"]'));
+  assert.ok(postItEditing, 'editing state styling present for Post-it Memo card');
 });

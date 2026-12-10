@@ -185,10 +185,10 @@ function createFakeDom() {
     }
     dispatchEvent(ev) {
       const event = ev && typeof ev === 'object' ? ev : { type: String(ev) };
-      if (!event.target) event.target = this;
-      event.currentTarget = this;
-      event.stopPropagation ||= () => { event._stopped = true; };
-      event.preventDefault ||= () => { event.defaultPrevented = true; };
+      try { if (!event.target) event.target = this; } catch {}
+      try { event.currentTarget = this; } catch {}
+      try { event.stopPropagation ||= () => { event._stopped = true; }; } catch {}
+      try { event.preventDefault ||= () => { event.defaultPrevented = true; }; } catch {}
       for (const item of [...(this.listeners.get(event.type) || [])]) item.fn(event);
       return !event.defaultPrevented;
     }
@@ -668,4 +668,247 @@ test('5. Continue-in-chat schedules post-frame requestAnimationFrame focus on Co
   const onAskSlice = surfaceSource.slice(onAskIdx, onAskIdx + 2200);
   assert.ok(onAskSlice.includes('window.requestAnimationFrame('), 'onAskAboutBrief schedules rAF composer focus');
   assert.ok(onAskSlice.includes('composerInput.focus?.({ preventScroll: true })'), 'onAskAboutBrief focuses composerInput');
+});
+
+test('6. Universal Canvas Card Drag-to-Chat (Browser, File, Memo, Entity Frame) with Edge Drag-to-Snap priority', () => {
+  const { doc, win } = createFakeDom();
+  const viewport = doc.createElement('div');
+  viewport.id = 'egd-canvas-viewport';
+  const layer = doc.createElement('div');
+  layer.id = 'egd-canvas-layer';
+  viewport.appendChild(layer);
+  doc.documentElement.appendChild(viewport);
+
+  // Standalone Chat card on the left-bottom of canvas (x: 80..440, y: 520..820)
+  const chatCard = doc.createElement('article');
+  chatCard.id = 'egd-chat-card-1';
+  chatCard.className = 'egd-canvas-card egd-chat-card';
+  chatCard.getBoundingClientRect = () => ({ left: 80, top: 520, right: 440, bottom: 820, width: 360, height: 300 });
+  const chatHeader = doc.createElement('div');
+  chatHeader.className = 'egd-chat-card-header';
+  const chatInput = doc.createElement('textarea');
+  chatInput.className = 'egd-codex-input';
+  let chatInputFocusCount = 0;
+  let chatInputEventCount = 0;
+  chatInput.focus = () => { chatInputFocusCount += 1; };
+  chatInput.setSelectionRange = () => {};
+  chatInput.addEventListener('input', () => { chatInputEventCount += 1; });
+  chatCard.appendChild(chatHeader);
+  chatCard.appendChild(chatInput);
+  layer.appendChild(chatCard);
+
+  // Side-Dock on the right edge (x: 1020..1440, y: 0..900) with a docked Chat input inside
+  const sideDockEl = doc.createElement('aside');
+  sideDockEl.id = 'egd-side-dock';
+  sideDockEl.getBoundingClientRect = () => ({ left: 1020, top: 0, right: 1440, bottom: 900, width: 420, height: 900 });
+  const dockChatCard = doc.createElement('article');
+  dockChatCard.id = 'egd-chat-card-dock';
+  dockChatCard.className = 'egd-canvas-card egd-chat-card egd-side-dock-card';
+  const dockInput = doc.createElement('textarea');
+  dockInput.className = 'egd-codex-input';
+  let dockFocusCount = 0;
+  dockInput.focus = () => { dockFocusCount += 1; };
+  dockInput.setSelectionRange = () => {};
+  dockChatCard.appendChild(dockInput);
+  sideDockEl.appendChild(dockChatCard);
+  sideDockEl.contains = (node) => node === sideDockEl || node === dockChatCard || node === dockInput;
+  doc.documentElement.appendChild(sideDockEl);
+
+  // Browser card
+  const browserCard = doc.createElement('article');
+  browserCard.id = 'egd-browser-card-chat';
+  browserCard.className = 'egd-canvas-card egd-browser-card';
+  browserCard.style.left = '240px';
+  browserCard.style.top = '140px';
+  browserCard.style.width = '640px';
+  browserCard.style.height = '420px';
+  browserCard._browserState = { title: 'Release Checklist', url: 'https://docs.example.test/release' };
+  const browserHeader = doc.createElement('div');
+  browserHeader.className = 'egd-card-header';
+  browserCard.appendChild(browserHeader);
+  layer.appendChild(browserCard);
+
+  // File card
+  const fileCard = doc.createElement('article');
+  fileCard.id = 'egd-file-card-chat';
+  fileCard.className = 'egd-canvas-card egd-file-card';
+  fileCard.style.left = '300px';
+  fileCard.style.top = '180px';
+  fileCard.style.width = '520px';
+  fileCard.style.height = '380px';
+  fileCard._fileTitle = 'deploy.yaml';
+  fileCard._filePath = 'infra/deploy.yaml';
+  fileCard._fileSnippet = 'replicas: 3';
+  const fileHeader = doc.createElement('div');
+  fileHeader.className = 'egd-card-header';
+  fileCard.appendChild(fileHeader);
+  layer.appendChild(fileCard);
+
+  // Memo card
+  const memoCard = doc.createElement('article');
+  memoCard.id = 'egd-memo-card-chat';
+  memoCard.className = 'egd-canvas-card egd-memo-card';
+  memoCard.style.left = '480px';
+  memoCard.style.top = '160px';
+  memoCard.style.width = '300px';
+  memoCard.style.height = '220px';
+  const fakeSecret = ['sk', 'secret123456789012345678'].join('-');
+  memoCard._memoRecord = { text: `점검 사항 \u2014 토큰 ${fakeSecret} 확인` };
+  const memoHeader = doc.createElement('div');
+  memoHeader.className = 'egd-card-header';
+  const memoTitle = doc.createElement('span');
+  memoTitle.className = 'egd-memo-title';
+  memoTitle.textContent = '메모 #2';
+  memoHeader.appendChild(memoTitle);
+  memoCard.appendChild(memoHeader);
+  layer.appendChild(memoCard);
+
+  let sideDockVisible = true;
+  const calls = { focus: [], sideDock: [], cancelDrag: 0 };
+  for (const c of [browserCard, fileCard, memoCard, chatCard]) {
+    c._egdCancelDrag = () => { calls.cancelDrag += 1; };
+  }
+
+  const state = {
+    pan: { x: 0, y: 0 },
+    zoom: 1,
+    panModifier: false,
+    canvasGroups: [],
+    cardFullscreen: null,
+    codex: { chatCardEntityId: chatCard.id },
+    setCanvasPanTarget: (nextPan) => { state.pan = { ...nextPan }; },
+    sideDock: {
+      getElement: () => sideDockEl,
+      getSide: () => 'right',
+      reservedWidth: () => (sideDockVisible ? 420 : 0),
+      isVisible: () => sideDockVisible,
+      listEntries: () => (sideDockVisible ? [{ id: 'chat-tab', kind: 'chat' }] : []),
+      setCollapsed: () => {},
+      selectTab: () => {},
+    },
+    entityFrames: {
+      getFrame: (fid) => (fid === 'ef-1' ? { frameId: 'ef-1', cardIds: [browserCard.id, fileCard.id] } : null),
+      setDropHighlight: () => {},
+      updateDropTargetForCard: () => {},
+    },
+    agentCameraFollow: { onUserInput: () => {} },
+  };
+
+  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
+  const install = new Function(
+    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'CanvasLayout',
+    'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
+    'enterCardFocusView', 'pinCardToSideDock', 'sideDockReservedInsetsNow',
+    fnBody,
+  )(
+    win, doc, state, DragSnap, EdgePan, { expandCanvasGroupSelection: (_g, ids) => ids },
+    () => false,
+    (node) => ({
+      x: Number.parseFloat(node.style.left) || 0,
+      y: Number.parseFloat(node.style.top) || 0,
+      width: Number.parseFloat(node.style.width) || 400,
+      height: Number.parseFloat(node.style.height) || 300,
+    }),
+    (node, geom) => {
+      if (geom.x !== undefined) node.style.left = `${geom.x}px`;
+      if (geom.y !== undefined) node.style.top = `${geom.y}px`;
+    },
+    (c) => calls.focus.push(c.id),
+    (c) => calls.sideDock.push(c.id),
+    () => (sideDockVisible ? { left: 0, right: 420 } : { left: 0, right: 0 }),
+  );
+  install(viewport, layer);
+
+  // 1. Drag Browser card over standalone .egd-chat-card -> glows .egd-chat-drop-active -> returns to start & prefills Chat + focuses!
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: browserHeader, clientX: 300, clientY: 160 });
+  browserCard.style.left = '120px';
+  browserCard.style.top = '560px';
+  win.dispatchEvent({ type: 'pointermove', clientX: 200, clientY: 640, altKey: false });
+  assert.equal(chatCard.classList.contains('egd-chat-drop-active'), true, 'standalone .egd-chat-card glows during Browser card hover');
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false);
+
+  win.dispatchEvent({ type: 'pointerup', clientX: 200, clientY: 640 });
+  assert.equal(chatCard.classList.contains('egd-chat-drop-active'), false, '.egd-chat-drop-active clears after drop');
+  assert.equal(browserCard.style.left, '240px', 'Browser card returns gently to pre-drag X');
+  assert.equal(browserCard.style.top, '140px', 'Browser card returns gently to pre-drag Y');
+  assert.ok(chatInput.value.includes('Release Checklist'), 'Chat composer prefilled with Browser title');
+  assert.ok(chatInput.value.includes('https://docs.example.test/release'), 'Chat composer prefilled with Browser URL');
+  assert.equal(chatInputEventCount, 1, 'input event dispatched on Chat composer');
+  assert.ok(chatInputFocusCount >= 1, 'Chat composer focused immediately on drop');
+  win.flushRaf(16);
+  assert.ok(chatInputFocusCount >= 2, 'Chat composer focused again after animation frame');
+
+  // 2. Drag File card over open #egd-side-dock body (x=1150, NOT in right edge Drag-to-Snap band!) -> glows #egd-side-dock & prefills dock Chat!
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: fileHeader, clientX: 360, clientY: 200 });
+  fileCard.style.left = '900px';
+  fileCard.style.top = '260px';
+  win.dispatchEvent({ type: 'pointermove', clientX: 1150, clientY: 320, altKey: false });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), true, '#egd-side-dock glows during File card hover away from snap edge');
+  assert.equal(state.dragSnap.isActive(), false, 'edge Drag-to-Snap stays inactive in Side-Dock interior');
+
+  win.dispatchEvent({ type: 'pointerup', clientX: 1150, clientY: 320 });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false);
+  assert.equal(fileCard.style.left, '300px', 'File card returns gently to pre-drag X');
+  assert.equal(fileCard.style.top, '180px', 'File card returns gently to pre-drag Y');
+  assert.ok(dockInput.value.includes('deploy.yaml'), 'Side-Dock Chat prefilled with File title');
+  assert.ok(dockInput.value.includes('infra/deploy.yaml'), 'Side-Dock Chat prefilled with File path');
+  assert.ok(dockInput.value.includes('replicas: 3'), 'Side-Dock Chat prefilled with File snippet');
+  assert.ok(dockFocusCount >= 1);
+
+  // 3. Edge Drag-to-Snap Priority: dragging into far-right edge (x=1430) prefers Side-Dock snap over Drag-to-Chat!
+  const dockValueBeforeSnap = dockInput.value;
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: browserHeader, clientX: 300, clientY: 160 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 1150, clientY: 320, altKey: false });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), true);
+  win.dispatchEvent({ type: 'pointermove', clientX: 1430, clientY: 320, altKey: false });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'entering edge Drag-to-Snap zone clears .egd-chat-drop-active');
+  assert.equal(state.dragSnap.isActive(), true, 'edge Drag-to-Snap takes priority at viewport edge');
+  win.dispatchEvent({ type: 'pointerup', clientX: 1430, clientY: 320 });
+  assert.deepEqual(calls.sideDock, [browserCard.id], 'dropping at far-right edge snaps to Side-Dock');
+  assert.equal(dockInput.value, dockValueBeforeSnap, 'edge snap must NOT prefill Chat composer');
+
+  // 4. Drag Memo card over standalone Chat -> sanitizes secrets & em-dash, appends cleanly to existing draft
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: memoHeader, clientX: 520, clientY: 180 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 200, clientY: 640, altKey: false });
+  assert.equal(chatCard.classList.contains('egd-chat-drop-active'), true);
+  win.dispatchEvent({ type: 'pointerup', clientX: 200, clientY: 640 });
+  assert.ok(chatInput.value.includes('[메모: 메모 #2]'), 'Memo context appended to Chat composer');
+  assert.equal(chatInput.value.includes(fakeSecret), false, 'secret token redacted from Memo prompt');
+  assert.equal(chatInput.value.includes('\u2014'), false, 'zero em-dash in card prompt');
+
+  // 5. Dragging a Chat card itself NEVER triggers Drag-to-Chat; Escape clears glow cleanly
+  const dockValueBeforeChatSelf = dockInput.value;
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: chatHeader, clientX: 200, clientY: 540 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 1150, clientY: 320, altKey: false });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'Chat card is never eligible for Drag-to-Chat');
+  win.dispatchEvent({ type: 'pointerup', clientX: 1150, clientY: 320 });
+  assert.equal(dockInput.value, dockValueBeforeChatSelf);
+
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: memoHeader, clientX: 520, clientY: 180 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 200, clientY: 640, altKey: false });
+  assert.equal(chatCard.classList.contains('egd-chat-drop-active'), true);
+  const escEv = { type: 'keydown', key: 'Escape' };
+  win.dispatchEvent(escEv);
+  assert.equal(chatCard.classList.contains('egd-chat-drop-active'), false, 'Escape clears .egd-chat-drop-active');
+  assert.equal(escEv.defaultPrevented, true);
+  win.dispatchEvent({ type: 'pointerup', clientX: 200, clientY: 640 });
+
+  // 6. Entity Frame prompt & installEntityFrames Drag-to-Chat wiring
+  const frameEl = doc.createElement('section');
+  frameEl.className = 'egd-entity-frame';
+  frameEl.setAttribute('data-frame-id', 'ef-1');
+  const frameTitleEl = doc.createElement('span');
+  frameTitleEl.className = 'egd-entity-frame-title';
+  frameTitleEl.textContent = '배포 준비';
+  frameEl.appendChild(frameTitleEl);
+  layer.appendChild(frameEl);
+
+  const entityPrompt = state.cardDragToChat.buildCardPrompt(frameEl, { frameId: 'ef-1' });
+  assert.ok(entityPrompt.includes('[주제 프레임: 배포 준비]'), 'Entity Frame builds Korean subject context');
+  assert.ok(entityPrompt.includes('Release Checklist') && entityPrompt.includes('deploy.yaml'), 'Entity Frame prompt includes member card titles');
+
+  const entityFramesSrc = extractDeclaration('installEntityFrames');
+  assert.ok(entityFramesSrc.includes('state.cardDragToChat?.findChatDropTarget'), 'installEntityFrames checks Chat drop target on drag');
+  assert.ok(entityFramesSrc.includes('state.cardDragToChat?.discussCardInChat'), 'installEntityFrames invokes discussCardInChat on drop');
+  assert.ok(entityFramesSrc.includes('store.moveFrameWithCards(drag.frameId, undoDx, undoDy)'), 'installEntityFrames gently returns frame & members on Chat drop');
 });

@@ -2431,3 +2431,134 @@ test('Physical-World #3: Drop-to-Discuss drags Spatial Brief frame OR node onto 
 
   ctrl.dispose();
 });
+
+test('Physical-World #4: Bidirectional left + right tactile ports connect smoothly to cards on BOTH sides and sync link state across both ports', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const leftCardEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  leftCardEl.className = 'egd-canvas-card egd-browser-card';
+  leftCardEl.setAttribute('id', 'card-left-live');
+  worldLayer.appendChild(leftCardEl);
+
+  const rightCardEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  rightCardEl.className = 'egd-canvas-card egd-file-card';
+  rightCardEl.setAttribute('id', 'card-right-live');
+  worldLayer.appendChild(rightCardEl);
+
+  doc.getElementById = (id) => (id === 'card-left-live' ? leftCardEl : (id === 'card-right-live' ? rightCardEl : null));
+
+  const openCards = [
+    { id: 'card-left-live', type: 'browser', kind: 'browser', title: 'Left Reference Doc', geometry: { x: 40, y: 180, width: 320, height: 240 } },
+    { id: 'card-right-live', type: 'file', kind: 'file', title: 'Right Spec File', geometry: { x: 1650, y: 180, width: 320, height: 240 } },
+  ];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    listOpenCanvasCards: () => openCards,
+  });
+
+  const expanded = ctrl.expand(sampleSpatialBrief({ id: 'brief-bidir-ports' }), { originX: 600, originY: 120 });
+  const heroEl = expanded.nodeEls.find(el => el.dataset.blockId === 'b-hero');
+  const ports = heroEl.querySelectorAll('.egd-brief-spatial-port');
+  assert.equal(ports.length, 2, 'every spatial node mounts BOTH left and right tactile ports');
+
+  const leftPort = ports.find(p => p.getAttribute('data-port-side') === 'left');
+  const rightPort = ports.find(p => p.getAttribute('data-port-side') === 'right');
+  assert.ok(leftPort, 'left port mounted with data-port-side="left"');
+  assert.ok(rightPort, 'right port mounted with data-port-side="right"');
+
+  const heroX = Number(heroEl.dataset.x);
+  const heroW = Number(heroEl.dataset.width);
+
+  // 1. Pull rubber-band from LEFT port to card on the LEFT -> anchored on left edge & snaps permanent arrow
+  leftPort.dispatch('pointerdown', { button: 0, clientX: heroX, clientY: 260, bubbles: true });
+  doc.dispatch('pointermove', { clientX: 200, clientY: 260 });
+  const leftRubber = expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge');
+  assert.ok(leftRubber, 'left port renders live dashed rubber-band path');
+  assert.equal(leftRubber.getAttribute('data-port-side'), 'left');
+  assert.ok(leftRubber.getAttribute('d').startsWith(`M ${heroX} `), `left port rubber-band anchors on left edge x=${heroX}, got ${leftRubber.getAttribute('d')}`);
+  assert.equal(leftCardEl.classList.contains('egd-card-link-drop-target'), true);
+
+  doc.dispatch('pointerup', { clientX: 200, clientY: 260 });
+  assert.equal(leftCardEl.classList.contains('egd-card-link-drop-target'), false);
+  assert.equal(leftPort.getAttribute('data-has-links'), 'true');
+  assert.equal(leftPort.getAttribute('data-linked-count'), '1');
+  assert.equal(rightPort.getAttribute('data-has-links'), 'true');
+  assert.equal(rightPort.getAttribute('data-linked-count'), '1');
+
+  // 2. Pull rubber-band from RIGHT port to card on the RIGHT -> anchored on right edge & snaps second arrow
+  rightPort.dispatch('pointerdown', { button: 0, clientX: heroX + heroW, clientY: 260, bubbles: true });
+  doc.dispatch('pointermove', { clientX: 1750, clientY: 260 });
+  const rightRubber = expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge');
+  assert.ok(rightRubber, 'right port renders live dashed rubber-band path');
+  assert.equal(rightRubber.getAttribute('data-port-side'), 'right');
+  assert.ok(rightRubber.getAttribute('d').startsWith(`M ${heroX + heroW} `), `right port rubber-band anchors on right edge x=${heroX + heroW}, got ${rightRubber.getAttribute('d')}`);
+  assert.equal(rightCardEl.classList.contains('egd-card-link-drop-target'), true);
+
+  doc.dispatch('pointerup', { clientX: 1750, clientY: 260 });
+  const snappedEdges = expanded.svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref');
+  assert.equal(snappedEdges.length, 2, 'both left and right card-ref edges snapped cleanly');
+  assert.equal(leftPort.getAttribute('data-linked-count'), '2');
+  assert.equal(rightPort.getAttribute('data-linked-count'), '2');
+
+  ctrl.dispose();
+});
+
+test('Physical-World #5: Post-it Memo double-click & Enter immediately open inline editor without camera zoom, while content card double-click still Prezi-zooms', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const focusCalls = [];
+  const savedNotes = [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onNodeFocus: (payload) => focusCalls.push(payload.node.blockId),
+    onNodeNoteSave: (payload) => savedNotes.push(payload),
+  });
+
+  const brief = sampleSpatialBrief({
+    id: 'brief-postit-dblclick',
+    blocks: [
+      ...sampleSpatialBrief().blocks.slice(0, 2),
+      { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: '초기 포스트잇 내용' },
+    ],
+  });
+  const expanded = ctrl.expand(brief, { originX: 100, originY: 100 });
+  const heroEl = expanded.nodeEls.find(el => el.dataset.blockId === 'b-hero');
+  const postItEl = expanded.nodeEls.find(el => el.dataset.blockId === 'user-note-1');
+  assert.ok(postItEl && postItEl.dataset.userNote === 'true', 'Post-it card marked data-user-note="true"');
+
+  // 1. Double-clicking non-note content card Prezi-zooms via onNodeFocus and does NOT open inline editor
+  heroEl.dispatch('dblclick', { bubbles: true });
+  assert.deepEqual(focusCalls, ['b-hero'], 'content card double-click triggers Prezi onNodeFocus');
+  assert.equal(heroEl.querySelector('.egd-brief-spatial-note-input'), null, 'content card double-click does not open note editor');
+
+  // 2. Double-clicking Post-it Memo card immediately opens inline editor prefilled with existing body and does NOT zoom camera
+  const postItBody = postItEl.querySelector('.egd-brief-spatial-node-body');
+  postItEl.dispatch('dblclick', { bubbles: true });
+  assert.deepEqual(focusCalls, ['b-hero'], 'Post-it double-click must NOT trigger camera zoom');
+  assert.equal(postItEl.dataset.editing, 'true', 'Post-it sets data-editing="true" while inline editing');
+  assert.equal(postItBody.hidden, true, 'Post-it hides duplicate preview body while inline textarea is open');
+  const ta = postItEl.querySelector('.egd-brief-spatial-note-input');
+  assert.ok(ta, 'Post-it inline textarea opened immediately on dblclick');
+  assert.equal(ta.value, '초기 포스트잇 내용', 'Post-it inline textarea prefills existing body text');
+
+  // 3. Save with Ctrl+Enter updates Post-it body cleanly, clears editing state, and restores body visibility
+  ta.value = '수정된 포스트잇 메모';
+  ta.dispatch('keydown', { key: 'Enter', ctrlKey: true });
+  assert.equal(postItEl.querySelector('.egd-brief-spatial-note-input'), null);
+  assert.equal(postItEl.dataset.editing, undefined);
+  assert.equal(postItBody.hidden, false);
+  assert.equal(postItEl.querySelector('.egd-brief-spatial-node-summary').textContent, '수정된 포스트잇 메모');
+  assert.equal(savedNotes.length, 1);
+  assert.equal(savedNotes[0].text, '수정된 포스트잇 메모');
+
+  // 4. Pressing Enter on focused Post-it card also opens inline editor without zooming camera
+  postItEl.dispatch('keydown', { key: 'Enter', target: postItEl });
+  assert.deepEqual(focusCalls, ['b-hero'], 'Enter on Post-it opens editor instead of camera zoom');
+  assert.ok(postItEl.querySelector('.egd-brief-spatial-note-input'));
+
+  ctrl.dispose();
+});

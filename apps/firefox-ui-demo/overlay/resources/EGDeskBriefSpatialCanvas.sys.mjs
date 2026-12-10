@@ -515,7 +515,7 @@ function collectBlockCardRefs(block, matchingSteps = []) {
  * Handles horizontal (left-to-right / right-to-left), vertical (top-to-bottom / bottom-to-top),
  * and diagonal pairs cleanly without crossing through box interiors.
  */
-export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative') {
+export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative', options = null) {
   const a = normalizeRect(fromRect) || { x: 0, y: 0, width: 240, height: 120 };
   const b = normalizeRect(toRect) || { x: 320, y: 0, width: 240, height: 120 };
 
@@ -525,6 +525,10 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative') {
   const bCy = b.y + b.height / 2;
   const dx = bCx - aCx;
   const dy = bCy - aCy;
+
+  const forcedFromSide = options?.fromSide === 'left' || options?.fromSide === 'right'
+    ? options.fromSide
+    : null;
 
   // Signed corridor gaps between the two boxes along X and Y axes.
   const gapH = b.x >= a.x + a.width
@@ -539,7 +543,9 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative') {
       : -Math.min(a.y + a.height, b.y + b.height) + Math.max(a.y, b.y);
 
   let axis;
-  if (gapH > 0 && gapV <= 0) {
+  if (forcedFromSide) {
+    axis = 'horizontal';
+  } else if (gapH > 0 && gapV <= 0) {
     axis = 'horizontal';
   } else if (gapV > 0 && gapH <= 0) {
     axis = 'vertical';
@@ -554,7 +560,23 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative') {
   }
 
   let x1, y1, x2, y2, c1x, c1y, c2x, c2y, fromSide, toSide;
-  if (axis === 'horizontal') {
+  if (forcedFromSide) {
+    const dir = forcedFromSide === 'right' ? 1 : -1;
+    fromSide = forcedFromSide;
+    x1 = forcedFromSide === 'right' ? a.x + a.width : a.x;
+    y1 = aCy;
+    const targetIsRightOfPort = bCx >= x1;
+    toSide = targetIsRightOfPort ? 'left' : 'right';
+    x2 = targetIsRightOfPort ? b.x : b.x + b.width;
+    y2 = bCy;
+    const toDir = toSide === 'left' ? -1 : 1;
+    const span = Math.hypot(x2 - x1, y2 - y1);
+    const ctrl = Math.max(36, Math.min(180, span * 0.42));
+    c1x = x1 + dir * ctrl;
+    c1y = y1;
+    c2x = x2 + toDir * ctrl;
+    c2y = y2;
+  } else if (axis === 'horizontal') {
     const ltr = dx >= 0;
     const dir = ltr ? 1 : -1;
     fromSide = ltr ? 'right' : 'left';
@@ -2108,7 +2130,8 @@ export function createSpatialBriefController({
 
   function syncNodePortState(entry, nodeId) {
     if (!entry || !nodeId) return;
-    const portEl = entry.portEls?.get(nodeId);
+    const rawPorts = entry.portEls?.get(nodeId);
+    const ports = Array.isArray(rawPorts) ? rawPorts : (rawPorts ? [rawPorts] : []);
     let linkedCount = 0;
     for (const edge of entry.plan.edges) {
       if (edge.kind === 'card-ref' && edge.fromNodeId === nodeId && edge.targetCardId) {
@@ -2116,15 +2139,14 @@ export function createSpatialBriefController({
       }
     }
     const hasLinks = linkedCount > 0;
-    if (portEl) {
+    const titleText = hasLinks
+      ? `드래그하여 열린 캔버스 카드와 연결 (${linkedCount}개 연결됨)`
+      : '드래그하여 열린 캔버스 카드와 연결';
+    for (const portEl of ports) {
+      if (!portEl) continue;
       setDataAttr(portEl, 'hasLinks', 'data-has-links', hasLinks ? 'true' : 'false');
       setDataAttr(portEl, 'linkedCount', 'data-linked-count', String(linkedCount));
-      portEl.setAttribute(
-        'title',
-        hasLinks
-          ? `드래그하여 열린 캔버스 카드와 연결 (${linkedCount}개 연결됨)`
-          : '드래그하여 열린 캔버스 카드와 연결'
-      );
+      portEl.setAttribute('title', titleText);
     }
     const nodeEl = entry.nodeEls?.get(nodeId);
     if (nodeEl) {
@@ -2841,17 +2863,21 @@ export function createSpatialBriefController({
       bodyNode = renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle });
     }
 
-    const portEl = createHtmlEl(doc, 'button', {
+    const createPortEl = side => createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-port',
       attrs: {
         type: 'button',
         'data-spatial-action': 'drag-connect',
         'data-no-spatial-drag': 'true',
+        'data-port-side': side,
         title: '드래그하여 열린 캔버스 카드와 연결',
-        'aria-label': '드래그하여 열린 캔버스 카드와 연결',
+        'aria-label': side === 'left'
+          ? '왼쪽 포트: 드래그하여 열린 캔버스 카드와 연결'
+          : '오른쪽 포트: 드래그하여 열린 캔버스 카드와 연결',
       },
       data: {
         testid: 'spatial-node-port',
+        portSide: side,
         spatialAction: 'drag-connect',
         noSpatialDrag: 'true',
         nodeId: node.nodeId,
@@ -2861,6 +2887,9 @@ export function createSpatialBriefController({
       },
       text: '○',
     });
+    const leftPortEl = createPortEl('left');
+    const rightPortEl = createPortEl('right');
+    const nodePorts = [leftPortEl, rightPortEl];
 
     const nodeEl = createHtmlEl(doc, 'article', {
       className: 'egd-brief-spatial-node',
@@ -2877,7 +2906,7 @@ export function createSpatialBriefController({
         hasNote: node.userNote ? 'true' : 'false',
         ...(isUserNoteCard ? { userNote: 'true' } : {}),
       },
-    }, [head, bodyNode, portEl]);
+    }, [head, bodyNode, leftPortEl, rightPortEl]);
 
     let userNoteDisplayEl = null;
     let openEditorForNode = null;
@@ -2981,11 +3010,22 @@ export function createSpatialBriefController({
         userNoteDisplayEl.hidden = true;
         userNoteDisplayEl.setAttribute?.('hidden', '');
       }
+      if (isUserNoteCard && bodyNode) {
+        bodyNode.hidden = true;
+        bodyNode.setAttribute?.('hidden', '');
+      }
+      setDataAttr(nodeEl, 'editing', 'data-editing', 'true');
 
+      const existingPostItBody = isUserNoteCard
+        && typeof node.block?.body === 'string'
+        && node.block.body.trim()
+        && node.block.body.trim() !== '새 메모'
+        ? node.block.body.trim()
+        : '';
       const textarea = createHtmlEl(doc, 'textarea', {
         className: 'egd-brief-spatial-note-input',
         attrs: {
-          rows: '2',
+          rows: isUserNoteCard ? '3' : '2',
           placeholder: '이 카드에 메모 입력 (⌘/Ctrl+Enter 저장 · Esc 취소)',
           'aria-label': `${node.title} 메모 입력`,
           'data-no-spatial-drag': 'true',
@@ -2998,7 +3038,7 @@ export function createSpatialBriefController({
       });
       textarea.value = initialDraft !== null && initialDraft !== undefined
         ? String(initialDraft)
-        : (node.userNote || '');
+        : (node.userNote || existingPostItBody || '');
 
       const editorWrap = createHtmlEl(doc, 'div', {
         className: 'egd-brief-spatial-note-editor',
@@ -3031,6 +3071,11 @@ export function createSpatialBriefController({
         entry.cleanupFns.delete(teardownEditor);
         if (entry.activeEditor && entry.activeEditor.nodeId === node.nodeId) {
           entry.activeEditor = null;
+        }
+        clearDataAttr(nodeEl, 'editing', 'data-editing');
+        if (isUserNoteCard && bodyNode) {
+          bodyNode.hidden = false;
+          bodyNode.removeAttribute?.('hidden');
         }
         removeDomNode(editorWrap);
         if (teardown) return;
@@ -3136,14 +3181,14 @@ export function createSpatialBriefController({
       return textarea;
     };
 
-    // Tactile card-edge connector handle (.egd-brief-spatial-port):
+    // Tactile card-edge connector handles (.egd-brief-spatial-port on BOTH left and right edges):
     // Dragging draws a live dashed SVG rubber-band curve to the cursor, highlights hovered open Canvas cards,
     // and snaps a permanent dashed card-ref arrow on release over a card (or cancels cleanly on empty canvas).
     let activeFinishPortDrag = null;
     let activePortDragMode = null;
 
-    const beginPortConnectDrag = (ev, mode) => {
-      if (!ev) return;
+    const beginPortConnectDrag = (ev, mode, activePortEl, portSide = 'right') => {
+      if (!ev || !activePortEl) return;
       if (typeof ev.button === 'number' && ev.button !== 0) return;
       ev.stopPropagation?.();
       ev.preventDefault?.();
@@ -3162,8 +3207,8 @@ export function createSpatialBriefController({
       ));
       const win = doc?.defaultView || null;
       const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
-      if (capturedPointerId !== null && typeof portEl.setPointerCapture === 'function') {
-        try { portEl.setPointerCapture(capturedPointerId); } catch {}
+      if (capturedPointerId !== null && typeof activePortEl.setPointerCapture === 'function') {
+        try { activePortEl.setPointerCapture(capturedPointerId); } catch {}
       }
 
       const refMarkerId = `sb-arrow-ref-${entry.plan.briefId}`;
@@ -3181,6 +3226,7 @@ export function createSpatialBriefController({
           class: 'egd-brief-spatial-rubber-edge',
           'data-testid': 'spatial-brief-rubber-edge',
           'data-from-node-id': node.nodeId,
+          'data-port-side': portSide,
           d: '',
           fill: 'none',
           'stroke-dasharray': '6 5',
@@ -3197,8 +3243,8 @@ export function createSpatialBriefController({
           activeFinishPortDrag = null;
           activePortDragMode = null;
         }
-        if (capturedPointerId !== null && typeof portEl.releasePointerCapture === 'function') {
-          try { portEl.releasePointerCapture(capturedPointerId); } catch {}
+        if (capturedPointerId !== null && typeof activePortEl.releasePointerCapture === 'function') {
+          try { activePortEl.releasePointerCapture(capturedPointerId); } catch {}
         }
         if (typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('pointermove', onPointerMove);
@@ -3209,13 +3255,13 @@ export function createSpatialBriefController({
           doc.removeEventListener('keydown', onEscapeCancel);
         }
         win?.removeEventListener?.('blur', onBlurCancel);
-        portEl.removeEventListener?.('pointermove', onPointerMove);
-        portEl.removeEventListener?.('pointerup', onPointerUp);
-        portEl.removeEventListener?.('pointercancel', onPointerCancel);
-        portEl.removeEventListener?.('mousemove', onMouseMove);
-        portEl.removeEventListener?.('mouseup', onMouseUp);
+        activePortEl.removeEventListener?.('pointermove', onPointerMove);
+        activePortEl.removeEventListener?.('pointerup', onPointerUp);
+        activePortEl.removeEventListener?.('pointercancel', onPointerCancel);
+        activePortEl.removeEventListener?.('mousemove', onMouseMove);
+        activePortEl.removeEventListener?.('mouseup', onMouseUp);
         entry.cleanupFns.delete(onTeardownCancel);
-        clearDataAttr(portEl, 'connecting', 'data-connecting');
+        clearDataAttr(activePortEl, 'connecting', 'data-connecting');
         clearDataAttr(nodeEl, 'connecting', 'data-connecting');
 
         highlightedEl = setCardLinkDropHighlight(highlightedEl, null);
@@ -3250,7 +3296,7 @@ export function createSpatialBriefController({
         const cy = finiteNum(moveEv.clientY, startY);
         if (!moved && Math.abs(cx - startX) + Math.abs(cy - startY) < 1) return;
         moved = true;
-        setDataAttr(portEl, 'connecting', 'data-connecting', 'true');
+        setDataAttr(activePortEl, 'connecting', 'data-connecting', 'true');
         setDataAttr(nodeEl, 'connecting', 'data-connecting', 'true');
 
         const worldPt = resolveClientToWorld(entry, cx, cy, scale);
@@ -3261,7 +3307,7 @@ export function createSpatialBriefController({
         const targetRect = match?.card?.geometry
           ? match.card.geometry
           : { x: worldPt.x - 1, y: worldPt.y - 1, width: 2, height: 2 };
-        const geom = computeSpatialEdgePath(node, targetRect, 'card-ref');
+        const geom = computeSpatialEdgePath(node, targetRect, 'card-ref', { fromSide: portSide });
         const pathEl = ensureRubberPath();
         if (pathEl) {
           pathEl.setAttribute('d', geom.d);
@@ -3323,23 +3369,25 @@ export function createSpatialBriefController({
       }
       win?.addEventListener?.('blur', onBlurCancel);
       if (mode === 'pointer') {
-        portEl.addEventListener?.('pointermove', onPointerMove);
-        portEl.addEventListener?.('pointerup', onPointerUp);
-        portEl.addEventListener?.('pointercancel', onPointerCancel);
+        activePortEl.addEventListener?.('pointermove', onPointerMove);
+        activePortEl.addEventListener?.('pointerup', onPointerUp);
+        activePortEl.addEventListener?.('pointercancel', onPointerCancel);
       }
-      portEl.addEventListener?.('mousemove', onMouseMove);
-      portEl.addEventListener?.('mouseup', onMouseUp);
+      activePortEl.addEventListener?.('mousemove', onMouseMove);
+      activePortEl.addEventListener?.('mouseup', onMouseUp);
     };
 
-    portEl.addEventListener('pointerdown', ev => beginPortConnectDrag(ev, 'pointer'));
-    portEl.addEventListener('mousedown', ev => beginPortConnectDrag(ev, 'mouse'));
-    portEl.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-    });
+    for (const [portSide, portEl] of [['left', leftPortEl], ['right', rightPortEl]]) {
+      portEl.addEventListener('pointerdown', ev => beginPortConnectDrag(ev, 'pointer', portEl, portSide));
+      portEl.addEventListener('mousedown', ev => beginPortConnectDrag(ev, 'mouse', portEl, portSide));
+      portEl.addEventListener('click', ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+      });
+    }
 
     entry.noteOpeners.set(node.nodeId, openEditorForNode);
-    entry.portEls.set(node.nodeId, portEl);
+    entry.portEls.set(node.nodeId, nodePorts);
     syncNodePortState(entry, node.nodeId);
     syncUserNoteDisplay();
 
@@ -3512,6 +3560,10 @@ export function createSpatialBriefController({
       ev.preventDefault?.();
       ev.stopPropagation?.();
       highlightNode(node.nodeId, node.briefId);
+      if (isUserNoteCard && ev.key === 'Enter') {
+        openEditorForNode?.();
+        return;
+      }
       if (typeof onNodeFocus === 'function') {
         onNodeFocus({
           briefId: node.briefId,
@@ -3537,6 +3589,8 @@ export function createSpatialBriefController({
       if (isInteractiveDragTarget(ev?.target)) return;
       ev?.stopPropagation?.();
       if (isUserNoteCard) {
+        ev?.preventDefault?.();
+        highlightNode(node.nodeId, node.briefId);
         openEditorForNode?.();
         return;
       }
