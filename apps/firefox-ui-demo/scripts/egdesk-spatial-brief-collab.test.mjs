@@ -357,7 +357,7 @@ test('Schema userNotes: sanitizes raw HTML, enforces caps, preserves backward co
   assert.ok(md.includes('Keep latency < 40ms!'));
 });
 
-test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel -> Cmd/Ctrl+Enter save -> blur save -> zero propagation to canvas drag/Space-pan', () => {
+test('Spatial Canvas atomic cards & inline note editing API: zero ERP [메모]/[연결] buttons, openNoteEditor -> Escape cancel -> Cmd/Ctrl+Enter save -> blur save -> zero propagation to canvas drag/Space-pan', () => {
   const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
   const savedNotes = [];
   const clickedNodes = [];
@@ -384,12 +384,15 @@ test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel ->
   const nodeEls = worldLayer.querySelectorAll('.egd-brief-spatial-node');
   assert.equal(nodeEls.length, 3);
 
-  // Every node has a subtle [메모] button
+  // Every atomic content card has ZERO ERP [메모]/[연결] text buttons and mounts tactile .egd-brief-spatial-port (○)
   for (const nodeEl of nodeEls) {
-    const btn = nodeEl.querySelector('.egd-brief-spatial-note-btn');
-    assert.ok(btn, 'Every spatial node must have .egd-brief-spatial-note-btn');
-    assert.equal(btn.textContent, '메모');
-    assert.equal(btn.getAttribute('data-no-spatial-drag'), 'true');
+    assert.equal(nodeEl.querySelector('.egd-brief-spatial-note-btn'), null, 'Atomic card must NOT render [메모] ERP text button');
+    assert.equal(nodeEl.querySelector('.egd-brief-spatial-link-btn'), null, 'Atomic card must NOT render [연결] ERP text button');
+    const port = nodeEl.querySelector('.egd-brief-spatial-port');
+    assert.ok(port, 'Every spatial node must mount tactile .egd-brief-spatial-port');
+    assert.equal(port.textContent, '○');
+    assert.equal(port.getAttribute('data-spatial-action'), 'drag-connect');
+    assert.equal(port.getAttribute('data-no-spatial-drag'), 'true');
   }
 
   // Existing user note renders cleanly at the bottom of the hero card
@@ -402,13 +405,13 @@ test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel ->
   const metricsEl = nodeEls.find(el => el.dataset.blockId === 'b-metrics');
   assert.equal(metricsEl.querySelector('.egd-brief-spatial-user-note'), null);
 
-  // 1. Click [메모] on metrics node -> opens inline <textarea> without triggering onNodeClick
-  const metricsNoteBtn = metricsEl.querySelector('.egd-brief-spatial-note-btn');
-  metricsNoteBtn.dispatch('click');
+  // 1. Programmatic openNoteEditor on metrics node -> opens inline <textarea> without triggering onNodeClick
+  const opened1 = ctrl.openNoteEditor(metricsEl.dataset.nodeId, 'brief-collab-demo');
+  assert.ok(opened1);
   assert.equal(clickedNodes.length, 0);
 
   const editorTa1 = metricsEl.querySelector('textarea');
-  assert.ok(editorTa1, 'Clicking [메모] must open an inline <textarea>');
+  assert.ok(editorTa1, 'openNoteEditor must open an inline <textarea>');
   assert.equal(doc.activeElement, editorTa1);
 
   // Space / regular keydown inside textarea must NOT propagate to canvas worldLayer
@@ -423,7 +426,7 @@ test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel ->
   assert.equal(metricsEl.querySelector('.egd-brief-spatial-user-note'), null);
 
   // 2. Re-open and save via Ctrl/Cmd+Enter (with raw HTML stripped safely!)
-  metricsNoteBtn.dispatch('click');
+  ctrl.openNoteEditor(metricsEl.dataset.nodeId, 'brief-collab-demo');
   const editorTa2 = metricsEl.querySelector('textarea');
   assert.ok(editorTa2);
   editorTa2.value = '<b>Check</b> p99 latency under load <img src=x onerror=alert(1)>';
@@ -439,10 +442,10 @@ test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel ->
   const renderedNote = metricsEl.querySelector('.egd-brief-spatial-user-note');
   assert.ok(renderedNote);
   assert.ok(renderedNote.textContent.includes('Check p99 latency under load'));
-  assert.equal(metricsNoteBtn.dataset.hasNote, 'true');
+  assert.equal(metricsEl.dataset.hasNote, 'true');
 
-  // 3. Edit existing note and save via blur
-  metricsNoteBtn.dispatch('click');
+  // 3. Clicking existing user-note box re-opens editor and saves via blur
+  renderedNote.dispatch('click');
   const editorTa3 = metricsEl.querySelector('textarea');
   assert.equal(editorTa3.value, 'Check p99 latency under load');
   editorTa3.value = 'Updated via blur save';
@@ -454,7 +457,7 @@ test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel ->
   assert.ok(metricsEl.querySelector('.egd-brief-spatial-user-note').textContent.includes('Updated via blur save'));
 
   // 4. Open editor on hero node and collapse() -> clean teardown with zero stale saves and zero orphans
-  heroEl.querySelector('.egd-brief-spatial-note-btn').dispatch('click');
+  existingNoteEl.dispatch('click');
   const heroTa = heroEl.querySelector('textarea');
   assert.ok(heroTa);
   heroTa.value = 'Unsaved before collapse';
@@ -464,7 +467,7 @@ test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel ->
   assert.equal(edgeLayer.children.length, 0);
 });
 
-test('Spatial Canvas [+ 메모] header button appends a draggable tip callout card immediately editable', () => {
+test('Spatial Canvas minimal icon header (+) appends a draggable warm Post-it memo card immediately editable', () => {
   const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
   const addedCalls = [];
   const savedNotes = [];
@@ -484,21 +487,23 @@ test('Spatial Canvas [+ 메모] header button appends a draggable tip callout ca
   const addNoteBtn = frameHead.querySelector('.egd-brief-spatial-add-note-btn');
   assert.ok(addNoteBtn, 'Header must include .egd-brief-spatial-add-note-btn');
   assert.equal(addNoteBtn.getAttribute('data-spatial-action'), 'add-note');
-  assert.equal(addNoteBtn.textContent, '+ 메모');
+  assert.equal(addNoteBtn.textContent, '+');
+  assert.equal(addNoteBtn.getAttribute('aria-label'), '새 사용자 메모 카드 추가');
 
-  // Verify buttons sit neatly in frame actions: [+ 메모], [이어서 대화], [발표], [정렬], [카드로 접기]
+  // Verify calm minimal icon controls in frame actions: ▶, +, ↺, ⤡ (ZERO [이어서 대화] ERP text button!)
   const actionsEl = frameHead.querySelector('.egd-brief-spatial-frame-actions');
   const actionButtons = actionsEl.querySelectorAll('button');
   assert.deepEqual(
     actionButtons.map(b => b.textContent),
-    ['+ 메모', '이어서 대화', '발표', '정렬', '카드로 접기']
+    ['▶', '+', '↺', '⤡']
   );
+  assert.equal(frameHead.querySelector('[data-spatial-action="continue-in-chat"]'), null, 'ZERO [이어서 대화] ERP text button in header');
   const tourBtn = frameHead.querySelector('[data-spatial-action="start-tour"]');
-  assert.ok(tourBtn, 'Header must include [발표] tour button');
+  assert.ok(tourBtn, 'Header must include minimal ▶ tour icon button');
   assert.equal(tourBtn.getAttribute('aria-pressed'), 'false');
   assert.equal(tourBtn.getAttribute('data-no-spatial-drag'), 'true');
 
-  // Clicking [+ 메모] fires onAddUserNote and immediately mounts an editable draggable callout card
+  // Clicking + fires onAddUserNote and immediately mounts an editable draggable Post-it callout card
   addNoteBtn.dispatch('click');
   assert.equal(addedCalls.length, 1);
   assert.equal(addedCalls[0].briefId, 'brief-collab-demo');
@@ -512,6 +517,7 @@ test('Spatial Canvas [+ 메모] header button appends a draggable tip callout ca
   assert.ok(addedNodeEl);
   assert.equal(addedNodeEl.dataset.blockType, 'callout');
   assert.equal(addedNodeEl.dataset.tone, 'tip');
+  assert.equal(addedNodeEl.getAttribute('data-user-note'), 'true', 'Post-it memo card sets data-user-note="true"');
   assert.equal(addedNodeEl.querySelector('[data-testid="spatial-node-title"]').textContent, '내 메모');
 
   // Immediately editable: inline <textarea> is already open and focused!
@@ -1070,7 +1076,8 @@ test('R11 Zero visual redundancy: saving note on user-note-1 replaces "새 메�
     assert.equal(canvasUserNoteNode.querySelector('.egd-brief-spatial-node-summary').textContent, noteText);
     assert.equal(canvasUserNoteNode.querySelector('.egd-brief-spatial-user-note'), null);
     assert.equal(canvasUserNoteNode.textContent.includes('새 메모'), false);
-    assert.equal(canvasUserNoteNode.querySelector('.egd-brief-spatial-note-btn').dataset.hasNote, 'true');
+    assert.equal(canvasUserNoteNode.getAttribute('data-has-note'), 'true');
+    assert.equal(canvasUserNoteNode.getAttribute('data-user-note'), 'true');
 
     // Verify Mode A Side-Dock Shell: single clean callout body, ZERO duplicate .egd-vbrief-user-note, ZERO '새 메모'
     const shellEl = dockTabs.get('visual-brief').node;
@@ -1344,7 +1351,7 @@ test('Spatial Brief v2 Prezi Tour coexists safely with inline node note editing:
 
   // Open inline note editor on the first card while tour is active
   const heroEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'b-hero');
-  heroEl.querySelector('.egd-brief-spatial-note-btn').dispatch('click');
+  ctrl.openNoteEditor(heroEl.dataset.nodeId, 'brief-tour-collab-guard');
   const textarea = heroEl.querySelector('textarea');
   assert.ok(textarea);
   assert.equal(doc.activeElement, textarea);
@@ -1449,10 +1456,17 @@ test('Human<->Agent Co-Creation: buildSpatialBriefChatPrompt summarizes brief, c
   assert.ok(cappedPrompt.includes('사용자 메모 (15건):'));
 });
 
-test('Human<->Agent Co-Creation: clicking [이어서 대화] commits active note draft and invokes onContinueInChat with full collaborative prompt', () => {
+test('Human<->Agent Co-Creation: Drop-to-Discuss onto Chat & programmatic continueInChat commit active note draft and invoke onContinueInChat with full collaborative prompt', () => {
   const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
   const chatCalls = [];
   const savedNotes = [];
+
+  const sideDockEl = doc.createElementNS(HTML_NS, 'aside');
+  sideDockEl.setAttribute('id', 'egd-side-dock');
+  sideDockEl.getBoundingClientRect = () => ({ left: 1080, top: 0, right: 1440, bottom: 900, width: 360, height: 900 });
+  doc.body.appendChild(sideDockEl);
+  doc.getElementById = (id) => (id === 'egd-side-dock' ? sideDockEl : null);
+  doc.querySelector = (sel) => (sel === '#egd-side-dock' ? sideDockEl : null);
 
   const ctrl = createSpatialBriefController({
     doc,
@@ -1471,23 +1485,28 @@ test('Human<->Agent Co-Creation: clicking [이어서 대화] commits active note
     ],
   }), { originX: 100, originY: 100 });
 
-  const continueBtn = worldLayer.querySelector('[data-spatial-action="continue-in-chat"]');
-  assert.ok(continueBtn, 'Frame header must render [이어서 대화] button');
-  assert.equal(continueBtn.textContent, '이어서 대화');
-  assert.equal(continueBtn.getAttribute('data-no-spatial-drag'), 'true');
-  assert.equal(continueBtn.getAttribute('title'), '대화에서 이어가기');
+  // ZERO [이어서 대화] ERP text button in header
+  assert.equal(worldLayer.querySelector('[data-spatial-action="continue-in-chat"]'), null);
 
-  // Open an inline note draft on metrics node and click [이어서 대화] without manually blurring first
+  // Open an inline note draft on metrics node and drag frame header onto #egd-side-dock without manually blurring first
   const metricsEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'b-metrics');
-  metricsEl.querySelector('.egd-brief-spatial-note-btn').dispatch('click');
+  ctrl.openNoteEditor(metricsEl.dataset.nodeId, 'brief-collab-demo');
   const ta = metricsEl.querySelector('textarea');
   assert.ok(ta);
   ta.value = '방금 작성한 지표 확인 메모';
 
-  continueBtn.dispatch('click');
+  const frameEl = worldLayer.querySelector('.egd-brief-spatial-frame');
+  const headerEl = frameEl.querySelector('.egd-brief-spatial-frame-header');
+  const origFrameX = Number(frameEl.dataset.x);
+  headerEl.dispatch('mousedown', { button: 0, clientX: 220, clientY: 120 });
+  doc.dispatch('mousemove', { clientX: 1200, clientY: 320 });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), true, 'Chat dock highlights during drag hover');
+  doc.dispatch('mouseup', { clientX: 1200, clientY: 320 });
 
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false);
+  assert.equal(Number(frameEl.dataset.x), origFrameX, 'Frame snaps back gently after Drop-to-Discuss');
   assert.equal(savedNotes.length, 1, 'In-progress inline note draft is committed before opening chat');
-  assert.equal(chatCalls.length, 1, 'onContinueInChat fires once on click');
+  assert.equal(chatCalls.length, 1, 'onContinueInChat fires once on Drop-to-Discuss');
   assert.equal(chatCalls[0].brief.id, 'brief-collab-demo');
   assert.ok(chatCalls[0].prompt.includes('기존 개요 메모'));
   assert.ok(chatCalls[0].prompt.includes('방금 작성한 지표 확인 메모'));
@@ -1495,12 +1514,17 @@ test('Human<->Agent Co-Creation: clicking [이어서 대화] commits active note
   assert.ok(chatCalls[0].prompt.length <= 1200);
   assert.equal(chatCalls[0].prompt.includes('\u2014'), false);
 
+  // Programmatic continueInChat(briefId) API also works directly
+  const apiRes = ctrl.continueInChat('brief-collab-demo');
+  assert.equal(apiRes.ok, true);
+  assert.equal(chatCalls.length, 2);
+
   ctrl.dispose();
 });
 
-test('Human<->Agent Co-Creation: [연결] card picker attaches live dashed SVG arrow, toggles unlink via detachExternalCardRef, and cleans up on Escape/outside-click/dispose with zero listener leaks', () => {
+test('Human<->Agent Co-Creation: tactile .egd-brief-spatial-port rubber-band drag attaches live dashed SVG arrow, detachExternalCardRef removes it, and Escape/empty-drop/dispose leave zero listener leaks', () => {
   const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
-  const activeDocListeners = { keydown: 0, pointerdown: 0, mousedown: 0 };
+  const activeDocListeners = { keydown: 0, pointermove: 0, pointerup: 0, pointercancel: 0, mousemove: 0, mouseup: 0 };
   const origAdd = doc.addEventListener.bind(doc);
   const origRemove = doc.removeEventListener.bind(doc);
   doc.addEventListener = (type, fn) => {
@@ -1512,7 +1536,18 @@ test('Human<->Agent Co-Creation: [연결] card picker attaches live dashed SVG a
     origRemove(type, fn);
   };
 
-  let openCards = [];
+  const browserCardEl = doc.createElementNS(HTML_NS, 'div');
+  browserCardEl.className = 'egd-canvas-card egd-browser-card';
+  browserCardEl.setAttribute('id', 'card-browser-prod');
+  worldLayer.appendChild(browserCardEl);
+  doc.getElementById = (id) => (id === 'card-browser-prod' ? browserCardEl : null);
+
+  let openCards = [
+    { id: 'egd-visual-brief-card', type: 'brief', title: 'Self Brief', geometry: { x: 0, y: 0, width: 400, height: 300 } },
+    { id: 'sb-brief-collab-demo-b-hero', kind: 'brief-node', title: 'Self Node', geometry: { x: 100, y: 100, width: 300, height: 180 } },
+    { id: 'card-browser-prod', type: 'browser', title: 'Production Metrics', geometry: { x: 1200, y: 160, width: 480, height: 320 } },
+    { id: 'entity-frame-srv', type: 'entity', kind: 'entity-frame', title: '서버 그룹', geometry: { x: 1200, y: 560, width: 520, height: 360 } },
+  ];
   const clickedNodes = [];
 
   const ctrl = createSpatialBriefController({
@@ -1526,90 +1561,61 @@ test('Human<->Agent Co-Creation: [연결] card picker attaches live dashed SVG a
   ctrl.expand(sampleCollabBrief(), { originX: 120, originY: 120 });
 
   const metricsEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'b-metrics');
-  const linkBtn = metricsEl.querySelector('[data-spatial-action="link-card"]');
-  assert.ok(linkBtn, 'Every spatial node must render [연결] button right beside [메모]');
-  assert.equal(linkBtn.textContent, '연결');
-  assert.equal(linkBtn.getAttribute('data-no-spatial-drag'), 'true');
-  assert.equal(linkBtn.getAttribute('title'), '열린 캔버스 카드와 화살표로 연결');
+  assert.equal(metricsEl.querySelector('[data-spatial-action="link-card"]'), null, 'Zero ERP [연결] button on card');
+  const portEl = metricsEl.querySelector('.egd-brief-spatial-port');
+  assert.ok(portEl, 'Every spatial node mounts tactile .egd-brief-spatial-port');
+  assert.equal(portEl.textContent, '○');
+  assert.equal(portEl.getAttribute('data-spatial-action'), 'drag-connect');
+  assert.equal(portEl.getAttribute('data-no-spatial-drag'), 'true');
 
-  // 1. Empty state (also ignores self brief card & brief-node entries)
-  openCards = [
-    { id: 'egd-visual-brief-card', type: 'brief', title: 'Self Brief', geometry: { x: 0, y: 0, width: 400, height: 300 } },
-    { id: 'sb-brief-collab-demo-b-hero', kind: 'brief-node', title: 'Self Node', geometry: { x: 100, y: 100, width: 300, height: 180 } },
-  ];
-  linkBtn.dispatch('click');
-  assert.equal(clickedNodes.length, 0, 'Clicking [연결] must not trigger onNodeClick');
-  const emptyPopover = metricsEl.querySelector('[data-testid="spatial-node-link-popover"]');
-  assert.ok(emptyPopover, 'Picker popover opens on click');
-  assert.equal(metricsEl.getAttribute('data-link-picker-open'), 'true');
-  assert.equal(linkBtn.getAttribute('aria-expanded'), 'true');
-  assert.equal(emptyPopover.querySelector('[data-testid="spatial-node-link-empty"]').textContent, '연결할 열린 카드가 없습니다');
+  // 1. Drag from port onto empty canvas -> live rubber-band curve renders -> release cancels cleanly with 0 listeners
+  portEl.dispatch('pointerdown', { button: 0, clientX: 500, clientY: 200 });
+  doc.dispatch('pointermove', { clientX: 900, clientY: 240 });
+  assert.ok(edgeLayer.querySelector('.egd-brief-spatial-rubber-edge'), 'Rubber-band dashed SVG curve appears during drag');
+  doc.dispatch('pointerup', { clientX: 900, clientY: 240 });
+  assert.equal(edgeLayer.querySelector('.egd-brief-spatial-rubber-edge'), null);
+  assert.equal(edgeLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0);
+  assert.equal(clickedNodes.length, 0);
+  assert.deepEqual(activeDocListeners, { keydown: 0, pointermove: 0, pointerup: 0, pointercancel: 0, mousemove: 0, mouseup: 0 });
 
-  // Close empty picker via Escape -> restores focus & removes ALL doc listeners
-  doc.dispatch('keydown', { key: 'Escape' });
-  assert.equal(metricsEl.querySelector('[data-testid="spatial-node-link-popover"]'), null);
-  assert.equal(metricsEl.getAttribute('data-link-picker-open'), null);
-  assert.equal(linkBtn.getAttribute('aria-expanded'), 'false');
-  assert.equal(doc.activeElement, linkBtn);
-  assert.deepEqual(activeDocListeners, { keydown: 0, pointerdown: 0, mousedown: 0 });
+  // 2. Drag from port onto open Canvas card -> highlights .egd-card-link-drop-target -> release attaches permanent dashed arrow!
+  portEl.dispatch('pointerdown', { button: 0, clientX: 500, clientY: 200 });
+  doc.dispatch('pointermove', { clientX: 1350, clientY: 280 });
+  assert.equal(browserCardEl.classList.contains('egd-card-link-drop-target'), true);
+  doc.dispatch('pointerup', { clientX: 1350, clientY: 280 });
 
-  // 2. Populated state: live Canvas card + Entity Frame
-  openCards = [
-    { id: 'card-browser-prod', type: 'browser', title: 'Production Metrics', geometry: { x: 1200, y: 160, width: 480, height: 320 } },
-    { id: 'entity-frame-srv', type: 'entity', kind: 'entity-frame', title: '서버 그룹', geometry: { x: 1200, y: 560, width: 520, height: 360 } },
-  ];
-  linkBtn.dispatch('click');
-  const picker1 = metricsEl.querySelector('[data-testid="spatial-node-link-popover"]');
-  const options1 = picker1.querySelectorAll('[data-testid="spatial-node-link-option"]');
-  assert.equal(options1.length, 2);
-  assert.equal(options1[0].getAttribute('data-card-id'), 'card-browser-prod');
-  assert.equal(options1[0].getAttribute('data-linked'), 'false');
-
-  // Click Production Metrics -> draws live dashed SVG card-ref arrow & closes picker cleanly
-  options1[0].dispatch('click');
-  assert.equal(metricsEl.querySelector('[data-testid="spatial-node-link-popover"]'), null);
-  assert.equal(linkBtn.getAttribute('data-has-links'), 'true');
-  assert.equal(linkBtn.getAttribute('data-linked-count'), '1');
+  assert.equal(browserCardEl.classList.contains('egd-card-link-drop-target'), false);
+  assert.equal(portEl.getAttribute('data-has-links'), 'true');
+  assert.equal(portEl.getAttribute('data-linked-count'), '1');
   const refEdgesAfterAttach = edgeLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref');
-  assert.equal(refEdgesAfterAttach.length, 1, 'Attaching card draws live dashed SVG arrow');
+  assert.equal(refEdgesAfterAttach.length, 1, 'Dropping on open card snaps live dashed SVG arrow');
   assert.equal(refEdgesAfterAttach[0].getAttribute('data-target-card-id'), 'card-browser-prod');
   assert.equal(refEdgesAfterAttach[0].querySelector('path').getAttribute('stroke-dasharray'), '6 5');
-  assert.deepEqual(activeDocListeners, { keydown: 0, pointerdown: 0, mousedown: 0 });
+  assert.deepEqual(activeDocListeners, { keydown: 0, pointermove: 0, pointerup: 0, pointercancel: 0, mousemove: 0, mouseup: 0 });
 
-  // 3. Re-open picker -> already-linked card shows linked=true; clicking it unlinks via detachExternalCardRef!
-  linkBtn.dispatch('click');
-  const picker2 = metricsEl.querySelector('[data-testid="spatial-node-link-popover"]');
-  const linkedOpt = picker2.querySelectorAll('[data-testid="spatial-node-link-option"]')
-    .find(opt => opt.getAttribute('data-card-id') === 'card-browser-prod');
-  assert.equal(linkedOpt.getAttribute('data-linked'), 'true');
-  assert.equal(linkedOpt.getAttribute('aria-selected'), 'true');
-  linkedOpt.dispatch('click');
-
-  assert.equal(edgeLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0, 'Toggling linked card detaches dashed SVG arrow cleanly');
-  assert.equal(linkBtn.getAttribute('data-has-links'), 'false');
-  assert.equal(linkBtn.getAttribute('data-linked-count'), '0');
-  assert.deepEqual(activeDocListeners, { keydown: 0, pointerdown: 0, mousedown: 0 });
-
-  // 4. Direct detachExternalCardRef API check + outside click dismissal
-  const directAttach = ctrl.attachExternalCardRef('brief-collab-demo', metricsEl.dataset.nodeId, openCards[1]);
-  assert.equal(directAttach.ok, true);
-  assert.equal(edgeLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 1);
-  const directDetach = ctrl.detachExternalCardRef('brief-collab-demo', metricsEl.dataset.nodeId, 'entity-frame-srv');
-  assert.equal(directDetach.ok, true);
-  assert.equal(directDetach.detached, true);
+  // 3. Direct detachExternalCardRef cleans up dashed arrow & updates port state
+  const detached = ctrl.detachExternalCardRef('brief-collab-demo', metricsEl.dataset.nodeId, 'card-browser-prod');
+  assert.equal(detached.ok, true);
+  assert.equal(detached.detached, true);
   assert.equal(edgeLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0);
+  assert.equal(portEl.getAttribute('data-has-links'), 'false');
+  assert.equal(portEl.getAttribute('data-linked-count'), '0');
 
-  linkBtn.dispatch('click');
-  assert.ok(metricsEl.querySelector('[data-testid="spatial-node-link-popover"]'));
-  doc.dispatch('pointerdown', { target: worldLayer });
-  assert.equal(metricsEl.querySelector('[data-testid="spatial-node-link-popover"]'), null, 'Outside click closes picker cleanly');
-  assert.deepEqual(activeDocListeners, { keydown: 0, pointerdown: 0, mousedown: 0 });
+  // 4. Escape mid-drag cancels rubber-band cleanly with zero listener leaks
+  portEl.dispatch('pointerdown', { button: 0, clientX: 500, clientY: 200 });
+  doc.dispatch('pointermove', { clientX: 1350, clientY: 280 });
+  assert.equal(browserCardEl.classList.contains('egd-card-link-drop-target'), true);
+  doc.dispatch('keydown', { key: 'Escape' });
+  assert.equal(edgeLayer.querySelector('.egd-brief-spatial-rubber-edge'), null);
+  assert.equal(browserCardEl.classList.contains('egd-card-link-drop-target'), false);
+  assert.equal(edgeLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0);
+  assert.deepEqual(activeDocListeners, { keydown: 0, pointermove: 0, pointerup: 0, pointercancel: 0, mousemove: 0, mouseup: 0 });
 
-  // 5. Dispose while picker is open -> zero DOM orphans & zero listener leaks!
-  linkBtn.dispatch('click');
-  assert.ok(metricsEl.querySelector('[data-testid="spatial-node-link-popover"]'));
+  // 5. Dispose mid-rubber-band drag -> zero DOM orphans & zero listener leaks!
+  portEl.dispatch('pointerdown', { button: 0, clientX: 500, clientY: 200 });
+  doc.dispatch('pointermove', { clientX: 1350, clientY: 280 });
   ctrl.dispose();
-  assert.equal(worldLayer.children.length, 0);
+  assert.equal(browserCardEl.classList.contains('egd-card-link-drop-target'), false);
   assert.equal(edgeLayer.children.length, 0);
-  assert.deepEqual(activeDocListeners, { keydown: 0, pointerdown: 0, mousedown: 0 }, 'dispose() cleans up all picker document listeners');
+  assert.deepEqual(activeDocListeners, { keydown: 0, pointermove: 0, pointerup: 0, pointercancel: 0, mousemove: 0, mouseup: 0 }, 'dispose() cleans up all rubber-band document listeners');
 });

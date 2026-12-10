@@ -146,9 +146,17 @@ function createStrictSpatialDom() {
     }
 
     dispatch(type, event = {}) {
-      const ev = { target: this, preventDefault() {}, stopPropagation() {}, ...event, type };
+      let stopped = false;
+      const ev = {
+        target: this,
+        preventDefault() {},
+        stopPropagation() { stopped = true; },
+        get propagationStopped() { return stopped; },
+        ...event,
+        type,
+      };
       for (const fn of [...(this.listeners.get(type) || [])]) fn(ev);
-      if (ev.bubbles && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
+      if (ev.bubbles && !ev.propagationStopped && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
         this.parentNode.dispatchEvent(ev);
       }
       return ev;
@@ -157,7 +165,7 @@ function createStrictSpatialDom() {
     dispatchEvent(event) {
       if (!event?.type) return false;
       for (const fn of [...(this.listeners.get(event.type) || [])]) fn(event);
-      if (event.bubbles && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
+      if (event.bubbles && !event.propagationStopped && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
         this.parentNode.dispatchEvent(event);
       }
       return true;
@@ -564,9 +572,10 @@ test('createSpatialBriefController: expand -> SVG arrows -> live pointer drag ->
   const edgePaths = svgEl.querySelectorAll('.egd-brief-spatial-edge-path');
   assert.equal(edgePaths.length, expanded.plan.edges.length);
 
-  // Verify [카드로 접기] button invokes onCollapseToShell(brief.id)
+  // Verify minimal icon collapse button (⤡) invokes onCollapseToShell(brief.id)
   const collapseBtn = frameEl.querySelector('[data-testid="spatial-brief-collapse"]');
-  assert.equal(collapseBtn.textContent, '카드로 접기');
+  assert.equal(collapseBtn.textContent, '⤡');
+  assert.equal(collapseBtn.getAttribute('aria-label'), '브리프를 카드로 접기');
   collapseBtn.dispatch('click');
   assert.deepEqual(collapsedBriefs, ['brief-spatial-arch']);
 
@@ -1123,7 +1132,8 @@ test('Round 6 #1: [정렬] reset-layout button is hidden initially, appears on d
   assert.ok(frameHead, 'frame header carries .egd-brief-spatial-frame-head');
   const resetBtn = frameHead.querySelector('.egd-brief-spatial-reset-btn');
   assert.ok(resetBtn, 'whisper-quiet .egd-brief-spatial-reset-btn is mounted in frame header');
-  assert.equal(resetBtn.textContent, '정렬');
+  assert.equal(resetBtn.textContent, '↺');
+  assert.equal(resetBtn.getAttribute('aria-label'), '카드 배치를 기본 격자로 정렬');
   assert.equal(resetBtn.getAttribute('data-spatial-action'), 'reset-layout');
   assert.equal(resetBtn.hidden, true, '[정렬] button starts hidden when neatly aligned');
   assert.equal(resetBtn.getAttribute('hidden'), '');
@@ -1814,8 +1824,9 @@ test('Spatial Brief v2 #2: built-in Prezi Tour Player ([발표] button, visual r
 
   const frameEl = expanded.frameEl;
   const tourBtn = frameEl.querySelector('[data-spatial-action="start-tour"]');
-  assert.ok(tourBtn, '[발표] button mounted in frame header');
-  assert.equal(tourBtn.textContent, '발표');
+  assert.ok(tourBtn, 'Prezi tour icon button mounted in frame header');
+  assert.equal(tourBtn.textContent, '▶');
+  assert.equal(tourBtn.getAttribute('aria-label'), '프레지 발표 투어 시작');
   assert.equal(tourBtn.getAttribute('aria-pressed'), 'false');
   assert.equal(ctrl.getTourState('brief-v2-tour').active, false);
 
@@ -2205,4 +2216,218 @@ test('Spatial Brief v2 #5: viewport-fixed tourHudHost mounts tour HUD outside wo
   assert.equal(hud2.getAttribute('data-brief-id'), 'brief-hud-surface');
   ctrl2.dispose();
   assert.equal(surfaceEl.children.length, 0);
+});
+
+test('Physical-World #1: real mouse mousedown+mousemove+mouseup drags Spatial Brief header & nodes without leaking mousedown to canvas pan, and deduplicates browser pointerdown->mousedown pair', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  let viewportMouseDowns = 0;
+  let viewportPointerDowns = 0;
+  worldLayer.addEventListener('mousedown', () => { viewportMouseDowns += 1; });
+  worldLayer.addEventListener('pointerdown', () => { viewportPointerDowns += 1; });
+
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+  const expanded = ctrl.expand(sampleSpatialBrief({ id: 'brief-mouse-drag' }), { originX: 120, originY: 120 });
+  const frameEl = expanded.frameEl;
+  const headerEl = frameEl.querySelector('.egd-brief-spatial-frame-header');
+  const heroEl = expanded.nodeEls.find(el => el.dataset.blockId === 'b-hero');
+
+  const initFrameX = Number(frameEl.dataset.x);
+  const initFrameY = Number(frameEl.dataset.y);
+  const initHeroX = Number(heroEl.dataset.x);
+  const initHeroY = Number(heroEl.dataset.y);
+
+  // 1. Pure mouse drag (mousedown -> mousemove -> mouseup) on frame header
+  const mdEv = headerEl.dispatch('mousedown', { button: 0, clientX: 200, clientY: 160, bubbles: true });
+  assert.equal(mdEv.propagationStopped, true, 'header mousedown must stopPropagation so viewport pan never hijacks');
+  assert.equal(viewportMouseDowns, 0, 'mousedown must not bubble to worldLayer/viewport');
+  doc.dispatch('mousemove', { clientX: 310, clientY: 225 });
+  doc.dispatch('mouseup', { clientX: 310, clientY: 225 });
+
+  assert.equal(Number(frameEl.dataset.x), initFrameX + 110, 'frame X moves on pure mouse drag');
+  assert.equal(Number(frameEl.dataset.y), initFrameY + 65, 'frame Y moves on pure mouse drag');
+  assert.equal(Number(heroEl.dataset.x), initHeroX + 110, 'nodes translate with frame on pure mouse drag');
+  assert.equal(Number(heroEl.dataset.y), initHeroY + 65);
+
+  // 2. Real browser sequence: pointerdown followed 1ms later by mousedown, then pointermove + mousemove -> moves ONCE (no double-move!)
+  const afterMouseFrameX = Number(frameEl.dataset.x);
+  const afterMouseFrameY = Number(frameEl.dataset.y);
+  const pdEv = headerEl.dispatch('pointerdown', { button: 0, pointerId: 7, clientX: 300, clientY: 200, bubbles: true });
+  const followMdEv = headerEl.dispatch('mousedown', { button: 0, clientX: 300, clientY: 200, bubbles: true });
+  assert.equal(pdEv.propagationStopped, true);
+  assert.equal(followMdEv.propagationStopped, true);
+  assert.equal(viewportPointerDowns, 0);
+  assert.equal(viewportMouseDowns, 0);
+
+  doc.dispatch('pointermove', { clientX: 350, clientY: 240 });
+  doc.dispatch('mousemove', { clientX: 350, clientY: 240 });
+  doc.dispatch('pointerup', { clientX: 350, clientY: 240 });
+  doc.dispatch('mouseup', { clientX: 350, clientY: 240 });
+
+  assert.equal(Number(frameEl.dataset.x), afterMouseFrameX + 50, 'pointerdown+mousedown pair moves exactly once');
+  assert.equal(Number(frameEl.dataset.y), afterMouseFrameY + 40);
+
+  // 3. Pure mouse drag (mousedown -> mousemove -> mouseup) on a spatial node
+  const nodeStartX = Number(heroEl.dataset.x);
+  const nodeStartY = Number(heroEl.dataset.y);
+  const nodeMd = heroEl.dispatch('mousedown', { button: 0, clientX: 100, clientY: 100, bubbles: true });
+  assert.equal(nodeMd.propagationStopped, true, 'node mousedown must stopPropagation');
+  assert.equal(viewportMouseDowns, 0);
+  doc.dispatch('mousemove', { clientX: 185, clientY: 145 });
+  doc.dispatch('mouseup', { clientX: 185, clientY: 145 });
+  assert.equal(Number(heroEl.dataset.x), nodeStartX + 85);
+  assert.equal(Number(heroEl.dataset.y), nodeStartY + 45);
+
+  ctrl.dispose();
+});
+
+test('Physical-World #2: tactile .egd-brief-spatial-port rubber-band drag draws dashed SVG curve, highlights .egd-card-link-drop-target, snaps permanent card-ref arrow on drop, and cancels cleanly on empty canvas', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const targetCardEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  targetCardEl.className = 'egd-canvas-card egd-browser-card';
+  targetCardEl.setAttribute('id', 'card-target-live');
+  worldLayer.appendChild(targetCardEl);
+  doc.getElementById = (id) => (id === 'card-target-live' ? targetCardEl : null);
+
+  const openCards = [
+    {
+      id: 'card-target-live',
+      type: 'browser',
+      kind: 'browser',
+      title: 'Live Production Card',
+      geometry: { x: 1400, y: 200, width: 420, height: 280 },
+    },
+  ];
+
+  let leakedDown = 0;
+  worldLayer.addEventListener('pointerdown', () => { leakedDown += 1; });
+  worldLayer.addEventListener('mousedown', () => { leakedDown += 1; });
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    listOpenCanvasCards: () => openCards,
+  });
+
+  const expanded = ctrl.expand(sampleSpatialBrief({ id: 'brief-rubber-port' }), { originX: 100, originY: 100 });
+  const heroEl = expanded.nodeEls.find(el => el.dataset.blockId === 'b-hero');
+  const portEl = heroEl.querySelector('.egd-brief-spatial-port');
+  assert.ok(portEl, 'every spatial node mounts .egd-brief-spatial-port');
+  assert.equal(portEl.textContent, '○');
+  assert.equal(portEl.getAttribute('data-spatial-action'), 'drag-connect');
+  assert.equal(portEl.getAttribute('data-no-spatial-drag'), 'true');
+  assert.equal(heroEl.querySelector('.egd-brief-spatial-note-btn'), null, 'zero [메모] ERP text button inside content card');
+  assert.equal(heroEl.querySelector('.egd-brief-spatial-link-btn'), null, 'zero [연결] ERP text button inside content card');
+
+  // 1. Drag from port into empty canvas -> shows rubber-band curve -> release cancels cleanly (0 arrows)
+  const p1 = portEl.dispatch('pointerdown', { button: 0, clientX: 520, clientY: 220, bubbles: true });
+  const m1 = portEl.dispatch('mousedown', { button: 0, clientX: 520, clientY: 220, bubbles: true });
+  assert.equal(p1.propagationStopped, true);
+  assert.equal(m1.propagationStopped, true);
+  assert.equal(leakedDown, 0);
+
+  doc.dispatch('pointermove', { clientX: 900, clientY: 260 });
+  const rubberEmpty = expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge');
+  assert.ok(rubberEmpty, 'live dashed SVG rubber-band curve renders during drag');
+  assert.equal(rubberEmpty.getAttribute('stroke-dasharray'), '6 5');
+  assert.ok(rubberEmpty.getAttribute('d').startsWith('M '));
+  assert.equal(targetCardEl.classList.contains('egd-card-link-drop-target'), false);
+
+  doc.dispatch('pointerup', { clientX: 900, clientY: 260 });
+  assert.equal(expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge'), null, 'rubber-band removed on empty canvas cancel');
+  assert.equal(expanded.svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0, 'releasing on empty canvas attaches zero arrows');
+
+  // 2. Drag from port onto open Canvas card -> highlights .egd-card-link-drop-target -> release snaps permanent dashed arrow!
+  portEl.dispatch('mousedown', { button: 0, clientX: 520, clientY: 220, bubbles: true });
+  doc.dispatch('mousemove', { clientX: 1550, clientY: 310 });
+  const rubberHover = expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge');
+  assert.ok(rubberHover, 'rubber-band curve works on pure mouse drag too');
+  assert.equal(targetCardEl.classList.contains('egd-card-link-drop-target'), true, 'hovered open Canvas card gets .egd-card-link-drop-target highlight');
+
+  doc.dispatch('mouseup', { clientX: 1550, clientY: 310 });
+  assert.equal(expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge'), null, 'rubber-band removed after snap');
+  assert.equal(targetCardEl.classList.contains('egd-card-link-drop-target'), false, 'drop highlight cleared after snap');
+
+  const snappedEdges = expanded.svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref');
+  assert.equal(snappedEdges.length, 1, 'permanent live dashed SVG arrow snapped to open Canvas card');
+  assert.equal(snappedEdges[0].getAttribute('data-target-card-id'), 'card-target-live');
+  assert.equal(portEl.getAttribute('data-has-links'), 'true');
+  assert.equal(portEl.getAttribute('data-linked-count'), '1');
+
+  ctrl.dispose();
+});
+
+test('Physical-World #3: Drop-to-Discuss drags Spatial Brief frame OR node onto #egd-side-dock / .egd-chat-card, glows .egd-chat-drop-active, snaps gently back, and invokes onContinueInChat', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const chatCalls = [];
+
+  // Mount fake #egd-side-dock on the right edge (clientX 1080..1440, clientY 0..900)
+  const sideDockEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'aside');
+  sideDockEl.setAttribute('id', 'egd-side-dock');
+  sideDockEl.getBoundingClientRect = () => ({ left: 1080, top: 0, right: 1440, bottom: 900, width: 360, height: 900 });
+  worldLayer.appendChild(sideDockEl);
+  // Mount fake standalone Canvas .egd-chat-card at (100..420, 620..860)
+  const chatCardEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  chatCardEl.className = 'egd-canvas-card egd-chat-card';
+  chatCardEl.getBoundingClientRect = () => ({ left: 100, top: 620, right: 420, bottom: 860, width: 320, height: 240 });
+  worldLayer.appendChild(chatCardEl);
+
+  doc.getElementById = (id) => (id === 'egd-side-dock' ? sideDockEl : null);
+  doc.querySelector = (sel) => (sel === '#egd-side-dock' ? sideDockEl : null);
+  doc.querySelectorAll = (sel) => (sel === '.egd-chat-card' ? [chatCardEl] : []);
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onContinueInChat: (brief, prompt) => {
+      chatCalls.push({ briefId: brief.id, prompt });
+      return true;
+    },
+  });
+
+  const brief = sampleSpatialBrief({
+    id: 'brief-drop-chat',
+    blocks: [
+      ...sampleSpatialBrief().blocks.slice(0, 2),
+      { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: '배포 직전 롤백 리허설 확인' },
+    ],
+  });
+  const expanded = ctrl.expand(brief, { originX: 120, originY: 120 });
+  const frameEl = expanded.frameEl;
+  const headerEl = frameEl.querySelector('.egd-brief-spatial-frame-header');
+  const heroEl = expanded.nodeEls.find(el => el.dataset.blockId === 'b-hero');
+
+  // Verify ZERO [이어서 대화] ERP text button in header
+  assert.equal(frameEl.querySelector('[data-spatial-action="continue-in-chat"]'), null, 'zero [이어서 대화] button in frame header');
+
+  // 1. Drag Spatial Brief frame header over #egd-side-dock -> glows .egd-chat-drop-active -> release snaps frame back & triggers onContinueInChat
+  const origFrameX = Number(frameEl.dataset.x);
+  const origFrameY = Number(frameEl.dataset.y);
+  headerEl.dispatch('mousedown', { button: 0, clientX: 250, clientY: 140 });
+  doc.dispatch('mousemove', { clientX: 1180, clientY: 320 });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), true, '#egd-side-dock glows .egd-chat-drop-active during drag hover');
+
+  doc.dispatch('mouseup', { clientX: 1180, clientY: 320 });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, '.egd-chat-drop-active clears after drop');
+  assert.equal(Number(frameEl.dataset.x), origFrameX, 'frame snaps back gently to pre-drag X without stranding off-canvas');
+  assert.equal(Number(frameEl.dataset.y), origFrameY, 'frame snaps back gently to pre-drag Y without stranding off-canvas');
+  assert.equal(chatCalls.length, 1);
+  assert.equal(chatCalls[0].briefId, 'brief-drop-chat');
+  assert.ok(chatCalls[0].prompt.includes('배포 직전 롤백 리허설 확인'), 'Chat prompt includes attached Post-it memo card');
+
+  // 2. Drag a spatial node onto standalone Canvas .egd-chat-card -> glows .egd-chat-drop-active -> release snaps node back & triggers onContinueInChat
+  const origHeroX = Number(heroEl.dataset.x);
+  const origHeroY = Number(heroEl.dataset.y);
+  heroEl.dispatch('pointerdown', { button: 0, clientX: 200, clientY: 220 });
+  doc.dispatch('pointermove', { clientX: 260, clientY: 700 });
+  assert.equal(chatCardEl.classList.contains('egd-chat-drop-active'), true, 'open .egd-chat-card glows .egd-chat-drop-active during node drag hover');
+
+  doc.dispatch('pointerup', { clientX: 260, clientY: 700 });
+  assert.equal(chatCardEl.classList.contains('egd-chat-drop-active'), false);
+  assert.equal(Number(heroEl.dataset.x), origHeroX, 'node snaps gently back after Drop-to-Discuss');
+  assert.equal(Number(heroEl.dataset.y), origHeroY);
+  assert.equal(chatCalls.length, 2);
+
+  ctrl.dispose();
 });

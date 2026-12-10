@@ -233,6 +233,11 @@ function createStrictSurfaceDom() {
       const idx = list.indexOf(fn);
       if (idx >= 0) list.splice(idx, 1);
     },
+    dispatch(type, extra = {}) {
+      const ev = { type, preventDefault() {}, stopPropagation() {}, ...extra };
+      for (const fn of [...(this.listeners.get(type) || [])]) fn(ev);
+      return ev;
+    },
   };
   return { doc, root };
 }
@@ -1541,12 +1546,14 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   assert.equal(presented.ok, true);
   assert.equal(presented.spatialExpanded, true);
 
-  // Click [메모] button on spatial node -> type note -> Ctrl+Enter -> persists to host + renders in Shell & Canvas
-  const noteBtn = spatialLayer.querySelector('.egd-brief-spatial-note-btn');
-  assert.ok(noteBtn, 'spatial node renders [메모] button');
-  noteBtn.dispatch('click');
+  // Atomic spatial content cards have ZERO ERP [메모]/[연결] buttons; openNoteEditor API -> Ctrl+Enter -> persists to host + renders in Shell & Canvas
+  const heroNodeInitial = spatialLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'hero-1');
+  assert.equal(heroNodeInitial.querySelector('.egd-brief-spatial-note-btn'), null, 'atomic spatial node omits ERP [메모] text button');
+  assert.equal(heroNodeInitial.querySelector('.egd-brief-spatial-link-btn'), null, 'atomic spatial node omits ERP [연결] text button');
+  assert.ok(heroNodeInitial.querySelector('.egd-brief-spatial-port'), 'atomic spatial node mounts tactile .egd-brief-spatial-port');
+  ctrl.openNoteEditor(heroNodeInitial.dataset.nodeId, 'brief-collab-surface-1');
   const textarea = spatialLayer.querySelector('.egd-brief-spatial-note-input');
-  assert.ok(textarea, 'clicking [메모] opens inline note editor textarea');
+  assert.ok(textarea, 'openNoteEditor opens inline note editor textarea');
   textarea.value = '운영 점검 완료 메모';
   textarea.dispatchEvent({
     type: 'keydown',
@@ -1811,7 +1818,7 @@ test('15. Clicking [발표] Prezi Tour on a live Spatial Brief smoothly glides O
   ctrl.dispose();
 });
 
-test('16. Human<->Agent Co-Creation Surface Wiring: [이어서 대화] feeds host.askAboutBrief with full brief+notes context and [연결] picker binds live collectOpenCardsForSpatialBrief', () => {
+test('16. Physical-World Co-Creation Surface Wiring: viewport mousedown skips Spatial Brief, Drop-to-Discuss feeds host.askAboutBrief, and tactile port rubber-band binds collectOpenCardsForSpatialBrief', () => {
   assert.ok(
     surfaceJs.includes('listOpenCanvasCards: () => collectOpenCardsForSpatialBrief()'),
     'eg-desk-surface.uc.js wires listOpenCanvasCards into createSpatialBriefController',
@@ -1820,23 +1827,23 @@ test('16. Human<->Agent Co-Creation Surface Wiring: [이어서 대화] feeds hos
     surfaceJs.includes('onContinueInChat: (brief, prompt) =>'),
     'eg-desk-surface.uc.js wires onContinueInChat into createSpatialBriefController',
   );
+  assert.ok(
+    surfaceJs.includes('clientToWorld: (clientX, clientY) =>'),
+    'eg-desk-surface.uc.js wires clientToWorld into createSpatialBriefController',
+  );
+  assert.ok(
+    surfaceJs.includes('findChatDropTarget: ({ clientX, clientY }) =>'),
+    'eg-desk-surface.uc.js wires findChatDropTarget into createSpatialBriefController',
+  );
+  const vpMouseDownIdx = surfaceJs.indexOf("viewport.addEventListener('mousedown', (ev) => {");
+  assert.ok(vpMouseDownIdx > 0, 'viewport mousedown listener exists');
+  const vpMouseDownSlice = surfaceJs.slice(vpMouseDownIdx, vpMouseDownIdx + 700);
+  assert.ok(
+    vpMouseDownSlice.includes('.egd-brief-spatial-frame') && vpMouseDownSlice.includes('.egd-brief-spatial-frame-header'),
+    'viewport mousedown explicitly skips targets inside .egd-brief-spatial-frame and .egd-brief-spatial-frame-header',
+  );
 
-  // Verify EGD-DESIGN-V9-EVEMESSYCRAFT styles the new co-creation controls cleanly
-  const eveStart = surfaceCss.indexOf('/* EGD-DESIGN-V9-EVEMESSYCRAFT-BEGIN */');
-  const eveEnd = surfaceCss.indexOf('/* EGD-DESIGN-V9-EVEMESSYCRAFT-END */');
-  assert.ok(eveStart > 0 && eveEnd > eveStart);
-  const eveBlock = surfaceCss.slice(eveStart, eveEnd);
-  for (const sel of [
-    '.egd-brief-spatial-chat-btn',
-    '.egd-brief-spatial-link-btn',
-    '.egd-brief-spatial-node[data-link-picker-open="true"]',
-    '.egd-brief-spatial-link-popover',
-    '.egd-brief-spatial-link-option',
-  ]) {
-    assert.ok(eveBlock.includes(sel), `EVEMESSYCRAFT styles ${sel}`);
-  }
-
-  // Evaluate the real production ensureSpatialBriefController with live host.askAboutBrief + open cards
+  // Evaluate the real production ensureSpatialBriefController with live host.askAboutBrief + open cards + #egd-side-dock
   const { doc, root } = createStrictSurfaceDom();
   const surfaceEl = doc.createElement('div');
   surfaceEl.id = 'egd-surface';
@@ -1844,6 +1851,16 @@ test('16. Human<->Agent Co-Creation Surface Wiring: [이어서 대화] feeds hos
   const spatialLayer = doc.createElement('div');
   spatialLayer.id = 'egd-spatial-brief-layer';
   surfaceEl.appendChild(spatialLayer);
+
+  const sideDockEl = doc.createElement('aside');
+  sideDockEl.id = 'egd-side-dock';
+  sideDockEl.getBoundingClientRect = () => ({ left: 1080, top: 0, right: 1440, bottom: 900, width: 360, height: 900 });
+  surfaceEl.appendChild(sideDockEl);
+
+  const termCardEl = doc.createElement('div');
+  termCardEl.id = 'card-term-1';
+  termCardEl.className = 'egd-canvas-card egd-terminal-card';
+  surfaceEl.appendChild(termCardEl);
 
   const askedInChat = [];
   let dockSyncs = 0;
@@ -1930,10 +1947,18 @@ test('16. Human<->Agent Co-Creation Surface Wiring: [이어서 대화] feeds hos
   host.present(brief, { hostMode: 'canvas' });
   ctrl.expand(brief, { originX: 100, originY: 100 });
 
-  // 1. Click [이어서 대화] -> fires visualBriefHost.askAboutBrief(brief, prompt) with user notes + checklist
-  const continueBtn = spatialLayer.querySelector('[data-spatial-action="continue-in-chat"]');
-  assert.ok(continueBtn);
-  continueBtn.dispatch('click');
+  // 1. ZERO ERP [이어서 대화] text button in header; drag Spatial Brief header onto #egd-side-dock -> Drop-to-Discuss!
+  assert.equal(spatialLayer.querySelector('[data-spatial-action="continue-in-chat"]'), null);
+  const frameEl = spatialLayer.querySelector('.egd-brief-spatial-frame');
+  const headerEl = frameEl.querySelector('.egd-brief-spatial-frame-header');
+  const origFrameX = Number(frameEl.dataset.x);
+  headerEl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 200, clientY: 120, target: headerEl, bubbles: true, preventDefault() {}, stopPropagation() {} });
+  doc.dispatch('mousemove', { clientX: 1180, clientY: 260 });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), true, '#egd-side-dock glows .egd-chat-drop-active during drag');
+  doc.dispatch('mouseup', { clientX: 1180, clientY: 260 });
+
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false);
+  assert.equal(Number(frameEl.dataset.x), origFrameX, 'frame snaps back gently after Drop-to-Discuss');
   assert.equal(askedInChat.length, 1);
   assert.equal(askedInChat[0].briefId, 'brief-cocreate-surface-1');
   assert.ok(askedInChat[0].prompt.includes('코크리에이션 브리프'));
@@ -1943,20 +1968,24 @@ test('16. Human<->Agent Co-Creation Surface Wiring: [이어서 대화] feeds hos
   assert.equal(askedInChat[0].prompt.includes('\u2014'), false);
   assert.ok(dockSyncs >= 1);
 
-  // 2. Click [연결] on hero node -> lists liveOpenCards -> attach -> toggle unlink -> Escape teardown
+  // 2. Drag tactile .egd-brief-spatial-port on hero node onto live card-term-1 -> rubber-band -> highlight -> snap dashed arrow!
   const heroNode = spatialLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'b-hero');
-  const linkBtn = heroNode.querySelector('[data-spatial-action="link-card"]');
-  assert.ok(linkBtn);
-  linkBtn.dispatch('click');
-  const opts = heroNode.querySelectorAll('[data-testid="spatial-node-link-option"]');
-  assert.equal(opts.length, 2);
-  opts[0].dispatch('click');
+  assert.equal(heroNode.querySelector('[data-spatial-action="link-card"]'), null);
+  const portEl = heroNode.querySelector('.egd-brief-spatial-port');
+  assert.ok(portEl);
+  portEl.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 500, clientY: 200, target: portEl, bubbles: true, preventDefault() {}, stopPropagation() {} });
+  doc.dispatch('pointermove', { clientX: 1280, clientY: 200 });
+  assert.ok(spatialLayer.querySelector('.egd-brief-spatial-rubber-edge'), 'live rubber-band SVG curve renders');
+  assert.equal(termCardEl.classList.contains('egd-card-link-drop-target'), true, 'target card highlights .egd-card-link-drop-target');
+  doc.dispatch('pointerup', { clientX: 1280, clientY: 200 });
+
+  assert.equal(termCardEl.classList.contains('egd-card-link-drop-target'), false);
+  assert.equal(spatialLayer.querySelector('.egd-brief-spatial-rubber-edge'), null);
   assert.equal(spatialLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 1);
   assert.equal(spatialLayer.querySelector('.egd-brief-spatial-edge-card-ref').getAttribute('data-target-card-id'), 'card-term-1');
 
-  // Toggle unlink
-  linkBtn.dispatch('click');
-  heroNode.querySelectorAll('[data-testid="spatial-node-link-option"]')[0].dispatch('click');
+  // Detach via programmatic API
+  ctrl.detachExternalCardRef('brief-cocreate-surface-1', heroNode.dataset.nodeId, 'card-term-1');
   assert.equal(spatialLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0);
 
   // Clean dispose

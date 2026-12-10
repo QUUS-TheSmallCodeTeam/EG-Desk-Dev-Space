@@ -858,11 +858,24 @@ test('P2 #4: removeUserNoteCard() purges entry & persisted attachedCardRefs so n
 });
 
 // ============================================================================
-// P2 #5: [연결] picker outside-click listener uses capture phase
+// P2 #5: tactile .egd-brief-spatial-port stops pointerdown/mousedown and cleans up all doc listeners
 // ============================================================================
-test('P2 #5: [연결] link picker registers/removes outside pointer listeners in capture phase so stopPropagation() targets still close it', () => {
+test('P2 #5: tactile .egd-brief-spatial-port stops pointerdown/mousedown propagation and cleans up all rubber-band listeners on pointerup, Escape, and blur', () => {
   const { doc, worldLayer, edgeLayer } = makeCaptureBubbleDom();
-  const brief = makeSampleBrief('brief-capture-picker');
+  const winListeners = [];
+  doc.defaultView = {
+    addEventListener(type, fn) { winListeners.push({ type, fn }); },
+    removeEventListener(type, fn) {
+      const idx = winListeners.findIndex(l => l.type === type && l.fn === fn);
+      if (idx >= 0) winListeners.splice(idx, 1);
+    },
+  };
+
+  let leakedToWorld = 0;
+  worldLayer.addEventListener('pointerdown', () => { leakedToWorld += 1; });
+  worldLayer.addEventListener('mousedown', () => { leakedToWorld += 1; });
+
+  const brief = makeSampleBrief('brief-capture-port');
   const extCard = { id: 'card-ext-2', kind: 'terminal', title: '빌드 터미널', x: 880, y: 140, width: 320, height: 220 };
 
   const ctrl = createSpatialBriefController({
@@ -874,49 +887,41 @@ test('P2 #5: [연결] link picker registers/removes outside pointer listeners in
 
   const expanded = ctrl.expand(brief, { openCanvasCards: [extCard] });
   const nodeEl = expanded.nodeEls[0];
-  const linkBtn = nodeEl.querySelector('[data-spatial-action="link-card"]');
-  assert.ok(linkBtn, 'node [연결] button exists');
+  assert.equal(nodeEl.querySelector('[data-spatial-action="link-card"]'), null, 'ERP [연결] button removed from atomic card');
+  assert.equal(nodeEl.querySelector('[data-spatial-action="edit-note"]'), null, 'ERP [메모] button removed from atomic card');
+  const portEl = nodeEl.querySelector('.egd-brief-spatial-port');
+  assert.ok(portEl, 'tactile .egd-brief-spatial-port exists on node');
 
-  // Open picker
-  doc.dispatchEventOn(linkBtn, 'click');
-  assert.equal(nodeEl.getAttribute('data-link-picker-open'), 'true');
+  // 1. Both pointerdown and follow-up mousedown on port stop propagation (never leak to worldLayer)
+  doc.dispatchEventOn(portEl, 'pointerdown', { button: 0, clientX: 400, clientY: 200 });
+  doc.dispatchEventOn(portEl, 'mousedown', { button: 0, clientX: 400, clientY: 200 });
+  assert.equal(leakedToWorld, 0, 'port pointerdown and mousedown must not bubble to worldLayer');
+  doc.dispatchEventOn(worldLayer, 'pointermove', { clientX: 950, clientY: 210 });
+  assert.ok(expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge'), 'live rubber-band path renders');
 
-  // Verify pointerdown & mousedown listeners were attached in capture phase
-  const capturePointerListeners = doc._docListeners.filter(
-    l => (l.type === 'pointerdown' || l.type === 'mousedown') && l.capture === true,
-  );
-  assert.equal(capturePointerListeners.length, 2, 'pointerdown and mousedown outside listeners must use capture=true');
+  // Escape cancels drag cleanly with zero leaked doc or window listeners
+  doc.dispatchEventOn(worldLayer, 'keydown', { key: 'Escape' });
+  assert.equal(expanded.svgEl.querySelector('.egd-brief-spatial-rubber-edge'), null);
+  assert.equal(doc._docListeners.length, 0, 'zero doc listeners remain after Escape cancel');
+  assert.equal(winListeners.length, 0, 'zero window blur listeners remain after Escape cancel');
 
-  // Clicking inside the popover must NOT dismiss the picker
-  const popoverEl = nodeEl.querySelector('.egd-brief-spatial-link-popover');
-  assert.ok(popoverEl, 'link picker popover mounted');
-  doc.dispatchEventOn(popoverEl, 'pointerdown');
-  assert.equal(nodeEl.getAttribute('data-link-picker-open'), 'true', 'pointerdown inside popover keeps picker open');
+  // 2. Drag and drop onto extCard -> attaches permanent dashed arrow with zero leaked listeners
+  doc.dispatchEventOn(portEl, 'mousedown', { button: 0, clientX: 400, clientY: 200 });
+  doc.dispatchEventOn(worldLayer, 'mousemove', { clientX: 960, clientY: 220 });
+  doc.dispatchEventOn(worldLayer, 'mouseup', { clientX: 960, clientY: 220 });
+  assert.equal(expanded.plan.edges.filter(e => e.kind === 'card-ref' && e.targetCardId === 'card-ext-2').length, 1);
+  assert.equal(doc._docListeners.length, 0, 'zero doc listeners remain after mouseup snap');
+  assert.equal(winListeners.length, 0, 'zero window listeners remain after mouseup snap');
 
-  // Clicking frame header (whose pointerdown handler calls stopPropagation) MUST dismiss picker via capture phase
+  // 3. Header mousedown also stops propagation (never leaks to worldLayer) and cleans up on window.blur
   const headerEl = expanded.frameEl.querySelector('.egd-brief-spatial-frame-header');
-  assert.ok(headerEl, 'frame header exists');
-  doc.dispatchEventOn(headerEl, 'pointerdown');
-  assert.equal(nodeEl.getAttribute('data-link-picker-open'), null, 'pointerdown on stopPropagation frame header closes picker');
-
-  // Zero leaked capture listeners after dismissal
-  const remainingCapture = doc._docListeners.filter(
-    l => (l.type === 'pointerdown' || l.type === 'mousedown') && l.capture === true,
-  );
-  assert.equal(remainingCapture.length, 0, 'capture listeners cleanly removed on close');
-
-  // Re-open and test clicking a node [메모] button (which also calls stopPropagation on pointerdown)
-  doc.dispatchEventOn(linkBtn, 'click');
-  assert.equal(nodeEl.getAttribute('data-link-picker-open'), 'true');
-  const noteBtn = nodeEl.querySelector('[data-spatial-action="edit-note"]');
-  assert.ok(noteBtn, 'node [메모] button exists');
-  doc.dispatchEventOn(noteBtn, 'pointerdown');
-  assert.equal(nodeEl.getAttribute('data-link-picker-open'), null, 'pointerdown on stopPropagation [메모] button closes picker');
-  assert.equal(
-    doc._docListeners.filter(l => l.type === 'pointerdown' || l.type === 'mousedown').length,
-    0,
-    'zero doc pointer listeners remain after close',
-  );
+  doc.dispatchEventOn(headerEl, 'mousedown', { button: 0, clientX: 200, clientY: 120 });
+  assert.equal(leakedToWorld, 0, 'frame header mousedown must not bubble to worldLayer');
+  for (const l of [...winListeners]) {
+    if (l.type === 'blur') l.fn();
+  }
+  assert.equal(doc._docListeners.length, 0, 'zero doc listeners remain after window.blur teardown');
+  assert.equal(winListeners.length, 0, 'zero window listeners remain after window.blur teardown');
 });
 
 // ============================================================================

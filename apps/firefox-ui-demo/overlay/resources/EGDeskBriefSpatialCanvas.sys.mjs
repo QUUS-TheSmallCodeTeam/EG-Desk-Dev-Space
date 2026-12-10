@@ -1652,6 +1652,8 @@ export function createSpatialBriefController({
   onAddUserNote = null,
   onRemoveUserNoteCard = null,
   listOpenCanvasCards = null,
+  clientToWorld = null,
+  findChatDropTarget = null,
   renderBlockNode = null,
 } = {}) {
   const doc = docArg || documentArg;
@@ -1663,7 +1665,7 @@ export function createSpatialBriefController({
   }
   const resolvedEdgeLayer = edgeLayer || worldLayer;
 
-  // Map<briefId, { plan, frameEl, headerEl, resetBtn, tourBtn, nodeEls, noteOpeners, activeEditor, svgEl, labelLayer, edgeEls, projectedPositions, draggedPositions, initialOrigin, frameOffset, attachedCardRefs, tour, activeNodeIds, options, cleanupFns }>
+  // Map<briefId, { plan, frameEl, headerEl, resetBtn, tourBtn, nodeEls, noteOpeners, portEls, activeEditor, rubberBandBounds, svgEl, labelLayer, edgeEls, projectedPositions, draggedPositions, initialOrigin, frameOffset, attachedCardRefs, tour, activeNodeIds, options, cleanupFns }>
   const entries = new Map();
   const mountedTourHuds = new Map();
   const persistedAttachedCardRefsByBrief = new Map();
@@ -1729,6 +1731,13 @@ export function createSpatialBriefController({
         if (r.x + r.width + 40 > maxX) maxX = r.x + r.width + 40;
         if (r.y + r.height + 40 > maxY) maxY = r.y + r.height + 40;
       }
+    }
+    if (entry.rubberBandBounds) {
+      const r = entry.rubberBandBounds;
+      if (r.x - 40 < minX) minX = r.x - 40;
+      if (r.y - 40 < minY) minY = r.y - 40;
+      if (r.x + r.width + 40 > maxX) maxX = r.x + r.width + 40;
+      if (r.y + r.height + 40 > maxY) maxY = r.y + r.height + 40;
     }
     return {
       x: Math.round(minX),
@@ -2097,10 +2106,9 @@ export function createSpatialBriefController({
     return true;
   }
 
-  function syncNodeLinkBtnState(entry, nodeId) {
+  function syncNodePortState(entry, nodeId) {
     if (!entry || !nodeId) return;
-    const linkBtn = entry.linkBtns?.get(nodeId);
-    if (!linkBtn) return;
+    const portEl = entry.portEls?.get(nodeId);
     let linkedCount = 0;
     for (const edge of entry.plan.edges) {
       if (edge.kind === 'card-ref' && edge.fromNodeId === nodeId && edge.targetCardId) {
@@ -2108,27 +2116,21 @@ export function createSpatialBriefController({
       }
     }
     const hasLinks = linkedCount > 0;
-    setDataAttr(linkBtn, 'hasLinks', 'data-has-links', hasLinks ? 'true' : 'false');
-    setDataAttr(linkBtn, 'linkedCount', 'data-linked-count', String(linkedCount));
-    linkBtn.setAttribute(
-      'title',
-      hasLinks
-        ? `열린 캔버스 카드와 화살표로 연결 (${linkedCount}개 연결됨)`
-        : '열린 캔버스 카드와 화살표로 연결'
-    );
-  }
-
-  function closeActiveLinkPicker(entry, { restoreFocus = false } = {}) {
-    if (!entry?.activeLinkPicker) return false;
-    const picker = entry.activeLinkPicker;
-    entry.activeLinkPicker = null;
-    try { picker.cleanup?.(); } catch {}
-    if (restoreFocus && picker.linkBtn && picker.linkBtn.isConnected !== false) {
-      try { picker.linkBtn.focus?.({ preventScroll: true }); } catch {
-        try { picker.linkBtn.focus?.(); } catch {}
-      }
+    if (portEl) {
+      setDataAttr(portEl, 'hasLinks', 'data-has-links', hasLinks ? 'true' : 'false');
+      setDataAttr(portEl, 'linkedCount', 'data-linked-count', String(linkedCount));
+      portEl.setAttribute(
+        'title',
+        hasLinks
+          ? `드래그하여 열린 캔버스 카드와 연결 (${linkedCount}개 연결됨)`
+          : '드래그하여 열린 캔버스 카드와 연결'
+      );
     }
-    return true;
+    const nodeEl = entry.nodeEls?.get(nodeId);
+    if (nodeEl) {
+      setDataAttr(nodeEl, 'hasLinks', 'data-has-links', hasLinks ? 'true' : 'false');
+      setDataAttr(nodeEl, 'linkedCount', 'data-linked-count', String(linkedCount));
+    }
   }
 
   function getLinkableOpenCards(entry) {
@@ -2168,156 +2170,252 @@ export function createSpatialBriefController({
     return out;
   }
 
-  function openLinkPickerForNode(entry, node, nodeEl, linkBtn) {
-    if (!entry || !node || !nodeEl || !linkBtn || nodeEl.isConnected === false) return null;
-    if (entry.activeLinkPicker && entry.activeLinkPicker.nodeId === node.nodeId) {
-      closeActiveLinkPicker(entry, { restoreFocus: false });
+  function resolveClientToWorld(entry, clientX, clientY, scale = 1) {
+    const safeScale = Math.max(0.1, finiteNum(scale, 1));
+    const converter = typeof entry?.options?.clientToWorld === 'function'
+      ? entry.options.clientToWorld
+      : (typeof clientToWorld === 'function' ? clientToWorld : null);
+    if (converter) {
+      try {
+        const pt = converter(clientX, clientY);
+        if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+          return { x: pt.x, y: pt.y };
+        }
+      } catch {}
+    }
+    if (typeof worldLayer?.getBoundingClientRect === 'function') {
+      try {
+        const rect = worldLayer.getBoundingClientRect();
+        if (
+          rect
+          && Number.isFinite(rect.left)
+          && Number.isFinite(rect.top)
+          && (rect.width > 0 || rect.height > 0 || rect.left !== 0 || rect.top !== 0)
+        ) {
+          return {
+            x: (clientX - rect.left) / safeScale,
+            y: (clientY - rect.top) / safeScale,
+          };
+        }
+      } catch {}
+    }
+    return {
+      x: clientX / safeScale,
+      y: clientY / safeScale,
+    };
+  }
+
+  function getElementClientRect(el) {
+    if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+    try {
+      const r = el.getBoundingClientRect();
+      if (!r || !Number.isFinite(r.left) || !Number.isFinite(r.top)) return null;
+      const width = Number.isFinite(r.width) ? r.width : (Number.isFinite(r.right) ? r.right - r.left : 0);
+      const height = Number.isFinite(r.height) ? r.height : (Number.isFinite(r.bottom) ? r.bottom - r.top : 0);
+      if (width <= 0 || height <= 0) return null;
+      const right = Number.isFinite(r.right) ? r.right : r.left + width;
+      const bottom = Number.isFinite(r.bottom) ? r.bottom : r.top + height;
+      return { left: r.left, top: r.top, right, bottom, width, height };
+    } catch {
       return null;
     }
-    closeActiveLinkPicker(entry, { restoreFocus: false });
+  }
 
+  function getElementFallbackRect(el) {
+    if (!el) return null;
+    const x = finiteNum(Number.parseFloat(el.style?.left ?? el.dataset?.x ?? el.getAttribute?.('data-x')), NaN);
+    const y = finiteNum(Number.parseFloat(el.style?.top ?? el.dataset?.y ?? el.getAttribute?.('data-y')), NaN);
+    const width = finiteNum(Number.parseFloat(el.style?.width ?? el.dataset?.width ?? el.getAttribute?.('data-width')), NaN);
+    const height = finiteNum(Number.parseFloat(el.style?.height ?? el.dataset?.height ?? el.getAttribute?.('data-height')), NaN);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) return null;
+    if (width <= 0 || height <= 0) return null;
+    return { x, y, width, height };
+  }
+
+  function pointInClientRect(clientX, clientY, rect) {
+    return Boolean(
+      rect
+      && rect.width > 0
+      && rect.height > 0
+      && clientX >= rect.left
+      && clientX <= rect.right
+      && clientY >= rect.top
+      && clientY <= rect.bottom
+    );
+  }
+
+  function pointInWorldRect(pt, rect) {
+    return Boolean(
+      pt
+      && rect
+      && rect.width > 0
+      && rect.height > 0
+      && pt.x >= rect.x
+      && pt.x <= rect.x + rect.width
+      && pt.y >= rect.y
+      && pt.y <= rect.y + rect.height
+    );
+  }
+
+  const SAFE_SELECTOR_ID_RE = /^[A-Za-z0-9_.:-]+$/;
+
+  function resolveCardDomElement(card) {
+    if (!card) return null;
+    if (card.raw?.el && card.raw.el.isConnected !== false) return card.raw.el;
+    if (card.raw?.element && card.raw.element.isConnected !== false) return card.raw.element;
+    if (!card.id) return null;
+    if (typeof doc.getElementById === 'function') {
+      const byId = doc.getElementById(card.id);
+      if (byId && byId.isConnected !== false) return byId;
+    }
+    if (SAFE_SELECTOR_ID_RE.test(card.id) && typeof doc.querySelector === 'function') {
+      try {
+        const byFrame = doc.querySelector(`[data-frame-id="${card.id}"]`);
+        if (byFrame && byFrame.isConnected !== false) return byFrame;
+        const byCard = doc.querySelector(`[data-card-id="${card.id}"]`);
+        if (byCard && byCard.isConnected !== false) return byCard;
+      } catch {}
+    }
+    return null;
+  }
+
+  function findLinkTargetAtPoint(entry, clientX, clientY, worldPt) {
     const candidates = getLinkableOpenCards(entry);
-    const linkedCardIds = new Set();
-    for (const edge of entry.plan.edges) {
-      if (edge.kind === 'card-ref' && edge.fromNodeId === node.nodeId && edge.targetCardId) {
-        linkedCardIds.add(edge.targetCardId);
+    if (candidates.length === 0) return null;
+    const byId = new Map(candidates.map(c => [c.id, c]));
+
+    // 1. Live DOM hit-test when running in a real browser environment
+    let hitEls = null;
+    if (typeof doc.elementsFromPoint === 'function') {
+      try { hitEls = doc.elementsFromPoint(clientX, clientY); } catch { hitEls = null; }
+    } else if (typeof doc.elementFromPoint === 'function') {
+      try {
+        const single = doc.elementFromPoint(clientX, clientY);
+        hitEls = single ? [single] : null;
+      } catch {
+        hitEls = null;
+      }
+    }
+    if (Array.isArray(hitEls) && hitEls.length > 0) {
+      for (const hit of hitEls) {
+        if (!hit) continue;
+        if (
+          hit.classList?.contains?.('egd-brief-spatial-rubber-edge')
+          || hit.classList?.contains?.('egd-brief-spatial-port')
+          || hit.closest?.('.egd-brief-spatial-node, .egd-brief-spatial-frame')
+        ) {
+          continue;
+        }
+        const hostEl = hit.closest?.('.egd-canvas-card, .egd-entity-frame') || null;
+        if (!hostEl) continue;
+        const hitId = hostEl.id || hostEl.getAttribute?.('data-frame-id') || hostEl.dataset?.frameId || '';
+        if (hitId && byId.has(hitId)) {
+          return { card: byId.get(hitId), domEl: hostEl };
+        }
       }
     }
 
-    const stopProp = ev => ev?.stopPropagation?.();
-    const popoverEl = createHtmlEl(doc, 'div', {
-      className: 'egd-brief-spatial-link-popover',
-      attrs: {
-        role: 'listbox',
-        'aria-label': '연결할 캔버스 카드 선택',
-        'data-no-spatial-drag': 'true',
-      },
-      data: {
-        testid: 'spatial-node-link-popover',
-        noSpatialDrag: 'true',
-        nodeId: node.nodeId,
-        briefId: entry.plan.briefId,
-      },
+    // 2. World-space geometric containment check (preferring concrete cards over enclosing entity frames)
+    const matches = [];
+    for (const card of candidates) {
+      if (pointInWorldRect(worldPt, card.geometry)) {
+        matches.push(card);
+      }
+    }
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => {
+      const aIsFrame = a.kind === 'entity-frame' || a.cardType === 'entity' || a.type === 'entity';
+      const bIsFrame = b.kind === 'entity-frame' || b.cardType === 'entity' || b.type === 'entity';
+      if (aIsFrame !== bIsFrame) return aIsFrame ? 1 : -1;
+      return (a.geometry.width * a.geometry.height) - (b.geometry.width * b.geometry.height);
     });
-    popoverEl.appendChild(createHtmlEl(doc, 'div', {
-      className: 'egd-brief-spatial-link-popover-head',
-      text: '열린 캔버스 카드 연결',
-    }));
+    const best = matches[0];
+    return { card: best, domEl: resolveCardDomElement(best) };
+  }
 
-    if (candidates.length === 0) {
-      popoverEl.appendChild(createHtmlEl(doc, 'div', {
-        className: 'egd-brief-spatial-link-empty',
-        data: { testid: 'spatial-node-link-empty' },
-        text: '연결할 열린 카드가 없습니다',
-      }));
-    } else {
-      for (const card of candidates) {
-        const isLinked = linkedCardIds.has(card.id);
-        const optionBtn = createHtmlEl(doc, 'button', {
-          className: 'egd-brief-spatial-link-option',
-          attrs: {
-            type: 'button',
-            role: 'option',
-            'aria-selected': isLinked ? 'true' : 'false',
-            'data-no-spatial-drag': 'true',
-            title: isLinked ? `${card.title || card.id} 연결 해제` : `${card.title || card.id} 카드와 연결`,
-          },
-          data: {
-            testid: 'spatial-node-link-option',
-            noSpatialDrag: 'true',
-            cardId: card.id,
-            linked: isLinked ? 'true' : 'false',
-          },
-        }, [
-          createHtmlEl(doc, 'span', {
-            className: 'egd-brief-spatial-link-kind',
-            text: formatOpenCardKindLabel(card),
-          }),
-          createHtmlEl(doc, 'span', {
-            className: 'egd-brief-spatial-link-title',
-            text: card.title || card.id,
-          }),
-          createHtmlEl(doc, 'span', {
-            className: 'egd-brief-spatial-link-state',
-            text: isLinked ? '연결됨' : '연결',
-          }),
-        ]);
-        optionBtn.addEventListener('pointerdown', stopProp);
-        optionBtn.addEventListener('mousedown', stopProp);
-        optionBtn.addEventListener('click', ev => {
-          ev?.preventDefault?.();
-          ev?.stopPropagation?.();
-          if (isLinked) {
-            detachExternalCardRef(entry.plan.briefId, node.nodeId, card.id);
-          } else {
-            attachExternalCardRef(entry.plan.briefId, node.nodeId, card);
-          }
-          closeActiveLinkPicker(entry, { restoreFocus: true });
-        });
-        popoverEl.appendChild(optionBtn);
+  function setCardLinkDropHighlight(prevEl, nextEl) {
+    if (prevEl === nextEl) return nextEl;
+    if (prevEl) {
+      prevEl.classList?.remove?.('egd-card-link-drop-target');
+      clearDataAttr(prevEl, 'cardLinkDropTarget', 'data-card-link-drop-target');
+    }
+    if (nextEl) {
+      nextEl.classList?.add?.('egd-card-link-drop-target');
+      setDataAttr(nextEl, 'cardLinkDropTarget', 'data-card-link-drop-target', 'true');
+    }
+    return nextEl;
+  }
+
+  function isElementVisibleForDrop(el) {
+    if (!el || el.isConnected === false || el.hidden === true) return false;
+    if (el.style?.display === 'none' || el.style?.visibility === 'hidden') return false;
+    return true;
+  }
+
+  function resolveChatDropTarget(entry, clientX, clientY, worldPt) {
+    const finder = typeof entry?.options?.findChatDropTarget === 'function'
+      ? entry.options.findChatDropTarget
+      : (typeof findChatDropTarget === 'function' ? findChatDropTarget : null);
+    if (finder) {
+      try {
+        const customHit = finder({ clientX, clientY, worldPt, doc });
+        if (customHit) return customHit;
+      } catch {}
+    }
+
+    const dockPanel = (typeof doc.getElementById === 'function' ? doc.getElementById('egd-side-dock') : null)
+      || (typeof doc.querySelector === 'function' ? doc.querySelector('#egd-side-dock') : null);
+    const dockCollapsed = Boolean(
+      dockPanel && (
+        dockPanel.dataset?.collapsed === 'true'
+        || dockPanel.getAttribute?.('data-collapsed') === 'true'
+        || dockPanel.classList?.contains?.('egd-side-dock-collapsed')
+        || doc.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
+      )
+    );
+    if (dockPanel && isElementVisibleForDrop(dockPanel) && !dockCollapsed && dockPanel.dataset?.chatAvailable !== 'false') {
+      const dockRect = getElementClientRect(dockPanel);
+      if (
+        (dockRect && pointInClientRect(clientX, clientY, dockRect))
+        || (!dockRect && pointInWorldRect({ x: clientX, y: clientY }, getElementFallbackRect(dockPanel)))
+      ) {
+        return dockPanel;
       }
     }
 
-    let cleaned = false;
-    const onPickerKeydown = ev => {
-      if (!ev || ev.isComposing || ev.keyCode === 229) return;
-      if (ev.key === 'Escape') {
-        ev.preventDefault?.();
-        ev.stopPropagation?.();
-        closeActiveLinkPicker(entry, { restoreFocus: true });
+    const chatCards = typeof doc.querySelectorAll === 'function'
+      ? Array.from(doc.querySelectorAll('.egd-chat-card'))
+      : [];
+    for (let i = chatCards.length - 1; i >= 0; i -= 1) {
+      const card = chatCards[i];
+      if (!isElementVisibleForDrop(card)) continue;
+      if (dockPanel && isDescendantOrSelf(dockPanel, card) && (!isElementVisibleForDrop(dockPanel) || dockCollapsed)) {
+        continue;
       }
-    };
-    const onOutsidePointer = ev => {
-      const target = ev?.target || null;
-      if (isDescendantOrSelf(popoverEl, target) || isDescendantOrSelf(linkBtn, target)) {
-        return;
+      const cardRect = getElementClientRect(card);
+      if (cardRect) {
+        if (pointInClientRect(clientX, clientY, cardRect)) return card;
+      } else {
+        const fallbackRect = getElementFallbackRect(card);
+        if (pointInWorldRect(worldPt, fallbackRect) || pointInWorldRect({ x: clientX, y: clientY }, fallbackRect)) {
+          return card;
+        }
       }
-      closeActiveLinkPicker(entry, { restoreFocus: false });
-    };
-
-    const cleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      if (typeof doc.removeEventListener === 'function') {
-        doc.removeEventListener('keydown', onPickerKeydown);
-        doc.removeEventListener('pointerdown', onOutsidePointer, true);
-        doc.removeEventListener('mousedown', onOutsidePointer, true);
-      }
-      popoverEl.removeEventListener?.('pointerdown', stopProp);
-      popoverEl.removeEventListener?.('mousedown', stopProp);
-      popoverEl.removeEventListener?.('click', stopProp);
-      popoverEl.removeEventListener?.('dblclick', stopProp);
-      entry.cleanupFns.delete(cleanup);
-      clearDataAttr(nodeEl, 'linkPickerOpen', 'data-link-picker-open');
-      linkBtn.setAttribute('aria-expanded', 'false');
-      removeDomNode(popoverEl);
-      if (entry.activeLinkPicker?.cleanup === cleanup) {
-        entry.activeLinkPicker = null;
-      }
-    };
-
-    popoverEl.addEventListener('pointerdown', stopProp);
-    popoverEl.addEventListener('mousedown', stopProp);
-    popoverEl.addEventListener('click', stopProp);
-    popoverEl.addEventListener('dblclick', stopProp);
-    if (typeof doc.addEventListener === 'function') {
-      doc.addEventListener('keydown', onPickerKeydown);
-      doc.addEventListener('pointerdown', onOutsidePointer, true);
-      doc.addEventListener('mousedown', onOutsidePointer, true);
     }
+    return null;
+  }
 
-    entry.activeLinkPicker = {
-      nodeId: node.nodeId,
-      popoverEl,
-      linkBtn,
-      nodeEl,
-      cleanup,
-    };
-    entry.cleanupFns.add(cleanup);
-    setDataAttr(nodeEl, 'linkPickerOpen', 'data-link-picker-open', 'true');
-    linkBtn.setAttribute('aria-expanded', 'true');
-    nodeEl.appendChild(popoverEl);
-    return popoverEl;
+  function setChatDropHighlight(prevEl, nextEl) {
+    if (prevEl === nextEl) return nextEl;
+    if (prevEl) {
+      prevEl.classList?.remove?.('egd-chat-drop-active');
+      clearDataAttr(prevEl, 'chatDropActive', 'data-chat-drop-active');
+    }
+    if (nextEl) {
+      nextEl.classList?.add?.('egd-chat-drop-active');
+      setDataAttr(nextEl, 'chatDropActive', 'data-chat-drop-active', 'true');
+    }
+    return nextEl;
   }
 
   function buildFrameEl(entry) {
@@ -2325,58 +2423,8 @@ export function createSpatialBriefController({
     const stepCount = Array.isArray(brief.steps) ? brief.steps.length : 0;
     const countText = stepCount > 0 ? `${stepCount}단계 · ${nodes.length}개 카드` : `${nodes.length}개 카드`;
 
-    const addNoteBtn = createHtmlEl(doc, 'button', {
-      className: 'egd-brief-spatial-add-note-btn',
-      attrs: {
-        type: 'button',
-        'data-spatial-action': 'add-note',
-        'data-no-spatial-drag': 'true',
-        title: '새 사용자 메모 카드 추가',
-        'aria-label': '새 사용자 메모 카드 추가',
-      },
-      data: {
-        testid: 'spatial-brief-add-note',
-        spatialAction: 'add-note',
-        noSpatialDrag: 'true',
-        briefId: frame.briefId,
-      },
-      text: '+ 메모',
-    });
-    addNoteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    addNoteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-    addNoteBtn.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-      addUserNoteCard(frame.briefId);
-    });
-
-    const continueChatBtn = createHtmlEl(doc, 'button', {
-      className: 'egd-brief-spatial-chat-btn',
-      attrs: {
-        type: 'button',
-        'data-spatial-action': 'continue-in-chat',
-        'data-no-spatial-drag': 'true',
-        title: '대화에서 이어가기',
-        'aria-label': '대화에서 이어가기',
-      },
-      data: {
-        testid: 'spatial-brief-continue-chat',
-        spatialAction: 'continue-in-chat',
-        noSpatialDrag: 'true',
-        briefId: frame.briefId,
-      },
-      text: '이어서 대화',
-    });
-    continueChatBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    continueChatBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-    continueChatBtn.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-      continueInChat(frame.briefId);
-    });
-
     const tourBtn = createHtmlEl(doc, 'button', {
-      className: 'egd-brief-spatial-tour-btn',
+      className: 'egd-brief-spatial-tour-btn egd-brief-spatial-icon-btn',
       attrs: {
         type: 'button',
         'data-spatial-action': 'start-tour',
@@ -2391,7 +2439,7 @@ export function createSpatialBriefController({
         noSpatialDrag: 'true',
         briefId: frame.briefId,
       },
-      text: '발표',
+      text: '▶',
     });
     entry.tourBtn = tourBtn;
     tourBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
@@ -2406,8 +2454,33 @@ export function createSpatialBriefController({
       }
     });
 
+    const addNoteBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-add-note-btn egd-brief-spatial-icon-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'add-note',
+        'data-no-spatial-drag': 'true',
+        title: '새 사용자 메모 카드 추가',
+        'aria-label': '새 사용자 메모 카드 추가',
+      },
+      data: {
+        testid: 'spatial-brief-add-note',
+        spatialAction: 'add-note',
+        noSpatialDrag: 'true',
+        briefId: frame.briefId,
+      },
+      text: '+',
+    });
+    addNoteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    addNoteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
+    addNoteBtn.addEventListener('click', ev => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      addUserNoteCard(frame.briefId);
+    });
+
     const resetBtn = createHtmlEl(doc, 'button', {
-      className: 'egd-brief-spatial-reset-btn',
+      className: 'egd-brief-spatial-reset-btn egd-brief-spatial-icon-btn',
       attrs: {
         type: 'button',
         'data-spatial-action': 'reset-layout',
@@ -2421,7 +2494,7 @@ export function createSpatialBriefController({
         noSpatialDrag: 'true',
         briefId: frame.briefId,
       },
-      text: '정렬',
+      text: '↺',
     });
     entry.resetBtn = resetBtn;
     syncResetButtonVisibility(entry);
@@ -2433,12 +2506,13 @@ export function createSpatialBriefController({
     });
 
     const collapseBtn = createHtmlEl(doc, 'button', {
-      className: 'egd-brief-spatial-collapse-btn',
+      className: 'egd-brief-spatial-collapse-btn egd-brief-spatial-icon-btn',
       attrs: {
         type: 'button',
         'data-brief-action': 'collapse-spatial',
         'data-no-spatial-drag': 'true',
         title: '브리프를 카드로 접기',
+        'aria-label': '브리프를 카드로 접기',
       },
       data: {
         testid: 'spatial-brief-collapse',
@@ -2446,7 +2520,7 @@ export function createSpatialBriefController({
         noSpatialDrag: 'true',
         briefId: frame.briefId,
       },
-      text: '카드로 접기',
+      text: '⤡',
     });
     collapseBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
     collapseBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
@@ -2479,9 +2553,8 @@ export function createSpatialBriefController({
         data: { testid: 'spatial-brief-step-pill' },
         text: countText,
       }),
-      addNoteBtn,
-      continueChatBtn,
       tourBtn,
+      addNoteBtn,
       resetBtn,
       collapseBtn,
     ]);
@@ -2504,14 +2577,21 @@ export function createSpatialBriefController({
     }, [header]);
 
     // Whole-board drag via frame header (ignores buttons and [data-no-spatial-drag="true"]).
+    // Stops BOTH pointerdown & mousedown propagation so real browser mousedown never hijacks Desk canvas pan,
+    // supports mousemove/mouseup fallback, and detects Drop-to-Discuss over Chat (#egd-side-dock / .egd-chat-card).
     let activeFinishFrameDrag = null;
-    const onHeaderPointerDown = ev => {
+    let activeFrameDragMode = null;
+
+    const beginFrameDrag = (ev, mode) => {
       if (!ev) return;
       if (typeof ev.button === 'number' && ev.button !== 0) return;
       if (isInteractiveDragTarget(ev.target)) return;
       ev.stopPropagation?.();
+      if (mode === 'mouse' && activeFinishFrameDrag && activeFrameDragMode === 'pointer') {
+        return;
+      }
       if (activeFinishFrameDrag) {
-        activeFinishFrameDrag();
+        activeFinishFrameDrag({ cancelled: true });
       }
 
       const startX = finiteNum(ev.clientX, 0);
@@ -2521,31 +2601,63 @@ export function createSpatialBriefController({
         1
       ));
       const win = doc?.defaultView || null;
+      const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
+      if (capturedPointerId !== null && typeof header.setPointerCapture === 'function') {
+        try { header.setPointerCapture(capturedPointerId); } catch {}
+      }
+
       let prevAppliedDx = 0;
       let prevAppliedDy = 0;
       let moved = false;
       let finished = false;
+      let sawPointerMove = false;
       let lastEvt = null;
+      let activeChatTarget = null;
 
-      const finishFrameDrag = () => {
+      const finishFrameDrag = ({ cancelled = false } = {}) => {
         if (finished) return;
         finished = true;
-        if (activeFinishFrameDrag === finishFrameDrag) activeFinishFrameDrag = null;
+        if (activeFinishFrameDrag === finishFrameDrag) {
+          activeFinishFrameDrag = null;
+          activeFrameDragMode = null;
+        }
+        if (capturedPointerId !== null && typeof header.releasePointerCapture === 'function') {
+          try { header.releasePointerCapture(capturedPointerId); } catch {}
+        }
         if (typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('pointermove', onPointerMove);
           doc.removeEventListener('pointerup', onPointerUp);
-          doc.removeEventListener('pointercancel', onPointerUp);
+          doc.removeEventListener('pointercancel', onPointerCancel);
+          doc.removeEventListener('mousemove', onMouseMove);
+          doc.removeEventListener('mouseup', onMouseUp);
         }
-        win?.removeEventListener?.('blur', finishFrameDrag);
+        win?.removeEventListener?.('blur', onBlurCancel);
         header.removeEventListener?.('pointermove', onPointerMove);
         header.removeEventListener?.('pointerup', onPointerUp);
-        header.removeEventListener?.('pointercancel', onPointerUp);
-        entry.cleanupFns.delete(finishFrameDrag);
+        header.removeEventListener?.('pointercancel', onPointerCancel);
+        header.removeEventListener?.('mousemove', onMouseMove);
+        header.removeEventListener?.('mouseup', onMouseUp);
+        entry.cleanupFns.delete(onTeardownCancel);
         clearDataAttr(frameEl, 'dragging', 'data-dragging');
         clearDataAttr(header, 'dragging', 'data-dragging');
+
+        const dropTarget = activeChatTarget;
+        activeChatTarget = setChatDropHighlight(activeChatTarget, null);
+
+        if (!cancelled && moved && dropTarget) {
+          if (prevAppliedDx !== 0 || prevAppliedDy !== 0) {
+            translateFrameEntry(entry, -prevAppliedDx, -prevAppliedDy);
+            prevAppliedDx = 0;
+            prevAppliedDy = 0;
+          }
+          continueInChat(entry.plan.briefId);
+        }
       };
 
-      const onPointerMove = moveEv => {
+      const onBlurCancel = () => finishFrameDrag({ cancelled: true });
+      const onTeardownCancel = () => finishFrameDrag({ cancelled: true });
+
+      const applyMove = moveEv => {
         if (!moveEv || moveEv === lastEvt) return;
         lastEvt = moveEv;
         const cx = finiteNum(moveEv.clientX, startX);
@@ -2560,31 +2672,65 @@ export function createSpatialBriefController({
         const targetDy = Math.round(rawDy);
         const stepDx = targetDx - prevAppliedDx;
         const stepDy = targetDy - prevAppliedDy;
-        if (stepDx === 0 && stepDy === 0) return;
-        prevAppliedDx = targetDx;
-        prevAppliedDy = targetDy;
-        translateFrameEntry(entry, stepDx, stepDy);
+        if (stepDx !== 0 || stepDy !== 0) {
+          prevAppliedDx = targetDx;
+          prevAppliedDy = targetDy;
+          translateFrameEntry(entry, stepDx, stepDy);
+        }
+        const worldPt = resolveClientToWorld(entry, cx, cy, scale);
+        const hitChat = resolveChatDropTarget(entry, cx, cy, worldPt);
+        activeChatTarget = setChatDropHighlight(activeChatTarget, hitChat);
+      };
+
+      const onPointerMove = moveEv => {
+        sawPointerMove = true;
+        applyMove(moveEv);
+      };
+      const onMouseMove = moveEv => {
+        if (sawPointerMove) return;
+        applyMove(moveEv);
       };
 
       const onPointerUp = upEv => {
         if (upEv && upEv === lastEvt) return;
         lastEvt = upEv || null;
-        finishFrameDrag();
+        finishFrameDrag({ cancelled: false });
+      };
+      const onMouseUp = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishFrameDrag({ cancelled: false });
+      };
+      const onPointerCancel = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishFrameDrag({ cancelled: true });
       };
 
       activeFinishFrameDrag = finishFrameDrag;
-      entry.cleanupFns.add(finishFrameDrag);
+      activeFrameDragMode = mode;
+      entry.cleanupFns.add(onTeardownCancel);
       if (typeof doc.addEventListener === 'function') {
-        doc.addEventListener('pointermove', onPointerMove);
-        doc.addEventListener('pointerup', onPointerUp);
-        doc.addEventListener('pointercancel', onPointerUp);
+        if (mode === 'pointer') {
+          doc.addEventListener('pointermove', onPointerMove);
+          doc.addEventListener('pointerup', onPointerUp);
+          doc.addEventListener('pointercancel', onPointerCancel);
+        }
+        doc.addEventListener('mousemove', onMouseMove);
+        doc.addEventListener('mouseup', onMouseUp);
       }
-      win?.addEventListener?.('blur', finishFrameDrag);
-      header.addEventListener?.('pointermove', onPointerMove);
-      header.addEventListener?.('pointerup', onPointerUp);
-      header.addEventListener?.('pointercancel', onPointerUp);
+      win?.addEventListener?.('blur', onBlurCancel);
+      if (mode === 'pointer') {
+        header.addEventListener?.('pointermove', onPointerMove);
+        header.addEventListener?.('pointerup', onPointerUp);
+        header.addEventListener?.('pointercancel', onPointerCancel);
+      }
+      header.addEventListener?.('mousemove', onMouseMove);
+      header.addEventListener?.('mouseup', onMouseUp);
     };
-    header.addEventListener('pointerdown', onHeaderPointerDown);
+
+    header.addEventListener('pointerdown', ev => beginFrameDrag(ev, 'pointer'));
+    header.addEventListener('mousedown', ev => beginFrameDrag(ev, 'mouse'));
 
     frameEl.addEventListener('dblclick', ev => {
       if (isInteractiveDragTarget(ev?.target)) return;
@@ -2633,49 +2779,6 @@ export function createSpatialBriefController({
       });
     }
 
-    const noteBtn = createHtmlEl(doc, 'button', {
-      className: 'egd-brief-spatial-note-btn',
-      attrs: {
-        type: 'button',
-        'data-no-spatial-drag': 'true',
-        'data-spatial-action': 'edit-note',
-        title: node.userNote ? '사용자 메모 편집' : '사용자 메모 추가',
-        'aria-label': node.userNote ? '사용자 메모 편집' : '사용자 메모 추가',
-      },
-      data: {
-        testid: 'spatial-node-note-btn',
-        noSpatialDrag: 'true',
-        spatialAction: 'edit-note',
-        hasNote: node.userNote ? 'true' : 'false',
-      },
-      text: '메모',
-    });
-    noteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    noteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-
-    const linkBtn = createHtmlEl(doc, 'button', {
-      className: 'egd-brief-spatial-link-btn',
-      attrs: {
-        type: 'button',
-        'data-no-spatial-drag': 'true',
-        'data-spatial-action': 'link-card',
-        'aria-haspopup': 'listbox',
-        'aria-expanded': 'false',
-        title: '열린 캔버스 카드와 화살표로 연결',
-        'aria-label': '열린 캔버스 카드와 화살표로 연결',
-      },
-      data: {
-        testid: 'spatial-node-link-btn',
-        noSpatialDrag: 'true',
-        spatialAction: 'link-card',
-        hasLinks: 'false',
-        linkedCount: '0',
-      },
-      text: '연결',
-    });
-    linkBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    linkBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-
     const isUserNoteCard = !node.isFlowSubNode && isUserNoteBlockId(node.blockId);
     const removeNoteBtn = isUserNoteCard
       ? createHtmlEl(doc, 'button', {
@@ -2718,8 +2821,6 @@ export function createSpatialBriefController({
         text: node.title,
       }),
       refBtn,
-      noteBtn,
-      linkBtn,
       removeNoteBtn,
     ]);
 
@@ -2740,6 +2841,27 @@ export function createSpatialBriefController({
       bodyNode = renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle });
     }
 
+    const portEl = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-port',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'drag-connect',
+        'data-no-spatial-drag': 'true',
+        title: '드래그하여 열린 캔버스 카드와 연결',
+        'aria-label': '드래그하여 열린 캔버스 카드와 연결',
+      },
+      data: {
+        testid: 'spatial-node-port',
+        spatialAction: 'drag-connect',
+        noSpatialDrag: 'true',
+        nodeId: node.nodeId,
+        briefId: node.briefId,
+        hasLinks: 'false',
+        linkedCount: '0',
+      },
+      text: '○',
+    });
+
     const nodeEl = createHtmlEl(doc, 'article', {
       className: 'egd-brief-spatial-node',
       attrs: { tabindex: '0', role: 'group', 'aria-label': node.title },
@@ -2752,8 +2874,10 @@ export function createSpatialBriefController({
         blockType: node.blockType,
         tone: node.tone || 'neutral',
         spatialActive: isActive ? 'true' : 'false',
+        hasNote: node.userNote ? 'true' : 'false',
+        ...(isUserNoteCard ? { userNote: 'true' } : {}),
       },
-    }, [head, bodyNode]);
+    }, [head, bodyNode, portEl]);
 
     let userNoteDisplayEl = null;
     let openEditorForNode = null;
@@ -2784,10 +2908,7 @@ export function createSpatialBriefController({
     const syncUserNoteDisplay = () => {
       const text = typeof node.userNote === 'string' ? node.userNote.trim() : '';
       const hasNote = Boolean(text);
-      if (noteBtn.dataset) noteBtn.dataset.hasNote = hasNote ? 'true' : 'false';
-      noteBtn.setAttribute('data-has-note', hasNote ? 'true' : 'false');
-      noteBtn.setAttribute('title', hasNote ? '사용자 메모 편집' : '사용자 메모 추가');
-      noteBtn.setAttribute('aria-label', hasNote ? '사용자 메모 편집' : '사용자 메모 추가');
+      setDataAttr(nodeEl, 'hasNote', 'data-has-note', hasNote ? 'true' : 'false');
 
       const bodyAlreadyShowsNote = isUserNoteCard
         && node.block?.type === 'callout'
@@ -2959,7 +3080,9 @@ export function createSpatialBriefController({
         if (ev.key === 'Escape') {
           ev.preventDefault?.();
           closeEditor({ save: false });
-          noteBtn.focus?.();
+          try { nodeEl.focus?.({ preventScroll: true }); } catch {
+            try { nodeEl.focus?.(); } catch {}
+          }
         } else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
           ev.preventDefault?.();
           closeEditor({ save: true });
@@ -3013,34 +3136,231 @@ export function createSpatialBriefController({
       return textarea;
     };
 
-    noteBtn.addEventListener('click', ev => {
-      ev?.stopPropagation?.();
-      ev?.preventDefault?.();
-      openEditorForNode();
-    });
+    // Tactile card-edge connector handle (.egd-brief-spatial-port):
+    // Dragging draws a live dashed SVG rubber-band curve to the cursor, highlights hovered open Canvas cards,
+    // and snaps a permanent dashed card-ref arrow on release over a card (or cancels cleanly on empty canvas).
+    let activeFinishPortDrag = null;
+    let activePortDragMode = null;
 
-    linkBtn.addEventListener('click', ev => {
-      ev?.stopPropagation?.();
+    const beginPortConnectDrag = (ev, mode) => {
+      if (!ev) return;
+      if (typeof ev.button === 'number' && ev.button !== 0) return;
+      ev.stopPropagation?.();
+      ev.preventDefault?.();
+      if (mode === 'mouse' && activeFinishPortDrag && activePortDragMode === 'pointer') {
+        return;
+      }
+      if (activeFinishPortDrag) {
+        activeFinishPortDrag({ cancelled: true });
+      }
+
+      const startX = finiteNum(ev.clientX, 0);
+      const startY = finiteNum(ev.clientY, 0);
+      const scale = Math.max(0.1, finiteNum(
+        typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
+        1
+      ));
+      const win = doc?.defaultView || null;
+      const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
+      if (capturedPointerId !== null && typeof portEl.setPointerCapture === 'function') {
+        try { portEl.setPointerCapture(capturedPointerId); } catch {}
+      }
+
+      const refMarkerId = `sb-arrow-ref-${entry.plan.briefId}`;
+      let rubberPathEl = null;
+      let hoveredMatch = null;
+      let highlightedEl = null;
+      let moved = false;
+      let finished = false;
+      let sawPointerMove = false;
+      let lastEvt = null;
+
+      const ensureRubberPath = () => {
+        if (rubberPathEl || !entry.svgEl) return rubberPathEl;
+        rubberPathEl = createSvgEl(doc, 'path', {
+          class: 'egd-brief-spatial-rubber-edge',
+          'data-testid': 'spatial-brief-rubber-edge',
+          'data-from-node-id': node.nodeId,
+          d: '',
+          fill: 'none',
+          'stroke-dasharray': '6 5',
+          'marker-end': `url(#${refMarkerId})`,
+        });
+        entry.svgEl.appendChild(rubberPathEl);
+        return rubberPathEl;
+      };
+
+      const finishPortDrag = ({ cancelled = false } = {}) => {
+        if (finished) return;
+        finished = true;
+        if (activeFinishPortDrag === finishPortDrag) {
+          activeFinishPortDrag = null;
+          activePortDragMode = null;
+        }
+        if (capturedPointerId !== null && typeof portEl.releasePointerCapture === 'function') {
+          try { portEl.releasePointerCapture(capturedPointerId); } catch {}
+        }
+        if (typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('pointermove', onPointerMove);
+          doc.removeEventListener('pointerup', onPointerUp);
+          doc.removeEventListener('pointercancel', onPointerCancel);
+          doc.removeEventListener('mousemove', onMouseMove);
+          doc.removeEventListener('mouseup', onMouseUp);
+          doc.removeEventListener('keydown', onEscapeCancel);
+        }
+        win?.removeEventListener?.('blur', onBlurCancel);
+        portEl.removeEventListener?.('pointermove', onPointerMove);
+        portEl.removeEventListener?.('pointerup', onPointerUp);
+        portEl.removeEventListener?.('pointercancel', onPointerCancel);
+        portEl.removeEventListener?.('mousemove', onMouseMove);
+        portEl.removeEventListener?.('mouseup', onMouseUp);
+        entry.cleanupFns.delete(onTeardownCancel);
+        clearDataAttr(portEl, 'connecting', 'data-connecting');
+        clearDataAttr(nodeEl, 'connecting', 'data-connecting');
+
+        highlightedEl = setCardLinkDropHighlight(highlightedEl, null);
+        if (rubberPathEl) {
+          removeDomNode(rubberPathEl);
+          rubberPathEl = null;
+        }
+        entry.rubberBandBounds = null;
+        syncSvgCanvasBox(entry);
+
+        const commitCard = !cancelled && moved ? hoveredMatch?.card || null : null;
+        hoveredMatch = null;
+        if (commitCard) {
+          attachExternalCardRef(entry.plan.briefId, node.nodeId, commitCard);
+        }
+      };
+
+      const onBlurCancel = () => finishPortDrag({ cancelled: true });
+      const onTeardownCancel = () => finishPortDrag({ cancelled: true });
+      const onEscapeCancel = keyEv => {
+        if (keyEv?.key === 'Escape') {
+          keyEv.preventDefault?.();
+          keyEv.stopPropagation?.();
+          finishPortDrag({ cancelled: true });
+        }
+      };
+
+      const applyPortMove = moveEv => {
+        if (!moveEv || moveEv === lastEvt) return;
+        lastEvt = moveEv;
+        const cx = finiteNum(moveEv.clientX, startX);
+        const cy = finiteNum(moveEv.clientY, startY);
+        if (!moved && Math.abs(cx - startX) + Math.abs(cy - startY) < 1) return;
+        moved = true;
+        setDataAttr(portEl, 'connecting', 'data-connecting', 'true');
+        setDataAttr(nodeEl, 'connecting', 'data-connecting', 'true');
+
+        const worldPt = resolveClientToWorld(entry, cx, cy, scale);
+        const match = findLinkTargetAtPoint(entry, cx, cy, worldPt);
+        hoveredMatch = match;
+        highlightedEl = setCardLinkDropHighlight(highlightedEl, match?.domEl || null);
+
+        const targetRect = match?.card?.geometry
+          ? match.card.geometry
+          : { x: worldPt.x - 1, y: worldPt.y - 1, width: 2, height: 2 };
+        const geom = computeSpatialEdgePath(node, targetRect, 'card-ref');
+        const pathEl = ensureRubberPath();
+        if (pathEl) {
+          pathEl.setAttribute('d', geom.d);
+          if (match?.card?.id) {
+            pathEl.setAttribute('data-target-card-id', match.card.id);
+          } else {
+            pathEl.removeAttribute?.('data-target-card-id');
+          }
+        }
+        const minX = Math.min(worldPt.x, targetRect.x);
+        const minY = Math.min(worldPt.y, targetRect.y);
+        const maxX = Math.max(worldPt.x, targetRect.x + targetRect.width);
+        const maxY = Math.max(worldPt.y, targetRect.y + targetRect.height);
+        entry.rubberBandBounds = {
+          x: minX,
+          y: minY,
+          width: Math.max(2, maxX - minX),
+          height: Math.max(2, maxY - minY),
+        };
+        syncSvgCanvasBox(entry);
+      };
+
+      const onPointerMove = moveEv => {
+        sawPointerMove = true;
+        applyPortMove(moveEv);
+      };
+      const onMouseMove = moveEv => {
+        if (sawPointerMove) return;
+        applyPortMove(moveEv);
+      };
+      const onPointerUp = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishPortDrag({ cancelled: false });
+      };
+      const onMouseUp = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishPortDrag({ cancelled: false });
+      };
+      const onPointerCancel = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishPortDrag({ cancelled: true });
+      };
+
+      activeFinishPortDrag = finishPortDrag;
+      activePortDragMode = mode;
+      entry.cleanupFns.add(onTeardownCancel);
+      if (typeof doc.addEventListener === 'function') {
+        if (mode === 'pointer') {
+          doc.addEventListener('pointermove', onPointerMove);
+          doc.addEventListener('pointerup', onPointerUp);
+          doc.addEventListener('pointercancel', onPointerCancel);
+        }
+        doc.addEventListener('mousemove', onMouseMove);
+        doc.addEventListener('mouseup', onMouseUp);
+        doc.addEventListener('keydown', onEscapeCancel);
+      }
+      win?.addEventListener?.('blur', onBlurCancel);
+      if (mode === 'pointer') {
+        portEl.addEventListener?.('pointermove', onPointerMove);
+        portEl.addEventListener?.('pointerup', onPointerUp);
+        portEl.addEventListener?.('pointercancel', onPointerCancel);
+      }
+      portEl.addEventListener?.('mousemove', onMouseMove);
+      portEl.addEventListener?.('mouseup', onMouseUp);
+    };
+
+    portEl.addEventListener('pointerdown', ev => beginPortConnectDrag(ev, 'pointer'));
+    portEl.addEventListener('mousedown', ev => beginPortConnectDrag(ev, 'mouse'));
+    portEl.addEventListener('click', ev => {
       ev?.preventDefault?.();
-      openLinkPickerForNode(entry, node, nodeEl, linkBtn);
+      ev?.stopPropagation?.();
     });
 
     entry.noteOpeners.set(node.nodeId, openEditorForNode);
-    entry.linkBtns.set(node.nodeId, linkBtn);
-    syncNodeLinkBtnState(entry, node.nodeId);
+    entry.portEls.set(node.nodeId, portEl);
+    syncNodePortState(entry, node.nodeId);
     syncUserNoteDisplay();
 
     applyBoxGeometry(nodeEl, node);
 
-    // Interactive pointer drag that updates node position, frame bounds, and connected SVG edges live
+    // Interactive pointer + mouse drag that updates node position, frame bounds, and connected SVG edges live,
+    // stops propagation on BOTH pointerdown & mousedown, and detects Drop-to-Discuss over Chat.
     let suppressNextClick = false;
     let activeFinishDrag = null;
-    const onPointerDown = ev => {
+    let activeNodeDragMode = null;
+
+    const beginNodeDrag = (ev, mode) => {
       if (!ev) return;
       if (typeof ev.button === 'number' && ev.button !== 0) return;
       if (isInteractiveDragTarget(ev.target)) return;
+      ev.stopPropagation?.();
+      if (mode === 'mouse' && activeFinishDrag && activeNodeDragMode === 'pointer') {
+        return;
+      }
       if (activeFinishDrag) {
-        activeFinishDrag();
+        activeFinishDrag({ cancelled: true });
         suppressNextClick = false;
       }
 
@@ -3048,34 +3368,74 @@ export function createSpatialBriefController({
       const startY = finiteNum(ev.clientY, 0);
       const origX = node.x;
       const origY = node.y;
+      const hadPriorDragPos = entry.draggedPositions.has(node.nodeId);
+      const priorDragPos = hadPriorDragPos ? { ...entry.draggedPositions.get(node.nodeId) } : null;
       const scale = Math.max(0.1, finiteNum(
         typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
         1
       ));
       const win = doc?.defaultView || null;
+      const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
+      if (capturedPointerId !== null && typeof nodeEl.setPointerCapture === 'function') {
+        try { nodeEl.setPointerCapture(capturedPointerId); } catch {}
+      }
+
       let moved = false;
       let finished = false;
+      let sawPointerMove = false;
       let lastEvt = null;
+      let activeChatTarget = null;
 
-      const finishDrag = () => {
+      const finishDrag = ({ cancelled = false } = {}) => {
         if (finished) return;
         finished = true;
-        if (activeFinishDrag === finishDrag) activeFinishDrag = null;
+        if (activeFinishDrag === finishDrag) {
+          activeFinishDrag = null;
+          activeNodeDragMode = null;
+        }
+        if (capturedPointerId !== null && typeof nodeEl.releasePointerCapture === 'function') {
+          try { nodeEl.releasePointerCapture(capturedPointerId); } catch {}
+        }
         if (typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('pointermove', onPointerMove);
           doc.removeEventListener('pointerup', onPointerUp);
-          doc.removeEventListener('pointercancel', onPointerUp);
+          doc.removeEventListener('pointercancel', onPointerCancel);
+          doc.removeEventListener('mousemove', onMouseMove);
+          doc.removeEventListener('mouseup', onMouseUp);
         }
-        win?.removeEventListener?.('blur', finishDrag);
+        win?.removeEventListener?.('blur', onBlurCancel);
         nodeEl.removeEventListener?.('pointermove', onPointerMove);
         nodeEl.removeEventListener?.('pointerup', onPointerUp);
-        nodeEl.removeEventListener?.('pointercancel', onPointerUp);
-        entry.cleanupFns.delete(finishDrag);
-        if (nodeEl.dataset) delete nodeEl.dataset.dragging;
+        nodeEl.removeEventListener?.('pointercancel', onPointerCancel);
+        nodeEl.removeEventListener?.('mousemove', onMouseMove);
+        nodeEl.removeEventListener?.('mouseup', onMouseUp);
+        entry.cleanupFns.delete(onTeardownCancel);
+        clearDataAttr(nodeEl, 'dragging', 'data-dragging');
+
+        const dropTarget = activeChatTarget;
+        activeChatTarget = setChatDropHighlight(activeChatTarget, null);
+
         if (moved) suppressNextClick = true;
+
+        if (!cancelled && moved && dropTarget) {
+          node.x = origX;
+          node.y = origY;
+          applyBoxGeometry(nodeEl, node);
+          if (hadPriorDragPos && priorDragPos) {
+            entry.draggedPositions.set(node.nodeId, priorDragPos);
+          } else {
+            entry.draggedPositions.delete(node.nodeId);
+          }
+          refreshFrameAndEdges(entry, node.nodeId);
+          syncResetButtonVisibility(entry);
+          continueInChat(entry.plan.briefId);
+        }
       };
 
-      const onPointerMove = moveEv => {
+      const onBlurCancel = () => finishDrag({ cancelled: true });
+      const onTeardownCancel = () => finishDrag({ cancelled: true });
+
+      const applyNodeMove = moveEv => {
         if (!moveEv || moveEv === lastEvt) return;
         lastEvt = moveEv;
         const cx = finiteNum(moveEv.clientX, startX);
@@ -3084,35 +3444,66 @@ export function createSpatialBriefController({
         const dy = (cy - startY) / scale;
         if (!moved && Math.abs(dx) + Math.abs(dy) < 1) return;
         moved = true;
-        if (nodeEl.dataset) nodeEl.dataset.dragging = 'true';
+        setDataAttr(nodeEl, 'dragging', 'data-dragging', 'true');
         node.x = Math.round(origX + dx);
         node.y = Math.round(origY + dy);
         applyBoxGeometry(nodeEl, node);
         entry.draggedPositions.set(node.nodeId, { x: node.x, y: node.y });
         syncResetButtonVisibility(entry);
         refreshFrameAndEdges(entry, node.nodeId);
+        const worldPt = resolveClientToWorld(entry, cx, cy, scale);
+        const hitChat = resolveChatDropTarget(entry, cx, cy, worldPt);
+        activeChatTarget = setChatDropHighlight(activeChatTarget, hitChat);
       };
 
+      const onPointerMove = moveEv => {
+        sawPointerMove = true;
+        applyNodeMove(moveEv);
+      };
+      const onMouseMove = moveEv => {
+        if (sawPointerMove) return;
+        applyNodeMove(moveEv);
+      };
       const onPointerUp = upEv => {
         if (upEv && upEv === lastEvt) return;
         lastEvt = upEv || null;
-        finishDrag();
+        finishDrag({ cancelled: false });
+      };
+      const onMouseUp = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishDrag({ cancelled: false });
+      };
+      const onPointerCancel = upEv => {
+        if (upEv && upEv === lastEvt) return;
+        lastEvt = upEv || null;
+        finishDrag({ cancelled: true });
       };
 
       activeFinishDrag = finishDrag;
-      entry.cleanupFns.add(finishDrag);
+      activeNodeDragMode = mode;
+      entry.cleanupFns.add(onTeardownCancel);
       if (typeof doc.addEventListener === 'function') {
-        doc.addEventListener('pointermove', onPointerMove);
-        doc.addEventListener('pointerup', onPointerUp);
-        doc.addEventListener('pointercancel', onPointerUp);
+        if (mode === 'pointer') {
+          doc.addEventListener('pointermove', onPointerMove);
+          doc.addEventListener('pointerup', onPointerUp);
+          doc.addEventListener('pointercancel', onPointerCancel);
+        }
+        doc.addEventListener('mousemove', onMouseMove);
+        doc.addEventListener('mouseup', onMouseUp);
       }
-      win?.addEventListener?.('blur', finishDrag);
-      nodeEl.addEventListener?.('pointermove', onPointerMove);
-      nodeEl.addEventListener?.('pointerup', onPointerUp);
-      nodeEl.addEventListener?.('pointercancel', onPointerUp);
+      win?.addEventListener?.('blur', onBlurCancel);
+      if (mode === 'pointer') {
+        nodeEl.addEventListener?.('pointermove', onPointerMove);
+        nodeEl.addEventListener?.('pointerup', onPointerUp);
+        nodeEl.addEventListener?.('pointercancel', onPointerCancel);
+      }
+      nodeEl.addEventListener?.('mousemove', onMouseMove);
+      nodeEl.addEventListener?.('mouseup', onMouseUp);
     };
 
-    nodeEl.addEventListener('pointerdown', onPointerDown);
+    nodeEl.addEventListener('pointerdown', ev => beginNodeDrag(ev, 'pointer'));
+    nodeEl.addEventListener('mousedown', ev => beginNodeDrag(ev, 'mouse'));
     nodeEl.addEventListener('keydown', ev => {
       if (!ev || ev.target !== nodeEl) return;
       if (ev.isComposing || ev.keyCode === 229) return;
@@ -3145,6 +3536,10 @@ export function createSpatialBriefController({
     nodeEl.addEventListener('dblclick', ev => {
       if (isInteractiveDragTarget(ev?.target)) return;
       ev?.stopPropagation?.();
+      if (isUserNoteCard) {
+        openEditorForNode?.();
+        return;
+      }
       highlightNode(node.nodeId, node.briefId);
       if (typeof onNodeFocus === 'function') {
         onNodeFocus({
@@ -3177,8 +3572,8 @@ export function createSpatialBriefController({
       removeDomNode(nodeEl);
     }
     entry.nodeEls.clear();
-    entry.linkBtns?.clear?.();
-    entry.activeLinkPicker = null;
+    entry.portEls?.clear?.();
+    entry.rubberBandBounds = null;
     removeDomNode(entry.svgEl);
     entry.edgeEls.clear();
     entry.labelLayer = null;
@@ -3326,9 +3721,9 @@ export function createSpatialBriefController({
       tourBtn: null,
       nodeEls: new Map(),
       noteOpeners: new Map(),
-      linkBtns: new Map(),
+      portEls: new Map(),
       activeEditor: null,
-      activeLinkPicker: null,
+      rubberBandBounds: null,
       svgEl: null,
       labelLayer: null,
       edgeEls: new Map(),
@@ -3354,6 +3749,7 @@ export function createSpatialBriefController({
     for (const node of plan.nodes) {
       const nodeEl = buildNodeEl(entry, node);
       entry.nodeEls.set(node.nodeId, nodeEl);
+      syncNodePortState(entry, node.nodeId);
       worldLayer.appendChild(nodeEl);
     }
 
@@ -4217,7 +4613,7 @@ export function createSpatialBriefController({
     }
 
     syncSvgCanvasBox(entry);
-    syncNodeLinkBtnState(entry, node.nodeId);
+    syncNodePortState(entry, node.nodeId);
     return {
       ok: true,
       briefId: entry.plan.briefId,
@@ -4278,7 +4674,7 @@ export function createSpatialBriefController({
     if (detached) {
       syncEdgeLabelPills(entry);
       syncSvgCanvasBox(entry);
-      syncNodeLinkBtnState(entry, node.nodeId);
+      syncNodePortState(entry, node.nodeId);
     }
 
     return {
@@ -4300,7 +4696,6 @@ export function createSpatialBriefController({
     if (entry.activeEditor && typeof entry.activeEditor.commitAndClose === 'function') {
       try { entry.activeEditor.commitAndClose(); } catch {}
     }
-    closeActiveLinkPicker(entry, { restoreFocus: false });
     const prompt = buildSpatialBriefChatPrompt(entry.plan.brief);
     let forwarded = false;
     if (typeof onContinueInChat === 'function') {

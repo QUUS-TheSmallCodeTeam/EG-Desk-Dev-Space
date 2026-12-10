@@ -40082,6 +40082,50 @@
       edgeLayer: worldLayer,
       tourHudHost,
       listOpenCanvasCards: () => collectOpenCardsForSpatialBrief(),
+      clientToWorld: (clientX, clientY) => (
+        typeof viewportToCanvasPoint === 'function'
+          ? viewportToCanvasPoint(clientX, clientY)
+          : { x: clientX, y: clientY }
+      ),
+      findChatDropTarget: ({ clientX, clientY }) => {
+        const inRect = (rect) => Boolean(
+          rect && rect.width > 0 && rect.height > 0
+          && clientX >= rect.left && clientX <= rect.right
+          && clientY >= rect.top && clientY <= rect.bottom
+        );
+        const dockPanel = (typeof sideDockInstance !== 'undefined' ? sideDockInstance?.getElement?.() : null)
+          || document.getElementById?.('egd-side-dock')
+          || null;
+        const dockVisible = Boolean(
+          dockPanel
+          && dockPanel.isConnected !== false
+          && !dockPanel.hidden
+          && dockPanel.style?.display !== 'none'
+          && !dockPanel.classList?.contains?.('egd-side-dock-collapsed')
+          && !document.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
+          && (typeof sideDockInstance === 'undefined' || !sideDockInstance?.isVisible || sideDockInstance.isVisible())
+        );
+        if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
+          const hasChatInDock = Boolean(
+            dockPanel.querySelector?.('.egd-chat-card, .egd-codex-input')
+            || (typeof sideDockInstance !== 'undefined' && sideDockInstance?.listEntries?.()?.some?.(e => e?.kind === 'chat'))
+            || dockPanel.dataset?.chatAvailable !== 'false'
+          );
+          if (hasChatInDock) return dockPanel;
+        }
+        const chatCards = typeof document.querySelectorAll === 'function'
+          ? Array.from(document.querySelectorAll('.egd-chat-card'))
+          : [];
+        for (let i = chatCards.length - 1; i >= 0; i -= 1) {
+          const card = chatCards[i];
+          if (!card || card.isConnected === false || card.hidden || card.style?.display === 'none') continue;
+          if (dockPanel && typeof dockPanel.contains === 'function' && dockPanel.contains(card)) continue;
+          if (typeof card.getBoundingClientRect === 'function' && inRect(card.getBoundingClientRect())) {
+            return card;
+          }
+        }
+        return null;
+      },
       renderBlockNode: renderSpatialBriefBlockNode,
       onNodeClick: (node) => {
         if (!node) return;
@@ -40148,9 +40192,11 @@
         if (!host?.askAboutBrief) return false;
         const ok = host.askAboutBrief(brief, prompt);
         syncSideDockTriggers?.();
-        if (ok && typeof window?.requestAnimationFrame === 'function') {
+        if (ok && typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
           window.requestAnimationFrame(() => {
-            const chatCard = state.codex?.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null;
+            const chatCard = (typeof state !== 'undefined' && state?.codex?.chatCardEntityId)
+              ? document.getElementById(state.codex.chatCardEntityId)
+              : null;
             const composerInput = chatCard?.querySelector?.('.egd-codex-input')
               || document.querySelector?.('#egd-side-dock .egd-codex-input, .egd-codex-input');
             if (!composerInput || composerInput.disabled || composerInput.hidden) return;
@@ -52574,9 +52620,18 @@
     let marqueeSel = null;
     let shapeDraw = null;
     viewport.addEventListener('mousedown', (ev) => {
+      if (
+        ev.target?.closest?.('.egd-brief-spatial-frame, .egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head, .egd-brief-spatial-node, .egd-brief-spatial-port')
+        || !!ev.target?.classList?.contains?.('egd-brief-spatial-frame')
+        || !!ev.target?.classList?.contains?.('egd-brief-spatial-frame-header')
+        || !!ev.target?.classList?.contains?.('egd-brief-spatial-frame-head')
+        || !!ev.target?.classList?.contains?.('egd-brief-spatial-node')
+        || !!ev.target?.classList?.contains?.('egd-brief-spatial-port')
+      ) {
+        return;
+      }
       const isDeskBackground = ev.target === viewport || ev.target === layer
-        || !!ev.target?.classList?.contains?.('egd-board-region')
-        || !!ev.target?.classList?.contains?.('egd-brief-spatial-frame');
+        || !!ev.target?.classList?.contains?.('egd-board-region');
       if (!isDeskBackground) return;   // 카드/오버레이 클릭은 별도 처리
       if (typeof deskRevealCommitIfActive === 'function') deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       const closedLabel = finishCanvasLabelEdits();
