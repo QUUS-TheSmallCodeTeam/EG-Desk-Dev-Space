@@ -4,7 +4,109 @@ import { previousReplyInput } from './egdesk-previous-reply.mjs'
 import { choiceQuestion, cleanRecent, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, RECENT_ONLY_THIS, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 import { conflictReadView } from './egdesk-membrain-conflict-read.mjs'
-export const findRecallCandidatesForQuery = (...args) => conflictReadView.findRecall(...args)
+const KO_RECALL_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|에서|으로|의|은|는|이|가|을|를|로|도|만)$/
+const SHORT_ASCII_STOPWORDS = new Set(['is', 'in', 'on', 'to', 'of', 'or', 'by', 'at', 'an', 'as', 'it', 'no', 'if', 'do', 'go', 'so', 'up', 'we', 'he', 'me', 'my', 'us', 'be', 'am'])
+
+function stripSafeKoreanParticle(token) {
+  if (typeof token !== 'string' || !token) return ''
+  const match = token.match(KO_RECALL_PARTICLE_RE)
+  if (!match) return token
+  const stem = token.slice(0, token.length - match[0].length)
+  if (!stem) return token
+  const hangulCount = (stem.match(/[가-힣]/g) || []).length
+  if (hangulCount >= 2) return stem
+  if (hangulCount === 0 && /^[A-Za-z0-9][A-Za-z0-9._-]{1,}$/.test(stem)) return stem
+  return token
+}
+
+function normalizeKoreanParticleQuery(raw) {
+  const clean = String(raw ?? '').normalize('NFKC').trim()
+  if (!clean) return ''
+  return clean.replace(/[^\s,/?!()[\]{}:;"']+/g, token => stripSafeKoreanParticle(token))
+}
+
+function extractStandaloneShortAsciiTokens(text) {
+  const out = []
+  const seen = new Set()
+  for (const part of String(text ?? '').split(/[\s,/?!()[\]{}:;"']+/).filter(Boolean)) {
+    const low = part.toLowerCase()
+    if (/^[a-z][a-z0-9]$/.test(low) && !SHORT_ASCII_STOPWORDS.has(low) && !seen.has(low)) {
+      seen.add(low)
+      out.push(low)
+    }
+  }
+  return out
+}
+
+export function findRecallCandidatesForQuery(candidates, query, options = {}) {
+  if (!Array.isArray(candidates) || !candidates.length) return []
+  const rawQuery = String(query ?? '').normalize('NFKC').trim()
+  if (!rawQuery) return []
+  const limit = Number.isFinite(options?.limit) ? Math.max(0, Math.floor(options.limit)) : 12
+  if (limit === 0) return []
+
+  const normQuery = normalizeKoreanParticleQuery(rawQuery)
+  const rawRecent = Array.isArray(options?.recentQueries) ? options.recentQueries : []
+  const normRecent = rawRecent.map(q => normalizeKoreanParticleQuery(q))
+  const fetchLimit = Math.max(limit, 24)
+
+  const normHits = conflictReadView.findRecall(candidates, normQuery, { ...options, limit: fetchLimit, recentQueries: normRecent })
+  const rawHits = normQuery !== rawQuery
+    ? conflictReadView.findRecall(candidates, rawQuery, { ...options, limit: fetchLimit })
+    : []
+
+  const merged = []
+  const rankMap = new Map()
+  const addRanked = (list, bonus) => {
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i]
+      if (!c || typeof c.id !== 'string') continue
+      const score = (list.length - i) * 2 + bonus
+      const existing = rankMap.get(c.id)
+      if (!existing) {
+        const entry = { candidate: c, score, order: merged.length }
+        rankMap.set(c.id, entry)
+        merged.push(entry)
+      } else if (score > existing.score) {
+        existing.score = score
+      }
+    }
+  }
+  addRanked(normHits, 3)
+  addRanked(rawHits, 0)
+  if (!merged.length) return []
+
+  const shortTokens = extractStandaloneShortAsciiTokens(normQuery)
+  if (shortTokens.length > 0) {
+    const patterns = shortTokens.map(tok => new RegExp(`(?:^|[^a-z0-9])${tok}(?:$|[^a-z0-9])`, 'i'))
+    const normCompactQuery = normQuery.toLowerCase().replace(/[\s\-_·.,/?!()[\]{}:;"']+/g, '')
+    const boostStep = Math.max(60, merged.length * 2 + 10)
+    for (const entry of merged) {
+      const c = entry.candidate
+      const titleCompact = String(c.title ?? '').normalize('NFKC').toLowerCase().replace(/[\s\-_·.,/?!()[\]{}:;"']+/g, '')
+      const isPrimarySubject = Boolean(titleCompact.length >= 2 && normCompactQuery.includes(titleCompact))
+        || (Array.isArray(c.aliases) && c.aliases.some(a => {
+          const ac = String(a ?? '').normalize('NFKC').toLowerCase().replace(/[\s\-_·.,/?!()[\]{}:;"']+/g, '')
+          return ac.length >= 2 && normCompactQuery.includes(ac)
+        }))
+      let text = `${c.title || ''} ${c.summary || ''}`
+      if (typeof c.loadText === 'function') {
+        try {
+          const loaded = c.loadText()
+          if (typeof loaded === 'string') text += ` ${loaded}`
+        } catch {}
+      }
+      let shortHits = 0
+      for (const re of patterns) if (re.test(text)) shortHits++
+      if (shortHits > 0) entry.score += isPrimarySubject ? shortHits * 4 : shortHits * boostStep
+    }
+  }
+
+  return merged
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, limit)
+    .map(entry => entry.candidate)
+}
 import { AMBIGUITY_HINT_RULE, formatAmbiguityHint, isAmbiguityEntry, ontologyAmbiguityView } from './egdesk-ontology-ambiguity.mjs'
 export { AMBIGUITY_HINT_RULE, formatAmbiguityHint, ontologyAmbiguityView }
 

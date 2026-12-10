@@ -434,18 +434,40 @@ function stripUnchangedPrefix(line, beforeLines) {
   return line;
 }
 
-function extractActiveSnapshotPlanText(snap, snapNode, rawLog) {
+function buildPlanChangeIndex(rawLog) {
+  const index = new Map();
+  for (const entry of Array.isArray(rawLog) ? rawLog : []) {
+    if (!entry || entry.revertedAt || !PLAN_CHANGE_LOG_KINDS.has(entry.kind)) continue;
+    for (const c of Array.isArray(entry.changes) ? entry.changes : []) {
+      if (c?.collection !== 'nodes' || !c.key || typeof c.after?.body !== 'string') continue;
+      if (!index.has(c.key)) {
+        index.set(c.key, { firstBeforeBody: typeof c.before?.body === 'string' ? c.before.body : null });
+      }
+    }
+  }
+  return index;
+}
+
+function extractActiveSnapshotPlanText(snap, snapNode, rawLogOrIndex) {
   if (!snap || snap.status !== 'planned' || typeof snapNode?.body !== 'string' || !snapNode.body.trim()) return null;
   let firstBeforeBody = null;
   let hasActiveChange = false;
-  for (const entry of Array.isArray(rawLog) ? rawLog : []) {
-    if (!entry || entry.revertedAt || !PLAN_CHANGE_LOG_KINDS.has(entry.kind)) continue;
-    const bodyChange = (Array.isArray(entry.changes) ? entry.changes : []).find(
-      (c) => c?.collection === 'nodes' && c.key === snap.id && typeof c.after?.body === 'string',
-    );
-    if (!bodyChange) continue;
-    if (!hasActiveChange && typeof bodyChange.before?.body === 'string') firstBeforeBody = bodyChange.before.body;
-    hasActiveChange = true;
+  if (rawLogOrIndex instanceof Map) {
+    const hit = rawLogOrIndex.get(snap.id);
+    if (hit) {
+      hasActiveChange = true;
+      firstBeforeBody = hit.firstBeforeBody;
+    }
+  } else {
+    for (const entry of Array.isArray(rawLogOrIndex) ? rawLogOrIndex : []) {
+      if (!entry || entry.revertedAt || !PLAN_CHANGE_LOG_KINDS.has(entry.kind)) continue;
+      const bodyChange = (Array.isArray(entry.changes) ? entry.changes : []).find(
+        (c) => c?.collection === 'nodes' && c.key === snap.id && typeof c.after?.body === 'string',
+      );
+      if (!bodyChange) continue;
+      if (!hasActiveChange && typeof bodyChange.before?.body === 'string') firstBeforeBody = bodyChange.before.body;
+      hasActiveChange = true;
+    }
   }
   if (!hasActiveChange) return null;
   const currentLines = extractBodyLines(snapNode.body);
@@ -584,11 +606,28 @@ function scopeTag(scope) {
   return ONTOLOGY_MAP_V2_TEXT.evidenceFields.scopeAgent(label);
 }
 
+const MAP_LIST_SEEN = new WeakMap();
 function pushMapList(map, key, value) {
   if (!key) return;
   let arr = map.get(key);
-  if (!arr) { arr = []; map.set(key, arr); }
-  if (!arr.includes(value)) arr.push(value);
+  if (!arr) {
+    arr = [value];
+    map.set(key, arr);
+    return;
+  }
+  if (arr.length < 12) {
+    if (!arr.includes(value)) arr.push(value);
+    return;
+  }
+  let seen = MAP_LIST_SEEN.get(arr);
+  if (!seen) {
+    seen = new Set(arr);
+    MAP_LIST_SEEN.set(arr, seen);
+  }
+  if (!seen.has(value)) {
+    seen.add(value);
+    arr.push(value);
+  }
 }
 
 function buildSnapshotParts(snapshot, ownOccurrences, nodesById, logsByRef, logsByNode, factsByOccurrence) {
@@ -1014,6 +1053,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
   }
 
   // 5. Build snapshots & snapshot parts inside each subject
+  const planChangeIndex = snapshots.length > 0 ? buildPlanChangeIndex(rawLog) : null;
   for (const snap of snapshots) {
     const subj = subjectsById.get(snap.subjectId);
     if (!subj) continue;
@@ -1027,7 +1067,7 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
       : (DEFERRED_STATUSES.has(snapStatus) && rawSnapSlice === 'present')
         ? 'future'
         : rawSnapSlice;
-    const planText = extractActiveSnapshotPlanText(snap, snapNode, rawLog);
+    const planText = extractActiveSnapshotPlanText(snap, snapNode, planChangeIndex);
     const snapItem = {
       itemKey: `snapshot:${snap.snapshotId}`,
       id: snap.id,
@@ -1873,21 +1913,32 @@ export function buildOntologyHumanModel(graph, {
     return latest;
   };
   const activeFactCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => !f.supersededBy && !f.retracted).length : 0);
-  const totalConflictCount = world.subjects.reduce((acc, s) => acc + conflictCountOfSubject(s), 0);
+  const subjectStatsById = new Map();
+  let totalConflictCount = 0;
+  for (const s of world.subjects) {
+    const conflicts = conflictCountOfSubject(s);
+    const updatedMs = lastUpdatedMsOfSubject(s);
+    const activeFacts = activeFactCountOfSubject(s);
+    subjectStatsById.set(s.id, { conflicts, updatedMs, activeFacts });
+    totalConflictCount += conflicts;
+  }
   const activeFilter = filter === 'conflicts' ? 'conflicts' : 'all';
   const activeSliceFilter = ['past', 'present', 'future'].includes(sliceFilter) ? sliceFilter : 'all';
   const rawEligible = activeFilter === 'conflicts'
-    ? world.subjects.filter((s) => conflictCountOfSubject(s) > 0)
+    ? world.subjects.filter((s) => (subjectStatsById.get(s.id)?.conflicts || 0) > 0)
     : world.subjects;
   const subjectKindRank = { snapshot: 0, world: 1, concept: 2 };
   const eligibleSubjects = rawEligible
-    .map((s, idx) => ({
-      s,
-      idx,
-      conflicts: conflictCountOfSubject(s),
-      kindRank: subjectKindRank[s?.kind] ?? 2,
-      updatedMs: lastUpdatedMsOfSubject(s),
-    }))
+    .map((s, idx) => {
+      const stats = subjectStatsById.get(s.id) || { conflicts: 0, updatedMs: 0, activeFacts: 0 };
+      return {
+        s,
+        idx,
+        conflicts: stats.conflicts,
+        kindRank: subjectKindRank[s?.kind] ?? 2,
+        updatedMs: stats.updatedMs,
+      };
+    })
     .sort((a, b) => {
       const ca = a.conflicts > 0 ? 1 : 0;
       const cb = b.conflicts > 0 ? 1 : 0;
@@ -1899,22 +1950,26 @@ export function buildOntologyHumanModel(graph, {
     })
     .map((entry) => entry.s);
 
+  const eligibleById = new Map(eligibleSubjects.map((s) => [s.id, s]));
   const focusedHit = findSubjectAndItemForFocus(world, { pendingSnapshotId, pendingConceptId, pendingChangeId });
-  const resolvedSubjectId = (focusedHit.subjectId && eligibleSubjects.some((s) => s.id === focusedHit.subjectId))
+  const resolvedSubjectId = (focusedHit.subjectId && eligibleById.has(focusedHit.subjectId))
     ? focusedHit.subjectId
-    : (subjectId && eligibleSubjects.some((s) => s.id === subjectId))
+    : (subjectId && eligibleById.has(subjectId))
       ? subjectId
       : (eligibleSubjects[0]?.id || null);
 
-  const topics = eligibleSubjects.map((subj) => ({
-    id: subj.id,
-    label: sanitizeHumanLabel(subj.label),
-    active: subj.id === resolvedSubjectId,
-    conflictCount: conflictCountOfSubject(subj),
-    kindRank: subjectKindRank[subj?.kind] ?? 2,
-    lastUpdatedMs: lastUpdatedMsOfSubject(subj),
-    activeFactCount: activeFactCountOfSubject(subj),
-  }));
+  const topics = eligibleSubjects.map((subj) => {
+    const stats = subjectStatsById.get(subj.id) || { conflicts: 0, updatedMs: 0, activeFacts: 0 };
+    return {
+      id: subj.id,
+      label: sanitizeHumanLabel(subj.label),
+      active: subj.id === resolvedSubjectId,
+      conflictCount: stats.conflicts,
+      kindRank: subjectKindRank[subj?.kind] ?? 2,
+      lastUpdatedMs: stats.updatedMs,
+      activeFactCount: stats.activeFacts,
+    };
+  });
   const overviewFactCount = topics.reduce((acc, t) => acc + (t.activeFactCount || 0), 0);
   const overviewSummary = {
     subjectCount: topics.length,
@@ -1928,7 +1983,7 @@ export function buildOntologyHumanModel(graph, {
     if (itemKey) itemsByKey.set(itemKey, { itemKey, ...meta });
   };
 
-  const subj = resolvedSubjectId ? eligibleSubjects.find((s) => s.id === resolvedSubjectId) || null : null;
+  const subj = resolvedSubjectId ? eligibleById.get(resolvedSubjectId) || null : null;
   let focusedTopic = null;
   let supersededCount = 0;
   let hiddenSupersededCount = 0;
@@ -2158,12 +2213,59 @@ export function buildOntologyHumanModel(graph, {
     .replace(/^[\s·:|-]+|[\s·:|-]+$/g, '')
     .trim();
   const recentKindMap = ONTOLOGY_AGENCY_TEXT.recentKindLabels || {};
-  const recentChanges = world.logs
+  const recentRawLogs = world.logs
     .filter((l) => l.kind !== 'place_topics' && l.kind !== 'place_sync' && !NON_MUTATING_AUDIT_KINDS.has(l.kind) && l.kind !== 'seed_import')
-    .slice(0, 8)
+    .slice(0, 8);
+  const recentChangeIds = new Set(recentRawLogs.map((l) => l.changeId).filter(Boolean));
+  const recentHitByChangeId = new Map();
+  const worldSubjectById = new Map();
+  if (recentChangeIds.size > 0) {
+    for (const s of world.subjects) {
+      worldSubjectById.set(s.id, s);
+      if (recentHitByChangeId.size >= recentChangeIds.size) continue;
+      // Preserve exact findSubjectAndItemForFocus precedence: facts (active first) -> thoughts (active first) -> snapshots -> subject
+      const factHitsByCid = new Map();
+      for (const f of s.facts) {
+        for (const le of f.evidence?.logEntries || []) {
+          const cid = le?.changeId;
+          if (!cid || !recentChangeIds.has(cid) || recentHitByChangeId.has(cid)) continue;
+          const prev = factHitsByCid.get(cid);
+          if (!prev || (prev.superseded && !f.supersededBy)) {
+            factHitsByCid.set(cid, { subjectId: s.id, itemKey: f.itemKey, superseded: Boolean(f.supersededBy) });
+          }
+        }
+      }
+      for (const [cid, hit] of factHitsByCid) recentHitByChangeId.set(cid, { subjectId: hit.subjectId, itemKey: hit.itemKey });
+      const thoughtHitsByCid = new Map();
+      for (const th of s.thoughts) {
+        for (const le of th.evidence?.logEntries || []) {
+          const cid = le?.changeId;
+          if (!cid || !recentChangeIds.has(cid) || recentHitByChangeId.has(cid)) continue;
+          const prev = thoughtHitsByCid.get(cid);
+          if (!prev || (prev.superseded && !th.supersededBy)) {
+            thoughtHitsByCid.set(cid, { subjectId: s.id, itemKey: th.itemKey, superseded: Boolean(th.supersededBy) });
+          }
+        }
+      }
+      for (const [cid, hit] of thoughtHitsByCid) recentHitByChangeId.set(cid, { subjectId: hit.subjectId, itemKey: hit.itemKey });
+      for (const sn of s.snapshots) {
+        for (const le of sn.evidence?.logEntries || []) {
+          const cid = le?.changeId;
+          if (!cid || !recentChangeIds.has(cid) || recentHitByChangeId.has(cid)) continue;
+          recentHitByChangeId.set(cid, { subjectId: s.id, itemKey: sn.itemKey });
+        }
+      }
+      for (const le of s.evidence?.logEntries || []) {
+        const cid = le?.changeId;
+        if (!cid || !recentChangeIds.has(cid) || recentHitByChangeId.has(cid)) continue;
+        recentHitByChangeId.set(cid, { subjectId: s.id, itemKey: s.itemKey });
+      }
+    }
+  }
+  const recentChanges = recentRawLogs
     .map((l) => {
-      const hit = findSubjectAndItemForFocus(world, { pendingChangeId: l.changeId });
-      const subjMatch = hit.subjectId ? world.subjects.find((s) => s.id === hit.subjectId) : null;
+      const hit = recentHitByChangeId.get(l.changeId) || { subjectId: null, itemKey: null };
+      const subjMatch = hit.subjectId ? worldSubjectById.get(hit.subjectId) || null : null;
       const friendlyKind = recentKindMap[l.kind] || l.kindLabel;
       const rawSnippet = l.kind === 'forbid' ? '' : stripInternalIds(sanitizeHumanLabel(l.reason || l.about || l.messageSnippet || '', ''));
       const subjName = l.kind === 'forbid' ? '' : stripInternalIds(subjMatch ? sanitizeHumanLabel(subjMatch.label, '') : '');
@@ -3173,7 +3275,8 @@ export function buildOntologyWorldLoopModel(graph, {
   });
 
   const highlightedSet = new Set(usedHit.highlightedKeys);
-  const worldSubject = base.focusedTopic ? world.subjects.find((s) => s.id === base.focusedTopic.id) || null : null;
+  const worldById = new Map(world.subjects.map((s) => [s.id, s]));
+  const worldSubject = base.focusedTopic ? worldById.get(base.focusedTopic.id) || null : null;
   const topicLabel = base.focusedTopic?.label || '';
 
   const decorateProvenance = (prov, { rawNode = null, evidence = null, rawLogs = [], explicitTime = '' } = {}) => {
@@ -3534,7 +3637,6 @@ export function buildOntologyWorldLoopModel(graph, {
     }
     return conflicted.size;
   };
-  const worldById = new Map(world.subjects.map((s) => [s.id, s]));
   let totalConflictCount = 0;
   for (const topic of base.topics) {
     topic.conflictCount = countProtectedAndContradicts(worldById.get(topic.id));
@@ -3933,6 +4035,75 @@ function briefSingleLine(value, max = 140) {
     .slice(0, max);
 }
 
+const BRIEF_URL_RE = /https?:\/\/[^\s"'<>)\]}]+/gi;
+const BRIEF_FILE_RE = /(?:^|[\s([{"'`/\\])([A-Za-z0-9_.-]+\.(?:json|ya?ml|toml|conf|cfg|env|ini|md|txt|sql|sh|mjs|cjs|js|ts|tsx|py|go|rs|dockerfile|nginx|xml|csv|pdf))\b/gi;
+
+function extractBriefLinkedResourceHints(entries, { parentRef = '', maxHints = 2 } = {}) {
+  const hints = [];
+  const seen = new Set();
+  const limit = Math.max(0, Number.isFinite(maxHints) ? Math.floor(maxHints) : 2);
+  if (!limit || !Array.isArray(entries) || !entries.length) return hints;
+
+  const pushHint = (sig, target) => {
+    if (!sig || seen.has(sig) || hints.length >= limit) return;
+    seen.add(sig);
+    hints.push(target);
+  };
+
+  for (const item of entries) {
+    if (hints.length >= limit) break;
+    const chunks = typeof item === 'string'
+      ? [item]
+      : [item?.title, item?.displayFact, item?.value, item?.bodyText, item?.note, item?.provenance?.path, item?.evidence?.path];
+    for (const rawChunk of chunks) {
+      if (hints.length >= limit) break;
+      const text = str(rawChunk);
+      if (!text) continue;
+      // 1. Safe HTTP(S) URLs -> browser cardRef with urlMatch
+      let withoutUrls = text;
+      for (const m of text.matchAll(BRIEF_URL_RE)) {
+        if (hints.length >= limit) break;
+        const candidateUrl = m[0].replace(/[.,;:!?]+$/, '');
+        withoutUrls = withoutUrls.replace(m[0], ' ');
+        try {
+          const parsed = new URL(candidateUrl);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+          if (parsed.username || parsed.password) continue;
+          const host = str(parsed.hostname).toLowerCase();
+          if (!host || !host.includes('.')) continue;
+          pushHint(`url:${host}`, {
+            label: briefSingleLine(host, 100),
+            cardType: 'browser',
+            urlMatch: briefSingleLine(host, 200),
+            emphasis: 'spotlight',
+            level: 'card',
+            ...(parentRef ? { parentRef } : {}),
+            zoomHint: 1.0,
+          });
+        } catch { /* ignore malformed URL */ }
+      }
+      // 2. Workspace / config filenames (skip internal ontology/facts paths & internal keys)
+      if (/^(?:ontology|facts)\//i.test(text)) continue;
+      for (const m of withoutUrls.matchAll(BRIEF_FILE_RE)) {
+        if (hints.length >= limit) break;
+        const baseName = str(m[1]);
+        if (!baseName || baseName.length < 3 || looksLikeInternalKey(baseName)) continue;
+        if (/^(?:ontology|seed|membrain)/i.test(baseName)) continue;
+        pushHint(`file:${baseName.toLowerCase()}`, {
+          label: briefSingleLine(baseName, 100),
+          cardType: 'file',
+          titleMatch: briefSingleLine(baseName, 100),
+          emphasis: 'spotlight',
+          level: 'card',
+          ...(parentRef ? { parentRef } : {}),
+          zoomHint: 1.0,
+        });
+      }
+    }
+  }
+  return hints;
+}
+
 /**
  * buildSubjectVisualBrief(modelOrGraph, subjectId, options) -> Visual Brief v2.5 payload or null.
  * Pure builder converting any Ontology subject (from a Human/WorldLoop view-model, World model,
@@ -4056,7 +4227,10 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
   if (Array.isArray(options.lintFindings)) {
     lintItems = options.lintFindings;
   } else if (rawGraph) {
-    const safeForLint = filterProhibitedGraph(rawGraph);
+    const lintProhibited = collectProhibitedRecords(rawGraph);
+    const safeForLint = lintProhibited.ids.size > 0 || lintProhibited.hasProhibited === true
+      ? filterProhibitedGraph(rawGraph, lintProhibited.ids)
+      : rawGraph;
     const rawLintList = Array.isArray(safeForLint?.lint)
       ? safeForLint.lint
       : (Array.isArray(safeForLint?.lint?.findings) ? safeForLint.lint.findings : []);
@@ -4285,17 +4459,20 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
         kind: 'start',
         tone: conflictEntries.length > 0 ? 'warning' : 'primary',
         badge: B.badgeActive(activeEntries.length),
-        cardRef: { label: briefSingleLine(topicLabel, 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight', level: 'entity', parentRef: B.sourceLabel, zoomHint: 0.72 },
+        cardRef: { label: briefSingleLine(topicLabel, 100), cardType: 'ontology', titleMatch: briefSingleLine(topicLabel, 100), emphasis: 'spotlight', level: 'entity', parentRef: B.sourceLabel, zoomHint: 0.72 },
       },
-      ...subjectRelated.map((rel, idx) => ({
-        id: `rel-${idx + 1}`,
-        label: briefSingleLine(sanitizeHumanLabel(rel.label), 56),
-        kind: 'process',
-        tone: 'info',
-        ...(rel.sharedLabel ? { sublabel: briefSingleLine(rel.sharedLabel, 72) } : {}),
-        ...(rel.relationCount > 1 ? { badge: ONTOLOGY_AGENCY_TEXT.relatedEdgeLabel(rel.relationCount) } : {}),
-        cardRef: { label: briefSingleLine(sanitizeHumanLabel(rel.label), 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight', level: 'entity', parentRef: B.sourceLabel, zoomHint: 0.72 },
-      })),
+      ...subjectRelated.map((rel, idx) => {
+        const relLabel = briefSingleLine(sanitizeHumanLabel(rel.label), 100);
+        return {
+          id: `rel-${idx + 1}`,
+          label: briefSingleLine(relLabel, 56),
+          kind: 'process',
+          tone: 'info',
+          ...(rel.sharedLabel ? { sublabel: briefSingleLine(rel.sharedLabel, 72) } : {}),
+          ...(rel.relationCount > 1 ? { badge: ONTOLOGY_AGENCY_TEXT.relatedEdgeLabel(rel.relationCount) } : {}),
+          cardRef: { label: relLabel, cardType: 'ontology', titleMatch: relLabel, emphasis: 'spotlight', level: 'entity', parentRef: B.sourceLabel, zoomHint: 0.72 },
+        };
+      }),
     ];
     const relEdges = subjectRelated.map((rel, idx) => ({
       from: 'rel-0',
@@ -4327,20 +4504,49 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
   const subjectSpotlightTarget = {
     label: briefSingleLine(B.spotlightLabel(topicLabel), 110),
     cardType: 'ontology',
-    titleMatch: '기억 지도',
+    titleMatch: briefSingleLine(topicLabel, 100),
     emphasis: 'spotlight',
     level: 'entity',
     parentRef: B.sourceLabel,
     zoomHint: 0.72,
   };
+  const subjectDeskMapTarget = {
+    label: B.sourceLabel,
+    cardType: 'ontology',
+    titleMatch: '기억 지도',
+    emphasis: 'spotlight',
+    level: 'desk',
+    zoomHint: 0.45,
+  };
   const subjectCardParentRef = briefSingleLine(`${B.sourceLabel} › ${topicLabel}`, 96);
+  const subjectResourceHints = extractBriefLinkedResourceHints(activeEntries, { parentRef: topicLabel, maxHints: 3 });
+  if (Array.isArray(options.openCanvasCards) && options.openCanvasCards.length > 0 && subjectResourceHints.length < 3) {
+    const matchedOpen = matchCanvasCardsForSubject(focused, options.openCanvasCards, { maxCards: 3 });
+    const seenCardIds = new Set(subjectResourceHints.map((h) => h.cardId).filter(Boolean));
+    for (const m of matchedOpen.matches) {
+      if (subjectResourceHints.length >= 3 || !m?.cardId || seenCardIds.has(m.cardId)) continue;
+      seenCardIds.add(m.cardId);
+      const cardType = ['browser', 'file', 'memo', 'terminal', 'chat', 'canvas'].includes(m.kind) ? m.kind : undefined;
+      subjectResourceHints.push({
+        label: briefSingleLine(m.title, 100),
+        cardId: m.cardId,
+        ...(cardType ? { cardType } : {}),
+        titleMatch: briefSingleLine(m.title, 100),
+        emphasis: 'spotlight',
+        level: 'card',
+        parentRef: topicLabel,
+        zoomHint: 1.0,
+      });
+    }
+  }
+  const subjectSpotlightTargets = [subjectSpotlightTarget, ...subjectResourceHints, subjectDeskMapTarget].slice(0, 6);
 
   if (options.includeSpotlight !== false) {
     blocks.push({
       id: 'spotlight-ontology',
       type: 'spotlight',
       title: B.spotlightTitle,
-      targets: [subjectSpotlightTarget],
+      targets: subjectSpotlightTargets,
     });
   }
 
@@ -4365,7 +4571,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
           target: {
             label: briefSingleLine(B.spotlightLabel(topicLabel), 100),
             cardType: 'ontology',
-            titleMatch: '기억 지도',
+            titleMatch: briefSingleLine(topicLabel, 100),
             emphasis: 'spotlight',
             level: 'entity',
             parentRef: B.sourceLabel,
@@ -4387,7 +4593,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     parentRef: B.sourceLabel,
     zoomHint: 0.72,
     blockIds: ['hero-subject', 'metrics-memory'].filter((id) => blockIds.has(id)),
-    spotlight: [subjectSpotlightTarget],
+    spotlight: [subjectSpotlightTarget, ...subjectResourceHints.slice(0, 2)],
   });
   const activeStepBlocks = ['callout-conflicts', 'callout-confirmed', 'callout-duplicates', 'checklist-active', 'callout-empty'].filter((id) => blockIds.has(id));
   if (activeStepBlocks.length) {
@@ -4720,7 +4926,12 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
   const O = ONTOLOGY_AGENCY_TEXT.overviewBriefCopy;
 
   const rawGraph = options.graph || (Array.isArray(modelOrGraph.nodes) ? modelOrGraph : null);
-  const safeGraph = rawGraph ? filterProhibitedGraph(rawGraph) : null;
+  const ovProhibited = rawGraph ? collectProhibitedRecords(rawGraph) : null;
+  const safeGraph = rawGraph
+    ? (ovProhibited.ids.size > 0 || ovProhibited.hasProhibited === true
+      ? filterProhibitedGraph(rawGraph, ovProhibited.ids)
+      : rawGraph)
+    : null;
   const world = safeGraph
     ? buildOntologyWorldModel(safeGraph, {
       roomId: 'all',
@@ -4767,6 +4978,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
       id: subj.id,
       label: label || ONTOLOGY_HUMAN_MAP_TEXT.untitledTopic,
       activeFacts: activeFacts.length,
+      activeFactItems: activeFacts,
       confirmedCount,
       conflictCount,
       itemCount,
@@ -4937,7 +5149,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
   const overviewEntityRef = (s) => ({
     label: briefSingleLine(s.label, 100),
     cardType: 'ontology',
-    titleMatch: '기억 지도',
+    titleMatch: briefSingleLine(s.label, 100),
     emphasis: 'spotlight',
     level: 'entity',
     parentRef: O.headline,
@@ -5106,7 +5318,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
   const topEntitySpotlights = subjectSummaries.slice(0, 4).map((s) => ({
     label: briefSingleLine(s.label, 100),
     cardType: 'ontology',
-    titleMatch: '기억 지도',
+    titleMatch: briefSingleLine(s.label, 100),
     emphasis: 'spotlight',
     level: 'entity',
     parentRef: O.headline,
@@ -5118,13 +5330,22 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
       180,
     ),
   }));
+  const overviewResourceHints = extractBriefLinkedResourceHints(
+    subjectSummaries.slice(0, 6).flatMap((s) => s.activeFactItems || []),
+    { parentRef: O.headline, maxHints: 2 },
+  );
+  const overviewSpotlightTargets = [
+    overviewDeskTarget,
+    ...topEntitySpotlights.slice(0, 3),
+    ...overviewResourceHints,
+  ].slice(0, 6);
 
   if (options.includeSpotlight !== false) {
     blocks.push({
       id: 'spotlight-ontology',
       type: 'spotlight',
       title: B.spotlightTitle,
-      targets: [overviewDeskTarget],
+      targets: overviewSpotlightTargets,
     });
   }
 
@@ -5222,6 +5443,7 @@ const CARD_MATCH_STOPWORDS = new Set([
   '사용', '운영', '진행', '예정', '완료', '변경', '확인', '정리', '기준', '방식', '환경', '정보',
   '있다', '없다', '한다', '했다', '이다', '입니다', '합니다', '된다', '됐다', '중이다', '한다',
   '그리고', '또한', '또는', '대한', '관련', '통해', '위해', '경우', '기준', '기본',
+  '에서', '으로', '에서는', '으로는', '에서도', '으로도', '까지', '부터', '처럼', '보다', '하고',
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'have', 'has',
   'not', 'but', 'all', 'any', 'can', 'will', 'new', 'old', 'use', 'uses', 'used', 'using',
   'http', 'https', 'www', 'com', 'org', 'net', 'io', 'kr', 'co', 'app', 'dev', 'html', 'htm',
@@ -5230,7 +5452,27 @@ const CARD_MATCH_STOPWORDS = new Set([
   'txt', 'yaml', 'yml', 'toml', 'conf', 'cfg', 'env', 'log', 'mjs', 'cjs', 'js', 'ts', 'css',
 ]);
 
+const KO_CARD_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|에서|으로|의|은|는|이|가|을|를|로|도|만)$/;
 const KO_SUFFIX_RE = /(?:에서는|으로는|에서도|으로도|까지는|부터는|이라고|합니다|입니다|사용한다|운영한다|진행한다|에서|으로|까지|부터|처럼|보다|하고|이며|이고|이나|이다|했다|한다|된다|은|는|이|가|을|를|의|에|로|도|만|와|과)$/;
+
+function stripSafeKoreanParticleForCard(token) {
+  if (typeof token !== 'string' || !token) return '';
+  const match = token.match(KO_CARD_PARTICLE_RE);
+  if (!match) return token;
+  const stem = token.slice(0, token.length - match[0].length);
+  if (!stem) return token;
+  const hangulCount = (stem.match(/[가-힣]/g) || []).length;
+  if (hangulCount >= 2) return stem;
+  if (hangulCount === 0 && /^[a-z0-9][a-z0-9._-]{1,}$/i.test(stem)) return stem;
+  return token;
+}
+
+function normCardParticleCompact(rawText) {
+  const clean = str(rawText).normalize('NFKC').toLowerCase();
+  if (!clean) return '';
+  const stripped = clean.replace(/[^\s,/?!()[\]{}:;"']+/g, (tok) => stripSafeKoreanParticleForCard(tok));
+  return normSubjectCompact(stripped);
+}
 
 function extractCardMatchTokens(rawText) {
   const clean = str(rawText).normalize('NFKC').toLowerCase();
@@ -5243,11 +5485,21 @@ function extractCardMatchTokens(rawText) {
     seen.add(t);
     out.push(t);
   };
+  for (const word of clean.split(/[\s,/?!()[\]{}:;"']+/).filter(Boolean)) {
+    const safeStem = stripSafeKoreanParticleForCard(word);
+    if (safeStem !== word && safeStem.length >= 2) {
+      const safeCompact = normSubjectCompact(safeStem);
+      if (safeCompact.length >= 2) push(safeCompact);
+    }
+  }
   for (const tok of raw) {
     if (/[가-힣]/.test(tok)) {
+      const safeParticle = stripSafeKoreanParticleForCard(tok);
+      if (safeParticle !== tok && safeParticle.length >= 2) push(safeParticle);
       const stripped = tok.replace(KO_SUFFIX_RE, '');
-      if (stripped.length >= 2) push(stripped);
-      if (stripped !== tok) push(tok);
+      const strippedHangul = (stripped.match(/[가-힣]/g) || []).length;
+      if (strippedHangul >= 2) push(stripped);
+      push(tok);
     } else {
       push(tok);
       if (tok.includes('-') || tok.includes('_')) {
@@ -5367,12 +5619,14 @@ function extractSubjectTerms(subjectModel) {
   return [...weighted.values()].sort((a, b) => (b.weight - a.weight) || (a.term < b.term ? -1 : 1));
 }
 
-function fieldMatchesTerm(fieldTokens, fieldCompact, termObj) {
-  if (!fieldCompact) return false;
+function fieldMatchesTerm(fieldTokens, fieldCompact, termObj, fieldNormCompact = '') {
+  if (!fieldCompact && !fieldNormCompact) return false;
   if (fieldTokens.has(termObj.term)) return true;
   if (termObj.compact && termObj.compact.length >= 2) {
     if (fieldTokens.has(termObj.compact)) return true;
-    if (termObj.compact.length >= 2 && fieldCompact.includes(termObj.compact)) {
+    const inCompact = (fieldCompact && fieldCompact.includes(termObj.compact))
+      || (fieldNormCompact && fieldNormCompact.includes(termObj.compact));
+    if (inCompact) {
       // For short ASCII terms (2 chars like 'qa' or 'db'), require token boundary to avoid matching inside unrelated English words
       if (/^[a-z0-9]{2}$/.test(termObj.compact)) return fieldTokens.has(termObj.compact);
       return true;
@@ -5429,6 +5683,7 @@ export function matchCanvasCardsForSubject(subjectModel, openCards = [], { minSc
         ...f,
         tokens: new Set(extractCardMatchTokens(f.raw)),
         compact: normSubjectCompact(f.raw),
+        normCompact: normCardParticleCompact(f.raw),
       }));
 
     if (!fields.length) continue;
@@ -5440,7 +5695,7 @@ export function matchCanvasCardsForSubject(subjectModel, openCards = [], { minSc
     for (const termObj of termEntries) {
       let bestMult = 0;
       for (const field of fields) {
-        if (fieldMatchesTerm(field.tokens, field.compact, termObj)) {
+        if (fieldMatchesTerm(field.tokens, field.compact, termObj, field.normCompact)) {
           if (field.mult > bestMult) bestMult = field.mult;
         }
       }

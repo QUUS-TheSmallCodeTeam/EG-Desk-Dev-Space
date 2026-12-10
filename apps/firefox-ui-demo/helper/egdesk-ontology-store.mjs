@@ -2080,25 +2080,39 @@ export class OntologyStore {
         else patchMap.delete(mapKey);
       };
 
-      const normAlias = v => String(v ?? '').normalize('NFKC').trim().toLowerCase();
+      const normAlias = v => String(v ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
       const existingAliases = Array.isArray(target.aliases) ? [...target.aliases] : [];
       const aliasSeen = new Set([normAlias(target.label), ...existingAliases.map(normAlias)].filter(Boolean));
       const nextAliases = [...existingAliases];
       for (const candidate of [source.label, ...(Array.isArray(source.aliases) ? source.aliases : [])]) {
         if (typeof candidate !== 'string' || !candidate.trim()) continue;
-        const clean = candidate.trim();
+        const clean = candidate.normalize('NFKC').replace(/\s+/g, ' ').trim();
         const k = normAlias(clean);
         if (!k || aliasSeen.has(k)) continue;
         aliasSeen.add(k);
         nextAliases.push(clean);
       }
 
-      const targetAbbr = plain(target.abbreviations) ? { ...target.abbreviations } : {};
+      let nextAbbr = null;
       let abbrChanged = false;
-      if (plain(source.abbreviations)) {
+      if (Array.isArray(source.abbreviations) && (!target.abbreviations || Array.isArray(target.abbreviations))) {
+        const existingAbbr = Array.isArray(target.abbreviations) ? [...target.abbreviations] : [];
+        const abbrSeen = new Set(existingAbbr.map(normAlias).filter(Boolean));
+        nextAbbr = [...existingAbbr];
+        for (const item of source.abbreviations) {
+          if (typeof item !== 'string' || !item.trim()) continue;
+          const clean = item.normalize('NFKC').replace(/\s+/g, ' ').trim();
+          const k = normAlias(clean);
+          if (!k || abbrSeen.has(k)) continue;
+          abbrSeen.add(k);
+          nextAbbr.push(clean);
+          abbrChanged = true;
+        }
+      } else if (plain(source.abbreviations) && (!target.abbreviations || plain(target.abbreviations))) {
+        nextAbbr = plain(target.abbreviations) ? { ...target.abbreviations } : {};
         for (const [k, v] of Object.entries(source.abbreviations)) {
-          if (!Object.prototype.hasOwnProperty.call(targetAbbr, k)) {
-            targetAbbr[k] = structuredClone(v);
+          if (!Object.prototype.hasOwnProperty.call(nextAbbr, k)) {
+            nextAbbr[k] = structuredClone(v);
             abbrChanged = true;
           }
         }
@@ -2149,7 +2163,7 @@ export class OntologyStore {
 
       const targetUpdates = {};
       if (JSON.stringify(nextAliases) !== JSON.stringify(target.aliases ?? [])) targetUpdates.aliases = nextAliases;
-      if (abbrChanged) targetUpdates.abbreviations = targetAbbr;
+      if (abbrChanged) targetUpdates.abbreviations = nextAbbr;
       const mergedTargetRels = rewriteRelationsMap(target.relations, source.relations, targetId);
       if (JSON.stringify(mergedTargetRels) !== JSON.stringify(target.relations ?? {})) targetUpdates.relations = mergedTargetRels;
       const mergedTargetRelEdges = rewriteRelationEdgesList(target.relationEdges, source.relationEdges);
@@ -2160,11 +2174,15 @@ export class OntologyStore {
       let movedSnapshots = 0;
       let rewiredEdges = 0;
 
+      const snapshotDocIds = new Set(graph.snapshots.map(s => s?.id).filter(Boolean));
       for (const node of graph.nodes) {
         if (!node || node.id === sourceId || node.id === targetId) continue;
         const updates = {};
-        if (node.about === sourceId) { updates.about = targetId; if (node.type === 'fact') movedFacts += 1; }
-        if (node.subjectId === sourceId && node.snapshotId == null) updates.subjectId = targetId;
+        let factReassigned = false;
+        if (node.about === sourceId) { updates.about = targetId; factReassigned = true; }
+        if (node.aboutConceptId === sourceId) { updates.aboutConceptId = targetId; factReassigned = true; }
+        if (node.subjectId === sourceId && !snapshotDocIds.has(node.id)) { updates.subjectId = targetId; factReassigned = true; }
+        if (factReassigned && node.type === 'fact') movedFacts += 1;
         if (plain(node.relations) && Object.values(node.relations).some(arr => Array.isArray(arr) && arr.includes(sourceId))) {
           const nextRels = rewriteRelationsMap(node.relations, null, node.id);
           if (JSON.stringify(nextRels) !== JSON.stringify(node.relations)) updates.relations = nextRels;
