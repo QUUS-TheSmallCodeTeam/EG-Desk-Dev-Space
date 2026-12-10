@@ -102,7 +102,12 @@ function getCardSizeForBlock(block, isFlowSubNode = false) {
   switch (block?.type) {
     case 'hero':
       return { width: 420, height: 188 };
-    case 'metrics':
+    case 'metrics': {
+      const itemCount = Array.isArray(block.items) ? Math.min(block.items.length, 6) : 0;
+      const rows = Math.max(1, Math.ceil(itemCount / 2));
+      const height = rows <= 1 ? 188 : rows === 2 ? 236 : 296;
+      return { width: rows >= 2 ? 340 : 320, height };
+    }
     case 'bar-chart':
     case 'callout':
       return { width: 320, height: 188 };
@@ -904,6 +909,25 @@ function createHtmlEl(doc, tag, { className = '', attrs = null, data = null, tex
   return el;
 }
 
+function estimateEdgeLabelWidth(label) {
+  const text = String(label || '');
+  let px = 16;
+  for (const ch of text) {
+    px += ch.codePointAt(0) > 0x2ff ? 11 : 7;
+  }
+  return Math.max(44, Math.min(200, px));
+}
+
+function mergeSpatialOptions(prevOptions, nextOptions) {
+  const merged = { ...(isPlainObject(prevOptions) ? prevOptions : {}) };
+  if (isPlainObject(nextOptions)) {
+    for (const [k, v] of Object.entries(nextOptions)) {
+      if (v !== undefined) merged[k] = v;
+    }
+  }
+  return merged;
+}
+
 function createSvgEl(doc, tag, attrs = {}, text = null) {
   const el = doc.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -998,17 +1022,24 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
     }
     case 'metrics': {
       const grid = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-metrics' });
-      for (const item of (block.items || []).slice(0, 4)) {
-        grid.appendChild(createHtmlEl(doc, 'div', {
-          className: 'egd-brief-spatial-metric',
-          data: { tone: item.tone || 'neutral' },
-        }, [
+      for (const item of (block.items || []).slice(0, 6)) {
+        const tileChildren = [
           createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-metric-label', text: item.label }),
           createHtmlEl(doc, 'strong', {
             className: 'egd-brief-spatial-metric-value',
             text: `${item.value}${item.unit ? ` ${item.unit}` : ''}`,
           }),
-        ]));
+        ];
+        if (item.delta) {
+          tileChildren.push(createHtmlEl(doc, 'span', {
+            className: 'egd-brief-spatial-metric-delta',
+            text: item.delta,
+          }));
+        }
+        grid.appendChild(createHtmlEl(doc, 'div', {
+          className: 'egd-brief-spatial-metric',
+          data: { tone: item.tone || 'neutral' },
+        }, tileChildren));
       }
       wrap.appendChild(grid);
       break;
@@ -1247,6 +1278,11 @@ export function createSpatialBriefController({
     svg.appendChild(defs);
 
     const edgeEls = new Map();
+    const labelLayer = createSvgEl(doc, 'g', {
+      class: 'egd-brief-spatial-edge-labels',
+      'data-testid': 'spatial-brief-edge-labels',
+    });
+    let hasLabels = false;
     for (const edge of entry.plan.edges) {
       const isCardRef = edge.kind === 'card-ref';
       const g = createSvgEl(doc, 'g', {
@@ -1268,19 +1304,25 @@ export function createSpatialBriefController({
         ...(isCardRef || edge.style === 'dashed' ? { 'stroke-dasharray': '6 5' } : {}),
       });
       g.appendChild(pathEl);
+      svg.appendChild(g);
 
+      let labelGroup = null;
       let labelRect = null;
       let labelText = null;
       if (edge.label) {
-        const pillW = Math.max(44, Math.min(180, edge.label.length * 7 + 16));
-        const labelGroup = createSvgEl(doc, 'g', { class: 'egd-brief-spatial-edge-label' });
+        const pillW = estimateEdgeLabelWidth(edge.label);
+        labelGroup = createSvgEl(doc, 'g', {
+          class: `egd-brief-spatial-edge-label egd-brief-spatial-edge-label-${edge.kind}`,
+          'data-edge-id': edge.edgeId,
+          'data-edge-kind': edge.kind,
+        });
         labelRect = createSvgEl(doc, 'rect', {
           x: String(Math.round(edge.midpoint.x - pillW / 2)),
           y: String(Math.round(edge.midpoint.y - 10)),
           width: String(pillW),
           height: '20',
-          rx: '10',
-          ry: '10',
+          rx: '6',
+          ry: '6',
           class: 'egd-brief-spatial-edge-label-bg',
         });
         labelText = createSvgEl(doc, 'text', {
@@ -1291,11 +1333,14 @@ export function createSpatialBriefController({
         }, edge.label);
         labelGroup.appendChild(labelRect);
         labelGroup.appendChild(labelText);
-        g.appendChild(labelGroup);
+        labelLayer.appendChild(labelGroup);
+        hasLabels = true;
       }
 
-      svg.appendChild(g);
-      edgeEls.set(edge.edgeId, { g, pathEl, labelRect, labelText });
+      edgeEls.set(edge.edgeId, { g, pathEl, labelGroup, labelRect, labelText });
+    }
+    if (hasLabels) {
+      svg.appendChild(labelLayer);
     }
 
     entry.svgEl = svg;
@@ -1589,7 +1634,7 @@ export function createSpatialBriefController({
       edgeEls: new Map(),
       draggedPositions: new Map(preservedDrag),
       activeNodeIds: new Set(activeNodeIds || []),
-      options: options || {},
+      options: mergeSpatialOptions(null, options),
       cleanupFns: new Set(),
     };
 
@@ -1629,16 +1674,20 @@ export function createSpatialBriefController({
   }
 
   function update(brief, options = {}) {
-    const plan = projectBriefToSpatialPlan(brief, options);
-    const existing = entries.get(plan.briefId);
+    const lookupId = cleanText(brief?.id, 96);
+    const existing = lookupId ? entries.get(lookupId) : null;
     if (!existing) {
       return expand(brief, options);
     }
+    const mergedOptions = mergeSpatialOptions(existing.options, options);
+    const plan = projectBriefToSpatialPlan(brief, mergedOptions);
     const preservedDrag = new Map(existing.draggedPositions);
     const preservedActive = new Set(existing.activeNodeIds);
-    const mergedOptions = { ...existing.options, ...options };
     unmountEntryDom(existing);
-    entries.delete(plan.briefId);
+    entries.delete(existing.plan.briefId);
+    if (plan.briefId !== existing.plan.briefId) {
+      entries.delete(plan.briefId);
+    }
     const entry = mountPlan(plan, mergedOptions, {
       draggedPositions: preservedDrag,
       activeNodeIds: preservedActive,

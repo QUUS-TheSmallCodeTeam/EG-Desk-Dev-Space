@@ -59,10 +59,10 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 
 | Tool | Purpose |
 |---|---|
-| `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`blocks[]` or `markdown` shorthand; `dryRun: true` validates offline). |
-| `egdesk_update_brief` | Progressively update an existing Visual Brief in place by `id` (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) via SSE `brief.updated`. |
+| `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`blocks[]` or `markdown` shorthand; `displayMode: "auto" \| "side-dock" \| "canvas" \| "focus" \| "spatial-canvas"`; `dryRun: true` validates offline). |
+| `egdesk_update_brief` | Progressively update an existing Visual Brief in place by `id` (`title`, `blocks`, `appendBlocks`, `steps`, `displayMode`, `markdown`) via SSE `brief.updated`, preserving canvas origin and user-dragged spatial card coordinates. |
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
-| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 8 ready-to-use templates (works offline). |
+| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 9 ready-to-use templates including `prezi-spatial-walkthrough` (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
 | `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including a computed 2-way `decisionSummary` for checklist feedback. |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
@@ -78,7 +78,7 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `POST /v1/brief/present` | Validate, persist (`<dataDir>/briefs/visual-briefs.json`, bounded to 40 briefs), and broadcast SSE `brief.presented`. |
 | `GET /v1/brief/latest` | Return the newest brief (`?includeHistory=1` also returns compact history). |
 | `GET /v1/brief/list` | Return brief summaries (`?limit=20`, `?full=1`). |
-| `GET /v1/brief/templates` | Return schema metadata and 8 starter templates. |
+| `GET /v1/brief/templates` | Return schema metadata and 9 starter templates (including `prezi-spatial-walkthrough`). |
 | `GET /v1/brief/context` | Return sanitized open board + cards metadata (`board.{id,title}`, `cards[].{cardId,kind,title,host,pinned}`; zero file bodies or secrets). |
 | `GET /v1/brief/:id` | Fetch one brief by ID (includes 2-way `decisionSummary` when checklist items exist). |
 | `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |
@@ -114,5 +114,52 @@ See also the ready-to-install agent skill at [`docs/skills/egdesk-visual-brief/S
 - **Copy as Markdown (`마크다운 복사`)**: Serializes any Visual Brief back to clean GFM via `briefToMarkdown()`.
 - **Dense-Brief Usability**: Briefs with 4+ blocks automatically display a Jump-to-Section TOC chip strip (`.egd-vbrief-toc`) and quiet per-block collapse toggles (`aria-expanded`).
 - **Layouts**: `story` (vertical narrative), `compare` (2-column emphasis), `flow-detail` (diagram + detail).
-- **Display Modes**: `auto`, `side-dock` (pins into EG-Desk Viewport Side-Dock at 1x scale), `canvas`.
+- **Display Modes**: `auto`, `side-dock` (pins into EG-Desk Viewport Side-Dock at 1x scale), `canvas` (single Canvas card), `focus` (Focus Mode presenter), `spatial-canvas` (mounts Mode A Shell and auto-expands Mode B Spatial Canvas Body).
 - **Guided Canvas Tour (`투어 시작 · N단계`)**: Automatically appears whenever a brief links 2+ Desk cards (`spotlight` targets or `cardRef` on `flow`, `sequence`, `layers`, `tabs`, `timeline`, `quadrant`), gliding cleanly across each card with floating on-site callouts.
+
+---
+
+## 5. Unified Spatial Brief (Mode B Canvas Body <-> Mode A Shell) & Prezi Spatial Choreography
+
+Every Visual Brief shares a single source of truth across two synchronized views:
+
+- **Mode B (Spatial Canvas Body)**: Projects the brief's blocks into real interactive, draggable spatial node cards inside an enclosing Group Frame on the infinite Canvas (placed beside open cards with zero overlap), connected by directional SVG narrative/flow arrows with pill labels and dashed live Canvas reference arrows (`card-ref`) pointing directly to matching open Desk cards.
+- **Mode A (Shell View)**: Renders the same brief inside the Viewport Side-Dock (or single Canvas card) with section TOC, step controls, checklist progress, and copy/export actions.
+
+### Presenting & Updating in Spatial Canvas (`displayMode: "spatial-canvas"`)
+Pass `displayMode: "spatial-canvas"` to `egdesk_present_brief` to mount the Shell and expand the Spatial Canvas Body immediately:
+```json
+{
+  "title": "API Gateway & Live Telemetry Architecture",
+  "displayMode": "spatial-canvas",
+  "blocks": [
+    { "id": "b-hero", "type": "hero", "headline": "Request Pipeline", "lead": "Live connected spatial cards." },
+    { "id": "b-flow", "type": "flow", "title": "Pipeline", "nodes": [
+      { "id": "n-client", "label": "Client", "kind": "start", "cardRef": { "label": "Live Browser", "cardType": "browser" } },
+      { "id": "n-api", "label": "API Server", "kind": "process" }
+    ], "edges": [
+      { "from": "n-client", "to": "n-api", "label": "API Call" }
+    ] }
+  ]
+}
+```
+When streaming progressive changes via `egdesk_update_brief` (`POST /v1/brief/:id/update`), the Spatial Canvas updates in place while preserving the frame's initial canvas anchor (`originX`/`originY`), user-dragged node positions, active step highlight, and 2-way checklist state.
+
+### Single-Source Toggle (`[캔버스에 펼치기]` <-> `[카드로 접기]`)
+- Click **`캔버스에 펼치기`** in the Mode A Shell header to expand any existing brief into Mode B Spatial Canvas cards without duplicating state.
+- Click **`카드로 접기`** in either the Spatial Canvas Group Frame header or the Shell header to collapse the Spatial Canvas back to the Shell with zero orphaned DOM/SVG nodes.
+- Advancing steps in the Shell highlights and glides the camera to the corresponding spatial node card; toggling a checklist item in either view persists via `POST /v1/brief/:id/checklist` and syncs across both views.
+
+### Prezi Spatial Choreography & `prezi-spatial-walkthrough` Template
+Add optional spatial zoom metadata to `steps[]`, `flow.nodes[]`, or `cardRef` targets to guide smooth parabolic camera arcs across zoom levels:
+
+| Field | Values / Format | Purpose |
+|---|---|---|
+| `level` | `"desk" \| "board" \| "entity" \| "card" \| "detail"` | Declares the semantic zoom tier and renders the Prezi breadcrumb chip. |
+| `parentRef` | `string` (e.g. `"전체 보기"`, `"서버 그룹"`) | Shows the parent container context in the breadcrumb trail. |
+| `zoomHint` | `number` (e.g. `0.28` for desk, `0.72` for entity, `1.0` for card, `1.25` for detail) | Guides target camera zoom scale along the parabolic arc. |
+
+Inspect or present the 9th built-in showcase template **`prezi-spatial-walkthrough`** for a complete Desk Overview -> Entity Group -> Target Card -> Detail inspection example:
+```bash
+node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --template prezi-spatial-walkthrough --pin
+```

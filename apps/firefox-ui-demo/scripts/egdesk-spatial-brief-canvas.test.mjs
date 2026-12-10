@@ -871,3 +871,203 @@ test('Round 4 visual polish: SPATIAL_BRIEF_DEFAULTS gapX=64 / gapY=44 gives flow
   assert.equal(flowEdges[0].midpoint.x, clientNode.x + clientNode.width + 32, 'API Call label centered in 64px corridor');
   assert.equal(flowEdges[1].midpoint.x, apiNode.x + apiNode.width + 32, 'Health OK label centered in 64px corridor');
 });
+
+test('Round 5 fix #1: update(brief, options) preserves initial originX/originY across progressive updates and supports explicit override', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const openCanvasCards = [
+    { id: 'card-left-1', type: 'browser', title: 'The Internet', geometry: { x: 40, y: 120, width: 420, height: 320 } },
+    { id: 'card-left-2', type: 'file', title: 'app.js', geometry: { x: 40, y: 480, width: 420, height: 280 } },
+  ];
+
+  // Initial expand places frame beside open cards at {x: 534, y: 120} (gap = 74px)
+  const initialBrief = sampleSpatialBrief({ id: 'brief-r5-origin' });
+  const expanded = ctrl.expand(initialBrief, {
+    originX: 534,
+    originY: 120,
+    openCanvasCards,
+    getZoom: () => 1,
+  });
+  assert.equal(expanded.ok, true);
+  assert.equal(expanded.plan.frame.x, 534);
+  assert.equal(expanded.plan.frame.y, 120);
+  for (const card of openCanvasCards) {
+    assert.equal(rectsOverlap(expanded.plan.frame, card.geometry), false, 'initial frame must not overlap open cards');
+  }
+
+  // Progressive update omits originX/originY (as POST /v1/brief/:id/update does): MUST stay at {534, 120}
+  const updated1 = sampleSpatialBrief({
+    id: 'brief-r5-origin',
+    title: 'Spatial Architecture Progressive v2',
+    blocks: [
+      ...initialBrief.blocks,
+      { id: 'b-extra-1', type: 'callout', title: 'Live Update', body: 'Appended without snapping origin back to 120,120' },
+    ],
+  });
+  const res1 = ctrl.update(updated1, { openCanvasCards, getZoom: () => 1 });
+  assert.equal(res1.ok, true);
+  assert.equal(res1.updated, true);
+  assert.equal(res1.plan.frame.x, 534, 'first progressive update must preserve originX=534');
+  assert.equal(res1.plan.frame.y, 120, 'first progressive update must preserve originY=120');
+  assert.equal(Number(res1.frameEl.dataset.x), 534);
+  assert.equal(Number(res1.frameEl.dataset.y), 120);
+  for (const card of openCanvasCards) {
+    assert.equal(rectsOverlap(res1.plan.frame, card.geometry), false, 'updated frame must not jump onto open cards');
+  }
+
+  // Second consecutive update (also omitting originX/originY) confirms mergedOptions persisted on entry
+  const updated2 = sampleSpatialBrief({
+    id: 'brief-r5-origin',
+    title: 'Spatial Architecture Progressive v3',
+    blocks: [
+      ...updated1.blocks,
+      { id: 'b-extra-2', type: 'callout', title: 'Live Update 2', body: 'Still anchored at 534,120' },
+    ],
+  });
+  const res2 = ctrl.update(updated2, { openCanvasCards, originX: undefined, originY: undefined });
+  assert.equal(res2.plan.frame.x, 534, 'second progressive update must still preserve originX=534');
+  assert.equal(res2.plan.frame.y, 120, 'second progressive update must still preserve originY=120');
+
+  // Explicit originX/originY override still works cleanly
+  const resOverride = ctrl.update(updated2, { originX: 720, originY: 180, openCanvasCards });
+  assert.equal(resOverride.plan.frame.x, 720);
+  assert.equal(resOverride.plan.frame.y, 180);
+
+  ctrl.collapse('brief-r5-origin');
+});
+
+test('Round 5 fix #2: metrics spatial node card scales height for 3-4 items (236px) and 5-6 items (296px) with zero overlap or clipping', () => {
+  const makeMetricsBrief = (id, count) => ({
+    id,
+    title: 'Live Runtime Telemetry',
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: 'Runtime Telemetry', lead: 'Metric row sizing verification' },
+      {
+        id: 'b-metrics',
+        type: 'metrics',
+        title: 'Live Runtime Telemetry',
+        items: Array.from({ length: count }, (_, idx) => ({
+          label: idx === 2 ? 'Checklist Sync' : `Metric ${idx + 1}`,
+          value: idx === 2 ? '2-Way HTTP' : String((idx + 1) * 10),
+          unit: idx === 2 ? '' : 'ms',
+          delta: idx === 2 ? 'live' : '+2%',
+          tone: 'primary',
+        })),
+      },
+      { id: 'b-note', type: 'callout', title: 'Next Row Card', body: 'Must sit cleanly below tall metrics card' },
+    ],
+  });
+
+  const plan2 = projectBriefToSpatialPlan(makeMetricsBrief('m-2', 2));
+  const m2 = plan2.nodes.find(n => n.blockId === 'b-metrics');
+  assert.equal(m2.height, 188, '1-2 metrics keep 188px height');
+
+  const plan3 = projectBriefToSpatialPlan(makeMetricsBrief('m-3', 3));
+  const m3 = plan3.nodes.find(n => n.blockId === 'b-metrics');
+  const note3 = plan3.nodes.find(n => n.blockId === 'b-note');
+  assert.equal(m3.height, 236, '3 metrics scale to 236px height so 3rd KPI never clips');
+  assert.ok(m3.width >= 320);
+  assert.equal(note3.y - (m3.y + m3.height), SPATIAL_BRIEF_DEFAULTS.gapY, 'next row clears 236px metrics card by gapY');
+  for (let i = 0; i < plan3.nodes.length; i++) {
+    for (let j = i + 1; j < plan3.nodes.length; j++) {
+      assert.equal(rectsOverlap(plan3.nodes[i], plan3.nodes[j]), false);
+    }
+  }
+
+  const plan6 = projectBriefToSpatialPlan(makeMetricsBrief('m-6', 6));
+  const m6 = plan6.nodes.find(n => n.blockId === 'b-metrics');
+  assert.equal(m6.height, 296, '5-6 metrics scale to 296px height');
+
+  // Verify default DOM renderer mounts all 6 metric tiles inside metrics node card
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+  ctrl.expand(makeMetricsBrief('m-6-dom', 6));
+  const metricsEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockType === 'metrics');
+  assert.ok(metricsEl);
+  assert.equal(Number(metricsEl.dataset.height), 296);
+  assert.equal(metricsEl.querySelectorAll('.egd-brief-spatial-metric').length, 6);
+  ctrl.collapse('m-6-dom');
+});
+
+test('Round 5 fix #3: SVG edge label pill <rect class="egd-brief-spatial-edge-label-bg" rx="6" ry="6"> renders before <text> and above all edge paths', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const openCanvasCards = [
+    { id: 'card-inet', type: 'browser', title: 'The Internet', geometry: { x: 40, y: 120, width: 380, height: 280 } },
+    { id: 'card-appjs', type: 'file', title: 'app.js', geometry: { x: 40, y: 440, width: 380, height: 260 } },
+  ];
+
+  const brief = {
+    id: 'brief-r5-edge-pills',
+    title: 'API Gateway Flow',
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: 'Gateway', lead: 'Edge label pill check' },
+      {
+        id: 'b-flow',
+        type: 'flow',
+        title: 'Request Pipeline',
+        nodes: [
+          { id: 'n-client', label: 'Client', kind: 'start', cardRef: { label: 'The Internet', cardId: 'card-inet' } },
+          { id: 'n-api', label: 'API Server', kind: 'process', cardRef: { label: 'app.js', cardId: 'card-appjs' } },
+          { id: 'n-health', label: 'Health Monitor', kind: 'end' },
+        ],
+        edges: [
+          { from: 'n-client', to: 'n-api', label: 'API Call' },
+          { from: 'n-api', to: 'n-health', label: 'Health OK' },
+        ],
+      },
+    ],
+  };
+
+  const expanded = ctrl.expand(brief, { originX: 534, originY: 120, openCanvasCards });
+  const svgEl = expanded.svgEl;
+  const labeledEdges = expanded.plan.edges.filter(e => Boolean(e.label));
+  assert.deepEqual(
+    labeledEdges.map(e => e.label).sort(),
+    ['API Call', 'Health OK', 'The Internet', 'app.js']
+  );
+
+  // Label layer must come AFTER all edge path groups in SVG paint order so no connector stroke crosses any label
+  const lastChild = svgEl.children[svgEl.children.length - 1];
+  assert.equal(lastChild.getAttribute('class'), 'egd-brief-spatial-edge-labels');
+  const pathGroups = svgEl.querySelectorAll('.egd-brief-spatial-edge');
+  assert.ok(pathGroups.length >= labeledEdges.length);
+  for (const pg of pathGroups) {
+    assert.ok(svgEl.children.indexOf(pg) < svgEl.children.indexOf(lastChild), 'every edge path group must paint before label layer');
+  }
+
+  // Every labeled edge renders <rect class="egd-brief-spatial-edge-label-bg" rx="6" ry="6"> right before <text>
+  const labelGroups = svgEl.querySelectorAll('.egd-brief-spatial-edge-label');
+  assert.equal(labelGroups.length, labeledEdges.length, 'only labeled edges emit pill labels');
+  for (const lg of labelGroups) {
+    assert.equal(lg.children.length, 2);
+    const [rectEl, textEl] = lg.children;
+    assert.equal(rectEl.tagName, 'rect');
+    assert.equal(rectEl.namespaceURI, SVG_NS);
+    assert.equal(rectEl.getAttribute('class'), 'egd-brief-spatial-edge-label-bg');
+    assert.equal(rectEl.getAttribute('rx'), '6');
+    assert.equal(rectEl.getAttribute('ry'), '6');
+    assert.equal(rectEl.getAttribute('height'), '20');
+
+    assert.equal(textEl.tagName, 'text');
+    assert.equal(textEl.namespaceURI, SVG_NS);
+    assert.equal(textEl.getAttribute('class'), 'egd-brief-spatial-edge-label-text');
+    const expectedW = Math.max(44, textEl.textContent.length * 7 + 16);
+    assert.equal(Number(rectEl.getAttribute('width')), expectedW);
+  }
+
+  // Live pointer drag moves both label <rect> and <text> in lockstep
+  const apiNodeEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.nodeId.endsWith('-n-api'));
+  const apiCallLabelG = labelGroups.find(lg => lg.children[1].textContent === 'API Call');
+  const beforeRectX = Number(apiCallLabelG.children[0].getAttribute('x'));
+  const beforeTextX = Number(apiCallLabelG.children[1].getAttribute('x'));
+  apiNodeEl.dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100 });
+  doc.dispatch('pointermove', { clientX: 200, clientY: 140 });
+  doc.dispatch('pointerup', { clientX: 200, clientY: 140 });
+  assert.notEqual(Number(apiCallLabelG.children[0].getAttribute('x')), beforeRectX, 'drag updates label pill rect x');
+  assert.notEqual(Number(apiCallLabelG.children[1].getAttribute('x')), beforeTextX, 'drag updates label text x');
+
+  ctrl.collapse('brief-r5-edge-pills');
+});
