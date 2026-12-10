@@ -2034,16 +2034,34 @@ export class OntologyStore {
       const graph = this.readGraph();
       if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
       if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
-      const isMergeableSubject = node => node
+      const prohibitedStates = new Set(['prohibited', 'forbidden', 'do_not_remember']);
+      const normProhibitKey = v => (typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '');
+      const isProhibitedNode = node => Boolean(node && typeof node === 'object' && (
+        node.prohibited === true
+        || node.forbidden === true
+        || node.doNotRemember === true
+        || prohibitedStates.has(normProhibitKey(node.status))
+        || prohibitedStates.has(normProhibitKey(node.memoryPolicy))
+        || prohibitedStates.has(normProhibitKey(node.type))
+        || prohibitedStates.has(normProhibitKey(node.kind))
+      ));
+      const blockedSubjectIds = new Set();
+      for (const rule of Array.isArray(graph.prohibitions) ? graph.prohibitions : []) {
+        const rawId = typeof rule === 'string'
+          ? rule
+          : (rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id);
+        if (typeof rawId === 'string' && rawId) blockedSubjectIds.add(rawId);
+      }
+      const isMergeableSubject = node => Boolean(node
+        && typeof node === 'object'
+        && !blockedSubjectIds.has(node.id)
+        && !isProhibitedNode(node)
         && node.type !== 'fact'
         && node.type !== 'agent_note'
         && node.type !== 'place'
         && node.snapshotId == null
         && node.timeSlice == null
-        && node.scope == null
-        && node.prohibited !== true
-        && node.forbidden !== true
-        && node.doNotRemember !== true;
+        && node.scope == null);
       const target = graph.nodes.find(node => node.id === targetId);
       const sourceIndex = graph.nodes.findIndex(node => node.id === sourceId);
       const source = sourceIndex >= 0 ? graph.nodes[sourceIndex] : null;

@@ -141,12 +141,12 @@ function extractBlockSummary(block) {
     case 'hero':
       return cleanText(block.lead || block.eyebrow || '', 220);
     case 'metrics': {
-      const items = Array.isArray(block.items) ? block.items : [];
-      return items.slice(0, 3).map(it => `${it.label}: ${it.value}${it.unit ? ` ${it.unit}` : ''}`).join(' | ');
+      const items = Array.isArray(block.items) ? block.items.filter(isPlainObject) : [];
+      return items.slice(0, 3).map(it => `${it.label ?? ''}: ${it.value ?? ''}${it.unit ? ` ${it.unit}` : ''}`).join(' | ');
     }
     case 'flow': {
-      const nCount = Array.isArray(block.nodes) ? block.nodes.length : 0;
-      const eCount = Array.isArray(block.edges) ? block.edges.length : 0;
+      const nCount = Array.isArray(block.nodes) ? block.nodes.filter(isPlainObject).length : 0;
+      const eCount = Array.isArray(block.edges) ? block.edges.filter(isPlainObject).length : 0;
       return `${nCount}개 노드 · ${eCount}개 연결`;
     }
     case 'compare':
@@ -155,45 +155,49 @@ function extractBlockSummary(block) {
       return cleanText(block.filename || block.language || `${String(block.content || '').split('\n').length} lines`, 140);
     case 'checklist': {
       if (block.variant === 'matrix') {
-        const rows = Array.isArray(block.rows) ? block.rows.length : 0;
-        const cols = Array.isArray(block.columns) ? block.columns.length : 0;
+        const rows = Array.isArray(block.rows) ? block.rows.filter(isPlainObject).length : 0;
+        const cols = Array.isArray(block.columns) ? block.columns.filter(c => c != null).length : 0;
         return `${rows}개 옵션 x ${cols}개 기준`;
       }
-      const items = Array.isArray(block.items) ? block.items : [];
-      const done = items.filter(it => it?.status === 'done').length;
+      const items = Array.isArray(block.items) ? block.items.filter(isPlainObject) : [];
+      const done = items.filter(it => it.status === 'done').length;
       return `${done} / ${items.length} 완료`;
     }
-    case 'callout':
-      return cleanText(block.body || (Array.isArray(block.bullets) ? block.bullets[0] : ''), 220);
-    case 'spotlight': {
-      const targets = Array.isArray(block.targets) ? block.targets : [];
-      return cleanText(block.caption || targets.map(t => t.label).join(', '), 200);
+    case 'callout': {
+      const firstBullet = Array.isArray(block.bullets) ? block.bullets.find(b => typeof b === 'string' && b.trim()) : '';
+      return cleanText(block.body || firstBullet || '', 220);
     }
-    case 'bar-chart':
-      return cleanText(block.subtitle || `${(block.items || []).length}개 항목`, 180);
+    case 'spotlight': {
+      const targets = Array.isArray(block.targets) ? block.targets.filter(isPlainObject) : [];
+      return cleanText(block.caption || targets.map(t => t.label).filter(Boolean).join(', '), 200);
+    }
+    case 'bar-chart': {
+      const items = Array.isArray(block.items) ? block.items.filter(isPlainObject) : [];
+      return cleanText(block.subtitle || `${items.length}개 항목`, 180);
+    }
     case 'timeline': {
-      const items = Array.isArray(block.items) ? block.items : [];
-      return cleanText(items.slice(0, 2).map(it => it.title).join(' -> '), 180);
+      const items = Array.isArray(block.items) ? block.items.filter(isPlainObject) : [];
+      return cleanText(items.slice(0, 2).map(it => it.title || it.label).filter(Boolean).join(' -> '), 180);
     }
     case 'tabs': {
-      const tabs = Array.isArray(block.tabs) ? block.tabs : [];
-      return cleanText(tabs.map(t => t.label).join(' · '), 180);
+      const tabs = Array.isArray(block.tabs) ? block.tabs.filter(isPlainObject) : [];
+      return cleanText(tabs.map(t => t.label).filter(Boolean).join(' · '), 180);
     }
     case 'layers': {
-      const layers = Array.isArray(block.layers) ? block.layers : [];
-      return cleanText(block.subtitle || layers.map(l => l.name).join(' / '), 180);
+      const layers = Array.isArray(block.layers) ? block.layers.filter(isPlainObject) : [];
+      return cleanText(block.subtitle || layers.map(l => l.name).filter(Boolean).join(' / '), 180);
     }
     case 'sequence': {
-      const actors = Array.isArray(block.actors) ? block.actors : [];
-      const msgs = Array.isArray(block.messages) ? block.messages : [];
+      const actors = Array.isArray(block.actors) ? block.actors.filter(isPlainObject) : [];
+      const msgs = Array.isArray(block.messages) ? block.messages.filter(isPlainObject) : [];
       return cleanText(block.subtitle || `${actors.length}개 참여자 · ${msgs.length}개 메시지`, 180);
     }
     case 'actions': {
-      const items = Array.isArray(block.items) ? block.items : [];
-      return cleanText(block.caption || items.map(a => a.label).join(' · '), 180);
+      const items = Array.isArray(block.items) ? block.items.filter(isPlainObject) : [];
+      return cleanText(block.caption || items.map(a => a.label).filter(Boolean).join(' · '), 180);
     }
     case 'quadrant': {
-      const pts = Array.isArray(block.points) ? block.points : [];
+      const pts = Array.isArray(block.points) ? block.points.filter(isPlainObject) : [];
       return cleanText(block.subtitle || `${pts.length}개 포인트`, 180);
     }
     default:
@@ -222,46 +226,48 @@ function collectBlockCardRefs(block, matchingSteps = []) {
   if (isPlainObject(block)) {
     switch (block.type) {
       case 'spotlight':
-        for (const t of block.targets || []) addRef(t);
+        for (const t of Array.isArray(block.targets) ? block.targets : []) addRef(t);
         break;
       case 'flow':
-        for (const n of block.nodes || []) {
-          if (isPlainObject(n?.cardRef)) addRef(n.cardRef);
-          else if (typeof n?.spotlightCardId === 'string' && n.spotlightCardId) {
+        for (const n of Array.isArray(block.nodes) ? block.nodes : []) {
+          if (!isPlainObject(n)) continue;
+          if (isPlainObject(n.cardRef)) addRef(n.cardRef);
+          else if (typeof n.spotlightCardId === 'string' && n.spotlightCardId) {
             addRef({ label: n.label || n.spotlightCardId, cardId: n.spotlightCardId, emphasis: 'spotlight' });
           }
         }
         break;
       case 'sequence':
-        for (const a of block.actors || []) if (isPlainObject(a?.cardRef)) addRef(a.cardRef);
-        for (const m of block.messages || []) if (isPlainObject(m?.cardRef)) addRef(m.cardRef);
+        for (const a of Array.isArray(block.actors) ? block.actors : []) if (isPlainObject(a?.cardRef)) addRef(a.cardRef);
+        for (const m of Array.isArray(block.messages) ? block.messages : []) if (isPlainObject(m?.cardRef)) addRef(m.cardRef);
         break;
       case 'bar-chart':
-        for (const it of block.items || []) if (isPlainObject(it?.cardRef)) addRef(it.cardRef);
+        for (const it of Array.isArray(block.items) ? block.items : []) if (isPlainObject(it?.cardRef)) addRef(it.cardRef);
         break;
       case 'layers':
-        for (const l of block.layers || []) {
-          for (const it of l.items || []) if (isPlainObject(it?.cardRef)) addRef(it.cardRef);
+        for (const l of Array.isArray(block.layers) ? block.layers : []) {
+          if (!isPlainObject(l)) continue;
+          for (const it of Array.isArray(l.items) ? l.items : []) if (isPlainObject(it?.cardRef)) addRef(it.cardRef);
         }
         break;
       case 'tabs':
-        for (const t of block.tabs || []) if (isPlainObject(t?.cardRef)) addRef(t.cardRef);
+        for (const t of Array.isArray(block.tabs) ? block.tabs : []) if (isPlainObject(t?.cardRef)) addRef(t.cardRef);
         break;
       case 'timeline':
-        for (const it of block.items || []) if (isPlainObject(it?.cardRef)) addRef(it.cardRef);
+        for (const it of Array.isArray(block.items) ? block.items : []) if (isPlainObject(it?.cardRef)) addRef(it.cardRef);
         break;
       case 'quadrant':
-        for (const pt of block.points || []) if (isPlainObject(pt?.cardRef)) addRef(pt.cardRef);
+        for (const pt of Array.isArray(block.points) ? block.points : []) if (isPlainObject(pt?.cardRef)) addRef(pt.cardRef);
         break;
       case 'checklist':
-        for (const it of block.items || []) {
+        for (const it of Array.isArray(block.items) ? block.items : []) {
           if (typeof it?.spotlightCardId === 'string' && it.spotlightCardId) {
             addRef({ label: it.label || it.spotlightCardId, cardId: it.spotlightCardId, emphasis: 'spotlight' });
           }
         }
         break;
       case 'actions':
-        for (const act of block.items || []) {
+        for (const act of Array.isArray(block.items) ? block.items : []) {
           if (act?.type === 'spotlight-card' && isPlainObject(act.target)) addRef(act.target);
         }
         break;
@@ -379,13 +385,14 @@ export function computeSpatialEdgePath(fromRect, toRect, kind = 'narrative') {
 }
 
 function assignFlowRanks(flowNodes, flowEdges) {
-  const ids = flowNodes.map(n => n.id);
+  const validNodes = (Array.isArray(flowNodes) ? flowNodes : []).filter(isPlainObject);
+  const ids = validNodes.map((n, idx) => n.id || `n${idx + 1}`);
   const idSet = new Set(ids);
   const inDeg = new Map(ids.map(id => [id, 0]));
   const out = new Map(ids.map(id => [id, []]));
 
-  for (const e of flowEdges || []) {
-    if (!idSet.has(e?.from) || !idSet.has(e?.to) || e.from === e.to) continue;
+  for (const e of Array.isArray(flowEdges) ? flowEdges : []) {
+    if (!isPlainObject(e) || !idSet.has(e.from) || !idSet.has(e.to) || e.from === e.to) continue;
     out.get(e.from).push(e.to);
     inDeg.set(e.to, (inDeg.get(e.to) || 0) + 1);
   }
@@ -530,10 +537,13 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
     projectedCount = blocks.length;
     for (let i = 0; i < blocks.length; i++) {
       const blk = blocks[i];
-      if (blk?.type !== 'flow' || !Array.isArray(blk.nodes) || blk.nodes.length < 2 || blk.nodes.length > 6) {
+      const validNodes = blk?.type === 'flow' && Array.isArray(blk.nodes)
+        ? blk.nodes.filter(isPlainObject)
+        : [];
+      if (validNodes.length < 2 || validNodes.length > 6) {
         continue;
       }
-      const delta = blk.nodes.length - 1;
+      const delta = validNodes.length - 1;
       if (projectedCount + delta <= maxNodes) {
         expandedFlowBlockIndices.add(i);
         projectedCount += delta;
@@ -553,15 +563,20 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
     const matchingSteps = stepsByBlockId.get(blockId) || [];
     const primaryStep = matchingSteps[0] || null;
 
-    if (expandedFlowBlockIndices.has(bIdx) && Array.isArray(block.nodes) && block.nodes.length <= remainingBudget) {
+    const validFlowNodes = expandedFlowBlockIndices.has(bIdx) && Array.isArray(block.nodes)
+      ? block.nodes.filter(isPlainObject)
+      : null;
+    if (validFlowNodes && validFlowNodes.length >= 2 && validFlowNodes.length <= remainingBudget) {
       const flowNodeEntries = [];
       const flowNodeIdMap = new Map();
-      const { rank, roots } = assignFlowRanks(block.nodes, block.edges || []);
+      const validFlowEdges = Array.isArray(block.edges) ? block.edges.filter(isPlainObject) : [];
+      const { rank, roots } = assignFlowRanks(validFlowNodes, validFlowEdges);
       const sz = getCardSizeForBlock(block, true);
 
-      for (let fIdx = 0; fIdx < block.nodes.length; fIdx++) {
-        const fn = block.nodes[fIdx];
-        const nodeId = `sb-${briefId}-${blockId}-${fn.id || `n${fIdx + 1}`}`;
+      for (let fIdx = 0; fIdx < validFlowNodes.length; fIdx++) {
+        const fn = validFlowNodes[fIdx];
+        const fnId = fn.id || `n${fIdx + 1}`;
+        const nodeId = `sb-${briefId}-${blockId}-${fnId}`;
         const directRef = isPlainObject(fn.cardRef)
           ? fn.cardRef
           : (typeof fn.spotlightCardId === 'string' && fn.spotlightCardId
@@ -575,7 +590,7 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
           blockId,
           blockType: 'flow',
           isFlowSubNode: true,
-          flowNodeId: fn.id,
+          flowNodeId: fnId,
           flowNodeKind: fn.kind || 'process',
           title: cleanText(fn.label, 120) || `Flow ${fIdx + 1}`,
           summary: cleanText(fn.sublabel || fn.badge || fn.group || '', 180),
@@ -591,8 +606,8 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
           cardRef: cardRefs[0] || null,
           cardRefs,
         };
-        flowNodeEntries.push({ node: nodeObj, rank: rank.get(fn.id) || 0, flowNode: fn });
-        flowNodeIdMap.set(fn.id, nodeObj);
+        flowNodeEntries.push({ node: nodeObj, rank: rank.get(fnId) || 0, flowNode: fn });
+        flowNodeIdMap.set(fnId, nodeObj);
         nodes.push(nodeObj);
         remainingBudget--;
       }
@@ -771,6 +786,7 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
     if (unit.kind !== 'flow-group') continue;
     const rawEdges = Array.isArray(unit.block.edges) ? unit.block.edges : [];
     for (const fe of rawEdges) {
+      if (!isPlainObject(fe)) continue;
       const src = unit.flowNodeIdMap.get(fe.from);
       const dst = unit.flowNodeIdMap.get(fe.to);
       if (src && dst) {
@@ -1032,12 +1048,13 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
     }
     case 'metrics': {
       const grid = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-metrics' });
-      for (const item of (block.items || []).slice(0, 6)) {
+      const items = (Array.isArray(block.items) ? block.items : []).filter(isPlainObject);
+      for (const item of items.slice(0, 6)) {
         const tileChildren = [
-          createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-metric-label', text: item.label }),
+          createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-metric-label', text: item.label ?? '' }),
           createHtmlEl(doc, 'strong', {
             className: 'egd-brief-spatial-metric-value',
-            text: `${item.value}${item.unit ? ` ${item.unit}` : ''}`,
+            text: `${item.value ?? ''}${item.unit ? ` ${item.unit}` : ''}`,
           }),
         ];
         if (item.delta) {
@@ -1059,7 +1076,7 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
         wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
       } else {
         const list = createHtmlEl(doc, 'ul', { className: 'egd-brief-spatial-checklist' });
-        const items = Array.isArray(block.items) ? block.items : [];
+        const items = (Array.isArray(block.items) ? block.items : []).filter(isPlainObject);
         items.slice(0, 5).forEach((item, idx) => {
           const isDone = item.status === 'done';
           const btn = createHtmlEl(doc, 'button', {
@@ -1070,14 +1087,14 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
               'data-no-spatial-drag': 'true',
             },
             data: { checkIndex: String(idx), status: item.status || 'todo' },
-            text: `${isDone ? '✓' : '○'} ${item.label}`,
+            text: `${isDone ? '✓' : '○'} ${item.label ?? ''}`,
           });
           btn.addEventListener('click', ev => {
             ev?.stopPropagation?.();
             const nextStatus = item.status === 'done' ? 'todo' : 'done';
             item.status = nextStatus;
             btn.setAttribute('aria-pressed', nextStatus === 'done' ? 'true' : 'false');
-            btn.textContent = `${nextStatus === 'done' ? '✓' : '○'} ${item.label}`;
+            btn.textContent = `${nextStatus === 'done' ? '✓' : '○'} ${item.label ?? ''}`;
             if (typeof onChecklistToggle === 'function') {
               onChecklistToggle({
                 briefId: node.briefId,
@@ -1556,10 +1573,15 @@ export function createSpatialBriefController({
 
     // Interactive pointer drag that updates node position, frame bounds, and connected SVG edges live
     let suppressNextClick = false;
+    let activeFinishDrag = null;
     const onPointerDown = ev => {
       if (!ev) return;
       if (typeof ev.button === 'number' && ev.button !== 0) return;
       if (isInteractiveDragTarget(ev.target)) return;
+      if (activeFinishDrag) {
+        activeFinishDrag();
+        suppressNextClick = false;
+      }
 
       const startX = finiteNum(ev.clientX, 0);
       const startY = finiteNum(ev.clientY, 0);
@@ -1569,15 +1591,21 @@ export function createSpatialBriefController({
         typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
         1
       ));
+      const win = doc?.defaultView || null;
       let moved = false;
+      let finished = false;
       let lastEvt = null;
 
       const finishDrag = () => {
+        if (finished) return;
+        finished = true;
+        if (activeFinishDrag === finishDrag) activeFinishDrag = null;
         if (typeof doc.removeEventListener === 'function') {
           doc.removeEventListener('pointermove', onPointerMove);
           doc.removeEventListener('pointerup', onPointerUp);
           doc.removeEventListener('pointercancel', onPointerUp);
         }
+        win?.removeEventListener?.('blur', finishDrag);
         nodeEl.removeEventListener?.('pointermove', onPointerMove);
         nodeEl.removeEventListener?.('pointerup', onPointerUp);
         nodeEl.removeEventListener?.('pointercancel', onPointerUp);
@@ -1610,18 +1638,37 @@ export function createSpatialBriefController({
         finishDrag();
       };
 
+      activeFinishDrag = finishDrag;
       entry.cleanupFns.add(finishDrag);
       if (typeof doc.addEventListener === 'function') {
         doc.addEventListener('pointermove', onPointerMove);
         doc.addEventListener('pointerup', onPointerUp);
         doc.addEventListener('pointercancel', onPointerUp);
       }
+      win?.addEventListener?.('blur', finishDrag);
       nodeEl.addEventListener?.('pointermove', onPointerMove);
       nodeEl.addEventListener?.('pointerup', onPointerUp);
       nodeEl.addEventListener?.('pointercancel', onPointerUp);
     };
 
     nodeEl.addEventListener('pointerdown', onPointerDown);
+    nodeEl.addEventListener('keydown', ev => {
+      if (!ev || ev.target !== nodeEl) return;
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key !== 'Enter' && ev.key !== ' ') return;
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      highlightNode(node.nodeId, node.briefId);
+      if (typeof onNodeFocus === 'function') {
+        onNodeFocus({
+          briefId: node.briefId,
+          node,
+          bounds: { x: node.x, y: node.y, width: node.width, height: node.height },
+        });
+      } else if (typeof onNodeClick === 'function') {
+        onNodeClick(node, { briefId: node.briefId, plan: entry.plan });
+      }
+    });
     nodeEl.addEventListener('click', ev => {
       if (suppressNextClick) {
         suppressNextClick = false;

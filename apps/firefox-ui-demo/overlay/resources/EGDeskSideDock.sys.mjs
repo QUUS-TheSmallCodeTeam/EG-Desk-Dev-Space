@@ -679,6 +679,7 @@ export function createSideDock({
     panel?.classList?.remove?.('egd-side-dock-stack-resizing');
     win?.removeEventListener?.('mousemove', onStackResizerMove, true);
     win?.removeEventListener?.('mouseup', onStackResizerUp, true);
+    win?.removeEventListener?.('blur', onStackResizerUp);
     if (persist) persistPrefs();
     notifyLayout('stack-resize-end');
   };
@@ -801,6 +802,7 @@ export function createSideDock({
         if (ev.button !== 0) return;
         ev.preventDefault();
         ev.stopPropagation();
+        if (stackDragState) stopStackResizeDrag({ persist: false });
         const visibleIds = getStackVisibleIds();
         const expandedIds = visibleIds.filter(id => !stackCollapsedIds.has(id));
         const normalized = normalizeSideDockStackWeights(expandedIds, stackWeights);
@@ -820,6 +822,7 @@ export function createSideDock({
         panel?.classList?.add?.('egd-side-dock-stack-resizing');
         win?.addEventListener?.('mousemove', onStackResizerMove, true);
         win?.addEventListener?.('mouseup', onStackResizerUp, true);
+        win?.addEventListener?.('blur', onStackResizerUp);
       },
       ondblclick: (ev) => {
         ev.preventDefault();
@@ -1068,6 +1071,7 @@ export function createSideDock({
     panel?.classList?.remove?.('egd-side-dock-resizing');
     win?.removeEventListener?.('mousemove', onSplitterMove, true);
     win?.removeEventListener?.('mouseup', stopSplitterDrag, true);
+    win?.removeEventListener?.('blur', stopSplitterDrag);
     persistPrefs();
     notifyLayout('resize-end');
   };
@@ -1087,11 +1091,13 @@ export function createSideDock({
         if (ev.button !== 0) return;
         ev.preventDefault();
         ev.stopPropagation();
+        if (dragState) stopSplitterDrag();
         dragState = { startX: ev.clientX, startWidth: width };
         if (splitterEl?.dataset) splitterEl.dataset.resizing = 'true';
         panel?.classList?.add?.('egd-side-dock-resizing');
         win?.addEventListener?.('mousemove', onSplitterMove, true);
         win?.addEventListener?.('mouseup', stopSplitterDrag, true);
+        win?.addEventListener?.('blur', stopSplitterDrag);
       },
       ondblclick: (ev) => {
         ev.preventDefault();
@@ -1643,6 +1649,8 @@ export function createSideDock({
     disposed = true;
     stopSplitterDrag();
     stopStackResizeDrag({ persist: false });
+    win?.removeEventListener?.('blur', stopSplitterDrag);
+    win?.removeEventListener?.('blur', onStackResizerUp);
     win?.removeEventListener?.('resize', onWindowResize);
     for (const entry of [...entries]) {
       if (entry.card) unpinCard(entry.card, { focus: false, restoreToHost: true });

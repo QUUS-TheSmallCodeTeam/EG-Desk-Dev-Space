@@ -39487,7 +39487,7 @@
       }
       case 'metrics': {
         const grid = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-metrics' });
-        for (const item of (Array.isArray(block.items) ? block.items : []).slice(0, 4)) {
+        for (const item of (Array.isArray(block.items) ? block.items : []).filter(x => x && typeof x === 'object').slice(0, 4)) {
           const valText = `${item.value ?? ''}${item.unit ? ` ${item.unit}` : ''}`.trim();
           const tileChildren = [
             createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-metric-label', text: item.label || '' }),
@@ -39506,7 +39506,7 @@
       }
       case 'flow': {
         const row = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-flow-steps' });
-        const fnList = (Array.isArray(block.nodes) ? block.nodes : []).slice(0, 5);
+        const fnList = (Array.isArray(block.nodes) ? block.nodes : []).filter(x => x && typeof x === 'object').slice(0, 5);
         fnList.forEach((fn, idx) => {
           if (idx > 0) row.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-flow-arrow', attrs: { 'aria-hidden': 'true' }, text: '→' }));
           row.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: fn.label || fn.id || '' }));
@@ -39555,7 +39555,7 @@
       }
       case 'checklist': {
         if (block.variant === 'matrix') {
-          const rows = (Array.isArray(block.rows) ? block.rows : []).slice(0, 4);
+          const rows = (Array.isArray(block.rows) ? block.rows : []).filter(x => x && typeof x === 'object').slice(0, 4);
           if (rows.length) {
             const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
             for (const row of rows) {
@@ -39572,7 +39572,7 @@
           return wrap;
         }
         const list = createSpatialHtmlEl(doc, 'ul', { className: 'egd-brief-spatial-checklist' });
-        const items = Array.isArray(block.items) ? block.items : [];
+        const items = (Array.isArray(block.items) ? block.items : []).filter(x => x && typeof x === 'object');
         items.slice(0, 5).forEach((item, idx) => {
           const isDone = item?.status === 'done';
           const btn = createSpatialHtmlEl(doc, 'button', {
@@ -39625,7 +39625,7 @@
       }
       case 'timeline': {
         const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
-        for (const item of (Array.isArray(block.items) ? block.items : []).slice(0, 4)) {
+        for (const item of (Array.isArray(block.items) ? block.items : []).filter(x => x && typeof x === 'object').slice(0, 4)) {
           const when = item.time || item.date || item.step || '';
           list.appendChild(createSpatialHtmlEl(doc, 'div', {
             className: 'egd-brief-spatial-timeline-item',
@@ -39639,7 +39639,7 @@
         return wrap;
       }
       case 'bar-chart': {
-        const items = (Array.isArray(block.items) ? block.items : []).slice(0, 5);
+        const items = (Array.isArray(block.items) ? block.items : []).filter(x => x && typeof x === 'object').slice(0, 5);
         const maxVal = Math.max(1, ...items.map(it => Math.abs(Number(it?.value) || 0)));
         const chart = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-barchart' });
         for (const item of items) {
@@ -39667,7 +39667,7 @@
         if (axisText) {
           qBox.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-eyebrow', text: axisText }));
         }
-        const pts = (Array.isArray(block.points) ? block.points : []).slice(0, 5);
+        const pts = (Array.isArray(block.points) ? block.points : []).filter(x => x && typeof x === 'object').slice(0, 5);
         qBox.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' },
           pts.map(pt => createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: pt.label || pt.id || '' }))));
         wrap.appendChild(qBox);
@@ -39678,7 +39678,7 @@
           wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.caption }));
         }
         const chips = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-spotlight-chips' });
-        for (const target of (Array.isArray(block.targets) ? block.targets : []).slice(0, 4)) {
+        for (const target of (Array.isArray(block.targets) ? block.targets : []).filter(x => x && typeof x === 'object').slice(0, 4)) {
           const btn = createSpatialHtmlEl(doc, 'button', {
             className: 'egd-brief-spatial-node-ref-btn',
             attrs: { type: 'button', 'data-no-spatial-drag': 'true' },
@@ -39695,7 +39695,7 @@
         return wrap;
       }
       case 'tabs': {
-        const tabs = (Array.isArray(block.tabs) ? block.tabs : []).slice(0, 4);
+        const tabs = (Array.isArray(block.tabs) ? block.tabs : []).filter(x => x && typeof x === 'object').slice(0, 4);
         if (tabs.length) {
           wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' },
             tabs.map(t => createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: t.label || '' }))));
@@ -39709,7 +39709,7 @@
       }
       case 'layers': {
         const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
-        for (const layer of (Array.isArray(block.layers) ? block.layers : []).slice(0, 4)) {
+        for (const layer of (Array.isArray(block.layers) ? block.layers : []).filter(x => x && typeof x === 'object').slice(0, 4)) {
           const itemsText = (Array.isArray(layer.items) ? layer.items : []).slice(0, 3).map(it => it?.label || it?.name || '').filter(Boolean).join(' · ');
           list.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline-item' }, [
             createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: layer.name || '' }),
@@ -39720,13 +39720,13 @@
         return wrap;
       }
       case 'sequence': {
-        const actors = (Array.isArray(block.actors) ? block.actors : []).slice(0, 4);
+        const actors = (Array.isArray(block.actors) ? block.actors : []).filter(x => x && typeof x === 'object').slice(0, 4);
         if (actors.length) {
           wrap.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-pills' },
             actors.map(a => createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: a.label || a.id || '' }))));
         }
         const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
-        for (const msg of (Array.isArray(block.messages) ? block.messages : []).slice(0, 3)) {
+        for (const msg of (Array.isArray(block.messages) ? block.messages : []).filter(x => x && typeof x === 'object').slice(0, 3)) {
           list.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline-item' }, [
             createSpatialHtmlEl(doc, 'span', { text: `${msg.from || ''} → ${msg.to || ''}: ${msg.label || ''}` }),
           ]));
@@ -39739,7 +39739,7 @@
           wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.caption }));
         }
         const row = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-actions' });
-        for (const act of (Array.isArray(block.items) ? block.items : []).slice(0, 4)) {
+        for (const act of (Array.isArray(block.items) ? block.items : []).filter(x => x && typeof x === 'object').slice(0, 4)) {
           const btn = createSpatialHtmlEl(doc, 'button', {
             className: 'egd-brief-spatial-node-ref-btn',
             attrs: { type: 'button', 'data-no-spatial-drag': 'true' },
@@ -39915,11 +39915,23 @@
         refreshDeskMinimap?.();
       },
       onCollapseToShell: (briefId) => {
+        const activeBefore = document.activeElement || null;
+        const fromSpatial = Boolean(
+          activeBefore && (
+            activeBefore.closest?.('.egd-brief-spatial-frame')
+            || activeBefore.closest?.('.egd-brief-spatial-node')
+            || activeBefore.dataset?.testid === 'spatial-brief-collapse'
+          )
+        );
+        const wasConnected = Boolean(activeBefore && activeBefore !== document.body && activeBefore.isConnected !== false);
         const host = visualBriefHostInstance || deskVisualBriefHost();
         if (typeof host?.collapseFromSpatialCanvas === 'function') {
           host.collapseFromSpatialCanvas(briefId);
         }
-        spatialBriefControllerInstance?.collapse?.(briefId);
+        collapseSpatialBriefOnCanvas(briefId);
+        if (fromSpatial || (wasConnected && activeBefore.isConnected === false)) {
+          document.querySelector('[data-testid="vbrief-spatial-toggle"]')?.focus?.({ preventScroll: true });
+        }
       },
       onSpotlightLiveCard: (cardRef, node) => {
         if (!cardRef) return;
@@ -39972,6 +39984,11 @@
   }
 
   function collapseSpatialBriefOnCanvas(briefId) {
+    if (spatialCardEdgeRefreshRaf) {
+      try { window.cancelAnimationFrame?.(spatialCardEdgeRefreshRaf); } catch {}
+      spatialCardEdgeRefreshRaf = 0;
+    }
+    try { preziArcPlayerInstance?.cancel?.(); } catch {}
     return spatialBriefControllerInstance?.collapse?.(briefId) || { collapsed: false, briefId: briefId || null };
   }
 
@@ -40313,20 +40330,33 @@
       onOpenFile: (filePath, opts = {}) => {
         if (!filePath) return false;
         if (state.cardFullscreen) exitCardFullscreen(null, { immediate: true, preserveCamera: true, skipFocusRestore: true });
+        const fallbackOpenFile = () => {
+          if (typeof spawnFileCard === 'function') {
+            try {
+              spawnFileCard({ path: filePath });
+              return true;
+            } catch {}
+          }
+          if (typeof boardNotice === 'function') boardNotice(`파일 경로: ${filePath}`);
+          return true;
+        };
         if (typeof openBoardProjectFileAt === 'function') {
+          const parsedLine = Number(opts?.line);
+          const line = Number.isSafeInteger(parsedLine) && parsedLine > 0 ? parsedLine : 1;
           try {
-            const opened = openBoardProjectFileAt(filePath, opts.line ? { line: opts.line } : undefined);
-            if (opened) return true;
+            const res = openBoardProjectFileAt({ path: filePath, line });
+            if (res && typeof res.then === 'function') {
+              Promise.resolve(res).then(resolved => {
+                if (resolved?.status !== 'opened') fallbackOpenFile();
+              }, () => {
+                fallbackOpenFile();
+              });
+              return true;
+            }
+            if (res === true || res?.status === 'opened') return true;
           } catch {}
         }
-        if (typeof spawnFileCard === 'function') {
-          try {
-            spawnFileCard({ path: filePath });
-            return true;
-          } catch {}
-        }
-        if (typeof boardNotice === 'function') boardNotice(`파일 경로: ${filePath}`);
-        return true;
+        return fallbackOpenFile();
       },
       onFocusSplit: (primaryCard, secondaryCard, opts = {}) => {
         if (!primaryCard?.isConnected || !secondaryCard?.isConnected || primaryCard === secondaryCard) return false;
@@ -52326,7 +52356,7 @@
       syncPanModeCursor();
     });
     // Space+drag canvas pan when focus is not inside a text field, browser/iframe, or interactive control.
-    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"]';
+    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node';
     let spacePanHeld = false;
     const isSpacePanBlockedTarget = (node) => {
       if (!node || typeof node.closest !== 'function') return false;
@@ -55452,6 +55482,7 @@
     window.addEventListener('pointermove', onFramePointerMove, true);
     window.addEventListener('pointerup', onFramePointerUp, true);
     window.addEventListener('pointercancel', onFramePointerUp, true);
+    window.addEventListener('blur', onFramePointerUp);
 
     const onPromoteEvent = (ev) => {
       if (!ev?.detail) return;
@@ -55472,10 +55503,15 @@
       controller,
       layer: framesLayer,
       destroy: () => {
+        if (draggingFrame) {
+          draggingFrame = false;
+          controller.endFrameDrag();
+        }
         framesLayer.removeEventListener('pointerdown', onFramePointerDown);
         window.removeEventListener('pointermove', onFramePointerMove, true);
         window.removeEventListener('pointerup', onFramePointerUp, true);
         window.removeEventListener('pointercancel', onFramePointerUp, true);
+        window.removeEventListener('blur', onFramePointerUp);
         window.removeEventListener(EntityFrames.ENTITY_FRAME_EVENT_PROMOTE, onPromoteEvent);
         controller.destroy();
       },
@@ -55791,17 +55827,25 @@
       cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
     });
 
-    if (canvasViewport) agentCameraFollowInstance.attachInputListeners(canvasViewport);
-    window.addEventListener('keydown', (ev) => {
+    const onAgentFollowKeyDown = (ev) => {
       if ((ev.key === 'Escape' || ev.code === 'Escape') && agentCameraFollowInstance?.isFollowing?.()) {
         if (agentCameraFollowInstance.onUserInput('escape')) {
           ev.preventDefault();
         }
       }
-    }, true);
-    window.addEventListener('egdesk:browser-agent-action', (ev) => {
+    };
+    const onBrowserAgentAction = (ev) => {
       routeBrowserAgentActionToFollow(ev?.detail);
-    });
+    };
+    if (canvasViewport) agentCameraFollowInstance.attachInputListeners(canvasViewport);
+    window.addEventListener('keydown', onAgentFollowKeyDown, true);
+    window.addEventListener('egdesk:browser-agent-action', onBrowserAgentAction);
+    const origAgentFollowDestroy = agentCameraFollowInstance.destroy;
+    agentCameraFollowInstance.destroy = () => {
+      window.removeEventListener('keydown', onAgentFollowKeyDown, true);
+      window.removeEventListener('egdesk:browser-agent-action', onBrowserAgentAction);
+      if (typeof origAgentFollowDestroy === 'function') origAgentFollowDestroy();
+    };
 
     state.agentCameraFollow = {
       startFollowing: (opts) => agentCameraFollowInstance.startFollowing(opts),
@@ -55817,6 +55861,20 @@
     };
 
     return agentCameraFollowInstance;
+  }
+
+  let wave34UnloadBound = false;
+  function teardownWave34Runtimes() {
+    wave34UnloadBound = false;
+    if (spatialCardEdgeRefreshRaf) {
+      try { window.cancelAnimationFrame?.(spatialCardEdgeRefreshRaf); } catch {}
+      spatialCardEdgeRefreshRaf = 0;
+    }
+    try { preziArcPlayerInstance?.cancel?.(); } catch {}
+    try { spatialBriefControllerInstance?.clear?.(); } catch {}
+    try { agentCameraFollowInstance?.destroy?.(); } catch {}
+    try { entityFramesRuntime?.destroy?.(); } catch {}
+    try { cardDragSnapRuntime?.destroy?.(); } catch {}
   }
 
   function boot() {
@@ -55842,6 +55900,10 @@
       installEntityFrames(canvasLayer);
       ensureSpatialBriefLayer(canvasLayer);
       installAgentCameraFollow(canvasViewport);
+      if (!wave34UnloadBound) {
+        wave34UnloadBound = true;
+        window.addEventListener?.('unload', teardownWave34Runtimes, { once: true });
+      }
       installEmptyCanvasHint(canvasViewport, canvasLayer);
       installDeskCloseShortcut();
       installEmergencyStopShortcut();

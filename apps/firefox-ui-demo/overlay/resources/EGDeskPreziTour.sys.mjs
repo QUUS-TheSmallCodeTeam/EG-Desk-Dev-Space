@@ -406,7 +406,9 @@ export function createPreziArcPlayer({
       if (endSample && typeof setCamera === 'function') {
         setCamera({ pan: endSample.pan, zoom: endSample.zoom }, { immediate: true, phase: endSample.phase });
       }
+      if (activeArc !== arc) return true;
       if (typeof onFrame === 'function') onFrame(endSample);
+      if (activeArc !== arc) return true;
       activeArc = null;
       running = false;
       if (typeof onComplete === 'function') onComplete(endSample);
@@ -440,7 +442,9 @@ export function createPreziArcPlayer({
       if (sample && typeof setCamera === 'function') {
         setCamera({ pan: sample.pan, zoom: sample.zoom }, { immediate: t >= 1, phase: sample.phase, t });
       }
+      if (!running || activeArc !== arc) return;
       if (typeof onFrame === 'function') onFrame(sample);
+      if (!running || activeArc !== arc) return;
       if (t >= 1) {
         frameId = null;
         activeArc = null;
@@ -448,6 +452,7 @@ export function createPreziArcPlayer({
         if (typeof onComplete === 'function') onComplete(sample);
         return;
       }
+      if (!running || activeArc !== arc) return;
       frameId = raf(tick);
     };
 
