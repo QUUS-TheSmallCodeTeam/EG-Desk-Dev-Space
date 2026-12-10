@@ -132,6 +132,15 @@ fi
 # 브리지가 없으면 overlay의 터미널 카드와 채팅 로그인이 전부 "오프라인"이 된다.
 BRIDGE_STATE="$(node "$REPO_ROOT/helper/egdesk-ontology-http.mjs" --check-existing-bridge "$PROFILE")"
 if [[ "$BRIDGE_STATE" == absent ]]; then
+  NODE_VERSION="$(<"$REPO_ROOT/.node-version")"
+  [[ "$NODE_VERSION" =~ ^24\.[0-9]+\.[0-9]+$ ]] || { echo "[ERROR] invalid Node version pin in $REPO_ROOT/.node-version" >&2; exit 1; }
+  case "$(uname -s)" in Darwin) NODE_OS=darwin ;; Linux) NODE_OS=linux ;; *) echo "[ERROR] unsupported OS for pinned Node runtime" >&2; exit 1 ;; esac
+  case "$(uname -m)" in arm64|aarch64) NODE_ARCH=arm64 ;; x86_64|amd64) NODE_ARCH=x64 ;; *) echo "[ERROR] unsupported CPU for pinned Node runtime" >&2; exit 1 ;; esac
+  NODE_RUNTIME="$REPO_ROOT/.tmp/node-runtime/node-v${NODE_VERSION}-${NODE_OS}-${NODE_ARCH}/bin/node"
+  if [[ ! -x "$NODE_RUNTIME" ]]; then
+    echo "[ERROR] pinned Node runtime missing ($NODE_RUNTIME); run node scripts/install-egdesk-node.mjs before launching Firefox" >&2
+    exit 1
+  fi
   BRIDGE_LOG="${TMPDIR:-/tmp}/egdesk-codex-bridge.log"
   echo "[info] codex-bridge not running — starting in background (log: $BRIDGE_LOG)"
   EGDESK_FIREFOX_PROFILE="$PROFILE" nohup "$SCRIPT_DIR/run-codex-bridge.sh" >> "$BRIDGE_LOG" 2>&1 &

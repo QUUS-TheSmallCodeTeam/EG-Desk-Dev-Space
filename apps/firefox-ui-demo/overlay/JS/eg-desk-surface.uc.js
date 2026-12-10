@@ -38674,6 +38674,15 @@
     const fullscreen = state.cardFullscreen;
     if (!fullscreen || fullscreen.mode !== 'focus' || state.surface?.initialBrowserFocus) return false;
     if (!secondCard || !secondCard.isConnected || secondCard.id === fullscreen.cardId) return false;
+    if (secondCard._deskWindowShell?.isCollapsed?.()) {
+      try { secondCard._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
+    } else if (secondCard.classList?.contains?.('egd-card-collapsed') && typeof secondCard._setWindowCollapsed === 'function') {
+      try { secondCard._setWindowCollapsed(false, { quiet: true }); } catch {}
+    }
+    if (secondCard.classList?.contains?.('egd-card-collapsed')) {
+      secondCard.classList.remove('egd-card-collapsed');
+      if (typeof syncCardMinimizedTile === 'function') syncCardMinimizedTile(secondCard, false);
+    }
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(secondCard);
     if (fullscreen.split && fullscreen.split.cardId !== secondCard.id) {
       exitFocusSplit({ reframe: false });
@@ -39430,6 +39439,7 @@
   let visualBriefCalloutEscapeId = null;
   let lastPlayedBriefPreziArc = null;
   let spatialBriefLayerEl = null;
+  let spatialBriefEmptyHintObserver = null;
   let spatialBriefControllerInstance = null;
   let syncingSpatialChecklist = false;
   const SPATIAL_HTML_NS = 'http://www.w3.org/1999/xhtml';
@@ -39464,10 +39474,9 @@
   function ensureSpatialBriefLayer(canvasLayer = null) {
     const hostLayer = canvasLayer || document.getElementById('egd-canvas-layer');
     if (!hostLayer) return null;
-    if (spatialBriefLayerEl && spatialBriefLayerEl.isConnected && spatialBriefLayerEl.parentNode === hostLayer) {
-      return spatialBriefLayerEl;
-    }
-    let existing = document.getElementById('egd-spatial-brief-layer');
+    let existing = (spatialBriefLayerEl && spatialBriefLayerEl.isConnected && spatialBriefLayerEl.parentNode === hostLayer)
+      ? spatialBriefLayerEl
+      : document.getElementById('egd-spatial-brief-layer');
     if (!existing) {
       existing = el('div', {
         id: 'egd-spatial-brief-layer',
@@ -39485,9 +39494,15 @@
       }
     }
     if (!existing._egdEmptyHintObserved && typeof MutationObserver === 'function' && typeof syncEmptyCanvasHint === 'function') {
-      existing._egdEmptyHintObserved = true;
       try {
-        new MutationObserver(() => syncEmptyCanvasHint()).observe(existing, { childList: true });
+        if (spatialBriefEmptyHintObserver) {
+          try { spatialBriefEmptyHintObserver.disconnect(); } catch {}
+          spatialBriefEmptyHintObserver = null;
+        }
+        const obs = new MutationObserver(() => syncEmptyCanvasHint());
+        obs.observe(existing, { childList: true });
+        spatialBriefEmptyHintObserver = obs;
+        existing._egdEmptyHintObserved = true;
       } catch {}
     }
     spatialBriefLayerEl = existing;
@@ -40973,16 +40988,17 @@
 
   function focusStageCleanup(card, fullscreen = null) {
     focusStageAnimator?.cancel?.();
+    let splitSecondCard = null;
     if (fullscreen?.split) {
       const split = fullscreen.split;
       fullscreen.split = null;
-      const secondCard = document.getElementById(split.cardId);
-      if (secondCard) {
-        secondCard.classList.remove(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
-        if (split.rect) applyCardRect(secondCard, split.rect);
-        if (secondCard.style) {
-          if ('_savedMaxWidth' in split) secondCard.style.maxWidth = split._savedMaxWidth;
-          if ('_savedMaxHeight' in split) secondCard.style.maxHeight = split._savedMaxHeight;
+      splitSecondCard = document.getElementById(split.cardId);
+      if (splitSecondCard) {
+        splitSecondCard.classList.remove(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
+        if (split.rect) applyCardRect(splitSecondCard, split.rect);
+        if (splitSecondCard.style) {
+          if ('_savedMaxWidth' in split) splitSecondCard.style.maxWidth = split._savedMaxWidth;
+          if ('_savedMaxHeight' in split) splitSecondCard.style.maxHeight = split._savedMaxHeight;
         }
       }
     }
@@ -40992,7 +41008,7 @@
     }
     if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
       const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
-      FocusStage.syncFocusSplitActivePane(card, null, null, sideDockPanel);
+      FocusStage.syncFocusSplitActivePane(card, splitSecondCard, null, sideDockPanel);
     }
     card?.classList?.remove?.(FocusStage.FOCUS_FRAMED_CLASS);
     document.documentElement?.classList?.remove?.(FocusStage.FOCUS_STAGE_CLASS);
@@ -41018,7 +41034,7 @@
       document.documentElement.classList.remove('egd-card-focus-active');
       document.documentElement.classList.remove('egd-maximize-hud-peek');
       document.documentElement.classList.remove('egd-maximize-hud-pinned');
-      if (typeof focusStageCleanup === 'function') focusStageCleanup(card);
+      if (typeof focusStageCleanup === 'function') focusStageCleanup(card, fullscreen);
       if (state.surface.initialBrowserFocus) {
         state.surface.initialBrowserFocus = false;
         document.documentElement.classList.remove('egd-initial-browser-focus');
@@ -52991,7 +53007,7 @@
       syncPanModeCursor();
     });
     // Space+drag canvas pan when focus is not inside a text field, browser/iframe, or interactive control.
-    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node, .egd-brief-spatial-note-editor, .egd-minimized-tile';
+    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, summary, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"], [role="searchbox"], [role="combobox"], browser, iframe, button, a, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="option"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node, .egd-brief-spatial-note-editor, .egd-minimized-tile';
     let spacePanHeld = false;
     const isSpacePanBlockedTarget = (node) => {
       if (!node || typeof node.closest !== 'function') return false;
@@ -55612,8 +55628,7 @@
           card.querySelector?.('.egd-entity-frame-title')?.textContent
           || card.getAttribute?.('aria-label')
           || card.dataset?.title
-          || frameId
-          || '주제 프레임',
+          || '선택한 영역',
           80,
         );
         const frameRecord = frameId ? state.entityFrames?.getFrame?.(frameId) : null;
@@ -55652,8 +55667,7 @@
         || card._browserState?.title
         || card.querySelector?.('.egd-card-page-title, .egd-file-card-title, .egd-memo-title, .egd-desk-window-title, .egd-ontology-title, .egd-terminal-title, .egd-result-card-title, .egd-card-title')?.textContent
         || card.dataset?.title
-        || card.id
-        || '카드',
+        || '선택한 카드',
         90,
       );
 
@@ -56073,6 +56087,7 @@
       isEligibleCard: isEligibleForChatDrop,
       findChatDropTarget: findCanvasChatDropTarget,
       setChatDropHighlight: setCanvasChatDropHighlight,
+      setDraggedOverChat: setDraggedCardOverChat,
       buildCardPrompt: buildCanvasCardChatPrompt,
       discussCardInChat: discussCanvasCardInChat,
     };
@@ -56519,6 +56534,27 @@
     });
 
     let draggingFrame = null;
+    const syncFrameChatDropState = (drag, clientX, clientY) => {
+      if (!drag || !drag.moved || !state.cardDragToChat?.findChatDropTarget) return;
+      if (drag.free || drag.chatCancelled) {
+        drag.chatDropTarget = state.cardDragToChat.setChatDropHighlight?.(drag.chatDropTarget, null) || null;
+        state.cardDragToChat.setDraggedOverChat?.(drag.frameEl, false);
+        return;
+      }
+      const nextChatTarget = state.cardDragToChat.findChatDropTarget({
+        clientX,
+        clientY,
+        draggedCard: drag.frameEl,
+      });
+      drag.chatDropTarget = state.cardDragToChat.setChatDropHighlight?.(
+        drag.chatDropTarget,
+        nextChatTarget,
+      ) || null;
+      state.cardDragToChat.setDraggedOverChat?.(
+        drag.frameEl,
+        Boolean(nextChatTarget && nextChatTarget.id === 'egd-side-dock'),
+      );
+    };
     const onFramePointerDown = (ev) => {
       if (ev.button !== 0) return;
       if (ev.target?.closest?.('button, input, a')) return;
@@ -56534,7 +56570,11 @@
           frameEl,
           startX: ev.clientX,
           startY: ev.clientY,
+          lastClientX: ev.clientX,
+          lastClientY: ev.clientY,
           startBounds,
+          free: ev.altKey === true,
+          chatCancelled: false,
           moved: false,
           chatDropTarget: null,
         };
@@ -56544,22 +56584,33 @@
     };
     const onFramePointerMove = (ev) => {
       if (!draggingFrame) return;
+      draggingFrame.free = ev.altKey === true;
+      draggingFrame.lastClientX = ev.clientX;
+      draggingFrame.lastClientY = ev.clientY;
       controller.stepFrameDrag(ev.clientX, ev.clientY, { zoom: state.zoom || 1 });
       if (!draggingFrame.moved) {
         const dx = ev.clientX - draggingFrame.startX;
         const dy = ev.clientY - draggingFrame.startY;
         if (Math.hypot(dx, dy) >= 4) draggingFrame.moved = true;
       }
-      if (draggingFrame.moved && state.cardDragToChat?.findChatDropTarget) {
-        const nextChatTarget = state.cardDragToChat.findChatDropTarget({
-          clientX: ev.clientX,
-          clientY: ev.clientY,
-          draggedCard: draggingFrame.frameEl,
-        });
-        draggingFrame.chatDropTarget = state.cardDragToChat.setChatDropHighlight(
-          draggingFrame.chatDropTarget,
-          nextChatTarget,
-        );
+      syncFrameChatDropState(draggingFrame, ev.clientX, ev.clientY);
+    };
+    const onFrameKeyEvent = (ev) => {
+      if (!draggingFrame) return;
+      if (ev.key === 'Escape' && ev.type === 'keydown') {
+        const hadChatTarget = Boolean(draggingFrame.chatDropTarget);
+        draggingFrame.chatCancelled = true;
+        draggingFrame.chatDropTarget = state.cardDragToChat?.setChatDropHighlight?.(draggingFrame.chatDropTarget, null) || null;
+        state.cardDragToChat?.setDraggedOverChat?.(draggingFrame.frameEl, false);
+        if (hadChatTarget) {
+          ev.preventDefault?.();
+          ev.stopPropagation?.();
+        }
+        return;
+      }
+      if (ev.key === 'Alt') {
+        draggingFrame.free = ev.type === 'keydown';
+        syncFrameChatDropState(draggingFrame, draggingFrame.lastClientX, draggingFrame.lastClientY);
       }
     };
     const onFramePointerUp = (ev = null) => {
@@ -56567,9 +56618,10 @@
       const drag = draggingFrame;
       draggingFrame = null;
       state.cardDragToChat?.setChatDropHighlight?.(drag.chatDropTarget, null);
+      state.cardDragToChat?.setDraggedOverChat?.(drag.frameEl, false);
       controller.endFrameDrag();
       const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
-      if (!cancelled && drag.moved && drag.chatDropTarget) {
+      if (!cancelled && !drag.free && !drag.chatCancelled && drag.moved && drag.chatDropTarget) {
         const curFrame = store.getFrame(drag.frameId);
         if (curFrame?.bounds && drag.startBounds) {
           const undoDx = Math.round(drag.startBounds.x - curFrame.bounds.x);
@@ -56589,6 +56641,8 @@
     framesLayer.addEventListener('pointerdown', onFramePointerDown);
     if (typeof window !== 'undefined') {
       window.addEventListener('pointermove', onFramePointerMove, true);
+      window.addEventListener('keydown', onFrameKeyEvent, true);
+      window.addEventListener('keyup', onFrameKeyEvent, true);
       window.addEventListener('pointerup', onFramePointerUp, true);
       window.addEventListener('pointercancel', onFramePointerUp, true);
       window.addEventListener('blur', onFramePointerUp);
@@ -56617,12 +56671,15 @@
       destroy: () => {
         if (draggingFrame) {
           state.cardDragToChat?.setChatDropHighlight?.(draggingFrame.chatDropTarget, null);
+          state.cardDragToChat?.setDraggedOverChat?.(draggingFrame.frameEl, false);
           draggingFrame = null;
           controller.endFrameDrag();
         }
         framesLayer.removeEventListener('pointerdown', onFramePointerDown);
         if (typeof window !== 'undefined') {
           window.removeEventListener('pointermove', onFramePointerMove, true);
+          window.removeEventListener('keydown', onFrameKeyEvent, true);
+          window.removeEventListener('keyup', onFrameKeyEvent, true);
           window.removeEventListener('pointerup', onFramePointerUp, true);
           window.removeEventListener('pointercancel', onFramePointerUp, true);
           window.removeEventListener('blur', onFramePointerUp);
@@ -57335,6 +57392,15 @@
     if (spatialCardEdgeRefreshRaf) {
       try { window.cancelAnimationFrame?.(spatialCardEdgeRefreshRaf); } catch {}
       spatialCardEdgeRefreshRaf = 0;
+    }
+    if (typeof spatialBriefEmptyHintObserver !== 'undefined' && spatialBriefEmptyHintObserver) {
+      try { spatialBriefEmptyHintObserver.disconnect(); } catch {}
+      spatialBriefEmptyHintObserver = null;
+    }
+    const briefLayer = (typeof spatialBriefLayerEl !== 'undefined' && spatialBriefLayerEl)
+      || (typeof document !== 'undefined' ? document.getElementById?.('egd-spatial-brief-layer') : null);
+    if (briefLayer) {
+      briefLayer._egdEmptyHintObserved = false;
     }
     try { preziArcPlayerInstance?.cancel?.(); } catch {}
     try { spatialBriefControllerInstance?.clear?.(); } catch {}

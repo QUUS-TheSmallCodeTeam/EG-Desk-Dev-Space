@@ -2443,7 +2443,7 @@ export function createSpatialBriefController({
     for (let i = chatCards.length - 1; i >= 0; i -= 1) {
       const card = chatCards[i];
       if (!isElementVisibleForDrop(card)) continue;
-      if (dockPanel && isDescendantOrSelf(dockPanel, card) && (!isElementVisibleForDrop(dockPanel) || dockCollapsed)) {
+      if (dockPanel && isDescendantOrSelf(dockPanel, card)) {
         continue;
       }
       const cardRect = getElementClientRect(card);

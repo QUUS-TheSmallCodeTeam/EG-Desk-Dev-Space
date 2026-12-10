@@ -10,6 +10,7 @@ import {
   closeSync,
   constants as fsConstants,
   fsyncSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -1671,6 +1672,8 @@ export function createLocalQuotaWindowStore({ dataDir, now = () => Date.now() } 
   function loadFromDisk() {
     let rawText
     try {
+      const stat = lstatSync(filePath)
+      if (stat.isSymbolicLink() || !stat.isFile()) return []
       rawText = readFileSync(filePath, 'utf8')
     } catch {
       return []
