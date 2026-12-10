@@ -110,6 +110,24 @@ if [[ "${HOME:-}" == /* && "$PROFILE" == "$FIREFOX_PROFILES_ROOT"?* \
   fi
 fi
 
+# Modern Firefox (63+) ignores user_pref("app.update.enabled", false) and still prompts
+# when updates are available or already staged (pending-elevate). On macOS, enforce the
+# official Mozilla Enterprise Policy via user defaults (leaves Firefox.app codesign intact)
+# and clear any stale staged update.mar/active-update.xml for this Firefox bundle.
+if [[ "$(uname -s)" == "Darwin" && "${EGDESK_ALLOW_FIREFOX_AUTO_UPDATE:-0}" != "1" ]]; then
+  defaults write org.mozilla.firefox EnterprisePoliciesEnabled -bool TRUE 2>/dev/null || true
+  defaults write org.mozilla.firefox DisableAppUpdate -bool TRUE 2>/dev/null || true
+  APP_BUNDLE="${FIREFOX%/Contents/MacOS/firefox}"
+  APP_DIR_NO_EXT="${APP_BUNDLE%.app}"
+  if [[ -n "$CACHE_HOME" && "$APP_DIR_NO_EXT" == /* ]]; then
+    STAGED_UPDATE_DIR="$CACHE_HOME/Library/Caches/Mozilla/updates$APP_DIR_NO_EXT"
+    if [[ -d "$STAGED_UPDATE_DIR" && ! -L "$STAGED_UPDATE_DIR" ]]; then
+      rm -f "$STAGED_UPDATE_DIR/active-update.xml" 2>/dev/null || true
+      rm -rf "$STAGED_UPDATE_DIR/updates/0" "$STAGED_UPDATE_DIR/updates/downloading" 2>/dev/null || true
+    fi
+  fi
+fi
+
 # codex-bridge(:${EGDESK_BRIDGE_PORT:-39218} — 터미널 PTY + codex chat/auth 백엔드) 미기동 시 자동 기동.
 # 브리지가 없으면 overlay의 터미널 카드와 채팅 로그인이 전부 "오프라인"이 된다.
 BRIDGE_STATE="$(node "$REPO_ROOT/helper/egdesk-ontology-http.mjs" --check-existing-bridge "$PROFILE")"

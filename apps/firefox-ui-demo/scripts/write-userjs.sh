@@ -74,6 +74,10 @@ const managed = new Map([
   ['app.update.auto.migrated', true],
   ['app.update.badgeWaitTime', 2147483647],
   ['app.update.promptWaitTime', 2147483647],
+  ['app.update.elevate.version', ''],
+  ['app.update.elevate.never', '999.0'],
+  ['app.update.url', ''],
+  ['app.update.url.manual', ''],
 ]);
 const bridgePortPref = 'egdesk.bridge.port';
 const strip = new Set([...managed.keys(), bridgePortPref]);

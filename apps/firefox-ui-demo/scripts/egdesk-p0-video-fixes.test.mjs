@@ -61,7 +61,13 @@ test('P0-1: write-userjs.sh, QA launcher, and Windows launcher disable Firefox u
     for (const [key, expected] of EXPECTED_UPDATE_PREFS) {
       assert.ok(content.includes(`user_pref(${JSON.stringify(key)}, ${JSON.stringify(expected)});`), `${mode} missing ${key}`);
     }
+    assert.ok(content.includes('user_pref("app.update.elevate.version", "");'), `${mode} clears stale elevate.version`);
   }
+
+  const launcherSh = fs.readFileSync(path.join(HERE, 'run-firefox-mcp-target.sh'), 'utf8');
+  assert.match(launcherSh, /defaults write org\.mozilla\.firefox EnterprisePoliciesEnabled -bool TRUE/);
+  assert.match(launcherSh, /defaults write org\.mozilla\.firefox DisableAppUpdate -bool TRUE/);
+  assert.match(launcherSh, /active-update\.xml/);
 });
 
 // =========================================================================
