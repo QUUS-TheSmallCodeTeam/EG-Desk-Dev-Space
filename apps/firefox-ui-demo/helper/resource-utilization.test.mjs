@@ -8,9 +8,12 @@ import {
   AUTONOMY_POLICIES,
   ONTOLOGY_RESOURCE_SCHEMA,
   buildOntologyResourceNodes,
+  buildResourceUtilizationBrief,
   classifyEmpiricalCaseSignals,
   evaluateResourceUtilization,
 } from './resource-utilization.mjs'
+import { validateVisualBrief } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
+import { projectBriefToSpatialPlan } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs'
 import {
   replayEmpiricalCases,
   validateExternalInputPath,
@@ -584,4 +587,174 @@ test('validateExternalInputPath refuses missing or in-repo files and allows exte
 
   const external = validateExternalInputPath(extFile)
   assert.equal(external.ok, true)
+})
+
+function assertNoOverlappingSpatialNodes(plan) {
+  assert.ok(Array.isArray(plan.nodes) && plan.nodes.length >= 4, `expected >= 4 spatial nodes, got ${plan.nodes?.length}`)
+  for (let i = 0; i < plan.nodes.length; i++) {
+    for (let j = i + 1; j < plan.nodes.length; j++) {
+      const a = plan.nodes[i]
+      const b = plan.nodes[j]
+      const overlapX = a.x < b.x + b.width && a.x + a.width > b.x
+      const overlapY = a.y < b.y + b.height && a.y + a.height > b.y
+      assert.equal(overlapX && overlapY, false, `spatial nodes overlapped: ${a.nodeId} vs ${b.nodeId}`)
+    }
+  }
+}
+
+function assertCleanBriefStrings(brief) {
+  const serialized = JSON.stringify(brief)
+  assert.equal(serialized.includes('[object Object]'), false, 'brief must never contain [object Object]')
+  assert.equal(serialized.includes('\u2014'), false, 'brief must never contain em-dashes')
+  assert.equal(serialized.includes('NaN'), false, 'brief must never contain NaN')
+  for (const step of brief.steps || []) {
+    assert.ok(typeof step.caption === 'string' && step.caption.trim().length > 0, `empty step caption on ${step.id}`)
+  }
+  const metricsBlock = brief.blocks.find(b => b.type === 'metrics')
+  assert.ok(metricsBlock)
+  assert.equal(metricsBlock.items.length, 4)
+  for (const item of metricsBlock.items) {
+    assert.ok(typeof item.caption === 'string' && item.caption.trim().length > 0, `empty metric caption on ${item.label}`)
+  }
+}
+
+test('R4-01: buildResourceUtilizationBrief emits schema-valid spatial-canvas brief with hero, 4 KPIs, quota timeline, actionable checklist, and 0 spatial overlaps', () => {
+  const telemetry = idleTelemetry({ cpuPct: 14, memUsedRatio: 0.42, diskFreeGb: 78 })
+  const quotas = [
+    expiringWeeklyQuota({ engineId: 'codex-weekly', label: 'Codex 주간 한도', usedRatio: 0.22, resetsAtMs: NOW_MS + 18 * HOUR_MS }),
+    { engineId: 'paid-meter', label: '유료 API 크레딧', usedRatio: 0.35, perishable: false, isPaidCredit: true },
+  ]
+  const backlog = richBacklog()
+  const evaluation = evaluateResourceUtilization({
+    telemetry,
+    quotas,
+    backlog,
+    policy: { autonomy: 'suggest', maxWorkers: 4 },
+    nowMs: NOW_MS,
+  })
+  const projection = buildOntologyResourceNodes({ telemetry, quotas, nowMs: NOW_MS })
+  const inputSnapshot = JSON.stringify({ evaluation, telemetry, quotas, backlog, nodes: projection.nodes })
+
+  const brief = buildResourceUtilizationBrief({
+    evaluation,
+    telemetry,
+    quotas,
+    backlog,
+    ontologyResourceNodes: projection.nodes,
+    nowMs: NOW_MS,
+  })
+
+  // Pure: zero mutation of inputs
+  assert.equal(JSON.stringify({ evaluation, telemetry, quotas, backlog, nodes: projection.nodes }), inputSnapshot)
+
+  // Strict Visual Brief v2.5 schema validation
+  const checked = validateVisualBrief(brief, { now: NOW_MS })
+  assert.equal(checked.ok, true, `schema errors: ${JSON.stringify(checked.errors)}`)
+  assert.deepEqual(checked.warnings, [])
+  assert.equal(checked.brief.displayMode, 'spatial-canvas')
+  assertCleanBriefStrings(checked.brief)
+
+  const hero = checked.brief.blocks.find(b => b.type === 'hero')
+  assert.ok(hero)
+  assert.equal(hero.headline, '현재 자원 · 할당량 현황')
+  assert.equal(hero.lead, evaluation.explanation)
+  const heroJargonRe = /physicalLoad|expiryPressure|depletionRisk|backlogValue|headroom|initiative|concurrency|mode|CPU|RAM|worker|quota|API|DREAM|\u2014/i
+  assert.equal(heroJargonRe.test(hero.headline), false)
+  assert.equal(heroJargonRe.test(hero.lead), false)
+
+  const metrics = checked.brief.blocks.find(b => b.type === 'metrics')
+  assert.equal(metrics.items.length, 4)
+  assert.equal(metrics.items[0].label, '로컬 여유도')
+  assert.match(metrics.items[0].value, /^\d+%$/)
+  assert.match(metrics.items[1].value, /CPU \d+% · RAM \d+%/)
+  assert.match(metrics.items[1].caption, /디스크 여유 78GB/)
+  assert.equal(metrics.items[2].label, '소멸 임박 잔여율')
+  assert.equal(metrics.items[2].value, '78%')
+  assert.equal(metrics.items[3].label, '미정리 백로그')
+  assert.equal(metrics.items[3].value, '9건')
+
+  const timeline = checked.brief.blocks.find(b => b.type === 'timeline')
+  assert.ok(timeline && timeline.items.length === 2)
+  assert.ok(timeline.items.some(i => i.badge === '주기 초기화'))
+  assert.ok(timeline.items.some(i => i.title.includes('비소멸 유료 크레딧 보호됨')))
+
+  const checklist = checked.brief.blocks.find(b => b.type === 'checklist')
+  const callout = checked.brief.blocks.find(b => b.type === 'callout')
+  assert.ok(checklist, 'expected actionable checklist when suggestedBacklogActions.length > 0')
+  assert.equal(callout, undefined, 'must not emit calm callout when checklist is active')
+  assert.equal(checklist.items.length, evaluation.suggestedBacklogActions.length)
+  assert.ok(checklist.items.every(i => i.status === 'todo'))
+
+  // Spatial canvas projection: zero overlaps and crisp nodes
+  const plan = projectBriefToSpatialPlan(checked.brief, { originX: 100, originY: 100 })
+  assertNoOverlappingSpatialNodes(plan)
+  assert.ok(plan.frame && plan.frame.width > 0 && plan.frame.height > 0)
+})
+
+test('R4-02: buildResourceUtilizationBrief emits calm callout (no checklist) under paid-credit protection, zero backlog, or high local load veto', () => {
+  // Case A: Non-perishable paid credit only
+  const paidQuotas = [{ engineId: 'paid-only', label: '유료 API 크레딧', usedRatio: 0.4, perishable: false, isPaidCredit: true }]
+  const paidTelemetry = idleTelemetry({ cpuPct: 12, memUsedRatio: 0.36, diskFreeGb: 90 })
+  const paidEval = evaluateResourceUtilization({
+    telemetry: paidTelemetry,
+    quotas: paidQuotas,
+    backlog: richBacklog(),
+    policy: { autonomy: 'auto-draft', maxWorkers: 4 },
+    nowMs: NOW_MS,
+  })
+  const paidProj = buildOntologyResourceNodes({ telemetry: paidTelemetry, quotas: paidQuotas, nowMs: NOW_MS })
+  const paidBrief = buildResourceUtilizationBrief({
+    evaluation: paidEval,
+    telemetry: paidTelemetry,
+    quotas: paidQuotas,
+    backlog: richBacklog(),
+    ontologyResourceNodes: paidProj.nodes,
+    nowMs: NOW_MS,
+  })
+  const paidChecked = validateVisualBrief(paidBrief, { now: NOW_MS })
+  assert.equal(paidChecked.ok, true, `schema errors: ${JSON.stringify(paidChecked.errors)}`)
+  assert.deepEqual(paidChecked.warnings, [])
+  assertCleanBriefStrings(paidChecked.brief)
+  assert.equal(paidChecked.brief.blocks.find(b => b.type === 'checklist'), undefined)
+  const paidCallout = paidChecked.brief.blocks.find(b => b.type === 'callout')
+  assert.ok(paidCallout && paidCallout.body.includes('필요하지 않습니다'))
+  const paidMetrics = paidChecked.brief.blocks.find(b => b.type === 'metrics')
+  assert.equal(paidMetrics.items[2].value, '보호됨')
+  const paidTimeline = paidChecked.brief.blocks.find(b => b.type === 'timeline')
+  assert.ok(paidTimeline.items[0].title.includes('비소멸 유료 크레딧 보호됨'))
+  assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(paidChecked.brief))
+
+  // Case B: High CPU load veto -> calm warning callout, zero checklist
+  const hotTelemetry = idleTelemetry({ cpuPct: 94, memUsedRatio: 0.9, diskFreeGb: 50 })
+  const hotEval = evaluateResourceUtilization({
+    telemetry: hotTelemetry,
+    quotas: [expiringWeeklyQuota()],
+    backlog: richBacklog(),
+    policy: { autonomy: 'auto-draft', maxWorkers: 4 },
+    nowMs: NOW_MS,
+  })
+  const hotBrief = buildResourceUtilizationBrief({
+    evaluation: hotEval,
+    telemetry: hotTelemetry,
+    quotas: [expiringWeeklyQuota()],
+    backlog: richBacklog(),
+    nowMs: NOW_MS,
+  })
+  const hotChecked = validateVisualBrief(hotBrief, { now: NOW_MS })
+  assert.equal(hotChecked.ok, true)
+  assertCleanBriefStrings(hotChecked.brief)
+  assert.equal(hotChecked.brief.blocks.find(b => b.type === 'checklist'), undefined)
+  const hotCallout = hotChecked.brief.blocks.find(b => b.type === 'callout')
+  assert.ok(hotCallout && hotCallout.tone === 'warning')
+  assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(hotChecked.brief))
+
+  // Case C: Empty minimal invocation
+  const minBrief = buildResourceUtilizationBrief({ nowMs: NOW_MS })
+  const minChecked = validateVisualBrief(minBrief, { now: NOW_MS })
+  assert.equal(minChecked.ok, true)
+  assert.deepEqual(minChecked.warnings, [])
+  assertCleanBriefStrings(minChecked.brief)
+  assert.equal(minChecked.brief.blocks.find(b => b.type === 'timeline').items.length, 1)
+  assert.ok(minChecked.brief.blocks.find(b => b.type === 'callout'))
+  assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(minChecked.brief))
 })

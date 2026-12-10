@@ -1593,9 +1593,10 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   },
 })
 
-// Phase R3: loopback-authenticated continuous resource-utilization endpoint
-// (GET /v1/resource-utilization) combining live host telemetry, engine quota
-// metadata, and read-only Ontology backlog counts without raw text or secrets.
+// Phase R3/R4: loopback-authenticated continuous resource-utilization endpoints
+// (GET /v1/resource-utilization and GET /v1/resource-utilization/brief)
+// combining live host telemetry, engine quota metadata, Spatial Visual Brief
+// v2.5 projection, and read-only Ontology backlog counts without raw text or secrets.
 const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler({
   port: BRIDGE_PORT,
   guard: guardBridgeRequest,

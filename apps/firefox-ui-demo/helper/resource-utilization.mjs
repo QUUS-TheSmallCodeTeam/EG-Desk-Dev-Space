@@ -1059,8 +1059,506 @@ export function extractOntologyBacklog({ graph = null, nearDuplicateSubjects = n
   })
 }
 
+const BACKLOG_LABEL_SHORT = Object.freeze({
+  unresolvedConflicts: '충돌',
+  openQuestions: '열린 질문',
+  activeGoals: '진행 목표',
+  nearDuplicateTopics: '유사 주제',
+  pendingDreamTurns: '기억 정리',
+})
+
+function safePct(ratio) {
+  return Math.max(0, Math.min(100, Math.round(clamp01(ratio) * 100)))
+}
+
+function formatDiskGb(diskFreeGb) {
+  const val = nonNegNumber(diskFreeGb, 0)
+  if (val >= 10) return String(Math.round(val))
+  return String(Math.round(val * 10) / 10)
+}
+
+function formatRelativeReset(resetsAtMs, nowMs) {
+  if (!Number.isFinite(resetsAtMs)) return '초기화 일정 없음'
+  const diffMs = resetsAtMs - nowMs
+  if (diffMs <= 0) return '초기화 완료'
+  const totalMinutes = Math.max(1, Math.round(diffMs / MINUTE_MS))
+  if (totalMinutes < 60) return `약 ${totalMinutes}분 후 초기화`
+  const totalHours = Math.round(diffMs / HOUR_MS)
+  if (totalHours < 48) return `약 ${totalHours}시간 후 초기화`
+  const days = Math.floor(totalHours / 24)
+  const remHours = totalHours % 24
+  return remHours > 0 ? `약 ${days}일 ${remHours}시간 후 초기화` : `약 ${days}일 후 초기화`
+}
+
+function formatUtcTimestampShort(ms) {
+  if (!Number.isFinite(ms)) return ''
+  const iso = new Date(ms).toISOString()
+  return `${iso.slice(5, 10)} ${iso.slice(11, 16)} UTC`
+}
+
+function sanitizeBriefText(raw, maxLen = 140) {
+  if (typeof raw !== 'string') return ''
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\u2014/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen)
+}
+
+function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation, nowMs }) {
+  const records = []
+  const seen = new Set()
+
+  const pushRecord = entry => {
+    if (!entry || typeof entry !== 'object') return
+    const key = entry.id || entry.engineId || `quota-${records.length + 1}`
+    if (seen.has(key)) return
+    seen.add(key)
+    const usedRatio = clamp01(entry.usedRatio ?? 0)
+    const remainingRatio = clamp01(
+      typeof entry.remainingRatio === 'number' && Number.isFinite(entry.remainingRatio)
+        ? entry.remainingRatio
+        : 1 - usedRatio
+    )
+    const isPaidCredit = entry.isPaidCredit === true
+    const resetsAtMs = Number.isFinite(entry.resetsAtMs) ? entry.resetsAtMs : null
+    const perishable = entry.perishable === true && !isPaidCredit && resetsAtMs !== null
+    const label = sanitizeBriefText(entry.label || entry.engineId || `할당량 ${records.length + 1}`, 64) || `할당량 ${records.length + 1}`
+    records.push({
+      id: key,
+      engineId: sanitizeEngineId(entry.engineId || key, records.length),
+      label,
+      usedRatio,
+      remainingRatio,
+      isPaidCredit,
+      perishable,
+      resetsAtMs,
+      expiryPressure: clamp01(entry.expiryPressure ?? 0),
+    })
+  }
+
+  // 1. Prefer Ontology resource quota nodes when provided
+  if (Array.isArray(ontologyResourceNodes)) {
+    for (const node of ontologyResourceNodes) {
+      if (!node || typeof node !== 'object') continue
+      if (node.resourceKind === 'transient_local' || node.id === 'resource:local-machine') continue
+      const isQuotaNode =
+        (typeof node.id === 'string' && node.id.startsWith('resource:quota:')) ||
+        node.resourceKind === 'perishable_resetting' ||
+        node.resourceKind === 'non_perishable_paid' ||
+        node.resourceKind === 'non_perishable_quota'
+      if (!isQuotaNode) continue
+      const resetsIso =
+        node.capacity?.resetsAt ||
+        (Array.isArray(node.timeline) ? node.timeline.find(e => e?.kind === 'quota_reset')?.at : null)
+      const parsedReset = typeof resetsIso === 'string' ? Date.parse(resetsIso) : NaN
+      pushRecord({
+        id: node.id,
+        engineId: node.engineId || node.id.replace(/^resource:quota:/, ''),
+        label: node.label,
+        usedRatio: node.capacity?.usedRatio ?? 0,
+        remainingRatio: node.capacity?.remainingRatio,
+        isPaidCredit: node.isPaidCredit === true || node.resourceKind === 'non_perishable_paid',
+        perishable: node.perishable === true && node.isPaidCredit !== true,
+        resetsAtMs: Number.isFinite(parsedReset) ? parsedReset : null,
+      })
+    }
+  }
+
+  // 2. Merge raw quotas if ontologyResourceNodes did not cover them
+  if (records.length === 0 && Array.isArray(quotas)) {
+    for (let i = 0; i < quotas.length; i++) {
+      const q = quotas[i]
+      if (!q || typeof q !== 'object') continue
+      const engineId = sanitizeEngineId(q.engineId, i)
+      pushRecord({
+        id: `resource:quota:${engineId}:${i}`,
+        engineId,
+        label: q.label || engineId,
+        usedRatio: q.usedRatio ?? 0,
+        isPaidCredit: q.isPaidCredit === true,
+        perishable: q.perishable === true && q.isPaidCredit !== true,
+        resetsAtMs: Number.isFinite(q.resetsAtMs) ? q.resetsAtMs : null,
+      })
+    }
+  }
+
+  // 3. Fallback to evaluation.breakdown.quotas when neither nodes nor quotas were passed
+  if (records.length === 0 && Array.isArray(evaluation?.breakdown?.quotas)) {
+    for (let i = 0; i < evaluation.breakdown.quotas.length; i++) {
+      const d = evaluation.breakdown.quotas[i]
+      if (!d || typeof d !== 'object') continue
+      const parsedReset = typeof d.resetsAt === 'string' ? Date.parse(d.resetsAt) : NaN
+      pushRecord({
+        id: `resource:quota:${d.engineId || i}`,
+        engineId: d.engineId,
+        label: d.label || d.engineId,
+        usedRatio: d.usedRatio ?? 0,
+        remainingRatio: d.remainingRatio,
+        isPaidCredit: d.isPaidCredit === true,
+        perishable: d.perishable === true && d.isPaidCredit !== true,
+        resetsAtMs: Number.isFinite(parsedReset) ? parsedReset : null,
+        expiryPressure: d.expiryPressure ?? 0,
+      })
+    }
+  }
+
+  // Enrich expiryPressure from evaluation diagnostics when available
+  const diagByEngine = new Map()
+  if (Array.isArray(evaluation?.breakdown?.quotas)) {
+    for (const d of evaluation.breakdown.quotas) {
+      if (d && typeof d.engineId === 'string' && !diagByEngine.has(d.engineId)) {
+        diagByEngine.set(d.engineId, d)
+      }
+    }
+  }
+  for (const rec of records) {
+    const diag = diagByEngine.get(rec.engineId)
+    if (diag && typeof diag.expiryPressure === 'number' && Number.isFinite(diag.expiryPressure)) {
+      rec.expiryPressure = clamp01(diag.expiryPressure)
+    }
+    if (rec.perishable && Number.isFinite(rec.resetsAtMs) && rec.resetsAtMs > nowMs) {
+      rec.remainingMs = rec.resetsAtMs - nowMs
+    } else {
+      rec.remainingMs = null
+    }
+  }
+
+  return records
+}
+
 /**
- * Loopback-authenticated HTTP route handler for GET /v1/resource-utilization.
+ * Phase R4: Builds a schema-valid Visual Brief v2.5 payload (`displayMode: 'spatial-canvas'`)
+ * presenting live local resource headroom, measured CPU/RAM/disk summary, quota reset vs
+ * non-perishable protection milestones, and actionable non-destructive backlog checklist
+ * (or a calm callout when no background action is needed).
+ * Pure function: zero side effects, zero input mutation, zero PII or raw text.
+ */
+export function buildResourceUtilizationBrief({
+  evaluation = null,
+  telemetry = null,
+  quotas = null,
+  backlog = null,
+  ontologyResourceNodes = null,
+  nowMs = null,
+} = {}) {
+  const effectiveNowMs =
+    Number.isFinite(nowMs)
+      ? Math.round(nowMs)
+      : typeof evaluation?.evaluatedAt === 'string' && Number.isFinite(Date.parse(evaluation.evaluatedAt))
+        ? Date.parse(evaluation.evaluatedAt)
+        : Date.now()
+
+  const normTelemetry = normalizeTelemetry(telemetry)
+  const normBacklog = normalizeBacklog(backlog ?? evaluation?.breakdown?.backlog)
+  const effectiveEval =
+    evaluation && typeof evaluation === 'object' && typeof evaluation.explanation === 'string'
+      ? evaluation
+      : evaluateResourceUtilization({
+          telemetry: normTelemetry,
+          quotas: Array.isArray(quotas) ? quotas : [],
+          backlog: normBacklog,
+          nowMs: effectiveNowMs,
+        })
+
+  const explanation =
+    sanitizeBriefText(effectiveEval.explanation, 280) ||
+    '기기 여유와 사용량 균형이 안정적이라 평소 속도로 차분히 진행하고 있습니다.'
+
+  const headroomPct = safePct(effectiveEval.headroom)
+  const cpuPct = Math.round(Math.min(100, nonNegNumber(normTelemetry.cpuPct, 0)))
+  const memPct = safePct(normTelemetry.memUsedRatio)
+  const diskFreeText = formatDiskGb(normTelemetry.diskFreeGb)
+  const powerSuffix = normTelemetry.onAcPower
+    ? '전원 연결됨'
+    : `배터리 ${Math.round(normTelemetry.batteryPct)}%`
+
+  const quotaRecords = normalizeBriefQuotaRecords({
+    ontologyResourceNodes,
+    quotas,
+    evaluation: effectiveEval,
+    nowMs: effectiveNowMs,
+  })
+  const perishableActive = quotaRecords
+    .filter(q => q.perishable && Number.isFinite(q.resetsAtMs) && q.resetsAtMs > effectiveNowMs)
+    .sort((a, b) => (b.expiryPressure - a.expiryPressure) || ((a.resetsAtMs ?? Infinity) - (b.resetsAtMs ?? Infinity)))
+  const paidProtected = quotaRecords.filter(q => q.isPaidCredit)
+
+  const totalActionableBacklog =
+    normBacklog.unresolvedConflicts +
+    normBacklog.openQuestions +
+    normBacklog.activeGoals +
+    normBacklog.nearDuplicateTopics +
+    normBacklog.pendingDreamTurns
+
+  const backlogParts = []
+  for (const [key, shortLabel] of Object.entries(BACKLOG_LABEL_SHORT)) {
+    if (normBacklog[key] > 0) backlogParts.push(`${shortLabel} ${normBacklog[key]}`)
+  }
+  const backlogCaption =
+    backlogParts.length > 0
+      ? sanitizeBriefText(backlogParts.join(' · '), 120)
+      : '지금 처리할 밀린 정리 항목이 없습니다'
+
+  const actions = Array.isArray(effectiveEval.suggestedBacklogActions)
+    ? effectiveEval.suggestedBacklogActions.filter(a => a && typeof a === 'object' && typeof a.title === 'string' && a.title.trim())
+    : []
+
+  const heroTone =
+    normTelemetry.diskFreeGb < 3
+      ? 'danger'
+      : effectiveEval.shouldPauseBackground || effectiveEval.physicalLoad >= 0.65 || effectiveEval.depletionRisk >= 0.65
+        ? 'warning'
+        : effectiveEval.headroom >= 0.6 && actions.length > 0
+          ? 'success'
+          : 'primary'
+
+  const heroBadges = [
+    `로컬 여유 ${headroomPct}%`,
+    `동시 작업 권장 ${effectiveEval.recommendedConcurrency}개`,
+    effectiveEval.shouldPauseBackground
+      ? '배경 작업 잠시 멈춤'
+      : actions.length > 0
+        ? `정리 제안 ${actions.length}건`
+        : '안정 운행 중',
+    ...(paidProtected.length > 0 ? ['유료 크레딧 보호됨'] : []),
+  ].slice(0, 6)
+
+  // KPI 3: Perishable expiring surplus OR non-perishable paid credit protection
+  let quotaKpi
+  if (perishableActive.length > 0) {
+    const primaryQuota = perishableActive[0]
+    const remPct = safePct(primaryQuota.remainingRatio)
+    quotaKpi = {
+      label: '소멸 임박 잔여율',
+      value: `${remPct}%`,
+      tone: effectiveEval.expiryPressure >= 0.5 ? 'info' : effectiveEval.depletionRisk >= 0.6 ? 'warning' : 'success',
+      caption: sanitizeBriefText(`${primaryQuota.label} · ${formatRelativeReset(primaryQuota.resetsAtMs, effectiveNowMs)}`, 120),
+    }
+  } else if (paidProtected.length > 0) {
+    quotaKpi = {
+      label: '비소멸 보호 상태',
+      value: '보호됨',
+      tone: 'success',
+      caption: sanitizeBriefText(`비소멸 유료 크레딧 ${paidProtected.length}건 자동 소진 차단`, 120),
+    }
+  } else if (quotaRecords.length > 0) {
+    const first = quotaRecords[0]
+    quotaKpi = {
+      label: '할당량 잔여율',
+      value: `${safePct(first.remainingRatio)}%`,
+      tone: 'neutral',
+      caption: sanitizeBriefText(`${first.label} · 만료 압력 없음`, 120),
+    }
+  } else {
+    quotaKpi = {
+      label: '할당량 상태',
+      value: '관측 대기',
+      tone: 'neutral',
+      caption: '연결된 주기 초기화 할당량이 없습니다',
+    }
+  }
+
+  const metricItems = [
+    {
+      label: '로컬 여유도',
+      value: `${headroomPct}%`,
+      tone: headroomPct >= 65 ? 'success' : headroomPct >= 35 ? 'info' : 'warning',
+      caption: effectiveEval.shouldPauseBackground
+        ? '기기 부담이 높아 배경 작업을 멈추고 있습니다'
+        : `동시 작업 권장 ${effectiveEval.recommendedConcurrency}개`,
+    },
+    {
+      label: '기기 실측 요약',
+      value: `CPU ${cpuPct}% · RAM ${memPct}%`,
+      tone: effectiveEval.physicalLoad >= 0.75 ? 'danger' : effectiveEval.physicalLoad >= 0.45 ? 'warning' : 'neutral',
+      caption: `디스크 여유 ${diskFreeText}GB · ${powerSuffix}`,
+    },
+    quotaKpi,
+    {
+      label: '미정리 백로그',
+      value: `${totalActionableBacklog}건`,
+      tone: totalActionableBacklog > 0 && actions.length > 0 ? 'primary' : totalActionableBacklog > 0 ? 'info' : 'neutral',
+      caption: backlogCaption,
+    },
+  ]
+
+  // Timeline milestones from real quota nodes / quotas
+  const timelineItems = []
+  for (let i = 0; i < quotaRecords.length && timelineItems.length < 8; i++) {
+    const q = quotaRecords[i]
+    const usedPct = safePct(q.usedRatio)
+    const remPct = safePct(q.remainingRatio)
+    if (q.isPaidCredit) {
+      timelineItems.push({
+        id: `tl-quota-${i + 1}`,
+        title: sanitizeBriefText(`${q.label} (비소멸 유료 크레딧 보호됨)`, 120),
+        status: usedPct >= 80 ? 'warn' : 'done',
+        time: '만료 없음',
+        badge: '비소멸 보호',
+        detail: `현재 사용 ${usedPct}% · 잔여 ${remPct}%. 유료 크레딧은 자동 배경 작업에 사용하지 않도록 보호됩니다.`,
+      })
+    } else if (q.perishable && Number.isFinite(q.resetsAtMs)) {
+      const expired = q.resetsAtMs <= effectiveNowMs
+      const soon = !expired && q.resetsAtMs - effectiveNowMs <= 36 * HOUR_MS
+      const status = expired ? 'done' : usedPct >= 85 ? 'warn' : soon && remPct >= 40 ? 'active' : 'upcoming'
+      const resetStamp = formatUtcTimestampShort(q.resetsAtMs)
+      timelineItems.push({
+        id: `tl-quota-${i + 1}`,
+        title: sanitizeBriefText(`${q.label} 주기 초기화`, 120),
+        status,
+        time: formatRelativeReset(q.resetsAtMs, effectiveNowMs),
+        badge: '주기 초기화',
+        detail: `잔여 ${remPct}% (사용 ${usedPct}%)${resetStamp ? ` · 예정 ${resetStamp}` : ''}. 초기화 전 여유 시점에 정리 초안을 도울 수 있습니다.`,
+      })
+    } else {
+      timelineItems.push({
+        id: `tl-quota-${i + 1}`,
+        title: sanitizeBriefText(q.label, 120),
+        status: usedPct >= 85 ? 'warn' : 'upcoming',
+        time: '초기화 일정 없음',
+        badge: '일반 한도',
+        detail: `현재 잔여 ${remPct}% (사용 ${usedPct}%). 소멸 기한이 없어 서두르지 않고 안정적으로 사용합니다.`,
+      })
+    }
+  }
+  if (timelineItems.length === 0) {
+    timelineItems.push({
+      id: 'tl-local-now',
+      title: '로컬 컴퓨터 상태 관측',
+      status: effectiveEval.shouldPauseBackground ? 'warn' : 'active',
+      time: '현재 기준',
+      badge: '실시간',
+      detail: `디스크 여유 ${diskFreeText}GB (${powerSuffix}). 연결된 외부 할당량 일정이 없어 로컬 기기 여유도를 기준으로 조절합니다.`,
+    })
+  }
+
+  // Actionable checklist ONLY when suggestedBacklogActions.length > 0; otherwise calm callout.
+  const actionBlock =
+    actions.length > 0
+      ? {
+          id: 'checklist-backlog',
+          type: 'checklist',
+          variant: 'checklist',
+          title: '원하는 정리 작업 선택',
+          items: actions.slice(0, 12).map((act, idx) => ({
+            id: `chk-backlog-${idx + 1}`,
+            label: sanitizeBriefText(`${act.title} (${act.count}건)`, 180),
+            status: 'todo',
+            detail:
+              act.delivery === 'background_draft'
+                ? '비파괴 초안으로 조용히 준비되며 원치 않으면 언제든 되돌릴 수 있습니다.'
+                : '체크하신 항목만 비파괴 초안으로 안전하게 정리해 드립니다.',
+            owner: act.delivery === 'background_draft' ? '초안 준비' : '선택 실행',
+          })),
+        }
+      : {
+          id: 'callout-calm',
+          type: 'callout',
+          title: '배경 작업 안내',
+          tone: effectiveEval.shouldPauseBackground ? 'warning' : 'info',
+          body: effectiveEval.shouldPauseBackground
+            ? '지금은 기기 부담을 줄이는 것이 우선이라 배경 작업을 잠시 멈춰 두고 있습니다. 별도로 진행할 항목이 없습니다.'
+            : paidProtected.length > 0 && perishableActive.length === 0
+              ? '비소멸 유료 크레딧이 안전하게 보호되고 있어 지금은 별도의 배경 작업이 필요하지 않습니다.'
+              : totalActionableBacklog === 0
+                ? '지금 당장 처리할 밀린 정리 항목이 없어 배경 작업이 필요하지 않습니다. 현재 작업에 편안히 집중하세요.'
+                : '지금은 기기와 할당량이 안정적으로 유지되고 있어 별도의 배경 작업이 필요하지 않습니다.',
+          bullets: [
+            '모든 정리 제안은 되돌릴 수 있는 비파괴 초안 원칙을 지킵니다.',
+            '유료 크레딧은 자동 배경 작업에 절대 사용하지 않습니다.',
+          ],
+        }
+
+  const blocks = [
+    {
+      id: 'hero-resource',
+      type: 'hero',
+      eyebrow: '실시간 자원 안내',
+      headline: '현재 자원 · 할당량 현황',
+      lead: explanation,
+      tone: heroTone,
+      badges: heroBadges,
+    },
+    {
+      id: 'metrics-resource',
+      type: 'metrics',
+      title: '핵심 자원 지표',
+      items: metricItems,
+    },
+    {
+      id: 'timeline-quotas',
+      type: 'timeline',
+      title: '할당량 초기화 및 보호 일정',
+      items: timelineItems,
+    },
+    actionBlock,
+  ]
+
+  const steps = [
+    {
+      id: 'step-overview',
+      title: '전체 자원 요약',
+      caption: explanation,
+      level: 'desk',
+      zoomHint: 0.58,
+      blockIds: ['hero-resource', 'metrics-resource'],
+    },
+    {
+      id: 'step-timeline',
+      title: '할당량 일정 확인',
+      caption:
+        perishableActive.length > 0
+          ? `소멸 임박 할당량 ${perishableActive.length}건과 보호 상태를 시간순으로 확인합니다.`
+          : paidProtected.length > 0
+            ? `비소멸 유료 크레딧 ${paidProtected.length}건이 자동 소진 없이 보호되고 있습니다.`
+            : '현재 로컬 기기 관측 기준과 할당량 일정을 확인합니다.',
+      level: 'card',
+      parentRef: '현재 자원 · 할당량 현황',
+      zoomHint: 0.9,
+      blockIds: ['timeline-quotas'],
+    },
+    {
+      id: 'step-actions',
+      title: actions.length > 0 ? '정리 작업 선택' : '배경 작업 안내',
+      caption:
+        actions.length > 0
+          ? `실제 기억 백로그에서 추린 비파괴 정리 항목 ${actions.length}건을 원하는 것만 골라 진행할 수 있습니다.`
+          : '지금은 별도의 배경 작업이 필요하지 않아 조용히 대기 중입니다.',
+      level: 'card',
+      parentRef: '현재 자원 · 할당량 현황',
+      zoomHint: 0.92,
+      blockIds: [actionBlock.id],
+    },
+  ]
+
+  return {
+    id: `brief-resource-${effectiveNowMs.toString(36)}`,
+    version: 2,
+    title: '현재 자원 · 할당량 현황',
+    subtitle: explanation,
+    source: { agent: 'egdesk', label: '자원 현황' },
+    layout: 'story',
+    accent: heroTone,
+    displayMode: 'spatial-canvas',
+    tags: [
+      '자원현황',
+      '할당량',
+      ...(perishableActive.length > 0 ? ['초기화예정'] : []),
+      ...(paidProtected.length > 0 ? ['유료보호'] : []),
+      ...(actions.length > 0 ? ['정리제안'] : ['안정대기']),
+    ].slice(0, 6),
+    steps,
+    blocks,
+    createdAt: effectiveNowMs,
+    updatedAt: effectiveNowMs,
+  }
+}
+
+/**
+ * Loopback-authenticated HTTP route handler for GET /v1/resource-utilization
+ * and GET /v1/resource-utilization/brief.
  * Integrates live host telemetry, engine quota snapshots, and read-only Ontology
  * backlog counts. Never trusts HTTP query params to spoof paid-credit harvest,
  * telemetry, quotas, backlog, or autonomy policy.
@@ -1087,7 +1585,8 @@ export function createResourceUtilizationHttpHandler({
 } = {}) {
   return async function handleResourceUtilizationHttp(req, res, url) {
     const pathname = url?.pathname || ''
-    if (pathname !== '/v1/resource-utilization') return false
+    const isBriefRoute = pathname === '/v1/resource-utilization/brief'
+    if (pathname !== '/v1/resource-utilization' && !isBriefRoute) return false
 
     if (!guard(req, port)) {
       send(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED', error: 'Loopback origin required' })
@@ -1095,7 +1594,11 @@ export function createResourceUtilizationHttpHandler({
     }
 
     if (req.method !== 'GET') {
-      send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/resource-utilization' })
+      send(res, 405, {
+        ok: false,
+        code: 'METHOD_NOT_ALLOWED',
+        error: isBriefRoute ? 'Use GET /v1/resource-utilization/brief' : 'Use GET /v1/resource-utilization',
+      })
       return true
     }
 
@@ -1160,10 +1663,29 @@ export function createResourceUtilizationHttpHandler({
 
     const evaluation = evaluateResourceUtilization({ telemetry, quotas, backlog, policy, nowMs: effectiveNowMs })
     const projection = buildOntologyResourceNodes({ telemetry, quotas, nowMs: effectiveNowMs })
+    const sampledAt = new Date(effectiveNowMs).toISOString()
+
+    if (isBriefRoute) {
+      const brief = buildResourceUtilizationBrief({
+        evaluation,
+        telemetry,
+        quotas,
+        backlog,
+        ontologyResourceNodes: projection.nodes,
+        nowMs: effectiveNowMs,
+      })
+      send(res, 200, {
+        ok: true,
+        brief,
+        evaluation,
+        sampledAt,
+      })
+      return true
+    }
 
     send(res, 200, {
       ok: true,
-      sampledAt: new Date(effectiveNowMs).toISOString(),
+      sampledAt,
       telemetry,
       backlog,
       evaluation,

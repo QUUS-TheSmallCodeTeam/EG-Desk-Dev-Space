@@ -15,6 +15,8 @@ import {
   extractBridgeTelemetry,
   extractOntologyBacklog,
 } from './resource-utilization.mjs'
+import { validateVisualBrief } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
+import { projectBriefToSpatialPlan } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs'
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -691,9 +693,116 @@ test('GET /v1/resource-utilization fails safely when ontology store is uninitial
   })
 })
 
-test('codex-bridge-server.mjs wires GET /v1/resource-utilization behind loopback guard without altering /system/resources', () => {
+test('GET /v1/resource-utilization/brief enforces loopback auth, returns valid spatial-canvas Visual Brief v2.5, and leaks zero PII', async t => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-r4-brief-'))
+  const store = openOntologyStore({ dbPath: path.join(tmpDir, 'ontology.sqlite') })
+  store.importGraph(buildSyntheticOntologyGraph())
+
+  const monitor = makeSyntheticMonitor({ cpuPct: 14, memUsedRatio: 0.38, diskFreeGb: 76 })
+  await monitor.sample()
+
+  const srv = await startLoopbackBridgeTestServer({
+    monitor,
+    handlerOptions: {
+      getCodexAuth: () => ({
+        isLoggedIn: true,
+        authMode: 'chatgpt',
+        accountEmail: 'synthetic-owner@example.test',
+        accountId: 'acct-secret-r4',
+        rateLimits: {
+          secondary: { usedPercent: 22, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 18 * HOUR_MS },
+          reachedType: null,
+          usageAllowed: true,
+          observedAt: NOW_MS,
+        },
+      }),
+      getClaudeEngine: () => ({
+        auth: { authMethod: 'console', email: 'claude-private@example.test' },
+        usage: {
+          windows: [{ window: 'weekly', usedPercent: 30, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 24 * HOUR_MS }],
+          creditsRequired: true,
+          billing: { type: 'api' },
+        },
+      }),
+      getOntologyStore: () => store,
+      getPendingDreamTurns: () => 1,
+      getPolicy: () => ({ autonomy: 'suggest', maxWorkers: 4 }),
+    },
+  })
+  t.after(async () => {
+    await srv.close()
+    store.close()
+    rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  // 1. Auth boundaries enforced identically on /v1/resource-utilization/brief
+  const badOrigin = await rawLoopbackRequest({
+    port: srv.port,
+    reqPath: '/v1/resource-utilization/brief',
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'https://evil.example' },
+  })
+  assert.equal(badOrigin.status, 403)
+
+  const badMethod = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'POST',
+    reqPath: '/v1/resource-utilization/brief',
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'chrome://browser' },
+  })
+  assert.equal(badMethod.status, 405)
+  assert.equal(badMethod.json?.code, 'METHOD_NOT_ALLOWED')
+
+  // 2. Authorized GET returns { ok: true, brief, evaluation, sampledAt }
+  const okRes = await rawLoopbackRequest({
+    port: srv.port,
+    reqPath: '/v1/resource-utilization/brief',
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'chrome://browser', 'sec-fetch-site': 'none' },
+  })
+  assert.equal(okRes.status, 200)
+  assert.equal(okRes.headers['cache-control'], 'no-store')
+  assert.equal(okRes.json?.ok, true)
+  assert.equal(okRes.json?.sampledAt, new Date(NOW_MS).toISOString())
+  assert.ok(okRes.json?.evaluation && typeof okRes.json.evaluation.explanation === 'string')
+  assert.ok(okRes.json?.brief && okRes.json.brief.displayMode === 'spatial-canvas')
+
+  // 3. Schema + Spatial Canvas layout validation
+  const checked = validateVisualBrief(okRes.json.brief, { now: NOW_MS })
+  assert.equal(checked.ok, true, `brief schema errors: ${JSON.stringify(checked.errors)}`)
+  assert.deepEqual(checked.warnings, [])
+  assert.equal(okRes.text.includes('[object Object]'), false)
+  assert.equal(okRes.text.includes('\u2014'), false)
+
+  const plan = projectBriefToSpatialPlan(checked.brief, { originX: 80, originY: 80 })
+  assert.ok(plan.nodes.length >= 4)
+  for (let i = 0; i < plan.nodes.length; i++) {
+    for (let j = i + 1; j < plan.nodes.length; j++) {
+      const a = plan.nodes[i]
+      const b = plan.nodes[j]
+      const overlapX = a.x < b.x + b.width && a.x + a.width > b.x
+      const overlapY = a.y < b.y + b.height && a.y + a.height > b.y
+      assert.equal(overlapX && overlapY, false, `overlap between ${a.nodeId} and ${b.nodeId}`)
+    }
+  }
+
+  // Checklist present for perishable surplus + real SQLite backlog, and paid credit protected in timeline
+  const checklist = checked.brief.blocks.find(b => b.type === 'checklist')
+  assert.ok(checklist && checklist.items.length === okRes.json.evaluation.suggestedBacklogActions.length)
+  const timeline = checked.brief.blocks.find(b => b.type === 'timeline')
+  assert.ok(timeline.items.some(i => i.badge === '주기 초기화'))
+  assert.ok(timeline.items.some(i => i.title.includes('비소멸 유료 크레딧 보호됨')))
+
+  // 4. Zero PII / raw text / account credentials leaked
+  assert.equal(okRes.text.includes('PRIVATE_CONVERSATION_BODY_DO_NOT_LEAK'), false)
+  assert.equal(okRes.text.includes('PRIVATE_QUESTION_TEXT'), false)
+  assert.equal(okRes.text.includes('synthetic-owner@example.test'), false)
+  assert.equal(okRes.text.includes('claude-private@example.test'), false)
+  assert.equal(okRes.text.includes('acct-secret-r4'), false)
+})
+
+test('codex-bridge-server.mjs wires GET /v1/resource-utilization and GET /v1/resource-utilization/brief behind loopback guard without altering /system/resources', () => {
   const source = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(source, /import \{ createResourceUtilizationHttpHandler \} from '\.\/resource-utilization\.mjs'/)
+  assert.match(source, /GET \/v1\/resource-utilization\/brief/)
   assert.match(source, /const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler\(\{/)
   assert.match(source, /guard:\s*guardBridgeRequest/)
   assert.match(source, /if \(req\.method === 'GET' && route === '\/system\/resources'\) \{/)
