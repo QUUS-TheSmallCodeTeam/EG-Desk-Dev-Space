@@ -11,6 +11,11 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs';
 import { handleOntologyHttp } from '../helper/egdesk-ontology-http.mjs';
+import {
+  buildOntologyResourceNodes,
+  projectResourceNodesIntoOntologyGraph,
+} from '../helper/resource-utilization.mjs';
+import * as BriefSchema from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
 
@@ -110,7 +115,7 @@ function makeFakeDomHarness({ width = 920 } = {}) {
       },
       get className() { return [...clsSet].join(' '); },
       set className(v) { clsSet.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((x) => clsSet.add(x)); },
-      getBoundingClientRect: () => ({ left: 0, top: 0, width, height: 390, right: width, bottom: 390 }),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width, height: 524, right: width, bottom: 524 }),
       appendChild(child) {
         if (child == null || child === false) return child;
         if (typeof child === 'string' || typeof child === 'number') {
@@ -165,6 +170,7 @@ function makeFakeDomHarness({ width = 920 } = {}) {
         for (const fn of (listeners.get(event.type) || []).slice()) fn(event);
         if (event.type === 'click' && typeof elObj.onclick === 'function') elObj.onclick(event);
         if (event.type === 'keydown' && typeof elObj.onkeydown === 'function') elObj.onkeydown(event);
+        if (event.type === 'input' && typeof elObj.oninput === 'function') elObj.oninput(event);
         return true;
       },
       querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
@@ -234,6 +240,8 @@ function makeFakeDomHarness({ width = 920 } = {}) {
       else if (k === 'data' && v) Object.assign(node.dataset, v);
       else if (k === 'onclick') node.onclick = v;
       else if (k === 'onkeydown') node.onkeydown = v;
+      else if (k === 'oninput') node.oninput = v;
+      else if (k === 'value') node.value = String(v);
       else if (k === 'disabled') node.disabled = Boolean(v);
       else if (k === 'hidden') node.hidden = Boolean(v);
       else if (k === 'style' && v && typeof v === 'object') Object.assign(node.style, v);
@@ -426,8 +434,25 @@ test('Visual Graph is default primary face with 1-click segmented switcher, node
   assert.ok(switcher, 'segmented switcher renders in top bar (never buried in ⋯)');
   assert.equal(cardBody.querySelector('[data-testid="ontology-view-tab-graph"]').textContent, '그래프');
   assert.equal(cardBody.querySelector('[data-testid="ontology-view-tab-list"]').textContent, '목록');
-  assert.equal(cardBody.querySelector('[data-testid="ontology-view-tab-timeline"]').textContent, '실물 · 시간축');
+  assert.equal(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]').textContent, '실물 · 시간축');
   assert.equal(cardBody.querySelector('[data-testid="ontology-view-tab-graph"]').getAttribute('aria-pressed'), 'true');
+
+  // Deliverable 1: 실물 · 시간축 appears ONCE only (in primary switcher, never duplicated in slice row),
+  // and in graph mode the secondary slice filter row + duplicated 3-column list panel are hidden so SVG takes full height
+  const rtButtonsAll = cardBody.querySelectorAll('button').filter((b) => b.textContent.trim() === '실물 · 시간축');
+  assert.equal(rtButtonsAll.length, 1, '실물 · 시간축 button must appear only once (no duplicate in secondary row)');
+  const filtersRowInGraph = cardBody.querySelector('[data-testid="ontology-human-filters"]');
+  if (filtersRowInGraph) {
+    assert.equal(filtersRowInGraph.hidden, true, 'secondary list filter bar is hidden while in graph mode');
+    assert.equal(filtersRowInGraph.style.display, 'none');
+  }
+  const listPanelInGraph = cardBody.querySelector('[data-testid="ontology-human-list-panel"]');
+  assert.ok(listPanelInGraph);
+  assert.equal(listPanelInGraph.hidden, true, 'duplicated 3-column list panel is hidden while in graph mode');
+  assert.equal(listPanelInGraph.style.display, 'none');
+  const graphWrap = cardBody.querySelector('[data-testid="ontology-visual-graph"]');
+  assert.equal(graphWrap.dataset.fullHeight, 'true');
+  assert.equal(graphWrap.style.flex, '1 1 auto');
 
   const svg = cardBody.querySelector('[data-testid="ontology-visual-graph-svg"]');
   assert.ok(svg, 'interactive SVG graph renders immediately on default open');
@@ -501,14 +526,17 @@ test('Visual Graph is default primary face with 1-click segmented switcher, node
   assert.equal(cardBody.querySelector('[data-testid="ontology-human-topic-title"]').textContent, '회사 서버');
   clickEl(cardBody.querySelector('[data-testid="ontology-view-tab-graph"]'));
 
-  // 5. 1-click switch to 목록 -> hides SVG visual graph and shows clean reading view
+  // 5. 1-click switch to 목록 -> hides SVG visual graph and reveals clean reading view + list filter row
   clickEl(cardBody.querySelector('[data-testid="ontology-view-tab-list"]'));
   assert.equal(cardBody.querySelector('[data-testid="ontology-human-map"]').dataset.viewMode, 'list');
   assert.equal(cardBody.querySelector('[data-testid="ontology-visual-graph"]'), null, '목록 hides SVG graph');
   assert.ok(cardBody.querySelector('[data-testid="ontology-human-timeline"]'), '목록 renders Human Map reading view');
+  assert.equal(cardBody.querySelector('[data-testid="ontology-human-list-panel"]').hidden, false, '목록 reveals list panel');
+  const filtersRowInList = cardBody.querySelector('[data-testid="ontology-human-filters"]');
+  if (filtersRowInList) assert.equal(filtersRowInList.hidden, false, '목록 reveals list slice filter bar');
 
   // 6. 1-click switch to 실물 · 시간축 -> loads and renders 3-band timeline
-  clickEl(cardBody.querySelector('[data-testid="ontology-view-tab-timeline"]'));
+  clickEl(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
   await settled();
   assert.equal(timelineLoads, 1);
   assert.equal(cardBody.querySelector('[data-testid="ontology-human-map"]').dataset.viewMode, 'timeline');
@@ -595,4 +623,382 @@ test('Direct fresh launch with openResourceTimeline, focusSubjectId, or humanMod
   const humanBody = await mountWith({ humanMode: true });
   assert.equal(humanBody.querySelector('[data-testid="ontology-human-map"]').dataset.viewMode, 'list');
   assert.equal(humanBody.querySelector('[data-testid="ontology-visual-graph"]'), null);
+});
+
+test('Dense-hub satellite spacing expands ring radius, staggers inner/outer rings when >= 5 satellites, and offsets labels radially away from hub', () => {
+  const denseGraph = {
+    schemaVersion: 3,
+    mapV2: true,
+    windowLog: true,
+    nodes: [
+      makeNode('company-server', '회사 서버', { layer: 'physical' }),
+      makeNode('orion-qa', '오리온-QA', { layer: 'virtual' }),
+      makeNode('deploy-rule', '배포 규칙', { layer: 'virtual' }),
+      makeFact('f1', 'company-server', '메모리 64GB 증설 완료', { layer: 'physical' }),
+      makeFact('f2', 'company-server', 'SSH 포트 2222 사용', { layer: 'physical' }),
+      makeFact('f3', 'company-server', 'GPU RTX 4090 장착', { layer: 'physical' }),
+      makeFact('f4', 'company-server', 'NVMe SSD 4TB 구성', { layer: 'physical' }),
+      makeFact('f5', 'company-server', '백업 매일 03시 자동 실행', { layer: 'virtual' }),
+      makeFact('f6', 'company-server', '헬스체크 포트 5432 점검', { layer: 'virtual' }),
+      makeFact('f7', 'company-server', '방화벽 사내 VPN 전용', { layer: 'virtual' }),
+      makeFact('f8', 'company-server', '우분투 24.04 LTS 운영', { layer: 'virtual' }),
+    ],
+    edges: [
+      { id: 'e1', source: 'company-server', target: 'orion-qa', relation: 'uses' },
+      { id: 'e2', source: 'company-server', target: 'deploy-rule', relation: 'follows' },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  };
+
+  const sparseGvm = MapV2.buildOntologyVisualGraphModel(denseGraph, {
+    focusedSubjectId: 'company-server',
+    width: 920,
+    height: 480,
+    maxSatellites: 3,
+  });
+  const denseGvm = MapV2.buildOntologyVisualGraphModel(denseGraph, {
+    focusedSubjectId: 'company-server',
+    width: 920,
+    height: 480,
+    maxSatellites: 8,
+  });
+
+  const sparseSats = sparseGvm.nodes.filter((n) => n.kind === 'fact' || n.kind === 'part');
+  const denseSats = denseGvm.nodes.filter((n) => n.kind === 'fact' || n.kind === 'part');
+  assert.equal(sparseSats.length, 3);
+  assert.equal(denseSats.length, 8);
+
+  const innerSats = denseSats.filter((n) => n.satelliteRing === 'inner');
+  const outerSats = denseSats.filter((n) => n.satelliteRing === 'outer');
+  assert.equal(innerSats.length, 4, 'alternating inner ring holds 4 satellites');
+  assert.equal(outerSats.length, 4, 'alternating outer ring holds 4 satellites');
+  assert.ok(innerSats[0].satelliteOrbit > sparseSats[0].satelliteOrbit, 'dense hub inner orbit expands beyond sparse hub orbit');
+  assert.ok(outerSats[0].satelliteOrbit >= innerSats[0].satelliteOrbit + 30, 'outer ring staggers cleanly beyond inner ring');
+
+  // Every satellite label is radially offset outward away from hub center (no label crossing inward edge)
+  const hub = denseGvm.nodes.find((n) => n.id === 'company-server');
+  for (const sat of denseSats) {
+    const vx = sat.x - hub.x;
+    const vy = sat.y - hub.y;
+    const dot = vx * sat.labelDx + vy * sat.labelDy;
+    assert.ok(dot > 0, `satellite ${sat.label} label (${sat.labelDx},${sat.labelDy}) must point away from hub (${vx.toFixed(1)},${vy.toFixed(1)})`);
+    if (sat.labelAnchor === 'start') assert.ok(sat.labelDx > 0);
+    if (sat.labelAnchor === 'end') assert.ok(sat.labelDx < 0);
+  }
+});
+
+test('Live physical & expiring-quota nodes render inside Visual Graph via GET /ontology/graph?includeResources=1 with [현황 브리프] and race guard', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-vis-live-res-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  t.after(() => store.close());
+  const baseGraph = makeRichGraph();
+  store.importGraph(baseGraph, { rawGraphJson: JSON.stringify(baseGraph), sourceDocuments: [] });
+
+  const nowMs = Date.now();
+  const liveResourceNodes = buildOntologyResourceNodes({
+    nowMs,
+    telemetry: { cpuPct: 27, memUsedRatio: 0.64, diskFreeGb: 188, batteryPct: 91 },
+    quotas: [
+      {
+        engineId: 'claude',
+        label: 'Claude 주간 한도',
+        usedRatio: 0.32,
+        perishable: true,
+        resetsAtMs: nowMs + 75 * 60 * 1000,
+      },
+      {
+        engineId: 'codex',
+        label: 'Codex 주간 한도',
+        usedRatio: 0.55,
+        perishable: true,
+        resetsAtMs: nowMs + 4 * 60 * 60 * 1000,
+      },
+    ],
+  });
+
+  // 1. Pure model check: resource-machine + resource-quota nodes + dashed edges + P4 safe
+  const projectedResourceGraph = projectResourceNodesIntoOntologyGraph(baseGraph, liveResourceNodes);
+  const modelGvm = MapV2.buildOntologyVisualGraphModel(baseGraph, {
+    resourceGraph: projectedResourceGraph,
+    nowMs,
+    width: 920,
+    height: 480,
+  });
+  assert.equal(modelGvm.liveResourceCount, 3);
+  const machineNode = modelGvm.nodes.find((n) => n.kind === 'resource-machine');
+  const quotaNodes = modelGvm.nodes.filter((n) => n.kind === 'resource-quota');
+  assert.ok(machineNode, 'machine node renders inside visual graph model');
+  assert.equal(quotaNodes.length, 2, 'both quota nodes render inside visual graph model');
+  assert.equal(quotaNodes[0].label, 'Claude 주간 한도', 'soonest-expiring quota is ordered first');
+  assert.match(machineNode.liveStatus, /CPU 27% · RAM 64% · 디스크 여유 188GB/);
+  assert.match(quotaNodes[0].liveStatus, /후 초기화/);
+  assert.ok(modelGvm.edges.some((e) => e.kind === 'resource-machine' && e.dashed === true));
+  assert.ok(modelGvm.edges.some((e) => e.kind === 'resource-quota' && e.dashed === true));
+  assert.equal(JSON.stringify(modelGvm).includes('SENSITIVE-GRAPH-SECRET-999'), false);
+
+  // 2. Full DOM + HTTP E2E check: graph mode auto-fetches ?includeResources=1, renders nodes, and wires [현황 브리프]
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 920 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  const requestedUrls = [];
+  const briefPayloads = [];
+  let holdResourceResolve = null;
+
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (urlStr, init = {}) => {
+    const u = String(urlStr);
+    requestedUrls.push(u);
+    if (u.endsWith('egdesk-ontology-binding.json')) {
+      return okJson({ version: 1, profileId: PROFILE, token: TOKEN });
+    }
+    if (holdResourceResolve && u.includes('includeResources=1')) {
+      return new Promise((resolve) => {
+        holdResourceResolve = () => resolve(okJson(projectedResourceGraph));
+      });
+    }
+    const parsed = new URL(u);
+    const req = Readable.from([]);
+    req.method = (init.method || 'GET').toUpperCase();
+    req.url = parsed.pathname + parsed.search;
+    req.headers = {
+      host: parsed.host,
+      ...Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v])),
+    };
+    req.socket = { remoteAddress: '127.0.0.1' };
+    let out = null;
+    await handleOntologyHttp(req, parsed, {
+      binding: { profileId: PROFILE, token: TOKEN },
+      store,
+      runtime: {},
+      port: 39218,
+      windowLog: () => true,
+      mapV2: () => true,
+      readResourceNodes: async () => liveResourceNodes,
+      send: (status, data) => { out = { status, data }; },
+    });
+    return okJson(out.data);
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    onOpenResourceBrief: (payload, rtModel) => briefPayloads.push({ payload, rtModel }),
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-live-res' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled(10);
+
+  assert.equal(requestedUrls.some((u) => u.endsWith('/ontology/graph?includeResources=1')), true, 'graph mode enriches via GET /ontology/graph?includeResources=1');
+
+  const svgMachine = cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find((n) => n.dataset.nodeKind === 'resource-machine');
+  const svgQuota = cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find((n) => n.dataset.nodeKind === 'resource-quota');
+  assert.ok(svgMachine, 'emerald live machine node renders inside SVG graph');
+  assert.ok(svgQuota, 'amber expiring quota node renders inside SVG graph');
+  assert.equal(svgMachine.dataset.liveResource, 'true');
+  assert.equal(svgQuota.dataset.liveResource, 'true');
+
+  const dashedResEdges = cardBody.querySelectorAll('[data-testid="ontology-graph-edge"]').filter(
+    (e) => (e.dataset.kind === 'resource-machine' || e.dataset.kind === 'resource-quota') && e.dataset.dashed === 'true',
+  );
+  assert.ok(dashedResEdges.length >= 2, 'live resource nodes connect via dashed edges');
+
+  // Click expiring quota node -> floating card displays live status + [현황 브리프] action
+  clickEl(svgQuota);
+  const floatCard = cardBody.querySelector('[data-testid="ontology-graph-node-card"]');
+  assert.ok(floatCard);
+  assert.equal(floatCard.dataset.liveResource, 'true');
+  assert.match(floatCard.textContent, /Claude 주간 한도/);
+  assert.match(floatCard.textContent, /후 초기화/);
+  const briefBtn = cardBody.querySelector('[data-testid="ontology-graph-resource-brief"]');
+  assert.ok(briefBtn, 'floating card exposes [현황 브리프] action on live resource nodes');
+  assert.equal(briefBtn.textContent, '현황 브리프');
+  clickEl(briefBtn);
+  assert.equal(briefPayloads.length, 1);
+  const check = BriefSchema.validateVisualBrief(briefPayloads[0].payload);
+  assert.equal(check.ok, true, `brief valid: ${JSON.stringify(check.errors)}`);
+  assert.deepEqual(check.warnings, []);
+
+  // 3. Async race guard: switching to 목록 while ?includeResources=1 is in flight discards stale graph render
+  const { fakeDoc: doc2, cardEl: card2, cardBody: body2, identitySlot: id2, el: el2 } = makeFakeDomHarness({ width: 920 });
+  globalThis.document = doc2;
+  holdResourceResolve = () => {};
+  const zone2 = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 2,
+    el: el2,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+    },
+    raiseCardZ: () => 2,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-race' }),
+    spawnDeskWindowShell: () => ({
+      root: card2,
+      slots: { identity: id2, content: body2 },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el2,
+    syncOntologyPresentationState() {},
+  });
+  zone2.spawnOntologyMapCard();
+  await settled(4);
+  // Switch to 목록 before deferred ?includeResources=1 resolves
+  clickEl(body2.querySelector('[data-testid="ontology-view-tab-list"]'));
+  assert.equal(body2.querySelector('[data-testid="ontology-human-map"]').dataset.viewMode, 'list');
+  // Resolve stale in-flight resource enrichment
+  const finishStale = holdResourceResolve;
+  holdResourceResolve = null;
+  finishStale();
+  await settled(6);
+  assert.equal(body2.querySelector('[data-testid="ontology-human-map"]').dataset.viewMode, 'list', 'stale graph resource enrichment must not clobber 목록 mode');
+  assert.equal(body2.querySelector('[data-testid="ontology-visual-graph"]'), null);
+});
+
+test('Live Obsidian-style graph search highlights matching nodes and edges, dims non-matches, and smoothly centers SVG camera on top match', async (t) => {
+  const graph = makeRichGraph();
+
+  // 1. Pure model check: keeps all subjects, highlights deploy-rule & its edge, dims non-matching nodes
+  const searchGvm = MapV2.buildOntologyVisualGraphModel(graph, {
+    focusedSubjectId: 'company-server',
+    query: '배포',
+    width: 900,
+    height: 460,
+  });
+  assert.equal(searchGvm.searchActive, true);
+  assert.equal(searchGvm.subjectCount, 4, 'all constellation subjects remain visible in place during graph search');
+  assert.equal(searchGvm.searchTopMatchNodeId, 'deploy-rule');
+  assert.ok(searchGvm.searchMatchNodeIds.includes('deploy-rule'));
+
+  const deployNode = searchGvm.nodes.find((n) => n.id === 'deploy-rule');
+  const srvNode = searchGvm.nodes.find((n) => n.id === 'company-server');
+  assert.equal(deployNode.isSearchMatch, true);
+  assert.equal(deployNode.isDimmed, false);
+  assert.equal(srvNode.isSearchMatch, false);
+  assert.equal(srvNode.isDimmed, true, 'non-matching node softly dims during graph search');
+  const deployEdge = searchGvm.edges.find((e) => e.source === 'deploy-rule' || e.target === 'deploy-rule');
+  assert.equal(deployEdge.isHighlighted, true, 'edge connected to matching node highlights');
+
+  // 2. Full DOM E2E check: typing into 기억 검색 on 그래프 view highlights, dims, and centers camera on deploy-rule
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 920 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => (String(url).endsWith('egdesk-ontology-binding.json')
+    ? okJson({ version: 1, profileId: PROFILE, token: TOKEN })
+    : okJson(graph));
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-search' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  const searchInput = cardBody.querySelector('[data-testid="ontology-human-search"]');
+  assert.ok(searchInput);
+  // Before search, camera is centered at (0, 0)
+  const camBefore = cardBody.querySelector('.egd-ontology-v2-camera');
+  assert.equal(camBefore.dataset.panX, '0');
+  assert.equal(camBefore.dataset.panY, '0');
+
+  // Type '오리온' (off-center constellation node) while in 그래프 mode
+  searchInput.value = '오리온';
+  searchInput.dispatchEvent({ type: 'input', target: searchInput });
+
+  const graphWrap = cardBody.querySelector('[data-testid="ontology-visual-graph"]');
+  assert.equal(graphWrap.dataset.searchActive, 'true');
+  assert.equal(graphWrap.dataset.topMatchNodeId, 'orion-qa');
+  assert.ok(Number(graphWrap.dataset.searchMatches) >= 1);
+
+  const domNodes = cardBody.querySelectorAll('[data-testid="ontology-graph-node"]');
+  const domOrion = domNodes.find((n) => n.dataset.nodeId === 'orion-qa');
+  const domDeploy = domNodes.find((n) => n.dataset.nodeId === 'deploy-rule');
+  assert.equal(domOrion.dataset.searchMatch, 'true');
+  assert.equal(domOrion.dataset.dimmed, 'false');
+  assert.equal(domOrion.getAttribute('opacity'), '1');
+  assert.equal(domDeploy.dataset.searchMatch, 'false');
+  assert.equal(domDeploy.dataset.dimmed, 'true');
+  assert.equal(domDeploy.getAttribute('opacity'), '0.24');
+
+  const camAfter = cardBody.querySelector('.egd-ontology-v2-camera');
+  assert.ok(
+    Number(camAfter.dataset.panX) !== 0 || Number(camAfter.dataset.panY) !== 0,
+    `SVG camera smoothly pans to center top matching node orion-qa (got panX=${camAfter.dataset.panX}, panY=${camAfter.dataset.panY})`,
+  );
+  assert.match(cardBody.querySelector('[data-testid="ontology-graph-search-summary"]').textContent, /검색 일치/);
+
+  // Clear search -> restores constellation & smoothly re-centers camera to (0, 0)
+  const searchInput2 = cardBody.querySelector('[data-testid="ontology-human-search"]');
+  searchInput2.value = '';
+  searchInput2.dispatchEvent({ type: 'input', target: searchInput2 });
+  const camReset = cardBody.querySelector('.egd-ontology-v2-camera');
+  assert.equal(camReset.dataset.panX, '0');
+  assert.equal(camReset.dataset.panY, '0');
+  assert.equal(cardBody.querySelector('[data-testid="ontology-visual-graph"]').dataset.searchActive, 'false');
 });

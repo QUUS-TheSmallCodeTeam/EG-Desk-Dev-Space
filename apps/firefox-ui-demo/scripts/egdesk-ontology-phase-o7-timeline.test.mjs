@@ -739,9 +739,9 @@ test('O7-03: default 실물 · 시간축 loader fetches GET /ontology/graph?incl
     syncOntologyPresentationState() {},
   });
 
-  zone.spawnOntologyMapCard();
+  zone.spawnOntologyMapCard({ humanMode: true });
   await settled();
-  // Default load must NOT request includeResources=1
+  // List-mode (목록) default load must NOT request includeResources=1 until 실물 · 시간축 is activated
   assert.equal(requestedUrls.some((u) => u.includes('includeResources=1')), false);
 
   // Click 실물 · 시간축 -> calls GET /ontology/graph?includeResources=1

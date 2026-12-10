@@ -4034,6 +4034,8 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   graphNodeKindSubject: '주제',
   graphNodeKindPart: '구성 요소',
   graphNodeKindFact: '기억',
+  graphNodeKindMachine: '실시간 기기',
+  graphNodeKindQuota: '사용량 한도',
   graphNodeOpenList: '목록에서 자세히',
   graphNodeClose: '상세 닫기',
   graphEdgeRelated: '연결',
@@ -4041,6 +4043,9 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   graphEdgePart: '구성',
   graphEdgeFact: '기억',
   graphFocusSummary: (subjects, links) => `주제 ${subjects} · 연결 ${links}`,
+  graphLiveResourcesCount: (n) => `실물 ${n}`,
+  graphSearchMatches: (n) => `검색 일치 ${n}개`,
+  graphSearchNoMatch: '검색 결과 없음',
   statusCues: Object.freeze({
     cancelled: '취소됨',
     deferred: '보류',
@@ -6581,6 +6586,8 @@ function readNodeOffset(nodeOffsets, id) {
  */
 export function buildOntologyVisualGraphModel(graph, {
   hvm = null,
+  resourceGraph = null,
+  nowMs = Date.now(),
   focusedSubjectId = null,
   selectedNodeId = null,
   query = '',
@@ -6589,18 +6596,37 @@ export function buildOntologyVisualGraphModel(graph, {
   nodeOffsets = null,
   maxSatellites = 6,
 } = {}) {
+  const A = ONTOLOGY_AGENCY_TEXT;
   const W = Math.max(420, Number.isFinite(Number(width)) ? Number(width) : 920);
   const H = Math.max(240, Number.isFinite(Number(height)) ? Number(height) : 400);
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const qClean = str(query);
+  const qTokens = searchTokens(qClean);
+  const searchActive = qTokens.length > 0;
   const prohibited = collectProhibitedRecords(graph);
   const safeGraph = (prohibited.ids.size > 0 || prohibited.hasProhibited === true)
     ? filterProhibitedGraph(graph, prohibited.ids)
     : graph;
-  const humanModel = hvm && Array.isArray(hvm.topics)
+  const humanModel = (!searchActive && hvm && Array.isArray(hvm.topics))
     ? hvm
-    : buildOntologyHumanModel(safeGraph, { subjectId: focusedSubjectId, query });
+    : buildOntologyHumanModel(safeGraph, { subjectId: focusedSubjectId });
+
+  let safeResourceGraph = null;
+  if (resourceGraph && typeof resourceGraph === 'object') {
+    const resProh = collectProhibitedRecords(resourceGraph);
+    safeResourceGraph = (resProh.ids.size > 0 || resProh.hasProhibited === true)
+      ? filterProhibitedGraph(resourceGraph, resProh.ids)
+      : resourceGraph;
+  }
 
   const topics = Array.isArray(humanModel?.topics) ? humanModel.topics : [];
-  if (!topics.length) {
+  const rawNodesAll = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
+  const resNodesAll = Array.isArray(safeResourceGraph?.nodes) ? safeResourceGraph.nodes.filter((n) => n && typeof n === 'object') : [];
+  const liveResourceSourceNodes = resNodesAll.some(isEphemeralResourceNode)
+    ? resNodesAll.filter(isEphemeralResourceNode)
+    : rawNodesAll.filter(isEphemeralResourceNode);
+
+  if (!topics.length && !liveResourceSourceNodes.length) {
     return {
       isEmpty: true,
       width: W,
@@ -6614,10 +6640,16 @@ export function buildOntologyVisualGraphModel(graph, {
       highlightedEdgeIds: [],
       subjectCount: 0,
       edgeCount: 0,
+      liveResourceCount: 0,
+      searchQuery: qClean,
+      searchActive,
+      searchMatchNodeIds: [],
+      searchMatchCount: 0,
+      searchTopMatchNodeId: null,
     };
   }
 
-  const rawNodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
+  const rawNodes = rawNodesAll;
   const rawEdges = Array.isArray(safeGraph?.edges) ? safeGraph.edges.filter((e) => e && typeof e === 'object') : [];
   const rawSnapshots = Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots.filter((s) => s && typeof s === 'object') : [];
   const rawOccurrences = Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences.filter((o) => o && typeof o === 'object') : [];
@@ -6635,7 +6667,7 @@ export function buildOntologyVisualGraphModel(graph, {
     ? focusedSubjectId
     : (humanModel?.focusedTopic?.id && topicIds.has(humanModel.focusedTopic.id)
       ? humanModel.focusedTopic.id
-      : topics[0].id);
+      : (topics[0]?.id || null));
 
   // Map arbitrary node/ref IDs to their owning visible topic ID
   const ownerSubjectOf = (id) => {
@@ -6659,23 +6691,34 @@ export function buildOntologyVisualGraphModel(graph, {
     return null;
   };
 
-  // Determine layer & snippets for each topic
+  // Determine layer & snippets & searchable text for each topic
   const topicLayerMap = new Map();
+  const searchCorpusBySubject = new Map();
   for (const t of topics) {
     const raw = rawNodeById.get(t.id);
     let phys = 0;
     let virt = 0;
+    const corpus = [t.label];
     if (raw) {
       if (layerOf(raw.layer, raw.type) === 'physical') phys += 1;
       else virt += 1;
+      if (Array.isArray(raw.aliases)) {
+        for (const al of raw.aliases) if (str(al)) corpus.push(str(al));
+      }
+      if (str(raw.summary) && !looksLikeInternalKey(raw.summary)) corpus.push(str(raw.summary));
     }
     for (const n of rawNodes) {
       if (n.subjectId === t.id || n.about === t.id) {
         if (layerOf(n.layer, n.type) === 'physical') phys += 1;
         else virt += 1;
+        if (n.type === 'fact' && !n.supersededBy && !n.prohibited) {
+          const txt = str(n.displayFact || n.value || n.label);
+          if (txt && !looksLikeInternalKey(txt)) corpus.push(txt);
+        }
       }
     }
     topicLayerMap.set(t.id, phys > 0 && virt > 0 ? 'mixed' : (phys > 0 ? 'physical' : 'virtual'));
+    searchCorpusBySubject.set(t.id, corpus);
   }
 
   // Collect clean Korean top snippets per subject
@@ -6813,22 +6856,74 @@ export function buildOntologyVisualGraphModel(graph, {
     degreeMap.set(e.target, (degreeMap.get(e.target) || 0) + 1);
   }
 
+  // Pre-collect focused subject's satellite candidates so dense hubs reserve clean radial space
+  const satLimit = Math.max(0, Math.min(12, Number(maxSatellites) || 6));
+  const satCandidates = [];
+  if (focusedId && focusedTopicObj && focusedTopicObj.id === focusedId && satLimit > 0) {
+    const seenSatLabels = new Set();
+    const slices = Array.isArray(focusedTopicObj.slices) ? focusedTopicObj.slices : [];
+    const orderedSlices = [
+      ...slices.filter((s) => s?.slice === 'present'),
+      ...slices.filter((s) => s?.slice !== 'present'),
+    ];
+    for (const sl of orderedSlices) {
+      for (const entry of Array.isArray(sl?.entries) ? sl.entries : []) {
+        if (!entry || entry.superseded) continue;
+        if (Array.isArray(entry.parts) && entry.parts.length) {
+          for (const part of entry.parts) {
+            const pLabel = sanitizeHumanLabel(part.label || '', '');
+            if (!pLabel || looksLikeInternalKey(pLabel) || seenSatLabels.has(pLabel)) continue;
+            seenSatLabels.add(pLabel);
+            satCandidates.push({
+              id: `sat:${part.itemKey || pLabel}`,
+              kind: 'part',
+              subjectId: focusedId,
+              itemKey: part.itemKey || null,
+              label: pLabel,
+              layer: part.layer === 'physical' ? 'physical' : 'virtual',
+              hasConflict: false,
+              snippet: pLabel,
+            });
+            if (satCandidates.length >= satLimit) break;
+          }
+        }
+        if (satCandidates.length >= satLimit) break;
+        const eLabel = sanitizeHumanLabel(entry.title || '', '');
+        if (!eLabel || looksLikeInternalKey(eLabel) || seenSatLabels.has(eLabel)) continue;
+        seenSatLabels.add(eLabel);
+        satCandidates.push({
+          id: `sat:${entry.itemKey || eLabel}`,
+          kind: 'fact',
+          subjectId: focusedId,
+          itemKey: entry.itemKey || null,
+          label: eLabel,
+          layer: entry.layer === 'physical' ? 'physical' : (topicLayerMap.get(focusedId) || 'virtual'),
+          hasConflict: Boolean(entry.contradicts || entry.conflictKind === 'contradicts' || entry.conflictKind === 'protected_conflict'),
+          snippet: eLabel,
+        });
+        if (satCandidates.length >= satLimit) break;
+      }
+      if (satCandidates.length >= satLimit) break;
+    }
+  }
+  const denseSatHub = satCandidates.length >= 5;
+
   // Deterministic Obsidian-style constellation positioning
   const cx = W * 0.5;
   const cy = H * 0.5;
   const padX = Math.min(82, W * 0.12);
-  const padY = Math.min(54, H * 0.14);
-  const focusedNeighbors = neighborSetOf(focusedId);
+  const padY = Math.min(54, H * 0.13);
+  const focusedNeighbors = focusedId ? neighborSetOf(focusedId) : new Set();
   const innerPeers = orderedTopics.filter((t) => t.id !== focusedId && focusedNeighbors.has(t.id));
   const outerPeers = orderedTopics.filter((t) => t.id !== focusedId && !focusedNeighbors.has(t.id));
 
   const hubPositions = new Map();
-  const radiusXInner = Math.min(W * 0.27, 240);
-  const radiusYInner = Math.min(H * 0.30, 128);
-  const radiusXOuter = Math.min(W * 0.38, 355);
-  const radiusYOuter = Math.min(H * 0.37, 152);
+  const radiusXInner = denseSatHub ? Math.min(W * 0.31, 275) : Math.min(W * 0.27, 240);
+  const radiusYInner = denseSatHub ? Math.min(H * 0.35, 165) : Math.min(H * 0.31, 138);
+  const radiusXOuter = Math.min(W * 0.39, 365);
+  const radiusYOuter = Math.min(H * 0.38, 175);
 
-  hubPositions.set(focusedId, { x: cx, y: cy });
+  if (focusedId) hubPositions.set(focusedId, { x: cx, y: cy });
   innerPeers.forEach((t, idx) => {
     const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / Math.max(1, innerPeers.length);
     hubPositions.set(t.id, {
@@ -6861,7 +6956,7 @@ export function buildOntologyVisualGraphModel(graph, {
           const dx = a.x - b.x;
           const dy = a.y - b.y;
           const dist = Math.hypot(dx, dy) || 1;
-          const minDist = 112;
+          const minDist = denseSatHub && (aId === focusedId || bId === focusedId) ? 148 : 112;
           if (dist < minDist * 1.9) {
             const rep = (minDist * minDist) / (dist * dist + 140);
             const ux = dx / dist;
@@ -6880,7 +6975,7 @@ export function buildOntologyVisualGraphModel(graph, {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.hypot(dx, dy) || 1;
-        const desired = e.kind === 'duplicate' ? 118 : 168;
+        const desired = e.kind === 'duplicate' ? 124 : (denseSatHub && (e.source === focusedId || e.target === focusedId) ? 205 : 168);
         const pull = (dist - desired) * 0.045;
         const ux = dx / dist;
         const uy = dy / dist;
@@ -6939,64 +7034,53 @@ export function buildOntologyVisualGraphModel(graph, {
     nodeById.set(rec.id, rec);
   }
 
-  // Add satellite nodes (top active parts / facts around the focused subject)
-  const satLimit = Math.max(0, Math.min(8, Number(maxSatellites) || 6));
+  // Add satellite nodes around the focused subject with dynamic dense-hub ring radius,
+  // alternating inner/outer staggered rings when satelliteCount >= 5, and outward radial label offset
   const satelliteEdges = [];
-  const focusedHub = nodeById.get(focusedId) || null;
-  if (focusedHub && focusedTopicObj && focusedTopicObj.id === focusedId && satLimit > 0) {
-    const satCandidates = [];
-    const seenSatLabels = new Set();
-    const slices = Array.isArray(focusedTopicObj.slices) ? focusedTopicObj.slices : [];
-    const orderedSlices = [
-      ...slices.filter((s) => s?.slice === 'present'),
-      ...slices.filter((s) => s?.slice !== 'present'),
-    ];
-    for (const sl of orderedSlices) {
-      for (const entry of Array.isArray(sl?.entries) ? sl.entries : []) {
-        if (!entry || entry.superseded) continue;
-        if (Array.isArray(entry.parts) && entry.parts.length) {
-          for (const part of entry.parts) {
-            const pLabel = sanitizeHumanLabel(part.label || '', '');
-            if (!pLabel || looksLikeInternalKey(pLabel) || seenSatLabels.has(pLabel)) continue;
-            seenSatLabels.add(pLabel);
-            satCandidates.push({
-              id: `sat:${part.itemKey || pLabel}`,
-              kind: 'part',
-              subjectId: focusedId,
-              itemKey: part.itemKey || null,
-              label: pLabel,
-              layer: part.layer === 'physical' ? 'physical' : 'virtual',
-              hasConflict: false,
-              snippet: pLabel,
-            });
-            if (satCandidates.length >= satLimit) break;
-          }
-        }
-        if (satCandidates.length >= satLimit) break;
-        const eLabel = sanitizeHumanLabel(entry.title || '', '');
-        if (!eLabel || looksLikeInternalKey(eLabel) || seenSatLabels.has(eLabel)) continue;
-        seenSatLabels.add(eLabel);
-        satCandidates.push({
-          id: `sat:${entry.itemKey || eLabel}`,
-          kind: 'fact',
-          subjectId: focusedId,
-          itemKey: entry.itemKey || null,
-          label: eLabel,
-          layer: entry.layer === 'physical' ? 'physical' : focusedHub.layer,
-          hasConflict: Boolean(entry.contradicts || entry.conflictKind === 'contradicts' || entry.conflictKind === 'protected_conflict'),
-          snippet: eLabel,
-        });
-        if (satCandidates.length >= satLimit) break;
-      }
-      if (satCandidates.length >= satLimit) break;
-    }
+  const focusedHub = focusedId ? (nodeById.get(focusedId) || null) : null;
+  if (focusedHub && satCandidates.length > 0) {
+    const satCount = satCandidates.length;
+    const singleOrbit = orderedTopics.length === 1 ? Math.min(136, H * 0.34) : Math.min(98, H * 0.25);
+    const denseBase = orderedTopics.length === 1
+      ? Math.min(152, H * 0.36)
+      : Math.min(130, Math.max(106, H * 0.28));
+    const densityBoost = satCount >= 5 ? Math.min(28, (satCount - 4) * 7) : 0;
+    const innerSatOrbit = denseBase + densityBoost * 0.42;
+    const outerSatOrbit = innerSatOrbit + 36;
+    const satPadX = 64;
+    const satPadY = 38;
 
-    const satOrbit = orderedTopics.length === 1 ? Math.min(132, H * 0.34) : Math.min(92, H * 0.24);
     satCandidates.forEach((sat, idx) => {
-      const angle = (-Math.PI * 0.85) + (2 * Math.PI * idx) / Math.max(1, satCandidates.length);
+      const angle = (-Math.PI * 0.85) + (2 * Math.PI * idx) / Math.max(1, satCount);
+      const isOuterRing = satCount >= 5 && (idx % 2 === 1);
+      const ringOrbit = satCount >= 5 ? (isOuterRing ? outerSatOrbit : innerSatOrbit) : singleOrbit;
       const off = readNodeOffset(nodeOffsets, sat.id);
-      const x = Math.max(40, Math.min(W - 40, focusedHub.x + Math.cos(angle) * satOrbit)) + (off?.dx || 0);
-      const y = Math.max(36, Math.min(H - 36, focusedHub.y + Math.sin(angle) * (satOrbit * 0.82))) + (off?.dy || 0);
+      const ux = Math.cos(angle);
+      const uy = Math.sin(angle);
+      const orbitX = ringOrbit;
+      const orbitY = ringOrbit * (satCount >= 5 ? 0.86 : 0.82);
+      const x = Math.max(satPadX, Math.min(W - satPadX, focusedHub.x + ux * orbitX)) + (off?.dx || 0);
+      const y = Math.max(satPadY, Math.min(H - satPadY, focusedHub.y + uy * orbitY)) + (off?.dy || 0);
+      const r = sat.kind === 'part' ? 9 : 8;
+
+      // Radial label offset pointing strictly away from the hub center so labels sit in clean open space
+      let labelAnchor = 'middle';
+      let labelDx = 0;
+      let labelDy = r + 14;
+      if (Math.abs(ux) > 0.35) {
+        labelAnchor = ux > 0 ? 'start' : 'end';
+        labelDx = (ux > 0 ? 1 : -1) * Math.round(r + 7 + Math.abs(ux) * 3);
+        labelDy = Math.round(uy * 6 + 3.5);
+      } else if (uy < 0) {
+        labelAnchor = 'middle';
+        labelDx = 0;
+        labelDy = -(r + 8);
+      } else {
+        labelAnchor = 'middle';
+        labelDx = 0;
+        labelDy = r + 14;
+      }
+
       const satRec = {
         id: sat.id,
         kind: sat.kind,
@@ -7007,7 +7091,12 @@ export function buildOntologyVisualGraphModel(graph, {
         layer: sat.layer,
         x,
         y,
-        radius: sat.kind === 'part' ? 9 : 8,
+        radius: r,
+        labelDx,
+        labelDy,
+        labelAnchor,
+        satelliteRing: satCount >= 5 ? (isOuterRing ? 'outer' : 'inner') : 'single',
+        satelliteOrbit: Math.round(ringOrbit),
         activeFactCount: sat.kind === 'fact' ? 1 : 0,
         conflictCount: sat.hasConflict ? 1 : 0,
         isFocused: false,
@@ -7028,7 +7117,223 @@ export function buildOntologyVisualGraphModel(graph, {
     });
   }
 
-  const allEdges = [...subjectEdges, ...satelliteEdges];
+  // Enrich constellation with live ephemeral physical machine & expiring quota nodes
+  const resourceEdges = [];
+  const liveResourceNodes = [];
+  if (liveResourceSourceNodes.length > 0) {
+    const resetFactByRes = new Map();
+    const stateFactByRes = new Map();
+    for (const rn of liveResourceSourceNodes) {
+      if (rn.type !== 'fact') continue;
+      const sid = str(rn.subjectId) || str(rn.about);
+      if (!sid) continue;
+      if (rn.predicate === 'resets_at' || rn.timeSlice === 'future') resetFactByRes.set(sid, rn);
+      else if (rn.predicate === 'has_physical_state') stateFactByRes.set(sid, rn);
+    }
+
+    const machineSpecs = [];
+    const quotaSpecs = [];
+    const seenResIds = new Set();
+    for (const rn of liveResourceSourceNodes) {
+      if (rn.type === 'fact' || isProhibitedMemoryNode(rn)) continue;
+      const id = str(rn.id);
+      if (!id || seenResIds.has(id) || nodeById.has(id)) continue;
+      seenResIds.add(id);
+
+      if (isMachineResourceNode(rn)) {
+        const label = sanitizeHumanLabel(rn.label, A.resourceTimelineMachineDefaultLabel);
+        const metricsLine = formatMachineMetricsSummary(rn, A);
+        const stateFact = stateFactByRes.get(id);
+        const textDesc = sanitizeHumanLabel(rn.summary || rn.body || rn.value || stateFact?.value || stateFact?.summary || '', '');
+        const liveStatus = metricsLine || textDesc || label;
+        const liveDetail = metricsLine ? dedupeMachineDetailText(metricsLine, textDesc) : '';
+        const compactSub = metricsLine
+          ? metricsLine.split(' · ').slice(0, 2).join(' · ')
+          : A.resourceTimelineLiveBadge;
+        machineSpecs.push({
+          id,
+          kind: 'resource-machine',
+          layer: 'physical',
+          label,
+          shortLabel: clipVisualGraphLabel(label, 14),
+          subLabel: clipVisualGraphLabel(compactSub, 22),
+          liveStatus,
+          liveDetail,
+          liveBadge: A.resourceTimelineLiveBadge,
+          perishable: false,
+          resetsAt: null,
+          resetsAtMs: Number.MAX_SAFE_INTEGER,
+          remainingPct: null,
+          countdownText: '',
+          topSnippets: [liveStatus, ...(liveDetail ? [liveDetail] : [])].filter(Boolean),
+          radius: 13,
+        });
+      } else if (isQuotaResourceNode(rn)) {
+        const label = sanitizeHumanLabel(rn.label, A.resourceTimelineQuotaDefaultLabel);
+        const resetFact = resetFactByRes.get(id);
+        const timelineReset = Array.isArray(rn.timeline)
+          ? rn.timeline.find((ev) => ev && (ev.kind === 'quota_reset' || ev.timeSlice === 'future') && ev.at)
+          : null;
+        const resetsAt = str(rn.resetsAt)
+          || str(rn.capacity?.resetsAt)
+          || str(timelineReset?.at)
+          || str(resetFact?.at)
+          || (rn.timeSlice === 'future' ? str(rn.at) : '');
+        const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
+        const remainingPct = extractRemainingPct(rn);
+        const remainingText = remainingPct != null ? A.resourceTimelineRemainingPct(remainingPct) : '';
+        const countdownText = resetsAt ? formatResourceCountdown(resetsAt, now, A) : '';
+        const fallbackText = sanitizeHumanLabel(rn.summary || rn.value || resetFact?.value || '', '');
+        const isFutureReset = Boolean(resetsAt || rn.timeSlice === 'future' || resetFact);
+        const liveBadge = isFutureReset ? A.resourceTimelinePerishableBadge : A.resourceTimelineLiveBadge;
+        const parts = [countdownText, remainingText].filter(Boolean);
+        const liveStatus = parts.length ? parts.join(' · ') : (fallbackText || label);
+        const liveDetail = parts.length
+          ? dedupeQuotaDetailText(liveStatus, fallbackText, { label, badge: liveBadge })
+          : '';
+        const subLabel = countdownText || remainingText || liveBadge;
+        quotaSpecs.push({
+          id,
+          kind: 'resource-quota',
+          layer: 'virtual',
+          label,
+          shortLabel: clipVisualGraphLabel(label, 14),
+          subLabel: clipVisualGraphLabel(subLabel, 22),
+          liveStatus,
+          liveDetail,
+          liveBadge,
+          perishable: Boolean(rn.perishable || resetsAt),
+          resetsAt: resetsAt || null,
+          resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
+          remainingPct,
+          countdownText,
+          topSnippets: [liveStatus, ...(liveDetail ? [liveDetail] : [])].filter(Boolean),
+          radius: 12,
+        });
+      }
+    }
+
+    quotaSpecs.sort((a, b) => (a.resetsAtMs - b.resetsAtMs) || (a.id < b.id ? -1 : 1));
+    const chosenResources = [...machineSpecs.slice(0, 2), ...quotaSpecs.slice(0, 4)].slice(0, 6);
+
+    if (chosenResources.length > 0) {
+      const rx = Math.min(W * 0.43, W * 0.5 - 76);
+      const ry = Math.min(H * 0.38, H * 0.5 - 52);
+      const arcStart = -Math.PI * 0.34;
+      const arcEnd = Math.PI * 0.30;
+
+      chosenResources.forEach((spec, idx) => {
+        const ratio = chosenResources.length === 1 ? 0.25 : idx / (chosenResources.length - 1);
+        const angle = arcStart + (arcEnd - arcStart) * ratio;
+        let bx = Math.max(76, Math.min(W - 76, cx + Math.cos(angle) * rx));
+        let by = Math.max(50, Math.min(H - 54, cy + Math.sin(angle) * ry));
+        // Gently separate from any nearby existing node so live resource nodes always sit cleanly in open space
+        for (const existing of nodes) {
+          const dx = bx - existing.x;
+          const dy = by - existing.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          if (dist < 76) {
+            const push = (76 - dist) + 8;
+            bx = Math.max(76, Math.min(W - 76, bx + (dx / dist) * push));
+            by = Math.max(50, Math.min(H - 54, by + (dy / dist) * push));
+          }
+        }
+        const off = readNodeOffset(nodeOffsets, spec.id);
+        const x = bx + (off?.dx || 0);
+        const y = by + (off?.dy || 0);
+        const resRec = {
+          id: spec.id,
+          kind: spec.kind,
+          subjectId: null,
+          itemKey: null,
+          label: spec.label,
+          shortLabel: spec.shortLabel,
+          subLabel: spec.subLabel,
+          liveStatus: spec.liveStatus,
+          liveDetail: spec.liveDetail,
+          liveBadge: spec.liveBadge,
+          perishable: spec.perishable,
+          resetsAt: spec.resetsAt,
+          remainingPct: spec.remainingPct,
+          countdownText: spec.countdownText,
+          isLiveResource: true,
+          ephemeral: true,
+          layer: spec.layer,
+          x,
+          y,
+          radius: spec.radius,
+          activeFactCount: 0,
+          conflictCount: 0,
+          isFocused: false,
+          hasDuplicatePeer: false,
+          mergePeer: null,
+          mergeNodeId: null,
+          topSnippets: spec.topSnippets,
+        };
+        nodes.push(resRec);
+        liveResourceNodes.push(resRec);
+        nodeById.set(resRec.id, resRec);
+      });
+
+      const primaryPhysicalHub = (focusedHub && focusedHub.layer === 'physical')
+        ? focusedHub
+        : (nodes.find((n) => n.kind === 'subject' && n.layer === 'physical') || focusedHub || nodes.find((n) => n.kind === 'subject') || null);
+      const firstMachineNode = liveResourceNodes.find((n) => n.kind === 'resource-machine') || null;
+
+      for (const rn of liveResourceNodes) {
+        if (rn.kind === 'resource-machine') {
+          if (primaryPhysicalHub) {
+            resourceEdges.push({
+              id: `edge:resource-machine:${primaryPhysicalHub.id}:${rn.id}`,
+              source: primaryPhysicalHub.id,
+              target: rn.id,
+              kind: 'resource-machine',
+              dashed: true,
+              weight: 1,
+            });
+          }
+        } else if (rn.kind === 'resource-quota') {
+          const anchor = firstMachineNode || focusedHub || primaryPhysicalHub;
+          if (anchor && anchor.id !== rn.id) {
+            resourceEdges.push({
+              id: `edge:resource-quota:${anchor.id}:${rn.id}`,
+              source: anchor.id,
+              target: rn.id,
+              kind: 'resource-quota',
+              dashed: true,
+              weight: 1,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const allEdges = [...subjectEdges, ...satelliteEdges, ...resourceEdges];
+
+  // Live Obsidian-style search highlight across all constellation nodes
+  const searchMatchSet = new Set();
+  const scoredSearchMatches = [];
+  if (searchActive) {
+    for (const n of nodes) {
+      const labelMatches = matchesTokens(qTokens, [n.label, n.shortLabel]);
+      let corpus = [n.label, n.shortLabel, ...(Array.isArray(n.topSnippets) ? n.topSnippets : [])];
+      if (n.kind === 'subject' && searchCorpusBySubject.has(n.id)) {
+        corpus = [...corpus, ...searchCorpusBySubject.get(n.id)];
+      } else if (n.isLiveResource) {
+        corpus = [...corpus, n.subLabel, n.liveStatus, n.liveDetail, n.liveBadge];
+      }
+      if (!labelMatches && !matchesTokens(qTokens, corpus)) continue;
+      searchMatchSet.add(n.id);
+      const kindRank = n.kind === 'subject' ? 3 : (n.isLiveResource ? 2 : 1);
+      const score = (labelMatches ? 10 : 0) + kindRank + (n.isFocused ? 0.5 : 0);
+      scoredSearchMatches.push({ id: n.id, score, facts: n.activeFactCount || 0 });
+    }
+    scoredSearchMatches.sort((a, b) => (b.score - a.score) || (b.facts - a.facts) || (a.id < b.id ? -1 : 1));
+  }
+  const searchMatchNodeIds = scoredSearchMatches.map((m) => m.id);
+  const searchTopMatchNodeId = searchMatchNodeIds[0] || null;
+
   const activeSelectedId = (selectedNodeId && nodeById.has(selectedNodeId))
     ? selectedNodeId
     : (focusedId && nodeById.has(focusedId) ? focusedId : nodes[0]?.id || null);
@@ -7044,24 +7349,36 @@ export function buildOntologyVisualGraphModel(graph, {
       neighborLabelsByNode.get(e.source).push(tgt.label);
       neighborLabelsByNode.get(e.target).push(src.label);
     }
-    if (activeSelectedId && (e.source === activeSelectedId || e.target === activeSelectedId)) {
+    if (searchActive) {
+      if (searchMatchSet.has(e.source) || searchMatchSet.has(e.target)) {
+        highlightedEdgeSet.add(e.id);
+      }
+    } else if (activeSelectedId && (e.source === activeSelectedId || e.target === activeSelectedId)) {
       highlightedEdgeSet.add(e.id);
       highlightedNodeSet.add(e.source);
       highlightedNodeSet.add(e.target);
     }
   }
-  if (activeSelectedId) highlightedNodeSet.add(activeSelectedId);
+  if (searchActive) {
+    for (const id of searchMatchSet) highlightedNodeSet.add(id);
+  } else if (activeSelectedId) {
+    highlightedNodeSet.add(activeSelectedId);
+  }
 
   const decoratedNodes = nodes.map((n) => {
     const neighbors = neighborLabelsByNode.get(n.id) || [];
     const isSelected = n.id === activeSelectedId;
-    const isHighlighted = highlightedNodeSet.has(n.id);
-    const isDimmed = Boolean(activeSelectedId && !isHighlighted && nodes.length > 1);
+    const isSearchMatch = searchActive && searchMatchSet.has(n.id);
+    const isHighlighted = searchActive ? isSearchMatch : highlightedNodeSet.has(n.id);
+    const isDimmed = searchActive
+      ? !isSearchMatch
+      : Boolean(activeSelectedId && !isHighlighted && nodes.length > 1);
     return {
       ...n,
       neighborCount: neighbors.length,
       neighborLabels: neighbors.slice(0, 5),
       isSelected,
+      isSearchMatch,
       isHighlighted,
       isDimmed,
     };
@@ -7087,5 +7404,11 @@ export function buildOntologyVisualGraphModel(graph, {
     highlightedEdgeIds: [...highlightedEdgeSet],
     subjectCount: orderedTopics.length,
     edgeCount: decoratedEdges.length,
+    liveResourceCount: liveResourceNodes.length,
+    searchQuery: qClean,
+    searchActive,
+    searchMatchNodeIds,
+    searchMatchCount: searchMatchNodeIds.length,
+    searchTopMatchNodeId,
   };
 }
