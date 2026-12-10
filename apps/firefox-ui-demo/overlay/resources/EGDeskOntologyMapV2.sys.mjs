@@ -3867,7 +3867,7 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   olderStepLabel: (depth) => `${depth}단계 전`,
   peerInspectHint: '눌러서 이 기록 보기',
   confirmedByMe: '내가 확정',
-  confirmedByMeHint: '내가 직접 확정한 기억입니다. Agent 추론으로 자동 덮어쓰기 되지 않습니다.',
+  confirmedByMeHint: '내가 직접 확정한 기억입니다. AI 추론으로 자동 덮어쓰기 되지 않습니다.',
   overviewSummary: (subjects, facts) => `${subjects}개 주제 · ${facts}개 사실`,
   copySummary: '요약 복사',
   copiedSummary: '복사했습니다',
@@ -4006,7 +4006,7 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
     cancelledTitle: '취소·철회된 이전 기록',
     cancelledBody: '아래 항목은 취소되었거나 철회되어 현재 사실로 취급되지 않습니다.',
     confirmedCalloutTitle: '직접 확정한 핵심 결정',
-    confirmedCalloutBody: '내가 직접 확정한 기억은 Agent 추론으로 자동 덮어쓰기 되지 않고 안전하게 유지됩니다.',
+    confirmedCalloutBody: '내가 직접 확정한 기억은 AI 추론으로 자동 덮어쓰기 되지 않고 안전하게 유지됩니다.',
     actionsTitle: '바로 이어서 하기',
     askSubjectLabel: (topic) => `${topic} 기억 바탕으로 질문`,
     askSubjectPrompt: (topic) => `기억 지도에 저장된 "${topic}" 관련 최신 기억을 바탕으로 핵심 현황과 다음 할 일을 정리해 줘.`,
@@ -4266,7 +4266,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
 
   const leadParts = [
     `${topicLabel}에 대해 활성 기억 ${activeEntries.length}건이 정리되어 있습니다.`,
-    ...(confirmedEntries.length > 0 ? [`직접 확정한 기억 ${confirmedEntries.length}건은 Agent 추론으로 덮어쓰기 되지 않습니다.`] : []),
+    ...(confirmedEntries.length > 0 ? [`직접 확정한 기억 ${confirmedEntries.length}건은 AI 추론으로 덮어쓰기 되지 않습니다.`] : []),
     ...(conflictEntries.length > 0 ? [`확인이 필요한 충돌 ${conflictEntries.length}건이 있습니다.`] : []),
     ...(nearDupPeers.length > 0 ? [`비슷한 이름의 주제(${briefSingleLine(sanitizeHumanLabel(nearDupPeers[0].label), 48)})와 합칠 수 있습니다.`] : []),
     ...(cancelledEntries.length > 0 ? [`취소·철회된 과거 기록 ${cancelledEntries.length}건은 현재 사실과 분리되어 있습니다.`] : []),

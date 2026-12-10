@@ -55638,15 +55638,40 @@
     return resolveResourceUtilizationUrl('/v1/resource-utilization/brief');
   }
 
-  async function openResourceUtilizationBrief({ closePopover = null, briefBtn = null } = {}) {
-    try { closePopover?.(false); } catch {}
+  const RESOURCE_UTILIZATION_BRIEF_LABEL = '현황 브리프';
+  const RESOURCE_UTILIZATION_BRIEF_LOADING_LABEL = '불러오는 중…';
+  const RESOURCE_UTILIZATION_BRIEF_ERROR_TEXT = '현황 브리프를 불러오지 못했습니다.';
+
+  function setResourceUtilizationBriefFeedback(feedbackEl, message = '') {
+    const text = typeof message === 'string' ? message.trim() : '';
+    if (feedbackEl) {
+      feedbackEl.textContent = text;
+      feedbackEl.hidden = !text;
+    }
+    if (text) {
+      if (typeof boardDoneNotice === 'function') {
+        try { boardDoneNotice(text); } catch {}
+      } else if (typeof boardNotice === 'function') {
+        try { boardNotice(text); } catch {}
+      }
+    }
+  }
+
+  async function openResourceUtilizationBrief({ closePopover = null, briefBtn = null, feedbackEl = null } = {}) {
     if (resourceUtilizationState.briefInFlight) {
       return resourceUtilizationState.briefInFlight;
     }
+    const resolvedFeedbackEl = feedbackEl || briefBtn?._feedbackEl || null;
+    const prevLabel = briefBtn && typeof briefBtn.textContent === 'string' && briefBtn.textContent.trim()
+      ? briefBtn.textContent
+      : RESOURCE_UTILIZATION_BRIEF_LABEL;
+    setResourceUtilizationBriefFeedback(resolvedFeedbackEl, '');
     if (briefBtn) {
       briefBtn.disabled = true;
+      briefBtn.textContent = RESOURCE_UTILIZATION_BRIEF_LOADING_LABEL;
       briefBtn.setAttribute?.('aria-busy', 'true');
     }
+    let succeeded = false;
     const run = (async () => {
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
       const timeoutId = controller && typeof window?.setTimeout === 'function'
@@ -55669,10 +55694,15 @@
         if (!host) return null;
         const presentFn = typeof host.presentBrief === 'function' ? host.presentBrief : host.present;
         if (typeof presentFn !== 'function') return null;
-        const presented = presentFn.call(host, brief);
+        const presented = await presentFn.call(host, brief);
+        if (presented === null || presented === false || (typeof presented === 'object' && presented.ok === false)) {
+          return null;
+        }
+        succeeded = true;
         if (typeof syncSideDockTriggers === 'function') {
           try { syncSideDockTriggers(); } catch {}
         }
+        try { closePopover?.(false); } catch {}
         return presented;
       } catch {
         return null;
@@ -55684,11 +55714,16 @@
     })();
     resourceUtilizationState.briefInFlight = run;
     try {
-      return await run;
+      const result = await run;
+      if (!succeeded) {
+        setResourceUtilizationBriefFeedback(resolvedFeedbackEl, RESOURCE_UTILIZATION_BRIEF_ERROR_TEXT);
+      }
+      return result;
     } finally {
       if (resourceUtilizationState.briefInFlight === run) resourceUtilizationState.briefInFlight = null;
       if (briefBtn) {
         briefBtn.disabled = false;
+        briefBtn.textContent = prevLabel;
         briefBtn.removeAttribute?.('aria-busy');
       }
     }
@@ -55734,10 +55769,18 @@
       actionsRow: null,
       briefBtn: null,
       actionBtn: null,
+      feedbackEl: null,
     };
     const textEl = el('p', {
       class: 'egd-resource-utilization-text',
       data: { testid: 'resource-utilization-text' },
+    });
+    const feedbackEl = el('p', {
+      class: 'egd-resource-utilization-text',
+      role: 'status',
+      'aria-live': 'polite',
+      hidden: true,
+      data: { testid: 'resource-utilization-brief-feedback' },
     });
     const briefBtn = el('button', {
       type: 'button',
@@ -55746,9 +55789,10 @@
       data: { testid: 'resource-utilization-brief-btn' },
       onclick: (ev) => {
         ev?.stopPropagation?.();
-        void openResourceUtilizationBrief({ closePopover: ui.closePopover, briefBtn }).catch(() => null);
+        void openResourceUtilizationBrief({ closePopover: ui.closePopover, briefBtn, feedbackEl }).catch(() => null);
       },
-    }, '현황 브리프');
+    }, RESOURCE_UTILIZATION_BRIEF_LABEL);
+    briefBtn._feedbackEl = feedbackEl;
     const actionBtn = el('button', {
       type: 'button',
       class: 'egd-resource-utilization-action',
@@ -55768,13 +55812,14 @@
       class: 'egd-resource-utilization-row',
       hidden: true,
       data: { testid: 'resource-utilization-row' },
-    }, textEl, actionsRow);
+    }, textEl, actionsRow, feedbackEl);
     detail.appendChild(row);
     ui.row = row;
     ui.textEl = textEl;
     ui.actionsRow = actionsRow;
     ui.briefBtn = briefBtn;
     ui.actionBtn = actionBtn;
+    ui.feedbackEl = feedbackEl;
     detail._resourceUtilizationUi = ui;
     return ui;
   }
@@ -55790,6 +55835,10 @@
       if (ui.briefBtn) ui.briefBtn.hidden = true;
       ui.actionBtn.hidden = true;
       ui.textEl.textContent = '';
+      if (ui.feedbackEl) {
+        ui.feedbackEl.hidden = true;
+        ui.feedbackEl.textContent = '';
+      }
       return false;
     }
     ui.textEl.textContent = explanation;

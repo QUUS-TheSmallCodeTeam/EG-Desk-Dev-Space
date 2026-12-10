@@ -546,7 +546,7 @@ test('4. CSS inside EGD-DESIGN-V9-WAVE34CRAFT enforces dashed drop-target hairli
   assert.match(waveBlock, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.egd-resource-utilization-brief-btn/);
 });
 
-test('5. 1-click "현황 브리프" inside Resource Gadget popover fetches /v1/resource-utilization/brief, closes popover, presents spatial brief, and fails silently when offline', async () => {
+test('5. 1-click "현황 브리프" inside Resource Gadget popover shows loading state, closes popover only after presentBrief succeeds, and surfaces error feedback when offline', async () => {
   const nowRef = { value: 200000 };
   const fetchedUrls = [];
   const presentedBriefs = [];
@@ -558,6 +558,9 @@ test('5. 1-click "현황 브리프" inside Resource Gadget popover fetches /v1/r
   };
 
   let briefShouldFail = false;
+  let observedDuringFetch = null;
+  let closedCount = 0;
+  let briefBtnRef = null;
   const { api, el, getSyncDockTriggerCalls } = buildResourceUtilizationHarness({
     portOverride: 39228,
     nowRef,
@@ -571,6 +574,12 @@ test('5. 1-click "현황 브리프" inside Resource Gadget popover fetches /v1/r
       const target = String(url);
       fetchedUrls.push(target);
       if (target.endsWith('/v1/resource-utilization/brief')) {
+        observedDuringFetch = {
+          closedCount,
+          disabled: briefBtnRef?.disabled,
+          textContent: briefBtnRef?.textContent,
+          ariaBusy: briefBtnRef?.getAttribute?.('aria-busy'),
+        };
         if (briefShouldFail) throw new Error('bridge offline');
         return {
           ok: true,
@@ -594,37 +603,51 @@ test('5. 1-click "현황 브리프" inside Resource Gadget popover fetches /v1/r
   assert.equal(api.resolveResourceUtilizationBriefUrl(), 'http://127.0.0.1:39228/v1/resource-utilization/brief');
 
   const detail = el('section', { class: 'egd-resource-detail' });
-  let closedCount = 0;
   const closePopover = () => { closedCount += 1; };
 
   await api.syncResourceUtilizationPopoverInsight(detail, { closePopover });
   const actionsRow = detail.querySelector('.egd-resource-utilization-actions');
   const briefBtn = detail.querySelector('[data-testid="resource-utilization-brief-btn"]');
   const actionBtn = detail.querySelector('[data-testid="resource-utilization-action"]');
+  const feedbackEl = detail.querySelector('[data-testid="resource-utilization-brief-feedback"]');
+  briefBtnRef = briefBtn;
   assert.ok(actionsRow, '.egd-resource-utilization-actions container exists');
   assert.ok(briefBtn, '.egd-resource-utilization-brief-btn exists inside actions row');
+  assert.ok(feedbackEl, 'feedback status element exists inside insight row');
+  assert.equal(feedbackEl.hidden, true);
   assert.equal(briefBtn.classList.contains('egd-resource-utilization-brief-btn'), true);
   assert.equal(briefBtn.textContent, '현황 브리프');
   assert.equal(briefBtn.hidden, false, '"현황 브리프" is visible whenever insight row is shown');
   assert.equal(actionBtn.hidden, true, '"기억 지도 보기" stays gated by initiative >= 0.25');
 
-  // Clicking "현황 브리프" closes popover, fetches /v1/resource-utilization/brief, and calls presentBrief(data.brief)
+  // Clicking "현황 브리프" keeps popover open with loading label while fetching, then closes popover after presentBrief succeeds
   briefBtn.dispatchEvent({ type: 'click' });
-  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+  for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
-  assert.equal(closedCount, 1, 'clicking "현황 브리프" closes Resource Gadget popover');
+  assert.deepEqual(observedDuringFetch, {
+    closedCount: 0,
+    disabled: true,
+    textContent: '불러오는 중…',
+    ariaBusy: 'true',
+  });
+  assert.equal(closedCount, 1, 'popover closes only after presentBrief succeeds');
   assert.equal(fetchedUrls.at(-1), 'http://127.0.0.1:39228/v1/resource-utilization/brief');
   assert.equal(presentedBriefs.length, 1);
   assert.equal(presentedBriefs[0].id, 'brief-resource-util-1');
   assert.equal(presentedBriefs[0].displayMode, 'spatial-canvas');
   assert.equal(getSyncDockTriggerCalls(), 1);
   assert.equal(briefBtn.disabled, false);
+  assert.equal(briefBtn.textContent, '현황 브리프');
+  assert.equal(feedbackEl.hidden, true);
 
-  // Offline failure fails gracefully with zero throw and restores button state
+  // Offline failure keeps popover open, restores button label/state, and surfaces concise Korean error feedback
   briefShouldFail = true;
   const offlineRes = await api.openResourceUtilizationBrief({ closePopover, briefBtn });
   assert.equal(offlineRes, null);
-  assert.equal(closedCount, 2);
+  assert.equal(closedCount, 1, 'popover stays open on fetch failure');
   assert.equal(presentedBriefs.length, 1);
   assert.equal(briefBtn.disabled, false);
+  assert.equal(briefBtn.textContent, '현황 브리프');
+  assert.equal(feedbackEl.hidden, false);
+  assert.equal(feedbackEl.textContent, '현황 브리프를 불러오지 못했습니다.');
 });

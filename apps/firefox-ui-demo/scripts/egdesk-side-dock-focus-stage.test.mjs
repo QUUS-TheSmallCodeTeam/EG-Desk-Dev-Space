@@ -2103,7 +2103,8 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   assert.ok(layoutToggle, '[data-testid="side-dock-layout-toggle"] exists inside .egd-side-dock-controls');
   assert.equal(layoutToggle.hidden, false);
   assert.equal(layoutToggle.textContent, '스택 보기');
-  assert.equal(layoutToggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(layoutToggle.getAttribute('aria-pressed'), null);
+  assert.equal(layoutToggle.dataset.layoutMode, 'tabs');
   assert.equal(panel.dataset.layout, 'tabs');
   const stackSummary = panel.querySelector('[data-testid="side-dock-stack-summary"]');
   assert.ok(stackSummary, '[data-testid="side-dock-stack-summary"] exists in Side-Dock header');
@@ -2116,12 +2117,14 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
 
   assert.equal(dock.getLayoutMode(), 'stack');
   assert.equal(layoutToggle.textContent, '탭 보기');
-  assert.equal(layoutToggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(layoutToggle.getAttribute('aria-pressed'), null);
+  assert.equal(layoutToggle.dataset.layoutMode, 'stack');
   assert.equal(panel.dataset.layout, 'stack');
   assert.equal(stackSummary.hidden, false, 'stack summary shows in stack mode');
   assert.equal(stackSummary.textContent, '사이드 스택 · 3');
   assert.equal(stackSummary.dataset.count, '3');
   assert.equal(stackSummary.dataset.visibleCount, '3');
+  assert.equal(stackSummary.getAttribute('role'), null);
   assert.equal(panel.querySelector('[data-testid="side-dock-unpin"]').hidden, true, 'header unpin stays hidden in stack mode');
   assert.equal(doc.documentElement.classList.contains('egd-side-dock-stack'), true);
   assert.equal(prefStore.layoutMode, 'stack');
@@ -2142,16 +2145,27 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   assert.equal(stackItems[1].querySelector('.egd-side-dock-stack-kind').textContent, '메모');
   assert.equal(stackItems[2].querySelector('.egd-side-dock-stack-kind').textContent, '브리프');
 
-  // Pinning a 4th card caps visible stack at 3 while keeping the 4th attached & hidden
+  // Pinning a 4th card caps visible stack at 3 while showing an actionable overflow indicator
   dock.pinCard(ontoCard, { label: '기억 지도', kind: 'ontology' });
   assert.equal(dock.tabCount(), 4);
-  assert.equal(stackSummary.textContent, '사이드 스택 · 4');
+  assert.equal(stackSummary.textContent, '사이드 스택 · 3/4 (+1 숨김)');
   assert.equal(stackSummary.dataset.count, '4');
   assert.equal(stackSummary.dataset.visibleCount, '3');
+  assert.equal(stackSummary.dataset.overflowCount, '1');
+  assert.equal(stackSummary.getAttribute('role'), 'button');
+  assert.equal(stackSummary.getAttribute('tabindex'), '0');
   assert.deepEqual(dock.getStackVisibleIds(), ['egd-stack-memo', 'visual-brief', 'egd-stack-onto']);
   assert.equal(stage.querySelectorAll('.egd-side-dock-stack-item').length, 3);
   assert.equal(chatCard.hidden, true);
   assert.equal(chatCard.parentNode, stage, 'overflowed 4th card stays attached in stage');
+
+  // Clicking overflow summary switches smoothly to Tab view, then return to Stack view
+  stackSummary.dispatch('click');
+  assert.equal(dock.getLayoutMode(), 'tabs');
+  assert.equal(stackSummary.hidden, true);
+  dock.setLayoutMode('stack', { persist: true });
+  assert.equal(dock.getLayoutMode(), 'stack');
+  assert.equal(stackSummary.textContent, '사이드 스택 · 3/4 (+1 숨김)');
 
   // Selecting the 1st tab brings chatCard back into the 3-slot stack window
   dock.selectTab('egd-stack-chat');

@@ -538,7 +538,7 @@ export function createSideDock({
       layoutToggleBtn.textContent = label;
       layoutToggleBtn.setAttribute?.('title', title);
       layoutToggleBtn.setAttribute?.('aria-label', label);
-      layoutToggleBtn.setAttribute?.('aria-pressed', String(isStack));
+      layoutToggleBtn.removeAttribute?.('aria-pressed');
       if (layoutToggleBtn.dataset) layoutToggleBtn.dataset.layoutMode = layoutMode;
     }
     syncStackSummary();
@@ -575,19 +575,45 @@ export function createSideDock({
     if (show) {
       const total = entries.length;
       const visibleCount = getStackVisibleIds().length;
-      const summaryText = `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${total}`;
+      const hiddenCount = Math.max(0, total - visibleCount);
+      const summaryText = hiddenCount > 0
+        ? `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${visibleCount}/${total} (+${hiddenCount} 숨김)`
+        : `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${total}`;
       stackSummaryEl.textContent = summaryText;
-      stackSummaryEl.setAttribute?.('title', `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${total}개 고정됨`);
+      stackSummaryEl.setAttribute?.(
+        'title',
+        hiddenCount > 0
+          ? `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${visibleCount}/${total} 표시 중 (${hiddenCount}개 숨김, 클릭해 탭 보기에서 모두 확인)`
+          : `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${total}개 고정됨`,
+      );
+      if (hiddenCount > 0) {
+        stackSummaryEl.setAttribute?.('role', 'button');
+        stackSummaryEl.setAttribute?.('tabindex', '0');
+        stackSummaryEl.setAttribute?.('aria-label', `${summaryText}, 탭 보기로 전환`);
+        if (stackSummaryEl.style) stackSummaryEl.style.cursor = 'pointer';
+      } else {
+        stackSummaryEl.removeAttribute?.('role');
+        stackSummaryEl.removeAttribute?.('tabindex');
+        stackSummaryEl.removeAttribute?.('aria-label');
+        if (stackSummaryEl.style) stackSummaryEl.style.cursor = '';
+      }
       if (stackSummaryEl.dataset) {
         stackSummaryEl.dataset.count = String(total);
         stackSummaryEl.dataset.visibleCount = String(visibleCount);
+        if (hiddenCount > 0) stackSummaryEl.dataset.overflowCount = String(hiddenCount);
+        else delete stackSummaryEl.dataset.overflowCount;
       }
     } else {
       stackSummaryEl.textContent = '';
       stackSummaryEl.removeAttribute?.('title');
+      stackSummaryEl.removeAttribute?.('role');
+      stackSummaryEl.removeAttribute?.('tabindex');
+      stackSummaryEl.removeAttribute?.('aria-label');
+      if (stackSummaryEl.style) stackSummaryEl.style.cursor = '';
       if (stackSummaryEl.dataset) {
         delete stackSummaryEl.dataset.count;
         delete stackSummaryEl.dataset.visibleCount;
+        delete stackSummaryEl.dataset.overflowCount;
       }
     }
   };
@@ -1131,6 +1157,18 @@ export function createSideDock({
       class: 'egd-side-dock-stack-summary',
       hidden: true,
       data: { testid: 'side-dock-stack-summary' },
+      onclick: (ev) => {
+        if (layoutMode !== 'stack' || entries.length <= getStackVisibleIds().length) return;
+        ev?.stopPropagation?.();
+        setLayoutMode('tabs', { persist: true });
+      },
+      onkeydown: (ev) => {
+        if (layoutMode !== 'stack' || entries.length <= getStackVisibleIds().length) return;
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        setLayoutMode('tabs', { persist: true });
+      },
     });
 
     layoutToggleBtn = el('button', {
@@ -1138,7 +1176,6 @@ export function createSideDock({
       class: 'egd-side-dock-btn egd-side-dock-layout-btn',
       title: layoutMode === 'stack' ? SIDE_DOCK_TEXT.layoutToggleToTabsTitle : SIDE_DOCK_TEXT.layoutToggleToStackTitle,
       'aria-label': layoutMode === 'stack' ? SIDE_DOCK_TEXT.layoutToggleToTabs : SIDE_DOCK_TEXT.layoutToggleToStack,
-      'aria-pressed': String(layoutMode === 'stack'),
       hidden: true,
       data: { testid: 'side-dock-layout-toggle', layoutMode },
       onclick: (ev) => {

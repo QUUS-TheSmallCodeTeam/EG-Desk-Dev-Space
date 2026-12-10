@@ -5673,7 +5673,7 @@ export function createOntologyZone(deps) {
       const doneMsg = typeof A?.mergeDone === 'function' ? A.mergeDone(sourceLabel || sourceId, targetLabel || targetId) : '';
       v2.bannerNote = doneMsg ? { text: doneMsg, tone: 'ok', ...(mergedChangeId ? { changeId: mergedChangeId } : {}) } : null;
       v2.pendingHumanFocus = { kind: 'topic', subjectId: nextFocusId };
-      try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
+      try { await stage._ontologyReloadLog?.(); } catch { rerender(); }
       return;
     }
     v2.bannerNote = { text: A?.mergeFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
@@ -5733,7 +5733,7 @@ export function createOntologyZone(deps) {
         localState._mapV2.pendingHumanFocus = { kind: 'after-revert', subjectId: localState._mapV2.humanSubjectId || null };
         localState._mapV2.pendingDebugFocus = { kind: 'lint-done' };
       }
-      try { await stage._ontologyReloadLog?.(); } catch { /* the next open reloads */ }
+      try { await stage._ontologyReloadLog?.(); } catch { rerender(); }
       return;
     }
     localState.logNote = { changeId, text: note };

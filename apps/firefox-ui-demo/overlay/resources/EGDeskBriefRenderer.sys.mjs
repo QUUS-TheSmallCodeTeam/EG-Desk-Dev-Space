@@ -2269,7 +2269,7 @@ export function createVisualBriefView({
     if (!btn) return;
     btn.textContent = isSpatialExpanded ? '카드로 접기' : '캔버스에 펼치기';
     btn.setAttribute('aria-pressed', isSpatialExpanded ? 'true' : 'false');
-    btn.setAttribute('title', isSpatialExpanded ? '캔버스에서 카드로 접기' : '캔버스에 공간 노드로 펼치기');
+    btn.setAttribute('title', isSpatialExpanded ? '캔버스에서 카드로 접기' : '캔버스에 카드로 펼치기');
     if (btn.dataset) btn.dataset.spatialExpanded = isSpatialExpanded ? 'true' : 'false';
   }
 
@@ -2685,7 +2685,7 @@ export function createVisualBriefView({
     if (!currentBrief) {
       root.appendChild(createEl(doc, 'div', {
         className: 'egd-vbrief-empty',
-        text: '표시할 Visual Brief가 없습니다.',
+        text: '표시할 브리프가 없습니다.',
       }));
       observeScrollTargets(null);
       syncScrollCues();
@@ -2775,7 +2775,7 @@ export function createVisualBriefView({
         type: 'button',
         'data-brief-action': 'toggle-spatial',
         'aria-pressed': isSpatialExpanded ? 'true' : 'false',
-        title: isSpatialExpanded ? '캔버스에서 카드로 접기' : '캔버스에 공간 노드로 펼치기',
+        title: isSpatialExpanded ? '캔버스에서 카드로 접기' : '캔버스에 카드로 펼치기',
       },
       data: {
         briefAction: 'toggle-spatial',
@@ -2815,7 +2815,7 @@ export function createVisualBriefView({
     if (!isInspector && typeof onPinToSideDock === 'function') {
       const pinBtn = createEl(doc, 'button', {
         className: 'egd-vbrief-btn',
-        attrs: { type: 'button', title: '뷰포트 사이드 패널에 고정' },
+        attrs: { type: 'button', title: '사이드 패널에 고정' },
         data: { testid: 'vbrief-pin-side-dock' },
         text: '사이드 고정',
       });

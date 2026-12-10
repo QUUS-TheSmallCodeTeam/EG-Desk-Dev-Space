@@ -1795,14 +1795,14 @@ export function buildResourceUtilizationBrief({
     const primaryQuota = perishableActive[0]
     const remPct = safePct(primaryQuota.remainingRatio)
     quotaKpi = {
-      label: '소멸 임박 잔여율',
+      label: '곧 초기화되는 남은 사용량',
       value: `${remPct}%`,
       tone: effectiveEval.expiryPressure >= 0.5 ? 'info' : effectiveEval.depletionRisk >= 0.6 ? 'warning' : 'success',
       caption: sanitizeBriefText(`${primaryQuota.label} · ${formatRelativeReset(primaryQuota.resetsAtMs, effectiveNowMs)}`, 120),
     }
   } else if (paidProtected.length > 0) {
     quotaKpi = {
-      label: '비소멸 보호 상태',
+      label: '유료 크레딧 보호',
       value: '보호됨',
       tone: 'success',
       caption: sanitizeBriefText(`비소멸 유료 크레딧 ${paidProtected.length}건 자동 소진 차단`, 120),
@@ -1834,14 +1834,14 @@ export function buildResourceUtilizationBrief({
         : `동시 작업 권장 ${effectiveEval.recommendedConcurrency}개`,
     },
     {
-      label: '기기 실측 요약',
+      label: '기기 상태 요약',
       value: `CPU ${cpuPct}% · RAM ${memPct}%`,
       tone: effectiveEval.physicalLoad >= 0.75 ? 'danger' : effectiveEval.physicalLoad >= 0.45 ? 'warning' : 'neutral',
       caption: `디스크 여유 ${diskFreeText}GB · ${powerSuffix}`,
     },
     quotaKpi,
     {
-      label: '미정리 백로그',
+      label: '밀린 정리 항목',
       value: `${totalActionableBacklog}건`,
       tone: totalActionableBacklog > 0 && actions.length > 0 ? 'primary' : totalActionableBacklog > 0 ? 'info' : 'neutral',
       caption: backlogCaption,
@@ -2011,7 +2011,7 @@ export function buildResourceUtilizationBrief({
       title: actions.length > 0 ? '정리 작업 선택' : '배경 작업 안내',
       caption:
         actions.length > 0
-          ? `실제 기억 백로그에서 추린 비파괴 정리 항목 ${actions.length}건을 원하는 것만 골라 진행할 수 있습니다.`
+          ? `밀린 기억에서 추린 비파괴 정리 항목 ${actions.length}건을 원하는 것만 골라 진행할 수 있습니다.`
           : '지금은 별도의 배경 작업이 필요하지 않아 조용히 대기 중입니다.',
       level: 'card',
       parentRef: '현재 자원 · 할당량 현황',
