@@ -2,6 +2,8 @@
 // lightweight rAF loop helper for card dragging across the 2D infinite canvas.
 // Pure ES module: cross-realm safe, no DOM global assumptions.
 
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
+
 export const EDGE_PAN_DEFAULT_MARGIN_PX = 48;
 export const EDGE_PAN_DEFAULT_MIN_SPEED_PX = 4;
 export const EDGE_PAN_DEFAULT_MAX_SPEED_PX = 18;
@@ -151,8 +153,12 @@ export function computeEdgePanVelocity({
 export function createEdgePanLoop({
   getState,
   onStep,
-  requestFrame = fn => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(() => fn(Date.now()), 16)),
-  cancelFrame = id => (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame(id) : clearTimeout(id)),
+  requestFrame = fn => (typeof globalThis.requestAnimationFrame === 'function'
+    ? globalThis.requestAnimationFrame(fn)
+    : setSystemTimeout(() => fn(Date.now()), 16)),
+  cancelFrame = id => (typeof globalThis.cancelAnimationFrame === 'function'
+    ? globalThis.cancelAnimationFrame(id)
+    : clearSystemTimeout(id)),
   now = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now()),
 } = {}) {
   let rafId = null;

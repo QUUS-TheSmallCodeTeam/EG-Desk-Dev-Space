@@ -20,8 +20,9 @@ test('operating is granted in the Browser card\'s own menu: toolbar menu button,
   // the order in the menu: read attach, operate, then the revoke (only with a standing grant)
   const at = text => surface.indexOf(text, surface.indexOf('const items = [\n        item(\'복제\''))
   assert.ok(at(`item('${P.observe.item}'`) < at('interactItem,') && at('interactItem,') < at('...(revokeItem ? [revokeItem] : [])'))
-  // the chip after the grant
-  assert.ok(surface.includes("source.browserToolPermission === 'interact' ? ' · 이번 대화 조작 허용' : ''} · 미전송"))
+  // the chip after the grant (Wave 2 compact chip label keeps '조작 허용' visible and '미전송' in its accessible title)
+  assert.ok(surface.includes("ChatComposer?.formatAttachmentChipLabel") && surface.includes("source.browserToolPermission === 'interact' ? ' · 조작 허용' : ''"))
+  assert.ok(surface.includes("ChatComposer?.formatAttachmentChipTitle"))
 })
 
 test('the attach window never grants operation: it registers a Browser pick as observe only and only shows "이번 Chat 조작 허용 중" for a Card the menu already granted; interact is registered only by the menu and by a Card the Agent opened', () => {

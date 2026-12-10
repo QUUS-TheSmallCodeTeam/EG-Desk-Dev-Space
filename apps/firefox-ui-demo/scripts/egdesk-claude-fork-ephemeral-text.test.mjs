@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
-const mod = await import(pathToFileURL(path.resolve('overlay/resources/EGDeskChatState.sys.mjs')).href)
+const mod = await import(new URL('../overlay/resources/EGDeskChatState.sys.mjs', import.meta.url).href)
 const { chatStatelessStartView, chatForkErrorText, STATELESS_ENGINE_UNSUPPORTED_NOTE, CLAUDE_FORK_EPHEMERAL_TEXTS } = mod
 const claudeRow = capabilities => ({ id: 'claude', label: 'Claude', status: 'ready', capabilities })
 const thread = { id: 't', engineId: 'claude', messages: [], startStateless: true }

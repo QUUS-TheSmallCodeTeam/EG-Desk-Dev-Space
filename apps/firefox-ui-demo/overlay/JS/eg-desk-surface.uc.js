@@ -9210,6 +9210,7 @@
     try {
       if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
     } catch { /* the window is in front either way */ }
+    if (card && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     if (card?._ontologyState) {
       const focusSubjectId = String(request.subjectId || request.conceptId || '').trim();
       const focusSubjectLabel = String(request.subjectLabel || request.label || '').trim();
@@ -9225,7 +9226,6 @@
         value: { changeId: request.changeId || '', reverted: request.reverted === true, conversationId: request.conversationId || '', answerId: request.answerId || '', flashMs: ontologyRecordLinks.flashMs(), flashUntil: 0, refId: null } });
       card._ontologyRender?.();
     }
-    if (card && typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('ontology_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     return card;
   }
   // Lane ONTOLINK2: the Chat card on the Canvas (null while the Chat is docked or closed: then nothing of this lane places or moves anything)
@@ -15724,7 +15724,7 @@
       disposed = true;
       if (timer) window.clearTimeout(timer);
       pending?.abort();
-      gadget.removeEventListener?.('mouseenter', onHoverRefresh);
+      if (typeof gadget !== 'undefined' && typeof onHoverRefresh === 'function') gadget.removeEventListener?.('mouseenter', onHoverRefresh);
       document.removeEventListener('mousedown', onOutside, true);
       document.removeEventListener('keydown', onKeydown, true);
       document.removeEventListener('visibilitychange', onWake);
@@ -40472,8 +40472,8 @@
 
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
-    closeAllAgentTimelines();
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+    if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(card);
     if (state.cardFullscreen && state.cardFullscreen.cardId !== card.id) {
       exitCardFullscreen(null, { immediate: true }); // EGDESK_DESK_REVEAL_TRANSITION (default off)
@@ -40743,12 +40743,12 @@
   // (원래 자리·카메라 기억은 그대로), 아니면 집중 보기로 바로 들어간다.
   function enterCardFocusView(card) {
     if (!card || !card.isConnected) return false;
-    closeAllAgentTimelines();
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
     } else if (card.classList?.contains?.('egd-card-collapsed') && typeof card._setWindowCollapsed === 'function') {
       try { card._setWindowCollapsed(false, { quiet: true }); } catch {}
     }
+    if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (!isCardFullscreen(card)) {
       state.cardFocusIntent = card.id;
       enterCardFullscreen(card);
@@ -53474,9 +53474,7 @@
       reviewHandoffReady() ? item('검토 파일 열기…', '검토 요청 또는 회신 파일 열기', 'desk-review-open', () => openReviewDialog('file', anchor)) : null,
       typeof unifiedDebugDeskMenuItem === 'function' ? unifiedDebugDeskMenuItem(item, anchor) : null, // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     ].filter(Boolean);
-    const items = (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true)
-      ? rawItems.filter((node) => node?.dataset?.testid !== 'desk-debug-drawer-open')
-      : rawItems;
+    const items = (typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.()) ? rawItems.filter(node => node?.dataset?.testid !== 'desk-debug-drawer-open') : rawItems;
     if (!items.length) return null;
     const pos = resolveFloatingMenuPlacement(anchor.getBoundingClientRect(), reviewHandoffReady() ? 176 : 152, items.length * 36 + 4);
     const menu = el('div', {
@@ -53499,8 +53497,8 @@
     document.documentElement.appendChild(menu);
     anchor.setAttribute('aria-expanded', 'true');
     deskMenu = menu;
-    if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('desk-menu'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('debug_opened'); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+    if (typeof firstRunCalmUnlockToolAction === 'function') firstRunCalmUnlockToolAction('desk-menu'); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     items[0].focus();
     return menu;
   }
@@ -54690,19 +54688,24 @@
       if (!cancelled && drag.card?.isConnected) {
         const after = cardRect(drag.card);
         if (after && drag.start && (Math.abs(after.x - drag.start.x) > 1 || Math.abs(after.y - drag.start.y) > 1)) {
-          const frames = state.entityFrames?.listFrames?.() || [];
-          if (frames.length && !drag.card.classList?.contains?.('egd-ontology-card') && !drag.card.classList?.contains?.('egd-side-dock-card')) {
-            const centerX = after.x + after.width / 2;
-            const centerY = after.y + after.height / 2;
-            const hit = EntityFrames?.findEntityFrameAtPoint?.(frames, centerX, centerY, drag.card.id);
-            if (hit) {
-              state.entityFrames?.adoptCardIntoFrame?.(hit.id || hit.frameId, drag.card.id, { cardRect: after });
-            } else {
-              const ownerFrame = state.entityFrames?.getFrameForCard?.(drag.card.id);
-              if (ownerFrame) state.entityFrames?.recomputeFrameBounds?.(ownerFrame.frameId);
+          const frames = typeof state.entityFrames?.listFrames === 'function' ? (state.entityFrames.listFrames() || []) : null;
+          if (frames && typeof state.entityFrames?.adoptCardIntoFrame === 'function' && typeof EntityFrames !== 'undefined') {
+            if (frames.length && !drag.card.classList?.contains?.('egd-ontology-card') && !drag.card.classList?.contains?.('egd-side-dock-card')) {
+              const centerX = after.x + after.width / 2;
+              const centerY = after.y + after.height / 2;
+              const hit = EntityFrames?.findEntityFrameAtPoint?.(frames, centerX, centerY, drag.card.id);
+              if (hit) {
+                state.entityFrames?.adoptCardIntoFrame?.(hit.id || hit.frameId, drag.card.id, { cardRect: after });
+              } else {
+                const ownerFrame = state.entityFrames?.getFrameForCard?.(drag.card.id);
+                if (ownerFrame) state.entityFrames?.recomputeFrameBounds?.(ownerFrame.frameId);
+              }
             }
+          } else {
+            state.entityFrames?.bindCardByDrop?.(drag.card.id, after);
           }
           state.entityFrames?.setDropHighlight?.(null);
+          state.entityFrames?.setDropTarget?.(null);
         }
       }
     };
@@ -54966,7 +54969,7 @@
       durationMs: options.durationMs ?? null,
     });
     if (!arc) return null;
-    const player = ensurePreziArcPlayer();
+    const player = typeof ensurePreziArcPlayer === 'function' ? ensurePreziArcPlayer() : null;
     if (reduced || !player) {
       state.setCanvasViewportTarget?.(toCamera, { immediate: reduced });
     } else {
@@ -55540,7 +55543,7 @@
   }
 
   function installAgentCameraFollow(canvasViewport) {
-    ensurePreziArcPlayer();
+    if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
     if (PreziTour) {
       state.preziTour = {
         planArc: (opts = {}) => PreziTour.planPreziCameraArc({

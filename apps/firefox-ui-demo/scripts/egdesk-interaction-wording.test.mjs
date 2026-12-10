@@ -58,8 +58,8 @@ test('B27 the side Chat panel is titled 대화 like its Dock button, not 코덱�
 // ✓ now carry Korean words, and both back buttons have one name.
 test('UX-03 Chat input chips, suggestion close, member menu check and the back button read in Korean', () => {
   assert.equal(occurrences(surfaceJs, "}, '×')"), 0, 'no bare × button text remains');
-  assert.ok(surfaceJs.includes("onclick: () => bridge.removeInputSource(thread.id, source.id) }, '빼기')"));
-  assert.ok(surfaceJs.includes("onclick: () => bridge.removeBriefingInput(thread.id, reference.sourceId) }, '빼기')"));
+  assert.ok(surfaceJs.includes("'aria-label': `첨부 제거: ${chipLabel}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },\n          onclick: () => bridge.removeInputSource(thread.id, source.id) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')"));
+  assert.ok(surfaceJs.includes("'aria-label': '브리핑 근거 첨부 제거', title: '브리핑 근거 첨부 제거', onclick: () => bridge.removeBriefingInput(thread.id, reference.sourceId) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')"));
   assert.ok(surfaceJs.includes("onclick: () => { void bridge.clearRequestProjectTarget(thread.id); } }, '해제')"));
   assert.ok(surfaceJs.includes("onclick: () => bridge.dismissContextSuggestions(thread.id) }, '닫기')"));
   assert.ok(surfaceJs.includes("'aria-label': '자료 추천 닫기', title: '자료 추천 닫기'"));

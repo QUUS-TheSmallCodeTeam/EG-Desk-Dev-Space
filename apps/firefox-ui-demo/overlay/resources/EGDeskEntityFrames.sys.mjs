@@ -5,6 +5,8 @@
 // Pure ES module: cross-realm safe (no built-in instanceof checks, no DOM
 // globals required for pure math/store helpers).
 
+import { setSystemTimeout, clearSystemTimeout } from './EGDeskSystemTimer.sys.mjs';
+
 export const ENTITY_FRAME_STORAGE_VERSION = 1;
 export const ENTITY_FRAME_EVENT_PROMOTE = ['egdesk', 'ontology', 'promote', 'frame'].join('-');
 export const ENTITY_FRAME_EVENT_SYNC = ['egdesk', 'entity', 'frame', 'sync'].join('-');
@@ -932,7 +934,7 @@ export function createEntityFrameController(doc, options = {}) {
 
   const clearPreziActiveTimer = () => {
     if (preziActiveTimer !== null) {
-      try { clearTimeout(preziActiveTimer); } catch {}
+      try { clearSystemTimeout(preziActiveTimer); } catch {}
       preziActiveTimer = null;
     }
   };
@@ -1171,15 +1173,19 @@ export function createEntityFrameController(doc, options = {}) {
     if (prev && prev !== next) syncFrame(prev);
     if (next) syncFrame(next);
     const ms = Number(durationMs);
-    if (next && Number.isFinite(ms) && ms > 0 && typeof setTimeout === 'function') {
-      preziActiveTimer = setTimeout(() => {
+    if (next && Number.isFinite(ms) && ms > 0) {
+      try {
+        preziActiveTimer = setSystemTimeout(() => {
+          preziActiveTimer = null;
+          if (activePreziFrameId === next) {
+            activePreziFrameId = null;
+            syncFrame(next);
+          }
+        }, ms);
+        preziActiveTimer?.unref?.();
+      } catch {
         preziActiveTimer = null;
-        if (activePreziFrameId === next) {
-          activePreziFrameId = null;
-          syncFrame(next);
-        }
-      }, ms);
-      preziActiveTimer?.unref?.();
+      }
     }
     return activePreziFrameId;
   };

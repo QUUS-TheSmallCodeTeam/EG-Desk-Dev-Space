@@ -25851,12 +25851,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-onto-hover);
   color: var(--egdv-onto-on-surface);
 }
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-merge-btn[disabled],
-:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-merge-btn[disabled] {
-  opacity: 0.55;
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-merge-btn[disabled]:not(:focus-visible),
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-merge-btn[disabled]:not(:focus-visible) {
+  opacity: var(--egd-opacity-disabled);
   cursor: default;
 }
-:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-filter-btn, .egd-ontology-human-refresh-btn, .egd-ontology-human-log-btn, .egd-ontology-human-jump-btn, .egd-ontology-human-search-clear, .egd-ontology-human-merge-btn, .egd-ontology-mapv2-toggle-btn, .egd-ontology-loop-resolve-btn, button.egd-ontology-loop-prov-conflict-row, button.egd-ontology-loop-prov-history-row):focus-visible {
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-filter-btn, .egd-ontology-human-refresh-btn, .egd-ontology-human-log-btn, .egd-ontology-human-jump-btn, .egd-ontology-human-search-clear, .egd-ontology-human-merge-btn, .egd-ontology-mapv2-toggle-btn, .egd-ontology-loop-resolve-btn, button.egd-ontology-loop-prov-conflict-row, button.egd-ontology-loop-prov-history-row):focus-visible,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-merge-btn:focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
 }
@@ -31718,6 +31719,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-preset-bag,
+  :root.egd-design-virtual[data-egd-chrome-mode="briefing"]:not([data-egd-motion="reduce"]) #egd-preset-bag:not(:hover, :focus-within),
+  :root.egd-design-virtual.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-motion="reduce"], [data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag:not(:hover, :focus-within, :has([aria-expanded="true"])),
+  :root.egd-design-virtual.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"][data-egd-ambient-rest="card"]:not([data-egd-motion="reduce"], [data-egd-chrome-mode="briefing"], .egd-desk-chrome-enter-from, .egd-desk-chrome-entering) #egd-preset-bag[data-egd-ambient-overlap="true"]:not(:hover, :focus-within, :has([aria-expanded="true"])) {
+    transition: box-shadow var(--egdv-dur) var(--egdv-ease), border-color var(--egdv-dur) var(--egdv-ease);
+  }
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-preset-bag .egd-bag-chip {
     transition: background-color 120ms ease, color 120ms ease;
   }

@@ -16,7 +16,10 @@ function probe() {
   const dock = buildDock();
   document.body.append(dock);
   bridgeUnifiedDebugDrawerField({ capabilities: { unifiedDebugDrawer: true } });
-  const trigger = document.getElementById('egd-unified-debug-drawer-open');
+  const railTrigger = document.getElementById('egd-unified-debug-drawer-open');
+  const railVisible = railTrigger && getComputedStyle(railTrigger).display !== 'none';
+  const trigger = railVisible ? railTrigger : unifiedDebugDetailButton('overview');
+  if (trigger && !trigger.isConnected) document.body.append(trigger);
   trigger.click();
   const drawer = document.getElementById('egd-unified-debug-drawer');
   const samples = [0.35, 1].map(zoom => {
