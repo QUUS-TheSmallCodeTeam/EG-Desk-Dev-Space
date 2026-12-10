@@ -1,0 +1,1024 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import test from 'node:test';
+
+import { handleOntologyHttp } from '../helper/egdesk-ontology-http.mjs';
+import { openOntologyStore } from '../helper/egdesk-ontology-store.mjs';
+import {
+  buildOntologyResourceNodes,
+  projectResourceNodesIntoOntologyGraph,
+} from '../helper/resource-utilization.mjs';
+import * as BriefSchema from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
+import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
+import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
+
+function makeNode(id, label, extra = {}) {
+  return {
+    id,
+    label,
+    type: 'world_subject',
+    layer: 'virtual',
+    summary: label,
+    aliases: [],
+    abbreviations: {},
+    path: `ontology/concepts/${id}.md`,
+    ontologyPath: `concepts/${id}.md`,
+    relations: {},
+    relationEdges: [],
+    viewCells: [],
+    subjectId: null,
+    snapshotId: null,
+    timeSlice: null,
+    snapshotStatus: null,
+    continuesFrom: null,
+    rootRef: null,
+    occurrences: [],
+    referenceEdges: [],
+    wikiLinks: [],
+    body: `# ${label}`,
+    ...extra,
+  };
+}
+
+function makeFact(id, subjectId, value, extra = {}) {
+  return {
+    id,
+    type: 'fact',
+    layer: 'virtual',
+    label: value,
+    value,
+    about: subjectId,
+    subjectId,
+    timeSlice: 'present',
+    path: `ontology/facts/${id}.md`,
+    ontologyPath: `facts/${id}.md`,
+    body: value,
+    aliases: [],
+    relations: {},
+    relationEdges: [],
+    occurrences: [],
+    referenceEdges: [],
+    ...extra,
+  };
+}
+
+function openFixtureStore(t, graph) {
+  const dir = mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'egdesk-onto-o7-'));
+  const store = openOntologyStore({ dbPath: path.join(dir, 'ontology.sqlite') });
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  store.importGraph(graph, { rawGraphJson: JSON.stringify(graph), sourceDocuments: [] });
+  return store;
+}
+
+function makeFakeDomHarness({ width = 840 } = {}) {
+  const makeFakeEl = (tag, opts = {}) => {
+    const listeners = new Map();
+    const attrs = new Map();
+    const children = [];
+    const clsSet = new Set(String(opts.class || '').split(/\s+/).filter(Boolean));
+    let _text = opts.textContent || '';
+    const elObj = {
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      dataset: { ...(opts.data || {}) },
+      style: {},
+      children,
+      parentNode: null,
+      ownerDocument: null,
+      isConnected: true,
+      hidden: false,
+      disabled: false,
+      clientWidth: width,
+      scrollTop: 0,
+      scrollLeft: 0,
+      get textContent() {
+        if (!children.length) return _text;
+        return children.map((c) => (c.nodeType === 3 ? c.textContent : c.textContent)).join('');
+      },
+      set textContent(v) {
+        _text = String(v ?? '');
+        for (const ch of children) ch.parentNode = null;
+        children.length = 0;
+      },
+      value: opts.value || '',
+      classList: {
+        add: (...c) => c.forEach((x) => clsSet.add(x)),
+        remove: (...c) => c.forEach((x) => clsSet.delete(x)),
+        contains: (c) => clsSet.has(c),
+      },
+      get className() { return [...clsSet].join(' '); },
+      set className(v) { clsSet.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((x) => clsSet.add(x)); },
+      appendChild(child) {
+        if (child == null || child === false) return child;
+        if (typeof child === 'string' || typeof child === 'number') {
+          children.push({ nodeType: 3, textContent: String(child), parentNode: elObj });
+          return child;
+        }
+        child.parentNode = elObj;
+        child.ownerDocument = elObj.ownerDocument;
+        children.push(child);
+        return child;
+      },
+      append(...nodes) { for (const n of nodes) this.appendChild(n); },
+      replaceChildren(...nodes) { children.length = 0; for (const n of nodes) this.appendChild(n); },
+      remove() {
+        if (this.parentNode && Array.isArray(this.parentNode.children)) {
+          const i = this.parentNode.children.indexOf(this);
+          if (i >= 0) this.parentNode.children.splice(i, 1);
+          this.parentNode = null;
+        }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); if (k === 'hidden') this.hidden = true; },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      removeAttribute(k) { attrs.delete(k); if (k === 'hidden') this.hidden = false; },
+      closest(sel) {
+        let cur = elObj;
+        const clsList = sel.split(',').map((s) => s.trim());
+        while (cur) {
+          for (const s of clsList) {
+            if (s.startsWith('#') && cur.id === s.slice(1)) return cur;
+            if (s.startsWith('.') && cur.classList?.contains?.(s.slice(1))) return cur;
+          }
+          cur = cur.parentNode;
+        }
+        return null;
+      },
+      contains(target) {
+        let cur = target;
+        while (cur) {
+          if (cur === elObj) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      },
+      addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatchEvent(ev) {
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+        if (ev.type === 'click' && typeof elObj.onclick === 'function') elObj.onclick(ev);
+        return true;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const matchOne = (node, s) => {
+          if (!node || node.nodeType === 3) return false;
+          const t = s.trim();
+          const mTest = t.match(/^\[data-testid="([^"]+)"\]$/);
+          if (mTest) return node.dataset?.testid === mTest[1];
+          if (t.startsWith('.')) return node.classList?.contains?.(t.slice(1));
+          return node.tagName?.toLowerCase() === t.toLowerCase();
+        };
+        const selectors = sel.split(',').map((s) => s.trim());
+        const walk = (node) => {
+          for (const ch of node.children || []) {
+            if (ch.nodeType === 3) continue;
+            if (selectors.some((s) => {
+              const tail = s.includes('>') ? s.split('>').pop().trim() : s;
+              return matchOne(ch, tail);
+            })) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(elObj);
+        return out;
+      },
+      focus() { if (elObj.ownerDocument) elObj.ownerDocument.activeElement = elObj; },
+    };
+    return elObj;
+  };
+
+  const fakeDoc = {
+    activeElement: null,
+    createElement: (tag) => { const n = makeFakeEl(tag); n.ownerDocument = fakeDoc; return n; },
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    getElementById: () => null,
+    addEventListener() {},
+    removeEventListener() {},
+    defaultView: { CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } } },
+  };
+
+  const cardEl = makeFakeEl('div', {
+    id: 'card-onto-o7',
+    class: 'egd-canvas-card egd-ontology-card',
+  });
+  const cardBody = makeFakeEl('div', { class: 'egd-card-body' });
+  const identitySlot = makeFakeEl('div');
+  for (const n of [cardEl, cardBody, identitySlot]) n.ownerDocument = fakeDoc;
+  cardEl.appendChild(cardBody);
+
+  const el = (tag, props = {}, ...children) => {
+    const node = fakeDoc.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v === undefined || v === null) continue;
+      if (k === 'class') node.className = v;
+      else if (k === 'data' && v) Object.assign(node.dataset, v);
+      else if (k === 'onclick') node.onclick = v;
+      else if (k === 'onkeydown') node.onkeydown = v;
+      else if (k === 'disabled') node.disabled = Boolean(v);
+      else if (k === 'hidden') node.hidden = Boolean(v);
+      else if (k === 'style' && v && typeof v === 'object') Object.assign(node.style, v);
+      else if (typeof v === 'string') node.setAttribute(k, v);
+    }
+    for (const ch of children.flat()) {
+      if (ch == null || ch === false) continue;
+      node.appendChild(ch);
+    }
+    return node;
+  };
+
+  return { fakeDoc, cardEl, cardBody, identitySlot, el };
+}
+
+function clickEl(node) {
+  assert.ok(node, 'target element must exist before clicking');
+  node.dispatchEvent({
+    type: 'click',
+    target: node,
+    currentTarget: node,
+    stopPropagation() {},
+    preventDefault() {},
+  });
+}
+
+async function settled(rounds = 6) {
+  for (let i = 0; i < rounds; i += 1) {
+    await new Promise((r) => setTimeout(r, 8));
+  }
+}
+
+function okJson(data, headers = {}) {
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name) => {
+        const hit = Object.entries(headers).find(([k]) => k.toLowerCase() === String(name).toLowerCase());
+        return hit ? hit[1] : null;
+      },
+    },
+    json: async () => data,
+  };
+}
+
+// ---- O7-01: Pure buildResourceTimelineModel & buildResourceTimelineVisualBrief ----
+
+test('O7-01: buildResourceTimelineModel builds 3-band chronological stream with live machine/quota nodes, P4/P15 filtering, and schema-valid brief', () => {
+  const nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+  const baseGraph = {
+    schemaVersion: 3,
+    mapV2: true,
+    windowLog: true,
+    nodes: [
+      makeNode('company-server', '회사 서버'),
+      makeFact('f-srv-ram', 'company-server', '메모리는 64GB로 확정됨', {
+        timeSlice: 'present',
+        humanDecision: true,
+        at: '2026-12-10T09:30:00.000Z',
+      }),
+      makeFact('f-srv-old', 'company-server', '예전에는 32GB였다', {
+        timeSlice: 'past',
+        at: '2026-12-08T09:00:00.000Z',
+      }),
+      makeFact('f-srv-plan', 'company-server', '다음 주 금요일 SSD 증설 예정', {
+        timeSlice: 'future',
+        time: '다음 주 금요일',
+      }),
+      makeFact('f-srv-secret', 'company-server', '비밀 비밀번호 절대 노출 금지', {
+        timeSlice: 'present',
+        prohibited: true,
+        humanDecision: true,
+      }),
+      {
+        id: 'goal-1',
+        type: 'goal',
+        subjectId: 'company-server',
+        timeSlice: 'future',
+        statement: '연말까지 무중단 배포 전환 완료',
+        label: '연말까지 무중단 배포 전환 완료',
+      },
+    ],
+    edges: [
+      { id: 'e1', source: 'f-srv-ram', target: 'company-server', relation: 'about' },
+      { id: 'e2', source: 'f-srv-old', target: 'company-server', relation: 'about' },
+      { id: 'e3', source: 'f-srv-plan', target: 'company-server', relation: 'about' },
+      { id: 'e4', source: 'f-srv-secret', target: 'company-server', relation: 'about' },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [
+      {
+        changeId: 'chg-ram',
+        kind: 'person_record',
+        at: '2026-12-10T09:30:00.000Z',
+        subjectId: 'company-server',
+        added: [{ collection: 'nodes', key: 'f-srv-ram', record: {} }],
+      },
+    ],
+  };
+
+  // Mocked resource-machine-* & resource-quota-* graph (plus real projection format check below)
+  const resourceGraph = {
+    ...baseGraph,
+    nodes: [
+      ...baseGraph.nodes,
+      {
+        id: 'resource-machine-workstation',
+        type: 'resource',
+        label: '작업 맥북',
+        layer: 'physical',
+        timeSlice: 'present',
+        observedAt: '2026-12-10T09:59:00.000Z',
+        metrics: { cpuPct: 24, memUsedRatio: 0.62, diskFreeGb: 185 },
+        ephemeralResourceProjection: true,
+      },
+      {
+        id: 'resource-quota-codex',
+        type: 'resource',
+        label: 'Codex 주간 한도',
+        layer: 'virtual',
+        timeSlice: 'future',
+        resetsAt: '2026-12-10T12:30:00.000Z',
+        capacity: { usedRatio: 0.35, remainingRatio: 0.65, resetsAt: '2026-12-10T12:30:00.000Z' },
+        perishable: true,
+        ephemeralResourceProjection: true,
+      },
+      {
+        id: 'resource-quota-claude',
+        type: 'resource',
+        label: 'Claude 5시간 한도',
+        layer: 'virtual',
+        timeSlice: 'future',
+        resetsAt: '2026-12-10T10:45:00.000Z',
+        remainingPct: 28,
+        perishable: true,
+        ephemeralResourceProjection: true,
+      },
+    ],
+  };
+
+  const model = MapV2.buildResourceTimelineModel(baseGraph, { resourceGraph, nowMs });
+  assert.equal(model.hasLiveResources, true);
+  assert.equal(model.machineCount, 1);
+  assert.equal(model.quotaResetCount, 2);
+  assert.equal(model.bands.length, 3);
+
+  const [bandPresent, bandUpcoming, bandRecent] = model.bands;
+  assert.equal(bandPresent.id, 'present_physical');
+  assert.equal(bandPresent.title, '현재 실물 상태');
+  assert.equal(bandUpcoming.id, 'upcoming_resets_goals');
+  assert.equal(bandUpcoming.title, '다가오는 초기화 · 목표');
+  assert.equal(bandRecent.id, 'recent_memories');
+  assert.equal(bandRecent.title, '최근 기록된 기억');
+
+  // Band 1: live machine with CPU/RAM/디스크 + active confirmed present fact
+  const machineItem = bandPresent.items.find((i) => i.kind === 'machine');
+  assert.ok(machineItem, 'machine node appears in Band 1');
+  assert.equal(machineItem.title, '작업 맥북');
+  assert.match(machineItem.summary, /CPU 24%/);
+  assert.match(machineItem.summary, /RAM 62%/);
+  assert.match(machineItem.summary, /디스크 여유 185GB/);
+  assert.ok(bandPresent.items.some((i) => i.kind === 'confirmed_fact' && i.title.includes('64GB')), 'confirmed present fact appears in Band 1');
+
+  // Band 2: expiring quota resets sorted soonest first + future goal/schedule
+  const quotaItems = bandUpcoming.items.filter((i) => i.kind === 'quota_reset');
+  assert.equal(quotaItems.length, 2);
+  assert.equal(quotaItems[0].id, 'resource-quota-claude', 'soonest reset (45m) comes first');
+  assert.match(quotaItems[0].summary, /45분 후 초기화/);
+  assert.match(quotaItems[0].summary, /남은 사용량 28%/);
+  assert.equal(quotaItems[1].id, 'resource-quota-codex');
+  assert.match(quotaItems[1].summary, /2시간 30분 후 초기화/);
+  assert.match(quotaItems[1].summary, /남은 사용량 65%/);
+  assert.ok(bandUpcoming.items.some((i) => i.kind === 'future_goal' && i.title.includes('SSD 증설')), 'future schedule fact appears in Band 2');
+  assert.ok(bandUpcoming.items.some((i) => i.kind === 'future_goal' && i.title.includes('무중단 배포')), 'future goal appears in Band 2');
+
+  // Band 3: recent past/present recorded memories (most recent first)
+  assert.ok(bandRecent.items.some((i) => i.title.includes('64GB')));
+  assert.ok(bandRecent.items.some((i) => i.title.includes('32GB')));
+
+  // P4/P15 prohibition: zero trace anywhere in timeline or brief
+  const serializedModel = JSON.stringify(model);
+  assert.equal(serializedModel.includes('비밀번호'), false, 'prohibited fact never appears in timeline model');
+  assert.doesNotMatch(serializedModel, /\u2014|1급 시민|백로그|\bAgent\b/);
+
+  // Visual Brief v2 schema validation (0 errors, 0 warnings)
+  const brief = MapV2.buildResourceTimelineVisualBrief(model, { nowMs });
+  const checked = BriefSchema.validateVisualBrief(brief);
+  assert.equal(checked.ok, true, `brief should be schema-valid: ${JSON.stringify(checked.errors)}`);
+  assert.deepEqual(checked.warnings, [], `brief should have 0 warnings: ${JSON.stringify(checked.warnings)}`);
+  assert.equal(JSON.stringify(brief).includes('비밀번호'), false);
+  assert.doesNotMatch(JSON.stringify(brief), /\u2014|1급 시민|백로그|\bAgent\b/);
+});
+
+// ---- O7-02: 5th Pill "실물 · 시간축" UI + onLoadResourceTimeline + [현황 브리프] / [브리프로 요약] ----
+
+test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과거/현재/미래, calls onLoadResourceTimeline, and wires [현황 브리프] & [브리프로 요약]', async (t) => {
+  const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) };
+  const baseGraph = {
+    schemaVersion: 3,
+    mapV2: true,
+    windowLog: true,
+    nodes: [
+      makeNode('company-server', '회사 서버'),
+      makeFact('f-past', 'company-server', '작년엔 32GB 서버를 썼다', { timeSlice: 'past' }),
+      makeFact('f-present', 'company-server', '현재 RAM 64GB 운영 중이다', { timeSlice: 'present', humanDecision: true }),
+      makeFact('f-future', 'company-server', '내달 GPU 노드 추가 예정', { timeSlice: 'future', time: '내달' }),
+    ],
+    edges: [
+      { id: 'e1', source: 'f-past', target: 'company-server', relation: 'about' },
+      { id: 'e2', source: 'f-present', target: 'company-server', relation: 'about' },
+      { id: 'e3', source: 'f-future', target: 'company-server', relation: 'about' },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [
+      { changeId: 'chg-pres', kind: 'person_record', at: '2026-12-10T09:00:00.000Z', subjectId: 'company-server', added: [{ collection: 'nodes', key: 'f-present', record: {} }] },
+    ],
+  };
+
+  let loaderCalls = 0;
+  const resourceBriefCalls = [];
+  const mountWith = async ({ withResourceBrief = true, withVisualBrief = false } = {}) => {
+    const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 860 });
+    const oldFetch = globalThis.fetch;
+    const oldDoc = globalThis.document;
+    const cleanups = [];
+    globalThis.document = fakeDoc;
+    globalThis.fetch = async (url) => {
+      if (String(url).endsWith('egdesk-ontology-binding.json')) {
+        return okJson({ version: 1, profileId: binding.profileId, token: binding.token });
+      }
+      return okJson(baseGraph, { 'X-EGDesk-Ontology-Profile': binding.profileId });
+    };
+    const zone = createOntologyZone({
+      ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+      allocCardSeq: () => 1,
+      bridgeUrl: (u) => u,
+      el,
+      focusCanvasCard() {},
+      focusOpenSourceCard: () => null,
+      onOpenVisualBrief: withVisualBrief ? (payload) => resourceBriefCalls.push({ kind: 'visual', payload }) : undefined,
+      onLoadResourceTimeline: async () => {
+        loaderCalls += 1;
+        return {
+          ...baseGraph,
+          nodes: [
+            ...baseGraph.nodes,
+            {
+              id: 'resource-machine-local',
+              type: 'resource',
+              label: '개발 맥북 프로',
+              layer: 'physical',
+              timeSlice: 'present',
+              metrics: { cpuPct: 19, memUsedRatio: 0.55, diskFreeGb: 240 },
+              ephemeralResourceProjection: true,
+            },
+            {
+              id: 'resource-quota-codex',
+              type: 'resource',
+              label: 'Codex 주간 사용량',
+              layer: 'virtual',
+              timeSlice: 'future',
+              resetsAt: new Date(Date.now() + 90 * 60 * 1000).toISOString(),
+              capacity: { usedRatio: 0.4, remainingRatio: 0.6 },
+              perishable: true,
+              ephemeralResourceProjection: true,
+            },
+          ],
+        };
+      },
+      onOpenResourceBrief: withResourceBrief ? (payload, model) => resourceBriefCalls.push({ kind: 'resource', payload, model }) : undefined,
+      ontologyRecordLinks: {
+        mapV2Module: () => MapV2,
+        mapV2On: () => true,
+        humanMapOn: () => true,
+        worldLoopOn: () => true,
+        designOn: () => true,
+      },
+      raiseCardZ: () => 1,
+      resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 860, height: 600 }),
+      revealPlacedCanvasCard() {},
+      singletonSourceRef: () => ({ kind: 'ontology-map' }),
+      spawnDeskWindowShell: () => ({
+        root: cardEl,
+        slots: { identity: identitySlot, content: cardBody },
+        onResize() {},
+        registerCleanup: (fn) => cleanups.push(fn),
+      }),
+      svgEl: el,
+      syncOntologyPresentationState() {},
+    });
+    zone.spawnOntologyMapCard();
+    await settled();
+    return {
+      cardBody,
+      cleanup: () => {
+        for (const fn of cleanups) try { fn(); } catch {}
+        globalThis.fetch = oldFetch;
+        globalThis.document = oldDoc;
+      },
+    };
+  };
+
+  // 1. With onOpenResourceBrief -> renders [현황 브리프]
+  const m1 = await mountWith({ withResourceBrief: true, withVisualBrief: true });
+  t.after(m1.cleanup);
+
+  // Exact 4 time-slice buttons + 5th 실물 · 시간축 button right alongside
+  const sliceBtns = m1.cardBody.querySelectorAll('[data-testid="ontology-human-slice-filter"]');
+  assert.equal(sliceBtns.length, 4, 'preserves exact 4 전체/과거/현재/미래 slice buttons');
+  const rtToggle = m1.cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]');
+  assert.ok(rtToggle, 'renders 5th pill 실물 · 시간축');
+  assert.equal(rtToggle.tagName, 'BUTTON');
+  assert.equal(rtToggle.textContent, '실물 · 시간축');
+  assert.equal(rtToggle.getAttribute('aria-pressed'), 'false');
+
+  // Activate 실물 · 시간축
+  clickEl(rtToggle);
+  await settled();
+  assert.equal(loaderCalls, 1, 'calls onLoadResourceTimeline once on activation');
+
+  const rtRoot = m1.cardBody.querySelector('[data-testid="ontology-resource-timeline"]');
+  assert.ok(rtRoot, 'renders unified 3-band stream container');
+  assert.equal(rtRoot.dataset.hasLiveResources, 'true');
+
+  const bands = m1.cardBody.querySelectorAll('[data-testid="ontology-resource-timeline-band"]');
+  assert.equal(bands.length, 3);
+  assert.deepEqual(
+    bands.map((b) => b.querySelector('[data-testid="ontology-resource-timeline-band-title"]').textContent),
+    ['현재 실물 상태', '다가오는 초기화 · 목표', '최근 기록된 기억'],
+  );
+  assert.match(bands[0].textContent, /개발 맥북 프로/);
+  assert.match(bands[0].textContent, /CPU 19% · RAM 55% · 디스크 여유 240GB/);
+  assert.match(bands[0].textContent, /현재 RAM 64GB 운영 중이다/);
+  assert.match(bands[1].textContent, /Codex 주간 사용량/);
+  assert.match(bands[1].textContent, /후 초기화/);
+  assert.match(bands[1].textContent, /내달 GPU 노드 추가 예정/);
+  assert.match(bands[2].textContent, /작년엔 32GB 서버를 썼다/);
+
+  // Zero <form>, <textarea>, or <select> inside .egd-ontology-human
+  const humanRoot = m1.cardBody.querySelector('[data-testid="ontology-human-map"]');
+  assert.equal(humanRoot.querySelectorAll('form, textarea, select').length, 0, 'zero forms/selects inside .egd-ontology-human');
+
+  // Click [현황 브리프] button
+  const briefBtn = m1.cardBody.querySelector('[data-testid="ontology-resource-timeline-brief"]');
+  assert.ok(briefBtn, 'renders [현황 브리프] when onOpenResourceBrief is provided');
+  assert.equal(briefBtn.textContent, '현황 브리프');
+  clickEl(briefBtn);
+  assert.equal(resourceBriefCalls.length, 1);
+  assert.equal(resourceBriefCalls[0].kind, 'resource');
+  assert.equal(BriefSchema.validateVisualBrief(resourceBriefCalls[0].payload).ok, true);
+
+  // Clicking a memory entry in the timeline jumps straight back to that subject/fact in Human Map
+  const factJumpItem = m1.cardBody
+    .querySelectorAll('[data-testid="ontology-resource-timeline-item"]')
+    .find((n) => n.dataset.kind === 'confirmed_fact');
+  assert.ok(factJumpItem);
+  clickEl(factJumpItem);
+  assert.equal(m1.cardBody.querySelector('[data-testid="ontology-resource-timeline"]'), null, 'exits timeline view on memory click');
+  assert.equal(m1.cardBody.querySelector('[data-testid="ontology-human-topic-title"]')?.textContent, '회사 서버');
+
+  // 2. Without onOpenResourceBrief, with onOpenVisualBrief -> renders [브리프로 요약]
+  const m2 = await mountWith({ withResourceBrief: false, withVisualBrief: true });
+  t.after(m2.cleanup);
+  clickEl(m2.cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  await settled();
+  const fallbackBriefBtn = m2.cardBody.querySelector('[data-testid="ontology-resource-timeline-brief"]');
+  assert.ok(fallbackBriefBtn, 'falls back to [브리프로 요약] when onOpenVisualBrief is wired');
+  assert.equal(fallbackBriefBtn.textContent, '브리프로 요약');
+  clickEl(fallbackBriefBtn);
+  assert.equal(resourceBriefCalls.length, 2);
+  assert.equal(resourceBriefCalls[1].kind, 'visual');
+
+  // 3. Without either brief callback -> omits brief button cleanly
+  const m3 = await mountWith({ withResourceBrief: false, withVisualBrief: false });
+  t.after(m3.cleanup);
+  clickEl(m3.cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  await settled();
+  assert.equal(m3.cardBody.querySelector('[data-testid="ontology-resource-timeline-brief"]'), null, 'omits brief button when no callback is provided');
+});
+
+// ---- O7-03: Real GET /ontology/graph?includeResources=1 wiring + Offline Fallback ----
+
+test('O7-03: default 실물 · 시간축 loader fetches GET /ontology/graph?includeResources=1 and gracefully falls back when offline', async (t) => {
+  const store = openFixtureStore(t, {
+    schemaVersion: 3,
+    nodes: [makeNode('company-server', '회사 서버')],
+    edges: [],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  });
+  store.recordPersonFact({ subjectId: 'company-server', factText: 'SSH 포트는 2222번이다' });
+
+  const binding = { profileId: 'c'.repeat(64), token: 'd'.repeat(64) };
+  const requestedUrls = [];
+  let offlineMode = false;
+
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 820 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (urlStr, init = {}) => {
+    requestedUrls.push(String(urlStr));
+    if (String(urlStr).endsWith('egdesk-ontology-binding.json')) {
+      return okJson({ version: 1, profileId: binding.profileId, token: binding.token });
+    }
+    if (offlineMode && String(urlStr).includes('includeResources=1')) {
+      throw new Error('ECONNREFUSED');
+    }
+    const parsed = new URL(String(urlStr));
+    const req = Readable.from([]);
+    req.method = (init.method || 'GET').toUpperCase();
+    req.url = parsed.pathname + parsed.search;
+    req.headers = {
+      host: parsed.host,
+      ...Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v])),
+    };
+    req.socket = { remoteAddress: '127.0.0.1' };
+    let out = null;
+    await handleOntologyHttp(req, parsed, {
+      binding,
+      store,
+      runtime: {},
+      port: 39218,
+      windowLog: () => true,
+      mapV2: () => true,
+      readResourceNodes: async () => buildOntologyResourceNodes({
+        telemetry: { cpuPct: 31, memUsedRatio: 0.71, diskFreeGb: 95, batteryPct: 82 },
+        quotas: [
+          {
+            engineId: 'codex',
+            label: 'Codex 주간 한도',
+            usedRatio: 0.25,
+            perishable: true,
+            resetsAtMs: Date.now() + 3 * 60 * 60 * 1000,
+          },
+        ],
+      }),
+      send: (status, data, headers) => { out = { status, data, headers: headers || {} }; },
+    });
+    return {
+      ok: out.status >= 200 && out.status < 300,
+      status: out.status,
+      headers: {
+        get: (name) => {
+          const hit = Object.entries(out.headers).find(([k]) => k.toLowerCase() === String(name).toLowerCase());
+          return hit ? hit[1] : null;
+        },
+      },
+      json: async () => out.data,
+    };
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    bridgeUrl: (u) => u,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 820, height: 600 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled();
+  // Default load must NOT request includeResources=1
+  assert.equal(requestedUrls.some((u) => u.includes('includeResources=1')), false);
+
+  // Click 실물 · 시간축 -> calls GET /ontology/graph?includeResources=1
+  clickEl(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  await settled();
+  assert.equal(requestedUrls.some((u) => u.endsWith('/ontology/graph?includeResources=1')), true, 'requests ?includeResources=1');
+
+  const liveBands = cardBody.querySelectorAll('[data-testid="ontology-resource-timeline-band"]');
+  assert.equal(liveBands.length, 3);
+  assert.match(liveBands[0].textContent, /로컬 컴퓨터/);
+  assert.match(liveBands[0].textContent, /CPU 31% · RAM 71% · 디스크 여유 95GB/);
+  assert.match(liveBands[0].textContent, /SSH 포트는 2222번이다/);
+  assert.match(liveBands[1].textContent, /Codex 주간 한도/);
+  assert.match(liveBands[1].textContent, /후 초기화/);
+
+  // Now verify offline fallback on a fresh mount without ephemeral nodes -> calm offline note + stored facts intact
+  offlineMode = true;
+  const { fakeDoc: doc2, cardEl: card2, cardBody: body2, identitySlot: id2, el: el2 } = makeFakeDomHarness({ width: 820 });
+  globalThis.document = doc2;
+  const zone2 = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 2,
+    bridgeUrl: (u) => u,
+    el: el2,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+    },
+    raiseCardZ: () => 2,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 820, height: 600 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-offline' }),
+    spawnDeskWindowShell: () => ({
+      root: card2,
+      slots: { identity: id2, content: body2 },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el2,
+    syncOntologyPresentationState() {},
+  });
+  zone2.spawnOntologyMapCard();
+  await settled();
+  clickEl(body2.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  await settled();
+
+  const offlineNote = body2.querySelector('[data-testid="ontology-resource-timeline-offline"]');
+  assert.ok(offlineNote, 'shows calm offline fallback note when bridge resource fetch fails');
+  assert.equal(offlineNote.textContent, MapV2.ONTOLOGY_AGENCY_TEXT.resourceTimelineOfflineNote);
+  assert.match(body2.querySelector('[data-testid="ontology-resource-timeline"]').textContent, /SSH 포트는 2222번이다/);
+
+  // And when ephemeral resource nodes already live in the initial graph while onLoadResourceTimeline rejects,
+  // they remain cleanly rendered without showing an empty offline note!
+  const embeddedGraph = projectResourceNodesIntoOntologyGraph(
+    { ...store.readGraph(), mapV2: true, windowLog: true },
+    buildOntologyResourceNodes({
+      telemetry: { cpuPct: 14, memUsedRatio: 0.42, diskFreeGb: 310 },
+      quotas: [{ engineId: 'claude', label: 'Claude 사용량', usedRatio: 0.3, perishable: true, resetsAtMs: Date.now() + 2 * 60 * 60 * 1000 }],
+    }),
+  );
+  const { fakeDoc: doc3, cardEl: card3, cardBody: body3, identitySlot: id3, el: el3 } = makeFakeDomHarness({ width: 820 });
+  globalThis.document = doc3;
+  globalThis.fetch = async (urlStr) => (String(urlStr).endsWith('egdesk-ontology-binding.json')
+    ? okJson({ version: 1, profileId: binding.profileId, token: binding.token })
+    : okJson(embeddedGraph, { 'X-EGDesk-Ontology-Profile': binding.profileId }));
+  const zone3 = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 3,
+    bridgeUrl: (u) => u,
+    el: el3,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    onLoadResourceTimeline: async () => { throw new Error('offline'); },
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+    },
+    raiseCardZ: () => 3,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 820, height: 600 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-embedded' }),
+    spawnDeskWindowShell: () => ({
+      root: card3,
+      slots: { identity: id3, content: body3 },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el3,
+    syncOntologyPresentationState() {},
+  });
+  zone3.spawnOntologyMapCard();
+  await settled();
+  clickEl(body3.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  await settled();
+  assert.equal(body3.querySelector('[data-testid="ontology-resource-timeline-offline"]'), null);
+  assert.match(body3.querySelector('[data-testid="ontology-resource-timeline"]').textContent, /CPU 14% · RAM 42% · 디스크 여유 310GB/);
+  assert.match(body3.querySelector('[data-testid="ontology-resource-timeline"]').textContent, /Claude 사용량/);
+});
+
+// ---- O7-04: Proactive Cleanup Candidate Jump Pill (정리 후보 N건) -> Lands Directly on [합치기] ----
+
+test('O7-04: 정리 후보 N건 pill appears next to stats row, jumps directly to first merge candidate banner, and updates live across merge & undo', async (t) => {
+  const store = openFixtureStore(t, {
+    schemaVersion: 3,
+    nodes: [
+      makeNode('pay-sys', '결제 시스템'),
+      makeNode('company-server', '회사 서버'),
+      makeNode('company-server-dup', '회사서버'),
+      makeNode('orion-qa', '오리온-QA'),
+      makeNode('orion-qa-dup', '오리온 QA'),
+    ],
+    edges: [],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  });
+  // Record facts so pay-sys is the most recently updated topic (focused first!) while company-server & orion-qa have duplicates
+  store.recordPersonFact({ subjectId: 'company-server', factText: 'GPU는 RTX 4090이다' });
+  store.recordPersonFact({ subjectId: 'company-server-dup', factText: 'SSH 포트는 2222번이다' });
+  store.recordPersonFact({ subjectId: 'orion-qa', factText: '배포는 목요일이다' });
+  store.recordPersonFact({ subjectId: 'orion-qa-dup', factText: '테스트 계정은 QA-01이다' });
+  store.recordPersonFact({ subjectId: 'pay-sys', factText: '결제 점검은 일요일 새벽 2시다' });
+
+  // Pure model contract check (overviewSummary keeps exact 4 keys!)
+  const wlm = MapV2.buildOntologyWorldLoopModel({ ...store.readGraph(), mapV2: true, windowLog: true }, {});
+  assert.deepEqual(Object.keys(wlm.overviewSummary).sort(), ['conflictCount', 'factCount', 'label', 'subjectCount']);
+  assert.equal(wlm.duplicateCandidateCount, 2);
+  assert.ok(wlm.firstDuplicateSubjectId);
+
+  const binding = { profileId: 'e'.repeat(64), token: 'f'.repeat(64) };
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 860 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (urlStr, init = {}) => {
+    if (String(urlStr).endsWith('egdesk-ontology-binding.json')) {
+      return okJson({ version: 1, profileId: binding.profileId, token: binding.token });
+    }
+    const parsed = new URL(String(urlStr));
+    const bodyBuf = typeof init.body === 'string' && init.body ? [Buffer.from(init.body, 'utf8')] : [];
+    const req = Readable.from(bodyBuf);
+    req.method = (init.method || 'GET').toUpperCase();
+    req.url = parsed.pathname + parsed.search;
+    req.headers = {
+      host: parsed.host,
+      ...Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), v])),
+    };
+    req.socket = { remoteAddress: '127.0.0.1' };
+    let out = null;
+    await handleOntologyHttp(req, parsed, {
+      binding,
+      store,
+      runtime: {},
+      port: 39218,
+      windowLog: () => true,
+      mapV2: () => true,
+      send: (status, data, headers) => { out = { status, data, headers: headers || {} }; },
+    });
+    return {
+      ok: out.status >= 200 && out.status < 300,
+      status: out.status,
+      headers: {
+        get: (name) => {
+          const hit = Object.entries(out.headers).find(([k]) => k.toLowerCase() === String(name).toLowerCase());
+          return hit ? hit[1] : null;
+        },
+      },
+      json: async () => out.data,
+    };
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    bridgeUrl: (u) => u,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 860, height: 600 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled();
+
+  // Initially focused on '결제 시스템' (no merge banner yet), stats row shows '5개 주제 · 5개 사실' + '정리 후보 2건'
+  assert.equal(cardBody.querySelector('[data-testid="ontology-human-topic-title"]')?.textContent, '결제 시스템');
+  assert.equal(cardBody.querySelector('[data-testid="ontology-merge-suggestion"]'), null);
+  const summaryEl = cardBody.querySelector('[data-testid="ontology-human-summary"]');
+  const dupJumpBtn = cardBody.querySelector('[data-testid="ontology-human-duplicate-jump"]');
+  assert.ok(summaryEl && dupJumpBtn, 'summary and 정리 후보 N건 pill both render in stats bar');
+  assert.equal(dupJumpBtn.textContent, '정리 후보 2건');
+  assert.equal(dupJumpBtn.dataset.count, '2');
+
+  // Verify clicking 정리 후보 2건 even while inside 실물 · 시간축 jumps directly to the first duplicate subject's [합치기] banner!
+  clickEl(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  await settled();
+  assert.ok(cardBody.querySelector('[data-testid="ontology-resource-timeline"]'));
+
+  clickEl(cardBody.querySelector('[data-testid="ontology-human-duplicate-jump"]'));
+  assert.equal(cardBody.querySelector('[data-testid="ontology-resource-timeline"]'), null);
+  const mergeBanner1 = cardBody.querySelector('[data-testid="ontology-merge-suggestion"]');
+  assert.ok(mergeBanner1, 'landing subject immediately shows [합치기] suggestion banner');
+
+  // Click [합치기] for first duplicate pair -> count drops from 2 -> 1
+  clickEl(cardBody.querySelector('[data-testid="ontology-merge-subject-btn"]'));
+  await settled();
+  const dupJumpAfter1 = cardBody.querySelector('[data-testid="ontology-human-duplicate-jump"]');
+  assert.ok(dupJumpAfter1, 'pill remains for remaining 1 duplicate pair');
+  assert.equal(dupJumpAfter1.textContent, '정리 후보 1건');
+
+  // Jump to second duplicate pair and merge -> count drops to 0 and pill hides cleanly
+  clickEl(dupJumpAfter1);
+  assert.ok(cardBody.querySelector('[data-testid="ontology-merge-suggestion"]'));
+  clickEl(cardBody.querySelector('[data-testid="ontology-merge-subject-btn"]'));
+  await settled();
+  assert.equal(cardBody.querySelector('[data-testid="ontology-human-duplicate-jump"]'), null, 'pill hides when 0 cleanup candidates remain');
+
+  // Undo last merge -> 정리 후보 1건 reappears cleanly!
+  const undoBtn = cardBody.querySelector('[data-testid="ontology-human-banner-undo"]');
+  assert.ok(undoBtn);
+  clickEl(undoBtn);
+  await settled();
+  const dupJumpAfterUndo = cardBody.querySelector('[data-testid="ontology-human-duplicate-jump"]');
+  assert.ok(dupJumpAfterUndo);
+  assert.equal(dupJumpAfterUndo.textContent, '정리 후보 1건');
+});
+
+// ---- O7-05: Pinned Contracts & Plain-Korean Hygiene Guard ----
+
+test('O7-05: pinned 18-key ONTOLOGY_WORLD_LOOP_COPY contract and zero dev-jargon / zero em-dash across O7 copy', () => {
+  assert.equal(Object.keys(MapV2.ONTOLOGY_WORLD_LOOP_COPY).length, 18);
+  const o7Keys = [
+    'duplicateJumpPill',
+    'duplicateJumpHint',
+    'resourceTimelinePill',
+    'resourceTimelinePillHint',
+    'resourceTimelineTitle',
+    'resourceTimelineSubtitle',
+    'resourceTimelineLoading',
+    'resourceTimelineOfflineNote',
+    'resourceTimelineEmptyBand',
+    'resourceTimelineBriefBtn',
+    'resourceTimelineBriefHint',
+    'resourceTimelineBandPresent',
+    'resourceTimelineBandUpcoming',
+    'resourceTimelineBandRecent',
+    'resourceTimelineMachineDefaultLabel',
+    'resourceTimelineQuotaDefaultLabel',
+    'resourceTimelineRemainingPct',
+    'resourceTimelinePerishableBadge',
+    'resourceTimelineResetImminent',
+    'resourceTimelineLiveBadge',
+    'resourceTimelineGoalBadge',
+    'resourceTimelineBriefTitle',
+    'resourceTimelineBriefEyebrow',
+    'resourceTimelineBriefTag',
+  ];
+  for (const key of o7Keys) {
+    const val = MapV2.ONTOLOGY_AGENCY_TEXT[key];
+    const sample = typeof val === 'function' ? val(2) : val;
+    assert.equal(typeof sample, 'string', `${key} must resolve to string`);
+    assert.ok(sample.length > 0, `${key} must be non-empty`);
+    assert.doesNotMatch(sample, /\u2014|1급 시민|백로그|\bAgent\b/, `${key} must be jargon-free and em-dash-free`);
+  }
+});

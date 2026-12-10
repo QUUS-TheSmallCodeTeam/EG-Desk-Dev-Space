@@ -1876,6 +1876,7 @@ export function buildOntologyHumanModel(graph, {
   sliceFilter = 'all',
   _precomputedWorld = null,
   _alreadyFiltered = false,
+  _skipNearDuplicates = false,
 } = {}) {
   const T = ONTOLOGY_HUMAN_MAP_TEXT;
   const factSplitOn = factSplit === undefined ? graph?.factSplit === true : factSplit === true;
@@ -1977,6 +1978,9 @@ export function buildOntologyHumanModel(graph, {
     conflictCount: totalConflictCount,
     label: ONTOLOGY_AGENCY_TEXT.overviewSummary(topics.length, overviewFactCount),
   };
+  const nearDupSummary = _skipNearDuplicates === true
+    ? { duplicateCandidateCount: 0, duplicateCandidateSubjectIds: [], firstDuplicateSubjectId: null, topicById: new Map() }
+    : computeNearDuplicateTopics(graph, topics, null);
 
   const itemsByKey = new Map();
   const register = (itemKey, meta) => {
@@ -2194,10 +2198,13 @@ export function buildOntologyHumanModel(graph, {
       ? slices.filter((sl) => sl.slice === activeSliceFilter)
       : slices;
 
+    const focusedDupMeta = nearDupSummary.topicById.get(subj.id) || null;
     focusedTopic = {
       id: subj.id,
       itemKey: subj.itemKey,
       label: subjLabel,
+      ...(focusedDupMeta?.mergeNodeId ? { mergeNodeId: focusedDupMeta.mergeNodeId } : {}),
+      ...(Array.isArray(focusedDupMeta?.nearDuplicatePeers) ? { nearDuplicatePeers: focusedDupMeta.nearDuplicatePeers } : {}),
       slices: visibleSlices,
       availableSlices,
       extras: activeFilter === 'conflicts' ? [] : extras,
@@ -2311,6 +2318,9 @@ export function buildOntologyHumanModel(graph, {
     hideSuperseded: hideSuperseded === true,
     totalConflictCount,
     overviewSummary,
+    duplicateCandidateCount: nearDupSummary.duplicateCandidateCount,
+    firstDuplicateSubjectId: nearDupSummary.firstDuplicateSubjectId,
+    duplicateCandidateSubjectIds: nearDupSummary.duplicateCandidateSubjectIds,
     supersededCount,
     hiddenSupersededCount,
     matchedItemCount,
@@ -3272,6 +3282,7 @@ export function buildOntologyWorldLoopModel(graph, {
     sliceFilter: 'all',
     _precomputedWorld: query ? null : world,
     _alreadyFiltered: true,
+    _skipNearDuplicates: true,
   });
 
   const highlightedSet = new Set(usedHit.highlightedKeys);
@@ -3656,128 +3667,12 @@ export function buildOntologyWorldLoopModel(graph, {
       return a.idx - b.idx;
     })
     .map((item) => item.t);
-  const isMergeableTopicNode = (node) => Boolean(
-    node
-    && node.type !== 'fact'
-    && node.type !== 'agent_note'
-    && node.type !== 'place'
-    && node.snapshotId == null
-    && node.timeSlice == null
-    && node.scope == null
-    && !isProhibitedMemoryNode(node),
-  );
-  const rawOccsByRef = new Map();
-  for (const occ of Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences : []) {
-    if (occ?.refId) rawOccsByRef.set(occ.refId, occ);
-  }
-  const snapshotRootNodeBySubjectId = new Map();
-  for (const snap of Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots : []) {
-    const sid = str(snap?.subjectId);
-    if (!sid || snapshotRootNodeBySubjectId.has(sid)) continue;
-    const snapOccs = Array.isArray(snap.occurrences) ? snap.occurrences : [];
-    const rootOcc = (snap.rootRef ? (rawOccsByRef.get(snap.rootRef) || snapOccs.find((o) => o?.refId === snap.rootRef)) : null)
-      || snapOccs.find((o) => o && !o.parentRef)
-      || null;
-    const rootConceptId = str(rootOcc?.conceptId);
-    const candidate = (rootConceptId ? rawNodesById.get(rootConceptId) : null) || rawNodesById.get(sid) || null;
-    if (isMergeableTopicNode(candidate)) snapshotRootNodeBySubjectId.set(sid, candidate);
-  }
-  const rawNodeBySubjectId = new Map();
-  const mergeableNodesByNormLabel = new Map();
-  for (const node of rawNodesById.values()) {
-    if (!isMergeableTopicNode(node)) continue;
-    const sid = str(node.subjectId);
-    if (sid && !rawNodeBySubjectId.has(sid)) rawNodeBySubjectId.set(sid, node);
-    const nl = normSubjectCompact(node.label);
-    if (nl.length >= 2) {
-      let list = mergeableNodesByNormLabel.get(nl);
-      if (!list) { list = []; mergeableNodesByNormLabel.set(nl, list); }
-      list.push(node);
-    }
-  }
-  const topicById = new Map();
-  const resolvedNodeByTopicId = new Map();
-  const claimedNodeIds = new Set();
-  for (const topic of reorderedTopics) {
-    topicById.set(topic.id, topic);
-    const directNode = rawNodesById.get(topic.id);
-    if (directNode && directNode.snapshotId == null) {
-      if (isMergeableTopicNode(directNode)) {
-        resolvedNodeByTopicId.set(topic.id, directNode);
-        claimedNodeIds.add(directNode.id);
-      }
-      continue;
-    }
-    const hintNode = (topic.subjectNodeId ? rawNodesById.get(topic.subjectNodeId) : null)
-      || (topic.nodeId ? rawNodesById.get(topic.nodeId) : null)
-      || snapshotRootNodeBySubjectId.get(topic.id)
-      || rawNodeBySubjectId.get(topic.id)
-      || null;
-    if (isMergeableTopicNode(hintNode)) {
-      resolvedNodeByTopicId.set(topic.id, hintNode);
-      claimedNodeIds.add(hintNode.id);
-    }
-  }
-  for (const topic of reorderedTopics) {
-    if (resolvedNodeByTopicId.has(topic.id)) continue;
-    const directNode = rawNodesById.get(topic.id);
-    if (directNode && directNode.snapshotId == null) continue;
-    const nl = normSubjectCompact(topic.label);
-    if (nl.length < 2) continue;
-    const candidates = mergeableNodesByNormLabel.get(nl) || [];
-    const fallbackNode = candidates.find((n) => !claimedNodeIds.has(n.id)) || null;
-    if (isMergeableTopicNode(fallbackNode)) {
-      resolvedNodeByTopicId.set(topic.id, fallbackNode);
-      claimedNodeIds.add(fallbackNode.id);
-    }
-  }
-  const nearDupBuckets = new Map();
-  for (const topic of reorderedTopics) {
-    const rawNode = resolvedNodeByTopicId.get(topic.id);
-    if (!isMergeableTopicNode(rawNode)) continue;
-    topic.mergeNodeId = rawNode.id;
-    const keys = new Set(
-      [rawNode.label, topic.label, ...(Array.isArray(rawNode.aliases) ? rawNode.aliases : [])]
-        .map(normSubjectCompact)
-        .filter((k) => k.length >= 2),
-    );
-    for (const key of keys) {
-      let bucket = nearDupBuckets.get(key);
-      if (!bucket) { bucket = new Set(); nearDupBuckets.set(key, bucket); }
-      bucket.add(topic.id);
-    }
-  }
-  const nearDupPeersByTopicId = new Map();
-  for (const [key, ids] of nearDupBuckets) {
-    if (ids.size < 2) continue;
-    for (const id of ids) {
-      const selfNode = resolvedNodeByTopicId.get(id);
-      if (!selfNode) continue;
-      let peerMap = nearDupPeersByTopicId.get(id);
-      if (!peerMap) { peerMap = new Map(); nearDupPeersByTopicId.set(id, peerMap); }
-      for (const otherId of ids) {
-        if (otherId === id) continue;
-        const peerTopic = topicById.get(otherId);
-        const peerNode = resolvedNodeByTopicId.get(otherId);
-        if (!peerTopic || !peerNode || peerNode.id === selfNode.id) continue;
-        const peerMergeId = peerNode.id;
-        if (peerMap.has(peerMergeId)) continue;
-        peerMap.set(peerMergeId, {
-          id: peerMergeId,
-          topicId: peerTopic.id,
-          label: peerTopic.label,
-          key,
-          activeFactCount: peerTopic.activeFactCount || 0,
-        });
-      }
-    }
-  }
-  for (const topic of reorderedTopics) {
-    const peerMap = nearDupPeersByTopicId.get(topic.id);
-    topic.nearDuplicatePeers = peerMap
-      ? [...peerMap.values()].sort((a, b) => (b.activeFactCount - a.activeFactCount) || (a.id < b.id ? -1 : 1))
-      : [];
-  }
+  const {
+    topicById,
+    duplicateCandidateCount,
+    duplicateCandidateSubjectIds,
+    firstDuplicateSubjectId,
+  } = computeNearDuplicateTopics(safeGraph, reorderedTopics, rawNodesById);
   let outTopics = reorderedTopics;
   let outFocusedTopic = base.focusedTopic;
   let outSupersededCount = 0;
@@ -3831,6 +3726,9 @@ export function buildOntologyWorldLoopModel(graph, {
     hideSuperseded: hideSuperseded === true,
     totalConflictCount,
     overviewSummary: outOverviewSummary,
+    duplicateCandidateCount,
+    firstDuplicateSubjectId,
+    duplicateCandidateSubjectIds,
     supersededCount: outSupersededCount,
     hiddenSupersededCount: outHiddenSupersededCount,
     worldLoop: true,
@@ -3842,6 +3740,157 @@ export function buildOntologyWorldLoopModel(graph, {
   };
 }
 // EGDESK_ONTOLOGY_WORLD_LOOP-END
+
+function computeNearDuplicateTopics(safeGraph, topics, existingRawNodesById = null) {
+  const list = Array.isArray(topics) ? topics : [];
+  const rawNodesById = existingRawNodesById || new Map(
+    (Array.isArray(safeGraph?.nodes) ? safeGraph.nodes : [])
+      .filter((n) => n && typeof n === 'object' && n.id)
+      .map((n) => [n.id, n]),
+  );
+  const isMergeableTopicNode = (node) => Boolean(
+    node
+    && node.type !== 'fact'
+    && node.type !== 'agent_note'
+    && node.type !== 'place'
+    && node.type !== 'resource'
+    && node.ephemeralResourceProjection !== true
+    && node.snapshotId == null
+    && node.timeSlice == null
+    && node.scope == null
+    && !isProhibitedMemoryNode(node),
+  );
+  const rawOccsByRef = new Map();
+  for (const occ of Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences : []) {
+    if (occ?.refId) rawOccsByRef.set(occ.refId, occ);
+  }
+  const snapshotRootNodeBySubjectId = new Map();
+  for (const snap of Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots : []) {
+    const sid = str(snap?.subjectId);
+    if (!sid || snapshotRootNodeBySubjectId.has(sid)) continue;
+    const snapOccs = Array.isArray(snap.occurrences) ? snap.occurrences : [];
+    const rootOcc = (snap.rootRef ? (rawOccsByRef.get(snap.rootRef) || snapOccs.find((o) => o?.refId === snap.rootRef)) : null)
+      || snapOccs.find((o) => o && !o.parentRef)
+      || null;
+    const rootConceptId = str(rootOcc?.conceptId);
+    const candidate = (rootConceptId ? rawNodesById.get(rootConceptId) : null) || rawNodesById.get(sid) || null;
+    if (isMergeableTopicNode(candidate)) snapshotRootNodeBySubjectId.set(sid, candidate);
+  }
+  const rawNodeBySubjectId = new Map();
+  const mergeableNodesByNormLabel = new Map();
+  for (const node of rawNodesById.values()) {
+    if (!isMergeableTopicNode(node)) continue;
+    const sid = str(node.subjectId);
+    if (sid && !rawNodeBySubjectId.has(sid)) rawNodeBySubjectId.set(sid, node);
+    const nl = normSubjectCompact(node.label);
+    if (nl.length >= 2) {
+      let bucket = mergeableNodesByNormLabel.get(nl);
+      if (!bucket) { bucket = []; mergeableNodesByNormLabel.set(nl, bucket); }
+      bucket.push(node);
+    }
+  }
+  const topicById = new Map();
+  const resolvedNodeByTopicId = new Map();
+  const claimedNodeIds = new Set();
+  for (const topic of list) {
+    topicById.set(topic.id, topic);
+    const directNode = rawNodesById.get(topic.id);
+    if (directNode && directNode.snapshotId == null) {
+      if (isMergeableTopicNode(directNode)) {
+        resolvedNodeByTopicId.set(topic.id, directNode);
+        claimedNodeIds.add(directNode.id);
+      }
+      continue;
+    }
+    const hintNode = (topic.subjectNodeId ? rawNodesById.get(topic.subjectNodeId) : null)
+      || (topic.nodeId ? rawNodesById.get(topic.nodeId) : null)
+      || snapshotRootNodeBySubjectId.get(topic.id)
+      || rawNodeBySubjectId.get(topic.id)
+      || null;
+    if (isMergeableTopicNode(hintNode)) {
+      resolvedNodeByTopicId.set(topic.id, hintNode);
+      claimedNodeIds.add(hintNode.id);
+    }
+  }
+  for (const topic of list) {
+    if (resolvedNodeByTopicId.has(topic.id)) continue;
+    const directNode = rawNodesById.get(topic.id);
+    if (directNode && directNode.snapshotId == null) continue;
+    const nl = normSubjectCompact(topic.label);
+    if (nl.length < 2) continue;
+    const candidates = mergeableNodesByNormLabel.get(nl) || [];
+    const fallbackNode = candidates.find((n) => !claimedNodeIds.has(n.id)) || null;
+    if (isMergeableTopicNode(fallbackNode)) {
+      resolvedNodeByTopicId.set(topic.id, fallbackNode);
+      claimedNodeIds.add(fallbackNode.id);
+    }
+  }
+  const nearDupBuckets = new Map();
+  for (const topic of list) {
+    const rawNode = resolvedNodeByTopicId.get(topic.id);
+    if (!isMergeableTopicNode(rawNode)) continue;
+    topic.mergeNodeId = rawNode.id;
+    const keys = new Set(
+      [rawNode.label, topic.label, ...(Array.isArray(rawNode.aliases) ? rawNode.aliases : [])]
+        .map(normSubjectCompact)
+        .filter((k) => k.length >= 2),
+    );
+    for (const key of keys) {
+      let bucket = nearDupBuckets.get(key);
+      if (!bucket) { bucket = new Set(); nearDupBuckets.set(key, bucket); }
+      bucket.add(topic.id);
+    }
+  }
+  const nearDupPeersByTopicId = new Map();
+  for (const [key, ids] of nearDupBuckets) {
+    if (ids.size < 2) continue;
+    for (const id of ids) {
+      const selfNode = resolvedNodeByTopicId.get(id);
+      if (!selfNode) continue;
+      let peerMap = nearDupPeersByTopicId.get(id);
+      if (!peerMap) { peerMap = new Map(); nearDupPeersByTopicId.set(id, peerMap); }
+      for (const otherId of ids) {
+        if (otherId === id) continue;
+        const peerTopic = topicById.get(otherId);
+        const peerNode = resolvedNodeByTopicId.get(otherId);
+        if (!peerTopic || !peerNode || peerNode.id === selfNode.id) continue;
+        const peerMergeId = peerNode.id;
+        if (peerMap.has(peerMergeId)) continue;
+        peerMap.set(peerMergeId, {
+          id: peerMergeId,
+          topicId: peerTopic.id,
+          label: peerTopic.label,
+          key,
+          activeFactCount: peerTopic.activeFactCount || 0,
+        });
+      }
+    }
+  }
+  const seenPairs = new Set();
+  const duplicateCandidateSubjectIds = [];
+  for (const topic of list) {
+    const peerMap = nearDupPeersByTopicId.get(topic.id);
+    const peers = peerMap
+      ? [...peerMap.values()].sort((a, b) => (b.activeFactCount - a.activeFactCount) || (a.id < b.id ? -1 : 1))
+      : [];
+    topic.nearDuplicatePeers = peers;
+    if (peers.length > 0) {
+      duplicateCandidateSubjectIds.push(topic.id);
+      const selfMergeId = topic.mergeNodeId || topic.id;
+      for (const peer of peers) {
+        const a = selfMergeId < peer.id ? selfMergeId : peer.id;
+        const b = selfMergeId < peer.id ? peer.id : selfMergeId;
+        seenPairs.add(`${a}\0${b}`);
+      }
+    }
+  }
+  return {
+    topicById,
+    duplicateCandidateCount: seenPairs.size,
+    duplicateCandidateSubjectIds,
+    firstDuplicateSubjectId: duplicateCandidateSubjectIds[0] || null,
+  };
+}
 
 export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   resolveKeepThis: '이 값으로 확정',
@@ -3934,6 +3983,39 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   merging: '합치는 중…',
   mergeDone: (sourceLabel, targetLabel) => `"${sourceLabel}" 주제를 "${targetLabel}"에 합쳤습니다.`,
   mergeFailed: '주제를 합치지 못했습니다. 다시 시도해 주세요.',
+  duplicateJumpPill: (n) => `정리 후보 ${n}건`,
+  duplicateJumpHint: (n) => `비슷한 주제 ${n}건 정리 대상으로 바로 이동`,
+  resourceTimelinePill: '실물 · 시간축',
+  resourceTimelinePillHint: '실시간 기기·사용량 상태와 다가오는 초기화·기억 시간축 함께 보기',
+  resourceTimelineTitle: '실물 · 시간축',
+  resourceTimelineSubtitle: '실시간 기기 상태, 다가오는 사용량 초기화, 최근 기억을 한눈에 봅니다.',
+  resourceTimelineLoading: '실물 상태를 불러오는 중…',
+  resourceTimelineOfflineNote: '실시간 기기 연결이 없어 저장된 기억 기준으로 표시합니다.',
+  resourceTimelineEmptyBand: '표시할 항목이 없습니다.',
+  resourceTimelineBriefBtn: '현황 브리프',
+  resourceTimelineBriefHint: '실물 상태와 시간축 현황을 시각 브리프로 정리해 보기',
+  resourceTimelineBandPresent: '현재 실물 상태',
+  resourceTimelineBandUpcoming: '다가오는 초기화 · 목표',
+  resourceTimelineBandRecent: '최근 기록된 기억',
+  resourceTimelineMachineDefaultLabel: '로컬 기기',
+  resourceTimelineQuotaDefaultLabel: 'AI 사용량',
+  resourceTimelineMetricsCpu: (n) => `CPU ${n}%`,
+  resourceTimelineMetricsRam: (n) => `RAM ${n}%`,
+  resourceTimelineMetricsDisk: (gb) => `디스크 여유 ${gb}GB`,
+  resourceTimelineMetricsBattery: (n) => `배터리 ${n}%`,
+  resourceTimelineRemainingPct: (n) => `남은 사용량 ${n}%`,
+  resourceTimelinePerishableBadge: '초기화 예정',
+  resourceTimelineResetImminent: '곧 초기화',
+  resourceTimelineResetMinutes: (m) => `${m}분 후 초기화`,
+  resourceTimelineResetHours: (h) => `${h}시간 후 초기화`,
+  resourceTimelineResetHoursMinutes: (h, m) => `${h}시간 ${m}분 후 초기화`,
+  resourceTimelineResetDays: (d) => `${d}일 후 초기화`,
+  resourceTimelineResetDaysHours: (d, h) => `${d}일 ${h}시간 후 초기화`,
+  resourceTimelineLiveBadge: '실시간',
+  resourceTimelineGoalBadge: '목표 · 일정',
+  resourceTimelineBriefTitle: '실물 · 시간축 현황',
+  resourceTimelineBriefEyebrow: '실물 · 시간축 요약',
+  resourceTimelineBriefTag: '실물 · 시간축',
   statusCues: Object.freeze({
     cancelled: '취소됨',
     deferred: '보류',
@@ -4643,7 +4725,6 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     steps,
   };
 }
-
 /**
  * formatSubjectMemoryMarkdown(modelOrGraph, subjectId, options) -> clean Markdown string.
  * Formats a subject's active/confirmed/conflicting/past/future memories for pasting into
@@ -5432,6 +5513,593 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     accent: totalConflicts > 0 ? 'warning' : 'primary',
     displayMode: 'side-dock',
     tags,
+    blocks,
+    steps,
+  };
+}
+
+// ---- Phase O7: Unified "실물 · 시간축" Pure View-Model & Visual Brief ----
+
+function isEphemeralResourceNode(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.ephemeralResourceProjection === true) return true;
+  if (node.type === 'resource') return true;
+  const id = str(node.id);
+  return /^(?:resource[:-]|fact:resource[:-])/i.test(id);
+}
+
+function isMachineResourceNode(node) {
+  if (!node || typeof node !== 'object' || node.type === 'fact') return false;
+  const id = str(node.id);
+  if (/^resource(?::local-machine|-machine)/i.test(id)) return true;
+  if (node.type === 'resource' && (node.resourceKind === 'transient_local' || node.layer === 'physical' || (node.metrics && typeof node.metrics === 'object'))) return true;
+  return false;
+}
+
+function isQuotaResourceNode(node) {
+  if (!node || typeof node !== 'object' || node.type === 'fact') return false;
+  const id = str(node.id);
+  if (/^resource(?::quota:|-quota)/i.test(id)) return true;
+  return node.type === 'resource' && !isMachineResourceNode(node);
+}
+
+function formatMachineMetricsSummary(node, A) {
+  const m = node?.metrics && typeof node.metrics === 'object' ? node.metrics : (node || {});
+  const parts = [];
+  const cpuRaw = m.cpuPct ?? m.cpuPercent ?? m.cpu;
+  if (cpuRaw != null && Number.isFinite(Number(cpuRaw))) {
+    parts.push(A.resourceTimelineMetricsCpu(Math.round(Number(cpuRaw))));
+  }
+  const ramPctRaw = m.ramPct ?? m.memoryPct ?? m.memPct;
+  const memRatioRaw = m.memUsedRatio ?? m.memoryUsedRatio;
+  if (ramPctRaw != null && Number.isFinite(Number(ramPctRaw))) {
+    parts.push(A.resourceTimelineMetricsRam(Math.round(Number(ramPctRaw))));
+  } else if (memRatioRaw != null && Number.isFinite(Number(memRatioRaw))) {
+    const num = Number(memRatioRaw);
+    const pct = num <= 1 ? Math.round(num * 100) : Math.round(num);
+    parts.push(A.resourceTimelineMetricsRam(pct));
+  }
+  const diskRaw = m.diskFreeGb ?? m.diskFreeGB ?? m.diskGb;
+  if (diskRaw != null && Number.isFinite(Number(diskRaw))) {
+    parts.push(A.resourceTimelineMetricsDisk(Math.round(Number(diskRaw))));
+  }
+  const batteryRaw = m.batteryPct ?? m.batteryPercent;
+  if (batteryRaw != null && Number.isFinite(Number(batteryRaw))) {
+    parts.push(A.resourceTimelineMetricsBattery(Math.round(Number(batteryRaw))));
+  }
+  return parts.join(' · ');
+}
+
+function formatResourceCountdown(resetsAt, nowMs, A) {
+  const ms = typeof resetsAt === 'number'
+    ? resetsAt
+    : (typeof resetsAt === 'string' && resetsAt.trim() ? Date.parse(resetsAt) : NaN);
+  if (!Number.isFinite(ms)) return '';
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const diffMs = ms - now;
+  if (diffMs <= 60000) return A.resourceTimelineResetImminent;
+  const totalMin = Math.ceil(diffMs / 60000);
+  if (totalMin < 60) return A.resourceTimelineResetMinutes(totalMin);
+  const totalHours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  if (totalHours < 24) {
+    return remMin > 0
+      ? A.resourceTimelineResetHoursMinutes(totalHours, remMin)
+      : A.resourceTimelineResetHours(totalHours);
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0
+    ? A.resourceTimelineResetDaysHours(days, remHours)
+    : A.resourceTimelineResetDays(days);
+}
+
+function extractRemainingPct(node) {
+  const cap = node?.capacity && typeof node.capacity === 'object' ? node.capacity : {};
+  const remPctRaw = cap.remainingPct ?? node?.remainingPct;
+  if (remPctRaw != null && Number.isFinite(Number(remPctRaw))) {
+    return Math.max(0, Math.min(100, Math.round(Number(remPctRaw))));
+  }
+  const remRatioRaw = cap.remainingRatio ?? node?.remainingRatio;
+  if (remRatioRaw != null && Number.isFinite(Number(remRatioRaw))) {
+    const v = Number(remRatioRaw);
+    return Math.max(0, Math.min(100, Math.round(v <= 1 ? v * 100 : v)));
+  }
+  const usedRatioRaw = cap.usedRatio ?? node?.usedRatio;
+  if (usedRatioRaw != null && Number.isFinite(Number(usedRatioRaw))) {
+    const v = Number(usedRatioRaw);
+    const pct = v <= 1 ? (1 - v) * 100 : (100 - v);
+    return Math.max(0, Math.min(100, Math.round(pct)));
+  }
+  return null;
+}
+
+/**
+ * buildResourceTimelineModel(graph, options)
+ * Pure 3-band chronological stream combining live ephemeral machine/quota resource nodes
+ * with active confirmed facts, future goals/schedules, and recent recorded memories.
+ * Strictly P4/P15 prohibition-filtered, deterministic, and zero-DOM.
+ */
+export function buildResourceTimelineModel(graph, {
+  resourceGraph = null,
+  nowMs = Date.now(),
+  resolveRoomName = null,
+  offline = false,
+} = {}) {
+  const A = ONTOLOGY_AGENCY_TEXT;
+  const H = ONTOLOGY_HUMAN_MAP_TEXT;
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+
+  const prohibited = collectProhibitedRecords(graph);
+  const safeGraph = (prohibited.ids.size > 0 || prohibited.hasProhibited === true)
+    ? filterProhibitedGraph(graph, prohibited.ids)
+    : (graph && typeof graph === 'object' ? graph : { nodes: [], edges: [], snapshots: [], occurrences: [], membrainLog: [] });
+
+  let safeResourceGraph = null;
+  if (resourceGraph && typeof resourceGraph === 'object') {
+    const resProh = collectProhibitedRecords(resourceGraph);
+    safeResourceGraph = (resProh.ids.size > 0 || resProh.hasProhibited === true)
+      ? filterProhibitedGraph(resourceGraph, resProh.ids)
+      : resourceGraph;
+  }
+
+  const graphNodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
+  const resGraphNodes = Array.isArray(safeResourceGraph?.nodes) ? safeResourceGraph.nodes.filter((n) => n && typeof n === 'object') : [];
+  const resourceSourceNodes = resGraphNodes.some(isEphemeralResourceNode)
+    ? resGraphNodes.filter(isEphemeralResourceNode)
+    : graphNodes.filter(isEphemeralResourceNode);
+
+  const resetFactBySubject = new Map();
+  const stateFactBySubject = new Map();
+  for (const rn of resourceSourceNodes) {
+    if (rn.type !== 'fact') continue;
+    const sid = str(rn.subjectId) || str(rn.about);
+    if (!sid) continue;
+    if (rn.predicate === 'resets_at' || rn.timeSlice === 'future') {
+      resetFactBySubject.set(sid, rn);
+    } else if (rn.predicate === 'has_physical_state') {
+      stateFactBySubject.set(sid, rn);
+    }
+  }
+
+  const machineItems = [];
+  const presentResourceItems = [];
+  const quotaResetItems = [];
+  const seenResourceIds = new Set();
+
+  for (const rn of resourceSourceNodes) {
+    if (rn.type === 'fact' || isProhibitedMemoryNode(rn)) continue;
+    const id = str(rn.id);
+    if (!id || seenResourceIds.has(id)) continue;
+    seenResourceIds.add(id);
+
+    if (isMachineResourceNode(rn)) {
+      const label = sanitizeHumanLabel(rn.label, A.resourceTimelineMachineDefaultLabel);
+      const metricsLine = formatMachineMetricsSummary(rn, A);
+      const stateFact = stateFactBySubject.get(id);
+      const textDesc = sanitizeHumanLabel(rn.summary || rn.body || rn.value || stateFact?.value || stateFact?.summary || '', '');
+      const summary = metricsLine || textDesc || label;
+      const detail = metricsLine && textDesc && textDesc !== metricsLine ? textDesc : '';
+      const whenLabel = formatHumanTime(rn.observedAt || rn.at || stateFact?.at, now);
+      machineItems.push({
+        id,
+        kind: 'machine',
+        title: label,
+        summary,
+        ...(detail ? { detail } : {}),
+        whenLabel,
+        badge: A.resourceTimelineLiveBadge,
+        timeSlice: 'present',
+        ephemeral: true,
+      });
+      continue;
+    }
+
+    if (isQuotaResourceNode(rn)) {
+      const label = sanitizeHumanLabel(rn.label, A.resourceTimelineQuotaDefaultLabel);
+      const resetFact = resetFactBySubject.get(id);
+      const timelineReset = Array.isArray(rn.timeline)
+        ? rn.timeline.find((ev) => ev && (ev.kind === 'quota_reset' || ev.timeSlice === 'future') && ev.at)
+        : null;
+      const resetsAt = str(rn.resetsAt)
+        || str(rn.capacity?.resetsAt)
+        || str(timelineReset?.at)
+        || str(resetFact?.at)
+        || (rn.timeSlice === 'future' ? str(rn.at) : '');
+      const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
+      const remainingPct = extractRemainingPct(rn);
+      const remainingText = remainingPct != null ? A.resourceTimelineRemainingPct(remainingPct) : '';
+      const countdownText = resetsAt ? formatResourceCountdown(resetsAt, now, A) : '';
+      const fallbackText = sanitizeHumanLabel(rn.summary || rn.value || resetFact?.value || '', '');
+      const isFutureReset = Boolean(resetsAt || rn.timeSlice === 'future' || resetFact);
+
+      if (isFutureReset) {
+        const parts = [countdownText, remainingText].filter(Boolean);
+        const summary = parts.length ? parts.join(' · ') : (fallbackText || label);
+        const detail = parts.length && fallbackText && !parts.includes(fallbackText) ? fallbackText : '';
+        quotaResetItems.push({
+          id,
+          kind: 'quota_reset',
+          title: label,
+          summary,
+          ...(detail ? { detail } : {}),
+          countdownText,
+          remainingPct,
+          resetsAt: resetsAt || null,
+          resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
+          perishable: Boolean(rn.perishable || resetsAt),
+          badge: A.resourceTimelinePerishableBadge,
+          timeSlice: 'future',
+          ephemeral: true,
+        });
+      } else {
+        const summary = remainingText || fallbackText || label;
+        const whenLabel = formatHumanTime(rn.observedAt || rn.at, now);
+        presentResourceItems.push({
+          id,
+          kind: 'resource',
+          title: label,
+          summary,
+          whenLabel,
+          badge: A.resourceTimelineLiveBadge,
+          timeSlice: 'present',
+          ephemeral: true,
+        });
+      }
+    }
+  }
+
+  // Standalone future reset facts whose parent quota node was not present in resourceSourceNodes
+  for (const [sid, resetFact] of resetFactBySubject.entries()) {
+    if (seenResourceIds.has(sid) || isProhibitedMemoryNode(resetFact)) continue;
+    seenResourceIds.add(sid);
+    const resetsAt = str(resetFact.at);
+    const resetsAtMs = resetsAt ? Date.parse(resetsAt) : NaN;
+    const countdownText = resetsAt ? formatResourceCountdown(resetsAt, now, A) : '';
+    const label = sanitizeHumanLabel(resetFact.label, A.resourceTimelineQuotaDefaultLabel);
+    const summary = countdownText || sanitizeHumanLabel(resetFact.value || resetFact.summary, label);
+    quotaResetItems.push({
+      id: str(resetFact.id) || sid,
+      kind: 'quota_reset',
+      title: label,
+      summary,
+      countdownText,
+      remainingPct: null,
+      resetsAt: resetsAt || null,
+      resetsAtMs: Number.isFinite(resetsAtMs) ? resetsAtMs : Number.MAX_SAFE_INTEGER,
+      perishable: Boolean(resetFact.perishable || resetsAt),
+      badge: A.resourceTimelinePerishableBadge,
+      timeSlice: 'future',
+      ephemeral: true,
+    });
+  }
+
+  quotaResetItems.sort((a, b) => (a.resetsAtMs - b.resetsAtMs) || (a.id < b.id ? -1 : 1));
+
+  // Build world model from safeGraph to collect confirmed present facts, future goals/schedules, and recent memories
+  const world = buildOntologyWorldModel(safeGraph, {
+    roomId: 'all',
+    subjectId: null,
+    ...(resolveRoomName ? { resolveRoomName } : {}),
+    _alreadyFiltered: true,
+  });
+  const rawNodesById = new Map(graphNodes.map((n) => [n.id, n]));
+  const rawLogsByNode = new Map();
+  for (const entry of Array.isArray(safeGraph?.membrainLog) ? safeGraph.membrainLog : []) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const item of Array.isArray(entry.added) ? entry.added : []) {
+      const key = str(item?.key) || str(item?.record?.id);
+      if (key) pushMapList(rawLogsByNode, key, entry);
+    }
+    for (const item of Array.isArray(entry.changes) ? entry.changes : []) {
+      const key = str(item?.key);
+      if (key) pushMapList(rawLogsByNode, key, entry);
+    }
+    if (str(entry.aboutConceptId)) pushMapList(rawLogsByNode, str(entry.aboutConceptId), entry);
+    if (str(entry.subjectId)) pushMapList(rawLogsByNode, str(entry.subjectId), entry);
+  }
+
+  const latestAtMsForItem = (item, rawNode) => {
+    let best = 0;
+    for (const le of Array.isArray(item?.evidence?.logEntries) ? item.evidence.logEntries : []) {
+      if (!le || le.reverted) continue;
+      const t = Date.parse(le.at);
+      if (Number.isFinite(t) && t > best) best = t;
+    }
+    const rawAt = Date.parse(rawNode?.at || rawNode?.updatedAt || rawNode?.createdAt || '');
+    if (Number.isFinite(rawAt) && rawAt > best) best = rawAt;
+    return best;
+  };
+
+  const confirmedPresentFacts = [];
+  const futureGoalItems = [];
+  const recentFactItems = [];
+
+  for (const subj of world.subjects) {
+    const rawSubj = rawNodesById.get(subj.id);
+    if (isEphemeralResourceNode(rawSubj) || isEphemeralResourceNode({ id: subj.id, type: subj.kind })) continue;
+    const subjLabel = sanitizeHumanLabel(subj.label);
+
+    for (const fact of Array.isArray(subj.facts) ? subj.facts : []) {
+      const rawNode = rawNodesById.get(fact.id) || null;
+      if (isEphemeralResourceNode(rawNode) || isEphemeralResourceNode({ id: fact.id })) continue;
+      if (fact.supersededBy || fact.retracted || fact.deferred) continue;
+      const rawLogs = rawLogsByNode.get(fact.id) || [];
+      const humanConfirmed = Boolean(fact.humanDecision || isHumanProtectedFact(rawNode, rawLogs));
+      const title = formatHumanFactTitle(fact, { factSplit: safeGraph?.factSplit === true });
+      const atMs = latestAtMsForItem(fact, rawNode);
+      const whenLabel = atMs > 0 ? formatHumanTime(atMs, now) : (fact.time && !looksLikeInternalKey(fact.time) ? fact.time : '');
+
+      if (fact.timeSlice === 'present' && humanConfirmed) {
+        confirmedPresentFacts.push({
+          id: fact.id,
+          itemKey: fact.itemKey,
+          subjectId: subj.id,
+          subjectLabel: subjLabel,
+          kind: 'confirmed_fact',
+          title,
+          summary: subjLabel,
+          whenLabel,
+          badge: A.confirmedByMe,
+          timeSlice: 'present',
+          humanConfirmed: true,
+          atMs,
+        });
+      }
+
+      if (fact.timeSlice === 'future' || fact.kind === 'schedule') {
+        const note = fact.time && !looksLikeInternalKey(fact.time) ? fact.time : '';
+        futureGoalItems.push({
+          id: fact.id,
+          itemKey: fact.itemKey,
+          subjectId: subj.id,
+          subjectLabel: subjLabel,
+          kind: 'future_goal',
+          title,
+          summary: [subjLabel, note].filter(Boolean).join(' · '),
+          whenLabel: note || whenLabel,
+          badge: humanConfirmed ? A.confirmedByMe : A.resourceTimelineGoalBadge,
+          timeSlice: 'future',
+          humanConfirmed,
+          atMs,
+        });
+      }
+
+      if (fact.timeSlice === 'past' || fact.timeSlice === 'present') {
+        const sliceName = H.slices?.[fact.timeSlice] || '';
+        recentFactItems.push({
+          id: fact.id,
+          itemKey: fact.itemKey,
+          subjectId: subj.id,
+          subjectLabel: subjLabel,
+          kind: 'recent_fact',
+          title,
+          summary: [subjLabel, sliceName].filter(Boolean).join(' · '),
+          whenLabel,
+          badge: humanConfirmed ? A.confirmedByMe : sliceName,
+          timeSlice: fact.timeSlice,
+          humanConfirmed,
+          atMs,
+        });
+      }
+    }
+
+    for (const thought of Array.isArray(subj.thoughts) ? subj.thoughts : []) {
+      const rawNode = rawNodesById.get(thought.id) || null;
+      if (isEphemeralResourceNode(rawNode) || thought.supersededBy) continue;
+      if (thought.timeSlice !== 'future' && thought.kind !== 'goal' && thought.kind !== 'future_option') continue;
+      const title = sanitizeHumanLabel(thought.statement || thought.topic);
+      const atMs = latestAtMsForItem(thought, rawNode);
+      const kindNote = thought.kindLabel && !looksLikeInternalKey(thought.kindLabel) ? thought.kindLabel : A.resourceTimelineGoalBadge;
+      futureGoalItems.push({
+        id: thought.id,
+        itemKey: thought.itemKey,
+        subjectId: subj.id,
+        subjectLabel: subjLabel,
+        kind: 'future_goal',
+        title,
+        summary: subjLabel,
+        whenLabel: atMs > 0 ? formatHumanTime(atMs, now) : '',
+        badge: kindNote,
+        timeSlice: 'future',
+        humanConfirmed: false,
+        atMs,
+      });
+    }
+
+    for (const snap of Array.isArray(subj.snapshots) ? subj.snapshots : []) {
+      const snapStatus = str(snap.status).toLowerCase();
+      if (snap.timeSlice !== 'future' || RETRACTED_STATUSES.has(snapStatus) || snapStatus === 'superseded') continue;
+      const rawNode = rawNodesById.get(snap.id) || null;
+      const title = sanitizeHumanLabel(snap.planText || stripSliceTail(snap.label), subjLabel);
+      const note = snap.plannedTime && !looksLikeInternalKey(snap.plannedTime) ? snap.plannedTime : '';
+      const atMs = latestAtMsForItem(snap, rawNode);
+      futureGoalItems.push({
+        id: snap.id || snap.snapshotId,
+        itemKey: snap.itemKey,
+        subjectId: subj.id,
+        subjectLabel: subjLabel,
+        kind: 'future_goal',
+        title,
+        summary: [subjLabel, note].filter(Boolean).join(' · '),
+        whenLabel: note || (atMs > 0 ? formatHumanTime(atMs, now) : ''),
+        badge: A.resourceTimelineGoalBadge,
+        timeSlice: 'future',
+        humanConfirmed: false,
+        atMs,
+      });
+    }
+  }
+
+  confirmedPresentFacts.sort((a, b) => (b.atMs - a.atMs) || (a.id < b.id ? -1 : 1));
+  futureGoalItems.sort((a, b) => (b.atMs - a.atMs) || (a.id < b.id ? -1 : 1));
+  recentFactItems.sort((a, b) => (b.atMs - a.atMs) || (Number(b.humanConfirmed) - Number(a.humanConfirmed)) || (a.id < b.id ? -1 : 1));
+
+  const cappedConfirmed = confirmedPresentFacts.slice(0, 8);
+  const cappedFutureGoals = futureGoalItems.slice(0, 8);
+  const cappedRecent = recentFactItems.slice(0, 12);
+
+  const hasLiveResources = machineItems.length > 0 || quotaResetItems.length > 0 || presentResourceItems.length > 0;
+
+  return {
+    hasLiveResources,
+    offlineFallback: offline === true,
+    machineCount: machineItems.length,
+    quotaResetCount: quotaResetItems.length,
+    confirmedFactCount: confirmedPresentFacts.length,
+    futureGoalCount: futureGoalItems.length,
+    recentFactCount: recentFactItems.length,
+    bands: [
+      {
+        id: 'present_physical',
+        timeSlice: 'present',
+        title: A.resourceTimelineBandPresent,
+        items: [...machineItems, ...presentResourceItems, ...cappedConfirmed],
+      },
+      {
+        id: 'upcoming_resets_goals',
+        timeSlice: 'future',
+        title: A.resourceTimelineBandUpcoming,
+        items: [...quotaResetItems, ...cappedFutureGoals],
+      },
+      {
+        id: 'recent_memories',
+        timeSlice: 'past',
+        title: A.resourceTimelineBandRecent,
+        items: cappedRecent,
+      },
+    ],
+  };
+}
+
+/**
+ * buildResourceTimelineVisualBrief(modelOrGraph, options)
+ * Builds a schema-valid Visual Brief v2 payload summarizing the unified "실물 · 시간축" view.
+ */
+export function buildResourceTimelineVisualBrief(modelOrGraph, options = {}) {
+  const A = ONTOLOGY_AGENCY_TEXT;
+  const B = A.briefCopy;
+  const rt = (modelOrGraph && Array.isArray(modelOrGraph.bands))
+    ? modelOrGraph
+    : buildResourceTimelineModel(modelOrGraph, options);
+
+  const [presentBand, upcomingBand, recentBand] = rt.bands;
+  const badges = [
+    ...(rt.machineCount > 0 ? [`기기 ${rt.machineCount}대`] : []),
+    ...(rt.quotaResetCount > 0 ? [`초기화 예정 ${rt.quotaResetCount}건`] : []),
+    ...(rt.confirmedFactCount > 0 ? [B.badgeConfirmed(rt.confirmedFactCount)] : []),
+    ...(rt.futureGoalCount > 0 ? [`목표·일정 ${rt.futureGoalCount}건`] : []),
+  ].slice(0, 5);
+
+  const leadParts = [
+    rt.hasLiveResources
+      ? `실시간 기기 ${rt.machineCount}대, 다가오는 사용량 초기화 ${rt.quotaResetCount}건과 기억 시간축을 함께 정리했습니다.`
+      : A.resourceTimelineOfflineNote,
+    ...(rt.confirmedFactCount > 0 ? [`확정된 현재 기억 ${rt.confirmedFactCount}건이 활성 상태입니다.`] : []),
+    ...(rt.futureGoalCount > 0 ? [`예정된 목표·일정 ${rt.futureGoalCount}건이 이어집니다.`] : []),
+  ];
+  const lead = briefSingleLine(leadParts.join(' '), 420);
+
+  const blocks = [
+    {
+      id: 'hero-resource-timeline',
+      type: 'hero',
+      eyebrow: A.resourceTimelineBriefEyebrow,
+      headline: A.resourceTimelineBriefTitle,
+      lead,
+      tone: rt.quotaResetCount > 0 ? 'warning' : 'primary',
+      ...(badges.length ? { badges } : {}),
+    },
+    {
+      id: 'metrics-resource-timeline',
+      type: 'metrics',
+      title: A.resourceTimelineBriefTitle,
+      items: [
+        { label: A.resourceTimelineBandPresent, value: String(presentBand?.items?.length || 0), unit: B.unitCount, tone: 'primary' },
+        { label: A.resourceTimelineBandUpcoming, value: String(upcomingBand?.items?.length || 0), unit: B.unitCount, tone: rt.quotaResetCount > 0 ? 'warning' : 'info' },
+        { label: A.resourceTimelineBandRecent, value: String(recentBand?.items?.length || 0), unit: B.unitCount, tone: 'success' },
+      ],
+    },
+  ];
+
+  const toTimelineItems = (band, prefix) => (band?.items || []).slice(0, 8).map((item, idx) => ({
+    id: `${prefix}-${idx + 1}`,
+    title: briefSingleLine(item.title, 110),
+    status: item.kind === 'quota_reset' ? 'warn' : (item.humanConfirmed ? 'done' : 'active'),
+    ...(item.whenLabel ? { time: briefSingleLine(item.whenLabel, 36) } : {}),
+    ...(item.badge ? { badge: briefSingleLine(item.badge, 30) } : {}),
+    ...(item.summary ? { detail: briefSingleLine(item.summary, 200) } : {}),
+  }));
+
+  if (presentBand?.items?.length) {
+    blocks.push({
+      id: 'timeline-present-physical',
+      type: 'timeline',
+      title: presentBand.title,
+      items: toTimelineItems(presentBand, 'present'),
+    });
+  }
+  if (upcomingBand?.items?.length) {
+    blocks.push({
+      id: 'timeline-upcoming-resets',
+      type: 'timeline',
+      title: upcomingBand.title,
+      items: toTimelineItems(upcomingBand, 'upcoming'),
+    });
+  }
+  if (recentBand?.items?.length) {
+    blocks.push({
+      id: 'timeline-recent-memories',
+      type: 'timeline',
+      title: recentBand.title,
+      items: toTimelineItems(recentBand, 'recent'),
+    });
+  }
+  if (!rt.hasLiveResources && rt.offlineFallback) {
+    blocks.push({
+      id: 'callout-resource-offline',
+      type: 'callout',
+      tone: 'info',
+      title: A.resourceTimelineTitle,
+      body: A.resourceTimelineOfflineNote,
+    });
+  }
+
+  const blockIds = new Set(blocks.map((b) => b.id));
+  const steps = [
+    {
+      id: 'step-rt-overview',
+      title: A.resourceTimelineBriefTitle,
+      caption: briefSingleLine(lead, 240),
+      callout: briefSingleLine(badges.join(' · ') || A.resourceTimelineTitle, 200),
+      level: 'desk',
+      zoomHint: 0.48,
+      blockIds: ['hero-resource-timeline', 'metrics-resource-timeline'].filter((id) => blockIds.has(id)),
+    },
+  ];
+  const detailBlocks = ['timeline-present-physical', 'timeline-upcoming-resets', 'timeline-recent-memories', 'callout-resource-offline'].filter((id) => blockIds.has(id));
+  if (detailBlocks.length) {
+    steps.push({
+      id: 'step-rt-bands',
+      title: A.resourceTimelineTitle,
+      caption: briefSingleLine(A.resourceTimelineSubtitle, 240),
+      callout: briefSingleLine(A.resourceTimelineBandUpcoming, 200),
+      level: 'entity',
+      zoomHint: 0.72,
+      blockIds: detailBlocks,
+    });
+  }
+
+  return {
+    version: 2,
+    title: A.resourceTimelineBriefTitle,
+    subtitle: briefSingleLine(badges.join(' · ') || A.resourceTimelineSubtitle, 260),
+    summary: lead,
+    source: { agent: 'egdesk', label: B.sourceLabel },
+    layout: 'story',
+    accent: rt.quotaResetCount > 0 ? 'warning' : 'primary',
+    displayMode: 'side-dock',
+    tags: [B.tagMain, A.resourceTimelineBriefTag],
     blocks,
     steps,
   };
