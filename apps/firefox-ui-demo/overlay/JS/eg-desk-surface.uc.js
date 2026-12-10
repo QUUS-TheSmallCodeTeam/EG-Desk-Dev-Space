@@ -9211,6 +9211,14 @@
       if (card && wasOpen.has(card) && ontologyRecordLinks.module().recordCardShown(persistentEntityGeometry(card), safeViewportWorldRect()) === false) revealOpenCanvasCard(card, chatCard ? { opener: chatCard, kind: 'ontology' } : {});
     } catch { /* the window is in front either way */ }
     if (card?._ontologyState) {
+      const focusSubjectId = String(request.subjectId || request.conceptId || '').trim();
+      const focusSubjectLabel = String(request.subjectLabel || request.label || '').trim();
+      if (focusSubjectId && typeof inspectOntologySubjectFromEntityFrame === 'function') {
+        inspectOntologySubjectFromEntityFrame(focusSubjectId, focusSubjectLabel, { card, render: false });
+      } else if (focusSubjectId) {
+        const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object' ? card._ontologyState._mapV2 : {};
+        card._ontologyState._mapV2 = { ...prevV2, debugMode: false, humanSubjectId: focusSubjectId, pendingHumanFocus: { kind: 'topic', subjectId: focusSubjectId } };
+      }
       card._ontologyState.pendingConceptId = request.conceptId || null; card._ontologyState.pendingSnapshotId = request.snapshotId || null;
       // not enumerable: the window's saved state (a copy of the enumerable fields, kept with the Desk) never holds it, so nothing new is stored and a restart opens the window plainly
       Object.defineProperty(card._ontologyState, 'recordFocus', { enumerable: false, writable: true, configurable: true,
@@ -15621,6 +15629,7 @@
             if (!pending) { if (timer) { window.clearTimeout(timer); timer = null; } refreshOnResume = false; void refresh(); } else { refreshOnResume = true; } // EGDESK_IDLE_QUIET_POLLING (default on)
           } // EGDESK_IDLE_QUIET_POLLING (default on)
           render();
+          if (typeof syncResourceUtilizationPopoverInsight === 'function') void syncResourceUtilizationPopoverInsight(detail, { closePopover: close });
         },
       }, ring);
       buttons.set(spec.id, button);
@@ -17834,16 +17843,57 @@
       return true;
     } catch { return false; }
   }
-  function openOntologyWorldLoopUsedMemories(receipt, { conversationId = '', answerId = '' } = {}) {
+  function resolveCitedSubjectFromReceipt(receipt, graph = null) {
+    const usedItems = Array.isArray(receipt?.items) ? receipt.items : [];
+    const factIds = Array.isArray(receipt?.factIds) ? receipt.factIds : [];
+    const primaryItem = usedItems.find(item => item && (item.subjectId || item.nodeId || item.title)) || usedItems[0] || null;
+    const rawConceptId = String(
+      receipt?.subjectId
+      || receipt?.primaryTarget?.subjectId
+      || primaryItem?.subjectId
+      || receipt?.primaryTarget?.conceptId
+      || primaryItem?.nodeId
+      || factIds[0]
+      || '',
+    ).trim();
+    let subjectId = String(receipt?.subjectId || receipt?.primaryTarget?.subjectId || primaryItem?.subjectId || '').trim();
+    let subjectLabel = String(
+      receipt?.subjectLabel
+      || receipt?.primaryTarget?.label
+      || primaryItem?.subjectLabel
+      || primaryItem?.title
+      || '',
+    ).trim();
+    const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+    if (!subjectId && rawConceptId && nodes.length) {
+      const node = nodes.find(item => item && String(item.id || '').trim() === rawConceptId);
+      const ownerId = String(node?.subjectId || node?.about || '').trim();
+      if (ownerId) {
+        subjectId = ownerId;
+        const ownerNode = nodes.find(item => item && String(item.id || '').trim() === ownerId);
+        if (ownerNode?.label) subjectLabel = String(ownerNode.label).trim();
+      } else if (node?.id) {
+        subjectId = String(node.id).trim();
+        if (node.label) subjectLabel = String(node.label).trim();
+      }
+    }
+    if (!subjectId) subjectId = rawConceptId;
+    return { subjectId, subjectLabel };
+  }
+  function openOntologyWorldLoopUsedMemories(receipt, { conversationId = '', answerId = '', subjectId: explicitSubjectId = '', subjectLabel: explicitSubjectLabel = '' } = {}) {
     try {
       if (!ontologyWorldLoopOn() || !receipt) return null;
       const factIds = Array.isArray(receipt.factIds) ? receipt.factIds.slice() : [];
       const snapshotIds = Array.isArray(receipt.snapshotIds) ? receipt.snapshotIds.slice() : [];
       const usedItems = Array.isArray(receipt.items) ? receipt.items.slice() : [];
       if (!factIds.length && !snapshotIds.length && !usedItems.length) return null;
+      const existingCard = typeof document?.querySelector === 'function' ? document.querySelector('.egd-ontology-card') : null;
+      const resolved = resolveCitedSubjectFromReceipt(receipt, existingCard?._ontologyGraph || state.ontologyGraph || null);
+      const citedSubjectId = String(explicitSubjectId || resolved.subjectId || '').trim();
+      const citedSubjectLabel = String(explicitSubjectLabel || resolved.subjectLabel || '').trim();
       const chatCard = recordChatCard(), wasOpen = new Set(document.querySelectorAll('.egd-ontology-card'));
       const placement = chatCard && !wasOpen.size ? recordWindowPlacement(chatCard) : null;
-      const card = spawnOntologyMapCard({}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
+      const card = spawnOntologyMapCard(citedSubjectId ? { subjectId: citedSubjectId, selectedConceptId: citedSubjectId } : {}, chatCard ? { ...(placement ? { placement } : {}), reveal: { opener: chatCard, kind: 'ontology' } } : null);
       if (card?._ontologyState) {
         // not enumerable: saved Desk state never carries transient jump focus
         Object.defineProperty(card._ontologyState, 'pendingWorldLoopFocus', {
@@ -17852,7 +17902,20 @@
           configurable: true,
           value: { factIds, snapshotIds, usedItems, conversationId, answerId },
         });
-        if (receipt.primaryTarget?.conceptId) card._ontologyState.pendingConceptId = receipt.primaryTarget.conceptId;
+        if (citedSubjectId) {
+          if (typeof inspectOntologySubjectFromEntityFrame === 'function') {
+            inspectOntologySubjectFromEntityFrame(citedSubjectId, citedSubjectLabel, { card, render: false });
+          } else {
+            const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object' ? card._ontologyState._mapV2 : {};
+            card._ontologyState._mapV2 = {
+              ...prevV2,
+              debugMode: false,
+              humanSubjectId: citedSubjectId,
+              pendingHumanFocus: { kind: 'topic', subjectId: citedSubjectId, ...(citedSubjectLabel ? { label: citedSubjectLabel } : {}) },
+            };
+          }
+        }
+        if (receipt.primaryTarget?.conceptId || citedSubjectId) card._ontologyState.pendingConceptId = receipt.primaryTarget?.conceptId || citedSubjectId;
         if (receipt.primaryTarget?.snapshotId) card._ontologyState.pendingSnapshotId = receipt.primaryTarget.snapshotId;
         card._ontologyRender?.();
       }
@@ -17904,6 +17967,7 @@
       const prohibitedIds = ontologyWorldLoopProhibitedIds(mod);
       const receipt = mod.buildUsedMemoryReceipt(run, { prohibitedIds, graph: openOntologyCard?._ontologyGraph || null });
       if (!receipt) return receiptBlock;
+      const cited = resolveCitedSubjectFromReceipt(receipt, openOntologyCard?._ontologyGraph || state.ontologyGraph || null);
       const linkSpan = el('span', {
         class: 'egd-codex-receipt-link egd-ontology-loop-used-link',
         role: 'link',
@@ -17913,11 +17977,18 @@
           testid: 'chat-used-memory-receipt-link',
           answerId: message.answerId,
           factIds: receipt.factIds.join(','),
+          ...(cited.subjectId ? { subjectId: cited.subjectId } : {}),
+          ...(cited.subjectLabel ? { subjectLabel: cited.subjectLabel } : {}),
         },
       }, receipt.text);
       const open = ev => {
         try { ev?.stopPropagation?.(); ev?.preventDefault?.(); } catch { /* plain call */ }
-        openOntologyWorldLoopUsedMemories(receipt, { conversationId: message.conversationId || activeThread?.conversationId || '', answerId: message.answerId });
+        openOntologyWorldLoopUsedMemories(receipt, {
+          conversationId: message.conversationId || activeThread?.conversationId || '',
+          answerId: message.answerId,
+          subjectId: cited.subjectId,
+          subjectLabel: cited.subjectLabel,
+        });
       };
       linkSpan.addEventListener('click', open);
       linkSpan.addEventListener('keydown', ev => { if (ev?.key === 'Enter' || ev?.key === ' ') open(ev); });
@@ -54602,7 +54673,7 @@
       activeDrag = null;
       edgePanLoop?.stop?.();
       dragSnapPreview?.hide?.();
-      state.entityFrames?.setDropTarget?.(null);
+      state.entityFrames?.setDropHighlight?.(null);
       const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
       const snapZone = !cancelled && !drag.free && !drag.snapCancelled ? drag.snapZone : null;
       if (snapZone && drag.card?.isConnected) {
@@ -54619,7 +54690,19 @@
       if (!cancelled && drag.card?.isConnected) {
         const after = cardRect(drag.card);
         if (after && drag.start && (Math.abs(after.x - drag.start.x) > 1 || Math.abs(after.y - drag.start.y) > 1)) {
-          state.entityFrames?.bindCardByDrop?.(drag.card.id, after);
+          const frames = state.entityFrames?.listFrames?.() || [];
+          if (frames.length && !drag.card.classList?.contains?.('egd-ontology-card') && !drag.card.classList?.contains?.('egd-side-dock-card')) {
+            const centerX = after.x + after.width / 2;
+            const centerY = after.y + after.height / 2;
+            const hit = EntityFrames?.findEntityFrameAtPoint?.(frames, centerX, centerY, drag.card.id);
+            if (hit) {
+              state.entityFrames?.adoptCardIntoFrame?.(hit.id || hit.frameId, drag.card.id, { cardRect: after });
+            } else {
+              const ownerFrame = state.entityFrames?.getFrameForCard?.(drag.card.id);
+              if (ownerFrame) state.entityFrames?.recomputeFrameBounds?.(ownerFrame.frameId);
+            }
+          }
+          state.entityFrames?.setDropHighlight?.(null);
         }
       }
     };
@@ -54674,7 +54757,7 @@
         activeDrag.snapZone = null;
         dragSnapPreview?.hide?.();
         edgePanLoop?.stop?.();
-        state.entityFrames?.setDropTarget?.(null);
+        state.entityFrames?.setDropHighlight?.(null);
         return;
       }
       if (ev.key === 'Alt') {
@@ -54955,20 +55038,28 @@
     return cards;
   }
 
-  function inspectOntologySubjectFromEntityFrame(frameOrSubjectId) {
+  function inspectOntologySubjectFromEntityFrame(frameOrSubjectId, subjectLabel = '', options = {}) {
     const subjectId = typeof frameOrSubjectId === 'string'
       ? frameOrSubjectId.trim()
-      : String(frameOrSubjectId?.subjectId || '').trim();
+      : String(frameOrSubjectId?.subjectId || frameOrSubjectId?.conceptId || '').trim();
+    const label = typeof subjectLabel === 'string' && subjectLabel.trim()
+      ? subjectLabel.trim()
+      : String(frameOrSubjectId?.label || frameOrSubjectId?.subjectLabel || '').trim();
     if (!subjectId || typeof spawnOntologyMapCard !== 'function') return null;
-    const openBefore = typeof openOntologyCardSnapshot === 'function'
-      ? openOntologyCardSnapshot()
-      : new Set(document.querySelectorAll('.egd-ontology-card'));
-    const card = spawnOntologyMapCard({ subjectId, selectedConceptId: subjectId });
+    const providedCard = options && typeof options === 'object' ? options.card || null : null;
+    const openBefore = providedCard
+      ? null
+      : (typeof openOntologyCardSnapshot === 'function'
+        ? openOntologyCardSnapshot()
+        : new Set(document.querySelectorAll('.egd-ontology-card')));
+    const card = providedCard || spawnOntologyMapCard({ subjectId, selectedConceptId: subjectId });
     if (!card) return null;
-    if (sideDockInstance?.isPinned?.(card)) {
-      transitionFocusForTargetCard(card);
-    } else if (typeof revealOpenOntologyCard === 'function') {
-      revealOpenOntologyCard(card, openBefore);
+    if (!providedCard && options?.skipReveal !== true) {
+      if (sideDockInstance?.isPinned?.(card)) {
+        transitionFocusForTargetCard(card);
+      } else if (typeof revealOpenOntologyCard === 'function') {
+        revealOpenOntologyCard(card, openBefore);
+      }
     }
     if (card._ontologyState) {
       const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object'
@@ -54978,10 +55069,10 @@
         ...prevV2,
         debugMode: false,
         humanSubjectId: subjectId,
-        pendingHumanFocus: { kind: 'topic', subjectId },
+        pendingHumanFocus: { kind: 'topic', subjectId, ...(label ? { label } : {}) },
       };
       card._ontologyState.pendingConceptId = subjectId;
-      if (card._ontologyGraph) {
+      if (options?.render !== false && (card._ontologyGraph || options?.forceRender === true)) {
         try { card._ontologyRender?.(); } catch {}
       }
     }
@@ -55201,23 +55292,42 @@
         controller.syncAll();
         return res;
       },
+      adoptCardIntoFrame: (frameId, cardId, opts) => controller.adoptCardIntoFrame(frameId, cardId, opts),
+      recomputeFrameBounds: (frameId, cardRects) => {
+        const res = store.recomputeFrameBounds(frameId, cardRects);
+        controller.syncAll();
+        return res;
+      },
+      findFrameAtPoint: (worldX, worldY, excludeCardId = null) => {
+        const frames = store.listFrames();
+        if (!frames.length) return null;
+        return EntityFrames.findEntityFrameAtPoint(frames, worldX, worldY, excludeCardId);
+      },
       moveFrameWithCards: (frameId, dx, dy, opts) => {
         const res = store.moveFrameWithCards(frameId, dx, dy, opts);
         controller.syncAll();
         return res;
       },
       updateDropTargetForCard: (card, cardRect) => {
-        if (!card || !cardRect || card.classList?.contains?.('egd-ontology-card')) {
-          controller.setDropTarget(null);
+        const frames = store.listFrames();
+        if (!frames.length) {
+          if (controller.getDropTarget()) controller.setDropHighlight(null);
           return null;
         }
-        const hit = EntityFrames.hitTestEntityFrameForCard(store.listFrames(), cardRect, { excludeCollapsed: true });
-        controller.setDropTarget(hit?.frameId || null);
+        if (!card || !cardRect || card.classList?.contains?.('egd-ontology-card') || card.classList?.contains?.('egd-side-dock-card')) {
+          controller.setDropHighlight(null);
+          return null;
+        }
+        const centerX = cardRect.x + cardRect.width / 2;
+        const centerY = cardRect.y + cardRect.height / 2;
+        const hit = EntityFrames.findEntityFrameAtPoint(frames, centerX, centerY, card.id);
+        controller.setDropHighlight(hit?.id || hit?.frameId || null);
         return hit;
       },
+      setDropHighlight: (frameIdOrNull) => controller.setDropHighlight(frameIdOrNull),
       setDropTarget: (frameId) => controller.setDropTarget(frameId),
       setPreziActive: (frameOrRef, opts) => controller.setPreziActive(frameOrRef, opts),
-      inspectSubject: (frameOrSubjectId) => inspectOntologySubjectFromEntityFrame(frameOrSubjectId),
+      inspectSubject: (frameOrSubjectId, subjectLabel) => inspectOntologySubjectFromEntityFrame(frameOrSubjectId, subjectLabel),
       toggleCollapse: (frameId, force) => controller.toggleCollapse(frameId, force),
       listFrames: () => store.listFrames(),
       getFrame: (frameId) => store.getFrame(frameId),
@@ -55231,6 +55341,159 @@
 
     return entityFramesRuntime;
   }
+
+  // 3b. Calm 1-Line Resource-Utilization Insight inside Resource Gadget Popover
+  // EGD-RESOURCE-UTILIZATION-INSIGHT-BEGIN
+  const RESOURCE_UTILIZATION_TTL_MS = 15000;
+  const resourceUtilizationState = {
+    fetchedAt: -Infinity,
+    payload: null,
+    inFlight: null,
+  };
+
+  function resolveResourceUtilizationUrl() {
+    const origin = typeof BRIDGE_PORT_MODULE?.bridgeOrigin === 'function'
+      ? BRIDGE_PORT_MODULE.bridgeOrigin(bridgePortOverride ?? BRIDGE_PORT_MODULE.DEFAULT_BRIDGE_PORT)
+      : `http://127.0.0.1:${Number.isInteger(bridgePortOverride) ? bridgePortOverride : 39218}`;
+    const raw = `${origin}/v1/resource-utilization`;
+    return typeof bridgeUrl === 'function' ? bridgeUrl(raw) : raw;
+  }
+
+  function openResourceUtilizationOntologyMap() {
+    if (typeof spawnOntologyMapCard !== 'function') return null;
+    const openBefore = typeof openOntologyCardSnapshot === 'function'
+      ? openOntologyCardSnapshot()
+      : new Set(document?.querySelectorAll?.('.egd-ontology-card') || []);
+    const card = spawnOntologyMapCard({});
+    if (!card) return null;
+    if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(card)) {
+      if (typeof transitionFocusForTargetCard === 'function') transitionFocusForTargetCard(card);
+    } else if (typeof revealOpenOntologyCard === 'function') {
+      revealOpenOntologyCard(card, openBefore);
+    }
+    if (card._ontologyState) {
+      const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object'
+        ? card._ontologyState._mapV2
+        : {};
+      card._ontologyState._mapV2 = {
+        ...prevV2,
+        debugMode: false,
+      };
+      if (card._ontologyGraph) {
+        try { card._ontologyRender?.(); } catch {}
+      }
+    }
+    return card;
+  }
+
+  function ensureResourceUtilizationRow(detail, closePopover) {
+    if (!detail) return null;
+    if (detail._resourceUtilizationUi) {
+      if (typeof closePopover === 'function') detail._resourceUtilizationUi.closePopover = closePopover;
+      return detail._resourceUtilizationUi;
+    }
+    const ui = {
+      closePopover: typeof closePopover === 'function' ? closePopover : null,
+      row: null,
+      textEl: null,
+      actionBtn: null,
+    };
+    const textEl = el('p', {
+      class: 'egd-resource-utilization-text',
+      data: { testid: 'resource-utilization-text' },
+    });
+    const actionBtn = el('button', {
+      type: 'button',
+      class: 'egd-resource-utilization-action',
+      hidden: true,
+      data: { testid: 'resource-utilization-action' },
+      onclick: (ev) => {
+        ev?.stopPropagation?.();
+        try { ui.closePopover?.(false); } catch {}
+        openResourceUtilizationOntologyMap();
+      },
+    }, '기억 지도 보기');
+    const row = el('div', {
+      class: 'egd-resource-utilization-row',
+      hidden: true,
+      data: { testid: 'resource-utilization-row' },
+    }, textEl, actionBtn);
+    detail.appendChild(row);
+    ui.row = row;
+    ui.textEl = textEl;
+    ui.actionBtn = actionBtn;
+    detail._resourceUtilizationUi = ui;
+    return ui;
+  }
+
+  function applyResourceUtilizationInsight(ui, payload) {
+    if (!ui?.row || !ui.textEl || !ui.actionBtn) return false;
+    const evaluation = payload?.ok === true && payload?.evaluation && typeof payload.evaluation === 'object'
+      ? payload.evaluation
+      : null;
+    const explanation = typeof evaluation?.explanation === 'string' ? evaluation.explanation.trim() : '';
+    if (!explanation) {
+      ui.row.hidden = true;
+      ui.actionBtn.hidden = true;
+      ui.textEl.textContent = '';
+      return false;
+    }
+    ui.textEl.textContent = explanation;
+    const showAction = Number(evaluation.initiative) >= 0.25
+      && Array.isArray(evaluation.suggestedBacklogActions)
+      && evaluation.suggestedBacklogActions.length > 0;
+    ui.actionBtn.hidden = !showAction;
+    ui.row.hidden = false;
+    return true;
+  }
+
+  async function syncResourceUtilizationPopoverInsight(detail, { closePopover = null, force = false } = {}) {
+    const ui = ensureResourceUtilizationRow(detail, closePopover);
+    if (!ui) return null;
+    const nowMs = typeof Date?.now === 'function' ? Date.now() : 0;
+    if (!force && (nowMs - resourceUtilizationState.fetchedAt) < RESOURCE_UTILIZATION_TTL_MS) {
+      applyResourceUtilizationInsight(ui, resourceUtilizationState.payload);
+      return resourceUtilizationState.payload;
+    }
+    if (resourceUtilizationState.inFlight) {
+      const payload = await resourceUtilizationState.inFlight;
+      applyResourceUtilizationInsight(ui, payload);
+      return payload;
+    }
+    const run = (async () => {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutId = controller && typeof window?.setTimeout === 'function'
+        ? window.setTimeout(() => { try { controller.abort(); } catch {} }, 2500)
+        : null;
+      try {
+        const response = await fetch(resolveResourceUtilizationUrl(), {
+          method: 'GET',
+          cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!response?.ok) return null;
+        const payload = await response.json();
+        return payload && typeof payload === 'object' ? payload : null;
+      } catch {
+        return null;
+      } finally {
+        if (timeoutId !== null && typeof window?.clearTimeout === 'function') {
+          window.clearTimeout(timeoutId);
+        }
+      }
+    })();
+    resourceUtilizationState.inFlight = run;
+    try {
+      const payload = await run;
+      resourceUtilizationState.payload = payload;
+      resourceUtilizationState.fetchedAt = typeof Date?.now === 'function' ? Date.now() : nowMs;
+      applyResourceUtilizationInsight(ui, payload);
+      return payload;
+    } finally {
+      if (resourceUtilizationState.inFlight === run) resourceUtilizationState.inFlight = null;
+    }
+  }
+  // EGD-RESOURCE-UTILIZATION-INSIGHT-END
 
   // 4. Opt-In Real-Time Agent Camera Follow & Prezi Zoom Arcs
   let agentCameraFollowInstance = null;

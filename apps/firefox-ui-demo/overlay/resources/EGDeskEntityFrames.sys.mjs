@@ -230,6 +230,44 @@ export function resolveEntityFrameDisplayRect(frame) {
 }
 
 /**
+ * Finds the smallest (most specific) expanded Entity Frame whose bounds contain
+ * (worldX, worldY) and that does NOT already contain excludeCardId.
+ */
+export function findEntityFrameAtPoint(frames, worldX, worldY, excludeCardId = null) {
+  const px = Number(worldX);
+  const py = Number(worldY);
+  if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+  const list = Array.isArray(frames) ? frames : [];
+  const exclude = cleanString(excludeCardId);
+  let best = null;
+  let bestArea = Infinity;
+
+  for (const frame of list) {
+    if (!isPlainObject(frame)) continue;
+    const fid = cleanString(frame.frameId || frame.id);
+    if (!fid) continue;
+    if (frame.collapsed === true) continue;
+    if (exclude && Array.isArray(frame.cardIds) && frame.cardIds.includes(exclude)) continue;
+    const displayRect = resolveEntityFrameDisplayRect(frame);
+    if (!displayRect) continue;
+    if (!isPointInsideRect({ x: px, y: py }, displayRect, 0)) continue;
+    const area = displayRect.width * displayRect.height;
+    if (area < bestArea || (area === bestArea && (frame.updatedAt || 0) >= (best?.updatedAt || 0))) {
+      best = frame;
+      bestArea = area;
+    }
+  }
+
+  if (!best) return null;
+  const resolvedId = cleanString(best.frameId || best.id);
+  return {
+    ...best,
+    id: resolvedId,
+    frameId: resolvedId,
+  };
+}
+
+/**
  * Hit-tests a dragged card's center against a list of frames.
  * When multiple frames overlap the center, returns the smallest-area (innermost) frame.
  */
@@ -522,6 +560,29 @@ export function createEntityFrameStore(options = {}) {
       frame: snapshot,
     });
     return { bound: true, previousFrameId, alreadyBound, frame: snapshot };
+  };
+
+  const adoptCardIntoFrame = (frameId, cardId, options = {}) => {
+    const cleanFrame = cleanString(frameId);
+    const cleanCard = cleanString(cardId);
+    const res = bindCardToFrame(cleanFrame, cleanCard, options);
+    if (!res.bound) {
+      return {
+        adopted: false,
+        frameId: cleanFrame || null,
+        cardId: cleanCard || null,
+        reason: res.reason || 'adopt-failed',
+        frame: res.frame || null,
+      };
+    }
+    return {
+      adopted: true,
+      frameId: res.frame.frameId,
+      cardId: cleanCard,
+      previousFrameId: res.previousFrameId || null,
+      alreadyBound: res.alreadyBound === true,
+      frame: res.frame,
+    };
   };
 
   const unbindCardFromFrame = (frameId, cardId, { cardRects = null } = {}) => {
@@ -829,6 +890,7 @@ export function createEntityFrameStore(options = {}) {
   return {
     promoteSubjectToFrame,
     bindCardToFrame,
+    adoptCardIntoFrame,
     bindCardByDrop,
     unbindCardFromFrame,
     moveFrameWithCards,
@@ -991,6 +1053,11 @@ export function createEntityFrameController(doc, options = {}) {
     root.setAttribute('data-card-count', String(frame.cardIds.length));
     root.setAttribute('data-fact-count', String(frame.factCount));
     root.setAttribute('data-drop-active', isDropActive ? 'true' : 'false');
+    if (isDropActive) {
+      root.setAttribute('data-drop-target', 'true');
+    } else {
+      root.removeAttribute?.('data-drop-target');
+    }
     root.setAttribute('data-prezi-active', isPreziActive ? 'true' : 'false');
     root.setAttribute('aria-label', frame.label);
     if (frame.colorTone) {
@@ -1063,6 +1130,17 @@ export function createEntityFrameController(doc, options = {}) {
     if (prev) syncFrame(prev);
     if (next) syncFrame(next);
     return activeDropFrameId;
+  };
+
+  const setDropHighlight = (frameIdOrNull) => setDropTarget(frameIdOrNull);
+
+  const adoptCardIntoFrame = (frameId, cardId, options = {}) => {
+    const result = store.adoptCardIntoFrame(frameId, cardId, options);
+    if (result.adopted) {
+      if (activeDropFrameId) activeDropFrameId = null;
+      syncAll();
+    }
+    return result;
   };
 
   const resolveFrameByRef = (ref) => {
@@ -1189,6 +1267,8 @@ export function createEntityFrameController(doc, options = {}) {
     syncAll,
     syncFrame,
     setDropTarget,
+    setDropHighlight,
+    adoptCardIntoFrame,
     setPreziActive,
     getPreziActive: () => activePreziFrameId,
     inspectSubject: (frameId) => triggerInspectSubject(frameId),

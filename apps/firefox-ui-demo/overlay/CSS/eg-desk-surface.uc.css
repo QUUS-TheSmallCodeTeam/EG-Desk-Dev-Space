@@ -32413,6 +32413,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: color-mix(in srgb, var(--egd-primary) 13%, color-mix(in srgb, var(--egd-surface-elevated) 64%, transparent));
   box-shadow: 0 0 0 3px var(--egdv-glow-soft), var(--egdv-sheen);
 }
+:root.egd-design-virtual .egd-entity-frame[data-drop-target="true"] {
+  border: 1px dashed var(--egd-primary);
+  background: color-mix(in srgb, var(--egd-primary) 11%, color-mix(in srgb, var(--egd-surface-elevated) 62%, transparent));
+  box-shadow: 0 0 0 2px var(--egdv-glow-soft), var(--egdv-sheen);
+}
 :root.egd-design-virtual .egd-entity-frame[data-prezi-active="true"] {
   border-color: var(--egd-primary);
   background: color-mix(in srgb, var(--egd-primary) 9%, color-mix(in srgb, var(--egd-surface-elevated) 58%, transparent));
@@ -32767,6 +32772,55 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   stroke-width: 2.5px;
 }
 
+/* ---- 6b. Calm 1-Line Resource-Utilization Insight inside Resource Gadget Popover ---- */
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-row {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--egd-outline-variant);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-row[hidden],
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-text {
+  margin: 0;
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action:hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egdv-edge-soft));
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
 /* ---- 7. Reduced Motion, Touch, and High-Contrast Parity ---- */
 @media (prefers-reduced-motion: no-preference) {
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-drag-snap-preview:not(.egd-drag-snap-preview-visible, [data-reduced-motion="true"]) .egd-drag-snap-preview-rect {
@@ -32779,7 +32833,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-agent-follow-pill.egd-agent-follow-pill-visible:not([data-reduced-motion="true"]) .egd-agent-follow-pill-label::before {
     transition: box-shadow var(--egdv-dur) var(--egdv-ease), transform var(--egdv-dur) var(--egdv-ease);
   }
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-minimized-tile-btn, .egd-zoom-out-control-btn, .egd-side-dock-layout-btn, .egd-side-dock-stack-head, .egd-side-dock-stack-pop, .egd-side-dock-stack-toggle, .egd-side-dock-stack-unpin, .egd-side-dock-stack-resizer, .egd-entity-frame, .egd-entity-frame-fact-badge, .egd-entity-frame-inspect-btn, .egd-entity-frame-collapse-btn, .egd-agent-follow-stop-btn, .egd-codex-working-activity-btn, *|*.egd-prezi-connector-path) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-minimized-tile-btn, .egd-zoom-out-control-btn, .egd-side-dock-layout-btn, .egd-side-dock-stack-head, .egd-side-dock-stack-pop, .egd-side-dock-stack-toggle, .egd-side-dock-stack-unpin, .egd-side-dock-stack-resizer, .egd-entity-frame, .egd-entity-frame-fact-badge, .egd-entity-frame-inspect-btn, .egd-entity-frame-collapse-btn, .egd-resource-utilization-action, .egd-agent-follow-stop-btn, .egd-codex-working-activity-btn, *|*.egd-prezi-connector-path) {
     transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), stroke var(--egdv-dur-fast) var(--egdv-ease);
   }
 }
@@ -32816,6 +32870,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual .egd-entity-frame .egd-entity-frame-collapse-btn,
   :root.egd-design-virtual #egd-agent-follow-pill,
   :root.egd-design-virtual #egd-agent-follow-pill .egd-agent-follow-stop-btn,
+  :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action,
   :root.egd-design-virtual .egd-codex-working-activity-btn {
     border: 1px solid var(--egd-outline);
     background: var(--egd-surface-elevated);
@@ -32853,6 +32908,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual #egd-canvas-layer .egd-canvas-card[data-agent-follow-target="true"]:not(.egd-card-fullscreen) {
     border: 2px solid var(--egd-primary);
     box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-entity-frame[data-drop-target="true"] {
+    border: 2px dashed var(--egd-primary);
+    box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-text {
+    color: var(--egd-on-surface);
   }
   :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-promote-frame, button[data-testid="ontology-promote-frame"]),
   :root.egd-design-virtual button[data-testid="ontology-promote-frame"] {
