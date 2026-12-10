@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs';
 import { assertPatchedSqliteRuntime } from './egdesk-sqlite-runtime.mjs';
 import { planSeedImport } from './egdesk-ontology-seed-plan.mjs';
+import { findNearDuplicateSubjects, normalizeSubjectKey } from './egdesk-ontology-lint.mjs';
 
 export const ONTOLOGY_STORE_SCHEMA_VERSION = 1;
 const APPLICATION_ID = 0x45474f4e; // EGON; separate from the imported graph's schemaVersion.
@@ -23,19 +24,28 @@ const MAX_DISPLAY_FACT_CHARS = 300;
 const DISPLAY_FACT_CTRL_RE = /[\x00-\x1f\x7f\u2028\u2029]/;
 // A new concept's id: the label as a slug (letters and digits of any script, '-' between), made unique among the existing concept ids.
 // Tombstones outlive the bounded change log. Never store target text in them.
+const normForbidValue = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 const factDigest = (salt, owner, about, value) => sha256(JSON.stringify([salt, owner ?? null, about, value.trim()]));
+const factDigestsForValue = (salt, owner, about, value) => {
+  if (typeof value !== 'string' || !value.trim()) return [];
+  const exact = value.trim();
+  const norm = normForbidValue(exact);
+  const out = [factDigest(salt, owner, about, exact)];
+  if (norm && norm !== exact) out.push(factDigest(salt, owner, about, norm));
+  return out;
+};
 function forbidFactWrite(graph, owner, about, values, taken) {
   for (const rule of Array.isArray(graph.prohibitions) ? graph.prohibitions : []) {
     const id = typeof rule === 'string' ? rule : rule?.factId;
     if (id) taken.add(id);
-    if (rule?.salt && values.some(v => typeof v === 'string' && [owner ?? null, ...(owner ? [null] : [])].some(scope => rule.hashes?.includes(factDigest(rule.salt, scope, about, v))))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+    if (rule?.salt && values.some(v => typeof v === 'string' && [owner ?? null, ...(owner ? [null] : [])].some(scope => factDigestsForValue(rule.salt, scope, about, v).some(h => rule.hashes?.includes(h))))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
   }
   // Pre-tombstone stores still have their original change records.
   for (const row of graph.membrainLog ?? []) if (row?.kind === 'forbid' && row.targetId) {
     taken.add(row.targetId);
     if (row.aboutConceptId !== about) continue;
     const old = graph.membrainLog.flatMap(r => r.added ?? []).find(a => a.key === row.targetId && a.record?.type === 'fact')?.record;
-    if (old && (!old.scope || old.scope.agentProfileId === owner) && values.some(v => typeof v === 'string' && [old.value, old.displayFact].includes(v.trim()))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
+    if (old && (!old.scope || old.scope.agentProfileId === owner) && values.some(v => typeof v === 'string' && [old.value, old.displayFact].filter(x => typeof x === 'string').some(x => x.trim() === v.trim() || normForbidValue(x) === normForbidValue(v)))) fail('MEMORY_PROHIBITED', 'prohibited', 409);
   }
 }
 function conceptSlug(label, taken) {
@@ -1233,7 +1243,7 @@ export class OntologyStore {
       const nowIso = new Date().toISOString();
       const salt = randomBytes(16).toString('hex');
       graph.prohibitions = [...(Array.isArray(graph.prohibitions) ? graph.prohibitions : []), { factId: fact.id, salt,
-        hashes: [...new Set([fact.value, fact.displayFact].filter(v => typeof v === 'string').map(v => factDigest(salt, fact.scope?.agentProfileId, fact.about, v)))] }];
+        hashes: [...new Set([fact.value, fact.displayFact].filter(v => typeof v === 'string').flatMap(v => factDigestsForValue(salt, fact.scope?.agentProfileId, fact.about, v)))] }];
       const removedNodes = new Set([fact.id]);
       const removedEdgeIds = new Set();
       const removed = [];
@@ -1252,11 +1262,11 @@ export class OntologyStore {
         }
       }
       const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : [];
-      const creatorRow = log.find(row => !row?.revertedAt && row?.kind === 'fact_note' && Array.isArray(row.added) && row.added.some(item => item?.collection === 'nodes' && item.key === fact.id)) ?? null;
+      const creatorRow = log.find(row => !row?.revertedAt && ['fact_note', 'person_record'].includes(row?.kind) && Array.isArray(row.added) && row.added.some(item => item?.collection === 'nodes' && item.key === fact.id)) ?? null;
       const aboutId = typeof fact.about === 'string' && fact.about ? fact.about : null;
       let removedConceptId = null;
       if (aboutId && creatorRow && creatorRow.added.some(item => item?.collection === 'nodes' && item.key === aboutId)) {
-        const aboutUsedElsewhere = graph.nodes.some(node => node.id !== fact.id && node.id !== aboutId && node.about === aboutId)
+        const aboutUsedElsewhere = graph.nodes.some(node => node.id !== fact.id && node.id !== aboutId && (node.about === aboutId || node.subjectId === aboutId))
           || graph.snapshots.some(snap => snap.id === aboutId || snap.subjectId === aboutId)
           || graph.occurrences.some(occ => occ.conceptId === aboutId)
           || graph.edges.some(edge => !removedEdgeIds.has(edge.id) && !(edge.kind === 'observation' && edge.relation === 'discussed_at') && (edge.source === aboutId || edge.target === aboutId || edge.declaredBy === aboutId));
@@ -1265,6 +1275,25 @@ export class OntologyStore {
           removedNodes.add(aboutId);
           for (const edge of graph.edges) {
             if (edge.source === aboutId || edge.target === aboutId || edge.declaredBy === aboutId) addRemovedEdge(edge);
+          }
+        }
+      }
+      if (aboutId && !removedNodes.has(aboutId)) {
+        const aboutNode = graph.nodes.find(node => node.id === aboutId);
+        const secretNeedles = [fact.value, fact.displayFact, fact.summary].filter(v => typeof v === 'string' && v.trim().length >= 3).map(v => v.trim());
+        if (aboutNode && secretNeedles.length) {
+          const before = {};
+          const after = {};
+          if (typeof aboutNode.body === 'string' && secretNeedles.some(needle => aboutNode.body.includes(needle))) {
+            before.body = aboutNode.body;
+            after.body = `# ${aboutNode.label || aboutNode.id}`;
+          }
+          if (typeof aboutNode.summary === 'string' && secretNeedles.some(needle => aboutNode.summary.includes(needle))) {
+            before.summary = aboutNode.summary;
+            after.summary = aboutNode.label || aboutNode.id;
+          }
+          if (Object.keys(after).length) {
+            restoredChanges.push({ collection: 'nodes', key: aboutNode.id, before, after });
           }
         }
       }
@@ -1284,6 +1313,11 @@ export class OntologyStore {
         const items = [...(row.added ?? []), ...(row.removed ?? []), ...(row.changes ?? [])];
         if (!linked(row) && !items.some(item => [item, item.record, item.before, item.after].some(linked))) continue;
         row.redacted = true;
+        delete row.about;
+        delete row.summary;
+        delete row.body;
+        delete row.text;
+        delete row.note;
         const p = row.provenance ?? {};
         row.provenance = Object.fromEntries(['scope', 'agentProfileId', 'auto', 'confirmationId', 'turn'].filter(key => p[key] !== undefined).map(key => [key, p[key]]));
         for (const list of ['added', 'removed']) if (row[list]) row[list] = row[list].map(({ collection, key }) => ({ collection, key }));
@@ -1509,6 +1543,15 @@ export class OntologyStore {
           normKey(node.label) === want
           || (Array.isArray(node.aliases) && node.aliases.some(a => normKey(a) === want))
         )) || null;
+        if (!target) {
+          const wantCompact = normalizeSubjectKey(cleanSubjectTitle);
+          if (wantCompact) {
+            target = graph.nodes.find(node => isReusableSubject(node) && (
+              normalizeSubjectKey(node.label) === wantCompact
+              || (Array.isArray(node.aliases) && node.aliases.some(a => normalizeSubjectKey(a) === wantCompact))
+            )) || null;
+          }
+        }
       }
       let createdSubject = null;
       if (!target) {
@@ -1537,7 +1580,7 @@ export class OntologyStore {
           occurrences: [],
           referenceEdges: [],
           wikiLinks: [],
-          body: '# ' + titleForNew + '\n\n' + cleanFactText,
+          body: '# ' + titleForNew,
         };
         target = createdSubject;
       }
@@ -1950,6 +1993,312 @@ export class OntologyStore {
       this.#writeChanges(graph, entry.changes, 'after', entry);
       this.#db.exec('COMMIT');
       return { status: 'repaired', changeId: entry.changeId, repairedCount: removed.length + changes.length, repairedKinds: [...repairedKinds] };
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
+  /** Pure read-only near-duplicate subject report over the store's current graph. */
+  findNearDuplicateSubjects() {
+    this.#open();
+    const graph = this.readGraph();
+    if (!graph) return { findings: [], counts: { near_duplicate_subject: 0 } };
+    return findNearDuplicateSubjects(graph);
+  }
+
+  /**
+   * Lossless, 100% reversible merge of sourceId into targetId.
+   * Re-parents facts, snapshots, occurrences, relations, and edges from sourceId to targetId,
+   * preserves sourceId's label & aliases on targetId, and records one reversible change_log entry
+   * so revertChange(changeId) restores the exact split subjects, facts, and links byte-for-byte.
+   */
+  mergeSubjects(targetIdOrOpts, sourceIdArg, optsArg = {}) {
+    this.#open();
+    let targetId, sourceId, provenance = {}, expectedGraphHash;
+    if (plain(targetIdOrOpts)) {
+      ({ targetId, sourceId, provenance = {}, expectedGraphHash } = targetIdOrOpts);
+    } else {
+      targetId = targetIdOrOpts;
+      sourceId = sourceIdArg;
+      ({ provenance = {}, expectedGraphHash } = optsArg || {});
+    }
+    textId(targetId, 'targetId');
+    textId(sourceId, 'sourceId');
+    if (targetId === sourceId) fail('INVALID_ONTOLOGY_CHANGE', 'targetId and sourceId must be different');
+    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+      const isMergeableSubject = node => node
+        && node.type !== 'fact'
+        && node.type !== 'agent_note'
+        && node.type !== 'place'
+        && node.snapshotId == null
+        && node.timeSlice == null
+        && node.scope == null
+        && node.prohibited !== true
+        && node.forbidden !== true
+        && node.doNotRemember !== true;
+      const target = graph.nodes.find(node => node.id === targetId);
+      const sourceIndex = graph.nodes.findIndex(node => node.id === sourceId);
+      const source = sourceIndex >= 0 ? graph.nodes[sourceIndex] : null;
+      if (!target || !isMergeableSubject(target)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown or non-mergeable target subject', 404);
+      if (!source || !isMergeableSubject(source)) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown or non-mergeable source subject', 404);
+
+      const patchMap = new Map();
+      const recordPatch = (collection, record, keyField, updates) => {
+        const key = record[keyField];
+        const mapKey = `${collection}\0${key}`;
+        let entry = patchMap.get(mapKey);
+        if (!entry) {
+          entry = { collection, key, before: {}, after: {}, absentBefore: [] };
+        }
+        for (const [field, nextVal] of Object.entries(updates)) {
+          const had = Object.prototype.hasOwnProperty.call(record, field);
+          const origVal = had ? record[field] : undefined;
+          if (had && JSON.stringify(origVal) === JSON.stringify(nextVal)) {
+            delete entry.before[field];
+            delete entry.after[field];
+            entry.absentBefore = entry.absentBefore.filter(f => f !== field);
+            continue;
+          }
+          if (had) {
+            if (!Object.prototype.hasOwnProperty.call(entry.before, field) && !entry.absentBefore.includes(field)) {
+              entry.before[field] = structuredClone(origVal);
+            }
+          } else if (!entry.absentBefore.includes(field)) {
+            entry.absentBefore.push(field);
+          }
+          entry.after[field] = nextVal;
+        }
+        if (Object.keys(entry.after).length) patchMap.set(mapKey, entry);
+        else patchMap.delete(mapKey);
+      };
+
+      const normAlias = v => String(v ?? '').normalize('NFKC').trim().toLowerCase();
+      const existingAliases = Array.isArray(target.aliases) ? [...target.aliases] : [];
+      const aliasSeen = new Set([normAlias(target.label), ...existingAliases.map(normAlias)].filter(Boolean));
+      const nextAliases = [...existingAliases];
+      for (const candidate of [source.label, ...(Array.isArray(source.aliases) ? source.aliases : [])]) {
+        if (typeof candidate !== 'string' || !candidate.trim()) continue;
+        const clean = candidate.trim();
+        const k = normAlias(clean);
+        if (!k || aliasSeen.has(k)) continue;
+        aliasSeen.add(k);
+        nextAliases.push(clean);
+      }
+
+      const targetAbbr = plain(target.abbreviations) ? { ...target.abbreviations } : {};
+      let abbrChanged = false;
+      if (plain(source.abbreviations)) {
+        for (const [k, v] of Object.entries(source.abbreviations)) {
+          if (!Object.prototype.hasOwnProperty.call(targetAbbr, k)) {
+            targetAbbr[k] = structuredClone(v);
+            abbrChanged = true;
+          }
+        }
+      }
+
+      const rewriteRelationsMap = (baseRel, extraRel, ownerId) => {
+        const next = {};
+        const addEntries = (relObj) => {
+          if (!plain(relObj)) return;
+          for (const [rel, targets] of Object.entries(relObj)) {
+            if (!Array.isArray(targets)) continue;
+            const list = next[rel] || [];
+            const seen = new Set(list);
+            for (const rawT of targets) {
+              const t = rawT === sourceId ? targetId : rawT;
+              if (t === ownerId || seen.has(t)) continue;
+              seen.add(t);
+              list.push(t);
+            }
+            if (list.length) next[rel] = list;
+          }
+        };
+        addEntries(baseRel);
+        if (extraRel) addEntries(extraRel);
+        return next;
+      };
+
+      const rewriteRelationEdgesList = (baseEdges, extraEdges) => {
+        const out = [];
+        const seen = new Set();
+        const addList = (arr) => {
+          if (!Array.isArray(arr)) return;
+          for (const item of arr) {
+            if (!plain(item)) continue;
+            const s = item.source === sourceId ? targetId : item.source;
+            const t = item.target === sourceId ? targetId : item.target;
+            if (s === t) continue;
+            const sig = JSON.stringify([s, item.relation, t]);
+            if (seen.has(sig)) continue;
+            seen.add(sig);
+            out.push(s !== item.source || t !== item.target ? { ...structuredClone(item), source: s, target: t } : structuredClone(item));
+          }
+        };
+        addList(baseEdges);
+        if (extraEdges) addList(extraEdges);
+        return out;
+      };
+
+      const targetUpdates = {};
+      if (JSON.stringify(nextAliases) !== JSON.stringify(target.aliases ?? [])) targetUpdates.aliases = nextAliases;
+      if (abbrChanged) targetUpdates.abbreviations = targetAbbr;
+      const mergedTargetRels = rewriteRelationsMap(target.relations, source.relations, targetId);
+      if (JSON.stringify(mergedTargetRels) !== JSON.stringify(target.relations ?? {})) targetUpdates.relations = mergedTargetRels;
+      const mergedTargetRelEdges = rewriteRelationEdgesList(target.relationEdges, source.relationEdges);
+      if (JSON.stringify(mergedTargetRelEdges) !== JSON.stringify(target.relationEdges ?? [])) targetUpdates.relationEdges = mergedTargetRelEdges;
+      if (Object.keys(targetUpdates).length) recordPatch('nodes', target, 'id', targetUpdates);
+
+      let movedFacts = 0;
+      let movedSnapshots = 0;
+      let rewiredEdges = 0;
+
+      for (const node of graph.nodes) {
+        if (!node || node.id === sourceId || node.id === targetId) continue;
+        const updates = {};
+        if (node.about === sourceId) { updates.about = targetId; if (node.type === 'fact') movedFacts += 1; }
+        if (node.subjectId === sourceId && node.snapshotId == null) updates.subjectId = targetId;
+        if (plain(node.relations) && Object.values(node.relations).some(arr => Array.isArray(arr) && arr.includes(sourceId))) {
+          const nextRels = rewriteRelationsMap(node.relations, null, node.id);
+          if (JSON.stringify(nextRels) !== JSON.stringify(node.relations)) updates.relations = nextRels;
+        }
+        if (Array.isArray(node.relationEdges) && node.relationEdges.some(re => re && (re.source === sourceId || re.target === sourceId))) {
+          const nextRe = rewriteRelationEdgesList(node.relationEdges, null);
+          if (JSON.stringify(nextRe) !== JSON.stringify(node.relationEdges)) updates.relationEdges = nextRe;
+        }
+        if (Object.keys(updates).length) recordPatch('nodes', node, 'id', updates);
+      }
+
+      const nodesById = new Map(graph.nodes.map(n => [n.id, n]));
+      for (const snap of graph.snapshots) {
+        if (!snap) continue;
+        const docNode = nodesById.get(snap.id);
+        const snapSubjectMatches = snap.subjectId === sourceId;
+        const snapOccs = Array.isArray(snap.occurrences) ? snap.occurrences : [];
+        const hasOccTouch = snapSubjectMatches || snapOccs.some(o => o && (o.conceptId === sourceId || o.subjectId === sourceId));
+        if (!hasOccTouch) continue;
+        if (snapSubjectMatches) movedSnapshots += 1;
+        const nextSnapOccs = snapOccs.map(occ => {
+          if (!occ) return occ;
+          const nextConcept = occ.conceptId === sourceId ? targetId : occ.conceptId;
+          const nextSubj = snapSubjectMatches || occ.subjectId === sourceId ? targetId : occ.subjectId;
+          if (nextConcept === occ.conceptId && nextSubj === occ.subjectId) return structuredClone(occ);
+          return { ...structuredClone(occ), conceptId: nextConcept, subjectId: nextSubj };
+        });
+        const snapUpdates = {};
+        if (snapSubjectMatches) snapUpdates.subjectId = targetId;
+        if (JSON.stringify(nextSnapOccs) !== JSON.stringify(snapOccs)) snapUpdates.occurrences = nextSnapOccs;
+        if (Object.keys(snapUpdates).length) recordPatch('snapshots', snap, 'snapshotId', snapUpdates);
+        if (docNode) {
+          const docUpdates = {};
+          if (snapSubjectMatches && docNode.subjectId === sourceId) docUpdates.subjectId = targetId;
+          if (JSON.stringify(nextSnapOccs) !== JSON.stringify(docNode.occurrences ?? [])) docUpdates.occurrences = structuredClone(nextSnapOccs);
+          if (Object.keys(docUpdates).length) recordPatch('nodes', docNode, 'id', docUpdates);
+        }
+      }
+
+      for (const occ of graph.occurrences) {
+        if (!occ) continue;
+        const occUpdates = {};
+        if (occ.conceptId === sourceId) occUpdates.conceptId = targetId;
+        if (occ.subjectId === sourceId) occUpdates.subjectId = targetId;
+        if (Object.keys(occUpdates).length) recordPatch('occurrences', occ, 'refId', occUpdates);
+      }
+
+      const survivingEdgeBySig = new Map();
+      for (const edge of graph.edges) {
+        if (!edge) continue;
+        if (edge.source === sourceId || edge.target === sourceId || edge.declaredBy === sourceId) continue;
+        const sig = JSON.stringify([edge.source, edge.relation, edge.target]);
+        if (!survivingEdgeBySig.has(sig)) survivingEdgeBySig.set(sig, edge);
+      }
+      const removedEdgesAsc = [];
+      graph.edges.forEach((edge, index) => {
+        if (!edge) return;
+        if (edge.source !== sourceId && edge.target !== sourceId && edge.declaredBy !== sourceId) return;
+        const nextSource = edge.source === sourceId ? targetId : edge.source;
+        const nextTarget = edge.target === sourceId ? targetId : edge.target;
+        const nextDeclaredBy = edge.declaredBy === sourceId ? targetId : edge.declaredBy;
+        if (nextSource === nextTarget) {
+          removedEdgesAsc.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
+          return;
+        }
+        const sig = JSON.stringify([nextSource, edge.relation, nextTarget]);
+        const existing = survivingEdgeBySig.get(sig);
+        if (existing) {
+          if (edge.kind === 'observation' && edge.relation === 'discussed_at' && existing.kind === 'observation' && existing.relation === 'discussed_at') {
+            const existingPatch = patchMap.get(`edges\0${existing.id}`);
+            const curCount = Number.isSafeInteger(existingPatch?.after?.count) ? existingPatch.after.count : (Number.isSafeInteger(existing.count) ? existing.count : 0);
+            const curFirst = Number.isFinite(existingPatch?.after?.firstAt) ? existingPatch.after.firstAt : (Number.isFinite(existing.firstAt) ? existing.firstAt : Infinity);
+            const curLast = Number.isFinite(existingPatch?.after?.lastAt) ? existingPatch.after.lastAt : (Number.isFinite(existing.lastAt) ? existing.lastAt : -Infinity);
+            const curTurns = Array.isArray(existingPatch?.after?.turns) ? existingPatch.after.turns : (Array.isArray(existing.turns) ? existing.turns : []);
+            const addCount = Number.isSafeInteger(edge.count) ? edge.count : 1;
+            const nextFirst = Number.isFinite(edge.firstAt) ? Math.min(curFirst, edge.firstAt) : (Number.isFinite(curFirst) ? curFirst : undefined);
+            const nextLast = Number.isFinite(edge.lastAt) ? Math.max(curLast, edge.lastAt) : (Number.isFinite(curLast) ? curLast : undefined);
+            const nextTurns = mergeObservedTurns(curTurns, Array.isArray(edge.turns) ? edge.turns : [], null);
+            const obsUpdates = { count: curCount + addCount };
+            if (nextFirst !== undefined) obsUpdates.firstAt = nextFirst;
+            if (nextLast !== undefined) obsUpdates.lastAt = nextLast;
+            if (JSON.stringify(nextTurns) !== JSON.stringify(existing.turns ?? [])) obsUpdates.turns = nextTurns;
+            recordPatch('edges', existing, 'id', obsUpdates);
+          }
+          removedEdgesAsc.push({ collection: 'edges', key: edge.id, record: structuredClone(edge), index });
+          return;
+        }
+        const edgeUpdates = {};
+        if (nextSource !== edge.source) edgeUpdates.source = nextSource;
+        if (nextTarget !== edge.target) edgeUpdates.target = nextTarget;
+        if (nextDeclaredBy !== edge.declaredBy) edgeUpdates.declaredBy = nextDeclaredBy;
+        if (Object.keys(edgeUpdates).length) {
+          recordPatch('edges', edge, 'id', edgeUpdates);
+          rewiredEdges += 1;
+        }
+        survivingEdgeBySig.set(sig, edge);
+      });
+
+      const changes = [...patchMap.values()].map(item => (item.absentBefore.length ? item : { collection: item.collection, key: item.key, before: item.before, after: item.after }));
+      const removed = [
+        ...removedEdgesAsc.reverse(),
+        { collection: 'nodes', key: sourceId, record: structuredClone(source), index: sourceIndex },
+      ];
+      const nowIso = new Date().toISOString();
+      const entry = {
+        changeId: `chg-${sha256(`merge_subjects\0${targetId}\0${sourceId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
+        at: nowIso,
+        kind: 'merge_subjects',
+        subjectId: targetId,
+        snapshotId: null,
+        aboutConceptId: targetId,
+        mergedFromId: sourceId,
+        about: `${source.label || sourceId} -> ${target.label || targetId}`,
+        provenance: JSON.parse(jsonText({ source: 'ontology-subject-merge', humanDecision: true, decisionOwner: 'person', confirmedByPerson: true, ...provenance })),
+        changes,
+        added: [],
+        removed,
+      };
+      this.#writeChanges(graph, entry.changes, 'after', entry);
+      this.#db.exec('COMMIT');
+      return {
+        status: 'merged',
+        changeId: entry.changeId,
+        kind: 'merge_subjects',
+        targetId,
+        sourceId,
+        targetLabel: target.label || targetId,
+        sourceLabel: source.label || sourceId,
+        movedFacts,
+        movedSnapshots,
+        rewiredEdges,
+        removedEdges: removedEdgesAsc.length,
+        changed: changes.length + removed.length,
+      };
     } catch (cause) {
       try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
       throw cause;

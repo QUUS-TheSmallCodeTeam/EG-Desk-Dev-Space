@@ -29,7 +29,36 @@ export function createOntologyZone(deps) {
     label: '캔버스에 묶기',
     hint: '이 주제를 캔버스 엔티티 프레임으로 묶어 카드를 함께 정리합니다',
   });
-  function buildPromoteFrameDetail(hvm) {
+  function collectOpenCanvasCards(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    let nodes = [];
+    try {
+      nodes = Array.from(doc.querySelectorAll('#egd-canvas-layer > .egd-canvas-card, .egd-canvas-card'));
+    } catch { return []; }
+    const cards = [];
+    const seen = new Set();
+    for (const card of nodes) {
+      if (!card || !card.id || seen.has(card.id)) continue;
+      const cls = String(card.className || '');
+      if (card.classList?.contains?.('egd-ontology-card') || cls.includes('egd-ontology-card')) continue;
+      seen.add(card.id);
+      const isBrowser = card.classList?.contains?.('egd-browser-card') || cls.includes('egd-browser-card');
+      const isFile = card.classList?.contains?.('egd-file-card') || cls.includes('egd-file-card');
+      const isMemo = card.classList?.contains?.('egd-memo-card') || cls.includes('egd-memo-card');
+      const isTerminal = card.classList?.contains?.('egd-terminal-card') || cls.includes('egd-terminal-card');
+      const kind = isBrowser ? 'browser' : isFile ? 'file' : isMemo ? 'memo' : isTerminal ? 'terminal' : (card.dataset?.cardKind || 'card');
+      const titleEl = card.querySelector?.('.egd-card-title, .egd-desk-window-title');
+      const urlEl = card.querySelector?.('.egd-card-url');
+      const memoEl = isMemo ? card.querySelector?.('textarea, .egd-memo-text, .egd-memo-body') : null;
+      const title = String(card._browserState?.title || titleEl?.textContent || card.dataset?.title || card.getAttribute?.('aria-label') || '').trim();
+      const url = String(card._browserState?.uri || urlEl?.value || card._sourceRef?.uri || card.dataset?.url || '').trim();
+      const filePath = String(card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || card.dataset?.filePath || '').trim();
+      const text = String(memoEl?.value || memoEl?.textContent || card.dataset?.memoText || '').trim();
+      cards.push({ id: String(card.id), kind, title, url, filePath, text, className: cls });
+    }
+    return cards;
+  }
+  function buildPromoteFrameDetail(hvm, { mapV2 = null, doc = null, openCards = null } = {}) {
     const topic = hvm?.focusedTopic;
     if (!topic || !topic.id) return null;
     const topicMeta = (Array.isArray(hvm?.topics) ? hvm.topics : []).find((t) => t?.id === topic.id) || null;
@@ -53,11 +82,24 @@ export function createOntologyZone(deps) {
     const factCount = Number.isFinite(topicMeta?.activeFactCount) ? topicMeta.activeFactCount : computedCount;
     const rawSummary = snippets.join(' · ');
     const summary = rawSummary.length > 140 ? `${rawSummary.slice(0, 139)}…` : rawSummary;
+    const liveCards = Array.isArray(openCards) ? openCards : collectOpenCanvasCards(doc);
+    let cardIds = [];
+    let matchedCards = [];
+    if (liveCards.length && typeof mapV2?.matchCanvasCardsForSubject === 'function') {
+      try {
+        const matched = mapV2.matchCanvasCardsForSubject(topic, liveCards);
+        if (Array.isArray(matched?.matchedCardIds) && matched.matchedCardIds.length) {
+          cardIds = matched.matchedCardIds;
+          matchedCards = Array.isArray(matched.matches) ? matched.matches : [];
+        }
+      } catch { /* fallback to empty cardIds */ }
+    }
     return {
       subjectId: String(topic.id),
       label: String(topic.label || topic.id),
       factCount,
       summary,
+      ...(cardIds.length ? { cardIds, matchedCards } : {}),
     };
   }
   function dispatchPromoteFrameEvent(detail, targets, callback) {
@@ -2244,7 +2286,10 @@ export function createOntologyZone(deps) {
               data: { testid: 'ontology-promote-frame', subjectId: hvm.focusedTopic.id },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const detail = buildPromoteFrameDetail(hvm);
+                const detail = buildPromoteFrameDetail(hvm, {
+                  mapV2,
+                  doc: ev?.currentTarget?.ownerDocument || stage?.ownerDocument || humanCard?.ownerDocument || null,
+                });
                 if (!detail) return;
                 dispatchPromoteFrameEvent(detail, [ev?.currentTarget || promoteFrameBtn, stage, humanCard], promoteFrameHandler);
               },

@@ -1,3 +1,4 @@
+import { normalizeSubjectKey } from './egdesk-ontology-lint.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions, RECENT_MAX, RECENT_CHARS, cleanRecent, RECENT_HEADING, RECENT_ONLY_THIS, decisionInput } from './egdesk-decision-questions.mjs'
 import { isOntologySelfDescription } from './egdesk-context-setup.mjs'
 import { branchDescription, branchView, insideOptions, INSIDE_QUESTION_DROPPED } from './egdesk-membrain-branch.mjs'
@@ -374,7 +375,11 @@ export function checkCreateDraft(raw, { existing = false, pool = [], takenSubjec
   else {
     const named = typeof value.subject === 'string' ? value.subject.trim().replace(/^(["'“‘「])(.*)(["'”’」])$/s, '$2').trim() : null
     if (!isLine(named)) return rejected('name', 'engine_name_rejected')
-    if (takenSubjectLabels.some(label => String(label).trim().toLowerCase() === named.toLowerCase())) return rejected('name', 'engine_name_rejected')
+    const namedKey = normalizeSubjectKey(named)
+    if (takenSubjectLabels.some(label => {
+      const s = String(label).trim().toLowerCase()
+      return s === named.toLowerCase() || (namedKey && normalizeSubjectKey(String(label)) === namedKey)
+    })) return rejected('name', 'engine_name_rejected')
     subject = named
   }
   if (!Array.isArray(value.components) || value.components.length > MAX_COMPONENTS) return rejected('component_shape')

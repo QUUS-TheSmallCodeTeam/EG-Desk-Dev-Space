@@ -11,12 +11,33 @@ const list = value => (Array.isArray(value) ? value : [])
 const text = value => (typeof value === 'string' && value ? value : null)
 const keyOf = value => (typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : '')
 const findingId = (kind, ...parts) => `${kind}:${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 12)}`
+const PROHIBITED_STATES = new Set(['prohibited', 'forbidden', 'do_not_remember'])
+const isProhibited = item => Boolean(item && typeof item === 'object' && (
+  item.prohibited === true || item.forbidden === true || item.doNotRemember === true
+  || PROHIBITED_STATES.has(keyOf(item.status)) || PROHIBITED_STATES.has(keyOf(item.memoryPolicy))
+  || PROHIBITED_STATES.has(keyOf(item.type)) || PROHIBITED_STATES.has(keyOf(item.kind))
+))
+
+/** Pure normalized subject key: NFKC + lowercase + strips whitespace, underscores, slashes, middle dots, bullets, and Unicode dashes. */
+export function normalizeSubjectKey(value) {
+  if (typeof value !== 'string') return ''
+  return value.normalize('NFKC').toLowerCase().replace(/[\s_·•/\p{Pd}]+/gu, '')
+}
 
 /** graph (the store's readGraph() result) → { findings: [{ id, kind, subject, refs, detail }], counts } (never throws on a malformed graph; unreadable parts are skipped) */
 export function lintOntologyGraph(graph) {
   const isObject = item => item !== null && typeof item === 'object'
-  const nodes = list(graph?.nodes).filter(node => text(node?.id)), edges = list(graph?.edges).filter(isObject), snapshots = list(graph?.snapshots).filter(isObject)
-  const occurrences = list(graph?.occurrences).filter(isObject), referenceEdges = list(graph?.referenceEdges).filter(isObject)
+  const rawNodes = list(graph?.nodes).filter(node => text(node?.id))
+  const blockedNodeIds = new Set(rawNodes.filter(isProhibited).map(node => node.id))
+  for (const rule of list(graph?.prohibitions)) {
+    const id = typeof rule === 'string' ? rule : text(rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id)
+    if (id) blockedNodeIds.add(id)
+  }
+  const nodes = rawNodes.filter(node => !blockedNodeIds.has(node.id) && !blockedNodeIds.has(node.about) && !blockedNodeIds.has(node.subjectId))
+  const edges = list(graph?.edges).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.source) && !blockedNodeIds.has(item.target) && !blockedNodeIds.has(item.declaredBy))
+  const snapshots = list(graph?.snapshots).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.id) && !blockedNodeIds.has(item.subjectId))
+  const occurrences = list(graph?.occurrences).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.conceptId) && !blockedNodeIds.has(item.subjectId))
+  const referenceEdges = list(graph?.referenceEdges).filter(item => isObject(item) && !isProhibited(item) && !blockedNodeIds.has(item.declaredBy))
   const concepts = new Set(nodes.map(node => node.id)), snapshotIds = new Set(snapshots.map(item => item?.snapshotId).filter(text))
   const refIds = new Set(occurrences.map(item => item?.refId).filter(text))
   const found = new Map()
@@ -114,6 +135,88 @@ export function lintOntologyGraph(graph) {
   const findings = [...found.values()].sort((a, b) => (a.kind === b.kind ? (a.subject === b.subject ? (a.id < b.id ? -1 : 1) : a.subject < b.subject ? -1 : 1) : LINT_KINDS.indexOf(a.kind) - LINT_KINDS.indexOf(b.kind)))
   const counts = Object.fromEntries(LINT_KINDS.map(kind => [kind, findings.filter(item => item.kind === kind).length]))
   return { findings, counts }
+}
+
+/**
+ * Pure read-only near-duplicate subject detection over a graph.
+ * Flags distinct subject-like concept nodes whose normalized keys collide (e.g. spacing, dash, underscore, or width differences).
+ * Skips facts, agent notes, places, snapshot docs, agent-scoped records, and prohibited nodes.
+ */
+export function findNearDuplicateSubjects(graph) {
+  const rawNodes = list(graph?.nodes).filter(node => node && typeof node === 'object' && text(node.id))
+  const blocked = new Set(rawNodes.filter(isProhibited).map(node => node.id))
+  for (const rule of list(graph?.prohibitions)) {
+    const id = typeof rule === 'string' ? rule : text(rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id)
+    if (id) blocked.add(id)
+  }
+  const isSubjectNode = node => !blocked.has(node.id)
+    && node.type !== 'fact'
+    && node.type !== 'agent_note'
+    && node.type !== 'place'
+    && node.snapshotId == null
+    && node.timeSlice == null
+    && node.scope == null
+  const subjects = rawNodes.filter(isSubjectNode)
+  const byId = new Map(subjects.map(node => [node.id, node]))
+  const factCountBySubject = new Map()
+  for (const node of rawNodes) {
+    if (node.type !== 'fact' || blocked.has(node.id) || node.supersededBy || node.scope != null) continue
+    const ownerId = text(node.about) ?? text(node.subjectId)
+    if (ownerId && byId.has(ownerId)) factCountBySubject.set(ownerId, (factCountBySubject.get(ownerId) || 0) + 1)
+  }
+  const snapCountBySubject = new Map()
+  for (const snap of list(graph?.snapshots)) {
+    if (!snap || typeof snap !== 'object' || isProhibited(snap)) continue
+    const ownerId = text(snap.subjectId)
+    if (ownerId && byId.has(ownerId)) snapCountBySubject.set(ownerId, (snapCountBySubject.get(ownerId) || 0) + 1)
+  }
+  const edgeCountBySubject = new Map()
+  for (const edge of list(graph?.edges)) {
+    if (!edge || typeof edge !== 'object' || isProhibited(edge)) continue
+    for (const end of [edge.source, edge.target]) {
+      if (text(end) && byId.has(end)) edgeCountBySubject.set(end, (edgeCountBySubject.get(end) || 0) + 1)
+    }
+  }
+  const buckets = new Map()
+  for (const node of subjects) {
+    const keys = new Set([text(node.label), ...list(node.aliases).map(text)].filter(Boolean).map(normalizeSubjectKey).filter(Boolean))
+    for (const key of keys) {
+      if (!buckets.has(key)) buckets.set(key, new Set())
+      buckets.get(key).add(node.id)
+    }
+  }
+  const found = new Map()
+  for (const [key, owners] of buckets) {
+    if (owners.size < 2) continue
+    const sortedIds = [...owners].sort()
+    const id = findingId('near_duplicate_subject', key, ...sortedIds)
+    if (found.has(id)) continue
+    const ranked = sortedIds
+      .map(subjectId => {
+        const node = byId.get(subjectId)
+        return {
+          id: subjectId,
+          label: text(node?.label) ?? subjectId,
+          factCount: factCountBySubject.get(subjectId) || 0,
+          snapshotCount: snapCountBySubject.get(subjectId) || 0,
+          edgeCount: edgeCountBySubject.get(subjectId) || 0,
+        }
+      })
+      .sort((a, b) => (b.factCount - a.factCount) || (b.snapshotCount - a.snapshotCount) || (b.edgeCount - a.edgeCount) || (a.id < b.id ? -1 : 1))
+    const targetId = ranked[0].id
+    const sourceIds = ranked.slice(1).map(item => item.id)
+    found.set(id, {
+      id,
+      kind: 'near_duplicate_subject',
+      key,
+      targetId,
+      sourceIds,
+      subjects: ranked.map(({ id: sid, label, factCount, snapshotCount }) => ({ id: sid, label, factCount, snapshotCount })),
+      refs: sortedIds,
+    })
+  }
+  const findings = [...found.values()].sort((a, b) => (a.key === b.key ? (a.id < b.id ? -1 : 1) : a.key < b.key ? -1 : 1))
+  return { findings, counts: { near_duplicate_subject: findings.length } }
 }
 
 /** Reads the store's current graph (read only) and lints it. → { status: 'ok', findings, counts } | { status: 'unavailable' } */

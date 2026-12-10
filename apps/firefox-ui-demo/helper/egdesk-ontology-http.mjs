@@ -530,6 +530,26 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
       send(status, { code: error?.code || 'ONTOLOGY_EDIT_FAILED', error: error?.message || 'Could not edit memory' })
     }
+  } else if (windowLogOn(windowLog) && req.method === 'POST' && url.pathname === '/ontology/subject/merge' && !url.search) {
+    // Lossless reversible merge of near-duplicate subjects (sourceId into targetId).
+    let body
+    try { body = await readJsonBody(req, { maxBytes: 4 * 1024 }) }
+    catch { send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }); return true }
+    let activeStore
+    try { activeStore = typeof store === 'function' ? await store() : store }
+    catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true }
+    if (!activeStore || typeof activeStore.mergeSubjects !== 'function') {
+      send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }); return true
+    }
+    try {
+      const result = activeStore.mergeSubjects(body?.targetId, body?.sourceId, {
+        provenance: { source: 'ontology-ui-subject-merge' },
+      })
+      send(200, result, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+    } catch (error) {
+      const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
+      send(status, { code: error?.code || 'ONTOLOGY_MERGE_FAILED', error: error?.message || 'Could not merge subjects' })
+    }
   } else if (windowLogOn(lint) && req.method === 'GET' && url.pathname === '/ontology/lint' && !url.search) {
     // Round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT): read-only structure findings of the store's current graph. Absent flag: this path is an unknown route.
     try {

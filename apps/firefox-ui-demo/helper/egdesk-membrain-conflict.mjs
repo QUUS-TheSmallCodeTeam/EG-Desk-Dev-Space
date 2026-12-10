@@ -51,12 +51,25 @@ function resolveConflictTarget(priors, targetRead) {
   return { resolved: false, priors }
 }
 
+const conflictTokens = text => {
+  const clean = String(text ?? '').normalize('NFKC').toLowerCase()
+  const raw = clean.match(/[a-z0-9가-힣]{2,}/g) || []
+  const out = new Set()
+  for (const tok of raw) {
+    out.add(tok)
+    const stripped = tok.replace(/(?:에서|으로|까지|부터|처럼|보다|하고|입니다|이다|했다|한다|은|는|이|가|을|를|의|에|로|도|만|와|과)$/, '')
+    if (stripped.length >= 2) out.add(stripped)
+  }
+  return out
+}
+
 /**
- * priorFacts(graph, aboutId, scope) → [{ id, value, at, source, confirmedByPerson }] the current recorded values about the same thing and the same scope, oldest first.
+ * priorFacts(graph, aboutId, scope, { message }?) → [{ id, value, at, source, confirmedByPerson }] the current recorded values about the same thing and the same scope, oldest first.
  * Facts only (type 'fact', about === aboutId, same scope), never a value already superseded. A fact whose record was not made by an automatic write
  * (the person confirmed it, an import, or no change-log row) counts as confirmed by the person: it is never replaced.
+ * When more than CONFLICT_MAX_PRIORS active facts exist and message is provided, selects the most lexically relevant priors (tie-broken by recency) while preserving oldest-first order.
  */
-export function priorFacts(graph, aboutId, scope = null) {
+export function priorFacts(graph, aboutId, scope = null, { message = '' } = {}) {
   if (!graph || typeof aboutId !== 'string' || !aboutId) return []
   const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
   const rowByNodeId = new Map()
@@ -70,12 +83,29 @@ export function priorFacts(graph, aboutId, scope = null) {
   const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node?.decisionOwner ?? '').toLowerCase())
   const out = []
   for (const node of Array.isArray(graph.nodes) ? graph.nodes : []) {
-    if (node?.type !== 'fact' || node.about !== aboutId || node.supersededBy || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
+    if (node?.type !== 'fact' || node.about !== aboutId || node.supersededBy || node.prohibited === true || node.forbidden === true || typeof node.value !== 'string' || !node.value.trim() || !sameScope(node)) continue
     const row = rowByNodeId.get(node.id)
     const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
     out.push({ id: node.id, value: node.value.trim(), at: row?.at ?? null, source: row ? { changeId: row.changeId, at: row.at ?? null, auto } : { changeId: null, at: null, auto: false }, confirmedByPerson: !auto })
   }
-  return out.slice(-CONFLICT_MAX_PRIORS)
+  if (out.length <= CONFLICT_MAX_PRIORS || typeof message !== 'string' || !message.trim()) return out.slice(-CONFLICT_MAX_PRIORS)
+  const msgTokens = conflictTokens(message)
+  if (!msgTokens.size) return out.slice(-CONFLICT_MAX_PRIORS)
+  const ranked = out.map((item, idx) => {
+    const valTokens = conflictTokens(item.value)
+    let score = 0
+    for (const tok of msgTokens) {
+      if (valTokens.has(tok)) score += tok.length >= 3 ? 3 : 2
+      else if (tok.length >= 2 && item.value.normalize('NFKC').toLowerCase().includes(tok)) score += 1
+    }
+    return { item, idx, score }
+  })
+  const picked = ranked
+    .sort((a, b) => (b.score - a.score) || (b.idx - a.idx))
+    .slice(0, CONFLICT_MAX_PRIORS)
+    .sort((a, b) => a.idx - b.idx)
+    .map(entry => entry.item)
+  return picked
 }
 
 /** The decision model reads the new statement and the earlier values with their dates (context for the judgment, never to record). */
@@ -94,7 +124,7 @@ export function conflictInput(message, priors) {
  * An answer under the bar means it cannot be decided: 'conflict'. A missing or failed answer is not a judgment: 'add' (the record is written as it is without the flag).
  */
 export async function planConflict({ graph, aboutId, scope = null, message, client, thresholds: overrides, timeoutMs, signal } = {}) {
-  const priors = priorFacts(graph, aboutId, scope)
+  const priors = priorFacts(graph, aboutId, scope, { message })
   if (!priors.length || !client) return { mode: CONFLICT_ADD, priors: [] }
   const thresholds = decisionThresholds(overrides)
   const questions = [choiceQuestion('membrain_fact_conflict', CONFLICT_QUESTION, tableOptions(CONFLICT_OPTIONS))]

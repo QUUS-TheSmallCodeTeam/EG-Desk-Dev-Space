@@ -1,3 +1,4 @@
+import { normalizeSubjectKey } from './egdesk-ontology-lint.mjs'
 import { choiceQuestion, compactText, decisionThresholds, readChoice, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { RECENT_ONLY_THIS, cleanRecent, conceptPool, decisionInput, topicParticle } from './egdesk-membrain-create.mjs'
 import { maskSecrets } from './egdesk-secret-mask.mjs'
@@ -418,8 +419,9 @@ export function readMultiThings(raw, { checkName, maxFact = 300, max = MAX_MULTI
     if (!item || typeof item.name !== 'string' || typeof item.fact !== 'string') continue
     const name = checkName(item.name)?.name
     const fact = item.fact.replace(/\s+/g, ' ').trim()
-    if (!name || !fact || fact.length > maxFact || fact.includes('```') || seen.has(name.toLowerCase())) continue
-    seen.add(name.toLowerCase()); things.push({ name, fact })
+    const dedupeKey = normalizeSubjectKey(name) || name.toLowerCase()
+    if (!name || !fact || fact.length > maxFact || fact.includes('```') || seen.has(dedupeKey)) continue
+    seen.add(dedupeKey); things.push({ name, fact })
   }
   return things.length ? { things } : { reason: 'engine_no_things' }
 }

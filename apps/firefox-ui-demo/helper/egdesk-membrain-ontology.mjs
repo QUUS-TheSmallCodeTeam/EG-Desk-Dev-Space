@@ -1,3 +1,4 @@
+import { normalizeSubjectKey } from './egdesk-ontology-lint.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { candidatesFromOntologyGraph, planTimelineTransition } from './egdesk-context-setup.mjs'
 import { AGENT_SCOPE_TEXT, graphForAgent, scopeAgentOf } from './egdesk-ontology-agent-scope.mjs'
@@ -666,10 +667,23 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         const read = readMultiThings(named.raw, { checkName: raw => checkConceptName(raw) })
         if (!read.things) return fail(job, read.reason)
         const pool = conceptPool(graph, { limit: 100000 })
+        const nodesById = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node?.id, node]))
+        const findSameConcept = (rawName) => {
+          const exact = rawName.trim().toLowerCase()
+          const hitExact = pool.find(item => item.label.trim().toLowerCase() === exact)
+          if (hitExact) return hitExact
+          const normWant = normalizeSubjectKey(rawName)
+          if (!normWant) return null
+          return pool.find(item => {
+            if (normalizeSubjectKey(item.label) === normWant) return true
+            const rawNode = nodesById.get(item.id)
+            return Array.isArray(rawNode?.aliases) && rawNode.aliases.some(alias => normalizeSubjectKey(alias) === normWant)
+          }) || null
+        }
         const privateName = privateTo ? (privateTo.label ?? AGENT_SCOPE_TEXT.unknownAgent) : null
         const items = [], usedIds = new Set()
         for (const thing of read.things) {
-          const same = pool.find(item => item.label.trim().toLowerCase() === thing.name.toLowerCase())
+          const same = findSameConcept(thing.name)
           if (same && usedIds.has(same.id)) continue
           if (same) usedIds.add(same.id)
           const label = privateTo ? AGENT_SCOPE_TEXT.noteLabel(MEMBRAIN_FACT_TEXT.label(thing.name), privateName) : MEMBRAIN_FACT_TEXT.label(thing.name)
@@ -692,7 +706,16 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
         if (!('raw' in named)) return fail(job, named.reason)
         const checkedName = checkConceptName(named.raw)
         if (!checkedName.name) return fail(job, checkedName.reason)
-        const same = conceptPool(graph, { limit: 100000 }).find(item => item.label.trim().toLowerCase() === checkedName.name.toLowerCase())
+        const poolAll = conceptPool(graph, { limit: 100000 })
+        const nodesByIdAll = new Map((Array.isArray(graph?.nodes) ? graph.nodes : []).map(node => [node?.id, node]))
+        const exactWant = checkedName.name.trim().toLowerCase()
+        const normWant = normalizeSubjectKey(checkedName.name)
+        const same = poolAll.find(item => item.label.trim().toLowerCase() === exactWant)
+          || (normWant ? poolAll.find(item => {
+            if (normalizeSubjectKey(item.label) === normWant) return true
+            const rawNode = nodesByIdAll.get(item.id)
+            return Array.isArray(rawNode?.aliases) && rawNode.aliases.some(alias => normalizeSubjectKey(alias) === normWant)
+          }) : null)
         if (same) { aboutId = same.id; about = graph.nodes.find(node => node.id === same.id) }
         else { about = { id: null, label: checkedName.name }; newConcept = { label: checkedName.name, body: `# ${checkedName.name}\n\n${(entry.guide ? MEMBRAIN_GUIDE_TEXT : MEMBRAIN_NEW_THING_TEXT).thingBody(checkedName.name)}` } }
       }
@@ -967,7 +990,7 @@ export function createMembrainOntology({ enabled, dreamFor = null, dreamQuestion
       return { answered: answer }
     }
     if (verdict.status === 'forbid' && verdict.target) {
-      const summary = verdict.target.aboutLabel || verdict.target.displayText || verdict.target.label || ''
+      const summary = verdict.target.aboutLabel || ''
       if (!target || typeof target.applyMemoryForbid !== 'function') {
         return { verdict: 'forbid_failed', action: 'forbid', targetId: verdict.target.id, reason: 'store_unavailable', summary, receipt: verdict.receipt }
       }

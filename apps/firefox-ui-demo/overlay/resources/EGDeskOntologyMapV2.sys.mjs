@@ -273,13 +273,20 @@ const NON_SUBJECT_TYPES = new Set([
 
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
 const normTopic = (v) => str(v).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+const normSubjectCompact = (v) => str(v).normalize('NFKC').toLowerCase().replace(/[\s_·•/\p{Pd}]+/gu, '');
 const normSearch = (v) => str(v).normalize('NFKC').toLowerCase();
 const searchTokens = (query) => normSearch(query).split(/\s+/).filter(Boolean);
 const matchesTokens = (tokens, fields) => {
   if (!tokens.length) return true;
   const hay = fields.filter(Boolean).map(normSearch).join('\n');
   const hayCompact = hay.replace(/\s+/g, '');
-  return tokens.every((tok) => hay.includes(tok) || (tok.length >= 2 && hayCompact.includes(tok)));
+  const hayKey = hay.replace(/[\s_·•/\p{Pd}]+/gu, '');
+  return tokens.every((tok) => {
+    if (hay.includes(tok)) return true;
+    if (tok.length >= 2 && hayCompact.includes(tok)) return true;
+    const tokKey = tok.replace(/[\s_·•/\p{Pd}]+/gu, '');
+    return tokKey.length >= 2 && hayKey.includes(tokKey);
+  });
 };
 export function splitTextBySearchQuery(text, query) {
   const raw = text == null ? '' : String(text);
@@ -289,6 +296,7 @@ export function splitTextBySearchQuery(text, query) {
 
   const normChars = [];
   const compactChars = [];
+  const keyChars = [];
   for (let i = 0; i < raw.length;) {
     const cp = raw.codePointAt(i);
     const ch = cp > 0xffff ? raw.slice(i, i + 2) : raw[i];
@@ -300,6 +308,7 @@ export function splitTextBySearchQuery(text, query) {
       const slot = { ch: c, start, end };
       normChars.push(slot);
       if (!/\s/.test(c)) compactChars.push(slot);
+      if (!/[\s_·•/\p{Pd}]/u.test(c)) keyChars.push(slot);
     }
     i = end;
   }
@@ -308,6 +317,8 @@ export function splitTextBySearchQuery(text, query) {
   for (let i = 0; i < normChars.length; i += 1) normStr += normChars[i].ch;
   let compactStr = '';
   for (let i = 0; i < compactChars.length; i += 1) compactStr += compactChars[i].ch;
+  let keyStr = '';
+  for (let i = 0; i < keyChars.length; i += 1) keyStr += keyChars[i].ch;
 
   const ranges = [];
   const addMatches = (haystack, mapArr, needle) => {
@@ -331,7 +342,11 @@ export function splitTextBySearchQuery(text, query) {
   for (const tok of tokens) {
     const directHit = addMatches(normStr, normChars, tok);
     if (!directHit && tok.length >= 2) {
-      addMatches(compactStr, compactChars, tok);
+      const compactHit = addMatches(compactStr, compactChars, tok);
+      if (!compactHit) {
+        const tokKey = tok.replace(/[\s_·•/\p{Pd}]+/gu, '');
+        if (tokKey.length >= 2) addMatches(keyStr, keyChars, tokKey);
+      }
     }
   }
 
@@ -2439,14 +2454,18 @@ export function filterProhibitedGraph(graph, prohibitedIds = null) {
       if (changes.some(logItemTouchesBlocked)) return false;
       return true;
     });
+  const lintFindingTouchesBlocked = (f) => {
+    if (!f || typeof f !== 'object') return true;
+    if (hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId)) return true;
+    if (Array.isArray(f.refs) && f.refs.some((ref) => hasBlocked(ref))) return true;
+    return false;
+  };
   const filteredLint = Array.isArray(graph.lint)
-    ? graph.lint.filter((f) => f && typeof f === 'object'
-      && !hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId))
+    ? graph.lint.filter((f) => !lintFindingTouchesBlocked(f))
     : (graph.lint && typeof graph.lint === 'object' && Array.isArray(graph.lint.findings)
       ? {
         ...graph.lint,
-        findings: graph.lint.findings.filter((f) => f && typeof f === 'object'
-          && !hasBlocked(f.subject, f.subjectId, f.nodeId, f.factId, f.targetId, f.snapshotId, f.conceptId)),
+        findings: graph.lint.findings.filter((f) => !lintFindingTouchesBlocked(f)),
       }
       : undefined);
   return {
@@ -3633,6 +3652,7 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
     person_edit: '직접 수정',
     conflict_resolve: '충돌 확정',
     lint_repair: '자동 정리',
+    merge_subjects: '주제 합치기',
     forbid: '기억 삭제',
   }),
   relatedSubjectsHeading: '연결된 주제',
@@ -4796,5 +4816,267 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     tags,
     blocks,
     steps,
+  };
+}
+
+// ---- Smart Canvas Card Auto-Matcher for [캔버스에 묶기] ----
+const CARD_MATCH_STOPWORDS = new Set([
+  '현재', '과거', '미래', '사실', '기록', '계획', '메모', '주제', '내용', '항목', '상태', '설정',
+  '사용', '운영', '진행', '예정', '완료', '변경', '확인', '정리', '기준', '방식', '환경', '정보',
+  '있다', '없다', '한다', '했다', '이다', '입니다', '합니다', '된다', '됐다', '중이다', '한다',
+  '그리고', '또한', '또는', '대한', '관련', '통해', '위해', '경우', '기준', '기본',
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'have', 'has',
+  'not', 'but', 'all', 'any', 'can', 'will', 'new', 'old', 'use', 'uses', 'used', 'using',
+  'http', 'https', 'www', 'com', 'org', 'net', 'io', 'kr', 'co', 'app', 'dev', 'html', 'htm',
+  'php', 'jsp', 'asp', 'index', 'home', 'page', 'dashboard', 'project', 'projects', 'docs',
+  'file', 'files', 'users', 'tmp', 'var', 'etc', 'src', 'dist', 'build', 'main', 'json', 'md',
+  'txt', 'yaml', 'yml', 'toml', 'conf', 'cfg', 'env', 'log', 'mjs', 'cjs', 'js', 'ts', 'css',
+]);
+
+const KO_SUFFIX_RE = /(?:에서는|으로는|에서도|으로도|까지는|부터는|이라고|합니다|입니다|사용한다|운영한다|진행한다|에서|으로|까지|부터|처럼|보다|하고|이며|이고|이나|이다|했다|한다|된다|은|는|이|가|을|를|의|에|로|도|만|와|과)$/;
+
+function extractCardMatchTokens(rawText) {
+  const clean = str(rawText).normalize('NFKC').toLowerCase();
+  if (!clean) return [];
+  const raw = clean.match(/[a-z][a-z0-9_-]{1,}|[가-힣]{2,}/g) || [];
+  const out = [];
+  const seen = new Set();
+  const push = (t) => {
+    if (!t || t.length < 2 || CARD_MATCH_STOPWORDS.has(t) || seen.has(t)) return;
+    seen.add(t);
+    out.push(t);
+  };
+  for (const tok of raw) {
+    if (/[가-힣]/.test(tok)) {
+      const stripped = tok.replace(KO_SUFFIX_RE, '');
+      if (stripped.length >= 2) push(stripped);
+      if (stripped !== tok) push(tok);
+    } else {
+      push(tok);
+      if (tok.includes('-') || tok.includes('_')) {
+        for (const sub of tok.split(/[-_]+/)) push(sub);
+      }
+    }
+  }
+  return out;
+}
+
+function parseUrlSegments(rawUrl) {
+  const raw = str(rawUrl);
+  if (!raw) return { host: '', path: '' };
+  try {
+    const u = new URL(raw);
+    const hostParts = u.hostname
+      .toLowerCase()
+      .split('.')
+      .filter((p) => p && !CARD_MATCH_STOPWORDS.has(p) && p.length >= 2);
+    let decodedPath = u.pathname;
+    try { decodedPath = decodeURIComponent(u.pathname); } catch { /* keep raw */ }
+    return {
+      host: hostParts.join(' '),
+      path: decodedPath.replace(/[/?&#=]+/g, ' '),
+    };
+  } catch {
+    return { host: '', path: raw.replace(/[/?&#=]+/g, ' ') };
+  }
+}
+
+function extractSubjectTerms(subjectModel) {
+  const weighted = new Map();
+  const addTerm = (term, weight, isPrimary = false) => {
+    const clean = str(term).normalize('NFKC').toLowerCase();
+    if (!clean || clean.length < 2 || CARD_MATCH_STOPWORDS.has(clean)) return;
+    const prev = weighted.get(clean);
+    if (!prev || weight > prev.weight || (isPrimary && !prev.isPrimary)) {
+      weighted.set(clean, {
+        term: clean,
+        compact: normSubjectCompact(clean),
+        weight: Math.max(weight, prev?.weight || 0),
+        isPrimary: Boolean(isPrimary || prev?.isPrimary),
+      });
+    }
+  };
+  const ingestText = (text, baseWeight, isPrimary = false) => {
+    const clean = str(text);
+    if (!clean) return;
+    const compact = normSubjectCompact(clean);
+    if (isPrimary && compact.length >= 2 && compact.length <= 40 && !CARD_MATCH_STOPWORDS.has(compact)) {
+      addTerm(compact, baseWeight + 1.0, true);
+    }
+    for (const tok of extractCardMatchTokens(clean)) {
+      const isLatinProper = /^[a-z][a-z0-9_-]{2,}$/.test(tok);
+      const boost = isLatinProper ? 0.5 : 0;
+      addTerm(tok, baseWeight + boost, isPrimary);
+    }
+  };
+
+  if (!subjectModel || typeof subjectModel !== 'object') return [];
+  if (isProhibitedMemoryNode(subjectModel)) return [];
+
+  ingestText(subjectModel.label || subjectModel.title, 3.2, true);
+  if (Array.isArray(subjectModel.aliases)) {
+    for (const alias of subjectModel.aliases) ingestText(alias, 3.0, true);
+  }
+  if (Array.isArray(subjectModel.keywords)) {
+    for (const kw of subjectModel.keywords) ingestText(kw, 2.4, false);
+  }
+  if (typeof subjectModel.summary === 'string' && !looksLikeInternalKey(subjectModel.summary)) {
+    ingestText(subjectModel.summary, 1.8, false);
+  }
+
+  // HumanModel / WorldLoopModel focusedTopic shape: slices[].entries[]
+  if (Array.isArray(subjectModel.slices)) {
+    for (const sl of subjectModel.slices) {
+      for (const entry of Array.isArray(sl?.entries) ? sl.entries : []) {
+        if (!entry || entry.superseded || isProhibitedMemoryNode(entry)) continue;
+        ingestText(entry.title, 2.2, false);
+        ingestText(entry.bodyText, 2.0, false);
+        ingestText(entry.note, 1.6, false);
+        if (Array.isArray(entry.parts)) {
+          for (const part of entry.parts) {
+            if (!part || part.superseded || isProhibitedMemoryNode(part)) continue;
+            ingestText(part.title || part.label, 2.2, false);
+            ingestText(part.bodyText || part.note, 1.8, false);
+          }
+        }
+      }
+    }
+  }
+
+  // WorldModel subject shape: facts[] and snapshots[]
+  if (Array.isArray(subjectModel.facts)) {
+    for (const fact of subjectModel.facts) {
+      if (!fact || fact.superseded || fact.supersededBy || isProhibitedMemoryNode(fact)) continue;
+      if (typeof fact === 'string') {
+        ingestText(fact, 2.2, false);
+      } else {
+        ingestText(fact.displayFact || fact.value || fact.text || fact.title || fact.summary, 2.2, false);
+        ingestText(fact.note, 1.6, false);
+      }
+    }
+  }
+  if (Array.isArray(subjectModel.snapshots)) {
+    for (const snap of subjectModel.snapshots) {
+      if (!snap || snap.status === 'superseded' || snap.status === 'cancelled' || isProhibitedMemoryNode(snap)) continue;
+      ingestText(snap.title || snap.label, 2.0, false);
+      ingestText(snap.summary || snap.body, 1.8, false);
+      for (const part of Array.isArray(snap.parts) ? snap.parts : []) {
+        if (!part || isProhibitedMemoryNode(part)) continue;
+        ingestText(part.label || part.title, 2.2, false);
+      }
+    }
+  }
+
+  return [...weighted.values()].sort((a, b) => (b.weight - a.weight) || (a.term < b.term ? -1 : 1));
+}
+
+function fieldMatchesTerm(fieldTokens, fieldCompact, termObj) {
+  if (!fieldCompact) return false;
+  if (fieldTokens.has(termObj.term)) return true;
+  if (termObj.compact && termObj.compact.length >= 2) {
+    if (fieldTokens.has(termObj.compact)) return true;
+    if (termObj.compact.length >= 2 && fieldCompact.includes(termObj.compact)) {
+      // For short ASCII terms (2 chars like 'qa' or 'db'), require token boundary to avoid matching inside unrelated English words
+      if (/^[a-z0-9]{2}$/.test(termObj.compact)) return fieldTokens.has(termObj.compact);
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * matchCanvasCardsForSubject(subjectModel, openCards, options?)
+ * Pure scorer matching open Canvas cards (Browser title/URL, File path/name, Memo text)
+ * against a subject's label, aliases, and active key fact terms for [캔버스에 묶기].
+ */
+export function matchCanvasCardsForSubject(subjectModel, openCards = [], { minScore = 2.0, maxCards = 8 } = {}) {
+  const subjectId = str(subjectModel?.id || subjectModel?.subjectId);
+  const label = str(subjectModel?.label || subjectModel?.title || subjectId);
+  const termEntries = extractSubjectTerms(subjectModel);
+  const terms = termEntries.slice(0, 24).map((t) => t.term);
+  if (!termEntries.length || !Array.isArray(openCards) || !openCards.length) {
+    return { subjectId, label, terms, matchedCardIds: [], matches: [] };
+  }
+
+  const scored = [];
+  const seenCardIds = new Set();
+
+  for (const card of openCards) {
+    if (!card || typeof card !== 'object') continue;
+    const cardId = str(card.id || card.cardId);
+    if (!cardId || seenCardIds.has(cardId)) continue;
+    const kind = str(card.kind || card.type).toLowerCase();
+    const className = str(card.className);
+    if (card.isOntology === true || kind === 'ontology' || className.includes('egd-ontology-card')) continue;
+    seenCardIds.add(cardId);
+
+    const titleRaw = str(card.title || card.label);
+    const urlRaw = str(card.url || card.browserUri || card.uri);
+    const filePathRaw = str(card.filePath || card.path);
+    const fileNameRaw = str(card.fileName || (filePathRaw ? filePathRaw.split(/[\\/]/).pop() : ''));
+    const textRaw = str(card.text || card.memoText || card.content || card.body);
+
+    const { host: urlHost, path: urlPath } = parseUrlSegments(urlRaw);
+    const fileSegments = filePathRaw.replace(/[\\/.]+/g, ' ');
+
+    const fields = [
+      { name: 'title', raw: titleRaw, mult: 1.4 },
+      { name: 'urlHost', raw: urlHost, mult: 1.35 },
+      { name: 'fileName', raw: fileNameRaw, mult: 1.35 },
+      { name: 'filePath', raw: fileSegments, mult: 1.15 },
+      { name: 'urlPath', raw: urlPath, mult: 1.1 },
+      { name: 'text', raw: textRaw, mult: 1.0 },
+    ]
+      .filter((f) => f.raw)
+      .map((f) => ({
+        ...f,
+        tokens: new Set(extractCardMatchTokens(f.raw)),
+        compact: normSubjectCompact(f.raw),
+      }));
+
+    if (!fields.length) continue;
+
+    let totalScore = 0;
+    const matchedTerms = [];
+    let matchedPrimary = false;
+
+    for (const termObj of termEntries) {
+      let bestMult = 0;
+      for (const field of fields) {
+        if (fieldMatchesTerm(field.tokens, field.compact, termObj)) {
+          if (field.mult > bestMult) bestMult = field.mult;
+        }
+      }
+      if (bestMult > 0) {
+        totalScore += termObj.weight * bestMult;
+        matchedTerms.push(termObj.term);
+        if (termObj.isPrimary) matchedPrimary = true;
+      }
+    }
+
+    if (!matchedTerms.length) continue;
+    if (matchedTerms.length > 1) totalScore += Math.min(2.5, (matchedTerms.length - 1) * 0.5);
+    if (matchedPrimary) totalScore += 0.5;
+    const rounded = Math.round(totalScore * 100) / 100;
+    if (rounded >= minScore) {
+      scored.push({
+        cardId,
+        kind: kind || 'card',
+        title: titleRaw || fileNameRaw || urlRaw || cardId,
+        score: rounded,
+        matchedTerms: matchedTerms.slice(0, 6),
+      });
+    }
+  }
+
+  scored.sort((a, b) => (b.score - a.score) || (b.matchedTerms.length - a.matchedTerms.length) || (a.cardId < b.cardId ? -1 : 1));
+  const limit = Number.isFinite(maxCards) && maxCards > 0 ? Math.floor(maxCards) : 8;
+  const matches = scored.slice(0, limit);
+  return {
+    subjectId,
+    label,
+    terms,
+    matchedCardIds: matches.map((m) => m.cardId),
+    matches,
   };
 }
