@@ -877,3 +877,265 @@ test('Settings Tab 4 Advanced Diagnostics view model and collapsed disclosure bu
   assert.equal(disabledRecovery.props.disabled, 'true');
   assert.doesNotThrow(() => { disabledDebug.props.onclick(); disabledRecovery.props.onclick(); });
 });
+
+import { runInNewContext } from 'node:vm';
+
+test('Settings Tab 1 local quota reset windows: countdown, validation, payload contract, and D1 합니다체 hygiene', () => {
+  const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+  const HOUR = 3_600_000;
+
+  assert.equal(View.formatLocalQuotaResetCountdown(nowMs + 45 * 60_000, { nowMs }), '45분 후 초기화');
+  assert.equal(View.formatLocalQuotaResetCountdown(nowMs + 14 * HOUR, { nowMs }), '14시간 후 초기화');
+  assert.equal(View.formatLocalQuotaResetCountdown(nowMs + 50 * HOUR, { nowMs }), '2일 2시간 후 초기화');
+  assert.equal(View.formatLocalQuotaResetCountdown(nowMs + 72 * HOUR, { nowMs }), '3일 후 초기화');
+  assert.equal(View.formatLocalQuotaResetCountdown(nowMs - 1000, { nowMs }), '초기화 시간 지남');
+  assert.equal(View.formatLocalQuotaResetCountdown(null, { nowMs }), '초기화 시간 확인 안 됨');
+
+  // Validation errors pin the exact invalid field with plain Korean copy
+  assert.deepEqual(View.validateAndBuildLocalQuotaPayload({ name: '   ', remainingPct: '75', resetHours: '24' }, { nowMs }), {
+    ok: false, field: 'name', error: View.LOCAL_QUOTA_SETTINGS_COPY.errors.emptyName,
+  });
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: '가'.repeat(41), remainingPct: '75', resetHours: '24' }, { nowMs }).field, 'name');
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: 'user@sample.test', remainingPct: '75', resetHours: '24' }, { nowMs }).field, 'name');
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: 'sk-' + 'x'.repeat(24), remainingPct: '75', resetHours: '24' }, { nowMs }).field, 'name');
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: 'Claude 주간', remainingPct: '-1', resetHours: '24' }, { nowMs }).field, 'remainingPct');
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: 'Claude 주간', remainingPct: '101', resetHours: '24' }, { nowMs }).field, 'remainingPct');
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: 'Claude 주간', remainingPct: '', resetHours: '24' }, { nowMs }).field, 'remainingPct');
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: 'Claude 주간', remainingPct: '75', resetHours: '0' }, { nowMs }).field, 'resetHours');
+  assert.equal(View.validateAndBuildLocalQuotaPayload({ name: 'Claude 주간', remainingPct: '75', resetHours: '721' }, { nowMs }).field, 'resetHours');
+
+  // Valid payload computes resetAt = nowMs + hours * 3600_000, remainingRatio = pct / 100, isExpiring: true
+  const built = View.validateAndBuildLocalQuotaPayload({ name: '  Claude   주간  ', remainingPct: '75', resetHours: '14' }, { nowMs });
+  assert.equal(built.ok, true);
+  assert.deepEqual(built.payload, {
+    id: 'claude-weekly',
+    provider: 'claude',
+    window: 'weekly',
+    label: 'Claude 주간',
+    remainingRatio: 0.75,
+    resetAt: nowMs + 14 * HOUR,
+    isExpiring: true,
+  });
+
+  // Distinct pure-Korean custom names produce distinct valid ASCII provider slugs
+  const customA = View.validateAndBuildLocalQuotaPayload({ name: '구독 플랜 가', remainingPct: '60', resetHours: '12' }, { nowMs });
+  const customB = View.validateAndBuildLocalQuotaPayload({ name: '구독 플랜 나', remainingPct: '40', resetHours: '12' }, { nowMs });
+  assert.equal(customA.ok, true);
+  assert.equal(customB.ok, true);
+  assert.match(customA.payload.provider, /^[a-z0-9][a-z0-9._-]{0,31}$/);
+  assert.match(customB.payload.provider, /^[a-z0-9][a-z0-9._-]{0,31}$/);
+  assert.notEqual(customA.payload.id, customB.payload.id);
+
+  // Offline view never shows stale rows and disables mutation
+  const offlineView = View.localQuotaSettingsView({
+    quotas: [{ id: 'claude-weekly', label: 'Claude 주간', remainingPct: 80, resetsAtMs: nowMs + 14 * HOUR }],
+    connected: false,
+    nowMs,
+  });
+  assert.equal(offlineView.status, 'offline');
+  assert.deepEqual(offlineView.rows, []);
+  assert.equal(offlineView.canMutate, false);
+
+  // Ready view sorts soonest reset first and formats remaining % + countdown
+  const readyView = View.localQuotaSettingsView({
+    quotas: [
+      { id: 'codex-weekly', label: 'Codex 주간', remainingRatio: 0.5, resetsAtMs: nowMs + 48 * HOUR },
+      { id: 'claude-weekly', label: 'Claude 주간', remainingRatio: 0.75, resetsAtMs: nowMs + 14 * HOUR },
+    ],
+    connected: true,
+    nowMs,
+  });
+  assert.equal(readyView.status, 'ready');
+  assert.deepEqual(readyView.rows.map(r => [r.id, r.label, r.remainingText, r.countdownText]), [
+    ['claude-weekly', 'Claude 주간', '75% 남음', '14시간 후 초기화'],
+    ['codex-weekly', 'Codex 주간', '50% 남음', '2일 후 초기화'],
+  ]);
+
+  // Exact plain Korean description + D1 합니다체 + zero em-dash + zero dev jargon
+  assert.equal(
+    View.LOCAL_QUOTA_SETTINGS_COPY.description,
+    '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다. 유료 크레딧은 자동 보호됩니다.',
+  );
+  const collectCopy = obj => Object.values(obj).flatMap(v => typeof v === 'string' ? [v] : typeof v === 'function' ? [v('Claude 주간')] : (v && typeof v === 'object' ? collectCopy(v) : []));
+  const allCopy = collectCopy(View.LOCAL_QUOTA_SETTINGS_COPY).join('\n');
+  assert.ok(!allCopy.includes('\u2014'), 'zero em-dash');
+  assert.doesNotMatch(allCopy, /(?:어요|아요|예요|에요|해요|하세요)/u, 'strict D1 합니다체');
+  assert.doesNotMatch(allCopy, /1급 시민|백로그/, 'zero dev jargon');
+});
+
+test('Settings Tab 1 local quota section: live GET render, POST add, DELETE remove, validation, notifications, and offline recovery', async () => {
+  const source = readSurfaceSource();
+  const start = source.indexOf('    // --- 할당량 초기화 일정 (Phase R5)');
+  const end = source.indexOf('\n    // --- Agent 관리:', start);
+  assert.ok(start > 0 && end > start, 'local quota section block exists inside spawnSettingsCard');
+  const fragment = source.slice(start, end);
+
+  const nowMs = Date.now();
+  const HOUR = 3_600_000;
+  let stored = [
+    { id: 'claude-weekly', provider: 'claude', window: 'weekly', label: 'Claude 주간', remainingRatio: 0.8, remainingPct: 80, resetsAtMs: nowMs + 14 * HOUR, isExpiring: true },
+  ];
+  const requests = [];
+  let offlineMode = false;
+  let notifyCount = 0;
+
+  const fakeFetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : null;
+    requests.push({ method, url, body });
+    if (offlineMode) throw new Error('ECONNREFUSED');
+    if (method === 'GET' && url.endsWith('/v1/resource-utilization/quotas')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, quotas: stored.map(q => ({ ...q })) }) };
+    }
+    if (method === 'POST' && url.endsWith('/v1/resource-utilization/quotas')) {
+      const rec = {
+        ...body,
+        remainingPct: Math.round(body.remainingRatio * 100),
+        resetsAtMs: body.resetAt,
+      };
+      stored = [...stored.filter(q => q.id !== rec.id), rec];
+      return { ok: true, status: 200, json: async () => ({ ok: true, quotas: stored.map(q => ({ ...q })) }) };
+    }
+    if (method === 'DELETE' && url.includes('/v1/resource-utilization/quotas/')) {
+      const id = decodeURIComponent(url.split('/v1/resource-utilization/quotas/')[1]);
+      stored = stored.filter(q => q.id !== id);
+      return { ok: true, status: 200, json: async () => ({ ok: true, deleted: true, id, quotas: stored.map(q => ({ ...q })) }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ ok: false, code: 'NOT_FOUND' }) };
+  };
+
+  const focused = [];
+  const fakeEl = (tag, props = {}, ...children) => ({
+    tag,
+    props,
+    data: props.data || {},
+    value: props.value ?? '',
+    children: children.flat().filter(c => c != null),
+    focus() { focused.push(props.data?.testid || tag); },
+  });
+  const walk = (node, list = []) => {
+    if (!node || typeof node === 'string') return list;
+    list.push(node);
+    for (const child of node.children) walk(child, list);
+    return list;
+  };
+  const textOf = node => node == null ? '' : typeof node === 'string' ? node : node.children.map(textOf).join(' ');
+
+  let rendered = null;
+  const card = {
+    querySelector(selector) {
+      const match = /\[data-testid="([^"]+)"\]/.exec(selector);
+      if (!match || !rendered) return null;
+      return walk(rendered).find(n => n.data?.testid === match[1]) || null;
+    },
+  };
+  const state = { codex: { connected: true } };
+  const api = runInNewContext(
+    `${fragment}\n({ renderLocalQuotaSection, localQuotas, loadLocalQuotas, submitLocalQuota, deleteLocalQuota });`,
+    {
+      AccountSettingsView: View,
+      el: fakeEl,
+      state,
+      card,
+      activeTab: 'account',
+      codexBridgeNotice: () => ({ state: state.codex.connected ? 'online' : 'offline' }),
+      renderAccountTab: () => { rendered = api.renderLocalQuotaSection(); },
+      resolveResourceUtilizationUrl: (p) => `http://127.0.0.1:39218${p}`,
+      notifyResourceUtilizationChanged: async () => { notifyCount++; },
+      fetch: fakeFetch,
+      window: { setTimeout: () => 1, clearTimeout: () => {} },
+      AbortController,
+    },
+    { filename: 'eg-desk-surface.uc.js (local quota section)' },
+  );
+
+  // 1. Initial render triggers GET /v1/resource-utilization/quotas and renders saved row
+  rendered = api.renderLocalQuotaSection();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].method, 'GET');
+  assert.match(requests[0].url, /\/v1\/resource-utilization\/quotas$/);
+  let nodes = walk(rendered);
+  let rows = nodes.filter(n => n.data.testid === 'settings-local-quota-row');
+  assert.equal(rows.length, 1);
+  assert.match(textOf(rows[0]), /Claude 주간/);
+  assert.match(textOf(rows[0]), /80% 남음/);
+  assert.match(textOf(rows[0]), /14시간 후 초기화/);
+
+  // 2. Invalid form submission blocks POST, shows inline Korean alert, and focuses invalid input
+  const form = nodes.find(n => n.data.testid === 'settings-local-quota-form');
+  form.props.onsubmit({ preventDefault() {} });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 1, 'no POST on empty name');
+  nodes = walk(rendered);
+  const invalidFeedback = nodes.find(n => n.data.testid === 'settings-local-quota-feedback');
+  assert.equal(invalidFeedback.props.role, 'alert');
+  assert.equal(textOf(invalidFeedback), View.LOCAL_QUOTA_SETTINGS_COPY.errors.emptyName);
+  assert.equal(focused.at(-1), 'settings-local-quota-name');
+
+  // 3. Valid submit sends POST with computed resetAt/remainingRatio/isExpiring, refreshes list, notifies gadget/ontology
+  const nameInput = nodes.find(n => n.data.testid === 'settings-local-quota-name');
+  const pctInput = nodes.find(n => n.data.testid === 'settings-local-quota-pct');
+  const hoursInput = nodes.find(n => n.data.testid === 'settings-local-quota-hours');
+  assert.equal(nameInput.props.placeholder, '예: Claude 주간');
+  assert.equal(nameInput.props.maxlength, '40');
+  assert.equal(pctInput.value, '75');
+  assert.equal(hoursInput.value, '24');
+  nameInput.props.oninput({ target: { value: 'Antigravity 일간' } });
+  pctInput.props.oninput({ target: { value: '65' } });
+  hoursInput.props.oninput({ target: { value: '6' } });
+  const beforePost = Date.now();
+  await api.submitLocalQuota({ name: 'Antigravity 일간', remainingPct: '65', resetHours: '6' });
+  const afterPost = Date.now();
+  const postReq = requests.find(r => r.method === 'POST');
+  assert.ok(postReq, 'POST request sent');
+  assert.equal(postReq.body.provider, 'antigravity');
+  assert.equal(postReq.body.window, 'daily');
+  assert.equal(postReq.body.label, 'Antigravity 일간');
+  assert.equal(postReq.body.remainingRatio, 0.65);
+  assert.equal(postReq.body.isExpiring, true);
+  assert.ok(postReq.body.resetAt >= beforePost + 6 * HOUR - 50 && postReq.body.resetAt <= afterPost + 6 * HOUR + 50);
+  assert.equal(notifyCount, 1, 'notifies topbar resource gadget & ontology after POST');
+  nodes = walk(rendered);
+  rows = nodes.filter(n => n.data.testid === 'settings-local-quota-row');
+  assert.equal(rows.length, 2);
+  assert.match(textOf(rows[0]), /Antigravity 일간/);
+  assert.match(textOf(rows[0]), /65% 남음/);
+  assert.match(textOf(rows[0]), /6시간 후 초기화/);
+
+  // 4. 1-click [삭제] sends DELETE /v1/resource-utilization/quotas/:id, removes row, and notifies gadget/ontology
+  const deleteBtn = nodes.find(n => n.data.testid === 'settings-local-quota-delete' && n.data.quotaId === 'claude-weekly');
+  assert.ok(deleteBtn, 'delete button rendered for claude-weekly');
+  deleteBtn.props.onclick();
+  await new Promise(resolve => setImmediate(resolve));
+  const delReq = requests.find(r => r.method === 'DELETE');
+  assert.ok(delReq, 'DELETE request sent');
+  assert.match(delReq.url, /\/v1\/resource-utilization\/quotas\/claude-weekly$/);
+  assert.equal(notifyCount, 2, 'notifies topbar resource gadget & ontology after DELETE');
+  nodes = walk(rendered);
+  rows = nodes.filter(n => n.data.testid === 'settings-local-quota-row');
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].data.quotaId, 'antigravity-daily');
+
+  // 5. Offline graceful handling: network failure shows Korean offline banner and disables add button
+  offlineMode = true;
+  await api.loadLocalQuotas({ showError: true });
+  nodes = walk(rendered);
+  const offlineBox = nodes.find(n => n.data.testid === 'settings-local-quotas-offline');
+  assert.ok(offlineBox, 'offline status box rendered');
+  assert.match(textOf(offlineBox), /연결 프로그램에 닿지 않아/);
+  const disabledAdd = nodes.find(n => n.data.testid === 'settings-local-quota-add');
+  assert.equal(disabledAdd.props.disabled, 'true');
+
+  // 6. Wiring check: mounted inside Settings Tab 1 (NOT inside .egd-ontology-human) & CSS styled inside EVEMESSYCRAFT
+  assert.match(source, /contentArea\.replaceChildren\([^\n]*renderLocalQuotaSection\(\), renderDecisionModel\(\)\)/);
+  assert.match(source, /async function notifyResourceUtilizationChanged\(\)/);
+  const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
+  const craftStart = css.indexOf('/* EGD-DESIGN-V9-EVEMESSYCRAFT-BEGIN */');
+  const craftEnd = css.indexOf('/* EGD-DESIGN-V9-EVEMESSYCRAFT-END */');
+  const craftBlock = css.slice(craftStart, craftEnd);
+  assert.ok(craftBlock.includes('.egd-settings-quota-form'), 'quota form styled in EVEMESSYCRAFT');
+  assert.ok(craftBlock.includes('.egd-settings-quota-row'), 'quota row styled in EVEMESSYCRAFT');
+  assert.ok(!source.slice(source.indexOf('function renderOntologyMapV2('), source.indexOf('function renderOntologyMapV2(') + 30000).includes('settings-local-quota-form'),
+    'quota add form lives in Settings, never inside .egd-ontology-human');
+});

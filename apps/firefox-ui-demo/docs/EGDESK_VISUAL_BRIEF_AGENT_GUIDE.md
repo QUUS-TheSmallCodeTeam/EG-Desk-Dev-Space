@@ -1,4 +1,4 @@
-# EG-Desk Visual Brief System v2 - Antigravity & Claude Code Guide
+# EG-Desk Visual Brief System v5.5 - Antigravity & Claude Code Guide
 
 Enable **Antigravity** and **Claude Code** (or any local CLI/MCP agent) to express explanations as rich, interactive **EG-Desk Visual Briefs** rendered directly inside your running EG-Desk Canvas or Viewport Side-Dock instead of walls of plain chat text.
 
@@ -66,6 +66,7 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
 | `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including a computed 2-way `decisionSummary` for checklist feedback. |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
+| `egdesk_resource_utilization` | Strictly read-only live resource-utilization posture (`physicalLoad`, `expiryPressure`, `depletionRisk`, `initiative`, `suggestedConcurrency`, `shouldConserve`, `shouldHarvestExpiring`, `koreanInsight`, `backlog`, `quotas`, plus optional `includeBriefSummary: true`) for continuous agent self-regulation without paid-credit waste. Never returns secrets, emails, or raw text. |
 
 ---
 
@@ -85,6 +86,9 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `POST /v1/brief/:id/checklist` | Persist interactive checklist item status (`{ blockId, itemIndex, status }`) and broadcast SSE `brief.checklist.updated`. |
 | `DELETE /v1/brief/:id` | Dismiss brief (CLI/MCP) and broadcast SSE `brief.dismissed`. |
 | `POST /v1/brief/:id/dismiss` | Dismiss brief (Firefox overlay; preserves pinned CORS `OPTIONS` contract). |
+| `GET /v1/resource-utilization` | Return live host telemetry (including macOS `vm_stat` active memory), merged engine/local quotas, continuous posture evaluation, and read-only ontology resource projection. |
+| `GET /v1/resource-utilization/brief` | Return a ready-to-present Visual Brief summarizing current machine & quota posture. |
+| `GET/POST/DELETE /v1/resource-utilization/quotas[/:id]` | List, upsert, or remove user-managed expiring subscription reset windows (persisted with `0600` permissions; also editable in Settings `계정` -> `할당량 초기화 일정`). Paid credits are always protected (`isPaidCredit: true`, never harvested). |
 
 ---
 
@@ -145,10 +149,23 @@ Pass `displayMode: "spatial-canvas"` to `egdesk_present_brief` to mount the Shel
 ```
 When streaming progressive changes via `egdesk_update_brief` (`POST /v1/brief/:id/update`), the Spatial Canvas updates in place while preserving the frame's initial canvas anchor (`originX`/`originY`), user-dragged node positions, active step highlight, and 2-way checklist state.
 
-### Single-Source Toggle (`[캔버스에 펼치기]` <-> `[카드로 접기]`)
+### Single-Source Toggle (`[캔버스에 펼치기]` <-> `[카드로 접기]`) & Mode B Side-Dock Auto-Dedup
 - Click **`캔버스에 펼치기`** in the Mode A Shell header to expand any existing brief into Mode B Spatial Canvas cards without duplicating state.
+- **Mode B Auto-Dedup of Side-Dock**: When presenting with `displayMode: "spatial-canvas"` (or expanding into Mode B on the Canvas), EG-Desk automatically avoids showing duplicate brief content in the Viewport Side-Dock: if the Side-Dock already holds other tabs (e.g., Chat or Files), the Brief tab mounts quietly without stealing active tab focus or forcing open a collapsed Side-Dock.
 - Click **`카드로 접기`** in either the Spatial Canvas Group Frame header or the Shell header to collapse the Spatial Canvas back to the Shell with zero orphaned DOM/SVG nodes.
 - Advancing steps in the Shell highlights and glides the camera to the corresponding spatial node card; toggling a checklist item in either view persists via `POST /v1/brief/:id/checklist` and syncs across both views.
+
+### Spatial Canvas v5.5 Interactions (Frame Drag, `[발표]` Prezi Tour & Live Ad-Hoc Card Linking)
+- **Whole-Board Frame Drag**: Drag the Spatial Brief Group Frame header to move the entire spatial board (enclosing frame, all projected node cards, SVG narrative/flow edges, and live `card-ref` connectors) as one cohesive unit while keeping relative node layouts and user-dragged positions intact across `egdesk_update_brief` updates.
+- **Built-in `[발표]` Prezi Tour**: Click **`발표`** in the Spatial Brief Group Frame header to launch a Prezi-style guided tour directly over the spatial nodes and linked live Desk cards. Includes a floating Tour HUD (`이전` / `다음` / `종료`, keyboard `ArrowLeft` / `ArrowRight` / `Escape`), active node highlight, dimmed inactive nodes, and smooth parabolic zoom arcs.
+- **Live Ad-Hoc Card Linking**: Attach live `card-ref` links from spatial brief nodes to open Canvas Desk cards directly on the board. Attached links persist across live brief updates, re-route automatically as cards move, and deduplicate overlapping multi-edge target labels to a single pill per bundle.
+
+### Continuous Self-Regulation (`egdesk_resource_utilization`)
+Call `egdesk_resource_utilization` before spawning parallel subagents or background sweeps:
+- Check `shouldConserve` and `suggestedConcurrency` to throttle gracefully when host CPU/active memory is under pressure or the user is actively interacting in the foreground.
+- Check `shouldHarvestExpiring` and `expiryPressure` to prioritize safe, high-value background work before a **perishable subscription window** resets.
+- **Zero Paid-Credit Harvest**: Pay-as-you-go API credits are automatically protected (`isPaidCredit: true`, `perishable: false`) and never trigger expiry harvesting. Users can record subscription reset schedules in Settings `계정` -> `할당량 초기화 일정`.
+- Pass `{ "includeBriefSummary": true }` when you also want a compact summary of the current resource-utilization Visual Brief.
 
 ### Prezi Spatial Choreography & `prezi-spatial-walkthrough` Template
 Add optional spatial zoom metadata to `steps[]`, `flow.nodes[]`, or `cardRef` targets to guide smooth parabolic camera arcs across zoom levels:

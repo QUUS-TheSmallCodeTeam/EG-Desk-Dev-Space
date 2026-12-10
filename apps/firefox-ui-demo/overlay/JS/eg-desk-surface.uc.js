@@ -43753,7 +43753,7 @@
             agyTech.connectionText ? el('div', { data: { testid: 'settings-antigravity-connection' } }, agyTech.connectionText) : null,
             agyTech.versionText ? el('div', { data: { testid: 'settings-antigravity-version' } }, agyTech.versionText) : null) : null);
       }
-      contentArea.replaceChildren(section, renderComputerControl(), renderConnectedTools(), claudeSection, ...(antigravitySection ? [antigravitySection] : []), renderDecisionModel());
+      contentArea.replaceChildren(section, renderComputerControl(), renderConnectedTools(), claudeSection, ...(antigravitySection ? [antigravitySection] : []), renderLocalQuotaSection(), renderDecisionModel());
     };
 
     // --- 컴퓨터 조작 (CU-01 stage 1): whether ordinary EG-Desk chats keep the
@@ -44053,6 +44053,191 @@
       }
       section.appendChild(el('div', { class: 'egd-settings-pending-line', data: { testid: 'settings-mcp-block-pending' } }, '차단 여부 결정 대기'));
       return section;
+    };
+
+    // --- 할당량 초기화 일정 (Phase R5): local expiring subscription windows ---
+    // Wired directly to loopback GET/POST/DELETE /v1/resource-utilization/quotas.
+    // Paid credits are protected on the bridge and never harvested.
+    const localQuotas = {
+      items: [],
+      loaded: false,
+      loading: false,
+      offline: false,
+      busy: false,
+      deletingId: null,
+      feedback: null,
+      form: {
+        name: '',
+        remainingPct: String(AccountSettingsView.LOCAL_QUOTA_SETTINGS_LIMITS.defaultRemainingPct),
+        resetHours: String(AccountSettingsView.LOCAL_QUOTA_SETTINGS_LIMITS.defaultResetHours),
+      },
+    };
+    const redrawLocalQuotas = () => { if (activeTab === 'account') renderAccountTab(); };
+    const quotaFetchJson = async (pathname, { method = 'GET', body } = {}) => {
+      const url = resolveResourceUtilizationUrl(pathname);
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutId = controller && typeof window?.setTimeout === 'function'
+        ? window.setTimeout(() => { try { controller.abort(); } catch {} }, 4000)
+        : null;
+      try {
+        const init = {
+          method,
+          cache: 'no-store',
+          ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+          ...(controller ? { signal: controller.signal } : {}),
+        };
+        let response;
+        try {
+          response = await fetch(url, init);
+        } catch (networkErr) {
+          throw Object.assign(new Error(networkErr?.message || 'Bridge unreachable'), { status: 0, offline: true });
+        }
+        let payload = null;
+        try { payload = await response.json(); } catch {}
+        if (!response.ok || payload?.ok === false) {
+          throw Object.assign(
+            new Error(typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`),
+            { status: response.status, code: typeof payload?.code === 'string' ? payload.code : null },
+          );
+        }
+        return payload || {};
+      } finally {
+        if (timeoutId !== null && typeof window?.clearTimeout === 'function') {
+          window.clearTimeout(timeoutId);
+        }
+      }
+    };
+    const loadLocalQuotas = async ({ showError = false } = {}) => {
+      if (localQuotas.loading) return;
+      localQuotas.loading = true;
+      if (showError) localQuotas.feedback = null;
+      redrawLocalQuotas();
+      try {
+        const data = await quotaFetchJson('/v1/resource-utilization/quotas', { method: 'GET' });
+        localQuotas.items = Array.isArray(data.quotas) ? data.quotas : [];
+        localQuotas.offline = false;
+      } catch (error) {
+        if (error?.offline === true || error?.status === 0) {
+          localQuotas.offline = true;
+          localQuotas.items = [];
+        } else if (showError) {
+          localQuotas.feedback = { phase: 'error', text: AccountSettingsView.localQuotaErrorText(error, 'load'), field: null };
+        }
+      } finally {
+        localQuotas.loading = false;
+        localQuotas.loaded = true;
+        redrawLocalQuotas();
+      }
+    };
+    const focusLocalQuotaField = (field) => {
+      const T = AccountSettingsView.LOCAL_QUOTA_SETTINGS_TESTIDS;
+      const testid = field === 'name' ? T.nameInput
+        : field === 'remainingPct' ? T.pctInput
+          : field === 'resetHours' ? T.hoursInput
+            : null;
+      if (!testid) return;
+      card.querySelector?.(`[data-testid="${testid}"]`)?.focus?.({ preventScroll: true });
+    };
+    const submitLocalQuota = async (values) => {
+      if (localQuotas.busy || localQuotas.deletingId) return;
+      if (values && typeof values === 'object') {
+        localQuotas.form.name = typeof values.name === 'string' ? values.name : localQuotas.form.name;
+        localQuotas.form.remainingPct = values.remainingPct != null ? String(values.remainingPct) : localQuotas.form.remainingPct;
+        localQuotas.form.resetHours = values.resetHours != null ? String(values.resetHours) : localQuotas.form.resetHours;
+      }
+      if (!state.codex.connected && localQuotas.offline) {
+        localQuotas.feedback = { phase: 'error', text: AccountSettingsView.LOCAL_QUOTA_SETTINGS_COPY.errors.offline, field: null };
+        redrawLocalQuotas();
+        return;
+      }
+      const checked = AccountSettingsView.validateAndBuildLocalQuotaPayload(localQuotas.form, { nowMs: Date.now() });
+      if (!checked.ok) {
+        localQuotas.feedback = { phase: 'error', text: checked.error, field: checked.field };
+        redrawLocalQuotas();
+        focusLocalQuotaField(checked.field);
+        return;
+      }
+      localQuotas.busy = true;
+      localQuotas.feedback = null;
+      redrawLocalQuotas();
+      try {
+        const data = await quotaFetchJson('/v1/resource-utilization/quotas', { method: 'POST', body: checked.payload });
+        localQuotas.items = Array.isArray(data.quotas) ? data.quotas : localQuotas.items;
+        localQuotas.offline = false;
+        localQuotas.loaded = true;
+        localQuotas.form.name = '';
+        localQuotas.feedback = {
+          phase: 'done',
+          text: AccountSettingsView.LOCAL_QUOTA_SETTINGS_COPY.addedText(checked.payload.label),
+          field: null,
+        };
+        void notifyResourceUtilizationChanged();
+      } catch (error) {
+        if (error?.offline === true || error?.status === 0) localQuotas.offline = true;
+        localQuotas.feedback = { phase: 'error', text: AccountSettingsView.localQuotaErrorText(error, 'save'), field: null };
+      } finally {
+        localQuotas.busy = false;
+        redrawLocalQuotas();
+      }
+    };
+    const deleteLocalQuota = async (row) => {
+      if (!row?.id || localQuotas.busy || localQuotas.deletingId) return;
+      localQuotas.deletingId = row.id;
+      localQuotas.feedback = null;
+      redrawLocalQuotas();
+      try {
+        const data = await quotaFetchJson(`/v1/resource-utilization/quotas/${encodeURIComponent(row.id)}`, { method: 'DELETE' });
+        localQuotas.items = Array.isArray(data.quotas) ? data.quotas : localQuotas.items.filter(item => item?.id !== row.id);
+        localQuotas.offline = false;
+        localQuotas.feedback = {
+          phase: 'done',
+          text: AccountSettingsView.LOCAL_QUOTA_SETTINGS_COPY.deletedText(row.label),
+          field: null,
+        };
+        void notifyResourceUtilizationChanged();
+      } catch (error) {
+        if (error?.offline === true || error?.status === 0) {
+          localQuotas.offline = true;
+        } else if (error?.code === 'QUOTA_WINDOW_NOT_FOUND' || error?.status === 404) {
+          localQuotas.items = localQuotas.items.filter(item => item?.id !== row.id);
+          void notifyResourceUtilizationChanged();
+        }
+        localQuotas.feedback = { phase: 'error', text: AccountSettingsView.localQuotaErrorText(error, 'delete'), field: null };
+      } finally {
+        localQuotas.deletingId = null;
+        redrawLocalQuotas();
+      }
+    };
+    const renderLocalQuotaSection = () => {
+      const bridgeOffline = !state.codex.connected && codexBridgeNotice(state.codex).state === 'offline';
+      if (!bridgeOffline && !localQuotas.loaded && !localQuotas.loading) {
+        void loadLocalQuotas();
+      }
+      const view = AccountSettingsView.localQuotaSettingsView({
+        quotas: localQuotas.items,
+        connected: state.codex.connected || (!bridgeOffline && localQuotas.loaded && !localQuotas.offline),
+        loading: localQuotas.loading,
+        offline: localQuotas.offline || bridgeOffline,
+        busy: localQuotas.busy,
+        deletingId: localQuotas.deletingId,
+        feedback: localQuotas.feedback,
+        nowMs: Date.now(),
+      });
+      return AccountSettingsView.buildLocalQuotaSettingsSection(el, {
+        view,
+        formState: localQuotas.form,
+        onInputChange: (field, value) => {
+          localQuotas.form[field] = value;
+          if (localQuotas.feedback?.field === field) localQuotas.feedback = null;
+        },
+        onSubmit: (values) => { void submitLocalQuota(values); },
+        onDelete: (row) => { void deleteLocalQuota(row); },
+        onRefresh: () => {
+          localQuotas.offline = false;
+          localQuotas.loaded = false;
+          void loadLocalQuotas({ showError: true });
+        },
+      });
     };
 
     // --- Agent 관리: saved Agent Profiles (list → detail → edit) ---
@@ -45147,6 +45332,10 @@
       if (duplicateInvalidated && activeTab === 'agents') renderAgentsTab();
       const signature = JSON.stringify([codex.connected, codex.bridgeFailures, codex.bridgeError, codex.error, codex.isStartingLogin, auth.isLoggedIn, auth.loginInProgress, auth.accountEmail,
         auth.planType, auth.usage, auth.rateLimits, catalog?.status, catalog?.profiles, codex.inheritedMcp, codex.computerControl, codex.engines]);
+      if (codex.connected && localQuotas.offline && !localQuotas.loading) {
+        localQuotas.offline = false;
+        localQuotas.loaded = false;
+      }
       if (signature === lastCodexSignature) return;
       lastCodexSignature = signature;
       if (activeTab === 'account') renderAccountTab();
@@ -56182,6 +56371,58 @@
     } finally {
       if (resourceUtilizationState.inFlight === run) resourceUtilizationState.inFlight = null;
     }
+  }
+
+  async function notifyResourceUtilizationChanged() {
+    resourceUtilizationState.fetchedAt = -Infinity;
+    resourceUtilizationState.inFlight = null;
+    let freshPayload = null;
+    const detail = document?.getElementById?.('egd-resource-detail') || null;
+    if (detail) {
+      try {
+        freshPayload = await syncResourceUtilizationPopoverInsight(detail, { force: true });
+      } catch {
+        freshPayload = null;
+      }
+    }
+    const ontoCards = Array.from(document?.querySelectorAll?.('.egd-ontology-card') || []);
+    const needsOntoFetch = !freshPayload && ontoCards.some((ontoCard) => ontoCard?._ontologyState?._mapV2?.humanResourceTimeline === true);
+    if (needsOntoFetch) {
+      try {
+        const res = await fetch(resolveResourceUtilizationUrl('/v1/resource-utilization'), { method: 'GET', cache: 'no-store' });
+        if (res?.ok) {
+          const parsed = await res.json();
+          if (parsed && typeof parsed === 'object') freshPayload = parsed;
+        }
+      } catch {
+        freshPayload = null;
+      }
+    }
+    const freshResourceNodes = freshPayload && typeof freshPayload === 'object'
+      ? [
+        ...(Array.isArray(freshPayload.ontologyResourceNodes) ? freshPayload.ontologyResourceNodes : []),
+        ...(Array.isArray(freshPayload.ontologyResourceFacts) ? freshPayload.ontologyResourceFacts : []),
+      ]
+      : [];
+    for (const ontoCard of ontoCards) {
+      const v2 = ontoCard?._ontologyState?._mapV2;
+      if (!v2 || typeof v2 !== 'object') continue;
+      if (freshResourceNodes.length > 0) {
+        v2.resourceTimelineGraph = { nodes: freshResourceNodes };
+        v2.resourceTimelineOffline = false;
+      } else {
+        v2.resourceTimelineGraph = null;
+      }
+      if (v2.humanResourceTimeline === true && typeof ontoCard._ontologyRender === 'function') {
+        try { ontoCard._ontologyRender(); } catch {}
+      }
+    }
+    try {
+      if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('egdesk:resource-quotas-changed', { detail: { updatedAt: Date.now() } }));
+      }
+    } catch {}
+    return freshPayload;
   }
   // EGD-RESOURCE-UTILIZATION-INSIGHT-END
 

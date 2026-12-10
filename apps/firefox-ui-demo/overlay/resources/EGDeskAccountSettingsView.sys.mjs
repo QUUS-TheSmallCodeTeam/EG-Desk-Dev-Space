@@ -962,3 +962,443 @@ export function buildAdvancedDiagnosticsSection(el, {
       el('p', { class: 'egd-settings-form-hint' }, view.hint),
       el('div', { class: 'egd-settings-reset-row egd-settings-advanced-actions' }, ...buttons)));
 }
+
+// --- Settings Tab 1 ('계정'): Local Expiring Quota Reset Windows (Phase R5) ---
+// Calm management card for user-entered subscription reset windows wired to
+// GET/POST/DELETE /v1/resource-utilization/quotas. Paid credits are always
+// protected on the bridge and never harvested as expiring quotas.
+export const LOCAL_QUOTA_SETTINGS_LIMITS = Object.freeze({
+  maxNameLength: 40,
+  minRemainingPct: 0,
+  maxRemainingPct: 100,
+  defaultRemainingPct: 75,
+  minResetHours: 1,
+  maxResetHours: 720,
+  defaultResetHours: 24,
+});
+
+export const LOCAL_QUOTA_SETTINGS_COPY = Object.freeze({
+  sectionTitle: '할당량 초기화 일정',
+  description: '초기화 전 남은 구독 사용량을 적어두면 자원 현황과 기억 시간축에 함께 반영됩니다. 유료 크레딧은 자동 보호됩니다.',
+  nameLabel: '서비스 이름',
+  namePlaceholder: '예: Claude 주간',
+  remainingPctLabel: '남은 비율(%)',
+  resetHoursLabel: '초기화까지 남은 시간(시간)',
+  addButton: '추가',
+  addingButton: '추가하는 중…',
+  deleteButton: '삭제',
+  deletingButton: '삭제하는 중…',
+  refreshButton: '다시 확인',
+  loadingText: '저장된 할당량 일정을 불러오는 중입니다.',
+  emptyText: '등록된 할당량 초기화 일정이 없습니다.',
+  offlineText: '연결 프로그램에 닿지 않아 할당량 일정을 불러올 수 없습니다. 연결된 뒤 다시 확인해 주세요.',
+  loadErrorText: '할당량 일정을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  saveErrorText: '할당량 일정을 저장하지 못했습니다. 입력값을 확인하거나 잠시 뒤 다시 시도해 주세요.',
+  deleteErrorText: '할당량 일정을 삭제하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  storeUnavailableText: '이 컴퓨터에 할당량 일정을 저장할 수 없습니다.',
+  notFoundText: '이미 삭제된 일정입니다. 목록을 새로고침했습니다.',
+  expiredCountdown: '초기화 시간 지남',
+  unknownCountdown: '초기화 시간 확인 안 됨',
+  remainingText: pct => `${pct}% 남음`,
+  deleteAriaLabel: label => (text(label) ? `${text(label)} 일정 삭제` : '할당량 일정 삭제'),
+  addedText: label => (text(label) ? `'${text(label)}' 일정을 추가했습니다.` : '할당량 일정을 추가했습니다.'),
+  deletedText: label => (text(label) ? `'${text(label)}' 일정을 삭제했습니다.` : '할당량 일정을 삭제했습니다.'),
+  errors: Object.freeze({
+    emptyName: '서비스 이름을 1~40자로 입력해 주세요.',
+    tooLongName: '서비스 이름은 40자 이하로 입력해 주세요.',
+    sensitiveName: '서비스 이름에는 이메일이나 키 정보를 넣을 수 없습니다.',
+    invalidPct: '남은 비율은 0에서 100 사이의 숫자로 입력해 주세요.',
+    invalidHours: '초기화까지 남은 시간은 1에서 720 사이의 숫자로 입력해 주세요.',
+    offline: '연결 프로그램에 닿지 않아 일정을 변경할 수 없습니다. 연결된 뒤 다시 시도해 주세요.',
+  }),
+});
+
+export const LOCAL_QUOTA_SETTINGS_TESTIDS = Object.freeze({
+  section: 'settings-local-quotas',
+  description: 'settings-local-quotas-desc',
+  list: 'settings-local-quotas-list',
+  row: 'settings-local-quota-row',
+  empty: 'settings-local-quotas-empty',
+  offline: 'settings-local-quotas-offline',
+  refreshBtn: 'settings-local-quotas-refresh',
+  form: 'settings-local-quota-form',
+  nameInput: 'settings-local-quota-name',
+  pctInput: 'settings-local-quota-pct',
+  hoursInput: 'settings-local-quota-hours',
+  addBtn: 'settings-local-quota-add',
+  deleteBtn: 'settings-local-quota-delete',
+  feedback: 'settings-local-quota-feedback',
+});
+
+const LOCAL_QUOTA_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+const LOCAL_QUOTA_SECRET_RE = /sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}|Bearer\s+[A-Za-z0-9._-]{16,}/i;
+const LOCAL_QUOTA_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+
+function fnv1aHex32(input) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+function parseFiniteNumberInput(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
+  if (typeof value !== 'string') return NaN;
+  const trimmed = value.trim();
+  if (!trimmed) return NaN;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function parseQuotaResetMs(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value.trim());
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function inferLocalQuotaIdentity(label, hours) {
+  const lower = label.toLowerCase();
+  let windowName = null;
+  if (/5\s*(?:시간|h|hr)\b|5시간/i.test(lower)) windowName = '5h';
+  else if (/(?:일간|하루|매일|daily|day|24h|1d)/i.test(lower)) windowName = 'daily';
+  else if (/(?:주간|매주|weekly|week|7d)/i.test(lower)) windowName = 'weekly';
+  else if (/(?:월간|매월|한\s*달|monthly|month|30d)/i.test(lower)) windowName = 'monthly';
+  else windowName = hours <= 6 ? '5h' : hours <= 36 ? 'daily' : hours <= 240 ? 'weekly' : 'monthly';
+
+  let provider = null;
+  if (/claude|클로드/i.test(lower)) provider = 'claude';
+  else if (/codex|chatgpt|코덱스/i.test(lower)) provider = 'codex';
+  else if (/antigravity|안티그래비티|\bagy\b/i.test(lower)) provider = 'antigravity';
+  else if (/gemini|제미나이/i.test(lower)) provider = 'gemini';
+  else {
+    const asciiSlug = lower.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20);
+    provider = asciiSlug && LOCAL_QUOTA_SLUG_RE.test(asciiSlug) ? asciiSlug : `custom-${fnv1aHex32(lower)}`;
+  }
+
+  return { provider, window: windowName, id: `${provider}-${windowName}`.slice(0, 64) };
+}
+
+/**
+ * Formats a quota reset timestamp into a concise Korean countdown string
+ * (e.g. '14시간 후 초기화', '3일 2시간 후 초기화', '45분 후 초기화').
+ */
+export function formatLocalQuotaResetCountdown(resetAt, { nowMs = Date.now() } = {}) {
+  const C = LOCAL_QUOTA_SETTINGS_COPY;
+  const resetMs = parseQuotaResetMs(resetAt);
+  if (resetMs === null) return C.unknownCountdown;
+  const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const diffMs = resetMs - effectiveNow;
+  if (diffMs <= 0) return C.expiredCountdown;
+  const totalMinutes = Math.max(1, Math.round(diffMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}분 후 초기화`;
+  const totalHours = Math.round(diffMs / 3_600_000);
+  if (totalHours < 48) return `${totalHours}시간 후 초기화`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}일 ${remHours}시간 후 초기화` : `${days}일 후 초기화`;
+}
+
+/**
+ * Validates form inputs and constructs the exact POST /v1/resource-utilization/quotas payload.
+ */
+export function validateAndBuildLocalQuotaPayload({ name = '', remainingPct = '', resetHours = '' } = {}, { nowMs = Date.now() } = {}) {
+  const C = LOCAL_QUOTA_SETTINGS_COPY;
+  const L = LOCAL_QUOTA_SETTINGS_LIMITS;
+  const cleanedName = typeof name === 'string' ? name.replace(/\s+/g, ' ').trim() : '';
+  if (!cleanedName || /[\u0000-\u001f\u007f]/.test(cleanedName)) {
+    return { ok: false, field: 'name', error: C.errors.emptyName };
+  }
+  if (cleanedName.length > L.maxNameLength) {
+    return { ok: false, field: 'name', error: C.errors.tooLongName };
+  }
+  if (LOCAL_QUOTA_EMAIL_RE.test(cleanedName) || LOCAL_QUOTA_SECRET_RE.test(cleanedName)) {
+    return { ok: false, field: 'name', error: C.errors.sensitiveName };
+  }
+
+  const pct = parseFiniteNumberInput(remainingPct);
+  if (!Number.isFinite(pct) || pct < L.minRemainingPct || pct > L.maxRemainingPct) {
+    return { ok: false, field: 'remainingPct', error: C.errors.invalidPct };
+  }
+
+  const hours = parseFiniteNumberInput(resetHours);
+  if (!Number.isFinite(hours) || hours < L.minResetHours || hours > L.maxResetHours) {
+    return { ok: false, field: 'resetHours', error: C.errors.invalidHours };
+  }
+
+  const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const identity = inferLocalQuotaIdentity(cleanedName, hours);
+  const remainingRatio = Math.round((pct / 100) * 10000) / 10000;
+  const resetAt = Math.round(effectiveNow + hours * 3_600_000);
+
+  return {
+    ok: true,
+    payload: {
+      id: identity.id,
+      provider: identity.provider,
+      window: identity.window,
+      label: cleanedName,
+      remainingRatio,
+      resetAt,
+      isExpiring: true,
+    },
+  };
+}
+
+/** Maps bridge/network errors for local quota actions into calm Korean copy. */
+export function localQuotaErrorText(error, action = 'load') {
+  const C = LOCAL_QUOTA_SETTINGS_COPY;
+  const code = text(error?.code);
+  const status = Number.isInteger(error?.status) ? error.status : null;
+  if (status === 0 || error?.offline === true) return action === 'load' ? C.offlineText : C.errors.offline;
+  if (code === 'QUOTA_STORE_UNAVAILABLE') return C.storeUnavailableText;
+  if (code === 'QUOTA_WINDOW_NOT_FOUND' || status === 404) return C.notFoundText;
+  if (code === 'INVALID_QUOTA_WINDOW' || status === 400) return C.saveErrorText;
+  if (action === 'save') return C.saveErrorText;
+  if (action === 'delete') return C.deleteErrorText;
+  return C.loadErrorText;
+}
+
+/**
+ * Pure view model for the Settings Tab 1 ('계정') local quota reset schedule card.
+ */
+export function localQuotaSettingsView({
+  quotas = [],
+  connected = false,
+  loading = false,
+  offline = false,
+  busy = false,
+  deletingId = null,
+  feedback = null,
+  nowMs = Date.now(),
+} = {}) {
+  const C = LOCAL_QUOTA_SETTINGS_COPY;
+  const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const isOffline = offline === true || connected !== true;
+  if (isOffline) {
+    return {
+      status: 'offline',
+      title: C.sectionTitle,
+      description: C.description,
+      rows: [],
+      canMutate: false,
+      busy: false,
+      statusNote: C.offlineText,
+      feedback: object(feedback) && text(feedback.text) ? feedback : null,
+    };
+  }
+  const rawList = Array.isArray(quotas) ? quotas : [];
+  const rows = [];
+  for (const item of rawList) {
+    if (!object(item)) continue;
+    const id = text(item.id) || text(item.engineId);
+    if (!id) continue;
+    const label = text(item.label).slice(0, 64) || id;
+    const rawPct = Number.isFinite(item.remainingPct)
+      ? item.remainingPct
+      : Number.isFinite(item.remainingRatio)
+        ? item.remainingRatio * 100
+        : Number.isFinite(item.usedRatio)
+          ? (1 - item.usedRatio) * 100
+          : null;
+    const clampedPct = rawPct === null ? null : Math.round(Math.max(0, Math.min(100, rawPct)));
+    const resetMs = parseQuotaResetMs(item.resetsAtMs ?? item.resetsAt ?? item.resetAt);
+    const deleting = deletingId === id;
+    rows.push({
+      id,
+      label,
+      remainingPct: clampedPct,
+      remainingText: clampedPct === null ? COMMON_STATUS_COPY.unknown : C.remainingText(clampedPct),
+      resetMs,
+      countdownText: formatLocalQuotaResetCountdown(resetMs, { nowMs: effectiveNow }),
+      deleting,
+      canDelete: !busy && !deletingId,
+    });
+  }
+  rows.sort((a, b) => {
+    const aFuture = a.resetMs !== null && a.resetMs > effectiveNow;
+    const bFuture = b.resetMs !== null && b.resetMs > effectiveNow;
+    if (aFuture && bFuture) return a.resetMs - b.resetMs;
+    if (aFuture) return -1;
+    if (bFuture) return 1;
+    return a.label.localeCompare(b.label);
+  });
+  const status = loading && rows.length === 0 ? 'loading' : rows.length > 0 ? 'ready' : 'empty';
+  return {
+    status,
+    title: C.sectionTitle,
+    description: C.description,
+    rows,
+    canMutate: !busy && !deletingId,
+    busy: busy === true,
+    statusNote: status === 'loading' ? C.loadingText : status === 'empty' ? C.emptyText : null,
+    feedback: object(feedback) && text(feedback.text) ? feedback : null,
+  };
+}
+
+/**
+ * Builds the calm Settings Tab 1 ('계정') '할당량 초기화 일정' management section
+ * using the surface's `el(tag, props, ...children)`.
+ */
+export function buildLocalQuotaSettingsSection(el, {
+  view = null,
+  formState = null,
+  onInputChange = null,
+  onSubmit = null,
+  onDelete = null,
+  onRefresh = null,
+} = {}) {
+  if (typeof el !== 'function') return null;
+  const C = LOCAL_QUOTA_SETTINGS_COPY;
+  const L = LOCAL_QUOTA_SETTINGS_LIMITS;
+  const T = LOCAL_QUOTA_SETTINGS_TESTIDS;
+  const resolvedView = object(view) ? view : localQuotaSettingsView();
+  const state = object(formState) ? formState : {};
+  const nameVal = typeof state.name === 'string' ? state.name : '';
+  const pctVal = state.remainingPct != null && state.remainingPct !== '' ? String(state.remainingPct) : String(L.defaultRemainingPct);
+  const hoursVal = state.resetHours != null && state.resetHours !== '' ? String(state.resetHours) : String(L.defaultResetHours);
+  const fb = resolvedView.feedback;
+  const feedbackId = 'egd-settings-local-quota-feedback';
+  const formDisabled = !resolvedView.canMutate || resolvedView.status === 'offline';
+
+  let listBlock = null;
+  if (resolvedView.status === 'offline') {
+    listBlock = el('div', {
+      class: 'egd-settings-quota-status egd-settings-quota-offline',
+      role: 'status',
+      data: { testid: T.offline },
+    },
+      el('span', { class: 'egd-settings-quota-status-text' }, resolvedView.statusNote),
+      typeof onRefresh === 'function'
+        ? el('button', {
+          class: 'egd-settings-btn',
+          type: 'button',
+          data: { testid: T.refreshBtn },
+          onclick: () => { onRefresh(); },
+        }, C.refreshButton)
+        : null);
+  } else if (resolvedView.status === 'loading') {
+    listBlock = el('div', { class: 'egd-settings-empty', role: 'status' }, resolvedView.statusNote);
+  } else if (resolvedView.rows.length === 0) {
+    listBlock = el('div', { class: 'egd-settings-empty', data: { testid: T.empty } }, resolvedView.statusNote);
+  } else {
+    listBlock = el('ul', { class: 'egd-settings-quota-list', data: { testid: T.list } },
+      ...resolvedView.rows.map(row => el('li', {
+        class: 'egd-settings-quota-row',
+        data: { testid: T.row, quotaId: row.id },
+      },
+        el('div', { class: 'egd-settings-quota-copy' },
+          el('div', { class: 'egd-settings-quota-name' }, row.label),
+          el('div', { class: 'egd-settings-quota-meta' },
+            el('span', { class: 'egd-settings-plan-badge egd-settings-quota-pct' }, row.remainingText),
+            el('span', { class: 'egd-settings-quota-countdown' }, row.countdownText))),
+        el('button', {
+          class: 'egd-settings-btn egd-settings-quota-delete',
+          type: 'button',
+          disabled: row.canDelete ? null : 'true',
+          'aria-label': C.deleteAriaLabel(row.label),
+          data: { testid: T.deleteBtn, quotaId: row.id },
+          onclick: () => { if (row.canDelete && typeof onDelete === 'function') onDelete(row); },
+        }, row.deleting ? C.deletingButton : C.deleteButton))));
+  }
+
+  const nameInput = el('input', {
+    type: 'text',
+    class: 'egd-settings-input egd-settings-quota-input',
+    maxlength: String(L.maxNameLength),
+    autocomplete: 'off',
+    spellcheck: 'false',
+    placeholder: C.namePlaceholder,
+    value: nameVal,
+    disabled: formDisabled ? 'true' : null,
+    'aria-label': C.nameLabel,
+    'aria-invalid': fb?.field === 'name' ? 'true' : null,
+    'aria-describedby': fb?.field === 'name' ? feedbackId : null,
+    data: { testid: T.nameInput },
+    oninput: (ev) => { onInputChange?.('name', ev?.target?.value ?? nameInput.value ?? ''); },
+  });
+  const pctInput = el('input', {
+    type: 'number',
+    class: 'egd-settings-input egd-settings-quota-input',
+    min: String(L.minRemainingPct),
+    max: String(L.maxRemainingPct),
+    step: '1',
+    inputmode: 'numeric',
+    value: pctVal,
+    disabled: formDisabled ? 'true' : null,
+    'aria-label': C.remainingPctLabel,
+    'aria-invalid': fb?.field === 'remainingPct' ? 'true' : null,
+    'aria-describedby': fb?.field === 'remainingPct' ? feedbackId : null,
+    data: { testid: T.pctInput },
+    oninput: (ev) => { onInputChange?.('remainingPct', ev?.target?.value ?? pctInput.value ?? ''); },
+  });
+  const hoursInput = el('input', {
+    type: 'number',
+    class: 'egd-settings-input egd-settings-quota-input',
+    min: String(L.minResetHours),
+    max: String(L.maxResetHours),
+    step: '1',
+    inputmode: 'numeric',
+    value: hoursVal,
+    disabled: formDisabled ? 'true' : null,
+    'aria-label': C.resetHoursLabel,
+    'aria-invalid': fb?.field === 'resetHours' ? 'true' : null,
+    'aria-describedby': fb?.field === 'resetHours' ? feedbackId : null,
+    data: { testid: T.hoursInput },
+    oninput: (ev) => { onInputChange?.('resetHours', ev?.target?.value ?? hoursInput.value ?? ''); },
+  });
+
+  const form = el('form', {
+    class: 'egd-settings-quota-form',
+    novalidate: 'true',
+    data: { testid: T.form },
+    onsubmit: (ev) => {
+      ev?.preventDefault?.();
+      if (formDisabled) return;
+      onSubmit?.({
+        name: nameInput.value ?? nameVal,
+        remainingPct: pctInput.value ?? pctVal,
+        resetHours: hoursInput.value ?? hoursVal,
+      });
+    },
+  },
+    el('label', { class: 'egd-settings-quota-field egd-settings-quota-field-name' },
+      el('span', { class: 'egd-settings-quota-field-label' }, C.nameLabel),
+      nameInput),
+    el('label', { class: 'egd-settings-quota-field egd-settings-quota-field-num' },
+      el('span', { class: 'egd-settings-quota-field-label' }, C.remainingPctLabel),
+      pctInput),
+    el('label', { class: 'egd-settings-quota-field egd-settings-quota-field-num' },
+      el('span', { class: 'egd-settings-quota-field-label' }, C.resetHoursLabel),
+      hoursInput),
+    el('button', {
+      class: 'egd-settings-btn egd-settings-btn-primary egd-settings-quota-add-btn',
+      type: 'submit',
+      disabled: formDisabled ? 'true' : null,
+      data: { testid: T.addBtn },
+    }, resolvedView.busy ? C.addingButton : C.addButton));
+
+  const feedbackNode = fb
+    ? el('div', {
+      id: feedbackId,
+      class: `egd-settings-account-result egd-settings-inline-feedback egd-settings-account-result-${fb.phase}${fb.phase === 'done' ? ' egd-settings-inline-feedback-ok' : ''}`,
+      role: fb.phase === 'error' ? 'alert' : 'status',
+      data: { testid: T.feedback, phase: fb.phase, ...(fb.field ? { field: fb.field } : {}) },
+    }, fb.text)
+    : null;
+
+  return el('section', {
+    class: 'egd-settings-section egd-settings-quota-section',
+    'aria-label': resolvedView.title,
+    data: { testid: T.section, state: resolvedView.status },
+  },
+    el('div', { class: 'egd-settings-section-title' }, resolvedView.title),
+    el('p', { class: 'egd-settings-section-sub egd-settings-quota-desc', data: { testid: T.description } }, resolvedView.description),
+    listBlock,
+    form,
+    feedbackNode);
+}

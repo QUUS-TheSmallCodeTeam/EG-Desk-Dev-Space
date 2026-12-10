@@ -33640,6 +33640,122 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   cursor: default;
 }
 
+/* ---- 7b. Settings Tab 1 Local Expiring Quota Reset Schedule Card ---- */
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-desc {
+  margin: 0 0 10px;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface-muted);
+  font-size: 12px;
+  line-height: 1.45;
+  margin-bottom: 10px;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-status-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: var(--egdv-radius-card);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--egd-on-surface);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--egd-on-surface-muted);
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-countdown {
+  font-size: 11px;
+  color: var(--egd-on-surface-muted);
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-form {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.8fr) minmax(84px, 0.9fr) minmax(112px, 1.1fr) auto;
+  gap: 8px;
+  align-items: end;
+  padding: 10px 12px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-card);
+  background: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-field-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--egd-on-surface-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-input[aria-invalid="true"] {
+  border-color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-input:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-input[disabled]:not(:focus-visible) {
+  opacity: var(--egd-opacity-disabled);
+  cursor: default;
+}
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-add-btn,
+:root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-quota-delete {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 /* ---- 8. Motion and High-Contrast / Forced-Colors Parity ---- */
 @media (prefers-reduced-motion: no-preference) {
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-side-dock-stack-summary[data-overflow-action="switch-tabs"], .egd-side-dock-stack-summary[role="button"], .egd-brief-spatial-tour-btn, .egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn, .egd-resource-brief-btn, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill) {
@@ -33657,7 +33773,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn,
   :root.egd-design-virtual .egd-brief-spatial-tour-hud,
   :root.egd-design-virtual .egd-brief-spatial-tour-hud :is(.egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn),
-  :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger)[disabled]:not(:focus-visible) {
+  :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger)[disabled]:not(:focus-visible),
+  :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) :is(.egd-settings-quota-row, .egd-settings-quota-status, .egd-settings-quota-form) {
     border: 1px solid var(--egd-outline);
     background: var(--egd-surface-elevated);
     color: var(--egd-on-surface);

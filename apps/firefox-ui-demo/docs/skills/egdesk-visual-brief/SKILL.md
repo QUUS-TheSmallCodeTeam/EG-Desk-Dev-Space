@@ -3,22 +3,24 @@ name: egdesk-visual-brief
 description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
 ---
 
-# EG-Desk Visual Brief Skill (v5.3)
+# EG-Desk Visual Brief Skill (v5.5)
 
 Use this skill whenever the user asks you to explain a system architecture, summarize a multi-file refactor/diff, compare engineering options, present metrics/benchmarks, walk through an incident timeline, or guide them across live cards on their EG-Desk workspace.
 
 ## 1. 3-Step Workflow
 
-1. **Inspect Live Desk Context (Optional but Recommended)**
+1. **Inspect Live Desk Context & Resource Posture (Optional but Recommended)**
    - Call MCP tool `egdesk_canvas_context` (or CLI `egdesk-brief context`) to read the sanitized active board title and open cards (`cardId`, `kind`, `title`, `host`, `pinned`).
    - Use real `cardId` / `titleMatch` / `cardType` values in `spotlight` blocks or `cardRef` links on `flow`, `sequence`, `layers`, `tabs`, `timeline`, and `quadrant` items so clicking an element glides EG-Desk's camera straight to that live card.
+   - Before fanning out heavy parallel work or background sweeps, call the 8th MCP tool **`egdesk_resource_utilization`** (optionally `{ includeBriefSummary: true }`) to read the live sanitized machine & quota posture (`physicalLoad`, `expiryPressure`, `depletionRisk`, `suggestedConcurrency`, `shouldConserve`, `shouldHarvestExpiring`, `koreanInsight`). Respect `shouldConserve` / `suggestedConcurrency` for continuous self-regulation without paid-credit waste (paid API credits are automatically protected and never harvested; expiring subscription windows are configured via Settings `계정` -> `할당량 초기화 일정`).
 2. **Compose a Visual-First Brief**
    - Call `egdesk_brief_templates` if you want starter templates (`architecture-explainer`, `before-after-diff`, `decision-matrix`, `incident-postmortem`, `step-walkthrough`, `code-review-workbench`, `studio-architecture-tour`, `decision-tradeoff-studio`).
    - Prefer structured `blocks[]` using the 15 composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow/Sequence SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
 3. **Present or Progressively Update Live in EG-Desk**
    - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`) to create a live Visual Brief.
    - As you investigate, refine, or complete steps, call `egdesk_update_brief` (or CLI `egdesk-brief update <id>` / `POST /v1/brief/:id/update` with `appendBlocks`, updated `blocks`, or `markdown`) to progressively refine the **same** live Brief in place (zero duplicate spam; preserves the user's current tour step and scroll position!).
-   - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, or `displayMode: "canvas"` for a wide standalone presentation.
+   - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, `displayMode: "canvas"` for a wide standalone presentation, or **`displayMode: "spatial-canvas"`** to project blocks directly as draggable Spatial Canvas cards inside a Group Frame with **Mode B Side-Dock auto-dedup** (keeps other Side-Dock tabs focused/collapsed so brief content is never duplicated side-by-side).
+   - **Spatial Canvas v5.5 Capabilities**: Users can drag the Group Frame header to move the whole spatial brief board as one unit, click **`[발표]`** in the frame header for a built-in Prezi-style guided tour with Tour HUD (`이전`/`다음`/`종료` + parabolic zoom arcs), and attach live ad-hoc `card-ref` links from spatial nodes to open Desk cards (preserved across `egdesk_update_brief` calls with deduplicated edge pills).
    - **2-Way Decision Feedback Loop**: When you include a `checklist` block, the user's live checkboxes sync directly back to EG-Desk (`N / M 선택됨 · 에이전트와 공유됨`). Call `egdesk_brief_get` (with `id` or omitted for latest) to read `decisionSummary` (`{ checkedCount, totalCount, checkedLabels, uncheckedLabels }`) without parsing raw blocks!
    - If EG-Desk is not running, the tool returns `EGDESK_BRIDGE_UNREACHABLE`: gracefully fall back to a concise Markdown answer in chat without retrying in a loop.
 
