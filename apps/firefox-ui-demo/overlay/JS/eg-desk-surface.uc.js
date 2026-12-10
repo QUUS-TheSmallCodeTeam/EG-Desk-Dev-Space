@@ -39459,7 +39459,20 @@
       }
       const pills = [];
       if (node.flowNodeKind) {
-        pills.push(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: node.flowNodeKind }));
+        const flowKindKey = String(node.flowNodeKind).trim().toLowerCase();
+        const flowKindLabels = {
+          start: '시작',
+          process: '단계',
+          decision: '분기',
+          store: '저장',
+          agent: '에이전트',
+          end: '완료',
+        };
+        pills.push(createSpatialHtmlEl(doc, 'span', {
+          className: 'egd-brief-spatial-pill',
+          data: { flowKind: flowKindKey },
+          text: flowKindLabels[flowKindKey] || node.flowNodeKind,
+        }));
       }
       const activeFn = block.activeFlowNode;
       if (activeFn?.group) {
@@ -39519,7 +39532,9 @@
       }
       case 'compare': {
         const makeCol = (col, fallbackHeading) => {
-          const pts = (Array.isArray(col?.points) ? col.points : []).slice(0, 2);
+          const pts = (Array.isArray(col?.points) ? col.points : [])
+            .filter(p => typeof p === 'string' && p.trim())
+            .slice(0, 4);
           const colChildren = [
             createSpatialHtmlEl(doc, 'strong', { className: 'egd-brief-spatial-compare-heading', text: col?.heading || fallbackHeading }),
           ];

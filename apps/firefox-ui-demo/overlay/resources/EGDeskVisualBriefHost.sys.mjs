@@ -340,6 +340,7 @@ export function createVisualBriefHost({
   let presenterActive = false;
   let presenterReturnMode = null;
   let spatialExpandedBriefId = null;
+  let lastNonBriefDockTabId = null;
   let boundTourViewEl = null;
   let lastSyncedSeq = -1;
   let lastPreziArc = null;
@@ -516,12 +517,77 @@ export function createVisualBriefHost({
     ...(extra && typeof extra === 'object' ? extra : {}),
   });
 
+  function readSideDockEntries(dock) {
+    if (!dock || typeof dock !== 'object') return null;
+    if (typeof dock.listEntries === 'function') {
+      const list = dock.listEntries();
+      if (Array.isArray(list)) return list;
+    }
+    if (typeof dock.getTabs === 'function') {
+      const list = dock.getTabs();
+      if (Array.isArray(list)) return list;
+    }
+    if (typeof dock.listTabs === 'function') {
+      const list = dock.listTabs();
+      if (Array.isArray(list)) return list;
+    }
+    if (typeof dock.getTabIds === 'function') {
+      const list = dock.getTabIds();
+      if (Array.isArray(list)) return list.map(id => ({ id }));
+    }
+    if (typeof dock.tabCount === 'function') {
+      const count = dock.tabCount();
+      if (typeof count === 'number' && Number.isFinite(count)) {
+        if (count <= 0) return [];
+        if (count === 1 && dock.isPinned?.(VISUAL_BRIEF_TAB_ID)) {
+          return [{ id: VISUAL_BRIEF_TAB_ID, kind: 'brief' }];
+        }
+      }
+    }
+    return null;
+  }
+
+  function syncSideDockForSpatialExpand() {
+    if (hostMode !== 'side-dock' || !sideDockAvailable()) return;
+    const dock = getSideDock?.();
+    if (!dock) return;
+    const entries = readSideDockEntries(dock);
+    const otherTabs = Array.isArray(entries)
+      ? entries.filter(e => e && typeof e.id === 'string' && e.id && e.id !== VISUAL_BRIEF_TAB_ID)
+      : [];
+    if (otherTabs.length === 0) {
+      dock.setCollapsed?.(true);
+      return;
+    }
+    if (dock.getLayoutMode?.() === 'stack') {
+      dock.setStackItemCollapsed?.(VISUAL_BRIEF_TAB_ID, true, { persist: false });
+    }
+    if (dock.isCollapsed?.() === true) return;
+    const activeId = typeof dock.activeEntry === 'function' ? (dock.activeEntry()?.id || null) : null;
+    if (!activeId || activeId === VISUAL_BRIEF_TAB_ID) {
+      const preferred = lastNonBriefDockTabId && otherTabs.some(e => e.id === lastNonBriefDockTabId)
+        ? lastNonBriefDockTabId
+        : otherTabs[0].id;
+      dock.selectTab?.(preferred);
+    }
+  }
+
+  function restoreSideDockOnSpatialCollapse() {
+    if (disposed || !enabled || hostMode !== 'side-dock' || !sideDockAvailable()) return;
+    const dock = getSideDock?.();
+    if (!dock || !dock.isPinned?.(VISUAL_BRIEF_TAB_ID)) return;
+    dock.setCollapsed?.(false);
+    dock.selectTab?.(VISUAL_BRIEF_TAB_ID);
+    scheduleScrollCueSync();
+  }
+
   function expandToSpatialCanvas(briefArg = null, extra = null) {
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
     if (!target) return false;
     spatialExpandedBriefId = target.id || null;
     try { view?.setSpatialExpanded?.(true); } catch {}
+    syncSideDockForSpatialExpand();
     if (typeof onSpatialExpand === 'function') {
       try { onSpatialExpand(target, getSpatialHostCtx(extra)); } catch {}
     }
@@ -540,6 +606,9 @@ export function createVisualBriefHost({
     }
     if ((wasExpanded || briefIdArg) && typeof onSpatialCollapse === 'function') {
       try { onSpatialCollapse(targetId, getSpatialHostCtx(extra)); } catch {}
+    }
+    if (extra?.restoreSideDock !== false && (wasExpanded || briefIdArg)) {
+      restoreSideDockOnSpatialCollapse();
     }
     return wasExpanded;
   }
@@ -653,7 +722,7 @@ export function createVisualBriefHost({
 
   const clearActivePresentation = () => {
     if (spatialExpandedBriefId) {
-      collapseFromSpatialCanvas(spatialExpandedBriefId);
+      collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
     }
     unbindTourListeners();
     tourActive = false;
@@ -878,25 +947,37 @@ export function createVisualBriefHost({
     }
   }
 
-  function mountInHost(targetMode, brief) {
+  function mountInHost(targetMode, brief, { spatialAutoExpand = false } = {}) {
     if (!view?.element) return false;
     hostMode = targetMode;
 
     if (targetMode === 'side-dock' && sideDockAvailable()) {
       detachCanvasCard({ silent: true });
       const dock = getSideDock();
+      const prevActiveId = typeof dock.activeEntry === 'function' ? (dock.activeEntry()?.id || null) : null;
+      if (prevActiveId && prevActiveId !== VISUAL_BRIEF_TAB_ID) {
+        lastNonBriefDockTabId = prevActiveId;
+      }
+      const prevCollapsed = typeof dock.isCollapsed === 'function' ? Boolean(dock.isCollapsed()) : false;
+      const existingEntries = readSideDockEntries(dock);
+      const hasOtherTabs = Array.isArray(existingEntries)
+        && existingEntries.some(e => e && typeof e.id === 'string' && e.id && e.id !== VISUAL_BRIEF_TAB_ID);
       const ok = dock.mountCustomTab({
         id: VISUAL_BRIEF_TAB_ID,
         kind: 'brief',
         label: brief?.title ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${brief.title.slice(0, 18)}` : VISUAL_BRIEF_HOST_TEXT.tabLabel,
         node: view.element,
-        activate: true,
+        activate: !(spatialAutoExpand && hasOtherTabs),
         onRemove: () => {
           if (switchingHost) return;
           clearActivePresentation();
         },
       });
-      dock.setCollapsed?.(false);
+      if (!spatialAutoExpand) {
+        dock.setCollapsed?.(false);
+      } else if (prevCollapsed && hasOtherTabs) {
+        dock.setCollapsed?.(true);
+      }
       if (ok) scheduleScrollCueSync();
       return ok;
     }
@@ -973,11 +1054,12 @@ export function createVisualBriefHost({
     clearRing();
     clearCallout();
 
-    const mounted = mountInHost(desiredMode, normalized);
+    const isSpatialAutoExpand = normalized.displayMode === 'spatial-canvas';
+    const mounted = mountInHost(desiredMode, normalized, { spatialAutoExpand: isSpatialAutoExpand });
     if (spatialExpandedBriefId && spatialExpandedBriefId !== normalized.id) {
-      collapseFromSpatialCanvas(spatialExpandedBriefId);
+      collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
     }
-    if (mounted && normalized.displayMode === 'spatial-canvas') {
+    if (mounted && isSpatialAutoExpand) {
       expandToSpatialCanvas(normalized);
     } else if (spatialExpandedBriefId === normalized.id) {
       try { view?.setSpatialExpanded?.(true); } catch {}

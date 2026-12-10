@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  FLOW_NODE_KIND_LABELS,
   SPATIAL_BRIEF_DEFAULTS,
   computeSpatialEdgePath,
   createSpatialBriefController,
@@ -723,22 +724,34 @@ test('end-to-end displayMode "spatial-canvas": Schema -> MCP -> Renderer Shell T
 
   const dockTabs = new Map();
   let dockCollapsed = true;
+  let activeDockTabId = null;
   const fakeDock = {
-    mountCustomTab({ id, node, label, onRemove }) {
+    mountCustomTab({ id, node, label, activate = true, onRemove }) {
       dockTabs.set(id, { id, node, label, onRemove });
+      if (activate || !activeDockTabId) activeDockTabId = id;
+      dockCollapsed = false;
       return true;
     },
     isPinned: id => dockTabs.has(id),
-    selectTab: () => {},
+    listEntries: () => [...dockTabs.values()].map(t => ({ id: t.id, kind: 'brief', label: t.label, isCard: false })),
+    activeEntry: () => (activeDockTabId && dockTabs.has(activeDockTabId) ? { id: activeDockTabId } : null),
+    isCollapsed: () => dockCollapsed,
+    selectTab: id => {
+      if (dockTabs.has(id)) {
+        activeDockTabId = id;
+        dockCollapsed = false;
+      }
+    },
     refreshTabLabel: (id, label) => {
       if (dockTabs.has(id)) dockTabs.get(id).label = label;
     },
     removeTab: id => {
       const entry = dockTabs.get(id);
       dockTabs.delete(id);
+      if (activeDockTabId === id) activeDockTabId = null;
       entry?.onRemove?.();
     },
-    setCollapsed: v => { dockCollapsed = v; },
+    setCollapsed: v => { dockCollapsed = v === true; },
   };
 
   const spatialCtrl = createSpatialBriefController({
@@ -770,12 +783,12 @@ test('end-to-end displayMode "spatial-canvas": Schema -> MCP -> Renderer Shell T
     },
   });
 
-  // Presenting displayMode: 'spatial-canvas' mounts Side-Dock shell AND auto-expands Spatial Canvas!
+  // Presenting displayMode: 'spatial-canvas' mounts Side-Dock shell, collapses solo Side-Dock to avoid duplicate Brief, and auto-expands Spatial Canvas!
   const res = host.presentBrief(sampleSpatialBrief());
   assert.equal(res.ok, true);
   assert.equal(res.hostMode, 'side-dock');
   assert.equal(res.spatialExpanded, true);
-  assert.equal(dockCollapsed, false);
+  assert.equal(dockCollapsed, true, 'solo Brief Side-Dock collapses on spatial-canvas expand so user sees one unified Spatial Brief');
   assert.equal(expandLog.length, 1);
   assert.equal(expandLog[0].id, 'brief-spatial-arch');
   assert.equal(spatialCtrl.getState().expandedBriefIds.length, 1);
@@ -812,10 +825,12 @@ test('end-to-end displayMode "spatial-canvas": Schema -> MCP -> Renderer Shell T
   assert.equal(hostToggleBtn.textContent, '카드로 접기');
   assert.equal(hostToggleBtn.getAttribute('aria-pressed'), 'true');
 
-  // Clicking [카드로 접기] inside the Canvas Group Frame also collapses and syncs Side-Dock button!
+  // Clicking [카드로 접기] inside the Canvas Group Frame also collapses, restores Side-Dock shell, and syncs button!
   const frameCollapseBtn = worldLayer.querySelector('[data-testid="spatial-brief-collapse"]');
   frameCollapseBtn.dispatch('click');
   assert.equal(host.isSpatialExpanded(), false);
+  assert.equal(dockCollapsed, false, 'collapsing Spatial Brief restores Side-Dock shell');
+  assert.equal(activeDockTabId, 'visual-brief', 'collapsing Spatial Brief selects visual-brief tab');
   assert.equal(worldLayer.children.length, 0);
   assert.equal(hostToggleBtn.textContent, '캔버스에 펼치기');
   assert.equal(hostToggleBtn.getAttribute('aria-pressed'), 'false');
@@ -1039,12 +1054,12 @@ test('Round 5 fix #3: SVG edge label pill <rect class="egd-brief-spatial-edge-la
     assert.ok(svgEl.children.indexOf(pg) < svgEl.children.indexOf(lastChild), 'every edge path group must paint before label layer');
   }
 
-  // Every labeled edge renders <rect class="egd-brief-spatial-edge-label-bg" rx="6" ry="6"> right before <text>
+  // Every labeled edge renders <rect class="egd-brief-spatial-edge-label-bg" rx="6" ry="6"> before <text> and <title>
   const labelGroups = svgEl.querySelectorAll('.egd-brief-spatial-edge-label');
   assert.equal(labelGroups.length, labeledEdges.length, 'only labeled edges emit pill labels');
   for (const lg of labelGroups) {
-    assert.equal(lg.children.length, 2);
-    const [rectEl, textEl] = lg.children;
+    assert.equal(lg.children.length, 3);
+    const [rectEl, textEl, titleEl] = lg.children;
     assert.equal(rectEl.tagName, 'rect');
     assert.equal(rectEl.namespaceURI, SVG_NS);
     assert.equal(rectEl.getAttribute('class'), 'egd-brief-spatial-edge-label-bg');
@@ -1055,8 +1070,18 @@ test('Round 5 fix #3: SVG edge label pill <rect class="egd-brief-spatial-edge-la
     assert.equal(textEl.tagName, 'text');
     assert.equal(textEl.namespaceURI, SVG_NS);
     assert.equal(textEl.getAttribute('class'), 'egd-brief-spatial-edge-label-text');
-    const expectedW = Math.max(44, textEl.textContent.length * 7 + 16);
-    assert.equal(Number(rectEl.getAttribute('width')), expectedW);
+    assert.ok(Array.from(textEl.textContent).length <= 12, 'displayed edge pill text clamped to <= 12 chars');
+
+    assert.equal(titleEl.tagName, 'title');
+    assert.equal(titleEl.namespaceURI, SVG_NS);
+    const matchingEdge = labeledEdges.find(e => e.edgeId === lg.getAttribute('data-edge-id'));
+    assert.equal(titleEl.textContent, matchingEdge.label, '<title> preserves full edge label');
+
+    const pillW = Number(rectEl.getAttribute('width'));
+    assert.ok(pillW >= 38 && pillW <= 160, `pill width ${pillW} within clean bounds`);
+    if (lg.getAttribute('data-edge-kind') === 'flow') {
+      assert.ok(pillW <= SPATIAL_BRIEF_DEFAULTS.gapX - 4, `horizontal flow pill width (${pillW}) fits strictly inside gapX (${SPATIAL_BRIEF_DEFAULTS.gapX})`);
+    }
   }
 
   // Live pointer drag moves both label <rect> and <text> in lockstep
@@ -1368,4 +1393,176 @@ test('Spatial alive edges: refreshCardEdges updates dashed <path d> and .egd-bri
   assert.equal(worldLayer.querySelector('.egd-brief-spatial-reset-btn').hidden, false);
 
   ctrl.collapse('brief-alive-edges');
+});
+
+test('UX polish #2: localized Korean flowNodeKind badges preserve data-flow-kind and header card count uses "N개 카드"', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  assert.deepEqual(FLOW_NODE_KIND_LABELS, {
+    start: '시작',
+    process: '단계',
+    decision: '분기',
+    store: '저장',
+    agent: '에이전트',
+    end: '완료',
+  });
+
+  const brief = {
+    id: 'brief-ux-flow-ko',
+    title: '한국어 흐름 배지 점검',
+    blocks: [
+      {
+        id: 'b-flow-ko',
+        type: 'flow',
+        title: '파이프라인',
+        nodes: [
+          { id: 'n1', label: '입력', kind: 'start' },
+          { id: 'n2', label: '처리', kind: 'process' },
+          { id: 'n3', label: '분기판단', kind: 'decision' },
+          { id: 'n4', label: '보관', kind: 'store' },
+          { id: 'n5', label: '추론', kind: 'agent' },
+          { id: 'n6', label: '종료', kind: 'end' },
+        ],
+        edges: [
+          { from: 'n1', to: 'n2', label: '전달' },
+          { from: 'n2', to: 'n3', label: '검증' },
+          { from: 'n3', to: 'n4', label: '저장' },
+          { from: 'n4', to: 'n5', label: '호출' },
+          { from: 'n5', to: 'n6', label: '완료' },
+        ],
+      },
+    ],
+    steps: [{ id: 's1', title: '1단계', blockIds: ['b-flow-ko'] }],
+  };
+
+  ctrl.expand(brief, { originX: 100, originY: 100 });
+
+  const stepPill = worldLayer.querySelector('[data-testid="spatial-brief-step-pill"]');
+  assert.equal(stepPill.textContent, '1단계 · 6개 카드');
+
+  const pills = worldLayer.querySelectorAll('.egd-brief-spatial-pill');
+  const mapped = pills.map(p => [p.getAttribute('data-flow-kind'), p.textContent]);
+  assert.deepEqual(mapped, [
+    ['start', '시작'],
+    ['process', '단계'],
+    ['decision', '분기'],
+    ['store', '저장'],
+    ['agent', '에이전트'],
+    ['end', '완료'],
+  ]);
+
+  // Brief without steps also formats as "N개 카드"
+  ctrl.collapse('brief-ux-flow-ko');
+  ctrl.expand({ id: 'brief-no-steps', title: '단일 카드', blocks: [{ id: 'h1', type: 'hero', headline: '요약' }] });
+  assert.equal(worldLayer.querySelector('[data-testid="spatial-brief-step-pill"]').textContent, '1개 카드');
+  ctrl.collapse('brief-no-steps');
+});
+
+test('UX polish #3: compare spatial card scales height dynamically for 1..4 bullets and renders all 4 points cleanly', () => {
+  const makeCompareBrief = (id, count, verdict = '') => ({
+    id,
+    title: '이전 대비 체감 변화',
+    blocks: [
+      {
+        id: 'b-cmp',
+        type: 'compare',
+        title: '이전 대비 체감 변화',
+        left: {
+          heading: '이전 방식',
+          tone: 'warn',
+          points: Array.from({ length: count }, (_, i) => `이전 항목 ${i + 1}`),
+        },
+        right: {
+          heading: '통합 Spatial Brief',
+          tone: 'good',
+          points: Array.from({ length: count }, (_, i) => `개선 항목 ${i + 1}`),
+        },
+        ...(verdict ? { verdict } : {}),
+      },
+    ],
+  });
+
+  const p2 = projectBriefToSpatialPlan(makeCompareBrief('cmp-2', 2));
+  const p3 = projectBriefToSpatialPlan(makeCompareBrief('cmp-3', 3));
+  const p4 = projectBriefToSpatialPlan(makeCompareBrief('cmp-4', 4, '한눈에 모든 항목 비교 가능'));
+
+  assert.equal(p2.nodes[0].height, 248);
+  assert.equal(p2.nodes[0].width, 420);
+  assert.ok(p3.nodes[0].height > p2.nodes[0].height, '3-bullet compare card scales taller than 2-bullet');
+  assert.ok(p4.nodes[0].height > p3.nodes[0].height, '4-bullet + verdict compare card scales taller than 3-bullet');
+  assert.equal(p4.nodes[0].width, 460);
+
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+  ctrl.expand(makeCompareBrief('cmp-4-dom', 4, '핵심 결론 문장'));
+
+  const cols = worldLayer.querySelectorAll('.egd-brief-spatial-compare-col');
+  assert.equal(cols.length, 2);
+  const leftPoints = cols[0].querySelectorAll('.egd-brief-spatial-compare-point').map(el => el.textContent);
+  const rightPoints = cols[1].querySelectorAll('.egd-brief-spatial-compare-point').map(el => el.textContent);
+  assert.deepEqual(leftPoints, ['• 이전 항목 1', '• 이전 항목 2', '• 이전 항목 3', '• 이전 항목 4']);
+  assert.deepEqual(rightPoints, ['• 개선 항목 1', '• 개선 항목 2', '• 개선 항목 3', '• 개선 항목 4']);
+  assert.equal(worldLayer.querySelector('.egd-brief-spatial-node-summary')?.textContent, '핵심 결론 문장');
+
+  ctrl.collapse('cmp-4-dom');
+});
+
+test('UX polish #4: edge label pills clamp long text <= 12 chars with full <title> and never collide with adjacent horizontal card borders', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const openCanvasCards = [
+    { id: 'card-wide', type: 'browser', title: 'Production Monitoring Dashboard Overview', geometry: { x: 40, y: 120, width: 360, height: 260 } },
+  ];
+
+  const brief = {
+    id: 'brief-ux-edge-safety',
+    title: 'Edge Pill Safety',
+    blocks: [
+      {
+        id: 'b-flow',
+        type: 'flow',
+        title: 'Long Edge Labels',
+        nodes: [
+          { id: 'n1', label: '수집', kind: 'start', cardRef: { label: 'Production Monitoring Dashboard Overview', cardId: 'card-wide' } },
+          { id: 'n2', label: '동기화', kind: 'process' },
+          { id: 'n3', label: '배포', kind: 'end' },
+        ],
+        edges: [
+          { from: 'n1', to: 'n2', label: '실시간 양방향 상태 동기화 전달' },
+          { from: 'n2', to: 'n3', label: '자동 배포 파이프라인 검증 완료' },
+        ],
+      },
+    ],
+  };
+
+  const expanded = ctrl.expand(brief, { originX: 560, originY: 120, openCanvasCards });
+  const nodeById = expanded.plan.nodeById;
+  const labelGroups = expanded.svgEl.querySelectorAll('.egd-brief-spatial-edge-label');
+  assert.equal(labelGroups.length, 3);
+
+  for (const lg of labelGroups) {
+    const [rectEl, textEl, titleEl] = lg.children;
+    const edge = expanded.plan.edges.find(e => e.edgeId === lg.getAttribute('data-edge-id'));
+    assert.ok(edge);
+    assert.equal(titleEl.tagName, 'title');
+    assert.equal(titleEl.textContent, edge.label, 'full untruncated label preserved in <title>');
+    assert.ok(Array.from(textEl.textContent).length <= 12, `display text "${textEl.textContent}" <= 12 chars`);
+    assert.ok(textEl.textContent.endsWith('…'), `long label "${edge.label}" clamped with ellipsis`);
+    assert.equal(lg.getAttribute('data-truncated'), 'true');
+
+    if (edge.kind === 'flow') {
+      const fromNode = nodeById.get(edge.fromNodeId);
+      const toNode = nodeById.get(edge.toNodeId);
+      const pillLeft = Number(rectEl.getAttribute('x'));
+      const pillWidth = Number(rectEl.getAttribute('width'));
+      const pillRight = pillLeft + pillWidth;
+      assert.ok(pillWidth <= SPATIAL_BRIEF_DEFAULTS.gapX - 4, `flow pill width (${pillWidth}) <= gapX - 4`);
+      assert.ok(pillLeft >= fromNode.x + fromNode.width, `pill left (${pillLeft}) does not collide with left card right edge (${fromNode.x + fromNode.width})`);
+      assert.ok(pillRight <= toNode.x, `pill right (${pillRight}) does not collide with right card left edge (${toNode.x})`);
+    }
+  }
+
+  ctrl.collapse('brief-ux-edge-safety');
 });

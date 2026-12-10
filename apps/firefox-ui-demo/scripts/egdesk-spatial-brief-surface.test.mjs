@@ -1639,3 +1639,64 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   ctrl.clear();
   host.dispose();
 });
+
+test('11. Surface renderSpatialBriefBlockNode localizes flowNodeKind badges to Korean with data-flow-kind and renders 4 compare bullets cleanly', () => {
+  const { doc } = createStrictSurfaceDom();
+  const helperSrc = `${extractFunctionSource(surfaceJs, 'createSpatialHtmlEl')}\n${extractFunctionSource(surfaceJs, 'renderSpatialBriefBlockNode')}\n({ renderSpatialBriefBlockNode });`;
+  const { renderSpatialBriefBlockNode } = runInNewContext(helperSrc, {
+    SPATIAL_HTML_NS: HTML_NS,
+    document: doc,
+    deskVisualBriefHost: () => null,
+  });
+
+  const expectedKinds = [
+    ['start', '시작'],
+    ['process', '단계'],
+    ['decision', '분기'],
+    ['store', '저장'],
+    ['agent', '에이전트'],
+    ['end', '완료'],
+  ];
+  for (const [kind, label] of expectedKinds) {
+    const body = renderSpatialBriefBlockNode({
+      isFlowSubNode: true,
+      flowNodeKind: kind,
+      summary: `${label} 설명`,
+      block: { type: 'flow', activeFlowNode: { kind } },
+    }, { doc });
+    const pill = body.querySelector('.egd-brief-spatial-pill');
+    assert.ok(pill, `flow kind pill rendered for ${kind}`);
+    assert.equal(pill.textContent, label);
+    assert.equal(pill.getAttribute('data-flow-kind'), kind);
+  }
+
+  const compareBody = renderSpatialBriefBlockNode({
+    isFlowSubNode: false,
+    block: {
+      type: 'compare',
+      left: {
+        heading: '이전',
+        tone: 'warn',
+        points: ['항목 A1', '항목 A2', '항목 A3', '항목 A4', '항목 A5'],
+      },
+      right: {
+        heading: '이후',
+        tone: 'good',
+        points: ['항목 B1', '항목 B2', '항목 B3', '항목 B4'],
+      },
+      verdict: '4개 핵심 항목이 모두 표시됩니다.',
+    },
+  }, { doc });
+
+  const cols = compareBody.querySelectorAll('.egd-brief-spatial-compare-col');
+  assert.equal(cols.length, 2);
+  assert.deepEqual(
+    cols[0].querySelectorAll('.egd-brief-spatial-compare-point').map(el => el.textContent),
+    ['• 항목 A1', '• 항목 A2', '• 항목 A3', '• 항목 A4']
+  );
+  assert.deepEqual(
+    cols[1].querySelectorAll('.egd-brief-spatial-compare-point').map(el => el.textContent),
+    ['• 항목 B1', '• 항목 B2', '• 항목 B3', '• 항목 B4']
+  );
+  assert.equal(compareBody.querySelector('.egd-brief-spatial-node-summary')?.textContent, '4개 핵심 항목이 모두 표시됩니다.');
+});

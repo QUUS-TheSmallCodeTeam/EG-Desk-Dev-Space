@@ -1487,3 +1487,95 @@ test('VisualBriefHost Round 3 Prezi Spatial Choreography: plans EGDeskPreziTour 
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost spatial-canvas Side-Dock dedup: collapses solo Brief dock BEFORE onSpatialExpand for full viewport width, switches away when other tabs exist, and restores on collapse', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  win.innerWidth = 1440;
+  win.innerHeight = 900;
+
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const expandSnapshots = [];
+  const collapseLog = [];
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    getSafeViewport: () => ({
+      left: 0,
+      top: 0,
+      width: win.innerWidth - dock.reservedWidth(),
+      height: win.innerHeight,
+    }),
+    onSpatialExpand: (brief, ctx) => {
+      expandSnapshots.push({
+        briefId: brief.id,
+        dockCollapsed: dock.isCollapsed(),
+        dockVisible: dock.isVisible(),
+        dockActiveId: dock.activeEntry()?.id || null,
+        safeViewportWidth: ctx.getSafeViewport().width,
+      });
+    },
+    onSpatialCollapse: (briefId) => {
+      collapseLog.push(briefId);
+    },
+    ringDurationMs: 0,
+  });
+
+  // Case 1: Brief is the ONLY tab in Side-Dock -> presenting displayMode:'spatial-canvas' collapses Side-Dock
+  // BEFORE onSpatialExpand runs so getSafeViewport() reflects the full 1440px canvas width!
+  const spatialBrief = sampleBrief({ id: 'brief-dedup-solo', displayMode: 'spatial-canvas' });
+  const r1 = host.present(spatialBrief);
+  assert.equal(r1.ok, true);
+  assert.equal(r1.spatialExpanded, true);
+  assert.equal(dock.isPinned(VISUAL_BRIEF_TAB_ID), true);
+  assert.equal(dock.isCollapsed(), true, 'solo Brief Side-Dock collapses so no duplicate side panel appears');
+  assert.equal(dock.isVisible(), false);
+  assert.equal(dock.reservedWidth(), 0);
+  assert.equal(expandSnapshots.length, 1);
+  assert.equal(expandSnapshots[0].dockCollapsed, true, 'Side-Dock collapsed before onSpatialExpand');
+  assert.equal(expandSnapshots[0].safeViewportWidth, 1440, 'getSafeViewport sees full 1440px width');
+
+  // Clicking [카드로 접기] restores Side-Dock cleanly into Mode A shell
+  host.collapseFromSpatialCanvas('brief-dedup-solo');
+  assert.equal(collapseLog.length, 1);
+  assert.equal(dock.isCollapsed(), false, 'collapse restores Side-Dock shell');
+  assert.equal(dock.isVisible(), true);
+  assert.equal(dock.activeEntry()?.id, VISUAL_BRIEF_TAB_ID);
+
+  // Case 2: Another user tab (Chat) is pinned alongside Brief -> spatial expand switches to Chat (never forces duplicate Brief open)
+  const chatCard = el('div', { id: 'card-chat-dedup', class: 'egd-canvas-card egd-chat-card', data: { deskWindowKind: 'chat' } });
+  chatCard.style.left = '80px';
+  chatCard.style.top = '80px';
+  chatCard.style.width = '420px';
+  chatCard.style.height = '480px';
+  canvasLayer.appendChild(chatCard);
+  assert.equal(dock.pinCard(chatCard, { activate: true }), true);
+  assert.equal(dock.activeEntry()?.id, 'card-chat-dedup');
+
+  // Presenting a new spatial-canvas brief keeps Chat active instead of duplicating Brief
+  const r2 = host.present(sampleBrief({ id: 'brief-dedup-multi', displayMode: 'spatial-canvas' }));
+  assert.equal(r2.ok, true);
+  assert.equal(r2.spatialExpanded, true);
+  assert.equal(dock.isCollapsed(), false, 'Side-Dock remains open for user Chat tab');
+  assert.equal(dock.activeEntry()?.id, 'card-chat-dedup', 'Chat stays active instead of showing duplicate Brief tab');
+
+  // Collapsing spatial brief folds smoothly back into the Brief tab in Side-Dock
+  host.collapseFromSpatialCanvas('brief-dedup-multi');
+  assert.equal(dock.isCollapsed(), false);
+  assert.equal(dock.activeEntry()?.id, VISUAL_BRIEF_TAB_ID);
+
+  // Manually expanding from Mode A Brief tab while Chat is also pinned switches Side-Dock to Chat
+  assert.equal(host.expandToSpatialCanvas(), true);
+  assert.equal(dock.isCollapsed(), false);
+  assert.equal(dock.activeEntry()?.id, 'card-chat-dedup', 'manual expand switches Side-Dock away from duplicate Brief tab to Chat');
+
+  host.dispose();
+  dock.dispose();
+});

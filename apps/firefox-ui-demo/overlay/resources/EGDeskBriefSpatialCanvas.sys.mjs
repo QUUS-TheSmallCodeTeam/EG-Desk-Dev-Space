@@ -60,6 +60,21 @@ const BLOCK_TYPE_LABELS = Object.freeze({
   quadrant: '2x2 매트릭스',
 });
 
+export const FLOW_NODE_KIND_LABELS = Object.freeze({
+  start: '시작',
+  process: '단계',
+  decision: '분기',
+  store: '저장',
+  agent: '에이전트',
+  end: '완료',
+});
+
+function formatFlowNodeKindLabel(kind) {
+  const key = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
+  if (!key) return '';
+  return FLOW_NODE_KIND_LABELS[key] || kind;
+}
+
 const COMPACT_COMPANION_TYPES = Object.freeze(['metrics', 'bar-chart', 'callout', 'spotlight']);
 
 function isPlainObject(v) {
@@ -127,9 +142,21 @@ function getCardSizeForBlock(block, isFlowSubNode = false) {
       return { width: 320, height: 188 };
     case 'flow':
       return { width: 460, height: 240 };
+    case 'compare': {
+      const leftPoints = Array.isArray(block.left?.points)
+        ? block.left.points.filter(p => typeof p === 'string' && p.trim()).length
+        : 0;
+      const rightPoints = Array.isArray(block.right?.points)
+        ? block.right.points.filter(p => typeof p === 'string' && p.trim()).length
+        : 0;
+      const rows = Math.min(4, Math.max(leftPoints, rightPoints));
+      const hasVerdict = typeof block.verdict === 'string' && Boolean(block.verdict.trim());
+      const baseHeight = rows <= 2 ? 248 : rows === 3 ? 296 : 336;
+      const height = rows >= 3 && hasVerdict ? baseHeight + 24 : baseHeight;
+      return { width: rows >= 3 ? 460 : 420, height };
+    }
     case 'sequence':
     case 'layers':
-    case 'compare':
     case 'code':
     case 'quadrant':
       return { width: 420, height: 248 };
@@ -974,13 +1001,64 @@ function createHtmlEl(doc, tag, { className = '', attrs = null, data = null, tex
   return el;
 }
 
+const MAX_EDGE_LABEL_CHARS = 12;
+
 function estimateEdgeLabelWidth(label) {
   const text = String(label || '');
-  let px = 16;
+  let px = 12;
   for (const ch of text) {
-    px += ch.codePointAt(0) > 0x2ff ? 11 : 7;
+    if (ch === '…') {
+      px += 6;
+    } else {
+      px += ch.codePointAt(0) > 0x2ff ? 10 : 6;
+    }
   }
-  return Math.max(44, Math.min(200, px));
+  return Math.max(38, Math.min(160, px));
+}
+
+function resolveEdgeLabelPill(rawLabel, edge = null) {
+  const fullLabel = cleanText(rawLabel, 64);
+  if (!fullLabel) {
+    return { fullLabel: '', displayLabel: '', pillWidth: 0, truncated: false };
+  }
+
+  const chars = Array.from(fullLabel);
+  let displayLabel = chars.length > MAX_EDGE_LABEL_CHARS
+    ? `${chars.slice(0, MAX_EDGE_LABEL_CHARS - 1).join('').trimEnd()}…`
+    : fullLabel;
+
+  let maxPillWidth = 160;
+  const isHorizontalCorridor = edge
+    && edge.kind !== 'card-ref'
+    && ((edge.from?.side === 'right' && edge.to?.side === 'left')
+      || (edge.from?.side === 'left' && edge.to?.side === 'right'));
+  if (isHorizontalCorridor) {
+    const corridor = Math.abs(finiteNum(edge.to?.x, 0) - finiteNum(edge.from?.x, 0));
+    if (corridor > 0) {
+      maxPillWidth = Math.max(38, Math.floor(corridor - 4));
+    }
+  }
+
+  let pillWidth = estimateEdgeLabelWidth(displayLabel);
+  if (pillWidth > maxPillWidth) {
+    let fitted = '…';
+    for (let len = Math.min(chars.length, MAX_EDGE_LABEL_CHARS) - 1; len >= 1; len--) {
+      const candidate = `${chars.slice(0, len).join('').trimEnd()}…`;
+      if (estimateEdgeLabelWidth(candidate) <= maxPillWidth) {
+        fitted = candidate;
+        break;
+      }
+    }
+    displayLabel = fitted;
+    pillWidth = Math.min(maxPillWidth, estimateEdgeLabelWidth(displayLabel));
+  }
+
+  return {
+    fullLabel,
+    displayLabel,
+    pillWidth,
+    truncated: displayLabel !== fullLabel,
+  };
 }
 
 function mergeSpatialOptions(prevOptions, nextOptions) {
@@ -1067,8 +1145,13 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
     if (node.summary) {
       wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
     }
-    const kindBadge = node.flowNodeKind
-      ? createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-pill', text: node.flowNodeKind })
+    const flowKindKey = typeof node.flowNodeKind === 'string' ? node.flowNodeKind.trim().toLowerCase() : '';
+    const kindBadge = flowKindKey
+      ? createHtmlEl(doc, 'span', {
+          className: 'egd-brief-spatial-pill',
+          data: { flowKind: flowKindKey },
+          text: formatFlowNodeKindLabel(node.flowNodeKind),
+        })
       : null;
     if (kindBadge) wrap.appendChild(kindBadge);
     return wrap;
@@ -1165,17 +1248,41 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
       break;
     }
     case 'compare': {
+      const makeCol = (col, fallbackHeading) => {
+        const pts = (Array.isArray(col?.points) ? col.points : [])
+          .filter(p => typeof p === 'string' && p.trim())
+          .slice(0, 4);
+        const colChildren = [
+          createHtmlEl(doc, 'strong', {
+            className: 'egd-brief-spatial-compare-heading',
+            text: col?.heading || fallbackHeading,
+          }),
+        ];
+        for (const pt of pts) {
+          colChildren.push(createHtmlEl(doc, 'span', {
+            className: 'egd-brief-spatial-compare-point',
+            text: `• ${pt}`,
+          }));
+        }
+        if (!pts.length && col?.summary) {
+          colChildren.push(createHtmlEl(doc, 'span', {
+            className: 'egd-brief-spatial-compare-point',
+            text: col.summary,
+          }));
+        }
+        return createHtmlEl(doc, 'div', {
+          className: 'egd-brief-spatial-compare-col',
+          data: { tone: col?.tone || 'neutral' },
+        }, colChildren);
+      };
       const cols = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-compare' }, [
-        createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-compare-col', data: { tone: block.left?.tone || 'neutral' } }, [
-          createHtmlEl(doc, 'strong', { text: block.left?.heading || 'Left' }),
-          createHtmlEl(doc, 'span', { text: (block.left?.points || [])[0] || block.left?.summary || '' }),
-        ]),
-        createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-compare-col', data: { tone: block.right?.tone || 'neutral' } }, [
-          createHtmlEl(doc, 'strong', { text: block.right?.heading || 'Right' }),
-          createHtmlEl(doc, 'span', { text: (block.right?.points || [])[0] || block.right?.summary || '' }),
-        ]),
+        makeCol(block.left, 'Before'),
+        makeCol(block.right, 'After'),
       ]);
       wrap.appendChild(cols);
+      if (block.verdict) {
+        wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: block.verdict }));
+      }
       break;
     }
     case 'callout': {
@@ -1294,11 +1401,19 @@ export function createSpatialBriefController({
     domRef.pathEl.setAttribute('d', geom.d);
     domRef.g.setAttribute('data-angle-deg', String(geom.angleDeg));
     if (domRef.labelRect && domRef.labelText) {
-      const pillW = Number(domRef.labelRect.getAttribute('width')) || 64;
+      const pill = resolveEdgeLabelPill(edge.label, edge);
+      const pillW = pill.pillWidth || Number(domRef.labelRect.getAttribute('width')) || 44;
+      domRef.labelRect.setAttribute('width', String(pillW));
       domRef.labelRect.setAttribute('x', String(Math.round(geom.midpoint.x - pillW / 2)));
       domRef.labelRect.setAttribute('y', String(Math.round(geom.midpoint.y - 10)));
       domRef.labelText.setAttribute('x', String(Math.round(geom.midpoint.x)));
       domRef.labelText.setAttribute('y', String(Math.round(geom.midpoint.y + 4)));
+      if (pill.displayLabel) domRef.labelText.textContent = pill.displayLabel;
+      if (domRef.labelTitle && pill.fullLabel) domRef.labelTitle.textContent = pill.fullLabel;
+      if (domRef.labelGroup) {
+        if (pill.truncated) domRef.labelGroup.setAttribute('data-truncated', 'true');
+        else domRef.labelGroup.removeAttribute?.('data-truncated');
+      }
     }
   }
 
@@ -1398,17 +1513,19 @@ export function createSpatialBriefController({
       let labelGroup = null;
       let labelRect = null;
       let labelText = null;
+      let labelTitle = null;
       if (edge.label) {
-        const pillW = estimateEdgeLabelWidth(edge.label);
+        const pill = resolveEdgeLabelPill(edge.label, edge);
         labelGroup = createSvgEl(doc, 'g', {
           class: `egd-brief-spatial-edge-label egd-brief-spatial-edge-label-${edge.kind}`,
           'data-edge-id': edge.edgeId,
           'data-edge-kind': edge.kind,
+          ...(pill.truncated ? { 'data-truncated': 'true' } : {}),
         });
         labelRect = createSvgEl(doc, 'rect', {
-          x: String(Math.round(edge.midpoint.x - pillW / 2)),
+          x: String(Math.round(edge.midpoint.x - pill.pillWidth / 2)),
           y: String(Math.round(edge.midpoint.y - 10)),
-          width: String(pillW),
+          width: String(pill.pillWidth),
           height: '20',
           rx: '6',
           ry: '6',
@@ -1419,14 +1536,16 @@ export function createSpatialBriefController({
           y: String(Math.round(edge.midpoint.y + 4)),
           'text-anchor': 'middle',
           class: 'egd-brief-spatial-edge-label-text',
-        }, edge.label);
+        }, pill.displayLabel);
+        labelTitle = createSvgEl(doc, 'title', {}, pill.fullLabel);
         labelGroup.appendChild(labelRect);
         labelGroup.appendChild(labelText);
+        labelGroup.appendChild(labelTitle);
         labelLayer.appendChild(labelGroup);
         hasLabels = true;
       }
 
-      edgeEls.set(edge.edgeId, { g, pathEl, labelGroup, labelRect, labelText });
+      edgeEls.set(edge.edgeId, { g, pathEl, labelGroup, labelRect, labelText, labelTitle });
     }
     if (hasLabels) {
       svg.appendChild(labelLayer);
@@ -1452,7 +1571,7 @@ export function createSpatialBriefController({
   function buildFrameEl(entry) {
     const { frame, brief, nodes } = entry.plan;
     const stepCount = Array.isArray(brief.steps) ? brief.steps.length : 0;
-    const countText = stepCount > 0 ? `${stepCount}단계 · ${nodes.length}카드` : `${nodes.length}카드`;
+    const countText = stepCount > 0 ? `${stepCount}단계 · ${nodes.length}개 카드` : `${nodes.length}개 카드`;
 
     const addNoteBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-add-note-btn',
