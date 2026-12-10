@@ -1,8 +1,26 @@
-// Phase R2/R3: Data-calibrated continuous self-regulating resource-utilization engine
-// and loopback HTTP bridge adapter. No rigid fixed mode enum: computes continuous
-// 0.0..1.0 signals and smoothly self-regulates execution parameters.
+// Phase R2/R3/R4/R5: Data-calibrated continuous self-regulating resource-utilization engine,
+// macOS vm_stat active memory sampler, local 0600 quota window store, and loopback HTTP
+// bridge adapter. No rigid fixed mode enum: computes continuous 0.0..1.0 signals and
+// smoothly self-regulates execution parameters.
 
-import { guardBridgeRequest, sendJson } from './codex-bridge-http.mjs'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { findNearDuplicateSubjects } from './egdesk-ontology-lint.mjs'
 
 const HOUR_MS = 60 * 60 * 1000
@@ -77,6 +95,8 @@ function sanitizeEngineId(value, index) {
   return slug || `engine-${index + 1}`
 }
 
+const VALID_MEM_BASES = new Set(['macos-vm-stat-active', 'os-freemem'])
+
 function normalizeTelemetry(telemetry) {
   const src = telemetry && typeof telemetry === 'object' ? telemetry : {}
   const cpuPct = Math.min(100, nonNegNumber(src.cpuPct, 0))
@@ -86,7 +106,17 @@ function normalizeTelemetry(telemetry) {
   const onAcPower = src.onAcPower === false ? false : true
   const userForegroundActive = src.userForegroundActive === true
   const activeWorkers = Math.floor(nonNegNumber(src.activeWorkers, 0))
-  return { cpuPct, memUsedRatio, diskFreeGb, batteryPct, onAcPower, userForegroundActive, activeWorkers }
+  const memBasis = typeof src.memBasis === 'string' && VALID_MEM_BASES.has(src.memBasis) ? src.memBasis : null
+  return {
+    cpuPct,
+    memUsedRatio,
+    diskFreeGb,
+    batteryPct,
+    onAcPower,
+    userForegroundActive,
+    activeWorkers,
+    ...(memBasis ? { memBasis } : {}),
+  }
 }
 
 function normalizePolicy(policy) {
@@ -1193,6 +1223,624 @@ export function classifyEmpiricalCaseSignals(caseRecord, { nowMs = DEFAULT_REPLA
 
 const BYTES_PER_GIB = 1024 * 1024 * 1024
 const MINUTE_MS = 60 * 1000
+const DEFAULT_LIVE_QUOTA_MAX_AGE_MS = 15 * MINUTE_MS
+const DEFAULT_DARWIN_VMSTAT_CACHE_MS = 5000
+const DARWIN_VMSTAT_TIMEOUT_MS = 800
+const LOCAL_QUOTA_STORE_FILE = 'resource-quotas.json'
+const LOCAL_QUOTA_STORE_VERSION = 1
+const MAX_LOCAL_QUOTA_WINDOWS = 32
+const QUOTA_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
+const QUOTA_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/
+const SECRET_VALUE_RE = /sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}|Bearer\s+[A-Za-z0-9._-]{16,}/i
+const FORBIDDEN_QUOTA_KEY_RE = /secret|token|apikey|api_key|password|passwd|auth|email|cookie|credential/i
+const ALLOWED_LOCAL_QUOTA_KEYS = new Set([
+  'id',
+  'engineId',
+  'provider',
+  'window',
+  'label',
+  'remainingPct',
+  'remainingRatio',
+  'usedPct',
+  'usedRatio',
+  'resetsAt',
+  'resetAt',
+  'resetsAtMs',
+  'windowStartAt',
+  'windowStartMs',
+  'windowMinutes',
+  'isExpiring',
+  'perishable',
+  'isPaidCredit',
+])
+
+const darwinVmStatCacheByExec = new WeakMap()
+const defaultDarwinVmStatCacheKey = Object.freeze({ kind: 'default-vm-stat' })
+
+/**
+ * Pure parser for macOS `vm_stat` output.
+ * Computes active + wired + occupied-by-compressor pages while excluding
+ * purgeable pages and inactive/speculative file cache so healthy macOS hosts
+ * are not falsely pegged near 98% memory usage.
+ */
+export function parseDarwinVmStat(text, totalBytes) {
+  if (typeof text !== 'string' || !text.trim()) return null
+  if (typeof totalBytes !== 'number' || !Number.isFinite(totalBytes) || totalBytes <= 0) return null
+
+  const pageSizeMatch = /page size of\s+(\d+)\s+bytes/i.exec(text)
+  if (!pageSizeMatch) return null
+  const pageSize = Number(pageSizeMatch[1])
+  if (!Number.isSafeInteger(pageSize) || pageSize <= 0) return null
+
+  const counters = new Map()
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const sep = line.indexOf(':')
+    if (sep <= 0) continue
+    const key = line.slice(0, sep).replace(/^["']|["']$/g, '').trim().toLowerCase()
+    const valRaw = line.slice(sep + 1).trim().replace(/\.$/, '').trim()
+    if (!/^\d+$/.test(valRaw)) continue
+    const count = Number(valRaw)
+    if (Number.isSafeInteger(count) && count >= 0) {
+      counters.set(key, count)
+    }
+  }
+
+  if (!counters.has('pages active') || !counters.has('pages wired down')) return null
+
+  const pagesActive = counters.get('pages active')
+  const pagesWired = counters.get('pages wired down')
+  const pagesCompressor = counters.get('pages occupied by compressor') ?? 0
+  const pagesPurgeable = counters.get('pages purgeable') ?? 0
+  const pagesInactive = counters.get('pages inactive') ?? 0
+  const pagesSpeculative = counters.get('pages speculative') ?? 0
+  const pagesFree = counters.get('pages free') ?? 0
+
+  // Exclude purgeable pages from active count and exclude inactive/speculative file cache.
+  const activeNonPurgeablePages = Math.max(0, pagesActive - pagesPurgeable)
+  const usedPages = Math.max(0, activeNonPurgeablePages + pagesWired + pagesCompressor)
+  const usedBytes = Math.min(totalBytes, usedPages * pageSize)
+  const memUsedRatio = round4(clamp01(usedBytes / totalBytes))
+
+  return {
+    pageSize,
+    totalBytes,
+    usedBytes,
+    memUsedRatio,
+    basis: 'macos-vm-stat-active',
+    pages: {
+      active: pagesActive,
+      wired: pagesWired,
+      occupiedByCompressor: pagesCompressor,
+      purgeable: pagesPurgeable,
+      inactive: pagesInactive,
+      speculative: pagesSpeculative,
+      free: pagesFree,
+    },
+  }
+}
+
+/**
+ * Cached sync-safe reader for macOS active memory ratio via `/usr/bin/vm_stat`.
+ * Returns null safely on non-macOS platforms or when `vm_stat` cannot be read.
+ */
+export function sampleDarwinActiveMemoryRatio({
+  execFileSyncImpl = execFileSync,
+  totalBytes = null,
+  cacheMs = DEFAULT_DARWIN_VMSTAT_CACHE_MS,
+  platform = process.platform,
+  now = () => Date.now(),
+  resetCache = false,
+} = {}) {
+  if (platform !== 'darwin') return null
+  if (typeof execFileSyncImpl !== 'function') return null
+
+  let effectiveTotalBytes = totalBytes
+  if (typeof effectiveTotalBytes !== 'number' || !Number.isFinite(effectiveTotalBytes) || effectiveTotalBytes <= 0) {
+    try { effectiveTotalBytes = os.totalmem() } catch { effectiveTotalBytes = 0 }
+  }
+  if (!Number.isFinite(effectiveTotalBytes) || effectiveTotalBytes <= 0) return null
+
+  const effectiveCacheMs = typeof cacheMs === 'number' && Number.isFinite(cacheMs) && cacheMs > 0 ? cacheMs : 0
+  const nowMs = (() => {
+    const raw = resolveOptionValue(now)
+    return Number.isFinite(raw) ? raw : Date.now()
+  })()
+
+  const cacheKey = execFileSyncImpl === execFileSync ? defaultDarwinVmStatCacheKey : execFileSyncImpl
+  if (!resetCache && effectiveCacheMs > 0) {
+    const cachedEntry = darwinVmStatCacheByExec.get(cacheKey)
+    if (
+      cachedEntry &&
+      cachedEntry.totalBytes === effectiveTotalBytes &&
+      nowMs - cachedEntry.atMs >= 0 &&
+      nowMs - cachedEntry.atMs < effectiveCacheMs
+    ) {
+      return {
+        ...cachedEntry.value,
+        pages: { ...cachedEntry.value.pages },
+        cached: true,
+      }
+    }
+  }
+
+  let output = ''
+  try {
+    const raw = execFileSyncImpl('/usr/bin/vm_stat', [], {
+      encoding: 'utf8',
+      timeout: DARWIN_VMSTAT_TIMEOUT_MS,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    })
+    output = Buffer.isBuffer(raw) ? raw.toString('utf8') : typeof raw === 'string' ? raw : ''
+  } catch {
+    return null
+  }
+
+  const parsed = parseDarwinVmStat(output, effectiveTotalBytes)
+  if (!parsed) return null
+
+  if (effectiveCacheMs > 0) {
+    darwinVmStatCacheByExec.set(cacheKey, {
+      atMs: nowMs,
+      totalBytes: effectiveTotalBytes,
+      value: parsed,
+    })
+  } else {
+    darwinVmStatCacheByExec.delete(cacheKey)
+  }
+
+  return {
+    ...parsed,
+    pages: { ...parsed.pages },
+    cached: false,
+  }
+}
+
+function canonicalQuotaWindowName(raw) {
+  const key = normalizedKey(raw)
+  if (!key) return 'weekly'
+  if (key === '5h' || key === '5hr' || key === '5hours' || key === 'fivehour' || key === 'five_hour' || key === 'five-hour') return '5h'
+  if (key === 'daily' || key === 'day' || key === '1d' || key === '24h') return 'daily'
+  if (key === 'weekly' || key === 'week' || key === '7d') return 'weekly'
+  if (key === 'monthly' || key === 'month' || key === '30d') return 'monthly'
+  return key
+}
+
+function defaultWindowMinutesForName(windowName) {
+  if (windowName === '5h') return 5 * 60
+  if (windowName === 'daily') return 24 * 60
+  if (windowName === 'weekly') return 7 * 24 * 60
+  if (windowName === 'monthly') return 30 * 24 * 60
+  return null
+}
+
+function defaultLocalQuotaLabel(provider, windowName) {
+  const providerTitle =
+    provider === 'claude'
+      ? 'Claude'
+      : provider === 'codex'
+        ? 'Codex'
+        : provider === 'antigravity'
+          ? 'Antigravity'
+          : provider === 'gemini'
+            ? 'Gemini'
+            : provider
+  const windowLabel =
+    windowName === 'weekly'
+      ? '주간 한도'
+      : windowName === 'daily'
+        ? '일간 한도'
+        : windowName === '5h'
+          ? '5시간 한도'
+          : windowName === 'monthly'
+            ? '월간 한도'
+            : `${windowName} 한도`
+  return `${providerTitle} ${windowLabel}`
+}
+
+function parseEpochTimestampInput(value, fieldName) {
+  if (value === undefined || value === null || value === '') return { ok: true, value: null }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 1e11 || value > 9e15) {
+      return { ok: false, error: `${fieldName} must be a valid epoch timestamp in milliseconds` }
+    }
+    return { ok: true, value: Math.round(value) }
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed) return { ok: true, value: null }
+    if (SECRET_VALUE_RE.test(trimmed) || PROJECTION_EMAIL_RE.test(trimmed)) {
+      return { ok: false, error: `${fieldName} must not contain secrets or email addresses` }
+    }
+    const parsed = Date.parse(trimmed)
+    if (!Number.isFinite(parsed) || parsed < 1e11) {
+      return { ok: false, error: `${fieldName} must be a valid ISO-8601 date or epoch ms` }
+    }
+    return { ok: true, value: Math.round(parsed) }
+  }
+  return { ok: false, error: `${fieldName} must be an ISO-8601 string or epoch ms` }
+}
+
+function quotaValidationError(message, details = null) {
+  const err = new Error(message)
+  err.code = 'INVALID_QUOTA_WINDOW'
+  err.httpStatus = 400
+  if (details) err.details = details
+  return err
+}
+
+function validateLocalQuotaWindowRecord(raw, { nowMs }) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Quota window must be a JSON object' }
+  }
+
+  for (const key of Object.keys(raw)) {
+    if (FORBIDDEN_QUOTA_KEY_RE.test(key)) {
+      return { ok: false, error: `Sensitive field '${key}' is not allowed in local quota windows` }
+    }
+    if (!ALLOWED_LOCAL_QUOTA_KEYS.has(key)) {
+      return { ok: false, error: `Unknown field '${key}' in quota window` }
+    }
+  }
+
+  if (typeof raw.provider !== 'string' || !raw.provider.trim()) {
+    return { ok: false, error: 'provider is required (e.g. claude, antigravity, codex)' }
+  }
+  const provider = raw.provider.trim().toLowerCase()
+  if (SECRET_VALUE_RE.test(provider) || PROJECTION_EMAIL_RE.test(provider) || !QUOTA_SLUG_RE.test(provider)) {
+    return { ok: false, error: 'provider must be a safe lowercase identifier (1-32 chars: a-z, 0-9, ., _, -)' }
+  }
+
+  let windowName = 'weekly'
+  if (raw.window !== undefined && raw.window !== null && raw.window !== '') {
+    if (typeof raw.window !== 'string') {
+      return { ok: false, error: 'window must be a string (e.g. weekly, daily, 5h)' }
+    }
+    windowName = canonicalQuotaWindowName(raw.window)
+    if (SECRET_VALUE_RE.test(windowName) || PROJECTION_EMAIL_RE.test(windowName) || !QUOTA_SLUG_RE.test(windowName)) {
+      return { ok: false, error: 'window must be a safe identifier (1-32 chars: a-z, 0-9, ., _, -)' }
+    }
+  }
+
+  const rawId = raw.id ?? raw.engineId
+  let id = `${provider}-${windowName}`
+  if (rawId !== undefined && rawId !== null && rawId !== '') {
+    if (typeof rawId !== 'string') {
+      return { ok: false, error: 'id must be a string' }
+    }
+    id = rawId.trim().toLowerCase()
+  }
+  if (SECRET_VALUE_RE.test(id) || PROJECTION_EMAIL_RE.test(id) || !QUOTA_ID_RE.test(id)) {
+    return { ok: false, error: 'id must match ^[a-z0-9][a-z0-9._-]{0,63}$' }
+  }
+
+  let label = defaultLocalQuotaLabel(provider, windowName)
+  if (raw.label !== undefined && raw.label !== null && raw.label !== '') {
+    if (typeof raw.label !== 'string') {
+      return { ok: false, error: 'label must be a string' }
+    }
+    if (SECRET_VALUE_RE.test(raw.label) || PROJECTION_EMAIL_RE.test(raw.label)) {
+      return { ok: false, error: 'label must not contain secrets or email addresses' }
+    }
+    const cleaned = raw.label.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\u2014/g, ', ').replace(/\s+/g, ' ').trim().slice(0, 64)
+    if (cleaned) label = cleaned
+  }
+
+  let usedRatio = null
+  const hasRemainingPct = raw.remainingPct !== undefined && raw.remainingPct !== null
+  const hasRemainingRatio = raw.remainingRatio !== undefined && raw.remainingRatio !== null
+  const hasUsedPct = raw.usedPct !== undefined && raw.usedPct !== null
+  const hasUsedRatio = raw.usedRatio !== undefined && raw.usedRatio !== null
+
+  if (!hasRemainingPct && !hasRemainingRatio && !hasUsedPct && !hasUsedRatio) {
+    return { ok: false, error: 'Provide remainingPct (0-100), remainingRatio (0-1), usedPct (0-100), or usedRatio (0-1)' }
+  }
+  if (hasRemainingPct) {
+    if (typeof raw.remainingPct !== 'number' || !Number.isFinite(raw.remainingPct) || raw.remainingPct < 0 || raw.remainingPct > 100) {
+      return { ok: false, error: 'remainingPct must be a number between 0 and 100' }
+    }
+    usedRatio = round4(clamp01(1 - raw.remainingPct / 100))
+  } else if (hasRemainingRatio) {
+    if (typeof raw.remainingRatio !== 'number' || !Number.isFinite(raw.remainingRatio) || raw.remainingRatio < 0 || raw.remainingRatio > 1) {
+      return { ok: false, error: 'remainingRatio must be a number between 0 and 1' }
+    }
+    usedRatio = round4(clamp01(1 - raw.remainingRatio))
+  } else if (hasUsedPct) {
+    if (typeof raw.usedPct !== 'number' || !Number.isFinite(raw.usedPct) || raw.usedPct < 0 || raw.usedPct > 100) {
+      return { ok: false, error: 'usedPct must be a number between 0 and 100' }
+    }
+    usedRatio = round4(clamp01(raw.usedPct / 100))
+  } else {
+    if (typeof raw.usedRatio !== 'number' || !Number.isFinite(raw.usedRatio) || raw.usedRatio < 0 || raw.usedRatio > 1) {
+      return { ok: false, error: 'usedRatio must be a number between 0 and 1' }
+    }
+    usedRatio = round4(clamp01(raw.usedRatio))
+  }
+  const remainingRatio = round4(1 - usedRatio)
+  const remainingPct = Math.round(remainingRatio * 1000) / 10
+
+  const resetSource = raw.resetsAtMs !== undefined ? raw.resetsAtMs : raw.resetsAt !== undefined ? raw.resetsAt : raw.resetAt
+  const parsedReset = parseEpochTimestampInput(resetSource, 'resetAt')
+  if (!parsedReset.ok) return parsedReset
+  const resetsAtMs = parsedReset.value
+
+  let windowMinutes = defaultWindowMinutesForName(windowName)
+  if (raw.windowMinutes !== undefined && raw.windowMinutes !== null) {
+    if (!Number.isInteger(raw.windowMinutes) || raw.windowMinutes < 1 || raw.windowMinutes > 525600) {
+      return { ok: false, error: 'windowMinutes must be an integer between 1 and 525600' }
+    }
+    windowMinutes = raw.windowMinutes
+  }
+
+  const startSource = raw.windowStartMs !== undefined ? raw.windowStartMs : raw.windowStartAt
+  const parsedStart = parseEpochTimestampInput(startSource, 'windowStartAt')
+  if (!parsedStart.ok) return parsedStart
+  let windowStartMs = parsedStart.value
+  if (windowStartMs !== null && resetsAtMs !== null && windowStartMs >= resetsAtMs) {
+    return { ok: false, error: 'windowStartAt must be earlier than resetAt' }
+  }
+  if (windowStartMs === null && resetsAtMs !== null && windowMinutes !== null) {
+    windowStartMs = resetsAtMs - windowMinutes * MINUTE_MS
+  }
+
+  if (raw.isPaidCredit !== undefined && typeof raw.isPaidCredit !== 'boolean') {
+    return { ok: false, error: 'isPaidCredit must be a boolean' }
+  }
+  if (raw.isExpiring !== undefined && typeof raw.isExpiring !== 'boolean') {
+    return { ok: false, error: 'isExpiring must be a boolean' }
+  }
+  if (raw.perishable !== undefined && typeof raw.perishable !== 'boolean') {
+    return { ok: false, error: 'perishable must be a boolean' }
+  }
+
+  const isPaidCredit = raw.isPaidCredit === true
+  const requestedExpiring = raw.isExpiring !== undefined ? raw.isExpiring : raw.perishable !== undefined ? raw.perishable : true
+  // Zero Paid-Credit Harvest invariant: paid credits or windows without resetAt are never perishable.
+  const perishable = !isPaidCredit && resetsAtMs !== null && requestedExpiring === true
+
+  return {
+    ok: true,
+    record: {
+      id,
+      engineId: id,
+      provider,
+      window: windowName,
+      label,
+      usedRatio,
+      remainingRatio,
+      remainingPct,
+      ...(windowStartMs !== null ? { windowStartMs } : {}),
+      ...(resetsAtMs !== null ? { resetsAtMs, resetsAt: new Date(resetsAtMs).toISOString() } : { resetsAt: null }),
+      ...(windowMinutes !== null ? { windowMinutes } : {}),
+      isExpiring: perishable,
+      perishable,
+      isPaidCredit,
+      source: 'local-user',
+      updatedAt: new Date(nowMs).toISOString(),
+    },
+  }
+}
+
+function writePrivateJsonAtomic(filePath, payload) {
+  const dir = path.dirname(filePath)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
+  const flags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW || 0)
+  let fd = null
+  try {
+    fd = openSync(tmpPath, flags, 0o600)
+    const body = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+    let offset = 0
+    while (offset < body.length) {
+      offset += writeSync(fd, body, offset, body.length - offset)
+    }
+    fsyncSync(fd)
+    closeSync(fd)
+    fd = null
+    try { chmodSync(tmpPath, 0o600) } catch {}
+    renameSync(tmpPath, filePath)
+    try { chmodSync(filePath, 0o600) } catch {}
+  } catch (error) {
+    if (fd !== null) {
+      try { closeSync(fd) } catch {}
+    }
+    try { unlinkSync(tmpPath) } catch {}
+    throw error
+  }
+}
+
+/**
+ * Local 0600 JSON store for user-configured quota reset windows (e.g. Claude /
+ * Antigravity / Codex plan remaining % + resetAt + isExpiring).
+ * Writes atomically via temp+rename, enforces strict schema validation, and
+ * rejects secrets, keys, and email addresses.
+ */
+export function createLocalQuotaWindowStore({ dataDir, now = () => Date.now() } = {}) {
+  if (typeof dataDir !== 'string' || !dataDir.trim()) {
+    throw new TypeError('dataDir is required for createLocalQuotaWindowStore')
+  }
+  const filePath = path.join(dataDir, LOCAL_QUOTA_STORE_FILE)
+
+  function currentNowMs() {
+    const raw = resolveOptionValue(now)
+    return Number.isFinite(raw) ? raw : Date.now()
+  }
+
+  function loadFromDisk() {
+    let rawText
+    try {
+      rawText = readFileSync(filePath, 'utf8')
+    } catch {
+      return []
+    }
+    let parsed
+    try {
+      parsed = JSON.parse(rawText)
+    } catch {
+      return []
+    }
+    const items = Array.isArray(parsed?.quotas) ? parsed.quotas : Array.isArray(parsed) ? parsed : []
+    const validated = []
+    const seenIds = new Set()
+    const seenKeys = new Set()
+    const nowMs = currentNowMs()
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const stripped = {}
+      for (const key of ALLOWED_LOCAL_QUOTA_KEYS) {
+        if (Object.hasOwn(item, key)) stripped[key] = item[key]
+      }
+      const checked = validateLocalQuotaWindowRecord(stripped, { nowMs })
+      if (!checked.ok) continue
+      const rec = {
+        ...checked.record,
+        ...(typeof item.updatedAt === 'string' && Number.isFinite(Date.parse(item.updatedAt))
+          ? { updatedAt: new Date(Date.parse(item.updatedAt)).toISOString() }
+          : {}),
+      }
+      const keySig = `${rec.provider}:${rec.window}`
+      if (seenIds.has(rec.id) || seenKeys.has(keySig)) continue
+      seenIds.add(rec.id)
+      seenKeys.add(keySig)
+      validated.push(rec)
+      if (validated.length >= MAX_LOCAL_QUOTA_WINDOWS) break
+    }
+    return validated
+  }
+
+  function saveToDisk(records, nowMs) {
+    writePrivateJsonAtomic(filePath, {
+      version: LOCAL_QUOTA_STORE_VERSION,
+      updatedAt: new Date(nowMs).toISOString(),
+      quotas: records,
+    })
+  }
+
+  function list() {
+    return loadFromDisk().map(item => ({ ...item }))
+  }
+
+  function upsert(input, { replace = false } = {}) {
+    const nowMs = currentNowMs()
+    let rawList = null
+    let effectiveReplace = replace === true
+
+    if (Array.isArray(input)) {
+      rawList = input
+    } else if (input && typeof input === 'object') {
+      if (Object.hasOwn(input, 'quotas')) {
+        if (!Array.isArray(input.quotas)) {
+          throw quotaValidationError('quotas must be an array of quota window objects')
+        }
+        for (const key of Object.keys(input)) {
+          if (key !== 'quotas' && key !== 'replace') {
+            throw quotaValidationError(`Unknown envelope field '${key}'`)
+          }
+        }
+        if (input.replace !== undefined && typeof input.replace !== 'boolean') {
+          throw quotaValidationError('replace must be a boolean')
+        }
+        rawList = input.quotas
+        effectiveReplace = effectiveReplace || input.replace === true
+      } else if (Object.hasOwn(input, 'quota')) {
+        for (const key of Object.keys(input)) {
+          if (key !== 'quota') {
+            throw quotaValidationError(`Unknown envelope field '${key}'`)
+          }
+        }
+        rawList = [input.quota]
+      } else {
+        rawList = [input]
+      }
+    } else {
+      throw quotaValidationError('Expected a quota window object or { quotas: [...] }')
+    }
+
+    if (rawList.length > MAX_LOCAL_QUOTA_WINDOWS) {
+      throw quotaValidationError(`At most ${MAX_LOCAL_QUOTA_WINDOWS} local quota windows are allowed`)
+    }
+    if (!effectiveReplace && rawList.length === 0) {
+      throw quotaValidationError('At least one quota window is required unless replace: true')
+    }
+
+    const errors = []
+    const incoming = []
+    for (let i = 0; i < rawList.length; i++) {
+      const checked = validateLocalQuotaWindowRecord(rawList[i], { nowMs })
+      if (!checked.ok) {
+        errors.push(`quotas[${i}]: ${checked.error}`)
+      } else {
+        incoming.push(checked.record)
+      }
+    }
+    if (errors.length > 0) {
+      throw quotaValidationError(errors[0], errors)
+    }
+
+    const existing = effectiveReplace ? [] : loadFromDisk()
+    const next = existing.map(item => ({ ...item }))
+    const upsertedIds = []
+
+    for (const rec of incoming) {
+      const keySig = `${rec.provider}:${rec.window}`
+      const matchIdx = next.findIndex(item => item.id === rec.id || `${item.provider}:${item.window}` === keySig)
+      if (matchIdx >= 0) {
+        next[matchIdx] = rec
+      } else {
+        next.push(rec)
+      }
+      upsertedIds.push(rec.id)
+    }
+
+    if (next.length > MAX_LOCAL_QUOTA_WINDOWS) {
+      throw quotaValidationError(`Total stored quota windows would exceed limit (${MAX_LOCAL_QUOTA_WINDOWS})`)
+    }
+
+    saveToDisk(next, nowMs)
+    return {
+      ok: true,
+      quotas: next.map(item => ({ ...item })),
+      upsertedIds,
+    }
+  }
+
+  function remove(rawId) {
+    const id = typeof rawId === 'string' ? rawId.trim().toLowerCase() : ''
+    if (!QUOTA_ID_RE.test(id)) {
+      const err = new Error('Invalid quota window id')
+      err.code = 'INVALID_QUOTA_ID'
+      err.httpStatus = 400
+      throw err
+    }
+    const existing = loadFromDisk()
+    const next = existing.filter(item => item.id !== id)
+    const deleted = next.length !== existing.length
+    if (deleted) {
+      saveToDisk(next, currentNowMs())
+    }
+    return {
+      ok: true,
+      id,
+      deleted,
+      quotas: next.map(item => ({ ...item })),
+    }
+  }
+
+  function clear() {
+    saveToDisk([], currentNowMs())
+    return { ok: true, quotas: [] }
+  }
+
+  return {
+    filePath,
+    list,
+    upsert,
+    remove,
+    clear,
+  }
+}
 const PAID_AUTH_MODES = new Set(['apikey', 'api_key', 'api-key', 'console'])
 const CREDIT_DEPLETED_TYPES = new Set([
   'workspace_owner_credits_depleted',
@@ -1248,21 +1896,47 @@ function isInactiveOntologyNode(node) {
 }
 
 function codexWindowDescriptor(position, windowMinutes) {
-  if (windowMinutes === 7 * 24 * 60) return { id: 'codex-weekly', label: 'Codex 주간 한도' }
-  if (windowMinutes === 5 * 60) return { id: 'codex-5h', label: 'Codex 5시간 한도' }
-  if (windowMinutes === 30 * 24 * 60) return { id: 'codex-monthly', label: 'Codex 월간 한도' }
+  if (windowMinutes === 7 * 24 * 60) return { id: 'codex-weekly', provider: 'codex', window: 'weekly', label: 'Codex 주간 한도' }
+  if (windowMinutes === 5 * 60) return { id: 'codex-5h', provider: 'codex', window: '5h', label: 'Codex 5시간 한도' }
+  if (windowMinutes === 24 * 60) return { id: 'codex-daily', provider: 'codex', window: 'daily', label: 'Codex 일간 한도' }
+  if (windowMinutes === 30 * 24 * 60) return { id: 'codex-monthly', provider: 'codex', window: 'monthly', label: 'Codex 월간 한도' }
   return {
     id: position === 'secondary' ? 'codex-secondary' : 'codex-primary',
+    provider: 'codex',
+    window: position === 'secondary' ? 'secondary' : 'primary',
     label: position === 'secondary' ? 'Codex 보조 한도' : 'Codex 기본 한도',
   }
 }
 
 function claudeWindowDescriptor(windowName, windowMinutes, index) {
-  const key = normalizedKey(windowName)
-  if (key === 'weekly' || windowMinutes === 7 * 24 * 60) return { id: 'claude-weekly', label: 'Claude 주간 한도' }
-  if (key === 'fivehour' || windowMinutes === 5 * 60) return { id: 'claude-5h', label: 'Claude 5시간 한도' }
+  const key = canonicalQuotaWindowName(windowName)
+  if (key === 'weekly' || windowMinutes === 7 * 24 * 60) return { id: 'claude-weekly', provider: 'claude', window: 'weekly', label: 'Claude 주간 한도' }
+  if (key === '5h' || windowMinutes === 5 * 60) return { id: 'claude-5h', provider: 'claude', window: '5h', label: 'Claude 5시간 한도' }
+  if (key === 'daily' || windowMinutes === 24 * 60) return { id: 'claude-daily', provider: 'claude', window: 'daily', label: 'Claude 일간 한도' }
   const suffix = sanitizeEngineId(key || `window-${index + 1}`, index)
-  return { id: `claude-${suffix}`, label: 'Claude 한도' }
+  return { id: `claude-${suffix}`, provider: 'claude', window: suffix, label: 'Claude 한도' }
+}
+
+function quotaProviderWindowKey(entry) {
+  if (!entry || typeof entry !== 'object') return null
+  const provider = typeof entry.provider === 'string' && entry.provider.trim() ? entry.provider.trim().toLowerCase() : null
+  const win = typeof entry.window === 'string' && entry.window.trim() ? canonicalQuotaWindowName(entry.window) : null
+  if (provider && win) return `${provider}:${win}`
+  if (typeof entry.engineId === 'string' && entry.engineId.includes('-')) {
+    const idx = entry.engineId.indexOf('-')
+    const p = entry.engineId.slice(0, idx).trim().toLowerCase()
+    const w = canonicalQuotaWindowName(entry.engineId.slice(idx + 1))
+    if (p && w) return `${p}:${w}`
+  }
+  return null
+}
+
+function isLiveQuotaFresh(observedAt, { nowMs, liveMaxAgeMs, stale = false }) {
+  if (stale === true) return false
+  if (typeof observedAt !== 'number' || !Number.isFinite(observedAt)) return true
+  if (!Number.isFinite(nowMs)) return true
+  const ageMs = nowMs - observedAt
+  return ageMs <= liveMaxAgeMs
 }
 
 function sanitizeQuotaEntry(entry, index) {
@@ -1271,8 +1945,11 @@ function sanitizeQuotaEntry(entry, index) {
   const resetsAtMs = Number.isFinite(entry.resetsAtMs) ? Math.round(entry.resetsAtMs) : null
   const windowStartMs = Number.isFinite(entry.windowStartMs) ? Math.round(entry.windowStartMs) : null
   const perishable = entry.perishable === true && !isPaidCredit && resetsAtMs !== null
-  const engineId = sanitizeEngineId(entry.engineId, index)
+  const engineId = sanitizeEngineId(entry.engineId ?? entry.id, index)
   const rawLabel = typeof entry.label === 'string' ? entry.label.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 80) : ''
+  const provider = typeof entry.provider === 'string' && entry.provider.trim() ? entry.provider.trim().toLowerCase() : null
+  const windowName = typeof entry.window === 'string' && entry.window.trim() ? canonicalQuotaWindowName(entry.window) : null
+  const source = entry.source === 'live' || entry.source === 'local-user' ? entry.source : null
   return {
     engineId,
     label: rawLabel || engineId,
@@ -1281,14 +1958,25 @@ function sanitizeQuotaEntry(entry, index) {
     ...(resetsAtMs !== null ? { resetsAtMs } : {}),
     perishable,
     isPaidCredit,
+    ...(provider ? { provider } : {}),
+    ...(windowName ? { window: windowName } : {}),
+    ...(source ? { source } : {}),
   }
 }
 
 /**
  * Adapts a live systemResourceMonitor sample and bridge runtime activity into
  * the normalized telemetry input expected by evaluateResourceUtilization.
+ * When `darwinMemory` (from `sampleDarwinActiveMemoryRatio`) is provided, uses
+ * accurate macOS active+wired+compressed memory pressure and tags `memBasis: 'macos-vm-stat-active'`.
  */
-export function extractBridgeTelemetry({ sample, activeWorkers = 0, userForegroundActive = false, powerState = null } = {}) {
+export function extractBridgeTelemetry({
+  sample,
+  activeWorkers = 0,
+  userForegroundActive = false,
+  powerState = null,
+  darwinMemory = null,
+} = {}) {
   const src = sample && typeof sample === 'object' ? sample : {}
   const cpuPct =
     src.cpu?.status === 'ok' && typeof src.cpu.percent === 'number' && Number.isFinite(src.cpu.percent)
@@ -1296,7 +1984,16 @@ export function extractBridgeTelemetry({ sample, activeWorkers = 0, userForegrou
       : 0
 
   let memUsedRatio = 0
-  if (src.memory?.status === 'ok') {
+  let memBasis = null
+  if (
+    darwinMemory &&
+    typeof darwinMemory === 'object' &&
+    typeof darwinMemory.memUsedRatio === 'number' &&
+    Number.isFinite(darwinMemory.memUsedRatio)
+  ) {
+    memUsedRatio = round4(clamp01(darwinMemory.memUsedRatio))
+    memBasis = 'macos-vm-stat-active'
+  } else if (src.memory?.status === 'ok') {
     if (
       typeof src.memory.usedBytes === 'number' &&
       typeof src.memory.totalBytes === 'number' &&
@@ -1308,6 +2005,7 @@ export function extractBridgeTelemetry({ sample, activeWorkers = 0, userForegrou
     } else if (typeof src.memory.percent === 'number' && Number.isFinite(src.memory.percent)) {
       memUsedRatio = round4(clamp01(src.memory.percent / 100))
     }
+    memBasis = src.memory.basis === 'macos-vm-stat-active' ? 'macos-vm-stat-active' : 'os-freemem'
   }
 
   let diskFreeGb = 100
@@ -1335,18 +2033,57 @@ export function extractBridgeTelemetry({ sample, activeWorkers = 0, userForegrou
     onAcPower,
     userForegroundActive: userForegroundActive === true,
     activeWorkers: Math.floor(nonNegNumber(activeWorkers, 0)),
+    ...(memBasis ? { memBasis } : {}),
   })
 }
 
 /**
- * Extracts sanitized quota entries from live bridge engine usage snapshots.
- * Never copies account emails, account IDs, or credential fields.
+ * Extracts sanitized quota entries from live bridge engine usage snapshots and
+ * merges persisted user-configured local quota windows (deduplicating by
+ * provider+window key, with fresh live rateLimits taking precedence over local
+ * entries). Never copies account emails, account IDs, or credential fields.
  */
-export function extractBridgeQuotas({ codexAuth = null, claudeEngine = null, extraQuotas = null } = {}) {
+export function extractBridgeQuotas({
+  codexAuth = null,
+  claudeEngine = null,
+  localQuotas = null,
+  extraQuotas = null,
+  nowMs = null,
+  liveMaxAgeMs = DEFAULT_LIVE_QUOTA_MAX_AGE_MS,
+} = {}) {
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const effectiveMaxAgeMs =
+    typeof liveMaxAgeMs === 'number' && Number.isFinite(liveMaxAgeMs) && liveMaxAgeMs >= 0
+      ? liveMaxAgeMs
+      : DEFAULT_LIVE_QUOTA_MAX_AGE_MS
+
   const quotas = []
+  const keyMeta = new Map() // key -> { index, fresh }
+
+  const pushLive = (entry, fresh) => {
+    const sanitized = sanitizeQuotaEntry({ ...entry, source: 'live' }, quotas.length)
+    if (!sanitized) return
+    const key = quotaProviderWindowKey(sanitized)
+    if (key && keyMeta.has(key)) {
+      const prev = keyMeta.get(key)
+      if (!prev.fresh && fresh) {
+        quotas[prev.index] = sanitized
+        keyMeta.set(key, { index: prev.index, fresh })
+      }
+      return
+    }
+    const idx = quotas.length
+    quotas.push(sanitized)
+    if (key) keyMeta.set(key, { index: idx, fresh })
+  }
 
   if (codexAuth && typeof codexAuth === 'object' && codexAuth.isLoggedIn === true && codexAuth.rateLimits && typeof codexAuth.rateLimits === 'object') {
     const limits = codexAuth.rateLimits
+    const isFresh = isLiveQuotaFresh(limits.observedAt, {
+      nowMs: effectiveNowMs,
+      liveMaxAgeMs: effectiveMaxAgeMs,
+      stale: limits.stale === true,
+    })
     const isPaidCredit =
       PAID_AUTH_MODES.has(normalizedKey(codexAuth.authMode)) ||
       CREDIT_DEPLETED_TYPES.has(normalizedKey(limits.reachedType))
@@ -1358,9 +2095,11 @@ export function extractBridgeQuotas({ codexAuth = null, claudeEngine = null, ext
       const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
       const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
       const desc = codexWindowDescriptor(position, windowMinutes)
-      const sanitized = sanitizeQuotaEntry(
+      pushLive(
         {
           engineId: desc.id,
+          provider: desc.provider,
+          window: desc.window,
           label: desc.label,
           usedRatio: clamp01(win.usedPercent / 100),
           windowStartMs,
@@ -1368,14 +2107,18 @@ export function extractBridgeQuotas({ codexAuth = null, claudeEngine = null, ext
           perishable: !isPaidCredit && resetsAtMs !== null,
           isPaidCredit,
         },
-        quotas.length
+        isFresh
       )
-      if (sanitized) quotas.push(sanitized)
     }
   }
 
   if (claudeEngine && typeof claudeEngine === 'object' && claudeEngine.usage && typeof claudeEngine.usage === 'object') {
     const usage = claudeEngine.usage
+    const isFresh = isLiveQuotaFresh(usage.observedAt, {
+      nowMs: effectiveNowMs,
+      liveMaxAgeMs: effectiveMaxAgeMs,
+      stale: usage.stale === true,
+    })
     const billingKind = normalizedKey(usage.billing?.type ?? usage.billing?.kind ?? usage.billing)
     const isPaidCredit =
       usage.creditsRequired === true ||
@@ -1391,9 +2134,11 @@ export function extractBridgeQuotas({ codexAuth = null, claudeEngine = null, ext
       const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
       const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
       const desc = claudeWindowDescriptor(win.window, windowMinutes, i)
-      const sanitized = sanitizeQuotaEntry(
+      pushLive(
         {
           engineId: desc.id,
+          provider: desc.provider,
+          window: desc.window,
           label: desc.label,
           usedRatio: clamp01(win.usedPercent / 100),
           windowStartMs,
@@ -1401,9 +2146,59 @@ export function extractBridgeQuotas({ codexAuth = null, claudeEngine = null, ext
           perishable: !isPaidCredit && resetsAtMs !== null,
           isPaidCredit,
         },
+        isFresh
+      )
+    }
+  }
+
+  if (Array.isArray(localQuotas)) {
+    for (let i = 0; i < localQuotas.length; i++) {
+      const item = localQuotas[i]
+      if (!item || typeof item !== 'object') continue
+      const resetsAtMs = Number.isFinite(item.resetsAtMs)
+        ? Math.round(item.resetsAtMs)
+        : typeof item.resetsAt === 'string' && Number.isFinite(Date.parse(item.resetsAt))
+          ? Date.parse(item.resetsAt)
+          : null
+      const usedRatio =
+        typeof item.usedRatio === 'number' && Number.isFinite(item.usedRatio)
+          ? clamp01(item.usedRatio)
+          : typeof item.remainingRatio === 'number' && Number.isFinite(item.remainingRatio)
+            ? clamp01(1 - item.remainingRatio)
+            : typeof item.remainingPct === 'number' && Number.isFinite(item.remainingPct)
+              ? clamp01(1 - item.remainingPct / 100)
+              : 0
+      const isPaidCredit = item.isPaidCredit === true
+      const perishable = (item.perishable ?? item.isExpiring ?? true) === true && !isPaidCredit && resetsAtMs !== null
+      const sanitized = sanitizeQuotaEntry(
+        {
+          engineId: item.engineId ?? item.id ?? `${item.provider || 'local'}-${item.window || i + 1}`,
+          provider: item.provider,
+          window: item.window,
+          label: item.label,
+          usedRatio,
+          windowStartMs: item.windowStartMs,
+          resetsAtMs,
+          perishable,
+          isPaidCredit,
+          source: 'local-user',
+        },
         quotas.length
       )
-      if (sanitized) quotas.push(sanitized)
+      if (!sanitized) continue
+      const key = quotaProviderWindowKey(sanitized)
+      if (key && keyMeta.has(key)) {
+        const existing = keyMeta.get(key)
+        // Fresh live authState.rateLimits takes precedence over persisted local window;
+        // stale live rateLimits yields to the user's configured local window.
+        if (existing.fresh) continue
+        quotas[existing.index] = sanitized
+        keyMeta.set(key, { index: existing.index, fresh: false })
+        continue
+      }
+      const idx = quotas.length
+      quotas.push(sanitized)
+      if (key) keyMeta.set(key, { index: idx, fresh: false })
     }
   }
 
@@ -2044,22 +2839,32 @@ export function buildResourceUtilizationBrief({
 }
 
 /**
- * Loopback-authenticated HTTP route handler for GET /v1/resource-utilization
- * and GET /v1/resource-utilization/brief.
- * Integrates live host telemetry, engine quota snapshots, and read-only Ontology
- * backlog counts. Never trusts HTTP query params to spoof paid-credit harvest,
- * telemetry, quotas, backlog, or autonomy policy.
+ * Loopback-authenticated HTTP route handler for:
+ *   GET    /v1/resource-utilization
+ *   GET    /v1/resource-utilization/brief
+ *   GET    /v1/resource-utilization/quotas
+ *   POST   /v1/resource-utilization/quotas
+ *   DELETE /v1/resource-utilization/quotas/:id
+ *
+ * Integrates live host telemetry (incl. macOS vm_stat active memory when supplied),
+ * engine quota snapshots merged with user-configured local quota windows, and
+ * read-only Ontology backlog counts. Never trusts HTTP query params to spoof
+ * paid-credit harvest, telemetry, quotas, backlog, or autonomy policy.
  */
 export function createResourceUtilizationHttpHandler({
   port,
   guard = guardBridgeRequest,
   send = sendJson,
+  readTelemetry = null,
   sampleSystemResources = null,
+  sampleDarwinMemory = null,
   getActiveWorkers = () => 0,
   getUserForegroundActive = () => false,
   getPowerState = () => null,
   getCodexAuth = () => null,
   getClaudeEngine = () => null,
+  quotaStore = null,
+  getLocalQuotas = null,
   getOntologyStore = () => null,
   getPendingDreamTurns = () => 0,
   getPolicy = () => ({ autonomy: 'suggest', maxWorkers: 4 }),
@@ -2070,52 +2875,61 @@ export function createResourceUtilizationHttpHandler({
   backlogOverride = null,
   policyOverride = null,
 } = {}) {
-  return async function handleResourceUtilizationHttp(req, res, url) {
-    const pathname = url?.pathname || ''
-    const isBriefRoute = pathname === '/v1/resource-utilization/brief'
-    if (pathname !== '/v1/resource-utilization' && !isBriefRoute) return false
-
-    if (!guard(req, port)) {
-      send(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED', error: 'Loopback origin required' })
-      return true
+  function readConfiguredLocalQuotas() {
+    if (quotaStore && typeof quotaStore.list === 'function') {
+      try {
+        const list = quotaStore.list()
+        if (Array.isArray(list)) return list
+      } catch {}
     }
-
-    if (req.method !== 'GET') {
-      send(res, 405, {
-        ok: false,
-        code: 'METHOD_NOT_ALLOWED',
-        error: isBriefRoute ? 'Use GET /v1/resource-utilization/brief' : 'Use GET /v1/resource-utilization',
-      })
-      return true
+    if (typeof getLocalQuotas === 'function') {
+      try {
+        const list = getLocalQuotas()
+        if (Array.isArray(list)) return list
+      } catch {}
     }
+    return []
+  }
 
+  async function evaluateSnapshot() {
     const rawNow = resolveOptionValue(now)
     const effectiveNowMs = Number.isFinite(rawNow) ? rawNow : Date.now()
 
-    let sample = null
-    if (typeof sampleSystemResources === 'function') {
-      try { sample = await sampleSystemResources() } catch { sample = null }
+    let baseTelemetry
+    if (typeof readTelemetry === 'function') {
+      let liveTelemetry = null
+      try { liveTelemetry = await readTelemetry() } catch { liveTelemetry = null }
+      baseTelemetry = normalizeTelemetry(liveTelemetry)
+    } else {
+      let sample = null
+      if (typeof sampleSystemResources === 'function') {
+        try { sample = await sampleSystemResources() } catch { sample = null }
+      }
+      let darwinMemory = null
+      if (typeof sampleDarwinMemory === 'function') {
+        try { darwinMemory = await sampleDarwinMemory(sample) } catch { darwinMemory = null }
+      }
+      const activeWorkers = resolveOptionValue(getActiveWorkers)
+      const userForegroundActive = resolveOptionValue(getUserForegroundActive) === true
+      const powerState = resolveOptionValue(getPowerState)
+      baseTelemetry = extractBridgeTelemetry({ sample, darwinMemory, activeWorkers, userForegroundActive, powerState })
     }
 
-    const activeWorkers = resolveOptionValue(getActiveWorkers)
-    const userForegroundActive = resolveOptionValue(getUserForegroundActive) === true
-    const powerState = resolveOptionValue(getPowerState)
-
-    const baseTelemetry = extractBridgeTelemetry({ sample, activeWorkers, userForegroundActive, powerState })
     const injectedTelemetry = resolveOptionValue(telemetryOverride)
     const telemetry =
       injectedTelemetry && typeof injectedTelemetry === 'object' && !Array.isArray(injectedTelemetry)
         ? normalizeTelemetry({ ...baseTelemetry, ...injectedTelemetry })
         : baseTelemetry
 
+    const localQuotas = readConfiguredLocalQuotas()
     const injectedQuotas = resolveOptionValue(quotasOverride)
     let quotas
     if (Array.isArray(injectedQuotas)) {
-      quotas = extractBridgeQuotas({ extraQuotas: injectedQuotas })
+      quotas = extractBridgeQuotas({ extraQuotas: injectedQuotas, nowMs: effectiveNowMs })
     } else {
       const codexAuth = resolveOptionValue(getCodexAuth)
       const claudeEngine = resolveOptionValue(getClaudeEngine)
-      quotas = extractBridgeQuotas({ codexAuth, claudeEngine })
+      quotas = extractBridgeQuotas({ codexAuth, claudeEngine, localQuotas, nowMs: effectiveNowMs })
     }
 
     const injectedBacklog = resolveOptionValue(backlogOverride)
@@ -2152,33 +2966,157 @@ export function createResourceUtilizationHttpHandler({
     const projection = buildOntologyResourceNodes({ telemetry, quotas, nowMs: effectiveNowMs })
     const sampledAt = new Date(effectiveNowMs).toISOString()
 
+    return { effectiveNowMs, sampledAt, telemetry, localQuotas, quotas, backlog, policy, evaluation, projection }
+  }
+
+  return async function handleResourceUtilizationHttp(req, res, url) {
+    const pathname = url?.pathname || ''
+    const isMainRoute = pathname === '/v1/resource-utilization'
+    const isBriefRoute = pathname === '/v1/resource-utilization/brief'
+    const isQuotasCollection = pathname === '/v1/resource-utilization/quotas'
+    const quotaItemMatch = /^\/v1\/resource-utilization\/quotas\/([^/]+)$/.exec(pathname)
+
+    if (!isMainRoute && !isBriefRoute && !isQuotasCollection && !quotaItemMatch) return false
+
+    if (!guard(req, port)) {
+      send(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED', error: 'Loopback origin required' })
+      return true
+    }
+
+    if (isQuotasCollection) {
+      if (req.method === 'GET') {
+        const snap = await evaluateSnapshot()
+        send(res, 200, {
+          ok: true,
+          quotas: snap.localQuotas,
+          mergedQuotas: snap.quotas,
+          evaluation: snap.evaluation,
+          sampledAt: snap.sampledAt,
+        })
+        return true
+      }
+      if (req.method === 'POST') {
+        if (!quotaStore || typeof quotaStore.upsert !== 'function') {
+          send(res, 503, { ok: false, code: 'QUOTA_STORE_UNAVAILABLE', error: 'Local quota window store is unavailable' })
+          return true
+        }
+        try {
+          const body = await readJsonBody(req, { maxBytes: 32 * 1024 })
+          const result = quotaStore.upsert(body)
+          const snap = await evaluateSnapshot()
+          send(res, 200, {
+            ok: true,
+            quotas: result.quotas,
+            upsertedIds: result.upsertedIds,
+            mergedQuotas: snap.quotas,
+            evaluation: snap.evaluation,
+            sampledAt: snap.sampledAt,
+          })
+        } catch (error) {
+          const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 500
+          const code = typeof error?.code === 'string' ? error.code : 'QUOTA_WRITE_FAILED'
+          send(res, status, {
+            ok: false,
+            code,
+            error: status < 500 ? String(error?.message || 'Invalid quota window request') : 'Failed to save local quota windows',
+            ...(Array.isArray(error?.details) ? { details: error.details } : {}),
+          })
+        }
+        return true
+      }
+      send(res, 405, {
+        ok: false,
+        code: 'METHOD_NOT_ALLOWED',
+        error: 'Use GET or POST /v1/resource-utilization/quotas',
+      })
+      return true
+    }
+
+    if (quotaItemMatch) {
+      if (req.method !== 'DELETE') {
+        send(res, 405, {
+          ok: false,
+          code: 'METHOD_NOT_ALLOWED',
+          error: 'Use DELETE /v1/resource-utilization/quotas/:id',
+        })
+        return true
+      }
+      if (!quotaStore || typeof quotaStore.remove !== 'function') {
+        send(res, 503, { ok: false, code: 'QUOTA_STORE_UNAVAILABLE', error: 'Local quota window store is unavailable' })
+        return true
+      }
+      let decodedId = ''
+      try { decodedId = decodeURIComponent(quotaItemMatch[1]) } catch { decodedId = '' }
+      try {
+        const result = quotaStore.remove(decodedId)
+        if (!result.deleted) {
+          send(res, 404, {
+            ok: false,
+            code: 'QUOTA_WINDOW_NOT_FOUND',
+            error: `Quota window '${result.id}' not found`,
+          })
+          return true
+        }
+        const snap = await evaluateSnapshot()
+        send(res, 200, {
+          ok: true,
+          id: result.id,
+          deleted: true,
+          quotas: result.quotas,
+          mergedQuotas: snap.quotas,
+          evaluation: snap.evaluation,
+          sampledAt: snap.sampledAt,
+        })
+      } catch (error) {
+        const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 500
+        const code = typeof error?.code === 'string' ? error.code : 'QUOTA_DELETE_FAILED'
+        send(res, status, {
+          ok: false,
+          code,
+          error: status < 500 ? String(error?.message || 'Invalid quota window id') : 'Failed to delete local quota window',
+        })
+      }
+      return true
+    }
+
+    if (req.method !== 'GET') {
+      send(res, 405, {
+        ok: false,
+        code: 'METHOD_NOT_ALLOWED',
+        error: isBriefRoute ? 'Use GET /v1/resource-utilization/brief' : 'Use GET /v1/resource-utilization',
+      })
+      return true
+    }
+
+    const snap = await evaluateSnapshot()
+
     if (isBriefRoute) {
       const brief = buildResourceUtilizationBrief({
-        evaluation,
-        telemetry,
-        quotas,
-        backlog,
-        ontologyResourceNodes: projection.nodes,
-        nowMs: effectiveNowMs,
+        evaluation: snap.evaluation,
+        telemetry: snap.telemetry,
+        quotas: snap.quotas,
+        backlog: snap.backlog,
+        ontologyResourceNodes: snap.projection.nodes,
+        nowMs: snap.effectiveNowMs,
       })
       send(res, 200, {
         ok: true,
         brief,
-        evaluation,
-        sampledAt,
+        evaluation: snap.evaluation,
+        sampledAt: snap.sampledAt,
       })
       return true
     }
 
     send(res, 200, {
       ok: true,
-      sampledAt,
-      telemetry,
-      backlog,
-      evaluation,
-      ontologyResourceNodes: projection.nodes,
-      ontologyResourceFacts: projection.facts,
-      ontologyResourceSchema: projection.schema,
+      sampledAt: snap.sampledAt,
+      telemetry: snap.telemetry,
+      backlog: snap.backlog,
+      evaluation: snap.evaluation,
+      ontologyResourceNodes: snap.projection.nodes,
+      ontologyResourceFacts: snap.projection.facts,
+      ontologyResourceSchema: snap.projection.schema,
     })
     return true
   }

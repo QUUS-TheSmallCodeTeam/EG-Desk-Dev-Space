@@ -615,9 +615,9 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
   }
 })
 
-test('MCP stdio server handles initialize, tools/list, and all 7 tools end-to-end + enforces loopback', async () => {
-  assert.equal(BRIEF_MCP_TOOLS.length, 7)
-  assert.equal(EGDESK_BRIEF_TOOL_SPECS.length, 7)
+test('MCP stdio server handles initialize, tools/list, and all 8 tools end-to-end + enforces loopback', async () => {
+  assert.equal(BRIEF_MCP_TOOLS.length, 8)
+  assert.equal(EGDESK_BRIEF_TOOL_SPECS.length, 8)
   assert.equal(isLoopbackOrigin('http://127.0.0.1:39218/'), true)
   assert.equal(isLoopbackOrigin('https://example.com/'), false)
   assert.throws(() => createBriefMcpServer({ baseUrl: 'http://192.168.1.5:39218' }))
@@ -677,6 +677,7 @@ test('MCP stdio server handles initialize, tools/list, and all 7 tools end-to-en
       'egdesk_brief_dismiss',
       'egdesk_canvas_context',
       'egdesk_update_brief',
+      'egdesk_resource_utilization',
     ])
 
     // Live canvas context tool returns sanitized open board & cards (no query string)

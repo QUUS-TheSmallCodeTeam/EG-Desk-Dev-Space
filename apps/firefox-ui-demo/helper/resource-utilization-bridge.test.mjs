@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -13,10 +13,12 @@ import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import {
   ONTOLOGY_RESOURCE_SCHEMA,
   buildOntologyResourceNodes,
+  createLocalQuotaWindowStore,
   createResourceUtilizationHttpHandler,
   extractBridgeQuotas,
   extractBridgeTelemetry,
   extractOntologyBacklog,
+  parseDarwinVmStat,
 } from './resource-utilization.mjs'
 import { buildOntologyWorldLoopModel } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
 import { validateVisualBrief } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
@@ -280,10 +282,17 @@ async function startLoopbackBridgeTestServer({ monitor, handlerOptions = {} } = 
   }
 }
 
-function rawLoopbackRequest({ port, method = 'GET', reqPath = '/v1/resource-utilization', headers = {} }) {
+function rawLoopbackRequest({ port, method = 'GET', reqPath = '/v1/resource-utilization', headers = {}, body = null }) {
   return new Promise((resolve, reject) => {
+    const payload = body !== null ? (typeof body === 'string' ? body : JSON.stringify(body)) : null
+    const finalHeaders = {
+      ...headers,
+      ...(payload !== null && !headers['content-type'] && !headers['Content-Type']
+        ? { 'content-type': 'application/json' }
+        : {}),
+    }
     const req = httpRequest(
-      { hostname: '127.0.0.1', port, method, path: reqPath, headers, agent: false },
+      { hostname: '127.0.0.1', port, method, path: reqPath, headers: finalHeaders, agent: false },
       res => {
         const chunks = []
         res.on('data', c => chunks.push(c))
@@ -296,6 +305,7 @@ function rawLoopbackRequest({ port, method = 'GET', reqPath = '/v1/resource-util
       }
     )
     req.on('error', reject)
+    if (payload !== null) req.write(payload)
     req.end()
   })
 }
@@ -980,4 +990,239 @@ test('opt-in GET /ontology/graph?includeResources=1 wires live bridge telemetry 
   // 6. Verify codex-bridge-server.mjs wires readResourceNodes into createOntologyHttpHandler
   const bridgeSource = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   assert.match(bridgeSource, /readResourceNodes:\s*readLiveOntologyResourceNodes/)
+})
+
+test('Phase R5 bridge: macOS vm_stat active memory basis prevents false 0.98 pegging and falls back safely to os-freemem', async t => {
+  const highCacheMonitor = makeSyntheticMonitor({ cpuPct: 12, memUsedRatio: 0.985, diskFreeGb: 75 })
+  await highCacheMonitor.sample()
+
+  const darwinSample = parseDarwinVmStat(
+    [
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+      'Pages free: 15000.',
+      'Pages active: 200000.',
+      'Pages inactive: 480000.',
+      'Pages wired down: 150000.',
+      'Pages purgeable: 10000.',
+      'Pages occupied by compressor: 140000.',
+    ].join('\n'),
+    16 * GIB
+  )
+
+  const darwinSrv = await startLoopbackBridgeTestServer({
+    monitor: highCacheMonitor,
+    handlerOptions: {
+      sampleDarwinMemory: () => darwinSample,
+    },
+  })
+  t.after(() => darwinSrv.close())
+
+  const okRes = await rawLoopbackRequest({
+    port: darwinSrv.port,
+    headers: { host: `127.0.0.1:${darwinSrv.port}` },
+  })
+  assert.equal(okRes.status, 200)
+  assert.equal(okRes.json.telemetry.memBasis, 'macos-vm-stat-active')
+  assert.ok(okRes.json.telemetry.memUsedRatio < 0.5, `expected active mem ratio < 0.5, got ${okRes.json.telemetry.memUsedRatio}`)
+  assert.ok(okRes.json.evaluation.physicalLoad < 0.2, `healthy macOS host must not peg physicalLoad=1.0, got ${okRes.json.evaluation.physicalLoad}`)
+  assert.equal(okRes.json.evaluation.shouldPauseBackground, false)
+
+  // Fallback when sampleDarwinMemory returns null / throws -> os-freemem basis
+  const fallbackMonitor = makeSyntheticMonitor({ cpuPct: 12, memUsedRatio: 0.42, diskFreeGb: 75 })
+  await fallbackMonitor.sample()
+  const fallbackSrv = await startLoopbackBridgeTestServer({
+    monitor: fallbackMonitor,
+    handlerOptions: {
+      sampleDarwinMemory: () => { throw new Error('vm_stat unavailable') },
+    },
+  })
+  t.after(() => fallbackSrv.close())
+
+  const fbRes = await rawLoopbackRequest({
+    port: fallbackSrv.port,
+    headers: { host: `127.0.0.1:${fallbackSrv.port}` },
+  })
+  assert.equal(fbRes.status, 200)
+  assert.equal(fbRes.json.telemetry.memBasis, 'os-freemem')
+  assert.equal(fbRes.json.telemetry.memUsedRatio, 0.42)
+})
+
+test('Phase R5 bridge: loopback-guarded GET/POST/DELETE /v1/resource-utilization/quotas persists 0600 windows and evaluates live posture', async t => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-r5-bridge-quotas-'))
+  const quotaStore = createLocalQuotaWindowStore({ dataDir: tmpDir, now: () => NOW_MS })
+  const monitor = makeSyntheticMonitor({ cpuPct: 10, memUsedRatio: 0.35, diskFreeGb: 90 })
+  await monitor.sample()
+
+  const srv = await startLoopbackBridgeTestServer({
+    monitor,
+    handlerOptions: {
+      quotaStore,
+      getCodexAuth: () => ({
+        isLoggedIn: true,
+        authMode: 'chatgpt',
+        rateLimits: {
+          secondary: { usedPercent: 30, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 3 * DAY_MS },
+          observedAt: NOW_MS - 30_000,
+        },
+      }),
+      backlogOverride: {
+        activeGoals: 2,
+        openQuestions: 2,
+        unresolvedConflicts: 1,
+        nearDuplicateTopics: 1,
+        pendingDreamTurns: 2,
+        activeProjects: 1,
+      },
+    },
+  })
+  t.after(async () => {
+    await srv.close()
+    rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  // 1. Auth guard enforced on all quota routes
+  const badOrigin = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'POST',
+    reqPath: '/v1/resource-utilization/quotas',
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'https://evil.example' },
+    body: { provider: 'claude', window: 'weekly', remainingPct: 80, resetAt: NOW_MS + 10 * HOUR_MS },
+  })
+  assert.equal(badOrigin.status, 403)
+
+  const badDeleteOrigin = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'DELETE',
+    reqPath: '/v1/resource-utilization/quotas/claude-weekly',
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'https://evil.example' },
+  })
+  assert.equal(badDeleteOrigin.status, 403)
+
+  // 2. Method guards
+  const badCollectionMethod = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'PUT',
+    reqPath: '/v1/resource-utilization/quotas',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(badCollectionMethod.status, 405)
+
+  const badItemMethod = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'POST',
+    reqPath: '/v1/resource-utilization/quotas/claude-weekly',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(badItemMethod.status, 405)
+
+  // 3. Initial GET returns empty local quotas + live codex quota in mergedQuotas
+  const getEmpty = await rawLoopbackRequest({
+    port: srv.port,
+    reqPath: '/v1/resource-utilization/quotas',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(getEmpty.status, 200)
+  assert.deepEqual(getEmpty.json.quotas, [])
+  assert.equal(getEmpty.json.mergedQuotas.length, 1)
+  assert.equal(getEmpty.json.mergedQuotas[0].engineId, 'codex-weekly')
+
+  // 4. POST rejects invalid/secret payload cleanly with 400
+  const badPayload = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'POST',
+    reqPath: '/v1/resource-utilization/quotas',
+    headers: { host: `127.0.0.1:${srv.port}` },
+    body: { provider: 'claude', remainingPct: 80, secretToken: 'nope' },
+  })
+  assert.equal(badPayload.status, 400)
+  assert.equal(badPayload.json.code, 'INVALID_QUOTA_WINDOW')
+
+  // 5. POST valid expiring Claude + Antigravity + Codex (same key as fresh live Codex) windows
+  const postRes = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'POST',
+    reqPath: '/v1/resource-utilization/quotas',
+    headers: { host: `127.0.0.1:${srv.port}` },
+    body: {
+      quotas: [
+        {
+          provider: 'claude',
+          window: 'weekly',
+          label: 'Claude 주간 한도',
+          remainingPct: 82,
+          resetAt: new Date(NOW_MS + 12 * HOUR_MS).toISOString(),
+          isExpiring: true,
+        },
+        {
+          provider: 'antigravity',
+          window: 'daily',
+          remainingPct: 75,
+          resetAt: NOW_MS + 4 * HOUR_MS,
+          isExpiring: true,
+        },
+        {
+          provider: 'codex',
+          window: 'weekly',
+          remainingPct: 95,
+          resetAt: NOW_MS + 10 * HOUR_MS,
+          isExpiring: true,
+        },
+      ],
+    },
+  })
+  assert.equal(postRes.status, 200)
+  assert.equal(postRes.json.ok, true)
+  assert.equal(postRes.json.quotas.length, 3)
+  assert.equal(statSync(quotaStore.filePath).mode & 0o777, 0o600)
+
+  // Live fresh Codex takes precedence over local codex-weekly, while Claude & Antigravity merge in!
+  const codexMerged = postRes.json.mergedQuotas.filter(q => q.provider === 'codex' && q.window === 'weekly')
+  assert.equal(codexMerged.length, 1)
+  assert.equal(codexMerged[0].source, 'live')
+  assert.equal(codexMerged[0].usedRatio, 0.3)
+  assert.ok(postRes.json.mergedQuotas.some(q => q.engineId === 'claude-weekly' && q.source === 'local-user'))
+  assert.ok(postRes.json.mergedQuotas.some(q => q.engineId === 'antigravity-daily' && q.source === 'local-user'))
+  assert.ok(postRes.json.evaluation.expiryPressure >= 0.8, `expected live elevated expiryPressure, got ${postRes.json.evaluation.expiryPressure}`)
+  assert.ok(postRes.json.evaluation.initiative >= 0.65)
+
+  // 6. GET /v1/resource-utilization reflects the persisted local windows immediately
+  const liveGet = await rawLoopbackRequest({
+    port: srv.port,
+    reqPath: '/v1/resource-utilization',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(liveGet.status, 200)
+  assert.ok(liveGet.json.evaluation.expiryPressure >= 0.8)
+  assert.ok(liveGet.json.ontologyResourceNodes.some(n => n.id === 'resource:quota:claude-weekly'))
+  assert.ok(liveGet.json.ontologyResourceNodes.some(n => n.id === 'resource:quota:antigravity-daily'))
+
+  // 7. DELETE /v1/resource-utilization/quotas/:id removes window and re-evaluates posture
+  const del1 = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'DELETE',
+    reqPath: '/v1/resource-utilization/quotas/claude-weekly',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(del1.status, 200)
+  assert.equal(del1.json.deleted, true)
+  assert.equal(del1.json.quotas.length, 2)
+  assert.equal(del1.json.quotas.some(q => q.id === 'claude-weekly'), false)
+
+  // Deleting again returns 404
+  const delAgain = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'DELETE',
+    reqPath: '/v1/resource-utilization/quotas/claude-weekly',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(delAgain.status, 404)
+  assert.equal(delAgain.json.code, 'QUOTA_WINDOW_NOT_FOUND')
+
+  // 8. Verify codex-bridge-server.mjs wires Phase R5 cleanly without disturbing pinned CORS methods
+  const bridgeSource = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(bridgeSource, /sampleDarwinActiveMemoryRatio/)
+  assert.match(bridgeSource, /createLocalQuotaWindowStore/)
+  assert.match(bridgeSource, /const readLiveResourceTelemetry = async \(\) =>/)
+  assert.match(bridgeSource, /quotaStore:\s*localQuotaWindowStore/)
+  assert.match(bridgeSource, /'Access-Control-Allow-Methods': 'GET,POST,PUT,OPTIONS'/)
 })

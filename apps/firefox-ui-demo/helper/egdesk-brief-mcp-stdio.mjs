@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Standalone NDJSON JSON-RPC 2.0 MCP stdio server for EG-Desk Visual Briefs.
+// Standalone NDJSON JSON-RPC 2.0 MCP stdio server for EG-Desk Visual Briefs
+// and read-only resource-utilization posture (`egdesk_resource_utilization`).
 //
 // Register directly in Claude Code or Antigravity:
 //   Claude Code:

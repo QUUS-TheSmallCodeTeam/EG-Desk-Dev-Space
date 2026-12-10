@@ -34,9 +34,157 @@ const INVALID_PARAMS = -32602
 const INVALID_REQUEST = -32600
 const DEFAULT_TIMEOUT_MS = 6000
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
+const EMAIL_REDACT_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+const SECRET_REDACT_RE = /sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}|Bearer\s+[A-Za-z0-9._-]{16,}/gi
 
 const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const jsonRpcId = value => (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : undefined
+
+function clamp01(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
+  if (value <= 0) return 0
+  if (value >= 1) return 1
+  return Math.round(value * 10000) / 10000
+}
+
+function nonNegInt(value, fallback = 0) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return fallback
+  return Math.floor(value)
+}
+
+function sanitizePublicText(raw, maxLen = 280) {
+  if (typeof raw !== 'string') return ''
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\u2014/g, ', ')
+    .replace(SECRET_REDACT_RE, '[redacted]')
+    .replace(EMAIL_REDACT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen)
+}
+
+function sanitizeResourceUtilizationPayload(rawData, { origin, briefData = null, includeBriefSummary = false } = {}) {
+  const data = plainObject(rawData) ? rawData : {}
+  const ev = plainObject(data.evaluation) ? data.evaluation : {}
+  const rawTel = plainObject(data.telemetry) ? data.telemetry : {}
+  const rawBacklog = plainObject(data.backlog) ? data.backlog : plainObject(ev.breakdown?.backlog) ? ev.breakdown.backlog : {}
+
+  const physicalLoad = clamp01(ev.physicalLoad ?? 0)
+  const expiryPressure = clamp01(ev.expiryPressure ?? 0)
+  const depletionRisk = clamp01(ev.depletionRisk ?? 0)
+  const backlogValue = clamp01(ev.backlogValue ?? 0)
+  const headroom = clamp01(ev.headroom ?? Math.max(0, (1 - physicalLoad) * (1 - depletionRisk)))
+  const initiative = clamp01(ev.initiative ?? 0)
+  const computeDepth = clamp01(ev.computeDepth ?? 0.5)
+  const suggestedConcurrency = Math.max(1, nonNegInt(ev.recommendedConcurrency, 1))
+  const recommendedTestConcurrency = Math.max(1, nonNegInt(ev.recommendedTestConcurrency, 1))
+  const shouldPauseBackground = ev.shouldPauseBackground === true
+  const shouldConserve = Boolean(shouldPauseBackground || physicalLoad >= 0.65 || depletionRisk >= 0.6)
+  const shouldHarvestExpiring = Boolean(!shouldConserve && !shouldPauseBackground && expiryPressure >= 0.45 && initiative >= 0.2)
+
+  const koreanInsight = sanitizePublicText(ev.explanation, 280)
+  const memBasis =
+    rawTel.memBasis === 'macos-vm-stat-active' || rawTel.memBasis === 'os-freemem'
+      ? rawTel.memBasis
+      : null
+
+  const telemetry = {
+    cpuPct: typeof rawTel.cpuPct === 'number' && Number.isFinite(rawTel.cpuPct) ? Math.max(0, Math.min(100, rawTel.cpuPct)) : 0,
+    memUsedRatio: clamp01(rawTel.memUsedRatio ?? 0),
+    diskFreeGb: typeof rawTel.diskFreeGb === 'number' && Number.isFinite(rawTel.diskFreeGb) && rawTel.diskFreeGb >= 0 ? Math.round(rawTel.diskFreeGb * 100) / 100 : 100,
+    batteryPct: typeof rawTel.batteryPct === 'number' && Number.isFinite(rawTel.batteryPct) ? Math.max(0, Math.min(100, rawTel.batteryPct)) : 100,
+    onAcPower: rawTel.onAcPower !== false,
+    userForegroundActive: rawTel.userForegroundActive === true,
+    activeWorkers: nonNegInt(rawTel.activeWorkers, 0),
+    ...(memBasis ? { memBasis } : {}),
+  }
+
+  const backlog = {
+    activeGoals: nonNegInt(rawBacklog.activeGoals, 0),
+    openQuestions: nonNegInt(rawBacklog.openQuestions, 0),
+    unresolvedConflicts: nonNegInt(rawBacklog.unresolvedConflicts, 0),
+    nearDuplicateTopics: nonNegInt(rawBacklog.nearDuplicateTopics, 0),
+    pendingDreamTurns: nonNegInt(rawBacklog.pendingDreamTurns, 0),
+    activeProjects: nonNegInt(rawBacklog.activeProjects, 0),
+  }
+
+  const rawQuotas = Array.isArray(ev.breakdown?.quotas) ? ev.breakdown.quotas : []
+  const quotas = []
+  for (let i = 0; i < rawQuotas.length && quotas.length < 32; i++) {
+    const q = rawQuotas[i]
+    if (!plainObject(q)) continue
+    const engineId = sanitizePublicText(String(q.engineId || `quota-${i + 1}`), 64).toLowerCase().replace(/[^a-z0-9._-]+/g, '-') || `quota-${i + 1}`
+    const label = sanitizePublicText(q.label || engineId, 64) || engineId
+    const usedRatio = clamp01(q.usedRatio ?? 0)
+    const remainingRatio = typeof q.remainingRatio === 'number' && Number.isFinite(q.remainingRatio) ? clamp01(q.remainingRatio) : clamp01(1 - usedRatio)
+    const elapsedRatio = typeof q.elapsedRatio === 'number' && Number.isFinite(q.elapsedRatio) ? clamp01(q.elapsedRatio) : null
+    const resetsAt = typeof q.resetsAt === 'string' && Number.isFinite(Date.parse(q.resetsAt)) ? new Date(Date.parse(q.resetsAt)).toISOString() : null
+    quotas.push({
+      engineId,
+      label,
+      usedRatio,
+      remainingRatio,
+      elapsedRatio,
+      perishable: q.perishable === true && q.isPaidCredit !== true,
+      isPaidCredit: q.isPaidCredit === true,
+      resetsAt,
+      expiryPressure: clamp01(q.expiryPressure ?? 0),
+      depletionRisk: clamp01(q.depletionRisk ?? 0),
+    })
+  }
+
+  const sampledAt =
+    typeof data.sampledAt === 'string' && Number.isFinite(Date.parse(data.sampledAt))
+      ? new Date(Date.parse(data.sampledAt)).toISOString()
+      : null
+
+  const payload = {
+    ok: true,
+    bridgeOrigin: origin,
+    sampledAt,
+    physicalLoad,
+    expiryPressure,
+    depletionRisk,
+    backlogValue,
+    headroom,
+    initiative,
+    computeDepth,
+    suggestedConcurrency,
+    recommendedTestConcurrency,
+    shouldPauseBackground,
+    shouldConserve,
+    shouldHarvestExpiring,
+    koreanInsight,
+    ...(memBasis ? { memBasis } : {}),
+    telemetry,
+    backlog,
+    quotas,
+  }
+
+  if (includeBriefSummary) {
+    const brief = plainObject(briefData?.brief) ? briefData.brief : null
+    if (brief) {
+      const heroBlock = Array.isArray(brief.blocks) ? brief.blocks.find(b => b?.type === 'hero') : null
+      payload.briefSummary = {
+        id: sanitizePublicText(brief.id, 96),
+        title: sanitizePublicText(brief.title, 140),
+        subtitle: sanitizePublicText(brief.subtitle, 280),
+        accent: sanitizePublicText(brief.accent, 32),
+        displayMode: sanitizePublicText(brief.displayMode, 32),
+        badges: Array.isArray(heroBlock?.badges)
+          ? heroBlock.badges.slice(0, 6).map(b => sanitizePublicText(b, 64)).filter(Boolean)
+          : [],
+        blockCount: Array.isArray(brief.blocks) ? brief.blocks.length : 0,
+        suggestedActionCount: Array.isArray(ev.suggestedBacklogActions) ? ev.suggestedBacklogActions.length : 0,
+      }
+    } else {
+      payload.briefSummary = null
+    }
+  }
+
+  return payload
+}
 
 export function isLoopbackOrigin(raw) {
   if (typeof raw !== 'string' || !raw.trim()) return false
@@ -280,6 +428,26 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
     }),
     annotations: Object.freeze({
       readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }),
+  }),
+  Object.freeze({
+    name: 'egdesk_resource_utilization',
+    description: 'Read a sanitized live resource-utilization posture from the running EG-Desk bridge (physicalLoad, expiryPressure, depletionRisk, suggestedConcurrency, shouldConserve, shouldHarvestExpiring, koreanInsight, backlog, quotas) so agents can self-regulate concurrency and background work cleanly. Strictly read-only; never returns secrets, account emails, file contents, or raw text.',
+    inputSchema: Object.freeze({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        includeBriefSummary: {
+          type: 'boolean',
+          description: 'When true, also queries GET /v1/resource-utilization/brief and attaches a compact sanitized briefSummary.',
+        },
+      },
+    }),
+    annotations: Object.freeze({
+      readOnlyHint: true,
       destructiveHint: false,
       idempotentHint: true,
       openWorldHint: false,
@@ -572,6 +740,43 @@ export function createBriefMcpServer({
       })
     }
 
+    if (name === 'egdesk_resource_utilization') {
+      if (args.includeBriefSummary !== undefined && typeof args.includeBriefSummary !== 'boolean') {
+        return toolError('INVALID_PARAMS', 'includeBriefSummary must be a boolean')
+      }
+      const includeBriefSummary = args.includeBriefSummary === true
+      const res = await bridgeJsonFetch({
+        origin,
+        pathname: '/v1/resource-utilization',
+        method: 'GET',
+        fetchImpl,
+        timeoutMs,
+        signal,
+      })
+      if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
+
+      let briefData = null
+      if (includeBriefSummary) {
+        const briefRes = await bridgeJsonFetch({
+          origin,
+          pathname: '/v1/resource-utilization/brief',
+          method: 'GET',
+          fetchImpl,
+          timeoutMs,
+          signal,
+        })
+        if (briefRes.ok) briefData = briefRes.data
+      }
+
+      return toolOk(
+        sanitizeResourceUtilizationPayload(res.data, {
+          origin,
+          briefData,
+          includeBriefSummary,
+        })
+      )
+    }
+
     return toolError('UNKNOWN_TOOL', `Unknown tool '${String(name)}'`)
   }
 
@@ -596,7 +801,7 @@ export function createBriefMcpServer({
             protocolVersion: BRIEF_MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : BRIEF_MCP_PROTOCOL_VERSIONS[0],
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: BRIEF_MCP_SERVER_NAME, version: BRIEF_MCP_SERVER_VERSION },
-            instructions: 'Use egdesk_brief_templates to inspect the 8 visual blocks, then call egdesk_present_brief to display rich visual explanations directly inside the user\'s running EG-Desk.',
+            instructions: 'Use egdesk_brief_templates to inspect the visual blocks, call egdesk_present_brief to display rich visual explanations directly inside the user\'s running EG-Desk, and call egdesk_resource_utilization to inspect live machine/quota posture for clean self-regulation.',
           },
         }
       }

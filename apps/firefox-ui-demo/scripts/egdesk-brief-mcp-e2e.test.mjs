@@ -14,6 +14,7 @@ import {
 } from '../helper/egdesk-brief-schema.mjs'
 import { createVisualBriefStore } from '../helper/egdesk-brief-store.mjs'
 import { createVisualBriefHttpHandler } from '../helper/egdesk-brief-http.mjs'
+import { createResourceUtilizationHttpHandler } from '../helper/resource-utilization.mjs'
 import { startBriefStdioMcp } from '../helper/egdesk-brief-mcp-stdio.mjs'
 
 async function startEphemeralBriefBridge() {
@@ -21,10 +22,15 @@ async function startEphemeralBriefBridge() {
   const events = []
   let port = 0
   let handler = () => false
+  let resourceHandler = () => false
+  const nowMs = Date.UTC(2026, 11, 10, 6, 0, 0)
+  const hourMs = 60 * 60 * 1000
+  const dayMs = 24 * hourMs
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${port}`)
     if (await handler(req, res, url)) return
+    if (await resourceHandler(req, res, url)) return
     res.writeHead(404, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ ok: false, error: 'Not found' }))
   })
@@ -44,6 +50,40 @@ async function startEphemeralBriefBridge() {
       ],
       capturedAt: 1700000000500,
     }),
+  })
+  resourceHandler = createResourceUtilizationHttpHandler({
+    port,
+    now: () => nowMs,
+    telemetryOverride: {
+      cpuPct: 14,
+      memUsedRatio: 0.44,
+      diskFreeGb: 82,
+      batteryPct: 100,
+      onAcPower: true,
+      userForegroundActive: false,
+      activeWorkers: 1,
+      memBasis: 'macos-vm-stat-active',
+    },
+    quotasOverride: [
+      {
+        engineId: 'claude-weekly',
+        label: 'Claude 주간 한도',
+        usedRatio: 0.2,
+        windowStartMs: nowMs - 6 * dayMs,
+        resetsAtMs: nowMs + 14 * hourMs,
+        perishable: true,
+        isPaidCredit: false,
+      },
+    ],
+    backlogOverride: {
+      activeGoals: 2,
+      openQuestions: 2,
+      unresolvedConflicts: 1,
+      nearDuplicateTopics: 1,
+      pendingDreamTurns: 2,
+      activeProjects: 1,
+    },
+    policyOverride: { autonomy: 'suggest', maxWorkers: 4 },
   })
   return {
     port,
@@ -119,18 +159,22 @@ async function openMcpTransport(port) {
   }
 }
 
-test('Phase 18 E2E: all 7 MCP stdio tools exercise full 2-way decisionSummary loop against ephemeral loopback bridge', async () => {
+test('Phase 18/R5 E2E: all 8 MCP stdio tools exercise 2-way decisionSummary loop and live egdesk_resource_utilization against ephemeral loopback bridge', async () => {
   const srv = await startEphemeralBriefBridge()
   const mcp = await openMcpTransport(srv.port)
 
   try {
-    // 1. Handshake & tools/list (exact 7 tools)
+    // 1. Handshake & tools/list (exact 8 tools)
     const init = await mcp.rpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
     assert.equal(init.result.serverInfo.name, 'egdesk-brief')
     assert.equal(init.result.serverInfo.version, '5.3.0')
 
     const toolsRes = await mcp.rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-    assert.equal(toolsRes.result.tools.length, 7)
+    assert.equal(toolsRes.result.tools.length, 8)
+    const resourceTool = toolsRes.result.tools.find(t => t.name === 'egdesk_resource_utilization')
+    assert.ok(resourceTool)
+    assert.equal(resourceTool.annotations?.readOnlyHint, true)
+    assert.equal(resourceTool.annotations?.destructiveHint, false)
 
     // 2. egdesk_brief_templates (9 templates incl. decision-tradeoff-studio & prezi-spatial-walkthrough)
     const tplsRes = await mcp.rpc({
@@ -252,8 +296,115 @@ test('Phase 18 E2E: all 7 MCP stdio tools exercise full 2-way decisionSummary lo
     assert.ok(srv.events.some(e => e.type === 'brief.checklist.updated'))
     assert.ok(srv.events.some(e => e.type === 'brief.updated'))
     assert.ok(srv.events.some(e => e.type === 'brief.dismissed'))
+
+    // 10. egdesk_resource_utilization returns sanitized continuous posture (with optional briefSummary)
+    const resUtil = await mcp.rpc({
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'egdesk_resource_utilization', arguments: {} },
+    })
+    assert.equal(resUtil.result.isError, undefined)
+    const ruData = JSON.parse(resUtil.result.content[0].text)
+    assert.equal(ruData.ok, true)
+    assert.equal(typeof ruData.physicalLoad, 'number')
+    assert.ok(ruData.physicalLoad >= 0 && ruData.physicalLoad < 0.25)
+    assert.ok(ruData.expiryPressure >= 0.8)
+    assert.equal(typeof ruData.depletionRisk, 'number')
+    assert.ok(Number.isInteger(ruData.suggestedConcurrency) && ruData.suggestedConcurrency >= 2)
+    assert.equal(ruData.shouldConserve, false)
+    assert.equal(ruData.shouldHarvestExpiring, true)
+    assert.equal(ruData.memBasis, 'macos-vm-stat-active')
+    assert.equal(typeof ruData.koreanInsight, 'string')
+    assert.ok(ruData.koreanInsight.length >= 10)
+    assert.equal(ruData.koreanInsight.includes('\u2014'), false)
+    assert.deepEqual(ruData.backlog, {
+      activeGoals: 2,
+      openQuestions: 2,
+      unresolvedConflicts: 1,
+      nearDuplicateTopics: 1,
+      pendingDreamTurns: 2,
+      activeProjects: 1,
+    })
+    assert.equal(ruData.quotas.length, 1)
+    assert.equal(ruData.quotas[0].engineId, 'claude-weekly')
+    assert.equal(ruData.briefSummary, undefined)
+
+    const resUtilBrief = await mcp.rpc({
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: { name: 'egdesk_resource_utilization', arguments: { includeBriefSummary: true } },
+    })
+    assert.equal(resUtilBrief.result.isError, undefined)
+    const ruBriefData = JSON.parse(resUtilBrief.result.content[0].text)
+    assert.ok(ruBriefData.briefSummary)
+    assert.equal(ruBriefData.briefSummary.displayMode, 'spatial-canvas')
+    assert.ok(ruBriefData.briefSummary.blockCount >= 4)
+    assert.ok(ruBriefData.briefSummary.suggestedActionCount >= 1)
+
+    const badArg = await mcp.rpc({
+      jsonrpc: '2.0',
+      id: 13,
+      method: 'tools/call',
+      params: { name: 'egdesk_resource_utilization', arguments: { includeBriefSummary: 'yes' } },
+    })
+    assert.equal(badArg.result.isError, true)
   } finally {
     mcp.close()
+    await srv.close()
+  }
+})
+
+test('Phase R5 EGUARD in-process fallback: egdesk_resource_utilization works cleanly over PassThrough stdio without child_process.spawn', async () => {
+  const srv = await startEphemeralBriefBridge()
+  const stdin = new PassThrough()
+  const stdout = new PassThrough()
+  const replies = []
+  let buf = ''
+  stdout.on('data', chunk => {
+    buf += chunk.toString('utf8')
+    let idx
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).trim()
+      buf = buf.slice(idx + 1)
+      if (line) replies.push(JSON.parse(line))
+    }
+  })
+
+  const { bridge } = startBriefStdioMcp({
+    input: stdin,
+    output: stdout,
+    port: srv.port,
+    env: { EGDESK_BRIEF_AGENT: 'antigravity' },
+  })
+
+  async function rpc(msg) {
+    const before = replies.length
+    stdin.write(`${JSON.stringify(msg)}\n`)
+    for (let i = 0; i < 100; i++) {
+      if (replies.length > before) return replies[replies.length - 1]
+      await new Promise(r => setTimeout(r, 15))
+    }
+    throw new Error(`In-process MCP timed out waiting for ${msg.method}`)
+  }
+
+  try {
+    const res = await rpc({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'egdesk_resource_utilization', arguments: { includeBriefSummary: true } },
+    })
+    assert.equal(res.result.isError, undefined)
+    const data = JSON.parse(res.result.content[0].text)
+    assert.equal(data.ok, true)
+    assert.equal(data.shouldHarvestExpiring, true)
+    assert.equal(data.shouldConserve, false)
+    assert.ok(data.briefSummary && data.briefSummary.title.includes('자원'))
+  } finally {
+    bridge.close()
+    stdin.end()
     await srv.close()
   }
 })

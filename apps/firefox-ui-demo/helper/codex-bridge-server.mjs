@@ -109,7 +109,13 @@ import { createProfileAccessFailures } from './egdesk-profile-access.mjs'
 import { createEGDeskFileMount, requireEGDeskNodeRuntime } from './egdesk-file-mount.mjs'
 import { createSystemResourceMonitor } from './system-resource-monitor.mjs'
 import { createResourceUtilizationHttpHandler } from './resource-utilization.mjs'
-import { buildOntologyResourceNodes, extractBridgeQuotas, extractBridgeTelemetry } from './resource-utilization.mjs'
+import {
+  buildOntologyResourceNodes,
+  createLocalQuotaWindowStore,
+  extractBridgeQuotas,
+  extractBridgeTelemetry,
+  sampleDarwinActiveMemoryRatio,
+} from './resource-utilization.mjs'
 import { createLocalCapacity } from './egdesk-local-capacity.mjs'
 import { WORKFLOW_OWNER, openWorkflowRuntime } from './egdesk-workflow-runtime.mjs'
 import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
@@ -1031,6 +1037,16 @@ const talkUndoLayout = talkUndoLayoutOn()
 const sampleLiveSystemResources = () => systemResourceMonitor.sample(
   isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { detailOpen: false, occluded: false } : undefined
 )
+let localQuotaWindowStore = null
+try {
+  localQuotaWindowStore = createLocalQuotaWindowStore({ dataDir })
+} catch {
+  localQuotaWindowStore = null
+}
+const readLiveLocalQuotaWindows = () => {
+  if (!localQuotaWindowStore) return []
+  try { return localQuotaWindowStore.list() } catch { return [] }
+}
 const countLiveActiveWorkers = () => {
   let activeChatRuns = 0
   try {
@@ -1050,6 +1066,31 @@ const isLiveUserForegroundActive = () => {
     return Array.isArray(rows) && rows.some(row => row?.self === true && row?.active === true)
   } catch { return false }
 }
+const readLiveResourceTelemetry = async () => {
+  let systemSnapshot = null
+  try { systemSnapshot = await sampleLiveSystemResources() } catch { systemSnapshot = null }
+  const totalBytes =
+    systemSnapshot?.memory?.status === 'ok' &&
+    typeof systemSnapshot.memory.totalBytes === 'number' &&
+    Number.isFinite(systemSnapshot.memory.totalBytes) &&
+    systemSnapshot.memory.totalBytes > 0
+      ? systemSnapshot.memory.totalBytes
+      : undefined
+  let darwinMemory = null
+  if (process.platform === 'darwin') {
+    try {
+      darwinMemory = sampleDarwinActiveMemoryRatio({ totalBytes, cacheMs: 5000 })
+    } catch {
+      darwinMemory = null
+    }
+  }
+  return extractBridgeTelemetry({
+    sample: systemSnapshot,
+    darwinMemory,
+    activeWorkers: countLiveActiveWorkers(),
+    userForegroundActive: isLiveUserForegroundActive(),
+  })
+}
 const readLiveCodexAuthSnapshot = () => ({
   isLoggedIn: authState.isLoggedIn === true,
   authMode: authState.authMode ?? null,
@@ -1059,18 +1100,15 @@ const readLiveClaudeEngineSnapshot = () => {
   try { return claudeEngine.summary?.() ?? null } catch { return null }
 }
 const readLiveOntologyResourceNodes = async () => {
-  let sample = null
-  try { sample = await sampleLiveSystemResources() } catch { sample = null }
-  const telemetry = extractBridgeTelemetry({
-    sample,
-    activeWorkers: countLiveActiveWorkers(),
-    userForegroundActive: isLiveUserForegroundActive(),
-  })
+  const nowMs = Date.now()
+  const telemetry = await readLiveResourceTelemetry()
   const quotas = extractBridgeQuotas({
     codexAuth: readLiveCodexAuthSnapshot(),
     claudeEngine: readLiveClaudeEngineSnapshot(),
+    localQuotas: readLiveLocalQuotaWindows(),
+    nowMs,
   })
-  return buildOntologyResourceNodes({ telemetry, quotas, nowMs: Date.now() }).nodes
+  return buildOntologyResourceNodes({ telemetry, quotas, nowMs }).nodes
 }
 
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoryShowTalk ? { memoryShowTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}), ...(talkUndoLayout ? { talkUndoLayout } : {}),
@@ -1642,19 +1680,24 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   },
 })
 
-// Phase R3/R4: loopback-authenticated continuous resource-utilization endpoints
-// (GET /v1/resource-utilization and GET /v1/resource-utilization/brief)
-// combining live host telemetry, engine quota metadata, Spatial Visual Brief
-// v2.5 projection, and read-only Ontology backlog counts without raw text or secrets.
+// Phase R3/R4/R5: loopback-authenticated continuous resource-utilization endpoints
+// (GET /v1/resource-utilization, GET /v1/resource-utilization/brief, and
+// GET/POST/DELETE /v1/resource-utilization/quotas[/:id]) combining live host
+// telemetry (macOS vm_stat active memory when available), merged engine & local
+// quota metadata, Spatial Visual Brief v2.5 projection, and read-only Ontology
+// backlog counts without raw text or secrets.
 const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler({
   port: BRIDGE_PORT,
   guard: guardBridgeRequest,
   send: sendJson,
+  readTelemetry: readLiveResourceTelemetry,
   sampleSystemResources: sampleLiveSystemResources,
   getActiveWorkers: countLiveActiveWorkers,
   getUserForegroundActive: isLiveUserForegroundActive,
   getCodexAuth: readLiveCodexAuthSnapshot,
   getClaudeEngine: readLiveClaudeEngineSnapshot,
+  quotaStore: localQuotaWindowStore,
+  getLocalQuotas: readLiveLocalQuotaWindows,
   getOntologyStore: () => ensureOntologyStore(),
   getPendingDreamTurns: () => {
     if (!chat.dream || typeof chat.dream.pending !== 'function') return 0

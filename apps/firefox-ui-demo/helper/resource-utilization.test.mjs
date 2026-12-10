@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,8 +10,13 @@ import {
   buildOntologyResourceNodes,
   buildResourceUtilizationBrief,
   classifyEmpiricalCaseSignals,
+  createLocalQuotaWindowStore,
   evaluateResourceUtilization,
+  extractBridgeQuotas,
+  extractBridgeTelemetry,
+  parseDarwinVmStat,
   projectResourceNodesIntoOntologyGraph,
+  sampleDarwinActiveMemoryRatio,
 } from './resource-utilization.mjs'
 import { lintOntologyGraph } from './egdesk-ontology-lint.mjs'
 import { buildOntologyWorldLoopModel } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
@@ -1048,4 +1053,247 @@ test('projectResourceNodesIntoOntologyGraph is pure, deduplicated, jargon-free, 
   assert.equal(machineLoopModel.focusedTopic?.id, 'resource:local-machine')
   const machinePresent = machineLoopModel.focusedTopic.slices.find(s => s.slice === 'present')
   assert.ok(machinePresent && machinePresent.entries.some(e => e.factId === 'fact:resource:local-machine:state'))
+})
+
+test('Phase R5: parseDarwinVmStat excludes inactive/purgeable file cache and sampleDarwinActiveMemoryRatio caches cleanly', () => {
+  const totalBytes = 16 * 1024 * 1024 * 1024 // 16 GiB = 1,048,576 pages of 16384 bytes
+  const sampleVmStat = [
+    'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+    'Pages free:                                     12000.',
+    'Pages active:                                  220000.',
+    'Pages inactive:                                420000.',
+    'Pages speculative:                              15000.',
+    'Pages throttled:                                    0.',
+    'Pages wired down:                              140000.',
+    'Pages purgeable:                                20000.',
+    'Pages occupied by compressor:                  160000.',
+  ].join('\n')
+
+  // os.freemem() on this host would falsely report (1048576 - 12000) / 1048576 = 0.9886!
+  // parseDarwinVmStat computes (220000 - 20000) + 140000 + 160000 = 500,000 pages = 0.4768.
+  const parsed = parseDarwinVmStat(sampleVmStat, totalBytes)
+  assert.ok(parsed)
+  assert.equal(parsed.basis, 'macos-vm-stat-active')
+  assert.equal(parsed.pageSize, 16384)
+  assert.equal(parsed.usedBytes, 500000 * 16384)
+  assert.equal(parsed.memUsedRatio, 0.4768)
+  assert.equal(parsed.pages.inactive, 420000)
+  assert.equal(parsed.pages.purgeable, 20000)
+
+  // Evaluating telemetry with this active memory ratio keeps healthy MacBook unpegged
+  const evalHealthy = evaluateResourceUtilization({
+    telemetry: extractBridgeTelemetry({
+      sample: {
+        cpu: { status: 'ok', percent: 15 },
+        memory: { status: 'ok', usedBytes: Math.round(totalBytes * 0.9886), totalBytes },
+        disk: { status: 'ok', usedBytes: 80e9, totalBytes: 200e9 },
+      },
+      darwinMemory: parsed,
+    }),
+    nowMs: NOW_MS,
+  })
+  assert.ok(evalHealthy.physicalLoad < 0.25, `expected low physicalLoad with vm_stat active memory, got ${evalHealthy.physicalLoad}`)
+  assert.equal(evalHealthy.shouldPauseBackground, false)
+
+  // Edge cases: malformed, missing required counters, invalid totalBytes, purgeable > active
+  assert.equal(parseDarwinVmStat('', totalBytes), null)
+  assert.equal(parseDarwinVmStat(null, totalBytes), null)
+  assert.equal(parseDarwinVmStat(sampleVmStat, 0), null)
+  assert.equal(parseDarwinVmStat('Pages active: 100.\nPages wired down: 50.', totalBytes), null)
+  assert.equal(parseDarwinVmStat('Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100.', totalBytes), null)
+
+  const hugePurgeable = parseDarwinVmStat(
+    [
+      'Mach Virtual Memory Statistics: (page size of 16384 bytes)',
+      'Pages active: 50000.',
+      'Pages wired down: 100000.',
+      'Pages purgeable: 80000.',
+      'Pages occupied by compressor: 50000.',
+    ].join('\n'),
+    totalBytes
+  )
+  // activeNonPurgeable clamped at 0 -> wired(100000) + compressor(50000) = 150000 pages
+  assert.equal(hugePurgeable.usedBytes, 150000 * 16384)
+
+  // Cached sync-safe reader behavior
+  let calls = 0
+  let clock = 10000
+  const mockExec = () => {
+    calls += 1
+    return sampleVmStat
+  }
+  const r1 = sampleDarwinActiveMemoryRatio({
+    execFileSyncImpl: mockExec,
+    totalBytes,
+    cacheMs: 5000,
+    platform: 'darwin',
+    now: () => clock,
+  })
+  assert.equal(r1.memUsedRatio, 0.4768)
+  assert.equal(r1.cached, false)
+  assert.equal(calls, 1)
+
+  clock += 2000
+  const r2 = sampleDarwinActiveMemoryRatio({
+    execFileSyncImpl: mockExec,
+    totalBytes,
+    cacheMs: 5000,
+    platform: 'darwin',
+    now: () => clock,
+  })
+  assert.equal(r2.memUsedRatio, 0.4768)
+  assert.equal(r2.cached, true)
+  assert.equal(calls, 1)
+
+  clock += 3500
+  const r3 = sampleDarwinActiveMemoryRatio({
+    execFileSyncImpl: mockExec,
+    totalBytes,
+    cacheMs: 5000,
+    platform: 'darwin',
+    now: () => clock,
+  })
+  assert.equal(r3.cached, false)
+  assert.equal(calls, 2)
+
+  // Non-darwin and failing exec fall back to null cleanly
+  assert.equal(sampleDarwinActiveMemoryRatio({ execFileSyncImpl: mockExec, totalBytes, platform: 'linux' }), null)
+  assert.equal(calls, 2)
+  assert.equal(
+    sampleDarwinActiveMemoryRatio({
+      execFileSyncImpl: () => { throw new Error('EGUARD') },
+      totalBytes,
+      platform: 'darwin',
+    }),
+    null
+  )
+
+  // Live macOS smoke check (skips gracefully if EGUARD blocks subprocesses or non-darwin)
+  if (process.platform === 'darwin') {
+    const live = sampleDarwinActiveMemoryRatio({ cacheMs: 0 })
+    if (live) {
+      assert.equal(live.basis, 'macos-vm-stat-active')
+      assert.ok(live.memUsedRatio > 0 && live.memUsedRatio < 0.96, `expected realistic live macOS memUsedRatio, got ${live.memUsedRatio}`)
+      assert.ok(live.pageSize >= 4096)
+    }
+  }
+})
+
+test('Phase R5: createLocalQuotaWindowStore writes 0600 JSON atomically, validates strictly, and merges with live rateLimits', t => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-r5-quotas-'))
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
+
+  const store = createLocalQuotaWindowStore({ dataDir: tmpDir, now: () => NOW_MS })
+  assert.equal(store.filePath, path.join(tmpDir, 'resource-quotas.json'))
+  assert.deepEqual(store.list(), [])
+
+  const resetIso = new Date(NOW_MS + 14 * HOUR_MS).toISOString()
+  const res = store.upsert({
+    quotas: [
+      {
+        provider: 'claude',
+        window: 'weekly',
+        label: 'Claude Pro 주간 한도',
+        remainingPct: 78,
+        resetAt: resetIso,
+        isExpiring: true,
+      },
+      {
+        provider: 'antigravity',
+        window: 'daily',
+        remainingPct: 65,
+        resetAt: NOW_MS + 6 * HOUR_MS,
+        isExpiring: true,
+      },
+      {
+        provider: 'openai',
+        window: 'monthly',
+        label: 'Paid API Credits',
+        remainingPct: 90,
+        resetAt: resetIso,
+        isExpiring: true,
+        isPaidCredit: true,
+      },
+    ],
+  })
+  assert.equal(res.ok, true)
+  assert.equal(res.quotas.length, 3)
+
+  // Verify 0600 file permissions and reload persistence
+  const mode = statSync(store.filePath).mode & 0o777
+  assert.equal(mode, 0o600, `expected 0600 permissions, got ${mode.toString(8)}`)
+  const reloaded = createLocalQuotaWindowStore({ dataDir: tmpDir, now: () => NOW_MS }).list()
+  assert.equal(reloaded.length, 3)
+  const claudeEntry = reloaded.find(q => q.id === 'claude-weekly')
+  assert.ok(claudeEntry)
+  assert.equal(claudeEntry.remainingPct, 78)
+  assert.equal(claudeEntry.usedRatio, 0.22)
+  assert.equal(claudeEntry.perishable, true)
+  // Zero Paid-Credit Harvest: paid credit forced non-perishable even when isExpiring:true was sent
+  const paidEntry = reloaded.find(q => q.id === 'openai-monthly')
+  assert.equal(paidEntry.isPaidCredit, true)
+  assert.equal(paidEntry.perishable, false)
+  assert.equal(paidEntry.isExpiring, false)
+
+  // Strict schema & zero-secrets validation
+  const fakeSecret = 'sk-' + '1234567890abcdef12345678'
+  assert.throws(() => store.upsert({ provider: 'claude', remainingPct: 50, apiKey: fakeSecret }), /Sensitive field/)
+  assert.throws(() => store.upsert({ provider: 'claude', label: fakeSecret, remainingPct: 50 }), /secrets/)
+  assert.throws(() => store.upsert({ provider: 'claude', label: 'owner@example.test', remainingPct: 50 }), /email/)
+  assert.throws(() => store.upsert({ provider: 'claude', remainingPct: 120 }), /between 0 and 100/)
+  assert.throws(() => store.upsert({ provider: 'claude', remainingPct: 50, extraField: 1 }), /Unknown field/)
+
+  // Deduplication and precedence in extractBridgeQuotas
+  store.upsert({
+    provider: 'codex',
+    window: 'weekly',
+    label: 'User Codex 주간 한도',
+    remainingPct: 85,
+    resetAt: NOW_MS + 12 * HOUR_MS,
+    isExpiring: true,
+  })
+  const freshMerged = extractBridgeQuotas({
+    codexAuth: {
+      isLoggedIn: true,
+      authMode: 'chatgpt',
+      rateLimits: {
+        secondary: { usedPercent: 40, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 18 * HOUR_MS },
+        observedAt: NOW_MS - 60_000,
+      },
+    },
+    localQuotas: store.list(),
+    nowMs: NOW_MS,
+  })
+  const codexFresh = freshMerged.filter(q => q.provider === 'codex' && q.window === 'weekly')
+  assert.equal(codexFresh.length, 1, 'provider+window must deduplicate')
+  assert.equal(codexFresh[0].source, 'live')
+  assert.equal(codexFresh[0].usedRatio, 0.4)
+  assert.ok(freshMerged.some(q => q.engineId === 'claude-weekly' && q.source === 'local-user'))
+  assert.ok(freshMerged.some(q => q.engineId === 'antigravity-daily' && q.source === 'local-user'))
+
+  // When live rateLimits is stale, local user window takes precedence
+  const staleMerged = extractBridgeQuotas({
+    codexAuth: {
+      isLoggedIn: true,
+      authMode: 'chatgpt',
+      rateLimits: {
+        secondary: { usedPercent: 40, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 18 * HOUR_MS },
+        observedAt: NOW_MS - 2 * HOUR_MS,
+      },
+    },
+    localQuotas: store.list(),
+    nowMs: NOW_MS,
+  })
+  const codexStale = staleMerged.filter(q => q.provider === 'codex' && q.window === 'weekly')
+  assert.equal(codexStale.length, 1)
+  assert.equal(codexStale[0].source, 'local-user')
+  assert.equal(codexStale[0].usedRatio, 0.15)
+
+  // Delete and corrupt-file recovery
+  const removed = store.remove('antigravity-daily')
+  assert.equal(removed.deleted, true)
+  assert.equal(store.remove('antigravity-daily').deleted, false)
+
+  writeFileSync(store.filePath, '{corrupt json', 'utf8')
+  assert.deepEqual(store.list(), [])
 })
