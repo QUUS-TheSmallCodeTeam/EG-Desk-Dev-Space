@@ -1355,3 +1355,135 @@ test('VisualBriefHost Wave 2-B: Side-Dock mounts inspector surface, syncs scroll
   host.dispose();
   dock.dispose();
 });
+
+test('VisualBriefHost Round 3 Prezi Spatial Choreography: plans EGDeskPreziTour arcs, respects zoomHint/level, mounts breadcrumb chip, and frames Desk overview', () => {
+  const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+  const dock = createSideDock({
+    window: win,
+    document: doc,
+    el,
+    deskIcon,
+    onRequestCanvasHost: () => canvasLayer,
+  });
+
+  const serverCard = el('div', { id: 'card-supa-r3', class: 'egd-canvas-card', data: { deskWindowKind: 'browser' } });
+  serverCard._windowTitle = 'Supabase Dashboard';
+  canvasLayer.appendChild(serverCard);
+
+  const schemaCard = el('div', { id: 'card-schema-r3', class: 'egd-canvas-card', data: { deskWindowKind: 'file' } });
+  schemaCard._windowTitle = 'schema.sql';
+  canvasLayer.appendChild(schemaCard);
+
+  let currentCamera = { pan: { x: 0, y: 0 }, zoom: 1.0 };
+  const cameraCalls = [];
+  const arcCallbacks = [];
+  let reduced = false;
+
+  const mockViewEl = el('section', { class: 'egd-vbrief', data: { testid: 'egd-visual-brief' } });
+  const mockRenderer = {
+    createVisualBriefView: ({ brief }) => ({
+      element: mockViewEl,
+      getBrief: () => brief,
+      getHostMode: () => 'side-dock',
+      setHostMode() {},
+      updateBrief: (b) => ({ ok: true, brief: b }),
+      endCanvasTour() {},
+      destroy() {},
+    }),
+  };
+
+  const host = createVisualBriefHost({
+    document: doc,
+    window: win,
+    getSideDock: () => dock,
+    listCanvasCards: () => [serverCard, schemaCard],
+    getCardGeometry: (card) => (card === serverCard
+      ? { x: 900, y: 300, width: 640, height: 480 }
+      : { x: 1800, y: 420, width: 520, height: 400 }),
+    getCamera: () => currentCamera,
+    setCamera: (cam, opts) => {
+      cameraCalls.push({ cam, opts });
+      currentCamera = cam;
+    },
+    getSafeViewport: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
+    onPreziCameraArc: (arc, meta) => arcCallbacks.push({ arc, meta }),
+    reducedMotion: () => reduced,
+    renderer: mockRenderer,
+    ringDurationMs: 0,
+  });
+
+  host.present(sampleBrief({ id: 'brief-r3-prezi' }));
+
+  // 1. Desk overview stop without card match frames all open cards at desk zoomHint (0.28) with 3-phase Prezi arc
+  mockViewEl.dispatchEvent({
+    type: 'egdesk-brief-tour-step',
+    detail: {
+      briefId: 'brief-r3-prezi',
+      cardRef: { label: '전체 보기', level: 'desk', zoomHint: 0.28 },
+      title: '전체 책상',
+      note: '전체 작업 공간을 조망합니다',
+      level: 'desk',
+      zoomHint: 0.28,
+      breadcrumb: '전체 보기',
+      stepIndex: 0,
+      totalSteps: 3,
+    },
+  });
+  assert.equal(cameraCalls.length, 1);
+  assert.equal(cameraCalls[0].cam.zoom, 0.28);
+  assert.ok(cameraCalls[0].opts?.preziArc);
+  assert.equal(cameraCalls[0].opts.preziArc.phases.length, 3);
+  assert.equal(cameraCalls[0].opts.level, 'desk');
+  assert.equal(arcCallbacks.length, 1);
+  assert.equal(host.getLastPreziArc(), cameraCalls[0].opts.preziArc);
+
+  // 2. Card-level stop glides to Supabase card with breadcrumb chip mounted in floating callout
+  mockViewEl.dispatchEvent({
+    type: 'egdesk-brief-tour-step',
+    detail: {
+      briefId: 'brief-r3-prezi',
+      cardRef: { label: 'Supabase', cardType: 'browser', titleMatch: 'Supabase', level: 'card', parentRef: '서버 그룹', zoomHint: 1.0 },
+      title: 'Supabase',
+      note: '라이브 DB 상태 확인',
+      level: 'card',
+      parentRef: '서버 그룹',
+      zoomHint: 1.0,
+      breadcrumb: '전체 보기 › 서버 그룹 › Supabase',
+      stepIndex: 1,
+      totalSteps: 3,
+    },
+  });
+  assert.equal(cameraCalls.length, 2);
+  assert.equal(cameraCalls[1].cam.zoom, 1.0);
+  assert.equal(cameraCalls[1].opts.breadcrumb, '전체 보기 › 서버 그룹 › Supabase');
+  assert.ok(cameraCalls[1].opts.preziArc.durationMs > 0);
+  const crumbChip = serverCard.querySelector('[data-testid="vbrief-callout-prezi-crumb"]');
+  assert.ok(crumbChip);
+  assert.equal(crumbChip.getAttribute('data-prezi-level'), 'card');
+  assert.equal(crumbChip.textContent, '전체 보기 › 서버 그룹 › Supabase');
+
+  // 3. Detail-level stop under reducedMotion collapses Prezi arc to instant cut (durationMs: 0) at 1.55x zoom
+  reduced = true;
+  mockViewEl.dispatchEvent({
+    type: 'egdesk-brief-tour-step',
+    detail: {
+      briefId: 'brief-r3-prezi',
+      cardRef: { label: 'schema.sql', cardType: 'file', titleMatch: 'schema', level: 'detail', parentRef: 'Supabase', zoomHint: 1.55 },
+      title: 'DB 스키마 세부',
+      note: '세부 라인 점검',
+      level: 'detail',
+      parentRef: 'Supabase',
+      zoomHint: 1.55,
+      breadcrumb: '전체 보기 › Supabase › DB 스키마 세부',
+      stepIndex: 2,
+      totalSteps: 3,
+    },
+  });
+  assert.equal(cameraCalls.length, 3);
+  assert.equal(cameraCalls[2].cam.zoom, 1.55);
+  assert.equal(cameraCalls[2].opts.preziArc.reducedMotion, true);
+  assert.equal(cameraCalls[2].opts.preziArc.durationMs, 0);
+
+  host.dispose();
+  dock.dispose();
+});

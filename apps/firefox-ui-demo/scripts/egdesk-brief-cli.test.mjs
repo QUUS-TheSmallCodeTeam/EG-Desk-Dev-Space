@@ -92,7 +92,9 @@ test('CLI parseCliArgs, setup instructions, templates, and dry-run work offline'
   const err1 = makeCaptureStream()
   const code1 = await runBriefCli(['templates', '--json'], { stdout: out1.stream, stderr: err1.stream })
   assert.equal(code1, 0)
-  assert.equal(JSON.parse(out1.text()).length, 8)
+  const cliTemplates = JSON.parse(out1.text())
+  assert.equal(cliTemplates.length, 9)
+  assert.ok(cliTemplates.some(t => t.name === 'prezi-spatial-walkthrough'))
 
   const out2 = makeCaptureStream()
   const err2 = makeCaptureStream()

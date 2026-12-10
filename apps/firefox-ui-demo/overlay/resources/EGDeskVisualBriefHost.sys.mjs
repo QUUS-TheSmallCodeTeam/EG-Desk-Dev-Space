@@ -12,8 +12,12 @@ import {
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
 import * as BriefSchema from './EGDeskBriefSchema.sys.mjs';
+import {
+  planPreziCameraArc,
+  PREZI_LEVEL_ZOOM_BANDS,
+} from './EGDeskPreziTour.sys.mjs';
 
-const { briefToMarkdown, markdownToVisualBrief } = BriefSchema;
+const { briefToMarkdown, formatBriefPreziBreadcrumb, markdownToVisualBrief } = BriefSchema;
 
 export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
@@ -153,12 +157,15 @@ export function collectBriefCardDescriptors(cards = [], { getGeometry = null } =
 
 /**
  * Compute target `{ pan: { x, y }, zoom }` to center a canvas rect comfortably inside the safe viewport.
+ * When optional Prezi `level` or `zoomHint` is provided, honors the requested spatial altitude cleanly.
  */
 export function computeSpotlightCameraTarget(rect, viewport, {
   zoom = 1,
   minZoom = 0.45,
   maxZoom = 1.25,
   padding = 48,
+  level = null,
+  zoomHint = null,
 } = {}) {
   const rx = finiteOr(rect?.x, 0);
   const ry = finiteOr(rect?.y, 0);
@@ -172,13 +179,28 @@ export function computeSpotlightCameraTarget(rect, viewport, {
 
   const availW = Math.max(120, vWidth - padding * 2);
   const availH = Math.max(120, vHeight - padding * 2);
-  const fitZoom = Math.min(availW / rw, availH / rh, maxZoom);
-  const currentZoom = finiteOr(zoom, 1);
-  // Keep user zoom when the target already fits comfortably; zoom out smoothly if larger than safe viewport.
-  const targetZoom = Math.max(
-    minZoom,
-    Math.min(maxZoom, fitZoom < currentZoom ? fitZoom : Math.max(currentZoom, Math.min(1, fitZoom)))
-  );
+  const bandKey = level === 'entity' ? 'entity-frame' : level;
+  const band = typeof bandKey === 'string' && PREZI_LEVEL_ZOOM_BANDS[bandKey] ? PREZI_LEVEL_ZOOM_BANDS[bandKey] : null;
+  const hasZoomHint = typeof zoomHint === 'number' && Number.isFinite(zoomHint) && zoomHint > 0;
+
+  let targetZoom;
+  if (hasZoomHint || band) {
+    const effectiveMin = Math.max(0.15, Math.min(minZoom, band ? band.min : minZoom, hasZoomHint ? zoomHint : minZoom));
+    const effectiveMax = Math.min(2.2, Math.max(maxZoom, band ? band.max : maxZoom, hasZoomHint ? zoomHint : maxZoom));
+    const fitZoom = Math.min(availW / rw, availH / rh, effectiveMax);
+    const desired = hasZoomHint
+      ? zoomHint
+      : (level === 'detail' ? band.ideal : Math.min(band.ideal, Math.max(fitZoom, band.min)));
+    targetZoom = Math.max(effectiveMin, Math.min(effectiveMax, desired));
+  } else {
+    const fitZoom = Math.min(availW / rw, availH / rh, maxZoom);
+    const currentZoom = finiteOr(zoom, 1);
+    // Keep user zoom when the target already fits comfortably; zoom out smoothly if larger than safe viewport.
+    targetZoom = Math.max(
+      minZoom,
+      Math.min(maxZoom, fitZoom < currentZoom ? fitZoom : Math.max(currentZoom, Math.min(1, fitZoom)))
+    );
+  }
   const roundedZoom = Math.round(targetZoom * 1000) / 1000;
 
   const centerWorldX = rx + rw / 2;
@@ -192,6 +214,36 @@ export function computeSpotlightCameraTarget(rect, viewport, {
       y: Math.round(centerScreenY - centerWorldY * roundedZoom),
     },
     zoom: roundedZoom,
+  };
+}
+
+function computeDeskOverviewRect(descriptors) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const d of descriptors || []) {
+    const g = d?.geometry;
+    if (!g || typeof g !== 'object') continue;
+    const x = finiteOr(g.x, NaN);
+    const y = finiteOr(g.y, NaN);
+    const w = finiteOr(g.width ?? g.w, NaN);
+    const h = finiteOr(g.height ?? g.h, NaN);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) continue;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x + w > maxX) maxX = x + w;
+    if (y + h > maxY) maxY = y + h;
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX <= minX || maxY <= minY) {
+    return { x: 0, y: 0, width: 1600, height: 1000 };
+  }
+  const margin = 64;
+  return {
+    x: Math.round(minX - margin),
+    y: Math.round(minY - margin),
+    width: Math.round(maxX - minX + margin * 2),
+    height: Math.round(maxY - minY + margin * 2),
   };
 }
 
@@ -235,6 +287,8 @@ export function createVisualBriefHost({
   onOpenFile = null,
   onFocusSplit = null,
   onAction = null,
+  onPreziCameraArc = null,
+  reducedMotion = false,
   onCalloutEscapeLayerSync = null,
   notify = null,
   fetchJson = null,
@@ -264,6 +318,7 @@ export function createVisualBriefHost({
   let presenterReturnMode = null;
   let boundTourViewEl = null;
   let lastSyncedSeq = -1;
+  let lastPreziArc = null;
   let switchingHost = false;
   let disposed = false;
 
@@ -318,6 +373,17 @@ export function createVisualBriefHost({
       stepPill.setAttribute('data-testid', 'vbrief-callout-step');
       stepPill.textContent = `${stepIndex + 1}/${totalSteps}`;
       badge.appendChild(stepPill);
+    }
+
+    const breadcrumbText = typeof meta?.breadcrumb === 'string' ? meta.breadcrumb.trim() : '';
+    if (breadcrumbText) {
+      const crumbChip = doc.createElement('span');
+      crumbChip.className = 'egd-vbrief-badge egd-vbrief-prezi-crumb';
+      crumbChip.setAttribute('data-testid', 'vbrief-callout-prezi-crumb');
+      if (meta?.level) crumbChip.setAttribute('data-prezi-level', String(meta.level));
+      crumbChip.setAttribute('title', breadcrumbText);
+      crumbChip.textContent = breadcrumbText;
+      badge.appendChild(crumbChip);
     }
 
     const body = doc.createElement('span');
@@ -424,6 +490,11 @@ export function createVisualBriefHost({
     tourEndCallback = typeof detail.endTour === 'function' ? detail.endTour : null;
     handleSpotlight(target, {
       callout: detail.callout || detail.note || detail.title || '',
+      title: detail.title || '',
+      level: detail.level || target.level || null,
+      parentRef: detail.parentRef || target.parentRef || null,
+      zoomHint: typeof detail.zoomHint === 'number' ? detail.zoomHint : (typeof target.zoomHint === 'number' ? target.zoomHint : null),
+      breadcrumb: detail.breadcrumb || '',
       stepIndex: detail.stepIndex,
       totalSteps: detail.totalSteps,
       nextStep: typeof detail.nextStep === 'function' ? detail.nextStep : null,
@@ -515,6 +586,71 @@ export function createVisualBriefHost({
     if (disposed || !target || typeof target !== 'object') return false;
     clearCallout();
 
+    const preziLevel = typeof meta?.level === 'string' && meta.level
+      ? meta.level
+      : (typeof target.level === 'string' && target.level ? target.level : null);
+    const preziParentRef = typeof meta?.parentRef === 'string' && meta.parentRef.trim()
+      ? meta.parentRef.trim()
+      : (typeof target.parentRef === 'string' && target.parentRef.trim() ? target.parentRef.trim() : null);
+    const preziZoomHint = typeof meta?.zoomHint === 'number' && Number.isFinite(meta.zoomHint)
+      ? meta.zoomHint
+      : (typeof target.zoomHint === 'number' && Number.isFinite(target.zoomHint) ? target.zoomHint : null);
+    const preziBreadcrumb = typeof meta?.breadcrumb === 'string' && meta.breadcrumb.trim()
+      ? meta.breadcrumb.trim()
+      : (preziLevel && typeof formatBriefPreziBreadcrumb === 'function'
+          ? formatBriefPreziBreadcrumb({ level: preziLevel, parentRef: preziParentRef || '', title: target.label || meta?.title || '' })
+          : '');
+    const enrichedMeta = meta && typeof meta === 'object'
+      ? {
+          ...meta,
+          ...(preziLevel ? { level: preziLevel } : {}),
+          ...(preziParentRef ? { parentRef: preziParentRef } : {}),
+          ...(preziZoomHint !== null ? { zoomHint: preziZoomHint } : {}),
+          ...(preziBreadcrumb ? { breadcrumb: preziBreadcrumb } : {}),
+        }
+      : meta;
+
+    const applySpotlightCamera = (rect) => {
+      if (!rect || typeof setCamera !== 'function') return;
+      const safeViewport = getSafeViewport?.();
+      const currentCam = getCamera?.() || { pan: { x: 0, y: 0 }, zoom: 1 };
+      const nextCam = computeSpotlightCameraTarget(rect, safeViewport, {
+        zoom: currentCam.zoom,
+        ...(preziLevel ? { level: preziLevel } : {}),
+        ...(preziZoomHint !== null ? { zoomHint: preziZoomHint } : {}),
+      });
+      if (preziLevel || preziZoomHint !== null) {
+        const isReduced = typeof reducedMotion === 'function' ? Boolean(reducedMotion()) : Boolean(reducedMotion);
+        const arc = planPreziCameraArc({
+          fromCamera: currentCam,
+          toCamera: nextCam,
+          viewport: safeViewport,
+          reducedMotion: isReduced,
+        });
+        lastPreziArc = arc;
+        if (typeof onPreziCameraArc === 'function') {
+          try {
+            onPreziCameraArc(arc, {
+              level: preziLevel,
+              parentRef: preziParentRef,
+              zoomHint: preziZoomHint,
+              breadcrumb: preziBreadcrumb,
+              target,
+            });
+          } catch {}
+        }
+        setCamera(nextCam, {
+          preziArc: arc,
+          level: preziLevel,
+          parentRef: preziParentRef,
+          zoomHint: preziZoomHint,
+          breadcrumb: preziBreadcrumb,
+        });
+      } else {
+        setCamera(nextCam);
+      }
+    };
+
     const rawCards = listCanvasCards?.() || [];
     const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
     const matched = resolveTarget(target, descriptors);
@@ -541,13 +677,9 @@ export function createVisualBriefHost({
       }
       try { focusCard?.(card); } catch {}
       applyRing(card);
-      if (meta && typeof meta === 'object') mountCallout(card, meta);
+      if (enrichedMeta && typeof enrichedMeta === 'object') mountCallout(card, enrichedMeta);
       const rect = matched.geometry || getCardGeometry?.(card);
-      if (rect && typeof setCamera === 'function') {
-        const currentCam = getCamera?.() || { zoom: 1 };
-        const nextCam = computeSpotlightCameraTarget(rect, getSafeViewport?.(), { zoom: currentCam.zoom });
-        setCamera(nextCam);
-      }
+      applySpotlightCamera(rect);
       return true;
     }
 
@@ -565,9 +697,25 @@ export function createVisualBriefHost({
         }
       }
       clearRing();
-      const currentCam = getCamera?.() || { zoom: 1 };
-      const nextCam = computeSpotlightCameraTarget(target.canvasRect, getSafeViewport?.(), { zoom: currentCam.zoom });
-      setCamera(nextCam);
+      applySpotlightCamera(target.canvasRect);
+      return true;
+    }
+
+    if ((preziLevel === 'desk' || preziLevel === 'board') && typeof setCamera === 'function') {
+      if (typeof beforeSpotlightCard === 'function') {
+        try { beforeSpotlightCard(null); } catch {}
+      }
+      if (!jumpBackCamera) {
+        const cam = getCamera?.();
+        if (cam && cam.pan) {
+          jumpBackCamera = {
+            pan: { x: finiteOr(cam.pan.x, 0), y: finiteOr(cam.pan.y, 0) },
+            zoom: finiteOr(cam.zoom, 1),
+          };
+        }
+      }
+      clearRing();
+      applySpotlightCamera(computeDeskOverviewRect(descriptors));
       return true;
     }
 
@@ -1185,6 +1333,7 @@ export function createVisualBriefHost({
     getActive: () => activeBrief,
     getHistory: () => [...history],
     getHostMode: () => hostMode,
+    getLastPreziArc: () => lastPreziArc,
     getState: () => ({
       enabled,
       sideDockAllowed,

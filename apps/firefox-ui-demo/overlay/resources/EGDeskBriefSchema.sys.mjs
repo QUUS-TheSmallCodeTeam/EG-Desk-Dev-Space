@@ -43,6 +43,14 @@ export const VISUAL_BRIEF_CHECK_STATUSES = Object.freeze(['done', 'in-progress',
 export const VISUAL_BRIEF_TRENDS = Object.freeze(['up', 'down', 'flat']);
 export const VISUAL_BRIEF_CARD_TYPES = Object.freeze(['browser', 'file', 'terminal', 'memo', 'ontology', 'chat']);
 export const VISUAL_BRIEF_EMPHASIS = Object.freeze(['spotlight', 'outline']);
+export const VISUAL_BRIEF_PREZI_LEVELS = Object.freeze(['desk', 'board', 'entity', 'card', 'detail']);
+export const VISUAL_BRIEF_PREZI_LEVEL_LABELS = Object.freeze({
+  desk: '전체 보기',
+  board: '보드',
+  entity: '엔티티 그룹',
+  card: '카드',
+  detail: '세부 보기',
+});
 
 export const VISUAL_BRIEF_LIMITS = Object.freeze({
   maxTitleChars: 140,
@@ -144,6 +152,74 @@ function normalizeCanvasRect(raw) {
   };
 }
 
+function normalizePreziLevel(raw) {
+  if (typeof raw !== 'string') return undefined;
+  const key = raw.trim().toLowerCase();
+  if (key === 'entity-frame') return 'entity';
+  return VISUAL_BRIEF_PREZI_LEVELS.includes(key) ? key : undefined;
+}
+
+function normalizeZoomHint(raw) {
+  const num = typeof raw === 'number' ? raw : (typeof raw === 'string' && raw.trim() ? Number(raw.trim()) : NaN);
+  if (!FINITE(num) || num <= 0) return undefined;
+  return Math.round(Math.max(0.15, Math.min(2.5, num)) * 100) / 100;
+}
+
+function normalizeSpatialHint(raw) {
+  if (!PLAIN_OBJ(raw)) return {};
+  const level = normalizePreziLevel(raw.level);
+  const parentRef = cleanSingleLine(raw.parentRef, 96);
+  const zoomHint = normalizeZoomHint(raw.zoomHint);
+  return {
+    ...(level ? { level } : {}),
+    ...(parentRef ? { parentRef } : {}),
+    ...(zoomHint !== undefined ? { zoomHint } : {}),
+  };
+}
+
+/**
+ * Pure helper formatting a calm Prezi spatial breadcrumb (e.g. `전체 보기 › 서버 그룹 › Supabase`)
+ * whenever a stop, step, or spotlight target carries a valid Prezi `level`.
+ * Returns `''` when no Prezi `level` is set.
+ */
+export function formatBriefPreziBreadcrumb(item) {
+  if (!PLAIN_OBJ(item)) return '';
+  const level = normalizePreziLevel(item.level);
+  if (!level) return '';
+  const parentRef = cleanSingleLine(item.parentRef, 96);
+  const leaf = cleanSingleLine(item.title ?? item.label, 80);
+  const rootLabel = VISUAL_BRIEF_PREZI_LEVEL_LABELS.desk;
+  const levelLabel = VISUAL_BRIEF_PREZI_LEVEL_LABELS[level] || level;
+  const parts = [];
+  const pushUnique = seg => {
+    const clean = cleanSingleLine(seg, 96);
+    if (!clean) return;
+    if (parts.length > 0 && parts[parts.length - 1].toLowerCase() === clean.toLowerCase()) return;
+    parts.push(clean);
+  };
+
+  if (level === 'desk') {
+    pushUnique(rootLabel);
+    if (leaf && !leaf.startsWith('전체')) pushUnique(leaf);
+    return parts.join(' › ');
+  }
+
+  if (parentRef) {
+    if (!parentRef.startsWith(rootLabel)) pushUnique(rootLabel);
+    for (const seg of parentRef.split(/\s*›\s*/)) {
+      pushUnique(seg);
+    }
+    pushUnique(leaf || levelLabel);
+  } else {
+    pushUnique(rootLabel);
+    pushUnique(levelLabel);
+    if (leaf && leaf.toLowerCase() !== levelLabel.toLowerCase()) {
+      pushUnique(leaf);
+    }
+  }
+  return parts.join(' › ');
+}
+
 function normalizeSpotlightTarget(raw, index, errors, pathPrefix) {
   if (!PLAIN_OBJ(raw)) {
     errors.push(`${pathPrefix}: target must be an object`);
@@ -156,14 +232,15 @@ function normalizeSpotlightTarget(raw, index, errors, pathPrefix) {
   const urlMatch = cleanSingleLine(raw.urlMatch, 240);
   const annotationSetId = cleanToken(raw.annotationSetId);
   const canvasRect = raw.canvasRect ? normalizeCanvasRect(raw.canvasRect) : null;
+  const spatial = normalizeSpatialHint(raw);
 
-  if (!cardId && !cardType && !titleMatch && !urlMatch && !annotationSetId && !canvasRect) {
-    errors.push(`${pathPrefix}: target needs at least one matcher (cardId, cardType, titleMatch, urlMatch, annotationSetId, or canvasRect)`);
+  if (!cardId && !cardType && !titleMatch && !urlMatch && !annotationSetId && !canvasRect && !spatial.level) {
+    errors.push(`${pathPrefix}: target needs at least one matcher (cardId, cardType, titleMatch, urlMatch, annotationSetId, canvasRect, or level)`);
     return null;
   }
 
   const target = {
-    label: label || titleMatch || cardId || (cardType ? `${cardType} card` : `Target ${index + 1}`),
+    label: label || titleMatch || cardId || (cardType ? `${cardType} card` : (spatial.level ? VISUAL_BRIEF_PREZI_LEVEL_LABELS[spatial.level] : `Target ${index + 1}`)),
     emphasis: pickEnum(raw.emphasis, VISUAL_BRIEF_EMPHASIS, 'spotlight'),
   };
   if (cardId) target.cardId = cardId;
@@ -172,6 +249,9 @@ function normalizeSpotlightTarget(raw, index, errors, pathPrefix) {
   if (urlMatch) target.urlMatch = urlMatch;
   if (annotationSetId) target.annotationSetId = annotationSetId;
   if (canvasRect) target.canvasRect = canvasRect;
+  if (spatial.level) target.level = spatial.level;
+  if (spatial.parentRef) target.parentRef = spatial.parentRef;
+  if (spatial.zoomHint !== undefined) target.zoomHint = spatial.zoomHint;
   const note = cleanSingleLine(raw.note, 260);
   if (note) target.note = note;
   return target;
@@ -382,6 +462,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         const badge = cleanSingleLine(n.badge, 24);
         const group = cleanSingleLine(n.group, 48);
         const spotlightCardId = cleanToken(n.spotlightCardId);
+        const spatial = normalizeSpatialHint(n);
         let cardRef = null;
         if (PLAIN_OBJ(n.cardRef)) {
           const refErrors = [];
@@ -401,6 +482,9 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           ...(sublabel ? { sublabel } : {}),
           ...(badge ? { badge } : {}),
           ...(group ? { group } : {}),
+          ...(spatial.level ? { level: spatial.level } : {}),
+          ...(spatial.parentRef ? { parentRef: spatial.parentRef } : {}),
+          ...(spatial.zoomHint !== undefined ? { zoomHint: spatial.zoomHint } : {}),
           ...(spotlightCardId ? { spotlightCardId } : {}),
           ...(cardRef ? { cardRef } : {}),
         });
@@ -1066,11 +1150,15 @@ function normalizeSteps(rawSteps, validBlockIds, errors) {
         if (norm) spotlight.push(norm);
       }
     }
+    const spatial = normalizeSpatialHint(s);
     steps.push({
       id,
       title: title || `Step ${i + 1}`,
       ...(caption ? { caption } : {}),
       ...(callout ? { callout } : {}),
+      ...(spatial.level ? { level: spatial.level } : {}),
+      ...(spatial.parentRef ? { parentRef: spatial.parentRef } : {}),
+      ...(spatial.zoomHint !== undefined ? { zoomHint: spatial.zoomHint } : {}),
       ...(blockIds.length ? { blockIds } : {}),
       ...(spotlight.length ? { spotlight } : {}),
     });
@@ -1761,6 +1849,227 @@ export const VISUAL_BRIEF_TEMPLATES = Object.freeze([
           caption: 'Toggle checkboxes to share decisions live with the agent.',
           callout: '체크한 결정이 에이전트에 즉시 전달됩니다',
           blockIds: ['dt-check'],
+        },
+      ],
+    },
+  }),
+  Object.freeze({
+    name: 'prezi-spatial-walkthrough',
+    description: 'Prezi-style multi-level spatial choreography walkthrough zooming smoothly from Desk Overview -> Entity Group (서버) -> Target Card -> Detail inspection with interactive 2-way checklist.',
+    recommendedLayout: 'story',
+    example: {
+      title: 'Prezi Spatial Desk Walkthrough',
+      subtitle: 'Desk Overview -> 서버 그룹 -> 대상 카드 -> 세부 점검으로 이어지는 공간 줌 브리핑',
+      layout: 'story',
+      accent: 'primary',
+      displayMode: 'side-dock',
+      source: { agent: 'antigravity', label: 'Antigravity Spatial' },
+      tags: ['prezi', 'spatial-tour', 'ontology', '2-way-checklist'],
+      blocks: [
+        {
+          id: 'pz-hero',
+          type: 'hero',
+          eyebrow: 'PREZI CHOREOGRAPHY',
+          headline: 'Desk Overview에서 세부 카드까지 부드러운 공간 브리핑',
+          lead: '각 단계가 책상 전체 조망, 서버 엔티티 그룹, Supabase 대상 카드, 세부 스키마로 자연스럽게 줌 아크를 그리며 이동합니다.',
+          tone: 'primary',
+          badges: ['Desk -> Detail', 'Parabolic Arc', '2-Way Checklist'],
+        },
+        {
+          id: 'pz-flow',
+          type: 'flow',
+          title: 'Spatial Zoom Hierarchy',
+          direction: 'horizontal',
+          nodes: [
+            {
+              id: 'pz-desk',
+              label: '전체 책상',
+              sublabel: '0.28x 조망',
+              kind: 'start',
+              tone: 'info',
+              level: 'desk',
+              zoomHint: 0.28,
+              cardRef: {
+                label: '전체 보기',
+                level: 'desk',
+                zoomHint: 0.28,
+                canvasRect: { x: 0, y: 0, width: 1600, height: 1000 },
+                note: '전체 보드와 그룹 배치를 한눈에 조망합니다',
+              },
+            },
+            {
+              id: 'pz-entity',
+              label: '서버 그룹',
+              sublabel: '0.72x 엔티티',
+              kind: 'process',
+              tone: 'primary',
+              group: '서버',
+              level: 'entity',
+              parentRef: '전체 보기',
+              zoomHint: 0.72,
+              cardRef: {
+                label: '서버 그룹',
+                cardType: 'ontology',
+                titleMatch: '서버',
+                level: 'entity',
+                parentRef: '전체 보기',
+                zoomHint: 0.72,
+                note: '서버 엔티티 프레임으로 부드럽게 확대합니다',
+              },
+            },
+            {
+              id: 'pz-card',
+              label: 'Supabase',
+              sublabel: '1.0x 카드',
+              kind: 'store',
+              tone: 'success',
+              group: '서버',
+              level: 'card',
+              parentRef: '서버 그룹',
+              zoomHint: 1.0,
+              cardRef: {
+                label: 'Supabase',
+                cardType: 'browser',
+                titleMatch: 'Supabase',
+                level: 'card',
+                parentRef: '서버 그룹',
+                zoomHint: 1.0,
+                note: 'Supabase 콘솔 카드에 1.0x 시점으로 포커스합니다',
+              },
+            },
+            {
+              id: 'pz-detail',
+              label: 'DB 스키마 세부',
+              sublabel: '1.55x 근접',
+              kind: 'end',
+              tone: 'warning',
+              group: '서버',
+              level: 'detail',
+              parentRef: 'Supabase',
+              zoomHint: 1.55,
+              cardRef: {
+                label: 'DB 스키마 세부',
+                cardType: 'file',
+                titleMatch: 'schema',
+                level: 'detail',
+                parentRef: 'Supabase',
+                zoomHint: 1.55,
+                note: '세부 마이그레이션과 정책 라인을 확인합니다',
+              },
+            },
+          ],
+          edges: [
+            { from: 'pz-desk', to: 'pz-entity', label: '줌 인' },
+            { from: 'pz-entity', to: 'pz-card', label: '포커스', tone: 'primary' },
+            { from: 'pz-card', to: 'pz-detail', label: '세부 확대', style: 'dashed', tone: 'success' },
+          ],
+        },
+        {
+          id: 'pz-metrics',
+          type: 'metrics',
+          title: 'Choreography Profile',
+          items: [
+            { label: 'Hierarchy Depth', value: '4', unit: 'levels', tone: 'primary', caption: 'Desk -> Entity -> Card -> Detail' },
+            { label: 'Arc Duration', value: '520', unit: 'ms', tone: 'info', caption: 'Parabolic easeInOutCubic' },
+            { label: 'Reduced Motion', value: '0', unit: 'ms', tone: 'success', caption: 'Instant cut fallback' },
+          ],
+        },
+        {
+          id: 'pz-spot',
+          type: 'spotlight',
+          title: 'Spatial Tour Stops',
+          caption: '각 계층을 클릭하면 해당 줌 레벨로 카메라가 부드럽게 이동합니다',
+          targets: [
+            {
+              label: '전체 책상',
+              level: 'desk',
+              zoomHint: 0.28,
+              canvasRect: { x: 0, y: 0, width: 1600, height: 1000 },
+              note: '전체 작업 공간 조망',
+            },
+            {
+              label: '서버 그룹',
+              cardType: 'ontology',
+              titleMatch: '서버',
+              level: 'entity',
+              parentRef: '전체 보기',
+              zoomHint: 0.72,
+              note: '서버 엔티티 클러스터 확인',
+            },
+            {
+              label: 'Supabase',
+              cardType: 'browser',
+              titleMatch: 'Supabase',
+              level: 'card',
+              parentRef: '서버 그룹',
+              zoomHint: 1.0,
+              note: '라이브 DB 카드 집중 보기',
+            },
+            {
+              label: 'DB 스키마 세부',
+              cardType: 'file',
+              titleMatch: 'schema',
+              level: 'detail',
+              parentRef: 'Supabase',
+              zoomHint: 1.55,
+              note: '세부 코드 영역 근접 확인',
+            },
+          ],
+        },
+        {
+          id: 'pz-check',
+          type: 'checklist',
+          title: 'Walkthrough Sign-Off (Synced to Agent)',
+          items: [
+            { id: 'pz-c1', label: 'Desk Overview에서 전체 구조 확인 완료', detail: '0.28x 전체 조망에서 보드와 그룹 배치 점검', status: 'done' },
+            { id: 'pz-c2', label: '서버 엔티티 그룹과 Supabase 카드 연결 확인', detail: '서버 그룹 -> Supabase 카드 줌 전환 검증', status: 'todo' },
+            { id: 'pz-c3', label: 'DB 스키마 세부 영역 검토 승인', detail: '체크 시 에이전트 decisionSummary로 즉시 공유', status: 'todo' },
+          ],
+        },
+      ],
+      steps: [
+        {
+          id: 'pz-step-1',
+          title: '전체 책상 조망',
+          caption: '전체 작업 공간과 엔티티 그룹 배치를 먼저 훑어봅니다.',
+          callout: '전체 책상 시점(0.28x)에서 시작합니다',
+          level: 'desk',
+          zoomHint: 0.28,
+          blockIds: ['pz-hero', 'pz-flow'],
+          spotlight: [{ label: '전체 책상', level: 'desk', zoomHint: 0.28, canvasRect: { x: 0, y: 0, width: 1600, height: 1000 } }],
+        },
+        {
+          id: 'pz-step-2',
+          title: '서버 그룹 확대',
+          caption: '서버 엔티티 프레임으로 부드럽게 확대해 연결된 리소스를 봅니다.',
+          callout: '서버 그룹 엔티티 프레임으로 이동했습니다',
+          level: 'entity',
+          parentRef: '전체 보기',
+          zoomHint: 0.72,
+          blockIds: ['pz-flow', 'pz-spot'],
+          spotlight: [{ label: '서버 그룹', cardType: 'ontology', titleMatch: '서버', level: 'entity', parentRef: '전체 보기', zoomHint: 0.72 }],
+        },
+        {
+          id: 'pz-step-3',
+          title: 'Supabase 카드 포커스',
+          caption: '서버 그룹 안의 Supabase 대상 카드에 1.0x 시점으로 집중합니다.',
+          callout: 'Supabase 카드에서 운영 상태를 확인하세요',
+          level: 'card',
+          parentRef: '서버 그룹',
+          zoomHint: 1.0,
+          blockIds: ['pz-metrics', 'pz-spot'],
+          spotlight: [{ label: 'Supabase', cardType: 'browser', titleMatch: 'Supabase', level: 'card', parentRef: '서버 그룹', zoomHint: 1.0 }],
+        },
+        {
+          id: 'pz-step-4',
+          title: 'DB 스키마 세부 점검',
+          caption: '세부 영역으로 근접 확대해 확인하고 체크리스트로 승인합니다.',
+          callout: '세부 검토 후 체크리스트에 결과를 표시해 주세요',
+          level: 'detail',
+          parentRef: 'Supabase',
+          zoomHint: 1.55,
+          blockIds: ['pz-spot', 'pz-check'],
+          spotlight: [{ label: 'DB 스키마 세부', cardType: 'file', titleMatch: 'schema', level: 'detail', parentRef: 'Supabase', zoomHint: 1.55 }],
         },
       ],
     },
@@ -2685,7 +2994,11 @@ export function briefToMarkdown(brief) {
         break;
       }
       case 'flow': {
-        const nodeLabel = new Map((block.nodes || []).map(n => [n.id, n.group ? `[${n.group}] ${n.label}` : n.label]));
+        const formatFlowNode = n => {
+          const base = n.group ? `[${n.group}] ${n.label}` : n.label;
+          return n.level ? `${base} (${n.level})` : base;
+        };
+        const nodeLabel = new Map((block.nodes || []).map(n => [n.id, formatFlowNode(n)]));
         if (Array.isArray(block.edges) && block.edges.length) {
           for (const e of block.edges) {
             const from = nodeLabel.get(e.from) || e.from;
@@ -2693,7 +3006,7 @@ export function briefToMarkdown(brief) {
             out.push(`- ${from} -> ${to}${e.label ? ` (${e.label})` : ''}`);
           }
         } else {
-          out.push((block.nodes || []).map(n => n.label).join(' -> '));
+          out.push((block.nodes || []).map(formatFlowNode).join(' -> '));
         }
         break;
       }
@@ -2757,7 +3070,9 @@ export function briefToMarkdown(brief) {
       case 'spotlight': {
         if (block.caption) out.push(block.caption);
         for (const t of block.targets || []) {
-          out.push(`- **${t.label}**${t.cardType ? ` [${t.cardType}]` : ''}${t.note ? `: ${t.note}` : ''}`);
+          const crumb = formatBriefPreziBreadcrumb(t);
+          const preziMeta = crumb ? ` (${crumb}${FINITE(t.zoomHint) ? ` · ${t.zoomHint}x` : ''})` : '';
+          out.push(`- **${t.label}**${t.cardType ? ` [${t.cardType}]` : ''}${preziMeta}${t.note ? `: ${t.note}` : ''}`);
         }
         break;
       }
@@ -2842,8 +3157,10 @@ export function briefToMarkdown(brief) {
     out.push('', '## Guided Steps');
     for (let i = 0; i < brief.steps.length; i++) {
       const s = brief.steps[i];
+      const crumb = formatBriefPreziBreadcrumb(s) || formatBriefPreziBreadcrumb(s.spotlight?.[0]);
+      const preziTag = crumb ? ` [${crumb}]` : '';
       const note = s.callout && s.callout !== s.caption ? ` (${s.callout})` : '';
-      out.push(`${i + 1}. **${s.title}**${s.caption ? ` - ${s.caption}` : ''}${note}`);
+      out.push(`${i + 1}. **${s.title}**${preziTag}${s.caption ? ` - ${s.caption}` : ''}${note}`);
     }
   }
 

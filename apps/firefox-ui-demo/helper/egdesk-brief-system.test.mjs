@@ -10,9 +10,11 @@ import { fileURLToPath } from 'node:url'
 
 import {
   VISUAL_BRIEF_BLOCK_TYPES,
+  VISUAL_BRIEF_PREZI_LEVELS,
   VISUAL_BRIEF_TEMPLATES,
   briefToMarkdown,
   buildAgentConnectGuideBrief,
+  formatBriefPreziBreadcrumb,
   getVisualBriefTemplate,
   markdownToVisualBrief,
   parseMarkdownToBrief,
@@ -195,10 +197,12 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
 
 test('schema validates all 15 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
   assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 15)
-  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 8)
+  assert.equal(VISUAL_BRIEF_TEMPLATES.length, 9)
   assert.ok(getVisualBriefTemplate('studio-architecture-tour'))
   assert.ok(getVisualBriefTemplate('decision-tradeoff-studio'))
+  assert.ok(getVisualBriefTemplate('prezi-spatial-walkthrough'))
   assert.equal(summarizeBriefDecisions(getVisualBriefTemplate('decision-tradeoff-studio').example).totalCount, 3)
+  assert.equal(summarizeBriefDecisions(getVisualBriefTemplate('prezi-spatial-walkthrough').example).totalCount, 3)
 
   for (const tpl of VISUAL_BRIEF_TEMPLATES) {
     assert.ok(getVisualBriefTemplate(tpl.name))
@@ -469,7 +473,7 @@ test('HTTP handler serves present/latest/list/templates/get/DELETE/POST-dismiss 
     assert.equal(tplRes.status, 200)
     const tplJson = await tplRes.json()
     assert.equal(tplJson.ok, true)
-    assert.equal(tplJson.templates.length, 8)
+    assert.equal(tplJson.templates.length, 9)
 
     // POST present
     const presRes = await fetch(`${srv.origin}/v1/brief/present`, {
@@ -1225,4 +1229,85 @@ test('real subprocess egdesk-brief-mcp-stdio.mjs executes full context -> presen
     }
     await srv.close()
   }
+})
+
+test('Round 3 Prezi Spatial Schema: level/parentRef/zoomHint validation, 9th template prezi-spatial-walkthrough, and Markdown export', () => {
+  assert.deepEqual(VISUAL_BRIEF_PREZI_LEVELS, ['desk', 'board', 'entity', 'card', 'detail'])
+
+  const checked = validateVisualBrief({
+    title: 'Prezi Spatial Brief',
+    blocks: [
+      {
+        id: 'f1',
+        type: 'flow',
+        title: 'Hierarchy',
+        nodes: [
+          { id: 'n1', label: '전체 책상', level: 'desk', zoomHint: 0.28 },
+          { id: 'n2', label: '서버 그룹', level: 'entity-frame', parentRef: '전체\u0000 보기', zoomHint: '0.72' },
+          { id: 'n3', label: 'Supabase', level: 'card', parentRef: '서버 그룹', zoomHint: 99 },
+          { id: 'n4', label: 'Bad Hints Ignored', level: 'bogus-level', zoomHint: -5 },
+        ],
+      },
+      {
+        id: 's1',
+        type: 'spotlight',
+        title: 'Spatial Stops',
+        targets: [
+          { label: '전체 보기', level: 'desk', zoomHint: 0.1 },
+          { label: 'Supabase', cardType: 'browser', titleMatch: 'Supabase', level: 'card', parentRef: '서버 그룹', zoomHint: 1.0, note: '라이브 DB' },
+        ],
+      },
+    ],
+    steps: [
+      {
+        id: 'st1',
+        title: 'Supabase',
+        caption: 'Zoom into Supabase card',
+        level: 'card',
+        parentRef: '서버 그룹',
+        zoomHint: 1.0,
+        blockIds: ['f1', 's1'],
+        spotlight: [{ label: 'Supabase', cardType: 'browser', level: 'card', parentRef: '서버 그룹', zoomHint: 1.0 }],
+      },
+    ],
+  })
+
+  assert.equal(checked.ok, true, checked.errors?.join('; '))
+  const flowNodes = checked.brief.blocks[0].nodes
+  assert.equal(flowNodes[0].level, 'desk')
+  assert.equal(flowNodes[0].zoomHint, 0.28)
+  assert.equal(flowNodes[1].level, 'entity')
+  assert.equal(flowNodes[1].parentRef, '전체 보기')
+  assert.equal(flowNodes[1].zoomHint, 0.72)
+  assert.equal(flowNodes[2].zoomHint, 2.5)
+  assert.equal(flowNodes[3].level, undefined)
+  assert.equal(flowNodes[3].zoomHint, undefined)
+
+  const spotTargets = checked.brief.blocks[1].targets
+  assert.equal(spotTargets[0].level, 'desk')
+  assert.equal(spotTargets[0].zoomHint, 0.15)
+  assert.equal(spotTargets[1].parentRef, '서버 그룹')
+
+  assert.equal(formatBriefPreziBreadcrumb({ level: 'desk', title: '전체 책상' }), '전체 보기')
+  assert.equal(formatBriefPreziBreadcrumb({ level: 'entity', parentRef: '전체 보기', title: '서버 그룹' }), '전체 보기 › 서버 그룹')
+  assert.equal(formatBriefPreziBreadcrumb({ level: 'card', parentRef: '서버 그룹', title: 'Supabase' }), '전체 보기 › 서버 그룹 › Supabase')
+  assert.equal(formatBriefPreziBreadcrumb({ title: 'No Level' }), '')
+
+  const md = briefToMarkdown(checked.brief)
+  assert.equal(md.includes('[object Object]'), false)
+  assert.ok(md.includes('전체 보기 › 서버 그룹 › Supabase'))
+  assert.ok(md.includes('(desk)'))
+
+  // 9th showcase template validates cleanly with 4 spatial steps + 2-way checklist
+  const preziTpl = getVisualBriefTemplate('prezi-spatial-walkthrough')
+  assert.ok(preziTpl)
+  const preziValidated = validateVisualBrief(preziTpl.example)
+  assert.equal(preziValidated.ok, true, preziValidated.errors?.join('; '))
+  assert.deepEqual(preziValidated.brief.steps.map(s => s.level), ['desk', 'entity', 'card', 'detail'])
+  const decisions = summarizeBriefDecisions(preziValidated.brief)
+  assert.equal(decisions.checkedCount, 1)
+  assert.equal(decisions.totalCount, 3)
+  const tplMd = briefToMarkdown(preziValidated.brief)
+  assert.equal(tplMd.includes('[object Object]'), false)
+  assert.ok(tplMd.includes('전체 보기 › 서버 그룹 › Supabase'))
 })

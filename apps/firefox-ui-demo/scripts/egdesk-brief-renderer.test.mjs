@@ -1644,3 +1644,200 @@ test('Wave 2-B Native Inspector Side-Dock: single-row header, compact 1-line ste
   assert.equal(disconnectCount, disconnectsBefore + 1)
   assert.equal((view.element.listeners.get('scroll') || []).length, 0)
 })
+
+test('Round 3 Prezi Spatial Tour: breadcrumb chip, enriched tour-step detail, and 15-block Inspector compactness + XSS-safe HTML export', () => {
+  const preziTpl = getVisualBriefTemplate('prezi-spatial-walkthrough')
+  assert.ok(preziTpl && preziTpl.example)
+
+  // 1. collectBriefCanvasTourStops preserves Prezi spatial hints (level, parentRef, zoomHint, breadcrumb)
+  const stops = collectBriefCanvasTourStops(preziTpl.example)
+  assert.ok(stops.length >= 4)
+  assert.equal(stops[0].level, 'desk')
+  assert.equal(stops[0].zoomHint, 0.28)
+  assert.equal(stops[1].level, 'entity')
+  assert.equal(stops[1].parentRef, '전체 보기')
+  assert.equal(stops[1].breadcrumb, '전체 보기 › 서버 그룹')
+  assert.equal(stops[2].level, 'card')
+  assert.equal(stops[2].parentRef, '서버 그룹')
+  assert.equal(stops[2].zoomHint, 1.0)
+  assert.equal(stops[2].breadcrumb, '전체 보기 › 서버 그룹 › Supabase')
+  assert.equal(stops[3].level, 'detail')
+  assert.equal(stops[3].zoomHint, 1.55)
+
+  // 2. Guided Canvas Tour dispatches spatial detail & renders calm Prezi breadcrumb chip
+  const doc = createStrictFakeDocument()
+  const tourSteps = []
+  const spotlightEvents = []
+  const view = createVisualBriefView({
+    document: doc,
+    brief: preziTpl.example,
+    hostMode: 'side-dock',
+    onSpotlight: (target, meta) => spotlightEvents.push({ target, meta }),
+  })
+  view.element.addEventListener('egdesk-brief-tour-step', ev => tourSteps.push(ev.detail))
+
+  // Step bar renders initial Prezi breadcrumb chip and updates on step navigation
+  const stepCrumb = view.element.querySelector('[data-testid="vbrief-step-prezi-crumb"]')
+  assert.ok(stepCrumb)
+  assert.equal(stepCrumb.hidden, false)
+  assert.equal(stepCrumb.dataset.preziLevel, 'desk')
+  assert.equal(stepCrumb.textContent, '전체 보기')
+
+  view.selectStep(2)
+  assert.equal(stepCrumb.dataset.preziLevel, 'card')
+  assert.equal(stepCrumb.textContent, '전체 보기 › 서버 그룹 › Supabase')
+  assert.equal(spotlightEvents.length, 1)
+  assert.equal(spotlightEvents[0].meta.level, 'card')
+  assert.equal(spotlightEvents[0].meta.parentRef, '서버 그룹')
+  assert.equal(spotlightEvents[0].meta.zoomHint, 1.0)
+  assert.equal(spotlightEvents[0].meta.breadcrumb, '전체 보기 › 서버 그룹 › Supabase')
+
+  // Start Guided Canvas Tour and step to Supabase stop
+  view.element.querySelector('[data-testid="vbrief-canvas-tour-start"]').dispatch('click')
+  assert.equal(tourSteps.length, 1)
+  assert.equal(tourSteps[0].level, 'desk')
+  assert.equal(tourSteps[0].zoomHint, 0.28)
+  assert.equal(tourSteps[0].breadcrumb, '전체 보기')
+  assert.equal(view.element.querySelector('[data-testid="vbrief-tour-prezi-crumb"]').textContent, '전체 보기')
+
+  view.startCanvasTour(2)
+  assert.equal(tourSteps.length, 2)
+  assert.equal(tourSteps[1].level, 'card')
+  assert.equal(tourSteps[1].parentRef, '서버 그룹')
+  assert.equal(tourSteps[1].zoomHint, 1.0)
+  assert.equal(tourSteps[1].cardRef.titleMatch, 'Supabase')
+  const tourCrumb = view.element.querySelector('[data-testid="vbrief-tour-prezi-crumb"]')
+  assert.ok(tourCrumb)
+  assert.equal(tourCrumb.dataset.preziLevel, 'card')
+  assert.equal(tourCrumb.textContent, '전체 보기 › 서버 그룹 › Supabase')
+  view.destroy()
+
+  // Non-Prezi brief omits breadcrumb chips cleanly
+  const plainView = createVisualBriefView({
+    document: doc,
+    brief: getVisualBriefTemplate('studio-architecture-tour').example,
+    hostMode: 'side-dock',
+  })
+  assert.equal(plainView.element.querySelector('[data-testid="vbrief-step-prezi-crumb"]'), null)
+  plainView.startCanvasTour(0)
+  assert.equal(plainView.element.querySelector('[data-testid="vbrief-tour-prezi-crumb"]'), null)
+  plainView.destroy()
+
+  // 3. 15-Block Inspector Compactness Audit (data-brief-surface="inspector")
+  const longMetricLabel = '아주 긴 메트릭 라벨: Side-Dock 420px 및 KakaoTalk Stack 툴팁 확인'
+  const longMetricCaption = '긴 보조 캡션 설명 텍스트는 title 툴팁으로 전체 문구를 읽을 수 있습니다'
+  const all15InspectorBrief = {
+    title: '15-Block Inspector Compactness Audit',
+    subtitle: '   ',
+    summary: '   ',
+    tags: ['   ', ''],
+    blocks: [
+      { id: 'i1', type: 'hero', headline: 'Compact Hero', eyebrow: '  ', lead: '  ', badges: ['  '] },
+      {
+        id: 'i2',
+        type: 'metrics',
+        title: 'Narrow Pane KPIs',
+        items: [
+          { label: longMetricLabel, value: '99.9', unit: '%', delta: '+1.2%', trend: 'up', caption: longMetricCaption },
+          { label: 'Compact Only', value: '42', caption: '   ' },
+        ],
+      },
+      { id: 'i3', type: 'flow', title: 'Flow', nodes: [{ id: 'a', label: 'Desk', level: 'desk' }, { id: 'b', label: 'Card', level: 'card', parentRef: '서버 그룹' }], edges: [{ from: 'a', to: 'b' }] },
+      { id: 'i4', type: 'compare', title: 'Compare', left: { heading: 'Left', badge: '  ', summary: '  ', points: ['A'] }, right: { heading: 'Right', points: ['B'] }, verdict: '   ' },
+      { id: 'i5', type: 'code', title: 'Code', filename: 'very/long/path/to/inspector/compact/module.sys.mjs', language: 'js', content: 'export const ok = true' },
+      { id: 'i6', type: 'checklist', title: 'Checklist', items: [{ label: 'Long checklist item label for narrow inspector', detail: '   ', owner: '  ', status: 'todo' }] },
+      { id: 'i7', type: 'checklist', variant: 'matrix', title: 'Matrix', columns: ['Latency', 'Safety'], rows: [{ label: 'Option A', cells: ['Fast', 'Safe'] }] },
+      { id: 'i8', type: 'callout', tone: 'info', title: '  ', body: 'Clean callout body' },
+      { id: 'i9', type: 'spotlight', title: 'Spotlight', caption: '   ', targets: [{ label: 'Supabase', cardType: 'browser', level: 'card', parentRef: '서버 그룹', note: '   ' }] },
+      { id: 'i10', type: 'bar-chart', title: 'Bar Chart', subtitle: '   ', items: [{ label: 'Coverage', value: 100, caption: '   ' }] },
+      { id: 'i11', type: 'timeline', title: 'Timeline', items: [{ title: 'No Meta Row Item', time: '   ', badge: '   ', detail: '   ' }] },
+      { id: 'i12', type: 'tabs', title: 'Tabs', tabs: [{ id: 't1', label: 'Overview', badge: '  ', summary: '   ', items: ['Clean item'] }] },
+      { id: 'i13', type: 'layers', title: 'Layers', subtitle: '   ', layers: [{ name: 'UI Layer', badge: '  ', caption: '   ', items: [{ label: 'Inspector', detail: '   ' }] }] },
+      { id: 'i14', type: 'sequence', title: 'Sequence', subtitle: '   ', actors: [{ id: 'a1', label: 'Agent' }, { id: 'a2', label: 'Desk' }], messages: [{ from: 'a1', to: 'a2', label: 'Push' }] },
+      { id: 'i15', type: 'actions', title: 'Actions', caption: '   ', items: [{ label: 'Ask Follow-up', type: 'ask-chat', prompt: 'Check details', detail: '   ' }] },
+      { id: 'i16', type: 'quadrant', title: 'Quadrant', subtitle: '   ', points: [{ label: 'Prezi Tour', x: 25, y: 90 }] },
+    ],
+  }
+
+  const inspView = createVisualBriefView({
+    document: doc,
+    brief: all15InspectorBrief,
+    hostMode: 'side-dock',
+  })
+  assert.equal(inspView.element.dataset.briefSurface, 'inspector')
+  assert.equal(inspView.element.querySelectorAll('.egd-vbrief-block').length, 16)
+
+  // Zero redundant empty captions / subtitles / tags / meta rows
+  assert.equal(inspView.element.querySelector('.egd-vbrief-tags'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-subtitle'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-summary'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-hero-eyebrow'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-hero-lead'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-hero-badges'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-compare-verdict'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-spotlight-caption'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-spotlight-note'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-barchart-sub'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-barchart-caption'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-timeline-meta'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-timeline-detail'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-layers-sub'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-layer-caption'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-seq-sub'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-actions-caption'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-action-detail'), null)
+  assert.equal(inspView.element.querySelector('.egd-vbrief-quad-sub'), null)
+
+  // Metrics items carry crisp title tooltips for narrow 420px Side-Dock & KakaoTalk Stack panes
+  const metricsGrid = inspView.element.querySelector('.egd-vbrief-metrics-grid')
+  assert.equal(metricsGrid.dataset.compact, 'true')
+  assert.equal(metricsGrid.dataset.count, '2')
+  const metricLabels = inspView.element.querySelectorAll('.egd-vbrief-metric-label')
+  assert.equal(metricLabels[0].getAttribute('title'), longMetricLabel)
+  const metricCaptions = inspView.element.querySelectorAll('.egd-vbrief-metric-caption')
+  assert.equal(metricCaptions.length, 1)
+  assert.equal(metricCaptions[0].getAttribute('title'), longMetricCaption)
+  const metricDeltas = inspView.element.querySelectorAll('.egd-vbrief-metric-delta')
+  assert.equal(metricDeltas.length, 1)
+  assert.equal(metricDeltas[0].getAttribute('title'), '↑ +1.2%')
+
+  // 4. Standalone HTML export reflects Prezi level hints cleanly with zero XSS and zero [object Object]
+  const xssPreziBrief = {
+    title: 'Prezi Export <script>alert(1)</script>',
+    blocks: [
+      {
+        id: 'xf',
+        type: 'flow',
+        nodes: [{ id: 'n1', label: 'Supabase', level: 'card', parentRef: '서버 <b>그룹</b>' }],
+      },
+      {
+        id: 'xs',
+        type: 'spotlight',
+        targets: [{ label: 'Supabase', cardType: 'browser', level: 'card', parentRef: '서버 <b>그룹</b>' }],
+      },
+      {
+        id: 'xt',
+        type: 'timeline',
+        items: [{ title: 'No Meta Timeline' }],
+      },
+    ],
+    steps: [
+      {
+        id: 'xst1',
+        title: 'Inspect <img src=x onerror=alert(1)>',
+        caption: 'Safe caption',
+        level: 'card',
+        parentRef: '서버 <script>bad</script>',
+      },
+    ],
+  }
+  const html = briefToStandaloneHtml(xssPreziBrief)
+  assert.equal(html.includes('[object Object]'), false)
+  assert.equal(html.includes('<script>alert(1)</script>'), false)
+  assert.equal(html.includes('<img src=x onerror=alert(1)>'), false)
+  assert.equal(html.includes('<script>bad</script>'), false)
+  assert.equal(html.includes('<div class="tl-meta"></div>'), false)
+  assert.ok(html.includes('data-prezi-level="card"'))
+  assert.ok(html.includes('전체 보기 › 서버 &lt;b&gt;그룹&lt;/b&gt; › Supabase'))
+  inspView.destroy()
+})

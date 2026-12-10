@@ -132,7 +132,7 @@ test('Phase 18 E2E: all 7 MCP stdio tools exercise full 2-way decisionSummary lo
     const toolsRes = await mcp.rpc({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
     assert.equal(toolsRes.result.tools.length, 7)
 
-    // 2. egdesk_brief_templates (8 templates incl. decision-tradeoff-studio)
+    // 2. egdesk_brief_templates (9 templates incl. decision-tradeoff-studio & prezi-spatial-walkthrough)
     const tplsRes = await mcp.rpc({
       jsonrpc: '2.0',
       id: 3,
@@ -141,9 +141,10 @@ test('Phase 18 E2E: all 7 MCP stdio tools exercise full 2-way decisionSummary lo
     })
     assert.equal(tplsRes.result.isError, undefined)
     const tplsData = JSON.parse(tplsRes.result.content[0].text)
-    assert.equal(tplsData.templates.length, 8)
+    assert.equal(tplsData.templates.length, 9)
     assert.ok(tplsData.templates.some(t => t.name === 'decision-tradeoff-studio'))
     assert.ok(tplsData.templates.some(t => t.name === 'studio-architecture-tour'))
+    assert.ok(tplsData.templates.some(t => t.name === 'prezi-spatial-walkthrough'))
 
     const dtRes = await mcp.rpc({
       jsonrpc: '2.0',
