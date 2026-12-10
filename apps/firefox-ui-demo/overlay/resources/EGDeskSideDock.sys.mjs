@@ -39,6 +39,7 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   stackExpandTitle: '스택 카드 펼치기',
   stackResizerLabel: '스택 패널 높이 조절',
   stackResizerTitle: '스택 패널 높이 조절 (더블클릭: 균등 분할)',
+  stackSummaryPrefix: '사이드 스택',
   tabUnpinTitle: '사이드 패널에서 내리기',
   closeTabTitle: '탭 닫기',
   emptyTitle: '사이드 고정 패널',
@@ -422,6 +423,7 @@ export function createSideDock({
 
   let panel = null;
   let tabsEl = null;
+  let stackSummaryEl = null;
   let stageEl = null;
   let emptyEl = null;
   let layoutToggleBtn = null;
@@ -536,6 +538,7 @@ export function createSideDock({
       layoutToggleBtn.setAttribute?.('aria-pressed', String(isStack));
       if (layoutToggleBtn.dataset) layoutToggleBtn.dataset.layoutMode = layoutMode;
     }
+    syncStackSummary();
     if (flipSideBtn) {
       const title = isLeft ? SIDE_DOCK_TEXT.flipSideToRightTitle : SIDE_DOCK_TEXT.flipSideToLeftTitle;
       flipSideBtn.setAttribute?.('title', title);
@@ -561,6 +564,30 @@ export function createSideDock({
       ? computeSideDockStackVisibleIds(entries, activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
       : []
   );
+
+  const syncStackSummary = () => {
+    if (!stackSummaryEl) return;
+    const show = layoutMode === 'stack' && entries.length > 0;
+    stackSummaryEl.hidden = !show;
+    if (show) {
+      const total = entries.length;
+      const visibleCount = getStackVisibleIds().length;
+      const summaryText = `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${total}`;
+      stackSummaryEl.textContent = summaryText;
+      stackSummaryEl.setAttribute?.('title', `${SIDE_DOCK_TEXT.stackSummaryPrefix} · ${total}개 고정됨`);
+      if (stackSummaryEl.dataset) {
+        stackSummaryEl.dataset.count = String(total);
+        stackSummaryEl.dataset.visibleCount = String(visibleCount);
+      }
+    } else {
+      stackSummaryEl.textContent = '';
+      stackSummaryEl.removeAttribute?.('title');
+      if (stackSummaryEl.dataset) {
+        delete stackSummaryEl.dataset.count;
+        delete stackSummaryEl.dataset.visibleCount;
+      }
+    }
+  };
 
   const notifyLayout = (reason) => {
     syncRootState();
@@ -884,8 +911,9 @@ export function createSideDock({
 
     const activeEntry = entries.find(e => e.id === activeId) || null;
     if (unpinBtn) {
-      unpinBtn.hidden = !(activeEntry && activeEntry.card);
+      unpinBtn.hidden = !(activeEntry && activeEntry.card) || layoutMode === 'stack';
     }
+    syncStackSummary();
 
     if (emptyEl) {
       const showEmpty = entries.length === 0 && emptyOpen;
@@ -1067,6 +1095,12 @@ export function createSideDock({
       data: { testid: 'side-dock-tabs' },
     });
 
+    stackSummaryEl = el('span', {
+      class: 'egd-side-dock-stack-summary',
+      hidden: true,
+      data: { testid: 'side-dock-stack-summary' },
+    });
+
     layoutToggleBtn = el('button', {
       type: 'button',
       class: 'egd-side-dock-btn egd-side-dock-layout-btn',
@@ -1127,6 +1161,7 @@ export function createSideDock({
 
     const head = el('div', { class: 'egd-side-dock-head' },
       tabsEl,
+      stackSummaryEl,
       el('div', { class: 'egd-side-dock-actions egd-side-dock-controls' }, layoutToggleBtn, unpinBtn, flipSideBtn, collapseBtn),
     );
 
@@ -1584,6 +1619,9 @@ export function createSideDock({
     panel?.remove?.();
     collapsedTabEl?.remove?.();
     panel = null;
+    tabsEl = null;
+    stackSummaryEl = null;
+    stageEl = null;
     collapsedTabEl = null;
     syncRootState();
   }

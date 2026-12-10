@@ -842,3 +842,125 @@ test('6. Opt-In Real-Time Agent Camera Follow & Prezi Zoom Arcs: silent in backg
   legacyRow.querySelector('[data-testid="chat-agent-working-open"]').dispatchEvent({ type: 'click' });
   assert.equal(legacyOpened, 1);
 });
+
+test('Round 2 polish: real human attachment chip titles & single + attach trigger in active/p7 chat composer', async () => {
+  const ChatComposer = await import('../overlay/resources/EGDeskChatComposer.sys.mjs');
+  const InputContext = await import('../overlay/resources/EGDeskInputContext.sys.mjs');
+  const CFC = await import('../overlay/resources/EGDeskChatFirstComposer.sys.mjs');
+
+  const extractFn = extractDeclaration;
+
+  // 1) chatInputSourceForView resolves real Browser page title / hostname instead of generic '브라우저'
+  const { doc, el } = createFakeDom();
+  const browserA = el('div', { id: 'egd-browser-r2-a', class: 'egd-canvas-card egd-browser-card' });
+  browserA.appendChild(el('span', { class: 'egd-card-page-title' }, 'The Internet'));
+  doc.documentElement.appendChild(browserA);
+
+  const browserB = el('div', { id: 'egd-browser-r2-b', class: 'egd-canvas-card egd-browser-card' });
+  browserB.appendChild(el('span', { class: 'egd-card-page-title' }, '브라우저'));
+  doc.documentElement.appendChild(browserB);
+
+  const state = {
+    boards: { projections: {} },
+    sourceRefs: { defaultProfileId: 'p1' },
+    codex: { engines: [] },
+  };
+  const chatInputSourceForView = new Function(
+    'state', 'chatBindingNonce', 'cardLabelForViewportRail', 'browserCardState', 'servicesRef', 'Ci',
+    `${extractFn('chatInputSourceForView')}\nreturn chatInputSourceForView;`,
+  )(
+    state,
+    () => 'r2-1',
+    () => '브라우저',
+    (view) => (view.id === 'egd-browser-r2-a'
+      ? { uri: 'https://the-internet.herokuapp.com/', title: 'The Internet' }
+      : { uri: 'https://www.docs.github.com/en/get-started', title: '' }),
+    () => ({}),
+    {},
+  );
+
+  const srcA = chatInputSourceForView(browserA);
+  const srcB = chatInputSourceForView(browserB);
+  assert.equal(srcA.label, 'The Internet');
+  assert.equal(srcB.label, 'docs.github.com');
+
+  // 2) buildChatInputTray upgrades legacy generic '브라우저' sources via live DOM card + URI fallback
+  const buildChatInputTray = new Function(
+    'el', 'document', 'ChatComposer', 'InputContext', 'buildChatRequestProjectControl',
+    'chatSourceChangeIndex', 'openChatInputPanel', 'boardNotice', 'buildChatSendScope',
+    `${extractFn('buildChatInputTray')}\nreturn buildChatInputTray;`,
+  )(
+    el,
+    doc,
+    ChatComposer,
+    InputContext,
+    () => el('div', { class: 'egd-chat-input-chip' }, '실행 프로젝트'),
+    () => null,
+    () => {},
+    () => {},
+    () => null,
+  );
+  const tray = buildChatInputTray({
+    id: 'thread-r2',
+    inputSources: [
+      { id: 'in-1', kind: 'browser', label: '브라우저', sourceRef: { viewId: 'egd-browser-r2-a', uri: 'https://the-internet.herokuapp.com/' } },
+      { id: 'in-2', kind: 'browser', label: '브라우저', sourceRef: { viewId: 'egd-browser-r2-b', uri: 'https://www.docs.github.com/en/get-started' } },
+      { id: 'in-3', kind: 'file', label: 'app.js · 작업사본', sourceRef: { fileId: 'f1', draftId: 'd1' } },
+    ],
+    briefingInputs: [],
+  }, {});
+  const chips = tray.querySelectorAll('[data-testid="chat-attachment-inspect"]');
+  assert.deepEqual(chips.map(c => c.textContent), ['The Internet', 'docs.github.com', 'app.js']);
+  assert.equal(chips[0].getAttribute('title'), 'The Internet · https://the-internet.herokuapp.com/ · 미전송');
+  assert.equal(chips[0].getAttribute('aria-label'), '첨부 내용 확인: The Internet');
+  assert.equal(chips[2].getAttribute('title'), 'app.js · 파일 카드 · 현재 작업사본 · 미전송');
+
+  // 3) chatFirstComposerEnhance hides redundant second '+' (.egd-cfc-toggle) in active/p7 modes
+  const begin = surfaceSource.indexOf('  // EGD-DESIGN-V9-CHATFIRSTCOMPOSER-JS-BEGIN');
+  const end = surfaceSource.indexOf('  // EGD-DESIGN-V9-CHATFIRSTCOMPOSER-JS-END');
+  assert.ok(begin > 0 && end > begin);
+  const cfcApi = new Function(
+    'ChromeUtils', 'state', 'document', 'window', 'el', 'designVirtualWatch',
+    'ChatState', 'ChatStatusView', 'codexRuns', 'chatRequestProjectSelection',
+    'chatRoomProjectState', 'openChatInputPanel', 'openChatRequestProjectPanel', 'TAG', 'console',
+    `${surfaceSource.slice(begin, end)}\nreturn { bridgeChatFirstComposerField, chatFirstComposerEnhance };`,
+  )(
+    { importESModule: () => CFC },
+    { codex: { connected: true, authStatus: { isLoggedIn: true }, engines: [{ id: 'codex', status: 'ready' }] } },
+    doc,
+    { addEventListener() {}, removeEventListener() {} },
+    el,
+    { isOn: () => true },
+    { chatThreadReadiness: () => ({ ready: true, engineId: 'codex' }) },
+    { waitingAskCount: () => 0 },
+    () => [],
+    () => ({ target: null, invalid: false }),
+    () => ({ status: 'ready', value: { status: 'none' } }),
+    () => {},
+    () => {},
+    '[test]',
+    console,
+  );
+  cfcApi.bridgeChatFirstComposerField({ capabilities: { chatFirstComposer: true } });
+
+  const input = el('textarea', { class: 'egd-codex-input' });
+  const inputRow = el('div', { class: 'egd-codex-input-row' }, tray, input);
+  const footer = el('div', { class: 'egd-codex-footer' }, inputRow);
+  doc.documentElement.appendChild(footer);
+
+  // Idle (collapsed): toggle visible as the single '+' trigger
+  cfcApi.chatFirstComposerEnhance({ footer, thread: { id: 'thread-r2', inputSources: [], briefingInputs: [] }, codex: { connected: true, authStatus: { isLoggedIn: true }, engines: [{ id: 'codex', status: 'ready' }] } });
+  const toggleBtn = inputRow.querySelector('[data-testid="chat-composer-controls-toggle"]');
+  assert.equal(toggleBtn.hidden, false);
+  assert.equal(toggleBtn.dataset.redundant, 'false');
+  assert.equal(inputRow.dataset.egdComposerToggleHidden, 'false');
+
+  // Active attachments: tray's '+ 첨부' is open and redundant '+' toggle is hidden
+  cfcApi.chatFirstComposerEnhance({ footer, thread: { id: 'thread-r2', inputSources: [srcA], briefingInputs: [] }, codex: { connected: true, authStatus: { isLoggedIn: true }, engines: [{ id: 'codex', status: 'ready' }] } });
+  assert.equal(inputRow.dataset.egdComposerMode, 'active');
+  assert.equal(toggleBtn.hidden, true);
+  assert.equal(toggleBtn.dataset.redundant, 'true');
+  assert.equal(toggleBtn.style.display, 'none');
+  assert.equal(inputRow.dataset.egdComposerToggleHidden, 'true');
+  assert.ok(tray.querySelector('[data-testid="chat-attach-open"]'), 'single + attach trigger remains available');
+});

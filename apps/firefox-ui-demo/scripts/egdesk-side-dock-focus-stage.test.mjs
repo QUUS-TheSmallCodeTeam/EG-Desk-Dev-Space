@@ -2105,6 +2105,9 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   assert.equal(layoutToggle.textContent, '스택 보기');
   assert.equal(layoutToggle.getAttribute('aria-pressed'), 'false');
   assert.equal(panel.dataset.layout, 'tabs');
+  const stackSummary = panel.querySelector('[data-testid="side-dock-stack-summary"]');
+  assert.ok(stackSummary, '[data-testid="side-dock-stack-summary"] exists in Side-Dock header');
+  assert.equal(stackSummary.hidden, true, 'stack summary stays hidden in tabs mode');
 
   // Pin Memo + Brief (3 total), then 1-click toggle into 'stack' mode
   dock.pinCard(memoCard, { label: '회의 메모', kind: 'memo' });
@@ -2115,6 +2118,11 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   assert.equal(layoutToggle.textContent, '탭 보기');
   assert.equal(layoutToggle.getAttribute('aria-pressed'), 'true');
   assert.equal(panel.dataset.layout, 'stack');
+  assert.equal(stackSummary.hidden, false, 'stack summary shows in stack mode');
+  assert.equal(stackSummary.textContent, '사이드 스택 · 3');
+  assert.equal(stackSummary.dataset.count, '3');
+  assert.equal(stackSummary.dataset.visibleCount, '3');
+  assert.equal(panel.querySelector('[data-testid="side-dock-unpin"]').hidden, true, 'header unpin stays hidden in stack mode');
   assert.equal(doc.documentElement.classList.contains('egd-side-dock-stack'), true);
   assert.equal(prefStore.layoutMode, 'stack');
 
@@ -2137,6 +2145,9 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   // Pinning a 4th card caps visible stack at 3 while keeping the 4th attached & hidden
   dock.pinCard(ontoCard, { label: '기억 지도', kind: 'ontology' });
   assert.equal(dock.tabCount(), 4);
+  assert.equal(stackSummary.textContent, '사이드 스택 · 4');
+  assert.equal(stackSummary.dataset.count, '4');
+  assert.equal(stackSummary.dataset.visibleCount, '3');
   assert.deepEqual(dock.getStackVisibleIds(), ['egd-stack-memo', 'visual-brief', 'egd-stack-onto']);
   assert.equal(stage.querySelectorAll('.egd-side-dock-stack-item').length, 3);
   assert.equal(chatCard.hidden, true);
@@ -2240,6 +2251,7 @@ test('Wave 3-B: EGDeskSideDock KakaoTalk-style vertical stack mode (max 3 panes,
   // Switching back to tabs mode restores direct-child stage DOM cleanly
   dock2.setLayoutMode('tabs');
   assert.equal(dock2.getLayoutMode(), 'tabs');
+  assert.equal(doc2.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-stack-summary"]').hidden, true);
   const stage2 = doc2.getElementById('egd-side-dock').querySelector('[data-testid="side-dock-stage"]');
   assert.equal(stage2.querySelectorAll('.egd-side-dock-stack-item').length, 0);
   assert.equal(chatReborn.parentNode, stage2);

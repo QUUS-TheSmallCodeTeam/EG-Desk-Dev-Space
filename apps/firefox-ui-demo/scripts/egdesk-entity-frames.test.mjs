@@ -213,11 +213,12 @@ test('computeEntityFrameBounds computes exact padded bounding box around bound c
 
   const bounds = EntityFrames.computeEntityFrameBounds([supabase, vercel]);
   // minX = 100, minY = 200, maxX = 960, maxY = 540
+  assert.equal(EntityFrames.ENTITY_FRAME_DEFAULT_PAD.padTop, 54);
   assert.deepEqual(bounds, {
     x: 100 - 24,
-    y: 200 - 44,
+    y: 200 - 54,
     width: (960 - 100) + 48,
-    height: (540 - 200) + 44 + 24,
+    height: (540 - 200) + 54 + 24,
   });
 
   // Accepts Map / plain dict and { left, top, right, bottom } format
@@ -299,9 +300,9 @@ test('store supports promoteSubjectToFrame, hit-tested bind, single-owner rebind
   assert.equal(promoted.frame.factCount, 4);
   assert.deepEqual(promoted.frame.bounds, {
     x: 76,
-    y: 156,
+    y: 146,
     width: 908,
-    height: 368,
+    height: 378,
   });
 
   // Re-promoting same subject updates metadata without duplicating frame
@@ -331,7 +332,7 @@ test('store supports promoteSubjectToFrame, hit-tested bind, single-owner rebind
   assert.equal(moveRes.moved, true);
   assert.equal(moveRes.movedCards.length, 3);
   assert.equal(moveRes.frame.bounds.x, 196);
-  assert.equal(moveRes.frame.bounds.y, 116);
+  assert.equal(moveRes.frame.bounds.y, 106);
   assert.deepEqual(cardPositions.get('card-supabase'), { x: 220, y: 160, width: 420, height: 300 });
   assert.deepEqual(cardPositions.get('card-vercel'), { x: 680, y: 180, width: 400, height: 280 });
   assert.deepEqual(cardPositions.get('card-terminal'), { x: 420, y: 220, width: 360, height: 240 });

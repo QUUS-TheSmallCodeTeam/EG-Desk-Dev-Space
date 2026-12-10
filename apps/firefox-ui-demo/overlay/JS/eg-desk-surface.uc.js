@@ -2156,7 +2156,30 @@
         if (agyLiveOn && err?.code === 'BROWSER_CARD_OPAQUE') bindingPrivateBlocked = true;
       }
       if (agyLiveOn && bindingPrivateBlocked) return null;
-      return { ...base, kind: 'browser', browserToolPermission: 'observe', browserToolIdentity,
+      const isGenericBrowserTitle = value => !value || /^(?:브라우저|browser|새\s*탭|new\s*tab|about:blank)$/i.test(value);
+      const domPageTitle = typeof view.querySelector === 'function'
+        ? String(view.querySelector('.egd-card-page-title')?.textContent || '').replace(/\s+/g, ' ').trim()
+        : '';
+      const stateTitle = typeof browser?.title === 'string' ? browser.title.replace(/\s+/g, ' ').trim() : '';
+      let hostLabel = '';
+      try {
+        const parsed = new URL(String(browser.uri || ''));
+        const host = parsed.hostname ? parsed.hostname.replace(/^www\./i, '') : '';
+        if (host === '127.0.0.1' || host === 'localhost') {
+          const seg = parsed.pathname.split('/').filter(Boolean).pop() || '';
+          let decodedSeg = seg;
+          try { decodedSeg = decodeURIComponent(seg); } catch {}
+          hostLabel = decodedSeg || parsed.host || host;
+        } else {
+          hostLabel = host;
+        }
+      } catch { hostLabel = ''; }
+      const browserLabel = !isGenericBrowserTitle(domPageTitle)
+        ? domPageTitle
+        : !isGenericBrowserTitle(stateTitle)
+          ? stateTitle
+          : (hostLabel || base.label);
+      return { ...base, label: browserLabel, kind: 'browser', browserToolPermission: 'observe', browserToolIdentity,
         ...(agyLiveOn && browserToolIdentity ? { browserIdentity: { userContextId: browserToolIdentity.userContextId, privateBrowsingId: 0 } } : {}),
         sourceRef: { ...base.sourceRef, uri: browser.uri,
           profileId: view._sourceRef?.profileId || state.sourceRefs.defaultProfileId,
@@ -3005,17 +3028,54 @@
     for (const source of thread.inputSources || []) {
       // CTX-04: this card changed after the Agent last received it.
       const changed = InputContext.attachmentChange(source, sourceChanges);
+      const liveView = source?.sourceRef?.viewId && typeof document?.getElementById === 'function'
+        ? document.getElementById(source.sourceRef.viewId)
+        : null;
+      let liveHint = '';
+      if (liveView) {
+        if (liveView.classList?.contains?.('egd-browser-card')) {
+          liveHint = String(
+            liveView.querySelector?.('.egd-card-page-title')?.textContent
+            || liveView._browserControls?.getState?.()?.title
+            || '',
+          ).trim();
+        } else if (liveView.classList?.contains?.('egd-file-card')) {
+          liveHint = String(
+            liveView.querySelector?.('.egdesk-file-title')?.textContent
+            || liveView._fileRecord?.root?.name
+            || '',
+          ).trim();
+        } else if (liveView.classList?.contains?.('egd-memo-card')) {
+          liveHint = String(
+            liveView.querySelector?.('.egd-memo-title')?.textContent
+            || liveView._memoRecord?.text
+            || liveView.querySelector?.('.egd-memo-text')?.value
+            || '',
+          ).trim();
+        } else if (liveView.classList?.contains?.('egd-ontology-card')) {
+          liveHint = String(
+            liveView.querySelector?.('.egd-ontology-human-topic-title, .egd-desk-window-title')?.textContent
+            || '기억 지도',
+          ).trim();
+        }
+      }
+      const chipLabel = typeof ChatComposer?.formatAttachmentChipLabel === 'function'
+        ? ChatComposer.formatAttachmentChipLabel(source, liveHint)
+        : `${liveHint || source.label}${source.kind === 'browser' && source.browserToolPermission === 'interact' ? ' · 조작 허용' : ''}`;
+      const chipTitle = typeof ChatComposer?.formatAttachmentChipTitle === 'function'
+        ? ChatComposer.formatAttachmentChipTitle(source, InputContext.inputSourceLocation(source), liveHint)
+        : InputContext.inputSourceLocation(source);
       tray.appendChild(el('div', { class: 'egd-chat-input-chip', data: { testid: 'chat-attachment', sourceId: source.id, ...(changed ? { changed: 'true' } : {}) } },
         changed ? el('span', { class: 'egd-chat-source-changed', title: changed.title, 'aria-label': changed.title, data: { testid: 'chat-attachment-changed' } }, changed.label) : null,
-        el('button', { type: 'button', class: 'egd-chat-chip-inspect', title: typeof ChatComposer?.formatAttachmentChipTitle === 'function' ? ChatComposer.formatAttachmentChipTitle(source, InputContext.inputSourceLocation(source)) : InputContext.inputSourceLocation(source), 'aria-label': `첨부 내용 확인: ${source.label}`,
+        el('button', { type: 'button', class: 'egd-chat-chip-inspect', title: chipTitle, 'aria-label': `첨부 내용 확인: ${chipLabel}`,
           data: { testid: 'chat-attachment-inspect' }, onclick: async () => {
             try {
               const refs = await bridge.captureInputs(thread.id, [source]);
               if (refs?.length) await bridge.inspectInput(thread.id, refs[0]);
             }
             catch (error) { boardNotice(error.message); }
-          } }, typeof ChatComposer?.formatAttachmentChipLabel === 'function' ? ChatComposer.formatAttachmentChipLabel(source) : `${source.label}${source.kind === 'browser' && source.browserToolPermission === 'interact' ? ' · 조작 허용' : ''}`),
-        el('button', { type: 'button', class: 'egd-chat-chip-remove', 'aria-label': `첨부 제거: ${source.label}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },
+          } }, chipLabel),
+        el('button', { type: 'button', class: 'egd-chat-chip-remove', 'aria-label': `첨부 제거: ${chipLabel}`, title: '첨부 제거', data: { testid: 'chat-attachment-remove' },
           onclick: () => bridge.removeInputSource(thread.id, source.id) }, ChatComposer?.ATTACHMENT_CHIP_REMOVE_GLYPH || '×')));
     }
     for (const reference of thread.briefingInputs || []) {
@@ -25055,6 +25115,7 @@
         if (inputRow.dataset?.egdComposerRevealed !== undefined) delete inputRow.dataset.egdComposerRevealed;
         if (inputRow.dataset?.egdComposerMode !== undefined) delete inputRow.dataset.egdComposerMode;
         if (inputRow.dataset?.egdComposerReasons !== undefined) delete inputRow.dataset.egdComposerReasons;
+        if (inputRow.dataset?.egdComposerToggleHidden !== undefined) delete inputRow.dataset.egdComposerToggleHidden;
         const tray = inputRow.querySelector?.('.egd-chat-input-tray');
         if (tray) {
           if (tray.dataset?.egdComposerTrayState !== undefined) delete tray.dataset.egdComposerTrayState;
@@ -25277,12 +25338,17 @@
         tray.setAttribute?.('inert', '');
         try { tray.inert = true; } catch {}
       }
+      const toggleRedundant = revealState.reveal && !revealState.canCollapseManually;
+      inputRow.dataset.egdComposerToggleHidden = toggleRedundant ? 'true' : 'false';
       toggleBtn.setAttribute?.('aria-expanded', toggleView.expanded ? 'true' : 'false');
       toggleBtn.setAttribute?.('aria-controls', trayId);
       toggleBtn.setAttribute?.('aria-label', toggleView.ariaLabel);
       toggleBtn.title = toggleView.title;
       toggleBtn.dataset.mode = toggleView.mode;
       toggleBtn.dataset.attention = toggleView.attention ? 'true' : 'false';
+      toggleBtn.dataset.redundant = toggleRedundant ? 'true' : 'false';
+      toggleBtn.hidden = toggleRedundant;
+      if (toggleBtn.style) toggleBtn.style.display = toggleRedundant ? 'none' : '';
       syncSpeechHint(revealState);
       return revealState;
     };

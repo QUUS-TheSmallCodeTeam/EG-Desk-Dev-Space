@@ -14,17 +14,132 @@ export const ATTACHMENT_CHIP_REMOVE_GLYPH = '×';
 const AGENT_HINT = 'Agent';
 const fold = value => String(value).toLocaleLowerCase();
 
-// Compact composer attachment chip copy: keeps the card title crisp on the pill
-// while preserving unsent context for the accessible title tooltip.
-export function formatAttachmentChipLabel(source) {
-  const label = typeof source?.label === 'string' ? source.label.trim() : '';
+const GENERIC_ATTACHMENT_LABELS = new Set([
+  '브라우저',
+  'browser',
+  '파일',
+  'file',
+  '메모',
+  'memo',
+  '카드',
+  'card',
+  '웹페이지',
+  'page',
+  '새 탭',
+  'new tab',
+  'about:blank',
+]);
+
+function isGenericAttachmentLabel(value) {
+  const clean = typeof value === 'string' ? value.trim() : '';
+  return !clean || GENERIC_ATTACHMENT_LABELS.has(fold(clean));
+}
+
+function firstReadableLine(value, maxChars = 36) {
+  if (typeof value !== 'string') return '';
+  const line = value
+    .split(/\r?\n/)
+    .map(part => part.replace(/\s+/g, ' ').trim())
+    .find(Boolean) || '';
+  if (!line) return '';
+  return [...line].length > maxChars ? `${[...line].slice(0, maxChars - 1).join('').trimEnd()}…` : line;
+}
+
+function stripAttachmentNoise(label) {
+  let clean = firstReadableLine(label, 64);
+  if (!clean) return '';
+  if (clean.endsWith(' · 작업사본')) {
+    const trimmed = clean.slice(0, -' · 작업사본'.length).trim();
+    if (trimmed) clean = trimmed;
+  }
+  if (clean.startsWith('브라우저 · ')) {
+    const trimmed = clean.slice('브라우저 · '.length).trim();
+    if (trimmed) clean = trimmed;
+  }
+  return clean;
+}
+
+function extractAttachmentRefTitle(source) {
+  const pathVal = typeof source?.sourceRef?.path === 'string'
+    ? source.sourceRef.path.trim()
+    : (typeof source?.path === 'string' ? source.path.trim() : '');
+  if (pathVal) {
+    const leaf = pathVal.split(/[\\/]/).filter(Boolean).pop();
+    if (leaf && !isGenericAttachmentLabel(leaf)) return leaf;
+  }
+  const uriVal = typeof source?.sourceRef?.uri === 'string'
+    ? source.sourceRef.uri.trim()
+    : (typeof source?.sourceRef?.url === 'string'
+      ? source.sourceRef.url.trim()
+      : (typeof source?.uri === 'string'
+        ? source.uri.trim()
+        : (typeof source?.url === 'string' ? source.url.trim() : '')));
+  if (uriVal) {
+    try {
+      const parsed = new URL(uriVal);
+      if (parsed.protocol === 'file:') {
+        const rawLeaf = parsed.pathname.split('/').filter(Boolean).pop() || '';
+        let decoded = rawLeaf;
+        try { decoded = decodeURIComponent(rawLeaf); } catch {}
+        if (decoded && !isGenericAttachmentLabel(decoded)) return decoded;
+      }
+      if (parsed.hostname) {
+        const host = parsed.hostname.replace(/^www\./i, '');
+        if (host === '127.0.0.1' || host === 'localhost') {
+          const seg = parsed.pathname.split('/').filter(Boolean).pop() || '';
+          let decodedSeg = seg;
+          try { decodedSeg = decodeURIComponent(seg); } catch {}
+          if (decodedSeg && !isGenericAttachmentLabel(decodedSeg)) return decodedSeg;
+          return parsed.host || host;
+        }
+        if (!isGenericAttachmentLabel(host)) return host;
+      }
+    } catch {
+      /* ignore unparseable uri */
+    }
+  }
+  return '';
+}
+
+function resolveAttachmentDisplayTitle(source, fallbackHint = '') {
+  const rawLabel = stripAttachmentNoise(source?.label);
+  const hint = stripAttachmentNoise(fallbackHint);
+  const explicitTitle = stripAttachmentNoise(
+    source?.title || source?.pageTitle || source?.fileName || source?.memoTitle || source?.memoText || '',
+  );
+  if (rawLabel && !isGenericAttachmentLabel(rawLabel)) return rawLabel;
+  if (hint && !isGenericAttachmentLabel(hint)) return hint;
+  if (explicitTitle && !isGenericAttachmentLabel(explicitTitle)) return explicitTitle;
+  const fromRef = extractAttachmentRefTitle(source);
+  if (fromRef) return fromRef;
+  if (source?.kind === 'memo') {
+    const numMatch = /(\d+)$/.exec(String(source?.sourceRef?.viewId || source?.id || ''));
+    if (numMatch) return `메모 #${numMatch[1]}`;
+    return '메모';
+  }
+  if (source?.kind === 'ontology') return '기억 지도';
+  if (rawLabel) return rawLabel;
+  if (source?.kind === 'browser') return '브라우저';
+  if (source?.kind === 'file') return '파일';
+  return '';
+}
+
+// Compact composer attachment chip copy: keeps the card's real human title crisp
+// on the pill while preserving unsent context for the accessible title tooltip.
+export function formatAttachmentChipLabel(source, fallbackHint = '') {
+  const label = resolveAttachmentDisplayTitle(source, fallbackHint);
   const interact = source?.kind === 'browser' && source?.browserToolPermission === 'interact';
   return `${label}${interact ? ' · 조작 허용' : ''}`;
 }
 
-export function formatAttachmentChipTitle(source, location = '') {
+export function formatAttachmentChipTitle(source, location = '', fallbackHint = '') {
   const loc = typeof location === 'string' ? location.trim() : '';
-  const base = loc || (typeof source?.label === 'string' ? source.label.trim() : '');
+  const resolved = resolveAttachmentDisplayTitle(source, fallbackHint);
+  const base = loc
+    ? (resolved && !isGenericAttachmentLabel(resolved) && !fold(loc).includes(fold(resolved))
+      ? `${resolved} · ${loc}`
+      : loc)
+    : resolved;
   return base ? `${base} · 미전송` : '미전송';
 }
 

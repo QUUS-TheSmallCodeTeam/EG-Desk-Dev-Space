@@ -328,3 +328,57 @@ test('Wave 2-C: compact attachment chip helpers keep crisp title and remove glyp
   assert.match(surfaceSource, /class: 'egd-chat-chip-remove'/);
   assert.match(surfaceSource, /ChatComposer\?\.ATTACHMENT_CHIP_REMOVE_GLYPH \|\| '×'/);
 });
+
+test('Round 2: formatAttachmentChipLabel resolves real human card titles instead of generic 브라우저/파일 labels', () => {
+  assert.equal(
+    formatAttachmentChipLabel(
+      { kind: 'browser', label: '브라우저', sourceRef: { uri: 'https://the-internet.herokuapp.com/' } },
+      'The Internet',
+    ),
+    'The Internet',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'browser', label: '브라우저', sourceRef: { uri: 'https://www.docs.github.com/en' } }),
+    'docs.github.com',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'browser', label: '브라우저', sourceRef: { uri: 'http://127.0.0.1:8770/proc-g2-code.html' } }),
+    'proc-g2-code.html',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'browser', label: '브라우저', sourceRef: { uri: 'http://127.0.0.1:8771/?d=20' } }),
+    '127.0.0.1:8771',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'file', label: 'app.js · 작업사본' }),
+    'app.js',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'file', label: '파일', sourceRef: { path: '/workspace/src/app.js' } }),
+    'app.js',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'memo', label: '메모', sourceRef: { viewId: 'egd-memo-card-2' } }),
+    '메모 #2',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'memo', label: '메모', memoText: '금요일까지 배포 체크리스트 확인\n둘째 줄' }),
+    '금요일까지 배포 체크리스트 확인',
+  );
+  assert.equal(
+    formatAttachmentChipLabel({ kind: 'ontology', label: '카드' }),
+    '기억 지도',
+  );
+  assert.equal(
+    formatAttachmentChipTitle(
+      { kind: 'browser', label: '브라우저', sourceRef: { uri: 'https://the-internet.herokuapp.com/' } },
+      'https://the-internet.herokuapp.com/',
+      'The Internet',
+    ),
+    'The Internet · https://the-internet.herokuapp.com/ · 미전송',
+  );
+  assert.equal(
+    formatAttachmentChipTitle({ kind: 'file', label: 'app.js · 작업사본' }, '파일 카드 · 현재 작업사본'),
+    'app.js · 파일 카드 · 현재 작업사본 · 미전송',
+  );
+});
