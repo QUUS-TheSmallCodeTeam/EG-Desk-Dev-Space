@@ -34128,7 +34128,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: var(--egd-primary);
   background: var(--egd-primary-container);
   color: var(--egd-on-surface);
-  transform: scale(0.95);
 }
 :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-icon-btn[aria-pressed="true"],
 :root.egd-design-virtual .egd-brief-spatial-icon-btn[aria-pressed="true"] {
