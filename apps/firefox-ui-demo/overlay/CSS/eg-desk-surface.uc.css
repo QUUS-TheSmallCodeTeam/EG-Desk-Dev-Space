@@ -34451,6 +34451,221 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   max-width: 148px;
 }
 
+/* ---- 7c. Card Header Chrome Craft: Narrow-Card Overlap Prevention, Calm File Attach Icon & Spatial Header Truncation ---- */
+:root.egd-design-virtual .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar {
+  gap: 6px;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity {
+  flex: 1 1 0%;
+  min-width: 0;
+  gap: 6px;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > *|*.egd-window-kind-icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-board-menu > *|*.egd-ui-icon {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-pin-side > *|*.egd-ui-icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-actions:empty,
+:root.egd-design-virtual .egd-file-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-actions:has(> .egd-file-chat-attach:disabled:only-child) {
+  display: none;
+}
+:root.egd-design-virtual .egd-canvas-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-pin-side {
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual :is(.egd-browser-card, .egd-file-card, .egd-terminal-card, .egd-ontology-card) > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-board-menu[data-owned="none"] > span:not(.egd-head-glyph) {
+  display: none;
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-fullscreen) > .egd-card-header > .egd-desk-window-titlebar {
+  padding-inline: calc(9px * min(var(--egd-browser-ui-scale, 1), 1.15));
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-fullscreen) .egd-desk-window-control {
+  width: calc(24px * min(var(--egd-browser-ui-scale, 1), 1.15));
+  height: calc(24px * min(var(--egd-browser-ui-scale, 1), 1.15));
+  border-width: calc(7px * min(var(--egd-browser-ui-scale, 1), 1.15));
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-fullscreen) > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > *|*.egd-window-kind-icon {
+  width: calc(14px * min(var(--egd-browser-ui-scale, 1), 1.15));
+  height: calc(14px * min(var(--egd-browser-ui-scale, 1), 1.15));
+}
+:root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > .egd-card-page-title {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * min(var(--egd-browser-ui-scale, 1), 1.25));
+}
+:root.egd-design-virtual .egd-browser-card :where(.egd-desk-window-identity > .egd-card-page-title + div) {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: min(84px, 38%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * min(var(--egd-browser-ui-scale, 1), 1.15));
+}
+:root.egd-design-virtual .egd-browser-card .egd-browser-agent-status:not(:has(> :not([hidden]))) {
+  display: none;
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-fullscreen) > .egd-card-header > .egd-desk-window-toolbar {
+  gap: 4px;
+  padding-inline: calc(8px * min(var(--egd-browser-ui-scale, 1), 1.15));
+}
+:root.egd-design-virtual .egd-browser-card[data-egd-browser-presentation]:not(.egd-card-fullscreen) :is(.egd-card-nav-btn, .egd-card-menu) {
+  width: calc(26px * min(var(--egd-browser-ui-scale, 1), 1.15));
+  height: calc(26px * min(var(--egd-browser-ui-scale, 1), 1.15));
+}
+:root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox {
+  min-width: 0;
+  overflow: hidden;
+  gap: 5px;
+  padding-inline: 7px;
+}
+:root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox > .egd-card-omnibox-icon > *|*.egd-ui-icon {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+}
+:root.egd-design-virtual .egd-file-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > .egd-file-card-title {
+  flex: 1 1 40%;
+  min-width: 3.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-file-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > .egd-file-card-state {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 44%;
+  margin-left: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:disabled {
+  display: none;
+}
+:root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-size: 0;
+  line-height: 0;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled)::after {
+  content: "\2197";
+  font-family: var(--egd-font);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+:root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled):hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-terminal-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > .egd-terminal-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-terminal-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > .egd-terminal-session {
+  flex: 0 2 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-ontology-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > .egd-ontology-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-ontology-card > .egd-card-header > .egd-desk-window-titlebar > .egd-desk-window-identity > .egd-ontology-header-lens {
+  flex: 1 2 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-board-region-head .egd-board-region-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-board-region-head .egd-board-region-title > *|*.egd-ui-icon {
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual .egd-board-region-head .egd-board-region-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-frame-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-frame-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-frame-subtitle {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-header {
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-title {
+  flex: 1 1 0%;
+  min-width: 2.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-ref-btn {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 20px;
+  vertical-align: middle;
+}
+
 /* ---- 8. Motion and High-Contrast / Forced-Colors Parity ---- */
 @media (hover: none) {
   :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-minimized-tile .egd-minimized-tile-actions {
@@ -34463,7 +34678,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-side-dock-stack-summary[data-overflow-action="switch-tabs"], .egd-side-dock-stack-summary[role="button"], .egd-brief-spatial-chat-btn, .egd-brief-spatial-icon-btn, .egd-brief-spatial-link-btn, .egd-brief-spatial-link-option, .egd-brief-spatial-tour-btn, .egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn, .egd-resource-brief-btn, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill, .egd-ontology-view-switch > button, .egd-ontology-view-switch .egd-ontology-view-switch-btn) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-side-dock-stack-summary[data-overflow-action="switch-tabs"], .egd-side-dock-stack-summary[role="button"], .egd-brief-spatial-chat-btn, .egd-brief-spatial-icon-btn, .egd-brief-spatial-link-btn, .egd-brief-spatial-link-option, .egd-brief-spatial-tour-btn, .egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn, .egd-resource-brief-btn, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill, .egd-ontology-view-switch > button, .egd-ontology-view-switch .egd-ontology-view-switch-btn, .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled)) {
     transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), transform var(--egdv-dur-fast) var(--egdv-ease);
   }
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-brief-spatial-node {
@@ -34493,7 +34708,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual .egd-brief-spatial-tour-hud :is(.egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn),
   :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger)[disabled]:not(:focus-visible),
   :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) :is(.egd-settings-quota-row, .egd-settings-quota-status, .egd-settings-quota-form),
-  :root.egd-design-virtual #egd-rail-search-results .egd-rail-search-type-action {
+  :root.egd-design-virtual #egd-rail-search-results .egd-rail-search-type-action,
+  :root.egd-design-virtual .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled) {
     border: 1px solid var(--egd-outline);
     background: var(--egd-surface-elevated);
     color: var(--egd-on-surface);

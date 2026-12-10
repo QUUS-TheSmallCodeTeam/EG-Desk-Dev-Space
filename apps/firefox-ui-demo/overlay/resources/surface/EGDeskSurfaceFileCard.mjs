@@ -348,6 +348,7 @@ export function createFileCardZone(deps) {
     const badge = el('span', { class: 'egd-file-card-state', role: 'status', data: { testid: 'file-card-status' } }, '준비 중');
     shell.slots.identity.append(title, badge);
     const attachButton = el('button', { type: 'button', class: 'egd-file-chat-attach', disabled: 'true',
+      title: '현재 작업사본을 대화에 첨부',
       'aria-label': '현재 작업사본을 대화에 첨부', data: { testid: 'file-chat-attach' }, onclick: (event) => {
         event.stopPropagation();
         const threadId = state.codex.activeThreadId;
