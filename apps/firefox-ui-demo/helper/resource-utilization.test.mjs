@@ -688,10 +688,43 @@ test('R4-01: buildResourceUtilizationBrief emits schema-valid spatial-canvas bri
   assert.equal(checklist.items.length, evaluation.suggestedBacklogActions.length)
   assert.ok(checklist.items.every(i => i.status === 'todo'))
 
-  // Spatial canvas projection: zero overlaps and crisp nodes
-  const plan = projectBriefToSpatialPlan(checked.brief, { originX: 100, originY: 100 })
+  // Actionable 1-click links block included when backlog >= 1 real item
+  const actionsBlock = checked.brief.blocks.find(b => b.type === 'actions')
+  assert.ok(actionsBlock, 'expected resource-actions block when backlog has >= 1 real item')
+  assert.equal(actionsBlock.id, 'resource-actions')
+  assert.equal(actionsBlock.title, '바로 이어서 하기')
+  assert.equal(actionsBlock.items.length, 2)
+  assert.equal(actionsBlock.items[0].label, '기억 지도 열기')
+  assert.equal(actionsBlock.items[0].type, 'spotlight-card')
+  assert.equal(actionsBlock.items[0].target.cardType, 'ontology')
+  assert.equal(actionsBlock.items[0].target.titleMatch, '기억 지도')
+  assert.equal(actionsBlock.items[1].label, '미정리 기억 요약 요청')
+  assert.equal(actionsBlock.items[1].type, 'ask-chat')
+  assert.equal(actionsBlock.items[1].prompt, '기억 지도에서 정리가 필요한 항목과 충돌을 먼저 요약해줘.')
+
+  // Spatial canvas projection: zero overlaps and crisp card-ref arrow to live Ontology Map card
+  const liveOntologyCard = {
+    id: 'card-ontology-live',
+    type: 'ontology',
+    title: '기억 지도',
+    geometry: { x: 1480, y: 120, width: 520, height: 380 },
+  }
+  const plan = projectBriefToSpatialPlan(checked.brief, {
+    originX: 100,
+    originY: 100,
+    openCanvasCards: [liveOntologyCard],
+  })
   assertNoOverlappingSpatialNodes(plan)
+  assert.equal(plan.nodes.length, 5)
   assert.ok(plan.frame && plan.frame.width > 0 && plan.frame.height > 0)
+  const actionsNode = plan.nodes.find(n => n.blockId === 'resource-actions')
+  assert.ok(actionsNode, 'expected spatial node for resource-actions block')
+  const cardRefEdges = plan.edges.filter(e => e.kind === 'card-ref')
+  assert.equal(cardRefEdges.length, 1, 'expected 1 live card-ref arrow to open 기억 지도 card')
+  assert.equal(cardRefEdges[0].fromNodeId, actionsNode.nodeId)
+  assert.equal(cardRefEdges[0].targetCardId, 'card-ontology-live')
+  assert.equal(cardRefEdges[0].style, 'dashed')
+  assert.ok(typeof cardRefEdges[0].d === 'string' && cardRefEdges[0].d.startsWith('M'))
 })
 
 test('R4-02: buildResourceUtilizationBrief emits calm callout (no checklist) under paid-credit protection, zero backlog, or high local load veto', () => {
@@ -751,15 +784,63 @@ test('R4-02: buildResourceUtilizationBrief emits calm callout (no checklist) und
   assert.ok(hotCallout && hotCallout.tone === 'warning')
   assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(hotChecked.brief))
 
-  // Case C: Empty minimal invocation
+  // Case C: Empty minimal invocation (0 backlog -> omits actions block cleanly, keeping calm 4-card brief)
   const minBrief = buildResourceUtilizationBrief({ nowMs: NOW_MS })
   const minChecked = validateVisualBrief(minBrief, { now: NOW_MS })
   assert.equal(minChecked.ok, true)
   assert.deepEqual(minChecked.warnings, [])
   assertCleanBriefStrings(minChecked.brief)
+  assert.equal(minChecked.brief.blocks.length, 4)
+  assert.equal(minChecked.brief.blocks.find(b => b.type === 'actions'), undefined, 'zero backlog must omit actions block (No Busywork)')
   assert.equal(minChecked.brief.blocks.find(b => b.type === 'timeline').items.length, 1)
   assert.ok(minChecked.brief.blocks.find(b => b.type === 'callout'))
-  assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(minChecked.brief))
+  const minPlan = projectBriefToSpatialPlan(minChecked.brief)
+  assertNoOverlappingSpatialNodes(minPlan)
+  assert.equal(minPlan.nodes.length, 4)
+
+  // Case D: Zero actionable backlog even with activeProjects > 0 still omits actions block cleanly
+  const zeroActionableBrief = buildResourceUtilizationBrief({
+    telemetry: idleTelemetry(),
+    quotas: [expiringWeeklyQuota()],
+    backlog: {
+      activeGoals: 0,
+      openQuestions: 0,
+      unresolvedConflicts: 0,
+      nearDuplicateTopics: 0,
+      pendingDreamTurns: 0,
+      activeProjects: 3,
+    },
+    nowMs: NOW_MS,
+  })
+  const zeroActionableChecked = validateVisualBrief(zeroActionableBrief, { now: NOW_MS })
+  assert.equal(zeroActionableChecked.ok, true)
+  assert.deepEqual(zeroActionableChecked.warnings, [])
+  assertCleanBriefStrings(zeroActionableChecked.brief)
+  assert.equal(zeroActionableChecked.brief.blocks.length, 4)
+  assert.equal(zeroActionableChecked.brief.blocks.find(b => b.type === 'actions'), undefined)
+  assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(zeroActionableChecked.brief))
+
+  // Case E: Single unresolved backlog item (e.g. pendingDreamTurns: 1) includes resource-actions block cleanly
+  const singleBacklogBrief = buildResourceUtilizationBrief({
+    telemetry: idleTelemetry(),
+    quotas: [],
+    backlog: {
+      activeGoals: 0,
+      openQuestions: 0,
+      unresolvedConflicts: 0,
+      nearDuplicateTopics: 0,
+      pendingDreamTurns: 1,
+      activeProjects: 0,
+    },
+    nowMs: NOW_MS,
+  })
+  const singleBacklogChecked = validateVisualBrief(singleBacklogBrief, { now: NOW_MS })
+  assert.equal(singleBacklogChecked.ok, true)
+  assert.deepEqual(singleBacklogChecked.warnings, [])
+  assertCleanBriefStrings(singleBacklogChecked.brief)
+  const singleActions = singleBacklogChecked.brief.blocks.find(b => b.id === 'resource-actions' && b.type === 'actions')
+  assert.ok(singleActions && singleActions.items.length === 2)
+  assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(singleBacklogChecked.brief))
 })
 
 test('projectResourceNodesIntoOntologyGraph is pure, deduplicated, jargon-free, PII-free, lint-clean, and renders future reset timeline in buildOntologyWorldLoopModel', () => {

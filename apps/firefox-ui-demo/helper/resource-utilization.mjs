@@ -1935,6 +1935,28 @@ export function buildResourceUtilizationBrief({
           ],
         }
 
+  const followUpActionsBlock =
+    totalActionableBacklog > 0
+      ? {
+          id: 'resource-actions',
+          type: 'actions',
+          title: '바로 이어서 하기',
+          items: [
+            {
+              label: '기억 지도 열기',
+              type: 'spotlight-card',
+              cardType: 'ontology',
+              titleMatch: '기억 지도',
+            },
+            {
+              label: '미정리 기억 요약 요청',
+              type: 'ask-chat',
+              prompt: '기억 지도에서 정리가 필요한 항목과 충돌을 먼저 요약해줘.',
+            },
+          ],
+        }
+      : null
+
   const blocks = [
     {
       id: 'hero-resource',
@@ -1958,6 +1980,7 @@ export function buildResourceUtilizationBrief({
       items: timelineItems,
     },
     actionBlock,
+    ...(followUpActionsBlock ? [followUpActionsBlock] : []),
   ]
 
   const steps = [
@@ -1993,7 +2016,7 @@ export function buildResourceUtilizationBrief({
       level: 'card',
       parentRef: '현재 자원 · 할당량 현황',
       zoomHint: 0.92,
-      blockIds: [actionBlock.id],
+      blockIds: followUpActionsBlock ? [actionBlock.id, followUpActionsBlock.id] : [actionBlock.id],
     },
   ]
 

@@ -17,7 +17,11 @@ import {
   createSpatialBriefController,
   projectBriefToSpatialPlan,
 } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs';
-import { createVisualBriefView } from '../overlay/resources/EGDeskBriefRenderer.sys.mjs';
+import {
+  briefToMarkdown as exportBriefToMarkdown,
+  briefToStandaloneHtml,
+  createVisualBriefView,
+} from '../overlay/resources/EGDeskBriefRenderer.sys.mjs';
 import { createVisualBriefHost } from '../overlay/resources/EGDeskVisualBriefHost.sys.mjs';
 import { createVisualBriefStore } from '../helper/egdesk-brief-store.mjs';
 import { createVisualBriefHttpHandler } from '../helper/egdesk-brief-http.mjs';
@@ -1145,6 +1149,165 @@ test('R11 Zero visual redundancy: saving note on user-note-1 replaces "새 메�
 
     host.dispose();
     offlineHost.dispose();
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('End-to-end export parity: Spatial Brief with agent-card user note + user-added 내 메모 (user-note-1) exports clean XSS-safe HTML and Markdown with zero duplicates and zero [object Object]', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-sce-e2e-export-'));
+  const srv = await startEphemeralBriefServer(tmpDir);
+
+  try {
+    await fetch(`${srv.origin}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sampleCollabBrief({ id: 'brief-e2e-export' })),
+    });
+
+    const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
+    const dockTabs = new Map();
+    const fakeDock = {
+      mountCustomTab({ id, node, label, onRemove }) {
+        dockTabs.set(id, { id, node, label, onRemove });
+        return true;
+      },
+      isPinned: id => dockTabs.has(id),
+      selectTab: () => {},
+      refreshTabLabel: () => {},
+      removeTab: id => dockTabs.delete(id),
+      setCollapsed: () => {},
+    };
+    const fetchJson = async (pathname, { method = 'GET', body = null } = {}) => {
+      const res = await fetch(`${srv.origin}${pathname}`, {
+        method,
+        headers: body !== null ? { 'Content-Type': 'application/json', Origin: 'chrome://browser' } : { Origin: 'chrome://browser' },
+        body: body !== null ? JSON.stringify(body) : undefined,
+      });
+      return res.json();
+    };
+
+    let host = null;
+    const spatialCtrl = createSpatialBriefController({
+      doc,
+      worldLayer,
+      edgeLayer,
+      onNodeNoteSave: payload => { void host.saveSpatialNodeNote(payload.briefId, payload); },
+      onAddUserNote: payload => { void host.addSpatialUserNoteCard(payload.briefId, payload); },
+    });
+    host = createVisualBriefHost({
+      document: doc,
+      getSideDock: () => fakeDock,
+      fetchJson,
+      onSpatialExpand: (brief, ctx) => {
+        if (ctx?.isUpdate) spatialCtrl.update(brief, { originX: 60, originY: 60 });
+        else spatialCtrl.expand(brief, { originX: 60, originY: 60 });
+      },
+      onSpatialCollapse: id => spatialCtrl.collapse(id),
+    });
+
+    host.presentBrief(sampleCollabBrief({ id: 'brief-e2e-export' }));
+
+    // 1. Save an agent-card user note (with XSS payload + HTML entities) on b-metrics
+    const agentNoteRaw = '<script>alert("agent")</script><img src=x onerror=alert(1)>에이전트 카드 확인: p99 < 40ms & 다크모드 OK';
+    const agentNoteClean = '에이전트 카드 확인: p99 < 40ms & 다크모드 OK';
+    const agentNoteEscaped = '에이전트 카드 확인: p99 &lt; 40ms &amp; 다크모드 OK';
+    const agentSave = await host.saveSpatialNodeNote('brief-e2e-export', {
+      nodeId: 'sb-brief-e2e-export-b-metrics',
+      blockIndex: 1,
+      blockId: 'b-metrics',
+      text: agentNoteRaw,
+    });
+    assert.equal(agentSave.ok, true);
+    assert.equal(agentSave.persisted, true);
+
+    // 2. Add a user-added 내 메모 card (user-note-1) and save a note with XSS payload + HTML entities
+    const addRes = await host.addSpatialUserNoteCard('brief-e2e-export');
+    assert.equal(addRes.ok, true);
+    assert.equal(addRes.block.id, 'user-note-1');
+    assert.equal(addRes.block.title, '내 메모');
+    assert.equal(addRes.block.body, '새 메모');
+
+    const userCardNoteRaw = '<script>alert("card")</script><img src=x onerror=alert(2)>내 메모 확인: A < B & 배포 완료';
+    const userCardNoteClean = '내 메모 확인: A < B & 배포 완료';
+    const userCardNoteEscaped = '내 메모 확인: A &lt; B &amp; 배포 완료';
+    const userCardSave = await host.saveSpatialNodeNote('brief-e2e-export', {
+      nodeId: addRes.nodeId,
+      blockIndex: addRes.blockIndex,
+      blockId: 'user-note-1',
+      text: userCardNoteRaw,
+    });
+    assert.equal(userCardSave.ok, true);
+    assert.equal(userCardSave.persisted, true);
+    assert.equal(userCardSave.userNotesCount, 2);
+
+    // 3. Export persisted live brief via briefToStandaloneHtml() & briefToMarkdown()
+    const persistedBrief = srv.store.get('brief-e2e-export');
+    assert.ok(persistedBrief);
+    assert.equal(persistedBrief.blocks.find(b => b.id === 'user-note-1').body, userCardNoteClean);
+
+    const html = briefToStandaloneHtml(persistedBrief);
+    assert.equal(/<script\b/i.test(html), false, 'Standalone HTML must contain zero <script> tags');
+    assert.equal(/<img\b/i.test(html), false, 'Standalone HTML must contain zero raw <img> tags');
+    assert.equal(/onerror=/i.test(html), false, 'Standalone HTML must contain zero onerror= attributes');
+    assert.equal(html.includes('[object Object]'), false, 'Standalone HTML must contain zero [object Object]');
+    assert.equal(html.includes('새 메모'), false, 'Standalone HTML must contain zero stale "새 메모"');
+    assert.equal(html.split(agentNoteEscaped).length - 1, 1, 'Agent-card user note must appear exactly once in HTML');
+    assert.equal(html.split(userCardNoteEscaped).length - 1, 1, 'user-note-1 text must appear exactly once in HTML');
+
+    const md = exportBriefToMarkdown(persistedBrief);
+    assert.equal(/<script\b/i.test(md), false, 'Markdown must contain zero <script> tags');
+    assert.equal(/<img\b/i.test(md), false, 'Markdown must contain zero raw <img> tags');
+    assert.equal(/onerror=/i.test(md), false, 'Markdown must contain zero onerror= attributes');
+    assert.equal(md.includes('[object Object]'), false, 'Markdown must contain zero [object Object]');
+    assert.equal(md.includes('새 메모'), false, 'Markdown must contain zero stale "새 메모"');
+    assert.ok(md.includes('## User Notes'), 'Markdown must include ## User Notes for agent-card note');
+    assert.equal(md.split(agentNoteClean).length - 1, 1, 'Agent-card user note must appear exactly once in Markdown');
+    assert.equal(md.split(userCardNoteClean).length - 1, 1, 'user-note-1 text must appear exactly once in Markdown');
+
+    // 4. Stale "새 메모" + raw XSS payload check on briefToStandaloneHtml() & briefToMarkdown()
+    const rawXssBrief = {
+      id: 'brief-e2e-raw-xss',
+      title: 'Raw XSS Export Guard',
+      blocks: [
+        { id: 'b-hero', type: 'hero', headline: 'Guard Check', lead: 'Ensure HTML escapes raw tags.' },
+        { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: '새 메모' },
+      ],
+      userNotes: [
+        { nodeId: 'sb-brief-e2e-raw-xss-b-hero', blockId: 'b-hero', blockIndex: 0, text: '<script>evil()</script><img src=x onerror=alert(8)>Raw Agent Note < 5 & ok' },
+        { nodeId: 'sb-brief-e2e-raw-xss-user-note-1', blockId: 'user-note-1', blockIndex: 1, text: '<script>bad()</script><img src=x onerror=alert(9)>Raw Card Note < 9 & ok' },
+      ],
+    };
+    const rawHtml = briefToStandaloneHtml(rawXssBrief);
+    assert.equal(/<script\b/i.test(rawHtml), false, 'Raw XSS HTML must never contain unescaped <script>');
+    assert.equal(/<img\b/i.test(rawHtml), false, 'Raw XSS HTML must never contain unescaped <img>');
+    assert.equal(/onerror=/i.test(rawHtml), false, 'Raw XSS HTML must never contain raw onerror=');
+    assert.equal(rawHtml.includes('[object Object]'), false);
+    assert.equal(rawHtml.includes('새 메모'), false);
+    assert.equal(rawHtml.split('Raw Agent Note &lt; 5 &amp; ok').length - 1, 1, 'Raw agent note must appear exactly once in HTML');
+    assert.equal(rawHtml.split('Raw Card Note &lt; 9 &amp; ok').length - 1, 1, 'Raw user-note-1 text must appear exactly once in HTML');
+
+    const rawMd = exportBriefToMarkdown(rawXssBrief);
+    assert.equal(rawMd.includes('[object Object]'), false);
+    assert.equal(rawMd.includes('새 메모'), false);
+    assert.equal(rawMd.split('Raw Agent Note < 5 & ok').length - 1, 1, 'Raw agent note must appear exactly once in Markdown');
+    assert.equal(rawMd.split('Raw Card Note < 9 & ok').length - 1, 1, 'Raw user-note-1 text must appear exactly once in Markdown');
+
+    // 5. Unvalidated fallback brief directly escapes raw <script> and <img onerror=...> in HTML output
+    const fallbackXssHtml = briefToStandaloneHtml({
+      title: 'Unvalidated Fallback XSS Check',
+      blocks: [],
+      userNotes: [
+        { nodeId: 'orphan-xss', text: '<script>alert(1)</script><img src=x onerror=alert(2)>Safe Note' },
+      ],
+    });
+    assert.equal(/<script\b/i.test(fallbackXssHtml), false);
+    assert.equal(/<img\b/i.test(fallbackXssHtml), false);
+    assert.ok(fallbackXssHtml.includes('&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(2)&gt;Safe Note'));
+    assert.equal(fallbackXssHtml.includes('[object Object]'), false);
+
+    host.dispose();
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

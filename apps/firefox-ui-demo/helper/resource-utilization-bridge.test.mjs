@@ -776,8 +776,18 @@ test('GET /v1/resource-utilization/brief enforces loopback auth, returns valid s
   assert.equal(okRes.text.includes('[object Object]'), false)
   assert.equal(okRes.text.includes('\u2014'), false)
 
-  const plan = projectBriefToSpatialPlan(checked.brief, { originX: 80, originY: 80 })
-  assert.ok(plan.nodes.length >= 4)
+  const liveOntologyCard = {
+    id: 'card-ontology-bridge',
+    type: 'ontology',
+    title: '기억 지도',
+    geometry: { x: 1520, y: 100, width: 520, height: 380 },
+  }
+  const plan = projectBriefToSpatialPlan(checked.brief, {
+    originX: 80,
+    originY: 80,
+    openCanvasCards: [liveOntologyCard],
+  })
+  assert.equal(plan.nodes.length, 5)
   for (let i = 0; i < plan.nodes.length; i++) {
     for (let j = i + 1; j < plan.nodes.length; j++) {
       const a = plan.nodes[i]
@@ -788,9 +798,21 @@ test('GET /v1/resource-utilization/brief enforces loopback auth, returns valid s
     }
   }
 
-  // Checklist present for perishable surplus + real SQLite backlog, and paid credit protected in timeline
+  // Checklist & 1-click actions block present for perishable surplus + real SQLite backlog, and paid credit protected in timeline
   const checklist = checked.brief.blocks.find(b => b.type === 'checklist')
   assert.ok(checklist && checklist.items.length === okRes.json.evaluation.suggestedBacklogActions.length)
+  const actionsBlock = checked.brief.blocks.find(b => b.id === 'resource-actions' && b.type === 'actions')
+  assert.ok(actionsBlock, 'expected resource-actions block when SQLite ontology backlog > 0')
+  assert.equal(actionsBlock.title, '바로 이어서 하기')
+  assert.equal(actionsBlock.items.length, 2)
+  assert.equal(actionsBlock.items[0].type, 'spotlight-card')
+  assert.equal(actionsBlock.items[0].target.cardType, 'ontology')
+  assert.equal(actionsBlock.items[0].target.titleMatch, '기억 지도')
+  assert.equal(actionsBlock.items[1].type, 'ask-chat')
+  assert.equal(actionsBlock.items[1].prompt, '기억 지도에서 정리가 필요한 항목과 충돌을 먼저 요약해줘.')
+  const refEdges = plan.edges.filter(e => e.kind === 'card-ref')
+  assert.equal(refEdges.length, 1)
+  assert.equal(refEdges[0].targetCardId, 'card-ontology-bridge')
   const timeline = checked.brief.blocks.find(b => b.type === 'timeline')
   assert.ok(timeline.items.some(i => i.badge === '주기 초기화'))
   assert.ok(timeline.items.some(i => i.title.includes('비소멸 유료 크레딧 보호됨')))
@@ -801,6 +823,35 @@ test('GET /v1/resource-utilization/brief enforces loopback auth, returns valid s
   assert.equal(okRes.text.includes('synthetic-owner@example.test'), false)
   assert.equal(okRes.text.includes('claude-private@example.test'), false)
   assert.equal(okRes.text.includes('acct-secret-r4'), false)
+
+  // 5. Zero-backlog brief omits resource-actions cleanly (calm 4-card brief)
+  const calmMonitor = makeSyntheticMonitor({ cpuPct: 12, memUsedRatio: 0.35, diskFreeGb: 82 })
+  await calmMonitor.sample()
+  const calmSrv = await startLoopbackBridgeTestServer({
+    monitor: calmMonitor,
+    handlerOptions: {
+      backlogOverride: {
+        activeGoals: 0,
+        openQuestions: 0,
+        unresolvedConflicts: 0,
+        nearDuplicateTopics: 0,
+        pendingDreamTurns: 0,
+        activeProjects: 1,
+      },
+    },
+  })
+  t.after(() => calmSrv.close())
+  const calmRes = await rawLoopbackRequest({
+    port: calmSrv.port,
+    reqPath: '/v1/resource-utilization/brief',
+    headers: { host: `127.0.0.1:${calmSrv.port}`, origin: 'chrome://browser', 'sec-fetch-site': 'none' },
+  })
+  assert.equal(calmRes.status, 200)
+  const calmChecked = validateVisualBrief(calmRes.json.brief, { now: NOW_MS })
+  assert.equal(calmChecked.ok, true)
+  assert.deepEqual(calmChecked.warnings, [])
+  assert.equal(calmChecked.brief.blocks.length, 4)
+  assert.equal(calmChecked.brief.blocks.find(b => b.type === 'actions'), undefined)
 })
 
 test('codex-bridge-server.mjs wires GET /v1/resource-utilization and GET /v1/resource-utilization/brief behind loopback guard without altering /system/resources', () => {
