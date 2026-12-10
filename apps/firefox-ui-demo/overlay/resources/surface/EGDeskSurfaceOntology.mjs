@@ -1246,10 +1246,18 @@ export function createOntologyZone(deps) {
   }
   function visualGraphNodeColors(node) {
     if (node.kind === 'resource-machine') {
-      return { fill: '#0F9D7A', stroke: '#5EEAD4', halo: 'rgba(16, 185, 129, 0.28)' };
+      return {
+        fill: 'var(--egdv-onto-graph-machine-fill, var(--egd-success-ink, #2F6F45))',
+        stroke: 'var(--egdv-onto-graph-machine-stroke, var(--egdv-onto-graph-machine-ink, #2D6540))',
+        halo: 'var(--egdv-onto-graph-machine-halo, rgba(47, 111, 69, 0.24))',
+      };
     }
     if (node.kind === 'resource-quota') {
-      return { fill: '#D97706', stroke: '#FCD34D', halo: 'rgba(245, 158, 11, 0.30)' };
+      return {
+        fill: 'var(--egdv-onto-graph-quota-fill, var(--egd-warning-ink, #806735))',
+        stroke: 'var(--egdv-onto-graph-quota-stroke, var(--egdv-onto-graph-quota-ink, #6D5A31))',
+        halo: 'var(--egdv-onto-graph-quota-halo, rgba(128, 103, 53, 0.26))',
+      };
     }
     if (node.kind === 'part') {
       return node.layer === 'physical'
@@ -1424,11 +1432,17 @@ export function createOntologyZone(deps) {
       const isMachineEdge = edge.kind === 'resource-machine';
       const isQuotaEdge = edge.kind === 'resource-quota';
       const stroke = isMachineEdge
-        ? (isHl ? '#10B981' : 'rgba(16, 185, 129, 0.50)')
+        ? (isHl
+          ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'
+          : 'var(--egdv-onto-graph-machine-edge, var(--egd-success-ink, #2F6F45))')
         : isQuotaEdge
-          ? (isHl ? '#F59E0B' : 'rgba(245, 158, 11, 0.52)')
+          ? (isHl
+            ? 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))'
+            : 'var(--egdv-onto-graph-quota-edge, var(--egd-warning-ink, #806735))')
           : isDup
-            ? (isHl ? '#D97706' : 'rgba(217, 119, 6, 0.42)')
+            ? (isHl
+              ? 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))'
+              : 'var(--egdv-onto-graph-quota-edge, var(--egd-warning-ink, #806735))')
             : edge.kind === 'part'
               ? (isHl ? '#2E7D6B' : 'rgba(46, 125, 107, 0.28)')
               : edge.kind === 'fact'
@@ -1443,7 +1457,7 @@ export function createOntologyZone(deps) {
         'stroke-width': isHl ? (edge.kind === 'related' || isDup || isMachineEdge || isQuotaEdge ? '2.5' : '1.9') : (isMachineEdge || isQuotaEdge ? '1.6' : '1.2'),
         'stroke-linecap': 'round',
         ...(dashArray ? { 'stroke-dasharray': dashArray } : {}),
-        'stroke-opacity': isHl ? '0.96' : (gvm.searchActive ? '0.18' : (isMachineEdge || isQuotaEdge ? '0.68' : '0.35')),
+        'stroke-opacity': isHl ? '0.96' : (gvm.searchActive ? '0.18' : (isMachineEdge || isQuotaEdge ? '0.78' : '0.35')),
         data: {
           testid: 'ontology-graph-edge',
           edgeId: edge.id,
@@ -1628,14 +1642,16 @@ export function createOntologyZone(deps) {
       const isSearchMatch = node.isSearchMatch === true;
       const isDimmed = node.isDimmed === true;
       const isLiveRes = node.isLiveResource === true;
-      const nodeOpacity = isDimmed ? (gvm.searchActive ? '0.24' : '0.32') : '1';
+      const nodeOpacity = isDimmed
+        ? (gvm.searchActive ? '0.24' : (isLiveRes ? '0.9' : '0.72'))
+        : '1';
       const children = [svgEl('title', {}, node.label)];
 
       if (isSearchMatch || isSelected || node.isFocused || node.conflictCount > 0 || node.hasDuplicatePeer || isLiveRes) {
         const haloStroke = isSearchMatch
-          ? '#38BDF8'
+          ? 'var(--egdv-onto-graph-search-ink, var(--egd-primary-strong, #394C58))'
           : (node.hasDuplicatePeer
-            ? '#D97706'
+            ? 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))'
             : (isLiveRes || isSelected ? palette.stroke : 'none'));
         const haloDash = (node.kind === 'resource-quota' || (node.hasDuplicatePeer && !isSelected && !isSearchMatch))
           ? '3 3'
@@ -1646,8 +1662,10 @@ export function createOntologyZone(deps) {
           cy: '0',
           r: String(node.radius + (isSearchMatch || isSelected ? 7 : 5)),
           fill: isSearchMatch
-            ? 'rgba(56, 189, 248, 0.22)'
-            : (node.conflictCount > 0 ? 'rgba(217, 119, 6, 0.20)' : palette.halo),
+            ? 'var(--egdv-onto-graph-search-halo, rgba(73, 103, 128, 0.22))'
+            : (node.conflictCount > 0
+              ? 'var(--egdv-onto-graph-quota-halo, rgba(128, 103, 53, 0.22))'
+              : palette.halo),
           stroke: haloStroke,
           'stroke-width': isSearchMatch ? '2.2' : (isSelected ? '1.8' : (isLiveRes || node.hasDuplicatePeer ? '1.4' : '0')),
           ...(haloDash ? { 'stroke-dasharray': haloDash } : {}),
@@ -1660,7 +1678,9 @@ export function createOntologyZone(deps) {
         cy: '0',
         r: String(node.radius),
         fill: palette.fill,
-        stroke: isSelected || isSearchMatch ? '#FFFFFF' : palette.stroke,
+        stroke: isSelected || isSearchMatch
+          ? 'var(--egdv-onto-graph-node-inner-mark, var(--egd-surface-elevated, #FFFFFF))'
+          : palette.stroke,
         'stroke-width': isSelected || isSearchMatch ? '2.4' : '1.5',
       }));
 
@@ -1681,7 +1701,7 @@ export function createOntologyZone(deps) {
           cx: '0',
           cy: '0',
           r: '4',
-          fill: '#ECFDF5',
+          fill: 'var(--egdv-onto-graph-node-inner-mark, var(--egd-surface-elevated, #FFFEFA))',
           style: { pointerEvents: 'none' },
         }));
       } else if (node.kind === 'resource-quota') {
@@ -1691,7 +1711,7 @@ export function createOntologyZone(deps) {
           cy: '0',
           r: '4.5',
           fill: 'none',
-          stroke: '#FFFBEB',
+          stroke: 'var(--egdv-onto-graph-node-inner-mark, var(--egd-surface-elevated, #FFFEFA))',
           'stroke-width': '1.8',
           'stroke-dasharray': '18 8',
           style: { pointerEvents: 'none' },
@@ -1706,22 +1726,26 @@ export function createOntologyZone(deps) {
         x: String(labelX),
         y: String(labelY),
         'text-anchor': labelAnchor,
-        fill: 'var(--egd-on-surface, currentColor)',
+        fill: 'var(--egdv-onto-on-surface, var(--egd-on-surface, currentColor))',
         'font-size': node.kind === 'subject' ? (isSelected || isSearchMatch ? '12.5' : '11.5') : (isLiveRes ? '11' : '10'),
         'font-weight': node.kind === 'subject' || isLiveRes ? (isSelected || isSearchMatch ? '700' : '600') : '500',
         style: { pointerEvents: 'none' },
       }, node.shortLabel));
 
       if (isLiveRes && node.subLabel) {
+        const isMachine = node.kind === 'resource-machine';
         children.push(svgEl('text', {
-          class: 'egd-ontology-graph-node-sublabel',
+          class: `egd-ontology-graph-node-sublabel ${isMachine ? 'egd-ontology-graph-node-sublabel-machine' : 'egd-ontology-graph-node-sublabel-quota'}`,
           x: String(labelX),
           y: String(labelY + 12),
           'text-anchor': labelAnchor,
-          fill: node.kind === 'resource-machine' ? '#10B981' : '#F59E0B',
+          fill: isMachine
+            ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'
+            : 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))',
           'font-size': '9.5',
           'font-weight': '600',
           style: { pointerEvents: 'none' },
+          data: { resourceKind: node.kind },
         }, node.subLabel));
       }
 
@@ -1909,9 +1933,17 @@ export function createOntologyZone(deps) {
       el('strong', { style: { color: 'var(--egd-on-surface, currentColor)' } },
         [summaryBase, liveSummaryBit].filter(Boolean).join(' \u00B7 ')),
       ...(searchSummaryBit ? [el('span', {
-        class: 'egd-ontology-graph-search-badge',
-        data: { testid: 'ontology-graph-search-summary' },
-        style: { color: gvm.searchMatchCount > 0 ? '#38BDF8' : 'var(--egd-on-surface-variant, currentColor)', fontWeight: '600' },
+        class: `egd-ontology-graph-search-badge${gvm.searchMatchCount > 0 ? ' egd-ontology-graph-search-badge-match' : ''}`,
+        data: {
+          testid: 'ontology-graph-search-summary',
+          hasMatches: gvm.searchMatchCount > 0 ? 'true' : 'false',
+        },
+        style: {
+          color: gvm.searchMatchCount > 0
+            ? 'var(--egdv-onto-graph-search-ink, var(--egd-primary-strong, #394C58))'
+            : 'var(--egd-on-surface-variant, currentColor)',
+          fontWeight: '600',
+        },
       }, searchSummaryBit)] : (!hvm?.compact && A.graphHint ? [el('span', {}, A.graphHint)] : [])),
     );
 

@@ -34666,6 +34666,82 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   vertical-align: middle;
 }
 
+/* ---- 7d. Ontology Visual Graph WCAG AA Contrast & Dark Browser Viewport Bottom Seam Guard ---- */
+:root.egd-design-virtual {
+  --egdv-onto-graph-machine-ink: color-mix(in srgb, var(--egd-success-ink) 85%, var(--egd-on-surface));
+  --egdv-onto-graph-machine-fill: var(--egd-success-ink);
+  --egdv-onto-graph-machine-stroke: var(--egdv-onto-graph-machine-ink);
+  --egdv-onto-graph-machine-halo: color-mix(in srgb, var(--egd-success-ink) 24%, transparent);
+  --egdv-onto-graph-machine-edge: color-mix(in srgb, var(--egd-success-ink) 88%, var(--egd-on-surface));
+  --egdv-onto-graph-quota-ink: color-mix(in srgb, var(--egd-warning-ink) 78%, var(--egd-on-surface));
+  --egdv-onto-graph-quota-fill: var(--egd-warning-ink);
+  --egdv-onto-graph-quota-stroke: var(--egdv-onto-graph-quota-ink);
+  --egdv-onto-graph-quota-halo: color-mix(in srgb, var(--egd-warning-ink) 26%, transparent);
+  --egdv-onto-graph-quota-edge: color-mix(in srgb, var(--egd-warning-ink) 84%, var(--egd-on-surface));
+  --egdv-onto-graph-search-ink: color-mix(in srgb, var(--egd-account) 55%, var(--egd-on-surface));
+  --egdv-onto-graph-search-halo: color-mix(in srgb, var(--egd-account) 24%, transparent);
+  --egdv-onto-graph-node-inner-mark: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label {
+  fill: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine {
+  fill: var(--egdv-onto-graph-machine-ink);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-quota {
+  fill: var(--egdv-onto-graph-quota-ink);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|g.egd-ontology-graph-node-resource-machine > *|circle.egd-ontology-graph-node-dot {
+  fill: var(--egdv-onto-graph-machine-fill);
+  stroke: var(--egdv-onto-graph-machine-stroke);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|g.egd-ontology-graph-node-resource-quota > *|circle.egd-ontology-graph-node-dot {
+  fill: var(--egdv-onto-graph-quota-fill);
+  stroke: var(--egdv-onto-graph-quota-stroke);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|g.egd-ontology-graph-node:is(.egd-ontology-graph-node-selected, .egd-ontology-graph-node-search-match) > *|circle.egd-ontology-graph-node-dot {
+  stroke: var(--egdv-onto-graph-node-inner-mark);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|circle.egd-ontology-graph-live-dot {
+  fill: var(--egdv-onto-graph-node-inner-mark);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|circle.egd-ontology-graph-quota-ring {
+  stroke: var(--egdv-onto-graph-node-inner-mark);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|circle.egd-ontology-graph-node-halo-search {
+  fill: var(--egdv-onto-graph-search-halo);
+  stroke: var(--egdv-onto-graph-search-ink);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|path.egd-ontology-graph-edge-resource-machine {
+  stroke: var(--egdv-onto-graph-machine-edge);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|path.egd-ontology-graph-edge-resource-quota {
+  stroke: var(--egdv-onto-graph-quota-edge);
+}
+:root.egd-design-virtual .egd-ontology-visual-graph .egd-ontology-graph-search-badge:is([data-has-matches="true"], .egd-ontology-graph-search-badge-match) {
+  color: var(--egdv-onto-graph-search-ink);
+}
+:root.egd-design-virtual[data-egd-theme="dark"] .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: clamp(1.5px, calc(2px / var(--egd-camera-zoom, 1)), 4px);
+  background: var(--egd-surface-elevated);
+  pointer-events: none;
+  z-index: 15;
+}
+@media (prefers-color-scheme: dark) {
+  :root.egd-design-virtual:not([data-egd-theme="light"]) .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 0 0;
+    height: clamp(1.5px, calc(2px / var(--egd-camera-zoom, 1)), 4px);
+    background: var(--egd-surface-elevated);
+    pointer-events: none;
+    z-index: 15;
+  }
+}
+
 /* ---- 8. Motion and High-Contrast / Forced-Colors Parity ---- */
 @media (hover: none) {
   :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-minimized-tile .egd-minimized-tile-actions {
@@ -34772,6 +34848,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     background: var(--egdv-onto-primary);
     color: var(--egd-on-primary);
     box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label,
+  :root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine,
+  :root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-quota {
+    fill: var(--egdv-onto-on-surface);
+  }
+  :root.egd-design-virtual .egd-ontology-visual-graph .egd-ontology-graph-search-badge:is([data-has-matches="true"], .egd-ontology-graph-search-badge-match) {
+    color: var(--egdv-onto-on-surface);
   }
   :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-minimized-tile .egd-minimized-tile-actions {
     pointer-events: auto;

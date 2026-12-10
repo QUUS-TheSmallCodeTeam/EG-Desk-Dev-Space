@@ -16,8 +16,17 @@ import {
   projectResourceNodesIntoOntologyGraph,
 } from '../helper/resource-utilization.mjs';
 import * as BriefSchema from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
+import {
+  compositeOver,
+  contrastRatio,
+  parseColor,
+  readCssRules,
+  readRootProperties,
+  resolveColor,
+} from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APP_DIR = path.resolve(HERE, '..');
@@ -1824,4 +1833,297 @@ test('Sim 6 polish: auto-fit viewBox padTop clears SVG top edge and floating leg
       );
     }
   }
+});
+
+test('Audit P1 #4: Visual Graph uses theme-aware tokens (zero hardcoded #10B981/#F59E0B/#38BDF8) and passes WCAG AA >= 4.5:1 in Light & Dark', async (t) => {
+  const baseGraph = makeRichGraph();
+  const liveResourceNodes = buildOntologyResourceNodes({
+    cpuPercent: 13,
+    memoryPercent: 73,
+    quotas: [
+      { id: 'codex-daily', label: 'Codex 일간', remainingPercent: 60, resetAt: '2026-12-11T00:00:00Z' },
+      { id: 'claude-weekly', label: 'Claude 주간', remainingPercent: 42, resetAt: '2026-12-14T00:00:00Z' },
+    ],
+  }, { nowMs: Date.parse('2026-12-10T18:00:00Z') });
+  const projectedRes = projectResourceNodesIntoOntologyGraph(baseGraph, liveResourceNodes);
+
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 920, height: 620 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) {
+      return okJson({ version: 1, profileId: PROFILE, token: TOKEN });
+    }
+    if (s.includes('includeResources=1')) return okJson(projectedRes);
+    return okJson(baseGraph);
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-contrast' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  zone.spawnOntologyMapCard();
+  await settled(10);
+
+  // 1. Live physical & quota sublabels use theme-aware CSS vars and readable opacity when unselected
+  const machineSub = cardBody.querySelector('.egd-ontology-graph-node-sublabel-machine');
+  const quotaSub = cardBody.querySelector('.egd-ontology-graph-node-sublabel-quota');
+  assert.ok(machineSub, 'live machine sublabel has dedicated class');
+  assert.ok(quotaSub, 'live quota sublabel has dedicated class');
+  assert.match(machineSub.getAttribute('fill') || '', /var\(--egdv-onto-graph-machine-ink/, 'machine sublabel uses theme-aware token');
+  assert.match(quotaSub.getAttribute('fill') || '', /var\(--egdv-onto-graph-quota-ink/, 'quota sublabel uses theme-aware token');
+  assert.doesNotMatch(machineSub.getAttribute('fill') || '', /#10B981/i);
+  assert.doesNotMatch(quotaSub.getAttribute('fill') || '', /#F59E0B/i);
+
+  const domNodes = cardBody.querySelectorAll('[data-testid="ontology-graph-node"]');
+  const liveNodes = domNodes.filter((n) => n.dataset.liveResource === 'true');
+  assert.ok(liveNodes.length >= 2, 'live resource nodes rendered');
+  for (const ln of liveNodes) {
+    const op = Number(ln.getAttribute('opacity'));
+    assert.ok(op >= 0.9, `unselected live resource node keeps readable opacity >= 0.9 (got ${op})`);
+  }
+
+  // 2. Search match badge uses theme-aware CSS var (never hardcoded #38BDF8)
+  const searchInput = cardBody.querySelector('[data-testid="ontology-human-search"]');
+  searchInput.value = '오리온';
+  searchInput.dispatchEvent({ type: 'input', target: searchInput });
+  const searchBadge = cardBody.querySelector('[data-testid="ontology-graph-search-summary"]');
+  assert.ok(searchBadge, 'search match badge rendered');
+  assert.equal(searchBadge.dataset.hasMatches, 'true');
+  assert.ok(searchBadge.classList.contains('egd-ontology-graph-search-badge-match'));
+  assert.match(String(searchBadge.style.color || ''), /var\(--egdv-onto-graph-search-ink/, 'search badge uses theme-aware token');
+  assert.doesNotMatch(String(searchBadge.style.color || ''), /#38BDF8/i);
+
+  // 3. Static token resolution: WCAG AA >= 4.5:1 in BOTH Light and Dark schemes (including at 0.9 live-resource opacity)
+  const css = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
+  const rules = readCssRules(css);
+  for (const scheme of ['light', 'dark']) {
+    const props = { ...readRootProperties(css, { scheme }) };
+    for (const rule of rules) {
+      if (rule.media.length === 0 && rule.selectors.includes(':root.egd-design-virtual')) {
+        for (const [k, v] of rule.declarations) {
+          if (k.startsWith('--')) props[k] = v;
+        }
+      }
+    }
+    const surface = resolveColor('var(--egd-surface)', props);
+    const elevated = resolveColor('var(--egd-surface-elevated)', props);
+    const onSurface = resolveColor('var(--egdv-onto-on-surface)', props);
+    const machineInk = resolveColor('var(--egdv-onto-graph-machine-ink)', props);
+    const quotaInk = resolveColor('var(--egdv-onto-graph-quota-ink)', props);
+    const searchInk = resolveColor('var(--egdv-onto-graph-search-ink)', props);
+
+    for (const [bgName, bg] of [['surface', surface], ['elevated', elevated]]) {
+      assert.ok(contrastRatio(onSurface, bg) >= 4.5, `${scheme} label on ${bgName} >= 4.5`);
+      assert.ok(contrastRatio(machineInk, bg) >= 4.5, `${scheme} machine sublabel on ${bgName} >= 4.5`);
+      assert.ok(contrastRatio(quotaInk, bg) >= 4.5, `${scheme} quota sublabel on ${bgName} >= 4.5`);
+      assert.ok(contrastRatio(searchInk, bg) >= 4.5, `${scheme} search badge on ${bgName} >= 4.5`);
+      assert.ok(
+        contrastRatio(compositeOver({ ...machineInk, a: 0.9 }, bg), bg) >= 4.5,
+        `${scheme} machine sublabel @0.9 on ${bgName} >= 4.5`,
+      );
+      assert.ok(
+        contrastRatio(compositeOver({ ...quotaInk, a: 0.9 }, bg), bg) >= 4.5,
+        `${scheme} quota sublabel @0.9 on ${bgName} >= 4.5`,
+      );
+    }
+  }
+});
+
+test('Headless Gecko proof: @namespace-safe SVG rules meet WCAG AA >= 4.5:1 in Light & Dark and Dark Browser card seals bottom seam', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'onto-graph-contrast-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  const css = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8').replace(/\r\n/g, '\n');
+  const results = await gecko.eval(`(() => {
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)};
+    document.head.append(style);
+
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual');
+    root.setAttribute('data-egd-motion', 'reduce');
+
+    const NS_SVG = 'http://www.w3.org/2000/svg';
+    const card = document.createElement('div');
+    card.className = 'egd-canvas-card egd-ontology-card';
+    card.dataset.ontologyHumanMap = 'true';
+    const wrap = document.createElement('section');
+    wrap.className = 'egd-ontology-visual-graph egd-ontology-graph-canvas';
+    wrap.style.background = 'var(--egd-surface-elevated)';
+    const svg = document.createElementNS(NS_SVG, 'svg');
+    svg.setAttribute('class', 'egd-ontology-svg egd-ontology-v2-svg');
+    const gM = document.createElementNS(NS_SVG, 'g');
+    gM.setAttribute('class', 'egd-ontology-graph-node egd-ontology-graph-node-resource-machine');
+    gM.setAttribute('opacity', '0.9');
+    const dotM = document.createElementNS(NS_SVG, 'circle');
+    dotM.setAttribute('class', 'egd-ontology-graph-node-dot');
+    const lblM = document.createElementNS(NS_SVG, 'text');
+    lblM.setAttribute('class', 'egd-ontology-graph-node-label');
+    lblM.textContent = '로컬 컴퓨터';
+    const subM = document.createElementNS(NS_SVG, 'text');
+    subM.setAttribute('class', 'egd-ontology-graph-node-sublabel egd-ontology-graph-node-sublabel-machine');
+    subM.textContent = 'CPU 13% · RAM 73%';
+    gM.append(dotM, lblM, subM);
+
+    const gQ = document.createElementNS(NS_SVG, 'g');
+    gQ.setAttribute('class', 'egd-ontology-graph-node egd-ontology-graph-node-resource-quota');
+    gQ.setAttribute('opacity', '0.9');
+    const dotQ = document.createElementNS(NS_SVG, 'circle');
+    dotQ.setAttribute('class', 'egd-ontology-graph-node-dot');
+    const subQ = document.createElementNS(NS_SVG, 'text');
+    subQ.setAttribute('class', 'egd-ontology-graph-node-sublabel egd-ontology-graph-node-sublabel-quota');
+    subQ.textContent = '6일 13시간 후 초기화';
+    gQ.append(dotQ, subQ);
+
+    const haloS = document.createElementNS(NS_SVG, 'circle');
+    haloS.setAttribute('class', 'egd-ontology-graph-node-halo egd-ontology-graph-node-halo-search');
+
+    svg.append(gM, gQ, haloS);
+    const meta = document.createElement('div');
+    meta.className = 'egd-ontology-graph-meta';
+    meta.style.background = 'var(--egd-surface-elevated)';
+    const badge = document.createElement('span');
+    badge.className = 'egd-ontology-graph-search-badge egd-ontology-graph-search-badge-match';
+    badge.dataset.hasMatches = 'true';
+    badge.textContent = '검색 일치 1';
+    meta.append(badge);
+    wrap.append(svg, meta);
+    card.append(wrap);
+
+    const bCard = document.createElement('div');
+    bCard.className = 'egd-canvas-card egd-browser-card';
+    bCard.style.width = '360px';
+    bCard.style.height = '240px';
+    bCard.style.display = 'flex';
+    bCard.style.flexDirection = 'column';
+    const bBody = document.createElement('div');
+    bBody.className = 'egd-card-body egd-desk-window-body';
+    bBody.style.position = 'relative';
+    bBody.style.flex = '1';
+    bCard.append(bBody);
+
+    document.body.append(card, bCard);
+
+    const out = {};
+    for (const theme of ['light', 'dark']) {
+      root.setAttribute('data-egd-theme', theme);
+      root.style.setProperty('--egd-camera-zoom', '0.55');
+      const csWrap = getComputedStyle(wrap);
+      const csMeta = getComputedStyle(meta);
+      const csLbl = getComputedStyle(lblM);
+      const csSubM = getComputedStyle(subM);
+      const csSubQ = getComputedStyle(subQ);
+      const csDotM = getComputedStyle(dotM);
+      const csDotQ = getComputedStyle(dotQ);
+      const csHaloS = getComputedStyle(haloS);
+      const csBadge = getComputedStyle(badge);
+      const csBody = getComputedStyle(bBody);
+      const csAfter = getComputedStyle(bBody, '::after');
+      out[theme] = {
+        wrapBg: csWrap.backgroundColor,
+        metaBg: csMeta.backgroundColor,
+        labelFill: csLbl.fill,
+        machineSubFill: csSubM.fill,
+        quotaSubFill: csSubQ.fill,
+        machineDotFill: csDotM.fill,
+        quotaDotFill: csDotQ.fill,
+        searchHaloStroke: csHaloS.stroke,
+        searchBadgeColor: csBadge.color,
+        browserBodyBg: csBody.backgroundColor,
+        browserAfterContent: csAfter.content,
+        browserAfterBg: csAfter.backgroundColor,
+        browserAfterHeight: csAfter.height,
+        browserAfterBottom: csAfter.bottom,
+        browserAfterPointerEvents: csAfter.pointerEvents,
+      };
+    }
+    return out;
+  })()`);
+
+  const parseGeckoColor = (str) => {
+    const parsed = parseColor(str);
+    if (parsed) return parsed;
+    const m = /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/i.exec(String(str || '').trim());
+    if (!m) return null;
+    return {
+      r: Number(m[1]) * 255,
+      g: Number(m[2]) * 255,
+      b: Number(m[3]) * 255,
+      a: m[4] != null ? Number(m[4]) : 1,
+    };
+  };
+
+  for (const theme of ['light', 'dark']) {
+    const r = results[theme];
+    const wrapBg = parseGeckoColor(r.wrapBg);
+    const metaBg = parseGeckoColor(r.metaBg);
+    const labelFg = parseGeckoColor(r.labelFill);
+    const machineFg = parseGeckoColor(r.machineSubFill);
+    const quotaFg = parseGeckoColor(r.quotaSubFill);
+    const searchFg = parseGeckoColor(r.searchBadgeColor);
+    const machineDot = parseGeckoColor(r.machineDotFill);
+    const quotaDot = parseGeckoColor(r.quotaDotFill);
+
+    assert.ok(wrapBg && labelFg && machineFg && quotaFg && searchFg, `${theme}: Gecko computed colors parsed`);
+    assert.ok(contrastRatio(labelFg, wrapBg) >= 4.5, `${theme} Gecko label contrast=${contrastRatio(labelFg, wrapBg)}`);
+    assert.ok(contrastRatio(machineFg, wrapBg) >= 4.5, `${theme} Gecko machine sublabel contrast=${contrastRatio(machineFg, wrapBg)}`);
+    assert.ok(contrastRatio(quotaFg, wrapBg) >= 4.5, `${theme} Gecko quota sublabel contrast=${contrastRatio(quotaFg, wrapBg)}`);
+    assert.ok(contrastRatio(searchFg, metaBg) >= 4.5, `${theme} Gecko search badge contrast=${contrastRatio(searchFg, metaBg)}`);
+    assert.ok(
+      contrastRatio(compositeOver({ ...machineFg, a: 0.9 }, wrapBg), wrapBg) >= 4.5,
+      `${theme} Gecko machine sublabel @0.9 contrast=${contrastRatio(compositeOver({ ...machineFg, a: 0.9 }, wrapBg), wrapBg)}`,
+    );
+    assert.ok(
+      contrastRatio(compositeOver({ ...quotaFg, a: 0.9 }, wrapBg), wrapBg) >= 4.5,
+      `${theme} Gecko quota sublabel @0.9 contrast=${contrastRatio(compositeOver({ ...quotaFg, a: 0.9 }, wrapBg), wrapBg)}`,
+    );
+    assert.ok(contrastRatio(machineDot, wrapBg) >= 3.0, `${theme} Gecko machine dot >= 3.0 UI contrast`);
+    assert.ok(contrastRatio(quotaDot, wrapBg) >= 3.0, `${theme} Gecko quota dot >= 3.0 UI contrast`);
+  }
+
+  // Dark Browser card 1px bottom seam guard active in Dark Mode and absent in Light Mode
+  assert.equal(results.light.browserAfterContent, 'none', 'Light mode leaves browser card body unmasked');
+  assert.equal(results.dark.browserAfterContent, '""', 'Dark mode activates bottom hairline seam guard');
+  assert.equal(results.dark.browserAfterBg, results.dark.browserBodyBg, 'Dark seam guard matches --egd-surface-elevated exactly');
+  assert.equal(results.dark.browserAfterBottom, '0px');
+  assert.equal(results.dark.browserAfterPointerEvents, 'none');
+  assert.ok(parseFloat(results.dark.browserAfterHeight) >= 3.0, `Dark seam guard scales at 55% zoom (got ${results.dark.browserAfterHeight})`);
 });

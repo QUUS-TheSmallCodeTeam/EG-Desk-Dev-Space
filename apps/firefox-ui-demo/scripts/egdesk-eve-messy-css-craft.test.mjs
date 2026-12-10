@@ -384,4 +384,47 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
   );
   assert.ok(ontoGraphMain, 'compact graph-view vertical padding rule present for short 450px cards');
   assert.equal(declMap(ontoGraphMain)['padding-bottom'], '12px');
+
+  // 13. Audit P1 item 4: Ontology Visual Graph WCAG AA tokens + *| SVG selectors + Dark Browser bottom seam guard
+  const graphTokensRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual')
+    && r.declarations.some(([k]) => k === '--egdv-onto-graph-machine-ink'),
+  );
+  assert.ok(graphTokensRule, 'Ontology Visual Graph theme-aware custom properties defined in EVEMESSYCRAFT');
+  const graphTokens = declMap(graphTokensRule);
+  assert.ok(graphTokens['--egdv-onto-graph-machine-ink'], 'machine ink token present');
+  assert.ok(graphTokens['--egdv-onto-graph-quota-ink'], 'quota ink token present');
+  assert.ok(graphTokens['--egdv-onto-graph-search-ink'], 'search ink token present');
+
+  const machineSubRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine'),
+  );
+  const quotaSubRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-quota'),
+  );
+  const searchBadgeRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph .egd-ontology-graph-search-badge:is([data-has-matches="true"], .egd-ontology-graph-search-badge-match)'),
+  );
+  assert.ok(machineSubRule && declMap(machineSubRule).fill === 'var(--egdv-onto-graph-machine-ink)', 'namespace-safe *|text machine sublabel rule present');
+  assert.ok(quotaSubRule && declMap(quotaSubRule).fill === 'var(--egdv-onto-graph-quota-ink)', 'namespace-safe *|text quota sublabel rule present');
+  assert.ok(searchBadgeRule && declMap(searchBadgeRule).color === 'var(--egdv-onto-graph-search-ink)', 'search match badge rule present');
+
+  const darkBrowserSeamAttr = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual[data-egd-theme="dark"] .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after'),
+  );
+  const darkBrowserSeamMedia = rules.find((r) =>
+    r.media.some((m) => m.includes('prefers-color-scheme: dark'))
+    && r.selectors.includes(':root.egd-design-virtual:not([data-egd-theme="light"]) .egd-browser-card:not(.egd-card-fullscreen) > .egd-card-body::after'),
+  );
+  assert.ok(darkBrowserSeamAttr, 'explicit dark theme browser card bottom seam guard present');
+  assert.ok(darkBrowserSeamMedia, 'OS prefers-color-scheme dark browser card bottom seam guard present');
+  assert.equal(declMap(darkBrowserSeamAttr).background, 'var(--egd-surface-elevated)');
+  assert.equal(declMap(darkBrowserSeamAttr)['pointer-events'], 'none');
+  assert.equal(declMap(darkBrowserSeamMedia).background, 'var(--egd-surface-elevated)');
+  assert.equal(declMap(darkBrowserSeamMedia)['pointer-events'], 'none');
+
+  assert.ok(
+    contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel-machine')),
+    'high-contrast covers ontology visual graph SVG sublabels',
+  );
 });
