@@ -10,7 +10,7 @@
 export const VISUAL_BRIEF_SCHEMA_VERSION = 2;
 
 export const VISUAL_BRIEF_LAYOUTS = Object.freeze(['story', 'compare', 'flow-detail']);
-export const VISUAL_BRIEF_DISPLAY_MODES = Object.freeze(['auto', 'canvas', 'side-dock']);
+export const VISUAL_BRIEF_DISPLAY_MODES = Object.freeze(['auto', 'canvas', 'side-dock', 'focus', 'spatial-canvas']);
 export const VISUAL_BRIEF_TONES = Object.freeze(['neutral', 'primary', 'info', 'success', 'warning', 'danger']);
 export const VISUAL_BRIEF_CALLOUT_TONES = Object.freeze(['info', 'tip', 'success', 'warning', 'danger']);
 export const VISUAL_BRIEF_AGENTS = Object.freeze(['antigravity', 'claude-code', 'codex', 'egdesk', 'cli', 'external']);

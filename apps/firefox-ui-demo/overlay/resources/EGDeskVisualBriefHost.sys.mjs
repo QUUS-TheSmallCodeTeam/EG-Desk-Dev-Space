@@ -24,6 +24,8 @@ export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
 export const VISUAL_BRIEF_RING_CLASS = 'egd-vbrief-canvas-ring';
 export const VISUAL_BRIEF_CALLOUT_CLASS = 'egd-vbrief-canvas-callout';
 export const VISUAL_BRIEF_PRESENTER_EVENT = ['egdesk', 'brief', 'presenter', 'change'].join('-');
+export const VISUAL_BRIEF_SPATIAL_TOGGLE_EVENT = ['egdesk', 'brief', 'spatial', 'toggle'].join('-');
+export const VISUAL_BRIEF_STEP_CHANGE_EVENT = ['egdesk', 'brief', 'step', 'change'].join('-');
 export const VISUAL_BRIEF_DEFAULT_RING_MS = 6000;
 export const VISUAL_BRIEF_BRIDGE_ORIGIN = 'http://127.0.0.1:39218';
 
@@ -62,6 +64,7 @@ export function isSafeBriefExternalUrl(raw) {
 export function resolveBriefHostMode(brief, { preferSideDock = true } = {}) {
   const mode = brief?.displayMode;
   if (mode === 'canvas') return 'canvas';
+  if (mode === 'spatial-canvas') return preferSideDock ? 'side-dock' : 'canvas';
   if (mode === 'side-dock') return preferSideDock ? 'side-dock' : 'canvas';
   return preferSideDock ? 'side-dock' : 'canvas';
 }
@@ -288,6 +291,9 @@ export function createVisualBriefHost({
   onFocusSplit = null,
   onAction = null,
   onPreziCameraArc = null,
+  onSpatialExpand = null,
+  onSpatialCollapse = null,
+  onSpatialHighlightNode = null,
   reducedMotion = false,
   onCalloutEscapeLayerSync = null,
   notify = null,
@@ -316,6 +322,7 @@ export function createVisualBriefHost({
   let tourEndCallback = null;
   let presenterActive = false;
   let presenterReturnMode = null;
+  let spatialExpandedBriefId = null;
   let boundTourViewEl = null;
   let lastSyncedSeq = -1;
   let lastPreziArc = null;
@@ -480,10 +487,69 @@ export function createVisualBriefHost({
     }
   };
 
+  const getSpatialHostCtx = (extra = null) => ({
+    hostMode,
+    brief: activeBrief,
+    view,
+    listCanvasCards,
+    getCardGeometry,
+    getCamera,
+    setCamera,
+    getSafeViewport,
+    ...(extra && typeof extra === 'object' ? extra : {}),
+  });
+
+  function expandToSpatialCanvas(briefArg = null, extra = null) {
+    if (disposed || !enabled) return false;
+    const target = briefArg || activeBrief;
+    if (!target) return false;
+    spatialExpandedBriefId = target.id || null;
+    try { view?.setSpatialExpanded?.(true); } catch {}
+    if (typeof onSpatialExpand === 'function') {
+      try { onSpatialExpand(target, getSpatialHostCtx(extra)); } catch {}
+    }
+    return true;
+  }
+
+  function collapseFromSpatialCanvas(briefIdArg = null, extra = null) {
+    const targetId = briefIdArg || spatialExpandedBriefId || activeBrief?.id || null;
+    if (!targetId) return false;
+    const wasExpanded = Boolean(spatialExpandedBriefId && spatialExpandedBriefId === targetId);
+    if (!briefIdArg || spatialExpandedBriefId === targetId) {
+      spatialExpandedBriefId = null;
+    }
+    if (!activeBrief || activeBrief.id === targetId) {
+      try { view?.setSpatialExpanded?.(false); } catch {}
+    }
+    if ((wasExpanded || briefIdArg) && typeof onSpatialCollapse === 'function') {
+      try { onSpatialCollapse(targetId, getSpatialHostCtx(extra)); } catch {}
+    }
+    return wasExpanded;
+  }
+
+  const notifySpatialHighlight = (detail) => {
+    if (!spatialExpandedBriefId || !activeBrief || spatialExpandedBriefId !== activeBrief.id) return;
+    if (typeof onSpatialHighlightNode !== 'function') return;
+    let blockIndex = Number.isInteger(detail?.blockIndex) && detail.blockIndex >= 0 ? detail.blockIndex : -1;
+    if (blockIndex < 0 && Array.isArray(activeBrief.blocks)) {
+      const targetBlockId = detail?.blockId || (Array.isArray(detail?.blockIds) ? detail.blockIds[0] : '');
+      if (targetBlockId) {
+        blockIndex = activeBrief.blocks.findIndex(b => b?.id === targetBlockId);
+      }
+    }
+    if (blockIndex < 0 && Number.isInteger(detail?.stepIndex) && detail.stepIndex >= 0) {
+      blockIndex = detail.stepIndex;
+    }
+    if (blockIndex >= 0) {
+      try { onSpatialHighlightNode(activeBrief.id, blockIndex); } catch {}
+    }
+  };
+
   const onBriefTourStep = (ev) => {
     if (disposed || !enabled) return;
     const detail = ev?.detail;
     if (!detail || typeof detail !== 'object') return;
+    notifySpatialHighlight(detail);
     const target = detail.cardRef || detail.target || null;
     if (!target || typeof target !== 'object') return;
     tourActive = true;
@@ -500,6 +566,24 @@ export function createVisualBriefHost({
       nextStep: typeof detail.nextStep === 'function' ? detail.nextStep : null,
       prevStep: typeof detail.prevStep === 'function' ? detail.prevStep : null,
     });
+  };
+
+  const onBriefStepChange = (ev) => {
+    if (disposed || !enabled) return;
+    const detail = ev?.detail;
+    if (!detail || typeof detail !== 'object') return;
+    notifySpatialHighlight(detail);
+  };
+
+  const onBriefSpatialToggle = (ev) => {
+    if (disposed || !enabled) return;
+    const detail = ev?.detail;
+    if (!detail || typeof detail !== 'object') return;
+    if (detail.expanded === true) {
+      expandToSpatialCanvas(activeBrief);
+    } else {
+      collapseFromSpatialCanvas(detail.briefId || activeBrief?.id || null);
+    }
   };
 
   const onBriefTourEnd = () => {
@@ -532,6 +616,8 @@ export function createVisualBriefHost({
     try { boundTourViewEl.removeEventListener?.('egdesk-brief-tour-end', onBriefTourEnd); } catch {}
     try { boundTourViewEl.removeEventListener?.('egdesk-brief-select', onBriefSelectEvent); } catch {}
     try { boundTourViewEl.removeEventListener?.(VISUAL_BRIEF_PRESENTER_EVENT, onBriefPresenterChange); } catch {}
+    try { boundTourViewEl.removeEventListener?.(VISUAL_BRIEF_SPATIAL_TOGGLE_EVENT, onBriefSpatialToggle); } catch {}
+    try { boundTourViewEl.removeEventListener?.(VISUAL_BRIEF_STEP_CHANGE_EVENT, onBriefStepChange); } catch {}
     boundTourViewEl = null;
   };
 
@@ -543,10 +629,15 @@ export function createVisualBriefHost({
     node.addEventListener('egdesk-brief-tour-end', onBriefTourEnd);
     node.addEventListener('egdesk-brief-select', onBriefSelectEvent);
     node.addEventListener(VISUAL_BRIEF_PRESENTER_EVENT, onBriefPresenterChange);
+    node.addEventListener(VISUAL_BRIEF_SPATIAL_TOGGLE_EVENT, onBriefSpatialToggle);
+    node.addEventListener(VISUAL_BRIEF_STEP_CHANGE_EVENT, onBriefStepChange);
     boundTourViewEl = node;
   };
 
   const clearActivePresentation = () => {
+    if (spatialExpandedBriefId) {
+      collapseFromSpatialCanvas(spatialExpandedBriefId);
+    }
     unbindTourListeners();
     tourActive = false;
     tourEndCallback = null;
@@ -866,7 +957,17 @@ export function createVisualBriefHost({
     clearCallout();
 
     const mounted = mountInHost(desiredMode, normalized);
-    return { ok: mounted, brief: normalized, hostMode };
+    if (spatialExpandedBriefId && spatialExpandedBriefId !== normalized.id) {
+      collapseFromSpatialCanvas(spatialExpandedBriefId);
+    }
+    if (mounted && normalized.displayMode === 'spatial-canvas') {
+      expandToSpatialCanvas(normalized);
+    } else if (spatialExpandedBriefId === normalized.id) {
+      try { view?.setSpatialExpanded?.(true); } catch {}
+    } else {
+      try { view?.setSpatialExpanded?.(false); } catch {}
+    }
+    return { ok: mounted, brief: normalized, hostMode, spatialExpanded: Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id) };
   }
 
   function presentLocal(markdownOrBrief, options = {}) {
@@ -1241,6 +1342,14 @@ export function createVisualBriefHost({
           } else if (canvasCard && canvasCard.isConnected !== false) {
             try { canvasCard._deskWindowShell?.setTitle?.(res.brief.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
           }
+          if (spatialExpandedBriefId && spatialExpandedBriefId === res.brief.id) {
+            try { view?.setSpatialExpanded?.(true); } catch {}
+            if (typeof onSpatialExpand === 'function') {
+              try { onSpatialExpand(res.brief, getSpatialHostCtx({ isUpdate: true })); } catch {}
+            }
+          } else if (res.brief.displayMode === 'spatial-canvas') {
+            expandToSpatialCanvas(res.brief, { isUpdate: true });
+          }
         }
       }
       return true;
@@ -1310,11 +1419,15 @@ export function createVisualBriefHost({
 
   return {
     present,
+    presentBrief: present,
     presentLocal,
     presentStarterGuide,
     dismiss,
     pinToSideDock,
     unpinToCanvas,
+    expandToSpatialCanvas,
+    collapseFromSpatialCanvas,
+    isSpatialExpanded: () => Boolean(spatialExpandedBriefId && spatialExpandedBriefId === activeBrief?.id),
     presentInFocus,
     exitPresentFocus,
     isPresenting: () => presenterActive,
@@ -1344,6 +1457,8 @@ export function createVisualBriefHost({
       hasSpotlightRing: Boolean(ringEl),
       hasCallout: Boolean(calloutEl && calloutEl.isConnected),
       isPresenting: presenterActive,
+      spatialExpanded: Boolean(spatialExpandedBriefId && spatialExpandedBriefId === activeBrief?.id),
+      spatialExpandedBriefId,
       hasJumpBack: Boolean(jumpBackCamera),
       lastSyncedSeq,
     }),

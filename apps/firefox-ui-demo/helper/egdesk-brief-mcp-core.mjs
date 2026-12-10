@@ -74,7 +74,7 @@ export function resolveBriefBridgeOrigin({ baseUrl = null, port = null, env = pr
 export const BRIEF_MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'egdesk_present_brief',
-    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Supports 15 XSS-safe composable blocks: hero, metrics, flow (SVG diagram with swimlanes & cardRef), sequence (SVG sequence diagram), layers (stacked architecture bands), tabs (multi-view tabbed panels), actions (clickable open-file/open-url/spotlight-card/ask-chat/focus-split buttons), quadrant (2x2 SVG matrix plot with clickable cardRef points), compare, code (snippet/diff), checklist (persistent checklist/matrix), callout, spotlight, bar-chart, and timeline. Also supports Smart Markdown shorthand (incl. ```sequence / A ->> B: msg).',
+    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Pass displayMode: "spatial-canvas" to draw the explanation directly onto the EG-Desk Canvas as live connected spatial node cards inside a Group Frame with directional narrative/flow arrows and dashed live reference arrows to open Desk cards, while keeping the Side Space as an outline/checklist shell. Supports 15 XSS-safe composable blocks: hero, metrics, flow (SVG diagram with swimlanes & cardRef), sequence (SVG sequence diagram), layers (stacked architecture bands), tabs (multi-view tabbed panels), actions (clickable open-file/open-url/spotlight-card/ask-chat/focus-split buttons), quadrant (2x2 SVG matrix plot with clickable cardRef points), compare, code (snippet/diff), checklist (persistent checklist/matrix), callout, spotlight, bar-chart, and timeline. Also supports Smart Markdown shorthand (incl. ```sequence / A ->> B: msg).',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -100,7 +100,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
         displayMode: {
           type: 'string',
           enum: [...VISUAL_BRIEF_DISPLAY_MODES],
-          description: 'Where to show the brief: auto (default), side-dock (pin to side panel), or canvas.',
+          description: 'Where to show the brief: auto (default), side-dock (pin shell to Side Space), canvas (single deck card), focus (1x presenter focus), or spatial-canvas (draw directly onto the EG-Desk Canvas as live connected spatial cards + Group Frame + directional arrows while keeping the Side Space as an outline/checklist shell).',
         },
         source: {
           type: 'object',
@@ -253,7 +253,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_update_brief',
-    description: 'Progressively update an existing live EG-Desk Visual Brief in place by id (broadcasts SSE brief.updated without creating duplicate briefs). Supports updating title/subtitle/summary/layout/tags/steps, replacing blocks[], appending appendBlocks[], or passing markdown shorthand.',
+    description: 'Progressively update an existing live EG-Desk Visual Brief in place by id (broadcasts SSE brief.updated without creating duplicate briefs). Supports updating title/subtitle/summary/layout/displayMode (including displayMode: "spatial-canvas" to expand/update live spatial cards + group frame + arrows on the Canvas while preserving user-dragged card positions), tags/steps, replacing blocks[], appending appendBlocks[], or passing markdown shorthand.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -265,7 +265,11 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
         summary: { type: 'string' },
         layout: { type: 'string', enum: [...VISUAL_BRIEF_LAYOUTS] },
         accent: { type: 'string', enum: [...VISUAL_BRIEF_TONES] },
-        displayMode: { type: 'string', enum: [...VISUAL_BRIEF_DISPLAY_MODES] },
+        displayMode: {
+          type: 'string',
+          enum: [...VISUAL_BRIEF_DISPLAY_MODES],
+          description: 'Display mode: auto, side-dock, canvas, focus, or spatial-canvas (live connected spatial cards + Group Frame + arrows on Canvas with Side Space shell).',
+        },
         tags: { type: 'array', items: { type: 'string' } },
         blocks: { type: 'array', items: { type: 'object', required: ['type'] } },
         appendBlocks: { type: 'array', description: 'Append 1+ new blocks onto the existing brief.', items: { type: 'object', required: ['type'] } },

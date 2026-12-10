@@ -1,0 +1,829 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  SPATIAL_BRIEF_DEFAULTS,
+  computeSpatialEdgePath,
+  createSpatialBriefController,
+  projectBriefToSpatialPlan,
+} from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs';
+import {
+  VISUAL_BRIEF_DISPLAY_MODES as OVERLAY_DISPLAY_MODES,
+  validateVisualBrief as validateOverlayBrief,
+} from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
+import {
+  VISUAL_BRIEF_DISPLAY_MODES as HELPER_DISPLAY_MODES,
+  validateVisualBrief as validateHelperBrief,
+} from '../helper/egdesk-brief-schema.mjs';
+import {
+  BRIEF_MCP_TOOLS,
+  createBriefMcpServer,
+} from '../helper/egdesk-brief-mcp-core.mjs';
+import {
+  BRIEF_SPATIAL_TOGGLE_EVENT,
+  createVisualBriefView,
+} from '../overlay/resources/EGDeskBriefRenderer.sys.mjs';
+import {
+  VISUAL_BRIEF_SPATIAL_TOGGLE_EVENT,
+  createVisualBriefHost,
+  resolveBriefHostMode,
+} from '../overlay/resources/EGDeskVisualBriefHost.sys.mjs';
+
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Strict XSS-hardened DOM fake (forbids innerHTML / outerHTML / insertAdjacentHTML)
+ * with namespace tracking, parentNode removal, style, dataset, and event dispatch.
+ */
+function createStrictSpatialDom() {
+  class FakeNode {
+    constructor(tagName, namespaceURI = null) {
+      this.tagName = String(tagName || 'div').toLowerCase();
+      this.namespaceURI = namespaceURI;
+      this.children = [];
+      this.parentNode = null;
+      this.attrs = new Map();
+      this.dataset = {};
+      this.style = {};
+      this.listeners = new Map();
+      this.hidden = false;
+      this.disabled = false;
+      this.value = '';
+      this._textContent = '';
+      this.classList = {
+        add: cls => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          set.add(cls);
+          this.className = [...set].join(' ');
+        },
+        remove: cls => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          set.delete(cls);
+          this.className = [...set].join(' ');
+        },
+        contains: cls => this.className.split(/\s+/).includes(cls),
+      };
+    }
+
+    get innerHTML() { throw new Error('SECURITY VIOLATION: innerHTML read forbidden'); }
+    set innerHTML(_) { throw new Error('SECURITY VIOLATION: innerHTML write forbidden'); }
+    get outerHTML() { throw new Error('SECURITY VIOLATION: outerHTML read forbidden'); }
+    set outerHTML(_) { throw new Error('SECURITY VIOLATION: outerHTML write forbidden'); }
+    insertAdjacentHTML() { throw new Error('SECURITY VIOLATION: insertAdjacentHTML forbidden'); }
+
+    get isConnected() {
+      let curr = this;
+      while (curr.parentNode) curr = curr.parentNode;
+      return curr._isRoot === true;
+    }
+
+    get className() { return this.attrs.get('class') || ''; }
+    set className(v) { this.attrs.set('class', String(v)); }
+
+    get textContent() {
+      if (this.children.length === 0) return this._textContent;
+      return this._textContent + this.children.map(c => c.textContent).join('');
+    }
+    set textContent(v) {
+      this._textContent = String(v);
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+    }
+
+    setAttribute(k, v) { this.attrs.set(String(k), String(v)); }
+    getAttribute(k) { return this.attrs.has(String(k)) ? this.attrs.get(String(k)) : null; }
+
+    appendChild(child) {
+      if (child.parentNode && child.parentNode !== this) {
+        child.parentNode.removeChild(child);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      this._textContent = '';
+      for (const n of nodes) this.appendChild(n);
+    }
+
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+
+    contains(target) {
+      if (target === this) return true;
+      for (const child of this.children) {
+        if (child.contains(target)) return true;
+      }
+      return false;
+    }
+
+    dispatch(type, event = {}) {
+      const ev = { target: this, preventDefault() {}, stopPropagation() {}, ...event, type };
+      for (const fn of [...(this.listeners.get(type) || [])]) fn(ev);
+      if (ev.bubbles && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
+        this.parentNode.dispatchEvent(ev);
+      }
+      return ev;
+    }
+
+    dispatchEvent(event) {
+      if (!event?.type) return false;
+      for (const fn of [...(this.listeners.get(event.type) || [])]) fn(event);
+      if (event.bubbles && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
+        this.parentNode.dispatchEvent(event);
+      }
+      return true;
+    }
+
+    matchesSelector(sel) {
+      if (sel.startsWith('.')) {
+        return this.className.split(/\s+/).includes(sel.slice(1));
+      }
+      const attrMatch = /^\[([a-zA-Z0-9_-]+)="([^"]+)"\]$/.exec(sel);
+      if (attrMatch) {
+        const [, attrName, expected] = attrMatch;
+        if (this.attrs.get(attrName) === expected) return true;
+        if (attrName.startsWith('data-')) {
+          const camel = attrName.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          return this.dataset[camel] === expected;
+        }
+        return false;
+      }
+      return this.tagName === sel.toLowerCase();
+    }
+
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = node => {
+        for (const child of node.children) {
+          if (child.matchesSelector(sel)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+  }
+
+  const docListeners = new Map();
+  const rootStage = new FakeNode('div', HTML_NS);
+  rootStage._isRoot = true;
+  const worldLayer = new FakeNode('div', HTML_NS);
+  const edgeLayer = new FakeNode('div', HTML_NS);
+  rootStage.appendChild(edgeLayer);
+  rootStage.appendChild(worldLayer);
+
+  const doc = {
+    body: rootStage,
+    createElement: tag => new FakeNode(tag, null),
+    createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type, event = {}) {
+      const ev = { preventDefault() {}, stopPropagation() {}, ...event, type };
+      for (const fn of [...(docListeners.get(type) || [])]) fn(ev);
+      return ev;
+    },
+  };
+
+  return { doc, rootStage, worldLayer, edgeLayer, FakeNode };
+}
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+}
+
+function parseCubicBezierD(d) {
+  const m = /^M\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+C\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)$/.exec(String(d || '').trim());
+  assert.ok(m, `Expected valid cubic Bezier path d, got: ${d}`);
+  return {
+    x1: Number(m[1]), y1: Number(m[2]),
+    c1x: Number(m[3]), c1y: Number(m[4]),
+    c2x: Number(m[5]), c2y: Number(m[6]),
+    x2: Number(m[7]), y2: Number(m[8]),
+  };
+}
+
+function evalCubicBezier(bez, t) {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * mt * bez.x1 + 3 * mt * mt * t * bez.c1x + 3 * mt * t * t * bez.c2x + t * t * t * bez.x2,
+    y: mt * mt * mt * bez.y1 + 3 * mt * mt * t * bez.c1y + 3 * mt * t * t * bez.c2y + t * t * t * bez.y2,
+  };
+}
+
+function pointStrictlyInsideRect(pt, rect, margin = 1) {
+  return pt.x > rect.x + margin
+    && pt.x < rect.x + rect.width - margin
+    && pt.y > rect.y + margin
+    && pt.y < rect.y + rect.height - margin;
+}
+
+function sampleSpatialBrief(overrides = {}) {
+  return {
+    id: 'brief-spatial-arch',
+    title: 'Spatial Architecture Overview',
+    subtitle: 'Unified Mode B Canvas body and Mode A Side-Dock shell',
+    displayMode: 'spatial-canvas',
+    accent: 'primary',
+    source: { agent: 'antigravity', label: 'Antigravity' },
+    blocks: [
+      {
+        id: 'b-hero',
+        type: 'hero',
+        eyebrow: 'ARCHITECTURE',
+        headline: 'Single Source of Truth Spatial Brief',
+        lead: 'Explain architectures with real connected spatial cards on the infinite Canvas.',
+        badges: ['Zero innerHTML', 'Live SVG Arrows'],
+      },
+      {
+        id: 'b-metrics',
+        type: 'metrics',
+        title: 'Key Metrics',
+        items: [
+          { label: 'Overlap', value: '0', unit: 'px', tone: 'success' },
+          { label: 'Max Cards', value: '12', unit: 'nodes', tone: 'primary' },
+        ],
+      },
+      {
+        id: 'b-flow',
+        type: 'flow',
+        title: 'Pipeline Flow',
+        nodes: [
+          {
+            id: 'fn-mcp',
+            label: 'MCP Tool',
+            sublabel: 'Schema validation',
+            kind: 'agent',
+            tone: 'primary',
+            cardRef: { label: 'Bridge Server', cardId: 'card-file-bridge' },
+          },
+          {
+            id: 'fn-canvas',
+            label: 'Spatial Canvas',
+            sublabel: 'Group frame + cards',
+            kind: 'process',
+            tone: 'info',
+            cardRef: { label: 'Ontology Map', cardType: 'ontology', titleMatch: '기억 지도' },
+          },
+          {
+            id: 'fn-shell',
+            label: 'Side Shell',
+            sublabel: 'TOC + Steps',
+            kind: 'end',
+            tone: 'success',
+          },
+        ],
+        edges: [
+          { from: 'fn-mcp', to: 'fn-canvas', label: 'SSE push' },
+          { from: 'fn-canvas', to: 'fn-shell', label: 'sync state', style: 'dashed' },
+        ],
+      },
+      {
+        id: 'b-check',
+        type: 'checklist',
+        title: 'Verification Checklist',
+        items: [
+          { id: 'c1', label: 'Verify zero box overlap', status: 'done' },
+          { id: 'c2', label: 'Verify live drag edge updates', status: 'todo' },
+        ],
+      },
+      {
+        id: 'b-spot',
+        type: 'spotlight',
+        title: 'Linked Desk Cards',
+        targets: [
+          { label: 'Live Browser', cardType: 'browser', titleMatch: 'Dashboard' },
+        ],
+      },
+    ],
+    steps: [
+      { id: 's1', title: 'Overview', caption: 'Frame overview', blockIds: ['b-hero'] },
+      { id: 's2', title: 'Metrics', caption: 'Inspect metrics', blockIds: ['b-metrics'] },
+      { id: 's3', title: 'Pipeline', caption: 'Inspect flow nodes', blockIds: ['b-flow'] },
+      { id: 's4', title: 'Checklist', caption: 'Confirm checklist', blockIds: ['b-check'] },
+    ],
+    ...overrides,
+  };
+}
+
+test('projectBriefToSpatialPlan computes collision-free 2D layout, enclosing frame, narrative/flow edges, live cardRef edges, and Prezi cameraPlan', () => {
+  const openCanvasCards = [
+    { id: 'card-file-bridge', type: 'file', title: 'egdesk-brief-http.mjs', geometry: { x: 1480, y: 180, width: 420, height: 300 } },
+    { id: 'card-onto-1', type: 'ontology', title: '기억 지도 V2', geometry: { x: 1480, y: 560, width: 460, height: 340 } },
+    { id: 'card-browser-1', type: 'browser', title: 'Live Dashboard', geometry: { x: 1480, y: 980, width: 520, height: 360 } },
+  ];
+
+  const plan = projectBriefToSpatialPlan(sampleSpatialBrief(), {
+    originX: 100,
+    originY: 80,
+    openCanvasCards,
+  });
+
+  // 5 blocks where the 3-node flow block expands cleanly: 4 + 3 = 7 spatial cards (<= 12)
+  assert.equal(plan.nodes.length, 7);
+  assert.ok(plan.nodes.length <= SPATIAL_BRIEF_DEFAULTS.maxNodes);
+
+  // Every node has required metadata
+  for (const n of plan.nodes) {
+    assert.ok(n.nodeId);
+    assert.equal(n.briefId, 'brief-spatial-arch');
+    assert.ok(Number.isInteger(n.blockIndex));
+    assert.ok(n.blockType);
+    assert.ok(n.title);
+    assert.ok(Number.isFinite(n.x) && Number.isFinite(n.y));
+    assert.ok(n.width > 0 && n.height > 0);
+    assert.ok(n.level);
+    assert.ok(n.parentRef);
+    assert.ok(Number.isFinite(n.zoomHint));
+  }
+
+  // Zero overlapping bounding boxes across all pairs of spatial nodes
+  for (let i = 0; i < plan.nodes.length; i++) {
+    for (let j = i + 1; j < plan.nodes.length; j++) {
+      assert.equal(
+        rectsOverlap(plan.nodes[i], plan.nodes[j]),
+        false,
+        `Nodes ${plan.nodes[i].nodeId} and ${plan.nodes[j].nodeId} must not overlap`
+      );
+    }
+  }
+
+  // Hero + Metrics sit cleanly on top companion row with exact gapX = 40
+  const heroNode = plan.nodes.find(n => n.blockId === 'b-hero');
+  const metricsNode = plan.nodes.find(n => n.blockId === 'b-metrics');
+  assert.equal(heroNode.y, metricsNode.y);
+  assert.equal(metricsNode.x - (heroNode.x + heroNode.width), SPATIAL_BRIEF_DEFAULTS.gapX);
+
+  // Frame strictly encloses every node with padTop=68, padX=36, padBottom=36
+  const minX = Math.min(...plan.nodes.map(n => n.x));
+  const minY = Math.min(...plan.nodes.map(n => n.y));
+  const maxX = Math.max(...plan.nodes.map(n => n.x + n.width));
+  const maxY = Math.max(...plan.nodes.map(n => n.y + n.height));
+  assert.equal(plan.frame.x, minX - 36);
+  assert.equal(plan.frame.y, minY - 68);
+  assert.equal(plan.frame.x + plan.frame.width, maxX + 36);
+  assert.equal(plan.frame.y + plan.frame.height, maxY + 36);
+
+  // Edges include flow edges, narrative edges, and dashed live Canvas card-ref edges
+  const flowEdges = plan.edges.filter(e => e.kind === 'flow');
+  const narrativeEdges = plan.edges.filter(e => e.kind === 'narrative');
+  const cardRefEdges = plan.edges.filter(e => e.kind === 'card-ref');
+
+  assert.equal(flowEdges.length, 2);
+  assert.equal(flowEdges[0].label, 'SSE push');
+  assert.ok(narrativeEdges.length >= 3);
+  assert.equal(cardRefEdges.length, 3);
+  assert.deepEqual(
+    cardRefEdges.map(e => e.targetCardId).sort(),
+    ['card-browser-1', 'card-file-bridge', 'card-onto-1']
+  );
+  for (const e of plan.edges) {
+    parseCubicBezierD(e.d);
+    assert.ok(Number.isFinite(e.midpoint.x) && Number.isFinite(e.midpoint.y));
+  }
+
+  // Camera plan frames entire group frame at board/entity level + per-node card stops
+  assert.ok(['entity', 'board'].includes(plan.cameraPlan.overview.level));
+  assert.deepEqual(plan.cameraPlan.overview.rect, {
+    x: plan.frame.x,
+    y: plan.frame.y,
+    width: plan.frame.width,
+    height: plan.frame.height,
+  });
+  assert.equal(plan.cameraPlan.nodes.length, plan.nodes.length);
+  assert.equal(plan.cameraPlan.nodes[0].level, 'card');
+  assert.equal(plan.cameraPlan.stops.length, plan.nodes.length + 1);
+
+  // Dense brief (> 12 blocks) is cleanly capped at <= 12 spatial cards with zero overlaps
+  const manyBlocks = Array.from({ length: 16 }, (_, idx) => ({
+    id: `blk-${idx + 1}`,
+    type: 'callout',
+    title: `Note ${idx + 1}`,
+    body: `Body for block ${idx + 1}`,
+  }));
+  const densePlan = projectBriefToSpatialPlan({ id: 'brief-dense', title: 'Dense Brief', blocks: manyBlocks });
+  assert.equal(densePlan.nodes.length, 12);
+  for (let i = 0; i < densePlan.nodes.length; i++) {
+    for (let j = i + 1; j < densePlan.nodes.length; j++) {
+      assert.equal(rectsOverlap(densePlan.nodes[i], densePlan.nodes[j]), false);
+    }
+  }
+});
+
+test('computeSpatialEdgePath generates clean Bezier paths for horizontal, vertical, and diagonal pairs without crossing box interiors', () => {
+  // Horizontal left-to-right
+  const hLeft = { x: 100, y: 100, width: 300, height: 140 };
+  const hRight = { x: 480, y: 100, width: 300, height: 140 };
+  const hPath = computeSpatialEdgePath(hLeft, hRight, 'narrative');
+  assert.equal(hPath.from.side, 'right');
+  assert.equal(hPath.to.side, 'left');
+  assert.equal(hPath.angleDeg, 0);
+  assert.equal(hPath.orientation, 'horizontal');
+  assert.equal(hPath.midpoint.x, 440);
+  assert.equal(hPath.midpoint.y, 170);
+  parseCubicBezierD(hPath.d);
+
+  // Horizontal right-to-left
+  const hRev = computeSpatialEdgePath(hRight, hLeft, 'flow');
+  assert.equal(hRev.from.side, 'left');
+  assert.equal(hRev.to.side, 'right');
+  assert.equal(Math.abs(hRev.angleDeg), 180);
+
+  // Vertical top-to-bottom
+  const vTop = { x: 100, y: 100, width: 300, height: 140 };
+  const vBot = { x: 100, y: 300, width: 300, height: 140 };
+  const vPath = computeSpatialEdgePath(vTop, vBot, 'narrative');
+  assert.equal(vPath.from.side, 'bottom');
+  assert.equal(vPath.to.side, 'top');
+  assert.equal(vPath.angleDeg, 90);
+  assert.equal(vPath.orientation, 'vertical');
+  assert.equal(vPath.midpoint.x, 250);
+  assert.equal(vPath.midpoint.y, 270);
+
+  // Vertical bottom-to-top
+  const vRev = computeSpatialEdgePath(vBot, vTop, 'narrative');
+  assert.equal(vRev.from.side, 'top');
+  assert.equal(vRev.to.side, 'bottom');
+  assert.equal(vRev.angleDeg, -90);
+
+  // Diagonal pair (southeast & southwest wrap-around) must never cross through either box interior
+  const diagCases = [
+    [
+      { x: 100, y: 100, width: 300, height: 140 },
+      { x: 520, y: 380, width: 300, height: 140 },
+    ],
+    [
+      { x: 600, y: 100, width: 320, height: 188 },
+      { x: 156, y: 324, width: 420, height: 248 },
+    ],
+  ];
+  for (const [src, dst] of diagCases) {
+    const diag = computeSpatialEdgePath(src, dst, 'card-ref');
+    assert.equal(diag.orientation, 'diagonal');
+    const bez = parseCubicBezierD(diag.d);
+    for (let step = 1; step <= 19; step++) {
+      const pt = evalCubicBezier(bez, step / 20);
+      assert.equal(pointStrictlyInsideRect(pt, src), false, 'Diagonal Bezier must not enter source box');
+      assert.equal(pointStrictlyInsideRect(pt, dst), false, 'Diagonal Bezier must not enter target box');
+    }
+  }
+});
+
+test('createSpatialBriefController: expand -> SVG arrows -> live pointer drag -> update preserves dragged coords -> highlightNode -> collapse leaves 0 orphans', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const clickedNodes = [];
+  const collapsedBriefs = [];
+  const spotlightCalls = [];
+  const checkToggles = [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onNodeClick: node => clickedNodes.push(node.nodeId),
+    onCollapseToShell: id => collapsedBriefs.push(id),
+    onSpotlightLiveCard: (ref, node) => spotlightCalls.push({ ref, nodeId: node.nodeId }),
+    onChecklistToggle: payload => checkToggles.push(payload),
+  });
+
+  const openCanvasCards = [
+    { id: 'card-file-bridge', type: 'file', title: 'egdesk-brief-http.mjs', geometry: { x: 1480, y: 180, width: 420, height: 300 } },
+    { id: 'card-onto-1', type: 'ontology', title: '기억 지도 V2', geometry: { x: 1480, y: 560, width: 460, height: 340 } },
+    { id: 'card-browser-1', type: 'browser', title: 'Live Dashboard', geometry: { x: 1480, y: 980, width: 520, height: 360 } },
+  ];
+
+  // Expand brief containing XSS payload in title to verify strict textContent / zero-innerHTML safety
+  const xssBrief = sampleSpatialBrief({
+    title: 'Spatial Brief <img src=x onerror=alert(1)>',
+  });
+  const expanded = ctrl.expand(xssBrief, { originX: 100, originY: 100, openCanvasCards });
+  assert.equal(expanded.ok, true);
+  assert.equal(expanded.briefId, 'brief-spatial-arch');
+
+  // Verify XUL/HTML & SVG namespaces
+  const frameEl = worldLayer.querySelector('.egd-brief-spatial-frame');
+  assert.ok(frameEl);
+  assert.equal(frameEl.namespaceURI, HTML_NS);
+  assert.equal(frameEl.querySelector('[data-testid="spatial-brief-frame-title"]').textContent, xssBrief.title);
+  assert.ok(frameEl.querySelector('[data-testid="spatial-brief-step-pill"]').textContent.includes('4단계'));
+
+  const nodeEls = worldLayer.querySelectorAll('.egd-brief-spatial-node');
+  assert.equal(nodeEls.length, 7);
+  for (const el of nodeEls) {
+    assert.equal(el.namespaceURI, HTML_NS);
+  }
+
+  const svgEl = edgeLayer.querySelector('.egd-brief-spatial-edges');
+  assert.ok(svgEl);
+  assert.equal(svgEl.namespaceURI, SVG_NS);
+  const markers = svgEl.querySelectorAll('marker');
+  assert.equal(markers.length, 2);
+  const edgePaths = svgEl.querySelectorAll('.egd-brief-spatial-edge-path');
+  assert.equal(edgePaths.length, expanded.plan.edges.length);
+
+  // Verify [카드로 접기] button invokes onCollapseToShell(brief.id)
+  const collapseBtn = frameEl.querySelector('[data-testid="spatial-brief-collapse"]');
+  assert.equal(collapseBtn.textContent, '카드로 접기');
+  collapseBtn.dispatch('click');
+  assert.deepEqual(collapsedBriefs, ['brief-spatial-arch']);
+
+  // Verify interactive cardRef button & checklist button & node click
+  const refBtn = worldLayer.querySelector('[data-testid="spatial-node-card-ref"]');
+  assert.ok(refBtn);
+  refBtn.dispatch('click');
+  assert.equal(spotlightCalls.length, 1);
+
+  const checkBtn = worldLayer.querySelector('.egd-brief-spatial-check-btn');
+  assert.ok(checkBtn);
+  checkBtn.dispatch('click');
+  assert.equal(checkToggles.length, 1);
+  assert.equal(checkToggles[0].briefId, 'brief-spatial-arch');
+
+  const firstNodeEl = nodeEls[0];
+  const firstNodeId = firstNodeEl.dataset.nodeId;
+  firstNodeEl.dispatch('click');
+  assert.deepEqual(clickedNodes, [firstNodeId]);
+  assert.equal(firstNodeEl.dataset.spatialActive, 'true');
+
+  // Verify pointer drag moves node AND live-recomputes connected SVG edge path d in real time
+  const flowNodeEl = nodeEls.find(el => el.dataset.blockId === 'b-flow');
+  assert.ok(flowNodeEl);
+  const flowNodeId = flowNodeEl.dataset.nodeId;
+  const connectedEdgeG = svgEl.querySelectorAll('.egd-brief-spatial-edge').find(
+    g => g.getAttribute('data-from-node-id') === flowNodeId || g.getAttribute('data-to-node-id') === flowNodeId
+  );
+  assert.ok(connectedEdgeG);
+  const connectedPathEl = connectedEdgeG.querySelector('.egd-brief-spatial-edge-path');
+  const beforeDragD = connectedPathEl.getAttribute('d');
+  const origX = Number(flowNodeEl.dataset.x);
+  const origY = Number(flowNodeEl.dataset.y);
+
+  flowNodeEl.dispatch('pointerdown', { button: 0, clientX: 200, clientY: 200 });
+  doc.dispatch('pointermove', { clientX: 360, clientY: 290 });
+  doc.dispatch('pointerup', { clientX: 360, clientY: 290 });
+
+  assert.equal(Number(flowNodeEl.dataset.x), origX + 160);
+  assert.equal(Number(flowNodeEl.dataset.y), origY + 90);
+  assert.equal(flowNodeEl.style.left, `${origX + 160}px`);
+  assert.equal(flowNodeEl.style.top, `${origY + 90}px`);
+
+  const afterDragD = connectedPathEl.getAttribute('d');
+  assert.notEqual(afterDragD, beforeDragD, 'Connected SVG edge path must recompute live during pointer drag');
+  parseCubicBezierD(afterDragD);
+
+  // Verify progressive update() preserves user-dragged node coordinates where nodeId matches
+  const updatedBrief = sampleSpatialBrief({
+    title: 'Spatial Architecture Updated',
+    blocks: [
+      ...xssBrief.blocks,
+      { id: 'b-note', type: 'callout', title: 'Added Live', body: 'Progressive update block' },
+    ],
+  });
+  const updated = ctrl.update(updatedBrief, { originX: 100, originY: 100, openCanvasCards });
+  assert.equal(updated.ok, true);
+  assert.equal(updated.updated, true);
+
+  const afterUpdateNodes = worldLayer.querySelectorAll('.egd-brief-spatial-node');
+  assert.equal(afterUpdateNodes.length, 8);
+  const draggedAfterUpdate = afterUpdateNodes.find(el => el.dataset.nodeId === flowNodeId);
+  assert.ok(draggedAfterUpdate);
+  assert.equal(Number(draggedAfterUpdate.dataset.x), origX + 160, 'update() must preserve dragged x');
+  assert.equal(Number(draggedAfterUpdate.dataset.y), origY + 90, 'update() must preserve dragged y');
+
+  // Verify highlightNode() works by blockIndex and by nodeId
+  const hlByIndex = ctrl.highlightNode(1);
+  assert.equal(hlByIndex.ok, true);
+  const metricsEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockIndex === '1');
+  assert.equal(metricsEl.dataset.spatialActive, 'true');
+  assert.equal(worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockIndex === '0').dataset.spatialActive, 'false');
+
+  // Verify getState() exposes inspection snapshot
+  const state = ctrl.getState();
+  assert.deepEqual(state.expandedBriefIds, ['brief-spatial-arch']);
+  assert.equal(state.activeBriefId, 'brief-spatial-arch');
+  assert.equal(state.nodesByBrief['brief-spatial-arch'].length, 8);
+  assert.ok(state.frameBounds['brief-spatial-arch'].width > 0);
+
+  // Verify collapse() leaves 0 orphaned DOM nodes in worldLayer and edgeLayer
+  const collapsedRes = ctrl.collapse('brief-spatial-arch');
+  assert.deepEqual(collapsedRes, { collapsed: true, briefId: 'brief-spatial-arch' });
+  assert.equal(worldLayer.children.length, 0, 'worldLayer must have 0 orphaned nodes after collapse');
+  assert.equal(edgeLayer.children.length, 0, 'edgeLayer must have 0 orphaned SVG nodes after collapse');
+  assert.deepEqual(ctrl.getState().expandedBriefIds, []);
+  assert.equal(ctrl.getState().activeBriefId, null);
+});
+
+test('end-to-end displayMode "spatial-canvas": Schema -> MCP -> Renderer Shell Toggle <-> VisualBriefHost + SpatialCanvas', async () => {
+  // 1. Both overlay and helper schemas accept spatial-canvas & focus while keeping default unchanged
+  assert.ok(OVERLAY_DISPLAY_MODES.includes('spatial-canvas'));
+  assert.ok(OVERLAY_DISPLAY_MODES.includes('focus'));
+  assert.deepEqual(HELPER_DISPLAY_MODES, OVERLAY_DISPLAY_MODES);
+
+  const spatialChecked = validateOverlayBrief(sampleSpatialBrief());
+  assert.equal(spatialChecked.ok, true);
+  assert.equal(spatialChecked.brief.displayMode, 'spatial-canvas');
+
+  const defaultChecked = validateHelperBrief({
+    title: 'Default Mode Check',
+    blocks: [{ type: 'callout', body: 'Hello' }],
+  });
+  assert.equal(defaultChecked.ok, true);
+  assert.equal(defaultChecked.brief.displayMode, 'auto');
+
+  // 2. MCP tools advertise spatial-canvas in schema enum & description, and dryRun validates cleanly
+  const presentTool = BRIEF_MCP_TOOLS.find(t => t.name === 'egdesk_present_brief');
+  const updateTool = BRIEF_MCP_TOOLS.find(t => t.name === 'egdesk_update_brief');
+  assert.ok(presentTool.inputSchema.properties.displayMode.enum.includes('spatial-canvas'));
+  assert.ok(updateTool.inputSchema.properties.displayMode.enum.includes('spatial-canvas'));
+  assert.ok(presentTool.description.includes('spatial-canvas'));
+  assert.ok(updateTool.description.includes('spatial-canvas'));
+
+  const mcp = createBriefMcpServer({ port: 39218 });
+  const dryRes = await mcp.callTool('egdesk_present_brief', {
+    ...sampleSpatialBrief(),
+    dryRun: true,
+  });
+  assert.equal(dryRes.isError, undefined);
+  const dryPayload = JSON.parse(dryRes.content[0].text);
+  assert.equal(dryPayload.ok, true);
+  assert.equal(dryPayload.brief.displayMode, 'spatial-canvas');
+
+  // 3. Renderer standalone Shell <-> Spatial toggle button dispatches bubbling custom event
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const toggleEvents = [];
+  const standaloneView = createVisualBriefView({
+    document: doc,
+    brief: sampleSpatialBrief({ displayMode: 'side-dock' }),
+    hostMode: 'side-dock',
+  });
+  standaloneView.element.addEventListener(BRIEF_SPATIAL_TOGGLE_EVENT, ev => toggleEvents.push(ev.detail));
+
+  const toggleBtn = standaloneView.element.querySelector('.egd-vbrief-spatial-toggle-btn');
+  assert.ok(toggleBtn);
+  assert.equal(toggleBtn.getAttribute('data-brief-action'), 'toggle-spatial');
+  assert.equal(toggleBtn.textContent, '캔버스에 펼치기');
+  assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+
+  toggleBtn.dispatch('click');
+  assert.equal(toggleBtn.textContent, '카드로 접기');
+  assert.equal(toggleBtn.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(toggleEvents[0], { briefId: 'brief-spatial-arch', expanded: true });
+
+  toggleBtn.dispatch('click');
+  assert.equal(toggleBtn.textContent, '캔버스에 펼치기');
+  assert.equal(toggleBtn.getAttribute('aria-pressed'), 'false');
+  assert.deepEqual(toggleEvents[1], { briefId: 'brief-spatial-arch', expanded: false });
+  standaloneView.destroy();
+
+  // 4. Unified VisualBriefHost + SpatialBriefController full lifecycle
+  assert.equal(resolveBriefHostMode({ displayMode: 'spatial-canvas' }, { preferSideDock: true }), 'side-dock');
+  assert.equal(resolveBriefHostMode({ displayMode: 'spatial-canvas' }, { preferSideDock: false }), 'canvas');
+
+  const dockTabs = new Map();
+  let dockCollapsed = true;
+  const fakeDock = {
+    mountCustomTab({ id, node, label, onRemove }) {
+      dockTabs.set(id, { id, node, label, onRemove });
+      return true;
+    },
+    isPinned: id => dockTabs.has(id),
+    selectTab: () => {},
+    refreshTabLabel: (id, label) => {
+      if (dockTabs.has(id)) dockTabs.get(id).label = label;
+    },
+    removeTab: id => {
+      const entry = dockTabs.get(id);
+      dockTabs.delete(id);
+      entry?.onRemove?.();
+    },
+    setCollapsed: v => { dockCollapsed = v; },
+  };
+
+  const spatialCtrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onCollapseToShell: id => host.collapseFromSpatialCanvas(id),
+  });
+
+  const expandLog = [];
+  const collapseLog = [];
+  const highlightLog = [];
+
+  const host = createVisualBriefHost({
+    document: doc,
+    getSideDock: () => fakeDock,
+    onSpatialExpand: (brief, ctx) => {
+      expandLog.push({ id: brief.id, isUpdate: Boolean(ctx?.isUpdate), hostMode: ctx?.hostMode });
+      if (ctx?.isUpdate) spatialCtrl.update(brief, { originX: 80, originY: 80 });
+      else spatialCtrl.expand(brief, { originX: 80, originY: 80 });
+    },
+    onSpatialCollapse: briefId => {
+      collapseLog.push(briefId);
+      spatialCtrl.collapse(briefId);
+    },
+    onSpatialHighlightNode: (briefId, blockIndex) => {
+      highlightLog.push({ briefId, blockIndex });
+      spatialCtrl.highlightNode(blockIndex, briefId);
+    },
+  });
+
+  // Presenting displayMode: 'spatial-canvas' mounts Side-Dock shell AND auto-expands Spatial Canvas!
+  const res = host.presentBrief(sampleSpatialBrief());
+  assert.equal(res.ok, true);
+  assert.equal(res.hostMode, 'side-dock');
+  assert.equal(res.spatialExpanded, true);
+  assert.equal(dockCollapsed, false);
+  assert.equal(expandLog.length, 1);
+  assert.equal(expandLog[0].id, 'brief-spatial-arch');
+  assert.equal(spatialCtrl.getState().expandedBriefIds.length, 1);
+  assert.equal(worldLayer.querySelectorAll('.egd-brief-spatial-node').length, 7);
+
+  const shellEl = dockTabs.get('visual-brief').node;
+  const hostToggleBtn = shellEl.querySelector('.egd-vbrief-spatial-toggle-btn');
+  assert.equal(hostToggleBtn.textContent, '카드로 접기');
+  assert.equal(hostToggleBtn.getAttribute('aria-pressed'), 'true');
+
+  // Advancing step while spatially expanded lights up the matching spatial Canvas node in sync!
+  const nextStepBtn = shellEl.querySelector('[data-testid="vbrief-step-next"]');
+  assert.ok(nextStepBtn);
+  nextStepBtn.dispatch('click');
+  assert.equal(highlightLog.length, 1);
+  assert.deepEqual(highlightLog[0], { briefId: 'brief-spatial-arch', blockIndex: 1 });
+  const litNode = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockIndex === '1');
+  assert.equal(litNode.dataset.spatialActive, 'true');
+
+  // Clicking Shell toggle collapses Spatial Canvas cleanly and updates button to [캔버스에 펼치기]
+  hostToggleBtn.dispatch('click');
+  assert.equal(collapseLog.length, 1);
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
+  assert.equal(host.isSpatialExpanded(), false);
+  assert.equal(hostToggleBtn.textContent, '캔버스에 펼치기');
+  assert.equal(hostToggleBtn.getAttribute('aria-pressed'), 'false');
+
+  // Clicking Shell toggle again re-expands Spatial Canvas cleanly
+  hostToggleBtn.dispatch('click');
+  assert.equal(expandLog.length, 2);
+  assert.equal(host.isSpatialExpanded(), true);
+  assert.equal(worldLayer.querySelectorAll('.egd-brief-spatial-node').length, 7);
+  assert.equal(hostToggleBtn.textContent, '카드로 접기');
+  assert.equal(hostToggleBtn.getAttribute('aria-pressed'), 'true');
+
+  // Clicking [카드로 접기] inside the Canvas Group Frame also collapses and syncs Side-Dock button!
+  const frameCollapseBtn = worldLayer.querySelector('[data-testid="spatial-brief-collapse"]');
+  frameCollapseBtn.dispatch('click');
+  assert.equal(host.isSpatialExpanded(), false);
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(hostToggleBtn.textContent, '캔버스에 펼치기');
+  assert.equal(hostToggleBtn.getAttribute('aria-pressed'), 'false');
+
+  // Re-expand and verify dispose() cleans up expanded spatial Canvas with 0 orphans
+  shellEl.dispatchEvent({ type: VISUAL_BRIEF_SPATIAL_TOGGLE_EVENT, detail: { briefId: 'brief-spatial-arch', expanded: true } });
+  assert.equal(host.isSpatialExpanded(), true);
+  assert.equal(worldLayer.querySelectorAll('.egd-brief-spatial-node').length, 7);
+
+  host.dispose();
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
+  assert.deepEqual(spatialCtrl.getState().expandedBriefIds, []);
+});

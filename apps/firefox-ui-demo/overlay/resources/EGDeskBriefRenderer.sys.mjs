@@ -19,6 +19,8 @@ export { formatBriefPreziBreadcrumb };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 export const BRIEF_PRESENTER_CHANGE_EVENT = ['egdesk', 'brief', 'presenter', 'change'].join('-');
+export const BRIEF_SPATIAL_TOGGLE_EVENT = ['egdesk', 'brief', 'spatial', 'toggle'].join('-');
+export const BRIEF_STEP_CHANGE_EVENT = ['egdesk', 'brief', 'step', 'change'].join('-');
 
 const MIN_VALID_TIMESTAMP_MS = 946684800000; // 2000-01-01T00:00:00.000Z
 
@@ -2176,6 +2178,7 @@ export function createVisualBriefView({
   onChecklistChange = null,
   onAction = null,
   onExportHtml = null,
+  spatialExpanded = false,
 } = {}) {
   if (!doc || typeof doc.createElement !== 'function') {
     throw new TypeError('createVisualBriefView requires a DOM document');
@@ -2195,6 +2198,22 @@ export function createVisualBriefView({
   let syncCanvasTourBar = null;
   let presenterActive = false;
   let presenterBlockIndex = 0;
+  let isSpatialExpanded = Boolean(spatialExpanded);
+
+  function syncSpatialToggleBtn() {
+    root.dataset.spatialExpanded = isSpatialExpanded ? 'true' : 'false';
+    const btn = root.querySelector?.('.egd-vbrief-spatial-toggle-btn');
+    if (!btn) return;
+    btn.textContent = isSpatialExpanded ? '카드로 접기' : '캔버스에 펼치기';
+    btn.setAttribute('aria-pressed', isSpatialExpanded ? 'true' : 'false');
+    btn.setAttribute('title', isSpatialExpanded ? '캔버스에서 카드로 접기' : '캔버스에 공간 노드로 펼치기');
+    if (btn.dataset) btn.dataset.spatialExpanded = isSpatialExpanded ? 'true' : 'false';
+  }
+
+  function setSpatialExpanded(nextExpanded) {
+    isSpatialExpanded = Boolean(nextExpanded);
+    syncSpatialToggleBtn();
+  }
 
   function syncPresenterChrome() {
     root.dataset.presenter = presenterActive ? 'true' : 'false';
@@ -2310,11 +2329,16 @@ export function createVisualBriefView({
     }
 
     syncCanvasTourBar?.();
+    const stopBlockIndex = stop.blockId && Array.isArray(currentBrief?.blocks)
+      ? currentBrief.blocks.findIndex(b => b?.id === stop.blockId)
+      : -1;
     emitBriefCustomEvent('egdesk-brief-tour-step', {
       briefId: currentBrief?.id || null,
       cardRef: stop.cardRef,
       title: stop.title,
       note: stop.note,
+      blockId: stop.blockId || '',
+      blockIndex: stopBlockIndex >= 0 ? stopBlockIndex : bounded,
       level: stop.level || null,
       parentRef: stop.parentRef || null,
       zoomHint: typeof stop.zoomHint === 'number' ? stop.zoomHint : null,
@@ -2565,6 +2589,21 @@ export function createVisualBriefView({
     if (prevBtn) prevBtn.disabled = bounded <= 0;
     if (nextBtn) nextBtn.disabled = bounded >= steps.length - 1;
 
+    if (fireSpotlight) {
+      const blocks = Array.isArray(currentBrief?.blocks) ? currentBrief.blocks : [];
+      const firstBlockId = Array.isArray(step.blockIds) && step.blockIds.length > 0 ? step.blockIds[0] : '';
+      const matchedBlockIndex = firstBlockId ? blocks.findIndex(b => b?.id === firstBlockId) : -1;
+      const resolvedBlockIndex = matchedBlockIndex >= 0
+        ? matchedBlockIndex
+        : (blocks.length > 0 ? Math.min(bounded, blocks.length - 1) : 0);
+      emitBriefCustomEvent(BRIEF_STEP_CHANGE_EVENT, {
+        briefId: currentBrief?.id || null,
+        stepIndex: bounded,
+        totalSteps: steps.length,
+        blockIds: Array.isArray(step.blockIds) ? [...step.blockIds] : [],
+        blockIndex: resolvedBlockIndex,
+      });
+    }
     if (fireSpotlight && Array.isArray(step.spotlight) && step.spotlight.length > 0) {
       triggerSpotlight(step.spotlight[0], step);
     }
@@ -2665,7 +2704,33 @@ export function createVisualBriefView({
       actions.appendChild(jumpBtn);
     }
 
-    // Primary calm header action 1: Presenter Focus Mode (when wired)
+    // Primary calm header action 1: Spatial Canvas expand/collapse toggle (Mode A <-> Mode B)
+    const spatialToggleBtn = createEl(doc, 'button', {
+      className: 'egd-vbrief-btn egd-vbrief-spatial-toggle-btn',
+      attrs: {
+        type: 'button',
+        'data-brief-action': 'toggle-spatial',
+        'aria-pressed': isSpatialExpanded ? 'true' : 'false',
+        title: isSpatialExpanded ? '캔버스에서 카드로 접기' : '캔버스에 공간 노드로 펼치기',
+      },
+      data: {
+        briefAction: 'toggle-spatial',
+        testid: 'vbrief-spatial-toggle',
+        spatialExpanded: isSpatialExpanded ? 'true' : 'false',
+      },
+      text: isSpatialExpanded ? '카드로 접기' : '캔버스에 펼치기',
+    });
+    spatialToggleBtn.addEventListener('click', () => {
+      const nextExpanded = !isSpatialExpanded;
+      setSpatialExpanded(nextExpanded);
+      emitBriefCustomEvent(BRIEF_SPATIAL_TOGGLE_EVENT, {
+        briefId: currentBrief?.id || null,
+        expanded: nextExpanded,
+      });
+    });
+    actions.appendChild(spatialToggleBtn);
+
+    // Primary calm header action 2: Presenter Focus Mode (when wired)
     if (typeof onPresentFocus === 'function') {
       const presentBtn = createEl(doc, 'button', {
         className: 'egd-vbrief-btn egd-vbrief-btn-present',
@@ -3442,6 +3507,8 @@ export function createVisualBriefView({
     getCanvasTourState: () => ({ active: canvasTourActive, index: canvasTourIndex, total: canvasTourStops.length }),
     setPresenterMode,
     isPresenterMode: () => presenterActive,
+    setSpatialExpanded,
+    isSpatialExpanded: () => isSpatialExpanded,
     setHostMode,
     updateBrief,
     syncScrollCues,
