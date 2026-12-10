@@ -24,6 +24,9 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   pinButtonTitle: '오른쪽 사이드 패널에 1배 크기로 고정합니다',
   unpinButton: '캔버스로 보내기',
   unpinButtonTitle: '고정을 풀고 원래 캔버스 자리로 되돌립니다',
+  popToCanvasButton: '캔버스로 꺼내기',
+  popToCanvasTitle: '이 대화를 캔버스로 꺼내어 프로젝트 공간에서 봅니다',
+  sendToSideStackButton: '사이드 스택으로 보내기',
   collapseButton: '접기',
   collapseButtonTitle: '사이드 패널 접기 (⌘⇧\\)',
   expandButton: '사이드 패널 열기',
@@ -693,6 +696,7 @@ export function createSideDock({
       entry._stackKindEl = null;
       entry._stackTitleEl = null;
       entry._stackToggleBtn = null;
+      entry._stackPopBtn = null;
       entry._stackUnpinBtn = null;
       entry._stackBody = null;
     }
@@ -713,6 +717,20 @@ export function createSideDock({
         toggleStackItemCollapsed(entry.id);
       },
     }, '▾');
+    const popToCanvasBtn = el('button', {
+      type: 'button',
+      class: 'egd-side-dock-stack-pop',
+      title: SIDE_DOCK_TEXT.popToCanvasTitle,
+      'aria-label': SIDE_DOCK_TEXT.popToCanvasButton,
+      hidden: !(entry.card && entry.kind === 'chat'),
+      data: { testid: 'side-dock-pop-to-canvas', stackId: entry.id },
+      onmousedown: (ev) => { ev.stopPropagation(); },
+      onclick: (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (entry.card) unpinCard(entry.card, { focus: true });
+      },
+    }, SIDE_DOCK_TEXT.popToCanvasButton);
     const unpinItemBtn = el('button', {
       type: 'button',
       class: 'egd-side-dock-stack-unpin',
@@ -739,7 +757,7 @@ export function createSideDock({
         ev.stopPropagation();
         toggleStackItemCollapsed(entry.id);
       },
-    }, kindEl, titleEl, toggleBtn, unpinItemBtn);
+    }, kindEl, titleEl, popToCanvasBtn, toggleBtn, unpinItemBtn);
     const bodyEl = el('div', {
       class: 'egd-side-dock-stack-body',
       data: { testid: 'side-dock-stack-body', stackId: entry.id },
@@ -761,6 +779,7 @@ export function createSideDock({
     entry._stackKindEl = kindEl;
     entry._stackTitleEl = titleEl;
     entry._stackToggleBtn = toggleBtn;
+    entry._stackPopBtn = popToCanvasBtn;
     entry._stackUnpinBtn = unpinItemBtn;
     entry._stackBody = bodyEl;
     return itemEl;
@@ -912,6 +931,10 @@ export function createSideDock({
     const activeEntry = entries.find(e => e.id === activeId) || null;
     if (unpinBtn) {
       unpinBtn.hidden = !(activeEntry && activeEntry.card) || layoutMode === 'stack';
+      const isChatActive = Boolean(activeEntry?.card && activeEntry.kind === 'chat');
+      const nextUnpinTitle = isChatActive ? SIDE_DOCK_TEXT.popToCanvasButton : SIDE_DOCK_TEXT.unpinButtonTitle;
+      unpinBtn.setAttribute?.('title', nextUnpinTitle);
+      unpinBtn.setAttribute?.('aria-label', nextUnpinTitle);
     }
     syncStackSummary();
 
@@ -950,6 +973,9 @@ export function createSideDock({
         entry._stackToggleBtn.setAttribute?.('aria-expanded', String(!isItemCollapsed));
         entry._stackToggleBtn.setAttribute?.('title', toggleTitle);
         entry._stackToggleBtn.setAttribute?.('aria-label', toggleTitle);
+        if (entry._stackPopBtn) {
+          entry._stackPopBtn.hidden = !(entry.card && entry.kind === 'chat');
+        }
         entry._stackUnpinBtn.setAttribute?.('title', closeLabel);
         entry._stackUnpinBtn.setAttribute?.('aria-label', closeLabel);
 
@@ -1228,13 +1254,16 @@ export function createSideDock({
   };
   win?.addEventListener?.('resize', onWindowResize);
 
-  function pinCard(card, { label = null, kind = null, activate = true } = {}) {
+  function pinCard(card, { label = null, kind = null, activate = true, preferStack = false } = {}) {
     if (disposed || !card) return false;
     if (!restoring) cancelPendingRestore();
     ensureMounted();
     const existing = findEntry(card);
     if (existing) {
       if (activate) activeId = existing.id;
+      if (preferStack === true && entries.length >= 2 && layoutMode !== 'stack') {
+        layoutMode = 'stack';
+      }
       collapsed = false;
       persistPrefs();
       renderTabsAndStage();
@@ -1257,6 +1286,9 @@ export function createSideDock({
     const id = card.id || `side-dock-${entries.length + 1}`;
     const entry = { id, kind: cardKind, label: resolvedLabel, card, customNode: null, snapshot, onRemove: null, onActivate: null };
     entries.push(entry);
+    if (preferStack === true && entries.length >= 2 && layoutMode !== 'stack') {
+      layoutMode = 'stack';
+    }
     emptyOpen = false;
     if (activate || !activeId) activeId = id;
     collapsed = false;

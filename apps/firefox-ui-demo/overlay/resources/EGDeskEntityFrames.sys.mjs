@@ -32,6 +32,8 @@ export const ENTITY_FRAME_COPY = Object.freeze({
   factCountBadge: (count) => `사실 ${Math.max(0, Math.floor(Number(count) || 0))}건`,
   collapseLabel: '접기',
   expandLabel: '펼치기',
+  inspectLabel: '기억',
+  inspectTitle: '기억 지도에서 이 주제 보기',
   emptyHint: '카드를 끌어다 놓아 묶기',
   untitled: '이름 없는 주제',
 });
@@ -856,10 +858,33 @@ export function createEntityFrameController(doc, options = {}) {
   const onCardVisibilityChange = typeof options.onCardVisibilityChange === 'function' ? options.onCardVisibilityChange : null;
   const onFrameMove = typeof options.onFrameMove === 'function' ? options.onFrameMove : null;
   const onOpenSubject = typeof options.onOpenSubject === 'function' ? options.onOpenSubject : null;
+  const onInspectSubject = typeof options.onInspectSubject === 'function'
+    ? options.onInspectSubject
+    : onOpenSubject;
 
   const nodes = new Map();
   let activeDropFrameId = null;
+  let activePreziFrameId = null;
+  let preziActiveTimer = null;
   let dragSession = null;
+
+  const clearPreziActiveTimer = () => {
+    if (preziActiveTimer !== null) {
+      try { clearTimeout(preziActiveTimer); } catch {}
+      preziActiveTimer = null;
+    }
+  };
+
+  const triggerInspectSubject = (frameId) => {
+    const current = store.getFrame(frameId);
+    if (!current || !onInspectSubject) return false;
+    try {
+      onInspectSubject(current);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   const createFrameElement = (frame) => {
     if (!doc || typeof doc.createElement !== 'function') return null;
@@ -870,6 +895,7 @@ export function createEntityFrameController(doc, options = {}) {
     root.setAttribute('data-entity-id', frame.subjectId);
     root.setAttribute('data-collapsed', frame.collapsed ? 'true' : 'false');
     root.setAttribute('data-drop-active', 'false');
+    root.setAttribute('data-prezi-active', 'false');
     root.setAttribute('role', 'region');
     root.setAttribute('aria-label', frame.label);
 
@@ -894,12 +920,26 @@ export function createEntityFrameController(doc, options = {}) {
     factBadgeEl.type = 'button';
     factBadgeEl.className = 'egd-entity-frame-fact-badge';
     factBadgeEl.setAttribute('data-testid', 'entity-frame-fact-count');
+    factBadgeEl.setAttribute('title', ENTITY_FRAME_COPY.inspectTitle);
+    factBadgeEl.setAttribute('aria-label', ENTITY_FRAME_COPY.inspectTitle);
     factBadgeEl.addEventListener?.('click', (ev) => {
       ev?.stopPropagation?.();
-      const current = store.getFrame(frame.frameId);
-      if (current && onOpenSubject) onOpenSubject(current);
+      triggerInspectSubject(frame.frameId);
     });
     metaEl.appendChild(factBadgeEl);
+
+    const inspectBtn = doc.createElement('button');
+    inspectBtn.type = 'button';
+    inspectBtn.className = 'egd-entity-frame-inspect-btn';
+    inspectBtn.setAttribute('data-testid', 'entity-frame-inspect-subject');
+    inspectBtn.setAttribute('title', ENTITY_FRAME_COPY.inspectTitle);
+    inspectBtn.setAttribute('aria-label', ENTITY_FRAME_COPY.inspectTitle);
+    inspectBtn.textContent = ENTITY_FRAME_COPY.inspectLabel;
+    inspectBtn.addEventListener?.('click', (ev) => {
+      ev?.stopPropagation?.();
+      triggerInspectSubject(frame.frameId);
+    });
+    metaEl.appendChild(inspectBtn);
 
     const collapseBtn = doc.createElement('button');
     collapseBtn.type = 'button';
@@ -929,7 +969,7 @@ export function createEntityFrameController(doc, options = {}) {
       container.appendChild(root);
     }
 
-    const entry = { root, header, titleEl, cardBadgeEl, factBadgeEl, collapseBtn, summaryEl, emptyEl };
+    const entry = { root, header, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, collapseBtn, summaryEl, emptyEl };
     nodes.set(frame.frameId, entry);
     return entry;
   };
@@ -939,10 +979,11 @@ export function createEntityFrameController(doc, options = {}) {
     if (!entry) entry = createFrameElement(frame);
     if (!entry) return null;
 
-    const { root, titleEl, cardBadgeEl, factBadgeEl, collapseBtn, summaryEl, emptyEl } = entry;
+    const { root, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, collapseBtn, summaryEl, emptyEl } = entry;
     const displayRect = resolveEntityFrameDisplayRect(frame);
     const collapsed = frame.collapsed === true;
     const isDropActive = activeDropFrameId === frame.frameId;
+    const isPreziActive = activePreziFrameId === frame.frameId;
 
     root.setAttribute('data-frame-id', frame.frameId);
     root.setAttribute('data-entity-id', frame.subjectId);
@@ -950,6 +991,7 @@ export function createEntityFrameController(doc, options = {}) {
     root.setAttribute('data-card-count', String(frame.cardIds.length));
     root.setAttribute('data-fact-count', String(frame.factCount));
     root.setAttribute('data-drop-active', isDropActive ? 'true' : 'false');
+    root.setAttribute('data-prezi-active', isPreziActive ? 'true' : 'false');
     root.setAttribute('aria-label', frame.label);
     if (frame.colorTone) {
       root.setAttribute('data-tone', frame.colorTone);
@@ -959,6 +1001,7 @@ export function createEntityFrameController(doc, options = {}) {
 
     root.classList?.toggle?.('egd-entity-frame-collapsed', collapsed);
     root.classList?.toggle?.('egd-entity-frame-drop-target', isDropActive);
+    root.classList?.toggle?.('egd-entity-frame-prezi-active', isPreziActive);
 
     if (displayRect && root.style) {
       root.style.left = `${Math.round(displayRect.x)}px`;
@@ -971,6 +1014,7 @@ export function createEntityFrameController(doc, options = {}) {
     cardBadgeEl.textContent = ENTITY_FRAME_COPY.cardCountBadge(frame.cardIds.length);
     factBadgeEl.textContent = ENTITY_FRAME_COPY.factCountBadge(frame.factCount);
     factBadgeEl.hidden = frame.factCount <= 0;
+    inspectBtn.hidden = !onInspectSubject || frame.factCount > 0;
 
     collapseBtn.textContent = collapsed ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
     collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
@@ -1019,6 +1063,47 @@ export function createEntityFrameController(doc, options = {}) {
     if (prev) syncFrame(prev);
     if (next) syncFrame(next);
     return activeDropFrameId;
+  };
+
+  const resolveFrameByRef = (ref) => {
+    const raw = cleanString(ref);
+    if (!raw) return null;
+    const byId = store.getFrame(raw);
+    if (byId) return byId;
+    const bySubject = store.getFrameBySubject(raw);
+    if (bySubject) return bySubject;
+    const lower = raw.toLowerCase();
+    const slug = slugifyId(raw);
+    for (const frame of store.listFrames()) {
+      if (String(frame.label || '').trim().toLowerCase() === lower) return frame;
+      if (slugifyId(frame.label) === slug || slugifyId(frame.subjectId) === slug) return frame;
+    }
+    return null;
+  };
+
+  const setPreziActive = (frameOrRef, { durationMs = 2400 } = {}) => {
+    clearPreziActiveTimer();
+    const targetRef = typeof frameOrRef === 'object' && frameOrRef !== null
+      ? (frameOrRef.frameId || frameOrRef.subjectId || frameOrRef.label || '')
+      : frameOrRef;
+    const resolved = targetRef ? resolveFrameByRef(targetRef) : null;
+    const next = resolved ? resolved.frameId : null;
+    const prev = activePreziFrameId;
+    activePreziFrameId = next;
+    if (prev && prev !== next) syncFrame(prev);
+    if (next) syncFrame(next);
+    const ms = Number(durationMs);
+    if (next && Number.isFinite(ms) && ms > 0 && typeof setTimeout === 'function') {
+      preziActiveTimer = setTimeout(() => {
+        preziActiveTimer = null;
+        if (activePreziFrameId === next) {
+          activePreziFrameId = null;
+          syncFrame(next);
+        }
+      }, ms);
+      preziActiveTimer?.unref?.();
+    }
+    return activePreziFrameId;
   };
 
   const toggleCollapse = (frameId, forceCollapsed = undefined) => {
@@ -1089,8 +1174,10 @@ export function createEntityFrameController(doc, options = {}) {
   };
 
   const destroy = () => {
+    clearPreziActiveTimer();
     dragSession = null;
     activeDropFrameId = null;
+    activePreziFrameId = null;
     for (const entry of nodes.values()) {
       entry.root.remove?.();
     }
@@ -1102,6 +1189,9 @@ export function createEntityFrameController(doc, options = {}) {
     syncAll,
     syncFrame,
     setDropTarget,
+    setPreziActive,
+    getPreziActive: () => activePreziFrameId,
+    inspectSubject: (frameId) => triggerInspectSubject(frameId),
     toggleCollapse,
     beginFrameDrag,
     stepFrameDrag,

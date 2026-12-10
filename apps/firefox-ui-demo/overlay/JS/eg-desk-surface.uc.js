@@ -30352,11 +30352,27 @@
           el('div', { class: 'egd-codex-thread-menu-note', role: 'note' }, `'${thread.title}' 대화방을 삭제합니다. 되돌릴 수 없습니다.`),
           el('div', { class: 'egd-codex-thread-menu-actions' }, confirmBtn, cancelBtn));
         }
+        const activeChatCard = state.codex?.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null;
+        const chatPinnedInSideDock = Boolean(activeChatCard && sideDockInstance?.isPinned?.(activeChatCard));
+        const dualChatMenuItem = typeof SideDock !== 'undefined' && typeof sendChatCardToSideStack === 'function' && typeof popChatCardToCanvas === 'function'
+          ? el('button', {
+            class: 'egd-codex-thread-menu-item',
+            data: { testid: chatPinnedInSideDock ? 'chat-pop-to-canvas' : 'chat-send-to-side-stack' },
+            onclick: () => {
+              codexBridge.closeThreadMenu();
+              if (chatPinnedInSideDock) popChatCardToCanvas(activeChatCard);
+              else sendChatCardToSideStack(activeChatCard);
+            },
+          }, chatPinnedInSideDock
+            ? (SideDock.SIDE_DOCK_TEXT?.popToCanvasButton || '캔버스로 꺼내기')
+            : (SideDock.SIDE_DOCK_TEXT?.sendToSideStackButton || '사이드 스택으로 보내기'))
+          : null;
         const menuChildren = [
           el('button', {
             class: `egd-codex-thread-menu-item${thread.pinned ? ' egd-codex-thread-menu-item-active' : ''}`,
             onclick: () => codexBridge.toggleThreadPin(thread.id),
           }, thread.pinned ? '대화방 고정 해제' : '대화방 고정'),
+          dualChatMenuItem,
           el('button', {
             class: 'egd-codex-thread-menu-item',
             data: { testid: 'chat-thread-rename-open' },
@@ -38887,7 +38903,7 @@
             if (state.hudOpen && state.hudApp === 'chat' && typeof toggleHUD === 'function') toggleHUD(null);
             const card = (state.codex?.chatCardEntityId && document.getElementById(state.codex.chatCardEntityId))
               || spawnCodexChatCard?.();
-            if (card) pinCardToSideDock(card);
+            if (card) pinCardToSideDock(card, { activate: true, preferStack: true });
           },
         },
         {
@@ -38983,6 +38999,45 @@
     return ok;
   }
 
+  function sendChatCardToSideStack(card = null) {
+    const existing = (card && card.isConnected ? card : null)
+      || (state.codex?.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null);
+    let chatCard = existing && existing.isConnected ? existing : null;
+    if (!chatCard) {
+      if (state.hudOpen && state.hudApp === 'chat' && typeof undockCodexChatToCanvas === 'function') {
+        chatCard = undockCodexChatToCanvas();
+      } else {
+        if (state.hudOpen && state.hudApp === 'chat' && typeof toggleHUD === 'function') toggleHUD(null);
+        chatCard = typeof spawnCodexChatCard === 'function' ? spawnCodexChatCard() : null;
+      }
+    }
+    if (!chatCard || !chatCard.isConnected) return false;
+    if (state.hudOpen && state.hudApp === 'chat' && typeof toggleHUD === 'function') toggleHUD(null);
+    return pinCardToSideDock(chatCard, { activate: true, preferStack: true });
+  }
+
+  function popChatCardToCanvas(card = null) {
+    const dock = deskSideDock();
+    let chatCard = (card && card.isConnected ? card : null)
+      || (state.codex?.chatCardEntityId ? document.getElementById(state.codex.chatCardEntityId) : null);
+    if (!chatCard || !dock.isPinned(chatCard)) {
+      const chatEntry = (dock.listEntries?.() || []).find(entry => entry?.isCard && entry.kind === 'chat');
+      if (chatEntry?.id) {
+        const found = document.getElementById(chatEntry.id);
+        if (found) chatCard = found;
+      }
+    }
+    if (chatCard && dock.isPinned(chatCard)) {
+      const ok = dock.unpinCard(chatCard, { focus: true });
+      syncSideDockTriggers();
+      return ok;
+    }
+    if (state.codex?.chatDockMode === 'hud' && typeof undockCodexChatToCanvas === 'function') {
+      return Boolean(undockCodexChatToCanvas());
+    }
+    return false;
+  }
+
   function toggleSideDockFromUserAction() {
     const dock = deskSideDock();
     if (dock.hasTabs()) {
@@ -39002,6 +39057,8 @@
   state.sideDock = {
     pinCard: (card, opts) => pinCardToSideDock(card, opts),
     unpinCard: (cardOrId, opts) => deskSideDock().unpinCard(cardOrId, opts),
+    sendChatToStack: (card) => sendChatCardToSideStack(card),
+    popChatToCanvas: (card) => popChatCardToCanvas(card),
     mountCustomTab: (spec) => { const ok = deskSideDock().mountCustomTab(spec); syncSideDockTriggers(); return ok; },
     removeTab: (id, opts) => { const ok = deskSideDock().removeTab(id, opts); syncSideDockTriggers(); return ok; },
     selectTab: (id) => deskSideDock().selectTab(id),
@@ -39103,6 +39160,69 @@
   let visualBriefHostInstance = null;
   let visualBriefLastCaps = null;
   let visualBriefCalloutEscapeId = null;
+  let lastPlayedBriefPreziArc = null;
+
+  function isBriefPreziReducedMotion(arc = null) {
+    if (arc?.reducedMotion === true || Number(arc?.durationMs) === 0) return true;
+    if (typeof prefersReducedMotion === 'function' && prefersReducedMotion()) return true;
+    if (typeof focusReducedMotionNow === 'function' && focusReducedMotionNow()) return true;
+    return false;
+  }
+
+  function findEntityFrameForPreziBrief(info = {}) {
+    const store = entityFramesRuntime?.store;
+    if (!store || typeof store.listFrames !== 'function') return null;
+    const frames = store.listFrames();
+    if (!frames.length) return null;
+    const matchRef = (rawRef) => {
+      const ref = typeof rawRef === 'string' ? rawRef.trim() : '';
+      if (!ref) return null;
+      const byId = store.getFrame?.(ref);
+      if (byId) return byId;
+      const bySubj = store.getFrameBySubject?.(ref);
+      if (bySubj) return bySubj;
+      const lower = ref.toLowerCase();
+      return frames.find(f => String(f.label || '').trim().toLowerCase() === lower
+        || String(f.subjectId || '').trim().toLowerCase() === lower) || null;
+    };
+    if (info.parentRef) {
+      const byParent = matchRef(info.parentRef);
+      if (byParent) return byParent;
+    }
+    if (info.level === 'entity') {
+      const target = info.target || {};
+      const byTargetRef = matchRef(target.entityId) || matchRef(target.subjectId) || matchRef(target.label);
+      if (byTargetRef) return byTargetRef;
+      if (typeof target.cardId === 'string' && target.cardId && typeof store.getFrameForCard === 'function') {
+        const byCard = store.getFrameForCard(target.cardId);
+        if (byCard) return byCard;
+      }
+    }
+    return null;
+  }
+
+  function handleVisualBriefPreziCameraArc(arc, info = {}) {
+    const reduced = isBriefPreziReducedMotion(arc);
+    const matchedFrame = findEntityFrameForPreziBrief(info);
+    if (matchedFrame && entityFramesRuntime?.controller?.setPreziActive) {
+      entityFramesRuntime.controller.setPreziActive(matchedFrame.frameId, { durationMs: reduced ? 1600 : 2400 });
+    } else if (info.level === 'overview' && !info.parentRef) {
+      entityFramesRuntime?.controller?.setPreziActive?.(null);
+    }
+    if (!arc) return false;
+    const player = typeof ensurePreziArcPlayer === 'function' ? ensurePreziArcPlayer() : preziArcPlayerInstance;
+    if (reduced || !player || !(Number(arc.durationMs) > 0)) {
+      player?.cancel?.();
+      lastPlayedBriefPreziArc = arc;
+      if (arc.toCamera) {
+        state.setCanvasViewportTarget?.(arc.toCamera, { immediate: true });
+      }
+      return true;
+    }
+    lastPlayedBriefPreziArc = arc;
+    player.play(arc);
+    return true;
+  }
 
   function syncVisualBriefCalloutEscapeLayer(open) {
     if (typeof escapeLayers === 'undefined' || typeof escapeLayers?.push !== 'function') return;
@@ -39195,8 +39315,17 @@
       },
       getCardGeometry: (card) => persistentEntityGeometry(card),
       getCamera: () => ({ pan: { x: state.panTarget.x, y: state.panTarget.y }, zoom: state.zoomTarget }),
-      setCamera: (camera) => {
+      reducedMotion: () => isBriefPreziReducedMotion(null),
+      onPreziCameraArc: (arc, info) => handleVisualBriefPreziCameraArc(arc, info),
+      setCamera: (camera, meta = null) => {
         if (!camera) return;
+        if (meta?.preziArc) {
+          if (meta.preziArc === lastPlayedBriefPreziArc) {
+            lastPlayedBriefPreziArc = null;
+            return;
+          }
+          if (handleVisualBriefPreziCameraArc(meta.preziArc, meta)) return;
+        }
         const immediate = typeof focusReducedMotionNow === 'function' ? focusReducedMotionNow() : false;
         state.setCanvasViewportTarget?.(camera, immediate ? { immediate: true } : undefined);
       },
@@ -53992,6 +54121,19 @@
   let preziConnectorsLayer = null;
   let preziArcPlayerInstance = null;
 
+  function ensurePreziArcPlayer() {
+    if (!preziArcPlayerInstance && PreziTour?.createPreziArcPlayer) {
+      preziArcPlayerInstance = PreziTour.createPreziArcPlayer({
+        setCamera: (camera) => {
+          state.setCanvasViewportTarget?.(camera, { immediate: true });
+        },
+        requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
+        cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
+      });
+    }
+    return preziArcPlayerInstance;
+  }
+
   function renderPreziHierarchyConnectors(links = []) {
     const svg = preziConnectorsLayer || document.getElementById('egd-prezi-connectors-layer');
     if (!svg || !PreziTour?.computeHierarchyConnectorPath) return 0;
@@ -54029,12 +54171,109 @@
       durationMs: options.durationMs ?? null,
     });
     if (!arc) return null;
-    if (reduced || !preziArcPlayerInstance) {
+    const player = ensurePreziArcPlayer();
+    if (reduced || !player) {
       state.setCanvasViewportTarget?.(toCamera, { immediate: reduced });
     } else {
-      preziArcPlayerInstance.play(arc);
+      player.play(arc);
     }
     return arc;
+  }
+
+  function collectOpenCanvasCardsForOntologyMatch() {
+    const layer = document.getElementById('egd-canvas-layer');
+    if (!layer) return [];
+    const nodes = Array.from(layer.querySelectorAll('.egd-canvas-card'));
+    const cards = [];
+    const seen = new Set();
+    for (const card of nodes) {
+      if (!card || !card.id || seen.has(card.id) || card.hidden) continue;
+      if (card.classList?.contains?.('egd-ontology-card')) continue;
+      if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') continue;
+      seen.add(card.id);
+      const cls = String(card.className || '');
+      const isBrowser = card.classList?.contains?.('egd-browser-card') || cls.includes('egd-browser-card');
+      const isFile = card.classList?.contains?.('egd-file-card') || cls.includes('egd-file-card');
+      const isMemo = card.classList?.contains?.('egd-memo-card') || cls.includes('egd-memo-card');
+      const isChat = card.classList?.contains?.('egd-chat-card') || cls.includes('egd-chat-card');
+      const isTerminal = card.classList?.contains?.('egd-terminal-card') || cls.includes('egd-terminal-card');
+      const kind = isBrowser ? 'browser'
+        : isFile ? 'file'
+          : isMemo ? 'memo'
+            : isChat ? 'chat'
+              : isTerminal ? 'terminal'
+                : (card.dataset?.deskWindowKind || card.dataset?.cardKind || 'card');
+      const titleEl = card.querySelector?.('.egd-chat-card-title, .egd-codex-conversation-hud-title, .egd-card-title, .egd-desk-window-title');
+      const urlEl = card.querySelector?.('.egd-card-url');
+      const memoEl = isMemo ? card.querySelector?.('textarea, .egd-memo-text, .egd-memo-body') : null;
+      const activeThread = isChat && state.codex?.activeThreadId
+        ? (state.codex?.threads || []).find(item => item?.id === state.codex.activeThreadId)
+        : null;
+      const chatTextParts = [];
+      if (isChat) {
+        if (activeThread?.title) chatTextParts.push(String(activeThread.title));
+        const msgNodes = card.querySelectorAll?.('.egd-codex-message-text, .egd-codex-message-body') || [];
+        for (const msg of Array.from(msgNodes).slice(-4)) {
+          const snippet = String(msg?.textContent || '').trim();
+          if (snippet) chatTextParts.push(snippet.slice(0, 240));
+        }
+      }
+      const title = String(
+        card._browserState?.title
+        || activeThread?.title
+        || titleEl?.textContent
+        || card.dataset?.title
+        || card.getAttribute?.('aria-label')
+        || '',
+      ).trim();
+      const url = String(card._browserState?.uri || urlEl?.value || card._sourceRef?.uri || card.dataset?.url || '').trim();
+      const filePath = String(
+        card._fileView?.snapshot?.()?.path
+        || card._fileRecord?.path
+        || card._sourceRef?.path
+        || card.dataset?.filePath
+        || card.dataset?.cwd
+        || '',
+      ).trim();
+      const text = isChat
+        ? chatTextParts.join(' ')
+        : String(memoEl?.value || memoEl?.textContent || card.dataset?.memoText || '').trim();
+      cards.push({ id: String(card.id), kind, title, url, filePath, text, className: cls });
+    }
+    return cards;
+  }
+
+  function inspectOntologySubjectFromEntityFrame(frameOrSubjectId) {
+    const subjectId = typeof frameOrSubjectId === 'string'
+      ? frameOrSubjectId.trim()
+      : String(frameOrSubjectId?.subjectId || '').trim();
+    if (!subjectId || typeof spawnOntologyMapCard !== 'function') return null;
+    const openBefore = typeof openOntologyCardSnapshot === 'function'
+      ? openOntologyCardSnapshot()
+      : new Set(document.querySelectorAll('.egd-ontology-card'));
+    const card = spawnOntologyMapCard({ subjectId, selectedConceptId: subjectId });
+    if (!card) return null;
+    if (sideDockInstance?.isPinned?.(card)) {
+      transitionFocusForTargetCard(card);
+    } else if (typeof revealOpenOntologyCard === 'function') {
+      revealOpenOntologyCard(card, openBefore);
+    }
+    if (card._ontologyState) {
+      const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object'
+        ? card._ontologyState._mapV2
+        : {};
+      card._ontologyState._mapV2 = {
+        ...prevV2,
+        debugMode: false,
+        humanSubjectId: subjectId,
+        pendingHumanFocus: { kind: 'topic', subjectId },
+      };
+      card._ontologyState.pendingConceptId = subjectId;
+      if (card._ontologyGraph) {
+        try { card._ontologyRender?.(); } catch {}
+      }
+    }
+    return card;
   }
 
   const promotedEntityFrameDetails = new WeakSet();
@@ -54047,6 +54286,33 @@
     if (!runtime) return null;
     const { store, controller } = runtime;
     let cardIds = Array.isArray(detail.cardIds) ? detail.cardIds.filter(Boolean) : [];
+    let autoMatchedCardIds = [];
+    if (!cardIds.length) {
+      const mapV2 = typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null;
+      if (typeof mapV2?.matchCanvasCardsForSubject === 'function') {
+        try {
+          const openCards = Array.isArray(detail.openCards)
+            ? detail.openCards
+            : collectOpenCanvasCardsForOntologyMatch();
+          const subjectModel = detail.subjectModel && typeof detail.subjectModel === 'object'
+            ? detail.subjectModel
+            : {
+              id: detail.subjectId || detail.id || '',
+              subjectId: detail.subjectId || detail.id || '',
+              label: detail.label || detail.title || detail.subjectId || '',
+              aliases: Array.isArray(detail.aliases) ? detail.aliases : [],
+              slices: Array.isArray(detail.slices) ? detail.slices : [],
+              facts: Array.isArray(detail.facts) ? detail.facts : [],
+              summary: detail.summary ?? detail.factSummary ?? '',
+            };
+          const matched = mapV2.matchCanvasCardsForSubject(subjectModel, openCards);
+          if (Array.isArray(matched?.matchedCardIds) && matched.matchedCardIds.length) {
+            autoMatchedCardIds = matched.matchedCardIds.slice();
+            cardIds = matched.matchedCardIds;
+          }
+        } catch { /* fallback to selection or empty frame */ }
+      }
+    }
     if (!cardIds.length) {
       const selected = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card.egd-entity-selected'))
         .filter(card => !card.classList.contains('egd-ontology-card'))
@@ -54075,7 +54341,7 @@
     if (result?.frame?.bounds) {
       glideCameraWithPreziArc(result.frame.bounds, { paddingPx: 64, maxZoom: 1.05 });
     }
-    return result;
+    return result ? { ...result, autoMatchedCardIds } : result;
   }
 
   function installEntityFrames(canvasLayer) {
@@ -54145,10 +54411,11 @@
         state.refreshSemanticProjections?.();
         refreshDeskMinimap?.();
       },
+      onInspectSubject: (frame) => {
+        inspectOntologySubjectFromEntityFrame(frame);
+      },
       onOpenSubject: (frame) => {
-        if (frame?.subjectId && typeof spawnOntologyMapCard === 'function') {
-          spawnOntologyMapCard({ subjectId: frame.subjectId });
-        }
+        inspectOntologySubjectFromEntityFrame(frame);
       },
     });
 
@@ -54234,6 +54501,8 @@
         return hit;
       },
       setDropTarget: (frameId) => controller.setDropTarget(frameId),
+      setPreziActive: (frameOrRef, opts) => controller.setPreziActive(frameOrRef, opts),
+      inspectSubject: (frameOrSubjectId) => inspectOntologySubjectFromEntityFrame(frameOrSubjectId),
       toggleCollapse: (frameId, force) => controller.toggleCollapse(frameId, force),
       listFrames: () => store.listFrames(),
       getFrame: (frameId) => store.getFrame(frameId),
@@ -54293,15 +54562,7 @@
   }
 
   function installAgentCameraFollow(canvasViewport) {
-    if (PreziTour?.createPreziArcPlayer && !preziArcPlayerInstance) {
-      preziArcPlayerInstance = PreziTour.createPreziArcPlayer({
-        setCamera: (camera) => {
-          state.setCanvasViewportTarget?.(camera, { immediate: true });
-        },
-        requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
-        cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
-      });
-    }
+    ensurePreziArcPlayer();
     if (PreziTour) {
       state.preziTour = {
         planArc: (opts = {}) => PreziTour.planPreziCameraArc({
