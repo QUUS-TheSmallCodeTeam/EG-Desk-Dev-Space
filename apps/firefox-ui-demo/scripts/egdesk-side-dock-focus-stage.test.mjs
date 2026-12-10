@@ -125,8 +125,11 @@ function miniDOM() {
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }
   function matches(node, sel) {
+    if (sel.includes(',')) return sel.split(',').some(part => matches(node, part.trim()));
     if (sel === '[role="tab"]') return node.getAttribute('role') === 'tab';
     if (sel === '[aria-selected="true"]') return node.getAttribute('aria-selected') === 'true';
+    const classAttr = /^\.([A-Za-z0-9_-]+)\[([a-z-]+)="([^"]+)"\]$/.exec(sel);
+    if (classAttr) return node.classList.contains(classAttr[1]) && node.getAttribute(classAttr[2]) === classAttr[3];
     const testId = /^\[data-testid="([^"]+)"\]$/.exec(sel);
     if (testId) return node.dataset.testid === testId[1];
     if (sel.startsWith('.')) return node.classList.contains(sel.slice(1));
@@ -2374,4 +2377,129 @@ test('P0 #2 & P2 #9: Side-Dock auto-scrolls Chat transcript via rAF on mount and
   dock.setLayoutMode('tabs');
   dock.dispose();
   assert.ok(cancelledRafId >= 0);
+});
+
+test('Night W12 UX: KakaoTalk Stack header deduplication (Ontology prefix strip + live File card workspace/filename over generic 파일)', () => {
+  // 1. Direct unit checks for formatSideDockStackHeaderTitle
+  assert.equal(
+    SideDock.formatSideDockStackHeaderTitle('기억 지도 · 과거 · 현재 · 미래', 'ontology'),
+    '과거 · 현재 · 미래',
+    'strips redundant leading kindLabel + separator on Ontology stack headers',
+  );
+  assert.equal(
+    SideDock.formatSideDockStackHeaderTitle('메모 · Sprint 14 체크리스트', 'memo'),
+    'Sprint 14 체크리스트',
+    'strips redundant leading kindLabel + separator on Memo stack headers',
+  );
+  assert.equal(
+    SideDock.formatSideDockStackHeaderTitle('회의 메모', 'memo'),
+    '회의 메모',
+    'preserves non-prefixed titles unchanged',
+  );
+  assert.equal(
+    SideDock.formatSideDockStackHeaderTitle('기억 지도', 'ontology'),
+    '',
+    'avoids rendering identical duplicate kindLabel side-by-side for non-file cards',
+  );
+  assert.equal(
+    SideDock.formatSideDockStackHeaderTitle('파일', 'file'),
+    '폴더 연결 전',
+    'shows calm unmounted state instead of duplicate 파일 파일',
+  );
+
+  // 2. Live DOM check: File card with real EGDeskFileView mode tab ("파일") + workspace + open file
+  const { win, doc, el, canvas } = miniDOM();
+  const extractFn = (src, name) => {
+    const start = src.indexOf(`  function ${name}(`);
+    assert.ok(start >= 0, `expected function ${name}`);
+    let depth = 0;
+    let i = src.indexOf('{', src.indexOf(')', start));
+    for (; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`unclosed function ${name}`);
+  };
+  const focusSwitcherCardTitle = new Function(
+    `${extractFn(surfaceSource, 'focusSwitcherCardTitle')}\nreturn focusSwitcherCardTitle;`,
+  )();
+
+  const fileCardTitleEl = el('strong', { class: 'egd-file-card-title' }, '파일');
+  const fileViewTitleEl = el('h2', { class: 'egdesk-file-title' }, '');
+  const modeFilesTab = el('button', { class: 'egdesk-file-tab', 'aria-selected': 'true', data: { tab: 'files' } }, '파일');
+  const fileCard = el('div', { id: 'egd-file-w12', class: 'egd-canvas-card egd-file-card', data: { deskWindowKind: 'file' } },
+    fileCardTitleEl,
+    modeFilesTab,
+    fileViewTitleEl);
+  canvas.appendChild(fileCard);
+
+  const ontoIdentity = el('div', { class: 'egd-desk-window-identity' },
+    el('strong', { class: 'egd-ontology-title' }, '기억 지도'),
+    el('span', { class: 'egd-ontology-sub' }, '과거 · 현재 · 미래'));
+  ontoIdentity.childNodes = ontoIdentity.children;
+  const ontoCard = el('div', { id: 'egd-onto-w12', class: 'egd-canvas-card egd-ontology-card', data: { deskWindowKind: 'ontology' } },
+    ontoIdentity);
+  canvas.appendChild(ontoCard);
+
+  const chatCard = el('div', { id: 'egd-chat-w12', class: 'egd-canvas-card egd-chat-card' },
+    el('div', { class: 'egd-chat-card-title' }, 'Codex'));
+  canvas.appendChild(chatCard);
+
+  // Unmounted File card -> focusSwitcherCardTitle returns '파일' (never crashes or loops)
+  assert.equal(focusSwitcherCardTitle(fileCard), '파일');
+
+  const dock = SideDock.createSideDock({
+    window: win,
+    document: doc,
+    el,
+    readPref: () => null,
+    writePref: () => {},
+    onCardLabel: (card) => {
+      const raw = focusSwitcherCardTitle(card);
+      return raw && raw.length > 22 ? `${raw.slice(0, 21).trimEnd()}…` : raw;
+    },
+  });
+
+  dock.pinCard(chatCard, { kind: 'chat' });
+  dock.pinCard(ontoCard, { kind: 'ontology', preferStack: true });
+  dock.pinCard(fileCard, { kind: 'file', preferStack: true });
+  assert.equal(dock.getLayoutMode(), 'stack');
+
+  const panel = doc.getElementById('egd-side-dock');
+  const getStackHeaders = () => [...panel.querySelectorAll('.egd-side-dock-stack-item')].map(item => ({
+    kind: item.querySelector('.egd-side-dock-stack-kind').textContent,
+    title: item.querySelector('.egd-side-dock-stack-title').textContent,
+  }));
+
+  // Unmounted state: Ontology stripped to '과거 · 현재 · 미래', File shows '폴더 연결 전' (NOT '파일 파일')
+  assert.deepEqual(getStackHeaders(), [
+    { kind: '대화', title: 'Codex' },
+    { kind: '기억 지도', title: '과거 · 현재 · 미래' },
+    { kind: '파일', title: '폴더 연결 전' },
+  ]);
+
+  // Mount workspace folder eg-qa-nsim11-ws (mode tab still says '파일'!)
+  fileCardTitleEl.textContent = 'eg-qa-nsim11-ws';
+  fileViewTitleEl.textContent = 'eg-qa-nsim11-ws';
+  fileCard._fileRecord = { root: { name: 'eg-qa-nsim11-ws' } };
+  assert.equal(focusSwitcherCardTitle(fileCard), 'eg-qa-nsim11-ws', 'ignores mode tab "파일" and picks workspace title');
+  dock.refreshTabLabel(fileCard, focusSwitcherCardTitle(fileCard));
+  assert.deepEqual(getStackHeaders()[2], { kind: '파일', title: 'eg-qa-nsim11-ws' });
+  assert.equal(
+    panel.querySelectorAll('.egd-side-dock-tab-label')[2].textContent,
+    'eg-qa-nsim11-ws',
+    'Tab label also shows workspace folder name instead of generic 파일',
+  );
+
+  // Open release-plan.md inside workspace -> both Stack header and Tab label update live to release-plan.md
+  fileViewTitleEl.textContent = 'release-plan.md';
+  assert.equal(focusSwitcherCardTitle(fileCard), 'release-plan.md', 'prefers active open filename over folder root');
+  dock.refreshTabLabel(fileCard, focusSwitcherCardTitle(fileCard));
+  assert.deepEqual(getStackHeaders()[2], { kind: '파일', title: 'release-plan.md' });
+  assert.equal(panel.querySelectorAll('.egd-side-dock-tab-label')[2].textContent, 'release-plan.md');
+
+  dock.dispose();
 });

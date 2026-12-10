@@ -43,6 +43,7 @@ export const SIDE_DOCK_TEXT = Object.freeze({
   stackResizerLabel: '스택 패널 높이 조절',
   stackResizerTitle: '스택 패널 높이 조절 (더블클릭: 균등 분할)',
   stackSummaryPrefix: '사이드 스택',
+  fileUnmountedLabel: '폴더 연결 전',
   tabUnpinTitle: '사이드 패널에서 내리기',
   closeTabTitle: '탭 닫기',
   emptyTitle: '사이드 고정 패널',
@@ -389,12 +390,85 @@ function clearPinnedCardInlineBox(card) {
   card.style.zIndex = '';
 }
 
+function clipSideDockLabel(raw, maxLen = 22) {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : clean;
+}
+
+function safeFileBaseName(raw) {
+  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (/^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(clean) || /[\\/]/.test(clean)) {
+    const parts = clean.replace(/^file:\/\//i, '').replace(/[?#][\s\S]*$/, '').split(/[\\/]/).filter(Boolean);
+    return parts.length ? parts[parts.length - 1] : '';
+  }
+  return clean;
+}
+
+function resolveLiveFileCardLabel(card) {
+  if (!card) return '';
+  const generic = new Set([SIDE_DOCK_TEXT.kindLabels.file, '연결된 폴더', '선택한 카드']);
+  const pickClean = (value, { pathLike = false } = {}) => {
+    const candidate = pathLike ? safeFileBaseName(value) : String(value || '').replace(/\s+/g, ' ').trim();
+    if (!candidate || generic.has(candidate)) return '';
+    return /^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(candidate) ? safeFileBaseName(candidate) : candidate;
+  };
+  const liveFileTitle = pickClean(
+    card.querySelector?.('.egdesk-file-title, .egd-file-card-detail-title, .egd-file-editor-title')?.textContent,
+  );
+  if (liveFileTitle) return clipSideDockLabel(liveFileTitle);
+  const activeTreeItem = card.querySelector?.(
+    '.egdesk-file-tree-item[aria-current="true"], .egdesk-file-tree-item[aria-selected="true"], [role="treeitem"][aria-current="true"], [role="treeitem"][aria-selected="true"]',
+  );
+  const activeTreeName = pickClean(activeTreeItem?.dataset?.name || activeTreeItem?.dataset?.relativePath, { pathLike: true });
+  if (activeTreeName) return clipSideDockLabel(activeTreeName);
+  const activeTab = card.querySelector?.('.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active');
+  if (activeTab && !['files', 'changes'].includes(activeTab.dataset?.tab || '')) {
+    const tabRaw = String(activeTab.textContent || '').replace(/[×✕]\s*$/, '').trim();
+    if (tabRaw && !['파일', '변경'].includes(tabRaw)) {
+      const tabClean = pickClean(tabRaw);
+      if (tabClean) return clipSideDockLabel(tabClean);
+    }
+  }
+  const pathName = pickClean(
+    card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || card._filePath || '',
+    { pathLike: true },
+  );
+  if (pathName) return clipSideDockLabel(pathName);
+  const rootName = pickClean(card._fileRecord?.root?.name)
+    || pickClean(card.querySelector?.('.egd-file-card-title, .egd-file-card-name, .egd-desk-window-title')?.textContent);
+  return rootName ? clipSideDockLabel(rootName) : '';
+}
+
+export function formatSideDockStackHeaderTitle(label, kind = 'card', { card = null } = {}) {
+  const kindLabel = SIDE_DOCK_TEXT.kindLabels[kind] || SIDE_DOCK_TEXT.kindLabels.card;
+  const raw = String(label || '').replace(/\s+/g, ' ').trim();
+  if (kind === 'file' && (!raw || raw === kindLabel) && card) {
+    const live = resolveLiveFileCardLabel(card);
+    if (live) return live;
+  }
+  if (!raw || raw === kindLabel) {
+    return kind === 'file' ? (SIDE_DOCK_TEXT.fileUnmountedLabel || '폴더 연결 전') : '';
+  }
+  if (kindLabel && raw.startsWith(kindLabel)) {
+    const rest = raw.slice(kindLabel.length);
+    const stripped = rest.match(/^\s*[·•:\-|/\u2014\u2013]\s*(.+)$/);
+    if (stripped && stripped[1].trim()) return stripped[1].trim();
+  }
+  return raw;
+}
+
 function defaultLabelForCard(card, kind) {
   const mapped = SIDE_DOCK_TEXT.kindLabels[kind] || SIDE_DOCK_TEXT.kindLabels.card;
-  const titleEl = card?.querySelector?.('.egd-chat-card-title, .egd-desk-window-title, .egd-memo-title, .egd-card-title');
+  if (kind === 'file' || card?.classList?.contains?.('egd-file-card')) {
+    const fileLabel = resolveLiveFileCardLabel(card);
+    if (fileLabel) return fileLabel;
+  }
+  const titleEl = card?.querySelector?.('.egd-chat-card-title, .egd-file-card-title, .egd-desk-window-title, .egd-memo-title, .egd-card-title');
   const raw = String(titleEl?.textContent || '').replace(/\s+/g, ' ').trim();
   if (!raw) return mapped;
-  return raw.length > 22 ? `${raw.slice(0, 21).trimEnd()}…` : raw;
+  return clipSideDockLabel(raw);
 }
 
 export function createSideDock({
@@ -948,6 +1022,17 @@ export function createSideDock({
     }
     if (!entries.length) activeId = null;
 
+    for (const entry of entries) {
+      if (entry.card && entry.kind === 'file' && (!entry.explicitLabel || entry.label === SIDE_DOCK_TEXT.kindLabels.file)) {
+        const fromHook = typeof onCardLabel === 'function' ? onCardLabel(entry.card, entry.kind) : null;
+        const liveLabel = (fromHook && fromHook !== SIDE_DOCK_TEXT.kindLabels.file ? fromHook : '')
+          || resolveLiveFileCardLabel(entry.card);
+        if (liveLabel && liveLabel !== SIDE_DOCK_TEXT.kindLabels.file) {
+          entry.label = liveLabel;
+        }
+      }
+    }
+
     const visibleStackIds = layoutMode === 'stack'
       ? computeSideDockStackVisibleIds(entries, activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
       : [];
@@ -1050,8 +1135,9 @@ export function createSideDock({
         const closeLabel = entry.card ? SIDE_DOCK_TEXT.tabUnpinTitle : SIDE_DOCK_TEXT.closeTabTitle;
         const toggleTitle = isItemCollapsed ? SIDE_DOCK_TEXT.stackExpandTitle : SIDE_DOCK_TEXT.stackCollapseTitle;
 
+        const stackHeaderTitle = formatSideDockStackHeaderTitle(entry.label, entry.kind, { card: entry.card });
         entry._stackKindEl.textContent = kindLabel;
-        entry._stackTitleEl.textContent = entry.label;
+        entry._stackTitleEl.textContent = stackHeaderTitle;
         entry._stackHead.setAttribute?.('aria-expanded', String(!isItemCollapsed));
         if (entry._stackHead.dataset) entry._stackHead.dataset.collapsed = String(isItemCollapsed);
         entry._stackToggleBtn.textContent = isItemCollapsed ? '▸' : '▾';
@@ -1382,9 +1468,12 @@ export function createSideDock({
     if (card.dataset) card.dataset.sideDockPinned = 'true';
     card.querySelector?.('.egd-desk-window-pin-side')?.setAttribute?.('aria-pressed', 'true');
 
-    const resolvedLabel = label || (typeof onCardLabel === 'function' ? onCardLabel(card, cardKind) : null) || defaultLabelForCard(card, cardKind);
+    const hookLabel = typeof onCardLabel === 'function' ? onCardLabel(card, cardKind) : null;
+    const resolvedLabel = label
+      || (cardKind === 'file' && hookLabel === SIDE_DOCK_TEXT.kindLabels.file ? '' : hookLabel)
+      || defaultLabelForCard(card, cardKind);
     const id = card.id || `side-dock-${entries.length + 1}`;
-    const entry = { id, kind: cardKind, label: resolvedLabel, card, customNode: null, snapshot, onRemove: null, onActivate: null };
+    const entry = { id, kind: cardKind, label: resolvedLabel, explicitLabel: Boolean(label), card, customNode: null, snapshot, onRemove: null, onActivate: null };
     entries.push(entry);
     if (preferStack === true && entries.length >= 2 && layoutMode !== 'stack') {
       layoutMode = 'stack';
@@ -1639,6 +1728,7 @@ export function createSideDock({
   function refreshTabLabel(cardOrId, label) {
     const entry = findEntry(cardOrId);
     if (!entry || !label) return false;
+    if (entry.label === label) return true;
     entry.label = label;
     renderTabsAndStage();
     return true;

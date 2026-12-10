@@ -866,6 +866,78 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
   assert.ok(cardPrompt.includes('선택한 카드'), 'untitled card uses calm Korean fallback');
   assert.equal(cardPrompt.includes('egd-card-internal-42'), false, 'raw card.id must not leak into prompt');
 
+  // Night W12 UX: File card Drag-to-Chat prefills active open filename + workspace cleanly without leaking /Users/ or secrets
+  const makeFileCard = ({ rootTitle = 'eg-qa-nsim11-ws', openFile = '', detailTitle = '', filePath = '', snippet = '' } = {}) => {
+    const card = doc.createElement('article');
+    card.id = 'egd-file-card-w12';
+    card.className = 'egd-canvas-card egd-file-card';
+    card.dataset.deskWindowKind = 'file';
+    if (rootTitle) {
+      const rootEl = doc.createElement('strong');
+      rootEl.className = 'egd-file-card-title';
+      rootEl.textContent = rootTitle;
+      card.appendChild(rootEl);
+    }
+    const modeTab = doc.createElement('button');
+    modeTab.className = 'egdesk-file-tab';
+    modeTab.dataset.tab = 'files';
+    modeTab.setAttribute('aria-selected', 'true');
+    modeTab.textContent = '파일';
+    card.appendChild(modeTab);
+    if (openFile) {
+      const openEl = doc.createElement('h2');
+      openEl.className = 'egdesk-file-title';
+      openEl.textContent = openFile;
+      card.appendChild(openEl);
+    }
+    if (detailTitle) {
+      const detailEl = doc.createElement('span');
+      detailEl.className = 'egd-file-card-detail-title';
+      detailEl.textContent = detailTitle;
+      card.appendChild(detailEl);
+    }
+    if (filePath) card.dataset.filePath = filePath;
+    if (snippet) card._fileSnippet = snippet;
+    return card;
+  };
+
+  // 1. Open file release-plan.md inside eg-qa-nsim11-ws -> [파일: release-plan.md (eg-qa-nsim11-ws)]
+  const openFileCard = makeFileCard({ rootTitle: 'eg-qa-nsim11-ws', openFile: 'release-plan.md' });
+  const openFilePrompt = state.cardDragToChat.buildCardPrompt(openFileCard);
+  assert.equal(
+    openFilePrompt,
+    '[파일: release-plan.md (eg-qa-nsim11-ws)] - 이 파일 내용을 바탕으로 이어서 논의해 주세요.',
+    'open file inside workspace formats as [파일: <file> (<workspace>)]',
+  );
+
+  // 2. Open file with no distinct folder title -> [파일: release-plan.md]
+  const standaloneFileCard = makeFileCard({ rootTitle: '파일', detailTitle: 'release-plan.md' });
+  assert.equal(
+    state.cardDragToChat.buildCardPrompt(standaloneFileCard),
+    '[파일: release-plan.md] - 이 파일 내용을 바탕으로 이어서 논의해 주세요.',
+    'open file without distinct folder omits redundant parentheses',
+  );
+
+  // 3. Mounted workspace with no distinct file open -> [파일: eg-qa-nsim11-ws]
+  const folderOnlyCard = makeFileCard({ rootTitle: 'eg-qa-nsim11-ws', openFile: 'eg-qa-nsim11-ws' });
+  assert.equal(
+    state.cardDragToChat.buildCardPrompt(folderOnlyCard),
+    '[파일: eg-qa-nsim11-ws] - 이 파일 내용을 바탕으로 이어서 논의해 주세요.',
+    'folder-only File card does not repeat folder name in parentheses',
+  );
+
+  // 4. Absolute /Users/ host path, email, and secret token are NEVER leaked
+  const leakyFileCard = makeFileCard({
+    rootTitle: 'eg-qa-nsim11-ws',
+    filePath: '/Users/alice/private/eg-qa-nsim11-ws/release-plan.md',
+    snippet: '경로 /Users/alice/.ssh/id_rsa 문의 ops.admin@corp.example token=secret_tok_999',
+  });
+  const sanitizedPrompt = state.cardDragToChat.buildCardPrompt(leakyFileCard);
+  assert.ok(sanitizedPrompt.includes('[파일: release-plan.md (eg-qa-nsim11-ws)]'), 'extracts safe basename from absolute path');
+  assert.equal(sanitizedPrompt.includes('/Users/'), false, 'never leaks /Users/ host path');
+  assert.equal(sanitizedPrompt.includes('ops.admin@corp.example'), false, 'never leaks email PII');
+  assert.equal(sanitizedPrompt.includes('secret_tok_999'), false, 'never leaks secret token');
+
   // Install real installEntityFrames and verify Alt/Escape + .egd-card-dragging-over-chat z-index lift
   const entityFramesSrc = extractFunctionSource(surfaceJs, 'installEntityFrames');
   const installEntityFrames = new Function(

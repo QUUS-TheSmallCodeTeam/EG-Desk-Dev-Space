@@ -13150,6 +13150,13 @@
 
   function markAgendaDirty(reason = 'canvas-change', entity = null) {
     if (entity?.dataset?.jointManaged && typeof jointDesk !== 'undefined' && jointDesk) { jointDesk.recordPose(entity); return; }
+    if (reason === 'file-view-state' && entity && typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(entity)) {
+      const nextRaw = typeof focusSwitcherCardTitle === 'function' ? focusSwitcherCardTitle(entity) : null;
+      if (nextRaw) {
+        const nextLabel = nextRaw.length > 22 ? `${nextRaw.slice(0, 21).trimEnd()}…` : nextRaw;
+        sideDockInstance.refreshTabLabel(entity, nextLabel);
+      }
+    }
     if (state.agenda.suppressDirty || state.agenda.restoreInProgress) return;
     if (reason === 'file-view-state') observeFileProjectAssociation(entity);
     scheduleDeskSessionSave();
@@ -38898,15 +38905,25 @@
       return card.querySelector?.('.egd-chat-card-title')?.textContent?.trim() || '대화';
     }
     if (card.classList.contains('egd-file-card')) {
+      const liveFileTitle = card.querySelector?.('.egdesk-file-title, .egd-file-card-detail-title, .egd-file-editor-title')?.textContent?.replace(/\s+/g, ' ').trim();
+      const activeTreeItem = card.querySelector?.('.egdesk-file-tree-item[aria-current="true"], .egdesk-file-tree-item[aria-selected="true"], [role="treeitem"][aria-current="true"], [role="treeitem"][aria-selected="true"]');
+      const activeTreeName = String(activeTreeItem?.dataset?.name || '').trim();
       const activeTab = card.querySelector?.('.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active');
-      const activeTabName = activeTab?.textContent?.replace(/[×✕]\s*$/, '').trim();
+      const activeTabRaw = activeTab && !['files', 'changes'].includes(activeTab.dataset?.tab || '')
+        ? activeTab.textContent?.replace(/[×✕]\s*$/, '').trim()
+        : '';
+      const activeTabName = activeTabRaw && !['파일', '변경'].includes(activeTabRaw) ? activeTabRaw : '';
       const rawPath = card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || '';
       const basePathName = rawPath ? String(rawPath).split(/[\\/]/).filter(Boolean).pop() : '';
-      const fileName = activeTabName
+      const cardTitleText = card.querySelector?.('.egd-file-card-title, .egd-file-card-name, .egd-desk-window-title')?.textContent?.replace(/\s+/g, ' ').trim();
+      const rootName = card._fileRecord?.root?.name || (cardTitleText && cardTitleText !== '파일' ? cardTitleText : '');
+      const fileName = (liveFileTitle && liveFileTitle !== '파일' && liveFileTitle !== '연결된 폴더' ? liveFileTitle : '')
+        || activeTreeName
+        || activeTabName
         || basePathName
-        || card._fileRecord?.root?.name
-        || card.querySelector?.('.egd-file-card-name, .egd-desk-window-title')?.textContent?.trim();
+        || rootName;
       if (fileName) return fileName;
+      return '파일';
     }
     if (typeof card._windowTitle === 'string' && card._windowTitle.trim()) return card._windowTitle.trim();
     const domTitleEl = card.querySelector?.('.egd-desk-window-title, .egd-result-card-title, .egd-desk-window-identity');
@@ -55620,6 +55637,24 @@
       return sanitizeChatDropText(cleaned, maxLen);
     };
 
+    const sanitizeChatDropFileLabel = (raw, maxLen = 90) => {
+      const cleaned = sanitizeChatDropText(raw, 240);
+      if (!cleaned) return '';
+      let value = cleaned;
+      if (
+        /^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(value)
+        || /(?:^|[\s(])(?:\/Users\/|\/home\/|\/private\/|\/tmp\/|\/var\/|[A-Za-z]:\\Users\\)/i.test(value)
+      ) {
+        const stripped = value.replace(/^file:\/\//i, '').replace(/[?#][\s\S]*$/, '');
+        const parts = stripped.split(/[\\/]/).filter(Boolean);
+        value = parts.length ? parts[parts.length - 1] : '';
+      } else if (value.includes('..')) {
+        const parts = value.split(/[\\/]/).filter(seg => seg && seg !== '.' && seg !== '..');
+        value = parts.length ? parts[parts.length - 1] : '';
+      }
+      return sanitizeChatDropText(value, maxLen);
+    };
+
     const buildCanvasCardChatPrompt = (card, opts = {}) => {
       if (!card) return '';
       const isEntityFrame = Boolean(card.classList?.contains?.('egd-entity-frame') || opts.frameId);
@@ -55685,23 +55720,58 @@
       }
 
       if (kind === 'file') {
-        const filePath = sanitizeChatDropText(
-          card._filePath
+        const genericFileNames = new Set(['파일', '선택한 카드', '연결된 폴더']);
+        const rawFolderTitle = card._fileRecord?.root?.name
+          || card.querySelector?.('.egd-file-card-title')?.textContent
+          || card._windowTitle
+          || card.dataset?.title
+          || '';
+        const folderCandidate = sanitizeChatDropFileLabel(rawFolderTitle, 80);
+        const folderTitle = folderCandidate && !genericFileNames.has(folderCandidate) ? folderCandidate : '';
+
+        const activeTreeItem = card.querySelector?.(
+          '.egdesk-file-tree-item[aria-current="true"], .egdesk-file-tree-item[aria-selected="true"], [role="treeitem"][aria-current="true"], [role="treeitem"][aria-selected="true"]',
+        );
+        const activeFileTab = card.querySelector?.('.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active');
+        const activeFileTabRaw = activeFileTab && !['files', 'changes'].includes(activeFileTab.dataset?.tab || '')
+          ? String(activeFileTab.textContent || '').replace(/[×✕]\s*$/, '').trim()
+          : '';
+        const activeFileTabName = activeFileTabRaw && !['파일', '변경'].includes(activeFileTabRaw)
+          ? activeFileTabRaw
+          : '';
+        const rawExplicitPath = card._filePath
           || card.dataset?.filePath
           || card.dataset?.path
           || card.querySelector?.('.egd-file-card-path')?.textContent
-          || '',
-          160,
-        );
-        const snippet = sanitizeChatDropText(
+          || '';
+        const safeExplicitPath = sanitizeChatDropFileLabel(rawExplicitPath, 160);
+        const rawActiveFile = card._fileTitle
+          || card.querySelector?.('.egdesk-file-title, .egd-file-card-detail-title, .egd-file-editor-title')?.textContent
+          || activeTreeItem?.dataset?.name
+          || activeTreeItem?.dataset?.relativePath
+          || activeFileTabName
+          || card._fileView?.snapshot?.()?.path
+          || card._fileRecord?.path
+          || rawExplicitPath
+          || '';
+        const activeFileCandidate = sanitizeChatDropFileLabel(rawActiveFile, 90);
+        const activeFileName = activeFileCandidate && !genericFileNames.has(activeFileCandidate) ? activeFileCandidate : '';
+
+        const fileHeader = activeFileName
+          ? (folderTitle && folderTitle !== activeFileName ? `${activeFileName} (${folderTitle})` : activeFileName)
+          : (folderTitle || sanitizeChatDropFileLabel(title, 90) || '파일');
+
+        const pathPart = safeExplicitPath && safeExplicitPath !== activeFileName && safeExplicitPath !== folderTitle
+          ? ` (${safeExplicitPath})`
+          : '';
+        const rawSnippet = String(
           card._fileSnippet
           || card.querySelector?.('.egd-file-card-preview, .egdesk-file-view pre, .egdesk-file-view code')?.textContent
           || '',
-          180,
-        );
-        const pathPart = filePath ? ` (${filePath})` : '';
+        ).replace(/(?:file:\/\/)?(?:\/Users\/|\/home\/|\/private\/var\/folders\/|[A-Za-z]:\\Users\\)[^\s\x22\x27\x60<>|),;]+/gi, '[경로 숨김]');
+        const snippet = sanitizeChatDropText(rawSnippet, 180);
         const snippetPart = snippet ? ` | 발췌: ${snippet}` : '';
-        return sanitizeChatDropText(`[파일: ${title}]${pathPart}${snippetPart} - 이 파일 내용을 바탕으로 이어서 논의해 주세요.`, 560);
+        return sanitizeChatDropText(`[파일: ${fileHeader}]${pathPart}${snippetPart} - 이 파일 내용을 바탕으로 이어서 논의해 주세요.`, 560);
       }
 
       if (kind === 'memo') {
