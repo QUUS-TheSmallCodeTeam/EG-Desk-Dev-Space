@@ -5443,7 +5443,7 @@ const CARD_MATCH_STOPWORDS = new Set([
   '사용', '운영', '진행', '예정', '완료', '변경', '확인', '정리', '기준', '방식', '환경', '정보',
   '있다', '없다', '한다', '했다', '이다', '입니다', '합니다', '된다', '됐다', '중이다', '한다',
   '그리고', '또한', '또는', '대한', '관련', '통해', '위해', '경우', '기준', '기본',
-  '에서', '으로', '에서는', '으로는', '에서도', '으로도', '까지', '부터', '처럼', '보다', '하고',
+  '에서', '으로', '에서는', '으로는', '에서도', '으로도', '이랑', '까지', '부터', '한테', '에게', '처럼', '보다', '하고',
   'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'have', 'has',
   'not', 'but', 'all', 'any', 'can', 'will', 'new', 'old', 'use', 'uses', 'used', 'using',
   'http', 'https', 'www', 'com', 'org', 'net', 'io', 'kr', 'co', 'app', 'dev', 'html', 'htm',
@@ -5452,18 +5452,22 @@ const CARD_MATCH_STOPWORDS = new Set([
   'txt', 'yaml', 'yml', 'toml', 'conf', 'cfg', 'env', 'log', 'mjs', 'cjs', 'js', 'ts', 'css',
 ]);
 
-const KO_CARD_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|에서|으로|의|은|는|이|가|을|를|로|도|만)$/;
-const KO_SUFFIX_RE = /(?:에서는|으로는|에서도|으로도|까지는|부터는|이라고|합니다|입니다|사용한다|운영한다|진행한다|에서|으로|까지|부터|처럼|보다|하고|이며|이고|이나|이다|했다|한다|된다|은|는|이|가|을|를|의|에|로|도|만|와|과)$/;
+const KO_CARD_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|에서|으로|이랑|부터|까지|한테|에게|처럼|보다|의|은|는|이|가|을|를|로|와|과|랑|도|만)$/;
+const KO_SUFFIX_RE = /(?:에서는|으로는|에서도|으로도|까지는|부터는|이라고|합니다|입니다|사용한다|운영한다|진행한다|이랑|에서|으로|까지|부터|한테|에게|처럼|보다|하고|이며|이고|이나|이다|했다|한다|된다|은|는|이|가|을|를|의|에|로|도|만|와|과|랑)$/;
 
 function stripSafeKoreanParticleForCard(token) {
   if (typeof token !== 'string' || !token) return '';
-  const match = token.match(KO_CARD_PARTICLE_RE);
+  const dotMatch = token.match(/^(.+?)(\.+)$/);
+  const core = dotMatch ? dotMatch[1] : token;
+  const trailingDots = dotMatch ? dotMatch[2] : '';
+  const match = core.match(KO_CARD_PARTICLE_RE);
   if (!match) return token;
-  const stem = token.slice(0, token.length - match[0].length);
+  const stem = core.slice(0, core.length - match[0].length);
   if (!stem) return token;
   const hangulCount = (stem.match(/[가-힣]/g) || []).length;
-  if (hangulCount >= 2) return stem;
-  if (hangulCount === 0 && /^[a-z0-9][a-z0-9._-]{1,}$/i.test(stem)) return stem;
+  if (hangulCount >= 2) return `${stem}${trailingDots}`;
+  const latinDigitCount = (stem.match(/[a-z0-9]/gi) || []).length;
+  if (latinDigitCount >= 2 && /^[a-z0-9가-힣._-]+$/i.test(stem)) return `${stem}${trailingDots}`;
   return token;
 }
 
@@ -5485,11 +5489,38 @@ function extractCardMatchTokens(rawText) {
     seen.add(t);
     out.push(t);
   };
-  for (const word of clean.split(/[\s,/?!()[\]{}:;"']+/).filter(Boolean)) {
+  const words = clean.split(/[\s,/?!()[\]{}:;"']+/).filter(Boolean);
+  const wordStems = [];
+  for (const word of words) {
     const safeStem = stripSafeKoreanParticleForCard(word);
-    if (safeStem !== word && safeStem.length >= 2) {
-      const safeCompact = normSubjectCompact(safeStem);
-      if (safeCompact.length >= 2) push(safeCompact);
+    wordStems.push(safeStem);
+    const safeCompact = normSubjectCompact(safeStem);
+    if (safeStem !== word && safeCompact.length >= 2) {
+      push(safeCompact);
+    } else if ((/[-_·]/.test(safeStem) || (/[a-z0-9]/.test(safeStem) && /[가-힣]/.test(safeStem))) && safeCompact.length >= 2) {
+      push(safeCompact);
+    }
+    if (/[a-z0-9]/.test(safeStem) && /[가-힣]/.test(safeStem)) {
+      const segs = safeStem.match(/[a-z0-9][a-z0-9._-]*|[가-힣]+/g) || [];
+      for (const seg of segs) {
+        const segStem = /[가-힣]/.test(seg) ? stripSafeKoreanParticleForCard(seg) : seg;
+        const segCompact = normSubjectCompact(segStem);
+        if (segCompact.length >= 2) push(segCompact);
+      }
+    }
+  }
+  for (let i = 0; i + 1 < wordStems.length; i += 1) {
+    const left = wordStems[i];
+    const right = wordStems[i + 1];
+    if (
+      /^[a-z][a-z0-9]*$/.test(left)
+      && /^[a-z][a-z0-9]*$/.test(right)
+      && (left.length <= 4 || right.length <= 4)
+      && !CARD_MATCH_STOPWORDS.has(left)
+      && !CARD_MATCH_STOPWORDS.has(right)
+    ) {
+      const joined = `${left}${right}`;
+      if (joined.length >= 4 && joined.length <= 32) push(joined);
     }
   }
   for (const tok of raw) {
@@ -5503,6 +5534,8 @@ function extractCardMatchTokens(rawText) {
     } else {
       push(tok);
       if (tok.includes('-') || tok.includes('_')) {
+        const compactTok = normSubjectCompact(tok);
+        if (compactTok.length >= 2) push(compactTok);
         for (const sub of tok.split(/[-_]+/)) push(sub);
       }
     }
