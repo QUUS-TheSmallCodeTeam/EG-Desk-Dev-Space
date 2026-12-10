@@ -1736,6 +1736,15 @@ const bridgeServer = createServer(async (req, res) => {
   // Private management has its own POST-only contract, including preflight.
   if (route.startsWith('/memory-evidence/') && await handleMemoryEvidenceHttp(req, res, url)) return
 
+  if (req.method === 'OPTIONS' && route.startsWith('/v1/resource-utilization/quotas/')) {
+    res.writeHead(204, {
+      'Access-Control-Allow-Headers': 'Content-Type, X-EGDesk-Overlay-Build, X-EGDesk-Ontology-Profile, X-EGDesk-Ontology-Token, X-EGDesk-Terminal-Owner, X-EGDesk-Terminal-View',
+      'Access-Control-Allow-Methods': 'GET,POST,DELETE,OPTIONS',
+    })
+    res.end()
+    return
+  }
+
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Headers': 'Content-Type, X-EGDesk-Overlay-Build, X-EGDesk-Ontology-Profile, X-EGDesk-Ontology-Token, X-EGDesk-Terminal-Owner, X-EGDesk-Terminal-View',

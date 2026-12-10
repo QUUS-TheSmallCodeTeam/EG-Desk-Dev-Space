@@ -94,7 +94,7 @@ function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {
   if (!text) return '';
   text = text
     .replace(/\u2014/g, ' - ')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED]')
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]')
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, 'Bearer [REDACTED]')
     .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi, '$1$2[REDACTED]')
@@ -1666,11 +1666,34 @@ export function createSpatialBriefController({
   // Map<briefId, { plan, frameEl, headerEl, resetBtn, tourBtn, nodeEls, noteOpeners, activeEditor, svgEl, labelLayer, edgeEls, projectedPositions, draggedPositions, initialOrigin, frameOffset, attachedCardRefs, tour, activeNodeIds, options, cleanupFns }>
   const entries = new Map();
   const mountedTourHuds = new Map();
+  const persistedAttachedCardRefsByBrief = new Map();
   const pendingAutoEditNodeIds = new Set();
   const autoEditedNodeIds = new Set();
   let activeBriefId = null;
   let activeTourBriefId = null;
   let adhocEdgeSeq = 0;
+
+  function cloneAttachedCardRefsMap(source) {
+    const copy = new Map();
+    if (!source || typeof source.entries !== 'function') return copy;
+    for (const [k, rec] of source.entries()) {
+      copy.set(k, {
+        ...rec,
+        targetCardRect: rec.targetCardRect ? { ...rec.targetCardRect } : null,
+        cardRef: rec.cardRef ? { ...rec.cardRef } : null,
+      });
+    }
+    return copy;
+  }
+
+  function syncPersistedAttachedCardRefs(briefId, attachedMap) {
+    if (!briefId) return;
+    if (attachedMap && attachedMap.size > 0) {
+      persistedAttachedCardRefsByBrief.set(briefId, cloneAttachedCardRefsMap(attachedMap));
+    } else {
+      persistedAttachedCardRefsByBrief.delete(briefId);
+    }
+  }
 
   function resolveTourHudHost(entry) {
     if (tourHudHost && typeof tourHudHost.appendChild === 'function') {
@@ -2257,8 +2280,8 @@ export function createSpatialBriefController({
       cleaned = true;
       if (typeof doc.removeEventListener === 'function') {
         doc.removeEventListener('keydown', onPickerKeydown);
-        doc.removeEventListener('pointerdown', onOutsidePointer);
-        doc.removeEventListener('mousedown', onOutsidePointer);
+        doc.removeEventListener('pointerdown', onOutsidePointer, true);
+        doc.removeEventListener('mousedown', onOutsidePointer, true);
       }
       popoverEl.removeEventListener?.('pointerdown', stopProp);
       popoverEl.removeEventListener?.('mousedown', stopProp);
@@ -2279,8 +2302,8 @@ export function createSpatialBriefController({
     popoverEl.addEventListener('dblclick', stopProp);
     if (typeof doc.addEventListener === 'function') {
       doc.addEventListener('keydown', onPickerKeydown);
-      doc.addEventListener('pointerdown', onOutsidePointer);
-      doc.addEventListener('mousedown', onOutsidePointer);
+      doc.addEventListener('pointerdown', onOutsidePointer, true);
+      doc.addEventListener('mousedown', onOutsidePointer, true);
     }
 
     entry.activeLinkPicker = {
@@ -3241,14 +3264,16 @@ export function createSpatialBriefController({
       ])
     );
 
-    const preservedAttached = new Map();
-    if (attachedCardRefs) {
-      for (const [k, rec] of attachedCardRefs.entries()) {
-        preservedAttached.set(k, {
-          ...rec,
-          targetCardRect: rec.targetCardRect ? { ...rec.targetCardRect } : null,
-          cardRef: rec.cardRef ? { ...rec.cardRef } : null,
-        });
+    const preservedAttached = cloneAttachedCardRefsMap(attachedCardRefs);
+    if (preservedAttached.size > 0 && Array.isArray(options?.openCanvasCards) && options.openCanvasCards.length > 0) {
+      const liveCards = options.openCanvasCards.map(normalizeOpenCanvasCard).filter(Boolean);
+      const liveById = new Map(liveCards.map(c => [c.id, c]));
+      for (const rec of preservedAttached.values()) {
+        const liveCard = liveById.get(rec.targetCardId)
+          || (rec.cardRef ? resolveBriefTargetCard(rec.cardRef, liveCards) : null);
+        if (liveCard?.geometry) {
+          rec.targetCardRect = { ...liveCard.geometry };
+        }
       }
     }
 
@@ -3449,6 +3474,25 @@ export function createSpatialBriefController({
     autoEditedNodeIds.delete(removedNodeId);
     entry.draggedPositions.delete(removedNodeId);
     entry.activeNodeIds.delete(removedNodeId);
+    const removedPrefix = `${removedNodeId}=>`;
+    if (entry.attachedCardRefs && entry.attachedCardRefs.size > 0) {
+      for (const pairKey of [...entry.attachedCardRefs.keys()]) {
+        if (pairKey.startsWith(removedPrefix)) {
+          entry.attachedCardRefs.delete(pairKey);
+        }
+      }
+    }
+    const persistedForBrief = persistedAttachedCardRefsByBrief.get(targetBriefId);
+    if (persistedForBrief && persistedForBrief.size > 0) {
+      for (const pairKey of [...persistedForBrief.keys()]) {
+        if (pairKey.startsWith(removedPrefix)) {
+          persistedForBrief.delete(pairKey);
+        }
+      }
+      if (persistedForBrief.size === 0) {
+        persistedAttachedCardRefsByBrief.delete(targetBriefId);
+      }
+    }
 
     const nextBlocks = currentBlocks.filter((_, idx) => idx !== targetIdx);
     let nextUserNotes;
@@ -3507,10 +3551,16 @@ export function createSpatialBriefController({
     const plan = projectBriefToSpatialPlan(brief, options);
     const existing = entries.get(plan.briefId);
     if (existing) {
+      syncPersistedAttachedCardRefs(plan.briefId, existing.attachedCardRefs);
       unmountEntryDom(existing);
       entries.delete(plan.briefId);
     }
-    const entry = mountPlan(plan, options, { autoEditNodeId: requestedAutoEditNodeId });
+    const restoredAttached = persistedAttachedCardRefsByBrief.get(plan.briefId) || null;
+    const entry = mountPlan(plan, options, {
+      autoEditNodeId: requestedAutoEditNodeId,
+      attachedCardRefs: restoredAttached,
+    });
+    syncPersistedAttachedCardRefs(plan.briefId, entry.attachedCardRefs);
     return {
       ok: true,
       briefId: plan.briefId,
@@ -4115,6 +4165,7 @@ export function createSpatialBriefController({
       label: label || normalized.title || normalized.id,
     };
     entry.attachedCardRefs.set(pairKey, record);
+    syncPersistedAttachedCardRefs(entry.plan.briefId, entry.attachedCardRefs);
 
     let edge = entry.plan.edges.find(
       e => e.kind === 'card-ref' && e.fromNodeId === node.nodeId && e.targetCardId === normalized.id
@@ -4195,6 +4246,7 @@ export function createSpatialBriefController({
 
     const pairKey = `${node.nodeId}=>${cleanTargetId}`;
     const hadAttached = entry.attachedCardRefs?.delete(pairKey) === true;
+    syncPersistedAttachedCardRefs(entry.plan.briefId, entry.attachedCardRefs);
 
     const removedEdgeIds = [];
     const keptEdges = [];
@@ -4340,6 +4392,7 @@ export function createSpatialBriefController({
         }
       }
       if (entryChanged) {
+        syncPersistedAttachedCardRefs(entry.plan.briefId, entry.attachedCardRefs);
         syncEdgeLabelPills(entry);
         syncSvgCanvasBox(entry);
         anyChanged = true;
@@ -4415,6 +4468,7 @@ export function createSpatialBriefController({
       return { collapsed: false, briefId: targetId || null };
     }
     const entry = entries.get(targetId);
+    syncPersistedAttachedCardRefs(targetId, entry.attachedCardRefs);
     unmountEntryDom(entry);
     entries.delete(targetId);
     if (activeBriefId === targetId) {
@@ -4433,6 +4487,7 @@ export function createSpatialBriefController({
       removeDomNode(hudEl);
     }
     mountedTourHuds.clear();
+    persistedAttachedCardRefsByBrief.clear();
     activeBriefId = null;
     activeTourBriefId = null;
     return { collapsedIds };

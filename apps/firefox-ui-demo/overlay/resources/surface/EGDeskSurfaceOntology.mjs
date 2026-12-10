@@ -1695,6 +1695,7 @@ export function createOntologyZone(deps) {
           v2.humanSliceFilter = 'all';
           v2.humanResourceTimeline = false;
           v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+          v2.resourceTimelineLoading = false;
           v2.humanMoreOpen = false;
           v2.jumpMissingKey = null;
           if (worldLoopOn) worldLoopClearHighlight(stage, v2); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
@@ -1778,6 +1779,8 @@ export function createOntologyZone(deps) {
             v2.humanMoreOpen = false;
             if (recordLinks?.unifiedDebugDrawerOn?.() === true && typeof recordLinks?.openUnifiedDebugDrawer === 'function' && recordLinks.openUnifiedDebugDrawer({ tab: 'ontology', opener: ev?.currentTarget || debugToggleBtn, card: humanCard, graph, renderWorldDebug: (host, nextGraph) => { host._unifiedDebugDrawerHost = true; const dState = { ...localState, _mapV2: { ...v2, debugMode: true } }; return renderOntologyMapV2(host, nextGraph || graph, dState); } }) === true) return; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
             v2.debugMode = true;
+            v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+            v2.resourceTimelineLoading = false;
             v2.pendingHumanFocus = { kind: 'debug-toggle' };
             humanRerender();
           },
@@ -1828,6 +1831,8 @@ export function createOntologyZone(deps) {
             if (v2.reloading) return;
             const reload = humanCard?._ontologyReload || stage._ontologyReloadLog;
             if (typeof reload !== 'function') return;
+            v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+            v2.resourceTimelineLoading = false;
             v2.reloading = true;
             v2.reloadingGraph = graph;
             humanRerender();
@@ -1883,7 +1888,7 @@ export function createOntologyZone(deps) {
             const rawRes = loadResourceTimelineHandler
               ? await loadResourceTimelineHandler({ graph })
               : await loadOntologyGraph({ includeResources: true });
-            if (gen !== v2.resourceTimelineGen || stage.isConnected === false) return;
+            if (gen !== v2.resourceTimelineGen || v2.humanResourceTimeline !== true || v2.debugMode === true || stage.isConnected === false) return;
             const nextResGraph = rawRes && typeof rawRes === 'object'
               ? (Array.isArray(rawRes.nodes) ? rawRes : (Array.isArray(rawRes.graph?.nodes) ? rawRes.graph : null))
               : null;
@@ -1894,13 +1899,13 @@ export function createOntologyZone(deps) {
               v2.resourceTimelineOffline = true;
             }
           } catch {
-            if (gen !== v2.resourceTimelineGen || stage.isConnected === false) return;
+            if (gen !== v2.resourceTimelineGen || v2.humanResourceTimeline !== true || v2.debugMode === true || stage.isConnected === false) return;
             v2.resourceTimelineOffline = true;
           } finally {
-            if (gen === v2.resourceTimelineGen) {
-              v2.resourceTimelineLoading = false;
-              if (stage.isConnected !== false) humanRerender();
-            }
+            if (gen !== v2.resourceTimelineGen) return;
+            v2.resourceTimelineLoading = false;
+            if (v2.humanResourceTimeline !== true || v2.debugMode === true || stage.isConnected === false) return;
+            renderOntologyMap(stage, humanCard?._ontologyGraph || graph, localState);
           }
         };
         if (humanCard) {
@@ -1917,7 +1922,7 @@ export function createOntologyZone(deps) {
         if (v2.humanResourceTimeline === true && v2.pendingResourceTimelineLoad === true && !v2.resourceTimelineLoading) {
           v2.pendingResourceTimelineLoad = false;
           void Promise.resolve().then(() => {
-            if (v2.humanResourceTimeline === true && !v2.resourceTimelineLoading && stage.isConnected !== false) {
+            if (v2.humanResourceTimeline === true && v2.debugMode !== true && !v2.resourceTimelineLoading && stage.isConnected !== false) {
               void triggerResourceTimelineLoad();
             }
           });
@@ -1951,6 +1956,7 @@ export function createOntologyZone(deps) {
               ev?.stopPropagation?.();
               v2.humanResourceTimeline = false;
               v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+              v2.resourceTimelineLoading = false;
               v2.humanFilter = 'all';
               v2.humanSliceFilter = 'all';
               v2.humanSelectedKey = null;
@@ -2161,6 +2167,7 @@ export function createOntologyZone(deps) {
                   ev?.stopPropagation?.();
                   v2.humanResourceTimeline = false;
                   v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+                  v2.resourceTimelineLoading = false;
                   v2.humanFilter = 'all';
                   v2.resetHumanScroll = true;
                   humanRerender();
@@ -2175,6 +2182,7 @@ export function createOntologyZone(deps) {
                   ev?.stopPropagation?.();
                   v2.humanResourceTimeline = false;
                   v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+                  v2.resourceTimelineLoading = false;
                   v2.humanFilter = v2.humanFilter === 'conflicts' ? 'all' : 'conflicts';
                   v2.resetHumanScroll = true;
                   humanRerender();
@@ -2195,6 +2203,7 @@ export function createOntologyZone(deps) {
                   ev?.stopPropagation?.();
                   v2.humanResourceTimeline = false;
                   v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+                  v2.resourceTimelineLoading = false;
                   v2.humanSliceFilter = sl === 'all' ? 'all' : (v2.humanSliceFilter === sl ? 'all' : sl);
                   v2.resetHumanScroll = true;
                   humanRerender();
@@ -2214,6 +2223,7 @@ export function createOntologyZone(deps) {
                 if (v2.humanResourceTimeline === true) {
                   v2.humanResourceTimeline = false;
                   v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+                  v2.resourceTimelineLoading = false;
                   v2.resetHumanScroll = true;
                   humanRerender();
                   return;
@@ -2368,6 +2378,7 @@ export function createOntologyZone(deps) {
                     ev?.stopPropagation?.();
                     v2.humanResourceTimeline = false;
                     v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+                    v2.resourceTimelineLoading = false;
                     v2.humanFilter = 'all';
                     v2.humanSliceFilter = 'all';
                     v2.humanSubjectId = item.subjectId;

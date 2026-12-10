@@ -1443,7 +1443,7 @@ function defaultLocalQuotaLabel(provider, windowName) {
 function parseEpochTimestampInput(value, fieldName) {
   if (value === undefined || value === null || value === '') return { ok: true, value: null }
   if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value < 1e11 || value > 9e15) {
+    if (!Number.isFinite(value) || value < 1e11 || value > 8.64e15) {
       return { ok: false, error: `${fieldName} must be a valid epoch timestamp in milliseconds` }
     }
     return { ok: true, value: Math.round(value) }
@@ -1455,7 +1455,7 @@ function parseEpochTimestampInput(value, fieldName) {
       return { ok: false, error: `${fieldName} must not contain secrets or email addresses` }
     }
     const parsed = Date.parse(trimmed)
-    if (!Number.isFinite(parsed) || parsed < 1e11) {
+    if (!Number.isFinite(parsed) || parsed < 1e11 || parsed > 8.64e15) {
       return { ok: false, error: `${fieldName} must be a valid ISO-8601 date or epoch ms` }
     }
     return { ok: true, value: Math.round(parsed) }

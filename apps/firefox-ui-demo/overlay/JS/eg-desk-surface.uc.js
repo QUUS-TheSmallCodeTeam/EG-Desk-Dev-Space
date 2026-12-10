@@ -44108,7 +44108,7 @@
         resetHours: String(AccountSettingsView.LOCAL_QUOTA_SETTINGS_LIMITS.defaultResetHours),
       },
     };
-    const redrawLocalQuotas = () => { if (activeTab === 'account') renderAccountTab(); };
+    const redrawLocalQuotas = () => { if (activeTab === 'account' && card.isConnected !== false) renderAccountTab(); };
     const quotaFetchJson = async (pathname, { method = 'GET', body } = {}) => {
       const url = resolveResourceUtilizationUrl(pathname);
       const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -44246,14 +44246,25 @@
     };
     const renderLocalQuotaSection = () => {
       const bridgeOffline = !state.codex.connected && codexBridgeNotice(state.codex).state === 'offline';
+      let pendingInitialLoad = false;
       if (!bridgeOffline && !localQuotas.loaded && !localQuotas.loading) {
-        void loadLocalQuotas();
+        pendingInitialLoad = true;
+        const scheduleMicrotask = typeof queueMicrotask === 'function'
+          ? queueMicrotask
+          : (fn) => { void Promise.resolve().then(fn); };
+        scheduleMicrotask(() => {
+          if (card.isConnected !== false && !localQuotas.loaded && !localQuotas.loading) {
+            void loadLocalQuotas();
+          }
+        });
       }
+      const quotaLoading = localQuotas.loading || pendingInitialLoad;
+      const quotaOnline = state.codex.connected || quotaLoading || (localQuotas.loaded && !localQuotas.offline);
       const view = AccountSettingsView.localQuotaSettingsView({
         quotas: localQuotas.items,
-        connected: state.codex.connected || (!bridgeOffline && localQuotas.loaded && !localQuotas.offline),
-        loading: localQuotas.loading,
-        offline: localQuotas.offline || bridgeOffline,
+        connected: quotaOnline,
+        loading: quotaLoading,
+        offline: localQuotas.offline || (bridgeOffline && !quotaOnline),
         busy: localQuotas.busy,
         deletingId: localQuotas.deletingId,
         feedback: localQuotas.feedback,
