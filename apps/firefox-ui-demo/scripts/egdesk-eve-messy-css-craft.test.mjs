@@ -336,4 +336,26 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
   assert.equal(declMap(postItCallout).background, 'transparent');
   const postItEditing = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"][data-editing="true"]'));
   assert.ok(postItEditing, 'editing state styling present for Post-it Memo card');
+
+  // 11. Night Audit Fixes: Port reveal excludes data-spatial-active, dragged card elevates above Side-Dock, dark-mode Browser host harmony
+  assert.equal(
+    revealPortRule.selectors.some((s) => s.includes('data-spatial-active') || s.includes('data-has-links')),
+    false,
+    'edge ports must NOT stay stuck visible on data-spatial-active or data-has-links',
+  );
+  assert.ok(
+    revealPortRule.selectors.some((s) => s.includes('[data-port-dragging="true"]')),
+    'edge ports reveal during [data-port-dragging="true"]',
+  );
+
+  const draggingOverChat = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-canvas-card.egd-card-dragging-over-chat'));
+  assert.ok(draggingOverChat, '.egd-card-dragging-over-chat rule present in EVEMESSYCRAFT');
+  assert.equal(declMap(draggingOverChat)['z-index'], '100060');
+
+  const browserHostSurface = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-browser-card .egd-browser-host')
+    && r.selectors.includes(':root.egd-design-virtual .egd-browser-card .egd-browser-frame'),
+  );
+  assert.ok(browserHostSurface, 'token-backed .egd-browser-host / .egd-browser-frame rule present');
+  assert.equal(declMap(browserHostSurface).background, 'var(--egd-surface-elevated)');
 });

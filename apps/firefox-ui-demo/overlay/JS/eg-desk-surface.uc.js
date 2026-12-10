@@ -40093,32 +40093,57 @@
           && clientX >= rect.left && clientX <= rect.right
           && clientY >= rect.top && clientY <= rect.bottom
         );
+        const isVisibleNode = (el) => Boolean(
+          el
+          && el.isConnected !== false
+          && !el.hidden
+          && (typeof el.getAttribute !== 'function' || el.getAttribute('hidden') === null)
+          && el.style?.display !== 'none'
+          && el.style?.visibility !== 'hidden'
+        );
+        const isVisibleWithin = (el, stopAt) => {
+          let cur = el;
+          while (cur && cur !== stopAt) {
+            if (!isVisibleNode(cur)) return false;
+            cur = cur.parentNode;
+          }
+          return Boolean(el);
+        };
         const dockPanel = (typeof sideDockInstance !== 'undefined' ? sideDockInstance?.getElement?.() : null)
           || document.getElementById?.('egd-side-dock')
           || null;
         const dockVisible = Boolean(
-          dockPanel
-          && dockPanel.isConnected !== false
-          && !dockPanel.hidden
-          && dockPanel.style?.display !== 'none'
+          isVisibleNode(dockPanel)
           && !dockPanel.classList?.contains?.('egd-side-dock-collapsed')
           && !document.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
+          && dockPanel.dataset?.collapsed !== 'true'
+          && dockPanel.getAttribute?.('data-collapsed') !== 'true'
           && (typeof sideDockInstance === 'undefined' || !sideDockInstance?.isVisible || sideDockInstance.isVisible())
         );
         if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
-          const hasChatInDock = Boolean(
-            dockPanel.querySelector?.('.egd-chat-card, .egd-codex-input')
-            || (typeof sideDockInstance !== 'undefined' && sideDockInstance?.listEntries?.()?.some?.(e => e?.kind === 'chat'))
-            || dockPanel.dataset?.chatAvailable !== 'false'
-          );
-          if (hasChatInDock) return dockPanel;
+          const activePanes = typeof dockPanel.querySelectorAll === 'function'
+            ? Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'))
+            : [];
+          for (let i = activePanes.length - 1; i >= 0; i -= 1) {
+            const pane = activePanes[i];
+            if (!isVisibleWithin(pane, dockPanel)) continue;
+            const isChatPane = Boolean(pane.classList?.contains?.('egd-chat-card'));
+            const chatInput = !isChatPane && typeof pane.querySelector === 'function'
+              ? pane.querySelector('.egd-codex-input')
+              : null;
+            if (!isChatPane && !(chatInput && isVisibleWithin(chatInput, pane))) continue;
+            if (typeof pane.getBoundingClientRect === 'function') {
+              if (!inRect(pane.getBoundingClientRect())) continue;
+            }
+            return dockPanel;
+          }
         }
         const chatCards = typeof document.querySelectorAll === 'function'
           ? Array.from(document.querySelectorAll('.egd-chat-card'))
           : [];
         for (let i = chatCards.length - 1; i >= 0; i -= 1) {
           const card = chatCards[i];
-          if (!card || card.isConnected === false || card.hidden || card.style?.display === 'none') continue;
+          if (!isVisibleNode(card)) continue;
           if (dockPanel && typeof dockPanel.contains === 'function' && dockPanel.contains(card)) continue;
           if (typeof card.getBoundingClientRect === 'function' && inRect(card.getBoundingClientRect())) {
             return card;
@@ -40130,6 +40155,7 @@
       onNodeClick: (node) => {
         if (!node) return;
         spatialBriefControllerInstance?.highlightNode?.(node.nodeId, node.briefId);
+        if (node.isUserNoteCard || (typeof node.blockId === 'string' && node.blockId.startsWith('user-note-'))) return;
         glideCameraWithPreziArc(
           { x: node.x, y: node.y, width: node.width, height: node.height },
           { paddingPx: 96, maxZoom: 1.15 },
@@ -55424,14 +55450,27 @@
         && clientX >= rect.left && clientX <= rect.right
         && clientY >= rect.top && clientY <= rect.bottom,
       );
+      const isVisibleNode = (el) => Boolean(
+        el
+        && el.isConnected !== false
+        && !el.hidden
+        && (typeof el.getAttribute !== 'function' || el.getAttribute('hidden') === null)
+        && el.style?.display !== 'none'
+        && el.style?.visibility !== 'hidden',
+      );
+      const isVisibleWithin = (el, stopAt) => {
+        let cur = el;
+        while (cur && cur !== stopAt) {
+          if (!isVisibleNode(cur)) return false;
+          cur = cur.parentNode;
+        }
+        return Boolean(el);
+      };
       const dockPanel = state.sideDock?.getElement?.()
         || document.getElementById?.('egd-side-dock')
         || null;
       const dockVisible = Boolean(
-        dockPanel
-        && dockPanel.isConnected !== false
-        && !dockPanel.hidden
-        && dockPanel.style?.display !== 'none'
+        isVisibleNode(dockPanel)
         && !dockPanel.classList?.contains?.('egd-side-dock-collapsed')
         && !document.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
         && dockPanel.dataset?.collapsed !== 'true'
@@ -55439,26 +55478,54 @@
         && (!state.sideDock?.isVisible || state.sideDock.isVisible() === true),
       );
       if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
-        const hasChatInDock = Boolean(
-          dockPanel.querySelector?.('.egd-chat-card, .egd-codex-input')
-          || state.sideDock?.listEntries?.()?.some?.(e => e?.kind === 'chat')
-          || dockPanel.dataset?.chatAvailable === 'true',
-        );
-        if (hasChatInDock) return dockPanel;
+        const activePanes = typeof dockPanel.querySelectorAll === 'function'
+          ? Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'))
+          : [];
+        for (let i = activePanes.length - 1; i >= 0; i -= 1) {
+          const pane = activePanes[i];
+          if (!isVisibleWithin(pane, dockPanel)) continue;
+          const isChatPane = Boolean(pane.classList?.contains?.('egd-chat-card'));
+          const chatInput = !isChatPane && typeof pane.querySelector === 'function'
+            ? pane.querySelector('.egd-codex-input')
+            : null;
+          if (!isChatPane && !(chatInput && isVisibleWithin(chatInput, pane))) continue;
+          if (typeof pane.getBoundingClientRect === 'function') {
+            if (!inRect(pane.getBoundingClientRect())) continue;
+          }
+          return dockPanel;
+        }
       }
       const chatCards = typeof document.querySelectorAll === 'function'
         ? Array.from(document.querySelectorAll('.egd-chat-card'))
         : [];
       for (let i = chatCards.length - 1; i >= 0; i -= 1) {
         const card = chatCards[i];
-        if (!card || card === draggedCard || card.isConnected === false || card.hidden) continue;
-        if (card.style?.display === 'none' || card.classList?.contains?.('egd-card-collapsed')) continue;
+        if (!card || card === draggedCard || !isVisibleNode(card)) continue;
+        if (card.classList?.contains?.('egd-card-collapsed')) continue;
         if (dockPanel && typeof dockPanel.contains === 'function' && dockPanel.contains(card)) continue;
         if (typeof card.getBoundingClientRect === 'function' && inRect(card.getBoundingClientRect())) {
           return card;
         }
       }
       return null;
+    };
+
+    const setDraggedCardOverChat = (card, isOverDock) => {
+      if (!card) return;
+      const hasClass = Boolean(card.classList?.contains?.('egd-card-dragging-over-chat'));
+      if (isOverDock) {
+        if (!hasClass) {
+          card._egdPrevChatDragZIndex = card.style?.zIndex ?? '';
+          card.classList?.add?.('egd-card-dragging-over-chat');
+          if (card.style) card.style.zIndex = '100060';
+        }
+      } else if (hasClass) {
+        card.classList?.remove?.('egd-card-dragging-over-chat');
+        if (card.style && Object.prototype.hasOwnProperty.call(card, '_egdPrevChatDragZIndex')) {
+          card.style.zIndex = card._egdPrevChatDragZIndex;
+        }
+        delete card._egdPrevChatDragZIndex;
+      }
     };
 
     const setCanvasChatDropHighlight = (prevEl, nextEl) => {
@@ -55478,14 +55545,46 @@
 
     const sanitizeChatDropText = (raw, maxLen = 220) => {
       const text = String(raw || '')
-        .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED_KEY]')
-        .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{24,}|ghp_[A-Za-z0-9]{24,})\b/g, '[REDACTED]')
+        .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]')
+        .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g, '[REDACTED]')
+        .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi, 'Bearer [REDACTED]')
+        .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|key)\s*([:=])\s*(?:\x22[^\x22\n]+\x22|\x27[^\x27\n]+\x27|[^\s,;]+)/gi, '$1$2[REDACTED]')
+        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED]')
+        .replace(/\b\d{6}-[1-4]\d{6}\b/g, '[REDACTED]')
+        .replace(/\b01[016789]-?\d{3,4}-?\d{4}\b/g, '[REDACTED]')
+        .replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED]')
         .replace(/\u2014/g, '-')
         .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
         .replace(/\s+/g, ' ')
         .trim();
       if (!text) return '';
       return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+    };
+
+    const sanitizeChatDropUrl = (rawUrl, maxLen = 180) => {
+      const trimmed = String(rawUrl || '').trim();
+      if (!trimmed || trimmed === 'about:blank') return '';
+      let cleaned = '';
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'data:' || parsed.protocol === 'javascript:') return '';
+        parsed.username = '';
+        parsed.password = '';
+        parsed.search = '';
+        parsed.hash = '';
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          cleaned = `${parsed.origin}${parsed.pathname}`;
+        } else if (parsed.protocol === 'file:') {
+          cleaned = `${parsed.protocol}//${parsed.pathname}`;
+        } else {
+          cleaned = parsed.href;
+        }
+      } catch {
+        cleaned = trimmed
+          .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, '$1')
+          .replace(/[?#][\s\S]*$/, '');
+      }
+      return sanitizeChatDropText(cleaned, maxLen);
     };
 
     const buildCanvasCardChatPrompt = (card, opts = {}) => {
@@ -55549,7 +55648,7 @@
           || card.querySelector?.('.egd-card-url')?.value
           || card.dataset?.url
           || '';
-        const cleanUrl = sanitizeChatDropText(rawUrl, 180);
+        const cleanUrl = sanitizeChatDropUrl(rawUrl, 180);
         const urlPart = cleanUrl && cleanUrl !== 'about:blank' ? ` (${cleanUrl})` : '';
         return sanitizeChatDropText(`[브라우저: ${title}]${urlPart} - 이 페이지 내용을 바탕으로 이어서 논의해 주세요.`, 520);
       }
@@ -55766,6 +55865,7 @@
       dragSnapPreview?.hide?.();
       const chatDropTarget = drag.chatDropTarget || null;
       setCanvasChatDropHighlight(chatDropTarget, null);
+      setDraggedCardOverChat(drag.card, false);
       state.entityFrames?.setDropHighlight?.(null);
       const cancelled = !ev || ev.type === 'pointercancel' || ev.type === 'blur';
       if (cancelled) {
@@ -55788,7 +55888,7 @@
           return;
         }
       }
-      if (!cancelled && !drag.snapCancelled && drag.moved && chatDropTarget && drag.card?.isConnected && isEligibleForChatDrop(drag.card)) {
+      if (!cancelled && !drag.free && !drag.snapCancelled && drag.moved && chatDropTarget && drag.card?.isConnected && isEligibleForChatDrop(drag.card)) {
         drag.card._egdCancelDrag?.();
         if (drag.start) applyPersistentEntityGeometry(drag.card, drag.start);
         discussCanvasCardInChat(drag.card, chatDropTarget);
@@ -55874,8 +55974,9 @@
         activeDrag.moved = true;
       }
       const snapZone = evaluateDragSnap(ev);
-      if (snapZone || activeDrag.snapCancelled || activeDrag.members.length > 0 || !isEligibleForChatDrop(activeDrag.card)) {
+      if (snapZone || activeDrag.free || activeDrag.snapCancelled || activeDrag.members.length > 0 || !isEligibleForChatDrop(activeDrag.card)) {
         activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
+        setDraggedCardOverChat(activeDrag.card, false);
       } else {
         const nextChatTarget = findCanvasChatDropTarget({
           clientX: ev.clientX,
@@ -55883,6 +55984,7 @@
           draggedCard: activeDrag.card,
         });
         activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, nextChatTarget);
+        setDraggedCardOverChat(activeDrag.card, Boolean(nextChatTarget && nextChatTarget.id === 'egd-side-dock'));
       }
       if (!activeDrag.snapCancelled && !edgePanLoop?.isRunning?.()) {
         edgePanLoop?.start?.();
@@ -55904,6 +56006,7 @@
         activeDrag.snapCancelled = true;
         activeDrag.snapZone = null;
         activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
+        setDraggedCardOverChat(activeDrag.card, false);
         dragSnapPreview?.hide?.();
         edgePanLoop?.stop?.();
         state.entityFrames?.setDropHighlight?.(null);
@@ -55916,7 +56019,19 @@
       if (ev.key === 'Alt') {
         activeDrag.free = ev.type === 'keydown';
         if (activeDrag.moved) {
-          evaluateDragSnap({ clientX: activeDrag.lastClientX, clientY: activeDrag.lastClientY, altKey: activeDrag.free });
+          const nextSnap = evaluateDragSnap({ clientX: activeDrag.lastClientX, clientY: activeDrag.lastClientY, altKey: activeDrag.free });
+          if (nextSnap || activeDrag.free || activeDrag.snapCancelled || activeDrag.members.length > 0 || !isEligibleForChatDrop(activeDrag.card)) {
+            activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, null);
+            setDraggedCardOverChat(activeDrag.card, false);
+          } else {
+            const nextChatTarget = findCanvasChatDropTarget({
+              clientX: activeDrag.lastClientX,
+              clientY: activeDrag.lastClientY,
+              draggedCard: activeDrag.card,
+            });
+            activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, nextChatTarget);
+            setDraggedCardOverChat(activeDrag.card, Boolean(nextChatTarget && nextChatTarget.id === 'egd-side-dock'));
+          }
         }
       }
     };

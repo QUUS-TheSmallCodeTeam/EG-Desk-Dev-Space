@@ -1855,6 +1855,10 @@ test('16. Physical-World Co-Creation Surface Wiring: viewport mousedown skips Sp
   const sideDockEl = doc.createElement('aside');
   sideDockEl.id = 'egd-side-dock';
   sideDockEl.getBoundingClientRect = () => ({ left: 1080, top: 0, right: 1440, bottom: 900, width: 360, height: 900 });
+  const dockChatPane = doc.createElement('div');
+  dockChatPane.className = 'egd-canvas-card egd-chat-card egd-side-dock-card egd-side-dock-active-pane';
+  dockChatPane.getBoundingClientRect = () => ({ left: 1080, top: 40, right: 1440, bottom: 900, width: 360, height: 860 });
+  sideDockEl.appendChild(dockChatPane);
   surfaceEl.appendChild(sideDockEl);
 
   const termCardEl = doc.createElement('div');
@@ -1904,13 +1908,14 @@ test('16. Physical-World Co-Creation Surface Wiring: viewport mousedown skips Sp
     return out;`
   );
 
+  const cameraGlideCalls = [];
   const ctrl = ensureSpatialBriefController(
     { createSpatialBriefController },
     doc,
     () => spatialLayer,
     null,
     () => liveOpenCards,
-    () => {},
+    (rect) => { cameraGlideCalls.push(rect); },
     () => {},
     () => {},
     host,
@@ -1987,6 +1992,29 @@ test('16. Physical-World Co-Creation Surface Wiring: viewport mousedown skips Sp
   // Detach via programmatic API
   ctrl.detachExternalCardRef('brief-cocreate-surface-1', heroNode.dataset.nodeId, 'card-term-1');
   assert.equal(spatialLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0);
+
+  // 3. When Side-Dock switches to Brief/Ontology tab (hiding Chat tab), dragging Spatial Brief over Side-Dock MUST NOT glow or hijack to Chat
+  dockChatPane.hidden = true;
+  dockChatPane.setAttribute('hidden', '');
+  dockChatPane.className = 'egd-canvas-card egd-chat-card egd-side-dock-card';
+  const dockOntologyPane = doc.createElement('div');
+  dockOntologyPane.className = 'egd-ontology-card egd-side-dock-card egd-side-dock-active-pane';
+  dockOntologyPane.getBoundingClientRect = () => ({ left: 1080, top: 40, right: 1440, bottom: 900, width: 360, height: 860 });
+  sideDockEl.appendChild(dockOntologyPane);
+  headerEl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 200, clientY: 120, target: headerEl, bubbles: true, preventDefault() {}, stopPropagation() {} });
+  doc.dispatch('mousemove', { clientX: 1180, clientY: 260 });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'Side-Dock showing Ontology tab must NOT glow .egd-chat-drop-active');
+  doc.dispatch('mouseup', { clientX: 1180, clientY: 260 });
+  assert.equal(askedInChat.length, 1, 'Dropping on Side-Dock Ontology tab must NOT invoke askAboutBrief');
+
+  // 4. Clicking or double-clicking a Post-it node NEVER invokes glideCameraWithPreziArc
+  const postItNode = spatialLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'user-note-1');
+  assert.ok(postItNode);
+  const glidesBeforePostIt = cameraGlideCalls.length;
+  postItNode.dispatchEvent({ type: 'click', detail: 1, target: postItNode, bubbles: true, preventDefault() {}, stopPropagation() {} });
+  postItNode.dispatchEvent({ type: 'click', detail: 2, target: postItNode, bubbles: true, preventDefault() {}, stopPropagation() {} });
+  postItNode.dispatchEvent({ type: 'dblclick', target: postItNode, bubbles: true, preventDefault() {}, stopPropagation() {} });
+  assert.equal(cameraGlideCalls.length, glidesBeforePostIt, 'Post-it click/dblclick must NEVER trigger camera glide');
 
   // Clean dispose
   ctrl.dispose();

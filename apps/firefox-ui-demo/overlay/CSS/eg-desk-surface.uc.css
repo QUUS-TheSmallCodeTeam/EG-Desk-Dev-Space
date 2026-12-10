@@ -34184,12 +34184,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   right: auto;
   left: -6px;
 }
-:root.egd-design-virtual .egd-brief-spatial-node:is(:hover, :focus-within, [data-spatial-active="true"], [data-connecting="true"], [data-has-links="true"]) .egd-brief-spatial-port {
+:root.egd-design-virtual .egd-brief-spatial-node:is(:hover, :focus-within, [data-port-dragging="true"], [data-connecting="true"]) .egd-brief-spatial-port {
   clip-path: none;
   transform: translateY(-50%) scale(1);
   box-shadow: 0 0 0 3px var(--egdv-glow-soft), var(--egdv-shadow-chrome);
 }
-:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port:is(:hover, [data-connecting="true"]) {
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port:is(:hover, [data-port-dragging="true"], [data-connecting="true"]) {
   clip-path: none;
   border-color: var(--egd-primary);
   background: var(--egd-primary);
@@ -34280,6 +34280,30 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--egd-primary) 42%, transparent);
   pointer-events: none;
   z-index: 40;
+}
+:root.egd-design-virtual .egd-canvas-card.egd-card-dragging-over-chat {
+  z-index: 100060;
+  box-shadow: var(--egdv-sheen), var(--egdv-shadow-lift);
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed) #egd-canvas-viewport:has(.egd-card-dragging-over-chat) {
+  z-index: 100090;
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-canvas-viewport:has(.egd-card-dragging-over-chat)::before {
+  right: clamp(320px, var(--egd-side-dock-width, 420px), 50vw);
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-canvas-viewport:has(.egd-card-dragging-over-chat)::before {
+  left: clamp(320px, var(--egd-side-dock-width, 420px), 50vw);
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed):has(.egd-card-dragging-over-chat) :is(#egd-desk-rail, #egd-dock) {
+  z-index: 100095;
+}
+
+/* Empty Browser card container surface harmony across Light and Dark schemes */
+:root.egd-design-virtual .egd-browser-card .egd-browser-host,
+:root.egd-design-virtual .egd-browser-card .egd-browser-frame,
+:root.egd-design-virtual .egd-browser-card .egd-card-body,
+:root.egd-design-virtual .egd-browser-card .egd-card-wrap {
+  background: var(--egd-surface-elevated);
 }
 
 /* Visual Graph Ontology Mode Switcher & Obsidian-Style Node-Graph Canvas */

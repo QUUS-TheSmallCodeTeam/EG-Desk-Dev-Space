@@ -95,7 +95,7 @@ function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {
   text = text
     .replace(/\u2014/g, ' - ')
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]')
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, 'Bearer [REDACTED]')
     .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi, '$1$2[REDACTED]')
     .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED]')
@@ -2370,8 +2370,38 @@ export function createSpatialBriefController({
 
   function isElementVisibleForDrop(el) {
     if (!el || el.isConnected === false || el.hidden === true) return false;
+    if (typeof el.getAttribute === 'function' && el.getAttribute('hidden') !== null) return false;
     if (el.style?.display === 'none' || el.style?.visibility === 'hidden') return false;
     return true;
+  }
+
+  function isVisibleWithinContainer(node, stopAt) {
+    let cur = node;
+    while (cur && cur !== stopAt) {
+      if (!isElementVisibleForDrop(cur)) return false;
+      cur = cur.parentNode;
+    }
+    return Boolean(node);
+  }
+
+  function hasActiveVisibleDockChatPaneAtPoint(dockPanel, clientX, clientY) {
+    if (!dockPanel || typeof dockPanel.querySelectorAll !== 'function') return false;
+    const panes = Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'));
+    for (let i = panes.length - 1; i >= 0; i -= 1) {
+      const pane = panes[i];
+      if (!isVisibleWithinContainer(pane, dockPanel)) continue;
+      const isChatPane = Boolean(pane.classList?.contains?.('egd-chat-card'));
+      const chatInput = !isChatPane && typeof pane.querySelector === 'function'
+        ? pane.querySelector('.egd-codex-input')
+        : null;
+      if (!isChatPane && !(chatInput && isVisibleWithinContainer(chatInput, pane))) continue;
+      if (typeof pane.getBoundingClientRect === 'function') {
+        const paneRect = getElementClientRect(pane);
+        if (!paneRect || !pointInClientRect(clientX, clientY, paneRect)) continue;
+      }
+      return true;
+    }
+    return false;
   }
 
   function resolveChatDropTarget(entry, clientX, clientY, worldPt) {
@@ -2380,9 +2410,10 @@ export function createSpatialBriefController({
       : (typeof findChatDropTarget === 'function' ? findChatDropTarget : null);
     if (finder) {
       try {
-        const customHit = finder({ clientX, clientY, worldPt, doc });
-        if (customHit) return customHit;
-      } catch {}
+        return finder({ clientX, clientY, worldPt, doc }) || null;
+      } catch {
+        return null;
+      }
     }
 
     const dockPanel = (typeof doc.getElementById === 'function' ? doc.getElementById('egd-side-dock') : null)
@@ -2395,12 +2426,13 @@ export function createSpatialBriefController({
         || doc.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
       )
     );
-    if (dockPanel && isElementVisibleForDrop(dockPanel) && !dockCollapsed && dockPanel.dataset?.chatAvailable !== 'false') {
+    if (dockPanel && isElementVisibleForDrop(dockPanel) && !dockCollapsed) {
       const dockRect = getElementClientRect(dockPanel);
-      if (
+      const pointerInDock = Boolean(
         (dockRect && pointInClientRect(clientX, clientY, dockRect))
         || (!dockRect && pointInWorldRect({ x: clientX, y: clientY }, getElementFallbackRect(dockPanel)))
-      ) {
+      );
+      if (pointerInDock && hasActiveVisibleDockChatPaneAtPoint(dockPanel, clientX, clientY)) {
         return dockPanel;
       }
     }
@@ -2989,8 +3021,16 @@ export function createSpatialBriefController({
       }
     };
 
+    let suppressNextClick = false;
+    let activeFinishDrag = null;
+    let activeNodeDragMode = null;
+
     openEditorForNode = (initialDraft = null) => {
       if (!nodeEl || nodeEl.isConnected === false) return null;
+      if (activeFinishDrag) {
+        activeFinishDrag({ cancelled: true });
+        suppressNextClick = false;
+      }
       if (entry.activeEditor && entry.activeEditor.nodeId === node.nodeId) {
         const existingTa = entry.activeEditor.textarea;
         if (existingTa && existingTa.isConnected !== false) {
@@ -3263,6 +3303,8 @@ export function createSpatialBriefController({
         entry.cleanupFns.delete(onTeardownCancel);
         clearDataAttr(activePortEl, 'connecting', 'data-connecting');
         clearDataAttr(nodeEl, 'connecting', 'data-connecting');
+        clearDataAttr(activePortEl, 'portDragging', 'data-port-dragging');
+        clearDataAttr(nodeEl, 'portDragging', 'data-port-dragging');
 
         highlightedEl = setCardLinkDropHighlight(highlightedEl, null);
         if (rubberPathEl) {
@@ -3298,6 +3340,8 @@ export function createSpatialBriefController({
         moved = true;
         setDataAttr(activePortEl, 'connecting', 'data-connecting', 'true');
         setDataAttr(nodeEl, 'connecting', 'data-connecting', 'true');
+        setDataAttr(activePortEl, 'portDragging', 'data-port-dragging', 'true');
+        setDataAttr(nodeEl, 'portDragging', 'data-port-dragging', 'true');
 
         const worldPt = resolveClientToWorld(entry, cx, cy, scale);
         const match = findLinkTargetAtPoint(entry, cx, cy, worldPt);
@@ -3395,10 +3439,6 @@ export function createSpatialBriefController({
 
     // Interactive pointer + mouse drag that updates node position, frame bounds, and connected SVG edges live,
     // stops propagation on BOTH pointerdown & mousedown, and detects Drop-to-Discuss over Chat.
-    let suppressNextClick = false;
-    let activeFinishDrag = null;
-    let activeNodeDragMode = null;
-
     const beginNodeDrag = (ev, mode) => {
       if (!ev) return;
       if (typeof ev.button === 'number' && ev.button !== 0) return;
@@ -3488,9 +3528,9 @@ export function createSpatialBriefController({
         lastEvt = moveEv;
         const cx = finiteNum(moveEv.clientX, startX);
         const cy = finiteNum(moveEv.clientY, startY);
+        if (!moved && Math.hypot(cx - startX, cy - startY) < 4) return;
         const dx = (cx - startX) / scale;
         const dy = (cy - startY) / scale;
-        if (!moved && Math.abs(dx) + Math.abs(dy) < 1) return;
         moved = true;
         setDataAttr(nodeEl, 'dragging', 'data-dragging', 'true');
         node.x = Math.round(origX + dx);
@@ -3581,6 +3621,7 @@ export function createSpatialBriefController({
       }
       if (isInteractiveDragTarget(ev?.target)) return;
       highlightNode(node.nodeId, node.briefId);
+      if (isUserNoteCard) return;
       if (typeof onNodeClick === 'function') {
         onNodeClick(node, { briefId: node.briefId, plan: entry.plan });
       }
@@ -3588,6 +3629,10 @@ export function createSpatialBriefController({
     nodeEl.addEventListener('dblclick', ev => {
       if (isInteractiveDragTarget(ev?.target)) return;
       ev?.stopPropagation?.();
+      if (activeFinishDrag) {
+        activeFinishDrag({ cancelled: true });
+        suppressNextClick = false;
+      }
       if (isUserNoteCard) {
         ev?.preventDefault?.();
         highlightNode(node.nodeId, node.briefId);

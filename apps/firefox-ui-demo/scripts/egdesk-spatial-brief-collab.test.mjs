@@ -1464,6 +1464,10 @@ test('Human<->Agent Co-Creation: Drop-to-Discuss onto Chat & programmatic contin
   const sideDockEl = doc.createElementNS(HTML_NS, 'aside');
   sideDockEl.setAttribute('id', 'egd-side-dock');
   sideDockEl.getBoundingClientRect = () => ({ left: 1080, top: 0, right: 1440, bottom: 900, width: 360, height: 900 });
+  const dockChatPane = doc.createElementNS(HTML_NS, 'div');
+  dockChatPane.className = 'egd-canvas-card egd-chat-card egd-side-dock-card egd-side-dock-active-pane';
+  dockChatPane.getBoundingClientRect = () => ({ left: 1080, top: 40, right: 1440, bottom: 900, width: 360, height: 860 });
+  sideDockEl.appendChild(dockChatPane);
   doc.body.appendChild(sideDockEl);
   doc.getElementById = (id) => (id === 'egd-side-dock' ? sideDockEl : null);
   doc.querySelector = (sel) => (sel === '#egd-side-dock' ? sideDockEl : null);

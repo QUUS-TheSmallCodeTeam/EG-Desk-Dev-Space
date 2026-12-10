@@ -697,13 +697,14 @@ test('6. Universal Canvas Card Drag-to-Chat (Browser, File, Memo, Entity Frame) 
   chatCard.appendChild(chatInput);
   layer.appendChild(chatCard);
 
-  // Side-Dock on the right edge (x: 1020..1440, y: 0..900) with a docked Chat input inside
+  // Side-Dock on the right edge (x: 1020..1440, y: 0..900) with an active visible docked Chat pane inside
   const sideDockEl = doc.createElement('aside');
   sideDockEl.id = 'egd-side-dock';
   sideDockEl.getBoundingClientRect = () => ({ left: 1020, top: 0, right: 1440, bottom: 900, width: 420, height: 900 });
   const dockChatCard = doc.createElement('article');
   dockChatCard.id = 'egd-chat-card-dock';
-  dockChatCard.className = 'egd-canvas-card egd-chat-card egd-side-dock-card';
+  dockChatCard.className = 'egd-canvas-card egd-chat-card egd-side-dock-card egd-side-dock-active-pane';
+  dockChatCard.getBoundingClientRect = () => ({ left: 1020, top: 40, right: 1440, bottom: 900, width: 420, height: 860 });
   const dockInput = doc.createElement('textarea');
   dockInput.className = 'egd-codex-input';
   let dockFocusCount = 0;
@@ -911,4 +912,220 @@ test('6. Universal Canvas Card Drag-to-Chat (Browser, File, Memo, Entity Frame) 
   assert.ok(entityFramesSrc.includes('state.cardDragToChat?.findChatDropTarget'), 'installEntityFrames checks Chat drop target on drag');
   assert.ok(entityFramesSrc.includes('state.cardDragToChat?.discussCardInChat'), 'installEntityFrames invokes discussCardInChat on drop');
   assert.ok(entityFramesSrc.includes('store.moveFrameWithCards(drag.frameId, undoDx, undoDy)'), 'installEntityFrames gently returns frame & members on Chat drop');
+});
+
+test('7. Night Audit Drag-to-Chat Security, Non-Chat Side-Dock Guard, Alt/Snap Exclusivity & Dragged Card Elevation', () => {
+  const { doc, win } = createFakeDom();
+  const viewport = doc.createElement('div');
+  viewport.id = 'egd-canvas-viewport';
+  const layer = doc.createElement('div');
+  layer.id = 'egd-canvas-layer';
+  viewport.appendChild(layer);
+  doc.documentElement.appendChild(viewport);
+
+  // Side-Dock on the right edge (x: 1020..1440, y: 0..900) with BOTH a Brief tab (active) and a hidden Chat tab (inactive)
+  const sideDockEl = doc.createElement('aside');
+  sideDockEl.id = 'egd-side-dock';
+  sideDockEl.getBoundingClientRect = () => ({ left: 1020, top: 0, right: 1440, bottom: 900, width: 420, height: 900 });
+
+  const dockBriefPane = doc.createElement('article');
+  dockBriefPane.id = 'egd-brief-dock';
+  dockBriefPane.className = 'egd-visual-brief-card egd-side-dock-card egd-side-dock-active-pane';
+  dockBriefPane.getBoundingClientRect = () => ({ left: 1020, top: 40, right: 1440, bottom: 900, width: 420, height: 860 });
+
+  const dockChatCard = doc.createElement('article');
+  dockChatCard.id = 'egd-chat-card-dock-sec';
+  dockChatCard.className = 'egd-canvas-card egd-chat-card egd-side-dock-card';
+  dockChatCard.hidden = true;
+  dockChatCard.setAttribute('hidden', '');
+  dockChatCard.getBoundingClientRect = () => ({ left: 1020, top: 40, right: 1440, bottom: 900, width: 420, height: 860 });
+  const dockInput = doc.createElement('textarea');
+  dockInput.className = 'egd-codex-input';
+  dockInput.focus = () => {};
+  dockInput.setSelectionRange = () => {};
+  dockChatCard.appendChild(dockInput);
+
+  sideDockEl.appendChild(dockBriefPane);
+  sideDockEl.appendChild(dockChatCard);
+  sideDockEl.contains = (node) => node === sideDockEl || node === dockBriefPane || node === dockChatCard || node === dockInput;
+  doc.documentElement.appendChild(sideDockEl);
+
+  const browserCard = doc.createElement('article');
+  browserCard.id = 'egd-browser-card-sec';
+  browserCard.className = 'egd-canvas-card egd-browser-card';
+  browserCard.style.left = '200px';
+  browserCard.style.top = '120px';
+  browserCard.style.width = '640px';
+  browserCard.style.height = '420px';
+  browserCard.style.zIndex = '18';
+  const browserHeader = doc.createElement('div');
+  browserHeader.className = 'egd-card-header';
+  browserCard.appendChild(browserHeader);
+  layer.appendChild(browserCard);
+
+  const state = {
+    pan: { x: 0, y: 0 },
+    zoom: 1,
+    panModifier: false,
+    canvasGroups: [],
+    cardFullscreen: null,
+    codex: { chatCardEntityId: dockChatCard.id },
+    setCanvasPanTarget: (nextPan) => { state.pan = { ...nextPan }; },
+    sideDock: {
+      getElement: () => sideDockEl,
+      getSide: () => 'right',
+      reservedWidth: () => 420,
+      isVisible: () => true,
+      listEntries: () => [{ id: 'brief-tab', kind: 'brief' }, { id: 'chat-tab', kind: 'chat' }],
+      setCollapsed: () => {},
+      selectTab: () => {},
+    },
+    entityFrames: {
+      setDropHighlight: () => {},
+      updateDropTargetForCard: () => {},
+    },
+    agentCameraFollow: { onUserInput: () => {} },
+  };
+
+  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
+  const install = new Function(
+    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'CanvasLayout',
+    'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
+    'enterCardFocusView', 'pinCardToSideDock', 'sideDockReservedInsetsNow',
+    fnBody,
+  )(
+    win, doc, state, DragSnap, EdgePan, { expandCanvasGroupSelection: (_g, ids) => ids },
+    () => false,
+    (node) => ({
+      x: Number.parseFloat(node.style.left) || 0,
+      y: Number.parseFloat(node.style.top) || 0,
+      width: Number.parseFloat(node.style.width) || 400,
+      height: Number.parseFloat(node.style.height) || 300,
+    }),
+    (node, geom) => {
+      if (geom.x !== undefined) node.style.left = `${geom.x}px`;
+      if (geom.y !== undefined) node.style.top = `${geom.y}px`;
+    },
+    () => {},
+    () => {},
+    () => ({ left: 0, right: 420 }),
+  );
+  install(viewport, layer);
+
+  // 1. Side-Dock showing Brief tab (even though hidden Chat tab exists in DOM & listEntries) returns null
+  assert.equal(
+    state.cardDragToChat.findChatDropTarget({ clientX: 1180, clientY: 320, draggedCard: browserCard }),
+    null,
+    'Side-Dock showing Brief tab must return null from findChatDropTarget',
+  );
+  // Switch Brief tab to Ontology tab -> still null
+  dockBriefPane.className = 'egd-ontology-card egd-side-dock-card egd-side-dock-active-pane';
+  assert.equal(
+    state.cardDragToChat.findChatDropTarget({ clientX: 1180, clientY: 320, draggedCard: browserCard }),
+    null,
+    'Side-Dock showing Ontology tab must return null from findChatDropTarget',
+  );
+
+  // Switch Side-Dock to active visible Chat tab -> now matches #egd-side-dock
+  dockBriefPane.hidden = true;
+  dockBriefPane.setAttribute('hidden', '');
+  dockBriefPane.className = 'egd-ontology-card egd-side-dock-card';
+  dockChatCard.hidden = false;
+  dockChatCard.removeAttribute('hidden');
+  dockChatCard.className = 'egd-canvas-card egd-chat-card egd-side-dock-card egd-side-dock-active-pane';
+  assert.equal(
+    state.cardDragToChat.findChatDropTarget({ clientX: 1180, clientY: 320, draggedCard: browserCard }),
+    sideDockEl,
+    'Side-Dock showing active visible Chat pane matches #egd-side-dock',
+  );
+  // Pointer over Side-Dock header strip above active Chat pane (y=16 < pane top=40) returns null
+  assert.equal(
+    state.cardDragToChat.findChatDropTarget({ clientX: 1180, clientY: 16, draggedCard: browserCard }),
+    null,
+    'Pointer outside active Chat pane rect returns null',
+  );
+
+  // 2. Full Secret & PII Redaction: Browser URL strips user:pass@, ?token=&api_key=&code=, and #fragment
+  browserCard._browserState = {
+    title: 'OAuth Callback',
+    url: 'https://alice:supersecret@app.example.test/auth/callback?token=tok12345&api_key=key98765&code=oauth42#access_token=frag99',
+  };
+  const browserPrompt = state.cardDragToChat.buildCardPrompt(browserCard);
+  assert.ok(browserPrompt.includes('https://app.example.test/auth/callback'), 'clean origin + pathname preserved');
+  assert.equal(browserPrompt.includes('alice:supersecret'), false, 'URL credentials stripped');
+  assert.equal(browserPrompt.includes('tok12345'), false, 'URL token query param stripped');
+  assert.equal(browserPrompt.includes('key98765'), false, 'URL api_key query param stripped');
+  assert.equal(browserPrompt.includes('oauth42'), false, 'URL code query param stripped');
+  assert.equal(browserPrompt.includes('frag99'), false, 'URL hash fragment stripped');
+
+  // Redact Bearer, AKIA, xoxb, gho_, github_pat_, unclosed PEM to EOF, key/secret/password, email, RRN, phone, card
+  const fakeBearer = `Bearer ${'AbCdEf0123456789xyz'.repeat(2)}`;
+  const fakeAkia = `AKIA${'1234567890ABCDEF'}`;
+  const fakeSlack = ['xoxb', '1234567890', 'abcdef12345'].join('-');
+  const fakeGho = ['gho', '1234567890abcdefghij1234'].join('_');
+  const fakeGhPat = ['github', 'pat', '11ABCDEF0123456789abcdef'].join('_');
+  const fakeEmail = ['ops.admin', 'corp.example'].join('@');
+  const fakeRrn = ['900101', '1234567'].join('-');
+  const fakePhone = ['010', '9876', '5432'].join('-');
+  const fakeCard = ['4111', '2222', '3333', '4444'].join('-');
+  const fakePem = ['-----BEGIN RSA PRIVATE', 'KEY-----\nMIIEpAIBAAKCAQEAunclosedSecretBody'].join(' ');
+
+  const secMemo = doc.createElement('article');
+  secMemo.className = 'egd-canvas-card egd-memo-card';
+  secMemo.dataset.title = '보안 점검';
+  const checkRedacted = (rawText, secretNeedle, label) => {
+    secMemo._memoRecord = { text: rawText };
+    const out = state.cardDragToChat.buildCardPrompt(secMemo);
+    assert.equal(out.includes(secretNeedle), false, `${label} must be redacted from card prompt`);
+    assert.ok(out.includes('[REDACTED]'), `${label} replaced with [REDACTED]`);
+  };
+  checkRedacted(`헤더 ${fakeBearer} 확인`, 'AbCdEf0123456789xyz', 'Bearer token');
+  checkRedacted(`AWS ${fakeAkia} 키`, fakeAkia, 'AKIA key');
+  checkRedacted(`Slack ${fakeSlack} 토큰`, fakeSlack, 'xoxb token');
+  checkRedacted(`GitHub ${fakeGho} 토큰`, fakeGho, 'gho_ token');
+  checkRedacted(`GitHub ${fakeGhPat} 토큰`, fakeGhPat, 'github_pat_ token');
+  checkRedacted(`설정 api_key=my_secret_val_99 password="pw_secret_88" secret:shh77`, 'my_secret_val_99', 'key/secret/password assignment');
+  checkRedacted(`연락처 ${fakeEmail} 문의`, fakeEmail, 'email PII');
+  checkRedacted(`주민번호 ${fakeRrn} 확인`, fakeRrn, 'Korean RRN PII');
+  checkRedacted(`전화 ${fakePhone} 연락`, fakePhone, 'Korean phone PII');
+  checkRedacted(`카드 ${fakeCard} 결제`, fakeCard, 'payment card PII');
+  checkRedacted(`키 ${fakePem}`, 'MIIEpAIBAAKCAQEAunclosedSecretBody', 'unclosed PEM private key to EOF');
+
+  // 3. Dragged card elevates with .egd-card-dragging-over-chat (zIndex 100060) over #egd-side-dock and cleans up on Alt, blur & drop
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: browserHeader, clientX: 260, clientY: 160 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 1180, clientY: 320, altKey: false });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), true);
+  assert.equal(browserCard.classList.contains('egd-card-dragging-over-chat'), true, 'card gets .egd-card-dragging-over-chat while hovering Side-Dock Chat');
+  assert.equal(browserCard.style.zIndex, '100060', 'dragged card elevates to z-index 100060 above Side-Dock');
+
+  // Pressing Alt activates free-drag and immediately clears BOTH .egd-chat-drop-active AND .egd-card-dragging-over-chat
+  win.dispatchEvent({ type: 'keydown', key: 'Alt' });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'Alt free-drag clears .egd-chat-drop-active');
+  assert.equal(browserCard.classList.contains('egd-card-dragging-over-chat'), false, 'Alt free-drag clears .egd-card-dragging-over-chat');
+  assert.equal(browserCard.style.zIndex, '18', 'card z-index restored when leaving chat hover');
+
+  // Releasing with Alt held MUST NOT drop to Chat
+  const dockValueBeforeAlt = dockInput.value;
+  win.dispatchEvent({ type: 'pointerup', clientX: 1180, clientY: 320, altKey: true });
+  assert.equal(dockInput.value, dockValueBeforeAlt, 'Alt free-drag release must NOT drop to Chat');
+
+  // 4. Simultaneous Drag-to-Snap + Drag-to-Chat prevention on Alt release at far-right edge
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: browserHeader, clientX: 260, clientY: 160, altKey: true });
+  win.dispatchEvent({ type: 'pointermove', clientX: 1430, clientY: 320, altKey: true });
+  assert.equal(state.dragSnap.isActive(), false, 'Alt held suppresses snap at edge');
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'Alt held suppresses chat glow at edge');
+  win.dispatchEvent({ type: 'keyup', key: 'Alt' });
+  assert.equal(state.dragSnap.isActive(), true, 'Releasing Alt at edge activates Drag-to-Snap');
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'Simultaneous Snap + Chat glow must NEVER occur on Alt keyup');
+  assert.equal(browserCard.classList.contains('egd-card-dragging-over-chat'), false);
+  win.dispatchEvent({ type: 'pointercancel', clientX: 1430, clientY: 320 });
+
+  // 5. window.blur cleans up .egd-card-dragging-over-chat and restores z-index
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: browserHeader, clientX: 260, clientY: 160 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 1180, clientY: 320, altKey: false });
+  assert.equal(browserCard.classList.contains('egd-card-dragging-over-chat'), true);
+  win.dispatchEvent({ type: 'blur' });
+  assert.equal(browserCard.classList.contains('egd-card-dragging-over-chat'), false, 'window.blur cleans up .egd-card-dragging-over-chat');
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'window.blur cleans up .egd-chat-drop-active');
+  assert.equal(browserCard.style.zIndex, '18');
 });

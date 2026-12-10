@@ -2361,10 +2361,14 @@ test('Physical-World #3: Drop-to-Discuss drags Spatial Brief frame OR node onto 
   const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
   const chatCalls = [];
 
-  // Mount fake #egd-side-dock on the right edge (clientX 1080..1440, clientY 0..900)
+  // Mount fake #egd-side-dock on the right edge (clientX 1080..1440, clientY 0..900) with an active visible Chat pane
   const sideDockEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'aside');
   sideDockEl.setAttribute('id', 'egd-side-dock');
   sideDockEl.getBoundingClientRect = () => ({ left: 1080, top: 0, right: 1440, bottom: 900, width: 360, height: 900 });
+  const dockChatPane = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  dockChatPane.className = 'egd-canvas-card egd-chat-card egd-side-dock-card egd-side-dock-active-pane';
+  dockChatPane.getBoundingClientRect = () => ({ left: 1080, top: 40, right: 1440, bottom: 900, width: 360, height: 860 });
+  sideDockEl.appendChild(dockChatPane);
   worldLayer.appendChild(sideDockEl);
   // Mount fake standalone Canvas .egd-chat-card at (100..420, 620..860)
   const chatCardEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
@@ -2561,4 +2565,137 @@ test('Physical-World #5: Post-it Memo double-click & Enter immediately open inli
   assert.ok(postItEl.querySelector('.egd-brief-spatial-note-input'));
 
   ctrl.dispose();
+});
+
+test('Night Audit Fixes: Post-it click/dblclick zero camera zoom, 4px screen threshold at 0.6x zoom, custom findChatDropTarget no fallback, and data-port-dragging', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const clickCalls = [];
+  const focusCalls = [];
+  const chatCalls = [];
+
+  // Side-Dock showing Brief tab with a hidden inactive Chat tab still in DOM
+  const sideDockEl = doc.createElementNS('http://www.w3.org/1999/xhtml', 'aside');
+  sideDockEl.setAttribute('id', 'egd-side-dock');
+  sideDockEl.getBoundingClientRect = () => ({ left: 1080, top: 0, right: 1440, bottom: 900, width: 360, height: 900 });
+  const hiddenDockChat = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  hiddenDockChat.className = 'egd-canvas-card egd-chat-card egd-side-dock-card';
+  hiddenDockChat.hidden = true;
+  hiddenDockChat.setAttribute('hidden', '');
+  const activeDockBrief = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  activeDockBrief.className = 'egd-visual-brief-card egd-side-dock-card egd-side-dock-active-pane';
+  activeDockBrief.getBoundingClientRect = () => ({ left: 1080, top: 40, right: 1440, bottom: 900, width: 360, height: 860 });
+  sideDockEl.appendChild(hiddenDockChat);
+  sideDockEl.appendChild(activeDockBrief);
+  worldLayer.appendChild(sideDockEl);
+
+  doc.getElementById = (id) => (id === 'egd-side-dock' ? sideDockEl : null);
+  doc.querySelector = (sel) => (sel === '#egd-side-dock' ? sideDockEl : null);
+  doc.querySelectorAll = () => [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onNodeClick: (node) => clickCalls.push(node.blockId),
+    onNodeFocus: (payload) => focusCalls.push(payload.node.blockId),
+    onContinueInChat: (brief, prompt) => {
+      chatCalls.push({ briefId: brief.id, prompt });
+      return true;
+    },
+  });
+
+  const brief = sampleSpatialBrief({
+    id: 'brief-postit-guard',
+    blocks: [
+      ...sampleSpatialBrief().blocks.slice(0, 2),
+      { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: '저배율 더블클릭 점검' },
+    ],
+  });
+  const expanded = ctrl.expand(brief, {
+    originX: 100,
+    originY: 100,
+    getZoom: () => 0.6,
+  });
+  const heroEl = expanded.nodeEls.find(el => el.dataset.blockId === 'b-hero');
+  const postItEl = expanded.nodeEls.find(el => el.dataset.blockId === 'user-note-1');
+
+  // 1. Clicking non-note content card fires onNodeClick; clicking or double-clicking Post-it NEVER fires onNodeClick or onNodeFocus
+  heroEl.dispatch('click', { bubbles: true });
+  assert.deepEqual(clickCalls, ['b-hero']);
+
+  postItEl.dispatch('click', { detail: 1, bubbles: true });
+  postItEl.dispatch('click', { detail: 2, bubbles: true });
+  postItEl.dispatch('dblclick', { bubbles: true });
+  assert.deepEqual(clickCalls, ['b-hero'], 'Post-it click/dblclick must NEVER invoke onNodeClick camera glide');
+  assert.deepEqual(focusCalls, [], 'Post-it dblclick must NEVER invoke onNodeFocus camera zoom');
+  assert.ok(postItEl.querySelector('.egd-brief-spatial-note-input'), 'Post-it dblclick still opens inline editor');
+  // Close editor via Escape
+  postItEl.querySelector('.egd-brief-spatial-note-input').dispatch('keydown', { key: 'Escape' });
+
+  // 2. At 0.6x zoom, a 2px screen tremor (3.33 world px >= 1) during double-click must NOT jitter Post-it into a drag
+  const origPostX = Number(postItEl.dataset.x);
+  const origPostY = Number(postItEl.dataset.y);
+  postItEl.dispatch('pointerdown', { button: 0, clientX: 400, clientY: 300 });
+  doc.dispatch('pointermove', { clientX: 402, clientY: 301 });
+  assert.equal(postItEl.dataset.dragging, undefined, '<4px screen movement must not enter dragging state even at 0.6x zoom');
+  assert.equal(Number(postItEl.dataset.x), origPostX);
+  assert.equal(Number(postItEl.dataset.y), origPostY);
+  // Firing dblclick while pointer drag is still open cancels the drag cleanly and opens editor
+  postItEl.dispatch('dblclick', { bubbles: true });
+  assert.ok(postItEl.querySelector('.egd-brief-spatial-note-input'), 'dblclick cancels active drag and opens editor');
+  // Subsequent stray pointermove must not move the card because drag was cancelled
+  doc.dispatch('pointermove', { clientX: 520, clientY: 420 });
+  assert.equal(Number(postItEl.dataset.x), origPostX);
+  assert.equal(Number(postItEl.dataset.y), origPostY);
+  postItEl.querySelector('.egd-brief-spatial-note-input').dispatch('keydown', { key: 'Escape' });
+
+  // 3. Dragging over Side-Dock when Brief tab is active (Chat tab hidden) MUST NOT glow or hijack drop
+  const frameHeader = expanded.frameEl.querySelector('.egd-brief-spatial-frame-header');
+  frameHeader.dispatch('mousedown', { button: 0, clientX: 160, clientY: 120 });
+  doc.dispatch('mousemove', { clientX: 1180, clientY: 320 });
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'Side-Dock showing Brief tab must NOT glow .egd-chat-drop-active');
+  doc.dispatch('mouseup', { clientX: 1180, clientY: 320 });
+  assert.equal(chatCalls.length, 0, 'Dropping on Side-Dock Brief tab must NOT hijack to Chat');
+
+  // 4. Port drag sets and clears data-port-dragging="true"
+  const portEl = postItEl.querySelectorAll('.egd-brief-spatial-port').find(el => el.getAttribute('data-port-side') === 'right');
+  assert.ok(portEl);
+  portEl.dispatch('pointerdown', { button: 0, clientX: 450, clientY: 320 });
+  doc.dispatch('pointermove', { clientX: 520, clientY: 340 });
+  assert.equal(postItEl.getAttribute('data-port-dragging'), 'true');
+  assert.equal(portEl.getAttribute('data-port-dragging'), 'true');
+  doc.dispatch('pointerup', { clientX: 520, clientY: 340 });
+  assert.equal(postItEl.getAttribute('data-port-dragging'), null);
+  assert.equal(portEl.getAttribute('data-port-dragging'), null);
+
+  ctrl.dispose();
+
+  // 5. Custom findChatDropTarget returning null MUST NOT fall through to DOM fallback even when dock has active Chat
+  hiddenDockChat.hidden = false;
+  hiddenDockChat.removeAttribute('hidden');
+  hiddenDockChat.className = 'egd-canvas-card egd-chat-card egd-side-dock-card egd-side-dock-active-pane';
+  hiddenDockChat.getBoundingClientRect = () => ({ left: 1080, top: 40, right: 1440, bottom: 900, width: 360, height: 860 });
+  let customFinderCalls = 0;
+  const ctrlCustom = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    findChatDropTarget: () => {
+      customFinderCalls += 1;
+      return null;
+    },
+    onContinueInChat: () => {
+      chatCalls.push({ briefId: 'should-not-fire' });
+      return true;
+    },
+  });
+  const exp2 = ctrlCustom.expand(brief, { originX: 100, originY: 100 });
+  const hdr2 = exp2.frameEl.querySelector('.egd-brief-spatial-frame-header');
+  hdr2.dispatch('mousedown', { button: 0, clientX: 160, clientY: 120 });
+  doc.dispatch('mousemove', { clientX: 1180, clientY: 320 });
+  assert.ok(customFinderCalls >= 1, 'custom findChatDropTarget was invoked');
+  assert.equal(sideDockEl.classList.contains('egd-chat-drop-active'), false, 'null from custom findChatDropTarget must NOT fall through to DOM fallback');
+  doc.dispatch('mouseup', { clientX: 1180, clientY: 320 });
+  assert.equal(chatCalls.length, 0);
+  ctrlCustom.dispose();
 });
