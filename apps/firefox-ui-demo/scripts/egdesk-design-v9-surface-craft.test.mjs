@@ -1608,7 +1608,7 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
           </div>
         </div>
 
-        <div id="zoom-card" class="egd-canvas-card egd-browser-card egd-entity-active" data-agent-follow-target="true" style="position: absolute; left: 160px; top: 20px; width: 420px; height: 320px;">
+        <div id="zoom-card" class="egd-canvas-card egd-browser-card egd-entity-active" data-agent-follow-target="true" style="position: absolute; left: 160px; top: 120px; width: 420px; height: 320px;">
           <div id="zoom-controls" class="egd-zoom-out-controls" data-testid="card-zoom-out-controls">
             <button id="zoom-focus-btn" type="button" class="egd-zoom-out-control-btn" data-testid="zoom-out-action-focus" data-action="focus" data-tone="default">집중 보기</button>
             <button id="zoom-dock-btn" type="button" class="egd-zoom-out-control-btn" data-testid="zoom-out-action-side-dock" data-action="side-dock" data-tone="default">사이드 고정</button>
@@ -1616,20 +1616,68 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
           </div>
         </div>
 
-        <div class="egd-canvas-card egd-ontology-card" style="position: absolute; left: 620px; top: 260px; width: 460px; height: 280px;">
+        <div class="egd-canvas-card egd-ontology-card" style="position: absolute; left: 620px; top: 200px; width: 460px; height: 280px;">
           <div class="egd-ontology-human">
             <button id="onto-promote" type="button" class="egd-ontology-human-promote-frame egd-ontology-human-ghost-btn" data-testid="ontology-promote-frame">캔버스에 묶기</button>
           </div>
         </div>
 
-        <div class="egd-canvas-card egd-chat-card" style="position: absolute; left: 620px; top: 560px; width: 420px; height: 180px;">
-          <button id="work-bubble" type="button" class="egd-codex-working-bubble" data-agent-following="true">따라보는 중</button>
-          <button id="work-activity" type="button" class="egd-codex-working-activity-btn" data-testid="chat-agent-working-activity">활동 보기</button>
+        <div id="canvas-chat-card" class="egd-canvas-card egd-chat-card egd-entity-active" style="position: absolute; left: 620px; top: 520px; width: 520px; height: 260px;">
+          <div id="canvas-chat-head" class="egd-codex-thread-active-head">
+            <button type="button" class="egd-codex-conversation-back">&lt;</button>
+            <div id="canvas-chat-title" class="egd-codex-thread-active-title">라운드2 채팅 카드</div>
+            <button type="button" class="egd-codex-engine-chip">Codex</button>
+            <button type="button" class="egd-codex-conversation-menu-trigger">...</button>
+            <div id="canvas-chat-members-row" class="egd-codex-thread-members-row">
+              <div id="canvas-chat-members-empty" class="egd-codex-thread-members"></div>
+              <button id="canvas-chat-invite" type="button" class="egd-codex-chip egd-codex-thread-members-action egd-codex-thread-invite-trigger">초대</button>
+            </div>
+          </div>
+          <div class="egd-codex-chat-shell">
+            <button id="work-bubble" type="button" class="egd-codex-working-bubble" data-agent-following="true">따라보는 중</button>
+            <button id="work-activity" type="button" class="egd-codex-working-activity-btn" data-testid="chat-agent-working-activity">활동 보기</button>
+            <div class="egd-codex-footer">
+              <section class="egd-context-suggest" data-collapsed="true">
+                <div class="egd-context-suggest-head">
+                  <button id="chat-suggest-toggle" type="button" class="egd-context-suggest-toggle">이것도 붙일까요?</button>
+                </div>
+              </section>
+              <div id="chat-input-row" class="egd-codex-input-row" data-egd-composer-revealed="true" data-egd-composer-toggle-hidden="true">
+                <div id="chat-input-tray" class="egd-chat-input-tray">
+                  <button type="button" data-testid="chat-attach-open">+ 첨부</button>
+                  <div id="chat-project-quiet" class="egd-chat-input-chip egd-chat-project-target" data-testid="chat-project-target" data-source="none">
+                    <button type="button" class="egd-chat-project-open">실행 프로젝트</button>
+                  </div>
+                  <div id="chat-att-1" class="egd-chat-input-chip" data-testid="chat-attachment">
+                    <button id="chat-att-1-label" type="button" class="egd-chat-chip-inspect">The Internet</button>
+                    <button id="chat-att-1-rm" type="button" class="egd-chat-chip-remove">×</button>
+                  </div>
+                  <div id="chat-att-2" class="egd-chat-input-chip" data-testid="chat-attachment">
+                    <button id="chat-att-2-label" type="button" class="egd-chat-chip-inspect">app.js</button>
+                    <button type="button" class="egd-chat-chip-remove">×</button>
+                  </div>
+                </div>
+                <textarea class="egd-codex-input"></textarea>
+                <div class="egd-codex-compose-actions"><button type="button" class="egd-codex-send">S</button></div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
-      <aside id="egd-side-dock" data-layout="stack" style="position: fixed; top: 0; right: 0; bottom: 0; width: 420px; display: flex; flex-direction: column;">
+      <div id="egd-desk-rail">
+        <div class="egd-rail-section egd-rail-right">
+          <button id="rail-save-live" type="button" class="egd-rail-icon egd-rail-save-btn" data-testid="board-save">S</button>
+          <button id="rail-save-hidden" type="button" class="egd-rail-icon egd-rail-save-btn" data-testid="board-save" hidden>S</button>
+        </div>
+      </div>
+
+      <aside id="egd-side-dock" data-layout="stack" style="position: fixed; top: 52px; right: 0; bottom: 0; width: 420px; display: flex; flex-direction: column;">
         <div class="egd-side-dock-head">
+          <div id="sd-tabs" class="egd-side-dock-tabs" role="tablist">
+            <button type="button" class="egd-side-dock-tab" aria-selected="true">브리프</button>
+          </div>
+          <span id="sd-stack-summary" class="egd-side-dock-stack-summary" data-testid="side-dock-stack-summary" data-count="2" data-visible-count="2">사이드 스택 · 2</span>
           <div class="egd-side-dock-actions egd-side-dock-controls">
             <button id="sd-layout-btn" type="button" class="egd-side-dock-btn egd-side-dock-layout-btn" data-testid="side-dock-layout-toggle" aria-pressed="true">탭 보기</button>
           </div>
@@ -1637,14 +1685,34 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
         <div id="sd-stage" class="egd-side-dock-stage" data-layout="stack">
           <section id="sd-item-1" class="egd-side-dock-stack-item egd-side-dock-stack-item-active" data-collapsed="false" data-active="true" style="flex: 1 1 0%;">
             <div id="sd-head-1" class="egd-side-dock-stack-head" role="button" aria-expanded="true">
-              <span id="sd-kind-1" class="egd-side-dock-stack-kind">대화</span>
+              <span id="sd-kind-1" class="egd-side-dock-stack-kind">브리프</span>
               <span id="sd-title-1" class="egd-side-dock-stack-title">아주 긴 사이드 공간 스택 제목 테스트입니다</span>
               <button type="button" class="egd-side-dock-stack-toggle">▾</button>
               <button type="button" class="egd-side-dock-stack-unpin">×</button>
             </div>
-            <div class="egd-side-dock-stack-body">
-              <div id="sd-live-card" class="egd-canvas-card egd-side-dock-card">
-                <div id="sd-live-dots" class="egd-card-dots-shell"></div>
+            <div id="sd-body-1" class="egd-side-dock-stack-body">
+              <div id="sd-live-card" class="egd-canvas-card egd-side-dock-card egd-visual-brief-card">
+                <div id="sd-vb-card-head" class="egd-card-header">
+                  <div id="sd-live-dots" class="egd-card-dots-shell"></div>
+                </div>
+                <div class="egd-visual-brief-card-body">
+                  <article id="sd-vbrief" class="egd-vbrief" data-egd-brief-host="side-dock" data-brief-surface="inspector">
+                    <header id="sd-vbrief-header" class="egd-vbrief-header" data-brief-header="inspector">
+                      <div class="egd-vbrief-header-bar">
+                        <div class="egd-vbrief-meta-row"><span class="egd-vbrief-source-badge">Codex</span></div>
+                        <div class="egd-vbrief-actions" data-compact="true"><button type="button" class="egd-vbrief-btn">복사</button></div>
+                      </div>
+                      <div id="sd-vbrief-title-group" class="egd-vbrief-title-group">
+                        <h2 class="egd-vbrief-title">Wave 2 Live QA Visual Brief</h2>
+                        <p id="sd-vbrief-subtitle" class="egd-vbrief-subtitle">Compact inspector subtitle</p>
+                      </div>
+                    </header>
+                    <div id="sd-vbrief-tags" class="egd-vbrief-tags">
+                      <span class="egd-vbrief-tag">#inspector</span>
+                      <span class="egd-vbrief-tag">#wave-2</span>
+                    </div>
+                  </article>
+                </div>
               </div>
             </div>
           </section>
@@ -1684,6 +1752,17 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
       const pillHiddenDisplay = getComputedStyle(pill).display;
       pill.hidden = false;
 
+      const dockEl = document.getElementById('egd-side-dock');
+      const stageEl = document.getElementById('sd-stage');
+      dockEl.setAttribute('data-layout', 'tabs');
+      stageEl.setAttribute('data-layout', 'tabs');
+      const sdTabsDisplayInTabs = cs('sd-tabs').display;
+      const sdSummaryDisplayInTabs = cs('sd-stack-summary').display;
+      const sdVbriefHeaderHTabs = rect('sd-vbrief-header').height;
+      const sdVbriefGapSubToTagsTabs = rect('sd-vbrief-tags').top - rect('sd-vbrief-subtitle').bottom;
+      dockEl.setAttribute('data-layout', 'stack');
+      stageEl.setAttribute('data-layout', 'stack');
+
       return {
         snapRectRadius: cs('snap-rect').borderTopLeftRadius,
         snapRectBg: cs('snap-rect').backgroundColor,
@@ -1704,11 +1783,28 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
         minActiveDisplay,
 
         zoomControlsDisplay: cs('zoom-controls').display,
+        zoomControlsTop: cs('zoom-controls').top,
         zoomControlsTransform: cs('zoom-controls').transform,
+        zoomControlsBottomRect: rect('zoom-controls').bottom,
+        zoomCardTopRect: rect('zoom-card').top,
         zoomFocusColor: cs('zoom-focus-btn').color,
         zoomFocusBg: cs('zoom-focus-btn').backgroundColor,
         zoomCloseColor: cs('zoom-close-btn').color,
         zoomCloseBg: cs('zoom-close-btn').backgroundColor,
+
+        sdTabsDisplay: cs('sd-tabs').display,
+        sdSummaryDisplay: cs('sd-stack-summary').display,
+        sdTabsDisplayInTabs,
+        sdSummaryDisplayInTabs,
+        sdVbriefHeaderHTabs,
+        sdVbriefGapSubToTagsTabs,
+        sdSummaryColor: cs('sd-stack-summary').color,
+        sdBody1OverflowY: cs('sd-body-1').overflowY,
+        sdBody1MinH: cs('sd-body-1').minHeight,
+        sdVbCardHeadDisplay: cs('sd-vb-card-head').display,
+        sdVbriefHeaderH: rect('sd-vbrief-header').height,
+        sdVbriefGapSubToTags: rect('sd-vbrief-tags').top - rect('sd-vbrief-subtitle').bottom,
+        sdVbriefTitleGroupBasis: cs('sd-vbrief-title-group').flexBasis,
 
         sdLayoutPadL: cs('sd-layout-btn').paddingLeft,
         sdLayoutColor: cs('sd-layout-btn').color,
@@ -1722,6 +1818,22 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
         sdResizerCursor: cs('sd-resizer').cursor,
         sdLiveDotsDisplay: cs('sd-live-dots').display,
         sdBody2Hidden: cs('sd-body-2').display,
+
+        chatHeadWrap: cs('canvas-chat-head').flexWrap,
+        chatTitleTop: rect('canvas-chat-title').top,
+        chatInviteTop: rect('canvas-chat-invite').top,
+        chatAtt1MaxW: cs('chat-att-1').maxWidth,
+        chatAtt1LabelW: rect('chat-att-1-label').width,
+        chatAtt1RmBasis: cs('chat-att-1-rm').flexBasis,
+        chatTrayScrollbar: cs('chat-input-tray').scrollbarWidth,
+        chatTrayPadEnd: cs('chat-input-tray').paddingRight,
+        chatSuggestBorder: cs('chat-suggest-toggle').borderTopColor,
+        chatProjectQuietBorder: cs('chat-project-quiet').borderTopColor,
+
+        railSaveBg: cs('rail-save-live').backgroundColor,
+        railSaveShadow: cs('rail-save-live').boxShadow,
+        railSaveBorder: cs('rail-save-live').borderTopColor,
+        railSaveHiddenDisplay: cs('rail-save-hidden').display,
 
         efExpRadius: cs('ef-expanded').borderTopLeftRadius,
         efExpPointer: cs('ef-expanded').pointerEvents,
@@ -1740,7 +1852,10 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
         ontoPromoteBorder: cs('onto-promote').borderTopColor,
 
         followPos: cs('egd-agent-follow-pill').position,
-        followBottom: cs('egd-agent-follow-pill').bottom,
+        followTop: cs('egd-agent-follow-pill').top,
+        followTopRect: rect('egd-agent-follow-pill').top,
+        followBottomRect: rect('egd-agent-follow-pill').bottom,
+        viewportH: window.innerHeight,
         followRadius: cs('egd-agent-follow-pill').borderTopLeftRadius,
         followVisibleDisplay: pillVisibleDisplay,
         followHiddenDisplay: pillHiddenDisplay,
@@ -1805,13 +1920,27 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
     assert.equal(snap.minActiveDisplay, 'flex', `${label} minimized tile actions appear on active/hover`);
     checkAA(snap.minTitleColor, snap.minTileBg, `${label} minimized tile title AA contrast >= 4.5`);
 
-    // 3. Zoom-Out Usable Card Controls
+    // 3. Zoom-Out Usable Card Controls (floating ABOVE zoomed-out card, zero URL bar overlap)
     assert.equal(snap.zoomControlsDisplay, 'flex', `${label} zoom-out controls visible on active card when zoom < 0.65`);
-    assert.equal(snap.zoomControlsTransform, 'matrix(2, 0, 0, 2, 0, 0)', `${label} zoom-out controls inverse-scaled by --egd-zoom-control-scale`);
+    assert.equal(snap.zoomControlsTop, '-40px', `${label} zoom-out controls float cleanly above card at -40px`);
+    assert.match(snap.zoomControlsTransform, /^matrix\(2,\s*0,\s*0,\s*2,/, `${label} zoom-out controls inverse-scaled by --egd-zoom-control-scale`);
+    assert.ok(snap.zoomControlsBottomRect <= snap.zoomCardTopRect + 1, `${label} zoom-out controls sit above card top edge (${snap.zoomControlsBottomRect} <= ${snap.zoomCardTopRect})`);
     checkAA(snap.zoomFocusColor, snap.zoomFocusBg, `${label} zoom-out focus button AA contrast >= 4.5`);
     checkAA(snap.zoomCloseColor, snap.zoomCloseBg, `${label} zoom-out close danger button AA contrast >= 4.5`);
 
-    // 4. KakaoTalk Vertical Stack Side Space
+    // 4. KakaoTalk Vertical Stack Side Space & Side-Dock Visual Brief Zero-Void Header
+    assert.equal(snap.sdTabsDisplay, 'none', `${label} side-dock stack mode hides redundant horizontal tabs`);
+    assert.equal(snap.sdSummaryDisplay, 'flex', `${label} side-dock stack mode displays compact summary label`);
+    assert.equal(snap.sdTabsDisplayInTabs, 'flex', `${label} side-dock tabs mode keeps horizontal tabs visible`);
+    assert.equal(snap.sdSummaryDisplayInTabs, 'none', `${label} side-dock tabs mode hides stack summary label`);
+    assert.ok(snap.sdVbriefHeaderHTabs < 130, `${label} inspector visual brief header stays compact in tabs mode too (got ${snap.sdVbriefHeaderHTabs}px)`);
+    assert.ok(snap.sdVbriefGapSubToTagsTabs >= 0 && snap.sdVbriefGapSubToTagsTabs <= 36, `${label} tabs-mode brief tags flow immediately under subtitle (gap=${snap.sdVbriefGapSubToTagsTabs}px)`);
+    assert.equal(snap.sdBody1OverflowY, 'auto', `${label} side-dock stack body scrolls vertically without clipping`);
+    assert.equal(snap.sdBody1MinH, '0px', `${label} side-dock stack body permits flex shrink (min-height: 0)`);
+    assert.equal(snap.sdVbCardHeadDisplay, 'none', `${label} side-dock stack hides duplicate visual brief card header`);
+    assert.equal(snap.sdVbriefTitleGroupBasis, 'auto', `${label} inspector visual brief title-group resets flex-basis to auto (no 200px void)`);
+    assert.ok(snap.sdVbriefHeaderH < 130, `${label} inspector visual brief header stays compact without blank void (got ${snap.sdVbriefHeaderH}px)`);
+    assert.ok(snap.sdVbriefGapSubToTags >= 0 && snap.sdVbriefGapSubToTags <= 36, `${label} tags flow immediately under subtitle (gap=${snap.sdVbriefGapSubToTags}px)`);
     assert.ok(parseFloat(snap.sdLayoutPadL) >= 8, `${label} side-dock layout toggle keeps horizontal padding (${snap.sdLayoutPadL})`);
     assert.equal(snap.sdStageDir, 'column', `${label} side-dock stack stage lays out as vertical flex column`);
     assert.equal(snap.sdHeadH, 32, `${label} side-dock stack accordion header is 32px`);
@@ -1821,6 +1950,16 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
     assert.equal(snap.sdLiveDotsDisplay, 'none', `${label} side-dock stack hides canvas traffic dots on live cards`);
     assert.equal(snap.sdBody2Hidden, 'none', `${label} collapsed side-dock stack body hides cleanly`);
     checkAA(snap.sdHeadColor, snap.sdHeadBg, `${label} side-dock stack header AA contrast >= 4.5`);
+
+    // 4b. Active Chat Card Polish & Topbar Cleanliness
+    assert.equal(snap.chatHeadWrap, 'nowrap', `${label} Canvas Chat header keeps invite button on one clean row`);
+    assert.ok(Math.abs(snap.chatInviteTop - snap.chatTitleTop) <= 12, `${label} Canvas Chat invite button aligns on single row with title (${snap.chatInviteTop} vs ${snap.chatTitleTop})`);
+    assert.equal(snap.chatAtt1MaxW, '156px', `${label} attachment chips allow 156px readable width`);
+    assert.ok(snap.chatAtt1LabelW >= 48, `${label} attachment chip title renders legibly without collapsing (${snap.chatAtt1LabelW}px)`);
+    assert.equal(snap.chatAtt1RmBasis, '18px', `${label} attachment remove button uses compact 18px flex-basis`);
+    assert.equal(snap.chatTrayScrollbar, 'none', `${label} attachment chip tray hides distracting inner scrollbar`);
+    assert.equal(snap.chatTrayPadEnd, '0px', `${label} attachment chip tray gets full width when attachments are present`);
+    assert.equal(snap.railSaveHiddenDisplay, 'none', `${label} hidden topbar save button stays hidden`);
 
     // 5. Ontology-on-Canvas Entity Frames & Human Map Promote Button
     assert.equal(snap.efExpRadius, '18px', `${label} entity frame radius is 18px`);
@@ -1832,9 +1971,11 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
     checkAA(snap.efExpTitleColor, snap.efExpHeadBg, `${label} entity frame title pill AA contrast >= 4.5`);
     checkAA(snap.efExpFactsColor, snap.efExpFactsBg, `${label} entity frame fact badge AA contrast >= 4.5`);
 
-    // 6. Agent Camera Follow Pill, Target Highlight & Prezi SVG Connectors
-    assert.equal(snap.followPos, 'fixed', `${label} agent follow pill is fixed bottom-center`);
-    assert.equal(snap.followBottom, '20px', `${label} agent follow pill sits at 20px bottom`);
+    // 6. Agent Camera Follow Top-Center Dynamic Island Pill, Target Highlight & Prezi SVG Connectors
+    assert.equal(snap.followPos, 'fixed', `${label} agent follow pill is fixed top-center`);
+    assert.equal(snap.followTop, '62px', `${label} agent follow pill sits at 62px top below #egd-desk-rail`);
+    assert.ok(Math.abs(snap.followTopRect - 62) <= 1, `${label} agent follow pill renders at y=62px (${snap.followTopRect})`);
+    assert.ok(snap.followBottomRect < snap.viewportH - 80, `${label} agent follow pill stays clear of bottom dock (${snap.followBottomRect} < ${snap.viewportH - 80})`);
     assert.equal(snap.followRadius, '999px', `${label} agent follow pill uses pill radius`);
     assert.equal(snap.followVisibleDisplay, 'flex', `${label} agent follow pill shows as flex`);
     assert.equal(snap.followHiddenDisplay, 'none', `${label} agent follow pill hides cleanly when [hidden]`);
@@ -1856,5 +1997,11 @@ test('6. Wave 3 & Wave 4 Surface Craft: Drag-Snap, 96x96 Minimize, Zoom-Out Cont
   assert.equal(hcDark.followTargetBorderW, '2px', 'Agent follow target card paints crisp 2px border in High-Contrast');
   assert.equal(dark.ontoPromoteBorder, 'rgba(0, 0, 0, 0)', 'Human Map promote button stays borderless ghost pill in normal mode');
   assert.notEqual(hcDark.ontoPromoteBorder, 'rgba(0, 0, 0, 0)', 'Human Map promote button restores solid outline in High-Contrast');
+  assert.equal(dark.chatSuggestBorder, 'rgba(0, 0, 0, 0)', 'Collapsed context-suggest toggle stays borderless at rest in normal mode');
+  assert.notEqual(hcDark.chatSuggestBorder, 'rgba(0, 0, 0, 0)', 'Collapsed context-suggest toggle restores solid outline in High-Contrast');
+  assert.equal(dark.chatProjectQuietBorder, 'rgba(0, 0, 0, 0)', 'Quiet default project chip stays borderless in normal mode');
+  assert.equal(dark.railSaveBg, 'rgba(0, 0, 0, 0)', 'Topbar save button stays whisper-quiet transparent at rest in normal mode');
+  assert.equal(dark.railSaveShadow, 'none', 'Topbar save button drops loud primary glow at rest');
+  assert.notEqual(hcDark.railSaveBorder, 'rgba(0, 0, 0, 0)', 'Topbar save button restores crisp outline in High-Contrast');
   checkAA(hcDark.sdLayoutColor, hcDark.sdLayoutBg, 'HC dark active side-dock layout toggle AA contrast >= 4.5');
 });

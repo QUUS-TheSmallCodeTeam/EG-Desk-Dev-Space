@@ -30672,10 +30672,46 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-codex-footer .egd-codex-input-row > .egd-chat-input-tray,
 :root.egd-design-virtual.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-revealed="true"] > .egd-chat-input-tray {
+  max-height: 112px;
   border-bottom: 0;
   padding-top: 0;
   padding-bottom: 2px;
   gap: 5px;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+:root.egd-design-virtual.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row[data-egd-composer-toggle-hidden="true"],
+:root.egd-design-virtual.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-chat-main[data-kind="dm"] .egd-codex-footer .egd-codex-input-row[data-egd-composer-toggle-hidden="true"] {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "attachments attachments"
+    "draft actions";
+}
+:root.egd-design-virtual.egd-chat-first-composer[data-egd-chat-first-composer="on"] .egd-codex-input-row > button.egd-cfc-toggle[aria-expanded="true"]:not(:hover, :focus-visible) {
+  border-color: transparent;
+}
+:root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row:has([data-testid="chat-attachment"])) {
+  position: static;
+  z-index: auto;
+  block-size: auto;
+  margin: 0 0 6px;
+  padding: 4px 8px;
+}
+:root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row:has([data-testid="chat-attachment"])) > .egd-context-suggest-head {
+  position: static;
+  inset: auto;
+  pointer-events: auto;
+}
+:root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"] + .egd-codex-input-row:has([data-testid="chat-attachment"]) > .egd-chat-input-tray {
+  padding-inline-end: 0;
+}
+:root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-toggle {
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-toggle:hover {
+  background: var(--egd-hover);
+  color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > button[data-testid="chat-attach-open"] {
   min-height: 24px;
@@ -30704,7 +30740,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 11px;
   line-height: 1.2;
 }
+:root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray > .egd-chat-input-chip:is([data-testid="chat-project-origin"], .egd-chat-project-target:is([data-source="none"], [data-source="board"], [data-source="room"], [data-source="loading"], [data-source="saving"]):not(:has(.egd-chat-project-remove))) {
+  padding: 0 4px;
+  border-color: transparent;
+  background: transparent;
+}
+:root.egd-design-virtual .egd-codex-footer :is(.egd-chat-input-chip[data-testid="chat-attachment"], .egd-chat-attachment) {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 156px;
+}
 :root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-chip-inspect {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 124px;
   min-height: 22px;
   padding: 0 2px;
   border: 0;
@@ -30712,8 +30761,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
   font-size: 11px;
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 :root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-chip-remove {
+  flex: 0 0 18px;
   width: 18px;
   height: 18px;
   min-width: 18px;
@@ -30732,6 +30785,38 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip > button.egd-chat-chip-remove:hover {
   background: var(--egd-hover);
   color: var(--egd-on-surface);
+}
+:root.egd-design-virtual button.egd-codex-work-screen {
+  border-color: transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual button.egd-codex-work-screen:hover {
+  border-color: transparent;
+  background: var(--egdv-well-hover);
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row > .egd-codex-thread-members:empty),
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head:has(> .egd-codex-thread-members-row > .egd-codex-thread-members:empty) {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] .egd-chat-card:not(.egd-card-collapsed):not(:has(> .egd-chat-card-head > .egd-board-suggest)) .egd-codex-thread-active-head > .egd-codex-thread-members-row:has(> .egd-codex-thread-members:empty),
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head > .egd-codex-thread-members-row:has(> .egd-codex-thread-members:empty) {
+  flex: 0 0 auto;
+  width: auto;
+  margin-top: 0;
+  margin-inline: 0;
+  padding: 0;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head > .egd-codex-thread-members-row:has(> .egd-codex-thread-members:empty) > .egd-codex-thread-members {
+  display: none;
+}
+:root.egd-design-virtual .egd-chat-card:not(.egd-card-collapsed) .egd-codex-thread-active-head > .egd-codex-thread-members-row {
+  flex-wrap: nowrap;
 }
 :root.egd-design-virtual .egd-codex-footer .egd-chat-input-tray .egd-chat-send-scope[data-changed="0"]:not([open]) {
   display: none;
@@ -30775,6 +30860,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   .egd-rail-close-agenda-btn,
   .egd-rail-notice-btn
 ) {
+  display: none;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-rail-icon.egd-rail-save-btn[data-testid="board-save"] {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  box-shadow: none;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-rail-icon.egd-rail-save-btn[data-testid="board-save"]:is(:hover, :focus-visible):not(:disabled) {
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  box-shadow: none;
+}
+:root.egd-design-virtual #egd-desk-rail .egd-rail-icon.egd-rail-save-btn[data-testid="board-save"][hidden] {
   display: none;
 }
 :root.egd-design-virtual .egd-board-menu[data-testid="desk-menu-list"] > [data-testid="desk-debug-drawer-open"] {
@@ -30876,13 +30975,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding: 12px 12px 24px 16px;
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-header {
+  flex: 0 0 auto;
   flex-direction: column;
+  flex-wrap: nowrap;
   align-items: stretch;
+  justify-content: flex-start;
+  min-height: 0;
+  height: auto;
   gap: 6px;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--egdv-edge-soft);
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-header-bar {
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
@@ -30890,6 +30995,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 8px;
   width: 100%;
   min-width: 0;
+}
+:root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-title-group {
+  flex: 0 0 auto;
+  min-height: 0;
+  height: auto;
+  gap: 4px;
+}
+:root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-tags {
+  flex: 0 0 auto;
+  padding: 8px 0 4px;
+}
+:root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-summary {
+  flex: 0 0 auto;
+  margin: 6px 0 8px;
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-meta-row {
   flex: 1 1 auto;
@@ -30945,6 +31064,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   line-height: 1.45;
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-tour[data-compact="true"] {
+  flex: 0 0 auto;
   position: sticky;
   top: 0;
   z-index: 4;
@@ -30999,6 +31119,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-body {
+  flex: 0 0 auto;
   gap: 0;
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-block {
@@ -31043,6 +31164,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual .egd-codex-chat-shell .egd-codex-footer .egd-codex-input-row,
   :root.egd-design-virtual .egd-codex-bubble-user,
   :root.egd-design-virtual .egd-codex-footer .egd-chat-input-chip,
+  :root.egd-design-virtual .egd-codex-footer > .egd-context-suggest[data-collapsed="true"]:has(+ .egd-codex-input-row > .egd-chat-input-tray) > .egd-context-suggest-head > .egd-context-suggest-toggle,
+  :root.egd-design-virtual button.egd-codex-work-screen,
+  :root.egd-design-virtual #egd-desk-rail .egd-rail-icon.egd-rail-save-btn[data-testid="board-save"],
   :root.egd-design-virtual #egd-desk-minimap .egd-minimap-fit,
   :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-advanced-details {
     border: 1px solid var(--egd-outline);
@@ -31083,7 +31207,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
    3. Zoom-out inverse-scaled card quick controls below 0.65 zoom (EGDeskZoomTileRailCraft)
    4. KakaoTalk-style vertical stack Side Space with 32px accordion headers and 6px splitters (EGDeskSideDock)
    5. Ontology-on-Canvas Entity Frames, drop-target glow, 240x84 semantic collapsed tile, and Human Map promote button (EGDeskEntityFrames)
-   6. Opt-in Agent Camera Follow bottom-center pill, target highlight halo, working-bubble follow state, and Prezi SVG connectors (EGDeskAgentCameraFollow, EGDeskPreziTour)
+   6. Opt-in Agent Camera Follow top-center Dynamic Island pill, target highlight halo, working-bubble follow state, and Prezi SVG connectors (EGDeskAgentCameraFollow, EGDeskPreziTour)
    7. Full Light, Dark, High-Contrast (AA >= 4.5:1), touch hover-none, and reduced-motion parity. */
 
 /* ---- 1. OS-Style Drag-to-Snap Preview ---- */
@@ -31288,8 +31412,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual[data-egd-zoom-controls="active"] .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed) .egd-zoom-out-controls {
   position: absolute;
-  top: 10px;
-  right: 10px;
+  top: -40px;
+  right: auto;
+  left: 50%;
   z-index: 24;
   align-items: center;
   gap: 4px;
@@ -31298,8 +31423,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-radius: var(--egdv-radius-pill);
   background: var(--egd-surface-elevated);
   box-shadow: var(--egdv-sheen), var(--egdv-shadow-chrome);
-  transform: scale(var(--egd-zoom-control-scale, 1));
-  transform-origin: top right;
+  transform: translateX(-50%) scale(var(--egd-zoom-control-scale, 1));
+  transform-origin: bottom center;
   pointer-events: auto;
 }
 :root.egd-design-virtual[data-egd-zoom-controls="active"] .egd-canvas-card:not(.egd-card-fullscreen, .egd-card-collapsed):is(:hover, :focus-within, .egd-entity-active) .egd-zoom-out-controls:not([hidden]) {
@@ -31342,6 +31467,32 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 /* ---- 4. KakaoTalk-Style Vertical Stack Side Space ---- */
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-tabs {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock:not([data-layout="stack"]) .egd-side-dock-stack-summary,
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary[hidden] {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--egd-font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-actions {
+  margin-inline-start: auto;
+}
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-actions .egd-side-dock-layout-btn {
   min-width: 0;
   min-height: 26px;
@@ -31481,7 +31632,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--egd-on-surface) 30%, transparent) transparent;
   background: var(--egd-surface-elevated);
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body[hidden] {
@@ -31495,7 +31650,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   width: 100%;
   max-width: 100%;
   height: 100%;
-  max-height: 100%;
+  max-height: none;
   min-width: 0;
   min-height: 0;
   margin: 0;
@@ -31514,16 +31669,40 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > :is(.egd-side-dock-card, .egd-side-dock-custom)[hidden] {
   display: none;
 }
-:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card :is(.egd-card-resize-hit, .egd-card-dots-shell, .egd-window-grip) {
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card :is(.egd-card-resize-hit, .egd-card-dots-shell, .egd-window-grip, .egd-desk-window-pin-side) {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-visual-brief-card > .egd-card-header,
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-title-group {
   display: none;
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card > :is(.egd-card-header, .egd-chat-card-head > .egd-chat-card-header) {
-  min-height: 30px;
-  padding: 3px 10px;
+  min-height: 24px;
+  padding: 2px 8px;
   border-bottom-color: transparent;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-memo-card > .egd-card-header .egd-card-topbar {
+  min-height: 22px;
+  padding: 0;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-memo-card > .egd-card-header .egd-window-kind-icon {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-memo-card .egd-card-body {
+  padding: 4px 10px 10px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-memo-card .egd-memo-text {
+  min-height: 76px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body .egd-vbrief[data-brief-surface="inspector"] {
+  padding: 8px 12px 16px 14px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-header {
+  padding-bottom: 8px;
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-resizer {
   position: relative;
@@ -31766,7 +31945,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-agent-follow-pill {
   position: fixed;
   left: 50%;
-  bottom: 20px;
+  top: 62px;
+  bottom: auto;
   transform: translateX(-50%);
   z-index: 100180;
   display: inline-flex;
@@ -31974,6 +32154,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     border: 1px solid var(--egd-primary);
     background: var(--egd-primary);
     color: var(--egd-on-primary);
+  }
+  :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary {
+    color: var(--egd-on-surface);
   }
   :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-resizer {
     border-top: 1px solid var(--egd-outline);
