@@ -33223,16 +33223,39 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 /* ---- 3. Ontology Human Map topic rounding, overflow guard, bottom clearance, and merge CTA contrast ---- */
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-e,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-ne,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-se {
+  right: 0;
+}
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-w,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-nw,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-sw {
+  left: 0;
+}
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-s,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-se,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-sw {
+  bottom: 0;
+}
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-n,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-nw,
+:root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-ne {
+  top: 0;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-body, .egd-ontology-stage),
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human,
 :root.egd-design-virtual .egd-ontology-human {
   min-width: 0;
   max-width: 100%;
+  box-sizing: border-box;
   overflow-x: hidden;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-bar,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-bar {
   min-width: 0;
   max-width: 100%;
+  box-sizing: border-box;
   overflow-x: hidden;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topics,
@@ -33257,6 +33280,23 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egdv-onto-on-surface);
   font-weight: 700;
 }
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human[data-resource-timeline-active="true"] .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]),
+:root.egd-design-virtual .egd-ontology-human[data-resource-timeline-active="true"] .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]),
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human:has(.egd-ontology-resource-timeline) .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]),
+:root.egd-design-virtual .egd-ontology-human:has(.egd-ontology-resource-timeline) .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]) {
+  border-bottom-color: transparent;
+  background: transparent;
+  color: var(--egdv-onto-on-surface-variant);
+  font-weight: 500;
+  box-shadow: none;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human[data-resource-timeline-active="true"] .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]):hover,
+:root.egd-design-virtual .egd-ontology-human[data-resource-timeline-active="true"] .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]):hover,
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human:has(.egd-ontology-resource-timeline) .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]):hover,
+:root.egd-design-virtual .egd-ontology-human:has(.egd-ontology-resource-timeline) .egd-ontology-human-topic:is(.egd-ontology-human-topic-active, [aria-selected="true"]):hover {
+  background: var(--egdv-onto-well);
+  color: var(--egdv-onto-on-surface);
+}
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topic:focus-visible,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topic:focus-visible {
   border-radius: var(--egdv-radius-control);
@@ -33267,8 +33307,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-main {
   min-width: 0;
   max-width: 100%;
+  box-sizing: border-box;
+  overflow-y: auto;
   overflow-x: hidden;
-  padding-bottom: 40px;
+  gap: 12px;
+  padding-top: 14px;
+  padding-bottom: 32px;
   scroll-padding-bottom: 32px;
   scrollbar-width: thin;
 }
@@ -33276,14 +33320,35 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-human-columns, .egd-ontology-human-timeline) {
   min-width: 0;
   max-width: 100%;
-  padding-bottom: 24px;
+  box-sizing: border-box;
+  padding-bottom: 32px;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-slice,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-slice {
   min-width: 0;
   max-width: 100%;
+  box-sizing: border-box;
   overflow-x: hidden;
-  padding-bottom: 18px;
+  padding-bottom: 32px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-group, .egd-ontology-human-entry, .egd-ontology-human-parts),
+:root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-human-group, .egd-ontology-human-entry, .egd-ontology-human-parts) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-entry,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-entry {
+  padding: 9px 12px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-group-head,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-group-head {
+  padding: 6px 10px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-parts,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-parts {
+  gap: 5px;
+  padding: 0 6px 6px;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-merge-hint,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-merge-hint {
@@ -33306,13 +33371,26 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 
 /* ---- 4. Settings tab divider, scroll clearance, and disabled button legibility ---- */
 :root.egd-design-virtual .egd-settings-tabs {
+  flex-shrink: 0;
   position: relative;
-  z-index: 1;
+  z-index: 2;
   background: var(--egd-surface-elevated);
   border-bottom: 1px solid var(--egd-outline-variant);
 }
+:root.egd-design-virtual .egd-settings-tabs::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: calc(100% + 1px);
+  height: 18px;
+  background: linear-gradient(to bottom, var(--egd-surface-elevated) 0%, var(--egd-surface-elevated) 25%, transparent 100%);
+  pointer-events: none;
+}
 :root.egd-design-virtual .egd-settings-content {
-  padding-top: 18px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 16px;
   scroll-padding-top: 16px;
 }
 :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger)[disabled]:not(:focus-visible) {
@@ -33340,7 +33418,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 600;
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   color: var(--egd-primary-strong);
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-quota-more,
+:root.egd-design-virtual .egd-resource-quota-more {
+  white-space: nowrap;
 }
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn) {
   display: inline-flex;
@@ -33459,15 +33543,15 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   opacity: var(--egd-opacity-disabled);
 }
 :root.egd-design-virtual .egd-brief-spatial-tour-hud {
-  position: absolute;
+  position: fixed;
+  bottom: 76px;
   left: 50%;
-  bottom: 16px;
   transform: translateX(-50%);
-  z-index: 8;
+  z-index: 100080;
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  max-width: calc(100% - 32px);
+  max-width: min(640px, calc(100vw - 32px));
   min-height: 36px;
   padding: 4px 8px 4px 14px;
   border: 1px solid var(--egd-outline-variant);
@@ -33534,12 +33618,37 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+  align-items: start;
   min-width: 0;
   max-width: 100%;
-  padding-bottom: 24px;
+  box-sizing: border-box;
+  padding-bottom: 32px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human[data-compact="true"] .egd-ontology-resource-timeline,
+:root.egd-design-virtual .egd-side-dock-card.egd-ontology-card .egd-ontology-resource-timeline {
+  grid-template-columns: minmax(0, 1fr);
+}
+@container egd-ontology-human (max-width: 740px) {
+  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline,
+  :root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-band,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-band {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-bottom: 16px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-entry,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-entry {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline-band,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline-band {
@@ -33782,6 +33891,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
   :root.egd-design-virtual .egd-settings-tabs {
     border-bottom: 1px solid var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-settings-tabs::after {
+    background: none;
+    height: 0;
   }
   :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn[aria-pressed="true"] {
     border: 1px solid var(--egd-primary);

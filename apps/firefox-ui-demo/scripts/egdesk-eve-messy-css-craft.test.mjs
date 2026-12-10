@@ -118,6 +118,79 @@ test('EVEMESSYCRAFT fixes all 5-screen messy-desk visual defects and styles Wave
   assert.ok(bare.includes('@media (prefers-contrast: more), (forced-colors: active)'));
 });
 
+test('EVEMESSYCRAFT Wave 4 fixes viewport-fixed tour HUD, 3-column resource timeline, ontology 0px overflow, settings scroll buffer, and quota no-wrap', () => {
+  const rules = readCssRules(block);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.some((m) => m.includes('prefers-contrast: more')));
+  const declMap = (rule) => Object.fromEntries(rule ? rule.declarations : []);
+
+  // 1. Screen 06: viewport-fixed 1:1 Spatial Prezi Tour HUD
+  const hudRule = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-tour-hud'));
+  assert.ok(hudRule, 'tour HUD rule present');
+  const hud = declMap(hudRule);
+  assert.equal(hud.position, 'fixed');
+  assert.equal(hud.bottom, '76px');
+  assert.equal(hud.left, '50%');
+  assert.equal(hud.transform, 'translateX(-50%)');
+  assert.equal(hud['z-index'], '100080');
+
+  // 2. Screen 07: 3-column resource timeline grid + cleared topic underline when global timeline active
+  const rtRule = plain.find((r) => r.selectors.some((s) => s.endsWith('.egd-ontology-resource-timeline')));
+  assert.ok(rtRule, 'resource timeline rule present');
+  const rt = declMap(rtRule);
+  assert.equal(rt.display, 'grid');
+  assert.equal(rt['grid-template-columns'], 'repeat(3, minmax(0, 1fr))');
+  assert.equal(rt.gap, '12px');
+  assert.equal(rt['align-items'], 'start');
+  assert.equal(rt['padding-bottom'], '32px');
+
+  const clearTopicRule = plain.find((r) =>
+    r.selectors.some((s) => s.includes('.egd-ontology-human[data-resource-timeline-active="true"]') && s.includes('.egd-ontology-human-topic')),
+  );
+  assert.ok(clearTopicRule, 'global resource timeline clears active topic underline');
+  const clearTopic = declMap(clearTopicRule);
+  assert.equal(clearTopic['border-bottom-color'], 'transparent');
+  assert.equal(clearTopic.background, 'transparent');
+
+  // 3. Screen 04/07: eliminate 4px ontology card horizontal overflow + generous bottom clearance
+  const resizeEast = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-ontology-card > .egd-card-resize-hit-e'));
+  assert.ok(resizeEast, 'ontology card east resize handle clamped flush inside card');
+  assert.equal(declMap(resizeEast).right, '0');
+
+  const ontoMain = declMap(plain.find((r) => r.selectors.some((s) => s.endsWith('.egd-ontology-human-main'))));
+  assert.equal(ontoMain['padding-bottom'], '32px');
+  assert.equal(ontoMain['scroll-padding-bottom'], '32px');
+  assert.equal(ontoMain['box-sizing'], 'border-box');
+
+  const ontoSlice = declMap(plain.find((r) => r.selectors.some((s) => s.endsWith('.egd-ontology-human-slice'))));
+  assert.equal(ontoSlice['padding-bottom'], '32px');
+  assert.equal(ontoSlice['box-sizing'], 'border-box');
+
+  // 4. Screen 05: Settings Tab 4 clean scroll separation + .egd-resource-quota-more no-wrap
+  const settingsTabs = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-tabs')));
+  assert.equal(settingsTabs['flex-shrink'], '0');
+  assert.equal(settingsTabs.position, 'relative');
+  assert.equal(settingsTabs['z-index'], '2');
+
+  const settingsTabsFade = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-tabs::after'));
+  assert.ok(settingsTabsFade, 'settings tabs top scroll-fade buffer present');
+  assert.equal(declMap(settingsTabsFade)['pointer-events'], 'none');
+  assert.ok(
+    contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-tabs::after') && declMap(r).background === 'none'),
+    'high-contrast clears settings tabs top scroll-fade',
+  );
+
+  const settingsContent = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-content')));
+  assert.equal(settingsContent['overflow-y'], 'auto');
+  assert.equal(settingsContent.flex, '1 1 auto');
+  assert.equal(settingsContent['min-height'], '0');
+  assert.equal(settingsContent['padding-top'], '16px');
+  assert.equal(settingsContent['scroll-padding-top'], '16px');
+
+  const quotaMore = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-resource-quota-more')));
+  assert.equal(quotaMore['white-space'], 'nowrap');
+});
+
 test('EVEMESSYCRAFT CTA and high-pressure token pairs pass WCAG AA >= 4.5:1 in light and dark schemes', () => {
   for (const scheme of ['light', 'dark']) {
     const props = readRootProperties(css, { scheme });
