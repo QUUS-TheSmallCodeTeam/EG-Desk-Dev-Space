@@ -1271,6 +1271,7 @@ export function createOntologyZone(deps) {
         v2.humanObservedWidth = null;
         const stageWidth = observedWidth || Number(stage.clientWidth) || Number(humanCard?.clientWidth) || null;
         const inSideDock = Boolean(humanCard?.classList?.contains?.('egd-side-dock-card') || humanCard?.closest?.('#egd-side-dock'));
+        const inStackPane = Boolean(inSideDock || humanCard?.closest?.('.egd-side-dock-stack-item, [data-layout="stack"]'));
         const factSplitActive = humanDesignOn && (typeof recordLinks?.factSplitOn === 'function' ? recordLinks.factSplitOn() === true : graph?.factSplit === true); // EGDESK_MEMBRAIN_FACT_SPLIT (default off)
         const hvmOpts = { // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
           subjectId: v2.humanSubjectId,
@@ -1982,7 +1983,11 @@ export function createOntologyZone(deps) {
         },
           ...topicTabNodes,
         );
-        const topicBar = el('div', { class: 'egd-ontology-human-bar', data: { testid: 'ontology-human-bar' } },
+        const topicBar = el('div', {
+          class: 'egd-ontology-human-bar',
+          data: { testid: 'ontology-human-bar' },
+          ...((inStackPane || hvm.compact) ? { style: { flexShrink: '0' } } : {}),
+        },
           topicsEl,
           ...(overviewSummaryEl ? [overviewSummaryEl] : []),
           humanSearchInput,
@@ -2302,6 +2307,46 @@ export function createOntologyZone(deps) {
               ...(topicActions.length ? [el('div', { class: 'egd-ontology-human-topic-actions' }, ...topicActions)] : []),
             ),
           );
+          const mergePeers = Array.isArray(hvm.focusedTopic?.nearDuplicatePeers) ? hvm.focusedTopic.nearDuplicatePeers : [];
+          const mergePeer = graph?.windowLog === true && mergePeers.length > 0 ? mergePeers[0] : null;
+          if (mergePeer && A?.mergeSuggestionPrefix && A?.mergeAction) {
+            const mergeBusyKey = `merge:${hvm.focusedTopic.id}:${mergePeer.id}`;
+            const isMerging = v2.actionBusyKey === mergeBusyKey;
+            const anyBusy = Boolean(v2.actionBusyKey);
+            mainChildren.push(
+              el('div', {
+                class: 'egd-ontology-human-merge-hint',
+                role: 'status',
+                data: {
+                  testid: 'ontology-merge-suggestion',
+                  targetId: hvm.focusedTopic.id,
+                  sourceId: mergePeer.id,
+                },
+                style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexShrink: '0', flexWrap: 'wrap' },
+              },
+                el('span', { class: 'egd-ontology-human-merge-hint-text' }, A.mergeSuggestionPrefix(mergePeer.label)),
+                el('button', {
+                  type: 'button',
+                  class: 'egd-ontology-human-merge-btn egd-ontology-human-ghost-btn',
+                  data: {
+                    testid: 'ontology-merge-subject-btn',
+                    targetId: hvm.focusedTopic.id,
+                    sourceId: mergePeer.id,
+                  },
+                  ...(anyBusy ? { disabled: true } : {}),
+                  onclick: (ev) => {
+                    ev?.stopPropagation?.();
+                    void mergeSubjectAction(stage, localState, {
+                      targetId: hvm.focusedTopic.id,
+                      targetLabel: hvm.focusedTopic.label,
+                      sourceId: mergePeer.id,
+                      sourceLabel: mergePeer.label,
+                    }, humanRerender, mapV2);
+                  },
+                }, isMerging ? (A.merging || A.mergeAction) : A.mergeAction),
+              ),
+            );
+          }
           const sliceNodes = hvm.focusedTopic.slices.map((sl) => {
             const entryNodes = sl.entries.map((entry) => {
               if (entry.parts && entry.parts.length) {
@@ -2457,6 +2502,7 @@ export function createOntologyZone(deps) {
           ...(hasTopics ? { role: 'tabpanel', ...(activeTabId ? { 'aria-labelledby': activeTabId } : {}) } : {}),
           class: 'egd-ontology-human-main',
           data: { testid: 'ontology-human-main' },
+          ...((inStackPane || hvm.compact) ? { style: { minHeight: '0', overflowY: 'auto', flex: '1 1 0' } } : {}),
           onkeydown: (ev) => {
             if (!humanButtonsOrder.length || ev?.isComposing || ev?.keyCode === 229) return;
             const key = ev?.key;
@@ -2482,9 +2528,11 @@ export function createOntologyZone(deps) {
             look: humanDesignOn ? 'virtual' : 'base',
             layout: hvm.layout,
             compact: hvm.compact ? 'true' : 'false',
+            ...(inStackPane ? { stackResilient: 'true' } : {}),
             provenanceOpen: v2.humanSelectedKey ? 'true' : 'false',
             subjectId: hvm.focusedTopic?.id || '',
           },
+          ...((inStackPane || hvm.compact) ? { style: { minHeight: '0' } } : {}),
           onclick: (ev) => {
             if (!v2.humanMoreOpen) return;
             if (ev?.target?.closest?.('.egd-ontology-human-more-wrap')) return;
@@ -5595,6 +5643,38 @@ export function createOntologyZone(deps) {
     host.appendChild(backdrop);
     (isEdit || subjectVal ? factInput : subjectInput).focus?.();
     return backdrop;
+  }
+
+  async function mergeSubjectAction(stage, localState, { targetId, targetLabel, sourceId, sourceLabel }, rerender, mapV2) {
+    const v2 = ensureMapV2State(localState);
+    if (v2.actionBusyKey || !targetId || !sourceId) return;
+    const A = mapV2?.ONTOLOGY_AGENCY_TEXT;
+    v2.actionBusyKey = `merge:${targetId}:${sourceId}`;
+    v2.actionNote = null;
+    rerender();
+    let mergedChangeId = null;
+    let ok = false;
+    try {
+      const res = await postOntologyAction('subject/merge', { targetId, sourceId });
+      if (res.ok && res.result?.status === 'merged') {
+        ok = true;
+        if (typeof res.result?.changeId === 'string' && res.result.changeId) {
+          mergedChangeId = res.result.changeId;
+        }
+      }
+    } catch { ok = false; }
+    v2.actionBusyKey = null;
+    if (ok) {
+      v2.humanSubjectId = targetId;
+      v2.humanSelectedKey = null;
+      const doneMsg = typeof A?.mergeDone === 'function' ? A.mergeDone(sourceLabel || sourceId, targetLabel || targetId) : '';
+      v2.bannerNote = doneMsg ? { text: doneMsg, tone: 'ok', ...(mergedChangeId ? { changeId: mergedChangeId } : {}) } : null;
+      v2.pendingHumanFocus = { kind: 'topic', subjectId: targetId };
+      try { await stage._ontologyReloadLog?.(); } catch { /* next open reloads */ }
+      return;
+    }
+    v2.bannerNote = { text: A?.mergeFailed || ONTOLOGY_WINDOW_LOG_TEXT.failed, tone: 'error' };
+    rerender();
   }
 
   async function repairLintAction(stage, localState, rerender, mapV2) {

@@ -271,6 +271,9 @@ const NON_SUBJECT_TYPES = new Set([
   'reality',
 ]);
 
+const RETRACTED_STATUSES = new Set(['cancelled', 'canceled', 'retracted']);
+const DEFERRED_STATUSES = new Set(['deferred', 'on_hold', 'paused', 'hold']);
+
 const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '');
 const normTopic = (v) => str(v).normalize('NFKC').toLowerCase().replace(/\s+/g, '');
 const normSubjectCompact = (v) => str(v).normalize('NFKC').toLowerCase().replace(/[\s_·•/\p{Pd}]+/gu, '');
@@ -930,11 +933,19 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     const { subjectId: ownerId, partId } = resolveSubjectForNode(node);
     const occ = str(node.occurrenceId) ? occurrencesByRef.get(node.occurrenceId) : null;
     const snap = str(node.snapshotId) ? snapshotsById.get(node.snapshotId) : (occ ? snapshotsById.get(occ.snapshotId) : null);
-    const slice = ['past', 'present', 'future'].includes(node.timeSlice)
+    const factStatus = str(node.status).toLowerCase();
+    const isRetracted = RETRACTED_STATUSES.has(factStatus);
+    const isDeferred = DEFERRED_STATUSES.has(factStatus);
+    const rawSlice = ['past', 'present', 'future'].includes(node.timeSlice)
       ? node.timeSlice
       : (snap && ['past', 'present', 'future'].includes(snap.timeSlice))
         ? snap.timeSlice
         : (node.type === 'schedule' || node.type === 'event') ? 'future' : 'present';
+    const slice = isRetracted
+      ? 'past'
+      : (isDeferred && rawSlice === 'present')
+        ? 'future'
+        : rawSlice;
     const partNode = partId ? nodesById.get(partId) : null;
     const aboutNode = str(node.about) ? nodesById.get(node.about) : null;
     const occurrenceLabel = occ
@@ -984,6 +995,9 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
         || WORLD_LOOP_HUMAN_OWNERS.has(str(node.authority).toLowerCase()),
       ),
       supersededBy: str(node.supersededBy) || null,
+      status: factStatus || null,
+      retracted: isRetracted,
+      deferred: isDeferred,
       contradicts: (contradictsById.get(node.id) || []).slice(),
       scope: node.scope || null,
       scopeTag: scopeTag(node.scope),
@@ -1006,7 +1020,13 @@ export function buildOntologyWorldModel(graph, { roomId = 'all', subjectId = nul
     const parts = buildSnapshotParts(snap, occurrencesBySnapshot.get(snap.snapshotId) || [], nodesById, logsByRef, logsByNode, factsByOccurrence);
     const snapLogs = [...(logsBySnapshot.get(snap.snapshotId) || []), ...(logsByNode.get(snap.id) || [])];
     const snapNode = nodesById.get(snap.id) || null;
-    const slice = TIME_COLUMNS.includes(snap.timeSlice) ? snap.timeSlice : 'present';
+    const snapStatus = str(snap.status).toLowerCase();
+    const rawSnapSlice = TIME_COLUMNS.includes(snap.timeSlice) ? snap.timeSlice : 'present';
+    const slice = (RETRACTED_STATUSES.has(snapStatus) || snapStatus === 'superseded')
+      ? 'past'
+      : (DEFERRED_STATUSES.has(snapStatus) && rawSnapSlice === 'present')
+        ? 'future'
+        : rawSnapSlice;
     const planText = extractActiveSnapshotPlanText(snap, snapNode, rawLog);
     const snapItem = {
       itemKey: `snapshot:${snap.snapshotId}`,
@@ -1852,7 +1872,7 @@ export function buildOntologyHumanModel(graph, {
     for (const sn of Array.isArray(s?.snapshots) ? s.snapshots : []) scanLogs(sn?.evidence);
     return latest;
   };
-  const activeFactCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => !f.supersededBy).length : 0);
+  const activeFactCountOfSubject = (s) => (Array.isArray(s?.facts) ? s.facts.filter((f) => !f.supersededBy && !f.retracted).length : 0);
   const totalConflictCount = world.subjects.reduce((acc, s) => acc + conflictCountOfSubject(s), 0);
   const activeFilter = filter === 'conflicts' ? 'conflicts' : 'all';
   const activeSliceFilter = ['past', 'present', 'future'].includes(sliceFilter) ? sliceFilter : 'all';
@@ -1928,7 +1948,14 @@ export function buildOntologyHumanModel(graph, {
         const title = formatHumanFactTitle(fact, { factSplit: factSplitOn });
         const notes = [];
         if (fact.time && !looksLikeInternalKey(fact.time)) notes.push(fact.time);
-        if (fact.supersededBy) notes.push(T.supersededMark);
+        const statusCue = fact.retracted
+          ? ONTOLOGY_AGENCY_TEXT.statusCues.cancelled
+          : fact.deferred
+            ? ONTOLOGY_AGENCY_TEXT.statusCues.deferred
+            : fact.supersededBy
+              ? T.supersededMark
+              : '';
+        if (statusCue) notes.push(statusCue);
         if (fact.contradicts?.length) notes.push(T.contradictsMark);
         let provenance = buildHumanProvenance(fact.evidence, provOpts);
         const splitFactActive = Boolean(factSplitOn && fact.displayFact);
@@ -1947,7 +1974,10 @@ export function buildOntologyHumanModel(graph, {
           title,
           editValue,
           note: notes.join(' · '),
-          superseded: Boolean(fact.supersededBy),
+          superseded: Boolean(fact.supersededBy || fact.retracted),
+          ...(fact.retracted ? { retracted: true } : {}),
+          ...(fact.deferred ? { deferred: true } : {}),
+          ...(statusCue ? { statusCue } : {}),
           contradicts: Boolean(fact.contradicts?.length),
           humanConfirmed: Boolean(fact.humanDecision),
           parts: [],
@@ -1966,7 +1996,17 @@ export function buildOntologyHumanModel(graph, {
           ? cleanSnapTitle
           : T.partsHeading;
         const timeNote = snap.plannedTime || snap.pastTime || '';
-        const superseded = snap.status === 'superseded' || snap.status === 'cancelled';
+        const snapStatus = str(snap.status).toLowerCase();
+        const isCancelled = RETRACTED_STATUSES.has(snapStatus);
+        const isDeferred = DEFERRED_STATUSES.has(snapStatus);
+        const superseded = snapStatus === 'superseded' || isCancelled;
+        const statusCue = isCancelled
+          ? ONTOLOGY_AGENCY_TEXT.statusCues.cancelled
+          : isDeferred
+            ? ONTOLOGY_AGENCY_TEXT.statusCues.deferred
+            : superseded
+              ? T.supersededMark
+              : '';
         const partsList = [...snap.parts.physical, ...snap.parts.virtual].map((part) => {
           const partLabel = sanitizeHumanLabel(part.label);
           const partProv = buildHumanProvenance(part.evidence, provOpts);
@@ -1985,8 +2025,11 @@ export function buildOntologyHumanModel(graph, {
           kind: 'snapshot',
           title: heading,
           ...(bodyText ? { bodyText } : {}),
-          note: [timeNote, superseded ? T.supersededMark : ''].filter(Boolean).join(' · '),
+          note: [timeNote, statusCue].filter(Boolean).join(' · '),
           superseded,
+          ...(isCancelled ? { retracted: true } : {}),
+          ...(isDeferred ? { deferred: true } : {}),
+          ...(statusCue ? { statusCue } : {}),
           contradicts: false,
           parts: partsList,
           provenance: snapProv,
@@ -3511,6 +3554,58 @@ export function buildOntologyWorldLoopModel(graph, {
       return a.idx - b.idx;
     })
     .map((item) => item.t);
+  const isMergeableTopicNode = (node) => Boolean(
+    node
+    && node.type !== 'fact'
+    && node.type !== 'agent_note'
+    && node.type !== 'place'
+    && node.snapshotId == null
+    && node.timeSlice == null
+    && node.scope == null
+    && !isProhibitedMemoryNode(node),
+  );
+  const nearDupBuckets = new Map();
+  const topicById = new Map();
+  for (const topic of reorderedTopics) {
+    topicById.set(topic.id, topic);
+    const rawNode = rawNodesById.get(topic.id);
+    if (!isMergeableTopicNode(rawNode)) continue;
+    const keys = new Set(
+      [rawNode.label, topic.label, ...(Array.isArray(rawNode.aliases) ? rawNode.aliases : [])]
+        .map(normSubjectCompact)
+        .filter((k) => k.length >= 2),
+    );
+    for (const key of keys) {
+      let bucket = nearDupBuckets.get(key);
+      if (!bucket) { bucket = new Set(); nearDupBuckets.set(key, bucket); }
+      bucket.add(topic.id);
+    }
+  }
+  const nearDupPeersByTopicId = new Map();
+  for (const [key, ids] of nearDupBuckets) {
+    if (ids.size < 2) continue;
+    for (const id of ids) {
+      let peerMap = nearDupPeersByTopicId.get(id);
+      if (!peerMap) { peerMap = new Map(); nearDupPeersByTopicId.set(id, peerMap); }
+      for (const otherId of ids) {
+        if (otherId === id || peerMap.has(otherId)) continue;
+        const peerTopic = topicById.get(otherId);
+        if (!peerTopic) continue;
+        peerMap.set(otherId, {
+          id: peerTopic.id,
+          label: peerTopic.label,
+          key,
+          activeFactCount: peerTopic.activeFactCount || 0,
+        });
+      }
+    }
+  }
+  for (const topic of reorderedTopics) {
+    const peerMap = nearDupPeersByTopicId.get(topic.id);
+    topic.nearDuplicatePeers = peerMap
+      ? [...peerMap.values()].sort((a, b) => (b.activeFactCount - a.activeFactCount) || (a.id < b.id ? -1 : 1))
+      : [];
+  }
   let outTopics = reorderedTopics;
   let outFocusedTopic = base.focusedTopic;
   let outSupersededCount = 0;
@@ -3531,8 +3626,10 @@ export function buildOntologyWorldLoopModel(graph, {
     const wlVisibleSlices = activeSliceFilter !== 'all'
       ? outFocusedTopic.slices.filter((s) => s.slice === activeSliceFilter)
       : outFocusedTopic.slices;
+    const focusedTopicMeta = topicById.get(outFocusedTopic.id) || null;
     outFocusedTopic = {
       ...outFocusedTopic,
+      nearDuplicatePeers: Array.isArray(focusedTopicMeta?.nearDuplicatePeers) ? focusedTopicMeta.nearDuplicatePeers : [],
       slices: wlVisibleSlices,
       availableSlices: wlAvailableSlices,
       extras: activeFilter === 'conflicts' ? [] : outFocusedTopic.extras,
@@ -3659,6 +3756,16 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   relatedFlowTitle: '주제 연결 지도',
   relatedEdgeLabel: (n) => `연결 ${n}건`,
   relatedSubjectHint: (label) => `"${label}" 주제로 이동`,
+  mergeSuggestionPrefix: (label) => `비슷한 주제가 있어요: ${label}`,
+  mergeAction: '합치기',
+  merging: '합치는 중…',
+  mergeDone: (sourceLabel, targetLabel) => `"${sourceLabel}" 주제를 "${targetLabel}"에 합쳤습니다.`,
+  mergeFailed: '주제를 합치지 못했습니다. 다시 시도해 주세요.',
+  statusCues: Object.freeze({
+    cancelled: '취소됨',
+    deferred: '보류',
+    superseded: '이전 기록',
+  }),
   markdownCopy: Object.freeze({
     summaryLine: (active, confirmed, conflicts) => `- 활성 기억: ${active}건 · 내가 확정: ${confirmed}건 · 충돌: ${conflicts}건`,
     allTitle: '기억 지도 전체 백업',
