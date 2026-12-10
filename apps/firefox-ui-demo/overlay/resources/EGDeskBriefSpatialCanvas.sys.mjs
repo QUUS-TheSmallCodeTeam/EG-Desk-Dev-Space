@@ -1431,6 +1431,7 @@ export function createSpatialBriefController({
   document: documentArg = null,
   worldLayer,
   edgeLayer = null,
+  tourHudHost = null,
   onNodeClick = null,
   onNodeFocus = null,
   onFrameOverview = null,
@@ -1454,11 +1455,32 @@ export function createSpatialBriefController({
 
   // Map<briefId, { plan, frameEl, headerEl, resetBtn, tourBtn, nodeEls, noteOpeners, activeEditor, svgEl, labelLayer, edgeEls, projectedPositions, draggedPositions, initialOrigin, frameOffset, attachedCardRefs, tour, activeNodeIds, options, cleanupFns }>
   const entries = new Map();
+  const mountedTourHuds = new Map();
   const pendingAutoEditNodeIds = new Set();
   const autoEditedNodeIds = new Set();
   let activeBriefId = null;
   let activeTourBriefId = null;
   let adhocEdgeSeq = 0;
+
+  function resolveTourHudHost(entry) {
+    if (tourHudHost && typeof tourHudHost.appendChild === 'function') {
+      return tourHudHost;
+    }
+    const surfaceHost = typeof doc.getElementById === 'function' ? doc.getElementById('egd-surface') : null;
+    if (surfaceHost && typeof surfaceHost.appendChild === 'function') {
+      return surfaceHost;
+    }
+    return entry?.frameEl || null;
+  }
+
+  function removeMountedTourHud(briefId) {
+    if (!briefId) return;
+    const trackedHud = mountedTourHuds.get(briefId);
+    if (trackedHud) {
+      removeDomNode(trackedHud);
+      mountedTourHuds.delete(briefId);
+    }
+  }
 
   function computeSvgBounds(entry) {
     const f = entry.plan.frame;
@@ -2632,6 +2654,7 @@ export function createSpatialBriefController({
       removeDomNode(entry.tour.hudEl);
       entry.tour = null;
     }
+    removeMountedTourHud(entry.plan?.briefId);
     if (activeTourBriefId === entry.plan?.briefId) {
       activeTourBriefId = null;
     }
@@ -3300,6 +3323,7 @@ export function createSpatialBriefController({
     const targetBriefId = briefId || activeTourBriefId || activeBriefId;
     const entry = targetBriefId ? entries.get(targetBriefId) : null;
     if (!entry || !entry.tour) {
+      removeMountedTourHud(targetBriefId);
       return {
         ok: false,
         stopped: false,
@@ -3318,6 +3342,7 @@ export function createSpatialBriefController({
       entry.cleanupFns.delete(tour.teardown);
     }
     removeDomNode(tour.hudEl);
+    removeMountedTourHud(entry.plan.briefId);
     clearDataAttr(entry.frameEl, 'tourActive', 'data-tour-active');
     if (entry.tourBtn) {
       entry.tourBtn.setAttribute('aria-pressed', 'false');
@@ -3447,7 +3472,10 @@ export function createSpatialBriefController({
     hudEl.addEventListener('pointerdown', stopDragProp);
     hudEl.addEventListener('mousedown', stopDragProp);
     hudEl.addEventListener('dblclick', stopDragProp);
-    entry.frameEl?.appendChild(hudEl);
+    removeMountedTourHud(entry.plan.briefId);
+    const hudHost = resolveTourHudHost(entry);
+    hudHost?.appendChild(hudEl);
+    mountedTourHuds.set(entry.plan.briefId, hudEl);
 
     const onTourKeydown = ev => {
       if (!ev || !entry.tour?.active) return;
@@ -3817,6 +3845,10 @@ export function createSpatialBriefController({
     for (const id of collapsedIds) {
       collapse(id);
     }
+    for (const hudEl of mountedTourHuds.values()) {
+      removeDomNode(hudEl);
+    }
+    mountedTourHuds.clear();
     activeBriefId = null;
     activeTourBriefId = null;
     return { collapsedIds };

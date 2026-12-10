@@ -2142,3 +2142,67 @@ test('P1 #4: 6 external card-ref edges to 1 Entity Frame emit 6 dashed paths, 6 
   assert.equal(worldLayer.children.length, 0);
   assert.equal(edgeLayer.children.length, 0);
 });
+
+test('Spatial Brief v2 #5: viewport-fixed tourHudHost mounts tour HUD outside worldLayer with data-brief-id and removes cleanly on stopTour/collapse/dispose', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const explicitHudHost = doc.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  explicitHudHost.setAttribute('id', 'egd-surface-host');
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    tourHudHost: explicitHudHost,
+  });
+
+  const expanded = ctrl.expand(sampleSpatialBrief({ id: 'brief-hud-fixed' }), { originX: 120, originY: 120 });
+  assert.equal(expanded.ok, true);
+  const frameEl = expanded.frameEl;
+
+  // Start tour -> HUD mounts inside explicitHudHost (NOT inside transformed worldLayer/frameEl)
+  const started = ctrl.startTour('brief-hud-fixed');
+  assert.equal(started.ok, true);
+  assert.equal(frameEl.querySelector('.egd-brief-spatial-tour-hud'), null, 'HUD is NOT inside zoomed frameEl');
+  assert.equal(worldLayer.querySelector('.egd-brief-spatial-tour-hud'), null, 'HUD is NOT inside worldLayer');
+  const hudEl = explicitHudHost.querySelector('.egd-brief-spatial-tour-hud');
+  assert.ok(hudEl, 'HUD mounts directly inside tourHudHost');
+  assert.equal(hudEl.getAttribute('data-brief-id'), 'brief-hud-fixed', 'HUD stamps data-brief-id');
+  assert.equal(hudEl.dataset.briefId, 'brief-hud-fixed');
+
+  // stopTour removes HUD cleanly with zero orphans
+  const stopped = ctrl.stopTour('brief-hud-fixed');
+  assert.equal(stopped.stopped, true);
+  assert.equal(explicitHudHost.querySelector('.egd-brief-spatial-tour-hud'), null, 'stopTour removes HUD from tourHudHost');
+  assert.equal(explicitHudHost.children.length, 0);
+
+  // collapse() while tour is active removes HUD cleanly with zero orphans
+  ctrl.startTour('brief-hud-fixed');
+  assert.equal(explicitHudHost.querySelectorAll('.egd-brief-spatial-tour-hud').length, 1);
+  const collapsed = ctrl.collapse('brief-hud-fixed');
+  assert.equal(collapsed.collapsed, true);
+  assert.equal(explicitHudHost.querySelector('.egd-brief-spatial-tour-hud'), null, 'collapse removes HUD cleanly');
+  assert.equal(explicitHudHost.children.length, 0);
+
+  // dispose() while tour is active removes HUD cleanly with zero orphans
+  ctrl.expand(sampleSpatialBrief({ id: 'brief-hud-dispose' }), { originX: 120, originY: 120 });
+  ctrl.startTour('brief-hud-dispose');
+  assert.equal(explicitHudHost.querySelectorAll('.egd-brief-spatial-tour-hud').length, 1);
+  ctrl.dispose();
+  assert.equal(explicitHudHost.querySelector('.egd-brief-spatial-tour-hud'), null, 'dispose removes HUD cleanly');
+  assert.equal(explicitHudHost.children.length, 0);
+
+  // Default fallback prefers doc.getElementById('egd-surface') when tourHudHost is omitted
+  const { doc: doc2, worldLayer: wl2, edgeLayer: el2 } = createStrictSpatialDom();
+  const surfaceEl = doc2.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  surfaceEl.setAttribute('id', 'egd-surface');
+  doc2.getElementById = (id) => (id === 'egd-surface' ? surfaceEl : null);
+  const ctrl2 = createSpatialBriefController({ doc: doc2, worldLayer: wl2, edgeLayer: el2 });
+  const exp2 = ctrl2.expand(sampleSpatialBrief({ id: 'brief-hud-surface' }), { originX: 120, originY: 120 });
+  ctrl2.startTour('brief-hud-surface');
+  assert.equal(exp2.frameEl.querySelector('.egd-brief-spatial-tour-hud'), null);
+  const hud2 = surfaceEl.querySelector('.egd-brief-spatial-tour-hud');
+  assert.ok(hud2, 'defaults to #egd-surface when present in document');
+  assert.equal(hud2.getAttribute('data-brief-id'), 'brief-hud-surface');
+  ctrl2.dispose();
+  assert.equal(surfaceEl.children.length, 0);
+});

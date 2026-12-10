@@ -5614,6 +5614,64 @@ function extractRemainingPct(node) {
   return null;
 }
 
+function dedupeMachineDetailText(metricsLine, textDesc) {
+  const desc = str(textDesc);
+  if (!desc) return '';
+  if (!metricsLine) return desc;
+  const metricSet = new Set(
+    metricsLine
+      .split(/\s*[·|]\s*/)
+      .map((p) => p.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const hasCpu = /\bcpu\b/i.test(metricsLine);
+  const hasRam = /\bram\b/i.test(metricsLine);
+  const hasDisk = /디스크/.test(metricsLine);
+  const hasBattery = /배터리/.test(metricsLine);
+  const kept = [];
+  const seen = new Set();
+  for (const rawPart of desc.split(/\s*[·|]\s*/)) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const norm = part.toLowerCase();
+    if (metricSet.has(norm) || seen.has(norm)) continue;
+    if (hasDisk && /(?:저장\s*공간\s*여유|디스크\s*여유)/.test(part)) continue;
+    if (hasBattery && /배터리\s*\d+%/.test(part)) continue;
+    if (hasCpu && /\bcpu\s*\d+%/i.test(part)) continue;
+    if (hasRam && /\bram\s*\d+%/i.test(part)) continue;
+    seen.add(norm);
+    kept.push(part);
+  }
+  return kept.join(' · ');
+}
+
+function dedupeQuotaDetailText(summaryText, fallbackText, { label = '', badge = '' } = {}) {
+  const desc = str(fallbackText);
+  if (!desc) return '';
+  const combinedHead = [label, summaryText, badge].filter(Boolean).join(' · ');
+  const headParts = new Set(
+    combinedHead
+      .split(/\s*[·|]\s*/)
+      .map((p) => p.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  const hasRemaining = /남은\s*사용량|\d+%\s*남음/.test(combinedHead);
+  const hasReset = /초기화/.test(combinedHead);
+  const kept = [];
+  const seen = new Set();
+  for (const rawPart of desc.split(/\s*[·|]\s*/)) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    const norm = part.toLowerCase();
+    if (headParts.has(norm) || seen.has(norm)) continue;
+    if (hasRemaining && /(?:남은\s*사용량|\d+%\s*남음)/.test(part)) continue;
+    if (hasReset && /(?:주기\s*초기화\s*(?:대상|예정)|초기화\s*예정|갱신\s*예정)/.test(part)) continue;
+    seen.add(norm);
+    kept.push(part);
+  }
+  return kept.join(' · ');
+}
+
 /**
  * buildResourceTimelineModel(graph, options)
  * Pure 3-band chronological stream combining live ephemeral machine/quota resource nodes
@@ -5679,7 +5737,7 @@ export function buildResourceTimelineModel(graph, {
       const stateFact = stateFactBySubject.get(id);
       const textDesc = sanitizeHumanLabel(rn.summary || rn.body || rn.value || stateFact?.value || stateFact?.summary || '', '');
       const summary = metricsLine || textDesc || label;
-      const detail = metricsLine && textDesc && textDesc !== metricsLine ? textDesc : '';
+      const detail = metricsLine ? dedupeMachineDetailText(metricsLine, textDesc) : '';
       const whenLabel = formatHumanTime(rn.observedAt || rn.at || stateFact?.at, now);
       machineItems.push({
         id,
@@ -5716,7 +5774,9 @@ export function buildResourceTimelineModel(graph, {
       if (isFutureReset) {
         const parts = [countdownText, remainingText].filter(Boolean);
         const summary = parts.length ? parts.join(' · ') : (fallbackText || label);
-        const detail = parts.length && fallbackText && !parts.includes(fallbackText) ? fallbackText : '';
+        const detail = parts.length
+          ? dedupeQuotaDetailText(summary, fallbackText, { label, badge: A.resourceTimelinePerishableBadge })
+          : '';
         quotaResetItems.push({
           id,
           kind: 'quota_reset',
@@ -5734,12 +5794,16 @@ export function buildResourceTimelineModel(graph, {
         });
       } else {
         const summary = remainingText || fallbackText || label;
+        const detail = remainingText
+          ? dedupeQuotaDetailText(summary, fallbackText, { label, badge: A.resourceTimelineLiveBadge })
+          : '';
         const whenLabel = formatHumanTime(rn.observedAt || rn.at, now);
         presentResourceItems.push({
           id,
           kind: 'resource',
           title: label,
           summary,
+          ...(detail ? { detail } : {}),
           whenLabel,
           badge: A.resourceTimelineLiveBadge,
           timeSlice: 'present',
@@ -5935,7 +5999,6 @@ export function buildResourceTimelineModel(graph, {
   futureGoalItems.sort((a, b) => (b.atMs - a.atMs) || (a.id < b.id ? -1 : 1));
   recentFactItems.sort((a, b) => (b.atMs - a.atMs) || (Number(b.humanConfirmed) - Number(a.humanConfirmed)) || (a.id < b.id ? -1 : 1));
 
-  const cappedConfirmed = confirmedPresentFacts.slice(0, 8);
   const cappedFutureGoals = futureGoalItems.slice(0, 8);
   const cappedRecent = recentFactItems.slice(0, 12);
 
@@ -5954,7 +6017,7 @@ export function buildResourceTimelineModel(graph, {
         id: 'present_physical',
         timeSlice: 'present',
         title: A.resourceTimelineBandPresent,
-        items: [...machineItems, ...presentResourceItems, ...cappedConfirmed],
+        items: [...machineItems, ...presentResourceItems],
       },
       {
         id: 'upcoming_resets_goals',

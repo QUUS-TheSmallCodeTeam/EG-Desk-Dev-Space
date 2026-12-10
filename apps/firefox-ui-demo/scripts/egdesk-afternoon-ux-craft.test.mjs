@@ -773,6 +773,44 @@ test('6. Resource Popover reflects macOS vm_stat active memory (data-pressure="h
   assert.equal(standaloneDetail.getAttribute('data-mem-active-pct'), '91');
   assert.equal(standaloneDetail.getAttribute('data-pressure'), 'high');
 
+  // Case D: Multiple expiring quotas keep (외 1건) together with NBSP + .egd-resource-quota-more span so 1건) never orphan-wraps
+  queue.push({
+    ok: true,
+    json: async () => ({
+      ok: true,
+      telemetry: { cpuPct: 18, memUsedRatio: 0.72, memBasis: 'macos-vm-stat-active' },
+      quotas: [
+        {
+          engineId: 'claude-weekly',
+          label: 'Claude 주간',
+          remainingRatio: 0.79,
+          perishable: true,
+          isPaidCredit: false,
+          resetsAtMs: nowRef.value + 14 * 3600 * 1000,
+        },
+        {
+          engineId: 'codex-weekly',
+          label: 'Codex 주간',
+          remainingRatio: 0.52,
+          perishable: true,
+          isPaidCredit: false,
+          resetsAtMs: nowRef.value + 26 * 3600 * 1000,
+        },
+      ],
+      evaluation: {
+        initiative: 0.2,
+        explanation: '기기 여유가 충분해 차분히 진행하고 있습니다.',
+        suggestedBacklogActions: [],
+      },
+    }),
+  });
+  nowRef.value += 20000;
+  await api.syncResourceUtilizationPopoverInsight(detail);
+  const moreSpan = quotaEl.querySelector('.egd-resource-quota-more');
+  assert.ok(moreSpan, 'wraps (외 N건) suffix in .egd-resource-quota-more span');
+  assert.equal(moreSpan.textContent, '(외\u00A01건)');
+  assert.equal(quotaEl.textContent, '초기화 예정: Claude 주간 79% 남음 · 14시간 후 (외\u00A01건)');
+
   // Verify surface exposes openResourceUtilizationBrief cleanly on state.visualBrief & onOpenVisualBrief without altering 38-key deps
   assert.match(surfaceJs, /openResourceUtilizationBrief:\s*\(opts\)\s*=>\s*openResourceUtilizationBrief\(opts\)/);
   assert.match(surfaceJs, /onOpenVisualBrief\.openResourceBrief\s*=\s*\(opts\)\s*=>\s*openResourceUtilizationBrief\(opts\)/);

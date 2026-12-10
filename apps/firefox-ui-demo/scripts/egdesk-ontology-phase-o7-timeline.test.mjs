@@ -343,6 +343,7 @@ test('O7-01: buildResourceTimelineModel builds 3-band chronological stream with 
         layer: 'physical',
         timeSlice: 'present',
         observedAt: '2026-12-10T09:59:00.000Z',
+        summary: '기기 상태 보통 · 저장 공간 여유 185GB · 전원 연결됨',
         metrics: { cpuPct: 24, memUsedRatio: 0.62, diskFreeGb: 185 },
         ephemeralResourceProjection: true,
       },
@@ -352,6 +353,7 @@ test('O7-01: buildResourceTimelineModel builds 3-band chronological stream with 
         label: 'Codex 주간 한도',
         layer: 'virtual',
         timeSlice: 'future',
+        summary: '남은 사용량 65% (사용 35%) · 주기 초기화 대상',
         resetsAt: '2026-12-10T12:30:00.000Z',
         capacity: { usedRatio: 0.35, remainingRatio: 0.65, resetsAt: '2026-12-10T12:30:00.000Z' },
         perishable: true,
@@ -385,16 +387,18 @@ test('O7-01: buildResourceTimelineModel builds 3-band chronological stream with 
   assert.equal(bandRecent.id, 'recent_memories');
   assert.equal(bandRecent.title, '최근 기록된 기억');
 
-  // Band 1: live machine with CPU/RAM/디스크 + active confirmed present fact
+  // Band 1: live physical machine/system telemetry ONLY (zero duplicate memory fact cards from Band 3!)
   const machineItem = bandPresent.items.find((i) => i.kind === 'machine');
   assert.ok(machineItem, 'machine node appears in Band 1');
   assert.equal(machineItem.title, '작업 맥북');
   assert.match(machineItem.summary, /CPU 24%/);
   assert.match(machineItem.summary, /RAM 62%/);
   assert.match(machineItem.summary, /디스크 여유 185GB/);
-  assert.ok(bandPresent.items.some((i) => i.kind === 'confirmed_fact' && i.title.includes('64GB')), 'confirmed present fact appears in Band 1');
+  assert.equal(machineItem.detail, '기기 상태 보통 · 전원 연결됨', 'deduplicates 저장 공간 여유 when 디스크 여유 is already in summary');
+  assert.equal(bandPresent.items.some((i) => i.kind === 'confirmed_fact'), false, 'zero duplicate confirmed fact cards in Band 1');
+  assert.equal(model.confirmedFactCount, 1, 'still tracks confirmedFactCount on model');
 
-  // Band 2: expiring quota resets sorted soonest first + future goal/schedule
+  // Band 2: expiring quota resets sorted soonest first (no duplicated 남은 사용량) + future goal/schedule
   const quotaItems = bandUpcoming.items.filter((i) => i.kind === 'quota_reset');
   assert.equal(quotaItems.length, 2);
   assert.equal(quotaItems[0].id, 'resource-quota-claude', 'soonest reset (45m) comes first');
@@ -403,10 +407,11 @@ test('O7-01: buildResourceTimelineModel builds 3-band chronological stream with 
   assert.equal(quotaItems[1].id, 'resource-quota-codex');
   assert.match(quotaItems[1].summary, /2시간 30분 후 초기화/);
   assert.match(quotaItems[1].summary, /남은 사용량 65%/);
+  assert.equal(quotaItems[1].detail, undefined, 'deduplicates repeated 남은 사용량 / 주기 초기화 대상 in quota detail');
   assert.ok(bandUpcoming.items.some((i) => i.kind === 'future_goal' && i.title.includes('SSD 증설')), 'future schedule fact appears in Band 2');
   assert.ok(bandUpcoming.items.some((i) => i.kind === 'future_goal' && i.title.includes('무중단 배포')), 'future goal appears in Band 2');
 
-  // Band 3: recent past/present recorded memories (most recent first)
+  // Band 3: recent past/present recorded memories (including confirmed present fact, without duplicating into Band 1)
   assert.ok(bandRecent.items.some((i) => i.title.includes('64GB')));
   assert.ok(bandRecent.items.some((i) => i.title.includes('32GB')));
 
@@ -548,6 +553,10 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
   assert.equal(rtToggle.textContent, '실물 · 시간축');
   assert.equal(rtToggle.getAttribute('aria-pressed'), 'false');
 
+  const humanRootBefore = m1.cardBody.querySelector('[data-testid="ontology-human-map"]');
+  assert.equal(humanRootBefore.getAttribute('data-resource-timeline-active'), null, 'data-resource-timeline-active omitted before activation');
+  assert.equal(humanRootBefore.dataset.resourceTimelineActive, undefined);
+
   // Activate 실물 · 시간축
   clickEl(rtToggle);
   await settled();
@@ -557,6 +566,14 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
   assert.ok(rtRoot, 'renders unified 3-band stream container');
   assert.equal(rtRoot.dataset.hasLiveResources, 'true');
 
+  const humanRoot = m1.cardBody.querySelector('[data-testid="ontology-human-map"]');
+  assert.equal(humanRoot.getAttribute('data-resource-timeline-active'), 'true', 'sets data-resource-timeline-active="true" on .egd-ontology-human');
+  assert.equal(humanRoot.dataset.resourceTimelineActive, 'true');
+  const activeTopicTabsDuringRt = m1.cardBody
+    .querySelectorAll('[data-testid="ontology-human-topic"]')
+    .filter((btn) => btn.getAttribute('aria-selected') === 'true' || btn.classList.contains('egd-ontology-human-topic-active'));
+  assert.equal(activeTopicTabsDuringRt.length, 0, 'clears active topic highlight while global 실물 · 시간축 is active');
+
   const bands = m1.cardBody.querySelectorAll('[data-testid="ontology-resource-timeline-band"]');
   assert.equal(bands.length, 3);
   assert.deepEqual(
@@ -565,14 +582,14 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
   );
   assert.match(bands[0].textContent, /개발 맥북 프로/);
   assert.match(bands[0].textContent, /CPU 19% · RAM 55% · 디스크 여유 240GB/);
-  assert.match(bands[0].textContent, /현재 RAM 64GB 운영 중이다/);
+  assert.doesNotMatch(bands[0].textContent, /현재 RAM 64GB 운영 중이다/, 'Band 1 does not duplicate Band 3 confirmed memory cards');
   assert.match(bands[1].textContent, /Codex 주간 사용량/);
   assert.match(bands[1].textContent, /후 초기화/);
   assert.match(bands[1].textContent, /내달 GPU 노드 추가 예정/);
+  assert.match(bands[2].textContent, /현재 RAM 64GB 운영 중이다/);
   assert.match(bands[2].textContent, /작년엔 32GB 서버를 썼다/);
 
   // Zero <form>, <textarea>, or <select> inside .egd-ontology-human
-  const humanRoot = m1.cardBody.querySelector('[data-testid="ontology-human-map"]');
   assert.equal(humanRoot.querySelectorAll('form, textarea, select').length, 0, 'zero forms/selects inside .egd-ontology-human');
 
   // Click [현황 브리프] button
@@ -584,13 +601,14 @@ test('O7-02: Human Map renders 5th pill 실물 · 시간축 alongside 전체/과
   assert.equal(resourceBriefCalls[0].kind, 'resource');
   assert.equal(BriefSchema.validateVisualBrief(resourceBriefCalls[0].payload).ok, true);
 
-  // Clicking a memory entry in the timeline jumps straight back to that subject/fact in Human Map
+  // Clicking a memory entry in Band 3 jumps straight back to that subject/fact in Human Map and clears data-resource-timeline-active
   const factJumpItem = m1.cardBody
     .querySelectorAll('[data-testid="ontology-resource-timeline-item"]')
-    .find((n) => n.dataset.kind === 'confirmed_fact');
+    .find((n) => n.dataset.kind === 'recent_fact');
   assert.ok(factJumpItem);
   clickEl(factJumpItem);
   assert.equal(m1.cardBody.querySelector('[data-testid="ontology-resource-timeline"]'), null, 'exits timeline view on memory click');
+  assert.equal(m1.cardBody.querySelector('[data-testid="ontology-human-map"]').getAttribute('data-resource-timeline-active'), null, 'removes data-resource-timeline-active after exiting timeline');
   assert.equal(m1.cardBody.querySelector('[data-testid="ontology-human-topic-title"]')?.textContent, '회사 서버');
 
   // 2. Without onOpenResourceBrief, with onOpenVisualBrief -> renders [브리프로 요약]
@@ -735,9 +753,12 @@ test('O7-03: default 실물 · 시간축 loader fetches GET /ontology/graph?incl
   assert.equal(liveBands.length, 3);
   assert.match(liveBands[0].textContent, /로컬 컴퓨터/);
   assert.match(liveBands[0].textContent, /CPU 31% · RAM 71% · 디스크 여유 95GB/);
-  assert.match(liveBands[0].textContent, /SSH 포트는 2222번이다/);
+  assert.doesNotMatch(liveBands[0].textContent, /저장 공간 여유/, 'deduplicates 저장 공간 여유 in live machine Band 1');
+  assert.doesNotMatch(liveBands[0].textContent, /SSH 포트는 2222번이다/, 'zero duplicate fact cards in Band 1');
   assert.match(liveBands[1].textContent, /Codex 주간 한도/);
   assert.match(liveBands[1].textContent, /후 초기화/);
+  assert.equal((liveBands[1].textContent.match(/남은 사용량 75%/g) || []).length, 1, '남은 사용량 appears once in Band 2 quota card');
+  assert.match(liveBands[2].textContent, /SSH 포트는 2222번이다/);
 
   // Now verify offline fallback on a fresh mount without ephemeral nodes -> calm offline note + stored facts intact
   offlineMode = true;

@@ -40035,10 +40035,12 @@
     if (!BriefSpatialCanvas?.createSpatialBriefController) return null;
     const worldLayer = ensureSpatialBriefLayer();
     if (!worldLayer) return null;
+    const tourHudHost = document.getElementById('egd-surface') || document.documentElement || document.body || null;
     spatialBriefControllerInstance = BriefSpatialCanvas.createSpatialBriefController({
       doc: document,
       worldLayer,
       edgeLayer: worldLayer,
+      tourHudHost,
       renderBlockNode: renderSpatialBriefBlockNode,
       onNodeClick: (node) => {
         if (!node) return;
@@ -40086,6 +40088,7 @@
           activeBefore && (
             activeBefore.closest?.('.egd-brief-spatial-frame')
             || activeBefore.closest?.('.egd-brief-spatial-node')
+            || activeBefore.closest?.('.egd-brief-spatial-tour-hud')
             || activeBefore.dataset?.testid === 'spatial-brief-collapse'
           )
         );
@@ -56158,7 +56161,7 @@
     const top = active[0];
     const countdown = formatResourceQuotaCountdown(top.diffMs);
     if (!countdown) return '';
-    const suffix = active.length > 1 ? ` (외 ${active.length - 1}건)` : '';
+    const suffix = active.length > 1 ? ` (외\u00A0${active.length - 1}건)` : '';
     return `초기화 예정: ${top.label} ${top.remainingPct}% 남음 · ${countdown}${suffix}`;
   }
 
@@ -56314,7 +56317,19 @@
     }
     ui.textEl.textContent = explanation;
     if (ui.quotaEl) {
-      ui.quotaEl.textContent = quotaSummary;
+      ui.quotaEl.textContent = '';
+      if (quotaSummary) {
+        const moreMatch = quotaSummary.match(/^(.*?)(\s+\(외[\u00A0 ]+\d+건\))$/);
+        if (moreMatch) {
+          const leadText = `${moreMatch[1]} `;
+          ui.quotaEl.appendChild(
+            typeof document?.createTextNode === 'function' ? document.createTextNode(leadText) : leadText,
+          );
+          ui.quotaEl.appendChild(el('span', { class: 'egd-resource-quota-more' }, moreMatch[2].trim()));
+        } else {
+          ui.quotaEl.textContent = quotaSummary;
+        }
+      }
       ui.quotaEl.hidden = !quotaSummary;
     }
     if (ui.briefBtn) ui.briefBtn.hidden = false;

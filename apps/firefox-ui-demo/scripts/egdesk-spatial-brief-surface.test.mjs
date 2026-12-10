@@ -271,6 +271,7 @@ test('1. eg-desk-surface.uc.js wires EGDeskBriefSpatialCanvas, world layer, call
   );
   assert.ok(surfaceJs.includes("id: 'egd-spatial-brief-layer'"), 'mounts dedicated world-space spatial brief layer');
   assert.ok(surfaceJs.includes('BriefSpatialCanvas.createSpatialBriefController({'), 'instantiates createSpatialBriefController');
+  assert.ok(surfaceJs.includes('tourHudHost,'), 'passes viewport-level tourHudHost outside worldLayer to createSpatialBriefController');
   assert.ok(surfaceJs.includes('renderBlockNode: renderSpatialBriefBlockNode'), 'passes rich zero-innerHTML block renderer');
   assert.ok(surfaceJs.includes('onSpatialExpand: (brief, ctx) => expandSpatialBriefOnCanvas(brief, ctx)'), 'wires onSpatialExpand');
   assert.ok(surfaceJs.includes('onSpatialCollapse: (briefId) => collapseSpatialBriefOnCanvas(briefId)'), 'wires onSpatialCollapse');

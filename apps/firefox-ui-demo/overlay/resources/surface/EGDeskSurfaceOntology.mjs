@@ -1710,19 +1710,21 @@ export function createOntologyZone(deps) {
           }
           activateTopic(topicId);
         };
+        const resourceTimelineActive = v2.humanResourceTimeline === true;
         let activeTabId = null;
         const topicTabNodes = hvm.topics.map((topic, idx) => {
           const tabId = topicTabIdFor(topic, idx);
           const isTabActive = topic.active === true || (idx === 0 && !hvm.topics.some((t) => t.active));
+          const isTopicVisuallySelected = topic.active === true && !resourceTimelineActive;
           if (isTabActive) activeTabId = tabId;
           const tabBtn = el('button', {
             type: 'button',
             id: tabId,
             role: 'tab',
             tabindex: isTabActive ? '0' : '-1',
-            class: `egd-ontology-human-topic${topic.active ? ' egd-ontology-human-topic-active' : ''}`,
+            class: `egd-ontology-human-topic${isTopicVisuallySelected ? ' egd-ontology-human-topic-active' : ''}`,
             title: topic.label,
-            'aria-selected': topic.active ? 'true' : 'false',
+            'aria-selected': isTopicVisuallySelected ? 'true' : 'false',
             'aria-controls': humanPanelId,
             data: { testid: 'ontology-human-topic', subjectId: topic.id, ...(v2.searchQuery ? { searchMatch: 'true' } : {}) },
             onclick: (ev) => {
@@ -2124,7 +2126,6 @@ export function createOntologyZone(deps) {
         }
         const availSlices = Array.isArray(hvm.focusedTopic?.availableSlices) ? hvm.focusedTopic.availableSlices : [];
         const activeSlice = v2.humanSliceFilter || 'all';
-        const resourceTimelineActive = v2.humanResourceTimeline === true;
         const showSliceFilters = availSlices.length >= 2 || activeSlice !== 'all';
         const showResourceTimelinePill = Boolean(agencyCopy?.resourceTimelinePill && typeof mapV2.buildResourceTimelineModel === 'function');
         const showFilterBar = hvm.totalConflictCount > 0 || hvm.supersededCount > 0 || showSliceFilters || showResourceTimelinePill || Boolean(v2.searchQuery) || v2.humanFilter !== 'all' || v2.humanHideSuperseded === true;
@@ -2756,12 +2757,14 @@ export function createOntologyZone(deps) {
         }, ...mainChildren);
         humanRootEl = el('div', {
           class: 'egd-ontology-human',
+          ...(resourceTimelineActive ? { 'data-resource-timeline-active': 'true' } : {}),
           data: {
             testid: 'ontology-human-map',
             look: humanDesignOn ? 'virtual' : 'base',
             layout: hvm.layout,
             compact: hvm.compact ? 'true' : 'false',
             ...(inStackPane ? { stackResilient: 'true' } : {}),
+            ...(resourceTimelineActive ? { resourceTimelineActive: 'true' } : {}),
             provenanceOpen: v2.humanSelectedKey ? 'true' : 'false',
             subjectId: hvm.focusedTopic?.id || '',
           },
