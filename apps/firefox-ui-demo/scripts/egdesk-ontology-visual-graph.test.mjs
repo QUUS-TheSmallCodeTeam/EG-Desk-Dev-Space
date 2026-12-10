@@ -1743,3 +1743,85 @@ test('Responsive polish: 680px-820px Ontology header wraps into 2 tidy rows (>=8
   assert.equal(bar840.style.flexWrap, 'nowrap');
   assert.equal(topics840.style.flex, '1 1 140px');
 });
+
+test('Sim 6 polish: auto-fit viewBox padTop clears SVG top edge and floating legend pill for top-most node circle at 680x450 and 680x420', () => {
+  const nowMs = Date.now();
+  const liveResourceNodes = buildOntologyResourceNodes({
+    nowMs,
+    telemetry: { cpuPct: 20, memUsedRatio: 0.78, diskFreeGb: 200, batteryPct: 86 },
+    quotas: [
+      { engineId: 'codex-day', label: 'Codex 일간', usedRatio: 0.2, perishable: true, resetsAtMs: nowMs + 6 * 3600000 },
+      { engineId: 'claude', label: 'Claude 주간', usedRatio: 0.25, perishable: true, resetsAtMs: nowMs + 14 * 3600000 },
+      { engineId: 'codex', label: 'Codex 주간 한도', usedRatio: 0.4, perishable: true, resetsAtMs: nowMs + 140 * 3600000 },
+    ],
+  });
+
+  // Both the 5-subject + 4-live-resource Sim 6 constellation and the 9-subject dense constellation
+  const fiveSubjectGraph = {
+    nodes: [
+      makeNode('company-server', '회사 서버', { layer: 'physical' }),
+      makeNode('backup-store', '새벽 백업 저장소', { layer: 'virtual' }),
+      makeNode('orion-qa', '오리온-QA', { layer: 'virtual' }),
+      makeNode('deploy-rule', '배포 규칙', { layer: 'virtual' }),
+      makeNode('billing-sys', '결제 시스템', { layer: 'virtual' }),
+      makeFact('f-pg', 'company-server', 'uses', 'PostgreSQL 16'),
+      makeFact('f-disk', 'company-server', 'has_part', 'Disk', { layer: 'physical' }),
+      makeFact('f-ram', 'company-server', 'has_part', 'RAM', { layer: 'physical' }),
+      makeFact('f-cpu', 'company-server', 'has_part', 'CPU', { layer: 'physical' }),
+      makeFact('f-mac', 'company-server', 'runs_on', 'MacBook', { layer: 'physical' }),
+      makeFact('f-pc', 'company-server', 'has_part', '컴퓨터', { layer: 'physical' }),
+      makeFact('f-bak', 'backup-store', 'uses', 'S3'),
+      makeFact('f-qa', 'orion-qa', 'uses', 'QA'),
+      makeFact('f-ci', 'deploy-rule', 'uses', 'CI'),
+      makeFact('f-pay', 'billing-sys', 'uses', 'PG'),
+    ],
+    edges: [
+      { source: 'company-server', target: 'backup-store', kind: 'uses' },
+      { source: 'company-server', target: 'orion-qa', kind: 'uses' },
+      { source: 'company-server', target: 'deploy-rule', kind: 'uses' },
+      { source: 'company-server', target: 'billing-sys', kind: 'uses' },
+    ],
+  };
+
+  for (const [graphName, baseGraph] of [
+    ['5-subject Sim 6 graph', fiveSubjectGraph],
+    ['9-subject dense graph', makeNineSubjectDenseGraph()],
+  ]) {
+    const projectedRes = projectResourceNodesIntoOntologyGraph(baseGraph, liveResourceNodes);
+    for (const dims of [
+      { name: '680x450 card (svgH=302)', width: 648, height: 354, svgH: 302 },
+      { name: '680x420 card (svgH=292)', width: 648, height: 324, svgH: 292 },
+    ]) {
+      const gvm = MapV2.buildOntologyVisualGraphModel(baseGraph, {
+        resourceGraph: projectedRes,
+        focusedSubjectId: 'company-server',
+        selectedNodeId: 'company-server',
+        width: dims.width,
+        height: dims.height,
+      });
+      const vb = gvm.viewBox;
+      let topCircleY = Infinity;
+      let topNodeLabel = '';
+      for (const n of gvm.nodes) {
+        const circleTop = n.y - n.radius;
+        if (circleTop < topCircleY) {
+          topCircleY = circleTop;
+          topNodeLabel = n.label;
+        }
+      }
+      const vbTopClearance = topCircleY - vb.y;
+      assert.ok(
+        vbTopClearance >= 96,
+        `${graphName} @ ${dims.name}: top-most node (${topNodeLabel}) keeps >=96 viewBox units above circle top (got ${vbTopClearance.toFixed(1)})`,
+      );
+      // Projected screen pixel distance from SVG top edge with preserveAspectRatio="xMidYMid meet"
+      const scale = Math.min(dims.width / vb.width, dims.svgH / vb.height);
+      const yOff = (dims.svgH - vb.height * scale) * 0.5;
+      const screenCircleTopPx = yOff + vbTopClearance * scale;
+      assert.ok(
+        screenCircleTopPx >= 40,
+        `${graphName} @ ${dims.name}: top-most node (${topNodeLabel}) circle clears floating top-left legend pill (~38px) in screen px (got ${screenCircleTopPx.toFixed(1)}px)`,
+      );
+    }
+  }
+});

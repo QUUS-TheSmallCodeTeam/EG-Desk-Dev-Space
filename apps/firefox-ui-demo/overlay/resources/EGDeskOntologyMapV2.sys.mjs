@@ -7430,7 +7430,9 @@ export function buildOntologyVisualGraphModel(graph, {
     rawMinX = 0; rawMaxX = W; rawMinY = 0; rawMaxY = H;
   }
   const vbPadX = 28;
-  const padTop = 44;
+  // Reserve generous top clearance above the top-most node halo/label so its circle clears
+  // both the SVG top edge and the floating top-left legend pill (~38px) even at 680x450 / 680x420.
+  const padTop = 92;
   const padBottom = 56;
   const fitMinX = rawMinX - vbPadX;
   const fitMaxX = rawMaxX + vbPadX;

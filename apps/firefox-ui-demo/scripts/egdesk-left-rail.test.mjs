@@ -495,3 +495,51 @@ test('Board list panel CSS: 저장 and 새 Board in the top row keep the same bu
   assert.match(rule('.egd-agenda-switch-actions .egd-agenda-switch-action:focus-visible'), /outline: var\(--egd-focus-outline\);/);
   assert.match(declaration('renderAgendaSwitcherPanel'), /class: 'egd-agenda-switch-actions' \},\s*el\('button', \{\s*class: 'egd-agenda-switch-action',/);
 });
+
+test('Sim 6 polish: empty-desk guide hints hide when a Spatial Brief frame is mounted and reappear on dismiss', () => {
+  assert.equal(emptyCanvasHint({ cards: 0, shapes: 0, boards: 0, spatialBriefs: 1 }).visible, false, 'emptyCanvasHint hides when a Spatial Brief is mounted');
+  assert.equal(emptyCanvasHint({ cards: 0, shapes: 0, boards: 0, spatialBriefs: 0 }).visible, true, 'emptyCanvasHint shows again when Spatial Brief count returns to 0');
+
+  const live = { cards: 0, shapes: 0, boards: 0, spatialBriefs: 0, expandedBriefIds: [], saved: 0 };
+  const viewport = fakeNode('div', { id: 'egd-canvas-viewport' });
+  const layer = { id: 'egd-canvas-layer' };
+  const document = {
+    getElementById: id => viewport.all().find(node => node.attrs?.id === id) || null,
+    querySelectorAll: selector => ({
+      length: {
+        '.egd-canvas-card': live.cards,
+        '.egd-canvas-shape': live.shapes,
+        '.egd-board-region': live.boards,
+        '#egd-spatial-brief-layer .egd-brief-spatial-frame': live.spatialBriefs,
+      }[selector] || 0,
+    }),
+  };
+  class MutationObserver {
+    constructor(callback) { this.callback = callback; }
+    observe() {}
+  }
+  const source = ['emptyCanvasHintState', 'renderEmptyCanvasHint', 'syncEmptyCanvasHint', 'installEmptyCanvasHint'].map(declaration).join('\n');
+  const api = compileFunction(`${source}\nreturn { syncEmptyCanvasHint, installEmptyCanvasHint };`,
+    ['el', 'svgEl', 'document', 'window', 'LeftRail', 'agendaListEntries', 'MutationObserver', 'EMPTY_CANVAS_HINT_SETTLE_MS', 'spatialBriefControllerInstance'])(
+    el, (tag, props, ...children) => fakeNode(tag, props, children), document, { setTimeout: () => 1 },
+    LeftRail, () => Array.from({ length: live.saved }, (_, index) => entry(`b${index}`, `Board ${index}`)),
+    MutationObserver, 300, { getState: () => ({ expandedBriefIds: live.expandedBriefIds }) });
+  api.installEmptyCanvasHint(viewport, layer);
+  const hint = viewport.all().find(node => node.attrs.id === 'egd-canvas-hint');
+
+  // Truly empty desk -> guide pills visible
+  api.syncEmptyCanvasHint();
+  assert.equal(hint.dataset.visible, 'true');
+
+  // Standalone Spatial Brief mounted (0 standard cards) -> guide pills hide immediately
+  live.spatialBriefs = 1;
+  live.expandedBriefIds = ['brief-resource-1'];
+  api.syncEmptyCanvasHint();
+  assert.equal(hint.dataset.visible, 'false');
+
+  // Spatial Brief dismissed and desk is empty again -> guide pills reappear cleanly
+  live.spatialBriefs = 0;
+  live.expandedBriefIds = [];
+  api.syncEmptyCanvasHint();
+  assert.equal(hint.dataset.visible, 'true');
+});

@@ -2020,3 +2020,65 @@ test('16. Physical-World Co-Creation Surface Wiring: viewport mousedown skips Sp
   ctrl.dispose();
   host.dispose();
 });
+
+test('Sim 6 polish: Spatial Brief mount/dismiss syncs empty-desk guide hints AND SPACE_PAN_BLOCKED_SELECTOR blocks .egd-minimized-tile', () => {
+  // 1. expandSpatialBriefOnCanvas & collapseSpatialBriefOnCanvas both invoke syncEmptyCanvasHint()
+  const expandSrc = extractFunctionSource(surfaceJs, 'expandSpatialBriefOnCanvas');
+  const collapseSrc = extractFunctionSource(surfaceJs, 'collapseSpatialBriefOnCanvas');
+  assert.ok(expandSrc.includes('syncEmptyCanvasHint'), 'expandSpatialBriefOnCanvas syncs empty-desk hints on mount/update');
+  assert.ok(collapseSrc.includes('syncEmptyCanvasHint'), 'collapseSpatialBriefOnCanvas syncs empty-desk hints on dismiss');
+
+  let syncCalls = 0;
+  const expandedIds = [];
+  const fakeCtrl = {
+    expand: (brief) => {
+      expandedIds.push(brief.id);
+      return { ok: true, plan: { frame: { x: 0, y: 0, width: 640, height: 420 } } };
+    },
+    update: (brief) => ({ ok: true, updated: true, briefId: brief.id }),
+    collapse: (id) => {
+      const idx = expandedIds.indexOf(id);
+      if (idx >= 0) expandedIds.splice(idx, 1);
+      return { collapsed: true, briefId: id };
+    },
+  };
+  const lifecycleApi = new Function(
+    'ensureSpatialBriefController',
+    'collectOpenCardsForSpatialBrief',
+    'computeSpatialBriefOrigin',
+    'glideCameraWithPreziArc',
+    'syncEmptyCanvasHint',
+    'state',
+    'window',
+    'preziArcPlayerInstance',
+    'spatialBriefControllerInstance',
+    `let syncingSpatialChecklist = false;
+     let spatialCardEdgeRefreshRaf = 0;
+     ${expandSrc}
+     ${collapseSrc}
+     return { expandSpatialBriefOnCanvas, collapseSpatialBriefOnCanvas };`,
+  )(
+    () => fakeCtrl,
+    () => [],
+    () => ({ originX: 120, originY: 120 }),
+    () => {},
+    () => { syncCalls += 1; },
+    { zoom: 1 },
+    { cancelAnimationFrame() {} },
+    { cancel() {} },
+    fakeCtrl,
+  );
+
+  lifecycleApi.expandSpatialBriefOnCanvas({ id: 'brief-standalone-1', title: 'Resource Brief', blocks: [] });
+  assert.equal(syncCalls, 1, 'mounting a Spatial Brief calls syncEmptyCanvasHint() once');
+  lifecycleApi.expandSpatialBriefOnCanvas({ id: 'brief-standalone-1', title: 'Resource Brief', blocks: [] }, { isUpdate: true });
+  assert.equal(syncCalls, 2, 'updating a Spatial Brief calls syncEmptyCanvasHint()');
+  lifecycleApi.collapseSpatialBriefOnCanvas('brief-standalone-1');
+  assert.equal(syncCalls, 3, 'dismissing a Spatial Brief calls syncEmptyCanvasHint() so empty-desk hints restore');
+
+  // 2. SPACE_PAN_BLOCKED_SELECTOR includes .egd-minimized-tile so Space restore does not transiently set state.panModifier
+  const selMatch = surfaceJs.match(/const SPACE_PAN_BLOCKED_SELECTOR\s*=\s*'([^']+)'/);
+  assert.ok(selMatch, 'SPACE_PAN_BLOCKED_SELECTOR exists');
+  const selectorTokens = selMatch[1].split(',').map(s => s.trim());
+  assert.ok(selectorTokens.includes('.egd-minimized-tile'), 'SPACE_PAN_BLOCKED_SELECTOR includes .egd-minimized-tile');
+});

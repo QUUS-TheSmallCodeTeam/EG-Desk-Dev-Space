@@ -16559,12 +16559,17 @@
   const EMPTY_CANVAS_HINT_SETTLE_MS = 300;
 
   function emptyCanvasHintState() {
+    const spatialBriefDomCount = Number(document.querySelectorAll('#egd-spatial-brief-layer .egd-brief-spatial-frame')?.length) || 0;
+    const spatialBriefStateCount = typeof spatialBriefControllerInstance !== 'undefined'
+      ? (Number(spatialBriefControllerInstance?.getState?.()?.expandedBriefIds?.length) || 0)
+      : 0;
     const counts = {
       cards: document.querySelectorAll('.egd-canvas-card').length,
       shapes: document.querySelectorAll('.egd-canvas-shape').length,
       boards: document.querySelectorAll('.egd-board-region').length,
+      spatialBriefs: Math.max(spatialBriefDomCount, spatialBriefStateCount),
     };
-    const empty = counts.cards + counts.shapes + counts.boards === 0;
+    const empty = counts.cards + counts.shapes + counts.boards + counts.spatialBriefs === 0;
     return LeftRail.emptyCanvasHint({
       ...counts,
       // Read the saved Boards only while the hint shows; the left cue names what the rail offers.
@@ -39479,6 +39484,12 @@
         hostLayer.appendChild(existing);
       }
     }
+    if (!existing._egdEmptyHintObserved && typeof MutationObserver === 'function' && typeof syncEmptyCanvasHint === 'function') {
+      existing._egdEmptyHintObserved = true;
+      try {
+        new MutationObserver(() => syncEmptyCanvasHint()).observe(existing, { childList: true });
+      } catch {}
+    }
     spatialBriefLayerEl = existing;
     return spatialBriefLayerEl;
   }
@@ -40295,16 +40306,19 @@
     const openCanvasCards = collectOpenCardsForSpatialBrief();
     const getZoom = () => Math.max(0.1, state.zoom || 1);
     if (ctx?.isUpdate) {
-      return ctrl.update(brief, {
+      const updated = ctrl.update(brief, {
         openCanvasCards,
         getZoom,
         ...(typeof ctx?.autoEditNodeId === 'string' && ctx.autoEditNodeId
           ? { autoEditNodeId: ctx.autoEditNodeId }
           : {}),
       });
+      if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
+      return updated;
     }
     const { originX, originY } = computeSpatialBriefOrigin(openCanvasCards, brief);
     const expanded = ctrl.expand(brief, { originX, originY, openCanvasCards, getZoom });
+    if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
     if (expanded?.plan?.frame) {
       glideCameraWithPreziArc(expanded.plan.frame, { paddingPx: 72, maxZoom: 0.95 });
     }
@@ -40317,7 +40331,9 @@
       spatialCardEdgeRefreshRaf = 0;
     }
     try { preziArcPlayerInstance?.cancel?.(); } catch {}
-    return spatialBriefControllerInstance?.collapse?.(briefId) || { collapsed: false, briefId: briefId || null };
+    const collapsed = spatialBriefControllerInstance?.collapse?.(briefId) || { collapsed: false, briefId: briefId || null };
+    if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
+    return collapsed;
   }
 
   function highlightSpatialBriefNode(briefId, blockIndex) {
@@ -52975,7 +52991,7 @@
       syncPanModeCursor();
     });
     // Space+drag canvas pan when focus is not inside a text field, browser/iframe, or interactive control.
-    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node, .egd-brief-spatial-note-editor';
+    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node, .egd-brief-spatial-note-editor, .egd-minimized-tile';
     let spacePanHeld = false;
     const isSpacePanBlockedTarget = (node) => {
       if (!node || typeof node.closest !== 'function') return false;
@@ -57322,6 +57338,7 @@
     }
     try { preziArcPlayerInstance?.cancel?.(); } catch {}
     try { spatialBriefControllerInstance?.clear?.(); } catch {}
+    if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
     try { agentCameraFollowInstance?.destroy?.(); } catch {}
     try { entityFramesRuntime?.destroy?.(); } catch {}
     try { cardDragSnapRuntime?.destroy?.(); } catch {}
