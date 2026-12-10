@@ -4016,6 +4016,31 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   resourceTimelineBriefTitle: '실물 · 시간축 현황',
   resourceTimelineBriefEyebrow: '실물 · 시간축 요약',
   resourceTimelineBriefTag: '실물 · 시간축',
+  viewSwitchAriaLabel: '기억 지도 보기 전환',
+  viewSwitchGraph: '그래프',
+  viewSwitchList: '목록',
+  viewSwitchTimeline: '실물 · 시간축',
+  graphAriaLabel: '기억 주제와 연결 관계를 보는 인터랙티브 그래프',
+  graphFit: '맞춤',
+  graphZoomIn: '확대',
+  graphZoomOut: '축소',
+  graphHint: '드래그 이동 · 휠 확대 · 노드 클릭으로 연결 확인',
+  graphEmpty: '표시할 기억 노드가 아직 없습니다.',
+  graphNodeFactsCount: (n) => `사실 ${n}건`,
+  graphNodeLinksCount: (n) => `연결 ${n}건`,
+  graphNodeLayerPhysical: '물리',
+  graphNodeLayerVirtual: '가상',
+  graphNodeLayerMixed: '물리·가상',
+  graphNodeKindSubject: '주제',
+  graphNodeKindPart: '구성 요소',
+  graphNodeKindFact: '기억',
+  graphNodeOpenList: '목록에서 자세히',
+  graphNodeClose: '상세 닫기',
+  graphEdgeRelated: '연결',
+  graphEdgeDuplicate: '비슷한 주제',
+  graphEdgePart: '구성',
+  graphEdgeFact: '기억',
+  graphFocusSummary: (subjects, links) => `주제 ${subjects} · 연결 ${links}`,
   statusCues: Object.freeze({
     cancelled: '취소됨',
     deferred: '보류',
@@ -6529,5 +6554,538 @@ export function matchCanvasCardsForSubject(subjectModel, openCards = [], { minSc
     terms,
     matchedCardIds: matches.map((m) => m.cardId),
     matches,
+  };
+}
+
+function clipVisualGraphLabel(value, max = 18) {
+  const clean = str(value).replace(/\s+/g, ' ');
+  if (!clean || clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1)}\u2026`;
+}
+
+function readNodeOffset(nodeOffsets, id) {
+  if (!nodeOffsets || !id) return null;
+  const hit = typeof nodeOffsets.get === 'function' ? nodeOffsets.get(id) : nodeOffsets[id];
+  if (!hit || typeof hit !== 'object') return null;
+  const dx = Number(hit.dx);
+  const dy = Number(hit.dy);
+  if (!Number.isFinite(dx) && !Number.isFinite(dy)) return null;
+  return { dx: Number.isFinite(dx) ? dx : 0, dy: Number.isFinite(dy) ? dy : 0 };
+}
+
+/**
+ * buildOntologyVisualGraphModel(graph, options?)
+ * Pure Obsidian-style constellation view-model builder for the interactive SVG graph.
+ * Strictly respects P4/P15 prohibition filtering and strips internal keys/UUIDs.
+ * No DOM, no timers, no mutation of the input graph.
+ */
+export function buildOntologyVisualGraphModel(graph, {
+  hvm = null,
+  focusedSubjectId = null,
+  selectedNodeId = null,
+  query = '',
+  width = 920,
+  height = 400,
+  nodeOffsets = null,
+  maxSatellites = 6,
+} = {}) {
+  const W = Math.max(420, Number.isFinite(Number(width)) ? Number(width) : 920);
+  const H = Math.max(240, Number.isFinite(Number(height)) ? Number(height) : 400);
+  const prohibited = collectProhibitedRecords(graph);
+  const safeGraph = (prohibited.ids.size > 0 || prohibited.hasProhibited === true)
+    ? filterProhibitedGraph(graph, prohibited.ids)
+    : graph;
+  const humanModel = hvm && Array.isArray(hvm.topics)
+    ? hvm
+    : buildOntologyHumanModel(safeGraph, { subjectId: focusedSubjectId, query });
+
+  const topics = Array.isArray(humanModel?.topics) ? humanModel.topics : [];
+  if (!topics.length) {
+    return {
+      isEmpty: true,
+      width: W,
+      height: H,
+      nodes: [],
+      edges: [],
+      selectedNodeId: null,
+      selectedNode: null,
+      focusedSubjectId: null,
+      highlightedNodeIds: [],
+      highlightedEdgeIds: [],
+      subjectCount: 0,
+      edgeCount: 0,
+    };
+  }
+
+  const rawNodes = Array.isArray(safeGraph?.nodes) ? safeGraph.nodes.filter((n) => n && typeof n === 'object') : [];
+  const rawEdges = Array.isArray(safeGraph?.edges) ? safeGraph.edges.filter((e) => e && typeof e === 'object') : [];
+  const rawSnapshots = Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots.filter((s) => s && typeof s === 'object') : [];
+  const rawOccurrences = Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences.filter((o) => o && typeof o === 'object') : [];
+  const rawRefEdges = Array.isArray(safeGraph?.referenceEdges) ? safeGraph.referenceEdges.filter((e) => e && typeof e === 'object') : [];
+
+  const rawNodeById = new Map();
+  for (const n of rawNodes) if (n.id) rawNodeById.set(n.id, n);
+  const snapshotById = new Map();
+  for (const s of rawSnapshots) if (s.snapshotId) snapshotById.set(s.snapshotId, s);
+  const occByRef = new Map();
+  for (const o of rawOccurrences) if (o.refId) occByRef.set(o.refId, o);
+
+  const topicIds = new Set(topics.map((t) => t.id));
+  const focusedId = (focusedSubjectId && topicIds.has(focusedSubjectId))
+    ? focusedSubjectId
+    : (humanModel?.focusedTopic?.id && topicIds.has(humanModel.focusedTopic.id)
+      ? humanModel.focusedTopic.id
+      : topics[0].id);
+
+  // Map arbitrary node/ref IDs to their owning visible topic ID
+  const ownerSubjectOf = (id) => {
+    if (!id) return null;
+    if (topicIds.has(id)) return id;
+    const occ = occByRef.get(id);
+    if (occ) {
+      const snap = occ.snapshotId ? snapshotById.get(occ.snapshotId) : null;
+      if (snap?.subjectId && topicIds.has(snap.subjectId)) return snap.subjectId;
+      if (occ.conceptId && topicIds.has(occ.conceptId)) return occ.conceptId;
+    }
+    const n = rawNodeById.get(id);
+    if (!n) return null;
+    if (n.subjectId && topicIds.has(n.subjectId)) return n.subjectId;
+    if (n.about && topicIds.has(n.about)) return n.about;
+    if (n.aboutConceptId && topicIds.has(n.aboutConceptId)) return n.aboutConceptId;
+    if (n.snapshotId) {
+      const snap = snapshotById.get(n.snapshotId);
+      if (snap?.subjectId && topicIds.has(snap.subjectId)) return snap.subjectId;
+    }
+    return null;
+  };
+
+  // Determine layer & snippets for each topic
+  const topicLayerMap = new Map();
+  for (const t of topics) {
+    const raw = rawNodeById.get(t.id);
+    let phys = 0;
+    let virt = 0;
+    if (raw) {
+      if (layerOf(raw.layer, raw.type) === 'physical') phys += 1;
+      else virt += 1;
+    }
+    for (const n of rawNodes) {
+      if (n.subjectId === t.id || n.about === t.id) {
+        if (layerOf(n.layer, n.type) === 'physical') phys += 1;
+        else virt += 1;
+      }
+    }
+    topicLayerMap.set(t.id, phys > 0 && virt > 0 ? 'mixed' : (phys > 0 ? 'physical' : 'virtual'));
+  }
+
+  // Collect clean Korean top snippets per subject
+  const snippetsBySubject = new Map();
+  const focusedTopicObj = humanModel?.focusedTopic || null;
+  if (focusedTopicObj?.id) {
+    const slices = Array.isArray(focusedTopicObj.slices) ? focusedTopicObj.slices : [];
+    const orderedSlices = [
+      ...slices.filter((s) => s?.slice === 'present'),
+      ...slices.filter((s) => s?.slice !== 'present'),
+    ];
+    const snips = [];
+    for (const sl of orderedSlices) {
+      for (const entry of Array.isArray(sl?.entries) ? sl.entries : []) {
+        if (!entry || entry.superseded) continue;
+        const txt = sanitizeHumanLabel(entry.title || entry.bodyText || '', '');
+        if (txt && !looksLikeInternalKey(txt) && !snips.includes(txt)) {
+          snips.push(txt);
+          if (snips.length >= 3) break;
+        }
+      }
+      if (snips.length >= 3) break;
+    }
+    snippetsBySubject.set(focusedTopicObj.id, snips);
+  }
+  for (const t of topics) {
+    if (snippetsBySubject.has(t.id)) continue;
+    const snips = [];
+    for (const n of rawNodes) {
+      if (n.type !== 'fact' || n.supersededBy || n.prohibited) continue;
+      if (n.subjectId !== t.id && n.about !== t.id) continue;
+      const cand = str(n.displayFact || n.value || n.label);
+      if (!cand || looksLikeInternalKey(cand)) continue;
+      if (!snips.includes(cand)) {
+        snips.push(cand);
+        if (snips.length >= 3) break;
+      }
+    }
+    snippetsBySubject.set(t.id, snips);
+  }
+
+  // Build subject-to-subject edges (related + duplicate)
+  const edgeMap = new Map();
+  const upsertEdge = (a, b, kind, weight = 1) => {
+    if (!a || !b || a === b) return;
+    const [u, v] = a < b ? [a, b] : [b, a];
+    const key = `${kind}:${u}::${v}`;
+    const existing = edgeMap.get(key);
+    if (existing) {
+      existing.weight += weight;
+      return;
+    }
+    edgeMap.set(key, {
+      id: `edge:${kind}:${u}:${v}`,
+      source: u,
+      target: v,
+      kind,
+      weight,
+    });
+  };
+
+  for (const e of rawEdges) {
+    if (e.relation === 'supersedes' || e.relation === 'contradicts' || e.relation === 'discussed_at') continue;
+    const s = ownerSubjectOf(e.source);
+    const t = ownerSubjectOf(e.target);
+    if (s && t && s !== t) upsertEdge(s, t, 'related', 1);
+  }
+  for (const e of rawRefEdges) {
+    const s = ownerSubjectOf(e.sourceRef || e.source);
+    const t = ownerSubjectOf(e.targetRef || e.target);
+    if (s && t && s !== t) upsertEdge(s, t, 'related', 1);
+  }
+  if (Array.isArray(focusedTopicObj?.relatedSubjects)) {
+    for (const rel of focusedTopicObj.relatedSubjects) {
+      if (rel?.id && topicIds.has(rel.id) && rel.id !== focusedTopicObj.id) {
+        upsertEdge(focusedTopicObj.id, rel.id, 'related', Number(rel.relationCount) || 1);
+      }
+    }
+  }
+  if (Array.isArray(focusedTopicObj?.nearDuplicatePeers)) {
+    for (const peer of focusedTopicObj.nearDuplicatePeers) {
+      if (peer?.id && topicIds.has(peer.id) && peer.id !== focusedTopicObj.id) {
+        upsertEdge(focusedTopicObj.id, peer.id, 'duplicate', 1);
+      }
+    }
+  }
+  // Detect near-duplicate edges across all visible topics cleanly
+  const compactKeyToTopics = new Map();
+  for (const t of topics) {
+    const key = normSubjectCompact(t.label);
+    if (!key) continue;
+    let bucket = compactKeyToTopics.get(key);
+    if (!bucket) { bucket = []; compactKeyToTopics.set(key, bucket); }
+    bucket.push(t);
+  }
+  const dupPeerBySubject = new Map();
+  for (const bucket of compactKeyToTopics.values()) {
+    if (bucket.length < 2) continue;
+    for (let i = 0; i < bucket.length; i += 1) {
+      for (let j = i + 1; j < bucket.length; j += 1) {
+        upsertEdge(bucket[i].id, bucket[j].id, 'duplicate', 1);
+        if (!dupPeerBySubject.has(bucket[i].id)) dupPeerBySubject.set(bucket[i].id, { id: bucket[j].id, label: bucket[j].label });
+        if (!dupPeerBySubject.has(bucket[j].id)) dupPeerBySubject.set(bucket[j].id, { id: bucket[i].id, label: bucket[i].label });
+      }
+    }
+  }
+  if (focusedTopicObj?.id && Array.isArray(focusedTopicObj.nearDuplicatePeers) && focusedTopicObj.nearDuplicatePeers.length) {
+    dupPeerBySubject.set(focusedTopicObj.id, {
+      id: focusedTopicObj.nearDuplicatePeers[0].id,
+      label: focusedTopicObj.nearDuplicatePeers[0].label,
+    });
+  }
+
+  // Cap visible hub topics for crisp readability & sub-millisecond layout
+  const MAX_HUBS = 28;
+  const orderedTopics = [
+    ...topics.filter((t) => t.id === focusedId),
+    ...topics.filter((t) => t.id !== focusedId),
+  ].slice(0, MAX_HUBS);
+  const keptTopicIds = new Set(orderedTopics.map((t) => t.id));
+
+  // Filter subject edges to kept topics
+  const subjectEdges = [...edgeMap.values()].filter((e) => keptTopicIds.has(e.source) && keptTopicIds.has(e.target));
+  const degreeMap = new Map();
+  const neighborSetOf = (id) => {
+    const out = new Set();
+    for (const e of subjectEdges) {
+      if (e.source === id) out.add(e.target);
+      else if (e.target === id) out.add(e.source);
+    }
+    return out;
+  };
+  for (const e of subjectEdges) {
+    degreeMap.set(e.source, (degreeMap.get(e.source) || 0) + 1);
+    degreeMap.set(e.target, (degreeMap.get(e.target) || 0) + 1);
+  }
+
+  // Deterministic Obsidian-style constellation positioning
+  const cx = W * 0.5;
+  const cy = H * 0.5;
+  const padX = Math.min(82, W * 0.12);
+  const padY = Math.min(54, H * 0.14);
+  const focusedNeighbors = neighborSetOf(focusedId);
+  const innerPeers = orderedTopics.filter((t) => t.id !== focusedId && focusedNeighbors.has(t.id));
+  const outerPeers = orderedTopics.filter((t) => t.id !== focusedId && !focusedNeighbors.has(t.id));
+
+  const hubPositions = new Map();
+  const radiusXInner = Math.min(W * 0.27, 240);
+  const radiusYInner = Math.min(H * 0.30, 128);
+  const radiusXOuter = Math.min(W * 0.38, 355);
+  const radiusYOuter = Math.min(H * 0.37, 152);
+
+  hubPositions.set(focusedId, { x: cx, y: cy });
+  innerPeers.forEach((t, idx) => {
+    const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / Math.max(1, innerPeers.length);
+    hubPositions.set(t.id, {
+      x: cx + Math.cos(angle) * radiusXInner,
+      y: cy + Math.sin(angle) * radiusYInner,
+    });
+  });
+  outerPeers.forEach((t, idx) => {
+    const phase = innerPeers.length > 0 ? Math.PI / Math.max(2, outerPeers.length) : 0;
+    const angle = (-Math.PI / 2) + phase + (2 * Math.PI * idx) / Math.max(1, outerPeers.length);
+    hubPositions.set(t.id, {
+      x: cx + Math.cos(angle) * radiusXOuter,
+      y: cy + Math.sin(angle) * radiusYOuter,
+    });
+  });
+
+  // Lightweight deterministic spring relaxation (12 iterations) so connected clusters group nicely
+  if (orderedTopics.length > 2) {
+    const ids = orderedTopics.map((t) => t.id);
+    for (let iter = 0; iter < 12; iter += 1) {
+      const fx = new Map();
+      const fy = new Map();
+      for (const id of ids) { fx.set(id, 0); fy.set(id, 0); }
+      for (let i = 0; i < ids.length; i += 1) {
+        const aId = ids[i];
+        const a = hubPositions.get(aId);
+        for (let j = i + 1; j < ids.length; j += 1) {
+          const bId = ids[j];
+          const b = hubPositions.get(bId);
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const minDist = 112;
+          if (dist < minDist * 1.9) {
+            const rep = (minDist * minDist) / (dist * dist + 140);
+            const ux = dx / dist;
+            const uy = dy / dist;
+            fx.set(aId, fx.get(aId) + ux * rep * 4.5);
+            fy.set(aId, fy.get(aId) + uy * rep * 4.5);
+            fx.set(bId, fx.get(bId) - ux * rep * 4.5);
+            fy.set(bId, fy.get(bId) - uy * rep * 4.5);
+          }
+        }
+      }
+      for (const e of subjectEdges) {
+        const a = hubPositions.get(e.source);
+        const b = hubPositions.get(e.target);
+        if (!a || !b) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const desired = e.kind === 'duplicate' ? 118 : 168;
+        const pull = (dist - desired) * 0.045;
+        const ux = dx / dist;
+        const uy = dy / dist;
+        fx.set(e.source, fx.get(e.source) + ux * pull);
+        fy.set(e.source, fy.get(e.source) + uy * pull);
+        fx.set(e.target, fx.get(e.target) - ux * pull);
+        fy.set(e.target, fy.get(e.target) - uy * pull);
+      }
+      for (const id of ids) {
+        if (id === focusedId) continue;
+        const pos = hubPositions.get(id);
+        const gx = (cx - pos.x) * 0.015;
+        const gy = (cy - pos.y) * 0.015;
+        const dx = Math.max(-18, Math.min(18, fx.get(id) + gx));
+        const dy = Math.max(-18, Math.min(18, fy.get(id) + gy));
+        pos.x = Math.max(padX, Math.min(W - padX, pos.x + dx));
+        pos.y = Math.max(padY, Math.min(H - padY, pos.y + dy));
+      }
+    }
+  }
+
+  // Build subject hub node records
+  const nodes = [];
+  const nodeById = new Map();
+  for (const t of orderedTopics) {
+    const basePos = hubPositions.get(t.id) || { x: cx, y: cy };
+    const off = readNodeOffset(nodeOffsets, t.id);
+    const x = basePos.x + (off?.dx || 0);
+    const y = basePos.y + (off?.dy || 0);
+    const activeFacts = Number.isFinite(t.activeFactCount) ? t.activeFactCount : 0;
+    const conflictCount = Number.isFinite(t.conflictCount) ? t.conflictCount : 0;
+    const deg = degreeMap.get(t.id) || 0;
+    const radius = Math.max(15, Math.min(24, 15 + Math.round(Math.min(5, activeFacts) * 1.1 + Math.min(4, deg) * 0.9)));
+    const label = sanitizeHumanLabel(t.label, ONTOLOGY_HUMAN_MAP_TEXT.unnamedTopic);
+    const peer = dupPeerBySubject.get(t.id) || null;
+    const rec = {
+      id: t.id,
+      kind: 'subject',
+      subjectId: t.id,
+      itemKey: null,
+      label,
+      shortLabel: clipVisualGraphLabel(label, 18),
+      layer: topicLayerMap.get(t.id) || 'virtual',
+      x,
+      y,
+      radius,
+      activeFactCount: activeFacts,
+      conflictCount,
+      isFocused: t.id === focusedId,
+      hasDuplicatePeer: Boolean(peer),
+      mergePeer: peer,
+      mergeNodeId: t.id === focusedTopicObj?.id ? (focusedTopicObj.mergeNodeId || t.id) : t.id,
+      topSnippets: snippetsBySubject.get(t.id) || [],
+    };
+    nodes.push(rec);
+    nodeById.set(rec.id, rec);
+  }
+
+  // Add satellite nodes (top active parts / facts around the focused subject)
+  const satLimit = Math.max(0, Math.min(8, Number(maxSatellites) || 6));
+  const satelliteEdges = [];
+  const focusedHub = nodeById.get(focusedId) || null;
+  if (focusedHub && focusedTopicObj && focusedTopicObj.id === focusedId && satLimit > 0) {
+    const satCandidates = [];
+    const seenSatLabels = new Set();
+    const slices = Array.isArray(focusedTopicObj.slices) ? focusedTopicObj.slices : [];
+    const orderedSlices = [
+      ...slices.filter((s) => s?.slice === 'present'),
+      ...slices.filter((s) => s?.slice !== 'present'),
+    ];
+    for (const sl of orderedSlices) {
+      for (const entry of Array.isArray(sl?.entries) ? sl.entries : []) {
+        if (!entry || entry.superseded) continue;
+        if (Array.isArray(entry.parts) && entry.parts.length) {
+          for (const part of entry.parts) {
+            const pLabel = sanitizeHumanLabel(part.label || '', '');
+            if (!pLabel || looksLikeInternalKey(pLabel) || seenSatLabels.has(pLabel)) continue;
+            seenSatLabels.add(pLabel);
+            satCandidates.push({
+              id: `sat:${part.itemKey || pLabel}`,
+              kind: 'part',
+              subjectId: focusedId,
+              itemKey: part.itemKey || null,
+              label: pLabel,
+              layer: part.layer === 'physical' ? 'physical' : 'virtual',
+              hasConflict: false,
+              snippet: pLabel,
+            });
+            if (satCandidates.length >= satLimit) break;
+          }
+        }
+        if (satCandidates.length >= satLimit) break;
+        const eLabel = sanitizeHumanLabel(entry.title || '', '');
+        if (!eLabel || looksLikeInternalKey(eLabel) || seenSatLabels.has(eLabel)) continue;
+        seenSatLabels.add(eLabel);
+        satCandidates.push({
+          id: `sat:${entry.itemKey || eLabel}`,
+          kind: 'fact',
+          subjectId: focusedId,
+          itemKey: entry.itemKey || null,
+          label: eLabel,
+          layer: entry.layer === 'physical' ? 'physical' : focusedHub.layer,
+          hasConflict: Boolean(entry.contradicts || entry.conflictKind === 'contradicts' || entry.conflictKind === 'protected_conflict'),
+          snippet: eLabel,
+        });
+        if (satCandidates.length >= satLimit) break;
+      }
+      if (satCandidates.length >= satLimit) break;
+    }
+
+    const satOrbit = orderedTopics.length === 1 ? Math.min(132, H * 0.34) : Math.min(92, H * 0.24);
+    satCandidates.forEach((sat, idx) => {
+      const angle = (-Math.PI * 0.85) + (2 * Math.PI * idx) / Math.max(1, satCandidates.length);
+      const off = readNodeOffset(nodeOffsets, sat.id);
+      const x = Math.max(40, Math.min(W - 40, focusedHub.x + Math.cos(angle) * satOrbit)) + (off?.dx || 0);
+      const y = Math.max(36, Math.min(H - 36, focusedHub.y + Math.sin(angle) * (satOrbit * 0.82))) + (off?.dy || 0);
+      const satRec = {
+        id: sat.id,
+        kind: sat.kind,
+        subjectId: sat.subjectId,
+        itemKey: sat.itemKey,
+        label: sat.label,
+        shortLabel: clipVisualGraphLabel(sat.label, 14),
+        layer: sat.layer,
+        x,
+        y,
+        radius: sat.kind === 'part' ? 9 : 8,
+        activeFactCount: sat.kind === 'fact' ? 1 : 0,
+        conflictCount: sat.hasConflict ? 1 : 0,
+        isFocused: false,
+        hasDuplicatePeer: false,
+        mergePeer: null,
+        mergeNodeId: focusedHub.mergeNodeId,
+        topSnippets: [sat.snippet],
+      };
+      nodes.push(satRec);
+      nodeById.set(satRec.id, satRec);
+      satelliteEdges.push({
+        id: `edge:${sat.kind}:${focusedId}:${sat.id}`,
+        source: focusedId,
+        target: sat.id,
+        kind: sat.kind,
+        weight: 1,
+      });
+    });
+  }
+
+  const allEdges = [...subjectEdges, ...satelliteEdges];
+  const activeSelectedId = (selectedNodeId && nodeById.has(selectedNodeId))
+    ? selectedNodeId
+    : (focusedId && nodeById.has(focusedId) ? focusedId : nodes[0]?.id || null);
+
+  const highlightedEdgeSet = new Set();
+  const highlightedNodeSet = new Set();
+  const neighborLabelsByNode = new Map();
+  for (const n of nodes) neighborLabelsByNode.set(n.id, []);
+  for (const e of allEdges) {
+    const src = nodeById.get(e.source);
+    const tgt = nodeById.get(e.target);
+    if (src && tgt) {
+      neighborLabelsByNode.get(e.source).push(tgt.label);
+      neighborLabelsByNode.get(e.target).push(src.label);
+    }
+    if (activeSelectedId && (e.source === activeSelectedId || e.target === activeSelectedId)) {
+      highlightedEdgeSet.add(e.id);
+      highlightedNodeSet.add(e.source);
+      highlightedNodeSet.add(e.target);
+    }
+  }
+  if (activeSelectedId) highlightedNodeSet.add(activeSelectedId);
+
+  const decoratedNodes = nodes.map((n) => {
+    const neighbors = neighborLabelsByNode.get(n.id) || [];
+    const isSelected = n.id === activeSelectedId;
+    const isHighlighted = highlightedNodeSet.has(n.id);
+    const isDimmed = Boolean(activeSelectedId && !isHighlighted && nodes.length > 1);
+    return {
+      ...n,
+      neighborCount: neighbors.length,
+      neighborLabels: neighbors.slice(0, 5),
+      isSelected,
+      isHighlighted,
+      isDimmed,
+    };
+  });
+
+  const decoratedEdges = allEdges.map((e) => ({
+    ...e,
+    isHighlighted: highlightedEdgeSet.has(e.id),
+  }));
+
+  const selectedNode = decoratedNodes.find((n) => n.id === activeSelectedId) || null;
+
+  return {
+    isEmpty: false,
+    width: W,
+    height: H,
+    nodes: decoratedNodes,
+    edges: decoratedEdges,
+    selectedNodeId: activeSelectedId,
+    selectedNode,
+    focusedSubjectId: focusedId,
+    highlightedNodeIds: [...highlightedNodeSet],
+    highlightedEdgeIds: [...highlightedEdgeSet],
+    subjectCount: orderedTopics.length,
+    edgeCount: decoratedEdges.length,
   };
 }
