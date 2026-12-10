@@ -954,3 +954,199 @@ test('Instant focus guard: safe when worldLayer/nodeEl is detached or headless f
   assert.ok(connected.worldLayer.querySelector('.egd-brief-spatial-note-input'), 'Opens inline editor safely even if focus() throws');
   ctrlHeadless.clear();
 });
+
+test('R11 Zero visual redundancy: saving note on user-note-1 replaces "새 메모" in block.body, hides duplicate note box in Mode A & Mode B, persists for MCP egdesk_brief_get, while agent cards still render user-note boxes', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-sce-r11-'));
+  const srv = await startEphemeralBriefServer(tmpDir);
+
+  try {
+    await fetch(`${srv.origin}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sampleCollabBrief({ id: 'brief-r11-demo' })),
+    });
+
+    const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
+    const dockTabs = new Map();
+    const fakeDock = {
+      mountCustomTab({ id, node, label, onRemove }) {
+        dockTabs.set(id, { id, node, label, onRemove });
+        return true;
+      },
+      isPinned: id => dockTabs.has(id),
+      selectTab: () => {},
+      refreshTabLabel: () => {},
+      removeTab: id => dockTabs.delete(id),
+      setCollapsed: () => {},
+    };
+
+    const fetchJson = async (pathname, { method = 'GET', body = null } = {}) => {
+      const res = await fetch(`${srv.origin}${pathname}`, {
+        method,
+        headers: body !== null ? { 'Content-Type': 'application/json', Origin: 'chrome://browser' } : { Origin: 'chrome://browser' },
+        body: body !== null ? JSON.stringify(body) : undefined,
+      });
+      return res.json();
+    };
+
+    let host = null;
+    const spatialCtrl = createSpatialBriefController({
+      doc,
+      worldLayer,
+      edgeLayer,
+      onNodeNoteSave: payload => { void host.saveSpatialNodeNote(payload.briefId, payload); },
+      onAddUserNote: payload => { void host.addSpatialUserNoteCard(payload.briefId, payload); },
+    });
+
+    host = createVisualBriefHost({
+      document: doc,
+      getSideDock: () => fakeDock,
+      fetchJson,
+      onSpatialExpand: (brief, ctx) => {
+        if (ctx?.isUpdate) {
+          spatialCtrl.update(brief, {
+            originX: 60,
+            originY: 60,
+            ...(ctx?.autoEditNodeId ? { autoEditNodeId: ctx.autoEditNodeId } : {}),
+          });
+        } else {
+          spatialCtrl.expand(brief, { originX: 60, originY: 60 });
+        }
+      },
+      onSpatialCollapse: id => spatialCtrl.collapse(id),
+    });
+
+    host.presentBrief(sampleCollabBrief({ id: 'brief-r11-demo' }));
+
+    // 1. Add user-note-1 card with default '새 메모' placeholder via Host + Bridge
+    const addRes = await host.addSpatialUserNoteCard('brief-r11-demo');
+    assert.equal(addRes.ok, true);
+    assert.equal(addRes.block.id, 'user-note-1');
+    assert.equal(addRes.block.body, '새 메모');
+
+    // 2. Type note text into the open inline editor and commit via Cmd+Enter
+    const noteText = '오후 5시 15분 라이브 반영 전 최종 확인';
+    const addedNodeBefore = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'user-note-1');
+    assert.ok(addedNodeBefore);
+    const inputEl = addedNodeBefore.querySelector('.egd-brief-spatial-note-input');
+    assert.ok(inputEl);
+    inputEl.value = noteText;
+    inputEl.dispatch('keydown', { key: 'Enter', metaKey: true });
+
+    // Immediate optimistic DOM update on Spatial Canvas: body replaced, zero '새 메모', zero duplicate .egd-brief-spatial-user-note
+    assert.equal(addedNodeBefore.querySelector('.egd-brief-spatial-node-summary').textContent, noteText);
+    assert.equal(addedNodeBefore.querySelector('.egd-brief-spatial-user-note'), null);
+    assert.equal(addedNodeBefore.textContent.includes('새 메모'), false);
+
+    // Wait for async HTTP persistence + in-place refresh
+    await new Promise(resolve => setTimeout(resolve, 35));
+
+    // Verify Store + Disk + MCP egdesk_brief_get all have updated block.body AND persisted userNotes!
+    const storedBrief = srv.store.get('brief-r11-demo');
+    const storedUserNoteBlock = storedBrief.blocks.find(b => b.id === 'user-note-1');
+    assert.equal(storedUserNoteBlock.body, noteText);
+    assert.equal(storedBrief.userNotes.length, 1);
+    assert.equal(storedBrief.userNotes[0].text, noteText);
+
+    const mcp = createBriefMcpServer({ baseUrl: srv.origin });
+    const mcpRes = await mcp.callTool('egdesk_brief_get', { id: 'brief-r11-demo' });
+    const mcpData = JSON.parse(mcpRes.content[0].text);
+    assert.equal(mcpData.userNotesCount, 1);
+    assert.equal(mcpData.userNotes[0].text, noteText);
+    assert.equal(mcpData.brief.blocks.find(b => b.id === 'user-note-1').body, noteText);
+
+    // Verify Mode B Spatial Canvas after roundtrip refresh: single clean body, ZERO duplicate user-note box, ZERO '새 메모'
+    const canvasUserNoteNode = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'user-note-1');
+    assert.ok(canvasUserNoteNode);
+    assert.equal(canvasUserNoteNode.querySelector('.egd-brief-spatial-node-summary').textContent, noteText);
+    assert.equal(canvasUserNoteNode.querySelector('.egd-brief-spatial-user-note'), null);
+    assert.equal(canvasUserNoteNode.textContent.includes('새 메모'), false);
+    assert.equal(canvasUserNoteNode.querySelector('.egd-brief-spatial-note-btn').dataset.hasNote, 'true');
+
+    // Verify Mode A Side-Dock Shell: single clean callout body, ZERO duplicate .egd-vbrief-user-note, ZERO '새 메모'
+    const shellEl = dockTabs.get('visual-brief').node;
+    const shellUserNoteBlock = shellEl.querySelectorAll('.egd-vbrief-block').find(b => b.dataset.briefBlockId === 'user-note-1');
+    assert.ok(shellUserNoteBlock);
+    assert.equal(shellUserNoteBlock.querySelector('.egd-vbrief-callout-body').textContent, noteText);
+    assert.equal(shellUserNoteBlock.querySelector('.egd-vbrief-user-note'), null);
+    assert.equal(shellUserNoteBlock.textContent.includes('새 메모'), false);
+
+    // 3. Saving a note on an agent card (b-hero) STILL renders .egd-brief-spatial-user-note & .egd-vbrief-user-note cleanly!
+    const heroNoteText = '히어로 카드 검토 메모';
+    const heroSaveRes = await host.saveSpatialNodeNote('brief-r11-demo', {
+      nodeId: 'sb-brief-r11-demo-b-hero',
+      blockIndex: 0,
+      blockId: 'b-hero',
+      text: heroNoteText,
+    });
+    assert.equal(heroSaveRes.ok, true);
+    assert.equal(heroSaveRes.userNotesCount, 2);
+
+    const canvasHeroNode = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'b-hero');
+    const canvasHeroNote = canvasHeroNode.querySelector('.egd-brief-spatial-user-note');
+    assert.ok(canvasHeroNote, 'Agent hero card MUST still render .egd-brief-spatial-user-note');
+    assert.ok(canvasHeroNote.textContent.includes(heroNoteText));
+
+    const shellHeroBlock = shellEl.querySelectorAll('.egd-vbrief-block').find(b => b.dataset.briefBlockId === 'b-hero');
+    const shellHeroNote = shellHeroBlock.querySelector('.egd-vbrief-user-note');
+    assert.ok(shellHeroNote, 'Agent hero block MUST still render .egd-vbrief-user-note in Mode A Shell');
+    assert.ok(shellHeroNote.textContent.includes(heroNoteText));
+
+    // 4. Offline fallback also replaces '새 메모' in block.body and avoids duplicate note boxes
+    const offlineDom = createStrictCollabDom();
+    const offlineTabs = new Map();
+    const offlineDock = {
+      mountCustomTab({ id, node, label, onRemove }) { offlineTabs.set(id, { id, node, label, onRemove }); return true; },
+      isPinned: id => offlineTabs.has(id),
+      selectTab: () => {},
+      refreshTabLabel: () => {},
+      removeTab: id => offlineTabs.delete(id),
+      setCollapsed: () => {},
+    };
+    const offlineSpatial = createSpatialBriefController({
+      doc: offlineDom.doc,
+      worldLayer: offlineDom.worldLayer,
+      edgeLayer: offlineDom.edgeLayer,
+    });
+    const offlineHost = createVisualBriefHost({
+      document: offlineDom.doc,
+      getSideDock: () => offlineDock,
+      fetchJson: async () => { throw new Error('offline'); },
+      onSpatialExpand: (brief, ctx) => {
+        if (ctx?.isUpdate) offlineSpatial.update(brief);
+        else offlineSpatial.expand(brief);
+      },
+      onSpatialCollapse: id => offlineSpatial.collapse(id),
+    });
+    offlineHost.presentBrief(sampleCollabBrief({ id: 'brief-r11-offline' }));
+    const offAdd = await offlineHost.addSpatialUserNoteCard('brief-r11-offline');
+    assert.equal(offAdd.ok, true);
+    assert.equal(offAdd.block.body, '새 메모');
+
+    const offSave = await offlineHost.saveSpatialNodeNote('brief-r11-offline', {
+      nodeId: offAdd.nodeId,
+      blockIndex: offAdd.blockIndex,
+      blockId: offAdd.block.id,
+      text: '오프라인 사용자 메모 교체 완료',
+    });
+    assert.equal(offSave.ok, true);
+    assert.equal(offSave.persisted, false);
+    assert.equal(offSave.brief.blocks.find(b => b.id === 'user-note-1').body, '오프라인 사용자 메모 교체 완료');
+    assert.equal(offSave.userNotesCount, 1);
+
+    const offCanvasNode = offlineDom.worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'user-note-1');
+    assert.equal(offCanvasNode.querySelector('.egd-brief-spatial-node-summary').textContent, '오프라인 사용자 메모 교체 완료');
+    assert.equal(offCanvasNode.querySelector('.egd-brief-spatial-user-note'), null);
+    assert.equal(offCanvasNode.textContent.includes('새 메모'), false);
+
+    const offShellBlock = offlineTabs.get('visual-brief').node.querySelectorAll('.egd-vbrief-block').find(b => b.dataset.briefBlockId === 'user-note-1');
+    assert.equal(offShellBlock.querySelector('.egd-vbrief-callout-body').textContent, '오프라인 사용자 메모 교체 완료');
+    assert.equal(offShellBlock.querySelector('.egd-vbrief-user-note'), null);
+
+    host.dispose();
+    offlineHost.dispose();
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

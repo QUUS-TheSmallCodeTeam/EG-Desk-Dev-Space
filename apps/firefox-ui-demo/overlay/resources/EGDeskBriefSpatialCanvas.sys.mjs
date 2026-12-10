@@ -661,24 +661,36 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
 
     const nodeId = `sb-${briefId}-${blockId}`;
     const matchedNote = findMatchedUserNote(nodeId, bIdx, blockId, false, 0);
+    let effectiveBlock = block;
+    if (
+      isUserNoteBlockId(blockId)
+      && block.type === 'callout'
+      && matchedNote
+      && typeof matchedNote.text === 'string'
+      && matchedNote.text.trim()
+      && typeof block.body === 'string'
+      && block.body.trim() === '새 메모'
+    ) {
+      effectiveBlock = { ...block, body: matchedNote.text.trim() };
+    }
     const nodeObj = {
       nodeId,
       briefId,
       blockIndex: bIdx,
       blockId,
-      blockType: block.type,
+      blockType: effectiveBlock.type,
       isFlowSubNode: false,
       title: nodeTitle,
-      summary: extractBlockSummary(block),
-      tone: block.tone || brief.accent || 'primary',
+      summary: extractBlockSummary(effectiveBlock),
+      tone: effectiveBlock.tone || brief.accent || 'primary',
       x: 0,
       y: 0,
       width: sz.width,
       height: sz.height,
-      level: primaryStep?.level || (block.type === 'hero' ? 'entity' : 'card'),
+      level: primaryStep?.level || (effectiveBlock.type === 'hero' ? 'entity' : 'card'),
       parentRef: primaryStep?.parentRef || brief.title,
-      zoomHint: finiteNum(primaryStep?.zoomHint, block.type === 'hero' ? 0.92 : 1.0),
-      block,
+      zoomHint: finiteNum(primaryStep?.zoomHint, effectiveBlock.type === 'hero' ? 0.92 : 1.0),
+      block: effectiveBlock,
       cardRef: cardRefs[0] || null,
       cardRefs,
       userNote: matchedNote ? matchedNote.text : '',
@@ -1164,6 +1176,15 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
         ]),
       ]);
       wrap.appendChild(cols);
+      break;
+    }
+    case 'callout': {
+      const calloutText = typeof block.body === 'string' && block.body.trim()
+        ? block.body
+        : node.summary;
+      if (calloutText) {
+        wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: calloutText }));
+      }
       break;
     }
     default: {
@@ -1723,7 +1744,12 @@ export function createSpatialBriefController({
       noteBtn.setAttribute('title', hasNote ? '사용자 메모 편집' : '사용자 메모 추가');
       noteBtn.setAttribute('aria-label', hasNote ? '사용자 메모 편집' : '사용자 메모 추가');
 
-      if (!hasNote) {
+      const bodyAlreadyShowsNote = isUserNoteCard
+        && node.block?.type === 'callout'
+        && typeof node.block.body === 'string'
+        && node.block.body.trim() === text;
+
+      if (!hasNote || bodyAlreadyShowsNote) {
         if (userNoteDisplayEl) {
           removeDomNode(userNoteDisplayEl);
           userNoteDisplayEl = null;
@@ -1850,6 +1876,20 @@ export function createSpatialBriefController({
             VISUAL_BRIEF_LIMITS.maxUserNoteChars
           );
           node.userNote = cleanText;
+          if (isUserNoteCard && node.block && node.block.type === 'callout' && (cleanText || cleanText !== prevText)) {
+            const nextBody = cleanText || '새 메모';
+            node.block.body = nextBody;
+            node.summary = extractBlockSummary(node.block);
+            const briefBlocks = Array.isArray(entry.plan.brief?.blocks) ? entry.plan.brief.blocks : [];
+            const briefBlock = briefBlocks.find(b => b && b.id === node.blockId) || briefBlocks[node.blockIndex];
+            if (briefBlock && briefBlock.type === 'callout' && isUserNoteBlockId(briefBlock.id)) {
+              briefBlock.body = nextBody;
+            }
+            const summaryEl = bodyNode?.querySelector?.('.egd-brief-spatial-node-summary');
+            if (summaryEl) {
+              summaryEl.textContent = nextBody;
+            }
+          }
           syncLocalBriefUserNote(cleanText);
           syncUserNoteDisplay();
           if (cleanText !== prevText && typeof onNodeNoteSave === 'function') {

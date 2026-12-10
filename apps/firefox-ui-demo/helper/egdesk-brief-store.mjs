@@ -186,6 +186,24 @@ export function createVisualBriefStore({
       const ts = Math.max(now(), (brief.updatedAt || brief.createdAt || 0) + 1)
       const cleanText = sanitizeBriefUserNoteText(text, VISUAL_BRIEF_LIMITS.maxUserNoteChars)
       const currentNotes = Array.isArray(brief.userNotes) ? brief.userNotes.map(n => ({ ...n })) : []
+      const blocks = Array.isArray(brief.blocks) ? brief.blocks : []
+
+      let targetBlock = null
+      if (cleanBlockId) {
+        targetBlock = blocks.find(b => b && b.id === cleanBlockId) || null
+      }
+      if (!targetBlock && cleanNodeId) {
+        targetBlock = blocks.find(b => b && b.id && cleanNodeId === `sb-${brief.id}-${b.id}`) || null
+      }
+      if (!targetBlock && cleanBlockIndex !== null && blocks[cleanBlockIndex]) {
+        targetBlock = blocks[cleanBlockIndex]
+      }
+      const isUserNoteCardTarget = Boolean(
+        targetBlock
+        && targetBlock.type === 'callout'
+        && typeof targetBlock.id === 'string'
+        && USER_NOTE_BLOCK_ID_RE.test(targetBlock.id)
+      )
 
       let matchIdx = -1
       if (cleanNodeId) {
@@ -201,13 +219,18 @@ export function createVisualBriefStore({
       }
 
       if (!cleanText) {
-        if (matchIdx >= 0) currentNotes.splice(matchIdx, 1)
+        if (matchIdx >= 0) {
+          currentNotes.splice(matchIdx, 1)
+          if (isUserNoteCardTarget) {
+            targetBlock.body = '새 메모'
+          }
+        }
       } else {
         const prev = matchIdx >= 0 ? currentNotes[matchIdx] : null
         const resolvedBlockIndex = cleanBlockIndex !== null
           ? cleanBlockIndex
           : (Number.isSafeInteger(prev?.blockIndex) ? prev.blockIndex : null)
-        const resolvedBlockId = cleanBlockId || prev?.blockId || null
+        const resolvedBlockId = cleanBlockId || prev?.blockId || (isUserNoteCardTarget ? targetBlock.id : null)
         const nextEntry = {
           ...(cleanNodeId ? { nodeId: cleanNodeId } : (prev?.nodeId ? { nodeId: prev.nodeId } : {})),
           ...(resolvedBlockIndex !== null ? { blockIndex: resolvedBlockIndex } : {}),
@@ -219,6 +242,9 @@ export function createVisualBriefStore({
           currentNotes[matchIdx] = nextEntry
         } else {
           currentNotes.push(nextEntry)
+        }
+        if (isUserNoteCardTarget) {
+          targetBlock.body = cleanText
         }
       }
 

@@ -8,6 +8,7 @@
 //   - Cleanly coexists with Focus Mode and Side-Dock without corrupting saved Canvas coordinates.
 
 import {
+  briefToMarkdown,
   createVisualBriefView,
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
@@ -18,7 +19,6 @@ import {
 } from './EGDeskPreziTour.sys.mjs';
 
 const {
-  briefToMarkdown,
   formatBriefPreziBreadcrumb,
   markdownToVisualBrief,
   normalizeBriefUserNotes,
@@ -1385,6 +1385,25 @@ export function createVisualBriefHost({
     if (!existing) return { ok: false, reason: 'brief-not-found' };
     const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
     const list = Array.isArray(existing.userNotes) ? existing.userNotes.map(n => ({ ...n })) : [];
+    const nextBlocks = Array.isArray(existing.blocks)
+      ? existing.blocks.map(b => (b && typeof b === 'object' ? { ...b } : b))
+      : [];
+    let targetBlock = null;
+    if (blockId) {
+      targetBlock = nextBlocks.find(b => b && b.id === blockId) || null;
+    }
+    if (!targetBlock && nodeId) {
+      targetBlock = nextBlocks.find(b => b && b.id && nodeId === `sb-${existing.id}-${b.id}`) || null;
+    }
+    if (!targetBlock && blockIndex !== null && nextBlocks[blockIndex]) {
+      targetBlock = nextBlocks[blockIndex];
+    }
+    const isUserNoteCardTarget = Boolean(
+      targetBlock
+      && targetBlock.type === 'callout'
+      && isUserNoteBlockId(targetBlock.id)
+    );
+
     let matchIdx = nodeId
       ? list.findIndex(n => n.nodeId === nodeId || (!n.nodeId && blockIndex !== null && n.blockIndex === blockIndex))
       : list.findIndex(n => !n.nodeId && n.blockIndex === blockIndex);
@@ -1393,22 +1412,32 @@ export function createVisualBriefHost({
     }
 
     if (!cleanText) {
-      if (matchIdx >= 0) list.splice(matchIdx, 1);
+      if (matchIdx >= 0) {
+        list.splice(matchIdx, 1);
+        if (isUserNoteCardTarget) {
+          targetBlock.body = '새 메모';
+        }
+      }
     } else {
+      const resolvedBlockId = blockId || (isUserNoteCardTarget ? targetBlock.id : null);
       const nextEntry = {
         ...(nodeId ? { nodeId } : {}),
         ...(blockIndex !== null ? { blockIndex } : {}),
-        ...(blockId ? { blockId } : {}),
+        ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
         text: cleanText,
         updatedAt: ts,
       };
       if (matchIdx >= 0) list[matchIdx] = nextEntry;
       else list.push(nextEntry);
+      if (isUserNoteCardTarget) {
+        targetBlock.body = cleanText;
+      }
     }
 
     const normalizedNotes = normalizeBriefUserNotes(list, { now: ts });
     const candidate = {
       ...existing,
+      blocks: nextBlocks,
       updatedAt: ts,
       ...(normalizedNotes.length ? { userNotes: normalizedNotes } : {}),
     };

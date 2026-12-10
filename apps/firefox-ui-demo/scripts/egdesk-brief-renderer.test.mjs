@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   BRIEF_PRESENTER_CHANGE_EVENT,
+  briefToMarkdown,
   briefToStandaloneHtml,
   buildBriefAskChatPrompt,
   buildBriefExportFilename,
@@ -1886,4 +1887,101 @@ test('Round 3 Prezi Spatial Tour: breadcrumb chip, enriched tour-step detail, an
   assert.ok(html.includes('data-prezi-level="card"'))
   assert.ok(html.includes('전체 보기 › 서버 &lt;b&gt;그룹&lt;/b&gt; › Supabase'))
   inspView.destroy()
+})
+
+test('R11 Export & Shell parity: briefToStandaloneHtml() & briefToMarkdown() include XSS-escaped userNotes with zero duplicate user-note-* text', () => {
+  const userNoteBody = '오후 5시 15분 라이브 반영 전 최종 확인'
+  const agentNoteRaw = '<script>alert(7)</script><img src=x onerror=alert(8)>Keep p99 < 40ms & verify Dark Mode'
+  const agentNoteClean = 'Keep p99 < 40ms & verify Dark Mode'
+
+  const collabBrief = {
+    id: 'brief-r11-export',
+    title: 'R11 Export Parity Brief',
+    blocks: [
+      { id: 'h1', type: 'hero', headline: 'Release Readiness', lead: 'All checks green.' },
+      { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: userNoteBody },
+    ],
+    userNotes: [
+      { nodeId: 'sb-brief-r11-export-h1', blockId: 'h1', blockIndex: 0, text: agentNoteRaw, updatedAt: 1700000000001 },
+      { nodeId: 'sb-brief-r11-export-user-note-1', blockId: 'user-note-1', blockIndex: 1, text: userNoteBody, updatedAt: 1700000000002 },
+    ],
+  }
+
+  // 1. Mode A Shell renders agent hero note, suppresses duplicate user-note-1 box
+  const doc = createStrictFakeDocument()
+  const view = createVisualBriefView({
+    document: doc,
+    hostMode: 'side-dock',
+    brief: collabBrief,
+  })
+  const blocks = view.element.querySelectorAll('.egd-vbrief-block')
+  const heroBlock = blocks.find(b => b.dataset.briefBlockId === 'h1')
+  assert.ok(heroBlock)
+  const heroNote = heroBlock.querySelector('.egd-vbrief-user-note')
+  assert.ok(heroNote, 'Agent hero card must render .egd-vbrief-user-note')
+  assert.ok(heroNote.textContent.includes(agentNoteClean))
+
+  const userNoteBlock = blocks.find(b => b.dataset.briefBlockId === 'user-note-1')
+  assert.ok(userNoteBlock)
+  assert.equal(userNoteBlock.querySelector('.egd-vbrief-callout-body').textContent, userNoteBody)
+  assert.equal(userNoteBlock.querySelector('.egd-vbrief-user-note'), null, 'user-note-1 must NOT render duplicate .egd-vbrief-user-note')
+  view.destroy()
+
+  // 2. briefToStandaloneHtml(brief): includes XSS-escaped agent userNote, zero [object Object], zero duplicate user-note-1 text
+  const html = briefToStandaloneHtml(collabBrief)
+  assert.equal(/<script\b/i.test(html), false, 'Standalone HTML must contain ZERO <script> tags')
+  assert.equal(/<img\b/i.test(html), false, 'Standalone HTML must escape raw <img> tags')
+  assert.equal(html.includes('[object Object]'), false)
+  assert.ok(html.includes('class="user-note"'), 'Standalone HTML must render agent card userNote')
+  assert.ok(html.includes('Keep p99 &lt; 40ms &amp; verify Dark Mode'), 'Standalone HTML must XSS-escape userNote text')
+  assert.equal(html.split(userNoteBody).length - 1, 1, 'user-note-1 text must appear EXACTLY ONCE in standalone HTML')
+
+  // Unvalidated fallback path still XSS-escapes raw <script> in userNotes
+  const invalidFallbackHtml = briefToStandaloneHtml({
+    title: 'Fallback XSS Check',
+    blocks: [],
+    userNotes: [{ nodeId: 'orphan-1', text: '<script>xss()</script>Safe & sound' }],
+  })
+  assert.equal(/<script\b/i.test(invalidFallbackHtml), false)
+  assert.ok(invalidFallbackHtml.includes('&lt;script&gt;xss()&lt;/script&gt;Safe &amp; sound'))
+
+  // 3. briefToMarkdown(brief): includes agent userNote under ## User Notes without duplicating user-note-1 body text
+  const md = briefToMarkdown(collabBrief)
+  assert.ok(md.includes('## User Notes'))
+  assert.ok(md.includes(agentNoteRaw) || md.includes(agentNoteClean))
+  assert.equal(md.split(userNoteBody).length - 1, 1, 'user-note-1 text must appear EXACTLY ONCE in Markdown export')
+
+  // When the ONLY userNote belongs to a user-note-* card matching its body, Markdown omits redundant ## User Notes section
+  const onlyUserCardBrief = {
+    id: 'brief-r11-only-card',
+    title: 'Only User Card',
+    blocks: [
+      { id: 'h1', type: 'hero', headline: 'Summary' },
+      { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: userNoteBody },
+    ],
+    userNotes: [
+      { nodeId: 'sb-brief-r11-only-card-user-note-1', blockId: 'user-note-1', blockIndex: 1, text: userNoteBody, updatedAt: 1700000000002 },
+    ],
+  }
+  const mdOnlyCard = briefToMarkdown(onlyUserCardBrief)
+  assert.equal(mdOnlyCard.split(userNoteBody).length - 1, 1)
+  assert.equal(mdOnlyCard.includes('## User Notes'), false)
+
+  // Legacy brief with stale '새 메모' body + saved userNotes upgrades cleanly in HTML & Markdown exports
+  const legacyBrief = {
+    id: 'brief-r11-legacy',
+    title: 'Legacy Note Upgrade',
+    blocks: [
+      { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: '새 메모' },
+    ],
+    userNotes: [
+      { nodeId: 'sb-brief-r11-legacy-user-note-1', blockId: 'user-note-1', blockIndex: 0, text: userNoteBody },
+    ],
+  }
+  const legacyHtml = briefToStandaloneHtml(legacyBrief)
+  assert.equal(legacyHtml.includes('새 메모'), false)
+  assert.equal(legacyHtml.split(userNoteBody).length - 1, 1)
+  const legacyMd = briefToMarkdown(legacyBrief)
+  assert.equal(legacyMd.includes('새 메모'), false)
+  assert.equal(legacyMd.split(userNoteBody).length - 1, 1)
 })

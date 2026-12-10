@@ -9,7 +9,7 @@
 //     inside Viewport Side-Dock (`hostMode: 'side-dock'`).
 
 import {
-  briefToMarkdown,
+  briefToMarkdown as schemaBriefToMarkdown,
   formatBriefPreziBreadcrumb,
   validateVisualBrief,
   VISUAL_BRIEF_PREZI_LEVEL_LABELS,
@@ -18,6 +18,7 @@ import {
 export { formatBriefPreziBreadcrumb };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const USER_NOTE_BLOCK_ID_RE = /^user-note-[A-Za-z0-9_.:-]{1,64}$/;
 export const BRIEF_PRESENTER_CHANGE_EVENT = ['egdesk', 'brief', 'presenter', 'change'].join('-');
 export const BRIEF_SPATIAL_TOGGLE_EVENT = ['egdesk', 'brief', 'spatial', 'toggle'].join('-');
 export const BRIEF_STEP_CHANGE_EVENT = ['egdesk', 'brief', 'step', 'change'].join('-');
@@ -1473,7 +1474,16 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         calloutTitle ? createEl(doc, 'strong', { className: 'egd-vbrief-callout-title', text: calloutTitle }) : null,
       ]);
       box.appendChild(head);
-      const calloutBody = nonEmptyText(block.body);
+      const rawCalloutBody = nonEmptyText(block.body);
+      const calloutBody = (
+        isUserNoteCalloutBlock(block)
+        && rawCalloutBody === '새 메모'
+        && Array.isArray(userNotes)
+        && userNotes.length > 0
+        && nonEmptyText(userNotes[0]?.text)
+      )
+        ? nonEmptyText(userNotes[0].text)
+        : rawCalloutBody;
       if (calloutBody) {
         box.appendChild(createEl(doc, 'p', { className: 'egd-vbrief-callout-body', text: calloutBody }));
       }
@@ -2174,13 +2184,17 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
     }
   }
 
-  if (Array.isArray(userNotes) && userNotes.length > 0) {
+  const effectiveBlockForNotes = isUserNoteCalloutBlock(block) && nonEmptyText(block.body) === '새 메모' && Array.isArray(userNotes) && userNotes.length > 0 && nonEmptyText(userNotes[0]?.text)
+    ? { ...block, body: nonEmptyText(userNotes[0].text) }
+    : block;
+  const visibleUserNotes = filterRedundantUserNotesForBlock(effectiveBlockForNotes, userNotes);
+  if (visibleUserNotes.length > 0) {
     const notesWrap = createEl(doc, 'div', {
       className: 'egd-vbrief-user-notes',
       attrs: { role: 'region', 'aria-label': '사용자 메모' },
       data: { testid: 'vbrief-block-user-notes' },
     });
-    for (const note of userNotes) {
+    for (const note of visibleUserNotes) {
       const noteText = nonEmptyText(note?.text);
       if (!noteText) continue;
       notesWrap.appendChild(
@@ -3445,21 +3459,7 @@ export function createVisualBriefView({
     const blocksList = currentBrief.blocks || [];
     for (let blockIdx = 0; blockIdx < blocksList.length; blockIdx++) {
       const block = blocksList[blockIdx];
-      const exactNodeId = briefId && block?.id ? `sb-${briefId}-${block.id}` : '';
-      const prefixNodeId = exactNodeId ? `${exactNodeId}-` : '';
-      const matchedNotes = allUserNotes.filter(note => {
-        if (!note || typeof note !== 'object' || !nonEmptyText(note.text)) return false;
-        if (exactNodeId && typeof note.nodeId === 'string' && (note.nodeId === exactNodeId || note.nodeId.startsWith(prefixNodeId))) {
-          return true;
-        }
-        if (block?.id && typeof note.blockId === 'string' && note.blockId === block.id) {
-          return true;
-        }
-        if (Number.isInteger(note.blockIndex) && note.blockIndex === blockIdx) {
-          return true;
-        }
-        return false;
-      });
+      const matchedNotes = matchUserNotesForBlock(allUserNotes, briefId, block, blockIdx);
       body.appendChild(renderBlock(doc, block, {
         onSpotlight: target => triggerSpotlight(target, null),
         onCopyCode: copyCode,
@@ -3594,6 +3594,92 @@ export function createVisualBriefView({
   };
 }
 
+function isUserNoteCalloutBlock(block) {
+  return Boolean(
+    block
+    && typeof block === 'object'
+    && block.type === 'callout'
+    && typeof block.id === 'string'
+    && USER_NOTE_BLOCK_ID_RE.test(block.id.trim())
+  );
+}
+
+function matchUserNotesForBlock(allUserNotes, briefId, block, blockIdx) {
+  if (!Array.isArray(allUserNotes) || allUserNotes.length === 0 || !block || typeof block !== 'object') {
+    return [];
+  }
+  const exactNodeId = briefId && block.id ? `sb-${briefId}-${block.id}` : '';
+  const prefixNodeId = exactNodeId ? `${exactNodeId}-` : '';
+  return allUserNotes.filter(note => {
+    if (!note || typeof note !== 'object' || !nonEmptyText(note.text)) return false;
+    if (exactNodeId && typeof note.nodeId === 'string' && (note.nodeId === exactNodeId || note.nodeId.startsWith(prefixNodeId))) {
+      return true;
+    }
+    if (block.id && typeof note.blockId === 'string' && note.blockId === block.id) {
+      return true;
+    }
+    if (Number.isInteger(note.blockIndex) && note.blockIndex === blockIdx) {
+      return true;
+    }
+    return false;
+  });
+}
+
+function filterRedundantUserNotesForBlock(block, matchedNotes) {
+  if (!Array.isArray(matchedNotes) || matchedNotes.length === 0) return [];
+  if (!isUserNoteCalloutBlock(block)) return matchedNotes;
+  const bodyText = nonEmptyText(block.body);
+  if (!bodyText) return matchedNotes;
+  return matchedNotes.filter(note => nonEmptyText(note?.text) !== bodyText);
+}
+
+/**
+ * Pure deterministic Markdown exporter with full `userNotes` parity
+ * and zero duplicate text on user-added `user-note-*` callout cards.
+ */
+export function briefToMarkdown(brief) {
+  if (!brief || typeof brief !== 'object' || Array.isArray(brief)) return '';
+  const blocks = Array.isArray(brief.blocks) ? brief.blocks : [];
+  const rawNotes = Array.isArray(brief.userNotes) ? brief.userNotes : [];
+  if (!rawNotes.length) {
+    return schemaBriefToMarkdown(brief);
+  }
+  const briefId = typeof brief.id === 'string' ? brief.id : '';
+  const nextBlocks = blocks.map(b => (b && typeof b === 'object' ? { ...b } : b));
+  const redundantNotes = new Set();
+
+  for (let blockIdx = 0; blockIdx < nextBlocks.length; blockIdx++) {
+    const block = nextBlocks[blockIdx];
+    if (!isUserNoteCalloutBlock(block)) continue;
+    const matched = matchUserNotesForBlock(rawNotes, briefId, block, blockIdx);
+    if (!matched.length) continue;
+    if (nonEmptyText(block.body) === '새 메모') {
+      const replacement = nonEmptyText(matched[0]?.text);
+      if (replacement) {
+        block.body = replacement;
+      }
+    }
+    const bodyText = nonEmptyText(block.body);
+    for (const note of matched) {
+      if (bodyText && nonEmptyText(note?.text) === bodyText) {
+        redundantNotes.add(note);
+      }
+    }
+  }
+
+  const remainingNotes = rawNotes.filter(note => !redundantNotes.has(note));
+  const sanitizedBrief = {
+    ...brief,
+    blocks: nextBlocks,
+  };
+  if (remainingNotes.length > 0) {
+    sanitizedBrief.userNotes = remainingNotes;
+  } else {
+    delete sanitizedBrief.userNotes;
+  }
+  return schemaBriefToMarkdown(sanitizedBrief);
+}
+
 function escHtml(raw) {
   return String(raw ?? '')
     .replace(/&/g, '&amp;')
@@ -3700,6 +3786,20 @@ function renderStandaloneQuadrantSvg(block) {
   return `<div class="svg-wrap"><svg viewBox="0 0 ${layout.width} ${layout.height}" width="${layout.width}" height="${layout.height}" role="img" aria-label="${escHtml(block.title || '2x2 Quadrant Matrix')}"><rect x="${layout.plotX}" y="${layout.plotY}" width="${layout.plotW}" height="${layout.plotH}" rx="14" ry="14" class="quad-bg"/><line x1="${layout.midX}" y1="${layout.plotY}" x2="${layout.midX}" y2="${layout.plotY + layout.plotH}" class="quad-axis"/><line x1="${layout.plotX}" y1="${layout.midY}" x2="${layout.plotX + layout.plotW}" y2="${layout.midY}" class="quad-axis"/>${qLabels}<text x="${layout.plotX}" y="${layout.plotY + layout.plotH + 18}" text-anchor="start" class="quad-ax-tx">${escHtml(fitSvgText(layout.xAxis.low, 14))}</text><text x="${layout.plotX + layout.plotW}" y="${layout.plotY + layout.plotH + 18}" text-anchor="end" class="quad-ax-tx">${escHtml(fitSvgText(layout.xAxis.high, 14))}</text><text x="${layout.plotX + layout.plotW / 2}" y="${layout.plotY - 8}" text-anchor="middle" class="quad-ax-tx">${escHtml(fitSvgText(layout.yAxis.high, 16))}</text><text x="${layout.plotX - 6}" y="${layout.plotY + layout.plotH - 4}" text-anchor="end" class="quad-ax-tx">${escHtml(fitSvgText(layout.yAxis.low, 8))}</text>${ptsSvg}</svg></div>`;
 }
 
+function renderStandaloneUserNotesHtml(notes) {
+  if (!Array.isArray(notes) || notes.length === 0) return '';
+  const items = [];
+  for (const note of notes) {
+    const noteText = nonEmptyText(note?.text);
+    if (!noteText) continue;
+    items.push(
+      `<div class="user-note" role="note"><span class="user-note-label">내 메모</span><p class="user-note-text">${escHtml(noteText)}</p></div>`
+    );
+  }
+  if (!items.length) return '';
+  return `<div class="user-notes" role="region" aria-label="사용자 메모">${items.join('')}</div>`;
+}
+
 /**
  * Generate a 100% self-contained, zero-script, zero-external-dependency,
  * Light/Dark/High-Contrast Studio Craft standalone HTML report for any Visual Brief
@@ -3714,9 +3814,24 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
     ? `<div class="tags">${cleanExportTags.map(t => `<span class="tag">#${escHtml(t)}</span>`).join('')}</div>`
     : '';
   const summaryHtml = b.summary ? `<p class="summary">${escHtml(b.summary)}</p>` : '';
+  const allUserNotes = Array.isArray(b.userNotes) ? b.userNotes : [];
+  const exportBriefId = typeof b.id === 'string' ? b.id : '';
+  const matchedNoteSet = new Set();
 
-  const blocksHtml = (Array.isArray(b.blocks) ? b.blocks : []).map((block, bIdx) => {
-    if (!block || typeof block !== 'object') return '';
+  const blocksHtml = (Array.isArray(b.blocks) ? b.blocks : []).map((rawBlock, bIdx) => {
+    if (!rawBlock || typeof rawBlock !== 'object') return '';
+    const matchedNotes = matchUserNotesForBlock(allUserNotes, exportBriefId, rawBlock, bIdx);
+    for (const n of matchedNotes) matchedNoteSet.add(n);
+    const block = (
+      isUserNoteCalloutBlock(rawBlock)
+      && nonEmptyText(rawBlock.body) === '새 메모'
+      && matchedNotes.length > 0
+      && nonEmptyText(matchedNotes[0]?.text)
+    )
+      ? { ...rawBlock, body: nonEmptyText(matchedNotes[0].text) }
+      : rawBlock;
+    const visibleNotes = filterRedundantUserNotesForBlock(block, matchedNotes);
+    const notesHtml = renderStandaloneUserNotesHtml(visibleNotes);
     const titleHtml = block.title && block.type !== 'hero' && block.type !== 'callout'
       ? `<h2 class="sec-title">${escHtml(block.title)}</h2>`
       : '';
@@ -3867,8 +3982,13 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
         break;
       }
     }
-    return `<section class="block" data-type="${escHtml(block.type)}">${titleHtml}${inner}</section>`;
+    return `<section class="block" data-type="${escHtml(block.type)}">${titleHtml}${inner}${notesHtml}</section>`;
   }).join('\n');
+
+  const orphanNotes = allUserNotes.filter(note => note && typeof note === 'object' && nonEmptyText(note.text) && !matchedNoteSet.has(note));
+  const orphanNotesHtml = orphanNotes.length
+    ? `<section class="block" data-type="user-notes"><h2 class="sec-title">User Notes</h2>${renderStandaloneUserNotesHtml(orphanNotes)}</section>`
+    : '';
 
   const stepsHtml = Array.isArray(b.steps) && b.steps.length
     ? `<section class="block"><h2 class="sec-title">Guided Steps</h2><ol class="steps-ol">${b.steps.map(s => {
@@ -3906,12 +4026,13 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
     '.tbl-wrap{overflow-x:auto;background:var(--surf);border:1px solid var(--edge);border-radius:12px;}table{width:100%;border-collapse:collapse;font-size:14px;}th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--edge);}thead th{background:var(--well);font-size:12px;color:var(--muted);}tr[data-rec="true"] th{color:var(--pri);}td[data-tone="success"]{color:var(--ok);font-weight:600;}td[data-tone="warning"]{color:var(--warn);}td[data-tone="danger"]{color:var(--err);}',
     '.chk-prog{font-size:12px;color:var(--muted);margin-bottom:8px;font-variant-numeric:tabular-nums;}.chk-ul,.tl-ol,.steps-ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;}.chk-li,.spot-row,.act-row{display:flex;align-items:flex-start;gap:10px;background:var(--surf);border:1px solid var(--edge);border-radius:12px;padding:10px 14px;}.chk-mark{font-weight:700;color:var(--pri);}.chk-li[data-status="done"] .chk-mark{color:var(--ok);}.chk-lbl{font-weight:600;}.chk-det{font-size:13px;color:var(--muted);}',
     '.callout{border-radius:14px;padding:14px 16px;background:var(--info-s);border:1px solid var(--edge);}.callout[data-tone="tip"],.callout[data-tone="success"]{background:var(--ok-s);}.callout[data-tone="warning"]{background:var(--warn-s);}.callout[data-tone="danger"]{background:var(--err-s);}.callout-head{display:flex;align-items:center;gap:8px;margin-bottom:4px;}.callout p{margin:4px 0 0;}',
+    '.user-notes{margin-top:10px;display:flex;flex-direction:column;gap:8px;}.user-note{background:var(--ok-s);border:1px solid var(--edge);border-left:3px solid var(--pri);border-radius:10px;padding:10px 12px;}.user-note-label{display:inline-block;font-size:11px;font-weight:700;color:var(--pri);margin-bottom:3px;}.user-note-text{margin:0;font-size:13.5px;white-space:pre-wrap;}',
     '.bar-list,.spot-list,.tab-stack,.layers,.act-list{display:flex;flex-direction:column;gap:10px;}.bar-row{background:var(--surf);border:1px solid var(--edge);border-radius:12px;padding:10px 14px;}.bar-head{display:flex;justify-content:space-between;font-size:14px;margin-bottom:6px;}.bar-svg{width:100%;height:10px;}.bar-track{fill:var(--well);}.bar-fill{fill:var(--pri);}.bar-fill[data-tone="success"]{fill:var(--ok);}.bar-fill[data-tone="warning"]{fill:var(--warn);}.bar-fill[data-tone="danger"]{fill:var(--err);}.bar-fill[data-tone="info"]{fill:var(--info);}',
     '.tl-li{display:flex;gap:12px;align-items:flex-start;background:var(--surf);border:1px solid var(--edge);border-radius:12px;padding:12px 14px;}.tl-dot{width:10px;height:10px;border-radius:999px;background:var(--pri);margin-top:6px;flex:0 0 auto;}.tl-li[data-status="done"] .tl-dot{background:var(--ok);}.tl-li[data-status="warn"] .tl-dot{background:var(--warn);}.tl-title{font-weight:600;}.tl-det{margin:4px 0 0;font-size:13.5px;color:var(--muted);}',
     '.layer-pill{display:inline-flex;align-items:center;padding:5px 10px;border-radius:999px;background:var(--well);font-size:13px;}.act-row a{color:var(--pri);font-weight:600;text-decoration:none;}.act-row a:hover{text-decoration:underline;}',
     '.steps-ol{list-style:decimal;padding-left:20px;}footer{margin-top:36px;padding-top:14px;border-top:1px solid var(--edge);font-size:12px;color:var(--muted);}',
     '@page{size:A4;margin:16mm 14mm;}',
-    '@media print{:root{--bg:#ffffff;--surf:#ffffff;--well:#f5f5f3;--ink:#111111;--muted:#444444;--edge:#d0d0cc;}body{background:#fff;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact;}main{max-width:none;padding:0;}h1,h2,h3,.sec-title{break-after:avoid;page-break-after:avoid;}.block,.hero,.metric,.cmp-col,.code-card,.callout,.svg-wrap,.tab-card,.layer,.chk-li,.tl-li{break-inside:avoid;page-break-inside:avoid;}a[href]::after{content:" (" attr(href) ")";font-size:11px;color:#555;}}',
+    '@media print{:root{--bg:#ffffff;--surf:#ffffff;--well:#f5f5f3;--ink:#111111;--muted:#444444;--edge:#d0d0cc;}body{background:#fff;color:#111;-webkit-print-color-adjust:exact;print-color-adjust:exact;}main{max-width:none;padding:0;}h1,h2,h3,.sec-title{break-after:avoid;page-break-after:avoid;}.block,.hero,.metric,.cmp-col,.code-card,.callout,.svg-wrap,.tab-card,.layer,.chk-li,.tl-li,.user-note{break-inside:avoid;page-break-inside:avoid;}a[href]::after{content:" (" attr(href) ")";font-size:11px;color:#555;}}',
   ].join('\n');
 
   return [
@@ -3933,6 +4054,7 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
     summaryHtml,
     '</header>',
     blocksHtml,
+    orphanNotesHtml,
     stepsHtml,
     '<footer>Generated by EG-Desk Visual Brief (Self-Contained Offline Report)</footer>',
     '</main>',
