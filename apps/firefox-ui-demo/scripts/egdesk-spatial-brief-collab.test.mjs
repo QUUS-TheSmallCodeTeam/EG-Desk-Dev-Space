@@ -506,9 +506,23 @@ test('Spatial Canvas [+ 메모] header button appends a draggable tip callout ca
   assert.equal(addedNodeEl.querySelector('[data-testid="spatial-node-title"]').textContent, '내 메모');
 
   // Immediately editable: inline <textarea> is already open and focused!
-  const activeTa = addedNodeEl.querySelector('textarea');
+  const activeTa = addedNodeEl.querySelector('.egd-brief-spatial-note-input');
   assert.ok(activeTa, 'New user memo card must be editable immediately');
   assert.equal(doc.activeElement, activeTa);
+
+  // Subtle delete button (×) renders ONLY on user-note-* cards, NEVER on agent-authored blocks!
+  for (const el of nodeEls) {
+    const rmBtn = el.querySelector('.egd-brief-spatial-remove-note-btn');
+    if (el.dataset.blockId.startsWith('user-note-')) {
+      assert.ok(rmBtn, 'user-note-* card must render .egd-brief-spatial-remove-note-btn');
+      assert.equal(rmBtn.textContent, '×');
+      assert.equal(rmBtn.getAttribute('aria-label'), '내 메모 삭제');
+      assert.equal(rmBtn.getAttribute('data-spatial-action'), 'remove-note-card');
+      assert.equal(rmBtn.getAttribute('data-no-spatial-drag'), 'true');
+    } else {
+      assert.equal(rmBtn, null, `Agent-authored block ${el.dataset.blockId} must NEVER render delete button`);
+    }
+  }
 
   // Type and commit with Ctrl+Enter
   activeTa.value = 'User brainstorming note on spatial board';
@@ -635,6 +649,44 @@ test('POST /v1/brief/:id/note real loopback HTTP persistence + SSE + disk reload
     const clearJson = await clearRes.json();
     assert.equal(clearJson.userNotesCount, 0);
     assert.deepEqual(clearJson.userNotes, []);
+
+    // 8. POST /v1/brief/:id/note (action: 'remove-card') refuses agent-authored blocks with 400 PROTECTED_BLOCK
+    const refuseAgentRes = await fetch(`${srv.origin}/v1/brief/brief-collab-demo/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'chrome://browser' },
+      body: JSON.stringify({
+        action: 'remove-card',
+        blockId: 'b-hero',
+      }),
+    });
+    assert.equal(refuseAgentRes.status, 400);
+    const refuseAgentJson = await refuseAgentRes.json();
+    assert.equal(refuseAgentJson.ok, false);
+    assert.equal(refuseAgentJson.code, 'PROTECTED_BLOCK');
+    assert.equal(srv.store.get('brief-collab-demo').blocks.length, 4, 'Agent block must remain intact');
+
+    // 9. POST /v1/brief/:id/note (action: 'remove-card') deletes user-note-* card, broadcasts SSE, and persists to disk!
+    const removeCardRes = await fetch(`${srv.origin}/v1/brief/brief-collab-demo/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'chrome://browser' },
+      body: JSON.stringify({
+        action: 'remove-card',
+        blockId: cardJson.block.id,
+      }),
+    });
+    assert.equal(removeCardRes.status, 200);
+    const removeCardJson = await removeCardRes.json();
+    assert.equal(removeCardJson.ok, true);
+    assert.equal(removeCardJson.removedBlockId, cardJson.block.id);
+    assert.equal(removeCardJson.brief.blocks.length, 3);
+    assert.equal(srv.events.at(-1).type, 'brief.note.updated');
+    assert.equal(srv.events.at(-1).action, 'remove-card');
+    assert.equal(srv.events.at(-1).blockId, cardJson.block.id);
+
+    const reloadedAfterDelete = createVisualBriefStore({ dataDir: tmpDir });
+    const briefAfterDelete = reloadedAfterDelete.get('brief-collab-demo');
+    assert.equal(briefAfterDelete.blocks.length, 3, 'Deletion persists cleanly to disk');
+    assert.equal(briefAfterDelete.blocks.some(b => b.id === cardJson.block.id), false);
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -690,6 +742,7 @@ test('Unified 2-way sync: Mode A Shell renders saved userNotes in matching secti
       onCollapseToShell: id => host.collapseFromSpatialCanvas(id),
       onNodeNoteSave: payload => { void host.saveSpatialNodeNote(payload.briefId, payload); },
       onAddUserNote: payload => { void host.addSpatialUserNoteCard(payload.briefId, payload); },
+      onRemoveUserNoteCard: payload => { void host.removeSpatialUserNoteCard(payload.briefId, payload.blockId); },
     });
 
     host = createVisualBriefHost({
@@ -697,8 +750,15 @@ test('Unified 2-way sync: Mode A Shell renders saved userNotes in matching secti
       getSideDock: () => fakeDock,
       fetchJson,
       onSpatialExpand: (brief, ctx) => {
-        if (ctx?.isUpdate) spatialCtrl.update(brief, { originX: 60, originY: 60 });
-        else spatialCtrl.expand(brief, { originX: 60, originY: 60 });
+        if (ctx?.isUpdate) {
+          spatialCtrl.update(brief, {
+            originX: 60,
+            originY: 60,
+            ...(ctx?.autoEditNodeId ? { autoEditNodeId: ctx.autoEditNodeId } : {}),
+          });
+        } else {
+          spatialCtrl.expand(brief, { originX: 60, originY: 60 });
+        }
       },
       onSpatialCollapse: briefId => spatialCtrl.collapse(briefId),
       onSpatialHighlightNode: (briefId, blockIndex) => spatialCtrl.highlightNode(blockIndex, briefId),
@@ -753,6 +813,34 @@ test('Unified 2-way sync: Mode A Shell renders saved userNotes in matching secti
     assert.equal(shellEl.querySelectorAll('.egd-vbrief-block').length, 4);
     const heroAfterAdd = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'b-hero');
     assert.equal(Number(heroAfterAdd.dataset.x), heroOrigX + 120, 'Adding user memo card must preserve dragged coordinates');
+
+    // Newly added user-note-* card opens & focuses inline note editor immediately!
+    const addedUserNode = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === addCardRes.block.id);
+    assert.ok(addedUserNode);
+    const instantInput = addedUserNode.querySelector('.egd-brief-spatial-note-input');
+    assert.ok(instantInput, 'host.addSpatialUserNoteCard immediately opens .egd-brief-spatial-note-input');
+    assert.equal(doc.activeElement, instantInput, 'Inline note editor receives focus immediately');
+
+    // Non-user-note agent cards NEVER show delete button; removeSpatialUserNoteCard refuses agent blocks!
+    assert.equal(heroAfterAdd.querySelector('.egd-brief-spatial-remove-note-btn'), null);
+    const refusedHostDelete = await host.removeSpatialUserNoteCard('brief-collab-demo', 'b-hero');
+    assert.equal(refusedHostDelete.ok, false);
+    assert.equal(refusedHostDelete.code, 'PROTECTED_BLOCK');
+    assert.equal(spatialCtrl.removeUserNoteCard('brief-collab-demo', 'b-hero').ok, false);
+
+    // Clicking × on the user-note-* card removes it from Canvas + Shell + Bridge!
+    const removeBtn = addedUserNode.querySelector('.egd-brief-spatial-remove-note-btn');
+    assert.ok(removeBtn, 'user-note-* card renders subtle × delete button');
+    assert.equal(removeBtn.getAttribute('aria-label'), '내 메모 삭제');
+    assert.equal(removeBtn.getAttribute('data-spatial-action'), 'remove-note-card');
+    removeBtn.dispatch('click');
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    assert.equal(worldLayer.querySelectorAll('.egd-brief-spatial-node').length, 3, 'Canvas removes deleted user-note-* card');
+    assert.equal(shellEl.querySelectorAll('.egd-vbrief-block').length, 3, 'Shell removes deleted user-note-* card');
+    assert.equal(srv.store.get('brief-collab-demo').blocks.length, 3, 'Bridge store persists user-note-* card removal');
+    assert.equal(srv.events.at(-1).type, 'brief.note.updated');
+    assert.equal(srv.events.at(-1).action, 'remove-card');
 
     // 3. Offline fallback: host without fetchJson updates local state & syncs both Shell and Spatial Canvas!
     const offlineDom = createStrictCollabDom();
@@ -826,4 +914,43 @@ test('Unified 2-way sync: Mode A Shell renders saved userNotes in matching secti
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Instant focus guard: safe when worldLayer/nodeEl is detached or headless focus() throws', () => {
+  const { doc, FakeNode } = createStrictCollabDom();
+  const detachedWorld = new FakeNode('div', HTML_NS);
+  const detachedEdges = new FakeNode('div', HTML_NS);
+  // detachedWorld is NOT appended to rootStage -> isConnected === false!
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer: detachedWorld,
+    edgeLayer: detachedEdges,
+  });
+  ctrl.expand(sampleCollabBrief());
+  const addRes = ctrl.addUserNoteCard('brief-collab-demo');
+  assert.equal(addRes.ok, true);
+  assert.equal(detachedWorld.querySelector('.egd-brief-spatial-note-input'), null, 'Does not open/focus inline editor on detached nodeEl');
+  ctrl.clear();
+
+  // Connected DOM where focus() throws in headless environment -> still opens editor cleanly without throwing
+  const connected = createStrictCollabDom();
+  const origCreateElNS = connected.doc.createElementNS.bind(connected.doc);
+  connected.doc.createElementNS = (ns, tag) => {
+    const node = origCreateElNS(ns, tag);
+    if (String(tag).toLowerCase() === 'textarea') {
+      node.focus = () => { throw new Error('headless focus unsupported'); };
+    }
+    return node;
+  };
+  const ctrlHeadless = createSpatialBriefController({
+    doc: connected.doc,
+    worldLayer: connected.worldLayer,
+    edgeLayer: connected.edgeLayer,
+  });
+  ctrlHeadless.expand(sampleCollabBrief());
+  const resHeadless = ctrlHeadless.addUserNoteCard('brief-collab-demo');
+  assert.equal(resHeadless.ok, true);
+  assert.ok(connected.worldLayer.querySelector('.egd-brief-spatial-note-input'), 'Opens inline editor safely even if focus() throws');
+  ctrlHeadless.clear();
 });

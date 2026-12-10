@@ -47,6 +47,12 @@ export const VISUAL_BRIEF_HOST_TEXT = Object.freeze({
   newBriefNotice: (title) => `새 Visual Brief가 도착했습니다: ${title}`,
 });
 
+const USER_NOTE_BLOCK_ID_RE = /^user-note-[A-Za-z0-9_.:-]{1,64}$/;
+
+function isUserNoteBlockId(blockId) {
+  return typeof blockId === 'string' && USER_NOTE_BLOCK_ID_RE.test(blockId.trim());
+}
+
 function finiteOr(value, fallback) {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
@@ -304,6 +310,7 @@ export function createVisualBriefHost({
   onSpatialHighlightNode = null,
   onSpatialNodeNoteSave = null,
   onSpatialAddUserNote = null,
+  onSpatialRemoveUserNoteCard = null,
   reducedMotion = false,
   onCalloutEscapeLayerSync = null,
   notify = null,
@@ -1262,7 +1269,7 @@ export function createVisualBriefHost({
     return true;
   }
 
-  function applyInPlaceBriefUpdate(nextBrief, { seq = null } = {}) {
+  function applyInPlaceBriefUpdate(nextBrief, { seq = null, autoEditNodeId = null } = {}) {
     if (!nextBrief || typeof nextBrief !== 'object') return false;
     if (typeof seq === 'number' && seq > lastSyncedSeq) {
       lastSyncedSeq = seq;
@@ -1274,6 +1281,10 @@ export function createVisualBriefHost({
         history = upsertHistory(history, summarizeBrief(nextBrief));
       }
     }
+    const spatialExtra = {
+      isUpdate: true,
+      ...(typeof autoEditNodeId === 'string' && autoEditNodeId ? { autoEditNodeId } : {}),
+    };
     if (activeBrief && nextBrief.id === activeBrief.id) {
       if (view) {
         const prevStep = typeof view.getStepIndex === 'function' ? view.getStepIndex() : 0;
@@ -1302,17 +1313,17 @@ export function createVisualBriefHost({
           if (spatialExpandedBriefId && spatialExpandedBriefId === res.brief.id) {
             try { view?.setSpatialExpanded?.(true); } catch {}
             if (typeof onSpatialExpand === 'function') {
-              try { onSpatialExpand(res.brief, getSpatialHostCtx({ isUpdate: true })); } catch {}
+              try { onSpatialExpand(res.brief, getSpatialHostCtx(spatialExtra)); } catch {}
             }
           } else if (res.brief.displayMode === 'spatial-canvas') {
-            expandToSpatialCanvas(res.brief, { isUpdate: true });
+            expandToSpatialCanvas(res.brief, spatialExtra);
           }
           return true;
         }
       } else {
         activeBrief = nextBrief;
         if (spatialExpandedBriefId && spatialExpandedBriefId === nextBrief.id && typeof onSpatialExpand === 'function') {
-          try { onSpatialExpand(nextBrief, getSpatialHostCtx({ isUpdate: true })); } catch {}
+          try { onSpatialExpand(nextBrief, getSpatialHostCtx(spatialExtra)); } catch {}
         }
         return true;
       }
@@ -1450,7 +1461,9 @@ export function createVisualBriefHost({
           },
         });
         if (res?.ok && res.brief) {
-          applyInPlaceBriefUpdate(res.brief, { seq: res.seq });
+          const addedBlock = res.block || res.brief?.blocks?.[res.brief.blocks.length - 1] || null;
+          const addedNodeId = res.nodeId || (addedBlock?.id ? `sb-${briefId}-${addedBlock.id}` : null);
+          applyInPlaceBriefUpdate(res.brief, { seq: res.seq, autoEditNodeId: addedNodeId });
           const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
           return {
             ok: true,
@@ -1458,7 +1471,7 @@ export function createVisualBriefHost({
             brief: finalBrief,
             block: res.block || finalBrief?.blocks?.[finalBrief.blocks.length - 1] || null,
             blockIndex: Number.isInteger(res.blockIndex) ? res.blockIndex : (finalBrief?.blocks?.length ? finalBrief.blocks.length - 1 : 0),
-            nodeId: res.nodeId || null,
+            nodeId: addedNodeId,
           };
         }
       } catch {}
@@ -1494,7 +1507,8 @@ export function createVisualBriefHost({
     };
     const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
     const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
-    applyInPlaceBriefUpdate(nextBrief);
+    const addedNodeId = `sb-${briefId}-${chosenBlockId}`;
+    applyInPlaceBriefUpdate(nextBrief, { autoEditNodeId: addedNodeId });
     const finalBrief = activeBrief?.id === briefId ? activeBrief : nextBrief;
     const blockIndex = finalBrief.blocks.length - 1;
     const addedBlock = finalBrief.blocks[blockIndex];
@@ -1505,6 +1519,112 @@ export function createVisualBriefHost({
       block: addedBlock,
       blockIndex,
       nodeId: `sb-${briefId}-${addedBlock.id}`,
+    };
+  }
+
+  async function removeSpatialUserNoteCard(briefIdArg = null, blockIdArg = null) {
+    if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
+    const payload = (briefIdArg && typeof briefIdArg === 'object')
+      ? briefIdArg
+      : (blockIdArg && typeof blockIdArg === 'object' ? blockIdArg : {});
+    const briefId = typeof briefIdArg === 'string' && briefIdArg.trim()
+      ? briefIdArg.trim()
+      : (typeof payload.briefId === 'string' && payload.briefId.trim() ? payload.briefId.trim() : activeBrief?.id || null);
+    if (!briefId) return { ok: false, reason: 'invalid-brief-id' };
+
+    const rawBlockId = typeof blockIdArg === 'string'
+      ? blockIdArg
+      : (typeof payload.blockId === 'string' ? payload.blockId : '');
+    const cleanBlockId = rawBlockId.trim();
+    if (!cleanBlockId) return { ok: false, reason: 'invalid-block-id' };
+    if (!isUserNoteBlockId(cleanBlockId)) {
+      return {
+        ok: false,
+        code: 'PROTECTED_BLOCK',
+        reason: 'protected-block',
+        error: 'Only user-added user-note-* cards can be removed',
+      };
+    }
+
+    if (typeof onSpatialRemoveUserNoteCard === 'function') {
+      try {
+        onSpatialRemoveUserNoteCard({ briefId, blockId: cleanBlockId });
+      } catch {}
+    }
+
+    if (typeof fetchJson === 'function') {
+      try {
+        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
+          method: 'POST',
+          body: {
+            action: 'remove-card',
+            blockId: cleanBlockId,
+          },
+        });
+        if (res?.ok && res.brief) {
+          applyInPlaceBriefUpdate(res.brief, { seq: res.seq });
+          const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
+          return {
+            ok: true,
+            persisted: true,
+            brief: finalBrief,
+            removedBlockId: res.removedBlockId || cleanBlockId,
+            removedNodeId: res.removedNodeId || `sb-${briefId}-${cleanBlockId}`,
+          };
+        }
+        if (res && res.ok === false && res.code === 'PROTECTED_BLOCK') {
+          return { ok: false, persisted: false, code: res.code, error: res.error };
+        }
+      } catch {}
+    }
+
+    // Local state fallback when bridge is offline or unavailable
+    const existing = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    if (!existing) return { ok: false, reason: 'brief-not-found' };
+    const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : [];
+    const targetIdx = currentBlocks.findIndex(b => b?.id === cleanBlockId);
+    if (targetIdx < 0) return { ok: false, reason: 'block-not-found' };
+    const remainingBlocks = currentBlocks.filter((_, idx) => idx !== targetIdx);
+    if (remainingBlocks.length === 0) return { ok: false, reason: 'cannot-remove-last-block' };
+
+    const removedNodeId = `sb-${briefId}-${cleanBlockId}`;
+    const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
+    const candidate = {
+      ...existing,
+      blocks: remainingBlocks,
+      updatedAt: ts,
+    };
+    if (Array.isArray(existing.userNotes) && existing.userNotes.length > 0) {
+      const kept = [];
+      for (const note of existing.userNotes) {
+        if (
+          note.nodeId === removedNodeId
+          || note.blockId === cleanBlockId
+          || (!note.nodeId && !note.blockId && note.blockIndex === targetIdx)
+        ) {
+          continue;
+        }
+        const copy = { ...note };
+        if (Number.isInteger(copy.blockIndex) && copy.blockIndex > targetIdx) {
+          copy.blockIndex -= 1;
+        }
+        kept.push(copy);
+      }
+      const normalizedNotes = normalizeBriefUserNotes(kept, { now: ts });
+      if (normalizedNotes.length > 0) candidate.userNotes = normalizedNotes;
+      else delete candidate.userNotes;
+    }
+
+    const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
+    const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
+    applyInPlaceBriefUpdate(nextBrief);
+    const finalBrief = activeBrief?.id === briefId ? activeBrief : nextBrief;
+    return {
+      ok: true,
+      persisted: false,
+      brief: finalBrief,
+      removedBlockId: cleanBlockId,
+      removedNodeId,
     };
   }
 
@@ -1642,6 +1762,7 @@ export function createVisualBriefHost({
     collapseFromSpatialCanvas,
     saveSpatialNodeNote,
     addSpatialUserNoteCard,
+    removeSpatialUserNoteCard,
     isSpatialExpanded: () => Boolean(spatialExpandedBriefId && spatialExpandedBriefId === activeBrief?.id),
     presentInFocus,
     exitPresentFocus,

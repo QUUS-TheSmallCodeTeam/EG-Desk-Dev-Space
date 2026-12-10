@@ -39973,6 +39973,12 @@
         if (!host?.addSpatialUserNoteCard) return null;
         return Promise.resolve(host.addSpatialUserNoteCard(payload.briefId, payload)).catch(() => null);
       },
+      onRemoveUserNoteCard: (payload) => {
+        if (!payload || !payload.briefId || !payload.blockId) return null;
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        if (!host?.removeSpatialUserNoteCard) return null;
+        return Promise.resolve(host.removeSpatialUserNoteCard(payload.briefId, payload.blockId)).catch(() => null);
+      },
     });
     return spatialBriefControllerInstance;
   }
@@ -39985,7 +39991,13 @@
     const openCanvasCards = collectOpenCardsForSpatialBrief();
     const getZoom = () => Math.max(0.1, state.zoom || 1);
     if (ctx?.isUpdate) {
-      return ctrl.update(brief, { openCanvasCards, getZoom });
+      return ctrl.update(brief, {
+        openCanvasCards,
+        getZoom,
+        ...(typeof ctx?.autoEditNodeId === 'string' && ctx.autoEditNodeId
+          ? { autoEditNodeId: ctx.autoEditNodeId }
+          : {}),
+      });
     }
     const { originX, originY } = computeSpatialBriefOrigin(openCanvasCards, brief);
     const expanded = ctrl.expand(brief, { originX, originY, openCanvasCards, getZoom });

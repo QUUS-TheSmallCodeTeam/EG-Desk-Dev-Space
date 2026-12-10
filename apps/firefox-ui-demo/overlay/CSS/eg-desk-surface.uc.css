@@ -27083,6 +27083,30 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-well-hover);
   color: var(--egd-on-surface);
 }
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-remove-note-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-family: var(--egd-font);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-remove-note-btn:hover {
+  border-color: var(--egd-danger-line);
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -27386,22 +27410,27 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 600;
 }
 :root.egd-design-virtual .egd-vbrief :is(.egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-history-select, .egd-vbrief-check-icon, .egd-vbrief-spotlight-item):focus-visible,
-:root.egd-design-virtual :is(.egd-brief-spatial-node, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-note-input, .egd-brief-spatial-check-btn):focus-visible,
+:root.egd-design-virtual :is(.egd-brief-spatial-node, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-remove-note-btn, .egd-brief-spatial-note-input, .egd-brief-spatial-check-btn):focus-visible,
 :root.egd-design-virtual *|*.egd-vbrief-flow-node[data-clickable="true"]:focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-check-icon, .egd-vbrief-spotlight-item, .egd-vbrief-block, .egd-brief-spatial-node, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-user-note, .egd-brief-spatial-note-editor, .egd-brief-spatial-note-input, .egd-brief-spatial-check-btn) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-check-icon, .egd-vbrief-spotlight-item, .egd-vbrief-block, .egd-brief-spatial-node, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-remove-note-btn, .egd-brief-spatial-user-note, .egd-brief-spatial-note-editor, .egd-brief-spatial-note-input, .egd-brief-spatial-check-btn) {
     transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
   }
 }
 @media (prefers-contrast: more), (forced-colors: active) {
-  :root.egd-design-virtual :is(.egd-vbrief-tour, .egd-vbrief-block, .egd-vbrief-hero, .egd-vbrief-metric, .egd-vbrief-flow-wrap, .egd-vbrief-compare-col, .egd-vbrief-code-card, .egd-vbrief-check-progress, .egd-vbrief-check-item, .egd-vbrief-check-icon, .egd-vbrief-matrix-wrap, .egd-vbrief-callout, .egd-vbrief-user-note, .egd-vbrief-spotlight-item, .egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-history-select, .egd-vbrief-source-badge, .egd-vbrief-tag, .egd-vbrief-badge, .egd-vbrief-prezi-crumb, .vbrief-tour-prezi-crumb, .vbrief-step-prezi-crumb, .vbrief-spotlight-level, .vbrief-callout-prezi-crumb, .egd-brief-spatial-frame, .egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head, .egd-brief-spatial-frame-pill, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node, .egd-brief-spatial-node-badge, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-pill, .egd-brief-spatial-metric, .egd-brief-spatial-check-btn, .egd-brief-spatial-code, .egd-brief-spatial-compare-col, .egd-brief-spatial-callout, .egd-brief-spatial-user-note, .egd-brief-spatial-note-editor, .egd-brief-spatial-note-input) {
+  :root.egd-design-virtual :is(.egd-vbrief-tour, .egd-vbrief-block, .egd-vbrief-hero, .egd-vbrief-metric, .egd-vbrief-flow-wrap, .egd-vbrief-compare-col, .egd-vbrief-code-card, .egd-vbrief-check-progress, .egd-vbrief-check-item, .egd-vbrief-check-icon, .egd-vbrief-matrix-wrap, .egd-vbrief-callout, .egd-vbrief-user-note, .egd-vbrief-spotlight-item, .egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-history-select, .egd-vbrief-source-badge, .egd-vbrief-tag, .egd-vbrief-badge, .egd-vbrief-prezi-crumb, .vbrief-tour-prezi-crumb, .vbrief-step-prezi-crumb, .vbrief-spotlight-level, .vbrief-callout-prezi-crumb, .egd-brief-spatial-frame, .egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head, .egd-brief-spatial-frame-pill, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node, .egd-brief-spatial-node-badge, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-remove-note-btn, .egd-brief-spatial-pill, .egd-brief-spatial-metric, .egd-brief-spatial-check-btn, .egd-brief-spatial-code, .egd-brief-spatial-compare-col, .egd-brief-spatial-callout, .egd-brief-spatial-user-note, .egd-brief-spatial-note-editor, .egd-brief-spatial-note-input) {
     border-color: var(--egd-outline);
     background: var(--egd-surface-elevated);
     color: var(--egd-on-surface);
     box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-brief-spatial-remove-note-btn:hover {
+    border-color: var(--egd-danger-ink);
+    background: var(--egd-danger-bg);
+    color: var(--egd-danger-ink);
   }
   :root.egd-design-virtual :is(.egd-vbrief-user-note-label, .egd-brief-spatial-user-note-label) {
     color: var(--egd-on-surface);

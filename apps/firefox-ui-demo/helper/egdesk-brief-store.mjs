@@ -15,6 +15,7 @@ import {
 } from './egdesk-brief-schema.mjs'
 
 const NOTE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
+const USER_NOTE_BLOCK_ID_RE = /^user-note-[A-Za-z0-9_.:-]{1,64}$/
 
 export const DEFAULT_MAX_BRIEFS = 40
 
@@ -302,6 +303,93 @@ export function createVisualBriefStore({
         block: structuredClone(addedBlock),
         blockIndex,
         nodeId: `sb-${checked.brief.id}-${addedBlock.id}`,
+        userNotes: structuredClone(userNotes),
+        userNotesCount: userNotes.length,
+        seq,
+      }
+    },
+
+    removeBriefUserCard(id, blockIdOrOpts) {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
+      }
+      const rawBlockId = typeof blockIdOrOpts === 'string'
+        ? blockIdOrOpts
+        : (blockIdOrOpts && typeof blockIdOrOpts === 'object' ? blockIdOrOpts.blockId : '')
+      const cleanBlockId = typeof rawBlockId === 'string' ? rawBlockId.trim() : ''
+      if (!cleanBlockId || !NOTE_TOKEN_RE.test(cleanBlockId)) {
+        return { ok: false, code: 'INVALID_BLOCK_ID', error: 'Valid blockId is required' }
+      }
+      if (!USER_NOTE_BLOCK_ID_RE.test(cleanBlockId)) {
+        return {
+          ok: false,
+          code: 'PROTECTED_BLOCK',
+          error: 'Only user-added user-note-* cards can be removed',
+        }
+      }
+      const existingIdx = items.findIndex(item => item.id === id)
+      if (existingIdx < 0) {
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+      }
+      const existing = items[existingIdx]
+      const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : []
+      const targetIdx = currentBlocks.findIndex(b => b?.id === cleanBlockId)
+      if (targetIdx < 0) {
+        return { ok: false, code: 'BLOCK_NOT_FOUND', error: `User note card '${cleanBlockId}' not found` }
+      }
+      const remainingBlocks = currentBlocks
+        .filter((_, idx) => idx !== targetIdx)
+        .map(b => structuredClone(b))
+      if (remainingBlocks.length === 0) {
+        return {
+          ok: false,
+          code: 'CANNOT_REMOVE_LAST_BLOCK',
+          error: 'Brief must retain at least one block',
+        }
+      }
+
+      const removedNodeId = `sb-${existing.id}-${cleanBlockId}`
+      const ts = Math.max(now(), (existing.updatedAt || existing.createdAt || 0) + 1)
+      const candidate = structuredClone(existing)
+      candidate.blocks = remainingBlocks
+      if (Array.isArray(candidate.userNotes) && candidate.userNotes.length > 0) {
+        const filteredNotes = []
+        for (const note of candidate.userNotes) {
+          if (
+            note.nodeId === removedNodeId
+            || note.blockId === cleanBlockId
+            || (!note.nodeId && !note.blockId && note.blockIndex === targetIdx)
+          ) {
+            continue
+          }
+          const copy = { ...note }
+          if (Number.isSafeInteger(copy.blockIndex) && copy.blockIndex > targetIdx) {
+            copy.blockIndex -= 1
+          }
+          filteredNotes.push(copy)
+        }
+        const normalizedNotes = normalizeBriefUserNotes(filteredNotes, { now: ts })
+        if (normalizedNotes.length > 0) candidate.userNotes = normalizedNotes
+        else delete candidate.userNotes
+      }
+      candidate.updatedAt = ts
+
+      const checked = validateVisualBrief(candidate, { now: ts, assignId: false })
+      if (!checked.ok) {
+        return { ok: false, code: 'INVALID_BRIEF', error: 'Failed to remove user card', errors: checked.errors }
+      }
+      checked.brief.createdAt = existing.createdAt
+      checked.brief.updatedAt = ts
+      items[existingIdx] = checked.brief
+      seq += 1
+      persistToDisk()
+
+      const userNotes = Array.isArray(checked.brief.userNotes) ? checked.brief.userNotes : []
+      return {
+        ok: true,
+        brief: structuredClone(checked.brief),
+        removedBlockId: cleanBlockId,
+        removedNodeId,
         userNotes: structuredClone(userNotes),
         userNotesCount: userNotes.length,
         seq,

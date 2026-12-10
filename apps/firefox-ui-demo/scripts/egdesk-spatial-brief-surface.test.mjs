@@ -1444,6 +1444,11 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   assert.match(ensureCtrlSrc, /host\.saveSpatialNodeNote\(payload\.briefId, payload\)/, 'onNodeNoteSave delegates to saveSpatialNodeNote');
   assert.match(ensureCtrlSrc, /onAddUserNote:\s*\(payload\)\s*=>/, 'ensureSpatialBriefController passes onAddUserNote');
   assert.match(ensureCtrlSrc, /host\.addSpatialUserNoteCard\(payload\.briefId, payload\)/, 'onAddUserNote delegates to addSpatialUserNoteCard');
+  assert.match(ensureCtrlSrc, /onRemoveUserNoteCard:\s*\(payload\)\s*=>/, 'ensureSpatialBriefController passes onRemoveUserNoteCard');
+  assert.match(ensureCtrlSrc, /host\.removeSpatialUserNoteCard\(payload\.briefId, payload\.blockId\)/, 'onRemoveUserNoteCard delegates to removeSpatialUserNoteCard');
+
+  const expandSpatialSrc = extractFunctionSource(surfaceJs, 'expandSpatialBriefOnCanvas');
+  assert.ok(expandSpatialSrc.includes('autoEditNodeId'), 'expandSpatialBriefOnCanvas forwards autoEditNodeId to ctrl.update');
 
   const bridgeEventSrc = extractFunctionSource(surfaceJs, 'handleVisualBriefBridgeEvent');
   assert.ok(bridgeEventSrc.includes("'brief.note.updated'"), 'handleVisualBriefBridgeEvent forwards brief.note.updated');
@@ -1486,6 +1491,12 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   let host = null;
   let ctrl = null;
 
+  // Track focus in createStrictSurfaceDom for instant inline editor focus assertion
+  const FakeElProto = Object.getPrototypeOf(spatialLayer);
+  if (typeof FakeElProto.focus !== 'function') {
+    FakeElProto.focus = function focus() { doc.activeElement = this; };
+  }
+
   ctrl = createSpatialBriefController({
     doc,
     worldLayer: spatialLayer,
@@ -1493,6 +1504,7 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
     renderBlockNode: renderSpatialBriefBlockNode,
     onNodeNoteSave: (payload) => host?.saveSpatialNodeNote?.(payload.briefId, payload),
     onAddUserNote: (payload) => host?.addSpatialUserNoteCard?.(payload.briefId, payload),
+    onRemoveUserNoteCard: (payload) => host?.removeSpatialUserNoteCard?.(payload.briefId, payload.blockId),
   });
 
   host = createVisualBriefHost({
@@ -1506,8 +1518,13 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
       return { ok: false };
     },
     onSpatialExpand: (brief, ctx) => {
-      if (ctx?.isUpdate) ctrl.update(brief);
-      else ctrl.expand(brief, { originX: 80, originY: 80 });
+      if (ctx?.isUpdate) {
+        ctrl.update(brief, {
+          ...(ctx?.autoEditNodeId ? { autoEditNodeId: ctx.autoEditNodeId } : {}),
+        });
+      } else {
+        ctrl.expand(brief, { originX: 80, originY: 80 });
+      }
     },
     onSpatialCollapse: (briefId) => ctrl.collapse(briefId),
   });
@@ -1547,7 +1564,7 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   const shellPane = dockTabs.get('visual-brief');
   assert.equal(shellPane?.querySelector?.('.egd-vbrief-user-note-text')?.textContent, '운영 점검 완료 메모');
 
-  // Click [+ 메모] button in frame header -> adds new user note card via host.addSpatialUserNoteCard
+  // Click [+ 메모] button in frame header -> adds new user note card via host.addSpatialUserNoteCard AND immediately focuses inline editor
   const addNoteBtn = spatialLayer.querySelector('.egd-brief-spatial-add-note-btn');
   assert.ok(addNoteBtn, 'spatial frame header renders [+ 메모] button');
   addNoteBtn.dispatch('click');
@@ -1555,6 +1572,34 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   await Promise.resolve();
   assert.ok(bridgePosts.some(p => p.path === '/v1/brief/brief-collab-surface-1/note' && p.opts?.body?.action === 'add-card'));
   assert.equal(host.getActive().blocks.length, 2, '[+ 메모] appends a new callout block');
+
+  const newUserNode = spatialLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId.startsWith('user-note-'));
+  assert.ok(newUserNode, 'new user-note-* spatial card mounted');
+  const instantTa = newUserNode.querySelector('.egd-brief-spatial-note-input');
+  assert.ok(instantTa, '[+ 메모] immediately opens .egd-brief-spatial-note-input on new user-note-* card');
+  assert.equal(doc.activeElement, instantTa, '[+ 메모] immediately focuses .egd-brief-spatial-note-input');
+
+  // Agent block hero-1 NEVER has a delete button; user-note-* card DOES have × delete button
+  const heroNode = spatialLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'hero-1');
+  assert.equal(heroNode.querySelector('.egd-brief-spatial-remove-note-btn'), null, 'agent block must not have delete button');
+  const removeBtn = newUserNode.querySelector('.egd-brief-spatial-remove-note-btn');
+  assert.ok(removeBtn, 'user-note-* card renders × delete button');
+  assert.equal(removeBtn.getAttribute('aria-label'), '내 메모 삭제');
+  assert.equal(removeBtn.getAttribute('data-spatial-action'), 'remove-note-card');
+
+  // Refusing delete on agent block hero-1
+  const refusedDelete = await host.removeSpatialUserNoteCard('brief-collab-surface-1', 'hero-1');
+  assert.equal(refusedDelete.ok, false);
+  assert.equal(refusedDelete.code, 'PROTECTED_BLOCK');
+
+  // Clicking × on user-note-* card posts action: 'remove-card' and removes card from Canvas + Shell!
+  removeBtn.dispatch('click');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(bridgePosts.some(p => p.path === '/v1/brief/brief-collab-surface-1/note' && p.opts?.body?.action === 'remove-card' && p.opts?.body?.blockId === newUserNode.dataset.blockId));
+  assert.equal(host.getActive().blocks.length, 1, '× removes user-note-* block from host active brief');
+  assert.equal(spatialLayer.querySelectorAll('.egd-brief-spatial-node').length, 1, '× removes user-note-* card from Canvas');
+  assert.equal(shellPane?.querySelectorAll?.('.egd-vbrief-block').length, 1, '× removes user-note-* block from Shell');
 
   // SSE brief.note.updated updates both Shell and Spatial Canvas cleanly
   const sseOk = host.handleBridgeEvent({
@@ -1578,6 +1623,7 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   for (const sel of [
     '.egd-brief-spatial-add-note-btn',
     '.egd-brief-spatial-note-btn',
+    '.egd-brief-spatial-remove-note-btn',
     '.egd-brief-spatial-user-note',
     '.egd-brief-spatial-note-editor',
     '.egd-brief-spatial-note-input',
@@ -1585,9 +1631,9 @@ test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUs
   ]) {
     assert.ok(vbBlock.includes(sel), `VISUALBRIEF styles ${sel}`);
   }
-  assert.match(vbBlock, /:is\([^)]*\.egd-brief-spatial-add-note-btn[^)]*\.egd-brief-spatial-note-btn[^)]*\.egd-brief-spatial-note-input[^)]*\):focus-visible/, 'canonical :focus-visible on new interactive controls');
-  assert.match(vbBlock, /@media \(prefers-contrast: more\), \(forced-colors: active\)[\s\S]*\.egd-vbrief-user-note[\s\S]*\.egd-brief-spatial-add-note-btn[\s\S]*\.egd-brief-spatial-note-btn[\s\S]*\.egd-brief-spatial-user-note[\s\S]*\.egd-brief-spatial-note-editor[\s\S]*\.egd-brief-spatial-note-input/);
-  assert.match(vbBlock, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.egd-brief-spatial-add-note-btn[\s\S]*\.egd-brief-spatial-note-btn[\s\S]*\.egd-brief-spatial-note-input/);
+  assert.match(vbBlock, /:is\([^)]*\.egd-brief-spatial-add-note-btn[^)]*\.egd-brief-spatial-note-btn[^)]*\.egd-brief-spatial-remove-note-btn[^)]*\.egd-brief-spatial-note-input[^)]*\):focus-visible/, 'canonical :focus-visible on new interactive controls');
+  assert.match(vbBlock, /@media \(prefers-contrast: more\), \(forced-colors: active\)[\s\S]*\.egd-vbrief-user-note[\s\S]*\.egd-brief-spatial-add-note-btn[\s\S]*\.egd-brief-spatial-note-btn[\s\S]*\.egd-brief-spatial-remove-note-btn[\s\S]*\.egd-brief-spatial-user-note[\s\S]*\.egd-brief-spatial-note-editor[\s\S]*\.egd-brief-spatial-note-input/);
+  assert.match(vbBlock, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.egd-brief-spatial-add-note-btn[\s\S]*\.egd-brief-spatial-note-btn[\s\S]*\.egd-brief-spatial-remove-note-btn[\s\S]*\.egd-brief-spatial-note-input/);
   assert.doesNotMatch(vbBlock.replace(/\/\*[\s\S]*?\*\//g, ''), /!important|backdrop-filter|#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\u2014/);
 
   ctrl.clear();

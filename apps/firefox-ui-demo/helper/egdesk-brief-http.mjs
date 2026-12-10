@@ -9,7 +9,7 @@
 //   GET    /v1/brief/templates     -> schema metadata + 5 starter templates
 //   GET    /v1/brief/:id           -> fetch one brief by id
 //   DELETE /v1/brief/:id           -> dismiss/remove brief (CLI / MCP) + SSE `brief.dismissed`
-//   POST   /v1/brief/:id/note      -> upsert user note or append user memo card + SSE `brief.note.updated`
+//   POST   /v1/brief/:id/note      -> upsert user note, append or remove user memo card + SSE `brief.note.updated`
 //   POST   /v1/brief/:id/dismiss   -> dismiss/remove brief (Firefox overlay; preserves pinned OPTIONS header!)
 
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
@@ -368,6 +368,45 @@ export function createVisualBriefHttpHandler({
           ok: false,
           code: error?.code || 'INVALID_BODY',
           error: error?.message || 'Invalid JSON body',
+        })
+        return true
+      }
+
+      const isRemoveCard = body?.action === 'remove-card' || body?.removeCard === true
+      if (isRemoveCard) {
+        if (typeof store.removeBriefUserCard !== 'function') {
+          send(res, 501, { ok: false, code: 'NOTE_UNSUPPORTED', error: 'Store does not support removing user cards' })
+          return true
+        }
+        const removed = store.removeBriefUserCard(id, body?.blockId)
+        if (!removed.ok) {
+          const statusCode = removed.code === 'BRIEF_NOT_FOUND' || removed.code === 'BLOCK_NOT_FOUND' ? 404 : 400
+          send(res, statusCode, { ok: false, code: removed.code, error: removed.error })
+          return true
+        }
+        try {
+          broadcast({
+            type: 'brief.note.updated',
+            action: 'remove-card',
+            id,
+            blockId: removed.removedBlockId,
+            nodeId: removed.removedNodeId,
+            brief: removed.brief,
+            userNotes: removed.userNotes,
+            userNotesCount: removed.userNotesCount,
+            seq: removed.seq,
+          })
+        } catch {}
+        const decisionSummary = summarizeBriefDecisions(removed.brief)
+        send(res, 200, {
+          ok: true,
+          brief: removed.brief,
+          removedBlockId: removed.removedBlockId,
+          removedNodeId: removed.removedNodeId,
+          userNotes: removed.userNotes,
+          userNotesCount: removed.userNotesCount,
+          ...(decisionSummary ? { decisionSummary } : {}),
+          seq: removed.seq,
         })
         return true
       }

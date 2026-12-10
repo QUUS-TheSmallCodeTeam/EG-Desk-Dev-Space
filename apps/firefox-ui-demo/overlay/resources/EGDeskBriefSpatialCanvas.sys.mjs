@@ -24,6 +24,11 @@ export { resolveBriefTargetCard };
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const USER_NOTE_BLOCK_ID_RE = /^user-note-[A-Za-z0-9_.:-]{1,64}$/;
+
+function isUserNoteBlockId(blockId) {
+  return typeof blockId === 'string' && USER_NOTE_BLOCK_ID_RE.test(blockId.trim());
+}
 
 export const SPATIAL_BRIEF_DEFAULTS = Object.freeze({
   originX: 120,
@@ -970,9 +975,11 @@ function mergeSpatialOptions(prevOptions, nextOptions) {
   const merged = { ...(isPlainObject(prevOptions) ? prevOptions : {}) };
   if (isPlainObject(nextOptions)) {
     for (const [k, v] of Object.entries(nextOptions)) {
+      if (k === 'autoEditNodeId') continue;
       if (v !== undefined) merged[k] = v;
     }
   }
+  delete merged.autoEditNodeId;
   return merged;
 }
 
@@ -1187,6 +1194,7 @@ export function createSpatialBriefController({
   onChecklistToggle = null,
   onNodeNoteSave = null,
   onAddUserNote = null,
+  onRemoveUserNoteCard = null,
   renderBlockNode = null,
 } = {}) {
   const doc = docArg || documentArg;
@@ -1201,6 +1209,7 @@ export function createSpatialBriefController({
   // Map<briefId, { plan, frameEl, nodeEls: Map<nodeId, el>, noteOpeners: Map<nodeId, fn>, activeEditor, svgEl, edgeEls, draggedPositions, activeNodeIds, options, cleanupFns }>
   const entries = new Map();
   const pendingAutoEditNodeIds = new Set();
+  const autoEditedNodeIds = new Set();
   let activeBriefId = null;
 
   function computeSvgBounds(entry) {
@@ -1444,6 +1453,7 @@ export function createSpatialBriefController({
     addNoteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
     addNoteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
     addNoteBtn.addEventListener('click', ev => {
+      ev?.preventDefault?.();
       ev?.stopPropagation?.();
       addUserNoteCard(frame.briefId);
     });
@@ -1601,6 +1611,40 @@ export function createSpatialBriefController({
     noteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
     noteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
 
+    const isUserNoteCard = !node.isFlowSubNode && isUserNoteBlockId(node.blockId);
+    const removeNoteBtn = isUserNoteCard
+      ? createHtmlEl(doc, 'button', {
+          className: 'egd-brief-spatial-remove-note-btn',
+          attrs: {
+            type: 'button',
+            'data-no-spatial-drag': 'true',
+            'data-spatial-action': 'remove-note-card',
+            title: '내 메모 삭제',
+            'aria-label': '내 메모 삭제',
+          },
+          data: {
+            testid: 'spatial-node-remove-note-btn',
+            noSpatialDrag: 'true',
+            spatialAction: 'remove-note-card',
+            blockId: node.blockId,
+          },
+          text: '×',
+        })
+      : null;
+
+    if (removeNoteBtn) {
+      removeNoteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+      removeNoteBtn.addEventListener('mousedown', ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+      });
+      removeNoteBtn.addEventListener('click', ev => {
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        removeUserNoteCard(node.briefId, node.blockId);
+      });
+    }
+
     const head = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-node-header' }, [
       createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-node-badge', text: typeLabel }),
       createHtmlEl(doc, 'h3', {
@@ -1610,6 +1654,7 @@ export function createSpatialBriefController({
       }),
       refBtn,
       noteBtn,
+      removeNoteBtn,
     ]);
 
     let bodyNode = null;
@@ -1724,9 +1769,17 @@ export function createSpatialBriefController({
     };
 
     openEditorForNode = (initialDraft = null) => {
+      if (!nodeEl || nodeEl.isConnected === false) return null;
       if (entry.activeEditor && entry.activeEditor.nodeId === node.nodeId) {
-        entry.activeEditor.textarea?.focus?.();
-        return entry.activeEditor.textarea;
+        const existingTa = entry.activeEditor.textarea;
+        if (existingTa && existingTa.isConnected !== false) {
+          try {
+            existingTa.focus?.({ preventScroll: true });
+          } catch {
+            try { existingTa.focus?.(); } catch {}
+          }
+        }
+        return existingTa;
       }
       if (entry.activeEditor && typeof entry.activeEditor.commitAndClose === 'function') {
         entry.activeEditor.commitAndClose();
@@ -1841,6 +1894,19 @@ export function createSpatialBriefController({
       editorWrap.addEventListener('click', stopOnly);
       editorWrap.addEventListener('dblclick', stopOnly);
 
+      const focusTextareaSafely = () => {
+        if (closed || !textarea || textarea.isConnected === false) return;
+        try {
+          if (typeof textarea.focus === 'function') {
+            try {
+              textarea.focus({ preventScroll: true });
+            } catch {
+              textarea.focus();
+            }
+          }
+        } catch {}
+      };
+
       entry.activeEditor = {
         nodeId: node.nodeId,
         textarea,
@@ -1849,7 +1915,16 @@ export function createSpatialBriefController({
       };
       entry.cleanupFns.add(teardownEditor);
       nodeEl.appendChild(editorWrap);
-      textarea.focus?.();
+      focusTextareaSafely();
+      const win = doc?.defaultView || null;
+      if (typeof win?.requestAnimationFrame === 'function') {
+        try {
+          win.requestAnimationFrame(() => {
+            if (closed || !textarea || textarea.isConnected === false) return;
+            if (doc?.activeElement !== textarea) focusTextareaSafely();
+          });
+        } catch {}
+      }
       return textarea;
     };
 
@@ -2004,7 +2079,7 @@ export function createSpatialBriefController({
     entry.edgeEls.clear();
   }
 
-  function mountPlan(plan, options, { draggedPositions = null, activeNodeIds = null } = {}) {
+  function mountPlan(plan, options, { draggedPositions = null, activeNodeIds = null, autoEditNodeId = null } = {}) {
     // Capture clean projected coordinates before overlaying any user-dragged offsets
     const projectedPositions = new Map(plan.nodes.map(n => [n.nodeId, { x: n.x, y: n.y }]));
     // Overlay preserved user-dragged coordinates when updating in place
@@ -2076,12 +2151,29 @@ export function createSpatialBriefController({
     entries.set(plan.briefId, entry);
     activeBriefId = plan.briefId;
 
+    let targetAutoEditId = null;
     for (const pendingId of [...pendingAutoEditNodeIds]) {
-      const opener = entry.noteOpeners.get(pendingId);
-      if (typeof opener === 'function') {
+      if (entry.noteOpeners.has(pendingId)) {
         pendingAutoEditNodeIds.delete(pendingId);
-        opener();
+        targetAutoEditId = pendingId;
         break;
+      }
+    }
+    if (
+      !targetAutoEditId
+      && typeof autoEditNodeId === 'string'
+      && autoEditNodeId
+      && entry.noteOpeners.has(autoEditNodeId)
+      && !autoEditedNodeIds.has(autoEditNodeId)
+    ) {
+      targetAutoEditId = autoEditNodeId;
+    }
+    if (targetAutoEditId) {
+      const targetNodeEl = entry.nodeEls.get(targetAutoEditId);
+      const opener = entry.noteOpeners.get(targetAutoEditId);
+      if (targetNodeEl && targetNodeEl.isConnected !== false && typeof opener === 'function') {
+        autoEditedNodeIds.add(targetAutoEditId);
+        opener();
       }
     }
     return entry;
@@ -2151,14 +2243,90 @@ export function createSpatialBriefController({
     };
   }
 
+  function removeUserNoteCard(briefId = null, blockId = null) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    const cleanBlockId = typeof blockId === 'string' ? blockId.trim() : '';
+    if (!entry || !isUserNoteBlockId(cleanBlockId)) {
+      return { ok: false, briefId: targetBriefId || null, blockId: cleanBlockId || null };
+    }
+    const brief = entry.plan.brief;
+    const currentBlocks = Array.isArray(brief.blocks) ? brief.blocks : [];
+    const targetIdx = currentBlocks.findIndex(b => b?.id === cleanBlockId);
+    if (targetIdx < 0 || currentBlocks.length <= 1) {
+      return { ok: false, briefId: targetBriefId, blockId: cleanBlockId };
+    }
+
+    const removedNodeId = `sb-${targetBriefId}-${cleanBlockId}`;
+    if (entry.activeEditor && entry.activeEditor.nodeId === removedNodeId) {
+      try { entry.activeEditor.teardown?.(); } catch {}
+    }
+    pendingAutoEditNodeIds.delete(removedNodeId);
+    autoEditedNodeIds.delete(removedNodeId);
+    entry.draggedPositions.delete(removedNodeId);
+    entry.activeNodeIds.delete(removedNodeId);
+
+    const nextBlocks = currentBlocks.filter((_, idx) => idx !== targetIdx);
+    let nextUserNotes;
+    if (Array.isArray(brief.userNotes) && brief.userNotes.length > 0) {
+      const kept = [];
+      for (const note of brief.userNotes) {
+        if (
+          note.nodeId === removedNodeId
+          || note.blockId === cleanBlockId
+          || (!note.nodeId && !note.blockId && note.blockIndex === targetIdx)
+        ) {
+          continue;
+        }
+        const copy = { ...note };
+        if (Number.isInteger(copy.blockIndex) && copy.blockIndex > targetIdx) {
+          copy.blockIndex -= 1;
+        }
+        kept.push(copy);
+      }
+      nextUserNotes = normalizeBriefUserNotes(kept);
+    }
+
+    const nextBrief = {
+      ...brief,
+      blocks: nextBlocks,
+    };
+    if (nextUserNotes && nextUserNotes.length > 0) {
+      nextBrief.userNotes = nextUserNotes;
+    } else {
+      delete nextBrief.userNotes;
+    }
+
+    const updatedRes = update(nextBrief);
+
+    if (typeof onRemoveUserNoteCard === 'function') {
+      onRemoveUserNoteCard({
+        briefId: targetBriefId,
+        blockId: cleanBlockId,
+        nodeId: removedNodeId,
+      });
+    }
+
+    return {
+      ok: true,
+      briefId: targetBriefId,
+      blockId: cleanBlockId,
+      nodeId: removedNodeId,
+      plan: updatedRes?.plan || entry.plan,
+    };
+  }
+
   function expand(brief, options = {}) {
+    const requestedAutoEditNodeId = typeof options?.autoEditNodeId === 'string' && options.autoEditNodeId.trim()
+      ? options.autoEditNodeId.trim()
+      : null;
     const plan = projectBriefToSpatialPlan(brief, options);
     const existing = entries.get(plan.briefId);
     if (existing) {
       unmountEntryDom(existing);
       entries.delete(plan.briefId);
     }
-    const entry = mountPlan(plan, options);
+    const entry = mountPlan(plan, options, { autoEditNodeId: requestedAutoEditNodeId });
     return {
       ok: true,
       briefId: plan.briefId,
@@ -2175,6 +2343,9 @@ export function createSpatialBriefController({
     if (!existing) {
       return expand(brief, options);
     }
+    const requestedAutoEditNodeId = typeof options?.autoEditNodeId === 'string' && options.autoEditNodeId.trim()
+      ? options.autoEditNodeId.trim()
+      : null;
     const mergedOptions = mergeSpatialOptions(existing.options, options);
     const plan = projectBriefToSpatialPlan(brief, mergedOptions);
     const preservedDrag = new Map(existing.draggedPositions);
@@ -2195,6 +2366,7 @@ export function createSpatialBriefController({
     const entry = mountPlan(plan, mergedOptions, {
       draggedPositions: preservedDrag,
       activeNodeIds: preservedActive,
+      autoEditNodeId: requestedAutoEditNodeId,
     });
     if (preservedEditor && !entry.activeEditor && entry.noteOpeners.has(preservedEditor.nodeId)) {
       entry.noteOpeners.get(preservedEditor.nodeId)(preservedEditor.draft);
@@ -2379,6 +2551,7 @@ export function createSpatialBriefController({
     refreshCardEdges,
     openNoteEditor,
     addUserNoteCard,
+    removeUserNoteCard,
     collapse,
     clear,
     getState,
