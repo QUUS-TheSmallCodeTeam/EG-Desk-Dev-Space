@@ -31795,6 +31795,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: transparent;
   box-shadow: none;
 }
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-chat-card > .egd-chat-card-head > .egd-chat-card-header {
+  justify-content: flex-end;
+  gap: 4px;
+}
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-memo-card > .egd-card-header .egd-card-topbar {
   min-height: 22px;
   padding: 0;
@@ -31809,11 +31813,60 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-memo-card .egd-memo-text {
   min-height: 76px;
 }
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root),
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body .egd-vbrief[data-brief-surface="inspector"] {
-  padding: 8px 12px 16px 14px;
+  padding: 6px 10px 14px 12px;
 }
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-header,
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-header {
-  padding-bottom: 8px;
+  gap: 3px;
+  padding-bottom: 6px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-title-group {
+  gap: 2px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-title {
+  font-size: 14px;
+  line-height: 1.3;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-subtitle {
+  font-size: 11px;
+  line-height: 1.35;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"]:has(.egd-side-dock-stack-item[data-collapsed="false"] ~ .egd-side-dock-stack-item[data-collapsed="false"]) .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-tags {
+  display: none;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-summary {
+  margin: 4px 0 6px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) :is(.egd-vbrief-tour, .egd-vbrief-tour[data-compact="true"], .egd-vbrief-step-bar) {
+  min-height: 26px;
+  padding: 2px 0;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-tour .egd-vbrief-tour-step-btn {
+  min-width: 22px;
+  min-height: 22px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) :is(.egd-vbrief-canvas-tour, .egd-vbrief-tour-bar) {
+  padding: 4px 8px;
+  gap: 6px;
+  border-radius: var(--egdv-radius-control);
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-toc {
+  padding: 2px 0;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-toc :is(button.egd-vbrief-toc-chip, button.egd-vbrief-toc-toggle) {
+  min-height: 22px;
+  padding: 0 7px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-block {
+  padding: 10px 0;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body :is(.egd-vbrief, .egd-vbrief-root) .egd-vbrief-hero {
+  padding: 10px 12px;
+  gap: 5px;
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-resizer {
   position: relative;

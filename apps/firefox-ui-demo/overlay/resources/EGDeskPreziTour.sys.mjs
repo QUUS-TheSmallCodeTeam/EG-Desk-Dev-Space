@@ -413,12 +413,28 @@ export function createPreziArcPlayer({
       return true;
     }
 
-    const startTime = now();
+    const clock = typeof now === 'function'
+      ? now
+      : () => (typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now());
+    const initClock = clock();
+    let startTime = null;
+    const maxSameClockDrift = Math.max(arc.durationMs * 2, 1000);
     running = true;
 
     const tick = timestamp => {
       if (!running || activeArc !== arc) return;
-      const elapsed = Math.max(0, (isFiniteNum(timestamp) ? timestamp : now()) - startTime);
+      const hasRafTs = isFiniteNum(timestamp);
+      const ts = hasRafTs ? timestamp : clock();
+      if (startTime === null) {
+        if (hasRafTs) {
+          startTime = (isFiniteNum(initClock) && ts >= initClock && (ts - initClock) <= maxSameClockDrift)
+            ? initClock
+            : ts;
+        } else {
+          startTime = isFiniteNum(initClock) ? initClock : ts;
+        }
+      }
+      const elapsed = Math.max(0, ts - startTime);
       const t = clamp(elapsed / arc.durationMs, 0, 1);
       const sample = samplePreziArc(arc, t);
       if (sample && typeof setCamera === 'function') {

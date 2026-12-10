@@ -11,7 +11,7 @@ export const ENTITY_FRAME_EVENT_SYNC = ['egdesk', 'entity', 'frame', 'sync'].joi
 
 export const ENTITY_FRAME_DEFAULT_PAD = Object.freeze({
   padX: 24,
-  padTop: 54,
+  padTop: 64,
   padBottom: 24,
 });
 

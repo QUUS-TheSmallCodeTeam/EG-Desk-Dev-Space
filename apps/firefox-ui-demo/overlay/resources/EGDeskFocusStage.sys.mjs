@@ -307,7 +307,9 @@ export function createFocusAnimator({
 
   const animate = (fromCamera, toCamera, { onComplete = null, immediate = false } = {}) => {
     cancel();
-    const reduced = immediate === true || prefersReducedMotion() === true;
+    const rawDuration = Number(durationMs);
+    const nonPositiveDuration = Number.isFinite(rawDuration) && rawDuration <= 0;
+    const reduced = immediate === true || prefersReducedMotion() === true || nonPositiveDuration;
     const samePose = fromCamera
       && Math.abs((Number(fromCamera.zoom) || 1) - (Number(toCamera?.zoom) || 1)) < 0.001
       && Math.abs((Number(fromCamera.pan?.x) || 0) - (Number(toCamera?.pan?.x) || 0)) < 0.5
@@ -318,15 +320,29 @@ export function createFocusAnimator({
       return false;
     }
 
-    const startTime = typeof win?.performance?.now === 'function' ? win.performance.now() : Date.now();
-    const total = Math.max(16, Number(durationMs) || FOCUS_TRANSITION_MS);
+    const clock = () => (typeof win?.performance?.now === 'function' ? win.performance.now() : Date.now());
+    const initClock = clock();
+    let startTime = null;
+    const total = Math.max(16, rawDuration || FOCUS_TRANSITION_MS);
+    const maxSameClockDrift = Math.max(total * 2, 1000);
     active = true;
     doc?.documentElement?.classList?.add?.(FOCUS_TRANSITION_CLASS);
 
-    const step = (now) => {
+    const step = (timestamp) => {
       rafId = 0;
       if (!active) return;
-      const elapsed = Math.max(0, (Number.isFinite(now) ? now : Date.now()) - startTime);
+      const hasRafTs = Number.isFinite(timestamp);
+      const ts = hasRafTs ? timestamp : clock();
+      if (startTime === null) {
+        if (hasRafTs) {
+          startTime = (Number.isFinite(initClock) && ts >= initClock && (ts - initClock) <= maxSameClockDrift)
+            ? initClock
+            : ts;
+        } else {
+          startTime = Number.isFinite(initClock) ? initClock : ts;
+        }
+      }
+      const elapsed = Math.max(0, ts - startTime);
       const t = clamp01(elapsed / total);
       applyCamera(t >= 1 ? toCamera : interpolateFocusCamera(fromCamera, toCamera, t));
       if (t >= 1) {

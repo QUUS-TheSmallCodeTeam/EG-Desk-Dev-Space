@@ -3564,12 +3564,76 @@ export function buildOntologyWorldLoopModel(graph, {
     && node.scope == null
     && !isProhibitedMemoryNode(node),
   );
-  const nearDupBuckets = new Map();
+  const rawOccsByRef = new Map();
+  for (const occ of Array.isArray(safeGraph?.occurrences) ? safeGraph.occurrences : []) {
+    if (occ?.refId) rawOccsByRef.set(occ.refId, occ);
+  }
+  const snapshotRootNodeBySubjectId = new Map();
+  for (const snap of Array.isArray(safeGraph?.snapshots) ? safeGraph.snapshots : []) {
+    const sid = str(snap?.subjectId);
+    if (!sid || snapshotRootNodeBySubjectId.has(sid)) continue;
+    const snapOccs = Array.isArray(snap.occurrences) ? snap.occurrences : [];
+    const rootOcc = (snap.rootRef ? (rawOccsByRef.get(snap.rootRef) || snapOccs.find((o) => o?.refId === snap.rootRef)) : null)
+      || snapOccs.find((o) => o && !o.parentRef)
+      || null;
+    const rootConceptId = str(rootOcc?.conceptId);
+    const candidate = (rootConceptId ? rawNodesById.get(rootConceptId) : null) || rawNodesById.get(sid) || null;
+    if (isMergeableTopicNode(candidate)) snapshotRootNodeBySubjectId.set(sid, candidate);
+  }
+  const rawNodeBySubjectId = new Map();
+  const mergeableNodesByNormLabel = new Map();
+  for (const node of rawNodesById.values()) {
+    if (!isMergeableTopicNode(node)) continue;
+    const sid = str(node.subjectId);
+    if (sid && !rawNodeBySubjectId.has(sid)) rawNodeBySubjectId.set(sid, node);
+    const nl = normSubjectCompact(node.label);
+    if (nl.length >= 2) {
+      let list = mergeableNodesByNormLabel.get(nl);
+      if (!list) { list = []; mergeableNodesByNormLabel.set(nl, list); }
+      list.push(node);
+    }
+  }
   const topicById = new Map();
+  const resolvedNodeByTopicId = new Map();
+  const claimedNodeIds = new Set();
   for (const topic of reorderedTopics) {
     topicById.set(topic.id, topic);
-    const rawNode = rawNodesById.get(topic.id);
+    const directNode = rawNodesById.get(topic.id);
+    if (directNode && directNode.snapshotId == null) {
+      if (isMergeableTopicNode(directNode)) {
+        resolvedNodeByTopicId.set(topic.id, directNode);
+        claimedNodeIds.add(directNode.id);
+      }
+      continue;
+    }
+    const hintNode = (topic.subjectNodeId ? rawNodesById.get(topic.subjectNodeId) : null)
+      || (topic.nodeId ? rawNodesById.get(topic.nodeId) : null)
+      || snapshotRootNodeBySubjectId.get(topic.id)
+      || rawNodeBySubjectId.get(topic.id)
+      || null;
+    if (isMergeableTopicNode(hintNode)) {
+      resolvedNodeByTopicId.set(topic.id, hintNode);
+      claimedNodeIds.add(hintNode.id);
+    }
+  }
+  for (const topic of reorderedTopics) {
+    if (resolvedNodeByTopicId.has(topic.id)) continue;
+    const directNode = rawNodesById.get(topic.id);
+    if (directNode && directNode.snapshotId == null) continue;
+    const nl = normSubjectCompact(topic.label);
+    if (nl.length < 2) continue;
+    const candidates = mergeableNodesByNormLabel.get(nl) || [];
+    const fallbackNode = candidates.find((n) => !claimedNodeIds.has(n.id)) || null;
+    if (isMergeableTopicNode(fallbackNode)) {
+      resolvedNodeByTopicId.set(topic.id, fallbackNode);
+      claimedNodeIds.add(fallbackNode.id);
+    }
+  }
+  const nearDupBuckets = new Map();
+  for (const topic of reorderedTopics) {
+    const rawNode = resolvedNodeByTopicId.get(topic.id);
     if (!isMergeableTopicNode(rawNode)) continue;
+    topic.mergeNodeId = rawNode.id;
     const keys = new Set(
       [rawNode.label, topic.label, ...(Array.isArray(rawNode.aliases) ? rawNode.aliases : [])]
         .map(normSubjectCompact)
@@ -3585,14 +3649,20 @@ export function buildOntologyWorldLoopModel(graph, {
   for (const [key, ids] of nearDupBuckets) {
     if (ids.size < 2) continue;
     for (const id of ids) {
+      const selfNode = resolvedNodeByTopicId.get(id);
+      if (!selfNode) continue;
       let peerMap = nearDupPeersByTopicId.get(id);
       if (!peerMap) { peerMap = new Map(); nearDupPeersByTopicId.set(id, peerMap); }
       for (const otherId of ids) {
-        if (otherId === id || peerMap.has(otherId)) continue;
+        if (otherId === id) continue;
         const peerTopic = topicById.get(otherId);
-        if (!peerTopic) continue;
-        peerMap.set(otherId, {
-          id: peerTopic.id,
+        const peerNode = resolvedNodeByTopicId.get(otherId);
+        if (!peerTopic || !peerNode || peerNode.id === selfNode.id) continue;
+        const peerMergeId = peerNode.id;
+        if (peerMap.has(peerMergeId)) continue;
+        peerMap.set(peerMergeId, {
+          id: peerMergeId,
+          topicId: peerTopic.id,
           label: peerTopic.label,
           key,
           activeFactCount: peerTopic.activeFactCount || 0,
@@ -3629,6 +3699,7 @@ export function buildOntologyWorldLoopModel(graph, {
     const focusedTopicMeta = topicById.get(outFocusedTopic.id) || null;
     outFocusedTopic = {
       ...outFocusedTopic,
+      ...(focusedTopicMeta?.mergeNodeId ? { mergeNodeId: focusedTopicMeta.mergeNodeId } : {}),
       nearDuplicatePeers: Array.isArray(focusedTopicMeta?.nearDuplicatePeers) ? focusedTopicMeta.nearDuplicatePeers : [],
       slices: wlVisibleSlices,
       availableSlices: wlAvailableSlices,
