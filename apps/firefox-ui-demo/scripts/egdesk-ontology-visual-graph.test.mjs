@@ -2268,3 +2268,281 @@ test('Sim 9 micro-polish: live resource SVG labels keep subLabelY - labelY >= 14
     }
   }
 });
+
+test('Sim 16 Fix 1: Entity Frame "기억" jump (inspectOntologySubjectFromEntityFrame) syncs active Visual Graph node without clobbering list/timeline modes', async (t) => {
+  const surfaceJs = fs.readFileSync(path.join(APP_DIR, 'overlay', 'JS', 'eg-desk-surface.uc.js'), 'utf8');
+  const inspectStart = surfaceJs.indexOf('  function inspectOntologySubjectFromEntityFrame(');
+  const inspectEnd = surfaceJs.indexOf('\n  const promotedEntityFrameDetails =', inspectStart);
+  assert.ok(inspectStart > 0 && inspectEnd > inspectStart, 'inspectOntologySubjectFromEntityFrame block present');
+  const inspectBlock = surfaceJs.slice(inspectStart, inspectEnd);
+
+  const baseGraph = makeRichGraph();
+
+  const { el, fakeDoc, cardEl, cardBody, identitySlot } = makeFakeDomHarness({ width: 920, height: 620 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okJson({ version: 1, profileId: PROFILE, token: TOKEN });
+    return okJson(baseGraph);
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  let spawnedCard = null;
+  const zoneFresh = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => spawnedCard,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-sim16-fix1' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  spawnedCard = zoneFresh.spawnOntologyMapCard({ subjectId: 'company-server' });
+  await settled(10);
+
+  // Sanity: Visual Graph initially selects company-server
+  const initialNodes = cardBody.querySelectorAll('[data-testid="ontology-graph-node"]');
+  const initServer = initialNodes.find((n) => n.dataset.nodeId === 'company-server');
+  const initOrion = initialNodes.find((n) => n.dataset.nodeId === 'orion-qa');
+  assert.equal(initServer?.dataset.selected, 'true', 'initial graph selection is company-server');
+  assert.notEqual(initOrion?.dataset.selected, 'true', 'orion-qa starts unselected');
+
+  const inspectOntologySubjectFromEntityFrame = new Function(
+    'document', 'spawnOntologyMapCard', 'openOntologyCardSnapshot', 'revealOpenOntologyCard',
+    'sideDockInstance', 'transitionFocusForTargetCard',
+    `${inspectBlock}\nreturn inspectOntologySubjectFromEntityFrame;`,
+  )(
+    { querySelectorAll: () => [spawnedCard] },
+    (init) => zoneFresh.spawnOntologyMapCard(init),
+    () => new Set([spawnedCard]),
+    () => {},
+    null,
+    () => {},
+  );
+
+  // 1. Clicking "기억" on an Entity Frame while ontology card is open in Visual Graph view syncs graphSelectedNodeId
+  inspectOntologySubjectFromEntityFrame({ subjectId: 'orion-qa', label: '오리온-QA' });
+  assert.equal(spawnedCard._ontologyState._mapV2.humanSubjectId, 'orion-qa');
+  assert.equal(spawnedCard._ontologyState._mapV2.graphSelectedNodeId, 'orion-qa');
+
+  const afterNodes = cardBody.querySelectorAll('[data-testid="ontology-graph-node"]');
+  const afterServer = afterNodes.find((n) => n.dataset.nodeId === 'company-server');
+  const afterOrion = afterNodes.find((n) => n.dataset.nodeId === 'orion-qa');
+  assert.equal(afterOrion?.dataset.selected, 'true', 'Visual Graph immediately highlights/selects orion-qa');
+  assert.notEqual(afterServer?.dataset.selected, 'true', 'previous company-server selection clears');
+
+  // 2. When ontology card is in list-only mode, graphSelectedNodeId stays untouched
+  spawnedCard._ontologyState._mapV2.viewMode = 'list';
+  spawnedCard._ontologyState._mapV2.graphSelectedNodeId = 'orion-qa';
+  inspectOntologySubjectFromEntityFrame({ subjectId: 'company-server', label: '회사 서버' }, '', { render: false });
+  assert.equal(spawnedCard._ontologyState._mapV2.humanSubjectId, 'company-server');
+  assert.equal(spawnedCard._ontologyState._mapV2.graphSelectedNodeId, 'orion-qa', 'list mode preserves graphSelectedNodeId');
+
+  // 3. When ontology card is in humanResourceTimeline mode, graphSelectedNodeId stays untouched
+  spawnedCard._ontologyState._mapV2.viewMode = 'timeline';
+  spawnedCard._ontologyState._mapV2.humanResourceTimeline = true;
+  spawnedCard._ontologyState._mapV2.graphSelectedNodeId = 'orion-qa';
+  inspectOntologySubjectFromEntityFrame({ subjectId: 'company-server', label: '회사 서버' }, '', { render: false });
+  assert.equal(spawnedCard._ontologyState._mapV2.humanSubjectId, 'company-server');
+  assert.equal(spawnedCard._ontologyState._mapV2.graphSelectedNodeId, 'orion-qa', 'timeline mode preserves graphSelectedNodeId');
+});
+
+test('Sim 16 Fix 2: notifyResourceUtilizationChanged redraws side-by-side Visual Graph immediately on quota add/delete with monotonic graphResourceGen', async (t) => {
+  const surfaceJs = fs.readFileSync(path.join(APP_DIR, 'overlay', 'JS', 'eg-desk-surface.uc.js'), 'utf8');
+  const notifyStart = surfaceJs.indexOf('  async function notifyResourceUtilizationChanged() {');
+  const notifyEnd = surfaceJs.indexOf('\n  // EGD-RESOURCE-UTILIZATION-INSIGHT-END', notifyStart);
+  assert.ok(notifyStart > 0 && notifyEnd > notifyStart, 'notifyResourceUtilizationChanged block present');
+  const notifyBlock = surfaceJs.slice(notifyStart, notifyEnd);
+
+  const nowMs = Date.parse('2026-12-10T18:00:00Z');
+  const baseGraph = makeRichGraph();
+  const telemetry = { cpuPct: 17, memUsedRatio: 0.74, diskFreeGb: 180, batteryPct: 89 };
+  const buildProjection = (quotas) => buildOntologyResourceNodes({ telemetry, quotas, nowMs });
+
+  let activeQuotas = [];
+  let failResourceUtil = false;
+  let includeResFetchCount = 0;
+
+  const { el, fakeDoc, cardEl, cardBody, identitySlot } = makeFakeDomHarness({ width: 920, height: 620 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    const s = String(url);
+    if (s.endsWith('egdesk-ontology-binding.json')) return okJson({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (s.includes('/v1/resource-utilization')) {
+      if (failResourceUtil) return { ok: false, status: 503, async json() { return { ok: false }; } };
+      const proj = buildProjection(activeQuotas);
+      return okJson({
+        ok: true,
+        ontologyResourceNodes: proj.nodes,
+        ontologyResourceFacts: proj.facts,
+      });
+    }
+    if (s.includes('includeResources=1')) {
+      includeResFetchCount += 1;
+      const proj = buildProjection(activeQuotas);
+      return okJson(projectResourceNodesIntoOntologyGraph(baseGraph, proj));
+    }
+    return okJson(baseGraph);
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => null,
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      designOn: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 920, height: 620 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map-sim16-fix2' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  const ontoCard = zone.spawnOntologyMapCard();
+  await settled(10);
+
+  const liveNodeIds = () => cardBody
+    .querySelectorAll('[data-testid="ontology-graph-node"]')
+    .filter((n) => n.dataset.liveResource === 'true')
+    .map((n) => n.dataset.nodeId);
+
+  const liveQuotaNodes = () => cardBody
+    .querySelectorAll('[data-testid="ontology-graph-node"]')
+    .filter((n) => n.dataset.nodeKind === 'resource-quota');
+
+  assert.ok(
+    cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').some((n) => n.dataset.nodeKind === 'resource-machine'),
+    'initial graph shows local machine',
+  );
+  assert.equal(liveQuotaNodes().length, 0, 'initial graph has no quota nodes');
+
+  const dispatchedEvents = [];
+  const notifyResourceUtilizationChanged = new Function(
+    'resourceUtilizationState', 'document', 'syncResourceUtilizationPopoverInsight',
+    'fetch', 'resolveResourceUtilizationUrl', 'window', 'CustomEvent',
+    `${notifyBlock}\nreturn notifyResourceUtilizationChanged;`,
+  )(
+    { fetchedAt: 0, inFlight: null, payload: null },
+    {
+      getElementById: () => null,
+      querySelectorAll: (sel) => (sel === '.egd-ontology-card' ? [ontoCard] : []),
+    },
+    async () => null,
+    globalThis.fetch,
+    (p) => `http://127.0.0.1:39218${p}`,
+    { dispatchEvent: (ev) => dispatchedEvents.push(ev) },
+    function FakeCustomEvent(type, init) { this.type = type; this.detail = init?.detail; },
+  );
+
+  // 1. Quota ADD in Settings [계정] -> immediate side-by-side Visual Graph redraw adds amber quota node
+  const v2 = ontoCard._ontologyState._mapV2;
+  const genBeforeAdd = v2.graphResourceGen || 0;
+  v2.graphResourceLoading = true; // simulate stale in-flight enrichment
+  activeQuotas = [{
+    engineId: 'codex-weekly',
+    label: 'Codex 주간 한도',
+    usedRatio: 0.4,
+    perishable: true,
+    resetsAtMs: nowMs + 108 * 3600000,
+  }];
+  await notifyResourceUtilizationChanged();
+  assert.ok(v2.graphResourceGen > genBeforeAdd, 'graphResourceGen advances monotonically on quota add');
+  assert.equal(v2.graphResourceLoading, false, 'stale graphResourceLoading flag cleared');
+  assert.equal(liveQuotaNodes().length, 1, 'amber quota node appears immediately in Visual Graph on add');
+  const addedQuotaId = liveQuotaNodes()[0].dataset.nodeId;
+  assert.ok(liveNodeIds().includes(addedQuotaId));
+  await settled(10);
+  assert.equal(liveQuotaNodes().length, 1, 'amber quota node remains after background enrich settles');
+
+  // 2. Quota DELETE in Settings [계정] -> immediate side-by-side Visual Graph redraw removes amber quota node
+  const genBeforeDelete = v2.graphResourceGen;
+  activeQuotas = [];
+  await notifyResourceUtilizationChanged();
+  assert.ok(v2.graphResourceGen > genBeforeDelete, 'graphResourceGen advances monotonically on quota delete');
+  assert.equal(v2.graphResourceLoading, false, 'graphResourceLoading cleared on delete');
+  assert.equal(liveQuotaNodes().length, 0, 'deleted amber quota node disappears immediately from Visual Graph');
+  assert.ok(
+    cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').some((n) => n.dataset.nodeKind === 'resource-machine'),
+    'local machine node remains present',
+  );
+  await settled(10);
+  assert.equal(liveQuotaNodes().length, 0, 'deleted quota stays absent after enrich settles');
+
+  // 3. Fallback when /v1/resource-utilization is unavailable: resets graphResourceLoadedFor=null so Visual Graph refetches via ?includeResources=1
+  const enrichBeforeFallback = includeResFetchCount;
+  failResourceUtil = true;
+  activeQuotas = [{
+    engineId: 'claude-weekly',
+    label: 'Claude 주간 한도',
+    usedRatio: 0.25,
+    perishable: true,
+    resetsAtMs: nowMs + 72 * 3600000,
+  }];
+  const genBeforeFallback = v2.graphResourceGen;
+  await notifyResourceUtilizationChanged();
+  assert.ok(v2.graphResourceGen > genBeforeFallback, 'graphResourceGen advances monotonically on fallback');
+  await settled(10);
+  assert.ok(includeResFetchCount > enrichBeforeFallback, 'fallback triggers fresh ?includeResources=1 enrich');
+  assert.equal(liveQuotaNodes().length, 1, 'fallback enrichment renders Claude quota node in Visual Graph');
+  failResourceUtil = false;
+
+  // 4. List mode: does NOT trigger redundant _ontologyRender() while still advancing graphResourceGen monotonically
+  let listRenderCalls = 0;
+  const origRender = ontoCard._ontologyRender;
+  ontoCard._ontologyRender = () => { listRenderCalls += 1; return origRender(); };
+  v2.viewMode = 'list';
+  v2.humanResourceTimeline = false;
+  v2.graphResourceLoadedFor = ontoCard._ontologyGraph;
+  failResourceUtil = true;
+  const genBeforeList = v2.graphResourceGen;
+  await notifyResourceUtilizationChanged();
+  assert.equal(listRenderCalls, 0, 'list mode skips redundant visual graph render');
+  assert.ok(v2.graphResourceGen > genBeforeList, 'graphResourceGen stays monotonic in list mode');
+  assert.equal(v2.graphResourceLoadedFor, null, 'graph resource cache invalidated when fresh payload absent');
+  assert.ok(dispatchedEvents.length >= 4 && dispatchedEvents.every((e) => e.type === 'egdesk:resource-quotas-changed'));
+});

@@ -56444,13 +56444,20 @@
       const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object'
         ? card._ontologyState._mapV2
         : {};
+      const graphViewActive = prevV2.humanResourceTimeline !== true
+        && prevV2.viewMode !== 'timeline'
+        && prevV2.viewMode !== 'list';
+      const isLegacyNonV2Graph = Boolean(card._ontologyGraph && card._ontologyGraph.mapV2 !== true);
       card._ontologyState._mapV2 = {
         ...prevV2,
         debugMode: false,
         humanSubjectId: subjectId,
+        ...(graphViewActive ? { graphSelectedNodeId: subjectId } : {}),
         pendingHumanFocus: { kind: 'topic', subjectId, ...(label ? { label } : {}) },
       };
-      card._ontologyState.pendingConceptId = subjectId;
+      if (!graphViewActive || isLegacyNonV2Graph) {
+        card._ontologyState.pendingConceptId = subjectId;
+      }
       if (options?.render !== false && (card._ontologyGraph || options?.forceRender === true)) {
         try { card._ontologyRender?.(); } catch {}
       }
@@ -57275,7 +57282,18 @@
       }
     }
     const ontoCards = Array.from(document?.querySelectorAll?.('.egd-ontology-card') || []);
-    const needsOntoFetch = !freshPayload && ontoCards.some((ontoCard) => ontoCard?._ontologyState?._mapV2?.humanResourceTimeline === true);
+    const isGraphViewActive = (v2) => Boolean(
+      v2
+      && typeof v2 === 'object'
+      && v2.debugMode !== true
+      && v2.humanResourceTimeline !== true
+      && v2.viewMode !== 'timeline'
+      && v2.viewMode !== 'list',
+    );
+    const needsOntoFetch = !freshPayload && ontoCards.some((ontoCard) => {
+      const v2 = ontoCard?._ontologyState?._mapV2;
+      return Boolean(v2 && (v2.humanResourceTimeline === true || isGraphViewActive(v2)));
+    });
     if (needsOntoFetch) {
       try {
         const res = await fetch(resolveResourceUtilizationUrl('/v1/resource-utilization'), { method: 'GET', cache: 'no-store' });
@@ -57302,7 +57320,11 @@
       } else {
         v2.resourceTimelineGraph = null;
       }
-      if (v2.humanResourceTimeline === true && typeof ontoCard._ontologyRender === 'function') {
+      const graphViewActive = isGraphViewActive(v2);
+      v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
+      v2.graphResourceLoading = false;
+      v2.graphResourceLoadedFor = freshResourceNodes.length > 0 ? (ontoCard._ontologyGraph || null) : null;
+      if ((v2.humanResourceTimeline === true || graphViewActive) && typeof ontoCard._ontologyRender === 'function') {
         try { ontoCard._ontologyRender(); } catch {}
       }
     }
