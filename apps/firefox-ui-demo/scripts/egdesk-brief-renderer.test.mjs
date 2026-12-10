@@ -226,6 +226,52 @@ test('resolveBriefTargetCard matches by cardId, cardType, titleMatch, and urlMat
   assert.equal(resolveBriefTargetCard({ cardType: 'terminal' }, cards), null)
 })
 
+test('resolveBriefTargetCard treats ontology and entity/entity-frame as compatible and prefers exact Entity Frame on level=entity', () => {
+  const cards = [
+    { id: 'c-onto-map', type: 'ontology', title: '서버 온톨로지 지도' },
+    { id: 'ef-company-server', type: 'entity', kind: 'entity-frame', title: '회사 서버' },
+    { id: 'ef-server-group', type: 'entity', kind: 'entity-frame', title: '서버 그룹' },
+    { id: 'c-web-1', type: 'browser', title: '회사 서버 대시보드' },
+  ]
+
+  // Round 3 r3-02: prezi-spatial-walkthrough sends { cardType: 'ontology', titleMatch: '서버', level: 'entity' }
+  const matchedEntity = resolveBriefTargetCard(
+    { cardType: 'ontology', titleMatch: '서버', level: 'entity' },
+    cards,
+  )
+  assert.equal(matchedEntity?.id, 'ef-company-server', 'prefers Entity Frame over ontology card when level === entity')
+
+  // Exact title match on Entity Frame wins over partial title match on another Entity Frame
+  const matchedExact = resolveBriefTargetCard(
+    { cardType: 'ontology', titleMatch: '서버 그룹', level: 'entity' },
+    cards,
+  )
+  assert.equal(matchedExact?.id, 'ef-server-group', 'prefers exact title match on Entity Frame')
+
+  // Matches '회사 서버' even when only a single entity-frame exists and cardType is 'ontology'
+  const singleFrame = [{ id: 'ef-only', type: 'entity-frame', title: '회사 서버' }]
+  assert.equal(
+    resolveBriefTargetCard({ cardType: 'ontology', titleMatch: '서버', level: 'entity' }, singleFrame)?.id,
+    'ef-only',
+  )
+  assert.equal(
+    resolveBriefTargetCard({ cardType: 'ontology', titleMatch: '서버' }, singleFrame)?.id,
+    'ef-only',
+  )
+
+  // Non-entity level still prefers exact ontology card over compatible entity frame when both match title
+  assert.equal(
+    resolveBriefTargetCard({ cardType: 'ontology', titleMatch: '서버' }, cards)?.id,
+    'c-onto-map',
+  )
+
+  // Incompatible cardType (e.g. browser) never matches an entity frame
+  assert.equal(
+    resolveBriefTargetCard({ cardType: 'browser', titleMatch: '서버 그룹', level: 'entity' }, cards),
+    null,
+  )
+})
+
 test('EGDeskBriefRenderer renders all 8 blocks with ZERO innerHTML, inert XSS text, tour navigation, spotlight & jump-back, and host switch', () => {
   const doc = createStrictFakeDocument()
   const spotlightCalls = []

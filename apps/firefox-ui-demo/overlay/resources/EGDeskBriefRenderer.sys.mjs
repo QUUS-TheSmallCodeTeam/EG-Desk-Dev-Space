@@ -872,25 +872,45 @@ export function resolveBriefTargetCard(target, cards = []) {
     const exact = cards.find(c => c?.id === target.cardId);
     if (exact) return exact;
   }
-  const wantType = typeof target.cardType === 'string' ? target.cardType.toLowerCase() : '';
+  const wantType = typeof target.cardType === 'string' ? target.cardType.trim().toLowerCase() : '';
   const wantTitle = typeof target.titleMatch === 'string' ? target.titleMatch.trim().toLowerCase() : '';
   const wantUrl = typeof target.urlMatch === 'string' ? target.urlMatch.trim().toLowerCase() : '';
+  const wantLevel = typeof target.level === 'string' ? target.level.trim().toLowerCase() : '';
+  const isEntityType = (t) => t === 'entity' || t === 'entity-frame';
 
   let best = null;
   let bestScore = 0;
   for (const card of cards) {
     if (!card || typeof card.id !== 'string') continue;
-    const cType = String(card.type || '').toLowerCase();
-    const cTitle = String(card.title || '').toLowerCase();
-    const cUrl = String(card.url || '').toLowerCase();
-    if (wantType && cType && cType !== wantType) continue;
+    const cType = String(card.type || card.cardType || '').trim().toLowerCase();
+    const cKind = String(card.kind || '').trim().toLowerCase();
+    const isEntityCard = isEntityType(cType) || cKind === 'entity-frame';
+    const cTitle = String(card.title || '').trim().toLowerCase();
+    const cUrl = String(card.url || '').trim().toLowerCase();
+
+    const exactTypeMatch = Boolean(wantType && cType && cType === wantType);
+    const compatTypeMatch = Boolean(
+      wantType && cType && !exactTypeMatch && (
+        (wantType === 'ontology' && isEntityCard)
+        || (isEntityType(wantType) && (cType === 'ontology' || isEntityCard))
+      )
+    );
+    if (wantType && cType && !exactTypeMatch && !compatTypeMatch) continue;
+
+    const titleMatches = Boolean(wantTitle && cTitle.includes(wantTitle));
+    const titleExact = Boolean(wantTitle && cTitle === wantTitle);
+    const urlMatches = Boolean(wantUrl && cUrl.includes(wantUrl));
+    if (wantTitle && !titleMatches && !wantUrl) continue;
+    if (wantUrl && !urlMatches && !wantTitle) continue;
+    if (wantTitle && wantUrl && !titleMatches && !urlMatches) continue;
 
     let score = 0;
-    if (wantType && cType === wantType) score += 2;
-    if (wantTitle && cTitle.includes(wantTitle)) score += 5;
-    if (wantUrl && cUrl.includes(wantUrl)) score += 5;
-    if (wantTitle && !cTitle.includes(wantTitle) && !wantUrl) continue;
-    if (wantUrl && !cUrl.includes(wantUrl) && !wantTitle) continue;
+    if (exactTypeMatch) score += 2;
+    else if (compatTypeMatch) score += 1;
+    if (wantLevel === 'entity' && isEntityCard) score += 4;
+    if (titleMatches) score += 5;
+    if (titleExact) score += 3;
+    if (urlMatches) score += 5;
     if (score > bestScore) {
       bestScore = score;
       best = card;
@@ -2640,6 +2660,7 @@ export function createVisualBriefView({
       || AGENT_LABELS.external;
     const sourceBadge = createEl(doc, 'span', {
       className: 'egd-vbrief-source-badge',
+      attrs: { title: sourceLabel },
       data: { agent: currentBrief.source?.agent || 'external' },
       text: sourceLabel,
     });

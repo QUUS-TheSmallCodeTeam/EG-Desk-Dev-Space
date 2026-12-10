@@ -26,8 +26,8 @@ export const SPATIAL_BRIEF_DEFAULTS = Object.freeze({
   padTop: 68,
   padX: 36,
   padBottom: 36,
-  gapX: 40,
-  gapY: 36,
+  gapX: 64,
+  gapY: 44,
   maxRowWidth: 1180,
   maxNodes: 12,
 });

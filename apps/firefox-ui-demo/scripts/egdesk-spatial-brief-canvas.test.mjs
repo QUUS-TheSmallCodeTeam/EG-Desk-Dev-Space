@@ -387,10 +387,12 @@ test('projectBriefToSpatialPlan computes collision-free 2D layout, enclosing fra
     }
   }
 
-  // Hero + Metrics sit cleanly on top companion row with exact gapX = 40
+  // Hero + Metrics sit cleanly on top companion row with exact gapX = 64
   const heroNode = plan.nodes.find(n => n.blockId === 'b-hero');
   const metricsNode = plan.nodes.find(n => n.blockId === 'b-metrics');
   assert.equal(heroNode.y, metricsNode.y);
+  assert.equal(SPATIAL_BRIEF_DEFAULTS.gapX, 64);
+  assert.equal(SPATIAL_BRIEF_DEFAULTS.gapY, 44);
   assert.equal(metricsNode.x - (heroNode.x + heroNode.width), SPATIAL_BRIEF_DEFAULTS.gapX);
 
   // Frame strictly encloses every node with padTop=68, padX=36, padBottom=36
@@ -826,4 +828,46 @@ test('end-to-end displayMode "spatial-canvas": Schema -> MCP -> Renderer Shell T
   assert.equal(worldLayer.children.length, 0);
   assert.equal(edgeLayer.children.length, 0);
   assert.deepEqual(spatialCtrl.getState().expandedBriefIds, []);
+});
+
+test('Round 4 visual polish: SPATIAL_BRIEF_DEFAULTS gapX=64 / gapY=44 gives flow edge labels clean corridor breathing room', () => {
+  assert.equal(SPATIAL_BRIEF_DEFAULTS.gapX, 64);
+  assert.equal(SPATIAL_BRIEF_DEFAULTS.gapY, 44);
+
+  const flowBrief = {
+    id: 'brief-r4-gaps',
+    title: 'API Gateway Flow',
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: 'Gateway', lead: 'Flow spacing check' },
+      {
+        id: 'b-flow',
+        type: 'flow',
+        title: 'Request Pipeline',
+        nodes: [
+          { id: 'n-client', label: 'Client', kind: 'start' },
+          { id: 'n-api', label: 'API Server', kind: 'process' },
+          { id: 'n-health', label: 'Health Monitor', kind: 'end' },
+        ],
+        edges: [
+          { from: 'n-client', to: 'n-api', label: 'API Call' },
+          { from: 'n-api', to: 'n-health', label: 'Health OK' },
+        ],
+      },
+    ],
+  };
+
+  const plan = projectBriefToSpatialPlan(flowBrief, { originX: 120, originY: 120 });
+  const clientNode = plan.nodes.find(n => n.flowNodeId === 'n-client');
+  const apiNode = plan.nodes.find(n => n.flowNodeId === 'n-api');
+  const healthNode = plan.nodes.find(n => n.flowNodeId === 'n-health');
+  const heroNode = plan.nodes.find(n => n.blockId === 'b-hero');
+
+  assert.equal(apiNode.x - (clientNode.x + clientNode.width), 64, 'horizontal flow corridor is 64px');
+  assert.equal(healthNode.x - (apiNode.x + apiNode.width), 64, 'second horizontal flow corridor is 64px');
+  assert.equal(clientNode.y - (heroNode.y + heroNode.height), 44, 'vertical row corridor is 44px');
+
+  const flowEdges = plan.edges.filter(e => e.kind === 'flow');
+  assert.equal(flowEdges.length, 2);
+  assert.equal(flowEdges[0].midpoint.x, clientNode.x + clientNode.width + 32, 'API Call label centered in 64px corridor');
+  assert.equal(flowEdges[1].midpoint.x, apiNode.x + apiNode.width + 32, 'Health OK label centered in 64px corridor');
 });

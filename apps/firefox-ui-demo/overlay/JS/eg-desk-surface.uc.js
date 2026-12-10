@@ -39249,6 +39249,26 @@
     return persistentEntityGeometry(card);
   }
 
+  function liveCanvasCardWorldRect(card, layerEl) {
+    if (!card || card.hidden || card.classList?.contains?.('egd-card-fullscreen') || card.dataset?.egdFocusFixed === '1') {
+      return null;
+    }
+    if (typeof card.getBoundingClientRect !== 'function' || typeof layerEl?.getBoundingClientRect !== 'function') {
+      return null;
+    }
+    const r = card.getBoundingClientRect();
+    const lr = layerEl.getBoundingClientRect();
+    if (!r || !lr || !(r.width > 0) || !(r.height > 0)) return null;
+    const zoom = Math.max(0.1, state.zoom || 1);
+    return {
+      x: Math.round((r.left - lr.left) / zoom),
+      y: Math.round((r.top - lr.top) / zoom),
+      width: Math.round(r.width / zoom),
+      height: Math.round(r.height / zoom),
+      zIndex: 0,
+    };
+  }
+
   function collectOpenCardsForSpatialBrief() {
     const layer = document.getElementById('egd-canvas-layer');
     if (!layer) return [];
@@ -39259,7 +39279,7 @@
       if (card.id === 'egd-visual-brief-card' || card.classList?.contains?.('egd-visual-brief-card')) continue;
       if (card.classList?.contains?.('egd-side-dock-card') || card.dataset?.sideDockPinned === 'true') continue;
       seen.add(card.id);
-      const geometry = visualBriefCardGeometry(card);
+      const geometry = liveCanvasCardWorldRect(card, layer) || visualBriefCardGeometry(card);
       const kind = card.dataset?.deskWindowKind
         || card.dataset?.cardKind
         || (card.classList?.contains?.('egd-browser-card') ? 'browser'
@@ -39280,46 +39300,54 @@
       seen.add(frameId);
       const title = String(frameEl.querySelector?.('.egd-entity-frame-title')?.textContent || frameEl.getAttribute?.('aria-label') || frameId).trim();
       const subjectId = frameEl.getAttribute?.('data-entity-id') || frameEl.dataset?.entityId || '';
-      const geometry = visualBriefCardGeometry(frameEl);
+      const geometry = liveCanvasCardWorldRect(frameEl, layer) || visualBriefCardGeometry(frameEl);
       cards.push({ id: frameId, type: 'entity', kind: 'entity-frame', cardType: 'entity', title, subjectId, geometry });
     }
     return cards;
   }
 
-  function computeSpatialBriefOrigin(openCanvasCards = []) {
+  function computeSpatialBriefOrigin(openCanvasCards = [], brief = null) {
     const vp = safeViewportRect();
     const zoom = Math.max(0.15, state.zoom || 1);
     const vpCenterX = Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom);
     const vpCenterY = Math.round(((vp.top + vp.height / 2) - state.pan.y) / zoom);
-    const candW = 920;
-    const candH = 540;
-    let originX = Math.round(vpCenterX - candW / 2);
-    let originY = Math.round(vpCenterY - candH / 2);
+    const measuredFrame = brief && typeof BriefSpatialCanvas?.projectBriefToSpatialPlan === 'function'
+      ? BriefSpatialCanvas.projectBriefToSpatialPlan(brief, { originX: 0, originY: 0 })?.frame
+      : null;
+    const candW = Math.max(440, Math.round(measuredFrame?.width || 1080));
+    const candH = Math.max(220, Math.round(measuredFrame?.height || 640));
 
     const rects = (Array.isArray(openCanvasCards) ? openCanvasCards : [])
       .map(c => c?.geometry)
       .filter(g => g && Number.isFinite(g.x) && Number.isFinite(g.y) && Number.isFinite(g.width) && g.width > 0 && Number.isFinite(g.height) && g.height > 0);
-    if (!rects.length) return { originX, originY };
-
-    const pad = 48;
-    const collides = (x, y) => rects.some(r =>
-      x < r.x + r.width + pad
-      && x + candW + pad > r.x
-      && y < r.y + r.height + pad
-      && y + candH + pad > r.y
-    );
-
-    if (collides(originX, originY)) {
-      let maxRight = -Infinity;
-      let minTop = Infinity;
-      for (const r of rects) {
-        if (r.x + r.width > maxRight) maxRight = r.x + r.width;
-        if (r.y < minTop) minTop = r.y;
-      }
-      if (Number.isFinite(maxRight)) originX = Math.round(maxRight + 80);
-      if (Number.isFinite(minTop)) originY = Math.round(minTop);
+    if (!rects.length) {
+      return {
+        originX: Math.round(vpCenterX - candW / 2),
+        originY: Math.round(vpCenterY - candH / 2),
+      };
     }
-    return { originX, originY };
+
+    let minLeft = Infinity;
+    let minTop = Infinity;
+    let maxRight = -Infinity;
+    let maxBottom = -Infinity;
+    for (const r of rects) {
+      if (r.x < minLeft) minLeft = r.x;
+      if (r.y < minTop) minTop = r.y;
+      if (r.x + r.width > maxRight) maxRight = r.x + r.width;
+      if (r.y + r.height > maxBottom) maxBottom = r.y + r.height;
+    }
+
+    const spanW = maxRight - minLeft;
+    const spanH = maxBottom - minTop;
+    const rightOrigin = { originX: Math.round(maxRight + 72), originY: Math.round(minTop) };
+    const belowOrigin = { originX: Math.round(minLeft), originY: Math.round(maxBottom + 64) };
+    // Prefer placing cleanly to the RIGHT of open cards aligned with minTop;
+    // when open cards already span a very wide horizontal strip, place cleanly BELOW instead.
+    if (spanW > 2200 && spanH < spanW * 0.6) {
+      return belowOrigin;
+    }
+    return rightOrigin;
   }
 
   function renderSpatialBriefBlockNode(node, meta = {}) {
@@ -39701,7 +39729,7 @@
     if (ctx?.isUpdate) {
       return ctrl.update(brief, { openCanvasCards, getZoom });
     }
-    const { originX, originY } = computeSpatialBriefOrigin(openCanvasCards);
+    const { originX, originY } = computeSpatialBriefOrigin(openCanvasCards, brief);
     const expanded = ctrl.expand(brief, { originX, originY, openCanvasCards, getZoom });
     if (expanded?.plan?.frame) {
       glideCameraWithPreziArc(expanded.plan.frame, { paddingPx: 72, maxZoom: 0.95 });
@@ -40361,8 +40389,19 @@
     if (typeof deskRevealOnFocusReframe === 'function') deskRevealOnFocusReframe(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
   }
 
+  function closeAllAgentTimelines() {
+    for (const panel of Array.from(document.querySelectorAll?.('.egd-browser-agent-timeline') || [])) {
+      if (typeof panel._closeAgentTimeline === 'function') {
+        try { panel._closeAgentTimeline({ restoreFocus: false }); } catch {}
+      } else {
+        panel.remove?.();
+      }
+    }
+  }
+
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
+    closeAllAgentTimelines();
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(card);
     if (state.cardFullscreen && state.cardFullscreen.cardId !== card.id) {
@@ -40633,6 +40672,7 @@
   // (원래 자리·카메라 기억은 그대로), 아니면 집중 보기로 바로 들어간다.
   function enterCardFocusView(card) {
     if (!card || !card.isConnected) return false;
+    closeAllAgentTimelines();
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
     } else if (card.classList?.contains?.('egd-card-collapsed') && typeof card._setWindowCollapsed === 'function') {
@@ -49052,6 +49092,21 @@
     };
     const openAgentTimeline = () => {
       closeBrowserMenu();
+      const visibleAnchorRect = (targetEl) => {
+        if (!targetEl || targetEl.hidden || targetEl.isConnected === false || typeof targetEl.getBoundingClientRect !== 'function') {
+          return null;
+        }
+        const r = targetEl.getBoundingClientRect();
+        if (!r) return null;
+        if (r.width === 0 && r.height === 0) return null;
+        if (Number(r.left || 0) === 0 && Number(r.bottom || 0) === 0 && !Number(r.width) && !Number(r.height)) return null;
+        return r;
+      };
+      const badgeRect = visibleAnchorRect(agentBadge);
+      const menuRect = badgeRect ? null : visibleAnchorRect(menuButton);
+      const cardRect = (badgeRect || menuRect) ? null : visibleAnchorRect(card);
+      const rect = badgeRect || menuRect || cardRect;
+      if (!rect) return;
       const count = el('span', { class: 'egd-browser-agent-timeline-count' });
       const list = el('ol', { class: 'egd-browser-agent-timeline-list', 'aria-label': '최근 Agent 활동, 최신순' });
       const close = el('button', {
@@ -49068,6 +49123,7 @@
         '입력한 글자는 길이만 표시합니다. 확인 필요는 결과를 아직 확인하지 못한 행동입니다.'));
       panel._list = list;
       panel._count = count;
+      panel._closeAgentTimeline = (opts) => closeAgentTimeline(opts);
       panel.addEventListener('keydown', (ev) => {
         if (ev.key !== 'Escape') return;
         ev.preventDefault();
@@ -49078,11 +49134,11 @@
       panel._outside = (ev) => {
         if (agentControl.popover === panel && !panel.contains(ev.target) && !agentBadge.contains(ev.target)) closeAgentTimeline();
       };
-      const rect = agentBadge.getBoundingClientRect();
-      const width = 320, margin = 8, viewportW = window.innerWidth || 1280, viewportH = window.innerHeight || 720;
-      const top = Math.min(rect.bottom + 6, viewportH - 160 - margin);
+      const width = 320, margin = 8, topbarFloor = 58, viewportW = window.innerWidth || 1280, viewportH = window.innerHeight || 720;
+      const rawTop = cardRect && Number.isFinite(rect.top) ? rect.top + 38 : rect.bottom + 6;
+      const top = Math.max(topbarFloor, Math.min(rawTop, viewportH - 160 - margin));
       panel.style.left = `${Math.round(Math.max(margin, Math.min(viewportW - width - margin, rect.left)))}px`;
-      panel.style.top = `${Math.round(Math.max(margin, top))}px`;
+      panel.style.top = `${Math.round(top)}px`;
       panel.style.maxHeight = `${Math.round(Math.max(160, Math.min(360, viewportH - top - margin)))}px`;
       document.documentElement.appendChild(panel);
       agentControl.popover = panel;

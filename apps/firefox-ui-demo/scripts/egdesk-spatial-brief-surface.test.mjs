@@ -596,4 +596,254 @@ test('5. Native macOS Spatial Brief CSS inside EGD-DESIGN-VIRTUAL (VISUALBRIEF, 
   assert.doesNotMatch(briefBlock, /#[0-9a-fA-F]{3,8}\b/, 'zero raw hex or #NNN in comments');
   assert.doesNotMatch(codeOnly, /\brgba?\s*\(/, 'zero raw rgb/rgba');
   assert.doesNotMatch(codeOnly, /\bhsla?\s*\(/, 'zero raw hsl/hsla');
+
+  // Round 4 single-line header badge & button wrapping polish inside VISUALBRIEF
+  assert.match(briefBlock, /\.egd-vbrief-source-badge,\s*\n:root\.egd-design-virtual \.egd-vbrief-author\s*\{[^}]*max-width:\s*112px[^}]*white-space:\s*nowrap[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/);
+  assert.match(briefBlock, /\.egd-vbrief-updated-badge\s*\{[^}]*white-space:\s*nowrap[^}]*flex-shrink:\s*0/);
+  assert.match(briefBlock, /\.egd-vbrief-spatial-toggle-btn\s*\{[^}]*white-space:\s*nowrap[\s\S]*?flex-shrink:\s*0/);
+});
+
+test('6. Round 3 r3-02 fix: prezi-spatial-walkthrough { cardType: "ontology", titleMatch: "서버", level: "entity" } resolves live .egd-entity-frame with zero toast', () => {
+  const { doc, root } = createStrictSurfaceDom();
+  const canvasLayer = doc.createElement('div');
+  canvasLayer.id = 'egd-canvas-layer';
+  root.appendChild(canvasLayer);
+
+  const framesLayer = doc.createElement('div');
+  framesLayer.id = 'egd-entity-frames-layer';
+  canvasLayer.appendChild(framesLayer);
+
+  const store = createEntityFrameStore({});
+  const promoted = store.promoteSubjectToFrame({
+    subjectId: 'company-server',
+    label: '회사 서버',
+    bounds: { x: 160, y: 140, width: 620, height: 400 },
+    factCount: 4,
+  });
+  const frameCtrl = createEntityFrameController(doc, { store, container: framesLayer });
+  frameCtrl.syncAll();
+
+  const listStart = surfaceJs.indexOf('      listCanvasCards: () => {');
+  const listEnd = surfaceJs.indexOf('      getCardGeometry:', listStart);
+  const listFnBody = surfaceJs.slice(listStart, listEnd).replace(/^\s*listCanvasCards:\s*/, '').replace(/,\s*$/, '');
+  const geomSrc = extractFunctionSource(surfaceJs, 'visualBriefCardGeometry');
+  const { listCanvasCards, visualBriefCardGeometry } = runInNewContext(
+    `${geomSrc}\nconst listCanvasCards = ${listFnBody};\n({ listCanvasCards, visualBriefCardGeometry });`,
+    {
+      document: doc,
+      sideDockInstance: null,
+      entityFramesRuntime: { store, controller: frameCtrl },
+      persistentEntityGeometry: () => ({ x: 0, y: 0, width: 200, height: 120 }),
+    },
+  );
+
+  const notices = [];
+  const focused = [];
+  const host = createVisualBriefHost({
+    document: doc,
+    window: { setTimeout, clearTimeout },
+    listCanvasCards,
+    getCardGeometry: visualBriefCardGeometry,
+    getCamera: () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+    setCamera: () => {},
+    getSafeViewport: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
+    focusCard: (card) => {
+      if (card.classList?.contains?.('egd-entity-frame')) focused.push(card.getAttribute('data-frame-id'));
+    },
+    notify: (msg) => notices.push(msg),
+  });
+
+  const ok = host.spotlight(
+    { cardType: 'ontology', titleMatch: '서버', level: 'entity' },
+    { level: 'entity', title: '서버 그룹' },
+  );
+  assert.equal(ok, true, 'ontology+entity level spotlight resolves .egd-entity-frame ("회사 서버")');
+  assert.equal(notices.includes(VISUAL_BRIEF_HOST_TEXT.spotlightMissing), false, 'zero target-not-found toast');
+  assert.deepEqual(focused, [promoted.frame.frameId]);
+});
+
+test('7. Round 3 r3-03..r3-10 fix: openAgentTimeline avoids (8, 8) orphan, clamps top >= 58, aborts when card hidden, and closes on Focus Mode entry', () => {
+  const startMarker = '    const closeAgentTimeline = ({ restoreFocus = false } = {}) => {';
+  const endMarker = '    const toggleAgentTimeline = () => (agentControl.popover';
+  const startIdx = surfaceJs.indexOf(startMarker);
+  const endIdx = surfaceJs.indexOf(endMarker, startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'found openAgentTimeline block in eg-desk-surface.uc.js');
+  const timelineBlock = surfaceJs.slice(startIdx, endIdx);
+  const closeAllSrc = extractFunctionSource(surfaceJs, 'closeAllAgentTimelines');
+
+  const createHarness = ({ badgeRect, badgeHidden = false, menuRect, menuHidden = false, cardRect, cardHidden = false }) => {
+    const { doc, root } = createStrictSurfaceDom();
+    const makeBtn = (rect, hidden) => {
+      const n = doc.createElement('button');
+      n.hidden = hidden;
+      n.getBoundingClientRect = () => rect;
+      n.focus = () => { doc.activeElement = n; };
+      n.contains = (t) => t === n;
+      root.appendChild(n);
+      return n;
+    };
+    const card = doc.createElement('div');
+    card.id = 'browser-r4-test';
+    card.hidden = cardHidden;
+    card.getBoundingClientRect = () => cardRect;
+    root.appendChild(card);
+    const agentBadge = makeBtn(badgeRect, badgeHidden);
+    const menuButton = makeBtn(menuRect, menuHidden);
+    const agentControl = { popover: null };
+    const listeners = [];
+    const win = {
+      innerWidth: 1280,
+      innerHeight: 800,
+      setTimeout: (fn) => { fn(); return 1; },
+      addEventListener: (t, fn) => listeners.push({ t, fn }),
+      removeEventListener: (t, fn) => {
+        const i = listeners.findIndex(x => x.t === t && x.fn === fn);
+        if (i >= 0) listeners.splice(i, 1);
+      },
+    };
+    const el = (tag, attrs = {}, ...children) => {
+      const n = doc.createElement(tag);
+      for (const [k, v] of Object.entries(attrs || {})) {
+        if (k === 'class') n.className = v;
+        else if (k === 'data') Object.assign(n.dataset, v);
+        else if (k === 'onclick') n.addEventListener('click', v);
+        else if (v != null) n.setAttribute(k, v);
+      }
+      n.focus = () => { doc.activeElement = n; };
+      for (const c of children) {
+        if (typeof c === 'string') n.textContent = c;
+        else if (c) n.appendChild(c);
+      }
+      return n;
+    };
+    const fns = runInNewContext(
+      `${timelineBlock}\n${closeAllSrc}\n({ openAgentTimeline, closeAgentTimeline, closeAllAgentTimelines });`,
+      {
+        card,
+        agentBadge,
+        menuButton,
+        agentControl,
+        window: win,
+        document: doc,
+        el,
+        deskIcon: () => el('span', {}, 'x'),
+        closeBrowserMenu: () => {},
+        renderAgentTimeline: () => {},
+      },
+    );
+    return { doc, root, card, agentBadge, menuButton, agentControl, listeners, ...fns };
+  };
+
+  // Case A: agentBadge hidden (0x0 rect) -> anchors from menuButton, never (8, 8)
+  const hMenu = createHarness({
+    badgeRect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 },
+    badgeHidden: true,
+    menuRect: { left: 420, top: 90, bottom: 118, width: 28, height: 28 },
+    cardRect: { left: 100, top: 80, bottom: 520, width: 400, height: 440 },
+  });
+  hMenu.openAgentTimeline();
+  assert.ok(hMenu.agentControl.popover, 'opens anchored to menuButton');
+  assert.equal(hMenu.agentControl.popover.style.left, '420px');
+  assert.equal(hMenu.agentControl.popover.style.top, '124px');
+
+  // Case B: menuButton near topbar (bottom=10) -> clamps top >= 58 strictly below 48px topbar
+  const hClamp = createHarness({
+    badgeRect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 },
+    menuRect: { left: 200, top: 4, bottom: 10, width: 24, height: 24 },
+    cardRect: { left: 100, top: 80, bottom: 520, width: 400, height: 440 },
+  });
+  hClamp.openAgentTimeline();
+  assert.equal(Number.parseInt(hClamp.agentControl.popover.style.top, 10), 58);
+
+  // Case C: badge + menu hidden -> falls back to visible card rect
+  const hCard = createHarness({
+    badgeRect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 },
+    menuRect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 },
+    cardRect: { left: 310, top: 100, bottom: 540, width: 480, height: 440 },
+  });
+  hCard.openAgentTimeline();
+  assert.equal(hCard.agentControl.popover.style.left, '310px');
+  assert.equal(hCard.agentControl.popover.style.top, '138px');
+
+  // Case D: Focus Mode entry calls closeAllAgentTimelines() and removes open dialog + listeners cleanly
+  hCard.closeAllAgentTimelines();
+  assert.equal(hCard.agentControl.popover, null);
+  assert.equal(hCard.doc.querySelectorAll('.egd-browser-agent-timeline').length, 0);
+  assert.equal(hCard.listeners.length, 0);
+
+  // Case E: badge + menu + card all hidden (0x0) -> aborts opening completely (zero orphaned popover!)
+  const hHidden = createHarness({
+    badgeRect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 },
+    menuRect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 },
+    cardRect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 },
+  });
+  hHidden.openAgentTimeline();
+  assert.equal(hHidden.agentControl.popover, null);
+  assert.equal(hHidden.doc.querySelectorAll('.egd-browser-agent-timeline').length, 0);
+
+  // Verify Focus Mode functions invoke closeAllAgentTimelines()
+  const enterFsSrc = extractFunctionSource(surfaceJs, 'enterCardFullscreen');
+  const enterFocusSrc = extractFunctionSource(surfaceJs, 'enterCardFocusView');
+  assert.ok(enterFsSrc.includes('closeAllAgentTimelines()'), 'enterCardFullscreen closes open agent timelines');
+  assert.ok(enterFocusSrc.includes('closeAllAgentTimelines()'), 'enterCardFocusView closes open agent timelines');
+});
+
+test('8. Round 3 r3-07/r3-09 fix: computeSpatialBriefOrigin uses actual bounding rects and places frame cleanly RIGHT or BELOW open cards with zero overlap', () => {
+  const liveRectSrc = extractFunctionSource(surfaceJs, 'liveCanvasCardWorldRect');
+  const originSrc = extractFunctionSource(surfaceJs, 'computeSpatialBriefOrigin');
+
+  const { liveCanvasCardWorldRect, computeSpatialBriefOrigin } = runInNewContext(
+    `${liveRectSrc}\n${originSrc}\n({ liveCanvasCardWorldRect, computeSpatialBriefOrigin });`,
+    {
+      state: { pan: { x: 100, y: 50 }, zoom: 1 },
+      safeViewportRect: () => ({ left: 0, top: 52, width: 1280, height: 748 }),
+      BriefSpatialCanvas: {
+        projectBriefToSpatialPlan: () => ({ frame: { width: 1120, height: 680 } }),
+      },
+    },
+  );
+
+  // Live bounding rect maps screen rect accurately back to canvas world coordinates
+  const fakeLayer = { getBoundingClientRect: () => ({ left: 100, top: 50, width: 2000, height: 1200 }) };
+  const fakeInternetCard = {
+    hidden: false,
+    classList: { contains: () => false },
+    dataset: {},
+    getBoundingClientRect: () => ({ left: 180, top: 140, width: 740, height: 540 }),
+  };
+  const fakeAppJsCard = {
+    hidden: false,
+    classList: { contains: () => false },
+    dataset: {},
+    getBoundingClientRect: () => ({ left: 960, top: 150, width: 520, height: 500 }),
+  };
+
+  const internetRect = liveCanvasCardWorldRect(fakeInternetCard, fakeLayer);
+  const appJsRect = liveCanvasCardWorldRect(fakeAppJsCard, fakeLayer);
+  assert.deepEqual({ ...internetRect }, { x: 80, y: 90, width: 740, height: 540, zIndex: 0 });
+  assert.deepEqual({ ...appJsRect }, { x: 860, y: 100, width: 520, height: 500, zIndex: 0 });
+
+  // Normal layout: places cleanly to the RIGHT at maxRight + 72, aligned with minTop (zero overlap!)
+  const openCards = [
+    { id: 'c-internet', title: 'The Internet', geometry: internetRect },
+    { id: 'c-appjs', title: 'app.js', geometry: appJsRect },
+  ];
+  const rightPos = computeSpatialBriefOrigin(openCards, { id: 'b-test', blocks: [] });
+  assert.equal(rightPos.originX, 860 + 520 + 72, 'originX is maxRight + 72');
+  assert.equal(rightPos.originY, 90, 'originY aligns cleanly with minTop');
+  for (const c of openCards) {
+    assert.ok(rightPos.originX > c.geometry.x + c.geometry.width, `zero overlap with ${c.title}`);
+  }
+
+  // Super-wide horizontal strip (> 2200px wide): places cleanly BELOW at minLeft, maxBottom + 64 (zero overlap!)
+  const wideCards = [
+    { id: 'w1', geometry: { x: 100, y: 120, width: 900, height: 500 } },
+    { id: 'w2', geometry: { x: 1100, y: 140, width: 1400, height: 520 } },
+  ];
+  const belowPos = computeSpatialBriefOrigin(wideCards, { id: 'b-test', blocks: [] });
+  assert.equal(belowPos.originX, 100, 'originX aligns with minLeft');
+  assert.equal(belowPos.originY, 140 + 520 + 64, 'originY is maxBottom + 64');
+  for (const c of wideCards) {
+    assert.ok(belowPos.originY > c.geometry.y + c.geometry.height, `zero vertical overlap with ${c.id}`);
+  }
 });

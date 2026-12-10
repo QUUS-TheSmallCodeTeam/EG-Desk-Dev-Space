@@ -25949,10 +25949,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   align-items: center;
   gap: 6px;
 }
-:root.egd-design-virtual .egd-vbrief-source-badge {
-  display: inline-flex;
-  align-items: center;
+:root.egd-design-virtual .egd-vbrief-source-badge,
+:root.egd-design-virtual .egd-vbrief-author {
+  display: inline-block;
+  box-sizing: border-box;
   min-height: 20px;
+  max-width: 112px;
   padding: 0 8px;
   border: 1px solid var(--egdv-edge-soft);
   border-radius: var(--egdv-radius-pill);
@@ -25960,10 +25962,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
   font-size: 11px;
   font-weight: 700;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
 }
 :root.egd-design-virtual .egd-vbrief-source-badge[data-agent="claude-code"] {
   background: color-mix(in srgb, var(--egd-account) 16%, var(--egd-surface-elevated));
   color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-vbrief-updated-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 :root.egd-design-virtual .egd-vbrief-title {
   margin: 0;
@@ -26013,6 +26024,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-well);
   color: var(--egd-on-surface);
   font: 600 11px/1.2 var(--egd-font);
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 :root.egd-design-virtual :is(.egd-vbrief-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill):hover {
@@ -26757,6 +26770,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 5px;
   white-space: nowrap;
   flex: 0 0 auto;
+  flex-shrink: 0;
   min-height: 26px;
   padding: 0 11px;
   border: 1px solid var(--egdv-edge-soft);
