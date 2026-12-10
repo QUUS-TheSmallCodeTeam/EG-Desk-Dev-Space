@@ -5,7 +5,12 @@ import { runInNewContext } from 'node:vm';
 
 import {
   createSpatialBriefController,
+  resolveBriefTargetCard,
 } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs';
+import * as DragSnap from '../overlay/resources/EGDeskDragSnap.sys.mjs';
+import {
+  createSideDock,
+} from '../overlay/resources/EGDeskSideDock.sys.mjs';
 import {
   createEntityFrameController,
   createEntityFrameStore,
@@ -1029,4 +1034,405 @@ test('10. Round 6: collectOpenCardsForSpatialBrief includes live .egd-entity-fra
   assert.ok(subjectSvgEdge, 'SVG DOM renders dashed card-ref arrow for Subject Brief');
   assert.equal(subjectSvgEdge.querySelector('.egd-brief-spatial-edge-path').getAttribute('stroke-dasharray'), '6 5');
   spatialCtrl.collapse(subjectBrief.id);
+});
+
+test('11. Live 60fps card & Entity Frame drag edge tracking: zero-expanded fast-path, rAF 1x/frame throttle, immediate end flush, and full surface drag wiring', () => {
+  const hasExpSrc = extractFunctionSource(surfaceJs, 'hasExpandedSpatialBriefs');
+  const flushSrc = extractFunctionSource(surfaceJs, 'flushSpatialBriefCardEdgesNow');
+  const schedSrc = extractFunctionSource(surfaceJs, 'scheduleSpatialBriefCardEdgesRefresh');
+
+  const rafQueue = [];
+  let nextRafId = 1;
+  const cancelledRafIds = [];
+  const win = {
+    requestAnimationFrame: (fn) => {
+      const id = nextRafId++;
+      rafQueue.push({ id, fn });
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      cancelledRafIds.push(id);
+      const idx = rafQueue.findIndex(item => item.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    },
+  };
+
+  let collectCalls = 0;
+  let refreshCalls = 0;
+  let expandedBriefIds = [];
+
+  const { scheduleSpatialBriefCardEdgesRefresh } = runInNewContext(
+    `let spatialCardEdgeRefreshRaf = 0;\n${hasExpSrc}\n${flushSrc}\n${schedSrc}\n({ scheduleSpatialBriefCardEdgesRefresh });`,
+    {
+      window: win,
+      spatialBriefControllerInstance: {
+        getState: () => ({ expandedBriefIds }),
+        refreshCardEdges: () => { refreshCalls += 1; return true; },
+      },
+      collectOpenCardsForSpatialBrief: () => { collectCalls += 1; return []; },
+    },
+  );
+
+  // Fast-path: ZERO overhead when no Spatial Brief is expanded
+  assert.equal(scheduleSpatialBriefCardEdgesRefresh(), false);
+  assert.equal(scheduleSpatialBriefCardEdgesRefresh({ immediate: true }), false);
+  assert.equal(collectCalls, 0, 'zero DOM collection when no brief is expanded');
+  assert.equal(refreshCalls, 0, 'zero refreshCardEdges calls when no brief is expanded');
+  assert.equal(rafQueue.length, 0, 'zero rAF scheduling when no brief is expanded');
+
+  // Expanded Spatial Brief: burst of 5 move events coalesces into 1 rAF call per frame
+  expandedBriefIds = ['brief-live-1'];
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(scheduleSpatialBriefCardEdgesRefresh(), true);
+  }
+  assert.equal(rafQueue.length, 1, '5 rapid pointermove events schedule only 1 rAF');
+  assert.equal(refreshCalls, 0, 'defers refreshCardEdges until animation frame');
+
+  // Flush the single animation frame -> refreshes exactly once
+  const frame = rafQueue.shift();
+  frame.fn(16);
+  assert.equal(collectCalls, 1);
+  assert.equal(refreshCalls, 1);
+
+  // Move then immediate drag-end flush cancels pending rAF and runs synchronously once
+  assert.equal(scheduleSpatialBriefCardEdgesRefresh(), true);
+  assert.equal(rafQueue.length, 1);
+  assert.equal(scheduleSpatialBriefCardEdgesRefresh({ immediate: true }), true);
+  assert.equal(cancelledRafIds.length, 1, 'immediate drag-end flush cancels stale pending rAF');
+  assert.equal(rafQueue.length, 0);
+  assert.equal(collectCalls, 2);
+  assert.equal(refreshCalls, 2);
+
+  // Verify surface drag handlers wire scheduleSpatialBriefCardEdgesRefresh cleanly
+  const shellSrc = extractFunctionSource(surfaceJs, 'spawnDeskWindowShell');
+  const chatSrc = extractFunctionSource(surfaceJs, 'spawnCodexChatCard');
+  const dragSnapSrc = extractFunctionSource(surfaceJs, 'installCardDragSnapAndEdgePan');
+  const entityFramesSrc = extractFunctionSource(surfaceJs, 'installEntityFrames');
+
+  assert.ok(shellSrc.includes('scheduleSpatialBriefCardEdgesRefresh()'), 'spawnDeskWindowShell tracks drag/resize moves');
+  assert.ok(shellSrc.includes('scheduleSpatialBriefCardEdgesRefresh({ immediate: true })'), 'spawnDeskWindowShell flushes on drag end');
+  assert.ok(chatSrc.includes('scheduleSpatialBriefCardEdgesRefresh()'), 'spawnCodexChatCard tracks drag/resize moves');
+  assert.ok(chatSrc.includes('scheduleSpatialBriefCardEdgesRefresh({ immediate: true })'), 'spawnCodexChatCard flushes on drag end');
+  assert.ok(dragSnapSrc.includes('scheduleSpatialBriefCardEdgesRefresh()'), 'installCardDragSnapAndEdgePan tracks card drag & edge-pan moves');
+  assert.ok(dragSnapSrc.includes('scheduleSpatialBriefCardEdgesRefresh({ immediate: true })'), 'installCardDragSnapAndEdgePan flushes on drop');
+  assert.ok(entityFramesSrc.includes('scheduleSpatialBriefCardEdgesRefresh()'), 'installEntityFrames onFrameMove uses fast-path rAF refresh');
+  assert.ok(entityFramesSrc.includes('scheduleSpatialBriefCardEdgesRefresh({ immediate: true })'), 'installEntityFrames onFramePointerUp flushes immediately');
+});
+
+test('12. Clicking [↗ 회사 서버] and [↗ The Internet] inside a Spatial Brief node resolves & spotlights live Entity Frame and Browser card with ZERO missing toast', () => {
+  const { doc, root } = createStrictSurfaceDom();
+  const canvasLayer = doc.createElement('div');
+  canvasLayer.id = 'egd-canvas-layer';
+  root.appendChild(canvasLayer);
+
+  const framesLayer = doc.createElement('div');
+  framesLayer.id = 'egd-entity-frames-layer';
+  canvasLayer.appendChild(framesLayer);
+
+  const spatialLayer = doc.createElement('div');
+  spatialLayer.id = 'egd-spatial-brief-layer';
+  canvasLayer.appendChild(spatialLayer);
+
+  // Mount live Browser card ("The Internet")
+  const browserCard = doc.createElement('div');
+  browserCard.id = 'card-inet-live';
+  browserCard.className = 'egd-canvas-card egd-browser-card';
+  browserCard.dataset.deskWindowKind = 'browser';
+  browserCard._windowTitle = 'The Internet';
+  browserCard.style.left = '80px';
+  browserCard.style.top = '120px';
+  browserCard.style.width = '480px';
+  browserCard.style.height = '340px';
+  canvasLayer.appendChild(browserCard);
+
+  // Mount live Entity Frame ("회사 서버")
+  const frameStore = createEntityFrameStore({});
+  const promoted = frameStore.promoteSubjectToFrame({
+    subjectId: 'company-server',
+    label: '회사 서버',
+    bounds: { x: 120, y: 520, width: 620, height: 380 },
+    factCount: 3,
+  });
+  const preziActiveCalls = [];
+  const rawFrameCtrl = createEntityFrameController(doc, { store: frameStore, container: framesLayer });
+  rawFrameCtrl.syncAll();
+  const frameCtrl = {
+    ...rawFrameCtrl,
+    setPreziActive: (id, opts) => {
+      preziActiveCalls.push({ id, opts });
+      return rawFrameCtrl.setPreziActive(id, opts);
+    },
+  };
+
+  const notices = [];
+  const focusedCards = [];
+  const playedArcs = [];
+  const viewport = { left: 0, top: 48, width: 1280, height: 752 };
+  const stateObj = { pan: { x: 0, y: 0 }, zoom: 0.8, cardFullscreen: null, setCanvasViewportTarget: () => {} };
+
+  const geomSrc = extractFunctionSource(surfaceJs, 'visualBriefCardGeometry');
+  const liveRectSrc = extractFunctionSource(surfaceJs, 'liveCanvasCardWorldRect');
+  const collectSrc = extractFunctionSource(surfaceJs, 'collectOpenCardsForSpatialBrief');
+  const findFrameSrc = extractFunctionSource(surfaceJs, 'findEntityFrameForPreziBrief');
+  const glideSrc = extractFunctionSource(surfaceJs, 'glideCameraWithPreziArc');
+  const spotlightSrc = extractFunctionSource(surfaceJs, 'spotlightSpatialBriefTarget');
+  const ensureCtrlSrc = extractFunctionSource(surfaceJs, 'ensureSpatialBriefController');
+
+  const { ensureSpatialBriefController } = runInNewContext(
+    `let spatialBriefControllerInstance = null;
+${geomSrc}
+${liveRectSrc}
+${collectSrc}
+${findFrameSrc}
+${glideSrc}
+${spotlightSrc}
+${ensureCtrlSrc}
+({ ensureSpatialBriefController });`,
+    {
+      document: doc,
+      BriefSpatialCanvas: { createSpatialBriefController, resolveBriefTargetCard },
+      PreziTour: { computeRectFramingCamera, planPreziCameraArc },
+      ensureSpatialBriefLayer: () => spatialLayer,
+      renderSpatialBriefBlockNode: null,
+      entityFramesRuntime: { store: frameStore, controller: frameCtrl },
+      persistentEntityGeometry: (el) => ({
+        x: Number.parseFloat(el.style.left) || 0,
+        y: Number.parseFloat(el.style.top) || 0,
+        width: Number.parseFloat(el.style.width) || 200,
+        height: Number.parseFloat(el.style.height) || 120,
+      }),
+      safeViewportRect: () => viewport,
+      state: stateObj,
+      prefersReducedMotion: () => false,
+      ensurePreziArcPlayer: () => ({ play: (arc) => playedArcs.push(arc) }),
+      focusCanvasCard: (card) => focusedCards.push(card.id),
+      exitCardFullscreen: () => {},
+      refreshDeskMinimap: () => {},
+      visualBriefHostInstance: {
+        spotlight: () => { notices.push(VISUAL_BRIEF_HOST_TEXT.spotlightMissing); return false; },
+      },
+      deskVisualBriefHost: () => null,
+      syncingSpatialChecklist: false,
+    },
+  );
+
+  const ctrl = ensureSpatialBriefController();
+  const expanded = ctrl.expand({
+    id: 'brief-ref-chips',
+    title: 'Reference Chips Brief',
+    blocks: [
+      {
+        id: 'b-flow',
+        type: 'flow',
+        title: 'Live Targets',
+        nodes: [
+          {
+            id: 'n-server',
+            label: 'Server Frame',
+            cardRef: { label: '회사 서버', cardType: 'ontology', titleMatch: '회사 서버', level: 'entity' },
+          },
+          {
+            id: 'n-inet',
+            label: 'Web Entry',
+            cardRef: { label: 'The Internet', cardType: 'browser', titleMatch: 'The Internet' },
+          },
+        ],
+        edges: [{ from: 'n-inet', to: 'n-server', label: 'proxy' }],
+      },
+    ],
+  }, { originX: 820, originY: 120 });
+  assert.equal(expanded.ok, true);
+
+  const refButtons = spatialLayer.querySelectorAll('[data-testid="spatial-node-card-ref"]');
+  const serverChip = refButtons.find(b => b.textContent.includes('회사 서버'));
+  const inetChip = refButtons.find(b => b.textContent.includes('The Internet'));
+  assert.ok(serverChip && inetChip, 'both [↗ 회사 서버] and [↗ The Internet] reference chips rendered');
+
+  // Click [↗ 회사 서버] -> highlights live Entity Frame & glides camera with ZERO missing toast
+  serverChip.dispatch('click');
+  assert.equal(preziActiveCalls.length, 1);
+  assert.equal(preziActiveCalls[0].id, promoted.frame.frameId);
+  assert.equal(playedArcs.length, 1, 'glides camera via Prezi arc to Entity Frame');
+  assert.equal(notices.length, 0, 'ZERO not-found toast when clicking [↗ 회사 서버]');
+
+  // Click [↗ The Internet] -> focuses live Browser card & glides camera with ZERO missing toast
+  inetChip.dispatch('click');
+  assert.deepEqual(focusedCards, ['card-inet-live']);
+  assert.equal(playedArcs.length, 2, 'glides camera via Prezi arc to Browser card');
+  assert.equal(notices.length, 0, 'ZERO not-found toast when clicking [↗ The Internet]');
+
+  ctrl.collapse('brief-ref-chips');
+});
+
+test('13. Right-edge Drag-to-Snap prefers KakaoTalk stack mode when another Side-Dock pane is already pinned, and top-edge snap triggers Focus Mode', () => {
+  const { doc, root } = createStrictSurfaceDom();
+  const viewport = doc.createElement('div');
+  const layer = doc.createElement('div');
+  layer.id = 'egd-canvas-layer';
+  root.appendChild(viewport);
+  root.appendChild(layer);
+
+  const makeCard = (id, title) => {
+    const card = doc.createElement('div');
+    card.id = id;
+    card.className = 'egd-canvas-card egd-browser-card';
+    card.dataset.deskWindowKind = 'browser';
+    card._windowTitle = title;
+    card.style.left = '200px';
+    card.style.top = '180px';
+    card.style.width = '480px';
+    card.style.height = '340px';
+    const header = doc.createElement('div');
+    header.className = 'egd-desk-window-titlebar';
+    card.appendChild(header);
+    layer.appendChild(card);
+    return { card, header };
+  };
+
+  const { card: cardA, header: headerA } = makeCard('card-snap-a', 'Docs');
+  const { card: cardB, header: headerB } = makeCard('card-snap-b', 'The Internet');
+
+  // Wire closest() helper on FakeEl prototype for installCardDragSnapAndEdgePan event delegation
+  const FakeElProto = Object.getPrototypeOf(cardA);
+  if (typeof FakeElProto.closest !== 'function') {
+    FakeElProto.closest = function closest(selector) {
+      let cur = this;
+      while (cur) {
+        if (typeof cur.matches === 'function' && cur.matches(selector)) return cur;
+        cur = cur.parentNode || null;
+      }
+      return null;
+    };
+  }
+
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1440,
+    innerHeight: 900,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatchEvent(ev) {
+      for (const fn of [...(winListeners.get(ev.type) || [])]) fn(ev);
+    },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  };
+
+  const el = (tag, attrs = {}, ...children) => {
+    const n = doc.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === 'class') n.className = v;
+      else if (k === 'data' && v && typeof v === 'object') {
+        for (const [dk, dv] of Object.entries(v)) {
+          n.dataset[dk] = String(dv);
+          n.setAttribute(`data-${dk.replace(/[A-Z]/g, ch => `-${ch.toLowerCase()}`)}`, String(dv));
+        }
+      } else if (k === 'style' && v && typeof v === 'object') Object.assign(n.style, v);
+      else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2).toLowerCase(), v);
+      else if (k === 'hidden') n.hidden = Boolean(v);
+      else if (v !== null && v !== undefined && v !== false) n.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      if (typeof child === 'string' || typeof child === 'number') {
+        const span = doc.createElement('span');
+        span.textContent = String(child);
+        n.appendChild(span);
+      } else {
+        n.appendChild(child);
+      }
+    }
+    return n;
+  };
+
+  // Mount real EGDeskSideDock with 1 existing pane ("visual-brief") already pinned
+  const dock = createSideDock({
+    document: doc,
+    window: win,
+    el,
+    onRequestCanvasHost: () => layer,
+  });
+  const briefPaneNode = doc.createElement('div');
+  dock.mountCustomTab({ id: 'visual-brief', kind: 'brief', label: '브리프', node: briefPaneNode });
+  assert.equal(dock.tabCount(), 1);
+  assert.equal(dock.getLayoutMode(), 'tabs', 'starts in tabs mode with 1 pane');
+
+  const focusCalls = [];
+  const pinCalls = [];
+  const stateObj = {
+    pan: { x: 0, y: 0 },
+    zoom: 1,
+    panModifier: false,
+    canvasGroups: [],
+    sideDock: {
+      getSide: () => dock.getSide(),
+      reservedWidth: () => dock.reservedWidth(),
+      isVisible: () => dock.isVisible(),
+      tabCount: () => dock.tabCount(),
+      hasTabs: () => dock.hasTabs(),
+    },
+    entityFrames: {},
+    agentCameraFollow: { onUserInput: () => {} },
+  };
+
+  const installSrc = extractFunctionSource(surfaceJs, 'installCardDragSnapAndEdgePan');
+  const { installCardDragSnapAndEdgePan } = runInNewContext(
+    `let cardDragSnapRuntime = null;\n${installSrc}\n({ installCardDragSnapAndEdgePan });`,
+    {
+      window: win,
+      document: doc,
+      state: stateObj,
+      DragSnap,
+      EdgePan: null,
+      CanvasLayout: { expandCanvasGroupSelection: (_g, ids) => ids },
+      isCardFullscreen: () => false,
+      persistentEntityGeometry: (node) => ({
+        x: Number.parseFloat(node.style.left) || 0,
+        y: Number.parseFloat(node.style.top) || 0,
+        width: Number.parseFloat(node.style.width) || 400,
+        height: Number.parseFloat(node.style.height) || 300,
+      }),
+      applyPersistentEntityGeometry: (node, geom) => {
+        if (geom.x !== undefined) node.style.left = `${geom.x}px`;
+        if (geom.y !== undefined) node.style.top = `${geom.y}px`;
+      },
+      enterCardFocusView: (card) => focusCalls.push(card.id),
+      pinCardToSideDock: (card, opts) => {
+        pinCalls.push({ id: card.id, opts });
+        return dock.pinCard(card, opts);
+      },
+    },
+  );
+
+  const rt = installCardDragSnapAndEdgePan(viewport, layer);
+
+  // Drag cardB to right edge while visual-brief is already open in Side Space -> prefers KakaoTalk stack mode!
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: headerB, clientX: 400, clientY: 300 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 1432, clientY: 300, altKey: false });
+  assert.equal(stateObj.dragSnap.getCurrent()?.zone, 'side-dock');
+  win.dispatchEvent({ type: 'pointerup', clientX: 1432, clientY: 300 });
+
+  assert.equal(pinCalls.length, 1);
+  assert.equal(pinCalls[0].id, 'card-snap-b');
+  assert.equal(pinCalls[0].opts?.preferStack, true, 'right-edge snap passes preferStack: true when another pane is open');
+  assert.equal(dock.tabCount(), 2, 'both existing brief pane and dragged card remain pinned');
+  assert.equal(dock.getLayoutMode(), 'stack', 'Side Space automatically switches to stack mode so neither pane is lost');
+
+  // Drag cardA to top edge -> cleanly triggers enterCardFocusView(cardA)
+  win.dispatchEvent({ type: 'pointerdown', button: 0, isPrimary: true, target: headerA, clientX: 400, clientY: 300 });
+  win.dispatchEvent({ type: 'pointermove', clientX: 400, clientY: 8, altKey: false });
+  assert.equal(stateObj.dragSnap.getCurrent()?.zone, 'focus');
+  win.dispatchEvent({ type: 'pointerup', clientX: 400, clientY: 8 });
+  assert.deepEqual(focusCalls, ['card-snap-a'], 'top-edge drag-to-snap enters Focus Mode');
+
+  rt.destroy();
+  dock.dispose();
 });

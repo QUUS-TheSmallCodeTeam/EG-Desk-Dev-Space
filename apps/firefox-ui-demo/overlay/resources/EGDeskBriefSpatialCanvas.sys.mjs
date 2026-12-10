@@ -17,6 +17,8 @@ import {
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
 
+export { resolveBriefTargetCard };
+
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -1845,25 +1847,45 @@ export function createSpatialBriefController({
   }
 
   function refreshCardEdges(openCanvasCards = [], briefId = null) {
-    const targetBriefId = briefId || activeBriefId;
-    const entry = targetBriefId ? entries.get(targetBriefId) : null;
-    if (!entry) return false;
+    const targetEntries = briefId
+      ? (entries.has(briefId) ? [entries.get(briefId)] : [])
+      : [...entries.values()];
+    if (targetEntries.length === 0) return false;
     const normalizedCards = (Array.isArray(openCanvasCards) ? openCanvasCards : [])
       .map(normalizeOpenCanvasCard)
       .filter(Boolean);
     const cardById = new Map(normalizedCards.map(c => [c.id, c]));
-    let changed = false;
-    for (const edge of entry.plan.edges) {
-      if (edge.kind !== 'card-ref') continue;
-      const liveCard = cardById.get(edge.targetCardId);
-      if (liveCard?.geometry) {
-        edge.targetCardRect = { ...liveCard.geometry };
-        updateEdgeGeometryInDom(entry, edge);
-        changed = true;
+    let anyChanged = false;
+    for (const entry of targetEntries) {
+      let entryChanged = false;
+      for (const edge of entry.plan.edges) {
+        if (edge.kind !== 'card-ref') continue;
+        const liveCard = cardById.get(edge.targetCardId)
+          || (edge.cardRef ? resolveBriefTargetCard(edge.cardRef, normalizedCards) : null);
+        if (!liveCard?.geometry) continue;
+        if (liveCard.id && liveCard.id !== edge.targetCardId) {
+          edge.targetCardId = liveCard.id;
+          entry.edgeEls.get(edge.edgeId)?.g?.setAttribute?.('data-target-card-id', liveCard.id);
+        }
+        const prev = edge.targetCardRect;
+        const next = liveCard.geometry;
+        const sameRect = prev
+          && prev.x === next.x
+          && prev.y === next.y
+          && prev.width === next.width
+          && prev.height === next.height;
+        if (!sameRect) {
+          edge.targetCardRect = { ...next };
+          updateEdgeGeometryInDom(entry, edge);
+          entryChanged = true;
+        }
+      }
+      if (entryChanged) {
+        syncSvgCanvasBox(entry);
+        anyChanged = true;
       }
     }
-    if (changed) syncSvgCanvasBox(entry);
-    return changed;
+    return anyChanged;
   }
 
   function collapse(briefId = null) {

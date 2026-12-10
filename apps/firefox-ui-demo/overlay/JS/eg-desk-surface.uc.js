@@ -38398,19 +38398,25 @@
         card.style.top = next.top + 'px';
         card.style.width = next.width + 'px';
         card.style.height = next.height + 'px';
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
         return;
       }
       if (!drag) return;
       card.style.left = (drag.left + (ev.clientX - drag.x) / s) + 'px';
       card.style.top = (drag.top + (ev.clientY - drag.y) / s) + 'px';
+      if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
     };
     const onUp = () => {
+      const movedOrResized = Boolean(drag || resize);
       if (drag) markAgendaDirty('move-chat-card', card);
       if (resize) markAgendaDirty('resize-chat-card', card);
       // D-V3: a drop into a Board region offers membership; a plain press does not.
       if (drag && (card.offsetLeft !== drag.left || card.offsetTop !== drag.top)) state.offerBoardMembership?.(card, 'drop');
       drag = null;
       resize = null;
+      if (movedOrResized && typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+        scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+      }
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -39758,6 +39764,113 @@
     }
   }
 
+  let spatialCardEdgeRefreshRaf = 0;
+
+  function hasExpandedSpatialBriefs() {
+    const expanded = spatialBriefControllerInstance?.getState?.()?.expandedBriefIds;
+    return Array.isArray(expanded) && expanded.length > 0;
+  }
+
+  function flushSpatialBriefCardEdgesNow() {
+    if (spatialCardEdgeRefreshRaf) {
+      try { window.cancelAnimationFrame?.(spatialCardEdgeRefreshRaf); } catch {}
+      spatialCardEdgeRefreshRaf = 0;
+    }
+    if (!hasExpandedSpatialBriefs()) return false;
+    return spatialBriefControllerInstance.refreshCardEdges(collectOpenCardsForSpatialBrief()) === true;
+  }
+
+  function scheduleSpatialBriefCardEdgesRefresh({ immediate = false } = {}) {
+    if (!hasExpandedSpatialBriefs()) return false;
+    if (immediate) return flushSpatialBriefCardEdgesNow();
+    if (spatialCardEdgeRefreshRaf) return true;
+    if (typeof window?.requestAnimationFrame === 'function') {
+      spatialCardEdgeRefreshRaf = window.requestAnimationFrame(() => {
+        spatialCardEdgeRefreshRaf = 0;
+        if (!hasExpandedSpatialBriefs()) return;
+        spatialBriefControllerInstance.refreshCardEdges(collectOpenCardsForSpatialBrief());
+      });
+      return true;
+    }
+    return spatialBriefControllerInstance.refreshCardEdges(collectOpenCardsForSpatialBrief()) === true;
+  }
+
+  function spotlightSpatialBriefTarget(cardRef, node = null) {
+    if (!cardRef || typeof cardRef !== 'object') return false;
+    const normalizedRef = {
+      ...cardRef,
+      ...(!cardRef.titleMatch && typeof cardRef.label === 'string' && cardRef.label.trim()
+        ? { titleMatch: cardRef.label.trim() }
+        : {}),
+    };
+    const openCards = collectOpenCardsForSpatialBrief();
+    const resolveTarget = BriefSpatialCanvas?.resolveBriefTargetCard;
+    const matched = typeof resolveTarget === 'function' ? resolveTarget(normalizedRef, openCards) : null;
+    const wantType = String(normalizedRef.cardType || '').trim().toLowerCase();
+    const entityEligible = !wantType || wantType === 'entity' || wantType === 'entity-frame' || wantType === 'ontology';
+    const matchedEntityFrame = entityEligible
+      ? findEntityFrameForPreziBrief({
+          level: normalizedRef.level || (wantType === 'entity' || wantType === 'entity-frame' ? 'entity' : (node?.level || 'card')),
+          parentRef: normalizedRef.parentRef || '',
+          target: normalizedRef,
+          allowAnyLevel: true,
+        })
+      : null;
+
+    if (matchedEntityFrame && (!matched || matched.cardType === 'entity' || matched.kind === 'entity-frame')) {
+      const entityEntry = openCards.find(c => c.id === matchedEntityFrame.frameId) || null;
+      const bounds = entityEntry?.geometry || matchedEntityFrame.bounds || null;
+      if (bounds) {
+        if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+        entityFramesRuntime?.controller?.setPreziActive?.(matchedEntityFrame.frameId, { durationMs: 2400 });
+        glideCameraWithPreziArc(bounds, {
+          paddingPx: 72,
+          maxZoom: 0.95,
+          level: 'entity',
+        });
+        return true;
+      }
+    }
+
+    if (matched) {
+      if (matched.cardType === 'entity' || matched.kind === 'entity-frame') {
+        if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+        entityFramesRuntime?.controller?.setPreziActive?.(matched.id, { durationMs: 2400 });
+        if (matched.geometry) {
+          glideCameraWithPreziArc(matched.geometry, {
+            paddingPx: 72,
+            maxZoom: 0.95,
+            level: 'entity',
+          });
+        }
+        return true;
+      }
+      const cardEl = document.getElementById(matched.id);
+      if (cardEl && cardEl.isConnected) {
+        if (state.cardFullscreen && state.cardFullscreen.cardId !== cardEl.id && typeof exitCardFullscreen === 'function') {
+          exitCardFullscreen(null, { immediate: true, preserveCamera: true, skipFocusRestore: true });
+        }
+        if (typeof focusCanvasCard === 'function') focusCanvasCard(cardEl);
+        if (matched.geometry) {
+          if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+          glideCameraWithPreziArc(matched.geometry, {
+            paddingPx: 84,
+            maxZoom: 1.05,
+            level: normalizedRef.level || node?.level || 'card',
+          });
+        }
+        return true;
+      }
+    }
+
+    const host = visualBriefHostInstance || deskVisualBriefHost();
+    return Boolean(host?.spotlight?.(normalizedRef, {
+      level: normalizedRef.level || node?.level || 'card',
+      parentRef: normalizedRef.parentRef || node?.parentRef || '',
+      title: normalizedRef.label || node?.title || '',
+    }));
+  }
+
   function ensureSpatialBriefController() {
     if (spatialBriefControllerInstance) return spatialBriefControllerInstance;
     if (!BriefSpatialCanvas?.createSpatialBriefController) return null;
@@ -39810,6 +39923,10 @@
       },
       onSpotlightLiveCard: (cardRef, node) => {
         if (!cardRef) return;
+        if (typeof spotlightSpatialBriefTarget === 'function') {
+          spotlightSpatialBriefTarget(cardRef, node);
+          return;
+        }
         const host = visualBriefHostInstance || deskVisualBriefHost();
         host?.spotlight?.(cardRef, {
           level: cardRef.level || node?.level || 'card',
@@ -39895,18 +40012,25 @@
       const bySubj = store.getFrameBySubject?.(ref);
       if (bySubj) return bySubj;
       const lower = ref.toLowerCase();
-      return frames.find(f => String(f.label || '').trim().toLowerCase() === lower
-        || String(f.subjectId || '').trim().toLowerCase() === lower) || null;
+      const exact = frames.find(f => String(f.label || '').trim().toLowerCase() === lower
+        || String(f.subjectId || '').trim().toLowerCase() === lower);
+      if (exact) return exact;
+      return frames.find(f => String(f.label || '').trim().toLowerCase().includes(lower)
+        || String(f.subjectId || '').trim().toLowerCase().includes(lower)) || null;
     };
     if (info.parentRef) {
       const byParent = matchRef(info.parentRef);
       if (byParent) return byParent;
     }
-    if (info.level === 'entity') {
+    if (info.level === 'entity' || info.allowAnyLevel === true) {
       const target = info.target || {};
-      const byTargetRef = matchRef(target.entityId) || matchRef(target.subjectId) || matchRef(target.titleMatch) || matchRef(target.label);
+      const byTargetRef = matchRef(target.cardId)
+        || matchRef(target.entityId)
+        || matchRef(target.subjectId)
+        || matchRef(target.titleMatch)
+        || matchRef(target.label);
       if (byTargetRef) return byTargetRef;
-      if (typeof target.cardId === 'string' && target.cardId && typeof store.getFrameForCard === 'function') {
+      if (info.level === 'entity' && typeof target.cardId === 'string' && target.cardId && typeof store.getFrameForCard === 'function') {
         const byCard = store.getFrameForCard(target.cardId);
         if (byCard) return byCard;
       }
@@ -41408,6 +41532,7 @@
       if (drag) {
         root.style.left = (drag.left + (ev.clientX - drag.x) / zoom) + 'px';
         root.style.top = (drag.top + (ev.clientY - drag.y) / zoom) + 'px';
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
         return;
       }
       if (!resize) return;
@@ -41432,14 +41557,19 @@
       root.style.width = nextWidth + 'px';
       root.style.height = nextHeight + 'px';
       notifyResize();
+      if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
     };
     const onUp = () => {
+      const movedOrResized = Boolean(drag || resize);
       if (drag) markAgendaDirty(options.moveDirtyReason || `move-${kind}-window`, root);
       if (resize) markAgendaDirty(options.resizeDirtyReason || `resize-${kind}-window`, root);
       // D-V3: a drop into a Board region offers membership; a plain press does not.
       if (drag && (root.offsetLeft !== drag.left || root.offsetTop !== drag.top)) state.offerBoardMembership?.(root, 'drop');
       drag = null;
       resize = null;
+      if (movedOrResized && typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+        scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+      }
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
@@ -44880,6 +45010,7 @@
       if (drag) {
         card.style.left = (drag.left + (ev.clientX - drag.x) / s) + 'px';
         card.style.top = (drag.top + (ev.clientY - drag.y) / s) + 'px';
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
         return;
       }
       if (!resize) return;
@@ -44900,12 +45031,17 @@
       card.style.top = top + 'px';
       card.style.width = width + 'px';
       card.style.height = height + 'px';
+      if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
     };
     const onUp = () => {
+      const movedOrResized = Boolean(drag || resize);
       if (drag) markAgendaDirty('move-settings-card', card);
       if (resize) markAgendaDirty('resize-settings-card', card);
       drag = null;
       resize = null;
+      if (movedOrResized && typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+        scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+      }
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
@@ -54709,6 +54845,7 @@
             const mCur = cardRect(member);
             if (mCur) applyPersistentEntityGeometry(member, { x: mCur.x + dxWorld, y: mCur.y + dyWorld });
           }
+          if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
         }
       },
     }) || null;
@@ -54729,7 +54866,11 @@
           return;
         }
         if (snapZone.zone === 'side-dock' && typeof pinCardToSideDock === 'function') {
-          pinCardToSideDock(drag.card);
+          const preferStack = (state.sideDock?.tabCount?.() || 0) > 0 || state.sideDock?.hasTabs?.() === true;
+          pinCardToSideDock(drag.card, { activate: true, preferStack });
+          if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+            scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+          }
           return;
         }
       }
@@ -54754,6 +54895,9 @@
           }
           state.entityFrames?.setDropHighlight?.(null);
           state.entityFrames?.setDropTarget?.(null);
+        }
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+          scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
         }
       }
     };
@@ -54798,6 +54942,7 @@
       evaluateDragSnap(ev);
       if (activeDrag.card?.isConnected) {
         state.entityFrames?.updateDropTargetForCard?.(activeDrag.card, cardRect(activeDrag.card));
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') scheduleSpatialBriefCardEdgesRefresh();
       }
     };
 
@@ -55264,8 +55409,8 @@
       onFrameMove: () => {
         state.refreshSemanticProjections?.();
         refreshDeskMinimap?.();
-        if (spatialBriefControllerInstance) {
-          spatialBriefControllerInstance.refreshCardEdges(collectOpenCardsForSpatialBrief());
+        if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+          scheduleSpatialBriefCardEdgesRefresh();
         }
       },
       onInspectSubject: (frame) => {
@@ -55299,6 +55444,9 @@
       draggingFrame = false;
       controller.endFrameDrag();
       persistEntityFrames();
+      if (typeof scheduleSpatialBriefCardEdgesRefresh === 'function') {
+        scheduleSpatialBriefCardEdgesRefresh({ immediate: true });
+      }
     };
     framesLayer.addEventListener('pointerdown', onFramePointerDown);
     window.addEventListener('pointermove', onFramePointerMove, true);

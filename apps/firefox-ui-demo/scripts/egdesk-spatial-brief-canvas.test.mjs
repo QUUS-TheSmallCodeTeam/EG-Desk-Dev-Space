@@ -1252,3 +1252,120 @@ test('Round 6 #2: double-click spatial node fires onNodeFocus (without interferi
 
   ctrl.collapse('brief-r6-dblclick');
 });
+
+test('Spatial alive edges: refreshCardEdges updates dashed <path d> and .egd-brief-spatial-edge-labels pill <rect>/<text> live without recreating DOM or dropping node drag state', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const openCanvasCards = [
+    { id: 'card-inet', type: 'browser', title: 'The Internet', geometry: { x: 40, y: 120, width: 380, height: 280 } },
+    { id: 'ef-server', type: 'entity', kind: 'entity-frame', cardType: 'entity', title: '회사 서버', subjectId: 'company-server', geometry: { x: 40, y: 460, width: 520, height: 320 } },
+  ];
+
+  const brief = {
+    id: 'brief-alive-edges',
+    title: 'Alive Card-Ref Edges',
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: 'Live Tracking', lead: 'External card and entity frame drag' },
+      {
+        id: 'b-flow',
+        type: 'flow',
+        title: 'Connected Pipeline',
+        nodes: [
+          { id: 'n-web', label: 'Browser Client', kind: 'start', cardRef: { label: 'The Internet', cardId: 'card-inet' } },
+          { id: 'n-srv', label: 'Server Cluster', kind: 'end', cardRef: { label: '회사 서버', cardType: 'entity', titleMatch: '회사 서버' } },
+        ],
+        edges: [
+          { from: 'n-web', to: 'n-srv', label: 'HTTPS' },
+        ],
+      },
+    ],
+  };
+
+  const expanded = ctrl.expand(brief, { originX: 640, originY: 120, openCanvasCards });
+  assert.equal(expanded.ok, true);
+
+  // Drag a spatial node first so we also prove refreshCardEdges never drops manual node drag state
+  const webNodeEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.nodeId.endsWith('-n-web'));
+  assert.ok(webNodeEl);
+  const origWebX = Number(webNodeEl.dataset.x);
+  const origWebY = Number(webNodeEl.dataset.y);
+  webNodeEl.dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100 });
+  doc.dispatch('pointermove', { clientX: 145, clientY: 130 });
+  doc.dispatch('pointerup', { clientX: 145, clientY: 130 });
+  assert.equal(Number(webNodeEl.dataset.x), origWebX + 45);
+  assert.equal(Number(webNodeEl.dataset.y), origWebY + 30);
+
+  const svgEl = expanded.svgEl;
+  const inetEdgeG = svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').find(g => g.getAttribute('data-target-card-id') === 'card-inet');
+  const srvEdgeG = svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').find(g => g.getAttribute('data-target-card-id') === 'ef-server');
+  assert.ok(inetEdgeG && srvEdgeG, 'both browser card-ref and entity-frame card-ref SVG edges mounted');
+
+  const inetPathEl = inetEdgeG.querySelector('.egd-brief-spatial-edge-path');
+  const srvPathEl = srvEdgeG.querySelector('.egd-brief-spatial-edge-path');
+  const labelLayer = svgEl.querySelector('.egd-brief-spatial-edge-labels');
+  assert.ok(labelLayer);
+  const inetLabelG = labelLayer.querySelectorAll('.egd-brief-spatial-edge-label').find(lg => lg.getAttribute('data-edge-id') === inetEdgeG.getAttribute('data-edge-id'));
+  const srvLabelG = labelLayer.querySelectorAll('.egd-brief-spatial-edge-label').find(lg => lg.getAttribute('data-edge-id') === srvEdgeG.getAttribute('data-edge-id'));
+  assert.ok(inetLabelG && srvLabelG, 'both card-ref pill labels rendered inside .egd-brief-spatial-edge-labels');
+
+  const [inetRectEl, inetTextEl] = inetLabelG.children;
+  const [srvRectEl, srvTextEl] = srvLabelG.children;
+
+  const beforeInet = {
+    d: inetPathEl.getAttribute('d'),
+    rx: Number(inetRectEl.getAttribute('x')),
+    ry: Number(inetRectEl.getAttribute('y')),
+    tx: Number(inetTextEl.getAttribute('x')),
+    ty: Number(inetTextEl.getAttribute('y')),
+  };
+  const beforeSrv = {
+    d: srvPathEl.getAttribute('d'),
+    rx: Number(srvRectEl.getAttribute('x')),
+    ry: Number(srvRectEl.getAttribute('y')),
+    tx: Number(srvTextEl.getAttribute('x')),
+    ty: Number(srvTextEl.getAttribute('y')),
+  };
+
+  // Unchanged rects return false and skip redundant DOM updates
+  assert.equal(ctrl.refreshCardEdges(openCanvasCards), false);
+
+  // Move external Browser card ("The Internet") AND Entity Frame ("회사 서버") far across canvas
+  const movedCards = [
+    { ...openCanvasCards[0], geometry: { x: -240, y: 20, width: 380, height: 280 } },
+    { ...openCanvasCards[1], geometry: { x: 1480, y: 680, width: 520, height: 320 } },
+  ];
+  assert.equal(ctrl.refreshCardEdges(movedCards), true);
+
+  // Exact same DOM nodes mutated in place (zero DOM recreation!)
+  assert.equal(svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref').find(g => g.getAttribute('data-target-card-id') === 'card-inet').querySelector('.egd-brief-spatial-edge-path'), inetPathEl);
+  assert.equal(labelLayer.querySelectorAll('.egd-brief-spatial-edge-label').find(lg => lg.getAttribute('data-edge-id') === inetEdgeG.getAttribute('data-edge-id')).children[0], inetRectEl);
+
+  // Both <path d> and pill <rect>/<text> coords updated live
+  assert.notEqual(inetPathEl.getAttribute('d'), beforeInet.d);
+  assert.notEqual(Number(inetRectEl.getAttribute('x')), beforeInet.rx);
+  assert.notEqual(Number(inetRectEl.getAttribute('y')), beforeInet.ry);
+  assert.notEqual(Number(inetTextEl.getAttribute('x')), beforeInet.tx);
+  assert.notEqual(Number(inetTextEl.getAttribute('y')), beforeInet.ty);
+  parseCubicBezierD(inetPathEl.getAttribute('d'));
+
+  assert.notEqual(srvPathEl.getAttribute('d'), beforeSrv.d);
+  assert.notEqual(Number(srvRectEl.getAttribute('x')), beforeSrv.rx);
+  assert.notEqual(Number(srvRectEl.getAttribute('y')), beforeSrv.ry);
+  assert.notEqual(Number(srvTextEl.getAttribute('x')), beforeSrv.tx);
+  assert.notEqual(Number(srvTextEl.getAttribute('y')), beforeSrv.ty);
+  parseCubicBezierD(srvPathEl.getAttribute('d'));
+
+  // SVG viewBox expanded cleanly to cover moved targets (-240..2000)
+  const [vbX, vbY, vbW, vbH] = svgEl.getAttribute('viewBox').split(' ').map(Number);
+  assert.ok(vbX <= -240, `viewBox minX (${vbX}) covers moved browser card at -240`);
+  assert.ok(vbX + vbW >= 1480 + 520, `viewBox maxX (${vbX + vbW}) covers moved entity frame right edge 2000`);
+  assert.ok(vbY + vbH >= 680 + 320, `viewBox maxY (${vbY + vbH}) covers moved entity frame bottom edge 1000`);
+
+  // User-dragged spatial node coords and [정렬] button state remain intact
+  assert.equal(Number(webNodeEl.dataset.x), origWebX + 45);
+  assert.equal(Number(webNodeEl.dataset.y), origWebY + 30);
+  assert.equal(worldLayer.querySelector('.egd-brief-spatial-reset-btn').hidden, false);
+
+  ctrl.collapse('brief-alive-edges');
+});
