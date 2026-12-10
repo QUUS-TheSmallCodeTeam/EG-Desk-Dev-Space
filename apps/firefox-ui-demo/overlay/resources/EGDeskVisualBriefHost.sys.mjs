@@ -17,7 +17,15 @@ import {
   PREZI_LEVEL_ZOOM_BANDS,
 } from './EGDeskPreziTour.sys.mjs';
 
-const { briefToMarkdown, formatBriefPreziBreadcrumb, markdownToVisualBrief } = BriefSchema;
+const {
+  briefToMarkdown,
+  formatBriefPreziBreadcrumb,
+  markdownToVisualBrief,
+  normalizeBriefUserNotes,
+  sanitizeBriefUserNoteText,
+  validateVisualBrief,
+  VISUAL_BRIEF_LIMITS,
+} = BriefSchema;
 
 export const VISUAL_BRIEF_TAB_ID = 'visual-brief';
 export const VISUAL_BRIEF_CARD_ID = 'egd-visual-brief-card';
@@ -294,6 +302,8 @@ export function createVisualBriefHost({
   onSpatialExpand = null,
   onSpatialCollapse = null,
   onSpatialHighlightNode = null,
+  onSpatialNodeNoteSave = null,
+  onSpatialAddUserNote = null,
   reducedMotion = false,
   onCalloutEscapeLayerSync = null,
   notify = null,
@@ -1252,6 +1262,252 @@ export function createVisualBriefHost({
     return true;
   }
 
+  function applyInPlaceBriefUpdate(nextBrief, { seq = null } = {}) {
+    if (!nextBrief || typeof nextBrief !== 'object') return false;
+    if (typeof seq === 'number' && seq > lastSyncedSeq) {
+      lastSyncedSeq = seq;
+    }
+    if (nextBrief.id) {
+      briefCache.set(nextBrief.id, nextBrief);
+      history = history.map(item => (item && item.id === nextBrief.id ? summarizeBrief(nextBrief) : item));
+      if (!history.some(item => item && item.id === nextBrief.id)) {
+        history = upsertHistory(history, summarizeBrief(nextBrief));
+      }
+    }
+    if (activeBrief && nextBrief.id === activeBrief.id) {
+      if (view) {
+        const prevStep = typeof view.getStepIndex === 'function' ? view.getStepIndex() : 0;
+        const prevScrollTop = typeof view.element?.scrollTop === 'number' ? view.element.scrollTop : 0;
+        const prevParentScrollTop = typeof view.element?.parentNode?.scrollTop === 'number' ? view.element.parentNode.scrollTop : 0;
+        const res = view.updateBrief(nextBrief, { history });
+        if (res?.ok && res.brief) {
+          activeBrief = res.brief;
+          if (res.brief.id) briefCache.set(res.brief.id, res.brief);
+          if (prevStep > 0 && Array.isArray(res.brief.steps) && res.brief.steps.length > 0 && typeof view.selectStep === 'function') {
+            view.selectStep(Math.min(prevStep, res.brief.steps.length - 1), { fireSpotlight: false });
+          }
+          if (view.element && typeof view.element.scrollTop === 'number') view.element.scrollTop = prevScrollTop;
+          if (view.element?.parentNode && typeof view.element.parentNode.scrollTop === 'number') {
+            view.element.parentNode.scrollTop = prevParentScrollTop;
+          }
+          scheduleScrollCueSync();
+          if (hostMode === 'side-dock') {
+            const label = res.brief.title
+              ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${res.brief.title.slice(0, 18)}`
+              : VISUAL_BRIEF_HOST_TEXT.tabLabel;
+            getSideDock?.()?.refreshTabLabel?.(VISUAL_BRIEF_TAB_ID, label);
+          } else if (canvasCard && canvasCard.isConnected !== false) {
+            try { canvasCard._deskWindowShell?.setTitle?.(res.brief.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
+          }
+          if (spatialExpandedBriefId && spatialExpandedBriefId === res.brief.id) {
+            try { view?.setSpatialExpanded?.(true); } catch {}
+            if (typeof onSpatialExpand === 'function') {
+              try { onSpatialExpand(res.brief, getSpatialHostCtx({ isUpdate: true })); } catch {}
+            }
+          } else if (res.brief.displayMode === 'spatial-canvas') {
+            expandToSpatialCanvas(res.brief, { isUpdate: true });
+          }
+          return true;
+        }
+      } else {
+        activeBrief = nextBrief;
+        if (spatialExpandedBriefId && spatialExpandedBriefId === nextBrief.id && typeof onSpatialExpand === 'function') {
+          try { onSpatialExpand(nextBrief, getSpatialHostCtx({ isUpdate: true })); } catch {}
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function saveSpatialNodeNote(briefIdArg = null, payloadArg = null) {
+    if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
+    const payload = (briefIdArg && typeof briefIdArg === 'object')
+      ? briefIdArg
+      : (payloadArg && typeof payloadArg === 'object' ? payloadArg : {});
+    const briefId = typeof briefIdArg === 'string' && briefIdArg.trim()
+      ? briefIdArg.trim()
+      : (typeof payload.briefId === 'string' && payload.briefId.trim() ? payload.briefId.trim() : activeBrief?.id || null);
+    if (!briefId) return { ok: false, reason: 'invalid-brief-id' };
+
+    const nodeId = typeof payload.nodeId === 'string' && payload.nodeId.trim() ? payload.nodeId.trim() : null;
+    const blockId = typeof payload.blockId === 'string' && payload.blockId.trim() ? payload.blockId.trim() : null;
+    const blockIndex = Number.isInteger(payload.blockIndex) && payload.blockIndex >= 0 ? payload.blockIndex : null;
+    if (!nodeId && blockIndex === null) return { ok: false, reason: 'invalid-note-target' };
+    const cleanText = sanitizeBriefUserNoteText(typeof payload.text === 'string' ? payload.text : '');
+
+    if (typeof onSpatialNodeNoteSave === 'function') {
+      try {
+        onSpatialNodeNoteSave({ briefId, nodeId, blockIndex, blockId, text: cleanText });
+      } catch {}
+    }
+
+    if (typeof fetchJson === 'function') {
+      try {
+        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
+          method: 'POST',
+          body: {
+            action: 'upsert-note',
+            ...(nodeId ? { nodeId } : {}),
+            ...(blockIndex !== null ? { blockIndex } : {}),
+            ...(blockId ? { blockId } : {}),
+            text: cleanText,
+          },
+        });
+        if (res?.ok && res.brief) {
+          applyInPlaceBriefUpdate(res.brief, { seq: res.seq });
+          const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
+          const notes = Array.isArray(finalBrief?.userNotes) ? finalBrief.userNotes : [];
+          return {
+            ok: true,
+            persisted: true,
+            brief: finalBrief,
+            userNotes: notes,
+            userNotesCount: notes.length,
+          };
+        }
+      } catch {}
+    }
+
+    // Local state fallback when bridge is offline or unavailable
+    const existing = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    if (!existing) return { ok: false, reason: 'brief-not-found' };
+    const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
+    const list = Array.isArray(existing.userNotes) ? existing.userNotes.map(n => ({ ...n })) : [];
+    let matchIdx = nodeId
+      ? list.findIndex(n => n.nodeId === nodeId || (!n.nodeId && blockIndex !== null && n.blockIndex === blockIndex))
+      : list.findIndex(n => !n.nodeId && n.blockIndex === blockIndex);
+    if (matchIdx < 0 && !nodeId && blockIndex !== null) {
+      matchIdx = list.findIndex(n => n.blockIndex === blockIndex);
+    }
+
+    if (!cleanText) {
+      if (matchIdx >= 0) list.splice(matchIdx, 1);
+    } else {
+      const nextEntry = {
+        ...(nodeId ? { nodeId } : {}),
+        ...(blockIndex !== null ? { blockIndex } : {}),
+        ...(blockId ? { blockId } : {}),
+        text: cleanText,
+        updatedAt: ts,
+      };
+      if (matchIdx >= 0) list[matchIdx] = nextEntry;
+      else list.push(nextEntry);
+    }
+
+    const normalizedNotes = normalizeBriefUserNotes(list, { now: ts });
+    const candidate = {
+      ...existing,
+      updatedAt: ts,
+      ...(normalizedNotes.length ? { userNotes: normalizedNotes } : {}),
+    };
+    if (!normalizedNotes.length) delete candidate.userNotes;
+    const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
+    const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
+    applyInPlaceBriefUpdate(nextBrief);
+    const finalBrief = activeBrief?.id === briefId ? activeBrief : nextBrief;
+    const notes = Array.isArray(finalBrief?.userNotes) ? finalBrief.userNotes : [];
+    return {
+      ok: true,
+      persisted: false,
+      brief: finalBrief,
+      userNotes: notes,
+      userNotesCount: notes.length,
+    };
+  }
+
+  async function addSpatialUserNoteCard(briefIdArg = null, payloadArg = null) {
+    if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
+    const payload = (briefIdArg && typeof briefIdArg === 'object')
+      ? briefIdArg
+      : (payloadArg && typeof payloadArg === 'object' ? payloadArg : {});
+    const briefId = typeof briefIdArg === 'string' && briefIdArg.trim()
+      ? briefIdArg.trim()
+      : (typeof payload.briefId === 'string' && payload.briefId.trim() ? payload.briefId.trim() : activeBrief?.id || null);
+    if (!briefId) return { ok: false, reason: 'invalid-brief-id' };
+
+    const cleanTitle = sanitizeBriefUserNoteText(typeof payload.title === 'string' ? payload.title : '', 120)
+      .replace(/\n+/g, ' ')
+      .trim() || '내 메모';
+    const cleanBody = sanitizeBriefUserNoteText(typeof payload.body === 'string' ? payload.body : '', 600) || '새 메모';
+    const requestedBlockId = typeof payload.blockId === 'string' && payload.blockId.trim() ? payload.blockId.trim() : null;
+
+    if (typeof onSpatialAddUserNote === 'function') {
+      try {
+        onSpatialAddUserNote({ briefId, blockId: requestedBlockId, title: cleanTitle, body: cleanBody });
+      } catch {}
+    }
+
+    if (typeof fetchJson === 'function') {
+      try {
+        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
+          method: 'POST',
+          body: {
+            action: 'add-card',
+            ...(requestedBlockId ? { blockId: requestedBlockId } : {}),
+            title: cleanTitle,
+            body: cleanBody,
+          },
+        });
+        if (res?.ok && res.brief) {
+          applyInPlaceBriefUpdate(res.brief, { seq: res.seq });
+          const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
+          return {
+            ok: true,
+            persisted: true,
+            brief: finalBrief,
+            block: res.block || finalBrief?.blocks?.[finalBrief.blocks.length - 1] || null,
+            blockIndex: Number.isInteger(res.blockIndex) ? res.blockIndex : (finalBrief?.blocks?.length ? finalBrief.blocks.length - 1 : 0),
+            nodeId: res.nodeId || null,
+          };
+        }
+      } catch {}
+    }
+
+    // Local state fallback when bridge is offline or unavailable
+    const existing = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    if (!existing) return { ok: false, reason: 'brief-not-found' };
+    const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : [];
+    const maxBlocks = VISUAL_BRIEF_LIMITS?.maxBlocks || 24;
+    if (currentBlocks.length >= maxBlocks) {
+      return { ok: false, reason: 'max-blocks-reached' };
+    }
+    const usedIds = new Set(currentBlocks.map(b => b?.id).filter(Boolean));
+    let chosenBlockId = requestedBlockId && !usedIds.has(requestedBlockId) ? requestedBlockId : '';
+    if (!chosenBlockId) {
+      let counter = 1;
+      while (usedIds.has(`user-note-${counter}`)) counter += 1;
+      chosenBlockId = `user-note-${counter}`;
+    }
+    const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
+    const newBlock = {
+      id: chosenBlockId,
+      type: 'callout',
+      tone: 'tip',
+      title: cleanTitle,
+      body: cleanBody,
+    };
+    const candidate = {
+      ...existing,
+      blocks: [...currentBlocks, newBlock],
+      updatedAt: ts,
+    };
+    const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
+    const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
+    applyInPlaceBriefUpdate(nextBrief);
+    const finalBrief = activeBrief?.id === briefId ? activeBrief : nextBrief;
+    const blockIndex = finalBrief.blocks.length - 1;
+    const addedBlock = finalBrief.blocks[blockIndex];
+    return {
+      ok: true,
+      persisted: false,
+      brief: finalBrief,
+      block: addedBlock,
+      blockIndex,
+      nodeId: `sb-${briefId}-${addedBlock.id}`,
+    };
+  }
+
   async function selectBrief(id) {
     if (disposed || !enabled || !id) return false;
     if (briefCache.has(id)) {
@@ -1307,51 +1563,8 @@ export function createVisualBriefHost({
       present(event.brief, { replaceActive: event.replaceActive !== false });
       return true;
     }
-    if ((event.type === 'brief.checklist.updated' || event.type === 'brief.updated') && event.brief) {
-      if (typeof event.seq === 'number' && event.seq > lastSyncedSeq) {
-        lastSyncedSeq = event.seq;
-      }
-      if (event.brief.id) {
-        briefCache.set(event.brief.id, event.brief);
-        history = history.map(item => (item && item.id === event.brief.id ? summarizeBrief(event.brief) : item));
-        if (!history.some(item => item && item.id === event.brief.id)) {
-          history = upsertHistory(history, summarizeBrief(event.brief));
-        }
-      }
-      if (activeBrief && event.brief.id === activeBrief.id && view) {
-        const prevStep = typeof view.getStepIndex === 'function' ? view.getStepIndex() : 0;
-        const prevScrollTop = typeof view.element?.scrollTop === 'number' ? view.element.scrollTop : 0;
-        const prevParentScrollTop = typeof view.element?.parentNode?.scrollTop === 'number' ? view.element.parentNode.scrollTop : 0;
-        const res = view.updateBrief(event.brief, { history });
-        if (res?.ok && res.brief) {
-          activeBrief = res.brief;
-          if (res.brief.id) briefCache.set(res.brief.id, res.brief);
-          if (prevStep > 0 && Array.isArray(res.brief.steps) && res.brief.steps.length > 0 && typeof view.selectStep === 'function') {
-            view.selectStep(Math.min(prevStep, res.brief.steps.length - 1), { fireSpotlight: false });
-          }
-          if (view.element && typeof view.element.scrollTop === 'number') view.element.scrollTop = prevScrollTop;
-          if (view.element?.parentNode && typeof view.element.parentNode.scrollTop === 'number') {
-            view.element.parentNode.scrollTop = prevParentScrollTop;
-          }
-          scheduleScrollCueSync();
-          if (hostMode === 'side-dock') {
-            const label = res.brief.title
-              ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${res.brief.title.slice(0, 18)}`
-              : VISUAL_BRIEF_HOST_TEXT.tabLabel;
-            getSideDock?.()?.refreshTabLabel?.(VISUAL_BRIEF_TAB_ID, label);
-          } else if (canvasCard && canvasCard.isConnected !== false) {
-            try { canvasCard._deskWindowShell?.setTitle?.(res.brief.title || VISUAL_BRIEF_HOST_TEXT.cardTitle); } catch {}
-          }
-          if (spatialExpandedBriefId && spatialExpandedBriefId === res.brief.id) {
-            try { view?.setSpatialExpanded?.(true); } catch {}
-            if (typeof onSpatialExpand === 'function') {
-              try { onSpatialExpand(res.brief, getSpatialHostCtx({ isUpdate: true })); } catch {}
-            }
-          } else if (res.brief.displayMode === 'spatial-canvas') {
-            expandToSpatialCanvas(res.brief, { isUpdate: true });
-          }
-        }
-      }
+    if ((event.type === 'brief.checklist.updated' || event.type === 'brief.updated' || event.type === 'brief.note.updated') && event.brief) {
+      applyInPlaceBriefUpdate(event.brief, { seq: event.seq });
       return true;
     }
     if (event.type === 'brief.dismissed' && typeof event.id === 'string' && event.id) {
@@ -1427,6 +1640,8 @@ export function createVisualBriefHost({
     unpinToCanvas,
     expandToSpatialCanvas,
     collapseFromSpatialCanvas,
+    saveSpatialNodeNote,
+    addSpatialUserNoteCard,
     isSpatialExpanded: () => Boolean(spatialExpandedBriefId && spatialExpandedBriefId === activeBrief?.id),
     presentInFocus,
     exitPresentFocus,

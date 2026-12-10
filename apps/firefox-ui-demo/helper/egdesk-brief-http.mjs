@@ -9,6 +9,7 @@
 //   GET    /v1/brief/templates     -> schema metadata + 5 starter templates
 //   GET    /v1/brief/:id           -> fetch one brief by id
 //   DELETE /v1/brief/:id           -> dismiss/remove brief (CLI / MCP) + SSE `brief.dismissed`
+//   POST   /v1/brief/:id/note      -> upsert user note or append user memo card + SSE `brief.note.updated`
 //   POST   /v1/brief/:id/dismiss   -> dismiss/remove brief (Firefox overlay; preserves pinned OPTIONS header!)
 
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
@@ -24,6 +25,7 @@ import {
   markdownToVisualBrief,
   sanitizeCanvasContext,
   summarizeBriefDecisions,
+  summarizeBriefUserNotes,
 } from './egdesk-brief-schema.mjs'
 
 const ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
@@ -145,11 +147,13 @@ export function createVisualBriefHttpHandler({
       const includeHistory = url.searchParams.get('includeHistory') === '1'
       const latest = store.latest()
       const decisionSummary = summarizeBriefDecisions(latest)
+      const notesSummary = latest ? summarizeBriefUserNotes(latest) : null
       const stats = store.stats()
       send(res, 200, {
         ok: true,
         brief: latest,
         ...(decisionSummary ? { decisionSummary } : {}),
+        ...(notesSummary ? { userNotes: notesSummary.userNotes, userNotesCount: notesSummary.userNotesCount } : {}),
         count: stats.count,
         seq: stats.seq,
         ...(includeHistory ? { history: store.list({ limit: 20, full: false }) } : {}),
@@ -343,6 +347,120 @@ export function createVisualBriefHttpHandler({
       return true
     }
 
+    // POST /v1/brief/:id/note (persist inline user node annotation OR append new user memo card + broadcast SSE)
+    const noteMatch = /^\/v1\/brief\/([^/]+)\/note$/.exec(pathname)
+    if (noteMatch) {
+      if (req.method !== 'POST') {
+        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/note' })
+        return true
+      }
+      let id
+      try { id = decodeURIComponent(noteMatch[1]) } catch { id = '' }
+      if (!ID_SEGMENT_RE.test(id)) {
+        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
+        return true
+      }
+      let body
+      try {
+        body = await readBody(req, { maxBytes: 8192 })
+      } catch (error) {
+        send(res, error?.httpStatus || 400, {
+          ok: false,
+          code: error?.code || 'INVALID_BODY',
+          error: error?.message || 'Invalid JSON body',
+        })
+        return true
+      }
+
+      const isAddCard = body?.action === 'add-card'
+        || body?.kind === 'card'
+        || body?.addCard === true
+        || (body?.body !== undefined && body?.nodeId === undefined && body?.blockIndex === undefined)
+
+      if (isAddCard) {
+        if (typeof store.appendBriefUserCard !== 'function') {
+          send(res, 501, { ok: false, code: 'NOTE_UNSUPPORTED', error: 'Store does not support adding user cards' })
+          return true
+        }
+        const added = store.appendBriefUserCard(id, {
+          blockId: body?.blockId,
+          title: body?.title,
+          body: body?.body ?? body?.text,
+        })
+        if (!added.ok) {
+          const statusCode = added.code === 'BRIEF_NOT_FOUND' ? 404 : 400
+          send(res, statusCode, { ok: false, code: added.code, error: added.error })
+          return true
+        }
+        try {
+          broadcast({
+            type: 'brief.note.updated',
+            action: 'add-card',
+            id,
+            block: added.block,
+            blockIndex: added.blockIndex,
+            nodeId: added.nodeId,
+            brief: added.brief,
+            userNotes: added.userNotes,
+            userNotesCount: added.userNotesCount,
+            seq: added.seq,
+          })
+        } catch {}
+        const decisionSummary = summarizeBriefDecisions(added.brief)
+        send(res, 200, {
+          ok: true,
+          brief: added.brief,
+          block: added.block,
+          blockIndex: added.blockIndex,
+          nodeId: added.nodeId,
+          userNotes: added.userNotes,
+          userNotesCount: added.userNotesCount,
+          ...(decisionSummary ? { decisionSummary } : {}),
+          seq: added.seq,
+        })
+        return true
+      }
+
+      if (typeof store.upsertBriefUserNote !== 'function') {
+        send(res, 501, { ok: false, code: 'NOTE_UNSUPPORTED', error: 'Store does not support user notes' })
+        return true
+      }
+      const updated = store.upsertBriefUserNote(id, {
+        nodeId: body?.nodeId,
+        blockIndex: body?.blockIndex,
+        blockId: body?.blockId,
+        text: body?.text,
+      })
+      if (!updated.ok) {
+        const statusCode = updated.code === 'BRIEF_NOT_FOUND' ? 404 : 400
+        send(res, statusCode, { ok: false, code: updated.code, error: updated.error })
+        return true
+      }
+      try {
+        broadcast({
+          type: 'brief.note.updated',
+          action: 'upsert-note',
+          id,
+          nodeId: body?.nodeId ?? null,
+          blockIndex: body?.blockIndex ?? null,
+          brief: updated.brief,
+          userNotes: updated.userNotes,
+          userNotesCount: updated.userNotesCount,
+          seq: updated.seq,
+        })
+      } catch {}
+      const decisionSummary = summarizeBriefDecisions(updated.brief)
+      send(res, 200, {
+        ok: true,
+        brief: updated.brief,
+        userNotes: updated.userNotes,
+        userNotesCount: updated.userNotesCount,
+        ...(decisionSummary ? { decisionSummary } : {}),
+        seq: updated.seq,
+      })
+      return true
+    }
+
     // POST /v1/brief/:id/dismiss (Firefox overlay safe dismiss route)
     const dismissMatch = /^\/v1\/brief\/([^/]+)\/dismiss$/.exec(pathname)
     if (dismissMatch) {
@@ -382,7 +500,14 @@ export function createVisualBriefHttpHandler({
           return true
         }
         const decisionSummary = summarizeBriefDecisions(brief)
-        send(res, 200, { ok: true, brief, ...(decisionSummary ? { decisionSummary } : {}) })
+        const notesSummary = summarizeBriefUserNotes(brief)
+        send(res, 200, {
+          ok: true,
+          brief,
+          ...(decisionSummary ? { decisionSummary } : {}),
+          userNotes: notesSummary.userNotes,
+          userNotesCount: notesSummary.userNotesCount,
+        })
         return true
       }
       if (req.method === 'DELETE') {

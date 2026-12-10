@@ -20,6 +20,7 @@ import {
   getVisualBriefTemplate,
   markdownToVisualBrief,
   summarizeBriefDecisions,
+  summarizeBriefUserNotes,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
 
@@ -203,7 +204,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_get',
-    description: 'Fetch a full Visual Brief from the running EG-Desk instance by id (or omit id for latest). Also returns a computed 2-way `decisionSummary` ({ checkedCount, totalCount, checkedLabels, uncheckedLabels }) whenever the brief has checklist blocks so you can immediately read back the user\'s checked decisions.',
+    description: 'Fetch a full Visual Brief from the running EG-Desk instance by id (or omit id for latest). Also returns computed 2-way feedback: `decisionSummary` ({ checkedCount, totalCount, checkedLabels, uncheckedLabels }) for checklist blocks and `userNotes` + `userNotesCount` for the user\'s inline spatial annotations so you can immediately read back decisions and on-canvas notes.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -496,11 +497,16 @@ export function createBriefMcpServer({
       })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
       const decisionSummary = res.data?.decisionSummary ?? summarizeBriefDecisions(res.data?.brief)
+      const notesSummary = summarizeBriefUserNotes(res.data?.brief)
+      const userNotes = Array.isArray(res.data?.userNotes) ? res.data.userNotes : notesSummary.userNotes
+      const userNotesCount = Number.isSafeInteger(res.data?.userNotesCount) ? res.data.userNotesCount : userNotes.length
       return toolOk({
         ok: true,
         bridgeOrigin: origin,
         ...res.data,
         ...(decisionSummary ? { decisionSummary } : {}),
+        userNotes,
+        userNotesCount,
       })
     }
 

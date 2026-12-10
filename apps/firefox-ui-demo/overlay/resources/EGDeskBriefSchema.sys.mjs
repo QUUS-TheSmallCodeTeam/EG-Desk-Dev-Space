@@ -83,6 +83,8 @@ export const VISUAL_BRIEF_LIMITS = Object.freeze({
   maxQuadrantPoints: 16,
   maxContextCards: 60,
   maxBadges: 6,
+  maxUserNotes: 32,
+  maxUserNoteChars: 500,
   maxIdChars: 96,
   maxBodyBytes: 128 * 1024,
 });
@@ -104,6 +106,79 @@ function cleanMultiLine(value, max) {
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
     .trim()
     .slice(0, max);
+}
+
+/**
+ * Sanitize user-authored note text by stripping raw HTML/script/style tags and control chars.
+ */
+export function sanitizeBriefUserNoteText(value, max = VISUAL_BRIEF_LIMITS.maxUserNoteChars) {
+  if (typeof value !== 'string') return '';
+  const limit = Number.isSafeInteger(max) && max > 0 ? max : VISUAL_BRIEF_LIMITS.maxUserNoteChars;
+  const withoutBlocks = value
+    .replace(/<script\b[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<\/?[a-zA-Z!?][^>]*>/g, '');
+  return withoutBlocks
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, limit);
+}
+
+/**
+ * Normalize and cap optional collaborative `userNotes` on a Visual Brief payload.
+ */
+export function normalizeBriefUserNotes(rawNotes, { now = Date.now() } = {}) {
+  if (!Array.isArray(rawNotes) || rawNotes.length === 0) return [];
+  const cap = VISUAL_BRIEF_LIMITS.maxUserNotes;
+  const fallbackTs = Number.isSafeInteger(now) && now > 0 ? now : Date.now();
+  const byKey = new Map();
+
+  for (const raw of rawNotes) {
+    if (!PLAIN_OBJ(raw)) continue;
+    const text = sanitizeBriefUserNoteText(raw.text, VISUAL_BRIEF_LIMITS.maxUserNoteChars);
+    if (!text) continue;
+    const nodeId = cleanToken(raw.nodeId);
+    const blockId = cleanToken(raw.blockId);
+    let blockIndex = null;
+    if (Number.isSafeInteger(raw.blockIndex) && raw.blockIndex >= 0 && raw.blockIndex < VISUAL_BRIEF_LIMITS.maxBlocks) {
+      blockIndex = raw.blockIndex;
+    } else if (typeof raw.blockIndex === 'string' && /^\d+$/.test(raw.blockIndex.trim())) {
+      const parsed = Number(raw.blockIndex.trim());
+      if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed < VISUAL_BRIEF_LIMITS.maxBlocks) {
+        blockIndex = parsed;
+      }
+    }
+    if (!nodeId && blockIndex === null) continue;
+    const updatedAt = Number.isSafeInteger(raw.updatedAt) && raw.updatedAt > 0 ? raw.updatedAt : fallbackTs;
+    const key = nodeId ? `node:${nodeId}` : `idx:${blockIndex}`;
+    const entry = {
+      ...(nodeId ? { nodeId } : {}),
+      ...(blockIndex !== null ? { blockIndex } : {}),
+      ...(blockId ? { blockId } : {}),
+      text,
+      updatedAt,
+    };
+    if (!byKey.has(key) && byKey.size >= cap) continue;
+    byKey.set(key, entry);
+  }
+
+  return [...byKey.values()];
+}
+
+/**
+ * Pure helper summarizing user annotations attached to a Visual Brief.
+ */
+export function summarizeBriefUserNotes(brief) {
+  const userNotes = PLAIN_OBJ(brief) && Array.isArray(brief.userNotes)
+    ? normalizeBriefUserNotes(brief.userNotes, { now: brief.updatedAt || brief.createdAt || Date.now() })
+    : [];
+  return {
+    userNotes,
+    userNotesCount: userNotes.length,
+  };
 }
 
 function cleanCodeText(value, maxChars, maxLines) {
@@ -1234,6 +1309,7 @@ export function validateVisualBrief(input, { now = Date.now(), assignId = true }
 
   const createdAt = Number.isSafeInteger(input.createdAt) && input.createdAt > 0 ? input.createdAt : now;
   const updatedAt = Number.isSafeInteger(input.updatedAt) && input.updatedAt >= createdAt ? input.updatedAt : now;
+  const userNotes = normalizeBriefUserNotes(input.userNotes, { now: updatedAt });
 
   const brief = {
     id,
@@ -1247,6 +1323,7 @@ export function validateVisualBrief(input, { now = Date.now(), assignId = true }
     displayMode: pickEnum(input.displayMode, VISUAL_BRIEF_DISPLAY_MODES, 'auto'),
     ...(tags.length ? { tags } : {}),
     ...(steps.length ? { steps } : {}),
+    ...(userNotes.length ? { userNotes } : {}),
     blocks,
     createdAt,
     updatedAt,
@@ -1275,6 +1352,7 @@ export function summarizeVisualBrief(brief) {
     blockTypes: Array.isArray(brief.blocks) ? [...new Set(brief.blocks.map(b => b.type))] : [],
     stepCount: Array.isArray(brief.steps) ? brief.steps.length : 0,
     ...(decisionSummary ? { decisionSummary } : {}),
+    ...(Array.isArray(brief.userNotes) && brief.userNotes.length ? { userNotesCount: brief.userNotes.length } : {}),
     createdAt: brief.createdAt ?? 0,
     updatedAt: brief.updatedAt ?? 0,
   };
@@ -3161,6 +3239,17 @@ export function briefToMarkdown(brief) {
       const preziTag = crumb ? ` [${crumb}]` : '';
       const note = s.callout && s.callout !== s.caption ? ` (${s.callout})` : '';
       out.push(`${i + 1}. **${s.title}**${preziTag}${s.caption ? ` - ${s.caption}` : ''}${note}`);
+    }
+  }
+
+  if (Array.isArray(brief.userNotes) && brief.userNotes.length) {
+    out.push('', '## User Notes');
+    for (const note of brief.userNotes) {
+      if (!PLAIN_OBJ(note) || !note.text) continue;
+      const targetTag = note.nodeId
+        ? `[${note.nodeId}]`
+        : (Number.isInteger(note.blockIndex) ? `[block #${note.blockIndex + 1}]` : '');
+      out.push(`- ${targetTag ? `${targetTag} ` : ''}${note.text}`);
     }
   }
 

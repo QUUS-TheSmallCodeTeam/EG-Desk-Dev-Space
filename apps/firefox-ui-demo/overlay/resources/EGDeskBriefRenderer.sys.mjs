@@ -930,7 +930,7 @@ function nonEmptyText(val) {
   return typeof val === 'string' ? val.trim() : '';
 }
 
-function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, onAction, svgMarkerPrefix, isInspector = false }) {
+function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, onAction, svgMarkerPrefix, isInspector = false, userNotes = [] }) {
   const section = createEl(doc, 'section', {
     className: 'egd-vbrief-block',
     data: { briefBlockId: block.id, briefBlockType: block.type },
@@ -2174,6 +2174,35 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
     }
   }
 
+  if (Array.isArray(userNotes) && userNotes.length > 0) {
+    const notesWrap = createEl(doc, 'div', {
+      className: 'egd-vbrief-user-notes',
+      attrs: { role: 'region', 'aria-label': '사용자 메모' },
+      data: { testid: 'vbrief-block-user-notes' },
+    });
+    for (const note of userNotes) {
+      const noteText = nonEmptyText(note?.text);
+      if (!noteText) continue;
+      notesWrap.appendChild(
+        createEl(doc, 'div', {
+          className: 'egd-vbrief-user-note',
+          attrs: { role: 'note' },
+          data: {
+            testid: 'vbrief-user-note',
+            ...(note.nodeId ? { nodeId: note.nodeId } : {}),
+            ...(Number.isInteger(note.blockIndex) ? { blockIndex: String(note.blockIndex) } : {}),
+          },
+        }, [
+          createEl(doc, 'span', { className: 'egd-vbrief-user-note-label', text: '내 메모' }),
+          createEl(doc, 'p', { className: 'egd-vbrief-user-note-text', text: noteText }),
+        ])
+      );
+    }
+    if (notesWrap.children.length > 0) {
+      contentHost.appendChild(notesWrap);
+    }
+  }
+
   return section;
 }
 
@@ -3411,7 +3440,26 @@ export function createVisualBriefView({
       }
     };
 
-    for (const block of currentBrief.blocks || []) {
+    const allUserNotes = Array.isArray(currentBrief.userNotes) ? currentBrief.userNotes : [];
+    const briefId = currentBrief.id || '';
+    const blocksList = currentBrief.blocks || [];
+    for (let blockIdx = 0; blockIdx < blocksList.length; blockIdx++) {
+      const block = blocksList[blockIdx];
+      const exactNodeId = briefId && block?.id ? `sb-${briefId}-${block.id}` : '';
+      const prefixNodeId = exactNodeId ? `${exactNodeId}-` : '';
+      const matchedNotes = allUserNotes.filter(note => {
+        if (!note || typeof note !== 'object' || !nonEmptyText(note.text)) return false;
+        if (exactNodeId && typeof note.nodeId === 'string' && (note.nodeId === exactNodeId || note.nodeId.startsWith(prefixNodeId))) {
+          return true;
+        }
+        if (block?.id && typeof note.blockId === 'string' && note.blockId === block.id) {
+          return true;
+        }
+        if (Number.isInteger(note.blockIndex) && note.blockIndex === blockIdx) {
+          return true;
+        }
+        return false;
+      });
       body.appendChild(renderBlock(doc, block, {
         onSpotlight: target => triggerSpotlight(target, null),
         onCopyCode: copyCode,
@@ -3423,6 +3471,7 @@ export function createVisualBriefView({
         onAction: dispatchAction,
         svgMarkerPrefix,
         isInspector,
+        userNotes: matchedNotes,
       }));
     }
     root.appendChild(body);

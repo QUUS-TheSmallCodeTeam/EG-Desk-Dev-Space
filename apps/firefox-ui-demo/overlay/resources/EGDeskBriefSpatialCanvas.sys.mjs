@@ -10,7 +10,10 @@
 //   - Zero cross-realm instanceof checks on built-ins (Array/Map/Set/Error).
 
 import {
+  normalizeBriefUserNotes,
+  sanitizeBriefUserNoteText,
   validateVisualBrief,
+  VISUAL_BRIEF_LIMITS,
   VISUAL_BRIEF_PREZI_LEVEL_LABELS,
 } from './EGDeskBriefSchema.sys.mjs';
 import {
@@ -519,6 +522,22 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
   const briefId = brief.id || 'brief_spatial';
   const blocks = Array.isArray(brief.blocks) ? brief.blocks : [];
   const steps = Array.isArray(brief.steps) ? brief.steps : [];
+  const userNotes = Array.isArray(brief.userNotes) ? normalizeBriefUserNotes(brief.userNotes) : [];
+
+  const findMatchedUserNote = (nodeId, blockIndex, blockId, isFlowSubNode, flowIndex = 0) => {
+    if (!userNotes.length) return null;
+    const byNodeId = userNotes.find(n => n.nodeId && n.nodeId === nodeId);
+    if (byNodeId) return byNodeId;
+    if (!isFlowSubNode || flowIndex === 0) {
+      const byBlockId = blockId
+        ? userNotes.find(n => !n.nodeId && n.blockId && n.blockId === blockId)
+        : null;
+      if (byBlockId) return byBlockId;
+      const byIndex = userNotes.find(n => !n.nodeId && Number.isInteger(n.blockIndex) && n.blockIndex === blockIndex);
+      if (byIndex) return byIndex;
+    }
+    return null;
+  };
 
   // Map blockId -> matching steps for Prezi level/parentRef/zoomHint enrichment
   const stepsByBlockId = new Map();
@@ -583,6 +602,7 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
               ? { label: fn.label || fn.spotlightCardId, cardId: fn.spotlightCardId, emphasis: 'spotlight' }
               : null);
         const cardRefs = directRef ? [directRef] : [];
+        const matchedNote = findMatchedUserNote(nodeId, bIdx, blockId, true, fIdx);
         const nodeObj = {
           nodeId,
           briefId,
@@ -605,6 +625,8 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
           block: { ...block, activeFlowNode: fn },
           cardRef: cardRefs[0] || null,
           cardRefs,
+          userNote: matchedNote ? matchedNote.text : '',
+          userNoteUpdatedAt: matchedNote?.updatedAt || null,
         };
         flowNodeEntries.push({ node: nodeObj, rank: rank.get(fnId) || 0, flowNode: fn });
         flowNodeIdMap.set(fnId, nodeObj);
@@ -632,8 +654,10 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
       140
     ) || `Block ${bIdx + 1}`;
 
+    const nodeId = `sb-${briefId}-${blockId}`;
+    const matchedNote = findMatchedUserNote(nodeId, bIdx, blockId, false, 0);
     const nodeObj = {
-      nodeId: `sb-${briefId}-${blockId}`,
+      nodeId,
       briefId,
       blockIndex: bIdx,
       blockId,
@@ -652,6 +676,8 @@ export function projectBriefToSpatialPlan(rawBrief, options = {}) {
       block,
       cardRef: cardRefs[0] || null,
       cardRefs,
+      userNote: matchedNote ? matchedNote.text : '',
+      userNoteUpdatedAt: matchedNote?.updatedAt || null,
     };
     nodes.push(nodeObj);
     units.push({ kind: 'block', blockIndex: bIdx, blockId, node: nodeObj });
@@ -1159,6 +1185,8 @@ export function createSpatialBriefController({
   onCollapseToShell = null,
   onSpotlightLiveCard = null,
   onChecklistToggle = null,
+  onNodeNoteSave = null,
+  onAddUserNote = null,
   renderBlockNode = null,
 } = {}) {
   const doc = docArg || documentArg;
@@ -1170,8 +1198,9 @@ export function createSpatialBriefController({
   }
   const resolvedEdgeLayer = edgeLayer || worldLayer;
 
-  // Map<briefId, { plan, frameEl, nodeEls: Map<nodeId, el>, svgEl, edgeEls: Map<edgeId, { g, pathEl, labelGroup, labelRect, labelText }>, draggedPositions: Map<nodeId, {x,y}>, activeNodeIds: Set<string>, options, cleanupFns: Set<Function> }>
+  // Map<briefId, { plan, frameEl, nodeEls: Map<nodeId, el>, noteOpeners: Map<nodeId, fn>, activeEditor, svgEl, edgeEls, draggedPositions, activeNodeIds, options, cleanupFns }>
   const entries = new Map();
+  const pendingAutoEditNodeIds = new Set();
   let activeBriefId = null;
 
   function computeSvgBounds(entry) {
@@ -1395,6 +1424,30 @@ export function createSpatialBriefController({
     const stepCount = Array.isArray(brief.steps) ? brief.steps.length : 0;
     const countText = stepCount > 0 ? `${stepCount}단계 · ${nodes.length}카드` : `${nodes.length}카드`;
 
+    const addNoteBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-add-note-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'add-note',
+        'data-no-spatial-drag': 'true',
+        title: '새 사용자 메모 카드 추가',
+        'aria-label': '새 사용자 메모 카드 추가',
+      },
+      data: {
+        testid: 'spatial-brief-add-note',
+        spatialAction: 'add-note',
+        noSpatialDrag: 'true',
+        briefId: frame.briefId,
+      },
+      text: '+ 메모',
+    });
+    addNoteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    addNoteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
+    addNoteBtn.addEventListener('click', ev => {
+      ev?.stopPropagation?.();
+      addUserNoteCard(frame.briefId);
+    });
+
     const resetBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-reset-btn',
       attrs: {
@@ -1460,6 +1513,7 @@ export function createSpatialBriefController({
         data: { testid: 'spatial-brief-step-pill' },
         text: countText,
       }),
+      addNoteBtn,
       resetBtn,
       collapseBtn,
     ]);
@@ -1527,6 +1581,26 @@ export function createSpatialBriefController({
       });
     }
 
+    const noteBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-note-btn',
+      attrs: {
+        type: 'button',
+        'data-no-spatial-drag': 'true',
+        'data-spatial-action': 'edit-note',
+        title: node.userNote ? '사용자 메모 편집' : '사용자 메모 추가',
+        'aria-label': node.userNote ? '사용자 메모 편집' : '사용자 메모 추가',
+      },
+      data: {
+        testid: 'spatial-node-note-btn',
+        noSpatialDrag: 'true',
+        spatialAction: 'edit-note',
+        hasNote: node.userNote ? 'true' : 'false',
+      },
+      text: '메모',
+    });
+    noteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    noteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
+
     const head = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-node-header' }, [
       createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-node-badge', text: typeLabel }),
       createHtmlEl(doc, 'h3', {
@@ -1535,6 +1609,7 @@ export function createSpatialBriefController({
         text: node.title,
       }),
       refBtn,
+      noteBtn,
     ]);
 
     let bodyNode = null;
@@ -1568,6 +1643,224 @@ export function createSpatialBriefController({
         spatialActive: isActive ? 'true' : 'false',
       },
     }, [head, bodyNode]);
+
+    let userNoteDisplayEl = null;
+    let openEditorForNode = null;
+
+    const syncLocalBriefUserNote = cleanText => {
+      const targetBrief = entry.plan.brief;
+      if (!targetBrief) return;
+      const list = Array.isArray(targetBrief.userNotes) ? targetBrief.userNotes.map(n => ({ ...n })) : [];
+      const idx = list.findIndex(n => n.nodeId === node.nodeId || (!n.nodeId && n.blockIndex === node.blockIndex));
+      if (!cleanText) {
+        if (idx >= 0) list.splice(idx, 1);
+      } else {
+        const nextEntry = {
+          nodeId: node.nodeId,
+          blockIndex: node.blockIndex,
+          blockId: node.blockId,
+          text: cleanText,
+          updatedAt: Date.now(),
+        };
+        if (idx >= 0) list[idx] = nextEntry;
+        else list.push(nextEntry);
+      }
+      const normalized = normalizeBriefUserNotes(list);
+      if (normalized.length > 0) targetBrief.userNotes = normalized;
+      else delete targetBrief.userNotes;
+    };
+
+    const syncUserNoteDisplay = () => {
+      const text = typeof node.userNote === 'string' ? node.userNote.trim() : '';
+      const hasNote = Boolean(text);
+      if (noteBtn.dataset) noteBtn.dataset.hasNote = hasNote ? 'true' : 'false';
+      noteBtn.setAttribute('data-has-note', hasNote ? 'true' : 'false');
+      noteBtn.setAttribute('title', hasNote ? '사용자 메모 편집' : '사용자 메모 추가');
+      noteBtn.setAttribute('aria-label', hasNote ? '사용자 메모 편집' : '사용자 메모 추가');
+
+      if (!hasNote) {
+        if (userNoteDisplayEl) {
+          removeDomNode(userNoteDisplayEl);
+          userNoteDisplayEl = null;
+        }
+        return;
+      }
+
+      if (!userNoteDisplayEl) {
+        const labelEl = createHtmlEl(doc, 'span', {
+          className: 'egd-brief-spatial-user-note-label',
+          text: '내 메모',
+        });
+        const textEl = createHtmlEl(doc, 'p', {
+          className: 'egd-brief-spatial-user-note-text',
+          text,
+        });
+        userNoteDisplayEl = createHtmlEl(doc, 'div', {
+          className: 'egd-brief-spatial-user-note',
+          attrs: {
+            'data-no-spatial-drag': 'true',
+            role: 'note',
+            'aria-label': '사용자 메모',
+          },
+          data: {
+            testid: 'spatial-node-user-note',
+            noSpatialDrag: 'true',
+            nodeId: node.nodeId,
+          },
+        }, [labelEl, textEl]);
+        userNoteDisplayEl.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+        userNoteDisplayEl.addEventListener('mousedown', ev => ev?.stopPropagation?.());
+        userNoteDisplayEl.addEventListener('click', ev => {
+          ev?.stopPropagation?.();
+          openEditorForNode?.();
+        });
+        nodeEl.appendChild(userNoteDisplayEl);
+      } else {
+        const textEl = userNoteDisplayEl.querySelector?.('.egd-brief-spatial-user-note-text');
+        if (textEl) textEl.textContent = text;
+        userNoteDisplayEl.hidden = false;
+        userNoteDisplayEl.removeAttribute?.('hidden');
+      }
+    };
+
+    openEditorForNode = (initialDraft = null) => {
+      if (entry.activeEditor && entry.activeEditor.nodeId === node.nodeId) {
+        entry.activeEditor.textarea?.focus?.();
+        return entry.activeEditor.textarea;
+      }
+      if (entry.activeEditor && typeof entry.activeEditor.commitAndClose === 'function') {
+        entry.activeEditor.commitAndClose();
+      }
+
+      if (userNoteDisplayEl) {
+        userNoteDisplayEl.hidden = true;
+        userNoteDisplayEl.setAttribute?.('hidden', '');
+      }
+
+      const textarea = createHtmlEl(doc, 'textarea', {
+        className: 'egd-brief-spatial-note-input',
+        attrs: {
+          rows: '2',
+          placeholder: '이 카드에 메모 입력 (⌘/Ctrl+Enter 저장 · Esc 취소)',
+          'aria-label': `${node.title} 메모 입력`,
+          'data-no-spatial-drag': 'true',
+        },
+        data: {
+          testid: 'spatial-node-note-input',
+          noSpatialDrag: 'true',
+          nodeId: node.nodeId,
+        },
+      });
+      textarea.value = initialDraft !== null && initialDraft !== undefined
+        ? String(initialDraft)
+        : (node.userNote || '');
+
+      const editorWrap = createHtmlEl(doc, 'div', {
+        className: 'egd-brief-spatial-note-editor',
+        attrs: { 'data-no-spatial-drag': 'true' },
+        data: {
+          testid: 'spatial-node-note-editor',
+          noSpatialDrag: 'true',
+          nodeId: node.nodeId,
+        },
+      }, [textarea]);
+
+      let closed = false;
+      const stopOnly = ev => ev?.stopPropagation?.();
+
+      const closeEditor = ({ save = false, teardown = false } = {}) => {
+        if (closed) return;
+        closed = true;
+        textarea.removeEventListener?.('keydown', onTextareaKeydown);
+        textarea.removeEventListener?.('keyup', stopOnly);
+        textarea.removeEventListener?.('keypress', stopOnly);
+        textarea.removeEventListener?.('blur', onTextareaBlur);
+        textarea.removeEventListener?.('pointerdown', stopOnly);
+        textarea.removeEventListener?.('mousedown', stopOnly);
+        textarea.removeEventListener?.('click', stopOnly);
+        textarea.removeEventListener?.('dblclick', stopOnly);
+        editorWrap.removeEventListener?.('pointerdown', stopOnly);
+        editorWrap.removeEventListener?.('mousedown', stopOnly);
+        editorWrap.removeEventListener?.('click', stopOnly);
+        editorWrap.removeEventListener?.('dblclick', stopOnly);
+        entry.cleanupFns.delete(teardownEditor);
+        if (entry.activeEditor && entry.activeEditor.nodeId === node.nodeId) {
+          entry.activeEditor = null;
+        }
+        removeDomNode(editorWrap);
+        if (teardown) return;
+
+        if (save) {
+          const prevText = typeof node.userNote === 'string' ? node.userNote : '';
+          const cleanText = sanitizeBriefUserNoteText(
+            typeof textarea.value === 'string' ? textarea.value : '',
+            VISUAL_BRIEF_LIMITS.maxUserNoteChars
+          );
+          node.userNote = cleanText;
+          syncLocalBriefUserNote(cleanText);
+          syncUserNoteDisplay();
+          if (cleanText !== prevText && typeof onNodeNoteSave === 'function') {
+            onNodeNoteSave({
+              briefId: node.briefId,
+              nodeId: node.nodeId,
+              blockIndex: node.blockIndex,
+              blockId: node.blockId,
+              text: cleanText,
+            });
+          }
+        } else {
+          syncUserNoteDisplay();
+        }
+      };
+
+      const teardownEditor = () => closeEditor({ save: false, teardown: true });
+      const onTextareaBlur = () => closeEditor({ save: true });
+      const onTextareaKeydown = ev => {
+        ev?.stopPropagation?.();
+        if (!ev || ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === 'Escape') {
+          ev.preventDefault?.();
+          closeEditor({ save: false });
+          noteBtn.focus?.();
+        } else if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+          ev.preventDefault?.();
+          closeEditor({ save: true });
+        }
+      };
+
+      textarea.addEventListener('keydown', onTextareaKeydown);
+      textarea.addEventListener('keyup', stopOnly);
+      textarea.addEventListener('keypress', stopOnly);
+      textarea.addEventListener('blur', onTextareaBlur);
+      textarea.addEventListener('pointerdown', stopOnly);
+      textarea.addEventListener('mousedown', stopOnly);
+      textarea.addEventListener('click', stopOnly);
+      textarea.addEventListener('dblclick', stopOnly);
+      editorWrap.addEventListener('pointerdown', stopOnly);
+      editorWrap.addEventListener('mousedown', stopOnly);
+      editorWrap.addEventListener('click', stopOnly);
+      editorWrap.addEventListener('dblclick', stopOnly);
+
+      entry.activeEditor = {
+        nodeId: node.nodeId,
+        textarea,
+        commitAndClose: () => closeEditor({ save: true }),
+        teardown: teardownEditor,
+      };
+      entry.cleanupFns.add(teardownEditor);
+      nodeEl.appendChild(editorWrap);
+      textarea.focus?.();
+      return textarea;
+    };
+
+    noteBtn.addEventListener('click', ev => {
+      ev?.stopPropagation?.();
+      ev?.preventDefault?.();
+      openEditorForNode();
+    });
+
+    entry.noteOpeners.set(node.nodeId, openEditorForNode);
+    syncUserNoteDisplay();
 
     applyBoxGeometry(nodeEl, node);
 
@@ -1757,6 +2050,8 @@ export function createSpatialBriefController({
       frameEl: null,
       resetBtn: null,
       nodeEls: new Map(),
+      noteOpeners: new Map(),
+      activeEditor: null,
       svgEl: null,
       edgeEls: new Map(),
       projectedPositions,
@@ -1780,7 +2075,80 @@ export function createSpatialBriefController({
 
     entries.set(plan.briefId, entry);
     activeBriefId = plan.briefId;
+
+    for (const pendingId of [...pendingAutoEditNodeIds]) {
+      const opener = entry.noteOpeners.get(pendingId);
+      if (typeof opener === 'function') {
+        pendingAutoEditNodeIds.delete(pendingId);
+        opener();
+        break;
+      }
+    }
     return entry;
+  }
+
+  function openNoteEditor(nodeId, briefId = null, initialDraft = null) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry || !nodeId) return null;
+    const opener = entry.noteOpeners.get(nodeId);
+    return typeof opener === 'function' ? opener(initialDraft) : null;
+  }
+
+  function addUserNoteCard(briefId = null, { title = '내 메모', body = '새 메모' } = {}) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry) return { ok: false, briefId: targetBriefId || null };
+
+    const brief = entry.plan.brief;
+    const currentBlocks = Array.isArray(brief.blocks) ? brief.blocks : [];
+    const usedIds = new Set(currentBlocks.map(b => b?.id).filter(Boolean));
+    let counter = 1;
+    while (usedIds.has(`user-note-${counter}`)) counter += 1;
+    const blockId = `user-note-${counter}`;
+    const cleanTitle = sanitizeBriefUserNoteText(typeof title === 'string' ? title : '', 120).replace(/\n+/g, ' ').trim() || '내 메모';
+    const cleanBody = sanitizeBriefUserNoteText(typeof body === 'string' ? body : '', 600) || '새 메모';
+    const newBlock = {
+      id: blockId,
+      type: 'callout',
+      tone: 'tip',
+      title: cleanTitle,
+      body: cleanBody,
+    };
+    const nextBlockIndex = currentBlocks.length;
+    const newNodeId = `sb-${targetBriefId}-${blockId}`;
+
+    let updatedRes = null;
+    if (currentBlocks.length < VISUAL_BRIEF_LIMITS.maxBlocks) {
+      pendingAutoEditNodeIds.add(newNodeId);
+      const nextBrief = {
+        ...brief,
+        blocks: [...currentBlocks, newBlock],
+      };
+      updatedRes = update(nextBrief);
+    }
+
+    if (typeof onAddUserNote === 'function') {
+      onAddUserNote({
+        briefId: targetBriefId,
+        blockId,
+        blockIndex: nextBlockIndex,
+        nodeId: newNodeId,
+        title: cleanTitle,
+        body: cleanBody,
+        block: newBlock,
+      });
+    }
+
+    return {
+      ok: true,
+      briefId: targetBriefId,
+      blockId,
+      blockIndex: nextBlockIndex,
+      nodeId: newNodeId,
+      block: newBlock,
+      plan: updatedRes?.plan || entry.plan,
+    };
   }
 
   function expand(brief, options = {}) {
@@ -1811,6 +2179,14 @@ export function createSpatialBriefController({
     const plan = projectBriefToSpatialPlan(brief, mergedOptions);
     const preservedDrag = new Map(existing.draggedPositions);
     const preservedActive = new Set(existing.activeNodeIds);
+    const preservedEditor = existing.activeEditor
+      ? {
+          nodeId: existing.activeEditor.nodeId,
+          draft: typeof existing.activeEditor.textarea?.value === 'string'
+            ? existing.activeEditor.textarea.value
+            : '',
+        }
+      : null;
     unmountEntryDom(existing);
     entries.delete(existing.plan.briefId);
     if (plan.briefId !== existing.plan.briefId) {
@@ -1820,6 +2196,9 @@ export function createSpatialBriefController({
       draggedPositions: preservedDrag,
       activeNodeIds: preservedActive,
     });
+    if (preservedEditor && !entry.activeEditor && entry.noteOpeners.has(preservedEditor.nodeId)) {
+      entry.noteOpeners.get(preservedEditor.nodeId)(preservedEditor.draft);
+    }
     return {
       ok: true,
       updated: true,
@@ -1975,6 +2354,7 @@ export function createSpatialBriefController({
         width: n.width,
         height: n.height,
         active: entry.activeNodeIds.has(n.nodeId),
+        userNote: n.userNote || '',
       }));
       frameBounds[id] = {
         x: entry.plan.frame.x,
@@ -1997,6 +2377,8 @@ export function createSpatialBriefController({
     resetLayout,
     highlightNode,
     refreshCardEdges,
+    openNoteEditor,
+    addUserNoteCard,
     collapse,
     clear,
     getState,

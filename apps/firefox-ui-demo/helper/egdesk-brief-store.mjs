@@ -8,9 +8,13 @@ import {
   VISUAL_BRIEF_CHECK_STATUSES,
   VISUAL_BRIEF_LIMITS,
   markdownToVisualBrief,
+  normalizeBriefUserNotes,
+  sanitizeBriefUserNoteText,
   summarizeVisualBrief,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
+
+const NOTE_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
 
 export const DEFAULT_MAX_BRIEFS = 40
 
@@ -152,6 +156,158 @@ export function createVisualBriefStore({
       return { ok: true, brief: structuredClone(brief), seq }
     },
 
+    upsertBriefUserNote(id, { nodeId, blockIndex, blockId, text } = {}) {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
+      }
+      if (typeof text !== 'string') {
+        return { ok: false, code: 'INVALID_NOTE_TEXT', error: 'text must be a string' }
+      }
+      const cleanNodeId = typeof nodeId === 'string' && NOTE_TOKEN_RE.test(nodeId.trim()) ? nodeId.trim() : null
+      const cleanBlockId = typeof blockId === 'string' && NOTE_TOKEN_RE.test(blockId.trim()) ? blockId.trim() : null
+      let cleanBlockIndex = null
+      if (Number.isSafeInteger(blockIndex) && blockIndex >= 0 && blockIndex < VISUAL_BRIEF_LIMITS.maxBlocks) {
+        cleanBlockIndex = blockIndex
+      } else if (typeof blockIndex === 'string' && /^\d+$/.test(blockIndex.trim())) {
+        const parsed = Number(blockIndex.trim())
+        if (Number.isSafeInteger(parsed) && parsed >= 0 && parsed < VISUAL_BRIEF_LIMITS.maxBlocks) {
+          cleanBlockIndex = parsed
+        }
+      }
+      if (!cleanNodeId && cleanBlockIndex === null) {
+        return { ok: false, code: 'INVALID_NOTE_TARGET', error: 'Valid nodeId or non-negative blockIndex is required' }
+      }
+      const brief = items.find(item => item.id === id)
+      if (!brief) {
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+      }
+
+      const ts = Math.max(now(), (brief.updatedAt || brief.createdAt || 0) + 1)
+      const cleanText = sanitizeBriefUserNoteText(text, VISUAL_BRIEF_LIMITS.maxUserNoteChars)
+      const currentNotes = Array.isArray(brief.userNotes) ? brief.userNotes.map(n => ({ ...n })) : []
+
+      let matchIdx = -1
+      if (cleanNodeId) {
+        matchIdx = currentNotes.findIndex(n => n.nodeId === cleanNodeId)
+        if (matchIdx < 0 && cleanBlockIndex !== null) {
+          matchIdx = currentNotes.findIndex(n => !n.nodeId && n.blockIndex === cleanBlockIndex)
+        }
+      } else {
+        matchIdx = currentNotes.findIndex(n => !n.nodeId && n.blockIndex === cleanBlockIndex)
+        if (matchIdx < 0) {
+          matchIdx = currentNotes.findIndex(n => n.blockIndex === cleanBlockIndex)
+        }
+      }
+
+      if (!cleanText) {
+        if (matchIdx >= 0) currentNotes.splice(matchIdx, 1)
+      } else {
+        const prev = matchIdx >= 0 ? currentNotes[matchIdx] : null
+        const resolvedBlockIndex = cleanBlockIndex !== null
+          ? cleanBlockIndex
+          : (Number.isSafeInteger(prev?.blockIndex) ? prev.blockIndex : null)
+        const resolvedBlockId = cleanBlockId || prev?.blockId || null
+        const nextEntry = {
+          ...(cleanNodeId ? { nodeId: cleanNodeId } : (prev?.nodeId ? { nodeId: prev.nodeId } : {})),
+          ...(resolvedBlockIndex !== null ? { blockIndex: resolvedBlockIndex } : {}),
+          ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
+          text: cleanText,
+          updatedAt: ts,
+        }
+        if (matchIdx >= 0) {
+          currentNotes[matchIdx] = nextEntry
+        } else {
+          currentNotes.push(nextEntry)
+        }
+      }
+
+      const normalizedNotes = normalizeBriefUserNotes(currentNotes, { now: ts })
+      if (normalizedNotes.length > 0) {
+        brief.userNotes = normalizedNotes
+      } else {
+        delete brief.userNotes
+      }
+      brief.updatedAt = ts
+      seq += 1
+      persistToDisk()
+      return {
+        ok: true,
+        brief: structuredClone(brief),
+        userNotes: structuredClone(normalizedNotes),
+        userNotesCount: normalizedNotes.length,
+        seq,
+      }
+    },
+
+    appendBriefUserCard(id, { blockId, title, body } = {}) {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
+      }
+      const existingIdx = items.findIndex(item => item.id === id)
+      if (existingIdx < 0) {
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+      }
+      const existing = items[existingIdx]
+      const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : []
+      if (currentBlocks.length >= VISUAL_BRIEF_LIMITS.maxBlocks) {
+        return {
+          ok: false,
+          code: 'MAX_BLOCKS_REACHED',
+          error: `Brief already has maximum ${VISUAL_BRIEF_LIMITS.maxBlocks} blocks`,
+        }
+      }
+
+      const usedIds = new Set(currentBlocks.map(b => b?.id).filter(Boolean))
+      const requestedId = typeof blockId === 'string' && NOTE_TOKEN_RE.test(blockId.trim()) ? blockId.trim() : ''
+      let chosenBlockId = requestedId && !usedIds.has(requestedId) ? requestedId : ''
+      if (!chosenBlockId) {
+        let counter = 1
+        while (usedIds.has(`user-note-${counter}`)) counter += 1
+        chosenBlockId = `user-note-${counter}`
+      }
+
+      const cleanTitle = sanitizeBriefUserNoteText(typeof title === 'string' ? title : '', 120).replace(/\n+/g, ' ').trim() || '내 메모'
+      const cleanBody = sanitizeBriefUserNoteText(typeof body === 'string' ? body : '', 600) || '새 메모'
+      const ts = Math.max(now(), (existing.updatedAt || existing.createdAt || 0) + 1)
+
+      const candidate = structuredClone(existing)
+      candidate.blocks = [
+        ...currentBlocks.map(b => structuredClone(b)),
+        {
+          id: chosenBlockId,
+          type: 'callout',
+          tone: 'tip',
+          title: cleanTitle,
+          body: cleanBody,
+        },
+      ]
+      candidate.updatedAt = ts
+
+      const checked = validateVisualBrief(candidate, { now: ts, assignId: false })
+      if (!checked.ok) {
+        return { ok: false, code: 'INVALID_BRIEF', error: 'Failed to append user card', errors: checked.errors }
+      }
+      checked.brief.createdAt = existing.createdAt
+      checked.brief.updatedAt = ts
+      items[existingIdx] = checked.brief
+      seq += 1
+      persistToDisk()
+
+      const blockIndex = checked.brief.blocks.length - 1
+      const addedBlock = checked.brief.blocks[blockIndex]
+      const userNotes = Array.isArray(checked.brief.userNotes) ? checked.brief.userNotes : []
+      return {
+        ok: true,
+        brief: structuredClone(checked.brief),
+        block: structuredClone(addedBlock),
+        blockIndex,
+        nodeId: `sb-${checked.brief.id}-${addedBlock.id}`,
+        userNotes: structuredClone(userNotes),
+        userNotesCount: userNotes.length,
+        seq,
+      }
+    },
+
     updateBrief(id, patch = {}) {
       if (typeof id !== 'string' || !id) {
         return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
@@ -186,11 +342,12 @@ export function createVisualBriefStore({
         nextCandidate = {
           ...mdRes.brief,
           id: existing.id,
+          ...(Array.isArray(existing.userNotes) && existing.userNotes.length ? { userNotes: structuredClone(existing.userNotes) } : {}),
           createdAt: existing.createdAt,
           updatedAt: ts,
         }
       } else {
-        for (const field of ['title', 'subtitle', 'summary', 'layout', 'accent', 'displayMode', 'source', 'tags', 'steps']) {
+        for (const field of ['title', 'subtitle', 'summary', 'layout', 'accent', 'displayMode', 'source', 'tags', 'steps', 'userNotes']) {
           if (Object.hasOwn(patch, field) && patch[field] !== undefined) {
             nextCandidate[field] = patch[field]
           }

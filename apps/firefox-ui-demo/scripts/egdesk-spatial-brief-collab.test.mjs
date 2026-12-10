@@ -1,0 +1,829 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createServer } from 'node:http';
+
+import {
+  VISUAL_BRIEF_LIMITS,
+  briefToMarkdown,
+  normalizeBriefUserNotes,
+  sanitizeBriefUserNoteText,
+  summarizeBriefUserNotes,
+  validateVisualBrief,
+} from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
+import {
+  createSpatialBriefController,
+  projectBriefToSpatialPlan,
+} from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs';
+import { createVisualBriefView } from '../overlay/resources/EGDeskBriefRenderer.sys.mjs';
+import { createVisualBriefHost } from '../overlay/resources/EGDeskVisualBriefHost.sys.mjs';
+import { createVisualBriefStore } from '../helper/egdesk-brief-store.mjs';
+import { createVisualBriefHttpHandler } from '../helper/egdesk-brief-http.mjs';
+import { createBriefMcpServer } from '../helper/egdesk-brief-mcp-core.mjs';
+
+const HTML_NS = 'http://www.w3.org/1999/xhtml';
+
+/**
+ * Strict XSS-hardened DOM fake (forbids innerHTML / outerHTML / insertAdjacentHTML)
+ * with focus tracking, propagation tracking, dataset, style, and query helpers.
+ */
+function createStrictCollabDom() {
+  let activeElement = null;
+
+  class FakeNode {
+    constructor(tagName, namespaceURI = null) {
+      this.tagName = String(tagName || 'div').toLowerCase();
+      this.namespaceURI = namespaceURI;
+      this.children = [];
+      this.parentNode = null;
+      this.attrs = new Map();
+      this.dataset = {};
+      this.style = {};
+      this.listeners = new Map();
+      this.hidden = false;
+      this.disabled = false;
+      this.value = '';
+      this._textContent = '';
+      this.classList = {
+        add: cls => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          set.add(cls);
+          this.className = [...set].join(' ');
+        },
+        remove: cls => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean));
+          set.delete(cls);
+          this.className = [...set].join(' ');
+        },
+        contains: cls => this.className.split(/\s+/).includes(cls),
+      };
+    }
+
+    get innerHTML() { throw new Error('SECURITY VIOLATION: innerHTML read forbidden'); }
+    set innerHTML(_) { throw new Error('SECURITY VIOLATION: innerHTML write forbidden'); }
+    get outerHTML() { throw new Error('SECURITY VIOLATION: outerHTML read forbidden'); }
+    set outerHTML(_) { throw new Error('SECURITY VIOLATION: outerHTML write forbidden'); }
+    insertAdjacentHTML() { throw new Error('SECURITY VIOLATION: insertAdjacentHTML forbidden'); }
+
+    get isConnected() {
+      let curr = this;
+      while (curr.parentNode) curr = curr.parentNode;
+      return curr._isRoot === true;
+    }
+
+    get className() { return this.attrs.get('class') || ''; }
+    set className(v) { this.attrs.set('class', String(v)); }
+
+    get textContent() {
+      if (this.children.length === 0) return this._textContent;
+      return this._textContent + this.children.map(c => c.textContent).join('');
+    }
+    set textContent(v) {
+      this._textContent = String(v);
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+    }
+
+    focus() { activeElement = this; }
+    blur() {
+      if (activeElement === this) activeElement = null;
+      this.dispatch('blur');
+    }
+
+    setAttribute(k, v) { this.attrs.set(String(k), String(v)); }
+    getAttribute(k) { return this.attrs.has(String(k)) ? this.attrs.get(String(k)) : null; }
+    removeAttribute(k) { this.attrs.delete(String(k)); }
+
+    appendChild(child) {
+      if (child.parentNode && child.parentNode !== this) {
+        child.parentNode.removeChild(child);
+      }
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+      }
+      return child;
+    }
+
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    }
+
+    replaceChildren(...nodes) {
+      for (const c of this.children) c.parentNode = null;
+      this.children = [];
+      this._textContent = '';
+      for (const n of nodes) this.appendChild(n);
+    }
+
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+
+    dispatch(type, event = {}) {
+      let stopped = false;
+      let prevented = false;
+      const ev = {
+        target: this,
+        bubbles: true,
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+        get defaultPrevented() { return prevented; },
+        get propagationStopped() { return stopped; },
+        ...event,
+        type,
+      };
+      for (const fn of [...(this.listeners.get(type) || [])]) fn(ev);
+      if (ev.bubbles && !stopped && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
+        this.parentNode.dispatchEvent(ev);
+      }
+      return ev;
+    }
+
+    dispatchEvent(event) {
+      if (!event?.type) return false;
+      for (const fn of [...(this.listeners.get(event.type) || [])]) fn(event);
+      if (event.bubbles && !event.propagationStopped && this.parentNode && typeof this.parentNode.dispatchEvent === 'function') {
+        this.parentNode.dispatchEvent(event);
+      }
+      return true;
+    }
+
+    matchesSelector(sel) {
+      if (sel.startsWith('.')) {
+        return this.className.split(/\s+/).includes(sel.slice(1));
+      }
+      const attrMatch = /^\[([a-zA-Z0-9_-]+)="([^"]+)"\]$/.exec(sel);
+      if (attrMatch) {
+        const [, attrName, expected] = attrMatch;
+        if (this.attrs.get(attrName) === expected) return true;
+        if (attrName.startsWith('data-')) {
+          const camel = attrName.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+          return this.dataset[camel] === expected;
+        }
+        return false;
+      }
+      return this.tagName === sel.toLowerCase();
+    }
+
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = node => {
+        for (const child of node.children) {
+          if (child.matchesSelector(sel)) out.push(child);
+          walk(child);
+        }
+      };
+      walk(this);
+      return out;
+    }
+
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+  }
+
+  const docListeners = new Map();
+  const rootStage = new FakeNode('div', HTML_NS);
+  rootStage._isRoot = true;
+  const worldLayer = new FakeNode('div', HTML_NS);
+  const edgeLayer = new FakeNode('div', HTML_NS);
+  rootStage.appendChild(edgeLayer);
+  rootStage.appendChild(worldLayer);
+
+  const doc = {
+    body: rootStage,
+    get activeElement() { return activeElement; },
+    createElement: tag => new FakeNode(tag, null),
+    createElementNS: (ns, tag) => new FakeNode(tag, ns),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const list = docListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    },
+    dispatch(type, event = {}) {
+      const ev = { preventDefault() {}, stopPropagation() {}, ...event, type };
+      for (const fn of [...(docListeners.get(type) || [])]) fn(ev);
+      return ev;
+    },
+  };
+
+  return { doc, rootStage, worldLayer, edgeLayer, FakeNode };
+}
+
+function sampleCollabBrief(overrides = {}) {
+  return {
+    id: 'brief-collab-demo',
+    title: 'Collaborative Architecture Review',
+    subtitle: '2-way live thinking board between user and agent',
+    displayMode: 'spatial-canvas',
+    accent: 'primary',
+    source: { agent: 'antigravity', label: 'Antigravity' },
+    blocks: [
+      {
+        id: 'b-hero',
+        type: 'hero',
+        eyebrow: 'DESIGN REVIEW',
+        headline: 'Live Co-Editing Spatial Brief',
+        lead: 'Annotate any spatial card directly or add your own memo cards.',
+      },
+      {
+        id: 'b-metrics',
+        type: 'metrics',
+        title: 'Key Budgets',
+        items: [
+          { label: 'Latency', value: '<40', unit: 'ms', tone: 'success' },
+          { label: 'XSS Surface', value: '0', unit: 'html', tone: 'primary' },
+        ],
+      },
+      {
+        id: 'b-check',
+        type: 'checklist',
+        title: 'Decision Checklist',
+        items: [
+          { id: 'chk-1', label: 'Approve Option A', status: 'done' },
+          { id: 'chk-2', label: 'Review edge cases', status: 'todo' },
+        ],
+      },
+    ],
+    steps: [
+      { id: 's1', title: 'Overview', caption: 'Inspect hero', blockIds: ['b-hero'] },
+      { id: 's2', title: 'Budgets', caption: 'Inspect metrics', blockIds: ['b-metrics'] },
+      { id: 's3', title: 'Checklist', caption: 'Confirm decisions', blockIds: ['b-check'] },
+    ],
+    ...overrides,
+  };
+}
+
+async function startEphemeralBriefServer(dataDir) {
+  const store = createVisualBriefStore({ dataDir });
+  const events = [];
+  let port = 0;
+  let handler = () => false;
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, `http://127.0.0.1:${port}`);
+    if (await handler(req, res, url)) return;
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'Not found' }));
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  port = server.address().port;
+  handler = createVisualBriefHttpHandler({
+    store,
+    port,
+    broadcast: ev => events.push(ev),
+    clientCount: () => 1,
+  });
+
+  return {
+    port,
+    origin: `http://127.0.0.1:${port}`,
+    store,
+    events,
+    close: () => new Promise(resolve => server.close(resolve)),
+  };
+}
+
+test('Schema userNotes: sanitizes raw HTML, enforces caps, preserves backward compatibility, and exports to markdown', () => {
+  // Backward compatibility: brief without userNotes omits userNotes field completely
+  const plainChecked = validateVisualBrief(sampleCollabBrief());
+  assert.equal(plainChecked.ok, true);
+  assert.equal(Object.hasOwn(plainChecked.brief, 'userNotes'), false);
+  assert.deepEqual(summarizeBriefUserNotes(plainChecked.brief), { userNotes: [], userNotesCount: 0 });
+
+  // Raw HTML/script/style tags are stripped cleanly while plain arrows/math survive
+  const sanitized = sanitizeBriefUserNoteText(
+    '<script>alert(1)</script><img src=x onerror=alert(2)>Check <b>p99 < 40ms</b> & A -> B<style>body{}</style>'
+  );
+  assert.equal(sanitized.includes('<script'), false);
+  assert.equal(sanitized.includes('<img'), false);
+  assert.equal(sanitized.includes('<b>'), false);
+  assert.equal(sanitized.includes('<style'), false);
+  assert.ok(sanitized.includes('Check p99 < 40ms & A -> B'));
+
+  // Capped cleanly at maxUserNotes and maxUserNoteChars
+  const manyNotes = Array.from({ length: VISUAL_BRIEF_LIMITS.maxUserNotes + 10 }, (_, i) => ({
+    nodeId: `sb-brief-collab-demo-n-${i}`,
+    blockIndex: i % 3,
+    text: `Note ${i} ${'x'.repeat(VISUAL_BRIEF_LIMITS.maxUserNoteChars + 50)}`,
+    updatedAt: 1700000000000 + i,
+  }));
+  const normalized = normalizeBriefUserNotes(manyNotes);
+  assert.equal(normalized.length, VISUAL_BRIEF_LIMITS.maxUserNotes);
+  assert.ok(normalized.every(n => n.text.length <= VISUAL_BRIEF_LIMITS.maxUserNoteChars));
+
+  // Validated brief carries sanitized userNotes and includes them in markdown export
+  const withNotes = validateVisualBrief(sampleCollabBrief({
+    userNotes: [
+      { nodeId: 'sb-brief-collab-demo-b-metrics', blockIndex: 1, text: '<em>Keep</em> latency < 40ms!' },
+      { nodeId: 'sb-brief-collab-demo-b-hero', blockIndex: 0, text: '   ' }, // empty skipped
+    ],
+  }));
+  assert.equal(withNotes.ok, true);
+  assert.equal(withNotes.brief.userNotes.length, 1);
+  assert.equal(withNotes.brief.userNotes[0].text, 'Keep latency < 40ms!');
+
+  const md = briefToMarkdown(withNotes.brief);
+  assert.ok(md.includes('## User Notes'));
+  assert.ok(md.includes('Keep latency < 40ms!'));
+});
+
+test('Spatial Canvas inline node note editing: [메모] open -> Escape cancel -> Cmd/Ctrl+Enter save -> blur save -> zero propagation to canvas drag/Space-pan', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
+  const savedNotes = [];
+  const clickedNodes = [];
+  let leakedKeydowns = 0;
+
+  // Listen on parent container to verify typing/Space inside textarea never bubbles to canvas pan/shortcuts
+  worldLayer.addEventListener('keydown', () => { leakedKeydowns += 1; });
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onNodeClick: node => clickedNodes.push(node.nodeId),
+    onNodeNoteSave: payload => savedNotes.push(payload),
+  });
+
+  const expanded = ctrl.expand(sampleCollabBrief({
+    userNotes: [
+      { nodeId: 'sb-brief-collab-demo-b-hero', blockIndex: 0, text: 'Initial hero note' },
+    ],
+  }), { originX: 80, originY: 80 });
+  assert.equal(expanded.ok, true);
+
+  const nodeEls = worldLayer.querySelectorAll('.egd-brief-spatial-node');
+  assert.equal(nodeEls.length, 3);
+
+  // Every node has a subtle [메모] button
+  for (const nodeEl of nodeEls) {
+    const btn = nodeEl.querySelector('.egd-brief-spatial-note-btn');
+    assert.ok(btn, 'Every spatial node must have .egd-brief-spatial-note-btn');
+    assert.equal(btn.textContent, '메모');
+    assert.equal(btn.getAttribute('data-no-spatial-drag'), 'true');
+  }
+
+  // Existing user note renders cleanly at the bottom of the hero card
+  const heroEl = nodeEls.find(el => el.dataset.blockId === 'b-hero');
+  const existingNoteEl = heroEl.querySelector('.egd-brief-spatial-user-note');
+  assert.ok(existingNoteEl);
+  assert.ok(existingNoteEl.textContent.includes('Initial hero note'));
+
+  // Metrics card has no user note initially (zero visual noise)
+  const metricsEl = nodeEls.find(el => el.dataset.blockId === 'b-metrics');
+  assert.equal(metricsEl.querySelector('.egd-brief-spatial-user-note'), null);
+
+  // 1. Click [메모] on metrics node -> opens inline <textarea> without triggering onNodeClick
+  const metricsNoteBtn = metricsEl.querySelector('.egd-brief-spatial-note-btn');
+  metricsNoteBtn.dispatch('click');
+  assert.equal(clickedNodes.length, 0);
+
+  const editorTa1 = metricsEl.querySelector('textarea');
+  assert.ok(editorTa1, 'Clicking [메모] must open an inline <textarea>');
+  assert.equal(doc.activeElement, editorTa1);
+
+  // Space / regular keydown inside textarea must NOT propagate to canvas worldLayer
+  editorTa1.value = 'Draft that will be cancelled';
+  editorTa1.dispatch('keydown', { key: ' ', code: 'Space' });
+  assert.equal(leakedKeydowns, 0, 'Space inside note textarea must not propagate to canvas pan');
+
+  // Escape cancels cleanly without saving
+  editorTa1.dispatch('keydown', { key: 'Escape' });
+  assert.equal(metricsEl.querySelector('textarea'), null, 'Escape must close inline editor');
+  assert.equal(savedNotes.length, 0, 'Escape must NOT call onNodeNoteSave');
+  assert.equal(metricsEl.querySelector('.egd-brief-spatial-user-note'), null);
+
+  // 2. Re-open and save via Ctrl/Cmd+Enter (with raw HTML stripped safely!)
+  metricsNoteBtn.dispatch('click');
+  const editorTa2 = metricsEl.querySelector('textarea');
+  assert.ok(editorTa2);
+  editorTa2.value = '<b>Check</b> p99 latency under load <img src=x onerror=alert(1)>';
+  editorTa2.dispatch('keydown', { key: 'Enter', metaKey: true });
+
+  assert.equal(metricsEl.querySelector('textarea'), null, 'Cmd+Enter must close editor');
+  assert.equal(savedNotes.length, 1);
+  assert.equal(savedNotes[0].briefId, 'brief-collab-demo');
+  assert.equal(savedNotes[0].nodeId, 'sb-brief-collab-demo-b-metrics');
+  assert.equal(savedNotes[0].blockIndex, 1);
+  assert.equal(savedNotes[0].text, 'Check p99 latency under load');
+
+  const renderedNote = metricsEl.querySelector('.egd-brief-spatial-user-note');
+  assert.ok(renderedNote);
+  assert.ok(renderedNote.textContent.includes('Check p99 latency under load'));
+  assert.equal(metricsNoteBtn.dataset.hasNote, 'true');
+
+  // 3. Edit existing note and save via blur
+  metricsNoteBtn.dispatch('click');
+  const editorTa3 = metricsEl.querySelector('textarea');
+  assert.equal(editorTa3.value, 'Check p99 latency under load');
+  editorTa3.value = 'Updated via blur save';
+  editorTa3.blur();
+
+  assert.equal(metricsEl.querySelector('textarea'), null, 'blur must close editor');
+  assert.equal(savedNotes.length, 2);
+  assert.equal(savedNotes[1].text, 'Updated via blur save');
+  assert.ok(metricsEl.querySelector('.egd-brief-spatial-user-note').textContent.includes('Updated via blur save'));
+
+  // 4. Open editor on hero node and collapse() -> clean teardown with zero stale saves and zero orphans
+  heroEl.querySelector('.egd-brief-spatial-note-btn').dispatch('click');
+  const heroTa = heroEl.querySelector('textarea');
+  assert.ok(heroTa);
+  heroTa.value = 'Unsaved before collapse';
+  ctrl.collapse('brief-collab-demo');
+  assert.equal(savedNotes.length, 2, 'collapse teardown must not fire stale save');
+  assert.equal(worldLayer.children.length, 0);
+  assert.equal(edgeLayer.children.length, 0);
+});
+
+test('Spatial Canvas [+ 메모] header button appends a draggable tip callout card immediately editable', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
+  const addedCalls = [];
+  const savedNotes = [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onAddUserNote: payload => addedCalls.push(payload),
+    onNodeNoteSave: payload => savedNotes.push(payload),
+  });
+
+  ctrl.expand(sampleCollabBrief(), { originX: 100, originY: 100 });
+
+  const frameHead = worldLayer.querySelector('.egd-brief-spatial-frame-head');
+  assert.ok(frameHead);
+  const addNoteBtn = frameHead.querySelector('.egd-brief-spatial-add-note-btn');
+  assert.ok(addNoteBtn, 'Header must include .egd-brief-spatial-add-note-btn');
+  assert.equal(addNoteBtn.getAttribute('data-spatial-action'), 'add-note');
+  assert.equal(addNoteBtn.textContent, '+ 메모');
+
+  // Verify button sits beside [정렬] and [카드로 접기] in frame actions
+  const actionsEl = frameHead.querySelector('.egd-brief-spatial-frame-actions');
+  const actionButtons = actionsEl.querySelectorAll('button');
+  assert.deepEqual(
+    actionButtons.map(b => b.textContent),
+    ['+ 메모', '정렬', '카드로 접기']
+  );
+
+  // Clicking [+ 메모] fires onAddUserNote and immediately mounts an editable draggable callout card
+  addNoteBtn.dispatch('click');
+  assert.equal(addedCalls.length, 1);
+  assert.equal(addedCalls[0].briefId, 'brief-collab-demo');
+  assert.equal(addedCalls[0].block.type, 'callout');
+  assert.equal(addedCalls[0].block.tone, 'tip');
+  assert.equal(addedCalls[0].block.title, '내 메모');
+
+  const nodeEls = worldLayer.querySelectorAll('.egd-brief-spatial-node');
+  assert.equal(nodeEls.length, 4);
+  const addedNodeEl = nodeEls.find(el => el.dataset.blockId === addedCalls[0].blockId);
+  assert.ok(addedNodeEl);
+  assert.equal(addedNodeEl.dataset.blockType, 'callout');
+  assert.equal(addedNodeEl.dataset.tone, 'tip');
+  assert.equal(addedNodeEl.querySelector('[data-testid="spatial-node-title"]').textContent, '내 메모');
+
+  // Immediately editable: inline <textarea> is already open and focused!
+  const activeTa = addedNodeEl.querySelector('textarea');
+  assert.ok(activeTa, 'New user memo card must be editable immediately');
+  assert.equal(doc.activeElement, activeTa);
+
+  // Type and commit with Ctrl+Enter
+  activeTa.value = 'User brainstorming note on spatial board';
+  activeTa.dispatch('keydown', { key: 'Enter', ctrlKey: true });
+  assert.equal(savedNotes.length, 1);
+  assert.equal(savedNotes[0].nodeId, addedNodeEl.dataset.nodeId);
+  assert.equal(savedNotes[0].text, 'User brainstorming note on spatial board');
+
+  // Verify the new user memo card is fully draggable and updates its coordinates live
+  const origX = Number(addedNodeEl.dataset.x);
+  const origY = Number(addedNodeEl.dataset.y);
+  addedNodeEl.dispatch('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+  doc.dispatch('pointermove', { clientX: 190, clientY: 130 });
+  doc.dispatch('pointerup', { clientX: 190, clientY: 130 });
+  assert.equal(Number(addedNodeEl.dataset.x), origX + 140);
+  assert.equal(Number(addedNodeEl.dataset.y), origY + 80);
+
+  ctrl.clear();
+});
+
+test('POST /v1/brief/:id/note real loopback HTTP persistence + SSE + disk reload + MCP egdesk_brief_get returns userNotes & userNotesCount', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-sce-http-'));
+  const srv = await startEphemeralBriefServer(tmpDir);
+
+  try {
+    // 1. Present a spatial brief with checklist
+    const presentRes = await fetch(`${srv.origin}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sampleCollabBrief()),
+    });
+    assert.equal(presentRes.status, 201);
+
+    // 2. Non-loopback origin rejected on /note
+    const evilRes = await fetch(`${srv.origin}/v1/brief/brief-collab-demo/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ nodeId: 'sb-brief-collab-demo-b-hero', blockIndex: 0, text: 'blocked' }),
+    });
+    assert.equal(evilRes.status, 403);
+
+    // 3. Persist inline user note via POST /v1/brief/:id/note (with raw HTML stripped)
+    const noteRes = await fetch(`${srv.origin}/v1/brief/brief-collab-demo/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'chrome://browser' },
+      body: JSON.stringify({
+        nodeId: 'sb-brief-collab-demo-b-metrics',
+        blockIndex: 1,
+        text: '<script>bad()</script>Verify p99 stays under 40ms',
+      }),
+    });
+    assert.equal(noteRes.status, 200);
+    const noteJson = await noteRes.json();
+    assert.equal(noteJson.ok, true);
+    assert.equal(noteJson.userNotesCount, 1);
+    assert.equal(noteJson.userNotes[0].nodeId, 'sb-brief-collab-demo-b-metrics');
+    assert.equal(noteJson.userNotes[0].blockIndex, 1);
+    assert.equal(noteJson.userNotes[0].text, 'Verify p99 stays under 40ms');
+    assert.equal(noteJson.decisionSummary.checkedCount, 1);
+    assert.equal(srv.events.at(-1).type, 'brief.note.updated');
+    assert.equal(srv.events.at(-1).action, 'upsert-note');
+
+    // 4. Append a new user memo card via POST /v1/brief/:id/note on the exact same Brief ID
+    const cardRes = await fetch(`${srv.origin}/v1/brief/brief-collab-demo/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'chrome://browser' },
+      body: JSON.stringify({
+        action: 'add-card',
+        title: '내 메모',
+        body: 'Next sprint follow-up: check dark mode contrast',
+      }),
+    });
+    assert.equal(cardRes.status, 200);
+    const cardJson = await cardRes.json();
+    assert.equal(cardJson.ok, true);
+    assert.equal(cardJson.brief.id, 'brief-collab-demo');
+    assert.equal(cardJson.brief.blocks.length, 4);
+    assert.equal(cardJson.block.type, 'callout');
+    assert.equal(cardJson.block.tone, 'tip');
+    assert.equal(cardJson.block.title, '내 메모');
+    assert.equal(cardJson.block.body, 'Next sprint follow-up: check dark mode contrast');
+    assert.equal(srv.events.at(-1).type, 'brief.note.updated');
+    assert.equal(srv.events.at(-1).action, 'add-card');
+
+    // 5. MCP egdesk_brief_get surfaces userNotes + userNotesCount right next to decisionSummary!
+    const mcp = createBriefMcpServer({ baseUrl: srv.origin });
+    const getRes = await mcp.callTool('egdesk_brief_get', { id: 'brief-collab-demo' });
+    assert.equal(getRes.isError, undefined);
+    const getData = JSON.parse(getRes.content[0].text);
+    assert.equal(getData.ok, true);
+    assert.equal(getData.decisionSummary.checkedCount, 1);
+    assert.equal(getData.decisionSummary.totalCount, 2);
+    assert.equal(getData.userNotesCount, 1);
+    assert.equal(getData.userNotes.length, 1);
+    assert.equal(getData.userNotes[0].text, 'Verify p99 stays under 40ms');
+    assert.equal(getData.brief.blocks.length, 4);
+
+    // Also works for latest (omitted id)
+    const latestRes = await mcp.callTool('egdesk_brief_get', {});
+    assert.equal(latestRes.isError, undefined);
+    const latestData = JSON.parse(latestRes.content[0].text);
+    assert.equal(latestData.userNotesCount, 1);
+    assert.equal(latestData.userNotes[0].text, 'Verify p99 stays under 40ms');
+
+    // 6. Reload store from disk to verify persistence survived across restarts
+    const reloadedStore = createVisualBriefStore({ dataDir: tmpDir });
+    const reloadedBrief = reloadedStore.get('brief-collab-demo');
+    assert.ok(reloadedBrief);
+    assert.equal(reloadedBrief.blocks.length, 4);
+    assert.equal(reloadedBrief.userNotes.length, 1);
+    assert.equal(reloadedBrief.userNotes[0].text, 'Verify p99 stays under 40ms');
+
+    // 7. Clearing a note with empty string removes it cleanly
+    const clearRes = await fetch(`${srv.origin}/v1/brief/brief-collab-demo/note`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nodeId: 'sb-brief-collab-demo-b-metrics',
+        blockIndex: 1,
+        text: '',
+      }),
+    });
+    assert.equal(clearRes.status, 200);
+    const clearJson = await clearRes.json();
+    assert.equal(clearJson.userNotesCount, 0);
+    assert.deepEqual(clearJson.userNotes, []);
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Unified 2-way sync: Mode A Shell renders saved userNotes in matching sections and Host saveSpatialNodeNote / addSpatialUserNoteCard sync both Shell & Spatial Canvas (online + offline fallback)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eg-sce-sync-'));
+  const srv = await startEphemeralBriefServer(tmpDir);
+
+  try {
+    // Seed brief on live loopback bridge
+    await fetch(`${srv.origin}/v1/brief/present`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(sampleCollabBrief()),
+    });
+
+    const { doc, worldLayer, edgeLayer } = createStrictCollabDom();
+    const dockTabs = new Map();
+    const fakeDock = {
+      mountCustomTab({ id, node, label, onRemove }) {
+        dockTabs.set(id, { id, node, label, onRemove });
+        return true;
+      },
+      isPinned: id => dockTabs.has(id),
+      selectTab: () => {},
+      refreshTabLabel: (id, label) => {
+        if (dockTabs.has(id)) dockTabs.get(id).label = label;
+      },
+      removeTab: id => {
+        const entry = dockTabs.get(id);
+        dockTabs.delete(id);
+        entry?.onRemove?.();
+      },
+      setCollapsed: () => {},
+    };
+
+    const fetchJson = async (pathname, { method = 'GET', body = null } = {}) => {
+      const res = await fetch(`${srv.origin}${pathname}`, {
+        method,
+        headers: body !== null ? { 'Content-Type': 'application/json', Origin: 'chrome://browser' } : { Origin: 'chrome://browser' },
+        body: body !== null ? JSON.stringify(body) : undefined,
+      });
+      return res.json();
+    };
+
+    let host = null;
+    const spatialCtrl = createSpatialBriefController({
+      doc,
+      worldLayer,
+      edgeLayer,
+      onCollapseToShell: id => host.collapseFromSpatialCanvas(id),
+      onNodeNoteSave: payload => { void host.saveSpatialNodeNote(payload.briefId, payload); },
+      onAddUserNote: payload => { void host.addSpatialUserNoteCard(payload.briefId, payload); },
+    });
+
+    host = createVisualBriefHost({
+      document: doc,
+      getSideDock: () => fakeDock,
+      fetchJson,
+      onSpatialExpand: (brief, ctx) => {
+        if (ctx?.isUpdate) spatialCtrl.update(brief, { originX: 60, originY: 60 });
+        else spatialCtrl.expand(brief, { originX: 60, originY: 60 });
+      },
+      onSpatialCollapse: briefId => spatialCtrl.collapse(briefId),
+      onSpatialHighlightNode: (briefId, blockIndex) => spatialCtrl.highlightNode(blockIndex, briefId),
+    });
+
+    // Present spatial brief -> both Side-Dock Shell and Spatial Canvas mount
+    const pres = host.presentBrief(sampleCollabBrief());
+    assert.equal(pres.ok, true);
+    assert.equal(pres.spatialExpanded, true);
+
+    // 1. Online saveSpatialNodeNote persists to loopback HTTP and refreshes BOTH Shell and Spatial Canvas!
+    const saveRes = await host.saveSpatialNodeNote('brief-collab-demo', {
+      nodeId: 'sb-brief-collab-demo-b-metrics',
+      blockIndex: 1,
+      blockId: 'b-metrics',
+      text: 'Synced between Mode A Shell and Mode B Canvas',
+    });
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.persisted, true);
+    assert.equal(saveRes.userNotesCount, 1);
+
+    // Verify Mode A Side-Dock Shell displays the saved userNote inside the matching metrics section!
+    const shellEl = dockTabs.get('visual-brief').node;
+    const metricsSection = shellEl.querySelectorAll('.egd-vbrief-block').find(s => s.dataset.briefBlockId === 'b-metrics');
+    assert.ok(metricsSection);
+    const shellNoteEl = metricsSection.querySelector('.egd-vbrief-user-note');
+    assert.ok(shellNoteEl, 'Mode A Shell must render saved userNote inside matching section');
+    assert.ok(shellNoteEl.textContent.includes('Synced between Mode A Shell and Mode B Canvas'));
+
+    // Verify Mode B Spatial Canvas displays the exact same note on the metrics node!
+    const canvasMetricsNode = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'b-metrics');
+    assert.ok(canvasMetricsNode);
+    const canvasNoteEl = canvasMetricsNode.querySelector('.egd-brief-spatial-user-note');
+    assert.ok(canvasNoteEl);
+    assert.ok(canvasNoteEl.textContent.includes('Synced between Mode A Shell and Mode B Canvas'));
+
+    // 2. Drag hero node, then call addSpatialUserNoteCard -> new card appears in BOTH Shell & Canvas AND preserves drag!
+    const canvasHeroNode = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'b-hero');
+    const heroOrigX = Number(canvasHeroNode.dataset.x);
+    canvasHeroNode.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+    doc.dispatch('pointermove', { clientX: 130, clientY: 10 });
+    doc.dispatch('pointerup', { clientX: 130, clientY: 10 });
+    assert.equal(Number(canvasHeroNode.dataset.x), heroOrigX + 120);
+
+    const addCardRes = await host.addSpatialUserNoteCard('brief-collab-demo', {
+      title: '내 메모',
+      body: 'Added from spatial board header',
+    });
+    assert.equal(addCardRes.ok, true);
+    assert.equal(addCardRes.persisted, true);
+    assert.equal(worldLayer.querySelectorAll('.egd-brief-spatial-node').length, 4);
+    assert.equal(shellEl.querySelectorAll('.egd-vbrief-block').length, 4);
+    const heroAfterAdd = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'b-hero');
+    assert.equal(Number(heroAfterAdd.dataset.x), heroOrigX + 120, 'Adding user memo card must preserve dragged coordinates');
+
+    // 3. Offline fallback: host without fetchJson updates local state & syncs both Shell and Spatial Canvas!
+    const offlineDom = createStrictCollabDom();
+    const offlineTabs = new Map();
+    const offlineDock = {
+      mountCustomTab({ id, node, label, onRemove }) { offlineTabs.set(id, { id, node, label, onRemove }); return true; },
+      isPinned: id => offlineTabs.has(id),
+      selectTab: () => {},
+      refreshTabLabel: () => {},
+      removeTab: id => offlineTabs.delete(id),
+      setCollapsed: () => {},
+    };
+    const offlineSpatial = createSpatialBriefController({
+      doc: offlineDom.doc,
+      worldLayer: offlineDom.worldLayer,
+      edgeLayer: offlineDom.edgeLayer,
+    });
+    const offlineHost = createVisualBriefHost({
+      document: offlineDom.doc,
+      getSideDock: () => offlineDock,
+      fetchJson: async () => { throw new Error('offline'); },
+      onSpatialExpand: (brief, ctx) => {
+        if (ctx?.isUpdate) offlineSpatial.update(brief);
+        else offlineSpatial.expand(brief);
+      },
+      onSpatialCollapse: id => offlineSpatial.collapse(id),
+    });
+    offlineHost.presentBrief(sampleCollabBrief({ id: 'brief-offline-collab' }));
+
+    const offNoteRes = await offlineHost.saveSpatialNodeNote('brief-offline-collab', {
+      nodeId: 'sb-brief-offline-collab-b-check',
+      blockIndex: 2,
+      text: 'Offline local note still syncs',
+    });
+    assert.equal(offNoteRes.ok, true);
+    assert.equal(offNoteRes.persisted, false);
+    const offShellNote = offlineTabs.get('visual-brief').node.querySelector('.egd-vbrief-user-note');
+    assert.ok(offShellNote);
+    assert.ok(offShellNote.textContent.includes('Offline local note still syncs'));
+    const offCanvasNote = offlineDom.worldLayer.querySelector('.egd-brief-spatial-user-note');
+    assert.ok(offCanvasNote);
+    assert.ok(offCanvasNote.textContent.includes('Offline local note still syncs'));
+
+    const offCardRes = await offlineHost.addSpatialUserNoteCard('brief-offline-collab', {
+      title: '내 메모',
+      body: 'Offline memo card',
+    });
+    assert.equal(offCardRes.ok, true);
+    assert.equal(offCardRes.persisted, false);
+    assert.equal(offlineDom.worldLayer.querySelectorAll('.egd-brief-spatial-node').length, 4);
+
+    // Direct standalone Renderer check for Mode A Shell userNotes rendering
+    const standaloneView = createVisualBriefView({
+      document: offlineDom.doc,
+      hostMode: 'side-dock',
+      brief: sampleCollabBrief({
+        userNotes: [
+          { nodeId: 'sb-brief-collab-demo-b-hero', blockIndex: 0, text: 'Standalone shell note' },
+        ],
+      }),
+    });
+    const standaloneHero = standaloneView.element.querySelector('[data-brief-block-id="b-hero"]');
+    assert.ok(standaloneHero.querySelector('.egd-vbrief-user-note').textContent.includes('Standalone shell note'));
+    standaloneView.destroy();
+
+    host.dispose();
+    offlineHost.dispose();
+    assert.equal(worldLayer.children.length, 0);
+    assert.equal(edgeLayer.children.length, 0);
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
