@@ -64,7 +64,33 @@ export function fromAside(o, line) {
   if (!o || (o.role !== 'user' && o.role !== 'assistant') || typeof o.text !== 'string' || !o.text.trim()) return null
   return { role: o.role, text: o.text.trim(), at: Number.isFinite(o.at) ? new Date(o.at).toISOString() : o.at ?? null, line }
 }
-export const READERS = Object.freeze({ codex: fromCodex, claude: fromClaude, aside: fromAside })
+// Automated / orchestrator / swarm / harness prompts that appear inside Antigravity USER_INPUT records are not interactive human turns.
+const ANTIGRAVITY_AUTOMATED = /^\s*(?:Never read, print, copy, transmit, modify, or delete credentials|Perform this bounded task\.|You have just started\.|\[EG-Desk context:|\[swarm\]|\[Message\]|<CONTEXT_SUMMARY>|<SYSTEM_MESSAGE>)/i
+const antigravityUserText = raw => {
+  const closed = raw.match(/<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/)
+  if (closed) return closed[1].trim()
+  const open = raw.match(/<USER_REQUEST>([\s\S]*?)(?:<ADDITIONAL_METADATA>|$)/)
+  return (open ? open[1] : raw).trim()
+}
+/** fromAntigravity(record, line) → turn | null (Antigravity transcript.jsonl: USER_EXPLICIT|USER_INPUT and visible MODEL|PLANNER_RESPONSE). */
+export function fromAntigravity(o, line) {
+  if (!o || typeof o !== 'object') return null
+  const cwd = typeof o.cwd === 'string' ? o.cwd : undefined
+  const at = o.created_at ?? o.timestamp ?? null
+  if (o.source === 'USER_EXPLICIT' && o.type === 'USER_INPUT') {
+    if (typeof o.content !== 'string') return null
+    const text = antigravityUserText(o.content)
+    if (!text || INJECTED.test(text) || ANTIGRAVITY_AUTOMATED.test(text)) return null
+    return { role: 'user', text, at, line, ...(cwd ? { cwd } : {}) }
+  }
+  if (o.source === 'MODEL' && o.type === 'PLANNER_RESPONSE') {
+    if (typeof o.content !== 'string') return null
+    const text = visible(o.content)
+    return text ? { role: 'assistant', text, at, line, ...(cwd ? { cwd } : {}) } : null
+  }
+  return null
+}
+export const READERS = Object.freeze({ codex: fromCodex, claude: fromClaude, aside: fromAside, antigravity: fromAntigravity })
 
 /** streamTurns(file, kind) → async iterable of turns; lines over EXAMPLE_LIMITS.lineBytes (tool payloads) are skipped unparsed. */
 export async function* streamTurns(file, kind) {
@@ -179,6 +205,82 @@ export function examplesOf(turns, { source, file, project = '' }) {
 export function dedupe(examples) {
   const seen = new Set()
   return [...examples].sort((a, b) => (String(a.at) < String(b.at) ? -1 : String(a.at) > String(b.at) ? 1 : a.id < b.id ? -1 : 1)).filter(e => { const k = sha(`${e.prev?.text ?? ''}|${e.user.text}`); if (seen.has(k)) return false; seen.add(k); return true })
+}
+
+// ---- resource-utilization heuristic extractor (both halves: overconsumption/constraint and expiring surplus/delegation) -------------------
+export const RESOURCE_UTILIZATION_SCHEMA = 'egdesk.resource-utilization-cases/1'
+export const RESOURCE_UTILIZATION_PATTERNS = Object.freeze({
+  overconsumption_or_constraint: Object.freeze([
+    { key: 'cpu', re: /\bCPU\b/i },
+    { key: 'ram_memory', re: /\b(?:RAM|memory|OOM)\b|메모리/i },
+    { key: 'disk_capacity', re: /\bdisk\b|디스크|(?<!사)용량/i },
+    { key: 'battery_lid', re: /배터리|노트북\s*닫/ },
+    { key: 'crash', re: /\bcrash(?:ed|es|ing)?\b|크래시/i },
+    { key: 'worker_parallel', re: /워커|병렬/ },
+    { key: 'background_foreground', re: /\b(?:foreground|background)\b|백그라운드|포그라운드/i },
+    { key: 'slow_heavy', re: /느려|버벅|무거(?:워|운|움|워져|워지)/ },
+    { key: 'cost_credit_token', re: /토큰\s*아껴|크레딧|비용|유료/ },
+  ]),
+  expiring_surplus_or_delegation: Object.freeze([
+    { key: 'weekly_usage', re: /주간\s*사용량/ },
+    { key: 'quota', re: /할당량|쿼터|\bquota\b/i },
+    { key: 'reset_expire', re: /초기화|리셋|\breset\b|만료/i },
+    { key: 'remaining', re: /남았(?:어|다|는데|으니|고|네|을)?/ },
+    { key: 'going_to_sleep', re: /자러\s*(?:간|갈|가)/ },
+    { key: 'until_hour', re: /(?:오전|오후|새벽)\s*\d{1,2}\s*시\s*까지/ },
+    { key: 'overnight', re: /밤새/ },
+    { key: 'leave_running', re: /켜\s*(?:놓을|둘)\s*테니/ },
+    { key: 'keep_going', re: /계속\s*진행/ },
+    { key: 'spend_more', re: /더\s*써도|소진/ },
+  ]),
+})
+const RESOURCE_CATEGORY_NAMES = Object.freeze(Object.keys(RESOURCE_UTILIZATION_PATTERNS))
+
+/** extractResourceUtilizationCases(examples) -> masked resource-utilization cases and aggregate counts (pure, never mutates input). */
+export function extractResourceUtilizationCases(examples) {
+  const list = Array.isArray(examples) ? examples : []
+  const cases = []
+  const perArea = {}
+  const perSource = {}
+  let overCount = 0, surplusCount = 0, bothCount = 0
+  for (const e of list) {
+    const text = squash(e?.user?.text ?? '')
+    if (!text) continue
+    const matched = {}
+    const categories = []
+    for (const cat of RESOURCE_CATEGORY_NAMES) {
+      const hits = RESOURCE_UTILIZATION_PATTERNS[cat].filter(p => p.re.test(text)).map(p => p.key)
+      if (hits.length) { matched[cat] = hits; categories.push(cat) }
+    }
+    if (!categories.length) continue
+    const hasOver = categories.includes('overconsumption_or_constraint')
+    const hasSurplus = categories.includes('expiring_surplus_or_delegation')
+    if (hasOver) overCount++
+    if (hasSurplus) surplusCount++
+    if (hasOver && hasSurplus) bothCount++
+    const area = e.area ?? 'unknown'
+    const kind = e.source?.kind ?? 'unknown'
+    perArea[area] = (perArea[area] ?? 0) + 1
+    perSource[kind] = (perSource[kind] ?? 0) + 1
+    cases.push({
+      id: e.id, area: e.area, privacy: e.privacy, at: e.at, source: e.source,
+      categories, matched, tags: e.tags ?? [],
+      prev: e.prev ?? null, user: e.user, next: e.next ?? null,
+    })
+  }
+  return {
+    schema: RESOURCE_UTILIZATION_SCHEMA,
+    totalScanned: list.length,
+    counts: {
+      total: cases.length,
+      overconsumption_or_constraint: overCount,
+      expiring_surplus_or_delegation: surplusCount,
+      both: bothCount,
+      perArea: Object.fromEntries(Object.entries(perArea).sort()),
+      perSource: Object.fromEntries(Object.entries(perSource).sort()),
+    },
+    cases,
+  }
 }
 
 // ---- the labelling request (one turn per request, R4; one predicate per type, R2) -------------------------------------------------------

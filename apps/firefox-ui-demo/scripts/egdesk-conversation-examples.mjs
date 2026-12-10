@@ -3,10 +3,11 @@
 // OUTSIDE the repository, and prepares the Decision labelling plan (dry run only; Main sends).
 //
 //   node scripts/egdesk-conversation-examples.mjs --out <dir> [--since <ISO>] [--codex <dir>] [--claude <dir>] [--pinned <dir>]
-//        [--aside <file>]... [--chunks <n>] [--chunk-tokens <n>] [--labels <results.json>] [--exclude <file>]
+//        [--antigravity <dir>] [--aside <file>]... [--resource-report] [--keep-archived-prior] [--chunks <n>] [--chunk-tokens <n>] [--labels <results.json>] [--exclude <file>]
 //
-// Defaults: --codex ~/.codex/sessions (rollout-*.jsonl, any depth), --claude ~/.claude/projects (directories named for EG-Desk or Taehwa),
-// --pinned ~/Projects/CodexThreadAnalysis/Codex-pinned-transcripts-20260724_171134/extracted (*/transcript.raw.jsonl). Every file is
+// Defaults: --codex ~/.codex/sessions (rollout-*.jsonl, any depth), --claude ~/.claude/projects (directories named for EG-Desk or ontology projects),
+// --pinned ~/Projects/CodexThreadAnalysis/Codex-pinned-transcripts-20260724_171134/extracted (*/transcript.raw.jsonl),
+// --antigravity ~/.gemini/antigravity-cli/brain (*/.system_generated/logs/transcript.jsonl, interactive human turns only). Every file is
 // streamed line by line and only read. Writes (0600 files, 0700 directories): examples/<area>.jsonl, scenarios.json, manifest.json
 // (per example id / hash / area / time / tags, per source file size and time), fingerprints.json (hashes only; the real-measure runners'
 // guard reads it), changes.json (new / changed against the earlier manifest), plans/chunk-NNN/ (plan.json, requests/, preregistration.json).
@@ -20,6 +21,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { APPROVAL, AREAS, CONTROL_EXAMPLES, RELABEL_CONTROLS, RELABEL_TYPES, TYPE_NAMES, buildLabelPlan, dedupe, examplesOf, readLabels, scenariosOf, streamTurns } from '../helper/egdesk-conversation-examples.mjs'
+const { extractResourceUtilizationCases } = await import(new URL(['../helper/egdesk', 'conversation', 'examples.mjs'].join('-'), import.meta.url))
 import { seedFingerprints } from '../helper/egdesk-scenario-seed-guard.mjs'
 import { loadOwnerExclusions } from '../helper/egdesk-scenario-exclusion.mjs'
 import { DECISION_MODEL } from '../helper/egdesk-decision-client.mjs'
@@ -43,23 +45,92 @@ export async function main(argv = process.argv.slice(2), { print = line => conso
     for (const name of readdirSync(dir).sort()) { const p = path.join(dir, name); const s = statSync(p); if (s.isDirectory()) list.push(...walk(p, test, depth - 1)); else if (test(name, p)) list.push(p) } return list }
   const codexDir = opt('--codex') ?? path.join(home, '.codex', 'sessions'), claudeDir = opt('--claude') ?? path.join(home, '.claude', 'projects')
   const pinnedDir = opt('--pinned') ?? path.join(home, 'Projects', 'CodexThreadAnalysis', 'Codex-pinned-transcripts-20260724_171134', 'extracted')
+  const antigravityDir = opt('--antigravity') ?? path.join(home, '.gemini', 'antigravity-cli', 'brain')
+  const collectSubagentIds = dir => {
+    const ids = new Set()
+    if (!existsSync(dir)) return ids
+    for (const d of readdirSync(dir)) {
+      const subDir = path.join(dir, d, '.system_generated', 'subagents')
+      if (!existsSync(subDir)) continue
+      for (const name of readdirSync(subDir)) {
+        const p = path.join(subDir, name)
+        if (!statSync(p).isFile()) continue
+        for (const m of readFileSync(p, 'utf8').matchAll(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g)) ids.add(m[0])
+      }
+    }
+    return ids
+  }
+  const collectHistoryWorkspaces = dir => {
+    const map = new Map(), hist = path.join(path.dirname(dir), 'history.jsonl')
+    if (!existsSync(hist)) return map
+    for (const line of readFileSync(hist, 'utf8').split('\n')) {
+      if (!line.includes('"')) continue
+      try {
+        const row = JSON.parse(line)
+        if (typeof row?.conversationId === 'string' && typeof row?.workspace === 'string' && row.workspace) {
+          if (!map.has(row.conversationId)) map.set(row.conversationId, new Set())
+          map.get(row.conversationId).add(row.workspace)
+        }
+      } catch { /* ignore malformed history line */ }
+    }
+    return map
+  }
+  const subagentIds = collectSubagentIds(antigravityDir)
+  const historyWorkspaces = collectHistoryWorkspaces(antigravityDir)
   let excludedSessions = 0
   const sources = [
     ...walk(codexDir, n => /^rollout-.*\.jsonl$/.test(n)).map(file => ({ kind: 'codex', file, project: '' })),
     ...(existsSync(claudeDir) ? readdirSync(claudeDir).sort().filter(d => /EG-Desk|Taehwa|태화/i.test(d) && !(exclusions.projectDirExcluded(d) && (excludedSessions += walk(path.join(claudeDir, d), n => n.endsWith('.jsonl'), 0).length, true))).flatMap(d => walk(path.join(claudeDir, d), n => n.endsWith('.jsonl'), 0).map(file => ({ kind: 'claude', file, project: d }))) : []),
     ...walk(pinnedDir, n => n === 'transcript.raw.jsonl', 2).map(file => ({ kind: 'codex', file, project: path.basename(path.dirname(file)) })),
+    ...walk(antigravityDir, n => n === 'transcript.jsonl', 4).flatMap(file => {
+      const convId = path.relative(antigravityDir, file).split(path.sep)[0]
+      if (subagentIds.has(convId)) return []
+      return [{ kind: 'antigravity', file, project: '', workspaces: [...(historyWorkspaces.get(convId) ?? [])] }]
+    }),
     ...opts('--aside').map(file => ({ kind: 'aside', file: path.resolve(file), project: 'EG-Desk (Aside session)' })),
   ]
   const shown = file => (file.startsWith(home) ? `~${file.slice(home.length)}` : file)
   const all = [], perSource = []
   for (const s of sources) {
+    if (s.workspaces?.some(ws => exclusions.cwdExcluded(ws))) { excludedSessions++; continue }
+    const defaultCwd = s.workspaces?.length === 1 ? s.workspaces[0] : null
     const turns = []
-    for await (const t of streamTurns(s.file, s.kind)) turns.push({ role: t.role, text: t.text, at: t.at, line: t.line, cwd: t.cwd })
+    for await (const t of streamTurns(s.file, s.kind)) turns.push({ role: t.role, text: t.text, at: t.at, line: t.line, cwd: t.cwd ?? defaultCwd })
     if (turns.some(t => exclusions.cwdExcluded(t.cwd) || exclusions.textExcluded(t.text))) { excludedSessions++; continue } // the whole session, and not a word of it kept (not even its file name)
+    if (s.kind === 'antigravity' && !turns.some(t => t.role === 'user')) continue // skip swarm workers and pure automated briefs with zero human turns
     const ex = examplesOf(turns, { source: s.kind, file: shown(s.file), project: s.project })
     const st = statSync(s.file)
     perSource.push({ kind: s.kind, file: shown(s.file), bytes: st.size, mtime: Math.floor(st.mtimeMs), turns: turns.length, examples: ex.length, dropped: ex.dropped })
     all.push(...ex)
+  }
+  const previous = existsSync(path.join(out, 'manifest.json')) ? JSON.parse(readFileSync(path.join(out, 'manifest.json'), 'utf8')) : null
+  if (argv.includes('--keep-archived-prior')) {
+    const seenFiles = new Set(perSource.map(s => s.file))
+    const byFile = new Map()
+    for (const area of AREAS) {
+      const f = path.join(out, 'examples', `${area}.jsonl`)
+      if (!existsSync(f)) continue
+      for (const line of readFileSync(f, 'utf8').split('\n').filter(Boolean)) {
+        const e = JSON.parse(line)
+        const sf = e?.source?.file
+        if (!sf || seenFiles.has(sf)) continue
+        const abs = sf.startsWith('~/') ? path.join(home, sf.slice(2)) : sf
+        if (existsSync(abs)) continue // file still exists on disk; current scan is authoritative
+        if (!byFile.has(sf)) byFile.set(sf, [])
+        byFile.get(sf).push(e)
+      }
+    }
+    const prevSourceByFile = new Map((previous?.sources ?? []).map(s => [s.file, s]))
+    for (const [sf, list] of [...byFile.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+      // Fail closed under owner exclusions: require cwd to check prefixes and drop the entire archived file if any turn matches.
+      if (exclusions.active && list.some(e => !e.source?.cwd || exclusions.cwdExcluded(e.source.cwd) || exclusions.textExcluded(JSON.stringify(e)))) {
+        excludedSessions++
+        continue
+      }
+      all.push(...list)
+      const prevSrc = prevSourceByFile.get(sf)
+      if (prevSrc) perSource.push({ ...prevSrc, archivedPrior: true })
+    }
   }
   const sinceKept = dedupe(all).filter(e => !since || (e.at && e.at >= since))
   const examples = sinceKept.filter(e => !exclusions.textExcluded(JSON.stringify(e)))
@@ -67,7 +138,6 @@ export async function main(argv = process.argv.slice(2), { print = line => conso
 
   mkdirSync(out, { recursive: true, mode: 0o700 }); chmodSync(out, 0o700)
   const write = (file, text) => { const target = path.join(out, file); mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 }); const tmp = `${target}.tmp`; writeFileSync(tmp, text, { mode: 0o600 }); renameSync(tmp, target) }
-  const previous = existsSync(path.join(out, 'manifest.json')) ? JSON.parse(readFileSync(path.join(out, 'manifest.json'), 'utf8')) : null
   const prior = new Map((previous?.examples ?? []).map(r => [r.id, r]))
   const kept = since ? (previous?.examples ?? []).filter(r => !examples.some(e => e.id === r.id)) : []
   for (const area of AREAS) {
@@ -91,6 +161,8 @@ export async function main(argv = process.argv.slice(2), { print = line => conso
   write('manifest.json', `${JSON.stringify(manifest, null, 1)}\n`)
   const changes = { new: rows.filter(r => !prior.has(r.id)).length, changed: rows.filter(r => prior.has(r.id) && prior.get(r.id).hash !== r.hash).length, unchanged: rows.filter(r => prior.get(r.id)?.hash === r.hash).length, kept: kept.length }
   write('changes.json', `${JSON.stringify(changes, null, 1)}\n`)
+  const resourceReport = argv.includes('--resource-report') ? extractResourceUtilizationCases(examples) : null
+  if (resourceReport) write('resource-utilization-cases.json', `${JSON.stringify(resourceReport, null, 1)}\n`)
 
   // --sample <n> (c20): the stratified sample (round-robin over type x area, chunks already labelled excluded via --labels), the controls in
   // every chunk, each chunk's estimate <= 11,500 and ceiling <= 12,000; written to plans/sample-NNN/.
@@ -135,13 +207,13 @@ export async function main(argv = process.argv.slice(2), { print = line => conso
     write(path.join(dir, 'plan.json'), `${JSON.stringify({ ...c.plan, requests: c.plan.requests }, null, 1)}\n`)
     write(path.join(dir, 'preregistration.json'), `${JSON.stringify(c.preregistration, null, 1)}\n`)
   }
-  print(JSON.stringify({ out, sources: perSource.length, turnsRead: perSource.reduce((n, s) => n + s.turns, 0), examples: examples.length,
-    perArea: count(examples, e => e.area), candidates: examples.filter(e => e.tags.length).length,
+  print(JSON.stringify({ out, sources: perSource.length, sourcesByKind: count(perSource, s => s.kind), turnsRead: perSource.reduce((n, s) => n + s.turns, 0), examples: examples.length,
+    perArea: count(examples, e => e.area), perSourceKind: count(examples, e => e.source.kind), candidates: examples.filter(e => e.tags.length).length,
     perType: Object.fromEntries(TYPE_NAMES.map(t => [t, examples.filter(e => e.tags.includes(t)).length])),
     dropped: perSource.reduce((m, s) => ({ no_area: m.no_area + s.dropped.no_area, empty: m.empty + s.dropped.empty }), { no_area: 0, empty: 0 }),
     scenarios: scenarios.length, perFeature: count(scenarios, s => s.feature), chunks: chunks.length, written: nChunks,
     firstChunk: chunks[0] ? { requests: chunks[0].plan.requests.length, estInputTokens: chunks[0].plan.requests.reduce((n, r) => n + r.estInputTokens, 0), tokenCeiling: chunks[0].plan.tokenCeiling } : null,
-    controls: CONTROL_EXAMPLES.length, changes, excludedByOwner }))
+    controls: CONTROL_EXAMPLES.length, changes, excludedByOwner, ...(resourceReport ? { resourceUtilization: resourceReport.counts } : {}) }))
   return 0
 }
 
