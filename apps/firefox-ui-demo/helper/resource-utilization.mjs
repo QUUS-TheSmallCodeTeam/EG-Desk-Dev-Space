@@ -575,6 +575,470 @@ export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
   }
 }
 
+const PROJECTION_JARGON_RE = /\b(?:physicalLoad|expiryPressure|depletionRisk|backlogValue|headroom|initiative|concurrency|CPU|RAM|worker|workers|quota|API|DREAM)\b/gi
+const PROJECTION_EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+
+function normalizeIsoTimestamp(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return new Date(Math.round(value)).toISOString()
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value)
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString()
+  }
+  return null
+}
+
+function formatResourceTimestampHuman(iso) {
+  const normalized = normalizeIsoTimestamp(iso)
+  if (!normalized) return ''
+  return `${normalized.slice(0, 4)}.${normalized.slice(5, 7)}.${normalized.slice(8, 10)} ${normalized.slice(11, 16)}`
+}
+
+function sanitizeResourceProjectionLabel(raw, fallback) {
+  if (typeof raw !== 'string') return fallback
+  const cleaned = raw
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\u2014/g, ', ')
+    .replace(PROJECTION_EMAIL_RE, '')
+    .replace(PROJECTION_JARGON_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64)
+  return cleaned || fallback
+}
+
+function describeLocalMachineStateKorean(metrics) {
+  const load = clamp01(metrics.physicalLoad ?? 0)
+  const loadPhrase =
+    load >= 0.85
+      ? '기기 부담 매우 높음'
+      : load >= 0.55
+        ? '기기 부담 높음'
+        : load >= 0.25
+          ? '기기 상태 보통'
+          : '기기 여유 넉넉함'
+  const diskText = `저장 공간 여유 ${formatDiskGb(metrics.diskFreeGb)}GB`
+  const powerText =
+    metrics.onAcPower === false
+      ? `배터리 ${Math.round(Math.min(100, nonNegNumber(metrics.batteryPct, 100)))}%`
+      : '전원 연결됨'
+  const parts = [loadPhrase, diskText, powerText]
+  if (metrics.userForegroundActive === true) parts.push('직접 작업 중')
+  return parts.join(' · ')
+}
+
+function describeQuotaCapacityKorean({ usedRatio, remainingRatio, perishable, isPaidCredit }) {
+  const usedPct = safePct(usedRatio)
+  const remPct = safePct(remainingRatio)
+  if (isPaidCredit) {
+    return `남은 사용량 ${remPct}% (사용 ${usedPct}%) · 비소멸 유료 크레딧 보호됨`
+  }
+  if (perishable) {
+    return `남은 사용량 ${remPct}% (사용 ${usedPct}%) · 주기 초기화 대상`
+  }
+  return `남은 사용량 ${remPct}% (사용 ${usedPct}%) · 만료 없음`
+}
+
+function describeQuotaResetKorean({ resetsAt, remainingRatio, perishable, isPaidCredit }) {
+  const whenText = formatResourceTimestampHuman(resetsAt)
+  const remPct = safePct(remainingRatio)
+  if (isPaidCredit) {
+    return `${whenText} 기준 갱신 예정 · 비소멸 유료 크레딧 보호됨`
+  }
+  if (perishable) {
+    return `${whenText} 주기 초기화 예정 · 남은 사용량 ${remPct}%`
+  }
+  return `${whenText} 갱신 예정 · 남은 사용량 ${remPct}%`
+}
+
+function sanitizeResourceTimeline(timeline, { observedAt, windowStartAt, resetsAt, perishable } = {}) {
+  const events = []
+  const seen = new Set()
+  const pushEvent = ev => {
+    if (!ev || typeof ev !== 'object') return
+    const kind = typeof ev.kind === 'string' && ev.kind.trim() ? ev.kind.trim() : null
+    const timeSlice = ['past', 'present', 'future'].includes(ev.timeSlice) ? ev.timeSlice : null
+    const at = normalizeIsoTimestamp(ev.at)
+    if (!kind || !timeSlice || !at) return
+    const key = `${kind}\0${timeSlice}\0${at}`
+    if (seen.has(key)) return
+    seen.add(key)
+    events.push({
+      kind,
+      timeSlice,
+      at,
+      ...(typeof ev.perishable === 'boolean' ? { perishable: ev.perishable } : {}),
+    })
+  }
+  if (Array.isArray(timeline)) {
+    for (const ev of timeline) pushEvent(ev)
+  }
+  if (windowStartAt) pushEvent({ kind: 'window_start', timeSlice: 'past', at: windowStartAt })
+  if (observedAt) pushEvent({ kind: 'observed', timeSlice: 'present', at: observedAt })
+  if (resetsAt) pushEvent({ kind: 'quota_reset', timeSlice: 'future', at: resetsAt, perishable: Boolean(perishable) })
+  return events
+}
+
+/**
+ * Projects ephemeral physical machine and quota reset timeline nodes into an
+ * Ontology graph copy without mutating rawGraph or writing to SQLite.
+ * Cleanly deduplicates IDs so repeated calls never produce duplicate nodes or edges.
+ */
+export function projectResourceNodesIntoOntologyGraph(rawGraph, resourceNodes) {
+  const base = rawGraph && typeof rawGraph === 'object' && !Array.isArray(rawGraph) ? { ...rawGraph } : {}
+  const nextNodes = Array.isArray(base.nodes) ? base.nodes.slice() : []
+  const nextEdges = Array.isArray(base.edges) ? base.edges.slice() : []
+
+  const inputNodes = Array.isArray(resourceNodes)
+    ? resourceNodes
+    : Array.isArray(resourceNodes?.nodes)
+      ? resourceNodes.nodes
+      : []
+
+  if (inputNodes.length === 0) {
+    return {
+      ...base,
+      nodes: nextNodes,
+      edges: nextEdges,
+      ...(typeof base.nodeCount === 'number' ? { nodeCount: nextNodes.length } : {}),
+      ...(typeof base.edgeCount === 'number' ? { edgeCount: nextEdges.length } : {}),
+    }
+  }
+
+  const nodeIndexById = new Map()
+  for (let i = 0; i < nextNodes.length; i++) {
+    const id = nextNodes[i]?.id
+    if (typeof id === 'string' && id && !nodeIndexById.has(id)) {
+      nodeIndexById.set(id, i)
+    }
+  }
+
+  const edgeIndexById = new Map()
+  const edgeIndexBySig = new Map()
+  for (let i = 0; i < nextEdges.length; i++) {
+    const e = nextEdges[i]
+    if (!e || typeof e !== 'object') continue
+    if (typeof e.id === 'string' && e.id && !edgeIndexById.has(e.id)) {
+      edgeIndexById.set(e.id, i)
+    }
+    if (typeof e.source === 'string' && typeof e.relation === 'string' && typeof e.target === 'string') {
+      const sig = JSON.stringify([e.source, e.relation, e.target])
+      if (!edgeIndexBySig.has(sig)) edgeIndexBySig.set(sig, i)
+    }
+  }
+
+  const upsertProjectedNode = node => {
+    if (!node || typeof node.id !== 'string' || !node.id) return false
+    if (nodeIndexById.has(node.id)) {
+      const idx = nodeIndexById.get(node.id)
+      if (nextNodes[idx]?.ephemeralResourceProjection === true) {
+        nextNodes[idx] = node
+        return true
+      }
+      // Never overwrite a persisted user memory node with an ephemeral resource projection.
+      return false
+    }
+    nodeIndexById.set(node.id, nextNodes.length)
+    nextNodes.push(node)
+    return true
+  }
+
+  const upsertProjectedEdge = edge => {
+    if (!edge || typeof edge.id !== 'string' || !edge.id) return
+    if (!nodeIndexById.has(edge.source) || !nodeIndexById.has(edge.target)) return
+    const sig = JSON.stringify([edge.source, edge.relation, edge.target])
+    if (edgeIndexById.has(edge.id)) {
+      const idx = edgeIndexById.get(edge.id)
+      if (nextEdges[idx]?.ephemeralResourceProjection === true) {
+        nextEdges[idx] = edge
+      }
+      return
+    }
+    if (edgeIndexBySig.has(sig)) {
+      const idx = edgeIndexBySig.get(sig)
+      if (nextEdges[idx]?.ephemeralResourceProjection === true) {
+        nextEdges[idx] = edge
+        edgeIndexById.set(edge.id, idx)
+      }
+      return
+    }
+    const idx = nextEdges.length
+    edgeIndexById.set(edge.id, idx)
+    edgeIndexBySig.set(sig, idx)
+    nextEdges.push(edge)
+  }
+
+  const seenProjectedResourceIds = new Set()
+
+  for (let i = 0; i < inputNodes.length; i++) {
+    const raw = inputNodes[i]
+    if (!raw || typeof raw !== 'object') continue
+
+    const isLocalMachine =
+      raw.id === 'resource:local-machine' || raw.resourceKind === 'transient_local'
+    const isQuotaNode =
+      !isLocalMachine &&
+      ((typeof raw.id === 'string' && raw.id.startsWith('resource:quota:')) ||
+        raw.resourceKind === 'perishable_resetting' ||
+        raw.resourceKind === 'non_perishable_paid' ||
+        raw.resourceKind === 'non_perishable_quota')
+
+    if (!isLocalMachine && !isQuotaNode) continue
+
+    const observedAt =
+      normalizeIsoTimestamp(raw.observedAt) ||
+      normalizeIsoTimestamp(raw.at) ||
+      normalizeIsoTimestamp(Array.isArray(raw.timeline) ? raw.timeline.find(e => e?.kind === 'observed')?.at : null) ||
+      normalizeIsoTimestamp(resourceNodes?.evaluatedAt)
+    const observedHuman = formatResourceTimestampHuman(observedAt)
+
+    if (isLocalMachine) {
+      const machineId = 'resource:local-machine'
+      if (seenProjectedResourceIds.has(machineId)) continue
+      seenProjectedResourceIds.add(machineId)
+
+      const srcMetrics = raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : {}
+      const normTelemetry = normalizeTelemetry(srcMetrics)
+      const phys = computePhysicalSignals(normTelemetry, 4)
+      const physicalLoad =
+        typeof srcMetrics.physicalLoad === 'number' && Number.isFinite(srcMetrics.physicalLoad)
+          ? round4(srcMetrics.physicalLoad)
+          : round4(phys.physicalLoad)
+      const safeMetrics = {
+        cpuPct: normTelemetry.cpuPct,
+        memUsedRatio: round4(normTelemetry.memUsedRatio),
+        diskFreeGb: normTelemetry.diskFreeGb,
+        batteryPct: normTelemetry.batteryPct,
+        onAcPower: normTelemetry.onAcPower,
+        userForegroundActive: normTelemetry.userForegroundActive,
+        activeWorkers: normTelemetry.activeWorkers,
+        physicalLoad,
+      }
+      const machineLabel = sanitizeResourceProjectionLabel(raw.label, '로컬 컴퓨터')
+      const stateText = describeLocalMachineStateKorean(safeMetrics)
+      const safeTimeline = sanitizeResourceTimeline(raw.timeline, { observedAt })
+
+      upsertProjectedNode({
+        id: machineId,
+        type: 'resource',
+        resourceKind: 'transient_local',
+        label: machineLabel,
+        layer: 'physical',
+        timeSlice: 'present',
+        ...(observedAt ? { at: observedAt, observedAt } : {}),
+        perishable: false,
+        ephemeralResourceProjection: true,
+        summary: stateText,
+        body: stateText,
+        metrics: safeMetrics,
+        timeline: safeTimeline,
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      })
+
+      const stateFactId = `fact:${machineId}:state`
+      upsertProjectedNode({
+        id: stateFactId,
+        type: 'fact',
+        subjectId: machineId,
+        about: machineId,
+        predicate: 'has_physical_state',
+        resourceKind: 'transient_local',
+        layer: 'physical',
+        timeSlice: 'present',
+        ...(observedAt ? { at: observedAt } : {}),
+        ...(observedHuman ? { time: observedHuman } : {}),
+        perishable: false,
+        attribute: '현재 기기 상태',
+        label: `${machineLabel} 현재 상태`,
+        value: stateText,
+        summary: stateText,
+        body: stateText,
+        displayFact: stateText,
+        ephemeralResourceProjection: true,
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      })
+
+      upsertProjectedEdge({
+        id: `edge:${stateFactId}:about`,
+        source: stateFactId,
+        relation: 'about',
+        target: machineId,
+        kind: 'about',
+        declaredBy: null,
+        ephemeralResourceProjection: true,
+      })
+      continue
+    }
+
+    // Quota timeline resource node
+    const rawSuffix =
+      typeof raw.id === 'string' && raw.id.startsWith('resource:quota:')
+        ? raw.id.slice('resource:quota:'.length)
+        : raw.engineId
+    const sanitizedSuffix = typeof rawSuffix === 'string'
+      ? rawSuffix.trim().toLowerCase().replace(/[^a-z0-9._:-]+/g, '-').replace(/^-+|-+$/g, '')
+      : ''
+    const engineId = sanitizeEngineId(raw.engineId || sanitizedSuffix, i)
+    const nodeId = `resource:quota:${sanitizedSuffix || engineId}`
+    if (seenProjectedResourceIds.has(nodeId)) continue
+    seenProjectedResourceIds.add(nodeId)
+
+    const isPaidCredit = raw.isPaidCredit === true || raw.resourceKind === 'non_perishable_paid'
+    const cap = raw.capacity && typeof raw.capacity === 'object' ? raw.capacity : {}
+    const usedRatio = round4(clamp01(cap.usedRatio ?? raw.usedRatio ?? 0))
+    const remainingRatio = round4(
+      typeof cap.remainingRatio === 'number' && Number.isFinite(cap.remainingRatio)
+        ? clamp01(cap.remainingRatio)
+        : 1 - usedRatio
+    )
+    const windowStartAt = normalizeIsoTimestamp(cap.windowStartAt ?? raw.windowStartAt ?? raw.windowStartMs)
+    const resetsAt =
+      normalizeIsoTimestamp(cap.resetsAt ?? raw.resetsAt ?? raw.resetsAtMs) ||
+      normalizeIsoTimestamp(Array.isArray(raw.timeline) ? raw.timeline.find(e => e?.kind === 'quota_reset')?.at : null)
+    const perishable = raw.perishable === true && !isPaidCredit && resetsAt !== null
+    const resourceKind = isPaidCredit
+      ? 'non_perishable_paid'
+      : perishable
+        ? 'perishable_resetting'
+        : 'non_perishable_quota'
+
+    const quotaLabel = sanitizeResourceProjectionLabel(raw.label, isPaidCredit ? '유료 크레딧' : '사용량 한도')
+    const capacityText = describeQuotaCapacityKorean({ usedRatio, remainingRatio, perishable, isPaidCredit })
+    const safeTimeline = sanitizeResourceTimeline(raw.timeline, {
+      observedAt,
+      windowStartAt,
+      resetsAt,
+      perishable,
+    })
+
+    upsertProjectedNode({
+      id: nodeId,
+      type: 'resource',
+      resourceKind,
+      engineId,
+      label: quotaLabel,
+      layer: 'virtual',
+      timeSlice: 'present',
+      ...(observedAt ? { at: observedAt, observedAt } : {}),
+      ...(resetsAt ? { resetsAt } : {}),
+      perishable,
+      isPaidCredit,
+      ephemeralResourceProjection: true,
+      summary: capacityText,
+      body: capacityText,
+      capacity: {
+        usedRatio,
+        remainingRatio,
+        windowStartAt,
+        resetsAt,
+      },
+      timeline: safeTimeline,
+      aliases: [],
+      relations: {},
+      relationEdges: [],
+      occurrences: [],
+      referenceEdges: [],
+    })
+
+    const capacityFactId = `fact:${nodeId}:capacity`
+    upsertProjectedNode({
+      id: capacityFactId,
+      type: 'fact',
+      subjectId: nodeId,
+      about: nodeId,
+      predicate: 'has_quota_capacity',
+      resourceKind,
+      layer: 'virtual',
+      timeSlice: 'present',
+      ...(observedAt ? { at: observedAt } : {}),
+      ...(observedHuman ? { time: observedHuman } : {}),
+      perishable,
+      isPaidCredit,
+      attribute: '현재 남은 사용량',
+      label: `${quotaLabel} 현재 사용량`,
+      value: capacityText,
+      summary: capacityText,
+      body: capacityText,
+      displayFact: capacityText,
+      ephemeralResourceProjection: true,
+      aliases: [],
+      relations: {},
+      relationEdges: [],
+      occurrences: [],
+      referenceEdges: [],
+    })
+
+    upsertProjectedEdge({
+      id: `edge:${capacityFactId}:about`,
+      source: capacityFactId,
+      relation: 'about',
+      target: nodeId,
+      kind: 'about',
+      declaredBy: null,
+      ephemeralResourceProjection: true,
+    })
+
+    if (resetsAt) {
+      const resetFactId = `fact:${nodeId}:reset`
+      const resetHuman = formatResourceTimestampHuman(resetsAt)
+      const resetText = describeQuotaResetKorean({ resetsAt, remainingRatio, perishable, isPaidCredit })
+      upsertProjectedNode({
+        id: resetFactId,
+        type: 'fact',
+        subjectId: nodeId,
+        about: nodeId,
+        predicate: 'resets_at',
+        resourceKind,
+        layer: 'virtual',
+        timeSlice: 'future',
+        at: resetsAt,
+        ...(resetHuman ? { time: resetHuman } : {}),
+        perishable,
+        isPaidCredit,
+        attribute: isPaidCredit ? '사용량 기준일' : '다음 초기화 예정',
+        label: `${quotaLabel} 초기화 예정`,
+        value: resetText,
+        summary: resetText,
+        body: resetText,
+        displayFact: resetText,
+        ephemeralResourceProjection: true,
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      })
+
+      upsertProjectedEdge({
+        id: `edge:${resetFactId}:about`,
+        source: resetFactId,
+        relation: 'about',
+        target: nodeId,
+        kind: 'about',
+        declaredBy: null,
+        ephemeralResourceProjection: true,
+      })
+    }
+  }
+
+  return {
+    ...base,
+    nodes: nextNodes,
+    edges: nextEdges,
+    ...(typeof base.nodeCount === 'number' ? { nodeCount: nextNodes.length } : {}),
+    ...(typeof base.edgeCount === 'number' ? { edgeCount: nextEdges.length } : {}),
+  }
+}
+
 /**
  * Maps an empirical extracted case's structured categories and matched signal keys
  * (never copying or retaining user text) into a replayable resource scenario profile.

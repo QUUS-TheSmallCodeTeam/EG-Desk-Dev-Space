@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { windowLogRevert } from './egdesk-ontology-window-log.mjs'
 import { lintOntologyGraph, lintOntologyStore } from './egdesk-ontology-lint.mjs' // round o (ONTOLINT, flag EGDESK_ONTOLOGY_LINT)
+import { projectResourceNodesIntoOntologyGraph } from './resource-utilization.mjs'
 import { appDataDirectory } from './egdesk-context-store.mjs'
 import { isOwnedAndPrivate } from './egdesk-private-files.mjs'
 import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
@@ -331,7 +332,7 @@ async function handleMembrainRoute(req, url, membrain, send) {
   } catch { return send(400, { code: 'ONTOLOGY_REQUEST_INVALID', error: 'The request could not be read' }) }
 }
 
-export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null } = {}) {
+export async function handleOntologyHttp(req, url, { binding, store, runtime, send, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null } = {}) {
   if (url.pathname !== '/ontology' && !url.pathname.startsWith('/ontology/')) return false
   if (typeof send !== 'function') throw new TypeError('send is required')
   if (!guardBridgeRequest(req, port)) {
@@ -579,7 +580,7 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
       const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 400
       send(status, { code: error?.code || 'ONTOLOGY_LINT_REPAIR_FAILED', error: error?.message || 'Could not repair lint findings' })
     }
-  } else if (req.method !== 'GET' || !['/ontology/graph', '/ontology/health'].includes(url.pathname) || url.search) {
+  } else if (req.method !== 'GET' || !['/ontology/graph', '/ontology/health'].includes(url.pathname) || (url.search && !(url.pathname === '/ontology/graph' && url.search === '?includeResources=1'))) {
     send(404, { code: 'ONTOLOGY_ROUTE_NOT_FOUND', error: 'Unknown ontology endpoint' })
   } else {
     try {
@@ -601,15 +602,22 @@ export async function handleOntologyHttp(req, url, { binding, store, runtime, se
         const v2Body = windowLogOn(mapV2) ? { ...linkedBody, mapV2: true } : linkedBody
         // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): model-normalized displayFact vs verbatim provenance quote; off, the body is what it was
         const splitBody = windowLogOn(factSplit) ? { ...v2Body, factSplit: true } : v2Body
-        send(200, recordLinks ? { ...splitBody, recordLinks: true } : splitBody, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
+        const baseBody = recordLinks ? { ...splitBody, recordLinks: true } : splitBody
+        let responseBody = baseBody
+        if (url.search === '?includeResources=1' && typeof readResourceNodes === 'function') {
+          let resourceNodes = null
+          try { resourceNodes = await readResourceNodes() } catch { resourceNodes = null }
+          if (resourceNodes) responseBody = projectResourceNodesIntoOntologyGraph(baseBody, resourceNodes)
+        }
+        send(200, responseBody, { 'X-EGDesk-Ontology-Profile': activeBinding.profileId })
       }
     } catch { send(503, { code: 'ONTOLOGY_STORE_UNAVAILABLE', error: 'Ontology storage is unavailable' }) }
   }
   return true
 }
 
-export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null } = {}) {
-  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, factSplit, send: (status, data, headers) => {
+export function createOntologyHttpHandler({ binding, store, runtime, port = 39218, membrain = null, windowLog = null, settingsTalk = null, boardBindTalk = null, runProjectTalk = null, boardMembershipTalk = null, lint = null, logLink = null, mapV2 = null, factSplit = null, showTalk = null, boardOpenTalk = null, memoTalk = null, memoryShowTalk = null, memoryFlowTalk = null, talkUndoLayout = null, readResourceNodes = null } = {}) {
+  return (req, res, url) => handleOntologyHttp(req, url, { binding, store, runtime, port, membrain, windowLog, settingsTalk, boardBindTalk, runProjectTalk, boardMembershipTalk, lint, showTalk, boardOpenTalk, memoTalk, memoryShowTalk, memoryFlowTalk, talkUndoLayout, logLink, mapV2, factSplit, readResourceNodes, send: (status, data, headers) => {
     if (headers) {
       for (const [name, value] of Object.entries(headers)) res.setHeader(name, value)
       res.setHeader('Access-Control-Expose-Headers', 'X-EGDesk-Ontology-Profile')

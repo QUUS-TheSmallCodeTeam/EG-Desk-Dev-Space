@@ -11,7 +11,10 @@ import {
   buildResourceUtilizationBrief,
   classifyEmpiricalCaseSignals,
   evaluateResourceUtilization,
+  projectResourceNodesIntoOntologyGraph,
 } from './resource-utilization.mjs'
+import { lintOntologyGraph } from './egdesk-ontology-lint.mjs'
+import { buildOntologyWorldLoopModel } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
 import { validateVisualBrief } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
 import { projectBriefToSpatialPlan } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs'
 import {
@@ -757,4 +760,209 @@ test('R4-02: buildResourceUtilizationBrief emits calm callout (no checklist) und
   assert.equal(minChecked.brief.blocks.find(b => b.type === 'timeline').items.length, 1)
   assert.ok(minChecked.brief.blocks.find(b => b.type === 'callout'))
   assertNoOverlappingSpatialNodes(projectBriefToSpatialPlan(minChecked.brief))
+})
+
+test('projectResourceNodesIntoOntologyGraph is pure, deduplicated, jargon-free, PII-free, lint-clean, and renders future reset timeline in buildOntologyWorldLoopModel', () => {
+  const resetsAtMs = NOW_MS + 18 * HOUR_MS
+  const resetsAtIso = new Date(resetsAtMs).toISOString()
+  const windowStartMs = NOW_MS - 6 * DAY_MS
+
+  const rawGraph = {
+    schemaVersion: 3,
+    sourceRoot: 'ontology',
+    sourceHash: 'proj-test-hash',
+    nodeCount: 2,
+    edgeCount: 1,
+    nodes: [
+      {
+        id: 'topic:work-plan',
+        label: '프로젝트 계획',
+        type: 'world_subject',
+        layer: 'virtual',
+        summary: '진행 중인 작업',
+        body: '진행 중인 작업',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'fact:work-plan:status',
+        label: '프로젝트 현재 상태',
+        type: 'fact',
+        subjectId: 'topic:work-plan',
+        about: 'topic:work-plan',
+        timeSlice: 'present',
+        attribute: '진행 단계',
+        value: '설계 검토 중',
+        summary: '설계 검토 중',
+        body: '설계 검토 중',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+    ],
+    edges: [
+      {
+        id: 'edge:work-plan:status',
+        source: 'fact:work-plan:status',
+        relation: 'about',
+        target: 'topic:work-plan',
+        kind: 'about',
+        declaredBy: null,
+      },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  }
+
+  const built = buildOntologyResourceNodes({
+    telemetry: idleTelemetry({ cpuPct: 18, memUsedRatio: 0.44, diskFreeGb: 72 }),
+    quotas: [
+      {
+        engineId: 'codex-weekly',
+        label: 'Codex 주간 한도',
+        usedRatio: 0.22,
+        windowStartMs,
+        resetsAtMs,
+        perishable: true,
+        isPaidCredit: false,
+      },
+      {
+        engineId: 'paid-meter',
+        label: '유료 API 크레딧',
+        usedRatio: 0.35,
+        perishable: false,
+        isPaidCredit: true,
+      },
+    ],
+    nowMs: NOW_MS,
+  })
+
+  // Inject poisoned PII fields onto a copy to confirm strict allowlist projection drops them
+  const resourceNodes = built.nodes.map(n => ({
+    ...n,
+    accountEmail: 'synthetic-owner@example.test',
+    secretToken: 'should-never-appear-in-graph',
+  }))
+
+  const rawGraphBefore = JSON.stringify(rawGraph)
+  const resourceNodesBefore = JSON.stringify(resourceNodes)
+
+  const projected = projectResourceNodesIntoOntologyGraph(rawGraph, resourceNodes)
+
+  // 1. Strictly pure & non-mutating
+  assert.equal(JSON.stringify(rawGraph), rawGraphBefore)
+  assert.equal(JSON.stringify(resourceNodes), resourceNodesBefore)
+  assert.notEqual(projected, rawGraph)
+  assert.notEqual(projected.nodes, rawGraph.nodes)
+  assert.notEqual(projected.edges, rawGraph.edges)
+  assert.equal(rawGraph.nodes.length, 2)
+  assert.equal(rawGraph.edges.length, 1)
+
+  // 2. Concept + fact nodes projected cleanly with expected ontology metadata
+  const machineNode = projected.nodes.find(n => n.id === 'resource:local-machine')
+  const machineFact = projected.nodes.find(n => n.id === 'fact:resource:local-machine:state')
+  const codexNode = projected.nodes.find(n => n.id === 'resource:quota:codex-weekly')
+  const codexCapFact = projected.nodes.find(n => n.id === 'fact:resource:quota:codex-weekly:capacity')
+  const codexResetFact = projected.nodes.find(n => n.id === 'fact:resource:quota:codex-weekly:reset')
+  const paidNode = projected.nodes.find(n => n.id === 'resource:quota:paid-meter')
+  const paidCapFact = projected.nodes.find(n => n.id === 'fact:resource:quota:paid-meter:capacity')
+
+  assert.ok(machineNode && machineFact && codexNode && codexCapFact && codexResetFact && paidNode && paidCapFact)
+  assert.equal(machineNode.type, 'resource')
+  assert.equal(machineNode.timeSlice, 'present')
+  assert.equal(machineNode.layer, 'physical')
+  assert.equal(machineNode.ephemeralResourceProjection, true)
+
+  assert.equal(machineFact.type, 'fact')
+  assert.equal(machineFact.subjectId, 'resource:local-machine')
+  assert.equal(machineFact.timeSlice, 'present')
+  assert.equal(machineFact.ephemeralResourceProjection, true)
+
+  assert.equal(codexNode.type, 'resource')
+  assert.equal(codexNode.timeSlice, 'present')
+  assert.equal(codexNode.perishable, true)
+  assert.equal(codexNode.ephemeralResourceProjection, true)
+
+  assert.equal(codexCapFact.type, 'fact')
+  assert.equal(codexCapFact.subjectId, 'resource:quota:codex-weekly')
+  assert.equal(codexCapFact.timeSlice, 'present')
+  assert.equal(codexCapFact.ephemeralResourceProjection, true)
+
+  assert.equal(codexResetFact.type, 'fact')
+  assert.equal(codexResetFact.subjectId, 'resource:quota:codex-weekly')
+  assert.equal(codexResetFact.timeSlice, 'future')
+  assert.equal(codexResetFact.at, resetsAtIso)
+  assert.equal(codexResetFact.perishable, true)
+  assert.equal(codexResetFact.ephemeralResourceProjection, true)
+
+  assert.equal(paidNode.type, 'resource')
+  assert.equal(paidNode.isPaidCredit, true)
+  assert.equal(paidNode.perishable, false)
+  assert.equal(projected.nodes.find(n => n.id === 'fact:resource:quota:paid-meter:reset'), undefined)
+
+  // 3. Zero PII, zero dev jargon, zero em-dashes in user-facing projected text
+  const projectedJson = JSON.stringify(projected)
+  assert.equal(projectedJson.includes('synthetic-owner@example.test'), false)
+  assert.equal(projectedJson.includes('should-never-appear-in-graph'), false)
+  assert.equal(projectedJson.includes('\u2014'), false)
+
+  const jargonRe = /\b(?:physicalLoad|expiryPressure|depletionRisk|backlogValue|headroom|initiative|concurrency|CPU|RAM|worker|quota|API|DREAM)\b|\u2014/i
+  for (const node of projected.nodes.filter(n => n.ephemeralResourceProjection === true)) {
+    for (const field of ['label', 'attribute', 'value', 'summary', 'body', 'displayFact']) {
+      if (typeof node[field] === 'string') {
+        assert.equal(jargonRe.test(node[field]), false, `jargon leaked in ${node.id}.${field}: ${node[field]}`)
+      }
+    }
+  }
+
+  // 4. Clean deduplication across repeated calls & duplicate input entries
+  const projectedTwice = projectResourceNodesIntoOntologyGraph(projected, [...resourceNodes, ...resourceNodes])
+  assert.equal(projectedTwice.nodes.length, projected.nodes.length)
+  assert.equal(projectedTwice.edges.length, projected.edges.length)
+  assert.equal(new Set(projectedTwice.nodes.map(n => n.id)).size, projectedTwice.nodes.length)
+  assert.equal(new Set(projectedTwice.edges.map(e => e.id)).size, projectedTwice.edges.length)
+
+  // Also works when given the full buildOntologyResourceNodes() projection object
+  const projectedFromObj = projectResourceNodesIntoOntologyGraph(rawGraph, built)
+  assert.equal(projectedFromObj.nodes.length, projected.nodes.length)
+
+  // 5. Zero new lint findings on projected graph
+  const baseLint = lintOntologyGraph(rawGraph)
+  const projLint = lintOntologyGraph(projected)
+  assert.equal(projLint.findings.length, baseLint.findings.length, `unexpected lint findings: ${JSON.stringify(projLint.findings)}`)
+
+  // 6. Feeds cleanly into buildOntologyWorldLoopModel and exposes present + future reset timeline
+  const quotaLoopModel = buildOntologyWorldLoopModel(projected, {
+    subjectId: 'resource:quota:codex-weekly',
+    nowMs: NOW_MS,
+  })
+  assert.ok(quotaLoopModel.topics.some(t => t.id === 'resource:local-machine'))
+  assert.ok(quotaLoopModel.topics.some(t => t.id === 'resource:quota:codex-weekly'))
+  assert.ok(quotaLoopModel.topics.some(t => t.id === 'topic:work-plan'))
+  assert.equal(quotaLoopModel.focusedTopic?.id, 'resource:quota:codex-weekly')
+  assert.ok(quotaLoopModel.focusedTopic?.availableSlices.includes('present'))
+  assert.ok(quotaLoopModel.focusedTopic?.availableSlices.includes('future'))
+
+  const presentSlice = quotaLoopModel.focusedTopic.slices.find(s => s.slice === 'present')
+  const futureSlice = quotaLoopModel.focusedTopic.slices.find(s => s.slice === 'future')
+  assert.ok(presentSlice && presentSlice.entries.some(e => e.factId === 'fact:resource:quota:codex-weekly:capacity'))
+  assert.ok(futureSlice && futureSlice.entries.some(e => e.factId === 'fact:resource:quota:codex-weekly:reset'))
+  const futureEntry = futureSlice.entries.find(e => e.factId === 'fact:resource:quota:codex-weekly:reset')
+  assert.match(futureEntry.title, /초기화 예정/)
+  assert.match(futureEntry.asOfLine, /2026\.12\.11 00:00/)
+
+  const machineLoopModel = buildOntologyWorldLoopModel(projected, {
+    subjectId: 'resource:local-machine',
+    nowMs: NOW_MS,
+  })
+  assert.equal(machineLoopModel.focusedTopic?.id, 'resource:local-machine')
+  const machinePresent = machineLoopModel.focusedTopic.slices.find(s => s.slice === 'present')
+  assert.ok(machinePresent && machinePresent.entries.some(e => e.factId === 'fact:resource:local-machine:state'))
 })

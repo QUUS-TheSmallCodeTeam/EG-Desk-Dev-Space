@@ -8,13 +8,17 @@ import path from 'node:path'
 import { guardBridgeRequest, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
 import { createSystemResourceMonitor } from './system-resource-monitor.mjs'
 import { openOntologyStore } from './egdesk-ontology-store.mjs'
+import { createOntologyHttpHandler } from './egdesk-ontology-http.mjs'
+import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import {
   ONTOLOGY_RESOURCE_SCHEMA,
+  buildOntologyResourceNodes,
   createResourceUtilizationHttpHandler,
   extractBridgeQuotas,
   extractBridgeTelemetry,
   extractOntologyBacklog,
 } from './resource-utilization.mjs'
+import { buildOntologyWorldLoopModel } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
 import { validateVisualBrief } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
 import { projectBriefToSpatialPlan } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs'
 
@@ -811,4 +815,118 @@ test('codex-bridge-server.mjs wires GET /v1/resource-utilization and GET /v1/res
   const sysIdx = source.indexOf("if (req.method === 'GET' && route === '/system/resources')")
   const utilIdx = source.indexOf('if (await handleResourceUtilizationHttp(req, res, url)) return')
   assert.ok(sysIdx > 0 && utilIdx > sysIdx, 'resource-utilization route must be mounted after /system/resources')
+})
+
+test('opt-in GET /ontology/graph?includeResources=1 wires live bridge telemetry + quotas into Ontology graph without SQLite mutation or PII leak', async t => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-ortl-bridge-'))
+  const store = openOntologyStore({ dbPath: path.join(tmpDir, 'ontology.sqlite') })
+  const baseGraph = buildSyntheticOntologyGraph()
+  store.importGraph(baseGraph)
+
+  const monitor = makeSyntheticMonitor({ cpuPct: 14, memUsedRatio: 0.38, diskFreeGb: 76 })
+  await monitor.sample()
+
+  const binding = { profileId: 'a'.repeat(64), token: 'b'.repeat(64) }
+  const codexResetMs = NOW_MS + 18 * HOUR_MS
+  const claudeResetMs = NOW_MS + 24 * HOUR_MS
+
+  const readResourceNodes = async () => {
+    const sample = await monitor.sample()
+    const telemetry = extractBridgeTelemetry({ sample, activeWorkers: 1, userForegroundActive: false })
+    const quotas = extractBridgeQuotas({
+      codexAuth: {
+        isLoggedIn: true,
+        authMode: 'chatgpt',
+        accountEmail: 'synthetic-owner@example.test',
+        accountId: 'acct-secret-ortl',
+        rateLimits: {
+          secondary: { usedPercent: 20, windowMinutes: 7 * 24 * 60, resetsAt: codexResetMs },
+          reachedType: null,
+          usageAllowed: true,
+          observedAt: NOW_MS,
+        },
+      },
+      claudeEngine: {
+        auth: { authMethod: 'claudeai', email: 'claude-private@example.test' },
+        usage: {
+          windows: [{ window: 'weekly', usedPercent: 30, windowMinutes: 7 * 24 * 60, resetsAt: claudeResetMs }],
+          creditsRequired: false,
+          billing: null,
+        },
+      },
+    })
+    return buildOntologyResourceNodes({ telemetry, quotas, nowMs: NOW_MS }).nodes
+  }
+
+  let port = 0
+  let handleOntology = null
+  const server = createServer(async (req, res) => {
+    if (!guardBridgeRequest(req, port)) {
+      sendJson(res, 403, { error: 'Loopback origin required' })
+      return
+    }
+    const url = new URL(req.url, `http://127.0.0.1:${port}`)
+    if (await handleOntology(req, res, url)) return
+    sendJson(res, 404, { error: 'Not found' })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  port = server.address().port
+  handleOntology = createOntologyHttpHandler({
+    binding,
+    store,
+    runtime: inspectSqliteRuntime(),
+    port,
+    readResourceNodes,
+  })
+
+  t.after(async () => {
+    monitor.close()
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+    store.close()
+    rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  const headers = {
+    host: `127.0.0.1:${port}`,
+    'x-egdesk-ontology-profile': binding.profileId,
+    'x-egdesk-ontology-token': binding.token,
+  }
+
+  // 1. Default GET /ontology/graph omits ephemeral resource nodes
+  const defaultRes = await rawLoopbackRequest({ port, reqPath: '/ontology/graph', headers })
+  assert.equal(defaultRes.status, 200)
+  assert.equal(defaultRes.json.nodes.some(n => n.ephemeralResourceProjection === true), false)
+  assert.equal(defaultRes.json.nodes.length, baseGraph.nodes.length)
+
+  // 2. Opt-in GET /ontology/graph?includeResources=1 projects machine + quota timelines
+  const projectedRes = await rawLoopbackRequest({ port, reqPath: '/ontology/graph?includeResources=1', headers })
+  assert.equal(projectedRes.status, 200)
+  assert.ok(projectedRes.json.nodes.some(n => n.id === 'resource:local-machine' && n.ephemeralResourceProjection === true))
+  assert.ok(projectedRes.json.nodes.some(n => n.id === 'resource:quota:codex-weekly' && n.ephemeralResourceProjection === true))
+  assert.ok(projectedRes.json.nodes.some(n => n.id === 'fact:resource:quota:codex-weekly:reset' && n.timeSlice === 'future' && n.at === new Date(codexResetMs).toISOString()))
+  assert.ok(projectedRes.json.nodes.some(n => n.id === 'fact:resource:quota:claude-weekly:reset' && n.timeSlice === 'future' && n.at === new Date(claudeResetMs).toISOString()))
+
+  // 3. Zero PII/account credentials leaked in projected payload
+  assert.equal(projectedRes.text.includes('synthetic-owner@example.test'), false)
+  assert.equal(projectedRes.text.includes('claude-private@example.test'), false)
+  assert.equal(projectedRes.text.includes('acct-secret-ortl'), false)
+
+  // 4. SQLite store remains 100% unmutated
+  const persistedAfter = store.readGraph()
+  assert.equal(persistedAfter.nodes.length, baseGraph.nodes.length)
+  assert.equal(persistedAfter.nodes.some(n => n.ephemeralResourceProjection === true), false)
+
+  // 5. Projected HTTP graph renders cleanly in buildOntologyWorldLoopModel with future reset timeline
+  const loopModel = buildOntologyWorldLoopModel(projectedRes.json, {
+    subjectId: 'resource:quota:codex-weekly',
+    nowMs: NOW_MS,
+  })
+  assert.equal(loopModel.focusedTopic?.id, 'resource:quota:codex-weekly')
+  const futureSlice = loopModel.focusedTopic.slices.find(s => s.slice === 'future')
+  assert.ok(futureSlice && futureSlice.entries.some(e => e.factId === 'fact:resource:quota:codex-weekly:reset'))
+
+  // 6. Verify codex-bridge-server.mjs wires readResourceNodes into createOntologyHttpHandler
+  const bridgeSource = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(bridgeSource, /readResourceNodes:\s*readLiveOntologyResourceNodes/)
 })

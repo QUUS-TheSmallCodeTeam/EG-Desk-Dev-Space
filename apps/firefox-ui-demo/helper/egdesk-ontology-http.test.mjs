@@ -10,6 +10,7 @@ import { openOntologyStore } from './egdesk-ontology-store.mjs'
 import { inspectSqliteRuntime } from './egdesk-sqlite-runtime.mjs'
 import { computeBridgeBuildHash } from './egdesk-bridge-build.mjs'
 import { checkExistingOntologyBridge, createOntologyHttpHandler, handleOntologyHttp, ontologyHealth, ontologyProfileId, ontologyStoragePaths, openBoundOntologyStore, prepareOntologyProfileBinding, readOntologyProfileBinding } from './egdesk-ontology-http.mjs'
+import { buildOntologyResourceNodes } from './resource-utilization.mjs'
 
 const bundled = fileURLToPath(new URL('../overlay/resources/ontology/graph.json', import.meta.url))
 const fixtureGraph = readFileSync(bundled)
@@ -286,4 +287,93 @@ test('Mac launcher checks reuse before profile writes and again before actual re
   assert.ok(checks[0] < source.indexOf('"$SCRIPT_DIR/write-userjs.sh"'))
   assert.ok(checks[0] < source.indexOf('cp -R'))
   assert.ok(checks[1] < source.indexOf('nohup "$SCRIPT_DIR/run-codex-bridge.sh"'))
+})
+
+test('GET /ontology/graph stays byte-identical by default while ?includeResources=1 projects ephemeral resources without mutating SQLite', async t => {
+  const { profilePath, dataDir } = fixture(t)
+  const binding = prepareOntologyProfileBinding({ profilePath, dataDir })
+  const store = openBoundOntologyStore({ binding, dataDir, openStore: openOntologyStore })
+  const nowMs = Date.UTC(2026, 11, 10, 6, 0, 0)
+  const resetsAtMs = nowMs + 18 * 60 * 60 * 1000
+  const resetsAtIso = new Date(resetsAtMs).toISOString()
+
+  let resourceReads = 0
+  const readResourceNodes = async () => {
+    resourceReads += 1
+    return buildOntologyResourceNodes({
+      telemetry: { cpuPct: 16, memUsedRatio: 0.4, diskFreeGb: 75, batteryPct: 100, onAcPower: true, userForegroundActive: false, activeWorkers: 0 },
+      quotas: [
+        {
+          engineId: 'codex-weekly',
+          label: 'Codex 주간 한도',
+          usedRatio: 0.2,
+          windowStartMs: nowMs - 6 * 24 * 60 * 60 * 1000,
+          resetsAtMs,
+          perishable: true,
+          isPaidCredit: false,
+        },
+      ],
+      nowMs,
+    }).nodes
+  }
+
+  let handler
+  const server = createServer((req, res) => void handler(req, res, new URL(req.url, 'http://127.0.0.1')))
+  try {
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
+    const port = server.address().port
+    handler = createOntologyHttpHandler({ binding, store, runtime: inspectSqliteRuntime(), port, readResourceNodes })
+    const base = `http://127.0.0.1:${port}`
+
+    // 1. Default GET /ontology/graph is 100% byte-identical and never calls readResourceNodes
+    const defaultRes = await fetch(`${base}/ontology/graph`, { headers: auth(binding) })
+    assert.equal(defaultRes.status, 200)
+    const defaultBody = await defaultRes.json()
+    assert.deepEqual(defaultBody, JSON.parse(fixtureGraph))
+    assert.equal(resourceReads, 0)
+    assert.equal(defaultBody.nodes.some(n => n.ephemeralResourceProjection === true), false)
+
+    // 2. Opt-in GET /ontology/graph?includeResources=1 projects local machine + quota reset timeline
+    const projectedRes = await fetch(`${base}/ontology/graph?includeResources=1`, { headers: auth(binding) })
+    assert.equal(projectedRes.status, 200)
+    assert.equal(projectedRes.headers.get('x-egdesk-ontology-profile'), binding.profileId)
+    assert.equal(resourceReads, 1)
+    const projectedBody = await projectedRes.json()
+
+    const machineNode = projectedBody.nodes.find(n => n.id === 'resource:local-machine')
+    const quotaNode = projectedBody.nodes.find(n => n.id === 'resource:quota:codex-weekly')
+    const resetFact = projectedBody.nodes.find(n => n.id === 'fact:resource:quota:codex-weekly:reset')
+    assert.ok(machineNode && machineNode.type === 'resource' && machineNode.ephemeralResourceProjection === true)
+    assert.ok(quotaNode && quotaNode.type === 'resource' && quotaNode.ephemeralResourceProjection === true)
+    assert.ok(resetFact && resetFact.timeSlice === 'future' && resetFact.at === resetsAtIso && resetFact.ephemeralResourceProjection === true)
+
+    // 3. SQLite store remains 100% unmutated after ?includeResources=1
+    assert.deepEqual(store.readGraph(), JSON.parse(fixtureGraph))
+
+    // 4. Strict query guard rejects extra params or health query with 404 before reading resources
+    const badExtraParam = await fetch(`${base}/ontology/graph?includeResources=1&profile=/tmp`, { headers: auth(binding) })
+    assert.equal(badExtraParam.status, 404)
+    const badHealthParam = await fetch(`${base}/ontology/health?includeResources=1`, { headers: auth(binding) })
+    assert.equal(badHealthParam.status, 404)
+    assert.equal(resourceReads, 1)
+
+    // 5. Loopback/token guard still enforced for ?includeResources=1
+    const badToken = await fetch(`${base}/ontology/graph?includeResources=1`, { headers: { ...auth(binding), 'x-egdesk-ontology-token': '0'.repeat(64) } })
+    assert.equal(badToken.status, 403)
+    assert.equal(resourceReads, 1)
+
+    // 6. Fail-safe when readResourceNodes throws: returns base graph without 503
+    const throwingRes = await call({
+      binding,
+      store,
+      runtime: inspectSqliteRuntime(),
+      readResourceNodes: async () => { throw new Error('telemetry probe failed') },
+    }, 'GET', '/ontology/graph?includeResources=1', auth(binding))
+    assert.equal(throwingRes.status, 200)
+    assert.deepEqual(throwingRes.data, JSON.parse(fixtureGraph))
+  } finally {
+    server.closeAllConnections()
+    await new Promise(resolve => server.close(resolve))
+    store.close()
+  }
 })

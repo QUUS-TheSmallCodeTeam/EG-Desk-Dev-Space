@@ -109,6 +109,7 @@ import { createProfileAccessFailures } from './egdesk-profile-access.mjs'
 import { createEGDeskFileMount, requireEGDeskNodeRuntime } from './egdesk-file-mount.mjs'
 import { createSystemResourceMonitor } from './system-resource-monitor.mjs'
 import { createResourceUtilizationHttpHandler } from './resource-utilization.mjs'
+import { buildOntologyResourceNodes, extractBridgeQuotas, extractBridgeTelemetry } from './resource-utilization.mjs'
 import { createLocalCapacity } from './egdesk-local-capacity.mjs'
 import { WORKFLOW_OWNER, openWorkflowRuntime } from './egdesk-workflow-runtime.mjs'
 import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
@@ -1026,6 +1027,52 @@ const talkUndoLayoutOn = () => process.env.EGDESK_TALK_UNDO_LAYOUT === 'on'
 const talkUndoLayout = talkUndoLayoutOn()
   ? createTalkUndoLayout({ ...qaTalkOpt, enabled: () => talkUndoLayoutOn() && decisionUsable(), client: modeGatedClient(decisionClient, { mode: () => bridgeSettings.decisionContext.mode, configured: () => decisionConfigured() }) })
   : null
+// Shared live telemetry + quota readers for /v1/resource-utilization and opt-in GET /ontology/graph?includeResources=1 (read-only, zero SQLite writes, zero PII).
+const sampleLiveSystemResources = () => systemResourceMonitor.sample(
+  isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { detailOpen: false, occluded: false } : undefined
+)
+const countLiveActiveWorkers = () => {
+  let activeChatRuns = 0
+  try {
+    for (const run of chat.runs.values()) {
+      if (!['completed', 'interrupted', 'failed', 'cancelled', 'unknown', 'unavailable'].includes(run?.status)) {
+        activeChatRuns += 1
+      }
+    }
+  } catch {}
+  let claudeTurns = 0
+  try { claudeTurns = Number(claudeEngine.stats?.().activeTurns) || 0 } catch {}
+  return Math.max(activeChatRuns, claudeTurns)
+}
+const isLiveUserForegroundActive = () => {
+  try {
+    const rows = presenceMirror.snapshot()
+    return Array.isArray(rows) && rows.some(row => row?.self === true && row?.active === true)
+  } catch { return false }
+}
+const readLiveCodexAuthSnapshot = () => ({
+  isLoggedIn: authState.isLoggedIn === true,
+  authMode: authState.authMode ?? null,
+  rateLimits: authState.rateLimits ?? null,
+})
+const readLiveClaudeEngineSnapshot = () => {
+  try { return claudeEngine.summary?.() ?? null } catch { return null }
+}
+const readLiveOntologyResourceNodes = async () => {
+  let sample = null
+  try { sample = await sampleLiveSystemResources() } catch { sample = null }
+  const telemetry = extractBridgeTelemetry({
+    sample,
+    activeWorkers: countLiveActiveWorkers(),
+    userForegroundActive: isLiveUserForegroundActive(),
+  })
+  const quotas = extractBridgeQuotas({
+    codexAuth: readLiveCodexAuthSnapshot(),
+    claudeEngine: readLiveClaudeEngineSnapshot(),
+  })
+  return buildOntologyResourceNodes({ telemetry, quotas, nowMs: Date.now() }).nodes
+}
+
 const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBinding, store: ensureOntologyStore, runtime: sqliteRuntime, port: BRIDGE_PORT, membrain: membrainOntology, settingsTalk: chatSettingsTalk, boardBindTalk, runProjectTalk, ...(boardMembershipTalk ? { boardMembershipTalk } : {}), ...(showByTalk ? { showTalk: showByTalk } : {}), ...(boardOpenTalk ? { boardOpenTalk } : {}), ...(memoryShowTalk ? { memoryShowTalk } : {}), ...(memoByTalk ? { memoTalk: memoByTalk } : {}), ...(talkUndoLayout ? { talkUndoLayout } : {}),
   ...(memoryFlowTalk ? { memoryFlowTalk } : {}),
   // Round l (L109, flag EGDESK_ONTOLOGY_WINDOW_LOG, Z-FLAG-W3 default on; opt out with =off/0/false/no/disabled): the window's MemBrain log and its revert path.
@@ -1040,7 +1087,9 @@ const handleOntologyHttp = createOntologyHttpHandler({ binding: () => ontologyBi
     || (!['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_ONTOLOGY_HUMAN_MAP ?? '').trim().toLowerCase())
       && !['off', '0', 'false', 'no', 'disabled'].includes(String(process.env.EGDESK_ONTOLOGY_MAP_V2 ?? '').trim().toLowerCase())),
   // Flag EGDESK_MEMBRAIN_FACT_SPLIT (default off): marks /ontology/graph for displayFact/quote split rendering.
-  factSplit: factSplitOn })
+  factSplit: factSplitOn,
+  // Opt-in GET /ontology/graph?includeResources=1: ephemeral projection of live local machine + quota reset timelines (never persisted to SQLite).
+  readResourceNodes: readLiveOntologyResourceNodes })
 const handleMemoryEvidenceHttp = createMemoryEvidenceHttpHandler({ port: BRIDGE_PORT,
   ensureAuth: hints => ensureChatAuth(hints, { allowIsolated: true, requireClientPair: true }),
   resolveDm: hints => chat.memoryDmAuthority(hints), captures: contextStore, getEvidence: getMemoryEvidence,
@@ -1601,36 +1650,11 @@ const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler({
   port: BRIDGE_PORT,
   guard: guardBridgeRequest,
   send: sendJson,
-  sampleSystemResources: () => systemResourceMonitor.sample(
-    isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { detailOpen: false, occluded: false } : undefined
-  ),
-  getActiveWorkers: () => {
-    let activeChatRuns = 0
-    try {
-      for (const run of chat.runs.values()) {
-        if (!['completed', 'interrupted', 'failed', 'cancelled', 'unknown', 'unavailable'].includes(run?.status)) {
-          activeChatRuns += 1
-        }
-      }
-    } catch {}
-    let claudeTurns = 0
-    try { claudeTurns = Number(claudeEngine.stats?.().activeTurns) || 0 } catch {}
-    return Math.max(activeChatRuns, claudeTurns)
-  },
-  getUserForegroundActive: () => {
-    try {
-      const rows = presenceMirror.snapshot()
-      return Array.isArray(rows) && rows.some(row => row?.self === true && row?.active === true)
-    } catch { return false }
-  },
-  getCodexAuth: () => ({
-    isLoggedIn: authState.isLoggedIn === true,
-    authMode: authState.authMode ?? null,
-    rateLimits: authState.rateLimits ?? null,
-  }),
-  getClaudeEngine: () => {
-    try { return claudeEngine.summary?.() ?? null } catch { return null }
-  },
+  sampleSystemResources: sampleLiveSystemResources,
+  getActiveWorkers: countLiveActiveWorkers,
+  getUserForegroundActive: isLiveUserForegroundActive,
+  getCodexAuth: readLiveCodexAuthSnapshot,
+  getClaudeEngine: readLiveClaudeEngineSnapshot,
   getOntologyStore: () => ensureOntologyStore(),
   getPendingDreamTurns: () => {
     if (!chat.dream || typeof chat.dream.pending !== 'function') return 0
