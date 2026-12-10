@@ -93,6 +93,7 @@ function createStrictSpatialDom() {
 
     setAttribute(k, v) { this.attrs.set(String(k), String(v)); }
     getAttribute(k) { return this.attrs.has(String(k)) ? this.attrs.get(String(k)) : null; }
+    removeAttribute(k) { this.attrs.delete(String(k)); }
 
     appendChild(child) {
       if (child.parentNode && child.parentNode !== this) {
@@ -1070,4 +1071,184 @@ test('Round 5 fix #3: SVG edge label pill <rect class="egd-brief-spatial-edge-la
   assert.notEqual(Number(apiCallLabelG.children[1].getAttribute('x')), beforeTextX, 'drag updates label text x');
 
   ctrl.collapse('brief-r5-edge-pills');
+});
+
+test('Round 6 #1: [정렬] reset-layout button is hidden initially, appears on drag, resets node coords & SVG edges/pills, calls onLayoutReset, and re-hides', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const resetCalls = [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onLayoutReset: (briefId, meta) => resetCalls.push({ briefId, meta }),
+  });
+
+  const openCanvasCards = [
+    { id: 'card-file-bridge', type: 'file', title: 'egdesk-brief-http.mjs', geometry: { x: 1480, y: 180, width: 420, height: 300 } },
+    { id: 'card-onto-1', type: 'ontology', title: '기억 지도 V2', geometry: { x: 1480, y: 560, width: 460, height: 340 } },
+    { id: 'card-browser-1', type: 'browser', title: 'Live Dashboard', geometry: { x: 1480, y: 980, width: 520, height: 360 } },
+  ];
+
+  const brief = sampleSpatialBrief({ id: 'brief-r6-reset' });
+  const expanded = ctrl.expand(brief, { originX: 120, originY: 120, openCanvasCards });
+  assert.equal(expanded.ok, true);
+
+  const frameHead = worldLayer.querySelector('.egd-brief-spatial-frame-head');
+  assert.ok(frameHead, 'frame header carries .egd-brief-spatial-frame-head');
+  const resetBtn = frameHead.querySelector('.egd-brief-spatial-reset-btn');
+  assert.ok(resetBtn, 'whisper-quiet .egd-brief-spatial-reset-btn is mounted in frame header');
+  assert.equal(resetBtn.textContent, '정렬');
+  assert.equal(resetBtn.getAttribute('data-spatial-action'), 'reset-layout');
+  assert.equal(resetBtn.hidden, true, '[정렬] button starts hidden when neatly aligned');
+  assert.equal(resetBtn.getAttribute('hidden'), '');
+
+  // Snapshot initial clean projected coords, frame bounds, SVG edge paths, and label pill coords
+  const nodeEls = worldLayer.querySelectorAll('.egd-brief-spatial-node');
+  const cleanCoords = new Map(nodeEls.map(el => [el.dataset.nodeId, { x: Number(el.dataset.x), y: Number(el.dataset.y) }]));
+  const cleanFrameBounds = { ...ctrl.getState().frameBounds['brief-r6-reset'] };
+  const svgEl = expanded.svgEl;
+  const cleanEdgePaths = new Map(
+    svgEl.querySelectorAll('.egd-brief-spatial-edge').map(g => [
+      g.getAttribute('data-edge-id'),
+      g.querySelector('.egd-brief-spatial-edge-path').getAttribute('d'),
+    ])
+  );
+  const cleanLabelCoords = new Map(
+    svgEl.querySelectorAll('.egd-brief-spatial-edge-label').map(lg => [
+      lg.getAttribute('data-edge-id'),
+      {
+        rx: lg.children[0].getAttribute('x'),
+        ry: lg.children[0].getAttribute('y'),
+        tx: lg.children[1].getAttribute('x'),
+        ty: lg.children[1].getAttribute('y'),
+      },
+    ])
+  );
+
+  // Drag two nodes to dirty the layout
+  const heroEl = nodeEls.find(el => el.dataset.blockId === 'b-hero');
+  const flowEl = nodeEls.find(el => el.dataset.blockId === 'b-flow');
+  assert.ok(heroEl && flowEl);
+
+  heroEl.dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100 });
+  doc.dispatch('pointermove', { clientX: 280, clientY: 210 });
+  doc.dispatch('pointerup', { clientX: 280, clientY: 210 });
+
+  assert.equal(resetBtn.hidden, false, '[정렬] button reveals immediately after user drags a node');
+  assert.equal(resetBtn.getAttribute('hidden'), null);
+
+  flowEl.dispatch('pointerdown', { button: 0, clientX: 150, clientY: 150 });
+  doc.dispatch('pointermove', { clientX: 310, clientY: 320 });
+  doc.dispatch('pointerup', { clientX: 310, clientY: 320 });
+
+  assert.notEqual(Number(heroEl.dataset.x), cleanCoords.get(heroEl.dataset.nodeId).x);
+  assert.notEqual(Number(flowEl.dataset.y), cleanCoords.get(flowEl.dataset.nodeId).y);
+
+  // Progressive update while offsets exist keeps [정렬] visible
+  ctrl.update(brief, { openCanvasCards });
+  const resetBtnAfterUpdate = worldLayer.querySelector('.egd-brief-spatial-reset-btn');
+  assert.equal(resetBtnAfterUpdate.hidden, false, '[정렬] stays visible across update() while manual offsets exist');
+
+  // Click [정렬] -> snaps all nodes, frame, SVG edges, and label pills back cleanly and re-hides button
+  resetBtnAfterUpdate.dispatch('click');
+
+  assert.equal(resetBtnAfterUpdate.hidden, true, '[정렬] re-hides immediately after layout reset');
+  assert.equal(resetBtnAfterUpdate.getAttribute('hidden'), '');
+  assert.equal(resetCalls.length, 1);
+  assert.equal(resetCalls[0].briefId, 'brief-r6-reset');
+  assert.deepEqual(resetCalls[0].meta.frameBounds, cleanFrameBounds);
+  assert.deepEqual(ctrl.getState().frameBounds['brief-r6-reset'], cleanFrameBounds);
+
+  for (const el of worldLayer.querySelectorAll('.egd-brief-spatial-node')) {
+    const clean = cleanCoords.get(el.dataset.nodeId);
+    assert.equal(Number(el.dataset.x), clean.x, `node ${el.dataset.nodeId} x restored`);
+    assert.equal(Number(el.dataset.y), clean.y, `node ${el.dataset.nodeId} y restored`);
+    assert.equal(el.style.left, `${clean.x}px`);
+    assert.equal(el.style.top, `${clean.y}px`);
+  }
+
+  const resetSvg = edgeLayer.querySelector('.egd-brief-spatial-edges');
+  for (const g of resetSvg.querySelectorAll('.egd-brief-spatial-edge')) {
+    const edgeId = g.getAttribute('data-edge-id');
+    assert.equal(
+      g.querySelector('.egd-brief-spatial-edge-path').getAttribute('d'),
+      cleanEdgePaths.get(edgeId),
+      `edge ${edgeId} SVG path d restored`
+    );
+  }
+  for (const lg of resetSvg.querySelectorAll('.egd-brief-spatial-edge-label')) {
+    const edgeId = lg.getAttribute('data-edge-id');
+    const cleanLbl = cleanLabelCoords.get(edgeId);
+    assert.equal(lg.children[0].getAttribute('x'), cleanLbl.rx);
+    assert.equal(lg.children[0].getAttribute('y'), cleanLbl.ry);
+    assert.equal(lg.children[1].getAttribute('x'), cleanLbl.tx);
+    assert.equal(lg.children[1].getAttribute('y'), cleanLbl.ty);
+  }
+
+  // Programmatic resetLayout() returns { ok: true, reset: true } and handles unknown briefId cleanly
+  const progRes = ctrl.resetLayout('brief-r6-reset');
+  assert.equal(progRes.ok, true);
+  assert.equal(progRes.reset, true);
+  assert.equal(resetCalls.length, 2);
+  assert.equal(ctrl.resetLayout('missing-brief').ok, false);
+
+  ctrl.collapse('brief-r6-reset');
+});
+
+test('Round 6 #2: double-click spatial node fires onNodeFocus (without interfering with checkboxes/buttons) and double-click empty frame fires onFrameOverview', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const focusEvents = [];
+  const overviewEvents = [];
+
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onNodeFocus: payload => focusEvents.push(payload),
+    onFrameOverview: payload => overviewEvents.push(payload),
+  });
+
+  const expanded = ctrl.expand(sampleSpatialBrief({ id: 'brief-r6-dblclick' }), { originX: 140, originY: 160 });
+  assert.equal(expanded.ok, true);
+
+  const frameEl = worldLayer.querySelector('.egd-brief-spatial-frame');
+  const nodeEls = worldLayer.querySelectorAll('.egd-brief-spatial-node');
+  const targetNodeEl = nodeEls[1];
+
+  // Double-clicking a spatial node focuses & highlights it with exact bounds
+  targetNodeEl.dispatch('dblclick');
+  assert.equal(focusEvents.length, 1);
+  assert.equal(focusEvents[0].briefId, 'brief-r6-dblclick');
+  assert.equal(focusEvents[0].node.nodeId, targetNodeEl.dataset.nodeId);
+  assert.deepEqual(focusEvents[0].bounds, {
+    x: Number(targetNodeEl.dataset.x),
+    y: Number(targetNodeEl.dataset.y),
+    width: Number(targetNodeEl.dataset.width),
+    height: Number(targetNodeEl.dataset.height),
+  });
+  assert.equal(targetNodeEl.dataset.spatialActive, 'true', 'dblclick highlights focused spatial node');
+
+  // Double-clicking a checkbox button or card-ref button inside a node MUST NOT trigger onNodeFocus
+  const checkBtn = worldLayer.querySelector('.egd-brief-spatial-check-btn');
+  const refBtn = worldLayer.querySelector('[data-testid="spatial-node-card-ref"]');
+  assert.ok(checkBtn && refBtn);
+  checkBtn.dispatch('dblclick', { bubbles: true });
+  refBtn.dispatch('dblclick', { bubbles: true });
+  assert.equal(focusEvents.length, 1, 'interactive controls inside node must not trigger onNodeFocus');
+
+  // Double-clicking empty frame background fires onFrameOverview with current frameBounds
+  frameEl.dispatch('dblclick');
+  assert.equal(overviewEvents.length, 1);
+  assert.equal(overviewEvents[0].briefId, 'brief-r6-dblclick');
+  assert.deepEqual(overviewEvents[0].frameBounds, ctrl.getState().frameBounds['brief-r6-dblclick']);
+
+  // Double-clicking buttons in frame header MUST NOT trigger onFrameOverview
+  const collapseBtn = frameEl.querySelector('.egd-brief-spatial-collapse-btn');
+  const resetBtn = frameEl.querySelector('.egd-brief-spatial-reset-btn');
+  collapseBtn.dispatch('dblclick', { bubbles: true });
+  resetBtn.dispatch('dblclick', { bubbles: true });
+  assert.equal(overviewEvents.length, 1, 'header buttons must not trigger onFrameOverview');
+
+  ctrl.collapse('brief-r6-dblclick');
 });

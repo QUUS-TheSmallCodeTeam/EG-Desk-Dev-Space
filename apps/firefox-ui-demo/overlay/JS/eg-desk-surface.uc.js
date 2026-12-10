@@ -39369,10 +39369,31 @@
       const frameId = frameEl.getAttribute?.('data-frame-id') || frameEl.dataset?.frameId || frameEl.id || '';
       if (!frameId || seen.has(frameId)) continue;
       seen.add(frameId);
-      const title = String(frameEl.querySelector?.('.egd-entity-frame-title')?.textContent || frameEl.getAttribute?.('aria-label') || frameId).trim();
-      const subjectId = frameEl.getAttribute?.('data-entity-id') || frameEl.dataset?.entityId || '';
+      const title = String(
+        frameEl.querySelector?.('.egd-entity-frame-title')?.textContent
+        || frameEl.getAttribute?.('aria-label')
+        || frameEl.dataset?.title
+        || frameId,
+      ).trim();
+      const subjectId = frameEl.getAttribute?.('data-entity-id')
+        || frameEl.dataset?.entityId
+        || frameEl.dataset?.subjectId
+        || '';
       const geometry = liveCanvasCardWorldRect(frameEl, layer) || visualBriefCardGeometry(frameEl);
-      cards.push({ id: frameId, type: 'entity', kind: 'entity-frame', cardType: 'entity', title, subjectId, geometry });
+      if (!geometry) continue;
+      cards.push({
+        id: frameId,
+        type: 'entity',
+        kind: 'entity-frame',
+        cardType: 'entity',
+        title,
+        subjectId,
+        x: geometry.x,
+        y: geometry.y,
+        width: geometry.width,
+        height: geometry.height,
+        geometry,
+      });
     }
     return cards;
   }
@@ -39754,6 +39775,31 @@
           { x: node.x, y: node.y, width: node.width, height: node.height },
           { paddingPx: 96, maxZoom: 1.15 },
         );
+      },
+      onNodeFocus: ({ briefId, node, bounds } = {}) => {
+        if (!node) return;
+        const targetRect = bounds || { x: node.x, y: node.y, width: node.width, height: node.height };
+        spatialBriefControllerInstance?.highlightNode?.(node.nodeId, briefId || node.briefId);
+        if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+        glideCameraWithPreziArc(targetRect, {
+          paddingPx: 96,
+          preferredZoom: 1.0,
+          maxZoom: 1.0,
+          level: 'card',
+        });
+      },
+      onFrameOverview: ({ briefId, frameBounds } = {}) => {
+        const rect = frameBounds || spatialBriefControllerInstance?.getState?.()?.frameBounds?.[briefId];
+        if (!rect) return;
+        if (typeof ensurePreziArcPlayer === 'function') ensurePreziArcPlayer();
+        glideCameraWithPreziArc(rect, {
+          paddingPx: 72,
+          maxZoom: 0.95,
+          level: 'entity',
+        });
+      },
+      onLayoutReset: () => {
+        refreshDeskMinimap?.();
       },
       onCollapseToShell: (briefId) => {
         const host = visualBriefHostInstance || deskVisualBriefHost();
@@ -40267,6 +40313,7 @@
       frameBounds: {},
     },
     refreshSpatialCardEdges: (briefId = null) => spatialBriefControllerInstance?.refreshCardEdges?.(collectOpenCardsForSpatialBrief(), briefId) === true,
+    resetSpatialLayout: (briefId = null) => spatialBriefControllerInstance?.resetLayout?.(briefId) || { ok: false, reset: false, briefId: briefId || null },
     presentInFocus: (brief) => {
       const host = deskVisualBriefHost();
       const ok = host ? host.presentInFocus(brief) : false;
@@ -51824,7 +51871,8 @@
     let shapeDraw = null;
     viewport.addEventListener('mousedown', (ev) => {
       const isDeskBackground = ev.target === viewport || ev.target === layer
-        || !!ev.target?.classList?.contains?.('egd-board-region');
+        || !!ev.target?.classList?.contains?.('egd-board-region')
+        || !!ev.target?.classList?.contains?.('egd-brief-spatial-frame');
       if (!isDeskBackground) return;   // 카드/오버레이 클릭은 별도 처리
       if (typeof deskRevealCommitIfActive === 'function') deskRevealCommitIfActive(); // EGDESK_DESK_REVEAL_TRANSITION (default off)
       const closedLabel = finishCanvasLabelEdits();

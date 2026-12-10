@@ -87,11 +87,15 @@ function normalizeOpenCanvasCard(raw) {
   const id = cleanText(raw.id ?? raw.cardId, 120);
   if (!id) return null;
   const geometry = normalizeRect(raw.geometry ?? raw.rect ?? raw);
+  const type = cleanText(raw.type ?? raw.kind ?? raw.cardType, 40).toLowerCase();
   return {
     id,
-    type: cleanText(raw.type ?? raw.kind ?? raw.cardType, 40).toLowerCase(),
+    type,
+    kind: cleanText(raw.kind, 40).toLowerCase(),
+    cardType: cleanText(raw.cardType ?? raw.type ?? raw.kind, 40).toLowerCase(),
     title: cleanText(raw.title ?? raw.label, 180),
     url: cleanText(raw.url ?? raw.host, 400),
+    subjectId: cleanText(raw.subjectId ?? raw.entityId, 120),
     geometry,
     raw,
   };
@@ -975,9 +979,13 @@ function removeDomNode(el) {
 
 function isInteractiveDragTarget(target) {
   let curr = target;
-  for (let depth = 0; depth < 4 && curr; depth++) {
+  for (let depth = 0; depth < 6 && curr; depth++) {
     const tag = String(curr.tagName || '').toUpperCase();
     if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'A') {
+      return true;
+    }
+    const role = String(curr.getAttribute?.('role') || '').toLowerCase();
+    if (role === 'button' || role === 'checkbox' || role === 'switch') {
       return true;
     }
     if (curr.dataset?.noSpatialDrag === 'true' || curr.getAttribute?.('data-no-spatial-drag') === 'true') {
@@ -1126,6 +1134,9 @@ export function createSpatialBriefController({
   worldLayer,
   edgeLayer = null,
   onNodeClick = null,
+  onNodeFocus = null,
+  onFrameOverview = null,
+  onLayoutReset = null,
   onCollapseToShell = null,
   onSpotlightLiveCard = null,
   onChecklistToggle = null,
@@ -1349,10 +1360,43 @@ export function createSpatialBriefController({
     return svg;
   }
 
+  function syncResetButtonVisibility(entry) {
+    if (!entry?.resetBtn) return;
+    const hasManualOffsets = entry.draggedPositions.size > 0;
+    entry.resetBtn.hidden = !hasManualOffsets;
+    if (hasManualOffsets) {
+      entry.resetBtn.removeAttribute?.('hidden');
+    } else {
+      entry.resetBtn.setAttribute?.('hidden', '');
+    }
+  }
+
   function buildFrameEl(entry) {
     const { frame, brief, nodes } = entry.plan;
     const stepCount = Array.isArray(brief.steps) ? brief.steps.length : 0;
     const countText = stepCount > 0 ? `${stepCount}단계 · ${nodes.length}카드` : `${nodes.length}카드`;
+
+    const resetBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-reset-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'reset-layout',
+        title: '카드 배치를 기본 격자로 정렬',
+        'aria-label': '카드 배치를 기본 격자로 정렬',
+      },
+      data: {
+        testid: 'spatial-brief-reset-layout',
+        spatialAction: 'reset-layout',
+        briefId: frame.briefId,
+      },
+      text: '정렬',
+    });
+    entry.resetBtn = resetBtn;
+    syncResetButtonVisibility(entry);
+    resetBtn.addEventListener('click', ev => {
+      ev?.stopPropagation?.();
+      resetLayout(frame.briefId);
+    });
 
     const collapseBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-collapse-btn',
@@ -1397,11 +1441,12 @@ export function createSpatialBriefController({
         data: { testid: 'spatial-brief-step-pill' },
         text: countText,
       }),
+      resetBtn,
       collapseBtn,
     ]);
 
     const header = createHtmlEl(doc, 'header', {
-      className: 'egd-brief-spatial-frame-header',
+      className: 'egd-brief-spatial-frame-header egd-brief-spatial-frame-head',
       data: { testid: 'spatial-brief-frame-header' },
     }, [headerLeft, headerRight]);
 
@@ -1415,6 +1460,23 @@ export function createSpatialBriefController({
         tone: frame.tone || 'primary',
       },
     }, [header]);
+
+    frameEl.addEventListener('dblclick', ev => {
+      if (isInteractiveDragTarget(ev?.target)) return;
+      let curr = ev?.target || null;
+      while (curr && curr !== frameEl) {
+        if (curr.classList?.contains?.('egd-brief-spatial-node')) return;
+        curr = curr.parentNode || null;
+      }
+      ev?.stopPropagation?.();
+      const f = entry.plan.frame;
+      if (typeof onFrameOverview === 'function') {
+        onFrameOverview({
+          briefId: f.briefId,
+          frameBounds: { x: f.x, y: f.y, width: f.width, height: f.height },
+        });
+      }
+    });
 
     applyBoxGeometry(frameEl, frame);
     return frameEl;
@@ -1536,6 +1598,7 @@ export function createSpatialBriefController({
         node.y = Math.round(origY + dy);
         applyBoxGeometry(nodeEl, node);
         entry.draggedPositions.set(node.nodeId, { x: node.x, y: node.y });
+        syncResetButtonVisibility(entry);
         refreshFrameAndEdges(entry, node.nodeId);
       };
 
@@ -1568,6 +1631,18 @@ export function createSpatialBriefController({
         onNodeClick(node, { briefId: node.briefId, plan: entry.plan });
       }
     });
+    nodeEl.addEventListener('dblclick', ev => {
+      if (isInteractiveDragTarget(ev?.target)) return;
+      ev?.stopPropagation?.();
+      highlightNode(node.nodeId, node.briefId);
+      if (typeof onNodeFocus === 'function') {
+        onNodeFocus({
+          briefId: node.briefId,
+          node,
+          bounds: { x: node.x, y: node.y, width: node.width, height: node.height },
+        });
+      }
+    });
 
     return nodeEl;
   }
@@ -1588,6 +1663,8 @@ export function createSpatialBriefController({
   }
 
   function mountPlan(plan, options, { draggedPositions = null, activeNodeIds = null } = {}) {
+    // Capture clean projected coordinates before overlaying any user-dragged offsets
+    const projectedPositions = new Map(plan.nodes.map(n => [n.nodeId, { x: n.x, y: n.y }]));
     // Overlay preserved user-dragged coordinates when updating in place
     const preservedDrag = draggedPositions || new Map();
     if (preservedDrag.size > 0) {
@@ -1629,9 +1706,11 @@ export function createSpatialBriefController({
     const entry = {
       plan,
       frameEl: null,
+      resetBtn: null,
       nodeEls: new Map(),
       svgEl: null,
       edgeEls: new Map(),
+      projectedPositions,
       draggedPositions: new Map(preservedDrag),
       activeNodeIds: new Set(activeNodeIds || []),
       options: mergeSpatialOptions(null, options),
@@ -1700,6 +1779,41 @@ export function createSpatialBriefController({
       frameEl: entry.frameEl,
       svgEl: entry.svgEl,
       nodeEls: [...entry.nodeEls.values()],
+    };
+  }
+
+  function resetLayout(briefId = null) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry) {
+      return { ok: false, reset: false, briefId: targetBriefId || null };
+    }
+    entry.draggedPositions.clear();
+    for (const node of entry.plan.nodes) {
+      const base = entry.projectedPositions?.get(node.nodeId);
+      if (base && Number.isFinite(base.x) && Number.isFinite(base.y)) {
+        node.x = base.x;
+        node.y = base.y;
+      }
+      const nodeEl = entry.nodeEls.get(node.nodeId);
+      if (nodeEl) applyBoxGeometry(nodeEl, node);
+    }
+    refreshFrameAndEdges(entry, null);
+    syncResetButtonVisibility(entry);
+    const frameBounds = {
+      x: entry.plan.frame.x,
+      y: entry.plan.frame.y,
+      width: entry.plan.frame.width,
+      height: entry.plan.frame.height,
+    };
+    if (typeof onLayoutReset === 'function') {
+      onLayoutReset(entry.plan.briefId, { briefId: entry.plan.briefId, frameBounds });
+    }
+    return {
+      ok: true,
+      reset: true,
+      briefId: entry.plan.briefId,
+      frameBounds,
     };
   }
 
@@ -1811,6 +1925,7 @@ export function createSpatialBriefController({
   return {
     expand,
     update,
+    resetLayout,
     highlightNode,
     refreshCardEdges,
     collapse,

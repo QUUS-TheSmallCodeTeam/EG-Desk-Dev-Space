@@ -11,6 +11,14 @@ import {
   createEntityFrameStore,
 } from '../overlay/resources/EGDeskEntityFrames.sys.mjs';
 import {
+  buildOverviewVisualBrief,
+  buildSubjectVisualBrief,
+} from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
+import {
+  computeRectFramingCamera,
+  planPreziCameraArc,
+} from '../overlay/resources/EGDeskPreziTour.sys.mjs';
+import {
   VISUAL_BRIEF_HOST_TEXT,
   createVisualBriefHost,
 } from '../overlay/resources/EGDeskVisualBriefHost.sys.mjs';
@@ -577,6 +585,8 @@ test('5. Native macOS Spatial Brief CSS inside EGD-DESIGN-VIRTUAL (VISUALBRIEF, 
     '.egd-brief-spatial-frame',
     '.egd-brief-spatial-frame-header',
     '.egd-brief-spatial-frame-head',
+    '.egd-brief-spatial-reset-btn',
+    '.egd-brief-spatial-reset-btn[hidden]',
     '.egd-brief-spatial-node',
     '.egd-brief-spatial-node[data-spatial-active="true"]',
     '.egd-brief-spatial-edges',
@@ -587,8 +597,11 @@ test('5. Native macOS Spatial Brief CSS inside EGD-DESIGN-VIRTUAL (VISUALBRIEF, 
   }
 
   assert.match(briefBlock, /prefers-contrast:\s*more[\s\S]*\.egd-vbrief-spatial-toggle-btn/);
+  assert.match(briefBlock, /prefers-contrast:\s*more[\s\S]*\.egd-brief-spatial-reset-btn/);
   assert.match(briefBlock, /prefers-contrast:\s*more[\s\S]*\.egd-brief-spatial-node\[data-spatial-active="true"\]/);
+  assert.match(briefBlock, /prefers-reduced-motion:\s*no-preference[\s\S]*\.egd-brief-spatial-reset-btn/);
   assert.match(briefBlock, /prefers-reduced-motion:\s*no-preference[\s\S]*\.egd-brief-spatial-node/);
+  assert.match(briefBlock, /\.egd-brief-spatial-reset-btn[\s\S]*?:focus-visible[\s\S]*?--egd-focus-outline-offset/);
 
   const codeOnly = briefBlock.replace(/\/\*[\s\S]*?\*\//g, '');
   assert.doesNotMatch(codeOnly, /!important/, 'zero !important');
@@ -846,4 +859,174 @@ test('8. Round 3 r3-07/r3-09 fix: computeSpatialBriefOrigin uses actual bounding
   for (const c of wideCards) {
     assert.ok(belowPos.originY > c.geometry.y + c.geometry.height, `zero vertical overlap with ${c.id}`);
   }
+});
+
+test('9. Round 6: double-click onNodeFocus (1.0x Prezi glide) & onFrameOverview (entity overview glide) wiring in eg-desk-surface.uc.js', () => {
+  const ensureCtrlSrc = extractFunctionSource(surfaceJs, 'ensureSpatialBriefController');
+  assert.ok(ensureCtrlSrc.includes('onNodeFocus:'), 'wires onNodeFocus callback on SpatialBriefController');
+  assert.ok(ensureCtrlSrc.includes('onFrameOverview:'), 'wires onFrameOverview callback on SpatialBriefController');
+  assert.ok(ensureCtrlSrc.includes("typeof ensurePreziArcPlayer === 'function'"), 'guards ensurePreziArcPlayer check');
+  assert.ok(ensureCtrlSrc.includes('preferredZoom: 1.0'), 'onNodeFocus glides to 1.0x crisp reading zoom');
+  assert.ok(ensureCtrlSrc.includes("level: 'entity'"), 'onFrameOverview glides out to entity overview level');
+
+  const { doc, root } = createStrictSurfaceDom();
+  const spatialLayer = doc.createElement('div');
+  spatialLayer.id = 'egd-spatial-brief-layer';
+  root.appendChild(spatialLayer);
+
+  const playedArcs = [];
+  const glideCalls = [];
+  const viewport = { left: 0, top: 48, width: 1280, height: 752 };
+  const stateObj = { pan: { x: 0, y: 0 }, zoom: 0.65, setCanvasViewportTarget: () => {} };
+
+  const glideSrc = extractFunctionSource(surfaceJs, 'glideCameraWithPreziArc');
+  const { ensureSpatialBriefController } = runInNewContext(
+    `let spatialBriefControllerInstance = null;\n${glideSrc}\n${ensureCtrlSrc}\n({ ensureSpatialBriefController });`,
+    {
+      document: doc,
+      BriefSpatialCanvas: { createSpatialBriefController },
+      PreziTour: { computeRectFramingCamera, planPreziCameraArc },
+      ensureSpatialBriefLayer: () => spatialLayer,
+      renderSpatialBriefBlockNode: null,
+      safeViewportRect: () => viewport,
+      state: stateObj,
+      prefersReducedMotion: () => false,
+      ensurePreziArcPlayer: () => ({ play: (arc) => playedArcs.push(arc) }),
+      refreshDeskMinimap: () => {},
+      visualBriefHostInstance: null,
+      deskVisualBriefHost: () => null,
+      syncingSpatialChecklist: false,
+    },
+  );
+
+  // Also spy on actual zoom targets computed by PreziTour through playedArcs
+  const ctrl = ensureSpatialBriefController();
+  assert.ok(ctrl);
+  const expanded = ctrl.expand({
+    id: 'brief-r6-surface-dbl',
+    title: 'Prezi Double-Click Brief',
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: '개요 카드', lead: '더블클릭 포커스 테스트' },
+      { id: 'b-note', type: 'callout', title: '상세 노트', body: '1.0x 확대 확인' },
+    ],
+  }, { originX: 160, originY: 140 });
+  assert.equal(expanded.ok, true);
+
+  // Double-click spatial node -> highlights it and plays Prezi arc ending at exact 1.0x zoom centered on node
+  const noteEl = spatialLayer.querySelectorAll('.egd-brief-spatial-node')[1];
+  noteEl.dispatch('dblclick');
+  assert.equal(noteEl.getAttribute('data-spatial-active'), 'true');
+  assert.equal(playedArcs.length, 1);
+  assert.equal(playedArcs[0].toCamera.zoom, 1, 'onNodeFocus glides to exact 1.0x crisp reading zoom');
+
+  // Double-click empty spatial frame background -> plays Prezi overview arc framing the entire frame
+  const frameEl = spatialLayer.querySelector('.egd-brief-spatial-frame');
+  frameEl.dispatch('dblclick');
+  assert.equal(playedArcs.length, 2);
+  assert.ok(playedArcs[1].toCamera.zoom <= 0.95, 'onFrameOverview glides back out to overview zoom (<= 0.95)');
+  glideCalls.push(playedArcs[0], playedArcs[1]);
+  assert.equal(glideCalls.length, 2);
+
+  ctrl.collapse('brief-r6-surface-dbl');
+});
+
+test('10. Round 6: collectOpenCardsForSpatialBrief includes live .egd-entity-frame so Ontology Overview & Subject Briefs draw dashed card-ref SVG arrows straight to Entity Frame', () => {
+  const { doc, root } = createStrictSurfaceDom();
+  const canvasLayer = doc.createElement('div');
+  canvasLayer.id = 'egd-canvas-layer';
+  root.appendChild(canvasLayer);
+
+  const framesLayer = doc.createElement('div');
+  framesLayer.id = 'egd-entity-frames-layer';
+  canvasLayer.appendChild(framesLayer);
+
+  const spatialLayer = doc.createElement('div');
+  spatialLayer.id = 'egd-spatial-brief-layer';
+  canvasLayer.appendChild(spatialLayer);
+
+  // Mount live .egd-entity-frame ("회사 서버") via EGDeskEntityFrames
+  const frameStore = createEntityFrameStore({});
+  const promoted = frameStore.promoteSubjectToFrame({
+    subjectId: 'company-server',
+    label: '회사 서버',
+    bounds: { x: 120, y: 140, width: 580, height: 380 },
+    factCount: 3,
+  });
+  const frameCtrl = createEntityFrameController(doc, { store: frameStore, container: framesLayer });
+  frameCtrl.syncAll();
+
+  // Evaluate exact production collectOpenCardsForSpatialBrief + visualBriefCardGeometry + liveCanvasCardWorldRect
+  const geomSrc = extractFunctionSource(surfaceJs, 'visualBriefCardGeometry');
+  const liveRectSrc = extractFunctionSource(surfaceJs, 'liveCanvasCardWorldRect');
+  const collectSrc = extractFunctionSource(surfaceJs, 'collectOpenCardsForSpatialBrief');
+  const { collectOpenCardsForSpatialBrief } = runInNewContext(
+    `${geomSrc}\n${liveRectSrc}\n${collectSrc}\n({ collectOpenCardsForSpatialBrief });`,
+    {
+      document: doc,
+      state: { zoom: 1 },
+      entityFramesRuntime: { store: frameStore, controller: frameCtrl },
+      persistentEntityGeometry: (el) => ({
+        x: Number.parseFloat(el.style.left) || 0,
+        y: Number.parseFloat(el.style.top) || 0,
+        width: Number.parseFloat(el.style.width) || 200,
+        height: Number.parseFloat(el.style.height) || 120,
+      }),
+    },
+  );
+
+  const openCards = collectOpenCardsForSpatialBrief();
+  const entityEntry = openCards.find(c => c.id === promoted.frame.frameId);
+  assert.ok(entityEntry, 'collectOpenCardsForSpatialBrief includes live .egd-entity-frame');
+  assert.equal(entityEntry.cardType, 'entity');
+  assert.equal(entityEntry.title, '회사 서버');
+  assert.equal(entityEntry.subjectId, 'company-server');
+  assert.equal(entityEntry.x, 120);
+  assert.equal(entityEntry.y, 140);
+  assert.equal(entityEntry.width, 580);
+  assert.equal(entityEntry.height, 380);
+  assert.deepEqual(
+    { x: entityEntry.geometry.x, y: entityEntry.geometry.y, width: entityEntry.geometry.width, height: entityEntry.geometry.height },
+    { x: 120, y: 140, width: 580, height: 380 },
+  );
+
+  // Build real Ontology Overview Brief ([전체 브리프]) & Subject Brief ([브리프로 요약])
+  const ontologyGraph = {
+    nodes: [
+      { id: 'subj-server', type: 'subject', label: '회사 서버', roomId: 'room-ops' },
+      { id: 'fact-ip', type: 'fact', subjectId: 'subj-server', label: '프로덕션 서버 IP는 10.0.1.42', roomId: 'room-ops', slice: 'present', status: 'active' },
+      { id: 'fact-port', type: 'fact', subjectId: 'subj-server', label: 'API 포트는 8443 TLS 사용', roomId: 'room-ops', slice: 'present', status: 'active' },
+    ],
+    edges: [],
+    logs: [],
+  };
+  const overviewBrief = buildOverviewVisualBrief(ontologyGraph);
+  const subjectBrief = buildSubjectVisualBrief(ontologyGraph, 'subj-server');
+
+  const spatialCtrl = createSpatialBriefController({
+    doc,
+    worldLayer: spatialLayer,
+    edgeLayer: spatialLayer,
+  });
+
+  // Expand [전체 브리프] on Canvas -> live dashed card-ref SVG arrow points directly to "회사 서버" Entity Frame!
+  const expOverview = spatialCtrl.expand(overviewBrief, { originX: 780, originY: 140, openCanvasCards: openCards });
+  assert.equal(expOverview.ok, true);
+  const overviewRefEdges = expOverview.plan.edges.filter(e => e.kind === 'card-ref' && e.targetCardId === promoted.frame.frameId);
+  assert.ok(overviewRefEdges.length >= 1, 'Ontology Overview Brief draws live card-ref edge to .egd-entity-frame');
+  const overviewSvgEdge = expOverview.svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref')
+    .find(g => g.getAttribute('data-target-card-id') === promoted.frame.frameId);
+  assert.ok(overviewSvgEdge, 'SVG DOM renders .egd-brief-spatial-edge-card-ref pointing to Entity Frame');
+  assert.equal(overviewSvgEdge.querySelector('.egd-brief-spatial-edge-path').getAttribute('stroke-dasharray'), '6 5');
+  spatialCtrl.collapse(overviewBrief.id);
+
+  // Expand [브리프로 요약] on Canvas -> live dashed card-ref SVG arrow also points directly to "회사 서버" Entity Frame!
+  const expSubject = spatialCtrl.expand(subjectBrief, { originX: 780, originY: 140, openCanvasCards: openCards });
+  assert.equal(expSubject.ok, true);
+  const subjectRefEdges = expSubject.plan.edges.filter(e => e.kind === 'card-ref' && e.targetCardId === promoted.frame.frameId);
+  assert.ok(subjectRefEdges.length >= 1, 'Ontology Subject Brief draws live card-ref edge to .egd-entity-frame');
+  const subjectSvgEdge = expSubject.svgEl.querySelectorAll('.egd-brief-spatial-edge-card-ref')
+    .find(g => g.getAttribute('data-target-card-id') === promoted.frame.frameId);
+  assert.ok(subjectSvgEdge, 'SVG DOM renders dashed card-ref arrow for Subject Brief');
+  assert.equal(subjectSvgEdge.querySelector('.egd-brief-spatial-edge-path').getAttribute('stroke-dasharray'), '6 5');
+  spatialCtrl.collapse(subjectBrief.id);
 });
