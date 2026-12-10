@@ -452,7 +452,7 @@ function extractActiveSnapshotPlanText(snap, snapNode, rawLogOrIndex) {
   if (!snap || snap.status !== 'planned' || typeof snapNode?.body !== 'string' || !snapNode.body.trim()) return null;
   let firstBeforeBody = null;
   let hasActiveChange = false;
-  if (rawLogOrIndex instanceof Map) {
+  if (rawLogOrIndex && typeof rawLogOrIndex.get === 'function') {
     const hit = rawLogOrIndex.get(snap.id);
     if (hit) {
       hasActiveChange = true;
