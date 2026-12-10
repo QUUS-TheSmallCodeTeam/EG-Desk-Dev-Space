@@ -32780,6 +32780,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 /* ---- 6b. Calm 1-Line Resource-Utilization Insight inside Resource Gadget Popover ---- */
+:root.egd-design-virtual:not(.egd-card-focus-active):not(.egd-card-focus-stage) #egd-desk-rail:has(.egd-resource-detail:not([hidden]), .egd-rail-popover:not([hidden]), [aria-expanded="true"]) {
+  z-index: 100110;
+}
 :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-row {
   margin-top: 10px;
   padding-top: 9px;
