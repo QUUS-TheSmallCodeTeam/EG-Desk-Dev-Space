@@ -1,6 +1,9 @@
-// Phase R2: Data-calibrated continuous self-regulating resource-utilization engine.
-// Pure, zero-side-effect ESM module. No rigid fixed mode enum: computes continuous
+// Phase R2/R3: Data-calibrated continuous self-regulating resource-utilization engine
+// and loopback HTTP bridge adapter. No rigid fixed mode enum: computes continuous
 // 0.0..1.0 signals and smoothly self-regulates execution parameters.
+
+import { guardBridgeRequest, sendJson } from './codex-bridge-http.mjs'
+import { findNearDuplicateSubjects } from './egdesk-ontology-lint.mjs'
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -721,5 +724,453 @@ export function classifyEmpiricalCaseSignals(caseRecord, { nowMs = DEFAULT_REPLA
       policy,
       nowMs,
     },
+  }
+}
+
+const BYTES_PER_GIB = 1024 * 1024 * 1024
+const MINUTE_MS = 60 * 1000
+const PAID_AUTH_MODES = new Set(['apikey', 'api_key', 'api-key', 'console'])
+const CREDIT_DEPLETED_TYPES = new Set([
+  'workspace_owner_credits_depleted',
+  'workspace_member_credits_depleted',
+])
+const PROHIBITED_ONTOLOGY_STATES = new Set(['prohibited', 'forbidden', 'do_not_remember'])
+const INACTIVE_ONTOLOGY_STATUSES = new Set([
+  'completed',
+  'cancelled',
+  'canceled',
+  'retracted',
+  'superseded',
+  'done',
+  'resolved',
+  'closed',
+  'archived',
+  'trashed',
+  'deleted',
+])
+
+function resolveOptionValue(option) {
+  if (typeof option === 'function') {
+    try { return option() } catch { return null }
+  }
+  return option
+}
+
+function normalizedKey(value) {
+  return typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : ''
+}
+
+function isProhibitedOntologyItem(item) {
+  return Boolean(
+    item &&
+      typeof item === 'object' &&
+      (item.prohibited === true ||
+        item.forbidden === true ||
+        item.doNotRemember === true ||
+        PROHIBITED_ONTOLOGY_STATES.has(normalizedKey(item.status)) ||
+        PROHIBITED_ONTOLOGY_STATES.has(normalizedKey(item.memoryPolicy)) ||
+        PROHIBITED_ONTOLOGY_STATES.has(normalizedKey(item.type)) ||
+        PROHIBITED_ONTOLOGY_STATES.has(normalizedKey(item.kind)))
+  )
+}
+
+function isInactiveOntologyNode(node) {
+  if (!node || typeof node !== 'object') return true
+  if (typeof node.supersededBy === 'string' && node.supersededBy.trim()) return true
+  if (node.trashed === true || node.archived === true || node.resolved === true) return true
+  const status = normalizedKey(node.status)
+  if (status && INACTIVE_ONTOLOGY_STATUSES.has(status)) return true
+  return false
+}
+
+function codexWindowDescriptor(position, windowMinutes) {
+  if (windowMinutes === 7 * 24 * 60) return { id: 'codex-weekly', label: 'Codex 주간 한도' }
+  if (windowMinutes === 5 * 60) return { id: 'codex-5h', label: 'Codex 5시간 한도' }
+  if (windowMinutes === 30 * 24 * 60) return { id: 'codex-monthly', label: 'Codex 월간 한도' }
+  return {
+    id: position === 'secondary' ? 'codex-secondary' : 'codex-primary',
+    label: position === 'secondary' ? 'Codex 보조 한도' : 'Codex 기본 한도',
+  }
+}
+
+function claudeWindowDescriptor(windowName, windowMinutes, index) {
+  const key = normalizedKey(windowName)
+  if (key === 'weekly' || windowMinutes === 7 * 24 * 60) return { id: 'claude-weekly', label: 'Claude 주간 한도' }
+  if (key === 'fivehour' || windowMinutes === 5 * 60) return { id: 'claude-5h', label: 'Claude 5시간 한도' }
+  const suffix = sanitizeEngineId(key || `window-${index + 1}`, index)
+  return { id: `claude-${suffix}`, label: 'Claude 한도' }
+}
+
+function sanitizeQuotaEntry(entry, index) {
+  if (!entry || typeof entry !== 'object') return null
+  const isPaidCredit = entry.isPaidCredit === true
+  const resetsAtMs = Number.isFinite(entry.resetsAtMs) ? Math.round(entry.resetsAtMs) : null
+  const windowStartMs = Number.isFinite(entry.windowStartMs) ? Math.round(entry.windowStartMs) : null
+  const perishable = entry.perishable === true && !isPaidCredit && resetsAtMs !== null
+  const engineId = sanitizeEngineId(entry.engineId, index)
+  const rawLabel = typeof entry.label === 'string' ? entry.label.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 80) : ''
+  return {
+    engineId,
+    label: rawLabel || engineId,
+    usedRatio: round4(clamp01(entry.usedRatio ?? 0)),
+    ...(windowStartMs !== null ? { windowStartMs } : {}),
+    ...(resetsAtMs !== null ? { resetsAtMs } : {}),
+    perishable,
+    isPaidCredit,
+  }
+}
+
+/**
+ * Adapts a live systemResourceMonitor sample and bridge runtime activity into
+ * the normalized telemetry input expected by evaluateResourceUtilization.
+ */
+export function extractBridgeTelemetry({ sample, activeWorkers = 0, userForegroundActive = false, powerState = null } = {}) {
+  const src = sample && typeof sample === 'object' ? sample : {}
+  const cpuPct =
+    src.cpu?.status === 'ok' && typeof src.cpu.percent === 'number' && Number.isFinite(src.cpu.percent)
+      ? Math.min(100, nonNegNumber(src.cpu.percent, 0))
+      : 0
+
+  let memUsedRatio = 0
+  if (src.memory?.status === 'ok') {
+    if (
+      typeof src.memory.usedBytes === 'number' &&
+      typeof src.memory.totalBytes === 'number' &&
+      Number.isFinite(src.memory.usedBytes) &&
+      Number.isFinite(src.memory.totalBytes) &&
+      src.memory.totalBytes > 0
+    ) {
+      memUsedRatio = round4(clamp01(src.memory.usedBytes / src.memory.totalBytes))
+    } else if (typeof src.memory.percent === 'number' && Number.isFinite(src.memory.percent)) {
+      memUsedRatio = round4(clamp01(src.memory.percent / 100))
+    }
+  }
+
+  let diskFreeGb = 100
+  if (
+    src.disk?.status === 'ok' &&
+    typeof src.disk.totalBytes === 'number' &&
+    typeof src.disk.usedBytes === 'number' &&
+    Number.isFinite(src.disk.totalBytes) &&
+    Number.isFinite(src.disk.usedBytes) &&
+    src.disk.totalBytes > 0
+  ) {
+    const freeBytes = Math.max(0, src.disk.totalBytes - src.disk.usedBytes)
+    diskFreeGb = Math.round((freeBytes / BYTES_PER_GIB) * 100) / 100
+  }
+
+  const power = powerState && typeof powerState === 'object' ? powerState : {}
+  const batteryPct = Math.min(100, nonNegNumber(power.batteryPct, 100))
+  const onAcPower = power.onAcPower === false ? false : true
+
+  return normalizeTelemetry({
+    cpuPct,
+    memUsedRatio,
+    diskFreeGb,
+    batteryPct,
+    onAcPower,
+    userForegroundActive: userForegroundActive === true,
+    activeWorkers: Math.floor(nonNegNumber(activeWorkers, 0)),
+  })
+}
+
+/**
+ * Extracts sanitized quota entries from live bridge engine usage snapshots.
+ * Never copies account emails, account IDs, or credential fields.
+ */
+export function extractBridgeQuotas({ codexAuth = null, claudeEngine = null, extraQuotas = null } = {}) {
+  const quotas = []
+
+  if (codexAuth && typeof codexAuth === 'object' && codexAuth.isLoggedIn === true && codexAuth.rateLimits && typeof codexAuth.rateLimits === 'object') {
+    const limits = codexAuth.rateLimits
+    const isPaidCredit =
+      PAID_AUTH_MODES.has(normalizedKey(codexAuth.authMode)) ||
+      CREDIT_DEPLETED_TYPES.has(normalizedKey(limits.reachedType))
+
+    for (const position of ['primary', 'secondary']) {
+      const win = limits[position]
+      if (!win || typeof win !== 'object' || typeof win.usedPercent !== 'number' || !Number.isFinite(win.usedPercent)) continue
+      const resetsAtMs = typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt) ? Math.round(win.resetsAt) : null
+      const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
+      const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
+      const desc = codexWindowDescriptor(position, windowMinutes)
+      const sanitized = sanitizeQuotaEntry(
+        {
+          engineId: desc.id,
+          label: desc.label,
+          usedRatio: clamp01(win.usedPercent / 100),
+          windowStartMs,
+          resetsAtMs,
+          perishable: !isPaidCredit && resetsAtMs !== null,
+          isPaidCredit,
+        },
+        quotas.length
+      )
+      if (sanitized) quotas.push(sanitized)
+    }
+  }
+
+  if (claudeEngine && typeof claudeEngine === 'object' && claudeEngine.usage && typeof claudeEngine.usage === 'object') {
+    const usage = claudeEngine.usage
+    const billingKind = normalizedKey(usage.billing?.type ?? usage.billing?.kind ?? usage.billing)
+    const isPaidCredit =
+      usage.creditsRequired === true ||
+      PAID_AUTH_MODES.has(normalizedKey(claudeEngine.auth?.authMethod)) ||
+      billingKind === 'api' ||
+      billingKind === 'credits'
+
+    const windows = Array.isArray(usage.windows) ? usage.windows : []
+    for (let i = 0; i < windows.length; i++) {
+      const win = windows[i]
+      if (!win || typeof win !== 'object' || typeof win.usedPercent !== 'number' || !Number.isFinite(win.usedPercent)) continue
+      const resetsAtMs = typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt) ? Math.round(win.resetsAt) : null
+      const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
+      const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
+      const desc = claudeWindowDescriptor(win.window, windowMinutes, i)
+      const sanitized = sanitizeQuotaEntry(
+        {
+          engineId: desc.id,
+          label: desc.label,
+          usedRatio: clamp01(win.usedPercent / 100),
+          windowStartMs,
+          resetsAtMs,
+          perishable: !isPaidCredit && resetsAtMs !== null,
+          isPaidCredit,
+        },
+        quotas.length
+      )
+      if (sanitized) quotas.push(sanitized)
+    }
+  }
+
+  if (Array.isArray(extraQuotas)) {
+    for (let i = 0; i < extraQuotas.length; i++) {
+      const sanitized = sanitizeQuotaEntry(extraQuotas[i], quotas.length)
+      if (sanitized) quotas.push(sanitized)
+    }
+  }
+
+  return quotas
+}
+
+/**
+ * Counts actionable backlog items from an Ontology graph (read-only, fail-safe).
+ * Returns plain non-negative integers only; never retains or emits raw text.
+ */
+export function extractOntologyBacklog({ graph = null, nearDuplicateSubjects = null, extraPendingDreamTurns = 0 } = {}) {
+  const extraPending = Math.floor(nonNegNumber(extraPendingDreamTurns, 0))
+  if (!graph || typeof graph !== 'object') {
+    return {
+      activeGoals: 0,
+      openQuestions: 0,
+      unresolvedConflicts: 0,
+      nearDuplicateTopics: 0,
+      pendingDreamTurns: extraPending,
+      activeProjects: 0,
+    }
+  }
+
+  const rawNodes = Array.isArray(graph.nodes) ? graph.nodes.filter(n => n && typeof n === 'object' && typeof n.id === 'string' && n.id) : []
+  const blockedIds = new Set(rawNodes.filter(isProhibitedOntologyItem).map(n => n.id))
+  if (Array.isArray(graph.prohibitions)) {
+    for (const rule of graph.prohibitions) {
+      const id = typeof rule === 'string' ? rule : rule?.factId ?? rule?.nodeId ?? rule?.targetId ?? rule?.id
+      if (typeof id === 'string' && id) blockedIds.add(id)
+    }
+  }
+
+  const activeNodeIds = new Set()
+  let activeGoals = 0
+  let openQuestionNodes = 0
+  let activeProjects = 0
+
+  for (const node of rawNodes) {
+    if (blockedIds.has(node.id) || blockedIds.has(node.about) || blockedIds.has(node.subjectId)) continue
+    if (isInactiveOntologyNode(node)) continue
+    activeNodeIds.add(node.id)
+    const type = normalizedKey(node.type)
+    if (type === 'goal') activeGoals += 1
+    else if (type === 'open_question') openQuestionNodes += 1
+    else if (type === 'project' || type === 'place') activeProjects += 1
+  }
+
+  const conflictPairs = new Set()
+  if (Array.isArray(graph.edges)) {
+    for (const edge of graph.edges) {
+      if (!edge || typeof edge !== 'object' || isProhibitedOntologyItem(edge)) continue
+      if (edge.relation !== 'contradicts') continue
+      const source = typeof edge.source === 'string' ? edge.source : ''
+      const target = typeof edge.target === 'string' ? edge.target : ''
+      if (!source || !target || source === target) continue
+      if (!activeNodeIds.has(source) || !activeNodeIds.has(target)) continue
+      const pairKey = source < target ? `${source}\0${target}` : `${target}\0${source}`
+      conflictPairs.add(pairKey)
+    }
+  }
+
+  const log = Array.isArray(graph.membrainLog) ? graph.membrainLog : []
+  const resolvedQuestionIds = new Set()
+  for (const row of log) {
+    if (!row || typeof row !== 'object' || row.revertedAt) continue
+    if (typeof row.resolvesQuestion === 'string' && row.resolvesQuestion) {
+      resolvedQuestionIds.add(row.resolvesQuestion)
+    }
+    if (typeof row.provenance?.resolvesQuestion === 'string' && row.provenance.resolvesQuestion) {
+      resolvedQuestionIds.add(row.provenance.resolvesQuestion)
+    }
+  }
+
+  let unresolvedDreamQuestions = 0
+  let dreamHoldCount = 0
+  for (const row of log) {
+    if (!row || typeof row !== 'object' || row.revertedAt) continue
+    if (row.kind === 'dream_question') {
+      if (!row.changeId || !resolvedQuestionIds.has(row.changeId)) unresolvedDreamQuestions += 1
+    } else if (row.kind === 'dream_hold') {
+      dreamHoldCount += 1
+    }
+  }
+
+  let nearDuplicateTopics = 0
+  if (typeof nearDuplicateSubjects === 'number' && Number.isFinite(nearDuplicateSubjects)) {
+    nearDuplicateTopics = Math.floor(nonNegNumber(nearDuplicateSubjects, 0))
+  } else if (nearDuplicateSubjects && typeof nearDuplicateSubjects === 'object') {
+    const counted = nearDuplicateSubjects.counts?.near_duplicate_subject
+    if (typeof counted === 'number' && Number.isFinite(counted)) {
+      nearDuplicateTopics = Math.floor(nonNegNumber(counted, 0))
+    } else if (Array.isArray(nearDuplicateSubjects.findings)) {
+      nearDuplicateTopics = nearDuplicateSubjects.findings.length
+    }
+  } else {
+    try {
+      nearDuplicateTopics = Math.floor(nonNegNumber(findNearDuplicateSubjects(graph)?.counts?.near_duplicate_subject, 0))
+    } catch {
+      nearDuplicateTopics = 0
+    }
+  }
+
+  return normalizeBacklog({
+    activeGoals,
+    openQuestions: openQuestionNodes + unresolvedDreamQuestions,
+    unresolvedConflicts: conflictPairs.size,
+    nearDuplicateTopics,
+    pendingDreamTurns: dreamHoldCount + extraPending,
+    activeProjects,
+  })
+}
+
+/**
+ * Loopback-authenticated HTTP route handler for GET /v1/resource-utilization.
+ * Integrates live host telemetry, engine quota snapshots, and read-only Ontology
+ * backlog counts. Never trusts HTTP query params to spoof paid-credit harvest,
+ * telemetry, quotas, backlog, or autonomy policy.
+ */
+export function createResourceUtilizationHttpHandler({
+  port,
+  guard = guardBridgeRequest,
+  send = sendJson,
+  sampleSystemResources = null,
+  getActiveWorkers = () => 0,
+  getUserForegroundActive = () => false,
+  getPowerState = () => null,
+  getCodexAuth = () => null,
+  getClaudeEngine = () => null,
+  getOntologyStore = () => null,
+  getPendingDreamTurns = () => 0,
+  getPolicy = () => ({ autonomy: 'suggest', maxWorkers: 4 }),
+  now = () => Date.now(),
+  // Safe server-side injection hooks (for deterministic tests only; never fed from HTTP requests).
+  telemetryOverride = null,
+  quotasOverride = null,
+  backlogOverride = null,
+  policyOverride = null,
+} = {}) {
+  return async function handleResourceUtilizationHttp(req, res, url) {
+    const pathname = url?.pathname || ''
+    if (pathname !== '/v1/resource-utilization') return false
+
+    if (!guard(req, port)) {
+      send(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED', error: 'Loopback origin required' })
+      return true
+    }
+
+    if (req.method !== 'GET') {
+      send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/resource-utilization' })
+      return true
+    }
+
+    const rawNow = resolveOptionValue(now)
+    const effectiveNowMs = Number.isFinite(rawNow) ? rawNow : Date.now()
+
+    let sample = null
+    if (typeof sampleSystemResources === 'function') {
+      try { sample = await sampleSystemResources() } catch { sample = null }
+    }
+
+    const activeWorkers = resolveOptionValue(getActiveWorkers)
+    const userForegroundActive = resolveOptionValue(getUserForegroundActive) === true
+    const powerState = resolveOptionValue(getPowerState)
+
+    const baseTelemetry = extractBridgeTelemetry({ sample, activeWorkers, userForegroundActive, powerState })
+    const injectedTelemetry = resolveOptionValue(telemetryOverride)
+    const telemetry =
+      injectedTelemetry && typeof injectedTelemetry === 'object' && !Array.isArray(injectedTelemetry)
+        ? normalizeTelemetry({ ...baseTelemetry, ...injectedTelemetry })
+        : baseTelemetry
+
+    const injectedQuotas = resolveOptionValue(quotasOverride)
+    let quotas
+    if (Array.isArray(injectedQuotas)) {
+      quotas = extractBridgeQuotas({ extraQuotas: injectedQuotas })
+    } else {
+      const codexAuth = resolveOptionValue(getCodexAuth)
+      const claudeEngine = resolveOptionValue(getClaudeEngine)
+      quotas = extractBridgeQuotas({ codexAuth, claudeEngine })
+    }
+
+    const injectedBacklog = resolveOptionValue(backlogOverride)
+    let backlog
+    if (injectedBacklog && typeof injectedBacklog === 'object' && !Array.isArray(injectedBacklog)) {
+      backlog = normalizeBacklog(injectedBacklog)
+    } else {
+      const extraPendingDreamTurns = resolveOptionValue(getPendingDreamTurns)
+      let graph = null
+      let nearDuplicateSubjects = null
+      try {
+        const store = resolveOptionValue(getOntologyStore)
+        if (store && typeof store.readGraph === 'function') {
+          graph = await store.readGraph()
+          if (graph && typeof store.findNearDuplicateSubjects === 'function') {
+            try { nearDuplicateSubjects = await store.findNearDuplicateSubjects() } catch { nearDuplicateSubjects = null }
+          }
+        }
+      } catch {
+        graph = null
+        nearDuplicateSubjects = null
+      }
+      backlog = extractOntologyBacklog({ graph, nearDuplicateSubjects, extraPendingDreamTurns })
+    }
+
+    const injectedPolicy = resolveOptionValue(policyOverride)
+    const rawPolicy =
+      injectedPolicy && typeof injectedPolicy === 'object' && !Array.isArray(injectedPolicy)
+        ? injectedPolicy
+        : resolveOptionValue(getPolicy)
+    const policy = normalizePolicy(rawPolicy)
+
+    const evaluation = evaluateResourceUtilization({ telemetry, quotas, backlog, policy, nowMs: effectiveNowMs })
+    const projection = buildOntologyResourceNodes({ telemetry, quotas, nowMs: effectiveNowMs })
+
+    send(res, 200, {
+      ok: true,
+      sampledAt: new Date(effectiveNowMs).toISOString(),
+      telemetry,
+      backlog,
+      evaluation,
+      ontologyResourceNodes: projection.nodes,
+      ontologyResourceFacts: projection.facts,
+      ontologyResourceSchema: projection.schema,
+    })
+    return true
   }
 }

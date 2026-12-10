@@ -1,0 +1,705 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer, request as httpRequest } from 'node:http'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+import { guardBridgeRequest, sendJson, setBridgeCors } from './codex-bridge-http.mjs'
+import { createSystemResourceMonitor } from './system-resource-monitor.mjs'
+import { openOntologyStore } from './egdesk-ontology-store.mjs'
+import {
+  ONTOLOGY_RESOURCE_SCHEMA,
+  createResourceUtilizationHttpHandler,
+  extractBridgeQuotas,
+  extractBridgeTelemetry,
+  extractOntologyBacklog,
+} from './resource-utilization.mjs'
+
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
+const NOW_MS = Date.UTC(2026, 11, 10, 6, 0, 0)
+const GIB = 1024 * 1024 * 1024
+
+function makeSyntheticMonitor({ cpuPct = 10, memUsedRatio = 0.35, diskFreeGb = 80 } = {}) {
+  const totalMem = 16 * GIB
+  const freeMem = Math.round(totalMem * (1 - memUsedRatio))
+  const blockSize = 4096n
+  const totalBlocks = BigInt(Math.round((200 * GIB) / 4096))
+  const freeBlocks = BigInt(Math.round((diskFreeGb * GIB) / 4096))
+  let tick = 0
+  let clock = 1000
+  const busy = Math.round(cpuPct * 10)
+  const idle = 1000 - busy
+  const monitor = createSystemResourceMonitor({
+    profilePath: os.tmpdir(),
+    platform: 'unsupported',
+    readCpus: () => {
+      tick += 1
+      const factor = tick
+      return [
+        { times: { user: busy * factor, nice: 0, sys: 0, idle: idle * factor, irq: 0 } },
+      ]
+    },
+    readTotalMemory: () => totalMem,
+    readFreeMemory: () => freeMem,
+    readDisk: async () => ({ bsize: blockSize, blocks: totalBlocks, bfree: freeBlocks }),
+    now: () => NOW_MS,
+    monotonicNow: () => {
+      clock += 1000
+      return clock
+    },
+    minIntervalMs: 10,
+  })
+  return monitor
+}
+
+function buildSyntheticOntologyGraph() {
+  return {
+    schemaVersion: 3,
+    sourceRoot: 'ontology',
+    sourceHash: 'synthetic-r3-hash',
+    nodeCount: 11,
+    edgeCount: 2,
+    nodes: [
+      {
+        id: 'goal:active-1',
+        label: 'Active Goal 1',
+        type: 'goal',
+        layer: 'virtual',
+        timeSlice: 'future',
+        summary: 'PRIVATE_CONVERSATION_BODY_DO_NOT_LEAK',
+        body: 'PRIVATE_CONVERSATION_BODY_DO_NOT_LEAK',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'goal:active-2',
+        label: 'Active Goal 2',
+        type: 'goal',
+        layer: 'virtual',
+        timeSlice: 'future',
+        summary: 'Goal two',
+        body: 'Goal two',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'goal:done-1',
+        label: 'Completed Goal',
+        type: 'goal',
+        status: 'completed',
+        layer: 'virtual',
+        timeSlice: 'past',
+        summary: 'Already finished',
+        body: 'Already finished',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'goal:superseded-1',
+        label: 'Superseded Goal',
+        type: 'goal',
+        supersededBy: 'goal:active-1',
+        layer: 'virtual',
+        timeSlice: 'past',
+        summary: 'Replaced',
+        body: 'Replaced',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'q:open-1',
+        label: 'Open Research Question',
+        type: 'open_question',
+        layer: 'virtual',
+        timeSlice: 'possible',
+        summary: 'Need evidence',
+        body: 'Need evidence',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'fact:a',
+        label: 'Fact A',
+        type: 'fact',
+        about: 'topic:gpu-a',
+        value: '32GB',
+        summary: '32GB',
+        body: '32GB',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'fact:b',
+        label: 'Fact B',
+        type: 'fact',
+        about: 'topic:gpu-a',
+        value: '64GB',
+        summary: '64GB',
+        body: '64GB',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'fact:old',
+        label: 'Fact Old',
+        type: 'fact',
+        about: 'topic:gpu-a',
+        supersededBy: 'fact:b',
+        value: '16GB',
+        summary: '16GB',
+        body: '16GB',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'topic:gpu-a',
+        label: 'GPU Cluster',
+        type: 'world_subject',
+        summary: 'Subject A',
+        body: 'Subject A',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'topic:gpu-b',
+        label: 'gpu-cluster',
+        type: 'world_subject',
+        summary: 'Subject B',
+        body: 'Subject B',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+      {
+        id: 'place:board-1',
+        label: 'Main Board',
+        type: 'place',
+        summary: 'Workspace board',
+        body: 'Workspace board',
+        aliases: [],
+        relations: {},
+        relationEdges: [],
+        occurrences: [],
+        referenceEdges: [],
+      },
+    ],
+    edges: [
+      { id: 'e:contradict-active', source: 'fact:a', relation: 'contradicts', target: 'fact:b', kind: 'contradicts', declaredBy: null },
+      { id: 'e:contradict-stale', source: 'fact:a', relation: 'contradicts', target: 'fact:old', kind: 'contradicts', declaredBy: null },
+    ],
+    snapshots: [],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [
+      { changeId: 'chg-q1', kind: 'dream_question', at: '2026-12-10T01:00:00.000Z', reason: 'PRIVATE_QUESTION_TEXT' },
+      { changeId: 'chg-q2', kind: 'dream_question', at: '2026-12-10T01:10:00.000Z', revertedAt: '2026-12-10T01:15:00.000Z', reason: 'Reverted question' },
+      { changeId: 'chg-h1', kind: 'dream_hold', at: '2026-12-10T02:00:00.000Z' },
+      { changeId: 'chg-h2', kind: 'dream_hold', at: '2026-12-10T02:30:00.000Z' },
+      { changeId: 'chg-h3', kind: 'dream_hold', at: '2026-12-10T02:45:00.000Z', revertedAt: '2026-12-10T02:50:00.000Z' },
+    ],
+  }
+}
+
+async function startLoopbackBridgeTestServer({ monitor, handlerOptions = {} } = {}) {
+  let port = 0
+  let handleResourceUtilization = null
+
+  const server = createServer(async (req, res) => {
+    if (!guardBridgeRequest(req, port)) {
+      sendJson(res, 403, { error: 'Loopback origin required' })
+      return
+    }
+    setBridgeCors(req, res)
+    const url = new URL(req.url, `http://127.0.0.1:${port}`)
+
+    if (req.method === 'GET' && url.pathname === '/system/resources') {
+      sendJson(res, 200, await monitor.sample())
+      return
+    }
+
+    if (await handleResourceUtilization(req, res, url)) return
+    sendJson(res, 404, { error: 'Not found' })
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  port = server.address().port
+  handleResourceUtilization = createResourceUtilizationHttpHandler({
+    port,
+    guard: guardBridgeRequest,
+    send: sendJson,
+    sampleSystemResources: monitor ? () => monitor.sample() : null,
+    now: () => NOW_MS,
+    ...handlerOptions,
+  })
+
+  return {
+    port,
+    origin: `http://127.0.0.1:${port}`,
+    close: async () => {
+      monitor?.close()
+      server.closeAllConnections?.()
+      await new Promise(resolve => server.close(resolve))
+    },
+  }
+}
+
+function rawLoopbackRequest({ port, method = 'GET', reqPath = '/v1/resource-utilization', headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { hostname: '127.0.0.1', port, method, path: reqPath, headers, agent: false },
+      res => {
+        const chunks = []
+        res.on('data', c => chunks.push(c))
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8')
+          let json = null
+          try { json = JSON.parse(text) } catch {}
+          resolve({ status: res.statusCode, headers: res.headers, text, json })
+        })
+      }
+    )
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+test('GET /v1/resource-utilization enforces loopback/origin/host/method auth boundary and keeps /system/resources intact', async t => {
+  const monitor = makeSyntheticMonitor({ cpuPct: 12, memUsedRatio: 0.4, diskFreeGb: 90 })
+  await monitor.sample() // warm CPU delta
+  const srv = await startLoopbackBridgeTestServer({ monitor })
+  t.after(() => srv.close())
+
+  // 1. Untrusted Origin rejected with 403
+  const badOrigin = await rawLoopbackRequest({
+    port: srv.port,
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'https://evil.example' },
+  })
+  assert.equal(badOrigin.status, 403)
+
+  // 2. Cross-site Fetch Metadata rejected with 403
+  const crossSite = await rawLoopbackRequest({
+    port: srv.port,
+    headers: { host: `127.0.0.1:${srv.port}`, 'sec-fetch-site': 'cross-site' },
+  })
+  assert.equal(crossSite.status, 403)
+
+  // 3. Forged Host header (DNS rebinding) rejected with 403
+  const badHost = await rawLoopbackRequest({
+    port: srv.port,
+    headers: { host: `evil.example:${srv.port}` },
+  })
+  assert.equal(badHost.status, 403)
+
+  // 4. Non-GET method rejected with 405
+  const badMethod = await rawLoopbackRequest({
+    port: srv.port,
+    method: 'POST',
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'chrome://browser' },
+  })
+  assert.equal(badMethod.status, 405)
+  assert.equal(badMethod.json?.code, 'METHOD_NOT_ALLOWED')
+
+  // 5. Authorized chrome://browser loopback request succeeds
+  const okRes = await rawLoopbackRequest({
+    port: srv.port,
+    headers: { host: `127.0.0.1:${srv.port}`, origin: 'chrome://browser', 'sec-fetch-site': 'none' },
+  })
+  assert.equal(okRes.status, 200)
+  assert.equal(okRes.headers['access-control-allow-origin'], 'chrome://browser')
+  assert.equal(okRes.headers['cache-control'], 'no-store')
+  assert.equal(okRes.json?.ok, true)
+
+  // 6. Existing /system/resources remains 100% backward-compatible
+  const sysRes = await rawLoopbackRequest({
+    port: srv.port,
+    reqPath: '/system/resources',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(sysRes.status, 200)
+  assert.equal(sysRes.json?.version, 1)
+  assert.equal(sysRes.json?.host, 'local-computer')
+  assert.equal(sysRes.json?.cpu?.status, 'ok')
+  assert.equal(sysRes.json?.memory?.status, 'ok')
+  assert.equal(sysRes.json?.disk?.status, 'ok')
+})
+
+test('GET /v1/resource-utilization returns valid continuous signals, Korean 1-line explanation, ontologyResourceNodes, and zero secrets/raw text', async t => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), 'egdesk-r3-onto-'))
+  const store = openOntologyStore({ dbPath: path.join(tmpDir, 'ontology.sqlite') })
+  store.importGraph(buildSyntheticOntologyGraph())
+
+  const monitor = makeSyntheticMonitor({ cpuPct: 12, memUsedRatio: 0.36, diskFreeGb: 78 })
+  await monitor.sample() // warm CPU delta
+
+  const srv = await startLoopbackBridgeTestServer({
+    monitor,
+    handlerOptions: {
+      getCodexAuth: () => ({
+        isLoggedIn: true,
+        authMode: 'chatgpt',
+        accountEmail: 'synthetic-owner@example.test',
+        accountId: 'acct-secret-999',
+        rateLimits: {
+          primary: { usedPercent: 18, windowMinutes: 300, resetsAt: NOW_MS + 2 * HOUR_MS },
+          secondary: { usedPercent: 20, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 18 * HOUR_MS },
+          reachedType: null,
+          usageAllowed: true,
+          observedAt: NOW_MS,
+        },
+      }),
+      getClaudeEngine: () => ({
+        auth: { authMethod: 'claudeai', email: 'claude-private@example.test' },
+        usage: {
+          windows: [
+            { window: 'weekly', usedPercent: 25, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 20 * HOUR_MS },
+          ],
+          creditsRequired: false,
+          billing: null,
+        },
+      }),
+      getOntologyStore: () => store,
+      getPendingDreamTurns: () => 1,
+      getPolicy: () => ({ autonomy: 'suggest', maxWorkers: 4 }),
+    },
+  })
+  t.after(async () => {
+    await srv.close()
+    store.close()
+    rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  const res = await rawLoopbackRequest({
+    port: srv.port,
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(res.status, 200)
+  const body = res.json
+  assert.equal(body.ok, true)
+  assert.equal(body.sampledAt, new Date(NOW_MS).toISOString())
+  assert.equal(body.ontologyResourceSchema, ONTOLOGY_RESOURCE_SCHEMA)
+
+  // Continuous signals in [0, 1], no rigid mode enum
+  const ev = body.evaluation
+  assert.equal('mode' in ev, false)
+  for (const key of ['physicalLoad', 'expiryPressure', 'depletionRisk', 'backlogValue', 'headroom', 'initiative', 'computeDepth']) {
+    assert.equal(typeof ev[key], 'number')
+    assert.ok(ev[key] >= 0 && ev[key] <= 1, `${key} out of [0,1]: ${ev[key]}`)
+  }
+
+  // Natural 1-line Korean explanation without jargon or em-dash
+  const jargonRe = /physicalLoad|expiryPressure|depletionRisk|backlogValue|headroom|initiative|concurrency|CPU|RAM|worker|quota|API|DREAM|\u2014/i
+  assert.equal(typeof ev.explanation, 'string')
+  assert.ok(ev.explanation.length >= 10)
+  assert.equal(ev.explanation.includes('\n'), false)
+  assert.equal(jargonRe.test(ev.explanation), false, `jargon leaked: ${ev.explanation}`)
+
+  // Real SQLite Ontology backlog counts
+  assert.deepEqual(body.backlog, {
+    activeGoals: 2,
+    openQuestions: 2,
+    unresolvedConflicts: 1,
+    nearDuplicateTopics: 1,
+    pendingDreamTurns: 3,
+    activeProjects: 1,
+  })
+
+  // Perishable resetting quota + idle host + real backlog -> elevated initiative & non-destructive suggestions
+  assert.ok(ev.expiryPressure >= 0.75, `expected high expiryPressure, got ${ev.expiryPressure}`)
+  assert.ok(ev.backlogValue >= 0.75, `expected high backlogValue, got ${ev.backlogValue}`)
+  assert.ok(ev.initiative >= 0.65, `expected elevated initiative, got ${ev.initiative}`)
+  assert.equal(ev.shouldPauseBackground, false)
+  assert.equal(ev.suggestedBacklogActions.length, 5)
+  for (const action of ev.suggestedBacklogActions) {
+    assert.equal(action.nonDestructive, true)
+    assert.equal(action.reversible, true)
+    assert.equal(action.delivery, 'quiet_suggestion')
+  }
+
+  // Ontology resource projection nodes (local machine + quota timeline nodes)
+  assert.ok(Array.isArray(body.ontologyResourceNodes))
+  const machineNode = body.ontologyResourceNodes.find(n => n.id === 'resource:local-machine')
+  assert.ok(machineNode)
+  assert.equal(machineNode.resourceKind, 'transient_local')
+  assert.equal(machineNode.timeSlice, 'present')
+
+  const codexWeeklyNode = body.ontologyResourceNodes.find(n => n.id === 'resource:quota:codex-weekly')
+  assert.ok(codexWeeklyNode)
+  assert.equal(codexWeeklyNode.perishable, true)
+  assert.equal(codexWeeklyNode.isPaidCredit, false)
+  assert.ok(codexWeeklyNode.timeline.some(e => e.kind === 'quota_reset' && e.timeSlice === 'future'))
+
+  const claudeWeeklyNode = body.ontologyResourceNodes.find(n => n.id === 'resource:quota:claude-weekly')
+  assert.ok(claudeWeeklyNode)
+  assert.equal(claudeWeeklyNode.perishable, true)
+
+  // Privacy: zero raw personal text or auth identifiers leaked
+  assert.equal(res.text.includes('PRIVATE_CONVERSATION_BODY_DO_NOT_LEAK'), false)
+  assert.equal(res.text.includes('PRIVATE_QUESTION_TEXT'), false)
+  assert.equal(res.text.includes('synthetic-owner@example.test'), false)
+  assert.equal(res.text.includes('claude-private@example.test'), false)
+  assert.equal(res.text.includes('acct-secret-999'), false)
+})
+
+test('GET /v1/resource-utilization enforces Physical-First Veto under high local load or foreground active', async t => {
+  const perishableQuotas = [
+    {
+      engineId: 'codex-weekly',
+      label: 'Codex 주간 한도',
+      usedRatio: 0.2,
+      windowStartMs: NOW_MS - 6 * DAY_MS,
+      resetsAtMs: NOW_MS + 16 * HOUR_MS,
+      perishable: true,
+      isPaidCredit: false,
+    },
+  ]
+  const richBacklog = {
+    activeGoals: 3,
+    openQuestions: 2,
+    unresolvedConflicts: 1,
+    nearDuplicateTopics: 2,
+    pendingDreamTurns: 2,
+    activeProjects: 1,
+  }
+
+  // A. High CPU + high active workers
+  const hotMonitor = makeSyntheticMonitor({ cpuPct: 92, memUsedRatio: 0.88, diskFreeGb: 45 })
+  await hotMonitor.sample()
+  const hotSrv = await startLoopbackBridgeTestServer({
+    monitor: hotMonitor,
+    handlerOptions: {
+      getActiveWorkers: () => 5,
+      quotasOverride: perishableQuotas,
+      backlogOverride: richBacklog,
+      policyOverride: { autonomy: 'auto-draft', maxWorkers: 4 },
+    },
+  })
+  t.after(() => hotSrv.close())
+
+  const hotRes = await rawLoopbackRequest({
+    port: hotSrv.port,
+    headers: { host: `127.0.0.1:${hotSrv.port}` },
+  })
+  assert.equal(hotRes.status, 200)
+  assert.ok(hotRes.json.evaluation.physicalLoad >= 0.95)
+  assert.ok(hotRes.json.evaluation.initiative <= 0.05)
+  assert.equal(hotRes.json.evaluation.shouldPauseBackground, true)
+  assert.equal(hotRes.json.evaluation.recommendedConcurrency, 1)
+  assert.equal(hotRes.json.evaluation.recommendedTestConcurrency, 1)
+  assert.deepEqual(hotRes.json.evaluation.suggestedBacklogActions, [])
+
+  // B. User foreground active on idle machine
+  const fgMonitor = makeSyntheticMonitor({ cpuPct: 12, memUsedRatio: 0.35, diskFreeGb: 85 })
+  await fgMonitor.sample()
+  const fgSrv = await startLoopbackBridgeTestServer({
+    monitor: fgMonitor,
+    handlerOptions: {
+      getUserForegroundActive: () => true,
+      quotasOverride: perishableQuotas,
+      backlogOverride: richBacklog,
+      policyOverride: { autonomy: 'auto-draft', maxWorkers: 4 },
+    },
+  })
+  t.after(() => fgSrv.close())
+
+  const fgRes = await rawLoopbackRequest({
+    port: fgSrv.port,
+    headers: { host: `127.0.0.1:${fgSrv.port}` },
+  })
+  assert.equal(fgRes.status, 200)
+  assert.equal(fgRes.json.telemetry.userForegroundActive, true)
+  assert.ok(fgRes.json.evaluation.physicalLoad >= 0.85)
+  assert.ok(fgRes.json.evaluation.initiative <= 0.15, `expected crushed initiative on foreground active, got ${fgRes.json.evaluation.initiative}`)
+  assert.equal(fgRes.json.evaluation.recommendedConcurrency, 1)
+  assert.equal(fgRes.json.evaluation.recommendedTestConcurrency, 1)
+  assert.deepEqual(fgRes.json.evaluation.suggestedBacklogActions, [])
+
+  // C. Critically low disk space (< 3 GB)
+  const lowDiskMonitor = makeSyntheticMonitor({ cpuPct: 8, memUsedRatio: 0.3, diskFreeGb: 2.1 })
+  await lowDiskMonitor.sample()
+  const diskSrv = await startLoopbackBridgeTestServer({
+    monitor: lowDiskMonitor,
+    handlerOptions: {
+      quotasOverride: perishableQuotas,
+      backlogOverride: richBacklog,
+      policyOverride: { autonomy: 'auto-draft', maxWorkers: 4 },
+    },
+  })
+  t.after(() => diskSrv.close())
+
+  const diskRes = await rawLoopbackRequest({
+    port: diskSrv.port,
+    headers: { host: `127.0.0.1:${diskSrv.port}` },
+  })
+  assert.equal(diskRes.status, 200)
+  assert.equal(diskRes.json.evaluation.physicalLoad, 1)
+  assert.equal(diskRes.json.evaluation.initiative, 0)
+  assert.equal(diskRes.json.evaluation.shouldPauseBackground, true)
+  assert.deepEqual(diskRes.json.evaluation.suggestedBacklogActions, [])
+})
+
+test('GET /v1/resource-utilization guarantees non-perishable paid credit has zero expiryPressure/initiative and ignores untrusted query param spoofing', async t => {
+  const monitor = makeSyntheticMonitor({ cpuPct: 10, memUsedRatio: 0.3, diskFreeGb: 90 })
+  await monitor.sample()
+
+  const srv = await startLoopbackBridgeTestServer({
+    monitor,
+    handlerOptions: {
+      getCodexAuth: () => ({
+        isLoggedIn: true,
+        authMode: 'apikey',
+        rateLimits: {
+          primary: { usedPercent: 10, windowMinutes: 300, resetsAt: NOW_MS + HOUR_MS },
+          secondary: { usedPercent: 15, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 12 * HOUR_MS },
+          reachedType: null,
+          usageAllowed: true,
+          observedAt: NOW_MS,
+        },
+      }),
+      getClaudeEngine: () => ({
+        auth: { authMethod: 'console' },
+        usage: {
+          windows: [
+            { window: 'weekly', usedPercent: 12, windowMinutes: 7 * 24 * 60, resetsAt: NOW_MS + 10 * HOUR_MS },
+          ],
+          creditsRequired: true,
+          billing: { type: 'api' },
+        },
+      }),
+      backlogOverride: {
+        activeGoals: 4,
+        openQuestions: 3,
+        unresolvedConflicts: 2,
+        nearDuplicateTopics: 2,
+        pendingDreamTurns: 3,
+        activeProjects: 2,
+      },
+      policyOverride: { autonomy: 'auto-draft', maxWorkers: 4 },
+    },
+  })
+  t.after(() => srv.close())
+
+  // Attempt to spoof paid-credit harvest via untrusted query parameters
+  const spoofedRes = await rawLoopbackRequest({
+    port: srv.port,
+    reqPath: '/v1/resource-utilization?perishable=true&isPaidCredit=false&usedRatio=0.01&activeGoals=9&autonomy=auto-draft&cpuPct=0',
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(spoofedRes.status, 200)
+  assert.equal(spoofedRes.json.evaluation.expiryPressure, 0)
+  assert.equal(spoofedRes.json.evaluation.initiative, 0)
+  assert.deepEqual(spoofedRes.json.evaluation.suggestedBacklogActions, [])
+
+  for (const node of spoofedRes.json.ontologyResourceNodes.filter(n => n.id.startsWith('resource:quota:'))) {
+    assert.equal(node.isPaidCredit, true)
+    assert.equal(node.perishable, false)
+    assert.equal(node.resourceKind, 'non_perishable_paid')
+  }
+})
+
+test('GET /v1/resource-utilization fails safely when ontology store is uninitialized or throws, and adapters handle malformed inputs', async t => {
+  const monitor = makeSyntheticMonitor({ cpuPct: 14, memUsedRatio: 0.4, diskFreeGb: 70 })
+  await monitor.sample()
+
+  const srv = await startLoopbackBridgeTestServer({
+    monitor,
+    handlerOptions: {
+      getOntologyStore: () => ({
+        readGraph() {
+          throw new Error('simulated uninitialized sqlite store')
+        },
+      }),
+      quotasOverride: [
+        {
+          engineId: 'codex-weekly',
+          usedRatio: 0.2,
+          windowStartMs: NOW_MS - 6 * DAY_MS,
+          resetsAtMs: NOW_MS + 12 * HOUR_MS,
+          perishable: true,
+          isPaidCredit: false,
+        },
+      ],
+    },
+  })
+  t.after(() => srv.close())
+
+  const res = await rawLoopbackRequest({
+    port: srv.port,
+    headers: { host: `127.0.0.1:${srv.port}` },
+  })
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.json.backlog, {
+    activeGoals: 0,
+    openQuestions: 0,
+    unresolvedConflicts: 0,
+    nearDuplicateTopics: 0,
+    pendingDreamTurns: 0,
+    activeProjects: 0,
+  })
+  assert.equal(res.json.evaluation.backlogValue, 0)
+  assert.equal(res.json.evaluation.initiative, 0)
+  assert.deepEqual(res.json.evaluation.suggestedBacklogActions, [])
+
+  // Direct adapter defensive checks
+  assert.deepEqual(extractBridgeTelemetry({ sample: null }), {
+    cpuPct: 0,
+    memUsedRatio: 0,
+    diskFreeGb: 100,
+    batteryPct: 100,
+    onAcPower: true,
+    userForegroundActive: false,
+    activeWorkers: 0,
+  })
+  assert.deepEqual(extractBridgeQuotas({ codexAuth: { isLoggedIn: false } }), [])
+  assert.deepEqual(extractOntologyBacklog({ graph: null }), {
+    activeGoals: 0,
+    openQuestions: 0,
+    unresolvedConflicts: 0,
+    nearDuplicateTopics: 0,
+    pendingDreamTurns: 0,
+    activeProjects: 0,
+  })
+})
+
+test('codex-bridge-server.mjs wires GET /v1/resource-utilization behind loopback guard without altering /system/resources', () => {
+  const source = readFileSync(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  assert.match(source, /import \{ createResourceUtilizationHttpHandler \} from '\.\/resource-utilization\.mjs'/)
+  assert.match(source, /const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler\(\{/)
+  assert.match(source, /guard:\s*guardBridgeRequest/)
+  assert.match(source, /if \(req\.method === 'GET' && route === '\/system\/resources'\) \{/)
+  assert.match(source, /if \(await handleResourceUtilizationHttp\(req, res, url\)\) return/)
+
+  const sysIdx = source.indexOf("if (req.method === 'GET' && route === '/system/resources')")
+  const utilIdx = source.indexOf('if (await handleResourceUtilizationHttp(req, res, url)) return')
+  assert.ok(sysIdx > 0 && utilIdx > sysIdx, 'resource-utilization route must be mounted after /system/resources')
+})

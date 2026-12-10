@@ -108,6 +108,7 @@ import { createProfileReaders } from './egdesk-profile-readers.mjs'
 import { createProfileAccessFailures } from './egdesk-profile-access.mjs'
 import { createEGDeskFileMount, requireEGDeskNodeRuntime } from './egdesk-file-mount.mjs'
 import { createSystemResourceMonitor } from './system-resource-monitor.mjs'
+import { createResourceUtilizationHttpHandler } from './resource-utilization.mjs'
 import { createLocalCapacity } from './egdesk-local-capacity.mjs'
 import { WORKFLOW_OWNER, openWorkflowRuntime } from './egdesk-workflow-runtime.mjs'
 import { createPlanToolProvider } from './egdesk-plan-tool-provider.mjs'
@@ -1592,6 +1593,57 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   },
 })
 
+// Phase R3: loopback-authenticated continuous resource-utilization endpoint
+// (GET /v1/resource-utilization) combining live host telemetry, engine quota
+// metadata, and read-only Ontology backlog counts without raw text or secrets.
+const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler({
+  port: BRIDGE_PORT,
+  guard: guardBridgeRequest,
+  send: sendJson,
+  sampleSystemResources: () => systemResourceMonitor.sample(
+    isDefaultOnFlag(process.env.EGDESK_IDLE_QUIET_POLLING) ? { detailOpen: false, occluded: false } : undefined
+  ),
+  getActiveWorkers: () => {
+    let activeChatRuns = 0
+    try {
+      for (const run of chat.runs.values()) {
+        if (!['completed', 'interrupted', 'failed', 'cancelled', 'unknown', 'unavailable'].includes(run?.status)) {
+          activeChatRuns += 1
+        }
+      }
+    } catch {}
+    let claudeTurns = 0
+    try { claudeTurns = Number(claudeEngine.stats?.().activeTurns) || 0 } catch {}
+    return Math.max(activeChatRuns, claudeTurns)
+  },
+  getUserForegroundActive: () => {
+    try {
+      const rows = presenceMirror.snapshot()
+      return Array.isArray(rows) && rows.some(row => row?.self === true && row?.active === true)
+    } catch { return false }
+  },
+  getCodexAuth: () => ({
+    isLoggedIn: authState.isLoggedIn === true,
+    authMode: authState.authMode ?? null,
+    rateLimits: authState.rateLimits ?? null,
+  }),
+  getClaudeEngine: () => {
+    try { return claudeEngine.summary?.() ?? null } catch { return null }
+  },
+  getOntologyStore: () => ensureOntologyStore(),
+  getPendingDreamTurns: () => {
+    if (!chat.dream || typeof chat.dream.pending !== 'function') return 0
+    let count = 0
+    try {
+      for (const cid of chat.threads.keys()) {
+        if (chat.dream.pending(cid)) count += 1
+      }
+    } catch {}
+    return count
+  },
+  getPolicy: () => ({ autonomy: 'suggest', maxWorkers: 4 }),
+})
+
 const bridgeServer = createServer(async (req, res) => {
   if (!req.url) {
     sendJson(res, 404, { error: 'Not found' })
@@ -1702,6 +1754,8 @@ async function dispatchBridgeRoute(req, res, url) {
     }
     return
   }
+
+  if (await handleResourceUtilizationHttp(req, res, url)) return
 
   // Round m (L161, flag EGDESK_SCREEN_MAP, default off): a read-only description of the bridge's own stores. Off: the route does not exist (404 below).
   if (req.method === 'GET' && route === '/v1/introspect/db' && process.env.EGDESK_SCREEN_MAP === 'on') {
