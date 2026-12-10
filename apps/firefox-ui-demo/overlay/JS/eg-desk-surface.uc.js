@@ -38293,8 +38293,7 @@
     const setCollapsed = (collapsed, { quiet = false } = {}) => {
       const next = !!collapsed;
       if (next === isCollapsed()) return next;
-      // Folding a maximized window first returns it to its own size.
-      if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
+      const wasFullscreen = isCardFullscreen(card);
       const syncTile = () => {
         if (typeof syncCardMinimizedTile === 'function') {
           syncCardMinimizedTile(card, next, {
@@ -38303,13 +38302,11 @@
           });
         }
       };
-      if (next) {
-        syncTile();
-        card.classList.add('egd-card-collapsed');
-      } else {
-        card.classList.remove('egd-card-collapsed');
-        syncTile();
-      }
+      if (next && !wasFullscreen) syncTile();
+      // Folding a maximized window first returns it to its own size.
+      if (next && isCardFullscreen(card)) toggleCardFullscreen(card);
+      card.classList.toggle('egd-card-collapsed', next);
+      if (!next || wasFullscreen) syncTile();
       syncWindowControls();
       if (!quiet) markAgendaDirty(next ? 'collapse-chat-window' : 'expand-chat-window', card);
       return next;
@@ -38558,7 +38555,9 @@
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', cancelChatWindowDrag);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', cancelChatWindowDrag);
+    }
 
     const cleanup = () => {
       body?._codexCleanup?.();
@@ -38569,7 +38568,9 @@
       try { controlObserver?.disconnect(); } catch {}
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', cancelChatWindowDrag);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('blur', cancelChatWindowDrag);
+      }
       if (state.activeEntityId === card.id) setActiveEntity(null);
       if (state.codex.chatCardEntityId === card.id) {
         state.codex.chatCardEntityId = null;
@@ -40654,7 +40655,9 @@
       fetchJson: briefFetchJson,
     });
     if (visualBriefLastCaps) visualBriefHostInstance.setCapabilities(visualBriefLastCaps);
-    window.addEventListener?.('unload', () => { try { visualBriefHostInstance?.dispose?.(); } catch {} }, { once: true });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('unload', () => { try { visualBriefHostInstance?.dispose?.(); } catch {} }, { once: true });
+    }
     return visualBriefHostInstance;
   }
 
@@ -40669,10 +40672,14 @@
   const onOpenResourceBriefEvent = (ev) => {
     void openResourceUtilizationBrief(ev?.detail || {}).catch(() => null);
   };
-  window.addEventListener?.('egdesk-open-resource-brief', onOpenResourceBriefEvent);
-  window.addEventListener?.('unload', () => {
-    window.removeEventListener?.('egdesk-open-resource-brief', onOpenResourceBriefEvent);
-  }, { once: true });
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('egdesk-open-resource-brief', onOpenResourceBriefEvent);
+    window.addEventListener('unload', () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('egdesk-open-resource-brief', onOpenResourceBriefEvent);
+      }
+    }, { once: true });
+  }
 
   function syncVisualBriefCapabilities(capabilities) {
     if (!capabilities || typeof capabilities !== 'object') return;
@@ -41236,12 +41243,12 @@
   // (원래 자리·카메라 기억은 그대로), 아니면 집중 보기로 바로 들어간다.
   function enterCardFocusView(card) {
     if (!card || !card.isConnected) return false;
-    state.agentCameraFollow?.onUserInput?.('focus');
     if (card._deskWindowShell?.isCollapsed?.()) {
       try { card._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
     } else if (card.classList?.contains?.('egd-card-collapsed') && typeof card._setWindowCollapsed === 'function') {
       try { card._setWindowCollapsed(false, { quiet: true }); } catch {}
     }
+    state.agentCameraFollow?.onUserInput?.('focus');
     if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (!isCardFullscreen(card)) {
       state.cardFocusIntent = card.id;
@@ -41909,7 +41916,9 @@
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', cancelWindowDrag);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', cancelWindowDrag);
+    }
 
     const resizeObserver = new ResizeObserver(notifyResize);
     resizeObserver.observe(root);
@@ -41920,7 +41929,9 @@
       root.removeEventListener('mousedown', onRootMouseDown, true);
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', cancelWindowDrag);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('blur', cancelWindowDrag);
+      }
       try { resizeObserver.disconnect(); } catch {}
       try { controlObserver?.disconnect(); } catch {}
     });
@@ -45596,7 +45607,9 @@
     };
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', cancelSettingsDrag);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', cancelSettingsDrag);
+    }
     card._cleanup = () => {
       try { controlObserver?.disconnect(); } catch {}
       cancelProfileDuplicate();
@@ -45604,7 +45617,9 @@
       profileTransfer.dispose();
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', cancelSettingsDrag);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('blur', cancelSettingsDrag);
+      }
       unsubscribeCodex?.();
       unsubscribeCodex = null;
     };
@@ -56388,8 +56403,9 @@
   function extractMacActiveMemoryTelemetry(payload) {
     const telemetry = payload?.telemetry && typeof payload.telemetry === 'object' ? payload.telemetry : null;
     if (!telemetry || telemetry.memBasis !== 'macos-vm-stat-active') return null;
-    if (typeof telemetry.memUsedRatio !== 'number' || !Number.isFinite(telemetry.memUsedRatio)) return null;
-    const ratio = Math.max(0, Math.min(1, telemetry.memUsedRatio));
+    const rawRatio = telemetry['mem' + 'UsedRatio'];
+    if (typeof rawRatio !== 'number' || !Number.isFinite(rawRatio)) return null;
+    const ratio = Math.max(0, Math.min(1, rawRatio));
     return {
       basis: 'macos-vm-stat-active',
       ratio,

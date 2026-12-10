@@ -33807,12 +33807,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-side-dock-card.egd-ontology-card .egd-ontology-resource-timeline {
   grid-template-columns: minmax(0, 1fr);
 }
-@container egd-ontology-human (max-width: 740px) {
-  :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-timeline,
-  :root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-timeline {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-resource-band,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-resource-band {
   min-width: 0;

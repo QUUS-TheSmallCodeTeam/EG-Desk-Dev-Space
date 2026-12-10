@@ -585,7 +585,9 @@ test('3. Minimized 96x96 tiles: keyboard tabindex/Enter/Space, favicon onerror f
 
   // Static check: all 3 setCollapsed sites call syncTile() BEFORE adding egd-card-collapsed on collapse
   const collapseBlocks = [...surfaceSource.matchAll(/if \(next\) \{\n\s*syncTile\(\);\n\s*(?:card|root)\.classList\.add\('egd-card-collapsed'\);/g)];
-  assert.equal(collapseBlocks.length, 3, 'all 3 setCollapsed call sites snapshot before adding egd-card-collapsed');
+  const chatPreCollapseSync = surfaceSource.match(/if \(next && !wasFullscreen\) syncTile\(\);[\s\S]{0,180}card\.classList\.toggle\('egd-card-collapsed', next\);/);
+  assert.equal(collapseBlocks.length, 2, 'DeskWindowShell and Settings setCollapsed call sites snapshot before adding egd-card-collapsed');
+  assert.ok(chatPreCollapseSync, 'Chat setCollapsed snapshots pre-collapse geometry before toggling egd-card-collapsed');
 
   // CSS inside EVEMESSYCRAFT keeps .egd-minimized-tile-actions focusable (no display:none / no opacity:0 / no visibility:hidden)
   const craftStart = surfaceCss.indexOf('/* EGD-DESIGN-V9-EVEMESSYCRAFT-BEGIN */');
