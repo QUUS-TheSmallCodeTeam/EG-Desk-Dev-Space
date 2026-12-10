@@ -1603,3 +1603,143 @@ test('Fix 5 & Fix 6: stale card dismissal + clamped search pan, compact card abo
   assert.equal(compactCard.style.maxHeight, 'calc(100% - 104px)');
   assert.equal(compactCard.style.overflowY, 'auto');
 });
+
+test('Responsive polish: 680px-820px Ontology header wraps into 2 tidy rows (>=840px nowrap) and 450px/420px-tall Visual Graph keeps bottom label breathing margin inside viewBox', async (t) => {
+  const denseGraph = makeNineSubjectDenseGraph();
+  const nowMs = Date.now();
+  const liveResourceNodes = buildOntologyResourceNodes({
+    nowMs,
+    telemetry: { cpuPct: 19, memUsedRatio: 0.72, diskFreeGb: 200, batteryPct: 86 },
+    quotas: [
+      { engineId: 'claude', label: 'Claude 주간', usedRatio: 0.25, perishable: true, resetsAtMs: nowMs + 12 * 60 * 60 * 1000 },
+      { engineId: 'codex', label: 'Codex 주간 한도', usedRatio: 0.4, perishable: true, resetsAtMs: nowMs + 30 * 60 * 60 * 1000 },
+    ],
+  });
+  const projectedRes = projectResourceNodesIntoOntologyGraph(denseGraph, liveResourceNodes);
+
+  // 1. Model-level viewBox bottom margin guarantee at 450px-tall (graphH=354) and 420px-tall (graphH=324) cards
+  for (const dims of [
+    { name: '880x450 card (graphH=354)', width: 848, height: 354 },
+    { name: '880x420 card (graphH=324)', width: 848, height: 324 },
+    { name: '680x420 card (graphH=324)', width: 648, height: 324 },
+  ]) {
+    const gvm = MapV2.buildOntologyVisualGraphModel(denseGraph, {
+      resourceGraph: projectedRes,
+      focusedSubjectId: 'company-server',
+      selectedNodeId: 'company-server',
+      width: dims.width,
+      height: dims.height,
+    });
+    const vb = gvm.viewBox;
+    const vbBottom = vb.y + vb.height;
+    let lowestLabelBottom = -Infinity;
+    let lowestNodeName = '';
+    for (const n of gvm.nodes) {
+      const fontSize = n.kind === 'subject' ? 12.5 : (n.isLiveResource ? 11 : 10);
+      const ly = Number.isFinite(n.labelDy) ? n.labelDy : (n.radius + (n.kind === 'subject' ? 15 : 14));
+      const labelBottomPad = (n.isLiveResource && n.subLabel) ? 22 : Math.ceil(fontSize * 0.72);
+      const nodeLabelBottom = Math.max(n.y + n.radius + 8, n.y + ly + labelBottomPad);
+      if (nodeLabelBottom > lowestLabelBottom) {
+        lowestLabelBottom = nodeLabelBottom;
+        lowestNodeName = n.label;
+      }
+    }
+    const bottomMargin = vbBottom - lowestLabelBottom;
+    assert.ok(
+      bottomMargin >= 48,
+      `${dims.name}: lowest node (${lowestNodeName}) keeps >=48px breathing margin above viewBox bottom (got ${bottomMargin.toFixed(1)}px)`,
+    );
+  }
+
+  // 2. DOM-level header wrapping at 680px & 820px vs single-row nowrap at 840px, plus 450px/420px SVG framing
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  globalThis.fetch = async (urlStr) => {
+    const u = String(urlStr);
+    if (u.endsWith('egdesk-ontology-binding.json')) return okJson({ version: 1, profileId: PROFILE, token: TOKEN });
+    if (u.includes('includeResources=1')) return okJson(projectedRes);
+    return okJson(denseGraph);
+  };
+  t.after(() => {
+    for (const fn of cleanups) try { fn(); } catch {}
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const mountAtSize = async (width, height, seq) => {
+    const harness = makeFakeDomHarness({ width, height });
+    globalThis.document = harness.fakeDoc;
+    const zone = createOntologyZone({
+      ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+      allocCardSeq: () => seq,
+      el: harness.el,
+      focusCanvasCard() {},
+      focusOpenSourceCard: () => null,
+      ontologyRecordLinks: {
+        mapV2Module: () => MapV2,
+        designOn: () => true,
+        humanMapOn: () => true,
+        worldLoopOn: () => true,
+      },
+      raiseCardZ: () => seq,
+      resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width, height }),
+      revealPlacedCanvasCard() {},
+      singletonSourceRef: () => ({ kind: `ontology-map-resp-${width}x${height}` }),
+      spawnDeskWindowShell: () => ({
+        root: harness.cardEl,
+        slots: { identity: harness.identitySlot, content: harness.cardBody },
+        onResize() {},
+        registerCleanup: (fn) => cleanups.push(fn),
+      }),
+      svgEl: harness.el,
+      syncOntologyPresentationState() {},
+    });
+    zone.spawnOntologyMapCard();
+    await settled(8);
+    return harness;
+  };
+
+  // 680x450 narrow non-compact canvas card: bar wraps cleanly into 2 rows + short graph wrap + meet aspect ratio
+  const h680 = await mountAtSize(680, 450, 10);
+  const bar680 = h680.cardBody.querySelector('[data-testid="ontology-human-bar"]');
+  const topics680 = h680.cardBody.querySelector('[data-testid="ontology-human-topics"]');
+  const actions680 = h680.cardBody.querySelector('[data-testid="ontology-human-bar-actions"]');
+  const wrap680 = h680.cardBody.querySelector('[data-testid="ontology-visual-graph"]');
+  const svg680 = h680.cardBody.querySelector('[data-testid="ontology-visual-graph-svg"]');
+  assert.equal(bar680.dataset.barWrap, 'true', '680px card sets data-bar-wrap=true');
+  assert.equal(bar680.style.flexWrap, 'wrap', '680px header wraps into 2 tidy rows instead of clipping');
+  assert.equal(topics680.style.flex, '1 1 calc(100% - 240px)', '680px topic strip takes full remaining width on row 1');
+  assert.equal(topics680.style.overflowX, 'auto');
+  assert.equal(actions680.style.marginLeft, 'auto', 'row 2 action group aligns cleanly right');
+  assert.equal(wrap680.style.minHeight, '240px', 'short 450px card graph wrap does not force 420px overflow');
+  assert.equal(svg680.getAttribute('preserveAspectRatio'), 'xMidYMid meet');
+  const vb680 = String(svg680.getAttribute('viewBox') || '').split(/\s+/).map(Number);
+  assert.equal(vb680.length, 4);
+  const renderedNodes680 = h680.cardBody.querySelectorAll('[data-testid="ontology-graph-node"]');
+  let maxRenderedY680 = -Infinity;
+  for (const gNode of renderedNodes680) {
+    const m = String(gNode.getAttribute('transform') || '').match(/translate\(([-\d.]+)\s+([-\d.]+)\)/);
+    assert.ok(m, 'rendered graph node has numeric translate');
+    const ny = Number(m[2]);
+    if (ny > maxRenderedY680) maxRenderedY680 = ny;
+  }
+  assert.ok(
+    (vb680[1] + vb680[3]) - maxRenderedY680 >= 72,
+    `680x450 SVG viewBox bottom (${(vb680[1] + vb680[3]).toFixed(1)}) clears bottom-most node center (${maxRenderedY680.toFixed(1)}) for radius + Korean label + breathing room`,
+  );
+
+  // 820x420 still wraps cleanly
+  const h820 = await mountAtSize(820, 420, 11);
+  const bar820 = h820.cardBody.querySelector('[data-testid="ontology-human-bar"]');
+  assert.equal(bar820.dataset.barWrap, 'true', '820px card (<840px) still wraps cleanly');
+  assert.equal(bar820.style.flexWrap, 'wrap');
+
+  // 840x560 switches back to single-row nowrap
+  const h840 = await mountAtSize(840, 560, 12);
+  const bar840 = h840.cardBody.querySelector('[data-testid="ontology-human-bar"]');
+  const topics840 = h840.cardBody.querySelector('[data-testid="ontology-human-topics"]');
+  assert.equal(bar840.dataset.barWrap, 'false', '840px card keeps single-row nowrap');
+  assert.equal(bar840.style.flexWrap, 'nowrap');
+  assert.equal(topics840.style.flex, '1 1 140px');
+});

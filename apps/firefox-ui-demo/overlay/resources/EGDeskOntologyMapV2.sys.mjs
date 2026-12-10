@@ -7416,8 +7416,11 @@ export function buildOntologyVisualGraphModel(graph, {
     const nMaxX = anchor === 'start'
       ? n.x + Math.max(hr, lx + textW)
       : (anchor === 'end' ? n.x + hr : n.x + Math.max(hr, textW * 0.5));
+    const labelBottomPad = (n.isLiveResource && n.subLabel)
+      ? 22
+      : Math.ceil(fontSize * 0.72);
     const nMinY = Math.min(n.y - hr, n.y + ly - fontSize);
-    const nMaxY = Math.max(n.y + hr, n.y + ly + (n.isLiveResource && n.subLabel ? 18 : 6));
+    const nMaxY = Math.max(n.y + hr, n.y + ly + labelBottomPad);
     if (nMinX < rawMinX) rawMinX = nMinX;
     if (nMaxX > rawMaxX) rawMaxX = nMaxX;
     if (nMinY < rawMinY) rawMinY = nMinY;
@@ -7426,10 +7429,13 @@ export function buildOntologyVisualGraphModel(graph, {
   if (!Number.isFinite(rawMinX)) {
     rawMinX = 0; rawMaxX = W; rawMinY = 0; rawMaxY = H;
   }
-  const fitMinX = rawMinX - 26;
-  const fitMaxX = rawMaxX + 26;
-  const fitMinY = rawMinY - 44;
-  const fitMaxY = rawMaxY + 48;
+  const vbPadX = 28;
+  const padTop = 44;
+  const padBottom = 56;
+  const fitMinX = rawMinX - vbPadX;
+  const fitMaxX = rawMaxX + vbPadX;
+  const fitMinY = rawMinY - padTop;
+  const fitMaxY = rawMaxY + padBottom;
   let viewBox = { x: 0, y: 0, width: W, height: H };
   let fitScale = 1;
   if (fitMinX < 0 || fitMaxX > W || fitMinY < 0 || fitMaxY > H) {

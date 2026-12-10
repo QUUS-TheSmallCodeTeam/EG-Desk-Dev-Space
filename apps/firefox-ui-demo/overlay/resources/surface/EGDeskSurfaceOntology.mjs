@@ -1288,7 +1288,9 @@ export function createOntologyZone(deps) {
     const stageW = Number(stage?.clientWidth) || Number(humanCard?.clientWidth) || 920;
     const stageH = Number(stage?.clientHeight) || Number(humanCard?.clientHeight) || 0;
     const graphW = Math.max(520, Math.min(1080, hvm?.compact ? 560 : Math.round(stageW - 32)));
-    const graphH = hvm?.compact ? 290 : (stageH >= 480 ? Math.max(420, Math.min(620, Math.round(stageH - 96))) : 440);
+    const graphH = hvm?.compact
+      ? 290
+      : (stageH > 0 ? Math.max(280, Math.min(620, Math.round(stageH - 96))) : 440);
     const searchQuery = String(v2.searchQuery || '').trim();
     const gvm = mapV2.buildOntologyVisualGraphModel(graph, {
       hvm: searchQuery ? null : hvm,
@@ -2124,7 +2126,7 @@ export function createOntologyZone(deps) {
         width: '100%',
         flex: '1 1 auto',
         height: '100%',
-        minHeight: hvm?.compact ? '260px' : '420px',
+        minHeight: hvm?.compact ? '220px' : '240px',
         borderRadius: '14px',
         border: '1px solid var(--egd-outline, rgba(128,128,128,0.24))',
         background: 'var(--egd-surface-elevated, var(--egd-surface, transparent))',
@@ -2257,8 +2259,10 @@ export function createOntologyZone(deps) {
           const lensEl = humanCard.querySelector?.('.egd-ontology-header-lens');
           if (lensEl) lensEl.textContent = H.headerLensHuman;
         }
+        const barWrapMaxWidth = 840;
         v2.humanLayout = hvm.layout;
         v2.humanCompact = hvm.compact === true;
+        v2.humanBarWrap = Boolean(inStackPane || hvm.compact || (stageWidth && stageWidth < barWrapMaxWidth));
         if (humanCard && !humanCard._humanResizeObserver && typeof ResizeObserver === 'function') {
           try {
             const narrowMax = Number(mapV2.ONTOLOGY_HUMAN_NARROW_MAX_WIDTH) || 740;
@@ -2272,7 +2276,8 @@ export function createOntologyZone(deps) {
               const docked = Boolean(humanCard?.classList?.contains?.('egd-side-dock-card') || humanCard?.closest?.('#egd-side-dock'));
               const nextLayout = (docked || w <= narrowMax) ? 'vertical' : 'horizontal';
               const nextCompact = docked || w <= compactMax;
-              if (nextLayout === v2.humanLayout && nextCompact === v2.humanCompact) return;
+              const nextBarWrap = docked || nextCompact || w < barWrapMaxWidth;
+              if (nextLayout === v2.humanLayout && nextCompact === v2.humanCompact && nextBarWrap === v2.humanBarWrap) return;
               v2.humanObservedWidth = w;
               const currentGraph = humanCard._ontologyGraph || graph;
               if (currentGraph?.mapV2 === true) renderOntologyMap(stage, currentGraph, localState);
@@ -3130,14 +3135,18 @@ export function createOntologyZone(deps) {
           style: { flexShrink: '0' },
           data: { testid: 'ontology-human-more-wrap' },
         }, moreMenuBtn, moreMenuEl);
+        const allowBarWrap = Boolean(inStackPane || hvm.compact || (stageWidth && stageWidth < barWrapMaxWidth));
         const prevTopicsEl = stage.querySelectorAll?.('.egd-ontology-human-topics')?.[0] || null;
         const savedTopicsLeft = Number(prevTopicsEl?.scrollLeft) || 0;
+        const topicsFlexValue = hvm.compact
+          ? '1 1 100%'
+          : (allowBarWrap ? '1 1 calc(100% - 240px)' : '1 1 140px');
         const topicsEl = el('div', {
           class: 'egd-ontology-human-topics',
           ...(hasTopics ? { role: 'tablist', 'aria-label': H.topicsAriaLabel } : {}),
           data: { testid: 'ontology-human-topics', count: String(topicTabNodes.length) },
           style: {
-            flex: hvm.compact ? '1 1 100%' : '1 1 140px',
+            flex: topicsFlexValue,
             minWidth: '0',
             overflowX: 'auto',
             overflowY: 'hidden',
@@ -3252,13 +3261,12 @@ export function createOntologyZone(deps) {
           ...(quickAddBtn ? [quickAddBtn] : []),
           moreWrapEl,
         );
-        const allowBarWrap = Boolean(inStackPane || hvm.compact || (stageWidth && stageWidth < 680));
         const topicBar = el('div', {
           class: 'egd-ontology-human-bar',
-          data: { testid: 'ontology-human-bar' },
+          data: { testid: 'ontology-human-bar', barWrap: allowBarWrap ? 'true' : 'false' },
           style: {
             flexShrink: '0',
-            ...(allowBarWrap ? {} : { flexWrap: 'nowrap' }),
+            flexWrap: allowBarWrap ? 'wrap' : 'nowrap',
           },
         },
           ...(viewSwitchEl ? [viewSwitchEl] : []),

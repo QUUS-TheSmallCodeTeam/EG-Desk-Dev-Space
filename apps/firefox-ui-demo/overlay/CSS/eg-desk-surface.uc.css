@@ -34419,6 +34419,38 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-shadow: var(--egdv-sheen), var(--egdv-shadow-chrome);
 }
 
+/* ---- 7b. Responsive Polish: Wrapped Ontology Bar, Short Graph Frame, and Scrollable Side-Dock Tabs ---- */
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-bar[data-bar-wrap="true"],
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-bar[data-bar-wrap="true"] {
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 6px;
+  column-gap: 8px;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-bar[data-bar-wrap="true"] .egd-ontology-human-bar-actions,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-bar[data-bar-wrap="true"] .egd-ontology-human-bar-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+:root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human[data-view-mode="graph"] .egd-ontology-human-main,
+:root.egd-design-virtual .egd-ontology-human[data-view-mode="graph"] .egd-ontology-human-main {
+  padding-top: 8px;
+  padding-bottom: 12px;
+  scroll-padding-bottom: 12px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-wrap: nowrap;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-tab {
+  flex: 0 0 auto;
+  min-width: 72px;
+  max-width: 148px;
+}
+
 /* ---- 8. Motion and High-Contrast / Forced-Colors Parity ---- */
 @media (hover: none) {
   :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-minimized-tile .egd-minimized-tile-actions {

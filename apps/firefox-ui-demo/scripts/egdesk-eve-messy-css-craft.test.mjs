@@ -358,4 +358,30 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
   );
   assert.ok(browserHostSurface, 'token-backed .egd-browser-host / .egd-browser-frame rule present');
   assert.equal(declMap(browserHostSurface).background, 'var(--egd-surface-elevated)');
+
+  // 12. Sim 4 Responsive Polish: scrollable legible Side-Dock tabs at 418px, wrapped Ontology bar at 680px, compact graph frame padding
+  const sideDockTabs = plain.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-side-dock .egd-side-dock-tabs'));
+  assert.ok(sideDockTabs, 'scrollable .egd-side-dock-tabs rule present in EVEMESSYCRAFT');
+  assert.equal(declMap(sideDockTabs)['overflow-x'], 'auto');
+  assert.equal(declMap(sideDockTabs)['scrollbar-width'], 'none');
+  assert.equal(declMap(sideDockTabs)['flex-wrap'], 'nowrap');
+  assert.equal(declMap(sideDockTabs).display, undefined, 'does not override display: none in stack mode');
+
+  const sideDockTab = plain.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-side-dock .egd-side-dock-tab'));
+  assert.ok(sideDockTab, 'legible .egd-side-dock-tab min/max width rule present in EVEMESSYCRAFT');
+  assert.equal(declMap(sideDockTab).flex, '0 0 auto');
+  assert.equal(declMap(sideDockTab)['min-width'], '72px');
+  assert.equal(declMap(sideDockTab)['max-width'], '148px');
+
+  const ontoBarWrap = plain.find((r) =>
+    r.selectors.some((s) => s.includes('.egd-ontology-human-bar[data-bar-wrap="true"]')),
+  );
+  assert.ok(ontoBarWrap, 'wrapped ontology header bar rule present');
+  assert.equal(declMap(ontoBarWrap)['flex-wrap'], 'wrap');
+
+  const ontoGraphMain = plain.find((r) =>
+    r.selectors.some((s) => s.includes('.egd-ontology-human[data-view-mode="graph"] .egd-ontology-human-main')),
+  );
+  assert.ok(ontoGraphMain, 'compact graph-view vertical padding rule present for short 450px cards');
+  assert.equal(declMap(ontoGraphMain)['padding-bottom'], '12px');
 });
