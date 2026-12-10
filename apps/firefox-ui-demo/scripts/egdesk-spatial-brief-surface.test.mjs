@@ -1436,3 +1436,160 @@ test('13. Right-edge Drag-to-Snap prefers KakaoTalk stack mode when another Side
   rt.destroy();
   dock.dispose();
 });
+
+test('14. Spatial Brief collaborative co-editing wiring: onNodeNoteSave, onAddUserNote, SSE brief.note.updated, Space-pan guard, and VISUALBRIEF CSS', async () => {
+  // 10a. Source wiring checks in eg-desk-surface.uc.js
+  const ensureCtrlSrc = extractFunctionSource(surfaceJs, 'ensureSpatialBriefController');
+  assert.match(ensureCtrlSrc, /onNodeNoteSave:\s*\(payload\)\s*=>/, 'ensureSpatialBriefController passes onNodeNoteSave');
+  assert.match(ensureCtrlSrc, /host\.saveSpatialNodeNote\(payload\.briefId, payload\)/, 'onNodeNoteSave delegates to saveSpatialNodeNote');
+  assert.match(ensureCtrlSrc, /onAddUserNote:\s*\(payload\)\s*=>/, 'ensureSpatialBriefController passes onAddUserNote');
+  assert.match(ensureCtrlSrc, /host\.addSpatialUserNoteCard\(payload\.briefId, payload\)/, 'onAddUserNote delegates to addSpatialUserNoteCard');
+
+  const bridgeEventSrc = extractFunctionSource(surfaceJs, 'handleVisualBriefBridgeEvent');
+  assert.ok(bridgeEventSrc.includes("'brief.note.updated'"), 'handleVisualBriefBridgeEvent forwards brief.note.updated');
+  assert.match(
+    surfaceJs,
+    /event\?\.type === 'brief\.presented'[\s\S]*?'brief\.note\.updated'/,
+    'EventSource receive handler routes brief.note.updated to handleVisualBriefBridgeEvent',
+  );
+
+  const selMatch = surfaceJs.match(/const SPACE_PAN_BLOCKED_SELECTOR\s*=\s*'([^']+)'/);
+  assert.ok(selMatch, 'SPACE_PAN_BLOCKED_SELECTOR exists');
+  assert.ok(selMatch[1].includes('textarea'), 'SPACE_PAN_BLOCKED_SELECTOR blocks textarea');
+  assert.ok(selMatch[1].includes('.egd-brief-spatial-note-editor'), 'SPACE_PAN_BLOCKED_SELECTOR blocks .egd-brief-spatial-note-editor');
+  assert.ok(selMatch[1].includes('.egd-brief-spatial-node'), 'SPACE_PAN_BLOCKED_SELECTOR blocks .egd-brief-spatial-node');
+
+  // 10b. Live integration of onNodeNoteSave + onAddUserNote + SSE brief.note.updated between Spatial Canvas & VisualBriefHost
+  const { doc, root } = createStrictSurfaceDom();
+  const spatialLayer = doc.createElement('div');
+  spatialLayer.id = 'egd-spatial-brief-layer';
+  root.appendChild(spatialLayer);
+
+  const helperSrc = `${extractFunctionSource(surfaceJs, 'createSpatialHtmlEl')}\n${extractFunctionSource(surfaceJs, 'renderSpatialBriefBlockNode')}\n({ renderSpatialBriefBlockNode });`;
+  const { renderSpatialBriefBlockNode } = runInNewContext(helperSrc, {
+    SPATIAL_HTML_NS: HTML_NS,
+    document: doc,
+    deskVisualBriefHost: () => null,
+  });
+
+  const dockTabs = new Map();
+  const sideDock = {
+    mountCustomTab: ({ id, node }) => { dockTabs.set(id, node); return true; },
+    removeTab: (id) => { dockTabs.delete(id); },
+    isPinned: (id) => dockTabs.has(typeof id === 'string' ? id : id?.id),
+    selectTab: () => {},
+    setCollapsed: () => {},
+    refreshTabLabel: () => {},
+  };
+
+  const bridgePosts = [];
+  let host = null;
+  let ctrl = null;
+
+  ctrl = createSpatialBriefController({
+    doc,
+    worldLayer: spatialLayer,
+    edgeLayer: spatialLayer,
+    renderBlockNode: renderSpatialBriefBlockNode,
+    onNodeNoteSave: (payload) => host?.saveSpatialNodeNote?.(payload.briefId, payload),
+    onAddUserNote: (payload) => host?.addSpatialUserNoteCard?.(payload.briefId, payload),
+  });
+
+  host = createVisualBriefHost({
+    document: doc,
+    window: { setTimeout, clearTimeout, requestAnimationFrame: (fn) => { fn(0); return 1; } },
+    getSideDock: () => sideDock,
+    listCanvasCards: () => [],
+    getCardGeometry: () => ({ x: 0, y: 0, width: 320, height: 220 }),
+    fetchJson: async (path, opts) => {
+      bridgePosts.push({ path, opts });
+      return { ok: false };
+    },
+    onSpatialExpand: (brief, ctx) => {
+      if (ctx?.isUpdate) ctrl.update(brief);
+      else ctrl.expand(brief, { originX: 80, originY: 80 });
+    },
+    onSpatialCollapse: (briefId) => ctrl.collapse(briefId),
+  });
+
+  const presented = host.presentBrief({
+    id: 'brief-collab-surface-1',
+    title: '협업 브리프 테스트',
+    displayMode: 'spatial-canvas',
+    blocks: [
+      { id: 'hero-1', type: 'hero', headline: '현황 요약', summary: '카드 메모 테스트' },
+    ],
+  });
+  assert.equal(presented.ok, true);
+  assert.equal(presented.spatialExpanded, true);
+
+  // Click [메모] button on spatial node -> type note -> Ctrl+Enter -> persists to host + renders in Shell & Canvas
+  const noteBtn = spatialLayer.querySelector('.egd-brief-spatial-note-btn');
+  assert.ok(noteBtn, 'spatial node renders [메모] button');
+  noteBtn.dispatch('click');
+  const textarea = spatialLayer.querySelector('.egd-brief-spatial-note-input');
+  assert.ok(textarea, 'clicking [메모] opens inline note editor textarea');
+  textarea.value = '운영 점검 완료 메모';
+  textarea.dispatchEvent({
+    type: 'keydown',
+    key: 'Enter',
+    ctrlKey: true,
+    metaKey: false,
+    isComposing: false,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.ok(bridgePosts.some(p => p.path === '/v1/brief/brief-collab-surface-1/note' && p.opts?.body?.action === 'upsert-note'));
+  assert.equal(spatialLayer.querySelector('.egd-brief-spatial-user-note-text')?.textContent, '운영 점검 완료 메모');
+  const shellPane = dockTabs.get('visual-brief');
+  assert.equal(shellPane?.querySelector?.('.egd-vbrief-user-note-text')?.textContent, '운영 점검 완료 메모');
+
+  // Click [+ 메모] button in frame header -> adds new user note card via host.addSpatialUserNoteCard
+  const addNoteBtn = spatialLayer.querySelector('.egd-brief-spatial-add-note-btn');
+  assert.ok(addNoteBtn, 'spatial frame header renders [+ 메모] button');
+  addNoteBtn.dispatch('click');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(bridgePosts.some(p => p.path === '/v1/brief/brief-collab-surface-1/note' && p.opts?.body?.action === 'add-card'));
+  assert.equal(host.getActive().blocks.length, 2, '[+ 메모] appends a new callout block');
+
+  // SSE brief.note.updated updates both Shell and Spatial Canvas cleanly
+  const sseOk = host.handleBridgeEvent({
+    type: 'brief.note.updated',
+    seq: 42,
+    brief: {
+      ...host.getActive(),
+      userNotes: [{ nodeId: 'sb-brief-collab-surface-1-hero-1', blockIndex: 0, blockId: 'hero-1', text: 'SSE 동기화 메모' }],
+    },
+  });
+  assert.equal(sseOk, true);
+  assert.equal(spatialLayer.querySelector('.egd-brief-spatial-user-note-text')?.textContent, 'SSE 동기화 메모');
+  assert.equal(shellPane?.querySelector?.('.egd-vbrief-user-note-text')?.textContent, 'SSE 동기화 메모');
+
+  // 10c. Native macOS CSS inside EGD-DESIGN-V9-VISUALBRIEF
+  const vbStart = surfaceCss.indexOf('/* EGD-DESIGN-V9-VISUALBRIEF-BEGIN */');
+  const vbEnd = surfaceCss.indexOf('/* EGD-DESIGN-V9-VISUALBRIEF-END */');
+  assert.ok(vbStart > 0 && vbEnd > vbStart, 'VISUALBRIEF CSS block exists');
+  const vbBlock = surfaceCss.slice(vbStart, vbEnd);
+
+  for (const sel of [
+    '.egd-brief-spatial-add-note-btn',
+    '.egd-brief-spatial-note-btn',
+    '.egd-brief-spatial-user-note',
+    '.egd-brief-spatial-note-editor',
+    '.egd-brief-spatial-note-input',
+    '.egd-vbrief-user-note',
+  ]) {
+    assert.ok(vbBlock.includes(sel), `VISUALBRIEF styles ${sel}`);
+  }
+  assert.match(vbBlock, /:is\([^)]*\.egd-brief-spatial-add-note-btn[^)]*\.egd-brief-spatial-note-btn[^)]*\.egd-brief-spatial-note-input[^)]*\):focus-visible/, 'canonical :focus-visible on new interactive controls');
+  assert.match(vbBlock, /@media \(prefers-contrast: more\), \(forced-colors: active\)[\s\S]*\.egd-vbrief-user-note[\s\S]*\.egd-brief-spatial-add-note-btn[\s\S]*\.egd-brief-spatial-note-btn[\s\S]*\.egd-brief-spatial-user-note[\s\S]*\.egd-brief-spatial-note-editor[\s\S]*\.egd-brief-spatial-note-input/);
+  assert.match(vbBlock, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.egd-brief-spatial-add-note-btn[\s\S]*\.egd-brief-spatial-note-btn[\s\S]*\.egd-brief-spatial-note-input/);
+  assert.doesNotMatch(vbBlock.replace(/\/\*[\s\S]*?\*\//g, ''), /!important|backdrop-filter|#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(|\u2014/);
+
+  ctrl.clear();
+  host.dispose();
+});

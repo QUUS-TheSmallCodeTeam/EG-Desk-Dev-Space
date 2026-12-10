@@ -34563,7 +34563,7 @@
             pending?.catch?.(error => console.warn(TAG, 'file watcher dispatch failed', error));
             return;
           }
-          if (event?.type === 'brief.presented' || event?.type === 'brief.updated' || event?.type === 'brief.dismissed' || event?.type === 'brief.checklist.updated') {
+          if (event?.type === 'brief.presented' || event?.type === 'brief.updated' || event?.type === 'brief.dismissed' || event?.type === 'brief.checklist.updated' || event?.type === 'brief.note.updated') {
             if (typeof handleVisualBriefBridgeEvent === 'function') handleVisualBriefBridgeEvent(event);
             return;
           }
@@ -39961,6 +39961,18 @@
           syncingSpatialChecklist = false;
         }
       },
+      onNodeNoteSave: (payload) => {
+        if (!payload || !payload.briefId) return null;
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        if (!host?.saveSpatialNodeNote) return null;
+        return Promise.resolve(host.saveSpatialNodeNote(payload.briefId, payload)).catch(() => null);
+      },
+      onAddUserNote: (payload) => {
+        if (!payload || !payload.briefId) return null;
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        if (!host?.addSpatialUserNoteCard) return null;
+        return Promise.resolve(host.addSpatialUserNoteCard(payload.briefId, payload)).catch(() => null);
+      },
     });
     return spatialBriefControllerInstance;
   }
@@ -40397,7 +40409,7 @@
   }
 
   function handleVisualBriefBridgeEvent(event) {
-    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.updated' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated')) return false;
+    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.updated' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated' && event.type !== 'brief.note.updated')) return false;
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
     const host = deskVisualBriefHost();
     if (!host) return false;
@@ -52356,7 +52368,7 @@
       syncPanModeCursor();
     });
     // Space+drag canvas pan when focus is not inside a text field, browser/iframe, or interactive control.
-    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node';
+    const SPACE_PAN_BLOCKED_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"], browser, iframe, button, a, [role="button"], [role="menuitem"], [role="tab"], .egd-brief-spatial-node, .egd-brief-spatial-note-editor';
     let spacePanHeld = false;
     const isSpacePanBlockedTarget = (node) => {
       if (!node || typeof node.closest !== 'function') return false;
@@ -55584,14 +55596,75 @@
     fetchedAt: -Infinity,
     payload: null,
     inFlight: null,
+    briefInFlight: null,
   };
 
-  function resolveResourceUtilizationUrl() {
+  function resolveResourceUtilizationUrl(pathname = '/v1/resource-utilization') {
     const origin = typeof BRIDGE_PORT_MODULE?.bridgeOrigin === 'function'
       ? BRIDGE_PORT_MODULE.bridgeOrigin(bridgePortOverride ?? BRIDGE_PORT_MODULE.DEFAULT_BRIDGE_PORT)
       : `http://127.0.0.1:${Number.isInteger(bridgePortOverride) ? bridgePortOverride : 39218}`;
-    const raw = `${origin}/v1/resource-utilization`;
+    const raw = `${origin}${pathname}`;
     return typeof bridgeUrl === 'function' ? bridgeUrl(raw) : raw;
+  }
+
+  function resolveResourceUtilizationBriefUrl() {
+    return resolveResourceUtilizationUrl('/v1/resource-utilization/brief');
+  }
+
+  async function openResourceUtilizationBrief({ closePopover = null, briefBtn = null } = {}) {
+    try { closePopover?.(false); } catch {}
+    if (resourceUtilizationState.briefInFlight) {
+      return resourceUtilizationState.briefInFlight;
+    }
+    if (briefBtn) {
+      briefBtn.disabled = true;
+      briefBtn.setAttribute?.('aria-busy', 'true');
+    }
+    const run = (async () => {
+      const controller = typeof AbortController === 'function' ? new AbortController() : null;
+      const timeoutId = controller && typeof window?.setTimeout === 'function'
+        ? window.setTimeout(() => { try { controller.abort(); } catch {} }, 3500)
+        : null;
+      try {
+        const response = await fetch(resolveResourceUtilizationBriefUrl(), {
+          method: 'GET',
+          cache: 'no-store',
+          ...(controller ? { signal: controller.signal } : {}),
+        });
+        if (!response?.ok) return null;
+        const data = await response.json();
+        const brief = data?.ok === true && data?.brief && typeof data.brief === 'object' ? data.brief : null;
+        if (!brief) return null;
+        const host = (typeof visualBriefHostInstance !== 'undefined' && visualBriefHostInstance)
+          || (typeof deskVisualBriefHost === 'function'
+            ? deskVisualBriefHost()
+            : (typeof deskVisualBriefHost === 'object' ? deskVisualBriefHost : null));
+        if (!host) return null;
+        const presentFn = typeof host.presentBrief === 'function' ? host.presentBrief : host.present;
+        if (typeof presentFn !== 'function') return null;
+        const presented = presentFn.call(host, brief);
+        if (typeof syncSideDockTriggers === 'function') {
+          try { syncSideDockTriggers(); } catch {}
+        }
+        return presented;
+      } catch {
+        return null;
+      } finally {
+        if (timeoutId !== null && typeof window?.clearTimeout === 'function') {
+          window.clearTimeout(timeoutId);
+        }
+      }
+    })();
+    resourceUtilizationState.briefInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (resourceUtilizationState.briefInFlight === run) resourceUtilizationState.briefInFlight = null;
+      if (briefBtn) {
+        briefBtn.disabled = false;
+        briefBtn.removeAttribute?.('aria-busy');
+      }
+    }
   }
 
   function openResourceUtilizationOntologyMap() {
@@ -55631,12 +55704,24 @@
       closePopover: typeof closePopover === 'function' ? closePopover : null,
       row: null,
       textEl: null,
+      actionsRow: null,
+      briefBtn: null,
       actionBtn: null,
     };
     const textEl = el('p', {
       class: 'egd-resource-utilization-text',
       data: { testid: 'resource-utilization-text' },
     });
+    const briefBtn = el('button', {
+      type: 'button',
+      class: 'egd-resource-utilization-brief-btn',
+      hidden: true,
+      data: { testid: 'resource-utilization-brief-btn' },
+      onclick: (ev) => {
+        ev?.stopPropagation?.();
+        void openResourceUtilizationBrief({ closePopover: ui.closePopover, briefBtn }).catch(() => null);
+      },
+    }, '현황 브리프');
     const actionBtn = el('button', {
       type: 'button',
       class: 'egd-resource-utilization-action',
@@ -55648,14 +55733,20 @@
         openResourceUtilizationOntologyMap();
       },
     }, '기억 지도 보기');
+    const actionsRow = el('div', {
+      class: 'egd-resource-utilization-actions',
+      data: { testid: 'resource-utilization-actions' },
+    }, briefBtn, actionBtn);
     const row = el('div', {
       class: 'egd-resource-utilization-row',
       hidden: true,
       data: { testid: 'resource-utilization-row' },
-    }, textEl, actionBtn);
+    }, textEl, actionsRow);
     detail.appendChild(row);
     ui.row = row;
     ui.textEl = textEl;
+    ui.actionsRow = actionsRow;
+    ui.briefBtn = briefBtn;
     ui.actionBtn = actionBtn;
     detail._resourceUtilizationUi = ui;
     return ui;
@@ -55669,11 +55760,13 @@
     const explanation = typeof evaluation?.explanation === 'string' ? evaluation.explanation.trim() : '';
     if (!explanation) {
       ui.row.hidden = true;
+      if (ui.briefBtn) ui.briefBtn.hidden = true;
       ui.actionBtn.hidden = true;
       ui.textEl.textContent = '';
       return false;
     }
     ui.textEl.textContent = explanation;
+    if (ui.briefBtn) ui.briefBtn.hidden = false;
     const showAction = Number(evaluation.initiative) >= 0.25
       && Array.isArray(evaluation.suggestedBacklogActions)
       && evaluation.suggestedBacklogActions.length > 0;

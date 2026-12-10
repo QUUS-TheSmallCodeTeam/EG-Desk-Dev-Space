@@ -167,7 +167,7 @@ function createFakeDom() {
   return { doc, el };
 }
 
-function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRef }) {
+function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRef, visualBriefHost = null }) {
   const block = surfaceJs.match(/\/\/ EGD-RESOURCE-UTILIZATION-INSIGHT-BEGIN[\s\S]*?\/\/ EGD-RESOURCE-UTILIZATION-INSIGHT-END/)?.[0];
   assert.ok(block, 'resource-utilization insight block must exist in eg-desk-surface.uc.js');
   assert.doesNotMatch(block, /innerHTML/, 'resource-utilization row must never use innerHTML');
@@ -176,6 +176,7 @@ function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRe
   const spawnedCards = [];
   const revealed = [];
   let renderCalls = 0;
+  let syncDockTriggerCalls = 0;
   const fakeOntologyCard = {
     _ontologyState: { _mapV2: { debugMode: true } },
     _ontologyGraph: { nodes: [] },
@@ -192,7 +193,8 @@ function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRe
     'BRIDGE_PORT_MODULE', 'bridgePortOverride', 'bridgeUrl',
     'spawnOntologyMapCard', 'openOntologyCardSnapshot', 'revealOpenOntologyCard',
     'sideDockInstance', 'transitionFocusForTargetCard',
-    `${block}\nreturn { RESOURCE_UTILIZATION_TTL_MS, resolveResourceUtilizationUrl, syncResourceUtilizationPopoverInsight, openResourceUtilizationOntologyMap };`,
+    'deskVisualBriefHost', 'syncSideDockTriggers',
+    `${block}\nreturn { RESOURCE_UTILIZATION_TTL_MS, resolveResourceUtilizationUrl, resolveResourceUtilizationBriefUrl, syncResourceUtilizationPopoverInsight, openResourceUtilizationBrief, openResourceUtilizationOntologyMap };`,
   )(
     el, doc, fakeWindow, fetchImpl, fakeDate, AbortController,
     bridgePortModule, portOverride, (url) => url,
@@ -201,8 +203,10 @@ function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRe
     (card) => { revealed.push(card); },
     null,
     () => {},
+    () => visualBriefHost,
+    () => { syncDockTriggerCalls += 1; },
   );
-  return { api, doc, el, spawnedCards, revealed, fakeOntologyCard, getRenderCalls: () => renderCalls };
+  return { api, doc, el, spawnedCards, revealed, fakeOntologyCard, getRenderCalls: () => renderCalls, getSyncDockTriggerCalls: () => syncDockTriggerCalls };
 }
 
 test('1. Resource Gadget popover insight renders 1-line Korean explanation, caches for 15s, gates action button, and fails silently', async () => {
@@ -532,4 +536,95 @@ test('4. CSS inside EGD-DESIGN-V9-WAVE34CRAFT enforces dashed drop-target hairli
 
   // Resource gadget hook present without adding any extra 127.0.0.1:39218 literal
   assert.match(surfaceJs, /syncResourceUtilizationPopoverInsight\(detail, \{ closePopover: close \}\)/);
+
+  // Resource-utilization actions flex row + 1-click "현황 브리프" button CSS rules
+  assert.match(waveBlock, /\.egd-resource-detail \.egd-resource-utilization-actions\s*\{[\s\S]*display:\s*flex;[\s\S]*flex-wrap:\s*wrap;/);
+  assert.match(waveBlock, /\.egd-resource-detail \.egd-resource-utilization-brief-btn,/);
+  assert.match(waveBlock, /\.egd-resource-detail \.egd-resource-utilization-brief-btn:focus-visible/);
+  assert.match(waveBlock, /\.egd-resource-detail \.egd-resource-utilization-brief-btn\[disabled\]:not\(:focus-visible\)\s*\{[\s\S]*opacity:\s*var\(--egd-opacity-disabled\);/);
+  assert.match(waveBlock, /@media \(prefers-contrast: more\), \(forced-colors: active\)[\s\S]*\.egd-resource-detail \.egd-resource-utilization-brief-btn/);
+  assert.match(waveBlock, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*\.egd-resource-utilization-brief-btn/);
+});
+
+test('5. 1-click "현황 브리프" inside Resource Gadget popover fetches /v1/resource-utilization/brief, closes popover, presents spatial brief, and fails silently when offline', async () => {
+  const nowRef = { value: 200000 };
+  const fetchedUrls = [];
+  const presentedBriefs = [];
+  const sampleSpatialBrief = {
+    id: 'brief-resource-util-1',
+    title: '자원 활용 현황 브리프',
+    displayMode: 'spatial-canvas',
+    blocks: [{ id: 'hero-res', type: 'hero', headline: '여유 자원 요약' }],
+  };
+
+  let briefShouldFail = false;
+  const { api, el, getSyncDockTriggerCalls } = buildResourceUtilizationHarness({
+    portOverride: 39228,
+    nowRef,
+    visualBriefHost: {
+      presentBrief: (brief) => {
+        presentedBriefs.push(brief);
+        return { ok: true, brief, spatialExpanded: true };
+      },
+    },
+    fetchImpl: async (url) => {
+      const target = String(url);
+      fetchedUrls.push(target);
+      if (target.endsWith('/v1/resource-utilization/brief')) {
+        if (briefShouldFail) throw new Error('bridge offline');
+        return {
+          ok: true,
+          json: async () => ({ ok: true, brief: sampleSpatialBrief }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          evaluation: {
+            initiative: 0.12,
+            explanation: '지금 노트북 여유가 충분합니다.',
+            suggestedBacklogActions: [],
+          },
+        }),
+      };
+    },
+  });
+
+  assert.equal(api.resolveResourceUtilizationBriefUrl(), 'http://127.0.0.1:39228/v1/resource-utilization/brief');
+
+  const detail = el('section', { class: 'egd-resource-detail' });
+  let closedCount = 0;
+  const closePopover = () => { closedCount += 1; };
+
+  await api.syncResourceUtilizationPopoverInsight(detail, { closePopover });
+  const actionsRow = detail.querySelector('.egd-resource-utilization-actions');
+  const briefBtn = detail.querySelector('[data-testid="resource-utilization-brief-btn"]');
+  const actionBtn = detail.querySelector('[data-testid="resource-utilization-action"]');
+  assert.ok(actionsRow, '.egd-resource-utilization-actions container exists');
+  assert.ok(briefBtn, '.egd-resource-utilization-brief-btn exists inside actions row');
+  assert.equal(briefBtn.classList.contains('egd-resource-utilization-brief-btn'), true);
+  assert.equal(briefBtn.textContent, '현황 브리프');
+  assert.equal(briefBtn.hidden, false, '"현황 브리프" is visible whenever insight row is shown');
+  assert.equal(actionBtn.hidden, true, '"기억 지도 보기" stays gated by initiative >= 0.25');
+
+  // Clicking "현황 브리프" closes popover, fetches /v1/resource-utilization/brief, and calls presentBrief(data.brief)
+  briefBtn.dispatchEvent({ type: 'click' });
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+  assert.equal(closedCount, 1, 'clicking "현황 브리프" closes Resource Gadget popover');
+  assert.equal(fetchedUrls.at(-1), 'http://127.0.0.1:39228/v1/resource-utilization/brief');
+  assert.equal(presentedBriefs.length, 1);
+  assert.equal(presentedBriefs[0].id, 'brief-resource-util-1');
+  assert.equal(presentedBriefs[0].displayMode, 'spatial-canvas');
+  assert.equal(getSyncDockTriggerCalls(), 1);
+  assert.equal(briefBtn.disabled, false);
+
+  // Offline failure fails gracefully with zero throw and restores button state
+  briefShouldFail = true;
+  const offlineRes = await api.openResourceUtilizationBrief({ closePopover, briefBtn });
+  assert.equal(offlineRes, null);
+  assert.equal(closedCount, 2);
+  assert.equal(presentedBriefs.length, 1);
+  assert.equal(briefBtn.disabled, false);
 });

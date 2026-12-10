@@ -26683,6 +26683,39 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 3px;
   font-size: 12px;
 }
+:root.egd-design-virtual .egd-vbrief-user-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+:root.egd-design-virtual .egd-vbrief-user-note {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 11px;
+  border: 1px solid color-mix(in srgb, var(--egd-primary) 26%, var(--egdv-edge-soft));
+  border-inline-start: 3px solid var(--egd-primary);
+  border-radius: var(--egdv-radius-control);
+  background: color-mix(in srgb, var(--egd-primary-container) 55%, var(--egdv-well));
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-vbrief-user-note-label {
+  font-family: var(--egd-font);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-vbrief-user-note-text {
+  margin: 0;
+  font-family: var(--egd-font);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--egd-on-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 :root.egd-design-virtual .egd-vbrief-spotlight-caption {
   margin: 0;
   font-size: 12px;
@@ -26873,6 +26906,28 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-add-note-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-add-note-btn:hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egdv-edge-soft));
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
 :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-reset-btn {
   display: inline-flex;
   align-items: center;
@@ -27000,6 +27055,33 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-ref-btn:hover {
   border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egdv-edge-soft));
   background: var(--egd-primary-container);
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-note-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-pill);
+  background: transparent;
+  color: var(--egd-on-surface-variant);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-note-btn[data-has-note="true"] {
+  border-color: color-mix(in srgb, var(--egd-primary) 38%, var(--egdv-edge-soft));
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-note-btn:hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 44%, var(--egdv-edge-soft));
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-node-body {
   flex: 1 1 auto;
@@ -27194,6 +27276,75 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   flex-direction: column;
   gap: 4px;
 }
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-user-note {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border: 1px solid color-mix(in srgb, var(--egd-primary) 26%, var(--egdv-edge-soft));
+  border-inline-start: 3px solid var(--egd-primary);
+  border-radius: var(--egdv-radius-control);
+  background: color-mix(in srgb, var(--egd-primary-container) 55%, var(--egdv-well));
+  color: var(--egd-on-surface);
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-user-note[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-user-note:hover {
+  border-color: color-mix(in srgb, var(--egd-primary) 46%, var(--egdv-edge-soft));
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-user-note-label {
+  font-family: var(--egd-font);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-user-note-text {
+  margin: 0;
+  font-family: var(--egd-font);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--egd-on-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-note-editor {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--egd-primary) 42%, var(--egdv-edge-soft));
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface);
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-note-editor::after {
+  content: "⌘/Ctrl+Enter 저장 · Esc 취소";
+  font-family: var(--egd-font);
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-note-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 44px;
+  padding: 5px 7px;
+  border: 1px solid var(--egdv-edge-soft);
+  border-radius: var(--egdv-radius-control);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 12px;
+  line-height: 1.4;
+  resize: vertical;
+}
+:root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-note-input::placeholder {
+  color: var(--egd-on-surface-variant);
+}
 :root.egd-design-virtual *|*.egd-brief-spatial-edges {
   position: absolute;
   pointer-events: none;
@@ -27235,24 +27386,28 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 600;
 }
 :root.egd-design-virtual .egd-vbrief :is(.egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-history-select, .egd-vbrief-check-icon, .egd-vbrief-spotlight-item):focus-visible,
-:root.egd-design-virtual :is(.egd-brief-spatial-node, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-check-btn):focus-visible,
+:root.egd-design-virtual :is(.egd-brief-spatial-node, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-note-input, .egd-brief-spatial-check-btn):focus-visible,
 :root.egd-design-virtual *|*.egd-vbrief-flow-node[data-clickable="true"]:focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-check-icon, .egd-vbrief-spotlight-item, .egd-vbrief-block, .egd-brief-spatial-node, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-check-btn) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-check-icon, .egd-vbrief-spotlight-item, .egd-vbrief-block, .egd-brief-spatial-node, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-user-note, .egd-brief-spatial-note-editor, .egd-brief-spatial-note-input, .egd-brief-spatial-check-btn) {
     transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), box-shadow var(--egdv-dur-fast) var(--egdv-ease);
   }
 }
 @media (prefers-contrast: more), (forced-colors: active) {
-  :root.egd-design-virtual :is(.egd-vbrief-tour, .egd-vbrief-block, .egd-vbrief-hero, .egd-vbrief-metric, .egd-vbrief-flow-wrap, .egd-vbrief-compare-col, .egd-vbrief-code-card, .egd-vbrief-check-progress, .egd-vbrief-check-item, .egd-vbrief-check-icon, .egd-vbrief-matrix-wrap, .egd-vbrief-callout, .egd-vbrief-spotlight-item, .egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-history-select, .egd-vbrief-source-badge, .egd-vbrief-tag, .egd-vbrief-badge, .egd-vbrief-prezi-crumb, .vbrief-tour-prezi-crumb, .vbrief-step-prezi-crumb, .vbrief-spotlight-level, .vbrief-callout-prezi-crumb, .egd-brief-spatial-frame, .egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head, .egd-brief-spatial-frame-pill, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node, .egd-brief-spatial-node-badge, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-pill, .egd-brief-spatial-metric, .egd-brief-spatial-check-btn, .egd-brief-spatial-code, .egd-brief-spatial-compare-col, .egd-brief-spatial-callout) {
+  :root.egd-design-virtual :is(.egd-vbrief-tour, .egd-vbrief-block, .egd-vbrief-hero, .egd-vbrief-metric, .egd-vbrief-flow-wrap, .egd-vbrief-compare-col, .egd-vbrief-code-card, .egd-vbrief-check-progress, .egd-vbrief-check-item, .egd-vbrief-check-icon, .egd-vbrief-matrix-wrap, .egd-vbrief-callout, .egd-vbrief-user-note, .egd-vbrief-spotlight-item, .egd-vbrief-btn, .egd-vbrief-spatial-toggle-btn, .egd-vbrief-code-copy, .egd-vbrief-tour-pill, .egd-vbrief-history-select, .egd-vbrief-source-badge, .egd-vbrief-tag, .egd-vbrief-badge, .egd-vbrief-prezi-crumb, .vbrief-tour-prezi-crumb, .vbrief-step-prezi-crumb, .vbrief-spotlight-level, .vbrief-callout-prezi-crumb, .egd-brief-spatial-frame, .egd-brief-spatial-frame-header, .egd-brief-spatial-frame-head, .egd-brief-spatial-frame-pill, .egd-brief-spatial-add-note-btn, .egd-brief-spatial-reset-btn, .egd-brief-spatial-collapse-btn, .egd-brief-spatial-node, .egd-brief-spatial-node-badge, .egd-brief-spatial-node-ref-btn, .egd-brief-spatial-note-btn, .egd-brief-spatial-pill, .egd-brief-spatial-metric, .egd-brief-spatial-check-btn, .egd-brief-spatial-code, .egd-brief-spatial-compare-col, .egd-brief-spatial-callout, .egd-brief-spatial-user-note, .egd-brief-spatial-note-editor, .egd-brief-spatial-note-input) {
     border-color: var(--egd-outline);
     background: var(--egd-surface-elevated);
     color: var(--egd-on-surface);
     box-shadow: none;
   }
+  :root.egd-design-virtual :is(.egd-vbrief-user-note-label, .egd-brief-spatial-user-note-label) {
+    color: var(--egd-on-surface);
+  }
   :root.egd-design-virtual .egd-vbrief-spatial-toggle-btn:is([aria-pressed="true"], [data-spatial-expanded="true"]),
+  :root.egd-design-virtual .egd-brief-spatial-note-btn[data-has-note="true"],
   :root.egd-design-virtual .egd-brief-spatial-check-btn[aria-pressed="true"] {
     border-color: var(--egd-primary);
     background: var(--egd-primary);
@@ -32823,6 +32978,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 6px;
 }
 :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-row[hidden],
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-brief-btn[hidden],
 :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action[hidden] {
   display: none;
 }
@@ -32834,6 +32990,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   line-height: 1.45;
   color: var(--egd-on-surface-variant);
 }
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-brief-btn,
 :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action {
   display: inline-flex;
   align-items: center;
@@ -32851,14 +33014,20 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
   cursor: pointer;
 }
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-brief-btn:hover,
 :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action:hover {
   border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egdv-edge-soft));
   background: var(--egdv-well-hover);
   color: var(--egd-on-surface);
 }
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-brief-btn:focus-visible,
 :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action:focus-visible {
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-brief-btn[disabled]:not(:focus-visible) {
+  opacity: var(--egd-opacity-disabled);
+  cursor: default;
 }
 
 /* ---- 7. Reduced Motion, Touch, and High-Contrast Parity ---- */
@@ -32873,7 +33042,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) #egd-agent-follow-pill.egd-agent-follow-pill-visible:not([data-reduced-motion="true"]) .egd-agent-follow-pill-label::before {
     transition: box-shadow var(--egdv-dur) var(--egdv-ease), transform var(--egdv-dur) var(--egdv-ease);
   }
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-minimized-tile-btn, .egd-zoom-out-control-btn, .egd-side-dock-layout-btn, .egd-side-dock-stack-head, .egd-side-dock-stack-pop, .egd-side-dock-stack-toggle, .egd-side-dock-stack-unpin, .egd-side-dock-stack-resizer, .egd-entity-frame, .egd-entity-frame-fact-badge, .egd-entity-frame-inspect-btn, .egd-entity-frame-collapse-btn, .egd-resource-utilization-action, .egd-agent-follow-stop-btn, .egd-codex-working-activity-btn, *|*.egd-prezi-connector-path) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-minimized-tile-btn, .egd-zoom-out-control-btn, .egd-side-dock-layout-btn, .egd-side-dock-stack-head, .egd-side-dock-stack-pop, .egd-side-dock-stack-toggle, .egd-side-dock-stack-unpin, .egd-side-dock-stack-resizer, .egd-entity-frame, .egd-entity-frame-fact-badge, .egd-entity-frame-inspect-btn, .egd-entity-frame-collapse-btn, .egd-resource-utilization-brief-btn, .egd-resource-utilization-action, .egd-agent-follow-stop-btn, .egd-codex-working-activity-btn, *|*.egd-prezi-connector-path) {
     transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), stroke var(--egdv-dur-fast) var(--egdv-ease);
   }
 }
@@ -32910,6 +33079,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual .egd-entity-frame .egd-entity-frame-collapse-btn,
   :root.egd-design-virtual #egd-agent-follow-pill,
   :root.egd-design-virtual #egd-agent-follow-pill .egd-agent-follow-stop-btn,
+  :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-brief-btn,
   :root.egd-design-virtual .egd-resource-detail .egd-resource-utilization-action,
   :root.egd-design-virtual .egd-codex-working-activity-btn {
     border: 1px solid var(--egd-outline);
