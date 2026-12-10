@@ -95,3 +95,20 @@
    - 소멸 임박 잔여량 + 로컬 유휴 + 실제 온톨로지 백로그가 맞물릴 때만 리소스 가젯/사이드 브리프에 조용한 1줄 제안(또는 허용 시 초안 준비)을 띄운다.
 4. **Phase R4: 공간 브리프 시각화**
    - 사용자가 원할 때 현재 기기 실물 상태, 소멸 임박 쿼터 타임라인, 준비된 초안 목록을 EG-Desk 공간 브리프로 펼쳐서 한눈에 보고 체크박스로 승인한다.
+
+---
+
+## 7. Phase R2 실측 리플레이 보정 요약 (비식별 집계 기준)
+
+로컬 전용 추출 파이프라인(`egdesk.resource-utilization-cases/1`, 스캔 977턴 중 73건 추출: Codex 40건, Antigravity 17건, Claude 16건)을 대상으로 연속 자가조절 엔진(`helper/resource-utilization.mjs`)을 읽기 전용 리플레이(`scripts/replay-resource-utilization.mjs`)로 검증한 비식별 집계 결과는 다음과 같다.
+
+| 검증 축 | 대상 건수 | 통과 건수 | 통과율 | 핵심 검증 내용 |
+|---|---:|---:|---:|---|
+| **과소비 / 물리 제약 (`overconsumption_or_constraint`)** | 58 | 58 | 100% | 순수 제약 57건 + 물리 우선 거부 충돌 1건 모두 여유도 감속, 동시성 축소, 선제 강도 `0.1` 이하 억제 |
+| **소멸 재고 / 유휴 위임 (`expiring_surplus_or_delegation`)** | 15 | 15 | 100% | 유휴 머신 + 실제 백로그 결합 시 선제 강도 상승(평균 `0.8904`) 및 비파괴 초안 제안 생성 |
+| **유료 크레딧 대조군 (Zero Paid-Credit Harvest)** | 73 | 73 | 100% | 비소멸 유료 크레딧 전환 시 `expiryPressure === 0`, `initiative === 0` 보장 |
+| **빈 백로그 대조군 (No Busywork Rule)** | 73 | 73 | 100% | 실제 미해결 백로그 `0`일 때 `backlogValue === 0`, `initiative === 0` 보장 |
+
+- **실측 과소비 주요 신호 빈도**: 병렬 워커 부하(`worker_parallel`, 16건), 메모리 압박(`ram_memory`, 15건), 유료 비용/토큰 절약(`cost_credit_token`, 10건), 디스크 여유 부족(`disk_capacity`, 9건), 포그라운드/백그라운드 간섭(`background_foreground`, 8건), CPU 부하(`cpu`, 5건), 배터리/덮개(`battery_lid`, 1건), 크래시(`crash`, 1건).
+- **실측 소멸 재고/위임 주요 신호 빈도**: 시간 지정 위임(`until_hour`, 7건), 적극 활용 의사(`spend_more`, 4건), 초기화/만료 임박(`reset_expire`, 3건), 연속 진행(`keep_going`, 2건), 잔여량 언급(`remaining`, 2건), 주간 사용량(`weekly_usage`, 1건).
+

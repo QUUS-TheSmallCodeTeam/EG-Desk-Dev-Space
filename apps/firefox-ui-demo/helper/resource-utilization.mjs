@@ -1,0 +1,725 @@
+// Phase R2: Data-calibrated continuous self-regulating resource-utilization engine.
+// Pure, zero-side-effect ESM module. No rigid fixed mode enum: computes continuous
+// 0.0..1.0 signals and smoothly self-regulates execution parameters.
+
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
+const DEFAULT_REPLAY_NOW_MS = Date.UTC(2026, 11, 10, 2, 0, 0)
+
+export const ONTOLOGY_RESOURCE_SCHEMA = 'egdesk.ontology-resource-projection/1'
+export const AUTONOMY_POLICIES = Object.freeze(['off', 'suggest', 'auto-draft'])
+
+export const OVERCONSUMPTION_SIGNAL_KEYS = Object.freeze([
+  'cpu',
+  'ram_memory',
+  'disk_capacity',
+  'battery_lid',
+  'crash',
+  'worker_parallel',
+  'background_foreground',
+  'slow_heavy',
+  'cost_credit_token',
+])
+
+export const EXPIRING_SURPLUS_SIGNAL_KEYS = Object.freeze([
+  'weekly_usage',
+  'quota',
+  'reset_expire',
+  'remaining',
+  'going_to_sleep',
+  'until_hour',
+  'overnight',
+  'leave_running',
+  'keep_going',
+  'spend_more',
+])
+
+const OVER_SIGNAL_SET = new Set(OVERCONSUMPTION_SIGNAL_KEYS)
+const SURPLUS_SIGNAL_SET = new Set(EXPIRING_SURPLUS_SIGNAL_KEYS)
+
+function clamp01(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 0
+  if (value <= 0) return 0
+  if (value >= 1) return 1
+  return value
+}
+
+function round4(value) {
+  return Math.round(clamp01(value) * 10000) / 10000
+}
+
+function smoothstep(edge0, edge1, x) {
+  if (typeof x !== 'number' || !Number.isFinite(x)) return 0
+  if (edge0 === edge1) return x >= edge1 ? 1 : 0
+  const t = clamp01((x - edge0) / (edge1 - edge0))
+  return t * t * (3 - 2 * t)
+}
+
+function smoothUnion(values) {
+  let complement = 1
+  for (const v of values) {
+    complement *= 1 - clamp01(v)
+  }
+  return clamp01(1 - complement)
+}
+
+function nonNegNumber(value, fallback = 0) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return value < 0 ? 0 : value
+}
+
+function sanitizeEngineId(value, index) {
+  const raw = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  const slug = raw.replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  return slug || `engine-${index + 1}`
+}
+
+function normalizeTelemetry(telemetry) {
+  const src = telemetry && typeof telemetry === 'object' ? telemetry : {}
+  const cpuPct = Math.min(100, nonNegNumber(src.cpuPct, 0))
+  const memUsedRatio = clamp01(src.memUsedRatio ?? 0)
+  const diskFreeGb = nonNegNumber(src.diskFreeGb, 100)
+  const batteryPct = Math.min(100, nonNegNumber(src.batteryPct, 100))
+  const onAcPower = src.onAcPower === false ? false : true
+  const userForegroundActive = src.userForegroundActive === true
+  const activeWorkers = Math.floor(nonNegNumber(src.activeWorkers, 0))
+  return { cpuPct, memUsedRatio, diskFreeGb, batteryPct, onAcPower, userForegroundActive, activeWorkers }
+}
+
+function normalizePolicy(policy) {
+  const src = policy && typeof policy === 'object' ? policy : {}
+  const autonomy = AUTONOMY_POLICIES.includes(src.autonomy) ? src.autonomy : 'suggest'
+  const rawMax = typeof src.maxWorkers === 'number' && Number.isFinite(src.maxWorkers) ? Math.floor(src.maxWorkers) : 4
+  const maxWorkers = Math.max(1, rawMax)
+  return { autonomy, maxWorkers }
+}
+
+function normalizeBacklog(backlog) {
+  const src = backlog && typeof backlog === 'object' ? backlog : {}
+  return {
+    activeGoals: Math.floor(nonNegNumber(src.activeGoals, 0)),
+    openQuestions: Math.floor(nonNegNumber(src.openQuestions, 0)),
+    unresolvedConflicts: Math.floor(nonNegNumber(src.unresolvedConflicts, 0)),
+    nearDuplicateTopics: Math.floor(nonNegNumber(src.nearDuplicateTopics, 0)),
+    pendingDreamTurns: Math.floor(nonNegNumber(src.pendingDreamTurns, 0)),
+    activeProjects: Math.floor(nonNegNumber(src.activeProjects, 0)),
+  }
+}
+
+function computeDiskLoad(diskFreeGb) {
+  if (diskFreeGb <= 3) return 1
+  if (diskFreeGb < 10) return 0.35 + 0.65 * smoothstep(10, 3, diskFreeGb)
+  if (diskFreeGb < 25) return 0.35 * smoothstep(25, 10, diskFreeGb)
+  return 0
+}
+
+function computePhysicalSignals(t, maxWorkers) {
+  const cpuLoad = smoothstep(15, 95, t.cpuPct)
+  const memLoad = smoothstep(0.45, 0.95, t.memUsedRatio)
+  const diskLoad = computeDiskLoad(t.diskFreeGb)
+  const batteryLoad = t.onAcPower ? 0 : 0.18 + 0.82 * smoothstep(70, 12, t.batteryPct)
+  const foregroundLoad = t.userForegroundActive ? 0.87 : 0
+  const workerRatio = t.activeWorkers / Math.max(1, maxWorkers)
+  const workerLoad = smoothstep(0.5, 1.5, workerRatio)
+  const physicalLoad = smoothUnion([cpuLoad, memLoad, diskLoad, batteryLoad, foregroundLoad, workerLoad])
+  return {
+    physicalLoad,
+    cpuLoad,
+    memLoad,
+    diskLoad,
+    batteryLoad,
+    foregroundLoad,
+    workerLoad,
+  }
+}
+
+function inferWindowMs(q, remainingMs) {
+  if (Number.isFinite(q.windowStartMs) && Number.isFinite(q.resetsAtMs) && q.resetsAtMs > q.windowStartMs) {
+    return q.resetsAtMs - q.windowStartMs
+  }
+  if (remainingMs > DAY_MS) return Math.max(remainingMs, 7 * DAY_MS)
+  if (remainingMs > 5 * HOUR_MS) return Math.max(remainingMs, DAY_MS)
+  return Math.max(remainingMs, 5 * HOUR_MS)
+}
+
+function evaluateQuotas(quotas, nowMs) {
+  const list = Array.isArray(quotas) ? quotas : []
+  const expiryValues = []
+  const depletionValues = []
+  const diagnostics = []
+  let hasPaidCreditPressure = false
+
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i]
+    if (!q || typeof q !== 'object') continue
+    const engineId = sanitizeEngineId(q.engineId, i)
+    const label = typeof q.label === 'string' && q.label.trim() ? q.label.trim() : engineId
+    const usedRatio = clamp01(q.usedRatio ?? 0)
+    const remainingRatio = clamp01(1 - usedRatio)
+    const isPaidCredit = q.isPaidCredit === true
+    const hasReset = Number.isFinite(q.resetsAtMs)
+    const perishable = q.perishable === true && !isPaidCredit
+    const remainingMs = hasReset ? q.resetsAtMs - nowMs : null
+
+    let qExpiry = 0
+    let qDepletion = 0
+    let elapsedRatio = null
+
+    if (hasReset && remainingMs > 0) {
+      const windowMs = inferWindowMs(q, remainingMs)
+      elapsedRatio = clamp01((windowMs - remainingMs) / windowMs)
+
+      if (perishable) {
+        const underuseSurplus = clamp01(elapsedRatio - usedRatio)
+        const surplusStrength = smoothstep(0.05, 0.75, underuseSurplus)
+        const resetProximity = smoothstep(0.25, 0.95, elapsedRatio)
+        const remainingWeight = smoothstep(0.05, 0.35, remainingRatio)
+        qExpiry = clamp01(surplusStrength * (0.35 + 0.65 * resetProximity) * remainingWeight)
+      }
+
+      const tightRisk = smoothstep(0.35, 0.03, remainingRatio)
+      const burnOvershoot = clamp01(usedRatio - elapsedRatio)
+      const paceRisk = smoothstep(0.08, 0.55, burnOvershoot) * smoothstep(0.15, 0.55, usedRatio)
+      qDepletion = smoothUnion([tightRisk, paceRisk])
+    } else if (isPaidCredit) {
+      // Paid non-perishable credits never expire (qExpiry stays strictly 0)
+      // and carry smooth cost conservation sensitivity as usage rises.
+      const paidSpendRisk = smoothstep(0.25, 0.9, usedRatio)
+      qDepletion = smoothUnion([0.25, paidSpendRisk])
+      if (qDepletion >= 0.55) hasPaidCreditPressure = true
+    } else {
+      qDepletion = smoothstep(0.35, 0.03, remainingRatio)
+    }
+
+    if (isPaidCredit) {
+      qExpiry = 0
+      const paidSpendRisk = smoothstep(0.25, 0.9, usedRatio)
+      qDepletion = smoothUnion([qDepletion, 0.25, paidSpendRisk])
+      if (qDepletion >= 0.55) hasPaidCreditPressure = true
+    }
+
+    expiryValues.push(qExpiry)
+    depletionValues.push(qDepletion)
+    diagnostics.push({
+      engineId,
+      label,
+      usedRatio: round4(usedRatio),
+      remainingRatio: round4(remainingRatio),
+      elapsedRatio: elapsedRatio === null ? null : round4(elapsedRatio),
+      perishable,
+      isPaidCredit,
+      resetsAt: hasReset ? new Date(q.resetsAtMs).toISOString() : null,
+      expiryPressure: round4(qExpiry),
+      depletionRisk: round4(qDepletion),
+    })
+  }
+
+  return {
+    expiryPressure: smoothUnion(expiryValues),
+    depletionRisk: smoothUnion(depletionValues),
+    hasPaidCreditPressure,
+    diagnostics,
+  }
+}
+
+function computeBacklogValue(b) {
+  const actionableUnits =
+    b.unresolvedConflicts * 1.4 +
+    b.openQuestions * 1.1 +
+    b.activeGoals * 1.0 +
+    b.nearDuplicateTopics * 0.7 +
+    b.pendingDreamTurns * 0.35
+  if (actionableUnits <= 0) return 0
+  const projectBoost = 1 + 0.1 * Math.min(3, b.activeProjects)
+  return clamp01(1 - Math.exp((-actionableUnits * projectBoost) / 3))
+}
+
+const BACKLOG_ACTION_SPECS = Object.freeze([
+  {
+    backlogKey: 'unresolvedConflicts',
+    kind: 'reconcile_conflicts',
+    priority: 1,
+    title: '충돌하는 기록 대조 초안 정리',
+  },
+  {
+    backlogKey: 'openQuestions',
+    kind: 'research_open_questions',
+    priority: 2,
+    title: '열린 질문 근거 조사 및 답변 초안 준비',
+  },
+  {
+    backlogKey: 'activeGoals',
+    kind: 'advance_active_goals',
+    priority: 3,
+    title: '진행 중 목표의 다음 실행 초안 준비',
+  },
+  {
+    backlogKey: 'nearDuplicateTopics',
+    kind: 'merge_duplicate_topics',
+    priority: 4,
+    title: '유사 주제 통합 제안서 작성',
+  },
+  {
+    backlogKey: 'pendingDreamTurns',
+    kind: 'consolidate_dream_turns',
+    priority: 5,
+    title: '밀린 기억 정리 및 요약 초안 반영 준비',
+  },
+])
+
+function buildSuggestedBacklogActions(backlog, { initiative, shouldPauseBackground, autonomy }) {
+  if (autonomy === 'off' || shouldPauseBackground || initiative < 0.2) return []
+  const delivery = autonomy === 'auto-draft' ? 'background_draft' : 'quiet_suggestion'
+  const actions = []
+  for (const spec of BACKLOG_ACTION_SPECS) {
+    const count = backlog[spec.backlogKey]
+    if (count > 0) {
+      actions.push({
+        kind: spec.kind,
+        backlogKey: spec.backlogKey,
+        count,
+        priority: spec.priority,
+        nonDestructive: true,
+        reversible: true,
+        delivery,
+        title: spec.title,
+      })
+    }
+  }
+  return actions
+}
+
+function buildKoreanExplanation({
+  telemetry,
+  physicalLoad,
+  expiryPressure,
+  depletionRisk,
+  backlogValue,
+  initiative,
+  shouldPauseBackground,
+  hasPaidCreditPressure,
+  autonomy,
+}) {
+  if (telemetry.diskFreeGb < 3) {
+    return '저장 공간이 거의 남아 있지 않아 배경 작업을 잠시 멈추고 공간 확보를 우선합니다.'
+  }
+  if (shouldPauseBackground) {
+    if (telemetry.userForegroundActive) {
+      return '지금 직접 작업 중이시고 기기 부담도 높아 배경 작업을 잠시 멈춥니다.'
+    }
+    return '기기 부담이 매우 높아 배경 작업을 잠시 멈추고 현재 작업만 안정적으로 이어갑니다.'
+  }
+  if (telemetry.userForegroundActive) {
+    return '지금 직접 작업 중이시라 방해되지 않도록 배경 속도를 조용히 낮춰 두고 있습니다.'
+  }
+  if (physicalLoad >= 0.55) {
+    if (!telemetry.onAcPower && telemetry.batteryPct <= 40) {
+      return '배터리로 사용 중이라 전력과 기기 부담을 아끼며 차분히 진행하고 있습니다.'
+    }
+    if (telemetry.diskFreeGb < 10) {
+      return '저장 공간 여유가 줄어들어 작업을 가볍게 줄여 진행하고 있습니다.'
+    }
+    return '기기 부담이 올라가 있어 동시 작업을 줄이고 부드럽게 속도를 낮추고 있습니다.'
+  }
+  if (depletionRisk >= 0.55) {
+    if (hasPaidCreditPressure) {
+      return '유료 사용량 소모를 아끼기 위해 꼭 필요한 범위로 차분히 진행하고 있습니다.'
+    }
+    return '사용량이 빠르게 줄어들고 있어 마감 전 고갈되지 않도록 속도를 아끼고 있습니다.'
+  }
+  if (initiative >= 0.2) {
+    if (autonomy === 'auto-draft') {
+      return '기기가 한가하고 곧 초기화되는 남은 사용량이 넉넉해, 밀린 정리 초안을 조용히 준비하고 있습니다.'
+    }
+    return '기기가 한가하고 곧 초기화되는 남은 사용량이 넉넉해, 해두면 좋은 정리 작업을 조용히 제안할 수 있습니다.'
+  }
+  if (expiryPressure >= 0.35 && backlogValue === 0) {
+    return '곧 초기화되는 남은 사용량이 있지만 지금 당장 처리할 밀린 작업이 없어 조용히 대기합니다.'
+  }
+  if (expiryPressure >= 0.35 && autonomy === 'off') {
+    return '기기와 사용량에 여유가 있지만 자동 제안이 꺼져 있어 요청하신 작업만 진행합니다.'
+  }
+  return '기기 여유와 사용량 균형이 안정적이라 평소 속도로 차분히 진행하고 있습니다.'
+}
+
+/**
+ * Evaluates continuous resource-utilization signals and self-regulating control levers.
+ * Zero side effects; never mutates input objects.
+ */
+export function evaluateResourceUtilization({ telemetry, quotas, backlog, policy, nowMs } = {}) {
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const normTelemetry = normalizeTelemetry(telemetry)
+  const normPolicy = normalizePolicy(policy)
+  const normBacklog = normalizeBacklog(backlog)
+
+  const phys = computePhysicalSignals(normTelemetry, normPolicy.maxWorkers)
+  const quotaEval = evaluateQuotas(quotas, effectiveNowMs)
+
+  const physicalLoad = round4(phys.physicalLoad)
+  const expiryPressure = round4(quotaEval.expiryPressure)
+  const depletionRisk = round4(quotaEval.depletionRisk)
+  const backlogValue = round4(computeBacklogValue(normBacklog))
+
+  const headroomRaw = clamp01((1 - phys.physicalLoad) * (1 - quotaEval.depletionRisk))
+  const headroom = round4(headroomRaw)
+
+  const initiativeRaw =
+    normPolicy.autonomy === 'off'
+      ? 0
+      : clamp01(quotaEval.expiryPressure * computeBacklogValue(normBacklog) * (1 - phys.physicalLoad))
+  const initiative = round4(initiativeRaw)
+
+  const shouldPauseBackground = phys.physicalLoad >= 0.9 || normTelemetry.diskFreeGb < 3
+
+  const recommendedConcurrency = shouldPauseBackground
+    ? 1
+    : Math.max(1, Math.min(normPolicy.maxWorkers, Math.round(1 + headroomRaw * (normPolicy.maxWorkers - 1))))
+
+  const recommendedTestConcurrency = phys.physicalLoad >= 0.45 || headroomRaw < 0.45 ? 1 : 2
+
+  const computeDepth = round4(clamp01(0.1 + 0.7 * headroomRaw + 0.2 * initiativeRaw))
+
+  const suggestedBacklogActions = buildSuggestedBacklogActions(normBacklog, {
+    initiative: initiativeRaw,
+    shouldPauseBackground,
+    autonomy: normPolicy.autonomy,
+  })
+
+  const explanation = buildKoreanExplanation({
+    telemetry: normTelemetry,
+    physicalLoad: phys.physicalLoad,
+    expiryPressure: quotaEval.expiryPressure,
+    depletionRisk: quotaEval.depletionRisk,
+    backlogValue,
+    initiative: initiativeRaw,
+    shouldPauseBackground,
+    hasPaidCreditPressure: quotaEval.hasPaidCreditPressure,
+    autonomy: normPolicy.autonomy,
+  })
+
+  return {
+    physicalLoad,
+    expiryPressure,
+    depletionRisk,
+    backlogValue,
+    headroom,
+    initiative,
+    recommendedConcurrency,
+    recommendedTestConcurrency,
+    computeDepth,
+    shouldPauseBackground,
+    suggestedBacklogActions,
+    explanation,
+    breakdown: {
+      physical: {
+        cpuLoad: round4(phys.cpuLoad),
+        memLoad: round4(phys.memLoad),
+        diskLoad: round4(phys.diskLoad),
+        batteryLoad: round4(phys.batteryLoad),
+        foregroundLoad: round4(phys.foregroundLoad),
+        workerLoad: round4(phys.workerLoad),
+      },
+      quotas: quotaEval.diagnostics,
+      backlog: normBacklog,
+      policy: normPolicy,
+    },
+    evaluatedAt: new Date(effectiveNowMs).toISOString(),
+  }
+}
+
+/**
+ * Projects physical machine state and quota capacity/expiration timelines
+ * into Ontology-compatible node and fact records.
+ */
+export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
+  const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const observedAt = new Date(effectiveNowMs).toISOString()
+  const normTelemetry = normalizeTelemetry(telemetry)
+  const phys = computePhysicalSignals(normTelemetry, 4)
+  const list = Array.isArray(quotas) ? quotas : []
+
+  const machineNodeId = 'resource:local-machine'
+  const nodes = [
+    {
+      id: machineNodeId,
+      type: 'resource',
+      resourceKind: 'transient_local',
+      label: '로컬 컴퓨터',
+      timeSlice: 'present',
+      perishable: false,
+      observedAt,
+      metrics: {
+        cpuPct: normTelemetry.cpuPct,
+        memUsedRatio: round4(normTelemetry.memUsedRatio),
+        diskFreeGb: normTelemetry.diskFreeGb,
+        batteryPct: normTelemetry.batteryPct,
+        onAcPower: normTelemetry.onAcPower,
+        userForegroundActive: normTelemetry.userForegroundActive,
+        activeWorkers: normTelemetry.activeWorkers,
+        physicalLoad: round4(phys.physicalLoad),
+      },
+      timeline: [{ kind: 'observed', timeSlice: 'present', at: observedAt }],
+    },
+  ]
+
+  const facts = [
+    {
+      id: `fact:${machineNodeId}:state`,
+      subjectId: machineNodeId,
+      predicate: 'has_physical_state',
+      timeSlice: 'present',
+      at: observedAt,
+      value: {
+        physicalLoad: round4(phys.physicalLoad),
+        cpuPct: normTelemetry.cpuPct,
+        memUsedRatio: round4(normTelemetry.memUsedRatio),
+        diskFreeGb: normTelemetry.diskFreeGb,
+        batteryPct: normTelemetry.batteryPct,
+        onAcPower: normTelemetry.onAcPower,
+        userForegroundActive: normTelemetry.userForegroundActive,
+        activeWorkers: normTelemetry.activeWorkers,
+      },
+    },
+  ]
+
+  const seenEngineIds = new Map()
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i]
+    if (!q || typeof q !== 'object') continue
+    const baseEngineId = sanitizeEngineId(q.engineId, i)
+    const count = (seenEngineIds.get(baseEngineId) ?? 0) + 1
+    seenEngineIds.set(baseEngineId, count)
+    const uniqueSuffix = count === 1 ? baseEngineId : `${baseEngineId}:${count}`
+    const nodeId = `resource:quota:${uniqueSuffix}`
+
+    const label = typeof q.label === 'string' && q.label.trim() ? q.label.trim() : baseEngineId
+    const usedRatio = round4(clamp01(q.usedRatio ?? 0))
+    const remainingRatio = round4(1 - usedRatio)
+    const isPaidCredit = q.isPaidCredit === true
+    const perishable = q.perishable === true && !isPaidCredit
+    const windowStartAt = Number.isFinite(q.windowStartMs) ? new Date(q.windowStartMs).toISOString() : null
+    const resetsAt = Number.isFinite(q.resetsAtMs) ? new Date(q.resetsAtMs).toISOString() : null
+
+    const timeline = []
+    if (windowStartAt) {
+      timeline.push({ kind: 'window_start', timeSlice: 'past', at: windowStartAt })
+    }
+    timeline.push({ kind: 'observed', timeSlice: 'present', at: observedAt })
+    if (resetsAt) {
+      timeline.push({ kind: 'quota_reset', timeSlice: 'future', at: resetsAt, perishable })
+    }
+
+    nodes.push({
+      id: nodeId,
+      type: 'resource',
+      resourceKind: isPaidCredit
+        ? 'non_perishable_paid'
+        : perishable
+          ? 'perishable_resetting'
+          : 'non_perishable_quota',
+      engineId: baseEngineId,
+      label,
+      timeSlice: 'present',
+      perishable,
+      isPaidCredit,
+      observedAt,
+      capacity: {
+        usedRatio,
+        remainingRatio,
+        windowStartAt,
+        resetsAt,
+      },
+      timeline,
+    })
+
+    facts.push({
+      id: `fact:${nodeId}:capacity`,
+      subjectId: nodeId,
+      predicate: 'has_quota_capacity',
+      timeSlice: 'present',
+      at: observedAt,
+      value: {
+        engineId: baseEngineId,
+        usedRatio,
+        remainingRatio,
+        perishable,
+        isPaidCredit,
+      },
+    })
+
+    if (resetsAt) {
+      facts.push({
+        id: `fact:${nodeId}:reset`,
+        subjectId: nodeId,
+        predicate: 'resets_at',
+        timeSlice: 'future',
+        at: resetsAt,
+        perishable,
+        value: {
+          engineId: baseEngineId,
+          resetsAt,
+          perishable,
+        },
+      })
+    }
+  }
+
+  return {
+    schema: ONTOLOGY_RESOURCE_SCHEMA,
+    evaluatedAt: observedAt,
+    nodes,
+    facts,
+  }
+}
+
+/**
+ * Maps an empirical extracted case's structured categories and matched signal keys
+ * (never copying or retaining user text) into a replayable resource scenario profile.
+ */
+export function classifyEmpiricalCaseSignals(caseRecord, { nowMs = DEFAULT_REPLAY_NOW_MS } = {}) {
+  const src = caseRecord && typeof caseRecord === 'object' ? caseRecord : {}
+  const categories = Array.isArray(src.categories)
+    ? src.categories.filter(c => typeof c === 'string')
+    : typeof src.category === 'string'
+      ? [src.category]
+      : []
+
+  const overSignals = new Set()
+  const surplusSignals = new Set()
+
+  if (src.matched && typeof src.matched === 'object' && !Array.isArray(src.matched)) {
+    for (const key of Array.isArray(src.matched.overconsumption_or_constraint) ? src.matched.overconsumption_or_constraint : []) {
+      if (typeof key === 'string') overSignals.add(key)
+    }
+    for (const key of Array.isArray(src.matched.expiring_surplus_or_delegation) ? src.matched.expiring_surplus_or_delegation : []) {
+      if (typeof key === 'string') surplusSignals.add(key)
+    }
+  }
+  if (Array.isArray(src.signals)) {
+    for (const key of src.signals) {
+      if (OVER_SIGNAL_SET.has(key)) overSignals.add(key)
+      if (SURPLUS_SIGNAL_SET.has(key)) surplusSignals.add(key)
+    }
+  }
+
+  const hasOverconsumption =
+    categories.includes('overconsumption_or_constraint') || overSignals.size > 0
+  const hasExpiringSurplus =
+    categories.includes('expiring_surplus_or_delegation') || surplusSignals.size > 0
+
+  const telemetry = {
+    cpuPct: 12,
+    memUsedRatio: 0.38,
+    diskFreeGb: 65,
+    batteryPct: 100,
+    onAcPower: true,
+    userForegroundActive: false,
+    activeWorkers: 0,
+  }
+  const quotas = []
+  const backlog = {
+    activeGoals: 0,
+    openQuestions: 0,
+    unresolvedConflicts: 0,
+    nearDuplicateTopics: 0,
+    pendingDreamTurns: 0,
+    activeProjects: 0,
+  }
+  const policy = { autonomy: 'suggest', maxWorkers: 4 }
+
+  if (hasExpiringSurplus) {
+    const isDelegationWindow =
+      surplusSignals.has('until_hour') ||
+      surplusSignals.has('overnight') ||
+      surplusSignals.has('going_to_sleep') ||
+      surplusSignals.has('leave_running') ||
+      surplusSignals.has('keep_going')
+
+    const isExplicitReset =
+      surplusSignals.has('reset_expire') ||
+      surplusSignals.has('weekly_usage') ||
+      surplusSignals.has('quota') ||
+      surplusSignals.has('remaining')
+
+    quotas.push({
+      engineId: 'subscription-weekly',
+      label: 'Weekly Subscription Allowance',
+      usedRatio: isExplicitReset ? 0.2 : 0.22,
+      windowStartMs: nowMs - 6 * DAY_MS,
+      resetsAtMs: nowMs + (isExplicitReset ? 16 * HOUR_MS : 20 * HOUR_MS),
+      perishable: true,
+      isPaidCredit: false,
+    })
+
+    backlog.activeGoals = isDelegationWindow ? 3 : 2
+    backlog.openQuestions = 2
+    backlog.unresolvedConflicts = 1
+    backlog.nearDuplicateTopics = 1
+    backlog.pendingDreamTurns = isDelegationWindow ? 4 : 2
+    backlog.activeProjects = 1
+  }
+
+  if (hasOverconsumption) {
+    if (overSignals.has('cpu')) telemetry.cpuPct = Math.max(telemetry.cpuPct, 88)
+    if (overSignals.has('ram_memory')) telemetry.memUsedRatio = Math.max(telemetry.memUsedRatio, 0.89)
+    if (overSignals.has('disk_capacity')) telemetry.diskFreeGb = Math.min(telemetry.diskFreeGb, 4.5)
+    if (overSignals.has('battery_lid')) {
+      telemetry.onAcPower = false
+      telemetry.batteryPct = Math.min(telemetry.batteryPct, 22)
+    }
+    if (overSignals.has('crash')) {
+      telemetry.cpuPct = Math.max(telemetry.cpuPct, 92)
+      telemetry.memUsedRatio = Math.max(telemetry.memUsedRatio, 0.92)
+      telemetry.activeWorkers = Math.max(telemetry.activeWorkers, 5)
+    }
+    if (overSignals.has('worker_parallel')) {
+      telemetry.activeWorkers = Math.max(telemetry.activeWorkers, 6)
+      telemetry.cpuPct = Math.max(telemetry.cpuPct, 78)
+    }
+    if (overSignals.has('background_foreground')) {
+      telemetry.userForegroundActive = true
+    }
+    if (overSignals.has('slow_heavy')) {
+      telemetry.cpuPct = Math.max(telemetry.cpuPct, 82)
+      telemetry.memUsedRatio = Math.max(telemetry.memUsedRatio, 0.84)
+    }
+    if (overSignals.has('cost_credit_token')) {
+      quotas.push({
+        engineId: 'paid-credit',
+        label: 'Paid API Credit',
+        usedRatio: 0.82,
+        perishable: false,
+        isPaidCredit: true,
+      })
+    }
+    // Fallback if overconsumption category was set with an unrecognized signal key
+    if (overSignals.size === 0) {
+      telemetry.cpuPct = Math.max(telemetry.cpuPct, 85)
+      telemetry.memUsedRatio = Math.max(telemetry.memUsedRatio, 0.85)
+    }
+  }
+
+  const scenarioKind =
+    hasOverconsumption && hasExpiringSurplus
+      ? 'physical_veto_collision'
+      : hasOverconsumption
+        ? 'overconsumption_or_constraint'
+        : hasExpiringSurplus
+          ? 'expiring_surplus_or_delegation'
+          : 'neutral'
+
+  return {
+    scenarioKind,
+    hasOverconsumption,
+    hasExpiringSurplus,
+    overSignals: [...overSignals].sort(),
+    surplusSignals: [...surplusSignals].sort(),
+    evaluationInput: {
+      telemetry,
+      quotas,
+      backlog,
+      policy,
+      nowMs,
+    },
+  }
+}
