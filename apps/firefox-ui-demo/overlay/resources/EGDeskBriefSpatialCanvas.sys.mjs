@@ -69,6 +69,198 @@ export const FLOW_NODE_KIND_LABELS = Object.freeze({
   end: '완료',
 });
 
+const OPEN_CARD_KIND_LABELS = Object.freeze({
+  browser: '웹',
+  file: '파일',
+  terminal: '터미널',
+  memo: '메모',
+  note: '메모',
+  ontology: '온톨로지',
+  chat: '대화',
+  entity: '그룹',
+  'entity-frame': '그룹',
+});
+
+const SPATIAL_CHAT_PROMPT_MAX_CHARS = 1200;
+
+function formatOpenCardKindLabel(card) {
+  const key = cleanText(card?.kind || card?.cardType || card?.type || '', 40).toLowerCase();
+  return OPEN_CARD_KIND_LABELS[key] || '카드';
+}
+
+function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {}) {
+  if (typeof raw !== 'string') return '';
+  let text = sanitizeBriefUserNoteText(raw, Math.max(maxLen * 2, 1600));
+  if (!text) return '';
+  text = text
+    .replace(/\u2014/g, ' - ')
+    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, 'Bearer [REDACTED]')
+    .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi, '$1$2[REDACTED]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED]')
+    .replace(/\b\d{6}-[1-4]\d{6}\b/g, '[REDACTED]')
+    .replace(/\b01[016789]-?\d{3,4}-?\d{4}\b/g, '[REDACTED]')
+    .replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED]');
+  if (singleLine) {
+    text = text.replace(/\s+/g, ' ').trim();
+  } else {
+    text = text.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  if (text.length > maxLen) {
+    text = `${text.slice(0, Math.max(1, maxLen - 3)).trimEnd()}...`;
+  }
+  return text;
+}
+
+/**
+ * Pure helper building a concise, PII/secret-redacted Korean chat prompt (<= 1200 chars, zero em-dash)
+ * summarizing a Spatial Brief's title, summary, checklist progress, and ALL user [메모] / [+ 메모] notes.
+ */
+export function buildSpatialBriefChatPrompt(brief, options = {}) {
+  const maxChars = Math.max(
+    120,
+    Math.min(SPATIAL_CHAT_PROMPT_MAX_CHARS, Math.round(finiteNum(options?.maxChars, SPATIAL_CHAT_PROMPT_MAX_CHARS)))
+  );
+  const src = isPlainObject(brief) ? brief : {};
+  const blocks = Array.isArray(src.blocks) ? src.blocks.filter(isPlainObject) : [];
+  const briefId = cleanText(src.id, 96);
+  const title = redactSensitivePromptText(src.title || 'Visual Brief', 100, { singleLine: true }) || 'Visual Brief';
+
+  const heroBlock = blocks.find(b => b.type === 'hero') || null;
+  const rawSummary = src.summary || src.subtitle || heroBlock?.lead || '';
+  const summary = redactSensitivePromptText(rawSummary, 180, { singleLine: true });
+
+  // Collect checklist progress across all checklist blocks (excluding comparison matrix variant)
+  const doneLabels = [];
+  const todoLabels = [];
+  for (const blk of blocks) {
+    if (blk.type !== 'checklist' || blk.variant === 'matrix') continue;
+    const items = Array.isArray(blk.items) ? blk.items.filter(isPlainObject) : [];
+    for (const item of items) {
+      const lbl = redactSensitivePromptText(item.label || '', 60, { singleLine: true });
+      if (!lbl) continue;
+      if (item.status === 'done') doneLabels.push(lbl);
+      else todoLabels.push(lbl);
+    }
+  }
+  const totalCheck = doneLabels.length + todoLabels.length;
+  let checklistLine = '';
+  if (totalCheck > 0) {
+    const parts = [`체크리스트 (${doneLabels.length}/${totalCheck} 완료)`];
+    if (doneLabels.length > 0) {
+      const donePreview = doneLabels.slice(0, 3).join(', ') + (doneLabels.length > 3 ? ` 외 ${doneLabels.length - 3}건` : '');
+      parts.push(`완료: ${donePreview}`);
+    }
+    if (todoLabels.length > 0) {
+      const todoPreview = todoLabels.slice(0, 3).join(', ') + (todoLabels.length > 3 ? ` 외 ${todoLabels.length - 3}건` : '');
+      parts.push(`미완료: ${todoPreview}`);
+    }
+    checklistLine = parts.join(' | ');
+  }
+
+  // Resolve block label for userNotes entries
+  const resolveBlockLabel = (note) => {
+    let matchedBlock = null;
+    if (note.blockId) {
+      matchedBlock = blocks.find(b => b.id === note.blockId) || null;
+    }
+    if (!matchedBlock && note.nodeId && briefId) {
+      matchedBlock = blocks.find(b => b.id && note.nodeId === `sb-${briefId}-${b.id}`) || null;
+    }
+    if (!matchedBlock && Number.isInteger(note.blockIndex) && blocks[note.blockIndex]) {
+      matchedBlock = blocks[note.blockIndex];
+    }
+    if (!matchedBlock) return '';
+    const rawLbl = matchedBlock.type === 'hero'
+      ? (matchedBlock.headline || matchedBlock.title)
+      : (matchedBlock.title || matchedBlock.headline || BLOCK_TYPE_LABELS[matchedBlock.type] || '');
+    return redactSensitivePromptText(rawLbl, 40, { singleLine: true });
+  };
+
+  // Collect ALL user [메모] annotations + [+ 메모] user-note-* cards without duplication
+  const collectedNotes = [];
+  const seenNoteSignatures = new Set();
+  const normalizedNotes = Array.isArray(src.userNotes) ? normalizeBriefUserNotes(src.userNotes) : [];
+
+  for (const note of normalizedNotes) {
+    const text = redactSensitivePromptText(note.text || '', 220, { singleLine: true });
+    if (!text) continue;
+    const label = resolveBlockLabel(note);
+    const sig = `${note.blockId || ''}|${text}`;
+    if (seenNoteSignatures.has(sig)) continue;
+    seenNoteSignatures.add(sig);
+    collectedNotes.push(label ? `[${label}] ${text}` : text);
+  }
+
+  for (const blk of blocks) {
+    if (!isUserNoteBlockId(blk.id) || blk.type !== 'callout') continue;
+    const rawBody = typeof blk.body === 'string' ? blk.body.trim() : '';
+    if (!rawBody || rawBody === '새 메모') continue;
+    const text = redactSensitivePromptText(rawBody, 220, { singleLine: true });
+    if (!text) continue;
+    const sig = `${blk.id}|${text}`;
+    if (seenNoteSignatures.has(sig)) continue;
+    seenNoteSignatures.add(sig);
+    const label = redactSensitivePromptText(blk.title || '내 메모', 40, { singleLine: true }) || '내 메모';
+    collectedNotes.push(`[${label}] ${text}`);
+  }
+
+  const headerLine = `[브리프: ${title}]`;
+  const closingLine = collectedNotes.length > 0
+    ? '위 브리프 내용과 사용자 메모를 반영해 이어서 논의하고 다음 단계를 제안해 주세요.'
+    : '위 브리프 내용을 바탕으로 이어서 논의하고 다음 단계를 제안해 주세요.';
+
+  const lines = [headerLine];
+  if (summary) lines.push(`요약: ${summary}`);
+  if (checklistLine) lines.push(checklistLine);
+
+  const buildOutput = (noteEntries) => {
+    const out = [...lines];
+    if (noteEntries.length > 0) {
+      out.push(`사용자 메모 (${collectedNotes.length}건):`);
+      for (const item of noteEntries) out.push(`- ${item}`);
+    }
+    out.push(closingLine);
+    return out.join('\n').replace(/\u2014/g, ' - ');
+  };
+
+  let prompt = buildOutput(collectedNotes);
+  if (prompt.length <= maxChars) return prompt;
+
+  // Budget-aware compaction preserving header, checklist, closing line, and as many user notes as fit
+  const baseOverhead = buildOutput([]).length + (collectedNotes.length > 0 ? (`사용자 메모 (${collectedNotes.length}건):\n`).length : 0);
+  const availableForNotes = Math.max(0, maxChars - baseOverhead);
+  if (collectedNotes.length > 0 && availableForNotes > 24) {
+    const fittedNotes = [];
+    let used = 0;
+    const perNoteBudget = Math.max(36, Math.floor(availableForNotes / Math.min(collectedNotes.length, 6)) - 4);
+    for (let i = 0; i < collectedNotes.length; i++) {
+      let item = collectedNotes[i];
+      if (item.length > perNoteBudget) {
+        item = `${item.slice(0, Math.max(8, perNoteBudget - 3)).trimEnd()}...`;
+      }
+      const lineCost = item.length + 3; // "- " + "\n"
+      if (used + lineCost > availableForNotes) {
+        const remaining = collectedNotes.length - i;
+        const moreLine = `외 ${remaining}건의 사용자 메모`;
+        if (used + moreLine.length + 3 <= availableForNotes) {
+          fittedNotes.push(moreLine);
+        }
+        break;
+      }
+      fittedNotes.push(item);
+      used += lineCost;
+    }
+    prompt = buildOutput(fittedNotes);
+  }
+
+  if (prompt.length > maxChars) {
+    prompt = `${prompt.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
+  }
+  return prompt.replace(/\u2014/g, ' - ');
+}
+
 function formatFlowNodeKindLabel(kind) {
   const key = typeof kind === 'string' ? kind.trim().toLowerCase() : '';
   if (!key) return '';
@@ -1236,6 +1428,22 @@ function orderNodesInVisualReadingOrder(nodes) {
   return ordered;
 }
 
+function isDescendantOrSelf(container, target) {
+  if (!container || !target) return false;
+  if (container === target) return true;
+  if (typeof container.contains === 'function') {
+    try {
+      return Boolean(container.contains(target));
+    } catch {}
+  }
+  let curr = target;
+  for (let depth = 0; depth < 32 && curr; depth++) {
+    if (curr === container) return true;
+    curr = curr.parentNode || null;
+  }
+  return false;
+}
+
 function isInteractiveDragTarget(target) {
   let curr = target;
   for (let depth = 0; depth < 6 && curr; depth++) {
@@ -1437,11 +1645,13 @@ export function createSpatialBriefController({
   onFrameOverview = null,
   onLayoutReset = null,
   onCollapseToShell = null,
+  onContinueInChat = null,
   onSpotlightLiveCard = null,
   onChecklistToggle = null,
   onNodeNoteSave = null,
   onAddUserNote = null,
   onRemoveUserNoteCard = null,
+  listOpenCanvasCards = null,
   renderBlockNode = null,
 } = {}) {
   const doc = docArg || documentArg;
@@ -1864,6 +2074,229 @@ export function createSpatialBriefController({
     return true;
   }
 
+  function syncNodeLinkBtnState(entry, nodeId) {
+    if (!entry || !nodeId) return;
+    const linkBtn = entry.linkBtns?.get(nodeId);
+    if (!linkBtn) return;
+    let linkedCount = 0;
+    for (const edge of entry.plan.edges) {
+      if (edge.kind === 'card-ref' && edge.fromNodeId === nodeId && edge.targetCardId) {
+        linkedCount += 1;
+      }
+    }
+    const hasLinks = linkedCount > 0;
+    setDataAttr(linkBtn, 'hasLinks', 'data-has-links', hasLinks ? 'true' : 'false');
+    setDataAttr(linkBtn, 'linkedCount', 'data-linked-count', String(linkedCount));
+    linkBtn.setAttribute(
+      'title',
+      hasLinks
+        ? `열린 캔버스 카드와 화살표로 연결 (${linkedCount}개 연결됨)`
+        : '열린 캔버스 카드와 화살표로 연결'
+    );
+  }
+
+  function closeActiveLinkPicker(entry, { restoreFocus = false } = {}) {
+    if (!entry?.activeLinkPicker) return false;
+    const picker = entry.activeLinkPicker;
+    entry.activeLinkPicker = null;
+    try { picker.cleanup?.(); } catch {}
+    if (restoreFocus && picker.linkBtn && picker.linkBtn.isConnected !== false) {
+      try { picker.linkBtn.focus?.({ preventScroll: true }); } catch {
+        try { picker.linkBtn.focus?.(); } catch {}
+      }
+    }
+    return true;
+  }
+
+  function getLinkableOpenCards(entry) {
+    let rawList = null;
+    if (typeof listOpenCanvasCards === 'function') {
+      try {
+        rawList = listOpenCanvasCards();
+      } catch {
+        rawList = null;
+      }
+    }
+    if (!Array.isArray(rawList)) {
+      rawList = Array.isArray(entry?.options?.openCanvasCards) ? entry.options.openCanvasCards : [];
+    }
+    const briefId = entry?.plan?.briefId || '';
+    const frameId = entry?.plan?.frame?.frameId || '';
+    const selfPrefix = briefId ? `sb-${briefId}-` : '';
+    const seen = new Set();
+    const out = [];
+    for (const raw of rawList) {
+      const card = normalizeOpenCanvasCard(raw);
+      if (!card || !card.geometry || seen.has(card.id)) continue;
+      if (
+        card.id === 'egd-visual-brief-card'
+        || (briefId && card.id === briefId)
+        || (frameId && card.id === frameId)
+        || (selfPrefix && card.id.startsWith(selfPrefix))
+        || card.type === 'brief'
+        || card.cardType === 'brief'
+        || card.kind === 'brief-node'
+      ) {
+        continue;
+      }
+      seen.add(card.id);
+      out.push(card);
+    }
+    return out;
+  }
+
+  function openLinkPickerForNode(entry, node, nodeEl, linkBtn) {
+    if (!entry || !node || !nodeEl || !linkBtn || nodeEl.isConnected === false) return null;
+    if (entry.activeLinkPicker && entry.activeLinkPicker.nodeId === node.nodeId) {
+      closeActiveLinkPicker(entry, { restoreFocus: false });
+      return null;
+    }
+    closeActiveLinkPicker(entry, { restoreFocus: false });
+
+    const candidates = getLinkableOpenCards(entry);
+    const linkedCardIds = new Set();
+    for (const edge of entry.plan.edges) {
+      if (edge.kind === 'card-ref' && edge.fromNodeId === node.nodeId && edge.targetCardId) {
+        linkedCardIds.add(edge.targetCardId);
+      }
+    }
+
+    const stopProp = ev => ev?.stopPropagation?.();
+    const popoverEl = createHtmlEl(doc, 'div', {
+      className: 'egd-brief-spatial-link-popover',
+      attrs: {
+        role: 'listbox',
+        'aria-label': '연결할 캔버스 카드 선택',
+        'data-no-spatial-drag': 'true',
+      },
+      data: {
+        testid: 'spatial-node-link-popover',
+        noSpatialDrag: 'true',
+        nodeId: node.nodeId,
+        briefId: entry.plan.briefId,
+      },
+    });
+    popoverEl.appendChild(createHtmlEl(doc, 'div', {
+      className: 'egd-brief-spatial-link-popover-head',
+      text: '열린 캔버스 카드 연결',
+    }));
+
+    if (candidates.length === 0) {
+      popoverEl.appendChild(createHtmlEl(doc, 'div', {
+        className: 'egd-brief-spatial-link-empty',
+        data: { testid: 'spatial-node-link-empty' },
+        text: '연결할 열린 카드가 없습니다',
+      }));
+    } else {
+      for (const card of candidates) {
+        const isLinked = linkedCardIds.has(card.id);
+        const optionBtn = createHtmlEl(doc, 'button', {
+          className: 'egd-brief-spatial-link-option',
+          attrs: {
+            type: 'button',
+            role: 'option',
+            'aria-selected': isLinked ? 'true' : 'false',
+            'data-no-spatial-drag': 'true',
+            title: isLinked ? `${card.title || card.id} 연결 해제` : `${card.title || card.id} 카드와 연결`,
+          },
+          data: {
+            testid: 'spatial-node-link-option',
+            noSpatialDrag: 'true',
+            cardId: card.id,
+            linked: isLinked ? 'true' : 'false',
+          },
+        }, [
+          createHtmlEl(doc, 'span', {
+            className: 'egd-brief-spatial-link-kind',
+            text: formatOpenCardKindLabel(card),
+          }),
+          createHtmlEl(doc, 'span', {
+            className: 'egd-brief-spatial-link-title',
+            text: card.title || card.id,
+          }),
+          createHtmlEl(doc, 'span', {
+            className: 'egd-brief-spatial-link-state',
+            text: isLinked ? '연결됨' : '연결',
+          }),
+        ]);
+        optionBtn.addEventListener('pointerdown', stopProp);
+        optionBtn.addEventListener('mousedown', stopProp);
+        optionBtn.addEventListener('click', ev => {
+          ev?.preventDefault?.();
+          ev?.stopPropagation?.();
+          if (isLinked) {
+            detachExternalCardRef(entry.plan.briefId, node.nodeId, card.id);
+          } else {
+            attachExternalCardRef(entry.plan.briefId, node.nodeId, card);
+          }
+          closeActiveLinkPicker(entry, { restoreFocus: true });
+        });
+        popoverEl.appendChild(optionBtn);
+      }
+    }
+
+    let cleaned = false;
+    const onPickerKeydown = ev => {
+      if (!ev || ev.isComposing || ev.keyCode === 229) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault?.();
+        ev.stopPropagation?.();
+        closeActiveLinkPicker(entry, { restoreFocus: true });
+      }
+    };
+    const onOutsidePointer = ev => {
+      const target = ev?.target || null;
+      if (isDescendantOrSelf(popoverEl, target) || isDescendantOrSelf(linkBtn, target)) {
+        return;
+      }
+      closeActiveLinkPicker(entry, { restoreFocus: false });
+    };
+
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('keydown', onPickerKeydown);
+        doc.removeEventListener('pointerdown', onOutsidePointer);
+        doc.removeEventListener('mousedown', onOutsidePointer);
+      }
+      popoverEl.removeEventListener?.('pointerdown', stopProp);
+      popoverEl.removeEventListener?.('mousedown', stopProp);
+      popoverEl.removeEventListener?.('click', stopProp);
+      popoverEl.removeEventListener?.('dblclick', stopProp);
+      entry.cleanupFns.delete(cleanup);
+      clearDataAttr(nodeEl, 'linkPickerOpen', 'data-link-picker-open');
+      linkBtn.setAttribute('aria-expanded', 'false');
+      removeDomNode(popoverEl);
+      if (entry.activeLinkPicker?.cleanup === cleanup) {
+        entry.activeLinkPicker = null;
+      }
+    };
+
+    popoverEl.addEventListener('pointerdown', stopProp);
+    popoverEl.addEventListener('mousedown', stopProp);
+    popoverEl.addEventListener('click', stopProp);
+    popoverEl.addEventListener('dblclick', stopProp);
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('keydown', onPickerKeydown);
+      doc.addEventListener('pointerdown', onOutsidePointer);
+      doc.addEventListener('mousedown', onOutsidePointer);
+    }
+
+    entry.activeLinkPicker = {
+      nodeId: node.nodeId,
+      popoverEl,
+      linkBtn,
+      nodeEl,
+      cleanup,
+    };
+    entry.cleanupFns.add(cleanup);
+    setDataAttr(nodeEl, 'linkPickerOpen', 'data-link-picker-open', 'true');
+    linkBtn.setAttribute('aria-expanded', 'true');
+    nodeEl.appendChild(popoverEl);
+    return popoverEl;
+  }
+
   function buildFrameEl(entry) {
     const { frame, brief, nodes } = entry.plan;
     const stepCount = Array.isArray(brief.steps) ? brief.steps.length : 0;
@@ -1892,6 +2325,31 @@ export function createSpatialBriefController({
       ev?.preventDefault?.();
       ev?.stopPropagation?.();
       addUserNoteCard(frame.briefId);
+    });
+
+    const continueChatBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-chat-btn',
+      attrs: {
+        type: 'button',
+        'data-spatial-action': 'continue-in-chat',
+        'data-no-spatial-drag': 'true',
+        title: '대화에서 이어가기',
+        'aria-label': '대화에서 이어가기',
+      },
+      data: {
+        testid: 'spatial-brief-continue-chat',
+        spatialAction: 'continue-in-chat',
+        noSpatialDrag: 'true',
+        briefId: frame.briefId,
+      },
+      text: '이어서 대화',
+    });
+    continueChatBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    continueChatBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
+    continueChatBtn.addEventListener('click', ev => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      continueInChat(frame.briefId);
     });
 
     const tourBtn = createHtmlEl(doc, 'button', {
@@ -1999,6 +2457,7 @@ export function createSpatialBriefController({
         text: countText,
       }),
       addNoteBtn,
+      continueChatBtn,
       tourBtn,
       resetBtn,
       collapseBtn,
@@ -2171,6 +2630,29 @@ export function createSpatialBriefController({
     noteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
     noteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
 
+    const linkBtn = createHtmlEl(doc, 'button', {
+      className: 'egd-brief-spatial-link-btn',
+      attrs: {
+        type: 'button',
+        'data-no-spatial-drag': 'true',
+        'data-spatial-action': 'link-card',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': 'false',
+        title: '열린 캔버스 카드와 화살표로 연결',
+        'aria-label': '열린 캔버스 카드와 화살표로 연결',
+      },
+      data: {
+        testid: 'spatial-node-link-btn',
+        noSpatialDrag: 'true',
+        spatialAction: 'link-card',
+        hasLinks: 'false',
+        linkedCount: '0',
+      },
+      text: '연결',
+    });
+    linkBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
+    linkBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
+
     const isUserNoteCard = !node.isFlowSubNode && isUserNoteBlockId(node.blockId);
     const removeNoteBtn = isUserNoteCard
       ? createHtmlEl(doc, 'button', {
@@ -2214,6 +2696,7 @@ export function createSpatialBriefController({
       }),
       refBtn,
       noteBtn,
+      linkBtn,
       removeNoteBtn,
     ]);
 
@@ -2513,7 +2996,15 @@ export function createSpatialBriefController({
       openEditorForNode();
     });
 
+    linkBtn.addEventListener('click', ev => {
+      ev?.stopPropagation?.();
+      ev?.preventDefault?.();
+      openLinkPickerForNode(entry, node, nodeEl, linkBtn);
+    });
+
     entry.noteOpeners.set(node.nodeId, openEditorForNode);
+    entry.linkBtns.set(node.nodeId, linkBtn);
+    syncNodeLinkBtnState(entry, node.nodeId);
     syncUserNoteDisplay();
 
     applyBoxGeometry(nodeEl, node);
@@ -2663,6 +3154,8 @@ export function createSpatialBriefController({
       removeDomNode(nodeEl);
     }
     entry.nodeEls.clear();
+    entry.linkBtns?.clear?.();
+    entry.activeLinkPicker = null;
     removeDomNode(entry.svgEl);
     entry.edgeEls.clear();
     entry.labelLayer = null;
@@ -2808,7 +3301,9 @@ export function createSpatialBriefController({
       tourBtn: null,
       nodeEls: new Map(),
       noteOpeners: new Map(),
+      linkBtns: new Map(),
       activeEditor: null,
+      activeLinkPicker: null,
       svgEl: null,
       labelLayer: null,
       edgeEls: new Map(),
@@ -3671,6 +4166,7 @@ export function createSpatialBriefController({
     }
 
     syncSvgCanvasBox(entry);
+    syncNodeLinkBtnState(entry, node.nodeId);
     return {
       ok: true,
       briefId: entry.plan.briefId,
@@ -3678,6 +4174,94 @@ export function createSpatialBriefController({
       targetCardId: normalized.id,
       edgeId: edge.edgeId,
       edge,
+    };
+  }
+
+  function detachExternalCardRef(briefId = null, nodeId = null, targetCardId = null) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    const cleanNodeKey = typeof nodeId === 'string' ? nodeId.trim() : '';
+    const cleanTargetId = typeof targetCardId === 'string' ? targetCardId.trim() : '';
+    if (!entry || !cleanNodeKey || !cleanTargetId) {
+      return { ok: false, detached: false, briefId: targetBriefId || null, nodeId: cleanNodeKey || null, targetCardId: cleanTargetId || null };
+    }
+
+    const node = entry.plan.nodeById.get(cleanNodeKey)
+      || entry.plan.nodes.find(n => n.blockId === cleanNodeKey || n.flowNodeId === cleanNodeKey)
+      || null;
+    if (!node) {
+      return { ok: false, detached: false, briefId: entry.plan.briefId, nodeId: cleanNodeKey, targetCardId: cleanTargetId };
+    }
+
+    const pairKey = `${node.nodeId}=>${cleanTargetId}`;
+    const hadAttached = entry.attachedCardRefs?.delete(pairKey) === true;
+
+    const removedEdgeIds = [];
+    const keptEdges = [];
+    for (const edge of entry.plan.edges) {
+      if (edge.kind === 'card-ref' && edge.fromNodeId === node.nodeId && edge.targetCardId === cleanTargetId) {
+        removedEdgeIds.push(edge.edgeId);
+        const domRef = entry.edgeEls.get(edge.edgeId);
+        if (domRef) {
+          unmountEdgeLabelPill(domRef);
+          removeDomNode(domRef.g);
+          entry.edgeEls.delete(edge.edgeId);
+        }
+      } else {
+        keptEdges.push(edge);
+      }
+    }
+    entry.plan.edges = keptEdges;
+
+    if (Array.isArray(node.cardRefs)) {
+      node.cardRefs = node.cardRefs.filter(r => r?.cardId !== cleanTargetId);
+      if (node.cardRef?.cardId === cleanTargetId) {
+        node.cardRef = node.cardRefs[0] || null;
+      }
+    } else if (node.cardRef?.cardId === cleanTargetId) {
+      node.cardRef = null;
+    }
+
+    const detached = hadAttached || removedEdgeIds.length > 0;
+    if (detached) {
+      syncEdgeLabelPills(entry);
+      syncSvgCanvasBox(entry);
+      syncNodeLinkBtnState(entry, node.nodeId);
+    }
+
+    return {
+      ok: detached,
+      detached,
+      briefId: entry.plan.briefId,
+      nodeId: node.nodeId,
+      targetCardId: cleanTargetId,
+      removedEdgeIds,
+    };
+  }
+
+  function continueInChat(briefId = null) {
+    const targetBriefId = briefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry) {
+      return { ok: false, briefId: targetBriefId || null, prompt: '' };
+    }
+    if (entry.activeEditor && typeof entry.activeEditor.commitAndClose === 'function') {
+      try { entry.activeEditor.commitAndClose(); } catch {}
+    }
+    closeActiveLinkPicker(entry, { restoreFocus: false });
+    const prompt = buildSpatialBriefChatPrompt(entry.plan.brief);
+    let forwarded = false;
+    if (typeof onContinueInChat === 'function') {
+      try {
+        forwarded = onContinueInChat(entry.plan.brief, prompt) !== false;
+      } catch {
+        forwarded = false;
+      }
+    }
+    return {
+      ok: forwarded,
+      briefId: entry.plan.briefId,
+      prompt,
     };
   }
 
@@ -3903,6 +4487,8 @@ export function createSpatialBriefController({
     refreshCardEdges,
     syncExternalCards,
     attachExternalCardRef,
+    detachExternalCardRef,
+    continueInChat,
     startTour,
     nextTourStep,
     prevTourStep,

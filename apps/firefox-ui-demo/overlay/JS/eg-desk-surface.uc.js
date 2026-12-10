@@ -40041,6 +40041,7 @@
       worldLayer,
       edgeLayer: worldLayer,
       tourHudHost,
+      listOpenCanvasCards: () => collectOpenCardsForSpatialBrief(),
       renderBlockNode: renderSpatialBriefBlockNode,
       onNodeClick: (node) => {
         if (!node) return;
@@ -40101,6 +40102,13 @@
         if (fromSpatial || (wasConnected && activeBefore.isConnected === false)) {
           document.querySelector('[data-testid="vbrief-spatial-toggle"]')?.focus?.({ preventScroll: true });
         }
+      },
+      onContinueInChat: (brief, prompt) => {
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        if (!host?.askAboutBrief) return false;
+        const ok = host.askAboutBrief(brief, prompt);
+        syncSideDockTriggers?.();
+        return ok;
       },
       onSpotlightLiveCard: (cardRef, node) => {
         if (!cardRef) return;
@@ -40486,6 +40494,7 @@
         if (state.codex) state.codex.hudView = 'conversation';
         if (sideDockInstance?.isVisible?.() || visualBriefHostInstance?.getHostMode?.() === 'side-dock') {
           pinCardToSideDock(chatCard, { activate: true });
+          sideDockInstance?.setCollapsed?.(false);
         } else {
           focusCanvasCard(chatCard);
           revealOpenCanvasCard?.(chatCard);

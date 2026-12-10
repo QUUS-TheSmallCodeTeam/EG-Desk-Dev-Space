@@ -1810,3 +1810,156 @@ test('15. Clicking [발표] Prezi Tour on a live Spatial Brief smoothly glides O
   ctrl.stopTour('brief-prezi-tour-surface');
   ctrl.dispose();
 });
+
+test('16. Human<->Agent Co-Creation Surface Wiring: [이어서 대화] feeds host.askAboutBrief with full brief+notes context and [연결] picker binds live collectOpenCardsForSpatialBrief', () => {
+  assert.ok(
+    surfaceJs.includes('listOpenCanvasCards: () => collectOpenCardsForSpatialBrief()'),
+    'eg-desk-surface.uc.js wires listOpenCanvasCards into createSpatialBriefController',
+  );
+  assert.ok(
+    surfaceJs.includes('onContinueInChat: (brief, prompt) =>'),
+    'eg-desk-surface.uc.js wires onContinueInChat into createSpatialBriefController',
+  );
+
+  // Verify EGD-DESIGN-V9-EVEMESSYCRAFT styles the new co-creation controls cleanly
+  const eveStart = surfaceCss.indexOf('/* EGD-DESIGN-V9-EVEMESSYCRAFT-BEGIN */');
+  const eveEnd = surfaceCss.indexOf('/* EGD-DESIGN-V9-EVEMESSYCRAFT-END */');
+  assert.ok(eveStart > 0 && eveEnd > eveStart);
+  const eveBlock = surfaceCss.slice(eveStart, eveEnd);
+  for (const sel of [
+    '.egd-brief-spatial-chat-btn',
+    '.egd-brief-spatial-link-btn',
+    '.egd-brief-spatial-node[data-link-picker-open="true"]',
+    '.egd-brief-spatial-link-popover',
+    '.egd-brief-spatial-link-option',
+  ]) {
+    assert.ok(eveBlock.includes(sel), `EVEMESSYCRAFT styles ${sel}`);
+  }
+
+  // Evaluate the real production ensureSpatialBriefController with live host.askAboutBrief + open cards
+  const { doc, root } = createStrictSurfaceDom();
+  const surfaceEl = doc.createElement('div');
+  surfaceEl.id = 'egd-surface';
+  root.appendChild(surfaceEl);
+  const spatialLayer = doc.createElement('div');
+  spatialLayer.id = 'egd-spatial-brief-layer';
+  surfaceEl.appendChild(spatialLayer);
+
+  const askedInChat = [];
+  let dockSyncs = 0;
+  const host = createVisualBriefHost({
+    document: doc,
+    window: { setTimeout, clearTimeout },
+    onAskAboutBrief: (brief, prompt) => {
+      askedInChat.push({ briefId: brief?.id, prompt });
+      return true;
+    },
+  });
+
+  const liveOpenCards = [
+    { id: 'card-term-1', type: 'terminal', kind: 'terminal', cardType: 'terminal', title: 'Deploy Logs', geometry: { x: 1180, y: 120, width: 460, height: 320 } },
+    { id: 'entity-frame-api', type: 'entity', kind: 'entity-frame', cardType: 'entity', title: 'API 서버', geometry: { x: 1180, y: 500, width: 520, height: 340 } },
+  ];
+
+  const ensureCtrlSrc = extractFunctionSource(surfaceJs, 'ensureSpatialBriefController');
+  let spatialBriefControllerInstance = null;
+  const ensureSpatialBriefController = new Function(
+    'BriefSpatialCanvas',
+    'document',
+    'ensureSpatialBriefLayer',
+    'renderSpatialBriefBlockNode',
+    'collectOpenCardsForSpatialBrief',
+    'glideCameraWithPreziArc',
+    'ensurePreziArcPlayer',
+    'refreshDeskMinimap',
+    'visualBriefHostInstance',
+    'deskVisualBriefHost',
+    'collapseSpatialBriefOnCanvas',
+    'spotlightSpatialBriefTarget',
+    'syncSideDockTriggers',
+    'getCtrl',
+    'setCtrl',
+    `let spatialBriefControllerInstance = getCtrl();
+    let syncingSpatialChecklist = false;
+    ${ensureCtrlSrc}
+    const out = ensureSpatialBriefController();
+    setCtrl(out);
+    return out;`
+  );
+
+  const ctrl = ensureSpatialBriefController(
+    { createSpatialBriefController },
+    doc,
+    () => spatialLayer,
+    null,
+    () => liveOpenCards,
+    () => {},
+    () => {},
+    () => {},
+    host,
+    () => host,
+    () => {},
+    () => {},
+    () => { dockSyncs += 1; },
+    () => spatialBriefControllerInstance,
+    (v) => { spatialBriefControllerInstance = v; },
+  );
+
+  const brief = {
+    id: 'brief-cocreate-surface-1',
+    title: '코크리에이션 브리프',
+    subtitle: '사람과 에이전트가 함께 메모하고 연결합니다',
+    blocks: [
+      { id: 'b-hero', type: 'hero', headline: '현황 요약', lead: '배포 로그와 API 서버 상태 확인' },
+      {
+        id: 'b-check',
+        type: 'checklist',
+        title: '체크리스트',
+        items: [
+          { id: 'c1', label: '로그 점검', status: 'done' },
+          { id: 'c2', label: '롤아웃 승인', status: 'todo' },
+        ],
+      },
+      { id: 'user-note-1', type: 'callout', tone: 'tip', title: '내 메모', body: '트래픽 피크 시간대 재확인 필요' },
+    ],
+    userNotes: [
+      { nodeId: 'sb-brief-cocreate-surface-1-b-hero', blockIndex: 0, blockId: 'b-hero', text: 'API 지연 스파이크 원인 문의' },
+    ],
+  };
+
+  host.present(brief, { hostMode: 'canvas' });
+  ctrl.expand(brief, { originX: 100, originY: 100 });
+
+  // 1. Click [이어서 대화] -> fires visualBriefHost.askAboutBrief(brief, prompt) with user notes + checklist
+  const continueBtn = spatialLayer.querySelector('[data-spatial-action="continue-in-chat"]');
+  assert.ok(continueBtn);
+  continueBtn.dispatch('click');
+  assert.equal(askedInChat.length, 1);
+  assert.equal(askedInChat[0].briefId, 'brief-cocreate-surface-1');
+  assert.ok(askedInChat[0].prompt.includes('코크리에이션 브리프'));
+  assert.ok(askedInChat[0].prompt.includes('체크리스트 (1/2 완료)'));
+  assert.ok(askedInChat[0].prompt.includes('API 지연 스파이크 원인 문의'));
+  assert.ok(askedInChat[0].prompt.includes('트래픽 피크 시간대 재확인 필요'));
+  assert.equal(askedInChat[0].prompt.includes('\u2014'), false);
+  assert.ok(dockSyncs >= 1);
+
+  // 2. Click [연결] on hero node -> lists liveOpenCards -> attach -> toggle unlink -> Escape teardown
+  const heroNode = spatialLayer.querySelectorAll('.egd-brief-spatial-node').find(n => n.dataset.blockId === 'b-hero');
+  const linkBtn = heroNode.querySelector('[data-spatial-action="link-card"]');
+  assert.ok(linkBtn);
+  linkBtn.dispatch('click');
+  const opts = heroNode.querySelectorAll('[data-testid="spatial-node-link-option"]');
+  assert.equal(opts.length, 2);
+  opts[0].dispatch('click');
+  assert.equal(spatialLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 1);
+  assert.equal(spatialLayer.querySelector('.egd-brief-spatial-edge-card-ref').getAttribute('data-target-card-id'), 'card-term-1');
+
+  // Toggle unlink
+  linkBtn.dispatch('click');
+  heroNode.querySelectorAll('[data-testid="spatial-node-link-option"]')[0].dispatch('click');
+  assert.equal(spatialLayer.querySelectorAll('.egd-brief-spatial-edge-card-ref').length, 0);
+
+  // Clean dispose
+  ctrl.dispose();
+  host.dispose();
+});

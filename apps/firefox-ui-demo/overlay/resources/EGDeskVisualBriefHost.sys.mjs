@@ -17,6 +17,11 @@ import {
   planPreziCameraArc,
   PREZI_LEVEL_ZOOM_BANDS,
 } from './EGDeskPreziTour.sys.mjs';
+import {
+  buildSpatialBriefChatPrompt,
+} from './EGDeskBriefSpatialCanvas.sys.mjs';
+
+export { buildSpatialBriefChatPrompt };
 
 const {
   formatBriefPreziBreadcrumb,
@@ -1222,7 +1227,16 @@ export function createVisualBriefHost({
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
     if (!target || typeof onAskAboutBrief !== 'function') return false;
-    const defaultPrompt = `[브리프: ${target.title || VISUAL_BRIEF_HOST_TEXT.cardTitle}] 이 내용에 대해 설명하거나 다음 단계를 제안해 주세요.\n`;
+    const hasCollaborativeContext = Boolean(
+      (Array.isArray(target.userNotes) && target.userNotes.length > 0)
+      || (Array.isArray(target.blocks) && target.blocks.some(b =>
+        (b?.type === 'checklist' && b.variant !== 'matrix' && Array.isArray(b.items) && b.items.length > 0)
+        || (b?.type === 'callout' && isUserNoteBlockId(b.id) && typeof b.body === 'string' && b.body.trim() && b.body.trim() !== '새 메모')
+      ))
+    );
+    const defaultPrompt = hasCollaborativeContext
+      ? buildSpatialBriefChatPrompt(target)
+      : `[브리프: ${target.title || VISUAL_BRIEF_HOST_TEXT.cardTitle}] 이 내용에 대해 설명하거나 다음 단계를 제안해 주세요.\n`;
     const prompt = typeof promptArg === 'string' && promptArg.trim() ? promptArg : defaultPrompt;
     try {
       const res = onAskAboutBrief(target, prompt);
