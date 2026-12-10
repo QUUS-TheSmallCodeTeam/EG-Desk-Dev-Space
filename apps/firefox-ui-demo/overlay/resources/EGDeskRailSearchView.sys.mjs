@@ -113,3 +113,78 @@ export function imeHoldsKey({ key, isComposing = false, keyCode = 0, composing =
   if (isComposing || keyCode === 229 || composing) return true;
   return key === 'Enter' && Number.isFinite(endedAt) && endedAt > 0 && now - endedAt >= 0 && now - endedAt < RAIL_SEARCH_IME_COMMIT_GUARD_MS;
 }
+
+// Command Palette quick-jump actions (Cmd+K): searchable Korean & English
+// commands that appear in 'all' scope when matching keywords (or browsing via `>`),
+// without disturbing 'canvas' ('카드') or 'boards' ('저장한 보드') scopes.
+export const RAIL_SEARCH_QUICK_ACTIONS = Object.freeze([
+  Object.freeze({
+    id: 'resource-utilization-brief',
+    key: 'action:resource-utilization-brief',
+    type: 'action',
+    section: '빠른 실행',
+    typeLabel: '실행',
+    title: '자원 현황 브리프 열기',
+    subtitle: '기기 CPU · 메모리 상태와 할당량 초기화 일정을 브리프로 엽니다',
+    hint: 'Enter',
+    keywords: Object.freeze(['자원', '현황', '브리프', '할당량', '메모리', 'CPU', 'resource']),
+  }),
+  Object.freeze({
+    id: 'ontology-resource-timeline',
+    key: 'action:ontology-resource-timeline',
+    type: 'action',
+    section: '빠른 실행',
+    typeLabel: '실행',
+    title: '기억 · 실물 시간축 보기',
+    subtitle: '온톨로지 기억 지도의 실물 · 시간축 화면을 바로 엽니다',
+    hint: 'Enter',
+    keywords: Object.freeze(['실물', '시간축', '온톨로지', '기억', '초기화', 'timeline']),
+  }),
+]);
+
+function quickActionMatches(action, q) {
+  if (!action || !q) return false;
+  const title = cleanText(action.title).toLowerCase();
+  const keywords = (Array.isArray(action.keywords) ? action.keywords : [])
+    .map(kw => cleanText(kw).toLowerCase())
+    .filter(Boolean);
+  if (title.includes(q)) return true;
+  if (keywords.some(kw => kw.includes(q) || q.includes(kw))) return true;
+  const tokens = q.split(' ').filter(Boolean);
+  if (tokens.length > 1) {
+    return tokens.every(tok => tok.length >= 2 && (title.includes(tok) || keywords.some(kw => kw.includes(tok) || tok.includes(kw))));
+  }
+  return false;
+}
+
+export function matchQuickActions(query, { actions = RAIL_SEARCH_QUICK_ACTIONS, handlers = {} } = {}) {
+  const raw = cleanText(query);
+  if (!raw) return [];
+  const list = Array.isArray(actions) ? actions.filter(Boolean) : [];
+  if (!list.length) return [];
+
+  const browseMode = raw.startsWith('>');
+  const normalized = (browseMode ? cleanText(raw.slice(1)) : raw).toLowerCase();
+  if (!browseMode && normalized.length < 2) return [];
+
+  const matched = browseMode && !normalized
+    ? list
+    : list.filter(action => quickActionMatches(action, normalized));
+
+  const handlerMap = handlers && typeof handlers === 'object' ? handlers : {};
+  return matched.map(action => {
+    const handler = typeof handlerMap[action.id] === 'function' ? handlerMap[action.id] : null;
+    return {
+      key: action.key || `action:${action.id}`,
+      id: action.id,
+      type: action.type || 'action',
+      section: action.section || '빠른 실행',
+      typeLabel: action.typeLabel || '실행',
+      title: action.title,
+      subtitle: action.subtitle || '',
+      hint: action.hint || 'Enter',
+      active: false,
+      ...(handler ? { execute: () => handler(action) } : {}),
+    };
+  });
+}

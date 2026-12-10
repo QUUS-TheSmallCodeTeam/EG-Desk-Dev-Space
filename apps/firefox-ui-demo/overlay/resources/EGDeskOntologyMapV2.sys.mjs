@@ -5878,6 +5878,54 @@ export function buildResourceTimelineModel(graph, {
   const confirmedPresentFacts = [];
   const futureGoalItems = [];
   const recentFactItems = [];
+  const seenGoalThoughtIds = new Set();
+
+  const pushFutureThought = (thought, subjId, subjLabel) => {
+    if (!thought || typeof thought !== 'object') return;
+    const thoughtId = str(thought.id);
+    if (thoughtId && seenGoalThoughtIds.has(thoughtId)) return;
+    const rawNode = thoughtId ? (rawNodesById.get(thoughtId) || null) : null;
+    if (isEphemeralResourceNode(rawNode) || thought.supersededBy) return;
+    const isGoal = thought.kind === 'goal' || rawNode?.type === 'goal';
+    if (thought.timeSlice !== 'future' && !isGoal && thought.kind !== 'future_option') return;
+    if (thoughtId) seenGoalThoughtIds.add(thoughtId);
+
+    const rawTitle = isGoal
+      ? (str(rawNode?.label) || str(rawNode?.statement) || thought.topic || thought.statement)
+      : (thought.statement || thought.topic);
+    const title = sanitizeHumanLabel(rawTitle);
+    const normTitle = title.replace(/\s+/g, ' ').trim();
+    const rawGoalSummary = isGoal
+      ? sanitizeHumanLabel(str(rawNode?.summary) || str(rawNode?.value) || '', '')
+      : '';
+    const normSummary = rawGoalSummary.replace(/\s+/g, ' ').trim();
+    const hasDistinctGoalSummary = Boolean(normSummary && normSummary !== normTitle);
+    const cleanSubjLabel = subjLabel && subjLabel.replace(/\s+/g, ' ').trim() !== normTitle ? subjLabel : '';
+    let summary = '';
+    if (hasDistinctGoalSummary) {
+      summary = cleanSubjLabel && !normSummary.includes(cleanSubjLabel)
+        ? `${cleanSubjLabel} · ${rawGoalSummary}`
+        : rawGoalSummary;
+    } else if (cleanSubjLabel) {
+      summary = cleanSubjLabel;
+    }
+    const atMs = latestAtMsForItem(thought, rawNode);
+    const kindNote = thought.kindLabel && !looksLikeInternalKey(thought.kindLabel) ? thought.kindLabel : A.resourceTimelineGoalBadge;
+    futureGoalItems.push({
+      id: thought.id,
+      itemKey: thought.itemKey,
+      subjectId: subjId || null,
+      subjectLabel: subjLabel || '',
+      kind: 'future_goal',
+      title,
+      summary,
+      whenLabel: atMs > 0 ? formatHumanTime(atMs, now) : '',
+      badge: kindNote,
+      timeSlice: 'future',
+      humanConfirmed: false,
+      atMs,
+    });
+  };
 
   for (const subj of world.subjects) {
     const rawSubj = rawNodesById.get(subj.id);
@@ -5949,34 +5997,17 @@ export function buildResourceTimelineModel(graph, {
     }
 
     for (const thought of Array.isArray(subj.thoughts) ? subj.thoughts : []) {
-      const rawNode = rawNodesById.get(thought.id) || null;
-      if (isEphemeralResourceNode(rawNode) || thought.supersededBy) continue;
-      if (thought.timeSlice !== 'future' && thought.kind !== 'goal' && thought.kind !== 'future_option') continue;
-      const title = sanitizeHumanLabel(thought.statement || thought.topic);
-      const atMs = latestAtMsForItem(thought, rawNode);
-      const kindNote = thought.kindLabel && !looksLikeInternalKey(thought.kindLabel) ? thought.kindLabel : A.resourceTimelineGoalBadge;
-      futureGoalItems.push({
-        id: thought.id,
-        itemKey: thought.itemKey,
-        subjectId: subj.id,
-        subjectLabel: subjLabel,
-        kind: 'future_goal',
-        title,
-        summary: subjLabel,
-        whenLabel: atMs > 0 ? formatHumanTime(atMs, now) : '',
-        badge: kindNote,
-        timeSlice: 'future',
-        humanConfirmed: false,
-        atMs,
-      });
+      pushFutureThought(thought, subj.id, subjLabel);
     }
 
     for (const snap of Array.isArray(subj.snapshots) ? subj.snapshots : []) {
       const snapStatus = str(snap.status).toLowerCase();
       if (snap.timeSlice !== 'future' || RETRACTED_STATUSES.has(snapStatus) || snapStatus === 'superseded') continue;
       const rawNode = rawNodesById.get(snap.id) || null;
-      const title = sanitizeHumanLabel(snap.planText || stripSliceTail(snap.label), subjLabel);
+      const planText = str(snap.planText);
+      const title = sanitizeHumanLabel(planText || stripSliceTail(snap.label), subjLabel);
       const note = snap.plannedTime && !looksLikeInternalKey(snap.plannedTime) ? snap.plannedTime : '';
+      if (!planText && !note && title === subjLabel) continue;
       const atMs = latestAtMsForItem(snap, rawNode);
       futureGoalItems.push({
         id: snap.id || snap.snapshotId,
@@ -5985,7 +6016,7 @@ export function buildResourceTimelineModel(graph, {
         subjectLabel: subjLabel,
         kind: 'future_goal',
         title,
-        summary: [subjLabel, note].filter(Boolean).join(' · '),
+        summary: [subjLabel !== title ? subjLabel : '', note].filter(Boolean).join(' · '),
         whenLabel: note || (atMs > 0 ? formatHumanTime(atMs, now) : ''),
         badge: A.resourceTimelineGoalBadge,
         timeSlice: 'future',
@@ -5993,6 +6024,10 @@ export function buildResourceTimelineModel(graph, {
         atMs,
       });
     }
+  }
+
+  for (const thought of Array.isArray(world.thoughts) ? world.thoughts : []) {
+    pushFutureThought(thought, thought.subjectId || null, '');
   }
 
   confirmedPresentFacts.sort((a, b) => (b.atMs - a.atMs) || (a.id < b.id ? -1 : 1));

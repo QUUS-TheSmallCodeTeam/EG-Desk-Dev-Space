@@ -189,6 +189,28 @@ test('EVEMESSYCRAFT Wave 4 fixes viewport-fixed tour HUD, 3-column resource time
 
   const quotaMore = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-resource-quota-more')));
   assert.equal(quotaMore['white-space'], 'nowrap');
+
+  // 5. Final polish: Korean word-break on resource popover explanation text, Settings card 0px resize overflow, Cmd+K action badge
+  const utilText = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-text')));
+  assert.equal(utilText['word-break'], 'keep-all');
+  assert.equal(utilText['overflow-wrap'], 'break-word');
+
+  const settingsResizeEast = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-e'));
+  const settingsResizeWest = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-w'));
+  const settingsResizeSouth = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-s'));
+  const settingsResizeNorth = plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-n'));
+  assert.equal(declMap(settingsResizeEast).right, '0');
+  assert.equal(declMap(settingsResizeWest).left, '0');
+  assert.equal(declMap(settingsResizeSouth).bottom, '0');
+  assert.equal(declMap(settingsResizeNorth).top, '0');
+
+  const cmdkActionBadge = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-rail-search-results .egd-rail-search-type-action')));
+  assert.equal(cmdkActionBadge.background, 'var(--egd-primary-container)');
+  assert.equal(cmdkActionBadge.color, 'var(--egd-on-surface)');
+  assert.ok(
+    contrast.some((r) => r.selectors.includes(':root.egd-design-virtual #egd-rail-search-results .egd-rail-search-type-action')),
+    'high-contrast covers Cmd+K quick-action badge',
+  );
 });
 
 test('EVEMESSYCRAFT CTA and high-pressure token pairs pass WCAG AA >= 4.5:1 in light and dark schemes', () => {

@@ -11955,6 +11955,28 @@
 
   state.railSearchEnterIndex = () => HudRouting.hudEnterIndex({ activeIndex: state.railSearch.activeIndex, suggestion: state.railSearch.suggestion, now: Date.now() });
 
+  function buildRailSearchQuickActionResults(query) {
+    if (!RailSearchView || typeof RailSearchView.matchQuickActions !== 'function') return [];
+    return RailSearchView.matchQuickActions(query, {
+      handlers: {
+        'resource-utilization-brief': () => {
+          if (typeof openResourceUtilizationBrief !== 'function') return false;
+          void Promise.resolve(openResourceUtilizationBrief()).catch(() => null);
+          return true;
+        },
+        'ontology-resource-timeline': () => {
+          if (typeof openResourceUtilizationOntologyMap === 'function') {
+            return Boolean(openResourceUtilizationOntologyMap({ resourceTimeline: true }));
+          }
+          if (typeof spawnOntologyMapCard === 'function') {
+            return Boolean(spawnOntologyMapCard({ openResourceTimeline: true }));
+          }
+          return false;
+        },
+      },
+    });
+  }
+
   function buildRailSearchAskResult(query) {
     const row = RailSearchView.askRow(query, railSearchAskRecipient());
     return row ? { ...row, execute: () => draftRailSearchAsk(row.threadId, row.text) } : null;
@@ -11966,6 +11988,7 @@
     const all = RailSearchView.composeResults({
       scope: state.railSearch.scope,
       local: [
+        ...(typeof buildRailSearchQuickActionResults === 'function' ? buildRailSearchQuickActionResults(q) : []),
         ...buildRailSearchAgendaResults(q),
         ...buildRailSearchCardResults(q),
         ...buildRailSearchHistoryResults(q),
@@ -28686,6 +28709,7 @@
         ];
       } else {
         local = [
+          ...(typeof buildRailSearchQuickActionResults === 'function' ? buildRailSearchQuickActionResults(q) : []),
           ...buildRailSearchAgendaResults(q),
           ...buildRailSearchCardResults(q),
           ...buildRailSearchHistoryResults(q),
@@ -56095,17 +56119,43 @@
     }
   }
 
-  function openResourceUtilizationOntologyMap() {
+  function openResourceUtilizationOntologyMap({ resourceTimeline = false } = {}) {
     if (typeof spawnOntologyMapCard !== 'function') return null;
     const openBefore = typeof openOntologyCardSnapshot === 'function'
       ? openOntologyCardSnapshot()
       : new Set(document?.querySelectorAll?.('.egd-ontology-card') || []);
-    const card = spawnOntologyMapCard({});
+    const card = spawnOntologyMapCard(resourceTimeline ? { openResourceTimeline: true } : {});
     if (!card) return null;
     if (typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(card)) {
       if (typeof transitionFocusForTargetCard === 'function') transitionFocusForTargetCard(card);
     } else if (typeof revealOpenOntologyCard === 'function') {
       revealOpenOntologyCard(card, openBefore);
+    }
+    if (resourceTimeline) {
+      const v2 = card._ontologyState?._mapV2;
+      const alreadyLoading = v2?.humanResourceTimeline === true && (v2?.resourceTimelineLoading === true || v2?.pendingResourceTimelineLoad === true);
+      if (!alreadyLoading) {
+        if (typeof card._openResourceTimeline === 'function') {
+          try { card._openResourceTimeline(); } catch {}
+        } else if (card._ontologyState) {
+          const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object'
+            ? card._ontologyState._mapV2
+            : {};
+          card._ontologyState._mapV2 = {
+            ...prevV2,
+            debugMode: false,
+            humanResourceTimeline: true,
+            pendingResourceTimelineLoad: true,
+            humanSelectedKey: null,
+            humanMoreOpen: false,
+            resetHumanScroll: true,
+          };
+          if (card._ontologyGraph) {
+            try { card._ontologyRender?.(); } catch {}
+          }
+        }
+      }
+      return card;
     }
     if (card._ontologyState) {
       const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object'

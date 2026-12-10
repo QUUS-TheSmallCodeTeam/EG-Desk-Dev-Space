@@ -1043,3 +1043,153 @@ test('O7-05: pinned 18-key ONTOLOGY_WORLD_LOOP_COPY contract and zero dev-jargon
     assert.doesNotMatch(sample, /\u2014|1급 시민|백로그|\bAgent\b/, `${key} must be jargon-free and em-dash-free`);
   }
 });
+
+test('O7-06: Band 2 goal cards display actual goal label & distinct summary (attached & standalone) and omit bare subject-repeating future snapshots', async (t) => {
+  const nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+  const graph = {
+    schemaVersion: 3,
+    mapV2: true,
+    windowLog: true,
+    nodes: [
+      makeNode('company-server', '회사 서버'),
+      {
+        id: 'snapshot.company_server.future',
+        type: 'composite_snapshot',
+        label: '회사 서버 · 미래',
+        timeSlice: 'future',
+        subjectId: 'company-server',
+        summary: 'Planned future composition of the same company-server subject',
+      },
+      {
+        id: 'goal-server-release',
+        type: 'goal',
+        subjectId: null,
+        layer: 'virtual',
+        timeSlice: 'future',
+        label: '회사 서버 22시 배포 최종 점검',
+        summary: '회사 서버 정기 배포 전 포트 5432 헬스체크 및 백업 일정 점검 목표',
+        body: '# 회사 서버 22시 배포 최종 점검\n\n회사 서버 정기 배포 전 포트 5432 헬스체크 및 백업 일정 점검 목표',
+      },
+      {
+        id: 'goal-attached',
+        type: 'goal',
+        subjectId: 'company-server',
+        layer: 'virtual',
+        timeSlice: 'future',
+        label: '자동 백업 복구 훈련',
+        summary: '분기별 백업 스냅샷 복구 절차 검증',
+        body: '# 자동 백업 복구 훈련\n\n분기별 백업 스냅샷 복구 절차 검증',
+      },
+    ],
+    edges: [],
+    snapshots: [
+      {
+        id: 'snapshot.company_server.future',
+        subjectId: 'company-server',
+        label: '회사 서버 · 미래',
+        timeSlice: 'future',
+      },
+    ],
+    occurrences: [],
+    referenceEdges: [],
+    membrainLog: [],
+  };
+
+  const model = MapV2.buildResourceTimelineModel(graph, { nowMs });
+  const bandUpcoming = model.bands.find((b) => b.id === 'upcoming_resets_goals');
+  assert.ok(bandUpcoming, 'Band 2 exists');
+
+  // Standalone goal appears with its actual label as title and distinct summary (not markdown body, not duplicated subject)
+  const standalone = bandUpcoming.items.find((i) => i.id === 'goal-server-release');
+  assert.ok(standalone, 'standalone goal node appears in Band 2');
+  assert.equal(standalone.title, '회사 서버 22시 배포 최종 점검');
+  assert.equal(standalone.summary, '회사 서버 정기 배포 전 포트 5432 헬스체크 및 백업 일정 점검 목표');
+  assert.notEqual(standalone.title, standalone.summary);
+  assert.doesNotMatch(standalone.title, /^#/);
+
+  // Subject-attached goal also displays its actual label + distinct summary (prefixing subject when not already in summary)
+  const attached = bandUpcoming.items.find((i) => i.id === 'goal-attached');
+  assert.ok(attached, 'subject-attached goal node appears in Band 2');
+  assert.equal(attached.title, '자동 백업 복구 훈련');
+  assert.equal(attached.summary, '회사 서버 · 분기별 백업 스냅샷 복구 절차 검증');
+  assert.notEqual(attached.title, attached.summary);
+
+  // Bare structural future snapshot without planText/plannedTime does NOT emit duplicate 회사 서버 / 회사 서버 item
+  assert.equal(
+    bandUpcoming.items.some((i) => i.title === '회사 서버' && i.summary === '회사 서버'),
+    false,
+    'must never emit repeated subject/subject card in Band 2',
+  );
+
+  // Direct open via spawnOntologyMapCard({ openResourceTimeline: true }) opens directly on 실물 · 시간축
+  // both when spawning fresh and when switching an already-open Human Map card.
+  const binding = { profileId: 'c'.repeat(64), token: 'd'.repeat(64) };
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width: 860 });
+  const oldFetch = globalThis.fetch;
+  const oldDoc = globalThis.document;
+  const cleanups = [];
+  let loaderCalls = 0;
+  let openCard = null;
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) {
+      return okJson({ version: 1, profileId: binding.profileId, token: binding.token });
+    }
+    return okJson(graph, { 'X-EGDesk-Ontology-Profile': binding.profileId });
+  };
+  t.after(() => {
+    for (const fn of cleanups) { try { fn(); } catch {} }
+    globalThis.fetch = oldFetch;
+    globalThis.document = oldDoc;
+  });
+
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph',
+    allocCardSeq: () => 1,
+    bridgeUrl: (u) => u,
+    el,
+    focusCanvasCard() {},
+    focusOpenSourceCard: () => openCard,
+    onLoadResourceTimeline: async () => {
+      loaderCalls += 1;
+      return { nodes: [] };
+    },
+    ontologyRecordLinks: {
+      mapV2Module: () => MapV2,
+      mapV2On: () => true,
+      humanMapOn: () => true,
+      worldLoopOn: () => true,
+      designOn: () => true,
+    },
+    raiseCardZ: () => 1,
+    resolveCanvasCardPlacement: () => ({ x: 40, y: 40, width: 860, height: 600 }),
+    revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map' }),
+    spawnDeskWindowShell: () => ({
+      root: cardEl,
+      slots: { identity: identitySlot, content: cardBody },
+      onResize() {},
+      registerCleanup: (fn) => cleanups.push(fn),
+    }),
+    svgEl: el,
+    syncOntologyPresentationState() {},
+  });
+
+  openCard = zone.spawnOntologyMapCard({ openResourceTimeline: true });
+  await settled();
+  await settled();
+  assert.ok(openCard);
+  assert.equal(loaderCalls, 1, 'direct fresh openResourceTimeline triggers onLoadResourceTimeline once');
+  const rtView = cardBody.querySelector('[data-testid="ontology-resource-timeline"]');
+  assert.ok(rtView, 'direct open renders 실물 · 시간축 immediately');
+  assert.ok(rtView.textContent.includes('회사 서버 22시 배포 최종 점검'), 'DOM renders seeded goal label in Band 2');
+  assert.ok(rtView.textContent.includes('포트 5432 헬스체크'), 'DOM renders distinct goal summary in Band 2');
+
+  // Toggle back to normal view, then re-invoke spawnOntologyMapCard({ openResourceTimeline: true }) on existing card
+  clickEl(cardBody.querySelector('[data-testid="ontology-human-resource-timeline-toggle"]'));
+  assert.equal(cardBody.querySelector('[data-testid="ontology-resource-timeline"]'), null);
+  zone.spawnOntologyMapCard({ openResourceTimeline: true });
+  await settled();
+  assert.equal(loaderCalls, 2, 're-opening existing card with openResourceTimeline loads timeline');
+  assert.ok(cardBody.querySelector('[data-testid="ontology-resource-timeline"]'), 'existing card switches directly to 실물 · 시간축');
+});

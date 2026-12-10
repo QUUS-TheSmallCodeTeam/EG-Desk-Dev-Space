@@ -405,3 +405,112 @@ test('wiring: [지우기] clears the words only and keeps the scope; paging rese
   assert.match(declaration('setRailSearchScope'), /state\.railSearch\.visibleLimit = RailSearchView\.RAIL_SEARCH_PAGE_ROWS/);
   assert.match(declaration('buildRailSearchResults'), /RailSearchView\.pageResults\(all, state\.railSearch\.visibleLimit\)/);
 });
+
+// -------------------------------------------------- Cmd+K quick-jump actions
+
+test('quick actions: matches Korean & English keywords cleanly and leaves empty / 카드 / board queries untouched', () => {
+  assert.deepEqual(
+    RailSearchView.RAIL_SEARCH_QUICK_ACTIONS.map(item => [item.id, item.title]),
+    [
+      ['resource-utilization-brief', '자원 현황 브리프 열기'],
+      ['ontology-resource-timeline', '기억 · 실물 시간축 보기'],
+    ],
+  );
+
+  for (const kw of ['자원', '현황', '브리프', '할당량', '메모리', 'CPU', 'cpu', 'resource', '자원 브리프']) {
+    const matched = RailSearchView.matchQuickActions(kw);
+    assert.ok(
+      matched.some(item => item.id === 'resource-utilization-brief' && item.title === '자원 현황 브리프 열기'),
+      `keyword "${kw}" must match 자원 현황 브리프 열기`,
+    );
+  }
+
+  for (const kw of ['실물', '시간축', '온톨로지', '기억', '초기화', 'timeline', 'TIMELINE', '실물 시간축']) {
+    const matched = RailSearchView.matchQuickActions(kw);
+    assert.ok(
+      matched.some(item => item.id === 'ontology-resource-timeline' && item.title === '기억 · 실물 시간축 보기'),
+      `keyword "${kw}" must match 기억 · 실물 시간축 보기`,
+    );
+  }
+
+  // Browse prefix `>` exposes both commands; `> 브리프` narrows cleanly
+  assert.deepEqual(
+    RailSearchView.matchQuickActions('>').map(item => item.id),
+    ['resource-utilization-brief', 'ontology-resource-timeline'],
+  );
+  assert.deepEqual(
+    RailSearchView.matchQuickActions('> 브리프').map(item => item.id),
+    ['resource-utilization-brief'],
+  );
+
+  // Non-matching queries & empty query never inject quick actions
+  for (const q of ['', '   ', 'ㅋ', '카드', '저장한 보드', '견적서 정리해줘', '프로젝트']) {
+    assert.deepEqual(RailSearchView.matchQuickActions(q), [], `query "${q}" must not inject quick actions`);
+  }
+
+  // Scope discipline: quick actions appear in 'all' only, never in 'canvas' ('카드') or 'boards' ('저장한 보드')
+  const actionRows = RailSearchView.matchQuickActions('자원');
+  assert.equal(RailSearchView.composeResults({ scope: 'all', local: actionRows }).length, 1);
+  assert.equal(RailSearchView.composeResults({ scope: 'canvas', local: actionRows }).length, 0);
+  assert.equal(RailSearchView.composeResults({ scope: 'boards', local: actionRows }).length, 0);
+});
+
+test('quick actions wiring: invokes openResourceUtilizationBrief and opens Ontology Human Map on 실물 · 시간축 without disturbing 카드 search', () => {
+  const calls = [];
+  const state = {
+    hudOpen: false,
+    hudApp: null,
+    railSearch: { query: '', scope: 'all', activeIndex: 0, visibleLimit: 6, moreCount: 0 },
+    codex: { threads: [codex], activeThreadId: 't-codex', hudView: 'list', chatCardEntityId: null, threadDrafts: {} },
+  };
+  const localCards = [row('card', '카드 1'), row('agenda', '보드 1', { saved: true })];
+  const api = compile(
+    ['railSearchQuery', 'railSearchAskRecipient', 'draftRailSearchAsk', 'buildRailSearchQuickActionResults', 'buildRailSearchAskResult', 'buildRailSearchResults'],
+    {
+      state,
+      RailSearchView,
+      openResourceUtilizationBrief: () => { calls.push(['openResourceUtilizationBrief']); return Promise.resolve({ ok: true }); },
+      openResourceUtilizationOntologyMap: (opts) => { calls.push(['openResourceUtilizationOntologyMap', opts]); return { id: 'egd-ontology-card-1' }; },
+      spawnOntologyMapCard: (opts) => { calls.push(['spawnOntologyMapCard', opts]); return { id: 'egd-ontology-card-2' }; },
+      getCodexThreadById: (value, threadId) => value.threads.find(thread => thread.id === threadId) || null,
+      getCodexThreadDraft: () => '',
+      openCodexThreadFromRailSearch: () => true,
+      boardNotice: () => {},
+      document: { querySelectorAll: () => [] },
+      window: { requestAnimationFrame: cb => cb() },
+      buildRailSearchAgendaResults: (q) => q === '보드' ? localCards.filter(r => r.type === 'agenda') : [],
+      buildRailSearchCardResults: (q) => q === '카드' ? localCards.filter(r => r.type === 'card') : [],
+      buildRailSearchHistoryResults: () => [],
+      buildRailSearchFileResults: () => [],
+      buildRailSearchThreadResults: () => [],
+      buildRailSearchWebResult: (q) => q ? row('web', q) : null,
+      railSearchLooksLikeNavigation: () => false,
+    },
+  );
+
+  // '카드' search remains 100% undisturbed
+  const cardSearch = api.buildRailSearchResults('카드');
+  assert.deepEqual(cardSearch.map(r => r.type), ['card', 'web', 'ask']);
+
+  // '자원' invokes openResourceUtilizationBrief()
+  const briefResults = api.buildRailSearchResults('자원');
+  const briefRow = briefResults.find(r => r.key === 'action:resource-utilization-brief');
+  assert.ok(briefRow, '자원 query surfaces 자원 현황 브리프 열기');
+  assert.equal(briefRow.section, '빠른 실행');
+  assert.equal(briefRow.typeLabel, '실행');
+  assert.equal(briefRow.execute(), true);
+  assert.deepEqual(calls, [['openResourceUtilizationBrief']]);
+
+  // 'timeline' invokes openResourceUtilizationOntologyMap({ resourceTimeline: true })
+  calls.length = 0;
+  const timelineResults = api.buildRailSearchResults('timeline');
+  const timelineRow = timelineResults.find(r => r.key === 'action:ontology-resource-timeline');
+  assert.ok(timelineRow, 'timeline query surfaces 기억 · 실물 시간축 보기');
+  assert.equal(timelineRow.execute(), true);
+  assert.deepEqual(calls, [['openResourceUtilizationOntologyMap', { resourceTimeline: true }]]);
+
+  // Narrowed 'canvas' ('카드') scope excludes quick actions even on matching keyword
+  state.railSearch.scope = 'canvas';
+  const canvasScoped = api.buildRailSearchResults('CPU');
+  assert.equal(canvasScoped.some(r => r.type === 'action'), false);
+});

@@ -33370,6 +33370,26 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 /* ---- 4. Settings tab divider, scroll clearance, and disabled button legibility ---- */
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-e,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-ne,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-se {
+  right: 0;
+}
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-w,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-nw,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-sw {
+  left: 0;
+}
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-s,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-se,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-sw {
+  bottom: 0;
+}
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-n,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-nw,
+:root.egd-design-virtual .egd-settings-card > .egd-card-resize-hit-ne {
+  top: 0;
+}
 :root.egd-design-virtual .egd-settings-tabs {
   flex-shrink: 0;
   position: relative;
@@ -33409,6 +33429,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-text {
   font-size: 12px;
   line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-quota {
@@ -34018,6 +34040,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
   flex-shrink: 0;
 }
+:root.egd-design-virtual #egd-rail-search-results .egd-rail-search-type-action {
+  background: var(--egd-primary-container);
+  color: var(--egd-on-surface);
+}
 
 /* ---- 8. Motion and High-Contrast / Forced-Colors Parity ---- */
 @media (prefers-reduced-motion: no-preference) {
@@ -34041,7 +34067,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   :root.egd-design-virtual .egd-brief-spatial-tour-hud,
   :root.egd-design-virtual .egd-brief-spatial-tour-hud :is(.egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn),
   :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) .egd-settings-btn:not(.egd-settings-btn-primary, .egd-settings-btn-danger)[disabled]:not(:focus-visible),
-  :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) :is(.egd-settings-quota-row, .egd-settings-quota-status, .egd-settings-quota-form) {
+  :root.egd-design-virtual :is(.egd-settings-card, .egd-settings-content) :is(.egd-settings-quota-row, .egd-settings-quota-status, .egd-settings-quota-form),
+  :root.egd-design-virtual #egd-rail-search-results .egd-rail-search-type-action {
     border: 1px solid var(--egd-outline);
     background: var(--egd-surface-elevated);
     color: var(--egd-on-surface);

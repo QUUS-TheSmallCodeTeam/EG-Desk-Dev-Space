@@ -1903,6 +1903,25 @@ export function createOntologyZone(deps) {
             }
           }
         };
+        if (humanCard) {
+          humanCard._openResourceTimeline = () => {
+            v2.debugMode = false;
+            v2.humanResourceTimeline = true;
+            v2.pendingResourceTimelineLoad = false;
+            v2.humanSelectedKey = null;
+            v2.humanMoreOpen = false;
+            v2.resetHumanScroll = true;
+            void triggerResourceTimelineLoad();
+          };
+        }
+        if (v2.humanResourceTimeline === true && v2.pendingResourceTimelineLoad === true && !v2.resourceTimelineLoading) {
+          v2.pendingResourceTimelineLoad = false;
+          void Promise.resolve().then(() => {
+            if (v2.humanResourceTimeline === true && !v2.resourceTimelineLoading && stage.isConnected !== false) {
+              void triggerResourceTimelineLoad();
+            }
+          });
+        }
         const agencyCopy = mapV2.ONTOLOGY_AGENCY_TEXT;
         const overviewSummaryEl = hvm.topics.length >= 2 && hvm.overviewSummary?.label
           ? el('span', {
@@ -6016,9 +6035,27 @@ export function createOntologyZone(deps) {
       path: 'ontology/index.md',
       openMode: 'interactive',
     });
+    const openResourceTimeline = initialState?.openResourceTimeline === true || initialState?.humanResourceTimeline === true;
     const existing = focusOpenSourceCard(sourceRef);
     if (existing) {
-      if (existing._ontologyGraph?.mapV2 === true) void existing._ontologyReload?.();
+      if (openResourceTimeline) {
+        if (typeof existing._openResourceTimeline === 'function') {
+          existing._openResourceTimeline();
+        } else if (existing._ontologyState) {
+          existing._ontologyState._mapV2 = {
+            ...(existing._ontologyState._mapV2 || {}),
+            debugMode: false,
+            humanResourceTimeline: true,
+            pendingResourceTimelineLoad: true,
+            humanSelectedKey: null,
+            humanMoreOpen: false,
+            resetHumanScroll: true,
+          };
+          if (existing._ontologyGraph) existing._ontologyRender?.();
+        }
+      } else if (existing._ontologyGraph?.mapV2 === true) {
+        void existing._ontologyReload?.();
+      }
       return existing;
     }
 
@@ -6072,6 +6109,16 @@ export function createOntologyZone(deps) {
       pan: initialState.pan || { x: 0, y: 0 },
       zoom: Number.isFinite(initialState.zoom) ? initialState.zoom : 1,
       cameraByCell: initialState.cameraByCell || {},
+      ...(openResourceTimeline ? {
+        _mapV2: {
+          debugMode: false,
+          humanResourceTimeline: true,
+          pendingResourceTimelineLoad: true,
+          humanSelectedKey: null,
+          humanMoreOpen: false,
+          resetHumanScroll: true,
+        },
+      } : {}),
     };
     card._ontologyState = localState;
 
