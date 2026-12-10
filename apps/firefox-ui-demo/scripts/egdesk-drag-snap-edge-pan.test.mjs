@@ -164,7 +164,8 @@ test('DragSnap: top edge triggers Focus snap and respects open Side-Dock inset (
   });
   assert.ok(closed);
   assert.equal(closed.zone, 'focus');
-  assert.equal(closed.label, '놓으면 전체 집중 보기');
+  assert.equal(closed.label, '전체 화면');
+  assert.equal('cancelHint' in closed, false);
   assert.deepEqual(closed.previewRect, { left: 10, top: 10, width: 1420, height: 880 });
   assert.equal(closed.sideDockReservedPx, 0);
 
@@ -197,7 +198,7 @@ test('DragSnap: top edge triggers Focus snap and respects open Side-Dock inset (
   assert.deepEqual(openLeft.previewRect, { left: 410, top: 10, width: 1020, height: 880 });
 });
 
-test('DragSnap: right and left edges trigger Side-Dock snap matching sideDockSide', () => {
+test('DragSnap: right and left edges trigger Side-Dock snap matching sideDockSide and stack label when open', () => {
   const rightSnap = DragSnap.resolveDragSnapZone({
     clientX: 1412,
     clientY: 450,
@@ -205,12 +206,13 @@ test('DragSnap: right and left edges trigger Side-Dock snap matching sideDockSid
     viewportHeight: 900,
     sideDockSide: 'right',
     sideDockWidth: 420,
+    sideDockOpen: false,
   });
   assert.ok(rightSnap);
   assert.equal(rightSnap.zone, 'side-dock');
   assert.equal(rightSnap.side, 'right');
-  assert.equal(rightSnap.label, '놓으면 오른쪽 사이드 공간에 고정');
-  assert.equal(rightSnap.cancelHint, 'Option 또는 ESC로 취소');
+  assert.equal(rightSnap.label, '오른쪽 고정');
+  assert.equal('cancelHint' in rightSnap, false);
   assert.deepEqual(rightSnap.previewRect, { left: 1010, top: 10, width: 420, height: 880 });
 
   // Opposite (left) edge must NOT trigger side-dock when sideDockSide === 'right'.
@@ -231,13 +233,29 @@ test('DragSnap: right and left edges trigger Side-Dock snap matching sideDockSid
     viewportHeight: 900,
     sideDockSide: 'left',
     sideDockWidth: 380,
+    sideDockOpen: false,
   });
   assert.ok(leftSnap);
   assert.equal(leftSnap.zone, 'side-dock');
   assert.equal(leftSnap.side, 'left');
-  assert.equal(leftSnap.label, '놓으면 왼쪽 사이드 공간에 고정');
-  assert.equal(leftSnap.cancelHint, 'Option 또는 ESC로 취소');
+  assert.equal(leftSnap.label, '왼쪽 고정');
+  assert.equal('cancelHint' in leftSnap, false);
   assert.deepEqual(leftSnap.previewRect, { left: 10, top: 10, width: 380, height: 880 });
+
+  // When Side-Dock is already open, snapping to the dock edge shows crisp stack copy.
+  const stackSnap = DragSnap.resolveDragSnapZone({
+    clientX: 1420,
+    clientY: 450,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    sideDockSide: 'right',
+    sideDockWidth: 420,
+    sideDockOpen: true,
+  });
+  assert.ok(stackSnap);
+  assert.equal(stackSnap.zone, 'side-dock');
+  assert.equal(stackSnap.label, '스택에 추가');
+  assert.equal('cancelHint' in stackSnap, false);
 });
 
 test('DragSnap: hysteresis prevents edge flicker, releases past +18px, and honors Alt/eligibility', () => {
@@ -352,8 +370,8 @@ test('DragSnap: createDragSnapPreview manages #egd-drag-snap-preview DOM and pre
   assert.equal(rectEl.style.left, '1010px');
   assert.equal(rectEl.style.width, '420px');
   assert.equal(rectEl.style.transition, 'none');
-  assert.equal(pillLabelEl.textContent, '놓으면 오른쪽 사이드 공간에 고정');
-  assert.equal(pillHintEl.textContent, 'Option 또는 ESC로 취소');
+  assert.equal(pillLabelEl.textContent, '오른쪽 고정');
+  assert.equal(pillHintEl, null, '1-gesture physical snap renders zero keyboard-combo hint');
 
   preview.hide();
   assert.equal(preview.isVisible(), false);

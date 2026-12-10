@@ -13,11 +13,11 @@ export const DRAG_SNAP_MIN_SIDE_DOCK_WIDTH = 320;
 export const DRAG_SNAP_MAX_SIDE_DOCK_WIDTH = 640;
 
 export const DRAG_SNAP_LABELS = Object.freeze({
-  focus: '놓으면 전체 집중 보기',
-  sideDock: '놓으면 사이드 공간에 고정',
-  sideDockLeft: '놓으면 왼쪽 사이드 공간에 고정',
-  sideDockRight: '놓으면 오른쪽 사이드 공간에 고정',
-  cancelHint: 'Option 또는 ESC로 취소',
+  focus: '전체 화면',
+  sideDock: '사이드 고정',
+  sideDockLeft: '왼쪽 고정',
+  sideDockRight: '오른쪽 고정',
+  sideDockStack: '스택에 추가',
 });
 
 function finiteNumber(value, fallback) {
@@ -47,24 +47,25 @@ function buildFocusResult({ viewportWidth, viewportHeight, side, dockWidth, side
     zone: 'focus',
     side: null,
     label: DRAG_SNAP_LABELS.focus,
-    cancelHint: DRAG_SNAP_LABELS.cancelHint,
     previewRect: { left, top, width, height },
     sideDockReservedPx: reserved,
   };
 }
 
-function buildSideDockResult({ viewportWidth, viewportHeight, side, dockWidth, insetPx }) {
+function buildSideDockResult({ viewportWidth, viewportHeight, side, dockWidth, sideDockOpen = false, insetPx }) {
   const width = Math.max(80, Math.round(Math.min(dockWidth, viewportWidth - insetPx * 2)));
   const left = side === 'left'
     ? Math.round(insetPx)
     : Math.max(Math.round(insetPx), Math.round(viewportWidth - width - insetPx));
   const top = Math.round(insetPx);
   const height = Math.max(80, Math.round(viewportHeight - insetPx * 2));
+  const label = sideDockOpen
+    ? DRAG_SNAP_LABELS.sideDockStack
+    : (side === 'left' ? DRAG_SNAP_LABELS.sideDockLeft : DRAG_SNAP_LABELS.sideDockRight);
   return {
     zone: 'side-dock',
     side,
-    label: side === 'left' ? DRAG_SNAP_LABELS.sideDockLeft : DRAG_SNAP_LABELS.sideDockRight,
-    cancelHint: DRAG_SNAP_LABELS.cancelHint,
+    label,
     previewRect: { left, top, width, height },
     sideDockReservedPx: 0,
   };
@@ -72,8 +73,9 @@ function buildSideDockResult({ viewportWidth, viewportHeight, side, dockWidth, i
 
 /**
  * Resolves the active OS-style Drag-to-Snap zone ('focus' or 'side-dock') with
- * hysteresis so hovering near the threshold never flickers, and cleanly cancels
- * when Alt is held or the pointer moves back past the hysteresis margin.
+ * hysteresis so hovering near the threshold never flickers, and cancels
+ * physically (1 gesture = 1 action) as soon as the pointer pulls back past
+ * the hysteresis margin before dropping.
  */
 export function resolveDragSnapZone({
   clientX,
@@ -167,6 +169,7 @@ export function resolveDragSnapZone({
       viewportHeight: vh,
       side,
       dockWidth,
+      sideDockOpen: dockOpen,
       insetPx: safeInset,
     });
   }
@@ -184,15 +187,14 @@ function prefersReducedMotion(doc, override) {
 
 /**
  * Lightweight DOM preview overlay controller managing `#egd-drag-snap-preview`.
- * Renders a frosted translucent preview rect with a centered Korean pill hint
- * and honors prefers-reduced-motion.
+ * Renders an unmistakable translucent preview rect with a crisp single-label
+ * Korean pill and honors prefers-reduced-motion.
  */
 export function createDragSnapPreview(doc, options = {}) {
   let root = null;
   let rectEl = null;
   let pillEl = null;
   let pillLabelEl = null;
-  let pillHintEl = null;
   let visible = false;
   let current = null;
 
@@ -209,7 +211,11 @@ export function createDragSnapPreview(doc, options = {}) {
       rectEl = existing.querySelector?.('.egd-drag-snap-preview-rect') || null;
       pillEl = existing.querySelector?.('.egd-drag-snap-preview-pill') || null;
       pillLabelEl = pillEl?.querySelector?.('.egd-drag-snap-preview-label') || null;
-      pillHintEl = pillEl?.querySelector?.('.egd-drag-snap-preview-hint') || null;
+      const staleHint = pillEl?.querySelector?.('.egd-drag-snap-preview-hint') || null;
+      if (staleHint) {
+        if (typeof staleHint.remove === 'function') staleHint.remove();
+        else staleHint.parentNode?.removeChild?.(staleHint);
+      }
     } else {
       root = doc.createElement('div');
       root.id = DRAG_SNAP_PREVIEW_ID;
@@ -234,11 +240,6 @@ export function createDragSnapPreview(doc, options = {}) {
       pillLabelEl = doc.createElement('span');
       pillLabelEl.className = 'egd-drag-snap-preview-label';
       pillEl.appendChild(pillLabelEl);
-    }
-    if (!pillHintEl) {
-      pillHintEl = doc.createElement('span');
-      pillHintEl.className = 'egd-drag-snap-preview-hint';
-      pillEl.appendChild(pillHintEl);
     }
 
     const mountRoot = options.mountRoot || doc.body || doc.documentElement;
@@ -289,12 +290,7 @@ export function createDragSnapPreview(doc, options = {}) {
     }
 
     const labelText = String(snapResult.label || '');
-    const hintText = String(snapResult.cancelHint ?? DRAG_SNAP_LABELS.cancelHint ?? '');
     if (pillLabelEl) pillLabelEl.textContent = labelText;
-    if (pillHintEl) {
-      pillHintEl.textContent = hintText;
-      pillHintEl.hidden = !hintText;
-    }
     host.hidden = false;
     host.setAttribute?.('aria-hidden', 'false');
     host.classList?.add?.('egd-drag-snap-preview-visible');
@@ -314,7 +310,6 @@ export function createDragSnapPreview(doc, options = {}) {
     rectEl = null;
     pillEl = null;
     pillLabelEl = null;
-    pillHintEl = null;
   };
 
   return {

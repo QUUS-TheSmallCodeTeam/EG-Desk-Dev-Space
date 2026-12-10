@@ -604,10 +604,12 @@ test('3. Minimized 96x96 tiles: keyboard tabindex/Enter/Space, favicon onerror f
   assert.equal(decls['clip-path'], 'inset(50%)');
 });
 
-test('4. Drag-to-Snap macOS Option hint, directional side labels, and blur teardown across all 3 card drag loops', () => {
-  assert.equal(DragSnap.DRAG_SNAP_LABELS.cancelHint, 'Option 또는 ESC로 취소');
-  assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockLeft, '놓으면 왼쪽 사이드 공간에 고정');
-  assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockRight, '놓으면 오른쪽 사이드 공간에 고정');
+test('4. Drag-to-Snap pure 1-gesture physical labels (zero keyboard hint) and blur teardown across all 3 card drag loops', () => {
+  assert.equal('cancelHint' in DragSnap.DRAG_SNAP_LABELS, false, 'zero mid-drag keyboard cancelHint in labels');
+  assert.equal(DragSnap.DRAG_SNAP_LABELS.focus, '전체 화면');
+  assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockLeft, '왼쪽 고정');
+  assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockRight, '오른쪽 고정');
+  assert.equal(DragSnap.DRAG_SNAP_LABELS.sideDockStack, '스택에 추가');
 
   const { doc } = createFakeDom();
   const preview = DragSnap.createDragSnapPreview(doc);
@@ -619,8 +621,29 @@ test('4. Drag-to-Snap macOS Option hint, directional side labels, and blur teard
   });
   preview.show(focusSnap);
   const root = doc.getElementById(DragSnap.DRAG_SNAP_PREVIEW_ID);
-  assert.equal(root.querySelector('.egd-drag-snap-preview-label').textContent, '놓으면 전체 집중 보기');
-  assert.equal(root.querySelector('.egd-drag-snap-preview-hint').textContent, 'Option 또는 ESC로 취소');
+  assert.equal(root.querySelector('.egd-drag-snap-preview-label').textContent, '전체 화면');
+  assert.equal(root.querySelector('.egd-drag-snap-preview-hint'), null, 'no keyboard-combo hint rendered in pill');
+
+  // Pulling the card physically back out past the hysteresis band cancels snap without any key
+  const pulledOut = DragSnap.resolveDragSnapZone({
+    clientX: 700,
+    clientY: 80,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    activeZone: focusSnap,
+  });
+  assert.equal(pulledOut, null, 'pulling card out of snap zone cancels purely physically');
+
+  const stackSnap = DragSnap.resolveDragSnapZone({
+    clientX: 1425,
+    clientY: 360,
+    viewportWidth: 1440,
+    viewportHeight: 900,
+    sideDockSide: 'right',
+    sideDockOpen: true,
+  });
+  preview.show(stackSnap);
+  assert.equal(root.querySelector('.egd-drag-snap-preview-label').textContent, '스택에 추가');
 
   // All 3 card drag loops expose _egdCancelDrag and bind/unbind window blur
   const cancelDragDecls = surfaceSource.match(/\._egdCancelDrag\s*=/g) || [];

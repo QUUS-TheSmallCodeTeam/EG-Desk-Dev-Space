@@ -217,9 +217,12 @@ test('EVEMESSYCRAFT CTA and high-pressure token pairs pass WCAG AA >= 4.5:1 in l
   for (const scheme of ['light', 'dark']) {
     const props = readRootProperties(css, { scheme });
     const elevated = resolveColor('var(--egd-surface-elevated)', props);
+    const primary = resolveColor('var(--egd-primary)', props);
+    const onPrimary = resolveColor('var(--egd-on-primary)', props);
     const primaryContainer = compositeOver(resolveColor('var(--egd-primary-container)', props), elevated);
     const onSurface = resolveColor('var(--egd-on-surface)', props);
     const dangerInk = compositeOver(resolveColor('var(--egd-danger-ink)', props), elevated);
+    const postItBg = resolveColor('color-mix(in srgb, var(--egd-note) 82%, var(--egd-surface-elevated))', props);
 
     assert.ok(
       contrastRatio(onSurface, primaryContainer) >= 4.5,
@@ -229,5 +232,73 @@ test('EVEMESSYCRAFT CTA and high-pressure token pairs pass WCAG AA >= 4.5:1 in l
       contrastRatio(dangerInk, elevated) >= 4.5,
       `${scheme}: --egd-danger-ink on --egd-surface-elevated >= 4.5`
     );
+    assert.ok(
+      contrastRatio(onPrimary, primary) >= 4.5,
+      `${scheme}: --egd-on-primary on --egd-primary (Drag-to-Snap pill) >= 4.5`
+    );
+    assert.ok(
+      contrastRatio(onSurface, postItBg) >= 4.5,
+      `${scheme}: --egd-on-surface on warm Post-it card >= 4.5`
+    );
   }
+});
+
+test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port, Warm Post-it, Chat Drop Glow & Visual Ontology Graph CSS', () => {
+  const rules = readCssRules(block);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const contrast = rules.filter((r) => r.media.some((m) => m.includes('prefers-contrast: more')));
+  const declMap = (rule) => Object.fromEntries(rule ? rule.declarations : []);
+
+  // 1. Unmistakable Drag-to-Snap translucent glass rect & high-contrast pill
+  const snapRect = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-drag-snap-preview .egd-drag-snap-preview-rect')));
+  assert.equal(snapRect.border, '2.5px solid var(--egd-primary)');
+  assert.equal(snapRect.outline, '3px solid color-mix(in srgb, var(--egd-primary) 20%, transparent)');
+  assert.equal(
+    snapRect.background,
+    'color-mix(in srgb, var(--egd-primary) 26%, color-mix(in srgb, var(--egd-primary-container) 48%, transparent))',
+  );
+
+  const snapPill = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-drag-snap-preview .egd-drag-snap-preview-pill')));
+  assert.equal(snapPill.background, 'var(--egd-primary)');
+  assert.equal(snapPill.color, 'var(--egd-on-primary)');
+  assert.equal(snapPill['font-weight'], '650');
+  assert.equal(bare.includes('.egd-drag-snap-preview-hint'), false, 'zero keyboard-combo hint CSS remains');
+
+  // 2. Minimal icon-first Spatial Brief header controls (28x28 rounded-pill)
+  const iconBtn = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-icon-btn')));
+  assert.equal(iconBtn.width, '28px');
+  assert.equal(iconBtn.height, '28px');
+  assert.equal(iconBtn['border-radius'], 'var(--egdv-radius-pill)');
+
+  // 3. Tactile 12px card-edge connector port, dashed rubber-band arrow & open card drop target
+  const port = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-port')));
+  assert.equal(port.width, '12px');
+  assert.equal(port.height, '12px');
+  assert.equal(port.border, '2px solid var(--egd-primary)');
+  assert.equal(port.background, 'var(--egd-surface-elevated)');
+  assert.ok(bare.includes('.egd-brief-spatial-rubber-edge'), 'rubber-band SVG edge styled');
+  assert.ok(bare.includes('.egd-card-link-drop-target'), 'open card link drop target ring styled');
+
+  // 4. Warm Post-it memo card surface
+  const postIt = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"]')));
+  assert.equal(postIt['border-color'], 'var(--egd-note-line)');
+  assert.equal(postIt.background, 'color-mix(in srgb, var(--egd-note) 82%, var(--egd-surface-elevated))');
+
+  // 5. Chat Drop-to-Discuss visual glow
+  const chatDrop = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual :is(#egd-side-dock, .egd-chat-card).egd-chat-drop-active')));
+  assert.equal(chatDrop['border-color'], 'var(--egd-primary)');
+  assert.equal(chatDrop.outline, '2.5px solid var(--egd-primary)');
+  assert.equal(chatDrop['outline-offset'], 'var(--egd-focus-outline-offset)');
+
+  // 6. Visual Graph Ontology segmented view switcher & graph canvas framing
+  const viewSwitch = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-ontology-view-switch')));
+  assert.equal(viewSwitch.display, 'inline-flex');
+  assert.equal(viewSwitch['border-radius'], 'var(--egdv-radius-pill)');
+  assert.ok(bare.includes('.egd-ontology-card:has(.egd-ontology-view-switch) .egd-ontology-v2-svg'), 'Obsidian-style visual graph SVG framing present');
+
+  // 7. High-contrast parity covers all new physical-world affordances
+  assert.ok(contrast.some((r) => r.selectors.includes(':root.egd-design-virtual #egd-drag-snap-preview .egd-drag-snap-preview-pill')));
+  assert.ok(contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-icon-btn')));
+  assert.ok(contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-brief-spatial-node[data-user-note="true"]')));
+  assert.ok(contrast.some((r) => r.selectors.includes(':root.egd-design-virtual .egd-ontology-view-switch')));
 });
