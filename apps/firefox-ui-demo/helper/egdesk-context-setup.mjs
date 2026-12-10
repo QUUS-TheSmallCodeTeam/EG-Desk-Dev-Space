@@ -4,6 +4,7 @@ import { previousReplyInput } from './egdesk-previous-reply.mjs'
 import { choiceQuestion, cleanRecent, compactText, decisionInput, decisionThresholds, predicateQuestion, readChoice, readPredicate, RECENT_ONLY_THIS, sha256Hex, tableOptions, uniqueOptions } from './egdesk-decision-questions.mjs'
 import { graphForAgent } from './egdesk-ontology-agent-scope.mjs'
 import { conflictReadView } from './egdesk-membrain-conflict-read.mjs'
+export const findRecallCandidatesForQuery = (...args) => conflictReadView.findRecall(...args)
 import { AMBIGUITY_HINT_RULE, formatAmbiguityHint, isAmbiguityEntry, ontologyAmbiguityView } from './egdesk-ontology-ambiguity.mjs'
 export { AMBIGUITY_HINT_RULE, formatAmbiguityHint, ontologyAmbiguityView }
 
@@ -948,7 +949,7 @@ function snapshotPartsOf(graph, snapshotId) {
   return items.map(item => ({ label: labelOf(item), relation: oneLine(item.relation, 30), parent: item.parentRef != null && byRef.has(item.parentRef) ? labelOf(byRef.get(item.parentRef)) : '', root: item.parentRef == null })).filter(part => part.label)
 }
 export function snapshotPartsText(graph, snapshotId, body = '') {
-  const parts = snapshotPartsOf(graph, snapshotId)
+  const parts = snapshotPartsOf(graphForAgent(graph), snapshotId) // conflict/forbid-safe projection
   if (!parts.length) return ''
   const held = typeof body === 'string' ? body : ''
   if (parts.every(part => held.includes(part.label))) return '' // the body already names every part (a snapshot written in conversation): same text as before
@@ -963,7 +964,7 @@ export function snapshotPartsText(graph, snapshotId, body = '') {
 }
 export function snapshotPartsSummary(graph, snapshotId) {
   const labels = []
-  for (const part of snapshotPartsOf(graph, snapshotId)) if (!labels.includes(part.label)) labels.push(part.label)
+  for (const part of snapshotPartsOf(graphForAgent(graph), snapshotId)) if (!labels.includes(part.label)) labels.push(part.label) // conflict/forbid-safe projection
   return labels.length ? oneLine(`Snapshot holds: ${labels.join(', ')}`, SNAPSHOT_PARTS_SUMMARY_MAX) : ''
 }
 const SNAPSHOT_DOC_TYPES = ['snapshot', 'composite_snapshot']
@@ -1017,14 +1018,14 @@ export function candidatesFromOntologyGraph(rawGraph, { selfSkip = false, agentS
       // The date the record gives, when it gives one (an ISO date or date-time); never computed from text.
       ...(recordedDate(node.at) ? { at: recordedDate(node.at) } : {}),
       branchId: typeof node.snapshotId === 'string' ? node.snapshotId : null,
-      aliases: [...(Array.isArray(node.aliases) ? node.aliases : []), ...(Array.isArray(node.abbreviations) ? node.abbreviations : [])],
+      aliases: conflictReadView.dedupeAliases(node),
       sourceRef: typeof node.path === 'string' ? node.path : null,
       ...(ambiguityView?.byCandidateId.has(`ontology:${node.id}`) ? { ambiguity: ambiguityView.byCandidateId.get(`ontology:${node.id}`) } : {}),
       ...(body ? { loadText: () => body } : {}) })
   }
   const known = new Set(out.map(c => c.id))
   for (const c of out) {
-    const links = (linksOf.get(c.id) ?? []).filter(l => known.has(l.to) && l.to !== c.id)
+    const links = conflictReadView.dedupeLinks(linksOf.get(c.id), known, c.id)
     if (links.length) c.links = links // additive; the decision catalog ignores it
   }
   return out

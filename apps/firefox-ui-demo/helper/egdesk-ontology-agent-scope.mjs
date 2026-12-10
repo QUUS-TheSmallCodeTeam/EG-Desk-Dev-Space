@@ -21,6 +21,21 @@ export const AGENT_SCOPE_TEXT = Object.freeze({
 })
 
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const low = value => (typeof value === 'string' ? value.trim().toLowerCase() : '')
+const PROHIBITED_STATUSES = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'tombstoned'])
+const PROHIBITED_POLICIES = new Set(['prohibited', 'forbidden', 'do_not_remember', 'forbid', 'never'])
+const PROHIBITED_TYPES = new Set(['prohibited', 'prohibition', 'do_not_remember', 'forbid', 'tombstone'])
+const PROHIBITED_LOG_KINDS = new Set(['forbid', 'memory_forbid', 'prohibit', 'do_not_remember'])
+
+/** true when a node, snapshot, occurrence, edge or tombstone carries a prohibition marker. */
+export function isProhibitedRecord(item) {
+  if (!isRecord(item)) return false
+  if (item.prohibited === true || item.forbidden === true || item.forbid === true || item.doNotRemember === true) return true
+  if (PROHIBITED_STATUSES.has(low(item.status)) || PROHIBITED_STATUSES.has(low(item.snapshotStatus))) return true
+  if (PROHIBITED_POLICIES.has(low(item.memoryPolicy))) return true
+  if (PROHIBITED_TYPES.has(low(item.type)) || PROHIBITED_TYPES.has(low(item.kind))) return true
+  return false
+}
 
 /** true when the node carries a scope property at all (a common node has none). */
 export const isScoped = node => isRecord(node) && node.scope !== undefined && node.scope !== null
@@ -34,22 +49,112 @@ export function scopeAgentOf(node) {
 export const nodeVisibleTo = (node, agentProfileId) => !isScoped(node) || (typeof agentProfileId === 'string' && agentProfileId !== '' && scopeAgentOf(node) === agentProfileId)
 
 /**
- * graphForAgent(graph, agentProfileId) → the graph this turn may read. A graph without Agent-only records is returned as it is (same object);
- * otherwise nodes of other Agents and the edges that touch them are left out. Nothing else is touched.
+ * graphForAgent(graph, agentProfileId) → the graph this turn may read. A graph without Agent-only or prohibited records is returned as it is (same object);
+ * otherwise prohibited/tombstoned items, nodes of other Agents, and any snapshots, occurrences, or edges that touch them are left out.
  */
 export function graphForAgent(graph, agentProfileId = null) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : []
-  const blocked = new Set((Array.isArray(graph?.prohibitions) ? graph.prohibitions : []).map(r => typeof r === 'string' ? r : r?.factId ?? r?.targetId).filter(Boolean))
-  for (const r of graph?.membrainLog ?? []) if (r?.kind === 'forbid' && r.targetId) blocked.add(r.targetId)
-  if (!blocked.size && !nodes.some(isScoped)) return graph
-  const kept = nodes.filter(node => !blocked.has(node?.id) && nodeVisibleTo(node, agentProfileId))
-  const ids = new Set(kept.map(node => node?.id))
-  return { ...graph, nodes: kept, edges: (Array.isArray(graph.edges) ? graph.edges : []).filter(edge => ids.has(edge?.source) && ids.has(edge?.target)) }
+  const snapshots = Array.isArray(graph?.snapshots) ? graph.snapshots : []
+  const occurrences = Array.isArray(graph?.occurrences) ? graph.occurrences : []
+  const edges = Array.isArray(graph?.edges) ? graph.edges : []
+  const blocked = new Set()
+  const addId = value => { if (typeof value === 'string' && value.trim()) blocked.add(value.trim()) }
+  const hasBlocked = (...values) => values.some(v => typeof v === 'string' && v.trim() && blocked.has(v.trim()))
+
+  for (const list of [graph?.prohibitions, graph?.tombstones, graph?.doNotRemember, graph?.forbidRules]) {
+    if (!Array.isArray(list)) continue
+    for (const r of list) {
+      if (typeof r === 'string') addId(r)
+      else if (isRecord(r)) {
+        addId(r.factId); addId(r.nodeId); addId(r.targetId); addId(r.snapshotId); addId(r.refId); addId(r.conceptId); addId(r.subjectId); addId(r.id)
+      }
+    }
+  }
+  for (const r of Array.isArray(graph?.membrainLog) ? graph.membrainLog : []) {
+    if (!isRecord(r)) continue
+    const isForbidRow = PROHIBITED_LOG_KINDS.has(low(r.kind)) || r.prohibited === true || r.forbidden === true || r.forbid === true ||
+      r.provenance?.prohibited === true || r.provenance?.forbidden === true
+    if (!isForbidRow) continue
+    addId(r.targetId); addId(r.factId); addId(r.nodeId); addId(r.snapshotId)
+    for (const item of [...(Array.isArray(r.added) ? r.added : []), ...(Array.isArray(r.changes) ? r.changes : [])]) {
+      if (!isRecord(item)) continue
+      addId(item.key); addId(item.record?.id); addId(item.record?.snapshotId); addId(item.record?.refId)
+    }
+  }
+  let hasDirectProhibited = false
+  for (const node of nodes) {
+    if (!isProhibitedRecord(node)) continue
+    hasDirectProhibited = true
+    addId(node.id)
+    if (node.type === 'snapshot' || node.type === 'composite_snapshot') addId(node.snapshotId)
+  }
+  for (const snap of snapshots) {
+    if (!isProhibitedRecord(snap)) continue
+    hasDirectProhibited = true
+    addId(snap.snapshotId); addId(snap.id); addId(snap.rootRef)
+  }
+  for (const occ of occurrences) {
+    if (!isProhibitedRecord(occ)) continue
+    hasDirectProhibited = true
+    addId(occ.refId); addId(occ.id)
+  }
+  for (const edge of edges) {
+    if (!isProhibitedRecord(edge)) continue
+    hasDirectProhibited = true
+    addId(edge.id)
+  }
+
+  const hasScoped = nodes.some(isScoped) || snapshots.some(isScoped) || occurrences.some(isScoped)
+  if (!blocked.size && !hasDirectProhibited && !hasScoped) return graph
+
+  // Cascade prohibitions across linked nodes, snapshots, and nested occurrences.
+  for (let pass = 0; pass < 4 && blocked.size > 0; pass++) {
+    const before = blocked.size
+    for (const node of nodes) {
+      if (!isRecord(node)) continue
+      if (hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId)) {
+        addId(node.id)
+        if (node.type === 'snapshot' || node.type === 'composite_snapshot') addId(node.snapshotId)
+      }
+    }
+    for (const snap of snapshots) {
+      if (!isRecord(snap)) continue
+      if (hasBlocked(snap.snapshotId, snap.id, snap.subjectId, snap.rootRef, snap.rootConceptId, snap.conceptId)) {
+        addId(snap.snapshotId); addId(snap.id); addId(snap.rootRef)
+      }
+    }
+    for (const occ of occurrences) {
+      if (!isRecord(occ)) continue
+      if (hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId)) {
+        addId(occ.refId); addId(occ.id)
+      }
+    }
+    if (blocked.size === before) break
+  }
+
+  const kept = nodes.filter(node => isRecord(node) && !isProhibitedRecord(node) && !hasBlocked(node.id, node.about, node.subjectId, node.aboutConceptId, node.partId, node.targetId, node.snapshotId) && nodeVisibleTo(node, agentProfileId))
+  const ids = new Set(kept.map(node => node.id))
+  const hiddenScopedIds = new Set(nodes.filter(node => isRecord(node) && typeof node.id === 'string' && !ids.has(node.id) && isScoped(node)).map(node => node.id))
+  const keptEdges = edges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target) && ids.has(edge.source) && ids.has(edge.target))
+  const keptSnapshots = snapshots.filter(snap => isRecord(snap) && !isProhibitedRecord(snap) && !hasBlocked(snap.snapshotId, snap.id, snap.subjectId, snap.rootRef, snap.rootConceptId, snap.conceptId) && !hiddenScopedIds.has(snap.subjectId) && nodeVisibleTo(snap, agentProfileId))
+  const keptOccurrences = occurrences.filter(occ => isRecord(occ) && !isProhibitedRecord(occ) && !hasBlocked(occ.refId, occ.id, occ.conceptId, occ.subjectId, occ.snapshotId, occ.parentRef, occ.snapshotDocId) && !hiddenScopedIds.has(occ.conceptId) && !hiddenScopedIds.has(occ.subjectId) && nodeVisibleTo(occ, agentProfileId))
+  const keptRefEdges = Array.isArray(graph?.referenceEdges)
+    ? graph.referenceEdges.filter(edge => isRecord(edge) && !isProhibitedRecord(edge) && !hasBlocked(edge.id, edge.source, edge.target, edge.fromRef, edge.toRef) && !hiddenScopedIds.has(edge.source) && !hiddenScopedIds.has(edge.target))
+    : undefined
+
+  return {
+    ...graph,
+    nodes: kept,
+    edges: keptEdges,
+    ...(Array.isArray(graph?.snapshots) ? { snapshots: keptSnapshots } : {}),
+    ...(Array.isArray(graph?.occurrences) ? { occurrences: keptOccurrences } : {}),
+    ...(keptRefEdges ? { referenceEdges: keptRefEdges } : {}),
+  }
 }
 
 /** The Agent-only records of a graph for the ontology window: [{ id, label, agentProfileId, agentLabel, about, body }] in store order. */
 export function agentRecordsOf(graph) {
-  return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(isScoped).map(node => ({
+  return (Array.isArray(graph?.nodes) ? graph.nodes : []).filter(node => isScoped(node) && !isProhibitedRecord(node)).map(node => ({
     id: String(node.id ?? ''), label: String(node.label ?? node.id ?? ''), agentProfileId: scopeAgentOf(node),
     agentLabel: isRecord(node.scope) && typeof node.scope.agentLabel === 'string' && node.scope.agentLabel ? node.scope.agentLabel : null,
     about: typeof node.about === 'string' ? node.about : null, body: typeof node.body === 'string' ? node.body : '',

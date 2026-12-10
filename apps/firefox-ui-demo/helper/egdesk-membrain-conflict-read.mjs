@@ -9,12 +9,14 @@ export const CONFLICT_READ_NOTE = 'Disagreement between recorded facts: this fac
 export const CONFLICT_READ_VALUE_CHARS = 300
 export const CONFLICT_READ_MAX_PARTNERS = 3
 
+const INACTIVE_FACT_STATUSES = new Set(['retracted', 'superseded'])
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const oneLine = (value, max) => { const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''; return text.length > max ? `${text.slice(0, max - 1)}…` : text }
 
 /**
  * conflictReadView(graph) → { hidden: Set<id>, notes: Map<id, string> }
- * hidden: fact nodes that carry supersededBy and were not confirmed by the person. notes: for a fact in a contradicts relation (both sides still shown), the text to append.
+ * hidden: fact nodes that carry supersededBy (auto or person-superseded) or status retracted/superseded (unless explicitly confirmed by the person).
+ * notes: for a fact in a contradicts relation (both sides still shown), the text to append.
  * A fact counts as confirmed by the person unless its change record says it was written automatically (same rule as the writer's priorFacts). Never throws.
  */
 export function conflictReadView(graph) {
@@ -31,6 +33,9 @@ export function conflictReadView(graph) {
     }
   }
   const isPersonProtected = node => node?.humanDecision === true || node?.protectedByHuman === true || ['person', 'human', 'user'].includes(String(node?.decisionOwner ?? '').toLowerCase())
+  const isExplicitlyPersonConfirmed = (node, row) => isPersonProtected(node) ||
+    row?.provenance?.confirmedByPerson === true ||
+    (record(row?.provenance) && row.provenance.auto !== true && typeof row.provenance.confirmationId === 'string' && row.provenance.confirmationId.trim().length > 0)
   const personSuperseded = new Set()
   for (const edge of Array.isArray(graph.edges) ? graph.edges : []) {
     if (record(edge) && edge.relation === 'supersedes' && edge.resolvedBy === 'person' && typeof edge.target === 'string') {
@@ -43,6 +48,8 @@ export function conflictReadView(graph) {
     const auto = !isPersonProtected(node) && row?.provenance?.auto === true && row.provenance.confirmedByPerson !== true
     info.set(node.id, { at: typeof row?.at === 'string' ? row.at : null, auto, changeId: typeof row?.changeId === 'string' ? row.changeId : null })
     if (typeof node.supersededBy === 'string' && node.supersededBy && (auto || personSuperseded.has(node.id))) hidden.add(node.id)
+    const status = typeof node.status === 'string' ? node.status.trim().toLowerCase() : ''
+    if (INACTIVE_FACT_STATUSES.has(status) && (!isExplicitlyPersonConfirmed(node, row) || personSuperseded.has(node.id))) hidden.add(node.id)
   }
   const partners = new Map()
   const join = (a, b) => { if (!partners.has(a)) partners.set(a, []); const list = partners.get(a); if (!list.includes(b)) list.push(b) }
@@ -62,3 +69,231 @@ export function conflictReadView(graph) {
   }
   return { hidden, notes }
 }
+
+const RECALL_STOPWORDS = new Set([
+  '뭐야', '뭔가요', '무엇', '언제', '언제야', '어디', '어디야', '누구', '누구야', '어때', '어떻게', '알려줘', '알려', '보여줘', '확인',
+  '지금', '현재', '관련', '대해', '대한', '있어', '없어', '인가요', '인가', '인지', '돼', '됐어', '그', '그거', '거기', '그쪽', '그분', '해당',
+  'what', 'when', 'where', 'who', 'how', 'the', 'is', 'are', 'for', 'about',
+])
+const KO_PARTICLE_RE = /(?:에서는|으로는|에서도|으로도|까지는|부터는|이랑|에서|으로|까지|부터|처럼|보다|하고|이나|이다|은|는|이|가|을|를|의|에|로|도|만|와|과|야)$/
+const ANAPHORA_RE = /(?:^|[\s])(?:그\s*서버|그\s*프로젝트|그\s*환경|그\s*주제|그거|그것|거기|그쪽|그분|해당)(?:$|[\s은는이가을를의에로도만와과])/
+
+export function normalizeRecallKey(raw) {
+  return String(raw ?? '').normalize('NFKC').toLowerCase().replace(/[\s\-_·.,/?!()[\]{}:;"']+/g, '')
+}
+
+function aliasReadabilityScore(text) {
+  let score = 0
+  if (/\s/.test(text)) score += 2
+  if (/[A-Z]/.test(text) && /[a-z]/.test(text)) score += 2
+  else if (/[A-Z]/.test(text) && text.length <= 6) score += 1
+  return score
+}
+
+/** Case- and spacing-insensitive alias deduplication that preserves readable forms. */
+export function dedupeConflictCandidateAliases(node) {
+  const raw = [
+    ...(Array.isArray(node?.aliases) ? node.aliases : []),
+    ...(Array.isArray(node?.abbreviations) ? node.abbreviations : []),
+  ]
+  const out = []
+  const indexByKey = new Map()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const clean = item.normalize('NFKC').replace(/\s+/g, ' ').trim()
+    if (!clean) continue
+    const key = clean.toLowerCase().replace(/\s+/g, '')
+    if (!key) continue
+    if (!indexByKey.has(key)) {
+      indexByKey.set(key, out.length)
+      out.push(clean)
+    } else {
+      const idx = indexByKey.get(key)
+      if (aliasReadabilityScore(clean) > aliasReadabilityScore(out[idx])) out[idx] = clean
+    }
+  }
+  return out
+}
+
+/** Filters links to known non-self targets and removes duplicate { type, to } pairs. */
+export function dedupeConflictCandidateLinks(rawLinks, known, selfId) {
+  const out = []
+  const seen = new Set()
+  for (const link of Array.isArray(rawLinks) ? rawLinks : []) {
+    if (!record(link) || !known.has(link.to) || link.to === selfId) continue
+    const sig = `${link.type}\0${link.to}`
+    if (seen.has(sig)) continue
+    seen.add(sig)
+    out.push(link)
+  }
+  return out
+}
+
+function extractRecallTokens(text) {
+  const clean = String(text ?? '').normalize('NFKC').trim()
+  if (!clean) return { compact: '', tokens: [], bigrams: [] }
+  const compact = normalizeRecallKey(clean)
+  const rawParts = clean.split(/[\s,/?!()[\]{}:;"']+/).filter(Boolean)
+  const tokens = []
+  const seen = new Set()
+  const push = t => {
+    const k = normalizeRecallKey(t)
+    if (!k || RECALL_STOPWORDS.has(k) || seen.has(k)) return
+    const minLen = /^[\x00-\x7f]+$/.test(k) ? 2 : 2
+    if (k.length < minLen) return
+    seen.add(k)
+    tokens.push(k)
+  }
+  const baseWords = []
+  for (const part of rawParts) {
+    const stripped = /[가-힣]/.test(part) ? part.replace(KO_PARTICLE_RE, '') : part
+    const primary = stripped.length >= 2 ? stripped : part
+    const primaryKey = normalizeRecallKey(primary)
+    if (primaryKey) baseWords.push(primaryKey)
+    push(primary)
+    if (primary !== part) push(part)
+    if (/[-_·]/.test(primary)) {
+      for (const sub of primary.split(/[-_·]+/)) push(sub)
+    }
+  }
+  const bigrams = []
+  const seenBi = new Set()
+  for (let i = 0; i + 1 < baseWords.length; i++) {
+    const bi = `${baseWords[i]}${baseWords[i + 1]}`
+    if (bi.length >= 3 && !seenBi.has(bi)) {
+      seenBi.add(bi)
+      bigrams.push(bi)
+    }
+  }
+  return { compact, tokens, bigrams }
+}
+
+function termMinLen(compact) {
+  return /^[\x00-\x7f]+$/.test(compact) ? 3 : 2
+}
+
+/**
+ * findRecallCandidatesForQuery(candidates, query, options?) -> matched candidates in relevance order.
+ * Matches Korean spacing/hyphen variants (e.g. 회사서버 <-> 회사 서버, 오리온-QA <-> 오리온 QA) and merged aliases,
+ * optionally pulling in linked facts/snapshots for matched subjects and resolving Korean pronouns from recentQueries.
+ */
+export function findRecallCandidatesForQuery(candidates, query, { limit = 12, includeLinked = true, recentQueries = [] } = {}) {
+  if (!Array.isArray(candidates) || !candidates.length) return []
+  const qStr = String(query ?? '').normalize('NFKC').trim()
+  if (!qStr) return []
+
+  const parsed = extractRecallTokens(qStr)
+  if (!parsed.compact) return []
+  const tokenSet = new Set([...parsed.tokens, ...parsed.bigrams])
+
+  const scoreTerm = (rawTerm, isTitle, qInfo, qTokenSet) => {
+    const tCompact = normalizeRecallKey(rawTerm)
+    if (!tCompact) return 0
+    const minLen = termMinLen(tCompact)
+    if (qInfo.compact === tCompact) return isTitle ? 110 : 100
+    if (qTokenSet.has(tCompact) && tCompact.length >= 2) return isTitle ? 95 : 88
+    if (tCompact.length >= minLen && qInfo.compact.includes(tCompact)) return isTitle ? 78 : 72
+    if (qInfo.compact.length >= termMinLen(qInfo.compact) && tCompact.includes(qInfo.compact)) return isTitle ? 60 : 54
+    for (const tok of qInfo.tokens) {
+      if (tok.length >= termMinLen(tok) && tCompact.includes(tok)) return isTitle ? 40 : 34
+    }
+    return 0
+  }
+
+  const readCandidateText = c => {
+    let body = ''
+    if (typeof c?.loadText === 'function') {
+      try {
+        const loaded = c.loadText()
+        if (typeof loaded === 'string') body = loaded
+      } catch {}
+    }
+    return { summaryCompact: normalizeRecallKey(c?.summary), bodyCompact: normalizeRecallKey(body) }
+  }
+
+  const scores = new Map()
+  const primaryMatchedIds = new Set()
+  const textCache = new Map()
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i]
+    if (!record(c) || typeof c.id !== 'string') continue
+    let s = scoreTerm(c.title, true, parsed, tokenSet)
+    for (const alias of Array.isArray(c.aliases) ? c.aliases : []) {
+      const aScore = scoreTerm(alias, false, parsed, tokenSet)
+      if (aScore > s) s = aScore
+    }
+    if (s >= 54) primaryMatchedIds.add(c.id)
+
+    const { summaryCompact, bodyCompact } = readCandidateText(c)
+    textCache.set(c.id, { summaryCompact, bodyCompact })
+    let textHits = 0
+    for (const tok of parsed.tokens) {
+      if (tok.length < termMinLen(tok)) continue
+      if (summaryCompact.includes(tok)) { s += 20; textHits++ }
+      else if (bodyCompact.includes(tok)) { s += 15; textHits++ }
+    }
+    for (const bi of parsed.bigrams) {
+      if (summaryCompact.includes(bi)) { s += 18; textHits++ }
+      else if (bodyCompact.includes(bi)) { s += 12; textHits++ }
+    }
+    if (textHits > 0 && s > 0) scores.set(c.id, (scores.get(c.id) ?? 0) + s)
+    else if (s > 0) scores.set(c.id, s)
+  }
+
+  // Multi-turn Korean pronoun disambiguation when current query has no direct subject match.
+  if (primaryMatchedIds.size === 0 && ANAPHORA_RE.test(qStr) && Array.isArray(recentQueries) && recentQueries.length > 0) {
+    for (let r = recentQueries.length - 1; r >= 0 && primaryMatchedIds.size === 0; r--) {
+      const prevInfo = extractRecallTokens(recentQueries[r])
+      if (!prevInfo.compact) continue
+      const prevTokenSet = new Set([...prevInfo.tokens, ...prevInfo.bigrams])
+      for (const c of candidates) {
+        if (!record(c) || typeof c.id !== 'string') continue
+        let ps = scoreTerm(c.title, true, prevInfo, prevTokenSet)
+        for (const alias of Array.isArray(c.aliases) ? c.aliases : []) {
+          const aScore = scoreTerm(alias, false, prevInfo, prevTokenSet)
+          if (aScore > ps) ps = aScore
+        }
+        if (ps >= 54) {
+          primaryMatchedIds.add(c.id)
+          scores.set(c.id, Math.max(scores.get(c.id) ?? 0, Math.round(ps * 0.75)))
+        }
+      }
+    }
+  }
+
+  if (includeLinked && primaryMatchedIds.size > 0) {
+    const matchedBranches = new Set()
+    const linkedTargets = new Set()
+    for (const c of candidates) {
+      if (!record(c) || !primaryMatchedIds.has(c.id)) continue
+      if (typeof c.branchId === 'string' && c.branchId) matchedBranches.add(c.branchId)
+      for (const l of Array.isArray(c.links) ? c.links : []) if (typeof l?.to === 'string') linkedTargets.add(l.to)
+    }
+    for (const c of candidates) {
+      if (!record(c) || typeof c.id !== 'string' || primaryMatchedIds.has(c.id)) continue
+      const pointsToMatched = Array.isArray(c.links) && c.links.some(l => primaryMatchedIds.has(l?.to))
+      const pointedFromMatched = linkedTargets.has(c.id)
+      const sameBranch = typeof c.branchId === 'string' && matchedBranches.has(c.branchId)
+      if (!pointsToMatched && !pointedFromMatched && !sameBranch) continue
+      let boost = 30
+      const cached = textCache.get(c.id) ?? readCandidateText(c)
+      for (const tok of parsed.tokens) {
+        if (tok.length < termMinLen(tok)) continue
+        if (cached.summaryCompact.includes(tok) || cached.bodyCompact.includes(tok)) boost += 25
+      }
+      scores.set(c.id, (scores.get(c.id) ?? 0) + boost)
+    }
+  }
+
+  return candidates
+    .map((candidate, index) => ({ candidate, index, score: scores.get(candidate?.id) ?? 0 }))
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .slice(0, Math.max(0, limit))
+    .map(item => item.candidate)
+}
+
+conflictReadView.dedupeAliases = dedupeConflictCandidateAliases
+conflictReadView.dedupeLinks = dedupeConflictCandidateLinks
+conflictReadView.findRecall = findRecallCandidatesForQuery

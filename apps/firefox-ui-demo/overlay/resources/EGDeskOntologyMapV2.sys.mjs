@@ -3786,12 +3786,16 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
     metricActive: '활성 기억',
     metricConfirmed: '내가 확정',
     metricConflicts: '충돌 핫스팟',
+    metricDuplicates: '비슷한 주제',
     unitSubject: '개',
     unitCount: '건',
     chartTitle: '주제별 기억 분포',
     chartSubtitle: '상위 주제별 활성 기억 수',
     hotspotTitle: '확인이 필요한 충돌 주제',
     hotspotBody: '충돌이 남아 있는 주제를 우선 확인해 원하는 값을 확정해 주세요.',
+    duplicateTitle: '합치기를 검토할 비슷한 주제',
+    duplicateBody: '표기만 다른 비슷한 주제가 함께 있습니다. 기억 지도에서 하나로 합치면 대화가 더 정확하게 이어집니다.',
+    duplicateEdgeLabel: '비슷한 주제',
     healthyTitle: '충돌 없는 안정적인 기억 상태',
     healthyBody: '모든 기억 주제에 미해결 충돌이 없습니다. 직접 확정한 기억은 자동 덮어쓰기에서 보호됩니다.',
     topicsChecklistTitle: '기억 주제 목록',
@@ -3807,19 +3811,27 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
     tagMain: '기억 지도',
     tagConfirmed: '내가 확정',
     tagConflict: '충돌 확인',
+    tagDuplicate: '합치기 제안',
     titleSuffix: '기억 요약',
     metricsTitle: '기억 현황',
     metricActive: '활성 기억',
     metricConfirmed: '내가 확정',
     metricConflict: '충돌',
     metricTimeline: '시간 기록',
+    metricDuplicate: '비슷한 주제',
     unitCount: '건',
     badgeActive: (n) => `활성 ${n}건`,
     badgeConfirmed: (n) => `내가 확정 ${n}건`,
     badgeConflict: (n) => `충돌 ${n}건`,
     badgeHistory: (n) => `이전 값 ${n}건`,
+    badgeCancelled: (n) => `취소·철회 ${n}건`,
+    badgeDuplicate: (n) => `비슷한 주제 ${n}건`,
     conflictTitle: '확인이 필요한 충돌 기억',
     conflictBody: '같은 주제에 서로 다른 값이 함께 기록되어 있습니다. 기억 지도에서 원하는 값을 확정할 수 있습니다.',
+    duplicateTitle: '비슷한 주제 합치기 제안',
+    duplicateBody: (peerLabel, topicLabel) => `"${peerLabel}" 주제가 "${topicLabel}"과 비슷한 이름으로 따로 남아 있습니다. 기억 지도에서 하나로 합치면 대화 기억이 깔끔하게 이어집니다.`,
+    cancelledTitle: '취소·철회된 이전 기록',
+    cancelledBody: '아래 항목은 취소되었거나 철회되어 현재 사실로 취급되지 않습니다.',
     confirmedCalloutTitle: '직접 확정한 핵심 결정',
     confirmedCalloutBody: '내가 직접 확정한 기억은 Agent 추론으로 자동 덮어쓰기 되지 않고 안전하게 유지됩니다.',
     actionsTitle: '바로 이어서 하기',
@@ -3880,7 +3892,9 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
         factId: f.id,
         kind: 'fact',
         title: formatHumanFactTitle(f, { factSplit: Boolean(options.factSplit) }),
-        superseded: Boolean(f.supersededBy),
+        superseded: Boolean(f.supersededBy || f.retracted),
+        retracted: Boolean(f.retracted),
+        statusCue: f.retracted ? ONTOLOGY_AGENCY_TEXT.statusCues.cancelled : '',
         contradicts: Boolean(Array.isArray(f.contradicts) && f.contradicts.length),
         humanProtected: Boolean(f.humanDecision),
         humanConfirmed: Boolean(f.humanDecision),
@@ -3905,7 +3919,9 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
                 kind: 'snapshot',
                 title: sanitizeHumanLabel(stripSliceTail(sn.label) || sn.label),
                 bodyText: sn.planText ? sanitizeHumanLabel(sn.planText, '') : '',
-                superseded: sn.status === 'superseded' || sn.status === 'cancelled',
+                superseded: sn.status === 'superseded' || RETRACTED_STATUSES.has(str(sn.status).toLowerCase()),
+                retracted: RETRACTED_STATUSES.has(str(sn.status).toLowerCase()),
+                statusCue: RETRACTED_STATUSES.has(str(sn.status).toLowerCase()) ? ONTOLOGY_AGENCY_TEXT.statusCues.cancelled : '',
                 contradicts: false,
                 humanConfirmed: false,
                 olderVersions: [],
@@ -3945,11 +3961,23 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
       allEntries.push({ ...entry, _slice: sl.slice, _sliceLabel: sl.label || slicesCopy[sl.slice] || '' });
     }
   }
-  const activeEntries = allEntries.filter((e) => !e.superseded);
-  const supersededEntries = allEntries.filter((e) => e.superseded);
+  const isCancelledEntry = (e) => Boolean(
+    e
+    && (
+      e.retracted === true
+      || e.statusCue === ONTOLOGY_AGENCY_TEXT.statusCues.cancelled
+      || RETRACTED_STATUSES.has(str(e.status).toLowerCase())
+    ),
+  );
+  const cancelledEntries = allEntries.filter((e) => isCancelledEntry(e));
+  const activeEntries = allEntries.filter((e) => !e.superseded && !isCancelledEntry(e));
+  const supersededEntries = allEntries.filter((e) => e.superseded && !isCancelledEntry(e));
   const confirmedEntries = activeEntries.filter((e) => e.humanProtected === true || e.humanConfirmed === true);
   const conflictEntries = activeEntries.filter((e) => e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true);
-  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded) : [];
+  const extras = Array.isArray(focused.extras) ? focused.extras.filter((x) => x && !x.superseded && !isCancelledEntry(x)) : [];
+  const nearDupPeers = Array.isArray(focused.nearDuplicatePeers)
+    ? focused.nearDuplicatePeers.filter((peer) => peer && sanitizeHumanLabel(peer.label, ''))
+    : [];
 
   // Optional subject-scoped lint findings (never exposes prohibited subjects)
   const rawGraph = options.graph || (Array.isArray(modelOrGraph.nodes) ? modelOrGraph : null);
@@ -3986,6 +4014,8 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     B.badgeActive(activeEntries.length),
     ...(confirmedEntries.length > 0 ? [B.badgeConfirmed(confirmedEntries.length)] : []),
     ...(conflictEntries.length > 0 ? [B.badgeConflict(conflictEntries.length)] : []),
+    ...(nearDupPeers.length > 0 ? [B.badgeDuplicate(nearDupPeers.length)] : []),
+    ...(cancelledEntries.length > 0 ? [B.badgeCancelled(cancelledEntries.length)] : []),
     ...(supersededEntries.length > 0 ? [B.badgeHistory(supersededEntries.length)] : []),
   ].slice(0, 6);
 
@@ -3993,6 +4023,8 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     `${topicLabel}에 대해 활성 기억 ${activeEntries.length}건이 정리되어 있습니다.`,
     ...(confirmedEntries.length > 0 ? [`직접 확정한 기억 ${confirmedEntries.length}건은 Agent 추론으로 덮어쓰기 되지 않습니다.`] : []),
     ...(conflictEntries.length > 0 ? [`확인이 필요한 충돌 ${conflictEntries.length}건이 있습니다.`] : []),
+    ...(nearDupPeers.length > 0 ? [`비슷한 이름의 주제(${briefSingleLine(sanitizeHumanLabel(nearDupPeers[0].label), 48)})와 합칠 수 있습니다.`] : []),
+    ...(cancelledEntries.length > 0 ? [`취소·철회된 과거 기록 ${cancelledEntries.length}건은 현재 사실과 분리되어 있습니다.`] : []),
   ];
   const lead = briefSingleLine(leadParts.join(' '), 460);
 
@@ -4015,6 +4047,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
         { label: B.metricConfirmed, value: String(confirmedEntries.length), unit: B.unitCount, tone: confirmedEntries.length > 0 ? 'success' : 'neutral' },
         { label: B.metricConflict, value: String(conflictEntries.length), unit: B.unitCount, tone: conflictEntries.length > 0 ? 'warning' : 'neutral' },
         { label: B.metricTimeline, value: String(allEntries.length), unit: B.unitCount, tone: 'info' },
+        ...(nearDupPeers.length > 0 ? [{ label: B.metricDuplicate, value: String(nearDupPeers.length), unit: B.unitCount, tone: 'warning' }] : []),
       ],
     },
   ];
@@ -4039,6 +4072,21 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
       title: B.confirmedCalloutTitle,
       body: B.confirmedCalloutBody,
       bullets: confirmedEntries.slice(0, 5).map((e) => briefSingleLine(e.title, 170)).filter(Boolean),
+    });
+  }
+
+  if (nearDupPeers.length > 0) {
+    const primaryPeerLabel = briefSingleLine(sanitizeHumanLabel(nearDupPeers[0].label), 60);
+    blocks.push({
+      id: 'callout-duplicates',
+      type: 'callout',
+      tone: 'tip',
+      title: B.duplicateTitle,
+      body: briefSingleLine(B.duplicateBody(primaryPeerLabel, topicLabel), 280),
+      bullets: nearDupPeers.slice(0, 4).map((peer) => {
+        const pLabel = briefSingleLine(sanitizeHumanLabel(peer.label), 96);
+        return peer.activeFactCount > 0 ? briefSingleLine(`${pLabel} · ${B.badgeActive(peer.activeFactCount)}`, 170) : pLabel;
+      }).filter(Boolean),
     });
   }
 
@@ -4093,32 +4141,50 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     });
   }
 
+  if (cancelledEntries.length > 0) {
+    blocks.push({
+      id: 'callout-cancelled',
+      type: 'callout',
+      tone: 'info',
+      title: B.cancelledTitle,
+      body: B.cancelledBody,
+      bullets: cancelledEntries.slice(0, 6).map((e) => {
+        const cue = e.statusCue || ONTOLOGY_AGENCY_TEXT.statusCues.cancelled;
+        const meta = e.asOfLine || e.provenance?.originLine || '';
+        return briefSingleLine(meta ? `[${cue}] ${e.title} (${meta})` : `[${cue}] ${e.title}`, 170);
+      }).filter(Boolean),
+    });
+  }
+
   // Chronological timeline (past -> superseded older -> present -> future)
   const timelineItems = [];
-  const pastEntries = allEntries.filter((e) => e._slice === 'past');
-  const presentOld = allEntries.filter((e) => e._slice === 'present' && e.superseded);
-  const presentActive = allEntries.filter((e) => e._slice === 'present' && !e.superseded);
-  const futureEntries = allEntries.filter((e) => e._slice === 'future');
+  const pastEntries = allEntries.filter((e) => e._slice === 'past' || isCancelledEntry(e));
+  const presentOld = allEntries.filter((e) => e._slice === 'present' && e.superseded && !isCancelledEntry(e));
+  const presentActive = allEntries.filter((e) => e._slice === 'present' && !e.superseded && !isCancelledEntry(e));
+  const futureEntries = allEntries.filter((e) => e._slice === 'future' && !isCancelledEntry(e));
   const orderedTimeline = [...pastEntries, ...presentOld, ...presentActive, ...futureEntries].slice(0, 14);
   for (const [idx, e] of orderedTimeline.entries()) {
     const title = briefSingleLine(e.title, 115);
     if (!title) continue;
     const isConfirmed = e.humanProtected === true || e.humanConfirmed === true;
     const isConflict = e.conflictKind === 'contradicts' || e.conflictKind === 'protected_conflict' || e.contradicts === true;
+    const isCancelled = isCancelledEntry(e);
     const status = isConflict
       ? 'warn'
-      : e.superseded || e._slice === 'past'
+      : isCancelled || e.superseded || e._slice === 'past'
         ? 'done'
         : e._slice === 'future'
           ? 'upcoming'
           : 'active';
     const badge = isConflict
       ? B.conflictBadge
-      : e.superseded
-        ? B.oldBadge
-        : isConfirmed
-          ? ONTOLOGY_AGENCY_TEXT.confirmedByMe
-          : e._sliceLabel;
+      : isCancelled
+        ? (e.statusCue || ONTOLOGY_AGENCY_TEXT.statusCues.cancelled)
+        : e.superseded
+          ? B.oldBadge
+          : isConfirmed
+            ? ONTOLOGY_AGENCY_TEXT.confirmedByMe
+            : e._sliceLabel;
     const time = briefSingleLine(e.provenance?.whenLabel || e._sliceLabel, 38);
     const detail = briefSingleLine(e.asOfLine || e.provenance?.originLine || e.bodyText || '', 260);
     timelineItems.push({
@@ -4148,7 +4214,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
         kind: 'start',
         tone: conflictEntries.length > 0 ? 'warning' : 'primary',
         badge: B.badgeActive(activeEntries.length),
-        cardRef: { label: briefSingleLine(topicLabel, 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight' },
+        cardRef: { label: briefSingleLine(topicLabel, 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight', level: 'entity', parentRef: B.sourceLabel, zoomHint: 0.72 },
       },
       ...subjectRelated.map((rel, idx) => ({
         id: `rel-${idx + 1}`,
@@ -4157,7 +4223,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
         tone: 'info',
         ...(rel.sharedLabel ? { sublabel: briefSingleLine(rel.sharedLabel, 72) } : {}),
         ...(rel.relationCount > 1 ? { badge: ONTOLOGY_AGENCY_TEXT.relatedEdgeLabel(rel.relationCount) } : {}),
-        cardRef: { label: briefSingleLine(sanitizeHumanLabel(rel.label), 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight' },
+        cardRef: { label: briefSingleLine(sanitizeHumanLabel(rel.label), 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight', level: 'entity', parentRef: B.sourceLabel, zoomHint: 0.72 },
       })),
     ];
     const relEdges = subjectRelated.map((rel, idx) => ({
@@ -4187,19 +4253,23 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     });
   }
 
+  const subjectSpotlightTarget = {
+    label: briefSingleLine(B.spotlightLabel(topicLabel), 110),
+    cardType: 'ontology',
+    titleMatch: '기억 지도',
+    emphasis: 'spotlight',
+    level: 'entity',
+    parentRef: B.sourceLabel,
+    zoomHint: 0.72,
+  };
+  const subjectCardParentRef = briefSingleLine(`${B.sourceLabel} › ${topicLabel}`, 96);
+
   if (options.includeSpotlight !== false) {
     blocks.push({
       id: 'spotlight-ontology',
       type: 'spotlight',
       title: B.spotlightTitle,
-      targets: [
-        {
-          label: briefSingleLine(B.spotlightLabel(topicLabel), 110),
-          cardType: 'ontology',
-          titleMatch: '기억 지도',
-          emphasis: 'spotlight',
-        },
-      ],
+      targets: [subjectSpotlightTarget],
     });
   }
 
@@ -4226,6 +4296,9 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
             cardType: 'ontology',
             titleMatch: '기억 지도',
             emphasis: 'spotlight',
+            level: 'entity',
+            parentRef: B.sourceLabel,
+            zoomHint: 0.72,
           },
         },
       ],
@@ -4239,25 +4312,35 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     title: B.stepOverview,
     caption: briefSingleLine(`${topicLabel}의 활성 기억과 확정 상태를 한눈에 봅니다.`, 240),
     callout: briefSingleLine(`${topicLabel} · 활성 ${activeEntries.length}건, 확정 ${confirmedEntries.length}건`, 200),
+    level: 'entity',
+    parentRef: B.sourceLabel,
+    zoomHint: 0.72,
     blockIds: ['hero-subject', 'metrics-memory'].filter((id) => blockIds.has(id)),
+    spotlight: [subjectSpotlightTarget],
   });
-  const activeStepBlocks = ['callout-conflicts', 'callout-confirmed', 'checklist-active', 'callout-empty'].filter((id) => blockIds.has(id));
+  const activeStepBlocks = ['callout-conflicts', 'callout-confirmed', 'callout-duplicates', 'checklist-active', 'callout-empty'].filter((id) => blockIds.has(id));
   if (activeStepBlocks.length) {
     steps.push({
       id: 'step-active',
       title: B.stepActive,
       caption: briefSingleLine(conflictEntries.length > 0 ? B.conflictBody : B.activeListTitle, 240),
       callout: briefSingleLine(conflictEntries.length > 0 ? B.conflictTitle : B.activeListTitle, 200),
+      level: 'card',
+      parentRef: subjectCardParentRef,
+      zoomHint: 1.0,
       blockIds: activeStepBlocks,
     });
   }
-  const historyStepBlocks = ['timeline-history', 'flow-relations', 'callout-lint', 'spotlight-ontology', 'actions-subject'].filter((id) => blockIds.has(id));
+  const historyStepBlocks = ['callout-cancelled', 'timeline-history', 'flow-relations', 'callout-lint', 'spotlight-ontology', 'actions-subject'].filter((id) => blockIds.has(id));
   if (historyStepBlocks.length) {
     steps.push({
       id: 'step-timeline',
       title: B.stepTimeline,
       caption: briefSingleLine(B.timelineTitle, 240),
       callout: briefSingleLine(subjectRelated.length > 0 ? `${B.timelineTitle} · ${ONTOLOGY_AGENCY_TEXT.relatedFlowTitle}` : B.timelineTitle, 200),
+      level: 'card',
+      parentRef: subjectCardParentRef,
+      zoomHint: 1.0,
       blockIds: historyStepBlocks,
     });
   }
@@ -4266,6 +4349,7 @@ export function buildSubjectVisualBrief(modelOrGraph, subjectId = null, options 
     B.tagMain,
     ...(confirmedEntries.length > 0 ? [B.tagConfirmed] : []),
     ...(conflictEntries.length > 0 ? [B.tagConflict] : []),
+    ...(nearDupPeers.length > 0 ? [B.tagDuplicate] : []),
   ].slice(0, 6);
 
   return {
@@ -4593,14 +4677,14 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
   const subjectSummaries = (Array.isArray(world.subjects) ? world.subjects : []).map((subj, idx) => {
     const label = briefSingleLine(sanitizeHumanLabel(subj.label), 60);
     const facts = Array.isArray(subj.facts) ? subj.facts : [];
-    const activeFacts = facts.filter((f) => !f.supersededBy);
+    const activeFacts = facts.filter((f) => !f.supersededBy && !f.retracted && !RETRACTED_STATUSES.has(str(f.status).toLowerCase()));
     const confirmedCount = activeFacts.filter((f) => {
       const rn = rawNodesById.get(f.id) || null;
       const rl = rawLogsByNode.get(f.id) || [];
       return Boolean(f.humanDecision || isHumanProtectedFact(rn, rl));
     }).length;
     const conflictCount = activeFacts.filter((f) => Array.isArray(f.contradicts) && f.contradicts.length > 0).length;
-    const snapCount = Array.isArray(subj.snapshots) ? subj.snapshots.filter((s) => s.status !== 'superseded' && s.status !== 'cancelled').length : 0;
+    const snapCount = Array.isArray(subj.snapshots) ? subj.snapshots.filter((s) => s.status !== 'superseded' && !RETRACTED_STATUSES.has(str(s.status).toLowerCase())).length : 0;
     const itemCount = activeFacts.length + snapCount;
     let lastUpdatedMs = 0;
     for (const l of Array.isArray(subj.evidence?.logEntries) ? subj.evidence.logEntries : []) {
@@ -4629,6 +4713,41 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     return a.idx - b.idx;
   });
 
+  // Detect near-duplicate subject pairs across visible subjects for health metrics & flow visualization
+  const dupBuckets = new Map();
+  for (const s of subjectSummaries) {
+    const rawNode = rawNodesById.get(s.id);
+    if (rawNode && (rawNode.type === 'place' || rawNode.scope != null || isProhibitedMemoryNode(rawNode))) continue;
+    const keys = new Set(
+      [rawNode?.label, s.label, ...(Array.isArray(rawNode?.aliases) ? rawNode.aliases : [])]
+        .map(normSubjectCompact)
+        .filter((k) => k.length >= 2),
+    );
+    for (const key of keys) {
+      let bucket = dupBuckets.get(key);
+      if (!bucket) { bucket = []; dupBuckets.set(key, bucket); }
+      if (!bucket.includes(s.id)) bucket.push(s.id);
+    }
+  }
+  const nearDupPairs = [];
+  const seenDupPairs = new Set();
+  const nearDupSubjectIds = new Set();
+  for (const ids of dupBuckets.values()) {
+    if (ids.length < 2) continue;
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const a = ids[i];
+        const b = ids[j];
+        const sig = a < b ? `${a}\0${b}` : `${b}\0${a}`;
+        if (seenDupPairs.has(sig)) continue;
+        seenDupPairs.add(sig);
+        nearDupPairs.push({ fromId: a, toId: b });
+        nearDupSubjectIds.add(a);
+        nearDupSubjectIds.add(b);
+      }
+    }
+  }
+
   const totalSubjects = subjectSummaries.length;
   const totalActive = subjectSummaries.reduce((acc, s) => acc + s.activeFacts, 0);
   const totalConfirmed = subjectSummaries.reduce((acc, s) => acc + s.confirmedCount, 0);
@@ -4640,12 +4759,14 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     B.badgeActive(totalActive),
     ...(totalConfirmed > 0 ? [B.badgeConfirmed(totalConfirmed)] : []),
     ...(totalConflicts > 0 ? [B.badgeConflict(totalConflicts)] : []),
+    ...(nearDupPairs.length > 0 ? [B.badgeDuplicate(nearDupPairs.length)] : []),
   ].slice(0, 6);
 
   const leadParts = [
     `기억 지도에 총 ${totalSubjects}개 주제, 활성 기억 ${totalActive}건이 정리되어 있습니다.`,
     ...(totalConfirmed > 0 ? [`직접 확정한 기억 ${totalConfirmed}건이 보호되고 있습니다.`] : []),
     ...(hotspotSubjects.length > 0 ? [`충돌 확인이 필요한 주제 ${hotspotSubjects.length}개가 상단에 표시됩니다.`] : []),
+    ...(nearDupPairs.length > 0 ? [`합치기를 검토할 비슷한 주제 쌍 ${nearDupPairs.length}건이 있습니다.`] : []),
   ];
   const lead = briefSingleLine(leadParts.join(' '), 460);
 
@@ -4668,6 +4789,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
         { label: O.metricActive, value: String(totalActive), unit: O.unitCount, tone: 'primary' },
         { label: O.metricConfirmed, value: String(totalConfirmed), unit: O.unitCount, tone: totalConfirmed > 0 ? 'success' : 'neutral' },
         { label: O.metricConflicts, value: String(totalConflicts), unit: O.unitCount, tone: totalConflicts > 0 ? 'warning' : 'neutral' },
+        ...(nearDupPairs.length > 0 ? [{ label: O.metricDuplicates, value: String(nearDupPairs.length), unit: O.unitCount, tone: 'warning' }] : []),
       ],
     },
   ];
@@ -4713,8 +4835,23 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     });
   }
 
-  // Cross-subject relationship flow diagram when >= 1 link exists across visible subjects
   const summaryById = new Map(subjectSummaries.map((s) => [s.id, s]));
+  if (nearDupPairs.length > 0) {
+    blocks.push({
+      id: 'callout-duplicates',
+      type: 'callout',
+      tone: 'tip',
+      title: O.duplicateTitle,
+      body: O.duplicateBody,
+      bullets: nearDupPairs.slice(0, 6).map((pair) => {
+        const a = summaryById.get(pair.fromId)?.label || '';
+        const b = summaryById.get(pair.toId)?.label || '';
+        return briefSingleLine(a && b ? `${a} · ${b}` : (a || b), 160);
+      }).filter(Boolean),
+    });
+  }
+
+  // Interactive topic relationship flow diagram when >= 2 subjects or cross-subject relations exist
   const rawOverviewEdges = [];
   const seenOverviewPairs = new Set();
   for (const s of subjectSummaries) {
@@ -4723,9 +4860,18 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
       const pairKey = s.id < rel.id ? `${s.id}\0${rel.id}` : `${rel.id}\0${s.id}`;
       if (seenOverviewPairs.has(pairKey)) continue;
       seenOverviewPairs.add(pairKey);
-      rawOverviewEdges.push({ fromId: s.id, toId: rel.id, count: Number(rel.relationCount) || 1 });
+      rawOverviewEdges.push({ fromId: s.id, toId: rel.id, count: Number(rel.relationCount) || 1, kind: 'relation' });
     }
   }
+  const overviewEntityRef = (s) => ({
+    label: briefSingleLine(s.label, 100),
+    cardType: 'ontology',
+    titleMatch: '기억 지도',
+    emphasis: 'spotlight',
+    level: 'entity',
+    parentRef: O.headline,
+    zoomHint: 0.72,
+  });
   if (rawOverviewEdges.length > 0) {
     const connectedIds = [];
     const seenConn = new Set();
@@ -4748,7 +4894,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
         ...(s.conflictCount > 0
           ? { badge: B.badgeConflict(s.conflictCount) }
           : (s.confirmedCount > 0 ? { badge: B.badgeConfirmed(s.confirmedCount) } : {})),
-        cardRef: { label: briefSingleLine(s.label, 100), cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight' },
+        cardRef: overviewEntityRef(s),
       };
     });
     const flowEdges = rawOverviewEdges
@@ -4771,6 +4917,55 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
         edges: flowEdges,
       });
     }
+  } else if (subjectSummaries.length >= 2) {
+    const topSubjects = subjectSummaries.slice(0, 6);
+    const flowIdBySubject = new Map(topSubjects.map((s, idx) => [s.id, `sub-${idx + 1}`]));
+    const flowNodes = [
+      {
+        id: 'hub-map',
+        label: briefSingleLine(B.sourceLabel, 56),
+        kind: 'start',
+        tone: totalConflicts > 0 || nearDupPairs.length > 0 ? 'warning' : 'primary',
+        badge: `${totalSubjects}${O.unitSubject}`,
+        cardRef: { label: B.sourceLabel, cardType: 'ontology', titleMatch: '기억 지도', emphasis: 'spotlight', level: 'desk', zoomHint: 0.45 },
+      },
+      ...topSubjects.map((s) => ({
+        id: flowIdBySubject.get(s.id),
+        label: briefSingleLine(s.label, 56),
+        kind: s.conflictCount > 0 ? 'decision' : (s.confirmedCount > 0 ? 'store' : 'process'),
+        tone: s.conflictCount > 0 || nearDupSubjectIds.has(s.id) ? 'warning' : (s.confirmedCount > 0 ? 'success' : 'primary'),
+        ...(s.conflictCount > 0
+          ? { badge: B.badgeConflict(s.conflictCount) }
+          : (s.confirmedCount > 0 ? { badge: B.badgeConfirmed(s.confirmedCount) } : { badge: B.badgeActive(s.activeFacts) })),
+        cardRef: overviewEntityRef(s),
+      })),
+    ];
+    const flowEdges = [
+      ...topSubjects.map((s) => ({
+        from: 'hub-map',
+        to: flowIdBySubject.get(s.id),
+        style: 'solid',
+        tone: s.conflictCount > 0 ? 'warning' : 'primary',
+      })),
+      ...nearDupPairs
+        .filter((p) => flowIdBySubject.has(p.fromId) && flowIdBySubject.has(p.toId))
+        .slice(0, 4)
+        .map((p) => ({
+          from: flowIdBySubject.get(p.fromId),
+          to: flowIdBySubject.get(p.toId),
+          style: 'dashed',
+          tone: 'warning',
+          label: O.duplicateEdgeLabel,
+        })),
+    ];
+    blocks.push({
+      id: 'flow-relations',
+      type: 'flow',
+      title: ONTOLOGY_AGENCY_TEXT.relatedFlowTitle,
+      direction: 'horizontal',
+      nodes: flowNodes,
+      edges: flowEdges,
+    });
   }
 
   if (subjectSummaries.length > 0) {
@@ -4829,19 +5024,36 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     }
   }
 
+  const overviewDeskTarget = {
+    label: B.sourceLabel,
+    cardType: 'ontology',
+    titleMatch: '기억 지도',
+    emphasis: 'spotlight',
+    level: 'desk',
+    zoomHint: 0.45,
+  };
+  const topEntitySpotlights = subjectSummaries.slice(0, 4).map((s) => ({
+    label: briefSingleLine(s.label, 100),
+    cardType: 'ontology',
+    titleMatch: '기억 지도',
+    emphasis: 'spotlight',
+    level: 'entity',
+    parentRef: O.headline,
+    zoomHint: 0.72,
+    note: briefSingleLine(
+      s.conflictCount > 0
+        ? `${B.badgeActive(s.activeFacts)} · ${B.badgeConflict(s.conflictCount)}`
+        : B.badgeActive(s.activeFacts),
+      180,
+    ),
+  }));
+
   if (options.includeSpotlight !== false) {
     blocks.push({
       id: 'spotlight-ontology',
       type: 'spotlight',
       title: B.spotlightTitle,
-      targets: [
-        {
-          label: B.sourceLabel,
-          cardType: 'ontology',
-          titleMatch: '기억 지도',
-          emphasis: 'spotlight',
-        },
-      ],
+      targets: [overviewDeskTarget],
     });
   }
 
@@ -4863,12 +5075,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
           type: 'spotlight-card',
           label: B.openOntologyLabel,
           tone: 'neutral',
-          target: {
-            label: B.sourceLabel,
-            cardType: 'ontology',
-            titleMatch: '기억 지도',
-            emphasis: 'spotlight',
-          },
+          target: overviewDeskTarget,
         },
       ],
     });
@@ -4881,26 +5088,37 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
       title: O.stepOverview,
       caption: briefSingleLine(lead, 240),
       callout: briefSingleLine(`${O.metricSubjects} ${totalSubjects}${O.unitSubject} · ${B.badgeActive(totalActive)}`, 200),
+      level: 'desk',
+      zoomHint: 0.45,
       blockIds: ['hero-overview', 'metrics-overview'].filter((id) => blockIds.has(id)),
+      spotlight: [overviewDeskTarget],
     },
   ];
-  const midBlocks = ['chart-topics', 'flow-relations', 'callout-hotspots', 'callout-health', 'checklist-topics', 'callout-empty'].filter((id) => blockIds.has(id));
+  const midBlocks = ['chart-topics', 'flow-relations', 'callout-hotspots', 'callout-health', 'callout-duplicates', 'checklist-topics', 'callout-empty'].filter((id) => blockIds.has(id));
   if (midBlocks.length) {
     steps.push({
       id: 'step-topics',
       title: O.stepTopics,
       caption: briefSingleLine(hotspotSubjects.length > 0 ? O.hotspotBody : O.chartSubtitle, 240),
       callout: briefSingleLine(hotspotSubjects.length > 0 ? O.hotspotTitle : O.healthyTitle, 200),
+      level: 'entity',
+      parentRef: O.headline,
+      zoomHint: 0.72,
       blockIds: midBlocks,
+      ...(topEntitySpotlights.length ? { spotlight: topEntitySpotlights } : {}),
     });
   }
   const tailBlocks = ['timeline-recent', 'spotlight-ontology', 'actions-overview'].filter((id) => blockIds.has(id));
   if (tailBlocks.length) {
+    const leadTopic = subjectSummaries[0]?.label || '';
     steps.push({
       id: 'step-recent',
       title: O.stepRecent,
       caption: briefSingleLine(O.recentTimelineTitle, 240),
       callout: briefSingleLine(O.recentTimelineTitle, 200),
+      level: leadTopic ? 'entity' : 'card',
+      parentRef: O.headline,
+      zoomHint: leadTopic ? 0.72 : 1.0,
       blockIds: tailBlocks,
     });
   }
@@ -4909,6 +5127,7 @@ export function buildOverviewVisualBrief(modelOrGraph, options = {}) {
     B.tagMain,
     ...(totalConfirmed > 0 ? [B.tagConfirmed] : []),
     ...(totalConflicts > 0 ? [B.tagConflict] : []),
+    ...(nearDupPairs.length > 0 ? [B.tagDuplicate] : []),
   ].slice(0, 6);
 
   return {
