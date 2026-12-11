@@ -1263,3 +1263,417 @@ test('Flow 9 CSS polish real Headless Gecko proof: Brief overflow menu right-edg
     );
   }
 });
+
+test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test + 0px clip + 680/840/1440px bar 0px overflow, 420px Side-Dock Chat badge ellipsis + selected Engine note >= 5.0:1 AA, undocked Canvas Chat chip 0px vertical clip + unobstructed more trigger', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'r12b-flow11-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  await gecko.setViewport(1440, 900);
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)} + '\\nhtml,body{margin:0;padding:0;width:1440px;height:900px;overflow:hidden;background:var(--egd-surface);}';
+    document.head.append(style);
+
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual', 'egd-side-dock-open');
+    root.setAttribute('data-egd-motion', 'reduce');
+    root.setAttribute('data-egd-theme', 'light');
+    root.setAttribute('data-egd-chat-header-single-line', '1');
+
+    const NS_SVG = 'http://www.w3.org/2000/svg';
+    document.body.innerHTML = \`
+      <div id="egd-canvas-layer" style="position:fixed;inset:0;">
+        <div id="f11-onto-card" class="egd-canvas-card egd-ontology-card egd-entity-active" data-ontology-human-map="true" style="position:absolute;left:40px;top:60px;width:840px;height:560px;display:flex;flex-direction:column;">
+          <div class="egd-card-body egd-ontology-body" style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;">
+            <div class="egd-ontology-stage" style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;">
+              <div id="f11-onto-human" class="egd-ontology-human" data-view-mode="graph" style="flex:1 1 auto;min-height:0;display:flex;flex-direction:column;">
+                <div id="f11-onto-bar" class="egd-ontology-human-bar" data-bar-wrap="false" style="flex-shrink:0;flex-wrap:nowrap;">
+                  <div class="egd-ontology-view-switch" role="group" style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0;">
+                    <button type="button" class="egd-ontology-view-switch-btn egd-ontology-human-filter-btn" aria-pressed="true">그래프</button>
+                    <button type="button" class="egd-ontology-view-switch-btn egd-ontology-human-filter-btn" aria-pressed="false">목록</button>
+                    <button type="button" class="egd-ontology-view-switch-btn egd-ontology-human-filter-btn" aria-pressed="false">실물 · 시간축</button>
+                  </div>
+                  <div id="f11-onto-topics" class="egd-ontology-human-topics" role="tablist" style="flex:1 1 140px;min-width:0;overflow-x:auto;overflow-y:hidden;">
+                    <button type="button" class="egd-ontology-human-topic egd-ontology-human-topic-active" aria-selected="true"><span class="egd-ontology-human-topic-label">회사 서버</span></button>
+                    <button type="button" class="egd-ontology-human-topic" aria-selected="false"><span class="egd-ontology-human-topic-label">팀 운영 규칙</span></button>
+                    <button type="button" class="egd-ontology-human-topic" aria-selected="false"><span class="egd-ontology-human-topic-label">디자인 시스템</span></button>
+                    <button type="button" class="egd-ontology-human-topic" aria-selected="false"><span class="egd-ontology-human-topic-label">배포 체크리스트</span></button>
+                    <button type="button" class="egd-ontology-human-topic" aria-selected="false"><span class="egd-ontology-human-topic-label">운영 서버</span></button>
+                  </div>
+                  <span class="egd-ontology-human-summary" style="flex:0 0 auto;white-space:nowrap;">5개 주제 · 6개 사실</span>
+                  <div class="egd-ontology-human-bar-actions" style="display:inline-flex;align-items:center;justify-content:flex-end;gap:8px;flex:0 0 auto;flex-wrap:nowrap;margin-left:auto;max-width:100%;">
+                    <input type="search" class="egd-ontology-human-search-input" placeholder="기억 검색" />
+                    <button type="button" class="egd-ontology-human-add-btn" style="flex-shrink:0;white-space:nowrap;">+ 기억 추가</button>
+                    <div id="f11-onto-more-wrap" class="egd-ontology-human-more-wrap" style="flex-shrink:0;">
+                      <button id="f11-onto-more-btn" type="button" class="egd-ontology-human-more-btn" aria-expanded="true">⋯</button>
+                      <div id="f11-onto-more-menu" class="egd-ontology-human-more-menu" role="menu">
+                        <button type="button" role="menuitem" class="egd-ontology-human-log-btn egd-ontology-human-more-item">최근 변경 6</button>
+                        <button type="button" role="menuitem" class="egd-ontology-human-brief-btn egd-ontology-human-more-item">전체 브리프</button>
+                        <button type="button" role="menuitem" class="egd-ontology-human-export-btn egd-ontology-human-more-item">마크다운 내보내기</button>
+                        <button type="button" role="menuitem" class="egd-ontology-human-refresh-btn egd-ontology-human-more-item">새로고침</button>
+                        <button type="button" role="menuitem" class="egd-ontology-human-debug-btn egd-ontology-human-more-item">진단</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div id="f11-onto-main" class="egd-ontology-human-main" style="flex:1 1 auto;min-height:0;position:relative;">
+                  <div id="f11-onto-graph-host" class="egd-ontology-visual-graph" style="width:100%;height:420px;position:relative;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="f11-canvas-chat" class="egd-canvas-card egd-chat-card egd-entity-active" style="position:absolute;left:560px;top:68px;width:396px;height:606px;">
+          <div class="egd-chat-card-head">
+            <div class="egd-chat-card-header">
+              <div class="egd-card-dots-shell"><div class="egd-card-dots"><span class="egd-card-dot"></span><span class="egd-card-dot"></span><span class="egd-card-dot"></span></div></div>
+              <div class="egd-chat-card-title-group">
+                <span class="egd-window-grip"></span>
+                <span class="egd-ui-icon egd-window-kind-icon"></span>
+                <div class="egd-chat-card-title">Codex</div>
+              </div>
+              <span class="egd-desk-window-board" hidden></span>
+              <button id="f11-canvas-chat-board" type="button" class="egd-desk-window-board-menu" data-owned="none" data-egd-head-glyph="1">
+                <span>소속 없음</span>
+                <span class="egd-head-glyph">◫</span>
+              </button>
+              <div class="egd-chat-card-actions">
+                <button id="f11-canvas-chat-pin" type="button" class="egd-chat-card-action egd-desk-window-pin-side">📌</button>
+                <button id="f11-canvas-chat-panel" type="button" class="egd-chat-card-action" data-testid="chat-move-to-panel">◫</button>
+              </div>
+            </div>
+          </div>
+          <div class="egd-chat-card-body">
+            <div class="egd-codex-chat-shell egd-codex-chat-shell-canvas">
+              <div class="egd-codex-chat-main">
+                <div class="egd-codex-conversation-pane">
+                  <div id="f11-canvas-chat-head" class="egd-codex-conversation-hud-head" data-kind="dm">
+                    <button id="f11-canvas-chat-back" type="button" class="egd-codex-conversation-back">←</button>
+                    <div class="egd-codex-conversation-hud-center">
+                      <h2 class="egd-codex-conversation-hud-title">Codex</h2>
+                      <div class="egd-codex-conversation-hud-badges">
+                        <span class="egd-codex-thread-kind egd-codex-thread-kind-dm">Agent DM</span>
+                        <span class="egd-codex-session-badge egd-codex-session-badge-fresh">새 대화</span>
+                      </div>
+                    </div>
+                    <button id="f11-canvas-engine-chip" type="button" class="egd-codex-engine-chip">
+                      <span id="f11-canvas-engine-chip-text" class="egd-codex-engine-chip-text">AI 설정</span>
+                      <span class="egd-codex-engine-chip-icon">⌄</span>
+                    </button>
+                    <button id="f11-canvas-chat-more" type="button" class="egd-codex-conversation-menu-trigger">···</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <aside id="egd-side-dock" style="--egd-side-dock-width: 420px;">
+        <div class="egd-side-dock-stage">
+          <div id="f11-sd-chat-card" class="egd-canvas-card egd-side-dock-card egd-chat-card egd-entity-active">
+            <div class="egd-chat-card-head">
+              <div class="egd-chat-card-header">
+                <div class="egd-card-dots-shell"><div class="egd-card-dots"></div></div>
+                <div class="egd-chat-card-title-group">
+                  <span class="egd-window-grip"></span>
+                  <div class="egd-chat-card-title">Codex</div>
+                </div>
+                <span class="egd-desk-window-board" hidden></span>
+                <button id="f11-sd-chat-board" type="button" class="egd-desk-window-board-menu" data-owned="none" data-egd-head-glyph="1">
+                  <span>소속 없음</span>
+                  <span class="egd-head-glyph">◫</span>
+                </button>
+                <div class="egd-chat-card-actions">
+                  <button id="f11-sd-chat-pin" type="button" class="egd-chat-card-action egd-desk-window-pin-side" aria-pressed="true">📌</button>
+                  <button id="f11-sd-chat-panel" type="button" class="egd-chat-card-action" data-testid="chat-move-to-panel">◫</button>
+                </div>
+              </div>
+            </div>
+            <div class="egd-chat-card-body">
+              <div class="egd-codex-chat-shell egd-codex-chat-shell-canvas">
+                <div class="egd-codex-chat-main">
+                  <div class="egd-codex-conversation-pane">
+                    <div id="f11-sd-chat-head" class="egd-codex-conversation-hud-head" data-kind="dm">
+                      <button id="f11-sd-chat-back" type="button" class="egd-codex-conversation-back">←</button>
+                      <div class="egd-codex-conversation-hud-center">
+                        <h2 id="f11-sd-chat-title" class="egd-codex-conversation-hud-title">Codex</h2>
+                        <div id="f11-sd-chat-badges" class="egd-codex-conversation-hud-badges">
+                          <span id="f11-sd-chat-kind" class="egd-codex-thread-kind egd-codex-thread-kind-dm">Agent DM</span>
+                          <span id="f11-sd-chat-session" class="egd-codex-session-badge egd-codex-session-badge-fresh">새 대화</span>
+                        </div>
+                      </div>
+                      <button id="f11-sd-engine-chip" type="button" class="egd-codex-engine-chip" aria-expanded="true">
+                        <span id="f11-sd-engine-chip-text" class="egd-codex-engine-chip-text">AI 설정</span>
+                        <span class="egd-codex-engine-chip-icon">⌄</span>
+                      </button>
+                      <button id="f11-sd-chat-more" type="button" class="egd-codex-conversation-menu-trigger">···</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div id="f11-engine-panel" class="egd-codex-engine-panel" style="left: 1043px; top: 150px;">
+        <div class="egd-codex-engine-section-label">AI 엔진</div>
+        <div class="egd-codex-engine-choices">
+          <button id="f11-engine-selected" type="button" class="egd-codex-engine-choice egd-codex-engine-choice-selected" aria-pressed="true">
+            <span class="egd-codex-engine-choice-name">Codex</span>
+            <span id="f11-engine-selected-note" class="egd-codex-engine-choice-note">ChatGPT Pro Lite · 사용 가능</span>
+          </button>
+        </div>
+        <div class="egd-codex-engine-models">
+          <button id="f11-model-selected" type="button" class="egd-codex-engine-model-choice egd-codex-engine-model-choice-selected" aria-checked="true">
+            <span class="egd-codex-engine-model-name">GPT-6.2-Sol</span>
+            <span id="f11-model-selected-note" class="egd-codex-engine-model-note">기본</span>
+          </button>
+        </div>
+      </div>
+    \`;
+
+    const svg = document.createElementNS(NS_SVG, 'svg');
+    svg.setAttribute('width', '800');
+    svg.setAttribute('height', '420');
+    svg.style.width = '100%';
+    svg.style.height = '100%';
+    const bgRect = document.createElementNS(NS_SVG, 'rect');
+    bgRect.setAttribute('class', 'egd-ontology-graph-bg');
+    bgRect.setAttribute('x', '0');
+    bgRect.setAttribute('y', '0');
+    bgRect.setAttribute('width', '800');
+    bgRect.setAttribute('height', '420');
+    svg.appendChild(bgRect);
+    document.getElementById('f11-onto-graph-host').appendChild(svg);
+  `);
+
+  const probe = `(() => {
+    const rc = (id) => {
+      const r = document.getElementById(id).getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const cs = (id) => getComputedStyle(document.getElementById(id));
+
+    // 1. Ontology more menu visibility, ancestor clip check, and elementFromPoint hit test
+    const ontoCard = document.getElementById('f11-onto-card');
+    const ontoBar = document.getElementById('f11-onto-bar');
+    const ontoMenu = document.getElementById('f11-onto-more-menu');
+
+    // Measure ontology menu at 840px (default open width)
+    ontoCard.style.width = '840px';
+    ontoBar.dataset.barWrap = 'false';
+    ontoBar.style.flexWrap = 'nowrap';
+    const menuRect = rc('f11-onto-more-menu');
+    let bottomClipPx = 0;
+    let rightClipPx = 0;
+    let anc = ontoMenu.parentElement;
+    while (anc && anc !== document.documentElement) {
+      const acs = getComputedStyle(anc);
+      const ar = anc.getBoundingClientRect();
+      if (['hidden', 'clip', 'auto', 'scroll'].includes(acs.overflowY)) {
+        bottomClipPx = Math.max(bottomClipPx, Math.max(0, menuRect.bottom - ar.bottom));
+      }
+      if (['hidden', 'clip', 'auto', 'scroll'].includes(acs.overflowX)) {
+        rightClipPx = Math.max(rightClipPx, Math.max(0, menuRect.right - ar.right));
+      }
+      anc = anc.parentElement;
+    }
+    bottomClipPx = Math.max(bottomClipPx, Math.max(0, menuRect.bottom - window.innerHeight));
+    rightClipPx = Math.max(rightClipPx, Math.max(0, menuRect.right - window.innerWidth));
+
+    const midX = menuRect.left + menuRect.width / 2;
+    const midY = menuRect.top + menuRect.height / 2;
+    const hitMenu = document.elementFromPoint(midX, midY);
+    const ontoMenuHitInsideSelf = Boolean(hitMenu && (hitMenu === ontoMenu || ontoMenu.contains(hitMenu)));
+    const ontoMenuHitTag = hitMenu?.tagName?.toLowerCase?.() || null;
+
+    // Measure .egd-ontology-human-bar horizontal overflow at 680px, 840px, 1440px
+    const barOverflowByWidth = {};
+    for (const [w, wrap] of [[680, true], [840, false], [1440, false]]) {
+      ontoCard.style.width = w + 'px';
+      ontoBar.dataset.barWrap = wrap ? 'true' : 'false';
+      ontoBar.style.flexWrap = wrap ? 'wrap' : 'nowrap';
+      barOverflowByWidth[String(w)] = {
+        scrollW: ontoBar.scrollWidth,
+        clientW: ontoBar.clientWidth,
+        overflowPx: Math.max(0, ontoBar.scrollWidth - ontoBar.clientWidth),
+      };
+    }
+    ontoCard.style.width = '840px';
+    ontoBar.dataset.barWrap = 'false';
+    ontoBar.style.flexWrap = 'nowrap';
+
+    // 2a. 420px Side-Dock Chat header: short title (0px clip) + long title (clean ellipsis)
+    const sdTitleEl = document.getElementById('f11-sd-chat-title');
+    const sdSessionEl = document.getElementById('f11-sd-chat-session');
+    sdTitleEl.textContent = 'Codex';
+    const sdShortSessionRect = rc('f11-sd-chat-session');
+    const sdShortEngineRect = rc('f11-sd-engine-chip');
+    const sdShortSessionScrollW = sdSessionEl.scrollWidth;
+    const sdShortSessionClientW = sdSessionEl.clientWidth;
+
+    sdTitleEl.textContent = '아주 긴 프로젝트 기획 및 설계 논의 대화방';
+    const sdLongSessionCs = cs('f11-sd-chat-session');
+    const sdLongSessionRect = rc('f11-sd-chat-session');
+    const sdLongEngineRect = rc('f11-sd-engine-chip');
+    sdTitleEl.textContent = 'Codex';
+
+    // 2b. Selected Engine choice note & model note colors for WCAG AA contrast check
+    const panelBg = cs('f11-engine-panel').backgroundColor;
+    const bodyBg = getComputedStyle(document.body).backgroundColor;
+    const choiceBg = cs('f11-engine-selected').backgroundColor;
+    const choiceNoteColor = cs('f11-engine-selected-note').color;
+    const modelBg = cs('f11-model-selected').backgroundColor;
+    const modelNoteColor = cs('f11-model-selected-note').color;
+    const onSurfaceColor = cs('f11-engine-selected').color;
+
+    // 3. Undocked Canvas Chat card (396px): engine chip text 0px vertical clip + unobstructed more trigger
+    const chipTextEl = document.getElementById('f11-canvas-engine-chip-text');
+    const sdChipTextEl = document.getElementById('f11-sd-engine-chip-text');
+    const canvasMoreEl = document.getElementById('f11-canvas-chat-more');
+    const canvasMoreRect = rc('f11-canvas-chat-more');
+    const canvasBoardRect = rc('f11-canvas-chat-board');
+    const canvasEngineRect = rc('f11-canvas-engine-chip');
+    // Move ontoCard out of the way before hit-testing canvas chat card
+    ontoCard.style.display = 'none';
+    const moreHit = document.elementFromPoint(
+      canvasMoreRect.left + canvasMoreRect.width / 2,
+      canvasMoreRect.top + canvasMoreRect.height / 2,
+    );
+    ontoCard.style.display = 'flex';
+    const canvasMoreHitInsideSelf = Boolean(moreHit && (moreHit === canvasMoreEl || canvasMoreEl.contains(moreHit)));
+
+    return {
+      ontoBarOverflowX: cs('f11-onto-bar').overflowX,
+      ontoBarOverflowY: cs('f11-onto-bar').overflowY,
+      ontoMenuRect: menuRect,
+      ontoBottomClipPx: Number(bottomClipPx.toFixed(1)),
+      ontoRightClipPx: Number(rightClipPx.toFixed(1)),
+      ontoMenuHitInsideSelf,
+      ontoMenuHitTag,
+      barOverflowByWidth,
+      sdShortSessionRect,
+      sdShortEngineRect,
+      sdShortSessionScrollW,
+      sdShortSessionClientW,
+      sdLongSessionDisplay: sdLongSessionCs.display,
+      sdLongSessionTextOverflow: sdLongSessionCs.textOverflow,
+      sdLongSessionOverflowX: sdLongSessionCs.overflowX,
+      sdLongSessionWhiteSpace: sdLongSessionCs.whiteSpace,
+      sdLongSessionRect,
+      sdLongEngineRect,
+      panelBg,
+      bodyBg,
+      choiceBg,
+      choiceNoteColor,
+      modelBg,
+      modelNoteColor,
+      onSurfaceColor,
+      canvasChipTextScrollH: chipTextEl.scrollHeight,
+      canvasChipTextClientH: chipTextEl.clientHeight,
+      sdChipTextScrollH: sdChipTextEl.scrollHeight,
+      sdChipTextClientH: sdChipTextEl.clientHeight,
+      canvasMoreRect,
+      canvasBoardRect,
+      canvasEngineRect,
+      canvasMoreHitInsideSelf,
+    };
+  })()`;
+
+  for (const [label, theme, scheme, contrast] of [
+    ['light', 'light', 'light', 'no-preference'],
+    ['dark', 'dark', 'dark', 'no-preference'],
+    ['hcDark', 'dark', 'dark', 'more'],
+  ]) {
+    await gecko.exec(`document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)});`);
+    await gecko.setEmulatedMedia([
+      { name: 'prefers-color-scheme', value: scheme },
+      { name: 'prefers-contrast', value: contrast },
+    ]);
+    const snap = await gecko.eval(probe);
+
+    // 1. P0 Ontology overflow menu visibility + hit-test + 0px bar overflow at 680/840/1440px
+    assert.equal(snap.ontoBarOverflowX, 'visible', `${label} .egd-ontology-human-bar overflow-x is visible`);
+    assert.equal(snap.ontoBarOverflowY, 'visible', `${label} .egd-ontology-human-bar overflow-y is visible`);
+    assert.ok(snap.ontoMenuRect.height >= 120, `${label} Ontology more menu height >= 120px (got ${snap.ontoMenuRect.height})`);
+    assert.equal(snap.ontoBottomClipPx, 0, `${label} Ontology more menu bottomClipPx === 0 (got ${snap.ontoBottomClipPx})`);
+    assert.equal(snap.ontoRightClipPx, 0, `${label} Ontology more menu rightClipPx === 0 (got ${snap.ontoRightClipPx})`);
+    assert.equal(snap.ontoMenuHitInsideSelf, true, `${label} Ontology more menu elementFromPoint hits inside menu (hitTag=${snap.ontoMenuHitTag})`);
+    for (const widthKey of ['680', '840', '1440']) {
+      assert.equal(
+        snap.barOverflowByWidth[widthKey].overflowPx,
+        0,
+        `${label} .egd-ontology-human-bar at ${widthKey}px has 0px horizontal overflow (scrollW=${snap.barOverflowByWidth[widthKey].scrollW}, clientW=${snap.barOverflowByWidth[widthKey].clientW})`,
+      );
+    }
+
+    // 2a. 420px Side-Dock Chat header: zero clip on "새 대화" and clean ellipsis when constrained
+    assert.ok(
+      snap.sdShortSessionScrollW <= snap.sdShortSessionClientW + 1,
+      `${label} 420px Side-Dock Chat "새 대화" has 0px clip (scrollW=${snap.sdShortSessionScrollW}, clientW=${snap.sdShortSessionClientW})`,
+    );
+    assert.ok(
+      snap.sdShortSessionRect.right <= snap.sdShortEngineRect.left - 1,
+      `${label} 420px Side-Dock Chat "새 대화" never collides with AI 설정 (${snap.sdShortSessionRect.right} <= ${snap.sdShortEngineRect.left})`,
+    );
+    assert.equal(snap.sdLongSessionDisplay, 'block', `${label} constrained session badge uses block display so Gecko renders ellipsis`);
+    assert.equal(snap.sdLongSessionTextOverflow, 'ellipsis', `${label} constrained session badge uses text-overflow: ellipsis`);
+    assert.equal(snap.sdLongSessionOverflowX, 'hidden', `${label} constrained session badge clips overflow cleanly`);
+    assert.equal(snap.sdLongSessionWhiteSpace, 'nowrap', `${label} constrained session badge stays single-line`);
+    assert.ok(
+      snap.sdLongSessionRect.right <= snap.sdLongEngineRect.left + 0.5,
+      `${label} long-title Side-Dock Chat session badge never collides with AI 설정 (${snap.sdLongSessionRect.right} <= ${snap.sdLongEngineRect.left})`,
+    );
+
+    // 2b. Selected Engine choice note & model note WCAG AA >= 5.0:1 contrast in Light & Dark
+    const bodyRgb = parseGeckoRgb(snap.bodyBg);
+    const panelRgb = compositeOver(parseGeckoRgb(snap.panelBg), bodyRgb);
+    const choiceBgRgb = compositeOver(parseGeckoRgb(snap.choiceBg), panelRgb);
+    const choiceNoteRgb = compositeOver(parseGeckoRgb(snap.choiceNoteColor), choiceBgRgb);
+    const choiceRatio = contrastRatio(choiceNoteRgb, choiceBgRgb);
+    assert.ok(
+      choiceRatio >= 5.0,
+      `${label} selected .egd-codex-engine-choice-note contrast >= 5.0:1 (got ${choiceRatio.toFixed(2)}:1, fg=${snap.choiceNoteColor}, bg=${snap.choiceBg})`,
+    );
+
+    const modelBgRgb = compositeOver(parseGeckoRgb(snap.modelBg), panelRgb);
+    const modelNoteRgb = compositeOver(parseGeckoRgb(snap.modelNoteColor), modelBgRgb);
+    const modelRatio = contrastRatio(modelNoteRgb, modelBgRgb);
+    assert.ok(
+      modelRatio >= 5.0,
+      `${label} selected .egd-codex-engine-model-note contrast >= 5.0:1 (got ${modelRatio.toFixed(2)}:1, fg=${snap.modelNoteColor}, bg=${snap.modelBg})`,
+    );
+    if (label === 'hcDark') {
+      assert.equal(snap.choiceNoteColor, snap.onSurfaceColor, 'hcDark selected engine choice note uses full --egd-on-surface ink');
+    }
+
+    // 3. Undocked Canvas Chat card (396px): 0px vertical clip on AI 설정 + unobstructed more trigger
+    assert.ok(
+      snap.canvasChipTextScrollH <= snap.canvasChipTextClientH,
+      `${label} undocked Canvas Chat .egd-codex-engine-chip-text 0px vertical clip (scrollH=${snap.canvasChipTextScrollH}, clientH=${snap.canvasChipTextClientH})`,
+    );
+    assert.ok(
+      snap.sdChipTextScrollH <= snap.sdChipTextClientH,
+      `${label} Side-Dock Chat .egd-codex-engine-chip-text 0px vertical clip (scrollH=${snap.sdChipTextScrollH}, clientH=${snap.sdChipTextClientH})`,
+    );
+    assert.ok(
+      snap.canvasMoreRect.width >= 20 && snap.canvasMoreRect.right + 2 <= snap.canvasBoardRect.left,
+      `${label} undocked Canvas Chat more trigger sits cleanly left of board menu (moreRight=${snap.canvasMoreRect.right}, boardLeft=${snap.canvasBoardRect.left})`,
+    );
+    assert.ok(
+      snap.canvasEngineRect.right + 1 <= snap.canvasMoreRect.left,
+      `${label} undocked Canvas Chat AI 설정 sits cleanly left of more trigger (engineRight=${snap.canvasEngineRect.right}, moreLeft=${snap.canvasMoreRect.left})`,
+    );
+    assert.equal(snap.canvasMoreHitInsideSelf, true, `${label} undocked Canvas Chat more trigger is directly clickable via elementFromPoint`);
+  }
+});

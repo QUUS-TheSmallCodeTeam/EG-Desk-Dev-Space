@@ -33273,13 +33273,18 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-bar,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-bar {
+  position: relative;
+  z-index: 40;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
-  overflow-x: hidden;
+  overflow: visible;
 }
 :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topics,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topics {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
   padding-top: 4px;
   padding-bottom: 6px;
   padding-inline-end: 22px;
@@ -34934,13 +34939,38 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   min-width: 0;
   overflow: hidden;
 }
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-title {
+  flex: 0 1 auto;
+  min-width: min(100%, 48px);
+}
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges {
+  flex: 0 2 auto;
   min-width: 0;
+  max-width: none;
+  overflow: hidden;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges > * {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges > .egd-codex-thread-kind {
+  display: block;
+  flex: 0 1 auto;
+  line-height: 16px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges > .egd-codex-session-badge {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges > button[data-eg-memory="open"] {
+  flex: 0 0 auto;
 }
 :root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger) {
   flex: 0 0 auto;
@@ -35020,6 +35050,41 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border-color: var(--egd-primary);
   outline: var(--egd-focus-outline);
   outline-offset: var(--egd-focus-outline-offset);
+}
+
+/* ---- 13d. Flow 11 Visual Craft: Ontology Overflow Menu Visibility, Engine Note AA Contrast & Undocked Chat Chrome ---- */
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-bar > * {
+  min-width: 0;
+  max-width: 100%;
+}
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-bar-actions {
+  min-width: 0;
+  max-width: 100%;
+}
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-more-wrap {
+  position: relative;
+  z-index: 40;
+}
+:root.egd-design-virtual .egd-ontology-card .egd-ontology-human .egd-ontology-human-bar .egd-ontology-human-more-menu,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-more-menu {
+  left: auto;
+  right: 0;
+  z-index: 40;
+  max-width: calc(100vw - 24px);
+}
+:root.egd-design-virtual .egd-codex-engine-panel button.egd-codex-engine-choice:is(.egd-codex-engine-choice-selected, [aria-checked="true"], [aria-selected="true"]) .egd-codex-engine-choice-note,
+:root.egd-design-virtual .egd-codex-engine-panel .egd-codex-engine-models > button.egd-codex-engine-model-choice:is(.egd-codex-engine-model-choice-selected, [aria-checked="true"], [aria-selected="true"]) .egd-codex-engine-model-note {
+  color: color-mix(in srgb, var(--egd-on-surface) 80%, var(--egd-on-surface-variant));
+}
+:root.egd-design-virtual button.egd-codex-engine-chip {
+  line-height: 1.35;
+}
+:root.egd-design-virtual button.egd-codex-engine-chip > .egd-codex-engine-chip-text {
+  line-height: 1.35;
+  padding-block: 1px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-canvas-layer .egd-chat-card:not(.egd-card-collapsed) > .egd-chat-card-body .egd-codex-conversation-hud-head {
+  padding-inline-end: max(var(--egdv-ch1-pad-end, 96px), 98px);
 }
 
 /* ---- 14. Shared Keyboard Focus Ring, Motion, and High-Contrast / Forced-Colors Parity ---- */
@@ -35197,6 +35262,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     background: var(--egd-primary);
     color: var(--egd-on-primary);
     box-shadow: none;
+  }
+  :root.egd-design-virtual .egd-codex-engine-panel button.egd-codex-engine-choice:is(.egd-codex-engine-choice-selected, [aria-checked="true"], [aria-selected="true"]) .egd-codex-engine-choice-note,
+  :root.egd-design-virtual .egd-codex-engine-panel .egd-codex-engine-models > button.egd-codex-engine-model-choice:is(.egd-codex-engine-model-choice-selected, [aria-checked="true"], [aria-selected="true"]) .egd-codex-engine-model-note {
+    color: var(--egd-on-surface);
   }
 }
 /* EGD-DESIGN-V9-EVEMESSYCRAFT-END */
