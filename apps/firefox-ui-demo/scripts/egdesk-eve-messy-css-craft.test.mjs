@@ -1677,3 +1677,297 @@ test('Flow 11 P0/P1 real Headless Gecko proof: Ontology overflow menu hit-test +
     assert.equal(snap.canvasMoreHitInsideSelf, true, `${label} undocked Canvas Chat more trigger is directly clickable via elementFromPoint`);
   }
 });
+
+test('Flow 12 final visual craft static & real Headless Gecko proof: Ontology SVG text knockout halo & 420px Side-Dock Chat code block soft-wrap', async (t) => {
+  const rules = readCssRules(block);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const declMap = (rule) => Object.fromEntries(rule ? rule.declarations : []);
+
+  const haloRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label')
+    && r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel')
+    && r.selectors.includes(':root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-label')
+    && r.selectors.includes(':root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel'),
+  );
+  assert.ok(haloRule, 'namespace-safe SVG text knockout halo rule present in EVEMESSYCRAFT');
+  const halo = declMap(haloRule);
+  assert.equal(halo['paint-order'], 'stroke fill');
+  assert.equal(halo.stroke, 'var(--egd-surface-elevated)');
+  assert.equal(halo['stroke-width'], '3px');
+  assert.equal(halo['stroke-linejoin'], 'round');
+
+  const sublabelClearanceRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel')
+    && r.selectors.includes(':root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel')
+    && !r.selectors.includes(':root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label'),
+  );
+  assert.ok(sublabelClearanceRule, 'sublabel halo vertical clearance rule present in EVEMESSYCRAFT');
+  assert.equal(declMap(sublabelClearanceRule).transform, 'translateY(2px)');
+
+  const sdCodeRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual #egd-side-dock .egd-codex-code-block'),
+  );
+  assert.ok(sdCodeRule, 'Side-Dock Chat .egd-codex-code-block soft-wrap rule present in EVEMESSYCRAFT');
+  const sdCode = declMap(sdCodeRule);
+  assert.equal(sdCode['white-space'], 'pre-wrap');
+  assert.equal(sdCode['overflow-wrap'], 'anywhere');
+  assert.equal(sdCode['word-break'], 'break-word');
+  assert.equal(sdCode['scrollbar-width'], 'thin');
+
+  const sdCodeInnerRule = plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual #egd-side-dock .egd-codex-code-block code'),
+  );
+  assert.ok(sdCodeInnerRule, 'Side-Dock Chat .egd-codex-code-block code soft-wrap rule present in EVEMESSYCRAFT');
+  const sdCodeInner = declMap(sdCodeInnerRule);
+  assert.equal(sdCodeInner['white-space'], 'pre-wrap');
+  assert.equal(sdCodeInner['overflow-wrap'], 'anywhere');
+  assert.equal(sdCodeInner['word-break'], 'break-word');
+
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'r13b-flow12-halo-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  await gecko.setViewport(1280, 800);
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)} + '\\nhtml,body{margin:0;padding:0;width:1280px;height:800px;overflow:hidden;background:var(--egd-surface);}';
+    document.head.append(style);
+
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual', 'egd-side-dock-open');
+    root.setAttribute('data-egd-motion', 'reduce');
+    root.setAttribute('data-egd-theme', 'light');
+
+    const NS_SVG = 'http://www.w3.org/2000/svg';
+    document.body.innerHTML = \`
+      <div id="f12-surface-probe" style="position:fixed;left:-9999px;top:0;width:10px;height:10px;background:var(--egd-surface-elevated);"></div>
+      <div id="egd-canvas-layer" style="position:fixed;inset:0;">
+        <div class="egd-canvas-card egd-ontology-card" data-ontology-human-map="true" style="position:absolute;left:24px;top:24px;width:680px;height:440px;">
+          <div class="egd-ontology-human" data-view-mode="graph">
+            <section id="f12-onto-graph" class="egd-ontology-visual-graph egd-ontology-graph-canvas" style="width:640px;height:360px;background:var(--egd-surface-elevated);"></section>
+          </div>
+        </div>
+      </div>
+
+      <aside id="egd-side-dock" style="position:fixed;top:0;right:0;bottom:0;width:420px;--egd-side-dock-width:420px;">
+        <div class="egd-side-dock-stage" style="width:420px;height:100%;">
+          <div class="egd-canvas-card egd-side-dock-card egd-chat-card egd-entity-active" style="width:100%;height:100%;">
+            <div class="egd-chat-card-body" style="width:100%;padding:12px;box-sizing:border-box;">
+              <div class="egd-codex-messages" style="width:100%;">
+                <div class="egd-codex-message-row egd-codex-message-row-assistant">
+                  <div class="egd-codex-message-stack" style="width:100%;">
+                    <div class="egd-codex-bubble egd-codex-bubble-assistant" style="width:100%;box-sizing:border-box;">
+                      <div class="egd-codex-bubble-content egd-codex-bubble-text">
+                        <div id="f12-code-wrap-bash" class="egd-codex-code-wrap">
+                          <div class="egd-codex-code-head"><span class="egd-codex-code-lang">bash</span></div>
+                          <pre id="f12-code-bash" class="egd-codex-code-block" tabindex="0"><code id="f12-code-bash-inner">curl -sSf https://internal.example.invalid/api/v2/deployments/release-2026-12-11/verify --strict-mode --header "Authorization: Bearer &#36;{BACKUP_AUTH_TOKEN_ALPHA_BRAVO}" | jq '.status.summary.details'</code></pre>
+                        </div>
+                        <div id="f12-code-wrap-json" class="egd-codex-code-wrap">
+                          <div class="egd-codex-code-head"><span class="egd-codex-code-lang">json</span></div>
+                          <pre id="f12-code-json" class="egd-codex-code-block" tabindex="0"><code id="f12-code-json-inner">{"backupDirectory":"&#36;{BACKUP_ROOT}/snapshots/production-cluster-primary-east/archive-2026-12-11.tar.zst","retentionPolicy":"keep-30-daily-snapshots-without-truncation"}</code></pre>
+                        </div>
+                        <pre id="f12-code-short" class="egd-codex-code-block" tabindex="0"><code>echo ok</code></pre>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    \`;
+
+    const svg = document.createElementNS(NS_SVG, 'svg');
+    svg.setAttribute('id', 'f12-onto-svg');
+    svg.setAttribute('class', 'egd-ontology-svg egd-ontology-v2-svg');
+    svg.setAttribute('width', '640');
+    svg.setAttribute('height', '360');
+    svg.setAttribute('viewBox', '0 0 640 360');
+
+    const edge = document.createElementNS(NS_SVG, 'path');
+    edge.setAttribute('class', 'egd-ontology-graph-edge egd-ontology-graph-edge-resource-machine');
+    edge.setAttribute('d', 'M 60 140 Q 220 140 420 140');
+    edge.setAttribute('stroke-dasharray', '4 4');
+    edge.setAttribute('fill', 'none');
+
+    const gMachine = document.createElementNS(NS_SVG, 'g');
+    gMachine.setAttribute('class', 'egd-ontology-graph-node egd-ontology-graph-node-resource-machine');
+    gMachine.setAttribute('transform', 'translate(220 110)');
+
+    const lblMachine = document.createElementNS(NS_SVG, 'text');
+    lblMachine.setAttribute('id', 'f12-lbl-machine');
+    lblMachine.setAttribute('class', 'egd-ontology-graph-node-label');
+    lblMachine.setAttribute('x', '0');
+    lblMachine.setAttribute('y', '28');
+    lblMachine.setAttribute('text-anchor', 'middle');
+    lblMachine.setAttribute('font-size', '11');
+    lblMachine.setAttribute('font-weight', '600');
+    lblMachine.textContent = '로컬 컴퓨터';
+
+    const subMachine = document.createElementNS(NS_SVG, 'text');
+    subMachine.setAttribute('id', 'f12-sub-machine');
+    subMachine.setAttribute('class', 'egd-ontology-graph-node-sublabel egd-ontology-graph-node-sublabel-machine');
+    subMachine.setAttribute('x', '0');
+    subMachine.setAttribute('y', '46');
+    subMachine.setAttribute('text-anchor', 'middle');
+    subMachine.setAttribute('font-size', '9.5');
+    subMachine.setAttribute('font-weight', '600');
+    subMachine.textContent = 'CPU 49% · RAM 76%';
+    gMachine.append(lblMachine, subMachine);
+
+    const gQuota = document.createElementNS(NS_SVG, 'g');
+    gQuota.setAttribute('class', 'egd-ontology-graph-node egd-ontology-graph-node-resource-quota');
+    gQuota.setAttribute('transform', 'translate(420 110)');
+
+    const lblQuota = document.createElementNS(NS_SVG, 'text');
+    lblQuota.setAttribute('id', 'f12-lbl-quota');
+    lblQuota.setAttribute('class', 'egd-ontology-graph-node-label');
+    lblQuota.setAttribute('x', '0');
+    lblQuota.setAttribute('y', '28');
+    lblQuota.setAttribute('text-anchor', 'middle');
+    lblQuota.setAttribute('font-size', '11');
+    lblQuota.setAttribute('font-weight', '600');
+    lblQuota.textContent = 'Codex 일간';
+
+    const subQuota = document.createElementNS(NS_SVG, 'text');
+    subQuota.setAttribute('id', 'f12-sub-quota');
+    subQuota.setAttribute('class', 'egd-ontology-graph-node-sublabel egd-ontology-graph-node-sublabel-quota');
+    subQuota.setAttribute('x', '0');
+    subQuota.setAttribute('y', '46');
+    subQuota.setAttribute('text-anchor', 'middle');
+    subQuota.setAttribute('font-size', '9.5');
+    subQuota.setAttribute('font-weight', '600');
+    subQuota.textContent = '6일 13시간 후 초기화';
+    gQuota.append(lblQuota, subQuota);
+
+    svg.append(edge, gMachine, gQuota);
+    document.getElementById('f12-onto-graph').appendChild(svg);
+  `);
+
+  const probe = `(() => {
+    const cs = (id) => getComputedStyle(document.getElementById(id));
+    const el = (id) => document.getElementById(id);
+    const readTextHalo = (id) => {
+      const s = cs(id);
+      return {
+        paintOrder: s.paintOrder,
+        stroke: s.stroke,
+        strokeWidth: s.strokeWidth,
+        strokeLinejoin: s.strokeLinejoin,
+        fill: s.fill,
+      };
+    };
+    const readCode = (preId, wrapId, innerId) => {
+      const pre = el(preId);
+      const wrap = wrapId ? el(wrapId) : null;
+      const inner = innerId ? el(innerId) : null;
+      const s = getComputedStyle(pre);
+      const si = inner ? getComputedStyle(inner) : null;
+      return {
+        whiteSpace: s.whiteSpace,
+        overflowWrap: s.overflowWrap,
+        wordBreak: s.wordBreak,
+        scrollbarWidth: s.scrollbarWidth,
+        innerWhiteSpace: si ? si.whiteSpace : null,
+        innerOverflowWrap: si ? si.overflowWrap : null,
+        innerWordBreak: si ? si.wordBreak : null,
+        scrollWidth: pre.scrollWidth,
+        clientWidth: pre.clientWidth,
+        height: pre.getBoundingClientRect().height,
+        wrapScrollWidth: wrap ? wrap.scrollWidth : null,
+        wrapClientWidth: wrap ? wrap.clientWidth : null,
+      };
+    };
+    return {
+      surfaceElevated: cs('f12-surface-probe').backgroundColor,
+      lblMachine: readTextHalo('f12-lbl-machine'),
+      subMachine: readTextHalo('f12-sub-machine'),
+      lblQuota: readTextHalo('f12-lbl-quota'),
+      subQuota: readTextHalo('f12-sub-quota'),
+      machineHaloGapPx: el('f12-sub-machine').getBoundingClientRect().top - el('f12-lbl-machine').getBoundingClientRect().bottom,
+      quotaHaloGapPx: el('f12-sub-quota').getBoundingClientRect().top - el('f12-lbl-quota').getBoundingClientRect().bottom,
+      codeBash: readCode('f12-code-bash', 'f12-code-wrap-bash', 'f12-code-bash-inner'),
+      codeJson: readCode('f12-code-json', 'f12-code-wrap-json', 'f12-code-json-inner'),
+      codeShortHeight: el('f12-code-short').getBoundingClientRect().height,
+    };
+  })()`;
+
+  for (const [label, theme, scheme, contrast] of [
+    ['light', 'light', 'light', 'no-preference'],
+    ['dark', 'dark', 'dark', 'no-preference'],
+    ['hcDark', 'dark', 'dark', 'more'],
+  ]) {
+    await gecko.exec(`document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)});`);
+    await gecko.setEmulatedMedia([
+      { name: 'prefers-color-scheme', value: scheme },
+      { name: 'prefers-contrast', value: contrast },
+    ]);
+    const snap = await gecko.eval(probe);
+
+    const surfaceRgb = parseGeckoRgb(snap.surfaceElevated);
+    assert.ok(surfaceRgb, `${label} --egd-surface-elevated resolved (${snap.surfaceElevated})`);
+
+    for (const [key, item] of [
+      ['lblMachine', snap.lblMachine],
+      ['subMachine', snap.subMachine],
+      ['lblQuota', snap.lblQuota],
+      ['subQuota', snap.subQuota],
+    ]) {
+      assert.ok(
+        String(item.paintOrder || '').includes('stroke'),
+        `${label} ${key} paintOrder contains stroke (got ${item.paintOrder})`,
+      );
+      assert.equal(item.strokeWidth, '3px', `${label} ${key} strokeWidth === 3px (got ${item.strokeWidth})`);
+      assert.equal(item.strokeLinejoin, 'round', `${label} ${key} strokeLinejoin === round (got ${item.strokeLinejoin})`);
+      assert.equal(
+        item.stroke,
+        snap.surfaceElevated,
+        `${label} ${key} stroke resolves to --egd-surface-elevated (${item.stroke} vs ${snap.surfaceElevated})`,
+      );
+      const fillRgb = parseGeckoRgb(item.fill);
+      assert.ok(fillRgb, `${label} ${key} fill resolved (${item.fill})`);
+      const ratio = contrastRatio(fillRgb, surfaceRgb);
+      assert.ok(ratio >= 4.5, `${label} ${key} text fill contrast >= 4.5:1 (got ${ratio.toFixed(2)}:1)`);
+    }
+    assert.ok(
+      snap.machineHaloGapPx > 0,
+      `${label} machine label/sublabel 3px halo vertical gap > 0 (got ${snap.machineHaloGapPx.toFixed(2)}px)`,
+    );
+    assert.ok(
+      snap.quotaHaloGapPx > 0,
+      `${label} quota label/sublabel 3px halo vertical gap > 0 (got ${snap.quotaHaloGapPx.toFixed(2)}px)`,
+    );
+
+    for (const [key, code] of [
+      ['codeBash', snap.codeBash],
+      ['codeJson', snap.codeJson],
+    ]) {
+      assert.equal(code.whiteSpace, 'pre-wrap', `${label} ${key} white-space is pre-wrap`);
+      assert.equal(code.overflowWrap, 'anywhere', `${label} ${key} overflow-wrap is anywhere`);
+      assert.equal(code.wordBreak, 'break-word', `${label} ${key} word-break is break-word`);
+      assert.equal(code.scrollbarWidth, 'thin', `${label} ${key} scrollbar-width is thin`);
+      assert.equal(code.innerWhiteSpace, 'pre-wrap', `${label} ${key} code white-space is pre-wrap`);
+      assert.equal(code.innerOverflowWrap, 'anywhere', `${label} ${key} code overflow-wrap is anywhere`);
+      assert.equal(code.innerWordBreak, 'break-word', `${label} ${key} code word-break is break-word`);
+      assert.ok(
+        code.scrollWidth <= code.clientWidth + 1,
+        `${label} ${key} 420px Side-Dock zero horizontal clip (scrollWidth=${code.scrollWidth}, clientWidth=${code.clientWidth})`,
+      );
+      assert.ok(
+        code.wrapScrollWidth <= code.wrapClientWidth + 1,
+        `${label} ${key} wrapper zero horizontal clip (wrapScrollWidth=${code.wrapScrollWidth}, wrapClientWidth=${code.wrapClientWidth})`,
+      );
+      assert.ok(
+        code.height > snap.codeShortHeight * 1.6,
+        `${label} ${key} actually wraps onto multiple lines (height=${code.height.toFixed(1)}px vs single=${snap.codeShortHeight.toFixed(1)}px)`,
+      );
+    }
+  }
+});

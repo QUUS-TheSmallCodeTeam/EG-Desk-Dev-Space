@@ -35087,6 +35087,35 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding-inline-end: max(var(--egdv-ch1-pad-end, 96px), 98px);
 }
 
+/* ---- 13e. Flow 12 Final Visual Craft: Ontology SVG Text Knockout Halo & 420px Side-Dock Chat Code Block Soft-Wrap ---- */
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label,
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel,
+:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-label,
+:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel {
+  paint-order: stroke fill;
+  stroke: var(--egd-surface-elevated);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel,
+:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel {
+  transform: translateY(2px);
+}
+:root.egd-design-virtual #egd-side-dock .egd-codex-code-block {
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  scrollbar-width: thin;
+  scrollbar-color: var(--egd-outline) transparent;
+}
+:root.egd-design-virtual #egd-side-dock .egd-codex-code-block code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 /* ---- 14. Shared Keyboard Focus Ring, Motion, and High-Contrast / Forced-Colors Parity ---- */
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn, .egd-resource-utilization-settings-btn):focus-visible,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]:focus-visible,
