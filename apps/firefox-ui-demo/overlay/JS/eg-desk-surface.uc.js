@@ -12020,16 +12020,50 @@
     }
   }
 
+  function dismissTransientDeskPopovers({ except = null } = {}) {
+    if (except !== 'resource-detail' && typeof resourceGadget !== 'undefined') {
+      try { resourceGadget?._closeDetail?.(false); } catch {}
+    }
+    if (except !== 'rail-search' && state.railSearch?.open && typeof closeRailSearchPanel === 'function') {
+      try { closeRailSearchPanel({ restoreFocus: false, clearQuery: true }); } catch {}
+    }
+    if (except !== 'agenda-switcher' && state.agenda?.switcherOpen && typeof closeAgendaSwitcher === 'function') {
+      try { closeAgendaSwitcher({ restoreFocus: false }); } catch {}
+    }
+    if (except !== 'joint-panel' && typeof closeJointPanelIfOpen === 'function') {
+      try { closeJointPanelIfOpen(); } catch {}
+    }
+    if (except !== 'dock-menu' && typeof closeDockMenu === 'function' && document.getElementById('egd-dock-menu')) {
+      try { closeDockMenu({ restoreFocus: false }); } catch {}
+    }
+    if (except !== 'desk-menu' && typeof closeDeskMenu === 'function' && document.getElementById('egd-desk-menu')) {
+      try { closeDeskMenu({ restoreFocus: false }); } catch {}
+    }
+    if (except !== 'desk-history' && typeof closeDeskHistoryPanel === 'function' && document.getElementById('egd-desk-history')) {
+      try { closeDeskHistoryPanel({ restoreFocus: false }); } catch {}
+    }
+    if (except !== 'board-history' && typeof closeBoardHistoryPanel === 'function' && document.getElementById('egd-board-history')) {
+      try { closeBoardHistoryPanel({ restoreFocus: false }); } catch {}
+    }
+  }
+
   function updateRailSearchPanelPlacement(panel = document.getElementById('egd-rail-search-results')) {
     const anchor = document.querySelector('.egd-rail-search');
     if (!panel || !anchor) return;
     const rect = anchor.getBoundingClientRect();
+    const railRect = document.getElementById('egd-desk-rail')?.getBoundingClientRect?.() || null;
     const hud = document.getElementById('egd-hud');
     const hudRect = hud && !hud.classList.contains('egd-hud-hidden') ? hud.getBoundingClientRect() : null;
-    const safeRight = hudRect ? Math.max(rect.left + 320, hudRect.left - 12) : window.innerWidth - 16;
-    const width = Math.max(320, Math.min(rect.width, safeRight - rect.left));
-    panel.style.left = `${Math.round(rect.left)}px`;
-    panel.style.top = `${Math.round(rect.bottom + 8)}px`;
+    const insets = typeof sideDockReservedInsetsNow === 'function' ? sideDockReservedInsetsNow() : { left: 0, right: 0 };
+    const safeLeft = Math.max(16, (insets.left || 0) + 16);
+    const sideDockSafeRight = insets.right > 0 ? window.innerWidth - insets.right - 16 : window.innerWidth - 16;
+    const hudSafeRight = hudRect ? Math.max(safeLeft + 320, hudRect.left - 12) : window.innerWidth - 16;
+    const safeRight = Math.max(safeLeft + 320, Math.min(sideDockSafeRight, hudSafeRight));
+    const width = Math.max(320, Math.min(rect.width, safeRight - safeLeft));
+    const clampedLeft = Math.max(safeLeft, Math.min(rect.left, safeRight - width));
+    const topPx = Math.max(Math.round(rect.bottom + 8), railRect ? Math.round(railRect.bottom + 8) : 0);
+    panel.style.left = `${Math.round(clampedLeft)}px`;
+    panel.style.top = `${topPx}px`;
     panel.style.width = `${Math.round(width)}px`;
   }
 
@@ -12041,7 +12075,13 @@
     if (typeof drawerReuseOn === 'function' && drawerReuseOn() && panel) closeRailSearchPanel.cache = panel; // DRAWER-REUSE
     panel?.remove();
     state.railSearch.open = false;
-    if (options.clearQuery) state.railSearch.query = '';
+    if (options.clearQuery) {
+      state.railSearch.query = '';
+      const input = document.querySelector?.('.egd-rail-search-input');
+      if (input && input.value !== '') input.value = '';
+      const clearBtn = document.querySelector?.('.egd-rail-search-clear');
+      if (clearBtn) clearBtn.hidden = true;
+    }
     document.querySelector('.egd-rail-search')?.classList.remove('egd-rail-search-open');
     const prevFocus = state.railSearch.previousFocus;
     if (options.restoreFocus && prevFocus?.isConnected && !prevFocus.hidden && typeof prevFocus.focus === 'function') {
@@ -12212,8 +12252,11 @@
 
   function openRailSearchPanel() {
     let panel = document.getElementById('egd-rail-search-results');
-    if (state.agenda?.switcherOpen && typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher({ restoreFocus: false });
-    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'rail-search' });
+    else {
+      if (state.agenda?.switcherOpen && typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher({ restoreFocus: false });
+      if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
+    }
     if (!panel) {
   // DRAWER-REUSE-BEGIN
       if (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeRailSearchPanel.cache) {
@@ -13130,9 +13173,11 @@
       closeAgendaSwitcher();
       return;
     }
-    if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
-    if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
-    if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'agenda-switcher' });
+    else {
+      if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
+      if (typeof closeJointPanelIfOpen === 'function') closeJointPanelIfOpen();
+    }
     const panel = (typeof drawerReuseOn === 'function' && drawerReuseOn() && closeAgendaSwitcher.cache) || el('div', { id: 'egd-agenda-switcher', class: 'egd-edge egd-frosted' });
     if (typeof drawerReuseOn === 'function' && drawerReuseOn()) closeAgendaSwitcher.cache = null; // DRAWER-REUSE
     renderAgendaSwitcherPanel(panel);
@@ -15318,6 +15363,7 @@
     }
     if (state.cardFullscreen?.mode === 'focus' && state.surface?.initialBrowserFocus
         && state.cardFullscreen.cardId === state.surface.browserCardId) return;
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
     if (typeof progressiveDisclosureOnSignal === 'function') progressiveDisclosureOnSignal('card_created', { kind: 'minimap' }); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
     const input = el('input', { type: 'search', class: 'egd-minimap-search', maxlength: String(MinimapLayout.MINIMAP_QUERY_MAX),
       'aria-label': '열린 보드와 카드 이름 검색', 'aria-controls': 'egd-minimap-search-results',
@@ -15761,6 +15807,7 @@
         onclick: (event) => {
           event.stopPropagation();
           if (opened === spec.id) { close(); return; }
+          if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'resource-detail' });
           opened = spec.id;
           detail.hidden = false;
           for (const [id, control] of buttons) control.setAttribute('aria-expanded', String(id === opened));
@@ -15817,7 +15864,8 @@
           const hiddenNow = document.hidden || (quietNow && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default on)
           if (!hiddenNow) {
             const rawInterval = quietNow ? idleQuietPollIntervalMs(Boolean(opened)) : pollMs; // EGDESK_IDLE_QUIET_POLLING (default on)
-            const nextInterval = rawInterval != null && snapshot?.cpu?.status === 'warming' ? Math.min(rawInterval, 1000) : rawInterval;
+            const warmingNow = !snapshot || snapshot?.cpu?.status === 'warming' || snapshot?.network?.status === 'warming';
+            const nextInterval = rawInterval != null && warmingNow ? Math.min(rawInterval, 1000) : rawInterval;
             if (nextInterval != null) { // EGDESK_IDLE_QUIET_POLLING (default on)
             if (quietNow) lastScheduledIntervalMs = nextInterval; // EGDESK_IDLE_QUIET_POLLING (default on)
             const delay = refreshOnResume ? 0 : Math.max(0, nextInterval - (performance.now() - startedAt));
@@ -15845,6 +15893,16 @@
         void refresh();
       }
       render();
+    };
+    gadget._wakeFromBridgeReconnect = () => {
+      if (disposed || document.hidden) return;
+      if (timer) { window.clearTimeout(timer); timer = null; }
+      if (pending) {
+        refreshOnResume = true;
+        return;
+      }
+      refreshOnResume = false;
+      void refresh();
     };
     const onHoverRefresh = () => {
       if (disposed || pending || document.hidden) return;
@@ -33672,7 +33730,11 @@
         if (keptTasks) Object.assign(state.codex, keptTasks);
       }
       if (accountKey) state.codex.codexAccountKey = accountKey;
+      const wasCodexConnected = state.codex.connected === true;
       Object.assign(state.codex, patch);
+      if (!wasCodexConnected && state.codex.connected === true && typeof resourceGadget !== 'undefined') {
+        try { resourceGadget?._wakeFromBridgeReconnect?.(); } catch {}
+      }
       if (Object.hasOwn(patch, 'engines') && typeof progressiveDisclosureSyncEngines === 'function') progressiveDisclosureSyncEngines(patch.engines); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       if (typeof progressiveDisclosureOn === 'function' && progressiveDisclosureOn() && typeof progressiveDisclosureSyncMountedEngineChips === 'function' && (Object.hasOwn(patch, 'engines') || Object.hasOwn(patch, 'authStatus') || Object.hasOwn(patch, 'connected') || Object.hasOwn(patch, 'error') || Object.hasOwn(patch, 'bridgeError'))) progressiveDisclosureSyncMountedEngineChips(true); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       state.codex.threads = state.codex.threads.map(thread => ChatState.reconcileNativeThread(thread, state.codex.authStatus, state.codex));
@@ -38804,6 +38866,7 @@
     const fullscreen = state.cardFullscreen;
     if (!fullscreen || fullscreen.mode !== 'focus' || state.surface?.initialBrowserFocus) return false;
     if (!secondCard || !secondCard.isConnected || secondCard.id === fullscreen.cardId) return false;
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
     if (secondCard._deskWindowShell?.isCollapsed?.()) {
       try { secondCard._deskWindowShell.setCollapsed(false, { quiet: true }); } catch {}
     } else if (secondCard.classList?.contains?.('egd-card-collapsed') && typeof secondCard._setWindowCollapsed === 'function') {
@@ -38813,6 +38876,7 @@
       secondCard.classList.remove('egd-card-collapsed');
       if (typeof syncCardMinimizedTile === 'function') syncCardMinimizedTile(secondCard, false);
     }
+    const wasPinnedInSideDock = Boolean(typeof sideDockInstance !== 'undefined' && sideDockInstance?.isPinned?.(secondCard));
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(secondCard);
     if (fullscreen.split && fullscreen.split.cardId !== secondCard.id) {
       exitFocusSplit({ reframe: false });
@@ -38823,6 +38887,7 @@
         rect: getCardRect(secondCard),
         _savedMaxWidth: secondCard.style.maxWidth || '',
         _savedMaxHeight: secondCard.style.maxHeight || '',
+        wasPinnedInSideDock,
         ratio: FocusStage.clampFocusSplitRatio(ratio ?? FocusStage.FOCUS_SPLIT_DEFAULT_RATIO),
         activePane: 'primary',
       };
@@ -38850,6 +38915,9 @@
       if (secondCard.style) {
         if ('_savedMaxWidth' in split) secondCard.style.maxWidth = split._savedMaxWidth;
         if ('_savedMaxHeight' in split) secondCard.style.maxHeight = split._savedMaxHeight;
+      }
+      if (split.wasPinnedInSideDock && secondCard.isConnected && typeof sideDockInstance !== 'undefined' && !sideDockInstance?.isPinned?.(secondCard)) {
+        try { sideDockInstance.pinCard(secondCard, { activate: true }); } catch {}
       }
     }
     document.documentElement?.classList?.remove?.(FocusStage.FOCUS_SPLIT_CLASS);
@@ -39325,6 +39393,9 @@
         markAgendaDirty('unpin-side-dock', card);
       },
       onLayoutChange: (info = {}) => {
+        if (info?.visible && ['pin', 'expand', 'open-empty'].includes(info?.reason || '')) {
+          if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
+        }
         syncSideDockTriggers();
         if (state.cardFullscreen) syncCardFullscreenLayout({ reframe: true });
         try { refreshDeskMinimap?.(); } catch {}
@@ -41073,9 +41144,11 @@
       if ('_savedMaxHeight' in bag) target.style.maxHeight = bag._savedMaxHeight;
     };
     let splitSecondCard = null;
+    let repinSplitSecondCard = false;
     if (fullscreen?.split) {
       const split = fullscreen.split;
       fullscreen.split = null;
+      repinSplitSecondCard = Boolean(split.wasPinnedInSideDock);
       splitSecondCard = document.getElementById(split.cardId);
       if (splitSecondCard) {
         splitSecondCard.classList.remove(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
@@ -41094,6 +41167,9 @@
     const rootClasses = document.documentElement?.classList;
     for (const cls of [FocusStage.FOCUS_STAGE_CLASS, FocusStage.FOCUS_SPLIT_CLASS, FocusStage.FOCUS_TRANSITION_CLASS]) {
       rootClasses?.remove?.(cls);
+    }
+    if (repinSplitSecondCard && splitSecondCard?.isConnected && typeof sideDockInstance !== 'undefined' && !sideDockInstance?.isPinned?.(splitSecondCard)) {
+      try { sideDockInstance.pinCard(splitSecondCard, { activate: true }); } catch {}
     }
     syncSideDockTriggers();
   }
@@ -41156,6 +41232,7 @@
 
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(card);
@@ -41173,6 +41250,18 @@
     state.cardFocusIntent = null;
     const previousActiveElement = typeof Element !== 'undefined' && document.activeElement instanceof Element
       ? document.activeElement : null;
+    let suspendedTourBriefId = null;
+    if (focusView && typeof spatialBriefControllerInstance !== 'undefined' && spatialBriefControllerInstance?.getTourState?.()?.active) {
+      const tourPolicy = state._focusTourPolicy === 'stop' ? 'stop' : 'suspend';
+      if (tourPolicy === 'stop') {
+        try { spatialBriefControllerInstance.stopTour?.(); } catch {}
+      } else {
+        try {
+          const suspendRes = spatialBriefControllerInstance.suspendTour?.();
+          if (suspendRes?.ok && suspendRes.suspended) suspendedTourBriefId = suspendRes.briefId || null;
+        } catch {}
+      }
+    }
     state.cardFullscreen = {
       cardId: card.id,
       rect: getCardRect(card),
@@ -41180,6 +41269,7 @@
       previousHudHidden,
       previousMinimapOpen,
       previousActiveElement,
+      suspendedTourBriefId,
       zIndex: ++cardZ,
       mode: focusView ? 'focus' : 'maximized',
       hudMode: 'hidden',
@@ -41233,6 +41323,7 @@
     restoreHudAfterCardFullscreen(fullscreen);
     // 크게 보는 동안 사용자가 미니맵을 다시 열었으면 그대로 둔다(토글로 닫지 않는다).
     if (fullscreen.previousMinimapOpen && !document.getElementById('egd-desk-minimap')) toggleDeskMinimap();
+    const hasSuspendedTour = Boolean(fullscreen.suspendedTourBriefId && typeof spatialBriefControllerInstance !== 'undefined');
     if (!options.preserveCamera && initialBrowserFocus && fullscreenCard?.isConnected && options.restoreRect !== false
         && typeof state.setCanvasViewportTarget === 'function') {
       // The first Browser's restoreRect may be the full initial viewport at
@@ -41257,12 +41348,15 @@
       const camera = SurfaceState.fitSurfaceCamera(
         persistentEntityGeometry(fullscreenCard), safeViewportRect({ avoidHud: false }));
       state.setCanvasViewportTarget(camera, { immediate: true });
-    } else if (!options.preserveCamera && options.restoreRect !== false && fullscreen.previousCamera) {
+    } else if (!options.preserveCamera && !hasSuspendedTour && options.restoreRect !== false && fullscreen.previousCamera) {
       if (typeof focusStageAnimateExit === 'function' && fullscreen._focusStageApplied && !options.immediate) {
         focusStageAnimateExit(fullscreen.previousCamera, options);
       } else {
         state.setCanvasViewportTarget?.(fullscreen.previousCamera, { immediate: true });
       }
+    }
+    if (hasSuspendedTour) {
+      try { spatialBriefControllerInstance.resumeTour?.(fullscreen.suspendedTourBriefId, { reframe: true }); } catch {}
     }
     if (fullscreenCard?.isConnected) setActiveEntity(fullscreenCard);
     if (!options.skipFocusRestore && options.restoreRect !== false) {

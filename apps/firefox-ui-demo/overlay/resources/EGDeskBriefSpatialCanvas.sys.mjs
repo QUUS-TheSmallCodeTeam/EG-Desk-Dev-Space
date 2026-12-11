@@ -4225,6 +4225,7 @@ export function createSpatialBriefController({
     if (!entry || !entry.tour || !entry.tour.active) {
       return {
         active: false,
+        suspended: false,
         briefId: entry?.plan?.briefId || fallbackBriefId || null,
         stepIndex: -1,
         totalSteps: 0,
@@ -4236,6 +4237,7 @@ export function createSpatialBriefController({
     const currentStop = stops[entry.tour.stepIndex] || null;
     return {
       active: true,
+      suspended: Boolean(entry.tour.suspended),
       briefId: entry.plan.briefId,
       stepIndex: entry.tour.stepIndex,
       totalSteps: stops.length,
@@ -4315,6 +4317,58 @@ export function createSpatialBriefController({
         });
       }
     }
+  }
+
+  function suspendTour(briefId = null) {
+    const targetBriefId = briefId || activeTourBriefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry || !entry.tour || !entry.tour.active) {
+      return {
+        ok: false,
+        suspended: false,
+        ...formatTourState(entry, targetBriefId),
+      };
+    }
+    if (entry.tour.suspended) {
+      return {
+        ok: true,
+        suspended: true,
+        ...formatTourState(entry, targetBriefId),
+      };
+    }
+    entry.tour.suspended = true;
+    if (entry.tour.hudEl) {
+      entry.tour.hudEl.hidden = true;
+      setDataAttr(entry.tour.hudEl, 'tourSuspended', 'data-tour-suspended', 'true');
+    }
+    return {
+      ok: true,
+      suspended: true,
+      ...formatTourState(entry, targetBriefId),
+    };
+  }
+
+  function resumeTour(briefId = null, { reframe = true } = {}) {
+    const targetBriefId = briefId || activeTourBriefId || activeBriefId;
+    const entry = targetBriefId ? entries.get(targetBriefId) : null;
+    if (!entry || !entry.tour || !entry.tour.active || !entry.tour.suspended) {
+      return {
+        ok: false,
+        resumed: false,
+        ...formatTourState(entry, targetBriefId),
+      };
+    }
+    entry.tour.suspended = false;
+    if (entry.tour.hudEl) {
+      entry.tour.hudEl.hidden = false;
+      clearDataAttr(entry.tour.hudEl, 'tourSuspended', 'data-tour-suspended');
+    }
+    syncTourDomAndCallbacks(entry, { silent: !reframe });
+    return {
+      ok: true,
+      resumed: true,
+      ...formatTourState(entry, targetBriefId),
+    };
   }
 
   function stopTour(briefId = null) {
@@ -4456,7 +4510,7 @@ export function createSpatialBriefController({
     mountedTourHuds.set(entry.plan.briefId, hudEl);
 
     const onTourKeydown = ev => {
-      if (!ev || !entry.tour?.active) return;
+      if (!ev || !entry.tour?.active || entry.tour.suspended) return;
       if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       if (isEditableElement(ev.target) || isEditableElement(doc?.activeElement)) return;
@@ -4483,6 +4537,7 @@ export function createSpatialBriefController({
 
     entry.tour = {
       active: true,
+      suspended: false,
       stepIndex: startIndex,
       stops,
       hudEl,
@@ -4923,6 +4978,8 @@ export function createSpatialBriefController({
     startTour,
     nextTourStep,
     prevTourStep,
+    suspendTour,
+    resumeTour,
     stopTour,
     getTourState,
     openNoteEditor,

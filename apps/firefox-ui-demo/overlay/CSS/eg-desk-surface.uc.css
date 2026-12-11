@@ -35361,6 +35361,40 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-EVEMESSYCRAFT-END */
 
+/* EGD-DESIGN-V9-OVERLAYHYGIENE-BEGIN */
+/* Flow 17 Interleaved Overlay Hygiene:
+   1) Command Search (#egd-rail-search-results) & Board Switcher (#egd-agenda-switcher) rise above Minimap (100090), Side-Dock (100080), and Preset Bag (99999).
+   2) Board Switcher clears Left Preset Bag cleanly (left >= 112px), and Minimap temporarily recedes while Command Search or Board Switcher is open (zero 3-way clash; restores on close).
+   3) Spatial Brief Tour HUD centers cleanly inside free canvas space beside open Side-Dock (0px overlap on both right & left dock modes).
+   4) Defense-in-depth hide for Spatial Brief Tour HUD during Focus / Fullscreen modes. */
+:root.egd-design-virtual #egd-rail-search-results {
+  z-index: 100135;
+}
+:root.egd-design-virtual #egd-agenda-switcher {
+  z-index: 100130;
+  left: max(112px, calc((100vw - min(100vw - 176px, 900px)) / 2));
+}
+@media (min-width: 1280px) {
+  :root.egd-design-virtual #egd-agenda-switcher {
+    left: max(112px, calc((100vw - min(100vw - 176px, 1100px)) / 2));
+  }
+}
+:root.egd-design-virtual:has(#egd-rail-search-results, #egd-agenda-switcher) #egd-desk-minimap {
+  display: none;
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) .egd-brief-spatial-tour-hud {
+  left: calc((100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
+  max-width: min(640px, calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 32px));
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) .egd-brief-spatial-tour-hud {
+  left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
+  max-width: min(640px, calc(100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 32px));
+}
+:root.egd-design-virtual:is(.egd-card-focus-active, .egd-browser-fullscreen-active) .egd-brief-spatial-tour-hud {
+  display: none;
+}
+/* EGD-DESIGN-V9-OVERLAYHYGIENE-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
