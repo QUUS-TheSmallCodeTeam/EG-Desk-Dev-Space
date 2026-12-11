@@ -1359,6 +1359,45 @@ export function summarizeVisualBrief(brief) {
 }
 
 /**
+ * Pure 2-way feedback helper summarizing 1st-person visual approval receipt
+ * decisions across a Visual Brief (Philosophy #6) so external agents
+ * (Antigravity / Claude Code / Codex) can read back user 1-click approvals.
+ * Returns `null` when the brief contains no `approval-receipt` blocks.
+ */
+export function summarizeBriefApprovals(brief) {
+  if (!PLAIN_OBJ(brief) || !Array.isArray(brief.blocks)) return null;
+  let pending = 0;
+  let approved = 0;
+  let cancelled = 0;
+  const receipts = [];
+  for (const block of brief.blocks) {
+    if (!PLAIN_OBJ(block) || block.type !== 'approval-receipt') continue;
+    const status = APPROVAL_RECEIPT_STATUSES.includes(block.status) ? block.status : 'pending';
+    if (status === 'approved') approved += 1;
+    else if (status === 'cancelled') cancelled += 1;
+    else pending += 1;
+    receipts.push({
+      blockId: block.id || '',
+      requestId: block.requestId || block.id || '',
+      actionType: block.actionType || 'external-post',
+      headline: block.headline || block.title || '',
+      targetLabel: block.targetLabel || '',
+      status,
+      decidedAt: Number.isSafeInteger(block.decidedAt) && block.decidedAt > 0 ? block.decidedAt : null,
+    });
+  }
+  if (receipts.length === 0) return null;
+  return {
+    total: receipts.length,
+    pending,
+    approved,
+    cancelled,
+    allSettled: pending === 0,
+    receipts,
+  };
+}
+
+/**
  * Pure 2-way feedback helper summarizing user-checked checklist decisions
  * across a Visual Brief so external agents (Antigravity / Claude Code) can
  * immediately read back `{ checkedCount, totalCount, checkedLabels, uncheckedLabels }`.

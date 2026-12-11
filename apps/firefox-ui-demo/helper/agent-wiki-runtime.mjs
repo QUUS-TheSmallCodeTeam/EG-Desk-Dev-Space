@@ -541,6 +541,58 @@ export function createAgentWikiRuntime({
     return { ok: true, revoked }
   }
 
+  function runSandboxLint({ agentId = defaultAgentId } = {}) {
+    const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const healthOut = getHealth({ agentId: resolvedAgent })
+    const idxOut = listIndex({ agentId: resolvedAgent, limit: 200 })
+    const findings = []
+    const expiredCount = Number(healthOut?.health?.expired?.count) || 0
+    if (expiredCount > 0) {
+      findings.push({ kind: 'expired', count: expiredCount, severity: 'warn', detail: `만료된 기억 ${expiredCount}건 정리 검토` })
+    }
+    const staleRefs = Array.isArray(healthOut?.health?.staleReferences) ? healthOut.health.staleReferences : []
+    if (staleRefs.length > 0) {
+      findings.push({ kind: 'stale-reference', count: staleRefs.length, severity: 'warn', detail: `오래된 참조 ${staleRefs.length}건 재확인 필요` })
+    }
+    if (idxOut.quarantinedCount > 0) {
+      findings.push({ kind: 'acl-quarantined', count: idxOut.quarantinedCount, severity: 'info', detail: `권한 회수로 격리된 기억 ${idxOut.quarantinedCount}건 유지 중` })
+    }
+    const byNormTitle = new Map()
+    for (const item of idxOut.items || []) {
+      const key = String(item?.title || '').trim().toLowerCase().replace(/\s+/g, ' ')
+      if (!key) continue
+      const bucket = byNormTitle.get(key) || []
+      bucket.push(item.id)
+      byNormTitle.set(key, bucket)
+    }
+    const duplicateTitles = [...byNormTitle.entries()].filter(([, ids]) => ids.length > 1)
+    if (duplicateTitles.length > 0) {
+      findings.push({
+        kind: 'duplicate-title',
+        count: duplicateTitles.length,
+        severity: 'info',
+        detail: `중복 제목 후보 ${duplicateTitles.length}건 병합 검토`,
+        titles: duplicateTitles.slice(0, 10).map(([t]) => t),
+      })
+    }
+    return {
+      ok: true,
+      agentId: resolvedAgent,
+      writeGuard: 'sandbox-only-no-prod-merge',
+      paidSpendKrw: 0,
+      dryRun: true,
+      findings,
+      summary: {
+        totalActiveRecords: idxOut.items.length,
+        quarantinedCount: idxOut.quarantinedCount,
+        expiredCount,
+        staleReferencesCount: staleRefs.length,
+        duplicateTitlesCount: duplicateTitles.length,
+        aclEpoch: healthOut.aclEpoch,
+      },
+    }
+  }
+
   function listOrgTombstones() {
     return loadTombstones()
   }
@@ -575,6 +627,7 @@ export function createAgentWikiRuntime({
     shareToOrg,
     revokeOrgShare,
     listOrgTombstones,
+    runSandboxLint,
     close,
   })
 }
@@ -630,6 +683,15 @@ export function createAgentWikiHttpHandler({
       if (req.method === 'GET' && route === '/v1/agent-wiki/health') {
         const out = runtime.getHealth({
           agentId: url.searchParams.get('agentId') || undefined,
+        })
+        send(res, 200, out)
+        return true
+      }
+
+      if (req.method === 'POST' && route === '/v1/agent-wiki/lint') {
+        const body = await readBody(req, { maxBytes: 8192 }).catch(() => ({}))
+        const out = runtime.runSandboxLint({
+          agentId: body?.agentId || url.searchParams.get('agentId') || undefined,
         })
         send(res, 200, out)
         return true

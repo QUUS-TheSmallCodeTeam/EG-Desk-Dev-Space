@@ -1653,6 +1653,14 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   wikiInspectRevisionLabel: (n) => `수정 이력 ${n}건`,
   wikiInspectEmptyBody: '추가 본문 없이 요약만 기록된 항목입니다.',
   wikiInspectQuarantined: '권한이 회수되어 상세 내용을 표시할 수 없습니다.',
+  wikiEditOpen: '수정',
+  wikiEditSave: '저장',
+  wikiEditCancel: '취소',
+  wikiEditPlaceholder: '수정할 내용을 입력하세요...',
+  wikiEditReason: '사용자 직접 수정',
+  wikiEditDone: (title) => `"${title}" 기억을 수정해 새 이력으로 저장했습니다.`,
+  wikiEditFail: '기억 수정을 저장하지 못했습니다.',
+  wikiEditSecretBlocked: '비밀번호·API 키 같은 기술 시크릿은 기억에 저장할 수 없습니다.',
   wikiSearchEmpty: (q) => `"${q}"에 맞는 에이전트 기억이 없습니다.`,
   wikiFormatSource: (srcRef) => {
     const raw = String(srcRef || '').trim();

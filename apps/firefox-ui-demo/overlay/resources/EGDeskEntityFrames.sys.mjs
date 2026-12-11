@@ -418,6 +418,30 @@ export function createEntityFrameStore(options = {}) {
   };
 
   const frames = new Map();
+  let conceptLinks = [];
+
+  const normalizeConceptLinks = (rawLinks) => {
+    const out = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(rawLinks) ? rawLinks : []) {
+      if (!isPlainObject(raw)) continue;
+      const fromFrameId = cleanString(raw.fromFrameId);
+      const toFrameId = cleanString(raw.toFrameId);
+      if (!fromFrameId || !toFrameId || fromFrameId === toFrameId) continue;
+      const key = `${fromFrameId}->${toFrameId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        id: cleanString(raw.id) || key,
+        fromFrameId,
+        toFrameId,
+        kind: ['causal', 'temporal', 'reference'].includes(raw.kind) ? raw.kind : 'causal',
+        label: String(raw.label || '').trim().slice(0, 40),
+      });
+      if (out.length >= 64) break;
+    }
+    return out;
+  };
   let seq = 0;
 
   const emit = (detail) => {
@@ -877,14 +901,24 @@ export function createEntityFrameStore(options = {}) {
     const existing = frames.get(id);
     if (!existing) return { removed: false, frame: null };
     frames.delete(id);
+    conceptLinks = conceptLinks.filter((l) => l.fromFrameId !== id && l.toFrameId !== id);
     const snapshot = cloneFrame(existing);
     emit({ type: 'remove', frameId: id, subjectId: existing.subjectId, frame: snapshot });
     return { removed: true, frame: snapshot };
   };
 
+  const setConceptLinks = (nextLinks = []) => {
+    conceptLinks = normalizeConceptLinks(nextLinks);
+    emit({ type: 'concept-links', count: conceptLinks.length });
+    return conceptLinks.map((l) => ({ ...l }));
+  };
+
+  const listConceptLinks = () => conceptLinks.map((l) => ({ ...l }));
+
   const serialize = () => ({
     version: ENTITY_FRAME_STORAGE_VERSION,
     frames: Array.from(frames.values()).map(cloneFrame),
+    ...(conceptLinks.length > 0 ? { conceptLinks: listConceptLinks() } : {}),
   });
 
   const hydrate = (input) => {
@@ -940,9 +974,13 @@ export function createEntityFrameStore(options = {}) {
       });
     }
 
+    conceptLinks = Array.isArray(parsed.conceptLinks)
+      ? normalizeConceptLinks(parsed.conceptLinks).filter((l) => frames.has(l.fromFrameId) && frames.has(l.toFrameId))
+      : [];
+
     const list = listFrames();
     emit({ type: 'hydrate', count: list.length, frames: list });
-    return { ok: true, count: list.length, frames: list };
+    return { ok: true, count: list.length, frames: list, conceptLinks: listConceptLinks() };
   };
 
   const buildOntologySyncPayload = (frameId) => {
@@ -978,6 +1016,8 @@ export function createEntityFrameStore(options = {}) {
     recomputeFrameBounds,
     updateFrameMetadata,
     removeFrame,
+    setConceptLinks,
+    listConceptLinks,
     getFrame,
     getFrameBySubject,
     getFrameForCard,
@@ -1112,6 +1152,44 @@ export function computeConceptFlowEdges(frames = [], links = []) {
   return edges;
 }
 
+/**
+ * Pure Philosophy #3 mapper: builds directional Concept Flow Links between promoted
+ * Entity Frames from real Ontology graph relations/edges (zero invented links).
+ */
+export function buildConceptLinksFromOntologyGraph(frames = [], graph = null) {
+  const bySubject = new Map();
+  for (const f of Array.isArray(frames) ? frames : []) {
+    if (f?.frameId && f?.subjectId) bySubject.set(String(f.subjectId), f.frameId);
+  }
+  if (bySubject.size < 2 || !graph || typeof graph !== 'object') return [];
+  const rawEdges = Array.isArray(graph.edges)
+    ? graph.edges
+    : (Array.isArray(graph.relations) ? graph.relations : []);
+  const out = [];
+  const seen = new Set();
+  for (const edge of rawEdges) {
+    if (!edge || typeof edge !== 'object') continue;
+    const fromSubj = String(edge.from || edge.source || edge.fromSubjectId || '').trim();
+    const toSubj = String(edge.to || edge.target || edge.toSubjectId || '').trim();
+    const fromFrameId = bySubject.get(fromSubj);
+    const toFrameId = bySubject.get(toSubj);
+    if (!fromFrameId || !toFrameId || fromFrameId === toFrameId) continue;
+    const key = `${fromFrameId}->${toFrameId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rawKind = String(edge.kind || edge.relation || edge.type || '').toLowerCase();
+    const kind = /next|after|before|follow|temporal|timeline|step|sequence/.test(rawKind)
+      ? 'temporal'
+      : /ref|mention|related|link|see/.test(rawKind)
+        ? 'reference'
+        : 'causal';
+    const label = String(edge.label || edge.relationLabel || edge.predicate || '').trim().slice(0, 40);
+    out.push({ id: edge.id || key, fromFrameId, toFrameId, kind, label });
+    if (out.length >= 64) break;
+  }
+  return out;
+}
+
 export function createEntityFrameController(doc, options = {}) {
   const store = options.store || createEntityFrameStore(options);
   const container = options.container || null;
@@ -1189,7 +1267,10 @@ export function createEntityFrameController(doc, options = {}) {
   };
 
   const syncFlowEdges = () => {
-    const edges = computeConceptFlowEdges(store.listFrames(), conceptLinks);
+    const activeLinks = typeof store.listConceptLinks === 'function' && conceptLinks.length === 0
+      ? store.listConceptLinks()
+      : conceptLinks;
+    const edges = computeConceptFlowEdges(store.listFrames(), activeLinks);
     if (!edges.length) {
       if (flowSvg) {
         flowSvg.hidden = true;
@@ -1276,13 +1357,21 @@ export function createEntityFrameController(doc, options = {}) {
   };
 
   const setConceptLinks = (nextLinks = []) => {
-    conceptLinks = Array.isArray(nextLinks)
-      ? nextLinks.filter((l) => l && typeof l === 'object' && l.fromFrameId && l.toFrameId).map((l) => ({ ...l }))
-      : [];
+    if (typeof store.setConceptLinks === 'function') {
+      conceptLinks = store.setConceptLinks(nextLinks);
+    } else {
+      conceptLinks = Array.isArray(nextLinks)
+        ? nextLinks.filter((l) => l && typeof l === 'object' && l.fromFrameId && l.toFrameId).map((l) => ({ ...l }))
+        : [];
+    }
     return syncFlowEdges();
   };
 
-  const getConceptLinks = () => conceptLinks.map((l) => ({ ...l }));
+  const getConceptLinks = () => (
+    typeof store.listConceptLinks === 'function' && conceptLinks.length === 0
+      ? store.listConceptLinks()
+      : conceptLinks.map((l) => ({ ...l }))
+  );
 
   const clearPreziActiveTimer = () => {
     if (preziActiveTimer !== null) {

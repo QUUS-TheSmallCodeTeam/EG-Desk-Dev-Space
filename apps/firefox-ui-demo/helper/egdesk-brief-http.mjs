@@ -24,6 +24,7 @@ import {
   VISUAL_BRIEF_TONES,
   markdownToVisualBrief,
   sanitizeCanvasContext,
+  summarizeBriefApprovals,
   summarizeBriefDecisions,
   summarizeBriefUserNotes,
 } from './egdesk-brief-schema.mjs'
@@ -175,12 +176,14 @@ export function createVisualBriefHttpHandler({
       const includeHistory = url.searchParams.get('includeHistory') === '1'
       const latest = store.latest()
       const decisionSummary = summarizeBriefDecisions(latest)
+      const approvalSummary = summarizeBriefApprovals(latest)
       const notesSummary = latest ? summarizeBriefUserNotes(latest) : null
       const stats = store.stats()
       send(res, 200, {
         ok: true,
         brief: latest,
         ...(decisionSummary ? { decisionSummary } : {}),
+        ...(approvalSummary ? { approvalSummary } : {}),
         ...(notesSummary ? { userNotes: notesSummary.userNotes, userNotesCount: notesSummary.userNotesCount } : {}),
         count: stats.count,
         seq: stats.seq,
@@ -368,6 +371,7 @@ export function createVisualBriefHttpHandler({
           seq: updated.seq,
         })
       }
+      const approvalSummary = summarizeBriefApprovals(updated.brief)
       send(res, 200, {
         ok: true,
         alreadySettled: Boolean(updated.alreadySettled),
@@ -375,6 +379,7 @@ export function createVisualBriefHttpHandler({
         requestId: updated.requestId,
         status: updated.status,
         decidedAt: updated.decidedAt,
+        ...(approvalSummary ? { approvalSummary } : {}),
         brief: updated.brief,
         seq: updated.seq,
       })
@@ -501,11 +506,13 @@ export function createVisualBriefHttpHandler({
           return true
         }
         const decisionSummary = summarizeBriefDecisions(brief)
+        const approvalSummary = summarizeBriefApprovals(brief)
         const notesSummary = summarizeBriefUserNotes(brief)
         send(res, 200, {
           ok: true,
           brief,
           ...(decisionSummary ? { decisionSummary } : {}),
+          ...(approvalSummary ? { approvalSummary } : {}),
           userNotes: notesSummary.userNotes,
           userNotesCount: notesSummary.userNotesCount,
         })

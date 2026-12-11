@@ -24,6 +24,7 @@ import {
   formatVisualBriefChatPointer,
   getVisualBriefTemplate,
   markdownToVisualBrief,
+  summarizeBriefApprovals,
   summarizeBriefDecisions,
   summarizeBriefUserNotes,
   validateVisualBrief,
@@ -154,6 +155,26 @@ function sanitizeResourceUtilizationPayload(rawData, { origin, briefData = null,
       ? new Date(Date.parse(data.sampledAt)).toISOString()
       : null
 
+  const rawSandboxPlan = plainObject(data.surplusSandboxPlan) ? data.surplusSandboxPlan : null
+  const surplusSandboxPlan = rawSandboxPlan
+    ? {
+        eligible: rawSandboxPlan.eligible === true,
+        mode: sanitizePublicText(String(rawSandboxPlan.mode || 'quiet'), 40),
+        writeGuard: sanitizePublicText(String(rawSandboxPlan.writeGuard || 'sandbox-only-no-prod-merge'), 48),
+        blockedReasons: Array.isArray(rawSandboxPlan.blockedReasons)
+          ? rawSandboxPlan.blockedReasons.slice(0, 8).map(r => sanitizePublicText(String(r), 48)).filter(Boolean)
+          : [],
+        tasks: Array.isArray(rawSandboxPlan.tasks)
+          ? rawSandboxPlan.tasks.slice(0, 8).map(t => ({
+              id: sanitizePublicText(String(t?.id || ''), 48),
+              kind: sanitizePublicText(String(t?.kind || ''), 32),
+              label: sanitizePublicText(String(t?.label || ''), 120),
+              sandboxOnly: t?.sandboxOnly !== false,
+            })).filter(t => t.id || t.label)
+          : [],
+      }
+    : null
+
   const payload = {
     ok: true,
     bridgeOrigin: origin,
@@ -172,6 +193,7 @@ function sanitizeResourceUtilizationPayload(rawData, { origin, briefData = null,
     shouldHarvestExpiring,
     koreanInsight,
     ...(memBasis ? { memBasis } : {}),
+    ...(surplusSandboxPlan ? { surplusSandboxPlan } : {}),
     telemetry,
     backlog,
     quotas,
@@ -675,6 +697,7 @@ export function createBriefMcpServer({
       const res = await fetchBridge(pathname, { signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
       const decisionSummary = res.data?.decisionSummary ?? summarizeBriefDecisions(res.data?.brief)
+      const approvalSummary = res.data?.approvalSummary ?? summarizeBriefApprovals(res.data?.brief)
       const notesSummary = summarizeBriefUserNotes(res.data?.brief)
       const userNotes = Array.isArray(res.data?.userNotes) ? res.data.userNotes : notesSummary.userNotes
       const userNotesCount = Number.isSafeInteger(res.data?.userNotesCount) ? res.data.userNotesCount : userNotes.length
@@ -683,6 +706,7 @@ export function createBriefMcpServer({
         bridgeOrigin: origin,
         ...res.data,
         ...(decisionSummary ? { decisionSummary } : {}),
+        ...(approvalSummary ? { approvalSummary } : {}),
         userNotes,
         userNotesCount,
       })

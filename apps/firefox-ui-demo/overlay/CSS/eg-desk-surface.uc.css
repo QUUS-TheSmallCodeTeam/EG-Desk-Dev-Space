@@ -35907,7 +35907,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual *|*.egd-entity-frame-flow-path {
   fill: none;
   stroke: var(--egd-primary);
-  stroke-width: 3px;
+  stroke-width: 2.5px;
+  vector-effect: non-scaling-stroke;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -35968,6 +35969,41 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   line-height: 1.4;
   color: var(--egd-on-surface-variant);
   word-break: break-all;
+}
+:root.egd-design-virtual .egd-ontology-wiki-detail-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+:root.egd-design-virtual .egd-ontology-wiki-edit-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 84px;
+  padding: 8px 10px;
+  border: 1px solid var(--egd-outline);
+  border-radius: 8px;
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+:root.egd-design-virtual .egd-ontology-wiki-edit-input:focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual .egd-ontology-wiki-edit-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* Dark-mode legibility boost for disabled Tour HUD step controls */
+:root.egd-design-virtual[data-egd-theme="dark"] .egd-brief-spatial-tour-hud button:disabled {
+  color: var(--egd-on-surface-variant);
 }
 /* EGD-DESIGN-V9-PASSC-END */
 

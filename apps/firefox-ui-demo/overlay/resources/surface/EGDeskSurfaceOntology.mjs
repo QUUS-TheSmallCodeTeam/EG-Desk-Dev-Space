@@ -3900,17 +3900,109 @@ export function createOntologyZone(deps) {
                   const bodyText = String(detailEntry?.body || detailEntry?.content || item.body || item.summary || '').trim();
                   const revCount = Array.isArray(detailData?.revisions) ? detailData.revisions.length : (Number(detailEntry?.revision) || 0);
                   const exactSrc = String(detailData?.meta?.sourceRef || srcText || '').trim();
+                  const isEditing = v2.agentWikiEditingId === entryId && entryType === 'page';
                   const metaParts = [
                     ...(exactSrc ? [`${H.wikiInspectSourceLabel || 'Source'}: ${exactSrc}`] : []),
                     ...(revCount > 0 && H.wikiInspectRevisionLabel ? [H.wikiInspectRevisionLabel(revCount)] : []),
                   ];
-                  detailNodes.push(el('div', {
-                    class: 'egd-ontology-wiki-detail',
-                    data: { testid: 'ontology-agent-wiki-detail', state: 'ready', entryId },
-                  },
-                    el('p', { class: 'egd-ontology-wiki-detail-body' }, bodyText || (H.wikiInspectEmptyBody || '')),
-                    ...(metaParts.length ? [el('div', { class: 'egd-ontology-wiki-detail-meta' }, metaParts.join(' · '))] : []),
-                  ));
+                  if (isEditing) {
+                    const draftVal = typeof v2.agentWikiEditDraft === 'string' ? v2.agentWikiEditDraft : bodyText;
+                    detailNodes.push(el('div', {
+                      class: 'egd-ontology-wiki-detail egd-ontology-wiki-detail-editing',
+                      data: { testid: 'ontology-agent-wiki-detail', state: 'editing', entryId },
+                    },
+                      el('textarea', {
+                        class: 'egd-ontology-wiki-edit-input',
+                        rows: 4,
+                        placeholder: H.wikiEditPlaceholder || '',
+                        value: draftVal,
+                        data: { testid: 'ontology-agent-wiki-edit-input', entryId },
+                        oninput: (ev) => {
+                          ev?.stopPropagation?.();
+                          v2.agentWikiEditDraft = String(ev?.target?.value ?? '');
+                        },
+                      }),
+                      el('div', { class: 'egd-ontology-wiki-edit-actions' },
+                        el('button', {
+                          type: 'button',
+                          class: 'egd-ontology-human-add-btn',
+                          data: { testid: 'ontology-agent-wiki-edit-save', entryId },
+                          onclick: async (ev) => {
+                            ev?.stopPropagation?.();
+                            const nextBody = String(v2.agentWikiEditDraft ?? draftVal ?? '').trim();
+                            if (!nextBody) return;
+                            const nextSummary = nextBody.split(/\r?\n/)[0]?.trim().slice(0, 140) || String(item.summary || '');
+                            try {
+                              const res = await agentWikiBridgeFetch('/v1/agent-wiki/correct', {
+                                method: 'POST',
+                                body: {
+                                  pageId: entryId,
+                                  title: String(item.title || entryId),
+                                  summary: nextSummary,
+                                  body: nextBody,
+                                  reason: H.wikiEditReason || 'user-edit',
+                                },
+                              });
+                              if (res?.ok && res?.data?.ok) {
+                                const nextPageId = res.data?.page?.id || entryId;
+                                v2.agentWikiEditingId = null;
+                                v2.agentWikiEditDraft = null;
+                                if (v2.agentWikiDetailCache) {
+                                  delete v2.agentWikiDetailCache[entryId];
+                                  delete v2.agentWikiDetailCache[nextPageId];
+                                }
+                                v2.agentWikiExpandedId = nextPageId;
+                                v2.agentWikiNotice = H.wikiEditDone ? H.wikiEditDone(String(item.title || entryId)) : String(item.title || entryId);
+                                await triggerAgentWikiLoad();
+                                void toggleAgentWikiInspect('page', nextPageId);
+                              } else if (res?.data?.code === 'SECRET_POLICY_VIOLATION' || res?.data?.code === 'SECRET_REJECTED') {
+                                v2.agentWikiNotice = H.wikiEditSecretBlocked || 'Secret blocked';
+                                humanRerender();
+                              } else {
+                                v2.agentWikiNotice = H.wikiEditFail || 'Edit failed';
+                                humanRerender();
+                              }
+                            } catch {
+                              v2.agentWikiNotice = H.wikiEditFail || 'Edit failed';
+                              humanRerender();
+                            }
+                          },
+                        }, H.wikiEditSave || 'Save'),
+                        el('button', {
+                          type: 'button',
+                          class: 'egd-ontology-human-filter-btn',
+                          data: { testid: 'ontology-agent-wiki-edit-cancel', entryId },
+                          onclick: (ev) => {
+                            ev?.stopPropagation?.();
+                            v2.agentWikiEditingId = null;
+                            v2.agentWikiEditDraft = null;
+                            humanRerender();
+                          },
+                        }, H.wikiEditCancel || 'Cancel'),
+                      ),
+                    ));
+                  } else {
+                    detailNodes.push(el('div', {
+                      class: 'egd-ontology-wiki-detail',
+                      data: { testid: 'ontology-agent-wiki-detail', state: 'ready', entryId },
+                    },
+                      el('p', { class: 'egd-ontology-wiki-detail-body' }, bodyText || (H.wikiInspectEmptyBody || '')),
+                      el('div', { class: 'egd-ontology-wiki-detail-foot' },
+                        ...(metaParts.length ? [el('div', { class: 'egd-ontology-wiki-detail-meta' }, metaParts.join(' · '))] : []),
+                        ...(entryType === 'page' ? [el('button', {
+                          type: 'button',
+                          class: 'egd-ontology-human-filter-btn',
+                          data: { testid: 'ontology-agent-wiki-edit', entryId },
+                          onclick: (ev) => {
+                            ev?.stopPropagation?.();
+                            v2.agentWikiEditingId = entryId;
+                            v2.agentWikiEditDraft = bodyText;
+                            humanRerender();
+                          },
+                        }, H.wikiEditOpen || 'Edit')] : []),
+                      ),
+                    ));
+                  }
                 }
               }
               return el('article', {
