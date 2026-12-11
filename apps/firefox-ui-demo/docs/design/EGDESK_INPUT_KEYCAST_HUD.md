@@ -1,6 +1,6 @@
 # EG-Desk Input Keycast HUD Design Spec (키 입력 표시 오버레이)
 
-- **Status**: Proposed Design Spec (미구현 · 설계 등록, 2026-12-11)
+- **Status**: Implemented (Default OFF, Opt-In `egdesk.display.keycast = "shortcuts"`, 2026-12-12)
 - **Owner Surface**: EG-Desk Firefox Shell (`apps/firefox-ui-demo/overlay/`)
 - **Related Docs**:
   - [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./EGDESK_ANTI_SLOP_IA_CONTRACT.md)

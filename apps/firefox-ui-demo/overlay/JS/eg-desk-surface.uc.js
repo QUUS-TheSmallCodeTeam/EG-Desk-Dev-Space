@@ -7972,6 +7972,55 @@
     } catch { return false; }
   }
 
+  // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): default OFF, zero DOM/listener overhead until enabled.
+  const InputKeycast = (() => {
+    try { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); }
+    catch { return null; }
+  })();
+  let keycastHudInstance = null;
+  let keycastUnloadBound = false;
+  function readKeycastMode() {
+    try {
+      if (!InputKeycast?.KEYCAST_PREF_KEY) return 'off';
+      const prefs = servicesRef().prefs;
+      const key = InputKeycast.KEYCAST_PREF_KEY;
+      const raw = prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : '';
+      return InputKeycast.normalizeKeycastMode(raw);
+    } catch { return 'off'; }
+  }
+  function applyKeycastMode(rawMode) {
+    if (!InputKeycast?.normalizeKeycastMode) return 'off';
+    const mode = InputKeycast.normalizeKeycastMode(rawMode);
+    if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) {
+      if (!keycastHudInstance) {
+        keycastHudInstance = InputKeycast.mountKeycastHud({ doc: document, win: window });
+        if (!keycastUnloadBound) {
+          keycastUnloadBound = true;
+          window.addEventListener('unload', () => {
+            try { keycastHudInstance?.dispose?.(); } catch {}
+            keycastHudInstance = null;
+          }, { once: true });
+        }
+      }
+    } else if (keycastHudInstance) {
+      try { keycastHudInstance.dispose(); } catch {}
+      keycastHudInstance = null;
+    }
+    return mode;
+  }
+  function saveKeycastMode(rawMode) {
+    if (!InputKeycast?.normalizeKeycastMode) return 'off';
+    const mode = InputKeycast.normalizeKeycastMode(rawMode);
+    try {
+      const prefs = servicesRef().prefs;
+      const key = InputKeycast.KEYCAST_PREF_KEY;
+      if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) prefs.setStringPref(key, mode);
+      else if (prefs.prefHasUserValue(key)) prefs.clearUserPref(key);
+    } catch {}
+    return applyKeycastMode(mode);
+  }
+  applyKeycastMode(readKeycastMode());
+
   function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -39526,6 +39575,13 @@
     return false;
   }
 
+  state.keycast = {
+    isEnabled: () => Boolean(keycastHudInstance),
+    getMode: () => readKeycastMode(),
+    setMode: (mode) => saveKeycastMode(mode),
+    snapshot: () => keycastHudInstance?.stateMachine?.snapshot?.() || [],
+  };
+
   function toggleSideDockFromUserAction() {
     const dock = deskSideDock();
     if (dock.hasTabs()) {
@@ -45620,6 +45676,28 @@
         displayChoiceGroup('theme', '화면 모드', DisplaySettings.themeChoices(settings),
           '브라우저 안 웹페이지와 터미널의 색은 바뀌지 않습니다.'),
         displayChoiceGroup('motion', '동작 줄이기', DisplaySettings.motionChoices(settings)),
+        el('section', { class: 'egd-settings-section', 'aria-label': '키 입력 표시' },
+          el('div', { class: 'egd-settings-section-title' }, '키 입력 표시'),
+          el('div', { class: 'egd-settings-choice-row', role: 'radiogroup', 'aria-label': '키 입력 표시' },
+            ...[
+              { id: 'off', label: '끔 (기본)' },
+              { id: 'shortcuts', label: '단축키·콤보 표시' },
+            ].map((choice) => {
+              const selected = readKeycastMode() === choice.id;
+              return el('button', {
+                type: 'button',
+                role: 'radio',
+                class: `egd-settings-choice${selected ? ' is-selected' : ''}`,
+                'aria-checked': selected ? 'true' : 'false',
+                data: { testid: `settings-display-keycast-${choice.id}` },
+                onclick: () => {
+                  saveKeycastMode(choice.id);
+                  renderDisplayTab();
+                },
+              }, choice.label);
+            }),
+          ),
+          el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-display-keycast-hint' } }, '화면 모서리에 단축키와 수식키 콤보만 표시합니다. 비밀번호·API 키·일반 타이핑은 표시하지 않습니다.')),
         el('section', { class: 'egd-settings-section', 'aria-label': '대화 입력' },
           el('div', { class: 'egd-settings-section-title' }, '대화 입력'),
           el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-display-input-hint' } }, DisplaySettings.CHAT_INPUT_HINT)),

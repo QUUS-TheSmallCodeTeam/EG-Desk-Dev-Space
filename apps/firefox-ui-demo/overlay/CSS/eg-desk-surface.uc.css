@@ -35458,6 +35458,86 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 /* EGD-DESIGN-V9-OVERLAYHYGIENE-END */
 
+/* EGD-DESIGN-V9-KEYCAST-BEGIN */
+/* Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md):
+   Privacy-first opt-in corner keycap pill, pointer-events: none, token-only WCAG AA, Side-Dock & narrow viewport zero-collision. */
+:root.egd-design-virtual #egd-keycast-hud {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100140;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  user-select: none;
+}
+:root.egd-design-virtual #egd-keycast-hud[hidden] {
+  display: none;
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-keycast-hud {
+  right: calc(var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 16px);
+}
+@media (max-width: 1120px) {
+  :root.egd-design-virtual #egd-keycast-hud {
+    bottom: 72px;
+  }
+}
+:root.egd-design-virtual #egd-keycast-hud .egd-keycast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--egd-outline);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  box-shadow: var(--egdv-shadow-chrome);
+  font-family: var(--egd-font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+:root.egd-design-virtual #egd-keycast-hud .egd-keycast-chip[data-held="true"] {
+  border-color: var(--egd-primary);
+  background: var(--egd-primary-container);
+}
+:root.egd-design-virtual #egd-keycast-hud .egd-keycast-key {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-sm, 6px);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+}
+:root.egd-design-virtual #egd-keycast-hud .egd-keycast-repeat {
+  margin-left: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--egd-on-surface-variant);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual #egd-keycast-hud .egd-keycast-chip,
+  :root.egd-design-virtual #egd-keycast-hud .egd-keycast-key {
+    border: 1px solid var(--egd-outline);
+    background: var(--egd-surface-elevated);
+    color: var(--egd-on-surface);
+    box-shadow: none;
+  }
+}
+/* EGD-DESIGN-V9-KEYCAST-END */
+
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
 /* Ninth pass, lane REVEAL (person: "시각적인 interaction이 중요"; philosophy P5, P7). Passes 6, 7 and 9 let many things rest
    unseen and come back with the pointer or the focus, each with its own timing: 150ms, 180ms, 190ms, or none at all. This
