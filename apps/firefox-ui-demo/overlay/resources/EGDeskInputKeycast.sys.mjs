@@ -54,9 +54,9 @@ function getAttr(el, name) {
 }
 
 function nextParentNode(cur) {
-  try { if (cur.parentElement) return cur.parentElement; } catch {}
-  try { if (cur.parentNode) return cur.parentNode; } catch {}
-  try { if (cur.host) return cur.host; } catch {}
+  try { const p = cur.parentElement; if (p) return p; } catch {}
+  try { const p = cur.parentNode; if (p) return p; } catch {}
+  try { const h = cur.host; if (h) return h; } catch {}
   return null;
 }
 
@@ -75,10 +75,12 @@ function closestMatch(el, predicate) {
 
 function getTagLower(node) {
   try {
-    if (node?.tagName) return String(node.tagName).toLowerCase();
+    const t = node?.tagName;
+    if (t) return String(t).toLowerCase();
   } catch {}
   try {
-    if (node?.localName) return String(node.localName).toLowerCase();
+    const l = node?.localName;
+    if (l) return String(l).toLowerCase();
   } catch {}
   return '';
 }
@@ -556,19 +558,25 @@ export function mountKeycastHud({
 
   const unwrapElementNode = (node) => {
     if (!node) return null;
-    if (node.nodeType === 3) {
-      const parent = node.parentElement || node.parentNode || null;
-      return parent || null;
-    }
-    if (node.nodeType === 1 || node.nodeType === undefined) return node;
+    try {
+      const nt = node.nodeType;
+      if (nt === 3) {
+        return nextParentNode(node);
+      }
+      if (nt === 1 || nt === undefined) return node;
+    } catch {}
     return null;
   };
   const resolveEventTarget = (ev) => {
     try {
       const orig = unwrapElementNode(ev?.originalTarget);
       if (orig) return orig;
+    } catch {}
+    try {
       const explicit = unwrapElementNode(ev?.explicitOriginalTarget);
       if (explicit) return explicit;
+    } catch {}
+    try {
       if (typeof ev?.composedPath === 'function') {
         const path = ev.composedPath();
         if (Array.isArray(path) && path.length > 0) {
@@ -579,7 +587,13 @@ export function mountKeycastHud({
         }
       }
     } catch {}
-    return unwrapElementNode(ev?.target) || ev?.target || doc.activeElement;
+    try {
+      const t = ev?.target;
+      const unwrapped = unwrapElementNode(t);
+      if (unwrapped) return unwrapped;
+      if (t) return t;
+    } catch {}
+    try { return doc.activeElement; } catch { return null; }
   };
   const onKeyDown = (ev) => {
     stateMachine.onKeyDown(ev, { target: resolveEventTarget(ev) });
