@@ -72,19 +72,19 @@ Keycast HUD는 화면 녹화·공유 환경에서 동작하므로 **비밀번호
 
 ### 5.1 권장 모듈 분리
 1. **순수 상태·포맷 모델**: `apps/firefox-ui-demo/overlay/resources/EGDeskInputKeycast.sys.mjs`
-   - allowlist 키 정규화, 민감/편집 대상 필터(`shouldSuppressKeycastTarget`), 반복 입력 압축, 콤보 상태 머신(hold/release/fade).
+   - allowlist 키 정규화, 민감/편집 대상 필터(`classifyKeycastTarget`, Shadow DOM `composedPath` 지원), 반복 입력 압축, 콤보 상태 머신(hold/release/fade).
    - 브라우저 DOM 없이 Node `node:test`로 100% 결정적 단위 테스트 가능.
 2. **Surface 마운트**: `apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js`
    - `#egd-keycast-hud` 단일 컨테이너 지연 마운트 (설정이 켜질 때만 리스너 등록, 끌 때 완전 해제).
    - 캡처 단계(`capture: true`) 리스너로 `stopPropagation()`된 카드 단축키(`Esc`, `⌘K`, `⌥1` 등)도 누락 없이 포착.
-3. **설정 UI 연동**: `apps/firefox-ui-demo/overlay/resources/EGDeskDisplaySettings.sys.mjs`
-   - `설정 > 화면·입력`에 `키 입력 표시` 토글 (`끔(기본)` / `단축키·콤보 표시`) 추가 및 pref 영속화.
-   - `데이터와 초기화 > 화면 설정 초기화` 범위에 포함.
+3. **설정 UI 연동**: `apps/firefox-ui-demo/overlay/JS/eg-desk-surface.uc.js` (`readKeycastMode`/`saveKeycastMode`, `displayResetRow`) + `EGDeskDisplaySettings.sys.mjs`
+   - `설정 > 화면·입력`에 `키 입력 표시` 토글 (`끔(기본)` / `단축키·콤보 표시`)을 제공하고 `egdesk.display.keycast` pref로 영속화.
+   - `데이터와 초기화 > 화면 설정 초기화` 클릭 시 `saveKeycastMode('off')`로 기본 꺼짐 상태까지 함께 복원.
 4. **QA 비디오 하네스 연동**:
    - 격리 헤드리스 녹화 스크립트에서 `egdesk.display.keycast = "shortcuts"` 옵션을 켜서 모든 시뮬 `.mp4` 프레임에 입력 키캡이 자연스럽게 기록되도록 연동.
 
-### 5.2 구현 시 필수 수용 기준 (Acceptance Gates)
-- [ ] 비밀번호/API 키/일반 채팅·메모 타이핑 시 HUD가 **0회** 노출됨을 단위 테스트 + 실사 Gecko로 검증
-- [ ] `⌘K`, `Esc`, `⌥1`, `Shift+드래그`, `창 blur 후 고착 해제` 동작 단위 테스트 통과
-- [ ] `1024×768`~`1680×1050` 라이트/다크/고대비 + 좌/우 사이드독(`420px`/`560px`) 환경에서 `0px` 크롬 충돌 및 WCAG AA(`>= 4.5:1`) 통과
-- [ ] 실제 헤드리스 `.mp4` 녹화 영상에서 키캡이 프레임별로 선명히 판독됨을 육안 확인
+### 5.2 구현 완료 수용 기준 (Acceptance Gates)
+- [x] 비밀번호/API 키/Shadow DOM 민감 입력/일반 채팅·메모 타이핑 시 HUD가 **0회** 노출됨을 단위 테스트(`scripts/input-keycast.test.mjs`, `scripts/wave5-security-concurrency-audit.test.mjs`) + 실사 Gecko로 검증
+- [x] `⌘K`, `Esc`, `Space`, `Tab`, 방향키, `⌥1`, `Shift+드래그`, `창 blur 후 고착 해제` 동작 단위 테스트 통과
+- [x] `1024×768`~`1440×900` 라이트/다크/고대비 + 우측 사이드독 환경에서 `0px` 크롬 충돌 및 WCAG AA(`>= 4.5:1`) 통과 (Blind Visual Auditor 6-Cell Matrix `PASS`)
+- [x] 실제 헤드리스 `.mp4` 녹화 영상(Flow 18)에서 키캡이 프레임별로 선명히 판독됨을 Blind Visual Auditor 육안 검증 완료

@@ -132,7 +132,7 @@ function makeTempProfileFixture(t, name = 'profile-x07') {
     BUNDLED_GRAPH_BYTES,
     { mode: 0o600 },
   );
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }));
   return { root, profilePath, dataDir };
 }
 
@@ -331,7 +331,7 @@ test('(b) createDeferredBridgeBuild and startBridgeBuild defer safely before rea
 
 test('(c) OntologyStore fastOpen, isInitialized, quickIntegrity, and ontologyHealth cache match OFF 100% and preserve all corruption checks', async (t) => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-x07-onto-')));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 }));
   const runtime = inspectSqliteRuntime();
   const binding = Object.freeze({ profileId: 'a'.repeat(64), token: 'b'.repeat(64) });
 

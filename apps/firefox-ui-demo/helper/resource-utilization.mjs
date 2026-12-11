@@ -442,6 +442,7 @@ export function evaluateResourceUtilization({ telemetry, quotas, backlog, policy
     recommendedTestConcurrency,
     computeDepth,
     shouldPauseBackground,
+    hasPaidCreditPressure: quotaEval.hasPaidCreditPressure === true,
     suggestedBacklogActions,
     explanation,
     breakdown: {
@@ -2875,10 +2876,13 @@ export function buildSurplusSandboxLintPlan({
 
   const wh = wikiHealth && typeof wikiHealth === 'object' ? wikiHealth : null
   const expiredCount = Math.max(0, Math.floor(Number(wh?.health?.expired?.count ?? wh?.expired?.count ?? 0) || 0))
-  const staleRefsCount = Array.isArray(wh?.health?.staleReferences)
-    ? wh.health.staleReferences.length
-    : (Array.isArray(wh?.staleReferences) ? wh.staleReferences.length : 0)
-  const quarantinedCount = Math.max(0, Math.floor(Number(wh?.quarantinedCount ?? 0) || 0))
+  const rawStaleRefs = Array.isArray(wh?.health?.superseded?.staleReferences)
+    ? wh.health.superseded.staleReferences
+    : (Array.isArray(wh?.health?.staleReferences)
+        ? wh.health.staleReferences
+        : (Array.isArray(wh?.staleReferences) ? wh.staleReferences : []))
+  const staleRefsCount = rawStaleRefs.length
+  const quarantinedCount = Math.max(0, Math.floor(Number(wh?.quarantinedCount ?? wh?.revokedRuleCount ?? 0) || 0))
   const wikiSummary = wh
     ? {
         aclEpoch: Number(wh.aclEpoch) || 1,

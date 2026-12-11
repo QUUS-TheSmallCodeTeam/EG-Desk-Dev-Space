@@ -2,14 +2,18 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { openAgentWikiStore } from './egdesk-wiki-adapter.mjs'
+import { guardBridgeRequest } from './codex-bridge-http.mjs'
 
-const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
+const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const OWNERSHIP_SET = new Set(['personal', 'org'])
 const TECHNICAL_SECRET_PATTERNS = Object.freeze([
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9_-]{20,}\b/,
   /\bghp_[A-Za-z0-9]{30,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
   /\bAIza[0-9A-Za-z_-]{30,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*\b/i,
   /\b(?:aws_secret_access_key|xox[baprs]-|password\s*[:=]\s*\S{8,})/i,
 ])
 
@@ -80,13 +84,25 @@ function normalizeSourceRefString(sourceRef) {
   return String(sourceRef.uri || sourceRef.path || sourceRef.ref || sourceRef.id || '').trim()
 }
 
+function normalizeUriForAclMatch(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(.*)$/.exec(s)
+  if (schemeMatch) {
+    return `${schemeMatch[1].toLowerCase()}://${schemeMatch[2].toLowerCase()}${schemeMatch[3]}`
+  }
+  return s
+}
+
 function matchesSourcePattern(sourceText, pattern) {
   if (!sourceText || !pattern) return false
   if (pattern === '*') return true
-  if (pattern.endsWith('*')) {
-    return sourceText.startsWith(pattern.slice(0, -1))
+  const normSource = normalizeUriForAclMatch(sourceText)
+  const normPattern = normalizeUriForAclMatch(pattern)
+  if (normPattern.endsWith('*')) {
+    return normSource.startsWith(normPattern.slice(0, -1))
   }
-  return sourceText === pattern || sourceText.startsWith(`${pattern}/`) || sourceText.includes(pattern)
+  return normSource === normPattern || normSource.startsWith(`${normPattern}/`) || normSource.includes(normPattern)
 }
 
 /**
@@ -106,10 +122,23 @@ export function createAgentWikiRuntime({
 
   const aclPath = path.join(rootDir, 'acl-policy.json')
   const tombstonesPath = path.join(rootDir, 'org-forget-tombstones.json')
+  const ownershipPath = path.join(rootDir, 'agent-ownership.json')
   const stores = new Map()
   const ownershipByAgent = new Map()
+  const savedOwnership = readJsonFileSafe(ownershipPath, null)
+  if (isPlainObject(savedOwnership)) {
+    for (const [k, v] of Object.entries(savedOwnership)) {
+      if (AGENT_ID_RE.test(k) && OWNERSHIP_SET.has(v)) ownershipByAgent.set(k, v)
+    }
+  }
   const unsubscribers = []
   let closed = false
+
+  function persistOwnershipMap() {
+    const out = Object.create(null)
+    for (const [k, v] of ownershipByAgent.entries()) out[k] = v
+    writeJsonFileAtomic(ownershipPath, out)
+  }
 
   function loadAclPolicy() {
     const raw = readJsonFileSafe(aclPath, null)
@@ -140,7 +169,12 @@ export function createAgentWikiRuntime({
     if (closed) throw Object.assign(new Error('Agent Wiki runtime is closed'), { code: 'AGENT_WIKI_CLOSED', httpStatus: 503 })
     const agentId = cleanAgentId(rawAgentId, defaultAgentId)
     if (ownership !== undefined) {
-      ownershipByAgent.set(agentId, cleanOwnership(ownership, 'personal'))
+      const nextOwn = cleanOwnership(ownership, 'personal')
+      const prevOwn = ownershipByAgent.get(agentId)
+      if (prevOwn !== nextOwn) {
+        ownershipByAgent.set(agentId, nextOwn)
+        persistOwnershipMap()
+      }
     }
     if (!stores.has(agentId)) {
       const safeFile = agentId.replace(/[^A-Za-z0-9._-]/g, '_')
@@ -158,19 +192,23 @@ export function createAgentWikiRuntime({
   }
 
   function getOwnership(rawAgentId = defaultAgentId, explicitOwnership = undefined) {
-    if (explicitOwnership !== undefined && explicitOwnership !== null && explicitOwnership !== '') {
-      return cleanOwnership(explicitOwnership, 'personal')
-    }
     const agentId = cleanAgentId(rawAgentId, defaultAgentId)
-    return ownershipByAgent.get(agentId) || (agentId.startsWith('org-') ? 'org' : 'personal')
+    const persisted = ownershipByAgent.get(agentId) || (agentId.startsWith('org-') ? 'org' : 'personal')
+    if (explicitOwnership !== undefined && explicitOwnership !== null && explicitOwnership !== '') {
+      const requested = cleanOwnership(explicitOwnership, persisted)
+      // Never allow downgrading an org-owned agent to personal to suppress audit tombstones.
+      if (persisted === 'org' && requested === 'personal') return 'org'
+      return requested
+    }
+    return persisted
   }
 
   /**
    * Read-Time Live ACL Re-Verification (Philosophy #2 + Dynamic Authority Revocation).
    * Returns { allowed: true } or { allowed: false, matchedPattern, revokedAt, aclEpoch }.
    */
-  function checkSourceAcl(sourceRef, { agentId = defaultAgentId } = {}) {
-    const policy = loadAclPolicy()
+  function checkSourceAcl(sourceRef, { agentId = defaultAgentId, policy: preloadedPolicy = null } = {}) {
+    const policy = preloadedPolicy || loadAclPolicy()
     const sourceText = normalizeSourceRefString(sourceRef)
     if (!sourceText) return { allowed: true, aclEpoch: policy.epoch }
     for (const rule of policy.revokedSources) {
@@ -274,21 +312,24 @@ export function createAgentWikiRuntime({
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
     const policy = loadAclPolicy()
+    const maxItems = Math.max(1, Math.min(200, Number(limit) || 60))
     const raw = store.listWikiIndex({
-      ...(query ? { query: String(query) } : {}),
-      ...(kind ? { kind: String(kind) } : {}),
       include: normalizeIncludeTypes(include),
       includeArchived: Boolean(includeArchived),
-      limit: Math.max(1, Math.min(200, Number(limit) || 60)),
+      limit: 2000,
     })
     const needle = String(query || '').trim().toLowerCase()
+    const kindFilter = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : ''
     const items = []
     let quarantinedCount = 0
     for (const item of raw.items || []) {
       const srcRef = resolveItemSourceRef(store, item)
-      const verdict = checkSourceAcl(srcRef, { agentId: resolvedAgent })
+      const verdict = checkSourceAcl(srcRef, { agentId: resolvedAgent, policy })
       if (!verdict.allowed) {
         quarantinedCount += 1
+        continue
+      }
+      if (kindFilter && String(item.kind || '').trim().toLowerCase() !== kindFilter) {
         continue
       }
       if (needle) {
@@ -302,10 +343,12 @@ export function createAgentWikiRuntime({
         ].filter(Boolean).join(' ').toLowerCase()
         if (!hay.includes(needle)) continue
       }
-      items.push({
-        ...item,
-        sourceRef: srcRef,
-      })
+      if (items.length < maxItems) {
+        items.push({
+          ...item,
+          sourceRef: srcRef,
+        })
+      }
     }
     return {
       ok: true,
@@ -356,11 +399,12 @@ export function createAgentWikiRuntime({
     }
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent, { ownership })
+    const cleanSummary = typeof pageInput.summary === 'string' ? pageInput.summary.trim() : ''
     const saved = store.putPage({
       id: pageInput.id || `page/${randomUUID().slice(0, 12)}`,
       kind: pageInput.kind || 'note',
       title: String(pageInput.title || '').trim(),
-      summary: String(pageInput.summary || '').trim(),
+      ...(cleanSummary ? { summary: cleanSummary } : {}),
       body: String(pageInput.body || '').trim(),
       ...(pageInput.boardId ? { boardId: String(pageInput.boardId) } : {}),
       ...(pageInput.sourceRef ? { sourceRef: pageInput.sourceRef } : {}),
@@ -378,6 +422,13 @@ export function createAgentWikiRuntime({
     const prev = store.getPage(pageId)
     if (!prev) {
       throw Object.assign(new Error('Target page to correct was not found'), { code: 'AGENT_WIKI_NOT_FOUND', httpStatus: 404 })
+    }
+    const verdict = checkSourceAcl(prev.sourceRef, { agentId: resolvedAgent })
+    if (!verdict.allowed) {
+      throw Object.assign(new Error('Target page is quarantined due to revoked source ACL'), {
+        code: 'SOURCE_ACL_REVOKED',
+        httpStatus: 403,
+      })
     }
     const replacementId = (typeof newPageId === 'string' && newPageId.trim() && newPageId.trim() !== pageId)
       ? newPageId.trim()
@@ -468,7 +519,7 @@ export function createAgentWikiRuntime({
       return null
     }
 
-    if (containsTechnicalSecret({ title, sourceRef, payload })) {
+    if (containsTechnicalSecret({ title, summary: busEvent.summary, source: busEvent.source, sourceRef, payload })) {
       return { skipped: true, reason: 'SECRET_POLICY_VIOLATION' }
     }
 
@@ -520,6 +571,17 @@ export function createAgentWikiRuntime({
   function shareToOrg({ agentId = defaultAgentId, orgId, itemType = 'page', id, approvedBy = 'owner', reason = '' } = {}) {
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
+    const target = itemType === 'event' ? store.getEvent(id) : store.getPage(id)
+    if (!target) {
+      throw Object.assign(new Error('Target wiki entry to share was not found'), { code: 'AGENT_WIKI_NOT_FOUND', httpStatus: 404 })
+    }
+    const verdict = checkSourceAcl(target.sourceRef, { agentId: resolvedAgent })
+    if (!verdict.allowed) {
+      throw Object.assign(new Error('Quarantined wiki entry cannot be shared to an organization'), {
+        code: 'SOURCE_ACL_REVOKED',
+        httpStatus: 403,
+      })
+    }
     const shared = store.shareWikiEntryToOrg({
       orgId,
       itemType,
@@ -550,7 +612,9 @@ export function createAgentWikiRuntime({
     if (expiredCount > 0) {
       findings.push({ kind: 'expired', count: expiredCount, severity: 'warn', detail: `만료된 기억 ${expiredCount}건 정리 검토` })
     }
-    const staleRefs = Array.isArray(healthOut?.health?.staleReferences) ? healthOut.health.staleReferences : []
+    const staleRefs = Array.isArray(healthOut?.health?.superseded?.staleReferences)
+      ? healthOut.health.superseded.staleReferences
+      : (Array.isArray(healthOut?.health?.staleReferences) ? healthOut.health.staleReferences : [])
     if (staleRefs.length > 0) {
       findings.push({ kind: 'stale-reference', count: staleRefs.length, severity: 'warn', detail: `오래된 참조 ${staleRefs.length}건 재확인 필요` })
     }
@@ -637,12 +701,18 @@ export function createAgentWikiHttpHandler({
   send,
   readBody,
   enabled = () => true,
+  port = null,
+  guard = guardBridgeRequest,
 } = {}) {
   return async function handleAgentWikiHttp(req, res, url) {
     const route = url.pathname
     if (!route.startsWith('/v1/agent-wiki')) return false
     if (!enabled()) {
       send(res, 404, { ok: false, code: 'AGENT_WIKI_DISABLED', error: 'Agent Wiki routes are disabled' })
+      return true
+    }
+    if (Number.isInteger(port) && typeof guard === 'function' && !guard(req, port)) {
+      send(res, 403, { ok: false, code: 'LOOPBACK_REQUIRED', error: 'Loopback origin required' })
       return true
     }
 

@@ -1208,6 +1208,8 @@ const handleAgentWikiHttp = typeof createAgentWikiHttpHandler === 'function'
     enabled: () => Boolean(agentWikiRuntime),
     send: sendJson,
     readBody: readJsonBody,
+    port: BRIDGE_PORT,
+    guard: guardBridgeRequest,
   })
   : async () => false
 for (const root of pendingFileRoots.values()) workflow.watchRoot(root)

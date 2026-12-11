@@ -168,7 +168,7 @@ function sanitizeResourceUtilizationPayload(rawData, { origin, briefData = null,
           ? rawSandboxPlan.tasks.slice(0, 8).map(t => ({
               id: sanitizePublicText(String(t?.id || ''), 48),
               kind: sanitizePublicText(String(t?.kind || ''), 32),
-              label: sanitizePublicText(String(t?.label || ''), 120),
+              label: sanitizePublicText(String(t?.label || t?.summary || ''), 120),
               sandboxOnly: t?.sandboxOnly !== false,
             })).filter(t => t.id || t.label)
           : [],
@@ -352,7 +352,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_templates',
-    description: 'Get the EG-Desk Visual Brief v5.3 schema reference, all 15 visual block types (incl. quadrant 2x2 matrix), layout modes, and 8 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough, code-review-workbench, studio-architecture-tour, decision-tradeoff-studio). Works even offline without EG-Desk running.',
+    description: 'Get the EG-Desk Visual Brief v5.3 schema reference, all 16 visual block types (incl. quadrant 2x2 matrix and 1st-person approval-receipt), Philosophy #12 routingPolicy, layout modes, and 8 ready-to-use templates (architecture-explainer, before-after-diff, decision-matrix, incident-postmortem, step-walkthrough, code-review-workbench, studio-architecture-tour, decision-tradeoff-studio). Works even offline without EG-Desk running.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -389,7 +389,7 @@ export const BRIEF_MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: 'egdesk_brief_get',
-    description: 'Fetch a full Visual Brief from the running EG-Desk instance by id (or omit id for latest). Also returns computed 2-way feedback: `decisionSummary` ({ checkedCount, totalCount, checkedLabels, uncheckedLabels }) for checklist blocks and `userNotes` + `userNotesCount` for the user\'s inline spatial annotations so you can immediately read back decisions and on-canvas notes.',
+    description: 'Fetch a full Visual Brief from the running EG-Desk instance by id (or omit id for latest). Also returns computed 2-way feedback: `decisionSummary` ({ checkedCount, totalCount, checkedLabels, uncheckedLabels }) for checklist blocks, `approvalSummary` ({ total, pending, approved, cancelled, allSettled, receipts }) for 1st-person approval-receipt blocks, and `userNotes` + `userNotesCount` for the user\'s inline spatial annotations so you can immediately read back decisions, approvals, and on-canvas notes.',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,

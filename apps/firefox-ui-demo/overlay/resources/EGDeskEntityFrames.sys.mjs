@@ -1205,9 +1205,11 @@ export function createEntityFrameController(doc, options = {}) {
   const pinnedOpenIds = new Set();
   const lodByFrameId = new Map();
   const macroFoldedByFrame = new Map();
+  const lastMacroRenderKeyByFrame = new Map();
   let conceptLinks = [];
   let flowSvg = null;
   let flowLabelsHost = null;
+  let flowEdgesSyncedOnce = false;
   let lastZoom = 1;
   let activeDropFrameId = null;
   let activePreziFrameId = null;
@@ -1266,10 +1268,15 @@ export function createEntityFrameController(doc, options = {}) {
     return Boolean(flowSvg);
   };
 
-  const syncFlowEdges = () => {
-    const activeLinks = typeof store.listConceptLinks === 'function' && conceptLinks.length === 0
+  const readActiveLinks = () => (
+    typeof store.listConceptLinks === 'function'
       ? store.listConceptLinks()
-      : conceptLinks;
+      : conceptLinks.map((l) => ({ ...l }))
+  );
+
+  const syncFlowEdges = () => {
+    flowEdgesSyncedOnce = true;
+    const activeLinks = readActiveLinks();
     const edges = computeConceptFlowEdges(store.listFrames(), activeLinks);
     if (!edges.length) {
       if (flowSvg) {
@@ -1358,7 +1365,8 @@ export function createEntityFrameController(doc, options = {}) {
 
   const setConceptLinks = (nextLinks = []) => {
     if (typeof store.setConceptLinks === 'function') {
-      conceptLinks = store.setConceptLinks(nextLinks);
+      store.setConceptLinks(nextLinks);
+      conceptLinks = [];
     } else {
       conceptLinks = Array.isArray(nextLinks)
         ? nextLinks.filter((l) => l && typeof l === 'object' && l.fromFrameId && l.toFrameId).map((l) => ({ ...l }))
@@ -1367,11 +1375,7 @@ export function createEntityFrameController(doc, options = {}) {
     return syncFlowEdges();
   };
 
-  const getConceptLinks = () => (
-    typeof store.listConceptLinks === 'function' && conceptLinks.length === 0
-      ? store.listConceptLinks()
-      : conceptLinks.map((l) => ({ ...l }))
-  );
+  const getConceptLinks = () => readActiveLinks();
 
   const clearPreziActiveTimer = () => {
     if (preziActiveTimer !== null) {
@@ -1549,11 +1553,25 @@ export function createEntityFrameController(doc, options = {}) {
     collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
 
     summaryEl.textContent = frame.factSummary || '';
-    summaryEl.hidden = !collapsed || !frame.factSummary;
+    const isMacroFolded = macroFoldedByFrame.has(frame.frameId);
+    summaryEl.hidden = !(collapsed || isMacroFolded) || !frame.factSummary;
 
     emptyEl.hidden = collapsed || frame.cardIds.length > 0;
 
     return root;
+  };
+
+  const releaseRemovedFrame = (frameId) => {
+    const prevFolded = macroFoldedByFrame.get(frameId);
+    macroFoldedByFrame.delete(frameId);
+    lodByFrameId.delete(frameId);
+    pinnedOpenIds.delete(frameId);
+    lastMacroRenderKeyByFrame.delete(frameId);
+    if (prevFolded && prevFolded.size > 0 && onCardVisibilityChange) {
+      for (const cid of prevFolded) {
+        try { onCardVisibilityChange(cid, false, null); } catch {}
+      }
+    }
   };
 
   const syncFrame = (frameId) => {
@@ -1564,6 +1582,7 @@ export function createEntityFrameController(doc, options = {}) {
         existing.root.remove?.();
         nodes.delete(frameId);
       }
+      releaseRemovedFrame(frameId);
       syncFlowEdges();
       return null;
     }
@@ -1579,7 +1598,11 @@ export function createEntityFrameController(doc, options = {}) {
       if (!keepIds.has(id)) {
         entry.root.remove?.();
         nodes.delete(id);
+        releaseRemovedFrame(id);
       }
+    }
+    for (const id of Array.from(macroFoldedByFrame.keys())) {
+      if (!keepIds.has(id)) releaseRemovedFrame(id);
     }
     for (const frame of currentFrames) {
       applyFrameToDom(frame);
@@ -1731,7 +1754,13 @@ export function createEntityFrameController(doc, options = {}) {
     dragSession = null;
     activeDropFrameId = null;
     activePreziFrameId = null;
-    macroFoldedByFrame.clear();
+    for (const frameId of Array.from(macroFoldedByFrame.keys())) {
+      releaseRemovedFrame(frameId);
+    }
+    lodByFrameId.clear();
+    pinnedOpenIds.clear();
+    lastMacroRenderKeyByFrame.clear();
+    flowEdgesSyncedOnce = false;
     conceptLinks = [];
     flowSvg?.remove?.();
     flowSvg = null;
@@ -1793,38 +1822,71 @@ export function createEntityFrameController(doc, options = {}) {
     const syncZoomLod = (zoom, { resolveMemberCards = null } = {}) => {
       if (Number.isFinite(Number(zoom)) && Number(zoom) > 0) lastZoom = Number(zoom);
       const summary = [];
-      for (const frame of store.listFrames()) {
+      let anyLayoutOrLodChanged = false;
+      const frames = store.listFrames();
+      const liveIds = new Set(frames.map((f) => f.frameId));
+      for (const staleId of Array.from(macroFoldedByFrame.keys())) {
+        if (!liveIds.has(staleId)) {
+          releaseRemovedFrame(staleId);
+          anyLayoutOrLodChanged = true;
+        }
+      }
+      for (const frame of frames) {
         const entry = nodes.get(frame.frameId);
         if (!entry) continue;
         const pinOpen = pinnedOpenIds.has(frame.frameId);
+        const hadPrevLod = lodByFrameId.has(frame.frameId);
         const prevLod = lodByFrameId.get(frame.frameId) || 'meso';
         const nextLod = resolveConceptZoomLod(lastZoom, { currentLod: prevLod, pinOpen });
         lodByFrameId.set(frame.frameId, nextLod);
         const shouldMacroFold = nextLod === 'macro' && !frame.collapsed && !pinOpen && frame.cardIds.length > 0;
-        entry.root.setAttribute('data-zoom-lod', nextLod);
-        entry.root.setAttribute('data-pin-open', pinOpen ? 'true' : 'false');
-        entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', shouldMacroFold);
-        entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinOpen ? 'true' : 'false');
-
-        // Truly fold member cards into the Macro Concept Tile on zoom-out, and unfold immediately on Pin-Open or Meso zoom!
         const prevFolded = macroFoldedByFrame.get(frame.frameId);
+        const wasMacroFolded = Boolean(prevFolded && prevFolded.size > 0);
+        const lodChanged = !hadPrevLod || prevLod !== nextLod || wasMacroFolded !== shouldMacroFold;
+
+        if (entry.root.getAttribute?.('data-zoom-lod') !== nextLod) {
+          entry.root.setAttribute('data-zoom-lod', nextLod);
+        }
+        const pinAttr = pinOpen ? 'true' : 'false';
+        if (entry.root.getAttribute?.('data-pin-open') !== pinAttr) {
+          entry.root.setAttribute('data-pin-open', pinAttr);
+        }
+        entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', shouldMacroFold);
+        entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinAttr);
+
+        // Truly fold member cards into the Macro Concept Tile on zoom-out, and unfold immediately on Pin-Open, unbind, or Meso zoom!
+        let membershipFoldChanged = false;
         if (shouldMacroFold) {
           const nextFolded = new Set(frame.cardIds);
           if (onCardVisibilityChange) {
+            if (prevFolded) {
+              for (const cid of prevFolded) {
+                if (!nextFolded.has(cid)) {
+                  membershipFoldChanged = true;
+                  try { onCardVisibilityChange(cid, false, frame); } catch {}
+                }
+              }
+            }
             for (const cid of nextFolded) {
               if (!prevFolded || !prevFolded.has(cid)) {
+                membershipFoldChanged = true;
                 try { onCardVisibilityChange(cid, true, frame); } catch {}
               }
             }
           }
           macroFoldedByFrame.set(frame.frameId, nextFolded);
         } else if (prevFolded && prevFolded.size > 0) {
+          membershipFoldChanged = true;
           macroFoldedByFrame.delete(frame.frameId);
           if (onCardVisibilityChange && !frame.collapsed) {
             for (const cid of prevFolded) {
               try { onCardVisibilityChange(cid, false, frame); } catch {}
             }
           }
+        }
+
+        if (lodChanged || membershipFoldChanged) {
+          anyLayoutOrLodChanged = true;
         }
 
         if (entry.summaryEl) {
@@ -1835,44 +1897,51 @@ export function createEntityFrameController(doc, options = {}) {
             const members = typeof resolveMemberCards === 'function'
               ? resolveMemberCards(frame)
               : frame.cardIds.map(resolveDomCardInfo);
-            const model = buildConceptMacroTileModel({ ...frame, pinOpen }, members);
-            entry.macroStackEl.hidden = false;
-            entry.macroStackEl.setAttribute('data-pulse', model.pulseActive ? 'true' : 'false');
-            const badgeRow = doc.createElement('div');
-            badgeRow.className = 'egd-entity-frame-macro-badges';
-            for (const k of model.kindSummary) {
-              const b = doc.createElement('span');
-              b.className = 'egd-entity-frame-macro-badge';
-              b.textContent = `${k.label} ${k.count}`;
-              badgeRow.appendChild(b);
-            }
-            const previewNodes = [];
-            if (Array.isArray(model.previewCards) && model.previewCards.length > 0) {
-              const listEl = doc.createElement('div');
-              listEl.className = 'egd-entity-frame-macro-previews';
-              for (const pc of model.previewCards) {
-                const row = doc.createElement('div');
-                row.className = 'egd-entity-frame-macro-preview-row';
-                const kindTag = doc.createElement('span');
-                kindTag.className = 'egd-entity-frame-macro-preview-kind';
-                kindTag.textContent = pc.kindLabel || CARD_KIND_KOREAN_LABELS[pc.kind] || CARD_KIND_KOREAN_LABELS.card;
-                const titleSpan = doc.createElement('span');
-                titleSpan.className = 'egd-entity-frame-macro-preview-title';
-                titleSpan.textContent = pc.title || pc.id;
-                row.appendChild(kindTag);
-                row.appendChild(titleSpan);
-                listEl.appendChild(row);
+            const macroKey = `${pinOpen ? 1 : 0}|${frame.label || ''}|${members.map((m) => `${m.id}:${m.kind}:${m.title}:${m.active ? 1 : 0}`).join('|')}`;
+            if (lastMacroRenderKeyByFrame.get(frame.frameId) !== macroKey || entry.macroStackEl.hidden) {
+              lastMacroRenderKeyByFrame.set(frame.frameId, macroKey);
+              const model = buildConceptMacroTileModel({ ...frame, pinOpen }, members);
+              entry.macroStackEl.hidden = false;
+              entry.macroStackEl.setAttribute('data-pulse', model.pulseActive ? 'true' : 'false');
+              const badgeRow = doc.createElement('div');
+              badgeRow.className = 'egd-entity-frame-macro-badges';
+              for (const k of model.kindSummary) {
+                const b = doc.createElement('span');
+                b.className = 'egd-entity-frame-macro-badge';
+                b.textContent = `${k.label} ${k.count}`;
+                badgeRow.appendChild(b);
               }
-              previewNodes.push(listEl);
+              const previewNodes = [];
+              if (Array.isArray(model.previewCards) && model.previewCards.length > 0) {
+                const listEl = doc.createElement('div');
+                listEl.className = 'egd-entity-frame-macro-previews';
+                for (const pc of model.previewCards) {
+                  const row = doc.createElement('div');
+                  row.className = 'egd-entity-frame-macro-preview-row';
+                  const kindTag = doc.createElement('span');
+                  kindTag.className = 'egd-entity-frame-macro-preview-kind';
+                  kindTag.textContent = pc.kindLabel || CARD_KIND_KOREAN_LABELS[pc.kind] || CARD_KIND_KOREAN_LABELS.card;
+                  const titleSpan = doc.createElement('span');
+                  titleSpan.className = 'egd-entity-frame-macro-preview-title';
+                  titleSpan.textContent = pc.title || pc.id;
+                  row.appendChild(kindTag);
+                  row.appendChild(titleSpan);
+                  listEl.appendChild(row);
+                }
+                previewNodes.push(listEl);
+              }
+              entry.macroStackEl.replaceChildren?.(badgeRow, ...previewNodes);
             }
-            entry.macroStackEl.replaceChildren?.(badgeRow, ...previewNodes);
           } else {
+            lastMacroRenderKeyByFrame.delete(frame.frameId);
             entry.macroStackEl.hidden = true;
           }
         }
         summary.push({ frameId: frame.frameId, lod: nextLod, pinOpen, macroFolded: shouldMacroFold });
       }
-      syncFlowEdges();
+      if (anyLayoutOrLodChanged || !flowEdgesSyncedOnce) {
+        syncFlowEdges();
+      }
       return summary;
     };
 

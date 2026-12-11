@@ -9004,11 +9004,13 @@
     state.agenda.dirty = !!projection.dirty;
     state.agenda.hasSavedState = !!coerceAgendaStore().agendas[projection.boardId];
     if (typeof BoardAgents !== 'undefined' && typeof BoardAgents?.resolveBoardSwitchAgentContinuity === 'function') {
+      const activeThread = typeof getActiveCodexThread === 'function' ? getActiveCodexThread(state.codex) : null;
+      const currentThreadScope = activeThread?.type === 'board' || activeThread?.boardId ? 'board' : 'dm';
       const continuity = BoardAgents.resolveBoardSwitchAgentContinuity({
         fromBoard: prevProjection,
         toBoard: projection,
         currentAgentId: state.boards.lastAgentContinuity?.activeAgentId || null,
-        currentThreadScope: state.codex?.activeThreadScope || 'dm',
+        currentThreadScope,
       });
       state.boards.lastAgentContinuity = continuity;
       try {
@@ -11701,7 +11703,7 @@
     if (!card) return '';
     if (card.classList.contains('egd-browser-card')) {
       const rawUri = card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || '';
-      if (!rawUri || rawUri === EGDESK_START_URI || rawUri.startsWith('chrome://userchrome/') || rawUri === 'about:blank') {
+      if (!rawUri || (typeof EGDESK_START_URI !== 'undefined' && rawUri === EGDESK_START_URI) || rawUri.startsWith('chrome://userchrome/') || rawUri === 'about:blank') {
         return '시작 페이지';
       }
       return rawUri;
@@ -45644,12 +45646,15 @@
     // The one reset this window performs: screen mode and motion back to following the system.
     const displayResetRow = (afterReset) => {
       const view = DisplaySettings.displayResetView(readDisplaySettings());
-      const resetDoneText = view.disabled && displayFeedback.reset ? displayFeedback.reset : null;
+      const keycastActive = typeof readKeycastMode === 'function' && readKeycastMode() !== 'off';
+      const resetDisabled = view.disabled && !keycastActive;
+      const resetDoneText = resetDisabled && displayFeedback.reset ? displayFeedback.reset : null;
       return el('div', { class: 'egd-settings-reset-row' },
         el('button', {
-          class: 'egd-settings-btn', type: 'button', disabled: view.disabled ? 'true' : null, data: { testid: 'settings-display-reset' },
+          class: 'egd-settings-btn', type: 'button', disabled: resetDisabled ? 'true' : null, data: { testid: 'settings-display-reset' },
           onclick: () => {
             saveDisplaySettings(DisplaySettings.DISPLAY_DEFAULTS);
+            if (typeof saveKeycastMode === 'function') saveKeycastMode('off');
             displayFeedback.theme = null;
             displayFeedback.motion = null;
             displayFeedback.reset = DisplaySettings.DISPLAY_FEEDBACK_TEXT?.resetDone || '화면·입력 설정을 초기 상태로 되돌렸습니다.';
@@ -56854,7 +56859,8 @@
     if (!allowDebugExit && v2.debugMode === true) return false;
     return v2.humanResourceTimeline !== true
       && v2.viewMode !== 'timeline'
-      && v2.viewMode !== 'list';
+      && v2.viewMode !== 'list'
+      && v2.viewMode !== 'wiki';
   }
 
   function inspectOntologySubjectFromEntityFrame(frameOrSubjectId, subjectLabel = '', options = {}) {
@@ -56885,15 +56891,18 @@
         ? card._ontologyState._mapV2
         : {};
       const graphViewActive = isOntologyVisualGraphView(prevV2, { allowDebugExit: true });
+      const leaveWikiMode = prevV2.viewMode === 'wiki';
+      const nextGraphViewActive = leaveWikiMode ? true : graphViewActive;
       const isLegacyNonV2Graph = Boolean(card._ontologyGraph && card._ontologyGraph.mapV2 !== true);
       card._ontologyState._mapV2 = {
         ...prevV2,
         debugMode: false,
+        ...(leaveWikiMode ? { viewMode: 'graph', agentWikiLoading: false, agentWikiInspectLoadingId: null } : {}),
         humanSubjectId: subjectId,
-        ...(graphViewActive ? { graphSelectedNodeId: subjectId } : {}),
+        ...(nextGraphViewActive ? { graphSelectedNodeId: subjectId } : {}),
         pendingHumanFocus: { kind: 'topic', subjectId, ...(label ? { label } : {}) },
       };
-      if (!graphViewActive || isLegacyNonV2Graph) {
+      if (!nextGraphViewActive || isLegacyNonV2Graph) {
         card._ontologyState.pendingConceptId = subjectId;
       }
       if (options?.render !== false && (card._ontologyGraph || options?.forceRender === true)) {
@@ -57990,7 +57999,7 @@
       toggleFollowing: (opts) => toggleAgentCameraFollow(opts),
       onAgentStep: (step) => agentCameraFollowInstance.onAgentStep(step),
       onUserInput: (reason) => agentCameraFollowInstance.onUserInput(reason),
-      beginAgentCardWork: (opts) => agentCameraFollowInstance.beginAgentCardWork(opts),
+      beginAgentCardWork: (firstArg, extra) => agentCameraFollowInstance.beginAgentCardWork(firstArg, extra),
       endAgentCardWork: (cardId) => agentCameraFollowInstance.endAgentCardWork(cardId),
       canAgentWriteCard: (cardId) => agentCameraFollowInstance.canAgentWriteCard(cardId),
       onHumanCardInteraction: (opts) => agentCameraFollowInstance.onHumanCardInteraction(opts),

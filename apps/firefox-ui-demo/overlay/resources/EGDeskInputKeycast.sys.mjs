@@ -53,7 +53,7 @@ function closestMatch(el, predicate) {
   let depth = 0;
   while (cur && depth < 16) {
     if (predicate(cur)) return cur;
-    cur = cur.parentElement || cur.parentNode || null;
+    cur = cur.parentElement || cur.parentNode || cur.host || null;
     depth += 1;
   }
   return null;
@@ -95,8 +95,11 @@ export function classifyKeycastTarget(target) {
     const tag = String(node.tagName || node.localName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
     if (node.isContentEditable === true) return true;
-    const ce = getAttr(node, 'contenteditable').toLowerCase();
-    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    const rawCe = typeof node.getAttribute === 'function' ? node.getAttribute('contenteditable') : null;
+    if (rawCe !== null && rawCe !== undefined) {
+      const ce = String(rawCe).toLowerCase();
+      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    }
     if (getAttr(node, 'role') === 'textbox') return true;
     return false;
   });
@@ -502,8 +505,17 @@ export function mountKeycastHud({
     schedulePrune(list);
   };
 
+  const resolveEventTarget = (ev) => {
+    try {
+      if (typeof ev?.composedPath === 'function') {
+        const path = ev.composedPath();
+        if (Array.isArray(path) && path.length > 0 && path[0]) return path[0];
+      }
+    } catch {}
+    return ev?.target || doc.activeElement;
+  };
   const onKeyDown = (ev) => {
-    stateMachine.onKeyDown(ev, { target: ev?.target || doc.activeElement });
+    stateMachine.onKeyDown(ev, { target: resolveEventTarget(ev) });
     render();
   };
   const onKeyUp = (ev) => {
@@ -511,15 +523,16 @@ export function mountKeycastHud({
     render();
   };
   const onFocusIn = (ev) => {
-    if (classifyKeycastTarget(ev?.target || doc.activeElement) === 'sensitive') {
+    if (classifyKeycastTarget(resolveEventTarget(ev)) === 'sensitive') {
       stateMachine.clearAll();
       render();
     }
   };
   const onPointerDown = (ev) => {
     if (!ev) return;
+    const target = resolveEventTarget(ev);
     if (ev.button === 2) {
-      stateMachine.onPointerAction('rightclick', ev, { target: ev.target });
+      stateMachine.onPointerAction('rightclick', ev, { target });
       render();
       return;
     }
@@ -529,7 +542,7 @@ export function mountKeycastHud({
       pointerStartX = Number(ev.clientX) || 0;
       pointerStartY = Number(ev.clientY) || 0;
       if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) {
-        stateMachine.onPointerAction('click', ev, { target: ev.target });
+        stateMachine.onPointerAction('click', ev, { target });
         render();
       }
     }
@@ -541,7 +554,7 @@ export function mountKeycastHud({
       if (dist < 6) return;
       dragging = true;
     }
-    stateMachine.onPointerAction('drag', ev, { target: ev.target });
+    stateMachine.onPointerAction('drag', ev, { target: resolveEventTarget(ev) });
     render();
   };
   const onPointerUp = () => {
@@ -555,7 +568,7 @@ export function mountKeycastHud({
   };
   const onWheel = (ev) => {
     if (!ev || !(ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey)) return;
-    stateMachine.onPointerAction('wheel', ev, { target: ev.target });
+    stateMachine.onPointerAction('wheel', ev, { target: resolveEventTarget(ev) });
     render();
   };
   const onBlur = () => {

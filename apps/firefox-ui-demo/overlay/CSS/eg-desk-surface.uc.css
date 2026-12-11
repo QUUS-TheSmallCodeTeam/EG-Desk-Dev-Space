@@ -36034,8 +36034,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-size: 12px;
   font-weight: 600;
 }
-/* Dark-mode legibility boost for disabled Tour HUD step controls */
-:root.egd-design-virtual[data-egd-theme="dark"] .egd-brief-spatial-tour-hud button:disabled {
+/* Legibility boost for disabled Tour HUD step controls using semantic theme token */
+:root.egd-design-virtual .egd-brief-spatial-tour-hud button:disabled {
   color: var(--egd-on-surface-variant);
 }
 /* EGD-DESIGN-V9-PASSC-END */

@@ -1378,18 +1378,34 @@ export function createVisualBriefHost({
       return false;
     }
     const cached = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    let target = null;
+    let prevStatus = undefined;
+    let prevDecidedAt = undefined;
+    let hadDecidedAt = false;
     if (cached && Array.isArray(cached.blocks)) {
-      const target = cached.blocks.find(b => b && b.type === 'approval-receipt' && (
+      target = cached.blocks.find(b => b && b.type === 'approval-receipt' && (
         (blockId && b.id === blockId) || (requestId && b.requestId === requestId)
-      ));
+      )) || null;
       if (target) {
+        if (target.status && target.status !== 'pending') {
+          return false;
+        }
+        prevStatus = target.status;
+        hadDecidedAt = Object.prototype.hasOwnProperty.call(target, 'decidedAt');
+        prevDecidedAt = target.decidedAt;
         target.status = decision;
         target.decidedAt = Date.now();
       }
     }
+    const rollbackTarget = () => {
+      if (!target) return;
+      target.status = prevStatus;
+      if (hadDecidedAt) target.decidedAt = prevDecidedAt;
+      else delete target.decidedAt;
+    };
     if (typeof fetchJson === 'function') {
       try {
-        await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/approval`, {
+        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/approval`, {
           method: 'POST',
           body: {
             ...(blockId ? { blockId } : {}),
@@ -1397,7 +1413,17 @@ export function createVisualBriefHost({
             decision,
           },
         });
-      } catch {}
+        if (!res || res.ok === false) {
+          rollbackTarget();
+          return false;
+        }
+        if (res.brief && typeof res.brief === 'object') {
+          applyInPlaceBriefUpdate(res.brief);
+        }
+      } catch {
+        rollbackTarget();
+        return false;
+      }
     }
     return true;
   }

@@ -1,11 +1,11 @@
 # EG-Desk POV & Time-Serial World-Simulation Harness (시점 · 시계열 컴퓨팅 하네스 설계)
 
-- **Status**: Canonical Architecture Spec & Phase H1/H2/H5/H7 Shipped (2026-12-12)
-- **Shipped Implementation Anchors**:
-  - **H1 Context Firewall & Blind Visual Auditor**: `apps/firefox-ui-demo/scripts/pov-harness-packet.mjs` (`egdesk.pov-auditor-packet/1`, `computeOverlapPairsFromRects`, `computeBoxVariancePx`, `validateBlindAuditorVerdict`, `formatBlindAuditorPrompt`) + `scripts/pov-harness-packet.test.mjs` (`12/12 PASS`).
-  - **H2/H3 Keycast & Live Tick Flicker Probe**: `overlay/resources/EGDeskInputKeycast.sys.mjs` (기본 OFF, Opt-In 단축키 콤보, 비밀번호·시크릿 0-에코) + 실헤드리스 Gecko 10틱 자원 캡슐 박스 분산 `0px` 실측 검증.
-  - **H5 Same-Card Write Mutex**: `overlay/resources/EGDeskAgentCameraFollow.sys.mjs` (`beginAgentCardWork`, `canAgentWriteCard`, `onHumanCardInteraction`, `sameCardYield`, 다른 카드 클릭 시 백그라운드 유지 · 동일 카드 직접 개입 시 즉시 일시정지).
-  - **H7 1st-Person Visual Approval Receipt & 2-Way Persistence**: `overlay/resources/EGDeskBriefSchema.sys.mjs` (`summarizeBriefApprovals`, `shouldAutoPresentVisualBrief`, `formatVisualBriefChatPointer`) + `EGDeskBriefRenderer.sys.mjs` + `EGDeskBriefSpatialCanvas.sys.mjs` + `EGDeskVisualBriefHost.sys.mjs` + `helper/egdesk-brief-store.mjs` + `helper/egdesk-brief-http.mjs` (`POST /v1/brief/:id/approval` 원자적 디스크 영속화 + `409 ALREADY_DECIDED` 반전 차단 + SSE `brief.approval.updated`) + `helper/egdesk-brief-mcp-core.mjs` (`chatPointerLine`, `routingPolicy`, `approvalSummary`).
+- **Status**: Canonical Architecture Spec (Primitives H1, H3 Keycast/Box-Delta, H5, H7 Shipped; Roadmap Phase H1 & H2 Live, Phase H3/H4 Partial, 2026-12-12)
+- **Shipped Implementation Anchors (§3 프리미티브 기준)**:
+  - **Primitive H1 (Context Firewall & Blind Visual Auditor · §5 Phase H1)**: `apps/firefox-ui-demo/scripts/pov-harness-packet.mjs` (`egdesk.pov-auditor-packet/1`, `computeOverlapPairsFromRects`, `computeBoxVariancePx`, `validateBlindAuditorVerdict`, `formatBlindAuditorPrompt`) + `scripts/pov-harness-packet.test.mjs` (`12/12 PASS`).
+  - **Primitive H3 (Keycast HUD & Live Tick Box-Delta Probe · §5 Phase H2)**: `overlay/resources/EGDeskInputKeycast.sys.mjs` (기본 OFF, Opt-In 단축키 콤보, Shadow DOM 포함 비밀번호·시크릿 0-에코) + 실헤드리스 Gecko 10틱 자원 캡슐 박스 분산 `0px` 실측 검증.
+  - **Primitive H5 (Same-Card Write Mutex & World-Tick Bus · §5 Phase H4 일부)**: `overlay/resources/EGDeskAgentCameraFollow.sys.mjs` (`beginAgentCardWork`, `canAgentWriteCard`, `onHumanCardInteraction`, `sameCardYield`, 다른 카드 클릭 시 백그라운드 유지 · 동일 카드 직접 개입 시 즉시 일시정지) + `helper/agent-wiki-runtime.mjs` `attachWorkflowEventBus`.
+  - **Primitive H7 (1st-Person Visual Approval Receipt & 2-Way Persistence · §5 Phase H4 일부)**: `overlay/resources/EGDeskBriefSchema.sys.mjs` (`summarizeBriefApprovals`, `shouldAutoPresentVisualBrief`, `formatVisualBriefChatPointer`) + `EGDeskBriefRenderer.sys.mjs` + `EGDeskBriefSpatialCanvas.sys.mjs` + `EGDeskVisualBriefHost.sys.mjs` + `helper/egdesk-brief-store.mjs` + `helper/egdesk-brief-http.mjs` (`POST /v1/brief/:id/approval` 원자적 디스크 영속화 + `409 ALREADY_DECIDED` 반전 차단 + 실패 시 낙관적 캐시 롤백 + SSE `brief.approval.updated`) + `helper/egdesk-brief-mcp-core.mjs` (`chatPointerLine`, `routingPolicy`, `approvalSummary`).
 - **Owner**: EG-Desk Surface, Ontology & QA Architecture
 - **Related Docs**:
   - [`EGDESK_ONTOLOGY_WORLD.md`](./EGDESK_ONTOLOGY_WORLD.md)
