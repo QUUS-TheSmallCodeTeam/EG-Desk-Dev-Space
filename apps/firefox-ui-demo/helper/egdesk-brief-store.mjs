@@ -157,6 +157,82 @@ export function createVisualBriefStore({
       return { ok: true, brief: structuredClone(brief), seq }
     },
 
+    setApprovalReceiptStatus(id, { blockId = null, requestId = null, decision } = {}) {
+      if (typeof id !== 'string' || !id) {
+        return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }
+      }
+      const normalizedDecision = decision === 'approve' ? 'approved'
+        : decision === 'cancel' ? 'cancelled'
+        : decision
+      if (normalizedDecision !== 'approved' && normalizedDecision !== 'cancelled') {
+        return {
+          ok: false,
+          code: 'INVALID_APPROVAL_DECISION',
+          error: 'decision must be approved or cancelled',
+        }
+      }
+      const cleanBlockId = typeof blockId === 'string' && blockId.trim() ? blockId.trim() : null
+      const cleanRequestId = typeof requestId === 'string' && requestId.trim() ? requestId.trim() : null
+      if (!cleanBlockId && !cleanRequestId) {
+        return {
+          ok: false,
+          code: 'INVALID_APPROVAL_TARGET',
+          error: 'blockId or requestId is required',
+        }
+      }
+      const brief = items.find(item => item.id === id)
+      if (!brief) {
+        return { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` }
+      }
+      const block = (brief.blocks || []).find(b => b && b.type === 'approval-receipt' && (
+        (cleanBlockId && b.id === cleanBlockId)
+        || (cleanRequestId && b.requestId === cleanRequestId)
+      ))
+      if (!block) {
+        return {
+          ok: false,
+          code: 'APPROVAL_BLOCK_NOT_FOUND',
+          error: `Approval receipt '${cleanBlockId || cleanRequestId}' not found`,
+        }
+      }
+      if (block.status && block.status !== 'pending') {
+        if (block.status === normalizedDecision) {
+          return {
+            ok: true,
+            alreadySettled: true,
+            brief: structuredClone(brief),
+            blockId: block.id,
+            requestId: block.requestId || null,
+            status: block.status,
+            decidedAt: block.decidedAt || brief.updatedAt || null,
+            seq,
+          }
+        }
+        return {
+          ok: false,
+          code: 'ALREADY_DECIDED',
+          error: `Approval receipt '${block.id}' was already settled as '${block.status}'`,
+          status: block.status,
+        }
+      }
+      const ts = Math.max(now(), (brief.updatedAt || brief.createdAt || 0) + 1)
+      block.status = normalizedDecision
+      block.decidedAt = ts
+      brief.updatedAt = ts
+      seq += 1
+      persistToDisk()
+      return {
+        ok: true,
+        alreadySettled: false,
+        brief: structuredClone(brief),
+        blockId: block.id,
+        requestId: block.requestId || null,
+        status: normalizedDecision,
+        decidedAt: ts,
+        seq,
+      }
+    },
+
     upsertBriefUserNote(id, { nodeId, blockIndex, blockId, text } = {}) {
       if (typeof id !== 'string' || !id) {
         return { ok: false, code: 'INVALID_BRIEF_ID', error: 'Brief id is required' }

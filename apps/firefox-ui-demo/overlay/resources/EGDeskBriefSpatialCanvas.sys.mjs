@@ -1566,7 +1566,7 @@ function isInteractiveDragTarget(target) {
   return false;
 }
 
-function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
+function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApprovalDecision }) {
   const wrap = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-node-body' });
   const block = node.block || {};
 
@@ -1781,6 +1781,17 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
         approveBtn.disabled = true;
         cancelBtn.disabled = true;
         actionsRow.hidden = true;
+        if (typeof onApprovalDecision === 'function') {
+          try {
+            onApprovalDecision({
+              briefId: node.briefId,
+              blockId: node.blockId || block.id,
+              requestId: block.requestId || block.id,
+              decision: nextStatus,
+              actionType: block.actionType || 'external-post',
+            });
+          } catch {}
+        }
       };
       approveBtn.addEventListener('click', (ev) => settle('approved', ev));
       cancelBtn.addEventListener('click', (ev) => settle('cancelled', ev));
@@ -1816,6 +1827,7 @@ export function createSpatialBriefController({
   onContinueInChat = null,
   onSpotlightLiveCard = null,
   onChecklistToggle = null,
+  onApprovalDecision = null,
   onNodeNoteSave = null,
   onAddUserNote = null,
   onRemoveUserNoteCard = null,
@@ -3069,13 +3081,14 @@ export function createSpatialBriefController({
           brief: entry.plan.brief,
           onSpotlightLiveCard,
           onChecklistToggle,
+          onApprovalDecision,
         });
       } catch {
         bodyNode = null;
       }
     }
     if (!bodyNode) {
-      bodyNode = renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle });
+      bodyNode = renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApprovalDecision });
     }
 
     const createPortEl = side => createHtmlEl(doc, 'button', {

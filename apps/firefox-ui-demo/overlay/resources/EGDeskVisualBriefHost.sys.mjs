@@ -1241,6 +1241,15 @@ export function createVisualBriefHost({
     if (disposed || !enabled || !action || typeof action !== 'object') return false;
     const type = String(action.type || action.kind || '').trim().toLowerCase();
     const brief = ctx?.brief || activeBrief;
+    if (type === 'approval-decision') {
+      void handleApprovalDecision({
+        briefId: brief?.id || activeBrief?.id || null,
+        blockId: action.blockId || null,
+        requestId: action.requestId || null,
+        decision: action.decision || action.status || null,
+      });
+      return true;
+    }
     if (type === 'open-url') {
       const url = typeof action.url === 'string' ? action.url.trim() : '';
       if (!isSafeBriefExternalUrl(url)) return false;
@@ -1349,6 +1358,43 @@ export function createVisualBriefHost({
             ...(itemIndex >= 0 ? { itemIndex } : {}),
             ...(itemId ? { itemId } : {}),
             status,
+          },
+        });
+      } catch {}
+    }
+    return true;
+  }
+
+  async function handleApprovalDecision(payload = {}) {
+    if (disposed || !enabled) return false;
+    const briefId = payload?.briefId || activeBrief?.id || null;
+    const blockId = typeof payload?.blockId === 'string' && payload.blockId.trim() ? payload.blockId.trim() : null;
+    const requestId = typeof payload?.requestId === 'string' && payload.requestId.trim() ? payload.requestId.trim() : null;
+    const rawDecision = payload?.decision ?? payload?.status;
+    const decision = rawDecision === 'approve' ? 'approved'
+      : rawDecision === 'cancel' ? 'cancelled'
+      : rawDecision;
+    if (!briefId || (!blockId && !requestId) || (decision !== 'approved' && decision !== 'cancelled')) {
+      return false;
+    }
+    const cached = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    if (cached && Array.isArray(cached.blocks)) {
+      const target = cached.blocks.find(b => b && b.type === 'approval-receipt' && (
+        (blockId && b.id === blockId) || (requestId && b.requestId === requestId)
+      ));
+      if (target) {
+        target.status = decision;
+        target.decidedAt = Date.now();
+      }
+    }
+    if (typeof fetchJson === 'function') {
+      try {
+        await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/approval`, {
+          method: 'POST',
+          body: {
+            ...(blockId ? { blockId } : {}),
+            ...(requestId ? { requestId } : {}),
+            decision,
           },
         });
       } catch {}
@@ -1719,7 +1765,7 @@ export function createVisualBriefHost({
       present(event.brief, { replaceActive: event.replaceActive !== false });
       return true;
     }
-    if ((event.type === 'brief.checklist.updated' || event.type === 'brief.updated' || event.type === 'brief.note.updated') && event.brief) {
+    if ((event.type === 'brief.checklist.updated' || event.type === 'brief.approval.updated' || event.type === 'brief.updated' || event.type === 'brief.note.updated') && event.brief) {
       applyInPlaceBriefUpdate(event.brief, { seq: event.seq });
       return true;
     }
@@ -1793,6 +1839,7 @@ export function createVisualBriefHost({
     askAboutBrief,
     triggerAction,
     updateChecklist: handleChecklistChange,
+    updateApprovalReceipt: handleApprovalDecision,
     spotlight: handleSpotlight,
     clearCallout,
     hasCallout: () => Boolean(calloutEl && calloutEl.isConnected),

@@ -34905,7 +34905,7 @@
             pending?.catch?.(error => console.warn(TAG, 'file watcher dispatch failed', error));
             return;
           }
-          if (event?.type === 'brief.presented' || event?.type === 'brief.updated' || event?.type === 'brief.dismissed' || event?.type === 'brief.checklist.updated' || event?.type === 'brief.note.updated') {
+          if (event?.type === 'brief.presented' || event?.type === 'brief.updated' || event?.type === 'brief.dismissed' || event?.type === 'brief.checklist.updated' || event?.type === 'brief.approval.updated' || event?.type === 'brief.note.updated') {
             if (typeof handleVisualBriefBridgeEvent === 'function') handleVisualBriefBridgeEvent(event);
             return;
           }
@@ -40524,6 +40524,12 @@
         } finally {
           syncingSpatialChecklist = false;
         }
+      },
+      onApprovalDecision: (change) => {
+        if (!change || !change.briefId) return;
+        const host = visualBriefHostInstance || deskVisualBriefHost();
+        if (!host) return;
+        void host.updateApprovalReceipt?.(change);
       },
       onNodeNoteSave: (payload) => {
         if (!payload || !payload.briefId) return null;

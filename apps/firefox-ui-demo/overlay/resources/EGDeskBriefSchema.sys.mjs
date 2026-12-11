@@ -1175,6 +1175,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       const cancelLabel = cleanSingleLine(raw.cancelLabel, 36) || '취소';
       const status = pickEnum(raw.status, APPROVAL_RECEIPT_STATUSES, 'pending');
       const requestId = cleanToken(raw.requestId) || `apr-${base.id}`;
+      const decidedAt = Number.isSafeInteger(raw.decidedAt) && raw.decidedAt > 0 ? raw.decidedAt : null;
       return {
         ...base,
         actionType,
@@ -1186,6 +1187,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         cancelLabel,
         status,
         requestId,
+        ...(decidedAt ? { decidedAt } : {}),
       };
     }
 

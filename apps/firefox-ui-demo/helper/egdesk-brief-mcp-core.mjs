@@ -21,12 +21,19 @@ import {
   VISUAL_BRIEF_SCHEMA_VERSION,
   VISUAL_BRIEF_TEMPLATES,
   VISUAL_BRIEF_TONES,
+  formatVisualBriefChatPointer,
   getVisualBriefTemplate,
   markdownToVisualBrief,
   summarizeBriefDecisions,
   summarizeBriefUserNotes,
   validateVisualBrief,
 } from './egdesk-brief-schema.mjs'
+
+export const VISUAL_BRIEF_ROUTING_POLICY = Object.freeze({
+  chatMaxLines: 3,
+  autoBriefTriggers: Object.freeze(['compare', 'architecture', 'causal-flow', 'multi-card', 'approval-receipt']),
+  pointerStyle: 'one-line-chat-pointer',
+})
 
 export const BRIEF_MCP_SERVER_NAME = 'egdesk-brief'
 export const BRIEF_MCP_SERVER_VERSION = '5.3.0'
@@ -231,7 +238,7 @@ export function resolveBriefBridgeOrigin({ baseUrl = null, port = null, env = pr
 export const BRIEF_MCP_TOOLS = Object.freeze([
   Object.freeze({
     name: 'egdesk_present_brief',
-    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Pass displayMode: "spatial-canvas" to draw the explanation directly onto the EG-Desk Canvas as live connected spatial node cards inside a Group Frame with directional narrative/flow arrows and dashed live reference arrows to open Desk cards, while keeping the Side Space as an outline/checklist shell. Supports 15 XSS-safe composable blocks: hero, metrics, flow (SVG diagram with swimlanes & cardRef), sequence (SVG sequence diagram), layers (stacked architecture bands), tabs (multi-view tabbed panels), actions (clickable open-file/open-url/spotlight-card/ask-chat/focus-split buttons), quadrant (2x2 SVG matrix plot with clickable cardRef points), compare, code (snippet/diff), checklist (persistent checklist/matrix), callout, spotlight, bar-chart, and timeline. Also supports Smart Markdown shorthand (incl. ```sequence / A ->> B: msg).',
+    description: 'Present a rich, structured Visual Brief directly inside the user\'s running EG-Desk canvas or side panel. Use this to explain architectures, diffs, trade-offs, bug root causes, or multi-step walkthroughs visually instead of walls of plain text. Pass displayMode: "spatial-canvas" to draw the explanation directly onto the EG-Desk Canvas as live connected spatial node cards inside a Group Frame with directional narrative/flow arrows and dashed live reference arrows to open Desk cards, while keeping the Side Space as an outline/checklist shell. Supports 16 XSS-safe composable blocks: hero, metrics, flow (SVG diagram with swimlanes & cardRef), sequence (SVG sequence diagram), layers (stacked architecture bands), tabs (multi-view tabbed panels), actions (clickable open-file/open-url/spotlight-card/ask-chat/focus-split buttons), quadrant (2x2 SVG matrix plot with clickable cardRef points), compare, code (snippet/diff), checklist (persistent checklist/matrix), callout, spotlight, bar-chart, timeline, and approval-receipt (1st-person plain-language visual approval preview). Also supports Smart Markdown shorthand (incl. ```sequence / A ->> B: msg).',
     inputSchema: Object.freeze({
       type: 'object',
       additionalProperties: false,
@@ -578,6 +585,7 @@ export function createBriefMcpServer({
         tones: VISUAL_BRIEF_TONES,
         blockTypes: VISUAL_BRIEF_BLOCK_TYPES,
         limits: VISUAL_BRIEF_LIMITS,
+        routingPolicy: VISUAL_BRIEF_ROUTING_POLICY,
         templates: VISUAL_BRIEF_TEMPLATES,
       })
     }
@@ -614,6 +622,10 @@ export function createBriefMcpServer({
           ok: true,
           dryRun: true,
           brief: checked.brief,
+          chatPointerLine: formatVisualBriefChatPointer({
+            title: checked.brief.title,
+            blockCount: checked.brief.blocks.length,
+          }),
           warnings: checked.warnings,
         })
       }
@@ -629,13 +641,19 @@ export function createBriefMcpServer({
           ...(res.details ? { validationErrors: res.details } : {}),
         })
       }
+      const presentedTitle = res.data?.brief?.title || checked.brief.title
+      const presentedBlockCount = res.data?.brief?.blocks?.length || checked.brief.blocks.length
       return toolOk({
         ok: true,
         bridgeOrigin: origin,
         briefId: res.data?.brief?.id || checked.brief.id,
-        title: res.data?.brief?.title || checked.brief.title,
+        title: presentedTitle,
         layout: res.data?.brief?.layout || checked.brief.layout,
-        blockCount: res.data?.brief?.blocks?.length || checked.brief.blocks.length,
+        blockCount: presentedBlockCount,
+        chatPointerLine: formatVisualBriefChatPointer({
+          title: presentedTitle,
+          blockCount: presentedBlockCount,
+        }),
         deliveredClients: res.data?.deliveredClients ?? 0,
         warnings: res.data?.warnings || checked.warnings || [],
       })

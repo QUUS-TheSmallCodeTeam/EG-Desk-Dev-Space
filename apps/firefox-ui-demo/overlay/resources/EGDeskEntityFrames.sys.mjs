@@ -1127,11 +1127,162 @@ export function createEntityFrameController(doc, options = {}) {
   const pinnedOpenIds = new Set();
   const lodByFrameId = new Map();
   const macroFoldedByFrame = new Map();
+  let conceptLinks = [];
+  let flowSvg = null;
+  let flowLabelsHost = null;
   let lastZoom = 1;
   let activeDropFrameId = null;
   let activePreziFrameId = null;
   let preziActiveTimer = null;
   let dragSession = null;
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const createSvgEl = (tag, attrs = {}) => {
+    const node = typeof doc?.createElementNS === 'function'
+      ? doc.createElementNS(SVG_NS, tag)
+      : doc?.createElement?.(tag);
+    if (!node) return null;
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== undefined && v !== null) node.setAttribute?.(k, String(v));
+    }
+    return node;
+  };
+
+  const ensureFlowLayers = () => {
+    if (!container || !doc) return false;
+    if (!flowSvg) {
+      flowSvg = createSvgEl('svg', {
+        class: 'egd-entity-frame-flow-svg',
+        'data-testid': 'entity-frame-flow-svg',
+        'aria-hidden': 'true',
+      });
+      if (flowSvg) {
+        const defs = createSvgEl('defs');
+        const marker = createSvgEl('marker', {
+          id: 'egd-entity-flow-arrow',
+          viewBox: '0 0 10 10',
+          refX: '8',
+          refY: '5',
+          markerWidth: '7',
+          markerHeight: '7',
+          orient: 'auto-start-reverse',
+        });
+        const arrowPath = createSvgEl('path', {
+          d: 'M 1 1 L 9 5 L 1 9 z',
+          class: 'egd-entity-frame-flow-arrow-head',
+        });
+        if (defs && marker && arrowPath) {
+          marker.appendChild?.(arrowPath);
+          defs.appendChild?.(marker);
+          flowSvg.appendChild?.(defs);
+        }
+        container.appendChild?.(flowSvg);
+      }
+    }
+    if (!flowLabelsHost && typeof doc.createElement === 'function') {
+      flowLabelsHost = doc.createElement('div');
+      flowLabelsHost.className = 'egd-entity-frame-flow-labels';
+      flowLabelsHost.setAttribute?.('data-testid', 'entity-frame-flow-labels');
+      container.appendChild?.(flowLabelsHost);
+    }
+    return Boolean(flowSvg);
+  };
+
+  const syncFlowEdges = () => {
+    const edges = computeConceptFlowEdges(store.listFrames(), conceptLinks);
+    if (!edges.length) {
+      if (flowSvg) {
+        flowSvg.hidden = true;
+        for (const child of Array.from(flowSvg.querySelectorAll?.('.egd-entity-frame-flow-path') || [])) {
+          child.remove?.();
+        }
+      }
+      if (flowLabelsHost) {
+        flowLabelsHost.hidden = true;
+        flowLabelsHost.replaceChildren?.();
+      }
+      return edges;
+    }
+    if (!ensureFlowLayers()) return edges;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const edge of edges) {
+      const xs = [edge.from.x, edge.to.x, edge.midpoint.x];
+      const ys = [edge.from.y, edge.to.y, edge.midpoint.y];
+      for (const x of xs) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+      for (const y of ys) {
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    const padPx = 80;
+    const vx = Math.floor(minX - padPx);
+    const vy = Math.floor(minY - padPx);
+    const vw = Math.max(160, Math.ceil((maxX - minX) + padPx * 2));
+    const vh = Math.max(120, Math.ceil((maxY - minY) + padPx * 2));
+    flowSvg.hidden = false;
+    flowSvg.setAttribute?.('viewBox', `${vx} ${vy} ${vw} ${vh}`);
+    if (flowSvg.style) {
+      flowSvg.style.left = `${vx}px`;
+      flowSvg.style.top = `${vy}px`;
+      flowSvg.style.width = `${vw}px`;
+      flowSvg.style.height = `${vh}px`;
+    }
+    for (const oldPath of Array.from(flowSvg.querySelectorAll?.('.egd-entity-frame-flow-path') || [])) {
+      oldPath.remove?.();
+    }
+    const labelNodes = [];
+    for (const edge of edges) {
+      const pathEl = createSvgEl('path', {
+        class: 'egd-entity-frame-flow-path',
+        'data-testid': 'entity-frame-flow-edge',
+        'data-edge-id': edge.id,
+        'data-from-frame': edge.fromFrameId,
+        'data-to-frame': edge.toFrameId,
+        'data-flow-kind': edge.kind,
+        d: edge.d,
+        'marker-end': 'url(#egd-entity-flow-arrow)',
+      });
+      if (pathEl) flowSvg.appendChild?.(pathEl);
+      if (edge.label && flowLabelsHost && typeof doc?.createElement === 'function') {
+        const lbl = doc.createElement('span');
+        lbl.className = 'egd-entity-frame-flow-label';
+        lbl.setAttribute?.('data-testid', 'entity-frame-flow-label');
+        lbl.setAttribute?.('data-edge-id', edge.id);
+        lbl.setAttribute?.('data-flow-kind', edge.kind);
+        lbl.textContent = edge.label;
+        if (lbl.style) {
+          lbl.style.left = `${edge.midpoint.x}px`;
+          lbl.style.top = `${edge.midpoint.y}px`;
+        }
+        labelNodes.push(lbl);
+      }
+    }
+    if (flowLabelsHost) {
+      flowLabelsHost.hidden = labelNodes.length === 0;
+      if (typeof flowLabelsHost.replaceChildren === 'function') {
+        flowLabelsHost.replaceChildren(...labelNodes);
+      } else {
+        while (flowLabelsHost.firstChild) flowLabelsHost.removeChild?.(flowLabelsHost.firstChild);
+        for (const n of labelNodes) flowLabelsHost.appendChild?.(n);
+      }
+    }
+    return edges;
+  };
+
+  const setConceptLinks = (nextLinks = []) => {
+    conceptLinks = Array.isArray(nextLinks)
+      ? nextLinks.filter((l) => l && typeof l === 'object' && l.fromFrameId && l.toFrameId).map((l) => ({ ...l }))
+      : [];
+    return syncFlowEdges();
+  };
+
+  const getConceptLinks = () => conceptLinks.map((l) => ({ ...l }));
 
   const clearPreziActiveTimer = () => {
     if (preziActiveTimer !== null) {
@@ -1324,9 +1475,12 @@ export function createEntityFrameController(doc, options = {}) {
         existing.root.remove?.();
         nodes.delete(frameId);
       }
+      syncFlowEdges();
       return null;
     }
-    return applyFrameToDom(frame);
+    const dom = applyFrameToDom(frame);
+    syncFlowEdges();
+    return dom;
   };
 
   const syncAll = () => {
@@ -1341,6 +1495,7 @@ export function createEntityFrameController(doc, options = {}) {
     for (const frame of currentFrames) {
       applyFrameToDom(frame);
     }
+    syncFlowEdges();
     return currentFrames.length;
   };
 
@@ -1415,6 +1570,7 @@ export function createEntityFrameController(doc, options = {}) {
     if (!result.frame) return result;
     macroFoldedByFrame.delete(frameId);
     applyFrameToDom(result.frame);
+    syncFlowEdges();
     if (onCardVisibilityChange) {
       for (const cid of result.frame.cardIds) {
         try {
@@ -1461,7 +1617,10 @@ export function createEntityFrameController(doc, options = {}) {
     dragSession.lastClientX = cx;
     dragSession.lastClientY = cy;
     const result = store.moveFrameWithCards(dragSession.frameId, dx, dy, { cardRects });
-    if (result.frame) applyFrameToDom(result.frame);
+    if (result.frame) {
+      applyFrameToDom(result.frame);
+      syncFlowEdges();
+    }
     if (result.moved && onFrameMove) {
       try {
         onFrameMove(result.frame, result.dx, result.dy, result.movedCards);
@@ -1484,6 +1643,11 @@ export function createEntityFrameController(doc, options = {}) {
     activeDropFrameId = null;
     activePreziFrameId = null;
     macroFoldedByFrame.clear();
+    conceptLinks = [];
+    flowSvg?.remove?.();
+    flowSvg = null;
+    flowLabelsHost?.remove?.();
+    flowLabelsHost = null;
     for (const entry of nodes.values()) {
       entry.root.remove?.();
     }
@@ -1619,6 +1783,7 @@ export function createEntityFrameController(doc, options = {}) {
         }
         summary.push({ frameId: frame.frameId, lod: nextLod, pinOpen, macroFolded: shouldMacroFold });
       }
+      syncFlowEdges();
       return summary;
     };
 
@@ -1627,6 +1792,9 @@ export function createEntityFrameController(doc, options = {}) {
     syncAll,
     syncFrame,
     syncZoomLod,
+    setConceptLinks,
+    getConceptLinks,
+    syncFlowEdges,
     togglePinOpen,
     isPinnedOpen: (frameId) => pinnedOpenIds.has(frameId),
     getZoomLod: (frameId) => lodByFrameId.get(frameId) || 'meso',

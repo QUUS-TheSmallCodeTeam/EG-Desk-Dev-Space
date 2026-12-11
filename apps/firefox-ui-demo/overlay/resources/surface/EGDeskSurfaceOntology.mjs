@@ -2902,7 +2902,8 @@ export function createOntologyZone(deps) {
             const nextVal = String(ev?.target?.value ?? '');
             v2.searchQuery = nextVal;
             v2.pendingHumanFocus = { kind: 'search', start: ev?.target?.selectionStart, end: ev?.target?.selectionEnd };
-            humanRerender();
+            if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload();
+            else humanRerender();
           },
           oninput: (ev) => {
             ev?.stopPropagation?.();
@@ -2910,7 +2911,8 @@ export function createOntologyZone(deps) {
             v2.searchQuery = nextVal;
             if (ev?.isComposing || v2.searchComposing) return;
             v2.pendingHumanFocus = { kind: 'search', start: ev?.target?.selectionStart, end: ev?.target?.selectionEnd };
-            humanRerender();
+            if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload();
+            else humanRerender();
           },
           onkeydown: (ev) => {
             ev?.stopPropagation?.();
@@ -2918,7 +2920,8 @@ export function createOntologyZone(deps) {
               ev?.preventDefault?.();
               v2.searchQuery = '';
               v2.pendingHumanFocus = { kind: 'search', start: 0, end: 0 };
-              humanRerender();
+              if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload({ immediate: true });
+              else humanRerender();
             }
           },
         });
@@ -3100,6 +3103,56 @@ export function createOntologyZone(deps) {
               v2.agentWikiLoading = false;
               humanRerender();
             }
+          }
+        };
+        const scheduleAgentWikiSearchReload = ({ immediate = false } = {}) => {
+          if (v2.agentWikiSearchTimer) {
+            clearTimeout(v2.agentWikiSearchTimer);
+            v2.agentWikiSearchTimer = null;
+          }
+          if (immediate) {
+            void triggerAgentWikiLoad();
+            return;
+          }
+          v2.agentWikiSearchTimer = setTimeout(() => {
+            v2.agentWikiSearchTimer = null;
+            if (v2.viewMode === 'wiki' && stage.isConnected !== false) {
+              void triggerAgentWikiLoad();
+            }
+          }, 160);
+        };
+        const toggleAgentWikiInspect = async (entryType, entryId) => {
+          if (!entryId) return;
+          if (v2.agentWikiExpandedId === entryId) {
+            v2.agentWikiExpandedId = null;
+            humanRerender();
+            return;
+          }
+          v2.agentWikiExpandedId = entryId;
+          if (!v2.agentWikiDetailCache) v2.agentWikiDetailCache = {};
+          if (v2.agentWikiDetailCache[entryId]) {
+            humanRerender();
+            return;
+          }
+          v2.agentWikiInspectLoadingId = entryId;
+          humanRerender();
+          try {
+            const res = await agentWikiBridgeFetch(`/v1/agent-wiki/inspect?itemType=${encodeURIComponent(entryType)}&id=${encodeURIComponent(entryId)}`);
+            if (v2.agentWikiExpandedId !== entryId || stage.isConnected === false) return;
+            if (res?.status === 403 || res?.data?.quarantined === true) {
+              v2.agentWikiDetailCache[entryId] = { quarantined: true };
+            } else if (res?.ok && res?.data) {
+              v2.agentWikiDetailCache[entryId] = res.data;
+            } else {
+              v2.agentWikiDetailCache[entryId] = { unavailable: true };
+            }
+          } catch {
+            if (v2.agentWikiExpandedId === entryId) {
+              v2.agentWikiDetailCache[entryId] = { unavailable: true };
+            }
+          } finally {
+            if (v2.agentWikiInspectLoadingId === entryId) v2.agentWikiInspectLoadingId = null;
+            humanRerender();
           }
         };
         if (humanCard) {
@@ -3815,19 +3868,54 @@ export function createOntologyZone(deps) {
               data: { testid: 'ontology-agent-wiki-offline' },
             }, H.wikiOffline || 'Offline'));
           } else if (!wikiItems.length) {
+            const emptyQuery = String(v2.searchQuery || '').trim();
             mainChildren.push(el('div', {
               class: 'egd-ontology-human-empty',
               data: { testid: 'ontology-agent-wiki-empty' },
-            }, H.wikiEmpty || 'Empty'));
+            }, emptyQuery && H.wikiSearchEmpty ? H.wikiSearchEmpty(emptyQuery) : (H.wikiEmpty || 'Empty')));
           } else {
             const wikiRows = wikiItems.map((item) => {
               const entryId = String(item.id || item.pageId || item.eventId || '');
               const entryType = item.itemType === 'event' ? 'event' : 'page';
               const isShared = Boolean(v2.agentWikiSharedIds?.has?.(entryId));
+              const isExpanded = v2.agentWikiExpandedId === entryId;
+              const detailData = v2.agentWikiDetailCache?.[entryId] || null;
+              const detailLoading = v2.agentWikiInspectLoadingId === entryId;
               const srcText = typeof item.sourceRef === 'string' ? item.sourceRef : '';
+              const friendlySrc = srcText && H.wikiFormatSource ? H.wikiFormatSource(srcText) : srcText;
+              const detailNodes = [];
+              if (isExpanded) {
+                if (detailLoading) {
+                  detailNodes.push(el('div', {
+                    class: 'egd-ontology-wiki-detail',
+                    data: { testid: 'ontology-agent-wiki-detail', state: 'loading' },
+                  }, H.wikiInspectLoading || 'Loading...'));
+                } else if (detailData?.quarantined) {
+                  detailNodes.push(el('div', {
+                    class: 'egd-ontology-wiki-detail',
+                    data: { testid: 'ontology-agent-wiki-detail', state: 'quarantined' },
+                  }, H.wikiInspectQuarantined || 'Quarantined'));
+                } else {
+                  const detailEntry = detailData?.entry || detailData?.page || detailData?.event || detailData || null;
+                  const bodyText = String(detailEntry?.body || detailEntry?.content || item.body || item.summary || '').trim();
+                  const revCount = Array.isArray(detailData?.revisions) ? detailData.revisions.length : (Number(detailEntry?.revision) || 0);
+                  const exactSrc = String(detailData?.meta?.sourceRef || srcText || '').trim();
+                  const metaParts = [
+                    ...(exactSrc ? [`${H.wikiInspectSourceLabel || 'Source'}: ${exactSrc}`] : []),
+                    ...(revCount > 0 && H.wikiInspectRevisionLabel ? [H.wikiInspectRevisionLabel(revCount)] : []),
+                  ];
+                  detailNodes.push(el('div', {
+                    class: 'egd-ontology-wiki-detail',
+                    data: { testid: 'ontology-agent-wiki-detail', state: 'ready', entryId },
+                  },
+                    el('p', { class: 'egd-ontology-wiki-detail-body' }, bodyText || (H.wikiInspectEmptyBody || '')),
+                    ...(metaParts.length ? [el('div', { class: 'egd-ontology-wiki-detail-meta' }, metaParts.join(' · '))] : []),
+                  ));
+                }
+              }
               return el('article', {
                 class: 'egd-ontology-wiki-row',
-                data: { testid: 'ontology-agent-wiki-row', itemType: entryType, entryId },
+                data: { testid: 'ontology-agent-wiki-row', itemType: entryType, entryId, ...(isExpanded ? { expanded: 'true' } : {}) },
               },
                 el('div', { class: 'egd-ontology-wiki-row-main' },
                   el('div', { class: 'egd-ontology-wiki-row-head' },
@@ -3835,9 +3923,20 @@ export function createOntologyZone(deps) {
                     el('strong', { class: 'egd-ontology-wiki-row-title' }, String(item.title || entryId)),
                   ),
                   ...(item.summary ? [el('p', { class: 'egd-ontology-wiki-row-summary' }, String(item.summary))] : []),
-                  ...(srcText ? [el('span', { class: 'egd-ontology-wiki-row-source' }, srcText)] : []),
+                  ...(friendlySrc ? [el('span', { class: 'egd-ontology-wiki-row-source', title: srcText }, friendlySrc)] : []),
+                  ...detailNodes,
                 ),
                 el('div', { class: 'egd-ontology-wiki-row-actions' },
+                  el('button', {
+                    type: 'button',
+                    class: 'egd-ontology-human-filter-btn',
+                    'aria-expanded': isExpanded ? 'true' : 'false',
+                    data: { testid: 'ontology-agent-wiki-inspect', entryId },
+                    onclick: (ev) => {
+                      ev?.stopPropagation?.();
+                      void toggleAgentWikiInspect(entryType, entryId);
+                    },
+                  }, isExpanded ? (H.wikiInspectClose || 'Hide') : (H.wikiInspectOpen || 'Inspect')),
                   el('button', {
                     type: 'button',
                     class: 'egd-ontology-human-filter-btn',

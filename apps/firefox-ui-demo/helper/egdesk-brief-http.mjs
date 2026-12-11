@@ -331,6 +331,56 @@ export function createVisualBriefHttpHandler({
       return true
     }
 
+    // POST /v1/brief/:id/approval (persist 1st-person approval receipt decision + broadcast SSE brief.approval.updated)
+    const approvalMatch = /^\/v1\/brief\/([^/]+)\/approval$/.exec(pathname)
+    if (approvalMatch) {
+      if (req.method !== 'POST') return methodNotAllowed(res, 'Use POST /v1/brief/:id/approval')
+      const id = decodeBriefId(res, approvalMatch[1])
+      if (!id) return true
+      const parsed = await readJsonOrReply(req, res, 4096)
+      if (!parsed.ok) return true
+      const body = parsed.body
+      if (typeof store.setApprovalReceiptStatus !== 'function') {
+        send(res, 501, { ok: false, code: 'APPROVAL_UNSUPPORTED', error: 'Store does not support approval decisions' })
+        return true
+      }
+      const updated = store.setApprovalReceiptStatus(id, {
+        blockId: body?.blockId,
+        requestId: body?.requestId,
+        decision: body?.decision ?? body?.status,
+      })
+      if (!updated.ok) {
+        const statusCode = updated.code === 'BRIEF_NOT_FOUND' || updated.code === 'APPROVAL_BLOCK_NOT_FOUND'
+          ? 404
+          : updated.code === 'ALREADY_DECIDED' ? 409 : 400
+        send(res, statusCode, { ok: false, code: updated.code, error: updated.error })
+        return true
+      }
+      if (!updated.alreadySettled) {
+        safeBroadcast({
+          type: 'brief.approval.updated',
+          id,
+          blockId: updated.blockId,
+          requestId: updated.requestId,
+          status: updated.status,
+          decidedAt: updated.decidedAt,
+          brief: updated.brief,
+          seq: updated.seq,
+        })
+      }
+      send(res, 200, {
+        ok: true,
+        alreadySettled: Boolean(updated.alreadySettled),
+        blockId: updated.blockId,
+        requestId: updated.requestId,
+        status: updated.status,
+        decidedAt: updated.decidedAt,
+        brief: updated.brief,
+        seq: updated.seq,
+      })
+      return true
+    }
+
     // POST /v1/brief/:id/note (persist inline user node annotation OR append new user memo card + broadcast SSE)
     const noteMatch = /^\/v1\/brief\/([^/]+)\/note$/.exec(pathname)
     if (noteMatch) {

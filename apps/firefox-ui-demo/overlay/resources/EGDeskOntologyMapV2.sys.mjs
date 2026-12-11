@@ -1646,6 +1646,34 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   wikiForgetDone: (title) => `"${title}" 기억을 완전히 지웠습니다.`,
   wikiForgetFail: '기억 삭제를 완료하지 못했습니다.',
   wikiForgetErr: '기억 삭제 요청 중 연결을 확인해 주세요.',
+  wikiInspectOpen: '상세 보기',
+  wikiInspectClose: '접기',
+  wikiInspectLoading: '세부 근거를 불러오는 중입니다...',
+  wikiInspectSourceLabel: '출처 근거',
+  wikiInspectRevisionLabel: (n) => `수정 이력 ${n}건`,
+  wikiInspectEmptyBody: '추가 본문 없이 요약만 기록된 항목입니다.',
+  wikiInspectQuarantined: '권한이 회수되어 상세 내용을 표시할 수 없습니다.',
+  wikiSearchEmpty: (q) => `"${q}"에 맞는 에이전트 기억이 없습니다.`,
+  wikiFormatSource: (srcRef) => {
+    const raw = String(srcRef || '').trim();
+    if (!raw) return '';
+    if (raw.startsWith('file://')) {
+      const tail = raw.split('/').filter(Boolean).pop() || raw;
+      return `문서 · ${tail}`;
+    }
+    if (raw.startsWith('drive://')) {
+      const tail = raw.split('/').filter(Boolean).pop() || raw;
+      return `공유 드라이브 · ${tail}`;
+    }
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        return `웹 · ${new URL(raw).hostname}`;
+      } catch {
+        return `웹 · ${raw.slice(0, 48)}`;
+      }
+    }
+    return raw;
+  },
 });
 
 const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
