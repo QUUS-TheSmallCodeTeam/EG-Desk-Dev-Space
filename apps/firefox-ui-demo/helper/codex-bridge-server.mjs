@@ -2303,6 +2303,8 @@ async function shutdown() {
   catch { console.error('[egdesk-codex-bridge] local profile store did not close cleanly') }
   try { deskStore?.close() }
   catch { console.error('[egdesk-codex-bridge] local Desk store did not close cleanly') }
+  try { agentWikiRuntime?.close?.() }
+  catch { console.error('[egdesk-codex-bridge] agent wiki runtime did not close cleanly') }
   try { ontologyStore?.close() }
   catch { console.error('[egdesk-codex-bridge] ontology store did not close cleanly') }
   process.exit(0)
@@ -2313,6 +2315,7 @@ process.on('exit', () => {
   if (process.env.EGDESK_PERF_ASYNC_STARTUP_PROBE === 'on') cancelActiveNativeProbe({ syncCleanup: true }) // EGDESK_PERF_ASYNC_STARTUP_PROBE (default off)
   acceptingFileRoots = false
   pendingFileRoots.clear()
+  try { agentWikiRuntime?.close?.() } catch {}
   try { detachContextServices() } catch {}
   localCapacity.close()
   systemResourceMonitor.close()

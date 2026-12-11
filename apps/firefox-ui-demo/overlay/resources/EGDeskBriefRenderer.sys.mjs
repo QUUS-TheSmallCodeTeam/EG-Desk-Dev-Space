@@ -2177,13 +2177,20 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         previewBox.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-approval-line', text: line }));
       }
       receipt.appendChild(previewBox);
-      if (block.consequence) {
-        receipt.appendChild(createEl(doc, 'p', {
-          className: 'egd-vbrief-approval-consequence',
-          data: { testid: 'vbrief-approval-consequence' },
-          text: block.consequence,
-        }));
-      }
+      const consequenceTextFor = (s) => (
+        s === 'approved'
+          ? '승인되어 실행 요청이 완료되었습니다.'
+          : s === 'cancelled'
+            ? '취소되었습니다. 외부 작업은 실행되지 않았습니다.'
+            : (block.consequence || '')
+      );
+      const consequenceEl = createEl(doc, 'p', {
+        className: 'egd-vbrief-approval-consequence',
+        data: { testid: 'vbrief-approval-consequence' },
+        text: consequenceTextFor(currentStatus),
+      });
+      if (!consequenceEl.textContent) consequenceEl.hidden = true;
+      receipt.appendChild(consequenceEl);
       const approveBtn = createEl(doc, 'button', {
         className: 'egd-vbrief-approval-approve-btn',
         attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: '' } : {}) },
@@ -2196,15 +2203,20 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
         data: { testid: 'vbrief-approval-cancel', requestId: block.requestId || block.id },
         text: block.cancelLabel || '취소',
       });
+      const actionsRow = createEl(doc, 'div', { className: 'egd-vbrief-approval-actions' }, [approveBtn, cancelBtn]);
+      if (currentStatus !== 'pending') actionsRow.hidden = true;
       const settleDecision = (decision) => {
         if (currentStatus !== 'pending') return;
         currentStatus = decision === 'approve' ? 'approved' : 'cancelled';
         receipt.setAttribute('data-status', currentStatus);
         if (statusBadge) statusBadge.textContent = statusLabels[currentStatus];
+        consequenceEl.textContent = consequenceTextFor(currentStatus);
+        consequenceEl.hidden = false;
         approveBtn.disabled = true;
         cancelBtn.disabled = true;
         approveBtn.setAttribute('disabled', '');
         cancelBtn.setAttribute('disabled', '');
+        actionsRow.hidden = true;
         if (typeof onAction === 'function') {
           onAction({
             type: 'approval-decision',
@@ -2217,7 +2229,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       };
       approveBtn.addEventListener('click', (ev) => { ev?.stopPropagation?.(); settleDecision('approve'); });
       cancelBtn.addEventListener('click', (ev) => { ev?.stopPropagation?.(); settleDecision('cancel'); });
-      receipt.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-approval-actions' }, [approveBtn, cancelBtn]));
+      receipt.appendChild(actionsRow);
       contentHost.appendChild(receipt);
       break;
     }

@@ -1741,9 +1741,20 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
         preview.appendChild(createHtmlEl(doc, 'p', { className: 'egd-vbrief-approval-line', text: line }));
       }
       card.appendChild(preview);
-      if (block.consequence) {
-        card.appendChild(createHtmlEl(doc, 'p', { className: 'egd-vbrief-approval-consequence', text: block.consequence }));
-      }
+      const consequenceTextFor = (s) => (
+        s === 'approved'
+          ? '승인되어 실행 요청이 완료되었습니다.'
+          : s === 'cancelled'
+            ? '취소되었습니다. 외부 작업은 실행되지 않았습니다.'
+            : (block.consequence || '')
+      );
+      const consequenceEl = createHtmlEl(doc, 'p', {
+        className: 'egd-vbrief-approval-consequence',
+        data: { testid: 'brief-approval-consequence' },
+        text: consequenceTextFor(currentStatus),
+      });
+      if (!consequenceEl.textContent) consequenceEl.hidden = true;
+      card.appendChild(consequenceEl);
       const approveBtn = createHtmlEl(doc, 'button', {
         className: 'egd-vbrief-approval-btn egd-vbrief-approval-btn-approve',
         attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: 'true' } : {}) },
@@ -1756,6 +1767,8 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
         data: { testid: 'brief-approval-cancel', requestId: block.requestId || '' },
         text: block.cancelLabel || '취소',
       });
+      const actionsRow = createHtmlEl(doc, 'div', { className: 'egd-vbrief-approval-actions' }, [approveBtn, cancelBtn]);
+      if (currentStatus !== 'pending') actionsRow.hidden = true;
       const settle = (nextStatus, ev) => {
         ev?.stopPropagation?.();
         if (currentStatus !== 'pending') return;
@@ -1763,12 +1776,15 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
         block.status = nextStatus;
         card.dataset.status = nextStatus;
         if (statusBadge) statusBadge.textContent = statusTextFor(nextStatus);
+        consequenceEl.textContent = consequenceTextFor(nextStatus);
+        consequenceEl.hidden = false;
         approveBtn.disabled = true;
         cancelBtn.disabled = true;
+        actionsRow.hidden = true;
       };
       approveBtn.addEventListener('click', (ev) => settle('approved', ev));
       cancelBtn.addEventListener('click', (ev) => settle('cancelled', ev));
-      card.appendChild(createHtmlEl(doc, 'div', { className: 'egd-vbrief-approval-actions' }, [approveBtn, cancelBtn]));
+      card.appendChild(actionsRow);
       wrap.appendChild(card);
       break;
     }

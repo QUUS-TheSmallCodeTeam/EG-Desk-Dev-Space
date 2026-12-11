@@ -35394,7 +35394,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: none;
 }
 :root.egd-design-virtual .egd-brief-spatial-tour-hud .egd-brief-spatial-tour-nav-btn[data-spatial-action="tour-next"]:not([disabled]) {
-  background: var(--egd-primary-container);
+  background: var(--egd-primary);
+  color: var(--egd-on-primary);
+  border-color: var(--egd-primary-strong);
 }
 :root.egd-design-virtual .egd-brief-spatial-tour-hud .egd-brief-spatial-tour-stop-btn {
   background: var(--egdv-well);
@@ -35480,7 +35482,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   right: calc(var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 16px);
 }
 :root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-focus-split-active) #egd-keycast-hud {
-  bottom: 68px;
+  left: 16px;
+  right: auto;
+  bottom: 16px;
+  align-items: flex-start;
 }
 @media (max-width: 1120px) {
   :root.egd-design-virtual #egd-keycast-hud {
@@ -35743,7 +35748,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-consequence {
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--egd-on-surface-variant);
 }
@@ -35752,6 +35757,32 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   align-items: center;
   gap: 8px;
   padding-top: 2px;
+}
+:root.egd-design-virtual .egd-vbrief-approval-actions[hidden] {
+  display: none;
+}
+:root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded {
+  border-style: solid;
+  border-width: 2px;
+  border-color: var(--egd-primary);
+  background: var(--egd-surface-elevated);
+  box-shadow: var(--egdv-shadow-chrome);
+}
+:root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-summary {
+  display: block;
+  padding: 6px 14px 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-macro-stack {
+  padding: 8px 14px 14px;
+  gap: 8px;
+}
+:root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-macro-badge {
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 660;
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-btn {
   min-height: 30px;

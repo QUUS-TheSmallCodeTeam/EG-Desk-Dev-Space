@@ -1122,6 +1122,7 @@ export function createEntityFrameController(doc, options = {}) {
   const nodes = new Map();
   const pinnedOpenIds = new Set();
   const lodByFrameId = new Map();
+  const macroFoldedByFrame = new Map();
   let lastZoom = 1;
   let activeDropFrameId = null;
   let activePreziFrameId = null;
@@ -1408,6 +1409,7 @@ export function createEntityFrameController(doc, options = {}) {
   const toggleCollapse = (frameId, forceCollapsed = undefined) => {
     const result = store.toggleFrameCollapsed(frameId, forceCollapsed);
     if (!result.frame) return result;
+    macroFoldedByFrame.delete(frameId);
     applyFrameToDom(result.frame);
     if (onCardVisibilityChange) {
       for (const cid of result.frame.cardIds) {
@@ -1477,6 +1479,7 @@ export function createEntityFrameController(doc, options = {}) {
     dragSession = null;
     activeDropFrameId = null;
     activePreziFrameId = null;
+    macroFoldedByFrame.clear();
     for (const entry of nodes.values()) {
       entry.root.remove?.();
     }
@@ -1491,6 +1494,24 @@ export function createEntityFrameController(doc, options = {}) {
       return next;
     };
 
+    const resolveDomCardInfo = (cardId) => {
+      const el = typeof doc?.getElementById === 'function' ? doc.getElementById(cardId) : null;
+      if (!el) return { id: cardId, kind: 'card', title: cardId };
+      const cls = String(el.className || '');
+      const has = (name) => Boolean(el.classList?.contains?.(name) || cls.includes(name));
+      const kind = has('egd-browser-card') ? 'browser'
+        : has('egd-memo-card') ? 'memo'
+        : has('egd-file-card') ? 'file'
+        : has('egd-terminal-card') ? 'terminal'
+        : has('egd-ontology-card') ? 'ontology'
+        : has('egd-chat-card') ? 'chat'
+        : 'card';
+      const titleEl = el.querySelector?.('.egd-card-title, .egd-desk-window-title');
+      const title = String(titleEl?.textContent || el.dataset?.title || el.getAttribute?.('aria-label') || cardId).trim();
+      const active = el.getAttribute?.('data-agent-writing') === 'true';
+      return { id: cardId, kind, title, active };
+    };
+
     const syncZoomLod = (zoom, { resolveMemberCards = null } = {}) => {
       if (Number.isFinite(Number(zoom)) && Number(zoom) > 0) lastZoom = Number(zoom);
       const summary = [];
@@ -1501,14 +1522,41 @@ export function createEntityFrameController(doc, options = {}) {
         const prevLod = lodByFrameId.get(frame.frameId) || 'meso';
         const nextLod = resolveConceptZoomLod(lastZoom, { currentLod: prevLod, pinOpen });
         lodByFrameId.set(frame.frameId, nextLod);
+        const shouldMacroFold = nextLod === 'macro' && !frame.collapsed && !pinOpen && frame.cardIds.length > 0;
         entry.root.setAttribute('data-zoom-lod', nextLod);
         entry.root.setAttribute('data-pin-open', pinOpen ? 'true' : 'false');
+        entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', shouldMacroFold);
         entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinOpen ? 'true' : 'false');
+
+        // Truly fold member cards into the Macro Concept Tile on zoom-out, and unfold immediately on Pin-Open or Meso zoom!
+        const prevFolded = macroFoldedByFrame.get(frame.frameId);
+        if (shouldMacroFold) {
+          const nextFolded = new Set(frame.cardIds);
+          if (onCardVisibilityChange) {
+            for (const cid of nextFolded) {
+              if (!prevFolded || !prevFolded.has(cid)) {
+                try { onCardVisibilityChange(cid, true, frame); } catch {}
+              }
+            }
+          }
+          macroFoldedByFrame.set(frame.frameId, nextFolded);
+        } else if (prevFolded && prevFolded.size > 0) {
+          macroFoldedByFrame.delete(frame.frameId);
+          if (onCardVisibilityChange && !frame.collapsed) {
+            for (const cid of prevFolded) {
+              try { onCardVisibilityChange(cid, false, frame); } catch {}
+            }
+          }
+        }
+
+        if (entry.summaryEl) {
+          entry.summaryEl.hidden = !(frame.collapsed || shouldMacroFold) || !frame.factSummary;
+        }
         if (entry.macroStackEl) {
           if (nextLod === 'macro' && !frame.collapsed) {
             const members = typeof resolveMemberCards === 'function'
               ? resolveMemberCards(frame)
-              : frame.cardIds.map((id) => ({ id, kind: 'card', title: id }));
+              : frame.cardIds.map(resolveDomCardInfo);
             const model = buildConceptMacroTileModel({ ...frame, pinOpen }, members);
             entry.macroStackEl.hidden = false;
             entry.macroStackEl.setAttribute('data-pulse', model.pulseActive ? 'true' : 'false');
@@ -1523,7 +1571,7 @@ export function createEntityFrameController(doc, options = {}) {
             entry.macroStackEl.hidden = true;
           }
         }
-        summary.push({ frameId: frame.frameId, lod: nextLod, pinOpen });
+        summary.push({ frameId: frame.frameId, lod: nextLod, pinOpen, macroFolded: shouldMacroFold });
       }
       return summary;
     };

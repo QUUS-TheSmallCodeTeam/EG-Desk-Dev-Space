@@ -9003,7 +9003,7 @@
     state.agenda.activeTitle = projection.title;
     state.agenda.dirty = !!projection.dirty;
     state.agenda.hasSavedState = !!coerceAgendaStore().agendas[projection.boardId];
-    if (typeof BoardAgents?.resolveBoardSwitchAgentContinuity === 'function') {
+    if (typeof BoardAgents !== 'undefined' && typeof BoardAgents?.resolveBoardSwitchAgentContinuity === 'function') {
       const continuity = BoardAgents.resolveBoardSwitchAgentContinuity({
         fromBoard: prevProjection,
         toBoard: projection,
@@ -11700,7 +11700,11 @@
   function cardSubtitleForRailSearch(card) {
     if (!card) return '';
     if (card.classList.contains('egd-browser-card')) {
-      return card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || '브라우저 카드';
+      const rawUri = card.querySelector('.egd-card-url')?.value || card._sourceRef?.uri || '';
+      if (!rawUri || rawUri === EGDESK_START_URI || rawUri.startsWith('chrome://userchrome/') || rawUri === 'about:blank') {
+        return '시작 페이지';
+      }
+      return rawUri;
     }
     if (card.classList.contains('egd-chat-card')) {
       const active = getActiveCodexThread(state.codex);
@@ -41314,6 +41318,7 @@
     if (!card || !card.isConnected) return;
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
+    try { document.getElementById('egd-board-notice')?.remove(); } catch {}
     if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(card);
     if (state.cardFullscreen && state.cardFullscreen.cardId !== card.id) {
@@ -57033,8 +57038,12 @@
         const card = document.getElementById(cardId);
         if (!card) return;
         card.hidden = collapsed === true;
-        if (collapsed) card.dataset.egdEntityFrameHidden = 'true';
-        else delete card.dataset.egdEntityFrameHidden;
+        if (collapsed) {
+          card.dataset.egdEntityFrameHidden = 'true';
+          card.classList?.remove?.('egd-entity-selected');
+        } else {
+          delete card.dataset.egdEntityFrameHidden;
+        }
         state.refreshSemanticProjections?.();
       },
       onFrameMove: () => {
@@ -57928,7 +57937,9 @@
         syncWorkingBubbleFollowState();
       },
       onSameCardYield: (detail) => {
-        if (detail?.notice && typeof boardNotice === 'function') boardNotice(detail.notice);
+        if (!detail?.notice) return;
+        if (typeof boardDoneNotice === 'function') boardDoneNotice(detail.notice);
+        else if (typeof boardNotice === 'function') boardNotice(detail.notice);
       },
       usePreziArc: true,
       requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
