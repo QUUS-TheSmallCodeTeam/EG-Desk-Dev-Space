@@ -1510,8 +1510,28 @@ export function createEntityFrameController(doc, options = {}) {
         : has('egd-ontology-card') ? 'ontology'
         : has('egd-chat-card') ? 'chat'
         : 'card';
-      const titleEl = el.querySelector?.('.egd-card-title, .egd-desk-window-title');
-      const rawTitle = String(titleEl?.textContent || el.dataset?.title || el.getAttribute?.('aria-label') || cardId).trim();
+      const kindLabel = CARD_KIND_KOREAN_LABELS[kind] || CARD_KIND_KOREAN_LABELS.card;
+      let rawTitle = '';
+      if (kind === 'browser') {
+        rawTitle = String(
+          el.querySelector?.('.egd-card-page-title, .egd-card-title')?.textContent
+          || el._browserControls?.getState?.()?.title
+          || '',
+        ).trim();
+      } else if (kind === 'memo') {
+        const bodyText = String(el._memoRecord?.text || el.querySelector?.('.egd-memo-text, textarea')?.value || '').trim();
+        const firstLine = bodyText.split(/\r?\n/)[0]?.trim() || '';
+        rawTitle = firstLine || String(el.querySelector?.('.egd-memo-title')?.textContent || '').trim();
+      } else if (kind === 'file') {
+        rawTitle = String(el.querySelector?.('.egdesk-file-title, .egd-file-card-title')?.textContent || el._fileRecord?.root?.name || '').trim();
+      } else if (kind === 'ontology') {
+        rawTitle = String(el.querySelector?.('.egd-ontology-human-topic-title, .egd-ontology-title, .egd-desk-window-title')?.textContent || '기억 지도').trim();
+      } else {
+        rawTitle = String(el.querySelector?.('.egd-card-title, .egd-chat-card-title, .egd-terminal-title, .egd-desk-window-title')?.textContent || el.dataset?.title || '').trim();
+      }
+      if (!rawTitle || /^egd-[a-z-]+-\d+$/i.test(rawTitle)) {
+        rawTitle = kind === 'browser' ? '시작 페이지' : kindLabel;
+      }
       const title = rawTitle.startsWith('chrome://userchrome/content/egdesk-start.html') ? '시작 페이지' : rawTitle;
       const active = el.getAttribute?.('data-agent-writing') === 'true';
       return { id: cardId, kind, title, active };

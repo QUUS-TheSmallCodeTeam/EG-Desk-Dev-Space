@@ -35762,6 +35762,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: none;
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded {
+  box-sizing: border-box;
   padding: 20px 24px 22px;
   gap: 16px;
   justify-content: flex-start;
@@ -35773,6 +35774,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-shadow: var(--egdv-shadow-chrome);
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-header {
+  box-sizing: border-box;
   position: static;
   top: auto;
   left: auto;
@@ -35781,10 +35783,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   justify-content: space-between;
   min-height: 52px;
   padding: 8px 14px;
-  gap: 12px;
+  gap: 10px;
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-title {
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 700;
   line-height: 1.25;
 }

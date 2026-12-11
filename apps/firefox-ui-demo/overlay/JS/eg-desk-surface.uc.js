@@ -57024,6 +57024,9 @@
         const y = typeof nextX === 'object' && nextX !== null ? nextX.y : nextY;
         if (!Number.isFinite(x) || !Number.isFinite(y)) return;
         applyPersistentEntityGeometry(card, { x, y });
+        if (card._memoRecord && typeof repinMemoCard === 'function') {
+          try { repinMemoCard(card); } catch {}
+        }
         markAgendaDirty('move-entity-frame-card', card);
       },
       onChange: (change) => {
