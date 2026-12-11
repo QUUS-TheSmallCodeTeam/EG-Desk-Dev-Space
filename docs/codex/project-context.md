@@ -3,9 +3,17 @@
 This document contains project reference context for Codex. It is not the Main agent profile. Main should load it only when the current task needs project structure, commands, style, testing, or security context.
 
 ## Project Direction
-- The active implementation path is `apps/firefox-ui-demo/`. New EG-Desk UI/runtime work should start there unless the user explicitly asks for the legacy Electron path.
-- `src/` is a legacy Electron/Vite POC. It is still useful as reference for canvas, offscreen browser, and Codex IPC experiments, but it is not the current product direction.
+- The active implementation path is `apps/firefox-ui-demo/` (Firefox Shell). New EG-Desk UI/runtime work should start there unless the user explicitly asks for the historical legacy Electron path.
+- `src/` (including [`src/CODEBASE_STRUCTURE.md`](../../src/CODEBASE_STRUCTURE.md)) is a **historical legacy Electron/Vite POC**. It remains reference material for early canvas, offscreen browser, and Codex IPC experiments, but it is not the active product direction.
+- Start at [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) for the authoritative Firefox Shell documentation hub, active specs, test-pinned doc guardrails, and archive map.
 - Keep old experiments available for comparison, but do not extend both Firefox and Electron paths for the same feature without an explicit reason.
+
+### Current Shipped Firefox Shell Baseline (`2026-12-11`)
+- **App Entry & Operations**: [`apps/firefox-ui-demo/README.md`](../../apps/firefox-ui-demo/README.md) covers pinned Node `v24.22.1`, macOS Enterprise Policy (`DisableAppUpdate=1`), CSS freeze zone (`eg-desk-surface.uc.css` `L1..L17856`) + `EVEMESSYCRAFT` zero-scheme-selector rules, and `hygiene-scan.sh` gates.
+- **Physical-World Spatial Canvas UX**: [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md) defines `1동작=1액션` Drag-to-Snap, minimal icon Spatial Brief headers (`▶`, `+`, `↺`, `⤡`), warm Post-it memos, bidirectional `○` edge ports, Universal Drag-to-Chat (with active File filename prefill), 50/50 Focus Split, and Dual Chat Side Space (`tabs` | `stack`).
+- **Flagship Visual Ontology Graph & Entity Frames**: [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) and [`ontology/index.md`](../../ontology/index.md) cover the visual-first Obsidian-style constellation (`그래프 | 목록 | 실물 · 시간축`), live `vm_stat` machine + expiring quota nodes, Entity Frames (`캔버스에 묶기`) with bidirectional active-node sync on `사실 N건` jump, and 1-click Merge + Undo.
+- **Continuous Resource Utilization**: [`EGDESK_RESOURCE_UTILIZATION_THEORY.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md) defines `helper/resource-utilization.mjs` (Phases R1-R5, 73/73 real-corpus replay), macOS `vm_stat` active memory, local `0600` expiring quota reset schedules, Zero Paid-Credit Harvest, and the No Busywork Rule.
+- **8-Tool MCP Visual Brief v5.5**: [`EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](../../apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) and [`SKILL.md`](../../apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md) cover `helper/egdesk-brief-mcp-stdio.mjs`, 15 XSS-safe blocks, 9 templates (`prezi-spatial-walkthrough`), Mode B (`spatial-canvas`) <-> Mode A shell sync, and `egdesk_resource_utilization`.
 - The Firefox-shell platform pivot is decided. Later choices such as packaging channel, portable distribution, or an optional Firefox fork are phase decisions, not a reopening of the platform direction.
 - Current product design starts first-time users in a focused Browser landing page with Canvas hidden; online profile/Codex connection leads into Desk. Returning-session restoration is a separate path. The Firefox injection POC is not the permanent user-facing installation model.
 - Ordinary Codex is available before a custom Agent is created. Custom Agents optionally add a named persona, role/personality, and thought/activity surfaces; do not require a custom Agent Profile to send the first basic Codex request. These are document baselines, not claims about current implementation.
@@ -58,14 +66,16 @@ This document contains project reference context for Codex. It is not the Main a
 - The current source-of-truth direction overrides stale swarm notes: `apps/firefox-ui-demo/` is active; `src/` is legacy Electron/Vite POC.
 
 ## Project Structure
-- `apps/firefox-ui-demo/` contains the current Firefox shell POC.
+- `apps/firefox-ui-demo/` contains the active Firefox Shell implementation (see [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md)).
+  - `docs/` contains the authoritative Firefox Shell doc hub (`docs/README.md`), active design specs (`docs/design/`), installable agent skills (`docs/skills/`), and decision-loop logs (`docs/decision-loop/`).
   - `overlay/JS/eg-desk-surface.uc.js` is the main Firefox chrome UI/runtime script.
-  - `overlay/CSS/eg-desk-surface.uc.css` is the main surface stylesheet.
-  - `overlay/resources/` contains chrome-loadable HTML/vendor assets such as the terminal iframe.
-  - `helper/` contains the Node bridge server for Codex chat and terminal HTTP endpoints.
-  - `helper-rust/` contains the Rust PTY helper candidate.
-  - `scripts/` contains install, sync, run, and repeatable verification scripts.
-- `src/` contains the legacy Electron/Vite POC.
+  - `overlay/CSS/eg-desk-surface.uc.css` is the main surface stylesheet (`L1..L17856` strict freeze zone; canonical overrides live in `EGD-DESIGN-VIRTUAL-BEGIN .. END`).
+  - `overlay/resources/` contains pure ES modules (`EGDeskBriefSpatialCanvas.sys.mjs`, `EGDeskOntologyVisualGraph.sys.mjs`, `EGDeskEntityFrames.sys.mjs`, `EGDeskSideDock.sys.mjs`, `surface/*.mjs`) and chrome-loadable HTML/vendor assets.
+  - `helper/` contains the localhost bridge server (`codex-bridge-server.mjs`), 8-tool MCP stdio server (`egdesk-brief-mcp-stdio.mjs`), SQLite/DREAM ontology store, and continuous resource-utilization engine (`resource-utilization.mjs`).
+  - `helper-rust/` contains Rust helper modules.
+  - `scripts/` contains install, sync, pinned Node bootstrap, Visual Brief CLI, and repeatable `node:test` verification suites.
+- `ontology/` contains the preserved ontology Markdown seed and contracts ([`ontology/index.md`](../../ontology/index.md)); SQLite is the operational source of truth per initialized Firefox profile.
+- `src/` contains the historical legacy Electron/Vite POC (not active; see [`src/CODEBASE_STRUCTURE.md`](../../src/CODEBASE_STRUCTURE.md)).
   - `src/main/` is the Electron main process.
   - `src/preload/` exposes the renderer bridge API.
   - `src/renderer/` contains the React canvas shell.
@@ -79,16 +89,20 @@ This document contains project reference context for Codex. It is not the Main a
 - `outputs/`, `.tmp/`, screenshots, generated workbooks, and ad hoc browser/test captures are local artifacts unless the user explicitly asks to preserve them as project evidence.
 
 ## Build, Test, And Development Commands
+- Pinned Node runtime (`v24.22.1`):
+  - `cd apps/firefox-ui-demo && node scripts/install-egdesk-node.mjs`
 - Firefox bridge:
-  - `cd apps/firefox-ui-demo/helper && npm install`
-  - `node codex-bridge-server.mjs`
-  - or from the repo root: `apps/firefox-ui-demo/scripts/run-codex-bridge.sh`
+  - `apps/firefox-ui-demo/scripts/run-codex-bridge.sh` (or `cd apps/firefox-ui-demo/helper && npm install && node codex-bridge-server.mjs`)
 - Firefox overlay install/sync:
   - `cd apps/firefox-ui-demo/scripts && ./install.sh` on macOS/Linux
   - `apps/firefox-ui-demo/scripts/write-userjs.sh` when only profile chrome files need updating.
-- Rust PTY helper candidate:
+  - macOS update popup prevention: `defaults write org.mozilla.firefox DisableAppUpdate -bool TRUE`
+- External agent Visual Brief v5.5 MCP setup:
+  - `node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent claude-code`
+  - `node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent antigravity --skill`
+- Rust helper:
   - `cd apps/firefox-ui-demo/helper-rust && cargo build --release`
-- Legacy Electron POC:
+- Historical legacy Electron POC (`src/`):
   - `npm install`
   - `npm run dev`, `npm run dev:full`, `npm run build`, `npm run typecheck`
 
@@ -99,8 +113,9 @@ This document contains project reference context for Codex. It is not the Main a
 - Keep generated files, screenshots, temporary scripts, browser profiles, and local session state out of the repository.
 
 ## Testing Guidelines
-- For Firefox UI work, prefer repeatable scripts in `apps/firefox-ui-demo/scripts/` over root-level one-off probes.
-- Verify overlay changes through Firefox/Marionette or the existing helper scripts when practical.
+- For Firefox UI work, run `node --test` suites in `apps/firefox-ui-demo/scripts/` and `apps/firefox-ui-demo/helper/` using the pinned Node `v24.22.1` runtime with `--test-concurrency=2` and an isolated short `TMPDIR`.
+- Check Section 5 of [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) before editing test-pinned design/architecture docs.
+- Verify overlay changes through Firefox/Marionette or the existing helper scripts when practical, and keep `hygiene-scan.sh` `CLEAN` (zero secrets/keys, private names, emails, local home paths, or em-dashes).
 - Run `npm run typecheck` before treating legacy Electron/Vite code changes as ready.
 - Do not commit `node_modules/`, Rust `target/`, `.bak.*` files, persistent browser profiles, or local MCP/session artifacts.
 

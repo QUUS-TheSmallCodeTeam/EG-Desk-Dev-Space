@@ -1,4 +1,8 @@
-# EG-DESK Custom Codebase Structure
+> **Status: Historical Legacy Archive (Pre-Firefox Electron/Theia POC Template)**
+> `src/` is the historical legacy Electron/Vite POC and is no longer the active implementation path.
+> For active EG-Desk Firefox Shell architecture, Visual Brief v5.5 MCP, Visual Ontology Graph, and Continuous Resource Utilization work, start at [`apps/firefox-ui-demo/docs/README.md`](../apps/firefox-ui-demo/docs/README.md), [`apps/firefox-ui-demo/README.md`](../apps/firefox-ui-demo/README.md), and [`docs/codex/project-context.md`](../docs/codex/project-context.md).
+
+# EG-DESK Custom Codebase Structure (Legacy Template)
 
 > **Auto-maintained by coding-agent**
 > **Last updated**: [Never - this is the initial template]

@@ -201,12 +201,25 @@ Examples:
 - `terminal`, `cpu`, `ram`, and `disk` stay thin handles.
 - `egdesk.agenda`, `egdesk.card`, `egdesk.run_bubble`, and `egdesk.run_playback` keep product definitions because their meaning is custom to EG-Desk.
 
+## Shipped Visual Ontology Graph & Resource Constellation (`2026-12-11`)
+
+In the active Firefox Shell runtime (`apps/firefox-ui-demo/`), the Ontology Card opens directly into a visual-first Obsidian-style SVG constellation (`EGDeskOntologyVisualGraph.sys.mjs`) alongside live physical machine and quota telemetry:
+
+- **Visual Ontology Graph & Spatial Entity Frames** ([`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](../apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md)): unified segmented switcher **`그래프 | 목록 | 실물 · 시간축`**, floating node detail inspection, 1-click duplicate `[합치기]` with `되돌리기` undo, WCAG AA Light/Dark contrast, Entity Frame promotion onto the 2D Canvas (**`캔버스에 묶기`**, `EGDeskEntityFrames.sys.mjs`), and bidirectional active-node synchronization when jumping from an Entity Frame's `사실 N건` badge back into Visual Graph.
+- **Live macOS Machine & Expiring Quota Constellation** ([`EGDESK_RESOURCE_UTILIZATION_THEORY.md`](../apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)): `GET /ontology/graph?includeResources=1` projects live macOS `vm_stat` machine telemetry and user-configured expiring subscription quota windows (`0600` local store, Settings `계정` -> `할당량 초기화 일정`, instant live graph sync) onto the constellation, powering continuous self-regulation (`helper/resource-utilization.mjs`, Phases R1-R5, 73/73 real-corpus replay) with Zero Paid-Credit Harvest and the No Busywork Rule.
+- **DREAM Ontology World Model** ([`EGDESK_ONTOLOGY_WORLD.md`](../apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md)): facts, hearsay, thoughts, and non-blocking recording inside per-profile SQLite.
+- **Firefox Shell Documentation Hub**: [`apps/firefox-ui-demo/docs/README.md`](../apps/firefox-ui-demo/docs/README.md).
+
 ## Existing Project Anchors
 
 This ontology wraps existing EG-Desk product/runtime decisions rather than replacing them:
 
-- `Desk / Board / Card`: `apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md`
-- `Chat / Canvas / Agent layer`: `apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md`
-- `Run Playback`: `apps/firefox-ui-demo/docs/CANVAS_RUN_PLAYBACK_MODEL.md`
-- `Browser Agent Observation`: `apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md`
-- `Ontology Bridge`: `docs/vision/ontology-bridge.md`
+- **Spatial Ontology Graph & Entity Frames**: [`apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](../apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md)
+- **Continuous Resource Utilization & Quota Constellation**: [`apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md`](../apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)
+- **DREAM Ontology World Model**: [`apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md`](../apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md)
+- **SQLite Storage Boundary**: [`apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md`](../apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md)
+- **Desk / Board / Card**: [`apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md`](../apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md)
+- **Chat / Canvas / Agent layer (historical note)**: [`apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md`](../apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md)
+- **Run Playback (historical/superseded by Answer Briefing & Prezi Tour)**: [`apps/firefox-ui-demo/docs/CANVAS_RUN_PLAYBACK_MODEL.md`](../apps/firefox-ui-demo/docs/CANVAS_RUN_PLAYBACK_MODEL.md)
+- **Browser Agent Observation**: [`apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md`](../apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md)
+- **Ontology Bridge**: [`docs/vision/ontology-bridge.md`](../docs/vision/ontology-bridge.md)

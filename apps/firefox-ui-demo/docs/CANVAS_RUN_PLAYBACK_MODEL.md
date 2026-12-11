@@ -15,7 +15,7 @@
 > overview, a direct step, or exit. Moving between Briefing Steps is not a new
 > Agent Run and does not replay hidden reasoning or the Run trace.
 >
-> Current sources: [Interaction Contract §8](../../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#8-canvas-answer-briefing-and-briefing-comments),
+> Current sources: [Interaction Contract §8](../../../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-answer-briefing),
 > [Atlas OBJ-038](../../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-obj-038),
 > and [Atlas AI-05](../../../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-ai-05).
 > The remainder of this file is retained only to audit earlier terminology and

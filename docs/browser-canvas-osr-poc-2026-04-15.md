@@ -1,3 +1,5 @@
+> **Status: Historical Electron OSR POC (2026-04-15).** The active implementation path is now Firefox Shell; see [`apps/firefox-ui-demo/docs/README.md`](../apps/firefox-ui-demo/docs/README.md) and [`docs/README.md`](./README.md).
+
 # Browser Canvas OSR POC
 
 Last updated: 2026-04-15
