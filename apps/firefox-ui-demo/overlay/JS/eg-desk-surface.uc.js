@@ -954,8 +954,8 @@
   }
 
   function getActiveCodexThread(codex) {
-    if (codex?.detachedBoardThread === true && !codex.activeThreadId) return null;
     const active = getCodexThreadById(codex, codex.activeThreadId);
+    if (!active && codex?.detachedBoardThread === true) return null;
     return active || codex.threads[0] || null;
   }
 
@@ -8509,6 +8509,7 @@
     const thread = id ? getCodexThreadById(state.codex, id) : null;
     if (!thread) return;
     state.codex.activeThreadId = thread.id;
+    state.codex.detachedBoardThread = false;
     // A room that already picks an Agent keeps it; thread.agent stays the store record.
     const fields = ChatState.restoredRoomAgentFields(thread, { agent: binding.agent });
     if (fields.profileEnabled) Object.assign(thread, { profileEnabled: true, agentProfileId: fields.agentProfileId });
@@ -10623,6 +10624,7 @@
         state.codex.threads = snapshot.chat.threads.map(thread => ChatState.reconcileNativeThread(
           ChatState.detachNativeThread({ ...normalizeChatRequestProjectDraft(thread), messages: ChatState.chatSpeechOnly(thread.messages) }, snapshot.chat.codexAccountKey || null, chatBindingNonce()), state.codex.authStatus, state.codex));
         state.codex.activeThreadId = snapshot.chat.activeThreadId;
+        state.codex.detachedBoardThread = false;
         state.codex.threadDrafts = { ...snapshot.chat.threadDrafts };
         state.codex.hudView = snapshot.chat.hudView || 'conversation';
         // An engine that is no longer usable falls back to Codex when a room resolves it.
@@ -12496,8 +12498,9 @@
     };
     const isSensitiveFocusTarget = (node) => {
       if (!node) return false;
-      if (InputKeycast && typeof InputKeycast.classifyKeycastTarget === 'function') {
-        if (InputKeycast.classifyKeycastTarget(node) === 'sensitive') return true;
+      const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
+      if (kc && typeof kc.classifyKeycastTarget === 'function') {
+        if (kc.classifyKeycastTarget(node) === 'sensitive') return true;
       }
       let cur = unwrapElementNode(node) || node;
       let depth = 0;
@@ -24219,7 +24222,11 @@
     const codex = state?.codex || {};
     const threads = Array.isArray(codex.threads) ? codex.threads : [];
     const pin = unifiedDebugAnswerScope;
-    const activeThread = pin ? threads.find(t => pin.threadId && t?.id === pin.threadId) : threads.find(t => t?.id === codex.activeThreadId) || threads[0] || null;
+    const activeThread = pin
+      ? threads.find(t => pin.threadId && t?.id === pin.threadId)
+      : (typeof getActiveCodexThread === 'function'
+        ? getActiveCodexThread(codex)
+        : (threads.find(t => t?.id === codex.activeThreadId) || (codex.detachedBoardThread === true ? null : threads[0] || null)));
     const openOntologyCard = typeof document?.querySelector === 'function'
       ? document.querySelector('.egd-ontology-card')
       : null;
@@ -30573,9 +30580,9 @@
       const explicitActiveThread = codex.activeThreadId
         ? getCodexThreadById(codex, codex.activeThreadId)
         : null;
-      const activeThread = explicitActiveThread || codex.threads[0] || null;
+      const activeThread = explicitActiveThread || (codex.detachedBoardThread === true ? null : (codex.threads[0] || null));
       const activeEngine = ChatState.chatThreadReadiness(activeThread, codex);
-      if (activeThread && codex.activeThreadId !== activeThread.id) {
+      if (activeThread && codex.activeThreadId !== activeThread.id && codex.detachedBoardThread !== true) {
         codex.activeThreadId = activeThread.id;
       }
 
@@ -33771,7 +33778,8 @@
           pinned: Boolean(thread.pinned),
         };
       });
-      if (!state.codex.activeThreadId || !getCodexThreadById(state.codex, state.codex.activeThreadId)) {
+      if (!(state.codex.detachedBoardThread === true && !state.codex.activeThreadId)
+          && (!state.codex.activeThreadId || !getCodexThreadById(state.codex, state.codex.activeThreadId))) {
         state.codex.activeThreadId = state.codex.threads[0]?.id || null;
       }
       const validThreadIds = new Set(state.codex.threads.map((thread) => thread.id));
@@ -36137,6 +36145,7 @@
         if (!thread || thread.preparingInput) return;
         updateThreadById(threadId, thread => ({ ...thread, inputSources: InputContext.addInputSources(thread.inputSources, sources) }));
         state.codex.activeThreadId = threadId;
+        state.codex.detachedBoardThread = false;
         state.codex.hudView = 'conversation';
         emit();
         if (!state.hudOpen && state.codex.chatDockMode !== 'canvas') toggleHUD('chat', '대화');
@@ -37468,6 +37477,7 @@
         state.codex.threadNonce = nextNonce;
         state.codex.threads = [thread, ...state.codex.threads];
         state.codex.activeThreadId = thread.id;
+        state.codex.detachedBoardThread = false;
         state.codex.conversationId = null;
         state.codex.memberMenu = null;
         state.codex.threadMenu = null;
@@ -37832,6 +37842,7 @@
           return null;
         }
         state.codex.activeThreadId = threadId;
+        state.codex.detachedBoardThread = false;
         this.setDraft(prompt.content, threadId);
         return this.sendMessage();
       },
@@ -39688,19 +39699,21 @@
   let keycastUnloadBound = false;
   function readKeycastMode() {
     try {
-      if (!InputKeycast?.KEYCAST_PREF_KEY) return 'off';
+      const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
+      if (!kc?.KEYCAST_PREF_KEY) return 'off';
       const prefs = servicesRef().prefs;
-      const key = InputKeycast.KEYCAST_PREF_KEY;
+      const key = kc.KEYCAST_PREF_KEY;
       const raw = prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : '';
-      return InputKeycast.normalizeKeycastMode(raw);
+      return kc.normalizeKeycastMode(raw);
     } catch { return 'off'; }
   }
   function applyKeycastMode(rawMode) {
-    if (!InputKeycast?.normalizeKeycastMode) return 'off';
-    const mode = InputKeycast.normalizeKeycastMode(rawMode);
-    if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) {
+    const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
+    if (!kc?.normalizeKeycastMode) return 'off';
+    const mode = kc.normalizeKeycastMode(rawMode);
+    if (mode === kc.KEYCAST_MODES.SHORTCUTS) {
       if (!keycastHudInstance) {
-        keycastHudInstance = InputKeycast.mountKeycastHud({ doc: document, win: window });
+        keycastHudInstance = kc.mountKeycastHud({ doc: document, win: window });
         if (!keycastUnloadBound) {
           keycastUnloadBound = true;
           window.addEventListener('unload', () => {
@@ -39716,12 +39729,13 @@
     return mode;
   }
   function saveKeycastMode(rawMode) {
-    if (!InputKeycast?.normalizeKeycastMode) return 'off';
-    const mode = InputKeycast.normalizeKeycastMode(rawMode);
+    const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
+    if (!kc?.normalizeKeycastMode) return 'off';
+    const mode = kc.normalizeKeycastMode(rawMode);
     try {
       const prefs = servicesRef().prefs;
-      const key = InputKeycast.KEYCAST_PREF_KEY;
-      if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) prefs.setStringPref(key, mode);
+      const key = kc.KEYCAST_PREF_KEY;
+      if (mode === kc.KEYCAST_MODES.SHORTCUTS) prefs.setStringPref(key, mode);
       else if (prefs.prefHasUserValue(key)) prefs.clearUserPref(key);
     } catch {}
     return applyKeycastMode(mode);

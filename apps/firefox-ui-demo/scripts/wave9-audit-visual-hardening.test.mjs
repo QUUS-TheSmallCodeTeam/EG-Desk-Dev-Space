@@ -386,7 +386,7 @@ test('Wave 9 MINOR-3: Keycast unwraps Text (nodeType=3) inside closed Shadow DOM
     fn({ key: 'k', code: 'KeyK', metaKey: true, target: outerShadowHost, composedPath: () => [outerShadowHost] });
   }
   assert.equal(hudRoot.children.length, 1, 'Non-sensitive Cmd+K renders chip');
-  hud.unmount?.();
+  hud.dispose?.();
 });
 
 test('Wave 9 MINOR-6 + Visual #2b: Spatial Canvas revertDom re-hides empty consequence, and Canvas Tour syncs Story Step counter', async () => {
@@ -446,9 +446,9 @@ test('Wave 9 MINOR-6 + Visual #2b: Spatial Canvas revertDom re-hides empty conse
 test('Wave 9 static invariants: InputKeycast hoisted before use, detachBoardThread wired, Focus Split wood-seam sealed, callout above card, Ontology dblclick & label-bg present', () => {
   const ucJs = fs.readFileSync(path.join(APP_ROOT, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
   const declIdx = ucJs.indexOf('let InputKeycast = null;');
-  const useIdx = ucJs.indexOf('InputKeycast.classifyKeycastTarget');
+  const useIdx = ucJs.indexOf('typeof InputKeycast !== \'undefined\'');
   assert.ok(declIdx > 0 && useIdx > declIdx, 'InputKeycast declared BEFORE first usage (zero TDZ)');
-  assert.ok(ucJs.includes('detachedBoardThread === true && !codex.activeThreadId'), 'getActiveCodexThread respects detachedBoardThread');
+  assert.ok(ucJs.includes('if (!active && codex?.detachedBoardThread === true) return null;'), 'getActiveCodexThread respects detachedBoardThread on line 2 (pinned first line preserved)');
   assert.ok(ucJs.includes('detachBoardThread()'), 'codexBridge exposes detachBoardThread()');
   assert.ok(ucJs.includes('controller.setPreziActive?.(result.frame.frameId'), 'promoteEntityFrameFromDetail pulses target Concept Frame');
 

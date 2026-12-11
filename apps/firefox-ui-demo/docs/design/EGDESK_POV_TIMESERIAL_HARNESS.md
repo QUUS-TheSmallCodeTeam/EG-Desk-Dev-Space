@@ -114,9 +114,9 @@ Blind Visual Auditor(또는 페르소나 시뮬레이터)를 호출할 때 하�
 
 ---
 
-## 5. 단계적 도입 로드맵
+## 5. 단계적 도입 로드맵 (구현 완료 현황)
 
-1. **Phase H1 (Context Firewall + Externalized Sketchpad)**: 기존 헤드리스 Gecko `.mp4` 시뮬레이션과 `DESK_SPATIAL_AUDIT` 출력을 위 `egdesk.pov-auditor-packet/1` 포맷으로 묶어 Blind Visual Auditor에 코드 차단 상태로 공급하고, `Flow 17` 미해결 복합 겹침 6건 검증에 첫 적용한다.
-2. **Phase H2 (Keycast + High-Frequency Box-Delta)**: [`EGDESK_INPUT_KEYCAST_HUD.md`](./EGDESK_INPUT_KEYCAST_HUD.md)와 결합해 프레임 내 키 입력 표시, 호버 커서, 자릿수 변동 흔들림(`Δx == 0`), 연동 드래그 델타를 자동 계측한다.
-3. **Phase H3 (Epoch Clock + Invariant Ledger)**: 틱별 런타임 상태 재수화(`Live-Overrides-Memory`)와 추가 전용 `accepted_constraints[]` 회귀 장부를 온톨로지·서피스 테스트 하네스에 편입한다.
-4. **Phase H4 (Event-Driven World-Tick + Blast-Radius Sandbox)**: 채팅 턴 외부의 세계 이벤트 버스, 포그라운드 Surface Mutex, 실무 쓰기 2단계 드라이런 게이트, 그리고 필요 시 탭/컨테이너 기반 격리 실행 경계로 확장한다.
+1. **[완료] Phase H1 (Context Firewall + Externalized Sketchpad)**: `scripts/pov-harness-packet.mjs`로 `egdesk.pov-auditor-packet/1` 표준 패킷 및 `DESK_SPATIAL_AUDIT` 겹침 계측을 구현해 Blind Visual Auditor에 소스/diff 차단 상태로 공급 (`Flow 17~24` 실사 검증 적용).
+2. **[완료] Phase H2 (Keycast + High-Frequency Box-Delta)**: [`EGDESK_INPUT_KEYCAST_HUD.md`](./EGDESK_INPUT_KEYCAST_HUD.md)와 결합해 `EGDeskInputKeycast.sys.mjs` 키 입력 HUD(비밀번호 0-에코·120Hz 메모이제이션·Shadow DOM Text 노드 언랩)와 자릿수 변동 흔들림(`Δx == 0`)을 자동 계측.
+3. **[완료] Phase H3 (Epoch Clock + Invariant Ledger)**: `helper/agent-wiki-runtime.mjs` 단조 증가 `stateEpoch` 영속 시계(`GET /v1/agent-wiki/epoch`, SQLite `observedEpoch`, 디스크 동기화) 및 `scripts/chaos-action-interleaver.mjs` 8대 불변식 장부 기반 10-시드 헤드리스 Gecko 카오스 인터리버 구축 완료.
+4. **[완료] Phase H4 (Event-Driven World-Tick + Blast-Radius Sandbox)**: `WorkflowEventBus` -> `AgentWikiRuntime` 자동 이벤트 수집, `EGDeskAgentCameraFollow.sys.mjs` Same-Card Write Mutex(`H5`), `approval-receipt` 1인칭 시각 승인 영수증(`H7`), 및 격리 샌드박스 린트(`sandbox-only-no-prod-merge`, 유료 API 지출 `0 KRW`) 구현 완료.

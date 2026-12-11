@@ -101,43 +101,101 @@ function normalizeSourceRefString(sourceRef) {
   return String(sourceRef.uri || sourceRef.path || sourceRef.ref || sourceRef.id || '').trim()
 }
 
-function safeDecodeUriSegment(raw) {
-  return String(raw || '').replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
-    try {
-      return decodeURIComponent(seq)
-    } catch {
-      return seq
+function decodePercentTokenSafe(seq) {
+  try {
+    return decodeURIComponent(seq)
+  } catch {
+    // Adjacent invalid byte (e.g. %2F%FF or %C0%2e%2e%2f) must NOT abort decoding of valid %XX tokens in the same run.
+    let out = ''
+    let i = 0
+    while (i < seq.length) {
+      let decodedChar = null
+      // Try valid 1..4-byte UTF-8 percent-encoded sequence starting at i
+      for (const byteLen of [4, 3, 2, 1]) {
+        const span = byteLen * 3
+        if (i + span <= seq.length) {
+          const slice = seq.slice(i, i + span)
+          try {
+            decodedChar = decodeURIComponent(slice)
+            i += span
+            break
+          } catch {}
+        }
+      }
+      if (decodedChar !== null) {
+        out += decodedChar
+      } else {
+        out += seq.slice(i, i + 3)
+        i += 3
+      }
     }
-  })
+    return out
+  }
+}
+
+function safeDecodeUriSegment(raw) {
+  let cur = String(raw || '')
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = cur.replace(/(?:%[0-9A-Fa-f]{2})+/g, decodePercentTokenSafe)
+    if (next === cur) break
+    cur = next
+  }
+  return cur.normalize('NFC')
 }
 
 function normalizeUriForAclMatch(raw) {
-  const s = String(raw || '').trim()
+  const s = String(raw || '').trim().normalize('NFC')
   if (!s) return ''
   const trailingWildcard = s.endsWith('*')
   const core = trailingWildcard ? s.slice(0, -1) : s
-  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)(.*)$/.exec(core)
-  if (schemeMatch) {
-    const scheme = schemeMatch[1].toLowerCase()
-    let hostPort = schemeMatch[2].toLowerCase()
-    if (scheme === 'https' && hostPort.endsWith(':443')) hostPort = hostPort.slice(0, -4)
-    else if (scheme === 'http' && hostPort.endsWith(':80')) hostPort = hostPort.slice(0, -3)
-    const rest = schemeMatch[3] || ''
-    const qIdx = rest.search(/[?#]/)
-    const rawPath = qIdx >= 0 ? rest.slice(0, qIdx) : rest
-    const tail = qIdx >= 0 ? rest.slice(qIdx) : ''
-    let normPath = rawPath
-    if (rawPath) {
-      const decoded = safeDecodeUriSegment(rawPath)
-      const hadTrailingSlash = decoded.endsWith('/') && decoded.length > 1
-      normPath = path.posix.normalize(decoded.startsWith('/') ? decoded : `/${decoded}`)
+  const schemeProbe = /^([A-Za-z][A-Za-z0-9+.-]*):\/\//.exec(core)
+  if (schemeProbe) {
+    // Canonicalize authority & separators via WHATWG URL when possible (handles %63orp.example, :0443, :, @host, \, root /)
+    const preSlashed = core.replace(/\\/g, '/')
+    try {
+      const u = new URL(preSlashed)
+      const scheme = u.protocol.replace(/:$/, '').toLowerCase()
+      const host = safeDecodeUriSegment(u.hostname || '').toLowerCase()
+      const port = u.port ? `:${u.port}` : ''
+      const decodedPath = safeDecodeUriSegment(u.pathname || '/').replace(/\\/g, '/')
+      const hadTrailingSlash = decodedPath.endsWith('/') && decodedPath.length > 1
+      let normPath = path.posix.normalize(decodedPath.startsWith('/') ? decodedPath : `/${decodedPath}`)
       if (hadTrailingSlash && !normPath.endsWith('/')) normPath += '/'
+      const decodedSearch = u.search ? safeDecodeUriSegment(u.search) : ''
+      const decodedHash = u.hash ? safeDecodeUriSegment(u.hash) : ''
+      return `${scheme}://${host}${port}${normPath}${decodedSearch}${decodedHash}${trailingWildcard ? '*' : ''}`.normalize('NFC')
+    } catch {
+      // Fallback for non-standard scheme patterns (e.g. file://root/* or custom schemes)
+      const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#\\]*)(.*)$/.exec(preSlashed)
+      if (schemeMatch) {
+        const scheme = schemeMatch[1].toLowerCase()
+        let hostPort = safeDecodeUriSegment(schemeMatch[2]).toLowerCase().replace(/^[^@]*@/, '')
+        hostPort = hostPort.replace(/:0*(\d+)$/, (_, p) => `:${Number(p)}`).replace(/:$/, '')
+        if (scheme === 'https' && hostPort.endsWith(':443')) hostPort = hostPort.slice(0, -4)
+        else if (scheme === 'http' && hostPort.endsWith(':80')) hostPort = hostPort.slice(0, -3)
+        const rest = schemeMatch[3] || ''
+        const qIdx = rest.search(/[?#]/)
+        const rawPath = qIdx >= 0 ? rest.slice(0, qIdx) : rest
+        const tail = qIdx >= 0 ? safeDecodeUriSegment(rest.slice(qIdx)) : ''
+        const decoded = safeDecodeUriSegment(rawPath || '/').replace(/\\/g, '/')
+        const hadTrailingSlash = decoded.endsWith('/') && decoded.length > 1
+        let normPath = path.posix.normalize(decoded.startsWith('/') ? decoded : `/${decoded}`)
+        if (hadTrailingSlash && !normPath.endsWith('/')) normPath += '/'
+        return `${scheme}://${hostPort}${normPath}${tail}${trailingWildcard ? '*' : ''}`.normalize('NFC')
+      }
     }
-    return `${scheme}://${hostPort}${normPath}${tail}${trailingWildcard ? '*' : ''}`
   }
-  const decoded = safeDecodeUriSegment(core)
+  const decoded = safeDecodeUriSegment(core).replace(/\\/g, '/')
   const norm = decoded.includes('/') ? path.posix.normalize(decoded) : decoded
-  return `${norm}${trailingWildcard ? '*' : ''}`
+  return `${norm}${trailingWildcard ? '*' : ''}`.normalize('NFC')
+}
+
+function matchesNormalizedPattern(normSource, normPattern) {
+  if (!normSource || !normPattern) return false
+  if (normPattern.endsWith('*')) {
+    return normSource.startsWith(normPattern.slice(0, -1))
+  }
+  return normSource === normPattern || normSource.startsWith(`${normPattern}/`) || normSource.includes(normPattern)
 }
 
 function matchesSourcePattern(sourceText, pattern) {
@@ -145,10 +203,13 @@ function matchesSourcePattern(sourceText, pattern) {
   if (pattern === '*') return true
   const normSource = normalizeUriForAclMatch(sourceText)
   const normPattern = normalizeUriForAclMatch(pattern)
-  if (normPattern.endsWith('*')) {
-    return normSource.startsWith(normPattern.slice(0, -1))
+  if (matchesNormalizedPattern(normSource, normPattern)) return true
+  // Fail-closed against invalid UTF-8 percent-bytes (e.g. %C0%2e%2e%2f) that permissive proxies strip before path normalization
+  if (/%[0-9A-Fa-f]{2}/.test(normSource)) {
+    const stripped = normalizeUriForAclMatch(normSource.replace(/%[0-9A-Fa-f]{2}/g, ''))
+    if (matchesNormalizedPattern(stripped, normPattern)) return true
   }
-  return normSource === normPattern || normSource.startsWith(`${normPattern}/`) || normSource.includes(normPattern)
+  return false
 }
 
 /**
@@ -529,7 +590,7 @@ export function createAgentWikiRuntime({
     }
     // Filter history chain/predecessors/successors/supersedes/supersededBy/links/pageLinks through Read-Time ACL so revoked pages never leak
     const isPageIdAllowed = (nodeId) => {
-      if (!nodeId || nodeId === id) return true
+      if (!nodeId || (resolvedType === 'page' && nodeId === id)) return true
       const pageRec = (() => { try { return store.getPage(nodeId) } catch { return null } })()
       if (!pageRec) return true
       return checkSourceAcl(pageRec.sourceRef, { agentId: resolvedAgent, policy }).allowed
@@ -552,7 +613,7 @@ export function createAgentWikiRuntime({
     const filterHistoryList = (list) => {
       if (!Array.isArray(list)) return list
       return list
-        .filter((node) => isPageIdAllowed(node?.id || node?.pageId))
+        .filter((node) => node?.itemType === 'event' || isPageIdAllowed(node?.id || node?.pageId))
         .map(sanitizeHistoryNode)
     }
     const safePredecessors = Array.isArray(res.history?.predecessors) ? filterHistoryList(res.history.predecessors) : res.history?.predecessors
@@ -892,7 +953,7 @@ export function createAgentWikiRuntime({
     // 3. Orphans bucket: filter missingBodyIds, missingEvidenceIds, danglingLinks (nested + top-level), danglingLinkIds, ids, count
     const filterDanglingList = (list) => list.filter(dl => (
       isEntryAllowed(dl?.fromId || dl?.sourceId || dl?.pageId, dl?.itemType === 'event' ? 'event' : 'page')
-      && (!dl?.targetId || isEntryAllowed(dl.targetId, 'page'))
+      && (!(dl?.toId || dl?.targetId) || isEntryAllowed(dl?.toId || dl?.targetId, 'page'))
     ))
     let filteredOrphans = rawHealth?.orphans
     if (isPlainObject(rawHealth?.orphans)) {

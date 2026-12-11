@@ -2429,7 +2429,17 @@ export function createVisualBriefView({
     updateJumpBackVisibility();
     const stop = canvasTourStops[bounded];
 
-    // Expand and highlight the source block containing this canvas stop
+    // Sync Story Step counter first (without spotlight), then expand & highlight the active Canvas Tour stop's own block
+    if (Array.isArray(currentBrief?.steps) && currentBrief.steps.length > 0) {
+      const matchedStepIdx = stop.blockId
+        ? currentBrief.steps.findIndex((s) => Array.isArray(s?.blockIds) && s.blockIds.includes(stop.blockId))
+        : -1;
+      const syncStepIdx = matchedStepIdx >= 0
+        ? matchedStepIdx
+        : Math.min(bounded, currentBrief.steps.length - 1);
+      applyActiveStep(syncStepIdx, { fireSpotlight: false });
+    }
+
     const blockNodes = root.querySelectorAll?.('.egd-vbrief-block') || [];
     for (const bNode of blockNodes) {
       const match = Boolean(stop.blockId && bNode.dataset?.briefBlockId === stop.blockId);
@@ -2443,15 +2453,6 @@ export function createVisualBriefView({
     }
 
     syncCanvasTourBar?.();
-    if (Array.isArray(currentBrief?.steps) && currentBrief.steps.length > 0) {
-      const matchedStepIdx = stop.blockId
-        ? currentBrief.steps.findIndex((s) => Array.isArray(s?.blockIds) && s.blockIds.includes(stop.blockId))
-        : -1;
-      const syncStepIdx = matchedStepIdx >= 0
-        ? matchedStepIdx
-        : Math.min(bounded, currentBrief.steps.length - 1);
-      applyActiveStep(syncStepIdx, { fireSpotlight: false });
-    }
     const stopBlockIndex = stop.blockId && Array.isArray(currentBrief?.blocks)
       ? currentBrief.blocks.findIndex(b => b?.id === stop.blockId)
       : -1;

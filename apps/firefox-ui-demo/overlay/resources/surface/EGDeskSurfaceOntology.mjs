@@ -1673,8 +1673,12 @@ export function createOntologyZone(deps) {
 
     const onDragEnd = () => {
       if (dragState?.moved) {
-        if (dragState.kind === 'node') v2._suppressGraphNodeClick = dragState.nodeId;
-        else v2._suppressGraphBgClick = true;
+        if (dragState.kind === 'node') {
+          v2._suppressGraphNodeClick = dragState.nodeId;
+          v2._lastGraphNodeDragAt = Date.now();
+        } else {
+          v2._suppressGraphBgClick = true;
+        }
       }
       stopActiveDrag();
     };
@@ -1710,12 +1714,43 @@ export function createOntologyZone(deps) {
       }
     };
 
+    const tryPromoteSubjectNode = (node) => {
+      if (!node || node.kind !== 'subject' || node.isLiveResource || !node.subjectId) return false;
+      const nowMs = Date.now();
+      if (dragState?.moved || (nowMs - (Number(v2._lastGraphNodeDragAt) || 0)) <= 450) return false;
+      if (v2._lastGraphPromoteNodeId === node.id && (nowMs - (Number(v2._lastGraphPromoteAt) || 0)) <= 350) {
+        return false;
+      }
+      stopActiveDrag();
+      v2._lastGraphPromoteNodeId = node.id;
+      v2._lastGraphPromoteAt = nowMs;
+      triggerPromoteFrameForSubject({
+        hvm,
+        graph,
+        subjectId: node.subjectId,
+        mapV2,
+        targets: [stage, humanCard],
+        promoteFrameHandler,
+      });
+      return true;
+    };
+
     const activateGraphNode = (node, ev) => {
       ev?.stopPropagation?.();
       if (v2._suppressGraphNodeClick === node.id) {
         v2._suppressGraphNodeClick = null;
         return;
       }
+      const nowMs = Date.now();
+      const isSecondClick = (Number(ev?.detail) >= 2)
+        || (v2._lastGraphClickNodeId === node.id && (nowMs - (Number(v2._lastGraphClickAt) || 0)) <= 450);
+      if (isSecondClick && node.kind === 'subject' && !node.isLiveResource && node.subjectId) {
+        v2._lastGraphClickNodeId = null;
+        v2._lastGraphClickAt = 0;
+        if (tryPromoteSubjectNode(node)) return;
+      }
+      v2._lastGraphClickNodeId = node.id;
+      v2._lastGraphClickAt = nowMs;
       v2.graphSelectedNodeId = node.id;
       v2.graphCardOpen = true;
       if (!node.isLiveResource && node.subjectId && node.subjectId !== v2.humanSubjectId) {
@@ -1838,12 +1873,13 @@ export function createOntologyZone(deps) {
       const hasSubLabel = Boolean(isLiveRes && node.subLabel);
       const primaryW = estimateTextPx(node.shortLabel, labelFsNum);
       const subW = hasSubLabel ? estimateTextPx(node.subLabel, subFsNum) : 0;
-      const bgW = Math.ceil(Math.max(primaryW, subW) + 12);
-      const bgTop = Math.round(labelY - labelFsNum - 1);
-      const bgH = Math.ceil(hasSubLabel ? (subLabelGap + subFsNum + 6) : (labelFsNum + 6));
+      const bgW = Math.ceil(Math.max(primaryW, subW) + 16);
+      const bgTop = Math.round(labelY - labelFsNum - 2);
+      const bgBottom = hasSubLabel ? Math.ceil(labelY + subLabelGap + 5) : Math.ceil(labelY + 5);
+      const bgH = Math.max(16, bgBottom - bgTop);
       const bgX = labelAnchor === 'start'
-        ? Math.round(labelX - 5)
-        : (labelAnchor === 'end' ? Math.round(labelX - bgW + 5) : Math.round(labelX - bgW / 2));
+        ? Math.round(labelX - 7)
+        : (labelAnchor === 'end' ? Math.round(labelX - bgW + 7) : Math.round(labelX - bgW / 2));
       children.push(svgEl('rect', {
         class: 'egd-ontology-graph-label-bg',
         x: String(bgX),
@@ -1853,7 +1889,7 @@ export function createOntologyZone(deps) {
         rx: '5',
         ry: '5',
         fill: 'var(--egdv-onto-surface, var(--egd-surface-elevated, #FAF7F2))',
-        opacity: '0.94',
+        opacity: '1',
         style: { pointerEvents: 'none' },
       }));
       children.push(svgEl('text', {
@@ -1909,16 +1945,7 @@ export function createOntologyZone(deps) {
         onclick: (ev) => activateGraphNode(node, ev),
         ondblclick: (ev) => {
           ev?.stopPropagation?.();
-          if (node.kind === 'subject' && !node.isLiveResource && node.subjectId) {
-            triggerPromoteFrameForSubject({
-              hvm,
-              graph,
-              subjectId: node.subjectId,
-              mapV2,
-              targets: [stage, humanCard],
-              promoteFrameHandler,
-            });
-          }
+          tryPromoteSubjectNode(node);
         },
         onkeydown: (ev) => {
           if (ev?.key === 'Enter' || ev?.key === ' ') {
