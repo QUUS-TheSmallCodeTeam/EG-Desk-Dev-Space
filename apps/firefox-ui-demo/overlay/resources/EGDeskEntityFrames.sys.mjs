@@ -1128,22 +1128,55 @@ export function computeConceptFlowEdges(frames = [], links = []) {
     const bCx = b.rect.x + b.rect.width / 2;
     const bCy = b.rect.y + b.rect.height / 2;
     const ltr = bCx >= aCx;
-    const x1 = Math.round(ltr ? a.rect.x + a.rect.width : a.rect.x);
-    const y1 = Math.round(aCy);
-    const x2 = Math.round(ltr ? b.rect.x : b.rect.x + b.rect.width);
-    const y2 = Math.round(bCy);
-    const ctrl = Math.max(40, Math.min(180, Math.abs(x2 - x1) * 0.45));
-    const c1x = Math.round(ltr ? x1 + ctrl : x1 - ctrl);
-    const c2x = Math.round(ltr ? x2 - ctrl : x2 + ctrl);
-    const midX = Math.round(0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2);
-    const midY = Math.round(0.5 * (y1 + y2));
+    const ttb = bCy >= aCy;
+    const hGap = ltr
+      ? (b.rect.x - (a.rect.x + a.rect.width))
+      : (a.rect.x - (b.rect.x + b.rect.width));
+    const vGap = ttb
+      ? (b.rect.y - (a.rect.y + a.rect.height))
+      : (a.rect.y - (b.rect.y + b.rect.height));
+
+    let x1; let y1; let x2; let y2; let d; let midX; let midY;
+    if (hGap >= 0) {
+      x1 = Math.round(ltr ? a.rect.x + a.rect.width : a.rect.x);
+      y1 = Math.round(aCy);
+      x2 = Math.round(ltr ? b.rect.x : b.rect.x + b.rect.width);
+      y2 = Math.round(bCy);
+      const ctrl = Math.max(40, Math.min(180, Math.abs(x2 - x1) * 0.45));
+      const c1x = Math.round(ltr ? x1 + ctrl : x1 - ctrl);
+      const c2x = Math.round(ltr ? x2 - ctrl : x2 + ctrl);
+      midX = Math.round(0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2);
+      midY = Math.round(0.5 * (y1 + y2));
+      d = `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+    } else if (vGap >= 0) {
+      x1 = Math.round(aCx);
+      y1 = Math.round(ttb ? a.rect.y + a.rect.height : a.rect.y);
+      x2 = Math.round(bCx);
+      y2 = Math.round(ttb ? b.rect.y : b.rect.y + b.rect.height);
+      const ctrl = Math.max(40, Math.min(180, Math.abs(y2 - y1) * 0.45));
+      const c1y = Math.round(ttb ? y1 + ctrl : y1 - ctrl);
+      const c2y = Math.round(ttb ? y2 - ctrl : y2 + ctrl);
+      midX = Math.round(0.5 * (x1 + x2));
+      midY = Math.round(0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2);
+      d = `M ${x1} ${y1} C ${x1} ${c1y}, ${x2} ${c2y}, ${x2} ${y2}`;
+    } else {
+      // Overlapping frames: route overhead above both rectangles instead of stabbing backwards through frame bodies
+      x1 = Math.round(aCx);
+      y1 = Math.round(a.rect.y);
+      x2 = Math.round(bCx);
+      y2 = Math.round(b.rect.y);
+      const topArcY = Math.round(Math.min(a.rect.y, b.rect.y) - 56);
+      midX = Math.round((x1 + x2) / 2);
+      midY = Math.round(0.125 * y1 + 0.75 * topArcY + 0.125 * y2);
+      d = `M ${x1} ${y1} C ${x1} ${topArcY}, ${x2} ${topArcY}, ${x2} ${y2}`;
+    }
     edges.push({
       id: link.id || `${link.fromFrameId}->${link.toFrameId}`,
       fromFrameId: link.fromFrameId,
       toFrameId: link.toFrameId,
       kind: ['causal', 'temporal', 'reference'].includes(link.kind) ? link.kind : 'causal',
       label: String(link.label || '').trim().slice(0, 40),
-      d: `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`,
+      d,
       from: { x: x1, y: y1 },
       to: { x: x2, y: y2 },
       midpoint: { x: midX, y: midY },

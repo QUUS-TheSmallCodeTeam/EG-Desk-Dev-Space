@@ -300,6 +300,7 @@ export function createVisualBriefHost({
   getSafeViewport = () => ({ left: 0, top: 0, width: 1280, height: 800 }),
   focusCard = () => {},
   beforeSpotlightCard = null,
+  onTourEnd = null,
   onPresentFocus = null,
   onExitPresentFocus = null,
   onSaveAsMemo = null,
@@ -361,6 +362,9 @@ export function createVisualBriefHost({
       try { view.endCanvasTour({ silent }); } catch {}
     } else if (!silent && typeof cb === 'function') {
       try { cb(); } catch {}
+    }
+    if (typeof onTourEnd === 'function') {
+      try { onTourEnd({ silent }); } catch {}
     }
   };
 
@@ -681,10 +685,14 @@ export function createVisualBriefHost({
   };
 
   const onBriefTourEnd = () => {
+    const wasActive = tourActive || Boolean(tourEndCallback);
     tourActive = false;
     tourEndCallback = null;
     clearCallout();
     clearRing();
+    if (wasActive && typeof onTourEnd === 'function') {
+      try { onTourEnd({ silent: false }); } catch {}
+    }
   };
 
   const onBriefSelectEvent = (ev) => {

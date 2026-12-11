@@ -9012,10 +9012,26 @@
         currentAgentId: state.boards.lastAgentContinuity?.activeAgentId || null,
         currentThreadScope,
       });
+      if (typeof BoardAgents.planBoardSwitchThreadTransition === 'function') {
+        const plan = BoardAgents.planBoardSwitchThreadTransition({
+          continuity,
+          threads: state.codex?.threads || [],
+          activeThreadId: activeThread?.id || null,
+          toBoardId: projection.boardId,
+          fromBoardId: prevProjection?.boardId || null,
+          boardThreadBindUi: state.codex?.boardThreadBindUi === true,
+        });
+        continuity.threadSwitchAction = plan.action;
+        continuity.targetThreadId = plan.targetThreadId;
+        if (plan.shouldSwitch && plan.targetThreadId && typeof state.codexBridge?.selectThread === 'function') {
+          try { state.codexBridge.selectThread(plan.targetThreadId, { openConversation: false }); } catch {}
+        }
+      }
       state.boards.lastAgentContinuity = continuity;
       try {
         if (continuity.activeAgentId) document.documentElement.dataset.egdActiveBoardAgent = continuity.activeAgentId;
         else delete document.documentElement.dataset.egdActiveBoardAgent;
+        document.documentElement.dataset.egdBoardAgentContinuity = continuity.continuity || '';
       } catch {}
     }
     const previous = recentBoardProjectionIds.indexOf(projection.id);
@@ -12419,7 +12435,15 @@
       if (!(ev.metaKey || ev.ctrlKey) || ev.key?.toLowerCase?.() !== 'k') return;
       const input = document.querySelector('.egd-rail-search-input');
       if (!input) return;
+      const anchor = input.closest?.('.egd-rail-search');
+      const anchorRect = anchor?.getBoundingClientRect?.();
+      if (anchorRect && anchorRect.width === 0 && anchorRect.height === 0) return;
       const activeEl = typeof Element !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null;
+      if (activeEl && (
+        activeEl.type === 'password'
+        || activeEl.getAttribute?.('type')?.toLowerCase?.() === 'password'
+        || activeEl.closest?.('[data-egd-sensitive-input="true"], [data-codex-role="auth"]')
+      )) return;
       if (activeEl && !activeEl.closest?.('.egd-rail-search, #egd-rail-search-results')) {
         state.railSearch.previousFocus = activeEl;
       }
@@ -40862,6 +40886,40 @@
       beforeSpotlightCard: (card) => {
         if (state.cardFullscreen && state.cardFullscreen.cardId !== card?.id) {
           exitCardFullscreen(null, { immediate: true, preserveCamera: true, skipFocusRestore: true });
+        }
+        if (card && typeof entityFramesRuntime !== 'undefined' && entityFramesRuntime?.store && entityFramesRuntime?.controller) {
+          const frame = card.classList?.contains?.('egd-entity-frame')
+            ? entityFramesRuntime.store.getFrame(card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '')
+            : (card.id ? entityFramesRuntime.store.getFrameForCard(card.id) : null);
+          if (frame) {
+            if (!state._tourAutoUnfoldedFrames) state._tourAutoUnfoldedFrames = new Set();
+            if (!state._tourAutoPinnedFrames) state._tourAutoPinnedFrames = new Set();
+            if (frame.collapsed === true) {
+              entityFramesRuntime.controller.toggleCollapse(frame.frameId, false);
+              state._tourAutoUnfoldedFrames.add(frame.frameId);
+            }
+            if (entityFramesRuntime.controller.getZoomLod?.(frame.frameId) === 'macro'
+              && !entityFramesRuntime.controller.isPinnedOpen?.(frame.frameId)) {
+              entityFramesRuntime.controller.togglePinOpen(frame.frameId, true);
+              state._tourAutoPinnedFrames.add(frame.frameId);
+            }
+          }
+        }
+      },
+      onTourEnd: () => {
+        if (typeof entityFramesRuntime !== 'undefined' && entityFramesRuntime?.controller) {
+          if (state._tourAutoPinnedFrames?.size) {
+            for (const fid of state._tourAutoPinnedFrames) {
+              try { entityFramesRuntime.controller.togglePinOpen(fid, false); } catch {}
+            }
+            state._tourAutoPinnedFrames.clear();
+          }
+          if (state._tourAutoUnfoldedFrames?.size) {
+            for (const fid of state._tourAutoUnfoldedFrames) {
+              try { entityFramesRuntime.controller.toggleCollapse(fid, true); } catch {}
+            }
+            state._tourAutoUnfoldedFrames.clear();
+          }
         }
       },
       onPresentFocus: (briefCard) => {

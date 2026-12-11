@@ -192,3 +192,74 @@ export function resolveBoardSwitchAgentContinuity({
     notice: detachOldBoardThread ? '이전 보드 스레드는 해당 보드에 그대로 두었습니다.' : '',
   };
 }
+
+/**
+ * Philosophy #9 concrete Side-Space thread transition planner:
+ * - Same Agent across Board A -> B keeps active Side-Space thread unified.
+ * - Different lead Agent or board-bound thread leaving Board A switches to Board B's
+ *   thread / lead-Agent thread, or isolates back to a personal DM so Board A's thread
+ *   never peeks into Board B.
+ */
+export function planBoardSwitchThreadTransition({
+  continuity = null,
+  threads = [],
+  activeThreadId = null,
+  toBoardId = null,
+  fromBoardId = null,
+  boardThreadBindUi = false,
+} = {}) {
+  const safeThreads = Array.isArray(threads) ? threads.filter((t) => t && !t.archived) : [];
+  const activeThread = safeThreads.find((t) => t.id === activeThreadId) || null;
+  if (!continuity || continuity.keepSideSpaceChat === true) {
+    return {
+      action: 'keep-unified',
+      targetThreadId: activeThread?.id || activeThreadId || null,
+      shouldSwitch: false,
+    };
+  }
+  if (continuity.isolatePreviousBoardThread !== true) {
+    return {
+      action: 'metadata-only',
+      targetThreadId: activeThread?.id || null,
+      shouldSwitch: false,
+    };
+  }
+  if (boardThreadBindUi === true && toBoardId) {
+    const boardBound = safeThreads.find((t) => t.type === 'group' && t.boardId === toBoardId);
+    if (boardBound) {
+      return {
+        action: 'switched-to-board-thread',
+        targetThreadId: boardBound.id,
+        shouldSwitch: boardBound.id !== activeThread?.id,
+      };
+    }
+  }
+  if (continuity.activeAgentId) {
+    const agentMatch = safeThreads.find((t) => (
+      t.agentProfileId === continuity.activeAgentId
+      && (!fromBoardId || t.boardId !== fromBoardId)
+    ));
+    if (agentMatch) {
+      return {
+        action: 'switched-to-board-agent',
+        targetThreadId: agentMatch.id,
+        shouldSwitch: agentMatch.id !== activeThread?.id,
+      };
+    }
+  }
+  if (activeThread && fromBoardId && activeThread.boardId === fromBoardId) {
+    const personalDm = safeThreads.find((t) => t.type === 'dm' && !t.boardId);
+    if (personalDm) {
+      return {
+        action: 'isolated-to-dm',
+        targetThreadId: personalDm.id,
+        shouldSwitch: personalDm.id !== activeThread.id,
+      };
+    }
+  }
+  return {
+    action: 'metadata-only',
+    targetThreadId: activeThread?.id || null,
+    shouldSwitch: false,
+  };
+}
