@@ -1575,6 +1575,25 @@ export class CodexChatRuntime {
     })
   }
 
+  collectSavedRuns(clientThreadId, { store = this.store, maxPages = 20, beforePage = null, onStall = null, stopWhen = null } = {}) {
+    const runs = []
+    let afterSeq = 0
+    for (let page = 0; page < maxPages; page++) {
+      if (beforePage) beforePage(page)
+      const result = store.listRuns(clientThreadId, { afterSeq, limit: 100 })
+      const pageRuns = result.runs || []
+      for (const saved of pageRuns) if (saved) runs.push(saved)
+      if (stopWhen && stopWhen(pageRuns, runs)) return { runs, complete: !result.hasMore }
+      if (!result.hasMore) return { runs, complete: true }
+      if (!Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) {
+        if (onStall) onStall(result, afterSeq)
+        return { runs, complete: false }
+      }
+      afterSeq = result.nextCursor
+    }
+    return { runs, complete: false }
+  }
+
   recoverInterruptedRuns() {
     const store = this.assertStore()
     try {
@@ -1583,16 +1602,14 @@ export class CodexChatRuntime {
       do {
         const page = store.listConversations({ cursor, limit: 100 })
         for (const thread of page.threads) {
-          let afterSeq = 0
-          do {
-            const runs = store.listRuns(thread.clientThreadId, { afterSeq, limit: 100 })
-            for (const run of runs.runs) if (!TERMINAL.has(run.status) && !['unknown', 'cancelled', 'unavailable'].includes(run.status)) {
-              pending.push({ clientThreadId: thread.clientThreadId, run })
-            }
-            if (!runs.hasMore) break
-            if (!Number.isSafeInteger(runs.nextCursor) || runs.nextCursor <= afterSeq) throw chatError('CHAT_STORE_CORRUPT', 'Local run cursor did not advance', 500)
-            afterSeq = runs.nextCursor
-          } while (true)
+          const { runs } = this.collectSavedRuns(thread.clientThreadId, {
+            store,
+            maxPages: Infinity,
+            onStall: () => { throw chatError('CHAT_STORE_CORRUPT', 'Local run cursor did not advance', 500) },
+          })
+          for (const run of runs) if (!TERMINAL.has(run.status) && !['unknown', 'cancelled', 'unavailable'].includes(run.status)) {
+            pending.push({ clientThreadId: thread.clientThreadId, run })
+          }
         }
         if (!page.hasMore) break
         if (!page.nextCursor || page.nextCursor === cursor) throw chatError('CHAT_STORE_CORRUPT', 'Local thread cursor did not advance', 500)
@@ -1916,15 +1933,11 @@ export class CodexChatRuntime {
       const clientThreadId = this.threads.get(threadId).clientThreadId
       const thread = clientThreadId ? this.store.getConversation(clientThreadId) : null
       if (thread) {
-        let afterSeq = 0
         let prior = null
-        for (let page = 0; page < 1000; page++) {
-          const result = this.store.listRuns(clientThreadId, { afterSeq, limit: 100 })
-          prior = (result.runs || []).find(candidate => candidate.runId === turnId && candidate.conversationId === threadId) || prior
-          if (prior || !result.hasMore) break
-          if (!Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) break
-          afterSeq = result.nextCursor
-        }
+        this.collectSavedRuns(clientThreadId, {
+          maxPages: 1000,
+          stopWhen: pageRuns => Boolean(prior = pageRuns.find(candidate => candidate.runId === turnId && candidate.conversationId === threadId) || prior),
+        })
         const request = prior?.requestId ? this.store.getRequest({ clientThreadId, requestId: prior.requestId }) : null
         owned = Boolean(prior && request?.outcome?.accepted === true && request.outcome.runId === turnId && request.outcome.conversationId === threadId)
         context = {
@@ -3735,23 +3748,17 @@ export class CodexChatRuntime {
     // Claude resumes with no native turn history. Validate the local Context
     // bindings before resume anyway, without claiming those runs are active or
     // granting them callback ownership. Never truncate this audit to a tail.
-    let afterSeq = 0
-    for (let page = 0; page < 1000; page++) {
-      const result = this.store.listRuns(clientThreadId, { afterSeq, limit: 100 })
-      for (const saved of result.runs || []) {
-        if (saved.conversationId !== cid || !saved.runId) continue
-        if (saved.engine?.id && saved.engine.id !== authority.engineId) throw chatError('ENGINE_MISMATCH', 'Stored run and conversation engine disagree', 409)
-        if (saved.engine?.engineProfileId && saved.engine.engineProfileId !== authority.engineProfileId) throw chatError('ENGINE_PROFILE_MISMATCH', 'Stored run and conversation account profile disagree', 403)
-        await this.callProvider(this.contexts, 'restoreRun', {
-          ...saved, engineId: authority.engineId, engineProfileId: authority.engineProfileId,
-          clientThreadId, conversationId: cid, answerId: saved.answerId || runKey(cid, saved.runId),
-        }, authority)
-      }
-      if (!result.hasMore) return
-      if (!Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) break
-      afterSeq = result.nextCursor
+    const { runs, complete } = this.collectSavedRuns(clientThreadId, { maxPages: 1000 })
+    for (const saved of runs) {
+      if (saved.conversationId !== cid || !saved.runId) continue
+      if (saved.engine?.id && saved.engine.id !== authority.engineId) throw chatError('ENGINE_MISMATCH', 'Stored run and conversation engine disagree', 409)
+      if (saved.engine?.engineProfileId && saved.engine.engineProfileId !== authority.engineProfileId) throw chatError('ENGINE_PROFILE_MISMATCH', 'Stored run and conversation account profile disagree', 403)
+      await this.callProvider(this.contexts, 'restoreRun', {
+        ...saved, engineId: authority.engineId, engineProfileId: authority.engineProfileId,
+        clientThreadId, conversationId: cid, answerId: saved.answerId || runKey(cid, saved.runId),
+      }, authority)
     }
-    throw chatError('CONTEXT_HISTORY_UNVERIFIED', 'Stored Context history could not be completely verified; no conversation was resumed', 409)
+    if (!complete) throw chatError('CONTEXT_HISTORY_UNVERIFIED', 'Stored Context history could not be completely verified; no conversation was resumed', 409)
   }
 
   async restoreThread(cid, clientThreadId, overrides = {}, { policy = null, shellOff = false, beforeResume = null, excludeLocalMessageId = null, boardId = null, roomScope = null } = {}) {
@@ -4076,11 +4083,8 @@ export class CodexChatRuntime {
       let end = all.length
       if (fromTurnId && typeof store.listRuns === 'function') {
         const pointRuns = new Set()
-        for (let cursor = 0, pages = 0; pages < 50; pages++) {
-          const page = store.listRuns(sourceThreadId, { afterSeq: cursor, limit: 100 })
-          for (const run of page.runs) if (run.runId === fromTurnId && run.localRunId) pointRuns.add(run.localRunId)
-          if (!page.hasMore || !Number.isSafeInteger(page.nextCursor) || page.nextCursor <= cursor) break
-          cursor = page.nextCursor
+        for (const run of this.collectSavedRuns(sourceThreadId, { store, maxPages: 50 }).runs) {
+          if (run.runId === fromTurnId && run.localRunId) pointRuns.add(run.localRunId)
         }
         // The point's answer is the cut; messages saved after it (a later turn) are not copied. An unknown point copies everything saved.
         for (let index = all.length - 1; index >= 0; index--) if (pointRuns.has(all[index].localRunId)) { end = index + 1; break }
@@ -6181,13 +6185,10 @@ export class CodexChatRuntime {
   // Round p2 (MEMSOURCE2): the saved runs of one DM as plain facts (localRunId, conversationId, runId, answerId), bounded; read only.
   memoryAnswerRuns(clientThreadId, conversationId, assertCurrent) {
     const out = []
-    let afterSeq = 0
-    for (let page = 0; page < 20; page++) {
-      assertCurrent()
-      const result = this.store.listRuns(clientThreadId, { afterSeq, limit: 100 })
-      for (const saved of result.runs || []) if (saved?.conversationId === conversationId && typeof saved.localRunId === 'string' && saved.runId) out.push({ localRunId: saved.localRunId, conversationId, runId: saved.runId, answerId: saved.answerId || runKey(conversationId, saved.runId) })
-      if (!result.hasMore || !Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) break
-      afterSeq = result.nextCursor
+    for (const saved of this.collectSavedRuns(clientThreadId, { maxPages: 20, beforePage: assertCurrent }).runs) {
+      if (saved.conversationId === conversationId && typeof saved.localRunId === 'string' && saved.runId) {
+        out.push({ localRunId: saved.localRunId, conversationId, runId: saved.runId, answerId: saved.answerId || runKey(conversationId, saved.runId) })
+      }
     }
     return out
   }
@@ -6465,6 +6466,21 @@ export class CodexChatRuntime {
     this.emit(run, 'activity.completed', activity)
   }
 
+  resolveRecordedOntologyDecisionActivity({ clientThreadId, runId = null } = {}) {
+    if (!this.ontologyEvidenceFingerprintOn() || !idText(clientThreadId) || this.deletedConversations.has(clientThreadId)) return null
+    let runs
+    if (this.store) {
+      if (!this.store.getConversation(clientThreadId)) return null
+      runs = this.collectSavedRuns(clientThreadId, { maxPages: 20 }).runs
+    } else {
+      runs = [...this.runs.values()].filter(r => r?.clientThreadId === clientThreadId)
+    }
+    const targetRun = runId
+      ? runs.find(r => r.runId === runId || r.localRunId === runId || r.answerId === runId) ?? null
+      : [...runs].reverse().find(r => Array.isArray(r.activities) && r.activities.some(a => a?.kind === 'decisionContext')) ?? runs.at(-1) ?? null
+    return targetRun?.activities?.find(a => a?.kind === 'decisionContext') ?? null
+  }
+
   /**
    * Read-only lookup of ontology evidence fingerprints recorded on an existing call record
    * for one conversation (provisional flag EGDESK_ONTOLOGY_EVIDENCE_FINGERPRINT, default off).
@@ -6473,28 +6489,7 @@ export class CodexChatRuntime {
    */
   recordedOntologyEvidence({ clientThreadId, runId = null } = {}) {
     try {
-      if (!this.ontologyEvidenceFingerprintOn() || !idText(clientThreadId) || this.deletedConversations.has(clientThreadId)) return []
-      let targetRun = null
-      if (this.store) {
-        if (!this.store.getConversation(clientThreadId)) return []
-        const savedRuns = []
-        let afterSeq = 0
-        for (let page = 0; page < 20; page++) {
-          const result = this.store.listRuns(clientThreadId, { afterSeq, limit: 100 })
-          for (const saved of result.runs || []) if (saved) savedRuns.push(saved)
-          if (!result.hasMore || !Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) break
-          afterSeq = result.nextCursor
-        }
-        targetRun = runId
-          ? savedRuns.find(saved => saved.runId === runId || saved.localRunId === runId || saved.answerId === runId) ?? null
-          : [...savedRuns].reverse().find(saved => Array.isArray(saved.activities) && saved.activities.some(a => a?.kind === 'decisionContext')) ?? savedRuns.at(-1) ?? null
-      } else {
-        const liveRuns = [...this.runs.values()].filter(r => r?.clientThreadId === clientThreadId)
-        targetRun = runId
-          ? liveRuns.find(r => r.runId === runId || r.localRunId === runId || r.answerId === runId) ?? null
-          : [...liveRuns].reverse().find(r => Array.isArray(r.activities) && r.activities.some(a => a?.kind === 'decisionContext')) ?? liveRuns.at(-1) ?? null
-      }
-      const activity = targetRun?.activities?.find(a => a?.kind === 'decisionContext')
+      const activity = this.resolveRecordedOntologyDecisionActivity({ clientThreadId, runId })
       const raw = activity?.detail?.ontologyEvidence
       if (!Array.isArray(raw)) return []
       return raw
@@ -6523,28 +6518,7 @@ export class CodexChatRuntime {
    */
   recordedOntologyCallEvidence({ clientThreadId, runId = null } = {}) {
     try {
-      if (!this.ontologyEvidenceFingerprintOn() || !idText(clientThreadId) || this.deletedConversations.has(clientThreadId)) return null
-      let targetRun = null
-      if (this.store) {
-        if (!this.store.getConversation(clientThreadId)) return null
-        const savedRuns = []
-        let afterSeq = 0
-        for (let page = 0; page < 20; page++) {
-          const result = this.store.listRuns(clientThreadId, { afterSeq, limit: 100 })
-          for (const saved of result.runs || []) if (saved) savedRuns.push(saved)
-          if (!result.hasMore || !Number.isSafeInteger(result.nextCursor) || result.nextCursor <= afterSeq) break
-          afterSeq = result.nextCursor
-        }
-        targetRun = runId
-          ? savedRuns.find(saved => saved.runId === runId || saved.localRunId === runId || saved.answerId === runId) ?? null
-          : [...savedRuns].reverse().find(saved => Array.isArray(saved.activities) && saved.activities.some(a => a?.kind === 'decisionContext')) ?? savedRuns.at(-1) ?? null
-      } else {
-        const liveRuns = [...this.runs.values()].filter(r => r?.clientThreadId === clientThreadId)
-        targetRun = runId
-          ? liveRuns.find(r => r.runId === runId || r.localRunId === runId || r.answerId === runId) ?? null
-          : [...liveRuns].reverse().find(r => Array.isArray(r.activities) && r.activities.some(a => a?.kind === 'decisionContext')) ?? liveRuns.at(-1) ?? null
-      }
-      const activity = targetRun?.activities?.find(a => a?.kind === 'decisionContext')
+      const activity = this.resolveRecordedOntologyDecisionActivity({ clientThreadId, runId })
       return sanitizeOntologyEvidenceFingerprintCallRecord(activity?.detail)
     } catch { return null }
   }

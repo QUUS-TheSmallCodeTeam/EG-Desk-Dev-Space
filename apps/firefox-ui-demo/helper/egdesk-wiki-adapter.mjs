@@ -924,29 +924,51 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
   }
 
-  function validatePageInput(raw) {
-    if (!record(raw)) throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Page input must be an object')
+  function assertWriteSecurityBoundary(raw, { invalidCode, singular, plural, idField, checkSourceRef = false, orgShareMsg }) {
+    if (!record(raw)) throw agentWikiError(invalidCode, `${singular} input must be an object`)
     if (raw.agentId !== undefined && raw.agentId !== agentId) {
-      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Page agentId does not match the explicit store agentId')
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', `${singular} agentId does not match the explicit store agentId`)
     }
     if ((raw.ownership !== undefined && raw.ownership !== 'personal') || raw.shared === true || raw.orgShared === true) {
-      throw agentWikiError('AGENT_WIKI_ORG_SHARE_FORBIDDEN', 'Automatic organization sharing is forbidden in W0 minimal storage')
+      throw agentWikiError('AGENT_WIKI_ORG_SHARE_FORBIDDEN', orgShareMsg)
     }
     if (raw.mode === 'upper' || raw.origin === 'upper' || raw.sourceMode === 'upper') {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode pages cannot be promoted into Agent wiki storage')
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', `Upper-mode ${plural} cannot be promoted into Agent wiki storage`)
     }
     if (raw.scope !== undefined && raw.scope !== null && raw.scope !== expectedScope) {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'DM or foreign-scoped pages cannot be stored in this Agent wiki')
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', `DM or foreign-scoped ${plural} cannot be stored in this Agent wiki`)
     }
     if (typeof raw.ref === 'string' && UPPER_REF_RE.test(raw.ref.trim())) {
       throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode chat references cannot be promoted into Agent wiki storage')
     }
-    if (typeof raw.id === 'string' && UPPER_ID_RE.test(raw.id.trim())) {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode DM or browser-task page IDs cannot be promoted into Agent wiki storage')
+    if (checkSourceRef && typeof raw.sourceRef === 'string' && UPPER_REF_RE.test(raw.sourceRef.trim())) {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode chat sourceRef cannot be promoted into Agent wiki storage')
+    }
+    if (typeof raw[idField] === 'string' && UPPER_ID_RE.test(raw[idField].trim())) {
+      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', `Upper-mode DM or browser-task ${singular.toLowerCase()} IDs cannot be promoted into Agent wiki storage`)
     }
     if (raw.provenance?.by === 'browser_task') {
       throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode browser task notes cannot be promoted into Agent wiki storage')
     }
+  }
+
+  function normalizeWikiProvenance(rawProvenance) {
+    const provKind = PROVENANCE_KINDS.includes(rawProvenance?.kind) ? rawProvenance.kind : 'agent_note'
+    return {
+      kind: provKind,
+      by: typeof rawProvenance?.by === 'string' && rawProvenance.by.trim() ? clip(rawProvenance.by.trim(), 60) : agentId,
+      ...(PROVENANCE_BASES.includes(rawProvenance?.basis) ? { basis: rawProvenance.basis } : {}),
+    }
+  }
+
+  function validatePageInput(raw) {
+    assertWriteSecurityBoundary(raw, {
+      invalidCode: 'AGENT_WIKI_INVALID_INPUT',
+      singular: 'Page',
+      plural: 'pages',
+      idField: 'id',
+      orgShareMsg: 'Automatic organization sharing is forbidden in W0 minimal storage',
+    })
 
     const title = typeof raw.title === 'string' ? raw.title.trim() : ''
     const body = typeof raw.body === 'string' ? raw.body.trim() : ''
@@ -987,12 +1009,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       ? raw.time.at
       : null
     const expiresAt = normalizeOptionalIsoTimestamp(raw.expiresAt, 'Page expiresAt')
-    const provKind = PROVENANCE_KINDS.includes(raw.provenance?.kind) ? raw.provenance.kind : 'agent_note'
-    const provenance = {
-      kind: provKind,
-      by: typeof raw.provenance?.by === 'string' && raw.provenance.by.trim() ? clip(raw.provenance.by.trim(), 60) : agentId,
-      ...(PROVENANCE_BASES.includes(raw.provenance?.basis) ? { basis: raw.provenance.basis } : {}),
-    }
+    const provenance = normalizeWikiProvenance(raw.provenance)
     const links = (Array.isArray(raw.links) ? raw.links : [])
       .filter(l => record(l) && Object.hasOwn(LINK_TYPES, l.type) && typeof l.to === 'string' && SAFE_ID.test(l.to) && l.to !== id)
       .slice(0, 32)
@@ -1047,27 +1064,56 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     return hydrateAgentWikiRow(q.get.get(agentId, clean.id))
   }
 
-  function supersedePageInternal(targetPageId, replacement, options = {}, correctionMeta = null) {
+  function supersedePageInternal(targetPageId, replacement, options = {}, { requireCorrection = false } = {}) {
     ensureOpen()
+    const actionVerb = requireCorrection ? 'correct' : 'supersede'
+    const inputLabel = requireCorrection ? 'Correction' : 'Replacement page'
+    const optionsLabel = requireCorrection ? 'correctPage' : 'supersedePage'
+    const optionsOwner = requireCorrection ? 'Correction' : 'Supersede'
     if (typeof targetPageId !== 'string' || !targetPageId.trim() || !SAFE_ID.test(targetPageId.trim())) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'A valid targetPageId is required to supersede a page')
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `A valid targetPageId is required to ${actionVerb} a page`)
     }
     if (!record(replacement)) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Replacement page input must be an object')
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${inputLabel} input must be an object`)
     }
     if (!record(options)) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'supersedePage options must be an object')
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', `${optionsLabel} options must be an object`)
     }
     if (options.agentId !== undefined && options.agentId !== agentId) {
-      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Supersede options agentId does not match the explicit store agentId')
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', `${optionsOwner} options agentId does not match the explicit store agentId`)
     }
     if (replacement.agentId !== undefined && replacement.agentId !== agentId) {
-      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Replacement page agentId does not match the explicit store agentId')
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', `${inputLabel} agentId does not match the explicit store agentId`)
+    }
+
+    let correctionMeta = null
+    let effectiveReplacement = replacement
+    if (requireCorrection) {
+      const rawReason = replacement.reason !== undefined ? replacement.reason : options.reason
+      const trimmedReason = typeof rawReason === 'string' ? rawReason.trim() : ''
+      if (!trimmedReason || EVENT_CONTROL_RE.test(trimmedReason)) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'A non-empty correction reason is required')
+      }
+      const reason = clip(trimmedReason, AGENT_WIKI_MAX_CORRECTION_REASON)
+
+      const rawCorrectedBy = replacement.correctedBy !== undefined ? replacement.correctedBy : options.correctedBy
+      let correctedBy = 'user'
+      if (rawCorrectedBy !== undefined && rawCorrectedBy !== null) {
+        const trimmedBy = typeof rawCorrectedBy === 'string' ? rawCorrectedBy.trim() : ''
+        if (!trimmedBy || EVENT_CONTROL_RE.test(trimmedBy)) {
+          throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'correctedBy must be a non-empty string when provided')
+        }
+        correctedBy = clip(trimmedBy, AGENT_WIKI_MAX_CORRECTED_BY)
+      }
+      correctionMeta = { reason, correctedBy }
+      if (replacement.provenance === undefined) {
+        effectiveReplacement = { ...replacement, provenance: { kind: 'own_record', by: correctedBy } }
+      }
     }
 
     const targetId = targetPageId.trim()
     const tsOverride = options.now !== undefined && options.now !== null ? iso(resolveNowMs(options.now, now)) : null
-    return transaction(() => {
+    const result = transaction(() => {
       const prevRow = q.get.get(agentId, targetId)
       if (!prevRow) {
         throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target page to supersede was not found for this agent')
@@ -1076,18 +1122,18 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         throw agentWikiError('AGENT_WIKI_ALREADY_SUPERSEDED', 'Target page has already been superseded')
       }
 
-      const rawLinks = Array.isArray(replacement.links) ? replacement.links : []
+      const rawLinks = Array.isArray(effectiveReplacement.links) ? effectiveReplacement.links : []
       const mergedLinks = [
         { type: 'supersedes', to: targetId },
         ...rawLinks.filter(l => !(record(l) && l.type === 'supersedes' && l.to === targetId)),
       ]
       const mergedInput = {
-        ...replacement,
-        title: replacement.title !== undefined ? replacement.title : prevRow.title,
-        kind: replacement.kind !== undefined ? replacement.kind : prevRow.kind,
-        status: replacement.status !== undefined ? replacement.status : prevRow.status,
-        boardId: replacement.boardId !== undefined ? replacement.boardId : prevRow.board_id,
-        sourceRef: replacement.sourceRef !== undefined ? replacement.sourceRef : prevRow.source_ref,
+        ...effectiveReplacement,
+        title: effectiveReplacement.title !== undefined ? effectiveReplacement.title : prevRow.title,
+        kind: effectiveReplacement.kind !== undefined ? effectiveReplacement.kind : prevRow.kind,
+        status: effectiveReplacement.status !== undefined ? effectiveReplacement.status : prevRow.status,
+        boardId: effectiveReplacement.boardId !== undefined ? effectiveReplacement.boardId : prevRow.board_id,
+        sourceRef: effectiveReplacement.sourceRef !== undefined ? effectiveReplacement.sourceRef : prevRow.source_ref,
         links: mergedLinks,
       }
       const cleanNext = validatePageInput(mergedInput)
@@ -1137,58 +1183,22 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         supersededAt: ts,
       }
     })
+    return correctionMeta
+      ? {
+          ...result,
+          correctionReason: correctionMeta.reason,
+          correctedAt: result.supersededAt,
+          correctedBy: correctionMeta.correctedBy,
+        }
+      : result
   }
 
   function supersedePage(targetPageId, replacement, options = {}) {
-    return supersedePageInternal(targetPageId, replacement, options, null)
+    return supersedePageInternal(targetPageId, replacement, options)
   }
 
   function correctPage(targetPageId, correction, options = {}) {
-    ensureOpen()
-    if (typeof targetPageId !== 'string' || !targetPageId.trim() || !SAFE_ID.test(targetPageId.trim())) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'A valid targetPageId is required to correct a page')
-    }
-    if (!record(correction)) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Correction input must be an object')
-    }
-    if (!record(options)) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'correctPage options must be an object')
-    }
-    if (options.agentId !== undefined && options.agentId !== agentId) {
-      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Correction options agentId does not match the explicit store agentId')
-    }
-    if (correction.agentId !== undefined && correction.agentId !== agentId) {
-      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Correction agentId does not match the explicit store agentId')
-    }
-
-    const rawReason = correction.reason !== undefined ? correction.reason : options.reason
-    const trimmedReason = typeof rawReason === 'string' ? rawReason.trim() : ''
-    if (!trimmedReason || EVENT_CONTROL_RE.test(trimmedReason)) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'A non-empty correction reason is required')
-    }
-    const reason = clip(trimmedReason, AGENT_WIKI_MAX_CORRECTION_REASON)
-
-    const rawCorrectedBy = correction.correctedBy !== undefined ? correction.correctedBy : options.correctedBy
-    let correctedBy = 'user'
-    if (rawCorrectedBy !== undefined && rawCorrectedBy !== null) {
-      const trimmedBy = typeof rawCorrectedBy === 'string' ? rawCorrectedBy.trim() : ''
-      if (!trimmedBy || EVENT_CONTROL_RE.test(trimmedBy)) {
-        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'correctedBy must be a non-empty string when provided')
-      }
-      correctedBy = clip(trimmedBy, AGENT_WIKI_MAX_CORRECTED_BY)
-    }
-
-    const replacement = {
-      ...correction,
-      ...(correction.provenance === undefined ? { provenance: { kind: 'own_record', by: correctedBy } } : {}),
-    }
-    const result = supersedePageInternal(targetPageId, replacement, options, { reason, correctedBy })
-    return {
-      ...result,
-      correctionReason: reason,
-      correctedAt: result.supersededAt,
-      correctedBy,
-    }
+    return supersedePageInternal(targetPageId, correction, options, { requireCorrection: true })
   }
 
   function putPages(items) {
@@ -1243,31 +1253,14 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
   }
 
   function validateEventInput(raw) {
-    if (!record(raw)) throw agentWikiError('AGENT_WIKI_EMPTY_EVENT', 'Event input must be an object')
-    if (raw.agentId !== undefined && raw.agentId !== agentId) {
-      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Event agentId does not match the explicit store agentId')
-    }
-    if ((raw.ownership !== undefined && raw.ownership !== 'personal') || raw.shared === true || raw.orgShared === true) {
-      throw agentWikiError('AGENT_WIKI_ORG_SHARE_FORBIDDEN', 'Automatic organization sharing is forbidden in Agent wiki storage')
-    }
-    if (raw.mode === 'upper' || raw.origin === 'upper' || raw.sourceMode === 'upper') {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode events cannot be promoted into Agent wiki storage')
-    }
-    if (raw.scope !== undefined && raw.scope !== null && raw.scope !== expectedScope) {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'DM or foreign-scoped events cannot be stored in this Agent wiki')
-    }
-    if (typeof raw.ref === 'string' && UPPER_REF_RE.test(raw.ref.trim())) {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode chat references cannot be promoted into Agent wiki storage')
-    }
-    if (typeof raw.sourceRef === 'string' && UPPER_REF_RE.test(raw.sourceRef.trim())) {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode chat sourceRef cannot be promoted into Agent wiki storage')
-    }
-    if (typeof raw.eventId === 'string' && UPPER_ID_RE.test(raw.eventId.trim())) {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode DM or browser-task event IDs cannot be promoted into Agent wiki storage')
-    }
-    if (raw.provenance?.by === 'browser_task') {
-      throw agentWikiError('AGENT_WIKI_UPPER_MODE_FORBIDDEN', 'Upper-mode browser task notes cannot be promoted into Agent wiki storage')
-    }
+    assertWriteSecurityBoundary(raw, {
+      invalidCode: 'AGENT_WIKI_EMPTY_EVENT',
+      singular: 'Event',
+      plural: 'events',
+      idField: 'eventId',
+      checkSourceRef: true,
+      orgShareMsg: 'Automatic organization sharing is forbidden in Agent wiki storage',
+    })
 
     const title = typeof raw.title === 'string' ? raw.title.trim() : ''
     if (!title) {
@@ -1364,12 +1357,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       }
     }
 
-    const provKind = PROVENANCE_KINDS.includes(raw.provenance?.kind) ? raw.provenance.kind : 'agent_note'
-    const provenance = {
-      kind: provKind,
-      by: typeof raw.provenance?.by === 'string' && raw.provenance.by.trim() ? clip(raw.provenance.by.trim(), 60) : agentId,
-      ...(PROVENANCE_BASES.includes(raw.provenance?.basis) ? { basis: raw.provenance.basis } : {}),
-    }
+    const provenance = normalizeWikiProvenance(raw.provenance)
 
     return {
       eventId,
@@ -1479,16 +1467,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     return Number(q.countEvents.get(agentId).n)
   }
 
-  function listWikiIndex(options = {}) {
-    ensureOpen()
-    if (!record(options)) {
-      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'listWikiIndex options must be an object')
-    }
-    if (options.agentId !== undefined && options.agentId !== agentId) {
-      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Index request agentId does not match the explicit store agentId')
-    }
-    const contextBoardId = normalizeOptionalBoardId(options.boardId, 'Context boardId')
-    const filterOriginBoardId = normalizeOptionalBoardId(options.originBoardId, 'originBoardId')
+  function parseWikiIndexOptions(options) {
     const includeArchived = options.includeArchived === true
     const includeSuperseded = options.includeSuperseded === true
     const includeExpired = options.includeExpired === true
@@ -1510,27 +1489,25 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       limit = options.limit
     }
 
-    let pageItems = includeSet.has('page')
-      ? (includeArchived ? q.listPageIndexAll.all(agentId) : q.listPageIndexActive.all(agentId)).map(hydrateAgentWikiPageIndexRow)
-      : []
-    let eventItems = includeSet.has('event')
-      ? q.listEventIndexAll.all(agentId).map(hydrateAgentWikiEventIndexRow)
-      : []
+    return { includeArchived, includeSuperseded, includeExpired, nowMs, includeSet, limit }
+  }
 
+  function finalizeWikiIndexItems(pageItems, eventItems, { includeSuperseded, includeExpired, nowMs, limit, filterItem = null }) {
+    let pages = pageItems
+    let events = eventItems
     if (!includeSuperseded) {
-      pageItems = pageItems.filter(item => item.status !== 'superseded' && item.supersededBy === null)
+      pages = pages.filter(item => item.status !== 'superseded' && item.supersededBy === null)
     }
     if (!includeExpired) {
-      pageItems = pageItems.filter(item => !isExpiredAt(item.expiresAt, nowMs))
-      eventItems = eventItems.filter(item => !isExpiredAt(item.expiresAt, nowMs))
+      pages = pages.filter(item => !isExpiredAt(item.expiresAt, nowMs))
+      events = events.filter(item => !isExpiredAt(item.expiresAt, nowMs))
+    }
+    if (filterItem) {
+      pages = pages.filter(filterItem)
+      events = events.filter(filterItem)
     }
 
-    if (filterOriginBoardId !== null) {
-      pageItems = pageItems.filter(item => item.boardId === filterOriginBoardId)
-      eventItems = eventItems.filter(item => item.boardId === filterOriginBoardId)
-    }
-
-    let items = [...pageItems, ...eventItems]
+    let items = [...pages, ...events]
     if (limit !== null && items.length > limit) {
       items = items.slice(0, limit)
     }
@@ -1543,11 +1520,38 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
 
     return {
-      agentId,
-      contextBoardId,
       count: items.length,
       counts: { pages: pagesCount, events: eventsCount },
       items,
+    }
+  }
+
+  function listWikiIndex(options = {}) {
+    ensureOpen()
+    if (!record(options)) {
+      throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'listWikiIndex options must be an object')
+    }
+    if (options.agentId !== undefined && options.agentId !== agentId) {
+      throw agentWikiError('AGENT_WIKI_AGENT_MISMATCH', 'Index request agentId does not match the explicit store agentId')
+    }
+    const contextBoardId = normalizeOptionalBoardId(options.boardId, 'Context boardId')
+    const filterOriginBoardId = normalizeOptionalBoardId(options.originBoardId, 'originBoardId')
+    const parsed = parseWikiIndexOptions(options)
+
+    const pageItems = parsed.includeSet.has('page')
+      ? (parsed.includeArchived ? q.listPageIndexAll.all(agentId) : q.listPageIndexActive.all(agentId)).map(hydrateAgentWikiPageIndexRow)
+      : []
+    const eventItems = parsed.includeSet.has('event')
+      ? q.listEventIndexAll.all(agentId).map(hydrateAgentWikiEventIndexRow)
+      : []
+
+    return {
+      agentId,
+      contextBoardId,
+      ...finalizeWikiIndexItems(pageItems, eventItems, {
+        ...parsed,
+        filterItem: filterOriginBoardId !== null ? (item => item.boardId === filterOriginBoardId) : null,
+      }),
     }
   }
 
@@ -2206,12 +2210,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       q.upsertOrgShare.run(orgId, agentId, target.itemType, target.id, approvedBy, shareReason, ts, ts)
       const saved = q.getOrgShare.get(orgId, agentId, target.itemType, target.id)
       return {
-        orgId,
-        ownerAgentId: agentId,
-        agentId,
-        itemType: target.itemType,
-        id: target.id,
-        ...(target.itemType === 'page' ? { pageId: target.id } : { eventId: target.id }),
+        ...orgShareTargetEnvelope(orgId, target),
         approvedBy: saved.approved_by,
         reason: saved.share_reason ?? null,
         shared: true,
@@ -2222,6 +2221,17 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         updatedAt: saved.updated_at,
       }
     })
+  }
+
+  function orgShareTargetEnvelope(orgId, target) {
+    return {
+      orgId,
+      ownerAgentId: agentId,
+      agentId,
+      itemType: target.itemType,
+      id: target.id,
+      ...(target.itemType === 'page' ? { pageId: target.id } : { eventId: target.id }),
+    }
   }
 
   function revokeOrgShare(request) {
@@ -2239,12 +2249,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Active organization share was not found for this agent')
       }
       return {
-        orgId,
-        ownerAgentId: agentId,
-        agentId,
-        itemType: target.itemType,
-        id: target.id,
-        ...(target.itemType === 'page' ? { pageId: target.id } : { eventId: target.id }),
+        ...orgShareTargetEnvelope(orgId, target),
         revoked: true,
         revokedAt: ts,
       }
@@ -2267,65 +2272,23 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       }
       filterOwnerAgentId = options.ownerAgentId
     }
-    const includeArchived = options.includeArchived === true
-    const includeSuperseded = options.includeSuperseded === true
-    const includeExpired = options.includeExpired === true
-    const nowMs = resolveNowMs(options.now, now)
+    const parsed = parseWikiIndexOptions(options)
 
-    let includeSet = AGENT_WIKI_INDEX_TYPE_SET
-    if (options.include !== undefined && options.include !== null) {
-      if (!Array.isArray(options.include) || options.include.length === 0 || options.include.some(t => !AGENT_WIKI_INDEX_TYPE_SET.has(t))) {
-        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'include must be a non-empty array of page/event')
-      }
-      includeSet = new Set(options.include)
-    }
-
-    let limit = null
-    if (options.limit !== undefined && options.limit !== null) {
-      if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
-        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'limit must be a positive safe integer')
-      }
-      limit = options.limit
-    }
-
-    let pageItems = includeSet.has('page')
-      ? (includeArchived ? q.listOrgSharedPagesAll.all(orgId) : q.listOrgSharedPagesActive.all(orgId)).map(hydrateOrgSharedPageIndexRow)
+    const pageItems = parsed.includeSet.has('page')
+      ? (parsed.includeArchived ? q.listOrgSharedPagesAll.all(orgId) : q.listOrgSharedPagesActive.all(orgId)).map(hydrateOrgSharedPageIndexRow)
       : []
-    let eventItems = includeSet.has('event')
+    const eventItems = parsed.includeSet.has('event')
       ? q.listOrgSharedEventsAll.all(orgId).map(hydrateOrgSharedEventIndexRow)
       : []
-
-    if (!includeSuperseded) {
-      pageItems = pageItems.filter(item => item.status !== 'superseded' && item.supersededBy === null)
-    }
-    if (!includeExpired) {
-      pageItems = pageItems.filter(item => !isExpiredAt(item.expiresAt, nowMs))
-      eventItems = eventItems.filter(item => !isExpiredAt(item.expiresAt, nowMs))
-    }
-    if (filterOwnerAgentId !== null) {
-      pageItems = pageItems.filter(item => item.ownerAgentId === filterOwnerAgentId)
-      eventItems = eventItems.filter(item => item.ownerAgentId === filterOwnerAgentId)
-    }
-
-    let items = [...pageItems, ...eventItems]
-    if (limit !== null && items.length > limit) {
-      items = items.slice(0, limit)
-    }
-
-    let pagesCount = 0
-    let eventsCount = 0
-    for (const item of items) {
-      if (item.itemType === 'page') pagesCount += 1
-      else eventsCount += 1
-    }
 
     return {
       agentId,
       orgId,
       readOnly: true,
-      count: items.length,
-      counts: { pages: pagesCount, events: eventsCount },
-      items,
+      ...finalizeWikiIndexItems(pageItems, eventItems, {
+        ...parsed,
+        filterItem: filterOwnerAgentId !== null ? (item => item.ownerAgentId === filterOwnerAgentId) : null,
+      }),
     }
   }
 

@@ -2473,9 +2473,16 @@ const RUNNABLE_ENGINE_STATUSES = ['ready', 'starting', 'offline', 'loginRequired
  * Public rows do not contain a check time, so even a connected snapshot is
  * described as the last report, not as a freshly verified current account.
  */
-export function claudeSettingsView(engines, { connected = false } = {}) {
-  const rows = engineRows(engines).filter(row => row.id === 'claude');
+const ENGINE_SETTINGS_STATUS_LABELS = {
+  ready: '준비됨', starting: '준비 중', offline: '사용 상태 확인 안 됨',
+  notInstalled: '설치되지 않음', versionUnsupported: '사용할 수 없음',
+  loginRequired: '사용 전 인증 확인 필요', decisionPending: '연결 방식 확인 필요', disabled: '사용 중지됨',
+};
+
+function engineSettingsView(engines, engineId, { connected = false, nullWhenMissing = false } = {}) {
+  const rows = engineRows(engines).filter(row => row.id === engineId);
   const row = rows.length === 1 ? rows[0] : null;
+  if (nullWhenMissing && !row) return null;
   const profiles = (Array.isArray(row?.profiles) ? row.profiles : []).filter(profile => profile?.active === true);
   const reportedAuth = row?.installed === false || row?.status === 'notInstalled' || profiles.length !== 1
     ? null : profiles[0]?.auth?.status;
@@ -2484,16 +2491,10 @@ export function claudeSettingsView(engines, { connected = false } = {}) {
   const source = row ? '연결 프로그램의 마지막 보고 기준' : '연결 프로그램의 보고 확인 안 됨';
   const authLabel = authStatus === 'signedIn' ? '인증됨' : authStatus === 'signedOut' ? '인증 안 됨' : COMMON_STATUS_COPY.unknown;
   const authText = `${source} · 인증: ${authLabel}`;
-
-  const statuses = {
-    ready: '준비됨', starting: '준비 중', offline: '사용 상태 확인 안 됨',
-    notInstalled: '설치되지 않음', versionUnsupported: '사용할 수 없음',
-    loginRequired: '사용 전 인증 확인 필요', decisionPending: '연결 방식 확인 필요', disabled: '사용 중지됨',
-  };
   let engineStatus = row?.installed === false ? 'notInstalled'
-    : Object.hasOwn(statuses, row?.status) ? row.status : 'unknown';
+    : Object.hasOwn(ENGINE_SETTINGS_STATUS_LABELS, row?.status) ? row.status : 'unknown';
   if (engineStatus === 'ready' && row?.statusReason) engineStatus = 'attention';
-  const engineLabel = engineStatus === 'attention' ? '사용 전 확인 필요' : statuses[engineStatus];
+  const engineLabel = engineStatus === 'attention' ? '사용 전 확인 필요' : ENGINE_SETTINGS_STATUS_LABELS[engineStatus];
   const engineText = `엔진: ${engineLabel || COMMON_STATUS_COPY.unknown}`;
   const connectionText = connected === true ? null : 'EG-Desk에 연결되지 않아 현재 상태는 확인할 수 없습니다.';
   const version = row?.installed !== false && row?.status !== 'notInstalled' && typeof row?.version === 'string'
@@ -2502,32 +2503,12 @@ export function claudeSettingsView(engines, { connected = false } = {}) {
     versionText: version ? `버전 ${version}` : null };
 }
 
+export function claudeSettingsView(engines, { connected = false } = {}) {
+  return engineSettingsView(engines, 'claude', { connected, nullWhenMissing: false });
+}
+
 export function antigravitySettingsView(engines, { connected = false } = {}) {
-  const rows = engineRows(engines).filter(row => row.id === 'antigravity');
-  const row = rows.length === 1 ? rows[0] : null;
-  if (!row) return null;
-  const profiles = (Array.isArray(row.profiles) ? row.profiles : []).filter(profile => profile?.active === true);
-  const reportedAuth = row.installed === false || row.status === 'notInstalled' || profiles.length !== 1
-    ? null : profiles[0]?.auth?.status;
-  const authStatus = reportedAuth === 'signedIn' || reportedAuth === 'signedOut' ? reportedAuth : 'unknown';
-  const source = '연결 프로그램의 마지막 보고 기준';
-  const authLabel = authStatus === 'signedIn' ? '인증됨' : authStatus === 'signedOut' ? '인증 안 됨' : COMMON_STATUS_COPY.unknown;
-  const authText = `${source} · 인증: ${authLabel}`;
-  const statuses = {
-    ready: '준비됨', starting: '준비 중', offline: '사용 상태 확인 안 됨',
-    notInstalled: '설치되지 않음', versionUnsupported: '사용할 수 없음',
-    loginRequired: '사용 전 인증 확인 필요', decisionPending: '연결 방식 확인 필요', disabled: '사용 중지됨',
-  };
-  let engineStatus = row.installed === false ? 'notInstalled'
-    : Object.hasOwn(statuses, row.status) ? row.status : 'unknown';
-  if (engineStatus === 'ready' && row.statusReason) engineStatus = 'attention';
-  const engineLabel = engineStatus === 'attention' ? '사용 전 확인 필요' : statuses[engineStatus];
-  const engineText = `엔진: ${engineLabel || COMMON_STATUS_COPY.unknown}`;
-  const connectionText = connected === true ? null : 'EG-Desk에 연결되지 않아 현재 상태는 확인할 수 없습니다.';
-  const version = row.installed !== false && row.status !== 'notInstalled' && typeof row.version === 'string'
-    && /^\d{1,9}\.\d{1,9}\.\d{1,9}(?:[-+][0-9A-Za-z.-]{1,40})?$/.test(row.version) ? row.version : null;
-  return { authStatus, authText, engineStatus, engineText, connectionText,
-    versionText: version ? `버전 ${version}` : null };
+  return engineSettingsView(engines, 'antigravity', { connected, nullWhenMissing: true });
 }
 
 /** Engines whose chat events this screen admits: the bridge's engines[] and always Codex. */
@@ -3731,21 +3712,32 @@ export function buildTaskContinueRequest(entry, taskId, gateId, answer) {
     ...(normalized === undefined ? {} : { answer: normalized }) };
 }
 
+const TASK_CONFLICT_CODES = new Set(['TASK_SCOPE', 'E_TASK_SCOPE', 'TASK_RECONCILE_REQUIRED']);
+
+function mapTaskActionError(error, copy) {
+  const code = error?.code;
+  if (copy.byCode && typeof code === 'string' && Object.hasOwn(copy.byCode, code)) return copy.byCode[code];
+  if (code === 'TASK_FENCED') return `취소된 작업이라 ${copy.fencedVerb} 수 없습니다.`;
+  if (code === 'TASK_NOT_FOUND') return '이 작업을 더 이상 찾을 수 없습니다.';
+  if (code === 'TASK_ROUTE_NOT_FOUND') return `지금 연결된 EG-Desk는 ${copy.routeNoun} 지원하지 않습니다.`;
+  if (code === 'LOGIN_REQUIRED') return `로그인한 뒤 ${copy.loginVerb} 수 있습니다.`;
+  if (code === 'BRIDGE_OFFLINE') return `AI 엔진이 아직 준비되지 않아 ${copy.failedVerb} 못했습니다. 잠시 뒤 다시 시도해 주세요.`;
+  if ((copy.matchConflictCodes !== false && TASK_CONFLICT_CODES.has(code)) || error?.status === 409)
+    return copy.conflictText || `작업 상태가 바뀌어 ${copy.failedVerb} 못했습니다. 목록을 다시 확인한 뒤 시도해 주세요.`;
+  if (!error?.status) return `EG-Desk에 연결하지 못해 ${copy.failedVerb} 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.`;
+  return `${copy.failedVerb} 못했습니다. 잠시 뒤 다시 시도해 주세요.`;
+}
+
 /** Korean text for a refused continue; the bridge message stays internal. */
 export function taskContinueErrorText(error) {
-  const code = error?.code;
-  if (code === 'TASK_GATE_ANSWER') return '답변을 확인해 주세요. 제시된 항목 하나를 선택하거나 글자 수 제한에 맞는 내용을 입력해 주세요.';
-  if (code === 'TASK_GATE_ANSWER_PRIVATE') return '비밀번호·키·인증번호·개인정보처럼 보이는 내용은 보낼 수 없습니다. 해당 값을 빼고 다시 답해 주세요.';
-  if (code === 'TASK_GATE_STALE') return '이 조건은 이미 풀렸거나 더 이상 기다리지 않습니다. 목록을 다시 확인했습니다.';
-  if (code === 'TASK_FENCED') return '취소된 작업이라 진행할 수 없습니다.';
-  if (code === 'TASK_NOT_FOUND') return '이 작업을 더 이상 찾을 수 없습니다.';
-  if (code === 'TASK_ROUTE_NOT_FOUND') return '지금 연결된 EG-Desk는 수동 진행을 지원하지 않습니다.';
-  if (code === 'LOGIN_REQUIRED') return '로그인한 뒤 진행할 수 있습니다.';
-  if (code === 'BRIDGE_OFFLINE') return 'AI 엔진이 아직 준비되지 않아 진행하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
-  if (code === 'TASK_SCOPE' || code === 'E_TASK_SCOPE' || code === 'TASK_RECONCILE_REQUIRED' || error?.status === 409)
-    return '작업 상태가 바뀌어 진행하지 못했습니다. 목록을 다시 확인한 뒤 시도해 주세요.';
-  if (!error?.status) return 'EG-Desk에 연결하지 못해 진행하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.';
-  return '진행하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
+  return mapTaskActionError(error, {
+    byCode: {
+      TASK_GATE_ANSWER: '답변을 확인해 주세요. 제시된 항목 하나를 선택하거나 글자 수 제한에 맞는 내용을 입력해 주세요.',
+      TASK_GATE_ANSWER_PRIVATE: '비밀번호·키·인증번호·개인정보처럼 보이는 내용은 보낼 수 없습니다. 해당 값을 빼고 다시 답해 주세요.',
+      TASK_GATE_STALE: '이 조건은 이미 풀렸거나 더 이상 기다리지 않습니다. 목록을 다시 확인했습니다.',
+    },
+    fencedVerb: '진행할', routeNoun: '수동 진행을', loginVerb: '진행할', failedVerb: '진행하지',
+  });
 }
 
 /** The approval a waiting task asked for (state.native.approvals), or null: never for an unstarted or cancelled graph. */
@@ -3772,17 +3764,10 @@ export function buildTaskApprovalRequest(entry, taskId, decision) {
 
 /** Korean text for a refused approval decision; the bridge message stays internal. */
 export function taskApprovalErrorText(error) {
-  const code = error?.code;
-  if (code === 'TASK_APPROVAL_STALE') return '이 승인 요청은 이미 처리되었거나 바뀌었습니다. 목록을 다시 확인했습니다.';
-  if (code === 'TASK_FENCED') return '취소된 작업이라 승인 여부를 정할 수 없습니다.';
-  if (code === 'TASK_NOT_FOUND') return '이 작업을 더 이상 찾을 수 없습니다.';
-  if (code === 'TASK_ROUTE_NOT_FOUND') return '지금 연결된 EG-Desk는 작업 승인을 지원하지 않습니다.';
-  if (code === 'LOGIN_REQUIRED') return '로그인한 뒤 승인할 수 있습니다.';
-  if (code === 'BRIDGE_OFFLINE') return 'AI 엔진이 아직 준비되지 않아 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
-  if (code === 'TASK_SCOPE' || code === 'E_TASK_SCOPE' || code === 'TASK_RECONCILE_REQUIRED' || error?.status === 409)
-    return '작업 상태가 바뀌어 처리하지 못했습니다. 목록을 다시 확인한 뒤 시도해 주세요.';
-  if (!error?.status) return 'EG-Desk에 연결하지 못해 처리하지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.';
-  return '처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
+  return mapTaskActionError(error, {
+    byCode: { TASK_APPROVAL_STALE: '이 승인 요청은 이미 처리되었거나 바뀌었습니다. 목록을 다시 확인했습니다.' },
+    fencedVerb: '승인 여부를 정할', routeNoun: '작업 승인을', loginVerb: '승인할', failedVerb: '처리하지',
+  });
 }
 
 /** Graphs a bridge restart left on hold: started, not cancelled, not finished. Only '이어서 진행' moves them on. */
@@ -3801,15 +3786,10 @@ export function buildTaskResumeRequest(entry) {
 
 /** Korean text for a refused resume. */
 export function taskResumeErrorText(error) {
-  const code = error?.code;
-  if (code === 'TASK_FENCED') return '취소된 작업이라 이어 갈 수 없습니다.';
-  if (code === 'TASK_NOT_FOUND') return '이 작업을 더 이상 찾을 수 없습니다.';
-  if (code === 'TASK_ROUTE_NOT_FOUND') return '지금 연결된 EG-Desk는 이어 가기를 지원하지 않습니다.';
-  if (code === 'LOGIN_REQUIRED') return '로그인한 뒤 이어 갈 수 있습니다.';
-  if (code === 'BRIDGE_OFFLINE') return 'AI 엔진이 아직 준비되지 않아 이어 가지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
-  if (error?.status === 409) return '작업 상태를 아직 확인하는 중이라 이어 가지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
-  if (!error?.status) return 'EG-Desk에 연결하지 못해 이어 가지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.';
-  return '이어 가지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
+  return mapTaskActionError(error, {
+    fencedVerb: '이어 갈', routeNoun: '이어 가기를', loginVerb: '이어 갈', failedVerb: '이어 가지',
+    matchConflictCodes: false, conflictText: '작업 상태를 아직 확인하는 중이라 이어 가지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+  });
 }
 
 /**

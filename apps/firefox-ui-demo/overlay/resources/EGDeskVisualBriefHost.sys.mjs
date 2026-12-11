@@ -836,18 +836,7 @@ export function createVisualBriefHost({
       }
     };
 
-    const rawCards = listCanvasCards?.() || [];
-    const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
-    const matched = resolveTarget(target, descriptors);
-    if (matched?.element) {
-      const card = matched.element;
-      const dock = getSideDock?.();
-      if (dock?.isPinned?.(card)) {
-        dock.setCollapsed?.(false);
-        dock.selectTab?.(card);
-        applyRing(card);
-        return true;
-      }
+    const prepareSpotlightJumpBack = (card = null) => {
       if (typeof beforeSpotlightCard === 'function') {
         try { beforeSpotlightCard(card); } catch {}
       }
@@ -860,6 +849,21 @@ export function createVisualBriefHost({
           };
         }
       }
+    };
+
+    const rawCards = listCanvasCards?.() || [];
+    const descriptors = collectBriefCardDescriptors(rawCards, { getGeometry: getCardGeometry });
+    const matched = resolveTarget(target, descriptors);
+    if (matched?.element) {
+      const card = matched.element;
+      const dock = getSideDock?.();
+      if (dock?.isPinned?.(card)) {
+        dock.setCollapsed?.(false);
+        dock.selectTab?.(card);
+        applyRing(card);
+        return true;
+      }
+      prepareSpotlightJumpBack(card);
       try { focusCard?.(card); } catch {}
       applyRing(card);
       if (enrichedMeta && typeof enrichedMeta === 'object') mountCallout(card, enrichedMeta);
@@ -869,36 +873,14 @@ export function createVisualBriefHost({
     }
 
     if (target.canvasRect && typeof setCamera === 'function') {
-      if (typeof beforeSpotlightCard === 'function') {
-        try { beforeSpotlightCard(null); } catch {}
-      }
-      if (!jumpBackCamera) {
-        const cam = getCamera?.();
-        if (cam && cam.pan) {
-          jumpBackCamera = {
-            pan: { x: finiteOr(cam.pan.x, 0), y: finiteOr(cam.pan.y, 0) },
-            zoom: finiteOr(cam.zoom, 1),
-          };
-        }
-      }
+      prepareSpotlightJumpBack(null);
       clearRing();
       applySpotlightCamera(target.canvasRect);
       return true;
     }
 
     if ((preziLevel === 'desk' || preziLevel === 'board') && typeof setCamera === 'function') {
-      if (typeof beforeSpotlightCard === 'function') {
-        try { beforeSpotlightCard(null); } catch {}
-      }
-      if (!jumpBackCamera) {
-        const cam = getCamera?.();
-        if (cam && cam.pan) {
-          jumpBackCamera = {
-            pan: { x: finiteOr(cam.pan.x, 0), y: finiteOr(cam.pan.y, 0) },
-            zoom: finiteOr(cam.zoom, 1),
-          };
-        }
-      }
+      prepareSpotlightJumpBack(null);
       clearRing();
       applySpotlightCamera(computeDeskOverviewRect(descriptors));
       return true;
@@ -1436,7 +1418,7 @@ export function createVisualBriefHost({
     return false;
   }
 
-  async function saveSpatialNodeNote(briefIdArg = null, payloadArg = null) {
+  function resolveSpatialNoteTarget(briefIdArg, payloadArg) {
     if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
     const payload = (briefIdArg && typeof briefIdArg === 'object')
       ? briefIdArg
@@ -1445,6 +1427,45 @@ export function createVisualBriefHost({
       ? briefIdArg.trim()
       : (typeof payload.briefId === 'string' && payload.briefId.trim() ? payload.briefId.trim() : activeBrief?.id || null);
     if (!briefId) return { ok: false, reason: 'invalid-brief-id' };
+    return { ok: true, briefId, payload };
+  }
+
+  async function postSpatialNoteAction(briefId, body, { getUpdateOpts } = {}) {
+    if (typeof fetchJson !== 'function') return null;
+    try {
+      const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
+        method: 'POST',
+        body,
+      });
+      if (res?.ok && res.brief) {
+        const extraOpts = typeof getUpdateOpts === 'function' ? getUpdateOpts(res) : null;
+        applyInPlaceBriefUpdate(res.brief, { seq: res.seq, ...(extraOpts || {}) });
+        const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
+        return { ok: true, res, brief: finalBrief };
+      }
+      return res ? { ok: false, res } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function commitLocalBriefCandidate(briefId, buildCandidate) {
+    const existing = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    if (!existing) return { ok: false, reason: 'brief-not-found' };
+    const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
+    const built = buildCandidate(existing, ts);
+    if (built?.error) return built.error;
+    const { candidate, updateOpts } = built;
+    const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
+    const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
+    applyInPlaceBriefUpdate(nextBrief, updateOpts);
+    return { ok: true, brief: activeBrief?.id === briefId ? activeBrief : nextBrief };
+  }
+
+  async function saveSpatialNodeNote(briefIdArg = null, payloadArg = null) {
+    const target = resolveSpatialNoteTarget(briefIdArg, payloadArg);
+    if (!target.ok) return target;
+    const { briefId, payload } = target;
 
     const nodeId = typeof payload.nodeId === 'string' && payload.nodeId.trim() ? payload.nodeId.trim() : null;
     const blockId = typeof payload.blockId === 'string' && payload.blockId.trim() ? payload.blockId.trim() : null;
@@ -1458,118 +1479,63 @@ export function createVisualBriefHost({
       } catch {}
     }
 
-    if (typeof fetchJson === 'function') {
-      try {
-        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
-          method: 'POST',
-          body: {
-            action: 'upsert-note',
-            ...(nodeId ? { nodeId } : {}),
-            ...(blockIndex !== null ? { blockIndex } : {}),
-            ...(blockId ? { blockId } : {}),
-            text: cleanText,
-          },
+    const remote = await postSpatialNoteAction(briefId, {
+      action: 'upsert-note',
+      ...(nodeId ? { nodeId } : {}),
+      ...(blockIndex !== null ? { blockIndex } : {}),
+      ...(blockId ? { blockId } : {}),
+      text: cleanText,
+    });
+    const outcome = remote?.ok
+      ? { ok: true, persisted: true, brief: remote.brief }
+      : commitLocalBriefCandidate(briefId, (existing, ts) => {
+          const list = Array.isArray(existing.userNotes) ? existing.userNotes.map(n => ({ ...n })) : [];
+          const nextBlocks = Array.isArray(existing.blocks)
+            ? existing.blocks.map(b => (b && typeof b === 'object' ? { ...b } : b))
+            : [];
+          let targetBlock = blockId ? nextBlocks.find(b => b && b.id === blockId) || null : null;
+          if (!targetBlock && nodeId) targetBlock = nextBlocks.find(b => b && b.id && nodeId === `sb-${existing.id}-${b.id}`) || null;
+          if (!targetBlock && blockIndex !== null && nextBlocks[blockIndex]) targetBlock = nextBlocks[blockIndex];
+          const isUserNoteCardTarget = Boolean(targetBlock && targetBlock.type === 'callout' && isUserNoteBlockId(targetBlock.id));
+
+          let matchIdx = nodeId
+            ? list.findIndex(n => n.nodeId === nodeId || (!n.nodeId && blockIndex !== null && n.blockIndex === blockIndex))
+            : list.findIndex(n => !n.nodeId && n.blockIndex === blockIndex);
+          if (matchIdx < 0 && !nodeId && blockIndex !== null) matchIdx = list.findIndex(n => n.blockIndex === blockIndex);
+
+          if (!cleanText) {
+            if (matchIdx >= 0) {
+              list.splice(matchIdx, 1);
+              if (isUserNoteCardTarget) targetBlock.body = '새 메모';
+            }
+          } else {
+            const resolvedBlockId = blockId || (isUserNoteCardTarget ? targetBlock.id : null);
+            const nextEntry = {
+              ...(nodeId ? { nodeId } : {}),
+              ...(blockIndex !== null ? { blockIndex } : {}),
+              ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
+              text: cleanText,
+              updatedAt: ts,
+            };
+            if (matchIdx >= 0) list[matchIdx] = nextEntry;
+            else list.push(nextEntry);
+            if (isUserNoteCardTarget) targetBlock.body = cleanText;
+          }
+
+          const normalizedNotes = normalizeBriefUserNotes(list, { now: ts });
+          const candidate = { ...existing, blocks: nextBlocks, updatedAt: ts, ...(normalizedNotes.length ? { userNotes: normalizedNotes } : {}) };
+          if (!normalizedNotes.length) delete candidate.userNotes;
+          return { candidate };
         });
-        if (res?.ok && res.brief) {
-          applyInPlaceBriefUpdate(res.brief, { seq: res.seq });
-          const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
-          const notes = Array.isArray(finalBrief?.userNotes) ? finalBrief.userNotes : [];
-          return {
-            ok: true,
-            persisted: true,
-            brief: finalBrief,
-            userNotes: notes,
-            userNotesCount: notes.length,
-          };
-        }
-      } catch {}
-    }
-
-    // Local state fallback when bridge is offline or unavailable
-    const existing = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
-    if (!existing) return { ok: false, reason: 'brief-not-found' };
-    const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
-    const list = Array.isArray(existing.userNotes) ? existing.userNotes.map(n => ({ ...n })) : [];
-    const nextBlocks = Array.isArray(existing.blocks)
-      ? existing.blocks.map(b => (b && typeof b === 'object' ? { ...b } : b))
-      : [];
-    let targetBlock = null;
-    if (blockId) {
-      targetBlock = nextBlocks.find(b => b && b.id === blockId) || null;
-    }
-    if (!targetBlock && nodeId) {
-      targetBlock = nextBlocks.find(b => b && b.id && nodeId === `sb-${existing.id}-${b.id}`) || null;
-    }
-    if (!targetBlock && blockIndex !== null && nextBlocks[blockIndex]) {
-      targetBlock = nextBlocks[blockIndex];
-    }
-    const isUserNoteCardTarget = Boolean(
-      targetBlock
-      && targetBlock.type === 'callout'
-      && isUserNoteBlockId(targetBlock.id)
-    );
-
-    let matchIdx = nodeId
-      ? list.findIndex(n => n.nodeId === nodeId || (!n.nodeId && blockIndex !== null && n.blockIndex === blockIndex))
-      : list.findIndex(n => !n.nodeId && n.blockIndex === blockIndex);
-    if (matchIdx < 0 && !nodeId && blockIndex !== null) {
-      matchIdx = list.findIndex(n => n.blockIndex === blockIndex);
-    }
-
-    if (!cleanText) {
-      if (matchIdx >= 0) {
-        list.splice(matchIdx, 1);
-        if (isUserNoteCardTarget) {
-          targetBlock.body = '새 메모';
-        }
-      }
-    } else {
-      const resolvedBlockId = blockId || (isUserNoteCardTarget ? targetBlock.id : null);
-      const nextEntry = {
-        ...(nodeId ? { nodeId } : {}),
-        ...(blockIndex !== null ? { blockIndex } : {}),
-        ...(resolvedBlockId ? { blockId: resolvedBlockId } : {}),
-        text: cleanText,
-        updatedAt: ts,
-      };
-      if (matchIdx >= 0) list[matchIdx] = nextEntry;
-      else list.push(nextEntry);
-      if (isUserNoteCardTarget) {
-        targetBlock.body = cleanText;
-      }
-    }
-
-    const normalizedNotes = normalizeBriefUserNotes(list, { now: ts });
-    const candidate = {
-      ...existing,
-      blocks: nextBlocks,
-      updatedAt: ts,
-      ...(normalizedNotes.length ? { userNotes: normalizedNotes } : {}),
-    };
-    if (!normalizedNotes.length) delete candidate.userNotes;
-    const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
-    const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
-    applyInPlaceBriefUpdate(nextBrief);
-    const finalBrief = activeBrief?.id === briefId ? activeBrief : nextBrief;
-    const notes = Array.isArray(finalBrief?.userNotes) ? finalBrief.userNotes : [];
-    return {
-      ok: true,
-      persisted: false,
-      brief: finalBrief,
-      userNotes: notes,
-      userNotesCount: notes.length,
-    };
+    if (!outcome.ok) return outcome;
+    const notes = Array.isArray(outcome.brief?.userNotes) ? outcome.brief.userNotes : [];
+    return { ok: true, persisted: Boolean(outcome.persisted), brief: outcome.brief, userNotes: notes, userNotesCount: notes.length };
   }
 
   async function addSpatialUserNoteCard(briefIdArg = null, payloadArg = null) {
-    if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
-    const payload = (briefIdArg && typeof briefIdArg === 'object')
-      ? briefIdArg
-      : (payloadArg && typeof payloadArg === 'object' ? payloadArg : {});
-    const briefId = typeof briefIdArg === 'string' && briefIdArg.trim()
-      ? briefIdArg.trim()
-      : (typeof payload.briefId === 'string' && payload.briefId.trim() ? payload.briefId.trim() : activeBrief?.id || null);
-    if (!briefId) return { ok: false, reason: 'invalid-brief-id' };
+    const target = resolveSpatialNoteTarget(briefIdArg, payloadArg);
+    if (!target.ok) return target;
+    const { briefId, payload } = target;
 
     const cleanTitle = sanitizeBriefUserNoteText(typeof payload.title === 'string' ? payload.title : '', 120)
       .replace(/\n+/g, ' ')
@@ -1583,88 +1549,56 @@ export function createVisualBriefHost({
       } catch {}
     }
 
-    if (typeof fetchJson === 'function') {
-      try {
-        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
-          method: 'POST',
-          body: {
-            action: 'add-card',
-            ...(requestedBlockId ? { blockId: requestedBlockId } : {}),
-            title: cleanTitle,
-            body: cleanBody,
-          },
-        });
-        if (res?.ok && res.brief) {
+    let remoteAddedNodeId = null;
+    const remote = await postSpatialNoteAction(
+      briefId,
+      { action: 'add-card', ...(requestedBlockId ? { blockId: requestedBlockId } : {}), title: cleanTitle, body: cleanBody },
+      {
+        getUpdateOpts: (res) => {
           const addedBlock = res.block || res.brief?.blocks?.[res.brief.blocks.length - 1] || null;
-          const addedNodeId = res.nodeId || (addedBlock?.id ? `sb-${briefId}-${addedBlock.id}` : null);
-          applyInPlaceBriefUpdate(res.brief, { seq: res.seq, autoEditNodeId: addedNodeId });
-          const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
-          return {
-            ok: true,
-            persisted: true,
-            brief: finalBrief,
-            block: res.block || finalBrief?.blocks?.[finalBrief.blocks.length - 1] || null,
-            blockIndex: Number.isInteger(res.blockIndex) ? res.blockIndex : (finalBrief?.blocks?.length ? finalBrief.blocks.length - 1 : 0),
-            nodeId: addedNodeId,
-          };
-        }
-      } catch {}
+          remoteAddedNodeId = res.nodeId || (addedBlock?.id ? `sb-${briefId}-${addedBlock.id}` : null);
+          return { autoEditNodeId: remoteAddedNodeId };
+        },
+      },
+    );
+    if (remote?.ok) {
+      return {
+        ok: true, persisted: true, brief: remote.brief,
+        block: remote.res.block || remote.brief?.blocks?.[remote.brief.blocks.length - 1] || null,
+        blockIndex: Number.isInteger(remote.res.blockIndex) ? remote.res.blockIndex : (remote.brief?.blocks?.length ? remote.brief.blocks.length - 1 : 0),
+        nodeId: remoteAddedNodeId,
+      };
     }
 
     // Local state fallback when bridge is offline or unavailable
-    const existing = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
-    if (!existing) return { ok: false, reason: 'brief-not-found' };
-    const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : [];
-    const maxBlocks = VISUAL_BRIEF_LIMITS?.maxBlocks || 24;
-    if (currentBlocks.length >= maxBlocks) {
-      return { ok: false, reason: 'max-blocks-reached' };
-    }
-    const usedIds = new Set(currentBlocks.map(b => b?.id).filter(Boolean));
-    let chosenBlockId = requestedBlockId && !usedIds.has(requestedBlockId) ? requestedBlockId : '';
-    if (!chosenBlockId) {
-      let counter = 1;
-      while (usedIds.has(`user-note-${counter}`)) counter += 1;
-      chosenBlockId = `user-note-${counter}`;
-    }
-    const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
-    const newBlock = {
-      id: chosenBlockId,
-      type: 'callout',
-      tone: 'tip',
-      title: cleanTitle,
-      body: cleanBody,
-    };
-    const candidate = {
-      ...existing,
-      blocks: [...currentBlocks, newBlock],
-      updatedAt: ts,
-    };
-    const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
-    const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
-    const addedNodeId = `sb-${briefId}-${chosenBlockId}`;
-    applyInPlaceBriefUpdate(nextBrief, { autoEditNodeId: addedNodeId });
-    const finalBrief = activeBrief?.id === briefId ? activeBrief : nextBrief;
-    const blockIndex = finalBrief.blocks.length - 1;
-    const addedBlock = finalBrief.blocks[blockIndex];
-    return {
-      ok: true,
-      persisted: false,
-      brief: finalBrief,
-      block: addedBlock,
-      blockIndex,
-      nodeId: `sb-${briefId}-${addedBlock.id}`,
-    };
+    const local = commitLocalBriefCandidate(briefId, (existing, ts) => {
+      const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : [];
+      if (currentBlocks.length >= (VISUAL_BRIEF_LIMITS?.maxBlocks || 24)) {
+        return { error: { ok: false, reason: 'max-blocks-reached' } };
+      }
+      const usedIds = new Set(currentBlocks.map(b => b?.id).filter(Boolean));
+      let chosenBlockId = requestedBlockId && !usedIds.has(requestedBlockId) ? requestedBlockId : '';
+      if (!chosenBlockId) {
+        let counter = 1;
+        while (usedIds.has(`user-note-${counter}`)) counter += 1;
+        chosenBlockId = `user-note-${counter}`;
+      }
+      const newBlock = { id: chosenBlockId, type: 'callout', tone: 'tip', title: cleanTitle, body: cleanBody };
+      return {
+        candidate: { ...existing, blocks: [...currentBlocks, newBlock], updatedAt: ts },
+        updateOpts: { autoEditNodeId: `sb-${briefId}-${chosenBlockId}` },
+      };
+    });
+    if (!local.ok) return local;
+    const blockIndex = local.brief.blocks.length - 1;
+    const addedBlock = local.brief.blocks[blockIndex];
+    return { ok: true, persisted: false, brief: local.brief, block: addedBlock, blockIndex, nodeId: `sb-${briefId}-${addedBlock.id}` };
   }
 
   async function removeSpatialUserNoteCard(briefIdArg = null, blockIdArg = null) {
-    if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
-    const payload = (briefIdArg && typeof briefIdArg === 'object')
-      ? briefIdArg
-      : (blockIdArg && typeof blockIdArg === 'object' ? blockIdArg : {});
-    const briefId = typeof briefIdArg === 'string' && briefIdArg.trim()
-      ? briefIdArg.trim()
-      : (typeof payload.briefId === 'string' && payload.briefId.trim() ? payload.briefId.trim() : activeBrief?.id || null);
-    if (!briefId) return { ok: false, reason: 'invalid-brief-id' };
+    const target = resolveSpatialNoteTarget(briefIdArg, blockIdArg);
+    if (!target.ok) return target;
+    const { briefId, payload } = target;
 
     const rawBlockId = typeof blockIdArg === 'string'
       ? blockIdArg
@@ -1686,80 +1620,44 @@ export function createVisualBriefHost({
       } catch {}
     }
 
-    if (typeof fetchJson === 'function') {
-      try {
-        const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/note`, {
-          method: 'POST',
-          body: {
-            action: 'remove-card',
-            blockId: cleanBlockId,
-          },
-        });
-        if (res?.ok && res.brief) {
-          applyInPlaceBriefUpdate(res.brief, { seq: res.seq });
-          const finalBrief = activeBrief?.id === briefId ? activeBrief : res.brief;
-          return {
-            ok: true,
-            persisted: true,
-            brief: finalBrief,
-            removedBlockId: res.removedBlockId || cleanBlockId,
-            removedNodeId: res.removedNodeId || `sb-${briefId}-${cleanBlockId}`,
-          };
-        }
-        if (res && res.ok === false && res.code === 'PROTECTED_BLOCK') {
-          return { ok: false, persisted: false, code: res.code, error: res.error };
-        }
-      } catch {}
+    const remote = await postSpatialNoteAction(briefId, { action: 'remove-card', blockId: cleanBlockId });
+    if (remote?.ok) {
+      return {
+        ok: true, persisted: true, brief: remote.brief,
+        removedBlockId: remote.res.removedBlockId || cleanBlockId,
+        removedNodeId: remote.res.removedNodeId || `sb-${briefId}-${cleanBlockId}`,
+      };
+    }
+    if (remote?.res && remote.res.ok === false && remote.res.code === 'PROTECTED_BLOCK') {
+      return { ok: false, persisted: false, code: remote.res.code, error: remote.res.error };
     }
 
     // Local state fallback when bridge is offline or unavailable
-    const existing = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
-    if (!existing) return { ok: false, reason: 'brief-not-found' };
-    const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : [];
-    const targetIdx = currentBlocks.findIndex(b => b?.id === cleanBlockId);
-    if (targetIdx < 0) return { ok: false, reason: 'block-not-found' };
-    const remainingBlocks = currentBlocks.filter((_, idx) => idx !== targetIdx);
-    if (remainingBlocks.length === 0) return { ok: false, reason: 'cannot-remove-last-block' };
-
     const removedNodeId = `sb-${briefId}-${cleanBlockId}`;
-    const ts = Math.max(Date.now(), (existing.updatedAt || existing.createdAt || 0) + 1);
-    const candidate = {
-      ...existing,
-      blocks: remainingBlocks,
-      updatedAt: ts,
-    };
-    if (Array.isArray(existing.userNotes) && existing.userNotes.length > 0) {
-      const kept = [];
-      for (const note of existing.userNotes) {
-        if (
-          note.nodeId === removedNodeId
-          || note.blockId === cleanBlockId
-          || (!note.nodeId && !note.blockId && note.blockIndex === targetIdx)
-        ) {
-          continue;
-        }
-        const copy = { ...note };
-        if (Number.isInteger(copy.blockIndex) && copy.blockIndex > targetIdx) {
-          copy.blockIndex -= 1;
-        }
-        kept.push(copy);
-      }
-      const normalizedNotes = normalizeBriefUserNotes(kept, { now: ts });
-      if (normalizedNotes.length > 0) candidate.userNotes = normalizedNotes;
-      else delete candidate.userNotes;
-    }
+    const local = commitLocalBriefCandidate(briefId, (existing, ts) => {
+      const currentBlocks = Array.isArray(existing.blocks) ? existing.blocks : [];
+      const targetIdx = currentBlocks.findIndex(b => b?.id === cleanBlockId);
+      if (targetIdx < 0) return { error: { ok: false, reason: 'block-not-found' } };
+      const remainingBlocks = currentBlocks.filter((_, idx) => idx !== targetIdx);
+      if (remainingBlocks.length === 0) return { error: { ok: false, reason: 'cannot-remove-last-block' } };
 
-    const checked = validateVisualBrief(candidate, { now: ts, assignId: false });
-    const nextBrief = checked?.ok ? { ...checked.brief, createdAt: existing.createdAt, updatedAt: ts } : candidate;
-    applyInPlaceBriefUpdate(nextBrief);
-    const finalBrief = activeBrief?.id === briefId ? activeBrief : nextBrief;
-    return {
-      ok: true,
-      persisted: false,
-      brief: finalBrief,
-      removedBlockId: cleanBlockId,
-      removedNodeId,
-    };
+      const candidate = { ...existing, blocks: remainingBlocks, updatedAt: ts };
+      if (Array.isArray(existing.userNotes) && existing.userNotes.length > 0) {
+        const kept = [];
+        for (const note of existing.userNotes) {
+          if (note.nodeId === removedNodeId || note.blockId === cleanBlockId || (!note.nodeId && !note.blockId && note.blockIndex === targetIdx)) continue;
+          const copy = { ...note };
+          if (Number.isInteger(copy.blockIndex) && copy.blockIndex > targetIdx) copy.blockIndex -= 1;
+          kept.push(copy);
+        }
+        const normalizedNotes = normalizeBriefUserNotes(kept, { now: ts });
+        if (normalizedNotes.length > 0) candidate.userNotes = normalizedNotes;
+        else delete candidate.userNotes;
+      }
+      return { candidate };
+    });
+    if (!local.ok) return local;
+    return { ok: true, persisted: false, brief: local.brief, removedBlockId: cleanBlockId, removedNodeId };
   }
 
   async function selectBrief(id) {
@@ -1777,6 +1675,17 @@ export function createVisualBriefHost({
     return false;
   }
 
+  function detachAllHostsAndClear() {
+    switchingHost = true;
+    try {
+      detachSideDockTab({ silent: true });
+      detachCanvasCard({ silent: true });
+    } finally {
+      switchingHost = false;
+    }
+    clearActivePresentation();
+  }
+
   async function dismiss(id = null, { remote = true } = {}) {
     const targetId = id || activeBrief?.id;
     if (!targetId) return false;
@@ -1784,14 +1693,7 @@ export function createVisualBriefHost({
     history = history.filter(item => item.id !== targetId);
 
     if (activeBrief?.id === targetId) {
-      switchingHost = true;
-      try {
-        detachSideDockTab({ silent: true });
-        detachCanvasCard({ silent: true });
-      } finally {
-        switchingHost = false;
-      }
-      clearActivePresentation();
+      detachAllHostsAndClear();
     } else if (view && activeBrief) {
       view.updateBrief(activeBrief, { history });
     }
@@ -1857,14 +1759,7 @@ export function createVisualBriefHost({
       const prev = enabled;
       enabled = capabilities.visualBrief;
       if (prev && !enabled) {
-        switchingHost = true;
-        try {
-          detachSideDockTab({ silent: true });
-          detachCanvasCard({ silent: true });
-        } finally {
-          switchingHost = false;
-        }
-        clearActivePresentation();
+        detachAllHostsAndClear();
       }
     }
   }
@@ -1872,14 +1767,7 @@ export function createVisualBriefHost({
   function dispose() {
     if (disposed) return;
     disposed = true;
-    switchingHost = true;
-    try {
-      detachSideDockTab({ silent: true });
-      detachCanvasCard({ silent: true });
-    } finally {
-      switchingHost = false;
-    }
-    clearActivePresentation();
+    detachAllHostsAndClear();
     briefCache.clear();
     history = [];
   }
