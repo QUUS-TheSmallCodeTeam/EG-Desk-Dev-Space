@@ -21,3 +21,5 @@
 - 제품 모델 자동 전송은 **없다**. 나중에 Agent가 이를 조회하려면 `누가 / 어느 projection / 어떤 소스 / 어떤 목적·기한`을 별도 읽기 권한으로 확인하고, 수집 전과 반환 전에 같은 권한을 재검사해야 한다. 협업 보드 참여나 모델 옵션을 그 권한으로 대신하지 않는다. 범용 privileged `evaluateChrome`은 격리된 QA 전용이다.
 
 AI가 표식을 **만드는** 기존 설계는 [AI Canvas Annotation Layer: Core Idea / Coordinate Model / Agent Workflow](./AI_CANVAS_ANNOTATION_LAYER.md#core-idea)에 있다. 대상 카드 내부의 정규화 좌표로 받은 구조를 편집 가능한 도형으로 렌더하는 계약이다. 2D 작업면을 **읽고** 어떤 사실까지 보고할 수 있는지와는 별도의 방향이다. 이번 검사는 이 읽는 방향을 보강한다.
+
+단독 화면 점검을 넘어 여러 작업이 끼어들고 겹치는 실사용 흐름(`.mp4` 인터리브 카오스 시뮬레이션, 쌍별 겹침 `px^2` 실측, z-index 역전 및 오버레이 누수 서사 리뷰)의 표준 절차는 [EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)에 정의한다.
