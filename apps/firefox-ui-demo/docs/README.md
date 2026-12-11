@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell Documentation Index
 
-- **Updated**: 2026-12-11 (`b1105d88`)
+- **Updated**: 2026-12-11 (`c04ffded` + Input Keycast HUD spec)
 - **Scope**: Authoritative map of active architecture specs, agent/MCP guides, runtime contracts, decision-loop logs, and historical archives under `apps/firefox-ui-demo/docs/`.
 - **App Entry**: [`../README.md`](../README.md) · **Repo Docs Entry**: [`../../../docs/README.md`](../../../docs/README.md)
 
@@ -20,6 +20,7 @@ Read these first to understand the shipped `2026-12-11` EG-Desk Firefox Shell ar
 | [`design/EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./design/EGDESK_RESOURCE_UTILIZATION_THEORY.md) | Runtime & Agent Engineers | Continuous Resource Utilization (`helper/resource-utilization.mjs`), shipped Phases R1-R5, macOS `vm_stat` active memory, local `0600` expiring quota windows, Zero Paid-Credit Harvest, No Busywork Rule, and 73/73 real-corpus replay results. |
 | [`design/EGDESK_SIDE_SPACE_STACK_AND_FIRST_RUN.md`](./design/EGDESK_SIDE_SPACE_STACK_AND_FIRST_RUN.md) | Surface Engineers | Dual Chat Side Space (`tabs` | `stack` KakaoTalk vertical panes) and Browser-First 1.0x Focus launch contract. |
 | [`design/EGDESK_AGENT_CAMERA_FOLLOW.md`](./design/EGDESK_AGENT_CAMERA_FOLLOW.md) | Surface & Brief Engineers | Live Agent Camera Follow and Prezi multi-level spatial choreography (`desk`, `board`, `entity`, `card`, `detail`). |
+| [`design/EGDESK_INPUT_KEYCAST_HUD.md`](./design/EGDESK_INPUT_KEYCAST_HUD.md) | Surface & QA Engineers | Proposed Design Spec (2026-12-11): Privacy-first opt-in edge Input Keycast HUD (`키 입력 표시`) for live shortcut/combo visibility and multimodal `.mp4` video QA review. |
 
 ---
 
