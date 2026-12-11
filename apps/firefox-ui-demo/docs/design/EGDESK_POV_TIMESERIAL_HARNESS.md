@@ -59,7 +59,11 @@ EG-Desk는 LLM에게 부족한 시공간 작업기억과 1인칭 POV 연산을 �
 | **H4** | **단조 상태 에포크 시계 & 틱별 컨텍스트 재수화** | BS3 | 턴 시작 시점 스냅샷 고착을 금지하고 매 모델/도구 틱 직전 런타임 요약(`active_tabs`, `git_sha`, `deploy_sha`, `cookie_age`, `file_hashes`)을 재구성. 모든 기억·관측에 `(epoch_id, observed_at, source_sha)`를 붙이고 **실측 우선 게이트(Live-Overrides-Memory)**와 명시적 `Reset Contract`를 적용. | `EGDeskOntologyMapV2.sys.mjs`, DREAM 호스트 검증기 |
 | **H5** | **이벤트 기반 월드-틱 버스 · 화면 소유권 뮤텍스 · 추론 격리** | BS5 | 채팅 턴 전용 실행을 넘어 세계 이벤트(`onFileArrive`, `onPageOpen`, `onCmdExit`, `onCardClose`) 기반 경량 라우팅 도입. 사용자 활성 중 포그라운드 입력 탈취를 막는 **Surface Mutex Lease**와 내부 `_thought`/제어 토큰(`NO_REPORT`)의 대화 이력 유입 차단. | [`../BROWSER_AGENT_OBSERVATION_RUNTIME.md`](../BROWSER_AGENT_OBSERVATION_RUNTIME.md), [`../host-activity-control.md`](../host-activity-control.md) |
 | **H6** | **추가 전용 불변식 회귀 장부 & 시드 기반 확률적 인터리버** | BS6 | 합의된 공간·상호작용·온톨로지 불변식(`accepted_constraints[]`)을 매 빌드마다 자동 검증해 `t_n`의 조용한 회귀 차단. 반복 결함 패치 전 직전 정상 배포와 diff 강제. 복합 끼어들기 QA는 고정 대본 대신 시드 기반 확률적 액션 인터리버로 코드 생성. | [`EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) §2, §4 |
-| **H7** | **드라이런 영향 반경 샌드박스 · WAL 영속성 · 턴 ID 바인딩** | BS7 | 외부·실무 쓰기(메일·ERP·공유 드라이브·SOP)를 `dry_run() -> 영향 요약 영수증(건수·방향 불변식) -> commit_token` 2단계로 게이트. 절차 기록은 휘발 RAM이 아닌 SQLite WAL에 불변 `(conversation_id, turn_id)`로 영속화하며, 자동저장 페이로드 상한 초과(`413`)를 명시 경보. 비신뢰 도구·문서 변환은 격리 실행 경계(예: 탭/컨테이너 샌드박스) 안에서 처리. | [`../ONTOLOGY_SQLITE_STORAGE.md`](../ONTOLOGY_SQLITE_STORAGE.md), [`../BROWSER_TASK_PROCEDURE_MEMORY.md`](../BROWSER_TASK_PROCEDURE_MEMORY.md) |
+| **H7** | **드라이런 영향 반경 샌드박스 · WAL 영속성 · 턴 ID 바인딩** | BS7 | 읽기·로컬 초안·드라이런은 완전 자율, 반복 검증된 정형 루틴은 신뢰 승격 시 자동 허용하되 새 외부 발송·공유·삭제·실전표 확정은 2단계 승인을 강제한다. **승인 UI는 절대 AI 내부 용어·토큰·지 혼자 아는 요약으로 만들지 않고, 사용자가 3초 안에 현실 영향(누구에게·어디에·무엇이 바뀌는지)을 눈으로 납득하는 1인칭 실물 미리보기(대상 카드·전후 비교·위험 표시)로만 제시한다.** 절차 기록은 휘발 RAM이 아닌 SQLite WAL에 불변 `(conversation_id, turn_id)`로 영속화하며, 자동저장 페이로드 상한 초과(`413`)를 명시 경보. 비신뢰 도구·문서 변환은 격리 실행 경계(예: 탭/컨테이너 샌드박스) 안에서 처리. | [`../ONTOLOGY_SQLITE_STORAGE.md`](../ONTOLOGY_SQLITE_STORAGE.md), [`../BROWSER_TASK_PROCEDURE_MEMORY.md`](../BROWSER_TASK_PROCEDURE_MEMORY.md) |
+
+### 확정된 에이전트 인식 · 보고 철학 (owner 2026-12-12)
+- **불확실성 정직 분리 (철학 7)**: 스스로 확인 가능한 수단(도구·실화면·로그·문서)은 끝까지 다 파보고, 끝내 미확인·애매한 지점이 남으면 추측으로 완료 선언하지 않고 **`확인된 사실`과 `미확인·막힌 지점`을 분리**해 정직하게 보고한다.
+- **1인칭 실물 승인 영수증 (철학 6)**: 비가역·외부 영향 작업의 승인 요청은 채팅방에 내부 기술 요약과 버튼만 던지는 ERP/개발자식 방식을 금지하고, **당사자 시선에서 실제로 바뀔 실물(보낼 메일·바뀔 행·공유될 파일)과 영향 범위를 일상 언어 + 시각 미리보기**로 제시한다.
 
 ---
 

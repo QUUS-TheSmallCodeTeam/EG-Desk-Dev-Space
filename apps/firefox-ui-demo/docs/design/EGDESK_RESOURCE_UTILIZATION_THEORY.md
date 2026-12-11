@@ -3,6 +3,7 @@
 > **목적**: 물리 세계의 인간이 생존 본능으로 체화한 **"낭비 회피(과소비 억제 + 소멸성 재고 활용)"** 원리를 디지털 에이전트의 운영 모델로 정식화한다.
 > **핵심 원칙**: 책상 위에서 상상한 이론식이나 임의의 고정 모드로 만들지 않고, **실제 사용자의 대화 데이터베이스와 로컬 기기·사용량 실측 기록에서 해당 사례를 먼저 추출**해, 그 실물 데이터 위에서 매 시점 연속적으로 계산·자가조절하는 실전 시스템을 구축한다.
 > **구현 현황 (`2026-12-11`, `b1105d88` · Visual Graph 동기화 `b8c3bec7`)**: **Phase R1-R5 구현 및 검증 완료**. `helper/resource-utilization.mjs`, macOS `vm_stat` 활성 메모리 텔레메트리(`memBasis: "macos-vm-stat-active"`), 로컬 `0600` 소멸성 쿼터 일정 CRUD(`GET/POST/DELETE /v1/resource-utilization/quotas[/:id]`), Settings `계정` -> `할당량 초기화 일정` UI([`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) 온톨로지 그래프 실시간 동기화), 8번째 MCP 도구 `egdesk_resource_utilization`, 73/73 실측 코퍼스 리플레이 통과.
+> **자율 활용 허용선 확정 (`2026-12-12`, owner)**: 소멸성 유휴 자원을 자율 활용할 때, **격리 샌드박스 · 별도 브랜치 안이라면 기억/온톨로지 Lint · 시뮬레이션 QA · 문서/코드 개선 초안 생성까지 자율 수행**하되, 실제 반영(본 브랜치 머지 · 실무 데이터 적용 · 외부 발송)은 반드시 검토 대기 상태로 멈춘다.
 
 ---
 
