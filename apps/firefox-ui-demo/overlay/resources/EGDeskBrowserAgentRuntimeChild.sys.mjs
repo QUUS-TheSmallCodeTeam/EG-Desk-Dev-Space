@@ -118,6 +118,8 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
   async receiveMessage(message) {
     // System presentation signal: no request options, observation, or action authority.
     if (message.name === "presentationMetrics") return this.presentationMetrics();
+    // System presentation signal: theme-sync an empty about:blank canvas only.
+    if (message.name === "syncBlankTheme") return this.syncBlankTheme(message.data || {});
     const data = message.data || {};
     if (message.name === "snapshot") {
       // A screenshot rides on the observe request (surface passes options
@@ -139,6 +141,25 @@ export class EGDeskBrowserAgentRuntimeChild extends JSWindowActorChild {
       catch (error) { return this.guardedRefusal(error); }
     }
     throw new Error(`Unsupported browser agent actor message: ${message.name}`);
+  }
+
+  syncBlankTheme(data = {}) {
+    const doc = this.document;
+    const url = String(doc?.URL || doc?.documentURI || "");
+    if (!doc || url !== "about:blank") return false;
+    if (doc.body && doc.body.childNodes && doc.body.childNodes.length > 0) return false;
+    const rawBg = typeof data.background === "string" ? data.background.trim() : "";
+    const safeBg = /^(?:#[0-9a-fA-F]{3,8}|rgba?\([^;{}]{1,48}\)|hsla?\([^;{}]{1,48}\)|transparent|)$/.test(rawBg) ? rawBg : "";
+    const scheme = data.colorScheme === "dark" ? "dark" : "light";
+    if (doc.documentElement?.style) {
+      doc.documentElement.style.backgroundColor = safeBg;
+      doc.documentElement.style.colorScheme = scheme;
+    }
+    if (doc.body?.style) {
+      doc.body.style.backgroundColor = safeBg;
+      doc.body.style.colorScheme = scheme;
+    }
+    return true;
   }
 
   compact(value, max = 180) {

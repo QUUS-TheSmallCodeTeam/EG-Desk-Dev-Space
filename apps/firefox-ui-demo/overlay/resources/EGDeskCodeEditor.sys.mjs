@@ -36,6 +36,12 @@ export function codeLanguageForName(name) {
   return match ? LANGUAGE_BY_EXTENSION[match[1].toLowerCase()] || null : null
 }
 
+// Soft line wrapping is enabled for markdown and plain-text prose workcopies so
+// long Korean bullets wrap smoothly instead of clipping horizontally.
+export function shouldSoftWrapLanguage(language) {
+  return language === 'markdown' || language == null
+}
+
 function languageExtension(bundle, language) {
   switch (language) {
     case 'javascript': return bundle.javascript()
@@ -152,6 +158,7 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
   let destroyed = false
   let languageSlot = null
   let readOnlySlot = null
+  let lineWrappingSlot = null
   host.hidden = true
   // The File view wraps the editor in a <label> for the textarea's name. A
   // click on CodeMirror's text must not run that label's activation (moving
@@ -175,6 +182,7 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
       b.EditorView.contentAttributes.of({ 'aria-label': label, spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' }),
       languageSlot.of(languageExtension(b, language)),
       readOnlySlot.of(readOnlyExtension()),
+      lineWrappingSlot.of(lineWrappingExtension()),
       b.EditorView.domEventHandlers({
         compositionstart: () => { emit('compositionstart') },
         compositionend: () => { emit('compositionend') },
@@ -187,6 +195,7 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
     ]
   }
   const readOnlyExtension = () => [bundle.EditorState.readOnly.of(readOnly), bundle.EditorView.editable.of(!readOnly)]
+  const lineWrappingExtension = () => (shouldSoftWrapLanguage(language) && bundle?.EditorView?.lineWrapping ? bundle.EditorView.lineWrapping : [])
   const freshState = text => bundle.EditorState.create({ doc: text, extensions: extensions() })
 
   function adopt(loaded) {
@@ -194,6 +203,7 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
     bundle = loaded
     languageSlot = new bundle.Compartment()
     readOnlySlot = new bundle.Compartment()
+    lineWrappingSlot = new bundle.Compartment()
     const hadFocus = textarea.ownerDocument?.activeElement === textarea
     view = new bundle.EditorView({ state: freshState(textarea.value), parent: host })
     host.hidden = false
@@ -235,7 +245,14 @@ export function createEGDeskCodeEditor({ textarea, host, label = '텍스트 작�
 
   function setLanguage(fileName) {
     language = codeLanguageForName(fileName)
-    if (view) view.dispatch({ effects: languageSlot.reconfigure(languageExtension(bundle, language)) })
+    if (view) {
+      view.dispatch({
+        effects: [
+          languageSlot.reconfigure(languageExtension(bundle, language)),
+          lineWrappingSlot.reconfigure(lineWrappingExtension()),
+        ],
+      })
+    }
     return language
   }
 

@@ -17,6 +17,8 @@ export const ENTITY_FRAME_DEFAULT_PAD = Object.freeze({
   padBottom: 24,
 });
 
+export const ENTITY_FRAME_SAFE_LEFT_INSET = 112;
+
 export const ENTITY_FRAME_DEFAULT_EMPTY_SIZE = Object.freeze({
   width: 320,
   height: 180,
@@ -182,6 +184,27 @@ export function computeEntityFrameBounds(
     y: minY - pt,
     width: Math.max(mw, (maxX - minX) + px * 2),
     height: Math.max(mh, (maxY - minY) + pt + pb),
+  };
+}
+
+/**
+ * Shifts a frame bounding rect right when its left edge falls inside the left-rail
+ * safe inset zone, returning the adjusted bounds and the horizontal delta applied.
+ */
+export function clampEntityFrameBoundsToSafeLeft(
+  bounds,
+  { minLeft = ENTITY_FRAME_SAFE_LEFT_INSET } = {},
+) {
+  const rect = normalizeEntityRect(bounds);
+  if (!rect) return { bounds: null, shiftX: 0 };
+  const safeMin = Number(minLeft);
+  if (!Number.isFinite(safeMin) || rect.x >= safeMin) {
+    return { bounds: { ...rect }, shiftX: 0 };
+  }
+  const shiftX = safeMin - rect.x;
+  return {
+    bounds: { ...rect, x: safeMin },
+    shiftX,
   };
 }
 
@@ -360,6 +383,39 @@ export function createEntityFrameStore(options = {}) {
     width: Math.max(140, finiteNumber(options.collapsedSize?.width, ENTITY_FRAME_COLLAPSED_SIZE.width)),
     height: Math.max(56, finiteNumber(options.collapsedSize?.height, ENTITY_FRAME_COLLAPSED_SIZE.height)),
   };
+  const getSafeMinLeft = typeof options.getSafeMinLeft === 'function' ? options.getSafeMinLeft : null;
+
+  const resolveSafeMinLeft = () => {
+    if (!getSafeMinLeft) return null;
+    try {
+      const val = Number(getSafeMinLeft());
+      return Number.isFinite(val) ? val : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const nudgeFrameRightOfLeftRail = (frame, cardRects = null, extraCardId = null, extraCardRect = null) => {
+    const minLeft = resolveSafeMinLeft();
+    if (minLeft === null || !frame?.bounds) return 0;
+    const { bounds: shifted, shiftX } = clampEntityFrameBoundsToSafeLeft(frame.bounds, { minLeft });
+    if (!(shiftX > 0) || !shifted) return 0;
+    frame.bounds = shifted;
+    if (setCardPosition && frame.cardIds.length > 0) {
+      for (const cid of frame.cardIds) {
+        const curRect = (extraCardId && cid === extraCardId && extraCardRect)
+          ? normalizeEntityRect(extraCardRect)
+          : lookupCardRect(cid, cardRects, getCardRect);
+        if (!curRect) continue;
+        try {
+          setCardPosition(cid, curRect.x + shiftX, curRect.y);
+        } catch {
+          /* isolate card move hook */
+        }
+      }
+    }
+    return shiftX;
+  };
 
   const frames = new Map();
   let seq = 0;
@@ -489,7 +545,11 @@ export function createEntityFrameStore(options = {}) {
       if (r) initialRects.push(r);
     }
     const explicitBounds = normalizeEntityRect(bounds);
-    const defaultOriginX = finiteNumber(origin?.x, 120);
+    const safeMinLeft = resolveSafeMinLeft();
+    const rawOriginX = finiteNumber(origin?.x, 120);
+    const defaultOriginX = (!explicitBounds && safeMinLeft !== null)
+      ? Math.max(rawOriginX, safeMinLeft)
+      : rawOriginX;
     const defaultOriginY = finiteNumber(origin?.y, 120);
     const fallback = explicitBounds || {
       x: defaultOriginX,
@@ -515,6 +575,9 @@ export function createEntityFrameStore(options = {}) {
       createdAt: ts,
       updatedAt: ts,
     };
+    if (!explicitBounds && initialRects.length === 0) {
+      nudgeFrameRightOfLeftRail(record, cardRects);
+    }
     frames.set(id, record);
     const snapshot = cloneFrame(record);
     emit({ type: 'promote', created: true, frameId: id, subjectId: record.subjectId, frame: snapshot });
@@ -548,6 +611,9 @@ export function createEntityFrameStore(options = {}) {
     const rects = collectRectsForFrame(frame, cardRects, cleanCard, resolvedRect);
     if (rects.length) {
       frame.bounds = computeEntityFrameBounds(rects, pad);
+      if (!alreadyBound) {
+        nudgeFrameRightOfLeftRail(frame, cardRects, cleanCard, resolvedRect);
+      }
     }
     frame.updatedAt = now();
 

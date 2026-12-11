@@ -7944,6 +7944,7 @@
       if (value == null) rootEl.removeAttribute(name);
       else rootEl.setAttribute(name, value);
     }
+    if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme();
   }
   // Applies at once and keeps the choice for the next start; the defaults leave nothing stored.
   function saveDisplaySettings(settings) {
@@ -39356,6 +39357,8 @@
     sendChatToStack: (card) => sendChatCardToSideStack(card),
     popChatToCanvas: (card) => popChatCardToCanvas(card),
     mountCustomTab: (spec) => { const ok = deskSideDock().mountCustomTab(spec); syncSideDockTriggers(); return ok; },
+    setTabHidden: (id, hidden) => { const ok = deskSideDock().setTabHidden?.(id, hidden) === true; syncSideDockTriggers(); return ok; },
+    isTabHidden: (id) => sideDockInstance?.isTabHidden?.(id) === true,
     removeTab: (id, opts) => { const ok = deskSideDock().removeTab(id, opts); syncSideDockTriggers(); return ok; },
     selectTab: (id) => deskSideDock().selectTab(id),
     cycleTab: (delta) => deskSideDock().cycleTab(delta),
@@ -40166,6 +40169,24 @@
           && (typeof sideDockInstance === 'undefined' || !sideDockInstance?.isVisible || sideDockInstance.isVisible())
         );
         if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
+          const isStackLayout = Boolean(
+            dockPanel.dataset?.layout === 'stack'
+            || dockPanel.getAttribute?.('data-layout') === 'stack'
+            || dockPanel.classList?.contains?.('egd-side-dock-stack')
+          );
+          const findStackItem = (node) => {
+            if (!node) return null;
+            if (typeof node.closest === 'function') {
+              const hit = node.closest('.egd-side-dock-stack-item');
+              if (hit && hit !== dockPanel) return hit;
+            }
+            let cur = node.parentNode;
+            while (cur && cur !== dockPanel) {
+              if (cur.classList?.contains?.('egd-side-dock-stack-item')) return cur;
+              cur = cur.parentNode;
+            }
+            return null;
+          };
           const activePanes = typeof dockPanel.querySelectorAll === 'function'
             ? Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'))
             : [];
@@ -40177,8 +40198,15 @@
               ? pane.querySelector('.egd-codex-input')
               : null;
             if (!isChatPane && !(chatInput && isVisibleWithin(chatInput, pane))) continue;
-            if (typeof pane.getBoundingClientRect === 'function') {
+            const stackItem = findStackItem(pane);
+            const hitNode = stackItem || pane;
+            if (typeof hitNode.getBoundingClientRect === 'function') {
+              if (!inRect(hitNode.getBoundingClientRect())) continue;
+            } else if (typeof pane.getBoundingClientRect === 'function') {
               if (!inRect(pane.getBoundingClientRect())) continue;
+            }
+            if (stackItem && (isStackLayout || stackItem !== dockPanel)) {
+              return stackItem;
             }
             return dockPanel;
           }
@@ -48356,7 +48384,7 @@
       xulBrowser.setAttribute('flex', '1');
       if (options.openWindowInfo) xulBrowser.openWindowInfo = options.openWindowInfo;
       ensureBrowserAgentActor();
-      xulBrowser.style.cssText = 'width:100%; height:100%; background:#fff; display:block;';
+      xulBrowser.style.cssText = 'width:100%; height:100%; background:var(--egd-surface-elevated, #FFFEFA); display:block;';
       wrap.appendChild(xulBrowser);
       if (browserIdentity && (!xulBrowser.browsingContext ||
           xulBrowser.browsingContext.originAttributes?.userContextId !== browserIdentity.userContextId ||
@@ -49547,6 +49575,7 @@
       }
       updateHistoryFlags();
       syncBrowserChrome();
+      if (typeof syncBlankBrowserCardTheme === 'function') syncBlankBrowserCardTheme(card);
       return getBrowserStateSnapshot();
     };
     const browserContextUsable = () => !browserIdentity || (browserIdentityUsable(browserIdentity) &&
@@ -50913,6 +50942,7 @@
     console.warn(TAG, 'browser Desk Window spawned', id, normalizedUrl);
     card._xulBrowser = xulBrowser;
     card._wrap = wrap;
+    if (typeof syncBlankBrowserCardTheme === 'function') syncBlankBrowserCardTheme(card);
     deskWindow.registerCleanup(cleanupCard);
     return card;
   }
@@ -55134,6 +55164,90 @@
     }
   }
 
+  function isDeskDarkThemeActive() {
+    try {
+      const explicit = document.documentElement?.getAttribute?.(FirstRun.START_PAGE_THEME_ATTRIBUTE);
+      if (explicit === 'dark') return true;
+      if (explicit === 'light') return false;
+      return window.matchMedia?.('(prefers-color-scheme: dark)')?.matches === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveBlankBrowserSurfaceBg(isDark) {
+    try {
+      const token = window.getComputedStyle?.(document.documentElement)?.getPropertyValue?.('--egd-surface-elevated')?.trim();
+      if (token && token !== 'inherit' && token !== 'initial' && token !== 'unset') return token;
+    } catch {}
+    return isDark ? '#363934' : '#FFFEFA';
+  }
+
+  function syncBlankBrowserCardTheme(card) {
+    if (!card || !card._xulBrowser) return false;
+    const xulBrowser = card._xulBrowser;
+    const stateUri = String(card._browserState?.uri || '').trim();
+    let currentSpec = '';
+    try { currentSpec = String(xulBrowser.currentURI?.spec || '').trim(); } catch {}
+    const isBlank = (!stateUri || stateUri === 'about:blank') && (!currentSpec || currentSpec === 'about:blank');
+    const isDark = isDeskDarkThemeActive();
+    const bg = resolveBlankBrowserSurfaceBg(isDark);
+    const colorScheme = isDark ? 'dark' : 'light';
+    if (xulBrowser.style) {
+      xulBrowser.style.background = isBlank ? bg : 'var(--egd-surface-elevated, #FFFEFA)';
+    }
+    if (card._wrap?.style) {
+      card._wrap.style.background = isBlank ? bg : '';
+    }
+    if (!isBlank) {
+      if (card.dataset) delete card.dataset.blankTheme;
+      card.removeAttribute?.('data-blank-theme');
+      return false;
+    }
+    if (card.dataset) card.dataset.blankTheme = colorScheme;
+    card.setAttribute?.('data-blank-theme', colorScheme);
+    let painted = false;
+    try {
+      const contentDoc = xulBrowser.contentDocument;
+      const docUrl = String(contentDoc?.URL || contentDoc?.documentURI || '');
+      const hasContent = Boolean(contentDoc?.body?.childNodes && contentDoc.body.childNodes.length > 0);
+      if (contentDoc && (!docUrl || docUrl === 'about:blank') && !hasContent) {
+        if (contentDoc.documentElement?.style) {
+          contentDoc.documentElement.style.backgroundColor = bg;
+          contentDoc.documentElement.style.colorScheme = colorScheme;
+        }
+        if (contentDoc.body?.style) {
+          contentDoc.body.style.backgroundColor = bg;
+          contentDoc.body.style.colorScheme = colorScheme;
+        }
+        painted = true;
+      }
+    } catch {}
+    if (!painted) {
+      try {
+        const winGlobal = xulBrowser.browsingContext?.currentWindowGlobal;
+        if (winGlobal && typeof winGlobal.getActor === 'function') {
+          ensureBrowserAgentActor();
+          const actor = winGlobal.getActor(BROWSER_AGENT_ACTOR_NAME);
+          if (typeof actor?.sendAsyncMessage === 'function') {
+            actor.sendAsyncMessage('syncBlankTheme', { background: bg, colorScheme });
+            painted = true;
+          } else if (typeof actor?.sendQuery === 'function') {
+            Promise.resolve(actor.sendQuery('syncBlankTheme', { background: bg, colorScheme })).catch(() => {});
+            painted = true;
+          }
+        }
+      } catch {}
+    }
+    return painted || true;
+  }
+
+  function syncAllBlankBrowserCardsTheme() {
+    for (const card of document.querySelectorAll('.egd-browser-card')) {
+      syncBlankBrowserCardTheme(card);
+    }
+  }
+
   // 화면·입력 "밝게/어둡게" is forced on the window root, which a page inside a
   // Browser cannot see. The start page is EG-Desk's own, so the choice is copied
   // onto it; web pages keep their own colours.
@@ -55146,6 +55260,7 @@
       else pageRoot.removeAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE);
       if (typeof syncDeskRevealStartPageMotion === 'function') syncDeskRevealStartPageMotion(pageRoot); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     }
+    syncAllBlankBrowserCardsTheme();
   }
 
   function onStartPageDeskRequest(ev) {
@@ -55218,6 +55333,12 @@
       window.addEventListener(FirstRun.START_PAGE_DESK_EVENT, onStartPageDeskRequest, true, true);
       new MutationObserver(syncStartPageTheme).observe(document.documentElement,
         { attributes: true, attributeFilter: [FirstRun.START_PAGE_THEME_ATTRIBUTE] });
+      try {
+        const darkMedia = window.matchMedia?.('(prefers-color-scheme: dark)');
+        if (darkMedia && typeof darkMedia.addEventListener === 'function') {
+          darkMedia.addEventListener('change', syncAllBlankBrowserCardsTheme);
+        }
+      } catch {}
       new MutationObserver(syncFirstRunFocus).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     }
     syncStartPageTheme();
@@ -55531,6 +55652,24 @@
         && (!state.sideDock?.isVisible || state.sideDock.isVisible() === true),
       );
       if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
+        const isStackLayout = Boolean(
+          dockPanel.dataset?.layout === 'stack'
+          || dockPanel.getAttribute?.('data-layout') === 'stack'
+          || dockPanel.classList?.contains?.('egd-side-dock-stack'),
+        );
+        const findStackItem = (node) => {
+          if (!node) return null;
+          if (typeof node.closest === 'function') {
+            const hit = node.closest('.egd-side-dock-stack-item');
+            if (hit && hit !== dockPanel) return hit;
+          }
+          let cur = node.parentNode;
+          while (cur && cur !== dockPanel) {
+            if (cur.classList?.contains?.('egd-side-dock-stack-item')) return cur;
+            cur = cur.parentNode;
+          }
+          return null;
+        };
         const activePanes = typeof dockPanel.querySelectorAll === 'function'
           ? Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'))
           : [];
@@ -55542,8 +55681,15 @@
             ? pane.querySelector('.egd-codex-input')
             : null;
           if (!isChatPane && !(chatInput && isVisibleWithin(chatInput, pane))) continue;
-          if (typeof pane.getBoundingClientRect === 'function') {
+          const stackItem = findStackItem(pane);
+          const hitNode = stackItem || pane;
+          if (typeof hitNode.getBoundingClientRect === 'function') {
+            if (!inRect(hitNode.getBoundingClientRect())) continue;
+          } else if (typeof pane.getBoundingClientRect === 'function') {
             if (!inRect(pane.getBoundingClientRect())) continue;
+          }
+          if (stackItem && (isStackLayout || stackItem !== dockPanel)) {
+            return stackItem;
           }
           return dockPanel;
         }
@@ -55562,6 +55708,14 @@
       }
       return null;
     };
+
+    const isSideDockChatDropTarget = (targetEl) => Boolean(
+      targetEl && (
+        targetEl.id === 'egd-side-dock'
+        || targetEl.classList?.contains?.('egd-side-dock-stack-item')
+        || (typeof targetEl.closest === 'function' && targetEl.closest('#egd-side-dock'))
+      ),
+    );
 
     const setDraggedCardOverChat = (card, isOverDock) => {
       if (!card) return;
@@ -56038,7 +56192,7 @@
           draggedCard: activeDrag.card,
         });
         activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, nextChatTarget);
-        setDraggedCardOverChat(activeDrag.card, Boolean(nextChatTarget && nextChatTarget.id === 'egd-side-dock'));
+        setDraggedCardOverChat(activeDrag.card, isSideDockChatDropTarget(nextChatTarget));
       }
       if (!activeDrag.snapCancelled && !edgePanLoop?.isRunning?.()) {
         edgePanLoop?.start?.();
@@ -56084,7 +56238,7 @@
               draggedCard: activeDrag.card,
             });
             activeDrag.chatDropTarget = setCanvasChatDropHighlight(activeDrag.chatDropTarget, nextChatTarget);
-            setDraggedCardOverChat(activeDrag.card, Boolean(nextChatTarget && nextChatTarget.id === 'egd-side-dock'));
+            setDraggedCardOverChat(activeDrag.card, isSideDockChatDropTarget(nextChatTarget));
           }
         }
       }
@@ -56470,8 +56624,21 @@
     }
     const vp = safeViewportRect();
     const zoom = Math.max(0.05, state.zoom || 1);
+    const railEl = document.getElementById('egd-desk-rail');
+    const railRect = railEl?.getBoundingClientRect?.();
+    const safeLeftScreen = Math.max(
+      EntityFrames?.ENTITY_FRAME_SAFE_LEFT_INSET ?? 112,
+      (railRect && railRect.width > 0 && railRect.width <= 200 && railRect.left <= 32)
+        ? Math.ceil(railRect.right + 16)
+        : 0,
+    );
+    const safeMinWorldX = Math.round((safeLeftScreen - (state.pan?.x || 0)) / zoom);
+    const defaultOriginX = Math.max(
+      safeMinWorldX,
+      Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom - 160),
+    );
     const origin = detail.origin || {
-      x: Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom - 160),
+      x: defaultOriginX,
       y: Math.round(((vp.top + vp.height / 2) - state.pan.y) / zoom - 90),
     };
     const result = store.promoteSubjectToFrame({
@@ -56519,7 +56686,22 @@
       try { writeSurfacePref(ENTITY_FRAMES_PREF_KEY, store.serialize()); } catch {}
     };
 
+    const getEntityFrameSafeMinLeft = () => {
+      const railEl = document.getElementById('egd-desk-rail');
+      const railRect = railEl?.getBoundingClientRect?.();
+      const safeLeftScreen = Math.max(
+        EntityFrames?.ENTITY_FRAME_SAFE_LEFT_INSET ?? 112,
+        (railRect && railRect.width > 0 && railRect.width <= 200 && railRect.left <= 32)
+          ? Math.ceil(railRect.right + 16)
+          : 0,
+      );
+      const zoom = Math.max(0.05, Number(state.zoom) || 1);
+      const panX = Number(state.pan?.x) || 0;
+      return Math.round((safeLeftScreen - panX) / zoom);
+    };
+
     const store = EntityFrames.createEntityFrameStore({
+      getSafeMinLeft: getEntityFrameSafeMinLeft,
       getCardRect: (cardId) => {
         const card = document.getElementById(cardId);
         return card?.isConnected ? persistentEntityGeometry(card) : null;
@@ -56589,7 +56771,13 @@
       ) || null;
       state.cardDragToChat.setDraggedOverChat?.(
         drag.frameEl,
-        Boolean(nextChatTarget && nextChatTarget.id === 'egd-side-dock'),
+        Boolean(
+          nextChatTarget && (
+            nextChatTarget.id === 'egd-side-dock'
+            || nextChatTarget.classList?.contains?.('egd-side-dock-stack-item')
+            || (typeof nextChatTarget.closest === 'function' && nextChatTarget.closest('#egd-side-dock'))
+          ),
+        ),
       );
     };
     const onFramePointerDown = (ev) => {

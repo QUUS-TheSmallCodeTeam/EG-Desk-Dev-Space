@@ -983,7 +983,7 @@ export const LOCAL_QUOTA_SETTINGS_COPY = Object.freeze({
   nameLabel: '서비스 이름',
   namePlaceholder: '예: Claude 주간',
   remainingPctLabel: '남은 비율(%)',
-  resetHoursLabel: '초기화까지 남은 시간(시간)',
+  resetHoursLabel: '초기화까지(시간)',
   addButton: '추가',
   addingButton: '추가하는 중…',
   deleteButton: '삭제',

@@ -500,6 +500,7 @@ export function createSideDock({
   let activeId = null;
   let disposed = false;
   const entries = [];
+  const hiddenTabIds = new Set();
 
   let panel = null;
   let tabsEl = null;
@@ -607,7 +608,8 @@ export function createSideDock({
     } catch {}
   };
 
-  const hasTabs = () => entries.length > 0;
+  const getVisibleEntries = () => entries.filter(e => !hiddenTabIds.has(e.id));
+  const hasTabs = () => getVisibleEntries().length > 0;
   const isOpen = () => hasTabs() || emptyOpen;
   const isVisible = () => isOpen() && !collapsed;
   const reservedWidth = () => sideDockReservedWidth({ open: isOpen(), collapsed, width, viewportWidth: viewportWidth() });
@@ -679,8 +681,9 @@ export function createSideDock({
       splitterEl.setAttribute?.('aria-valuenow', String(clamped));
     }
     if (collapsedTabEl) {
+      const visibleTotal = getVisibleEntries().length;
       collapsedTabEl.hidden = !(hasTabs() && collapsed);
-      const countText = entries.length > 1 ? ` (${entries.length})` : '';
+      const countText = visibleTotal > 1 ? ` (${visibleTotal})` : '';
       collapsedTabEl.textContent = `사이드 패널${countText}`;
       collapsedTabEl.setAttribute?.('aria-label', `${SIDE_DOCK_TEXT.expandButton}${countText}`);
     }
@@ -688,16 +691,17 @@ export function createSideDock({
 
   const getStackVisibleIds = () => (
     layoutMode === 'stack'
-      ? computeSideDockStackVisibleIds(entries, activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
+      ? computeSideDockStackVisibleIds(getVisibleEntries(), activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
       : []
   );
 
   const syncStackSummary = () => {
     if (!stackSummaryEl) return;
-    const show = layoutMode === 'stack' && entries.length > 0;
+    const visibleAll = getVisibleEntries();
+    const show = layoutMode === 'stack' && visibleAll.length > 0;
     stackSummaryEl.hidden = !show;
     if (show) {
-      const total = entries.length;
+      const total = visibleAll.length;
       const visibleCount = getStackVisibleIds().length;
       const hiddenCount = Math.max(0, total - visibleCount);
       const summaryText = hiddenCount > 0
@@ -758,7 +762,7 @@ export function createSideDock({
         reason,
         open: isOpen(),
         hasTabs: hasTabs(),
-        tabCount: entries.length,
+        tabCount: getVisibleEntries().length,
         visible: isVisible(),
         collapsed,
         side,
@@ -1020,12 +1024,13 @@ export function createSideDock({
 
   const renderTabsAndStage = () => {
     if (!panel || !tabsEl || !stageEl) return;
-    if (entries.length && !entries.some(e => e.id === activeId)) {
-      activeId = entries[entries.length - 1].id;
+    const visibleAll = getVisibleEntries();
+    if (visibleAll.length && !visibleAll.some(e => e.id === activeId)) {
+      activeId = visibleAll[visibleAll.length - 1].id;
     }
-    if (!entries.length) activeId = null;
+    if (!visibleAll.length) activeId = null;
 
-    for (const entry of entries) {
+    for (const entry of visibleAll) {
       if (entry.card && entry.kind === 'file' && (!entry.explicitLabel || entry.label === SIDE_DOCK_TEXT.kindLabels.file)) {
         const fromHook = typeof onCardLabel === 'function' ? onCardLabel(entry.card, entry.kind) : null;
         const liveLabel = (fromHook && fromHook !== SIDE_DOCK_TEXT.kindLabels.file ? fromHook : '')
@@ -1037,11 +1042,11 @@ export function createSideDock({
     }
 
     const visibleStackIds = layoutMode === 'stack'
-      ? computeSideDockStackVisibleIds(entries, activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
+      ? computeSideDockStackVisibleIds(visibleAll, activeId, SIDE_DOCK_STACK_MAX_VISIBLE)
       : [];
     const visibleStackSet = new Set(visibleStackIds);
 
-    const tabNodes = entries.map((entry, idx) => {
+    const tabNodes = visibleAll.map((entry, idx) => {
       const selected = entry.id === activeId;
       const inStack = visibleStackSet.has(entry.id);
       const dismissEntry = () => {
@@ -1087,11 +1092,11 @@ export function createSideDock({
             selectTab(entry.id);
             return;
           }
-          const next = nextSideDockTabIndex(ev.key, idx, entries.length);
+          const next = nextSideDockTabIndex(ev.key, idx, visibleAll.length);
           if (next < 0) return;
           ev.preventDefault();
           ev.stopPropagation();
-          selectTab(entries[next].id);
+          selectTab(visibleAll[next].id);
           tabsEl.querySelectorAll?.('[role="tab"]')?.[next]?.focus?.({ preventScroll: true });
         },
       },
@@ -1101,7 +1106,7 @@ export function createSideDock({
     });
     tabsEl.replaceChildren(...tabNodes);
 
-    const activeEntry = entries.find(e => e.id === activeId) || null;
+    const activeEntry = visibleAll.find(e => e.id === activeId) || null;
     if (unpinBtn) {
       unpinBtn.hidden = !(activeEntry && activeEntry.card) || layoutMode === 'stack';
       const isChatActive = Boolean(activeEntry?.card && activeEntry.kind === 'chat');
@@ -1112,12 +1117,12 @@ export function createSideDock({
     syncStackSummary();
 
     if (emptyEl) {
-      const showEmpty = entries.length === 0 && emptyOpen;
+      const showEmpty = visibleAll.length === 0 && emptyOpen;
       emptyEl.hidden = !showEmpty;
       if (showEmpty && emptyEl.parentNode !== stageEl) stageEl.appendChild(emptyEl);
     }
 
-    if (layoutMode === 'stack' && entries.length > 0) {
+    if (layoutMode === 'stack' && visibleAll.length > 0) {
       stackResizers = [];
       const visibleEntries = visibleStackIds.map(id => findEntry(id)).filter(Boolean);
       const hiddenEntries = entries.filter(e => !visibleStackSet.has(e.id));
@@ -1213,7 +1218,7 @@ export function createSideDock({
         const node = entry.card || entry.customNode;
         if (!node) continue;
         if (entry.card) clearPinnedCardInlineBox(entry.card);
-        const isActive = entry.id === activeId;
+        const isActive = !hiddenTabIds.has(entry.id) && entry.id === activeId;
         if (node.parentNode !== stageEl) stageEl.appendChild(node);
         clearEntryStackWrapper(entry);
         node.hidden = !isActive;
@@ -1516,13 +1521,15 @@ export function createSideDock({
       restoreCardSnapshot(card, snapshot);
     }
     clearEntryStackWrapper(entry);
+    hiddenTabIds.delete(entry.id);
     stackCollapsedIds.delete(entry.id);
     delete stackWeights[entry.id];
 
     if (activeId === entry.id) {
-      activeId = entries[Math.min(idx, entries.length - 1)]?.id || null;
+      const visibleRemaining = getVisibleEntries();
+      activeId = visibleRemaining[Math.min(idx, visibleRemaining.length - 1)]?.id || null;
     }
-    if (!entries.length) collapsed = false;
+    if (!getVisibleEntries().length) collapsed = false;
     persistPrefs();
     renderTabsAndStage();
     notifyLayout('unpin');
@@ -1530,7 +1537,7 @@ export function createSideDock({
     return true;
   }
 
-  function mountCustomTab({ id, kind = 'brief', label = SIDE_DOCK_TEXT.kindLabels.brief, node, activate = true, onRemove = null, onActivate = null } = {}) {
+  function mountCustomTab({ id, kind = 'brief', label = SIDE_DOCK_TEXT.kindLabels.brief, node, activate = true, hidden = false, onRemove = null, onActivate = null } = {}) {
     if (disposed || !id || !node) return false;
     ensureMounted();
     const existing = findEntry(id);
@@ -1545,12 +1552,37 @@ export function createSideDock({
       entries.push({ id, kind, label, card: null, customNode: node, snapshot: null, onRemove, onActivate });
     }
     node.classList?.add?.('egd-side-dock-custom');
-    emptyOpen = false;
-    if (activate || !activeId) activeId = id;
-    collapsed = false;
+    if (hidden === true) {
+      hiddenTabIds.add(id);
+      if (activeId === id) {
+        const visibleRemaining = getVisibleEntries();
+        activeId = visibleRemaining.length ? visibleRemaining[visibleRemaining.length - 1].id : null;
+      }
+    } else {
+      hiddenTabIds.delete(id);
+      emptyOpen = false;
+      if (activate || !activeId) activeId = id;
+      collapsed = false;
+    }
     persistPrefs();
     renderTabsAndStage();
     notifyLayout('mount-custom');
+    return true;
+  }
+
+  function setTabHidden(id, hide = true) {
+    if (disposed || typeof id !== 'string' || !id) return false;
+    const want = hide === true;
+    const had = hiddenTabIds.has(id);
+    if (had === want) return false;
+    if (want) hiddenTabIds.add(id);
+    else hiddenTabIds.delete(id);
+    if (want && activeId === id) {
+      const visibleRemaining = getVisibleEntries();
+      activeId = visibleRemaining.length ? visibleRemaining[visibleRemaining.length - 1].id : null;
+    }
+    renderTabsAndStage();
+    notifyLayout(want ? 'hide-tab' : 'show-tab');
     return true;
   }
 
@@ -1567,13 +1599,15 @@ export function createSideDock({
     if (idx >= 0) entries.splice(idx, 1);
     entry.customNode?.remove?.();
     clearEntryStackWrapper(entry);
+    hiddenTabIds.delete(entry.id);
     stackCollapsedIds.delete(entry.id);
     delete stackWeights[entry.id];
     try { entry.onRemove?.(); } catch {}
     if (activeId === entry.id) {
-      activeId = entries[Math.min(idx, entries.length - 1)]?.id || null;
+      const visibleRemaining = getVisibleEntries();
+      activeId = visibleRemaining[Math.min(idx, visibleRemaining.length - 1)]?.id || null;
     }
-    if (!entries.length) collapsed = false;
+    if (!getVisibleEntries().length) collapsed = false;
     persistPrefs();
     renderTabsAndStage();
     notifyLayout('remove');
@@ -1582,7 +1616,7 @@ export function createSideDock({
 
   function selectTab(id) {
     const entry = findEntry(id);
-    if (!entry) return false;
+    if (!entry || hiddenTabIds.has(entry.id)) return false;
     activeId = entry.id;
     if (layoutMode === 'stack' && stackCollapsedIds.has(entry.id)) {
       stackCollapsedIds.delete(entry.id);
@@ -1596,11 +1630,12 @@ export function createSideDock({
   }
 
   function cycleTab(delta = 1) {
-    if (disposed || !isVisible() || entries.length < 2) return null;
+    const visibleAll = getVisibleEntries();
+    if (disposed || !isVisible() || visibleAll.length < 2) return null;
     const step = Number(delta) < 0 ? -1 : 1;
-    const cur = entries.findIndex(e => e.id === activeId);
-    const nextIdx = ((cur < 0 ? 0 : cur) + step + entries.length) % entries.length;
-    const target = entries[nextIdx];
+    const cur = visibleAll.findIndex(e => e.id === activeId);
+    const nextIdx = ((cur < 0 ? 0 : cur) + step + visibleAll.length) % visibleAll.length;
+    const target = visibleAll[nextIdx];
     if (!target) return null;
     selectTab(target.id);
     return target.id;
@@ -1864,13 +1899,15 @@ export function createSideDock({
     pinCard,
     unpinCard,
     mountCustomTab,
+    setTabHidden,
+    isTabHidden: (id) => hiddenTabIds.has(id),
     removeTab,
     selectTab,
     cycleTab,
     openEmpty,
     closeEmpty,
     isEmptyOpen: () => !hasTabs() && emptyOpen,
-    tabCount: () => entries.length,
+    tabCount: () => getVisibleEntries().length,
     restoreSavedSession,
     setCollapsed,
     toggleCollapsed,
@@ -1895,8 +1932,8 @@ export function createSideDock({
     reservedWidth,
     reservedInsets,
     getWidth: () => width,
-    activeEntry: () => entries.find(e => e.id === activeId) || null,
-    listEntries: () => entries.map(({ id, kind, label, card }) => ({ id, kind, label, isCard: !!card })),
+    activeEntry: () => getVisibleEntries().find(e => e.id === activeId) || null,
+    listEntries: ({ includeHidden = false } = {}) => (includeHidden ? entries : getVisibleEntries()).map(({ id, kind, label, card }) => ({ id, kind, label, isCard: !!card })),
     getElement: () => panel,
     dispose,
   };

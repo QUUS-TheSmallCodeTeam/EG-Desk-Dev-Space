@@ -556,6 +556,7 @@ export function createVisualBriefHost({
     if (hostMode !== 'side-dock' || !sideDockAvailable()) return;
     const dock = getSideDock?.();
     if (!dock) return;
+    dock.setTabHidden?.(VISUAL_BRIEF_TAB_ID, true);
     const entries = readSideDockEntries(dock);
     const otherTabs = Array.isArray(entries)
       ? entries.filter(e => e && typeof e.id === 'string' && e.id && e.id !== VISUAL_BRIEF_TAB_ID)
@@ -581,6 +582,8 @@ export function createVisualBriefHost({
     if (disposed || !enabled || hostMode !== 'side-dock' || !sideDockAvailable()) return;
     const dock = getSideDock?.();
     if (!dock || !dock.isPinned?.(VISUAL_BRIEF_TAB_ID)) return;
+    dock.setTabHidden?.(VISUAL_BRIEF_TAB_ID, false);
+    dock.setStackItemCollapsed?.(VISUAL_BRIEF_TAB_ID, false, { persist: false });
     dock.setCollapsed?.(false);
     dock.selectTab?.(VISUAL_BRIEF_TAB_ID);
     scheduleScrollCueSync();
@@ -973,6 +976,7 @@ export function createVisualBriefHost({
         label: brief?.title ? `${VISUAL_BRIEF_HOST_TEXT.tabLabel}: ${brief.title.slice(0, 18)}` : VISUAL_BRIEF_HOST_TEXT.tabLabel,
         node: view.element,
         activate: !(spatialAutoExpand && hasOtherTabs),
+        hidden: spatialAutoExpand === true,
         onRemove: () => {
           if (switchingHost) return;
           clearActivePresentation();
@@ -1129,7 +1133,12 @@ export function createVisualBriefHost({
     if (disposed || !enabled) return false;
     const target = briefArg || activeBrief;
     if (!target || !sideDockAvailable()) return false;
+    if (spatialExpandedBriefId && (!target.id || spatialExpandedBriefId === target.id)) {
+      collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
+    }
     if (hostMode === 'side-dock' && getSideDock?.()?.isPinned?.(VISUAL_BRIEF_TAB_ID)) {
+      getSideDock()?.setTabHidden?.(VISUAL_BRIEF_TAB_ID, false);
+      getSideDock()?.setStackItemCollapsed?.(VISUAL_BRIEF_TAB_ID, false, { persist: false });
       getSideDock()?.setCollapsed?.(false);
       getSideDock()?.selectTab?.(VISUAL_BRIEF_TAB_ID);
       scheduleScrollCueSync();

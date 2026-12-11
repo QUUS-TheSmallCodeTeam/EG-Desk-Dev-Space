@@ -2393,8 +2393,27 @@ export function createSpatialBriefController({
     return Boolean(node);
   }
 
-  function hasActiveVisibleDockChatPaneAtPoint(dockPanel, clientX, clientY) {
-    if (!dockPanel || typeof dockPanel.querySelectorAll !== 'function') return false;
+  function findEnclosingSideDockStackItem(node, dockPanel) {
+    if (!node) return null;
+    if (typeof node.closest === 'function') {
+      const hit = node.closest('.egd-side-dock-stack-item');
+      if (hit && hit !== dockPanel) return hit;
+    }
+    let cur = node.parentNode;
+    while (cur && cur !== dockPanel) {
+      if (cur.classList?.contains?.('egd-side-dock-stack-item')) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+
+  function resolveVisibleDockChatDropTarget(dockPanel, clientX, clientY) {
+    if (!dockPanel || typeof dockPanel.querySelectorAll !== 'function') return null;
+    const isStackLayout = Boolean(
+      dockPanel.dataset?.layout === 'stack'
+      || dockPanel.getAttribute?.('data-layout') === 'stack'
+      || dockPanel.classList?.contains?.('egd-side-dock-stack')
+    );
     const panes = Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'));
     for (let i = panes.length - 1; i >= 0; i -= 1) {
       const pane = panes[i];
@@ -2404,13 +2423,21 @@ export function createSpatialBriefController({
         ? pane.querySelector('.egd-codex-input')
         : null;
       if (!isChatPane && !(chatInput && isVisibleWithinContainer(chatInput, pane))) continue;
-      if (typeof pane.getBoundingClientRect === 'function') {
+      const stackItem = findEnclosingSideDockStackItem(pane, dockPanel);
+      const hitNode = stackItem || pane;
+      if (typeof hitNode.getBoundingClientRect === 'function') {
+        const hitRect = getElementClientRect(hitNode);
+        if (!hitRect || !pointInClientRect(clientX, clientY, hitRect)) continue;
+      } else if (typeof pane.getBoundingClientRect === 'function') {
         const paneRect = getElementClientRect(pane);
         if (!paneRect || !pointInClientRect(clientX, clientY, paneRect)) continue;
       }
-      return true;
+      if (stackItem && (isStackLayout || stackItem !== dockPanel)) {
+        return stackItem;
+      }
+      return dockPanel;
     }
-    return false;
+    return null;
   }
 
   function resolveChatDropTarget(entry, clientX, clientY, worldPt) {
@@ -2441,8 +2468,9 @@ export function createSpatialBriefController({
         (dockRect && pointInClientRect(clientX, clientY, dockRect))
         || (!dockRect && pointInWorldRect({ x: clientX, y: clientY }, getElementFallbackRect(dockPanel)))
       );
-      if (pointerInDock && hasActiveVisibleDockChatPaneAtPoint(dockPanel, clientX, clientY)) {
-        return dockPanel;
+      if (pointerInDock) {
+        const dockChatTarget = resolveVisibleDockChatDropTarget(dockPanel, clientX, clientY);
+        if (dockChatTarget) return dockChatTarget;
       }
     }
 
@@ -3318,9 +3346,21 @@ export function createSpatialBriefController({
           'data-port-side': portSide,
           d: '',
           fill: 'none',
+          stroke: 'var(--egd-primary, #49634F)',
+          'stroke-width': '2.25',
           'stroke-dasharray': '6 5',
+          'stroke-linecap': 'round',
+          'pointer-events': 'none',
           'marker-end': `url(#${refMarkerId})`,
         });
+        if (rubberPathEl?.style) {
+          rubberPathEl.style.fill = 'none';
+          rubberPathEl.style.stroke = 'var(--egd-primary, #49634F)';
+          rubberPathEl.style.strokeWidth = '2.25px';
+          rubberPathEl.style.strokeDasharray = '6 5';
+          rubberPathEl.style.strokeLinecap = 'round';
+          rubberPathEl.style.pointerEvents = 'none';
+        }
         entry.svgEl.appendChild(rubberPathEl);
         return rubberPathEl;
       };
