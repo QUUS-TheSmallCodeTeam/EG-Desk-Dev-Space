@@ -432,6 +432,7 @@ test('Phase 18: briefToMarkdown faithfully exports all 15 block types with zero 
       { id: 'b14', type: 'sequence', title: 'Seq', actors: [{ id: 'a1', label: 'Agent' }, { id: 'a2', label: 'Bridge' }], messages: [{ from: 'a1', to: 'a2', label: 'POST', style: 'solid' }] },
       { id: 'b15', type: 'actions', title: 'Actions', items: [{ label: 'Split', type: 'focus-split', primary: { label: 'Browser', cardType: 'browser' }, secondary: { label: 'File', cardType: 'file' } }] },
       { id: 'b16', type: 'quadrant', title: '2x2 Matrix', xAxis: { low: 'Low Effort', high: 'High Effort' }, yAxis: { low: 'Low Impact', high: 'High Impact' }, quadrants: ['Quick Wins', 'Strategic', 'Fill', 'Defer'], points: [{ label: 'Brief v5', x: 20, y: 90, detail: 'High ROI' }] },
+      { id: 'b17', type: 'approval-receipt', actionType: 'send-email', headline: '거래처 견적서 이메일 발송', targetLabel: '영업팀 담당자', previewLines: ['제목: 4분기 단가 견적서 전달', '첨부: Q4-quote.pdf (240 KB)'], consequence: '발송 후에는 회수할 수 없습니다.' },
     ],
     steps: [{ id: 's1', title: 'Step 1', caption: 'Inspect all blocks', callout: '여기를 확인하세요', blockIds: ['b1'] }],
   })

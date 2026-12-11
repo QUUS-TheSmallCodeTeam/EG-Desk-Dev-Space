@@ -42,7 +42,11 @@ export const AGENT_FOLLOW_EVENTS = Object.freeze({
   start: ['egd', 'agent', 'follow', 'start'].join('-'),
   step: ['egd', 'agent', 'follow', 'step'].join('-'),
   stop: ['egd', 'agent', 'follow', 'stop'].join('-'),
+  sameCardYield: ['egd', 'agent', 'same', 'card', 'yield'].join('-'),
 });
+
+export const AGENT_WRITE_ATTR = 'data-agent-writing';
+export const AGENT_WRITE_PAUSED_ATTR = 'data-agent-write-paused';
 
 export const AGENT_FOLLOW_COPY = Object.freeze({
   prefix: '에이전트 따라보는 중',
@@ -50,6 +54,7 @@ export const AGENT_FOLLOW_COPY = Object.freeze({
   stopLabel: '그만 보기',
   stopTitle: '에이전트 화면 따라보기를 멈춥니다 (ESC)',
   waitingLabel: '작업 확인 중',
+  sameCardYieldNotice: '직접 편집 중이어서 이 카드의 에이전트 작업을 잠시 멈췄습니다.',
   defaultStepLabels: Object.freeze({
     'focus-card': '카드 읽는 중',
     'scroll-card': '페이지 스크롤 중',
@@ -240,6 +245,7 @@ export function createAgentCameraFollowController({
   onStart = null,
   onStep = null,
   onStop = null,
+  onSameCardYield = null,
   reducedMotion = undefined,
   usePreziArc = true,
   catchUpOnStart = true,
@@ -256,6 +262,11 @@ export function createAgentCameraFollowController({
   let lastStopReason = null;
   let stepCount = 0;
   const history = [];
+  // H5 Same-Card Write Mutex (Philosophy #5): track cards currently edited by an agent
+  // so direct human interaction inside the exact card pauses agent writes immediately
+  // while touching any other card leaves background agent work running undisturbed.
+  const activeAgentCardWrites = new Map();
+  const pausedAgentCardWrites = new Map();
 
   // Floating pill DOM nodes
   let pillEl = null;
@@ -635,6 +646,97 @@ export function createAgentCameraFollowController({
    * Optional convenience helper for wiring zero-friction yield listeners on a
    * viewport/window (`wheel`, `pointerdown`, `keydown` Escape).
    */
+  const beginAgentCardWork = ({ cardId, agentId = 'agent', runId = null, label = '' } = {}) => {
+    const cid = typeof cardId === 'string' && cardId.trim() ? cardId.trim() : null;
+    if (!cid) return { ok: false, allowed: false, reason: 'missing-card-id' };
+    if (pausedAgentCardWrites.has(cid)) {
+      return { ok: false, allowed: false, paused: true, cardId: cid, reason: 'same-card-yield' };
+    }
+    const entry = {
+      cardId: cid,
+      agentId: cleanLabel(agentId, 48) || 'agent',
+      runId: typeof runId === 'string' && runId.trim() ? runId.trim() : null,
+      label: cleanLabel(label, 64),
+      startedAt: typeof now === 'function' ? now() : Date.now(),
+    };
+    activeAgentCardWrites.set(cid, entry);
+    const el = getCardElement(cid);
+    el?.setAttribute?.(AGENT_WRITE_ATTR, 'true');
+    el?.removeAttribute?.(AGENT_WRITE_PAUSED_ATTR);
+    return { ok: true, allowed: true, paused: false, cardId: cid, entry };
+  };
+
+  const endAgentCardWork = (cardId) => {
+    const cid = typeof cardId === 'string' && cardId.trim() ? cardId.trim() : null;
+    if (!cid) return false;
+    const existed = activeAgentCardWrites.delete(cid) || pausedAgentCardWrites.delete(cid);
+    const el = getCardElement(cid);
+    el?.removeAttribute?.(AGENT_WRITE_ATTR);
+    el?.removeAttribute?.(AGENT_WRITE_PAUSED_ATTR);
+    return existed;
+  };
+
+  const canAgentWriteCard = (cardId) => {
+    const cid = typeof cardId === 'string' && cardId.trim() ? cardId.trim() : null;
+    if (!cid) return true;
+    return !pausedAgentCardWrites.has(cid);
+  };
+
+  const onHumanCardInteraction = ({ cardId, reason = 'click' } = {}) => {
+    const cid = typeof cardId === 'string' && cardId.trim() ? cardId.trim() : null;
+    if (!cid || !activeAgentCardWrites.has(cid)) {
+      return {
+        yielded: false,
+        backgroundContinues: true,
+        cardId: cid,
+        activeCount: activeAgentCardWrites.size,
+      };
+    }
+    const work = activeAgentCardWrites.get(cid);
+    activeAgentCardWrites.delete(cid);
+    const pausedEntry = {
+      ...work,
+      pausedAt: typeof now === 'function' ? now() : Date.now(),
+      yieldReason: String(reason || 'click'),
+    };
+    pausedAgentCardWrites.set(cid, pausedEntry);
+    const el = getCardElement(cid);
+    el?.removeAttribute?.(AGENT_WRITE_ATTR);
+    el?.setAttribute?.(AGENT_WRITE_PAUSED_ATTR, 'true');
+    const detail = {
+      yielded: true,
+      backgroundContinues: false,
+      cardId: cid,
+      agentId: work.agentId,
+      runId: work.runId,
+      reason: pausedEntry.yieldReason,
+      notice: AGENT_FOLLOW_COPY.sameCardYieldNotice,
+    };
+    if (typeof onSameCardYield === 'function') {
+      try { onSameCardYield(detail); } catch {}
+    }
+    emit(AGENT_FOLLOW_EVENTS.sameCardYield, detail);
+    return detail;
+  };
+
+  const resumeAgentCardWork = (cardId) => {
+    const cid = typeof cardId === 'string' && cardId.trim() ? cardId.trim() : null;
+    if (!cid || !pausedAgentCardWrites.has(cid)) return { ok: false, resumed: false, cardId: cid };
+    const paused = pausedAgentCardWrites.get(cid);
+    pausedAgentCardWrites.delete(cid);
+    activeAgentCardWrites.set(cid, {
+      cardId: cid,
+      agentId: paused.agentId,
+      runId: paused.runId,
+      label: paused.label,
+      startedAt: typeof now === 'function' ? now() : Date.now(),
+    });
+    const el = getCardElement(cid);
+    el?.removeAttribute?.(AGENT_WRITE_PAUSED_ATTR);
+    el?.setAttribute?.(AGENT_WRITE_ATTR, 'true');
+    return { ok: true, resumed: true, cardId: cid };
+  };
+
   const attachInputListeners = target => {
     detachInputListeners();
     if (!target || typeof target.addEventListener !== 'function') return false;
@@ -647,12 +749,23 @@ export function createAgentCameraFollowController({
       );
     };
 
+    const resolveCardIdFromEvent = evTarget => {
+      const card = evTarget?.closest?.('.egd-canvas-card');
+      return card?.id || null;
+    };
+
     const onWheel = () => onUserInput('wheel');
     const onPointerDown = ev => {
       if (isToggleOrPillTarget(ev?.target)) return;
+      const cid = resolveCardIdFromEvent(ev?.target);
+      if (cid) onHumanCardInteraction({ cardId: cid, reason: 'pointerdown' });
       onUserInput('pointerdown');
     };
     const onKeyDown = ev => {
+      const cid = resolveCardIdFromEvent(ev?.target);
+      if (cid && ev?.key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape'].includes(ev.key)) {
+        onHumanCardInteraction({ cardId: cid, reason: 'keydown' });
+      }
       if (ev?.key === 'Escape' || ev?.code === 'Escape') {
         if (onUserInput('escape')) {
           ev?.preventDefault?.();
@@ -690,11 +803,16 @@ export function createAgentCameraFollowController({
     stepCount,
     historyLength: history.length,
     reducedMotion: isReducedMotion(),
+    activeAgentWriteCardIds: [...activeAgentCardWrites.keys()],
+    pausedAgentWriteCardIds: [...pausedAgentCardWrites.keys()],
   });
 
   const destroy = () => {
     detachInputListeners();
     stopFollowing('destroy');
+    for (const cid of [...activeAgentCardWrites.keys(), ...pausedAgentCardWrites.keys()]) {
+      endAgentCardWork(cid);
+    }
     if (pillStopBtn && pillStopHandler && typeof pillStopBtn.removeEventListener === 'function') {
       pillStopBtn.removeEventListener('click', pillStopHandler);
     }
@@ -718,6 +836,11 @@ export function createAgentCameraFollowController({
     toggleFollowing,
     onAgentStep,
     onUserInput,
+    beginAgentCardWork,
+    endAgentCardWork,
+    canAgentWriteCard,
+    onHumanCardInteraction,
+    resumeAgentCardWork,
     attachInputListeners,
     detachInputListeners,
     isFollowing: () => following,

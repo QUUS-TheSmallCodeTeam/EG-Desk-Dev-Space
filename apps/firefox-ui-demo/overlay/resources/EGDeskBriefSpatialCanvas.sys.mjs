@@ -61,6 +61,7 @@ const BLOCK_TYPE_LABELS = Object.freeze({
   sequence: '시퀀스',
   actions: '실행',
   quadrant: '2x2 매트릭스',
+  'approval-receipt': '승인 확인',
 });
 
 export const FLOW_NODE_KIND_LABELS = Object.freeze({
@@ -356,6 +357,8 @@ function getCardSizeForBlock(block, isFlowSubNode = false) {
     case 'code':
     case 'quadrant':
       return { width: 420, height: 248 };
+    case 'approval-receipt':
+      return { width: 400, height: 268 };
     case 'timeline':
     case 'checklist':
     case 'tabs':
@@ -430,6 +433,9 @@ function extractBlockSummary(block) {
     case 'quadrant': {
       const pts = Array.isArray(block.points) ? block.points.filter(isPlainObject) : [];
       return cleanText(block.subtitle || `${pts.length}개 포인트`, 180);
+    }
+    case 'approval-receipt': {
+      return cleanText(`${block.headline || ''} · ${block.targetLabel || ''}`, 180);
     }
     default:
       return '';

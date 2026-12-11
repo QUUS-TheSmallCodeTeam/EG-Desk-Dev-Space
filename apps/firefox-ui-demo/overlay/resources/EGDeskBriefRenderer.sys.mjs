@@ -2133,6 +2133,94 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
       contentHost.appendChild(wrap);
       break;
     }
+
+    case 'approval-receipt': {
+      const actionBadges = {
+        'send-email': '외부 메일 발송',
+        'shared-write': '공유 문서 저장',
+        delete: '영구 삭제',
+        'erp-save': 'ERP 전표 반영',
+        'external-post': '외부 실행 확인',
+      };
+      const statusLabels = {
+        pending: '승인 대기',
+        approved: '승인됨',
+        cancelled: '취소됨',
+      };
+      let currentStatus = block.status || 'pending';
+      const receipt = createEl(doc, 'div', {
+        className: 'egd-vbrief-approval-receipt',
+        data: {
+          testid: 'vbrief-approval-receipt',
+          actionType: block.actionType || 'external-post',
+          status: currentStatus,
+          requestId: block.requestId || block.id,
+        },
+      });
+      const head = createEl(doc, 'div', { className: 'egd-vbrief-approval-head' }, [
+        createEl(doc, 'span', { className: 'egd-vbrief-approval-kind', text: actionBadges[block.actionType] || '실행 확인' }),
+        createEl(doc, 'span', {
+          className: 'egd-vbrief-approval-status',
+          data: { testid: 'vbrief-approval-status' },
+          text: statusLabels[currentStatus] || '승인 대기',
+        }),
+      ]);
+      const statusBadge = head.children[1];
+      receipt.appendChild(head);
+      receipt.appendChild(createEl(doc, 'h4', { className: 'egd-vbrief-approval-headline', text: block.headline || block.title || '' }));
+      receipt.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-approval-target', text: `대상: ${block.targetLabel || ''}` }));
+      const previewBox = createEl(doc, 'div', {
+        className: 'egd-vbrief-approval-preview',
+        data: { testid: 'vbrief-approval-preview' },
+      });
+      for (const line of block.previewLines || []) {
+        previewBox.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-approval-line', text: line }));
+      }
+      receipt.appendChild(previewBox);
+      if (block.consequence) {
+        receipt.appendChild(createEl(doc, 'p', {
+          className: 'egd-vbrief-approval-consequence',
+          data: { testid: 'vbrief-approval-consequence' },
+          text: block.consequence,
+        }));
+      }
+      const approveBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-approval-approve-btn',
+        attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: '' } : {}) },
+        data: { testid: 'vbrief-approval-approve', requestId: block.requestId || block.id },
+        text: block.approveLabel || '승인하고 실행',
+      });
+      const cancelBtn = createEl(doc, 'button', {
+        className: 'egd-vbrief-approval-cancel-btn',
+        attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: '' } : {}) },
+        data: { testid: 'vbrief-approval-cancel', requestId: block.requestId || block.id },
+        text: block.cancelLabel || '취소',
+      });
+      const settleDecision = (decision) => {
+        if (currentStatus !== 'pending') return;
+        currentStatus = decision === 'approve' ? 'approved' : 'cancelled';
+        receipt.setAttribute('data-status', currentStatus);
+        if (statusBadge) statusBadge.textContent = statusLabels[currentStatus];
+        approveBtn.disabled = true;
+        cancelBtn.disabled = true;
+        approveBtn.setAttribute('disabled', '');
+        cancelBtn.setAttribute('disabled', '');
+        if (typeof onAction === 'function') {
+          onAction({
+            type: 'approval-decision',
+            decision,
+            requestId: block.requestId || block.id,
+            blockId: block.id,
+            actionType: block.actionType,
+          }, block);
+        }
+      };
+      approveBtn.addEventListener('click', (ev) => { ev?.stopPropagation?.(); settleDecision('approve'); });
+      cancelBtn.addEventListener('click', (ev) => { ev?.stopPropagation?.(); settleDecision('cancel'); });
+      receipt.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-approval-actions' }, [approveBtn, cancelBtn]));
+      contentHost.appendChild(receipt);
+      break;
+    }
   }
 
   const effectiveBlockForNotes = isUserNoteCalloutBlock(block) && nonEmptyText(block.body) === '새 메모' && Array.isArray(userNotes) && userNotes.length > 0 && nonEmptyText(userNotes[0]?.text)
@@ -3816,6 +3904,12 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
       case 'quadrant':
         inner = `${block.subtitle ? `<p class="sub">${escHtml(block.subtitle)}</p>` : ''}${renderStandaloneQuadrantSvg(block)}`;
         break;
+      case 'approval-receipt': {
+        const previewHtml = (block.previewLines || []).map(l => `<div>${escHtml(l)}</div>`).join('');
+        const warnHtml = block.consequence ? `<p class="sub">${escHtml(block.consequence)}</p>` : '';
+        inner = `<div class="approval-receipt"><h3>${escHtml(block.headline || '')}</h3><p>${escHtml(block.targetLabel || '')}</p><blockquote>${previewHtml}</blockquote>${warnHtml}</div>`;
+        break;
+      }
       case 'compare': {
         const renderSide = side => {
           if (!side) return '';

@@ -52477,6 +52477,9 @@
       syncReturnButton();
       scheduleEdgeDots();
       syncCardFullscreenLayout();
+      if (typeof entityFramesRuntime !== 'undefined' && entityFramesRuntime?.controller?.syncZoomLod) {
+        try { entityFramesRuntime.controller.syncZoomLod(state.zoom); } catch {}
+      }
       if (!(typeof perfZoomCompositeCameraVars === 'function' && perfZoomCompositeCameraVars(viewport, state))) { // EGDESK_PERF_ZOOM_COMPOSITE (default on): a glide frame may skip or step these 4 writes; the 4 lines stay at the base indent on purpose
       viewport.style.setProperty('--egd-camera-pan-x', state.pan.x + 'px');
       viewport.style.setProperty('--egd-camera-pan-y', state.pan.y + 'px');
@@ -57900,6 +57903,9 @@
         preziArcPlayerInstance?.cancel?.();
         syncWorkingBubbleFollowState();
       },
+      onSameCardYield: (detail) => {
+        if (detail?.notice && typeof boardNotice === 'function') boardNotice(detail.notice);
+      },
       usePreziArc: true,
       requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
       cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
@@ -57931,6 +57937,11 @@
       toggleFollowing: (opts) => toggleAgentCameraFollow(opts),
       onAgentStep: (step) => agentCameraFollowInstance.onAgentStep(step),
       onUserInput: (reason) => agentCameraFollowInstance.onUserInput(reason),
+      beginAgentCardWork: (opts) => agentCameraFollowInstance.beginAgentCardWork(opts),
+      endAgentCardWork: (cardId) => agentCameraFollowInstance.endAgentCardWork(cardId),
+      canAgentWriteCard: (cardId) => agentCameraFollowInstance.canAgentWriteCard(cardId),
+      onHumanCardInteraction: (opts) => agentCameraFollowInstance.onHumanCardInteraction(opts),
+      resumeAgentCardWork: (cardId) => agentCameraFollowInstance.resumeAgentCardWork(cardId),
       routeBrowserAgentAction: (detail) => routeBrowserAgentActionToFollow(detail),
       isFollowing: () => agentCameraFollowInstance.isFollowing(),
       getState: () => agentCameraFollowInstance.getState(),

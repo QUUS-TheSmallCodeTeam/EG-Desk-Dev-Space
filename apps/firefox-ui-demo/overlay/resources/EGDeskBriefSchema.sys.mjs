@@ -32,7 +32,33 @@ export const VISUAL_BRIEF_BLOCK_TYPES = Object.freeze([
   'sequence',
   'actions',
   'quadrant',
+  'approval-receipt',
 ]);
+export const APPROVAL_RECEIPT_ACTION_TYPES = Object.freeze([
+  'send-email',
+  'shared-write',
+  'delete',
+  'erp-save',
+  'external-post',
+]);
+export const APPROVAL_RECEIPT_STATUSES = Object.freeze(['pending', 'approved', 'cancelled']);
+const APPROVAL_JARGON_PATTERNS = Object.freeze([
+  /\btool_call_id\b/i,
+  /\bfunction_call\b/i,
+  /\bJSON\.stringify\b/,
+  /\bstack\s*trace\b/i,
+  /\bBearer\s+[A-Za-z0-9._-]{10,}/,
+  /\bsk-[A-Za-z0-9_-]{20,}\b/,
+  /^\s*\{\s*"(?:tool|args|params|call_id)"/i,
+]);
+
+export function detectApprovalReceiptJargon(text) {
+  if (typeof text !== 'string' || !text.trim()) return null;
+  for (const re of APPROVAL_JARGON_PATTERNS) {
+    if (re.test(text)) return re.source;
+  }
+  return null;
+}
 export const VISUAL_BRIEF_TIMELINE_STATUSES = Object.freeze(['done', 'active', 'upcoming', 'warn']);
 export const VISUAL_BRIEF_ACTION_TYPES = Object.freeze(['open-file', 'open-url', 'spotlight-card', 'ask-chat', 'focus-split']);
 export const VISUAL_BRIEF_SEQ_ACTOR_KINDS = Object.freeze(['user', 'agent', 'service', 'store', 'ui']);
@@ -1121,6 +1147,45 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         yAxis,
         ...(quadrants.some(Boolean) ? { quadrants } : {}),
         points,
+      };
+    }
+
+    case 'approval-receipt': {
+      const actionType = pickEnum(raw.actionType, APPROVAL_RECEIPT_ACTION_TYPES, 'external-post');
+      const headline = cleanSingleLine(raw.headline ?? raw.title, 120);
+      const targetLabel = cleanSingleLine(raw.targetLabel ?? raw.target, 160);
+      const consequence = cleanSingleLine(raw.consequence ?? raw.warning, 240);
+      const rawLines = Array.isArray(raw.previewLines) ? raw.previewLines : [];
+      const previewLines = rawLines
+        .slice(0, 6)
+        .map(line => cleanSingleLine(line, 220))
+        .filter(Boolean);
+      if (!headline || !targetLabel || previewLines.length === 0) {
+        errors.push(`${prefix}: approval-receipt requires headline, targetLabel, and at least 1 previewLine of the real affected artifact`);
+        return null;
+      }
+      const checkedFields = [headline, targetLabel, consequence, ...previewLines];
+      for (const fieldText of checkedFields) {
+        if (detectApprovalReceiptJargon(fieldText)) {
+          errors.push(`${prefix}: approval-receipt must show 1st-person plain-language artifact preview (no raw dev jargon or tokens)`);
+          return null;
+        }
+      }
+      const approveLabel = cleanSingleLine(raw.approveLabel, 36) || '승인하고 실행';
+      const cancelLabel = cleanSingleLine(raw.cancelLabel, 36) || '취소';
+      const status = pickEnum(raw.status, APPROVAL_RECEIPT_STATUSES, 'pending');
+      const requestId = cleanToken(raw.requestId) || `apr-${base.id}`;
+      return {
+        ...base,
+        actionType,
+        headline,
+        targetLabel,
+        previewLines,
+        ...(consequence ? { consequence } : {}),
+        approveLabel,
+        cancelLabel,
+        status,
+        requestId,
       };
     }
 
@@ -3157,6 +3222,15 @@ export function briefToMarkdown(brief) {
           out.push(`- ${p.label} (${p.x}, ${p.y})${p.detail ? ` | ${p.detail}` : ''}`);
         }
         out.push('```');
+        break;
+      }
+      case 'approval-receipt': {
+        out.push(`**${block.headline}** (${block.targetLabel})`);
+        for (const line of block.previewLines || []) {
+          out.push(`> ${line}`);
+        }
+        if (block.consequence) out.push(`주의: ${block.consequence}`);
+        out.push(`상태: ${block.status || 'pending'}`);
         break;
       }
     }

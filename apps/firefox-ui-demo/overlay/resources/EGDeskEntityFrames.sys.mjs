@@ -989,6 +989,125 @@ export function createEntityFrameStore(options = {}) {
  * Keeps DOM synchronized with store state, handles collapse/expand toggles,
  * drop-target hover feedback, and pointer-based frame+cards group dragging.
  */
+export const CONCEPT_ZOOM_THRESHOLDS = Object.freeze({
+  macroEnter: 0.55,
+  macroExit: 0.58,
+  microEnter: 1.15,
+});
+
+const CARD_KIND_KOREAN_LABELS = Object.freeze({
+  browser: '웹',
+  file: '파일',
+  memo: '메모',
+  terminal: '터미널',
+  chat: '대화',
+  ontology: '기억',
+  card: '카드',
+});
+
+/**
+ * Pure Concept-to-Card Semantic Zoom LOD resolver (Philosophy #3).
+ * Uses hysteresis (0.55 enter / 0.58 exit) to eliminate threshold jitter,
+ * and respects per-frame `pinOpen` override so pinned concepts never fold.
+ */
+export function resolveConceptZoomLod(zoom, { currentLod = 'meso', pinOpen = false } = {}) {
+  const z = Number.isFinite(Number(zoom)) && Number(zoom) > 0 ? Number(zoom) : 1;
+  if (z >= CONCEPT_ZOOM_THRESHOLDS.microEnter) return 'micro';
+  if (pinOpen === true) return 'meso';
+  if (currentLod === 'macro') {
+    return z >= CONCEPT_ZOOM_THRESHOLDS.macroExit ? 'meso' : 'macro';
+  }
+  return z < CONCEPT_ZOOM_THRESHOLDS.macroEnter ? 'macro' : 'meso';
+}
+
+/**
+ * Builds the Macro folded Concept Tile summary purely from REAL live cards
+ * inside the frame (zero forced physical-object / cartoon metaphors).
+ */
+export function buildConceptMacroTileModel(frame, memberCards = []) {
+  const safeCards = Array.isArray(memberCards) ? memberCards.filter(Boolean) : [];
+  const counts = new Map();
+  const previewCards = [];
+  let pulseActive = false;
+
+  for (const c of safeCards) {
+    const rawKind = String(c.kind || c.cardKind || 'card').toLowerCase();
+    const kind = Object.hasOwn(CARD_KIND_KOREAN_LABELS, rawKind) ? rawKind : 'card';
+    counts.set(kind, (counts.get(kind) || 0) + 1);
+    if (c.active || c.agentWriting) pulseActive = true;
+    if (previewCards.length < 3) {
+      previewCards.push({
+        id: String(c.id || ''),
+        kind,
+        kindLabel: CARD_KIND_KOREAN_LABELS[kind],
+        title: String(c.title || CARD_KIND_KOREAN_LABELS[kind]).trim().slice(0, 36),
+      });
+    }
+  }
+
+  const kindSummary = [...counts.entries()].map(([kind, count]) => ({
+    kind,
+    label: CARD_KIND_KOREAN_LABELS[kind] || '카드',
+    count,
+  }));
+
+  return {
+    frameId: frame?.frameId || '',
+    subjectId: frame?.subjectId || '',
+    title: String(frame?.label || '').trim(),
+    cardCount: Math.max(safeCards.length, Array.isArray(frame?.cardIds) ? frame.cardIds.length : 0),
+    kindSummary,
+    previewCards,
+    pulseActive,
+    pinOpen: Boolean(frame?.pinOpen),
+  };
+}
+
+/**
+ * Computes directional cubic Bezier causal/temporal flow edges between Concept Frames.
+ */
+export function computeConceptFlowEdges(frames = [], links = []) {
+  const byId = new Map();
+  for (const f of Array.isArray(frames) ? frames : []) {
+    if (!f?.frameId) continue;
+    const rect = resolveEntityFrameDisplayRect(f);
+    if (rect) byId.set(f.frameId, { frame: f, rect });
+  }
+  const edges = [];
+  for (const link of Array.isArray(links) ? links : []) {
+    if (!link?.fromFrameId || !link?.toFrameId || link.fromFrameId === link.toFrameId) continue;
+    const a = byId.get(link.fromFrameId);
+    const b = byId.get(link.toFrameId);
+    if (!a || !b) continue;
+    const aCx = a.rect.x + a.rect.width / 2;
+    const aCy = a.rect.y + a.rect.height / 2;
+    const bCx = b.rect.x + b.rect.width / 2;
+    const bCy = b.rect.y + b.rect.height / 2;
+    const ltr = bCx >= aCx;
+    const x1 = Math.round(ltr ? a.rect.x + a.rect.width : a.rect.x);
+    const y1 = Math.round(aCy);
+    const x2 = Math.round(ltr ? b.rect.x : b.rect.x + b.rect.width);
+    const y2 = Math.round(bCy);
+    const ctrl = Math.max(40, Math.min(180, Math.abs(x2 - x1) * 0.45));
+    const c1x = Math.round(ltr ? x1 + ctrl : x1 - ctrl);
+    const c2x = Math.round(ltr ? x2 - ctrl : x2 + ctrl);
+    const midX = Math.round(0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2);
+    const midY = Math.round(0.5 * (y1 + y2));
+    edges.push({
+      id: link.id || `${link.fromFrameId}->${link.toFrameId}`,
+      fromFrameId: link.fromFrameId,
+      toFrameId: link.toFrameId,
+      kind: ['causal', 'temporal', 'reference'].includes(link.kind) ? link.kind : 'causal',
+      label: String(link.label || '').trim().slice(0, 40),
+      d: `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`,
+      from: { x: x1, y: y1 },
+      to: { x: x2, y: y2 },
+      midpoint: { x: midX, y: midY },
+    });
+  }
+  return edges;
+}
+
 export function createEntityFrameController(doc, options = {}) {
   const store = options.store || createEntityFrameStore(options);
   const container = options.container || null;
@@ -1001,6 +1120,9 @@ export function createEntityFrameController(doc, options = {}) {
     : onOpenSubject;
 
   const nodes = new Map();
+  const pinnedOpenIds = new Set();
+  const lodByFrameId = new Map();
+  let lastZoom = 1;
   let activeDropFrameId = null;
   let activePreziFrameId = null;
   let preziActiveTimer = null;
@@ -1079,6 +1201,19 @@ export function createEntityFrameController(doc, options = {}) {
     });
     metaEl.appendChild(inspectBtn);
 
+    const pinOpenBtn = doc.createElement('button');
+    pinOpenBtn.type = 'button';
+    pinOpenBtn.className = 'egd-entity-frame-pin-open-btn';
+    pinOpenBtn.setAttribute('data-testid', 'entity-frame-pin-open');
+    pinOpenBtn.setAttribute('aria-pressed', 'false');
+    pinOpenBtn.setAttribute('title', '축소 시에도 펼쳐 두기');
+    pinOpenBtn.textContent = '펼쳐두기';
+    pinOpenBtn.addEventListener?.('click', (ev) => {
+      ev?.stopPropagation?.();
+      togglePinOpen(frame.frameId);
+    });
+    metaEl.appendChild(pinOpenBtn);
+
     const collapseBtn = doc.createElement('button');
     collapseBtn.type = 'button';
     collapseBtn.className = 'egd-entity-frame-collapse-btn';
@@ -1097,6 +1232,12 @@ export function createEntityFrameController(doc, options = {}) {
     summaryEl.setAttribute('data-testid', 'entity-frame-summary');
     root.appendChild(summaryEl);
 
+    const macroStackEl = doc.createElement('div');
+    macroStackEl.className = 'egd-entity-frame-macro-stack';
+    macroStackEl.setAttribute('data-testid', 'entity-frame-macro-stack');
+    macroStackEl.hidden = true;
+    root.appendChild(macroStackEl);
+
     const emptyEl = doc.createElement('div');
     emptyEl.className = 'egd-entity-frame-empty';
     emptyEl.setAttribute('data-testid', 'entity-frame-empty');
@@ -1107,7 +1248,7 @@ export function createEntityFrameController(doc, options = {}) {
       container.appendChild(root);
     }
 
-    const entry = { root, header, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, collapseBtn, summaryEl, emptyEl };
+    const entry = { root, header, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, pinOpenBtn, collapseBtn, summaryEl, macroStackEl, emptyEl };
     nodes.set(frame.frameId, entry);
     return entry;
   };
@@ -1342,10 +1483,59 @@ export function createEntityFrameController(doc, options = {}) {
     nodes.clear();
   };
 
-  return {
+    const togglePinOpen = (frameId, forcePin = undefined) => {
+      const next = forcePin === undefined ? !pinnedOpenIds.has(frameId) : Boolean(forcePin);
+      if (next) pinnedOpenIds.add(frameId);
+      else pinnedOpenIds.delete(frameId);
+      syncZoomLod(lastZoom);
+      return next;
+    };
+
+    const syncZoomLod = (zoom, { resolveMemberCards = null } = {}) => {
+      if (Number.isFinite(Number(zoom)) && Number(zoom) > 0) lastZoom = Number(zoom);
+      const summary = [];
+      for (const frame of store.listFrames()) {
+        const entry = nodes.get(frame.frameId);
+        if (!entry) continue;
+        const pinOpen = pinnedOpenIds.has(frame.frameId);
+        const prevLod = lodByFrameId.get(frame.frameId) || 'meso';
+        const nextLod = resolveConceptZoomLod(lastZoom, { currentLod: prevLod, pinOpen });
+        lodByFrameId.set(frame.frameId, nextLod);
+        entry.root.setAttribute('data-zoom-lod', nextLod);
+        entry.root.setAttribute('data-pin-open', pinOpen ? 'true' : 'false');
+        entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinOpen ? 'true' : 'false');
+        if (entry.macroStackEl) {
+          if (nextLod === 'macro' && !frame.collapsed) {
+            const members = typeof resolveMemberCards === 'function'
+              ? resolveMemberCards(frame)
+              : frame.cardIds.map((id) => ({ id, kind: 'card', title: id }));
+            const model = buildConceptMacroTileModel({ ...frame, pinOpen }, members);
+            entry.macroStackEl.hidden = false;
+            entry.macroStackEl.setAttribute('data-pulse', model.pulseActive ? 'true' : 'false');
+            const badgeNodes = model.kindSummary.map((k) => {
+              const b = doc.createElement('span');
+              b.className = 'egd-entity-frame-macro-badge';
+              b.textContent = `${k.label} ${k.count}`;
+              return b;
+            });
+            entry.macroStackEl.replaceChildren?.(...badgeNodes);
+          } else {
+            entry.macroStackEl.hidden = true;
+          }
+        }
+        summary.push({ frameId: frame.frameId, lod: nextLod, pinOpen });
+      }
+      return summary;
+    };
+
+    return {
     store,
     syncAll,
     syncFrame,
+    syncZoomLod,
+    togglePinOpen,
+    isPinnedOpen: (frameId) => pinnedOpenIds.has(frameId),
+    getZoomLod: (frameId) => lodByFrameId.get(frameId) || 'meso',
     setDropTarget,
     setDropHighlight,
     adoptCardIntoFrame,
