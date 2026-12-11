@@ -10,6 +10,7 @@ import { createBriefMcpServer, VISUAL_BRIEF_ROUTING_POLICY } from '../helper/egd
 import { ONTOLOGY_HUMAN_MAP_TEXT } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 import { createSpatialBriefController } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs';
 import { createVisualBriefHost } from '../overlay/resources/EGDeskVisualBriefHost.sys.mjs';
+import { createAgentWikiRuntime } from '../helper/agent-wiki-runtime.mjs';
 
 function makeMinimalDom() {
   const makeNode = (tag, ns = null) => {
@@ -315,7 +316,7 @@ test('Wave 3 Upgrade 2: Persistent Approval Receipt POST /v1/brief/:id/approval 
   }
 });
 
-test('Wave 3 Upgrade 3: Ontology Agent Wiki friendly source labels & i18n copy completeness', () => {
+test('Wave 3 Upgrade 3: Ontology Agent Wiki friendly source labels, i18n copy, and ACL-safe live search filtering', () => {
   assert.equal(ONTOLOGY_HUMAN_MAP_TEXT.wikiFormatSource('file://repo/docs/release-checklist.md'), '문서 · release-checklist.md');
   assert.equal(ONTOLOGY_HUMAN_MAP_TEXT.wikiFormatSource('drive://finance-restricted/q4-price.xlsx'), '공유 드라이브 · q4-price.xlsx');
   assert.equal(ONTOLOGY_HUMAN_MAP_TEXT.wikiFormatSource('https://example.org/docs/guide'), '웹 · example.org');
@@ -323,6 +324,23 @@ test('Wave 3 Upgrade 3: Ontology Agent Wiki friendly source labels & i18n copy c
   assert.equal(ONTOLOGY_HUMAN_MAP_TEXT.wikiInspectClose, '접기');
   assert.match(ONTOLOGY_HUMAN_MAP_TEXT.wikiInspectRevisionLabel(3), /3/);
   assert.match(ONTOLOGY_HUMAN_MAP_TEXT.wikiSearchEmpty('견적'), /견적/);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-wave3-wiki-search-'));
+  const rt = createAgentWikiRuntime({ dataDir: dir });
+  try {
+    rt.putPage({ title: '릴리스 사전 검수 체크리스트', summary: '배포 전 점검', body: '본문1', sourceRef: 'file://repo/docs/release.md' });
+    rt.putPage({ title: '고객사 견적 발송 기준', summary: '견적 메일 승인', body: '본문2', sourceRef: 'file://repo/docs/quote.md' });
+    rt.putPage({ title: '제한 견적 단가표', summary: '격리 대상', body: '본문3', sourceRef: 'drive://restricted/quote.xlsx' });
+    rt.revokeSourceAcl({ sourcePattern: 'drive://restricted/*', reason: 'test_acl' });
+
+    const filtered = rt.listIndex({ query: '견적' });
+    assert.equal(filtered.items.length, 1);
+    assert.equal(filtered.items[0].title, '고객사 견적 발송 기준');
+    assert.equal(filtered.quarantinedCount, 1);
+  } finally {
+    rt.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('Wave 3 Upgrade 4: MCP egdesk_present_brief returns Philosophy #12 1-line chatPointerLine and templates expose routingPolicy', async () => {

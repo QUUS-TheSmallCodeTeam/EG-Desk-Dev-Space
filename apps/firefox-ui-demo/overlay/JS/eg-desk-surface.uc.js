@@ -57264,6 +57264,9 @@
         controller.syncAll();
         return res;
       },
+      setConceptLinks: (links) => controller.setConceptLinks(links),
+      getConceptLinks: () => controller.getConceptLinks(),
+      syncFlowEdges: () => controller.syncFlowEdges(),
       updateDropTargetForCard: (card, cardRect) => {
         const frames = store.listFrames();
         if (!frames.length) {

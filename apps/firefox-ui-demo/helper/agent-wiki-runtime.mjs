@@ -281,6 +281,7 @@ export function createAgentWikiRuntime({
       includeArchived: Boolean(includeArchived),
       limit: Math.max(1, Math.min(200, Number(limit) || 60)),
     })
+    const needle = String(query || '').trim().toLowerCase()
     const items = []
     let quarantinedCount = 0
     for (const item of raw.items || []) {
@@ -289,6 +290,17 @@ export function createAgentWikiRuntime({
       if (!verdict.allowed) {
         quarantinedCount += 1
         continue
+      }
+      if (needle) {
+        const hay = [
+          item.title,
+          item.summary,
+          item.kind,
+          item.id,
+          srcRef,
+          ...(Array.isArray(item.tags) ? item.tags : []),
+        ].filter(Boolean).join(' ').toLowerCase()
+        if (!hay.includes(needle)) continue
       }
       items.push({
         ...item,
