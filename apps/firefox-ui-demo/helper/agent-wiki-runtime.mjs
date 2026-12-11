@@ -107,7 +107,31 @@ const STICKY_META_ALL_CHAIN_RE = /%(?:25)+(?:2f|5c|2e)/iy
 const STICKY_DOT_CHAIN_RE = /%(?:25)+2e/iy
 const STICKY_DOT_SLASH_CHAIN_RE = /%(?:25)+(?:2e|2f)/iy
 const STICKY_DOT_BACKSLASH_CHAIN_RE = /%(?:25)+(?:2e|5c)/iy
-const DOT_SENTINEL = '~EGD2E~'
+
+function trimAsciiC0AndSpace(raw) {
+  const s = String(raw || '')
+  let start = 0
+  let end = s.length
+  while (start < end && s.charCodeAt(start) <= 0x20) start += 1
+  while (end > start && s.charCodeAt(end - 1) <= 0x20) end -= 1
+  return s.slice(start, end)
+}
+
+function stripTrailingDots(raw) {
+  const s = String(raw || '')
+  let end = s.length
+  while (end > 0 && s.charCodeAt(end - 1) === 46) end -= 1
+  return end === s.length ? s : s.slice(0, end)
+}
+
+function normalizeMailtoRecipient(raw) {
+  const cleaned = trimAsciiC0AndSpace(String(raw || '').replace(/[\t\r\n]/g, '')).toLowerCase()
+  const atIdx = cleaned.lastIndexOf('@')
+  if (atIdx < 0) return cleaned
+  const local = cleaned.slice(0, atIdx)
+  const domain = stripTrailingDots(cleaned.slice(atIdx + 1))
+  return `${local}@${domain}`
+}
 
 function getGuardedMetaChainRe(metaMode) {
   switch (metaMode) {
@@ -250,8 +274,9 @@ function decodeMetaGuardedPass(cur, metaMode) {
             out += cur.slice(i, j + 2)
             i = j + 2
           } else if (tailHex === '25') {
-            // Multiple %25 before non-hex (e.g. sec%2525ret) -> collapse cleanly to single literal %25
-            out += '%25'
+            // Multiple %25 before non-hex (e.g. 100%2525/secret or sec%2525ret) -> decode to literal '%'
+            // Safe because next chars are non-hex, so this cannot fabricate a %HH escape.
+            out += '%'
             i = j + 2
           } else {
             // Non-meta %25...XX -> collapse all %25 layers directly to %XX so next step decodes it
@@ -259,7 +284,8 @@ function decodeMetaGuardedPass(cur, metaMode) {
             i = j
           }
         } else {
-          out += tok3
+          // Standalone %25 before non-hex (e.g. 100%25/secret) -> decode to literal '%'
+          out += '%'
           i += 3
         }
         continue
@@ -344,40 +370,75 @@ function safeDecodeUriSegment(raw, { metaMode = 'decode-all' } = {}) {
   return cur.normalize('NFC')
 }
 
-function normalizeAclHost(rawHost) {
-  let host = safeDecodeUriSegment(rawHost || '', { metaMode: 'decode-all' }).toLowerCase()
-  // Strip trailing DNS root dot(s) on non-IPv6 hosts (e.g. corp.example. -> corp.example)
+function normalizeAclHost(rawHost, scheme = 'http') {
+  let host = safeDecodeUriSegment(rawHost || '', { metaMode: 'decode-all' })
+    .replace(/[\t\r\n]/g, '')
+    .toLowerCase()
+  if (!host) return ''
+  if (!host.startsWith('[')) {
+    host = stripTrailingDots(host)
+  }
+  if (!host) return ''
+  if (scheme === 'file' && host === 'localhost') return ''
+  // Canonicalize IPv4 shorthand/hex/octal, IPv6, UTS#46 fullwidth/IDNA dots, and Punycode via WHATWG URL
+  try {
+    const probeScheme = ['http', 'https', 'ws', 'wss', 'ftp'].includes(scheme) ? scheme : 'http'
+    const canonical = new URL(`${probeScheme}://${host}`).hostname
+    if (canonical) host = canonical.toLowerCase()
+  } catch {}
   if (host && !host.startsWith('[')) {
-    host = host.replace(/\.+$/, '')
+    host = stripTrailingDots(host)
   }
   return host
 }
 
+function normalizeDriveOrSchemePath(decodedPath, scheme) {
+  const withSlash = decodedPath.startsWith('/') ? decodedPath : `/${decodedPath}`
+  // Windows file:///c:/../secret -> clamp '..' at drive root and uppercase drive letter -> /C:/secret
+  if (scheme === 'file' && /^\/[A-Za-z]:(?:\/|$)/.test(withSlash)) {
+    const drive = withSlash[1].toUpperCase()
+    const rest = withSlash.length > 3 ? withSlash.slice(3) : '/'
+    const sub = rest.startsWith('/') ? rest : `/${rest}`
+    const hadTrailingSlash = sub.endsWith('/') && sub.length > 1
+    let normSub = path.posix.normalize(sub)
+    if (hadTrailingSlash && !normSub.endsWith('/')) normSub += '/'
+    return `/${drive}:${normSub}`
+  }
+  const hadTrailingSlash = withSlash.endsWith('/') && withSlash.length > 1
+  let normPath = path.posix.normalize(withSlash)
+  if (hadTrailingSlash && !normPath.endsWith('/')) normPath += '/'
+  return normPath
+}
+
 function shieldEncodedDotsForWhatwgUrl(urlStr) {
   // Shield single-encoded %2e in path/query so WHATWG new URL() does not collapse /secret/%2e%2e/public to /public
-  // before preserve-all / preserve-dots ACL inspection runs.
+  // before preserve-all / preserve-dots ACL inspection runs. Generates a collision-free sentinel absent from urlStr.
   const schemeEnd = urlStr.indexOf(':')
-  if (schemeEnd < 0) return { shielded: urlStr, hasShield: false }
+  if (schemeEnd < 0) return { shielded: urlStr, hasShield: false, sentinel: '' }
   const afterScheme = urlStr.slice(schemeEnd + 1)
   const slashPrefix = /^[\\/]*/.exec(afterScheme)?.[0] || ''
   const afterSlashes = afterScheme.slice(slashPrefix.length)
   const pathStartRel = afterSlashes.search(/[\\/?#]/)
-  if (pathStartRel < 0) return { shielded: urlStr, hasShield: false }
+  if (pathStartRel < 0) return { shielded: urlStr, hasShield: false, sentinel: '' }
   const head = urlStr.slice(0, schemeEnd + 1 + slashPrefix.length + pathStartRel)
   const tail = urlStr.slice(head.length)
-  if (!/%2e/i.test(tail)) return { shielded: urlStr, hasShield: false }
-  return { shielded: head + tail.replace(/%2e/gi, DOT_SENTINEL), hasShield: true }
+  if (!/%2e/i.test(tail)) return { shielded: urlStr, hasShield: false, sentinel: '' }
+  let sentinel = '~EGD2E~'
+  while (urlStr.includes(sentinel)) sentinel += '_'
+  return { shielded: head + tail.replace(/%2e/gi, sentinel), hasShield: true, sentinel }
 }
 
-function normalizeUriForAclMatch(raw, { metaMode = 'decode-all' } = {}) {
-  // Strip leading/trailing ASCII C0 controls and whitespace per WHATWG URL spec
-  const s = String(raw || '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '').normalize('NFC')
+function normalizeUriForAclMatch(raw, { metaMode = 'decode-all', allowWildcard = false } = {}) {
+  // Strip leading/trailing ASCII C0 controls and whitespace per WHATWG URL spec (O(N), zero regex backtracking)
+  const s = trimAsciiC0AndSpace(raw).normalize('NFC')
   if (!s) return ''
-  const trailingWildcard = s.endsWith('*')
+  // Only strip trailing '*' when normalizing ACL policy patterns, NEVER on sourceRef candidates (RFC 3986 literal '*')
+  const trailingWildcard = allowWildcard && s.endsWith('*')
   const core = trailingWildcard ? s.slice(0, -1) : s
   // WHATWG URL strips ASCII \t, \r, \n anywhere inside the input before parsing
   const coreNoTabNl = core.replace(/[\t\r\n]/g, '')
   const preserveDots = metaMode !== 'decode-all'
+  const preserveBackslash = metaMode === 'preserve-all' || metaMode === 'preserve-backslash-decode-slash'
   // Match 2+ char URL schemes (excludes 1-char Windows drive letters like C:\) including 0/1/backslash slash forms
   const schemeProbe = /^([A-Za-z][A-Za-z0-9+.-]+):/.exec(coreNoTabNl)
   if (schemeProbe) {
@@ -385,51 +446,59 @@ function normalizeUriForAclMatch(raw, { metaMode = 'decode-all' } = {}) {
     const isSpecialNonFile = ['http', 'https', 'ws', 'wss', 'ftp'].includes(probedScheme)
     const isSpecialScheme = isSpecialNonFile || probedScheme === 'file'
     const hasDoubleSlash = /^([A-Za-z][A-Za-z0-9+.-]+):[\\/]{2}/.test(coreNoTabNl)
-    const baseInput = isSpecialScheme ? coreNoTabNl : coreNoTabNl.replace(/\\/g, '/')
+    // Preserve literal '\' on non-special schemes (e.g. drive://) when metaMode preserves backslashes
+    const baseInput = (isSpecialScheme || preserveBackslash) ? coreNoTabNl : coreNoTabNl.replace(/\\/g, '/')
     if (isSpecialScheme || hasDoubleSlash) {
-      const { shielded: parseInput, hasShield } = preserveDots
+      const { shielded: parseInput, hasShield, sentinel } = preserveDots
         ? shieldEncodedDotsForWhatwgUrl(baseInput)
-        : { shielded: baseInput, hasShield: false }
-      const unshield = (str) => (hasShield ? str.replaceAll(DOT_SENTINEL, '%2e') : str)
+        : { shielded: baseInput, hasShield: false, sentinel: '' }
+      const unshield = (str) => (hasShield ? str.replaceAll(sentinel, '%2e') : str)
       try {
         const u = new URL(parseInput)
         const scheme = u.protocol.replace(/:$/, '').toLowerCase()
         const hasAuthority = Boolean(u.hostname) || scheme === 'file' || /^([A-Za-z][A-Za-z0-9+.-]+):\/\//.test(baseInput)
         if (hasAuthority) {
-          const host = normalizeAclHost(u.hostname || '')
+          const host = normalizeAclHost(u.hostname || '', scheme)
           const port = u.port ? `:${u.port}` : ''
           const rawPath = unshield(u.pathname || '/')
-          const decodedPath = (metaMode === 'preserve-all' || metaMode === 'preserve-backslash-decode-slash')
-            ? safeDecodeUriSegment(rawPath, { metaMode })
-            : safeDecodeUriSegment(rawPath, { metaMode }).replace(/\\/g, '/')
-          const hadTrailingSlash = decodedPath.endsWith('/') && decodedPath.length > 1
-          let normPath = path.posix.normalize(decodedPath.startsWith('/') ? decodedPath : `/${decodedPath}`)
-          if (hadTrailingSlash && !normPath.endsWith('/')) normPath += '/'
-          const decodedSearch = u.search ? safeDecodeUriSegment(unshield(u.search), { metaMode }) : ''
-          const decodedHash = u.hash ? safeDecodeUriSegment(unshield(u.hash), { metaMode }) : ''
+          let decodedPath = safeDecodeUriSegment(rawPath, { metaMode }).replace(/[\t\r\n]/g, '')
+          if (!preserveBackslash) decodedPath = decodedPath.replace(/\\/g, '/')
+          const normPath = normalizeDriveOrSchemePath(decodedPath, scheme)
+          const decodedSearch = u.search ? safeDecodeUriSegment(unshield(u.search), { metaMode }).replace(/[\t\r\n]/g, '') : ''
+          const decodedHash = u.hash ? safeDecodeUriSegment(unshield(u.hash), { metaMode }).replace(/[\t\r\n]/g, '') : ''
           return `${scheme}://${host}${port}${normPath}${decodedSearch}${decodedHash}${trailingWildcard ? '*' : ''}`.normalize('NFC')
         }
       } catch {
         // Fallback for non-standard scheme patterns (e.g. file://root/*, custom schemes, or encoded special-scheme host)
       }
-      const preSlashed = coreNoTabNl.replace(/\\/g, '/')
+      const preSlashed = (isSpecialScheme || !preserveBackslash) ? coreNoTabNl.replace(/\\/g, '/') : coreNoTabNl
       // Special non-file schemes strip arbitrary leading slashes (\/+) per WHATWG URL; file/custom schemes strip up to 2
       const schemeMatch = isSpecialNonFile
         ? /^([A-Za-z][A-Za-z0-9+.-]+):\/*([^/?#]*)(.*)$/.exec(preSlashed)
         : /^([A-Za-z][A-Za-z0-9+.-]+):\/{0,2}([^/?#]*)(.*)$/.exec(preSlashed)
       if (schemeMatch) {
         const scheme = schemeMatch[1].toLowerCase()
-        // Strip up to the LAST '@' per RFC 3986 userinfo rules (handles a@b@host)
-        let rawAuthority = safeDecodeUriSegment(schemeMatch[2], { metaMode: 'decode-all' }).toLowerCase().replace(/^.*@/, '')
+        // Strip up to the LAST '@' per RFC 3986 userinfo rules (handles a@b@host) + WHATWG tab/nl strip
+        let rawAuthority = safeDecodeUriSegment(schemeMatch[2], { metaMode: 'decode-all' })
+          .replace(/[\t\r\n]/g, '')
+          .toLowerCase()
+          .replace(/^.*@/, '')
         let portStr = ''
-        const portMatch = /:0*(\d+)$/.exec(rawAuthority)
-        if (portMatch) {
-          portStr = `:${Number(portMatch[1])}`
-          rawAuthority = rawAuthority.slice(0, portMatch.index)
+        let drivePrefix = ''
+        if (scheme === 'file' && /^[a-z]:$/i.test(rawAuthority)) {
+          // Preserve Windows drive letter in file://C:/... fallback instead of stripping trailing ':'
+          drivePrefix = `/${rawAuthority[0].toUpperCase()}:`
+          rawAuthority = ''
         } else {
-          rawAuthority = rawAuthority.replace(/:$/, '')
+          const portMatch = /:(\d+)$/.exec(rawAuthority)
+          if (portMatch) {
+            portStr = `:${Number(portMatch[1])}`
+            rawAuthority = rawAuthority.slice(0, portMatch.index)
+          } else {
+            rawAuthority = rawAuthority.replace(/:$/, '')
+          }
         }
-        const host = normalizeAclHost(rawAuthority)
+        const host = normalizeAclHost(rawAuthority, scheme)
         if (
           ((scheme === 'https' || scheme === 'wss') && portStr === ':443')
           || ((scheme === 'http' || scheme === 'ws') && portStr === ':80')
@@ -439,32 +508,37 @@ function normalizeUriForAclMatch(raw, { metaMode = 'decode-all' } = {}) {
         }
         const rest = schemeMatch[3] || ''
         const qIdx = rest.search(/[?#]/)
-        const rawPath = qIdx >= 0 ? rest.slice(0, qIdx) : rest
-        const tail = qIdx >= 0 ? safeDecodeUriSegment(rest.slice(qIdx), { metaMode }) : ''
-        const decoded = (metaMode === 'preserve-all' || metaMode === 'preserve-backslash-decode-slash')
-          ? safeDecodeUriSegment(rawPath || '/', { metaMode })
-          : safeDecodeUriSegment(rawPath || '/', { metaMode }).replace(/\\/g, '/')
-        const hadTrailingSlash = decoded.endsWith('/') && decoded.length > 1
-        let normPath = path.posix.normalize(decoded.startsWith('/') ? decoded : `/${decoded}`)
-        if (hadTrailingSlash && !normPath.endsWith('/')) normPath += '/'
+        const rawPath = (drivePrefix ? `${drivePrefix}${qIdx >= 0 ? rest.slice(0, qIdx) : rest}` : (qIdx >= 0 ? rest.slice(0, qIdx) : rest))
+        const tail = qIdx >= 0 ? safeDecodeUriSegment(rest.slice(qIdx), { metaMode }).replace(/[\t\r\n]/g, '') : ''
+        let decoded = safeDecodeUriSegment(rawPath || '/', { metaMode }).replace(/[\t\r\n]/g, '')
+        if (!preserveBackslash) decoded = decoded.replace(/\\/g, '/')
+        const normPath = normalizeDriveOrSchemePath(decoded, scheme)
         return `${scheme}://${host}${portStr}${normPath}${tail}${trailingWildcard ? '*' : ''}`.normalize('NFC')
       }
     } else {
       // Non-authority opaque schemes (e.g. mailto:alice@corp.example, urn:isbn:...) keep opaque body intact
-      let opaqueBody = safeDecodeUriSegment(coreNoTabNl.slice(schemeProbe[0].length), { metaMode })
-      if (probedScheme === 'mailto') opaqueBody = opaqueBody.toLowerCase()
+      let opaqueBody = safeDecodeUriSegment(coreNoTabNl.slice(schemeProbe[0].length), { metaMode }).replace(/[\t\r\n]/g, '')
+      if (probedScheme === 'mailto') {
+        const qIdx = opaqueBody.search(/[?#]/)
+        const addrPart = qIdx >= 0 ? opaqueBody.slice(0, qIdx) : opaqueBody
+        const tailPart = qIdx >= 0 ? opaqueBody.slice(qIdx).toLowerCase() : ''
+        const normAddrs = addrPart.split(',').map(normalizeMailtoRecipient).join(',')
+        opaqueBody = `${normAddrs}${tailPart}`
+      }
       return `${probedScheme}:${opaqueBody}${trailingWildcard ? '*' : ''}`.normalize('NFC')
     }
   }
-  // Canonicalize literal Windows backslashes (\ -> /) BEFORE preserve-meta decoding (leaves encoded %5C intact!)
-  const slashedCore = coreNoTabNl.replace(/\\/g, '/')
-  const decoded = (metaMode === 'preserve-all' || metaMode === 'preserve-backslash-decode-slash')
-    ? safeDecodeUriSegment(slashedCore, { metaMode })
-    : safeDecodeUriSegment(slashedCore, { metaMode }).replace(/\\/g, '/')
-  let norm = decoded.includes('/') ? path.posix.normalize(decoded) : decoded
-  // Canonicalize 1-char Windows drive letter case (e.g. c:/secret/doc -> C:/secret/doc)
-  if (/^[a-z]:\//i.test(norm)) {
-    norm = `${norm[0].toUpperCase()}${norm.slice(1)}`
+  // Preserve literal '\' on POSIX paths when metaMode preserves backslash; convert '\' -> '/' on backslash-decoding modes
+  const slashedCore = preserveBackslash ? coreNoTabNl : coreNoTabNl.replace(/\\/g, '/')
+  let decoded = safeDecodeUriSegment(slashedCore, { metaMode }).replace(/[\t\r\n]/g, '')
+  if (!preserveBackslash) decoded = decoded.replace(/\\/g, '/')
+  let norm
+  if (/^[A-Za-z]:\//.test(decoded)) {
+    // Clamp '..' at Windows drive root (C:\..\secret\doc -> C:/secret/doc) and uppercase drive letter
+    const sub = path.posix.normalize(decoded.slice(2))
+    norm = `${decoded[0].toUpperCase()}:${sub}`
+  } else {
+    norm = decoded.includes('/') ? path.posix.normalize(decoded) : decoded
   }
   return `${norm}${trailingWildcard ? '*' : ''}`.normalize('NFC')
 }
@@ -473,6 +547,16 @@ function matchesNormalizedPattern(normSource, normPattern) {
   if (!normSource || !normPattern) return false
   if (normPattern.endsWith('*')) {
     return normSource.startsWith(normPattern.slice(0, -1))
+  }
+  // RFC 6068 multi-recipient mailto: matching (e.g. mailto:bob@a.example,alice@corp.example vs mailto:alice@corp.example)
+  if (normPattern.startsWith('mailto:') && normSource.startsWith('mailto:')) {
+    const patBody = normPattern.slice(7)
+    if (patBody && !/[?#, ]/.test(patBody)) {
+      const srcBody = normSource.slice(7)
+      const qIdx = srcBody.search(/[?#]/)
+      const addrList = (qIdx >= 0 ? srcBody.slice(0, qIdx) : srcBody).split(',')
+      if (addrList.some(addr => normalizeMailtoRecipient(addr) === patBody)) return true
+    }
   }
   // All scheme-qualified URIs (both scheme:// and opaque scheme:, e.g. mailto:) AND absolute POSIX/Windows paths
   // use strict boundary matching (prevents /secret matching /secret-public, mailto:a@b matching mailto:a@b.other.example)
@@ -496,24 +580,22 @@ const ACL_META_MODES = Object.freeze([
   'decode-all',
 ])
 
-function checkCandidateAgainstPattern(candidate, normPattern) {
+function collectNormalizedCandidatesForLayer(layer, outSet) {
   for (const metaMode of ACL_META_MODES) {
-    const norm = normalizeUriForAclMatch(candidate, { metaMode })
-    if (matchesNormalizedPattern(norm, normPattern)) return true
+    const norm = normalizeUriForAclMatch(layer, { metaMode, allowWildcard: false })
+    if (norm) outSet.add(norm)
     const stripped = stripOnlyInvalidPercentBytes(norm, metaMode)
     if (stripped.strippedAny) {
-      const renorm = normalizeUriForAclMatch(stripped.text, { metaMode })
-      if (matchesNormalizedPattern(renorm, normPattern)) return true
+      const renorm = normalizeUriForAclMatch(stripped.text, { metaMode, allowWildcard: false })
+      if (renorm) outSet.add(renorm)
     }
   }
-  return false
 }
 
 /**
- * Exact bit-for-bit O(N) acceleration when every %HH token in `str` is %25 and every %(?:25)+ run
- * has length >= 2: peeling (minRun - 1) copies of '25' from each run is mathematically identical to
- * executing decodeOneLayerRaw (minRun - 1) times, eliminating any pass-count cliff on arbitrary-depth
- * asymmetric nested encoding (e.g. 500x vs 501x).
+ * Exact bit-for-bit O(N) acceleration when every DECODABLE %HH token in `str` is %25 and every %(?:25)+ run
+ * has length >= 2: undecodable %HH bytes (e.g. #%FF, %C0) are ignored by decodeOneLayerRaw on every pass, so
+ * skipping them preserves exact equivalence while preventing #%FF from disabling acceleration.
  */
 function fastForwardUniformPercent25Layers(str) {
   let minRun = Infinity
@@ -529,6 +611,11 @@ function fastForwardUniformPercent25Layers(str) {
       continue
     }
     if (str.slice(i + 1, i + 3).toLowerCase() !== '25') {
+      const res = decodeSingleUtf8At(str, i)
+      if (!res.ok) {
+        i += res.span
+        continue
+      }
       return null
     }
     hasRun = true
@@ -562,17 +649,13 @@ function fastForwardUniformPercent25Layers(str) {
   return out
 }
 
-function matchesSourcePattern(sourceText, pattern) {
-  if (!sourceText || !pattern) return false
-  if (pattern === '*') return true
-  const normPattern = normalizeUriForAclMatch(pattern, { metaMode: 'decode-all' })
-  // Complete RFC 3986 / WHATWG proxy-decode lattice evaluation:
-  // Walks EVERY intermediate single-pass decode layer (k = 0, 1, 2, ..., fixpoint) with exact O(N)
-  // uniform-%25 acceleration and evaluates all 5 slash/backslash/dot meta modes + invalid-UTF8-stripped,
-  // closing symmetric & asymmetric multi-hop proxy bypasses with zero false positives.
-  let layer = String(sourceText || '').replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, '').replace(/[\t\r\n]/g, '')
-  for (let pass = 0; pass <= MAX_URI_DECODE_PASSES; pass += 1) {
-    if (checkCandidateAgainstPattern(layer, normPattern)) return true
+function collectProxyDecodeLatticeCandidates(initialLayer) {
+  const outSet = new Set()
+  let layer = initialLayer
+  // Distinct non-uniform encoding depths in length N are bounded by O(sqrt(N)) because sum(1..k) = k(k+1)/2
+  const maxPasses = Math.max(MAX_URI_DECODE_PASSES, Math.min(2048, Math.ceil(Math.sqrt(layer.length) * 4) + 32))
+  for (let pass = 0; pass <= maxPasses; pass += 1) {
+    collectNormalizedCandidatesForLayer(layer, outSet)
     const jumped = fastForwardUniformPercent25Layers(layer)
     if (jumped !== null && jumped !== layer) {
       layer = jumped
@@ -581,6 +664,46 @@ function matchesSourcePattern(sourceText, pattern) {
     const nextLayer = decodeOneLayerRaw(layer)
     if (nextLayer === layer) break
     layer = nextLayer
+  }
+  return outSet
+}
+
+function buildSourceAclCandidateProfile(sourceText) {
+  const baseLayer = trimAsciiC0AndSpace(sourceText).replace(/[\t\r\n]/g, '')
+  const qhIdx = baseLayer.search(/[?#]/)
+  let fullSet = null
+  let headSet = null
+  return {
+    hasQueryOrHash: qhIdx > 0,
+    getFullCandidates() {
+      if (!fullSet) fullSet = collectProxyDecodeLatticeCandidates(baseLayer)
+      return fullSet
+    },
+    getHeadCandidates() {
+      if (qhIdx <= 0) return null
+      if (!headSet) headSet = collectProxyDecodeLatticeCandidates(baseLayer.slice(0, qhIdx))
+      return headSet
+    },
+  }
+}
+
+function matchesSourceProfile(sourceProfile, pattern) {
+  if (!sourceProfile || !pattern) return false
+  if (pattern === '*') return true
+  const normPattern = normalizeUriForAclMatch(pattern, { metaMode: 'decode-all', allowWildcard: true })
+  // When the ACL pattern has no query/fragment constraint, check scheme+authority+path candidates first
+  // so staggered query/fragment decoys (?d1=%2541&d3=...) cannot stall path-layer convergence.
+  if (!/[?#]/.test(normPattern) && sourceProfile.hasQueryOrHash) {
+    const headCandidates = sourceProfile.getHeadCandidates()
+    if (headCandidates) {
+      for (const cand of headCandidates) {
+        if (matchesNormalizedPattern(cand, normPattern)) return true
+      }
+    }
+  }
+  const fullCandidates = sourceProfile.getFullCandidates()
+  for (const cand of fullCandidates) {
+    if (matchesNormalizedPattern(cand, normPattern)) return true
   }
   return false
 }
@@ -795,10 +918,26 @@ export function createAgentWikiRuntime({
     const policy = preloadedPolicy || loadAclPolicy()
     const sourceText = normalizeSourceRefString(sourceRef)
     if (!sourceText) return { allowed: true, aclEpoch: policy.epoch }
+    const applicableRules = []
     for (const rule of policy.revokedSources) {
       if (!isPlainObject(rule) || !rule.sourcePattern) continue
       if (rule.agentId && rule.agentId !== '*' && rule.agentId !== agentId) continue
-      if (matchesSourcePattern(sourceText, rule.sourcePattern)) {
+      if (rule.sourcePattern === '*') {
+        return {
+          allowed: false,
+          aclEpoch: policy.epoch,
+          matchedPattern: rule.sourcePattern,
+          revokedAt: rule.revokedAt || null,
+          reason: rule.reason || 'source_acl_revoked',
+        }
+      }
+      applicableRules.push(rule)
+    }
+    if (applicableRules.length === 0) return { allowed: true, aclEpoch: policy.epoch }
+    // Compute normalized proxy-decode lattice candidates ONCE for sourceText and match across all rules
+    const sourceProfile = buildSourceAclCandidateProfile(sourceText)
+    for (const rule of applicableRules) {
+      if (matchesSourceProfile(sourceProfile, rule.sourcePattern)) {
         return {
           allowed: false,
           aclEpoch: policy.epoch,
@@ -820,9 +959,9 @@ export function createAgentWikiRuntime({
     const policy = loadAclPolicy()
     const ts = new Date(now()).toISOString()
     policy.epoch += 1
-    const normPattern = normalizeUriForAclMatch(pattern)
+    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true })
     policy.revokedSources = policy.revokedSources.filter(
-      r => !(normalizeUriForAclMatch(r?.sourcePattern) === normPattern && (r?.agentId || '*') === targetAgent),
+      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true }) === normPattern && (r?.agentId || '*') === targetAgent),
     )
     policy.revokedSources.push({
       sourcePattern: pattern,
@@ -852,10 +991,10 @@ export function createAgentWikiRuntime({
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
     const policy = loadAclPolicy()
-    const normPattern = normalizeUriForAclMatch(pattern)
+    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true })
     const before = policy.revokedSources.length
     policy.revokedSources = policy.revokedSources.filter(
-      r => !(normalizeUriForAclMatch(r?.sourcePattern) === normPattern && (r?.agentId || '*') === targetAgent),
+      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true }) === normPattern && (r?.agentId || '*') === targetAgent),
     )
     const ts = new Date(now()).toISOString()
     policy.epoch += 1

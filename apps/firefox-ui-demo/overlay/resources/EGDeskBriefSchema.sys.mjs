@@ -500,7 +500,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         return null;
       }
       const eyebrow = cleanSingleLine(raw.eyebrow, 60);
-      const lead = cleanMultiLine(raw.lead ?? raw.body, 500);
+      const lead = cleanMultiLine(raw.lead ?? raw.body ?? raw.summary, 500);
       const tone = pickEnum(raw.tone, VISUAL_BRIEF_TONES, 'primary');
       const badges = cleanStringList(raw.badges, VISUAL_BRIEF_LIMITS.maxBadges, 36);
       return {
@@ -1154,7 +1154,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
       const actionType = pickEnum(raw.actionType, APPROVAL_RECEIPT_ACTION_TYPES, 'external-post');
       const headline = cleanSingleLine(raw.headline ?? raw.title, 120);
       const targetLabel = cleanSingleLine(raw.targetLabel ?? raw.target, 160);
-      const consequence = cleanSingleLine(raw.consequence ?? raw.warning, 240);
+      const consequence = cleanSingleLine(raw.consequence ?? raw.consequenceNote ?? raw.warning, 240);
       const rawLines = Array.isArray(raw.previewLines) ? raw.previewLines : [];
       const previewLines = rawLines
         .slice(0, 6)

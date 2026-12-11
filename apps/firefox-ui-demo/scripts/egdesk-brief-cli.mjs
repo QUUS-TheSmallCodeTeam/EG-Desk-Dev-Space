@@ -217,7 +217,7 @@ export async function runBriefCli(argv = process.argv.slice(2), {
       '  update     Update an existing Visual Brief in place (update <id> --file|--stdin|--markdown|--md-stdin|--title ...)',
       '  templates  List starter templates (--name <name> --json)',
       '  list       List briefs stored in running EG-Desk (--limit 10 --port <port> --json)',
-      '  get        Fetch one brief by ID (or latest if omitted) with 2-way checklist decisionSummary (--port <port> --json)',
+      '  get        Fetch one brief by ID (or latest if omitted) with 2-way decisionSummary & approvalSummary (--port <port> --json)',
       '  latest     Fetch the latest brief (--port <port> --json)',
       '  context    Read sanitized open board & cards metadata from EG-Desk (--port <port> --json)',
       '  dismiss    Dismiss a brief by ID (dismiss <id> --port <port>)',
@@ -375,11 +375,18 @@ export async function runBriefCli(argv = process.argv.slice(2), {
           for (const lbl of ds.uncheckedLabels || []) writeOut(`  [ ] ${lbl}`)
         }
         const as = res.data?.approvalSummary
-        if (as && as.total > 0) {
-          writeOut(`승인 영수증: 승인 ${as.approved} · 대기 ${as.pending} · 취소 ${as.cancelled}`)
-          for (const rec of as.receipts || []) {
-            const tag = rec.status === 'approved' ? '승인됨' : rec.status === 'cancelled' ? '취소됨' : '대기'
-            writeOut(`  [${tag}] ${rec.headline || rec.blockId}${rec.targetLabel ? ` (${rec.targetLabel})` : ''}`)
+        if (as && typeof as === 'object' && Number(as.total) > 0) {
+          const approved = Number.isFinite(Number(as.approved)) ? Number(as.approved) : 0
+          const pending = Number.isFinite(Number(as.pending)) ? Number(as.pending) : 0
+          const cancelled = Number.isFinite(Number(as.cancelled)) ? Number(as.cancelled) : 0
+          writeOut(`승인 영수증: 승인 ${approved} · 대기 ${pending} · 취소 ${cancelled}`)
+          if (Array.isArray(as.receipts)) {
+            for (const rec of as.receipts) {
+              if (!rec || typeof rec !== 'object') continue
+              const tag = rec.status === 'approved' ? '승인됨' : rec.status === 'cancelled' ? '취소됨' : '대기'
+              const label = rec.headline || rec.blockId || rec.requestId || '(unnamed)'
+              writeOut(`  [${tag}] ${label}${rec.targetLabel ? ` (${rec.targetLabel})` : ''}`)
+            }
           }
         }
       }

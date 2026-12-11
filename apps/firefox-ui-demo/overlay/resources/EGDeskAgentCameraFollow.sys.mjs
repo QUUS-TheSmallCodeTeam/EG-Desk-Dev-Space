@@ -745,38 +745,48 @@ export function createAgentCameraFollowController({
     detachInputListeners();
     if (!target || typeof target.addEventListener !== 'function') return false;
 
-    const unwrapEventElement = (ev) => {
-      const fromPath = typeof ev?.composedPath === 'function' ? ev.composedPath() : null;
-      const raw = (Array.isArray(fromPath) && fromPath.length > 0 ? fromPath[0] : null) || ev?.target || null;
-      if (!raw) return null;
-      if (raw.nodeType === 3) return raw.parentElement || raw.parentNode || null;
-      return raw;
+    const findClosestInEvent = (ev, selector) => {
+      const candidates = [];
+      try {
+        const fromPath = typeof ev?.composedPath === 'function' ? ev.composedPath() : null;
+        if (Array.isArray(fromPath)) candidates.push(...fromPath);
+      } catch {}
+      if (ev?.target) candidates.push(ev.target);
+      const seen = new Set();
+      for (const raw of candidates) {
+        if (!raw) continue;
+        const el = raw.nodeType === 3 ? (raw.parentElement || raw.parentNode || null) : raw;
+        if (!el || seen.has(el)) continue;
+        seen.add(el);
+        if (typeof el.closest === 'function') {
+          try {
+            const hit = el.closest(selector);
+            if (hit) return hit;
+          } catch {}
+        }
+      }
+      return null;
     };
 
-    const isToggleOrPillTarget = evTarget => {
-      if (!evTarget || typeof evTarget.closest !== 'function') return false;
-      return Boolean(
-        evTarget.closest(`#${AGENT_FOLLOW_PILL_ID}`)
-        || evTarget.closest(AGENT_FOLLOW_WORKING_BUBBLE_SELECTOR),
-      );
-    };
+    const isToggleOrPillEvent = ev => Boolean(
+      findClosestInEvent(ev, `#${AGENT_FOLLOW_PILL_ID}`)
+      || findClosestInEvent(ev, AGENT_FOLLOW_WORKING_BUBBLE_SELECTOR),
+    );
 
-    const resolveCardIdFromEvent = evTarget => {
-      const card = evTarget?.closest?.('.egd-canvas-card');
+    const resolveCardIdFromEvent = ev => {
+      const card = findClosestInEvent(ev, '.egd-canvas-card');
       return card?.id || null;
     };
 
     const onWheel = () => onUserInput('wheel');
     const onPointerDown = ev => {
-      const el = unwrapEventElement(ev);
-      if (isToggleOrPillTarget(el)) return;
-      const cid = resolveCardIdFromEvent(el);
+      if (isToggleOrPillEvent(ev)) return;
+      const cid = resolveCardIdFromEvent(ev);
       if (cid) onHumanCardInteraction({ cardId: cid, reason: 'pointerdown' });
       onUserInput('pointerdown');
     };
     const onKeyDown = ev => {
-      const el = unwrapEventElement(ev);
-      const cid = resolveCardIdFromEvent(el);
+      const cid = resolveCardIdFromEvent(ev);
       if (cid && ev?.key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape'].includes(ev.key)) {
         onHumanCardInteraction({ cardId: cid, reason: 'keydown' });
       }

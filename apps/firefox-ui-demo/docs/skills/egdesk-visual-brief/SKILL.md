@@ -15,7 +15,7 @@ Use this skill following **Philosophy #12**: keep simple `<= 3` line replies qui
    - Before fanning out heavy parallel work or background sweeps, call the 8th MCP tool **`egdesk_resource_utilization`** (optionally `{ includeBriefSummary: true }`) to read the live sanitized machine & quota posture (`physicalLoad`, `expiryPressure`, `depletionRisk`, `suggestedConcurrency`, `shouldConserve`, `shouldHarvestExpiring`, `koreanInsight`). Respect `shouldConserve` / `suggestedConcurrency` for continuous self-regulation without paid-credit waste (paid API credits are automatically protected and never harvested; expiring subscription windows are configured via Settings `계정` -> `할당량 초기화 일정`).
 2. **Compose a Visual-First Brief**
    - Call `egdesk_brief_templates` if you want any of the **9 starter templates** (`architecture-explainer`, `before-after-diff`, `decision-matrix`, `incident-postmortem`, `step-walkthrough`, `code-review-workbench`, `studio-architecture-tour`, `decision-tradeoff-studio`, `spatial-flow-walkthrough`).
-   - Prefer structured `blocks[]` using the 15 composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow/Sequence SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
+   - Prefer structured `blocks[]` using the composable design blocks below, **OR** pass structured `markdown` shorthand (auto-designed into Hero, KPI Metrics, Bar-Chart, Before/After Compare, Flow/Sequence SVG, Timeline, Diff, Matrix, Callouts, and Guided Steps).
 3. **Present or Progressively Update Live in EG-Desk (8 MCP Tools)**
    - Available MCP tools (`egdesk-brief-mcp-stdio.mjs`): `egdesk_present_brief`, `egdesk_update_brief`, `egdesk_canvas_context`, `egdesk_brief_templates`, `egdesk_brief_list`, `egdesk_brief_get`, `egdesk_brief_dismiss`, `egdesk_resource_utilization`.
    - Call `egdesk_present_brief` (or CLI `egdesk-brief present` / `POST http://127.0.0.1:39218/v1/brief/present`) to create a live Visual Brief.
@@ -46,7 +46,7 @@ Every block is strictly validated and rendered with **zero `innerHTML`** and **s
 | `callout` | Warnings, tips, guardrails, verdicts | `tone: 'info'|'tip'|'success'|'warning'|'danger'`, `title`, `body`, `bullets[]` |
 | `spotlight` | Direct jump buttons to live Desk cards | `targets: [{ label, cardId?, cardType?, titleMatch?, urlMatch?, note? }]` |
 | `quadrant` | 2x2 SVG matrix plot (Impact vs Effort, Risk vs Value) | `xAxis: { low, high }`, `yAxis: { low, high }`, `quadrants: [tl, tr, bl, br]`, `points: [{ label, x, y, tone?, detail?, cardRef? }]` |
-| `approval-receipt` | 1st-person plain-language 1-click approval preview (Philosophy #6) | `actionType`, `headline`, `targetLabel`, `previewLines[]`, `consequenceNote`, `status: 'pending'\|'approved'\|'cancelled'` |
+| `approval-receipt` | 1st-person plain-language 1-click approval preview (Philosophy #6) | `actionType`, `headline`, `targetLabel`, `previewLines[]`, `consequence`, `status: 'pending'\|'approved'\|'cancelled'` |
 
 ## 3. Design Principles
 

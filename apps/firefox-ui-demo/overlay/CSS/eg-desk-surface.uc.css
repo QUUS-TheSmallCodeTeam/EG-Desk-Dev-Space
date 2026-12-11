@@ -35723,19 +35723,22 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
+  border: 1px solid var(--egd-danger-line);
   border-radius: 999px;
   font-size: 11px;
   font-weight: 680;
-  background: var(--egd-primary-container);
-  color: var(--egd-primary-strong);
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
   white-space: nowrap;
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-receipt[data-status="approved"] .egd-vbrief-approval-status {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline));
   background: color-mix(in srgb, var(--egd-primary) 18%, var(--egd-surface-elevated));
   color: var(--egd-primary-strong);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-receipt[data-status="cancelled"] .egd-vbrief-approval-status {
-  background: var(--egd-outline-variant);
+  border-color: var(--egd-outline-variant);
+  background: var(--egdv-well);
   color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-preview {
@@ -35756,7 +35759,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-consequence {
   margin: 0;
   font-size: 12px;
+  font-weight: 600;
   line-height: 1.4;
+  color: var(--egd-danger-ink);
+}
+:root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-receipt[data-status="approved"] .egd-vbrief-approval-consequence {
+  color: var(--egd-primary-strong);
+}
+:root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-receipt[data-status="cancelled"] .egd-vbrief-approval-consequence {
   color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-actions {
@@ -36049,7 +36059,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-brief-spatial-tour-hud button:disabled {
   color: var(--egd-on-surface-variant);
 }
-/* Side-Dock / standard 1st-person approval receipt status pill parity (calm green on approved, muted on cancelled) */
+/* Side-Dock / standard 1st-person approval receipt status pill parity (warm danger tint while pending, calm green on approved, muted on cancelled) */
+:root.egd-design-virtual .egd-vbrief-approval-receipt[data-status="pending"] .egd-vbrief-approval-status {
+  border-color: var(--egd-danger-line);
+  background: var(--egd-danger-bg);
+  color: var(--egd-danger-ink);
+}
 :root.egd-design-virtual .egd-vbrief-approval-receipt[data-status="approved"] .egd-vbrief-approval-status {
   border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline));
   background: color-mix(in srgb, var(--egd-primary) 14%, var(--egd-surface-elevated));
@@ -36085,10 +36100,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   row-gap: 4px;
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-meta-row {
-  flex: 1 1 116px;
+  flex: 1 0 auto;
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-source-badge {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;

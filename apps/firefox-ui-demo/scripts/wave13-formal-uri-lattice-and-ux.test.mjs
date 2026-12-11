@@ -29,7 +29,7 @@ function mkTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('Wave 13 MAJOR-1 + MAJOR-2 + MAJOR-3 + MINOR-1/2/3: formal 2x2xk URI ACL lattice blocks ALL 28 exploit vectors with ZERO false positives and O(N) speed', () => {
+test('Wave 13 MAJOR-1 + MAJOR-2 + MAJOR-3 + MINOR-1/2/3: formal 5-mode URI ACL lattice blocks ALL 33 exploit vectors with ZERO false positives and O(N) speed', () => {
   const dir = mkTmp('eg-w13-acl-');
   const rt = createAgentWikiRuntime({ dataDir: dir });
   try {
