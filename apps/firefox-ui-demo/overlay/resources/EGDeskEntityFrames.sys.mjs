@@ -1137,12 +1137,13 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       : (a.rect.y - (b.rect.y + b.rect.height));
 
     let x1; let y1; let x2; let y2; let d; let midX; let midY;
-    if (hGap >= 0) {
+    const preferHorizontal = hGap >= 24 || (hGap >= 0 && (vGap < 0 || hGap >= vGap));
+    if (preferHorizontal) {
       x1 = Math.round(ltr ? a.rect.x + a.rect.width : a.rect.x);
       y1 = Math.round(aCy);
       x2 = Math.round(ltr ? b.rect.x : b.rect.x + b.rect.width);
       y2 = Math.round(bCy);
-      const ctrl = Math.max(40, Math.min(180, Math.abs(x2 - x1) * 0.45));
+      const ctrl = Math.max(Math.min(40, Math.max(12, Math.abs(x2 - x1) * 0.45)), Math.min(180, Math.abs(x2 - x1) * 0.45));
       const c1x = Math.round(ltr ? x1 + ctrl : x1 - ctrl);
       const c2x = Math.round(ltr ? x2 - ctrl : x2 + ctrl);
       midX = Math.round(0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2);
@@ -1153,7 +1154,7 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       y1 = Math.round(ttb ? a.rect.y + a.rect.height : a.rect.y);
       x2 = Math.round(bCx);
       y2 = Math.round(ttb ? b.rect.y : b.rect.y + b.rect.height);
-      const ctrl = Math.max(40, Math.min(180, Math.abs(y2 - y1) * 0.45));
+      const ctrl = Math.max(Math.min(40, Math.max(12, Math.abs(y2 - y1) * 0.45)), Math.min(180, Math.abs(y2 - y1) * 0.45));
       const c1y = Math.round(ttb ? y1 + ctrl : y1 - ctrl);
       const c2y = Math.round(ttb ? y2 - ctrl : y2 + ctrl);
       midX = Math.round(0.5 * (x1 + x2));
@@ -1165,6 +1166,10 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       y1 = Math.round(a.rect.y);
       x2 = Math.round(bCx);
       y2 = Math.round(b.rect.y);
+      if (Math.abs(x2 - x1) < 24) {
+        x1 = Math.round(aCx - 28);
+        x2 = Math.round(bCx + 28);
+      }
       const topArcY = Math.round(Math.min(a.rect.y, b.rect.y) - 56);
       midX = Math.round((x1 + x2) / 2);
       midY = Math.round(0.125 * y1 + 0.75 * topArcY + 0.125 * y2);
@@ -1661,6 +1666,7 @@ export function createEntityFrameController(doc, options = {}) {
     if (result.adopted) {
       if (activeDropFrameId) activeDropFrameId = null;
       syncAll();
+      syncZoomLod(lastZoom);
     }
     return result;
   };
@@ -1711,12 +1717,27 @@ export function createEntityFrameController(doc, options = {}) {
   };
 
   const toggleCollapse = (frameId, forceCollapsed = undefined) => {
+    const prevFolded = macroFoldedByFrame.get(frameId);
     const result = store.toggleFrameCollapsed(frameId, forceCollapsed);
     if (!result.frame) return result;
     macroFoldedByFrame.delete(frameId);
+    lastMacroRenderKeyByFrame.delete(frameId);
+    const entry = nodes.get(frameId);
+    if (entry) {
+      entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', false);
+      if (entry.macroStackEl) entry.macroStackEl.hidden = true;
+    }
     applyFrameToDom(result.frame);
     syncFlowEdges();
     if (onCardVisibilityChange) {
+      const currentSet = new Set(result.frame.cardIds);
+      if (prevFolded && prevFolded.size > 0) {
+        for (const cid of prevFolded) {
+          if (!currentSet.has(cid)) {
+            try { onCardVisibilityChange(cid, false, null); } catch {}
+          }
+        }
+      }
       for (const cid of result.frame.cardIds) {
         try {
           onCardVisibilityChange(cid, result.collapsed, result.frame);
@@ -1911,9 +1932,12 @@ export function createEntityFrameController(doc, options = {}) {
         } else if (prevFolded && prevFolded.size > 0) {
           membershipFoldChanged = true;
           macroFoldedByFrame.delete(frame.frameId);
-          if (onCardVisibilityChange && !frame.collapsed) {
+          if (onCardVisibilityChange) {
+            const memberSet = new Set(frame.cardIds);
             for (const cid of prevFolded) {
-              try { onCardVisibilityChange(cid, false, frame); } catch {}
+              if (!frame.collapsed || !memberSet.has(cid)) {
+                try { onCardVisibilityChange(cid, false, frame.collapsed ? null : frame); } catch {}
+              }
             }
           }
         }

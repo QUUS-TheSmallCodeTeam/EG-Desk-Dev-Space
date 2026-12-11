@@ -352,6 +352,7 @@ export function createVisualBriefHost({
   let lastPreziArc = null;
   let switchingHost = false;
   let disposed = false;
+  const pendingApprovalKeys = new Set();
 
   const endActiveTour = ({ silent = true } = {}) => {
     if (!tourActive && !tourEndCallback) return;
@@ -740,6 +741,7 @@ export function createVisualBriefHost({
     if (spatialExpandedBriefId) {
       collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
     }
+    endActiveTour({ silent: true });
     unbindTourListeners();
     tourActive = false;
     tourEndCallback = null;
@@ -846,7 +848,7 @@ export function createVisualBriefHost({
 
     const prepareSpotlightJumpBack = (card = null) => {
       if (typeof beforeSpotlightCard === 'function') {
-        try { beforeSpotlightCard(card); } catch {}
+        try { beforeSpotlightCard(card, { tourActive }); } catch {}
       }
       if (!jumpBackCamera) {
         const cam = getCamera?.();
@@ -875,7 +877,7 @@ export function createVisualBriefHost({
       try { focusCard?.(card); } catch {}
       applyRing(card);
       if (enrichedMeta && typeof enrichedMeta === 'object') mountCallout(card, enrichedMeta);
-      const rect = matched.geometry || getCardGeometry?.(card);
+      const rect = getCardGeometry?.(card) || matched.geometry;
       applySpotlightCamera(rect);
       return true;
     }
@@ -1385,6 +1387,10 @@ export function createVisualBriefHost({
     if (!briefId || (!blockId && !requestId) || (decision !== 'approved' && decision !== 'cancelled')) {
       return false;
     }
+    const approvalKey = `${briefId}::${blockId || requestId}`;
+    if (pendingApprovalKeys.has(approvalKey)) {
+      return false;
+    }
     const cached = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
     let target = null;
     let prevStatus = undefined;
@@ -1405,13 +1411,21 @@ export function createVisualBriefHost({
         target.decidedAt = Date.now();
       }
     }
-    const rollbackTarget = () => {
-      if (!target) return;
-      target.status = prevStatus;
-      if (hadDecidedAt) target.decidedAt = prevDecidedAt;
-      else delete target.decidedAt;
+    const rollbackTarget = (authoritativeBrief = null) => {
+      if (target) {
+        target.status = prevStatus;
+        if (hadDecidedAt) target.decidedAt = prevDecidedAt;
+        else delete target.decidedAt;
+      }
+      if (!disposed) {
+        const nextToRender = (authoritativeBrief && typeof authoritativeBrief === 'object')
+          ? authoritativeBrief
+          : cached;
+        if (nextToRender) applyInPlaceBriefUpdate(nextToRender);
+      }
     };
     if (typeof fetchJson === 'function') {
+      pendingApprovalKeys.add(approvalKey);
       try {
         const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/approval`, {
           method: 'POST',
@@ -1421,16 +1435,19 @@ export function createVisualBriefHost({
             decision,
           },
         });
+        if (disposed) return false;
         if (!res || res.ok === false) {
-          rollbackTarget();
+          rollbackTarget(res?.brief || null);
           return false;
         }
         if (res.brief && typeof res.brief === 'object') {
           applyInPlaceBriefUpdate(res.brief);
         }
       } catch {
-        rollbackTarget();
+        rollbackTarget(null);
         return false;
+      } finally {
+        pendingApprovalKeys.delete(approvalKey);
       }
     }
     return true;

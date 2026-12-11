@@ -34,9 +34,9 @@
 
 | 층위 | 상태 | 화면에 보이는 표현 | 사용자가 얻는 인지 |
 |---|---|---|---|
-| **Level 0 · Macro (멀리서 보기 / 닫힘)** | `folded` (접힘) 또는 `zoom <= 0.55` (`mesoEnter: 0.58` 히스테리시스) | 흩어진 카드 대신 **개념 컨테이너 1개**로 압축 표시. 억지 사물 일러스트 대신 **개념 제목 + 내부 실물 카드의 정돈된 미니 스택/아이콘(🌐 📄 >_) + 상태 펄스 + 현재 작업 중인 에이전트 배지**로 "이 개념이 어떤 실물들로 이루어져 있는지"만 최소 표시. | 글자 벽 없이 "지금 어떤 개념·작업 덩어리들이 어떤 흐름으로 이어지고 어디가 막혔는지" 1초 만에 파악. |
+| **Level 0 · Macro (멀리서 보기 / 닫힘)** | `folded` (접힘) 또는 `zoom < 0.55` (`macroEnter: 0.55`, `macroExit: 0.58` 히스테리시스) | 흩어진 카드 대신 **개념 컨테이너 1개**로 압축 표시. 억지 사물 일러스트 대신 **개념 제목 + 내부 실물 카드의 정돈된 미니 스택/아이콘(🌐 📄 >_) + 상태 펄스 + 현재 작업 중인 에이전트 배지**로 "이 개념이 어떤 실물들로 이루어져 있는지"만 최소 표시. | 글자 벽 없이 "지금 어떤 개념·작업 덩어리들이 어떤 흐름으로 이어지고 어디가 막혔는지" 1초 만에 파악. |
 | **Level 1 · Meso (열림 / 줌인)** | `unfolded` (열림) 또는 `0.58 <= zoom < 1.15` (Pin-Open 포함) | 개념 컨테이너가 **스르르 열리며(Unfold)** 내부 작업 공간(Entity Frame)이 드러남. 그 안에 실제 브라우저·파일·터미널·메모 실물 카드와 연결 화살표(`○`)가 인과 순서대로 배치됨. | "이 개념이 실제 어떤 실물 카드(웹·코드·터미널)와 흐름으로 구현·진행되고 있는지" 구조 파악. |
-| **Level 2 · Micro (카드 집중)** | `zoom >= 1.15` (`microExit: 1.05` 히스테리시스) 또는 카드 클릭/Focus | 개별 브라우저 페이지, 코드 라인, 터미널 출력, 브리프 블록을 확대/원배율로 직접 조작. 다시 줌아웃하거나 접기를 누르면 깔끔하게 Level 0 개념 컨테이너로 복귀. | 즉시 실무 실행 및 디테일 편집. |
+| **Level 2 · Micro (카드 집중)** | `zoom >= 1.15` (`microEnter: 1.15`) 또는 카드 클릭/Focus | 개별 브라우저 페이지, 코드 라인, 터미널 출력, 브리프 블록을 확대/원배율로 직접 조작. 다시 줌아웃하거나 접기를 누르면 깔끔하게 Level 0 개념 컨테이너로 복귀. | 즉시 실무 실행 및 디테일 편집. |
 
 ### 2.2 흐름(Flow)의 2층 시각화 (핵심 가치)
 
@@ -92,7 +92,7 @@
 기존에 구축된 모듈을 재작성하지 않고 자연스럽게 확장했다.
 
 1. **구현 완료된 코어 (`EGDeskEntityFrames.sys.mjs` + `eg-desk-surface.uc.js`)**:
-   - `CONCEPT_ZOOM_THRESHOLDS` (`macroEnter: 0.55`, `mesoEnter: 0.58`, `microEnter: 1.15`, `microExit: 1.05`) 기반 `resolveConceptZoomLod`, `togglePinOpen`, `syncZoomLod` (중복 60fps DOM/SVG 재생성 방지 및 언바인드/삭제 시 접힌 카드 가시성 복원 포함).
+   - `CONCEPT_ZOOM_THRESHOLDS` (`macroEnter: 0.55`, `macroExit: 0.58`, `microEnter: 1.15`) 기반 `resolveConceptZoomLod`, `togglePinOpen`, `syncZoomLod` (중복 60fps DOM/SVG 재생성 방지 및 언바인드/삭제/편입/접기 시 접힌 카드 가시성 무손실 복원 포함).
    - `buildConceptMacroTileModel` (실제 카드 제목·종류 배지·활성 에이전트 펄스) + `computeConceptFlowEdges` (가로·세로·겹침 상단 우회 3방향 베지어 라우팅) + `buildConceptLinksFromOntologyGraph` + 영속 `conceptLinks` (`serialize`/`hydrate`, 프레임 삭제 시 고아 링크 정리) + 라이브 SVG 인과·시간 흐름 화살표(`*|*.egd-entity-frame-flow-*`, `vector-effect: non-scaling-stroke`).
    - 캔버스 드래그·드롭 편입(`bindCardByDrop`/`adoptCardIntoFrame`), 프레임 이동 시 내부 카드·메모 앵커 동반 이동(`repinMemoCard`), 온톨로지 카드 `[기억]` 점프 연동, 그리고 Spatial Brief 투어 스텝 진입 시 접힌/Macro 개념 프레임 자동 펼침 및 투어 종료 시 원복(`beforeSpotlightCard` + `onTourEnd`).
 2. **향후 확장 후보 (Planned Extensions · 미구현)**:
@@ -100,7 +100,7 @@
    - 비주얼 온톨로지 그래프 노드 클릭 -> 해당 캔버스 개념 프레임 자동 줌인 양방향 점프.
 
 ### 수용 기준 (검증 게이트)
-- [x] 실물 카드를 개념 프레임으로 묶은 뒤 줌아웃(`zoom <= 0.55`) 시 Macro 개념 타일 1개로 수렴하고 내부 카드를 숨김, 줌인(`>= 0.58`) 또는 `[펼쳐두기]` Pin-Open 시 무손실 복원 (단위 테스트 + Flow 18/19/20 실사 Gecko 검증)
+- [x] 실물 카드를 개념 프레임으로 묶은 뒤 줌아웃(`zoom < 0.55`) 시 Macro 개념 타일 1개로 수렴하고 내부 카드를 숨김, 줌인(`>= 0.58`) 또는 `[펼쳐두기]` Pin-Open 시 무손실 복원 (단위 테스트 + Flow 18/19/20 실사 Gecko 검증)
 - [x] 프레임 삭제·카드 분리·컨트롤러 종료 시 Macro로 숨겨진 카드가 영구 숨김 없이 즉시 복원됨 (`scripts/wave5-security-concurrency-audit.test.mjs`)
 - [x] **Macro Flow(컨테이너 간 인과·시간 SVG 흐름 선 · 전달물 라벨)**가 가로·세로·겹침 배치 및 프레임 이동/접힘/콜드 재시작 복원을 따라 실시간 갱신됨 (`scripts/wave6-smart-edges-tour-continuity.test.mjs`, Flow 19/20/21)
 - [x] Spatial Brief 투어 스텝 진입 시 닫힌/Macro 개념 프레임을 자동 펼치고 투어 종료 시 원래 상태로 무손실 복구 (`scripts/wave6-smart-edges-tour-continuity.test.mjs`)

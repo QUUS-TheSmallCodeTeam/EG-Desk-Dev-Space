@@ -84,11 +84,25 @@ export const ACCEPTED_DESK_INVARIANTS = Object.freeze([
   },
 ]);
 
+function normalizeChaosSeed(seed = 1) {
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    const s = Math.imul((seed | 0) ^ 0x9E3779B9, 0x85EBCA6B) >>> 0;
+    return s || 0x9E3779B9;
+  }
+  const str = String(seed ?? '1');
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 0x9E3779B9;
+}
+
 /**
- * Deterministic mulberry32 PRNG so any chaos seed can be replayed bit-for-bit.
+ * Deterministic mulberry32 PRNG so any chaos seed (including 0 or strings) can be replayed bit-for-bit.
  */
 export function createSeededRng(seed = 1) {
-  let a = (Number(seed) >>> 0) || 1;
+  let a = normalizeChaosSeed(seed);
   return function nextRandom() {
     a = (a + 0x6D2B79F5) >>> 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
@@ -136,21 +150,28 @@ export function generateSeededChaosSchedule({
     let pool = CHAOS_ACTION_CATALOG.filter((a) => a.id !== lastActionId);
 
     // Ensure all 5 lenses are covered before the schedule ends
-    if (requireAllLenses && missingLenses.length > 0 && remaining <= missingLenses.length + 1) {
+    const deficit = Math.max(0, minInterruptions - interruptionCount);
+    const mustForceInterrupt = deficit > 0 && remaining <= deficit * 2 + (requireAllLenses ? missingLenses.length : 0) + 1;
+    if (requireAllLenses && missingLenses.length > 0 && remaining <= missingLenses.length) {
       const targetLens = missingLenses[Math.floor(rng() * missingLenses.length)];
       pool = pool.filter((a) => a.lens === targetLens);
-    } else if (interruptionCount < minInterruptions && openTransient && remaining > 2) {
-      // Deliberately inject a mid-action interruption while a transient popover is still open!
+    } else if (deficit > 0 && (openTransient || inFocus)) {
+      // Deliberately inject a mid-action interruption while a transient popover or Focus is still open!
       const interrupters = pool.filter((a) => (
-        a.opensTransient && a.opensTransient !== openTransient
-      ) || a.entersFocus || a.lens === 'background_perturbation' || a.sensitiveInput);
-      if (interrupters.length > 0 && rng() < 0.72) {
+        a.id !== 'single-esc-escape'
+        && (!inFocus || !a.exitsFocus)
+        && ((a.opensTransient && a.opensTransient !== openTransient) || a.entersFocus || a.lens === 'background_perturbation' || a.sensitiveInput)
+      ));
+      if (interrupters.length > 0 && (mustForceInterrupt || rng() < 0.72)) {
         pool = interrupters;
       }
-    } else if (interruptionCount < minInterruptions && !openTransient && remaining > 3 && rng() < 0.45) {
+    } else if (deficit > 0 && !openTransient && !inFocus && remaining > 1 && (mustForceInterrupt || rng() < 0.5)) {
       // Open a transient surface so the next step can interrupt it mid-flight
       const openers = pool.filter((a) => Boolean(a.opensTransient));
       if (openers.length > 0) pool = openers;
+    } else if (requireAllLenses && missingLenses.length > 0 && remaining <= missingLenses.length + 1) {
+      const targetLens = missingLenses[Math.floor(rng() * missingLenses.length)];
+      pool = pool.filter((a) => a.lens === targetLens);
     }
 
     // Contextual boost: if currently in Focus, boost exit-focus-esc; if in Macro, boost pin-open/meso-zoom-restore
@@ -182,7 +203,7 @@ export function generateSeededChaosSchedule({
     coveredLenses.add(chosen.lens);
     lastActionId = chosen.id;
 
-    if (chosen.opensTransient) openTransient = chosen.opensTransient;
+    if (chosen.opensTransient && !inFocus) openTransient = chosen.opensTransient;
     else if (chosen.entersFocus || chosen.id === 'single-esc-escape') openTransient = null;
     if (chosen.entersFocus) inFocus = true;
     if (chosen.exitsFocus || (inFocus && chosen.id === 'single-esc-escape')) inFocus = false;
@@ -191,7 +212,7 @@ export function generateSeededChaosSchedule({
   }
 
   return {
-    seed: (Number(seed) >>> 0) || 1,
+    seed: normalizeChaosSeed(seed),
     length: steps.length,
     coveredLenses: [...coveredLenses],
     interruptionCount,
@@ -239,14 +260,14 @@ export function evaluateChaosInvariantLedger(observations = []) {
     }
 
     // 3. single-esc-escape
-    if (typeof obs.escStepsToExitFocus === 'number') {
+    if (obs.escStepsToExitFocus !== undefined && obs.escStepsToExitFocus !== null) {
       checkedCounts['single-esc-escape'] += 1;
-      if (obs.escStepsToExitFocus > 1) {
+      if (!Number.isFinite(obs.escStepsToExitFocus) || obs.escStepsToExitFocus < 0 || obs.escStepsToExitFocus > 1) {
         violations.push({
           invariantId: 'single-esc-escape',
           step,
           action,
-          detail: `Exiting Focus Mode required ${obs.escStepsToExitFocus} Esc presses (max 1)`,
+          detail: `Invalid or multi-step Esc focus exit: ${obs.escStepsToExitFocus} (must be finite 0..1)`,
         });
       }
     }
@@ -254,7 +275,9 @@ export function evaluateChaosInvariantLedger(observations = []) {
     // 4. zero-password-keycast-echo
     if (obs.passwordInputFocused === true) {
       checkedCounts['zero-password-keycast-echo'] += 1;
-      if ((Number(obs.keycastChipCount) || 0) > 0 || obs.railSearchOpenedOnPwd === true) {
+      const chipCount = obs.keycastChipCount;
+      const chipInvalid = chipCount !== undefined && chipCount !== null && (!Number.isFinite(chipCount) || chipCount < 0);
+      if (chipInvalid || (Number.isFinite(chipCount) && chipCount > 0) || obs.railSearchOpenedOnPwd === true) {
         violations.push({
           invariantId: 'zero-password-keycast-echo',
           step,
@@ -278,14 +301,14 @@ export function evaluateChaosInvariantLedger(observations = []) {
     }
 
     // 6. zero-tick-box-variance
-    if (typeof obs.tickBoxVariancePx === 'number') {
+    if (obs.tickBoxVariancePx !== undefined && obs.tickBoxVariancePx !== null) {
       checkedCounts['zero-tick-box-variance'] += 1;
-      if (obs.tickBoxVariancePx > 0) {
+      if (!Number.isFinite(obs.tickBoxVariancePx) || obs.tickBoxVariancePx < 0 || obs.tickBoxVariancePx > 0) {
         violations.push({
           invariantId: 'zero-tick-box-variance',
           step,
           action,
-          detail: `Live tick jitter detected: ${obs.tickBoxVariancePx}px`,
+          detail: `Invalid or non-zero live tick jitter detected: ${obs.tickBoxVariancePx}px`,
         });
       }
     }
@@ -304,14 +327,14 @@ export function evaluateChaosInvariantLedger(observations = []) {
     }
 
     // 8. macro-fold-card-recovery
-    if (typeof obs.strandedHiddenCards === 'number') {
+    if (obs.strandedHiddenCards !== undefined && obs.strandedHiddenCards !== null) {
       checkedCounts['macro-fold-card-recovery'] += 1;
-      if (obs.strandedHiddenCards > 0) {
+      if (!Number.isFinite(obs.strandedHiddenCards) || obs.strandedHiddenCards < 0 || obs.strandedHiddenCards > 0) {
         violations.push({
           invariantId: 'macro-fold-card-recovery',
           step,
           action,
-          detail: `${obs.strandedHiddenCards} member cards remained stranded hidden after Macro unfold`,
+          detail: `Invalid or non-zero stranded hidden cards after Macro unfold: ${obs.strandedHiddenCards}`,
         });
       }
     }

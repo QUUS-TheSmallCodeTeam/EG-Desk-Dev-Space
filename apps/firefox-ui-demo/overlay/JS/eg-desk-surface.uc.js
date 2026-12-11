@@ -6843,6 +6843,7 @@
   const deskReveal = {
     enabled: false,
     active: false,
+    exiting: false,
     focusCamera: null,
     focusZoom: 1,
     animFrame: 0,
@@ -7192,13 +7193,14 @@
     if (factor > 1 && deskReveal.active && nextZoom >= focusZoom * DeskReveal.REVEAL_RETURN_RATIO) {
       const target = deskReveal.focusCamera || { pan: { ...state.pan }, zoom: focusZoom };
       deskReveal.active = false;
+      deskReveal.exiting = false;
       document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
       deskRevealClearStyleVars();
       state.setCanvasViewportTarget?.(target, { immediate: true });
       return true;
     }
     deskReveal.active = true;
-    deskReveal.exiting = Boolean(commitOnDone && !returnToFocus);
+    deskReveal.exiting = false;
     document.documentElement.classList.add(DeskReveal.DESK_REVEALING_CLASS);
     const ratio = nextZoom / prevZoom;
     const panX = cx - (cx - state.pan.x) * ratio;
@@ -9030,6 +9032,8 @@
         continuity.targetThreadId = plan.targetThreadId;
         if (plan.shouldSwitch && plan.targetThreadId && typeof state.codexBridge?.selectThread === 'function') {
           try { state.codexBridge.selectThread(plan.targetThreadId, { openConversation: false }); } catch {}
+        } else if (plan.clearActiveBoardThread && state.codex) {
+          state.codex.activeThreadId = null;
         }
       }
       state.boards.lastAgentContinuity = continuity;
@@ -12436,19 +12440,58 @@
 
   function installRailSearchShortcut() {
     try { window.__egdeskRailSearchShortcutCleanup?.(); } catch {}
+    const resolveDeepFocusTarget = (ev) => {
+      try {
+        if (ev?.originalTarget && ev.originalTarget.nodeType === 1) return ev.originalTarget;
+        if (ev?.explicitOriginalTarget && ev.explicitOriginalTarget.nodeType === 1) return ev.explicitOriginalTarget;
+        if (typeof ev?.composedPath === 'function') {
+          const path = ev.composedPath();
+          if (Array.isArray(path) && path[0] && path[0].nodeType === 1) return path[0];
+        }
+      } catch {}
+      let cur = typeof Element !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null;
+      let depth = 0;
+      while (cur?.shadowRoot?.activeElement && depth < 16) {
+        cur = cur.shadowRoot.activeElement;
+        depth += 1;
+      }
+      return cur;
+    };
+    const isSensitiveFocusTarget = (node) => {
+      if (!node) return false;
+      if (typeof InputKeycast !== 'undefined' && typeof InputKeycast?.classifyKeycastTarget === 'function') {
+        if (InputKeycast.classifyKeycastTarget(node) === 'sensitive') return true;
+      }
+      let cur = node;
+      let depth = 0;
+      while (cur && depth < 32) {
+        if (
+          cur.type === 'password'
+          || cur.getAttribute?.('type')?.toLowerCase?.() === 'password'
+          || cur.getAttribute?.('data-egd-sensitive-input') === 'true'
+          || cur.getAttribute?.('data-codex-role') === 'auth'
+        ) return true;
+        const hint = [cur.getAttribute?.('name'), cur.getAttribute?.('id'), cur.getAttribute?.('autocomplete'), cur.getAttribute?.('aria-label')].filter(Boolean).join(' ');
+        if (hint && /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential)/i.test(hint)) return true;
+        cur = cur.parentElement || cur.parentNode || cur.host || null;
+        depth += 1;
+      }
+      return false;
+    };
     const handler = (ev) => {
       if (!(ev.metaKey || ev.ctrlKey) || ev.key?.toLowerCase?.() !== 'k') return;
+      if (state.cardFullscreen?.mode === 'focus' || state.surface?.initialBrowserFocus) return;
       const input = document.querySelector('.egd-rail-search-input');
       if (!input) return;
       const anchor = input.closest?.('.egd-rail-search');
-      const anchorRect = anchor?.getBoundingClientRect?.();
-      if (anchorRect && anchorRect.width === 0 && anchorRect.height === 0) return;
+      if (!anchor) return;
+      const anchorRect = anchor.getBoundingClientRect?.();
+      if (anchorRect && (anchorRect.width === 0 || anchorRect.height === 0)) return;
+      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(anchor) : null;
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return;
+      const deepTarget = resolveDeepFocusTarget(ev);
       const activeEl = typeof Element !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null;
-      if (activeEl && (
-        activeEl.type === 'password'
-        || activeEl.getAttribute?.('type')?.toLowerCase?.() === 'password'
-        || activeEl.closest?.('[data-egd-sensitive-input="true"], [data-codex-role="auth"]')
-      )) return;
+      if (isSensitiveFocusTarget(deepTarget) || isSensitiveFocusTarget(activeEl)) return;
       if (activeEl && !activeEl.closest?.('.egd-rail-search, #egd-rail-search-results')) {
         state.railSearch.previousFocus = activeEl;
       }
@@ -13229,7 +13272,7 @@
       closeAgendaSwitcher();
       return;
     }
-    if (state.cardFullscreen) return;
+    if (state.cardFullscreen?.mode === 'focus' || state.surface?.initialBrowserFocus) return;
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'agenda-switcher' });
     else {
       if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
@@ -40562,10 +40605,10 @@
         }
       },
       onApprovalDecision: (change) => {
-        if (!change || !change.briefId) return;
+        if (!change || !change.briefId) return false;
         const host = visualBriefHostInstance || deskVisualBriefHost();
-        if (!host) return;
-        void host.updateApprovalReceipt?.(change);
+        if (!host?.updateApprovalReceipt) return false;
+        return Promise.resolve(host.updateApprovalReceipt(change)).catch(() => false);
       },
       onNodeNoteSave: (payload) => {
         if (!payload || !payload.briefId) return null;
@@ -40893,7 +40936,7 @@
         }
         focusCanvasCard(card);
       },
-      beforeSpotlightCard: (card) => {
+      beforeSpotlightCard: (card, meta = null) => {
         if (state.cardFullscreen && state.cardFullscreen.cardId !== card?.id) {
           exitCardFullscreen(null, { immediate: true, preserveCamera: true, skipFocusRestore: true });
         }
@@ -40902,16 +40945,19 @@
             ? entityFramesRuntime.store.getFrame(card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '')
             : (card.id ? entityFramesRuntime.store.getFrameForCard(card.id) : null);
           if (frame) {
-            if (!state._tourAutoUnfoldedFrames) state._tourAutoUnfoldedFrames = new Set();
-            if (!state._tourAutoPinnedFrames) state._tourAutoPinnedFrames = new Set();
+            const trackForTour = meta?.tourActive === true;
+            if (trackForTour) {
+              if (!state._tourAutoUnfoldedFrames) state._tourAutoUnfoldedFrames = new Set();
+              if (!state._tourAutoPinnedFrames) state._tourAutoPinnedFrames = new Set();
+            }
             if (frame.collapsed === true) {
               entityFramesRuntime.controller.toggleCollapse(frame.frameId, false);
-              state._tourAutoUnfoldedFrames.add(frame.frameId);
+              if (trackForTour) state._tourAutoUnfoldedFrames.add(frame.frameId);
             }
             if (entityFramesRuntime.controller.getZoomLod?.(frame.frameId) === 'macro'
               && !entityFramesRuntime.controller.isPinnedOpen?.(frame.frameId)) {
               entityFramesRuntime.controller.togglePinOpen(frame.frameId, true);
-              state._tourAutoPinnedFrames.add(frame.frameId);
+              if (trackForTour) state._tourAutoPinnedFrames.add(frame.frameId);
             }
           }
         }

@@ -1772,8 +1772,8 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
       const settle = (nextStatus, ev) => {
         ev?.stopPropagation?.();
         if (currentStatus !== 'pending') return;
+        const prevStatus = currentStatus;
         currentStatus = nextStatus;
-        block.status = nextStatus;
         card.dataset.status = nextStatus;
         if (statusBadge) statusBadge.textContent = statusTextFor(nextStatus);
         consequenceEl.textContent = consequenceTextFor(nextStatus);
@@ -1781,16 +1781,32 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
         approveBtn.disabled = true;
         cancelBtn.disabled = true;
         actionsRow.hidden = true;
+        const revertDom = () => {
+          currentStatus = prevStatus;
+          card.dataset.status = prevStatus;
+          if (statusBadge) statusBadge.textContent = statusTextFor(prevStatus);
+          consequenceEl.textContent = consequenceTextFor(prevStatus);
+          approveBtn.disabled = false;
+          cancelBtn.disabled = false;
+          actionsRow.hidden = false;
+        };
         if (typeof onApprovalDecision === 'function') {
           try {
-            onApprovalDecision({
+            const ret = onApprovalDecision({
               briefId: node.briefId,
               blockId: node.blockId || block.id,
               requestId: block.requestId || block.id,
               decision: nextStatus,
               actionType: block.actionType || 'external-post',
             });
-          } catch {}
+            if (ret && typeof ret.then === 'function') {
+              ret.then((ok) => { if (ok === false) revertDom(); }).catch(() => revertDom());
+            } else if (ret === false) {
+              revertDom();
+            }
+          } catch {
+            revertDom();
+          }
         }
       };
       approveBtn.addEventListener('click', (ev) => settle('approved', ev));

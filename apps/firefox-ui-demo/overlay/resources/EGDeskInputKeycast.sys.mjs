@@ -51,7 +51,7 @@ function getAttr(el, name) {
 function closestMatch(el, predicate) {
   let cur = el;
   let depth = 0;
-  while (cur && depth < 16) {
+  while (cur && depth < 64) {
     if (predicate(cur)) return cur;
     cur = cur.parentElement || cur.parentNode || cur.host || null;
     depth += 1;
@@ -59,12 +59,25 @@ function closestMatch(el, predicate) {
   return null;
 }
 
+function isEditableElementNode(node) {
+  const tag = String(node.tagName || node.localName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  if (node.isContentEditable === true) return true;
+  const rawCe = typeof node.getAttribute === 'function' ? node.getAttribute('contenteditable') : null;
+  if (rawCe !== null && rawCe !== undefined) {
+    const ce = String(rawCe).toLowerCase();
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+  }
+  if (getAttr(node, 'role') === 'textbox') return true;
+  return false;
+}
+
 /**
  * Privacy-First Target Classification:
  * - 'sensitive': password inputs, API key/token inputs, [data-codex-role="auth"],
  *   or [data-egd-sensitive-input="true"]. Must IMMEDIATELY clear HUD and suppress ALL keys.
- * - 'editable': normal inputs/textareas/contenteditable. Suppresses plain typing/IME;
- *   only modifier combos (⌘/⌃/⌥ + key) and Esc/Enter may display.
+ * - 'editable': normal inputs/textareas/contenteditable and embedded web <browser>/<iframe>.
+ *   Suppresses plain typing/IME and shifted chars; only modifier combos (⌘/⌃/⌥ + key) and Esc/Enter may display.
  * - 'none': non-editable surface (canvas, desk chrome, cards).
  */
 export function classifyKeycastTarget(target) {
@@ -78,7 +91,7 @@ export function classifyKeycastTarget(target) {
     if (node.dataset?.egdSensitiveInput === 'true') return true;
     if (getAttr(node, 'data-codex-role') === 'auth') return true;
     if (node.dataset?.codexRole === 'auth') return true;
-    if (tag === 'input' || tag === 'textarea') {
+    if (tag === 'input' || tag === 'textarea' || isEditableElementNode(node)) {
       const hint = [
         getAttr(node, 'name'),
         getAttr(node, 'id'),
@@ -93,15 +106,8 @@ export function classifyKeycastTarget(target) {
 
   const editableAncestor = closestMatch(target, (node) => {
     const tag = String(node.tagName || node.localName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-    if (node.isContentEditable === true) return true;
-    const rawCe = typeof node.getAttribute === 'function' ? node.getAttribute('contenteditable') : null;
-    if (rawCe !== null && rawCe !== undefined) {
-      const ce = String(rawCe).toLowerCase();
-      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
-    }
-    if (getAttr(node, 'role') === 'textbox') return true;
-    return false;
+    if (tag === 'browser' || tag === 'iframe' || tag === 'webview') return true;
+    return isEditableElementNode(node);
   });
   if (editableAncestor) return 'editable';
 
@@ -459,6 +465,7 @@ export function mountKeycastHud({
   let pointerStartY = 0;
   let dragging = false;
   let disposed = false;
+  let lastRenderKey = '';
 
   const schedulePrune = (list) => {
     if (pruneTimer) {
@@ -480,11 +487,20 @@ export function mountKeycastHud({
     if (disposed) return;
     const list = stateMachine.snapshot();
     if (!list.length) {
-      container.hidden = true;
-      container.replaceChildren?.();
+      if (lastRenderKey !== '' || !container.hidden) {
+        lastRenderKey = '';
+        container.hidden = true;
+        container.replaceChildren?.();
+      }
       schedulePrune(list);
       return;
     }
+    const nextRenderKey = list.map((c) => `${c.id}:${c.signature}:${c.count}:${c.held ? 1 : 0}:${c.kind}`).join('|');
+    if (nextRenderKey === lastRenderKey && !container.hidden) {
+      schedulePrune(list);
+      return;
+    }
+    lastRenderKey = nextRenderKey;
     container.hidden = false;
     const chipNodes = list.map((chip) => {
       const pill = createEl('div', {
@@ -507,6 +523,8 @@ export function mountKeycastHud({
 
   const resolveEventTarget = (ev) => {
     try {
+      if (ev?.originalTarget && ev.originalTarget.nodeType === 1) return ev.originalTarget;
+      if (ev?.explicitOriginalTarget && ev.explicitOriginalTarget.nodeType === 1) return ev.explicitOriginalTarget;
       if (typeof ev?.composedPath === 'function') {
         const path = ev.composedPath();
         if (Array.isArray(path) && path.length > 0 && path[0]) return path[0];

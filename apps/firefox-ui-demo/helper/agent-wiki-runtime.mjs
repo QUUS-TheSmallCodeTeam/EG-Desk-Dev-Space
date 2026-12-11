@@ -6,6 +6,8 @@ import { guardBridgeRequest } from './codex-bridge-http.mjs'
 
 const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const OWNERSHIP_SET = new Set(['personal', 'org'])
+const ITEM_TYPE_SET = new Set(['page', 'event'])
+let atomicWriteSeq = 0
 const TECHNICAL_SECRET_PATTERNS = Object.freeze([
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9_-]{20,}\b/,
@@ -13,7 +15,7 @@ const TECHNICAL_SECRET_PATTERNS = Object.freeze([
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
   /\bAIza[0-9A-Za-z_-]{30,}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*\b/i,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*(?=\s|$|["'`,;)\]}])/i,
   /\b(?:aws_secret_access_key|xox[baprs]-|password\s*[:=]\s*\S{8,})/i,
 ])
 
@@ -39,6 +41,15 @@ function cleanOwnership(raw, fallback = 'personal') {
   return s
 }
 
+function cleanItemType(raw, fallback = 'page') {
+  if (raw === undefined || raw === null || raw === '') return fallback
+  const s = String(raw).trim().toLowerCase()
+  if (!ITEM_TYPE_SET.has(s)) {
+    throw Object.assign(new Error('itemType must be page or event'), { code: 'AGENT_WIKI_INVALID_INPUT', httpStatus: 400 })
+  }
+  return s
+}
+
 /**
  * Philosophy #10 technical secret boundary:
  * Passwords, private keys, and API keys live exclusively in OS/hardware Vault
@@ -49,7 +60,13 @@ export function containsTechnicalSecret(value) {
     return TECHNICAL_SECRET_PATTERNS.some(re => re.test(value))
   }
   if (Array.isArray(value)) return value.some(containsTechnicalSecret)
-  if (isPlainObject(value)) return Object.values(value).some(containsTechnicalSecret)
+  if (isPlainObject(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      if (containsTechnicalSecret(k)) return true
+      if (containsTechnicalSecret(v)) return true
+      if (typeof v === 'string' && v.trim() && containsTechnicalSecret(`${k}=${v}`)) return true
+    }
+  }
   return false
 }
 
@@ -73,7 +90,7 @@ function readJsonFileSafe(filePath, fallback) {
 
 function writeJsonFileAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${++atomicWriteSeq}.tmp`
   fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
   fs.renameSync(tmpPath, filePath)
 }
@@ -84,14 +101,41 @@ function normalizeSourceRefString(sourceRef) {
   return String(sourceRef.uri || sourceRef.path || sourceRef.ref || sourceRef.id || '').trim()
 }
 
+function safeDecodeUriSegment(raw) {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 function normalizeUriForAclMatch(raw) {
   const s = String(raw || '').trim()
   if (!s) return ''
-  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/]*)(.*)$/.exec(s)
+  const trailingWildcard = s.endsWith('*')
+  const core = trailingWildcard ? s.slice(0, -1) : s
+  const schemeMatch = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)(.*)$/.exec(core)
   if (schemeMatch) {
-    return `${schemeMatch[1].toLowerCase()}://${schemeMatch[2].toLowerCase()}${schemeMatch[3]}`
+    const scheme = schemeMatch[1].toLowerCase()
+    let hostPort = schemeMatch[2].toLowerCase()
+    if (scheme === 'https' && hostPort.endsWith(':443')) hostPort = hostPort.slice(0, -4)
+    else if (scheme === 'http' && hostPort.endsWith(':80')) hostPort = hostPort.slice(0, -3)
+    const rest = schemeMatch[3] || ''
+    const qIdx = rest.search(/[?#]/)
+    const rawPath = qIdx >= 0 ? rest.slice(0, qIdx) : rest
+    const tail = qIdx >= 0 ? rest.slice(qIdx) : ''
+    let normPath = rawPath
+    if (rawPath) {
+      const decoded = safeDecodeUriSegment(rawPath)
+      const hadTrailingSlash = decoded.endsWith('/') && decoded.length > 1
+      normPath = path.posix.normalize(decoded.startsWith('/') ? decoded : `/${decoded}`)
+      if (hadTrailingSlash && !normPath.endsWith('/')) normPath += '/'
+    }
+    return `${scheme}://${hostPort}${normPath}${tail}${trailingWildcard ? '*' : ''}`
   }
-  return s
+  const decoded = safeDecodeUriSegment(core)
+  const norm = decoded.includes('/') ? path.posix.normalize(decoded) : decoded
+  return `${norm}${trailingWildcard ? '*' : ''}`
 }
 
 function matchesSourcePattern(sourceText, pattern) {
@@ -138,38 +182,57 @@ export function createAgentWikiRuntime({
   let lastEpochAt = typeof savedEpoch?.updatedAt === 'string' ? savedEpoch.updatedAt : new Date(now()).toISOString()
   const entryEpochs = new Map()
   if (isPlainObject(savedEpoch?.entryEpochs)) {
-    for (const [k, v] of Object.entries(savedEpoch.entryEpochs)) {
+    const entries = Object.entries(savedEpoch.entryEpochs)
+    const bounded = entries.length > 5000 ? entries.slice(-5000) : entries
+    for (const [k, v] of bounded) {
       if (Number.isSafeInteger(v) && v >= 1) entryEpochs.set(k, v)
     }
   }
   const unsubscribers = []
   let closed = false
 
-  function persistEpochState() {
-    try {
-      const obj = Object.create(null)
-      for (const [k, v] of entryEpochs.entries()) obj[k] = v
-      writeJsonFileAtomic(epochPath, {
-        stateEpoch,
-        lastReason: lastEpochReason,
-        updatedAt: lastEpochAt,
-        entryEpochs: obj,
-      })
-    } catch {}
+  function entryEpochKey(agentId, entryId) {
+    return `${agentId}\0${String(entryId)}`
   }
 
-  function advanceStateEpoch(reason = 'mutation', { recordEntryId = null, removeEntryId = null } = {}) {
-    stateEpoch += 1
+  function persistEpochState() {
+    const obj = Object.create(null)
+    for (const [k, v] of entryEpochs.entries()) obj[k] = v
+    writeJsonFileAtomic(epochPath, {
+      stateEpoch,
+      lastReason: lastEpochReason,
+      updatedAt: lastEpochAt,
+      entryEpochs: obj,
+    })
+  }
+
+  function nextMonotonicStateEpoch() {
+    const disk = readJsonFileSafe(epochPath, null)
+    const diskEpoch = Number.isSafeInteger(disk?.stateEpoch) && disk.stateEpoch >= 1 ? disk.stateEpoch : 1
+    return Math.max(stateEpoch, diskEpoch) + 1
+  }
+
+  function advanceStateEpoch(reason = 'mutation', { agentId = null, recordEntryId = null, removeEntryId = null, targetEpoch = null } = {}) {
+    const candidate = Number.isSafeInteger(targetEpoch) && targetEpoch > stateEpoch
+      ? Math.max(targetEpoch, nextMonotonicStateEpoch())
+      : nextMonotonicStateEpoch()
+    stateEpoch = candidate
     lastEpochReason = String(reason || 'mutation').slice(0, 80)
     lastEpochAt = new Date(now()).toISOString()
     if (recordEntryId) {
-      entryEpochs.set(String(recordEntryId), stateEpoch)
-      if (entryEpochs.size > 5000) {
+      const k = agentId ? entryEpochKey(agentId, recordEntryId) : String(recordEntryId)
+      entryEpochs.delete(k)
+      entryEpochs.set(k, stateEpoch)
+      while (entryEpochs.size > 5000) {
         const oldestKey = entryEpochs.keys().next().value
-        if (oldestKey !== undefined) entryEpochs.delete(oldestKey)
+        if (oldestKey === undefined) break
+        entryEpochs.delete(oldestKey)
       }
     }
-    if (removeEntryId) entryEpochs.delete(String(removeEntryId))
+    if (removeEntryId) {
+      if (agentId) entryEpochs.delete(entryEpochKey(agentId, removeEntryId))
+      else entryEpochs.delete(String(removeEntryId))
+    }
     persistEpochState()
     return stateEpoch
   }
@@ -208,10 +271,12 @@ export function createAgentWikiRuntime({
   function getStore(rawAgentId = defaultAgentId, { ownership } = {}) {
     if (closed) throw Object.assign(new Error('Agent Wiki runtime is closed'), { code: 'AGENT_WIKI_CLOSED', httpStatus: 503 })
     const agentId = cleanAgentId(rawAgentId, defaultAgentId)
-    if (ownership !== undefined) {
-      const nextOwn = cleanOwnership(ownership, 'personal')
-      const prevOwn = ownershipByAgent.get(agentId)
-      if (prevOwn !== nextOwn) {
+    if (ownership !== undefined && ownership !== null && ownership !== '') {
+      const effectivePrev = ownershipByAgent.get(agentId) || (agentId.startsWith('org-') ? 'org' : 'personal')
+      const requestedOwn = cleanOwnership(ownership, effectivePrev)
+      // Never allow downgrading an org-owned agent to personal (including org-* prefix agents).
+      const nextOwn = (effectivePrev === 'org' && requestedOwn === 'personal') ? 'org' : requestedOwn
+      if (ownershipByAgent.get(agentId) !== nextOwn) {
         ownershipByAgent.set(agentId, nextOwn)
         persistOwnershipMap()
       }
@@ -276,8 +341,9 @@ export function createAgentWikiRuntime({
     const policy = loadAclPolicy()
     const ts = new Date(now()).toISOString()
     policy.epoch += 1
+    const normPattern = normalizeUriForAclMatch(pattern)
     policy.revokedSources = policy.revokedSources.filter(
-      r => !(r?.sourcePattern === pattern && (r?.agentId || '*') === targetAgent),
+      r => !(normalizeUriForAclMatch(r?.sourcePattern) === normPattern && (r?.agentId || '*') === targetAgent),
     )
     policy.revokedSources.push({
       sourcePattern: pattern,
@@ -307,9 +373,10 @@ export function createAgentWikiRuntime({
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
     const policy = loadAclPolicy()
+    const normPattern = normalizeUriForAclMatch(pattern)
     const before = policy.revokedSources.length
     policy.revokedSources = policy.revokedSources.filter(
-      r => !(r?.sourcePattern === pattern && (r?.agentId || '*') === targetAgent),
+      r => !(normalizeUriForAclMatch(r?.sourcePattern) === normPattern && (r?.agentId || '*') === targetAgent),
     )
     const ts = new Date(now()).toISOString()
     policy.epoch += 1
@@ -364,6 +431,7 @@ export function createAgentWikiRuntime({
     const kindFilter = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : ''
     const items = []
     let quarantinedCount = 0
+    let totalActiveCount = 0
     for (const item of raw.items || []) {
       const srcRef = resolveItemSourceRef(store, item)
       const verdict = checkSourceAcl(srcRef, { agentId: resolvedAgent, policy })
@@ -385,6 +453,7 @@ export function createAgentWikiRuntime({
         ].filter(Boolean).join(' ').toLowerCase()
         if (!hay.includes(needle)) continue
       }
+      totalActiveCount += 1
       if (items.length < maxItems) {
         items.push({
           ...item,
@@ -400,41 +469,87 @@ export function createAgentWikiRuntime({
       aclEpoch: policy.epoch,
       quarantinedCount,
       totalBeforeAcl: Array.isArray(raw.items) ? raw.items.length : 0,
+      totalActiveCount,
       count: items.length,
       items,
     }
   }
 
-  function inspectEntry({ agentId = defaultAgentId, itemType, id } = {}) {
+  function inspectEntry({ agentId = defaultAgentId, itemType = 'page', id } = {}) {
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const resolvedType = cleanItemType(itemType, 'page')
     const store = getStore(resolvedAgent)
+    const policy = loadAclPolicy()
     const res = store.inspectWikiEntry({
-      itemType,
-      ...(itemType === 'page' ? { pageId: id } : { eventId: id }),
+      itemType: resolvedType,
+      ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
     })
     if (!res) return null
-    const verdict = checkSourceAcl(res.meta?.sourceRef, { agentId: resolvedAgent })
+    const verdict = checkSourceAcl(res.meta?.sourceRef, { agentId: resolvedAgent, policy })
     if (!verdict.allowed) {
       return {
         quarantined: true,
         agentId: resolvedAgent,
-        itemType,
+        itemType: resolvedType,
         id,
         aclEpoch: verdict.aclEpoch,
         reason: verdict.reason,
         revokedAt: verdict.revokedAt,
       }
     }
-    const entryEpoch = entryEpochs.get(String(id))
-      || Number(res.entry?.provenance?.observedEpoch ?? res.page?.provenance?.observedEpoch ?? 0)
-      || null
+    // Filter history chain/predecessors/successors/supersedes/supersededBy/links through Read-Time ACL so revoked pages never leak
+    const isPageIdAllowed = (nodeId) => {
+      if (!nodeId || nodeId === id) return true
+      const pageRec = (() => { try { return store.getPage(nodeId) } catch { return null } })()
+      if (!pageRec) return true
+      return checkSourceAcl(pageRec.sourceRef, { agentId: resolvedAgent, policy }).allowed
+    }
+    const filterHistoryList = (list) => {
+      if (!Array.isArray(list)) return list
+      return list.filter((node) => isPageIdAllowed(node?.id || node?.pageId))
+    }
+    const safePredecessors = Array.isArray(res.history?.predecessors) ? filterHistoryList(res.history.predecessors) : res.history?.predecessors
+    const safeSuccessors = Array.isArray(res.history?.successors) ? filterHistoryList(res.history.successors) : res.history?.successors
+    const safeChain = Array.isArray(res.history?.chain) ? filterHistoryList(res.history.chain) : res.history?.chain
+    const safeSupersedes = Array.isArray(res.history?.supersedes) ? res.history.supersedes.filter(isPageIdAllowed) : res.history?.supersedes
+    const safeSupersededBy = (typeof res.history?.supersededBy === 'string' && !isPageIdAllowed(res.history.supersededBy)) ? null : res.history?.supersededBy
+    const safeLatestId = (typeof res.history?.latestId === 'string' && !isPageIdAllowed(res.history.latestId))
+      ? (Array.isArray(safeSuccessors) && safeSuccessors.length ? safeSuccessors[safeSuccessors.length - 1].id : id)
+      : res.history?.latestId
+    const safeHistory = isPlainObject(res.history)
+      ? {
+        ...res.history,
+        ...(safeSupersededBy !== undefined ? { supersededBy: safeSupersededBy } : {}),
+        ...(safeSupersedes !== undefined ? { supersedes: safeSupersedes } : {}),
+        ...(safeLatestId !== undefined ? { latestId: safeLatestId } : {}),
+        ...(safePredecessors !== undefined ? { predecessors: safePredecessors } : {}),
+        ...(safeSuccessors !== undefined ? { successors: safeSuccessors } : {}),
+        ...(safeChain !== undefined ? { chain: safeChain } : {}),
+      }
+      : res.history
+    const filterLinks = (links) => (Array.isArray(links) ? links.filter((l) => isPageIdAllowed(l?.to)) : links)
+    const safeMeta = isPlainObject(res.meta) && Array.isArray(res.meta.links)
+      ? { ...res.meta, links: filterLinks(res.meta.links) }
+      : res.meta
+    const safeEntry = isPlainObject(res.entry) && Array.isArray(res.entry.links)
+      ? { ...res.entry, links: filterLinks(res.entry.links) }
+      : res.entry
+    const scopedEpoch = entryEpochs.get(entryEpochKey(resolvedAgent, id))
+    const provEpoch = Number(res.entry?.provenance?.observedEpoch ?? res.page?.provenance?.observedEpoch ?? 0) || null
+    const entryEpoch = scopedEpoch || provEpoch || null
+    const freshness = entryEpoch === null
+      ? 'unknown'
+      : (entryEpoch < stateEpoch ? 'epoch-behind' : 'live-current')
     return {
       quarantined: false,
       stateEpoch,
       aclEpoch: verdict.aclEpoch,
       entryEpoch,
-      freshness: entryEpoch && entryEpoch < stateEpoch ? 'epoch-behind' : 'live-current',
+      freshness,
       ...res,
+      meta: safeMeta,
+      entry: safeEntry,
+      history: safeHistory,
     }
   }
 
@@ -450,7 +565,7 @@ export function createAgentWikiRuntime({
     const store = getStore(resolvedAgent, { ownership })
     const cleanSummary = typeof pageInput.summary === 'string' ? pageInput.summary.trim() : ''
     const pageId = pageInput.id || `page/${randomUUID().slice(0, 12)}`
-    const nextStateEpoch = advanceStateEpoch('put-page', { recordEntryId: pageId })
+    const candidateEpoch = nextMonotonicStateEpoch()
     const baseProv = isPlainObject(pageInput.provenance) ? pageInput.provenance : {}
     const saved = store.putPage({
       id: pageId,
@@ -462,13 +577,18 @@ export function createAgentWikiRuntime({
       ...(pageInput.sourceRef ? { sourceRef: pageInput.sourceRef } : {}),
       ...(Array.isArray(pageInput.links) ? { links: pageInput.links } : {}),
       ...(pageInput.expiresAt ? { expiresAt: pageInput.expiresAt } : {}),
-      provenance: { ...baseProv, observedEpoch: nextStateEpoch },
+      provenance: { ...baseProv, observedEpoch: candidateEpoch },
+    })
+    const nextStateEpoch = advanceStateEpoch('put-page', {
+      agentId: resolvedAgent,
+      recordEntryId: saved?.id || pageId,
+      targetEpoch: candidateEpoch,
     })
     return { ok: true, agentId: resolvedAgent, ownership: getOwnership(resolvedAgent, ownership), stateEpoch: nextStateEpoch, page: saved }
   }
 
   function correctPage({ agentId = defaultAgentId, pageId, newPageId, reason, title, summary, body, correctedBy = 'user' } = {}) {
-    assertNoTechnicalSecret({ reason, title, summary, body }, 'agent-wiki correction')
+    assertNoTechnicalSecret({ newPageId, reason, title, summary, body, correctedBy }, 'agent-wiki correction')
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
     const prev = store.getPage(pageId)
@@ -485,6 +605,7 @@ export function createAgentWikiRuntime({
     const replacementId = (typeof newPageId === 'string' && newPageId.trim() && newPageId.trim() !== pageId)
       ? newPageId.trim()
       : `${pageId.split(':r')[0]}:r${Date.now().toString(36).slice(-4)}${randomUUID().slice(0, 4)}`
+    const candidateEpoch = nextMonotonicStateEpoch()
     const res = store.correctPage(pageId, {
       id: replacementId,
       title: title !== undefined ? String(title) : prev.title,
@@ -492,9 +613,14 @@ export function createAgentWikiRuntime({
       body: body !== undefined ? String(body) : prev.body,
       reason: String(reason || '사용자 정정').trim(),
       correctedBy: String(correctedBy || 'user').trim(),
+      provenance: { kind: 'human_correction', by: String(correctedBy || 'user').trim(), observedEpoch: candidateEpoch },
     })
     const savedPage = res.replacement || res.current || res.page || null
-    const nextStateEpoch = advanceStateEpoch('correct-page', { recordEntryId: savedPage?.id || replacementId })
+    const nextStateEpoch = advanceStateEpoch('correct-page', {
+      agentId: resolvedAgent,
+      recordEntryId: savedPage?.id || replacementId,
+      targetEpoch: candidateEpoch,
+    })
     return { ok: true, agentId: resolvedAgent, stateEpoch: nextStateEpoch, page: savedPage, result: res }
   }
 
@@ -505,15 +631,16 @@ export function createAgentWikiRuntime({
    */
   function forgetEntry({ agentId = defaultAgentId, ownership, itemType = 'page', id } = {}) {
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const resolvedType = cleanItemType(itemType, 'page')
     const effectiveOwnership = getOwnership(resolvedAgent, ownership)
     const requestedAt = new Date(now()).toISOString()
     const store = getStore(resolvedAgent)
     const result = store.forgetWikiEntry({
-      itemType,
-      ...(itemType === 'page' ? { pageId: id } : { eventId: id }),
+      itemType: resolvedType,
+      ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
     })
     const deletedAt = result.forgottenAt || new Date(now()).toISOString()
-    advanceStateEpoch('forget-entry', { removeEntryId: id })
+    advanceStateEpoch('forget-entry', { agentId: resolvedAgent, removeEntryId: id })
 
     if (effectiveOwnership === 'org') {
       const tombstones = loadTombstones()
@@ -521,7 +648,7 @@ export function createAgentWikiRuntime({
         tombstoneId: `tmb-${randomUUID().slice(0, 12)}`,
         ownership: 'org',
         agentId: resolvedAgent,
-        itemType,
+        itemType: resolvedType,
         requestedAt,
         deletedAt,
       }
@@ -580,8 +707,11 @@ export function createAgentWikiRuntime({
 
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
+    const idempotencyKey = `bus:${topic}:${busEvent.id}`
+    const alreadyExists = Boolean(store.getEventByIdempotencyKey?.(idempotencyKey))
+    const candidateEpoch = alreadyExists ? stateEpoch : nextMonotonicStateEpoch()
     const registered = store.registerEvent({
-      idempotencyKey: `bus:${topic}:${busEvent.id}`,
+      idempotencyKey,
       kind,
       title,
       summary: String(busEvent.summary || title).slice(0, 240),
@@ -589,8 +719,13 @@ export function createAgentWikiRuntime({
       sourceRef,
       occurredAt: busEvent.at || new Date(now()).toISOString(),
       payload,
+      provenance: { kind: 'workflow_event', by: 'workflow_bus', observedEpoch: candidateEpoch },
     })
-    return { skipped: false, agentId: resolvedAgent, event: registered }
+    const evId = registered?.eventId || registered?.id || null
+    const nextStateEpoch = !alreadyExists
+      ? advanceStateEpoch('ingest-event', { agentId: resolvedAgent, recordEntryId: evId, targetEpoch: candidateEpoch })
+      : stateEpoch
+    return { skipped: false, agentId: resolvedAgent, stateEpoch: nextStateEpoch, event: registered }
   }
 
   function attachWorkflowEventBus(eventBus, { owner = 'egdesk-local', agentId = defaultAgentId } = {}) {
@@ -609,14 +744,63 @@ export function createAgentWikiRuntime({
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
     const policy = loadAclPolicy()
-    const health = store.auditWikiHealth()
+    const rawHealth = store.auditWikiHealth()
+    const isEntryAllowed = (entryId, entryType = 'page') => {
+      if (!entryId) return true
+      const rec = (() => {
+        try {
+          if (entryType === 'event') return store.getEvent(entryId)
+          return store.getPage(entryId) || store.getEvent(entryId)
+        } catch { return null }
+      })()
+      if (!rec) return true
+      return checkSourceAcl(rec.sourceRef, { agentId: resolvedAgent, policy }).allowed
+    }
+    const filterIdBucket = (bucket) => {
+      if (!isPlainObject(bucket)) return bucket
+      const ids = Array.isArray(bucket.ids) ? bucket.ids.filter(id => isEntryAllowed(id)) : bucket.ids
+      return {
+        ...bucket,
+        ...(Array.isArray(ids) ? { ids, count: ids.length } : {}),
+      }
+    }
+    const filteredExpired = filterIdBucket(rawHealth?.expired)
+    const filteredOrphans = filterIdBucket(rawHealth?.orphans)
+    const filteredSupersededBase = filterIdBucket(rawHealth?.superseded)
+    const filteredStaleRefs = Array.isArray(rawHealth?.superseded?.staleReferences)
+      ? rawHealth.superseded.staleReferences.filter(ref => (
+        isEntryAllowed(ref?.fromId || ref?.sourceId || ref?.pageId)
+        && isEntryAllowed(ref?.toId || ref?.targetId)
+      ))
+      : rawHealth?.superseded?.staleReferences
+    const filteredSuperseded = isPlainObject(filteredSupersededBase)
+      ? {
+        ...filteredSupersededBase,
+        ...(Array.isArray(filteredStaleRefs) ? { staleReferences: filteredStaleRefs } : {}),
+      }
+      : filteredSupersededBase
+    const filteredDangling = Array.isArray(rawHealth?.danglingLinks)
+      ? rawHealth.danglingLinks.filter(dl => isEntryAllowed(dl?.fromId || dl?.sourceId || dl?.pageId))
+      : rawHealth?.danglingLinks
+    const health = isPlainObject(rawHealth)
+      ? {
+        ...rawHealth,
+        ...(filteredExpired !== undefined ? { expired: filteredExpired } : {}),
+        ...(filteredSuperseded !== undefined ? { superseded: filteredSuperseded } : {}),
+        ...(filteredOrphans !== undefined ? { orphans: filteredOrphans } : {}),
+        ...(filteredDangling !== undefined ? { danglingLinks: filteredDangling } : {}),
+      }
+      : rawHealth
+    const idx = listIndex({ agentId: resolvedAgent, limit: 1 })
     const tombstones = loadTombstones()
     return {
       ok: true,
       agentId: resolvedAgent,
       ownership: getOwnership(resolvedAgent),
+      stateEpoch,
       aclEpoch: policy.epoch,
       revokedRuleCount: policy.revokedSources.length,
+      quarantinedCount: idx.quarantinedCount,
       orgTombstoneCount: tombstones.length,
       health,
       lintedAt: new Date(now()).toISOString(),
@@ -624,9 +808,11 @@ export function createAgentWikiRuntime({
   }
 
   function shareToOrg({ agentId = defaultAgentId, orgId, itemType = 'page', id, approvedBy = 'owner', reason = '' } = {}) {
+    assertNoTechnicalSecret({ orgId, id, approvedBy, reason }, 'agent-wiki org-share')
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const resolvedType = cleanItemType(itemType, 'page')
     const store = getStore(resolvedAgent)
-    const target = itemType === 'event' ? store.getEvent(id) : store.getPage(id)
+    const target = resolvedType === 'event' ? store.getEvent(id) : store.getPage(id)
     if (!target) {
       throw Object.assign(new Error('Target wiki entry to share was not found'), { code: 'AGENT_WIKI_NOT_FOUND', httpStatus: 404 })
     }
@@ -637,25 +823,29 @@ export function createAgentWikiRuntime({
         httpStatus: 403,
       })
     }
+    const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim() : '사용자 승인 조직 공유'
     const shared = store.shareWikiEntryToOrg({
       orgId,
-      itemType,
-      ...(itemType === 'page' ? { pageId: id } : { eventId: id }),
+      itemType: resolvedType,
+      ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
       approvedBy,
-      reason,
+      reason: cleanReason,
     })
-    return { ok: true, shared }
+    const nextStateEpoch = advanceStateEpoch('org-share', { agentId: resolvedAgent, recordEntryId: id })
+    return { ok: true, stateEpoch: nextStateEpoch, shared }
   }
 
   function revokeOrgShare({ agentId = defaultAgentId, orgId, itemType = 'page', id } = {}) {
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const resolvedType = cleanItemType(itemType, 'page')
     const store = getStore(resolvedAgent)
     const revoked = store.revokeOrgShare({
       orgId,
-      itemType,
-      ...(itemType === 'page' ? { pageId: id } : { eventId: id }),
+      itemType: resolvedType,
+      ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
     })
-    return { ok: true, revoked }
+    const nextStateEpoch = advanceStateEpoch('org-revoke', { agentId: resolvedAgent, recordEntryId: id })
+    return { ok: true, stateEpoch: nextStateEpoch, revoked }
   }
 
   function runSandboxLint({ agentId = defaultAgentId } = {}) {
@@ -715,7 +905,7 @@ export function createAgentWikiRuntime({
   function getStateEpoch({ agentId = defaultAgentId } = {}) {
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const policy = loadAclPolicy()
-    const idx = listIndex({ agentId: resolvedAgent, limit: 200 })
+    const idx = listIndex({ agentId: resolvedAgent, limit: 1 })
     return {
       ok: true,
       agentId: resolvedAgent,
@@ -724,7 +914,7 @@ export function createAgentWikiRuntime({
       lastReason: lastEpochReason,
       updatedAt: lastEpochAt,
       observedAt: new Date(now()).toISOString(),
-      activeRecordCount: idx.count,
+      activeRecordCount: idx.totalActiveCount,
       quarantinedCount: idx.quarantinedCount,
     }
   }

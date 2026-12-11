@@ -36049,6 +36049,28 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-brief-spatial-tour-hud button:disabled {
   color: var(--egd-on-surface-variant);
 }
+/* Side-Dock / standard 1st-person approval receipt status pill parity (calm green on approved, muted on cancelled) */
+:root.egd-design-virtual .egd-vbrief-approval-receipt[data-status="approved"] .egd-vbrief-approval-status {
+  border-color: color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline));
+  background: color-mix(in srgb, var(--egd-primary) 14%, var(--egd-surface-elevated));
+  color: var(--egd-primary-strong);
+}
+:root.egd-design-virtual .egd-vbrief-approval-receipt[data-status="cancelled"] .egd-vbrief-approval-status {
+  border-color: var(--egd-outline-variant);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface-variant);
+}
+/* Crisp SVG label knockout halo + sublabel breathing room so crossing edges break cleanly without touching sublabel */
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label,
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel,
+:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-label,
+:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel {
+  stroke-width: 4px;
+}
+:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel,
+:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel {
+  transform: translateY(3px);
+}
 /* EGD-DESIGN-V9-PASSC-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */

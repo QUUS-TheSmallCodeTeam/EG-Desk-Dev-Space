@@ -3090,8 +3090,10 @@ export function createOntologyZone(deps) {
             v2.agentWikiSearchTimer = null;
           }
           v2.agentWikiGen = (v2.agentWikiGen || 0) + 1;
+          v2.agentWikiInspectGen = (v2.agentWikiInspectGen || 0) + 1;
           v2.agentWikiLoading = false;
           v2.agentWikiInspectLoadingId = null;
+          v2.agentWikiEditSavingId = null;
         };
         const triggerAgentWikiLoad = async () => {
           v2.agentWikiGen = (v2.agentWikiGen || 0) + 1;
@@ -3150,39 +3152,45 @@ export function createOntologyZone(deps) {
         const toggleAgentWikiInspect = async (entryType, entryId) => {
           if (!entryId) return;
           if (v2.agentWikiExpandedId === entryId) {
+            v2.agentWikiInspectGen = (v2.agentWikiInspectGen || 0) + 1;
             v2.agentWikiExpandedId = null;
+            if (v2.agentWikiInspectLoadingId === entryId) v2.agentWikiInspectLoadingId = null;
             if (v2.agentWikiInspectErrorId === entryId) v2.agentWikiInspectErrorId = null;
             if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
             return;
           }
+          v2.agentWikiInspectGen = (v2.agentWikiInspectGen || 0) + 1;
+          const inspectGen = v2.agentWikiInspectGen;
           v2.agentWikiExpandedId = entryId;
           v2.agentWikiInspectErrorId = null;
           if (!v2.agentWikiDetailCache) v2.agentWikiDetailCache = {};
-          const cachedDetail = v2.agentWikiDetailCache[entryId];
-          const currentEpoch = v2.agentWikiIndex?.aclEpoch ?? v2.agentWikiHealth?.aclEpoch ?? 1;
-          if (cachedDetail && cachedDetail._aclEpoch === currentEpoch && !cachedDetail.unavailable) {
-            if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
-            return;
-          }
           v2.agentWikiInspectLoadingId = entryId;
           if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
           try {
             const res = await agentWikiBridgeFetch(`/v1/agent-wiki/inspect?itemType=${encodeURIComponent(entryType)}&id=${encodeURIComponent(entryId)}`);
-            if (v2.agentWikiExpandedId !== entryId || v2.viewMode !== 'wiki' || stage.isConnected === false) return;
+            if (inspectGen !== v2.agentWikiInspectGen || v2.agentWikiExpandedId !== entryId || v2.viewMode !== 'wiki' || stage.isConnected === false) return;
+            const liveEpoch = res?.data?.aclEpoch ?? v2.agentWikiIndex?.aclEpoch ?? v2.agentWikiHealth?.aclEpoch ?? 1;
+            if (v2.agentWikiIndex && Number.isSafeInteger(liveEpoch) && liveEpoch > (v2.agentWikiIndex.aclEpoch || 0)) {
+              v2.agentWikiIndex = { ...v2.agentWikiIndex, aclEpoch: liveEpoch };
+            }
             if (res?.status === 403 || res?.data?.quarantined === true) {
-              v2.agentWikiDetailCache[entryId] = { quarantined: true, _aclEpoch: currentEpoch };
+              v2.agentWikiDetailCache[entryId] = { quarantined: true, _aclEpoch: liveEpoch };
             } else if (res?.ok && res?.data) {
-              v2.agentWikiDetailCache[entryId] = { ...res.data, _aclEpoch: currentEpoch };
+              v2.agentWikiDetailCache[entryId] = { ...res.data, _aclEpoch: liveEpoch };
             } else {
+              delete v2.agentWikiDetailCache[entryId];
               v2.agentWikiInspectErrorId = entryId;
             }
           } catch {
-            if (v2.agentWikiExpandedId === entryId && v2.viewMode === 'wiki' && stage.isConnected !== false) {
+            if (inspectGen === v2.agentWikiInspectGen && v2.agentWikiExpandedId === entryId && v2.viewMode === 'wiki' && stage.isConnected !== false) {
+              delete v2.agentWikiDetailCache[entryId];
               v2.agentWikiInspectErrorId = entryId;
             }
           } finally {
-            if (v2.agentWikiInspectLoadingId === entryId) v2.agentWikiInspectLoadingId = null;
-            if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
+            if (inspectGen === v2.agentWikiInspectGen) {
+              if (v2.agentWikiInspectLoadingId === entryId) v2.agentWikiInspectLoadingId = null;
+              if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
+            }
           }
         };
         if (humanCard) {
@@ -3916,8 +3924,10 @@ export function createOntologyZone(deps) {
               const entryType = item.itemType === 'event' ? 'event' : 'page';
               const isShared = Boolean(v2.agentWikiSharedIds?.has?.(entryId));
               const isExpanded = v2.agentWikiExpandedId === entryId;
-              const detailData = v2.agentWikiDetailCache?.[entryId] || null;
+              const rawDetail = v2.agentWikiDetailCache?.[entryId] || null;
+              const detailData = rawDetail && rawDetail._aclEpoch === aclEpoch ? rawDetail : null;
               const detailLoading = v2.agentWikiInspectLoadingId === entryId;
+              const detailError = v2.agentWikiInspectErrorId === entryId;
               const srcText = typeof item.sourceRef === 'string' ? item.sourceRef : '';
               const friendlySrc = srcText && H.wikiFormatSource ? H.wikiFormatSource(srcText) : srcText;
               const detailNodes = [];
@@ -3927,6 +3937,12 @@ export function createOntologyZone(deps) {
                     class: 'egd-ontology-wiki-detail',
                     data: { testid: 'ontology-agent-wiki-detail', state: 'loading' },
                   }, H.wikiInspectLoading || 'Loading...'));
+                } else if (detailError) {
+                  detailNodes.push(el('div', {
+                    class: 'egd-ontology-wiki-detail egd-ontology-wiki-edit-alert',
+                    role: 'alert',
+                    data: { testid: 'ontology-agent-wiki-detail', state: 'error', entryId },
+                  }, H.wikiEditFail || 'Unavailable'));
                 } else if (detailData?.quarantined) {
                   detailNodes.push(el('div', {
                     class: 'egd-ontology-wiki-detail',
@@ -3991,6 +4007,8 @@ export function createOntologyZone(deps) {
                                   reason: H.wikiEditReason || 'user-edit',
                                 },
                               });
+                              if (v2.agentWikiEditSavingId === entryId) v2.agentWikiEditSavingId = null;
+                              if (v2.viewMode !== 'wiki' || stage.isConnected === false) return;
                               if (res?.ok && res?.data?.ok) {
                                 const nextPageId = res.data?.page?.id || entryId;
                                 v2.agentWikiEditingId = null;
@@ -4009,16 +4027,19 @@ export function createOntologyZone(deps) {
                               } else if (res?.data?.code === 'SECRET_POLICY_VIOLATION' || res?.data?.code === 'SECRET_REJECTED') {
                                 v2.agentWikiNoticeTone = 'error';
                                 v2.agentWikiNotice = H.wikiEditSecretBlocked || 'Secret blocked';
-                                if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
+                                humanRerender();
                               } else {
                                 v2.agentWikiNoticeTone = 'error';
                                 v2.agentWikiNotice = H.wikiEditFail || 'Edit failed';
-                                if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
+                                humanRerender();
                               }
                             } catch {
-                              v2.agentWikiNoticeTone = 'error';
-                              v2.agentWikiNotice = H.wikiEditFail || 'Edit failed';
-                              if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
+                              if (v2.agentWikiEditSavingId === entryId) v2.agentWikiEditSavingId = null;
+                              if (v2.viewMode === 'wiki' && stage.isConnected !== false) {
+                                v2.agentWikiNoticeTone = 'error';
+                                v2.agentWikiNotice = H.wikiEditFail || 'Edit failed';
+                                humanRerender();
+                              }
                             } finally {
                               if (v2.agentWikiEditSavingId === entryId) v2.agentWikiEditSavingId = null;
                             }
@@ -4089,14 +4110,20 @@ export function createOntologyZone(deps) {
                     type: 'button',
                     class: 'egd-ontology-human-filter-btn',
                     'aria-pressed': isShared ? 'true' : 'false',
+                    disabled: v2.agentWikiSharingId === entryId ? 'true' : null,
                     data: { testid: 'ontology-agent-wiki-share', entryId },
                     onclick: async (ev) => {
                       ev?.stopPropagation?.();
+                      if (v2.agentWikiSharingId === entryId) return;
+                      v2.agentWikiSharingId = entryId;
+                      if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
                       try {
                         const res = await agentWikiBridgeFetch('/v1/agent-wiki/org-share', {
                           method: 'POST',
                           body: { orgId: 'org-default', itemType: entryType, id: entryId, approvedBy: 'owner', reason: H.wikiOrgShareReason || 'owner-approved' },
                         });
+                        if (v2.agentWikiSharingId === entryId) v2.agentWikiSharingId = null;
+                        if (v2.viewMode !== 'wiki' || stage.isConnected === false) return;
                         if (res?.ok) {
                           if (!v2.agentWikiSharedIds) v2.agentWikiSharedIds = new Set();
                           v2.agentWikiSharedIds.add(entryId);
@@ -4108,8 +4135,12 @@ export function createOntologyZone(deps) {
                           v2.agentWikiNotice = H.wikiOrgShareFail || 'Share failed';
                         }
                       } catch {
+                        if (v2.agentWikiSharingId === entryId) v2.agentWikiSharingId = null;
+                        if (v2.viewMode !== 'wiki' || stage.isConnected === false) return;
                         v2.agentWikiNoticeTone = 'error';
                         v2.agentWikiNotice = H.wikiOrgShareErr || 'Share error';
+                      } finally {
+                        if (v2.agentWikiSharingId === entryId) v2.agentWikiSharingId = null;
                       }
                       if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
                     },
@@ -4117,14 +4148,20 @@ export function createOntologyZone(deps) {
                   el('button', {
                     type: 'button',
                     class: 'egd-ontology-human-log-btn',
+                    disabled: v2.agentWikiForgettingId === entryId ? 'true' : null,
                     data: { testid: 'ontology-agent-wiki-forget', entryId },
                     onclick: async (ev) => {
                       ev?.stopPropagation?.();
+                      if (v2.agentWikiForgettingId === entryId) return;
+                      v2.agentWikiForgettingId = entryId;
+                      if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
                       try {
                         const res = await agentWikiBridgeFetch('/v1/agent-wiki/forget', {
                           method: 'POST',
                           body: { itemType: entryType, id: entryId },
                         });
+                        if (v2.agentWikiForgettingId === entryId) v2.agentWikiForgettingId = null;
+                        if (v2.viewMode !== 'wiki' || stage.isConnected === false) return;
                         if (res?.ok) {
                           const liveIndex = v2.agentWikiIndex || wikiData || {};
                           const liveItems = Array.isArray(liveIndex.items) ? liveIndex.items : [];
@@ -4146,8 +4183,12 @@ export function createOntologyZone(deps) {
                           v2.agentWikiNotice = H.wikiForgetFail || 'Forget failed';
                         }
                       } catch {
+                        if (v2.agentWikiForgettingId === entryId) v2.agentWikiForgettingId = null;
+                        if (v2.viewMode !== 'wiki' || stage.isConnected === false) return;
                         v2.agentWikiNoticeTone = 'error';
                         v2.agentWikiNotice = H.wikiForgetErr || 'Forget error';
+                      } finally {
+                        if (v2.agentWikiForgettingId === entryId) v2.agentWikiForgettingId = null;
                       }
                       if (v2.viewMode === 'wiki' && stage.isConnected !== false) humanRerender();
                     },

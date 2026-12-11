@@ -237,7 +237,7 @@ export function planBoardSwitchThreadTransition({
   if (continuity.activeAgentId) {
     const agentMatch = safeThreads.find((t) => (
       t.agentProfileId === continuity.activeAgentId
-      && (!fromBoardId || t.boardId !== fromBoardId)
+      && (!t.boardId || (toBoardId && t.boardId === toBoardId))
     ));
     if (agentMatch) {
       return {
@@ -256,6 +256,12 @@ export function planBoardSwitchThreadTransition({
         shouldSwitch: personalDm.id !== activeThread.id,
       };
     }
+    return {
+      action: 'detach-board-thread',
+      targetThreadId: null,
+      shouldSwitch: false,
+      clearActiveBoardThread: true,
+    };
   }
   return {
     action: 'metadata-only',

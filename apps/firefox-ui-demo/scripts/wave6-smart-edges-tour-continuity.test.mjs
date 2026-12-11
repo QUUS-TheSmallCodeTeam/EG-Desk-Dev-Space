@@ -86,9 +86,10 @@ test('Wave 6 Upgrade 1: computeConceptFlowEdges routes cleanly for horizontal, v
 
 test('Wave 6 Upgrade 2: Cmd+K rail search ignores hidden 0x0 anchor (Focus/First-Run) and password/sensitive inputs', () => {
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
-  assert.match(surfaceSrc, /anchorRect && anchorRect\.width === 0 && anchorRect\.height === 0/);
-  assert.match(surfaceSrc, /activeEl\.type === 'password'/);
-  assert.match(surfaceSrc, /\[data-egd-sensitive-input="true"\], \[data-codex-role="auth"\]/);
+  assert.match(surfaceSrc, /anchorRect && \(anchorRect\.width === 0 \|\| anchorRect\.height === 0\)/);
+  assert.match(surfaceSrc, /(?:activeEl|cur)\.type === 'password'/);
+  assert.match(surfaceSrc, /data-egd-sensitive-input/);
+  assert.match(surfaceSrc, /data-codex-role/);
 });
 
 test('Wave 6 Upgrade 3: VisualBriefHost invokes onTourEnd cleanly on tour completion/abort, and surface auto-unfolds & restores Entity Frames', () => {

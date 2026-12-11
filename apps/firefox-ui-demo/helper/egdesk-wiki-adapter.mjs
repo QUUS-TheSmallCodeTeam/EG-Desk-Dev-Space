@@ -954,10 +954,14 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   function normalizeWikiProvenance(rawProvenance) {
     const provKind = PROVENANCE_KINDS.includes(rawProvenance?.kind) ? rawProvenance.kind : 'agent_note'
+    const obsEpoch = Number.isSafeInteger(rawProvenance?.observedEpoch) && rawProvenance.observedEpoch >= 1
+      ? rawProvenance.observedEpoch
+      : null
     return {
       kind: provKind,
       by: typeof rawProvenance?.by === 'string' && rawProvenance.by.trim() ? clip(rawProvenance.by.trim(), 60) : agentId,
       ...(PROVENANCE_BASES.includes(rawProvenance?.basis) ? { basis: rawProvenance.basis } : {}),
+      ...(obsEpoch !== null ? { observedEpoch: obsEpoch } : {}),
     }
   }
 

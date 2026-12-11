@@ -161,7 +161,7 @@ test('Wave 7 P0 Chaos Fix & Blind-Auditor Visual Polish contracts (Focus Escape 
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
   assert.match(surfaceSrc, /deskReveal\.exiting = Boolean\(commitOnDone && !returnToFocus\)/);
   assert.match(surfaceSrc, /deskReveal\?\.active === true && deskReveal\?\.exiting === true/);
-  assert.match(surfaceSrc, /if \(state\.cardFullscreen\) return;/);
+  assert.match(surfaceSrc, /if \(state\.cardFullscreen\?\.mode === 'focus' \|\| state\.surface\?\.initialBrowserFocus\) return;/);
 
   const cssSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
   assert.match(cssSrc, /\.egd-vbrief-approval-receipt\[data-status="approved"\] \.egd-vbrief-approval-consequence/);

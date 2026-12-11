@@ -2882,7 +2882,7 @@ export function buildSurplusSandboxLintPlan({
         ? wh.health.staleReferences
         : (Array.isArray(wh?.staleReferences) ? wh.staleReferences : []))
   const staleRefsCount = rawStaleRefs.length
-  const quarantinedCount = Math.max(0, Math.floor(Number(wh?.quarantinedCount ?? wh?.revokedRuleCount ?? 0) || 0))
+  const quarantinedCount = Math.max(0, Math.floor(Number(wh?.quarantinedCount ?? 0) || 0))
   const wikiSummary = wh
     ? {
         aclEpoch: Number(wh.aclEpoch) || 1,
