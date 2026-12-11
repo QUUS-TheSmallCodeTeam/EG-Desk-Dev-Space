@@ -57071,6 +57071,7 @@
   }
 
   const RESOURCE_UTILIZATION_BRIEF_LABEL = '현황 브리프';
+  const RESOURCE_UTILIZATION_QUOTA_SETTINGS_LABEL = '할당량 설정';
   const RESOURCE_UTILIZATION_BRIEF_LOADING_LABEL = '불러오는 중…';
   const RESOURCE_UTILIZATION_BRIEF_ERROR_TEXT = '현황 브리프를 불러오지 못했습니다.';
 
@@ -57159,6 +57160,19 @@
         briefBtn.removeAttribute?.('aria-busy');
       }
     }
+  }
+
+  function openResourceUtilizationQuotaSettings({ closePopover = null } = {}) {
+    try { closePopover?.(false); } catch {}
+    if (typeof spawnSettingsCard !== 'function') return null;
+    const card = spawnSettingsCard({ tab: 'account' });
+    if (card && typeof card.querySelector === 'function') {
+      const quotaSection = card.querySelector('[data-testid="settings-local-quotas"], .egd-settings-quota-section');
+      if (typeof quotaSection?.scrollIntoView === 'function') {
+        try { quotaSection.scrollIntoView({ block: 'nearest' }); } catch {}
+      }
+    }
+    return card;
   }
 
   function openResourceUtilizationOntologyMap({ resourceTimeline = false } = {}) {
@@ -57294,6 +57308,7 @@
       quotaEl: null,
       actionsRow: null,
       briefBtn: null,
+      quotaSettingsBtn: null,
       actionBtn: null,
       feedbackEl: null,
     };
@@ -57324,6 +57339,16 @@
       },
     }, RESOURCE_UTILIZATION_BRIEF_LABEL);
     briefBtn._feedbackEl = feedbackEl;
+    const quotaSettingsBtn = el('button', {
+      type: 'button',
+      class: 'egd-resource-utilization-settings-btn',
+      hidden: true,
+      data: { testid: 'resource-utilization-quota-settings-btn' },
+      onclick: (ev) => {
+        ev?.stopPropagation?.();
+        openResourceUtilizationQuotaSettings({ closePopover: ui.closePopover });
+      },
+    }, RESOURCE_UTILIZATION_QUOTA_SETTINGS_LABEL);
     const actionBtn = el('button', {
       type: 'button',
       class: 'egd-resource-utilization-action',
@@ -57338,7 +57363,7 @@
     const actionsRow = el('div', {
       class: 'egd-resource-utilization-actions',
       data: { testid: 'resource-utilization-actions' },
-    }, briefBtn, actionBtn);
+    }, briefBtn, quotaSettingsBtn, actionBtn);
     const row = el('div', {
       class: 'egd-resource-utilization-row',
       hidden: true,
@@ -57350,6 +57375,7 @@
     ui.quotaEl = quotaEl;
     ui.actionsRow = actionsRow;
     ui.briefBtn = briefBtn;
+    ui.quotaSettingsBtn = quotaSettingsBtn;
     ui.actionBtn = actionBtn;
     ui.feedbackEl = feedbackEl;
     detail._resourceUtilizationUi = ui;
@@ -57405,6 +57431,7 @@
     if (!explanation) {
       ui.row.hidden = true;
       if (ui.briefBtn) ui.briefBtn.hidden = true;
+      if (ui.quotaSettingsBtn) ui.quotaSettingsBtn.hidden = true;
       ui.actionBtn.hidden = true;
       ui.textEl.textContent = '';
       if (ui.quotaEl) {
@@ -57423,11 +57450,24 @@
       if (quotaSummary) {
         const moreMatch = quotaSummary.match(/^(.*?)(\s+\(외[\u00A0 ]+\d+건\))$/);
         if (moreMatch) {
-          const leadText = `${moreMatch[1]} `;
-          ui.quotaEl.appendChild(
-            typeof document?.createTextNode === 'function' ? document.createTextNode(leadText) : leadText,
-          );
-          ui.quotaEl.appendChild(el('span', { class: 'egd-resource-quota-more' }, moreMatch[2].trim()));
+          const dotIdx = moreMatch[1].lastIndexOf(' · ');
+          const moreSpan = el('span', { class: 'egd-resource-quota-more' }, moreMatch[2].trim());
+          if (dotIdx > 0) {
+            const leadText = `${moreMatch[1].slice(0, dotIdx)} `;
+            const tailPrefix = `${moreMatch[1].slice(dotIdx + 1)} `;
+            ui.quotaEl.appendChild(
+              typeof document?.createTextNode === 'function' ? document.createTextNode(leadText) : leadText,
+            );
+            ui.quotaEl.appendChild(
+              el('span', { class: 'egd-resource-quota-tail' }, tailPrefix, moreSpan),
+            );
+          } else {
+            const leadText = `${moreMatch[1]} `;
+            ui.quotaEl.appendChild(
+              typeof document?.createTextNode === 'function' ? document.createTextNode(leadText) : leadText,
+            );
+            ui.quotaEl.appendChild(moreSpan);
+          }
         } else {
           ui.quotaEl.textContent = quotaSummary;
         }
@@ -57435,6 +57475,7 @@
       ui.quotaEl.hidden = !quotaSummary;
     }
     if (ui.briefBtn) ui.briefBtn.hidden = false;
+    if (ui.quotaSettingsBtn) ui.quotaSettingsBtn.hidden = false;
     const showAction = Number(evaluation.initiative) >= 0.25
       && Array.isArray(evaluation.suggestedBacklogActions)
       && evaluation.suggestedBacklogActions.length > 0;

@@ -2699,3 +2699,78 @@ test('Night Audit Fixes: Post-it click/dblclick zero camera zoom, 4px screen thr
   assert.equal(chatCalls.length, 0);
   ctrlCustom.dispose();
 });
+
+test('Flow 10 UX polish: dragging a Spatial Brief node elevates its z-index monotonically above siblings, persists across update(), and resets cleanly on resetLayout()', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const brief = {
+    id: 'brief-z-order',
+    title: '자원 활용 현황 브리프',
+    displayMode: 'spatial-canvas',
+    blocks: [
+      { id: 'metrics', type: 'metrics', title: '핵심 자원 지표', items: [{ label: 'CPU', value: '12%' }] },
+      { id: 'note', type: 'callout', title: '배경 작업 안내', body: '기기 여유가 충분합니다.' },
+      { id: 'check', type: 'checklist', title: '점검 항목', items: [{ label: '확인', status: 'todo' }] },
+    ],
+  };
+
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+  const expanded = ctrl.expand(brief, { originX: 120, originY: 120 });
+  const metricsEl = expanded.nodeEls.find(el => el.dataset.blockId === 'metrics');
+  const noteEl = expanded.nodeEls.find(el => el.dataset.blockId === 'note');
+  const checkEl = expanded.nodeEls.find(el => el.dataset.blockId === 'check');
+  assert.ok(metricsEl && noteEl && checkEl);
+
+  // Initially no inline z-index override (base CSS z-index: 3 applies)
+  assert.equal(metricsEl.style.zIndex || '', '');
+  assert.equal(noteEl.style.zIndex || '', '');
+
+  // 1. Drag metrics node down-right -> rises to zIndex 4 above sibling noteEl
+  metricsEl.dispatch('pointerdown', { button: 0, clientX: 200, clientY: 200 });
+  doc.dispatch('pointermove', { clientX: 340, clientY: 290 });
+  doc.dispatch('pointerup', { clientX: 340, clientY: 290 });
+  const zMetrics1 = Number(metricsEl.style.zIndex);
+  assert.equal(zMetrics1, 4, 'first dragged node elevates to z-index 4 (> CSS base 3)');
+  assert.equal(noteEl.style.zIndex || '', '', 'untouched sibling keeps default z-index');
+
+  // 2. Drag note node -> rises monotonically above metrics node (zIndex 5 > 4)
+  noteEl.dispatch('pointerdown', { button: 0, clientX: 400, clientY: 200 });
+  doc.dispatch('pointermove', { clientX: 460, clientY: 250 });
+  doc.dispatch('pointerup', { clientX: 460, clientY: 250 });
+  const zNote1 = Number(noteEl.style.zIndex);
+  assert.ok(zNote1 > zMetrics1, `second dragged node (${zNote1}) rises above first (${zMetrics1})`);
+  assert.equal(zNote1, 5);
+
+  // 3. Drag metrics node again -> rises above note node (zIndex 6 > 5)
+  metricsEl.dispatch('pointerdown', { button: 0, clientX: 340, clientY: 290 });
+  doc.dispatch('pointermove', { clientX: 380, clientY: 320 });
+  doc.dispatch('pointerup', { clientX: 380, clientY: 320 });
+  assert.equal(Number(metricsEl.style.zIndex), 6);
+
+  // 4. Progressive update() preserves elevated z-index ordering
+  const updated = ctrl.update({
+    ...brief,
+    subtitle: '업데이트됨',
+  });
+  const metricsAfterUpdate = updated.nodeEls.find(el => el.dataset.blockId === 'metrics');
+  const noteAfterUpdate = updated.nodeEls.find(el => el.dataset.blockId === 'note');
+  assert.equal(Number(metricsAfterUpdate.style.zIndex), 6);
+  assert.equal(Number(noteAfterUpdate.style.zIndex), 5);
+
+  // 5. Layout reset (↺) clears inline zIndex on all nodes and resets per-frame topNodeZ counter
+  const resetRes = ctrl.resetLayout('brief-z-order');
+  assert.equal(resetRes.ok, true);
+  assert.equal(metricsAfterUpdate.style.zIndex, '');
+  assert.equal(noteAfterUpdate.style.zIndex, '');
+
+  // Next drag after reset starts cleanly from zIndex 4 again
+  checkEl_after: {
+    const checkAfterUpdate = updated.nodeEls.find(el => el.dataset.blockId === 'check');
+    checkAfterUpdate.dispatch('pointerdown', { button: 0, clientX: 150, clientY: 400 });
+    doc.dispatch('pointermove', { clientX: 210, clientY: 440 });
+    doc.dispatch('pointerup', { clientX: 210, clientY: 440 });
+    assert.equal(Number(checkAfterUpdate.style.zIndex), 4, 'topNodeZ resets cleanly on resetLayout');
+    break checkEl_after;
+  }
+
+  ctrl.dispose();
+});

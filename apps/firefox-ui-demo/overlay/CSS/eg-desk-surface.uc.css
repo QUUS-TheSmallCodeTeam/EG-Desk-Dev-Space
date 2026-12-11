@@ -33426,7 +33426,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) {
   width: auto;
   min-width: 276px;
-  max-width: min(300px, calc(100vw - 20px));
+  max-width: min(312px, calc(100vw - 20px));
 }
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-text {
   font-size: 12px;
@@ -33444,10 +33444,13 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-variant-numeric: tabular-nums;
   word-break: keep-all;
   overflow-wrap: break-word;
+  text-wrap: pretty;
   color: var(--egd-primary-strong);
 }
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-quota-more,
-:root.egd-design-virtual .egd-resource-quota-more {
+:root.egd-design-virtual .egd-resource-quota-more,
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-quota-tail,
+:root.egd-design-virtual .egd-resource-quota-tail {
   white-space: nowrap;
 }
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn) {
@@ -33473,6 +33476,32 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn)[disabled]:not(:focus-visible) {
+  opacity: var(--egd-opacity-disabled);
+  cursor: default;
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 11px;
+  border: 1px solid var(--egd-outline-variant);
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-settings-btn:hover {
+  border-color: var(--egd-outline);
+  background: var(--egdv-well-hover);
+  color: var(--egd-on-surface);
+}
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-settings-btn[disabled]:not(:focus-visible) {
   opacity: var(--egd-opacity-disabled);
   cursor: default;
 }
@@ -34955,8 +34984,47 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
 }
 
+/* ---- 13b. Ontology Provenance Revert Pill & Direct-Edit Modal Textarea Polish ---- */
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"] {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 5px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-onto-well);
+  color: var(--egdv-onto-on-surface);
+  font: 500 12px/1.35 var(--egd-font);
+  white-space: nowrap;
+  cursor: pointer;
+}
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--egdv-onto-hover);
+  color: var(--egdv-onto-on-surface);
+}
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]:disabled {
+  opacity: var(--egd-opacity-disabled);
+  cursor: default;
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal textarea.egd-ontology-quick-add-textarea {
+  padding: 10px 12px;
+  resize: vertical;
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal textarea.egd-ontology-quick-add-textarea:focus {
+  border-color: var(--egd-primary);
+}
+:root.egd-design-virtual #egd-ontology-quick-add-modal textarea.egd-ontology-quick-add-textarea:focus-visible {
+  border-color: var(--egd-primary);
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+
 /* ---- 14. Shared Keyboard Focus Ring, Motion, and High-Contrast / Forced-Colors Parity ---- */
-:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn):focus-visible,
+:root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn, .egd-resource-utilization-settings-btn):focus-visible,
+:root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]:focus-visible,
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]):focus-visible,
 :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-chat-btn:focus-visible,
 :root.egd-design-virtual .egd-brief-spatial-node .egd-brief-spatial-link-btn:focus-visible,
@@ -34986,7 +35054,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-side-dock-stack-summary[data-overflow-action="switch-tabs"], .egd-side-dock-stack-summary[role="button"], .egd-brief-spatial-chat-btn, .egd-brief-spatial-icon-btn, .egd-brief-spatial-link-btn, .egd-brief-spatial-link-option, .egd-brief-spatial-tour-btn, .egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn, .egd-resource-brief-btn, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill, .egd-ontology-view-switch > button, .egd-ontology-view-switch .egd-ontology-view-switch-btn, .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled)) {
+  :root.egd-design-virtual:not([data-egd-motion="reduce"]) :is(.egd-side-dock-stack-summary[data-overflow-action="switch-tabs"], .egd-side-dock-stack-summary[role="button"], .egd-brief-spatial-chat-btn, .egd-brief-spatial-icon-btn, .egd-brief-spatial-link-btn, .egd-brief-spatial-link-option, .egd-brief-spatial-tour-btn, .egd-brief-spatial-tour-nav-btn, .egd-brief-spatial-tour-stop-btn, .egd-resource-brief-btn, .egd-resource-utilization-settings-btn, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill, .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"], .egd-ontology-view-switch > button, .egd-ontology-view-switch .egd-ontology-view-switch-btn, .egd-file-card > .egd-card-header .egd-file-chat-attach:not(:disabled)) {
     transition: background-color var(--egdv-dur-fast) var(--egdv-ease), border-color var(--egdv-dur-fast) var(--egdv-ease), color var(--egdv-dur-fast) var(--egdv-ease), transform var(--egdv-dur-fast) var(--egdv-ease);
   }
   :root.egd-design-virtual:not([data-egd-motion="reduce"]) .egd-brief-spatial-node {
@@ -35008,7 +35076,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 @media (prefers-contrast: more), (forced-colors: active) {
   :root.egd-design-virtual .egd-focus-bar,
   :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]),
-  :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn),
+  :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn, .egd-resource-utilization-settings-btn),
   :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-tour-btn,
   :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-chat-btn,
   :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-icon-btn,
@@ -35085,7 +35153,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
     color: var(--egd-danger-ink);
   }
   :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) :is(.egd-ontology-human-merge-hint, .egd-ontology-human-merge-btn, .egd-ontology-resource-timeline-band, .egd-ontology-resource-timeline-item, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill),
-  :root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-human-merge-hint, .egd-ontology-human-merge-btn, .egd-ontology-resource-timeline-band, .egd-ontology-resource-timeline-item, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill),
+  :root.egd-design-virtual .egd-ontology-human :is(.egd-ontology-human-merge-hint, .egd-ontology-human-merge-btn, .egd-ontology-resource-timeline-band, .egd-ontology-resource-timeline-item, .egd-ontology-resource-timeline-brief-btn, .egd-ontology-cleanup-pill, .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]),
   :root.egd-design-virtual .egd-ontology-view-switch,
   :root.egd-design-virtual .egd-ontology-card:has(.egd-ontology-view-switch) :is(.egd-ontology-graph-canvas, .egd-ontology-v2-graph-wrap, .egd-ontology-graph-controls, .egd-ontology-graph-detail, .egd-ontology-v2-controls, .egd-ontology-v2-detail) {
     border: 1px solid var(--egdv-onto-outline);

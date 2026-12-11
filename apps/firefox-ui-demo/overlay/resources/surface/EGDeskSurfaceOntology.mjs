@@ -2591,7 +2591,7 @@ export function createOntologyZone(deps) {
                 }
                 v2.copiedItemKey = selected.itemKey;
                 if (provCopyAgency.copyFactDone) {
-                  v2.actionNote = { key: selected.itemKey, text: provCopyAgency.copyFactDone, tone: 'ok' };
+                  v2.actionNote = null;
                   v2.bannerNote = { text: provCopyAgency.copyFactDone, tone: 'ok' };
                 }
                 v2.pendingHumanFocus = { kind: 'prov-copy' };

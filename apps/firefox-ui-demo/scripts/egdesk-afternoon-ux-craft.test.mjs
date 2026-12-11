@@ -167,13 +167,14 @@ function createFakeDom() {
   return { doc, el };
 }
 
-function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRef, visualBriefHost = null }) {
+function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRef, visualBriefHost = null, spawnSettingsCardImpl = null }) {
   const block = surfaceJs.match(/\/\/ EGD-RESOURCE-UTILIZATION-INSIGHT-BEGIN[\s\S]*?\/\/ EGD-RESOURCE-UTILIZATION-INSIGHT-END/)?.[0];
   assert.ok(block, 'resource-utilization insight block must exist in eg-desk-surface.uc.js');
   assert.doesNotMatch(block, /innerHTML/, 'resource-utilization row must never use innerHTML');
 
   const { doc, el } = createFakeDom();
   const spawnedCards = [];
+  const spawnedSettings = [];
   const revealed = [];
   let renderCalls = 0;
   let syncDockTriggerCalls = 0;
@@ -188,13 +189,17 @@ function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRe
     DEFAULT_BRIDGE_PORT: 39218,
     bridgeOrigin: (port = 39218) => `http://127.0.0.1:${port}`,
   };
+  const spawnSettingsCard = spawnSettingsCardImpl || ((opts) => {
+    spawnedSettings.push(opts);
+    return null;
+  });
   const api = new Function(
     'el', 'document', 'window', 'fetch', 'Date', 'AbortController',
     'BRIDGE_PORT_MODULE', 'bridgePortOverride', 'bridgeUrl',
     'spawnOntologyMapCard', 'openOntologyCardSnapshot', 'revealOpenOntologyCard',
     'sideDockInstance', 'transitionFocusForTargetCard',
-    'deskVisualBriefHost', 'syncSideDockTriggers',
-    `${block}\nreturn { RESOURCE_UTILIZATION_TTL_MS, resolveResourceUtilizationUrl, resolveResourceUtilizationBriefUrl, syncResourceUtilizationPopoverInsight, openResourceUtilizationBrief, openResourceUtilizationOntologyMap };`,
+    'deskVisualBriefHost', 'syncSideDockTriggers', 'spawnSettingsCard',
+    `${block}\nreturn { RESOURCE_UTILIZATION_TTL_MS, resolveResourceUtilizationUrl, resolveResourceUtilizationBriefUrl, syncResourceUtilizationPopoverInsight, openResourceUtilizationBrief, openResourceUtilizationQuotaSettings, openResourceUtilizationOntologyMap };`,
   )(
     el, doc, fakeWindow, fetchImpl, fakeDate, AbortController,
     bridgePortModule, portOverride, (url) => url,
@@ -205,8 +210,9 @@ function buildResourceUtilizationHarness({ fetchImpl, portOverride = null, nowRe
     () => {},
     () => visualBriefHost,
     () => { syncDockTriggerCalls += 1; },
+    spawnSettingsCard,
   );
-  return { api, doc, el, spawnedCards, revealed, fakeOntologyCard, getRenderCalls: () => renderCalls, getSyncDockTriggerCalls: () => syncDockTriggerCalls };
+  return { api, doc, el, spawnedCards, spawnedSettings, revealed, fakeOntologyCard, getRenderCalls: () => renderCalls, getSyncDockTriggerCalls: () => syncDockTriggerCalls };
 }
 
 test('1. Resource Gadget popover insight renders 1-line Korean explanation, caches for 15s, gates action button, and fails silently', async () => {
@@ -808,11 +814,78 @@ test('6. Resource Popover reflects macOS vm_stat active memory (data-pressure="h
   nowRef.value += 20000;
   await api.syncResourceUtilizationPopoverInsight(detail);
   const moreSpan = quotaEl.querySelector('.egd-resource-quota-more');
+  const tailSpan = quotaEl.querySelector('.egd-resource-quota-tail');
   assert.ok(moreSpan, 'wraps (외 N건) suffix in .egd-resource-quota-more span');
+  assert.ok(tailSpan, 'wraps countdown + (외 N건) in .egd-resource-quota-tail span to prevent orphan wrap');
   assert.equal(moreSpan.textContent, '(외\u00A01건)');
+  assert.equal(tailSpan.textContent, '· 14시간 후 (외\u00A01건)');
   assert.equal(quotaEl.textContent, '초기화 예정: Claude 주간 79% 남음 · 14시간 후 (외\u00A01건)');
 
   // Verify surface exposes openResourceUtilizationBrief cleanly on state.visualBrief & onOpenVisualBrief without altering 38-key deps
   assert.match(surfaceJs, /openResourceUtilizationBrief:\s*\(opts\)\s*=>\s*openResourceUtilizationBrief\(opts\)/);
   assert.match(surfaceJs, /onOpenVisualBrief\.openResourceBrief\s*=\s*\(opts\)\s*=>\s*openResourceUtilizationBrief\(opts\)/);
+});
+
+test('7. Flow 10 UX polish: Resource Popover renders [할당량 설정] secondary CTA beside [현황 브리프], closes popover, and opens Settings [계정] tab', async () => {
+  const nowRef = { value: Date.UTC(2026, 11, 10, 12, 0, 0) };
+  const settingsCalls = [];
+  let scrolledArgs = null;
+  const fakeSettingsCard = {
+    querySelector: (sel) => {
+      if (sel.includes('settings-local-quotas')) {
+        return {
+          scrollIntoView: (opts) => { scrolledArgs = opts; },
+        };
+      }
+      return null;
+    },
+  };
+  const { api, el } = buildResourceUtilizationHarness({
+    portOverride: 39228,
+    nowRef,
+    spawnSettingsCardImpl: (opts) => {
+      settingsCalls.push(opts);
+      return fakeSettingsCard;
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        evaluation: {
+          initiative: 0.15,
+          explanation: '기기 여유가 충분해 차분히 진행하고 있습니다.',
+          suggestedBacklogActions: [],
+        },
+        quotas: [
+          { engineId: 'codex', label: 'Codex 주간', remainingRatio: 0.72, perishable: true, isPaidCredit: false, resetsAtMs: nowRef.value + 10 * 3600 * 1000 },
+          { engineId: 'claude', label: 'Claude 주간', remainingRatio: 0.55, perishable: true, isPaidCredit: false, resetsAtMs: nowRef.value + 20 * 3600 * 1000 },
+          { engineId: 'gemini', label: 'Gemini 주간', remainingRatio: 0.80, perishable: true, isPaidCredit: false, resetsAtMs: nowRef.value + 30 * 3600 * 1000 },
+        ],
+      }),
+    }),
+  });
+
+  const detail = el('section', { class: 'egd-resource-detail' });
+  let closedCount = 0;
+  const closePopover = () => { closedCount += 1; };
+
+  await api.syncResourceUtilizationPopoverInsight(detail, { closePopover });
+  const actionsRow = detail.querySelector('[data-testid="resource-utilization-actions"]');
+  const briefBtn = detail.querySelector('[data-testid="resource-utilization-brief-btn"]');
+  const quotaSettingsBtn = detail.querySelector('[data-testid="resource-utilization-quota-settings-btn"]');
+  assert.ok(actionsRow && briefBtn && quotaSettingsBtn);
+  assert.equal(quotaSettingsBtn.textContent, '할당량 설정');
+  assert.equal(quotaSettingsBtn.classList.contains('egd-resource-utilization-settings-btn'), true);
+  assert.equal(quotaSettingsBtn.hidden, false);
+  assert.equal(
+    actionsRow.children.indexOf(quotaSettingsBtn),
+    actionsRow.children.indexOf(briefBtn) + 1,
+    '[할당량 설정] sits right beside [현황 브리프]',
+  );
+
+  // Clicking [할당량 설정] closes popover, opens Settings directly on [계정] tab, and scrolls local quotas into view
+  quotaSettingsBtn.dispatchEvent({ type: 'click' });
+  assert.equal(closedCount, 1, 'popover closes on [할당량 설정] click');
+  assert.deepEqual(settingsCalls, [{ tab: 'account' }], 'opens Settings directly on account tab');
+  assert.deepEqual(scrolledArgs, { block: 'nearest' }, 'scrolls quota schedule section into view');
 });

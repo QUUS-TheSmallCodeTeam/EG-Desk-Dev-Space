@@ -447,6 +447,70 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
     ),
     'high-contrast clears .egd-ontology-human-topics mask-image fade',
   );
+
+  // 15. Flow 10 UX polish: provenance [되돌리기] pill parity, edit modal textarea polish, [할당량 설정] CTA & quota tail no-wrap
+  const provRevertSel = ':root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]';
+  const provRevert = declMap(plain.find((r) => r.selectors.includes(provRevertSel)));
+  assert.equal(provRevert['border-radius'], 'var(--egdv-radius-pill)');
+  assert.equal(provRevert.background, 'var(--egdv-onto-well)');
+  assert.equal(provRevert.color, 'var(--egdv-onto-on-surface)');
+  assert.equal(provRevert['min-height'], '26px');
+  assert.equal(provRevert.padding, '5px 11px');
+  assert.equal(provRevert['white-space'], 'nowrap');
+
+  const provRevertHover = declMap(plain.find((r) => r.selectors.includes(`${provRevertSel}:hover:not(:disabled)`)));
+  assert.equal(provRevertHover.background, 'var(--egdv-onto-hover)');
+  const provRevertDisabled = declMap(plain.find((r) => r.selectors.includes(`${provRevertSel}:disabled`)));
+  assert.equal(provRevertDisabled.opacity, 'var(--egd-opacity-disabled)');
+  assert.ok(
+    plain.some((r) => r.selectors.includes(`${provRevertSel}:focus-visible`)),
+    'provenance revert pill has :focus-visible outline',
+  );
+  assert.ok(
+    contrast.some((r) => r.selectors.some((s) => s.includes('ontology-human-prov-revert'))),
+    'high-contrast covers provenance revert pill',
+  );
+  assert.equal(
+    rules.some((r) => r.selectors.some((s) => s.includes('ontology-human-prov-revert') && s.includes(':active')) && r.declarations.some(([p]) => p === 'transform')),
+    false,
+    'A30: zero :active transform on provenance revert pill',
+  );
+
+  const editTextarea = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual #egd-ontology-quick-add-modal textarea.egd-ontology-quick-add-textarea'),
+  ));
+  assert.equal(editTextarea.padding, '10px 12px');
+  assert.equal(editTextarea.resize, 'vertical');
+  const editTextareaFocus = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual #egd-ontology-quick-add-modal textarea.egd-ontology-quick-add-textarea:focus'),
+  ));
+  assert.equal(editTextareaFocus['border-color'], 'var(--egd-primary)');
+  const editTextareaFocusVis = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual #egd-ontology-quick-add-modal textarea.egd-ontology-quick-add-textarea:focus-visible'),
+  ));
+  assert.equal(editTextareaFocusVis['border-color'], 'var(--egd-primary)');
+  assert.equal(editTextareaFocusVis.outline, 'var(--egd-focus-outline)');
+  assert.equal(editTextareaFocusVis['outline-offset'], 'var(--egd-focus-outline-offset)');
+
+  const quotaTail = declMap(plain.find((r) => r.selectors.includes(':root.egd-design-virtual .egd-resource-quota-tail')));
+  assert.equal(quotaTail['white-space'], 'nowrap');
+
+  const quotaSettingsSel = ':root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) .egd-resource-utilization-settings-btn';
+  const quotaSettings = declMap(plain.find((r) => r.selectors.includes(quotaSettingsSel)));
+  assert.equal(quotaSettings['border-radius'], 'var(--egdv-radius-pill)');
+  assert.equal(quotaSettings.background, 'var(--egdv-well)');
+  assert.equal(quotaSettings.color, 'var(--egd-on-surface)');
+  assert.equal(quotaSettings['min-height'], '26px');
+  assert.equal(quotaSettings.padding, '0 11px');
+  assert.equal(quotaSettings['white-space'], 'nowrap');
+  assert.ok(
+    plain.some((r) => r.selectors.some((s) => s.includes('.egd-resource-utilization-settings-btn') && s.includes(':focus-visible'))),
+    'resource quota settings CTA has :focus-visible outline',
+  );
+  assert.ok(
+    contrast.some((r) => r.selectors.some((s) => s.includes('.egd-resource-utilization-settings-btn'))),
+    'high-contrast covers resource quota settings CTA',
+  );
 });
 
 function parseGeckoRgb(value) {

@@ -1759,7 +1759,8 @@ export function createSpatialBriefController({
   }
   const resolvedEdgeLayer = edgeLayer || worldLayer;
 
-  // Map<briefId, { plan, frameEl, headerEl, resetBtn, tourBtn, nodeEls, noteOpeners, portEls, activeEditor, rubberBandBounds, svgEl, labelLayer, edgeEls, projectedPositions, draggedPositions, initialOrigin, frameOffset, attachedCardRefs, tour, activeNodeIds, options, cleanupFns }>
+  // Map<briefId, { plan, frameEl, headerEl, resetBtn, tourBtn, nodeEls, noteOpeners, portEls, activeEditor, rubberBandBounds, svgEl, labelLayer, edgeEls, projectedPositions, draggedPositions, nodeZIndices, topNodeZ, initialOrigin, frameOffset, attachedCardRefs, tour, activeNodeIds, options, cleanupFns }>
+  const SPATIAL_NODE_BASE_Z = 3;
   const entries = new Map();
   const mountedTourHuds = new Map();
   const persistedAttachedCardRefsByBrief = new Map();
@@ -1768,6 +1769,19 @@ export function createSpatialBriefController({
   let activeBriefId = null;
   let activeTourBriefId = null;
   let adhocEdgeSeq = 0;
+
+  function elevateSpatialNode(entry, nodeId, nodeEl = null) {
+    if (!entry || !nodeId) return SPATIAL_NODE_BASE_Z;
+    const baseZ = typeof entry.topNodeZ === 'number' && Number.isFinite(entry.topNodeZ)
+      ? Math.max(SPATIAL_NODE_BASE_Z, entry.topNodeZ)
+      : SPATIAL_NODE_BASE_Z;
+    const nextZ = baseZ + 1;
+    entry.topNodeZ = nextZ;
+    entry.nodeZIndices?.set?.(nodeId, nextZ);
+    const targetEl = nodeEl || entry.nodeEls?.get?.(nodeId) || null;
+    if (targetEl?.style) targetEl.style.zIndex = String(nextZ);
+    return nextZ;
+  }
 
   function cloneAttachedCardRefsMap(source) {
     const copy = new Map();
@@ -3467,6 +3481,9 @@ export function createSpatialBriefController({
       const origY = node.y;
       const hadPriorDragPos = entry.draggedPositions.has(node.nodeId);
       const priorDragPos = hadPriorDragPos ? { ...entry.draggedPositions.get(node.nodeId) } : null;
+      const hadPriorZ = entry.nodeZIndices?.has?.(node.nodeId) === true;
+      const priorZ = hadPriorZ ? entry.nodeZIndices.get(node.nodeId) : null;
+      let elevatedThisDrag = false;
       let moved = false;
       let activeChatTarget = null;
 
@@ -3481,6 +3498,10 @@ export function createSpatialBriefController({
           if (!moved && Math.hypot(cx - startX, cy - startY) < 4) return;
           const dx = (cx - startX) / scale;
           const dy = (cy - startY) / scale;
+          if (!elevatedThisDrag) {
+            elevatedThisDrag = true;
+            elevateSpatialNode(entry, node.nodeId, nodeEl);
+          }
           moved = true;
           setDataAttr(nodeEl, 'dragging', 'data-dragging', 'true');
           node.x = Math.round(origX + dx);
@@ -3506,6 +3527,13 @@ export function createSpatialBriefController({
               entry.draggedPositions.set(node.nodeId, priorDragPos);
             } else {
               entry.draggedPositions.delete(node.nodeId);
+            }
+            if (hadPriorZ && typeof priorZ === 'number') {
+              entry.nodeZIndices?.set?.(node.nodeId, priorZ);
+              if (nodeEl?.style) nodeEl.style.zIndex = String(priorZ);
+            } else {
+              entry.nodeZIndices?.delete?.(node.nodeId);
+              if (nodeEl?.style) nodeEl.style.zIndex = '';
             }
             refreshFrameAndEdges(entry, node.nodeId);
             syncResetButtonVisibility(entry);
@@ -3628,6 +3656,8 @@ export function createSpatialBriefController({
 
   function mountPlan(plan, options, {
     draggedPositions = null,
+    nodeZIndices = null,
+    topNodeZ = null,
     activeNodeIds = null,
     autoEditNodeId = null,
     initialOrigin = null,
@@ -3710,6 +3740,20 @@ export function createSpatialBriefController({
     // Re-attach ad-hoc live external card-ref edges after node coordinates settle
     applyAttachedCardRefsToPlan(plan, preservedAttached);
 
+    const preservedNodeZ = new Map();
+    let resolvedTopNodeZ = typeof topNodeZ === 'number' && Number.isFinite(topNodeZ)
+      ? Math.max(SPATIAL_NODE_BASE_Z, Math.round(topNodeZ))
+      : SPATIAL_NODE_BASE_Z;
+    if (nodeZIndices && typeof nodeZIndices.entries === 'function') {
+      for (const [nid, z] of nodeZIndices.entries()) {
+        if (typeof z === 'number' && Number.isFinite(z) && z > SPATIAL_NODE_BASE_Z) {
+          const cleanZ = Math.round(z);
+          preservedNodeZ.set(nid, cleanZ);
+          if (cleanZ > resolvedTopNodeZ) resolvedTopNodeZ = cleanZ;
+        }
+      }
+    }
+
     const entry = {
       plan,
       frameEl: null,
@@ -3726,6 +3770,8 @@ export function createSpatialBriefController({
       edgeEls: new Map(),
       projectedPositions,
       draggedPositions: new Map(preservedDrag),
+      nodeZIndices: preservedNodeZ,
+      topNodeZ: resolvedTopNodeZ,
       initialOrigin: resolvedInitialOrigin,
       frameOffset: resolvedFrameOffset,
       attachedCardRefs: preservedAttached,
@@ -3745,6 +3791,10 @@ export function createSpatialBriefController({
 
     for (const node of plan.nodes) {
       const nodeEl = buildNodeEl(entry, node);
+      const savedZ = entry.nodeZIndices.get(node.nodeId);
+      if (typeof savedZ === 'number' && Number.isFinite(savedZ) && nodeEl?.style) {
+        nodeEl.style.zIndex = String(savedZ);
+      }
       entry.nodeEls.set(node.nodeId, nodeEl);
       syncNodePortState(entry, node.nodeId);
       worldLayer.appendChild(nodeEl);
@@ -3866,6 +3916,7 @@ export function createSpatialBriefController({
     pendingAutoEditNodeIds.delete(removedNodeId);
     autoEditedNodeIds.delete(removedNodeId);
     entry.draggedPositions.delete(removedNodeId);
+    entry.nodeZIndices?.delete?.(removedNodeId);
     entry.activeNodeIds.delete(removedNodeId);
     const removedPrefix = `${removedNodeId}=>`;
     if (entry.attachedCardRefs && entry.attachedCardRefs.size > 0) {
@@ -3978,6 +4029,8 @@ export function createSpatialBriefController({
     const mergedOptions = mergeSpatialOptions(existing.options, options);
     const plan = projectBriefToSpatialPlan(brief, mergedOptions);
     const preservedDrag = new Map(existing.draggedPositions);
+    const preservedNodeZ = new Map(existing.nodeZIndices || []);
+    const preservedTopNodeZ = existing.topNodeZ;
     const preservedActive = new Set(existing.activeNodeIds);
     const preservedAttached = new Map(existing.attachedCardRefs);
     const preservedInitialOrigin = hasExplicitOriginOverride
@@ -4012,6 +4065,8 @@ export function createSpatialBriefController({
     }
     const entry = mountPlan(plan, mergedOptions, {
       draggedPositions: preservedDrag,
+      nodeZIndices: preservedNodeZ,
+      topNodeZ: preservedTopNodeZ,
       activeNodeIds: preservedActive,
       autoEditNodeId: requestedAutoEditNodeId,
       initialOrigin: preservedInitialOrigin,
@@ -4072,6 +4127,8 @@ export function createSpatialBriefController({
       return { ok: false, reset: false, briefId: targetBriefId || null };
     }
     entry.draggedPositions.clear();
+    entry.nodeZIndices?.clear?.();
+    entry.topNodeZ = SPATIAL_NODE_BASE_Z;
     entry.frameOffset = { dx: 0, dy: 0 };
     if (entry.initialOrigin) {
       if (entry.initialOrigin.hasExplicitX) entry.options.originX = entry.initialOrigin.x;
@@ -4088,7 +4145,10 @@ export function createSpatialBriefController({
         node.y = base.y;
       }
       const nodeEl = entry.nodeEls.get(node.nodeId);
-      if (nodeEl) applyBoxGeometry(nodeEl, node);
+      if (nodeEl) {
+        applyBoxGeometry(nodeEl, node);
+        if (nodeEl.style) nodeEl.style.zIndex = '';
+      }
     }
     refreshFrameAndEdges(entry, null);
     syncResetButtonVisibility(entry);

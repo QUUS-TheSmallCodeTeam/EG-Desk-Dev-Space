@@ -3554,7 +3554,9 @@ test('Phase 21 E2E: Provenance [복사] pill copies single fact cleanly & 3-way 
   assert.equal(copyBtnAfter.textContent, '복사됨');
   assert.equal(copyBtnAfter.dataset.copied, 'true');
   assert.equal(fakeDoc.activeElement, copyBtnAfter, 'focus preserved on Provenance [복사] pill');
+  assert.equal(byTest(body, 'ontology-human-banner-status').length, 1, 'copy renders exactly one banner status element');
   assert.match(byTest(body, 'ontology-human-banner-status')[0].textContent, /기억을 복사했습니다/);
+  assert.equal(byTest(body, 'ontology-human-action-status').length, 0, 'copy must NOT render a duplicate bottom action-status banner');
   assert.equal(byTest(body, 'ontology-human-banner-undo').length, 0, 'non-mutating copy shows no undo button');
 
   // 3. Confirm candidate 2/3 -> supersedes BOTH p21-f1 & p21-f3, removes all contradicts edges -> instant banner undo restores byte-exact!
