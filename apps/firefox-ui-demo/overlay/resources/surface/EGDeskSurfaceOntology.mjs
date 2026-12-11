@@ -4073,7 +4073,6 @@ export function createOntologyZone(deps) {
                   ),
                   ...(item.summary ? [el('p', { class: 'egd-ontology-wiki-row-summary' }, String(item.summary))] : []),
                   ...(friendlySrc ? [el('span', { class: 'egd-ontology-wiki-row-source', title: srcText }, friendlySrc)] : []),
-                  ...detailNodes,
                 ),
                 el('div', { class: 'egd-ontology-wiki-row-actions' },
                   el('button', {
@@ -4154,6 +4153,7 @@ export function createOntologyZone(deps) {
                     },
                   }, H.wikiForget || 'Forget'),
                 ),
+                ...detailNodes,
               );
             });
             mainChildren.push(el('div', {

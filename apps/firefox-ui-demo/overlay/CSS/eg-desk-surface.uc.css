@@ -35411,6 +35411,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-ontology-wiki-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
@@ -35655,6 +35656,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 600;
   color: var(--egd-danger-ink, var(--egd-on-surface));
 }
+:root.egd-design-virtual .egd-vbrief-approval-receipt[data-status="approved"] .egd-vbrief-approval-consequence {
+  color: var(--egd-primary);
+}
+:root.egd-design-virtual .egd-vbrief-approval-receipt[data-status="cancelled"] .egd-vbrief-approval-consequence {
+  color: var(--egd-on-surface-variant);
+}
 :root.egd-design-virtual .egd-vbrief-approval-actions {
   display: flex;
   align-items: center;
@@ -35809,8 +35816,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded :is(.egd-entity-frame-card-badge, .egd-entity-frame-pin-open-btn, .egd-entity-frame-collapse-btn, .egd-entity-frame-inspect-btn) {
   min-height: 30px;
-  padding: 4px 8px;
-  font-size: 14px;
+  padding: 4px 10px;
+  color: var(--egd-on-surface);
+  font-size: 16px;
   font-weight: 660;
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-summary {
@@ -35954,7 +35962,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-entity-frame-flow-label {
   position: absolute;
-  transform: translate(-50%, -50%) scale(min(2, max(1, 1 / var(--egd-camera-zoom, 1))));
+  transform: translate(-50%, calc(-100% - 10px)) scale(min(2, max(1, 1 / var(--egd-camera-zoom, 1))));
   display: inline-flex;
   align-items: center;
   padding: 4px 12px;
@@ -35968,9 +35976,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
   box-shadow: var(--egdv-shadow-chrome);
 }
-/* Ontology Agent Wiki inline provenance detail panel */
+/* Ontology Agent Wiki inline provenance detail panel (full-width below header+actions) */
 :root.egd-design-virtual .egd-ontology-wiki-detail {
-  margin-top: 8px;
+  flex: 1 0 100%;
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 2px;
   padding: 10px 12px;
   border: 1px solid var(--egd-outline-variant);
   border-radius: 10px;

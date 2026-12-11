@@ -6974,6 +6974,7 @@
   function deskRevealResetState() {
     deskRevealClearTimers();
     deskReveal.active = false;
+    deskReveal.exiting = false;
     deskReveal.focusCamera = null;
     deskReveal.focusZoom = 1;
     const root = document.documentElement;
@@ -7126,6 +7127,7 @@
       state.setCanvasViewportTarget?.(toCamera, { immediate: true });
       if (returnToFocus) {
         deskReveal.active = false;
+        deskReveal.exiting = false;
         document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
         deskRevealClearStyleVars();
         return true;
@@ -7134,6 +7136,7 @@
       return true;
     }
     deskReveal.active = true;
+    deskReveal.exiting = Boolean(commitOnDone && !returnToFocus);
     document.documentElement.classList.add(DeskReveal.DESK_REVEALING_CLASS);
     const fromCamera = { pan: { ...state.pan }, zoom: state.zoom };
     const startAt = performance.now();
@@ -7153,6 +7156,7 @@
       }
       if (returnToFocus) {
         deskReveal.active = false;
+        deskReveal.exiting = false;
         document.documentElement.classList.remove(DeskReveal.DESK_REVEALING_CLASS);
         deskRevealClearStyleVars();
         return;
@@ -7194,6 +7198,7 @@
       return true;
     }
     deskReveal.active = true;
+    deskReveal.exiting = Boolean(commitOnDone && !returnToFocus);
     document.documentElement.classList.add(DeskReveal.DESK_REVEALING_CLASS);
     const ratio = nextZoom / prevZoom;
     const panX = cx - (cx - state.pan.x) * ratio;
@@ -13224,6 +13229,7 @@
       closeAgendaSwitcher();
       return;
     }
+    if (state.cardFullscreen) return;
     if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers({ except: 'agenda-switcher' });
     else {
       if (state.railSearch?.open && typeof closeRailSearchPanel === 'function') closeRailSearchPanel({ restoreFocus: false });
@@ -14291,7 +14297,11 @@
     const byId = id => document.getElementById(id);
     const hudShown = () => { const hud = byId('egd-hud'); return !!hud && !hud.classList.contains('egd-hud-hidden'); };
     // The first-run Browser focus screen is left through its own button.
-    const fullscreenView = () => !!state.cardFullscreen && !state.surface?.initialBrowserFocus;
+    // While DeskReveal is actively animating exit, report closed so EGDeskLayerStack
+    // does not misclassify the animated exit as stuck and permanently drop 'focus-view'.
+    const fullscreenView = () => !!state.cardFullscreen
+      && !state.surface?.initialBrowserFocus
+      && !(typeof deskReveal !== 'undefined' && deskReveal?.active === true && deskReveal?.exiting === true);
     // Focus goes back to the button that opened a menu, unless the person is typing.
     const returnsFocus = reason => reason === 'escape' && zoneOf(document.activeElement) !== 'field';
 
@@ -57051,6 +57061,9 @@
       colorTone: detail.colorTone || null,
     });
     controller.syncAll();
+    if (result?.frame?.collapsed === true) {
+      try { controller.toggleCollapse(result.frame.frameId, false); } catch {}
+    }
     if (result?.frame?.bounds) {
       glideCameraWithPreziArc(result.frame.bounds, { paddingPx: 64, maxZoom: 1.05 });
     }

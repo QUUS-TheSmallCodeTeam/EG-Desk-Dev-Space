@@ -1,10 +1,13 @@
 # EG-Desk POV & Time-Serial World-Simulation Harness (시점 · 시계열 컴퓨팅 하네스 설계)
 
-- **Status**: Canonical Architecture Spec (Primitives H1, H3 Keycast/Box-Delta, H5, H7 Shipped; Roadmap Phase H1 & H2 Live, Phase H3/H4 Partial, 2026-12-12)
+- **Status**: Canonical Architecture Spec (Primitives H1, H2 Cold-Restart, H3 Keycast/Box-Delta, H4 Monotonic Epoch, H5 Mutex/Event-Bus, H6 Seeded Chaos Interleaver & Invariant Ledger, H7 Approval Receipt Shipped, 2026-12-12)
 - **Shipped Implementation Anchors (§3 프리미티브 기준)**:
   - **Primitive H1 (Context Firewall & Blind Visual Auditor · §5 Phase H1)**: `apps/firefox-ui-demo/scripts/pov-harness-packet.mjs` (`egdesk.pov-auditor-packet/1`, `computeOverlapPairsFromRects`, `computeBoxVariancePx`, `validateBlindAuditorVerdict`, `formatBlindAuditorPrompt`) + `scripts/pov-harness-packet.test.mjs` (`12/12 PASS`).
+  - **Primitive H2 (Action-Transition & Cold-Restart Round-Trip)**: 헤드리스 Gecko Flow 21 콜드 재시작 왕복(Firefox + Bridge 완전 종료 후 재기동 시 EntityFrames, SVG 인과 화살표, 영구 승인 영수증 `409`, `org` 소유 망각 감사 흔적, Keycast pref 무손실 복원 실측).
   - **Primitive H3 (Keycast HUD & Live Tick Box-Delta Probe · §5 Phase H2)**: `overlay/resources/EGDeskInputKeycast.sys.mjs` (기본 OFF, Opt-In 단축키 콤보, Shadow DOM 포함 비밀번호·시크릿 0-에코) + 실헤드리스 Gecko 10틱 자원 캡슐 박스 분산 `0px` 실측 검증.
+  - **Primitive H4 (Monotonic State Epoch Clock & Live-Overrides-Memory · §5 Phase H3)**: `helper/agent-wiki-runtime.mjs` 영속 단조 `stateEpoch` (`state-epoch.json`, `GET /v1/agent-wiki/epoch`, 모든 쓰기·ACL 변동 시 자동 증가, `inspectEntry` `entryEpoch`/`freshness: 'live-current' | 'epoch-behind'` 대조).
   - **Primitive H5 (Same-Card Write Mutex & World-Tick Bus · §5 Phase H4 일부)**: `overlay/resources/EGDeskAgentCameraFollow.sys.mjs` (`beginAgentCardWork`, `canAgentWriteCard`, `onHumanCardInteraction`, `sameCardYield`, 다른 카드 클릭 시 백그라운드 유지 · 동일 카드 직접 개입 시 즉시 일시정지) + `helper/agent-wiki-runtime.mjs` `attachWorkflowEventBus`.
+  - **Primitive H6 (Seeded Probabilistic Chaos Interleaver & Append-Only Invariant Ledger · §5 Phase H3)**: `scripts/chaos-action-interleaver.mjs` (`createSeededRng`, `generateSeededChaosSchedule`, `ACCEPTED_DESK_INVARIANTS` 8대 불변식 장부, `evaluateChaosInvariantLedger`) + `scripts/wave7-chaos-epoch-focus-audit.test.mjs` + 실헤드리스 Gecko 다중 시드 카오스 검증(Flow 22).
   - **Primitive H7 (1st-Person Visual Approval Receipt & 2-Way Persistence · §5 Phase H4 일부)**: `overlay/resources/EGDeskBriefSchema.sys.mjs` (`summarizeBriefApprovals`, `shouldAutoPresentVisualBrief`, `formatVisualBriefChatPointer`) + `EGDeskBriefRenderer.sys.mjs` + `EGDeskBriefSpatialCanvas.sys.mjs` + `EGDeskVisualBriefHost.sys.mjs` + `helper/egdesk-brief-store.mjs` + `helper/egdesk-brief-http.mjs` (`POST /v1/brief/:id/approval` 원자적 디스크 영속화 + `409 ALREADY_DECIDED` 반전 차단 + 실패 시 낙관적 캐시 롤백 + SSE `brief.approval.updated`) + `helper/egdesk-brief-mcp-core.mjs` (`chatPointerLine`, `routingPolicy`, `approvalSummary`).
 - **Owner**: EG-Desk Surface, Ontology & QA Architecture
 - **Related Docs**:

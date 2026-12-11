@@ -123,6 +123,7 @@ export function createAgentWikiRuntime({
   const aclPath = path.join(rootDir, 'acl-policy.json')
   const tombstonesPath = path.join(rootDir, 'org-forget-tombstones.json')
   const ownershipPath = path.join(rootDir, 'agent-ownership.json')
+  const epochPath = path.join(rootDir, 'state-epoch.json')
   const stores = new Map()
   const ownershipByAgent = new Map()
   const savedOwnership = readJsonFileSafe(ownershipPath, null)
@@ -131,8 +132,47 @@ export function createAgentWikiRuntime({
       if (AGENT_ID_RE.test(k) && OWNERSHIP_SET.has(v)) ownershipByAgent.set(k, v)
     }
   }
+  const savedEpoch = readJsonFileSafe(epochPath, null)
+  let stateEpoch = Number.isSafeInteger(savedEpoch?.stateEpoch) && savedEpoch.stateEpoch >= 1 ? savedEpoch.stateEpoch : 1
+  let lastEpochReason = typeof savedEpoch?.lastReason === 'string' ? savedEpoch.lastReason : 'init'
+  let lastEpochAt = typeof savedEpoch?.updatedAt === 'string' ? savedEpoch.updatedAt : new Date(now()).toISOString()
+  const entryEpochs = new Map()
+  if (isPlainObject(savedEpoch?.entryEpochs)) {
+    for (const [k, v] of Object.entries(savedEpoch.entryEpochs)) {
+      if (Number.isSafeInteger(v) && v >= 1) entryEpochs.set(k, v)
+    }
+  }
   const unsubscribers = []
   let closed = false
+
+  function persistEpochState() {
+    try {
+      const obj = Object.create(null)
+      for (const [k, v] of entryEpochs.entries()) obj[k] = v
+      writeJsonFileAtomic(epochPath, {
+        stateEpoch,
+        lastReason: lastEpochReason,
+        updatedAt: lastEpochAt,
+        entryEpochs: obj,
+      })
+    } catch {}
+  }
+
+  function advanceStateEpoch(reason = 'mutation', { recordEntryId = null, removeEntryId = null } = {}) {
+    stateEpoch += 1
+    lastEpochReason = String(reason || 'mutation').slice(0, 80)
+    lastEpochAt = new Date(now()).toISOString()
+    if (recordEntryId) {
+      entryEpochs.set(String(recordEntryId), stateEpoch)
+      if (entryEpochs.size > 5000) {
+        const oldestKey = entryEpochs.keys().next().value
+        if (oldestKey !== undefined) entryEpochs.delete(oldestKey)
+      }
+    }
+    if (removeEntryId) entryEpochs.delete(String(removeEntryId))
+    persistEpochState()
+    return stateEpoch
+  }
 
   function persistOwnershipMap() {
     const out = Object.create(null)
@@ -256,7 +296,8 @@ export function createAgentWikiRuntime({
     })
     if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
     saveAclPolicy(policy)
-    return { ok: true, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, revokedAt: ts }
+    const nextStateEpoch = advanceStateEpoch('acl-revoke')
+    return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, revokedAt: ts }
   }
 
   function grantSourceAcl({ sourcePattern, agentId = '*', actor = 'owner' } = {}) {
@@ -283,7 +324,8 @@ export function createAgentWikiRuntime({
     })
     if (policy.auditLog.length > 200) policy.auditLog = policy.auditLog.slice(-200)
     saveAclPolicy(policy)
-    return { ok: true, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, restoredCount: before - policy.revokedSources.length, grantedAt: ts }
+    const nextStateEpoch = advanceStateEpoch('acl-grant')
+    return { ok: true, stateEpoch: nextStateEpoch, aclEpoch: policy.epoch, sourcePattern: pattern, agentId: targetAgent, restoredCount: before - policy.revokedSources.length, grantedAt: ts }
   }
 
   function resolveItemSourceRef(store, item) {
@@ -354,6 +396,7 @@ export function createAgentWikiRuntime({
       ok: true,
       agentId: resolvedAgent,
       ownership: getOwnership(resolvedAgent),
+      stateEpoch,
       aclEpoch: policy.epoch,
       quarantinedCount,
       totalBeforeAcl: Array.isArray(raw.items) ? raw.items.length : 0,
@@ -382,9 +425,15 @@ export function createAgentWikiRuntime({
         revokedAt: verdict.revokedAt,
       }
     }
+    const entryEpoch = entryEpochs.get(String(id))
+      || Number(res.entry?.provenance?.observedEpoch ?? res.page?.provenance?.observedEpoch ?? 0)
+      || null
     return {
       quarantined: false,
+      stateEpoch,
       aclEpoch: verdict.aclEpoch,
+      entryEpoch,
+      freshness: entryEpoch && entryEpoch < stateEpoch ? 'epoch-behind' : 'live-current',
       ...res,
     }
   }
@@ -400,8 +449,11 @@ export function createAgentWikiRuntime({
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent, { ownership })
     const cleanSummary = typeof pageInput.summary === 'string' ? pageInput.summary.trim() : ''
+    const pageId = pageInput.id || `page/${randomUUID().slice(0, 12)}`
+    const nextStateEpoch = advanceStateEpoch('put-page', { recordEntryId: pageId })
+    const baseProv = isPlainObject(pageInput.provenance) ? pageInput.provenance : {}
     const saved = store.putPage({
-      id: pageInput.id || `page/${randomUUID().slice(0, 12)}`,
+      id: pageId,
       kind: pageInput.kind || 'note',
       title: String(pageInput.title || '').trim(),
       ...(cleanSummary ? { summary: cleanSummary } : {}),
@@ -410,9 +462,9 @@ export function createAgentWikiRuntime({
       ...(pageInput.sourceRef ? { sourceRef: pageInput.sourceRef } : {}),
       ...(Array.isArray(pageInput.links) ? { links: pageInput.links } : {}),
       ...(pageInput.expiresAt ? { expiresAt: pageInput.expiresAt } : {}),
-      ...(isPlainObject(pageInput.provenance) ? { provenance: pageInput.provenance } : {}),
+      provenance: { ...baseProv, observedEpoch: nextStateEpoch },
     })
-    return { ok: true, agentId: resolvedAgent, ownership: getOwnership(resolvedAgent, ownership), page: saved }
+    return { ok: true, agentId: resolvedAgent, ownership: getOwnership(resolvedAgent, ownership), stateEpoch: nextStateEpoch, page: saved }
   }
 
   function correctPage({ agentId = defaultAgentId, pageId, newPageId, reason, title, summary, body, correctedBy = 'user' } = {}) {
@@ -441,7 +493,9 @@ export function createAgentWikiRuntime({
       reason: String(reason || '사용자 정정').trim(),
       correctedBy: String(correctedBy || 'user').trim(),
     })
-    return { ok: true, agentId: resolvedAgent, page: res.replacement || res.current || res.page || null, result: res }
+    const savedPage = res.replacement || res.current || res.page || null
+    const nextStateEpoch = advanceStateEpoch('correct-page', { recordEntryId: savedPage?.id || replacementId })
+    return { ok: true, agentId: resolvedAgent, stateEpoch: nextStateEpoch, page: savedPage, result: res }
   }
 
   /**
@@ -459,6 +513,7 @@ export function createAgentWikiRuntime({
       ...(itemType === 'page' ? { pageId: id } : { eventId: id }),
     })
     const deletedAt = result.forgottenAt || new Date(now()).toISOString()
+    advanceStateEpoch('forget-entry', { removeEntryId: id })
 
     if (effectiveOwnership === 'org') {
       const tombstones = loadTombstones()
@@ -657,6 +712,23 @@ export function createAgentWikiRuntime({
     }
   }
 
+  function getStateEpoch({ agentId = defaultAgentId } = {}) {
+    const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
+    const policy = loadAclPolicy()
+    const idx = listIndex({ agentId: resolvedAgent, limit: 200 })
+    return {
+      ok: true,
+      agentId: resolvedAgent,
+      stateEpoch,
+      aclEpoch: policy.epoch,
+      lastReason: lastEpochReason,
+      updatedAt: lastEpochAt,
+      observedAt: new Date(now()).toISOString(),
+      activeRecordCount: idx.count,
+      quarantinedCount: idx.quarantinedCount,
+    }
+  }
+
   function listOrgTombstones() {
     return loadTombstones()
   }
@@ -685,6 +757,7 @@ export function createAgentWikiRuntime({
     ingestWorkflowEvent,
     attachWorkflowEventBus,
     getHealth,
+    getStateEpoch,
     checkSourceAcl,
     revokeSourceAcl,
     grantSourceAcl,
@@ -752,6 +825,14 @@ export function createAgentWikiHttpHandler({
 
       if (req.method === 'GET' && route === '/v1/agent-wiki/health') {
         const out = runtime.getHealth({
+          agentId: url.searchParams.get('agentId') || undefined,
+        })
+        send(res, 200, out)
+        return true
+      }
+
+      if (req.method === 'GET' && route === '/v1/agent-wiki/epoch') {
+        const out = runtime.getStateEpoch({
           agentId: url.searchParams.get('agentId') || undefined,
         })
         send(res, 200, out)
