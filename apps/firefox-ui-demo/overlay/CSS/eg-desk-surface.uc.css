@@ -35764,6 +35764,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded {
   box-sizing: border-box;
   overflow: hidden;
+  min-width: 360px;
+  min-height: 320px;
   padding: 16px 18px 18px;
   gap: 12px;
   justify-content: flex-start;
@@ -35776,6 +35778,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-header {
   box-sizing: border-box;
+  flex: 0 0 auto;
   position: static;
   top: auto;
   left: auto;
