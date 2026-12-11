@@ -2443,6 +2443,15 @@ export function createVisualBriefView({
     }
 
     syncCanvasTourBar?.();
+    if (Array.isArray(currentBrief?.steps) && currentBrief.steps.length > 0) {
+      const matchedStepIdx = stop.blockId
+        ? currentBrief.steps.findIndex((s) => Array.isArray(s?.blockIds) && s.blockIds.includes(stop.blockId))
+        : -1;
+      const syncStepIdx = matchedStepIdx >= 0
+        ? matchedStepIdx
+        : Math.min(bounded, currentBrief.steps.length - 1);
+      applyActiveStep(syncStepIdx, { fireSpotlight: false });
+    }
     const stopBlockIndex = stop.blockId && Array.isArray(currentBrief?.blocks)
       ? currentBrief.blocks.findIndex(b => b?.id === stop.blockId)
       : -1;

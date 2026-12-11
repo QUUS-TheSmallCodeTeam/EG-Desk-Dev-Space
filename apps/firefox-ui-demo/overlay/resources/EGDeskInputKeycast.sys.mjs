@@ -521,16 +521,32 @@ export function mountKeycastHud({
     schedulePrune(list);
   };
 
+  const unwrapElementNode = (node) => {
+    if (!node) return null;
+    if (node.nodeType === 3) {
+      const parent = node.parentElement || node.parentNode || null;
+      return parent || null;
+    }
+    if (node.nodeType === 1 || node.nodeType === undefined) return node;
+    return null;
+  };
   const resolveEventTarget = (ev) => {
     try {
-      if (ev?.originalTarget && ev.originalTarget.nodeType === 1) return ev.originalTarget;
-      if (ev?.explicitOriginalTarget && ev.explicitOriginalTarget.nodeType === 1) return ev.explicitOriginalTarget;
+      const orig = unwrapElementNode(ev?.originalTarget);
+      if (orig) return orig;
+      const explicit = unwrapElementNode(ev?.explicitOriginalTarget);
+      if (explicit) return explicit;
       if (typeof ev?.composedPath === 'function') {
         const path = ev.composedPath();
-        if (Array.isArray(path) && path.length > 0 && path[0]) return path[0];
+        if (Array.isArray(path) && path.length > 0) {
+          for (const item of path) {
+            const el = unwrapElementNode(item);
+            if (el) return el;
+          }
+        }
       }
     } catch {}
-    return ev?.target || doc.activeElement;
+    return unwrapElementNode(ev?.target) || ev?.target || doc.activeElement;
   };
   const onKeyDown = (ev) => {
     stateMachine.onKeyDown(ev, { target: resolveEventTarget(ev) });

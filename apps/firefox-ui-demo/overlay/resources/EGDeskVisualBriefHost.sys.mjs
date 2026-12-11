@@ -780,6 +780,9 @@ export function createVisualBriefHost({
   function handleSpotlight(target, meta = null) {
     if (disposed || !target || typeof target !== 'object') return false;
     clearCallout();
+    if (Number.isInteger(meta?.stepIndex) && Number.isInteger(meta?.totalSteps) && meta.totalSteps > 1) {
+      tourActive = true;
+    }
 
     const preziLevel = typeof meta?.level === 'string' && meta.level
       ? meta.level

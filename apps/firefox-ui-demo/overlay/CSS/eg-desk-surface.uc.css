@@ -36060,16 +36060,42 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-well);
   color: var(--egd-on-surface-variant);
 }
-/* Crisp SVG label knockout halo + sublabel breathing room so crossing edges break cleanly without touching sublabel */
-:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-label,
-:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel,
-:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-label,
-:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel {
-  stroke-width: 4px;
+/* Cartographic canvas-matched pill behind Ontology SVG labels so dashed edges break cleanly behind glyphs (preserving 3px Flow 12 halo) */
+:root.egd-design-virtual .egd-ontology-visual-graph *|rect.egd-ontology-graph-label-bg,
+:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|rect.egd-ontology-graph-label-bg {
+  fill: var(--egdv-onto-surface);
 }
-:root.egd-design-virtual .egd-ontology-visual-graph *|text.egd-ontology-graph-node-sublabel,
-:root.egd-design-virtual *|svg.egd-ontology-v2-svg *|text.egd-ontology-graph-node-sublabel {
-  transform: translateY(3px);
+/* Wave 9 Visual Audit Polish: give collapsed Concept Frame titles a full-width top row inside 240x84 tile,
+   float tour callout above card header, prevent Side-Dock brief source-badge clipping ('Exte'),
+   and seal Focus Split 8px divider wood-seam leak */
+:root.egd-design-virtual .egd-entity-frame:is(.egd-entity-frame-collapsed, [data-collapsed="true"]) .egd-entity-frame-header {
+  flex-wrap: wrap;
+  row-gap: 3px;
+}
+:root.egd-design-virtual .egd-entity-frame:is(.egd-entity-frame-collapsed, [data-collapsed="true"]) .egd-entity-frame-title {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-vbrief-canvas-callout {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+:root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-header-bar {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+:root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-meta-row {
+  flex: 1 1 116px;
+}
+:root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-source-badge {
+  flex: 0 1 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.egd-design-virtual #egd-focus-split-divider {
+  background: var(--egd-surface-elevated);
 }
 /* EGD-DESIGN-V9-PASSC-END */
 

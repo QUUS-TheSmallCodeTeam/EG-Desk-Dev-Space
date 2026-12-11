@@ -1826,6 +1826,36 @@ export function createOntologyZone(deps) {
         : String(isLiveRes
           ? (layoutMetrics?.liveResourceFontSize ?? 11)
           : (layoutMetrics?.defaultFontSize ?? 10));
+      const estimateTextPx = (text, fs) => {
+        let px = 0;
+        for (const ch of String(text || '')) {
+          px += (/[\u1100-\u11FF\u3000-\u9FFF\uAC00-\uD7AF]/.test(ch) ? fs * 1.02 : fs * 0.62);
+        }
+        return px;
+      };
+      const labelFsNum = Number(labelFontSize) || 11;
+      const subFsNum = Number(layoutMetrics?.subLabelFontSize ?? 9.5) || 9.5;
+      const hasSubLabel = Boolean(isLiveRes && node.subLabel);
+      const primaryW = estimateTextPx(node.shortLabel, labelFsNum);
+      const subW = hasSubLabel ? estimateTextPx(node.subLabel, subFsNum) : 0;
+      const bgW = Math.ceil(Math.max(primaryW, subW) + 12);
+      const bgTop = Math.round(labelY - labelFsNum - 1);
+      const bgH = Math.ceil(hasSubLabel ? (subLabelGap + subFsNum + 6) : (labelFsNum + 6));
+      const bgX = labelAnchor === 'start'
+        ? Math.round(labelX - 5)
+        : (labelAnchor === 'end' ? Math.round(labelX - bgW + 5) : Math.round(labelX - bgW / 2));
+      children.push(svgEl('rect', {
+        class: 'egd-ontology-graph-label-bg',
+        x: String(bgX),
+        y: String(bgTop),
+        width: String(bgW),
+        height: String(bgH),
+        rx: '5',
+        ry: '5',
+        fill: 'var(--egdv-onto-surface, var(--egd-surface-elevated, #FAF7F2))',
+        opacity: '0.94',
+        style: { pointerEvents: 'none' },
+      }));
       children.push(svgEl('text', {
         class: `egd-ontology-graph-node-label${isSelected ? ' egd-ontology-graph-node-label-selected' : ''}${isSearchMatch ? ' egd-ontology-graph-node-label-search' : ''}`,
         x: String(labelX),
@@ -1877,6 +1907,19 @@ export function createOntologyZone(deps) {
           ...(node.satelliteRing ? { satelliteRing: node.satelliteRing } : {}),
         },
         onclick: (ev) => activateGraphNode(node, ev),
+        ondblclick: (ev) => {
+          ev?.stopPropagation?.();
+          if (node.kind === 'subject' && !node.isLiveResource && node.subjectId) {
+            triggerPromoteFrameForSubject({
+              hvm,
+              graph,
+              subjectId: node.subjectId,
+              mapV2,
+              targets: [stage, humanCard],
+              promoteFrameHandler,
+            });
+          }
+        },
         onkeydown: (ev) => {
           if (ev?.key === 'Enter' || ev?.key === ' ') {
             ev?.preventDefault?.();

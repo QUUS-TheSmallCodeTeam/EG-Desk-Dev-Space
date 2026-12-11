@@ -1137,7 +1137,9 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       : (a.rect.y - (b.rect.y + b.rect.height));
 
     let x1; let y1; let x2; let y2; let d; let midX; let midY;
-    const preferHorizontal = hGap >= 24 || (hGap >= 0 && (vGap < 0 || hGap >= vGap));
+    const preferHorizontal = (hGap >= 0 && vGap >= 0)
+      ? (hGap >= vGap || (hGap >= 24 && vGap < 24))
+      : (hGap >= 0 && vGap < 0);
     if (preferHorizontal) {
       x1 = Math.round(ltr ? a.rect.x + a.rect.width : a.rect.x);
       y1 = Math.round(aCy);
@@ -1545,7 +1547,7 @@ export function createEntityFrameController(doc, options = {}) {
     if (!entry) entry = createFrameElement(frame);
     if (!entry) return null;
 
-    const { root, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, collapseBtn, summaryEl, emptyEl } = entry;
+    const { root, titleEl, cardBadgeEl, factBadgeEl, inspectBtn, pinOpenBtn, collapseBtn, summaryEl, emptyEl } = entry;
     const displayRect = resolveEntityFrameDisplayRect(frame);
     const collapsed = frame.collapsed === true;
     const isDropActive = activeDropFrameId === frame.frameId;
@@ -1586,6 +1588,7 @@ export function createEntityFrameController(doc, options = {}) {
     factBadgeEl.textContent = ENTITY_FRAME_COPY.factCountBadge(frame.factCount);
     factBadgeEl.hidden = frame.factCount <= 0;
     inspectBtn.hidden = !onInspectSubject || frame.factCount > 0;
+    if (pinOpenBtn) pinOpenBtn.hidden = collapsed;
 
     collapseBtn.textContent = collapsed ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
     collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
@@ -1666,6 +1669,9 @@ export function createEntityFrameController(doc, options = {}) {
     if (result.adopted) {
       if (activeDropFrameId) activeDropFrameId = null;
       syncAll();
+      if (result.frame?.collapsed === true && onCardVisibilityChange) {
+        try { onCardVisibilityChange(cardId, true, result.frame); } catch {}
+      }
       syncZoomLod(lastZoom);
     }
     return result;
@@ -1885,6 +1891,10 @@ export function createEntityFrameController(doc, options = {}) {
           anyLayoutOrLodChanged = true;
         }
       }
+      const desiredHiddenByCard = new Map();
+      const newlyHiddenByCard = new Map();
+      const candidateUnhideByCard = new Map();
+
       for (const frame of frames) {
         const entry = nodes.get(frame.frameId);
         if (!entry) continue;
@@ -1908,23 +1918,26 @@ export function createEntityFrameController(doc, options = {}) {
         entry.root.classList?.toggle?.('egd-entity-frame-macro-folded', shouldMacroFold);
         entry.pinOpenBtn?.setAttribute?.('aria-pressed', pinAttr);
 
-        // Truly fold member cards into the Macro Concept Tile on zoom-out, and unfold immediately on Pin-Open, unbind, or Meso zoom!
+        // Two-pass visibility reconciliation: compute desired hidden cards across ALL frames
+        // so moving a card between macro-folded/collapsed frames never leaves it unhidden.
         let membershipFoldChanged = false;
+        if (frame.collapsed) {
+          for (const cid of frame.cardIds) desiredHiddenByCard.set(cid, frame);
+        }
         if (shouldMacroFold) {
           const nextFolded = new Set(frame.cardIds);
-          if (onCardVisibilityChange) {
-            if (prevFolded) {
-              for (const cid of prevFolded) {
-                if (!nextFolded.has(cid)) {
-                  membershipFoldChanged = true;
-                  try { onCardVisibilityChange(cid, false, frame); } catch {}
-                }
-              }
+          for (const cid of nextFolded) {
+            desiredHiddenByCard.set(cid, frame);
+            if (!prevFolded || !prevFolded.has(cid)) {
+              membershipFoldChanged = true;
+              newlyHiddenByCard.set(cid, frame);
             }
-            for (const cid of nextFolded) {
-              if (!prevFolded || !prevFolded.has(cid)) {
+          }
+          if (prevFolded) {
+            for (const cid of prevFolded) {
+              if (!nextFolded.has(cid)) {
                 membershipFoldChanged = true;
-                try { onCardVisibilityChange(cid, true, frame); } catch {}
+                candidateUnhideByCard.set(cid, frame);
               }
             }
           }
@@ -1932,12 +1945,10 @@ export function createEntityFrameController(doc, options = {}) {
         } else if (prevFolded && prevFolded.size > 0) {
           membershipFoldChanged = true;
           macroFoldedByFrame.delete(frame.frameId);
-          if (onCardVisibilityChange) {
-            const memberSet = new Set(frame.cardIds);
-            for (const cid of prevFolded) {
-              if (!frame.collapsed || !memberSet.has(cid)) {
-                try { onCardVisibilityChange(cid, false, frame.collapsed ? null : frame); } catch {}
-              }
+          const memberSet = new Set(frame.cardIds);
+          for (const cid of prevFolded) {
+            if (!frame.collapsed || !memberSet.has(cid)) {
+              candidateUnhideByCard.set(cid, frame.collapsed ? null : frame);
             }
           }
         }
@@ -1995,6 +2006,16 @@ export function createEntityFrameController(doc, options = {}) {
           }
         }
         summary.push({ frameId: frame.frameId, lod: nextLod, pinOpen, macroFolded: shouldMacroFold });
+      }
+      if (onCardVisibilityChange) {
+        for (const [cid, ownerFrame] of candidateUnhideByCard.entries()) {
+          if (!desiredHiddenByCard.has(cid)) {
+            try { onCardVisibilityChange(cid, false, ownerFrame); } catch {}
+          }
+        }
+        for (const [cid, ownerFrame] of newlyHiddenByCard.entries()) {
+          try { onCardVisibilityChange(cid, true, ownerFrame); } catch {}
+        }
       }
       if (anyLayoutOrLodChanged || !flowEdgesSyncedOnce) {
         syncFlowEdges();

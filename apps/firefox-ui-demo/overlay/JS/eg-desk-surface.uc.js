@@ -92,6 +92,9 @@
   try { ZoomOutControls = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskZoomTileRailCraft.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.zoomOutControls', error); }
   let EntityFrames = null;
   try { EntityFrames = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskEntityFrames.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.entityFrames', error); }
+  // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): hoisted to top module block to eliminate boot/forward-ref TDZ; default OFF with zero listener overhead until enabled.
+  let InputKeycast = null;
+  try { InputKeycast = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); } catch { InputKeycast = null; }
   let AgentCameraFollow = null;
   try { AgentCameraFollow = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentCameraFollow.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.agentCameraFollow', error); }
   let PreziTour = null;
@@ -951,6 +954,7 @@
   }
 
   function getActiveCodexThread(codex) {
+    if (codex?.detachedBoardThread === true && !codex.activeThreadId) return null;
     const active = getCodexThreadById(codex, codex.activeThreadId);
     return active || codex.threads[0] || null;
   }
@@ -9033,7 +9037,14 @@
         if (plan.shouldSwitch && plan.targetThreadId && typeof state.codexBridge?.selectThread === 'function') {
           try { state.codexBridge.selectThread(plan.targetThreadId, { openConversation: false }); } catch {}
         } else if (plan.clearActiveBoardThread && state.codex) {
-          state.codex.activeThreadId = null;
+          if (typeof state.codexBridge?.detachBoardThread === 'function') {
+            try { state.codexBridge.detachBoardThread(); } catch {}
+          } else {
+            state.codex.activeThreadId = null;
+            state.codex.conversationId = null;
+            state.codex.detachedBoardThread = true;
+            state.codex.hudView = 'list';
+          }
         }
       }
       state.boards.lastAgentContinuity = continuity;
@@ -12440,13 +12451,29 @@
 
   function installRailSearchShortcut() {
     try { window.__egdeskRailSearchShortcutCleanup?.(); } catch {}
+    const unwrapElementNode = (node) => {
+      if (!node) return null;
+      if (node.nodeType === 3) {
+        const parent = node.parentElement || node.parentNode || null;
+        return parent || null;
+      }
+      if (node.nodeType === 1 || node.nodeType === undefined) return node;
+      return null;
+    };
     const resolveDeepFocusTarget = (ev) => {
       try {
-        if (ev?.originalTarget && ev.originalTarget.nodeType === 1) return ev.originalTarget;
-        if (ev?.explicitOriginalTarget && ev.explicitOriginalTarget.nodeType === 1) return ev.explicitOriginalTarget;
+        const orig = unwrapElementNode(ev?.originalTarget);
+        if (orig) return orig;
+        const explicit = unwrapElementNode(ev?.explicitOriginalTarget);
+        if (explicit) return explicit;
         if (typeof ev?.composedPath === 'function') {
           const path = ev.composedPath();
-          if (Array.isArray(path) && path[0] && path[0].nodeType === 1) return path[0];
+          if (Array.isArray(path)) {
+            for (const item of path) {
+              const el = unwrapElementNode(item);
+              if (el) return el;
+            }
+          }
         }
       } catch {}
       let cur = typeof Element !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null;
@@ -12457,12 +12484,22 @@
       }
       return cur;
     };
+    const isEditableNode = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = String(el.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+      if (el.isContentEditable === true) return true;
+      const ce = el.getAttribute?.('contenteditable');
+      if (ce !== null && ce !== undefined && String(ce).toLowerCase() !== 'false') return true;
+      const role = String(el.getAttribute?.('role') || '').toLowerCase();
+      return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+    };
     const isSensitiveFocusTarget = (node) => {
       if (!node) return false;
-      if (typeof InputKeycast !== 'undefined' && typeof InputKeycast?.classifyKeycastTarget === 'function') {
+      if (InputKeycast && typeof InputKeycast.classifyKeycastTarget === 'function') {
         if (InputKeycast.classifyKeycastTarget(node) === 'sensitive') return true;
       }
-      let cur = node;
+      let cur = unwrapElementNode(node) || node;
       let depth = 0;
       while (cur && depth < 32) {
         if (
@@ -12471,8 +12508,10 @@
           || cur.getAttribute?.('data-egd-sensitive-input') === 'true'
           || cur.getAttribute?.('data-codex-role') === 'auth'
         ) return true;
-        const hint = [cur.getAttribute?.('name'), cur.getAttribute?.('id'), cur.getAttribute?.('autocomplete'), cur.getAttribute?.('aria-label')].filter(Boolean).join(' ');
-        if (hint && /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential)/i.test(hint)) return true;
+        if (isEditableNode(cur)) {
+          const hint = [cur.getAttribute?.('name'), cur.getAttribute?.('id'), cur.getAttribute?.('autocomplete'), cur.getAttribute?.('aria-label')].filter(Boolean).join(' ');
+          if (hint && /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential)/i.test(hint)) return true;
+        }
         cur = cur.parentElement || cur.parentNode || cur.host || null;
         depth += 1;
       }
@@ -33878,6 +33917,7 @@
       if (index < 0) return false;
       if (state.codex.activeThreadId !== threadId) state.codex.activityRoomGeneration = (state.codex.activityRoomGeneration || 0) + 1;
       state.codex.activeThreadId = threadId;
+      state.codex.detachedBoardThread = false;
       state.codex.threads[index] = {
         ...state.codex.threads[index],
         unreadCount: 0,
@@ -37294,6 +37334,19 @@
         emit();
         return Promise.all([conversation, roomProject]);
       },
+      detachBoardThread() {
+        state.codex.activeThreadId = null;
+        state.codex.conversationId = null;
+        state.codex.detachedBoardThread = true;
+        state.codex.hudView = 'list';
+        state.codex.draft = '';
+        state.codex.memberMenu = null;
+        state.codex.threadMenu = null;
+        state.codex.engineMenu = null;
+        state.codex.messageMenu = null;
+        state.codex.agentPeek = null;
+        emit();
+      },
       toggleThreadPin(threadId) {
         if (!threadId) return;
         updateThreadById(threadId, (thread) => ({ ...thread, pinned: !thread.pinned }));
@@ -39630,11 +39683,7 @@
     return false;
   }
 
-  // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): default OFF, zero DOM/listener overhead until enabled.
-  const InputKeycast = (() => {
-    try { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); }
-    catch { return null; }
-  })();
+  // Input Keycast HUD runtime controller (module imported at top to avoid TDZ).
   let keycastHudInstance = null;
   let keycastUnloadBound = false;
   function readKeycastMode() {
@@ -57109,6 +57158,9 @@
     controller.syncAll();
     if (result?.frame?.collapsed === true) {
       try { controller.toggleCollapse(result.frame.frameId, false); } catch {}
+    }
+    if (result?.frame?.frameId) {
+      try { controller.setPreziActive?.(result.frame.frameId, { durationMs: 2400 }); } catch {}
     }
     if (result?.frame?.bounds) {
       glideCameraWithPreziArc(result.frame.bounds, { paddingPx: 64, maxZoom: 1.05 });

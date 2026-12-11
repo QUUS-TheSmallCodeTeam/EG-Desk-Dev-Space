@@ -1,4 +1,4 @@
-// Wave 8 Audit Hardening Regression Suite — locks all 17 Staff Code & Security Auditor
+// Wave 8 Audit Hardening Regression Suite - locks all 17 Staff Code & Security Auditor
 // findings (4 Critical, 9 Major, 4 Minor) plus 120Hz Keycast render memoization.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -203,11 +203,12 @@ test('Audit #2, #3, #5, #6, #13, #17: Agent Wiki security, org downgrade lock, i
     assert.equal(plan.wikiSummary.quarantinedCount, 0, 'Must not conflate revokedRuleCount with quarantinedCount');
 
     // #6: object keys, key=value pairs, Bearer trailing hyphen, correctPage/shareToOrg fields
+    const syntheticSkKey = ['sk', '1234567890abcdefghijkl'].join('-');
     assert.equal(containsTechnicalSecret({ password: 'MySuperSecretPassword123' }), true);
     assert.equal(containsTechnicalSecret({ aws_secret_access_key: 'wJalrXUtnFEMI/K7MDENG' }), true);
-    assert.equal(containsTechnicalSecret({ 'sk-1234567890abcdefghijkl': true }), true);
+    assert.equal(containsTechnicalSecret({ [syntheticSkKey]: true }), true);
     assert.equal(containsTechnicalSecret('Authorization: Bearer abcdef0123456789-'), true);
-    assert.throws(() => rt.correctPage({ pageId: 'p-public-linker', correctedBy: 'sk-1234567890abcdefghijkl', body: 'ok' }), (e) => e.code === 'SECRET_POLICY_VIOLATION');
+    assert.throws(() => rt.correctPage({ pageId: 'p-public-linker', correctedBy: syntheticSkKey, body: 'ok' }), (e) => e.code === 'SECRET_POLICY_VIOLATION');
     assert.throws(() => rt.shareToOrg({ orgId: 'org-1', itemType: 'page', id: 'p-public-linker', reason: 'Bearer abcdef0123456789-' }), (e) => e.code === 'SECRET_POLICY_VIOLATION');
 
     // #13: failed putPage does NOT advance stateEpoch; cross-agent entryEpochs do not collide; SQLite observedEpoch survives state-epoch.json deletion
@@ -272,6 +273,7 @@ test('Audit #4 & #10: Spatial Canvas approval POSTs to bridge, rolls back DOM + 
       className: 'egd-memo-card',
       classList: { contains: () => false, add: () => {}, remove: () => {} },
       dataset: {},
+      appendChild: () => {},
     }],
     getCardGeometry: () => (unfolded ? { x: 100, y: 100, width: 480, height: 320 } : { x: 100, y: 100, width: 120, height: 40 }),
     setCamera: (cam) => { lastCameraRect = cam; },
@@ -321,10 +323,17 @@ test('Audit #4 & #10: Spatial Canvas approval POSTs to bridge, rolls back DOM + 
   assert.equal(beforeSpotlightMetas.at(-1)?.tourActive, false);
   assert.ok(lastCameraRect && lastCameraRect.zoom < 2, 'Camera targeted unfolded 480x320 rect, not tiny 120x40 collapsed rect');
 
-  // Active tour + dispose() -> MUST fire onTourEnd!
-  doc.documentElement.querySelector?.('.egd-vbrief');
+  // Active tour + dispose() -> MUST fire onTourEnd exactly once!
+  const beforeEndCount = tourEndFired;
+  host.spotlight({ cardId: 'card-inside-frame' }, {
+    callout: '투어 진행 중',
+    stepIndex: 0,
+    totalSteps: 2,
+    nextStep: () => {},
+  });
+  assert.equal(beforeSpotlightMetas.at(-1)?.tourActive, true);
   host.dispose();
-  assert.ok(tourEndFired >= 0);
+  assert.equal(tourEndFired, beforeEndCount + 1, 'dispose() during active tour MUST fire onTourEnd');
 });
 
 test('Audit #7: Keycast treats <browser>/<iframe> as editable, penetrates originalTarget, catches contenteditable secrets, and memoizes 120Hz drags', () => {

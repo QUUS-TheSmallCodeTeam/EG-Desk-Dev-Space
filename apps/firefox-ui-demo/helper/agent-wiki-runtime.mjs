@@ -102,11 +102,13 @@ function normalizeSourceRefString(sourceRef) {
 }
 
 function safeDecodeUriSegment(raw) {
-  try {
-    return decodeURIComponent(raw)
-  } catch {
-    return raw
-  }
+  return String(raw || '').replace(/(?:%[0-9A-Fa-f]{2})+/g, (seq) => {
+    try {
+      return decodeURIComponent(seq)
+    } catch {
+      return seq
+    }
+  })
 }
 
 function normalizeUriForAclMatch(raw) {
@@ -206,10 +208,36 @@ export function createAgentWikiRuntime({
     })
   }
 
-  function nextMonotonicStateEpoch() {
+  function syncStateEpochFromDisk() {
     const disk = readJsonFileSafe(epochPath, null)
     const diskEpoch = Number.isSafeInteger(disk?.stateEpoch) && disk.stateEpoch >= 1 ? disk.stateEpoch : 1
-    return Math.max(stateEpoch, diskEpoch) + 1
+    if (diskEpoch > stateEpoch) {
+      stateEpoch = diskEpoch
+      if (typeof disk?.lastReason === 'string') lastEpochReason = disk.lastReason
+      if (typeof disk?.updatedAt === 'string') lastEpochAt = disk.updatedAt
+      if (isPlainObject(disk?.entryEpochs)) {
+        for (const [k, v] of Object.entries(disk.entryEpochs)) {
+          if (Number.isSafeInteger(v) && v >= 1) {
+            const cur = entryEpochs.get(k) || 0
+            if (v > cur) {
+              entryEpochs.delete(k)
+              entryEpochs.set(k, v)
+            }
+          }
+        }
+        while (entryEpochs.size > 5000) {
+          const oldestKey = entryEpochs.keys().next().value
+          if (oldestKey === undefined) break
+          entryEpochs.delete(oldestKey)
+        }
+      }
+    }
+    return stateEpoch
+  }
+
+  function nextMonotonicStateEpoch() {
+    syncStateEpochFromDisk()
+    return stateEpoch + 1
   }
 
   function advanceStateEpoch(reason = 'mutation', { agentId = null, recordEntryId = null, removeEntryId = null, targetEpoch = null } = {}) {
@@ -418,6 +446,7 @@ export function createAgentWikiRuntime({
   }
 
   function listIndex({ agentId = defaultAgentId, query = '', kind = null, include = 'all', limit = 60, includeArchived = false } = {}) {
+    syncStateEpochFromDisk()
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
     const policy = loadAclPolicy()
@@ -425,7 +454,7 @@ export function createAgentWikiRuntime({
     const raw = store.listWikiIndex({
       include: normalizeIncludeTypes(include),
       includeArchived: Boolean(includeArchived),
-      limit: 2000,
+      limit: null,
     })
     const needle = String(query || '').trim().toLowerCase()
     const kindFilter = typeof kind === 'string' && kind.trim() ? kind.trim().toLowerCase() : ''
@@ -476,6 +505,7 @@ export function createAgentWikiRuntime({
   }
 
   function inspectEntry({ agentId = defaultAgentId, itemType = 'page', id } = {}) {
+    syncStateEpochFromDisk()
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const resolvedType = cleanItemType(itemType, 'page')
     const store = getStore(resolvedAgent)
@@ -497,16 +527,33 @@ export function createAgentWikiRuntime({
         revokedAt: verdict.revokedAt,
       }
     }
-    // Filter history chain/predecessors/successors/supersedes/supersededBy/links through Read-Time ACL so revoked pages never leak
+    // Filter history chain/predecessors/successors/supersedes/supersededBy/links/pageLinks through Read-Time ACL so revoked pages never leak
     const isPageIdAllowed = (nodeId) => {
       if (!nodeId || nodeId === id) return true
       const pageRec = (() => { try { return store.getPage(nodeId) } catch { return null } })()
       if (!pageRec) return true
       return checkSourceAcl(pageRec.sourceRef, { agentId: resolvedAgent, policy }).allowed
     }
+    const sanitizeHistoryNode = (node) => {
+      if (!isPlainObject(node)) return node
+      const nextSupersededBy = (typeof node.supersededBy === 'string' && !isPageIdAllowed(node.supersededBy))
+        ? null
+        : node.supersededBy
+      const nextSupersedes = Array.isArray(node.supersedes)
+        ? node.supersedes.filter(isPageIdAllowed)
+        : node.supersedes
+      if (nextSupersededBy === node.supersededBy && nextSupersedes === node.supersedes) return node
+      return {
+        ...node,
+        ...(nextSupersededBy !== node.supersededBy ? { supersededBy: nextSupersededBy } : {}),
+        ...(nextSupersedes !== node.supersedes ? { supersedes: nextSupersedes } : {}),
+      }
+    }
     const filterHistoryList = (list) => {
       if (!Array.isArray(list)) return list
-      return list.filter((node) => isPageIdAllowed(node?.id || node?.pageId))
+      return list
+        .filter((node) => isPageIdAllowed(node?.id || node?.pageId))
+        .map(sanitizeHistoryNode)
     }
     const safePredecessors = Array.isArray(res.history?.predecessors) ? filterHistoryList(res.history.predecessors) : res.history?.predecessors
     const safeSuccessors = Array.isArray(res.history?.successors) ? filterHistoryList(res.history.successors) : res.history?.successors
@@ -528,12 +575,26 @@ export function createAgentWikiRuntime({
       }
       : res.history
     const filterLinks = (links) => (Array.isArray(links) ? links.filter((l) => isPageIdAllowed(l?.to)) : links)
-    const safeMeta = isPlainObject(res.meta) && Array.isArray(res.meta.links)
-      ? { ...res.meta, links: filterLinks(res.meta.links) }
-      : res.meta
-    const safeEntry = isPlainObject(res.entry) && Array.isArray(res.entry.links)
-      ? { ...res.entry, links: filterLinks(res.entry.links) }
-      : res.entry
+    const sanitizeRecordObj = (obj) => {
+      if (!isPlainObject(obj)) return obj
+      let changed = false
+      const out = { ...obj }
+      if (Array.isArray(obj.links)) {
+        out.links = filterLinks(obj.links)
+        changed = true
+      }
+      if (Array.isArray(obj.pageLinks)) {
+        out.pageLinks = filterLinks(obj.pageLinks)
+        changed = true
+      }
+      if (typeof obj.supersededBy === 'string' && !isPageIdAllowed(obj.supersededBy)) {
+        out.supersededBy = null
+        changed = true
+      }
+      return changed ? out : obj
+    }
+    const safeMeta = sanitizeRecordObj(res.meta)
+    const safeEntry = sanitizeRecordObj(res.entry)
     const scopedEpoch = entryEpochs.get(entryEpochKey(resolvedAgent, id))
     const provEpoch = Number(res.entry?.provenance?.observedEpoch ?? res.page?.provenance?.observedEpoch ?? 0) || null
     const entryEpoch = scopedEpoch || provEpoch || null
@@ -587,8 +648,8 @@ export function createAgentWikiRuntime({
     return { ok: true, agentId: resolvedAgent, ownership: getOwnership(resolvedAgent, ownership), stateEpoch: nextStateEpoch, page: saved }
   }
 
-  function correctPage({ agentId = defaultAgentId, pageId, newPageId, reason, title, summary, body, correctedBy = 'user' } = {}) {
-    assertNoTechnicalSecret({ newPageId, reason, title, summary, body, correctedBy }, 'agent-wiki correction')
+  function correctPage({ agentId = defaultAgentId, pageId, newPageId, reason, title, summary, body, sourceRef, correctedBy = 'user' } = {}) {
+    assertNoTechnicalSecret({ newPageId, reason, title, summary, body, sourceRef, correctedBy }, 'agent-wiki correction')
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
     const prev = store.getPage(pageId)
@@ -611,6 +672,7 @@ export function createAgentWikiRuntime({
       title: title !== undefined ? String(title) : prev.title,
       summary: summary !== undefined ? String(summary) : prev.summary,
       body: body !== undefined ? String(body) : prev.body,
+      ...(sourceRef !== undefined ? { sourceRef } : {}),
       reason: String(reason || '사용자 정정').trim(),
       correctedBy: String(correctedBy || 'user').trim(),
       provenance: { kind: 'human_correction', by: String(correctedBy || 'user').trim(), observedEpoch: candidateEpoch },
@@ -741,54 +803,164 @@ export function createAgentWikiRuntime({
   }
 
   function getHealth({ agentId = defaultAgentId } = {}) {
+    syncStateEpochFromDisk()
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const store = getStore(resolvedAgent)
     const policy = loadAclPolicy()
     const rawHealth = store.auditWikiHealth()
-    const isEntryAllowed = (entryId, entryType = 'page') => {
+    const isEntryAllowed = (entryId, entryType = 'any') => {
       if (!entryId) return true
-      const rec = (() => {
-        try {
-          if (entryType === 'event') return store.getEvent(entryId)
-          return store.getPage(entryId) || store.getEvent(entryId)
-        } catch { return null }
-      })()
-      if (!rec) return true
-      return checkSourceAcl(rec.sourceRef, { agentId: resolvedAgent, policy }).allowed
+      if (entryType === 'page') {
+        const rec = (() => { try { return store.getPage(entryId) } catch { return null } })()
+        if (!rec) return true
+        return checkSourceAcl(rec.sourceRef, { agentId: resolvedAgent, policy }).allowed
+      }
+      if (entryType === 'event') {
+        const rec = (() => { try { return store.getEvent(entryId) } catch { return null } })()
+        if (!rec) return true
+        return checkSourceAcl(rec.sourceRef, { agentId: resolvedAgent, policy }).allowed
+      }
+      const pageRec = (() => { try { return store.getPage(entryId) } catch { return null } })()
+      if (pageRec && !checkSourceAcl(pageRec.sourceRef, { agentId: resolvedAgent, policy }).allowed) {
+        return false
+      }
+      const evRec = (() => { try { return store.getEvent(entryId) } catch { return null } })()
+      if (evRec && !checkSourceAcl(evRec.sourceRef, { agentId: resolvedAgent, policy }).allowed) {
+        return false
+      }
+      return true
     }
-    const filterIdBucket = (bucket) => {
-      if (!isPlainObject(bucket)) return bucket
-      const ids = Array.isArray(bucket.ids) ? bucket.ids.filter(id => isEntryAllowed(id)) : bucket.ids
-      return {
-        ...bucket,
-        ...(Array.isArray(ids) ? { ids, count: ids.length } : {}),
+
+    // 1. Expired bucket: filter pageIds, eventIds, items, ids, and recompute count
+    let filteredExpired = rawHealth?.expired
+    if (isPlainObject(rawHealth?.expired)) {
+      const pageIds = Array.isArray(rawHealth.expired.pageIds)
+        ? rawHealth.expired.pageIds.filter(id => isEntryAllowed(id, 'page'))
+        : undefined
+      const eventIds = Array.isArray(rawHealth.expired.eventIds)
+        ? rawHealth.expired.eventIds.filter(id => isEntryAllowed(id, 'event'))
+        : undefined
+      const items = Array.isArray(rawHealth.expired.items)
+        ? rawHealth.expired.items.filter(it => isEntryAllowed(it?.id, it?.itemType === 'event' ? 'event' : 'page'))
+        : undefined
+      const ids = (pageIds !== undefined || eventIds !== undefined)
+        ? [...(pageIds || []), ...(eventIds || [])]
+        : (Array.isArray(rawHealth.expired.ids) ? rawHealth.expired.ids.filter(id => isEntryAllowed(id, 'any')) : undefined)
+      const count = Array.isArray(ids) ? ids.length : (Array.isArray(items) ? items.length : 0)
+      filteredExpired = {
+        ...rawHealth.expired,
+        count,
+        ...(ids !== undefined ? { ids } : {}),
+        ...(pageIds !== undefined ? { pageIds } : {}),
+        ...(eventIds !== undefined ? { eventIds } : {}),
+        ...(items !== undefined ? { items } : {}),
       }
     }
-    const filteredExpired = filterIdBucket(rawHealth?.expired)
-    const filteredOrphans = filterIdBucket(rawHealth?.orphans)
-    const filteredSupersededBase = filterIdBucket(rawHealth?.superseded)
-    const filteredStaleRefs = Array.isArray(rawHealth?.superseded?.staleReferences)
-      ? rawHealth.superseded.staleReferences.filter(ref => (
-        isEntryAllowed(ref?.fromId || ref?.sourceId || ref?.pageId)
-        && isEntryAllowed(ref?.toId || ref?.targetId)
-      ))
-      : rawHealth?.superseded?.staleReferences
-    const filteredSuperseded = isPlainObject(filteredSupersededBase)
-      ? {
-        ...filteredSupersededBase,
-        ...(Array.isArray(filteredStaleRefs) ? { staleReferences: filteredStaleRefs } : {}),
+
+    // 2. Superseded bucket: filter pageIds, staleReferences (source + target + supersededBy), staleReferenceIds, ids, counts
+    let filteredSuperseded = rawHealth?.superseded
+    if (isPlainObject(rawHealth?.superseded)) {
+      const pageIds = Array.isArray(rawHealth.superseded.pageIds)
+        ? rawHealth.superseded.pageIds.filter(id => isEntryAllowed(id, 'page'))
+        : undefined
+      const staleReferences = Array.isArray(rawHealth.superseded.staleReferences)
+        ? rawHealth.superseded.staleReferences.filter(ref => (
+          isEntryAllowed(ref?.fromId || ref?.sourceId || ref?.pageId, ref?.itemType === 'event' ? 'event' : 'page')
+          && isEntryAllowed(ref?.toId || ref?.targetId, 'page')
+          && (!ref?.supersededBy || isEntryAllowed(ref.supersededBy, 'page'))
+        ))
+        : undefined
+      const staleReferenceIds = Array.isArray(staleReferences)
+        ? [...new Set(staleReferences.map(r => r?.fromId || r?.sourceId || r?.pageId).filter(Boolean))]
+        : (Array.isArray(rawHealth.superseded.staleReferenceIds)
+          ? rawHealth.superseded.staleReferenceIds.filter(id => isEntryAllowed(id, 'any'))
+          : undefined)
+      const ids = (pageIds !== undefined || staleReferenceIds !== undefined)
+        ? [...new Set([...(pageIds || []), ...(staleReferenceIds || [])])]
+        : (Array.isArray(rawHealth.superseded.ids) ? rawHealth.superseded.ids.filter(id => isEntryAllowed(id, 'any')) : undefined)
+      const count = Array.isArray(ids) ? ids.length : 0
+      filteredSuperseded = {
+        ...rawHealth.superseded,
+        count,
+        ...(ids !== undefined ? { ids } : {}),
+        ...(pageIds !== undefined ? { pageIds } : {}),
+        ...(staleReferenceIds !== undefined ? { staleReferenceIds } : {}),
+        ...(staleReferences !== undefined ? { staleReferences, staleReferenceCount: staleReferences.length } : {}),
       }
-      : filteredSupersededBase
-    const filteredDangling = Array.isArray(rawHealth?.danglingLinks)
-      ? rawHealth.danglingLinks.filter(dl => isEntryAllowed(dl?.fromId || dl?.sourceId || dl?.pageId))
+    }
+
+    // 3. Orphans bucket: filter missingBodyIds, missingEvidenceIds, danglingLinks (nested + top-level), danglingLinkIds, ids, count
+    const filterDanglingList = (list) => list.filter(dl => (
+      isEntryAllowed(dl?.fromId || dl?.sourceId || dl?.pageId, dl?.itemType === 'event' ? 'event' : 'page')
+      && (!dl?.targetId || isEntryAllowed(dl.targetId, 'page'))
+    ))
+    let filteredOrphans = rawHealth?.orphans
+    if (isPlainObject(rawHealth?.orphans)) {
+      const missingBodyIds = Array.isArray(rawHealth.orphans.missingBodyIds)
+        ? rawHealth.orphans.missingBodyIds.filter(id => isEntryAllowed(id, 'any'))
+        : undefined
+      const missingEvidenceIds = Array.isArray(rawHealth.orphans.missingEvidenceIds)
+        ? rawHealth.orphans.missingEvidenceIds.filter(id => isEntryAllowed(id, 'page'))
+        : undefined
+      const danglingLinks = Array.isArray(rawHealth.orphans.danglingLinks)
+        ? filterDanglingList(rawHealth.orphans.danglingLinks)
+        : undefined
+      const danglingLinkIds = Array.isArray(danglingLinks)
+        ? [...new Set(danglingLinks.map(dl => dl?.fromId || dl?.sourceId || dl?.pageId).filter(Boolean))]
+        : (Array.isArray(rawHealth.orphans.danglingLinkIds)
+          ? rawHealth.orphans.danglingLinkIds.filter(id => isEntryAllowed(id, 'any'))
+          : undefined)
+      const ids = (missingBodyIds !== undefined || missingEvidenceIds !== undefined || danglingLinkIds !== undefined)
+        ? [...new Set([...(missingBodyIds || []), ...(missingEvidenceIds || []), ...(danglingLinkIds || [])])]
+        : (Array.isArray(rawHealth.orphans.ids) ? rawHealth.orphans.ids.filter(id => isEntryAllowed(id, 'any')) : undefined)
+      const count = Array.isArray(ids) ? ids.length : 0
+      filteredOrphans = {
+        ...rawHealth.orphans,
+        count,
+        ...(ids !== undefined ? { ids } : {}),
+        ...(missingBodyIds !== undefined ? { missingBodyIds } : {}),
+        ...(missingEvidenceIds !== undefined ? { missingEvidenceIds } : {}),
+        ...(danglingLinkIds !== undefined ? { danglingLinkIds } : {}),
+        ...(danglingLinks !== undefined ? { danglingLinks } : {}),
+      }
+    }
+    const filteredDanglingTop = Array.isArray(rawHealth?.danglingLinks)
+      ? filterDanglingList(rawHealth.danglingLinks)
       : rawHealth?.danglingLinks
+
+    // 4. Recompute totals (allowed pages/events/issues) and healthy after ACL filtering
+    const auditIndex = store.listWikiIndex({
+      include: ['page', 'event'],
+      includeArchived: false,
+      includeSuperseded: true,
+      includeExpired: true,
+      limit: null,
+    })
+    let allowedPagesCount = 0
+    let allowedEventsCount = 0
+    for (const item of auditIndex.items || []) {
+      const srcRef = resolveItemSourceRef(store, item)
+      if (!checkSourceAcl(srcRef, { agentId: resolvedAgent, policy }).allowed) continue
+      if (item.itemType === 'event') allowedEventsCount += 1
+      else allowedPagesCount += 1
+    }
+    const filteredIssuesCount = (Number(filteredExpired?.count) || 0)
+      + (Number(filteredSuperseded?.count) || 0)
+      + (Number(filteredOrphans?.count) || 0)
     const health = isPlainObject(rawHealth)
       ? {
         ...rawHealth,
+        healthy: filteredIssuesCount === 0,
+        totals: {
+          ...(isPlainObject(rawHealth.totals) ? rawHealth.totals : {}),
+          pages: allowedPagesCount,
+          events: allowedEventsCount,
+          issues: filteredIssuesCount,
+        },
         ...(filteredExpired !== undefined ? { expired: filteredExpired } : {}),
         ...(filteredSuperseded !== undefined ? { superseded: filteredSuperseded } : {}),
         ...(filteredOrphans !== undefined ? { orphans: filteredOrphans } : {}),
-        ...(filteredDangling !== undefined ? { danglingLinks: filteredDangling } : {}),
+        ...(filteredDanglingTop !== undefined ? { danglingLinks: filteredDanglingTop } : {}),
       }
       : rawHealth
     const idx = listIndex({ agentId: resolvedAgent, limit: 1 })
@@ -892,7 +1064,7 @@ export function createAgentWikiRuntime({
       dryRun: true,
       findings,
       summary: {
-        totalActiveRecords: idxOut.items.length,
+        totalActiveRecords: idxOut.totalActiveCount,
         quarantinedCount: idxOut.quarantinedCount,
         expiredCount,
         staleReferencesCount: staleRefs.length,
@@ -903,6 +1075,7 @@ export function createAgentWikiRuntime({
   }
 
   function getStateEpoch({ agentId = defaultAgentId } = {}) {
+    syncStateEpochFromDisk()
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const policy = loadAclPolicy()
     const idx = listIndex({ agentId: resolvedAgent, limit: 1 })

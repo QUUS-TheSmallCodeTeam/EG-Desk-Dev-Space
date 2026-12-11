@@ -1786,6 +1786,7 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
           card.dataset.status = prevStatus;
           if (statusBadge) statusBadge.textContent = statusTextFor(prevStatus);
           consequenceEl.textContent = consequenceTextFor(prevStatus);
+          consequenceEl.hidden = !consequenceEl.textContent;
           approveBtn.disabled = false;
           cancelBtn.disabled = false;
           actionsRow.hidden = false;

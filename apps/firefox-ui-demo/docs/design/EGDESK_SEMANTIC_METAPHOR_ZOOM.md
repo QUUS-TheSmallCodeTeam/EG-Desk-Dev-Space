@@ -94,16 +94,16 @@
 1. **구현 완료된 코어 (`EGDeskEntityFrames.sys.mjs` + `eg-desk-surface.uc.js`)**:
    - `CONCEPT_ZOOM_THRESHOLDS` (`macroEnter: 0.55`, `macroExit: 0.58`, `microEnter: 1.15`) 기반 `resolveConceptZoomLod`, `togglePinOpen`, `syncZoomLod` (중복 60fps DOM/SVG 재생성 방지 및 언바인드/삭제/편입/접기 시 접힌 카드 가시성 무손실 복원 포함).
    - `buildConceptMacroTileModel` (실제 카드 제목·종류 배지·활성 에이전트 펄스) + `computeConceptFlowEdges` (가로·세로·겹침 상단 우회 3방향 베지어 라우팅) + `buildConceptLinksFromOntologyGraph` + 영속 `conceptLinks` (`serialize`/`hydrate`, 프레임 삭제 시 고아 링크 정리) + 라이브 SVG 인과·시간 흐름 화살표(`*|*.egd-entity-frame-flow-*`, `vector-effect: non-scaling-stroke`).
-   - 캔버스 드래그·드롭 편입(`bindCardByDrop`/`adoptCardIntoFrame`), 프레임 이동 시 내부 카드·메모 앵커 동반 이동(`repinMemoCard`), 온톨로지 카드 `[기억]` 점프 연동, 그리고 Spatial Brief 투어 스텝 진입 시 접힌/Macro 개념 프레임 자동 펼침 및 투어 종료 시 원복(`beforeSpotlightCard` + `onTourEnd`).
+   - 캔버스 드래그·드롭 편입(`bindCardByDrop`/`adoptCardIntoFrame`), 프레임 이동 시 내부 카드·메모 앵커 동반 이동(`repinMemoCard`), 온톨로지 카드 `[기억]` 점프 연동 + 비주얼 온톨로지 그래프 주제 노드 더블클릭 -> 해당 캔버스 개념 프레임 자동 줌인·펄스 양방향 점프(`EGDeskSurfaceOntology.mjs` + `promoteEntityFrameFromDetail`), 접힌 개념 프레임 헤더 전폭 제목 줄바꿈(`240px` 타일 2줄 헤더) 및 중복 `[펼쳐두기]` 버튼 자동 숨김, 그리고 Spatial Brief 투어 스텝 진입 시 접힌/Macro 개념 프레임 자동 펼침 및 투어 종료 시 원복(`beforeSpotlightCard` + `onTourEnd`).
 2. **향후 확장 후보 (Planned Extensions · 미구현)**:
    - 다단계 중첩 프레임(`parentFrameId`) 및 프레임별 `foldState` pref 영속화.
-   - 비주얼 온톨로지 그래프 노드 클릭 -> 해당 캔버스 개념 프레임 자동 줌인 양방향 점프.
 
 ### 수용 기준 (검증 게이트)
 - [x] 실물 카드를 개념 프레임으로 묶은 뒤 줌아웃(`zoom < 0.55`) 시 Macro 개념 타일 1개로 수렴하고 내부 카드를 숨김, 줌인(`>= 0.58`) 또는 `[펼쳐두기]` Pin-Open 시 무손실 복원 (단위 테스트 + Flow 18/19/20 실사 Gecko 검증)
-- [x] 프레임 삭제·카드 분리·컨트롤러 종료 시 Macro로 숨겨진 카드가 영구 숨김 없이 즉시 복원됨 (`scripts/wave5-security-concurrency-audit.test.mjs`)
-- [x] **Macro Flow(컨테이너 간 인과·시간 SVG 흐름 선 · 전달물 라벨)**가 가로·세로·겹침 배치 및 프레임 이동/접힘/콜드 재시작 복원을 따라 실시간 갱신됨 (`scripts/wave6-smart-edges-tour-continuity.test.mjs`, Flow 19/20/21)
+- [x] 프레임 삭제·카드 분리·프레임 간 교차 편입·컨트롤러 종료 시 Macro/접힘으로 숨겨진 카드가 영구 숨김 없이 일관되게 관리됨 (`scripts/wave5-security-concurrency-audit.test.mjs`, `scripts/wave9-audit-visual-hardening.test.mjs`)
+- [x] **Macro Flow(컨테이너 간 인과·시간 SVG 흐름 선 · 전달물 라벨)**가 가로·세로·가파른 대각선·겹침 배치 및 프레임 이동/접힘/콜드 재시작 복원을 따라 실시간 갱신됨 (`scripts/wave6-smart-edges-tour-continuity.test.mjs`, Flow 19/20/21/24)
 - [x] Spatial Brief 투어 스텝 진입 시 닫힌/Macro 개념 프레임을 자동 펼치고 투어 종료 시 원래 상태로 무손실 복구 (`scripts/wave6-smart-edges-tour-continuity.test.mjs`)
 - [x] 캔버스 카드를 프레임 위로 드래그해 편입(Drag-to-Adopt) 및 프레임 드래그 시 내부 카드·메모 동반 이동 동작
+- [x] 비주얼 온톨로지 그래프 주제 노드 더블클릭 -> 기존 캔버스 개념 프레임 자동 줌인·펼침·펄스 양방향 점프 (중복 프레임 생성 없음, Flow 24 검증)
 - [x] `Macro -> Meso -> Micro -> Macro` 왕복 및 `1024×768`~`1440×900` 라이트/다크 전 셀 겹침 `0px` · Blind Visual Auditor `PASS`
-- [ ] 다단계 중첩 프레임(`parentFrameId`) 및 온톨로지 그래프 -> 캔버스 프레임 양방향 자동 줌인 (Planned)
+- [ ] 다단계 중첩 프레임(`parentFrameId`) 및 프레임별 `foldState` pref 영속화 (Planned)
