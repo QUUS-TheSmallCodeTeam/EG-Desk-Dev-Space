@@ -1,6 +1,17 @@
-# Agent llm-wiki 설계 (제안, 2026-11-29)
+# Agent llm-wiki 설계 (2026-11-29 초안 · 2026-12-12 현행 대조 및 통합 방향 확정)
 
-상태: 제안. owner 승인 전. 새 이름은 모두 가칭이다.
+상태: **코어 구현 완료 · 라이브 배선 대기 (2026-12-12 Maintainer Review)**.
+- **이미 구현·검증된 코어**:
+  - `helper/egdesk-wiki-adapter.mjs` (`W0~W5`: Agent별 SQLite WAL + `synchronous=FULL` + `quick_check`, 무삭제 보관 상태, 멱등 사건 등록 `agent_wiki_events`, 목록 우선 2단계 검색, `supersedes` 체인 및 `auditWikiHealth` Lint, `inspect/correct/forget`, `agent_wiki_org_shares` 소유자 승인 공유) 및 `helper/egdesk-wiki-reconstruction.mjs` (`59/59` 테스트 통과).
+  - `helper-rust/code-map/` (`R0`: Rust + tree-sitter + bundled SQLite FTS5 코드 지도 코어 · CLI · hook · MCP, `50`개 테스트 통과).
+- **아직 닫히지 않은 배선(Integration Gap)**: `W0~W5` SQLite 코어가 아직 `codex-bridge-server.mjs`, `egdesk-event-bus.mjs`, 기존 시각 온톨로지 UI(`EGDeskSurfaceOntology.mjs`)에 연결되지 않은 격리 상태다.
+- **2026-12-12 철학 대조 및 조정 원칙**:
+  1. **One Job, One Home (Anti-AI-Slop 준수)**: 별도의 'Agent 위키 카드'를 신설하지 않고, 현행 시각 온톨로지 카드([`design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md)) 내부의 기억·근거·리비전 보기/정정 층으로 통합한다.
+  2. **Situated POV · 시계열 하네스 합류**: §11의 'Agent 쪽(경험) vs 세계 쪽(원물)' 분리는 [`design/EGDESK_ONTOLOGY_WORLD.md`](./design/EGDESK_ONTOLOGY_WORLD.md)의 3중 경계 원칙과 일치하며, `W1`(사건 버스 축적)과 `W3`(`auditWikiHealth` 주기 점검)는 [`design/EGDESK_POV_TIMESERIAL_HARNESS.md`](./design/EGDESK_POV_TIMESERIAL_HARNESS.md)의 `H4/H5`(에포크 시계 · 이벤트 월드-틱 버스) 및 [`design/EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)의 소멸성 유휴 자원 활용 경로로 직결한다.
+  3. **Karpathy 원형 대비 구조적 우위 유지**: 평면 `.md` 파일에 생성 모델이 직접 덮어쓰는 방식은 환각 석회화 위험이 크므로, 현행 **SQLite WAL 원본 + 결정 모델(객관식) 선택 + 코드 무결성 검사 + 비파괴 `supersedes` 체인**을 그대로 유지하고 `.md`/JSONL은 읽기·백업용 내보내기로만 둔다.
+
+---
+
 근거:
 - owner 결정 2026-11-25~26 (계약 문서 `ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md`):
   - 사용 모드 분리(:1348)

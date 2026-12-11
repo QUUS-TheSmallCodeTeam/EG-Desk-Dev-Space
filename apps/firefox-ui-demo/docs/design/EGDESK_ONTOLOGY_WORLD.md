@@ -6,6 +6,7 @@ DREAM 구현 기준: `main 67a71d9d` · POV 원칙 보강: `2026-12-12` (`77e13d
   - [`EGDESK_POV_TIMESERIAL_HARNESS.md`](./EGDESK_POV_TIMESERIAL_HARNESS.md) (POV · 시계열 컴퓨팅 하네스)
   - [`EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) (실측 Blind Spot · Blind Visual Auditor)
   - [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (공간 온톨로지 프레임 · 시각 그래프)
+  - [`../AGENT_LLM_WIKI_DESIGN.md`](../AGENT_LLM_WIKI_DESIGN.md) (Agent 기억 `W0-W5` SQLite WAL · 세계 쪽 `code-map`)
   - [`EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./EGDESK_RESOURCE_UTILIZATION_THEORY.md) (실물 · 타임라인 기반 자원 활용 이론)
 
 ## POV 사고 방식과 세계 경계 원칙 (Situated POV & Boundary Discipline)

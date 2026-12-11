@@ -38,6 +38,7 @@ Canonical reference specs, accessibility audits, and subsystem architecture cont
 - [`design/VIRTUAL_DESIGN.md`](./design/VIRTUAL_DESIGN.md) - Canonical `:root.egd-design-virtual` CSS layer contract (`eg-desk-surface.uc.css` `EGD-DESIGN-VIRTUAL-BEGIN .. END`).
 - [`design/EGDESK_HAS_AUDIT.md`](./design/EGDESK_HAS_AUDIT.md) - Surface CSS `:has()` selector performance audit (`HASPERF`).
 - [`design/EGDESK_ONTOLOGY_WORLD.md`](./design/EGDESK_ONTOLOGY_WORLD.md) - DREAM ontology world model (facts, hearsay, thoughts, non-blocking recording) and Situated POV / Three-Wall Boundary Discipline.
+- [`AGENT_LLM_WIKI_DESIGN.md`](./AGENT_LLM_WIKI_DESIGN.md) - Agent llm-wiki & Rust `code-map` architecture (2026-12-12 reconciled: `W0-W5` SQLite WAL core `59/59` PASS + `R0` Rust `code-map` built; pending live event-bus, bridge, and Visual Ontology UI wiring under One Job One Home).
 - [`design/EGDESK_ENGINE_ANTIGRAVITY.md`](./design/EGDESK_ENGINE_ANTIGRAVITY.md) - Third conversation engine integration: Google Antigravity (`EGDESK_ENGINE_ANTIGRAVITY`).
 
 ### Subsystem Architecture & Runtime Contracts (`docs/`)
@@ -87,7 +88,6 @@ Preserved for engineering provenance, research history, and audit trails. Do **n
 | [`PATH_1_5_STABILIZATION.md`](./PATH_1_5_STABILIZATION.md) | 2026-05-18 / 11-19 | Historical Path 1.5 stabilization gate record. |
 | [`ONTOLOGY_VISUAL_DESIGN_SPEC.md`](./ONTOLOGY_VISUAL_DESIGN_SPEC.md) | 2026-07-19 | Early ontology visual baseline; superseded by Flagship Obsidian-Style Visual Graph (`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`). |
 | [`ONTOLOGY_VISUAL_DIAGNOSIS.md`](./ONTOLOGY_VISUAL_DIAGNOSIS.md) | 2026-07-19 | Early ontology visual diagnosis; superseded by Flagship Obsidian-Style Visual Graph. |
-| [`AGENT_LLM_WIKI_DESIGN.md`](./AGENT_LLM_WIKI_DESIGN.md) | 2026-11-29 | Unapproved exploratory proposal. |
 | [`ROUND_L_FLAGS.md`](./ROUND_L_FLAGS.md), [`ROUND_L_NEW_TEXTS.md`](./ROUND_L_NEW_TEXTS.md) | 2026-12-01 | Round L feature-flag and UI copy audit ledgers. |
 | [`ROUND_M_FLAGS.md`](./ROUND_M_FLAGS.md), [`ROUND_M_NEW_TEXTS.md`](./ROUND_M_NEW_TEXTS.md) | 2026-12-01 | Round M feature-flag and UI copy audit ledgers. |
 | [`design/NEXT_CONVERSATION_FIRST_PLAN.md`](./design/NEXT_CONVERSATION_FIRST_PLAN.md) | 2026-12-01 | Pre-overhaul conversation-first transition plan; superseded by `EGDESK_ANTI_SLOP_IA_CONTRACT.md`. |
