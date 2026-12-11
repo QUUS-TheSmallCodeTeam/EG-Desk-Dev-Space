@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell (`apps/firefox-ui-demo`)
 
-> **Platform Architecture (2026-12-11, `b8c3bec7`)**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph, and 8-tool external agent MCP bridge.
+> **Platform Architecture (2026-12-11, `025a2f57`)**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph, and 8-tool external agent MCP bridge.
 >
 > **Full Documentation Index**: See [`docs/README.md`](./docs/README.md) for the structured map of active specs, agent guides, runtime contracts, and historical archives.
 
@@ -12,11 +12,11 @@
 - **1-Gesture Drag-to-Snap (`1동작=1액션`)**: Single physical drag gestures with zero mid-drag modifier combos (`Option`/`ESC`). Dragging a card to the top edge previews and snaps to 1.0x Focus Mode; dragging to the Side-Dock edge pins to Side Space; dragging into the outer 44px margin smoothly edge-pans the viewport.
 - **Minimal Icon Spatial Brief Frame**: Group Frame header uses four quiet icon controls (`▶` Prezi Tour, `+` warm Post-it memo card, `↺` grid layout reset, `⤡` collapse to Mode A Shell), with zero ERP text button strips (`[메모]`/`[연결]`/`[이어서 대화]`).
 - **Warm Post-it Memos & Bidirectional `○` Edge Ports**: Click `+` to add inline-editable Post-it cards (`내 메모`, `⌘/Ctrl+Enter` save, `Esc` cancel); drag from left or right `○` connector port dots on any spatial node card directly onto live Desk cards to attach `card-ref` arrows.
-- **Universal Drag-to-Chat**: Drag any Spatial Brief, Browser, File (with active filename prefill), Memo, or Terminal card directly onto Canvas Chat or Side-Dock Chat for automatic PII/secret-redacted prompt handoff.
+- **Universal Drag-to-Chat & Centralized Sanitization (`EGDeskTextSanitizer.sys.mjs`)**: Drag any Spatial Brief, Browser, File (with active filename prefill), Memo, or Terminal card directly onto Canvas Chat or Side-Dock Chat for automatic PII/secret/URL/file-path redaction powered by the shared single-source-of-truth `EGDeskTextSanitizer.sys.mjs` module (also shared by `EGDeskBriefSchema.sys.mjs` canvas-context sanitization, `EGDeskBriefSpatialCanvas.sys.mjs` chat prompts, and Side-Dock file label resolution).
 - **50/50 Focus Split & KakaoTalk-Style Side Space Stack**: Seamless 1.0x Focus Mode (green traffic light), 50/50 Focus Split, square desktop iconification (yellow traffic light), and always-1.0x Side Space supporting both tabbed (`tabs`) and vertical multi-pane (`stack`) modes with deduplicated stack headers.
 
 ### Flagship Obsidian-Style Visual Ontology Graph
-- **Visual-First Default Surface**: Opens directly into an interactive full-height SVG constellation (`EGDeskOntologyVisualGraph.sys.mjs`) with a single segmented switcher: **`그래프 | 목록 | 실물 · 시간축`**.
+- **Visual-First Default Surface**: Opens directly into an interactive full-height SVG constellation (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single segmented switcher: **`그래프 | 목록 | 실물 · 시간축`**.
 - **Live Physical & Quota Constellation**: Enriches the graph via `GET /ontology/graph?includeResources=1` with live macOS `vm_stat` machine telemetry nodes and expiring subscription quota nodes, instant side-by-side sync when quotas change in Settings, and `[현황 브리프]` inspection.
 - **Entity Frames & Bidirectional Sync**: Promote any subject onto the 2D Canvas via **`캔버스에 묶기`** (`EGDeskEntityFrames.sys.mjs`), bind live Browser/File/Terminal/Memo/Chat cards by drop, collapse into semantic entity tiles, and jump from an Entity Frame's `사실 N건` badge straight back to the highlighted active node in Visual Graph (`b8c3bec7`).
 - **1-Click Merge + Undo & WCAG AA Contrast**: Floating node detail cards offer `[캔버스에 묶기]`, 1-click duplicate `[합치기]` with `되돌리기` undo, and `[목록에서 자세히]`, styled to WCAG AA contrast across Light and Dark themes.
@@ -29,7 +29,7 @@
 ### 8-Tool External Agent MCP Stdio (`helper/egdesk-brief-mcp-stdio.mjs`)
 - Connects **Antigravity**, **Claude Code**, and other local MCP/CLI agents over loopback HTTP + SSE (`http://127.0.0.1:39218`) using 8 tools:
   - `egdesk_present_brief`, `egdesk_update_brief`, `egdesk_canvas_context`, `egdesk_brief_templates`, `egdesk_brief_list`, `egdesk_brief_get`, `egdesk_brief_dismiss`, `egdesk_resource_utilization`.
-- Renders 15 XSS-safe composable visual blocks (strict DOM/SVG APIs, zero `innerHTML`) and 9 built-in templates including `prezi-spatial-walkthrough`, synchronized across **Mode B (`spatial-canvas`) <-> Mode A (Side-Dock / single card shell)** with Side-Dock auto-dedup and built-in Prezi Tour choreography.
+- Renders 15 XSS-safe composable visual blocks (strict DOM/SVG APIs, zero `innerHTML`) and 9 built-in templates including `prezi-spatial-walkthrough`, synchronized across **Mode B (`spatial-canvas`) <-> Mode A (Side-Dock / single card shell)** with `setTabHidden` Side-Dock auto-dedup (hiding the duplicate brief tab in both `tabs` and `stack` modes while expanded on Canvas, restoring cleanly on `⤡` collapse) and built-in Prezi Tour choreography.
 - Full agent integration guide: [`docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) and installable skill [`docs/skills/egdesk-visual-brief/SKILL.md`](./docs/skills/egdesk-visual-brief/SKILL.md).
 
 ---
@@ -51,8 +51,9 @@ apps/firefox-ui-demo/
 │   ├── JS/                    # userChrome entrypoints (eg-desk-surface.uc.js, etc.)
 │   ├── CSS/                   # Surface styling (eg-desk-surface.uc.css)
 │   └── resources/             # Pure ES modules (.sys.mjs / surface/*.mjs):
-│                              # EGDeskBriefSpatialCanvas, EGDeskOntologyVisualGraph,
-│                              # EGDeskEntityFrames, EGDeskSideDock, EGDeskAgentCameraFollow
+│                              # EGDeskBriefSpatialCanvas, EGDeskOntologyMapV2,
+│                              # surface/EGDeskSurfaceOntology, EGDeskEntityFrames,
+│                              # EGDeskSideDock, EGDeskTextSanitizer, EGDeskAgentCameraFollow
 └── scripts/                   # Installers, launchers, CLI tools, and node:test suites
 ```
 

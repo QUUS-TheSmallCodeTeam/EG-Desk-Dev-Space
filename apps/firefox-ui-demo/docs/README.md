@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell Documentation Index
 
-- **Updated**: 2026-12-11 (`b8c3bec7`)
+- **Updated**: 2026-12-11 (`025a2f57`)
 - **Scope**: Authoritative map of active architecture specs, agent/MCP guides, runtime contracts, decision-loop logs, and historical archives under `apps/firefox-ui-demo/docs/`.
 - **App Entry**: [`../README.md`](../README.md) · **Repo Docs Entry**: [`../../../docs/README.md`](../../../docs/README.md)
 
@@ -12,8 +12,8 @@ Read these first to understand the shipped `2026-12-11` EG-Desk Firefox Shell ar
 
 | Document | Audience | What It Covers |
 |---|---|---|
-| [`../README.md`](../README.md) | Developers & Operators | Current EG-Desk Firefox Shell overview: Physical-World Spatial Canvas UX, Flagship Obsidian-Style Visual Ontology Graph, Continuous Resource Utilization, 8-Tool MCP Stdio, pinned Node `v24.22.1`, macOS Enterprise Policy (`DisableAppUpdate=1`), CSS freeze & hygiene gates. |
-| [`EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) | External Agents & Integrators | Visual Brief System v5.5: all 8 MCP Stdio tools (`egdesk-brief-mcp-stdio.mjs`), 15 XSS-safe composable visual blocks, 9 templates (`prezi-spatial-walkthrough`), loopback HTTP/SSE routes, Mode B (`spatial-canvas`) <-> Mode A (Side-Dock/card shell) toggle, physical icon controls (`▶`, `+`, `↺`, `⤡`), bidirectional `○` edge ports, Post-it memos, Universal Drag-to-Chat, and `egdesk_resource_utilization`. |
+| [`../README.md`](../README.md) | Developers & Operators | Current EG-Desk Firefox Shell overview: Physical-World Spatial Canvas UX, centralized PII/secret/URL/file-path redaction (`EGDeskTextSanitizer.sys.mjs`), Flagship Obsidian-Style Visual Ontology Graph (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`), Continuous Resource Utilization, 8-Tool MCP Stdio, pinned Node `v24.22.1`, macOS Enterprise Policy (`DisableAppUpdate=1`), CSS freeze & hygiene gates. |
+| [`EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) | External Agents & Integrators | Visual Brief System v5.5: all 8 MCP Stdio tools (`egdesk-brief-mcp-stdio.mjs`), 15 XSS-safe composable visual blocks, 9 templates (`prezi-spatial-walkthrough`), loopback HTTP/SSE routes, Mode B (`spatial-canvas`) <-> Mode A (Side-Dock/card shell) toggle with `setTabHidden` Side-Dock auto-dedup, physical icon controls (`▶`, `+`, `↺`, `⤡`), bidirectional `○` edge ports, Post-it memos, Universal Drag-to-Chat (`EGDeskTextSanitizer.sys.mjs`), and `egdesk_resource_utilization`. |
 | [`skills/egdesk-visual-brief/SKILL.md`](./skills/egdesk-visual-brief/SKILL.md) | Antigravity / CLI Agents | Installable agent skill (`name: egdesk-visual-brief`) bundled by `scripts/egdesk-brief-cli.mjs setup --skill`. |
 | [`design/EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./design/EGDESK_ANTI_SLOP_IA_CONTRACT.md) | UI/UX & Surface Engineers | Canonical Single Source of Truth for Topbar, `⌘K`, Minimap, Board Switcher, Settings -> Advanced, Chat Card, Side-Dock Visual Brief, Physical-World UX (`1동작=1액션` Drag-to-Snap, zero ERP card buttons, zero duplicate stack headers), and hard repo merge gates (`L1..L17856` freeze zone, `EVEMESSYCRAFT` zero-scheme-selector rules, hygiene scan). |
 | [`design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) | Ontology & Canvas Engineers | Flagship Visual Ontology Graph (`그래프 | 목록 | 실물 · 시간축`), live `vm_stat` machine + expiring quota nodes, Entity Frames (`캔버스에 묶기`), Merge + Undo, and Entity Frame jump <-> Visual Graph active-node sync. |

@@ -1,7 +1,7 @@
 # EG-Desk Spatial Ontology Entity Frames Contract
 
 - **Status**: Canonical Architecture & Integration Contract (Wave 4-A; Visual Graph & Entity Frame Sync shipped in `b8c3bec7`)
-- **Primary Modules**: `apps/firefox-ui-demo/overlay/resources/EGDeskEntityFrames.sys.mjs`, `apps/firefox-ui-demo/overlay/resources/EGDeskOntologyVisualGraph.sys.mjs`
+- **Primary Modules**: `apps/firefox-ui-demo/overlay/resources/EGDeskEntityFrames.sys.mjs`, `apps/firefox-ui-demo/overlay/resources/EGDeskOntologyMapV2.sys.mjs`
 - **Ontology UI Entry**: `apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs`
 - **Verification Suites**: `apps/firefox-ui-demo/scripts/egdesk-entity-frames.test.mjs`, [Visual Ontology Graph suite](../../scripts/egdesk%2Dontology-visual-graph.test.mjs)
 - **Related Docs**: `EGDESK_ONTOLOGY_WORLD.md`, `EGDESK_ANTI_SLOP_IA_CONTRACT.md`, `ONTOLOGY_CANVAS_RENDERING.md`
@@ -161,7 +161,7 @@ When wiring `EGDeskEntityFrames.sys.mjs` into `eg-desk-surface.uc.js` and `eg-de
 Building on the Entity Frames contract above, the Ontology Card now ships with the Obsidian-style interactive SVG **Visual Graph** as its default face:
 
 1. **Default Visual Graph Face & Single Segmented Switcher**:
-   - Opens directly into `그래프` (`EGDeskOntologyVisualGraph.sys.mjs`) with a single top segmented switcher: **`그래프 | 목록 | 실물 · 시간축`** (`실물 · 시간축` appears strictly once with zero duplicate secondary pills).
+   - Opens directly into `그래프` (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single top segmented switcher: **`그래프 | 목록 | 실물 · 시간축`** (`실물 · 시간축` appears strictly once with zero duplicate secondary pills).
    - Supports full-height SVG constellation pan/zoom/fit/drag, live search highlight (`기억 검색` centers and highlights matching nodes), and WCAG AA contrast across Light and Dark themes.
 2. **Live Physical Machine & Expiring Quota Nodes**:
    - Enriches the constellation via `GET /ontology/graph?includeResources=1` with live `resource-machine` (macOS `vm_stat` active memory) and `resource-quota` (expiring subscription reset windows ordered soonest-first) nodes connected by dashed edges, with race-guarded async updates when switching views rapidly.

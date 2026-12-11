@@ -203,7 +203,7 @@ Examples:
 
 ## Shipped Visual Ontology Graph & Resource Constellation (`2026-12-11`)
 
-In the active Firefox Shell runtime (`apps/firefox-ui-demo/`), the Ontology Card opens directly into a visual-first Obsidian-style SVG constellation (`EGDeskOntologyVisualGraph.sys.mjs`) alongside live physical machine and quota telemetry:
+In the active Firefox Shell runtime (`apps/firefox-ui-demo/`), the Ontology Card opens directly into a visual-first Obsidian-style SVG constellation (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) alongside live physical machine and quota telemetry:
 
 - **Visual Ontology Graph & Spatial Entity Frames** ([`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](../apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md)): unified segmented switcher **`그래프 | 목록 | 실물 · 시간축`**, floating node detail inspection, 1-click duplicate `[합치기]` with `되돌리기` undo, WCAG AA Light/Dark contrast, Entity Frame promotion onto the 2D Canvas (**`캔버스에 묶기`**, `EGDeskEntityFrames.sys.mjs`), and bidirectional active-node synchronization when jumping from an Entity Frame's `사실 N건` badge back into Visual Graph.
 - **Live macOS Machine & Expiring Quota Constellation** ([`EGDESK_RESOURCE_UTILIZATION_THEORY.md`](../apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)): `GET /ontology/graph?includeResources=1` projects live macOS `vm_stat` machine telemetry and user-configured expiring subscription quota windows (`0600` local store, Settings `계정` -> `할당량 초기화 일정`, instant live graph sync) onto the constellation, powering continuous self-regulation (`helper/resource-utilization.mjs`, Phases R1-R5, 73/73 real-corpus replay) with Zero Paid-Credit Harvest and the No Busywork Rule.
