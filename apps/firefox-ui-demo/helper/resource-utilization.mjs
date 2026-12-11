@@ -2854,6 +2854,94 @@ export function buildResourceUtilizationBrief({
  * read-only Ontology backlog counts. Never trusts HTTP query params to spoof
  * paid-credit harvest, telemetry, quotas, backlog, or autonomy policy.
  */
+/**
+ * Philosophy #8 (Expiring Surplus Quota Autonomous Safe-Sandbox Lint):
+ * Computes read-only / isolated-sandbox background maintenance candidates when
+ * perishable quota is nearing expiry and host physical load has headroom.
+ * Never authorizes production writes or live branch merges.
+ */
+export function buildSurplusSandboxLintPlan({
+  evaluation = null,
+  wikiHealth = null,
+  policy = null,
+} = {}) {
+  const ev = evaluation && typeof evaluation === 'object' ? evaluation : {}
+  const physicalLoad = clamp01(ev.physicalLoad ?? 1)
+  const expiryPressure = clamp01(ev.expiryPressure ?? 0)
+  const depletionRisk = clamp01(ev.depletionRisk ?? 0)
+  const hasPaidCreditPressure = ev.hasPaidCreditPressure === true
+  const shouldPause = ev.shouldPauseBackground === true
+  const autonomy = typeof policy?.autonomy === 'string' ? policy.autonomy : 'suggest'
+
+  const wh = wikiHealth && typeof wikiHealth === 'object' ? wikiHealth : null
+  const expiredCount = Math.max(0, Math.floor(Number(wh?.health?.expired?.count ?? wh?.expired?.count ?? 0) || 0))
+  const staleRefsCount = Array.isArray(wh?.health?.staleReferences)
+    ? wh.health.staleReferences.length
+    : (Array.isArray(wh?.staleReferences) ? wh.staleReferences.length : 0)
+  const quarantinedCount = Math.max(0, Math.floor(Number(wh?.quarantinedCount ?? 0) || 0))
+  const wikiSummary = wh
+    ? {
+        aclEpoch: Number(wh.aclEpoch) || 1,
+        expiredCount,
+        staleRefsCount,
+        quarantinedCount,
+      }
+    : null
+
+  const blockedReasons = []
+  if (autonomy === 'off') blockedReasons.push('autonomy-off')
+  if (shouldPause) blockedReasons.push('host-busy-or-foreground')
+  if (physicalLoad > 0.65) blockedReasons.push('physical-load-high')
+  if (hasPaidCreditPressure || depletionRisk >= 0.6) blockedReasons.push('conservation-required')
+  if (expiryPressure < 0.35) blockedReasons.push('no-expiring-surplus')
+
+  if (blockedReasons.length > 0) {
+    return {
+      eligible: false,
+      mode: 'quiet',
+      writeGuard: 'sandbox-only-no-prod-merge',
+      blockedReasons,
+      tasks: [],
+      wikiSummary,
+    }
+  }
+
+  const tasks = [
+    {
+      id: 'agent-wiki-lint',
+      kind: 'memory-lint',
+      sandboxOnly: true,
+      priority: expiredCount > 0 || staleRefsCount > 0 ? 'high' : 'normal',
+      summary: expiredCount > 0 || staleRefsCount > 0
+        ? `만료 기억 ${expiredCount}건 · 오래된 참조 ${staleRefsCount}건 격리 점검`
+        : '에이전트 기억 위키 일관성·고아 참조 점검',
+    },
+    {
+      id: 'headless-sim-qa',
+      kind: 'simulation-qa',
+      sandboxOnly: true,
+      priority: 'normal',
+      summary: '격리 프로필 헤드리스 시뮬레이션 회귀 점검',
+    },
+    {
+      id: 'sandbox-doc-draft',
+      kind: 'draft-only',
+      sandboxOnly: true,
+      priority: 'low',
+      summary: '격리 브랜치 문서·코드 초안 정리 (실제 머지 보류)',
+    },
+  ]
+
+  return {
+    eligible: true,
+    mode: autonomy === 'auto-draft' ? 'safe-sandbox-auto-draft' : 'safe-sandbox-suggest',
+    writeGuard: 'sandbox-only-no-prod-merge',
+    blockedReasons: [],
+    tasks,
+    wikiSummary,
+  }
+}
+
 export function createResourceUtilizationHttpHandler({
   port,
   guard = guardBridgeRequest,
@@ -2869,6 +2957,7 @@ export function createResourceUtilizationHttpHandler({
   quotaStore = null,
   getLocalQuotas = null,
   getOntologyStore = () => null,
+  getWikiHealth = null,
   getPendingDreamTurns = () => 0,
   getPolicy = () => ({ autonomy: 'suggest', maxWorkers: 4 }),
   now = () => Date.now(),
@@ -2967,9 +3056,11 @@ export function createResourceUtilizationHttpHandler({
 
     const evaluation = evaluateResourceUtilization({ telemetry, quotas, backlog, policy, nowMs: effectiveNowMs })
     const projection = buildOntologyResourceNodes({ telemetry, quotas, nowMs: effectiveNowMs })
+    const wikiHealth = typeof getWikiHealth === 'function' ? await Promise.resolve(getWikiHealth()).catch(() => null) : null
+    const surplusSandboxPlan = buildSurplusSandboxLintPlan({ evaluation, wikiHealth, policy })
     const sampledAt = new Date(effectiveNowMs).toISOString()
 
-    return { effectiveNowMs, sampledAt, telemetry, localQuotas, quotas, backlog, policy, evaluation, projection }
+    return { effectiveNowMs, sampledAt, telemetry, localQuotas, quotas, backlog, policy, evaluation, projection, surplusSandboxPlan }
   }
 
   const sendMethodNotAllowed = (res, message) => {
@@ -3112,6 +3203,7 @@ export function createResourceUtilizationHttpHandler({
       telemetry: snap.telemetry,
       backlog: snap.backlog,
       evaluation: snap.evaluation,
+      surplusSandboxPlan: snap.surplusSandboxPlan,
       ontologyResourceNodes: snap.projection.nodes,
       ontologyResourceFacts: snap.projection.facts,
       ontologyResourceSchema: snap.projection.schema,

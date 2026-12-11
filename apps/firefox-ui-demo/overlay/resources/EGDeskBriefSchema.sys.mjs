@@ -3368,3 +3368,101 @@ export function buildAgentConnectGuideBrief({ port = 39218, now = Date.now() } =
 
   return checked.brief;
 }
+
+/**
+ * Philosophy #12: concise 1-line Chat pointer when an interactive Canvas Visual Brief opens.
+ */
+export function formatVisualBriefChatPointer({ title = '', blockCount = 0 } = {}) {
+  const cleanTitle = cleanSingleLine(title, 90) || '시각 브리프';
+  const countPart = Number.isInteger(blockCount) && blockCount > 0 ? ` (${blockCount}개 시각 블록)` : '';
+  return `캔버스에 시각 브리프를 열었습니다: ${cleanTitle}${countPart}`;
+}
+
+/**
+ * Philosophy #12 (Auto Visual Brief Routing Threshold):
+ * - <= 3 plain simple lines with no structural complexity stay quietly in Chat (`route: 'chat-only'`).
+ * - Comparisons, architectures, causal flows, multi-card / multi-file explanations, or structured
+ *   tables/diffs proactively open an interactive Canvas Visual Brief (`route: 'visual-brief'`) with
+ *   a concise 1-line pointer in Chat.
+ */
+export function shouldAutoPresentVisualBrief(input = {}) {
+  const src = PLAIN_OBJ(input) ? input : { text: typeof input === 'string' ? input : '' };
+  if (src.explicitBrief === true) {
+    return {
+      route: 'visual-brief',
+      reason: 'explicit',
+      lineCount: 0,
+      chatPointerLine: formatVisualBriefChatPointer({ title: src.title, blockCount: Array.isArray(src.blocks) ? src.blocks.length : 0 }),
+    };
+  }
+  const blocks = Array.isArray(src.blocks) ? src.blocks : [];
+  if (blocks.length > 0) {
+    return {
+      route: 'visual-brief',
+      reason: 'structured-blocks',
+      lineCount: blocks.length,
+      chatPointerLine: formatVisualBriefChatPointer({ title: src.title, blockCount: blocks.length }),
+    };
+  }
+  const cardCount = Number.isFinite(Number(src.cardCount)) ? Math.max(0, Math.floor(Number(src.cardCount))) : 0;
+  const fileCount = Number.isFinite(Number(src.fileCount)) ? Math.max(0, Math.floor(Number(src.fileCount))) : 0;
+  const reasons = [];
+  if (src.hasComparison === true) reasons.push('comparison');
+  if (src.hasArchitecture === true) reasons.push('architecture');
+  if (src.hasCausalFlow === true) reasons.push('causal-flow');
+  if (cardCount >= 2) reasons.push('multi-card');
+  if (fileCount >= 2) reasons.push('multi-file');
+
+  const rawText = typeof src.text === 'string' ? src.text : '';
+  const nonEmptyLines = rawText
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+  const lineCount = Number.isInteger(src.lineCount) && src.lineCount >= 0 ? src.lineCount : nonEmptyLines.length;
+
+  if (/^\|.+\|\s*$/m.test(rawText) && /^\|[\s:-]+\|/m.test(rawText)) reasons.push('table');
+  if (/```(?:diff|flow|mermaid)\b/i.test(rawText)) reasons.push('diagram-or-diff');
+  if (/(?:->|=>|→).*(?:->|=>|→)/.test(rawText)) reasons.push('causal-flow');
+  const headingCount = nonEmptyLines.filter(l => /^#{1,3}\s+/.test(l)).length;
+  if (headingCount >= 2 && lineCount > 3) reasons.push('structured-sections');
+
+  if (reasons.length > 0) {
+    return {
+      route: 'visual-brief',
+      reason: reasons[0],
+      reasons,
+      lineCount,
+      chatPointerLine: formatVisualBriefChatPointer({ title: src.title || nonEmptyLines[0]?.replace(/^#+\s*/, '') }),
+    };
+  }
+
+  if (lineCount <= 3) {
+    return {
+      route: 'chat-only',
+      reason: 'short-simple-reply',
+      reasons: [],
+      lineCount,
+      chatPointerLine: null,
+    };
+  }
+
+  const numberedSteps = nonEmptyLines.filter(l => /^\d+[.)]\s+/.test(l)).length;
+  if (numberedSteps >= 4) {
+    return {
+      route: 'visual-brief',
+      reason: 'multi-step-walkthrough',
+      reasons: ['multi-step-walkthrough'],
+      lineCount,
+      chatPointerLine: formatVisualBriefChatPointer({ title: src.title || nonEmptyLines[0] }),
+    };
+  }
+
+  return {
+    route: 'chat-only',
+    reason: 'plain-prose',
+    reasons: [],
+    lineCount,
+    chatPointerLine: null,
+  };
+}

@@ -8990,6 +8990,9 @@
   function selectBoardProjection(projectionId) {
     const projection = state.boards.projections[projectionId];
     if (!projection) return false;
+    const prevProjection = state.boards.activeProjectionId && state.boards.activeProjectionId !== projection.id
+      ? (state.boards.projections[state.boards.activeProjectionId] || null)
+      : null;
     if (state.boards.activeProjectionId !== projection.id) {
       state.boardSelectionRevision = (state.boardSelectionRevision || 0) + 1;
       invalidateReviewContext();
@@ -9000,6 +9003,19 @@
     state.agenda.activeTitle = projection.title;
     state.agenda.dirty = !!projection.dirty;
     state.agenda.hasSavedState = !!coerceAgendaStore().agendas[projection.boardId];
+    if (typeof BoardAgents?.resolveBoardSwitchAgentContinuity === 'function') {
+      const continuity = BoardAgents.resolveBoardSwitchAgentContinuity({
+        fromBoard: prevProjection,
+        toBoard: projection,
+        currentAgentId: state.boards.lastAgentContinuity?.activeAgentId || null,
+        currentThreadScope: state.codex?.activeThreadScope || 'dm',
+      });
+      state.boards.lastAgentContinuity = continuity;
+      try {
+        if (continuity.activeAgentId) document.documentElement.dataset.egdActiveBoardAgent = continuity.activeAgentId;
+        else delete document.documentElement.dataset.egdActiveBoardAgent;
+      } catch {}
+    }
     const previous = recentBoardProjectionIds.indexOf(projection.id);
     if (previous >= 0) recentBoardProjectionIds.splice(previous, 1);
     recentBoardProjectionIds.unshift(projection.id);
@@ -13106,7 +13122,7 @@
             },
           }, '저장'),
           el('button', {
-            class: 'egd-agenda-switch-action egd-agenda-switch-action-primary',
+            class: counts.all > 0 ? 'egd-agenda-switch-action egd-agenda-switch-action-primary' : 'egd-agenda-switch-action',
             title: (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherNewAction) || '새 보드',
             'aria-label': (typeof SurfaceState !== 'undefined' && SurfaceState?.PLACE_OBJECT_ONTOLOGY_COPY?.switcherNewAction) || '새 보드',
             onclick: (ev) => {
@@ -39964,6 +39980,9 @@
     }
 
     switch (block.type) {
+      case 'approval-receipt':
+        // Delegate to EGDeskBriefSpatialCanvas interactive 1st-person approval receipt renderer.
+        return null;
       case 'hero': {
         if (block.eyebrow) {
           wrap.appendChild(createSpatialHtmlEl(doc, 'span', { className: 'egd-brief-spatial-eyebrow', text: block.eyebrow }));

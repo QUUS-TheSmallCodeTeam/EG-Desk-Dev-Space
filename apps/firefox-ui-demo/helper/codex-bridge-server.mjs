@@ -1717,6 +1717,7 @@ const handleResourceUtilizationHttp = createResourceUtilizationHttpHandler({
   quotaStore: localQuotaWindowStore,
   getLocalQuotas: readLiveLocalQuotaWindows,
   getOntologyStore: () => ensureOntologyStore(),
+  getWikiHealth: () => (agentWikiRuntime?.getHealth?.() || null),
   getPendingDreamTurns: () => {
     if (!chat.dream || typeof chat.dream.pending !== 'function') return 0
     let count = 0

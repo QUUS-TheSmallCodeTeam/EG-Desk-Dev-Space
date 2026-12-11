@@ -108,3 +108,87 @@ export function agentInitial(name) {
   const first = Array.from(String(name || '').trim())[0];
   return first ? first.toLocaleUpperCase() : '?';
 }
+
+/**
+ * Philosophy #9 (Agent Personhood > Board Place):
+ * Resolve a Board's lead Agent from its saved `agenda.agents` list or explicit `leadAgentId`.
+ */
+export function resolveBoardLeadAgent(board) {
+  if (!board || typeof board !== 'object') return null;
+  const explicit = typeof board.leadAgentId === 'string' && board.leadAgentId.trim()
+    ? board.leadAgentId.trim()
+    : (typeof board.agenda?.leadAgentId === 'string' && board.agenda.leadAgentId.trim()
+      ? board.agenda.leadAgentId.trim()
+      : null);
+  const list = agentsOf(board.source || board);
+  if (explicit) {
+    const matched = list.find(item => item.profileId === explicit);
+    return { profileId: explicit, scope: matched?.scope || DEFAULT_SCOPE };
+  }
+  return list.length > 0 ? { profileId: list[0].profileId, scope: list[0].scope } : null;
+}
+
+/**
+ * Philosophy #9 (Board-Switch Agent Unity & Cross-Agent POV Isolation):
+ * - Same lead Agent across Board A -> Board B: keep Side-Space chat & memory unified.
+ * - Different lead Agent on Board B: retain Board A's thread on A and switch to Board B's Agent POV/ACL without cross-board peeking.
+ * - Target Board with no assigned Agent: keep personal DM Agent intact; detach any board-scoped thread belonging to a different board.
+ */
+export function resolveBoardSwitchAgentContinuity({
+  fromBoard = null,
+  toBoard = null,
+  currentAgentId = null,
+  currentThreadScope = 'dm',
+} = {}) {
+  const fromLead = resolveBoardLeadAgent(fromBoard);
+  const toLead = resolveBoardLeadAgent(toBoard);
+  const fromId = fromBoard?.boardId || fromBoard?.id || fromBoard?.agenda?.id || null;
+  const toId = toBoard?.boardId || toBoard?.id || toBoard?.agenda?.id || null;
+  const effectiveFromAgent = fromLead?.profileId || (typeof currentAgentId === 'string' && currentAgentId.trim() ? currentAgentId.trim() : null);
+
+  if (toLead?.profileId) {
+    if (effectiveFromAgent && effectiveFromAgent === toLead.profileId) {
+      return {
+        continuity: 'unified-agent',
+        activeAgentId: toLead.profileId,
+        aclBoardScope: toLead.scope,
+        fromBoardId: fromId,
+        toBoardId: toId,
+        keepSideSpaceChat: true,
+        keepMemoryScope: true,
+        isolatePreviousBoardThread: false,
+        previousBoardThreadRetainedOn: null,
+        crossBoardPeekBlocked: false,
+        notice: '같은 에이전트가 대화를 이어갑니다.',
+      };
+    }
+    return {
+      continuity: 'switch-agent-pov',
+      activeAgentId: toLead.profileId,
+      aclBoardScope: toLead.scope,
+      fromBoardId: fromId,
+      toBoardId: toId,
+      keepSideSpaceChat: false,
+      keepMemoryScope: false,
+      isolatePreviousBoardThread: Boolean(fromId && fromId !== toId),
+      previousBoardThreadRetainedOn: fromId && fromId !== toId ? fromId : null,
+      crossBoardPeekBlocked: true,
+      notice: '이 보드의 담당 에이전트 시점으로 전환했습니다.',
+    };
+  }
+
+  const detachOldBoardThread = currentThreadScope === 'board' && Boolean(fromId && fromId !== toId);
+  return {
+    continuity: detachOldBoardThread ? 'detach-board-thread' : 'keep-personal-agent',
+    activeAgentId: effectiveFromAgent,
+    aclBoardScope: DEFAULT_SCOPE,
+    fromBoardId: fromId,
+    toBoardId: toId,
+    keepSideSpaceChat: !detachOldBoardThread,
+    keepMemoryScope: !detachOldBoardThread,
+    isolatePreviousBoardThread: detachOldBoardThread,
+    previousBoardThreadRetainedOn: detachOldBoardThread ? fromId : null,
+    crossBoardPeekBlocked: detachOldBoardThread,
+    notice: detachOldBoardThread ? '이전 보드 스레드는 해당 보드에 그대로 두었습니다.' : '',
+  };
+}
