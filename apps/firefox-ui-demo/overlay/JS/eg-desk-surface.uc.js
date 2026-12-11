@@ -21219,7 +21219,10 @@
       const marked = document.querySelector?.('#egd-desk-rail .egd-rail-icon[data-egd-pd-tool="minimap"], #egd-desk-rail .egd-rail-minimap-btn');
       if (marked) return marked;
       const deskMenuBtn = document.getElementById?.('egd-desk-menu-open');
-      const prev = deskMenuBtn?.previousElementSibling;
+      let prev = deskMenuBtn?.previousElementSibling;
+      while (prev && (prev.id === 'egd-side-dock-toggle' || prev.classList?.contains?.('egd-rail-side-dock-btn') || prev.dataset?.testid === 'rail-side-dock-toggle' || prev.dataset?.testid === 'side-dock-toggle')) {
+        prev = prev.previousElementSibling;
+      }
       if (prev && prev.classList?.contains?.('egd-rail-icon')
           && !prev.classList?.contains?.('egd-rail-close-agenda-btn')
           && !prev.classList?.contains?.('egd-rail-restore-btn')) {
@@ -24900,7 +24903,7 @@
     if (marked) return marked;
     const deskMenuBtn = document.getElementById?.('egd-desk-menu-open');
     let prev = deskMenuBtn?.previousElementSibling;
-    while (prev && (prev.id === 'egd-side-dock-toggle' || prev.dataset?.testid === 'side-dock-toggle')) {
+    while (prev && (prev.id === 'egd-side-dock-toggle' || prev.classList?.contains?.('egd-rail-side-dock-btn') || prev.dataset?.testid === 'rail-side-dock-toggle' || prev.dataset?.testid === 'side-dock-toggle')) {
       prev = prev.previousElementSibling;
     }
     if (prev && prev.classList?.contains?.('egd-rail-icon')
