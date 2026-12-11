@@ -35780,22 +35780,26 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   left: auto;
   max-width: 100%;
   width: 100%;
+  flex-wrap: wrap;
   justify-content: space-between;
-  min-height: 52px;
+  align-items: center;
+  min-height: 48px;
   padding: 8px 14px;
-  gap: 10px;
+  gap: 8px;
+  border-radius: 16px;
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-title {
   max-width: none;
+  min-width: 140px;
   flex: 1 1 auto;
   font-size: 24px;
   font-weight: 700;
   line-height: 1.25;
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded :is(.egd-entity-frame-card-badge, .egd-entity-frame-pin-open-btn, .egd-entity-frame-collapse-btn, .egd-entity-frame-inspect-btn) {
-  min-height: 38px;
-  padding: 6px 14px;
-  font-size: 20px;
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 16px;
   font-weight: 660;
 }
 :root.egd-design-virtual .egd-entity-frame.egd-entity-frame-macro-folded .egd-entity-frame-summary {
@@ -35894,7 +35898,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   position: absolute;
   overflow: visible;
   pointer-events: none;
-  z-index: 2;
+  z-index: 6;
 }
 :root.egd-design-virtual .egd-entity-frame-flow-svg[hidden],
 :root.egd-design-virtual .egd-entity-frame-flow-labels[hidden] {
@@ -35903,7 +35907,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-entity-frame-flow-path {
   fill: none;
   stroke: var(--egd-primary);
-  stroke-width: 3;
+  stroke-width: 4;
   stroke-linecap: round;
 }
 :root.egd-design-virtual .egd-entity-frame-flow-path[data-flow-kind="temporal"] {
@@ -35921,7 +35925,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 3;
+  z-index: 7;
 }
 :root.egd-design-virtual .egd-entity-frame-flow-label {
   position: absolute;
