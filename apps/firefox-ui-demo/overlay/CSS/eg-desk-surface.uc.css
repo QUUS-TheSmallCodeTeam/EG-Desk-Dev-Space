@@ -34503,6 +34503,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 5px;
   padding-inline: 7px;
 }
+:root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox > .egd-card-url:not(:focus) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 :root.egd-design-virtual .egd-browser-card > .egd-card-header > .egd-desk-window-toolbar .egd-card-omnibox > .egd-card-omnibox-icon > *|*.egd-ui-icon {
   flex: 0 0 auto;
   width: 13px;

@@ -410,9 +410,10 @@ test('Fix 2: live Light <-> Dark switch repaints both in-process and remote abou
   assert.equal(await actor.receiveMessage({ name: 'syncBlankTheme', data: { background: '#363934', colorScheme: 'dark' } }), false);
   assert.equal(realPageDoc.documentElement.style.backgroundColor, 'white');
 
-  // 2b. Surface wiring checks: no hardcoded #fff on xulBrowser + hooks wired
-  assert.equal(SURFACE_JS.includes("background:#fff; display:block;"), false, 'xulBrowser no longer hardcodes #fff');
-  assert.ok(SURFACE_JS.includes("background:var(--egd-surface-elevated, #FFFEFA); display:block;"));
+  // 2b. Surface wiring checks: pinned #fff default kept for external sites while about:blank cards sync dynamically
+  assert.ok(SURFACE_JS.includes("xulBrowser.style.cssText = 'width:100%; height:100%; background:#fff; display:block;';"), 'xulBrowser preserves pinned #fff default for external sites');
+  assert.ok(SURFACE_JS.includes("xulBrowser.style.background = isBlank ? bg : '#fff';"), 'syncBlankBrowserCardTheme repaints only about:blank xulBrowser background');
+  assert.ok(SURFACE_JS.includes('syncBlankBrowserCardTheme(card)'));
   assert.ok(SURFACE_JS.includes('syncAllBlankBrowserCardsTheme()'));
 
   // 2c. Execute actual surface functions against Light -> Dark -> Light live toggle
@@ -520,6 +521,7 @@ test('Fix 2: live Light <-> Dark switch repaints both in-process and remote abou
   });
   assert.equal(cardRemote.dataset.blankTheme, 'dark');
   assert.equal(cardWeb.dataset.blankTheme, undefined, 'real web card untouched');
+  assert.equal(cardWeb._xulBrowser.style.background, '#fff', 'real web card xulBrowser keeps #fff background');
 
   // P1 #1: drawSnapshot backdrop strictly gated to blank/start cards; external https:// keeps 'white'
   assert.equal(helpers.resolveBrowserSnapshotBackground(cardWeb), 'white', 'external web page keeps white sleep/snapshot backdrop in dark mode');

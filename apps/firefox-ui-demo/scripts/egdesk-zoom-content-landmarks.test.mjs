@@ -1277,7 +1277,7 @@ test('w-final-qa-w6-20pct-fix off-path byte-identity (git show d3b03d85 vs pinne
   assert.equal(runExplicitOff(candSurface), runExplicitOff(baseSurface));
 });
 
-test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, gates dark drawSnapshot strictly to blank/start cards, and purges/repaints about:blank once on live theme switch', async () => {
+test('r4e-dark-lod: zoomLandmarks keeps class-only LookObserver while data-egd-theme syncs via syncStartPageTheme -> syncAllBlankBrowserCardsTheme -> zoomLandmarksOnThemeChange', async () => {
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
   const jsBlock = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/)?.[0];
   assert.ok(jsBlock, 'ZOOMLANDMARKS JS block present');
@@ -1287,7 +1287,7 @@ test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, gates dark drawSnapsh
     assert.ok(start >= 0, `expected ${sig} in eg-desk-surface.uc.js`);
     let depth = 0;
     let inBody = false;
-    for (let i = start; i < surfaceSrc.length; i += 1) {
+    for (let i = start + sig.length; i < surfaceSrc.length; i += 1) {
       const ch = surfaceSrc[i];
       if (ch === '{') { depth += 1; inBody = true; }
       else if (ch === '}') {
@@ -1304,6 +1304,9 @@ test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, gates dark drawSnapsh
     extractFn('function isStartPageBrowserCard(card)'),
     extractFn('function resolveBrowserSnapshotBackground(card)'),
     extractFn('function resolveBlankThemeKey()'),
+    extractFn('function syncBlankBrowserCardTheme(card, { invalidateLandmark = true } = {})'),
+    extractFn('function syncAllBlankBrowserCardsTheme(options = null)'),
+    extractFn('function syncStartPageTheme()'),
   ].join('\n');
 
   const h = makeDomHarness({ flagOn: false, lookOn: true, surfaceSource: surfaceSrc });
@@ -1344,15 +1347,18 @@ test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, gates dark drawSnapsh
     clearTimeout: () => {},
   };
   const api = compileFunction(
-    `${sharedBlankHelpers}\n${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomLandmarksCaptureBrowser, zoomLandmarksSyncProxy, zoomLandmarksOnThemeChange, zoomLandmarksInvalidateBlankCard, zoomLandmarksSnapshotBackground, zoomLandmarksThumbCache };`,
-    ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG', 'FirstRun', 'EGDESK_START_URI'],
-  )(state, doc, win, h.el, name => h.el('i', { class: 'egd-ui-icon', data: { icon: name } }), SurfaceState, ScreenshotMask, { isOn: () => true }, () => false, 'Actor', () => true, { importESModule: () => ScreenshotMask }, { warn() {} }, 'test', { START_PAGE_THEME_ATTRIBUTE: 'data-egd-theme' }, 'chrome://userchrome/content/egdesk-start.html');
+    `${sharedBlankHelpers}\n${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomLandmarksCaptureBrowser, zoomLandmarksSyncProxy, zoomLandmarksOnThemeChange, zoomLandmarksInvalidateBlankCard, zoomLandmarksSnapshotBackground, zoomLandmarksThumbCache, syncStartPageTheme, syncAllBlankBrowserCardsTheme };`,
+    ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG', 'FirstRun', 'EGDESK_START_URI', 'startPageDocument'],
+  )(state, doc, win, h.el, name => h.el('i', { class: 'egd-ui-icon', data: { icon: name } }), SurfaceState, ScreenshotMask, { isOn: () => true }, () => false, 'Actor', () => true, { importESModule: () => ScreenshotMask }, { warn() {} }, 'test', { START_PAGE_THEME_ATTRIBUTE: 'data-egd-theme' }, 'chrome://userchrome/content/egdesk-start.html', () => null);
 
   Object.assign(state.codex, api.bridgeZoomContentLandmarksField({ capabilities: { zoomContentLandmarks: true } }));
 
-  // 1. MutationObserver subscribes to BOTH 'class' and 'data-egd-theme'
+  // 1. zoomLandmarksLookObserver keeps pinned class-only attributeFilter (perf-drawer-reuse contract);
+  //    data-egd-theme mutations flow through installFirstRunDeskEntry's syncStartPageTheme observer -> syncAllBlankBrowserCardsTheme -> zoomLandmarksOnThemeChange
   assert.ok(observers.length >= 1, 'look observer installed');
-  assert.deepEqual(observers[0].opts?.attributeFilter, ['class', 'data-egd-theme']);
+  assert.deepEqual(observers[0].opts?.attributeFilter, ['class']);
+  assert.match(surfaceSrc, /new MutationObserver\(syncStartPageTheme\)\.observe\(document\.documentElement,\s*\{\s*attributes:\s*true,\s*attributeFilter:\s*\[FirstRun\.START_PAGE_THEME_ATTRIBUTE\]\s*\}\);/);
+  new FakeMO(api.syncStartPageTheme).observe(doc.documentElement, { attributes: true, attributeFilter: ['data-egd-theme'] });
 
   // 2. External web page drawSnapshot ALWAYS keeps 'white' in both light and dark modes (P1 #1)
   const drawBgCalls = [];

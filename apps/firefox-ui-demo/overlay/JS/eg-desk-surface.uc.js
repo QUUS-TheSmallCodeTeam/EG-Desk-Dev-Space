@@ -7938,15 +7938,15 @@
       return DisplaySettings.parseDisplaySettings(prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : null);
     } catch { return DisplaySettings.normalizeDisplaySettings(null); }
   }
-  function applyDisplayRootAttributes(settings) {
-    const rootEl = document.documentElement;
+  function applyDisplayRootAttributes(settings, rootEl = document.documentElement) {
     for (const [name, value] of Object.entries(DisplaySettings.displayRootAttributes(settings))) {
       if (value == null) rootEl.removeAttribute(name);
       else rootEl.setAttribute(name, value);
     }
   }
   function applyDisplaySettings(settings) {
-    applyDisplayRootAttributes(settings);
+    const rootEl = document.documentElement;
+    applyDisplayRootAttributes(settings, rootEl);
     if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme();
   }
   // Applies at once and keeps the choice for the next start; the defaults leave nothing stored.
@@ -19701,16 +19701,11 @@
     try {
       zoomLandmarksLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
-        const nextTheme = document?.documentElement?.getAttribute?.('data-egd-theme') || '';
-        const lookChanged = nextLook !== zoomLandmarksLastLook;
-        const themeChanged = nextTheme !== zoomLandmarksLastTheme;
-        if (!lookChanged && !themeChanged) return;
+        if (nextLook === zoomLandmarksLastLook) return;
         zoomLandmarksLastLook = nextLook;
-        zoomLandmarksLastTheme = nextTheme;
-        if (lookChanged) syncZoomContentLandmarksActive();
-        if (themeChanged && zoomContentLandmarksOn()) zoomLandmarksOnThemeChange();
+        syncZoomContentLandmarksActive();
       });
-      zoomLandmarksLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-egd-theme'] });
+      zoomLandmarksLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
     } catch { zoomLandmarksLookObserver = null; }
   }
   function zoomLandmarksSnapshotBackground(card = null) {
@@ -48402,7 +48397,7 @@
       xulBrowser.setAttribute('flex', '1');
       if (options.openWindowInfo) xulBrowser.openWindowInfo = options.openWindowInfo;
       ensureBrowserAgentActor();
-      xulBrowser.style.cssText = 'width:100%; height:100%; background:var(--egd-surface-elevated, #FFFEFA); display:block;';
+      xulBrowser.style.cssText = 'width:100%; height:100%; background:#fff; display:block;';
       wrap.appendChild(xulBrowser);
       if (browserIdentity && (!xulBrowser.browsingContext ||
           xulBrowser.browsingContext.originAttributes?.userContextId !== browserIdentity.userContextId ||
@@ -55249,7 +55244,7 @@
     const bg = resolveBlankBrowserSurfaceBg(isDark);
     const colorScheme = isDark ? 'dark' : 'light';
     if (xulBrowser.style) {
-      xulBrowser.style.background = isBlank ? bg : 'var(--egd-surface-elevated, #FFFEFA)';
+      xulBrowser.style.background = isBlank ? bg : '#fff';
     }
     if (card._wrap?.style) {
       card._wrap.style.background = isBlank ? bg : '';
