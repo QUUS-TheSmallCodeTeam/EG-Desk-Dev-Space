@@ -366,7 +366,16 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
   assert.equal(declMap(sideDockTabs)['overflow-x'], 'auto');
   assert.equal(declMap(sideDockTabs)['scrollbar-width'], 'none');
   assert.equal(declMap(sideDockTabs)['flex-wrap'], 'nowrap');
+  assert.equal(declMap(sideDockTabs)['padding-inline-end'], '20px');
+  assert.match(declMap(sideDockTabs)['mask-image'] || '', /^linear-gradient\(to right, currentColor calc\(100% - 20px\), transparent 100%\)$/);
   assert.equal(declMap(sideDockTabs).display, undefined, 'does not override display: none in stack mode');
+  assert.ok(
+    contrast.some((r) =>
+      r.selectors.includes(':root.egd-design-virtual #egd-side-dock .egd-side-dock-tabs')
+      && declMap(r)['mask-image'] === 'none',
+    ),
+    'high-contrast clears .egd-side-dock-tabs mask-image fade',
+  );
 
   const sideDockTab = plain.find((r) => r.selectors.includes(':root.egd-design-virtual #egd-side-dock .egd-side-dock-tab'));
   assert.ok(sideDockTab, 'legible .egd-side-dock-tab min/max width rule present in EVEMESSYCRAFT');
@@ -790,6 +799,7 @@ test('Video-audit R4B real Headless Gecko proof: namespace-safe rubber-band SVG 
     await gecko.exec(`
       document.documentElement.setAttribute('data-desk-entry', 'available');
       document.documentElement.setAttribute('data-desk-reveal', 'on');
+      document.documentElement.setAttribute('data-egd-motion', 'reduce');
       document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)});
     `);
     await gecko.setEmulatedMedia([
@@ -928,5 +938,264 @@ test('Video-audit R4B real Headless Gecko proof: namespace-safe rubber-band SVG 
       assert.ok(proxyLum > 240, `light zoomLandmarks proxy bg lum > 240 (got ${proxyLum.toFixed(1)}, ${res.proxyBg})`);
       assert.ok(wireLum > 220, `light zoomLandmarks wireframe bg lum > 220 (got ${wireLum.toFixed(1)}, ${res.wireBg})`);
     }
+  }
+});
+
+test('Flow 9 CSS polish real Headless Gecko proof: Brief overflow menu right-edge clearance, 420px Codex header zero overlap, Side-Dock tabs fade + HC clear, and stacked Browser omnibox >= 220px', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'r9a-flow9-css-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  await gecko.setViewport(1440, 900);
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)} + '\\nhtml,body{margin:0;padding:0;width:1440px;height:900px;overflow:hidden;background:var(--egd-surface);}';
+    document.head.append(style);
+
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual', 'egd-side-dock-open');
+    root.setAttribute('data-egd-motion', 'reduce');
+    root.setAttribute('data-egd-theme', 'dark');
+    root.setAttribute('data-egd-chat-header-single-line', '1');
+
+    document.body.innerHTML = \`
+      <aside id="egd-side-dock" style="--egd-side-dock-width: 420px;">
+        <div class="egd-side-dock-head">
+          <div id="f9-tabs" class="egd-side-dock-tabs" role="tablist">
+            <button type="button" class="egd-side-dock-tab" aria-selected="false"><span class="egd-side-dock-tab-label">운영 대시보드 (Dashboard)</span><span class="egd-side-dock-tab-close">×</span></button>
+            <button type="button" class="egd-side-dock-tab" aria-selected="true"><span class="egd-side-dock-tab-label">시스템 메트릭 (Metrics)</span><span class="egd-side-dock-tab-close">×</span></button>
+            <button type="button" class="egd-side-dock-tab" aria-selected="false"><span class="egd-side-dock-tab-label">실시간 로그 스트림</span><span class="egd-side-dock-tab-close">×</span></button>
+          </div>
+          <div class="egd-side-dock-actions">
+            <button type="button" class="egd-side-dock-btn">스택 보기</button>
+            <button type="button" class="egd-side-dock-btn">□</button>
+            <button type="button" class="egd-side-dock-btn">▾</button>
+          </div>
+        </div>
+        <div id="f9-stage-tabs" class="egd-side-dock-stage">
+          <div id="f9-chat-card" class="egd-canvas-card egd-side-dock-card egd-chat-card egd-entity-active">
+            <div class="egd-chat-card-head">
+              <div class="egd-chat-card-header">
+                <div class="egd-card-dots-shell"><div class="egd-card-dots"></div></div>
+                <div class="egd-chat-card-title-group">
+                  <span class="egd-window-grip"></span>
+                  <span class="egd-ui-icon egd-window-kind-icon"></span>
+                  <div class="egd-chat-card-title">Codex</div>
+                </div>
+                <span class="egd-desk-window-board" hidden></span>
+                <button id="f9-chat-board" type="button" class="egd-desk-window-board-menu" data-owned="none" data-egd-head-glyph="1">
+                  <span>소속 없음</span>
+                  <span class="egd-head-glyph" style="display:none;"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></span>
+                </button>
+                <div class="egd-chat-card-actions">
+                  <button id="f9-chat-pin" type="button" class="egd-chat-card-action egd-desk-window-pin-side" aria-pressed="true"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                  <button id="f9-chat-panel" type="button" class="egd-chat-card-action" data-testid="chat-move-to-panel"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                </div>
+              </div>
+            </div>
+            <div class="egd-chat-card-body">
+              <div class="egd-codex-chat-shell egd-codex-chat-shell-canvas">
+                <div class="egd-codex-chat-main">
+                  <div class="egd-codex-conversation-pane">
+                    <div id="f9-chat-hud-head" class="egd-codex-conversation-hud-head" data-kind="dm">
+                      <button id="f9-chat-back" type="button" class="egd-codex-conversation-back">←</button>
+                      <div class="egd-codex-conversation-hud-center">
+                        <h2 class="egd-codex-conversation-hud-title">Codex</h2>
+                        <div class="egd-codex-conversation-hud-badges">
+                          <span class="egd-codex-thread-kind-dm">Agent DM</span>
+                          <span class="egd-codex-session-badge egd-codex-session-badge-fresh">새 대화</span>
+                        </div>
+                      </div>
+                      <button id="f9-chat-engine" type="button" class="egd-codex-engine-chip">AI 설정 ⌄</button>
+                      <button id="f9-chat-more" type="button" class="egd-codex-conversation-menu-trigger">···</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <article id="f9-vbrief" class="egd-vbrief egd-side-dock-custom" data-egd-brief-host="side-dock" data-brief-surface="inspector">
+            <header class="egd-vbrief-header" data-brief-header="inspector">
+              <div class="egd-vbrief-header-bar">
+                <div class="egd-vbrief-meta-row">
+                  <span class="egd-vbrief-source-badge">자원 현황</span>
+                  <span class="egd-vbrief-updated-badge">16:29</span>
+                </div>
+                <div class="egd-vbrief-actions" data-compact="true">
+                  <button type="button" class="egd-vbrief-btn egd-vbrief-spatial-toggle-btn">캔버스에 펼치기</button>
+                  <button type="button" class="egd-vbrief-btn egd-vbrief-btn-present">발표</button>
+                  <div class="egd-vbrief-more-wrap">
+                    <button type="button" class="egd-vbrief-btn egd-vbrief-btn-more" aria-expanded="true">⋯</button>
+                    <div id="f9-vbrief-menu" class="egd-vbrief-more-menu" role="menu">
+                      <button type="button" class="egd-vbrief-more-item">캔버스로</button>
+                      <button type="button" class="egd-vbrief-more-item">이 브리프로 질문</button>
+                      <button type="button" class="egd-vbrief-more-item">메모로 저장</button>
+                      <button type="button" class="egd-vbrief-more-item">마크다운 복사</button>
+                      <button type="button" class="egd-vbrief-more-item">HTML로 내보내기</button>
+                      <button type="button" class="egd-vbrief-more-item">레이아웃 · 스토리</button>
+                    </div>
+                  </div>
+                  <button type="button" class="egd-vbrief-btn">×</button>
+                </div>
+              </div>
+              <div class="egd-vbrief-title-group"><h2 class="egd-vbrief-title">현재 자원 · 할당량 현황</h2></div>
+            </header>
+          </article>
+        </div>
+
+        <div id="f9-stage-stack" class="egd-side-dock-stage" data-layout="stack" style="flex: 0 0 220px;">
+          <section id="f9-stack-browser-item" class="egd-side-dock-stack-item" data-collapsed="false" style="flex: 1 1 0%;">
+            <div class="egd-side-dock-stack-head">
+              <span class="egd-side-dock-stack-kind">브라우저</span>
+              <span class="egd-side-dock-stack-title">장문 URL 서비스 개요 v2</span>
+            </div>
+            <div class="egd-side-dock-stack-body">
+              <div id="f9-stack-browser-card" class="egd-canvas-card egd-side-dock-card egd-browser-card" data-egd-browser-presentation="1">
+                <div class="egd-card-header egd-desk-window-header">
+                  <div class="egd-desk-window-titlebar"><strong>장문 URL 서비스 개요 v2</strong></div>
+                  <div id="f9-stack-toolbar" class="egd-card-toolbar egd-desk-window-toolbar">
+                    <div class="egd-card-nav">
+                      <button type="button" class="egd-card-nav-btn"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                      <button type="button" class="egd-card-nav-btn"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                      <button type="button" class="egd-card-nav-btn"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                      <button type="button" class="egd-card-nav-btn"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                    </div>
+                    <div id="f9-stack-omnibox" class="egd-card-omnibox">
+                      <span class="egd-card-omnibox-icon egd-card-security"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></span>
+                      <input id="f9-stack-url" type="text" class="egd-card-url" value="http://127.0.0.1:56740/very-long-service-overview-v2/deep/nested/resource/path?mode=detail" />
+                    </div>
+                    <button id="f9-stack-dup" type="button" class="egd-card-nav-btn egd-card-duplicate"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                    <button id="f9-stack-menu" type="button" class="egd-card-menu"><svg class="egd-ui-icon" viewBox="0 0 16 16"></svg></button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </aside>
+    \`;
+  `);
+
+  const probe = `(() => {
+    const rc = (id) => {
+      const r = document.getElementById(id).getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const cs = (id) => getComputedStyle(document.getElementById(id));
+    const root = document.documentElement;
+
+    // Right Side-Dock (default)
+    root.classList.remove('egd-side-dock-left');
+    const rightDock = rc('egd-side-dock');
+    const rightMenu = rc('f9-vbrief-menu');
+    const chatButtons = ['f9-chat-back', 'f9-chat-engine', 'f9-chat-more', 'f9-chat-board', 'f9-chat-pin', 'f9-chat-panel']
+      .map((id) => ({ id, ...rc(id) }));
+
+    // Left Side-Dock
+    root.classList.add('egd-side-dock-left');
+    const leftDock = rc('egd-side-dock');
+    const leftMenu = rc('f9-vbrief-menu');
+    root.classList.remove('egd-side-dock-left');
+
+    const tabsEl = document.getElementById('f9-tabs');
+    const tabsStyle = cs('f9-tabs');
+    const urlStyle = cs('f9-stack-url');
+
+    return {
+      viewportW: window.innerWidth,
+      rightDock,
+      rightMenu,
+      leftDock,
+      leftMenu,
+      chatButtons,
+      tabsMask: tabsStyle.maskImage,
+      tabsPadEnd: tabsStyle.paddingInlineEnd,
+      tabsOverflowing: tabsEl.scrollWidth > tabsEl.clientWidth,
+      stackItem: rc('f9-stack-browser-item'),
+      omnibox: rc('f9-stack-omnibox'),
+      urlInput: rc('f9-stack-url'),
+      stackDup: rc('f9-stack-dup'),
+      stackMenu: rc('f9-stack-menu'),
+      urlTextOverflow: urlStyle.textOverflow,
+      urlOverflowX: urlStyle.overflowX,
+      urlWhiteSpace: urlStyle.whiteSpace,
+    };
+  })()`;
+
+  for (const [label, theme, scheme, contrast] of [
+    ['dark', 'dark', 'dark', 'no-preference'],
+    ['light', 'light', 'light', 'no-preference'],
+    ['hcDark', 'dark', 'dark', 'more'],
+  ]) {
+    await gecko.exec(`document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)});`);
+    await gecko.setEmulatedMedia([
+      { name: 'prefers-color-scheme', value: scheme },
+      { name: 'prefers-contrast', value: contrast },
+    ]);
+    const snap = await gecko.eval(probe);
+
+    // 1. Spatial Brief overflow menu right-edge clearance in BOTH Right and Left Side-Dock
+    assert.ok(
+      snap.rightMenu.right <= snap.rightDock.right - 8 && snap.rightMenu.right <= snap.viewportW - 8,
+      `${label} Right Side-Dock brief menu stays >= 8px inside dock & viewport (menuRight=${snap.rightMenu.right}, dockRight=${snap.rightDock.right}, vw=${snap.viewportW})`,
+    );
+    assert.ok(
+      snap.rightMenu.left >= snap.rightDock.left + 8 && snap.rightMenu.width >= 200,
+      `${label} Right Side-Dock brief menu stays inside left edge with readable width (left=${snap.rightMenu.left}, dockLeft=${snap.rightDock.left}, width=${snap.rightMenu.width})`,
+    );
+    assert.ok(
+      snap.leftMenu.right <= snap.leftDock.right - 8 && snap.leftMenu.left >= snap.leftDock.left + 8 && snap.leftMenu.width >= 200,
+      `${label} Left Side-Dock brief menu stays >= 8px inside dock (menu=${snap.leftMenu.left}..${snap.leftMenu.right}, dock=${snap.leftDock.left}..${snap.leftDock.right}, width=${snap.leftMenu.width})`,
+    );
+
+    // 2. Side-Dock 420px Codex header: ZERO overlap between ANY two buttons (btnA.right + 2 <= btnB.left)
+    const sorted = [...snap.chatButtons].sort((a, b) => a.left - b.left);
+    for (const btn of sorted) {
+      assert.ok(
+        btn.width >= 16 && btn.left >= snap.rightDock.left && btn.right <= snap.rightDock.right,
+        `${label} Codex header button ${btn.id} sits cleanly inside 420px Side-Dock (${btn.left}..${btn.right}, dock=${snap.rightDock.left}..${snap.rightDock.right})`,
+      );
+    }
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i];
+      const b = sorted[i + 1];
+      assert.ok(
+        a.right + 2 <= b.left,
+        `${label} Codex header zero overlap: ${a.id}.right+2 (${(a.right + 2).toFixed(1)}) <= ${b.id}.left (${b.left.toFixed(1)})`,
+      );
+    }
+
+    // 3. Side-Dock tab strip smooth right-edge fade + High-Contrast clear
+    assert.equal(snap.tabsOverflowing, true, `${label} 3+ multi-tab fixture overflows horizontally`);
+    assert.equal(snap.tabsPadEnd, '20px', `${label} .egd-side-dock-tabs reserves 20px end fade padding`);
+    if (label === 'hcDark') {
+      assert.equal(snap.tabsMask, 'none', 'hcDark clears .egd-side-dock-tabs mask-image fade');
+    } else {
+      assert.match(snap.tabsMask, /linear-gradient/, `${label} .egd-side-dock-tabs paints linear-gradient fade mask (got ${snap.tabsMask})`);
+    }
+
+    // 4. Narrow 420px Stacked Browser Omnibox generous width (>= 220px) + crisp ellipsis
+    assert.ok(
+      snap.omnibox.width >= 220,
+      `${label} 420px stacked Browser omnibox width >= 220px (got ${snap.omnibox.width.toFixed(1)}px)`,
+    );
+    assert.ok(
+      snap.urlInput.width >= 220,
+      `${label} 420px stacked Browser URL input width >= 220px (got ${snap.urlInput.width.toFixed(1)}px)`,
+    );
+    assert.equal(snap.urlTextOverflow, 'ellipsis', `${label} stacked Browser URL preserves text-overflow: ellipsis`);
+    assert.ok(snap.urlOverflowX === 'hidden' || snap.urlOverflowX === 'clip', `${label} stacked Browser URL clips overflow cleanly (got ${snap.urlOverflowX})`);
+    assert.equal(snap.urlWhiteSpace, 'nowrap', `${label} stacked Browser URL stays single-line`);
+    assert.ok(
+      snap.omnibox.right <= snap.stackDup.left + 0.5 && snap.stackMenu.right <= snap.stackItem.right + 0.5,
+      `${label} stacked Browser toolbar controls fit cleanly without overlap (omniboxRight=${snap.omnibox.right}, dupLeft=${snap.stackDup.left}, menuRight=${snap.stackMenu.right}, itemRight=${snap.stackItem.right})`,
+    );
   }
 });

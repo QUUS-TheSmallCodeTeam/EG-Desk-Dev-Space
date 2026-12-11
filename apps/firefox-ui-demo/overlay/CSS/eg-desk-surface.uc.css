@@ -34414,6 +34414,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   overflow-x: auto;
   scrollbar-width: none;
   flex-wrap: nowrap;
+  padding-inline-end: 20px;
+  mask-image: linear-gradient(to right, currentColor calc(100% - 20px), transparent 100%);
 }
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-tab {
   flex: 0 0 auto;
@@ -34872,6 +34874,87 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 0;
 }
 
+/* ---- 13c. Flow 9 Visual Polish: Brief Overflow Anchor, Side-Dock Codex Header Spacing, and Stacked Omnibox Width ---- */
+:root.egd-design-virtual .egd-vbrief[data-egd-brief-host="side-dock"] .egd-vbrief-more-menu,
+:root.egd-design-virtual #egd-side-dock .egd-vbrief .egd-vbrief-more-menu {
+  left: auto;
+  right: 0;
+  width: max-content;
+  min-width: 212px;
+  max-width: min(260px, calc(var(--egd-side-dock-width, 420px) - 32px));
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card > .egd-chat-card-head > .egd-chat-card-header {
+  padding-inline: 10px;
+  gap: 4px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card > .egd-chat-card-head > .egd-chat-card-header > .egd-chat-card-actions {
+  flex: 0 0 auto;
+  gap: 4px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card > .egd-chat-card-head > .egd-chat-card-header :is(.egd-desk-window-board-menu, .egd-chat-card-action) {
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card > .egd-chat-card-body {
+  --egdv-ch1-pad-end: 104px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card :is(.egd-codex-conversation-hud-head, .egd-codex-thread-active-head) {
+  gap: 4px;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-head > .egd-codex-conversation-hud-center {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges {
+  min-width: 0;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card .egd-codex-conversation-hud-badges > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root.egd-design-virtual[data-egd-chat-header-single-line="1"] #egd-side-dock .egd-side-dock-stage > .egd-side-dock-card.egd-chat-card :is(.egd-codex-conversation-back, .egd-codex-conversation-menu-trigger) {
+  flex: 0 0 auto;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header {
+  padding: 2px 4px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) {
+  height: 28px;
+  min-height: 28px;
+  padding-inline: 2px;
+  gap: 3px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) .egd-card-nav {
+  gap: 1px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) :is(.egd-card-nav-btn, .egd-card-menu) {
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  min-height: 22px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) :is(.egd-card-nav-btn, .egd-card-menu) > *|*.egd-ui-icon {
+  width: 13px;
+  height: 13px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) .egd-card-omnibox {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 22px;
+  padding-inline: 6px;
+  gap: 4px;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) .egd-card-omnibox > .egd-card-url {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-item .egd-browser-card > .egd-card-header > :is(.egd-card-toolbar, .egd-desk-window-toolbar) .egd-card-omnibox > .egd-card-url:not(:focus) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* ---- 14. Shared Keyboard Focus Ring, Motion, and High-Contrast / Forced-Colors Parity ---- */
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn):focus-visible,
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]):focus-visible,
@@ -35027,7 +35110,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   }
   :root.egd-design-virtual .egd-ontology-card:has(:is(.egd-ontology-mapv2, .egd-ontology-human)) .egd-ontology-human-topics,
   :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-topics,
-  :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-ontology-card .egd-ontology-human-topics {
+  :root.egd-design-virtual #egd-side-dock .egd-side-dock-stage[data-layout="stack"] .egd-side-dock-stack-body > .egd-side-dock-card.egd-ontology-card .egd-ontology-human-topics,
+  :root.egd-design-virtual #egd-side-dock .egd-side-dock-tabs {
     mask-image: none;
   }
   :root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-minimized-tile .egd-minimized-tile-actions {
