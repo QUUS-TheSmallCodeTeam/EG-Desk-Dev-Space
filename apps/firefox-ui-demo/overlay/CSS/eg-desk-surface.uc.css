@@ -35158,6 +35158,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   appearance: none;
   border-radius: 0;
 }
+:root.egd-design-virtual.egd-board-switcher-calm[data-egd-board-switcher-calm="1"] #egd-agenda-switcher[data-egd-switcher-calm="1"]:not([data-egd-place-switcher]) .egd-agenda-switch-search-input:focus-visible {
+  outline-color: transparent;
+}
 :root.egd-design-virtual #egd-side-dock .egd-side-dock-tabs {
   padding-block: 4px;
 }
