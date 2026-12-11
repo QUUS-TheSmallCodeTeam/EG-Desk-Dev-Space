@@ -10,7 +10,7 @@
 
 ### Physical-World Spatial Canvas UX
 - **1-Gesture Drag-to-Snap (`1동작=1액션`)**: Single physical drag gestures with zero mid-drag modifier combos (`Option`/`ESC`). Dragging a card to the top edge previews and snaps to 1.0x Focus Mode; dragging to the Side-Dock edge pins to Side Space; dragging into the outer 44px margin smoothly edge-pans the viewport.
-- **Minimal Icon Spatial Brief Frame**: Group Frame header uses four quiet icon controls (`▶` Prezi Tour, `+` warm Post-it memo card, `↺` grid layout reset, `⤡` collapse to Mode A Shell), with zero ERP text button strips (`[메모]`/`[연결]`/`[이어서 대화]`).
+- **Minimal Icon Spatial Brief Frame**: Group Frame header uses four quiet icon controls (`▶` Spatial Flow Tour, `+` warm Post-it memo card, `↺` grid layout reset, `⤡` collapse to Mode A Shell), with zero ERP text button strips (`[메모]`/`[연결]`/`[이어서 대화]`).
 - **Warm Post-it Memos & Bidirectional `○` Edge Ports**: Click `+` to add inline-editable Post-it cards (`내 메모`, `⌘/Ctrl+Enter` save, `Esc` cancel); drag from left or right `○` connector port dots on any spatial node card directly onto live Desk cards to attach `card-ref` arrows.
 - **Universal Drag-to-Chat & Centralized Sanitization (`EGDeskTextSanitizer.sys.mjs`)**: Drag any Spatial Brief, Browser, File (with active filename prefill), Memo, or Terminal card directly onto Canvas Chat or Side-Dock Chat for automatic PII/secret/URL/file-path redaction powered by the shared single-source-of-truth `EGDeskTextSanitizer.sys.mjs` module (also shared by `EGDeskBriefSchema.sys.mjs` canvas-context sanitization, `EGDeskBriefSpatialCanvas.sys.mjs` chat prompts, and Side-Dock file label resolution).
 - **50/50 Focus Split & KakaoTalk-Style Side Space Stack**: Seamless 1.0x Focus Mode (green traffic light), 50/50 Focus Split, square desktop iconification (yellow traffic light), and always-1.0x Side Space supporting both tabbed (`tabs`) and vertical multi-pane (`stack`) modes with deduplicated stack headers.
@@ -29,7 +29,7 @@
 ### 8-Tool External Agent MCP Stdio (`helper/egdesk-brief-mcp-stdio.mjs`)
 - Connects **Antigravity**, **Claude Code**, and other local MCP/CLI agents over loopback HTTP + SSE (`http://127.0.0.1:39218`) using 8 tools:
   - `egdesk_present_brief`, `egdesk_update_brief`, `egdesk_canvas_context`, `egdesk_brief_templates`, `egdesk_brief_list`, `egdesk_brief_get`, `egdesk_brief_dismiss`, `egdesk_resource_utilization`.
-- Renders 15 XSS-safe composable visual blocks (strict DOM/SVG APIs, zero `innerHTML`) and 9 built-in templates including `prezi-spatial-walkthrough`, synchronized across **Mode B (`spatial-canvas`) <-> Mode A (Side-Dock / single card shell)** with `setTabHidden` Side-Dock auto-dedup (hiding the duplicate brief tab in both `tabs` and `stack` modes while expanded on Canvas, restoring cleanly on `⤡` collapse) and built-in Prezi Tour choreography.
+- Renders 15 XSS-safe composable visual blocks (strict DOM/SVG APIs, zero `innerHTML`) and 9 built-in templates including `spatial-flow-walkthrough`, synchronized across **Mode B (`spatial-canvas`) <-> Mode A (Side-Dock / single card shell)** with `setTabHidden` Side-Dock auto-dedup (hiding the duplicate brief tab in both `tabs` and `stack` modes while expanded on Canvas, restoring cleanly on `⤡` collapse) and built-in Spatial Flow Tour choreography.
 - Full agent integration guide: [`docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) and installable skill [`docs/skills/egdesk-visual-brief/SKILL.md`](./docs/skills/egdesk-visual-brief/SKILL.md).
 
 ---

@@ -4,7 +4,7 @@
 - **Owner Surface**: EG-Desk Firefox Shell (`apps/firefox-ui-demo/overlay/`)
 - **Builds On**:
   - [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (Entity Frames · `캔버스에 묶기`)
-  - [`EGDESK_AGENT_CAMERA_FOLLOW.md`](./EGDESK_AGENT_CAMERA_FOLLOW.md) (Prezi 5단계 카메라 추종 · `desk -> board -> entity -> card -> detail`)
+  - [`EGDESK_AGENT_CAMERA_FOLLOW.md`](./EGDESK_AGENT_CAMERA_FOLLOW.md) (5단계 공간 줌 카메라 추종 · `desk -> board -> entity -> card -> detail`)
   - [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./EGDESK_ANTI_SLOP_IA_CONTRACT.md) (Physical-World UX · `1동작=1액션` · Anti-ERP)
   - [`EGDESK_UIUX_PHILOSOPHY.md`](./EGDESK_UIUX_PHILOSOPHY.md)
 
@@ -19,7 +19,7 @@
 
 ---
 
-## 2. 핵심 개념: Prezi 줌 연동 "열고 닫는 물리 비유 컨테이너" × "흐름(Flow) 시각화"
+## 2. 핵심 개념: Semantic Zoom 연동 "열고 닫는 물리 비유 컨테이너" × "흐름(Flow) 시각화"
 
 단순히 줌 인/아웃으로 열고 닫기(공간 계층)만 해서는 "전체가 어떤 순서와 인과로 흘러가고 있는지"가 보이지 않는다. 이 모델은 **두 축을 하나로 결합**한다:
 1. **수직 축 (Depth · 줌 인/아웃)**: 여러 카드를 현실 비유 오브젝트 1개로 접었다가(Macro) 열어 내부 실물을 들여다보는(Meso/Micro) 추상화 계층.
@@ -44,7 +44,7 @@
 2. **Meso Flow (컨테이너를 열었을 때의 내부 작업 흐름)**:
    - 비유 컨테이너를 열면 내부의 브라우저·파일·터미널·메모 카드도 단순 나열이 아니라 **인과 순서대로 연결된 내부 흐름**(`웹 참고 -> 코드 수정 -> 터미널 검증 -> 결과 메모`)으로 펼쳐진다.
    - 바깥에서 들어오던 입력 흐름 선(In-Edge)이 컨테이너 내부의 첫 카드로 자연스럽게 이어지고, 마지막 카드의 결과 선(Out-Edge)이 다음 비유 컨테이너로 나가는 **연속된 파이프라인**을 형성한다.
-3. **Prezi 흐름 투어 (카메라가 흐름을 타고 이동)**:
+3. **Spatial Flow 투어 (카메라가 흐름을 타고 이동)**:
    - 에이전트가 작업 경과나 구조를 설명할 때, 단순히 카드 몇 개를 점프하지 않고 **흐름 선을 따라 이동 -> 핵심 컨테이너를 열어 내부 인과 흐름을 보여줌 -> 다시 접고 다음 단계 컨테이너로 이동**하는 한 편의 스토리라인으로 안내한다.
    - 사용자는 언제든 흐름 위 특정 단계를 클릭해 멈추거나 직접 그 컨테이너 안으로 들어가 개입할 수 있다.
 
@@ -67,7 +67,7 @@
 
 ## 4. 인터랙션 규칙 (Physical-World UX 계약 정합)
 
-1. **자연스러운 줌 연동 (Prezi Semantic Zoom)**:
+1. **자연스러운 줌 연동 (Semantic Zoom)**:
    - 캔버스를 줌인해 특정 비유 컨테이너가 뷰포트의 일정 비율 이상을 차지하면 자동으로 **열림(Unfold)** 상태로 전환되고, 줌아웃하면 다시 **닫힘(Fold)** 상태로 부드럽게 접힌다.
    - 자동 줌 전환 중 사용자가 **"열어 두기(Pin Open)"** 또는 **"접어 두기(Fold)"**를 명시적으로 클릭하면 해당 컨테이너는 사용자 의도를 우선 존중한다.
 2. **1동작 = 1액션**:
@@ -75,7 +75,7 @@
    - **카드 넣고 빼기**: 캔버스 위의 브라우저·파일·터미널 카드를 닫힌 비유 오브젝트 위로 그냥 끌어다 놓으면(Drag-to-Adopt) 폴더 안으로 쏙 들어가며, 열린 상태에서 밖으로 끌어내면 자연스럽게 분리된다.
 3. **에이전트 실시간 작업 시각화**:
    - 에이전트가 닫힌 비유 컨테이너 내부의 터미널이나 파일을 조작할 때, 컨테이너 겉면에 은은한 활동 파동과 현재 조작 중인 대상 칩(예: `>_ 테스트 실행 중`)이 살아 움직인다.
-   - 에이전트가 Prezi 투어(`EGDeskAgentCameraFollow.sys.mjs`)로 설명을 진행할 때는 **전체 책상(Macro) -> 해당 비유 컨테이너 열기(Meso) -> 핵심 카드/라인 클로즈업(Micro) -> 다시 닫고 전체 조망** 흐름으로 자연스럽게 안내한다.
+   - 에이전트가 Spatial Flow 투어(`EGDeskAgentCameraFollow.sys.mjs`)로 설명을 진행할 때는 **전체 책상(Macro) -> 해당 비유 컨테이너 열기(Meso) -> 핵심 카드/라인 클로즈업(Micro) -> 다시 닫고 전체 조망** 흐름으로 자연스럽게 안내한다.
 4. **모션 및 접근성**:
    - 열기/닫기 전환은 기존 `EGD-DESIGN-VIRTUAL` 모션 커브(`150~220ms`)를 따르며, `prefers-reduced-motion: reduce` 및 `화면·입력 > 항상 줄이기`에서는 즉시 전환한다.
    - 라이트·다크·고대비 전 모드에서 WCAG AA(`>= 4.5:1`) 대비와 키보드 `Enter`/`Space`(열기·닫기)·`Esc`(상위 레벨로 빠져나오기) 탐색을 지원한다.
@@ -91,7 +91,7 @@
    - 접힘 상태에서도 내부 카드의 원래 상대 좌표(`memberOffsets`)를 보존해 열었을 때 1px 오차 없이 복원한다.
 2. **시각 쉘 & LOD 전환 (`EGDeskSurfaceState.sys.mjs` + `eg-desk-surface.uc.js`)**:
    - 기존 `zoomLandmarks` 및 `96×96` 최소화 타일 로직을 프레임 단위로 일반화하여, `folded` 상태의 프레임은 내부 카드 DOM을 슬립/숨김 처리하고 경량 **비유 오브젝트 쉘 1개**만 페인트한다(성능·메모리 절감 동시 달성).
-3. **Prezi 카메라 & Spatial Brief 연동 (`EGDeskAgentCameraFollow.sys.mjs`, `EGDeskBriefSpatialCanvas.sys.mjs`)**:
+3. **공간 줌 카메라 & Spatial Brief 연동 (`EGDeskAgentCameraFollow.sys.mjs`, `EGDeskBriefSpatialCanvas.sys.mjs`)**:
    - 에이전트가 `egdesk_present_brief` 또는 투어 스텝으로 `level: "entity"`를 지목할 때, 닫힌 비유 컨테이너를 자동으로 펼친 뒤 포커스하고 투어 종료 시 원래 접힘 상태로 복구할 수 있는 옵션을 제공한다.
 4. **온톨로지 연동 (`EGDeskOntologyMapV2.sys.mjs`)**:
    - 비주얼 온톨로지 그래프의 주제 노드 클릭 시 해당 주제의 비유 컨테이너로 줌인하며 자연스럽게 펼치는 양방향 탐색을 제공한다.
@@ -100,6 +100,6 @@
 - [ ] 브라우저·파일·터미널 3종 카드를 1개 비유 컨테이너로 묶은 뒤 줌아웃/접기 시 1개 물리 오브젝트로 깔끔히 수렴
 - [ ] 클릭 또는 줌인으로 열기 시 내부 카드 위치·상태·연결선(`○`) 100% 무손실 복원
 - [ ] **Macro Flow(컨테이너 간 흐름 선 · 활성/완료/병목 상태 · 전달물 라벨)**와 **Meso Flow(열린 내부 카드 간 인과 흐름 및 입출력 연결 유지)**가 끊김 없이 이어짐
-- [ ] 에이전트 Prezi 투어가 흐름을 따라 `전체 흐름 조망 -> 컨테이너 열기 -> 내부 흐름 확인 -> 접고 다음 단계 이동`을 자연스럽게 수행
+- [ ] 에이전트 Spatial Flow 투어가 흐름을 따라 `전체 흐름 조망 -> 컨테이너 열기 -> 내부 흐름 확인 -> 접고 다음 단계 이동`을 자연스럽게 수행
 - [ ] 닫힌 비유 컨테이너 위로 새 카드를 드래그해 넣기(Drag-to-Adopt) 및 열린 상태에서 끌어내기 동작
 - [ ] 중첩 레벨(`Macro -> Meso -> Micro -> Macro`) 왕복 시 DOM 누수 0건, 라이트/다크/고대비 AA 통과, `.mp4` 흐름 영상 육안 검증

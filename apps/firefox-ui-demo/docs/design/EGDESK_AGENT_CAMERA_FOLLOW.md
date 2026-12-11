@@ -1,4 +1,4 @@
-# EG-Desk Live Agent Camera Follow & Prezi Multi-Level Spatial Choreography
+# EG-Desk Live Agent Camera Follow & Multi-Level Spatial Choreography
 
 - **Status**: Canonical Design Spec (Wave 4-B)
 - **Owner Modules**:
@@ -16,7 +16,7 @@ EG-Desk separates **working alongside an agent** from **watching an agent work**
 1. **Silent Background Execution by Default**: When the user asks an agent to inspect pages, compare documents, or run browser actions while the user is reading or editing elsewhere on the Desk, the agent works quietly in the background. It **never** steals the viewport camera, never forces focus jumps, and never interrupts the user's current context.
 2. **Explicit Opt-In "Watch Agent Work"**: Whenever the user wants to watch the agent's live spatial journey across the Canvas, clicking Chat's `.egd-codex-working-bubble` (`...`) toggles **Agent Camera Follow** on. The camera smoothly glides to the card the agent is currently inspecting, follows calm scroll cues as the agent reads, highlights the active target card, and sweeps smoothly to the next card in sequence.
 3. **Zero-Friction Immediate Yield**: The user ALWAYS owns the camera. The very first wheel tick, pointerdown, canvas drag, pinch/zoom, or `Escape` key immediately detaches follow mode, cancels any in-flight glide, clears the active highlight, and hides the follow pill while the agent continues its task uninterrupted in the background.
-4. **Prezi Multi-Level Spatial Choreography**: Moving between cards or nested frames does not snap in jarring linear jumps. Transitions travel along a smooth 3-phase parabolic camera arc (**zoom-out overview -> curved pan -> zoom-in detail**) grounded in a 5-level spatial hierarchy (`Desk -> Board -> Entity Frame -> Card -> Detail`).
+4. **Multi-Level Spatial Choreography**: Moving between cards or nested frames does not snap in jarring linear jumps. Transitions travel along a smooth 3-phase parabolic camera arc (**zoom-out overview -> curved pan -> zoom-in detail**) grounded in a 5-level spatial hierarchy (`Desk -> Board -> Entity Frame -> Card -> Detail`).
 
 ---
 
@@ -67,7 +67,7 @@ The controller consumes normalized step objects via `onAgentStep(rawStep)`. Both
 1. **`focus-card`** *(aliases: `agent-focus-card`, `focus`, `observe`, `read`, `navigate`)*:
    - Clears previous card highlight attributes (`data-agent-follow-target`, `data-agent-follow-scroll`, `data-agent-follow-action`) and applies `data-agent-follow-target="true"` to the new active card.
    - Computes target framing camera via `computeCardFollowCameraTarget({ cardRect, viewport, currentCamera })` (padding `56px`, readable zoom band `0.55..1.15`, preferred `0.95`).
-   - Plans a Prezi parabolic arc (`planPreziCameraArc`) from current camera to target camera and dispatches smooth glide (or instant cut under reduced motion).
+   - Plans a parabolic spatial camera arc (`planPreziCameraArc`) from current camera to target camera and dispatches smooth glide (or instant cut under reduced motion).
    - Updates the floating pill task caption.
 2. **`scroll-card`** *(aliases: `agent-scroll-card`, `scroll`)*:
    - If the scrolled card differs from the currently framed card, glides to frame it first.
@@ -94,7 +94,7 @@ The controller consumes normalized step objects via `onAgentStep(rawStep)`. Both
 
 ---
 
-## 5. Prezi Multi-Level Spatial Choreography (`EGDeskPreziTour.sys.mjs`)
+## 5. Multi-Level Spatial Choreography (`EGDeskPreziTour.sys.mjs`)
 
 ### 5.1 Five-Level Spatial Hierarchy
 

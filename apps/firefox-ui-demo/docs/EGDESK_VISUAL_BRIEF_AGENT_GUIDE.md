@@ -64,7 +64,7 @@ Server: `apps/firefox-ui-demo/helper/egdesk-brief-mcp-stdio.mjs` (schema v2, 15 
 | `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`blocks[]` or `markdown` shorthand; `displayMode: "auto" \| "side-dock" \| "canvas" \| "focus" \| "spatial-canvas"`; `dryRun: true` validates offline). |
 | `egdesk_update_brief` | Progressively update an existing Visual Brief in place by `id` (`title`, `blocks`, `appendBlocks`, `steps`, `displayMode`, `markdown`) via SSE `brief.updated`, preserving canvas origin and user-dragged spatial card coordinates. |
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
-| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 9 ready-to-use templates including `prezi-spatial-walkthrough` (works offline). |
+| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 9 ready-to-use templates including `spatial-flow-walkthrough` (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
 | `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including 2-way `decisionSummary` (checklist feedback) and user Post-it notes (`userNotes`, `userNotesCount`). |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
@@ -81,7 +81,7 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `POST /v1/brief/present` | Validate, persist (`<dataDir>/briefs/visual-briefs.json`, bounded to 40 briefs), and broadcast SSE `brief.presented`. |
 | `GET /v1/brief/latest` | Return the newest brief (`?includeHistory=1` also returns compact history). |
 | `GET /v1/brief/list` | Return brief summaries (`?limit=20`, `?full=1`). |
-| `GET /v1/brief/templates` | Return schema metadata and 9 starter templates (including `prezi-spatial-walkthrough`). |
+| `GET /v1/brief/templates` | Return schema metadata and 9 starter templates (including `spatial-flow-walkthrough`). |
 | `GET /v1/brief/context` | Return sanitized open board + cards metadata (`board.{id,title}`, `cards[].{cardId,kind,title,host,pinned}`; zero file bodies or secrets). |
 | `GET /v1/brief/:id` | Fetch one brief by ID (includes 2-way `decisionSummary` when checklist items exist). |
 | `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |
@@ -126,7 +126,7 @@ See also the ready-to-install agent skill at [`docs/skills/egdesk-visual-brief/S
 
 ---
 
-## 5. Unified Spatial Brief (Mode B Canvas Body <-> Mode A Shell) & Prezi Spatial Choreography
+## 5. Unified Spatial Brief (Mode B Canvas Body <-> Mode A Shell) & Spatial Flow Choreography
 
 Every Visual Brief shares a single source of truth across two synchronized views:
 
@@ -162,7 +162,7 @@ When streaming progressive changes via `egdesk_update_brief` (`POST /v1/brief/:i
 Spatial Canvas follows EG-Desk's **1-gesture physical affordance** model (`1동작=1액션`): zero ERP text button rows on cards and zero mid-drag keyboard modifier combinations.
 
 - **Minimal Icon Group Frame Header (`▶`, `+`, `↺`, `⤡`)**:
-  - **`▶`** (`프레지 발표 투어 시작` / 종료): Launches the built-in Prezi-style guided tour directly over the spatial nodes and linked live Desk cards. The Tour HUD mounts outside the world transform (`이전` / `다음` / `종료`, keyboard `ArrowLeft` / `ArrowRight` / `Escape`) with active node highlight, dimmed inactive nodes, and smooth parabolic zoom arcs.
+  - **`▶`** (`공간 흐름 투어 시작` / 종료): Launches the built-in semantic-zoom guided tour directly over the spatial nodes and linked live Desk cards. The Tour HUD mounts outside the world transform (`이전` / `다음` / `종료`, keyboard `ArrowLeft` / `ArrowRight` / `Escape`) with active node highlight, dimmed inactive nodes, and smooth parabolic zoom arcs.
   - **`+`** (`새 사용자 메모 카드 추가`): Spawns a warm Post-it memo card (`내 메모`) directly inside the Spatial Brief. Click to edit inline (`⌘/Ctrl+Enter` save, `Esc` cancel), delete with `×`, or drag freely. Notes persist via `POST /v1/brief/:id/note` and are returned in `egdesk_brief_get` (`userNotes`, `userNotesCount`).
   - **`↺`** (`카드 배치를 기본 격자로 정렬`): Appears after manual node dragging so users can snap nodes back to the default grid in one click.
   - **`⤡`** (`브리프를 카드로 접기`): Collapses Mode B back into the Mode A Shell cleanly.
@@ -177,16 +177,16 @@ Call `egdesk_resource_utilization` before spawning parallel subagents or backgro
 - **Zero Paid-Credit Harvest**: Pay-as-you-go API credits are automatically protected (`isPaidCredit: true`, `perishable: false`) and never trigger expiry harvesting. Users can record subscription reset schedules in Settings `계정` -> `할당량 초기화 일정`.
 - Pass `{ "includeBriefSummary": true }` when you also want a compact summary of the current resource-utilization Visual Brief.
 
-### Prezi Spatial Choreography & `prezi-spatial-walkthrough` Template
+### Spatial Flow Choreography & `spatial-flow-walkthrough` Template
 Add optional spatial zoom metadata to `steps[]`, `flow.nodes[]`, or `cardRef` targets to guide smooth parabolic camera arcs across zoom levels:
 
 | Field | Values / Format | Purpose |
 |---|---|---|
-| `level` | `"desk" \| "board" \| "entity" \| "card" \| "detail"` | Declares the semantic zoom tier and renders the Prezi breadcrumb chip. |
+| `level` | `"desk" \| "board" \| "entity" \| "card" \| "detail"` | Declares the semantic zoom tier and renders the spatial hierarchy breadcrumb chip. |
 | `parentRef` | `string` (e.g. `"전체 보기"`, `"서버 그룹"`) | Shows the parent container context in the breadcrumb trail. |
 | `zoomHint` | `number` (e.g. `0.28` for desk, `0.72` for entity, `1.0` for card, `1.25` for detail) | Guides target camera zoom scale along the parabolic arc. |
 
-Inspect or present the 9th built-in showcase template **`prezi-spatial-walkthrough`** for a complete Desk Overview -> Entity Group -> Target Card -> Detail inspection example:
+Inspect or present the 9th built-in showcase template **`spatial-flow-walkthrough`** for a complete Desk Overview -> Entity Group -> Target Card -> Detail inspection example:
 ```bash
-node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --template prezi-spatial-walkthrough --pin
+node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs present --template spatial-flow-walkthrough --pin
 ```

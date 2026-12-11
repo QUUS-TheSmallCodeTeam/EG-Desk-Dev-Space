@@ -188,7 +188,7 @@ test('Phase 18/R5 E2E: all 8 MCP stdio tools exercise 2-way decisionSummary loop
     assert.equal(tplsData.templates.length, 9)
     assert.ok(tplsData.templates.some(t => t.name === 'decision-tradeoff-studio'))
     assert.ok(tplsData.templates.some(t => t.name === 'studio-architecture-tour'))
-    assert.ok(tplsData.templates.some(t => t.name === 'prezi-spatial-walkthrough'))
+    assert.ok(tplsData.templates.some(t => t.name === 'spatial-flow-walkthrough'))
 
     const dtRes = await mcp.rpc({
       jsonrpc: '2.0',

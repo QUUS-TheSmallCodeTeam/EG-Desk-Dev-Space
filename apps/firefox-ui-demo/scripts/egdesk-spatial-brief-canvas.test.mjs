@@ -1826,7 +1826,7 @@ test('Spatial Brief v2 #2: built-in Prezi Tour Player ([발표] button, visual r
   const tourBtn = frameEl.querySelector('[data-spatial-action="start-tour"]');
   assert.ok(tourBtn, 'Prezi tour icon button mounted in frame header');
   assert.equal(tourBtn.textContent, '▶');
-  assert.equal(tourBtn.getAttribute('aria-label'), '프레지 발표 투어 시작');
+  assert.equal(tourBtn.getAttribute('aria-label'), '공간 흐름 투어 시작');
   assert.equal(tourBtn.getAttribute('aria-pressed'), 'false');
   assert.equal(ctrl.getTourState('brief-v2-tour').active, false);
 

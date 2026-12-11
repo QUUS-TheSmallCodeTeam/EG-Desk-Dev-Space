@@ -2701,8 +2701,8 @@ export function createSpatialBriefController({
         'data-spatial-action': 'start-tour',
         'data-no-spatial-drag': 'true',
         'aria-pressed': 'false',
-        title: '프레지 발표 투어 시작',
-        'aria-label': '프레지 발표 투어 시작',
+        title: '공간 흐름 투어 시작',
+        'aria-label': '공간 흐름 투어 시작',
       },
       data: {
         testid: 'spatial-brief-start-tour',
@@ -4255,8 +4255,8 @@ export function createSpatialBriefController({
     setDataAttr(entry.frameEl, 'tourActive', 'data-tour-active', 'true');
     if (entry.tourBtn) {
       entry.tourBtn.setAttribute('aria-pressed', 'true');
-      entry.tourBtn.setAttribute('title', '프레지 발표 투어 종료');
-      entry.tourBtn.setAttribute('aria-label', '프레지 발표 투어 종료');
+      entry.tourBtn.setAttribute('title', '공간 흐름 투어 종료');
+      entry.tourBtn.setAttribute('aria-label', '공간 흐름 투어 종료');
     }
 
     if (stop.kind === 'overview') {
@@ -4344,8 +4344,8 @@ export function createSpatialBriefController({
     clearDataAttr(entry.frameEl, 'tourActive', 'data-tour-active');
     if (entry.tourBtn) {
       entry.tourBtn.setAttribute('aria-pressed', 'false');
-      entry.tourBtn.setAttribute('title', '프레지 발표 투어 시작');
-      entry.tourBtn.setAttribute('aria-label', '프레지 발표 투어 시작');
+      entry.tourBtn.setAttribute('title', '공간 흐름 투어 시작');
+      entry.tourBtn.setAttribute('aria-label', '공간 흐름 투어 시작');
     }
     clearTourNodeAttrs(entry);
     return {
@@ -4438,7 +4438,7 @@ export function createSpatialBriefController({
       className: 'egd-brief-spatial-tour-hud',
       attrs: {
         role: 'toolbar',
-        'aria-label': '프레지 발표 투어 컨트롤',
+        'aria-label': '공간 흐름 투어 컨트롤',
         'data-no-spatial-drag': 'true',
       },
       data: {

@@ -1865,22 +1865,22 @@ export const VISUAL_BRIEF_TEMPLATES = Object.freeze([
     },
   }),
   Object.freeze({
-    name: 'prezi-spatial-walkthrough',
-    description: 'Prezi-style multi-level spatial choreography walkthrough zooming smoothly from Desk Overview -> Entity Group (서버) -> Target Card -> Detail inspection with interactive 2-way checklist.',
+    name: 'spatial-flow-walkthrough',
+    description: 'Multi-level semantic-zoom spatial choreography walkthrough zooming smoothly from Desk Overview -> Entity Group (서버) -> Target Card -> Detail inspection with interactive 2-way checklist.',
     recommendedLayout: 'story',
     example: {
-      title: 'Prezi Spatial Desk Walkthrough',
+      title: 'Spatial Flow Desk Walkthrough',
       subtitle: 'Desk Overview -> 서버 그룹 -> 대상 카드 -> 세부 점검으로 이어지는 공간 줌 브리핑',
       layout: 'story',
       accent: 'primary',
       displayMode: 'side-dock',
       source: { agent: 'antigravity', label: 'Antigravity Spatial' },
-      tags: ['prezi', 'spatial-tour', 'ontology', '2-way-checklist'],
+      tags: ['semantic-zoom', 'spatial-tour', 'ontology', '2-way-checklist'],
       blocks: [
         {
           id: 'pz-hero',
           type: 'hero',
-          eyebrow: 'PREZI CHOREOGRAPHY',
+          eyebrow: 'SPATIAL FLOW CHOREOGRAPHY',
           headline: 'Desk Overview에서 세부 카드까지 부드러운 공간 브리핑',
           lead: '각 단계가 책상 전체 조망, 서버 엔티티 그룹, Supabase 대상 카드, 세부 스키마로 자연스럽게 줌 아크를 그리며 이동합니다.',
           tone: 'primary',
@@ -2089,7 +2089,8 @@ export const VISUAL_BRIEF_TEMPLATES = Object.freeze([
 
 export function getVisualBriefTemplate(name) {
   if (typeof name !== 'string' || !name.trim()) return null;
-  const key = name.trim().toLowerCase();
+  const rawKey = name.trim().toLowerCase();
+  const key = rawKey === 'prezi-spatial-walkthrough' ? 'spatial-flow-walkthrough' : rawKey;
   return VISUAL_BRIEF_TEMPLATES.find(t => t.name === key) || null;
 }
 
