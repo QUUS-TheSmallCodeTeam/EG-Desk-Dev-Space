@@ -9,6 +9,7 @@
   1. **One Job, One Home (Anti-AI-Slop 준수)**: 별도의 'Agent 위키 카드'를 신설하지 않고, 현행 시각 온톨로지 카드([`design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md)) 내부의 기억·근거·리비전 보기/정정 층으로 통합한다.
   2. **Situated POV · 시계열 하네스 합류**: §11의 'Agent 쪽(경험) vs 세계 쪽(원물)' 분리는 [`design/EGDESK_ONTOLOGY_WORLD.md`](./design/EGDESK_ONTOLOGY_WORLD.md)의 3중 경계 원칙과 일치하며, `W1`(사건 버스 축적)과 `W3`(`auditWikiHealth` 주기 점검)는 [`design/EGDESK_POV_TIMESERIAL_HARNESS.md`](./design/EGDESK_POV_TIMESERIAL_HARNESS.md)의 `H4/H5`(에포크 시계 · 이벤트 월드-틱 버스) 및 [`design/EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)의 소멸성 유휴 자원 활용 경로로 직결한다.
   3. **Karpathy 원형 대비 구조적 우위 유지**: 평면 `.md` 파일에 생성 모델이 직접 덮어쓰는 방식은 환각 석회화 위험이 크므로, 현행 **SQLite WAL 원본 + 결정 모델(객관식) 선택 + 코드 무결성 검사 + 비파괴 `supersedes` 체인**을 그대로 유지하고 `.md`/JSONL은 읽기·백업용 내보내기로만 둔다.
+  4. **기억 쓰기 · 귀속 철학 확정 (owner 2026-12-12)**: 객관적 사건 사실은 자동 축적하고, 사람의 의도·결정·선호 해석만 확인을 거치며, 사람이 직접 수행한 보드 작업도 해당 보드 담당 에이전트가 조용히 참고 원천으로 귀속한다.
 
 ---
 
