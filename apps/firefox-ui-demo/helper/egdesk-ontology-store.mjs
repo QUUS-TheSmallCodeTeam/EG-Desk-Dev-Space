@@ -282,6 +282,21 @@ function prepareDocuments(documents = []) {
   });
 }
 
+function buildNodePatch(node, updates) {
+  const before = {};
+  const after = {};
+  const absentBefore = [];
+  for (const [field, nextVal] of Object.entries(updates)) {
+    const had = Object.prototype.hasOwnProperty.call(node, field);
+    if (had && JSON.stringify(node[field]) === JSON.stringify(nextVal)) continue;
+    if (had) before[field] = structuredClone(node[field]);
+    else absentBefore.push(field);
+    after[field] = nextVal;
+  }
+  if (!Object.keys(after).length) return null;
+  return { collection: 'nodes', key: node.id, before, after, ...(absentBefore.length ? { absentBefore } : {}) };
+}
+
 function normalizeDeskTurns(turns, fallbackAt) {
   if (!Array.isArray(turns)) return [];
   const out = [];
@@ -636,6 +651,42 @@ export class OntologyStore {
       this.#writeChanges(graph, entry.changes, 'after', entry); this.#db.exec('COMMIT'); return { changeId: entry.changeId };
     } catch (e) { this.#db.exec('ROLLBACK'); throw e; }
   }
+  #withVerifiedGraphTx(
+    fn,
+    {
+      expectedGraphHash,
+      provenance,
+      deferForeignKeys = false,
+      hashMismatchMessage = 'The ontology changed after this proposal was made',
+    } = {},
+  ) {
+    if (provenance !== undefined && !plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      if (deferForeignKeys) this.#db.exec('PRAGMA defer_foreign_keys=ON');
+      const check = this.integrity();
+      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
+      const graph = this.readGraph();
+      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) {
+        fail('ONTOLOGY_CHANGED_SINCE', hashMismatchMessage, 409);
+      }
+      let rolledBack = false;
+      const rollback = () => {
+        if (!rolledBack) {
+          rolledBack = true;
+          this.#db.exec('ROLLBACK');
+        }
+      };
+      const result = fn(graph, { rollback });
+      if (!rolledBack) this.#db.exec('COMMIT');
+      return result;
+    } catch (cause) {
+      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
+      throw cause;
+    }
+  }
+
   changeLog() {
     this.#open();
     return this.#read(() => {
@@ -677,13 +728,7 @@ export class OntologyStore {
         if (summary !== undefined && (typeof summary !== 'string' || summary.length > 400)) fail('INVALID_ONTOLOGY_CHANGE', 'A new concept summary must be short text');
       }
     }
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const target = graph.snapshots.find(item => item.snapshotId === snapshotId);
       if (!target) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown snapshot', 404);
       if (target.timeSlice !== 'future' || target.status !== 'planned') fail('ONTOLOGY_CHANGE_REFUSED', 'Only a planned snapshot can change', 409);
@@ -760,12 +805,8 @@ export class OntologyStore {
         ...(added.length ? { added } : {}),
       };
       this.#writeChanges(graph, changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind, subjectId: entry.subjectId, snapshotId, changed: changes.length + added.length };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash });
   }
 
   // Round l (L104, flag EGDESK_ONTOLOGY_AGENT_SCOPE): an Agent-only record about a planned snapshot. One new concept node (type 'agent_note', scope
@@ -780,13 +821,7 @@ export class OntologyStore {
     if (typeof body !== 'string' || !body.trim() || body.length > MAX_BODY_CHARS || body.includes('\0')) fail('INVALID_ONTOLOGY_CHANGE', 'An Agent record needs a text of 1..' + MAX_BODY_CHARS + ' characters');
     if (agentLabel !== null && (typeof agentLabel !== 'string' || agentLabel.length > 80 || /[\r\n\0]/.test(agentLabel))) fail('INVALID_ONTOLOGY_CHANGE', 'The Agent name must be one short line');
     if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const target = graph.snapshots.find(item => item.snapshotId === snapshotId);
       if (!target) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown snapshot', 404);
       const doc = graph.nodes.find(node => node.id === target.id);
@@ -802,12 +837,8 @@ export class OntologyStore {
         provenance: JSON.parse(jsonText({ ...provenance, scope: 'agent', agentProfileId })), changes: [], added: [{ collection: 'nodes', key: id, record }],
       };
       this.#writeChanges(graph, [], 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind: 'agent_note', subjectId: entry.subjectId, snapshotId, changed: 1, nodeId: id };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash });
   }
 
   // Round l (L114, flag EGDESK_MEMBRAIN_FACTS): a concrete fact the person said about a concept the graph already has. One new concept node (type 'fact', about = the concept's id,
@@ -838,13 +869,7 @@ export class OntologyStore {
       if (scope.agentLabel !== null && scope.agentLabel !== undefined && (typeof scope.agentLabel !== 'string' || scope.agentLabel.length > 80 || /[\r\n\0]/.test(scope.agentLabel))) fail('INVALID_ONTOLOGY_CHANGE', 'The Agent name must be one short line');
     }
     if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', 'Change refused: ' + check.issues.join('; '), 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const taken = new Set(graph.nodes.map(node => node.id));
       let target, createdThing = null;
       if (newConcept !== undefined) {
@@ -890,12 +915,8 @@ export class OntologyStore {
         }
       }
       this.#writeChanges(graph, entry.changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId, changed: createdThing ? 3 : 2, nodeId: id, ...(createdThing ? { thingId: createdThing.id } : {}) };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash });
   }
 
   // Round m (L182, flag EGDESK_MEMBRAIN_MULTI_THING): one message states facts about several things. things: [{ aboutConceptId } | { newConcept: { label, body } }, each with label and text], at most 6, written in
@@ -922,13 +943,7 @@ export class OntologyStore {
       if (scope.agentLabel !== null && scope.agentLabel !== undefined && (typeof scope.agentLabel !== 'string' || scope.agentLabel.length > 80 || /[\r\n\0]/.test(scope.agentLabel))) fail('INVALID_ONTOLOGY_CHANGE', 'The Agent name must be one short line');
     }
     if (!plain(provenance) || typeof provenance.confirmationId !== 'string' || !provenance.confirmationId) fail('INVALID_ONTOLOGY_CHANGE', 'A confirmation id is required as provenance');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', 'Change refused: ' + check.issues.join('; '), 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const taken = new Set(graph.nodes.map(node => node.id));
       const added = [], aboutIds = [], seen = new Set();
       let createdCount = 0;
@@ -970,12 +985,8 @@ export class OntologyStore {
         provenance: JSON.parse(jsonText(scope ? { ...provenance, scope: 'agent', agentProfileId: scope.agentProfileId } : provenance)), changes: [], added,
       };
       this.#writeChanges(graph, [], 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind: 'fact_note', aboutConceptId: aboutIds[0], aboutConceptIds: aboutIds, changed: added.length, nodeId: null, createdCount };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash });
   }
 
   // Round l (L101, flag EGDESK_MEMBRAIN_CREATE; the MemBrain job is the only caller): a conversation creates what the ontology does not have yet, in one transaction.
@@ -1033,13 +1044,7 @@ export class OntologyStore {
       if (linkSeen.has(marker)) fail('INVALID_ONTOLOGY_CHANGE', 'Duplicate link');
       linkSeen.add(marker);
     }
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', 'Change refused: ' + check.issues.join('; '), 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const takenNodes = new Set(graph.nodes.map(node => node.id));
       const takenSubjects = new Set(graph.snapshots.map(item => item.subjectId));
       const takenSnapshots = new Set(graph.snapshots.map(item => item.snapshotId));
@@ -1175,12 +1180,8 @@ export class OntologyStore {
         provenance: JSON.parse(jsonText(provenance)), changes, added, ...(pastContinuation ? { pastContinuation } : {}), ...(dropped.size ? { dropped: [...dropped] } : {}),
       };
       this.#writeChanges(graph, changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind: entry.kind, subjectId, snapshotId, changed: changes.length + added.length };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash });
   }
 
   // Round l (L122; development CLI scripts/egdesk-ontology-seed-import.mjs, no app caller): the live graph is made to match a graph read from the md seed folder,
@@ -1192,18 +1193,11 @@ export class OntologyStore {
     if (!plain(seedGraph) || !Array.isArray(seedGraph.nodes)) fail('INVALID_ONTOLOGY_CHANGE', 'A seed graph is required');
     if (typeof expectedGraphHash !== 'string' || !expectedGraphHash) fail('INVALID_ONTOLOGY_CHANGE', 'The graph hash of the preview is required');
     if (!plain(provenance) || typeof provenance.seedHash !== 'string' || !provenance.seedHash) fail('INVALID_ONTOLOGY_CHANGE', 'A seed folder hash is required as provenance');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      this.#db.exec('PRAGMA defer_foreign_keys=ON');
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after the preview was made', 409);
+    return this.#withVerifiedGraphTx((graph, { rollback }) => {
       const plan = planSeedImport(graph, seedGraph);
       if (plan.unsupported.length) fail('ONTOLOGY_CHANGE_REFUSED', `The seed changes fields the stored rows do not have: ${plan.unsupported.slice(0, 5).join(', ')}`, 409);
       if (plan.dangers.length && !allowRemove) fail('ONTOLOGY_CHANGE_REFUSED', `Dangerous removal refused: ${plan.dangers.slice(0, 3).join('; ')}`, 409);
-      if (!plan.changes.length && !plan.added.length && !plan.removed.length) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      if (!plan.changes.length && !plan.added.length && !plan.removed.length) { rollback(); return { changed: 0 }; }
       const entry = {
         changeId: `chg-${sha256(`seed_import\0${provenance.seedHash}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
         at: new Date().toISOString(), kind: 'seed_import', subjectId: null, snapshotId: null,
@@ -1211,12 +1205,8 @@ export class OntologyStore {
         changes: plan.changes, ...(plan.added.length ? { added: plan.added } : {}), ...(plan.removed.length ? { removed: plan.removed } : {}),
       };
       this.#writeChanges(graph, plan.changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind: 'seed_import', changed: plan.changes.length + plan.added.length + plan.removed.length, counts: plan.counts };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash, deferForeignKeys: true, hashMismatchMessage: 'The ontology changed after the preview was made' });
   }
 
   // Round y (O-14, P1-04): removes a remembered fact node (and its edges, plus an orphan concept created solely with that fact) in one transaction
@@ -1229,14 +1219,7 @@ export class OntologyStore {
       if (!plain(scope)) fail('INVALID_ONTOLOGY_CHANGE', 'scope must be an object');
       textId(scope.agentProfileId, 'scope.agentProfileId');
     }
-    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const fact = graph.nodes.find(node => node.id === factId);
       if (!fact || fact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       if (scope ? fact.scope?.agentProfileId !== scope.agentProfileId : fact.scope != null) fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
@@ -1338,12 +1321,8 @@ export class OntologyStore {
         removed,
       };
       this.#writeChanges(graph, restoredChanges, 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, kind: 'forbid', targetId: fact.id, aboutConceptId: aboutId, ...(removedConceptId ? { removedConceptId } : {}), ...(creatorRow?.revertedAt === nowIso ? { revertedChangeId: creatorRow.changeId } : {}), changed: restoredChanges.length + removed.length };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash, provenance });
   }
 
   resolveFactConflict({ keepFactId, supersedeFactIds = null, provenance = {}, expectedGraphHash } = {}) {
@@ -1352,14 +1331,7 @@ export class OntologyStore {
     if (supersedeFactIds !== null && (!Array.isArray(supersedeFactIds) || supersedeFactIds.length > 20)) {
       fail('INVALID_ONTOLOGY_CHANGE', 'supersedeFactIds must be an array of at most 20 ids');
     }
-    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
       const keepFact = nodesById.get(keepFactId);
       if (!keepFact || keepFact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
@@ -1412,7 +1384,6 @@ export class OntologyStore {
         }
       }
       if (!peerSet.size) {
-        this.#db.exec('COMMIT');
         return { status: 'noop', alreadyResolved: true, keepFactId, supersededIds: [], changed: 0 };
       }
       const peerIds = [...peerSet];
@@ -1431,33 +1402,19 @@ export class OntologyStore {
         }
       });
       removed.reverse();
-      const patchNode = (node, updates) => {
-        const before = {};
-        const after = {};
-        const absentBefore = [];
-        for (const [field, nextVal] of Object.entries(updates)) {
-          const had = Object.prototype.hasOwnProperty.call(node, field);
-          if (had && JSON.stringify(node[field]) === JSON.stringify(nextVal)) continue;
-          if (had) before[field] = structuredClone(node[field]);
-          else absentBefore.push(field);
-          after[field] = nextVal;
-        }
-        if (!Object.keys(after).length) return null;
-        return { collection: 'nodes', key: node.id, before, after, ...(absentBefore.length ? { absentBefore } : {}) };
-      };
       const changes = [];
       const keepUpdates = { humanDecision: true, decisionOwner: 'person' };
       if (directSupersederId && (peerSet.has(directSupersederId) || nodesById.get(directSupersederId)?.type === 'fact')) {
         keepUpdates.supersededBy = null;
         keepUpdates.supersededAt = null;
       }
-      const keepPatch = patchNode(keepFact, keepUpdates);
+      const keepPatch = buildNodePatch(keepFact, keepUpdates);
       if (keepPatch) changes.push(keepPatch);
       const existingEdgeIds = new Set(graph.edges.filter(e => e && !removedEdgeIds.has(e.id)).map(e => e.id));
       const added = [];
       for (const pid of peerIds) {
         const peer = nodesById.get(pid);
-        const peerPatch = patchNode(peer, { supersededBy: keepFactId, supersededAt: nowIso });
+        const peerPatch = buildNodePatch(peer, { supersededBy: keepFactId, supersededAt: nowIso });
         if (peerPatch) changes.push(peerPatch);
         const alreadySupersedes = graph.edges.some(e => e && !removedEdgeIds.has(e.id) && e.relation === 'supersedes' && e.source === keepFactId && e.target === pid);
         if (!alreadySupersedes) {
@@ -1485,12 +1442,8 @@ export class OntologyStore {
         removed,
       };
       this.#writeChanges(graph, entry.changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return { status: 'resolved', changeId: entry.changeId, kind: 'conflict_resolve', keepFactId, supersededIds: peerIds, removedEdges: removed.length, changed: changes.length + added.length + removed.length };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash, provenance });
   }
 
   // Phase 8: direct person-verified memory capture from Ontology UI (transactional, 100% lossless-reversible via revertChange).
@@ -1515,14 +1468,7 @@ export class OntologyStore {
     if (cleanNote && (cleanNote.length > 500 || cleanNote.includes('\0'))) {
       fail('INVALID_ONTOLOGY_CHANGE', 'note must be at most 500 characters');
     }
-    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const taken = new Set(graph.nodes.map(node => node.id));
       const normKey = value => String(value ?? '').normalize('NFKC').trim().toLowerCase();
       const isReusableSubject = node => node && node.type !== 'fact' && node.type !== 'agent_note' && node.snapshotId == null && node.scope == null;
@@ -1600,7 +1546,6 @@ export class OntologyStore {
         ))
         : null;
       if (existingDup) {
-        this.#db.exec('COMMIT');
         return {
           ok: false,
           status: 'duplicate',
@@ -1671,7 +1616,6 @@ export class OntologyStore {
         removed: [],
       };
       this.#writeChanges(graph, [], 'after', entry);
-      this.#db.exec('COMMIT');
       return {
         status: 'recorded',
         changeId: entry.changeId,
@@ -1683,10 +1627,7 @@ export class OntologyStore {
         createdSubject: Boolean(createdSubject),
         changed: added.length,
       };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash, provenance });
   }
 
   // Phase 10: direct person-verified fact edit from Ontology UI (transactional, preserves history in supersededBy chain, 100% lossless-reversible via revertChange).
@@ -1704,14 +1645,7 @@ export class OntologyStore {
     if (cleanNote && (cleanNote.length > 500 || cleanNote.includes('\0'))) {
       fail('INVALID_ONTOLOGY_CHANGE', 'note must be at most 500 characters');
     }
-    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const oldFact = graph.nodes.find(node => node && node.id === factId);
       if (!oldFact || oldFact.type !== 'fact') fail('ONTOLOGY_CHANGE_REFUSED', 'Unknown fact', 404);
       if (oldFact.prohibited || oldFact.forbidden || oldFact.scope != null) {
@@ -1730,7 +1664,6 @@ export class OntologyStore {
       const oldValText = typeof oldFact.value === 'string' && oldFact.value.trim() ? oldFact.value : oldFact.summary;
       const wantedFactKey = normFactText(cleanFactText);
       if (normFactText(oldValText) === wantedFactKey && nextSlice === oldSlice) {
-        this.#db.exec('COMMIT');
         return {
           ok: false,
           status: 'duplicate',
@@ -1753,7 +1686,6 @@ export class OntologyStore {
         ))
         : null;
       if (existingDup) {
-        this.#db.exec('COMMIT');
         return {
           ok: false,
           status: 'duplicate',
@@ -1841,22 +1773,8 @@ export class OntologyStore {
           resolvedBy: 'person',
         },
       });
-      const patchNode = (node, updates) => {
-        const before = {};
-        const after = {};
-        const absentBefore = [];
-        for (const [field, nextVal] of Object.entries(updates)) {
-          const had = Object.prototype.hasOwnProperty.call(node, field);
-          if (had && JSON.stringify(node[field]) === JSON.stringify(nextVal)) continue;
-          if (had) before[field] = structuredClone(node[field]);
-          else absentBefore.push(field);
-          after[field] = nextVal;
-        }
-        if (!Object.keys(after).length) return null;
-        return { collection: 'nodes', key: node.id, before, after, ...(absentBefore.length ? { absentBefore } : {}) };
-      };
       const changes = [];
-      const oldPatch = patchNode(oldFact, { supersededBy: newFactId, supersededAt: nowIso });
+      const oldPatch = buildNodePatch(oldFact, { supersededBy: newFactId, supersededAt: nowIso });
       if (oldPatch) changes.push(oldPatch);
       const entry = {
         changeId: `chg-${sha256(`person_edit\0${oldFact.id}\0${newFactId}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`,
@@ -1872,7 +1790,6 @@ export class OntologyStore {
         removed: [],
       };
       this.#writeChanges(graph, entry.changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return {
         status: 'edited',
         changeId: entry.changeId,
@@ -1885,10 +1802,7 @@ export class OntologyStore {
         timeSlice: nextSlice,
         changed: changes.length + added.length,
       };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash, provenance });
   }
 
   repairLintFindings({ kinds = ['duplicate_relation', 'self_relation'], provenance = {}, expectedGraphHash } = {}) {
@@ -1896,14 +1810,7 @@ export class OntologyStore {
     const allowed = new Set(['duplicate_relation', 'self_relation']);
     const activeKinds = new Set((Array.isArray(kinds) ? kinds : []).filter(k => allowed.has(k)));
     if (!activeKinds.size) fail('INVALID_ONTOLOGY_CHANGE', 'At least one repairable lint kind is required');
-    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const removed = [];
       const changes = [];
       const repairedKinds = new Set();
@@ -1974,7 +1881,6 @@ export class OntologyStore {
         }
       }
       if (!removed.length && !changes.length) {
-        this.#db.exec('COMMIT');
         return { status: 'clean', repairedCount: 0, repairedKinds: [] };
       }
       const nowIso = new Date().toISOString();
@@ -1991,12 +1897,8 @@ export class OntologyStore {
         removed,
       };
       this.#writeChanges(graph, entry.changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return { status: 'repaired', changeId: entry.changeId, repairedCount: removed.length + changes.length, repairedKinds: [...repairedKinds] };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash, provenance });
   }
 
   /** Pure read-only near-duplicate subject report over the store's current graph. */
@@ -2026,14 +1928,7 @@ export class OntologyStore {
     textId(targetId, 'targetId');
     textId(sourceId, 'sourceId');
     if (targetId === sourceId) fail('INVALID_ONTOLOGY_CHANGE', 'targetId and sourceId must be different');
-    if (!plain(provenance)) fail('INVALID_ONTOLOGY_CHANGE', 'provenance must be an object');
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
-      if (expectedGraphHash !== undefined && sha256(JSON.stringify(graph)) !== expectedGraphHash) fail('ONTOLOGY_CHANGED_SINCE', 'The ontology changed after this proposal was made', 409);
+    return this.#withVerifiedGraphTx(graph => {
       const prohibitedStates = new Set(['prohibited', 'forbidden', 'do_not_remember']);
       const normProhibitKey = v => (typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '');
       const isProhibitedNode = node => Boolean(node && typeof node === 'object' && (
@@ -2320,7 +2215,6 @@ export class OntologyStore {
         removed,
       };
       this.#writeChanges(graph, entry.changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return {
         status: 'merged',
         changeId: entry.changeId,
@@ -2335,10 +2229,7 @@ export class OntologyStore {
         removedEdges: removedEdgesAsc.length,
         changed: changes.length + removed.length,
       };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    }, { expectedGraphHash, provenance });
   }
 
   revertChange(changeId, { provenance } = {}) {
@@ -2477,12 +2368,7 @@ export class OntologyStore {
     if (!fromDesk) textId(turnId, 'turnId');
     const when = Number.isFinite(at) ? at : Date.now();
     const label = boardTitle.trim().replace(/[\r\n\0]+/g, ' ').slice(0, 200);
-    this.#db.exec('BEGIN IMMEDIATE');
-    try {
-      const check = this.integrity();
-      if (!check.ok) fail('ONTOLOGY_STORE_CORRUPT', `Change refused: ${check.issues.join('; ')}`, 500);
-      const graph = this.readGraph();
-      if (!graph || !this.#archiveRow()) fail('ONTOLOGY_NOT_INITIALIZED', 'Ontology has no canonical database yet', 409);
+    return this.#withVerifiedGraphTx((graph, { rollback }) => {
       const placeId = `board:${boardId}`;
       const changes = [], added = [];
       const nodes = new Map(graph.nodes.map(node => [node.id, node]));
@@ -2527,16 +2413,12 @@ export class OntologyStore {
           rootRef: null, occurrences: [], referenceEdges: [], wikiLinks: [], body: '', placeBoardId: boardId, observed: true } });
       } else if (place && place.label !== label && (changes.length || edgeNew.length)) changes.push({ collection: 'nodes', key: placeId, before: { label: place.label }, after: { label } });
       added.push(...edgeNew);
-      if (!changes.length && !added.length) { this.#db.exec('ROLLBACK'); return { changed: 0 }; }
+      if (!changes.length && !added.length) { rollback(); return { changed: 0 }; }
       const entry = { changeId: `chg-${sha256(`place\0${boardId}\0${turnId ?? ''}\0${Date.now()}\0${Math.random()}`).slice(0, 16)}`, at: new Date().toISOString(), kind: 'place_topics',
         subjectId: placeId, snapshotId: null, provenance: { source: 'place_topics', confirmedByPerson: false, boardId, ...(turnId ? { turnId } : {}) }, changes, ...(added.length ? { added } : {}) };
       this.#writeChanges(graph, changes, 'after', entry);
-      this.#db.exec('COMMIT');
       return { changeId: entry.changeId, changed: changes.length + added.length, placeId };
-    } catch (cause) {
-      try { this.#db.exec('ROLLBACK'); } catch { /* preserve original error */ }
-      throw cause;
-    }
+    });
   }
 
   // Keeps the place nodes in step with the Desk: boards = Map boardId -> title for the Boards that are alive (active, not in the trash). A place node of any other Board is removed

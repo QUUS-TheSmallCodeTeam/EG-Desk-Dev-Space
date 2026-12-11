@@ -1743,21 +1743,49 @@ function landmarkRectOverlapsAny(rect, obstacles, pad = 0) {
   return null;
 }
 
-function landmarkPickClearCandidate(origin, candidates, obstacles, gap) {
+function createLinearRectIndex(initialRects = []) {
+  const items = initialRects.slice();
+  return {
+    insert(rect) {
+      items.push(rect);
+    },
+    overlapsAny(rect, pad = 0) {
+      return Boolean(landmarkRectOverlapsAny(rect, items, pad));
+    },
+    collectOverlapping(rect, pad = 0) {
+      const probe = pad > 0
+        ? { x: rect.x - pad, y: rect.y - pad, width: rect.width + pad * 2, height: rect.height + pad * 2 }
+        : rect;
+      const out = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const obs = items[i];
+        if (!obs || !(obs.width > 0 && obs.height > 0)) continue;
+        if (landmarkRectOverlapPx(probe, obs).area > 0) out.push(obs);
+      }
+      return out;
+    },
+  };
+}
+
+function createLandmarkRectIndex(staticObs, perfBoardScale) {
+  const useSpatial = perfBoardScale === true || (perfBoardScale !== false && perfBoardScaleActive);
+  return useSpatial ? createRectSpatialGrid(staticObs) : createLinearRectIndex(staticObs);
+}
+
+function landmarkPickClearCandidate(origin, candidates, index, gap) {
   let bestGap = null;
   let bestZero = null;
-  const distSq = (c) => {
-    const dx = c.x - origin.x;
-    const dy = c.y - origin.y;
-    return dx * dx + dy * dy;
-  };
-  for (const cand of candidates) {
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
     if (!Number.isFinite(cand.x) || !Number.isFinite(cand.y)) continue;
+    const dx = cand.x - origin.x;
+    const dy = cand.y - origin.y;
+    const d = dx * dx + dy * dy;
+    if (bestGap && !(d < bestGap.d)) continue;
     const rect = { x: cand.x, y: cand.y, width: origin.width, height: origin.height };
-    if (landmarkRectOverlapsAny(rect, obstacles, 0)) continue;
-    const d = distSq(cand);
-    if (!landmarkRectOverlapsAny(rect, obstacles, gap)) {
-      if (!bestGap || d < bestGap.d) bestGap = { rect, d };
+    if (index.overlapsAny(rect, 0)) continue;
+    if (!index.overlapsAny(rect, gap)) {
+      bestGap = { rect, d };
     } else if (!bestZero || d < bestZero.d) {
       bestZero = { rect, d };
     }
@@ -1765,7 +1793,7 @@ function landmarkPickClearCandidate(origin, candidates, obstacles, gap) {
   return bestGap?.rect || bestZero?.rect || null;
 }
 
-function landmarkSpiralCandidates(origin, obstacles, gap, maxRings = 14) {
+function landmarkSpiralCandidates(origin, index, gap, maxRings = 14) {
   const stepX = Math.max(24, Math.ceil(origin.width) + gap);
   const stepY = Math.max(24, Math.ceil(origin.height) + gap);
   const dirs = [
@@ -1774,10 +1802,11 @@ function landmarkSpiralCandidates(origin, obstacles, gap, maxRings = 14) {
   ];
   for (let ring = 1; ring <= maxRings; ring += 1) {
     const batch = [];
-    for (const [ux, uy] of dirs) {
+    for (let i = 0; i < dirs.length; i += 1) {
+      const [ux, uy] = dirs[i];
       batch.push({ x: origin.x + ux * stepX * ring, y: origin.y + uy * stepY * ring });
     }
-    const found = landmarkPickClearCandidate(origin, batch, obstacles, gap);
+    const found = landmarkPickClearCandidate(origin, batch, index, gap);
     if (found) return found;
   }
   return null;
@@ -1795,6 +1824,7 @@ export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 }
   }));
   if (!validRails.length || !validTiles.length) return validTiles;
 
+  const railIndex = createLinearRectIndex(validRails);
   const placed = validTiles.map(t => ({ ...t }));
   for (let i = 0; i < placed.length; i += 1) {
     const tile = placed[i];
@@ -1805,7 +1835,7 @@ export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 }
     if (hitRail.width < hitRail.height && tile.x + tile.width <= hitRail.x + hitRail.width && tile.x < hitRail.x) continue;
 
     const others = placed.filter((_, idx) => idx !== i);
-    const allBlockers = [...validRails, ...others];
+    const allIndex = createLinearRectIndex([...validRails, ...others]);
     const candidates = [
       { x: hitRail.x + hitRail.width + gap, y: tile.y },
       { x: tile.x, y: hitRail.y + hitRail.height + gap },
@@ -1813,10 +1843,10 @@ export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 }
       { x: hitRail.x + hitRail.width + gap, y: hitRail.y + hitRail.height + gap },
       { x: hitRail.x + hitRail.width + gap, y: hitRail.y - tile.height - gap },
     ];
-    let resolved = landmarkPickClearCandidate(tile, candidates, allBlockers, gap);
-    if (!resolved) resolved = landmarkSpiralCandidates(tile, allBlockers, gap, 10);
-    if (!resolved) resolved = landmarkPickClearCandidate(tile, candidates, validRails, gap);
-    if (!resolved) resolved = landmarkSpiralCandidates(tile, validRails, gap, 10);
+    let resolved = landmarkPickClearCandidate(tile, candidates, allIndex, gap);
+    if (!resolved) resolved = landmarkSpiralCandidates(tile, allIndex, gap, 10);
+    if (!resolved) resolved = landmarkPickClearCandidate(tile, candidates, railIndex, gap);
+    if (!resolved) resolved = landmarkSpiralCandidates(tile, railIndex, gap, 10);
     if (resolved) {
       placed[i] = { ...tile, x: resolved.x, y: resolved.y, shifted: resolved.x !== tile.x || resolved.y !== tile.y };
     }
@@ -1824,10 +1854,9 @@ export function resolveLandmarkRailClearance(tiles = [], rails = [], { gap = 8 }
   return placed;
 }
 
-export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { gap = 6 } = {}) {
-  if (arguments[2]?.perfBoardScale === true || (arguments[2]?.perfBoardScale !== false && perfBoardScaleActive)) return resolveLandmarkMarkerPlacementsSpatial(markers, obstacles, arguments[2]); // EGDESK_PERF_BOARD_SCALE-P1
+export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { gap = 6, perfBoardScale } = {}) {
   const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
-  const placed = [];
+  const index = createLandmarkRectIndex(staticObs, perfBoardScale);
   const results = [];
   for (const raw of (Array.isArray(markers) ? markers : [])) {
     const m = {
@@ -1837,17 +1866,16 @@ export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { 
       width: Math.max(0, Number(raw.width) || 0),
       height: Math.max(0, Number(raw.height) || 0),
     };
-    const blockers = [...staticObs, ...placed];
-    const hit = landmarkRectOverlapsAny(m, blockers, 0);
-    if (!hit) {
+    if (!index.overlapsAny(m, 0)) {
       const kept = { ...m, shifted: false };
-      placed.push(kept);
+      index.insert(kept);
       results.push(kept);
       continue;
     }
-    const colliding = blockers.filter(obs => landmarkRectOverlapPx(m, obs).area > 0);
+    const colliding = index.collectOverlapping(m, 0);
     const candidates = [];
-    for (const obs of colliding) {
+    for (let i = 0; i < colliding.length; i += 1) {
+      const obs = colliding[i];
       const aboveY = obs.y - m.height - gap;
       const belowY = obs.y + obs.height + gap;
       const leftX = obs.x - m.width - gap;
@@ -1869,11 +1897,11 @@ export function resolveLandmarkMarkerPlacements(markers = [], obstacles = [], { 
         { x: leftX, y: belowY },
       );
     }
-    const resolved = landmarkPickClearCandidate(m, candidates, blockers, gap)
-      || landmarkSpiralCandidates(m, blockers, gap, 16)
+    const resolved = landmarkPickClearCandidate(m, candidates, index, gap)
+      || landmarkSpiralCandidates(m, index, gap, 16)
       || m;
     const item = { ...m, x: resolved.x, y: resolved.y, shifted: resolved.x !== m.x || resolved.y !== m.y };
-    placed.push(item);
+    index.insert(item);
     results.push(item);
   }
   return results;
@@ -1934,7 +1962,7 @@ function landmarkInBounds(cand, bounds) {
     && cand.y >= bounds.minY - 0.01 && cand.y <= bounds.maxY + 0.01;
 }
 
-function landmarkBoundedSpiralCandidates(origin, obstacles, gap, bounds, maxRings = 12) {
+function landmarkBoundedSpiralCandidates(origin, index, gap, bounds, maxRings = 12) {
   const spanX = Math.max(0, bounds.maxX - bounds.minX);
   const stepX = Math.max(20, Math.min(Math.ceil(origin.width / 2) + gap, spanX > 0 ? Math.ceil(spanX / 2) : 20));
   const stepY = Math.max(16, Math.ceil(origin.height) + gap);
@@ -1944,7 +1972,8 @@ function landmarkBoundedSpiralCandidates(origin, obstacles, gap, bounds, maxRing
   ];
   for (let ring = 1; ring <= maxRings; ring += 1) {
     const batch = [];
-    for (const [ux, uy] of dirs) {
+    for (let i = 0; i < dirs.length; i += 1) {
+      const [ux, uy] = dirs[i];
       const cand = {
         x: Math.min(bounds.maxX, Math.max(bounds.minX, origin.x + ux * stepX * ring)),
         y: origin.y + uy * stepY * ring,
@@ -1952,21 +1981,22 @@ function landmarkBoundedSpiralCandidates(origin, obstacles, gap, bounds, maxRing
       if (landmarkInBounds(cand, bounds)) batch.push(cand);
     }
     if (!batch.length) continue;
-    const found = landmarkPickClearCandidate(origin, batch, obstacles, gap);
+    const found = landmarkPickClearCandidate(origin, batch, index, gap);
     if (found) return found;
   }
   return null;
 }
 
-function landmarkPickMinOverlapCandidate(origin, candidates, obstacles) {
+function landmarkPickMinOverlapCandidate(origin, candidates, index) {
   let best = null;
-  for (const cand of candidates) {
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cand = candidates[i];
     if (!Number.isFinite(cand?.x) || !Number.isFinite(cand?.y)) continue;
     const box = { x: cand.x, y: cand.y, width: origin.width, height: origin.height };
+    const overlapping = index.collectOverlapping(box, 0);
     let area = 0;
-    for (const obs of obstacles) {
-      if (!obs || !(obs.width > 0 && obs.height > 0)) continue;
-      area += landmarkRectOverlapPx(box, obs).area;
+    for (let j = 0; j < overlapping.length; j += 1) {
+      area += landmarkRectOverlapPx(box, overlapping[j]).area;
     }
     const dx = cand.x - origin.x;
     const dy = cand.y - origin.y;
@@ -1978,10 +2008,9 @@ function landmarkPickMinOverlapCandidate(origin, candidates, obstacles) {
   return best?.rect || origin;
 }
 
-export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [], { gap = 6, viewport = null, maxDx = null } = {}) {
-  if (arguments[2]?.perfBoardScale === true || (arguments[2]?.perfBoardScale !== false && perfBoardScaleActive)) return resolveLandmarkBoardLabelPlacementsSpatial(labels, obstacles, arguments[2]); // EGDESK_PERF_BOARD_SCALE-P1
+export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [], { gap = 6, viewport = null, maxDx = null, perfBoardScale } = {}) {
   const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
-  const placed = [];
+  const index = createLandmarkRectIndex(staticObs, perfBoardScale);
   const results = [];
   for (const raw of (Array.isArray(labels) ? labels : [])) {
     const r = raw?.rect || {};
@@ -1998,17 +2027,15 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
       width: Math.max(0, Number(reg.width) || 0),
       height: Math.max(0, Number(reg.height) || 0),
     };
-    const blockers = [...staticObs, ...placed];
-    const hit = landmarkRectOverlapsAny(rect, blockers, 0);
-    if (!hit) {
+    if (!index.overlapsAny(rect, 0)) {
       const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false };
-      placed.push(kept);
+      index.insert(kept);
       results.push(kept);
       continue;
     }
     const bounds = landmarkBoardLabelBounds(rect, region, { gap, viewport, maxDx });
     const clampX = (x) => Math.min(bounds.maxX, Math.max(bounds.minX, x));
-    const colliding = blockers.filter(obs => landmarkRectOverlapPx(rect, obs).area > 0);
+    const colliding = index.collectOverlapping(rect, 0);
     const alignedXs = [
       region.x,
       region.x + region.width - rect.width,
@@ -2035,7 +2062,8 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
       { x: region.x - rect.width - gap, y: rect.y },
       { x: region.x + region.width + gap, y: rect.y },
     ];
-    for (const obs of colliding) {
+    for (let i = 0; i < colliding.length; i += 1) {
+      const obs = colliding[i];
       candidates.push(
         { x: obs.x + obs.width + gap, y: rect.y },
         { x: obs.x - rect.width - gap, y: rect.y },
@@ -2046,7 +2074,8 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
         { x: obs.x + obs.width + gap, y: obs.y },
         { x: obs.x - rect.width - gap, y: obs.y },
       );
-      for (const ax of alignedXs) {
+      for (let j = 0; j < alignedXs.length; j += 1) {
+        const ax = alignedXs[j];
         candidates.push(
           { x: clampX(ax), y: obs.y - rect.height - gap },
           { x: clampX(ax), y: obs.y + obs.height + gap },
@@ -2058,13 +2087,13 @@ export function resolveLandmarkBoardLabelPlacements(labels = [], obstacles = [],
       x: clampX(rect.x),
       y: Math.min(bounds.maxY, Math.max(bounds.minY, rect.y)),
     };
-    const resolved = landmarkPickClearCandidate(rect, boundedCandidates, blockers, gap)
-      || landmarkBoundedSpiralCandidates(rect, blockers, gap, bounds, 12)
-      || landmarkPickMinOverlapCandidate(rect, [clampedAnchor, ...boundedCandidates], blockers);
+    const resolved = landmarkPickClearCandidate(rect, boundedCandidates, index, gap)
+      || landmarkBoundedSpiralCandidates(rect, index, gap, bounds, 12)
+      || landmarkPickMinOverlapCandidate(rect, [clampedAnchor, ...boundedCandidates], index);
     const dx = resolved.x - rect.x;
     const dy = resolved.y - rect.y;
     const item = { id: raw.id, x: resolved.x, y: resolved.y, width: rect.width, height: rect.height, dx, dy, shifted: dx !== 0 || dy !== 0 };
-    placed.push(item);
+    index.insert(item);
     results.push(item);
   }
   return results;
@@ -2746,18 +2775,17 @@ export function resolveFocusQuietBoardLabelPlacements(
     maxSpiralSteps = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps,
     viewport = null,
     maxDx = null,
+    perfBoardScale,
   } = {},
 ) {
-  if (arguments[2]?.perfBoardScale === true || (arguments[2]?.perfBoardScale !== false && perfBoardScaleActive)) return resolveFocusQuietBoardLabelPlacementsSpatial(labels, obstacles, arguments[2]); // EGDESK_PERF_BOARD_SCALE-P1
+  const useSpatial = perfBoardScale === true || (perfBoardScale !== false && perfBoardScaleActive);
   const safeGap = Number.isFinite(gap) && gap >= 0 ? gap : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap;
   const safeDetect = Number.isFinite(detectMargin) && detectMargin >= 0 ? detectMargin : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin;
   const safeSteps = Number.isInteger(maxSpiralSteps) && maxSpiralSteps > 0 ? maxSpiralSteps : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps;
   const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(focusQuietRectValid);
-  const placed = [];
-  const results = [];
-
+  const index = useSpatial ? createRectSpatialGrid(staticObs) : createLinearRectIndex(staticObs);
   const rawLabels = Array.isArray(labels) ? labels : [];
-  const labelRegions = rawLabels.map((raw) => {
+  const labelRegions = rawLabels.map((raw, j) => {
     const r = raw?.rect || {};
     const reg = raw?.region || r;
     return {
@@ -2765,8 +2793,11 @@ export function resolveFocusQuietBoardLabelPlacements(
       y: Number(reg.y) || 0,
       width: Math.max(0, Number(reg.width) || 0),
       height: Math.max(0, Number(reg.height) || 0),
+      _idx: j,
     };
   });
+  const regionGrid = useSpatial ? createRectSpatialGrid(labelRegions.filter(focusQuietRectValid)) : null;
+  const results = [];
 
   for (let idx = 0; idx < rawLabels.length; idx += 1) {
     const raw = rawLabels[idx];
@@ -2778,22 +2809,60 @@ export function resolveFocusQuietBoardLabelPlacements(
       height: Math.max(0, Number(r.height) || 0),
     };
     const region = labelRegions[idx];
-    const blockers = [...staticObs, ...placed];
-    const foreignBoardObs = [];
     const headerCollar = Math.max(rect.height + safeGap, 32);
-    for (let j = 0; j < labelRegions.length; j += 1) {
-      if (j === idx) continue;
-      const other = labelRegions[j];
-      if (!focusQuietRectValid(other)) continue;
-      if (landmarkRectOverlapPx(region, other).area > 0) continue;
-      foreignBoardObs.push({
-        x: other.x,
-        y: other.y - headerCollar,
-        width: other.width,
-        height: other.height + headerCollar,
-      });
+    let candidateIndex;
+    if (useSpatial) {
+      const collectForeign = (box, margin = 0) => {
+        if (!box || !(box.width > 0 && box.height > 0)) return [];
+        const expandedQuery = { x: box.x, y: box.y, width: box.width, height: box.height + headerCollar };
+        const hits = regionGrid.collectOverlapping(expandedQuery, margin);
+        if (!hits.length) return [];
+        const out = [];
+        for (let h = 0; h < hits.length; h += 1) {
+          const other = hits[h];
+          if (other._idx === idx) continue;
+          if (landmarkRectOverlapPx(region, other).area > 0) continue;
+          const expandedOther = { x: other.x, y: other.y - headerCollar, width: other.width, height: other.height + headerCollar };
+          if (landmarkRectOverlapsAny(box, [expandedOther], margin)) out.push(expandedOther);
+        }
+        return out;
+      };
+      candidateIndex = {
+        overlapsAny: (box, margin = 0) => index.overlapsAny(box, margin) || collectForeign(box, margin).length > 0,
+        collectOverlapping: (box, margin = 0) => {
+          const baseHits = index.collectOverlapping(box, margin);
+          const foreignHits = collectForeign(box, margin);
+          return foreignHits.length ? [...baseHits, ...foreignHits] : baseHits;
+        },
+      };
+    } else {
+      const foreignBoardObs = [];
+      for (let j = 0; j < labelRegions.length; j += 1) {
+        if (j === idx) continue;
+        const other = labelRegions[j];
+        if (!focusQuietRectValid(other)) continue;
+        if (landmarkRectOverlapPx(region, other).area > 0) continue;
+        foreignBoardObs.push({
+          x: other.x,
+          y: other.y - headerCollar,
+          width: other.width,
+          height: other.height + headerCollar,
+        });
+      }
+      if (foreignBoardObs.length) {
+        const foreignIndex = createLinearRectIndex(foreignBoardObs);
+        candidateIndex = {
+          overlapsAny: (box, margin = 0) => index.overlapsAny(box, margin) || foreignIndex.overlapsAny(box, margin),
+          collectOverlapping: (box, margin = 0) => {
+            const baseHits = index.collectOverlapping(box, margin);
+            const foreignHits = foreignIndex.collectOverlapping(box, margin);
+            return foreignHits.length ? [...baseHits, ...foreignHits] : baseHits;
+          },
+        };
+      } else {
+        candidateIndex = index;
+      }
     }
-    const candidateBlockers = foreignBoardObs.length ? [...blockers, ...foreignBoardObs] : blockers;
     const hasValidViewport = Number(viewport?.width) > 0 && Number(viewport?.height) > 0;
     const baseBounds = landmarkBoardLabelBounds(rect, region, { gap: safeGap, viewport: hasValidViewport ? viewport : null, maxDx });
     const attachSlackX = Math.min(Math.min(region.width, rect.width) * 0.35, 48);
@@ -2836,9 +2905,10 @@ export function resolveFocusQuietBoardLabelPlacements(
     const bounds = { minX, maxX, minY, maxY };
     const clampX = (x) => Math.min(bounds.maxX, Math.max(bounds.minX, x));
     const clampY = (y) => Math.min(bounds.maxY, Math.max(bounds.minY, y));
-    const overlapAreaFor = (box, obsList = candidateBlockers) => {
+    const overlapAreaFor = (box) => {
+      const hits = candidateIndex.collectOverlapping(box, 0);
       let area = 0;
-      for (const obs of obsList) area += landmarkRectOverlapPx(box, obs).area;
+      for (let h = 0; h < hits.length; h += 1) area += landmarkRectOverlapPx(box, hits[h]).area;
       return area;
     };
 
@@ -2850,7 +2920,7 @@ export function resolveFocusQuietBoardLabelPlacements(
       height: Math.max(0, Number(raw.existingPlacement.height)),
     } : null;
     const existingInBounds = Boolean(existing && landmarkInBounds(existing, bounds));
-    if (existingInBounds && !landmarkRectOverlapsAny(existing, candidateBlockers, 0)) {
+    if (existingInBounds && !candidateIndex.overlapsAny(existing, 0)) {
       const dx = existing.x - rect.x;
       const dy = existing.y - rect.y;
       const keptExisting = {
@@ -2865,12 +2935,12 @@ export function resolveFocusQuietBoardLabelPlacements(
         keepExisting: true,
         keepOffset: false,
       };
-      placed.push(keptExisting);
+      index.insert(keptExisting);
       results.push(keptExisting);
       continue;
     }
 
-    const hit = landmarkRectOverlapsAny(rect, blockers, safeDetect);
+    const hit = index.overlapsAny(rect, safeDetect);
     const outOfTop = rect.y < bounds.minY - 0.01;
     if (!hit && !outOfTop) {
       const unoffsetRect = focusQuietRectValid(raw?.unoffsetRect) ? {
@@ -2879,14 +2949,14 @@ export function resolveFocusQuietBoardLabelPlacements(
         width: Math.max(0, Number(raw.unoffsetRect.width)),
         height: Math.max(0, Number(raw.unoffsetRect.height)),
       } : null;
-      const keepOffset = Boolean(unoffsetRect && landmarkRectOverlapsAny(unoffsetRect, blockers, safeDetect));
+      const keepOffset = Boolean(unoffsetRect && index.overlapsAny(unoffsetRect, safeDetect));
       const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false, keepExisting: false, keepOffset };
-      placed.push(kept);
+      index.insert(kept);
       results.push(kept);
       continue;
     }
 
-    const colliding = candidateBlockers.filter(obs => landmarkRectOverlapsAny(rect, [obs], safeDetect));
+    const colliding = candidateIndex.collectOverlapping(rect, safeDetect);
     const alignedXs = [
       region.x,
       region.x + region.width - rect.width,
@@ -2915,8 +2985,9 @@ export function resolveFocusQuietBoardLabelPlacements(
       { x: region.x + region.width + safeGap, y: rect.y },
     ];
     const belowProbe = { x: region.x, y: belowY, width: Math.max(region.width, rect.width), height: rect.height };
-    const belowColliding = candidateBlockers.filter(obs => landmarkRectOverlapsAny(belowProbe, [obs], safeDetect));
-    for (const obs of belowColliding) {
+    const belowColliding = candidateIndex.collectOverlapping(belowProbe, safeDetect);
+    for (let i = 0; i < belowColliding.length; i += 1) {
+      const obs = belowColliding[i];
       candidates.push(
         { x: obs.x + obs.width + safeGap, y: belowY },
         { x: obs.x - rect.width - safeGap, y: belowY },
@@ -2926,7 +2997,8 @@ export function resolveFocusQuietBoardLabelPlacements(
         { x: clampX(obs.x + obs.width + safeGap), y: obs.y - rect.height - safeGap },
       );
     }
-    for (const obs of colliding) {
+    for (let i = 0; i < colliding.length; i += 1) {
+      const obs = colliding[i];
       candidates.push(
         { x: rect.x, y: obs.y + obs.height + safeGap },
         { x: region.x, y: obs.y + obs.height + safeGap },
@@ -2939,22 +3011,22 @@ export function resolveFocusQuietBoardLabelPlacements(
         { x: obs.x + obs.width + safeGap, y: obs.y },
         { x: obs.x - rect.width - safeGap, y: obs.y },
       );
-      for (const ax of alignedXs) {
+      for (let a = 0; a < alignedXs.length; a += 1) {
         candidates.push(
-          { x: clampX(ax), y: obs.y + obs.height + safeGap },
-          { x: clampX(ax), y: obs.y - rect.height - safeGap },
+          { x: clampX(alignedXs[a]), y: obs.y + obs.height + safeGap },
+          { x: clampX(alignedXs[a]), y: obs.y - rect.height - safeGap },
         );
       }
     }
     const boundedCandidates = candidates.filter(c => landmarkInBounds(c, bounds));
     const clampedAnchor = { x: clampX(rect.x), y: clampY(rect.y) };
-    const clearResolved = landmarkPickClearCandidate(rect, boundedCandidates, candidateBlockers, safeGap)
-      || landmarkPickClearCandidate(rect, boundedCandidates, candidateBlockers, 2)
-      || landmarkBoundedSpiralCandidates(rect, candidateBlockers, safeGap, bounds, safeSteps)
-      || landmarkBoundedSpiralCandidates(rect, candidateBlockers, 2, bounds, safeSteps);
+    const clearResolved = landmarkPickClearCandidate(rect, boundedCandidates, candidateIndex, safeGap)
+      || landmarkPickClearCandidate(rect, boundedCandidates, candidateIndex, 2)
+      || landmarkBoundedSpiralCandidates(rect, candidateIndex, safeGap, bounds, safeSteps)
+      || landmarkBoundedSpiralCandidates(rect, candidateIndex, 2, bounds, safeSteps);
     let resolved = clearResolved;
     if (!resolved) {
-      const fallback = landmarkPickMinOverlapCandidate(rect, [clampedAnchor, ...boundedCandidates], candidateBlockers);
+      const fallback = landmarkPickMinOverlapCandidate(rect, [clampedAnchor, ...boundedCandidates], candidateIndex);
       if (existingInBounds && overlapAreaFor(existing) <= overlapAreaFor(fallback) + 0.5) {
         const dx = existing.x - rect.x;
         const dy = existing.y - rect.y;
@@ -2970,7 +3042,7 @@ export function resolveFocusQuietBoardLabelPlacements(
           keepExisting: true,
           keepOffset: false,
         };
-        placed.push(keptExisting);
+        index.insert(keptExisting);
         results.push(keptExisting);
         continue;
       }
@@ -2990,7 +3062,7 @@ export function resolveFocusQuietBoardLabelPlacements(
       keepExisting: false,
       keepOffset: false,
     };
-    placed.push(item);
+    index.insert(item);
     results.push(item);
   }
   return results;
@@ -3710,46 +3782,6 @@ function createRectSpatialGrid(initialRects = [], { mode = 'overlapPx', skipInit
   return { insert, overlapsAny, collectOverlapping };
 }
 
-function landmarkPickClearCandidateSpatial(origin, candidates, spatial, gap) {
-  let bestGap = null;
-  let bestZero = null;
-  for (let i = 0; i < candidates.length; i += 1) {
-    const cand = candidates[i];
-    if (!Number.isFinite(cand.x) || !Number.isFinite(cand.y)) continue;
-    const dx = cand.x - origin.x;
-    const dy = cand.y - origin.y;
-    const d = dx * dx + dy * dy;
-    if (bestGap && !(d < bestGap.d)) continue;
-    const rect = { x: cand.x, y: cand.y, width: origin.width, height: origin.height };
-    if (spatial.overlapsAny(rect, 0)) continue;
-    if (!spatial.overlapsAny(rect, gap)) {
-      bestGap = { rect, d };
-    } else if (!bestZero || d < bestZero.d) {
-      bestZero = { rect, d };
-    }
-  }
-  return bestGap?.rect || bestZero?.rect || null;
-}
-
-function landmarkSpiralCandidatesSpatial(origin, spatial, gap, maxRings = 14) {
-  const stepX = Math.max(24, Math.ceil(origin.width) + gap);
-  const stepY = Math.max(24, Math.ceil(origin.height) + gap);
-  const dirs = [
-    [0, -1], [1, 0], [0, 1], [-1, 0],
-    [1, -1], [-1, -1], [1, 1], [-1, 1],
-  ];
-  for (let ring = 1; ring <= maxRings; ring += 1) {
-    const batch = [];
-    for (let i = 0; i < dirs.length; i += 1) {
-      const [ux, uy] = dirs[i];
-      batch.push({ x: origin.x + ux * stepX * ring, y: origin.y + uy * stepY * ring });
-    }
-    const found = landmarkPickClearCandidateSpatial(origin, batch, spatial, gap);
-    if (found) return found;
-  }
-  return null;
-}
-
 function surfaceProximityClustersSpatial(items, distance = 42) {
   const threshold = Number.isFinite(distance) && distance > 0 ? distance : 42;
   const valid = items.filter(item => item && item.id != null
@@ -3876,465 +3908,6 @@ function surfaceProximityClustersSpatial(items, distance = 42) {
     if (members.length > 1) groups.push(members);
   }
   return groups;
-}
-
-function resolveFocusQuietBoardLabelPlacementsSpatial(
-  labels = [],
-  obstacles = [],
-  {
-    gap = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap,
-    detectMargin = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin,
-    maxSpiralSteps = FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps,
-    viewport = null,
-    maxDx = null,
-  } = {},
-) {
-  const safeGap = Number.isFinite(gap) && gap >= 0 ? gap : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.gap;
-  const safeDetect = Number.isFinite(detectMargin) && detectMargin >= 0 ? detectMargin : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.detectMargin;
-  const safeSteps = Number.isInteger(maxSpiralSteps) && maxSpiralSteps > 0 ? maxSpiralSteps : FOCUS_QUIET_BOARD_LABEL_DEFAULTS.maxSpiralSteps;
-  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(focusQuietRectValid);
-  const spatial = createRectSpatialGrid(staticObs);
-  const rawLabels = Array.isArray(labels) ? labels : [];
-  const labelRegions = rawLabels.map((raw, j) => {
-    const r = raw?.rect || {};
-    const reg = raw?.region || r;
-    return {
-      x: Number(reg.x) || 0,
-      y: Number(reg.y) || 0,
-      width: Math.max(0, Number(reg.width) || 0),
-      height: Math.max(0, Number(reg.height) || 0),
-      _idx: j,
-    };
-  });
-  const regionGrid = createRectSpatialGrid(labelRegions.filter(focusQuietRectValid));
-  const results = [];
-
-  for (let idx = 0; idx < rawLabels.length; idx += 1) {
-    const raw = rawLabels[idx];
-    const r = raw?.rect || {};
-    const rect = {
-      x: Number(r.x) || 0,
-      y: Number(r.y) || 0,
-      width: Math.max(0, Number(r.width) || 0),
-      height: Math.max(0, Number(r.height) || 0),
-    };
-    const region = labelRegions[idx];
-    const headerCollar = Math.max(rect.height + safeGap, 32);
-    const collectForeign = (box, margin = 0) => {
-      if (!box || !(box.width > 0 && box.height > 0)) return [];
-      const expandedQuery = { x: box.x, y: box.y, width: box.width, height: box.height + headerCollar };
-      const hits = regionGrid.collectOverlapping(expandedQuery, margin);
-      if (!hits.length) return [];
-      const out = [];
-      for (let h = 0; h < hits.length; h += 1) {
-        const other = hits[h];
-        if (other._idx === idx) continue;
-        if (landmarkRectOverlapPx(region, other).area > 0) continue;
-        const expandedOther = { x: other.x, y: other.y - headerCollar, width: other.width, height: other.height + headerCollar };
-        if (landmarkRectOverlapsAny(box, [expandedOther], margin)) out.push(expandedOther);
-      }
-      return out;
-    };
-    const candidateSpatial = {
-      overlapsAny: (box, margin = 0) => spatial.overlapsAny(box, margin) || collectForeign(box, margin).length > 0,
-      collectOverlapping: (box, margin = 0) => {
-        const baseHits = spatial.collectOverlapping(box, margin);
-        const foreignHits = collectForeign(box, margin);
-        return foreignHits.length ? [...baseHits, ...foreignHits] : baseHits;
-      },
-    };
-    const hasValidViewport = Number(viewport?.width) > 0 && Number(viewport?.height) > 0;
-    const baseBounds = landmarkBoardLabelBounds(rect, region, { gap: safeGap, viewport: hasValidViewport ? viewport : null, maxDx });
-    const attachSlackX = Math.min(Math.min(region.width, rect.width) * 0.35, 48);
-    const minAttachOverlap = Math.min(region.width, rect.width) * 0.45;
-    const dockClearMaxX = Math.min(region.x + region.width - minAttachOverlap, Math.max(rect.x, region.x) + 115);
-    let minX = Math.max(baseBounds.minX, Math.min(rect.x, region.x) - attachSlackX);
-    let maxX = Math.max(baseBounds.maxX, dockClearMaxX);
-    if (typeof maxDx === 'number' && Number.isFinite(maxDx) && maxDx >= 0) {
-      minX = Math.max(minX, rect.x - maxDx);
-      maxX = Math.min(maxX, rect.x + maxDx);
-    }
-    const maxVertSlack = Math.min(Math.max(region.height * 0.5, rect.height * 2 + safeGap), 72);
-    let minY = Math.max(baseBounds.minY, Math.min(rect.y, region.y - rect.height - safeGap) - maxVertSlack);
-    let maxY = Math.min(baseBounds.maxY, Math.max(rect.y, region.y + region.height + safeGap) + maxVertSlack);
-    if (hasValidViewport) {
-      const vpW = Number(viewport.width);
-      const vpH = Number(viewport.height);
-      const regionInView = region.x < vpW && region.x + region.width > 0
-        && region.y < vpH && region.y + region.height > 0;
-      const rectInView = rect.x < vpW && rect.x + rect.width > 0
-        && rect.y < vpH && rect.y + rect.height > 0;
-      if (regionInView || rectInView) {
-        const padX = rect.width + safeGap * 2 <= vpW ? safeGap : 0;
-        const vpMinX = padX;
-        const vpMaxX = Math.max(vpMinX, vpW - rect.width - padX);
-        minX = Math.min(Math.max(minX, vpMinX), vpMaxX);
-        maxX = Math.max(minX, Math.min(maxX, vpMaxX));
-        const padY = rect.height + safeGap * 2 <= vpH ? safeGap : 0;
-        const vpMinY = padY;
-        const vpMaxY = Math.max(vpMinY, vpH - rect.height - padY);
-        minY = Math.min(Math.max(minY, vpMinY), vpMaxY);
-        maxY = Math.max(minY, Math.min(maxY, vpMaxY));
-      }
-    } else if (region.y >= 0 && minY < safeGap) {
-      minY = safeGap;
-      if (maxY < minY) maxY = minY;
-    }
-    if (maxX < minX) maxX = minX;
-    if (maxY < minY) maxY = minY;
-    const bounds = { minX, maxX, minY, maxY };
-    const clampX = (x) => Math.min(bounds.maxX, Math.max(bounds.minX, x));
-    const clampY = (y) => Math.min(bounds.maxY, Math.max(bounds.minY, y));
-    const overlapAreaFor = (box) => {
-      const hits = candidateSpatial.collectOverlapping(box, 0);
-      let area = 0;
-      for (let h = 0; h < hits.length; h += 1) area += landmarkRectOverlapPx(box, hits[h]).area;
-      return area;
-    };
-
-    const existing = focusQuietRectValid(raw?.existingPlacement) ? {
-      x: Number(raw.existingPlacement.x),
-      y: Number(raw.existingPlacement.y),
-      width: Math.max(0, Number(raw.existingPlacement.width)),
-      height: Math.max(0, Number(raw.existingPlacement.height)),
-    } : null;
-    const existingInBounds = Boolean(existing && landmarkInBounds(existing, bounds));
-    if (existingInBounds && !candidateSpatial.overlapsAny(existing, 0)) {
-      const dx = existing.x - rect.x;
-      const dy = existing.y - rect.y;
-      const keptExisting = {
-        id: raw.id,
-        x: existing.x,
-        y: existing.y,
-        width: existing.width,
-        height: existing.height,
-        dx,
-        dy,
-        shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
-        keepExisting: true,
-        keepOffset: false,
-      };
-      spatial.insert(keptExisting);
-      results.push(keptExisting);
-      continue;
-    }
-
-    const hit = spatial.overlapsAny(rect, safeDetect);
-    const outOfTop = rect.y < bounds.minY - 0.01;
-    if (!hit && !outOfTop) {
-      const unoffsetRect = focusQuietRectValid(raw?.unoffsetRect) ? {
-        x: Number(raw.unoffsetRect.x),
-        y: Number(raw.unoffsetRect.y),
-        width: Math.max(0, Number(raw.unoffsetRect.width)),
-        height: Math.max(0, Number(raw.unoffsetRect.height)),
-      } : null;
-      const keepOffset = Boolean(unoffsetRect && spatial.overlapsAny(unoffsetRect, safeDetect));
-      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false, keepExisting: false, keepOffset };
-      spatial.insert(kept);
-      results.push(kept);
-      continue;
-    }
-
-    const colliding = candidateSpatial.collectOverlapping(rect, safeDetect);
-    const alignedXs = [
-      region.x,
-      region.x + region.width - rect.width,
-      region.x + (region.width - rect.width) / 2,
-      clampX(rect.x),
-    ];
-    const belowY = region.y + region.height + safeGap;
-    const insideTopY = region.y + safeGap;
-    const insideBottomY = region.y + Math.max(safeGap, region.height - rect.height - safeGap);
-    const candidates = [
-      { x: region.x, y: region.y - rect.height - safeGap },
-      { x: region.x + region.width - rect.width, y: rect.y },
-      { x: region.x + (region.width - rect.width) / 2, y: rect.y },
-      { x: region.x, y: belowY },
-      { x: region.x + region.width - rect.width, y: belowY },
-      { x: region.x + (region.width - rect.width) / 2, y: belowY },
-      { x: region.x, y: insideTopY },
-      { x: region.x + region.width - rect.width, y: insideTopY },
-      { x: region.x + (region.width - rect.width) / 2, y: insideTopY },
-      { x: region.x, y: insideBottomY },
-      { x: region.x + region.width - rect.width, y: insideBottomY },
-      { x: region.x + (region.width - rect.width) / 2, y: insideBottomY },
-      { x: region.x - rect.width - safeGap, y: region.y },
-      { x: region.x + region.width + safeGap, y: region.y },
-      { x: region.x - rect.width - safeGap, y: rect.y },
-      { x: region.x + region.width + safeGap, y: rect.y },
-    ];
-    const belowProbe = { x: region.x, y: belowY, width: Math.max(region.width, rect.width), height: rect.height };
-    const belowColliding = candidateSpatial.collectOverlapping(belowProbe, safeDetect);
-    for (let i = 0; i < belowColliding.length; i += 1) {
-      const obs = belowColliding[i];
-      candidates.push(
-        { x: obs.x + obs.width + safeGap, y: belowY },
-        { x: obs.x - rect.width - safeGap, y: belowY },
-        { x: clampX(obs.x + obs.width + safeGap), y: belowY },
-        { x: clampX(obs.x - rect.width - safeGap), y: belowY },
-        { x: region.x, y: obs.y - rect.height - safeGap },
-        { x: clampX(obs.x + obs.width + safeGap), y: obs.y - rect.height - safeGap },
-      );
-    }
-    for (let i = 0; i < colliding.length; i += 1) {
-      const obs = colliding[i];
-      candidates.push(
-        { x: rect.x, y: obs.y + obs.height + safeGap },
-        { x: region.x, y: obs.y + obs.height + safeGap },
-        { x: obs.x + obs.width + safeGap, y: rect.y },
-        { x: obs.x - rect.width - safeGap, y: rect.y },
-        { x: rect.x, y: obs.y - rect.height - safeGap },
-        { x: region.x, y: obs.y - rect.height - safeGap },
-        { x: obs.x + obs.width + safeGap, y: obs.y + obs.height + safeGap },
-        { x: obs.x - rect.width - safeGap, y: obs.y + obs.height + safeGap },
-        { x: obs.x + obs.width + safeGap, y: obs.y },
-        { x: obs.x - rect.width - safeGap, y: obs.y },
-      );
-      for (let a = 0; a < alignedXs.length; a += 1) {
-        candidates.push(
-          { x: clampX(alignedXs[a]), y: obs.y + obs.height + safeGap },
-          { x: clampX(alignedXs[a]), y: obs.y - rect.height - safeGap },
-        );
-      }
-    }
-    const boundedCandidates = candidates.filter(c => landmarkInBounds(c, bounds));
-    const clampedAnchor = { x: clampX(rect.x), y: clampY(rect.y) };
-    const clearResolved = landmarkPickClearCandidateSpatial(rect, boundedCandidates, candidateSpatial, safeGap)
-      || landmarkPickClearCandidateSpatial(rect, boundedCandidates, candidateSpatial, 2)
-      || landmarkBoundedSpiralCandidatesSpatial(rect, candidateSpatial, safeGap, bounds, safeSteps)
-      || landmarkBoundedSpiralCandidatesSpatial(rect, candidateSpatial, 2, bounds, safeSteps);
-    let resolved = clearResolved;
-    if (!resolved) {
-      const fallback = landmarkPickMinOverlapCandidateSpatial(rect, [clampedAnchor, ...boundedCandidates], candidateSpatial);
-      if (existingInBounds && overlapAreaFor(existing) <= overlapAreaFor(fallback) + 0.5) {
-        const dx = existing.x - rect.x;
-        const dy = existing.y - rect.y;
-        const keptExisting = {
-          id: raw.id,
-          x: existing.x,
-          y: existing.y,
-          width: existing.width,
-          height: existing.height,
-          dx,
-          dy,
-          shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
-          keepExisting: true,
-          keepOffset: false,
-        };
-        spatial.insert(keptExisting);
-        results.push(keptExisting);
-        continue;
-      }
-      resolved = fallback;
-    }
-    const dx = resolved.x - rect.x;
-    const dy = resolved.y - rect.y;
-    const item = {
-      id: raw.id,
-      x: resolved.x,
-      y: resolved.y,
-      width: rect.width,
-      height: rect.height,
-      dx,
-      dy,
-      shifted: Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5,
-      keepExisting: false,
-      keepOffset: false,
-    };
-    spatial.insert(item);
-    results.push(item);
-  }
-  return results;
-}
-
-function landmarkBoundedSpiralCandidatesSpatial(origin, spatial, gap, bounds, maxRings = 12) {
-  const spanX = Math.max(0, bounds.maxX - bounds.minX);
-  const stepX = Math.max(20, Math.min(Math.ceil(origin.width / 2) + gap, spanX > 0 ? Math.ceil(spanX / 2) : 20));
-  const stepY = Math.max(16, Math.ceil(origin.height) + gap);
-  const dirs = [
-    [0, 1], [0, -1], [-1, 0], [1, 0],
-    [-1, 1], [1, 1], [-1, -1], [1, -1],
-  ];
-  for (let ring = 1; ring <= maxRings; ring += 1) {
-    const batch = [];
-    for (let i = 0; i < dirs.length; i += 1) {
-      const [ux, uy] = dirs[i];
-      const cand = {
-        x: Math.min(bounds.maxX, Math.max(bounds.minX, origin.x + ux * stepX * ring)),
-        y: origin.y + uy * stepY * ring,
-      };
-      if (landmarkInBounds(cand, bounds)) batch.push(cand);
-    }
-    if (!batch.length) continue;
-    const found = landmarkPickClearCandidateSpatial(origin, batch, spatial, gap);
-    if (found) return found;
-  }
-  return null;
-}
-
-function landmarkPickMinOverlapCandidateSpatial(origin, candidates, spatial) {
-  let best = null;
-  for (let i = 0; i < candidates.length; i += 1) {
-    const cand = candidates[i];
-    if (!Number.isFinite(cand?.x) || !Number.isFinite(cand?.y)) continue;
-    const box = { x: cand.x, y: cand.y, width: origin.width, height: origin.height };
-    const overlapping = spatial.collectOverlapping(box, 0);
-    let area = 0;
-    for (let j = 0; j < overlapping.length; j += 1) {
-      area += landmarkRectOverlapPx(box, overlapping[j]).area;
-    }
-    const dx = cand.x - origin.x;
-    const dy = cand.y - origin.y;
-    const d = dx * dx + dy * dy;
-    if (!best || area < best.area - 0.5 || (Math.abs(area - best.area) <= 0.5 && d < best.d)) {
-      best = { rect: box, area, d };
-    }
-  }
-  return best?.rect || origin;
-}
-
-function resolveLandmarkBoardLabelPlacementsSpatial(labels = [], obstacles = [], { gap = 6, viewport = null, maxDx = null } = {}) {
-  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
-  const spatial = createRectSpatialGrid(staticObs);
-  const results = [];
-  for (const raw of (Array.isArray(labels) ? labels : [])) {
-    const r = raw?.rect || {};
-    const reg = raw?.region || r;
-    const rect = {
-      x: Number(r.x) || 0,
-      y: Number(r.y) || 0,
-      width: Math.max(0, Number(r.width) || 0),
-      height: Math.max(0, Number(r.height) || 0),
-    };
-    const region = {
-      x: Number(reg.x) || 0,
-      y: Number(reg.y) || 0,
-      width: Math.max(0, Number(reg.width) || 0),
-      height: Math.max(0, Number(reg.height) || 0),
-    };
-    if (!spatial.overlapsAny(rect, 0)) {
-      const kept = { id: raw.id, ...rect, dx: 0, dy: 0, shifted: false };
-      spatial.insert(kept);
-      results.push(kept);
-      continue;
-    }
-    const bounds = landmarkBoardLabelBounds(rect, region, { gap, viewport, maxDx });
-    const clampX = (x) => Math.min(bounds.maxX, Math.max(bounds.minX, x));
-    const colliding = spatial.collectOverlapping(rect, 0);
-    const alignedXs = [
-      region.x,
-      region.x + region.width - rect.width,
-      region.x + (region.width - rect.width) / 2,
-      clampX(rect.x),
-    ];
-    const belowY = region.y + region.height + gap;
-    const insideTopY = region.y + gap;
-    const insideBottomY = region.y + Math.max(gap, region.height - rect.height - gap);
-    const candidates = [
-      { x: region.x + region.width - rect.width, y: rect.y },
-      { x: region.x + (region.width - rect.width) / 2, y: rect.y },
-      { x: region.x, y: belowY },
-      { x: region.x + region.width - rect.width, y: belowY },
-      { x: region.x + (region.width - rect.width) / 2, y: belowY },
-      { x: region.x, y: insideTopY },
-      { x: region.x + region.width - rect.width, y: insideTopY },
-      { x: region.x + (region.width - rect.width) / 2, y: insideTopY },
-      { x: region.x, y: insideBottomY },
-      { x: region.x + region.width - rect.width, y: insideBottomY },
-      { x: region.x + (region.width - rect.width) / 2, y: insideBottomY },
-      { x: region.x - rect.width - gap, y: region.y },
-      { x: region.x + region.width + gap, y: region.y },
-      { x: region.x - rect.width - gap, y: rect.y },
-      { x: region.x + region.width + gap, y: rect.y },
-    ];
-    for (let i = 0; i < colliding.length; i += 1) {
-      const obs = colliding[i];
-      candidates.push(
-        { x: obs.x + obs.width + gap, y: rect.y },
-        { x: obs.x - rect.width - gap, y: rect.y },
-        { x: rect.x, y: obs.y - rect.height - gap },
-        { x: region.x, y: obs.y - rect.height - gap },
-        { x: rect.x, y: obs.y + obs.height + gap },
-        { x: region.x, y: obs.y + obs.height + gap },
-        { x: obs.x + obs.width + gap, y: obs.y },
-        { x: obs.x - rect.width - gap, y: obs.y },
-      );
-      for (let j = 0; j < alignedXs.length; j += 1) {
-        const ax = alignedXs[j];
-        candidates.push(
-          { x: clampX(ax), y: obs.y - rect.height - gap },
-          { x: clampX(ax), y: obs.y + obs.height + gap },
-        );
-      }
-    }
-    const boundedCandidates = candidates.filter(c => landmarkInBounds(c, bounds));
-    const clampedAnchor = {
-      x: clampX(rect.x),
-      y: Math.min(bounds.maxY, Math.max(bounds.minY, rect.y)),
-    };
-    const resolved = landmarkPickClearCandidateSpatial(rect, boundedCandidates, spatial, gap)
-      || landmarkBoundedSpiralCandidatesSpatial(rect, spatial, gap, bounds, 12)
-      || landmarkPickMinOverlapCandidateSpatial(rect, [clampedAnchor, ...boundedCandidates], spatial);
-    const dx = resolved.x - rect.x;
-    const dy = resolved.y - rect.y;
-    const item = { id: raw.id, x: resolved.x, y: resolved.y, width: rect.width, height: rect.height, dx, dy, shifted: dx !== 0 || dy !== 0 };
-    spatial.insert(item);
-    results.push(item);
-  }
-  return results;
-}
-
-function resolveLandmarkMarkerPlacementsSpatial(markers = [], obstacles = [], { gap = 6 } = {}) {
-  const staticObs = (Array.isArray(obstacles) ? obstacles : []).filter(o => o && o.width > 0 && o.height > 0);
-  const spatial = createRectSpatialGrid(staticObs);
-  const results = [];
-  for (const raw of (Array.isArray(markers) ? markers : [])) {
-    const m = {
-      id: raw.id,
-      x: Number(raw.x) || 0,
-      y: Number(raw.y) || 0,
-      width: Math.max(0, Number(raw.width) || 0),
-      height: Math.max(0, Number(raw.height) || 0),
-    };
-    if (!spatial.overlapsAny(m, 0)) {
-      const kept = { ...m, shifted: false };
-      spatial.insert(kept);
-      results.push(kept);
-      continue;
-    }
-    const colliding = spatial.collectOverlapping(m, 0);
-    const candidates = [];
-    for (let i = 0; i < colliding.length; i += 1) {
-      const obs = colliding[i];
-      const aboveY = obs.y - m.height - gap;
-      const belowY = obs.y + obs.height + gap;
-      const leftX = obs.x - m.width - gap;
-      const rightX = obs.x + obs.width + gap;
-      candidates.push(
-        { x: m.x, y: aboveY },
-        { x: obs.x, y: aboveY },
-        { x: obs.x + obs.width - m.width, y: aboveY },
-        { x: rightX, y: m.y },
-        { x: rightX, y: obs.y },
-        { x: rightX, y: aboveY },
-        { x: leftX, y: m.y },
-        { x: leftX, y: obs.y },
-        { x: leftX, y: aboveY },
-        { x: m.x, y: belowY },
-        { x: obs.x, y: belowY },
-        { x: obs.x + obs.width - m.width, y: belowY },
-        { x: rightX, y: belowY },
-        { x: leftX, y: belowY },
-      );
-    }
-    const resolved = landmarkPickClearCandidateSpatial(m, candidates, spatial, gap)
-      || landmarkSpiralCandidatesSpatial(m, spatial, gap, 16)
-      || m;
-    const item = { ...m, x: resolved.x, y: resolved.y, shifted: resolved.x !== m.x || resolved.y !== m.y };
-    spatial.insert(item);
-    results.push(item);
-  }
-  return results;
 }
 
 export function buildCardPlaceReferenceIndex({ projections = {}, cards = [], regions = null } = {}) {

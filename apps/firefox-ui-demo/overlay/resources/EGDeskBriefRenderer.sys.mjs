@@ -931,6 +931,77 @@ function nonEmptyText(val) {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+function renderBriefCodeCard(doc, codeSpec, { onCopyCode, numbered = true } = {}) {
+  const kind = codeSpec.kind || 'snippet';
+  const card = createEl(doc, 'div', {
+    className: 'egd-vbrief-code-card',
+    data: { kind },
+  });
+  const metaParts = [codeSpec.filename, codeSpec.language];
+  if (numbered && kind === 'diff') metaParts.push('diff');
+  const metaText = metaParts.filter(Boolean).join(' · ') || 'code';
+  const copyBtn = createEl(doc, 'button', {
+    className: 'egd-vbrief-code-copy',
+    attrs: { type: 'button', 'aria-label': '코드 복사' },
+    data: { testid: 'vbrief-code-copy' },
+    text: '복사',
+  });
+  copyBtn.addEventListener('click', () => {
+    if (typeof onCopyCode === 'function') onCopyCode(codeSpec.content, copyBtn);
+  });
+
+  if (!numbered) {
+    card.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
+      createEl(doc, 'span', { className: 'egd-vbrief-code-meta', text: metaText }),
+      copyBtn,
+    ]));
+    card.appendChild(createEl(doc, 'pre', { className: 'egd-vbrief-compare-code' }, [
+      createEl(doc, 'code', { text: codeSpec.content }),
+    ]));
+    return card;
+  }
+
+  const pre = createEl(doc, 'pre', {
+    className: 'egd-vbrief-code-pre',
+    data: { wrap: 'false' },
+  });
+  const wrapBtn = createEl(doc, 'button', {
+    className: 'egd-vbrief-code-wrap',
+    attrs: { type: 'button', 'aria-pressed': 'false', 'aria-label': '코드 줄바꿈 전환' },
+    data: { testid: 'vbrief-code-wrap', active: 'false' },
+    text: '줄바꿈',
+  });
+  wrapBtn.addEventListener('click', () => {
+    const nextWrap = pre.dataset.wrap !== 'true';
+    pre.dataset.wrap = nextWrap ? 'true' : 'false';
+    wrapBtn.setAttribute('aria-pressed', nextWrap ? 'true' : 'false');
+    wrapBtn.dataset.active = nextWrap ? 'true' : 'false';
+  });
+  card.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
+    createEl(doc, 'span', { className: 'egd-vbrief-code-meta', attrs: { title: metaText }, text: metaText }),
+    createEl(doc, 'div', { className: 'egd-vbrief-code-actions' }, [wrapBtn, copyBtn]),
+  ]));
+
+  const highlightSet = new Set(Array.isArray(codeSpec.highlightLines) ? codeSpec.highlightLines : []);
+  const lines = String(codeSpec.content || '').split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const lineText = lines[i];
+    const lineNum = i + 1;
+    const lineData = { line: String(lineNum) };
+    if (highlightSet.has(lineNum)) lineData.highlight = 'true';
+    if (kind === 'diff') lineData.diffLine = classifyDiffLine(lineText);
+    pre.appendChild(createEl(doc, 'div', {
+      className: 'egd-vbrief-code-line',
+      data: lineData,
+    }, [
+      createEl(doc, 'span', { className: 'egd-vbrief-code-ln', attrs: { 'aria-hidden': 'true' }, text: String(lineNum) }),
+      createEl(doc, 'span', { className: 'egd-vbrief-code-text', text: lineText || ' ' }),
+    ]));
+  }
+  card.appendChild(pre);
+  return card;
+}
+
 function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, onAction, svgMarkerPrefix, isInspector = false, userNotes = [] }) {
   const section = createEl(doc, 'section', {
     className: 'egd-vbrief-block',
@@ -1252,27 +1323,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           col.appendChild(ul);
         }
         if (side.code?.content) {
-          const cmpCodeCard = createEl(doc, 'div', { className: 'egd-vbrief-code-card', data: { kind: side.code.kind || 'snippet' } });
-          const cmpMeta = [side.code.filename, side.code.language].filter(Boolean).join(' · ') || 'code';
-          const cmpCopyBtn = createEl(doc, 'button', {
-            className: 'egd-vbrief-code-copy',
-            attrs: { type: 'button', 'aria-label': '코드 복사' },
-            data: { testid: 'vbrief-code-copy' },
-            text: '복사',
-          });
-          cmpCopyBtn.addEventListener('click', () => {
-            if (typeof onCopyCode === 'function') onCopyCode(side.code.content, cmpCopyBtn);
-          });
-          cmpCodeCard.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
-            createEl(doc, 'span', { className: 'egd-vbrief-code-meta', text: cmpMeta }),
-            cmpCopyBtn,
-          ]));
-          cmpCodeCard.appendChild(
-            createEl(doc, 'pre', { className: 'egd-vbrief-compare-code' }, [
-              createEl(doc, 'code', { text: side.code.content }),
-            ])
-          );
-          col.appendChild(cmpCodeCard);
+          col.appendChild(renderBriefCodeCard(doc, side.code, { onCopyCode, numbered: false }));
         }
         return col;
       };
@@ -1287,63 +1338,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
     }
 
     case 'code': {
-      const card = createEl(doc, 'div', {
-        className: 'egd-vbrief-code-card',
-        data: { kind: block.kind || 'snippet' },
-      });
-      const metaText = [block.filename, block.language, block.kind === 'diff' ? 'diff' : '']
-        .filter(Boolean)
-        .join(' · ') || 'code';
-      const pre = createEl(doc, 'pre', {
-        className: 'egd-vbrief-code-pre',
-        data: { wrap: 'false' },
-      });
-      const wrapBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-code-wrap',
-        attrs: { type: 'button', 'aria-pressed': 'false', 'aria-label': '코드 줄바꿈 전환' },
-        data: { testid: 'vbrief-code-wrap', active: 'false' },
-        text: '줄바꿈',
-      });
-      wrapBtn.addEventListener('click', () => {
-        const nextWrap = pre.dataset.wrap !== 'true';
-        pre.dataset.wrap = nextWrap ? 'true' : 'false';
-        wrapBtn.setAttribute('aria-pressed', nextWrap ? 'true' : 'false');
-        wrapBtn.dataset.active = nextWrap ? 'true' : 'false';
-      });
-      const copyBtn = createEl(doc, 'button', {
-        className: 'egd-vbrief-code-copy',
-        attrs: { type: 'button', 'aria-label': '코드 복사' },
-        data: { testid: 'vbrief-code-copy' },
-        text: '복사',
-      });
-      copyBtn.addEventListener('click', () => {
-        if (typeof onCopyCode === 'function') {
-          onCopyCode(block.content, copyBtn);
-        }
-      });
-      card.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
-        createEl(doc, 'span', { className: 'egd-vbrief-code-meta', attrs: { title: metaText }, text: metaText }),
-        createEl(doc, 'div', { className: 'egd-vbrief-code-actions' }, [wrapBtn, copyBtn]),
-      ]));
-
-      const highlightSet = new Set(Array.isArray(block.highlightLines) ? block.highlightLines : []);
-      const lines = String(block.content || '').split('\n');
-      for (let i = 0; i < lines.length; i++) {
-        const lineText = lines[i];
-        const lineNum = i + 1;
-        const lineData = { line: String(lineNum) };
-        if (highlightSet.has(lineNum)) lineData.highlight = 'true';
-        if (block.kind === 'diff') lineData.diffLine = classifyDiffLine(lineText);
-        pre.appendChild(createEl(doc, 'div', {
-          className: 'egd-vbrief-code-line',
-          data: lineData,
-        }, [
-          createEl(doc, 'span', { className: 'egd-vbrief-code-ln', attrs: { 'aria-hidden': 'true' }, text: String(lineNum) }),
-          createEl(doc, 'span', { className: 'egd-vbrief-code-text', text: lineText || ' ' }),
-        ]));
-      }
-      card.appendChild(pre);
-      contentHost.appendChild(card);
+      contentHost.appendChild(renderBriefCodeCard(doc, block, { onCopyCode }));
       break;
     }
 
@@ -1736,53 +1731,7 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           panel.appendChild(ul);
         }
         if (tab.code?.content) {
-          const codeCard = createEl(doc, 'div', {
-            className: 'egd-vbrief-code-card',
-            data: { kind: tab.code.kind || 'snippet' },
-          });
-          const metaText = [tab.code.filename, tab.code.language, tab.code.kind === 'diff' ? 'diff' : '']
-            .filter(Boolean)
-            .join(' · ') || 'code';
-          const pre = createEl(doc, 'pre', {
-            className: 'egd-vbrief-code-pre',
-            data: { wrap: 'false' },
-          });
-          const wrapBtn = createEl(doc, 'button', {
-            className: 'egd-vbrief-code-wrap',
-            attrs: { type: 'button', 'aria-pressed': 'false', 'aria-label': '코드 줄바꿈 전환' },
-            data: { testid: 'vbrief-code-wrap', active: 'false' },
-            text: '줄바꿈',
-          });
-          wrapBtn.addEventListener('click', () => {
-            const nextWrap = pre.dataset.wrap !== 'true';
-            pre.dataset.wrap = nextWrap ? 'true' : 'false';
-            wrapBtn.setAttribute('aria-pressed', nextWrap ? 'true' : 'false');
-            wrapBtn.dataset.active = nextWrap ? 'true' : 'false';
-          });
-          const copyBtn = createEl(doc, 'button', {
-            className: 'egd-vbrief-code-copy',
-            attrs: { type: 'button', 'aria-label': '코드 복사' },
-            data: { testid: 'vbrief-code-copy' },
-            text: '복사',
-          });
-          copyBtn.addEventListener('click', () => {
-            if (typeof onCopyCode === 'function') onCopyCode(tab.code.content, copyBtn);
-          });
-          codeCard.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-bar' }, [
-            createEl(doc, 'span', { className: 'egd-vbrief-code-meta', attrs: { title: metaText }, text: metaText }),
-            createEl(doc, 'div', { className: 'egd-vbrief-code-actions' }, [wrapBtn, copyBtn]),
-          ]));
-          const lines = String(tab.code.content).split('\n');
-          for (let li = 0; li < lines.length; li++) {
-            const lineData = { line: String(li + 1) };
-            if (tab.code.kind === 'diff') lineData.diffLine = classifyDiffLine(lines[li]);
-            pre.appendChild(createEl(doc, 'div', { className: 'egd-vbrief-code-line', data: lineData }, [
-              createEl(doc, 'span', { className: 'egd-vbrief-code-ln', attrs: { 'aria-hidden': 'true' }, text: String(li + 1) }),
-              createEl(doc, 'span', { className: 'egd-vbrief-code-text', text: lines[li] || ' ' }),
-            ]));
-          }
-          codeCard.appendChild(pre);
-          panel.appendChild(codeCard);
+          panel.appendChild(renderBriefCodeCard(doc, tab.code, { onCopyCode }));
         }
         if (tab.cardRef && typeof onSpotlight === 'function') {
           const jump = createEl(doc, 'button', {
