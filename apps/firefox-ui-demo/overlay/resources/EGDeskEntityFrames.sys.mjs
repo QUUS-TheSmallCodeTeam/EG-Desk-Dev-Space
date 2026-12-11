@@ -1137,10 +1137,35 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       : (a.rect.y - (b.rect.y + b.rect.height));
 
     let x1; let y1; let x2; let y2; let d; let midX; let midY;
-    const preferHorizontal = (hGap >= 0 && vGap >= 0)
+    // Detect intermediate frames obstructing a multi-row wrap-around corridor (e.g. Row 1 Col 3 -> Row 2 Col 1)
+    const spanMinX = Math.min(a.rect.x + a.rect.width, b.rect.x + b.rect.width);
+    const spanMaxX = Math.max(a.rect.x, b.rect.x);
+    const spanMinY = Math.min(a.rect.y, b.rect.y);
+    const spanMaxY = Math.max(a.rect.y + a.rect.height, b.rect.y + b.rect.height);
+    const horizontalBlocked = hGap >= 0 && vGap >= 24 && Array.from(byId.values()).some((other) => {
+      if (other.frame.frameId === a.frame.frameId || other.frame.frameId === b.frame.frameId) return false;
+      const o = other.rect;
+      return o.x < spanMaxX && (o.x + o.width) > spanMinX && o.y < spanMaxY && (o.y + o.height) > spanMinY;
+    });
+    const preferHorizontal = !horizontalBlocked && ((hGap >= 0 && vGap >= 0)
       ? (hGap >= vGap || (hGap >= 24 && vGap < 24))
-      : (hGap >= 0 && vGap < 0);
-    if (preferHorizontal) {
+      : (hGap >= 0 && vGap < 0));
+    if (horizontalBlocked) {
+      // Route cleanly along the empty inter-row horizontal aisle instead of cutting across intermediate frames
+      x1 = Math.round(aCx);
+      y1 = Math.round(ttb ? a.rect.y + a.rect.height : a.rect.y);
+      x2 = Math.round(bCx);
+      y2 = Math.round(ttb ? b.rect.y : b.rect.y + b.rect.height);
+      const gutterY = Math.round((y1 + y2) / 2);
+      const dy = ttb ? 1 : -1;
+      const dx = x2 >= x1 ? 1 : -1;
+      const halfV = Math.abs(gutterY - y1);
+      const spanH = Math.abs(x2 - x1);
+      const r = Math.max(4, Math.min(18, Math.floor(halfV * 0.75), Math.floor(spanH * 0.35)));
+      midX = Math.round((x1 + x2) / 2);
+      midY = gutterY;
+      d = `M ${x1} ${y1} L ${x1} ${gutterY - dy * r} Q ${x1} ${gutterY} ${x1 + dx * r} ${gutterY} L ${x2 - dx * r} ${gutterY} Q ${x2} ${gutterY} ${x2} ${gutterY + dy * r} L ${x2} ${y2}`;
+    } else if (preferHorizontal) {
       x1 = Math.round(ltr ? a.rect.x + a.rect.width : a.rect.x);
       y1 = Math.round(aCy);
       x2 = Math.round(ltr ? b.rect.x : b.rect.x + b.rect.width);

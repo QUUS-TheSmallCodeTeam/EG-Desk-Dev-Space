@@ -421,7 +421,7 @@ function initializeAgentWikiDb(db) {
   if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') {
     throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'WAL journal mode could not be enabled')
   }
-  db.exec('PRAGMA synchronous=FULL;')
+  db.exec('PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=200; PRAGMA journal_size_limit=4194304;')
   if (db.prepare('PRAGMA synchronous').get().synchronous !== 2) {
     throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'FULL durability could not be enabled')
   }

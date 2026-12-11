@@ -36077,8 +36077,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   min-width: 0;
 }
 :root.egd-design-virtual .egd-vbrief-canvas-callout {
-  top: auto;
-  bottom: calc(100% + 8px);
+  top: calc(100% + 8px);
+  bottom: auto;
 }
 :root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-header-bar {
   flex-wrap: wrap;

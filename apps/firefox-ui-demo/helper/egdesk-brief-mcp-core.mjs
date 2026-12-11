@@ -803,7 +803,7 @@ export function createBriefMcpServer({
             protocolVersion: BRIEF_MCP_PROTOCOL_VERSIONS.includes(asked) ? asked : BRIEF_MCP_PROTOCOL_VERSIONS[0],
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: BRIEF_MCP_SERVER_NAME, version: BRIEF_MCP_SERVER_VERSION },
-            instructions: 'Use egdesk_brief_templates to inspect the visual blocks, call egdesk_present_brief to display rich visual explanations directly inside the user\'s running EG-Desk, and call egdesk_resource_utilization to inspect live machine/quota posture for clean self-regulation.',
+            instructions: 'Follow Philosophy #12: keep simple <=3-line answers quietly in chat; for comparisons, architectures, causal flows, or multi-card/file explanations, inspect visual blocks with egdesk_brief_templates and proactively call egdesk_present_brief to open an interactive Canvas Visual Brief with a concise 1-line chat pointer. Call egdesk_resource_utilization to inspect live machine/quota posture for clean self-regulation.',
           },
         }
       }

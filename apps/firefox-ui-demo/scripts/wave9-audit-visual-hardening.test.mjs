@@ -457,7 +457,7 @@ test('Wave 9 static invariants: InputKeycast hoisted before use, detachBoardThre
   assert.ok(ontoJs.includes('ondblclick:') && ontoJs.includes('triggerPromoteFrameForSubject'), 'Ontology graph subject node supports dblclick -> Concept Frame jump');
 
   const css = fs.readFileSync(path.join(APP_ROOT, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
-  assert.ok(css.includes('bottom: calc(100% + 8px);'), 'Tour callout floats above card header');
+  assert.ok(css.includes('top: calc(100% + 8px);'), 'Tour callout floats below card as museum-plaque caption (zero header/frame occlusion)');
   assert.ok(css.includes('#egd-focus-split-divider {\n  background: var(--egd-surface-elevated);'), 'Focus split divider seals wood-seam leak');
   assert.ok(css.includes('rect.egd-ontology-graph-label-bg'), 'SVG namespace-safe label-bg fill rule present');
   assert.equal(css.includes('stroke-width: 4px;'), false, 'Flow 12 3px halo invariant preserved');
