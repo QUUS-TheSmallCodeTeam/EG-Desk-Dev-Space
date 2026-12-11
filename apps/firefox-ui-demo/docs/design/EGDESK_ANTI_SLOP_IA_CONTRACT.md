@@ -3,6 +3,7 @@
 - **Status**: Canonical Single Source of Truth (Post-Video Overhaul 2026-12-10; reconciled with shipped Physical-World UX & Visual Graph craft 2026-12-11, `b8c3bec7`)
 - **Scope**: Topbar, `⌘K` Command Search, Minimap, Board Switcher, Settings -> Advanced Diagnostics, Chat Card, Side-Dock Visual Brief, Spatial Interactions, and Repo Guardrails.
 - **Purpose**: Prevent Worker A / Worker B feature duplication and keep EG-Desk feeling like **ONE integrated native macOS application** (Claude Desktop / Codex / Antigravity / Arc caliber) rather than bolted-together web dashboards or ERP tools.
+- **Related Docs**: [`EGDESK_UIUX_PHILOSOPHY.md`](./EGDESK_UIUX_PHILOSOPHY.md), [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md), [`EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md), [`EGDESK_POV_TIMESERIAL_HARNESS.md`](./EGDESK_POV_TIMESERIAL_HARNESS.md)
 
 ---
 

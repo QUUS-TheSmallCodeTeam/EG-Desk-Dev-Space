@@ -15,11 +15,11 @@
 
 ## 제품/QA/Agent 경계
 
-- `DESK_AGENDA_CARD_RUNTIME_MODEL.md`의 *Viewport and Zoom Coordinates*와 `VIEWPORT_LAYOUT_INTERACTION_MODEL.md`의 *Placement Operations*는 좌표/배치 기준이다. 배치 엔진 `EGDeskCanvasLayout.sys.mjs`의 `arrangeWithoutOverlap`은 **명시적 배치 명령**이다. 검사 API가 아니다.
+- [`DESK_AGENDA_CARD_RUNTIME_MODEL.md`](./DESK_AGENDA_CARD_RUNTIME_MODEL.md)의 *Viewport and Zoom Coordinates*와 [`VIEWPORT_LAYOUT_INTERACTION_MODEL.md`](./VIEWPORT_LAYOUT_INTERACTION_MODEL.md)의 *Placement Operations*는 좌표/배치 기준이다. 배치 엔진 `EGDeskCanvasLayout.sys.mjs`의 `arrangeWithoutOverlap`은 **명시적 배치 명령**이다. 검사 API가 아니다.
 - `scripts/verify-firefox-mcp-headless-ui-regression.mjs`의 `observeReachabilityDockPoint`는 과거의 직접적인 구현 선례다. Chat Dock 버튼의 조상 클리핑과 3×3 포인터 도달성을 검사하는 **QA 도구**다. 제품 Agent가 Desk 전체를 볼 수 있다는 뜻이 아니다.
 - 공용 Board의 이번 로컬 검사는 해당 프로필에서 읽을 수 있고 실제 마운트된 창만 다룬다. 한 번의 관찰 안에서만 유효한 기호를 쓰고, 제목·본문·브라우저 화면·키·권한 없는 방해물의 신원은 출력하지 않는다. 결과는 관찰 순간에만 해당한다. 퍼센트 가시성, 브라우저 내부 DOM, 다른 사람의 화면, 상대의 배치를 반환하지 않는다.
 - 제품 모델 자동 전송은 **없다**. 나중에 Agent가 이를 조회하려면 `누가 / 어느 projection / 어떤 소스 / 어떤 목적·기한`을 별도 읽기 권한으로 확인하고, 수집 전과 반환 전에 같은 권한을 재검사해야 한다. 협업 보드 참여나 모델 옵션을 그 권한으로 대신하지 않는다. 범용 privileged `evaluateChrome`은 격리된 QA 전용이다.
 
 AI가 표식을 **만드는** 기존 설계는 [AI Canvas Annotation Layer: Core Idea / Coordinate Model / Agent Workflow](./AI_CANVAS_ANNOTATION_LAYER.md#core-idea)에 있다. 대상 카드 내부의 정규화 좌표로 받은 구조를 편집 가능한 도형으로 렌더하는 계약이다. 2D 작업면을 **읽고** 어떤 사실까지 보고할 수 있는지와는 별도의 방향이다. 이번 검사는 이 읽는 방향을 보강한다.
 
-단독 화면 점검을 넘어 현실의 비선형·끼어들기·다중 맥락 겹침 관점에서 시뮬레이션과 `.mp4` 영상을 탐색·서술하는 검수 철학은 [EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)에 정의한다.
+단독 화면 점검을 넘어 현실의 비선형·끼어들기·다중 맥락 겹침 관점에서 시뮬레이션과 `.mp4` 영상을 탐색·서술하는 검수 철학은 [EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)에, 이러한 단일 순간 공간 프로브를 시계열 틱(`t0 -> t1 -> t2`)과 POV 정보 지평 하네스로 소비하는 구조는 [EGDESK_POV_TIMESERIAL_HARNESS.md](./design/EGDESK_POV_TIMESERIAL_HARNESS.md)에 정의한다.

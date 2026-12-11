@@ -6,6 +6,8 @@
   - [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (Entity Frames · `캔버스에 묶기`)
   - [`EGDESK_AGENT_CAMERA_FOLLOW.md`](./EGDESK_AGENT_CAMERA_FOLLOW.md) (5단계 공간 줌 카메라 추종 · `desk -> board -> entity -> card -> detail`)
   - [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./EGDESK_ANTI_SLOP_IA_CONTRACT.md) (Physical-World UX · `1동작=1액션` · Anti-ERP)
+  - [`EGDESK_ONTOLOGY_WORLD.md`](./EGDESK_ONTOLOGY_WORLD.md) (Situated POV · 3중 경계 원칙)
+  - [`EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) & [`EGDESK_POV_TIMESERIAL_HARNESS.md`](./EGDESK_POV_TIMESERIAL_HARNESS.md) (시계열 `.mp4` 흐름 검수 · 하네스)
   - [`EGDESK_UIUX_PHILOSOPHY.md`](./EGDESK_UIUX_PHILOSOPHY.md)
 
 ---

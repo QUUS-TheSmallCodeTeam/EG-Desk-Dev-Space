@@ -4,7 +4,7 @@
 - **Primary Modules**: `apps/firefox-ui-demo/overlay/resources/EGDeskEntityFrames.sys.mjs`, `apps/firefox-ui-demo/overlay/resources/EGDeskOntologyMapV2.sys.mjs`
 - **Ontology UI Entry**: `apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs`
 - **Verification Suites**: `apps/firefox-ui-demo/scripts/egdesk-entity-frames.test.mjs`, [Visual Ontology Graph suite](../../scripts/egdesk%2Dontology-visual-graph.test.mjs)
-- **Related Docs**: `EGDESK_ONTOLOGY_WORLD.md`, `EGDESK_ANTI_SLOP_IA_CONTRACT.md`, `ONTOLOGY_CANVAS_RENDERING.md`
+- **Related Docs**: [`EGDESK_ONTOLOGY_WORLD.md`](./EGDESK_ONTOLOGY_WORLD.md), [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./EGDESK_ANTI_SLOP_IA_CONTRACT.md), [`EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./EGDESK_RESOURCE_UTILIZATION_THEORY.md), [`EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./EGDESK_SEMANTIC_METAPHOR_ZOOM.md) (next-wave foldable metaphor zoom), [`../ONTOLOGY_CANVAS_RENDERING.md`](../ONTOLOGY_CANVAS_RENDERING.md)
 
 ---
 

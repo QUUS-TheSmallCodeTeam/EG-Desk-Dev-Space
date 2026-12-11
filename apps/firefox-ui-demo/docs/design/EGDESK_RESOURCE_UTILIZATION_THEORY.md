@@ -2,7 +2,7 @@
 
 > **목적**: 물리 세계의 인간이 생존 본능으로 체화한 **"낭비 회피(과소비 억제 + 소멸성 재고 활용)"** 원리를 디지털 에이전트의 운영 모델로 정식화한다.
 > **핵심 원칙**: 책상 위에서 상상한 이론식이나 임의의 고정 모드로 만들지 않고, **실제 사용자의 대화 데이터베이스와 로컬 기기·사용량 실측 기록에서 해당 사례를 먼저 추출**해, 그 실물 데이터 위에서 매 시점 연속적으로 계산·자가조절하는 실전 시스템을 구축한다.
-> **구현 현황 (`2026-12-11`, `b1105d88`)**: **Phase R1-R5 구현 및 검증 완료**. `helper/resource-utilization.mjs`, macOS `vm_stat` 활성 메모리 텔레메트리(`memBasis: "macos-vm-stat-active"`), 로컬 `0600` 소멸성 쿼터 일정 CRUD(`GET/POST/DELETE /v1/resource-utilization/quotas[/:id]`), Settings `계정` -> `할당량 초기화 일정` UI(온톨로지 그래프 실시간 동기화), 8번째 MCP 도구 `egdesk_resource_utilization`, 73/73 실측 코퍼스 리플레이 통과.
+> **구현 현황 (`2026-12-11`, `b1105d88` · Visual Graph 동기화 `b8c3bec7`)**: **Phase R1-R5 구현 및 검증 완료**. `helper/resource-utilization.mjs`, macOS `vm_stat` 활성 메모리 텔레메트리(`memBasis: "macos-vm-stat-active"`), 로컬 `0600` 소멸성 쿼터 일정 CRUD(`GET/POST/DELETE /v1/resource-utilization/quotas[/:id]`), Settings `계정` -> `할당량 초기화 일정` UI([`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) 온톨로지 그래프 실시간 동기화), 8번째 MCP 도구 `egdesk_resource_utilization`, 73/73 실측 코퍼스 리플레이 통과.
 
 ---
 
@@ -24,7 +24,7 @@
 
 ## 2. 왜 EG-Desk 온톨로지에서 구조적으로 가능한가
 
-일반 챗봇은 "지금 한 턴의 프롬프트"만 보지만, EG-Desk의 온톨로지 세계 모델(`EGDESK_ONTOLOGY_WORLD.md`)은 아래 두 축을 단순 메모 문장이 아니라 **시스템이 직접 읽고 계산할 수 있는 기본 데이터 구조**로 다룬다.
+일반 챗봇은 "지금 한 턴의 프롬프트"만 보지만, EG-Desk의 온톨로지 세계 모델([`EGDESK_ONTOLOGY_WORLD.md`](./EGDESK_ONTOLOGY_WORLD.md))은 아래 두 축을 단순 메모 문장이 아니라 **시스템이 직접 읽고 계산할 수 있는 기본 데이터 구조**로 다룬다.
 
 1. **실물(Physical & Real Resource Objects)**
    - **로컬 컴퓨팅 실물**: CPU 부하, 가용 RAM, Disk 여유 공간, 배터리 잔량/전원 연결 여부, 사용자 포그라운드 활성 상태 (이미 EG-Desk 상단 리소스 가젯과 호스트 텔레메트리가 수집).

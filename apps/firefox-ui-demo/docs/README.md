@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell Documentation Index
 
-- **Updated**: 2026-12-11 (`c04ffded` + Input Keycast HUD spec)
+- **Updated**: 2026-12-12 (`77e13d16` + POV & Time-Serial Harness consolidation)
 - **Scope**: Authoritative map of active architecture specs, agent/MCP guides, runtime contracts, decision-loop logs, and historical archives under `apps/firefox-ui-demo/docs/`.
 - **App Entry**: [`../README.md`](../README.md) · **Repo Docs Entry**: [`../../../docs/README.md`](../../../docs/README.md)
 
@@ -23,6 +23,7 @@ Read these first to understand the shipped `2026-12-11` EG-Desk Firefox Shell ar
 | [`design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md) | Product, Surface & Ontology Engineers | Proposed Core Spec (2026-12-11): Semantic Metaphor Zoom, Foldable Physical-World Containers, and 2-Layer Macro/Meso Flow Visualization (explaining causal & temporal flow across and inside openable task containers). |
 | [`design/EGDESK_INPUT_KEYCAST_HUD.md`](./design/EGDESK_INPUT_KEYCAST_HUD.md) | Surface & QA Engineers | Proposed Design Spec (2026-12-11): Privacy-first opt-in edge Input Keycast HUD (`키 입력 표시`) for live shortcut/combo visibility and multimodal `.mp4` video QA review. |
 | [`design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) | Surface & QA Engineers | Active QA Philosophy (2026-12-12): Non-linear, interruption-driven simulation & video review philosophy, 4-platform empirical Expert Blind Spot taxonomy (`6,264` sessions / `801` verified blind spots), POV-grounded Blind Visual Auditor protocol, and illustrative Flow 17 findings. |
+| [`design/EGDESK_POV_TIMESERIAL_HARNESS.md`](./design/EGDESK_POV_TIMESERIAL_HARNESS.md) | Surface, Ontology & QA Engineers | Canonical Architecture Spec (2026-12-12): Why LLMs lack visuospatial & time-serial cognition (`72.7%` static-vision failure paradox), 7 deterministic computational harness primitives (`Horizon_k`, Action-Transition Probes, High-Frequency Box-Delta Sketchpad, Epoch Clocks, World-Tick Bus, Invariant Ledger, Dry-Run Blast-Radius Sandbox), and `egdesk.pov-auditor-packet/1` Context Firewall schema. |
 
 ---
 

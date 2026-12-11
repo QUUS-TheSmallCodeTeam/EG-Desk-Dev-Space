@@ -1,11 +1,12 @@
 # EG-Desk Realistic Simulation & Video Design Review Philosophy (실사용 맥락 기반 시뮬 · 영상 검수 철학)
 
-- **Status**: Active QA & Design Review Philosophy (2026-12-11)
+- **Status**: Active QA & Design Review Philosophy (2026-12-12)
 - **Owner**: EG-Desk Surface Engineering & Visual QA
 - **Related Docs**:
   - [`../DESK_SPATIAL_AUDIT.md`](../DESK_SPATIAL_AUDIT.md)
   - [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./EGDESK_ANTI_SLOP_IA_CONTRACT.md)
   - [`EGDESK_ONTOLOGY_WORLD.md`](./EGDESK_ONTOLOGY_WORLD.md)
+  - [`EGDESK_POV_TIMESERIAL_HARNESS.md`](./EGDESK_POV_TIMESERIAL_HARNESS.md)
   - [`EGDESK_UIUX_PHILOSOPHY.md`](./EGDESK_UIUX_PHILOSOPHY.md)
   - [`EGDESK_INPUT_KEYCAST_HUD.md`](./EGDESK_INPUT_KEYCAST_HUD.md)
 
@@ -85,7 +86,7 @@ AI 검수 에이전트는 코드를 읽을 수 있고 인지 피로도가 0에 �
 
 ## 1.7 POV 기반 Blind Visual Auditor 구조적 패치 프로토콜
 
-실측에서 드러난 **`65.6%` 완료 과신율**과 **`26.2%` 보고도 못 보는 시각 착시**를 동시에 차단하기 위해, 시각·UX 검수 시 아래 5가지 구조적 패치를 적용한다. (단순 "스샷 찍어보기"는 패치가 아니다.)
+실측에서 드러난 **`65.6%` 완료 과신율**과 **`26.2%` 보고도 못 보는 시각 착시**를 동시에 차단하기 위해, 시각·UX 검수 시 아래 5가지 구조적 패치를 적용한다. (단순 "스샷 찍어보기"는 패치가 아니다. 실행 가능한 시계열 틱·정보 지평 패킷 스키마 `egdesk.pov-auditor-packet/1` 및 7대 컴퓨팅 하네스 프리미티브는 [`EGDESK_POV_TIMESERIAL_HARNESS.md`](./EGDESK_POV_TIMESERIAL_HARNESS.md)에 정의한다.)
 
 1. **정보 격리 장벽 (Context Firewall: 1인칭 당사자 POV 강제)**
    - 시각 검수자(Blind Visual Auditor)에게 **소스 코드, CSS diff, 구현자의 "수정 완료" 보고서, 내부 설계 토론을 일절 전달하지 않는다.**
