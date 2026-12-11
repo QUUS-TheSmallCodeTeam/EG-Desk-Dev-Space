@@ -930,6 +930,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     ensureOpen()
     if (typeof action !== 'function') throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Transaction callback is required')
     if (txDepth > 0) return action()
+    const prevPending = pendingForensicCheckpoint
     db.exec('BEGIN IMMEDIATE')
     txDepth += 1
     let committed = false
@@ -939,6 +940,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       committed = true
       return result
     } catch (error) {
+      pendingForensicCheckpoint = prevPending
       try { db.exec('ROLLBACK') } catch { /* preserve original failure */ }
       throw error
     } finally {

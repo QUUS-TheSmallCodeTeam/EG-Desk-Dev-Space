@@ -57,22 +57,40 @@ function closestMatch(el, predicate) {
   let cur = el;
   let depth = 0;
   while (cur && depth < 64) {
-    if (predicate(cur)) return cur;
-    cur = cur.parentElement || cur.parentNode || cur.host || null;
+    try {
+      if (predicate(cur)) return cur;
+    } catch {}
+    try {
+      cur = cur.parentElement || cur.parentNode || cur.host || null;
+    } catch {
+      return null;
+    }
     depth += 1;
   }
   return null;
 }
 
-function isEditableElementNode(node) {
-  const tag = String(node.tagName || node.localName || '').toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
-  if (node.isContentEditable === true) return true;
-  const rawCe = typeof node.getAttribute === 'function' ? node.getAttribute('contenteditable') : null;
-  if (rawCe !== null && rawCe !== undefined) {
-    const ce = String(rawCe).toLowerCase();
-    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+function getTagLower(node) {
+  try {
+    return String(node?.tagName || node?.localName || '').toLowerCase();
+  } catch {
+    return '';
   }
+}
+
+function isEditableElementNode(node) {
+  const tag = getTagLower(node);
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  try {
+    if (node.isContentEditable === true) return true;
+  } catch {}
+  try {
+    const rawCe = typeof node.getAttribute === 'function' ? node.getAttribute('contenteditable') : null;
+    if (rawCe !== null && rawCe !== undefined) {
+      const ce = String(rawCe).toLowerCase();
+      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+    }
+  } catch {}
   if (getAttr(node, 'role') === 'textbox') return true;
   return false;
 }
@@ -89,13 +107,17 @@ export function classifyKeycastTarget(target) {
   if (!target) return 'none';
 
   const sensitiveAncestor = closestMatch(target, (node) => {
-    const tag = String(node.tagName || node.localName || '').toLowerCase();
+    const tag = getTagLower(node);
     const type = getAttr(node, 'type').toLowerCase();
     if (tag === 'input' && type === 'password') return true;
     if (getAttr(node, 'data-egd-sensitive-input') === 'true') return true;
-    if (node.dataset?.egdSensitiveInput === 'true') return true;
+    try {
+      if (node.dataset?.egdSensitiveInput === 'true') return true;
+    } catch {}
     if (getAttr(node, 'data-codex-role') === 'auth') return true;
-    if (node.dataset?.codexRole === 'auth') return true;
+    try {
+      if (node.dataset?.codexRole === 'auth') return true;
+    } catch {}
     if (tag === 'input' || tag === 'textarea' || isEditableElementNode(node)) {
       const hint = [
         getAttr(node, 'name'),
@@ -111,7 +133,7 @@ export function classifyKeycastTarget(target) {
   if (sensitiveAncestor) return 'sensitive';
 
   const editableAncestor = closestMatch(target, (node) => {
-    const tag = String(node.tagName || node.localName || '').toLowerCase();
+    const tag = getTagLower(node);
     if (tag === 'browser' || tag === 'iframe' || tag === 'webview') return true;
     return isEditableElementNode(node);
   });

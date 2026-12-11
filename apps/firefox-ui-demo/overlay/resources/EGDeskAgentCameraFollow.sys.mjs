@@ -788,7 +788,7 @@ export function createAgentCameraFollowController({
     const isToggleOrPillEvent = ev => Boolean(findClosestInEvent(ev, TOGGLE_OR_PILL_SELECTORS));
 
     const resolveCardIdFromEvent = ev => {
-      const card = findClosestInEvent(ev, ['.egd-canvas-card[id]', '.egd-canvas-card'], { requireNonEmptyId: true });
+      const card = findClosestInEvent(ev, ['.egd-canvas-card[id]:not([id=""])', '.egd-canvas-card[id]', '.egd-canvas-card'], { requireNonEmptyId: true });
       try {
         return (typeof card?.id === 'string' && card.id) ? card.id : null;
       } catch {
