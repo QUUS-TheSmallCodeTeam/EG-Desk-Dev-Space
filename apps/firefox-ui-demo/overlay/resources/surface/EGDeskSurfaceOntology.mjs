@@ -1864,7 +1864,9 @@ export function createOntologyZone(deps) {
       const estimateTextPx = (text, fs) => {
         let px = 0;
         for (const ch of String(text || '')) {
-          px += (/[\u1100-\u11FF\u3000-\u9FFF\uAC00-\uD7AF]/.test(ch) ? fs * 1.02 : fs * 0.62);
+          if (/[\u1100-\u11FF\u3000-\u9FFF\uAC00-\uD7AF]/.test(ch)) px += fs * 1.02;
+          else if (/[A-Z0-9%]/.test(ch)) px += fs * 0.78;
+          else px += fs * 0.62;
         }
         return px;
       };
@@ -1873,9 +1875,9 @@ export function createOntologyZone(deps) {
       const hasSubLabel = Boolean(isLiveRes && node.subLabel);
       const primaryW = estimateTextPx(node.shortLabel, labelFsNum);
       const subW = hasSubLabel ? estimateTextPx(node.subLabel, subFsNum) : 0;
-      const bgW = Math.ceil(Math.max(primaryW, subW) + 16);
+      const bgW = Math.ceil(Math.max(primaryW, subW) + 18);
       const bgTop = Math.round(labelY - labelFsNum - 2);
-      const bgBottom = hasSubLabel ? Math.ceil(labelY + subLabelGap + 5) : Math.ceil(labelY + 5);
+      const bgBottom = hasSubLabel ? Math.ceil(labelY + subLabelGap + 7) : Math.ceil(labelY + 5);
       const bgH = Math.max(16, bgBottom - bgTop);
       const bgX = labelAnchor === 'start'
         ? Math.round(labelX - 7)

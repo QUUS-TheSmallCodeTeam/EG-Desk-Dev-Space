@@ -1161,7 +1161,9 @@ export function computeConceptFlowEdges(frames = [], links = []) {
       const dx = x2 >= x1 ? 1 : -1;
       const halfV = Math.abs(gutterY - y1);
       const spanH = Math.abs(x2 - x1);
-      const r = Math.max(4, Math.min(18, Math.floor(halfV * 0.75), Math.floor(spanH * 0.35)));
+      const r = spanH < 8
+        ? Math.floor(spanH / 2)
+        : Math.max(4, Math.min(18, Math.floor(halfV * 0.75), Math.floor(spanH * 0.35)));
       midX = Math.round((x1 + x2) / 2);
       midY = gutterY;
       d = `M ${x1} ${y1} L ${x1} ${gutterY - dy * r} Q ${x1} ${gutterY} ${x1 + dx * r} ${gutterY} L ${x2 - dx * r} ${gutterY} Q ${x2} ${gutterY} ${x2} ${gutterY + dy * r} L ${x2} ${y2}`;
@@ -1342,7 +1344,26 @@ export function createEntityFrameController(doc, options = {}) {
   const syncFlowEdges = () => {
     flowEdgesSyncedOnce = true;
     const activeLinks = readActiveLinks();
-    const edges = computeConceptFlowEdges(store.listFrames(), activeLinks);
+    const measuredFrames = store.listFrames().map((frame) => {
+      if (!frame || frame.collapsed === true) return frame;
+      const dom = nodes.get(frame.frameId);
+      const liveW = Number(dom?.root?.offsetWidth) || 0;
+      const liveH = Number(dom?.root?.offsetHeight) || 0;
+      const baseW = Number(frame.bounds?.width) || 0;
+      const baseH = Number(frame.bounds?.height) || 0;
+      if (liveW > baseW || liveH > baseH) {
+        return {
+          ...frame,
+          bounds: {
+            ...frame.bounds,
+            width: Math.max(baseW, liveW),
+            height: Math.max(baseH, liveH),
+          },
+        };
+      }
+      return frame;
+    });
+    const edges = computeConceptFlowEdges(measuredFrames, activeLinks);
     if (!edges.length) {
       if (flowSvg) {
         flowSvg.hidden = true;

@@ -225,7 +225,7 @@ export function planBoardSwitchThreadTransition({
     };
   }
   if (boardThreadBindUi === true && toBoardId) {
-    const boardBound = safeThreads.find((t) => t.type === 'group' && t.boardId === toBoardId);
+    const boardBound = safeThreads.find((t) => (t.type === 'group' || t.type === 'board') && t.boardId === toBoardId);
     if (boardBound) {
       return {
         action: 'switched-to-board-thread',
@@ -247,7 +247,10 @@ export function planBoardSwitchThreadTransition({
       };
     }
   }
-  if (activeThread && fromBoardId && activeThread.boardId === fromBoardId) {
+  if (activeThread && activeThread.boardId && (
+    (fromBoardId && activeThread.boardId === fromBoardId)
+    || (toBoardId && activeThread.boardId !== toBoardId)
+  )) {
     const personalDm = safeThreads.find((t) => t.type === 'dm' && !t.boardId);
     if (personalDm) {
       return {
