@@ -374,6 +374,14 @@ export async function runBriefCli(argv = process.argv.slice(2), {
           for (const lbl of ds.checkedLabels || []) writeOut(`  [x] ${lbl}`)
           for (const lbl of ds.uncheckedLabels || []) writeOut(`  [ ] ${lbl}`)
         }
+        const as = res.data?.approvalSummary
+        if (as && as.total > 0) {
+          writeOut(`승인 영수증: 승인 ${as.approved} · 대기 ${as.pending} · 취소 ${as.cancelled}`)
+          for (const rec of as.receipts || []) {
+            const tag = rec.status === 'approved' ? '승인됨' : rec.status === 'cancelled' ? '취소됨' : '대기'
+            writeOut(`  [${tag}] ${rec.headline || rec.blockId}${rec.targetLabel ? ` (${rec.targetLabel})` : ''}`)
+          }
+        }
       }
       return 0
     } catch {

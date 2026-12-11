@@ -4091,7 +4091,7 @@ export const ONTOLOGY_AGENCY_TEXT = Object.freeze({
   graphFit: '맞춤',
   graphZoomIn: '확대',
   graphZoomOut: '축소',
-  graphHint: '드래그 이동 · 휠 확대 · 노드 클릭으로 연결 확인',
+  graphHint: '드래그 이동 · 휠 확대 · 노드 클릭 · 더블클릭으로 캔버스 이동',
   graphEmpty: '표시할 기억 노드가 아직 없습니다.',
   graphNodeFactsCount: (n) => `사실 ${n}건`,
   graphNodeLinksCount: (n) => `연결 ${n}건`,

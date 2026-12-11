@@ -745,6 +745,14 @@ export function createAgentCameraFollowController({
     detachInputListeners();
     if (!target || typeof target.addEventListener !== 'function') return false;
 
+    const unwrapEventElement = (ev) => {
+      const fromPath = typeof ev?.composedPath === 'function' ? ev.composedPath() : null;
+      const raw = (Array.isArray(fromPath) && fromPath.length > 0 ? fromPath[0] : null) || ev?.target || null;
+      if (!raw) return null;
+      if (raw.nodeType === 3) return raw.parentElement || raw.parentNode || null;
+      return raw;
+    };
+
     const isToggleOrPillTarget = evTarget => {
       if (!evTarget || typeof evTarget.closest !== 'function') return false;
       return Boolean(
@@ -760,13 +768,15 @@ export function createAgentCameraFollowController({
 
     const onWheel = () => onUserInput('wheel');
     const onPointerDown = ev => {
-      if (isToggleOrPillTarget(ev?.target)) return;
-      const cid = resolveCardIdFromEvent(ev?.target);
+      const el = unwrapEventElement(ev);
+      if (isToggleOrPillTarget(el)) return;
+      const cid = resolveCardIdFromEvent(el);
       if (cid) onHumanCardInteraction({ cardId: cid, reason: 'pointerdown' });
       onUserInput('pointerdown');
     };
     const onKeyDown = ev => {
-      const cid = resolveCardIdFromEvent(ev?.target);
+      const el = unwrapEventElement(ev);
+      const cid = resolveCardIdFromEvent(el);
       if (cid && ev?.key && !['Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Escape'].includes(ev.key)) {
         onHumanCardInteraction({ cardId: cid, reason: 'keydown' });
       }

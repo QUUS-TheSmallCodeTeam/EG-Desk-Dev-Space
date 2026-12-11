@@ -3,9 +3,9 @@ name: egdesk-visual-brief
 description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
 ---
 
-# EG-Desk Visual Brief Skill (v5.5)
+# EG-Desk Visual Brief Skill (v5.6)
 
-Use this skill whenever the user asks you to explain a system architecture, summarize a multi-file refactor/diff, compare engineering options, present metrics/benchmarks, walk through an incident timeline, or guide them across live cards on their EG-Desk workspace.
+Use this skill following **Philosophy #12**: keep simple `<= 3` line replies quietly in Chat; whenever explaining a system architecture, comparing options, showing causal flows, summarizing multi-file/card work, or requesting a 1st-person irreversible approval, proactively open an interactive EG-Desk Visual Brief and leave a concise 1-line Chat pointer.
 
 ## 1. 3-Step Workflow
 
@@ -22,10 +22,10 @@ Use this skill whenever the user asks you to explain a system architecture, summ
    - As you investigate, refine, or complete steps, call `egdesk_update_brief` (or CLI `egdesk-brief update <id>` / `POST /v1/brief/:id/update` with `appendBlocks`, updated `blocks`, or `markdown`) to progressively refine the **same** live Brief in place (zero duplicate spam; preserves the user's current tour step, dragged spatial card positions, and scroll position).
    - Set `displayMode: "side-dock"` when the user is inspecting Canvas cards alongside your explanation, `displayMode: "canvas"` for a wide standalone presentation, or **`displayMode: "spatial-canvas"`** to project blocks directly as draggable Spatial Canvas cards inside a Group Frame with **Mode B Side-Dock auto-dedup** (calls `setTabHidden` to hide the duplicate Visual Brief tab in both `tabs` and `stack` Side-Dock modes while expanded on the Canvas, keeping other Side-Dock tabs focused or collapsing an otherwise empty Side-Dock, and restores the Brief tab cleanly on `⤡` collapse).
    - **Physical-World Spatial Canvas Affordances**: The Spatial Brief Group Frame header exposes minimal icon controls only (`▶` Spatial Flow Tour start/stop with Tour HUD `이전`/`다음`/`종료` and parabolic zoom arcs, `+` spawn warm Post-it inline memo card, `↺` reset grid layout, `⤡` collapse to Mode A Shell) with zero ERP text button strips and zero mid-drag keyboard combos. Users drag the frame header to move the whole board, drag from left or right **`○`** edge connector port dots on any spatial node card onto open Desk cards to attach live `card-ref` arrows (preserved across `egdesk_update_brief` with deduplicated edge pills), and drag the brief or any Desk card directly onto Canvas Chat or Side-Dock Chat (**Universal Drag-to-Chat**, automatically PII/secret-redacted).
-   - **2-Way Decision & Post-it Note Feedback Loop**: When you include a `checklist` block, the user's live checkboxes sync directly back to EG-Desk (`N / M 선택됨 · 에이전트와 공유됨`), and any inline Post-it notes added via `+` persist via `POST /v1/brief/:id/note`. Call `egdesk_brief_get` (with `id` or omitted for latest) to read `decisionSummary` (`{ checkedCount, totalCount, checkedLabels, uncheckedLabels }`) plus `userNotes` / `userNotesCount` without parsing raw blocks.
+   - **2-Way Decision, Approval Receipt & Post-it Note Feedback Loop**: When you include a `checklist` block, checkboxes sync back via `decisionSummary`; when you include an `approval-receipt` block (Philosophy #6 plain-language 1st-person preview of a real external action), the user's 1-click approve/cancel decision persists via `POST /v1/brief/:id/approval` and surfaces in `egdesk_brief_get` under `approvalSummary` (`{ total, pending, approved, cancelled, allSettled, receipts[] }`); inline Post-it notes persist via `POST /v1/brief/:id/note`.
    - If EG-Desk is not running, the tool returns `EGDESK_BRIDGE_UNREACHABLE`: gracefully fall back to a concise Markdown answer in chat without retrying in a loop.
 
-## 2. The 15 Composable Visual Design Blocks
+## 2. The 15 Composable Visual Design Blocks (+ 1st-Person Approval Receipt)
 
 Every block is strictly validated and rendered with **zero `innerHTML`** and **semantic design tokens only** (never pass raw HTML or hex colors):
 
@@ -46,6 +46,7 @@ Every block is strictly validated and rendered with **zero `innerHTML`** and **s
 | `callout` | Warnings, tips, guardrails, verdicts | `tone: 'info'|'tip'|'success'|'warning'|'danger'`, `title`, `body`, `bullets[]` |
 | `spotlight` | Direct jump buttons to live Desk cards | `targets: [{ label, cardId?, cardType?, titleMatch?, urlMatch?, note? }]` |
 | `quadrant` | 2x2 SVG matrix plot (Impact vs Effort, Risk vs Value) | `xAxis: { low, high }`, `yAxis: { low, high }`, `quadrants: [tl, tr, bl, br]`, `points: [{ label, x, y, tone?, detail?, cardRef? }]` |
+| `approval-receipt` | 1st-person plain-language 1-click approval preview (Philosophy #6) | `actionType`, `headline`, `targetLabel`, `previewLines[]`, `consequenceNote`, `status: 'pending'\|'approved'\|'cancelled'` |
 
 ## 3. Design Principles
 
