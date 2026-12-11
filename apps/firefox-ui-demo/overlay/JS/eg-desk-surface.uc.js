@@ -15779,6 +15779,7 @@
     const refresh = async () => {
       const quietActive = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
       if (disposed || document.hidden || (quietActive && idleQuietIsWindowOccluded()) || pending) return; // EGDESK_IDLE_QUIET_POLLING (default on)
+      const wasOffline = !snapshot;
       const startedAt = performance.now();
       const fetchDetail = quietActive && Boolean(opened); // EGDESK_IDLE_QUIET_POLLING (default on)
       const controller = new AbortController();
@@ -15794,12 +15795,21 @@
         if (quietActive) { lastFetchDetail = fetchDetail; lastFetchAt = startedAt; } // EGDESK_IDLE_QUIET_POLLING (default on)
       } catch {
         // An intentional visibility abort is a pause, not a collector error.
-        if (!disposed && !refreshOnResume) snapshot = null;
+        if (!disposed && !refreshOnResume) {
+          snapshot = null;
+          activeMemoryOverride = null;
+          if (typeof clearResourceUtilizationPopoverInsight === 'function') {
+            clearResourceUtilizationPopoverInsight(detail);
+          }
+        }
       } finally {
         window.clearTimeout(timeout);
         if (pending === controller) pending = null;
         if (!disposed) {
           render();
+          if (wasOffline && snapshot && opened && typeof syncResourceUtilizationPopoverInsight === 'function') {
+            void syncResourceUtilizationPopoverInsight(detail, { closePopover: close, force: true });
+          }
           const quietNow = typeof idleQuietPollingOn === 'function' && idleQuietPollingOn(); // EGDESK_IDLE_QUIET_POLLING (default on)
           const hiddenNow = document.hidden || (quietNow && idleQuietIsWindowOccluded()); // EGDESK_IDLE_QUIET_POLLING (default on)
           if (!hiddenNow) {
@@ -38287,6 +38297,11 @@
       card.style.maxHeight = '';
       return true;
     }
+    if (card.classList.contains('egd-card-focus-split-secondary')) {
+      if (!card.style.maxHeight) return false;
+      card.style.maxHeight = '';
+      return true;
+    }
     // Semantic focus raises Chat to this readable font size. A Card sized at
     // the old, smaller camera zoom can otherwise put its composer below Dock.
     const fontPx = Number.isFinite(bodyFontPx) && bodyFontPx > 0 ? bodyFontPx : 14;
@@ -57528,6 +57543,15 @@
       return payload;
     } finally {
       if (resourceUtilizationState.inFlight === run) resourceUtilizationState.inFlight = null;
+    }
+  }
+
+  function clearResourceUtilizationPopoverInsight(detail) {
+    resourceUtilizationState.payload = null;
+    resourceUtilizationState.fetchedAt = -Infinity;
+    resourceUtilizationState.inFlight = null;
+    if (detail?._resourceUtilizationUi) {
+      applyResourceUtilizationInsight(detail._resourceUtilizationUi, null);
     }
   }
 

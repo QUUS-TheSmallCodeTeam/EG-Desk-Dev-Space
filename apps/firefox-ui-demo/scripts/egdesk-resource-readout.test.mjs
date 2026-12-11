@@ -303,3 +303,106 @@ test('buildResourceGadget reflects macOS vm_stat active memory override and gate
   assert.equal(detail.getAttribute('data-pressure'), null);
   assert.equal(memBtn.getAttribute('data-pressure'), null);
 });
+
+test('buildResourceGadget clears stale macOS active memory & utilization insight on bridge outage and re-syncs on recovery', async () => {
+  const start = surfaceSource.indexOf('  const ResourceReadout = ChromeUtils.importESModule(');
+  const end = surfaceSource.indexOf('  // ============ Top: Viewport Agenda Rail ============', start);
+  const block = surfaceSource.slice(start, end);
+  let nextResult = { ok: true, payload: snapshotAt() };
+  const timers = [];
+  const clearedDetails = [];
+  const syncedCalls = [];
+  const el = (tag, props = {}, ...children) => {
+    const node = fakeNode(tag);
+    for (const [key, value] of Object.entries(props)) {
+      if (value == null || value === false) continue;
+      if (key === 'class') node.className = value;
+      else if (key.startsWith('on')) node[key] = value;
+      else node.attributes.set(key, value);
+    }
+    for (const child of children) {
+      if (child == null) continue;
+      if (typeof child === 'string') node.textContent = child; else node.children.push(child);
+    }
+    return node;
+  };
+  const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  const window = {
+    setTimeout(fn) { timers.push(fn); return timers.length; }, clearTimeout() {},
+    addEventListener() {}, removeEventListener() {},
+  };
+  const fetch = async () => {
+    if (nextResult instanceof Error) throw nextResult;
+    return { ok: nextResult.ok, status: nextResult.ok ? 200 : 503, json: async () => nextResult.payload };
+  };
+  const ChromeUtils = { importESModule: () => readoutModule };
+  const clearResourceUtilizationPopoverInsight = (detailEl) => { clearedDetails.push(detailEl); };
+  const syncResourceUtilizationPopoverInsight = (detailEl, opts) => { syncedCalls.push({ detailEl, opts }); };
+  const build = new Function(
+    'el', 'document', 'window', 'fetch', 'performance', 'ChromeUtils', 'AbortController', 'bridgeUrl',
+    'clearResourceUtilizationPopoverInsight', 'syncResourceUtilizationPopoverInsight',
+    `${block}\nreturn buildResourceGadget;`,
+  )(
+    el, document, window, fetch, { now: () => 0 }, ChromeUtils, AbortController, url => url,
+    clearResourceUtilizationPopoverInsight, syncResourceUtilizationPopoverInsight,
+  );
+
+  const gadget = build();
+  await settle();
+  const buttons = gadget.children.filter(child => child.tag === 'button');
+  const detail = gadget.children.find(child => child.tag === 'section');
+  const memBtn = buttons[1];
+  const memRing = memBtn.children[0];
+  memBtn.onclick({ stopPropagation() {} });
+  detail._setActiveMemoryTelemetry({ basis: 'macos-vm-stat-active', ratio: 0.74 });
+  assert.equal(memRing.style.values.get('--egd-resource-fill'), '74%');
+  assert.equal(detail.getAttribute('data-mem-active-pct'), '74');
+
+  // Simulate bridge SIGTERM outage -> clears stale active memory override & calls utilization clear helper
+  nextResult = new Error('ECONNREFUSED');
+  timers.pop()();
+  await settle();
+  assert.equal(memRing.style.values.get('--egd-resource-fill'), '0%');
+  assert.equal(memRing.attributes.get('class:egd-resource-unmeasured'), true);
+  assert.equal(detail.getAttribute('data-mem-basis'), null);
+  assert.equal(detail.getAttribute('data-mem-active-pct'), null);
+  assert.equal(clearedDetails.length, 1);
+  assert.equal(clearedDetails[0], detail);
+
+  // Simulate bridge restart -> auto re-syncs open popover insight with force: true
+  const syncCountBeforeRecovery = syncedCalls.length;
+  nextResult = { ok: true, payload: snapshotAt() };
+  timers.pop()();
+  await settle();
+  assert.equal(syncedCalls.length, syncCountBeforeRecovery + 1);
+  assert.equal(syncedCalls.at(-1).detailEl, detail);
+  assert.equal(syncedCalls.at(-1).opts?.force, true);
+});
+
+test('fitCodexChatCardToReadableViewport clears inline maxHeight for secondary 50/50 Focus Split Chat pane', () => {
+  const match = surfaceSource.match(/  function fitCodexChatCardToReadableViewport\(card, safe, bodyFontPx\) \{([\s\S]*?)\n  \}/);
+  assert.ok(match, 'fitCodexChatCardToReadableViewport is present');
+  const fit = new Function(
+    'ZOOM_MAX', 'parsePxNumber', 'visibleChatZoomRect', 'state', 'CHAT_ZOOM_GAP', 'window',
+    `return function fitCodexChatCardToReadableViewport(card, safe, bodyFontPx) {${match[1]}\n  }`,
+  )(
+    2.5,
+    (v, fb = 0) => { const n = Number.parseFloat(v); return Number.isFinite(n) ? n : fb; },
+    () => null,
+    { zoom: 1 },
+    8,
+    { getComputedStyle: () => ({ minHeight: '420px', boxSizing: 'border-box' }) },
+  );
+
+  const classes = new Set(['egd-canvas-card', 'egd-chat-card', 'egd-card-focus-split-secondary']);
+  const chatCard = {
+    classList: { contains: (c) => classes.has(c) },
+    style: { height: '800px', maxHeight: '780px' },
+    getBoundingClientRect: () => ({ left: 644, top: 0, right: 1280, bottom: 780, width: 636, height: 780 }),
+  };
+  assert.equal(fit(chatCard, { left: 0, top: 0, width: 1280, height: 800 }, 14), true);
+  assert.equal(chatCard.style.maxHeight, '', 'secondary split pane must not keep stale 780px maxHeight cap');
+  // Calling again stays cleared and does not re-apply maxHeight
+  assert.equal(fit(chatCard, { left: 0, top: 0, width: 1280, height: 800 }, 14), false);
+  assert.equal(chatCard.style.maxHeight, '');
+});
