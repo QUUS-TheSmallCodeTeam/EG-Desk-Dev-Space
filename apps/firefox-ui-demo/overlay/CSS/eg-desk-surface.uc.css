@@ -35165,6 +35165,15 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding-block: 4px;
 }
 
+/* ---- 13g. Flow 15 Visual Craft: Opaque Sticky Side-Dock Brief Tour Bar & WCAG AA Code/Diff Line Numbers ---- */
+:root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-tour[data-compact="true"] {
+  background: var(--egd-surface-elevated);
+  z-index: 8;
+}
+:root.egd-design-virtual .egd-vbrief :is(.egd-vbrief-code-line[data-highlight="true"], .egd-vbrief-code-line[data-diff-line="hunk"]) .egd-vbrief-code-ln {
+  color: var(--egd-on-surface);
+}
+
 /* ---- 14. Shared Keyboard Focus Ring, Motion, and High-Contrast / Forced-Colors Parity ---- */
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn, .egd-resource-utilization-settings-btn):focus-visible,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]:focus-visible,

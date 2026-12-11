@@ -331,8 +331,11 @@ function getCardSizeForBlock(block, isFlowSubNode = false) {
       return { width: rows >= 2 ? 340 : 320, height };
     }
     case 'bar-chart':
-    case 'callout':
       return { width: 320, height: 188 };
+    case 'callout': {
+      const bodyLen = typeof block?.body === 'string' ? block.body.trim().length : 0;
+      return { width: 320, height: bodyLen > 110 ? 232 : 188 };
+    }
     case 'flow':
       return { width: 460, height: 240 };
     case 'compare': {

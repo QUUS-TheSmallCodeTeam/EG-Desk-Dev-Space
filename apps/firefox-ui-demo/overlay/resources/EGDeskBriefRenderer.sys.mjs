@@ -938,7 +938,9 @@ function renderBriefCodeCard(doc, codeSpec, { onCopyCode, numbered = true } = {}
     data: { kind },
   });
   const metaParts = [codeSpec.filename, codeSpec.language];
-  if (numbered && kind === 'diff') metaParts.push('diff');
+  if (numbered && kind === 'diff' && String(codeSpec.language || '').trim().toLowerCase() !== 'diff') {
+    metaParts.push('diff');
+  }
   const metaText = metaParts.filter(Boolean).join(' · ') || 'code';
   const copyBtn = createEl(doc, 'button', {
     className: 'egd-vbrief-code-copy',

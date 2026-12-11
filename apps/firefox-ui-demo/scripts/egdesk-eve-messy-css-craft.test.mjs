@@ -2003,4 +2003,15 @@ test('Flow 14 visual craft: Minimap Side-Dock clearance, 560px Bottom Dock clamp
   const surfaceJs = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
   assert.match(surfaceJs, /if \(node\.classList\?\.contains\('egd-side-dock-card'\)\) return false;/, 'Minimap excludes pinned Side-Dock cards');
   assert.match(surfaceJs, /boardTitle\.endsWith\('보드'\) \? boardTitle : `\$\{boardTitle\} 보드`/, 'Cmd+K rail search avoids duplicate 보드 suffix');
+
+  const stickyTour = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-vbrief[data-brief-surface="inspector"] .egd-vbrief-tour[data-compact="true"]'),
+  ));
+  assert.equal(stickyTour.background, 'var(--egd-surface-elevated)', 'Sticky Side-Dock brief tour bar uses 100% opaque surface background');
+  assert.equal(stickyTour['z-index'], '8', 'Sticky Side-Dock brief tour bar sits cleanly above scrolled blocks');
+
+  const hiCodeLn = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual .egd-vbrief :is(.egd-vbrief-code-line[data-highlight="true"], .egd-vbrief-code-line[data-diff-line="hunk"]) .egd-vbrief-code-ln'),
+  ));
+  assert.equal(hiCodeLn.color, 'var(--egd-on-surface)', 'Highlighted code/diff line numbers use full on-surface ink for WCAG AA');
 });
