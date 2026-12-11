@@ -42,10 +42,14 @@ function getAttr(el, name) {
       if (v != null) return String(v);
     }
   } catch {}
-  if (name === 'type' && typeof el.type === 'string') return el.type;
-  if (name === 'name' && typeof el.name === 'string') return el.name;
-  if (name === 'id' && typeof el.id === 'string') return el.id;
-  if (name === 'placeholder' && typeof el.placeholder === 'string') return el.placeholder;
+  try {
+    if (name === 'type' && typeof el.type === 'string') return el.type;
+    if (name === 'name' && typeof el.name === 'string') return el.name;
+    if (name === 'id' && typeof el.id === 'string') return el.id;
+    if (name === 'placeholder' && typeof el.placeholder === 'string') return el.placeholder;
+    if (name === 'autocomplete' && typeof el.autocomplete === 'string') return el.autocomplete;
+    if (name === 'aria-label' && typeof el.ariaLabel === 'string') return el.ariaLabel;
+  } catch {}
   return '';
 }
 

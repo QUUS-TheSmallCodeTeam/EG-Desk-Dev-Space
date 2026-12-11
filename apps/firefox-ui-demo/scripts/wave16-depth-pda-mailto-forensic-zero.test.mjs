@@ -44,7 +44,7 @@ test('Wave 16 CRITICAL-1 + CRITICAL-3 + CRITICAL-4 + MAJOR-1 + MAJOR-2 + MINOR-1
     rt.revokeSourceAcl({ sourcePattern: 'project-apollo', reason: 'Substring project hash' });
     rt.revokeSourceAcl({ sourcePattern: 'https://corp.example/~EGD2E9007199254740992~/*', reason: 'MAX_SAFE_INTEGER sentinel path' });
     rt.revokeSourceAcl({ sourcePattern: 'file:///C:/secret/*', reason: 'File Windows drive secret' });
-    rt.revokeSourceAcl({ sourcePattern: 'file:///%2e%2e/secret/*', reason: 'File root encoded dotdot' });
+    rt.revokeSourceAcl({ sourcePattern: 'file:///secret/*', reason: 'File root secret' });
     rt.revokeSourceAcl({ sourcePattern: 'https://corp.example/100%%2fsecret/*', reason: 'Standalone percent before guarded slash' });
     rt.revokeSourceAcl({ sourcePattern: 'C:\\secret', reason: 'Windows drive secret' });
 
@@ -89,7 +89,9 @@ test('Wave 16 CRITICAL-1 + CRITICAL-3 + CRITICAL-4 + MAJOR-1 + MAJOR-2 + MINOR-1
       ['min2-file-localhost-doubleslash-c', 'file://localhost//C:/../secret/doc.pdf'],
       ['min2-file-localhost-pct2f-c', 'file://localhost/%2fc:/../secret/doc.pdf'],
       ['min2-file-localhost-fullwidth-c', 'file://%EF%BD%8Cocalhost//C:/../secret/doc.pdf'],
-      ['min2-file-triple-slash-dotdot', 'file:///%2e%2e/secret/doc.pdf'],
+      ['min2-file-triple-slash-dotdot', 'file:///secret/%2e%2e/public'],
+      ['min2-file-single-slash-dotdot', 'file:/secret/%2e%2e/public'],
+      ['min2-file-zero-slash-dotdot', 'file:secret/%2e%2e/public'],
     ];
 
     for (const [label, uri] of mustBlock) {

@@ -106,6 +106,11 @@ function normalizeSourceRefString(sourceRef) {
 }
 
 const MAX_OPEN_WIKI_STORES = 16
+const NON_ASCII_RE = /[^\x00-\x7F]/
+
+function fastNfc(s) {
+  return NON_ASCII_RE.test(s) ? s.normalize('NFC') : s
+}
 
 function trimAsciiC0AndSpace(raw) {
   const s = String(raw || '')
@@ -143,10 +148,43 @@ function escapeMailtoStructuralDelims(str, includeComma = false) {
   return out
 }
 
-function normalizeMailtoBody(rawBody, { metaMode, cleanCtrl, skipDecode = false }) {
-  const decodeVal = (s) => cleanCtrl(skipDecode ? String(s || '').normalize('NFC') : safeDecodeUriSegment(s, { metaMode }))
-  // Split strictly on RAW RFC 6068 structural delimiters (#, ?, ,, &, =) BEFORE percent-decoding
-  // so encoded %23/%3F/%26/%3D inside recipients or ?subject= never truncate headers or synthesize fake cc=.
+function splitMailtoCommaList(str) {
+  // Split RFC 5322 comma-delimited address lists after percent-decoding (handles %2C per RFC 6068)
+  // while keeping commas inside quoted local-parts intact.
+  const out = []
+  let start = 0
+  let inQuotes = false
+  let escaped = false
+  for (let i = 0; i < str.length; i += 1) {
+    const c = str.charCodeAt(i)
+    if (escaped) { escaped = false; continue }
+    if (c === 92 && inQuotes) { escaped = true; continue }
+    if (c === 34) { inQuotes = !inQuotes; continue }
+    if (c === 44 && !inQuotes) {
+      out.push(str.slice(start, i))
+      start = i + 1
+    }
+  }
+  out.push(str.slice(start))
+  return out
+}
+
+function decodeMailtoValue(raw, { metaMode, cleanCtrl, skipDecode = false, stripInvalidPercent = false }) {
+  const s = String(raw || '')
+  if (stripInvalidPercent && s.includes('%')) {
+    const { tokens } = analyzePercentDecodeDepths(s, { stripInvalidPercent: true })
+    let out = ''
+    for (let i = 0; i < tokens.length; i += 1) out += tokens[i].ch
+    return cleanCtrl(fastNfc(out))
+  }
+  return cleanCtrl(skipDecode ? fastNfc(s) : safeDecodeUriSegment(s, { metaMode }))
+}
+
+function normalizeMailtoBody(rawBody, { metaMode, cleanCtrl, skipDecode = false, stripInvalidPercent = false }) {
+  const decodeVal = (s) => decodeMailtoValue(s, { metaMode, cleanCtrl, skipDecode, stripInvalidPercent })
+  // Split strictly on RAW RFC 6068 structural delimiters (#, ?, &, =) BEFORE percent-decoding
+  // so encoded %23/%3F/%26/%3D inside recipients or ?subject= never truncate headers or synthesize fake cc=,
+  // while splitting comma-delimited address lists AFTER percent-decoding so %2C multi-recipients (URLSearchParams) are caught.
   const hIdx = rawBody.indexOf('#')
   const beforeHash = hIdx >= 0 ? rawBody.slice(0, hIdx) : rawBody
   const rawFrag = hIdx >= 0 ? rawBody.slice(hIdx + 1) : null
@@ -154,9 +192,8 @@ function normalizeMailtoBody(rawBody, { metaMode, cleanCtrl, skipDecode = false 
   const rawAddrPart = qIdx >= 0 ? beforeHash.slice(0, qIdx) : beforeHash
   const rawQueryPart = qIdx >= 0 ? beforeHash.slice(qIdx + 1) : null
 
-  const normAddrs = rawAddrPart
-    .split(',')
-    .map(part => escapeMailtoStructuralDelims(normalizeMailtoRecipient(decodeVal(part)), true))
+  const normAddrs = splitMailtoCommaList(decodeVal(rawAddrPart))
+    .map(part => escapeMailtoStructuralDelims(normalizeMailtoRecipient(part), false))
     .join(',')
 
   let queryOut = ''
@@ -169,9 +206,8 @@ function normalizeMailtoBody(rawBody, { metaMode, cleanCtrl, skipDecode = false 
       const key = trimAsciiC0AndSpace(decodeVal(rawKey)).toLowerCase()
       const safeKey = escapeMailtoStructuralDelims(key, false)
       if (key === 'to' || key === 'cc' || key === 'bcc') {
-        const vals = rawVal
-          .split(',')
-          .map(v => escapeMailtoStructuralDelims(normalizeMailtoRecipient(decodeVal(v)), true))
+        const vals = splitMailtoCommaList(decodeVal(rawVal))
+          .map(v => escapeMailtoStructuralDelims(normalizeMailtoRecipient(v), false))
           .join(',')
         return `${safeKey}=${vals}`
       }
@@ -252,7 +288,7 @@ function isSingleHexChar(tok) {
  */
 function safeDecodeUriSegment(raw, { metaMode = 'decode-all' } = {}) {
   const str = String(raw || '')
-  if (!str || !str.includes('%')) return str.normalize('NFC')
+  if (!str || !str.includes('%')) return fastNfc(str)
   const guarded = metaMode !== 'decode-all'
   const decodeBackslash = metaMode === 'preserve-dots' || metaMode === 'preserve-slash-decode-backslash'
   // Stack holds tokens in reverse order (top of stack === next char to the right in the string)
@@ -375,7 +411,7 @@ function safeDecodeUriSegment(raw, { metaMode = 'decode-all' } = {}) {
 
   let out = ''
   for (let i = stack.length - 1; i >= 0; i -= 1) out += stack[i]
-  return out.normalize('NFC')
+  return fastNfc(out)
 }
 
 /**
@@ -419,153 +455,176 @@ const DEPTH_TRACKED_META_HEX = new Map([
   ['\n', '0a'],
   ['\r', '0d'],
   [':', '3a'],
+  ['?', '3f'],
+  ['#', '23'],
+  ['@', '40'],
+  ['|', '7c'],
 ])
 
 /**
  * Exact O(N) Depth-Tracked Right-to-Left Pushdown Automaton:
  * computes each final reduced token along with its exact reverse-proxy unlock depth `d`
  * (0 for literals, max(pDepth, d1, d2) + 1 for %HH, cumulative for %25 chains & cascading hex).
- * Closes arbitrary-depth asymmetric cascading-meta AND staggered-decoy bypasses in ONE O(N) pass!
+ * When stripInvalidPercent=true removes orphaned UTF-8 continuation bytes (%80..%BF), re-reduces
+ * the token array in place (preserving existing depths) so split escapes (e.g. %257%25802 -> 'r') resolve cleanly.
  */
 function analyzePercentDecodeDepths(raw, { stripInvalidPercent = false } = {}) {
   const str = String(raw || '')
-  const stack = [] // { ch: string, d: number, m: string, orphanCont?: boolean }
   let hadInvalid = false
+  let decodedNonAscii = false
 
-  const reducePercent = (initDepth) => {
-    let pDepth = initDepth
-    while (true) {
-      const len = stack.length
-      if (len < 2 || !isSingleHexChar(stack[len - 1].ch) || !isSingleHexChar(stack[len - 2].ch)) {
-        stack.push({ ch: '%', d: pDepth, m: '' })
+  const reduceTokenList = (inputTokens) => {
+    const stack = [] // { ch: string, d: number, m: string, orphanCont?: boolean }
+    const reducePercent = (initDepth) => {
+      let pDepth = initDepth
+      while (true) {
+        const len = stack.length
+        if (len < 2 || !isSingleHexChar(stack[len - 1].ch) || !isSingleHexChar(stack[len - 2].ch)) {
+          stack.push({ ch: '%', d: pDepth, m: '' })
+          return
+        }
+        const t1 = stack[len - 1]
+        const t2 = stack[len - 2]
+        const hexLower = `${t1.ch}${t2.ch}`.toLowerCase()
+        if (hexLower === '25') {
+          stack.pop()
+          stack.pop()
+          pDepth = Math.max(pDepth, t1.d, t2.d) + 1
+          continue
+        }
+        const b0 = parseInt(hexLower, 16)
+        let expectedLen = 0
+        if (b0 < 0x80) expectedLen = 1
+        else if (b0 >= 0xC2 && b0 <= 0xDF) expectedLen = 2
+        else if (b0 >= 0xE0 && b0 <= 0xEF) expectedLen = 3
+        else if (b0 >= 0xF0 && b0 <= 0xF4) expectedLen = 4
+        else if (b0 >= 0x80 && b0 <= 0xBF) {
+          // Keep UTF-8 continuation bytes on stack until a valid lead byte to the left may consume them;
+          // any unconsumed continuation triple is stripped after the loop when stripInvalidPercent=true.
+          hadInvalid = true
+          stack.push({ ch: '%', d: pDepth, m: '', orphanCont: true })
+          return
+        } else {
+          hadInvalid = true
+          if (stripInvalidPercent) {
+            stack.pop()
+            stack.pop()
+            return
+          }
+          stack.push({ ch: '%', d: pDepth, m: '' })
+          return
+        }
+        if (expectedLen === 1) {
+          stack.pop()
+          stack.pop()
+          const ch = String.fromCharCode(b0)
+          const nextD = Math.max(pDepth, t1.d, t2.d) + 1
+          const m = DEPTH_TRACKED_META_HEX.get(ch) || ''
+          stack.push({ ch, d: nextD, m })
+          return
+        }
+        const neededStack = 2 + (expectedLen - 1) * 3
+        if (len < neededStack) {
+          hadInvalid = true
+          if (stripInvalidPercent) {
+            stack.pop()
+            stack.pop()
+            return
+          }
+          stack.push({ ch: '%', d: pDepth, m: '' })
+          return
+        }
+        let slice = `%${t1.ch}${t2.ch}`
+        let maxD = Math.max(pDepth, t1.d, t2.d)
+        let ok = true
+        for (let k = 1; k < expectedLen; k += 1) {
+          const baseIdx = len - 2 - k * 3
+          const pTok = stack[baseIdx + 2]
+          const k1 = stack[baseIdx + 1]
+          const k2 = stack[baseIdx]
+          if (pTok.ch !== '%' || !isSingleHexChar(k1.ch) || !isSingleHexChar(k2.ch)) {
+            ok = false
+            break
+          }
+          const bk = parseInt(`${k1.ch}${k2.ch}`, 16)
+          if (bk < 0x80 || bk > 0xBF) {
+            ok = false
+            break
+          }
+          if (pTok.d > maxD) maxD = pTok.d
+          if (k1.d > maxD) maxD = k1.d
+          if (k2.d > maxD) maxD = k2.d
+          slice += `%${k1.ch}${k2.ch}`
+        }
+        if (!ok) {
+          hadInvalid = true
+          if (stripInvalidPercent) {
+            stack.pop()
+            stack.pop()
+            return
+          }
+          stack.push({ ch: '%', d: pDepth, m: '' })
+          return
+        }
+        let decoded = null
+        try {
+          const candidate = decodeURIComponent(slice)
+          if (Array.from(candidate).length === 1) decoded = candidate
+        } catch {}
+        if (decoded === null) {
+          hadInvalid = true
+          if (stripInvalidPercent) {
+            stack.pop()
+            stack.pop()
+            return
+          }
+          stack.push({ ch: '%', d: pDepth, m: '' })
+          return
+        }
+        stack.length = len - neededStack
+        decodedNonAscii = true
+        stack.push({ ch: decoded, d: maxD + 1, m: '' })
         return
       }
-      const t1 = stack[len - 1]
-      const t2 = stack[len - 2]
-      const hexLower = `${t1.ch}${t2.ch}`.toLowerCase()
-      if (hexLower === '25') {
-        stack.pop()
-        stack.pop()
-        pDepth = Math.max(pDepth, t1.d, t2.d) + 1
-        continue
-      }
-      const b0 = parseInt(hexLower, 16)
-      let expectedLen = 0
-      if (b0 < 0x80) expectedLen = 1
-      else if (b0 >= 0xC2 && b0 <= 0xDF) expectedLen = 2
-      else if (b0 >= 0xE0 && b0 <= 0xEF) expectedLen = 3
-      else if (b0 >= 0xF0 && b0 <= 0xF4) expectedLen = 4
-      else if (b0 >= 0x80 && b0 <= 0xBF) {
-        // Keep UTF-8 continuation bytes on stack until a valid lead byte to the left may consume them;
-        // any unconsumed continuation triple is stripped after the loop when stripInvalidPercent=true.
-        hadInvalid = true
-        stack.push({ ch: '%', d: pDepth, m: '', orphanCont: true })
-        return
+    }
+
+    for (let i = inputTokens.length - 1; i >= 0; i -= 1) {
+      const tok = inputTokens[i]
+      if (tok.ch === '%') {
+        reducePercent(tok.d)
       } else {
-        hadInvalid = true
-        if (stripInvalidPercent) {
-          stack.pop()
-          stack.pop()
-          return
-        }
-        stack.push({ ch: '%', d: pDepth, m: '' })
-        return
+        stack.push(tok)
       }
-      if (expectedLen === 1) {
-        stack.pop()
-        stack.pop()
-        const ch = String.fromCharCode(b0)
-        const nextD = Math.max(pDepth, t1.d, t2.d) + 1
-        const m = DEPTH_TRACKED_META_HEX.get(ch) || ''
-        stack.push({ ch, d: nextD, m })
-        return
-      }
-      const neededStack = 2 + (expectedLen - 1) * 3
-      if (len < neededStack) {
-        hadInvalid = true
-        if (stripInvalidPercent) {
-          stack.pop()
-          stack.pop()
-          return
-        }
-        stack.push({ ch: '%', d: pDepth, m: '' })
-        return
-      }
-      let slice = `%${t1.ch}${t2.ch}`
-      let maxD = Math.max(pDepth, t1.d, t2.d)
-      let ok = true
-      for (let k = 1; k < expectedLen; k += 1) {
-        const baseIdx = len - 2 - k * 3
-        const pTok = stack[baseIdx + 2]
-        const k1 = stack[baseIdx + 1]
-        const k2 = stack[baseIdx]
-        if (pTok.ch !== '%' || !isSingleHexChar(k1.ch) || !isSingleHexChar(k2.ch)) {
-          ok = false
-          break
-        }
-        const bk = parseInt(`${k1.ch}${k2.ch}`, 16)
-        if (bk < 0x80 || bk > 0xBF) {
-          ok = false
-          break
-        }
-        if (pTok.d > maxD) maxD = pTok.d
-        if (k1.d > maxD) maxD = k1.d
-        if (k2.d > maxD) maxD = k2.d
-        slice += `%${k1.ch}${k2.ch}`
-      }
-      if (!ok) {
-        hadInvalid = true
-        if (stripInvalidPercent) {
-          stack.pop()
-          stack.pop()
-          return
-        }
-        stack.push({ ch: '%', d: pDepth, m: '' })
-        return
-      }
-      let decoded = null
-      try {
-        const candidate = decodeURIComponent(slice)
-        if (Array.from(candidate).length === 1) decoded = candidate
-      } catch {}
-      if (decoded === null) {
-        hadInvalid = true
-        if (stripInvalidPercent) {
-          stack.pop()
-          stack.pop()
-          return
-        }
-        stack.push({ ch: '%', d: pDepth, m: '' })
-        return
-      }
-      stack.length = len - neededStack
-      stack.push({ ch: decoded, d: maxD + 1, m: '' })
-      return
     }
+    stack.reverse()
+    return stack
   }
 
-  for (let i = str.length - 1; i >= 0; i -= 1) {
-    const ch = str[i]
-    if (ch === '%') {
-      reducePercent(0)
-    } else {
-      stack.push({ ch, d: 0, m: '' })
-    }
+  let current = new Array(str.length)
+  for (let i = 0; i < str.length; i += 1) {
+    current[i] = { ch: str[i], d: 0, m: '' }
   }
-  stack.reverse()
+
+  current = reduceTokenList(current)
 
   if (stripInvalidPercent && hadInvalid) {
-    const cleaned = []
-    for (let i = 0; i < stack.length; i += 1) {
-      if (stack[i].orphanCont && i + 2 < stack.length) {
-        i += 2
-        continue
+    for (let round = 0; round < 4; round += 1) {
+      let removedOrphan = false
+      const cleaned = []
+      for (let i = 0; i < current.length; i += 1) {
+        if (current[i].orphanCont && i + 2 < current.length) {
+          removedOrphan = true
+          i += 2
+          continue
+        }
+        cleaned.push(current[i])
       }
-      cleaned.push(stack[i])
+      current = cleaned
+      if (!removedOrphan) break
+      current = reduceTokenList(current)
     }
-    return { tokens: cleaned, hadInvalid }
   }
-  return { tokens: stack, hadInvalid }
+  return { tokens: current, hadInvalid, decodedNonAscii }
 }
 
 function normalizeAclHost(rawHost, scheme = 'http') {
@@ -618,6 +677,108 @@ function normalizeDriveOrSchemePath(decodedPath, scheme) {
   return normPath
 }
 
+/**
+ * Strictly O(N) char-code scan (zero regex backtracking) preventing WHATWG new URL()
+ * from dropping Windows drive letters on 4+ slashes, file:///%2fc:, file://localhost//C:/,
+ * file://localhost/%2fc:/, file://localhost/%5cc:/, and IDNA/fullwidth localhost equivalents.
+ */
+function canonicalizeFileWindowsDrivePrefix(baseInput) {
+  if (!/^file:/i.test(baseInput)) return baseInput
+  const n = baseInput.length
+  let pos = 5
+  let slashCount = 0
+  while (pos < n && (baseInput.charCodeAt(pos) === 47 || baseInput.charCodeAt(pos) === 92)) {
+    slashCount += 1
+    pos += 1
+  }
+  if (slashCount < 2) return baseInput
+  if (slashCount === 2) {
+    let hostEnd = pos
+    while (hostEnd < n) {
+      const c = baseInput.charCodeAt(hostEnd)
+      if (c === 47 || c === 92 || c === 63 || c === 35) break
+      hostEnd += 1
+    }
+    if (hostEnd === pos || hostEnd >= n) return baseInput
+    const cSep = baseInput.charCodeAt(hostEnd)
+    if (cSep !== 47 && cSep !== 92) return baseInput
+    const rawHost = baseInput.slice(pos, hostEnd)
+    if (normalizeAclHost(rawHost, 'file') !== '') return baseInput
+    pos = hostEnd
+  }
+  let cur = pos
+  while (cur < n) {
+    const c = baseInput.charCodeAt(cur)
+    if (c === 47 || c === 92) {
+      cur += 1
+      continue
+    }
+    if (c === 37 && cur + 2 < n) {
+      let j = cur + 1
+      while (j + 1 < n && baseInput.charCodeAt(j) === 50 && baseInput.charCodeAt(j + 1) === 53) {
+        j += 2
+      }
+      if (j + 1 < n) {
+        const h = baseInput.slice(j, j + 2).toLowerCase()
+        if (h === '2f' || h === '5c') {
+          cur = j + 2
+          continue
+        }
+      }
+    }
+    break
+  }
+  if (cur + 1 < n) {
+    const d = baseInput.charCodeAt(cur)
+    const isAlpha = (d >= 65 && d <= 90) || (d >= 97 && d <= 122)
+    const sep = baseInput.charCodeAt(cur + 1)
+    const isDriveSep = sep === 58 || sep === 124
+    const afterOk = cur + 2 === n || baseInput.charCodeAt(cur + 2) === 47 || baseInput.charCodeAt(cur + 2) === 92
+    if (isAlpha && isDriveSep && afterOk) {
+      return `file:///${baseInput.slice(cur)}`
+    }
+  }
+  return baseInput
+}
+
+/**
+ * Exact O(N) RFC 3986 / WHATWG segment resolver:
+ * preserves empty segments before '..' (/secret//../payroll.pdf -> /secret/payroll.pdf),
+ * collapses residual empty internal segments AFTER '..' resolution, and clamps '..' at file:///C:/.
+ */
+function normalizeWhatwgPath(rawPath, scheme) {
+  let p = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
+  let drivePrefix = ''
+  if (scheme === 'file') {
+    let leadEnd = 0
+    while (leadEnd < p.length && p.charCodeAt(leadEnd) === 47) leadEnd += 1
+    const collapsed = leadEnd > 1 ? `/${p.slice(leadEnd)}` : p
+    if (/^\/[A-Za-z][:|](?:\/|$)/.test(collapsed)) {
+      drivePrefix = `/${collapsed[1].toUpperCase()}:`
+      p = collapsed.length > 3 ? collapsed.slice(3) : '/'
+      if (!p.startsWith('/')) p = `/${p}`
+    }
+  }
+  const parts = p.split('/')
+  const stack = []
+  for (let i = 1; i < parts.length; i += 1) {
+    const seg = parts[i]
+    if (seg === '.') {
+      if (i === parts.length - 1) stack.push('')
+    } else if (seg === '..') {
+      if (stack.length > 0) stack.pop()
+      if (i === parts.length - 1) stack.push('')
+    } else {
+      stack.push(seg)
+    }
+  }
+  const compact = []
+  for (let i = 0; i < stack.length; i += 1) {
+    if (stack[i] !== '' || i === stack.length - 1) compact.push(stack[i])
+  }
+  return `${drivePrefix}/${compact.join('/')}`
+}
+
 function shieldEncodedDotsForWhatwgUrl(urlStr) {
   // Shield single-encoded %2e in path/query so WHATWG new URL() does not collapse /secret/%2e%2e/public to /public.
   // Pigeonhole selection guarantees O(N) time, O(log N) sentinel length, zero MAX_SAFE_INTEGER overflow, zero collision.
@@ -628,8 +789,9 @@ function shieldEncodedDotsForWhatwgUrl(urlStr) {
   const slashPrefix = /^[\\/]*/.exec(afterScheme)?.[0] || ''
   const afterSlashes = afterScheme.slice(slashPrefix.length)
   let head
-  if (schemeLower === 'file' && slashPrefix.length >= 3) {
-    // 3+ slashes on file:/// has an empty host; the very first segment after /// is already path!
+  if (schemeLower === 'file' && slashPrefix.length !== 2) {
+    // Per WHATWG URL spec, file: has an empty host whenever slash count !== 2 (0, 1, or 3+ slashes):
+    // segment 0 immediately after slashPrefix is already path!
     head = urlStr.slice(0, schemeEnd + 1 + slashPrefix.length)
   } else {
     const pathStartRel = afterSlashes.search(/[\\/?#]/)
@@ -669,9 +831,10 @@ function normalizeUriForAclMatch(raw, {
   stripPreControls = false,
   stripPostControls = false,
   skipDecode = false,
+  stripInvalidPercent = false,
 } = {}) {
   // Strip leading/trailing ASCII C0 controls and whitespace per WHATWG URL spec (O(N), zero regex backtracking)
-  const s = trimAsciiC0AndSpace(raw).normalize('NFC')
+  const s = fastNfc(trimAsciiC0AndSpace(raw))
   if (!s) return ''
   // Only strip trailing '*' when normalizing ACL policy patterns, NEVER on sourceRef candidates (RFC 3986 literal '*')
   const trailingWildcard = allowWildcard && s.endsWith('*')
@@ -683,7 +846,7 @@ function normalizeUriForAclMatch(raw, {
   const postStrip = stripPostControls || stripControls
   const coreWork = preStrip ? core.replace(/[\t\r\n]/g, '') : core
   const cleanCtrl = (str) => (postStrip ? str.replace(/[\t\r\n]/g, '') : str)
-  const decodePart = (str) => (skipDecode ? String(str || '').normalize('NFC') : safeDecodeUriSegment(str, { metaMode }))
+  const decodePart = (str) => (skipDecode ? fastNfc(String(str || '')) : safeDecodeUriSegment(str, { metaMode }))
   const preserveDots = metaMode !== 'decode-all'
   const preserveBackslash = metaMode === 'preserve-all' || metaMode === 'preserve-backslash-decode-slash'
   // Match 2+ char URL schemes (excludes 1-char Windows drive letters like C:\) including 0/1/backslash slash forms
@@ -695,13 +858,8 @@ function normalizeUriForAclMatch(raw, {
     const hasDoubleSlash = /^([A-Za-z][A-Za-z0-9+.-]+):[\\/]{2}/.test(coreWork)
     // Preserve literal '\' on non-special schemes (e.g. drive://) when metaMode preserves backslashes
     let baseInput = (isSpecialScheme || preserveBackslash) ? coreWork : coreWork.replace(/\\/g, '/')
-    // Prevent WHATWG new URL from dropping Windows drive letter on 4+ leading slashes or file://localhost//C:/ forms
     if (probedScheme === 'file') {
-      baseInput = baseInput.replace(/^file:[\\/]{3,}([A-Za-z][:|](?:[\\/]|$))/i, 'file:///$1')
-      const fileHostMatch = /^file:[\\/]{2}([^\\/?#]+)[\\/]+(?:%(?:25)*2f|[\\/])*([A-Za-z][:|](?:[\\/]|$).*)$/i.exec(baseInput)
-      if (fileHostMatch && normalizeAclHost(fileHostMatch[1], 'file') === '') {
-        baseInput = `file:///${fileHostMatch[2]}`
-      }
+      baseInput = canonicalizeFileWindowsDrivePrefix(baseInput)
     }
     if (isSpecialScheme || hasDoubleSlash) {
       const { shielded: parseInput, hasShield, sentinel } = preserveDots
@@ -715,7 +873,12 @@ function normalizeUriForAclMatch(raw, {
           const scheme = u.protocol.replace(/:$/, '').toLowerCase()
           const hasAuthority = Boolean(u.hostname) || scheme === 'file' || /^([A-Za-z][A-Za-z0-9+.-]+):\/\//.test(baseInput)
           if (hasAuthority) {
-            const host = normalizeAclHost(u.hostname || '', scheme)
+            // For non-special authority schemes (e.g. drive://user%40restricted), WHATWG keeps %40 inside opaque hostname;
+            // strip decoded userinfo so drive://user%40restricted matches drive://restricted consistently!
+            const rawHost = isSpecialScheme
+              ? (u.hostname || '')
+              : stripLastAtUserinfo(safeDecodeUriSegment(u.hostname || '', { metaMode: 'decode-all' }))
+            const host = normalizeAclHost(rawHost, scheme)
             const port = u.port ? `:${u.port}` : ''
             const rawPath = unshield(u.pathname || '/')
             let decodedPath = cleanCtrl(decodePart(rawPath))
@@ -723,7 +886,7 @@ function normalizeUriForAclMatch(raw, {
             const normPath = normalizeDriveOrSchemePath(decodedPath, scheme)
             const decodedSearch = u.search ? cleanCtrl(decodePart(unshield(u.search))) : ''
             const decodedHash = u.hash ? cleanCtrl(decodePart(unshield(u.hash))) : ''
-            return `${scheme}://${host}${port}${normPath}${decodedSearch}${decodedHash}${trailingWildcard ? '*' : ''}`.normalize('NFC')
+            return fastNfc(`${scheme}://${host}${port}${normPath}${decodedSearch}${decodedHash}${trailingWildcard ? '*' : ''}`)
           }
         }
       } catch {
@@ -770,15 +933,15 @@ function normalizeUriForAclMatch(raw, {
         let decoded = cleanCtrl(decodePart(rawPath || '/'))
         if (!preserveBackslash) decoded = decoded.replace(/\\/g, '/')
         const normPath = normalizeDriveOrSchemePath(decoded, scheme)
-        return `${scheme}://${host}${portStr}${normPath}${tail}${trailingWildcard ? '*' : ''}`.normalize('NFC')
+        return fastNfc(`${scheme}://${host}${portStr}${normPath}${tail}${trailingWildcard ? '*' : ''}`)
       }
     } else {
       // Non-authority opaque schemes (e.g. mailto:alice@corp.example, urn:isbn:...)
       const rawOpaque = coreWork.slice(schemeProbe[0].length)
       const opaqueBody = probedScheme === 'mailto'
-        ? normalizeMailtoBody(rawOpaque, { metaMode, cleanCtrl, skipDecode })
+        ? normalizeMailtoBody(rawOpaque, { metaMode, cleanCtrl, skipDecode, stripInvalidPercent })
         : cleanCtrl(decodePart(rawOpaque))
-      return `${probedScheme}:${opaqueBody}${trailingWildcard ? '*' : ''}`.normalize('NFC')
+      return fastNfc(`${probedScheme}:${opaqueBody}${trailingWildcard ? '*' : ''}`)
     }
   }
   // Windows drive paths ALWAYS convert literal '\' -> '/' before decode (leaving encoded %5C intact for preserve-all!);
@@ -795,7 +958,7 @@ function normalizeUriForAclMatch(raw, {
   } else {
     norm = decoded.includes('/') ? path.posix.normalize(decoded) : decoded
   }
-  return `${norm}${trailingWildcard ? '*' : ''}`.normalize('NFC')
+  return fastNfc(`${norm}${trailingWildcard ? '*' : ''}`)
 }
 
 function matchesNormalizedPattern(normSource, normPattern) {
@@ -868,20 +1031,169 @@ function collectNormalizedCandidatesForLayer(layer, outSet, { includeDecodeAll =
   }
 }
 
-function evaluateCriticalDepthSnapshots(str, outSet, { stripInvalidPercent = false } = {}) {
-  const { tokens, hadInvalid } = analyzePercentDecodeDepths(str, { stripInvalidPercent })
+function computeAuthorityPrefixInfo(tokens) {
+  // Identify whether tokens begin with a static scheme://authority/ prefix (zero encoded meta tokens or
+  // raw controls in scheme/authority) so intermediate depth snapshots bypass repeated new URL() / IDNA / NFC work.
   const n = tokens.length
-  if (n === 0) return { hadInvalid }
+  let colonIdx = -1
+  for (let i = 0; i < n && i < 24; i += 1) {
+    if (tokens[i].ch === ':') { colonIdx = i; break }
+    if (tokens[i].ch === '/' || tokens[i].ch === '\\' || tokens[i].ch === '?' || tokens[i].ch === '#') break
+  }
+  if (colonIdx < 2) {
+    // Bare POSIX or Windows drive path (e.g. C:\...)
+    return { authorityEndIdx: Math.min(n, 4), staticAuth: null }
+  }
+  let scheme = ''
+  let authMutable = false
+  for (let i = 0; i < colonIdx; i += 1) {
+    const t = tokens[i]
+    if ((t.d > 0 && t.m) || t.ch === '\t' || t.ch === '\r' || t.ch === '\n') authMutable = true
+    scheme += t.ch
+  }
+  scheme = scheme.toLowerCase()
+  if (!/^[a-z][a-z0-9+.-]+$/.test(scheme)) {
+    return { authorityEndIdx: Math.min(n, 24), staticAuth: null }
+  }
+  if (tokens[colonIdx].d > 0 && tokens[colonIdx].m) authMutable = true
+  let pos = colonIdx + 1
+  let slashCount = 0
+  while (pos < n && (tokens[pos].ch === '/' || tokens[pos].ch === '\\')) {
+    if (tokens[pos].d > 0 && tokens[pos].m) authMutable = true
+    slashCount += 1
+    pos += 1
+  }
+  const isSpecialNonFile = ['http', 'https', 'ws', 'wss', 'ftp'].includes(scheme)
+  const isSpecial = isSpecialNonFile || scheme === 'file'
+  if (slashCount < 2 && !isSpecial) {
+    return { authorityEndIdx: Math.min(n, colonIdx + 4), staticAuth: null }
+  }
+  let pathStartIdx = pos
+  if (scheme === 'file' && slashCount !== 2) {
+    // file:/// -> empty host; step back 1 slash so pathStartIdx starts at '/'
+    pathStartIdx = Math.max(colonIdx + 1, pos - 1)
+  } else {
+    while (pathStartIdx < n) {
+      const t = tokens[pathStartIdx]
+      if (t.ch === '/' || t.ch === '\\' || t.ch === '?' || t.ch === '#') break
+      if ((t.d > 0 && t.m) || t.ch === '\t' || t.ch === '\r' || t.ch === '\n') authMutable = true
+      pathStartIdx += 1
+    }
+  }
+  const driveLimit = scheme === 'file' ? Math.min(n, pathStartIdx + 8) : pathStartIdx
+  if (authMutable || pathStartIdx >= n || tokens[pathStartIdx].ch !== '/') {
+    return { authorityEndIdx: driveLimit, staticAuth: null }
+  }
+  let rawPrefix = ''
+  for (let i = 0; i < pathStartIdx; i += 1) rawPrefix += tokens[i].ch
+  const normBase = normalizeUriForAclMatch(`${rawPrefix}/`, {
+    metaMode: 'preserve-all',
+    allowWildcard: false,
+    stripPreControls: false,
+    stripPostControls: false,
+    skipDecode: true,
+  })
+  if (!normBase || !normBase.endsWith('/')) {
+    return { authorityEndIdx: driveLimit, staticAuth: null }
+  }
+  return {
+    authorityEndIdx: driveLimit,
+    staticAuth: {
+      prefix: normBase.slice(0, -1),
+      scheme,
+      isSpecial,
+      pathStartIdx,
+    },
+  }
+}
 
-  // Find dot-dot pairs (ignoring \t/\r/\n between dots) and max meta unlock depth in ONE O(N) pass
+function emitFullSnapshotCandidates(snap, snapHasBackslash, hasCtrlToken, outSet) {
+  const norm = normalizeUriForAclMatch(snap, {
+    metaMode: 'preserve-all',
+    allowWildcard: false,
+    stripPreControls: false,
+    stripPostControls: false,
+    skipDecode: true,
+  })
+  if (norm) outSet.add(norm)
+
+  if (snapHasBackslash) {
+    const normSlash = normalizeUriForAclMatch(snap, {
+      metaMode: 'preserve-slash-decode-backslash',
+      allowWildcard: false,
+      stripPreControls: false,
+      stripPostControls: false,
+      skipDecode: true,
+    })
+    if (normSlash) outSet.add(normSlash)
+  }
+
+  if (hasCtrlToken) {
+    const normPreOnly = normalizeUriForAclMatch(snap, {
+      metaMode: 'preserve-all',
+      allowWildcard: false,
+      stripPreControls: true,
+      stripPostControls: false,
+      skipDecode: true,
+    })
+    if (normPreOnly) outSet.add(normPreOnly)
+    if (snapHasBackslash) {
+      // Combine backslash-to-slash + WHATWG pre-control strip (closes drive:// & POSIX combined bypasses!)
+      const normSlashPre = normalizeUriForAclMatch(snap, {
+        metaMode: 'preserve-slash-decode-backslash',
+        allowWildcard: false,
+        stripPreControls: true,
+        stripPostControls: false,
+        skipDecode: true,
+      })
+      if (normSlashPre) outSet.add(normSlashPre)
+    }
+  }
+}
+
+function emitFastPathSnapshotCandidates(staticAuth, pathTail, snapHasBackslash, hasCtrlToken, decodedNonAscii, outSet) {
+  const emitOne = (tailStr, convertBackslash) => {
+    const qhIdx = tailStr.search(/[?#]/)
+    let rawPath = qhIdx >= 0 ? tailStr.slice(0, qhIdx) : tailStr
+    const suffix = qhIdx >= 0 ? tailStr.slice(qhIdx) : ''
+    if (convertBackslash) rawPath = rawPath.replace(/\\/g, '/')
+    const normPath = normalizeWhatwgPath(rawPath, staticAuth.scheme)
+    const full = `${staticAuth.prefix}${normPath}${suffix}`
+    outSet.add(decodedNonAscii ? fastNfc(full) : full)
+  }
+
+  emitOne(pathTail, staticAuth.isSpecial)
+  if (snapHasBackslash && !staticAuth.isSpecial) {
+    emitOne(pathTail, true)
+  }
+  if (hasCtrlToken) {
+    const ctrlFree = pathTail.replace(/[\t\r\n]/g, '')
+    emitOne(ctrlFree, staticAuth.isSpecial)
+    if (snapHasBackslash && !staticAuth.isSpecial) {
+      emitOne(ctrlFree, true)
+    }
+  }
+}
+
+function evaluateCriticalDepthSnapshots(str, outSet, { stripInvalidPercent = false } = {}) {
+  const nfcStr = fastNfc(str)
+  const { tokens, hadInvalid, decodedNonAscii } = analyzePercentDecodeDepths(nfcStr, { stripInvalidPercent })
+  const n = tokens.length
+  if (n === 0) return { hadInvalid, finalSnap: '' }
+
+  // Find dot-dot pairs (ignoring \t/\r/\n between dots), max meta depth, and control presence in ONE O(N) pass
   const isDotDotMember = new Uint8Array(n)
   let lastNonCtrlIdx = -1
   let lastDotDotIdx = -1
   let maxMetaDepth = 0
   let hasCtrlToken = false
+  let finalSnap = ''
+  let finalHasBackslash = false
 
   for (let i = 0; i < n; i += 1) {
     const t = tokens[i]
+    finalSnap += t.ch
+    if (t.ch === '\\') finalHasBackslash = true
     if (t.m && t.d > maxMetaDepth) maxMetaDepth = t.d
     const ch = t.ch
     if (ch === '\t' || ch === '\r' || ch === '\n') {
@@ -896,87 +1208,77 @@ function evaluateCriticalDepthSnapshots(str, outSet, { stripInvalidPercent = fal
     lastNonCtrlIdx = i
   }
 
-  if (maxMetaDepth <= 1) return { hadInvalid }
+  // ALWAYS evaluate the final fully-decoded snapshot (depth = Infinity) through full WHATWG new URL()
+  // so 1-hop / 2-hop post-decode dot-segment removal, //.. popping, ?/# splitting, file:///C: clamping,
+  // and depth-2+ invalid-percent stripping (%25FF/%25C0/%2580) are ALWAYS captured!
+  emitFullSnapshotCandidates(finalSnap, finalHasBackslash, hasCtrlToken, outSet)
+
+  if (maxMetaDepth <= 1) return { hadInvalid, finalSnap }
+
+  const { authorityEndIdx, staticAuth } = computeAuthorityPrefixInfo(tokens)
 
   // Collect strictly intermediate critical unlock depths 0 < d < maxMetaDepth:
-  // - '/' or '\' at or before the rightmost '..' (asymmetric separator unlocks before trailing '..' collapse)
+  // - '/' or '\' or '?' or '#' at or before the rightmost '..'
   // - '.' inside a '..' pair (ignores isolated single-dot /a%25{k}2e decoys!)
-  // - '\t'/'\r'/'\n' or ':' (WHATWG control-char & scheme/drive boundary splits)
+  // - '\t'/'\r'/'\n' (WHATWG control-char boundary splits)
+  // - ':' / '|' / '@' ONLY inside scheme/authority/drive prefix (never arbitrary path/query colons!)
   const depthSet = new Set()
   for (let i = 0; i < n; i += 1) {
     const t = tokens[i]
     if (t.d <= 0 || t.d >= maxMetaDepth) continue
     const ch = t.ch
-    if (((ch === '/' || ch === '\\') && lastDotDotIdx >= 0 && i <= lastDotDotIdx)
+    if (((ch === '/' || ch === '\\' || ch === '?' || ch === '#') && lastDotDotIdx >= 0 && i <= lastDotDotIdx)
       || (ch === '.' && isDotDotMember[i] === 1)
-      || ch === '\t' || ch === '\r' || ch === '\n' || ch === ':') {
+      || ch === '\t' || ch === '\r' || ch === '\n'
+      || ((ch === ':' || ch === '|' || ch === '@') && i <= authorityEndIdx)) {
       depthSet.add(t.d)
     }
   }
 
-  if (depthSet.size === 0) return { hadInvalid }
+  if (depthSet.size === 0) return { hadInvalid, finalSnap }
   const sortedDepths = [...depthSet].sort((a, b) => a - b)
 
   let prevSnap = ''
   for (const depth of sortedDepths) {
-    let snap = ''
-    let snapHasBackslash = false
-    for (let i = 0; i < n; i += 1) {
-      const t = tokens[i]
-      if (t.d <= depth || !t.m) {
-        snap += t.ch
-        if (t.ch === '\\') snapHasBackslash = true
-      } else {
-        snap += `%${t.m}`
+    if (staticAuth) {
+      let pathTail = ''
+      let snapHasBackslash = false
+      for (let i = staticAuth.pathStartIdx; i < n; i += 1) {
+        const t = tokens[i]
+        if (t.d <= depth || !t.m) {
+          pathTail += t.ch
+          if (t.ch === '\\') snapHasBackslash = true
+        } else {
+          pathTail += `%${t.m}`
+        }
       }
-    }
-    if (snap === prevSnap) continue
-    prevSnap = snap
-
-    const norm = normalizeUriForAclMatch(snap, {
-      metaMode: 'preserve-all',
-      allowWildcard: false,
-      stripPreControls: false,
-      stripPostControls: false,
-      skipDecode: true,
-    })
-    if (norm) outSet.add(norm)
-
-    if (snapHasBackslash) {
-      const normSlash = normalizeUriForAclMatch(snap, {
-        metaMode: 'preserve-slash-decode-backslash',
-        allowWildcard: false,
-        stripPreControls: false,
-        stripPostControls: false,
-        skipDecode: true,
-      })
-      if (normSlash) outSet.add(normSlash)
-    }
-
-    if (hasCtrlToken) {
-      const normPreOnly = normalizeUriForAclMatch(snap, {
-        metaMode: 'preserve-all',
-        allowWildcard: false,
-        stripPreControls: true,
-        stripPostControls: false,
-        skipDecode: true,
-      })
-      if (normPreOnly) outSet.add(normPreOnly)
-      const normBoth = normalizeUriForAclMatch(snap, {
-        metaMode: 'preserve-all',
-        allowWildcard: false,
-        stripPreControls: true,
-        stripPostControls: true,
-        skipDecode: true,
-      })
-      if (normBoth) outSet.add(normBoth)
+      if (pathTail === prevSnap) continue
+      prevSnap = pathTail
+      emitFastPathSnapshotCandidates(staticAuth, pathTail, snapHasBackslash, hasCtrlToken, decodedNonAscii, outSet)
+    } else {
+      let snap = ''
+      let snapHasBackslash = false
+      for (let i = 0; i < n; i += 1) {
+        const t = tokens[i]
+        if (t.d <= depth || !t.m) {
+          snap += t.ch
+          if (t.ch === '\\') snapHasBackslash = true
+        } else {
+          snap += `%${t.m}`
+        }
+      }
+      if (snap === prevSnap || snap === finalSnap) continue
+      prevSnap = snap
+      emitFullSnapshotCandidates(snap, snapHasBackslash, hasCtrlToken, outSet)
     }
   }
-  return { hadInvalid }
+  return { hadInvalid, finalSnap }
 }
 
 function collectProxyDecodeLatticeCandidates(initialLayer) {
   const outSet = new Set()
+  const isMailto = /^mailto:/i.test(initialLayer.replace(/[\t\r\n]/g, ''))
+
   // Pass 0: full 5-mode PDA lattice + decoupled control views on raw input
   collectNormalizedCandidatesForLayer(initialLayer, outSet, { includeDecodeAll: true })
 
@@ -986,12 +1288,22 @@ function collectProxyDecodeLatticeCandidates(initialLayer) {
     collectNormalizedCandidatesForLayer(stripped.text, outSet, { includeDecodeAll: true })
   }
 
-  // Exact O(N) Depth-Tracked PDA critical-depth snapshots (skip opaque mailto: where RFC 6068 structural
-  // splitting already decoded each recipient/header cleanly without risking %26/%3D delimiter corruption)
-  if (initialLayer.includes('%') && !/^mailto:/i.test(initialLayer.replace(/[\t\r\n]/g, ''))) {
-    const rawEval = evaluateCriticalDepthSnapshots(initialLayer, outSet, { stripInvalidPercent: false })
-    if (stripped.strippedAny || rawEval.hadInvalid) {
-      evaluateCriticalDepthSnapshots(initialLayer, outSet, { stripInvalidPercent: true })
+  if (initialLayer.includes('%')) {
+    if (isMailto) {
+      // Structural RFC 6068 mailto: pass with depth-2+ invalid-percent stripping (closes mailto:al%25FFice@corp.example)
+      const normCleanMailto = normalizeUriForAclMatch(initialLayer, {
+        metaMode: 'decode-all',
+        allowWildcard: false,
+        stripPreControls: true,
+        stripPostControls: true,
+        stripInvalidPercent: true,
+      })
+      if (normCleanMailto) outSet.add(normCleanMailto)
+    } else {
+      const rawEval = evaluateCriticalDepthSnapshots(initialLayer, outSet, { stripInvalidPercent: false })
+      if (stripped.strippedAny || rawEval.hadInvalid) {
+        evaluateCriticalDepthSnapshots(initialLayer, outSet, { stripInvalidPercent: true })
+      }
     }
   }
   return outSet
@@ -1294,9 +1606,9 @@ export function createAgentWikiRuntime({
     const policy = loadAclPolicy()
     const ts = new Date(now()).toISOString()
     policy.epoch += 1
-    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true })
+    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
     policy.revokedSources = policy.revokedSources.filter(
-      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true }) === normPattern && (r?.agentId || '*') === targetAgent),
+      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true, stripControls: true }) === normPattern && (r?.agentId || '*') === targetAgent),
     )
     policy.revokedSources.push({
       sourcePattern: pattern,
@@ -1326,10 +1638,10 @@ export function createAgentWikiRuntime({
     }
     const targetAgent = agentId === '*' ? '*' : cleanAgentId(agentId, defaultAgentId)
     const policy = loadAclPolicy()
-    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true })
+    const normPattern = normalizeUriForAclMatch(pattern, { allowWildcard: true, stripControls: true })
     const before = policy.revokedSources.length
     policy.revokedSources = policy.revokedSources.filter(
-      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true }) === normPattern && (r?.agentId || '*') === targetAgent),
+      r => !(normalizeUriForAclMatch(r?.sourcePattern, { allowWildcard: true, stripControls: true }) === normPattern && (r?.agentId || '*') === targetAgent),
     )
     const ts = new Date(now()).toISOString()
     policy.epoch += 1

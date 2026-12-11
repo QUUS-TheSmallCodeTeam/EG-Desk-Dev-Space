@@ -745,7 +745,7 @@ export function createAgentCameraFollowController({
     detachInputListeners();
     if (!target || typeof target.addEventListener !== 'function') return false;
 
-    const findClosestInEvent = (ev, selectors) => {
+    const findClosestInEvent = (ev, selectors, { requireNonEmptyId = false } = {}) => {
       const selList = Array.isArray(selectors) ? selectors : [selectors];
       const rawCandidates = [];
       try {
@@ -776,7 +776,7 @@ export function createAgentCameraFollowController({
           try {
             if (typeof el.closest === 'function') {
               const hit = el.closest(selector);
-              if (hit) return hit;
+              if (hit && (!requireNonEmptyId || (typeof hit.id === 'string' && hit.id.length > 0))) return hit;
             }
           } catch {}
         }
@@ -788,8 +788,12 @@ export function createAgentCameraFollowController({
     const isToggleOrPillEvent = ev => Boolean(findClosestInEvent(ev, TOGGLE_OR_PILL_SELECTORS));
 
     const resolveCardIdFromEvent = ev => {
-      const card = findClosestInEvent(ev, ['.egd-canvas-card[id]', '.egd-canvas-card']);
-      return card?.id || null;
+      const card = findClosestInEvent(ev, ['.egd-canvas-card[id]', '.egd-canvas-card'], { requireNonEmptyId: true });
+      try {
+        return (typeof card?.id === 'string' && card.id) ? card.id : null;
+      } catch {
+        return null;
+      }
     };
 
     const onWheel = () => onUserInput('wheel');

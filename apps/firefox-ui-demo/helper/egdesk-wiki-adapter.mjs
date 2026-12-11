@@ -901,10 +901,30 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   let closed = false
   let txDepth = 0
+  let pendingForensicCheckpoint = false
   const ensureOpen = () => {
     if (closed) throw agentWikiError('AGENT_WIKI_CLOSED', 'Agent wiki store is closed')
   }
   const nowIso = () => iso(typeof now === 'function' ? now() : Date.now()) ?? new Date().toISOString()
+
+  function runForensicWalCheckpoint() {
+    if (closed || txDepth > 0) return false
+    // Temporarily disable busy_timeout so a concurrent reader holding a WAL read mark
+    // never stalls the single-threaded Node event loop for 5 seconds; instead return
+    // busy=1 immediately and retry automatically on the next commit or close().
+    try {
+      db.exec('PRAGMA busy_timeout=0;')
+      const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
+      const truncated = Boolean(cp && Number(cp.busy) === 0 && Number(cp.log) === 0)
+      pendingForensicCheckpoint = !truncated
+      return truncated
+    } catch {
+      pendingForensicCheckpoint = true
+      return false
+    } finally {
+      try { db.exec('PRAGMA busy_timeout=5000;') } catch {}
+    }
+  }
 
   function transaction(action) {
     ensureOpen()
@@ -912,15 +932,20 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     if (txDepth > 0) return action()
     db.exec('BEGIN IMMEDIATE')
     txDepth += 1
+    let committed = false
     try {
       const result = action()
       db.exec('COMMIT')
+      committed = true
       return result
     } catch (error) {
       try { db.exec('ROLLBACK') } catch { /* preserve original failure */ }
       throw error
     } finally {
       txDepth -= 1
+      if (committed && txDepth === 0 && pendingForensicCheckpoint) {
+        runForensicWalCheckpoint()
+      }
     }
   }
 
@@ -2064,6 +2089,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     const target = parseEntryTarget(request, 'forgetWikiEntry')
     const tsOverride = request.now !== undefined && request.now !== null ? iso(resolveNowMs(request.now, now)) : null
 
+    const wasNested = txDepth > 0
     const result = transaction(() => {
       const ts = tsOverride ?? nowIso()
       if (target.itemType === 'page') {
@@ -2076,6 +2102,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
           : null
 
         q.deletePage.run(agentId, target.id)
+        pendingForensicCheckpoint = true
         const removedOrgShares = Number(q.deleteOrgSharesForItem.run(agentId, 'page', target.id).changes)
 
         let removedPageLinks = 0
@@ -2137,6 +2164,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target event to forget was not found for this agent')
       }
       q.deleteEvent.run(agentId, target.id)
+      pendingForensicCheckpoint = true
       const removedOrgShares = Number(q.deleteOrgSharesForItem.run(agentId, 'event', target.id).changes)
       return {
         agentId,
@@ -2153,12 +2181,13 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         },
       }
     })
-    // Forensically flush secure_delete-zeroed pages to the main SQLite file and truncate old INSERT frames
-    // from the WAL so forgotten Personal/Org memory bodies leave 0 plaintext bytes on disk (Philosophy #11).
-    try {
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
-    } catch {}
-    return result
+    // When called at top-level, transaction() already ran runForensicWalCheckpoint() right after COMMIT.
+    // Surface honest walTruncated status (false if nested inside outer tx or blocked by a concurrent reader;
+    // deferred checkpoint runs automatically on outer COMMIT or close()).
+    return {
+      ...result,
+      walTruncated: !wasNested && !pendingForensicCheckpoint,
+    }
   }
 
   function shareWikiEntryToOrg(request) {
@@ -2304,6 +2333,9 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   function close() {
     if (closed) return
+    if (pendingForensicCheckpoint && txDepth === 0) {
+      runForensicWalCheckpoint()
+    }
     closed = true
     db.close()
   }
