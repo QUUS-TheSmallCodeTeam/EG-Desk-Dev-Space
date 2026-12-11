@@ -53,6 +53,13 @@ function getAttr(el, name) {
   return '';
 }
 
+function nextParentNode(cur) {
+  try { if (cur.parentElement) return cur.parentElement; } catch {}
+  try { if (cur.parentNode) return cur.parentNode; } catch {}
+  try { if (cur.host) return cur.host; } catch {}
+  return null;
+}
+
 function closestMatch(el, predicate) {
   let cur = el;
   let depth = 0;
@@ -60,11 +67,7 @@ function closestMatch(el, predicate) {
     try {
       if (predicate(cur)) return cur;
     } catch {}
-    try {
-      cur = cur.parentElement || cur.parentNode || cur.host || null;
-    } catch {
-      return null;
-    }
+    cur = nextParentNode(cur);
     depth += 1;
   }
   return null;
@@ -72,10 +75,12 @@ function closestMatch(el, predicate) {
 
 function getTagLower(node) {
   try {
-    return String(node?.tagName || node?.localName || '').toLowerCase();
-  } catch {
-    return '';
-  }
+    if (node?.tagName) return String(node.tagName).toLowerCase();
+  } catch {}
+  try {
+    if (node?.localName) return String(node.localName).toLowerCase();
+  } catch {}
+  return '';
 }
 
 function isEditableElementNode(node) {
