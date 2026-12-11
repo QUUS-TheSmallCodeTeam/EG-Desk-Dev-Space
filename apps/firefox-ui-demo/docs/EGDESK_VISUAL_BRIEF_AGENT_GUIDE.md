@@ -66,7 +66,7 @@ Server: `apps/firefox-ui-demo/helper/egdesk-brief-mcp-stdio.mjs` (schema v2, 16 
 | `egdesk_present_brief` | Validate and push a rich Visual Brief live into EG-Desk (`blocks[]` or `markdown` shorthand; `displayMode: "auto" \| "side-dock" \| "canvas" \| "focus" \| "spatial-canvas"`; `dryRun: true` validates offline). |
 | `egdesk_update_brief` | Progressively update an existing Visual Brief in place by `id` (`title`, `blocks`, `appendBlocks`, `steps`, `displayMode`, `markdown`) via SSE `brief.updated`, preserving canvas origin and user-dragged spatial card coordinates. |
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
-| `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 9 ready-to-use templates including `spatial-flow-walkthrough` (works offline). |
+| `egdesk_brief_templates` | Inspect schema limits, all 16 visual block types, layouts, and 9 ready-to-use templates including `spatial-flow-walkthrough` (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
 | `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including 2-way `decisionSummary` (checklist feedback), `approvalSummary` (1-click approval receipts), and user Post-it notes (`userNotes`, `userNotesCount`). |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |

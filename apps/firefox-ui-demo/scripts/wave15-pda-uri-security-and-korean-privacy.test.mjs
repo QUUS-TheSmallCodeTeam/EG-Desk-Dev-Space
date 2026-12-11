@@ -33,7 +33,7 @@ function mkTmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test('Wave 15 CRITICAL-1..4 + MAJOR-1..4: closes ALL 25 new adversarial URI ACL vectors & 100KB DoS attacks in O(N) time with ZERO false positives', () => {
+test('Wave 15 CRITICAL-1..4 + MAJOR-1..4: closes ALL 26 new adversarial URI ACL vectors & 100KB DoS attacks in O(N) time with ZERO false positives', () => {
   const dir = mkTmp('eg-w15-acl-');
   const rt = createAgentWikiRuntime({ dataDir: dir });
   try {

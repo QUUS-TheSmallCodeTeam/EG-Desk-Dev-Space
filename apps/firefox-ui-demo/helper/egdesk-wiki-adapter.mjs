@@ -417,7 +417,7 @@ function agentWikiError(code, message) {
 }
 
 function initializeAgentWikiDb(db) {
-  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;')
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;')
   if (String(db.prepare('PRAGMA journal_mode=WAL').get().journal_mode).toLowerCase() !== 'wal') {
     throw agentWikiError('AGENT_WIKI_OPEN_FAILED', 'WAL journal mode could not be enabled')
   }
@@ -2064,7 +2064,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     const target = parseEntryTarget(request, 'forgetWikiEntry')
     const tsOverride = request.now !== undefined && request.now !== null ? iso(resolveNowMs(request.now, now)) : null
 
-    return transaction(() => {
+    const result = transaction(() => {
       const ts = tsOverride ?? nowIso()
       if (target.itemType === 'page') {
         const existing = q.get.get(agentId, target.id)
@@ -2153,6 +2153,12 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
         },
       }
     })
+    // Forensically flush secure_delete-zeroed pages to the main SQLite file and truncate old INSERT frames
+    // from the WAL so forgotten Personal/Org memory bodies leave 0 plaintext bytes on disk (Philosophy #11).
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);')
+    } catch {}
+    return result
   }
 
   function shareWikiEntryToOrg(request) {

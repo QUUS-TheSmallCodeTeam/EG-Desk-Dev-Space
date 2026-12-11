@@ -2110,7 +2110,7 @@ export function createOntologyZone(deps) {
         pointerEvents: 'none',
       },
     },
-      el('strong', { style: { color: 'var(--egd-on-surface, currentColor)', flexShrink: '0' } },
+      el('strong', { style: { color: 'var(--egd-on-surface, currentColor)', flexShrink: '1', minWidth: '0', overflow: 'hidden', textOverflow: 'ellipsis' } },
         [summaryBase, liveSummaryBit].filter(Boolean).join(' \u00B7 ')),
       ...(searchSummaryBit ? [el('span', {
         class: `egd-ontology-graph-search-badge${gvm.searchMatchCount > 0 ? ' egd-ontology-graph-search-badge-match' : ''}`,
@@ -2123,6 +2123,10 @@ export function createOntologyZone(deps) {
             ? 'var(--egdv-onto-graph-search-ink, var(--egd-primary-strong, #394C58))'
             : 'var(--egd-on-surface-variant, currentColor)',
           fontWeight: '600',
+          minWidth: '0',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
         },
       }, searchSummaryBit)] : (!hvm?.compact && A.graphHint ? [el('span', {
         style: { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: '0' },

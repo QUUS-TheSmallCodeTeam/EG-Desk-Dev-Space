@@ -25,7 +25,7 @@ export const KEYCAST_ALLOWLIST = Object.freeze(new Set([
 const MODIFIER_ORDER = Object.freeze(['⌃', '⌥', '⇧', '⌘']);
 const CONTROL_KEYS = Object.freeze(new Set(['Esc', 'Tab', 'Enter', '←', '→', '↑', '↓']));
 const EDITABLE_ALLOWED_CONTROLS = Object.freeze(new Set(['Esc', 'Enter']));
-const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential|비밀번호|패스워드|암호|인증서|보안키)/i;
+const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential|비밀번호|패스워드|암호|인증서|공동인증서|금융인증서|보안키)/i;
 
 export function normalizeKeycastMode(raw) {
   if (raw === true || raw === 'shortcuts' || raw === 'on' || raw === '1') {
@@ -45,6 +45,7 @@ function getAttr(el, name) {
   if (name === 'type' && typeof el.type === 'string') return el.type;
   if (name === 'name' && typeof el.name === 'string') return el.name;
   if (name === 'id' && typeof el.id === 'string') return el.id;
+  if (name === 'placeholder' && typeof el.placeholder === 'string') return el.placeholder;
   return '';
 }
 

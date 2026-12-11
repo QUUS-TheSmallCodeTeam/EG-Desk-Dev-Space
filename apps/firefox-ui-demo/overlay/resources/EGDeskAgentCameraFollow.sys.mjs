@@ -747,14 +747,17 @@ export function createAgentCameraFollowController({
 
     const findClosestInEvent = (ev, selectors) => {
       const selList = Array.isArray(selectors) ? selectors : [selectors];
-      const candidates = [];
+      const rawCandidates = [];
       try {
         const fromPath = typeof ev?.composedPath === 'function' ? ev.composedPath() : null;
-        if (Array.isArray(fromPath)) candidates.push(...fromPath);
+        if (Array.isArray(fromPath)) rawCandidates.push(...fromPath);
       } catch {}
-      if (ev?.target) candidates.push(ev.target);
+      try {
+        if (ev?.target) rawCandidates.push(ev.target);
+      } catch {}
+      const elements = [];
       const seen = new Set();
-      for (const raw of candidates) {
+      for (const raw of rawCandidates) {
         if (!raw) continue;
         let el = null;
         try {
@@ -764,14 +767,19 @@ export function createAgentCameraFollowController({
         }
         if (!el || seen.has(el)) continue;
         seen.add(el);
-        try {
-          if (typeof el.closest === 'function') {
-            for (const selector of selList) {
+        elements.push(el);
+      }
+      // Preserve selector priority across Shadow DOM boundaries: higher-priority selectors (e.g. .egd-canvas-card[id])
+      // are checked across the full composedPath before falling back to lower-priority selectors, with per-selector guards.
+      for (const selector of selList) {
+        for (const el of elements) {
+          try {
+            if (typeof el.closest === 'function') {
               const hit = el.closest(selector);
               if (hit) return hit;
             }
-          }
-        } catch {}
+          } catch {}
+        }
       }
       return null;
     };
