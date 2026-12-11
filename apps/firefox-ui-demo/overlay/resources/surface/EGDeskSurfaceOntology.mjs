@@ -3915,13 +3915,12 @@ export function createOntologyZone(deps) {
                         class: 'egd-ontology-wiki-edit-input',
                         rows: 4,
                         placeholder: H.wikiEditPlaceholder || '',
-                        value: draftVal,
                         data: { testid: 'ontology-agent-wiki-edit-input', entryId },
                         oninput: (ev) => {
                           ev?.stopPropagation?.();
                           v2.agentWikiEditDraft = String(ev?.target?.value ?? '');
                         },
-                      }),
+                      }, draftVal),
                       el('div', { class: 'egd-ontology-wiki-edit-actions' },
                         el('button', {
                           type: 'button',
