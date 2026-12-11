@@ -9,6 +9,10 @@
 
 import { configuredBridgePort, bridgeOrigin } from './egdesk-bridge-ports.mjs'
 import {
+  SENSITIVE_EMAIL_RE,
+  redactSensitiveText,
+} from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
+import {
   VISUAL_BRIEF_AGENTS,
   VISUAL_BRIEF_BLOCK_TYPES,
   VISUAL_BRIEF_DISPLAY_MODES,
@@ -34,8 +38,6 @@ const INVALID_PARAMS = -32602
 const INVALID_REQUEST = -32600
 const DEFAULT_TIMEOUT_MS = 6000
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$/
-const EMAIL_REDACT_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
-const SECRET_REDACT_RE = /sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{30,}|Bearer\s+[A-Za-z0-9._-]{16,}/gi
 
 const plainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 const jsonRpcId = value => (typeof value === 'string' && value.length <= 300) || Number.isSafeInteger(value) ? value : undefined
@@ -54,11 +56,17 @@ function nonNegInt(value, fallback = 0) {
 
 function sanitizePublicText(raw, maxLen = 280) {
   if (typeof raw !== 'string') return ''
-  return raw
+  const withoutEmails = raw
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
     .replace(/\u2014/g, ', ')
-    .replace(SECRET_REDACT_RE, '[redacted]')
-    .replace(EMAIL_REDACT_RE, '')
+    .replace(SENSITIVE_EMAIL_RE, '')
+  return redactSensitiveText(withoutEmails, {
+    placeholder: '[redacted]',
+    includePrivateKeys: false,
+    includeKeyValues: false,
+    includePii: false,
+    preserveBearerPrefix: false,
+  })
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen)
@@ -544,6 +552,8 @@ export function createBriefMcpServer({
   defaultAgent = 'external',
 } = {}) {
   const origin = resolveBriefBridgeOrigin({ baseUrl, port, env })
+  const fetchBridge = (pathname, { method = 'GET', body = null, signal = null } = {}) =>
+    bridgeJsonFetch({ origin, pathname, method, body, fetchImpl, timeoutMs, signal })
 
   async function callTool(name, rawArgs, { signal = null } = {}) {
     const args = plainObject(rawArgs) ? rawArgs : {}
@@ -607,13 +617,9 @@ export function createBriefMcpServer({
           warnings: checked.warnings,
         })
       }
-      const res = await bridgeJsonFetch({
-        origin,
-        pathname: '/v1/brief/present',
+      const res = await fetchBridge('/v1/brief/present', {
         method: 'POST',
         body: { brief: checked.brief, replaceActive: replaceActive !== false },
-        fetchImpl,
-        timeoutMs,
         signal,
       })
       if (!res.ok) {
@@ -637,14 +643,7 @@ export function createBriefMcpServer({
 
     if (name === 'egdesk_brief_list') {
       const limit = Number.isSafeInteger(args.limit) && args.limit >= 1 && args.limit <= 40 ? args.limit : 10
-      const res = await bridgeJsonFetch({
-        origin,
-        pathname: `/v1/brief/list?limit=${limit}`,
-        method: 'GET',
-        fetchImpl,
-        timeoutMs,
-        signal,
-      })
+      const res = await fetchBridge(`/v1/brief/list?limit=${limit}`, { signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
       return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
     }
@@ -655,14 +654,7 @@ export function createBriefMcpServer({
         return toolError('INVALID_BRIEF_ID', 'id must match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$')
       }
       const pathname = id ? `/v1/brief/${encodeURIComponent(id)}` : '/v1/brief/latest'
-      const res = await bridgeJsonFetch({
-        origin,
-        pathname,
-        method: 'GET',
-        fetchImpl,
-        timeoutMs,
-        signal,
-      })
+      const res = await fetchBridge(pathname, { signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
       const decisionSummary = res.data?.decisionSummary ?? summarizeBriefDecisions(res.data?.brief)
       const notesSummary = summarizeBriefUserNotes(res.data?.brief)
@@ -683,27 +675,13 @@ export function createBriefMcpServer({
       if (!ID_RE.test(id)) {
         return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
       }
-      const res = await bridgeJsonFetch({
-        origin,
-        pathname: `/v1/brief/${encodeURIComponent(id)}`,
-        method: 'DELETE',
-        fetchImpl,
-        timeoutMs,
-        signal,
-      })
+      const res = await fetchBridge(`/v1/brief/${encodeURIComponent(id)}`, { method: 'DELETE', signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
       return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
     }
 
     if (name === 'egdesk_canvas_context') {
-      const res = await bridgeJsonFetch({
-        origin,
-        pathname: '/v1/brief/context',
-        method: 'GET',
-        fetchImpl,
-        timeoutMs,
-        signal,
-      })
+      const res = await fetchBridge('/v1/brief/context', { signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
       return toolOk({ ok: true, bridgeOrigin: origin, ...res.data })
     }
@@ -714,13 +692,9 @@ export function createBriefMcpServer({
         return toolError('INVALID_BRIEF_ID', 'Valid brief id is required')
       }
       const { id: _ignore, ...patch } = args
-      const res = await bridgeJsonFetch({
-        origin,
-        pathname: `/v1/brief/${encodeURIComponent(id)}/update`,
+      const res = await fetchBridge(`/v1/brief/${encodeURIComponent(id)}/update`, {
         method: 'POST',
         body: patch,
-        fetchImpl,
-        timeoutMs,
         signal,
       })
       if (!res.ok) {
@@ -745,26 +719,12 @@ export function createBriefMcpServer({
         return toolError('INVALID_PARAMS', 'includeBriefSummary must be a boolean')
       }
       const includeBriefSummary = args.includeBriefSummary === true
-      const res = await bridgeJsonFetch({
-        origin,
-        pathname: '/v1/resource-utilization',
-        method: 'GET',
-        fetchImpl,
-        timeoutMs,
-        signal,
-      })
+      const res = await fetchBridge('/v1/resource-utilization', { signal })
       if (!res.ok) return toolError(res.code, res.message, { bridgeOrigin: origin })
 
       let briefData = null
       if (includeBriefSummary) {
-        const briefRes = await bridgeJsonFetch({
-          origin,
-          pathname: '/v1/resource-utilization/brief',
-          method: 'GET',
-          fetchImpl,
-          timeoutMs,
-          signal,
-        })
+        const briefRes = await fetchBridge('/v1/resource-utilization/brief', { signal })
         if (briefRes.ok) briefData = briefRes.data
       }
 

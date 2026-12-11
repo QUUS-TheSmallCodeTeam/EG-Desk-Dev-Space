@@ -19,6 +19,9 @@ import {
 import {
   resolveBriefTargetCard,
 } from './EGDeskBriefRenderer.sys.mjs';
+import {
+  redactSensitiveText,
+} from './EGDeskTextSanitizer.sys.mjs';
 
 export { resolveBriefTargetCard };
 
@@ -92,16 +95,13 @@ function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {
   if (typeof raw !== 'string') return '';
   let text = sanitizeBriefUserNoteText(raw, Math.max(maxLen * 2, 1600));
   if (!text) return '';
-  text = text
-    .replace(/\u2014/g, ' - ')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]')
-    .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED]')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, 'Bearer [REDACTED]')
-    .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi, '$1$2[REDACTED]')
-    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED]')
-    .replace(/\b\d{6}-[1-4]\d{6}\b/g, '[REDACTED]')
-    .replace(/\b01[016789]-?\d{3,4}-?\d{4}\b/g, '[REDACTED]')
-    .replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED]');
+  text = redactSensitiveText(text.replace(/\u2014/g, ' - '), {
+    placeholder: '[REDACTED]',
+    includePrivateKeys: true,
+    includeKeyValues: true,
+    includePii: true,
+    preserveBearerPrefix: true,
+  });
   if (singleLine) {
     text = text.replace(/\s+/g, ' ').trim();
   } else {
@@ -1344,6 +1344,77 @@ function mergeSpatialOptions(prevOptions, nextOptions) {
   return merged;
 }
 
+function applyEdgeGeometry(edge, geom) {
+  if (!edge || !geom) return edge;
+  edge.d = geom.d;
+  edge.from = geom.from;
+  edge.to = geom.to;
+  edge.midpoint = geom.midpoint;
+  edge.angleDeg = geom.angleDeg;
+  edge.orientation = geom.orientation;
+  return edge;
+}
+
+function createArrowMarker(doc, id, pathClass) {
+  const marker = createSvgEl(doc, 'marker', {
+    id,
+    viewBox: '0 0 10 10',
+    refX: '8.5',
+    refY: '5',
+    markerWidth: '7',
+    markerHeight: '7',
+    orient: 'auto-start-reverse',
+  });
+  marker.appendChild(createSvgEl(doc, 'path', {
+    d: 'M 0 1.5 L 8.5 5 L 0 8.5 z',
+    class: pathClass,
+  }));
+  return marker;
+}
+
+function expandBoundsWithRect(bounds, rect, pad = 40) {
+  if (!rect) return;
+  if (rect.x - pad < bounds.minX) bounds.minX = rect.x - pad;
+  if (rect.y - pad < bounds.minY) bounds.minY = rect.y - pad;
+  if (rect.x + rect.width + pad > bounds.maxX) bounds.maxX = rect.x + rect.width + pad;
+  if (rect.y + rect.height + pad > bounds.maxY) bounds.maxY = rect.y + rect.height + pad;
+}
+
+function updateEdgeLabelPillDom(domRef, midpoint, pill, targetCardId = null) {
+  if (!domRef?.labelRect || !domRef?.labelText || !midpoint || !pill) return;
+  const pillW = pill.pillWidth || Number(domRef.labelRect.getAttribute('width')) || 44;
+  if (targetCardId && domRef.labelGroup) {
+    domRef.labelGroup.setAttribute('data-target-card-id', targetCardId);
+  }
+  domRef.labelRect.setAttribute('width', String(pillW));
+  domRef.labelRect.setAttribute('x', String(Math.round(midpoint.x - pillW / 2)));
+  domRef.labelRect.setAttribute('y', String(Math.round(midpoint.y - 10)));
+  domRef.labelText.setAttribute('x', String(Math.round(midpoint.x)));
+  domRef.labelText.setAttribute('y', String(Math.round(midpoint.y + 4)));
+  if (pill.displayLabel) domRef.labelText.textContent = pill.displayLabel;
+  if (domRef.labelTitle && pill.fullLabel) domRef.labelTitle.textContent = pill.fullLabel;
+  if (domRef.labelGroup) {
+    if (pill.truncated) domRef.labelGroup.setAttribute('data-truncated', 'true');
+    else domRef.labelGroup.removeAttribute?.('data-truncated');
+  }
+}
+
+function wireNoDragButton(btn, onClick, { preventDefault = false, stopDblClick = false } = {}) {
+  if (!btn) return btn;
+  const stopProp = ev => ev?.stopPropagation?.();
+  btn.addEventListener('pointerdown', stopProp);
+  btn.addEventListener('mousedown', stopProp);
+  if (stopDblClick) btn.addEventListener('dblclick', stopProp);
+  if (typeof onClick === 'function') {
+    btn.addEventListener('click', ev => {
+      if (preventDefault) ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      onClick(ev);
+    });
+  }
+  return btn;
+}
+
 function createSvgEl(doc, tag, attrs = {}, text = null) {
   const el = doc.createElementNS(SVG_NS, tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -1741,31 +1812,21 @@ export function createSpatialBriefController({
 
   function computeSvgBounds(entry) {
     const f = entry.plan.frame;
-    let minX = f.x - 40;
-    let minY = f.y - 40;
-    let maxX = f.x + f.width + 40;
-    let maxY = f.y + f.height + 40;
+    const bounds = {
+      minX: f.x - 40,
+      minY: f.y - 40,
+      maxX: f.x + f.width + 40,
+      maxY: f.y + f.height + 40,
+    };
     for (const e of entry.plan.edges) {
-      if (e.targetCardRect) {
-        const r = e.targetCardRect;
-        if (r.x - 40 < minX) minX = r.x - 40;
-        if (r.y - 40 < minY) minY = r.y - 40;
-        if (r.x + r.width + 40 > maxX) maxX = r.x + r.width + 40;
-        if (r.y + r.height + 40 > maxY) maxY = r.y + r.height + 40;
-      }
+      expandBoundsWithRect(bounds, e.targetCardRect, 40);
     }
-    if (entry.rubberBandBounds) {
-      const r = entry.rubberBandBounds;
-      if (r.x - 40 < minX) minX = r.x - 40;
-      if (r.y - 40 < minY) minY = r.y - 40;
-      if (r.x + r.width + 40 > maxX) maxX = r.x + r.width + 40;
-      if (r.y + r.height + 40 > maxY) maxY = r.y + r.height + 40;
-    }
+    expandBoundsWithRect(bounds, entry.rubberBandBounds, 40);
     return {
-      x: Math.round(minX),
-      y: Math.round(minY),
-      width: Math.max(200, Math.round(maxX - minX)),
-      height: Math.max(200, Math.round(maxY - minY)),
+      x: Math.round(bounds.minX),
+      y: Math.round(bounds.minY),
+      width: Math.max(200, Math.round(bounds.maxX - bounds.minX)),
+      height: Math.max(200, Math.round(bounds.maxY - bounds.minY)),
     };
   }
 
@@ -1795,12 +1856,7 @@ export function createSpatialBriefController({
     if (!dstRect) return;
 
     const geom = computeSpatialEdgePath(srcNode, dstRect, edge.kind);
-    edge.d = geom.d;
-    edge.from = geom.from;
-    edge.to = geom.to;
-    edge.midpoint = geom.midpoint;
-    edge.angleDeg = geom.angleDeg;
-    edge.orientation = geom.orientation;
+    applyEdgeGeometry(edge, geom);
 
     const domRef = entry.edgeEls.get(edge.edgeId);
     if (!domRef) return;
@@ -1817,18 +1873,7 @@ export function createSpatialBriefController({
     }
     if (domRef.labelRect && domRef.labelText) {
       const pill = resolveEdgeLabelPill(edge.label, edge);
-      const pillW = pill.pillWidth || Number(domRef.labelRect.getAttribute('width')) || 44;
-      domRef.labelRect.setAttribute('width', String(pillW));
-      domRef.labelRect.setAttribute('x', String(Math.round(geom.midpoint.x - pillW / 2)));
-      domRef.labelRect.setAttribute('y', String(Math.round(geom.midpoint.y - 10)));
-      domRef.labelText.setAttribute('x', String(Math.round(geom.midpoint.x)));
-      domRef.labelText.setAttribute('y', String(Math.round(geom.midpoint.y + 4)));
-      if (pill.displayLabel) domRef.labelText.textContent = pill.displayLabel;
-      if (domRef.labelTitle && pill.fullLabel) domRef.labelTitle.textContent = pill.fullLabel;
-      if (domRef.labelGroup) {
-        if (pill.truncated) domRef.labelGroup.setAttribute('data-truncated', 'true');
-        else domRef.labelGroup.removeAttribute?.('data-truncated');
-      }
+      updateEdgeLabelPillDom(domRef, geom.midpoint, pill);
     }
   }
 
@@ -1892,16 +1937,7 @@ export function createSpatialBriefController({
       domRef.labelTitle = labelTitle;
       return;
     }
-    if (edge.targetCardId) domRef.labelGroup.setAttribute('data-target-card-id', edge.targetCardId);
-    domRef.labelRect.setAttribute('width', String(pill.pillWidth));
-    domRef.labelRect.setAttribute('x', String(Math.round(edge.midpoint.x - pill.pillWidth / 2)));
-    domRef.labelRect.setAttribute('y', String(Math.round(edge.midpoint.y - 10)));
-    domRef.labelText.setAttribute('x', String(Math.round(edge.midpoint.x)));
-    domRef.labelText.setAttribute('y', String(Math.round(edge.midpoint.y + 4)));
-    domRef.labelText.textContent = pill.displayLabel;
-    if (domRef.labelTitle) domRef.labelTitle.textContent = pill.fullLabel;
-    if (pill.truncated) domRef.labelGroup.setAttribute('data-truncated', 'true');
-    else domRef.labelGroup.removeAttribute?.('data-truncated');
+    updateEdgeLabelPillDom(domRef, edge.midpoint, pill, edge.targetCardId);
   }
 
   function syncEdgeLabelPills(entry) {
@@ -2040,35 +2076,8 @@ export function createSpatialBriefController({
     });
 
     const defs = createSvgEl(doc, 'defs');
-    const solidMarker = createSvgEl(doc, 'marker', {
-      id: solidMarkerId,
-      viewBox: '0 0 10 10',
-      refX: '8.5',
-      refY: '5',
-      markerWidth: '7',
-      markerHeight: '7',
-      orient: 'auto-start-reverse',
-    });
-    solidMarker.appendChild(createSvgEl(doc, 'path', {
-      d: 'M 0 1.5 L 8.5 5 L 0 8.5 z',
-      class: 'egd-brief-spatial-arrowhead',
-    }));
-    defs.appendChild(solidMarker);
-
-    const refMarker = createSvgEl(doc, 'marker', {
-      id: refMarkerId,
-      viewBox: '0 0 10 10',
-      refX: '8.5',
-      refY: '5',
-      markerWidth: '7',
-      markerHeight: '7',
-      orient: 'auto-start-reverse',
-    });
-    refMarker.appendChild(createSvgEl(doc, 'path', {
-      d: 'M 0 1.5 L 8.5 5 L 0 8.5 z',
-      class: 'egd-brief-spatial-arrowhead-ref',
-    }));
-    defs.appendChild(refMarker);
+    defs.appendChild(createArrowMarker(doc, solidMarkerId, 'egd-brief-spatial-arrowhead'));
+    defs.appendChild(createArrowMarker(doc, refMarkerId, 'egd-brief-spatial-arrowhead-ref'));
     svg.appendChild(defs);
 
     const edgeEls = new Map();
@@ -2472,6 +2481,168 @@ export function createSpatialBriefController({
     return nextEl;
   }
 
+  function resolveEntryZoomScale(entry) {
+    return Math.max(0.1, finiteNum(
+      typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
+      1
+    ));
+  }
+
+  function resolveEntryNodeByKey(entry, cleanNodeKey) {
+    if (!entry || !cleanNodeKey) return null;
+    return entry.plan.nodeById.get(cleanNodeKey)
+      || entry.plan.nodes.find(n => n.blockId === cleanNodeKey || n.flowNodeId === cleanNodeKey)
+      || null;
+  }
+
+  function resolveTargetEntries(briefId) {
+    return briefId
+      ? (entries.has(briefId) ? [entries.get(briefId)] : [])
+      : [...entries.values()];
+  }
+
+  function createAdhocCardRefEdge(briefId, node, record) {
+    adhocEdgeSeq += 1;
+    const geom = computeSpatialEdgePath(node, record.targetCardRect, 'card-ref');
+    return applyEdgeGeometry({
+      edgeId: `sb-ref-${briefId}-adhoc-${adhocEdgeSeq}`,
+      briefId,
+      kind: 'card-ref',
+      style: 'dashed',
+      tone: 'primary',
+      adhoc: true,
+      fromNodeId: node.nodeId,
+      targetCardId: record.targetCardId,
+      targetCardTitle: record.targetCardTitle || record.targetCardId,
+      targetCardRect: { ...record.targetCardRect },
+      cardRef: record.cardRef,
+      label: cleanText(record.label || record.targetCardTitle || '', 48),
+    }, geom);
+  }
+
+  function clearTourNodeAttrs(entry) {
+    for (const nodeEl of entry.nodeEls.values()) {
+      clearDataAttr(nodeEl, 'tourActive', 'data-tour-active');
+      clearDataAttr(nodeEl, 'tourDim', 'data-tour-dim');
+    }
+  }
+
+  // Unified dual pointer+mouse drag session with pointer capture, event deduplication,
+  // window blur / optional Escape cancel, and automatic entry.cleanupFns teardown.
+  function startSpatialPointerSession(entry, {
+    ev,
+    mode,
+    captureEl,
+    activeSessionRef,
+    cancelOnEscape = false,
+    onMove,
+    onFinish,
+  }) {
+    const startX = finiteNum(ev.clientX, 0);
+    const startY = finiteNum(ev.clientY, 0);
+    const scale = resolveEntryZoomScale(entry);
+    const win = doc?.defaultView || null;
+    const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
+    if (capturedPointerId !== null && typeof captureEl?.setPointerCapture === 'function') {
+      try { captureEl.setPointerCapture(capturedPointerId); } catch {}
+    }
+
+    let finished = false;
+    let sawPointerMove = false;
+    let lastEvt = null;
+
+    const finish = ({ cancelled = false } = {}) => {
+      if (finished) return;
+      finished = true;
+      if (activeSessionRef.finish === finish) {
+        activeSessionRef.finish = null;
+        activeSessionRef.mode = null;
+      }
+      if (capturedPointerId !== null && typeof captureEl?.releasePointerCapture === 'function') {
+        try { captureEl.releasePointerCapture(capturedPointerId); } catch {}
+      }
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('pointermove', onPointerMove);
+        doc.removeEventListener('pointerup', onPointerUp);
+        doc.removeEventListener('pointercancel', onPointerCancel);
+        doc.removeEventListener('mousemove', onMouseMove);
+        doc.removeEventListener('mouseup', onMouseUp);
+        if (cancelOnEscape) doc.removeEventListener('keydown', onEscapeCancel);
+      }
+      win?.removeEventListener?.('blur', onBlurCancel);
+      captureEl?.removeEventListener?.('pointermove', onPointerMove);
+      captureEl?.removeEventListener?.('pointerup', onPointerUp);
+      captureEl?.removeEventListener?.('pointercancel', onPointerCancel);
+      captureEl?.removeEventListener?.('mousemove', onMouseMove);
+      captureEl?.removeEventListener?.('mouseup', onMouseUp);
+      entry.cleanupFns.delete(onTeardownCancel);
+      onFinish?.({ cancelled });
+    };
+
+    const onBlurCancel = () => finish({ cancelled: true });
+    const onTeardownCancel = () => finish({ cancelled: true });
+    const onEscapeCancel = keyEv => {
+      if (keyEv?.key === 'Escape') {
+        keyEv.preventDefault?.();
+        keyEv.stopPropagation?.();
+        finish({ cancelled: true });
+      }
+    };
+
+    const applyMove = moveEv => {
+      if (!moveEv || moveEv === lastEvt) return;
+      lastEvt = moveEv;
+      onMove(moveEv, { startX, startY, scale });
+    };
+
+    const onPointerMove = moveEv => {
+      sawPointerMove = true;
+      applyMove(moveEv);
+    };
+    const onMouseMove = moveEv => {
+      if (sawPointerMove) return;
+      applyMove(moveEv);
+    };
+    const onPointerUp = upEv => {
+      if (upEv && upEv === lastEvt) return;
+      lastEvt = upEv || null;
+      finish({ cancelled: false });
+    };
+    const onMouseUp = upEv => {
+      if (upEv && upEv === lastEvt) return;
+      lastEvt = upEv || null;
+      finish({ cancelled: false });
+    };
+    const onPointerCancel = upEv => {
+      if (upEv && upEv === lastEvt) return;
+      lastEvt = upEv || null;
+      finish({ cancelled: true });
+    };
+
+    activeSessionRef.finish = finish;
+    activeSessionRef.mode = mode;
+    entry.cleanupFns.add(onTeardownCancel);
+    if (typeof doc.addEventListener === 'function') {
+      if (mode === 'pointer') {
+        doc.addEventListener('pointermove', onPointerMove);
+        doc.addEventListener('pointerup', onPointerUp);
+        doc.addEventListener('pointercancel', onPointerCancel);
+      }
+      doc.addEventListener('mousemove', onMouseMove);
+      doc.addEventListener('mouseup', onMouseUp);
+      if (cancelOnEscape) doc.addEventListener('keydown', onEscapeCancel);
+    }
+    win?.addEventListener?.('blur', onBlurCancel);
+    if (mode === 'pointer') {
+      captureEl?.addEventListener?.('pointermove', onPointerMove);
+      captureEl?.addEventListener?.('pointerup', onPointerUp);
+      captureEl?.addEventListener?.('pointercancel', onPointerCancel);
+    }
+    captureEl?.addEventListener?.('mousemove', onMouseMove);
+    captureEl?.addEventListener?.('mouseup', onMouseUp);
+    return finish;
+  }
+
   function buildFrameEl(entry) {
     const { frame, brief, nodes } = entry.plan;
     const stepCount = Array.isArray(brief.steps) ? brief.steps.length : 0;
@@ -2496,17 +2667,13 @@ export function createSpatialBriefController({
       text: '▶',
     });
     entry.tourBtn = tourBtn;
-    tourBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    tourBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-    tourBtn.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
+    wireNoDragButton(tourBtn, () => {
       if (entry.tour?.active) {
         stopTour(frame.briefId);
       } else {
         startTour(frame.briefId);
       }
-    });
+    }, { preventDefault: true });
 
     const addNoteBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-add-note-btn egd-brief-spatial-icon-btn',
@@ -2525,13 +2692,7 @@ export function createSpatialBriefController({
       },
       text: '+',
     });
-    addNoteBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    addNoteBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-    addNoteBtn.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-      addUserNoteCard(frame.briefId);
-    });
+    wireNoDragButton(addNoteBtn, () => addUserNoteCard(frame.briefId), { preventDefault: true });
 
     const resetBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-reset-btn egd-brief-spatial-icon-btn',
@@ -2552,12 +2713,7 @@ export function createSpatialBriefController({
     });
     entry.resetBtn = resetBtn;
     syncResetButtonVisibility(entry);
-    resetBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    resetBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-    resetBtn.addEventListener('click', ev => {
-      ev?.stopPropagation?.();
-      resetLayout(frame.briefId);
-    });
+    wireNoDragButton(resetBtn, () => resetLayout(frame.briefId));
 
     const collapseBtn = createHtmlEl(doc, 'button', {
       className: 'egd-brief-spatial-collapse-btn egd-brief-spatial-icon-btn',
@@ -2576,10 +2732,7 @@ export function createSpatialBriefController({
       },
       text: '⤡',
     });
-    collapseBtn.addEventListener('pointerdown', ev => ev?.stopPropagation?.());
-    collapseBtn.addEventListener('mousedown', ev => ev?.stopPropagation?.());
-    collapseBtn.addEventListener('click', ev => {
-      ev?.stopPropagation?.();
+    wireNoDragButton(collapseBtn, () => {
       if (typeof onCollapseToShell === 'function') {
         onCollapseToShell(frame.briefId);
       } else {
@@ -2633,154 +2786,67 @@ export function createSpatialBriefController({
     // Whole-board drag via frame header (ignores buttons and [data-no-spatial-drag="true"]).
     // Stops BOTH pointerdown & mousedown propagation so real browser mousedown never hijacks Desk canvas pan,
     // supports mousemove/mouseup fallback, and detects Drop-to-Discuss over Chat (#egd-side-dock / .egd-chat-card).
-    let activeFinishFrameDrag = null;
-    let activeFrameDragMode = null;
+    const frameDragSession = { finish: null, mode: null };
 
     const beginFrameDrag = (ev, mode) => {
       if (!ev) return;
       if (typeof ev.button === 'number' && ev.button !== 0) return;
       if (isInteractiveDragTarget(ev.target)) return;
       ev.stopPropagation?.();
-      if (mode === 'mouse' && activeFinishFrameDrag && activeFrameDragMode === 'pointer') {
+      if (mode === 'mouse' && frameDragSession.finish && frameDragSession.mode === 'pointer') {
         return;
       }
-      if (activeFinishFrameDrag) {
-        activeFinishFrameDrag({ cancelled: true });
-      }
-
-      const startX = finiteNum(ev.clientX, 0);
-      const startY = finiteNum(ev.clientY, 0);
-      const scale = Math.max(0.1, finiteNum(
-        typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
-        1
-      ));
-      const win = doc?.defaultView || null;
-      const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
-      if (capturedPointerId !== null && typeof header.setPointerCapture === 'function') {
-        try { header.setPointerCapture(capturedPointerId); } catch {}
+      if (frameDragSession.finish) {
+        frameDragSession.finish({ cancelled: true });
       }
 
       let prevAppliedDx = 0;
       let prevAppliedDy = 0;
       let moved = false;
-      let finished = false;
-      let sawPointerMove = false;
-      let lastEvt = null;
       let activeChatTarget = null;
 
-      const finishFrameDrag = ({ cancelled = false } = {}) => {
-        if (finished) return;
-        finished = true;
-        if (activeFinishFrameDrag === finishFrameDrag) {
-          activeFinishFrameDrag = null;
-          activeFrameDragMode = null;
-        }
-        if (capturedPointerId !== null && typeof header.releasePointerCapture === 'function') {
-          try { header.releasePointerCapture(capturedPointerId); } catch {}
-        }
-        if (typeof doc.removeEventListener === 'function') {
-          doc.removeEventListener('pointermove', onPointerMove);
-          doc.removeEventListener('pointerup', onPointerUp);
-          doc.removeEventListener('pointercancel', onPointerCancel);
-          doc.removeEventListener('mousemove', onMouseMove);
-          doc.removeEventListener('mouseup', onMouseUp);
-        }
-        win?.removeEventListener?.('blur', onBlurCancel);
-        header.removeEventListener?.('pointermove', onPointerMove);
-        header.removeEventListener?.('pointerup', onPointerUp);
-        header.removeEventListener?.('pointercancel', onPointerCancel);
-        header.removeEventListener?.('mousemove', onMouseMove);
-        header.removeEventListener?.('mouseup', onMouseUp);
-        entry.cleanupFns.delete(onTeardownCancel);
-        clearDataAttr(frameEl, 'dragging', 'data-dragging');
-        clearDataAttr(header, 'dragging', 'data-dragging');
-
-        const dropTarget = activeChatTarget;
-        activeChatTarget = setChatDropHighlight(activeChatTarget, null);
-
-        if (!cancelled && moved && dropTarget) {
-          if (prevAppliedDx !== 0 || prevAppliedDy !== 0) {
-            translateFrameEntry(entry, -prevAppliedDx, -prevAppliedDy);
-            prevAppliedDx = 0;
-            prevAppliedDy = 0;
+      startSpatialPointerSession(entry, {
+        ev,
+        mode,
+        captureEl: header,
+        activeSessionRef: frameDragSession,
+        onMove: (moveEv, { startX, startY, scale }) => {
+          const cx = finiteNum(moveEv.clientX, startX);
+          const cy = finiteNum(moveEv.clientY, startY);
+          const rawDx = (cx - startX) / scale;
+          const rawDy = (cy - startY) / scale;
+          if (!moved && Math.abs(rawDx) + Math.abs(rawDy) < 1) return;
+          moved = true;
+          setDataAttr(frameEl, 'dragging', 'data-dragging', 'true');
+          setDataAttr(header, 'dragging', 'data-dragging', 'true');
+          const targetDx = Math.round(rawDx);
+          const targetDy = Math.round(rawDy);
+          const stepDx = targetDx - prevAppliedDx;
+          const stepDy = targetDy - prevAppliedDy;
+          if (stepDx !== 0 || stepDy !== 0) {
+            prevAppliedDx = targetDx;
+            prevAppliedDy = targetDy;
+            translateFrameEntry(entry, stepDx, stepDy);
           }
-          continueInChat(entry.plan.briefId);
-        }
-      };
-
-      const onBlurCancel = () => finishFrameDrag({ cancelled: true });
-      const onTeardownCancel = () => finishFrameDrag({ cancelled: true });
-
-      const applyMove = moveEv => {
-        if (!moveEv || moveEv === lastEvt) return;
-        lastEvt = moveEv;
-        const cx = finiteNum(moveEv.clientX, startX);
-        const cy = finiteNum(moveEv.clientY, startY);
-        const rawDx = (cx - startX) / scale;
-        const rawDy = (cy - startY) / scale;
-        if (!moved && Math.abs(rawDx) + Math.abs(rawDy) < 1) return;
-        moved = true;
-        setDataAttr(frameEl, 'dragging', 'data-dragging', 'true');
-        setDataAttr(header, 'dragging', 'data-dragging', 'true');
-        const targetDx = Math.round(rawDx);
-        const targetDy = Math.round(rawDy);
-        const stepDx = targetDx - prevAppliedDx;
-        const stepDy = targetDy - prevAppliedDy;
-        if (stepDx !== 0 || stepDy !== 0) {
-          prevAppliedDx = targetDx;
-          prevAppliedDy = targetDy;
-          translateFrameEntry(entry, stepDx, stepDy);
-        }
-        const worldPt = resolveClientToWorld(entry, cx, cy, scale);
-        const hitChat = resolveChatDropTarget(entry, cx, cy, worldPt);
-        activeChatTarget = setChatDropHighlight(activeChatTarget, hitChat);
-      };
-
-      const onPointerMove = moveEv => {
-        sawPointerMove = true;
-        applyMove(moveEv);
-      };
-      const onMouseMove = moveEv => {
-        if (sawPointerMove) return;
-        applyMove(moveEv);
-      };
-
-      const onPointerUp = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishFrameDrag({ cancelled: false });
-      };
-      const onMouseUp = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishFrameDrag({ cancelled: false });
-      };
-      const onPointerCancel = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishFrameDrag({ cancelled: true });
-      };
-
-      activeFinishFrameDrag = finishFrameDrag;
-      activeFrameDragMode = mode;
-      entry.cleanupFns.add(onTeardownCancel);
-      if (typeof doc.addEventListener === 'function') {
-        if (mode === 'pointer') {
-          doc.addEventListener('pointermove', onPointerMove);
-          doc.addEventListener('pointerup', onPointerUp);
-          doc.addEventListener('pointercancel', onPointerCancel);
-        }
-        doc.addEventListener('mousemove', onMouseMove);
-        doc.addEventListener('mouseup', onMouseUp);
-      }
-      win?.addEventListener?.('blur', onBlurCancel);
-      if (mode === 'pointer') {
-        header.addEventListener?.('pointermove', onPointerMove);
-        header.addEventListener?.('pointerup', onPointerUp);
-        header.addEventListener?.('pointercancel', onPointerCancel);
-      }
-      header.addEventListener?.('mousemove', onMouseMove);
-      header.addEventListener?.('mouseup', onMouseUp);
+          const worldPt = resolveClientToWorld(entry, cx, cy, scale);
+          const hitChat = resolveChatDropTarget(entry, cx, cy, worldPt);
+          activeChatTarget = setChatDropHighlight(activeChatTarget, hitChat);
+        },
+        onFinish: ({ cancelled }) => {
+          clearDataAttr(frameEl, 'dragging', 'data-dragging');
+          clearDataAttr(header, 'dragging', 'data-dragging');
+          const dropTarget = activeChatTarget;
+          activeChatTarget = setChatDropHighlight(activeChatTarget, null);
+          if (!cancelled && moved && dropTarget) {
+            if (prevAppliedDx !== 0 || prevAppliedDy !== 0) {
+              translateFrameEntry(entry, -prevAppliedDx, -prevAppliedDy);
+              prevAppliedDx = 0;
+              prevAppliedDy = 0;
+            }
+            continueInChat(entry.plan.briefId);
+          }
+        },
+      });
     };
 
     header.addEventListener('pointerdown', ev => beginFrameDrag(ev, 'pointer'));
@@ -3022,13 +3088,12 @@ export function createSpatialBriefController({
     };
 
     let suppressNextClick = false;
-    let activeFinishDrag = null;
-    let activeNodeDragMode = null;
+    const nodeDragSession = { finish: null, mode: null };
 
     openEditorForNode = (initialDraft = null) => {
       if (!nodeEl || nodeEl.isConnected === false) return null;
-      if (activeFinishDrag) {
-        activeFinishDrag({ cancelled: true });
+      if (nodeDragSession.finish) {
+        nodeDragSession.finish({ cancelled: true });
         suppressNextClick = false;
       }
       if (entry.activeEditor && entry.activeEditor.nodeId === node.nodeId) {
@@ -3224,31 +3289,18 @@ export function createSpatialBriefController({
     // Tactile card-edge connector handles (.egd-brief-spatial-port on BOTH left and right edges):
     // Dragging draws a live dashed SVG rubber-band curve to the cursor, highlights hovered open Canvas cards,
     // and snaps a permanent dashed card-ref arrow on release over a card (or cancels cleanly on empty canvas).
-    let activeFinishPortDrag = null;
-    let activePortDragMode = null;
+    const portDragSession = { finish: null, mode: null };
 
     const beginPortConnectDrag = (ev, mode, activePortEl, portSide = 'right') => {
       if (!ev || !activePortEl) return;
       if (typeof ev.button === 'number' && ev.button !== 0) return;
       ev.stopPropagation?.();
       ev.preventDefault?.();
-      if (mode === 'mouse' && activeFinishPortDrag && activePortDragMode === 'pointer') {
+      if (mode === 'mouse' && portDragSession.finish && portDragSession.mode === 'pointer') {
         return;
       }
-      if (activeFinishPortDrag) {
-        activeFinishPortDrag({ cancelled: true });
-      }
-
-      const startX = finiteNum(ev.clientX, 0);
-      const startY = finiteNum(ev.clientY, 0);
-      const scale = Math.max(0.1, finiteNum(
-        typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
-        1
-      ));
-      const win = doc?.defaultView || null;
-      const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
-      if (capturedPointerId !== null && typeof activePortEl.setPointerCapture === 'function') {
-        try { activePortEl.setPointerCapture(capturedPointerId); } catch {}
+      if (portDragSession.finish) {
+        portDragSession.finish({ cancelled: true });
       }
 
       const refMarkerId = `sb-arrow-ref-${entry.plan.briefId}`;
@@ -3256,9 +3308,6 @@ export function createSpatialBriefController({
       let hoveredMatch = null;
       let highlightedEl = null;
       let moved = false;
-      let finished = false;
-      let sawPointerMove = false;
-      let lastEvt = null;
 
       const ensureRubberPath = () => {
         if (rubberPathEl || !entry.svgEl) return rubberPathEl;
@@ -3276,149 +3325,71 @@ export function createSpatialBriefController({
         return rubberPathEl;
       };
 
-      const finishPortDrag = ({ cancelled = false } = {}) => {
-        if (finished) return;
-        finished = true;
-        if (activeFinishPortDrag === finishPortDrag) {
-          activeFinishPortDrag = null;
-          activePortDragMode = null;
-        }
-        if (capturedPointerId !== null && typeof activePortEl.releasePointerCapture === 'function') {
-          try { activePortEl.releasePointerCapture(capturedPointerId); } catch {}
-        }
-        if (typeof doc.removeEventListener === 'function') {
-          doc.removeEventListener('pointermove', onPointerMove);
-          doc.removeEventListener('pointerup', onPointerUp);
-          doc.removeEventListener('pointercancel', onPointerCancel);
-          doc.removeEventListener('mousemove', onMouseMove);
-          doc.removeEventListener('mouseup', onMouseUp);
-          doc.removeEventListener('keydown', onEscapeCancel);
-        }
-        win?.removeEventListener?.('blur', onBlurCancel);
-        activePortEl.removeEventListener?.('pointermove', onPointerMove);
-        activePortEl.removeEventListener?.('pointerup', onPointerUp);
-        activePortEl.removeEventListener?.('pointercancel', onPointerCancel);
-        activePortEl.removeEventListener?.('mousemove', onMouseMove);
-        activePortEl.removeEventListener?.('mouseup', onMouseUp);
-        entry.cleanupFns.delete(onTeardownCancel);
-        clearDataAttr(activePortEl, 'connecting', 'data-connecting');
-        clearDataAttr(nodeEl, 'connecting', 'data-connecting');
-        clearDataAttr(activePortEl, 'portDragging', 'data-port-dragging');
-        clearDataAttr(nodeEl, 'portDragging', 'data-port-dragging');
+      startSpatialPointerSession(entry, {
+        ev,
+        mode,
+        captureEl: activePortEl,
+        activeSessionRef: portDragSession,
+        cancelOnEscape: true,
+        onMove: (moveEv, { startX, startY, scale }) => {
+          const cx = finiteNum(moveEv.clientX, startX);
+          const cy = finiteNum(moveEv.clientY, startY);
+          if (!moved && Math.abs(cx - startX) + Math.abs(cy - startY) < 1) return;
+          moved = true;
+          setDataAttr(activePortEl, 'connecting', 'data-connecting', 'true');
+          setDataAttr(nodeEl, 'connecting', 'data-connecting', 'true');
+          setDataAttr(activePortEl, 'portDragging', 'data-port-dragging', 'true');
+          setDataAttr(nodeEl, 'portDragging', 'data-port-dragging', 'true');
 
-        highlightedEl = setCardLinkDropHighlight(highlightedEl, null);
-        if (rubberPathEl) {
-          removeDomNode(rubberPathEl);
-          rubberPathEl = null;
-        }
-        entry.rubberBandBounds = null;
-        syncSvgCanvasBox(entry);
+          const worldPt = resolveClientToWorld(entry, cx, cy, scale);
+          const match = findLinkTargetAtPoint(entry, cx, cy, worldPt);
+          hoveredMatch = match;
+          highlightedEl = setCardLinkDropHighlight(highlightedEl, match?.domEl || null);
 
-        const commitCard = !cancelled && moved ? hoveredMatch?.card || null : null;
-        hoveredMatch = null;
-        if (commitCard) {
-          attachExternalCardRef(entry.plan.briefId, node.nodeId, commitCard);
-        }
-      };
-
-      const onBlurCancel = () => finishPortDrag({ cancelled: true });
-      const onTeardownCancel = () => finishPortDrag({ cancelled: true });
-      const onEscapeCancel = keyEv => {
-        if (keyEv?.key === 'Escape') {
-          keyEv.preventDefault?.();
-          keyEv.stopPropagation?.();
-          finishPortDrag({ cancelled: true });
-        }
-      };
-
-      const applyPortMove = moveEv => {
-        if (!moveEv || moveEv === lastEvt) return;
-        lastEvt = moveEv;
-        const cx = finiteNum(moveEv.clientX, startX);
-        const cy = finiteNum(moveEv.clientY, startY);
-        if (!moved && Math.abs(cx - startX) + Math.abs(cy - startY) < 1) return;
-        moved = true;
-        setDataAttr(activePortEl, 'connecting', 'data-connecting', 'true');
-        setDataAttr(nodeEl, 'connecting', 'data-connecting', 'true');
-        setDataAttr(activePortEl, 'portDragging', 'data-port-dragging', 'true');
-        setDataAttr(nodeEl, 'portDragging', 'data-port-dragging', 'true');
-
-        const worldPt = resolveClientToWorld(entry, cx, cy, scale);
-        const match = findLinkTargetAtPoint(entry, cx, cy, worldPt);
-        hoveredMatch = match;
-        highlightedEl = setCardLinkDropHighlight(highlightedEl, match?.domEl || null);
-
-        const targetRect = match?.card?.geometry
-          ? match.card.geometry
-          : { x: worldPt.x - 1, y: worldPt.y - 1, width: 2, height: 2 };
-        const geom = computeSpatialEdgePath(node, targetRect, 'card-ref', { fromSide: portSide });
-        const pathEl = ensureRubberPath();
-        if (pathEl) {
-          pathEl.setAttribute('d', geom.d);
-          if (match?.card?.id) {
-            pathEl.setAttribute('data-target-card-id', match.card.id);
-          } else {
-            pathEl.removeAttribute?.('data-target-card-id');
+          const targetRect = match?.card?.geometry
+            ? match.card.geometry
+            : { x: worldPt.x - 1, y: worldPt.y - 1, width: 2, height: 2 };
+          const geom = computeSpatialEdgePath(node, targetRect, 'card-ref', { fromSide: portSide });
+          const pathEl = ensureRubberPath();
+          if (pathEl) {
+            pathEl.setAttribute('d', geom.d);
+            if (match?.card?.id) {
+              pathEl.setAttribute('data-target-card-id', match.card.id);
+            } else {
+              pathEl.removeAttribute?.('data-target-card-id');
+            }
           }
-        }
-        const minX = Math.min(worldPt.x, targetRect.x);
-        const minY = Math.min(worldPt.y, targetRect.y);
-        const maxX = Math.max(worldPt.x, targetRect.x + targetRect.width);
-        const maxY = Math.max(worldPt.y, targetRect.y + targetRect.height);
-        entry.rubberBandBounds = {
-          x: minX,
-          y: minY,
-          width: Math.max(2, maxX - minX),
-          height: Math.max(2, maxY - minY),
-        };
-        syncSvgCanvasBox(entry);
-      };
-
-      const onPointerMove = moveEv => {
-        sawPointerMove = true;
-        applyPortMove(moveEv);
-      };
-      const onMouseMove = moveEv => {
-        if (sawPointerMove) return;
-        applyPortMove(moveEv);
-      };
-      const onPointerUp = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishPortDrag({ cancelled: false });
-      };
-      const onMouseUp = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishPortDrag({ cancelled: false });
-      };
-      const onPointerCancel = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishPortDrag({ cancelled: true });
-      };
-
-      activeFinishPortDrag = finishPortDrag;
-      activePortDragMode = mode;
-      entry.cleanupFns.add(onTeardownCancel);
-      if (typeof doc.addEventListener === 'function') {
-        if (mode === 'pointer') {
-          doc.addEventListener('pointermove', onPointerMove);
-          doc.addEventListener('pointerup', onPointerUp);
-          doc.addEventListener('pointercancel', onPointerCancel);
-        }
-        doc.addEventListener('mousemove', onMouseMove);
-        doc.addEventListener('mouseup', onMouseUp);
-        doc.addEventListener('keydown', onEscapeCancel);
-      }
-      win?.addEventListener?.('blur', onBlurCancel);
-      if (mode === 'pointer') {
-        activePortEl.addEventListener?.('pointermove', onPointerMove);
-        activePortEl.addEventListener?.('pointerup', onPointerUp);
-        activePortEl.addEventListener?.('pointercancel', onPointerCancel);
-      }
-      activePortEl.addEventListener?.('mousemove', onMouseMove);
-      activePortEl.addEventListener?.('mouseup', onMouseUp);
+          const minX = Math.min(worldPt.x, targetRect.x);
+          const minY = Math.min(worldPt.y, targetRect.y);
+          const maxX = Math.max(worldPt.x, targetRect.x + targetRect.width);
+          const maxY = Math.max(worldPt.y, targetRect.y + targetRect.height);
+          entry.rubberBandBounds = {
+            x: minX,
+            y: minY,
+            width: Math.max(2, maxX - minX),
+            height: Math.max(2, maxY - minY),
+          };
+          syncSvgCanvasBox(entry);
+        },
+        onFinish: ({ cancelled }) => {
+          clearDataAttr(activePortEl, 'connecting', 'data-connecting');
+          clearDataAttr(nodeEl, 'connecting', 'data-connecting');
+          clearDataAttr(activePortEl, 'portDragging', 'data-port-dragging');
+          clearDataAttr(nodeEl, 'portDragging', 'data-port-dragging');
+          highlightedEl = setCardLinkDropHighlight(highlightedEl, null);
+          if (rubberPathEl) {
+            removeDomNode(rubberPathEl);
+            rubberPathEl = null;
+          }
+          entry.rubberBandBounds = null;
+          syncSvgCanvasBox(entry);
+          const commitCard = !cancelled && moved ? hoveredMatch?.card || null : null;
+          hoveredMatch = null;
+          if (commitCard) {
+            attachExternalCardRef(entry.plan.briefId, node.nodeId, commitCard);
+          }
+        },
+      });
     };
 
     for (const [portSide, portEl] of [['left', leftPortEl], ['right', rightPortEl]]) {
@@ -3444,150 +3415,64 @@ export function createSpatialBriefController({
       if (typeof ev.button === 'number' && ev.button !== 0) return;
       if (isInteractiveDragTarget(ev.target)) return;
       ev.stopPropagation?.();
-      if (mode === 'mouse' && activeFinishDrag && activeNodeDragMode === 'pointer') {
+      if (mode === 'mouse' && nodeDragSession.finish && nodeDragSession.mode === 'pointer') {
         return;
       }
-      if (activeFinishDrag) {
-        activeFinishDrag({ cancelled: true });
+      if (nodeDragSession.finish) {
+        nodeDragSession.finish({ cancelled: true });
         suppressNextClick = false;
       }
 
-      const startX = finiteNum(ev.clientX, 0);
-      const startY = finiteNum(ev.clientY, 0);
       const origX = node.x;
       const origY = node.y;
       const hadPriorDragPos = entry.draggedPositions.has(node.nodeId);
       const priorDragPos = hadPriorDragPos ? { ...entry.draggedPositions.get(node.nodeId) } : null;
-      const scale = Math.max(0.1, finiteNum(
-        typeof entry.options?.getZoom === 'function' ? entry.options.getZoom() : entry.options?.zoom,
-        1
-      ));
-      const win = doc?.defaultView || null;
-      const capturedPointerId = mode === 'pointer' && typeof ev.pointerId === 'number' ? ev.pointerId : null;
-      if (capturedPointerId !== null && typeof nodeEl.setPointerCapture === 'function') {
-        try { nodeEl.setPointerCapture(capturedPointerId); } catch {}
-      }
-
       let moved = false;
-      let finished = false;
-      let sawPointerMove = false;
-      let lastEvt = null;
       let activeChatTarget = null;
 
-      const finishDrag = ({ cancelled = false } = {}) => {
-        if (finished) return;
-        finished = true;
-        if (activeFinishDrag === finishDrag) {
-          activeFinishDrag = null;
-          activeNodeDragMode = null;
-        }
-        if (capturedPointerId !== null && typeof nodeEl.releasePointerCapture === 'function') {
-          try { nodeEl.releasePointerCapture(capturedPointerId); } catch {}
-        }
-        if (typeof doc.removeEventListener === 'function') {
-          doc.removeEventListener('pointermove', onPointerMove);
-          doc.removeEventListener('pointerup', onPointerUp);
-          doc.removeEventListener('pointercancel', onPointerCancel);
-          doc.removeEventListener('mousemove', onMouseMove);
-          doc.removeEventListener('mouseup', onMouseUp);
-        }
-        win?.removeEventListener?.('blur', onBlurCancel);
-        nodeEl.removeEventListener?.('pointermove', onPointerMove);
-        nodeEl.removeEventListener?.('pointerup', onPointerUp);
-        nodeEl.removeEventListener?.('pointercancel', onPointerCancel);
-        nodeEl.removeEventListener?.('mousemove', onMouseMove);
-        nodeEl.removeEventListener?.('mouseup', onMouseUp);
-        entry.cleanupFns.delete(onTeardownCancel);
-        clearDataAttr(nodeEl, 'dragging', 'data-dragging');
-
-        const dropTarget = activeChatTarget;
-        activeChatTarget = setChatDropHighlight(activeChatTarget, null);
-
-        if (moved) suppressNextClick = true;
-
-        if (!cancelled && moved && dropTarget) {
-          node.x = origX;
-          node.y = origY;
+      startSpatialPointerSession(entry, {
+        ev,
+        mode,
+        captureEl: nodeEl,
+        activeSessionRef: nodeDragSession,
+        onMove: (moveEv, { startX, startY, scale }) => {
+          const cx = finiteNum(moveEv.clientX, startX);
+          const cy = finiteNum(moveEv.clientY, startY);
+          if (!moved && Math.hypot(cx - startX, cy - startY) < 4) return;
+          const dx = (cx - startX) / scale;
+          const dy = (cy - startY) / scale;
+          moved = true;
+          setDataAttr(nodeEl, 'dragging', 'data-dragging', 'true');
+          node.x = Math.round(origX + dx);
+          node.y = Math.round(origY + dy);
           applyBoxGeometry(nodeEl, node);
-          if (hadPriorDragPos && priorDragPos) {
-            entry.draggedPositions.set(node.nodeId, priorDragPos);
-          } else {
-            entry.draggedPositions.delete(node.nodeId);
-          }
-          refreshFrameAndEdges(entry, node.nodeId);
+          entry.draggedPositions.set(node.nodeId, { x: node.x, y: node.y });
           syncResetButtonVisibility(entry);
-          continueInChat(entry.plan.briefId);
-        }
-      };
-
-      const onBlurCancel = () => finishDrag({ cancelled: true });
-      const onTeardownCancel = () => finishDrag({ cancelled: true });
-
-      const applyNodeMove = moveEv => {
-        if (!moveEv || moveEv === lastEvt) return;
-        lastEvt = moveEv;
-        const cx = finiteNum(moveEv.clientX, startX);
-        const cy = finiteNum(moveEv.clientY, startY);
-        if (!moved && Math.hypot(cx - startX, cy - startY) < 4) return;
-        const dx = (cx - startX) / scale;
-        const dy = (cy - startY) / scale;
-        moved = true;
-        setDataAttr(nodeEl, 'dragging', 'data-dragging', 'true');
-        node.x = Math.round(origX + dx);
-        node.y = Math.round(origY + dy);
-        applyBoxGeometry(nodeEl, node);
-        entry.draggedPositions.set(node.nodeId, { x: node.x, y: node.y });
-        syncResetButtonVisibility(entry);
-        refreshFrameAndEdges(entry, node.nodeId);
-        const worldPt = resolveClientToWorld(entry, cx, cy, scale);
-        const hitChat = resolveChatDropTarget(entry, cx, cy, worldPt);
-        activeChatTarget = setChatDropHighlight(activeChatTarget, hitChat);
-      };
-
-      const onPointerMove = moveEv => {
-        sawPointerMove = true;
-        applyNodeMove(moveEv);
-      };
-      const onMouseMove = moveEv => {
-        if (sawPointerMove) return;
-        applyNodeMove(moveEv);
-      };
-      const onPointerUp = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishDrag({ cancelled: false });
-      };
-      const onMouseUp = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishDrag({ cancelled: false });
-      };
-      const onPointerCancel = upEv => {
-        if (upEv && upEv === lastEvt) return;
-        lastEvt = upEv || null;
-        finishDrag({ cancelled: true });
-      };
-
-      activeFinishDrag = finishDrag;
-      activeNodeDragMode = mode;
-      entry.cleanupFns.add(onTeardownCancel);
-      if (typeof doc.addEventListener === 'function') {
-        if (mode === 'pointer') {
-          doc.addEventListener('pointermove', onPointerMove);
-          doc.addEventListener('pointerup', onPointerUp);
-          doc.addEventListener('pointercancel', onPointerCancel);
-        }
-        doc.addEventListener('mousemove', onMouseMove);
-        doc.addEventListener('mouseup', onMouseUp);
-      }
-      win?.addEventListener?.('blur', onBlurCancel);
-      if (mode === 'pointer') {
-        nodeEl.addEventListener?.('pointermove', onPointerMove);
-        nodeEl.addEventListener?.('pointerup', onPointerUp);
-        nodeEl.addEventListener?.('pointercancel', onPointerCancel);
-      }
-      nodeEl.addEventListener?.('mousemove', onMouseMove);
-      nodeEl.addEventListener?.('mouseup', onMouseUp);
+          refreshFrameAndEdges(entry, node.nodeId);
+          const worldPt = resolveClientToWorld(entry, cx, cy, scale);
+          const hitChat = resolveChatDropTarget(entry, cx, cy, worldPt);
+          activeChatTarget = setChatDropHighlight(activeChatTarget, hitChat);
+        },
+        onFinish: ({ cancelled }) => {
+          clearDataAttr(nodeEl, 'dragging', 'data-dragging');
+          const dropTarget = activeChatTarget;
+          activeChatTarget = setChatDropHighlight(activeChatTarget, null);
+          if (moved) suppressNextClick = true;
+          if (!cancelled && moved && dropTarget) {
+            node.x = origX;
+            node.y = origY;
+            applyBoxGeometry(nodeEl, node);
+            if (hadPriorDragPos && priorDragPos) {
+              entry.draggedPositions.set(node.nodeId, priorDragPos);
+            } else {
+              entry.draggedPositions.delete(node.nodeId);
+            }
+            refreshFrameAndEdges(entry, node.nodeId);
+            syncResetButtonVisibility(entry);
+            continueInChat(entry.plan.briefId);
+          }
+        },
+      });
     };
 
     nodeEl.addEventListener('pointerdown', ev => beginNodeDrag(ev, 'pointer'));
@@ -3629,8 +3514,8 @@ export function createSpatialBriefController({
     nodeEl.addEventListener('dblclick', ev => {
       if (isInteractiveDragTarget(ev?.target)) return;
       ev?.stopPropagation?.();
-      if (activeFinishDrag) {
-        activeFinishDrag({ cancelled: true });
+      if (nodeDragSession.finish) {
+        nodeDragSession.finish({ cancelled: true });
         suppressNextClick = false;
       }
       if (isUserNoteCard) {
@@ -3697,28 +3582,7 @@ export function createSpatialBriefController({
       const pairKey = `${node.nodeId}=>${record.targetCardId}`;
       if (existingPairs.has(pairKey)) continue;
       existingPairs.add(pairKey);
-      const geom = computeSpatialEdgePath(node, record.targetCardRect, 'card-ref');
-      adhocEdgeSeq += 1;
-      plan.edges.push({
-        edgeId: `sb-ref-${plan.briefId}-adhoc-${adhocEdgeSeq}`,
-        briefId: plan.briefId,
-        kind: 'card-ref',
-        style: 'dashed',
-        tone: 'primary',
-        adhoc: true,
-        fromNodeId: node.nodeId,
-        targetCardId: record.targetCardId,
-        targetCardTitle: record.targetCardTitle || record.targetCardId,
-        targetCardRect: { ...record.targetCardRect },
-        cardRef: record.cardRef,
-        label: cleanText(record.label || record.targetCardTitle || '', 48),
-        d: geom.d,
-        from: geom.from,
-        to: geom.to,
-        midpoint: geom.midpoint,
-        angleDeg: geom.angleDeg,
-        orientation: geom.orientation,
-      });
+      plan.edges.push(createAdhocCardRefEdge(plan.briefId, node, record));
     }
   }
 
@@ -3797,13 +3661,7 @@ export function createSpatialBriefController({
             ? edge.targetCardRect
             : plan.nodeById.get(edge.toNodeId);
           if (srcNode && dstRect) {
-            const geom = computeSpatialEdgePath(srcNode, dstRect, edge.kind);
-            edge.d = geom.d;
-            edge.from = geom.from;
-            edge.to = geom.to;
-            edge.midpoint = geom.midpoint;
-            edge.angleDeg = geom.angleDeg;
-            edge.orientation = geom.orientation;
+            applyEdgeGeometry(edge, computeSpatialEdgePath(srcNode, dstRect, edge.kind));
           }
         }
       }
@@ -4299,10 +4157,7 @@ export function createSpatialBriefController({
     }
 
     if (stop.kind === 'overview') {
-      for (const nodeEl of entry.nodeEls.values()) {
-        clearDataAttr(nodeEl, 'tourActive', 'data-tour-active');
-        clearDataAttr(nodeEl, 'tourDim', 'data-tour-dim');
-      }
+      clearTourNodeAttrs(entry);
     } else {
       for (const [nodeId, nodeEl] of entry.nodeEls.entries()) {
         if (nodeId === stop.nodeId) {
@@ -4389,10 +4244,7 @@ export function createSpatialBriefController({
       entry.tourBtn.setAttribute('title', '프레지 발표 투어 시작');
       entry.tourBtn.setAttribute('aria-label', '프레지 발표 투어 시작');
     }
-    for (const nodeEl of entry.nodeEls.values()) {
-      clearDataAttr(nodeEl, 'tourActive', 'data-tour-active');
-      clearDataAttr(nodeEl, 'tourDim', 'data-tour-dim');
-    }
+    clearTourNodeAttrs(entry);
     return {
       ok: true,
       stopped: true,
@@ -4471,26 +4323,9 @@ export function createSpatialBriefController({
       text: '종료',
     });
 
-    for (const btn of [prevBtn, nextBtn, stopBtn]) {
-      btn.addEventListener('pointerdown', stopDragProp);
-      btn.addEventListener('mousedown', stopDragProp);
-      btn.addEventListener('dblclick', stopDragProp);
-    }
-    prevBtn.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-      prevTourStep(entry.plan.briefId);
-    });
-    nextBtn.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-      nextTourStep(entry.plan.briefId);
-    });
-    stopBtn.addEventListener('click', ev => {
-      ev?.preventDefault?.();
-      ev?.stopPropagation?.();
-      stopTour(entry.plan.briefId);
-    });
+    wireNoDragButton(prevBtn, () => prevTourStep(entry.plan.briefId), { preventDefault: true, stopDblClick: true });
+    wireNoDragButton(nextBtn, () => nextTourStep(entry.plan.briefId), { preventDefault: true, stopDblClick: true });
+    wireNoDragButton(stopBtn, () => stopTour(entry.plan.briefId), { preventDefault: true, stopDblClick: true });
 
     const controlsEl = createHtmlEl(doc, 'div', {
       className: 'egd-brief-spatial-tour-controls',
@@ -4609,9 +4444,7 @@ export function createSpatialBriefController({
       return { ok: false, briefId: targetBriefId || null, nodeId: cleanNodeKey || null, edge: null };
     }
 
-    const node = entry.plan.nodeById.get(cleanNodeKey)
-      || entry.plan.nodes.find(n => n.blockId === cleanNodeKey || n.flowNodeId === cleanNodeKey)
-      || null;
+    const node = resolveEntryNodeByKey(entry, cleanNodeKey);
     if (!node) {
       return { ok: false, briefId: entry.plan.briefId, nodeId: cleanNodeKey, edge: null };
     }
@@ -4672,41 +4505,14 @@ export function createSpatialBriefController({
       edge.cardRef = cardRef;
       edge.label = cleanText(record.label, 48);
       if (!entry.edgeEls.has(edge.edgeId)) {
-        const geom = computeSpatialEdgePath(node, targetGeometry, 'card-ref');
-        edge.d = geom.d;
-        edge.from = geom.from;
-        edge.to = geom.to;
-        edge.midpoint = geom.midpoint;
-        edge.angleDeg = geom.angleDeg;
-        edge.orientation = geom.orientation;
+        applyEdgeGeometry(edge, computeSpatialEdgePath(node, targetGeometry, 'card-ref'));
         mountSingleEdgeInSvg(entry, edge);
       } else {
         updateEdgeGeometryInDom(entry, edge);
         syncEdgeLabelPills(entry);
       }
     } else {
-      adhocEdgeSeq += 1;
-      const geom = computeSpatialEdgePath(node, targetGeometry, 'card-ref');
-      edge = {
-        edgeId: `sb-ref-${entry.plan.briefId}-adhoc-${adhocEdgeSeq}`,
-        briefId: entry.plan.briefId,
-        kind: 'card-ref',
-        style: 'dashed',
-        tone: 'primary',
-        adhoc: true,
-        fromNodeId: node.nodeId,
-        targetCardId: normalized.id,
-        targetCardTitle: record.targetCardTitle,
-        targetCardRect: { ...targetGeometry },
-        cardRef,
-        label: cleanText(record.label, 48),
-        d: geom.d,
-        from: geom.from,
-        to: geom.to,
-        midpoint: geom.midpoint,
-        angleDeg: geom.angleDeg,
-        orientation: geom.orientation,
-      };
+      edge = createAdhocCardRefEdge(entry.plan.briefId, node, record);
       entry.plan.edges.push(edge);
       mountSingleEdgeInSvg(entry, edge);
     }
@@ -4732,9 +4538,7 @@ export function createSpatialBriefController({
       return { ok: false, detached: false, briefId: targetBriefId || null, nodeId: cleanNodeKey || null, targetCardId: cleanTargetId || null };
     }
 
-    const node = entry.plan.nodeById.get(cleanNodeKey)
-      || entry.plan.nodes.find(n => n.blockId === cleanNodeKey || n.flowNodeId === cleanNodeKey)
-      || null;
+    const node = resolveEntryNodeByKey(entry, cleanNodeKey);
     if (!node) {
       return { ok: false, detached: false, briefId: entry.plan.briefId, nodeId: cleanNodeKey, targetCardId: cleanTargetId };
     }
@@ -4839,9 +4643,7 @@ export function createSpatialBriefController({
   }
 
   function refreshCardEdges(openCanvasCards = [], briefId = null) {
-    const targetEntries = briefId
-      ? (entries.has(briefId) ? [entries.get(briefId)] : [])
-      : [...entries.values()];
+    const targetEntries = resolveTargetEntries(briefId);
     if (targetEntries.length === 0) return false;
     const normalizedCards = (Array.isArray(openCanvasCards) ? openCanvasCards : [])
       .map(normalizeOpenCanvasCard)
@@ -4896,9 +4698,7 @@ export function createSpatialBriefController({
   }
 
   function syncExternalCards(openCanvasCards = [], briefId = null) {
-    const targetEntries = briefId
-      ? (entries.has(briefId) ? [entries.get(briefId)] : [])
-      : [...entries.values()];
+    const targetEntries = resolveTargetEntries(briefId);
     if (targetEntries.length === 0) return false;
     const rawList = Array.isArray(openCanvasCards) ? openCanvasCards : [];
     const normalizedCards = rawList.map(normalizeOpenCanvasCard).filter(Boolean);
@@ -4920,28 +4720,7 @@ export function createSpatialBriefController({
           if (!exists && rec.targetCardRect) {
             const node = entry.plan.nodeById.get(rec.nodeId);
             if (node) {
-              adhocEdgeSeq += 1;
-              const geom = computeSpatialEdgePath(node, rec.targetCardRect, 'card-ref');
-              const edge = {
-                edgeId: `sb-ref-${entry.plan.briefId}-adhoc-${adhocEdgeSeq}`,
-                briefId: entry.plan.briefId,
-                kind: 'card-ref',
-                style: 'dashed',
-                tone: 'primary',
-                adhoc: true,
-                fromNodeId: node.nodeId,
-                targetCardId: rec.targetCardId,
-                targetCardTitle: rec.targetCardTitle || rec.targetCardId,
-                targetCardRect: { ...rec.targetCardRect },
-                cardRef: rec.cardRef,
-                label: cleanText(rec.label || rec.targetCardTitle || '', 48),
-                d: geom.d,
-                from: geom.from,
-                to: geom.to,
-                midpoint: geom.midpoint,
-                angleDeg: geom.angleDeg,
-                orientation: geom.orientation,
-              };
+              const edge = createAdhocCardRefEdge(entry.plan.briefId, node, rec);
               entry.plan.edges.push(edge);
               mountSingleEdgeInSvg(entry, edge);
               syncSvgCanvasBox(entry);

@@ -44,6 +44,51 @@ export function createVisualBriefHttpHandler({
     throw new TypeError('createVisualBriefHttpHandler requires a visual brief store')
   }
 
+  const methodNotAllowed = (res, message) => {
+    send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: message })
+    return true
+  }
+
+  const decodeBriefId = (res, rawSegment) => {
+    let id = ''
+    try { id = decodeURIComponent(rawSegment) } catch { id = '' }
+    if (!ID_SEGMENT_RE.test(id)) {
+      send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
+      return null
+    }
+    return id
+  }
+
+  const readJsonOrReply = async (req, res, maxBytes) => {
+    try {
+      return { ok: true, body: await readBody(req, { maxBytes }) }
+    } catch (error) {
+      send(res, error?.httpStatus || 400, {
+        ok: false,
+        code: error?.code || 'INVALID_BODY',
+        error: error?.message || 'Invalid JSON body',
+      })
+      return { ok: false, body: null }
+    }
+  }
+
+  const safeBroadcast = event => {
+    try { broadcast(event) } catch {}
+  }
+
+  const getDeliveredClientCount = () => (typeof clientCount === 'function' ? Number(clientCount()) || 0 : 0)
+
+  const dismissBriefById = (res, id) => {
+    const deleted = store.dismiss(id)
+    if (!deleted) {
+      send(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
+      return true
+    }
+    safeBroadcast({ type: 'brief.dismissed', id })
+    send(res, 200, { ok: true, id, deleted: true })
+    return true
+  }
+
   return async function handleVisualBriefHttp(req, res, url) {
     const pathname = url?.pathname || ''
     if (pathname !== '/v1/brief' && !pathname.startsWith('/v1/brief/')) return false
@@ -60,21 +105,10 @@ export function createVisualBriefHttpHandler({
 
     // POST /v1/brief/present
     if (pathname === '/v1/brief/present') {
-      if (req.method !== 'POST') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/present' })
-        return true
-      }
-      let body
-      try {
-        body = await readBody(req, { maxBytes: VISUAL_BRIEF_LIMITS.maxBodyBytes })
-      } catch (error) {
-        send(res, error?.httpStatus || 400, {
-          ok: false,
-          code: error?.code || 'INVALID_BODY',
-          error: error?.message || 'Invalid JSON body',
-        })
-        return true
-      }
+      if (req.method !== 'POST') return methodNotAllowed(res, 'Use POST /v1/brief/present')
+      const parsed = await readJsonOrReply(req, res, VISUAL_BRIEF_LIMITS.maxBodyBytes)
+      if (!parsed.ok) return true
+      const body = parsed.body
 
       // Accept `{ brief: {...}, replaceActive? }`, a top-level brief object, OR `{ markdown, ... }` shorthand!
       let payload = body && typeof body.brief === 'object' && body.brief !== null && !Array.isArray(body.brief)
@@ -118,32 +152,26 @@ export function createVisualBriefHttpHandler({
         return true
       }
 
-      try {
-        broadcast({
-          type: 'brief.presented',
-          brief: result.brief,
-          replaceActive: result.replaceActive,
-          seq: result.seq,
-        })
-      } catch {}
+      safeBroadcast({
+        type: 'brief.presented',
+        brief: result.brief,
+        replaceActive: result.replaceActive,
+        seq: result.seq,
+      })
 
-      const deliveredClients = typeof clientCount === 'function' ? Number(clientCount()) || 0 : 0
       send(res, 201, {
         ok: true,
         brief: result.brief,
         warnings: result.warnings || [],
         seq: result.seq,
-        deliveredClients,
+        deliveredClients: getDeliveredClientCount(),
       })
       return true
     }
 
     // GET /v1/brief/latest
     if (pathname === '/v1/brief/latest') {
-      if (req.method !== 'GET') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/latest' })
-        return true
-      }
+      if (req.method !== 'GET') return methodNotAllowed(res, 'Use GET /v1/brief/latest')
       const includeHistory = url.searchParams.get('includeHistory') === '1'
       const latest = store.latest()
       const decisionSummary = summarizeBriefDecisions(latest)
@@ -163,10 +191,7 @@ export function createVisualBriefHttpHandler({
 
     // GET /v1/brief/list
     if (pathname === '/v1/brief/list') {
-      if (req.method !== 'GET') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/list' })
-        return true
-      }
+      if (req.method !== 'GET') return methodNotAllowed(res, 'Use GET /v1/brief/list')
       const rawLimit = url.searchParams.get('limit')
       let limit = 20
       if (rawLimit !== null) {
@@ -190,10 +215,7 @@ export function createVisualBriefHttpHandler({
 
     // GET /v1/brief/templates
     if (pathname === '/v1/brief/templates') {
-      if (req.method !== 'GET') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/templates' })
-        return true
-      }
+      if (req.method !== 'GET') return methodNotAllowed(res, 'Use GET /v1/brief/templates')
       send(res, 200, {
         ok: true,
         schemaVersion: VISUAL_BRIEF_SCHEMA_VERSION,
@@ -210,10 +232,7 @@ export function createVisualBriefHttpHandler({
 
     // GET /v1/brief/context (sanitized open board + cards metadata for Antigravity & Claude Code)
     if (pathname === '/v1/brief/context') {
-      if (req.method !== 'GET') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET /v1/brief/context' })
-        return true
-      }
+      if (req.method !== 'GET') return methodNotAllowed(res, 'Use GET /v1/brief/context')
       if (typeof getCanvasContext !== 'function') {
         send(res, 200, sanitizeCanvasContext(null))
         return true
@@ -230,27 +249,12 @@ export function createVisualBriefHttpHandler({
     // POST /v1/brief/:id/update (live in-place brief update + broadcast SSE brief.updated)
     const updateMatch = /^\/v1\/brief\/([^/]+)\/update$/.exec(pathname)
     if (updateMatch) {
-      if (req.method !== 'POST') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/update' })
-        return true
-      }
-      let id
-      try { id = decodeURIComponent(updateMatch[1]) } catch { id = '' }
-      if (!ID_SEGMENT_RE.test(id)) {
-        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
-        return true
-      }
-      let body
-      try {
-        body = await readBody(req, { maxBytes: VISUAL_BRIEF_LIMITS.maxBodyBytes })
-      } catch (error) {
-        send(res, error?.httpStatus || 400, {
-          ok: false,
-          code: error?.code || 'INVALID_BODY',
-          error: error?.message || 'Invalid JSON body',
-        })
-        return true
-      }
+      if (req.method !== 'POST') return methodNotAllowed(res, 'Use POST /v1/brief/:id/update')
+      const id = decodeBriefId(res, updateMatch[1])
+      if (!id) return true
+      const parsed = await readJsonOrReply(req, res, VISUAL_BRIEF_LIMITS.maxBodyBytes)
+      if (!parsed.ok) return true
+      const body = parsed.body
       if (typeof store.updateBrief !== 'function') {
         send(res, 501, { ok: false, code: 'BRIEF_UPDATE_UNSUPPORTED', error: 'Store does not support brief updates' })
         return true
@@ -269,21 +273,18 @@ export function createVisualBriefHttpHandler({
         })
         return true
       }
-      try {
-        broadcast({
-          type: 'brief.updated',
-          id,
-          brief: updated.brief,
-          seq: updated.seq,
-        })
-      } catch {}
-      const deliveredClients = typeof clientCount === 'function' ? Number(clientCount()) || 0 : 0
+      safeBroadcast({
+        type: 'brief.updated',
+        id,
+        brief: updated.brief,
+        seq: updated.seq,
+      })
       send(res, 200, {
         ok: true,
         brief: updated.brief,
         warnings: updated.warnings || [],
         seq: updated.seq,
-        deliveredClients,
+        deliveredClients: getDeliveredClientCount(),
       })
       return true
     }
@@ -291,27 +292,12 @@ export function createVisualBriefHttpHandler({
     // POST /v1/brief/:id/checklist (persist interactive checklist item status + broadcast SSE)
     const checklistMatch = /^\/v1\/brief\/([^/]+)\/checklist$/.exec(pathname)
     if (checklistMatch) {
-      if (req.method !== 'POST') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/checklist' })
-        return true
-      }
-      let id
-      try { id = decodeURIComponent(checklistMatch[1]) } catch { id = '' }
-      if (!ID_SEGMENT_RE.test(id)) {
-        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
-        return true
-      }
-      let body
-      try {
-        body = await readBody(req, { maxBytes: 4096 })
-      } catch (error) {
-        send(res, error?.httpStatus || 400, {
-          ok: false,
-          code: error?.code || 'INVALID_BODY',
-          error: error?.message || 'Invalid JSON body',
-        })
-        return true
-      }
+      if (req.method !== 'POST') return methodNotAllowed(res, 'Use POST /v1/brief/:id/checklist')
+      const id = decodeBriefId(res, checklistMatch[1])
+      if (!id) return true
+      const parsed = await readJsonOrReply(req, res, 4096)
+      if (!parsed.ok) return true
+      const body = parsed.body
       if (typeof store.updateChecklistItem !== 'function') {
         send(res, 501, { ok: false, code: 'CHECKLIST_UPDATE_UNSUPPORTED', error: 'Store does not support checklist updates' })
         return true
@@ -326,17 +312,15 @@ export function createVisualBriefHttpHandler({
         send(res, statusCode, { ok: false, code: updated.code, error: updated.error })
         return true
       }
-      try {
-        broadcast({
-          type: 'brief.checklist.updated',
-          id,
-          blockId: body.blockId,
-          itemIndex: body.itemIndex,
-          status: body.status,
-          brief: updated.brief,
-          seq: updated.seq,
-        })
-      } catch {}
+      safeBroadcast({
+        type: 'brief.checklist.updated',
+        id,
+        blockId: body.blockId,
+        itemIndex: body.itemIndex,
+        status: body.status,
+        brief: updated.brief,
+        seq: updated.seq,
+      })
       const decisionSummary = summarizeBriefDecisions(updated.brief)
       send(res, 200, {
         ok: true,
@@ -350,24 +334,33 @@ export function createVisualBriefHttpHandler({
     // POST /v1/brief/:id/note (persist inline user node annotation OR append new user memo card + broadcast SSE)
     const noteMatch = /^\/v1\/brief\/([^/]+)\/note$/.exec(pathname)
     if (noteMatch) {
-      if (req.method !== 'POST') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/note' })
-        return true
-      }
-      let id
-      try { id = decodeURIComponent(noteMatch[1]) } catch { id = '' }
-      if (!ID_SEGMENT_RE.test(id)) {
-        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
-        return true
-      }
-      let body
-      try {
-        body = await readBody(req, { maxBytes: 8192 })
-      } catch (error) {
-        send(res, error?.httpStatus || 400, {
-          ok: false,
-          code: error?.code || 'INVALID_BODY',
-          error: error?.message || 'Invalid JSON body',
+      if (req.method !== 'POST') return methodNotAllowed(res, 'Use POST /v1/brief/:id/note')
+      const id = decodeBriefId(res, noteMatch[1])
+      if (!id) return true
+      const parsed = await readJsonOrReply(req, res, 8192)
+      if (!parsed.ok) return true
+      const body = parsed.body
+
+      const replyNoteMutation = (action, result, extraBroadcast = {}, extraResponse = {}) => {
+        safeBroadcast({
+          type: 'brief.note.updated',
+          action,
+          id,
+          ...extraBroadcast,
+          brief: result.brief,
+          userNotes: result.userNotes,
+          userNotesCount: result.userNotesCount,
+          seq: result.seq,
+        })
+        const decisionSummary = summarizeBriefDecisions(result.brief)
+        send(res, 200, {
+          ok: true,
+          brief: result.brief,
+          ...extraResponse,
+          userNotes: result.userNotes,
+          userNotesCount: result.userNotesCount,
+          ...(decisionSummary ? { decisionSummary } : {}),
+          seq: result.seq,
         })
         return true
       }
@@ -384,31 +377,12 @@ export function createVisualBriefHttpHandler({
           send(res, statusCode, { ok: false, code: removed.code, error: removed.error })
           return true
         }
-        try {
-          broadcast({
-            type: 'brief.note.updated',
-            action: 'remove-card',
-            id,
-            blockId: removed.removedBlockId,
-            nodeId: removed.removedNodeId,
-            brief: removed.brief,
-            userNotes: removed.userNotes,
-            userNotesCount: removed.userNotesCount,
-            seq: removed.seq,
-          })
-        } catch {}
-        const decisionSummary = summarizeBriefDecisions(removed.brief)
-        send(res, 200, {
-          ok: true,
-          brief: removed.brief,
-          removedBlockId: removed.removedBlockId,
-          removedNodeId: removed.removedNodeId,
-          userNotes: removed.userNotes,
-          userNotesCount: removed.userNotesCount,
-          ...(decisionSummary ? { decisionSummary } : {}),
-          seq: removed.seq,
-        })
-        return true
+        return replyNoteMutation(
+          'remove-card',
+          removed,
+          { blockId: removed.removedBlockId, nodeId: removed.removedNodeId },
+          { removedBlockId: removed.removedBlockId, removedNodeId: removed.removedNodeId }
+        )
       }
 
       const isAddCard = body?.action === 'add-card'
@@ -431,33 +405,8 @@ export function createVisualBriefHttpHandler({
           send(res, statusCode, { ok: false, code: added.code, error: added.error })
           return true
         }
-        try {
-          broadcast({
-            type: 'brief.note.updated',
-            action: 'add-card',
-            id,
-            block: added.block,
-            blockIndex: added.blockIndex,
-            nodeId: added.nodeId,
-            brief: added.brief,
-            userNotes: added.userNotes,
-            userNotesCount: added.userNotesCount,
-            seq: added.seq,
-          })
-        } catch {}
-        const decisionSummary = summarizeBriefDecisions(added.brief)
-        send(res, 200, {
-          ok: true,
-          brief: added.brief,
-          block: added.block,
-          blockIndex: added.blockIndex,
-          nodeId: added.nodeId,
-          userNotes: added.userNotes,
-          userNotesCount: added.userNotesCount,
-          ...(decisionSummary ? { decisionSummary } : {}),
-          seq: added.seq,
-        })
-        return true
+        const cardFields = { block: added.block, blockIndex: added.blockIndex, nodeId: added.nodeId }
+        return replyNoteMutation('add-card', added, cardFields, cardFields)
       }
 
       if (typeof store.upsertBriefUserNote !== 'function') {
@@ -475,63 +424,26 @@ export function createVisualBriefHttpHandler({
         send(res, statusCode, { ok: false, code: updated.code, error: updated.error })
         return true
       }
-      try {
-        broadcast({
-          type: 'brief.note.updated',
-          action: 'upsert-note',
-          id,
-          nodeId: body?.nodeId ?? null,
-          blockIndex: body?.blockIndex ?? null,
-          brief: updated.brief,
-          userNotes: updated.userNotes,
-          userNotesCount: updated.userNotesCount,
-          seq: updated.seq,
-        })
-      } catch {}
-      const decisionSummary = summarizeBriefDecisions(updated.brief)
-      send(res, 200, {
-        ok: true,
-        brief: updated.brief,
-        userNotes: updated.userNotes,
-        userNotesCount: updated.userNotesCount,
-        ...(decisionSummary ? { decisionSummary } : {}),
-        seq: updated.seq,
+      return replyNoteMutation('upsert-note', updated, {
+        nodeId: body?.nodeId ?? null,
+        blockIndex: body?.blockIndex ?? null,
       })
-      return true
     }
 
     // POST /v1/brief/:id/dismiss (Firefox overlay safe dismiss route)
     const dismissMatch = /^\/v1\/brief\/([^/]+)\/dismiss$/.exec(pathname)
     if (dismissMatch) {
-      if (req.method !== 'POST') {
-        send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use POST /v1/brief/:id/dismiss' })
-        return true
-      }
-      let id
-      try { id = decodeURIComponent(dismissMatch[1]) } catch { id = '' }
-      if (!ID_SEGMENT_RE.test(id)) {
-        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
-        return true
-      }
-      const deleted = store.dismiss(id)
-      if (!deleted) {
-        send(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
-        return true
-      }
-      try { broadcast({ type: 'brief.dismissed', id }) } catch {}
-      send(res, 200, { ok: true, id, deleted: true })
-      return true
+      if (req.method !== 'POST') return methodNotAllowed(res, 'Use POST /v1/brief/:id/dismiss')
+      const id = decodeBriefId(res, dismissMatch[1])
+      if (!id) return true
+      return dismissBriefById(res, id)
     }
 
     // GET /v1/brief/:id and DELETE /v1/brief/:id
     const itemMatch = /^\/v1\/brief\/([^/]+)$/.exec(pathname)
     if (itemMatch) {
-      let id
-      try { id = decodeURIComponent(itemMatch[1]) } catch { id = '' }
-      if (!ID_SEGMENT_RE.test(id)) {
-        send(res, 400, { ok: false, code: 'INVALID_BRIEF_ID', error: 'Invalid brief id' })
-        return true
-      }
+      const id = decodeBriefId(res, itemMatch[1])
+      if (!id) return true
       if (req.method === 'GET') {
         const brief = store.get(id)
         if (!brief) {
@@ -550,17 +462,9 @@ export function createVisualBriefHttpHandler({
         return true
       }
       if (req.method === 'DELETE') {
-        const deleted = store.dismiss(id)
-        if (!deleted) {
-          send(res, 404, { ok: false, code: 'BRIEF_NOT_FOUND', error: `Brief '${id}' not found` })
-          return true
-        }
-        try { broadcast({ type: 'brief.dismissed', id }) } catch {}
-        send(res, 200, { ok: true, id, deleted: true })
-        return true
+        return dismissBriefById(res, id)
       }
-      send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: 'Use GET or DELETE on /v1/brief/:id' })
-      return true
+      return methodNotAllowed(res, 'Use GET or DELETE on /v1/brief/:id')
     }
 
     send(res, 404, { ok: false, code: 'NOT_FOUND', error: 'Unknown brief route' })

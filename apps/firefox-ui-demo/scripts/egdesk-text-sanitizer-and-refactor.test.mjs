@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import * as TextSanitizer from '../overlay/resources/EGDeskTextSanitizer.sys.mjs';
 import { sanitizeCanvasContext } from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
+import { createBriefMcpServer } from '../helper/egdesk-brief-mcp-core.mjs';
 import {
   ONTOLOGY_GRAPH_LAYOUT_METRICS,
   resolveOntologyGraphLabelY,
@@ -124,4 +125,58 @@ test('isOntologyVisualGraphView predicate unifies Visual Graph mode detection cl
   assert.equal(isOntologyVisualGraphView({ debugMode: true }), false);
   assert.equal(isOntologyVisualGraphView({ debugMode: true }, { allowDebugExit: true }), true);
   assert.equal(isOntologyVisualGraphView({ debugMode: true, viewMode: 'list' }, { allowDebugExit: true }), false);
+});
+
+test('Round 2 consolidation: MCP core & Spatial Canvas share EGDeskTextSanitizer with zero bare timers/innerHTML/instanceof', async () => {
+  const mcpCoreJs = fs.readFileSync(path.join(APP_DIR, 'helper/egdesk-brief-mcp-core.mjs'), 'utf8');
+  const spatialJs = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs'), 'utf8');
+
+  assert.match(mcpCoreJs, /from '\.\.\/overlay\/resources\/EGDeskTextSanitizer\.sys\.mjs'/);
+  assert.equal(mcpCoreJs.includes('EMAIL_REDACT_RE'), false, 'no duplicated email regex in MCP core');
+  assert.equal(mcpCoreJs.includes('SECRET_REDACT_RE'), false, 'no duplicated secret regex in MCP core');
+
+  const spatialCodeOnly = spatialJs
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+  assert.match(spatialJs, /from '\.\/EGDeskTextSanitizer\.sys\.mjs'/);
+  assert.equal(spatialJs.includes('BEGIN [A-Z0-9 ]*PRIVATE KEY'), false, 'no duplicated private-key regex in Spatial Canvas');
+  assert.doesNotMatch(spatialCodeOnly, /\b(?:setTimeout|clearTimeout)\b/, 'zero bare setTimeout/clearTimeout in Spatial Canvas');
+  assert.doesNotMatch(spatialCodeOnly, /\binnerHTML\b/, 'zero innerHTML in Spatial Canvas');
+  assert.doesNotMatch(spatialCodeOnly, /\binstanceof\s+(?:Map|Array|Set)\b/, 'zero cross-realm instanceof Map/Array/Set in Spatial Canvas');
+
+  // Verify live MCP resource_utilization sanitization strips emails and redacts secrets via EGDeskTextSanitizer
+  const fakeSk = 'sk-' + 'abc1234567890XYZ987654';
+  const fakeBearer = 'Bearer ' + 'eyJhbGciOiJIUzI1NiJ9.payloadtoken12345';
+  const fakeEmail = 'alice.ops@' + 'corp.example';
+  const mcp = createBriefMcpServer({
+    baseUrl: 'http://127.0.0.1:39217',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        sampledAt: '2026-12-11T04:00:00.000Z',
+        evaluation: {
+          physicalLoad: 0.2,
+          expiryPressure: 0.5,
+          depletionRisk: 0.1,
+          backlogValue: 0.4,
+          initiative: 0.3,
+          recommendedConcurrency: 2,
+          recommendedTestConcurrency: 2,
+          explanation: `안정 ${fakeSk} ${fakeBearer} ${fakeEmail} \u2014 계속`,
+          breakdown: { quotas: [] },
+        },
+        telemetry: { cpuPct: 12, memUsedRatio: 0.35, diskFreeGb: 90, batteryPct: 100, onAcPower: true },
+        backlog: { activeGoals: 1 },
+      }),
+    }),
+  });
+  const res = await mcp.callTool('egdesk_resource_utilization', {});
+  assert.equal(res.isError, undefined);
+  const parsed = JSON.parse(res.content[0].text);
+  assert.equal(parsed.koreanInsight.includes(fakeSk), false);
+  assert.equal(parsed.koreanInsight.includes('eyJhbGciOiJIUzI1NiJ9'), false);
+  assert.equal(parsed.koreanInsight.includes(fakeEmail), false);
+  assert.equal(parsed.koreanInsight.includes('\u2014'), false);
+  assert.ok(parsed.koreanInsight.includes('[redacted]'));
 });

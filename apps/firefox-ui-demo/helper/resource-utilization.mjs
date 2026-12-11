@@ -2972,6 +2972,28 @@ export function createResourceUtilizationHttpHandler({
     return { effectiveNowMs, sampledAt, telemetry, localQuotas, quotas, backlog, policy, evaluation, projection }
   }
 
+  const sendMethodNotAllowed = (res, message) => {
+    send(res, 405, { ok: false, code: 'METHOD_NOT_ALLOWED', error: message })
+    return true
+  }
+
+  const sendQuotaStoreUnavailable = res => {
+    send(res, 503, { ok: false, code: 'QUOTA_STORE_UNAVAILABLE', error: 'Local quota window store is unavailable' })
+    return true
+  }
+
+  const sendQuotaMutationError = (res, error, { defaultCode, clientFallback, serverFallback, includeDetails = false }) => {
+    const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 500
+    const code = typeof error?.code === 'string' ? error.code : defaultCode
+    send(res, status, {
+      ok: false,
+      code,
+      error: status < 500 ? String(error?.message || clientFallback) : serverFallback,
+      ...(includeDetails && Array.isArray(error?.details) ? { details: error.details } : {}),
+    })
+    return true
+  }
+
   return async function handleResourceUtilizationHttp(req, res, url) {
     const pathname = url?.pathname || ''
     const isMainRoute = pathname === '/v1/resource-utilization'
@@ -2999,10 +3021,7 @@ export function createResourceUtilizationHttpHandler({
         return true
       }
       if (req.method === 'POST') {
-        if (!quotaStore || typeof quotaStore.upsert !== 'function') {
-          send(res, 503, { ok: false, code: 'QUOTA_STORE_UNAVAILABLE', error: 'Local quota window store is unavailable' })
-          return true
-        }
+        if (!quotaStore || typeof quotaStore.upsert !== 'function') return sendQuotaStoreUnavailable(res)
         try {
           const body = await readJsonBody(req, { maxBytes: 32 * 1024 })
           const result = quotaStore.upsert(body)
@@ -3016,38 +3035,21 @@ export function createResourceUtilizationHttpHandler({
             sampledAt: snap.sampledAt,
           })
         } catch (error) {
-          const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 500
-          const code = typeof error?.code === 'string' ? error.code : 'QUOTA_WRITE_FAILED'
-          send(res, status, {
-            ok: false,
-            code,
-            error: status < 500 ? String(error?.message || 'Invalid quota window request') : 'Failed to save local quota windows',
-            ...(Array.isArray(error?.details) ? { details: error.details } : {}),
+          sendQuotaMutationError(res, error, {
+            defaultCode: 'QUOTA_WRITE_FAILED',
+            clientFallback: 'Invalid quota window request',
+            serverFallback: 'Failed to save local quota windows',
+            includeDetails: true,
           })
         }
         return true
       }
-      send(res, 405, {
-        ok: false,
-        code: 'METHOD_NOT_ALLOWED',
-        error: 'Use GET or POST /v1/resource-utilization/quotas',
-      })
-      return true
+      return sendMethodNotAllowed(res, 'Use GET or POST /v1/resource-utilization/quotas')
     }
 
     if (quotaItemMatch) {
-      if (req.method !== 'DELETE') {
-        send(res, 405, {
-          ok: false,
-          code: 'METHOD_NOT_ALLOWED',
-          error: 'Use DELETE /v1/resource-utilization/quotas/:id',
-        })
-        return true
-      }
-      if (!quotaStore || typeof quotaStore.remove !== 'function') {
-        send(res, 503, { ok: false, code: 'QUOTA_STORE_UNAVAILABLE', error: 'Local quota window store is unavailable' })
-        return true
-      }
+      if (req.method !== 'DELETE') return sendMethodNotAllowed(res, 'Use DELETE /v1/resource-utilization/quotas/:id')
+      if (!quotaStore || typeof quotaStore.remove !== 'function') return sendQuotaStoreUnavailable(res)
       let decodedId = ''
       try { decodedId = decodeURIComponent(quotaItemMatch[1]) } catch { decodedId = '' }
       try {
@@ -3071,24 +3073,17 @@ export function createResourceUtilizationHttpHandler({
           sampledAt: snap.sampledAt,
         })
       } catch (error) {
-        const status = Number.isInteger(error?.httpStatus) ? error.httpStatus : 500
-        const code = typeof error?.code === 'string' ? error.code : 'QUOTA_DELETE_FAILED'
-        send(res, status, {
-          ok: false,
-          code,
-          error: status < 500 ? String(error?.message || 'Invalid quota window id') : 'Failed to delete local quota window',
+        sendQuotaMutationError(res, error, {
+          defaultCode: 'QUOTA_DELETE_FAILED',
+          clientFallback: 'Invalid quota window id',
+          serverFallback: 'Failed to delete local quota window',
         })
       }
       return true
     }
 
     if (req.method !== 'GET') {
-      send(res, 405, {
-        ok: false,
-        code: 'METHOD_NOT_ALLOWED',
-        error: isBriefRoute ? 'Use GET /v1/resource-utilization/brief' : 'Use GET /v1/resource-utilization',
-      })
-      return true
+      return sendMethodNotAllowed(res, isBriefRoute ? 'Use GET /v1/resource-utilization/brief' : 'Use GET /v1/resource-utilization')
     }
 
     const snap = await evaluateSnapshot()

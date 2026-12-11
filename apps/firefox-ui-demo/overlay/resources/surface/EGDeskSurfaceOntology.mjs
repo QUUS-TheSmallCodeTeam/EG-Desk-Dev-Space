@@ -1279,6 +1279,89 @@ export function createOntologyZone(deps) {
     const strokeOpacity = isHl ? '0.96' : (searchActive ? '0.18' : (isResourceEdge ? '0.78' : '0.35'));
     return { stroke, dashArray, strokeWidth, strokeOpacity };
   }
+  function extractResourceGraphPayload(rawRes) {
+    if (!rawRes || typeof rawRes !== 'object') return null;
+    if (Array.isArray(rawRes.nodes)) return rawRes;
+    return Array.isArray(rawRes.graph?.nodes) ? rawRes.graph : null;
+  }
+
+  function buildResourceTimelineModelForGraph(mapV2, graph, v2) {
+    if (typeof mapV2?.buildResourceTimelineModel !== 'function') return null;
+    return mapV2.buildResourceTimelineModel(graph, {
+      resourceGraph: v2.resourceTimelineGraph || null,
+      resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
+      offline: v2.resourceTimelineOffline === true,
+    });
+  }
+
+  function launchResourceTimelineVisualBrief({ mapV2, graph, v2, rtModel = null, openResourceBriefHandler, openBriefHandler }) {
+    if (typeof mapV2?.buildResourceTimelineVisualBrief !== 'function') return;
+    const model = rtModel || buildResourceTimelineModelForGraph(mapV2, graph, v2);
+    if (!model) return;
+    const payload = mapV2.buildResourceTimelineVisualBrief(model, { graph });
+    if (!payload) return;
+    if (openResourceBriefHandler) openResourceBriefHandler(payload, model);
+    else if (openBriefHandler) openBriefHandler(payload);
+  }
+
+  function triggerPromoteFrameForSubject({ hvm, graph, subjectId, mapV2, targets, promoteFrameHandler }) {
+    const promoteHvm = (!subjectId || hvm?.focusedTopic?.id === subjectId)
+      ? hvm
+      : (typeof mapV2?.buildOntologyHumanModel === 'function'
+        ? mapV2.buildOntologyHumanModel(graph, { subjectId })
+        : hvm);
+    const doc = targets.find((t) => t?.ownerDocument)?.ownerDocument || null;
+    const detail = buildPromoteFrameDetail(promoteHvm, { mapV2, doc });
+    if (!detail) return;
+    dispatchPromoteFrameEvent(detail, targets.filter(Boolean), promoteFrameHandler);
+  }
+
+  function createMergeSubjectButton({
+    stage,
+    localState,
+    v2,
+    mapV2,
+    humanRerender,
+    targetId,
+    focusSubjectId,
+    targetLabel,
+    sourceId,
+    sourceLabel,
+    className,
+    testid,
+  }) {
+    const A = mapV2?.ONTOLOGY_AGENCY_TEXT || {};
+    const mergeBusyKey = `merge:${targetId}:${sourceId}`;
+    const isMerging = v2.actionBusyKey === mergeBusyKey;
+    return el('button', {
+      type: 'button',
+      class: className,
+      data: { testid, targetId, sourceId },
+      ...(v2.actionBusyKey ? { disabled: true } : {}),
+      onclick: (ev) => {
+        ev?.stopPropagation?.();
+        void mergeSubjectAction(stage, localState, {
+          targetId,
+          focusSubjectId,
+          targetLabel,
+          sourceId,
+          sourceLabel,
+        }, humanRerender, mapV2);
+      },
+    }, isMerging ? (A.merging || A.mergeAction) : A.mergeAction);
+  }
+
+  function exitResourceTimelineToMode(v2, nextMode, { cancelGraphEnrich = null, updatePrevMode = true } = {}) {
+    if (nextMode !== 'graph' && typeof cancelGraphEnrich === 'function') {
+      cancelGraphEnrich();
+    }
+    v2.humanResourceTimeline = false;
+    v2.viewMode = nextMode;
+    if (updatePrevMode) v2.prevNonTimelineViewMode = nextMode;
+    v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+    v2.resourceTimelineLoading = false;
+  }
+
   function visualGraphNodeColors(node) {
     if (node.kind === 'resource-machine') {
       return {
@@ -2009,15 +2092,7 @@ export function createOntologyZone(deps) {
             },
             onclick: (ev) => {
               ev?.stopPropagation?.();
-              const rtModel = mapV2.buildResourceTimelineModel(graph, {
-                resourceGraph: v2.resourceTimelineGraph || null,
-                resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
-                offline: v2.resourceTimelineOffline === true,
-              });
-              const payload = mapV2.buildResourceTimelineVisualBrief(rtModel, { graph });
-              if (!payload) return;
-              if (openResourceBriefHandler) openResourceBriefHandler(payload, rtModel);
-              else if (openBriefHandler) openBriefHandler(payload);
+              launchResourceTimelineVisualBrief({ mapV2, graph, v2, openResourceBriefHandler, openBriefHandler });
             },
           }, A.resourceTimelineBriefBtn || A.briefSummary || ''));
         }
@@ -2041,44 +2116,33 @@ export function createOntologyZone(deps) {
             data: { testid: 'ontology-graph-promote-frame', subjectId: selectedNode.subjectId },
             onclick: (ev) => {
               ev?.stopPropagation?.();
-              const promoteHvm = (hvm?.focusedTopic?.id === selectedNode.subjectId)
-                ? hvm
-                : (typeof mapV2?.buildOntologyHumanModel === 'function'
-                  ? mapV2.buildOntologyHumanModel(graph, { subjectId: selectedNode.subjectId })
-                  : hvm);
-              const detail = buildPromoteFrameDetail(promoteHvm, {
+              triggerPromoteFrameForSubject({
+                hvm,
+                graph,
+                subjectId: selectedNode.subjectId,
                 mapV2,
-                doc: ev?.currentTarget?.ownerDocument || stage?.ownerDocument || humanCard?.ownerDocument || null,
+                targets: [ev?.currentTarget, stage, humanCard],
+                promoteFrameHandler,
               });
-              if (!detail) return;
-              dispatchPromoteFrameEvent(detail, [ev?.currentTarget, stage, humanCard].filter(Boolean), promoteFrameHandler);
             },
           }, ENTITY_FRAME_PROMOTE_COPY.label));
         }
         if (selectedNode.mergePeer && graph?.windowLog === true && A.mergeAction) {
           const mergeTargetId = selectedNode.mergeNodeId || selectedNode.subjectId;
-          const mergeBusyKey = `merge:${mergeTargetId}:${selectedNode.mergePeer.id}`;
-          const isMerging = v2.actionBusyKey === mergeBusyKey;
-          cardActions.push(el('button', {
-            type: 'button',
-            class: 'egd-ontology-human-filter-btn egd-ontology-graph-card-action',
-            data: {
-              testid: 'ontology-graph-merge-btn',
-              targetId: mergeTargetId,
-              sourceId: selectedNode.mergePeer.id,
-            },
-            ...(v2.actionBusyKey ? { disabled: true } : {}),
-            onclick: (ev) => {
-              ev?.stopPropagation?.();
-              void mergeSubjectAction(stage, localState, {
-                targetId: mergeTargetId,
-                focusSubjectId: selectedNode.subjectId,
-                targetLabel: selectedNode.label,
-                sourceId: selectedNode.mergePeer.id,
-                sourceLabel: selectedNode.mergePeer.label,
-              }, humanRerender, mapV2);
-            },
-          }, isMerging ? (A.merging || A.mergeAction) : A.mergeAction));
+          cardActions.push(createMergeSubjectButton({
+            stage,
+            localState,
+            v2,
+            mapV2,
+            humanRerender,
+            targetId: mergeTargetId,
+            focusSubjectId: selectedNode.subjectId,
+            targetLabel: selectedNode.label,
+            sourceId: selectedNode.mergePeer.id,
+            sourceLabel: selectedNode.mergePeer.label,
+            className: 'egd-ontology-human-filter-btn egd-ontology-graph-card-action',
+            testid: 'ontology-graph-merge-btn',
+          }));
         }
         if (selectedNode.subjectId && typeof onOpenListForSubject === 'function' && A.graphNodeOpenList) {
           cardActions.push(el('button', {
@@ -2930,9 +2994,7 @@ export function createOntologyZone(deps) {
               ? await loadResourceTimelineHandler({ graph })
               : await loadOntologyGraph({ includeResources: true });
             if (gen !== v2.resourceTimelineGen || v2.humanResourceTimeline !== true || v2.debugMode === true || stage.isConnected === false) return;
-            const nextResGraph = rawRes && typeof rawRes === 'object'
-              ? (Array.isArray(rawRes.nodes) ? rawRes : (Array.isArray(rawRes.graph?.nodes) ? rawRes.graph : null))
-              : null;
+            const nextResGraph = extractResourceGraphPayload(rawRes);
             if (nextResGraph) {
               v2.resourceTimelineGraph = nextResGraph;
               v2.resourceTimelineOffline = false;
@@ -2973,9 +3035,7 @@ export function createOntologyZone(deps) {
               if (v2.graphResourceLoadedFor === graph) v2.graphResourceLoadedFor = null;
               return;
             }
-            const nextResGraph = rawRes && typeof rawRes === 'object'
-              ? (Array.isArray(rawRes.nodes) ? rawRes : (Array.isArray(rawRes.graph?.nodes) ? rawRes.graph : null))
-              : null;
+            const nextResGraph = extractResourceGraphPayload(rawRes);
             if (nextResGraph) {
               v2.resourceTimelineGraph = nextResGraph;
               const hasLiveRes = nextResGraph.nodes.some((n) => n && typeof n === 'object' && (
@@ -3016,13 +3076,8 @@ export function createOntologyZone(deps) {
               humanCard._openResourceTimeline();
               return;
             }
-            if (mode !== 'graph') cancelGraphResourceEnrich();
             v2.debugMode = false;
-            v2.viewMode = mode;
-            v2.prevNonTimelineViewMode = mode;
-            v2.humanResourceTimeline = false;
-            v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-            v2.resourceTimelineLoading = false;
+            exitResourceTimelineToMode(v2, mode, { cancelGraphEnrich: cancelGraphResourceEnrich });
             v2.humanMoreOpen = false;
             v2.resetHumanScroll = true;
             humanRerender();
@@ -3072,12 +3127,7 @@ export function createOntologyZone(deps) {
             },
             onclick: (ev) => {
               ev?.stopPropagation?.();
-              cancelGraphResourceEnrich();
-              v2.humanResourceTimeline = false;
-              v2.viewMode = 'list';
-              v2.prevNonTimelineViewMode = 'list';
-              v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-              v2.resourceTimelineLoading = false;
+              exitResourceTimelineToMode(v2, 'list', { cancelGraphEnrich: cancelGraphResourceEnrich });
               v2.humanFilter = 'all';
               v2.humanSliceFilter = 'all';
               v2.humanSelectedKey = null;
@@ -3225,11 +3275,7 @@ export function createOntologyZone(deps) {
           ev?.stopPropagation?.();
           if (nextMode === 'timeline') {
             if (activeViewMode === 'timeline') {
-              const backMode = v2.prevNonTimelineViewMode || 'graph';
-              v2.viewMode = backMode;
-              v2.humanResourceTimeline = false;
-              v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-              v2.resourceTimelineLoading = false;
+              exitResourceTimelineToMode(v2, v2.prevNonTimelineViewMode || 'graph', { updatePrevMode: false });
               v2.resetHumanScroll = true;
               humanRerender();
               return;
@@ -3244,12 +3290,7 @@ export function createOntologyZone(deps) {
             void triggerResourceTimelineLoad();
             return;
           }
-          if (nextMode !== 'graph') cancelGraphResourceEnrich();
-          v2.viewMode = nextMode;
-          v2.prevNonTimelineViewMode = nextMode;
-          v2.humanResourceTimeline = false;
-          v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-          v2.resourceTimelineLoading = false;
+          exitResourceTimelineToMode(v2, nextMode, { cancelGraphEnrich: cancelGraphResourceEnrich });
           v2.humanMoreOpen = false;
           v2.resetHumanScroll = true;
           humanRerender();
@@ -3395,11 +3436,7 @@ export function createOntologyZone(deps) {
                 data: { testid: 'ontology-human-filter-all' },
                 onclick: (ev) => {
                   ev?.stopPropagation?.();
-                  v2.humanResourceTimeline = false;
-                  v2.viewMode = 'list';
-                  v2.prevNonTimelineViewMode = 'list';
-                  v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-                  v2.resourceTimelineLoading = false;
+                  exitResourceTimelineToMode(v2, 'list');
                   v2.humanFilter = 'all';
                   v2.resetHumanScroll = true;
                   humanRerender();
@@ -3412,11 +3449,7 @@ export function createOntologyZone(deps) {
                 data: { testid: 'ontology-human-filter-conflicts', count: String(hvm.totalConflictCount) },
                 onclick: (ev) => {
                   ev?.stopPropagation?.();
-                  v2.humanResourceTimeline = false;
-                  v2.viewMode = 'list';
-                  v2.prevNonTimelineViewMode = 'list';
-                  v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-                  v2.resourceTimelineLoading = false;
+                  exitResourceTimelineToMode(v2, 'list');
                   v2.humanFilter = v2.humanFilter === 'conflicts' ? 'all' : 'conflicts';
                   v2.resetHumanScroll = true;
                   humanRerender();
@@ -3435,11 +3468,7 @@ export function createOntologyZone(deps) {
                 data: { testid: 'ontology-human-slice-filter', slice: sl },
                 onclick: (ev) => {
                   ev?.stopPropagation?.();
-                  v2.humanResourceTimeline = false;
-                  v2.viewMode = 'list';
-                  v2.prevNonTimelineViewMode = 'list';
-                  v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-                  v2.resourceTimelineLoading = false;
+                  exitResourceTimelineToMode(v2, 'list');
                   v2.humanSliceFilter = sl === 'all' ? 'all' : (v2.humanSliceFilter === sl ? 'all' : sl);
                   v2.resetHumanScroll = true;
                   humanRerender();
@@ -3547,10 +3576,7 @@ export function createOntologyZone(deps) {
             openBriefHandler,
             onOpenResourceTimeline: (ev) => switchViewMode('timeline', ev),
             onOpenListForSubject: (sid) => {
-              cancelGraphResourceEnrich();
-              v2.viewMode = 'list';
-              v2.prevNonTimelineViewMode = 'list';
-              v2.humanResourceTimeline = false;
+              exitResourceTimelineToMode(v2, 'list', { cancelGraphEnrich: cancelGraphResourceEnrich });
               if (sid) v2.humanSubjectId = sid;
               v2.graphCardOpen = false;
               v2.resetHumanScroll = true;
@@ -3562,11 +3588,7 @@ export function createOntologyZone(deps) {
         let copySummaryBtn = null;
         if (resourceTimelineActive && typeof mapV2.buildResourceTimelineModel === 'function') {
           const A = agencyCopy || {};
-          const rtModel = mapV2.buildResourceTimelineModel(graph, {
-            resourceGraph: v2.resourceTimelineGraph || null,
-            resolveRoomName: typeof recordLinks?.roomNameFor === 'function' ? (cid) => recordLinks.roomNameFor(cid) : null,
-            offline: v2.resourceTimelineOffline === true,
-          });
+          const rtModel = buildResourceTimelineModelForGraph(mapV2, graph, v2);
           const rtBriefBtn = (openResourceBriefHandler || openBriefHandler) && typeof mapV2.buildResourceTimelineVisualBrief === 'function'
             ? el('button', {
               type: 'button',
@@ -3578,10 +3600,7 @@ export function createOntologyZone(deps) {
               },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const payload = mapV2.buildResourceTimelineVisualBrief(rtModel, { graph });
-                if (!payload) return;
-                if (openResourceBriefHandler) openResourceBriefHandler(payload, rtModel);
-                else if (openBriefHandler) openBriefHandler(payload);
+                launchResourceTimelineVisualBrief({ mapV2, graph, v2, rtModel, openResourceBriefHandler, openBriefHandler });
               },
             }, openResourceBriefHandler ? (A.resourceTimelineBriefBtn || A.briefSummary || '') : (A.briefSummary || A.resourceTimelineBriefBtn || ''))
             : null;
@@ -3610,6 +3629,11 @@ export function createOntologyZone(deps) {
               const badgeNode = item.badge
                 ? el('span', { class: 'egd-ontology-human-owner-badge', data: { testid: 'ontology-resource-timeline-badge' } }, item.badge)
                 : null;
+              const itemChildren = [
+                el('span', { class: 'egd-ontology-human-entry-title' }, item.title),
+                ...(metaParts.length ? [el('span', { class: 'egd-ontology-human-entry-note' }, metaParts.join(' \u00B7 '))] : []),
+                ...(badgeNode ? [badgeNode] : []),
+              ];
               if (item.subjectId) {
                 return el('button', {
                   type: 'button',
@@ -3622,11 +3646,7 @@ export function createOntologyZone(deps) {
                   },
                   onclick: (ev) => {
                     ev?.stopPropagation?.();
-                    v2.humanResourceTimeline = false;
-                    v2.viewMode = 'list';
-                    v2.prevNonTimelineViewMode = 'list';
-                    v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
-                    v2.resourceTimelineLoading = false;
+                    exitResourceTimelineToMode(v2, 'list');
                     v2.humanFilter = 'all';
                     v2.humanSliceFilter = 'all';
                     v2.humanSubjectId = item.subjectId;
@@ -3638,11 +3658,7 @@ export function createOntologyZone(deps) {
                       : { kind: 'topic', subjectId: item.subjectId };
                     humanRerender();
                   },
-                },
-                el('span', { class: 'egd-ontology-human-entry-title' }, item.title),
-                ...(metaParts.length ? [el('span', { class: 'egd-ontology-human-entry-note' }, metaParts.join(' · '))] : []),
-                ...(badgeNode ? [badgeNode] : []),
-                );
+                }, ...itemChildren);
               }
               return el('div', {
                 class: 'egd-ontology-human-entry egd-ontology-resource-entry',
@@ -3651,11 +3667,7 @@ export function createOntologyZone(deps) {
                   kind: item.kind,
                   resourceId: item.id || '',
                 },
-              },
-              el('span', { class: 'egd-ontology-human-entry-title' }, item.title),
-              ...(metaParts.length ? [el('span', { class: 'egd-ontology-human-entry-note' }, metaParts.join(' · '))] : []),
-              ...(badgeNode ? [badgeNode] : []),
-              );
+              }, ...itemChildren);
             });
             return el('section', {
               class: `egd-ontology-human-slice egd-ontology-human-slice-${band.timeSlice || 'present'} egd-ontology-resource-band`,
@@ -3802,12 +3814,14 @@ export function createOntologyZone(deps) {
               data: { testid: 'ontology-promote-frame', subjectId: hvm.focusedTopic.id },
               onclick: (ev) => {
                 ev?.stopPropagation?.();
-                const detail = buildPromoteFrameDetail(hvm, {
+                triggerPromoteFrameForSubject({
+                  hvm,
+                  graph,
+                  subjectId: hvm.focusedTopic.id,
                   mapV2,
-                  doc: ev?.currentTarget?.ownerDocument || stage?.ownerDocument || humanCard?.ownerDocument || null,
+                  targets: [ev?.currentTarget || promoteFrameBtn, stage, humanCard],
+                  promoteFrameHandler,
                 });
-                if (!detail) return;
-                dispatchPromoteFrameEvent(detail, [ev?.currentTarget || promoteFrameBtn, stage, humanCard], promoteFrameHandler);
               },
             }, ENTITY_FRAME_PROMOTE_COPY.label)
             : null;
@@ -3822,9 +3836,6 @@ export function createOntologyZone(deps) {
           const mergePeer = graph?.windowLog === true && mergePeers.length > 0 ? mergePeers[0] : null;
           if (mergePeer && A?.mergeSuggestionPrefix && A?.mergeAction) {
             const mergeTargetId = hvm.focusedTopic.mergeNodeId || hvm.focusedTopic.id;
-            const mergeBusyKey = `merge:${mergeTargetId}:${mergePeer.id}`;
-            const isMerging = v2.actionBusyKey === mergeBusyKey;
-            const anyBusy = Boolean(v2.actionBusyKey);
             listPanelChildren.push(
               el('div', {
                 class: 'egd-ontology-human-merge-hint',
@@ -3837,26 +3848,20 @@ export function createOntologyZone(deps) {
                 style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexShrink: '0', flexWrap: 'wrap' },
               },
                 el('span', { class: 'egd-ontology-human-merge-hint-text' }, A.mergeSuggestionPrefix(mergePeer.label)),
-                el('button', {
-                  type: 'button',
-                  class: 'egd-ontology-human-merge-btn egd-ontology-human-ghost-btn',
-                  data: {
-                    testid: 'ontology-merge-subject-btn',
-                    targetId: mergeTargetId,
-                    sourceId: mergePeer.id,
-                  },
-                  ...(anyBusy ? { disabled: true } : {}),
-                  onclick: (ev) => {
-                    ev?.stopPropagation?.();
-                    void mergeSubjectAction(stage, localState, {
-                      targetId: mergeTargetId,
-                      focusSubjectId: hvm.focusedTopic.id,
-                      targetLabel: hvm.focusedTopic.label,
-                      sourceId: mergePeer.id,
-                      sourceLabel: mergePeer.label,
-                    }, humanRerender, mapV2);
-                  },
-                }, isMerging ? (A.merging || A.mergeAction) : A.mergeAction),
+                createMergeSubjectButton({
+                  stage,
+                  localState,
+                  v2,
+                  mapV2,
+                  humanRerender,
+                  targetId: mergeTargetId,
+                  focusSubjectId: hvm.focusedTopic.id,
+                  targetLabel: hvm.focusedTopic.label,
+                  sourceId: mergePeer.id,
+                  sourceLabel: mergePeer.label,
+                  className: 'egd-ontology-human-merge-btn egd-ontology-human-ghost-btn',
+                  testid: 'ontology-merge-subject-btn',
+                }),
               ),
             );
           }
@@ -6823,28 +6828,34 @@ export function createOntologyZone(deps) {
     return { ok: response.ok, status: response.status, result };
   }
 
-  async function resolveFactConflictAction(stage, localState, keepFactId, peerIds, rerender, mapV2, mode = 'resolve') {
+  async function runOntologyBusyAction(localState, busyKey, rerender, pathSuffix, payload = {}) {
     const v2 = ensureMapV2State(localState);
-    if (v2.actionBusyKey) return;
-    const A = mapV2?.ONTOLOGY_AGENCY_TEXT || mapV2?.ONTOLOGY_WORLD_LOOP_COPY;
-    v2.actionBusyKey = `resolve:${keepFactId}`;
+    if (v2.actionBusyKey) return null;
+    v2.actionBusyKey = busyKey;
     v2.actionNote = null;
     rerender();
-    let ok = false;
-    let resolvedChangeId = null;
+    let res = null;
     try {
-      const res = await postOntologyAction('conflict/resolve', {
-        keepFactId,
-        ...(Array.isArray(peerIds) && peerIds.length ? { supersedeFactIds: peerIds } : {}),
-      });
-      if (res.ok && (res.result?.status === 'resolved' || res.result?.status === 'noop')) {
-        ok = true;
-        if (res.result?.status === 'resolved' && typeof res.result?.changeId === 'string' && res.result.changeId) {
-          resolvedChangeId = res.result.changeId;
-        }
-      }
-    } catch { ok = false; }
+      res = await postOntologyAction(pathSuffix, payload);
+    } catch {
+      res = null;
+    }
     v2.actionBusyKey = null;
+    return { v2, res };
+  }
+
+  async function resolveFactConflictAction(stage, localState, keepFactId, peerIds, rerender, mapV2, mode = 'resolve') {
+    const run = await runOntologyBusyAction(localState, `resolve:${keepFactId}`, rerender, 'conflict/resolve', {
+      keepFactId,
+      ...(Array.isArray(peerIds) && peerIds.length ? { supersedeFactIds: peerIds } : {}),
+    });
+    if (!run) return;
+    const { v2, res } = run;
+    const A = mapV2?.ONTOLOGY_AGENCY_TEXT || mapV2?.ONTOLOGY_WORLD_LOOP_COPY;
+    const ok = Boolean(res?.ok && (res.result?.status === 'resolved' || res.result?.status === 'noop'));
+    const resolvedChangeId = res?.result?.status === 'resolved' && typeof res.result?.changeId === 'string' && res.result.changeId
+      ? res.result.changeId
+      : null;
     if (ok) {
       const msg = mode === 'restore' ? (A?.restoredOldValue || A?.resolvedConflict) : A?.resolvedConflict;
       v2.actionNote = msg ? { key: keepFactId, text: msg, tone: 'ok' } : null;
@@ -6859,20 +6870,12 @@ export function createOntologyZone(deps) {
   }
 
   async function forbidFactAction(stage, localState, factId, rerender, mapV2) {
-    const v2 = ensureMapV2State(localState);
-    if (v2.actionBusyKey) return;
+    const run = await runOntologyBusyAction(localState, `forbid:${factId}`, rerender, 'fact/forbid', { factId });
+    if (!run) return;
+    const { v2, res } = run;
     const A = mapV2?.ONTOLOGY_AGENCY_TEXT || mapV2?.ONTOLOGY_WORLD_LOOP_COPY;
-    v2.actionBusyKey = `forbid:${factId}`;
-    v2.actionNote = null;
-    rerender();
-    let ok = false;
-    try {
-      const res = await postOntologyAction('fact/forbid', { factId });
-      if (res.ok && res.result?.status === 'forbidden') ok = true;
-    } catch { ok = false; }
-    v2.actionBusyKey = null;
     v2.forbidConfirmKey = null;
-    if (ok) {
+    if (res?.ok && res.result?.status === 'forbidden') {
       v2.humanSelectedKey = null;
       v2.actionNote = null;
       v2.bannerNote = A?.forbidDone ? { text: A.forbidDone, tone: 'ok' } : null;
@@ -7181,24 +7184,13 @@ export function createOntologyZone(deps) {
   }
 
   async function mergeSubjectAction(stage, localState, { targetId, focusSubjectId, targetLabel, sourceId, sourceLabel }, rerender, mapV2) {
-    const v2 = ensureMapV2State(localState);
-    if (v2.actionBusyKey || !targetId || !sourceId) return;
+    if (!targetId || !sourceId) return;
+    const run = await runOntologyBusyAction(localState, `merge:${targetId}:${sourceId}`, rerender, 'subject/merge', { targetId, sourceId });
+    if (!run) return;
+    const { v2, res } = run;
     const A = mapV2?.ONTOLOGY_AGENCY_TEXT;
-    v2.actionBusyKey = `merge:${targetId}:${sourceId}`;
-    v2.actionNote = null;
-    rerender();
-    let mergedChangeId = null;
-    let ok = false;
-    try {
-      const res = await postOntologyAction('subject/merge', { targetId, sourceId });
-      if (res.ok && res.result?.status === 'merged') {
-        ok = true;
-        if (typeof res.result?.changeId === 'string' && res.result.changeId) {
-          mergedChangeId = res.result.changeId;
-        }
-      }
-    } catch { ok = false; }
-    v2.actionBusyKey = null;
+    const ok = Boolean(res?.ok && res.result?.status === 'merged');
+    const mergedChangeId = ok && typeof res.result?.changeId === 'string' && res.result.changeId ? res.result.changeId : null;
     if (ok) {
       const nextFocusId = focusSubjectId || targetId;
       v2.humanSubjectId = nextFocusId;
@@ -7214,24 +7206,15 @@ export function createOntologyZone(deps) {
   }
 
   async function repairLintAction(stage, localState, rerender, mapV2) {
-    const v2 = ensureMapV2State(localState);
-    if (v2.actionBusyKey) return;
+    const run = await runOntologyBusyAction(localState, 'lint', rerender, 'lint/repair', {});
+    if (!run) return;
+    const { v2, res } = run;
     const T = mapV2?.ONTOLOGY_MAP_V2_TEXT;
-    v2.actionBusyKey = 'lint';
-    v2.actionNote = null;
-    rerender();
-    let repairedCount = -1;
-    let repairedChangeId = null;
-    try {
-      const res = await postOntologyAction('lint/repair', {});
-      if (res.ok && (res.result?.status === 'repaired' || res.result?.status === 'clean')) {
-        repairedCount = Number(res.result?.repairedCount) || 0;
-        if (res.result?.status === 'repaired' && typeof res.result?.changeId === 'string' && res.result.changeId) {
-          repairedChangeId = res.result.changeId;
-        }
-      }
-    } catch { repairedCount = -1; }
-    v2.actionBusyKey = null;
+    const ok = Boolean(res?.ok && (res.result?.status === 'repaired' || res.result?.status === 'clean'));
+    const repairedCount = ok ? (Number(res.result?.repairedCount) || 0) : -1;
+    const repairedChangeId = ok && res.result?.status === 'repaired' && typeof res.result?.changeId === 'string' && res.result.changeId
+      ? res.result.changeId
+      : null;
     if (repairedCount >= 0) {
       const lintMsg = repairedCount > 0 ? T.lintRepaired(repairedCount) : T.lintClean;
       v2.actionNote = { key: 'lint', text: lintMsg, tone: 'ok' };
