@@ -2014,4 +2014,11 @@ test('Flow 14 visual craft: Minimap Side-Dock clearance, 560px Bottom Dock clamp
     r.selectors.includes(':root.egd-design-virtual .egd-vbrief :is(.egd-vbrief-code-line[data-highlight="true"], .egd-vbrief-code-line[data-diff-line="hunk"]) .egd-vbrief-code-ln'),
   ));
   assert.equal(hiCodeLn.color, 'var(--egd-on-surface)', 'Highlighted code/diff line numbers use full on-surface ink for WCAG AA');
+
+  const railSearchFocus = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual #egd-desk-rail .egd-rail-search:focus-within'),
+  ));
+  assert.equal(railSearchFocus.outline, 'var(--egd-focus-outline)', 'Top rail search uses canonical 2px focus ring');
+  assert.equal(railSearchFocus['outline-offset'], 'var(--egd-focus-outline-offset)', 'Top rail search uses canonical focus offset');
+  assert.match(surfaceJs, /prev\.id === 'egd-side-dock-toggle'/, 'Progressive disclosure skips #egd-side-dock-toggle when locating Minimap button');
 });
