@@ -1107,8 +1107,9 @@ test('Phase 10 bridge contract: Visual Brief v5 HTTP exposes 15 block types and 
     const tplRes = await fetch(`${base}/v1/brief/templates`)
     assert.equal(tplRes.status, 200)
     const tplJson = await tplRes.json()
-    assert.equal(tplJson.blockTypes.length, 15)
+    assert.equal(tplJson.blockTypes.length, 16)
     assert.ok(tplJson.blockTypes.includes('quadrant'))
+    assert.ok(tplJson.blockTypes.includes('approval-receipt'))
 
     const presentRes = await fetch(`${base}/v1/brief/present`, {
       method: 'POST',

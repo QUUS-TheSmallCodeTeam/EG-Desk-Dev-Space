@@ -7972,55 +7972,6 @@
     } catch { return false; }
   }
 
-  // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): default OFF, zero DOM/listener overhead until enabled.
-  const InputKeycast = (() => {
-    try { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); }
-    catch { return null; }
-  })();
-  let keycastHudInstance = null;
-  let keycastUnloadBound = false;
-  function readKeycastMode() {
-    try {
-      if (!InputKeycast?.KEYCAST_PREF_KEY) return 'off';
-      const prefs = servicesRef().prefs;
-      const key = InputKeycast.KEYCAST_PREF_KEY;
-      const raw = prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : '';
-      return InputKeycast.normalizeKeycastMode(raw);
-    } catch { return 'off'; }
-  }
-  function applyKeycastMode(rawMode) {
-    if (!InputKeycast?.normalizeKeycastMode) return 'off';
-    const mode = InputKeycast.normalizeKeycastMode(rawMode);
-    if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) {
-      if (!keycastHudInstance) {
-        keycastHudInstance = InputKeycast.mountKeycastHud({ doc: document, win: window });
-        if (!keycastUnloadBound) {
-          keycastUnloadBound = true;
-          window.addEventListener('unload', () => {
-            try { keycastHudInstance?.dispose?.(); } catch {}
-            keycastHudInstance = null;
-          }, { once: true });
-        }
-      }
-    } else if (keycastHudInstance) {
-      try { keycastHudInstance.dispose(); } catch {}
-      keycastHudInstance = null;
-    }
-    return mode;
-  }
-  function saveKeycastMode(rawMode) {
-    if (!InputKeycast?.normalizeKeycastMode) return 'off';
-    const mode = InputKeycast.normalizeKeycastMode(rawMode);
-    try {
-      const prefs = servicesRef().prefs;
-      const key = InputKeycast.KEYCAST_PREF_KEY;
-      if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) prefs.setStringPref(key, mode);
-      else if (prefs.prefHasUserValue(key)) prefs.clearUserPref(key);
-    } catch {}
-    return applyKeycastMode(mode);
-  }
-  applyKeycastMode(readKeycastMode());
-
   function el(tag, props = {}, ...children) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -33781,11 +33732,11 @@
       if (accountKey) state.codex.codexAccountKey = accountKey;
       const wasCodexConnected = state.codex.connected === true;
       Object.assign(state.codex, patch);
+      if (Object.hasOwn(patch, 'engines') && typeof progressiveDisclosureSyncEngines === 'function') progressiveDisclosureSyncEngines(patch.engines); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
+      if (typeof progressiveDisclosureOn === 'function' && progressiveDisclosureOn() && typeof progressiveDisclosureSyncMountedEngineChips === 'function' && (Object.hasOwn(patch, 'engines') || Object.hasOwn(patch, 'authStatus') || Object.hasOwn(patch, 'connected') || Object.hasOwn(patch, 'error') || Object.hasOwn(patch, 'bridgeError'))) progressiveDisclosureSyncMountedEngineChips(true); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       if (!wasCodexConnected && state.codex.connected === true && typeof resourceGadget !== 'undefined') {
         try { resourceGadget?._wakeFromBridgeReconnect?.(); } catch {}
       }
-      if (Object.hasOwn(patch, 'engines') && typeof progressiveDisclosureSyncEngines === 'function') progressiveDisclosureSyncEngines(patch.engines); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
-      if (typeof progressiveDisclosureOn === 'function' && progressiveDisclosureOn() && typeof progressiveDisclosureSyncMountedEngineChips === 'function' && (Object.hasOwn(patch, 'engines') || Object.hasOwn(patch, 'authStatus') || Object.hasOwn(patch, 'connected') || Object.hasOwn(patch, 'error') || Object.hasOwn(patch, 'bridgeError'))) progressiveDisclosureSyncMountedEngineChips(true); // EGDESK_PROGRESSIVE_DISCLOSURE (default off)
       state.codex.threads = state.codex.threads.map(thread => ChatState.reconcileNativeThread(thread, state.codex.authStatus, state.codex));
       emit();
     };
@@ -39575,6 +39526,55 @@
     return false;
   }
 
+  // Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md): default OFF, zero DOM/listener overhead until enabled.
+  const InputKeycast = (() => {
+    try { return ChromeUtils.importESModule('chrome://userchrome/content/EGDeskInputKeycast.sys.mjs'); }
+    catch { return null; }
+  })();
+  let keycastHudInstance = null;
+  let keycastUnloadBound = false;
+  function readKeycastMode() {
+    try {
+      if (!InputKeycast?.KEYCAST_PREF_KEY) return 'off';
+      const prefs = servicesRef().prefs;
+      const key = InputKeycast.KEYCAST_PREF_KEY;
+      const raw = prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : '';
+      return InputKeycast.normalizeKeycastMode(raw);
+    } catch { return 'off'; }
+  }
+  function applyKeycastMode(rawMode) {
+    if (!InputKeycast?.normalizeKeycastMode) return 'off';
+    const mode = InputKeycast.normalizeKeycastMode(rawMode);
+    if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) {
+      if (!keycastHudInstance) {
+        keycastHudInstance = InputKeycast.mountKeycastHud({ doc: document, win: window });
+        if (!keycastUnloadBound) {
+          keycastUnloadBound = true;
+          window.addEventListener('unload', () => {
+            try { keycastHudInstance?.dispose?.(); } catch {}
+            keycastHudInstance = null;
+          }, { once: true });
+        }
+      }
+    } else if (keycastHudInstance) {
+      try { keycastHudInstance.dispose(); } catch {}
+      keycastHudInstance = null;
+    }
+    return mode;
+  }
+  function saveKeycastMode(rawMode) {
+    if (!InputKeycast?.normalizeKeycastMode) return 'off';
+    const mode = InputKeycast.normalizeKeycastMode(rawMode);
+    try {
+      const prefs = servicesRef().prefs;
+      const key = InputKeycast.KEYCAST_PREF_KEY;
+      if (mode === InputKeycast.KEYCAST_MODES.SHORTCUTS) prefs.setStringPref(key, mode);
+      else if (prefs.prefHasUserValue(key)) prefs.clearUserPref(key);
+    } catch {}
+    return applyKeycastMode(mode);
+  }
+  applyKeycastMode(readKeycastMode());
+
   state.keycast = {
     isEnabled: () => Boolean(keycastHudInstance),
     getMode: () => readKeycastMode(),
@@ -41288,8 +41288,8 @@
 
   function enterCardFullscreen(card) {
     if (!card || !card.isConnected) return;
-    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
     if (typeof deskPhysicsEndDrag === 'function') deskPhysicsEndDrag({ skipSettle: true }); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+    if (typeof dismissTransientDeskPopovers === 'function') dismissTransientDeskPopovers();
     if (typeof closeAllAgentTimelines === 'function') closeAllAgentTimelines();
     if (typeof unpinCardBeforeFullscreen === 'function') unpinCardBeforeFullscreen(card);
     if (state.cardFullscreen && state.cardFullscreen.cardId !== card.id) {
@@ -45683,7 +45683,7 @@
               { id: 'off', label: '끔 (기본)' },
               { id: 'shortcuts', label: '단축키·콤보 표시' },
             ].map((choice) => {
-              const selected = readKeycastMode() === choice.id;
+              const selected = (typeof readKeycastMode === 'function' ? readKeycastMode() : 'off') === choice.id;
               return el('button', {
                 type: 'button',
                 role: 'radio',
@@ -45691,7 +45691,7 @@
                 'aria-checked': selected ? 'true' : 'false',
                 data: { testid: `settings-display-keycast-${choice.id}` },
                 onclick: () => {
-                  saveKeycastMode(choice.id);
+                  if (typeof saveKeycastMode === 'function') saveKeycastMode(choice.id);
                   renderDisplayTab();
                 },
               }, choice.label);

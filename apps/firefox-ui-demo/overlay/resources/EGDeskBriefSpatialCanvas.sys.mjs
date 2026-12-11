@@ -358,7 +358,7 @@ function getCardSizeForBlock(block, isFlowSubNode = false) {
     case 'quadrant':
       return { width: 420, height: 248 };
     case 'approval-receipt':
-      return { width: 400, height: 268 };
+      return { width: 420, height: 328 };
     case 'timeline':
     case 'checklist':
     case 'tabs':
@@ -1721,6 +1721,55 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle }) {
       if (calloutText) {
         wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: calloutText }));
       }
+      break;
+    }
+    case 'approval-receipt': {
+      let currentStatus = block.status || 'pending';
+      const statusTextFor = (s) => (s === 'approved' ? '승인됨' : s === 'cancelled' ? '취소됨' : '확인 대기');
+      const card = createHtmlEl(doc, 'div', {
+        className: 'egd-vbrief-approval-receipt',
+        data: { testid: 'brief-approval-receipt', status: currentStatus, actionType: block.actionType || 'external-post' },
+      });
+      const head = createHtmlEl(doc, 'div', { className: 'egd-vbrief-approval-head' }, [
+        createHtmlEl(doc, 'span', { className: 'egd-vbrief-approval-target', text: block.targetLabel || '' }),
+        createHtmlEl(doc, 'span', { className: 'egd-vbrief-approval-status', text: statusTextFor(currentStatus) }),
+      ]);
+      const statusBadge = head.querySelector('.egd-vbrief-approval-status');
+      card.appendChild(head);
+      const preview = createHtmlEl(doc, 'div', { className: 'egd-vbrief-approval-preview' });
+      for (const line of (Array.isArray(block.previewLines) ? block.previewLines : []).slice(0, 4)) {
+        preview.appendChild(createHtmlEl(doc, 'p', { className: 'egd-vbrief-approval-line', text: line }));
+      }
+      card.appendChild(preview);
+      if (block.consequence) {
+        card.appendChild(createHtmlEl(doc, 'p', { className: 'egd-vbrief-approval-consequence', text: block.consequence }));
+      }
+      const approveBtn = createHtmlEl(doc, 'button', {
+        className: 'egd-vbrief-approval-btn egd-vbrief-approval-btn-approve',
+        attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: 'true' } : {}) },
+        data: { testid: 'brief-approval-approve', requestId: block.requestId || '' },
+        text: block.approveLabel || '승인하고 실행',
+      });
+      const cancelBtn = createHtmlEl(doc, 'button', {
+        className: 'egd-vbrief-approval-btn egd-vbrief-approval-btn-cancel',
+        attrs: { type: 'button', ...(currentStatus !== 'pending' ? { disabled: 'true' } : {}) },
+        data: { testid: 'brief-approval-cancel', requestId: block.requestId || '' },
+        text: block.cancelLabel || '취소',
+      });
+      const settle = (nextStatus, ev) => {
+        ev?.stopPropagation?.();
+        if (currentStatus !== 'pending') return;
+        currentStatus = nextStatus;
+        block.status = nextStatus;
+        card.dataset.status = nextStatus;
+        if (statusBadge) statusBadge.textContent = statusTextFor(nextStatus);
+        approveBtn.disabled = true;
+        cancelBtn.disabled = true;
+      };
+      approveBtn.addEventListener('click', (ev) => settle('approved', ev));
+      cancelBtn.addEventListener('click', (ev) => settle('cancelled', ev));
+      card.appendChild(createHtmlEl(doc, 'div', { className: 'egd-vbrief-approval-actions' }, [approveBtn, cancelBtn]));
+      wrap.appendChild(card);
       break;
     }
     default: {

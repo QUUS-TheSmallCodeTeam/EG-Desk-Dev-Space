@@ -195,8 +195,8 @@ async function startTestBriefServer({ dataDir = null, enabled = true, getCanvasC
   }
 }
 
-test('schema validates all 15 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
-  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 15)
+test('schema validates all 16 block types, templates, briefToMarkdown, sanitizeCanvasContext, and strips control chars', () => {
+  assert.equal(VISUAL_BRIEF_BLOCK_TYPES.length, 16)
   assert.equal(VISUAL_BRIEF_TEMPLATES.length, 9)
   assert.ok(getVisualBriefTemplate('studio-architecture-tour'))
   assert.ok(getVisualBriefTemplate('decision-tradeoff-studio'))

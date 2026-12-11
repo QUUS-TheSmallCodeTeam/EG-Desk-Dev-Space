@@ -1194,18 +1194,22 @@ if (procedureFlagOn() && workflow.workflowStore) {
 }
 const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore })
 let agentWikiRuntime = null
-try {
-  agentWikiRuntime = createAgentWikiRuntime({ dataDir })
-  agentWikiRuntime.attachWorkflowEventBus(workflow.bus, { owner: 'egdesk-local' })
-} catch (error) {
-  console.error('[egdesk-codex-bridge] agent wiki runtime unavailable:', error?.message || error)
+if (typeof createAgentWikiRuntime === 'function') {
+  try {
+    agentWikiRuntime = createAgentWikiRuntime({ dataDir })
+    agentWikiRuntime.attachWorkflowEventBus(workflow.bus, { owner: 'egdesk-local' })
+  } catch (error) {
+    console.error('[egdesk-codex-bridge] agent wiki runtime unavailable:', error?.message || error)
+  }
 }
-const handleAgentWikiHttp = createAgentWikiHttpHandler({
-  runtime: agentWikiRuntime,
-  enabled: () => Boolean(agentWikiRuntime) && isDefaultOnFlag(process.env.EGDESK_AGENT_WIKI),
-  send: sendJson,
-  readBody: readJsonBody,
-})
+const handleAgentWikiHttp = typeof createAgentWikiHttpHandler === 'function'
+  ? createAgentWikiHttpHandler({
+    runtime: agentWikiRuntime,
+    enabled: () => Boolean(agentWikiRuntime),
+    send: sendJson,
+    readBody: readJsonBody,
+  })
+  : async () => false
 for (const root of pendingFileRoots.values()) workflow.watchRoot(root)
 pendingFileRoots.clear()
 if (workflow.snapshot().taskError) console.error('[egdesk-codex-bridge] local task storage unavailable:', workflow.snapshot().taskError)
@@ -1809,7 +1813,7 @@ async function dispatchBridgeRoute(req, res, url) {
   // Visual Brief v2 routes (/v1/brief/*); loopback-guarded and default-on (EGDESK_VISUAL_BRIEF=off disables).
   if (await handleVisualBriefHttp(req, res, url)) return
 
-  // Agent Wiki W0-W5 live routes (/v1/agent-wiki/*); loopback-guarded and default-on (EGDESK_AGENT_WIKI=off disables).
+  // Agent Wiki W0-W5 live routes (/v1/agent-wiki/*); loopback-guarded local runtime.
   if (await handleAgentWikiHttp(req, res, url)) return
 
   if (req.method === 'POST' && route === '/browser-tool/respond') {
@@ -1833,7 +1837,7 @@ async function dispatchBridgeRoute(req, res, url) {
       ontology = { profileId, ready, sqlite }
     } catch {}
     const visualBriefEnabled = isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF)
-    const agentWikiEnabled = Boolean(agentWikiRuntime) && isDefaultOnFlag(process.env.EGDESK_AGENT_WIKI)
+    const agentWikiEnabled = Boolean(agentWikiRuntime)
     sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null } })
     return
   }

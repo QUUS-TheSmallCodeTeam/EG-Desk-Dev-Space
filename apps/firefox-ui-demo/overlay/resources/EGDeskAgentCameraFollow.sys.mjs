@@ -646,7 +646,11 @@ export function createAgentCameraFollowController({
    * Optional convenience helper for wiring zero-friction yield listeners on a
    * viewport/window (`wheel`, `pointerdown`, `keydown` Escape).
    */
-  const beginAgentCardWork = ({ cardId, agentId = 'agent', runId = null, label = '' } = {}) => {
+  const beginAgentCardWork = (firstArg = {}, extra = {}) => {
+    const opts = typeof firstArg === 'string'
+      ? { ...(extra && typeof extra === 'object' ? extra : {}), cardId: firstArg }
+      : (firstArg && typeof firstArg === 'object' ? firstArg : {});
+    const { cardId, agentId = 'agent', runId = null, label = '' } = opts;
     const cid = typeof cardId === 'string' && cardId.trim() ? cardId.trim() : null;
     if (!cid) return { ok: false, allowed: false, reason: 'missing-card-id' };
     if (pausedAgentCardWrites.has(cid)) {

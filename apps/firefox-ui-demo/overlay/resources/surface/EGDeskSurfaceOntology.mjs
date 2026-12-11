@@ -3062,8 +3062,7 @@ export function createOntologyZone(deps) {
           if (typeof deps?.fetchAgentWiki === 'function') {
             return deps.fetchAgentWiki(routePath, options);
           }
-          const rawUrl = `http://127.0.0.1:39218${routePath}`;
-          const targetUrl = typeof bridgeUrl === 'function' ? bridgeUrl(rawUrl) : rawUrl;
+          const targetUrl = ontologyBridgeGraph().replace(/\/ontology\/graph$/, routePath);
           const res = await fetch(targetUrl, {
             method: options.method || 'GET',
             headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
@@ -3399,11 +3398,11 @@ export function createOntologyZone(deps) {
             el('button', {
               type: 'button',
               class: 'egd-ontology-view-switch-btn egd-ontology-human-filter-btn',
-              title: '에이전트 기억(Wiki)과 권한 격리·망각 상태를 확인합니다',
+              title: H.wikiTabHint || '',
               'aria-pressed': activeViewMode === 'wiki' ? 'true' : 'false',
               data: { testid: 'ontology-view-tab-wiki', viewMode: 'wiki' },
               onclick: (ev) => switchViewMode('wiki', ev),
-            }, '기억'),
+            }, H.wikiTabLabel || 'Wiki'),
           )
           : null;
         const headerActionsEl = el('div', {
@@ -3433,7 +3432,7 @@ export function createOntologyZone(deps) {
           },
         },
           ...(viewSwitchEl ? [viewSwitchEl] : []),
-          topicsEl,
+          ...(wikiViewActive ? [] : [topicsEl]),
           ...(overviewSummaryEl ? [overviewSummaryEl] : []),
           ...(duplicateJumpBtn ? [duplicateJumpBtn] : []),
           headerActionsEl,
@@ -3764,27 +3763,28 @@ export function createOntologyZone(deps) {
           const expiredCount = Number(wikiHealth?.health?.expired?.count) || 0;
           const staleCount = Number(wikiHealth?.health?.staleReferences?.length) || 0;
           const statusParts = [
-            `기록 ${wikiItems.length}건`,
-            `권한 세대 #${aclEpoch}`,
-            ...(quarantinedCount > 0 ? [`권한 격리 ${quarantinedCount}건`] : []),
-            ...(expiredCount > 0 ? [`만료 ${expiredCount}건`] : []),
-            ...(staleCount > 0 ? [`오래된 참조 ${staleCount}건`] : []),
+            H.wikiRecordsCount ? H.wikiRecordsCount(wikiItems.length) : `${wikiItems.length}`,
+            H.wikiAclEpoch ? H.wikiAclEpoch(aclEpoch) : `#${aclEpoch}`,
+            ...(quarantinedCount > 0 ? [H.wikiQuarantinedCount ? H.wikiQuarantinedCount(quarantinedCount) : `${quarantinedCount}`] : []),
+            ...(expiredCount > 0 ? [H.wikiExpiredCount ? H.wikiExpiredCount(expiredCount) : `${expiredCount}`] : []),
+            ...(staleCount > 0 ? [H.wikiStaleCount ? H.wikiStaleCount(staleCount) : `${staleCount}`] : []),
           ];
+          const wk = H.wikiKinds || {};
           const kindLabelFor = (item) => {
             const raw = String(item?.kind || item?.itemType || '');
-            if (raw === 'file') return '파일';
-            if (raw === 'command') return '명령';
-            if (raw === 'page' || raw === 'note') return '기록';
-            if (raw === 'decision') return '결정';
-            if (raw === 'todo' || raw === 'task') return '할 일';
-            if (raw === 'entity' || raw === 'topic') return '주제';
-            return item?.itemType === 'event' ? '사건' : '기억';
+            if (raw === 'file') return wk.file || 'file';
+            if (raw === 'command') return wk.command || 'command';
+            if (raw === 'page' || raw === 'note') return wk.page || 'page';
+            if (raw === 'decision') return wk.decision || 'decision';
+            if (raw === 'todo' || raw === 'task') return wk.todo || 'todo';
+            if (raw === 'entity' || raw === 'topic') return wk.topic || 'topic';
+            return item?.itemType === 'event' ? (wk.event || 'event') : (wk.memory || 'memory');
           };
           const wikiHead = el('div', {
             class: 'egd-ontology-human-topic-head',
             data: { testid: 'ontology-agent-wiki-head' },
           },
-            el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-agent-wiki-title' } }, '에이전트 기억'),
+            el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-agent-wiki-title' } }, H.wikiTitle || 'Agent Wiki'),
             el('div', { class: 'egd-ontology-human-topic-actions' },
               el('span', { class: 'egd-ontology-human-action-status', data: { testid: 'ontology-agent-wiki-status' } }, statusParts.join(' · ')),
               el('button', {
@@ -3792,7 +3792,7 @@ export function createOntologyZone(deps) {
                 class: 'egd-ontology-human-filter-btn',
                 data: { testid: 'ontology-agent-wiki-refresh' },
                 onclick: (ev) => { ev?.stopPropagation?.(); void triggerAgentWikiLoad(); },
-              }, '새로고침'),
+              }, H.refresh || 'Refresh'),
             ),
           );
           mainChildren.push(wikiHead);
@@ -3808,17 +3808,17 @@ export function createOntologyZone(deps) {
               class: 'egd-ontology-human-action-status',
               role: 'status',
               data: { testid: 'ontology-agent-wiki-loading' },
-            }, '에이전트 기억을 불러오는 중입니다...'));
+            }, H.wikiLoading || 'Loading...'));
           } else if (v2.agentWikiOffline) {
             mainChildren.push(el('div', {
               class: 'egd-ontology-human-empty',
               data: { testid: 'ontology-agent-wiki-offline' },
-            }, '브리지 연결을 확인하면 에이전트 기억을 바로 불러옵니다.'));
+            }, H.wikiOffline || 'Offline'));
           } else if (!wikiItems.length) {
             mainChildren.push(el('div', {
               class: 'egd-ontology-human-empty',
               data: { testid: 'ontology-agent-wiki-empty' },
-            }, '아직 기록된 에이전트 기억이 없습니다. 파일 변경, 웹 이동, 터미널 실행 같은 객관적 사실이 자동으로 쌓입니다.'));
+            }, H.wikiEmpty || 'Empty'));
           } else {
             const wikiRows = wikiItems.map((item) => {
               const entryId = String(item.id || item.pageId || item.eventId || '');
@@ -3848,21 +3848,22 @@ export function createOntologyZone(deps) {
                       try {
                         const res = await agentWikiBridgeFetch('/v1/agent-wiki/org-share', {
                           method: 'POST',
-                          body: { orgId: 'org-default', itemType: entryType, id: entryId, approvedBy: 'owner', reason: '사용자 승인 공유' },
+                          body: { orgId: 'org-default', itemType: entryType, id: entryId, approvedBy: 'owner', reason: H.wikiOrgShareReason || 'owner-approved' },
                         });
                         if (res?.ok) {
                           if (!v2.agentWikiSharedIds) v2.agentWikiSharedIds = new Set();
                           v2.agentWikiSharedIds.add(entryId);
-                          v2.agentWikiNotice = `"${String(item.title || entryId)}" 항목을 조직과 공유했습니다.`;
+                          const label = String(item.title || entryId);
+                          v2.agentWikiNotice = H.wikiOrgShareDone ? H.wikiOrgShareDone(label) : label;
                         } else {
-                          v2.agentWikiNotice = '조직 공유를 완료하지 못했습니다.';
+                          v2.agentWikiNotice = H.wikiOrgShareFail || 'Share failed';
                         }
                       } catch {
-                        v2.agentWikiNotice = '조직 공유 요청 중 연결을 확인해 주세요.';
+                        v2.agentWikiNotice = H.wikiOrgShareErr || 'Share error';
                       }
                       humanRerender();
                     },
-                  }, isShared ? '공유됨' : '조직 공유'),
+                  }, isShared ? (H.wikiOrgShared || 'Shared') : (H.wikiOrgShare || 'Share')),
                   el('button', {
                     type: 'button',
                     class: 'egd-ontology-human-log-btn',
@@ -3879,16 +3880,17 @@ export function createOntologyZone(deps) {
                             ...wikiData,
                             items: wikiItems.filter((row) => String(row.id || row.pageId || row.eventId || '') !== entryId),
                           };
-                          v2.agentWikiNotice = `"${String(item.title || entryId)}" 기억을 완전히 지웠습니다.`;
+                          const label = String(item.title || entryId);
+                          v2.agentWikiNotice = H.wikiForgetDone ? H.wikiForgetDone(label) : label;
                         } else {
-                          v2.agentWikiNotice = '기억 삭제를 완료하지 못했습니다.';
+                          v2.agentWikiNotice = H.wikiForgetFail || 'Forget failed';
                         }
                       } catch {
-                        v2.agentWikiNotice = '기억 삭제 요청 중 연결을 확인해 주세요.';
+                        v2.agentWikiNotice = H.wikiForgetErr || 'Forget error';
                       }
                       humanRerender();
                     },
-                  }, '완전 망각'),
+                  }, H.wikiForget || 'Forget'),
                 ),
               );
             });
