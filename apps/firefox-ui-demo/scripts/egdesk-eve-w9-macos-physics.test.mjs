@@ -340,7 +340,7 @@ test('1. Edge Pan Guard: requires >= 4px drag, bails in Focus/Split, pauses over
     agentCameraFollow: { onUserInput: () => {} },
   };
 
-  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
+  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('findSurfaceChatDropTarget')}\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
   const install = new Function(
     'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
@@ -796,7 +796,7 @@ test('6. Universal Canvas Card Drag-to-Chat (Browser, File, Memo, Entity Frame) 
     agentCameraFollow: { onUserInput: () => {} },
   };
 
-  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
+  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('findSurfaceChatDropTarget')}\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
   const install = new Function(
     'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
@@ -988,7 +988,7 @@ test('7. Night Audit Drag-to-Chat Security, Non-Chat Side-Dock Guard, Alt/Snap E
     agentCameraFollow: { onUserInput: () => {} },
   };
 
-  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
+  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('findSurfaceChatDropTarget')}\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
   const install = new Function(
     'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',

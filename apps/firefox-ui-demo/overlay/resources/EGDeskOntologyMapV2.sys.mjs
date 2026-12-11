@@ -7184,7 +7184,7 @@ export function buildOntologyVisualGraphModel(graph, {
         penalty += rectToCirclePenalty(lMinX - 4, lMinY - 4, lMaxX + 4, lMaxY + 4, other.x, other.y, other.radius + 16) * 5.0 * dupWeight;
         // Repel satellite label box from neighboring subject's own label box
         const oLblW = Math.max(32, estimateLabelPx(other.shortLabel, M.subjectFontSize));
-        const oLy = other.y + other.radius + 15;
+        const oLy = other.y + other.radius + M.subjectLabelOffset;
         const oOverlap = rectToRectOverlapArea(
           lMinX - 4, lMinY - 3, lMaxX + 4, lMaxY + 3,
           other.x - oLblW * 0.5 - 4, oLy - 12, other.x + oLblW * 0.5 + 4, oLy + 6,

@@ -7938,12 +7938,15 @@
       return DisplaySettings.parseDisplaySettings(prefs.prefHasUserValue(key) ? prefs.getStringPref(key, '') : null);
     } catch { return DisplaySettings.normalizeDisplaySettings(null); }
   }
-  function applyDisplaySettings(settings) {
+  function applyDisplayRootAttributes(settings) {
     const rootEl = document.documentElement;
     for (const [name, value] of Object.entries(DisplaySettings.displayRootAttributes(settings))) {
       if (value == null) rootEl.removeAttribute(name);
       else rootEl.setAttribute(name, value);
     }
+  }
+  function applyDisplaySettings(settings) {
+    applyDisplayRootAttributes(settings);
     if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme();
   }
   // Applies at once and keeps the choice for the next start; the defaults leave nothing stored.
@@ -7958,7 +7961,7 @@
     applyDisplaySettings(next);
     return next;
   }
-  applyDisplaySettings(readDisplaySettings());
+  applyDisplayRootAttributes(readDisplaySettings());
 
   // 'Reduce motion' from Settings or the system, read at each camera move so a
   // change applies without a restart.
@@ -19648,6 +19651,7 @@
   let zoomLandmarksLookObserver = null;
   let zoomLandmarksLastLook = null;
   let zoomLandmarksLastTheme = null;
+  let zoomLandmarksLastThemeKey = null;
   let zoomLandmarksUnloadBound = false;
   const zoomLandmarksInFlight = new Set();
   const zoomLandmarksLastAttempt = new Map();
@@ -19686,6 +19690,7 @@
       }
       zoomLandmarksLastLook = null;
       zoomLandmarksLastTheme = null;
+      zoomLandmarksLastThemeKey = null;
       return;
     }
     zoomLandmarksLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
@@ -19708,20 +19713,28 @@
       zoomLandmarksLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-egd-theme'] });
     } catch { zoomLandmarksLookObserver = null; }
   }
-  function zoomLandmarksSnapshotBackground() {
+  function zoomLandmarksSnapshotBackground(card = null) {
+    if (card) {
+      if (typeof resolveBrowserSnapshotBackground === 'function') return resolveBrowserSnapshotBackground(card);
+      if (zoomLandmarksIsBlankBrowserCard(card)) return zoomLandmarksSnapshotBackground();
+      const startUri = typeof EGDESK_START_URI === 'string'
+        ? EGDESK_START_URI
+        : 'chrome://userchrome/content/egdesk-start.html';
+      const stateUri = String(card?._browserState?.uri || '').trim();
+      let currentSpec = '';
+      try { currentSpec = String(card?._xulBrowser?.currentURI?.spec || '').trim(); } catch {}
+      if (stateUri === startUri || currentSpec === startUri) return zoomLandmarksSnapshotBackground();
+      return 'white';
+    }
+    if (typeof resolveBlankBrowserSurfaceBg === 'function') return resolveBlankBrowserSurfaceBg();
     try {
       const token = window?.getComputedStyle?.(document?.documentElement)?.getPropertyValue?.('--egd-surface-elevated')?.trim();
       if (token && token !== 'inherit' && token !== 'initial' && token !== 'unset') return token;
     } catch {}
-    const explicit = document?.documentElement?.getAttribute?.('data-egd-theme');
-    if (explicit === 'dark') return '#363934';
-    if (explicit === 'light') return '#FFFEFA';
-    try {
-      if (window?.matchMedia?.('(prefers-color-scheme: dark)')?.matches === true) return '#363934';
-    } catch {}
-    return '#FFFEFA';
+    return document?.documentElement?.getAttribute?.('data-egd-theme') === 'dark' ? '#363934' : '#FFFEFA';
   }
   function zoomLandmarksIsBlankBrowserCard(card) {
+    if (typeof isBlankBrowserCard === 'function') return isBlankBrowserCard(card);
     if (!card) return false;
     const stateUri = String(card?._browserState?.uri || '').trim();
     let currentSpec = '';
@@ -19758,9 +19771,17 @@
       return changed;
     } catch { return false; }
   }
-  function zoomLandmarksOnThemeChange() {
+  function zoomLandmarksOnThemeChange(options = null) {
     try {
       if (!zoomContentLandmarksOn()) return false;
+      const force = options?.force === true;
+      const nextAttr = document?.documentElement?.getAttribute?.('data-egd-theme') || '';
+      const nextKey = typeof resolveBlankThemeKey === 'function'
+        ? resolveBlankThemeKey()
+        : `${nextAttr || 'auto'}|${zoomLandmarksSnapshotBackground()}`;
+      if (!force && zoomLandmarksLastThemeKey === nextKey) return false;
+      zoomLandmarksLastTheme = nextAttr;
+      zoomLandmarksLastThemeKey = nextKey;
       let changed = false;
       const seen = new Set();
       const handleCard = (card) => {
@@ -20147,7 +20168,7 @@
       let beforeMask = null;
       try { beforeMask = await actor.sendQuery('screenshotMask', {}); } catch { return false; }
       if (!verifyCaptureStillCurrent()) return false;
-      try { bitmap = await windowGlobal.drawSnapshot(null, 1, zoomLandmarksSnapshotBackground()); } catch { return false; }
+      try { bitmap = await windowGlobal.drawSnapshot(null, 1, zoomLandmarksSnapshotBackground(card)); } catch { return false; }
       if (!verifyCaptureStillCurrent()) return false;
       let afterMask = null;
       try { afterMask = await actor.sendQuery('screenshotMask', {}); } catch {
@@ -40215,95 +40236,7 @@
           ? viewportToCanvasPoint(clientX, clientY)
           : { x: clientX, y: clientY }
       ),
-      findChatDropTarget: ({ clientX, clientY }) => {
-        const inRect = (rect) => Boolean(
-          rect && rect.width > 0 && rect.height > 0
-          && clientX >= rect.left && clientX <= rect.right
-          && clientY >= rect.top && clientY <= rect.bottom
-        );
-        const isVisibleNode = (el) => Boolean(
-          el
-          && el.isConnected !== false
-          && !el.hidden
-          && (typeof el.getAttribute !== 'function' || el.getAttribute('hidden') === null)
-          && el.style?.display !== 'none'
-          && el.style?.visibility !== 'hidden'
-        );
-        const isVisibleWithin = (el, stopAt) => {
-          let cur = el;
-          while (cur && cur !== stopAt) {
-            if (!isVisibleNode(cur)) return false;
-            cur = cur.parentNode;
-          }
-          return Boolean(el);
-        };
-        const dockPanel = (typeof sideDockInstance !== 'undefined' ? sideDockInstance?.getElement?.() : null)
-          || document.getElementById?.('egd-side-dock')
-          || null;
-        const dockVisible = Boolean(
-          isVisibleNode(dockPanel)
-          && !dockPanel.classList?.contains?.('egd-side-dock-collapsed')
-          && !document.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
-          && dockPanel.dataset?.collapsed !== 'true'
-          && dockPanel.getAttribute?.('data-collapsed') !== 'true'
-          && (typeof sideDockInstance === 'undefined' || !sideDockInstance?.isVisible || sideDockInstance.isVisible())
-        );
-        if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
-          const isStackLayout = Boolean(
-            dockPanel.dataset?.layout === 'stack'
-            || dockPanel.getAttribute?.('data-layout') === 'stack'
-            || dockPanel.classList?.contains?.('egd-side-dock-stack')
-          );
-          const findStackItem = (node) => {
-            if (!node) return null;
-            if (typeof node.closest === 'function') {
-              const hit = node.closest('.egd-side-dock-stack-item');
-              if (hit && hit !== dockPanel) return hit;
-            }
-            let cur = node.parentNode;
-            while (cur && cur !== dockPanel) {
-              if (cur.classList?.contains?.('egd-side-dock-stack-item')) return cur;
-              cur = cur.parentNode;
-            }
-            return null;
-          };
-          const activePanes = typeof dockPanel.querySelectorAll === 'function'
-            ? Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'))
-            : [];
-          for (let i = activePanes.length - 1; i >= 0; i -= 1) {
-            const pane = activePanes[i];
-            if (!isVisibleWithin(pane, dockPanel)) continue;
-            const isChatPane = Boolean(pane.classList?.contains?.('egd-chat-card'));
-            const chatInput = !isChatPane && typeof pane.querySelector === 'function'
-              ? pane.querySelector('.egd-codex-input')
-              : null;
-            if (!isChatPane && !(chatInput && isVisibleWithin(chatInput, pane))) continue;
-            const stackItem = findStackItem(pane);
-            const hitNode = stackItem || pane;
-            if (typeof hitNode.getBoundingClientRect === 'function') {
-              if (!inRect(hitNode.getBoundingClientRect())) continue;
-            } else if (typeof pane.getBoundingClientRect === 'function') {
-              if (!inRect(pane.getBoundingClientRect())) continue;
-            }
-            if (stackItem && (isStackLayout || stackItem !== dockPanel)) {
-              return stackItem;
-            }
-            return dockPanel;
-          }
-        }
-        const chatCards = typeof document.querySelectorAll === 'function'
-          ? Array.from(document.querySelectorAll('.egd-chat-card'))
-          : [];
-        for (let i = chatCards.length - 1; i >= 0; i -= 1) {
-          const card = chatCards[i];
-          if (!isVisibleNode(card)) continue;
-          if (dockPanel && typeof dockPanel.contains === 'function' && dockPanel.contains(card)) continue;
-          if (typeof card.getBoundingClientRect === 'function' && inRect(card.getBoundingClientRect())) {
-            return card;
-          }
-        }
-        return null;
-      },
+      findChatDropTarget: ({ clientX, clientY }) => findSurfaceChatDropTarget({ clientX, clientY }),
       renderBlockNode: renderSpatialBriefBlockNode,
       onNodeClick: (node) => {
         if (!node) return;
@@ -48116,8 +48049,8 @@
       scale: () => (state.zoom > 0 ? state.zoom : null), // canvas zoom; the browser element's own ratio is ~0.53x of it (scaled again inside the card)
       prepareSleep: () => CardSleep.sleepBrowserWithFrame(browser, {
         dpr: window.devicePixelRatio || 1,
-        background: typeof resolveBlankBrowserSurfaceBg === 'function'
-          ? resolveBlankBrowserSurfaceBg(typeof isDeskDarkThemeActive === 'function' && isDeskDarkThemeActive())
+        background: typeof resolveBrowserSnapshotBackground === 'function'
+          ? resolveBrowserSnapshotBackground(card)
           : 'white',
       }).then(r => { cardSleepFrames.set(card.id, browser); return r; }),
       setAwake: (awake) => { CardSleep.setBrowserAwake(browser, awake); if (awake) CardSleep.wakeBrowserWithFrame(browser); else if (!browser._egdSleepFrame) { /* no snapshot: blank, as in v1 */ } },
@@ -55261,20 +55194,57 @@
   }
 
   function resolveBlankBrowserSurfaceBg(isDark) {
+    const dark = isDark === undefined ? isDeskDarkThemeActive() : Boolean(isDark);
     try {
       const token = window.getComputedStyle?.(document.documentElement)?.getPropertyValue?.('--egd-surface-elevated')?.trim();
       if (token && token !== 'inherit' && token !== 'initial' && token !== 'unset') return token;
     } catch {}
-    return isDark ? '#363934' : '#FFFEFA';
+    return dark ? '#363934' : '#FFFEFA';
   }
 
-  function syncBlankBrowserCardTheme(card) {
+  function isBlankBrowserCard(card) {
+    if (!card) return false;
+    const stateUri = String(card?._browserState?.uri || '').trim();
+    let currentSpec = '';
+    try { currentSpec = String(card?._xulBrowser?.currentURI?.spec || '').trim(); } catch {}
+    return (!stateUri || stateUri === 'about:blank') && (!currentSpec || currentSpec === 'about:blank');
+  }
+
+  function isStartPageBrowserCard(card) {
+    if (!card) return false;
+    const startUri = typeof EGDESK_START_URI === 'string'
+      ? EGDESK_START_URI
+      : 'chrome://userchrome/content/egdesk-start.html';
+    const stateUri = String(card?._browserState?.uri || '').trim();
+    if (stateUri === startUri) return true;
+    let currentSpec = '';
+    try { currentSpec = String(card?._xulBrowser?.currentURI?.spec || '').trim(); } catch {}
+    if (currentSpec === startUri) return true;
+    try {
+      const docUri = String(card?._xulBrowser?.contentDocument?.documentURI || '').trim();
+      if (docUri === startUri) return true;
+    } catch {}
+    return false;
+  }
+
+  function resolveBrowserSnapshotBackground(card) {
+    if (isBlankBrowserCard(card) || isStartPageBrowserCard(card)) {
+      return resolveBlankBrowserSurfaceBg(isDeskDarkThemeActive());
+    }
+    return 'white';
+  }
+
+  function resolveBlankThemeKey() {
+    const explicit = document?.documentElement?.getAttribute?.(FirstRun?.START_PAGE_THEME_ATTRIBUTE || 'data-egd-theme') || '';
+    const isDark = isDeskDarkThemeActive();
+    const bg = resolveBlankBrowserSurfaceBg(isDark);
+    return `${explicit || 'auto'}|${isDark ? 'dark' : 'light'}|${bg}`;
+  }
+
+  function syncBlankBrowserCardTheme(card, { invalidateLandmark = true } = {}) {
     if (!card || !card._xulBrowser) return false;
     const xulBrowser = card._xulBrowser;
-    const stateUri = String(card._browserState?.uri || '').trim();
-    let currentSpec = '';
-    try { currentSpec = String(xulBrowser.currentURI?.spec || '').trim(); } catch {}
-    const isBlank = (!stateUri || stateUri === 'about:blank') && (!currentSpec || currentSpec === 'about:blank');
+    const isBlank = isBlankBrowserCard(card);
     const isDark = isDeskDarkThemeActive();
     const bg = resolveBlankBrowserSurfaceBg(isDark);
     const colorScheme = isDark ? 'dark' : 'light';
@@ -55291,6 +55261,7 @@
     }
     if (card.dataset) card.dataset.blankTheme = colorScheme;
     card.setAttribute?.('data-blank-theme', colorScheme);
+    let sleepPainted = false;
     try {
       const sleepCanvas = xulBrowser._egdSleepFrame;
       if (sleepCanvas && typeof sleepCanvas.getContext === 'function') {
@@ -55301,12 +55272,15 @@
           if (ctx2d) {
             ctx2d.fillStyle = bg;
             ctx2d.fillRect(0, 0, w, h);
+            sleepPainted = true;
           }
         }
         if (sleepCanvas.style) sleepCanvas.style.background = bg;
       }
     } catch {}
-    if (typeof zoomLandmarksInvalidateBlankCard === 'function') zoomLandmarksInvalidateBlankCard(card, { refresh: false });
+    if (invalidateLandmark && typeof zoomLandmarksInvalidateBlankCard === 'function') {
+      zoomLandmarksInvalidateBlankCard(card, { refresh: false });
+    }
     let painted = false;
     try {
       const contentDoc = xulBrowser.contentDocument;
@@ -55340,14 +55314,19 @@
         }
       } catch {}
     }
-    return painted || true;
+    return painted || sleepPainted;
   }
 
-  function syncAllBlankBrowserCardsTheme() {
+  function syncAllBlankBrowserCardsTheme(options = null) {
+    const force = options?.force === true;
+    const themeKey = resolveBlankThemeKey();
+    if (!force && syncAllBlankBrowserCardsTheme._lastThemeKey === themeKey) return false;
+    syncAllBlankBrowserCardsTheme._lastThemeKey = themeKey;
     for (const card of document.querySelectorAll('.egd-browser-card')) {
-      syncBlankBrowserCardTheme(card);
+      syncBlankBrowserCardTheme(card, { invalidateLandmark: false });
     }
     if (typeof zoomLandmarksOnThemeChange === 'function') zoomLandmarksOnThemeChange();
+    return true;
   }
 
   // 화면·입력 "밝게/어둡게" is forced on the window root, which a page inside a
@@ -55695,6 +55674,101 @@
     };
   }
 
+  function findSurfaceChatDropTarget({ clientX, clientY, draggedCard = null, skipCollapsed = false } = {}) {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+    const inRect = (rect) => Boolean(
+      rect && rect.width > 0 && rect.height > 0
+      && clientX >= rect.left && clientX <= rect.right
+      && clientY >= rect.top && clientY <= rect.bottom,
+    );
+    const isVisibleNode = (node) => Boolean(
+      node
+      && node.isConnected !== false
+      && !node.hidden
+      && (typeof node.getAttribute !== 'function' || node.getAttribute('hidden') === null)
+      && node.style?.display !== 'none'
+      && node.style?.visibility !== 'hidden',
+    );
+    const isVisibleWithin = (node, stopAt) => {
+      let cur = node;
+      while (cur && cur !== stopAt) {
+        if (!isVisibleNode(cur)) return false;
+        cur = cur.parentNode;
+      }
+      return Boolean(node);
+    };
+    const dockApi = (typeof sideDockInstance !== 'undefined' && sideDockInstance)
+      || (typeof state !== 'undefined' ? state?.sideDock : null)
+      || null;
+    const dockPanel = dockApi?.getElement?.()
+      || document.getElementById?.('egd-side-dock')
+      || null;
+    const dockVisible = Boolean(
+      isVisibleNode(dockPanel)
+      && !dockPanel.classList?.contains?.('egd-side-dock-collapsed')
+      && !document.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
+      && dockPanel.dataset?.collapsed !== 'true'
+      && dockPanel.getAttribute?.('data-collapsed') !== 'true'
+      && (!dockApi?.isVisible || dockApi.isVisible() === true),
+    );
+    if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
+      const isStackLayout = Boolean(
+        dockPanel.dataset?.layout === 'stack'
+        || dockPanel.getAttribute?.('data-layout') === 'stack'
+        || dockPanel.classList?.contains?.('egd-side-dock-stack'),
+      );
+      const findStackItem = (node) => {
+        if (!node) return null;
+        if (typeof node.closest === 'function') {
+          const hit = node.closest('.egd-side-dock-stack-item');
+          if (hit && hit !== dockPanel) return hit;
+        }
+        let cur = node.parentNode;
+        while (cur && cur !== dockPanel) {
+          if (cur.classList?.contains?.('egd-side-dock-stack-item')) return cur;
+          cur = cur.parentNode;
+        }
+        return null;
+      };
+      const activePanes = typeof dockPanel.querySelectorAll === 'function'
+        ? Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'))
+        : [];
+      for (let i = activePanes.length - 1; i >= 0; i -= 1) {
+        const pane = activePanes[i];
+        if (!isVisibleWithin(pane, dockPanel)) continue;
+        const isChatPane = Boolean(pane.classList?.contains?.('egd-chat-card'));
+        const chatInput = !isChatPane && typeof pane.querySelector === 'function'
+          ? pane.querySelector('.egd-codex-input')
+          : null;
+        if (!isChatPane && !(chatInput && isVisibleWithin(chatInput, pane))) continue;
+        const stackItem = findStackItem(pane);
+        const hitNode = stackItem || pane;
+        if (typeof hitNode.getBoundingClientRect === 'function') {
+          if (!inRect(hitNode.getBoundingClientRect())) continue;
+        } else if (typeof pane.getBoundingClientRect === 'function') {
+          if (!inRect(pane.getBoundingClientRect())) continue;
+        }
+        if (stackItem && (isStackLayout || stackItem !== dockPanel)) {
+          return stackItem;
+        }
+        return dockPanel;
+      }
+    }
+    const chatCards = typeof document.querySelectorAll === 'function'
+      ? Array.from(document.querySelectorAll('.egd-chat-card'))
+      : [];
+    for (let i = chatCards.length - 1; i >= 0; i -= 1) {
+      const card = chatCards[i];
+      if (!card || card === draggedCard || !isVisibleNode(card)) continue;
+      if (skipCollapsed && card.classList?.contains?.('egd-card-collapsed')) continue;
+      if (dockPanel && typeof dockPanel.contains === 'function' && dockPanel.contains(card)) continue;
+      if (typeof card.getBoundingClientRect === 'function' && inRect(card.getBoundingClientRect())) {
+        return card;
+      }
+    }
+    return null;
+  }
+
   // ============ Wave 3 & Wave 4 Spatial Surface Wiring ============
   // 0. OS-Style Drag-to-Snap (EGDeskDragSnap) + StarCraft Edge Panning (EGDeskEdgePan)
   // Standalone gesture coordinator kept outside installCanvasPanZoom's base-identity snap block.
@@ -55719,97 +55793,8 @@
       return true;
     };
 
-    const findCanvasChatDropTarget = ({ clientX, clientY, draggedCard = null } = {}) => {
-      if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
-      const inRect = (rect) => Boolean(
-        rect && rect.width > 0 && rect.height > 0
-        && clientX >= rect.left && clientX <= rect.right
-        && clientY >= rect.top && clientY <= rect.bottom,
-      );
-      const isVisibleNode = (el) => Boolean(
-        el
-        && el.isConnected !== false
-        && !el.hidden
-        && (typeof el.getAttribute !== 'function' || el.getAttribute('hidden') === null)
-        && el.style?.display !== 'none'
-        && el.style?.visibility !== 'hidden',
-      );
-      const isVisibleWithin = (el, stopAt) => {
-        let cur = el;
-        while (cur && cur !== stopAt) {
-          if (!isVisibleNode(cur)) return false;
-          cur = cur.parentNode;
-        }
-        return Boolean(el);
-      };
-      const dockPanel = state.sideDock?.getElement?.()
-        || document.getElementById?.('egd-side-dock')
-        || null;
-      const dockVisible = Boolean(
-        isVisibleNode(dockPanel)
-        && !dockPanel.classList?.contains?.('egd-side-dock-collapsed')
-        && !document.documentElement?.classList?.contains?.('egd-side-dock-collapsed')
-        && dockPanel.dataset?.collapsed !== 'true'
-        && dockPanel.getAttribute?.('data-collapsed') !== 'true'
-        && (!state.sideDock?.isVisible || state.sideDock.isVisible() === true),
-      );
-      if (dockVisible && typeof dockPanel.getBoundingClientRect === 'function' && inRect(dockPanel.getBoundingClientRect())) {
-        const isStackLayout = Boolean(
-          dockPanel.dataset?.layout === 'stack'
-          || dockPanel.getAttribute?.('data-layout') === 'stack'
-          || dockPanel.classList?.contains?.('egd-side-dock-stack'),
-        );
-        const findStackItem = (node) => {
-          if (!node) return null;
-          if (typeof node.closest === 'function') {
-            const hit = node.closest('.egd-side-dock-stack-item');
-            if (hit && hit !== dockPanel) return hit;
-          }
-          let cur = node.parentNode;
-          while (cur && cur !== dockPanel) {
-            if (cur.classList?.contains?.('egd-side-dock-stack-item')) return cur;
-            cur = cur.parentNode;
-          }
-          return null;
-        };
-        const activePanes = typeof dockPanel.querySelectorAll === 'function'
-          ? Array.from(dockPanel.querySelectorAll('.egd-side-dock-active-pane'))
-          : [];
-        for (let i = activePanes.length - 1; i >= 0; i -= 1) {
-          const pane = activePanes[i];
-          if (!isVisibleWithin(pane, dockPanel)) continue;
-          const isChatPane = Boolean(pane.classList?.contains?.('egd-chat-card'));
-          const chatInput = !isChatPane && typeof pane.querySelector === 'function'
-            ? pane.querySelector('.egd-codex-input')
-            : null;
-          if (!isChatPane && !(chatInput && isVisibleWithin(chatInput, pane))) continue;
-          const stackItem = findStackItem(pane);
-          const hitNode = stackItem || pane;
-          if (typeof hitNode.getBoundingClientRect === 'function') {
-            if (!inRect(hitNode.getBoundingClientRect())) continue;
-          } else if (typeof pane.getBoundingClientRect === 'function') {
-            if (!inRect(pane.getBoundingClientRect())) continue;
-          }
-          if (stackItem && (isStackLayout || stackItem !== dockPanel)) {
-            return stackItem;
-          }
-          return dockPanel;
-        }
-      }
-      const chatCards = typeof document.querySelectorAll === 'function'
-        ? Array.from(document.querySelectorAll('.egd-chat-card'))
-        : [];
-      for (let i = chatCards.length - 1; i >= 0; i -= 1) {
-        const card = chatCards[i];
-        if (!card || card === draggedCard || !isVisibleNode(card)) continue;
-        if (card.classList?.contains?.('egd-card-collapsed')) continue;
-        if (dockPanel && typeof dockPanel.contains === 'function' && dockPanel.contains(card)) continue;
-        if (typeof card.getBoundingClientRect === 'function' && inRect(card.getBoundingClientRect())) {
-          return card;
-        }
-      }
-      return null;
-    };
+    const findCanvasChatDropTarget = ({ clientX, clientY, draggedCard = null } = {}) =>
+      findSurfaceChatDropTarget({ clientX, clientY, draggedCard, skipCollapsed: true });
 
     const isSideDockChatDropTarget = (targetEl) => Boolean(
       targetEl && (
@@ -56680,6 +56665,20 @@
     return card;
   }
 
+  function getEntityFrameSafeMinLeft() {
+    const railEl = document.getElementById('egd-desk-rail');
+    const railRect = railEl?.getBoundingClientRect?.();
+    const safeLeftScreen = Math.max(
+      EntityFrames?.ENTITY_FRAME_SAFE_LEFT_INSET ?? 112,
+      (railRect && railRect.width > 0 && railRect.width <= 200 && railRect.left <= 32)
+        ? Math.ceil(railRect.right + 16)
+        : 0,
+    );
+    const zoom = Math.max(0.05, Number(state.zoom) || 1);
+    const panX = Number(state.pan?.x) || 0;
+    return Math.round((safeLeftScreen - panX) / zoom);
+  }
+
   const promotedEntityFrameDetails = new WeakSet();
   function promoteEntityFrameFromDetail(detail = {}) {
     if (detail && typeof detail === 'object') {
@@ -56726,15 +56725,7 @@
     }
     const vp = safeViewportRect();
     const zoom = Math.max(0.05, state.zoom || 1);
-    const railEl = document.getElementById('egd-desk-rail');
-    const railRect = railEl?.getBoundingClientRect?.();
-    const safeLeftScreen = Math.max(
-      EntityFrames?.ENTITY_FRAME_SAFE_LEFT_INSET ?? 112,
-      (railRect && railRect.width > 0 && railRect.width <= 200 && railRect.left <= 32)
-        ? Math.ceil(railRect.right + 16)
-        : 0,
-    );
-    const safeMinWorldX = Math.round((safeLeftScreen - (state.pan?.x || 0)) / zoom);
+    const safeMinWorldX = getEntityFrameSafeMinLeft();
     const defaultOriginX = Math.max(
       safeMinWorldX,
       Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom - 160),
@@ -56788,22 +56779,8 @@
       try { writeSurfacePref(ENTITY_FRAMES_PREF_KEY, store.serialize()); } catch {}
     };
 
-    const getEntityFrameSafeMinLeft = () => {
-      const railEl = document.getElementById('egd-desk-rail');
-      const railRect = railEl?.getBoundingClientRect?.();
-      const safeLeftScreen = Math.max(
-        EntityFrames?.ENTITY_FRAME_SAFE_LEFT_INSET ?? 112,
-        (railRect && railRect.width > 0 && railRect.width <= 200 && railRect.left <= 32)
-          ? Math.ceil(railRect.right + 16)
-          : 0,
-      );
-      const zoom = Math.max(0.05, Number(state.zoom) || 1);
-      const panX = Number(state.pan?.x) || 0;
-      return Math.round((safeLeftScreen - panX) / zoom);
-    };
-
     const store = EntityFrames.createEntityFrameStore({
-      getSafeMinLeft: getEntityFrameSafeMinLeft,
+      getSafeMinLeft: typeof getEntityFrameSafeMinLeft === 'function' ? getEntityFrameSafeMinLeft : null,
       getCardRect: (cardId) => {
         const card = document.getElementById(cardId);
         return card?.isConnected ? persistentEntityGeometry(card) : null;

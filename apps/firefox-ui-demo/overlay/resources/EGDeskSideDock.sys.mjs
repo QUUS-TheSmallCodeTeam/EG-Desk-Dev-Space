@@ -1454,7 +1454,7 @@ export function createSideDock({
     const existing = findEntry(card);
     if (existing) {
       if (activate) activeId = existing.id;
-      if (preferStack === true && entries.length >= 2 && layoutMode !== 'stack') {
+      if (preferStack === true && getVisibleEntries().length >= 2 && layoutMode !== 'stack') {
         layoutMode = 'stack';
       }
       collapsed = false;
@@ -1483,7 +1483,7 @@ export function createSideDock({
     const id = card.id || `side-dock-${entries.length + 1}`;
     const entry = { id, kind: cardKind, label: resolvedLabel, explicitLabel: Boolean(label), card, customNode: null, snapshot, onRemove: null, onActivate: null };
     entries.push(entry);
-    if (preferStack === true && entries.length >= 2 && layoutMode !== 'stack') {
+    if (preferStack === true && getVisibleEntries().length >= 2 && layoutMode !== 'stack') {
       layoutMode = 'stack';
     }
     emptyOpen = false;
@@ -1554,10 +1554,11 @@ export function createSideDock({
     node.classList?.add?.('egd-side-dock-custom');
     if (hidden === true) {
       hiddenTabIds.add(id);
+      const visibleRemaining = getVisibleEntries();
       if (activeId === id) {
-        const visibleRemaining = getVisibleEntries();
         activeId = visibleRemaining.length ? visibleRemaining[visibleRemaining.length - 1].id : null;
       }
+      if (!visibleRemaining.length) collapsed = false;
     } else {
       hiddenTabIds.delete(id);
       emptyOpen = false;
@@ -1577,10 +1578,11 @@ export function createSideDock({
     if (had === want) return false;
     if (want) hiddenTabIds.add(id);
     else hiddenTabIds.delete(id);
+    const visibleRemaining = getVisibleEntries();
     if (want && activeId === id) {
-      const visibleRemaining = getVisibleEntries();
       activeId = visibleRemaining.length ? visibleRemaining[visibleRemaining.length - 1].id : null;
     }
+    if (!visibleRemaining.length) collapsed = false;
     renderTabsAndStage();
     notifyLayout(want ? 'hide-tab' : 'show-tab');
     return true;

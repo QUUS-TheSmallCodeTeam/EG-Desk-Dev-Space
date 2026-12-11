@@ -99,6 +99,7 @@ function redactSensitivePromptText(raw, maxLen = 400, { singleLine = false } = {
     placeholder: '[REDACTED]',
     includePrivateKeys: true,
     includeKeyValues: true,
+    strictBareKeyValues: true,
     includePii: true,
     preserveBearerPrefix: true,
   });
@@ -3356,7 +3357,6 @@ export function createSpatialBriefController({
         if (rubberPathEl?.style) {
           rubberPathEl.style.fill = 'none';
           rubberPathEl.style.stroke = 'var(--egd-primary, #49634F)';
-          rubberPathEl.style.strokeWidth = '2.25px';
           rubberPathEl.style.strokeDasharray = '6 5';
           rubberPathEl.style.strokeLinecap = 'round';
           rubberPathEl.style.pointerEvents = 'none';

@@ -1882,6 +1882,7 @@ test('16. Physical-World Co-Creation Surface Wiring: viewport mousedown skips Sp
     { id: 'entity-frame-api', type: 'entity', kind: 'entity-frame', cardType: 'entity', title: 'API 서버', geometry: { x: 1180, y: 500, width: 520, height: 340 } },
   ];
 
+  const findDropTargetSrc = extractFunctionSource(surfaceJs, 'findSurfaceChatDropTarget');
   const ensureCtrlSrc = extractFunctionSource(surfaceJs, 'ensureSpatialBriefController');
   let spatialBriefControllerInstance = null;
   const ensureSpatialBriefController = new Function(
@@ -1902,6 +1903,7 @@ test('16. Physical-World Co-Creation Surface Wiring: viewport mousedown skips Sp
     'setCtrl',
     `let spatialBriefControllerInstance = getCtrl();
     let syncingSpatialChecklist = false;
+    ${findDropTargetSrc}
     ${ensureCtrlSrc}
     const out = ensureSpatialBriefController();
     setCtrl(out);

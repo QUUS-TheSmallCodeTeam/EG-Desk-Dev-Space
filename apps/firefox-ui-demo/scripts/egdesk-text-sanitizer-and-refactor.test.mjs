@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import * as TextSanitizer from '../overlay/resources/EGDeskTextSanitizer.sys.mjs';
 import { sanitizeCanvasContext } from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
+import { buildSpatialBriefChatPrompt } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs';
 import { createBriefMcpServer } from '../helper/egdesk-brief-mcp-core.mjs';
 import {
   ONTOLOGY_GRAPH_LAYOUT_METRICS,
@@ -57,6 +58,21 @@ test('EGDeskTextSanitizer redacts secrets, PII, URLs, file paths, and clips clea
   assert.equal(TextSanitizer.sanitizeChatDropUrl('javascript:alert(1)'), '');
   assert.equal(TextSanitizer.sanitizeChatDropUrl('data:text/html,hi'), '');
   assert.equal(TextSanitizer.sanitizeChatDropUrl('about:blank'), '');
+  // P1 #2: file:// URLs scrub full host directory paths to basename only (or local-file)
+  assert.equal(
+    TextSanitizer.sanitizeChatDropUrl('file:///Users/alice/private/docs/report.pdf?view=1#p2'),
+    'file://report.pdf',
+  );
+  assert.equal(
+    TextSanitizer.sanitizeChatDropUrl('file:///Users/alice/Desktop/my%20notes.html'),
+    'file://my notes.html',
+  );
+  assert.equal(
+    TextSanitizer.sanitizeChatDropUrl('file:///C:/Users/alice/secret/plan.md'),
+    'file://plan.md',
+  );
+  assert.equal(TextSanitizer.sanitizeChatDropUrl('file:///'), 'file://local-file');
+  assert.equal(TextSanitizer.sanitizeChatDropUrl('file:///Users/alice/..').includes('/Users/'), false);
 
   // File label & snippet local path sanitization
   assert.equal(TextSanitizer.sanitizeChatDropFileLabel(fakeHome), 'release-plan.md');
@@ -179,4 +195,51 @@ test('Round 2 consolidation: MCP core & Spatial Canvas share EGDeskTextSanitizer
   assert.equal(parsed.koreanInsight.includes(fakeEmail), false);
   assert.equal(parsed.koreanInsight.includes('\u2014'), false);
   assert.ok(parsed.koreanInsight.includes('[redacted]'));
+});
+
+test('P2 #4 & Ontology nit: Spatial Brief prompt preserves benign token/key notes while redacting real secrets, and OntologyMapV2 uses M.subjectLabelOffset', () => {
+  const fakeSk = 'sk-' + 'abc1234567890XYZ987654';
+  const fakeBearer = 'Bearer ' + 'eyJhbGciOiJIUzI1NiJ9.payloadtoken12345';
+  const fakeEmail = 'dev.ops@' + 'corp.example';
+
+  const prompt = buildSpatialBriefChatPrompt({
+    id: 'brief-benign-notes',
+    title: '성능 분석 브리프',
+    summary: 'token: 4096, key: latency 기준 검토',
+    blocks: [
+      {
+        id: 'b1',
+        type: 'hero',
+        headline: '메모 검증',
+        lead: 'token: 128000',
+      },
+    ],
+    userNotes: [
+      {
+        nodeId: 'sb-brief-benign-notes-b1',
+        blockIndex: 0,
+        blockId: 'b1',
+        text: `token: 4096 | key: latency | ${fakeSk} | ${fakeBearer} | api_key=my_prod_secret | password=pass1234 | token: supersecret_99 | ${fakeEmail}`,
+      },
+    ],
+  });
+
+  // Benign numeric / prose token:/key: values preserved
+  assert.ok(prompt.includes('token: 4096'), 'benign numeric token: 4096 preserved');
+  assert.ok(prompt.includes('key: latency'), 'benign prose key: latency preserved');
+  // Real secrets / credentials / emails redacted
+  assert.equal(prompt.includes(fakeSk), false, 'sk- secret redacted');
+  assert.equal(prompt.includes('eyJhbGciOiJIUzI1NiJ9'), false, 'Bearer token redacted');
+  assert.equal(prompt.includes('my_prod_secret'), false, 'api_key value redacted');
+  assert.equal(prompt.includes('pass1234'), false, 'password value redacted');
+  assert.equal(prompt.includes('supersecret_99'), false, 'long random token value redacted');
+  assert.equal(prompt.includes(fakeEmail), false, 'email redacted');
+  assert.ok(prompt.includes('api_key=[REDACTED]'));
+  assert.ok(prompt.includes('password=[REDACTED]'));
+  assert.ok(prompt.includes('token:[REDACTED]'));
+
+  // OntologyMapV2 uses M.subjectLabelOffset instead of hardcoded 15
+  const ontoV2Js = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/EGDeskOntologyMapV2.sys.mjs'), 'utf8');
+  assert.equal(ontoV2Js.includes('other.y + other.radius + 15'), false, 'no hardcoded 15 for neighbor subject label offset');
+  assert.ok(ontoV2Js.includes('other.y + other.radius + M.subjectLabelOffset'), 'uses M.subjectLabelOffset');
 });

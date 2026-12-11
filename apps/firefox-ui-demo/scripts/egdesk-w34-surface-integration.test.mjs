@@ -397,7 +397,7 @@ test('1. Drag-to-Snap (focus & side-dock, Alt/Esc cancel) + StarCraft Edge Panni
     },
   };
 
-  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
+  const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('findSurfaceChatDropTarget')}\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
   const install = new Function(
     'window', 'document', 'state', 'DragSnap', 'EdgePan', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
@@ -634,6 +634,7 @@ test('5. Ontology-on-Canvas Entity Frames mounted underneath cards, promote even
     const promotedEntityFrameDetails = new WeakSet();
     ${extractDeclaration('renderPreziHierarchyConnectors')}
     ${extractDeclaration('glideCameraWithPreziArc')}
+    ${extractDeclaration('getEntityFrameSafeMinLeft')}
     ${extractDeclaration('promoteEntityFrameFromDetail')}
     ${extractDeclaration('installEntityFrames')}
     return { installEntityFrames, promoteEntityFrameFromDetail, renderPreziHierarchyConnectors };

@@ -518,15 +518,23 @@ export function createEntityFrameStore(options = {}) {
       if (factCount !== undefined) existing.factCount = nonNegativeInt(factCount, existing.factCount);
       if (typeof factSummary === 'string') existing.factSummary = factSummary.trim();
       if (colorTone !== undefined && colorTone !== null) existing.colorTone = cleanString(colorTone, null);
+      let addedAnyCard = false;
       for (const cid of cleanCards) {
         detachCardFromOtherFrames(cid, existing.frameId, cardRects);
-        if (!existing.cardIds.includes(cid)) existing.cardIds.push(cid);
+        if (!existing.cardIds.includes(cid)) {
+          existing.cardIds.push(cid);
+          addedAnyCard = true;
+        }
       }
+      const explicitUpdateBounds = normalizeEntityRect(bounds);
       const rects = collectRectsForFrame(existing, cardRects);
       if (rects.length) {
         existing.bounds = computeEntityFrameBounds(rects, pad);
-      } else if (normalizeEntityRect(bounds)) {
-        existing.bounds = normalizeEntityRect(bounds);
+        if (addedAnyCard && !explicitUpdateBounds) {
+          nudgeFrameRightOfLeftRail(existing, cardRects);
+        }
+      } else if (explicitUpdateBounds) {
+        existing.bounds = explicitUpdateBounds;
       }
       existing.updatedAt = ts;
       const snapshot = cloneFrame(existing);
@@ -575,7 +583,7 @@ export function createEntityFrameStore(options = {}) {
       createdAt: ts,
       updatedAt: ts,
     };
-    if (!explicitBounds && initialRects.length === 0) {
+    if (!explicitBounds) {
       nudgeFrameRightOfLeftRail(record, cardRects);
     }
     frames.set(id, record);

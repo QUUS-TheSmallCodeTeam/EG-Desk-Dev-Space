@@ -1277,10 +1277,34 @@ test('w-final-qa-w6-20pct-fix off-path byte-identity (git show d3b03d85 vs pinne
   assert.equal(runExplicitOff(candSurface), runExplicitOff(baseSurface));
 });
 
-test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, passes theme-aware drawSnapshot bg, and purges/repaints about:blank on live theme switch', async () => {
+test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, gates dark drawSnapshot strictly to blank/start cards, and purges/repaints about:blank once on live theme switch', async () => {
   const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
   const jsBlock = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/)?.[0];
   assert.ok(jsBlock, 'ZOOMLANDMARKS JS block present');
+
+  const extractFn = (sig) => {
+    const start = surfaceSrc.indexOf(sig);
+    assert.ok(start >= 0, `expected ${sig} in eg-desk-surface.uc.js`);
+    let depth = 0;
+    let inBody = false;
+    for (let i = start; i < surfaceSrc.length; i += 1) {
+      const ch = surfaceSrc[i];
+      if (ch === '{') { depth += 1; inBody = true; }
+      else if (ch === '}') {
+        depth -= 1;
+        if (inBody && depth === 0) return surfaceSrc.slice(start, i + 1);
+      }
+    }
+    throw new Error(`unclosed ${sig}`);
+  };
+  const sharedBlankHelpers = [
+    extractFn('function isDeskDarkThemeActive()'),
+    extractFn('function resolveBlankBrowserSurfaceBg(isDark)'),
+    extractFn('function isBlankBrowserCard(card)'),
+    extractFn('function isStartPageBrowserCard(card)'),
+    extractFn('function resolveBrowserSnapshotBackground(card)'),
+    extractFn('function resolveBlankThemeKey()'),
+  ].join('\n');
 
   const h = makeDomHarness({ flagOn: false, lookOn: true, surfaceSource: surfaceSrc });
   const rootClasses = new Set(['egd-design-virtual']);
@@ -1320,9 +1344,9 @@ test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, passes theme-aware dr
     clearTimeout: () => {},
   };
   const api = compileFunction(
-    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomLandmarksCaptureBrowser, zoomLandmarksSyncProxy, zoomLandmarksOnThemeChange, zoomLandmarksInvalidateBlankCard, zoomLandmarksSnapshotBackground, zoomLandmarksThumbCache };`,
-    ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG'],
-  )(state, doc, win, h.el, name => h.el('i', { class: 'egd-ui-icon', data: { icon: name } }), SurfaceState, ScreenshotMask, { isOn: () => true }, () => false, 'Actor', () => true, { importESModule: () => ScreenshotMask }, { warn() {} }, 'test');
+    `${sharedBlankHelpers}\n${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomLandmarksCaptureBrowser, zoomLandmarksSyncProxy, zoomLandmarksOnThemeChange, zoomLandmarksInvalidateBlankCard, zoomLandmarksSnapshotBackground, zoomLandmarksThumbCache };`,
+    ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG', 'FirstRun', 'EGDESK_START_URI'],
+  )(state, doc, win, h.el, name => h.el('i', { class: 'egd-ui-icon', data: { icon: name } }), SurfaceState, ScreenshotMask, { isOn: () => true }, () => false, 'Actor', () => true, { importESModule: () => ScreenshotMask }, { warn() {} }, 'test', { START_PAGE_THEME_ATTRIBUTE: 'data-egd-theme' }, 'chrome://userchrome/content/egdesk-start.html');
 
   Object.assign(state.codex, api.bridgeZoomContentLandmarksField({ capabilities: { zoomContentLandmarks: true } }));
 
@@ -1330,7 +1354,7 @@ test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, passes theme-aware dr
   assert.ok(observers.length >= 1, 'look observer installed');
   assert.deepEqual(observers[0].opts?.attributeFilter, ['class', 'data-egd-theme']);
 
-  // 2. drawSnapshot receives theme-aware background (#FFFEFA in light, #363934 in dark), never hardcoded 'white'
+  // 2. External web page drawSnapshot ALWAYS keeps 'white' in both light and dark modes (P1 #1)
   const drawBgCalls = [];
   const webCard = h.el('div', { id: 'card-web-r4e', class: 'egd-canvas-card egd-browser-card' });
   const webProxy = h.el('button', { class: 'egd-semantic-proxy' }, h.el('span', { class: 'egd-semantic-center' }));
@@ -1352,7 +1376,13 @@ test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, passes theme-aware dr
   browserCards.push(webCard);
   const webEntry = { card: webCard, proxy: webProxy, kind: 'browser', level: 'detail', titleNode: h.el('span', {}, 'MDN') };
   assert.equal(await api.zoomLandmarksCaptureBrowser(webEntry, { immediate: true }), true);
-  assert.equal(drawBgCalls.at(-1), '#FFFEFA', 'light capture uses --egd-surface-elevated #FFFEFA');
+  assert.equal(drawBgCalls.at(-1), 'white', 'external https:// page keeps white drawSnapshot backdrop in light mode');
+
+  // Start page card receives theme-aware backdrop (#FFFEFA in light, #363934 in dark)
+  const startCard = h.el('div', { id: 'card-start-r4e', class: 'egd-canvas-card egd-browser-card' });
+  startCard._browserState = { uri: 'chrome://userchrome/content/egdesk-start.html', title: 'EG-Desk', loading: false };
+  startCard._xulBrowser = { currentURI: { spec: 'chrome://userchrome/content/egdesk-start.html' } };
+  assert.equal(api.zoomLandmarksSnapshotBackground(startCard), '#FFFEFA', 'start page uses light backdrop in light mode');
 
   // Seed a cached light snapshot for an about:blank card and render its outline landmark shell
   const blankCard = h.el('div', { id: 'card-blank-r4e', class: 'egd-canvas-card egd-browser-card' });
@@ -1375,21 +1405,28 @@ test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, passes theme-aware dr
   }), true);
   assert.equal(api.zoomLandmarksThumbCache().size(), 2);
 
-  // 3. Live Dark Mode switch via data-egd-theme="dark" automatically purges about:blank cache, repaints shell, leaves real web card cached!
+  // 3. Live Dark Mode switch via data-egd-theme="dark" purges about:blank cache ONCE, repaints shell, leaves real web card cached!
   const refreshesBeforeDark = refreshes;
   computedSurfaceBg = '#363934';
   doc.documentElement.setAttribute('data-egd-theme', 'dark');
   assert.equal(api.zoomLandmarksSnapshotBackground(), '#363934');
+  assert.equal(api.zoomLandmarksSnapshotBackground(blankCard), '#363934', 'about:blank card gets dark backdrop in dark mode');
+  assert.equal(api.zoomLandmarksSnapshotBackground(startCard), '#363934', 'start page card gets dark backdrop in dark mode');
+  assert.equal(api.zoomLandmarksSnapshotBackground(webCard), 'white', 'external https:// card stays white in dark mode');
   assert.equal(api.zoomLandmarksThumbCache().get(blankCard.id, 'https://example.org/prev'), null, 'about:blank cached light bitmap purged on live Dark Mode switch');
   assert.equal(api.zoomLandmarksThumbCache().size(), 1, 'only real web card remains cached');
   assert.notEqual(api.zoomLandmarksThumbCache().get(webCard.id, 'https://developer.mozilla.org/en-US/'), null, 'real web page snapshot remains cached');
   assert.equal(blankEntry._egdLandmarkSig, undefined, 'blank outline landmark sig invalidated for rebuild');
   assert.equal(shellBefore.style.backgroundColor, '#363934', 'blank landmark shell immediately repainted with dark surface color');
-  assert.ok(refreshes > refreshesBeforeDark, 'semantic projections refresh triggered on live theme switch');
+  assert.equal(refreshes, refreshesBeforeDark + 1, 'semantic projections refresh triggered exactly once on live theme switch');
 
-  // Dark capture passes dark surface bg to drawSnapshot
+  // Redundant zoomLandmarksOnThemeChange call for the same theme is a no-op (P2 #1)
+  assert.equal(api.zoomLandmarksOnThemeChange(), false, 'duplicate theme invalidation suppressed');
+  assert.equal(refreshes, refreshesBeforeDark + 1, 'no extra refresh on duplicate call');
+
+  // Dark capture of external https:// web page STILL passes 'white' to drawSnapshot
   assert.equal(await api.zoomLandmarksCaptureBrowser(webEntry, { immediate: true }), true);
-  assert.equal(drawBgCalls.at(-1), '#363934', 'dark capture passes --egd-surface-elevated #363934 to drawSnapshot');
+  assert.equal(drawBgCalls.at(-1), 'white', 'external https:// page keeps white drawSnapshot backdrop in dark mode');
 
   // 4. Live switch back to Light Mode repaints blank shell light cleanly
   computedSurfaceBg = '#FFFEFA';

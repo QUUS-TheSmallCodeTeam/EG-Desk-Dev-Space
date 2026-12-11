@@ -18,6 +18,20 @@ export const SENSITIVE_BEARER_TOKEN_RE =
 export const SENSITIVE_KV_SECRET_RE =
   /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|key)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
 
+export const SENSITIVE_EXPLICIT_KV_SECRET_RE =
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd)\s*([:=])\s*(?:"[^"\n]+"|'[^'\n]+'|[^\s,;]+)/gi;
+
+const SENSITIVE_BARE_KV_SECRET_RE =
+  /\b(secret|token|key)\s*([:=])\s*(?:"([^"\n]+)"|'([^'\n]+)'|([^\s,;]+))/gi;
+
+function isLikelyBareSecretValue(rawVal) {
+  const val = String(rawVal || '').trim();
+  if (val.length < 12) return false;
+  if (/^\d+(?:[.,_]\d+)*$/.test(val)) return false;
+  if (/^[A-Za-z]+$/.test(val) && !(/[a-z]/.test(val) && /[A-Z]/.test(val))) return false;
+  return /[0-9]/.test(val) || /[_./+~=-]/.test(val) || (/[a-z]/.test(val) && /[A-Z]/.test(val));
+}
+
 export const SENSITIVE_EMAIL_RE =
   /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
@@ -44,6 +58,7 @@ export function redactSensitiveText(raw, {
   placeholder = '[REDACTED]',
   includePrivateKeys = true,
   includeKeyValues = true,
+  strictBareKeyValues = false,
   includePii = true,
   preserveBearerPrefix = true,
 } = {}) {
@@ -56,7 +71,15 @@ export function redactSensitiveText(raw, {
     .replace(SENSITIVE_SECRET_TOKEN_RE, placeholder)
     .replace(SENSITIVE_BEARER_TOKEN_RE, preserveBearerPrefix ? `Bearer ${placeholder}` : placeholder);
   if (includeKeyValues) {
-    text = text.replace(SENSITIVE_KV_SECRET_RE, `$1$2${placeholder}`);
+    if (strictBareKeyValues) {
+      text = text
+        .replace(SENSITIVE_EXPLICIT_KV_SECRET_RE, `$1$2${placeholder}`)
+        .replace(SENSITIVE_BARE_KV_SECRET_RE, (match, keyName, sep, dq, sq, bare) => (
+          isLikelyBareSecretValue(dq ?? sq ?? bare) ? `${keyName}${sep}${placeholder}` : match
+        ));
+    } else {
+      text = text.replace(SENSITIVE_KV_SECRET_RE, `$1$2${placeholder}`);
+    }
   }
   text = text.replace(SENSITIVE_EMAIL_RE, placeholder);
   if (includePii) {
@@ -121,7 +144,10 @@ export function sanitizeChatDropUrl(rawUrl, maxLen = 180) {
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
       cleaned = `${parsed.origin}${parsed.pathname}`;
     } else if (parsed.protocol === 'file:') {
-      cleaned = `${parsed.protocol}//${parsed.pathname}`;
+      let decodedPath = parsed.pathname;
+      try { decodedPath = decodeURIComponent(decodedPath); } catch {}
+      const safeBase = extractSafeFileBaseName(decodedPath, { collapseAllSlashes: true, stripTraversal: true });
+      cleaned = safeBase ? `file://${safeBase}` : 'file://local-file';
     } else {
       cleaned = parsed.href;
     }
@@ -129,6 +155,10 @@ export function sanitizeChatDropUrl(rawUrl, maxLen = 180) {
     cleaned = trimmed
       .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, '$1')
       .replace(/[?#][\s\S]*$/, '');
+    if (/^file:/i.test(cleaned)) {
+      const safeBase = extractSafeFileBaseName(cleaned, { collapseAllSlashes: true, stripTraversal: true });
+      cleaned = safeBase ? `file://${safeBase}` : 'file://local-file';
+    }
   }
   return sanitizeChatDropText(cleaned, maxLen);
 }
@@ -148,7 +178,7 @@ export function extractSafeFileBaseName(raw, {
     || (collapseAllSlashes && /[\\/]/.test(value))
   ) {
     const stripped = value.replace(/^file:\/\//i, '').replace(/[?#][\s\S]*$/, '');
-    const parts = stripped.split(/[\\/]/).filter(Boolean);
+    const parts = stripped.split(/[\\/]/).filter((seg) => seg && (!stripTraversal || (seg !== '.' && seg !== '..')));
     return parts.length ? parts[parts.length - 1] : '';
   }
   if (stripTraversal && value.includes('..')) {

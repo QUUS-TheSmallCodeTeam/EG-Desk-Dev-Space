@@ -827,12 +827,13 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
   };
 
   // Install cardDragToChat via real installCardDragSnapAndEdgePan
+  const findDropTargetSrc = extractFunctionSource(surfaceJs, 'findSurfaceChatDropTarget');
   const dragSnapSrc = extractFunctionSource(surfaceJs, 'installCardDragSnapAndEdgePan');
   const installDragSnap = new Function(
     'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
     'enterCardFocusView', 'pinCardToSideDock', 'sideDockReservedInsetsNow',
-    `let cardDragSnapRuntime = null;\n${dragSnapSrc}\nreturn installCardDragSnapAndEdgePan;`,
+    `let cardDragSnapRuntime = null;\n${findDropTargetSrc}\n${dragSnapSrc}\nreturn installCardDragSnapAndEdgePan;`,
   )(
     win, doc, state, DragSnap, EdgePan, TextSanitizer, { expandCanvasGroupSelection: (_g, ids) => ids },
     () => false,
@@ -940,6 +941,7 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
   assert.equal(sanitizedPrompt.includes('secret_tok_999'), false, 'never leaks secret token');
 
   // Install real installEntityFrames and verify Alt/Escape + .egd-card-dragging-over-chat z-index lift
+  const safeMinLeftSrc = extractFunctionSource(surfaceJs, 'getEntityFrameSafeMinLeft');
   const entityFramesSrc = extractFunctionSource(surfaceJs, 'installEntityFrames');
   const installEntityFrames = new Function(
     'window', 'document', 'state', 'EntityFrames', 'el', 'svgEl',
@@ -948,6 +950,7 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
     'markAgendaDirty', 'refreshDeskMinimap',
     `let entityFramesRuntime = null;
      let preziConnectorsLayer = null;
+     ${safeMinLeftSrc}
      ${entityFramesSrc}
      return installEntityFrames;`,
   )(

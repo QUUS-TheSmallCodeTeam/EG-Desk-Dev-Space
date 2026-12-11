@@ -367,7 +367,7 @@ test('Fix 1: spatial brief port drag rubber-band SVG path sets explicit visible 
   assert.equal(rubberEl.getAttribute('fill'), 'none');
   assert.equal(rubberEl.getAttribute('pointer-events'), 'none');
   assert.equal(rubberEl.style.stroke, 'var(--egd-primary, #49634F)');
-  assert.equal(rubberEl.style.strokeWidth, '2.25px');
+  assert.equal(rubberEl.style.strokeWidth || '', '', 'no inline strokeWidth so prefers-contrast CSS 2.5px wins');
   assert.equal(rubberEl.style.strokeDasharray, '6 5');
   assert.equal(rubberEl.style.strokeLinecap, 'round');
   assert.equal(rubberEl.style.fill, 'none');
@@ -419,8 +419,12 @@ test('Fix 2: live Light <-> Dark switch repaints both in-process and remote abou
   const fnSrc = [
     extractFunctionSource(SURFACE_JS, 'function isDeskDarkThemeActive()'),
     extractFunctionSource(SURFACE_JS, 'function resolveBlankBrowserSurfaceBg(isDark)'),
-    extractFunctionSource(SURFACE_JS, 'function syncBlankBrowserCardTheme(card)'),
-    extractFunctionSource(SURFACE_JS, 'function syncAllBlankBrowserCardsTheme()'),
+    extractFunctionSource(SURFACE_JS, 'function isBlankBrowserCard(card)'),
+    extractFunctionSource(SURFACE_JS, 'function isStartPageBrowserCard(card)'),
+    extractFunctionSource(SURFACE_JS, 'function resolveBrowserSnapshotBackground(card)'),
+    extractFunctionSource(SURFACE_JS, 'function resolveBlankThemeKey()'),
+    extractFunctionSource(SURFACE_JS, 'function syncBlankBrowserCardTheme(card, { invalidateLandmark = true } = {})'),
+    extractFunctionSource(SURFACE_JS, 'function syncAllBlankBrowserCardsTheme(options = null)'),
   ].join('\n');
 
   const { doc, win } = createMockDom();
@@ -467,15 +471,43 @@ test('Fix 2: live Light <-> Dark switch repaints both in-process and remote abou
   cardWeb._xulBrowser = { style: {}, currentURI: { spec: 'https://internal.corp' }, contentDocument: null };
   doc.body.appendChild(cardWeb);
 
+  // Card 4: EG-Desk start page
+  const cardStart = doc.createElement('div');
+  cardStart.className = 'egd-canvas-card egd-browser-card';
+  cardStart._browserState = { uri: 'chrome://userchrome/content/egdesk-start.html' };
+  cardStart._wrap = { style: {} };
+  cardStart._xulBrowser = { style: {}, currentURI: { spec: 'chrome://userchrome/content/egdesk-start.html' }, contentDocument: null };
+  doc.body.appendChild(cardStart);
+
+  // Card 5: unpaintable blank card (no contentDocument, no actor, no sleepCanvas) -> returns false
+  const cardUnpaintable = doc.createElement('div');
+  cardUnpaintable.className = 'egd-canvas-card egd-browser-card';
+  cardUnpaintable._browserState = { uri: 'about:blank' };
+  cardUnpaintable._wrap = { style: {} };
+  cardUnpaintable._xulBrowser = { style: {}, currentURI: { spec: 'about:blank' }, contentDocument: null };
+
+  let landmarkThemeCalls = 0;
   const helpers = new Function(
-    'document', 'window', 'FirstRun', 'ensureBrowserAgentActor', 'BROWSER_AGENT_ACTOR_NAME',
-    `${fnSrc}\nreturn { isDeskDarkThemeActive, resolveBlankBrowserSurfaceBg, syncBlankBrowserCardTheme, syncAllBlankBrowserCardsTheme };`,
-  )(doc, win, { START_PAGE_THEME_ATTRIBUTE: 'data-egd-theme' }, () => true, 'EGDeskBrowserAgentRuntime');
+    'document', 'window', 'FirstRun', 'ensureBrowserAgentActor', 'BROWSER_AGENT_ACTOR_NAME', 'EGDESK_START_URI', 'zoomLandmarksOnThemeChange',
+    `${fnSrc}\nreturn { isDeskDarkThemeActive, resolveBlankBrowserSurfaceBg, isBlankBrowserCard, isStartPageBrowserCard, resolveBrowserSnapshotBackground, syncBlankBrowserCardTheme, syncAllBlankBrowserCardsTheme };`,
+  )(
+    doc,
+    win,
+    { START_PAGE_THEME_ATTRIBUTE: 'data-egd-theme' },
+    () => true,
+    'EGDeskBrowserAgentRuntime',
+    'chrome://userchrome/content/egdesk-start.html',
+    () => { landmarkThemeCalls += 1; return true; },
+  );
 
   // Light -> Dark live switch
   doc.documentElement.setAttribute('data-egd-theme', 'dark');
   computedSurfaceToken = '#363934';
-  helpers.syncAllBlankBrowserCardsTheme();
+  assert.equal(helpers.syncAllBlankBrowserCardsTheme(), true);
+  assert.equal(landmarkThemeCalls, 1, 'single theme-toggle fires zoomLandmarksOnThemeChange once');
+  // Repeated call for identical theme is deduplicated (eliminates triple churn)
+  assert.equal(helpers.syncAllBlankBrowserCardsTheme(), false, 'duplicate theme sync is skipped');
+  assert.equal(landmarkThemeCalls, 1, 'duplicate theme sync does not re-fire zoomLandmarksOnThemeChange');
 
   assert.equal(inProcDoc.documentElement.style.backgroundColor, '#363934');
   assert.equal(inProcDoc.documentElement.style.colorScheme, 'dark');
@@ -489,10 +521,22 @@ test('Fix 2: live Light <-> Dark switch repaints both in-process and remote abou
   assert.equal(cardRemote.dataset.blankTheme, 'dark');
   assert.equal(cardWeb.dataset.blankTheme, undefined, 'real web card untouched');
 
+  // P1 #1: drawSnapshot backdrop strictly gated to blank/start cards; external https:// keeps 'white'
+  assert.equal(helpers.resolveBrowserSnapshotBackground(cardWeb), 'white', 'external web page keeps white sleep/snapshot backdrop in dark mode');
+  assert.equal(helpers.resolveBrowserSnapshotBackground(cardInProc), '#363934', 'about:blank gets dark backdrop in dark mode');
+  assert.equal(helpers.resolveBrowserSnapshotBackground(cardStart), '#363934', 'EGDESK_START_URI gets dark backdrop in dark mode');
+
+  // Accurate boolean return from syncBlankBrowserCardTheme
+  assert.equal(helpers.syncBlankBrowserCardTheme(cardUnpaintable), false, 'returns false when neither contentDocument, actor, nor sleepCanvas painted');
+  assert.equal(helpers.syncBlankBrowserCardTheme(cardInProc), true, 'returns true when contentDocument painted');
+
   // Dark -> Light live switch
   doc.documentElement.setAttribute('data-egd-theme', 'light');
   computedSurfaceToken = '#FFFEFA';
-  helpers.syncAllBlankBrowserCardsTheme();
+  assert.equal(helpers.syncAllBlankBrowserCardsTheme(), true);
+  assert.equal(landmarkThemeCalls, 2);
+  assert.equal(helpers.resolveBrowserSnapshotBackground(cardWeb), 'white', 'external web page keeps white backdrop in light mode');
+  assert.equal(helpers.resolveBrowserSnapshotBackground(cardStart), '#FFFEFA', 'start page gets light backdrop in light mode');
   assert.equal(inProcDoc.documentElement.style.backgroundColor, '#FFFEFA');
   assert.equal(inProcDoc.documentElement.style.colorScheme, 'light');
   assert.equal(remoteMessages.at(-1).data.background, '#FFFEFA');
@@ -648,6 +692,27 @@ test('Fix 3: expanded spatial-canvas brief hides duplicate Side-Dock pane in BOT
   assert.equal(dock.tabCount(), 1);
   assert.equal(panel.querySelectorAll('.egd-side-dock-stack-item').length, 1);
 
+  // P2 #2: pinCard(..., { preferStack: true }) counts ONLY visible tabs (not hidden Mode B brief)
+  dock.setLayoutMode('tabs');
+  dock.unpinCard(chatCard, { focus: false });
+  assert.equal(dock.tabCount(), 0);
+  dock.pinCard(chatCard, { kind: 'chat', label: '대화', activate: true, preferStack: true });
+  assert.equal(dock.getLayoutMode(), 'tabs', '1 visible tab + 1 hidden brief must NOT force 1-pane stack layout');
+
+  // Re-pinning existing visible card with preferStack: true still stays in tabs when only 1 tab is visible
+  dock.pinCard(chatCard, { kind: 'chat', label: '대화', activate: true, preferStack: true });
+  assert.equal(dock.getLayoutMode(), 'tabs', 're-pinning sole visible tab stays in tabs layout');
+
+  // setTabHidden(id, true) resets collapsed = false when visible count drops to 0
+  dock.unpinCard(chatCard, { focus: false });
+  host.collapseFromSpatialCanvas('brief-no-dup-stack');
+  assert.equal(dock.tabCount(), 1);
+  dock.setCollapsed(true);
+  assert.equal(dock.isCollapsed(), true);
+  dock.setTabHidden(VISUAL_BRIEF_TAB_ID, true);
+  assert.equal(dock.tabCount(), 0);
+  assert.equal(dock.isCollapsed(), false, 'hiding last visible tab resets collapsed = false');
+
   host.dispose();
   spatialCtrl.dispose();
   dock.dispose();
@@ -718,11 +783,11 @@ test('Fix 4: stacked Side-Dock Chat drop highlights ONLY the Chat .egd-side-dock
   assert.equal(chatStackItem.classList.contains('egd-chat-drop-active'), false, 'highlight cleared on drop');
   ctrl.dispose();
 
-  // 4b. Surface findCanvasChatDropTarget also returns chatStackItem in Stack mode and #egd-side-dock in Tabs mode
-  const finderSrc = extractFunctionSource(SURFACE_JS, 'const findCanvasChatDropTarget = ({ clientX, clientY, draggedCard = null } = {}) =>');
+  // 4b. Surface unified findSurfaceChatDropTarget / findCanvasChatDropTarget returns chatStackItem in Stack mode and #egd-side-dock in Tabs mode
+  const sharedFinderSrc = extractFunctionSource(SURFACE_JS, 'function findSurfaceChatDropTarget({ clientX, clientY, draggedCard = null, skipCollapsed = false } = {})');
   const findCanvasChatDropTarget = new Function(
     'document', 'state',
-    `${finderSrc};\nreturn findCanvasChatDropTarget;`,
+    `${sharedFinderSrc}\nreturn ({ clientX, clientY, draggedCard = null } = {}) => findSurfaceChatDropTarget({ clientX, clientY, draggedCard, skipCollapsed: true });`,
   )(doc, { sideDock: { getElement: () => sideDock, isVisible: () => true } });
 
   assert.equal(findCanvasChatDropTarget({ clientX: 1200, clientY: 640 }), chatStackItem);
@@ -771,6 +836,17 @@ test('Fix 5: Entity Frame promotion and card adoption respect safe left-rail ins
   assert.equal(adopted.adopted, true);
   assert.equal(adopted.frame.bounds.x, 112, 'adopted frame left edge stays >= 112 clear of left rail');
   assert.equal(cardRects.get('card-browser-1').x, 136, 'adopted card shifts right in lockstep keeping 24px padX');
+
+  // P2 #3: promoteSubjectToFrame WITH initial cardIds near the left edge (x=60 -> raw frame x=36 < 112) also clamps & shifts bound cards cleanly!
+  cardRects.set('card-memo-left', { x: 60, y: 520, width: 320, height: 180 });
+  const promotedWithCard = store.promoteSubjectToFrame({
+    subjectId: 'subj-left-card',
+    label: '왼쪽 카드 주제',
+    cardIds: ['card-memo-left'],
+  });
+  assert.equal(promotedWithCard.created, true);
+  assert.equal(promotedWithCard.frame.bounds.x, 112, 'promoted frame with initial cards clamps cleanly to x >= 112');
+  assert.equal(cardRects.get('card-memo-left').x, 136, 'initial bound card shifts right in lockstep (+76px -> 136px)');
 });
 
 // ============================================================================
