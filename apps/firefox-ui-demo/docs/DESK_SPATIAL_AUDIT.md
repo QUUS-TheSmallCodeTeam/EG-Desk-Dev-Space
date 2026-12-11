@@ -22,4 +22,4 @@
 
 AI가 표식을 **만드는** 기존 설계는 [AI Canvas Annotation Layer: Core Idea / Coordinate Model / Agent Workflow](./AI_CANVAS_ANNOTATION_LAYER.md#core-idea)에 있다. 대상 카드 내부의 정규화 좌표로 받은 구조를 편집 가능한 도형으로 렌더하는 계약이다. 2D 작업면을 **읽고** 어떤 사실까지 보고할 수 있는지와는 별도의 방향이다. 이번 검사는 이 읽는 방향을 보강한다.
 
-단독 화면 점검을 넘어 여러 작업이 끼어들고 겹치는 실사용 흐름(`.mp4` 인터리브 카오스 시뮬레이션, 쌍별 겹침 `px^2` 실측, z-index 역전 및 오버레이 누수 서사 리뷰)의 표준 절차는 [EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)에 정의한다.
+단독 화면 점검을 넘어 현실의 비선형·끼어들기·다중 맥락 겹침 관점에서 시뮬레이션과 `.mp4` 영상을 탐색·서술하는 검수 철학은 [EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)에 정의한다.

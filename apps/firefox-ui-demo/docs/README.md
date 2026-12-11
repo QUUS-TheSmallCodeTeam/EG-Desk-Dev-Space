@@ -22,7 +22,7 @@ Read these first to understand the shipped `2026-12-11` EG-Desk Firefox Shell ar
 | [`design/EGDESK_AGENT_CAMERA_FOLLOW.md`](./design/EGDESK_AGENT_CAMERA_FOLLOW.md) | Surface & Brief Engineers | Live Agent Camera Follow and Prezi multi-level spatial choreography (`desk`, `board`, `entity`, `card`, `detail`). |
 | [`design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md) | Product, Surface & Ontology Engineers | Proposed Core Spec (2026-12-11): Prezi-style Semantic Metaphor Zoom, Foldable Physical-World Containers, and 2-Layer Macro/Meso Flow Visualization (explaining causal & temporal flow across and inside openable task containers). |
 | [`design/EGDESK_INPUT_KEYCAST_HUD.md`](./design/EGDESK_INPUT_KEYCAST_HUD.md) | Surface & QA Engineers | Proposed Design Spec (2026-12-11): Privacy-first opt-in edge Input Keycast HUD (`키 입력 표시`) for live shortcut/combo visibility and multimodal `.mp4` video QA review. |
-| [`design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) | Surface & QA Engineers | Active QA Protocol (2026-12-11): Interleaved Chaos & Multi-State Video QA (`A -> mid-B -> sudden C + bg D`), narrative collision review format, target z-index hierarchy, and Flow 17 baseline backlog. |
+| [`design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) | Surface & QA Engineers | Active QA Philosophy (2026-12-11): Non-linear, interruption-driven simulation & video review philosophy (anti-rote-checklist lenses, narrative review, layer/lifecycle principles, and illustrative Flow 17 findings). |
 
 ---
 
