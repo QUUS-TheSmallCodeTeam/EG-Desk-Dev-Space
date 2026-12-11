@@ -496,13 +496,17 @@ export function createEntityFrameStore(options = {}) {
     label,
     cardIds = [],
     factCount,
-    factSummary,
+    factSummary: rawFactSummary,
+    summary,
     cardRects = null,
     origin = null,
     bounds = null,
     frameId = null,
     colorTone = null,
   } = {}) => {
+    const factSummary = typeof rawFactSummary === 'string'
+      ? rawFactSummary
+      : (typeof summary === 'string' ? summary : undefined);
     const cleanSubject = cleanString(subjectId);
     const cleanLabel = cleanString(label) || cleanSubject || ENTITY_FRAME_COPY.untitled;
     const normalizedSubject = cleanSubject || `subject:${slugifyId(cleanLabel)}`;
@@ -1507,7 +1511,8 @@ export function createEntityFrameController(doc, options = {}) {
         : has('egd-chat-card') ? 'chat'
         : 'card';
       const titleEl = el.querySelector?.('.egd-card-title, .egd-desk-window-title');
-      const title = String(titleEl?.textContent || el.dataset?.title || el.getAttribute?.('aria-label') || cardId).trim();
+      const rawTitle = String(titleEl?.textContent || el.dataset?.title || el.getAttribute?.('aria-label') || cardId).trim();
+      const title = rawTitle.startsWith('chrome://userchrome/content/egdesk-start.html') ? '시작 페이지' : rawTitle;
       const active = el.getAttribute?.('data-agent-writing') === 'true';
       return { id: cardId, kind, title, active };
     };
@@ -1560,13 +1565,34 @@ export function createEntityFrameController(doc, options = {}) {
             const model = buildConceptMacroTileModel({ ...frame, pinOpen }, members);
             entry.macroStackEl.hidden = false;
             entry.macroStackEl.setAttribute('data-pulse', model.pulseActive ? 'true' : 'false');
-            const badgeNodes = model.kindSummary.map((k) => {
+            const badgeRow = doc.createElement('div');
+            badgeRow.className = 'egd-entity-frame-macro-badges';
+            for (const k of model.kindSummary) {
               const b = doc.createElement('span');
               b.className = 'egd-entity-frame-macro-badge';
               b.textContent = `${k.label} ${k.count}`;
-              return b;
-            });
-            entry.macroStackEl.replaceChildren?.(...badgeNodes);
+              badgeRow.appendChild(b);
+            }
+            const previewNodes = [];
+            if (Array.isArray(model.previewCards) && model.previewCards.length > 0) {
+              const listEl = doc.createElement('div');
+              listEl.className = 'egd-entity-frame-macro-previews';
+              for (const pc of model.previewCards) {
+                const row = doc.createElement('div');
+                row.className = 'egd-entity-frame-macro-preview-row';
+                const kindTag = doc.createElement('span');
+                kindTag.className = 'egd-entity-frame-macro-preview-kind';
+                kindTag.textContent = pc.kindLabel || CARD_KIND_KOREAN_LABELS[pc.kind] || CARD_KIND_KOREAN_LABELS.card;
+                const titleSpan = doc.createElement('span');
+                titleSpan.className = 'egd-entity-frame-macro-preview-title';
+                titleSpan.textContent = pc.title || pc.id;
+                row.appendChild(kindTag);
+                row.appendChild(titleSpan);
+                listEl.appendChild(row);
+              }
+              previewNodes.push(listEl);
+            }
+            entry.macroStackEl.replaceChildren?.(badgeRow, ...previewNodes);
           } else {
             entry.macroStackEl.hidden = true;
           }

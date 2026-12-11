@@ -52582,6 +52582,9 @@
     };
     const setCanvasPanTarget = (nextPan, options = {}) => {
       if (!nextPan || !Number.isFinite(nextPan.x) || !Number.isFinite(nextPan.y)) return;
+      if (!options?.fromPreziArc && typeof preziArcPlayerInstance !== 'undefined' && preziArcPlayerInstance?.cancel) {
+        preziArcPlayerInstance.cancel();
+      }
       state.panTarget = { x: nextPan.x, y: nextPan.y };
       if (SurfaceState.cameraMoveImmediate(options, prefersReducedMotion())) {
         if (frame) {
@@ -52598,6 +52601,9 @@
     state.setCanvasPanTarget = setCanvasPanTarget;
     const setCanvasViewportTarget = (nextViewport, options = {}) => {
       if (!nextViewport) return;
+      if (!options?.fromPreziArc && typeof preziArcPlayerInstance !== 'undefined' && preziArcPlayerInstance?.cancel) {
+        preziArcPlayerInstance.cancel();
+      }
       if (nextViewport.pan && Number.isFinite(nextViewport.pan.x) && Number.isFinite(nextViewport.pan.y)) {
         state.panTarget = { x: nextViewport.pan.x, y: nextViewport.pan.y };
       }
@@ -56719,7 +56725,7 @@
     if (!preziArcPlayerInstance && PreziTour?.createPreziArcPlayer) {
       preziArcPlayerInstance = PreziTour.createPreziArcPlayer({
         setCamera: (camera) => {
-          state.setCanvasViewportTarget?.(camera, { immediate: true });
+          state.setCanvasViewportTarget?.(camera, { immediate: true, fromPreziArc: true });
         },
         requestAnimationFrame: (fn) => window.requestAnimationFrame(fn),
         cancelAnimationFrame: (id) => window.cancelAnimationFrame(id),
