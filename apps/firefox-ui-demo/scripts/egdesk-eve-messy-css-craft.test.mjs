@@ -1974,3 +1974,33 @@ test('Flow 12 final visual craft static & real Headless Gecko proof: Ontology SV
     }
   }
 });
+
+test('Flow 14 visual craft: Minimap Side-Dock clearance, 560px Bottom Dock clamping, Board Switcher search ring & zero duplicate 보드 suffix', () => {
+  const rules = readCssRules(block);
+  const plain = rules.filter((r) => r.media.length === 0);
+  const wideMedia = rules.filter((r) => r.media.some((m) => /min-width:\s*1261px/.test(m)));
+  const declMap = (rule) => Object.fromEntries(rule?.declarations || []);
+
+  const minimapRight = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-desk-minimap'),
+  ));
+  assert.match(minimapRight.right || '', /--egd-side-dock-right-offset.*16px/, 'Minimap shifts left clear of open Right Side-Dock');
+  assert.equal(minimapRight['z-index'], '100090', 'Minimap floats above Side-Dock');
+
+  const dockWideRight = declMap(wideMedia.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-dock'),
+  ));
+  assert.match(dockWideRight.left || '', /min\([\s\S]*max\([\s\S]*444px/, 'Wide Side-Dock clamps Bottom Dock clear of Zoom indicator');
+
+  const searchInput = declMap(plain.find((r) =>
+    r.selectors.includes(':root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search-input'),
+  ));
+  assert.equal(searchInput.appearance, 'none', 'Board Switcher search input strips native macOS searchfield pill ring');
+
+  const sideDockTabs = plain.filter((r) => r.selectors.includes(':root.egd-design-virtual #egd-side-dock .egd-side-dock-tabs'));
+  assert.ok(sideDockTabs.some((r) => declMap(r)['padding-block'] === '4px'), 'Side-Dock tab strip reserves vertical room for focus outline');
+
+  const surfaceJs = readFileSync(new URL('../overlay/JS/eg-desk-surface.uc.js', import.meta.url), 'utf8');
+  assert.match(surfaceJs, /if \(node\.classList\?\.contains\('egd-side-dock-card'\)\) return false;/, 'Minimap excludes pinned Side-Dock cards');
+  assert.match(surfaceJs, /boardTitle\.endsWith\('보드'\) \? boardTitle : `\$\{boardTitle\} 보드`/, 'Cmd+K rail search avoids duplicate 보드 suffix');
+});

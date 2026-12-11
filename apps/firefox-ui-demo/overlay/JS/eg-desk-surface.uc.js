@@ -11749,7 +11749,8 @@
         const title = (typeof humanTitle === 'string' && humanTitle.trim()) ? humanTitle.trim() : fallbackTitle;
         // The Board a card belongs to is named (and searchable) only while that Board is open.
         const boardTitle = card.dataset.projectionId ? state.boards.projections[card.dataset.projectionId]?.title || '' : '';
-        const subtitle = [cardSubtitleForRailSearch(card), boardTitle ? `${boardTitle} 보드` : ''].filter(Boolean).join(' · ');
+        const boardLabel = boardTitle ? (boardTitle.endsWith('보드') ? boardTitle : `${boardTitle} 보드`) : '';
+        const subtitle = [cardSubtitleForRailSearch(card), boardLabel].filter(Boolean).join(' · ');
         const sourceRef = card._sourceRef || {};
         return { card, title, fallbackTitle, subtitle, sourceRef };
       })
@@ -14507,6 +14508,7 @@
     if (!node?.isConnected || !node.id || node.hidden || node.inert
         || node.closest?.('[hidden], [inert], [aria-hidden="true"]')) return false;
     if (node.dataset?.codexRole === 'auth' || node.classList?.contains('egd-board-missing')) return false;
+    if (node.classList?.contains('egd-side-dock-card')) return false;
     if (node.style?.display === 'none' || node.style?.visibility === 'hidden') return false;
     const visibility = window.getComputedStyle?.(node)?.visibility;
     if (visibility === 'hidden' || visibility === 'collapse') return false;
@@ -15162,7 +15164,8 @@
       label.textContent = name;
       detail.textContent = `${rangeText} · ${item.stepNumber}단계 ${item.evidenceNumber}번`;
       detail.hidden = false;
-      button.setAttribute('aria-label', [description, row.boardTitle ? `${row.boardTitle} 보드` : '', kind].filter(Boolean).join(' · '));
+      const rowBoardLabel = row.boardTitle ? (row.boardTitle.endsWith('보드') ? row.boardTitle : `${row.boardTitle} 보드`) : '';
+      button.setAttribute('aria-label', [description, rowBoardLabel, kind].filter(Boolean).join(' · '));
       button.setAttribute('title', `${description} 위치로 이동`);
     }
   }

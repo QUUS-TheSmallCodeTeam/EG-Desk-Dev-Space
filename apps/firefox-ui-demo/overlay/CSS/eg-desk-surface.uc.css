@@ -35118,6 +35118,50 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   word-break: break-word;
 }
 
+/* ---- 13f. Flow 14 Visual Craft: Minimap Side-Dock Clearance, Wide Side-Dock Bottom Dock Clamping, Board Switcher Search Ring & Side-Dock Tab Focus Clearance ---- */
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-desk-minimap {
+  right: calc(var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 16px);
+  z-index: 100090;
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-desk-minimap {
+  z-index: 100090;
+}
+@media (min-width: 1261px) {
+  :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-dock {
+    left: min(
+      max(
+        calc((100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2),
+        444px
+      ),
+      calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 184px)
+    );
+  }
+  :root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-dock {
+    left: min(
+      max(
+        calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2),
+        calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 444px)
+      ),
+      calc(100vw - 184px)
+    );
+  }
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search {
+  border-radius: var(--egdv-radius-pill);
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search:focus-within {
+  border-color: var(--egd-focus-border);
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+:root.egd-design-virtual #egd-agenda-switcher .egd-agenda-switch-search-input {
+  appearance: none;
+  border-radius: 0;
+}
+:root.egd-design-virtual #egd-side-dock .egd-side-dock-tabs {
+  padding-block: 4px;
+}
+
 /* ---- 14. Shared Keyboard Focus Ring, Motion, and High-Contrast / Forced-Colors Parity ---- */
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn, .egd-resource-utilization-settings-btn):focus-visible,
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]:focus-visible,
