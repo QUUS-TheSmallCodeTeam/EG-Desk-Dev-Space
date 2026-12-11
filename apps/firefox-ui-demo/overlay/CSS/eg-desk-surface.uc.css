@@ -35894,31 +35894,32 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   outline-offset: var(--egd-focus-outline-offset);
 }
 /* Live SVG Concept-to-Card Causal/Temporal Flow Edges (Philosophy #3) */
-:root.egd-design-virtual .egd-entity-frame-flow-svg {
+:root.egd-design-virtual *|*.egd-entity-frame-flow-svg {
   position: absolute;
   overflow: visible;
   pointer-events: none;
   z-index: 6;
 }
-:root.egd-design-virtual .egd-entity-frame-flow-svg[hidden],
+:root.egd-design-virtual *|*.egd-entity-frame-flow-svg[hidden],
 :root.egd-design-virtual .egd-entity-frame-flow-labels[hidden] {
   display: none;
 }
-:root.egd-design-virtual .egd-entity-frame-flow-path {
+:root.egd-design-virtual *|*.egd-entity-frame-flow-path {
   fill: none;
   stroke: var(--egd-primary);
-  stroke-width: 4;
+  stroke-width: 3px;
   stroke-linecap: round;
+  stroke-linejoin: round;
 }
-:root.egd-design-virtual .egd-entity-frame-flow-path[data-flow-kind="temporal"] {
+:root.egd-design-virtual *|*.egd-entity-frame-flow-path[data-flow-kind="temporal"] {
   stroke: var(--egd-on-surface-variant);
   stroke-dasharray: 8 6;
 }
-:root.egd-design-virtual .egd-entity-frame-flow-path[data-flow-kind="reference"] {
+:root.egd-design-virtual *|*.egd-entity-frame-flow-path[data-flow-kind="reference"] {
   stroke: var(--egd-outline);
   stroke-dasharray: 4 5;
 }
-:root.egd-design-virtual .egd-entity-frame-flow-arrow-head {
+:root.egd-design-virtual *|*.egd-entity-frame-flow-arrow-head {
   fill: var(--egd-primary);
 }
 :root.egd-design-virtual .egd-entity-frame-flow-labels {
