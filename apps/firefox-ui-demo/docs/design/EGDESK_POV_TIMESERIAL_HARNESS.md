@@ -5,7 +5,7 @@
   - **H1 Context Firewall & Blind Visual Auditor**: `apps/firefox-ui-demo/scripts/pov-harness-packet.mjs` (`egdesk.pov-auditor-packet/1`, `computeOverlapPairsFromRects`, `computeBoxVariancePx`, `validateBlindAuditorVerdict`, `formatBlindAuditorPrompt`) + `scripts/pov-harness-packet.test.mjs` (`12/12 PASS`).
   - **H2/H3 Keycast & Live Tick Flicker Probe**: `overlay/resources/EGDeskInputKeycast.sys.mjs` (기본 OFF, Opt-In 단축키 콤보, 비밀번호·시크릿 0-에코) + 실헤드리스 Gecko 10틱 자원 캡슐 박스 분산 `0px` 실측 검증.
   - **H5 Same-Card Write Mutex**: `overlay/resources/EGDeskAgentCameraFollow.sys.mjs` (`beginAgentCardWork`, `canAgentWriteCard`, `onHumanCardInteraction`, `sameCardYield`, 다른 카드 클릭 시 백그라운드 유지 · 동일 카드 직접 개입 시 즉시 일시정지).
-  - **H7 1st-Person Visual Approval Receipt**: `overlay/resources/EGDeskBriefSchema.sys.mjs` + `EGDeskBriefRenderer.sys.mjs` + `EGDeskBriefSpatialCanvas.sys.mjs` (`approval-receipt` 16번째 블록 타입, 개발자 용어/토큰 차단, 실물 1인칭 미리보기 + 1클릭 승인/취소, 철학 12 자동 브리프 라우팅 `shouldAutoPresentVisualBrief`).
+  - **H7 1st-Person Visual Approval Receipt & 2-Way Persistence**: `overlay/resources/EGDeskBriefSchema.sys.mjs` (`summarizeBriefApprovals`, `shouldAutoPresentVisualBrief`, `formatVisualBriefChatPointer`) + `EGDeskBriefRenderer.sys.mjs` + `EGDeskBriefSpatialCanvas.sys.mjs` + `EGDeskVisualBriefHost.sys.mjs` + `helper/egdesk-brief-store.mjs` + `helper/egdesk-brief-http.mjs` (`POST /v1/brief/:id/approval` 원자적 디스크 영속화 + `409 ALREADY_DECIDED` 반전 차단 + SSE `brief.approval.updated`) + `helper/egdesk-brief-mcp-core.mjs` (`chatPointerLine`, `routingPolicy`, `approvalSummary`).
 - **Owner**: EG-Desk Surface, Ontology & QA Architecture
 - **Related Docs**:
   - [`EGDESK_ONTOLOGY_WORLD.md`](./EGDESK_ONTOLOGY_WORLD.md)

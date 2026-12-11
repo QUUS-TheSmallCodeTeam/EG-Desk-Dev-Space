@@ -36024,6 +36024,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   justify-content: flex-end;
   gap: 8px;
 }
+:root.egd-design-virtual .egd-ontology-wiki-notice[data-tone="error"],
+:root.egd-design-virtual .egd-ontology-wiki-edit-alert {
+  padding: 6px 10px;
+  border: 1px solid var(--egd-danger-line, var(--egd-outline));
+  border-radius: 8px;
+  background: var(--egd-surface-elevated);
+  color: var(--egd-danger-ink, var(--egd-on-surface));
+  font-size: 12px;
+  font-weight: 600;
+}
 /* Dark-mode legibility boost for disabled Tour HUD step controls */
 :root.egd-design-virtual[data-egd-theme="dark"] .egd-brief-spatial-tour-hud button:disabled {
   color: var(--egd-on-surface-variant);

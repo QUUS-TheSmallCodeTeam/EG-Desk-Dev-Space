@@ -1660,7 +1660,7 @@ export const ONTOLOGY_HUMAN_MAP_TEXT = Object.freeze({
   wikiEditReason: '사용자 직접 수정',
   wikiEditDone: (title) => `"${title}" 기억을 수정해 새 이력으로 저장했습니다.`,
   wikiEditFail: '기억 수정을 저장하지 못했습니다.',
-  wikiEditSecretBlocked: '비밀번호·API 키 같은 기술 시크릿은 기억에 저장할 수 없습니다.',
+  wikiEditSecretBlocked: '비밀번호나 인증 키 같은 보안 정보는 기억에 저장할 수 없습니다.',
   wikiSearchEmpty: (q) => `"${q}"에 맞는 에이전트 기억이 없습니다.`,
   wikiFormatSource: (srcRef) => {
     const raw = String(srcRef || '').trim();

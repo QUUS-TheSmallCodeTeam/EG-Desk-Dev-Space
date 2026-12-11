@@ -3851,9 +3851,9 @@ export function createOntologyZone(deps) {
           mainChildren.push(wikiHead);
           if (v2.agentWikiNotice) {
             mainChildren.push(el('div', {
-              class: 'egd-ontology-human-action-status',
-              role: 'status',
-              data: { testid: 'ontology-agent-wiki-notice' },
+              class: 'egd-ontology-human-action-status egd-ontology-wiki-notice',
+              role: v2.agentWikiNoticeTone === 'error' ? 'alert' : 'status',
+              data: { testid: 'ontology-agent-wiki-notice', tone: v2.agentWikiNoticeTone || 'info' },
             }, v2.agentWikiNotice));
           }
           if (v2.agentWikiLoading) {
@@ -3921,6 +3921,11 @@ export function createOntologyZone(deps) {
                           v2.agentWikiEditDraft = String(ev?.target?.value ?? '');
                         },
                       }, draftVal),
+                      ...(v2.agentWikiNotice && v2.agentWikiNoticeTone === 'error' ? [el('div', {
+                        class: 'egd-ontology-wiki-edit-alert',
+                        role: 'alert',
+                        data: { testid: 'ontology-agent-wiki-edit-alert' },
+                      }, v2.agentWikiNotice)] : []),
                       el('div', { class: 'egd-ontology-wiki-edit-actions' },
                         el('button', {
                           type: 'button',
@@ -3951,17 +3956,21 @@ export function createOntologyZone(deps) {
                                   delete v2.agentWikiDetailCache[nextPageId];
                                 }
                                 v2.agentWikiExpandedId = null;
+                                v2.agentWikiNoticeTone = 'info';
                                 v2.agentWikiNotice = H.wikiEditDone ? H.wikiEditDone(String(item.title || entryId)) : String(item.title || entryId);
                                 await triggerAgentWikiLoad();
                                 void toggleAgentWikiInspect('page', nextPageId);
                               } else if (res?.data?.code === 'SECRET_POLICY_VIOLATION' || res?.data?.code === 'SECRET_REJECTED') {
+                                v2.agentWikiNoticeTone = 'error';
                                 v2.agentWikiNotice = H.wikiEditSecretBlocked || 'Secret blocked';
                                 humanRerender();
                               } else {
+                                v2.agentWikiNoticeTone = 'error';
                                 v2.agentWikiNotice = H.wikiEditFail || 'Edit failed';
                                 humanRerender();
                               }
                             } catch {
+                              v2.agentWikiNoticeTone = 'error';
                               v2.agentWikiNotice = H.wikiEditFail || 'Edit failed';
                               humanRerender();
                             }
@@ -3975,6 +3984,7 @@ export function createOntologyZone(deps) {
                             ev?.stopPropagation?.();
                             v2.agentWikiEditingId = null;
                             v2.agentWikiEditDraft = null;
+                            if (v2.agentWikiNoticeTone === 'error') { v2.agentWikiNotice = ''; v2.agentWikiNoticeTone = 'info'; }
                             humanRerender();
                           },
                         }, H.wikiEditCancel || 'Cancel'),

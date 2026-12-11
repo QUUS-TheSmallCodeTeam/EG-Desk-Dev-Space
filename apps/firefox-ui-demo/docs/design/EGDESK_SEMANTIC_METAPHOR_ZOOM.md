@@ -1,7 +1,7 @@
 # EG-Desk Semantic Zoom & Concept-to-Card Flow Containers (개념의 실물 카드 · 흐름 시각화 & 줌 인/아웃)
 
-- **Status**: Implemented Core (Macro/Meso/Micro LOD, Pin-Open, Real Mini-Card Stack, Causal Flow Edges, 2026-12-12)
-- **Implementation Anchor**: `apps/firefox-ui-demo/overlay/resources/EGDeskEntityFrames.sys.mjs` (`CONCEPT_ZOOM_THRESHOLDS` 히스테리시스 `0.55/0.58`, `resolveConceptZoomLod`, `buildConceptMacroTileModel`, `computeConceptFlowEdges`, `togglePinOpen`, `syncZoomLod`) + `overlay/JS/eg-desk-surface.uc.js` 카메라 줌 루프 연동 + `scripts/milestone5-philosophy-suite.test.mjs` & 헤드리스 Gecko 실화면 검증.
+- **Status**: Implemented & Blind-Audited Live (Macro/Meso/Micro LOD, Pin-Open, Real Mini-Card Stack, Live Persistent SVG Causal/Temporal Flow Edges, 2026-12-12)
+- **Implementation Anchor**: `apps/firefox-ui-demo/overlay/resources/EGDeskEntityFrames.sys.mjs` (`CONCEPT_ZOOM_THRESHOLDS` 히스테리시스 `0.55/0.58`, `resolveConceptZoomLod`, `buildConceptMacroTileModel`, `computeConceptFlowEdges`, `buildConceptLinksFromOntologyGraph`, 영속 `conceptLinks` `serialize`/`hydrate`, 라이브 SVG 인과·시간 흐름 화살표 `setConceptLinks`/`syncFlowEdges`, `togglePinOpen`, `syncZoomLod`) + `overlay/CSS/eg-desk-surface.uc.css` (`*|*.egd-entity-frame-flow-*` + `vector-effect: non-scaling-stroke` + 반응형 Macro 타일 헤더) + `overlay/JS/eg-desk-surface.uc.js` 카메라 줌 루프·메모 앵커 재고정 연동 + `scripts/milestone5-philosophy-suite.test.mjs`, `scripts/wave3-live-depth.test.mjs`, `scripts/wave4a-deep-completion.test.mjs` & 헤드리스 Gecko Flow 18/19/20 Blind Visual Auditor `PASS`.
 - **Owner Surface**: EG-Desk Firefox Shell (`apps/firefox-ui-demo/overlay/`)
 - **Builds On**:
   - [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (Entity Frames · `캔버스에 묶기`)
