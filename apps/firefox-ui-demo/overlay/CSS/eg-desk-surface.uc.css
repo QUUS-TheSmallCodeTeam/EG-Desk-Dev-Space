@@ -35036,7 +35036,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egdv-onto-on-surface);
 }
 :root.egd-design-virtual .egd-ontology-human .egd-ontology-human-prov-actions button.egd-ontology-human-log-btn[data-testid="ontology-human-prov-revert"]:disabled {
-  opacity: var(--egd-opacity-disabled);
+  border-color: var(--egdv-onto-outline);
+  background: transparent;
+  color: var(--egdv-onto-on-surface-variant);
   cursor: default;
 }
 :root.egd-design-virtual #egd-ontology-quick-add-modal textarea.egd-ontology-quick-add-textarea {

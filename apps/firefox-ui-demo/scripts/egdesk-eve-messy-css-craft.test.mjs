@@ -461,7 +461,10 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
   const provRevertHover = declMap(plain.find((r) => r.selectors.includes(`${provRevertSel}:hover:not(:disabled)`)));
   assert.equal(provRevertHover.background, 'var(--egdv-onto-hover)');
   const provRevertDisabled = declMap(plain.find((r) => r.selectors.includes(`${provRevertSel}:disabled`)));
-  assert.equal(provRevertDisabled.opacity, 'var(--egd-opacity-disabled)');
+  assert.equal(provRevertDisabled.opacity, undefined, 'focusall: disabled revert pill avoids dimming opacity');
+  assert.equal(provRevertDisabled['border-color'], 'var(--egdv-onto-outline)');
+  assert.equal(provRevertDisabled.background, 'transparent');
+  assert.equal(provRevertDisabled.color, 'var(--egdv-onto-on-surface-variant)');
   assert.ok(
     plain.some((r) => r.selectors.includes(`${provRevertSel}:focus-visible`)),
     'provenance revert pill has :focus-visible outline',
