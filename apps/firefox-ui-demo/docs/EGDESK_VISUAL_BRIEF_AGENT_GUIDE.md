@@ -1,4 +1,4 @@
-# EG-Desk Visual Brief System v5.5 - Antigravity & Claude Code Guide
+# EG-Desk Visual Brief System v5.6 - Antigravity & Claude Code Guide
 
 Enable **Antigravity** and **Claude Code** (or any local CLI/MCP agent) to express explanations as rich, interactive **EG-Desk Visual Briefs** rendered directly inside your running EG-Desk Canvas or Viewport Side-Dock instead of walls of plain chat text.
 
@@ -59,7 +59,7 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 
 ## 2. MCP Tools (`egdesk-brief` - 8 Tools)
 
-Server: `apps/firefox-ui-demo/helper/egdesk-brief-mcp-stdio.mjs` (schema v2, 15 visual blocks, 9 starter templates).
+Server: `apps/firefox-ui-demo/helper/egdesk-brief-mcp-stdio.mjs` (schema v2, 16 visual blocks including `approval-receipt`, 9 starter templates).
 
 | Tool | Purpose |
 |---|---|
@@ -68,7 +68,7 @@ Server: `apps/firefox-ui-demo/helper/egdesk-brief-mcp-stdio.mjs` (schema v2, 15 
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
 | `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 9 ready-to-use templates including `spatial-flow-walkthrough` (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
-| `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including 2-way `decisionSummary` (checklist feedback) and user Post-it notes (`userNotes`, `userNotesCount`). |
+| `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including 2-way `decisionSummary` (checklist feedback), `approvalSummary` (1-click approval receipts), and user Post-it notes (`userNotes`, `userNotesCount`). |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
 | `egdesk_resource_utilization` | Strictly read-only live resource-utilization posture (`physicalLoad`, `expiryPressure`, `depletionRisk`, `initiative`, `suggestedConcurrency`, `shouldConserve`, `shouldHarvestExpiring`, `koreanInsight`, `backlog`, `quotas`, plus optional `includeBriefSummary: true`) for continuous agent self-regulation without paid-credit waste. Never returns secrets, emails, or raw text. |
 
@@ -85,9 +85,10 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `GET /v1/brief/list` | Return brief summaries (`?limit=20`, `?full=1`). |
 | `GET /v1/brief/templates` | Return schema metadata and 9 starter templates (including `spatial-flow-walkthrough`). |
 | `GET /v1/brief/context` | Return sanitized open board + cards metadata (`board.{id,title}`, `cards[].{cardId,kind,title,host,pinned}`; zero file bodies or secrets). |
-| `GET /v1/brief/:id` | Fetch one brief by ID (includes 2-way `decisionSummary` when checklist items exist). |
+| `GET /v1/brief/:id` | Fetch one brief by ID (includes 2-way `decisionSummary` and `approvalSummary` when checklist or approval-receipt items exist). |
 | `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |
 | `POST /v1/brief/:id/checklist` | Persist interactive checklist item status (`{ blockId, itemIndex, status }`) and broadcast SSE `brief.checklist.updated`. |
+| `POST /v1/brief/:id/approval` | Persist 1st-person approval receipt decision (`{ blockId, decision: 'approved' \| 'cancelled' }`, returns `409 ALREADY_DECIDED` on post-decision flip) and broadcast SSE `brief.approval.updated`. |
 | `POST /v1/brief/:id/note` | Upsert an inline user node note, append a new warm Post-it memo card (`user-note-*`), or remove a user memo card and broadcast SSE `brief.note.updated`. |
 | `DELETE /v1/brief/:id` | Dismiss brief (CLI/MCP) and broadcast SSE `brief.dismissed`. |
 | `POST /v1/brief/:id/dismiss` | Dismiss brief (Firefox overlay; preserves pinned CORS `OPTIONS` contract). |
@@ -116,6 +117,7 @@ Every block is validated by `EGDeskBriefSchema.sys.mjs` and rendered by `EGDeskB
 13. **`bar-chart`** - Horizontal SVG bar/proportion comparison chart (`subtitle`, `unit`, `max`, `items: [{ label, value, valueText?, tone, caption? }]`).
 14. **`timeline`** - Chronological milestone trail (`items: [{ time?, title, detail?, status: done|active|upcoming|warn, badge?, cardRef? }]`).
 15. **`quadrant`** - Auto-laid-out 2x2 SVG Quadrant/Matrix plot (`xAxis: { low, high }`, `yAxis: { low, high }`, `quadrants: [tl, tr, bl, br]`, `points: [{ id?, label, x, y, tone?, detail?, cardRef? }]`) with clickable cardRef points.
+16. **`approval-receipt`** - Philosophy #6 1st-person plain-language 1-click approval receipt (`actionType`, `headline`, `targetLabel`, `previewLines[]`, `consequence`, `status: pending|approved|cancelled`; rejects raw dev jargon/tokens; warm danger tint while pending, calm green on approved, muted gray on cancelled).
 
 See also the ready-to-install agent skill at [`docs/skills/egdesk-visual-brief/SKILL.md`](./skills/egdesk-visual-brief/SKILL.md).
 

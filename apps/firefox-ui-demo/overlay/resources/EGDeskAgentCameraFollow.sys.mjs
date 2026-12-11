@@ -745,7 +745,8 @@ export function createAgentCameraFollowController({
     detachInputListeners();
     if (!target || typeof target.addEventListener !== 'function') return false;
 
-    const findClosestInEvent = (ev, selector) => {
+    const findClosestInEvent = (ev, selectors) => {
+      const selList = Array.isArray(selectors) ? selectors : [selectors];
       const candidates = [];
       try {
         const fromPath = typeof ev?.composedPath === 'function' ? ev.composedPath() : null;
@@ -755,26 +756,31 @@ export function createAgentCameraFollowController({
       const seen = new Set();
       for (const raw of candidates) {
         if (!raw) continue;
-        const el = raw.nodeType === 3 ? (raw.parentElement || raw.parentNode || null) : raw;
+        let el = null;
+        try {
+          el = raw.nodeType === 3 ? (raw.parentElement || raw.parentNode || null) : raw;
+        } catch {
+          continue;
+        }
         if (!el || seen.has(el)) continue;
         seen.add(el);
-        if (typeof el.closest === 'function') {
-          try {
-            const hit = el.closest(selector);
-            if (hit) return hit;
-          } catch {}
-        }
+        try {
+          if (typeof el.closest === 'function') {
+            for (const selector of selList) {
+              const hit = el.closest(selector);
+              if (hit) return hit;
+            }
+          }
+        } catch {}
       }
       return null;
     };
 
-    const isToggleOrPillEvent = ev => Boolean(
-      findClosestInEvent(ev, `#${AGENT_FOLLOW_PILL_ID}`)
-      || findClosestInEvent(ev, AGENT_FOLLOW_WORKING_BUBBLE_SELECTOR),
-    );
+    const TOGGLE_OR_PILL_SELECTORS = [`#${AGENT_FOLLOW_PILL_ID}`, AGENT_FOLLOW_WORKING_BUBBLE_SELECTOR];
+    const isToggleOrPillEvent = ev => Boolean(findClosestInEvent(ev, TOGGLE_OR_PILL_SELECTORS));
 
     const resolveCardIdFromEvent = ev => {
-      const card = findClosestInEvent(ev, '.egd-canvas-card');
+      const card = findClosestInEvent(ev, ['.egd-canvas-card[id]', '.egd-canvas-card']);
       return card?.id || null;
     };
 

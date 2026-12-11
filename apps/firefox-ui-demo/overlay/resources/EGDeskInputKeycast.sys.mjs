@@ -25,7 +25,7 @@ export const KEYCAST_ALLOWLIST = Object.freeze(new Set([
 const MODIFIER_ORDER = Object.freeze(['⌃', '⌥', '⇧', '⌘']);
 const CONTROL_KEYS = Object.freeze(new Set(['Esc', 'Tab', 'Enter', '←', '→', '↑', '↓']));
 const EDITABLE_ALLOWED_CONTROLS = Object.freeze(new Set(['Esc', 'Enter']));
-const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential)/i;
+const SENSITIVE_ATTR_RE = /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential|비밀번호|패스워드|암호|인증서|보안키)/i;
 
 export function normalizeKeycastMode(raw) {
   if (raw === true || raw === 'shortcuts' || raw === 'on' || raw === '1') {
@@ -97,6 +97,7 @@ export function classifyKeycastTarget(target) {
         getAttr(node, 'id'),
         getAttr(node, 'autocomplete'),
         getAttr(node, 'aria-label'),
+        getAttr(node, 'placeholder'),
       ].join(' ');
       if (SENSITIVE_ATTR_RE.test(hint)) return true;
     }

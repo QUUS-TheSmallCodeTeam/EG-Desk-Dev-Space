@@ -375,17 +375,20 @@ export async function runBriefCli(argv = process.argv.slice(2), {
           for (const lbl of ds.uncheckedLabels || []) writeOut(`  [ ] ${lbl}`)
         }
         const as = res.data?.approvalSummary
-        if (as && typeof as === 'object' && Number(as.total) > 0) {
-          const approved = Number.isFinite(Number(as.approved)) ? Number(as.approved) : 0
-          const pending = Number.isFinite(Number(as.pending)) ? Number(as.pending) : 0
-          const cancelled = Number.isFinite(Number(as.cancelled)) ? Number(as.cancelled) : 0
+        const safeCount = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0)
+        const safeStr = (v) => (typeof v === 'string' && v.trim() ? v.trim() : '')
+        if (as && typeof as === 'object' && safeCount(as.total) > 0) {
+          const approved = safeCount(as.approved)
+          const pending = safeCount(as.pending)
+          const cancelled = safeCount(as.cancelled)
           writeOut(`승인 영수증: 승인 ${approved} · 대기 ${pending} · 취소 ${cancelled}`)
           if (Array.isArray(as.receipts)) {
             for (const rec of as.receipts) {
               if (!rec || typeof rec !== 'object') continue
               const tag = rec.status === 'approved' ? '승인됨' : rec.status === 'cancelled' ? '취소됨' : '대기'
-              const label = rec.headline || rec.blockId || rec.requestId || '(unnamed)'
-              writeOut(`  [${tag}] ${label}${rec.targetLabel ? ` (${rec.targetLabel})` : ''}`)
+              const label = safeStr(rec.headline) || safeStr(rec.blockId) || safeStr(rec.requestId) || '(unnamed)'
+              const target = safeStr(rec.targetLabel)
+              writeOut(`  [${tag}] ${label}${target ? ` (${target})` : ''}`)
             }
           }
         }

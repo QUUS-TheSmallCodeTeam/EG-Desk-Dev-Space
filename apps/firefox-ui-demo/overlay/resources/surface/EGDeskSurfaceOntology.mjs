@@ -2052,6 +2052,15 @@ export function createOntologyZone(deps) {
       el('button', {
         type: 'button',
         class: 'egd-ontology-human-filter-btn egd-ontology-graph-ctrl-btn',
+        title: A.graphZoomOut || '-',
+        'aria-label': A.graphZoomOut || '-',
+        data: { testid: 'ontology-graph-zoom-out' },
+        onclick: (ev) => applyGraphZoom(1 / 1.2, ev),
+      }, '\u2212'),
+      zoomLabelEl,
+      el('button', {
+        type: 'button',
+        class: 'egd-ontology-human-filter-btn egd-ontology-graph-ctrl-btn',
         title: A.graphZoomIn || '+',
         'aria-label': A.graphZoomIn || '+',
         data: { testid: 'ontology-graph-zoom-in' },
@@ -2065,15 +2074,6 @@ export function createOntologyZone(deps) {
         data: { testid: 'ontology-graph-fit' },
         onclick: resetGraphCamera,
       }, A.graphFit || ''),
-      el('button', {
-        type: 'button',
-        class: 'egd-ontology-human-filter-btn egd-ontology-graph-ctrl-btn',
-        title: A.graphZoomOut || '-',
-        'aria-label': A.graphZoomOut || '-',
-        data: { testid: 'ontology-graph-zoom-out' },
-        onclick: (ev) => applyGraphZoom(1 / 1.2, ev),
-      }, '\u2212'),
-      zoomLabelEl,
     );
 
     const summaryBase = typeof A.graphFocusSummary === 'function'
@@ -2103,11 +2103,14 @@ export function createOntologyZone(deps) {
         fontSize: '11px',
         border: '1px solid var(--egd-outline, rgba(128,128,128,0.22))',
         background: 'var(--egd-surface-elevated, var(--egd-surface, #ffffff))',
+        maxWidth: 'calc(100% - 24px)',
+        overflow: 'hidden',
+        whiteSpace: 'nowrap',
         color: 'var(--egd-on-surface-variant, currentColor)',
         pointerEvents: 'none',
       },
     },
-      el('strong', { style: { color: 'var(--egd-on-surface, currentColor)' } },
+      el('strong', { style: { color: 'var(--egd-on-surface, currentColor)', flexShrink: '0' } },
         [summaryBase, liveSummaryBit].filter(Boolean).join(' \u00B7 ')),
       ...(searchSummaryBit ? [el('span', {
         class: `egd-ontology-graph-search-badge${gvm.searchMatchCount > 0 ? ' egd-ontology-graph-search-badge-match' : ''}`,
@@ -2121,7 +2124,9 @@ export function createOntologyZone(deps) {
             : 'var(--egd-on-surface-variant, currentColor)',
           fontWeight: '600',
         },
-      }, searchSummaryBit)] : (!hvm?.compact && A.graphHint ? [el('span', {}, A.graphHint)] : [])),
+      }, searchSummaryBit)] : (!hvm?.compact && A.graphHint ? [el('span', {
+        style: { overflow: 'hidden', textOverflow: 'ellipsis', minWidth: '0' },
+      }, A.graphHint)] : [])),
     );
 
     // Calm floating Korean node card when a node is clicked

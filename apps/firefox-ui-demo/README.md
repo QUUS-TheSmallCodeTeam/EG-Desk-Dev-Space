@@ -16,9 +16,9 @@
 - **50/50 Focus Split & KakaoTalk-Style Side Space Stack**: Seamless 1.0x Focus Mode (green traffic light), 50/50 Focus Split, square desktop iconification (yellow traffic light), and always-1.0x Side Space supporting both tabbed (`tabs`) and vertical multi-pane (`stack`) modes with deduplicated stack headers.
 
 ### Flagship Obsidian-Style Visual Ontology Graph
-- **Visual-First Default Surface**: Opens directly into an interactive full-height SVG constellation (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single segmented switcher: **`그래프 | 목록 | 실물 · 시간축`**.
+- **Visual-First Default Surface**: Opens directly into an interactive full-height SVG constellation (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single segmented switcher: **`그래프 | 목록 | 실물 · 시간축 | 기억`** (integrating live Agent Wiki memory under One Job, One Home with Read-Time Live ACL Re-Verification and Ownership-Based Forget).
 - **Live Physical & Quota Constellation**: Enriches the graph via `GET /ontology/graph?includeResources=1` with live macOS `vm_stat` machine telemetry nodes and expiring subscription quota nodes, instant side-by-side sync when quotas change in Settings, and `[현황 브리프]` inspection.
-- **Entity Frames & Bidirectional Sync**: Promote any subject onto the 2D Canvas via **`캔버스에 묶기`** (`EGDeskEntityFrames.sys.mjs`), bind live Browser/File/Terminal/Memo/Chat cards by drop, collapse into semantic entity tiles, and jump from an Entity Frame's `사실 N건` badge straight back to the highlighted active node in Visual Graph (`b8c3bec7`).
+- **Entity Frames & Bidirectional Sync**: Promote any subject onto the 2D Canvas via **`캔버스에 묶기`** (`EGDeskEntityFrames.sys.mjs`), bind live Browser/File/Terminal/Memo/Chat cards by drop, zoom smoothly across Macro/Meso/Micro Semantic Zoom with `[펼쳐두기]` Pin-Open and obstacle-aware inter-row gutter SVG Flow Edges, jump from an Entity Frame's `기억` button back to the highlighted active node in Visual Graph, or double-click any Visual Graph subject node to glide directly to its Canvas Concept Frame.
 - **1-Click Merge + Undo & WCAG AA Contrast**: Floating node detail cards offer `[캔버스에 묶기]`, 1-click duplicate `[합치기]` with `되돌리기` undo, and `[목록에서 자세히]`, styled to WCAG AA contrast across Light and Dark themes.
 
 ### Continuous Resource Utilization (`helper/resource-utilization.mjs`)
@@ -29,7 +29,7 @@
 ### 8-Tool External Agent MCP Stdio (`helper/egdesk-brief-mcp-stdio.mjs`)
 - Connects **Antigravity**, **Claude Code**, and other local MCP/CLI agents over loopback HTTP + SSE (`http://127.0.0.1:39218`) using 8 tools:
   - `egdesk_present_brief`, `egdesk_update_brief`, `egdesk_canvas_context`, `egdesk_brief_templates`, `egdesk_brief_list`, `egdesk_brief_get`, `egdesk_brief_dismiss`, `egdesk_resource_utilization`.
-- Renders 15 XSS-safe composable visual blocks (strict DOM/SVG APIs, zero `innerHTML`) and 9 built-in templates including `spatial-flow-walkthrough`, synchronized across **Mode B (`spatial-canvas`) <-> Mode A (Side-Dock / single card shell)** with `setTabHidden` Side-Dock auto-dedup (hiding the duplicate brief tab in both `tabs` and `stack` modes while expanded on Canvas, restoring cleanly on `⤡` collapse) and built-in Spatial Flow Tour choreography.
+- Renders 16 XSS-safe composable visual blocks (strict DOM/SVG APIs, zero `innerHTML`, including Philosophy #6 1st-person `approval-receipt` with `POST /v1/brief/:id/approval` persistence) and 9 built-in templates including `spatial-flow-walkthrough`, synchronized across **Mode B (`spatial-canvas`) <-> Mode A (Side-Dock / single card shell)** with `setTabHidden` Side-Dock auto-dedup (hiding the duplicate brief tab in both `tabs` and `stack` modes while expanded on Canvas, restoring cleanly on `⤡` collapse) and built-in Spatial Flow Tour choreography.
 - Full agent integration guide: [`docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) and installable skill [`docs/skills/egdesk-visual-brief/SKILL.md`](./docs/skills/egdesk-visual-brief/SKILL.md).
 
 ---
