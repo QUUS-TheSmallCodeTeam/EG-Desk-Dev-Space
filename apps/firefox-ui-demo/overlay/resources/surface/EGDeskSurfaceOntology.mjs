@@ -3951,7 +3951,7 @@ export function createOntologyZone(deps) {
                                   delete v2.agentWikiDetailCache[entryId];
                                   delete v2.agentWikiDetailCache[nextPageId];
                                 }
-                                v2.agentWikiExpandedId = nextPageId;
+                                v2.agentWikiExpandedId = null;
                                 v2.agentWikiNotice = H.wikiEditDone ? H.wikiEditDone(String(item.title || entryId)) : String(item.title || entryId);
                                 await triggerAgentWikiLoad();
                                 void toggleAgentWikiInspect('page', nextPageId);
