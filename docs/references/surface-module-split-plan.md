@@ -1,3 +1,5 @@
+> **Status: Historical proposal.** Early module-split proposal (many proposed filenames such as `EGDeskSurfaceSettings.mjs` and `EGDeskSurfaceBrowser.mjs` were never created); see [apps/firefox-ui-demo/docs/README.md](../../apps/firefox-ui-demo/docs/README.md) for the current shipped architecture.
+
 # 화면 파일 모듈 분리 계획
 
 > 2026-10-24 · 근거: `reference-adoption-map.md` 4.3 끝 문단(화면 차례가 전체 속도의 병목), 0장(레퍼런스 원칙·라이선스)

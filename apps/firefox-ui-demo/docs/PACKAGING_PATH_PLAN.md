@@ -1,3 +1,5 @@
+> **Status: Historical proposal.** Unapproved packaging/distribution options draft (`RT-02`, `D-R4..R6`); see [docs/README.md](./README.md) for the current shipped Firefox Shell architecture.
+
 # EGDesk 패키징 경로 계획 (RT-02 · D-R4~R6)
 
 작성: 2026-11-18, 브랜치 `claude/vision-packaging-plan-20261118` (base `0b66e1b`).

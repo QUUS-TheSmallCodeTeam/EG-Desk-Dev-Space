@@ -9,7 +9,7 @@ This document contains project reference context for Codex. It is not the Main a
 - Keep old experiments available for comparison, but do not extend both Firefox and Electron paths for the same feature without an explicit reason.
 
 ### Current Shipped Firefox Shell Baseline (`2026-12-11`)
-- **App Entry & Operations**: [`apps/firefox-ui-demo/README.md`](../../apps/firefox-ui-demo/README.md) covers pinned Node `v24.22.1`, macOS Enterprise Policy (`DisableAppUpdate=1`), CSS freeze zone (`eg-desk-surface.uc.css` `L1..L17856`) + `EVEMESSYCRAFT` zero-scheme-selector rules, and `hygiene-scan.sh` gates.
+- **App Entry & Operations**: [`apps/firefox-ui-demo/README.md`](../../apps/firefox-ui-demo/README.md) covers pinned Node `v24.22.1`, macOS Enterprise Policy (`DisableAppUpdate=1`), CSS freeze zone (`eg-desk-surface.uc.css` `L1..L17856`) + `EVEMESSYCRAFT` zero-scheme-selector rules, and external CI/harness `hygiene-scan.sh` gates.
 - **Physical-World Spatial Canvas UX**: [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md) defines `1동작=1액션` Drag-to-Snap, minimal icon Spatial Brief headers (`▶`, `+`, `↺`, `⤡`), warm Post-it memos, bidirectional `○` edge ports, Universal Drag-to-Chat (with active File filename prefill and centralized PII/secret/URL/file-path redaction via `EGDeskTextSanitizer.sys.mjs`), 50/50 Focus Split, and Dual Chat Side Space (`tabs` | `stack`).
 - **Flagship Visual Ontology Graph & Entity Frames**: [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) and [`ontology/index.md`](../../ontology/index.md) cover the visual-first Obsidian-style constellation (`그래프 | 목록 | 실물 · 시간축`), live `vm_stat` machine + expiring quota nodes, Entity Frames (`캔버스에 묶기`) with bidirectional active-node sync on `사실 N건` jump, and 1-click Merge + Undo.
 - **Continuous Resource Utilization**: [`EGDESK_RESOURCE_UTILIZATION_THEORY.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_RESOURCE_UTILIZATION_THEORY.md) defines `helper/resource-utilization.mjs` (Phases R1-R5, 73/73 real-corpus replay), macOS `vm_stat` active memory, local `0600` expiring quota reset schedules, Zero Paid-Credit Harvest, and the No Busywork Rule.
@@ -115,7 +115,7 @@ This document contains project reference context for Codex. It is not the Main a
 ## Testing Guidelines
 - For Firefox UI work, run `node --test` suites in `apps/firefox-ui-demo/scripts/` and `apps/firefox-ui-demo/helper/` using the pinned Node `v24.22.1` runtime with `--test-concurrency=2` and an isolated short `TMPDIR`.
 - Check Section 5 of [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) before editing test-pinned design/architecture docs.
-- Verify overlay changes through Firefox/Marionette or the existing helper scripts when practical, and keep `hygiene-scan.sh` `CLEAN` (zero secrets/keys, private names, emails, local home paths, or em-dashes).
+- Verify overlay changes through Firefox/Marionette or the existing helper scripts when practical, and keep the external CI/harness `hygiene-scan.sh` verification script (not tracked in this repository) `CLEAN` (zero secrets/keys, private names, emails, local home paths, or em-dashes).
 - Run `npm run typecheck` before treating legacy Electron/Vite code changes as ready.
 - Do not commit `node_modules/`, Rust `target/`, `.bak.*` files, persistent browser profiles, or local MCP/session artifacts.
 

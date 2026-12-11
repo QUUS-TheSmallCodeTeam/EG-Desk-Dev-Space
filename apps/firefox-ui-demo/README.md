@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell (`apps/firefox-ui-demo`)
 
-> **Platform Architecture (2026-12-11, `025a2f57`)**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph, and 8-tool external agent MCP bridge.
+> **Platform Architecture (2026-12-11, `b1105d88`)**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph, and 8-tool external agent MCP bridge.
 >
 > **Full Documentation Index**: See [`docs/README.md`](./docs/README.md) for the structured map of active specs, agent guides, runtime contracts, and historical archives.
 
@@ -85,7 +85,7 @@ In `apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css`:
 - Rules inside `/* EGD-DESIGN-V9-EVEMESSYCRAFT-BEGIN .. END */` enforce **zero `!important`**, **zero raw hex/rgb/hsl color literals**, and **zero scheme selectors** (`[data-egd-theme]` / `@media (prefers-color-scheme)`); theme adaptation flows exclusively through semantic design tokens.
 
 ### Hygiene & Deterministic Testing Gates
-- **Hygiene scan**: Every branch/commit must pass `hygiene-scan.sh <base-commit>` as `CLEAN` (zero API keys/tokens, zero private names, zero emails, zero local home directory paths, and zero em-dash characters).
+- **Hygiene scan**: Every branch/commit must pass the external CI/harness verification script (`hygiene-scan.sh <base-commit>`, maintained outside this repository) as `CLEAN` (zero API keys/tokens, zero private names, zero emails, zero local home directory paths, and zero em-dash characters).
 - **Deterministic tests**: Always run `node --test` using the pinned Node `v24.22.1` binary with `--test-concurrency=2` and an isolated short `TMPDIR`.
 
 ---

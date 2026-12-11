@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell Documentation Index
 
-- **Updated**: 2026-12-11 (`025a2f57`)
+- **Updated**: 2026-12-11 (`b1105d88`)
 - **Scope**: Authoritative map of active architecture specs, agent/MCP guides, runtime contracts, decision-loop logs, and historical archives under `apps/firefox-ui-demo/docs/`.
 - **App Entry**: [`../README.md`](../README.md) · **Repo Docs Entry**: [`../../../docs/README.md`](../../../docs/README.md)
 

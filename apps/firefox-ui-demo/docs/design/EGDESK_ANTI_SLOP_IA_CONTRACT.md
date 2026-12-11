@@ -101,7 +101,7 @@ The topbar holds strictly three quiet zones:
 Every PR or wave merge MUST pass all five automated gates:
 
 1. **CSS Virtual Zone Isolation & `EVEMESSYCRAFT` Purity**: In `apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css`, **0 bytes modified in `L1..L17856`**. All new styling lives strictly inside `/* ==== EGD-DESIGN-VIRTUAL-BEGIN ==== */` (`L17857+`), with **0 `!important`**, **0 raw hex/rgb/hsl color literals**, **0 `#NNN` tokens inside comments**, and **0 scheme selectors** (`[data-egd-theme]` / `@media (prefers-color-scheme)`) inside `EGD-DESIGN-V9-EVEMESSYCRAFT` (`22f42bcb`).
-2. **Hygiene Gate**: `hygiene-scan.sh <base-commit>` exits `CLEAN` (zero key-like strings matching `sk-[A-Za-z0-9_-]{20,}`, zero private names, zero emails, zero local home paths, zero em-dash characters `\u2014`).
+2. **Hygiene Gate**: The external CI/harness verification script (`hygiene-scan.sh <base-commit>`, maintained outside this repository) exits `CLEAN` (zero key-like strings matching `sk-[A-Za-z0-9_-]{20,}`, zero private names, zero emails, zero local home paths, zero em-dash characters `\u2014`).
 3. **Ontology Copy & Form Invariants**: `EGDeskOntologyMapV2.ONTOLOGY_WORLD_LOOP_COPY` retains its exact 18 keys; Human Map renders zero inline `<form>`, `<textarea>`, or `<select>` controls; zero literal Korean strings inside `EGD-DESIGN-V9-ONTOHUMANMAP-JS-BEGIN .. END`.
 4. **Deterministic Test Execution**: Always run Node tests with `--test-concurrency=2` and a short per-worker `TMPDIR`, never overlapping heavy test suites with live Firefox QA.
 5. **Single Live Window Hygiene**: After any live Firefox visual QA, verify strictly 1 live Firefox window remains with zero stray background processes.

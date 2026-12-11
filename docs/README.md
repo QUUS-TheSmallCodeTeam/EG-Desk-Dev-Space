@@ -50,7 +50,7 @@ Board가 새 Desk나 Canvas 자체를 뜻하지는 않습니다. 저장·공유�
 
 ## 개발 기준과 구현 자료
 
-현재 제품·구현 방향은 **Firefox shell**입니다 (`2026-12-11`, `b8c3bec7` 기준).
+현재 제품·구현 방향은 **Firefox shell**입니다 (`2026-12-11`, `b1105d88` 기준).
 
 - [Firefox Shell 구현 문서 전체 목차 (`apps/firefox-ui-demo/docs/README.md`)](../apps/firefox-ui-demo/docs/README.md) - 현행 아키텍처·설계 철학·아카이브 분류 지도
 - [Firefox Shell 앱 입구 (`apps/firefox-ui-demo/README.md`)](../apps/firefox-ui-demo/README.md) - 물리 기반 Spatial Canvas UX(`1동작=1액션` Drag-to-Snap, `▶ + ↺ ⤡` 아이콘 헤더, Post-it 메모, 양방향 `○` 포트, Universal Drag-to-Chat, 50/50 Focus Split), Obsidian 스타일 Visual Ontology Graph(`그래프 | 목록 | 실물 · 시간축`), 연속 자원 활용 엔진(`vm_stat`·`0600` 로컬 쿼터·Zero Paid-Credit Harvest), 8도구 Visual Brief MCP Stdio, 운영 규칙(Node `v24.22.1`, `DisableAppUpdate=1`, CSS 동결 구간)
@@ -81,7 +81,7 @@ Board가 새 Desk나 Canvas 자체를 뜻하지는 않습니다. 저장·공유�
 ## 참고·문서 운영
 
 <details>
-<summary>백서와 교육 자료 펼치기</summary>
+<summary>백서 펼치기</summary>
 
 ### 백서 (Whitepapers)
 
@@ -91,11 +91,6 @@ Board가 새 Desk나 Canvas 자체를 뜻하지는 않습니다. 저장·공유�
 
 EG-Desk 백서는 Production v8 한 개를 유지합니다. 구버전·Vision·영문 백서는 Git 이력에서
 확인할 수 있습니다. 현재 제품·기술 판단에는 위 Atlas·기술 계약·Firefox 구현 자료를 사용합니다.
-
-### 교육 자료
-
-기존 11월 29일 교육 세션의 환경 설정·첫 자동화 스크립트·실습 프로젝트 자료는 `edu/`에
-별도로 관리됩니다.
 
 </details>
 
