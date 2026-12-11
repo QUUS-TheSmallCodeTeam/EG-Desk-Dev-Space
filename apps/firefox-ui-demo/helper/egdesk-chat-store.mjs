@@ -41,6 +41,7 @@ function identifier(value, name) {
   if (typeof value !== 'string' || !value.trim() || value.length > 512 || value.includes('\0')) fail('INVALID_CHAT_RECORD', `${name} must be a non-empty identifier`)
   return value
 }
+const optionalIdentifier = (value, name) => (value === null || value === undefined ? null : identifier(value, name))
 function time(value, name = 'ts') {
   if (!Number.isSafeInteger(value) || value < 0) fail('INVALID_CHAT_RECORD', `${name} must be a millisecond timestamp`)
   return value
@@ -721,6 +722,55 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     const insert = db.prepare('INSERT INTO room_members (local_conversation_id, member_key, kind, profile_id, label, role, added_at, position) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
     members.forEach((member, index) => insert.run(localId, member.memberKey, member.kind, member.profileId, member.label, member.role, member.addedAt ?? saved.get(member.memberKey) ?? ts, index))
   }
+  const hasRoomAccountSegments = () => Boolean(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='room_account_segments'").get())
+  function recordTalkReceipt(row, eventKeyPrefix, event, details, rawTs) {
+    const ts = stamp(rawTs)
+    const eventKey = `${eventKeyPrefix}:${details.runId}`
+    return tx(() => {
+      const prior = q.event.get(row.local_conversation_id, eventKey)
+      if (prior) return { ...parse(prior.details_json), inserted: false }
+      appendCore(row, { eventKey, ts, event, details })
+      return { ...details, inserted: true }
+    })
+  }
+  function recordNativeTalkReceipt(input, keys, eventKeyPrefix, event, extraDetails = null) {
+    ensureOpen(); shape(input, keys)
+    const rows = q.native.all(identifier(input.conversationId, 'conversationId'))
+    if (rows.length !== 1) return null
+    const details = {
+      runId: identifier(input.runId, 'runId'),
+      answerId: optionalIdentifier(input.answerId, 'answerId'),
+      ...(extraDetails ? extraDetails(input) : null),
+      text: identifier(input.text, 'text'),
+    }
+    return recordTalkReceipt(rows[0], eventKeyPrefix, event, details, input.ts)
+  }
+  function recordThreadTalkReceipt(input, keys, actions, eventKeyPrefix, event, extraDetails) {
+    ensureOpen(); shape(input, keys)
+    const row = requireThread(input.clientThreadId)
+    if (!actions.includes(input.action)) fail('INVALID_CHAT_RECORD', `action must be ${actions.slice(0, -1).join(', ')} or ${actions.at(-1)}`)
+    const details = { runId: identifier(input.runId, 'runId'), answerId: optionalIdentifier(input.answerId, 'answerId'), action: input.action, ...extraDetails(input), text: identifier(input.text, 'text') }
+    return recordTalkReceipt(row, eventKeyPrefix, event, details, input.ts)
+  }
+  function listNativeTalkReceipts(conversationId, event) {
+    ensureOpen()
+    const rows = q.native.all(identifier(conversationId, 'conversationId'))
+    if (rows.length !== 1) return []
+    return db.prepare('SELECT details_json FROM events WHERE local_conversation_id=? AND event=? ORDER BY seq DESC LIMIT 200')
+      .all(rows[0].local_conversation_id, event)
+      .map(r => parse(r.details_json))
+      .filter(d => d && typeof d.runId === 'string' && typeof d.text === 'string').reverse()
+  }
+  function listThreadTalkReceipts(clientThreadId, event, extraFilter = null) {
+    ensureOpen()
+    const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
+    if (!row) return []
+    const later = db.prepare("SELECT COUNT(*) AS n FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq>?")
+    return db.prepare('SELECT seq, details_json FROM events WHERE local_conversation_id=? AND event=? ORDER BY seq DESC LIMIT 200')
+      .all(row.local_conversation_id, event)
+      .map(r => ({ ...parse(r.details_json), turnsSince: Number(later.get(row.local_conversation_id, r.seq).n) }))
+      .filter(d => typeof d.runId === 'string' && typeof d.text === 'string' && (!extraFilter || extraFilter(d))).reverse()
+  }
 
   return {
     createConversation(input) { ensureOpen(); return tx(() => create(input)) },
@@ -745,7 +795,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
         const rows = tx(() => {
           const n = CONVERSATION_TABLES.reduce((count, table) => count + Number(db.prepare(`DELETE FROM ${table} WHERE local_conversation_id=?`).run(id).changes), 0)
           // L1 c22: the room's account segments go with it (the table exists only after a switch)
-          return n + (db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='room_account_segments'").get() ? Number(db.prepare('DELETE FROM room_account_segments WHERE local_conversation_id=?').run(id).changes) : 0)
+          return n + (hasRoomAccountSegments() ? Number(db.prepare('DELETE FROM room_account_segments WHERE local_conversation_id=?').run(id).changes) : 0)
         })
         try { db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() } catch { /* a reader holds the WAL: it is truncated at the next checkpoint */ }
         return { deleted: true, rows, backups: scrubBackups(filename, key) }
@@ -967,7 +1017,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     roomSegments(clientThreadId) {
       ensureOpen()
       const row = requireThread(clientThreadId)
-      if (!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='room_account_segments'").get()) return []
+      if (!hasRoomAccountSegments()) return []
       return db.prepare('SELECT conversation_id, engine_id, engine_profile_id FROM room_account_segments WHERE local_conversation_id=? AND conversation_id IS NOT NULL ORDER BY seq').all(row.local_conversation_id)
         .map(r => ({ conversationId: r.conversation_id, engineId: r.engine_id ?? null, engineProfileId: r.engine_profile_id ?? null }))
     },
@@ -975,7 +1025,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     segmentOf(conversationId) {
       ensureOpen()
       const id = identifier(conversationId, 'conversationId')
-      if (!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='room_account_segments'").get()) return null
+      if (!hasRoomAccountSegments()) return null
       const r = db.prepare('SELECT s.engine_id, s.engine_profile_id, t.client_thread_id FROM room_account_segments s JOIN threads t ON t.local_conversation_id=s.local_conversation_id WHERE s.conversation_id=? ORDER BY s.seq LIMIT 1').get(id)
       return r ? { clientThreadId: r.client_thread_id, engineId: r.engine_id ?? null, engineProfileId: r.engine_profile_id ?? null } : null
     },
@@ -983,8 +1033,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     roomMemoryOwnerKey(clientThreadId) {
       ensureOpen()
       const row = requireThread(clientThreadId)
-      const has = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='room_account_segments'").get()
-      if (!has) return null
+      if (!hasRoomAccountSegments()) return null
       return db.prepare('SELECT memory_owner_key FROM room_account_segments WHERE local_conversation_id=? ORDER BY seq LIMIT 1').get(row.local_conversation_id)?.memory_owner_key ?? null
     },
     bindNative(input) { ensureOpen(); shape(input, ['clientThreadId', 'conversationId', 'engineId', 'engineProfileId', 'localRunId', 'runId', 'localMessageId', 'messageId']); return tx(() => bind(requireThread(input.clientThreadId), input)) },
@@ -1035,7 +1084,7 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
     setRoomBoard(input) {
       ensureOpen(); shape(input, ['clientThreadId', 'boardId', 'ts'])
       const row = requireThread(input.clientThreadId)
-      const boardId = input.boardId === null || input.boardId === undefined ? null : identifier(input.boardId, 'boardId')
+      const boardId = optionalIdentifier(input.boardId, 'boardId')
       const ts = stamp(input.ts)
       return tx(() => {
         const found = db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='board.bound' ORDER BY seq DESC LIMIT 1").get(row.local_conversation_id)
@@ -1050,24 +1099,10 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
      * in the room's own history (one per run, answerId + effort + receipt text); no new table or column. A repeat of the same run returns the first record.
      */
     recordSettingsTalk(input) {
-      ensureOpen(); shape(input, ['conversationId', 'runId', 'answerId', 'effort', 'text', 'ts'])
-      const rows = q.native.all(identifier(input.conversationId, 'conversationId'))
-      if (rows.length !== 1) return null
-      const row = rows[0]
-      const details = { runId: identifier(input.runId, 'runId'), answerId: input.answerId === null || input.answerId === undefined ? null : identifier(input.answerId, 'answerId'), effort: identifier(input.effort, 'effort'), text: identifier(input.text, 'text') }
-      const ts = stamp(input.ts)
-      return tx(() => {
-        const prior = q.event.get(row.local_conversation_id, `settings-talk:${details.runId}`)
-        if (prior) return { ...parse(prior.details_json), inserted: false }
-        appendCore(row, { eventKey: `settings-talk:${details.runId}`, ts, event: 'chat.settings.talk', details })
-        return { ...details, inserted: true }
-      })
+      return recordNativeTalkReceipt(input, ['conversationId', 'runId', 'answerId', 'effort', 'text', 'ts'], 'settings-talk', 'chat.settings.talk', i => ({ effort: identifier(i.effort, 'effort') }))
     },
     listSettingsTalk(conversationId) {
-      ensureOpen()
-      const rows = q.native.all(identifier(conversationId, 'conversationId'))
-      if (rows.length !== 1) return []
-      return db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='chat.settings.talk' ORDER BY seq DESC LIMIT 200").all(rows[0].local_conversation_id).map(r => parse(r.details_json)).filter(d => d && typeof d.runId === 'string' && typeof d.text === 'string').reverse()
+      return listNativeTalkReceipts(conversationId, 'chat.settings.talk')
     },
     /**
      * Flag EGDESK_BOARD_BIND_BY_TALK (default off in the callers): the receipt of a Board change made by talk, kept as 'chat.board.talk' events in the
@@ -1075,75 +1110,30 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
      * returns the first record. Listed oldest first with turnsSince: how many human messages the room accepted after the record.
      */
     recordBoardBindTalk(input) {
-      ensureOpen(); shape(input, ['clientThreadId', 'runId', 'answerId', 'action', 'boardId', 'prevBoardId', 'text', 'ts'])
-      const row = requireThread(input.clientThreadId)
-      const optional = (value, name) => (value === null || value === undefined ? null : identifier(value, name))
-      if (!['bind', 'clear', 'undo'].includes(input.action)) fail('INVALID_CHAT_RECORD', 'action must be bind, clear or undo')
-      const details = { runId: identifier(input.runId, 'runId'), answerId: optional(input.answerId, 'answerId'), action: input.action, boardId: optional(input.boardId, 'boardId'), prevBoardId: optional(input.prevBoardId, 'prevBoardId'), text: identifier(input.text, 'text') }
-      const ts = stamp(input.ts)
-      return tx(() => {
-        const prior = q.event.get(row.local_conversation_id, `board-talk:${details.runId}`)
-        if (prior) return { ...parse(prior.details_json), inserted: false }
-        appendCore(row, { eventKey: `board-talk:${details.runId}`, ts, event: 'chat.board.talk', details })
-        return { ...details, inserted: true }
-      })
+      return recordThreadTalkReceipt(input, ['clientThreadId', 'runId', 'answerId', 'action', 'boardId', 'prevBoardId', 'text', 'ts'], ['bind', 'clear', 'undo'], 'board-talk', 'chat.board.talk', i => ({ boardId: optionalIdentifier(i.boardId, 'boardId'), prevBoardId: optionalIdentifier(i.prevBoardId, 'prevBoardId') }))
     },
     listBoardBindTalk(clientThreadId) {
-      ensureOpen()
-      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
-      if (!row) return []
-      const later = db.prepare("SELECT COUNT(*) AS n FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq>?")
-      return db.prepare("SELECT seq, details_json FROM events WHERE local_conversation_id=? AND event='chat.board.talk' ORDER BY seq DESC LIMIT 200").all(row.local_conversation_id)
-        .map(r => ({ ...parse(r.details_json), turnsSince: Number(later.get(row.local_conversation_id, r.seq).n) }))
-        .filter(d => typeof d.runId === 'string' && typeof d.text === 'string').reverse()
+      return listThreadTalkReceipts(clientThreadId, 'chat.board.talk')
     },
     /**
      * Flag EGDESK_RUN_PROJECT_BY_TALK (default off in the callers): the receipt of a request whose run project was changed by talk, kept as 'chat.project.talk'
      * events in the room's own history (one per run, answerId + receipt text); no new table or column. A repeat of the same run returns the first record.
      */
     recordRunProjectTalk(input) {
-      ensureOpen(); shape(input, ['conversationId', 'runId', 'answerId', 'text', 'ts'])
-      const rows = q.native.all(identifier(input.conversationId, 'conversationId'))
-      if (rows.length !== 1) return null
-      const row = rows[0]
-      const details = { runId: identifier(input.runId, 'runId'), answerId: input.answerId === null || input.answerId === undefined ? null : identifier(input.answerId, 'answerId'), text: identifier(input.text, 'text') }
-      const ts = stamp(input.ts)
-      return tx(() => {
-        const prior = q.event.get(row.local_conversation_id, `project-talk:${details.runId}`)
-        if (prior) return { ...parse(prior.details_json), inserted: false }
-        appendCore(row, { eventKey: `project-talk:${details.runId}`, ts, event: 'chat.project.talk', details })
-        return { ...details, inserted: true }
-      })
+      return recordNativeTalkReceipt(input, ['conversationId', 'runId', 'answerId', 'text', 'ts'], 'project-talk', 'chat.project.talk')
     },
     listRunProjectTalk(conversationId) {
-      ensureOpen()
-      const rows = q.native.all(identifier(conversationId, 'conversationId'))
-      if (rows.length !== 1) return []
-      return db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='chat.project.talk' ORDER BY seq DESC LIMIT 200").all(rows[0].local_conversation_id).map(r => parse(r.details_json)).filter(d => d && typeof d.runId === 'string' && typeof d.text === 'string').reverse()
+      return listNativeTalkReceipts(conversationId, 'chat.project.talk')
     },
     /**
      * Flag EGDESK_PROCEDURE_BY_TALK (default off in the callers): the receipt of a procedure change made by talk, kept as 'chat.procedure.talk' events in the room's
      * own history (one per run: answerId + receipt text, never a value); no new table or column. A repeat of the same run returns the first record.
      */
     recordProcedureTalk(input) {
-      ensureOpen(); shape(input, ['conversationId', 'runId', 'answerId', 'text', 'ts'])
-      const rows = q.native.all(identifier(input.conversationId, 'conversationId'))
-      if (rows.length !== 1) return null
-      const row = rows[0]
-      const details = { runId: identifier(input.runId, 'runId'), answerId: input.answerId === null || input.answerId === undefined ? null : identifier(input.answerId, 'answerId'), text: identifier(input.text, 'text') }
-      const ts = stamp(input.ts)
-      return tx(() => {
-        const prior = q.event.get(row.local_conversation_id, `procedure-talk:${details.runId}`)
-        if (prior) return { ...parse(prior.details_json), inserted: false }
-        appendCore(row, { eventKey: `procedure-talk:${details.runId}`, ts, event: 'chat.procedure.talk', details })
-        return { ...details, inserted: true }
-      })
+      return recordNativeTalkReceipt(input, ['conversationId', 'runId', 'answerId', 'text', 'ts'], 'procedure-talk', 'chat.procedure.talk')
     },
     listProcedureTalk(conversationId) {
-      ensureOpen()
-      const rows = q.native.all(identifier(conversationId, 'conversationId'))
-      if (rows.length !== 1) return []
-      return db.prepare("SELECT details_json FROM events WHERE local_conversation_id=? AND event='chat.procedure.talk' ORDER BY seq DESC LIMIT 200").all(rows[0].local_conversation_id).map(r => parse(r.details_json)).filter(d => d && typeof d.runId === 'string' && typeof d.text === 'string').reverse()
+      return listNativeTalkReceipts(conversationId, 'chat.procedure.talk')
     },
     /**
      * Flag EGDESK_BOARD_MEMBERSHIP_BY_TALK (default off in the callers): the receipt of a card's Board change made by talk, kept as 'chat.card.board.talk'
@@ -1152,27 +1142,10 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
      * conversation accepted after the record.
      */
     recordCardBoardTalk(input) {
-      ensureOpen(); shape(input, ['clientThreadId', 'runId', 'answerId', 'action', 'cardId', 'boardId', 'prevBoardId', 'cardTitle', 'text', 'ts'])
-      const row = requireThread(input.clientThreadId)
-      const optional = (value, name) => (value === null || value === undefined ? null : identifier(value, name))
-      if (!['add', 'remove', 'undo'].includes(input.action)) fail('INVALID_CHAT_RECORD', 'action must be add, remove or undo')
-      const details = { runId: identifier(input.runId, 'runId'), answerId: optional(input.answerId, 'answerId'), action: input.action, cardId: identifier(input.cardId, 'cardId'), boardId: optional(input.boardId, 'boardId'), prevBoardId: optional(input.prevBoardId, 'prevBoardId'), cardTitle: identifier(input.cardTitle, 'cardTitle'), text: identifier(input.text, 'text') }
-      const ts = stamp(input.ts)
-      return tx(() => {
-        const prior = q.event.get(row.local_conversation_id, `card-board-talk:${details.runId}`)
-        if (prior) return { ...parse(prior.details_json), inserted: false }
-        appendCore(row, { eventKey: `card-board-talk:${details.runId}`, ts, event: 'chat.card.board.talk', details })
-        return { ...details, inserted: true }
-      })
+      return recordThreadTalkReceipt(input, ['clientThreadId', 'runId', 'answerId', 'action', 'cardId', 'boardId', 'prevBoardId', 'cardTitle', 'text', 'ts'], ['add', 'remove', 'undo'], 'card-board-talk', 'chat.card.board.talk', i => ({ cardId: identifier(i.cardId, 'cardId'), boardId: optionalIdentifier(i.boardId, 'boardId'), prevBoardId: optionalIdentifier(i.prevBoardId, 'prevBoardId'), cardTitle: identifier(i.cardTitle, 'cardTitle') }))
     },
     listCardBoardTalk(clientThreadId) {
-      ensureOpen()
-      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
-      if (!row) return []
-      const later = db.prepare("SELECT COUNT(*) AS n FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq>?")
-      return db.prepare("SELECT seq, details_json FROM events WHERE local_conversation_id=? AND event='chat.card.board.talk' ORDER BY seq DESC LIMIT 200").all(row.local_conversation_id)
-        .map(r => ({ ...parse(r.details_json), turnsSince: Number(later.get(row.local_conversation_id, r.seq).n) }))
-        .filter(d => typeof d.runId === 'string' && typeof d.text === 'string' && typeof d.cardId === 'string').reverse()
+      return listThreadTalkReceipts(clientThreadId, 'chat.card.board.talk', d => typeof d.cardId === 'string')
     },
     /**
      * Flag EGDESK_MEMO_BY_TALK (default off in the callers, round p lane MEMOBYTALK): the receipt of a memo made or taken back by talk, kept as 'chat.memo.talk'
@@ -1180,26 +1153,10 @@ export function openChatStore({ dataDir, ownerScope } = {}) {
      * A repeat of the same run returns the first record. Listed oldest first with turnsSince: how many human messages the conversation accepted after the record.
      */
     recordMemoTalk(input) {
-      ensureOpen(); shape(input, ['clientThreadId', 'runId', 'answerId', 'action', 'memoId', 'text', 'ts'])
-      const row = requireThread(input.clientThreadId)
-      if (!['create', 'undo'].includes(input.action)) fail('INVALID_CHAT_RECORD', 'action must be create or undo')
-      const details = { runId: identifier(input.runId, 'runId'), answerId: input.answerId === null || input.answerId === undefined ? null : identifier(input.answerId, 'answerId'), action: input.action, memoId: identifier(input.memoId, 'memoId'), text: identifier(input.text, 'text') }
-      const ts = stamp(input.ts)
-      return tx(() => {
-        const prior = q.event.get(row.local_conversation_id, `memo-talk:${details.runId}`)
-        if (prior) return { ...parse(prior.details_json), inserted: false }
-        appendCore(row, { eventKey: `memo-talk:${details.runId}`, ts, event: 'chat.memo.talk', details })
-        return { ...details, inserted: true }
-      })
+      return recordThreadTalkReceipt(input, ['clientThreadId', 'runId', 'answerId', 'action', 'memoId', 'text', 'ts'], ['create', 'undo'], 'memo-talk', 'chat.memo.talk', i => ({ memoId: identifier(i.memoId, 'memoId') }))
     },
     listMemoTalk(clientThreadId) {
-      ensureOpen()
-      const row = q.thread.get(identifier(clientThreadId, 'clientThreadId'))
-      if (!row) return []
-      const later = db.prepare("SELECT COUNT(*) AS n FROM events WHERE local_conversation_id=? AND event='message.accepted' AND seq>?")
-      return db.prepare("SELECT seq, details_json FROM events WHERE local_conversation_id=? AND event='chat.memo.talk' ORDER BY seq DESC LIMIT 200").all(row.local_conversation_id)
-        .map(r => ({ ...parse(r.details_json), turnsSince: Number(later.get(row.local_conversation_id, r.seq).n) }))
-        .filter(d => typeof d.runId === 'string' && typeof d.text === 'string' && typeof d.memoId === 'string').reverse()
+      return listThreadTalkReceipts(clientThreadId, 'chat.memo.talk', d => typeof d.memoId === 'string')
     },
     /**
      * Flag EGDESK_TALK_RESULTS_TO_ENGINE (default off in the callers): the talk receipts of the conversation's last `turns` human messages, read only.

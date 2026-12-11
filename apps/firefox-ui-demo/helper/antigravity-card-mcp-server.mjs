@@ -365,13 +365,17 @@ export function isOpaqueCardUrl(url, policy = null) {
   }
 }
 
+function emptyUrlInfo() {
+  return { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+}
+
 function classifyCardUrl(raw, maxChars = ANTIGRAVITY_CARD_MCP_LIMITS.maxUrlChars, policy = null) {
   if (hasOpaquePolicy(policy)) {
     return { url: null, host: null, path: null, opaque: true, nonHttp: false, present: true }
   }
-  if (typeof raw !== 'string') return { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+  if (typeof raw !== 'string') return emptyUrlInfo()
   const trimmed = raw.trim()
-  if (!trimmed) return { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+  if (!trimmed) return emptyUrlInfo()
   if (trimmed.length > maxChars || /[\u0000-\u0020\u007f]/.test(trimmed)) {
     return { url: null, host: null, path: null, opaque: false, nonHttp: true, present: true }
   }
@@ -478,6 +482,14 @@ function cardTitleFromDeskCard(card, limits) {
   return ''
 }
 
+function collectMemoTextParts(memo) {
+  const parts = [typeof memo.text === 'string' ? memo.text : '']
+  for (const reply of Array.isArray(memo.replies) ? memo.replies : []) {
+    if (typeof reply?.text === 'string') parts.push(reply.text)
+  }
+  return parts.filter(Boolean)
+}
+
 function deskCardText(card, state) {
   const rt = plainObject(card?.runtimeState) ? card.runtimeState : {}
   if (Array.isArray(rt.visibleText)) return rt.visibleText
@@ -488,13 +500,7 @@ function deskCardText(card, state) {
   if (typeof card?.text === 'string') return card.text
   if (card?.type === 'memo' && Array.isArray(state?.memos)) {
     const memo = state.memos.find(m => plainObject(m) && m.id === card.id)
-    if (memo) {
-      const parts = [typeof memo.text === 'string' ? memo.text : '']
-      for (const reply of Array.isArray(memo.replies) ? memo.replies : []) {
-        if (typeof reply?.text === 'string') parts.push(reply.text)
-      }
-      return parts.filter(Boolean)
-    }
+    if (memo) return collectMemoTextParts(memo)
   }
   return null
 }
@@ -781,10 +787,12 @@ function hasBoardOverlap(itemBoards, allowedBoards) {
   return false
 }
 
+function conflictScope() {
+  return { mode: 'strict', allowedBoards: new Set(), explicitCardIds: new Set(), liveCardIds: new Set(), includeUnscoped: false, conflict: true }
+}
+
 function resolveCardScope(ctx, state, liveCardIds, resolveScopeFn = null) {
-  if (ctx?.scopeConflict === true) {
-    return { mode: 'strict', allowedBoards: new Set(), explicitCardIds: new Set(), liveCardIds: new Set(), includeUnscoped: false, conflict: true }
-  }
+  if (ctx?.scopeConflict === true) return conflictScope()
   let resolved = null
   if (typeof resolveScopeFn === 'function') {
     try {
@@ -792,9 +800,7 @@ function resolveCardScope(ctx, state, liveCardIds, resolveScopeFn = null) {
       if (plainObject(extra)) resolved = extra
     } catch {}
   }
-  if (resolved?.scopeConflict === true) {
-    return { mode: 'strict', allowedBoards: new Set(), explicitCardIds: new Set(), liveCardIds: new Set(), includeUnscoped: false, conflict: true }
-  }
+  if (resolved?.scopeConflict === true) return conflictScope()
   // When resolveScopeFn returns an authoritative scope (backed by chatStore/deskStore),
   // it completely replaces untrusted boardId/boardIds/roomScope/allowedCardIds on ctx.
   const merged = resolved?.authoritative === true
@@ -854,9 +860,7 @@ function resolveCardScope(ctx, state, liveCardIds, resolveScopeFn = null) {
   if (primaryBoards.size > 0 && roomScopeBoards.size > 0) {
     const expandedPrimary = expandBoardIdentifiers(state, primaryBoards)
     for (const b of roomScopeBoards) {
-      if (!expandedPrimary.has(b)) {
-        return { mode: 'strict', allowedBoards: new Set(), explicitCardIds: new Set(), liveCardIds: new Set(), includeUnscoped: false, conflict: true }
-      }
+      if (!expandedPrimary.has(b)) return conflictScope()
     }
     for (const b of expandedPrimary) allowedBoards.add(b)
   } else {
@@ -903,6 +907,37 @@ function isItemInScope(cardId, itemBoards, scope, { deskBoards = itemBoards } = 
     return scope.explicitCardIds.has(cardId) || scope.liveCardIds.has(cardId)
   }
   return true
+}
+
+function resolveScopedItemBoards(item, state, screen, cardId, { preferDeskBoards = true } = {}) {
+  const deskBoards = itemBoardIdentifiers(item, state, null, cardId)
+  const allBoards = preferDeskBoards && deskBoards.size > 0
+    ? deskBoards
+    : itemBoardIdentifiers(null, state, screen, cardId)
+  return { deskBoards, allBoards }
+}
+
+function isScopedItemAllowed(item, state, screen, cardId, scope, options) {
+  const { deskBoards, allBoards } = resolveScopedItemBoards(item, state, screen, cardId, options)
+  return isItemInScope(cardId, allBoards, scope, { deskBoards })
+}
+
+function refusedCard(cardId, code) {
+  return { isError: false, body: { status: 'refused', code, cardId, readOnly: true } }
+}
+
+function cardReadOk({ status = 'read', source, cardId, type, title, urlInfo = null, visibleText = [], truncated = false, liveError = null }) {
+  return {
+    isError: false,
+    body: {
+      status, readOnly: true, source, cardId, type, title,
+      url: urlInfo ? urlInfo.url : null,
+      host: urlInfo ? urlInfo.host : null,
+      path: urlInfo ? urlInfo.path : null,
+      visibleText, truncated,
+      ...(liveError ? { liveErrorCode: liveError.code } : {}),
+    },
+  }
 }
 
 /**
@@ -998,11 +1033,7 @@ export function createEgdeskReadOnlyCardReader({
         const screen = screenById.get(cardId)
         const deskCard = deskCardById.get(cardId) || null
         // Use authoritative deskStore ownership only (ignore untrusted live.boardId / sourceRef.boardId).
-        const deskBoards = itemBoardIdentifiers(deskCard, state, null, cardId)
-        const liveBoards = deskBoards.size > 0
-          ? deskBoards
-          : itemBoardIdentifiers(null, state, screen, cardId)
-        if (!isItemInScope(cardId, liveBoards, scope, { deskBoards })) continue
+        if (!isScopedItemAllowed(deskCard, state, screen, cardId, scope)) continue
         const livePolicy = cardSecurityPolicy(live, screen)
         const deskPolicy = deskCard ? cardSecurityPolicy(deskCard, screen) : null
         const policy = {
@@ -1016,7 +1047,7 @@ export function createEgdeskReadOnlyCardReader({
         const rawDeskUrl = deskType === 'browser' ? (deskCard.runtimeState?.uri ?? deskCard.sourceRef?.uri ?? null) : null
         const deskUrlInfo = rawDeskUrl != null
           ? classifyCardUrl(rawDeskUrl, L.maxUrlChars, policy)
-          : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+          : emptyUrlInfo()
         const isOpaque = live.opaque === true
           || screen?.opaque === true
           || hasOpaquePolicy(policy)
@@ -1043,9 +1074,7 @@ export function createEgdeskReadOnlyCardReader({
         const cardId = cleanLine(card.id, L.maxCardIdChars)
         if (!cardId) continue
         const screen = screenById.get(cardId)
-        const deskBoards = itemBoardIdentifiers(card, state, null, cardId)
-        const allBoards = deskBoards.size > 0 ? deskBoards : itemBoardIdentifiers(null, state, screen, cardId)
-        if (!isItemInScope(cardId, allBoards, scope, { deskBoards })) continue
+        if (!isScopedItemAllowed(card, state, screen, cardId, scope)) continue
         inScopeDeskCount++
         if (byId.size >= L.maxCards) continue
         if (byId.has(cardId)) continue
@@ -1054,7 +1083,7 @@ export function createEgdeskReadOnlyCardReader({
         const rawUrl = type === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
         const urlInfo = type === 'browser'
           ? classifyCardUrl(rawUrl, L.maxUrlChars, policy)
-          : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+          : emptyUrlInfo()
         const isOpaque = screen?.opaque === true || hasOpaquePolicy(policy) || (type === 'browser' && (urlInfo.opaque || urlInfo.nonHttp))
         const title = isOpaque ? '' : (cardTitleFromDeskCard(card, L) || screen?.title || '')
         const hasDeskText = deskCardText(card, state) !== null
@@ -1079,9 +1108,7 @@ export function createEgdeskReadOnlyCardReader({
         const cardId = cleanLine(memo.id, L.maxCardIdChars)
         if (!cardId || byId.has(cardId)) continue
         const screen = screenById.get(cardId)
-        const deskBoards = itemBoardIdentifiers(memo, state, null, cardId)
-        const allBoards = deskBoards.size > 0 ? deskBoards : itemBoardIdentifiers(null, state, screen, cardId)
-        if (!isItemInScope(cardId, allBoards, scope, { deskBoards })) continue
+        if (!isScopedItemAllowed(memo, state, screen, cardId, scope)) continue
         const policy = cardSecurityPolicy(memo, screen)
         const isOpaque = screen?.opaque === true || hasOpaquePolicy(policy)
         const firstLine = cleanLine(typeof memo.text === 'string' ? memo.text.split(/\r?\n/, 1)[0] : '', L.maxTitleChars)
@@ -1099,9 +1126,7 @@ export function createEgdeskReadOnlyCardReader({
       for (const [cardId, screen] of screenById.entries()) {
         if (byId.size >= L.maxCards) break
         if (byId.has(cardId)) continue
-        const deskBoards = itemBoardIdentifiers(null, state, null, cardId)
-        const allBoards = itemBoardIdentifiers(null, state, screen, cardId)
-        if (!isItemInScope(cardId, allBoards, scope, { deskBoards })) continue
+        if (!isScopedItemAllowed(null, state, screen, cardId, scope, { preferDeskBoards: false })) continue
         const isOpaque = screen.opaque === true || hasOpaquePolicy(screen)
         byId.set(cardId, {
           cardId,
@@ -1153,13 +1178,10 @@ export function createEgdeskReadOnlyCardReader({
       const scope = resolveCardScope(ctx, state, liveCardIds, resolveScope)
 
       // Use authoritative deskStore ownership only (never union untrusted liveItem.boardId).
-      const deskBoards = itemBoardIdentifiers(card || memo, state, null, id)
-      const allBoards = deskBoards.size > 0
-        ? deskBoards
-        : itemBoardIdentifiers(null, state, screen, id)
+      const { deskBoards, allBoards } = resolveScopedItemBoards(card || memo, state, screen, id)
       const knownItem = card || memo || screen || liveItem || allBoards.size > 0
       if ((knownItem || scope.conflict === true) && !isItemInScope(id, allBoards, scope, { deskBoards })) {
-        return { isError: false, body: { status: 'refused', code: 'CARD_OUT_OF_SCOPE', cardId: id, readOnly: true } }
+        return refusedCard(id, 'CARD_OUT_OF_SCOPE')
       }
 
       const deskPolicy = cardSecurityPolicy(card, screen)
@@ -1167,7 +1189,7 @@ export function createEgdeskReadOnlyCardReader({
       const deskRawUrl = deskType === 'browser' ? (card.runtimeState?.uri ?? card.sourceRef?.uri ?? null) : null
       const deskUrlInfo = deskType === 'browser'
         ? classifyCardUrl(deskRawUrl, L.maxUrlChars, deskPolicy)
-        : { url: null, host: null, path: null, opaque: false, nonHttp: false, present: false }
+        : emptyUrlInfo()
 
       // Pre-call opaque/non-http block: always block sensitive/auth-opaque/policy-excluded
       // cards and non-http(s) browser URLs regardless of whether observeLiveCard is set.
@@ -1175,7 +1197,7 @@ export function createEgdeskReadOnlyCardReader({
         if (typeof onOpaqueLiveCardBlocked === 'function') {
           try { onOpaqueLiveCardBlocked(id, ctx) } catch {}
         }
-        return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+        return refusedCard(id, 'BROWSER_CARD_OPAQUE')
       }
 
       // 1. Live browser card observation (strictly read-only).
@@ -1185,19 +1207,17 @@ export function createEgdeskReadOnlyCardReader({
         try {
           live = await observeLiveCard(id, ctx)
         } catch (err) {
-          if (err?.code === 'BROWSER_CARD_OPAQUE') {
-            return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
-          }
+          if (err?.code === 'BROWSER_CARD_OPAQUE') return refusedCard(id, 'BROWSER_CARD_OPAQUE')
           const errCode = typeof err?.code === 'string' && /^[A-Z0-9_]{1,64}$/.test(err.code) ? err.code : 'BROWSER_OBSERVATION_UNAVAILABLE'
           liveError = { code: errCode, message: 'Live Browser observation failed' }
           live = null
         }
         if (plainObject(live)) {
           if (live.outOfScope === true || (live.status === 'refused' && live.code === 'CARD_OUT_OF_SCOPE')) {
-            return { isError: false, body: { status: 'refused', code: 'CARD_OUT_OF_SCOPE', cardId: id, readOnly: true } }
+            return refusedCard(id, 'CARD_OUT_OF_SCOPE')
           }
           if (live.opaque === true || (live.status === 'refused' && live.code === 'BROWSER_CARD_OPAQUE')) {
-            return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+            return refusedCard(id, 'BROWSER_CARD_OPAQUE')
           }
           if (plainObject(live.error) && typeof live.error.code === 'string') {
             const errCode = /^[A-Z0-9_]{1,64}$/.test(live.error.code) ? live.error.code : 'BROWSER_OBSERVATION_UNAVAILABLE'
@@ -1210,26 +1230,19 @@ export function createEgdeskReadOnlyCardReader({
             const rawLiveUrl = live.url ?? live.uri
             const urlInfo = classifyCardUrl(rawLiveUrl, L.maxUrlChars, livePolicy)
             if (hasOpaquePolicy(livePolicy) || urlInfo.opaque || urlInfo.nonHttp) {
-              return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+              return refusedCard(id, 'BROWSER_CARD_OPAQUE')
             }
             const rawText = live.visibleText ?? live.text ?? live.lines ?? []
             const { lines, truncated } = condenseVisibleText(rawText, L)
-            return {
-              isError: false,
-              body: {
-                status: 'read',
-                readOnly: true,
-                source: 'live',
-                cardId: id,
-                type: cleanLine(live.type, 40) || 'browser',
-                title: cleanLine(live.title ?? lines[0] ?? '', L.maxTitleChars),
-                url: urlInfo.url,
-                host: urlInfo.host,
-                path: urlInfo.path,
-                visibleText: lines,
-                truncated: truncated || live.truncated === true,
-              },
-            }
+            return cardReadOk({
+              source: 'live',
+              cardId: id,
+              type: cleanLine(live.type, 40) || 'browser',
+              title: cleanLine(live.title ?? lines[0] ?? '', L.maxTitleChars),
+              urlInfo,
+              visibleText: lines,
+              truncated: truncated || live.truncated === true,
+            })
           }
         }
       }
@@ -1239,99 +1252,47 @@ export function createEgdeskReadOnlyCardReader({
         const type = deskType
         const urlInfo = deskUrlInfo
         if (hasOpaquePolicy(deskPolicy) || (type === 'browser' && (urlInfo.opaque || urlInfo.nonHttp))) {
-          return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+          return refusedCard(id, 'BROWSER_CARD_OPAQUE')
         }
         const title = cardTitleFromDeskCard(card, L)
         const rawText = liveError ? null : deskCardText(card, state)
         if (rawText !== null) {
           const { lines, truncated } = condenseVisibleText(rawText, L)
-          return {
-            isError: false,
-            body: {
-              status: 'read',
-              readOnly: true,
-              source: 'desk',
-              cardId: id,
-              type,
-              title,
-              url: urlInfo.url,
-              host: urlInfo.host,
-              path: urlInfo.path,
-              visibleText: lines,
-              truncated,
-            },
-          }
+          return cardReadOk({ source: 'desk', cardId: id, type, title, urlInfo, visibleText: lines, truncated })
         }
-        return {
-          isError: false,
-          body: {
-            status: 'metadata_only',
-            readOnly: true,
-            source: 'desk',
-            cardId: id,
-            type,
-            title,
-            url: urlInfo.url,
-            host: urlInfo.host,
-            path: urlInfo.path,
-            visibleText: [],
-            truncated: false,
-            ...(liveError ? { liveErrorCode: liveError.code } : {}),
-          },
-        }
+        return cardReadOk({ status: 'metadata_only', source: 'desk', cardId: id, type, title, urlInfo, liveError })
       }
 
       // 3. Standalone Desk memo lookup.
       if (memo) {
         if (hasOpaquePolicy(cardSecurityPolicy(memo, screen))) {
-          return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+          return refusedCard(id, 'BROWSER_CARD_OPAQUE')
         }
-        const parts = [typeof memo.text === 'string' ? memo.text : '']
-        for (const reply of Array.isArray(memo.replies) ? memo.replies : []) {
-          if (typeof reply?.text === 'string') parts.push(reply.text)
-        }
-        const { lines, truncated } = condenseVisibleText(parts, L)
-        return {
-          isError: false,
-          body: {
-            status: 'read',
-            readOnly: true,
-            source: 'desk',
-            cardId: id,
-            type: 'memo',
-            title: cleanLine(memo.title, L.maxTitleChars) || lines[0] || 'Memo',
-            url: null,
-            host: null,
-            path: null,
-            visibleText: lines,
-            truncated,
-          },
-        }
+        const { lines, truncated } = condenseVisibleText(collectMemoTextParts(memo), L)
+        return cardReadOk({
+          source: 'desk',
+          cardId: id,
+          type: 'memo',
+          title: cleanLine(memo.title, L.maxTitleChars) || lines[0] || 'Memo',
+          visibleText: lines,
+          truncated,
+        })
       }
 
       // 4. Screen snapshot window metadata fallback.
       const win = screen
       if (win) {
         if (win.opaque === true || hasOpaquePolicy(cardSecurityPolicy(win))) {
-          return { isError: false, body: { status: 'refused', code: 'BROWSER_CARD_OPAQUE', cardId: id, readOnly: true } }
+          return refusedCard(id, 'BROWSER_CARD_OPAQUE')
         }
-        return {
-          isError: false,
-          body: {
-            status: 'metadata_only',
-            readOnly: true,
-            source: 'screen',
-            cardId: id,
-            type: cleanLine(win.kind, 40) || 'card',
-            title: cleanLine(win.title, L.maxTitleChars),
-            url: null,
-            host: null,
-            path: null,
-            visibleText: [],
-            truncated: false,
-            ...(liveError ? { liveErrorCode: liveError.code } : {}),
-          },
-        }
+        return cardReadOk({
+          status: 'metadata_only',
+          source: 'screen',
+          cardId: id,
+          type: cleanLine(win.kind, 40) || 'card',
+          title: cleanLine(win.title, L.maxTitleChars),
+          liveError,
+        })
       }
 
       if (liveError) {

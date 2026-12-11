@@ -436,6 +436,17 @@ function normalizeActionItem(raw, index, errors, pathPrefix) {
   return null;
 }
 
+function normalizeOptionalCardRef(rawCardRef, fallbackLabel, index, pathPrefix) {
+  if (!PLAIN_OBJ(rawCardRef)) return null;
+  const refErrors = [];
+  return normalizeSpotlightTarget(
+    { label: rawCardRef.label || fallbackLabel, ...rawCardRef },
+    index,
+    refErrors,
+    pathPrefix
+  ) || null;
+}
+
 function normalizeBlock(raw, index, errors, usedBlockIds) {
   const prefix = `blocks[${index}]`;
   if (!PLAIN_OBJ(raw)) {
@@ -540,17 +551,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         const group = cleanSingleLine(n.group, 48);
         const spotlightCardId = cleanToken(n.spotlightCardId);
         const spatial = normalizeSpatialHint(n);
-        let cardRef = null;
-        if (PLAIN_OBJ(n.cardRef)) {
-          const refErrors = [];
-          const normalizedRef = normalizeSpotlightTarget(
-            { label: n.cardRef.label || label, ...n.cardRef },
-            i,
-            refErrors,
-            `${prefix}.nodes[${i}].cardRef`
-          );
-          if (normalizedRef) cardRef = normalizedRef;
-        }
+        const cardRef = normalizeOptionalCardRef(n.cardRef, label, i, `${prefix}.nodes[${i}].cardRef`);
         nodes.push({
           id: nodeId,
           label,
@@ -798,17 +799,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         const value = Math.round(num * 100) / 100;
         const valueText = cleanSingleLine(item.valueText, 32);
         const caption = cleanSingleLine(item.caption, 120);
-        let cardRef = null;
-        if (PLAIN_OBJ(item.cardRef)) {
-          const refErrors = [];
-          const normalizedRef = normalizeSpotlightTarget(
-            { label: item.cardRef.label || label, ...item.cardRef },
-            i,
-            refErrors,
-            `${prefix}.items[${i}].cardRef`
-          );
-          if (normalizedRef) cardRef = normalizedRef;
-        }
+        const cardRef = normalizeOptionalCardRef(item.cardRef, label, i, `${prefix}.items[${i}].cardRef`);
         items.push({
           label,
           value,
@@ -854,17 +845,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         const time = cleanSingleLine(item.time, 40);
         const detail = cleanSingleLine(item.detail, 300);
         const badge = cleanSingleLine(item.badge, 32);
-        let cardRef = null;
-        if (PLAIN_OBJ(item.cardRef)) {
-          const refErrors = [];
-          const normalizedRef = normalizeSpotlightTarget(
-            { label: item.cardRef.label || itemTitle, ...item.cardRef },
-            i,
-            refErrors,
-            `${prefix}.items[${i}].cardRef`
-          );
-          if (normalizedRef) cardRef = normalizedRef;
-        }
+        const cardRef = normalizeOptionalCardRef(item.cardRef, itemTitle, i, `${prefix}.items[${i}].cardRef`);
         items.push({
           id: cleanToken(item.id) || `tl-${i + 1}`,
           title: itemTitle,
@@ -920,17 +901,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
             };
           }
         }
-        let cardRef = null;
-        if (PLAIN_OBJ(rawTab.cardRef)) {
-          const refErrors = [];
-          const normalizedRef = normalizeSpotlightTarget(
-            { label: rawTab.cardRef.label || label, ...rawTab.cardRef },
-            i,
-            refErrors,
-            `${prefix}.tabs[${i}].cardRef`
-          );
-          if (normalizedRef) cardRef = normalizedRef;
-        }
+        const cardRef = normalizeOptionalCardRef(rawTab.cardRef, label, i, `${prefix}.tabs[${i}].cardRef`);
         tabs.push({
           id: tabId,
           label,
@@ -977,17 +948,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           const lbl = cleanSingleLine(item.label ?? item.name, 60);
           if (!lbl) continue;
           const detail = cleanSingleLine(item.detail, 120);
-          let cardRef = null;
-          if (PLAIN_OBJ(item.cardRef)) {
-            const refErrors = [];
-            const normalizedRef = normalizeSpotlightTarget(
-              { label: item.cardRef.label || lbl, ...item.cardRef },
-              j,
-              refErrors,
-              `${prefix}.layers[${i}].items[${j}].cardRef`
-            );
-            if (normalizedRef) cardRef = normalizedRef;
-          }
+          const cardRef = normalizeOptionalCardRef(item.cardRef, lbl, j, `${prefix}.layers[${i}].items[${j}].cardRef`);
           layerItems.push({
             label: lbl,
             tone: pickEnum(item.tone, VISUAL_BRIEF_TONES, 'neutral'),
@@ -1041,17 +1002,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         if (actorIds.has(actorId)) actorId = `${actorId}-${i + 1}`;
         actorIds.add(actorId);
         const sublabel = cleanSingleLine(rawActor.sublabel, 48);
-        let cardRef = null;
-        if (PLAIN_OBJ(rawActor.cardRef)) {
-          const refErrors = [];
-          const normalizedRef = normalizeSpotlightTarget(
-            { label: rawActor.cardRef.label || lbl, ...rawActor.cardRef },
-            i,
-            refErrors,
-            `${prefix}.actors[${i}].cardRef`
-          );
-          if (normalizedRef) cardRef = normalizedRef;
-        }
+        const cardRef = normalizeOptionalCardRef(rawActor.cardRef, lbl, i, `${prefix}.actors[${i}].cardRef`);
         actors.push({
           id: actorId,
           label: lbl,
@@ -1076,17 +1027,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
           continue;
         }
         const note = cleanSingleLine(m.note, 120);
-        let cardRef = null;
-        if (PLAIN_OBJ(m.cardRef)) {
-          const refErrors = [];
-          const normalizedRef = normalizeSpotlightTarget(
-            { label: m.cardRef.label || label, ...m.cardRef },
-            mIdx,
-            refErrors,
-            `${prefix}.messages[${mIdx}].cardRef`
-          );
-          if (normalizedRef) cardRef = normalizedRef;
-        }
+        const cardRef = normalizeOptionalCardRef(m.cardRef, label, mIdx, `${prefix}.messages[${mIdx}].cardRef`);
         messages.push({
           from,
           to,
@@ -1157,17 +1098,7 @@ function normalizeBlock(raw, index, errors, usedBlockIds) {
         const x = Math.max(0, Math.min(100, Math.round(px * 10) / 10));
         const y = Math.max(0, Math.min(100, Math.round(py * 10) / 10));
         const detail = cleanSingleLine(p.detail, 140);
-        let cardRef = null;
-        if (PLAIN_OBJ(p.cardRef)) {
-          const refErrors = [];
-          const normalizedRef = normalizeSpotlightTarget(
-            { label: p.cardRef.label || label, ...p.cardRef },
-            i,
-            refErrors,
-            `${prefix}.points[${i}].cardRef`
-          );
-          if (normalizedRef) cardRef = normalizedRef;
-        }
+        const cardRef = normalizeOptionalCardRef(p.cardRef, label, i, `${prefix}.points[${i}].cardRef`);
         points.push({
           id: cleanToken(p.id) || `qp-${i + 1}`,
           label,
@@ -2442,42 +2373,23 @@ function parseMarkdownTableBlock(headers, rawRows, heading, nextId) {
   const cleanHeaders = headers.map(h => cleanSingleLine(stripInlineMd(h), 48));
   const cleanRows = rawRows.map(cols => cols.map(c => cleanSingleLine(stripInlineMd(c), 120)));
 
-  // 2-column compare table (e.g. | Before | After | or | 장점 | 단점 |)
-  if (cleanHeaders.length === 2 && COMPARE_LEFT_RE.test(cleanHeaders[0]) && COMPARE_RIGHT_RE.test(cleanHeaders[1])) {
-    const mode = /pros?|장점/i.test(cleanHeaders[0]) ? 'pros-cons' : 'before-after';
-    const leftPoints = cleanRows.map(r => r[0]).filter(Boolean).slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
-    const rightPoints = cleanRows.map(r => r[1]).filter(Boolean).slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
+  // 2-column (| Before | After | or | 장점 | 단점 |) or 3-column (| 항목 | 수정 전 | 수정 후 |) compare table
+  const cmpOffset = cleanHeaders.length === 2 ? 0 : cleanHeaders.length === 3 ? 1 : -1;
+  if (cmpOffset >= 0 && COMPARE_LEFT_RE.test(cleanHeaders[cmpOffset]) && COMPARE_RIGHT_RE.test(cleanHeaders[cmpOffset + 1])) {
+    const leftHeading = cleanHeaders[cmpOffset];
+    const rightHeading = cleanHeaders[cmpOffset + 1];
+    const mode = /pros?|장점/i.test(leftHeading) ? 'pros-cons' : 'before-after';
+    const formatCell = (row, colIdx) => (cmpOffset === 1 && row[0] && row[colIdx] ? `${row[0]}: ${row[colIdx]}` : row[colIdx]);
+    const leftPoints = cleanRows.map(r => formatCell(r, cmpOffset)).filter(Boolean).slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
+    const rightPoints = cleanRows.map(r => formatCell(r, cmpOffset + 1)).filter(Boolean).slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
     if (leftPoints.length > 0 && rightPoints.length > 0) {
       return {
         id: nextId('cmp'),
         type: 'compare',
-        ...(heading ? { title: heading } : { title: `${cleanHeaders[0]} vs ${cleanHeaders[1]}` }),
+        title: heading || `${leftHeading} vs ${rightHeading}`,
         mode,
-        left: { heading: cleanHeaders[0], tone: mode === 'before-after' ? 'warning' : 'success', points: leftPoints },
-        right: { heading: cleanHeaders[1], tone: mode === 'pros-cons' ? 'warning' : 'success', points: rightPoints },
-      };
-    }
-  }
-
-  // 3-column Before/After comparison table (e.g. | 항목 | 수정 전 | 수정 후 |)
-  if (cleanHeaders.length === 3 && COMPARE_LEFT_RE.test(cleanHeaders[1]) && COMPARE_RIGHT_RE.test(cleanHeaders[2])) {
-    const mode = /pros?|장점/i.test(cleanHeaders[1]) ? 'pros-cons' : 'before-after';
-    const leftPoints = cleanRows
-      .map(r => (r[0] && r[1] ? `${r[0]}: ${r[1]}` : r[1]))
-      .filter(Boolean)
-      .slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
-    const rightPoints = cleanRows
-      .map(r => (r[0] && r[2] ? `${r[0]}: ${r[2]}` : r[2]))
-      .filter(Boolean)
-      .slice(0, VISUAL_BRIEF_LIMITS.maxComparePoints);
-    if (leftPoints.length > 0 && rightPoints.length > 0) {
-      return {
-        id: nextId('cmp'),
-        type: 'compare',
-        ...(heading ? { title: heading } : { title: `${cleanHeaders[1]} vs ${cleanHeaders[2]}` }),
-        mode,
-        left: { heading: cleanHeaders[1], tone: mode === 'before-after' ? 'warning' : 'success', points: leftPoints },
-        right: { heading: cleanHeaders[2], tone: mode === 'pros-cons' ? 'warning' : 'success', points: rightPoints },
+        left: { heading: leftHeading, tone: mode === 'before-after' ? 'warning' : 'success', points: leftPoints },
+        right: { heading: rightHeading, tone: mode === 'pros-cons' ? 'warning' : 'success', points: rightPoints },
       };
     }
   }
