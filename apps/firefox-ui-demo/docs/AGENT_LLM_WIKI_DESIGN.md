@@ -10,6 +10,7 @@
   2. **Situated POV · 시계열 하네스 합류**: §11의 'Agent 쪽(경험) vs 세계 쪽(원물)' 분리는 [`design/EGDESK_ONTOLOGY_WORLD.md`](./design/EGDESK_ONTOLOGY_WORLD.md)의 3중 경계 원칙과 일치하며, `W1`(사건 버스 축적)과 `W3`(`auditWikiHealth` 주기 점검)는 [`design/EGDESK_POV_TIMESERIAL_HARNESS.md`](./design/EGDESK_POV_TIMESERIAL_HARNESS.md)의 `H4/H5`(에포크 시계 · 이벤트 월드-틱 버스) 및 [`design/EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)의 소멸성 유휴 자원 활용 경로로 직결한다.
   3. **Karpathy 원형 대비 구조적 우위 유지**: 평면 `.md` 파일에 생성 모델이 직접 덮어쓰는 방식은 환각 석회화 위험이 크므로, 현행 **SQLite WAL 원본 + 결정 모델(객관식) 선택 + 코드 무결성 검사 + 비파괴 `supersedes` 체인**을 그대로 유지하고 `.md`/JSONL은 읽기·백업용 내보내기로만 둔다.
   4. **기억 쓰기 · 귀속 철학 확정 (owner 2026-12-12)**: 객관적 사건 사실은 자동 축적하고, 사람의 의도·결정·선호 해석만 확인을 거치며, 사람이 직접 수행한 보드 작업도 해당 보드 담당 에이전트가 조용히 참고 원천으로 귀속한다.
+  5. **조직 vs 개인 공유 경계 확정 (owner 2026-12-12)**: 세계 원물 사실(ERP 사용법 · 코드 지도 · 공용 문서 · 공식 정보)은 원물 접근 권한이 있는 에이전트끼리 자동 공유하고, 에이전트 개인 경험·대화 기억은 기본 비공개(`private-by-default`)로 유지하며 명시 승인된 항목만 조직 공유로 승격한다.
 
 ---
 
