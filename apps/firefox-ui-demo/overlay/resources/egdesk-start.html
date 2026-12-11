@@ -34,13 +34,25 @@
   .desk-entry .secondary { margin-top: 0; }
   @media (prefers-reduced-motion: reduce) { #start-desk { transition: none; } }
 /* EGD-FLAG-BEGIN EGDESK_DESK_REVEAL_TRANSITION */
-  :root[data-desk-reveal="on"] .desk-entry { margin-top: 18px; padding-top: 0; border-top: 0; }
+  :root[data-desk-reveal="on"] .desk-entry { margin-top: 20px; padding-top: 0; border-top: 0; }
   :root[data-desk-reveal="on"] .desk-entry .secondary { display: none; }
-  :root[data-desk-reveal="on"] #start-desk { margin: 0; padding: 6px 12px; border-color: transparent; background: transparent; color: var(--eg-muted); font-size: 13px; font-weight: 500; }
-  :root[data-desk-reveal="on"] #start-desk:hover { background: var(--eg-hover); color: var(--eg-ink); }
-  :root[data-desk-reveal="on"] #start-desk:focus-visible { color: var(--eg-ink); }
+  :root[data-desk-reveal="on"] #start-desk {
+    margin: 0;
+    padding: 8px 18px;
+    border: 1px solid var(--eg-line);
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--eg-hover) 55%, var(--eg-window));
+    color: var(--eg-ink);
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--eg-ink) 8%, transparent);
+    transition: background-color .15s ease, border-color .15s ease, color .15s ease;
+  }
+  :root[data-desk-reveal="on"] #start-desk:hover { border-color: var(--eg-accent); background: var(--eg-hover); color: var(--eg-ink); }
+  :root[data-desk-reveal="on"] #start-desk:active { border-color: var(--eg-accent); background: color-mix(in srgb, var(--eg-accent) 18%, var(--eg-window)); color: var(--eg-ink); }
+  :root[data-desk-reveal="on"] #start-desk:focus-visible { border-color: var(--eg-accent); color: var(--eg-ink); }
   @media (prefers-contrast: more), (forced-colors: active) {
-    :root[data-desk-reveal="on"] #start-desk { border-color: var(--eg-line); color: var(--eg-ink); }
+    :root[data-desk-reveal="on"] #start-desk { border-color: var(--eg-ink); background: var(--eg-window); color: var(--eg-ink); box-shadow: none; }
   }
   :root[data-egd-motion="reduce"] #start-desk { transition: none; }
 /* EGD-FLAG-END EGDESK_DESK_REVEAL_TRANSITION */

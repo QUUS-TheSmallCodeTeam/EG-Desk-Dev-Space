@@ -9,7 +9,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   compositeOver,
   contrastRatio,
@@ -17,6 +17,7 @@ import {
   readRootProperties,
   resolveColor,
 } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
+import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cssPath = path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css');
@@ -437,4 +438,389 @@ test('EVEMESSYCRAFT Physical-World Drag-to-Snap, Spatial Brief Icons, Edge Port,
     ),
     'high-contrast clears .egd-ontology-human-topics mask-image fade',
   );
+});
+
+function parseGeckoRgb(value) {
+  const str = String(value || '').trim();
+  const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(str);
+  if (m) return { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]), a: m[4] === undefined ? 1 : Number(m[4]) };
+  const s = /^color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/i.exec(str);
+  if (s) return { r: Number(s[1]) * 255, g: Number(s[2]) * 255, b: Number(s[3]) * 255, a: s[4] === undefined ? 1 : Number(s[4]) };
+  return null;
+}
+
+test('Video-audit R4B real Headless Gecko proof: namespace-safe rubber-band SVG stroke, 1024x768 zero bottom-chrome collision, 96x96 tile clearance, stacked Side-Dock titlebar suppression, cold-start CTA & calm memo toolbar', async (t) => {
+  let gecko;
+  try {
+    gecko = await launchHeadlessGecko({ prefix: 'r4b-video-css-' });
+  } catch (error) {
+    const reason = geckoSkipReason(error);
+    if (reason) return t.skip(reason);
+    throw error;
+  }
+  t.after(() => gecko.close());
+
+  await gecko.setViewport(1024, 768);
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)};
+    document.head.append(style);
+
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual');
+    root.setAttribute('data-egd-motion', 'reduce');
+    root.setAttribute('data-egd-theme', 'light');
+
+    const NS_SVG = 'http://www.w3.org/2000/svg';
+    document.body.innerHTML = \`
+      <div id="rb-host" style="position: fixed; inset: 0; pointer-events: none;"></div>
+
+      <div id="egd-zoom-indicator">
+        <button type="button" class="egd-zoom-button">-</button>
+        <button type="button" class="egd-zoom-value">53%</button>
+        <button type="button" class="egd-zoom-button">+</button>
+        <span class="egd-zoom-divider"></span>
+        <button type="button" class="egd-zoom-button">F</button>
+        <button type="button" class="egd-zoom-snap">맞춤</button>
+        <span class="egd-zoom-divider"></span>
+        <button type="button" class="egd-zoom-button">&larr;</button>
+      </div>
+
+      <div id="egd-dock" style="position: fixed;">
+        <div class="egd-dock-group">
+          <button type="button" class="egd-dock-btn">1</button>
+          <button type="button" class="egd-dock-btn">2</button>
+          <button type="button" class="egd-dock-btn">3</button>
+          <button type="button" class="egd-dock-btn">4</button>
+        </div>
+        <span class="egd-dock-divider"></span>
+        <div class="egd-dock-group">
+          <button type="button" class="egd-dock-btn">5</button>
+          <button type="button" class="egd-dock-btn">6</button>
+          <button type="button" class="egd-dock-btn">7</button>
+          <button type="button" class="egd-dock-btn">8</button>
+          <button type="button" class="egd-dock-btn">9</button>
+        </div>
+      </div>
+
+      <aside id="egd-side-dock" data-layout="stack">
+        <div class="egd-side-dock-head"><span class="egd-side-dock-stack-summary">사이드 스택 · 3</span></div>
+        <div class="egd-side-dock-stage" data-layout="stack">
+          <section id="sd-chat-item" class="egd-side-dock-stack-item egd-chat-drop-active" data-collapsed="false" style="flex: 1 1 0%;">
+            <div class="egd-side-dock-stack-head"><span class="egd-side-dock-stack-title">Codex</span></div>
+            <div class="egd-side-dock-stack-body">
+              <div class="egd-canvas-card egd-side-dock-card egd-chat-card"></div>
+            </div>
+          </section>
+          <section class="egd-side-dock-stack-item" data-collapsed="false" style="flex: 1 1 0%;">
+            <div class="egd-side-dock-stack-head"><span class="egd-side-dock-stack-title">기억 지도</span></div>
+            <div class="egd-side-dock-stack-body">
+              <div class="egd-canvas-card egd-side-dock-card egd-ontology-card">
+                <div id="sd-onto-header" class="egd-card-header">
+                  <div class="egd-desk-window-titlebar"><strong>기억 지도</strong></div>
+                </div>
+                <div class="egd-ontology-human">
+                  <div class="egd-ontology-human-bar">
+                    <div id="sd-onto-topics" class="egd-ontology-human-topics">
+                      <button type="button" class="egd-ontology-human-topic">회사 서버</button>
+                      <button type="button" class="egd-ontology-human-topic">디자인 검수</button>
+                      <button type="button" class="egd-ontology-human-topic">오리온-QA</button>
+                      <button type="button" class="egd-ontology-human-topic">결제 시스템</button>
+                      <button type="button" class="egd-ontology-human-topic">배포 체크리스트</button>
+                    </div>
+                  </div>
+                  <div class="egd-ontology-human-main">
+                    <div id="sd-onto-graph" class="egd-ontology-graph-canvas"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+          <section class="egd-side-dock-stack-item" data-collapsed="false" style="flex: 1 1 0%;">
+            <div class="egd-side-dock-stack-head"><span class="egd-side-dock-stack-title">운영 대시보드</span></div>
+            <div class="egd-side-dock-stack-body">
+              <div class="egd-canvas-card egd-side-dock-card egd-browser-card">
+                <div id="sd-browser-header" class="egd-card-header">
+                  <div id="sd-browser-titlebar" class="egd-desk-window-titlebar"><strong>운영 대시보드</strong></div>
+                  <div id="sd-browser-toolbar" class="egd-card-toolbar egd-desk-window-toolbar">
+                    <button type="button" class="egd-card-nav-btn">&larr;</button>
+                    <div class="egd-card-omnibox">internal.corp/server</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </aside>
+
+      <div id="tile-card" class="egd-canvas-card egd-browser-card egd-card-collapsed egd-entity-active" style="position: fixed; left: 40px; top: 40px; width: 920px; height: 640px;">
+        <div class="egd-card-header"></div>
+        <div id="tile-body" class="egd-minimized-tile" data-kind="browser">
+          <div id="tile-actions" class="egd-minimized-tile-actions">
+            <button id="tile-expand" type="button" class="egd-minimized-tile-btn egd-minimized-tile-expand">+</button>
+            <button id="tile-close" type="button" class="egd-minimized-tile-btn egd-minimized-tile-close">×</button>
+          </div>
+          <div id="tile-icon" class="egd-minimized-tile-icon"><span class="egd-minimized-tile-glyph">웹</span></div>
+          <div id="tile-title" class="egd-minimized-tile-title">운영 대시보드 · internal.corp</div>
+        </div>
+      </div>
+
+      <div id="memo-card" class="egd-canvas-card egd-memo-card egd-entity-active" data-memo-expanded="false" style="position: fixed; left: 180px; top: 40px; width: 240px; height: 160px;">
+        <div class="egd-card-header egd-desk-window-header">
+          <div class="egd-desk-window-titlebar"><strong class="egd-memo-title">메모 #1</strong></div>
+          <div id="memo-bar" class="egd-card-toolbar egd-desk-window-toolbar egd-memo-targetbar" style="display: flex;">
+            <span id="memo-anchor" class="egd-memo-anchor">eg-qa-vid2-ws-very-long-target-name</span>
+            <div id="memo-actions" class="egd-desk-window-actions">
+              <button id="memo-resolve" type="button" class="egd-memo-resolve egd-desk-window-action">해결</button>
+              <button id="memo-links" type="button" class="egd-memo-links egd-desk-window-action">연결</button>
+              <button id="memo-toggle" type="button" class="egd-memo-toggle egd-desk-window-action">펼치기</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="cold-browser" class="egd-canvas-card egd-browser-card egd-card-fullscreen" style="position: fixed; left: 40px; top: 240px; width: 520px; height: 60px;">
+        <div class="egd-card-header">
+          <div class="egd-card-toolbar"><button id="first-run-btn" type="button" class="egd-first-run-desk">책상</button></div>
+        </div>
+      </div>
+    \`;
+
+    const svg = document.createElementNS(NS_SVG, 'svg');
+    svg.setAttribute('class', 'egd-brief-spatial-rubber-edge');
+    const pathEl = document.createElementNS(NS_SVG, 'path');
+    pathEl.setAttribute('id', 'rb-path');
+    pathEl.setAttribute('class', 'egd-brief-spatial-rubber-edge');
+    pathEl.setAttribute('d', 'M 20 20 C 60 20, 80 80, 140 80');
+    svg.appendChild(pathEl);
+    document.getElementById('rb-host').appendChild(svg);
+  `);
+
+  const probe = `(() => {
+    const cs = (id) => getComputedStyle(document.getElementById(id));
+    const rc = (id) => {
+      const r = document.getElementById(id).getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const root = document.documentElement;
+
+    // Viewport 1024x768 check 1: Side-Dock collapsed
+    root.classList.remove('egd-side-dock-open', 'egd-side-dock-left');
+    root.classList.add('egd-side-dock-collapsed');
+    const collapsedZoom = rc('egd-zoom-indicator');
+    const collapsedDock = rc('egd-dock');
+
+    // Viewport 1024x768 check 2: Side-Dock expanded 420px on right
+    root.classList.remove('egd-side-dock-collapsed', 'egd-side-dock-left');
+    root.classList.add('egd-side-dock-open');
+    const openRightZoom = rc('egd-zoom-indicator');
+    const openRightDock = rc('egd-dock');
+    const openRightSide = rc('egd-side-dock');
+
+    // Viewport 1024x768 check 3: Side-Dock expanded 420px on left
+    root.classList.add('egd-side-dock-left');
+    const openLeftZoom = rc('egd-zoom-indicator');
+    const openLeftDock = rc('egd-dock');
+    const openLeftSide = rc('egd-side-dock');
+    root.classList.remove('egd-side-dock-left');
+
+    // Cold-start toolbar button check
+    root.classList.add('egd-initial-browser-focus');
+    const firstRunStyle = {
+      radius: cs('first-run-btn').borderTopLeftRadius,
+      borderColor: cs('first-run-btn').borderTopColor,
+      bg: cs('first-run-btn').backgroundColor,
+      color: cs('first-run-btn').color,
+    };
+    root.classList.remove('egd-initial-browser-focus');
+
+    return {
+      viewportW: window.innerWidth,
+      viewportH: window.innerHeight,
+      rbStroke: cs('rb-path').stroke,
+      rbFill: cs('rb-path').fill,
+      rbStrokeWidth: cs('rb-path').strokeWidth,
+      rbLinecap: cs('rb-path').strokeLinecap,
+      rbDasharray: cs('rb-path').strokeDasharray,
+      collapsedZoom,
+      collapsedDock,
+      openRightZoom,
+      openRightDock,
+      openRightSide,
+      openLeftZoom,
+      openLeftDock,
+      openLeftSide,
+      tileCard: rc('tile-card'),
+      tileBody: rc('tile-body'),
+      tileActions: rc('tile-actions'),
+      tileIcon: rc('tile-icon'),
+      tileTitle: rc('tile-title'),
+      tileExpandW: rc('tile-expand').width,
+      tileExpandH: rc('tile-expand').height,
+      sdOntoHeaderDisplay: cs('sd-onto-header').display,
+      sdOntoTopicsMask: cs('sd-onto-topics').maskImage,
+      sdOntoTopicsScrollbar: cs('sd-onto-topics').scrollbarWidth,
+      sdOntoGraphMinH: cs('sd-onto-graph').minHeight,
+      sdBrowserTitlebarDisplay: cs('sd-browser-titlebar').display,
+      sdBrowserToolbarDisplay: cs('sd-browser-toolbar').display,
+      sdChatDropOutline: cs('sd-chat-item').outlineStyle,
+      memoCard: rc('memo-card'),
+      memoAnchor: rc('memo-anchor'),
+      memoActions: rc('memo-actions'),
+      memoResolve: rc('memo-resolve'),
+      memoToggle: rc('memo-toggle'),
+      firstRunStyle,
+    };
+  })()`;
+
+  await gecko.setEmulatedMedia([
+    { name: 'prefers-color-scheme', value: 'light' },
+    { name: 'prefers-contrast', value: 'no-preference' },
+  ]);
+  const light = await gecko.eval(probe);
+
+  await gecko.exec(`document.documentElement.setAttribute('data-egd-theme', 'dark');`);
+  await gecko.setEmulatedMedia([
+    { name: 'prefers-color-scheme', value: 'dark' },
+    { name: 'prefers-contrast', value: 'no-preference' },
+  ]);
+  const dark = await gecko.eval(probe);
+
+  await gecko.setEmulatedMedia([
+    { name: 'prefers-color-scheme', value: 'dark' },
+    { name: 'prefers-contrast', value: 'more' },
+  ]);
+  const hcDark = await gecko.eval(probe);
+
+  for (const [label, snap] of [['light', light], ['dark', dark], ['hcDark', hcDark]]) {
+    assert.equal(snap.viewportW, 1024, `${label} viewport width is 1024`);
+    assert.equal(snap.viewportH, 768, `${label} viewport height is 768`);
+
+    // 1. @namespace-safe SVG rubber-band stroke
+    assert.notEqual(snap.rbStroke, 'none', `${label} SVG <path class="egd-brief-spatial-rubber-edge"> paints visible stroke (got ${snap.rbStroke})`);
+    assert.ok(parseGeckoRgb(snap.rbStroke), `${label} rubber-band stroke resolves to RGB (${snap.rbStroke})`);
+    assert.equal(snap.rbFill, 'none', `${label} rubber-band fill is none`);
+    assert.equal(snap.rbStrokeWidth, label === 'hcDark' ? '2.5px' : '2.2px', `${label} rubber-band stroke-width`);
+    assert.equal(snap.rbLinecap, 'round', `${label} rubber-band stroke-linecap`);
+    assert.match(snap.rbDasharray, /^6(?:px)?,\s*5(?:px)?$/, `${label} rubber-band stroke-dasharray (got ${snap.rbDasharray})`);
+
+    // 2. 1024x768 bottom chrome zero collision (collapsed, right-open 420px, left-open 420px)
+    assert.ok(
+      snap.collapsedZoom.right + 8 <= snap.collapsedDock.left,
+      `${label} 1024x768 collapsed: zoom.right+8 (${snap.collapsedZoom.right + 8}) <= dock.left (${snap.collapsedDock.left})`,
+    );
+    assert.ok(
+      Math.abs(snap.collapsedZoom.bottom - snap.collapsedDock.bottom) <= 10,
+      `${label} 1024x768 collapsed: zoom & dock share bottom row (${snap.collapsedZoom.bottom} vs ${snap.collapsedDock.bottom})`,
+    );
+    assert.ok(
+      snap.openRightZoom.right + 8 <= snap.openRightDock.left,
+      `${label} 1024x768 Side-Dock right 420px: zoom.right+8 (${snap.openRightZoom.right + 8}) <= dock.left (${snap.openRightDock.left})`,
+    );
+    assert.ok(
+      snap.openRightDock.right + 8 <= snap.openRightSide.left,
+      `${label} 1024x768 Side-Dock right 420px: dock.right+8 (${snap.openRightDock.right + 8}) <= sideDock.left (${snap.openRightSide.left})`,
+    );
+    assert.ok(
+      Math.abs(snap.openRightZoom.bottom - snap.openRightDock.bottom) <= 10,
+      `${label} 1024x768 Side-Dock right 420px: zoom & dock share bottom row (${snap.openRightZoom.bottom} vs ${snap.openRightDock.bottom})`,
+    );
+    assert.ok(
+      snap.openLeftSide.right + 8 <= snap.openLeftZoom.left,
+      `${label} 1024x768 Side-Dock left 420px: sideDock.right+8 (${snap.openLeftSide.right + 8}) <= zoom.left (${snap.openLeftZoom.left})`,
+    );
+    assert.ok(
+      snap.openLeftZoom.right + 8 <= snap.openLeftDock.left,
+      `${label} 1024x768 Side-Dock left 420px: zoom.right+8 (${snap.openLeftZoom.right + 8}) <= dock.left (${snap.openLeftDock.left})`,
+    );
+
+    // 3. 96x96 minimized tile corner actions clearance
+    assert.ok(Math.abs(snap.tileCard.width - 96) <= 0.5 && Math.abs(snap.tileCard.height - 96) <= 0.5, `${label} tile stays 96x96`);
+    assert.equal(snap.tileIcon.width, 32, `${label} tile icon stays 32px wide`);
+    assert.equal(snap.tileIcon.height, 32, `${label} tile icon stays 32px tall`);
+    assert.equal(snap.tileExpandW, 18, `${label} tile corner button is 18px wide`);
+    assert.equal(snap.tileExpandH, 18, `${label} tile corner button is 18px tall`);
+    assert.ok(
+      snap.tileActions.bottom <= snap.tileIcon.top,
+      `${label} tile corner actions (${snap.tileActions.bottom}) have ZERO overlap with icon (${snap.tileIcon.top})`,
+    );
+    assert.ok(
+      snap.tileTitle.bottom <= snap.tileBody.bottom + 1,
+      `${label} tile 2-line title fits cleanly inside 96x96 tile (${snap.tileTitle.bottom} <= ${snap.tileBody.bottom})`,
+    );
+
+    // 4. Stacked Side-Dock redundant inner titlebar suppression + graph breathing room + pane chat drop highlight
+    assert.equal(snap.sdOntoHeaderDisplay, 'none', `${label} stacked Ontology hides duplicate inner header`);
+    assert.equal(snap.sdBrowserTitlebarDisplay, 'none', `${label} stacked Browser hides duplicate titlebar`);
+    assert.notEqual(snap.sdBrowserToolbarDisplay, 'none', `${label} stacked Browser keeps nav toolbar visible`);
+    assert.equal(snap.sdOntoTopicsScrollbar, 'thin', `${label} stacked Ontology topics expose subtle thin scrollbar affordance`);
+    assert.equal(snap.sdOntoGraphMinH, '160px', `${label} stacked Ontology graph uses compact 160px min-height`);
+    assert.equal(snap.sdChatDropOutline, 'solid', `${label} stacked Chat item supports pane-scoped .egd-chat-drop-active outline`);
+    if (label === 'hcDark') {
+      assert.equal(snap.sdOntoTopicsMask, 'none', 'hcDark clears stacked Ontology topics mask fade');
+    } else {
+      assert.match(snap.sdOntoTopicsMask, /linear-gradient/, `${label} stacked Ontology topics fade right edge`);
+    }
+
+    // 5a. Cold-start toolbar pill affordance
+    assert.equal(snap.firstRunStyle.radius, '999px', `${label} first-run desk button uses pill radius`);
+    const frFg = parseGeckoRgb(snap.firstRunStyle.color);
+    const frBg = parseGeckoRgb(snap.firstRunStyle.bg);
+    assert.ok(frFg && frBg && frBg.a > 0, `${label} first-run desk button has visible surface fill`);
+
+    // 5b. Calm standalone 240px memo toolbar (zero wrap, zero clip, zero overlap)
+    assert.ok(
+      Math.abs(snap.memoResolve.top - snap.memoToggle.top) <= 2,
+      `${label} 240px memo toolbar actions stay single-row (${snap.memoResolve.top} vs ${snap.memoToggle.top})`,
+    );
+    assert.ok(
+      snap.memoToggle.right <= snap.memoCard.right - 2,
+      `${label} 240px memo toolbar last button fits cleanly inside card (${snap.memoToggle.right} <= ${snap.memoCard.right})`,
+    );
+    assert.ok(
+      snap.memoAnchor.right <= snap.memoActions.left + 1,
+      `${label} 240px memo anchor does not collide with actions (${snap.memoAnchor.right} <= ${snap.memoActions.left})`,
+    );
+  }
+
+  // 5a (iframe start page): verify egdesk-start.html #start-desk pill affordance & AA contrast in real Headless Gecko
+  const startUrl = pathToFileURL(path.join(appDir, 'overlay/resources/egdesk-start.html')).href;
+  await gecko.navigate(startUrl);
+  for (const [theme, scheme] of [['light', 'light'], ['dark', 'dark']]) {
+    await gecko.exec(`
+      document.documentElement.setAttribute('data-desk-entry', 'available');
+      document.documentElement.setAttribute('data-desk-reveal', 'on');
+      document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(theme)});
+    `);
+    await gecko.setEmulatedMedia([
+      { name: 'prefers-color-scheme', value: scheme },
+      { name: 'prefers-contrast', value: 'no-preference' },
+    ]);
+    const startSnap = await gecko.eval(`(() => {
+      const btn = document.getElementById('start-desk');
+      const cs = getComputedStyle(btn);
+      const bodyBg = getComputedStyle(document.body).backgroundColor;
+      return {
+        radius: cs.borderTopLeftRadius,
+        borderStyle: cs.borderTopStyle,
+        borderColor: cs.borderTopColor,
+        bg: cs.backgroundColor,
+        color: cs.color,
+        opacity: cs.opacity,
+        bodyBg,
+      };
+    })()`);
+    assert.equal(startSnap.radius, '999px', `${theme} egdesk-start.html #start-desk uses pill radius`);
+    assert.equal(startSnap.borderStyle, 'solid', `${theme} egdesk-start.html #start-desk has solid border`);
+    assert.equal(startSnap.opacity, '1', `${theme} egdesk-start.html #start-desk keeps opacity 1`);
+    const borderRgb = parseGeckoRgb(startSnap.borderColor);
+    const bgRgb = parseGeckoRgb(startSnap.bg);
+    const fgRgb = parseGeckoRgb(startSnap.color);
+    const bodyRgb = parseGeckoRgb(startSnap.bodyBg);
+    assert.ok(borderRgb && borderRgb.a > 0, `${theme} #start-desk border is visible (${startSnap.borderColor})`);
+    assert.ok(bgRgb && bgRgb.a > 0, `${theme} #start-desk surface is elevated (${startSnap.bg})`);
+    const effBg = compositeOver(bgRgb, bodyRgb);
+    const ratio = contrastRatio(fgRgb, effBg);
+    assert.ok(ratio >= 4.5, `${theme} #start-desk pill WCAG AA >= 4.5 (got ${ratio.toFixed(2)})`);
+  }
 });
