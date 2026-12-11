@@ -35393,6 +35393,69 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual:is(.egd-card-focus-active, .egd-browser-fullscreen-active) .egd-brief-spatial-tour-hud {
   display: none;
 }
+:root.egd-design-virtual .egd-brief-spatial-tour-hud .egd-brief-spatial-tour-nav-btn[data-spatial-action="tour-next"]:not([disabled]) {
+  background: var(--egd-primary-container);
+}
+:root.egd-design-virtual .egd-brief-spatial-tour-hud .egd-brief-spatial-tour-stop-btn {
+  background: var(--egdv-well);
+}
+/* Agent Wiki (기억) sub-view inside Ontology Card (One Job, One Home) */
+:root.egd-design-virtual .egd-ontology-wiki-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 24px;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-ontology-wiki-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--egdv-onto-outline, var(--egd-outline-variant));
+  border-radius: var(--egdv-radius-md, 10px);
+  background: var(--egdv-onto-surface-elevated, var(--egd-surface-elevated));
+  color: var(--egdv-onto-on-surface, var(--egd-on-surface));
+}
+:root.egd-design-virtual .egd-ontology-wiki-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+:root.egd-design-virtual .egd-ontology-wiki-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+:root.egd-design-virtual .egd-ontology-wiki-row-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--egdv-onto-on-surface, var(--egd-on-surface));
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-ontology-wiki-row-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--egd-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-ontology-wiki-row-source {
+  font-size: 11px;
+  color: var(--egd-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+:root.egd-design-virtual .egd-ontology-wiki-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
 /* EGD-DESIGN-V9-OVERLAYHYGIENE-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */

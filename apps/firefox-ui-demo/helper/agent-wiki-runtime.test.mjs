@@ -1,0 +1,276 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createWorkflowEventBus } from './egdesk-event-bus.mjs'
+import {
+  containsTechnicalSecret,
+  createAgentWikiRuntime,
+  createAgentWikiHttpHandler,
+} from './agent-wiki-runtime.mjs'
+
+function makeTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'egdesk-agent-wiki-rt-'))
+}
+
+function makeFakeRes() {
+  return {
+    statusCode: 0,
+    headers: {},
+    body: null,
+  }
+}
+
+test('W1 event bus auto-ingest records objective facts idempotently without storing technical secrets', async () => {
+  const dir = makeTempDir()
+  const rt = createAgentWikiRuntime({ dataDir: dir })
+  const bus = createWorkflowEventBus()
+  try {
+    rt.attachWorkflowEventBus(bus, { owner: 'local', agentId: 'agent-main' })
+    const ev1 = bus.publish({
+      topic: 'file.changed',
+      owner: 'local',
+      payload: { rootId: 'repo-1', relativePath: 'docs/plan.md', change: 'change' },
+    })
+    const ev2 = bus.publish({
+      topic: 'terminal.exit',
+      owner: 'local',
+      payload: { sessionId: 'term-42', exitCode: 0, signal: null },
+    })
+    const ev3 = bus.publish({
+      topic: 'browser.loaded',
+      owner: 'local',
+      payload: { cardId: 'card-7', origin: 'https://example.com', path: '/guide' },
+    })
+    await bus.flush()
+    // Re-ingest exact same event id -> idempotent (no duplicate row)
+    rt.ingestWorkflowEvent(ev1, { agentId: 'agent-main' })
+
+    const idx = rt.listIndex({ agentId: 'agent-main' })
+    assert.equal(idx.ok, true)
+    assert.equal(idx.count, 3)
+    const titles = idx.items.map(i => i.title)
+    assert.ok(titles.some(t => t.includes('docs/plan.md')))
+    assert.ok(titles.some(t => t.includes('code=0')))
+    assert.ok(titles.some(t => t.includes('https://example.com/guide')))
+
+    // Philosophy #1: human intent/decision/preference interpretation requires explicit confirmation
+    assert.throws(() => {
+      rt.putPage({
+        agentId: 'agent-main',
+        title: 'User prefers dark mode',
+        summary: 'Inferred preference',
+        body: 'Inferred without asking',
+        isInterpretation: true,
+        confirmedByHuman: false,
+      })
+    }, err => err.code === 'CONFIRMATION_REQUIRED')
+
+    const confirmed = rt.putPage({
+      agentId: 'agent-main',
+      title: 'User prefers dark mode',
+      summary: 'Confirmed preference',
+      body: 'User confirmed dark theme',
+      isInterpretation: true,
+      confirmedByHuman: true,
+    })
+    assert.equal(confirmed.ok, true)
+
+    // Philosophy #10: technical secrets never enter Agent Wiki (0 bytes)
+    const fakeKey = ['sk', 'live1234567890abcdefghij'].join('-')
+    assert.equal(containsTechnicalSecret(fakeKey), true)
+    assert.throws(() => {
+      rt.putPage({
+        agentId: 'agent-main',
+        title: 'API key note',
+        summary: 'secret',
+        body: `token=${fakeKey}`,
+      })
+    }, err => err.code === 'SECRET_POLICY_VIOLATION')
+  } finally {
+    bus.close()
+    rt.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Philosophy #2 Read-Time Live ACL Re-Verification quarantines derived memories immediately on source revocation and restores on grant', () => {
+  const dir = makeTempDir()
+  const rt = createAgentWikiRuntime({ dataDir: dir })
+  try {
+    const pFinance = rt.putPage({
+      agentId: 'agent-sales',
+      title: 'Q4 Pricing Policy',
+      summary: 'Internal margin rules',
+      body: 'Margin floor 18%',
+      sourceRef: 'drive://finance-restricted/q4-pricing.xlsx',
+    })
+    const pPublic = rt.putPage({
+      agentId: 'agent-sales',
+      title: 'Product Catalog',
+      summary: 'Public product specs',
+      body: 'Standard lineup',
+      sourceRef: 'drive://public/catalog.pdf',
+    })
+
+    const before = rt.listIndex({ agentId: 'agent-sales' })
+    assert.equal(before.count, 2)
+    assert.equal(before.quarantinedCount, 0)
+
+    // Revoke finance-restricted ACL dynamically
+    const rev = rt.revokeSourceAcl({
+      sourcePattern: 'drive://finance-restricted/*',
+      agentId: 'agent-sales',
+      reason: 'role_downgraded',
+    })
+    assert.equal(rev.ok, true)
+    assert.equal(rev.aclEpoch, 2)
+
+    const afterRevoke = rt.listIndex({ agentId: 'agent-sales' })
+    assert.equal(afterRevoke.count, 1)
+    assert.equal(afterRevoke.quarantinedCount, 1)
+    assert.equal(afterRevoke.items[0].id, pPublic.page.id)
+
+    // Direct inspect on revoked item must be quarantined with ZERO content leak
+    const insp = rt.inspectEntry({ agentId: 'agent-sales', itemType: 'page', id: pFinance.page.id })
+    assert.equal(insp.quarantined, true)
+    assert.equal(insp.body, undefined)
+    assert.equal(insp.summary, undefined)
+
+    // Re-grant restores access immediately
+    const granted = rt.grantSourceAcl({
+      sourcePattern: 'drive://finance-restricted/*',
+      agentId: 'agent-sales',
+    })
+    assert.equal(granted.ok, true)
+    assert.equal(granted.aclEpoch, 3)
+
+    const afterGrant = rt.listIndex({ agentId: 'agent-sales' })
+    assert.equal(afterGrant.count, 2)
+    assert.equal(afterGrant.quarantinedCount, 0)
+  } finally {
+    rt.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Philosophy #11 Ownership-Based Forget: personal 0-byte total vanish vs org 0-byte body wipe + minimal audit tombstone', () => {
+  const dir = makeTempDir()
+  const rt = createAgentWikiRuntime({ dataDir: dir })
+  try {
+    const pPersonal = rt.putPage({
+      agentId: 'agent-personal',
+      ownership: 'personal',
+      title: 'Personal Draft',
+      summary: 'Private thoughts',
+      body: 'Delete with zero trace',
+    })
+    const forgotPersonal = rt.forgetEntry({
+      agentId: 'agent-personal',
+      ownership: 'personal',
+      itemType: 'page',
+      id: pPersonal.page.id,
+    })
+    assert.equal(forgotPersonal.ok, true)
+    assert.equal(forgotPersonal.ownership, 'personal')
+    assert.equal(forgotPersonal.tombstoneRecorded, false)
+    assert.equal(forgotPersonal.tombstone, null)
+    assert.equal(rt.inspectEntry({ agentId: 'agent-personal', itemType: 'page', id: pPersonal.page.id }), null)
+    assert.equal(rt.listOrgTombstones().length, 0)
+
+    const pOrg = rt.putPage({
+      agentId: 'org-ops',
+      ownership: 'org',
+      title: 'Sensitive Vendor Memo',
+      summary: 'Confidential summary',
+      body: 'Confidential body text',
+    })
+    const forgotOrg = rt.forgetEntry({
+      agentId: 'org-ops',
+      ownership: 'org',
+      itemType: 'page',
+      id: pOrg.page.id,
+    })
+    assert.equal(forgotOrg.ok, true)
+    assert.equal(forgotOrg.ownership, 'org')
+    assert.equal(forgotOrg.tombstoneRecorded, true)
+    assert.ok(forgotOrg.tombstone.requestedAt)
+    assert.ok(forgotOrg.tombstone.deletedAt)
+    // Strictly zero content/title/summary/sourceRef in tombstone
+    const serializedTombstone = JSON.stringify(forgotOrg.tombstone)
+    assert.equal(serializedTombstone.includes('Sensitive Vendor Memo'), false)
+    assert.equal(serializedTombstone.includes('Confidential'), false)
+    assert.equal(rt.inspectEntry({ agentId: 'org-ops', itemType: 'page', id: pOrg.page.id }), null)
+    assert.equal(rt.listOrgTombstones().length, 1)
+  } finally {
+    rt.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('HTTP handler serves /v1/agent-wiki/* routes cleanly with health lint, correction, org-share, and ACL revoke', async () => {
+  const dir = makeTempDir()
+  const rt = createAgentWikiRuntime({ dataDir: dir })
+  const send = (res, status, body) => { res.statusCode = status; res.body = body }
+  let nextBody = {}
+  const readBody = async () => nextBody
+  const handler = createAgentWikiHttpHandler({ runtime: rt, send, readBody })
+
+  try {
+    // POST page
+    nextBody = {
+      agentId: 'agent-main',
+      title: 'Release Checklist',
+      summary: 'Steps before deploy',
+      body: 'Run tests and hygiene scan',
+      sourceRef: 'file://repo/checklist.md',
+    }
+    const rCreate = makeFakeRes()
+    assert.equal(await handler({ method: 'POST' }, rCreate, new URL('http://127.0.0.1:39218/v1/agent-wiki/pages')), true)
+    assert.equal(rCreate.statusCode, 201)
+    const pageId = rCreate.body.page.id
+
+    // GET index
+    const rIdx = makeFakeRes()
+    assert.equal(await handler({ method: 'GET' }, rIdx, new URL('http://127.0.0.1:39218/v1/agent-wiki/index?agentId=agent-main')), true)
+    assert.equal(rIdx.statusCode, 200)
+    assert.equal(rIdx.body.count, 1)
+
+    // POST correct
+    nextBody = { agentId: 'agent-main', pageId, reason: 'Add blind audit step', body: 'Run tests, blind audit, hygiene scan' }
+    const rCorr = makeFakeRes()
+    assert.equal(await handler({ method: 'POST' }, rCorr, new URL('http://127.0.0.1:39218/v1/agent-wiki/correct')), true)
+    assert.equal(rCorr.statusCode, 200)
+
+    // GET health
+    const rHealth = makeFakeRes()
+    assert.equal(await handler({ method: 'GET' }, rHealth, new URL('http://127.0.0.1:39218/v1/agent-wiki/health?agentId=agent-main')), true)
+    assert.equal(rHealth.statusCode, 200)
+    assert.equal(rHealth.body.ok, true)
+    assert.ok(rHealth.body.health)
+
+    // POST org-share
+    const correctedPageId = rCorr.body.page?.id || rCorr.body.result?.current?.id || rCorr.body.result?.replacement?.id
+    assert.ok(correctedPageId, 'corrected page id must be returned')
+    nextBody = { agentId: 'agent-main', orgId: 'org-hq', itemType: 'page', id: correctedPageId, approvedBy: 'owner', reason: 'Team checklist' }
+    const rShare = makeFakeRes()
+    assert.equal(await handler({ method: 'POST' }, rShare, new URL('http://127.0.0.1:39218/v1/agent-wiki/org-share')), true)
+    assert.equal(rShare.statusCode, 200)
+    assert.equal(rShare.body.shared.shared, true)
+
+    // POST acl revoke -> inspect returns 403 quarantined
+    nextBody = { sourcePattern: 'file://repo/*', agentId: 'agent-main', reason: 'revoked' }
+    const rRev = makeFakeRes()
+    assert.equal(await handler({ method: 'POST' }, rRev, new URL('http://127.0.0.1:39218/v1/agent-wiki/acl/revoke')), true)
+    assert.equal(rRev.statusCode, 200)
+
+    const rInsp = makeFakeRes()
+    assert.equal(await handler({ method: 'GET' }, rInsp, new URL(`http://127.0.0.1:39218/v1/agent-wiki/inspect?agentId=agent-main&itemType=page&id=${encodeURIComponent(correctedPageId)}`)), true)
+    assert.equal(rInsp.statusCode, 403)
+    assert.equal(rInsp.body.quarantined, true)
+  } finally {
+    rt.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

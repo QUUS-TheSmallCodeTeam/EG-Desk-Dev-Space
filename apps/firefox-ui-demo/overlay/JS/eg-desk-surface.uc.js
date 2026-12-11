@@ -41168,8 +41168,8 @@
     for (const cls of [FocusStage.FOCUS_STAGE_CLASS, FocusStage.FOCUS_SPLIT_CLASS, FocusStage.FOCUS_TRANSITION_CLASS]) {
       rootClasses?.remove?.(cls);
     }
-    if (repinSplitSecondCard && splitSecondCard?.isConnected && typeof sideDockInstance !== 'undefined' && !sideDockInstance?.isPinned?.(splitSecondCard)) {
-      try { sideDockInstance.pinCard(splitSecondCard, { activate: true }); } catch {}
+    if (repinSplitSecondCard && splitSecondCard?.isConnected) {
+      if (fullscreen) fullscreen._repinSplitSecondCard = splitSecondCard;
     }
     syncSideDockTriggers();
   }
@@ -41316,6 +41316,9 @@
     if (typeof focusStageCleanup === 'function') focusStageCleanup(fullscreenCard, fullscreen);
     state.cardFullscreen = null;
     if (typeof syncSideDockTriggers === 'function') syncSideDockTriggers();
+    if (fullscreen._repinSplitSecondCard?.isConnected && typeof sideDockInstance !== 'undefined' && !sideDockInstance?.isPinned?.(fullscreen._repinSplitSecondCard)) {
+      try { sideDockInstance.pinCard(fullscreen._repinSplitSecondCard, { activate: true }); } catch {}
+    }
     if (fullscreenCard && typeof visualBriefHostInstance !== 'undefined' && visualBriefHostInstance?.isPresenting?.()
         && fullscreenCard.id === (typeof visualBriefHostModule !== 'undefined' ? visualBriefHostModule?.VISUAL_BRIEF_CARD_ID : 'egd-visual-brief-card')) {
       try { visualBriefHostInstance.exitPresentFocus({ fromFocusExit: true }); } catch {}

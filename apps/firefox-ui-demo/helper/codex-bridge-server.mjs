@@ -58,6 +58,7 @@ import { createScreenRecordingService } from './egdesk-screen-recording.mjs'
 import { createBrowserToolService } from './egdesk-browser-tool-runtime.mjs'
 import { procedureFlagOn } from './egdesk-browser-procedure.mjs'
 import { createProcedureService } from './egdesk-browser-procedure-service.mjs'
+import { createAgentWikiRuntime, createAgentWikiHttpHandler } from './agent-wiki-runtime.mjs'
 import { createProcedureHttp } from './egdesk-browser-procedure-http.mjs'
 import { PROCEDURE_TALK_TOOL_NOTE, createProcedureTalk, procedureTalkOn } from './egdesk-procedure-talk.mjs'
 import { openDiskActJournal } from './egdesk-browser-procedure-disk-journal.mjs'
@@ -1192,6 +1193,19 @@ if (procedureFlagOn() && workflow.workflowStore) {
   procedureService = createProcedureService({ store: workflow.workflowStore, journal: browserToolService.procedureJournal })
 }
 const detachContextServices = contexts.attachServices({ bus: workflow.bus, settings: bridgeSettings.contextSuggest, boards: deskStore })
+let agentWikiRuntime = null
+try {
+  agentWikiRuntime = createAgentWikiRuntime({ dataDir })
+  agentWikiRuntime.attachWorkflowEventBus(workflow.bus, { owner: 'egdesk-local' })
+} catch (error) {
+  console.error('[egdesk-codex-bridge] agent wiki runtime unavailable:', error?.message || error)
+}
+const handleAgentWikiHttp = createAgentWikiHttpHandler({
+  runtime: agentWikiRuntime,
+  enabled: () => Boolean(agentWikiRuntime) && isDefaultOnFlag(process.env.EGDESK_AGENT_WIKI),
+  send: sendJson,
+  readBody: readJsonBody,
+})
 for (const root of pendingFileRoots.values()) workflow.watchRoot(root)
 pendingFileRoots.clear()
 if (workflow.snapshot().taskError) console.error('[egdesk-codex-bridge] local task storage unavailable:', workflow.snapshot().taskError)
@@ -1795,6 +1809,9 @@ async function dispatchBridgeRoute(req, res, url) {
   // Visual Brief v2 routes (/v1/brief/*); loopback-guarded and default-on (EGDESK_VISUAL_BRIEF=off disables).
   if (await handleVisualBriefHttp(req, res, url)) return
 
+  // Agent Wiki W0-W5 live routes (/v1/agent-wiki/*); loopback-guarded and default-on (EGDESK_AGENT_WIKI=off disables).
+  if (await handleAgentWikiHttp(req, res, url)) return
+
   if (req.method === 'POST' && route === '/browser-tool/respond') {
     try {
       const body = await readJsonBody(req, { maxBytes: 190000 })
@@ -1816,7 +1833,8 @@ async function dispatchBridgeRoute(req, res, url) {
       ontology = { profileId, ready, sqlite }
     } catch {}
     const visualBriefEnabled = isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF)
-    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null })
+    const agentWikiEnabled = Boolean(agentWikiRuntime) && isDefaultOnFlag(process.env.EGDESK_AGENT_WIKI)
+    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null } })
     return
   }
 
@@ -2250,6 +2268,7 @@ async function shutdown() {
   if (typeof reconnectTimer !== 'undefined' && reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   try { screenRecording.closing() } catch {} // a running recording is told to stop and finish its file
   boardAgentAsk.close()
+  try { agentWikiRuntime?.close?.() } catch {}
   try { terminalRegistry.requestStopAll() } catch {}
   acceptingFileRoots = false
   pendingFileRoots.clear()

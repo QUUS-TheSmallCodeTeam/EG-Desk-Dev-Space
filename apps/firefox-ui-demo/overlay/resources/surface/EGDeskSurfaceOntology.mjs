@@ -2798,7 +2798,7 @@ export function createOntologyZone(deps) {
           }
           activateTopic(topicId);
         };
-        if (v2.viewMode !== 'graph' && v2.viewMode !== 'list' && v2.viewMode !== 'timeline') {
+        if (v2.viewMode !== 'graph' && v2.viewMode !== 'list' && v2.viewMode !== 'timeline' && v2.viewMode !== 'wiki') {
           v2.viewMode = v2.humanResourceTimeline === true ? 'timeline' : 'graph';
         }
         if (v2.humanResourceTimeline === true && v2.viewMode !== 'timeline') {
@@ -2809,11 +2809,12 @@ export function createOntologyZone(deps) {
         const activeViewMode = v2.viewMode;
         const resourceTimelineActive = activeViewMode === 'timeline';
         const graphViewActive = activeViewMode === 'graph';
+        const wikiViewActive = activeViewMode === 'wiki';
         let activeTabId = null;
         const topicTabNodes = hvm.topics.map((topic, idx) => {
           const tabId = topicTabIdFor(topic, idx);
           const isTabActive = topic.active === true || (idx === 0 && !hvm.topics.some((t) => t.active));
-          const isTopicVisuallySelected = topic.active === true && !resourceTimelineActive;
+          const isTopicVisuallySelected = topic.active === true && !resourceTimelineActive && !wikiViewActive;
           if (isTabActive) activeTabId = tabId;
           const tabBtn = el('button', {
             type: 'button',
@@ -3057,6 +3058,51 @@ export function createOntologyZone(deps) {
             if (gen === v2.graphResourceGen) v2.graphResourceLoading = false;
           }
         };
+        const agentWikiBridgeFetch = async (routePath, options = {}) => {
+          if (typeof deps?.fetchAgentWiki === 'function') {
+            return deps.fetchAgentWiki(routePath, options);
+          }
+          const rawUrl = `http://127.0.0.1:39218${routePath}`;
+          const targetUrl = typeof bridgeUrl === 'function' ? bridgeUrl(rawUrl) : rawUrl;
+          const res = await fetch(targetUrl, {
+            method: options.method || 'GET',
+            headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+            body: options.body ? JSON.stringify(options.body) : undefined,
+          });
+          let data = null;
+          try { data = await res.json(); } catch {}
+          return { ok: Boolean(res.ok), status: res.status, data };
+        };
+        const triggerAgentWikiLoad = async () => {
+          v2.agentWikiGen = (v2.agentWikiGen || 0) + 1;
+          const gen = v2.agentWikiGen;
+          v2.agentWikiLoading = true;
+          v2.agentWikiOffline = false;
+          humanRerender();
+          try {
+            const qParam = v2.searchQuery ? `&q=${encodeURIComponent(String(v2.searchQuery).trim())}` : '';
+            const [idxRes, healthRes] = await Promise.all([
+              agentWikiBridgeFetch(`/v1/agent-wiki/index?limit=60${qParam}`),
+              agentWikiBridgeFetch('/v1/agent-wiki/health'),
+            ]);
+            if (gen !== v2.agentWikiGen || v2.viewMode !== 'wiki' || stage.isConnected === false) return;
+            if (idxRes?.ok && idxRes.data?.ok) {
+              v2.agentWikiIndex = idxRes.data;
+              v2.agentWikiHealth = healthRes?.ok && healthRes.data?.ok ? healthRes.data : null;
+              v2.agentWikiOffline = false;
+            } else {
+              v2.agentWikiOffline = true;
+            }
+          } catch {
+            if (gen !== v2.agentWikiGen || v2.viewMode !== 'wiki' || stage.isConnected === false) return;
+            v2.agentWikiOffline = true;
+          } finally {
+            if (gen === v2.agentWikiGen) {
+              v2.agentWikiLoading = false;
+              humanRerender();
+            }
+          }
+        };
         if (humanCard) {
           humanCard._openResourceTimeline = () => {
             if (v2.viewMode !== 'timeline') v2.prevNonTimelineViewMode = v2.viewMode || 'graph';
@@ -3071,9 +3117,16 @@ export function createOntologyZone(deps) {
             void triggerResourceTimelineLoad();
           };
           humanCard._setOntologyViewMode = (mode) => {
-            if (mode !== 'graph' && mode !== 'list' && mode !== 'timeline') return;
+            if (mode !== 'graph' && mode !== 'list' && mode !== 'timeline' && mode !== 'wiki') return;
             if (mode === 'timeline') {
               humanCard._openResourceTimeline();
+              return;
+            }
+            if (mode === 'wiki') {
+              exitResourceTimelineToMode(v2, 'wiki', { cancelGraphEnrich: cancelGraphResourceEnrich });
+              v2.humanMoreOpen = false;
+              v2.resetHumanScroll = true;
+              void triggerAgentWikiLoad();
               return;
             }
             v2.debugMode = false;
@@ -3290,6 +3343,13 @@ export function createOntologyZone(deps) {
             void triggerResourceTimelineLoad();
             return;
           }
+          if (nextMode === 'wiki') {
+            exitResourceTimelineToMode(v2, 'wiki', { cancelGraphEnrich: cancelGraphResourceEnrich });
+            v2.humanMoreOpen = false;
+            v2.resetHumanScroll = true;
+            void triggerAgentWikiLoad();
+            return;
+          }
           exitResourceTimelineToMode(v2, nextMode, { cancelGraphEnrich: cancelGraphResourceEnrich });
           v2.humanMoreOpen = false;
           v2.resetHumanScroll = true;
@@ -3336,6 +3396,14 @@ export function createOntologyZone(deps) {
                 onclick: (ev) => switchViewMode('timeline', ev),
               }, agencyCopy.viewSwitchTimeline || agencyCopy.resourceTimelinePill)]
               : []),
+            el('button', {
+              type: 'button',
+              class: 'egd-ontology-view-switch-btn egd-ontology-human-filter-btn',
+              title: '에이전트 기억(Wiki)과 권한 격리·망각 상태를 확인합니다',
+              'aria-pressed': activeViewMode === 'wiki' ? 'true' : 'false',
+              data: { testid: 'ontology-view-tab-wiki', viewMode: 'wiki' },
+              onclick: (ev) => switchViewMode('wiki', ev),
+            }, '기억'),
           )
           : null;
         const headerActionsEl = el('div', {
@@ -3424,7 +3492,7 @@ export function createOntologyZone(deps) {
         const activeSlice = v2.humanSliceFilter || 'all';
         const showSliceFilters = availSlices.length >= 2 || activeSlice !== 'all';
         const showFilterBar = hvm.totalConflictCount > 0 || hvm.supersededCount > 0 || showSliceFilters || Boolean(v2.searchQuery) || v2.humanFilter !== 'all' || v2.humanHideSuperseded === true;
-        const hideSecondaryFilterBar = graphViewActive || resourceTimelineActive;
+        const hideSecondaryFilterBar = graphViewActive || resourceTimelineActive || wikiViewActive;
         if (showFilterBar) {
           const filterNodes = [];
           if (hvm.totalConflictCount > 0 || v2.humanFilter === 'conflicts') {
@@ -3687,6 +3755,148 @@ export function createOntologyZone(deps) {
               offline: v2.resourceTimelineOffline ? 'true' : 'false',
             },
           }, ...rtBandNodes));
+        } else if (wikiViewActive) {
+          const wikiData = v2.agentWikiIndex || null;
+          const wikiHealth = v2.agentWikiHealth || null;
+          const wikiItems = Array.isArray(wikiData?.items) ? wikiData.items : [];
+          const aclEpoch = wikiData?.aclEpoch ?? wikiHealth?.aclEpoch ?? 1;
+          const quarantinedCount = Number(wikiData?.quarantinedCount) || 0;
+          const expiredCount = Number(wikiHealth?.health?.expired?.count) || 0;
+          const staleCount = Number(wikiHealth?.health?.staleReferences?.length) || 0;
+          const statusParts = [
+            `기록 ${wikiItems.length}건`,
+            `권한 세대 #${aclEpoch}`,
+            ...(quarantinedCount > 0 ? [`권한 격리 ${quarantinedCount}건`] : []),
+            ...(expiredCount > 0 ? [`만료 ${expiredCount}건`] : []),
+            ...(staleCount > 0 ? [`오래된 참조 ${staleCount}건`] : []),
+          ];
+          const kindLabelFor = (item) => {
+            const raw = String(item?.kind || item?.itemType || '');
+            if (raw === 'file') return '파일';
+            if (raw === 'command') return '명령';
+            if (raw === 'page' || raw === 'note') return '기록';
+            if (raw === 'decision') return '결정';
+            if (raw === 'todo' || raw === 'task') return '할 일';
+            if (raw === 'entity' || raw === 'topic') return '주제';
+            return item?.itemType === 'event' ? '사건' : '기억';
+          };
+          const wikiHead = el('div', {
+            class: 'egd-ontology-human-topic-head',
+            data: { testid: 'ontology-agent-wiki-head' },
+          },
+            el('h2', { class: 'egd-ontology-human-topic-title', data: { testid: 'ontology-agent-wiki-title' } }, '에이전트 기억'),
+            el('div', { class: 'egd-ontology-human-topic-actions' },
+              el('span', { class: 'egd-ontology-human-action-status', data: { testid: 'ontology-agent-wiki-status' } }, statusParts.join(' · ')),
+              el('button', {
+                type: 'button',
+                class: 'egd-ontology-human-filter-btn',
+                data: { testid: 'ontology-agent-wiki-refresh' },
+                onclick: (ev) => { ev?.stopPropagation?.(); void triggerAgentWikiLoad(); },
+              }, '새로고침'),
+            ),
+          );
+          mainChildren.push(wikiHead);
+          if (v2.agentWikiNotice) {
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-action-status',
+              role: 'status',
+              data: { testid: 'ontology-agent-wiki-notice' },
+            }, v2.agentWikiNotice));
+          }
+          if (v2.agentWikiLoading) {
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-action-status',
+              role: 'status',
+              data: { testid: 'ontology-agent-wiki-loading' },
+            }, '에이전트 기억을 불러오는 중입니다...'));
+          } else if (v2.agentWikiOffline) {
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-empty',
+              data: { testid: 'ontology-agent-wiki-offline' },
+            }, '브리지 연결을 확인하면 에이전트 기억을 바로 불러옵니다.'));
+          } else if (!wikiItems.length) {
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-human-empty',
+              data: { testid: 'ontology-agent-wiki-empty' },
+            }, '아직 기록된 에이전트 기억이 없습니다. 파일 변경, 웹 이동, 터미널 실행 같은 객관적 사실이 자동으로 쌓입니다.'));
+          } else {
+            const wikiRows = wikiItems.map((item) => {
+              const entryId = String(item.id || item.pageId || item.eventId || '');
+              const entryType = item.itemType === 'event' ? 'event' : 'page';
+              const isShared = Boolean(v2.agentWikiSharedIds?.has?.(entryId));
+              const srcText = typeof item.sourceRef === 'string' ? item.sourceRef : '';
+              return el('article', {
+                class: 'egd-ontology-wiki-row',
+                data: { testid: 'ontology-agent-wiki-row', itemType: entryType, entryId },
+              },
+                el('div', { class: 'egd-ontology-wiki-row-main' },
+                  el('div', { class: 'egd-ontology-wiki-row-head' },
+                    el('span', { class: 'egd-ontology-human-owner-badge' }, kindLabelFor(item)),
+                    el('strong', { class: 'egd-ontology-wiki-row-title' }, String(item.title || entryId)),
+                  ),
+                  ...(item.summary ? [el('p', { class: 'egd-ontology-wiki-row-summary' }, String(item.summary))] : []),
+                  ...(srcText ? [el('span', { class: 'egd-ontology-wiki-row-source' }, srcText)] : []),
+                ),
+                el('div', { class: 'egd-ontology-wiki-row-actions' },
+                  el('button', {
+                    type: 'button',
+                    class: 'egd-ontology-human-filter-btn',
+                    'aria-pressed': isShared ? 'true' : 'false',
+                    data: { testid: 'ontology-agent-wiki-share', entryId },
+                    onclick: async (ev) => {
+                      ev?.stopPropagation?.();
+                      try {
+                        const res = await agentWikiBridgeFetch('/v1/agent-wiki/org-share', {
+                          method: 'POST',
+                          body: { orgId: 'org-default', itemType: entryType, id: entryId, approvedBy: 'owner', reason: '사용자 승인 공유' },
+                        });
+                        if (res?.ok) {
+                          if (!v2.agentWikiSharedIds) v2.agentWikiSharedIds = new Set();
+                          v2.agentWikiSharedIds.add(entryId);
+                          v2.agentWikiNotice = `"${String(item.title || entryId)}" 항목을 조직과 공유했습니다.`;
+                        } else {
+                          v2.agentWikiNotice = '조직 공유를 완료하지 못했습니다.';
+                        }
+                      } catch {
+                        v2.agentWikiNotice = '조직 공유 요청 중 연결을 확인해 주세요.';
+                      }
+                      humanRerender();
+                    },
+                  }, isShared ? '공유됨' : '조직 공유'),
+                  el('button', {
+                    type: 'button',
+                    class: 'egd-ontology-human-log-btn',
+                    data: { testid: 'ontology-agent-wiki-forget', entryId },
+                    onclick: async (ev) => {
+                      ev?.stopPropagation?.();
+                      try {
+                        const res = await agentWikiBridgeFetch('/v1/agent-wiki/forget', {
+                          method: 'POST',
+                          body: { itemType: entryType, id: entryId },
+                        });
+                        if (res?.ok) {
+                          v2.agentWikiIndex = {
+                            ...wikiData,
+                            items: wikiItems.filter((row) => String(row.id || row.pageId || row.eventId || '') !== entryId),
+                          };
+                          v2.agentWikiNotice = `"${String(item.title || entryId)}" 기억을 완전히 지웠습니다.`;
+                        } else {
+                          v2.agentWikiNotice = '기억 삭제를 완료하지 못했습니다.';
+                        }
+                      } catch {
+                        v2.agentWikiNotice = '기억 삭제 요청 중 연결을 확인해 주세요.';
+                      }
+                      humanRerender();
+                    },
+                  }, '완전 망각'),
+                ),
+              );
+            });
+            mainChildren.push(el('div', {
+              class: 'egd-ontology-wiki-list',
+              data: { testid: 'ontology-agent-wiki-panel', aclEpoch: String(aclEpoch), quarantinedCount: String(quarantinedCount) },
+            }, ...wikiRows));
+          }
         } else if (hvm.isEmpty || !hvm.focusedTopic) {
           if (v2.searchQuery) {
             mainChildren.push(el('div', { class: 'egd-ontology-human-empty egd-ontology-human-search-empty', data: { testid: 'ontology-human-empty' } },
