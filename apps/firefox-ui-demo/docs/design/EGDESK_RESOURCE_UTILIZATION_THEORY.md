@@ -2,6 +2,7 @@
 
 > **목적**: 물리 세계의 인간이 생존 본능으로 체화한 **"낭비 회피(과소비 억제 + 소멸성 재고 활용)"** 원리를 디지털 에이전트의 운영 모델로 정식화한다.
 > **핵심 원칙**: 책상 위에서 상상한 이론식이나 임의의 고정 모드로 만들지 않고, **실제 사용자의 대화 데이터베이스와 로컬 기기·사용량 실측 기록에서 해당 사례를 먼저 추출**해, 그 실물 데이터 위에서 매 시점 연속적으로 계산·자가조절하는 실전 시스템을 구축한다.
+> **구현 현황 (`2026-12-11`, `b8c3bec7`)**: **Phase R1-R5 구현 및 검증 완료**. `helper/resource-utilization.mjs`, macOS `vm_stat` 활성 메모리 텔레메트리(`memBasis: "macos-vm-stat-active"`), 로컬 `0600` 소멸성 쿼터 일정 CRUD(`GET/POST/DELETE /v1/resource-utilization/quotas[/:id]`), Settings `계정` -> `할당량 초기화 일정` UI(온톨로지 그래프 실시간 동기화), 8번째 MCP 도구 `egdesk_resource_utilization`, 73/73 실측 코퍼스 리플레이 통과.
 
 ---
 
@@ -78,23 +79,27 @@
 
 ---
 
-## 6. 실물 데이터 기반 단계별 구현 로드맵
+## 6. 실물 데이터 기반 단계별 구현 로드맵 (Phase R1-R5 완료 현황)
 
-1. **Phase R1: 기존 실제 대화 데이터베이스(`conversation-example/1` 파이프라인)에서 실전 사례 추출**
+1. **Phase R1 [완료]: 기존 실제 대화 데이터베이스(`conversation-example/1` 파이프라인)에서 실전 사례 추출**
    - 가상의 시나리오를 새로 지어내지 않고, 이미 구축된 실제 대화 수집·리플레이 파이프라인(`helper/` · `scripts/` 의 `conversation-examples` 및 `conversation-scenarios` 모듈)에 바로 연결한다.
    - 실제 원천 로그(Codex `rollout-*.jsonl`, Claude Code 프로젝트 로그, 고정 Codex 트랜스크립트 `transcript.raw.jsonl`, Aside 세션 내보내기)에서 기존 `maskSecrets` 마스킹과 `owner-approved` 기준을 그대로 따른다.
    - 기존 행동 분류(정정·반발·중단·지시 변경 등)에 **자원 활용 관련 실전 사례** 분류를 추가해 추출한다:
      - **과소비/제약 사례**: 디스크 부족, 메모리·CPU 부하, 노트북 덮기/이동/배터리, 포그라운드 방해, 과도한 병렬 실행·크래시 등 실제 발생 턴과 맥락.
      - **소멸 재고/유휴 위임 사례**: 장시간 위임("자러 간다 N시까지"), 리셋 임박 잔여 쿼터 언급, 미처리 상태로 남겨둔 실제 목표·후속 작업 백로그.
    - 이 실물 턴들에서 **실전 리플레이 시나리오(로컬 전용, git 원문 비포함)** 와 실제 분포 기준선을 먼저 만든다.
-2. **Phase R2: 실측 기반 연속 자가조절 엔진 (`helper/resource-utilization.mjs`)**
-   - Phase R1에서 뽑은 실제 사례들을 통과하도록 연속 계산 로직을 보정하고 검증한다 (이론상 가중치가 아니라 실제 사용자가 "여기서 아꼈어야 했다 / 여기서 남은 쿼터를 썼어야 했다"고 느낄 실전 케이스 기준).
-   - 온톨로지 그래프에 실물 자원 객체와 리셋 타임라인을 연결한다.
-3. **Phase R3: 호스트·스웜 자동 속도 조절 & 백로그 연결**
-   - 테스트 러너, DREAM 백그라운드 워커, 스웜 오케스트레이터가 실시간 여유도를 읽어 스스로 동시성·작업 강도를 조절한다.
-   - 소멸 임박 잔여량 + 로컬 유휴 + 실제 온톨로지 백로그가 맞물릴 때만 리소스 가젯/사이드 브리프에 조용한 1줄 제안(또는 허용 시 초안 준비)을 띄운다.
-4. **Phase R4: 공간 브리프 시각화**
-   - 사용자가 원할 때 현재 기기 실물 상태, 소멸 임박 쿼터 타임라인, 준비된 초안 목록을 EG-Desk 공간 브리프로 펼쳐서 한눈에 보고 체크박스로 승인한다.
+2. **Phase R2 [완료]: 실측 기반 연속 자가조절 엔진 (`helper/resource-utilization.mjs`)**
+   - Phase R1에서 뽑은 73건의 실측 사례를 100% 통과하도록 연속 계산 로직을 보정·검증했다 (`scripts/replay-resource-utilization.mjs`, Zero Paid-Credit Harvest 및 No Busywork Rule 대조군 포함).
+   - 온톨로지 그래프(`GET /ontology/graph?includeResources=1`)와 `실물 · 시간축` 뷰에 실물 자원 객체와 리셋 타임라인을 연결했다.
+3. **Phase R3 [완료]: 호스트·스웜 자동 속도 조절 & 백로그 연결**
+   - `GET /v1/resource-utilization` 으로 실시간 `physicalLoad`, `expiryPressure`, `depletionRisk`, `suggestedConcurrency`, `recommendedTestConcurrency`, `shouldPauseBackground` 를 제공한다.
+   - 소멸 임박 잔여량 + 로컬 유휴 + 실제 온톨로지 백로그가 맞물릴 때만 리소스 가젯/사이드 브리프에 조용한 1줄 한국어 통찰(`koreanInsight`)과 비파괴 초안 제안을 띄운다.
+4. **Phase R4 [완료]: 공간 브리프 시각화 & `⌘K` 빠른 실행**
+   - `GET /v1/resource-utilization/brief`, `⌘K` 리소스 브리프/타임라인 빠른 실행, 온톨로지 Visual Graph 노드 `[현황 브리프]` 버튼으로 현재 기기 실물 상태와 소멸 임박 쿼터 타임라인을 EG-Desk 브리프로 즉시 펼칠 수 있다.
+5. **Phase R5 [완료]: macOS `vm_stat` 활성 메모리, 로컬 `0600` 쿼터 일정 UI & 8번째 MCP 도구**
+   - **macOS `vm_stat` 활성 메모리**: macOS 호스트에서 단순 `os.freemem()` 대신 실제 활성 메모리 압박(`memBasis: "macos-vm-stat-active"`)을 측정한다.
+   - **로컬 소멸성 쿼터 일정 (`0600`)**: `GET/POST/DELETE /v1/resource-utilization/quotas[/:id]` 엔드포인트와 Settings `계정` -> `할당량 초기화 일정` UI에서 구독 리셋 일정을 직접 관리하며, 저장 파일은 `0600` 권한으로 보호되고 변경 즉시 온톨로지 Visual Graph 노드와 동기화된다 (유료 크레딧은 `isPaidCredit: true` 로 영구 보호).
+   - **외부 에이전트 8번째 MCP 도구 (`egdesk_resource_utilization`)**: `helper/egdesk-brief-mcp-stdio.mjs` 를 통해 Antigravity·Claude Code 등 외부 에이전트가 읽기 전용·비식별 자원 태세를 조회해 병렬 실행 강도를 스스로 조절한다.
 
 ---
 

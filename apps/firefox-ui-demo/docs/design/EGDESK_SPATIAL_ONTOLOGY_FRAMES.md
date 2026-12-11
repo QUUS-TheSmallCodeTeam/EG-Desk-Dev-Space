@@ -1,9 +1,9 @@
 # EG-Desk Spatial Ontology Entity Frames Contract
 
-- **Status**: Canonical Architecture & Integration Contract (Wave 4-A)
-- **Primary Module**: `apps/firefox-ui-demo/overlay/resources/EGDeskEntityFrames.sys.mjs`
+- **Status**: Canonical Architecture & Integration Contract (Wave 4-A; Visual Graph & Entity Frame Sync shipped in `b8c3bec7`)
+- **Primary Modules**: `apps/firefox-ui-demo/overlay/resources/EGDeskEntityFrames.sys.mjs`, `apps/firefox-ui-demo/overlay/resources/EGDeskOntologyVisualGraph.sys.mjs`
 - **Ontology UI Entry**: `apps/firefox-ui-demo/overlay/resources/surface/EGDeskSurfaceOntology.mjs`
-- **Verification Suite**: `apps/firefox-ui-demo/scripts/egdesk-entity-frames.test.mjs`
+- **Verification Suites**: `apps/firefox-ui-demo/scripts/egdesk-entity-frames.test.mjs`, [Visual Ontology Graph suite](../../scripts/egdesk%2Dontology-visual-graph.test.mjs)
 - **Related Docs**: `EGDESK_ONTOLOGY_WORLD.md`, `EGDESK_ANTI_SLOP_IA_CONTRACT.md`, `ONTOLOGY_CANVAS_RENDERING.md`
 
 ---
@@ -152,4 +152,21 @@ When wiring `EGDeskEntityFrames.sys.mjs` into `eg-desk-surface.uc.js` and `eg-de
 2. **Promote Listener**: Listen for `ENTITY_FRAME_EVENT_PROMOTE` on the surface root (or pass `onPromoteEntityFrame` in ontology zone `deps`). If cards are currently selected on the canvas, pass their IDs as initial `cardIds`; otherwise spawn an empty frame at the viewport center.
 3. **Card Drag-Bind**: During single-card `pointermove`, call `hitTestEntityFrameForCard(store.listFrames(), draggedRect)` -> `controller.setDropTarget(hit?.frameId || null)`. On `pointerup`, call `store.bindCardByDrop(cardId, finalRect)` and `controller.setDropTarget(null)` + `controller.syncAll()`.
 4. **Card Resize/Move Sync**: When a bound card moves or resizes inside its frame, call `store.recomputeFrameBounds(frameId)` + `controller.syncFrame(frameId)`.
-5. **CSS Guardrails**: Place all `.egd-entity-frame*` styling strictly inside `/* ==== EGD-DESIGN-VIRTUAL-BEGIN ==== */` (L25208+ of `eg-desk-surface.uc.css`), using design tokens only (`--egdv-*`, `--egd-*`), zero `!important`, zero raw hex/rgb literals, and respecting `prefers-reduced-motion: reduce`.
+5. **CSS Guardrails**: Place all `.egd-entity-frame*` styling strictly inside `/* ==== EGD-DESIGN-VIRTUAL-BEGIN ==== */` (`L17857+` of `eg-desk-surface.uc.css`), using design tokens only (`--egdv-*`, `--egd-*`), zero `!important`, zero raw hex/rgb literals, zero scheme selectors inside `EGD-DESIGN-V9-EVEMESSYCRAFT`, and respecting `prefers-reduced-motion: reduce`.
+
+---
+
+## 6. Shipped Flagship Visual Ontology Graph Integration (`2026-12-11`, `b8c3bec7`)
+
+Building on the Entity Frames contract above, the Ontology Card now ships with the Obsidian-style interactive SVG **Visual Graph** as its default face:
+
+1. **Default Visual Graph Face & Single Segmented Switcher**:
+   - Opens directly into `그래프` (`EGDeskOntologyVisualGraph.sys.mjs`) with a single top segmented switcher: **`그래프 | 목록 | 실물 · 시간축`** (`실물 · 시간축` appears strictly once with zero duplicate secondary pills).
+   - Supports full-height SVG constellation pan/zoom/fit/drag, live search highlight (`기억 검색` centers and highlights matching nodes), and WCAG AA contrast across Light and Dark themes.
+2. **Live Physical Machine & Expiring Quota Nodes**:
+   - Enriches the constellation via `GET /ontology/graph?includeResources=1` with live `resource-machine` (macOS `vm_stat` active memory) and `resource-quota` (expiring subscription reset windows ordered soonest-first) nodes connected by dashed edges, with race-guarded async updates when switching views rapidly.
+   - Clicking a live resource node displays its current status and `[현황 브리프]` action. Editing expiring quota schedules in Settings (`계정` -> `할당량 초기화 일정`) triggers an instant side-by-side refresh of the Visual Graph constellation.
+3. **Floating Node Detail Actions (`캔버스에 묶기`, Merge + Undo, Detail Jump)**:
+   - Selecting any subject node in Visual Graph surfaces a floating detail card with **`캔버스에 묶기`** (promoting straight to a Canvas Entity Frame via `ENTITY_FRAME_EVENT_PROMOTE`), 1-click duplicate **`합치기`** paired with **`되돌리기`** undo, and **`목록에서 자세히`** to drill into the Human Map reading view.
+4. **Entity Frame Jump -> Visual Graph Active-Node Sync (`b8c3bec7`)**:
+   - Clicking `사실 N건` on any Canvas Entity Frame synchronizes the focused subject inside the Ontology Card: when Visual Graph is active, it highlights, selects, and centers the corresponding graph node immediately (and when `목록` is active, focuses the subject reading row), closing the bidirectional loop between 2D Canvas Entity Frames and the live Visual Ontology Graph.

@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # Firefox UI 커스터마이징 경로 조사 (2026-04-17)
 
 ## 배경

@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # 라운드 m 새 문구(승인 대기)
 
 라운드 m(2026-12-01)에서 사람에게 보이게 더한 문구를 코드의 상수에서 그대로 옮겼다. 함수형 문구는 예시 값으로 채운 결과이며 코드를 실제로 불러 확인했다. 모두 해당 플래그 뒤에서만 보이고(플래그는 [라운드 m 플래그 표](./ROUND_M_FLAGS.md)), 모두 승인 대기다.

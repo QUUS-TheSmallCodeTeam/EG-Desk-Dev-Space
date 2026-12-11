@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # EGDesk Chat UIUX Reference Notes (2026-04-19)
 
 ## 목적

@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # EGDesk Chat HUD 멀티세션 UX 옵션 (2026-04-19)
 
 ## 목표

@@ -50,12 +50,14 @@ Board가 새 Desk나 Canvas 자체를 뜻하지는 않습니다. 저장·공유�
 
 ## 개발 기준과 구현 자료
 
-현재 제품·구현 방향은 **Firefox shell**입니다.
+현재 제품·구현 방향은 **Firefox shell**입니다 (`2026-12-11`, `b8c3bec7` 기준).
 
+- [Firefox Shell 구현 문서 전체 목차 (`apps/firefox-ui-demo/docs/README.md`)](../apps/firefox-ui-demo/docs/README.md) - 현행 아키텍처·설계 철학·아카이브 분류 지도
+- [Firefox Shell 앱 입구 (`apps/firefox-ui-demo/README.md`)](../apps/firefox-ui-demo/README.md) - 물리 기반 Spatial Canvas UX(`1동작=1액션` Drag-to-Snap, `▶ + ↺ ⤡` 아이콘 헤더, Post-it 메모, 양방향 `○` 포트, Universal Drag-to-Chat, 50/50 Focus Split), Obsidian 스타일 Visual Ontology Graph(`그래프 | 목록 | 실물 · 시간축`), 연속 자원 활용 엔진(`vm_stat`·`0600` 로컬 쿼터·Zero Paid-Credit Harvest), 8도구 Visual Brief MCP Stdio, 운영 규칙(Node `v24.22.1`, `DisableAppUpdate=1`, CSS 동결 구간)
+- [Visual Brief v5.5 에이전트 연동 가이드](../apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) · [설치용 스킬 (`SKILL.md`)](../apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md)
 - [제품·기술 전략](../ideas/confirmed/FIREFOX_SHELL_STRATEGY.md)
 - [개발 로드맵](../ideas/confirmed/FIREFOX_SHELL_ROADMAP.md)
 - [제품 비전·개발 할 일](../ideas/confirmed/EGDESK_PRODUCT_VISION_AND_DEV_TODO.md)
-- [Firefox 구현 디렉터리](../apps/firefox-ui-demo/)
 
 <details>
 <summary>기능별 구현·기존 설계 참고 펼치기</summary>

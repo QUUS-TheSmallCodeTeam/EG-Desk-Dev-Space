@@ -55,7 +55,9 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 
 ---
 
-## 2. MCP Tools (`egdesk-brief`)
+## 2. MCP Tools (`egdesk-brief` - 8 Tools)
+
+Server: `apps/firefox-ui-demo/helper/egdesk-brief-mcp-stdio.mjs` (schema v2, 15 visual blocks, 9 starter templates).
 
 | Tool | Purpose |
 |---|---|
@@ -64,7 +66,7 @@ Set `EGDESK_BRIDGE_PORT` (or pass `--port <port>`) if running an isolated EG-Des
 | `egdesk_canvas_context` | Read sanitized active board title + open cards metadata (`cardId`, `kind`, `title`, `host`, `pinned`) to link Spotlight / Flow nodes to real Desk cards. |
 | `egdesk_brief_templates` | Inspect schema limits, all 15 visual block types, layouts, and 9 ready-to-use templates including `prezi-spatial-walkthrough` (works offline). |
 | `egdesk_brief_list` | List recently presented Visual Briefs stored in EG-Desk. |
-| `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including a computed 2-way `decisionSummary` for checklist feedback. |
+| `egdesk_brief_get` | Fetch a full brief by `id` (or omit `id` for `latest`), including 2-way `decisionSummary` (checklist feedback) and user Post-it notes (`userNotes`, `userNotesCount`). |
 | `egdesk_brief_dismiss` | Dismiss/remove a brief by `id`. |
 | `egdesk_resource_utilization` | Strictly read-only live resource-utilization posture (`physicalLoad`, `expiryPressure`, `depletionRisk`, `initiative`, `suggestedConcurrency`, `shouldConserve`, `shouldHarvestExpiring`, `koreanInsight`, `backlog`, `quotas`, plus optional `includeBriefSummary: true`) for continuous agent self-regulation without paid-credit waste. Never returns secrets, emails, or raw text. |
 
@@ -84,6 +86,7 @@ All endpoints are **loopback-only** (`127.0.0.1` / `localhost` / `[::1]`) and gu
 | `GET /v1/brief/:id` | Fetch one brief by ID (includes 2-way `decisionSummary` when checklist items exist). |
 | `POST /v1/brief/:id/update` | Update an existing brief in place (`title`, `blocks`, `appendBlocks`, `steps`, `markdown`) and broadcast SSE `brief.updated`. |
 | `POST /v1/brief/:id/checklist` | Persist interactive checklist item status (`{ blockId, itemIndex, status }`) and broadcast SSE `brief.checklist.updated`. |
+| `POST /v1/brief/:id/note` | Upsert an inline user node note, append a new warm Post-it memo card (`user-note-*`), or remove a user memo card and broadcast SSE `brief.note.updated`. |
 | `DELETE /v1/brief/:id` | Dismiss brief (CLI/MCP) and broadcast SSE `brief.dismissed`. |
 | `POST /v1/brief/:id/dismiss` | Dismiss brief (Firefox overlay; preserves pinned CORS `OPTIONS` contract). |
 | `GET /v1/resource-utilization` | Return live host telemetry (including macOS `vm_stat` active memory), merged engine/local quotas, continuous posture evaluation, and read-only ontology resource projection. |
@@ -149,16 +152,23 @@ Pass `displayMode: "spatial-canvas"` to `egdesk_present_brief` to mount the Shel
 ```
 When streaming progressive changes via `egdesk_update_brief` (`POST /v1/brief/:id/update`), the Spatial Canvas updates in place while preserving the frame's initial canvas anchor (`originX`/`originY`), user-dragged node positions, active step highlight, and 2-way checklist state.
 
-### Single-Source Toggle (`[캔버스에 펼치기]` <-> `[카드로 접기]`) & Mode B Side-Dock Auto-Dedup
+### Single-Source Toggle (`캔버스에 펼치기` <-> `⤡`) & Mode B Side-Dock Auto-Dedup
 - Click **`캔버스에 펼치기`** in the Mode A Shell header to expand any existing brief into Mode B Spatial Canvas cards without duplicating state.
 - **Mode B Auto-Dedup of Side-Dock**: When presenting with `displayMode: "spatial-canvas"` (or expanding into Mode B on the Canvas), EG-Desk automatically avoids showing duplicate brief content in the Viewport Side-Dock: if the Side-Dock already holds other tabs (e.g., Chat or Files), the Brief tab mounts quietly without stealing active tab focus or forcing open a collapsed Side-Dock.
-- Click **`카드로 접기`** in either the Spatial Canvas Group Frame header or the Shell header to collapse the Spatial Canvas back to the Shell with zero orphaned DOM/SVG nodes.
+- Click **`⤡`** (`브리프를 카드로 접기`) in the Spatial Canvas Group Frame header (or **`카드로 접기`** in the Shell header) to collapse the Spatial Canvas back to the Shell with zero orphaned DOM/SVG nodes.
 - Advancing steps in the Shell highlights and glides the camera to the corresponding spatial node card; toggling a checklist item in either view persists via `POST /v1/brief/:id/checklist` and syncs across both views.
 
-### Spatial Canvas v5.5 Interactions (Frame Drag, `[발표]` Prezi Tour & Live Ad-Hoc Card Linking)
+### Physical-World Spatial Canvas Interactions (`▶`, `+`, `↺`, `⤡`, `○` Ports & Drag-to-Chat)
+Spatial Canvas follows EG-Desk's **1-gesture physical affordance** model (`1동작=1액션`): zero ERP text button rows on cards and zero mid-drag keyboard modifier combinations.
+
+- **Minimal Icon Group Frame Header (`▶`, `+`, `↺`, `⤡`)**:
+  - **`▶`** (`프레지 발표 투어 시작` / 종료): Launches the built-in Prezi-style guided tour directly over the spatial nodes and linked live Desk cards. The Tour HUD mounts outside the world transform (`이전` / `다음` / `종료`, keyboard `ArrowLeft` / `ArrowRight` / `Escape`) with active node highlight, dimmed inactive nodes, and smooth parabolic zoom arcs.
+  - **`+`** (`새 사용자 메모 카드 추가`): Spawns a warm Post-it memo card (`내 메모`) directly inside the Spatial Brief. Click to edit inline (`⌘/Ctrl+Enter` save, `Esc` cancel), delete with `×`, or drag freely. Notes persist via `POST /v1/brief/:id/note` and are returned in `egdesk_brief_get` (`userNotes`, `userNotesCount`).
+  - **`↺`** (`카드 배치를 기본 격자로 정렬`): Appears after manual node dragging so users can snap nodes back to the default grid in one click.
+  - **`⤡`** (`브리프를 카드로 접기`): Collapses Mode B back into the Mode A Shell cleanly.
 - **Whole-Board Frame Drag**: Drag the Spatial Brief Group Frame header to move the entire spatial board (enclosing frame, all projected node cards, SVG narrative/flow edges, and live `card-ref` connectors) as one cohesive unit while keeping relative node layouts and user-dragged positions intact across `egdesk_update_brief` updates.
-- **Built-in `[발표]` Prezi Tour**: Click **`발표`** in the Spatial Brief Group Frame header to launch a Prezi-style guided tour directly over the spatial nodes and linked live Desk cards. Includes a floating Tour HUD (`이전` / `다음` / `종료`, keyboard `ArrowLeft` / `ArrowRight` / `Escape`), active node highlight, dimmed inactive nodes, and smooth parabolic zoom arcs.
-- **Live Ad-Hoc Card Linking**: Attach live `card-ref` links from spatial brief nodes to open Canvas Desk cards directly on the board. Attached links persist across live brief updates, re-route automatically as cards move, and deduplicate overlapping multi-edge target labels to a single pill per bundle.
+- **Bidirectional `○` Edge Connector Ports**: Every spatial node card exposes quiet `○` connector port dots on both its left and right edges. Drag directly from either `○` dot onto any open Canvas Desk card to attach a live `card-ref` arrow. Attached links persist across live brief updates, re-route automatically as cards move, and deduplicate overlapping multi-edge target labels into a single pill per bundle.
+- **Universal Drag-to-Chat Handoff**: Drag the Spatial Brief frame, any spatial node card, or any open Canvas card (Browser, File with active filename prefill, Memo, Terminal) directly onto a Canvas Chat card or Side-Dock Chat. For Spatial Briefs, EG-Desk composes a concise, PII/secret-redacted Korean prompt (`buildSpatialBriefChatPrompt`, `<= 1200` chars) bundling the brief title, summary, checklist status, and all user Post-it notes for immediate co-creation.
 
 ### Continuous Self-Regulation (`egdesk_resource_utilization`)
 Call `egdesk_resource_utilization` before spawning parallel subagents or background sweeps:

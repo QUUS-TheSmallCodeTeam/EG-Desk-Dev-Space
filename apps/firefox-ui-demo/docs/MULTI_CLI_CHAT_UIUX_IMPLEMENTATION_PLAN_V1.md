@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # EGDesk Multi-CLI Chat UIUX + Design Implementation Plan v1
 
 **Date**: 2026-04-19  

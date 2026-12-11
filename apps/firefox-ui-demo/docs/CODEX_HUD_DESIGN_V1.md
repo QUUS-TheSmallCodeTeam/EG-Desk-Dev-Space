@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # Codex Chat HUD Design v1
 
 **작성일**: 2026-04-18  

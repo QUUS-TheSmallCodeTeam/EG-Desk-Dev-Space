@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # 라운드 m 플래그 표
 
 라운드 m(2026-12-01)에서 새로 생겼거나 바뀐 환경 플래그와 설정값이다. 기준은 코드의 'Round m' 주석과 `helper/egdesk-real-engine-check.mjs`의 '재현 안 함' 목록이다. 모두 기본값이 꺼짐이고, 꺼짐이면 동작, 화면, 저장 파일, 모델 요청 바이트가 이전과 같다. 저장 파일 버전은 그대로다.

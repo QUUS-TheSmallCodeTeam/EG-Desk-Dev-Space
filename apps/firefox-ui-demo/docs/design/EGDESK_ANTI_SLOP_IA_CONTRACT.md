@@ -1,6 +1,6 @@
 # EG-Desk Anti-AI-Slop Information Architecture Contract
 
-- **Status**: Canonical Single Source of Truth (Post-Video Overhaul, 2026-12-10)
+- **Status**: Canonical Single Source of Truth (Post-Video Overhaul 2026-12-10; reconciled with shipped Physical-World UX & Visual Graph craft 2026-12-11, `b8c3bec7`)
 - **Scope**: Topbar, `⌘K` Command Search, Minimap, Board Switcher, Settings -> Advanced Diagnostics, Chat Card, Side-Dock Visual Brief, Spatial Interactions, and Repo Guardrails.
 - **Purpose**: Prevent Worker A / Worker B feature duplication and keep EG-Desk feeling like **ONE integrated native macOS application** (Claude Desktop / Codex / Antigravity / Arc caliber) rather than bolted-together web dashboards or ERP tools.
 
@@ -71,9 +71,9 @@ The topbar holds strictly three quiet zones:
   - **Clean Bottom Action Bar**: Left cluster has `+` attach trigger and compact project/engine trigger; right cluster has circular primary Send/Stop button only (move `'Enter 전송 · Shift+Enter 줄바꿈'` strictly into tooltip / `aria-description`).
 - **Editorial Message Breathing Room**:
   - User turns render as soft right-aligned pills; assistant turns render as clean borderless editorial prose without heavy gray card boxes.
-- **Dual Chat Spatial Semantics**:
+- **Dual Chat Spatial Semantics & Zero Duplicate Stack Headers**:
   - **Canvas Chat** = Board/Project group room spatially anchored beside its work cards and Entity Frames.
-  - **Side Space (`#egd-side-dock`)** = Always-1.0x personal/quick communication column supporting both single-tab and KakaoTalk-style vertical multi-pane stack (`tabs` | `stack`).
+  - **Side Space (`#egd-side-dock`)** = Always-1.0x personal/quick communication column supporting both single-tab and KakaoTalk-style vertical multi-pane stack (`tabs` | `stack`). In `stack` mode, cards that already render native header chrome MUST NOT show a duplicate Side-Dock stack header (`2b8cdbf9`).
 
 ### 4.2 Side-Dock Visual Brief Standard (`[data-egd-brief-host="side-dock"]`)
 
@@ -89,9 +89,10 @@ The topbar holds strictly three quiet zones:
 1. **Green Traffic Light = True 1.0x Focus Mode**: Clicking the green traffic light on any card enters true full-viewport Focus Mode (hiding `#egd-desk-rail`, `#egd-preset-bag`, and `#egd-dock`, while cleanly reserving Side-Dock width if open). Clicking again, pressing `Esc`, or zooming out returns seamlessly to Canvas.
 2. **Yellow Traffic Light = Square Desktop Iconification**: Minimizing a card collapses it into a crisp square desktop icon tile (`96x96px` / `104x104px`) showing site favicon/kind glyph + 2-line title, preserving original world `width`/`height` losslessly on restore.
 3. **Zoom-Out Usable Card Controls**: Below `0.65x` zoom, inverse-scaled floating hover controls keep `Focus`, `Side-Dock`, and `Close` clickable at screen-readable sizes.
-4. **Drag-to-Snap & Edge Pan**: Dragging a single card to the top edge previews and snaps to Focus Mode; dragging to the Side-Dock edge previews and pins to Side Space; dragging into the outer `44px` canvas margin smoothly pans the viewport while keeping the card locked under the pointer.
-5. **Clean Panning & Zero Floating Dots**: Offscreen `.egd-edge-dot` indicators and connector port dots MUST NOT float around cards during normal browsing. Empty `.egd-board-region` surfaces pass clicks/wheel/pan directly to the canvas camera.
-6. **Browser-First Clean Launch**: Fresh/empty sessions launch directly into crisp 1.0x full-viewport Browser Focus Mode (zero Firefox update popups, zero chrome clutter); exiting Focus smoothly reveals a purposeful Canvas with the live Browser card placed cleanly.
+4. **1-Gesture Physical Drag-to-Snap & Edge Pan (`1동작=1액션`)**: Single physical drag gesture with zero mid-drag keyboard modifier combos (`Option`/`ESC`). Dragging a single card to the top edge previews and snaps to Focus Mode; dragging to the Side-Dock edge previews and pins to Side Space; dragging into the outer `44px` canvas margin smoothly pans the viewport while keeping the card locked under the pointer.
+5. **Zero ERP Card Buttons on Spatial Briefs & Universal Drag-to-Chat**: Spatial Brief Group Frames use minimal icon-only header controls (`▶` Prezi Tour, `+` warm Post-it memo, `↺` reset grid, `⤡` collapse to Shell) with zero ERP text buttons (`[메모]`, `[연결]`, `[이어서 대화]`). Spatial node cards expose bidirectional `○` edge connector port dots (left/right) for live `card-ref` dragging, and dragging ANY card (Spatial Brief, Browser, File with active filename prefill, Memo, Terminal) onto Canvas Chat or Side-Dock Chat hands off an automatically PII/secret-redacted prompt.
+6. **Clean Panning & Zero Floating Dots**: Offscreen `.egd-edge-dot` indicators and idle connector port dots MUST NOT clutter normal browsing. Empty `.egd-board-region` surfaces pass clicks/wheel/pan directly to the canvas camera.
+7. **Browser-First Clean Launch & WCAG AA Contrast**: Fresh/empty sessions launch directly into crisp 1.0x full-viewport Browser Focus Mode with macOS Enterprise Policy `DisableAppUpdate=1` (zero Firefox update popups, zero chrome clutter); exiting Focus smoothly reveals a purposeful Canvas. Visual surfaces including the Obsidian-style Ontology Visual Graph MUST meet WCAG AA contrast across Light and Dark themes (`3948947c`).
 
 ---
 
@@ -99,7 +100,7 @@ The topbar holds strictly three quiet zones:
 
 Every PR or wave merge MUST pass all five automated gates:
 
-1. **CSS Virtual Zone Isolation**: In `apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css`, **0 bytes modified in L1..17856**. All new styling lives strictly inside `/* ==== EGD-DESIGN-VIRTUAL-BEGIN ==== */` (L25208+), with **0 `!important`**, **0 raw hex/rgb/hsl color literals**, and **0 `#NNN` tokens inside comments**.
+1. **CSS Virtual Zone Isolation & `EVEMESSYCRAFT` Purity**: In `apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css`, **0 bytes modified in `L1..L17856`**. All new styling lives strictly inside `/* ==== EGD-DESIGN-VIRTUAL-BEGIN ==== */` (`L17857+`), with **0 `!important`**, **0 raw hex/rgb/hsl color literals**, **0 `#NNN` tokens inside comments**, and **0 scheme selectors** (`[data-egd-theme]` / `@media (prefers-color-scheme)`) inside `EGD-DESIGN-V9-EVEMESSYCRAFT` (`22f42bcb`).
 2. **Hygiene Gate**: `hygiene-scan.sh <base-commit>` exits `CLEAN` (zero key-like strings matching `sk-[A-Za-z0-9_-]{20,}`, zero private names, zero emails, zero local home paths, zero em-dash characters `\u2014`).
 3. **Ontology Copy & Form Invariants**: `EGDeskOntologyMapV2.ONTOLOGY_WORLD_LOOP_COPY` retains its exact 18 keys; Human Map renders zero inline `<form>`, `<textarea>`, or `<select>` controls; zero literal Korean strings inside `EGD-DESIGN-V9-ONTOHUMANMAP-JS-BEGIN .. END`.
 4. **Deterministic Test Execution**: Always run Node tests with `--test-concurrency=2` and a short per-worker `TMPDIR`, never overlapping heavy test suites with live Firefox QA.

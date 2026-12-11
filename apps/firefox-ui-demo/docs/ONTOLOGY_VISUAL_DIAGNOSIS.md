@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # Ontology Visual Diagnosis
 
 **Updated**: 2026-07-19  

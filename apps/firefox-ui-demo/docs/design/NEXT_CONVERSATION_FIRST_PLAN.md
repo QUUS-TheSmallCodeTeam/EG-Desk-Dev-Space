@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](../README.md) for current architecture.
+
 # 다음 대화 우선 전환 계획 (문서만, 코드 변경 없음)
 
 작성: 2026-12-01 KST. 근거: `EGDESK_UIUX_PHILOSOPHY.md`(P1~P9), 컨트롤 32개 조사(유지 13, 대화로 옮김 8, 쉴 때 숨김 6, 없앰 5), 디자인 비평 v5의 [B] 구조 항목 3개.

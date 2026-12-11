@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # Ontology Visual Design Spec
 
 **Updated**: 2026-07-19  

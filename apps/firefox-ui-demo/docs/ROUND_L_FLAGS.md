@@ -1,3 +1,5 @@
+> **Status: Historical archive.** See [docs/README.md](./README.md) for current architecture.
+
 # 라운드 l 플래그 표
 
 라운드 l(2026-12-01)에서 새로 생긴 환경 플래그다. 기준은 코드의 'round l' 주석과 `helper/egdesk-real-engine-check.mjs`의 '재현 안 함' 목록이다. 모두 기본값이 꺼짐이고, 꺼짐이면 동작·화면·저장 파일이 이전과 같다. 저장 파일 버전(Desk 4, ontology 1, chat 5)은 그대로다.
