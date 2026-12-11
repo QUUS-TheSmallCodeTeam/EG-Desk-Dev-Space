@@ -1,10 +1,12 @@
 # Agent llm-wiki 설계 (2026-11-29 초안 · 2026-12-12 현행 대조 및 통합 방향 확정)
 
-상태: **코어 구현 완료 · 라이브 배선 대기 (2026-12-12 Maintainer Review)**.
-- **이미 구현·검증된 코어**:
+상태: **코어 구현 완료 · 라이브 배선 및 온톨로지 `기억` 탭 통합 완료 (2026-12-12 Maintainer Shipped)**.
+- **구현·검증·라이브 배선 완료 항목**:
   - `helper/egdesk-wiki-adapter.mjs` (`W0~W5`: Agent별 SQLite WAL + `synchronous=FULL` + `quick_check`, 무삭제 보관 상태, 멱등 사건 등록 `agent_wiki_events`, 목록 우선 2단계 검색, `supersedes` 체인 및 `auditWikiHealth` Lint, `inspect/correct/forget`, `agent_wiki_org_shares` 소유자 승인 공유) 및 `helper/egdesk-wiki-reconstruction.mjs` (`59/59` 테스트 통과).
-  - `helper-rust/code-map/` (`R0`: Rust + tree-sitter + bundled SQLite FTS5 코드 지도 코어 · CLI · hook · MCP, `50`개 테스트 통과).
-- **아직 닫히지 않은 배선(Integration Gap)**: `W0~W5` SQLite 코어가 아직 `codex-bridge-server.mjs`, `egdesk-event-bus.mjs`, 기존 시각 온톨로지 UI(`EGDeskSurfaceOntology.mjs`)에 연결되지 않은 격리 상태다.
+  - `helper/agent-wiki-runtime.mjs` + `helper/codex-bridge-server.mjs` (`/v1/agent-wiki/*` HTTP 라우트, `egdesk-event-bus.mjs` 객관 사건 자동 축적, 철학 1 의도·해석 확인 가드, 철학 2 `source_ref` 실시간 Read-Time ACL 재검사·권한 세대 에포크·회수 즉시 격리, 철학 10 기술 시크릿 0바이트 차단, 철학 11 소유별 망각(`personal` 0바이트 완전 증발 vs `org` 본문 0바이트 파기 + 최소 감사 흔적), `/v1/resource-utilization` 소멸성 유휴 자원 `surplusSandboxPlan` 연계).
+  - `overlay/resources/surface/EGDeskSurfaceOntology.mjs` + `EGDeskOntologyMapV2.sys.mjs` (One Job, One Home 원칙에 따라 기존 기억 지도 카드 내부 4번째 **`기억`** 탭으로 통합, 실시간 목록·권한 세대·격리 건수·`[조직 공유]`·`[완전 망각]` 연동, 헤드리스 Gecko 실화면 검증 완료).
+  - `overlay/resources/EGDeskBoardAgents.sys.mjs` (`resolveBoardSwitchAgentContinuity`: 철학 9 보드 이동 시 동일 담당 에이전트 대화·기억 일관성 유지 및 타 에이전트 시점·ACL 격리).
+  - `helper-rust/code-map/` (`R0`: Rust + tree-sitter + bundled SQLite FTS5 코드 지도 코어 · CLI · hook · MCP, `cargo test` 전수 통과).
 - **2026-12-12 철학 대조 및 조정 원칙**:
   1. **One Job, One Home (Anti-AI-Slop 준수)**: 별도의 'Agent 위키 카드'를 신설하지 않고, 현행 시각 온톨로지 카드([`design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md)) 내부의 기억·근거·리비전 보기/정정 층으로 통합한다.
   2. **Situated POV · 시계열 하네스 합류**: §11의 'Agent 쪽(경험) vs 세계 쪽(원물)' 분리는 [`design/EGDESK_ONTOLOGY_WORLD.md`](./design/EGDESK_ONTOLOGY_WORLD.md)의 3중 경계 원칙과 일치하며, `W1`(사건 버스 축적)과 `W3`(`auditWikiHealth` 주기 점검)는 [`design/EGDESK_POV_TIMESERIAL_HARNESS.md`](./design/EGDESK_POV_TIMESERIAL_HARNESS.md)의 `H4/H5`(에포크 시계 · 이벤트 월드-틱 버스) 및 [`design/EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./design/EGDESK_RESOURCE_UTILIZATION_THEORY.md)의 소멸성 유휴 자원 활용 경로로 직결한다.

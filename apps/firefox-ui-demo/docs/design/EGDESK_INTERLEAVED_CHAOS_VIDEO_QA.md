@@ -1,6 +1,8 @@
 # EG-Desk Realistic Simulation & Video Design Review Philosophy (실사용 맥락 기반 시뮬 · 영상 검수 철학)
 
-- **Status**: Active QA & Design Review Philosophy (2026-12-12)
+- **Status**: Active QA & Design Review Philosophy · Flow 17/18 + 6-Cell Viewport Matrix Verified (2026-12-12)
+- **Empirical A/B Decision (철학 4 · Focus/Split Tour HUD 수명주기)**: 실헤드리스 Gecko A/B 시뮬레이션(`Option A suspend-restore` vs `Option B stop-on-focus`) 결과, 두 안 모두 Focus Split 누수 `0건` 및 `Esc 1회` 탈출을 달성하되 **Option A (`suspendTour` / `resumeTour({ reframe: true })`)**가 책상 복귀 시 직전 투어 단계와 카메라 초점을 무손실 복원하므로 최종 채택 확정.
+- **Verified Chaos & Matrix Coverage**: Flow 17 교차 충돌 6건 + Focus Split 복귀 Side-Dock 정렬 + Flow 18 통합 시나리오(온톨로지 `기억` 탭 · 1인칭 승인 영수증 · 개념 Macro 줌 · Same-Card Mutex · 다크 모드 집중 분할 복귀 · Keycast HUD · H2 10틱 `0px` 흔들림) + `1024x768` / `1280x800` / `1440x900` 라이트·다크 6셀 매트릭스(`overlaps=0`).
 - **Owner**: EG-Desk Surface Engineering & Visual QA
 - **Related Docs**:
   - [`../DESK_SPATIAL_AUDIT.md`](../DESK_SPATIAL_AUDIT.md)
