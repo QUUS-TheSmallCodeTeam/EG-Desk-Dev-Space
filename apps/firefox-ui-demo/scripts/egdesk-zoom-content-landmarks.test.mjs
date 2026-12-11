@@ -1276,3 +1276,125 @@ test('w-final-qa-w6-20pct-fix off-path byte-identity (git show d3b03d85 vs pinne
   };
   assert.equal(runExplicitOff(candSurface), runExplicitOff(baseSurface));
 });
+
+test('r4e-dark-lod: zoomLandmarks observes data-egd-theme, passes theme-aware drawSnapshot bg, and purges/repaints about:blank on live theme switch', async () => {
+  const surfaceSrc = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8').replace(/\r\n/g, '\n');
+  const jsBlock = surfaceSrc.match(/\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ZOOMLANDMARKS-JS-END/)?.[0];
+  assert.ok(jsBlock, 'ZOOMLANDMARKS JS block present');
+
+  const h = makeDomHarness({ flagOn: false, lookOn: true, surfaceSource: surfaceSrc });
+  const rootClasses = new Set(['egd-design-virtual']);
+  const rootAttrs = new Map([['data-egd-theme', 'light']]);
+  let computedSurfaceBg = '#FFFEFA';
+  const observers = [];
+  class FakeMO {
+    constructor(cb) { this.cb = cb; this.active = false; this.opts = null; }
+    observe(target, opts) { this.active = true; this.target = target; this.opts = opts; observers.push(this); }
+    disconnect() { this.active = false; }
+  }
+  const browserCards = [];
+  let refreshes = 0;
+  const state = { codex: {}, refreshSemanticProjections: () => { refreshes += 1; } };
+  const doc = {
+    documentElement: {
+      classList: {
+        add: c => rootClasses.add(c),
+        remove: c => rootClasses.delete(c),
+        contains: c => rootClasses.has(c),
+      },
+      getAttribute: k => (rootAttrs.has(k) ? rootAttrs.get(k) : null),
+      setAttribute: (k, v) => {
+        rootAttrs.set(k, String(v));
+        for (const o of observers) if (o.active && o.opts?.attributeFilter?.includes(k)) o.cb();
+      },
+    },
+    getElementById: () => null,
+    querySelectorAll: sel => (sel === '.egd-browser-card' ? browserCards : []),
+    createElement: tag => h.document.createElement(tag),
+  };
+  const win = {
+    MutationObserver: FakeMO,
+    getComputedStyle: () => ({ getPropertyValue: k => (k === '--egd-surface-elevated' ? computedSurfaceBg : '') }),
+    matchMedia: () => ({ matches: false }),
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  };
+  const api = compileFunction(
+    `${jsBlock}\nreturn { bridgeZoomContentLandmarksField, zoomLandmarksCaptureBrowser, zoomLandmarksSyncProxy, zoomLandmarksOnThemeChange, zoomLandmarksInvalidateBlankCard, zoomLandmarksSnapshotBackground, zoomLandmarksThumbCache };`,
+    ['state', 'document', 'window', 'el', 'deskIcon', 'SurfaceState', 'ScreenshotMask', 'designVirtualWatch', 'prefersReducedMotion', 'BROWSER_AGENT_ACTOR_NAME', 'ensureBrowserAgentActor', 'ChromeUtils', 'console', 'TAG'],
+  )(state, doc, win, h.el, name => h.el('i', { class: 'egd-ui-icon', data: { icon: name } }), SurfaceState, ScreenshotMask, { isOn: () => true }, () => false, 'Actor', () => true, { importESModule: () => ScreenshotMask }, { warn() {} }, 'test');
+
+  Object.assign(state.codex, api.bridgeZoomContentLandmarksField({ capabilities: { zoomContentLandmarks: true } }));
+
+  // 1. MutationObserver subscribes to BOTH 'class' and 'data-egd-theme'
+  assert.ok(observers.length >= 1, 'look observer installed');
+  assert.deepEqual(observers[0].opts?.attributeFilter, ['class', 'data-egd-theme']);
+
+  // 2. drawSnapshot receives theme-aware background (#FFFEFA in light, #363934 in dark), never hardcoded 'white'
+  const drawBgCalls = [];
+  const webCard = h.el('div', { id: 'card-web-r4e', class: 'egd-canvas-card egd-browser-card' });
+  const webProxy = h.el('button', { class: 'egd-semantic-proxy' }, h.el('span', { class: 'egd-semantic-center' }));
+  webCard.appendChild(webProxy);
+  webCard._browserState = { uri: 'https://developer.mozilla.org/en-US/', title: 'MDN', loading: false };
+  webCard._xulBrowser = {
+    currentURI: { spec: 'https://developer.mozilla.org/en-US/' },
+    browsingContext: {
+      originAttributes: { privateBrowsingId: 0 },
+      currentWindowGlobal: {
+        getActor: () => ({ sendQuery: async () => validMaskReport([]) }),
+        drawSnapshot: async (_rect, _scale, bg) => {
+          drawBgCalls.push(bg);
+          return { width: 960, height: 640, close() {} };
+        },
+      },
+    },
+  };
+  browserCards.push(webCard);
+  const webEntry = { card: webCard, proxy: webProxy, kind: 'browser', level: 'detail', titleNode: h.el('span', {}, 'MDN') };
+  assert.equal(await api.zoomLandmarksCaptureBrowser(webEntry, { immediate: true }), true);
+  assert.equal(drawBgCalls.at(-1), '#FFFEFA', 'light capture uses --egd-surface-elevated #FFFEFA');
+
+  // Seed a cached light snapshot for an about:blank card and render its outline landmark shell
+  const blankCard = h.el('div', { id: 'card-blank-r4e', class: 'egd-canvas-card egd-browser-card' });
+  const blankProxy = h.el('button', { class: 'egd-semantic-proxy' }, h.el('span', { class: 'egd-semantic-center' }));
+  blankCard.appendChild(blankProxy);
+  blankCard._browserState = { uri: 'about:blank', title: 'about:blank', loading: false };
+  blankCard._xulBrowser = { currentURI: { spec: 'about:blank' } };
+  browserCards.push(blankCard);
+  const blankEntry = { card: blankCard, proxy: blankProxy, kind: 'browser', level: 'outline', titleNode: h.el('span', {}, 'about:blank') };
+  api.zoomLandmarksSyncProxy(blankEntry, { level: 'outline', width: 220, height: 150 });
+  const shellBefore = blankProxy.querySelector('.egd-landmark-shell');
+  assert.ok(shellBefore, 'outline shell rendered for about:blank');
+  // Simulate a stale cached light bitmap left on the blank card before switching live to Dark Mode
+  assert.equal(api.zoomLandmarksThumbCache().set(blankCard.id, {
+    dataUrl: SAMPLE_JPEG,
+    url: 'https://example.org/prev',
+    capturedAt: Date.now(),
+    width: 320,
+    height: 200,
+  }), true);
+  assert.equal(api.zoomLandmarksThumbCache().size(), 2);
+
+  // 3. Live Dark Mode switch via data-egd-theme="dark" automatically purges about:blank cache, repaints shell, leaves real web card cached!
+  const refreshesBeforeDark = refreshes;
+  computedSurfaceBg = '#363934';
+  doc.documentElement.setAttribute('data-egd-theme', 'dark');
+  assert.equal(api.zoomLandmarksSnapshotBackground(), '#363934');
+  assert.equal(api.zoomLandmarksThumbCache().get(blankCard.id, 'https://example.org/prev'), null, 'about:blank cached light bitmap purged on live Dark Mode switch');
+  assert.equal(api.zoomLandmarksThumbCache().size(), 1, 'only real web card remains cached');
+  assert.notEqual(api.zoomLandmarksThumbCache().get(webCard.id, 'https://developer.mozilla.org/en-US/'), null, 'real web page snapshot remains cached');
+  assert.equal(blankEntry._egdLandmarkSig, undefined, 'blank outline landmark sig invalidated for rebuild');
+  assert.equal(shellBefore.style.backgroundColor, '#363934', 'blank landmark shell immediately repainted with dark surface color');
+  assert.ok(refreshes > refreshesBeforeDark, 'semantic projections refresh triggered on live theme switch');
+
+  // Dark capture passes dark surface bg to drawSnapshot
+  assert.equal(await api.zoomLandmarksCaptureBrowser(webEntry, { immediate: true }), true);
+  assert.equal(drawBgCalls.at(-1), '#363934', 'dark capture passes --egd-surface-elevated #363934 to drawSnapshot');
+
+  // 4. Live switch back to Light Mode repaints blank shell light cleanly
+  computedSurfaceBg = '#FFFEFA';
+  api.zoomLandmarksSyncProxy(blankEntry, { level: 'outline', width: 220, height: 150 });
+  const shellInDark = blankProxy.querySelector('.egd-landmark-shell');
+  doc.documentElement.setAttribute('data-egd-theme', 'light');
+  assert.equal(shellInDark.style.backgroundColor, '#FFFEFA', 'switching back to Light Mode repaints blank shell light');
+});

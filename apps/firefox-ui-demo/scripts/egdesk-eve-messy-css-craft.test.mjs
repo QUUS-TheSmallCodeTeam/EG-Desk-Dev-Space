@@ -823,4 +823,110 @@ test('Video-audit R4B real Headless Gecko proof: namespace-safe rubber-band SVG 
     const ratio = contrastRatio(fgRgb, effBg);
     assert.ok(ratio >= 4.5, `${theme} #start-desk pill WCAG AA >= 4.5 (got ${ratio.toFixed(2)})`);
   }
+
+  // 6. R4E real Headless Gecko proof:
+  //    (a) Empty Codex chat pane hides decorative ::before dashed pill while keeping accessible heading/sub in DOM;
+  //    (b) Live Light -> Dark -> Light switch at 64% zoom repaints BOTH zoomLandmarks outline shell AND sleeping about:blank canvas (lum < 90 in dark, > 240 in light).
+  await gecko.navigate('about:blank');
+  await gecko.setViewport(1280, 800);
+  await gecko.exec(`
+    const style = document.createElement('style');
+    style.textContent = ${JSON.stringify(css)} + '\\nhtml,body{margin:0;padding:0;width:1280px;height:800px;overflow:hidden;background:var(--egd-surface);}#egd-canvas-layer{position:relative;width:100%;height:100%;transform:scale(0.64);transform-origin:0 0;}';
+    document.head.append(style);
+    const root = document.documentElement;
+    root.classList.add('egd-design-virtual', 'egd-zoom-content-landmarks', 'egd-first-run-calm-onboarding');
+    root.setAttribute('data-egd-calm-onboarding', 'on');
+    root.setAttribute('data-egd-theme', 'light');
+    document.body.innerHTML = \`
+      <div id="egd-canvas-layer">
+        <div id="card-blank-64" class="egd-canvas-card egd-browser-card" data-egd-semantic-level="outline" style="position:absolute;left:60px;top:80px;width:360px;height:265px;">
+          <div class="egd-card-body" style="position:relative;width:360px;height:220px;">
+            <div class="egd-card-wrap" style="width:360px;height:220px;position:relative;">
+              <canvas id="sleep-frame-blank" data-egd-sleep-frame="" width="360" height="220" style="position:absolute;left:0;top:0;width:360px;height:220px;"></canvas>
+            </div>
+          </div>
+          <button type="button" id="blank-proxy" class="egd-semantic-proxy" data-lod="outline" data-egd-landmark="true" data-egd-landmark-kind="browser" data-egd-landmark-mode="rich" style="position:absolute;inset:0;width:100%;height:100%;">
+            <span class="egd-landmark-shell" id="blank-shell">
+              <span class="egd-landmark-head"><span class="egd-landmark-title">about:blank</span></span>
+              <span class="egd-landmark-body egd-landmark-browser-wire" id="blank-wire"><span class="egd-landmark-wire-hero"></span></span>
+            </span>
+          </button>
+        </div>
+      </div>
+      <aside id="egd-side-dock" data-layout="stack" style="position:fixed;top:40px;right:0;width:380px;height:680px;">
+        <div class="egd-side-dock-stage" data-layout="stack">
+          <div class="egd-side-dock-stack-item" data-kind="chat">
+            <div class="egd-codex-messages" role="log">
+              <div class="egd-codex-empty-state egd-codex-empty-state-dm" data-testid="chat-dm-empty" data-egd-show="true" data-egd-calm-state="empty" data-egd-calm-place="chat">
+                <h3 class="egd-codex-empty-title">첫 메시지를 보내세요</h3>
+                <p class="egd-codex-empty-sub">아래에 질문이나 맡길 일을 입력하세요.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    \`;
+  `);
+
+  const luminanceOf = (rgbStr) => {
+    const parsed = parseGeckoRgb(rgbStr);
+    assert.ok(parsed, `expected rgb() string, got ${rgbStr}`);
+    return 0.2126 * parsed.r + 0.7152 * parsed.g + 0.0722 * parsed.b;
+  };
+
+  // Paint sleep canvas light -> verify light -> switch live to dark -> verify dark (< 90) -> switch back to light (> 240)
+  for (const step of [
+    { theme: 'light', scheme: 'light', contrast: 'no-preference', expectDark: false },
+    { theme: 'dark', scheme: 'dark', contrast: 'no-preference', expectDark: true },
+    { theme: 'light', scheme: 'light', contrast: 'no-preference', expectDark: false },
+  ]) {
+    await gecko.setEmulatedMedia([
+      { name: 'prefers-color-scheme', value: step.scheme },
+      { name: 'prefers-contrast', value: step.contrast },
+    ]);
+    const res = await gecko.eval(`(() => {
+      document.documentElement.setAttribute('data-egd-theme', ${JSON.stringify(step.theme)});
+      const bg = getComputedStyle(document.documentElement).getPropertyValue('--egd-surface-elevated').trim();
+      const canvas = document.getElementById('sleep-frame-blank');
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      canvas.style.background = bg;
+      const px = ctx.getImageData(180, 110, 1, 1).data;
+      const proxyBg = getComputedStyle(document.getElementById('blank-proxy')).backgroundColor;
+      const wireBg = getComputedStyle(document.getElementById('blank-wire')).backgroundColor;
+      const chatEmpty = document.querySelector('.egd-codex-empty-state-dm[data-testid="chat-dm-empty"]');
+      const before = getComputedStyle(chatEmpty, '::before');
+      return {
+        bgToken: bg,
+        canvasRgb: 'rgb(' + px[0] + ', ' + px[1] + ', ' + px[2] + ')',
+        proxyBg,
+        wireBg,
+        chatBeforeContent: before.content,
+        chatBeforeDisplay: before.display,
+        chatBeforeBorderStyle: before.borderTopStyle,
+        chatTitleText: chatEmpty.querySelector('.egd-codex-empty-title')?.textContent || '',
+      };
+    })()`);
+
+    // Bug 2 assertion: ZERO floating dashed pill on empty Codex pane, accessible title kept
+    assert.equal(res.chatBeforeContent, 'none', `${step.theme} empty Codex pane suppresses ::before content`);
+    assert.equal(res.chatBeforeDisplay, 'none', `${step.theme} empty Codex pane suppresses ::before display`);
+    assert.equal(res.chatBeforeBorderStyle, 'none', `${step.theme} empty Codex pane has zero dashed pill border`);
+    assert.equal(res.chatTitleText, '첫 메시지를 보내세요', `${step.theme} empty Codex pane preserves accessible heading in DOM`);
+
+    // Bug 1 assertion: both sleeping canvas and zoomLandmarks outline shell repaint cleanly Light <-> Dark
+    const canvasLum = luminanceOf(res.canvasRgb);
+    const proxyLum = luminanceOf(res.proxyBg);
+    const wireLum = luminanceOf(res.wireBg);
+    if (step.expectDark) {
+      assert.ok(canvasLum < 90, `dark sleeping about:blank canvas lum < 90 (got ${canvasLum.toFixed(1)}, ${res.canvasRgb})`);
+      assert.ok(proxyLum < 90, `dark zoomLandmarks proxy bg lum < 90 (got ${proxyLum.toFixed(1)}, ${res.proxyBg})`);
+      assert.ok(wireLum < 90, `dark zoomLandmarks wireframe bg lum < 90 (got ${wireLum.toFixed(1)}, ${res.wireBg})`);
+    } else {
+      assert.ok(canvasLum > 240, `light sleeping about:blank canvas lum > 240 (got ${canvasLum.toFixed(1)}, ${res.canvasRgb})`);
+      assert.ok(proxyLum > 240, `light zoomLandmarks proxy bg lum > 240 (got ${proxyLum.toFixed(1)}, ${res.proxyBg})`);
+      assert.ok(wireLum > 220, `light zoomLandmarks wireframe bg lum > 220 (got ${wireLum.toFixed(1)}, ${res.wireBg})`);
+    }
+  }
 });

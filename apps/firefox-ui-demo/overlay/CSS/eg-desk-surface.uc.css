@@ -34860,6 +34860,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-on-surface);
 }
 
+/* ---- 13b. Empty Chat Pane: suppress decorative dashed speech-bubble placeholder (keep accessible copy in DOM) ---- */
+:root.egd-design-virtual .egd-codex-messages > .egd-codex-empty-state.egd-codex-empty-state-dm[data-testid="chat-dm-empty"]::before,
+:root.egd-design-virtual .egd-codex-messages > .egd-codex-empty-state[data-egd-calm-state="empty"][data-egd-calm-place="chat"]::before {
+  content: none;
+  display: none;
+  border: 0;
+}
+
 /* ---- 14. Shared Keyboard Focus Ring, Motion, and High-Contrast / Forced-Colors Parity ---- */
 :root.egd-design-virtual :is(#egd-resource-detail, .egd-resource-detail) :is(.egd-resource-utilization-brief-btn, .egd-resource-brief-btn):focus-visible,
 :root.egd-design-virtual #egd-side-dock[data-layout="stack"] .egd-side-dock-stack-summary:is([data-overflow-action="switch-tabs"], [role="button"]):focus-visible,

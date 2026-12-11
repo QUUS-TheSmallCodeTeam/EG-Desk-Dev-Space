@@ -66,7 +66,7 @@ export function setBrowserAwake(browser, awake) {
 // Returns { bitmap, width, height } or { error: string } (then the card sleeps blank after CAPTURE_GRACE_MS of retries).
 // rect null = the currently visible viewport of the top document, in CSS px times scale (Gecko WindowGlobalParent.drawSnapshot(DOMRect? ...)).
 // DOMRect is an interface, not a dictionary: a plain {x,y,w,h} throws TypeError, so no rect is passed.
-export async function captureSleepFrame(browser, { dpr = 1, maxPixels = FRAME_MAX_PIXELS } = {}) {
+export async function captureSleepFrame(browser, { dpr = 1, maxPixels = FRAME_MAX_PIXELS, background = 'white' } = {}) {
   try {
     const wgp = browser?.browsingContext?.currentWindowGlobal;
     const cw = browser?.clientWidth, ch = browser?.clientHeight; // layout px of the page area
@@ -77,7 +77,8 @@ export async function captureSleepFrame(browser, { dpr = 1, maxPixels = FRAME_MA
     let scale = Math.min(1, (onScreen.width * dpr) / cw);
     scale = Math.min(scale, Math.sqrt(maxPixels / (cw * ch)));
     if (!(scale > 0.02)) return { error: 'scale-too-small' };
-    const bitmap = await wgp.drawSnapshot(null, scale, 'white');
+    const bg = typeof background === 'string' && background.trim() ? background.trim() : 'white';
+    const bitmap = await wgp.drawSnapshot(null, scale, bg);
     if (!bitmap) return { error: 'empty-bitmap' };
     if (!(bitmap.width > 0) || !(bitmap.height > 0)) { try { bitmap.close?.(); } catch {} return { error: 'empty-bitmap' }; }
     return { bitmap, width: bitmap.width, height: bitmap.height };

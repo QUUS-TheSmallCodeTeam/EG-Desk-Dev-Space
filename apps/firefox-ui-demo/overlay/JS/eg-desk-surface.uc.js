@@ -19647,6 +19647,7 @@
   let zoomLandmarksCache = null;
   let zoomLandmarksLookObserver = null;
   let zoomLandmarksLastLook = null;
+  let zoomLandmarksLastTheme = null;
   let zoomLandmarksUnloadBound = false;
   const zoomLandmarksInFlight = new Set();
   const zoomLandmarksLastAttempt = new Map();
@@ -19684,21 +19685,100 @@
         zoomLandmarksLookObserver = null;
       }
       zoomLandmarksLastLook = null;
+      zoomLandmarksLastTheme = null;
       return;
     }
     zoomLandmarksLastLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
+    zoomLandmarksLastTheme = document?.documentElement?.getAttribute?.('data-egd-theme') || '';
     if (zoomLandmarksLookObserver) return;
     const MO = (typeof window !== 'undefined' && window?.MutationObserver) || globalThis.MutationObserver;
     if (typeof MO !== 'function' || !document?.documentElement) return;
     try {
       zoomLandmarksLookObserver = new MO(() => {
         const nextLook = typeof designVirtualWatch !== 'undefined' && designVirtualWatch?.isOn?.() === true;
-        if (nextLook === zoomLandmarksLastLook) return;
+        const nextTheme = document?.documentElement?.getAttribute?.('data-egd-theme') || '';
+        const lookChanged = nextLook !== zoomLandmarksLastLook;
+        const themeChanged = nextTheme !== zoomLandmarksLastTheme;
+        if (!lookChanged && !themeChanged) return;
         zoomLandmarksLastLook = nextLook;
-        syncZoomContentLandmarksActive();
+        zoomLandmarksLastTheme = nextTheme;
+        if (lookChanged) syncZoomContentLandmarksActive();
+        if (themeChanged && zoomContentLandmarksOn()) zoomLandmarksOnThemeChange();
       });
-      zoomLandmarksLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      zoomLandmarksLookObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-egd-theme'] });
     } catch { zoomLandmarksLookObserver = null; }
+  }
+  function zoomLandmarksSnapshotBackground() {
+    try {
+      const token = window?.getComputedStyle?.(document?.documentElement)?.getPropertyValue?.('--egd-surface-elevated')?.trim();
+      if (token && token !== 'inherit' && token !== 'initial' && token !== 'unset') return token;
+    } catch {}
+    const explicit = document?.documentElement?.getAttribute?.('data-egd-theme');
+    if (explicit === 'dark') return '#363934';
+    if (explicit === 'light') return '#FFFEFA';
+    try {
+      if (window?.matchMedia?.('(prefers-color-scheme: dark)')?.matches === true) return '#363934';
+    } catch {}
+    return '#FFFEFA';
+  }
+  function zoomLandmarksIsBlankBrowserCard(card) {
+    if (!card) return false;
+    const stateUri = String(card?._browserState?.uri || '').trim();
+    let currentSpec = '';
+    try { currentSpec = String(card?._xulBrowser?.currentURI?.spec || '').trim(); } catch {}
+    return (!stateUri || stateUri === 'about:blank') && (!currentSpec || currentSpec === 'about:blank');
+  }
+  function zoomLandmarksInvalidateBlankCard(card, { refresh = true } = {}) {
+    try {
+      if (!card || !zoomLandmarksIsBlankBrowserCard(card)) return false;
+      const id = card.id;
+      let changed = false;
+      if (id) {
+        zoomLandmarksNavGen.set(id, (zoomLandmarksNavGen.get(id) || 0) + 1);
+        zoomLandmarksLastAttempt.delete(id);
+        if (zoomLandmarksCache?.purge?.(id) === true) changed = true;
+      }
+      const bg = zoomLandmarksSnapshotBackground();
+      for (const entry of zoomLandmarksTrackedEntries) {
+        if (entry?.card === card || (id && entry?.card?.id === id)) {
+          delete entry._egdLandmarkSig;
+          const shell = entry.proxy?.querySelector?.(':scope > .egd-landmark-shell')
+            || Array.from(entry.proxy?.children || []).find(child => child.classList?.contains?.('egd-landmark-shell'));
+          if (shell) {
+            if (shell.style) shell.style.backgroundColor = bg;
+            const snap = shell.querySelector?.('.egd-landmark-browser-frame');
+            if (snap) snap.remove?.();
+          }
+          changed = true;
+        }
+      }
+      if (refresh && changed && zoomContentLandmarksOn()) {
+        state.refreshSemanticProjections?.();
+      }
+      return changed;
+    } catch { return false; }
+  }
+  function zoomLandmarksOnThemeChange() {
+    try {
+      if (!zoomContentLandmarksOn()) return false;
+      let changed = false;
+      const seen = new Set();
+      const handleCard = (card) => {
+        if (!card || seen.has(card)) return;
+        seen.add(card);
+        if (zoomLandmarksInvalidateBlankCard(card, { refresh: false })) changed = true;
+      };
+      if (typeof document?.querySelectorAll === 'function') {
+        for (const card of document.querySelectorAll('.egd-browser-card')) handleCard(card);
+      }
+      for (const entry of zoomLandmarksTrackedEntries) {
+        if (entry?.card && (entry.kind === 'browser' || entry.card.classList?.contains?.('egd-browser-card'))) {
+          handleCard(entry.card);
+        }
+      }
+      if (changed) state.refreshSemanticProjections?.();
+      return changed;
+    } catch { return false; }
   }
   function zoomLandmarksMaskModule() {
     if (zoomLandmarksMaskMod) return zoomLandmarksMaskMod;
@@ -20067,7 +20147,7 @@
       let beforeMask = null;
       try { beforeMask = await actor.sendQuery('screenshotMask', {}); } catch { return false; }
       if (!verifyCaptureStillCurrent()) return false;
-      try { bitmap = await windowGlobal.drawSnapshot(null, 1, 'white'); } catch { return false; }
+      try { bitmap = await windowGlobal.drawSnapshot(null, 1, zoomLandmarksSnapshotBackground()); } catch { return false; }
       if (!verifyCaptureStillCurrent()) return false;
       let afterMask = null;
       try { afterMask = await actor.sendQuery('screenshotMask', {}); } catch {
@@ -48034,7 +48114,12 @@
       id: card.id,
       rect: () => browser.getBoundingClientRect(),
       scale: () => (state.zoom > 0 ? state.zoom : null), // canvas zoom; the browser element's own ratio is ~0.53x of it (scaled again inside the card)
-      prepareSleep: () => CardSleep.sleepBrowserWithFrame(browser, { dpr: window.devicePixelRatio || 1 }).then(r => { cardSleepFrames.set(card.id, browser); return r; }),
+      prepareSleep: () => CardSleep.sleepBrowserWithFrame(browser, {
+        dpr: window.devicePixelRatio || 1,
+        background: typeof resolveBlankBrowserSurfaceBg === 'function'
+          ? resolveBlankBrowserSurfaceBg(typeof isDeskDarkThemeActive === 'function' && isDeskDarkThemeActive())
+          : 'white',
+      }).then(r => { cardSleepFrames.set(card.id, browser); return r; }),
       setAwake: (awake) => { CardSleep.setBrowserAwake(browser, awake); if (awake) CardSleep.wakeBrowserWithFrame(browser); else if (!browser._egdSleepFrame) { /* no snapshot: blank, as in v1 */ } },
     };
   }
@@ -55206,6 +55291,22 @@
     }
     if (card.dataset) card.dataset.blankTheme = colorScheme;
     card.setAttribute?.('data-blank-theme', colorScheme);
+    try {
+      const sleepCanvas = xulBrowser._egdSleepFrame;
+      if (sleepCanvas && typeof sleepCanvas.getContext === 'function') {
+        const w = Number(sleepCanvas.width) || 0;
+        const h = Number(sleepCanvas.height) || 0;
+        if (w > 0 && h > 0) {
+          const ctx2d = sleepCanvas.getContext('2d');
+          if (ctx2d) {
+            ctx2d.fillStyle = bg;
+            ctx2d.fillRect(0, 0, w, h);
+          }
+        }
+        if (sleepCanvas.style) sleepCanvas.style.background = bg;
+      }
+    } catch {}
+    if (typeof zoomLandmarksInvalidateBlankCard === 'function') zoomLandmarksInvalidateBlankCard(card, { refresh: false });
     let painted = false;
     try {
       const contentDoc = xulBrowser.contentDocument;
@@ -55246,6 +55347,7 @@
     for (const card of document.querySelectorAll('.egd-browser-card')) {
       syncBlankBrowserCardTheme(card);
     }
+    if (typeof zoomLandmarksOnThemeChange === 'function') zoomLandmarksOnThemeChange();
   }
 
   // 화면·입력 "밝게/어둡게" is forced on the window root, which a page inside a

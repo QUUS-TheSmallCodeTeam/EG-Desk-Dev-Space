@@ -497,6 +497,52 @@ test('Fix 2: live Light <-> Dark switch repaints both in-process and remote abou
   assert.equal(inProcDoc.documentElement.style.colorScheme, 'light');
   assert.equal(remoteMessages.at(-1).data.background, '#FFFEFA');
   assert.equal(remoteMessages.at(-1).data.colorScheme, 'light');
+
+  // 2d. Sleeping about:blank Browser card (_egdSleepFrame canvas overlay) repaints synchronously Light -> Dark -> Light
+  const fillOps = [];
+  const sleepCanvas = {
+    width: 360,
+    height: 200,
+    style: {},
+    getContext: (kind) => (kind === '2d' ? {
+      _fillStyle: '',
+      set fillStyle(v) { this._fillStyle = v; },
+      get fillStyle() { return this._fillStyle; },
+      fillRect(x, y, w, h) { fillOps.push({ fillStyle: this._fillStyle, x, y, w, h }); },
+    } : null),
+  };
+  cardRemote._xulBrowser._egdSleepFrame = sleepCanvas;
+  doc.documentElement.setAttribute('data-egd-theme', 'dark');
+  computedSurfaceToken = '#363934';
+  helpers.syncAllBlankBrowserCardsTheme();
+  assert.deepEqual(fillOps.at(-1), { fillStyle: '#363934', x: 0, y: 0, w: 360, h: 200 });
+  assert.equal(sleepCanvas.style.background, '#363934');
+
+  doc.documentElement.setAttribute('data-egd-theme', 'light');
+  computedSurfaceToken = '#FFFEFA';
+  helpers.syncAllBlankBrowserCardsTheme();
+  assert.deepEqual(fillOps.at(-1), { fillStyle: '#FFFEFA', x: 0, y: 0, w: 360, h: 200 });
+  assert.equal(sleepCanvas.style.background, '#FFFEFA');
+
+  // 2e. EGDeskCardSleep.captureSleepFrame forwards theme-aware background to drawSnapshot
+  const CardSleep = await import('../overlay/resources/EGDeskCardSleep.sys.mjs');
+  const drawCalls = [];
+  const fakeSleepingBrowser = {
+    clientWidth: 1200,
+    clientHeight: 800,
+    getBoundingClientRect: () => ({ width: 360, height: 240 }),
+    browsingContext: {
+      currentWindowGlobal: {
+        drawSnapshot: async (_rect, _scale, bg) => {
+          drawCalls.push(bg);
+          return { width: 360, height: 240, close() {} };
+        },
+      },
+    },
+  };
+  const capRes = await CardSleep.captureSleepFrame(fakeSleepingBrowser, { dpr: 1, background: '#363934' });
+  assert.ok(capRes.bitmap);
+  assert.equal(drawCalls[0], '#363934');
 });
 
 // ============================================================================
