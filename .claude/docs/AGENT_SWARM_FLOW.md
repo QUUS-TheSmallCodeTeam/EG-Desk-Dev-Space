@@ -1,3 +1,5 @@
+> **Historical Reference**: Pre-pivot `.claude` swarm workflow containing legacy Electron/Theia/`packages/ai-chat` examples; for active Firefox Shell documentation, see [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md).
+
 # Agent Swarm Flow: From Ideation to Implementation
 
 This document maps the complete agent orchestration system for the EG-DESK project through concrete workflow scenarios.

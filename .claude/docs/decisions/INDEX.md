@@ -32,7 +32,7 @@ EG-Desk 프로젝트의 아키텍처/기술/UX 결정 기록. 외부 레퍼런�
 |---|-------|--------|------|--------------|
 | 001 | [Canvas Library Reference](001-canvas-library-reference.md) | Decided | 2026-04-13 | §9-1 (Superseded v1), §9-3 (placeholder), ADR-004 |
 | 002 | [External Reference License Policy](002-external-reference-license-policy.md) | Decided (v2 — 2-tier) | 2026-04-13 | technology-stack.md §9 |
-| 003 | [Electron Sidebar Drag-Resize UX Reference](003-electron-sidebar-drag-resize-ux.md) | Decided | 2026-04-13 | §7-3 |
+| 003 | [Electron Sidebar Drag-Resize UX Reference](003-electron-sidebar-drag-resize-ux.md) | Decided · Amended by ADR-007 (Firefox chrome JS) | 2026-04-13 | §7-3 |
 | 004 | [Canvas Tools Integration into Dock](004-canvas-tools-integration-into-dock.md) | Decided | 2026-04-13 | §7 Edge 정렬/너비 정책 (v2), §7-1 (v2, 중앙 anchor), §7-2 (v2, content-aware width), §7 L316 (v2), §9-1 (Superseded v1), §10-2 designMd (v2) |
 | 005 | [PresetBag Interaction Pattern (Mini-map + Click Semantics)](005-presetbag-interaction-pattern.md) | Decided (좌클릭 TBD) | 2026-04-13 | §7-3 (v2 확장) |
 | 006 | [Canvas Entity Foundation v1 (BLOCKER)](006-canvas-entity-foundation.md) | Decided (v2) · Phase 1 MVP implemented 2026-04-13 · **Firefox impl note 2026-04-17** (ADR-007) | 2026-04-13 | §7-4 HUD/Entity 이중모드, §9-3 (placeholder → v1 명세), §8 카드 3-state |

@@ -1,3 +1,5 @@
+> **Historical Reference**: Pre-pivot `.claude` agent orchestration diagram preserved for reference; for active Firefox Shell documentation, see [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md).
+
 # Master Flow Diagram: All Request Types
 
 This diagram shows the complete routing logic and agent communication flow for the EG-DESK agent orchestration system. **CRITICAL**: All subagents report back to Main Thread (via subagent_reports/), and Main Thread communicates results to User.
