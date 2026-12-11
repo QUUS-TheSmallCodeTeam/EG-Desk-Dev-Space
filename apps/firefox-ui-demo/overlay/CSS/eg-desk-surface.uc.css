@@ -35479,6 +35479,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-keycast-hud {
   right: calc(var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + 16px);
 }
+:root.egd-design-virtual:is(.egd-card-fullscreen-active, .egd-card-focus-active, .egd-focus-split-active) #egd-keycast-hud {
+  bottom: 68px;
+}
 @media (max-width: 1120px) {
   :root.egd-design-virtual #egd-keycast-hud {
     bottom: 72px;

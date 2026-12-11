@@ -12042,6 +12042,11 @@
     }
     if (except !== 'rail-search' && state.railSearch?.open && typeof closeRailSearchPanel === 'function') {
       try { closeRailSearchPanel({ restoreFocus: false, clearQuery: true }); } catch {}
+      try {
+        if (document.activeElement?.closest?.('.egd-rail-search, #egd-rail-search-results')) {
+          document.activeElement.blur?.();
+        }
+      } catch {}
     }
     if (except !== 'agenda-switcher' && state.agenda?.switcherOpen && typeof closeAgendaSwitcher === 'function') {
       try { closeAgendaSwitcher({ restoreFocus: false }); } catch {}
