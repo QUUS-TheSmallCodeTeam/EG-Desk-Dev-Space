@@ -2271,10 +2271,11 @@ test('Sim 9 micro-polish: live resource SVG labels keep subLabelY - labelY >= 14
 
 test('Sim 16 Fix 1: Entity Frame "기억" jump (inspectOntologySubjectFromEntityFrame) syncs active Visual Graph node without clobbering list/timeline modes', async (t) => {
   const surfaceJs = fs.readFileSync(path.join(APP_DIR, 'overlay', 'JS', 'eg-desk-surface.uc.js'), 'utf8');
+  const predStart = surfaceJs.indexOf('  function isOntologyVisualGraphView(');
   const inspectStart = surfaceJs.indexOf('  function inspectOntologySubjectFromEntityFrame(');
   const inspectEnd = surfaceJs.indexOf('\n  const promotedEntityFrameDetails =', inspectStart);
-  assert.ok(inspectStart > 0 && inspectEnd > inspectStart, 'inspectOntologySubjectFromEntityFrame block present');
-  const inspectBlock = surfaceJs.slice(inspectStart, inspectEnd);
+  assert.ok(predStart > 0 && inspectStart > predStart && inspectEnd > inspectStart, 'inspectOntologySubjectFromEntityFrame block present');
+  const inspectBlock = surfaceJs.slice(predStart, inspectEnd);
 
   const baseGraph = makeRichGraph();
 
@@ -2373,10 +2374,14 @@ test('Sim 16 Fix 1: Entity Frame "기억" jump (inspectOntologySubjectFromEntity
 
 test('Sim 16 Fix 2: notifyResourceUtilizationChanged redraws side-by-side Visual Graph immediately on quota add/delete with monotonic graphResourceGen', async (t) => {
   const surfaceJs = fs.readFileSync(path.join(APP_DIR, 'overlay', 'JS', 'eg-desk-surface.uc.js'), 'utf8');
+  const predStart = surfaceJs.indexOf('  function isOntologyVisualGraphView(');
+  const predEnd = surfaceJs.indexOf('\n  function inspectOntologySubjectFromEntityFrame(', predStart);
+  assert.ok(predStart > 0 && predEnd > predStart, 'isOntologyVisualGraphView block present');
+  const predBlock = surfaceJs.slice(predStart, predEnd);
   const notifyStart = surfaceJs.indexOf('  async function notifyResourceUtilizationChanged() {');
   const notifyEnd = surfaceJs.indexOf('\n  // EGD-RESOURCE-UTILIZATION-INSIGHT-END', notifyStart);
   assert.ok(notifyStart > 0 && notifyEnd > notifyStart, 'notifyResourceUtilizationChanged block present');
-  const notifyBlock = surfaceJs.slice(notifyStart, notifyEnd);
+  const notifyBlock = `${predBlock}\n${surfaceJs.slice(notifyStart, notifyEnd)}`;
 
   const nowMs = Date.parse('2026-12-10T18:00:00Z');
   const baseGraph = makeRichGraph();

@@ -2,6 +2,8 @@
 // Memo, Ontology, File, Terminal, Browser, or Settings cards alongside the infinite
 // Canvas AND Focus Mode without losing live DOM/editor/PTY state or saved coordinates.
 
+import { clipSingleLineText, extractSafeFileBaseName } from './EGDeskTextSanitizer.sys.mjs';
+
 export const SIDE_DOCK_MIN_WIDTH = 320;
 export const SIDE_DOCK_MAX_WIDTH = 640;
 export const SIDE_DOCK_DEFAULT_WIDTH = 420;
@@ -391,54 +393,55 @@ function clearPinnedCardInlineBox(card) {
 }
 
 function clipSideDockLabel(raw, maxLen = 22) {
-  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return '';
-  return clean.length > maxLen ? `${clean.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : clean;
+  return clipSingleLineText(raw, maxLen);
 }
 
 function safeFileBaseName(raw) {
-  const clean = String(raw || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return '';
-  if (/^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(clean) || /[\\/]/.test(clean)) {
-    const parts = clean.replace(/^file:\/\//i, '').replace(/[?#][\s\S]*$/, '').split(/[\\/]/).filter(Boolean);
-    return parts.length ? parts[parts.length - 1] : '';
-  }
-  return clean;
+  return extractSafeFileBaseName(raw, { collapseAllSlashes: true, stripTraversal: false });
 }
+
+const FILE_CARD_TITLE_SELECTOR = '.egdesk-file-title, .egd-file-card-detail-title, .egd-file-editor-title';
+const FILE_CARD_ACTIVE_TREE_SELECTOR =
+  '.egdesk-file-tree-item[aria-current="true"], .egdesk-file-tree-item[aria-selected="true"], [role="treeitem"][aria-current="true"], [role="treeitem"][aria-selected="true"]';
+const FILE_CARD_ACTIVE_TAB_SELECTOR = '.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active';
+const FILE_CARD_IGNORED_TAB_IDS = new Set(['files', 'changes']);
+const FILE_CARD_IGNORED_TAB_LABELS = new Set(['파일', '변경']);
 
 function resolveLiveFileCardLabel(card) {
   if (!card) return '';
   const generic = new Set([SIDE_DOCK_TEXT.kindLabels.file, '연결된 폴더', '선택한 카드']);
   const pickClean = (value, { pathLike = false } = {}) => {
-    const candidate = pathLike ? safeFileBaseName(value) : String(value || '').replace(/\s+/g, ' ').trim();
+    const candidate = pathLike
+      ? safeFileBaseName(value)
+      : String(value || '').replace(/\s+/g, ' ').trim();
     if (!candidate || generic.has(candidate)) return '';
     return /^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(candidate) ? safeFileBaseName(candidate) : candidate;
   };
-  const liveFileTitle = pickClean(
-    card.querySelector?.('.egdesk-file-title, .egd-file-card-detail-title, .egd-file-editor-title')?.textContent,
-  );
-  if (liveFileTitle) return clipSideDockLabel(liveFileTitle);
-  const activeTreeItem = card.querySelector?.(
-    '.egdesk-file-tree-item[aria-current="true"], .egdesk-file-tree-item[aria-selected="true"], [role="treeitem"][aria-current="true"], [role="treeitem"][aria-selected="true"]',
-  );
-  const activeTreeName = pickClean(activeTreeItem?.dataset?.name || activeTreeItem?.dataset?.relativePath, { pathLike: true });
-  if (activeTreeName) return clipSideDockLabel(activeTreeName);
-  const activeTab = card.querySelector?.('.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active');
-  if (activeTab && !['files', 'changes'].includes(activeTab.dataset?.tab || '')) {
+  const readActiveTab = () => {
+    const activeTab = card.querySelector?.(FILE_CARD_ACTIVE_TAB_SELECTOR);
+    if (!activeTab || FILE_CARD_IGNORED_TAB_IDS.has(activeTab.dataset?.tab || '')) return '';
     const tabRaw = String(activeTab.textContent || '').replace(/[×✕]\s*$/, '').trim();
-    if (tabRaw && !['파일', '변경'].includes(tabRaw)) {
-      const tabClean = pickClean(tabRaw);
-      if (tabClean) return clipSideDockLabel(tabClean);
-    }
+    return tabRaw && !FILE_CARD_IGNORED_TAB_LABELS.has(tabRaw) ? pickClean(tabRaw) : '';
+  };
+  const candidates = [
+    () => pickClean(card.querySelector?.(FILE_CARD_TITLE_SELECTOR)?.textContent),
+    () => {
+      const item = card.querySelector?.(FILE_CARD_ACTIVE_TREE_SELECTOR);
+      return pickClean(item?.dataset?.name || item?.dataset?.relativePath, { pathLike: true });
+    },
+    readActiveTab,
+    () => pickClean(
+      card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || card._filePath || '',
+      { pathLike: true },
+    ),
+    () => pickClean(card._fileRecord?.root?.name)
+      || pickClean(card.querySelector?.('.egd-file-card-title, .egd-file-card-name, .egd-desk-window-title')?.textContent),
+  ];
+  for (const read of candidates) {
+    const label = read();
+    if (label) return clipSideDockLabel(label);
   }
-  const pathName = pickClean(
-    card._fileView?.snapshot?.()?.path || card._fileRecord?.path || card._sourceRef?.path || card._filePath || '',
-    { pathLike: true },
-  );
-  if (pathName) return clipSideDockLabel(pathName);
-  const rootName = pickClean(card._fileRecord?.root?.name)
-    || pickClean(card.querySelector?.('.egd-file-card-title, .egd-file-card-name, .egd-desk-window-title')?.textContent);
-  return rootName ? clipSideDockLabel(rootName) : '';
+  return '';
 }
 
 export function formatSideDockStackHeaderTitle(label, kind = 'card', { card = null } = {}) {

@@ -6579,6 +6579,41 @@ function readNodeOffset(nodeOffsets, id) {
 }
 
 /**
+ * Single source of truth for Visual Graph node/label/viewBox/zoom layout metrics
+ * shared between EGDeskOntologyMapV2.sys.mjs (bounds calculation) and
+ * EGDeskSurfaceOntology.mjs (SVG rendering and camera zoom clamping).
+ */
+export const ONTOLOGY_GRAPH_LAYOUT_METRICS = Object.freeze({
+  haloMargin: 8,
+  subjectLabelOffset: 15,
+  liveResourceLabelOffset: 16,
+  defaultLabelOffset: 14,
+  subLabelLineGap: 18,
+  subLabelBottomPad: 29,
+  subjectFontSize: 12.5,
+  subjectRestFontSize: 11.5,
+  liveResourceFontSize: 11,
+  defaultFontSize: 10,
+  subLabelFontSize: 9.5,
+  viewBoxPadX: 28,
+  viewBoxPadTop: 92,
+  viewBoxPadBottom: 56,
+  zoomMin: 0.45,
+  zoomMax: 2.6,
+});
+
+export function resolveOntologyGraphLabelY(node) {
+  if (Number.isFinite(node?.labelDy)) return node.labelDy;
+  const r = Number(node?.radius) || 0;
+  const offset = node?.kind === 'subject'
+    ? ONTOLOGY_GRAPH_LAYOUT_METRICS.subjectLabelOffset
+    : (node?.isLiveResource
+      ? ONTOLOGY_GRAPH_LAYOUT_METRICS.liveResourceLabelOffset
+      : ONTOLOGY_GRAPH_LAYOUT_METRICS.defaultLabelOffset);
+  return r + offset;
+}
+
+/**
  * buildOntologyVisualGraphModel(graph, options?)
  * Pure Obsidian-style constellation view-model builder for the interactive SVG graph.
  * Strictly respects P4/P15 prohibition filtering and strips internal keys/UUIDs.
@@ -7401,16 +7436,17 @@ export function buildOntologyVisualGraphModel(graph, {
   let rawMaxX = -Infinity;
   let rawMinY = Infinity;
   let rawMaxY = -Infinity;
+  const M = ONTOLOGY_GRAPH_LAYOUT_METRICS;
   for (const n of nodes) {
-    const hr = n.radius + 8;
-    const fontSize = n.kind === 'subject' ? 12.5 : (n.isLiveResource ? 11 : 10);
+    const hr = n.radius + M.haloMargin;
+    const fontSize = n.kind === 'subject'
+      ? M.subjectFontSize
+      : (n.isLiveResource ? M.liveResourceFontSize : M.defaultFontSize);
     const labelW = estimateLabelPx(n.shortLabel, fontSize);
-    const subW = (n.isLiveResource && n.subLabel) ? estimateLabelPx(n.subLabel, 9.5) : 0;
+    const subW = (n.isLiveResource && n.subLabel) ? estimateLabelPx(n.subLabel, M.subLabelFontSize) : 0;
     const textW = Math.max(labelW, subW);
     const lx = Number.isFinite(n.labelDx) ? n.labelDx : 0;
-    const ly = Number.isFinite(n.labelDy)
-      ? n.labelDy
-      : (n.radius + (n.kind === 'subject' ? 15 : (n.isLiveResource ? 16 : 14)));
+    const ly = resolveOntologyGraphLabelY(n);
     const anchor = n.labelAnchor || 'middle';
     const nMinX = anchor === 'start'
       ? n.x - hr
@@ -7419,7 +7455,7 @@ export function buildOntologyVisualGraphModel(graph, {
       ? n.x + Math.max(hr, lx + textW)
       : (anchor === 'end' ? n.x + hr : n.x + Math.max(hr, textW * 0.5));
     const labelBottomPad = (n.isLiveResource && n.subLabel)
-      ? 29
+      ? M.subLabelBottomPad
       : Math.ceil(fontSize * 0.72);
     const nMinY = Math.min(n.y - hr, n.y + ly - fontSize);
     const nMaxY = Math.max(n.y + hr, n.y + ly + labelBottomPad);
@@ -7431,11 +7467,11 @@ export function buildOntologyVisualGraphModel(graph, {
   if (!Number.isFinite(rawMinX)) {
     rawMinX = 0; rawMaxX = W; rawMinY = 0; rawMaxY = H;
   }
-  const vbPadX = 28;
+  const vbPadX = M.viewBoxPadX;
   // Reserve generous top clearance above the top-most node halo/label so its circle clears
   // both the SVG top edge and the floating top-left legend pill (~38px) even at 680x450 / 680x420.
-  const padTop = 92;
-  const padBottom = 56;
+  const padTop = M.viewBoxPadTop;
+  const padBottom = M.viewBoxPadBottom;
   const fitMinX = rawMinX - vbPadX;
   const fitMaxX = rawMaxX + vbPadX;
   const fitMinY = rawMinY - padTop;

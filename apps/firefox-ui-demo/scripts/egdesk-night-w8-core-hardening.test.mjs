@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as FocusStage from '../overlay/resources/EGDeskFocusStage.sys.mjs';
 import * as DragSnap from '../overlay/resources/EGDeskDragSnap.sys.mjs';
 import * as EdgePan from '../overlay/resources/EGDeskEdgePan.sys.mjs';
+import * as TextSanitizer from '../overlay/resources/EGDeskTextSanitizer.sys.mjs';
 import * as EntityFrames from '../overlay/resources/EGDeskEntityFrames.sys.mjs';
 import { createSpatialBriefController } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs';
 import { sanitizeCanvasContext } from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
@@ -828,12 +829,12 @@ test('P2 #3 & P2 #4: Entity Frame Drag-to-Chat supports Alt/Escape cancel + .egd
   // Install cardDragToChat via real installCardDragSnapAndEdgePan
   const dragSnapSrc = extractFunctionSource(surfaceJs, 'installCardDragSnapAndEdgePan');
   const installDragSnap = new Function(
-    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'CanvasLayout',
+    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
     'enterCardFocusView', 'pinCardToSideDock', 'sideDockReservedInsetsNow',
     `let cardDragSnapRuntime = null;\n${dragSnapSrc}\nreturn installCardDragSnapAndEdgePan;`,
   )(
-    win, doc, state, DragSnap, EdgePan, { expandCanvasGroupSelection: (_g, ids) => ids },
+    win, doc, state, DragSnap, EdgePan, TextSanitizer, { expandCanvasGroupSelection: (_g, ids) => ids },
     () => false,
     (node) => ({
       x: Number.parseFloat(node.style.left) || 0,

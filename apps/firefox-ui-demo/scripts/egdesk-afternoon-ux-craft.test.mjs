@@ -399,10 +399,11 @@ test('3. Clickable Chat memory citation resolves owning subject and opens Ontolo
   const worldLoopBlock = surfaceJs.match(/\/\/ EGD-DESIGN-V9-ONTOWORLDLOOP-JS-BEGIN[\s\S]*?\/\/ EGD-DESIGN-V9-ONTOWORLDLOOP-JS-END/)?.[0];
   assert.ok(worldLoopBlock, 'ONTOWORLDLOOP JS block present');
 
+  const predStart = surfaceJs.indexOf('  function isOntologyVisualGraphView(');
   const inspectStart = surfaceJs.indexOf('  function inspectOntologySubjectFromEntityFrame(');
   const inspectEnd = surfaceJs.indexOf('\n  const promotedEntityFrameDetails =', inspectStart);
-  assert.ok(inspectStart > 0 && inspectEnd > inspectStart, 'inspectOntologySubjectFromEntityFrame block present');
-  const inspectBlock = surfaceJs.slice(inspectStart, inspectEnd);
+  assert.ok(predStart > 0 && inspectStart > predStart && inspectEnd > inspectStart, 'inspectOntologySubjectFromEntityFrame block present');
+  const inspectBlock = surfaceJs.slice(predStart, inspectEnd);
 
   const spawned = [];
   const inspectedCalls = [];

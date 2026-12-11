@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 
 import * as DragSnap from '../overlay/resources/EGDeskDragSnap.sys.mjs';
 import * as EdgePan from '../overlay/resources/EGDeskEdgePan.sys.mjs';
+import * as TextSanitizer from '../overlay/resources/EGDeskTextSanitizer.sys.mjs';
 import * as CardMinimize from '../overlay/resources/EGDeskCardMinimize.sys.mjs';
 import * as AgentCameraFollow from '../overlay/resources/EGDeskAgentCameraFollow.sys.mjs';
 import * as PreziTour from '../overlay/resources/EGDeskPreziTour.sys.mjs';
@@ -341,12 +342,12 @@ test('1. Edge Pan Guard: requires >= 4px drag, bails in Focus/Split, pauses over
 
   const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
   const install = new Function(
-    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'CanvasLayout',
+    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
     'enterCardFocusView', 'pinCardToSideDock', 'sideDockReservedInsetsNow',
     fnBody,
   )(
-    win, doc, state, DragSnap, EdgePan, { expandCanvasGroupSelection: (_g, ids) => ids },
+    win, doc, state, DragSnap, EdgePan, TextSanitizer, { expandCanvasGroupSelection: (_g, ids) => ids },
     () => false,
     (node) => ({
       x: Number.parseFloat(node.style.left) || 0,
@@ -797,12 +798,12 @@ test('6. Universal Canvas Card Drag-to-Chat (Browser, File, Memo, Entity Frame) 
 
   const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
   const install = new Function(
-    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'CanvasLayout',
+    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
     'enterCardFocusView', 'pinCardToSideDock', 'sideDockReservedInsetsNow',
     fnBody,
   )(
-    win, doc, state, DragSnap, EdgePan, { expandCanvasGroupSelection: (_g, ids) => ids },
+    win, doc, state, DragSnap, EdgePan, TextSanitizer, { expandCanvasGroupSelection: (_g, ids) => ids },
     () => false,
     (node) => ({
       x: Number.parseFloat(node.style.left) || 0,
@@ -989,12 +990,12 @@ test('7. Night Audit Drag-to-Chat Security, Non-Chat Side-Dock Guard, Alt/Snap E
 
   const fnBody = `let cardDragSnapRuntime = null;\n${extractDeclaration('installCardDragSnapAndEdgePan')}\nreturn installCardDragSnapAndEdgePan;`;
   const install = new Function(
-    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'CanvasLayout',
+    'window', 'document', 'state', 'DragSnap', 'EdgePan', 'TextSanitizer', 'CanvasLayout',
     'isCardFullscreen', 'persistentEntityGeometry', 'applyPersistentEntityGeometry',
     'enterCardFocusView', 'pinCardToSideDock', 'sideDockReservedInsetsNow',
     fnBody,
   )(
-    win, doc, state, DragSnap, EdgePan, { expandCanvasGroupSelection: (_g, ids) => ids },
+    win, doc, state, DragSnap, EdgePan, TextSanitizer, { expandCanvasGroupSelection: (_g, ids) => ids },
     () => false,
     (node) => ({
       x: Number.parseFloat(node.style.left) || 0,

@@ -81,6 +81,7 @@
   const MaximizeHud = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskMaximizeHud.sys.mjs');
   const SideDock = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSideDock.sys.mjs');
   const FocusStage = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskFocusStage.sys.mjs');
+  const TextSanitizer = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskTextSanitizer.sys.mjs');
   let DragSnap = null;
   try { DragSnap = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskDragSnap.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.dragSnap', error); }
   let EdgePan = null;
@@ -41006,6 +41007,11 @@
 
   function focusStageCleanup(card, fullscreen = null) {
     focusStageAnimator?.cancel?.();
+    const restoreSavedMaxBounds = (target, bag) => {
+      if (!target?.style || !bag) return;
+      if ('_savedMaxWidth' in bag) target.style.maxWidth = bag._savedMaxWidth;
+      if ('_savedMaxHeight' in bag) target.style.maxHeight = bag._savedMaxHeight;
+    };
     let splitSecondCard = null;
     if (fullscreen?.split) {
       const split = fullscreen.split;
@@ -41014,24 +41020,21 @@
       if (splitSecondCard) {
         splitSecondCard.classList.remove(FocusStage.FOCUS_SPLIT_SECONDARY_CLASS);
         if (split.rect) applyCardRect(splitSecondCard, split.rect);
-        if (splitSecondCard.style) {
-          if ('_savedMaxWidth' in split) splitSecondCard.style.maxWidth = split._savedMaxWidth;
-          if ('_savedMaxHeight' in split) splitSecondCard.style.maxHeight = split._savedMaxHeight;
-        }
+        restoreSavedMaxBounds(splitSecondCard, split);
       }
     }
-    if (card?.style && fullscreen?._focusStageApplied) {
-      if ('_savedMaxWidth' in fullscreen) card.style.maxWidth = fullscreen._savedMaxWidth;
-      if ('_savedMaxHeight' in fullscreen) card.style.maxHeight = fullscreen._savedMaxHeight;
+    if (fullscreen?._focusStageApplied) {
+      restoreSavedMaxBounds(card, fullscreen);
     }
     if (typeof FocusStage !== 'undefined' && typeof FocusStage.syncFocusSplitActivePane === 'function') {
       const sideDockPanel = sideDockInstance?.getElement?.() || document.getElementById('egd-side-dock');
       FocusStage.syncFocusSplitActivePane(card, splitSecondCard, null, sideDockPanel);
     }
     card?.classList?.remove?.(FocusStage.FOCUS_FRAMED_CLASS);
-    document.documentElement?.classList?.remove?.(FocusStage.FOCUS_STAGE_CLASS);
-    document.documentElement?.classList?.remove?.(FocusStage.FOCUS_SPLIT_CLASS);
-    document.documentElement?.classList?.remove?.(FocusStage.FOCUS_TRANSITION_CLASS);
+    const rootClasses = document.documentElement?.classList;
+    for (const cls of [FocusStage.FOCUS_STAGE_CLASS, FocusStage.FOCUS_SPLIT_CLASS, FocusStage.FOCUS_TRANSITION_CLASS]) {
+      rootClasses?.remove?.(cls);
+    }
     syncSideDockTriggers();
   }
 
@@ -55593,120 +55596,127 @@
       return nextEl;
     };
 
-    const sanitizeChatDropText = (raw, maxLen = 220) => {
-      const text = String(raw || '')
-        .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '[REDACTED]')
-        .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g, '[REDACTED]')
-        .replace(/\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi, 'Bearer [REDACTED]')
-        .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|key)\s*([:=])\s*(?:\x22[^\x22\n]+\x22|\x27[^\x27\n]+\x27|[^\s,;]+)/gi, '$1$2[REDACTED]')
-        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED]')
-        .replace(/\b\d{6}-[1-4]\d{6}\b/g, '[REDACTED]')
-        .replace(/\b01[016789]-?\d{3,4}-?\d{4}\b/g, '[REDACTED]')
-        .replace(/\b(?:\d{4}[-\s]?){3}\d{4}\b/g, '[REDACTED]')
-        .replace(/\u2014/g, '-')
-        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (!text) return '';
-      return text.length > maxLen ? `${text.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…` : text;
+    const sanitizeChatDropText = (raw, maxLen = 220) => TextSanitizer.sanitizeChatDropText(raw, maxLen);
+    const sanitizeChatDropUrl = (rawUrl, maxLen = 180) => TextSanitizer.sanitizeChatDropUrl(rawUrl, maxLen);
+    const sanitizeChatDropFileLabel = (raw, maxLen = 90) => TextSanitizer.sanitizeChatDropFileLabel(raw, maxLen);
+
+    const CHAT_DROP_TITLE_SELECTOR =
+      '.egd-card-page-title, .egd-file-card-title, .egd-memo-title, .egd-desk-window-title, .egd-ontology-title, .egd-terminal-title, .egd-result-card-title, .egd-card-title';
+    const CHAT_DROP_MEMBER_TITLE_SELECTOR =
+      '.egd-card-page-title, .egd-desk-window-title, .egd-file-card-title, .egd-memo-title, .egd-card-title';
+    const CHAT_DROP_CARD_CLASS_KINDS = [
+      ['egd-browser-card', 'browser'],
+      ['egd-file-card', 'file'],
+      ['egd-memo-card', 'memo'],
+      ['egd-ontology-card', 'ontology'],
+      ['egd-terminal-card', 'terminal'],
+    ];
+    const GENERIC_FILE_DROP_LABELS = new Set(['파일', '선택한 카드', '연결된 폴더']);
+
+    const resolveCardDropKind = (card) => {
+      const explicit = card.dataset?.deskWindowKind || card.dataset?.cardKind;
+      if (explicit) return explicit;
+      for (const [cls, kind] of CHAT_DROP_CARD_CLASS_KINDS) {
+        if (card.classList?.contains?.(cls)) return kind;
+      }
+      return 'card';
     };
 
-    const sanitizeChatDropUrl = (rawUrl, maxLen = 180) => {
-      const trimmed = String(rawUrl || '').trim();
-      if (!trimmed || trimmed === 'about:blank') return '';
-      let cleaned = '';
-      try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol === 'data:' || parsed.protocol === 'javascript:') return '';
-        parsed.username = '';
-        parsed.password = '';
-        parsed.search = '';
-        parsed.hash = '';
-        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-          cleaned = `${parsed.origin}${parsed.pathname}`;
-        } else if (parsed.protocol === 'file:') {
-          cleaned = `${parsed.protocol}//${parsed.pathname}`;
-        } else {
-          cleaned = parsed.href;
-        }
-      } catch {
-        cleaned = trimmed
-          .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@\s]+@/i, '$1')
-          .replace(/[?#][\s\S]*$/, '');
-      }
-      return sanitizeChatDropText(cleaned, maxLen);
+    const resolveCardDropTitle = (card, selector, fallback, maxLen) => sanitizeChatDropText(
+      card._windowTitle
+      || card._fileTitle
+      || card._browserState?.title
+      || card.querySelector?.(selector)?.textContent
+      || card.dataset?.title
+      || fallback,
+      maxLen,
+    );
+
+    const buildEntityFrameChatPrompt = (card, opts) => {
+      const frameId = opts.frameId || card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '';
+      const frameTitle = sanitizeChatDropText(
+        card.querySelector?.('.egd-entity-frame-title')?.textContent
+        || card.getAttribute?.('aria-label')
+        || card.dataset?.title
+        || '선택한 영역',
+        80,
+      );
+      const frameRecord = frameId ? state.entityFrames?.getFrame?.(frameId) : null;
+      const memberTitles = (Array.isArray(frameRecord?.cardIds) ? frameRecord.cardIds : [])
+        .slice(0, 4)
+        .map((cid) => {
+          const memberEl = document.getElementById?.(cid);
+          return memberEl ? resolveCardDropTitle(memberEl, CHAT_DROP_MEMBER_TITLE_SELECTOR, '', 40) : '';
+        })
+        .filter(Boolean);
+      const membersPart = memberTitles.length ? ` (포함 카드: ${memberTitles.join(', ')})` : '';
+      return sanitizeChatDropText(`[주제 프레임: ${frameTitle}]${membersPart} - 이 주제 그룹을 바탕으로 이어서 논의해 주세요.`, 520);
     };
 
-    const sanitizeChatDropFileLabel = (raw, maxLen = 90) => {
-      const cleaned = sanitizeChatDropText(raw, 240);
-      if (!cleaned) return '';
-      let value = cleaned;
-      if (
-        /^(?:file:\/\/|\/|[A-Za-z]:[\\/]|\\\\)/i.test(value)
-        || /(?:^|[\s(])(?:\/Users\/|\/home\/|\/private\/|\/tmp\/|\/var\/|[A-Za-z]:\\Users\\)/i.test(value)
-      ) {
-        const stripped = value.replace(/^file:\/\//i, '').replace(/[?#][\s\S]*$/, '');
-        const parts = stripped.split(/[\\/]/).filter(Boolean);
-        value = parts.length ? parts[parts.length - 1] : '';
-      } else if (value.includes('..')) {
-        const parts = value.split(/[\\/]/).filter(seg => seg && seg !== '.' && seg !== '..');
-        value = parts.length ? parts[parts.length - 1] : '';
-      }
-      return sanitizeChatDropText(value, maxLen);
+    const buildFileCardChatPrompt = (card, fallbackTitle) => {
+      const pickNonGenericLabel = (raw, maxLen) => {
+        const cleaned = sanitizeChatDropFileLabel(raw, maxLen);
+        return cleaned && !GENERIC_FILE_DROP_LABELS.has(cleaned) ? cleaned : '';
+      };
+      const folderTitle = pickNonGenericLabel(
+        card._fileRecord?.root?.name
+        || card.querySelector?.('.egd-file-card-title')?.textContent
+        || card._windowTitle
+        || card.dataset?.title
+        || '',
+        80,
+      );
+      const activeTreeItem = card.querySelector?.(
+        '.egdesk-file-tree-item[aria-current="true"], .egdesk-file-tree-item[aria-selected="true"], [role="treeitem"][aria-current="true"], [role="treeitem"][aria-selected="true"]',
+      );
+      const activeFileTab = card.querySelector?.('.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active');
+      const activeFileTabRaw = activeFileTab && !['files', 'changes'].includes(activeFileTab.dataset?.tab || '')
+        ? String(activeFileTab.textContent || '').replace(/[×✕]\s*$/, '').trim()
+        : '';
+      const activeFileTabName = activeFileTabRaw && !['파일', '변경'].includes(activeFileTabRaw)
+        ? activeFileTabRaw
+        : '';
+      const rawExplicitPath = card._filePath
+        || card.dataset?.filePath
+        || card.dataset?.path
+        || card.querySelector?.('.egd-file-card-path')?.textContent
+        || '';
+      const safeExplicitPath = sanitizeChatDropFileLabel(rawExplicitPath, 160);
+      const activeFileName = pickNonGenericLabel(
+        card._fileTitle
+        || card.querySelector?.('.egdesk-file-title, .egd-file-card-detail-title, .egd-file-editor-title')?.textContent
+        || activeTreeItem?.dataset?.name
+        || activeTreeItem?.dataset?.relativePath
+        || activeFileTabName
+        || card._fileView?.snapshot?.()?.path
+        || card._fileRecord?.path
+        || rawExplicitPath
+        || '',
+        90,
+      );
+      const fileHeader = activeFileName
+        ? (folderTitle && folderTitle !== activeFileName ? `${activeFileName} (${folderTitle})` : activeFileName)
+        : (folderTitle || sanitizeChatDropFileLabel(fallbackTitle, 90) || '파일');
+      const pathPart = safeExplicitPath && safeExplicitPath !== activeFileName && safeExplicitPath !== folderTitle
+        ? ` (${safeExplicitPath})`
+        : '';
+      const rawSnippet = TextSanitizer.redactLocalPathsInSnippet(
+        card._fileSnippet
+        || card.querySelector?.('.egd-file-card-preview, .egdesk-file-view pre, .egdesk-file-view code')?.textContent
+        || '',
+      );
+      const snippet = sanitizeChatDropText(rawSnippet, 180);
+      const snippetPart = snippet ? ` | 발췌: ${snippet}` : '';
+      return sanitizeChatDropText(`[파일: ${fileHeader}]${pathPart}${snippetPart} - 이 파일 내용을 바탕으로 이어서 논의해 주세요.`, 560);
     };
 
     const buildCanvasCardChatPrompt = (card, opts = {}) => {
       if (!card) return '';
-      const isEntityFrame = Boolean(card.classList?.contains?.('egd-entity-frame') || opts.frameId);
-      if (isEntityFrame) {
-        const frameId = opts.frameId || card.getAttribute?.('data-frame-id') || card.dataset?.frameId || '';
-        const frameTitle = sanitizeChatDropText(
-          card.querySelector?.('.egd-entity-frame-title')?.textContent
-          || card.getAttribute?.('aria-label')
-          || card.dataset?.title
-          || '선택한 영역',
-          80,
-        );
-        const frameRecord = frameId ? state.entityFrames?.getFrame?.(frameId) : null;
-        const memberTitles = (Array.isArray(frameRecord?.cardIds) ? frameRecord.cardIds : [])
-          .slice(0, 4)
-          .map(cid => {
-            const memberEl = document.getElementById?.(cid);
-            if (!memberEl) return '';
-            return sanitizeChatDropText(
-              memberEl._windowTitle
-              || memberEl._fileTitle
-              || memberEl._browserState?.title
-              || memberEl.querySelector?.('.egd-card-page-title, .egd-desk-window-title, .egd-file-card-title, .egd-memo-title, .egd-card-title')?.textContent
-              || memberEl.dataset?.title
-              || '',
-              40,
-            );
-          })
-          .filter(Boolean);
-        const membersPart = memberTitles.length ? ` (포함 카드: ${memberTitles.join(', ')})` : '';
-        return sanitizeChatDropText(`[주제 프레임: ${frameTitle}]${membersPart} - 이 주제 그룹을 바탕으로 이어서 논의해 주세요.`, 520);
+      if (card.classList?.contains?.('egd-entity-frame') || opts.frameId) {
+        return buildEntityFrameChatPrompt(card, opts);
       }
-
-      const kind = card.dataset?.deskWindowKind
-        || card.dataset?.cardKind
-        || (card.classList?.contains?.('egd-browser-card') ? 'browser'
-          : card.classList?.contains?.('egd-file-card') ? 'file'
-            : card.classList?.contains?.('egd-memo-card') ? 'memo'
-              : card.classList?.contains?.('egd-ontology-card') ? 'ontology'
-                : card.classList?.contains?.('egd-terminal-card') ? 'terminal'
-                  : 'card');
-
-      const title = sanitizeChatDropText(
-        card._windowTitle
-        || card._fileTitle
-        || card._browserState?.title
-        || card.querySelector?.('.egd-card-page-title, .egd-file-card-title, .egd-memo-title, .egd-desk-window-title, .egd-ontology-title, .egd-terminal-title, .egd-result-card-title, .egd-card-title')?.textContent
-        || card.dataset?.title
-        || '선택한 카드',
-        90,
-      );
-
+      const kind = resolveCardDropKind(card);
+      const title = resolveCardDropTitle(card, CHAT_DROP_TITLE_SELECTOR, '선택한 카드', 90);
       if (kind === 'browser') {
         const rawUrl = card._browserUrl
           || card._browserState?.url
@@ -55718,87 +55728,30 @@
         const urlPart = cleanUrl && cleanUrl !== 'about:blank' ? ` (${cleanUrl})` : '';
         return sanitizeChatDropText(`[브라우저: ${title}]${urlPart} - 이 페이지 내용을 바탕으로 이어서 논의해 주세요.`, 520);
       }
-
       if (kind === 'file') {
-        const genericFileNames = new Set(['파일', '선택한 카드', '연결된 폴더']);
-        const rawFolderTitle = card._fileRecord?.root?.name
-          || card.querySelector?.('.egd-file-card-title')?.textContent
-          || card._windowTitle
-          || card.dataset?.title
-          || '';
-        const folderCandidate = sanitizeChatDropFileLabel(rawFolderTitle, 80);
-        const folderTitle = folderCandidate && !genericFileNames.has(folderCandidate) ? folderCandidate : '';
-
-        const activeTreeItem = card.querySelector?.(
-          '.egdesk-file-tree-item[aria-current="true"], .egdesk-file-tree-item[aria-selected="true"], [role="treeitem"][aria-current="true"], [role="treeitem"][aria-selected="true"]',
-        );
-        const activeFileTab = card.querySelector?.('.egdesk-file-tab[aria-selected="true"], .egdesk-file-tab.is-active');
-        const activeFileTabRaw = activeFileTab && !['files', 'changes'].includes(activeFileTab.dataset?.tab || '')
-          ? String(activeFileTab.textContent || '').replace(/[×✕]\s*$/, '').trim()
-          : '';
-        const activeFileTabName = activeFileTabRaw && !['파일', '변경'].includes(activeFileTabRaw)
-          ? activeFileTabRaw
-          : '';
-        const rawExplicitPath = card._filePath
-          || card.dataset?.filePath
-          || card.dataset?.path
-          || card.querySelector?.('.egd-file-card-path')?.textContent
-          || '';
-        const safeExplicitPath = sanitizeChatDropFileLabel(rawExplicitPath, 160);
-        const rawActiveFile = card._fileTitle
-          || card.querySelector?.('.egdesk-file-title, .egd-file-card-detail-title, .egd-file-editor-title')?.textContent
-          || activeTreeItem?.dataset?.name
-          || activeTreeItem?.dataset?.relativePath
-          || activeFileTabName
-          || card._fileView?.snapshot?.()?.path
-          || card._fileRecord?.path
-          || rawExplicitPath
-          || '';
-        const activeFileCandidate = sanitizeChatDropFileLabel(rawActiveFile, 90);
-        const activeFileName = activeFileCandidate && !genericFileNames.has(activeFileCandidate) ? activeFileCandidate : '';
-
-        const fileHeader = activeFileName
-          ? (folderTitle && folderTitle !== activeFileName ? `${activeFileName} (${folderTitle})` : activeFileName)
-          : (folderTitle || sanitizeChatDropFileLabel(title, 90) || '파일');
-
-        const pathPart = safeExplicitPath && safeExplicitPath !== activeFileName && safeExplicitPath !== folderTitle
-          ? ` (${safeExplicitPath})`
-          : '';
-        const rawSnippet = String(
-          card._fileSnippet
-          || card.querySelector?.('.egd-file-card-preview, .egdesk-file-view pre, .egdesk-file-view code')?.textContent
-          || '',
-        ).replace(/(?:file:\/\/)?(?:\/Users\/|\/home\/|\/private\/var\/folders\/|[A-Za-z]:\\Users\\)[^\s\x22\x27\x60<>|),;]+/gi, '[경로 숨김]');
-        const snippet = sanitizeChatDropText(rawSnippet, 180);
-        const snippetPart = snippet ? ` | 발췌: ${snippet}` : '';
-        return sanitizeChatDropText(`[파일: ${fileHeader}]${pathPart}${snippetPart} - 이 파일 내용을 바탕으로 이어서 논의해 주세요.`, 560);
+        return buildFileCardChatPrompt(card, title);
       }
-
       if (kind === 'memo') {
+        const memoEl = card.querySelector?.('.egd-memo-text');
         const memoText = sanitizeChatDropText(
-          card._memoRecord?.text
-          || card.querySelector?.('.egd-memo-text')?.value
-          || card.querySelector?.('.egd-memo-text')?.textContent
-          || '',
+          card._memoRecord?.text || memoEl?.value || memoEl?.textContent || '',
           240,
         );
         const bodyPart = memoText ? ` | 내용: ${memoText}` : '';
         return sanitizeChatDropText(`[메모: ${title}]${bodyPart} - 이 메모를 바탕으로 이어서 논의해 주세요.`, 560);
       }
-
       return sanitizeChatDropText(`[카드: ${title}] - 이 카드를 바탕으로 이어서 논의해 주세요.`, 520);
     };
 
     const resolveChatComposerForTarget = (dropTarget) => {
+      const isUsableComposer = (el) => Boolean(el && !el.disabled && !el.hidden);
       const direct = dropTarget?.querySelector?.('.egd-codex-input');
-      if (direct && !direct.disabled && !direct.hidden) return direct;
+      if (isUsableComposer(direct)) return direct;
       const chatCardId = state.codex?.chatCardEntityId || '';
-      const activeChatCard = chatCardId ? document.getElementById?.(chatCardId) : null;
-      const fromActive = activeChatCard?.querySelector?.('.egd-codex-input');
-      if (fromActive && !fromActive.disabled && !fromActive.hidden) return fromActive;
+      const fromActive = chatCardId ? document.getElementById?.(chatCardId)?.querySelector?.('.egd-codex-input') : null;
+      if (isUsableComposer(fromActive)) return fromActive;
       const fallback = document.querySelector?.('#egd-side-dock .egd-codex-input, .egd-chat-card .egd-codex-input, .egd-codex-input');
-      if (fallback && !fallback.disabled && !fallback.hidden) return fallback;
-      return null;
+      return isUsableComposer(fallback) ? fallback : null;
     };
 
     const focusChatComposerSafely = (dropTarget) => {
@@ -56417,6 +56370,14 @@
     return cards;
   }
 
+  function isOntologyVisualGraphView(v2, { allowDebugExit = false } = {}) {
+    if (!v2 || typeof v2 !== 'object') return false;
+    if (!allowDebugExit && v2.debugMode === true) return false;
+    return v2.humanResourceTimeline !== true
+      && v2.viewMode !== 'timeline'
+      && v2.viewMode !== 'list';
+  }
+
   function inspectOntologySubjectFromEntityFrame(frameOrSubjectId, subjectLabel = '', options = {}) {
     const subjectId = typeof frameOrSubjectId === 'string'
       ? frameOrSubjectId.trim()
@@ -56444,9 +56405,7 @@
       const prevV2 = card._ontologyState._mapV2 && typeof card._ontologyState._mapV2 === 'object'
         ? card._ontologyState._mapV2
         : {};
-      const graphViewActive = prevV2.humanResourceTimeline !== true
-        && prevV2.viewMode !== 'timeline'
-        && prevV2.viewMode !== 'list';
+      const graphViewActive = isOntologyVisualGraphView(prevV2, { allowDebugExit: true });
       const isLegacyNonV2Graph = Boolean(card._ontologyGraph && card._ontologyGraph.mapV2 !== true);
       card._ontologyState._mapV2 = {
         ...prevV2,
@@ -57282,17 +57241,9 @@
       }
     }
     const ontoCards = Array.from(document?.querySelectorAll?.('.egd-ontology-card') || []);
-    const isGraphViewActive = (v2) => Boolean(
-      v2
-      && typeof v2 === 'object'
-      && v2.debugMode !== true
-      && v2.humanResourceTimeline !== true
-      && v2.viewMode !== 'timeline'
-      && v2.viewMode !== 'list',
-    );
     const needsOntoFetch = !freshPayload && ontoCards.some((ontoCard) => {
       const v2 = ontoCard?._ontologyState?._mapV2;
-      return Boolean(v2 && (v2.humanResourceTimeline === true || isGraphViewActive(v2)));
+      return Boolean(v2 && (v2.humanResourceTimeline === true || isOntologyVisualGraphView(v2)));
     });
     if (needsOntoFetch) {
       try {
@@ -57320,7 +57271,7 @@
       } else {
         v2.resourceTimelineGraph = null;
       }
-      const graphViewActive = isGraphViewActive(v2);
+      const graphViewActive = isOntologyVisualGraphView(v2);
       v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
       v2.graphResourceLoading = false;
       v2.graphResourceLoadedFor = freshResourceNodes.length > 0 ? (ontoCard._ontologyGraph || null) : null;

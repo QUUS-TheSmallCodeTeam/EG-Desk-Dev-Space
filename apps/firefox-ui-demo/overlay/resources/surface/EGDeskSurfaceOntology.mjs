@@ -1234,15 +1234,50 @@ export function createOntologyZone(deps) {
     const cy = my + ny * bend;
     return `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`;
   }
-  function visualGraphCameraTransform(cam, width, height, originX = 0, originY = 0) {
+  function clampVisualGraphZoom(zoom, metrics) {
+    const minZ = Number.isFinite(metrics?.zoomMin) ? metrics.zoomMin : 0.45;
+    const maxZ = Number.isFinite(metrics?.zoomMax) ? metrics.zoomMax : 2.6;
+    const val = Number.isFinite(zoom) ? zoom : 1;
+    return Math.max(minZ, Math.min(maxZ, val));
+  }
+  function visualGraphCameraTransform(cam, width, height, originX = 0, originY = 0, metrics = null) {
     const x = Number.isFinite(cam?.x) ? cam.x : 0;
     const y = Number.isFinite(cam?.y) ? cam.y : 0;
-    const zoom = Number.isFinite(cam?.zoom) ? Math.max(0.45, Math.min(2.6, cam.zoom)) : 1;
+    const zoom = clampVisualGraphZoom(cam?.zoom, metrics);
     const ox = Number.isFinite(originX) ? originX : 0;
     const oy = Number.isFinite(originY) ? originY : 0;
     const cx = ox + width / 2;
     const cy = oy + height / 2;
     return `translate(${x.toFixed(1)} ${y.toFixed(1)}) translate(${cx.toFixed(1)} ${cy.toFixed(1)}) scale(${zoom.toFixed(3)}) translate(${(-cx).toFixed(1)} ${(-cy).toFixed(1)})`;
+  }
+  function visualGraphEdgeStyle(edge, isHl, searchActive) {
+    const kind = edge.kind;
+    const isMachineEdge = kind === 'resource-machine';
+    const isQuotaEdge = kind === 'resource-quota';
+    const isDup = kind === 'duplicate';
+    const isResourceEdge = isMachineEdge || isQuotaEdge;
+    let stroke;
+    if (isMachineEdge) {
+      stroke = isHl
+        ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'
+        : 'var(--egdv-onto-graph-machine-edge, var(--egd-success-ink, #2F6F45))';
+    } else if (isQuotaEdge || isDup) {
+      stroke = isHl
+        ? 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))'
+        : 'var(--egdv-onto-graph-quota-edge, var(--egd-warning-ink, #806735))';
+    } else if (kind === 'part') {
+      stroke = isHl ? '#2E7D6B' : 'rgba(46, 125, 107, 0.28)';
+    } else if (kind === 'fact') {
+      stroke = isHl ? '#63789C' : 'rgba(99, 120, 156, 0.26)';
+    } else {
+      stroke = isHl ? '#7E57C2' : 'rgba(126, 87, 194, 0.26)';
+    }
+    const dashArray = isMachineEdge ? '6 4' : (isQuotaEdge ? '4 4' : (isDup ? '5 4' : null));
+    const strokeWidth = isHl
+      ? (kind === 'related' || isDup || isResourceEdge ? '2.5' : '1.9')
+      : (isResourceEdge ? '1.6' : '1.2');
+    const strokeOpacity = isHl ? '0.96' : (searchActive ? '0.18' : (isResourceEdge ? '0.78' : '0.35'));
+    return { stroke, dashArray, strokeWidth, strokeOpacity };
   }
   function visualGraphNodeColors(node) {
     if (node.kind === 'resource-machine') {
@@ -1293,6 +1328,7 @@ export function createOntologyZone(deps) {
     onOpenListForSubject,
   }) {
     const A = mapV2?.ONTOLOGY_AGENCY_TEXT || {};
+    const layoutMetrics = mapV2?.ONTOLOGY_GRAPH_LAYOUT_METRICS || null;
     const stageW = Number(stage?.clientWidth) || Number(humanCard?.clientWidth) || 920;
     const stageH = Number(stage?.clientHeight) || Number(humanCard?.clientHeight) || 0;
     const graphW = Math.max(520, Math.min(1080, hvm?.compact ? 560 : Math.round(stageW - 32)));
@@ -1428,36 +1464,16 @@ export function createOntologyZone(deps) {
       const b = livePos.get(edge.target);
       if (!a || !b) continue;
       const isHl = edge.isHighlighted === true;
-      const isDup = edge.kind === 'duplicate';
-      const isMachineEdge = edge.kind === 'resource-machine';
-      const isQuotaEdge = edge.kind === 'resource-quota';
-      const stroke = isMachineEdge
-        ? (isHl
-          ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'
-          : 'var(--egdv-onto-graph-machine-edge, var(--egd-success-ink, #2F6F45))')
-        : isQuotaEdge
-          ? (isHl
-            ? 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))'
-            : 'var(--egdv-onto-graph-quota-edge, var(--egd-warning-ink, #806735))')
-          : isDup
-            ? (isHl
-              ? 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))'
-              : 'var(--egdv-onto-graph-quota-edge, var(--egd-warning-ink, #806735))')
-            : edge.kind === 'part'
-              ? (isHl ? '#2E7D6B' : 'rgba(46, 125, 107, 0.28)')
-              : edge.kind === 'fact'
-                ? (isHl ? '#63789C' : 'rgba(99, 120, 156, 0.26)')
-                : (isHl ? '#7E57C2' : 'rgba(126, 87, 194, 0.26)');
-      const dashArray = isMachineEdge ? '6 4' : (isQuotaEdge ? '4 4' : (isDup ? '5 4' : null));
+      const edgeStyle = visualGraphEdgeStyle(edge, isHl, gvm.searchActive);
       const edgePath = svgEl('path', {
         class: `egd-ontology-graph-edge egd-ontology-graph-edge-${edge.kind}${isHl ? ' egd-ontology-graph-edge-highlighted' : ''}`,
         d: visualGraphCurvePath(a, b, edgeBendFor(edge)),
         fill: 'none',
-        stroke,
-        'stroke-width': isHl ? (edge.kind === 'related' || isDup || isMachineEdge || isQuotaEdge ? '2.5' : '1.9') : (isMachineEdge || isQuotaEdge ? '1.6' : '1.2'),
+        stroke: edgeStyle.stroke,
+        'stroke-width': edgeStyle.strokeWidth,
         'stroke-linecap': 'round',
-        ...(dashArray ? { 'stroke-dasharray': dashArray } : {}),
-        'stroke-opacity': isHl ? '0.96' : (gvm.searchActive ? '0.18' : (isMachineEdge || isQuotaEdge ? '0.78' : '0.35')),
+        ...(edgeStyle.dashArray ? { 'stroke-dasharray': edgeStyle.dashArray } : {}),
+        'stroke-opacity': edgeStyle.strokeOpacity,
         data: {
           testid: 'ontology-graph-edge',
           edgeId: edge.id,
@@ -1465,12 +1481,27 @@ export function createOntologyZone(deps) {
           target: edge.target,
           kind: edge.kind,
           highlighted: isHl ? 'true' : 'false',
-          ...(dashArray ? { dashed: 'true' } : {}),
+          ...(edgeStyle.dashArray ? { dashed: 'true' } : {}),
         },
       });
       edgeGroup.appendChild(edgePath);
       edgeElMap.set(edge.id, { el: edgePath, edge });
     }
+
+    const POINTER_DRAG_EVENTS = ['pointermove', 'pointerup', 'pointercancel'];
+    const MOUSE_DRAG_EVENTS = ['mousemove', 'mouseup'];
+    const toggleDragDocListeners = (doc, method, inputMode) => {
+      if (!doc || typeof doc[method] !== 'function') return;
+      const handlerFor = (evName) => (
+        evName === 'pointermove' || evName === 'mousemove'
+          ? onDragMove
+          : (evName === 'pointercancel' ? onDragCancel : onDragEnd)
+      );
+      const events = inputMode === 'pointer'
+        ? POINTER_DRAG_EVENTS
+        : (inputMode === 'mouse' ? MOUSE_DRAG_EVENTS : [...POINTER_DRAG_EVENTS, ...MOUSE_DRAG_EVENTS]);
+      for (const evName of events) doc[method](evName, handlerFor(evName));
+    };
 
     let dragState = null;
     const stopActiveDrag = () => {
@@ -1481,13 +1512,7 @@ export function createOntologyZone(deps) {
       if (cameraGroup?.style) cameraGroup.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)';
       const doc = dragState.doc || stage?.ownerDocument || (typeof document !== 'undefined' ? document : null);
       const win = dragState.win || doc?.defaultView || (typeof window !== 'undefined' ? window : null);
-      if (doc && typeof doc.removeEventListener === 'function') {
-        doc.removeEventListener('pointermove', onDragMove);
-        doc.removeEventListener('pointerup', onDragEnd);
-        doc.removeEventListener('pointercancel', onDragCancel);
-        doc.removeEventListener('mousemove', onDragMove);
-        doc.removeEventListener('mouseup', onDragEnd);
-      }
+      toggleDragDocListeners(doc, 'removeEventListener', 'all');
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('blur', onDragCancel);
       }
@@ -1497,7 +1522,7 @@ export function createOntologyZone(deps) {
 
     const cameraGroup = svgEl('g', {
       class: 'egd-ontology-v2-camera',
-      transform: visualGraphCameraTransform(cam, vb.width, vb.height, vb.x, vb.y),
+      transform: visualGraphCameraTransform(cam, vb.width, vb.height, vb.x, vb.y, layoutMetrics),
       style: { transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' },
       data: {
         cameraSpace: 'visual-graph',
@@ -1508,7 +1533,7 @@ export function createOntologyZone(deps) {
     }, edgeGroup, nodeGroup);
 
     const syncCameraDom = () => {
-      cameraGroup.setAttribute('transform', visualGraphCameraTransform(cam, vb.width, vb.height, vb.x, vb.y));
+      cameraGroup.setAttribute('transform', visualGraphCameraTransform(cam, vb.width, vb.height, vb.x, vb.y, layoutMetrics));
       if (cameraGroup.dataset) {
         cameraGroup.dataset.zoom = cam.zoom.toFixed(2);
         cameraGroup.dataset.panX = String(Math.round(cam.x));
@@ -1596,22 +1621,7 @@ export function createOntologyZone(deps) {
         moved: false,
       };
       v2._stopVisualGraphDrag = stopActiveDrag;
-      if (doc && typeof doc.addEventListener === 'function') {
-        if (inputMode === 'pointer') {
-          doc.addEventListener('pointermove', onDragMove);
-          doc.addEventListener('pointerup', onDragEnd);
-          doc.addEventListener('pointercancel', onDragCancel);
-        } else if (inputMode === 'mouse') {
-          doc.addEventListener('mousemove', onDragMove);
-          doc.addEventListener('mouseup', onDragEnd);
-        } else {
-          doc.addEventListener('pointermove', onDragMove);
-          doc.addEventListener('pointerup', onDragEnd);
-          doc.addEventListener('pointercancel', onDragCancel);
-          doc.addEventListener('mousemove', onDragMove);
-          doc.addEventListener('mouseup', onDragEnd);
-        }
-      }
+      toggleDragDocListeners(doc, 'addEventListener', inputMode);
       if (win && typeof win.addEventListener === 'function') {
         win.addEventListener('blur', onDragCancel);
       }
@@ -1719,17 +1729,27 @@ export function createOntologyZone(deps) {
       }
 
       const labelX = Number.isFinite(node.labelDx) ? node.labelDx : 0;
-      const labelY = Number.isFinite(node.labelDy)
-        ? node.labelDy
-        : (node.radius + (node.kind === 'subject' ? 15 : (isLiveRes ? 16 : 14)));
+      const labelY = typeof mapV2?.resolveOntologyGraphLabelY === 'function'
+        ? mapV2.resolveOntologyGraphLabelY(node)
+        : (Number.isFinite(node.labelDy)
+          ? node.labelDy
+          : (node.radius + (node.kind === 'subject' ? 15 : (isLiveRes ? 16 : 14))));
+      const subLabelGap = Number.isFinite(layoutMetrics?.subLabelLineGap) ? layoutMetrics.subLabelLineGap : 18;
       const labelAnchor = node.labelAnchor || 'middle';
+      const labelFontSize = node.kind === 'subject'
+        ? String(isSelected || isSearchMatch
+          ? (layoutMetrics?.subjectFontSize ?? 12.5)
+          : (layoutMetrics?.subjectRestFontSize ?? 11.5))
+        : String(isLiveRes
+          ? (layoutMetrics?.liveResourceFontSize ?? 11)
+          : (layoutMetrics?.defaultFontSize ?? 10));
       children.push(svgEl('text', {
         class: `egd-ontology-graph-node-label${isSelected ? ' egd-ontology-graph-node-label-selected' : ''}${isSearchMatch ? ' egd-ontology-graph-node-label-search' : ''}`,
         x: String(labelX),
         y: String(labelY),
         'text-anchor': labelAnchor,
         fill: 'var(--egdv-onto-on-surface, var(--egd-on-surface, currentColor))',
-        'font-size': node.kind === 'subject' ? (isSelected || isSearchMatch ? '12.5' : '11.5') : (isLiveRes ? '11' : '10'),
+        'font-size': labelFontSize,
         'font-weight': node.kind === 'subject' || isLiveRes ? (isSelected || isSearchMatch ? '700' : '600') : '500',
         style: { pointerEvents: 'none' },
       }, node.shortLabel));
@@ -1739,12 +1759,12 @@ export function createOntologyZone(deps) {
         children.push(svgEl('text', {
           class: `egd-ontology-graph-node-sublabel ${isMachine ? 'egd-ontology-graph-node-sublabel-machine' : 'egd-ontology-graph-node-sublabel-quota'}`,
           x: String(labelX),
-          y: String(labelY + 18),
+          y: String(labelY + subLabelGap),
           'text-anchor': labelAnchor,
           fill: isMachine
             ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'
             : 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))',
-          'font-size': '9.5',
+          'font-size': String(layoutMetrics?.subLabelFontSize ?? 9.5),
           'font-weight': '600',
           style: { pointerEvents: 'none' },
           data: { resourceKind: node.kind },
@@ -1844,7 +1864,7 @@ export function createOntologyZone(deps) {
 
     const applyGraphZoom = (factor, ev) => {
       ev?.stopPropagation?.();
-      cam.zoom = Math.max(0.45, Math.min(2.6, Math.round(cam.zoom * factor * 100) / 100));
+      cam.zoom = clampVisualGraphZoom(Math.round(cam.zoom * factor * 100) / 100, layoutMetrics);
       syncCameraDom();
     };
     const resetGraphCamera = (ev) => {
@@ -2182,7 +2202,7 @@ export function createOntologyZone(deps) {
       const dy = Number(ev.deltaY) || 0;
       if (dy === 0) return;
       const factor = dy < 0 ? 1.12 : (1 / 1.12);
-      cam.zoom = Math.max(0.45, Math.min(2.6, Math.round(cam.zoom * factor * 100) / 100));
+      cam.zoom = clampVisualGraphZoom(Math.round(cam.zoom * factor * 100) / 100, layoutMetrics);
       syncCameraDom();
     }, { passive: false });
 
@@ -3508,6 +3528,37 @@ export function createOntologyZone(deps) {
           humanRerender(); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         }) : null; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         if (usedListBar) mainChildren.push(usedListBar); // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
+        const promoteFrameHandler = typeof deps?.onPromoteEntityFrame === 'function'
+          ? deps.onPromoteEntityFrame
+          : (typeof recordLinks?.promoteEntityFrame === 'function' ? recordLinks.promoteEntityFrame : null);
+        const mountVisualGraphSection = () => {
+          if (!graphViewActive || typeof mapV2.buildOntologyVisualGraphModel !== 'function') return;
+          const visualGraphEl = buildVisualGraphSection({
+            stage,
+            graph,
+            localState,
+            v2,
+            hvm,
+            mapV2,
+            humanCard,
+            humanRerender,
+            promoteFrameHandler,
+            openResourceBriefHandler,
+            openBriefHandler,
+            onOpenResourceTimeline: (ev) => switchViewMode('timeline', ev),
+            onOpenListForSubject: (sid) => {
+              cancelGraphResourceEnrich();
+              v2.viewMode = 'list';
+              v2.prevNonTimelineViewMode = 'list';
+              v2.humanResourceTimeline = false;
+              if (sid) v2.humanSubjectId = sid;
+              v2.graphCardOpen = false;
+              v2.resetHumanScroll = true;
+              humanRerender();
+            },
+          });
+          if (visualGraphEl) mainChildren.push(visualGraphEl);
+        };
         let copySummaryBtn = null;
         if (resourceTimelineActive && typeof mapV2.buildResourceTimelineModel === 'function') {
           const A = agencyCopy || {};
@@ -3640,36 +3691,7 @@ export function createOntologyZone(deps) {
                 },
               }, H.clearSearch),
             ));
-            if (graphViewActive && typeof mapV2.buildOntologyVisualGraphModel === 'function') {
-              const promoteFrameHandler = typeof deps?.onPromoteEntityFrame === 'function'
-                ? deps.onPromoteEntityFrame
-                : (typeof recordLinks?.promoteEntityFrame === 'function' ? recordLinks.promoteEntityFrame : null);
-              const visualGraphEl = buildVisualGraphSection({
-                stage,
-                graph,
-                localState,
-                v2,
-                hvm,
-                mapV2,
-                humanCard,
-                humanRerender,
-                promoteFrameHandler,
-                openResourceBriefHandler,
-                openBriefHandler,
-                onOpenResourceTimeline: (ev) => switchViewMode('timeline', ev),
-                onOpenListForSubject: (sid) => {
-                  cancelGraphResourceEnrich();
-                  v2.viewMode = 'list';
-                  v2.prevNonTimelineViewMode = 'list';
-                  v2.humanResourceTimeline = false;
-                  if (sid) v2.humanSubjectId = sid;
-                  v2.graphCardOpen = false;
-                  v2.resetHumanScroll = true;
-                  humanRerender();
-                },
-              });
-              if (visualGraphEl) mainChildren.push(visualGraphEl);
-            }
+            mountVisualGraphSection();
           } else if (v2.humanFilter === 'conflicts' || v2.humanHideSuperseded === true || (v2.humanSliceFilter && v2.humanSliceFilter !== 'all')) {
             mainChildren.push(el('div', { class: 'egd-ontology-human-empty egd-ontology-human-search-empty', data: { testid: 'ontology-human-empty' } },
               el('span', {}, H.filterEmpty),
@@ -3715,36 +3737,7 @@ export function createOntologyZone(deps) {
             ));
           }
         } else {
-          const promoteFrameHandler = typeof deps?.onPromoteEntityFrame === 'function'
-            ? deps.onPromoteEntityFrame
-            : (typeof recordLinks?.promoteEntityFrame === 'function' ? recordLinks.promoteEntityFrame : null);
-          if (graphViewActive && typeof mapV2.buildOntologyVisualGraphModel === 'function') {
-            const visualGraphEl = buildVisualGraphSection({
-              stage,
-              graph,
-              localState,
-              v2,
-              hvm,
-              mapV2,
-              humanCard,
-              humanRerender,
-              promoteFrameHandler,
-              openResourceBriefHandler,
-              openBriefHandler,
-              onOpenResourceTimeline: (ev) => switchViewMode('timeline', ev),
-              onOpenListForSubject: (sid) => {
-                cancelGraphResourceEnrich();
-                v2.viewMode = 'list';
-                v2.prevNonTimelineViewMode = 'list';
-                v2.humanResourceTimeline = false;
-                if (sid) v2.humanSubjectId = sid;
-                v2.graphCardOpen = false;
-                v2.resetHumanScroll = true;
-                humanRerender();
-              },
-            });
-            if (visualGraphEl) mainChildren.push(visualGraphEl);
-          }
+          mountVisualGraphSection();
           const listPanelChildren = [];
           const copyTextHandler = typeof recordLinks?.copyText === 'function' ? recordLinks.copyText : null;
           const A = agencyCopy;

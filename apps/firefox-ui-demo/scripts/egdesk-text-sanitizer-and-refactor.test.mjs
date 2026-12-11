@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import * as TextSanitizer from '../overlay/resources/EGDeskTextSanitizer.sys.mjs';
+import { sanitizeCanvasContext } from '../overlay/resources/EGDeskBriefSchema.sys.mjs';
+import {
+  ONTOLOGY_GRAPH_LAYOUT_METRICS,
+  resolveOntologyGraphLabelY,
+} from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const APP_DIR = path.resolve(HERE, '..');
+
+test('EGDeskTextSanitizer redacts secrets, PII, URLs, file paths, and clips cleanly', () => {
+  const fakeSk = 'sk-' + 'abc1234567890XYZ987654';
+  const fakeGh = 'ghp_' + '1234567890abcdefghij1234567890';
+  const fakeBearer = 'Bearer ' + 'eyJhbGciOiJIUzI1NiJ9.tokenpayload123';
+  const fakeEmail = 'ops.lead@' + 'corp.example';
+  const fakeHome = '/Users/' + 'alice/private/release-plan.md';
+
+  const sanitized = TextSanitizer.sanitizeChatDropText(
+    `note ${fakeSk} ${fakeGh} ${fakeBearer} token=supersecret_99 ${fakeEmail} 900101-1234567 010-1234-5678 4111-1111-1111-1111 \u2014 ok`,
+    300,
+  );
+  assert.equal(sanitized.includes(fakeSk), false);
+  assert.equal(sanitized.includes(fakeGh), false);
+  assert.equal(sanitized.includes('eyJhbGciOiJIUzI1NiJ9'), false);
+  assert.equal(sanitized.includes('supersecret_99'), false);
+  assert.equal(sanitized.includes(fakeEmail), false);
+  assert.equal(sanitized.includes('900101-1234567'), false);
+  assert.equal(sanitized.includes('010-1234-5678'), false);
+  assert.equal(sanitized.includes('4111-1111-1111-1111'), false);
+  assert.equal(sanitized.includes('\u2014'), false);
+  assert.ok(sanitized.includes('Bearer [REDACTED]'));
+  assert.ok(sanitized.includes('token=[REDACTED]'));
+
+  // Brief context redaction preserves lowercase [redacted] placeholder and replaces Bearer entirely
+  const ctx = sanitizeCanvasContext({
+    board: { id: 'b1', title: `Board ${fakeBearer} ${fakeEmail}` },
+    cards: [{ id: 'c1', kind: 'browser', title: `Key ${fakeSk}`, url: 'https://docs.example/guide?tok=1' }],
+    capturedAt: 1700000000000,
+  });
+  assert.equal(ctx.board.title.includes('Bearer'), false);
+  assert.equal(ctx.board.title.includes(fakeEmail), false);
+  assert.ok(ctx.board.title.includes('[redacted]'));
+  assert.equal(ctx.cards[0].title.includes(fakeSk), false);
+
+  // URL sanitization strips credentials, query, hash, and rejects dangerous schemes
+  assert.equal(
+    TextSanitizer.sanitizeChatDropUrl('https://alice:pw@docs.example/path/page?token=123#sec'),
+    'https://docs.example/path/page',
+  );
+  assert.equal(TextSanitizer.sanitizeChatDropUrl('javascript:alert(1)'), '');
+  assert.equal(TextSanitizer.sanitizeChatDropUrl('data:text/html,hi'), '');
+  assert.equal(TextSanitizer.sanitizeChatDropUrl('about:blank'), '');
+
+  // File label & snippet local path sanitization
+  assert.equal(TextSanitizer.sanitizeChatDropFileLabel(fakeHome), 'release-plan.md');
+  assert.equal(TextSanitizer.sanitizeChatDropFileLabel('../../secrets/config.env'), 'config.env');
+  assert.equal(TextSanitizer.extractSafeFileBaseName('infra/deploy.yaml', { collapseAllSlashes: true }), 'deploy.yaml');
+  assert.equal(
+    TextSanitizer.redactLocalPathsInSnippet(`see ${fakeHome} now`),
+    'see [경로 숨김] now',
+  );
+
+  // Single-line clip
+  assert.equal(TextSanitizer.clipSingleLineText('  hello   world  ', 8), 'hello w…');
+  assert.equal(TextSanitizer.clipSingleLineText('short', 10), 'short');
+});
+
+test('Single-source-of-truth wiring: Surface, BriefSchema, and SideDock share EGDeskTextSanitizer', () => {
+  const surfaceJs = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const briefSchemaJs = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/EGDeskBriefSchema.sys.mjs'), 'utf8');
+  const sideDockJs = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/EGDeskSideDock.sys.mjs'), 'utf8');
+
+  assert.match(surfaceJs, /ChromeUtils\.importESModule\('chrome:\/\/userchrome\/content\/EGDeskTextSanitizer\.sys\.mjs'\)/);
+  assert.match(briefSchemaJs, /from '\.\/EGDeskTextSanitizer\.sys\.mjs'/);
+  assert.match(sideDockJs, /from '\.\/EGDeskTextSanitizer\.sys\.mjs'/);
+  assert.equal(briefSchemaJs.includes('CONTEXT_SECRET_REDACT_RE'), false, 'no duplicated secret regex in BriefSchema');
+  assert.equal(briefSchemaJs.includes('CONTEXT_EMAIL_REDACT_RE'), false, 'no duplicated email regex in BriefSchema');
+  assert.equal(surfaceJs.includes('BEGIN [A-Z0-9 ]*PRIVATE KEY'), false, 'no duplicated private-key regex in Surface');
+});
+
+test('ONTOLOGY_GRAPH_LAYOUT_METRICS & resolveOntologyGraphLabelY stay frozen and shared across Ontology modules', () => {
+  assert.equal(Object.isFrozen(ONTOLOGY_GRAPH_LAYOUT_METRICS), true);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subjectLabelOffset, 15);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.liveResourceLabelOffset, 16);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.defaultLabelOffset, 14);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelLineGap, 18);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelBottomPad, 29);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.viewBoxPadTop, 92);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.zoomMin, 0.45);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.zoomMax, 2.6);
+
+  assert.equal(resolveOntologyGraphLabelY({ kind: 'subject', radius: 18 }), 33);
+  assert.equal(resolveOntologyGraphLabelY({ kind: 'resource-machine', isLiveResource: true, radius: 14 }), 30);
+  assert.equal(resolveOntologyGraphLabelY({ kind: 'fact', radius: 8 }), 22);
+  assert.equal(resolveOntologyGraphLabelY({ kind: 'fact', radius: 8, labelDy: -16 }), -16);
+
+  const surfaceOnto = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'), 'utf8');
+  assert.ok(surfaceOnto.includes('ONTOLOGY_GRAPH_LAYOUT_METRICS'), 'SurfaceOntology consumes shared layout metrics');
+  assert.ok(surfaceOnto.includes('resolveOntologyGraphLabelY'), 'SurfaceOntology consumes shared labelY helper');
+});
+
+test('isOntologyVisualGraphView predicate unifies Visual Graph mode detection cleanly', () => {
+  const surfaceJs = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const start = surfaceJs.indexOf('  function isOntologyVisualGraphView(');
+  const end = surfaceJs.indexOf('\n  function inspectOntologySubjectFromEntityFrame(', start);
+  assert.ok(start > 0 && end > start, 'isOntologyVisualGraphView helper exists in eg-desk-surface.uc.js');
+
+  const isOntologyVisualGraphView = new Function(
+    `${surfaceJs.slice(start, end)}\nreturn isOntologyVisualGraphView;`,
+  )();
+
+  assert.equal(isOntologyVisualGraphView(null), false);
+  assert.equal(isOntologyVisualGraphView({}), true);
+  assert.equal(isOntologyVisualGraphView({ viewMode: 'graph', debugMode: false, humanResourceTimeline: false }), true);
+  assert.equal(isOntologyVisualGraphView({ viewMode: 'list' }), false);
+  assert.equal(isOntologyVisualGraphView({ viewMode: 'timeline' }), false);
+  assert.equal(isOntologyVisualGraphView({ humanResourceTimeline: true }), false);
+  assert.equal(isOntologyVisualGraphView({ debugMode: true }), false);
+  assert.equal(isOntologyVisualGraphView({ debugMode: true }, { allowDebugExit: true }), true);
+  assert.equal(isOntologyVisualGraphView({ debugMode: true, viewMode: 'list' }, { allowDebugExit: true }), false);
+});

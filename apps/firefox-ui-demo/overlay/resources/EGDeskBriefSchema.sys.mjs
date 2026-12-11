@@ -7,6 +7,8 @@
 // Every string is length-bounded and control-character stripped so downstream
 // renderers using `textContent` / `createElement` stay 100% XSS-safe.
 
+import { redactSensitiveText } from './EGDeskTextSanitizer.sys.mjs';
+
 export const VISUAL_BRIEF_SCHEMA_VERSION = 2;
 
 export const VISUAL_BRIEF_LAYOUTS = Object.freeze(['story', 'compare', 'flow-detail']);
@@ -2960,17 +2962,20 @@ export function markdownToVisualBrief(markdown, {
 export const parseMarkdownToBrief = markdownToVisualBrief;
 
 const SENSITIVE_HOST_RE = /(?:^|\.)(?:accounts\.google\.com|login\.|signin\.|auth\.|sso\.|oauth\.|vault\.)/i;
-const CONTEXT_EMAIL_REDACT_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const CONTEXT_SECRET_REDACT_RE = /\b(?:sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b|\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi;
 const ALLOWED_CONTEXT_KINDS = Object.freeze(['browser', 'file', 'terminal', 'memo', 'ontology', 'chat', 'brief', 'result', 'card']);
 
 function sanitizeContextTitle(raw, maxLen = 120) {
   if (typeof raw !== 'string') return '';
-  const redacted = raw
-    .slice(0, 4096)
-    .replace(/[\u0000-\u001f\u007f]/g, ' ')
-    .replace(CONTEXT_SECRET_REDACT_RE, '[redacted]')
-    .replace(CONTEXT_EMAIL_REDACT_RE, '[redacted]');
+  const redacted = redactSensitiveText(
+    raw.slice(0, 4096).replace(/[\u0000-\u001f\u007f]/g, ' '),
+    {
+      placeholder: '[redacted]',
+      includePrivateKeys: false,
+      includeKeyValues: false,
+      includePii: false,
+      preserveBearerPrefix: false,
+    },
+  );
   return cleanSingleLine(redacted, maxLen);
 }
 
