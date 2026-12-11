@@ -2,6 +2,8 @@
 
 Enable **Antigravity** and **Claude Code** (or any local CLI/MCP agent) to express explanations as rich, interactive **EG-Desk Visual Briefs** rendered directly inside your running EG-Desk Canvas or Viewport Side-Dock instead of walls of plain chat text.
 
+> **Auto-Brief Threshold Philosophy (owner 2026-12-12)**: Keep simple answers (`<= 3 lines`) quietly in Chat to avoid noisy popups. Whenever an explanation involves comparisons, architectures, causal flows, or multiple files/cards, the agent should proactively present an interactive Visual Brief on the Canvas and leave only a concise 1-line pointer in Chat.
+
 ---
 
 ## 1. Quick Setup (1 Minute)
