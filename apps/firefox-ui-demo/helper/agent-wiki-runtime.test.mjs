@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { StatementSync } from 'node:sqlite'
+import { openAgentWikiStore } from './egdesk-wiki-adapter.mjs'
 import { createWorkflowEventBus } from './egdesk-event-bus.mjs'
 import {
   containsTechnicalSecret,
@@ -269,6 +271,85 @@ test('HTTP handler serves /v1/agent-wiki/* routes cleanly with health lint, corr
     assert.equal(await handler({ method: 'GET' }, rInsp, new URL(`http://127.0.0.1:39218/v1/agent-wiki/inspect?agentId=agent-main&itemType=page&id=${encodeURIComponent(correctedPageId)}`)), true)
     assert.equal(rInsp.statusCode, 403)
     assert.equal(rInsp.body.quarantined, true)
+  } finally {
+    rt.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('listIndex orgShared: only org-default for the current agent and item type survives refresh, edits and restart', async () => {
+  const dir = makeTempDir()
+  let rt = createAgentWikiRuntime({ dataDir: dir })
+  const agentId = 'agent-main'
+  const id = 'same/id'
+  const approval = { orgId: 'org-default', approvedBy: 'private-approver', reason: 'private-reason' }
+  const flags = () => {
+    const result = rt.listIndex({ agentId })
+    assert.doesNotMatch(JSON.stringify(result), /private-approver|private-reason|approvedBy|shareReason|sharedAt|shareUpdatedAt|ownerAgentId|orgId/)
+    return result.items.map(row => [row.itemType, row.id, row.orgShared])
+  }
+  try {
+    const store = rt.getStore(agentId)
+    const page = { id, title: 'same page', body: 'page body', sourceRef: 'file://notes/page' }
+    rt.putPage({ agentId, ...page })
+    store.registerEvent({ eventId: id, idempotencyKey: 'same-event', kind: 'utterance', title: 'same event', summary: 'summary', sourceRef: 'file://notes/event' })
+    rt.shareToOrg({ ...approval, orgId: 'org-other', agentId, itemType: 'page', id })
+    // Even when two agents use the same physical DB, another owner's approval is not ours.
+    const other = openAgentWikiStore({ dbPath: store.dbPath, agentId: 'agent-other' })
+    try {
+      other.putPage(page)
+      other.shareWikiEntryToOrg({ ...approval, pageId: id })
+    } finally { other.close() }
+    rt.shareToOrg({ ...approval, agentId, itemType: 'event', id })
+    assert.deepEqual(flags(), [['page', id, false], ['event', id, true]])
+    rt.shareToOrg({ ...approval, agentId, itemType: 'page', id })
+    rt.putPage({ agentId, id: 'z-other', title: 'new page', body: 'unrelated' })
+    const both = [['page', id, true], ['page', 'z-other', false], ['event', id, true]]
+    assert.deepEqual(flags(), both)
+    rt.close()
+    rt = createAgentWikiRuntime({ dataDir: dir })
+    assert.deepEqual(flags(), both)
+    rt.revokeOrgShare({ agentId, orgId: 'org-default', itemType: 'page', id })
+    assert.deepEqual(flags(), [['page', id, false], ['page', 'z-other', false], ['event', id, true]])
+    const handle = createAgentWikiHttpHandler({ runtime: rt, send: (res, status, body) => { res.statusCode = status; res.body = body } })
+    const response = makeFakeRes()
+    await handle({ method: 'GET' }, response, new URL('http://localhost/v1/agent-wiki/index?orgId=org-other&q=same'))
+    assert.equal(response.statusCode, 200)
+    assert.deepEqual(response.body.items.map(row => row.orgShared), [false, true])
+    rt.revokeOrgShare({ agentId, orgId: 'org-default', itemType: 'event', id })
+    assert.ok(flags().every(([, , flag]) => flag === false))
+  } finally {
+    rt.close()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('listIndex orgShared: one bounded query after ACL, filtering and limit, including shares beyond 200', t => {
+  const dir = makeTempDir()
+  const rt = createAgentWikiRuntime({ dataDir: dir })
+  try {
+    const store = rt.getStore()
+    store.transaction(() => {
+      for (let i = 0; i < 410; i++) {
+        const id = `row/${String(i).padStart(3, '0')}`
+        const sourceRef = i < 205 ? 'file://hidden/path' : null
+        store.putPage({ id, title: id, body: 'not-indexed', sourceRef })
+        store.shareWikiEntryToOrg({ orgId: 'org-default', pageId: id, approvedBy: 'private-approver' })
+      }
+    })
+    rt.revokeSourceAcl({ agentId: store.agentId, sourcePattern: 'file://hidden/*' })
+    const spies = ['get', 'all'].map(name => t.mock.method(StatementSync.prototype, name))
+    const shareReads = () => spies.flatMap(s => s.mock.calls).filter(call => call.this.sourceSQL.includes('agent_wiki_org_shares'))
+    const batch = rt.listIndex({ limit: 200 })
+    assert.deepEqual([batch.quarantinedCount, batch.totalActiveCount, batch.count], [205, 205, 200])
+    assert.ok(batch.items.every(row => row.orgShared === true))
+    assert.equal(shareReads().length, 1)
+    const last = rt.listIndex({ query: 'row/409', limit: 1 })
+    assert.deepEqual(last.items.map(row => [row.id, row.orgShared]), [['row/409', true]])
+    assert.equal(shareReads().length, 2)
+    assert.doesNotMatch(JSON.stringify(shareReads()[1].arguments), /row\/000|row\/205|private-approver|not-indexed/)
+    assert.equal(rt.listIndex({ query: 'row/000' }).count, 0)
+    assert.equal(shareReads().length, 2, 'no share lookup for a quarantined-only result')
   } finally {
     rt.close()
     fs.rmSync(dir, { recursive: true, force: true })

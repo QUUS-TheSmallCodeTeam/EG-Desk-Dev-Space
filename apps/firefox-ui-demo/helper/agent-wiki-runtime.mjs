@@ -3799,6 +3799,9 @@ export function createAgentWikiRuntime({
         })
       }
     }
+    // Resolve only the rows returned after ACL, search and limit, never the first N shares.
+    const shared = store.getOrgShareFlags('org-default', items)
+    for (const [i, item] of items.entries()) item.orgShared = shared[i]
     return {
       ok: true,
       agentId: resolvedAgent,

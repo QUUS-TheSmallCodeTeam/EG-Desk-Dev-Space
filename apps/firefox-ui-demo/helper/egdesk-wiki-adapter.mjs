@@ -869,6 +869,12 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     countEvents: db.prepare('SELECT COUNT(*) AS n FROM agent_wiki_events WHERE agent_id = ?'),
     deleteEvent: db.prepare('DELETE FROM agent_wiki_events WHERE agent_id = ? AND event_id = ?'),
     updateEventPageLinks: db.prepare('UPDATE agent_wiki_events SET page_links_json = ? WHERE agent_id = ? AND event_id = ?'),
+    // Probe only the supplied (type, id) pairs using the share table's covering primary key.
+    orgSharePositions: db.prepare(`SELECT candidate.key AS position FROM json_each(?) AS candidate
+      WHERE EXISTS (SELECT 1 FROM agent_wiki_org_shares
+        WHERE org_id = ? AND owner_agent_id = ?
+          AND item_type = json_extract(candidate.value, '$[0]')
+          AND item_id = json_extract(candidate.value, '$[1]'))`),
     getOrgShare: db.prepare('SELECT * FROM agent_wiki_org_shares WHERE org_id = ? AND owner_agent_id = ? AND item_type = ? AND item_id = ?'),
     upsertOrgShare: db.prepare(`INSERT INTO agent_wiki_org_shares
       (org_id, owner_agent_id, item_type, item_id, approved_by, share_reason, shared_at, updated_at)
@@ -2328,6 +2334,16 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     })
   }
 
+  function getOrgShareFlags(orgId, items) {
+    ensureOpen()
+    const org = normalizeOrgId(orgId)
+    if (!items.length) return []
+    const keys = items.map(({ itemType, id }) => [itemType, id])
+    const flags = new Array(keys.length).fill(false)
+    for (const { position } of q.orgSharePositions.all(JSON.stringify(keys), org, agentId)) flags[position] = true
+    return flags
+  }
+
   function listOrgSharedIndex(options) {
     ensureOpen()
     if (!record(options)) {
@@ -2405,6 +2421,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     auditWikiHealth,
     shareWikiEntryToOrg,
     revokeOrgShare,
+    getOrgShareFlags,
     listOrgSharedIndex,
     transaction,
     close,
