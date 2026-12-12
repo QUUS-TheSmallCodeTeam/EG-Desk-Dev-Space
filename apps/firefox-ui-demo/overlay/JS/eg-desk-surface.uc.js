@@ -33937,6 +33937,8 @@
       state.codex.inRunMessageOpen = !!ChatState.inRunMessageRunForThread(protocol, active, state.codex.chatCapabilities);
     };
 
+    // Only new listeners still awaiting a successful synchronous subscription.
+    const pendingSubscriptions = new Set();
     // Set below, once the bridge request helper exists: tells the bridge when the conversation on the screen was closed or left.
     let syncOpenConversation = null;
     const emit = () => {
@@ -35816,9 +35818,20 @@
         } finally { epochScope.finish(token); if (epochScope.valid(token)) { run.stopPending = false; emit(); } }
       },
       subscribe(listener) {
-        listeners.add(listener);
-        normalizeThreads();
-        listener(state.codex);
+        const added = !listeners.has(listener);
+        if (added) {
+          listeners.add(listener);
+          pendingSubscriptions.add(listener);
+        }
+        try {
+          normalizeThreads();
+          listener(state.codex);
+        } catch (error) {
+          if (added && pendingSubscriptions.delete(listener)) listeners.delete(listener);
+          throw error;
+        }
+        // A successful nested subscribe commits the same Set entry for its caller.
+        pendingSubscriptions.delete(listener);
         return () => listeners.delete(listener);
       },
       setDraft(draft, threadId = state.codex.activeThreadId) {

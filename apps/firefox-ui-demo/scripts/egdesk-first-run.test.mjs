@@ -341,17 +341,27 @@ test('entering the Desk shows one quiet Codex line, which logs in, follows the s
   assert.deepEqual(h4.settings, [{ tab: 'account' }]);
 });
 
+function subscriptionBridge(state, listeners, normalizeThreads) {
+  const pending = surfaceSource.match(/^    const pendingSubscriptions = new Set\(\);$/m)?.[0];
+  const method = surfaceSource.match(/^      subscribe\(listener\) \{[\s\S]*?^      \},/m)?.[0];
+  const emit = surfaceSource.match(/^    const emit = \(\) => \{[\s\S]*?^    \};/m)?.[0];
+  assert.ok(pending && method && emit);
+  const env = {
+    state, listeners, normalizeThreads,
+    memoReadWatches: new Map(), taskAnswers: null, document: { getElementById: () => null },
+    renderCodexActivityPanel() {}, scheduleDeskSessionSave() {},
+  };
+  return compileFunction(`${pending}\n${emit}\nreturn { ${method} emit, pendingSubscriptions };`, Object.keys(env))(...Object.values(env));
+}
+
 for (const mode of ['already connected', 'connect later', 'dismiss twice']) {
   test(`first-entry subscription with the bridge's synchronous first notification: ${mode}`, () => {
     const codex = { connected: mode !== 'connect later', authStatus: { isLoggedIn: mode === 'already connected' } };
     const h = harness({ codex });
     // Exercise the bridge's actual add → normalize → notify → return order.
-    const method = surfaceSource.match(/^      subscribe\(listener\) \{[\s\S]*?^      \},/m)?.[0];
-    assert.ok(method);
     const listeners = new Set();
     let subscriptions = 0, releases = 0;
-    const bridge = compileFunction(`return { ${method} };`, ['state', 'listeners', 'normalizeThreads'])(
-      h.state, listeners, () => { subscriptions++; });
+    const bridge = subscriptionBridge(h.state, listeners, () => { subscriptions++; });
     h.state.codexBridge.subscribe = listener => {
       const off = bridge.subscribe(listener);
       return () => { releases++; off(); };
@@ -380,6 +390,86 @@ for (const mode of ['already connected', 'connect later', 'dismiss twice']) {
     assert.equal(listeners.size, 0, 'no listener survives a settled or dismissed notice');
     assert.equal(releases, 1);
   });
+}
+
+for (const failure of ['normalizeThreads', 'notice appendChild']) {
+  test(`first-entry subscription rolls back only its listener when ${failure} throws`, () => {
+    const h = harness({ codex: { connected: true, authStatus: { isLoggedIn: false } } });
+    const listeners = new Set(), error = new Error(failure);
+    let normalizations = 0, notices = 0, notifications = 0;
+    const append = h.root.appendChild;
+    h.root.appendChild = node => {
+      if (node.id === 'egd-first-entry-notice' && ++notices === 1 && failure === 'notice appendChild') throw error;
+      return append(node);
+    };
+    const bridge = subscriptionBridge(h.state, listeners, () => {
+      if (++normalizations === 2 && failure === 'normalizeThreads') throw error;
+    });
+    h.state.codexBridge.subscribe = bridge.subscribe;
+    const existing = () => { notifications++; };
+    const off = bridge.subscribe(existing);
+    h.install();
+    assert.equal(normalizations, 1);
+    h.state.surface.initialBrowserFocus = false;
+    h.rootClasses.delete('egd-initial-browser-focus');
+    assert.throws(() => h.observed().fn(), thrown => thrown === error);
+    assert.deepEqual([...listeners], [existing]);
+    assert.equal(notices, failure === 'notice appendChild' ? 1 : 0);
+    bridge.emit();
+    assert.equal(normalizations, 3);
+    assert.equal(notifications, 2);
+    assert.equal(h.notice(), null, 'the failed first-entry listener cannot render on a later emit');
+    assert.equal(off(), true);
+    assert.equal(off(), false);
+    assert.equal(listeners.size, 0);
+  });
+}
+
+for (const stage of ['normalize', 'callback']) {
+  for (const scenario of ['same', 'released', 'nested twice', 'all fail', 'existing', 'different']) {
+    test(`subscribe during ${stage}: outer failure with ${scenario} listener`, () => {
+      const listeners = new Set(), error = new Error('outer'), innerError = new Error('inner');
+      const state = { codex: {} }, handles = [];
+      let armed = false, notifications = 0, depth = 0;
+      const { subscribe, emit, pendingSubscriptions } = subscriptionBridge(state, listeners, () => {
+        if (stage === 'normalize') reenter();
+      });
+      function listener() {
+        if (stage === 'callback') reenter();
+        notifications++;
+      }
+      function other() { notifications++; }
+      function reenter() {
+        if (!armed) return;
+        depth++;
+        try {
+          if (depth === 1) {
+            if (scenario === 'all fail') assert.throws(() => subscribe(listener), e => e === innerError);
+            else if (scenario !== 'existing') handles.push(subscribe(scenario === 'different' ? other : listener));
+            throw error;
+          }
+          if (scenario === 'all fail') throw innerError;
+          if (scenario === 'nested twice' && depth === 2) handles.push(subscribe(listener));
+        } finally { depth--; }
+      }
+      if (scenario === 'existing') handles.push(subscribe(listener));
+      if (scenario === 'released') assert.equal(subscribe(listener)(), true);
+      armed = true;
+      assert.throws(() => subscribe(listener), e => e === error);
+      armed = false;
+      const expected = scenario === 'all fail' ? [] : [scenario === 'different' ? other : listener];
+      assert.deepEqual([...listeners], expected);
+      assert.equal(pendingSubscriptions.size, 0);
+      notifications = 0;
+      emit();
+      assert.equal(notifications, expected.length);
+      for (const [i, off] of handles.entries()) {
+        assert.equal(off(), i === 0);
+        assert.equal(off(), false);
+      }
+      assert.equal(listeners.size, 0);
+    });
+  }
 }
 
 test('a forced 밝게/어둡게 reaches every open start page, at once and after a reload; web pages are left alone', () => {
