@@ -12467,30 +12467,6 @@
       if (node.nodeType === 1 || node.nodeType === undefined) return node;
       return null;
     };
-    const resolveDeepFocusTarget = (ev) => {
-      try {
-        const orig = unwrapElementNode(ev?.originalTarget);
-        if (orig) return orig;
-        const explicit = unwrapElementNode(ev?.explicitOriginalTarget);
-        if (explicit) return explicit;
-        if (typeof ev?.composedPath === 'function') {
-          const path = ev.composedPath();
-          if (Array.isArray(path)) {
-            for (const item of path) {
-              const el = unwrapElementNode(item);
-              if (el) return el;
-            }
-          }
-        }
-      } catch {}
-      let cur = typeof Element !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null;
-      let depth = 0;
-      while (cur?.shadowRoot?.activeElement && depth < 16) {
-        cur = cur.shadowRoot.activeElement;
-        depth += 1;
-      }
-      return cur;
-    };
     const isEditableNode = (el) => {
       if (!el || el.nodeType !== 1) return false;
       const tag = String(el.tagName || '').toLowerCase();
@@ -12525,8 +12501,32 @@
       }
       return false;
     };
+    // A retargeted host must not hide any other exposed sensitive input.
+    const hasSensitiveTarget = (ev) => {
+      const seen = new Set();
+      const inspect = (node) => {
+        try {
+          let cur = unwrapElementNode(node);
+          while (cur && !seen.has(cur)) {
+            seen.add(cur);
+            if (isSensitiveFocusTarget(cur)) return true;
+            cur = cur.shadowRoot?.activeElement;
+          }
+        } catch {}
+        return false;
+      };
+      try { if (inspect(ev.originalTarget)) return true; } catch {}
+      try { if (inspect(ev.explicitOriginalTarget)) return true; } catch {}
+      try {
+        const path = ev.composedPath?.();
+        if (Array.isArray(path) && path.some(inspect)) return true;
+      } catch {}
+      try { if (inspect(ev.target)) return true; } catch {}
+      return inspect(document.activeElement);
+    };
     const handler = (ev) => {
       if (!(ev.metaKey || ev.ctrlKey) || ev.key?.toLowerCase?.() !== 'k') return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
       if (state.cardFullscreen?.mode === 'focus' || state.surface?.initialBrowserFocus) return;
       const input = document.querySelector('.egd-rail-search-input');
       if (!input) return;
@@ -12536,9 +12536,8 @@
       if (anchorRect && (anchorRect.width === 0 || anchorRect.height === 0)) return;
       const cs = typeof getComputedStyle === 'function' ? getComputedStyle(anchor) : null;
       if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0)) return;
-      const deepTarget = resolveDeepFocusTarget(ev);
+      if (hasSensitiveTarget(ev)) return;
       const activeEl = typeof Element !== 'undefined' && document.activeElement instanceof Element ? document.activeElement : null;
-      if (isSensitiveFocusTarget(deepTarget) || isSensitiveFocusTarget(activeEl)) return;
       if (activeEl && !activeEl.closest?.('.egd-rail-search, #egd-rail-search-results')) {
         state.railSearch.previousFocus = activeEl;
       }

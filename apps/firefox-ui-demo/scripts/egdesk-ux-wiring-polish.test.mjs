@@ -9,6 +9,7 @@ import * as AccountContext from '../overlay/resources/EGDeskBrowserAccountContex
 import * as Identity from '../overlay/resources/EGDeskBrowserIdentity.sys.mjs';
 import * as BoardThread from '../overlay/resources/EGDeskBoardThread.sys.mjs';
 import * as SurfaceState from '../overlay/resources/EGDeskSurfaceState.sys.mjs';
+import * as InputKeycast from '../overlay/resources/EGDeskInputKeycast.sys.mjs';
 import * as RailSearchView from '../overlay/resources/EGDeskRailSearchView.sys.mjs';
 import * as FileView from '../overlay/resources/EGDeskFileView.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
@@ -743,7 +744,7 @@ test('Wave 2: Memo card supports Enter-to-ask and Cmd/Ctrl+S immediate save with
   assert.match(memoSection, /testid: 'memo-ask-question'[\s\S]{0,600}ev\.key !== 'Enter' \|\| ev\.isComposing[\s\S]{0,600}askButton\.click\(\)/);
 });
 
-test('Wave 3: Command Palette (Cmd+K) executes selected item on empty query, restores focus on Escape, and guards detached outside handler', () => {
+function railSearchFixture(keycast) {
   const { doc, el } = miniDOM();
   const prevBtn = el('button', { type: 'button', id: 'prev-work' }, '작업 버튼');
   const searchInput = el('input', { type: 'search', class: 'egd-rail-search-input' });
@@ -765,6 +766,7 @@ test('Wave 3: Command Palette (Cmd+K) executes selected item on empty query, res
     Element: prevBtn.constructor,
     el,
     state,
+    ...(keycast ? { InputKeycast: keycast } : {}),
     RailSearchView,
     window: {
       addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
@@ -783,9 +785,93 @@ test('Wave 3: Command Palette (Cmd+K) executes selected item on empty query, res
   };
   runInNewContext(`${rsSrc}\nglobalThis.api = { closeRailSearchPanel, openRailSearchPanel, handleRailSearchKeydown, installRailSearchShortcut };`, ctx);
 
-  // 1. Cmd+K captures previousFocus and opens palette
   ctx.api.installRailSearchShortcut();
-  const keydown = winListeners.keydown[0];
+  return { doc, el, state, prevBtn, searchInput, executed, ctx, winListeners, keydown: winListeners.keydown[0] };
+}
+
+for (const keycast of [undefined, InputKeycast]) {
+  const mode = keycast ? 'with target classifier' : 'without target classifier';
+  test(`Cmd/Ctrl+K leaves every exposed sensitive target untouched ${mode}`, () => {
+    const { doc, el, state, prevBtn, searchInput, keydown } = railSearchFixture(keycast);
+    const host = el('div'), password = el('input', { type: 'password' });
+    const shadow = el('div'), inner = el('div');
+    shadow.shadowRoot = { activeElement: inner };
+    inner.shadowRoot = { activeElement: password };
+    const marked = el('span');
+    el('div', { 'data-egd-sensitive-input': 'true' }, marked);
+    const otp = el('input', { autocomplete: 'one-time-code' });
+    otp.nodeType = 1;
+    const cases = [
+      ['original', { originalTarget: password }],
+      ['explicit', { explicitOriginalTarget: password }],
+      ['path after host', { composedPath: () => [host, password] }],
+      ['target', { target: password }],
+      ['current focus', {}, password],
+      ['open shadow focus', {}, shadow],
+      ['open shadow on original', { originalTarget: shadow }],
+      ['open shadow on path', { composedPath: () => [host, shadow] }],
+      ['text parent', { explicitOriginalTarget: { nodeType: 3, parentNode: marked } }],
+      ['auth ancestor', { target: el('div', { 'data-codex-role': 'auth' }) }],
+      ['editable hint', { explicitOriginalTarget: otp }],
+      ['inaccessible path', { composedPath() { throw Error('unavailable'); }, target: password }],
+    ];
+    if (keycast) cases.push(['classifier hint', { explicitOriginalTarget: el('input', { placeholder: '비밀번호' }) }]);
+    let effects = 0;
+    searchInput.select = () => { effects++; };
+    for (const [label, props, active = prevBtn] of cases) {
+      active.focus();
+      keydown({ key: 'k', metaKey: true, originalTarget: host, target: host, ...props,
+        preventDefault() { effects++; }, stopPropagation() { effects++; } });
+      assert.deepEqual([effects, searchInput.focused, state.railSearch.open, state.railSearch.previousFocus === null,
+        doc.getElementById('egd-rail-search-results') === null, doc.activeElement === active], [0, 0, false, true, true, true], label);
+    }
+  });
+
+  test(`Cmd/Ctrl+K ignores composition before consuming keys or selecting text ${mode}`, () => {
+    const { doc, state, prevBtn, searchInput, keydown } = railSearchFixture(keycast);
+    let effects = 0;
+    searchInput.select = () => { effects++; };
+    for (const marker of [{ isComposing: true }, { keyCode: 229 }, { which: 229 }]) {
+      keydown({ key: 'K', ctrlKey: true, ...marker, preventDefault() { effects++; }, stopPropagation() { effects++; } });
+      assert.deepEqual([effects, searchInput.focused, state.railSearch.open, state.railSearch.previousFocus === null,
+        doc.getElementById('egd-rail-search-results') === null, doc.activeElement === prevBtn], [0, 0, false, true, true, true]);
+    }
+  });
+
+  test(`Cmd/Ctrl+K on ordinary input opens once, re-enters and restores focus ${mode}`, () => {
+    const { doc, el, state, searchInput, ctx, winListeners, keydown } = railSearchFixture(keycast);
+    const field = el('input', { type: 'text' });
+    doc.body.append(field);
+    field.focus();
+    // miniDOM.closest only understands one selector; the real field matches the first alternative.
+    const closest = searchInput.closest.bind(searchInput);
+    searchInput.closest = selector => closest(selector.split(',')[0]);
+    let prevented = 0, stopped = 0, selections = 0;
+    searchInput.select = () => { selections++; };
+    const press = props => keydown({ key: 'k', target: doc.activeElement, ...props,
+      preventDefault() { prevented++; }, stopPropagation() { stopped++; } });
+    press({ ctrlKey: true });
+    const panel = doc.getElementById('egd-rail-search-results');
+    assert.ok(panel && state.railSearch.open);
+    assert.equal(doc.activeElement, searchInput);
+    press({ metaKey: true, originalTarget: field, isComposing: true });
+    press({ ctrlKey: true, originalTarget: field, explicitOriginalTarget: el('input', { type: 'password' }) });
+    assert.deepEqual([prevented, stopped, selections], [1, 1, 1]);
+    press({ metaKey: true });
+    assert.deepEqual([prevented, stopped, selections], [2, 2, 2]);
+    assert.equal(state.railSearch.previousFocus, field);
+    assert.equal(doc.getElementById('egd-rail-search-results'), panel);
+    assert.equal(winListeners.keydown.length, 2, 'shortcut and open panel Escape only');
+    ctx.api.handleRailSearchKeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} }, searchInput);
+    assert.equal(doc.activeElement, field);
+    assert.equal(state.railSearch.open, false);
+    assert.equal(winListeners.keydown.length, 1);
+  });
+}
+
+test('Wave 3: Command Palette (Cmd+K) executes selected item on empty query, restores focus on Escape, and guards detached outside handler', () => {
+  const { doc, state, prevBtn, searchInput, executed, ctx, keydown } = railSearchFixture();
+  // 1. Cmd+K captures previousFocus and opens palette
   keydown({ metaKey: true, key: 'k', preventDefault() {}, stopPropagation() {} });
   assert.equal(state.railSearch.open, true);
   assert.equal(state.railSearch.previousFocus, prevBtn);
