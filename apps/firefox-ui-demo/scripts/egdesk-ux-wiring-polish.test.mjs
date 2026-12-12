@@ -813,6 +813,7 @@ for (const keycast of [undefined, InputKeycast]) {
       ['text parent', { explicitOriginalTarget: { nodeType: 3, parentNode: marked } }],
       ['auth ancestor', { target: el('div', { 'data-codex-role': 'auth' }) }],
       ['editable hint', { explicitOriginalTarget: otp }],
+      ['unreadable entry before password', { composedPath: () => [{ get nodeType() { throw Error('unavailable'); } }, password] }],
       ['inaccessible path', { composedPath() { throw Error('unavailable'); }, target: password }],
     ];
     if (keycast) cases.push(['classifier hint', { explicitOriginalTarget: el('input', { placeholder: '비밀번호' }) }]);
@@ -825,6 +826,85 @@ for (const keycast of [undefined, InputKeycast]) {
       assert.deepEqual([effects, searchInput.focused, state.railSearch.open, state.railSearch.previousFocus === null,
         doc.getElementById('egd-rail-search-results') === null, doc.activeElement === active], [0, 0, false, true, true, true], label);
     }
+  });
+
+  test(`Cmd/Ctrl+K checks deep ancestors and open shadow focus independently ${mode}`, () => {
+    const { doc, searchInput, state, keydown } = railSearchFixture(keycast);
+    const leaf = { nodeType: 1, tagName: 'SPAN' };
+    const path = [leaf];
+    for (let i = 1; i <= 256; i++) path.push(path.at(-1).parentElement = { nodeType: 1, tagName: 'DIV' });
+    doc.activeElement = leaf;
+    const blocked = (composedPath = () => [leaf]) => {
+      keydown({ key: 'k', metaKey: true, originalTarget: leaf, composedPath, preventDefault: assert.fail, stopPropagation: assert.fail });
+      assert.equal(doc.activeElement, leaf);
+      assert.equal(searchInput.focused, 0);
+      assert.equal(state.railSearch.open, false);
+    };
+    for (const depth of [32, 64, 256]) {
+      path[depth].getAttribute = name => name === 'data-egd-sensitive-input' ? 'true' : null;
+      blocked();
+      delete path[depth].getAttribute;
+    }
+    // A path entry already visited as an ancestor still has its own focus edge.
+    let host = path[80];
+    for (let i = 0; i < 256; i++) host = (host.shadowRoot = { activeElement: {} }).activeElement;
+    host.type = 'password';
+    blocked(() => path);
+    delete host.type;
+    host.shadowRoot = { activeElement: path[80] };
+    blocked(() => path);
+    delete path[80].shadowRoot;
+    path.at(-1).parentElement = leaf;
+    blocked();
+  });
+
+  test(`Cmd/Ctrl+K handles private hints without blocking the usage search field ${mode}`, () => {
+    const { el, keydown, state } = railSearchFixture(keycast);
+    const field = el('input', { placeholder: '토큰 사용량 검색' });
+    field.nodeType = 1;
+    for (const attrs of [{ ariaLabel: '비밀번호' }, { placeholder: 'API 키' }, { name: 'access_token' }, { dataset: { codexRole: 'auth' } }]) {
+      keydown({ key: 'k', ctrlKey: true, target: { nodeType: 1, tagName: 'INPUT', ...attrs },
+        preventDefault: assert.fail, stopPropagation: assert.fail });
+    }
+    keydown({ key: 'k', ctrlKey: true, target: field, preventDefault() {}, stopPropagation() {} });
+    assert.equal(state.railSearch.open, true);
+  });
+
+  test(`Cmd/Ctrl+K distinguishes repeated path entries from a new focus beyond the node limit ${mode}`, () => {
+    const { doc, prevBtn, keydown, state } = railSearchFixture(keycast);
+    const leaf = { nodeType: 1, tagName: 'SPAN' };
+    let top = leaf;
+    for (let i = 1; i < 1024; i++) top = top.parentElement = { nodeType: 1, tagName: 'DIV' };
+    let consumed = 0;
+    const event = { key: 'k', ctrlKey: true, target: leaf, composedPath: () => Array(1024).fill(leaf),
+      preventDefault() { consumed++; }, stopPropagation() { consumed++; } };
+    keydown(event); // The focused button is another node, outside the chain.
+    assert.equal(doc.activeElement, prevBtn);
+    doc.activeElement = leaf;
+    keydown({ ...event, composedPath: () => Array(1025).fill(leaf) });
+    assert.equal(consumed, 0);
+    keydown(event);
+    assert.equal(consumed, 2);
+    assert.equal(state.railSearch.open, true);
+  });
+
+  test(`Cmd/Ctrl+K does not repeatedly classify a shared deep path ${mode}`, () => {
+    const { doc, keydown, state } = railSearchFixture(keycast);
+    let reads = 0, consumed = 0;
+    const element = () => ({ nodeType: 1, tagName: 'DIV', getAttribute() { reads++; return null; } });
+    const path = [element()];
+    while (path.length < 256) path.push(path.at(-1).parentElement = element());
+    doc.activeElement = path[0];
+    const event = { key: 'k', ctrlKey: true, target: path[0], originalTarget: path[0], composedPath: () => path,
+      preventDefault() { consumed++; }, stopPropagation() { consumed++; } };
+    for (const other of [{ key: 'q' }, { ctrlKey: false }, { isComposing: true }, { keyCode: 229 }, { which: 229 }]) {
+      keydown({ ...event, ...other });
+    }
+    assert.deepEqual([reads, consumed], [0, 0]);
+    keydown(event);
+    assert.equal(state.railSearch.open, true);
+    assert.equal(consumed, 2);
+    assert.ok(reads <= 16 * path.length, `excessive attribute reads: ${reads}`);
   });
 
   test(`Cmd/Ctrl+K ignores composition before consuming keys or selecting text ${mode}`, () => {

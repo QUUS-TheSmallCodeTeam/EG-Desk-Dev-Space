@@ -12468,8 +12468,8 @@
       return null;
     };
     const isEditableNode = (el) => {
-      if (!el || el.nodeType !== 1) return false;
-      const tag = String(el.tagName || '').toLowerCase();
+      if (!el || (el.nodeType !== undefined && el.nodeType !== 1)) return false;
+      const tag = String(el.tagName || el.localName || '').toLowerCase();
       if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
       if (el.isContentEditable === true) return true;
       const ce = el.getAttribute?.('contenteditable');
@@ -12477,52 +12477,60 @@
       const role = String(el.getAttribute?.('role') || '').toLowerCase();
       return role === 'textbox' || role === 'searchbox' || role === 'combobox';
     };
-    const isSensitiveFocusTarget = (node) => {
-      if (!node) return false;
-      const kc = typeof InputKeycast !== 'undefined' ? InputKeycast : null;
-      if (kc && typeof kc.classifyKeycastTarget === 'function') {
-        if (kc.classifyKeycastTarget(node) === 'sensitive') return true;
-      }
-      let cur = unwrapElementNode(node) || node;
-      let depth = 0;
-      while (cur && depth < 32) {
-        if (
-          cur.type === 'password'
-          || cur.getAttribute?.('type')?.toLowerCase?.() === 'password'
-          || cur.getAttribute?.('data-egd-sensitive-input') === 'true'
-          || cur.getAttribute?.('data-codex-role') === 'auth'
-        ) return true;
-        if (isEditableNode(cur)) {
-          const hint = [cur.getAttribute?.('name'), cur.getAttribute?.('id'), cur.getAttribute?.('autocomplete'), cur.getAttribute?.('aria-label')].filter(Boolean).join(' ');
-          if (hint && /(password|passcode|secret|api[_-]?key|token|one-time-code|otp|credential)/i.test(hint)) return true;
-        }
-        cur = cur.parentElement || cur.parentNode || cur.host || null;
-        depth += 1;
-      }
-      return false;
+    // Also check individual nodes: older classifiers stop at 64 ancestors and
+    // the shortcut must still protect inputs when the HUD module is absent.
+    const isSensitiveNode = (cur) => {
+      if (cur.type === 'password' || cur.getAttribute?.('type')?.toLowerCase?.() === 'password'
+          || cur.getAttribute?.('data-egd-sensitive-input') === 'true' || cur.dataset?.egdSensitiveInput === 'true'
+          || cur.getAttribute?.('data-codex-role') === 'auth' || cur.dataset?.codexRole === 'auth') return true;
+      if (!isEditableNode(cur)) return false;
+      const hint = [cur.getAttribute?.('name') ?? cur.name, cur.getAttribute?.('id') ?? cur.id,
+        cur.getAttribute?.('autocomplete') ?? cur.autocomplete,
+        ...[cur.getAttribute?.('aria-label') ?? cur.ariaLabel, cur.getAttribute?.('placeholder') ?? cur.placeholder]
+          .filter(text => text && String(text).trim() !== '토큰 사용량 검색')].join(' ');
+      return /(password|passcode|secret|api[\s_-]*(?:key|키)|token|토큰|one-time-code|otp|credential|비밀번호|패스워드|암호|인증서|보안키)/i.test(hint);
     };
-    // A retargeted host must not hide any other exposed sensitive input.
+    // A host already checked as an ancestor can still expose another focus
+    // edge. Track both walks per dispatch; cycles and incomplete walks veto K.
     const hasSensitiveTarget = (ev) => {
-      const seen = new Set();
-      const inspect = (node) => {
-        try {
-          let cur = unwrapElementNode(node);
-          while (cur && !seen.has(cur)) {
-            seen.add(cur);
-            if (isSensitiveFocusTarget(cur)) return true;
-            cur = cur.shadowRoot?.activeElement;
+      const limit = 1024;
+      const parents = new Map(), focus = new Map(), leaves = new Set();
+      const visit = (node) => {
+        const start = unwrapElementNode(node);
+        if (!start || focus.has(start)) return false;
+        for (let el = start; el; el = el.shadowRoot?.activeElement) {
+          if (focus.has(el)) return focus.get(el) === start;
+          focus.set(el, start);
+          if (parents.has(el)) continue;
+          leaves.add(el);
+          for (let cur = el; cur; cur = cur.parentElement || cur.parentNode || cur.host) {
+            if (cur !== el) leaves.delete(cur);
+            if (parents.has(cur)) {
+              if (parents.get(cur) === el) return true;
+              break;
+            }
+            if (parents.size >= limit || isSensitiveNode(cur)) return true;
+            parents.set(cur, el);
           }
-        } catch {}
+        }
         return false;
       };
+      // An inaccessible entry must not hide later items in the event path.
+      const inspect = node => { try { return visit(node); } catch { return false; } };
       try { if (inspect(ev.originalTarget)) return true; } catch {}
       try { if (inspect(ev.explicitOriginalTarget)) return true; } catch {}
       try {
         const path = ev.composedPath?.();
-        if (Array.isArray(path) && path.some(inspect)) return true;
+        if (Array.isArray(path) && (path.length > limit || path.some(inspect))) return true;
       } catch {}
       try { if (inspect(ev.target)) return true; } catch {}
-      return inspect(document.activeElement);
+      if (inspect(document.activeElement)) return true;
+      // The shared classifier already walks parents. Do not restart it at
+      // every ancestor listed in composedPath(), even in reverse order.
+      if (typeof InputKeycast !== 'undefined' && typeof InputKeycast?.classifyKeycastTarget === 'function') {
+        for (const leaf of leaves) if (InputKeycast.classifyKeycastTarget(leaf) === 'sensitive') return true;
+      }
+      return false;
     };
     const handler = (ev) => {
       if (!(ev.metaKey || ev.ctrlKey) || ev.key?.toLowerCase?.() !== 'k') return;
