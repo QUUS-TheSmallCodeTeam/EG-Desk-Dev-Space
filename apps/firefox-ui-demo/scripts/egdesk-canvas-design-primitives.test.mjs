@@ -220,7 +220,7 @@ test('EGDeskCanvasConnectors: DOM controller handles magnetic port drag, Escape 
   });
 
   assert.equal(ctrl.attachMagneticPorts(cardA, 'card', 'card-a'), true);
-  assert.equal(cardA.querySelectorAll('.egd-desk-port').length, 2);
+  assert.equal(cardA.querySelectorAll('.egd-desk-port').length, 4);
   // Idempotent port attachment
   assert.equal(ctrl.attachMagneticPorts(cardA, 'card', 'card-a'), false);
 
@@ -250,8 +250,22 @@ test('EGDeskCanvasConnectors: DOM controller handles magnetic port drag, Escape 
   assert.equal(pill.getAttribute('data-connector-state'), 'active');
   assert.equal(pill.querySelector('.egd-desk-connector-label-btn').textContent, '실물 연결');
 
+  // 1-click status dot cycles active -> done cleanly and emits raw connector record
+  pill.querySelector('[data-testid="desk-connector-state-btn"]').dispatch('click');
+  assert.equal(ctrl.store.listConnectors()[0].state, 'done');
+  assert.equal(changes[changes.length - 1].reason, 'state-cycle');
+  assert.equal(changes[changes.length - 1].connector?.state, 'done');
+  const pillAfterCycle = canvasLayer.querySelector('[data-testid="desk-connector-pill"]');
+  assert.equal(pillAfterCycle.getAttribute('data-connector-state'), 'done');
+
+  // blur cancels active drag cleanly (no stuck rubber-band)
+  rightPort.dispatch('pointerdown', { clientX: 320, clientY: 190 });
+  assert.equal(ctrl.isDragging(), true);
+  win.dispatch('blur', {});
+  assert.equal(ctrl.isDragging(), false);
+
   // Remove via pill × button
-  pill.querySelector('.egd-conn-remove-btn').dispatch('click');
+  pillAfterCycle.querySelector('.egd-conn-remove-btn').dispatch('click');
   assert.equal(ctrl.store.size(), 0);
 
   // Connect-mode 2-click wiring
@@ -320,8 +334,11 @@ test('EGDeskVisualWidgets: validates 4 elite widgets, enforces Anti-Text-Dump, a
     items: [{ label: '초기 렌더', value: 42, cardId: 'card-perf' }],
   }, { onSpotlightCard: (cid) => spotted.push(cid) });
   assert.equal(bar.ok, true);
-  bar.element.querySelector('.egd-widget-bar-row').dispatch('click');
-  assert.deepEqual(spotted, ['card-perf']);
+  const barRow = bar.element.querySelector('.egd-widget-bar-row');
+  barRow.dispatch('click');
+  barRow.dispatch('keydown', { key: 'Enter' });
+  barRow.dispatch('keydown', { key: ' ' });
+  assert.deepEqual(spotted, ['card-perf', 'card-perf', 'card-perf']);
 
   // Diagram timeline & layers
   const tl = renderVisualWidget(doc, {
@@ -332,7 +349,7 @@ test('EGDeskVisualWidgets: validates 4 elite widgets, enforces Anti-Text-Dump, a
   }, { onSpotlightCard: (cid) => spotted.push(cid) });
   assert.equal(tl.ok, true);
   tl.element.querySelector('.egd-widget-jump-btn').dispatch('click');
-  assert.deepEqual(spotted, ['card-perf', 'card-doc']);
+  assert.deepEqual(spotted, ['card-perf', 'card-perf', 'card-perf', 'card-doc']);
 
   // Approval receipt interactive 1st-person settle (cancel preserves action-specific everyday Korean copy)
   const decisions = [];
@@ -348,7 +365,10 @@ test('EGDeskVisualWidgets: validates 4 elite widgets, enforces Anti-Text-Dump, a
   cancelBtn.dispatch('click');
   assert.equal(decisions.length, 1);
   assert.equal(decisions[0].status, 'cancelled');
-  assert.equal(approval.element.querySelector('[data-testid="wgt-approval-status"]').textContent, '취소됨');
+  assert.equal(approval.element.querySelector('[data-testid="wgt-approval-status"]').textContent, '실행 취소됨');
+  assert.equal(cancelBtn.getAttribute('data-chosen'), 'true');
+  assert.equal(cancelBtn.disabled, true);
+  assert.equal(approval.element.querySelector('.egd-widget-approval-actions').hidden, false);
   assert.match(approval.element.querySelector('[data-testid="wgt-approval-consequence"]').textContent, /메일은 전송되지 않았습니다/);
   // Idempotent: second click after settle does nothing
   approval.element.querySelector('[data-testid="wgt-approval-approve"]').dispatch('click');

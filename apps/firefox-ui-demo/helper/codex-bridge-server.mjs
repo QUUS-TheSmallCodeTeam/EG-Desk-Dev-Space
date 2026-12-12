@@ -76,6 +76,8 @@ import { createDecisionGeminiTier, createDecisionHttpHandler, decisionGeminiTier
 import { createBoardPresentationHttpHandler } from './egdesk-board-presentation-http.mjs'
 import { createVisualBriefStore } from './egdesk-brief-store.mjs'
 import { createVisualBriefHttpHandler } from './egdesk-brief-http.mjs'
+import { sanitizeCanvasContext } from './egdesk-brief-schema.mjs'
+import { createDeskToolsHttpHandler } from './egdesk-desk-tools-http.mjs'
 import { briefingDeps } from './egdesk-briefing-engine.mjs'
 import { createWorkPlacement, createWorkPlacementHttpHandler } from './egdesk-work-placement.mjs'
 import { createHudRouting, createHudRoutingHttpHandler } from './egdesk-hud-routing.mjs'
@@ -1703,6 +1705,40 @@ const handleVisualBriefHttp = createVisualBriefHttpHandler({
   },
 })
 
+// Phase 2 Native Desk Canvas Choreography routes (/v1/desk/*): loopback-guarded SSE RPC
+// bound per active chatProtocol=2 surface transportId (prevents multi-window duplication
+// and spoofed /v1/desk/respond), exposing desk_inspect, desk_arrange, desk_connect,
+// desk_annotate, desk_choreograph.
+const deskSurfaceClients = new Map()
+const handleDeskToolsHttp = createDeskToolsHttpHandler({
+  enabled: () => isDefaultOnFlag(process.env.EGDESK_DESK_TOOLS),
+  port: BRIDGE_PORT,
+  guard: guardBridgeRequest,
+  send: sendJson,
+  readBody: readJsonBody,
+  dispatchEvent: (event) => {
+    let chosenId = null
+    let chosenClient = null
+    for (const [tid, cli] of deskSurfaceClients.entries()) {
+      if (cli && !cli.closed) {
+        chosenId = tid
+        chosenClient = cli
+      }
+    }
+    if (!chosenClient) return { ok: false }
+    chosenClient.send(`data: ${JSON.stringify({ ...event, transportId: chosenId })}\n\n`)
+    return { ok: true, transportId: chosenId }
+  },
+  clientCount: () => deskSurfaceClients.size,
+  getOfflineContext: () => {
+    let screenSnapshot = null
+    let deskCurrent = null
+    try { screenSnapshot = screenSnapshotStore.get() } catch {}
+    try { deskCurrent = deskStore ? deskStore.current() : null } catch {}
+    return sanitizeCanvasContext(extractVisualBriefCanvasContext({ screenSnapshot, deskCurrent }))
+  },
+})
+
 // Phase R3/R4/R5: loopback-authenticated continuous resource-utilization endpoints
 // (GET /v1/resource-utilization, GET /v1/resource-utilization/brief, and
 // GET/POST/DELETE /v1/resource-utilization/quotas[/:id]) combining live host
@@ -1805,10 +1841,21 @@ async function dispatchBridgeRoute(req, res, url) {
     let browserTransportId = null
     const client = new BoundedSseClient(res, {
       chatProtocol: url.searchParams.get('chatProtocol') === '2' ? 2 : 1,
-      onClose: () => { clients.delete(client); windowWatch.left(clients.size); if (browserTransportId) browserTransport.closeClient(browserTransportId) },
+      onClose: () => {
+        clients.delete(client)
+        windowWatch.left(clients.size)
+        if (browserTransportId) {
+          deskSurfaceClients.delete(browserTransportId)
+          handleDeskToolsHttp.onClientClose(browserTransportId)
+          browserTransport.closeClient(browserTransportId)
+        }
+      },
     })
     clients.add(client); windowWatch.arrived()
-    if (client.chatProtocol === 2) browserTransportId = browserTransport.registerClient(client)
+    if (client.chatProtocol === 2) {
+      browserTransportId = browserTransport.registerClient(client)
+      if (browserTransportId) deskSurfaceClients.set(browserTransportId, client)
+    }
     client.send(`retry: 1000\nevent: ready\ndata: ${JSON.stringify({ ok: true, streamId: chat.streamId, seq: chat.seq, resyncRequired: true, ...(browserTransportId ? { browserTransportId } : {}) })}\n\n`)
     return
   }
@@ -1818,6 +1865,9 @@ async function dispatchBridgeRoute(req, res, url) {
 
   // Visual Brief v2 routes (/v1/brief/*); loopback-guarded and default-on (EGDESK_VISUAL_BRIEF=off disables).
   if (await handleVisualBriefHttp(req, res, url)) return
+
+  // Phase 2 Native Desk Canvas Choreography routes (/v1/desk/*).
+  if (await handleDeskToolsHttp(req, res, url)) return
 
   // Agent Wiki W0-W5 live routes (/v1/agent-wiki/*); loopback-guarded local runtime.
   if (await handleAgentWikiHttp(req, res, url)) return
@@ -1843,8 +1893,9 @@ async function dispatchBridgeRoute(req, res, url) {
       ontology = { profileId, ready, sqlite }
     } catch {}
     const visualBriefEnabled = isDefaultOnFlag(process.env.EGDESK_VISUAL_BRIEF)
+    const deskToolsEnabled = isDefaultOnFlag(process.env.EGDESK_DESK_TOOLS)
     const agentWikiEnabled = Boolean(agentWikiRuntime)
-    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null } })
+    sendJson(res, 200, { ok: true, port: BRIDGE_PORT, appServerReady, chatStorageReady: Boolean(chatStore && chat.storeHealthy), chatStorageError: chatStoreError, profileStorageReady: Boolean(profileStore), profileStorageError: profileStoreError, deskStorageReady: Boolean(deskStore), deskStorageError: deskStoreError, native: nativeCapabilities, engineConfiguration: nativePreflight, memoryIsolation, node: nodeRuntime, bridge: { buildHash: bridgeBuild.buildHash }, ontology, visualBrief: visualBriefEnabled, briefApi: visualBriefEnabled ? '/v1/brief' : null, deskTools: deskToolsEnabled, deskApi: deskToolsEnabled ? '/v1/desk' : null, agentWiki: { ready: agentWikiEnabled, api: agentWikiEnabled ? '/v1/agent-wiki' : null } })
     return
   }
 
@@ -2283,6 +2334,7 @@ async function shutdown() {
   pendingFileRoots.clear()
   try { detachContextServices() }
   catch { console.error('[egdesk-codex-bridge] context services did not detach cleanly') }
+  try { handleDeskToolsHttp.dispose?.() } catch {}
   if (typeof clients !== 'undefined') for (const client of [...clients]) { try { client.close('shutdown', true) } catch {} }
   bridgeServer.close()
   localCapacity.close()

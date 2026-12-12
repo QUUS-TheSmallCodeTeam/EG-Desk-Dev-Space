@@ -36378,6 +36378,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
    :root.egd-design-virtual with zero raw color literals, zero opacity:0/visibility:hidden rest rules,
    and single reduced-motion contract preserved. */
 
+:root.egd-design-virtual {
+  --egdv-conn-active: var(--egd-primary);
+  --egdv-conn-done: color-mix(in srgb, var(--egd-success) 52%, var(--egd-on-surface));
+  --egdv-conn-blocked: color-mix(in srgb, var(--egd-danger) 74%, var(--egd-on-surface));
+  --egdv-conn-cancelled: color-mix(in srgb, var(--egd-on-surface-variant) 78%, var(--egd-on-surface));
+  --egdv-conn-idle: color-mix(in srgb, var(--egd-primary) 72%, var(--egd-on-surface-variant));
+}
+
 :root.egd-design-virtual #egd-canvas-connectors-layer {
   position: absolute;
   left: 0;
@@ -36453,11 +36461,11 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-desk-connector-pill {
   position: absolute;
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, -50%) scale(clamp(1, calc(1 / var(--egd-camera-zoom, 1)), 1.32));
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 3px 7px 3px 8px;
+  padding: 2px 8px 2px 7px;
   border-radius: var(--egdv-radius-pill);
   background: var(--egdv-glass);
   border: 1px solid var(--egdv-edge);
@@ -36467,41 +36475,54 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   z-index: 6;
 }
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="active"] {
-  border-color: color-mix(in srgb, var(--egd-primary) 55%, var(--egdv-edge));
+  border-color: color-mix(in srgb, var(--egdv-conn-active) 60%, var(--egdv-edge));
 }
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="done"] {
-  border-color: color-mix(in srgb, var(--egd-success) 55%, var(--egdv-edge));
+  border-color: color-mix(in srgb, var(--egdv-conn-done) 60%, var(--egdv-edge));
 }
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="blocked"] {
-  border-color: color-mix(in srgb, var(--egd-danger) 55%, var(--egdv-edge));
+  border-color: color-mix(in srgb, var(--egdv-conn-blocked) 60%, var(--egdv-edge));
+}
+:root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="cancelled"] {
+  border-style: dashed;
+  border-color: var(--egdv-conn-cancelled);
 }
 :root.egd-design-virtual .egd-desk-connector-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
+  padding: 0;
+  border: 0;
   border-radius: var(--egdv-radius-pill);
-  background: var(--egd-on-surface-variant);
+  background: var(--egdv-conn-idle);
+  cursor: pointer;
   flex: 0 0 auto;
 }
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="active"] .egd-desk-connector-dot {
-  background: var(--egd-primary);
+  background: var(--egdv-conn-active);
 }
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="done"] .egd-desk-connector-dot {
-  background: var(--egd-success);
+  background: var(--egdv-conn-done);
 }
 :root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="blocked"] .egd-desk-connector-dot {
-  background: var(--egd-danger);
+  background: var(--egdv-conn-blocked);
+}
+:root.egd-design-virtual .egd-desk-connector-pill[data-connector-state="cancelled"] .egd-desk-connector-dot {
+  background: var(--egdv-conn-cancelled);
 }
 :root.egd-design-virtual .egd-desk-connector-label-btn {
   border: 0;
   background: transparent;
   color: var(--egd-on-surface);
   font-family: var(--egd-font);
-  font-size: var(--egd-text-sm);
+  font-size: var(--egd-text-xs);
   font-weight: 600;
   padding: 0 2px;
   cursor: pointer;
 }
 :root.egd-design-virtual .egd-conn-remove-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
   border: 0;
   background: transparent;
   color: var(--egd-on-surface-variant);
@@ -36511,6 +36532,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   padding: 0 2px;
   border-radius: var(--egdv-radius-pill);
   cursor: pointer;
+}
+:root.egd-design-virtual #egd-canvas-layer[data-desk-connect-mode="true"] .egd-conn-remove-btn,
+:root.egd-design-virtual .egd-desk-connector-pill:is(:hover, :focus-within) .egd-conn-remove-btn {
+  display: inline-flex;
 }
 :root.egd-design-virtual .egd-conn-remove-btn:hover {
   color: var(--egd-danger);
@@ -36562,6 +36587,19 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-desk-port-right {
   right: -7px;
 }
+:root.egd-design-virtual .egd-desk-port-top {
+  top: -7px;
+  left: 50%;
+  margin-top: 0;
+  margin-left: -7px;
+}
+:root.egd-design-virtual .egd-desk-port-bottom {
+  top: auto;
+  bottom: -7px;
+  left: 50%;
+  margin-top: 0;
+  margin-left: -7px;
+}
 :root.egd-design-virtual :is(.egd-canvas-card, .egd-entity-frame):is(:hover, :focus-within) > .egd-desk-port,
 :root.egd-design-virtual #egd-canvas-layer:is([data-desk-connecting="true"], [data-desk-connect-mode="true"]) .egd-desk-port,
 :root.egd-design-virtual .egd-desk-port:focus-visible {
@@ -36581,7 +36619,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   outline-offset: 3px;
 }
 
-/* Right-edge floating Canvas Design Bar (1-gesture human tools). */
+/* Right-edge floating Canvas Design Bar (1-gesture human tools, sits above #egd-canvas-viewport z-index 30000). */
 :root.egd-design-virtual #egd-canvas-design-bar {
   position: fixed;
   right: 14px;
@@ -36596,7 +36634,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-glass);
   border: 1px solid var(--egdv-edge);
   box-shadow: var(--egdv-shadow-chrome);
-  z-index: 10020;
+  z-index: 100002;
 }
 :root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-canvas-design-bar {
   right: calc(14px + var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)));
@@ -36649,7 +36687,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-glass);
   border: 1px solid var(--egdv-edge);
   box-shadow: var(--egdv-shadow-hover);
-  z-index: 10030;
+  z-index: 100010;
 }
 :root.egd-design-virtual .egd-canvas-widget-menu-item {
   display: flex;
@@ -36680,6 +36718,9 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 /* 1st-class Shared Visual Widget Cards (compare / chart / diagram / approval). */
+:root.egd-design-virtual .egd-canvas-card.egd-widget-card {
+  min-height: 150px;
+}
 :root.egd-design-virtual .egd-widget-card-kind-badge {
   display: inline-flex;
   align-items: center;
@@ -36701,12 +36742,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   white-space: nowrap;
 }
 :root.egd-design-virtual .egd-widget-card-body {
-  padding: 14px;
+  padding: 13px 14px;
   overflow: auto;
   background: var(--egd-surface-elevated);
   color: var(--egd-on-surface);
   font-family: var(--egd-font);
   word-break: keep-all;
+}
+:root.egd-design-virtual .egd-widget-card-diagram .egd-widget-card-body {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
 }
 :root.egd-design-virtual .egd-widget-subtitle {
   margin: 0 0 10px 0;
@@ -36872,12 +36918,14 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-widget-bar-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
+}
+:root.egd-design-virtual .egd-widget-bar-row {
+  padding: 4px 6px;
+  border-radius: var(--egd-radius-sm);
 }
 :root.egd-design-virtual .egd-widget-bar-row[data-clickable="true"] {
   cursor: pointer;
-  padding: 4px 6px;
-  border-radius: var(--egd-radius-sm);
 }
 :root.egd-design-virtual .egd-widget-bar-row[data-clickable="true"]:hover {
   background: var(--egdv-well-hover);
@@ -36899,20 +36947,23 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 700;
   color: var(--egd-on-surface);
 }
-:root.egd-design-virtual .egd-widget-bar-svg {
-  width: 100%;
-  height: 10px;
-  display: block;
-}
 :root.egd-design-virtual .egd-widget-bar-track {
-  fill: var(--egdv-well);
+  width: 100%;
+  height: 9px;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egdv-well);
+  border: 1px solid var(--egdv-edge-soft);
+  overflow: hidden;
 }
 :root.egd-design-virtual .egd-widget-bar-fill {
-  fill: var(--egd-primary);
+  height: 100%;
+  border-radius: var(--egdv-radius-pill);
+  background: var(--egd-primary);
+  transition: width var(--egdv-dur-fast) var(--egdv-ease);
 }
-:root.egd-design-virtual .egd-widget-bar-fill[data-tone="good"] { fill: var(--egd-success); }
-:root.egd-design-virtual .egd-widget-bar-fill[data-tone="warn"] { fill: var(--egd-warning); }
-:root.egd-design-virtual .egd-widget-bar-fill[data-tone="bad"] { fill: var(--egd-danger); }
+:root.egd-design-virtual .egd-widget-bar-fill[data-tone="good"] { background: var(--egd-success); }
+:root.egd-design-virtual .egd-widget-bar-fill[data-tone="warn"] { background: var(--egd-warning); }
+:root.egd-design-virtual .egd-widget-bar-fill[data-tone="bad"] { background: var(--egd-danger); }
 :root.egd-design-virtual .egd-widget-bar-caption {
   margin-top: 3px;
   font-size: var(--egd-text-sm);
@@ -37128,8 +37179,27 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 600;
   cursor: pointer;
 }
+:root.egd-design-virtual .egd-widget-approval-actions[data-settled="true"] :is(.egd-widget-approval-approve, .egd-widget-approval-cancel):disabled {
+  background: transparent;
+  border-color: var(--egdv-edge-soft);
+  border-style: dashed;
+  color: color-mix(in srgb, var(--egd-on-surface-variant) 78%, var(--egd-surface-elevated));
+  cursor: default;
+}
+:root.egd-design-virtual .egd-widget-approval-actions[data-settled="true"] .egd-widget-approval-approve[data-chosen="true"]:disabled {
+  background: var(--egd-success-bg);
+  border-color: color-mix(in srgb, var(--egd-success) 42%, transparent);
+  border-style: solid;
+  color: var(--egd-success-ink);
+}
+:root.egd-design-virtual .egd-widget-approval-actions[data-settled="true"] .egd-widget-approval-cancel[data-chosen="true"]:disabled {
+  background: var(--egd-danger-bg);
+  border-color: color-mix(in srgb, var(--egd-danger) 42%, transparent);
+  border-style: solid;
+  color: var(--egd-danger-ink);
+}
 
-/* Opt-in Storyline playback HUD (Phase 2). */
+/* Opt-in Storyline playback HUD (Phase 2, sits cleanly above #egd-canvas-viewport z-index 30000). */
 :root.egd-design-virtual #egd-storyline-hud {
   position: fixed;
   left: 50%;
@@ -37144,8 +37214,45 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-glass);
   border: 1px solid var(--egdv-edge);
   box-shadow: var(--egdv-shadow-chrome);
-  z-index: 10025;
+  z-index: 100005;
   font-family: var(--egd-font);
+}
+:root.egd-design-virtual.egd-side-dock-open:not(.egd-side-dock-collapsed, .egd-side-dock-left) #egd-storyline-hud {
+  left: calc((100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
+  max-width: calc(100vw - var(--egd-side-dock-right-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) - 96px);
+}
+:root.egd-design-virtual.egd-side-dock-open.egd-side-dock-left:not(.egd-side-dock-collapsed) #egd-storyline-hud {
+  left: calc(var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw)) + (100vw - var(--egd-side-dock-left-offset, clamp(320px, var(--egd-side-dock-width, 420px), 50vw))) / 2);
+}
+/* Ensure top-right menu 3-dot button keeps crisp AA contrast. */
+:root.egd-design-virtual #egd-desk-rail button:is([aria-label*="더보기"], [aria-label*="메뉴"], .egd-rail-more-btn) {
+  color: var(--egd-on-surface);
+}
+/* Storyline active target highlight & Entity Frame pin-open clarity + AA muted contrast polish. */
+:root.egd-design-virtual .egd-storyline-target-active {
+  outline: 2px solid var(--egd-primary);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px var(--egdv-glow-soft), var(--egdv-shadow-hover);
+}
+:root.egd-design-virtual .egd-entity-frame .egd-entity-frame-pin-open-btn[aria-pressed="false"] {
+  background: transparent;
+  border-color: var(--egdv-edge-soft);
+  color: var(--egd-on-surface-variant);
+}
+:root.egd-design-virtual .egd-entity-frame .egd-entity-frame-pin-open-btn[aria-pressed="true"] {
+  background: var(--egd-primary-container);
+  border-color: color-mix(in srgb, var(--egd-primary) 50%, transparent);
+  color: var(--egd-primary-strong);
+}
+:root.egd-design-virtual .egd-file-card .egd-card-header .egd-file-card-state,
+:root.egd-design-virtual #egd-zoom-indicator button {
+  color: color-mix(in srgb, var(--egd-on-surface) 78%, var(--egd-on-surface-variant));
+}
+:root.egd-design-virtual .egd-rail-search-input::placeholder,
+:root.egd-design-virtual .egd-rail-kbd,
+:root.egd-design-virtual .egd-memo-card textarea::placeholder {
+  color: color-mix(in srgb, var(--egd-on-surface) 80%, var(--egd-on-surface-variant));
+  opacity: 1;
 }
 :root.egd-design-virtual #egd-storyline-hud[hidden] {
   display: none;
@@ -37184,6 +37291,41 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egd-primary);
   border-color: var(--egd-primary);
   color: var(--egd-on-primary);
+}
+:root.egd-design-virtual :is(
+  .egd-desk-connector-dot,
+  .egd-desk-connector-label-btn,
+  .egd-conn-remove-btn,
+  .egd-canvas-widget-menu-item,
+  .egd-widget-bar-row[data-clickable="true"],
+  .egd-widget-jump-btn,
+  .egd-widget-approval-approve,
+  .egd-widget-approval-cancel,
+  .egd-storyline-hud-btn
+):focus-visible {
+  outline: var(--egd-focus-outline);
+  outline-offset: var(--egd-focus-outline-offset);
+}
+@media (hover: none) {
+  :root.egd-design-virtual .egd-desk-port {
+    clip-path: none;
+  }
+  :root.egd-design-virtual .egd-conn-remove-btn {
+    display: inline-flex;
+  }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  :root.egd-design-virtual :is(#egd-canvas-design-bar, #egd-canvas-widget-menu, #egd-storyline-hud, .egd-desk-connector-pill) {
+    background: var(--egd-surface-elevated);
+    border-color: var(--egd-outline);
+  }
+  :root.egd-design-virtual .egd-desk-port {
+    clip-path: none;
+    border-color: var(--egd-on-surface);
+  }
+  :root.egd-design-virtual .egd-conn-remove-btn {
+    display: inline-flex;
+  }
 }
 /* EGD-DESIGN-V9-CANVASTOOLS-END */
 

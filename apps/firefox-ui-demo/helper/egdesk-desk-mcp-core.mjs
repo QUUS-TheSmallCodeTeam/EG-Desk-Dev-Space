@@ -1,0 +1,287 @@
+/**
+ * egdesk-desk-mcp-core.mjs
+ *
+ * Standalone JSON-RPC 2.0 MCP server (`egdesk-desk`) exposing the 6 native
+ * Desk Canvas Choreography tools defined in
+ * `EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md` §4:
+ *   1. desk_inspect
+ *   2. desk_arrange
+ *   3. desk_connect
+ *   4. desk_annotate
+ *   5. desk_choreograph
+ *   6. desk_resource_posture
+ */
+
+export const DESK_MCP_PROTOCOL_VERSION = '2024-11-05'
+export const DESK_MCP_SERVER_INFO = Object.freeze({
+  name: 'egdesk-desk',
+  version: '1.0.0',
+})
+export const DESK_DEFAULT_BRIDGE_PORT = 39218
+
+export function resolveDeskBridgeBaseUrl({ baseUrl = null, port = null, env = process.env } = {}) {
+  if (typeof baseUrl === 'string' && baseUrl.trim()) {
+    return baseUrl.trim().replace(/\/+$/, '')
+  }
+  const rawPort = port ?? env?.EGDESK_BRIDGE_PORT ?? env?.EGDESK_BRIEF_PORT ?? DESK_DEFAULT_BRIDGE_PORT
+  const parsed = Number.parseInt(String(rawPort), 10)
+  const safePort = Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : DESK_DEFAULT_BRIDGE_PORT
+  return `http://127.0.0.1:${safePort}`
+}
+
+export const DESK_MCP_TOOLS = Object.freeze([
+  Object.freeze({
+    name: 'desk_inspect',
+    description: '현재 EG-Desk 보드의 열린 카드, 엔티티 프레임, 자석 커넥터, 시각 위젯, 카메라 줌, 빈 공간 좌표 스냅샷을 읽기 전용으로 조회합니다(PII/시크릿 자동 살균).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {},
+    },
+  }),
+  Object.freeze({
+    name: 'desk_arrange',
+    description: '책상 위 실물 카드를 내용·흐름에 따라 배치/재배치하거나 Entity Frame을 생성·묶기·접기·펼치기합니다. 모든 변경은 undoGroupId로 묶여 사용자가 ⌘Z 1회로 원복할 수 있습니다.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        undoGroupId: { type: 'string', description: '동일한 ID로 묶인 연속 연출을 ⌘Z 1회로 일괄 되돌립니다.' },
+        placements: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['cardId', 'x', 'y'],
+            properties: {
+              cardId: { type: 'string' },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              width: { type: 'number' },
+              height: { type: 'number' },
+            },
+          },
+        },
+        frames: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['create', 'bind', 'unbind', 'collapse', 'expand', 'remove'] },
+              frameId: { type: 'string' },
+              subjectId: { type: 'string' },
+              label: { type: 'string' },
+              cardIds: { type: 'array', items: { type: 'string' } },
+              cardId: { type: 'string' },
+            },
+          },
+        },
+        openCards: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['browser', 'file', 'memo'] },
+              url: { type: 'string' },
+              path: { type: 'string' },
+              text: { type: 'string' },
+              geometry: { type: 'object' },
+            },
+          },
+        },
+      },
+    },
+  }),
+  Object.freeze({
+    name: 'desk_connect',
+    description: '카드↔카드 또는 프레임↔프레임 사이에 의미 있는 자석 커넥터를 생성·수정·삭제합니다. 라벨 없는 무의미한 직렬 화살표는 차단됩니다.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: { type: 'string', enum: ['add', 'update', 'remove'], default: 'add' },
+        id: { type: 'string' },
+        from: { description: '출발 카드/프레임 ID 또는 { kind, id, side }' },
+        to: { description: '도착 카드/프레임 ID 또는 { kind, id, side }' },
+        label: { type: 'string', description: '1~3단어 전달물·인과 라벨 (예: "근거 자료", "승인 대기")' },
+        state: { type: 'string', enum: ['idle', 'active', 'done', 'blocked'] },
+        direction: { type: 'string', enum: ['forward', 'bidirectional'] },
+        kind: { type: 'string', enum: ['causal', 'deliverable', 'reference', 'flow'] },
+        undoGroupId: { type: 'string' },
+      },
+    },
+  }),
+  Object.freeze({
+    name: 'desk_annotate',
+    description: '책상 1급 시각 위젯 4종(compare/chart/diagram/approval), 메모 카드, 강조 영역(highlight), 화살표(arrow)를 생성합니다. 긴 문단 보고서(Text-Dump)는 자동 차단됩니다.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['kind'],
+      properties: {
+        kind: { type: 'string', enum: ['widget', 'memo', 'highlight', 'arrow'] },
+        id: { type: 'string' },
+        spec: { type: 'object', description: 'kind=widget일 때 공용 위젯 사양({ widgetType: compare|chart|diagram|approval, ... })' },
+        text: { type: 'string', description: 'kind=memo일 때 간결한 메모 본문' },
+        label: { type: 'string' },
+        geometry: {
+          type: 'object',
+          properties: {
+            x: { type: 'number' },
+            y: { type: 'number' },
+            width: { type: 'number' },
+            height: { type: 'number' },
+          },
+        },
+        undoGroupId: { type: 'string' },
+      },
+    },
+  }),
+  Object.freeze({
+    name: 'desk_choreograph',
+    description: '책상 위 실제 대상(카드·프레임)을 순서대로 따라가는 옵트인 Storyline을 등록합니다. 카메라를 강제 이동하지 않으며 사용자가 [흐름 따라가기 ▶]를 누를 때만 재생됩니다.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['steps'],
+      properties: {
+        id: { type: 'string' },
+        title: { type: 'string' },
+        steps: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 12,
+          items: {
+            type: 'object',
+            required: ['targetId'],
+            properties: {
+              targetId: { type: 'string' },
+              targetKind: { type: 'string', enum: ['auto', 'card', 'frame'] },
+              zoom: { type: 'string', enum: ['macro', 'meso', 'micro'] },
+              caption: { type: 'string' },
+            },
+          },
+        },
+      },
+    },
+  }),
+  Object.freeze({
+    name: 'desk_resource_posture',
+    description: '현재 호스트 부하(macOS vm_stat 활성 메모리), 소멸성 AI 구독 쿼터 잔여율, 유료 API 크레딧 보호 상태를 읽기 전용으로 조회합니다.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {},
+    },
+  }),
+])
+
+function okResult(id, result) {
+  return { jsonrpc: '2.0', id, result }
+}
+
+function errResult(id, code, message) {
+  return { jsonrpc: '2.0', id, error: { code, message } }
+}
+
+function toolContent(payload, { isError = false } = {}) {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    ...(isError ? { isError: true } : {}),
+  }
+}
+
+export function createDeskMcpServer({
+  baseUrl = null,
+  port = null,
+  env = process.env,
+  fetchImpl = fetch,
+} = {}) {
+  const origin = resolveDeskBridgeBaseUrl({ baseUrl, port, env })
+
+  async function bridgeFetch(path, { method = 'GET', body = null } = {}) {
+    const res = await fetchImpl(`${origin}${path}`, {
+      method,
+      headers: {
+        Origin: origin,
+        'Sec-Fetch-Site': 'same-origin',
+        ...(body !== null ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    })
+    let data = null
+    try { data = await res.json() } catch { data = null }
+    return { status: res.status, ok: res.ok, data }
+  }
+
+  async function callTool(name, args = {}) {
+    try {
+      if (name === 'desk_inspect') {
+        const res = await bridgeFetch('/v1/desk/inspect')
+        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+      }
+      if (name === 'desk_arrange') {
+        const res = await bridgeFetch('/v1/desk/arrange', { method: 'POST', body: args })
+        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+      }
+      if (name === 'desk_connect') {
+        const res = await bridgeFetch('/v1/desk/connect', { method: 'POST', body: args })
+        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+      }
+      if (name === 'desk_annotate') {
+        const res = await bridgeFetch('/v1/desk/annotate', { method: 'POST', body: args })
+        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+      }
+      if (name === 'desk_choreograph') {
+        const res = await bridgeFetch('/v1/desk/choreograph', { method: 'POST', body: args })
+        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+      }
+      if (name === 'desk_resource_posture') {
+        const res = await bridgeFetch('/v1/resource-utilization')
+        return toolContent(res.data || { ok: false, status: res.status }, { isError: !res.ok })
+      }
+      return toolContent({ ok: false, error: `Unknown tool: ${name}` }, { isError: true })
+    } catch (err) {
+      return toolContent({ ok: false, error: err?.message || 'Bridge connection failed' }, { isError: true })
+    }
+  }
+
+  async function handleMessage(msg) {
+    if (!msg || typeof msg !== 'object') return null
+    const { id, method, params } = msg
+    const hasId = id !== undefined && id !== null
+
+    if (method === 'initialize') {
+      if (!hasId) return null
+      return okResult(id, {
+        protocolVersion: DESK_MCP_PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: DESK_MCP_SERVER_INFO,
+      })
+    }
+    if (method === 'notifications/initialized' || method === 'notifications/cancelled') {
+      return null
+    }
+    if (method === 'ping') {
+      return hasId ? okResult(id, {}) : null
+    }
+    if (method === 'tools/list') {
+      if (!hasId) return null
+      return okResult(id, { tools: DESK_MCP_TOOLS })
+    }
+    if (method === 'tools/call') {
+      if (!hasId) return null
+      const toolName = typeof params?.name === 'string' ? params.name : ''
+      const toolArgs = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {}
+      const result = await callTool(toolName, toolArgs)
+      return okResult(id, result)
+    }
+    return hasId ? errResult(id, -32601, `Method not found: ${method}`) : null
+  }
+
+  return {
+    handleMessage,
+    callTool,
+    tools: DESK_MCP_TOOLS,
+    baseUrl: origin,
+  }
+}

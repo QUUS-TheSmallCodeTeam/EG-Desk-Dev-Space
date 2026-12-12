@@ -21,10 +21,10 @@ export const VISUAL_WIDGET_LABELS = Object.freeze({
 });
 
 export const VISUAL_WIDGET_DEFAULT_SIZES = Object.freeze({
-  compare: Object.freeze({ width: 520, height: 340 }),
-  chart: Object.freeze({ width: 420, height: 310 }),
-  diagram: Object.freeze({ width: 520, height: 320 }),
-  approval: Object.freeze({ width: 420, height: 330 }),
+  compare: Object.freeze({ width: 470, height: 210 }),
+  chart: Object.freeze({ width: 420, height: 245 }),
+  diagram: Object.freeze({ width: 470, height: 205 }),
+  approval: Object.freeze({ width: 420, height: 265 }),
 });
 
 const APPROVAL_ACTION_BADGES = Object.freeze({
@@ -37,8 +37,8 @@ const APPROVAL_ACTION_BADGES = Object.freeze({
 
 const APPROVAL_STATUS_LABELS = Object.freeze({
   pending: '승인 대기',
-  approved: '승인됨',
-  cancelled: '취소됨',
+  approved: '승인 완료',
+  cancelled: '실행 취소됨',
 });
 
 const TIMELINE_STATUS_LABELS = Object.freeze({
@@ -90,7 +90,7 @@ function el(doc, tag, opts = {}, children = []) {
   return node;
 }
 
-function svgEl(doc, tag, attrs = {}, text = null) {
+function svgEl(doc, tag, attrs = {}, text = null, styles = null) {
   const node = typeof doc.createElementNS === 'function'
     ? doc.createElementNS(SVG_NS, tag)
     : doc.createElement(tag);
@@ -98,8 +98,37 @@ function svgEl(doc, tag, attrs = {}, text = null) {
     if (v === undefined || v === null) continue;
     node.setAttribute(k, String(v));
   }
+  if (styles && node.style) {
+    for (const [sk, sv] of Object.entries(styles)) {
+      if (sv === undefined || sv === null) continue;
+      node.style[sk] = String(sv);
+    }
+  }
   if (text !== null && text !== undefined) node.textContent = String(text);
   return node;
+}
+
+function toneFillVar(tone) {
+  if (tone === 'good') return 'var(--egd-success)';
+  if (tone === 'warn') return 'var(--egd-warning)';
+  if (tone === 'bad') return 'var(--egd-danger)';
+  return 'var(--egd-primary)';
+}
+
+function nodeBoxStyle(tone) {
+  if (tone === 'primary') {
+    return { fill: 'var(--egd-primary-container)', stroke: 'var(--egd-primary)', strokeWidth: '1.4px' };
+  }
+  if (tone === 'good') {
+    return { fill: 'var(--egd-success-bg)', stroke: 'var(--egd-success)', strokeWidth: '1.4px' };
+  }
+  if (tone === 'warn') {
+    return { fill: 'var(--egd-note-soft)', stroke: 'var(--egd-warning)', strokeWidth: '1.4px' };
+  }
+  if (tone === 'bad') {
+    return { fill: 'var(--egd-danger-bg)', stroke: 'var(--egd-danger)', strokeWidth: '1.4px' };
+  }
+  return { fill: 'var(--egdv-well)', stroke: 'var(--egdv-edge)', strokeWidth: '1.2px' };
 }
 
 /**
@@ -150,7 +179,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
   if (widgetType === 'compare') {
     const variant = raw.variant === 'matrix' || raw.variant === 'quadrant' ? raw.variant : 'side-by-side';
     if (variant === 'matrix') {
-      const columns = Array.isArray(raw.columns) ? raw.columns.map(c => cleanStr(String(c), 40)).filter(Boolean).slice(0, 6) : [];
+      const columns = Array.isArray(raw.columns) ? raw.columns.slice(0, 12).map(c => cleanStr(String(c), 40)).filter(Boolean).slice(0, 6) : [];
       const rows = Array.isArray(raw.rows) ? raw.rows.slice(0, 8).map(row => ({
         label: cleanStr(row?.label || '', 48),
         recommended: Boolean(row?.recommended),
@@ -201,7 +230,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
       badge: cleanStr(side?.badge || '', 24),
       tone: cleanTone(side?.tone, 'neutral'),
       summary: cleanStr(side?.summary || '', 120),
-      points: Array.isArray(side?.points) ? side.points.map(p => cleanStr(String(p), 96)).filter(Boolean).slice(0, 6) : [],
+      points: Array.isArray(side?.points) ? side.points.slice(0, 12).map(p => cleanStr(String(p), 96)).filter(Boolean).slice(0, 6) : [],
     });
     const left = normSide(raw.left, '안 A');
     const right = normSide(raw.right, '안 B');
@@ -284,7 +313,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
         id: cleanStr(layer?.id || `layer-${idx + 1}`, 32),
         title: cleanStr(layer?.title || '', 48),
         tone: cleanTone(layer?.tone, 'neutral'),
-        items: Array.isArray(layer?.items) ? layer.items.map(s => cleanStr(String(s), 36)).filter(Boolean).slice(0, 6) : [],
+        items: Array.isArray(layer?.items) ? layer.items.slice(0, 12).map(s => cleanStr(String(s), 36)).filter(Boolean).slice(0, 6) : [],
       })).filter(l => l.title) : [];
       if (layers.length < 1) return { ok: false, error: '계층 도식 위젯에는 최소 1개 이상의 계층이 필요합니다.' };
       return { ok: true, widget: { id, widgetType, variant, title, subtitle, layers, updatedAt: now } };
@@ -314,7 +343,7 @@ export function validateVisualWidgetSpec(raw, { now = Date.now() } = {}) {
   const headline = cleanStr(raw.headline || raw.title || '', 100);
   const targetLabel = cleanStr(raw.targetLabel || '', 96);
   const previewLines = Array.isArray(raw.previewLines)
-    ? raw.previewLines.map(l => cleanStr(String(l), 140)).filter(Boolean).slice(0, 6)
+    ? raw.previewLines.slice(0, 12).map(l => cleanStr(String(l), 140)).filter(Boolean).slice(0, 6)
     : [];
   if (!headline) {
     return { ok: false, error: '승인 위젯에는 실행할 작업 제목(headline)이 필요합니다.' };
@@ -379,7 +408,7 @@ export function buildStarterVisualWidget(type, { now = Date.now() } = {}) {
       nodes: [
         { id: 'in', label: '자료 수집', sublabel: '파일 · 웹', tone: 'neutral' },
         { id: 'proc', label: '검토 · 정리', sublabel: '에이전트 초안', tone: 'primary' },
-        { id: 'out', label: '최종 승인', sublabel: '1인칭 확인', tone: 'good' },
+        { id: 'out', label: '최종 승인', sublabel: '직접 확인', tone: 'good' },
       ],
       edges: [
         { from: 'in', to: 'proc', label: '원본 전달' },
@@ -476,14 +505,14 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         viewBox: '0 0 360 220',
         role: 'img',
         'aria-label': `${widget.title} 2x2 사분면`,
-      });
-      const padL = 34;
+      }, null, { width: '100%', height: 'auto', display: 'block', overflow: 'hidden' });
+      const padL = 40;
       const padT = 18;
-      const plotW = 304;
+      const plotW = 298;
       const plotH = 172;
-      svg.appendChild(svgEl(doc, 'rect', { x: padL, y: padT, width: plotW, height: plotH, rx: 8, class: 'egd-widget-quad-bg' }));
-      svg.appendChild(svgEl(doc, 'line', { x1: padL + plotW / 2, y1: padT, x2: padL + plotW / 2, y2: padT + plotH, class: 'egd-widget-quad-axis' }));
-      svg.appendChild(svgEl(doc, 'line', { x1: padL, y1: padT + plotH / 2, x2: padL + plotW, y2: padT + plotH / 2, class: 'egd-widget-quad-axis' }));
+      svg.appendChild(svgEl(doc, 'rect', { x: padL, y: padT, width: plotW, height: plotH, rx: 8, class: 'egd-widget-quad-bg' }, null, { fill: 'var(--egdv-well)', stroke: 'var(--egdv-edge)', strokeWidth: '1px' }));
+      svg.appendChild(svgEl(doc, 'line', { x1: padL + plotW / 2, y1: padT, x2: padL + plotW / 2, y2: padT + plotH, class: 'egd-widget-quad-axis' }, null, { stroke: 'var(--egdv-edge)', strokeDasharray: '4 4' }));
+      svg.appendChild(svgEl(doc, 'line', { x1: padL, y1: padT + plotH / 2, x2: padL + plotW, y2: padT + plotH / 2, class: 'egd-widget-quad-axis' }, null, { stroke: 'var(--egdv-edge)', strokeDasharray: '4 4' }));
 
       const cornerCoords = [
         [padL + 8, padT + 14],
@@ -498,27 +527,31 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
           y: cy,
           'text-anchor': i % 2 === 1 ? 'end' : 'start',
           class: 'egd-widget-quad-corner',
-        }, qLabel));
+        }, qLabel, { fill: 'var(--egd-on-surface-variant)', fontSize: '10px', fontFamily: 'var(--egd-font)' }));
       });
       for (const pt of widget.points) {
         const px = Math.round(padL + (pt.x / 100) * plotW);
         const py = Math.round(padT + ((100 - pt.y) / 100) * plotH);
-        svg.appendChild(svgEl(doc, 'circle', { cx: px, cy: py, r: 6, class: 'egd-widget-quad-dot', 'data-tone': pt.tone }));
+        svg.appendChild(svgEl(doc, 'circle', { cx: px, cy: py, r: 6, class: 'egd-widget-quad-dot', 'data-tone': pt.tone }, null, { fill: toneFillVar(pt.tone) }));
         svg.appendChild(svgEl(doc, 'text', {
           x: px,
           y: py - 10,
           'text-anchor': 'middle',
           class: 'egd-widget-quad-label',
-        }, fitLabel(pt.label, 14)));
+        }, fitLabel(pt.label, 14), { fill: 'var(--egd-on-surface)', fontSize: '11px', fontWeight: '600', fontFamily: 'var(--egd-font)' }));
       }
-      svg.appendChild(svgEl(doc, 'text', { x: padL + plotW / 2, y: 212, 'text-anchor': 'middle', class: 'egd-widget-quad-axis-label' }, widget.xLabel));
-      svg.appendChild(svgEl(doc, 'text', {
-        x: 12,
-        y: padT + plotH / 2,
+      svg.appendChild(svgEl(doc, 'text', { x: padL + plotW / 2, y: 212, 'text-anchor': 'middle', class: 'egd-widget-quad-axis-label' }, widget.xLabel, { fill: 'var(--egd-on-surface-variant)', fontSize: '10px', fontFamily: 'var(--egd-font)' }));
+      const yAxisGroup = svgEl(doc, 'g', {
+        transform: `translate(18, ${padT + plotH / 2}) rotate(-90)`,
+      });
+      yAxisGroup.appendChild(svgEl(doc, 'text', {
+        x: 0,
+        y: 0,
         'text-anchor': 'middle',
-        transform: `rotate(-90 12 ${padT + plotH / 2})`,
+        'dominant-baseline': 'central',
         class: 'egd-widget-quad-axis-label',
-      }, widget.yLabel));
+      }, widget.yLabel, { fill: 'var(--egd-on-surface-variant)', fontSize: '10px', fontFamily: 'var(--egd-font)' }));
+      svg.appendChild(yAxisGroup);
       root.appendChild(svg);
     } else {
       const grid = el(doc, 'div', { className: 'egd-widget-compare-grid' });
@@ -559,7 +592,8 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       const list = el(doc, 'div', { className: 'egd-widget-bar-list', attrs: { role: 'list' } });
       for (const item of widget.items) {
         const pct = Math.max(0, Math.min(100, Math.round((item.value / maxVal) * 1000) / 10));
-        const valText = item.valueText || `${item.value}${widget.unit ? ` ${widget.unit}` : ''}`;
+        const unitSuffix = widget.unit ? (widget.unit === '%' ? '%' : ` ${widget.unit}`) : '';
+        const valText = item.valueText || `${item.value}${unitSuffix}`;
         const clickable = Boolean(item.cardId && typeof onSpotlightCard === 'function');
         const row = el(doc, 'div', {
           className: 'egd-widget-bar-row',
@@ -570,22 +604,33 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
           el(doc, 'span', { className: 'egd-widget-bar-label', text: item.label }),
           el(doc, 'span', { className: 'egd-widget-bar-value', text: valText }),
         ]));
-        const barSvg = svgEl(doc, 'svg', {
-          class: 'egd-widget-bar-svg',
-          viewBox: '0 0 100 10',
-          preserveAspectRatio: 'none',
-          role: 'progressbar',
-          'aria-label': `${item.label}: ${valText}`,
-          'aria-valuenow': String(item.value),
-          'aria-valuemin': '0',
-          'aria-valuemax': String(maxVal),
+        // Use HTML track/fill bars (100% @namespace xhtml compliant across Gecko Light/Dark themes).
+        const track = el(doc, 'div', {
+          className: 'egd-widget-bar-track',
+          attrs: {
+            role: 'progressbar',
+            'aria-label': `${item.label}: ${valText}`,
+            'aria-valuenow': String(item.value),
+            'aria-valuemin': '0',
+            'aria-valuemax': String(maxVal),
+          },
         });
-        barSvg.appendChild(svgEl(doc, 'rect', { x: 0, y: 0, width: 100, height: 10, rx: 5, ry: 5, class: 'egd-widget-bar-track' }));
-        barSvg.appendChild(svgEl(doc, 'rect', { x: 0, y: 0, width: pct, height: 10, rx: 5, ry: 5, class: 'egd-widget-bar-fill', 'data-tone': item.tone }));
-        row.appendChild(barSvg);
+        const fill = el(doc, 'div', {
+          className: 'egd-widget-bar-fill',
+          data: { tone: item.tone },
+        });
+        if (fill.style) fill.style.width = `${pct}%`;
+        track.appendChild(fill);
+        row.appendChild(track);
         if (item.caption) row.appendChild(el(doc, 'div', { className: 'egd-widget-bar-caption', text: item.caption }));
         if (clickable) {
           row.addEventListener('click', () => onSpotlightCard(item.cardId));
+          row.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault?.();
+              onSpotlightCard(item.cardId);
+            }
+          });
         }
         list.appendChild(row);
       }
@@ -634,11 +679,11 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       const count = widget.nodes.length;
       const cols = Math.min(4, count);
       const rows = Math.ceil(count / cols);
-      const boxW = 112;
-      const boxH = 54;
-      const gapX = 34;
+      const boxW = 114;
+      const boxH = 56;
+      const gapX = 62;
       const gapY = 44;
-      const pad = 18;
+      const pad = 16;
       const svgW = pad * 2 + cols * boxW + (cols - 1) * gapX;
       const svgH = pad * 2 + rows * boxH + (rows - 1) * gapY;
       const svg = svgEl(doc, 'svg', {
@@ -646,7 +691,7 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         viewBox: `0 0 ${svgW} ${svgH}`,
         role: 'img',
         'aria-label': `${widget.title} 흐름 도식`,
-      });
+      }, null, { width: '100%', height: 'auto', display: 'block' });
       const coords = new Map();
       widget.nodes.forEach((node, idx) => {
         const row = Math.floor(idx / cols);
@@ -663,15 +708,15 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         const sameRow = a.y === b.y;
         const x1 = sameRow ? (a.cx <= b.cx ? a.x + boxW : a.x) : a.cx;
         const y1 = sameRow ? a.cy : (a.cy <= b.cy ? a.y + boxH : a.y);
-        const x2 = sameRow ? (a.cx <= b.cx ? b.x : b.x + boxW) : b.cx;
-        const y2 = sameRow ? b.cy : (a.cy <= b.cy ? b.y : b.y + boxH);
+        const x2 = sameRow ? (a.cx <= b.cx ? b.x - 2 : b.x + boxW + 2) : b.cx;
+        const y2 = sameRow ? b.cy : (a.cy <= b.cy ? b.y - 2 : b.y + boxH + 2);
         const mx = (x1 + x2) / 2;
         const my = (y1 + y2) / 2;
         svg.appendChild(svgEl(doc, 'path', {
           class: 'egd-widget-flow-edge',
           d: `M ${x1} ${y1} Q ${mx} ${sameRow ? my : (y1 + y2) / 2} ${x2} ${y2}`,
           fill: 'none',
-        }));
+        }, null, { fill: 'none', stroke: 'var(--egd-on-surface-variant)', strokeWidth: '1.8px', strokeLinecap: 'round' }));
         const angle = Math.atan2(y2 - y1, x2 - x1);
         const backX = x2 - Math.cos(angle) * 8;
         const backY = y2 - Math.sin(angle) * 8;
@@ -680,34 +725,34 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
         svg.appendChild(svgEl(doc, 'polygon', {
           class: 'egd-widget-flow-arrow',
           points: `${x2},${y2} ${Math.round(backX + wx)},${Math.round(backY + wy)} ${Math.round(backX - wx)},${Math.round(backY - wy)}`,
-        }));
+        }, null, { fill: 'var(--egd-on-surface-variant)' }));
         if (edge.label) {
           svg.appendChild(svgEl(doc, 'text', {
             x: mx,
-            y: my - 6,
+            y: my - 9,
             'text-anchor': 'middle',
             class: 'egd-widget-flow-edge-label',
-          }, fitLabel(edge.label, 12)));
+          }, fitLabel(edge.label, 12), { fill: 'var(--egd-on-surface-variant)', fontSize: '10.5px', fontWeight: '600', fontFamily: 'var(--egd-font)' }));
         }
       }
 
       for (const node of widget.nodes) {
         const pos = coords.get(node.id);
         const g = svgEl(doc, 'g', { class: 'egd-widget-flow-node', 'data-tone': node.tone });
-        g.appendChild(svgEl(doc, 'rect', { x: pos.x, y: pos.y, width: boxW, height: boxH, rx: 10, class: 'egd-widget-flow-box' }));
+        g.appendChild(svgEl(doc, 'rect', { x: pos.x, y: pos.y, width: boxW, height: boxH, rx: 10, class: 'egd-widget-flow-box' }, null, nodeBoxStyle(node.tone)));
         g.appendChild(svgEl(doc, 'text', {
           x: pos.cx,
           y: node.sublabel ? pos.cy - 4 : pos.cy + 4,
           'text-anchor': 'middle',
           class: 'egd-widget-flow-label',
-        }, fitLabel(node.label, 12)));
+        }, fitLabel(node.label, 12), { fill: 'var(--egd-on-surface)', fontSize: '12px', fontWeight: '700', fontFamily: 'var(--egd-font)' }));
         if (node.sublabel) {
           g.appendChild(svgEl(doc, 'text', {
             x: pos.cx,
             y: pos.cy + 14,
             'text-anchor': 'middle',
             class: 'egd-widget-flow-sublabel',
-          }, fitLabel(node.sublabel, 14)));
+          }, fitLabel(node.sublabel, 14), { fill: 'var(--egd-on-surface-variant)', fontSize: '10px', fontFamily: 'var(--egd-font)' }));
         }
         if (node.cardId && typeof onSpotlightCard === 'function') {
           g.addEventListener('click', () => onSpotlightCard(node.cardId));
@@ -765,17 +810,25 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
     const approveBtn = el(doc, 'button', {
       className: 'egd-widget-approval-approve',
       attrs: { type: 'button', ...(status !== 'pending' ? { disabled: '' } : {}) },
-      data: { testid: 'wgt-approval-approve' },
-      text: widget.approveLabel,
+      data: {
+        testid: 'wgt-approval-approve',
+        ...(status === 'approved' ? { chosen: 'true' } : {}),
+      },
+      text: status === 'approved' ? '승인 완료됨' : widget.approveLabel,
     });
     const cancelBtn = el(doc, 'button', {
       className: 'egd-widget-approval-cancel',
       attrs: { type: 'button', ...(status !== 'pending' ? { disabled: '' } : {}) },
-      data: { testid: 'wgt-approval-cancel' },
-      text: widget.cancelLabel,
+      data: {
+        testid: 'wgt-approval-cancel',
+        ...(status === 'cancelled' ? { chosen: 'true' } : {}),
+      },
+      text: status === 'cancelled' ? '실행 취소됨' : widget.cancelLabel,
     });
-    const actionsRow = el(doc, 'div', { className: 'egd-widget-approval-actions' }, [approveBtn, cancelBtn]);
-    if (status !== 'pending') actionsRow.hidden = true;
+    const actionsRow = el(doc, 'div', {
+      className: 'egd-widget-approval-actions',
+      data: { settled: status !== 'pending' ? 'true' : 'false' },
+    }, [approveBtn, cancelBtn]);
 
     const settle = (decision) => {
       if (status !== 'pending') return;
@@ -790,7 +843,14 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       cancelBtn.disabled = true;
       approveBtn.setAttribute('disabled', '');
       cancelBtn.setAttribute('disabled', '');
-      actionsRow.hidden = true;
+      actionsRow.setAttribute('data-settled', 'true');
+      if (status === 'approved') {
+        approveBtn.textContent = '승인 완료됨';
+        approveBtn.setAttribute('data-chosen', 'true');
+      } else {
+        cancelBtn.textContent = '실행 취소됨';
+        cancelBtn.setAttribute('data-chosen', 'true');
+      }
       if (typeof onDecision === 'function') {
         try {
           onDecision({

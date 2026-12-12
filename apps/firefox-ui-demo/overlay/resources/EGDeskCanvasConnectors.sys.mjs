@@ -14,7 +14,7 @@
 export const CANVAS_CONNECTOR_STORAGE_VERSION = 1;
 export const CANVAS_CONNECTOR_MAX_COUNT = 128;
 export const CANVAS_CONNECTOR_LABEL_MAX_LEN = 32;
-export const CANVAS_CONNECTOR_STATES = Object.freeze(['idle', 'active', 'done', 'blocked']);
+export const CANVAS_CONNECTOR_STATES = Object.freeze(['idle', 'active', 'done', 'blocked', 'cancelled']);
 export const CANVAS_CONNECTOR_DIRECTIONS = Object.freeze(['forward', 'bidirectional']);
 export const CANVAS_CONNECTOR_KINDS = Object.freeze(['causal', 'deliverable', 'reference', 'flow']);
 export const CANVAS_CONNECTOR_SIDES = Object.freeze(['left', 'right', 'top', 'bottom']);
@@ -23,6 +23,7 @@ export const CANVAS_CONNECTOR_STATE_LABELS = Object.freeze({
   active: '진행 중',
   done: '완료',
   blocked: '막힘',
+  cancelled: '취소됨',
 });
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -208,7 +209,13 @@ export function computeCanvasConnectorPath(fromRect, toRect, options = null) {
   const p1 = sideAnchor(a, fromSide);
   const p2 = sideAnchor(b, toSide);
   const span = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-  const ctrl = Math.max(28, Math.min(180, span * 0.42));
+  const isVertical = fromSide === 'top' || fromSide === 'bottom';
+  const primaryDist = isVertical ? Math.abs(p2.y - p1.y) : Math.abs(p2.x - p1.x);
+  const corridorOpen = isVertical ? gapV > 0 : gapH > 0;
+  // Cap control arm by primary corridor distance when separated so Bezier never overshoots into an inverted S-hook loop.
+  const ctrl = corridorOpen
+    ? Math.max(10, Math.min(120, primaryDist * 0.46))
+    : Math.max(24, Math.min(140, span * 0.4));
 
   const c1x = p1.x + p1.dx * ctrl;
   const c1y = p1.y + p1.dy * ctrl;
@@ -490,11 +497,23 @@ export function createCanvasConnectorController({
       class: 'egd-canvas-connectors-svg',
       'aria-hidden': 'true',
     });
+    if (svgEl.style) {
+      svgEl.style.position = 'absolute';
+      svgEl.style.overflow = 'visible';
+      svgEl.style.pointerEvents = 'none';
+    }
     rubberPathEl = createSvgEl(doc, 'path', {
       class: 'egd-desk-connector-rubber',
       d: '',
       fill: 'none',
     });
+    if (rubberPathEl.style) {
+      rubberPathEl.style.fill = 'none';
+      rubberPathEl.style.stroke = 'var(--egd-primary)';
+      rubberPathEl.style.strokeWidth = '2.25px';
+      rubberPathEl.style.strokeDasharray = '6 4';
+      rubberPathEl.style.strokeLinecap = 'round';
+    }
     svgEl.appendChild(rubberPathEl);
 
     labelsLayerEl = doc.createElement('div');
@@ -592,9 +611,11 @@ export function createCanvasConnectorController({
     if (win?.removeEventListener) {
       win.removeEventListener('pointermove', prev.onMove, true);
       win.removeEventListener('pointerup', prev.onUp, true);
+      win.removeEventListener('pointercancel', prev.onCancel, true);
       win.removeEventListener('mousemove', prev.onMove, true);
       win.removeEventListener('mouseup', prev.onUp, true);
       win.removeEventListener('keydown', prev.onKeyDown, true);
+      win.removeEventListener('blur', prev.onCancel, true);
     }
     return true;
   }
@@ -663,16 +684,22 @@ export function createCanvasConnectorController({
       }
     };
 
-    dragState = { from, onMove, onUp, onKeyDown };
+    const onCancel = () => {
+      cancelPortDrag();
+    };
+
+    dragState = { from, onMove, onUp, onKeyDown, onCancel };
     if (startEvent && typeof startEvent.clientX === 'number') {
       updateHover(startEvent.clientX, startEvent.clientY);
     }
     if (win?.addEventListener) {
       win.addEventListener('pointermove', onMove, true);
       win.addEventListener('pointerup', onUp, true);
+      win.addEventListener('pointercancel', onCancel, true);
       win.addEventListener('mousemove', onMove, true);
       win.addEventListener('mouseup', onUp, true);
       win.addEventListener('keydown', onKeyDown, true);
+      win.addEventListener('blur', onCancel, true);
     }
     return true;
   }
@@ -680,8 +707,10 @@ export function createCanvasConnectorController({
   function attachMagneticPorts(targetEl, kind, id) {
     if (!doc || !targetEl || !id) return false;
     const existing = targetEl.querySelectorAll?.('.egd-desk-port');
-    if (existing && existing.length >= 2) return false;
-    for (const side of ['left', 'right']) {
+    if (existing && existing.length >= 4) return false;
+    const sideLabels = { left: '왼쪽', right: '오른쪽', top: '위쪽', bottom: '아래쪽' };
+    for (const side of ['left', 'right', 'top', 'bottom']) {
+      if (targetEl.querySelector?.(`[data-port-side="${side}"]`)) continue;
       const btn = doc.createElement('button');
       btn.type = 'button';
       btn.className = `egd-desk-port egd-desk-port-${side}`;
@@ -690,13 +719,16 @@ export function createCanvasConnectorController({
       btn.setAttribute('data-port-id', id);
       btn.setAttribute('data-no-window-drag', 'true');
       btn.setAttribute('data-testid', `desk-port-${side}`);
-      btn.setAttribute('aria-label', `${side === 'left' ? '왼쪽' : '오른쪽'} 자석 커넥터 포트 (드래그하여 연결)`);
+      btn.setAttribute('aria-label', `${sideLabels[side] || side} 자석 커넥터 포트 (드래그하여 연결)`);
       btn.setAttribute('title', '드래그하여 다른 카드·프레임과 연결');
       const startDrag = (ev) => {
         if (ev.button != null && ev.button !== 0) return;
         ev.preventDefault?.();
         ev.stopPropagation?.();
-        beginPortDrag({ kind, id, side }, ev);
+        const liveId = kind === 'frame'
+          ? (targetEl.dataset?.frameId || targetEl.id || id)
+          : (targetEl.id || id);
+        beginPortDrag({ kind, id: liveId, side }, ev);
       };
       btn.addEventListener('pointerdown', startDrag);
       btn.addEventListener('mousedown', startDrag);
@@ -728,12 +760,17 @@ export function createCanvasConnectorController({
     let maxY = 1200;
 
     for (const item of store.listConnectors()) {
-      const fromRect = normalizeConnectorRect(getTargetRect(item.from.kind, item.from.id));
-      const toRect = normalizeConnectorRect(getTargetRect(item.to.kind, item.to.id));
+      const rawFrom = getTargetRect(item.from.kind, item.from.id);
+      const rawTo = getTargetRect(item.to.kind, item.to.id);
+      if (rawFrom?._collapsedProxyFrameId && rawFrom._collapsedProxyFrameId === rawTo?._collapsedProxyFrameId) {
+        continue;
+      }
+      const fromRect = normalizeConnectorRect(rawFrom);
+      const toRect = normalizeConnectorRect(rawTo);
       if (!fromRect || !toRect) continue;
       const geom = computeCanvasConnectorPath(fromRect, toRect, {
-        fromSide: item.from.side,
-        toSide: item.to.side,
+        fromSide: rawFrom?._collapsedProxyFrameId ? null : item.from.side,
+        toSide: rawTo?._collapsedProxyFrameId ? null : item.to.side,
       });
       minX = Math.min(minX, fromRect.x - 120, toRect.x - 120, geom.midpoint.x - 120);
       minY = Math.min(minY, fromRect.y - 120, toRect.y - 120, geom.midpoint.y - 120);
@@ -754,7 +791,16 @@ export function createCanvasConnectorController({
       activeItems.map(({ item, geom }) => ({ id: item.id, label: item.label, midpoint: geom.midpoint }))
     );
 
+    const stateStrokeColor = (st) => (
+      st === 'active' ? 'var(--egdv-conn-active, var(--egd-primary))'
+        : st === 'done' ? 'var(--egdv-conn-done, var(--egd-success))'
+          : st === 'blocked' ? 'var(--egdv-conn-blocked, var(--egd-danger))'
+            : st === 'cancelled' ? 'var(--egdv-conn-cancelled, var(--egd-on-surface-variant))'
+              : 'var(--egdv-conn-idle, var(--egd-primary))'
+    );
+
     for (const { item, geom } of activeItems) {
+      const strokeColor = stateStrokeColor(item.state);
       const group = createSvgEl(doc, 'g', {
         class: 'egd-desk-connector-group',
         'data-connector-id': item.id,
@@ -767,6 +813,14 @@ export function createCanvasConnectorController({
         fill: 'none',
         'data-connector-state': item.state,
       });
+      if (pathEl.style) {
+        pathEl.style.fill = 'none';
+        pathEl.style.stroke = strokeColor;
+        pathEl.style.strokeWidth = item.state === 'active' ? '2.75px' : (item.state === 'cancelled' ? '1.85px' : '2.25px');
+        pathEl.style.strokeLinecap = 'round';
+        if (item.state === 'active') pathEl.style.strokeDasharray = '8 6';
+        else if (item.state === 'blocked' || item.state === 'cancelled') pathEl.style.strokeDasharray = '4 4';
+      }
       group.appendChild(pathEl);
 
       const endHead = createSvgEl(doc, 'polygon', {
@@ -774,6 +828,7 @@ export function createCanvasConnectorController({
         points: arrowheadPoints(geom.to.x, geom.to.y, geom.angleDeg),
         'data-connector-state': item.state,
       });
+      if (endHead.style) endHead.style.fill = strokeColor;
       group.appendChild(endHead);
 
       if (item.direction === 'bidirectional') {
@@ -782,24 +837,47 @@ export function createCanvasConnectorController({
           points: arrowheadPoints(geom.from.x, geom.from.y, geom.startAngleDeg),
           'data-connector-state': item.state,
         });
+        if (startHead.style) startHead.style.fill = strokeColor;
         group.appendChild(startHead);
       }
       svgEl.insertBefore(group, rubberPathEl);
 
-      const pillPos = labelLayout.get(item.id) || geom.midpoint;
+      const rawPillPos = labelLayout.get(item.id) || geom.midpoint;
+      const spanDx = Math.abs(geom.to.x - geom.from.x);
+      const spanDy = Math.abs(geom.to.y - geom.from.y);
+      const spanDist = Math.hypot(spanDx, spanDy);
+      const isTightHoriz = spanDx >= 40 && spanDx < 175 && spanDy < 140 && spanDist < 210;
+      const pillPos = isTightHoriz
+        ? { x: rawPillPos.x, y: rawPillPos.y - 24 }
+        : rawPillPos;
       const pillWrap = doc.createElement('div');
       pillWrap.className = 'egd-desk-connector-pill';
       pillWrap.setAttribute('data-connector-id', item.id);
       pillWrap.setAttribute('data-connector-state', item.state);
+      if (isTightHoriz) pillWrap.setAttribute('data-connector-tight', 'true');
       pillWrap.setAttribute('data-testid', 'desk-connector-pill');
       pillWrap.setAttribute('data-no-window-drag', 'true');
       pillWrap.style.left = `${round1(pillPos.x)}px`;
       pillWrap.style.top = `${round1(pillPos.y)}px`;
 
-      const dot = doc.createElement('span');
-      dot.className = 'egd-desk-connector-dot';
-      dot.setAttribute('aria-hidden', 'true');
-      pillWrap.appendChild(dot);
+      const dotBtn = doc.createElement('button');
+      dotBtn.type = 'button';
+      dotBtn.className = 'egd-desk-connector-dot';
+      dotBtn.setAttribute('data-testid', 'desk-connector-state-btn');
+      dotBtn.setAttribute('aria-label', `연결 상태 변경 (현재: ${CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state})`);
+      dotBtn.setAttribute('title', `상태 전환 (${CANVAS_CONNECTOR_STATE_LABELS[item.state] || item.state})`);
+      dotBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation?.();
+        const cycle = ['idle', 'active', 'done', 'blocked'];
+        const curIdx = cycle.indexOf(item.state);
+        const nextState = cycle[(curIdx + 1) % cycle.length];
+        const updated = store.updateConnector(item.id, { state: nextState });
+        if (updated?.ok) {
+          syncAll();
+          emitChange('state-cycle', updated.connector);
+        }
+      });
+      pillWrap.appendChild(dotBtn);
 
       const textBtn = doc.createElement('button');
       textBtn.type = 'button';

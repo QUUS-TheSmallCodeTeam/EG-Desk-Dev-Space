@@ -1,6 +1,6 @@
 # EG-Desk Briefing as a Principle & Unified Canvas Design Tools
 
-- **Status**: Owner-Approved Design Direction (2026-12-13; Phase 0 completed: 13 legacy live briefs cleared + 532 conflicting/ephemeral docs removed across Pass 1-2; runtime refactoring Phases 1-3 pending)
+- **Status**: Locked & Shipped Through Phase 2 (2026-12-13; Phase 0 cleared 13 legacy live briefs + pruned 532 conflicting/ephemeral docs; Phase 1 shipped 1st-class magnetic port connectors `EGDeskCanvasConnectors.sys.mjs`, 4 shared visual widgets `EGDeskVisualWidgets.sys.mjs`, and right-edge floating `#egd-canvas-design-bar`; Phase 2 shipped opt-in trademark-neutral `Storyline` `EGDeskSpatialTour.sys.mjs`, atomic `undoGroupId` 1-step `⌘Z` Undo/Redo, 6 native `desk_*` Bridge HTTP/SSE + MCP stdio tools `egdesk-desk-tools-http.mjs` / `egdesk-desk-mcp-core.mjs`, CLI `egdesk-desk-cli.mjs`, and skill `egdesk-desk-briefing/SKILL.md`; Phase 3 legacy Brief deletion remains gated on explicit owner sign-off)
 - **Trigger**: Owner review of live EG-Desk briefs (`2026-12-13`): *"브리프 구조가 브리프를 쓰는 의미가 없다. 브리프는 별도 시스템이 아니라 Principle이어야 하며, 지금 우리에게 부족한 것은 책상 본체의 디자인 툴이다."*
 - **Supersedes**:
   - Separate `Visual Brief System v5.6` (`EGDeskBriefSpatialCanvas.sys.mjs` 5,274L + `EGDeskBriefRenderer.sys.mjs` 4,147L + `EGDeskBriefSchema.sys.mjs` 3,509L + `egdesk-brief-*` 1,179L = `14,109` lines, scheduled for Phases 1-3 absorption & deletion)

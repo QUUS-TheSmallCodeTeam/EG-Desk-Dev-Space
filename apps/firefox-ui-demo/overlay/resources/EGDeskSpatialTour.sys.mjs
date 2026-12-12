@@ -117,14 +117,16 @@ export function createStorylineController({
   let activeStoryline = null;
   let playing = false;
   let stepIndex = -1;
+  let activeHighlightEl = null;
   let hudEl = null;
   let disposed = false;
   let humanListenersBound = false;
   const autoUnfoldedFrameIds = new Set();
 
   const arcPlayer = createSpatialArcPlayer({
-    raf: win?.requestAnimationFrame ? (fn) => win.requestAnimationFrame(fn) : null,
-    caf: win?.cancelAnimationFrame ? (id) => win.cancelAnimationFrame(id) : null,
+    setCamera: (pose) => applyCamera({ pan: pose.pan, zoom: pose.zoom }),
+    requestAnimationFrame: win?.requestAnimationFrame ? (fn) => win.requestAnimationFrame(fn) : undefined,
+    cancelAnimationFrame: win?.cancelAnimationFrame ? (id) => win.cancelAnimationFrame(id) : undefined,
     now: () => (win?.performance?.now ? win.performance.now() : Date.now()),
   });
 
@@ -140,6 +142,19 @@ export function createStorylineController({
           storylineId: activeStoryline?.id || null,
         });
       } catch {}
+    }
+  }
+
+  function setHighlightedTarget(elNode) {
+    if (activeHighlightEl && activeHighlightEl !== elNode) {
+      activeHighlightEl.classList?.remove?.('egd-storyline-target-active');
+      activeHighlightEl.removeAttribute?.('data-storyline-active');
+      activeHighlightEl = null;
+    }
+    if (elNode) {
+      elNode.classList?.add?.('egd-storyline-target-active');
+      elNode.setAttribute?.('data-storyline-active', 'true');
+      activeHighlightEl = elNode;
     }
   }
 
@@ -262,7 +277,7 @@ export function createStorylineController({
       } else {
         node.appendChild(makeBtn('완료', 'egd-storyline-hud-btn-primary', 'storyline-finish', () => stop({ reason: 'finish', keepHud: true })));
       }
-      node.appendChild(makeBtn('그만', '', 'storyline-stop', () => stop({ reason: 'stop-btn', keepHud: true })));
+      node.appendChild(makeBtn('잠시 멈춤', '', 'storyline-stop', () => stop({ reason: 'stop-btn', keepHud: true })));
     }
     node.appendChild(makeBtn('닫기', '', 'storyline-dismiss', () => dismiss()));
   }
@@ -334,21 +349,20 @@ export function createStorylineController({
 
     playing = true;
     stepIndex = index;
+    setHighlightedTarget(resolved.element || null);
     bindHumanInterrupts();
+    renderHud();
 
-    const arc = planSpatialCameraArc(fromCamera, goalCamera, { viewport, reducedMotion });
-    if (reducedMotion || arc.instant) {
+    const arc = planSpatialCameraArc({ from: fromCamera, to: goalCamera, viewport, reducedMotion });
+    if (reducedMotion || !arc || arc.durationMs <= 0) {
       applyCamera(goalCamera);
     } else {
-      arcPlayer.play(arc, {
-        onFrame: (sample) => applyCamera({ pan: sample.pan, zoom: sample.zoom }),
-      });
+      arcPlayer.play(arc);
     }
 
     if (typeof onStepChange === 'function') {
       try { onStepChange({ step, stepIndex, totalSteps: total, resolved, goalCamera }); } catch {}
     }
-    renderHud();
     emitState('step');
     return true;
   }
@@ -372,6 +386,7 @@ export function createStorylineController({
   function stop({ reason = 'stop', keepHud = true } = {}) {
     const wasPlaying = playing;
     arcPlayer.cancel();
+    setHighlightedTarget(null);
     playing = false;
     stepIndex = -1;
     unbindHumanInterrupts();

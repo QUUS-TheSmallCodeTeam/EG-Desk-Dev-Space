@@ -1062,6 +1062,11 @@ const CARD_KIND_KOREAN_LABELS = Object.freeze({
   terminal: '터미널',
   chat: '대화',
   ontology: '기억',
+  widget: '위젯',
+  compare: '비교',
+  chart: '차트',
+  diagram: '도식',
+  approval: '승인',
   card: '카드',
 });
 
@@ -1815,7 +1820,11 @@ export function createEntityFrameController(doc, options = {}) {
     collapseBtn.setAttribute('data-testid', 'entity-frame-collapse-toggle');
     collapseBtn.addEventListener?.('click', (ev) => {
       ev?.stopPropagation?.();
-      toggleCollapse(frame.frameId);
+      if (!frame.collapsed && macroFoldedByFrame.has(frame.frameId)) {
+        togglePinOpen(frame.frameId);
+      } else {
+        toggleCollapse(frame.frameId);
+      }
     });
     metaEl.appendChild(collapseBtn);
 
@@ -1896,11 +1905,11 @@ export function createEntityFrameController(doc, options = {}) {
     inspectBtn.hidden = !onInspectSubject || frame.factCount > 0;
     if (pinOpenBtn) pinOpenBtn.hidden = collapsed;
 
-    collapseBtn.textContent = collapsed ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
-    collapseBtn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const isMacroFolded = macroFoldedByFrame.has(frame.frameId);
+    collapseBtn.textContent = (collapsed || isMacroFolded) ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
+    collapseBtn.setAttribute('aria-expanded', (collapsed || isMacroFolded) ? 'false' : 'true');
 
     summaryEl.textContent = frame.factSummary || '';
-    const isMacroFolded = macroFoldedByFrame.has(frame.frameId);
     summaryEl.hidden = !(collapsed || isMacroFolded) || !frame.factSummary;
 
     emptyEl.hidden = collapsed || frame.cardIds.length > 0;
@@ -2153,7 +2162,10 @@ export function createEntityFrameController(doc, options = {}) {
       if (!el) return { id: cardId, kind: 'card', title: cardId };
       const cls = String(el.className || '');
       const has = (name) => Boolean(el.classList?.contains?.(name) || cls.includes(name));
-      const kind = has('egd-browser-card') ? 'browser'
+      const widgetSub = has('egd-widget-card') ? (el.dataset?.widgetType || el._widgetRecord?.widgetType || 'widget') : null;
+      const kind = widgetSub && Object.hasOwn(CARD_KIND_KOREAN_LABELS, widgetSub) ? widgetSub
+        : has('egd-widget-card') ? 'widget'
+        : has('egd-browser-card') ? 'browser'
         : has('egd-memo-card') ? 'memo'
         : has('egd-file-card') ? 'file'
         : has('egd-terminal-card') ? 'terminal'
@@ -2162,7 +2174,13 @@ export function createEntityFrameController(doc, options = {}) {
         : 'card';
       const kindLabel = CARD_KIND_KOREAN_LABELS[kind] || CARD_KIND_KOREAN_LABELS.card;
       let rawTitle = '';
-      if (kind === 'browser') {
+      if (has('egd-widget-card')) {
+        rawTitle = String(
+          el._widgetRecord?.title
+          || el.querySelector?.('.egd-widget-card-title')?.textContent
+          || kindLabel
+        ).trim();
+      } else if (kind === 'browser') {
         rawTitle = String(
           el.querySelector?.('.egd-card-page-title, .egd-card-title')?.textContent
           || el._browserControls?.getState?.()?.title
@@ -2266,6 +2284,11 @@ export function createEntityFrameController(doc, options = {}) {
           anyLayoutOrLodChanged = true;
         }
 
+        if (entry.collapseBtn) {
+          const effectivelyFolded = frame.collapsed || shouldMacroFold;
+          entry.collapseBtn.textContent = effectivelyFolded ? ENTITY_FRAME_COPY.expandLabel : ENTITY_FRAME_COPY.collapseLabel;
+          entry.collapseBtn.setAttribute('aria-expanded', effectivelyFolded ? 'false' : 'true');
+        }
         if (entry.summaryEl) {
           entry.summaryEl.hidden = !(frame.collapsed || shouldMacroFold) || !frame.factSummary;
         }
