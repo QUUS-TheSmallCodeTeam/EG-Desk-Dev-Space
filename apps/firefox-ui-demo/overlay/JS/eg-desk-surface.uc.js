@@ -47129,7 +47129,7 @@
   // site question for the person, a new Card bound to the same run, closing a
   // Card this run opened, and a history move. D-B1/D-B2 are applied here again;
   // the helper's copy of the rule is never trusted alone.
-  async function browserToolCardRequest(request, { key, card, authorized, requestId, receivedAtMs }) {
+  async function browserToolCardRequest(request, { key, card, authorized, requestId, receivedAtMs, activity }) {
     const clientThreadId = request.clientThreadId;
     const timing = () => browserToolTiming({ receivedAtMs });
     const policy = () => browserToolNavigationPolicy(clientThreadId);
@@ -47144,7 +47144,7 @@
         browserToolThreadSiteSet(clientThreadId).add(site);
         return { requestId, status: 'site-allowed', site, navigationPolicy: policy(), timing: timing() };
       }
-      const activity = browserToolActivityStart(card, activityRequest);
+      activity.handle = browserToolActivityStart(card, activityRequest);
       // u9 (D25): the question is on THIS Card; a Card the Agent opened, or one out of the person's sight, left it unseen for its whole 55 s. Bring the Card forward and into view first.
       try { if (!isCardFullscreen(card)) card.style.zIndex = String(++cardZ); revealOpenCanvasCard(card, { kind: 'browser' }); } catch {}
       const askedAtMs = Date.now(), askedLeftMs = Math.round(request.deadlineMs - askedAtMs);
@@ -47156,20 +47156,17 @@
         if (grant) grant.lastUsedAt = Date.now();
       }
       // u10: how much time the question was given and how long it took (numbers only): tells a short deadline from an unanswered question
-      const result = { requestId, status: answer === 'allowed' ? 'site-allowed' : answer === 'refused' ? 'site-refused' : 'site-pending',
+      return { requestId, status: answer === 'allowed' ? 'site-allowed' : answer === 'refused' ? 'site-refused' : 'site-pending',
         site, navigationPolicy: policy(), timing: timing(), diag: { leftMs: askedLeftMs, waitedMs: Math.max(0, Math.round(Date.now() - askedAtMs)) } };
-      browserToolActivityEnd(activity, result, false);
-      return result;
     }
     if (request.kind === 'history') {
       if (!['back', 'forward', 'reload'].includes(request.historyAction) || !request.guard) throw new Error('Unsupported Browser history move');
-      const activity = browserToolActivityStart(card, activityRequest);
+      activity.handle = browserToolActivityStart(card, activityRequest);
       const receipt = await card._browserControls.toolHistory(authorized.binding, request.historyAction, request.guard,
         { allowed: (to, from) => browserToolNavigationAllowed(clientThreadId, to, from) });
+      activity.historyDispatched = receipt?.dispatchReceipt?.eventDispatched === true;
       if (browserToolRunBindings.get(key) !== authorized) throw new Error('Browser run was cancelled after the history move; outcome is unknown');
-      const acted = { requestId, status: 'acted', receipt, timing: timing() };
-      browserToolActivityEnd(activity, acted, true);
-      return acted;
+      return { requestId, status: 'acted', receipt, timing: timing() };
     }
     if (request.kind === 'close-card') {
       // D-B2: only a Card this run opened; a person's Card is never closed here.
@@ -47193,7 +47190,7 @@
     if (!decision.allowed) throw new Error(`Browser Card URL is outside the allowed sites [${decision.reason}]`);
     const runCards = [...browserToolRunBindings.keys()].filter(item => item.startsWith(`${request.runId}\u0000`)).length;
     if (runCards >= 4) throw new Error('This run already has four Browser Cards');
-    const activity = browserToolActivityStart(card, activityRequest);
+    activity.handle = browserToolActivityStart(card, activityRequest);
     const opened = spawnBrowserCard(request.url, { openMode: 'new', sourceRef: card._sourceRef, opener: card,
       ...(card._browserIdentity ? { browserIdentity: cloneJson(card._browserIdentity) } : {}) });
     if (!opened?._browserControls?.toolBinding) throw new Error('Browser Card could not be opened');
@@ -47231,14 +47228,14 @@
         }
       } catch (error) { console.warn(TAG, 'agent-opened Browser Card chip failed', error); }
     }
-    const result = { requestId, status: 'card-opened', binding, navigationPolicy: policy(), timing: timing() };
-    browserToolActivityEnd(activity, result, false);
-    return result;
+    return { requestId, status: 'card-opened', binding, navigationPolicy: policy(), timing: timing() };
   }
   async function browserToolDispatchOnce(request, receivedAtMs = browserToolClock()) {
     const requestId = request?.requestId;
     let diagnosticPhase = 'preflight';
-    let activity = null, activityLease = null;
+    // The same dispatch owns the handle on success and on failure, including Card requests.
+    const activity = { handle: null, historyDispatched: false };
+    let activityLease = null;
     const fail = (error) => {
       const message = String(error?.message || error || 'Browser request rejected').slice(0, 500);
       const binding = request?.kind === 'act' && browserToolFixtureIdentity(request.cardId);
@@ -47284,7 +47281,7 @@
         }
       }
       // Input the parent authorized may have landed: that row stays unknown, not refused.
-      browserToolActivityEnd(activity, rejected, activityLease?.authorized === true);
+      browserToolActivityEnd(activity.handle, rejected, activity.historyDispatched || activityLease?.authorized === true);
       return rejected;
     };
     try {
@@ -47442,20 +47439,23 @@
       if (request.kind === 'observe') {
         assertLiveNonPrivate(card, current, authorized.binding);
         if (browserToolCardLeases.has(request.targetCardEpoch)) throw new Error('Browser Card is being operated; observe after it settles');
-        activity = browserToolActivityStart(card, request);
+        activity.handle = browserToolActivityStart(card, request);
         const snapshot = await card._browserControls.toolObserve(authorized.binding, request.options || {},
           { deadlineMs: request.deadlineMs });
         assertLiveNonPrivate(card, current, snapshot);
         if (browserToolRunBindings.get(key) !== authorized) throw new Error('Browser run was cancelled during observation');
         const observed = { requestId, status: 'observed', snapshot,
           navigationPolicy: browserToolNavigationPolicy(request.clientThreadId), timing: browserToolTiming({ receivedAtMs }) };
-        browserToolActivityEnd(activity, observed, false);
+        browserToolActivityEnd(activity.handle, observed, false);
+        activity.handle = null; // A later read-receipt failure must not end this activity twice.
         if (typeof canvasAnswerBriefingCap !== 'undefined' && canvasAnswerBriefingCap === true) recordLiveReadReceipt(request, card, snapshot, authorized); // EGDESK_CANVAS_ANSWER_BRIEFING (default off)
         return observed;
       }
       if (['allow-site', 'open-card', 'close-card', 'history'].includes(request.kind)) {
         if (authorized.permission !== 'interact') throw new Error('Browser interaction was not selected');
-        return await browserToolCardRequest(request, { key, card, authorized, requestId, receivedAtMs });
+        const result = await browserToolCardRequest(request, { key, card, authorized, requestId, receivedAtMs, activity });
+        browserToolActivityEnd(activity.handle, result, request.kind === 'history');
+        return result;
       }
       if (request.kind !== 'act' || authorized.permission !== 'interact') throw new Error('Browser interaction was not selected');
       if (browserToolRemainingBudget(request, receivedAtMs) <= 0) throw new Error('Browser action budget expired before dispatch');
@@ -47493,7 +47493,7 @@
         displayPoint: browserToolDisplayPoint(request.action, request.guard) };
       browserToolActionLeases.set(leaseId, actionLease);
       activityLease = actionLease;
-      activity = browserToolActivityStart(card, request);
+      activity.handle = browserToolActivityStart(card, request);
       let receipt, actorTiming = null, actorDialog = null;
       try {
         try { actionLease.projection = card._browserControls.toolPrepareAgentProjection?.(actionLease); } catch {}
@@ -47538,7 +47538,7 @@
       const dialog = browserToolDialog(actorDialog);
       const acted = { requestId, status: 'acted', receipt, ...(dialog ? { dialog } : {}),
         timing: browserToolTiming({ receivedAtMs, authorizedAtMs: actionLease.authorizedAtMs }, actorTiming) };
-      browserToolActivityEnd(activity, acted, true);
+      browserToolActivityEnd(activity.handle, acted, true);
       return acted;
     } catch (error) { return fail(error); }
   }
@@ -50646,18 +50646,58 @@
     }
     // ---- BRW-13: Agent activity on this Card (display; authority stays in the transport) ----
     const agentControl = { hold: null, inFlight: 0, count: 0, lastActiveAt: 0, timer: 0, popover: null, prior: null };
-    const activeBrowserTasks = new Set();
+    const activeBrowserTasks = new Map();
+    // H5 mirrors the active write window, not the badge or a standing grant.
+    // BRW-13 remains authoritative even without a camera controller. The opt-in
+    // L54 lock has its own explicit pause and handoff policy.
+    const activeBrowserWrites = new Map();
+    let writeController = null, agentControlDisposed = false;
+    const endBrowserWrite = () => {
+      const controller = writeController;
+      writeController = null;
+      try { controller?.endAgentCardWork(card.id); } catch {}
+    };
+    const hasBrowserWrite = () => {
+      if (card._cardLease || !card.isConnected || !(activeBrowserTasks.size || activeBrowserWrites.size)) return false;
+      // An activity frame alone does not confer a write. Match the active room
+      // to its live interaction grant, not an idle grant held by another room.
+      const rooms = new Set(activeBrowserTasks.values());
+      const now = Date.now();
+      for (const [ticket, { clientThreadId, deadlineMs }] of activeBrowserWrites) {
+        if (deadlineMs && now >= deadlineMs) activeBrowserWrites.delete(ticket);
+        else rooms.add(clientThreadId);
+      }
+      if (typeof browserToolRunBindings === 'undefined') return activeBrowserWrites.size > 0;
+      for (const [key, bound] of browserToolRunBindings) {
+        if (bound?.binding?.cardId === card.id && bound.permission === 'interact' && bound.clientThreadId &&
+            rooms.has(bound.clientThreadId) && !browserToolCancelledRuns.has(key)) return true;
+      }
+      return false;
+    };
+    const syncBrowserWrite = () => {
+      if (agentControlDisposed || agentControl.hold) return false;
+      if (!hasBrowserWrite()) { endBrowserWrite(); return false; }
+      const controller = state.agentCameraFollow;
+      if (controller && controller !== writeController) {
+        endBrowserWrite();
+        try { if (controller.beginAgentCardWork(card.id)?.allowed) writeController = controller; } catch {}
+      }
+      return true;
+    };
     card._browserTaskActivity = frame => {
+      if (agentControlDisposed || (frame?.cardId && frame.cardId !== card.id)) return;
       if (!frame) { activeBrowserTasks.clear(); card._cardLease?.reset('cleared'); }
       else {
         const key = JSON.stringify([frame.clientThreadId, frame.taskId]);
-        if (frame.phase === 'start' && !agentControl.hold) activeBrowserTasks.add(key);
+        if (frame.phase === 'start' && !agentControl.hold) activeBrowserTasks.set(key, frame.clientThreadId);
         else if (frame.phase === 'stop') activeBrowserTasks.delete(key);
         // L54: the lease is keyed by the run's thread, not by the segment's task: it spans segments and the chat model's turns between them.
         const leaseKey = typeof frame.clientThreadId === 'string' && frame.clientThreadId ? frame.clientThreadId : key;
         if (frame.phase === 'start') card._cardLease?.start(leaseKey, { hold: !!agentControl.hold });
         else if (frame.phase === 'stop') card._cardLease?.segmentEnd(leaseKey, { handoff: frame.reason === 'human_step' });
       }
+      if (!frame) activeBrowserWrites.clear();
+      syncBrowserWrite();
       refreshAgentControl();
     };
     const agentBadgeView = (now) => SurfaceState.browserAgentBadge({ hold: !!agentControl.hold,
@@ -50815,7 +50855,9 @@
       renderAgentTimeline();
     };
     const startAgentToolActivity = (request) => {
+      if (agentControlDisposed) return null;
       const startedAtMs = Date.now();
+      const write = request?.cardId === card.id && (request.kind === 'act' || request.kind === 'history') ? Symbol() : null;
       let ended = false;
       // The handle exists before any display work, so a display failure cannot strand inFlight.
       const activity = {
@@ -50823,6 +50865,8 @@
           if (ended) return;
           ended = true;
           agentControl.inFlight = Math.max(0, agentControl.inFlight - 1);
+          if (write && activeBrowserWrites.delete(write)) syncBrowserWrite();
+          if (agentControlDisposed) return;
           const outcome = response?.dialog || response?.dispatchPhase === 'unknown' ? 'unknown'
             : SurfaceState.browserAgentActivityOutcome({ request, response, inputAuthorized, prior: agentControl.prior });
           if (response?.status === 'observed') agentControl.prior = SurfaceState.browserAgentPriorReading(response.snapshot);
@@ -50831,6 +50875,10 @@
       };
       agentControl.inFlight++;
       card._cardLease?.beat();
+      if (write && !agentControl.hold) {
+        activeBrowserWrites.set(write, { clientThreadId: request.clientThreadId, deadlineMs: request.deadlineMs });
+        syncBrowserWrite();
+      }
       try { refreshAgentControl(); } catch {}
       return activity;
     };
@@ -50843,19 +50891,24 @@
     };
     // [일시중지]: the Stop revocation scoped to this Card; the Agent's next
     // request is refused while 대표님 operates it. Authorized input is not recalled.
-    const pauseAgentControl = () => {
-      if (agentControl.hold) return;
+    const pauseAgentControl = (reason) => {
+      if (agentControlDisposed || agentControl.hold) return;
       const threads = revokeBrowserToolCard(card.id);
       agentProjection.invalidate();
       activeBrowserTasks.clear();
       card._cardLease?.pause();
       agentControl.hold = { since: Date.now(), noticed: new Set() };
+      activeBrowserWrites.clear();
+      if (reason === 'pointerdown' || reason === 'keydown') {
+        try { writeController?.onHumanCardInteraction({ cardId: card.id, reason }); } catch {}
+      } else endBrowserWrite();
       for (const clientThreadId of threads) noticeAgentHold(clientThreadId);
       refreshAgentControl();
     };
     // Ending a hold grants nothing; only the menu's explicit '조작 허용' does.
     const endAgentHold = () => {
       if (!agentControl.hold) return false;
+      endBrowserWrite();
       agentControl.hold = null;
       agentControl.lastActiveAt = Date.now();
       refreshAgentControl();
@@ -50871,7 +50924,31 @@
       if (request?.kind === 'observe' || request?.kind === 'act') recordAgentToolActivity(request, 'refused', Date.now());
       return true;
     };
+    // A chrome click can also be an agent's DOM click. Require the actual page
+    // target and a trusted primary down or focused edit, never toolbar/handback.
+    const onBrowserPageInput = event => {
+      if (event.isTrusted !== true || event.isSynthesized === true || event.defaultPrevented) return;
+      if (!event.target || event.target !== xulBrowser) return;
+      if (event.type === 'pointerdown') {
+        if (event.button !== 0 || event.isPrimary === false) return;
+      } else {
+        if (document.activeElement !== xulBrowser) return;
+        const key = event.key || '';
+        const editing = event.ctrlKey || event.metaKey ? /^[vxzy]$/i.test(key)
+          : key.length === 1 || ['Backspace', 'Delete', 'Enter'].includes(key) || (key === 'Process' && event.isComposing);
+        if (!editing) return;
+      }
+      if (syncBrowserWrite()) pauseAgentControl(event.type);
+    };
+    card.addEventListener('pointerdown', onBrowserPageInput, true);
+    card.addEventListener('keydown', onBrowserPageInput, true);
     const disposeAgentControl = () => {
+      agentControlDisposed = true;
+      card.removeEventListener('pointerdown', onBrowserPageInput, true);
+      card.removeEventListener('keydown', onBrowserPageInput, true);
+      activeBrowserWrites.clear();
+      activeBrowserTasks.clear();
+      endBrowserWrite();
       if (agentControl.timer) window.clearTimeout(agentControl.timer);
       agentControl.timer = 0;
       closeAgentTimeline();

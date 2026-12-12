@@ -790,6 +790,9 @@ export function createAgentCameraFollowController({
     const resolveCardIdFromEvent = ev => {
       const card = findClosestInEvent(ev, ['.egd-canvas-card[id]:not([id=""])', '.egd-canvas-card[id]', '.egd-canvas-card'], { requireNonEmptyId: true });
       try {
+        // BRW-13 validates trusted page input on the Browser Card itself. A
+        // viewport hit alone also includes toolbar and permission controls.
+        if (typeof card?._browserControls?.toolUserHold === 'function') return null;
         return (typeof card?.id === 'string' && card.id) ? card.id : null;
       } catch {
         return null;

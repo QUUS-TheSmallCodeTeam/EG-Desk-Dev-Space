@@ -18161,7 +18161,7 @@ test('Browser Agent outcome never reports an unconfirmed result as success (REA 
 
 // The production transport (Stop-path revocation scoped to a Card + dispatch)
 // and the production Card block, wired as spawnBrowserCard wires them.
-function browserAgentControlHarness() {
+function browserAgentControlHarness(cardId = 'browser-a', agentCameraFollow = null, { BrowserGrant, spawnBrowserCard, recordLiveReadReceipt } = {}) {
   const slice = (start, end) => {
     const first = surfaceSource.indexOf(start);
     const last = surfaceSource.indexOf(end, first);
@@ -18171,9 +18171,14 @@ function browserAgentControlHarness() {
   const revokeSource = slice('  function revokeBrowserToolCard(cardId) {', '  function registerBrowserToolSelection(');
   const dispatchSource = slice('  function browserToolSameUrl(left, right) {', '  function attachBrowserToolTransport(');
   const blockSource = slice('    // ---- BRW-13: Agent activity on this Card', '    const browserToolBinding = (roomKey) => {');
+  const navigationSource = BrowserGrant ? [
+    'const browserToolThreadSites = new Map();',
+    slice('  function browserToolSiteForHost(', '  function browserToolNavigationPolicy('),
+    slice('  function browserToolNavigationAllowed(', '  // The grant if it still holds'),
+  ].join('\n') : '';
   const maps = { runBindings: new Map(), pendingBindings: new Map(), cancelled: new Map(), receipts: new Map(), cardLeases: new Map(),
     selections: new Map(), actionLeases: new Map(), stopped: new Set() };
-  const current = { cardId: 'browser-a', cardEpoch: 'card-generation-a', profileId: 'firefox-default', accountId: '',
+  const current = { cardId, cardEpoch: 'card-generation-a', profileId: 'firefox-default', accountId: '',
     accountStatus: 'unverified', userContextId: 0, engineAccountKey: 'codex:chatgpt:fixture@example.test', authorityEpoch: 1,
     url: 'https://shop.example/cart' };
   const windowGlobal = { innerWindowId: 201 };
@@ -18189,11 +18194,19 @@ function browserAgentControlHarness() {
     contains(target) { return target === this; }, getBoundingClientRect: () => ({ left: 40, bottom: 60 }), ...fields });
   const document = { activeElement: null, documentElement: { appended: [], appendChild(child) { this.appended.push(child); child.isConnected = true; } } };
   const agentBadge = node({ hidden: true }), agentHandButton = node({ hidden: true }), menuButton = node();
-  const card = { id: 'browser-a', isConnected: true, dataset: {}, classList: { contains: name => name === 'egd-browser-card' } };
+  const card = { id: cardId, isConnected: true, dataset: {}, classList: { contains: name => name === 'egd-browser-card' } };
+  const listeners = new Map();
+  card.addEventListener = (type, fn, capture) => { if (capture) listeners.set(type, fn); };
+  card.removeEventListener = (type, fn, capture) => { if (capture && listeners.get(type) === fn) listeners.delete(type); };
+  card.closest = selector => selector.includes('.egd-canvas-card') ? card : null;
+  const input = (type, extra = {}) => {
+    const event = { type, target: browser, isTrusted: true, button: 0, key: 'x', ...extra };
+    listeners.get(type)?.(event);
+  };
   card._browserControls = {
     toolBinding: () => ({ ...current }),
     toolBrowser: () => browser,
-    toolObserve: async () => { calls.observe++; return { cardId: 'browser-a', documentId: 'doc-1', revision: 2, url: current.url,
+    toolObserve: async () => { calls.observe++; return { cardId, documentId: 'doc-1', revision: 2, url: current.url,
       text: ['장바구니 0개'], interactiveElements: [{ ref: 'el_1', role: 'button', label: '담기' }] }; },
     toolAct: async (_binding, action, _guard, lease) => {
       calls.act++;
@@ -18204,25 +18217,26 @@ function browserAgentControlHarness() {
       calls.effects++;
       return { dispatchReceipt: { actor: 'JSWindowActor', eventDispatched: true, documentStillCurrent: true,
         clickInputRoute: 'dom-click-no-pointerdown', targetClickObserved: true },
-        after: { cardId: 'browser-a', documentId: 'doc-1', text: ['장바구니 1개'], interactiveElements: [] }, observation: null };
+        after: { cardId, documentId: 'doc-1', text: ['장바구니 1개'], interactiveElements: [] }, observation: null };
     },
   };
-  const doc = { getElementById: id => id === 'browser-a' ? card : null };
+  const doc = { getElementById: id => id === cardId ? card : null };
   let nonce = 0;
   const transport = new Function('document', 'ChatState', 'browserToolRunBindings', 'browserToolCancelledRuns',
     'browserToolRequestReceipts', 'browserToolCardLeases', 'browserToolUserSelections', 'browserToolPendingBindings',
     'browserToolActionLeases', 'browserToolStoppedRuns', 'chatBindingNonce', 'BROWSER_TOOL_REPLY_MARGIN_MS',
     'browserToolNavigationPolicy', 'revokeBrowserToolGrants', 'browserToolThreadGrants', 'browserToolGrantKey',
-    'browserToolRoomKeyFor', 'browserToolRoomKeyOf', 'browserToolBindingRooms',
-    `let browserToolFixtureLastAction = null;\nconst browserToolFixtureAuthorizationByCard = new Map();\n${revokeSource}\n${dispatchSource}\n` +
+    'browserToolRoomKeyFor', 'browserToolRoomKeyOf', 'browserToolBindingRooms', 'BrowserGrant', 'spawnBrowserCard',
+    'canvasAnswerBriefingCap', 'recordLiveReadReceipt',
+    `let browserToolFixtureLastAction = null;\nconst browserToolFixtureAuthorizationByCard = new Map();\n${navigationSource}\n${revokeSource}\n${dispatchSource}\n` +
     'return {browserToolDispatch,browserToolAuthorizePhysicalAction,revokeBrowserToolCard,browserToolCardPermission,createBrowserToolDialogObserver}')(doc,
     { knownCodexAccountKey: key => typeof key === 'string' && key.startsWith('codex:') }, maps.runBindings, maps.cancelled,
     maps.receipts, maps.cardLeases, maps.selections, maps.pendingBindings, maps.actionLeases, maps.stopped, () => `lease-${++nonce}`,
     Number(surfaceSource.match(/const BROWSER_TOOL_REPLY_MARGIN_MS = (\d+);/)[1]),
-    // BRW-05/11 state this harness does not exercise: default same-site policy, no standing grants.
+    // Same-site policy and no initial standing grants.
     () => ({ scope: 'same-site', allow: [], block: [], allowDowngrade: false }), () => 0, new Map(), (thread, cardId) => `${thread}\u0000${cardId}`,
     // L1 c25: no room-account flag in this harness: every binding is the default sign-in's
-    () => undefined, () => undefined, new WeakMap());
+    () => undefined, () => undefined, new WeakMap(), BrowserGrant, spawnBrowserCard, !!recordLiveReadReceipt, recordLiveReadReceipt);
   authorize = transport.browserToolAuthorizePhysicalAction;
   const timers = new Map();
   let timerSeq = 0;
@@ -18234,33 +18248,364 @@ function browserAgentControlHarness() {
     listeners: {}, style: {}, addEventListener(name, fn) { this.listeners[name] = fn; }, remove() { this.isConnected = false; },
     replaceChildren(...next) { this.children = next; }, contains(target) { return target === this || this.children.some(child => child?.contains?.(target)); },
     focus() { document.activeElement = this; } });
-  const state = { codexBridge: { noteBrowserUserControl: (clientThreadId, host) => notices.push([clientThreadId, host]) } };
+  const state = { agentCameraFollow, codexBridge: { noteBrowserUserControl: (clientThreadId, host) => notices.push([clientThreadId, host]) } };
   const block = new Function('card', 'window', 'document', 'SurfaceState', 'browserToolCardPermission', 'agentBadge', 'agentHandButton',
     'menuButton', 'browserAgentHistory', 'el', 'deskIcon', 'closeBrowserMenu', 'recordBrowserAgentAction', 'agentActionSeq',
     'browserState', 'state', 'browserDisplayHost', 'revokeBrowserToolCard', 'agentProjection', 'showBrowserMenu',
-    'createBrowserToolDialogObserver', 'xulBrowser',
+    'createBrowserToolDialogObserver', 'xulBrowser', 'browserToolRunBindings', 'browserToolCancelledRuns',
     `${blockSource}\nreturn { agentControl, refreshAgentControl, startAgentToolActivity, agentUserHold, pauseAgentControl,
       handBackAgentControl, endAgentHold, toggleAgentTimeline, disposeAgentControl };`)(
     card, window, document, Surface, transport.browserToolCardPermission, agentBadge, agentHandButton, menuButton,
     ({ limit } = {}) => structuredClone(history.slice(-limit)), el, () => el('svg'), () => {}, entry => history.push(entry), 0,
     { uri: 'https://shop.example/cart' }, state, url => new URL(url).hostname,
     cardId => { revokes.push(cardId); return transport.revokeBrowserToolCard(cardId); }, { invalidate() {} },
-    (anchor, options) => { menus.push([anchor, options]); }, transport.createBrowserToolDialogObserver, browser);
+    (anchor, options) => { menus.push([anchor, options]); }, transport.createBrowserToolDialogObserver, browser, maps.runBindings, maps.cancelled);
+  if (BrowserGrant) {
+    const browserState = { uri: current.url, history: ['https://shop.example/guide', current.url], historyIndex: 1 };
+    const historySource = [
+      slice('    const assertBrowserToolBinding = ', '    // REA 웹9: one shared wait'),
+      slice('    const assertGuardedDocumentCurrent = ', '    // BRW-05: an allowed other site'),
+      slice('    const browserToolHistory = async', '    // BRW-05 (D-B1): the person'),
+    ].join('\n');
+    browser.history = browserState.history;
+    card._browserControls.toolHistory = new Function('xulBrowser', 'browserState', 'browserToolBinding', 'browserToolRoomKeyOf',
+      'showAgentActivity', 'goBrowserBack', 'setAgentNavigationGuard', historySource + '\nreturn browserToolHistory;')(
+      browser, browserState, card._browserControls.toolBinding, () => undefined, () => {}, () => { calls.effects++; return true; }, () => {});
+  }
   card._browserControls.toolActivity = block.startAgentToolActivity;
   card._browserControls.toolUserHold = block.agentUserHold;
   let sequence = 0;
   const req = (kind, extra = {}) => ({ version: 1, requestId: `request-${++sequence}`, deadlineMs: Date.now() + 10000,
-    runId: 'run-a', clientThreadId: 'thread-a', cardId: 'browser-a', targetCardEpoch: 'card-generation-a', kind, ...extra });
+    runId: 'run-a', clientThreadId: 'thread-a', cardId, targetCardEpoch: 'card-generation-a', kind, ...extra });
   const select = (permission = 'interact', token = 'explicit-selection-a') => {
-    const value = { cardId: 'browser-a', cardEpoch: current.cardEpoch, profileId: current.profileId, accountId: current.accountId,
+    const value = { cardId, cardEpoch: current.cardEpoch, profileId: current.profileId, accountId: current.accountId,
       userContextId: current.userContextId, engineAccountKey: current.engineAccountKey, authorityEpoch: current.authorityEpoch,
       selectedUrl: current.url, permission, selectionToken: token, clientThreadId: 'thread-a', sourceId: 'selected-source-a' };
     maps.selections.set(token, { ...value, token, threadId: 'thread-a', usedRunId: null });
     return value;
   };
   return { ...maps, block, transport, dispatch: transport.browserToolDispatch, req, select, calls, card, agentBadge, agentHandButton,
-    menuButton, document, history, revokes, menus, notices, timers };
+    menuButton, document, history, revokes, menus, notices, timers, browser, input, listeners };
 }
+
+for (const follow of [false, true]) for (const type of ['pointerdown', 'keydown']) {
+  test(`BRW-13 H5: trusted page ${type} pauses only A with follow=${follow}, until explicit permission`, async () => {
+    const { createAgentCameraFollowController } = await import('../overlay/resources/EGDeskAgentCameraFollow.sys.mjs');
+    const cards = new Map(), viewport = new Map();
+    const ctrl = createAgentCameraFollowController({ resolveCardElement: id => cards.get(id) });
+    ctrl.attachInputListeners({ addEventListener: (k, f) => viewport.set(k, f), removeEventListener: k => viewport.delete(k) });
+    if (follow) ctrl.startFollowing({ runId: 'run-a' });
+    assert.equal(ctrl.isFollowing(), follow);
+    const a = browserAgentControlHarness('browser-a', ctrl), b = browserAgentControlHarness('browser-b', ctrl);
+    for (const h of [a, b]) {
+      cards.set(h.card.id, h.card);
+      assert.equal((await h.dispatch(h.req('bind', { selection: h.select() }))).status, 'bound');
+      h.card._browserTaskActivity({ phase: 'start', taskId: 'task', clientThreadId: 'thread-a' });
+      h.document.activeElement = h.browser;
+    }
+    const act = a.block.startAgentToolActivity(a.req('act', { action: { type: 'fill' } }));
+    const other = 'run-b\u0000browser-b\u0000epoch-b';
+    a.runBindings.set(other, { binding: { cardId: b.card.id }, permission: 'interact', clientThreadId: 'thread-b' });
+    a.selections.set('selection-b', { cardId: b.card.id });
+    a.pendingBindings.set(other, { selectionToken: 'selection-b' });
+    a.actionLeases.set('lease-b', { key: other, card: b.card });
+    a.pendingBindings.set('next\u0000browser-a\u0000epoch-a', { clientThreadId: 'thread-a' });
+    // The viewport sees the entire card, including its permission controls. It must
+    // not claim that a toolbar interaction paused work in the page.
+    viewport.get(type)({ type, target: a.agentHandButton, key: 'x', isTrusted: true, composedPath: () => [a.agentHandButton, a.card] });
+    assert.equal(ctrl.canAgentWriteCard(a.card.id), true);
+    a.input(type);
+    assert.deepEqual(a.revokes, ['browser-a']);
+    assert.equal(a.card._browserControls.toolUserHold(), true);
+    assert.equal(a.document.activeElement, a.browser);
+    assert.deepEqual([...a.runBindings.keys()], [other]);
+    assert.deepEqual([...a.pendingBindings.keys()], [other]);
+    assert.deepEqual([...a.selections.keys()], ['selection-b']);
+    assert.deepEqual([...a.actionLeases.keys()], ['lease-b']);
+    assert.equal(a.cancelled.has(other), false);
+    assert.equal(ctrl.canAgentWriteCard(a.card.id), false);
+    assert.equal(ctrl.canAgentWriteCard(b.card.id), true);
+    assert.equal(b.card._browserControls.toolUserHold(), false);
+    assert.equal(b.runBindings.size, 1);
+    assert.deepEqual(ctrl.getState().activeAgentWriteCardIds, ['browser-b']);
+    a.input(type);
+    act.end({ status: 'rejected' }, false);
+    a.card._browserTaskActivity({ phase: 'stop', taskId: 'task', clientThreadId: 'thread-a' });
+    assert.equal(ctrl.canAgentWriteCard(a.card.id), false);
+    assert.equal((await a.dispatch(a.req('act'))).status, 'rejected');
+    assert.equal((await a.dispatch(a.req('cancel'))).status, 'cancelled');
+    assert.equal(a.notices.length, 1);
+    assert.equal(a.calls.effects, 0);
+    a.block.handBackAgentControl();
+    assert.deepEqual([...a.runBindings.keys()], [other]);
+    assert.equal((await a.dispatch(a.req('act'))).status, 'rejected');
+    assert.equal(ctrl.getState().pausedAgentWriteCardIds.length, 0);
+    assert.equal(a.menus.length, 1);
+    assert.equal((await a.dispatch(a.req('bind', { runId: 'fresh', selection: a.select('interact', 'fresh-selection') }))).status, 'bound');
+    a.input(type);
+    assert.equal(a.revokes.length, 1, 'a fresh permission alone is not work');
+    b.block.disposeAgentControl();
+    assert.deepEqual(ctrl.getState().activeAgentWriteCardIds, []);
+    assert.equal(b.listeners.size, 0);
+    ctrl.destroy();
+  });
+}
+
+test('BRW-13 H5: idle grants, read-only work, toolbar, untrusted events, shortcuts and explicit page locks do not yield', async () => {
+  const h = browserAgentControlHarness();
+  const { binding } = await h.dispatch(h.req('bind', { selection: h.select() }));
+  h.input('pointerdown');
+  const read = h.block.startAgentToolActivity(h.req('observe'));
+  h.input('pointerdown');
+  read.end({ status: 'observed', snapshot: {} }, false);
+  h.input('pointerdown');
+  assert.equal(h.block.agentControl.hold, null);
+  h.card._browserTaskActivity({ phase: 'start', taskId: 'work', clientThreadId: 'thread-a' });
+  for (const type of ['pointerdown', 'keydown']) {
+    h.input(type, { target: h.menuButton });
+    h.input(type, { target: h.agentHandButton });
+    h.input(type, { target: h.card });
+    h.input(type, { isTrusted: false });
+    h.input(type, { isTrusted: undefined });
+    h.input(type, { defaultPrevented: true });
+  }
+  h.input('click'); h.input('input'); h.input('wheel'); h.input('pointerdown', { button: 1 });
+  h.input('pointerdown', { isSynthesized: true });
+  h.input('keydown'); // page not focused
+  h.document.activeElement = h.browser;
+  for (const key of ['Meta', 'Shift', 'Escape', 'Tab', 'Control', 'Alt']) h.input('keydown', { key });
+  h.input('keydown', { key: 'l', metaKey: true });
+  h.card._cardLease = { state: () => ({ state: 'agent' }) };
+  h.input('pointerdown'); h.input('keydown');
+  delete h.card._cardLease;
+  assert.deepEqual(h.revokes, []);
+  h.card._browserTaskActivity({ phase: 'stop', taskId: 'work', clientThreadId: 'thread-a' });
+  h.input('pointerdown');
+  assert.equal((await h.dispatch(h.req('observe', { binding, options: {} }))).status, 'observed');
+  h.card._browserTaskActivity({ phase: 'start', taskId: 'work', clientThreadId: 'thread-a' });
+  h.input('keydown', { key: '한', isComposing: true });
+  assert.equal(h.revokes.length, 1, 'direct typing works without a camera controller');
+});
+
+test('BRW-13 H5: direct input between dispatch and parent authorization stops the pending write', async () => {
+  const h = browserAgentControlHarness();
+  const { binding } = await h.dispatch(h.req('bind', { selection: h.select() }));
+  const act = h.card._browserControls.toolAct;
+  h.card._browserControls.toolAct = (...args) => { h.input('pointerdown'); return act(...args); };
+  const result = await h.dispatch(h.req('act', { binding, guard: { documentId: 'doc-1', revision: 2 }, action: { type: 'click', ref: 'el_1' } }));
+  assert.equal(result.status, 'rejected');
+  assert.equal(h.calls.effects, 0);
+  assert.equal(h.actionLeases.size, 0);
+  assert.equal(h.block.agentControl.inFlight, 0);
+  assert.equal(h.block.agentUserHold(), true);
+});
+
+test('BRW-13 H5: an idle interact grant cannot turn a different room’s read task into a write', async () => {
+  const h = browserAgentControlHarness();
+  assert.equal((await h.dispatch(h.req('bind', { selection: h.select('observe') }))).status, 'bound');
+  h.card._browserTaskActivity({ phase: 'start', taskId: 'read', clientThreadId: 'thread-a' });
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 0);
+  h.runBindings.set('idle', { binding: { cardId: h.card.id }, clientThreadId: 'other', permission: 'interact' });
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 0);
+  h.card._browserTaskActivity(null);
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 0);
+});
+
+test('BRW-13 H5: cancellation and late ends cannot revive work or drop a newer write', async () => {
+  const h = browserAgentControlHarness();
+  await h.dispatch(h.req('bind', { selection: h.select() }));
+  const old = h.block.startAgentToolActivity(h.req('act', { action: { type: 'click' } }));
+  h.card._browserTaskActivity(null);
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 0);
+  const current = h.block.startAgentToolActivity(h.req('act', { action: { type: 'click' } }));
+  old.end({ status: 'rejected' }, false);
+  old.end({ status: 'rejected' }, false);
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 1);
+  h.block.disposeAgentControl();
+  current.end({ status: 'rejected' }, false);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.listeners.size, 0);
+  assert.equal(h.block.agentControl.inFlight, 0);
+});
+
+test('BRW-13 H5: cancelled and expired activity does not capture later user input', async () => {
+  const h = browserAgentControlHarness();
+  await h.dispatch(h.req('bind', { selection: h.select() }));
+  h.card._browserTaskActivity({ phase: 'start', cardId: 'browser-b', taskId: 'other', clientThreadId: 'thread-a' });
+  const other = h.block.startAgentToolActivity(h.req('act', { cardId: 'browser-b', action: { type: 'click' } }));
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 0, 'wrong-card activity cannot yield this card');
+  other.end({ status: 'rejected' }, false);
+  const expired = h.block.startAgentToolActivity(h.req('history', { deadlineMs: Date.now() - 1 }));
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 0);
+  expired.end({ status: 'rejected' }, false);
+  h.card._browserTaskActivity({ phase: 'start', taskId: 'work', clientThreadId: 'thread-a' });
+  assert.equal((await h.dispatch(h.req('cancel'))).status, 'cancelled');
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 0);
+});
+
+test('BRW-13 H5: input already authorized stays unknown; no additional effect or automatic permission', async () => {
+  const h = browserAgentControlHarness();
+  const { binding } = await h.dispatch(h.req('bind', { selection: h.select() }));
+  const act = h.card._browserControls.toolAct;
+  h.card._browserControls.toolAct = async (...args) => {
+    const receipt = await act(...args);
+    assert.equal(h.calls.effects, 1);
+    h.input('pointerdown');
+    return receipt;
+  };
+  const request = () => h.req('act', { binding, guard: { documentId: 'doc-1', revision: 2 }, action: { type: 'click', ref: 'el_1' } });
+  const result = await h.dispatch(request());
+  assert.equal(result.status, 'rejected');
+  assert.equal(result.dispatchPhase, 'dispatched', 'the actor had already returned a receipt');
+  assert.equal(h.history.at(-1).outcome, 'unknown');
+  assert.equal((await h.dispatch(request())).status, 'rejected');
+  assert.equal(h.calls.effects, 1);
+});
+
+// Inspect calls *outside* the idempotent end guard: two ends must not pass as one.
+async function browserCardActivityHarness(options = {}) {
+  const BrowserGrant = await import('../overlay/resources/EGDeskBrowserGrant.sys.mjs');
+  const h = browserAgentControlHarness('browser-a', null, { BrowserGrant, ...options });
+  const { binding } = await h.dispatch(h.req('bind', { selection: h.select() }));
+  assert.ok(binding);
+  const controls = h.card._browserControls, starts = [], ends = [];
+  const start = controls.toolActivity;
+  controls.toolActivity = request => {
+    const activity = start(request);
+    starts.push(request.requestId);
+    return { end(response, authorized) {
+      ends.push([response.requestId, response.status, authorized]);
+      activity.end(response, authorized);
+    } };
+  };
+  const guard = { documentId: 'doc-1', revision: 2, url: binding.url, innerWindowId: 201, browsingContextId: 101 };
+  const request = h.req('history', { binding, historyAction: 'back', guard });
+  return { ...h, binding, request, controls, starts, ends };
+}
+
+for (const [reason, delay, error] of [
+  ['same-site', 1, null], ['outside-site', 1, /outside the allowed sites/],
+  ['stale-document', 1, /stale \[identity\]/], ['outside-site', 11000, /outside the allowed sites/],
+  ['sync throw', 1, /history failed/], ['async throw', 1, /history failed/],
+]) test(`BRW-13 history: ${reason} settles once before idle click at ${delay}ms`, async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 2000000 });
+  const h = await browserCardActivityHarness();
+  if (reason === 'outside-site') h.browser.history[0] = 'https://other.test/notes';
+  if (reason === 'stale-document') h.browser.browsingContext.currentWindowGlobal = { innerWindowId: 202 };
+  if (reason === 'sync throw') h.controls.toolHistory = () => { throw new Error('history failed'); };
+  if (reason === 'async throw') h.controls.toolHistory = async () => { throw new Error('history failed'); };
+  const result = await h.dispatch(h.request);
+  assert.equal(result.status, error ? 'rejected' : 'acted');
+  if (error) assert.match(result.error, error);
+  assert.equal(h.calls.effects, error ? 0 : 1);
+  assert.deepEqual(h.starts, [h.request.requestId]);
+  assert.deepEqual(h.ends, [[h.request.requestId, result.status, !error]]);
+  assert.equal(h.block.agentControl.inFlight, 0);
+  assert.deepEqual(h.history.map(row => row.outcome), [error ? 'refused' : 'unknown']);
+  t.mock.timers.tick(delay);
+  h.input('pointerdown');
+  assert.equal(h.block.agentControl.hold, null);
+  assert.deepEqual(h.revokes, []);
+  assert.equal(h.runBindings.size, 1);
+  assert.equal((await h.dispatch(h.req('observe', { binding: h.binding }))).status, 'observed');
+});
+
+for (const stop of ['cancel', 'pointerdown']) for (const moved of [false, true]) {
+  test(`BRW-13 history: ${stop} during an active move, dispatched=${moved}, settles once`, async () => {
+    const h = await browserCardActivityHarness();
+    const original = h.controls.toolHistory;
+    const release = Promise.withResolvers();
+    h.controls.toolHistory = async (...args) => {
+      const receipt = moved ? await original(...args) : null;
+      await release.promise;
+      if (!receipt) throw new Error('stopped before move');
+      return receipt;
+    };
+    const pending = h.dispatch(h.request);
+    assert.equal(h.block.agentControl.inFlight, 1);
+    assert.equal(h.calls.effects, Number(moved));
+    if (stop === 'cancel') assert.equal((await h.dispatch(h.req('cancel'))).status, 'cancelled');
+    else h.input('pointerdown');
+    assert.equal(!!h.block.agentControl.hold, stop === 'pointerdown');
+    assert.equal(h.runBindings.size, 0);
+    assert.deepEqual(h.ends, []);
+    release.resolve();
+    const result = await pending;
+    assert.equal(result.status, 'rejected');
+    assert.match(result.error, moved ? /outcome is unknown/ : /stopped before move/);
+    assert.deepEqual(h.starts, [h.request.requestId]);
+    assert.deepEqual(h.ends, [[h.request.requestId, 'rejected', moved]]);
+    assert.equal(h.block.agentControl.inFlight, 0);
+    assert.deepEqual(h.history.map(row => row.outcome), [moved ? 'unknown' : 'refused']);
+    assert.equal(h.calls.effects, Number(moved));
+    assert.equal(h.revokes.length, stop === 'pointerdown' ? 1 : 0);
+  });
+}
+
+for (const kind of ['allow-site', 'open-card']) test(`BRW-13 history sibling: ${kind} failure settles once`, async () => {
+  const h = await browserCardActivityHarness({ spawnBrowserCard: () => null });
+  h.controls.toolAskSite = async () => { throw new Error('question failed'); };
+  const request = h.req(kind, { binding: h.binding, site: 'other.test', url: 'https://shop.example/next' });
+  const result = await h.dispatch(request);
+  assert.equal(result.status, 'rejected');
+  assert.match(result.error, kind === 'allow-site' ? /question failed/ : /could not be opened/);
+  assert.deepEqual(h.starts, [request.requestId]);
+  assert.deepEqual(h.ends, [[request.requestId, 'rejected', false]]);
+  assert.equal(h.block.agentControl.inFlight, 0);
+});
+
+for (const kind of ['allow-site', 'open-card']) test(`BRW-13 history sibling: ${kind} success settles once`, async () => {
+  const h = await browserCardActivityHarness({ spawnBrowserCard: () => ({ dataset: {}, _browserControls: {
+    toolBinding: () => ({ ...h.binding, cardId: 'browser-b', cardEpoch: 'card-generation-b' }),
+  } }) });
+  h.controls.toolAskSite = async () => 'allowed';
+  const request = h.req(kind, { binding: h.binding, site: 'other.test', url: 'https://shop.example/next' });
+  const result = await h.dispatch(request);
+  assert.equal(result.status, kind === 'allow-site' ? 'site-allowed' : 'card-opened');
+  assert.deepEqual(h.starts, [request.requestId]);
+  assert.deepEqual(h.ends, [[request.requestId, result.status, false]]);
+  assert.equal(h.block.agentControl.inFlight, 0);
+});
+
+test('BRW-13 history sibling: a late read-receipt exception cannot settle an observation twice', async () => {
+  const h = await browserCardActivityHarness({ recordLiveReadReceipt() { throw new Error('read receipt failed'); } });
+  const request = h.req('observe', { binding: h.binding });
+  assert.match((await h.dispatch(request)).error, /read receipt failed/);
+  assert.deepEqual(h.starts, [request.requestId]);
+  assert.deepEqual(h.ends, [[request.requestId, 'observed', false]]);
+  assert.equal(h.block.agentControl.inFlight, 0);
+});
+
+test('BRW-13 history: preflight and retries own no extra handle; a failed overlap cannot drop the pending write', async () => {
+  const h = await browserCardActivityHarness();
+  const invalid = h.req('history', { binding: h.binding, historyAction: 'back' });
+  assert.equal((await h.dispatch(invalid)).status, 'rejected');
+  assert.deepEqual(h.starts, []);
+  const release = Promise.withResolvers();
+  h.controls.toolHistory = () => release.promise;
+  const pending = h.dispatch(h.request);
+  const retry = h.dispatch(h.request);
+  h.controls.toolHistory = async () => { throw new Error('other move rejected'); };
+  const other = { ...h.request, requestId: 'other' };
+  assert.match((await h.dispatch(other)).error, /other move rejected/);
+  assert.deepEqual(h.starts, [h.request.requestId, other.requestId]);
+  assert.deepEqual(h.ends, [[other.requestId, 'rejected', false]]);
+  assert.equal(h.block.agentControl.inFlight, 1);
+  h.input('pointerdown');
+  assert.equal(h.revokes.length, 1);
+  release.reject(new Error('move stopped'));
+  assert.equal(await retry, await pending);
+  assert.deepEqual(h.ends, [[other.requestId, 'rejected', false], [h.request.requestId, 'rejected', false]]);
+  assert.equal(h.block.agentControl.inFlight, 0);
+});
 
 test('compact Browser Agent status preserves reading, acting and user-control meanings in the actual renderer', () => {
   const h = browserAgentControlHarness();
