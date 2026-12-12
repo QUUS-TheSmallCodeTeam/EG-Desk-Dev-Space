@@ -969,3 +969,37 @@ test('Concept flow: a short pill can use a clear exterior lane instead of disapp
   assertFlowClear(retained.d, frames, -0.5);
   ctrl.destroy();
 });
+
+test('Concept flow: at Macro-Fold 42% zoom, inverse-scaled Korean flow labels float cleanly above narrow horizontal corridors instead of hiding', () => {
+  const doc = createFakeDocument();
+  const makeElement = doc.createElement;
+  doc.createElement = tag => {
+    const el = makeElement(tag);
+    if (tag === 'span') Object.defineProperty(el, 'offsetWidth', { get: () => 116 });
+    return el;
+  };
+  const frames = [
+    { frameId: 'f1', bounds: { x: 120, y: 160, width: 556, height: 274 } },
+    { frameId: 'f2', bounds: { x: 780, y: 160, width: 556, height: 274 } },
+    { frameId: 'f3', bounds: { x: 1440, y: 160, width: 556, height: 274 } },
+  ];
+  const links = [
+    { fromFrameId: 'f1', toFrameId: 'f2', label: '문의 정리 → 비교' },
+    { fromFrameId: 'f2', toFrameId: 'f3', label: '비교 → 최종 배포' },
+  ];
+  const store = EntityFrames.createEntityFrameStore();
+  store.hydrate({ frames, conceptLinks: links });
+  const ctrl = EntityFrames.createEntityFrameController(doc, { store, container: doc.body });
+  ctrl.syncAll();
+  const host = doc.body.querySelector('[data-testid="entity-frame-flow-labels"]');
+  Object.defineProperty(host, 'firstChild', { get: () => host.children[0] });
+  ctrl.syncZoomLod(0.42);
+  const pills = doc.body.querySelectorAll('[data-testid="entity-frame-flow-label"]');
+  assert.equal(pills.length, 2);
+  for (const pill of pills) {
+    assert.notEqual(pill.style.visibility, 'hidden', `${pill.textContent} stays visible at 42% Macro-Fold zoom`);
+    const topY = parseFloat(pill.style.top);
+    assert.ok(topY < 160 || topY > 434, `pill floats cleanly outside frame band (got y=${topY})`);
+  }
+  ctrl.destroy();
+});

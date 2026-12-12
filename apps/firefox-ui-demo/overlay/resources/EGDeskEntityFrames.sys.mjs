@@ -1300,6 +1300,18 @@ function placeFlowLabels(labels, boxes, routes, zoom) {
     // Opposite side, then either side of a vertical run. Never float far away.
     candidates.push({ x, y: y + 2 * gap },
       { x: x - width / 2 - 14, y: y + gap }, { x: x + width / 2 + 14, y: y + gap });
+    // When adjacent horizontal frames sit closer than the inverse-scaled pill width (e.g. Macro-Fold zoom),
+    // float the pill cleanly just above or below the bordering frame band instead of hiding the flow label.
+    const bandBoxes = boxes.filter(b => b.x <= x + width / 2 + 12 && b.x + b.width >= x - width / 2 - 12
+      && b.y <= y + height + 24 && b.y + b.height >= y - height - 24);
+    if (bandBoxes.length) {
+      const bandTop = Math.min(...bandBoxes.map(b => b.y));
+      const bandBottom = Math.max(...bandBoxes.map(b => b.y + b.height));
+      candidates.push(
+        { x, y: Math.floor(bandTop - 14 + gap - height / 2) },
+        { x, y: Math.ceil(bandBottom + 14 + gap + height / 2) },
+      );
+    }
     const anchor = candidates.find(p => {
       const left = p.x - width / 2; const top = p.y - gap - height / 2;
       // Include 1px for rounded offsetWidth/offsetHeight at inverse zoom.
