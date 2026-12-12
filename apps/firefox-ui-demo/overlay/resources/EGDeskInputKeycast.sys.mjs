@@ -88,8 +88,7 @@ function getTagLower(node) {
   return '';
 }
 
-function isEditableElementNode(node) {
-  const tag = getTagLower(node);
+function isEditableElementNode(node, tag) {
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
   try {
     if (node.isContentEditable === true) return true;
@@ -105,11 +104,13 @@ function isEditableElementNode(node) {
   return false;
 }
 
-function sensitiveKeycastAncestor(target, visited) {
-  return closestMatch(target, (node) => {
+function classifyKeycastPath(target, visited) {
+  // Record editing evidence in the existing walk. Only a sensitive match
+  // can stop it: a later ancestor may still veto the entire display.
+  let editable = false;
+  const sensitive = closestMatch(target, (node) => {
     const tag = getTagLower(node);
-    const type = getAttr(node, 'type').toLowerCase();
-    if (tag === 'input' && type === 'password') return true;
+    if (tag === 'input' && getAttr(node, 'type').toLowerCase() === 'password') return true;
     if (getAttr(node, 'data-egd-sensitive-input') === 'true') return true;
     try {
       if (node.dataset?.egdSensitiveInput === 'true') return true;
@@ -118,7 +119,9 @@ function sensitiveKeycastAncestor(target, visited) {
     try {
       if (node.dataset?.codexRole === 'auth') return true;
     } catch {}
-    if (tag === 'input' || tag === 'textarea' || isEditableElementNode(node)) {
+    if (tag === 'browser' || tag === 'iframe' || tag === 'webview') editable = true;
+    if (isEditableElementNode(node, tag)) {
+      editable = true;
       const hint = [
         getAttr(node, 'name'),
         getAttr(node, 'id'),
@@ -131,6 +134,7 @@ function sensitiveKeycastAncestor(target, visited) {
     }
     return false;
   }, visited);
+  return sensitive ? 'sensitive' : editable ? 'editable' : 'none';
 }
 
 /**
@@ -142,17 +146,7 @@ function sensitiveKeycastAncestor(target, visited) {
  * - 'none': non-editable surface (canvas, desk chrome, cards).
  */
 export function classifyKeycastTarget(target) {
-  if (!target) return 'none';
-  if (sensitiveKeycastAncestor(target)) return 'sensitive';
-
-  const editableAncestor = closestMatch(target, (node) => {
-    const tag = getTagLower(node);
-    if (tag === 'browser' || tag === 'iframe' || tag === 'webview') return true;
-    return isEditableElementNode(node);
-  });
-  if (editableAncestor) return 'editable';
-
-  return 'none';
+  return classifyKeycastPath(target);
 }
 
 export function normalizeKeyToken(ev) {
@@ -591,18 +585,22 @@ export function mountKeycastHud({
   // An earlier shortcut listener can move focus mid-dispatch. Keep the usual
   // target for ordinary actions, but never let it hide a sensitive origin,
   // composed ancestor or current focus. Only inspect exposed focus paths.
-  const displayContext = (ev) => {
+  const displayContext = (ev, preferEditable = false) => {
     const visited = new Set();
-    let target = null, sensitive = false;
+    let target = null, editableTarget = null, sensitive = false;
     const inspect = (node) => {
       let el = unwrapElementNode(node);
       if (!el || sensitive) return;
       target ??= el;
       for (let depth = 0; el && depth < 64; depth++) {
-        if (sensitiveKeycastAncestor(el, visited)) {
+        // A composed path often repeats ancestors. Still check their exposed
+        // shadow focus even when the ancestor itself has already been seen.
+        const kind = visited.has(el) ? 'none' : classifyKeycastPath(el, visited);
+        if (kind === 'sensitive') {
           sensitive = true;
           return;
         }
+        if (preferEditable && kind === 'editable') editableTarget ??= el;
         try { el = el.shadowRoot?.activeElement; } catch { break; }
       }
     };
@@ -617,14 +615,16 @@ export function mountKeycastHud({
     } catch {}
     try { inspect(ev?.target); } catch {}
     try { inspect(doc.activeElement); } catch {}
-    if (!sensitive) return { target };
+    if (!sensitive) return { target: editableTarget ?? target };
     pointerDown = dragging = false;
     stateMachine.clearAll();
     render();
     return null;
   };
   const onKeyDown = (ev) => {
-    const context = displayContext(ev);
+    // Only keystrokes follow the editor behind a retargeted host. Pointer
+    // gestures still belong to their original surface, not the focused field.
+    const context = displayContext(ev, true);
     if (!context) return;
     stateMachine.onKeyDown(ev, context);
     render();

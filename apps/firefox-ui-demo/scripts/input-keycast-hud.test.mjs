@@ -182,6 +182,56 @@ function keycastEventFixture() {
   return { doc, hud, send, empty };
 }
 
+for (const route of ['composed', 'shadow', 'nested', 'explicit', 'target', 'focus', 'text ancestor', 'frame']) {
+  test(`Keycast keydown honors exposed editing behind a plain original host: ${route}`, () => {
+    const { doc, hud, send, empty } = keycastEventFixture();
+    const host = { tagName: 'DIV' }, edit = { tagName: 'INPUT', type: 'text' };
+    const path = [host];
+    const event = { target: host, originalTarget: host, composedPath: () => path };
+    doc.activeElement = host;
+    if (route === 'composed') path.unshift(edit);
+    if (route === 'shadow') host.shadowRoot = { activeElement: edit };
+    if (route === 'nested') host.shadowRoot = { activeElement: { tagName: 'DIV', shadowRoot: { activeElement: edit } } };
+    if (route === 'explicit') event.explicitOriginalTarget = edit;
+    if (route === 'target') event.target = edit;
+    if (route === 'focus') doc.activeElement = edit;
+    if (route === 'text ancestor') path.unshift({ nodeType: 3, parentNode: { tagName: 'SPAN', parentElement: { isContentEditable: true } } });
+    if (route === 'frame') path.unshift({ tagName: 'BROWSER' });
+    for (const [key, code] of [['Q', 'KeyQ'], ['&', 'Digit7'], ['Shift', 'ShiftLeft']]) {
+      send('keydown', { ...event, key, code, shiftKey: true }); empty();
+      send('keyup', { ...event, key, code, shiftKey: false }); empty();
+    }
+    for (const [fields, expected] of [[{ key: 'q', ctrlKey: true }, '⌃+Q'], [{ key: 'Escape' }, 'Esc'], [{ key: 'Enter' }, 'Enter']]) {
+      send('keydown', { ...event, ...fields });
+      assert.equal(hud.stateMachine.snapshot().at(-1)?.signature, expected);
+      send('blur', {}); empty();
+    }
+    // Finding an editor must not terminate the scan before a sensitive node.
+    path.push({ tagName: 'INPUT', type: 'password' });
+    send('keydown', { ...event, key: 'q', ctrlKey: true }); empty();
+    hud.dispose();
+  });
+}
+
+test('Keycast keeps toolbar shifted keys and pointer targets distinct from editing evidence', () => {
+  const { doc, hud, send, empty } = keycastEventFixture();
+  const toolbar = { tagName: 'BUTTON' }, edit = { tagName: 'TEXTAREA' };
+  doc.activeElement = toolbar;
+  for (const [key, code, signature] of [['Q', 'KeyQ', '⇧+Q'], ['&', 'Digit7', '⇧+7']]) {
+    send('keydown', { target: toolbar, key, code, shiftKey: true });
+    assert.equal(hud.stateMachine.snapshot().at(-1)?.signature, signature);
+    send('blur', {}); empty();
+  }
+  send('keydown', { target: toolbar, key: ' ', code: 'Space' });
+  doc.activeElement = edit;
+  send('pointerdown', { target: toolbar, button: 0 });
+  send('pointermove', { target: toolbar, clientX: 12 });
+  assert.equal(hud.stateMachine.snapshot().at(-1)?.signature, 'Space+드래그');
+  send('pointerup', { target: toolbar });
+  send('blur', {}); empty();
+  hud.dispose();
+});
+
 for (const target of [{ tagName: 'INPUT', type: 'password' }, { tagName: 'INPUT', name: 'api_key' },
   { tagName: 'TEXTAREA', parentElement: { dataset: { codexRole: 'auth' } } },
   { tagName: 'BUTTON', parentElement: { dataset: { egdSensitiveInput: 'true' } } }]) {
