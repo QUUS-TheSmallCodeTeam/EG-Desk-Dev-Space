@@ -643,6 +643,115 @@ test('GET /v1/resource-utilization guarantees non-perishable paid credit has zer
   }
 })
 
+async function resourceSnapshot(options, pathname = '/v1/resource-utilization') {
+  const handle = createResourceUtilizationHttpHandler({
+    guard: () => true,
+    send: (res, status, body) => { res.status = status; res.body = body },
+    now: () => NOW_MS,
+    readTelemetry: () => ({ cpuPct: 10, memUsedRatio: 0.4, diskFreeGb: 57 }),
+    quotasOverride: [{ engineId: 'synthetic', perishable: true, usedRatio: 0.06, windowStartMs: NOW_MS - 23 * HOUR_MS, resetsAtMs: NOW_MS + HOUR_MS }],
+    ...options,
+  })
+  const res = {}
+  await handle({ method: 'GET' }, res, { pathname })
+  assert.equal(res.status, 200)
+  return res.body
+}
+
+test('resource snapshot reads SQLite once per request and preserves custom duplicate reports', async t => {
+  const store = openOntologyStore({ dbPath: ':memory:' })
+  t.after(() => store.close())
+  store.importGraph(buildSyntheticOntologyGraph())
+  const read = store.readGraph.bind(store)
+  const reference = await resourceSnapshot({ getOntologyStore: () => ({ readGraph: read }) })
+  let reads = 0
+  store.readGraph = () => { reads++; return read() }
+  const options = { getOntologyStore: () => store }
+  assert.deepEqual(await resourceSnapshot(options), reference)
+  assert.equal(reads, 1)
+  const brief = await resourceSnapshot(options, '/v1/resource-utilization/brief')
+  assert.deepEqual(brief.evaluation, reference.evaluation)
+  assert.equal(reads, 2)
+
+  let calls = 0
+  store.findNearDuplicateSubjects = async function (...args) {
+    assert.equal(this, store)
+    assert.equal(args.length, 0)
+    calls++
+    return { counts: { near_duplicate_subject: 37 } }
+  }
+  assert.equal((await resourceSnapshot(options)).backlog.nearDuplicateTopics, 37)
+  assert.equal(calls, 1)
+  store.findNearDuplicateSubjects = async () => { throw new Error('synthetic failure') }
+  assert.deepEqual(await resourceSnapshot(options), reference)
+  assert.equal(reads, 4)
+})
+
+test('resource snapshot respects ratio overrides, explicit unavailability and invalid samples', async () => {
+  const ratio = { cpuLoadRatio: 0.1, memUsedRatio: 0.25, diskUsedRatio: 0.2 }
+  const sample = { cpu: { status: 'ok', percent: 10 }, memory: { status: 'ok', percent: 25 }, disk: { status: 'ok', totalBytes: 100 * GIB, usedBytes: 20 * GIB } }
+  const options = { readTelemetry: null, backlogOverride: { activeGoals: 1 } }
+  for (const [telemetryOverride, expected] of [[ratio, true], [{ ...ratio, cpuLoadRatio: 0.99 }, false], [{ ...ratio, diskUsedRatio: 1 }, false]]) {
+    const snapshot = await resourceSnapshot({ ...options, telemetryOverride })
+    assert.equal(snapshot.telemetry.cpuPct, telemetryOverride.cpuLoadRatio * 100)
+    assert.equal(snapshot.surplusSandboxPlan.eligible, expected)
+  }
+  for (const source of [
+    { readTelemetry: () => ratio, telemetryOverride: { telemetryAvailable: false } },
+    { sampleSystemResources: () => ({ ...sample, memory: { status: 'ok', percent: -1 } }) },
+    { sampleSystemResources: () => ({ ...sample, disk: { ...sample.disk, usedBytes: -1 } }) },
+  ]) {
+    const snapshot = await resourceSnapshot({ ...options, ...source })
+    assert.equal(snapshot.evaluation.telemetryAvailable, false)
+    assert.equal(snapshot.surplusSandboxPlan.eligible, false)
+  }
+})
+
+test('resource snapshot explains actual wiki maintenance or missing readings without promising execution', async () => {
+  const options = { backlogOverride: {}, getWikiHealth: () => ({ health: { expired: { count: 2 } } }) }
+  const wiki = await resourceSnapshot(options)
+  assert.equal(wiki.surplusSandboxPlan.eligible, true)
+  assert.match(wiki.evaluation.explanation, /만료 기억 2건/)
+  const missing = await resourceSnapshot({ ...options, readTelemetry: () => null })
+  assert.match(missing.evaluation.explanation, /기기 상태를 확인할 수 없/)
+  for (const scenario of [options, { ...options, readTelemetry: () => null }]) {
+    const { evaluation, brief } = await resourceSnapshot(scenario, '/v1/resource-utilization/brief')
+    assert.equal(brief.subtitle, evaluation.explanation)
+    assert.doesNotMatch(JSON.stringify(brief), /밀린 정리 항목이 없|안정적으로 유지|안정 운행 중|별도의 배경 작업이 필요하지 않아/)
+    assert.equal(validateVisualBrief(brief).ok, true)
+  }
+  const malformed = await resourceSnapshot({ getWikiHealth: () => ({ staleReferences: [null, {}, ''], expired: { count: Infinity } }) })
+  assert.equal(malformed.surplusSandboxPlan.eligible, false)
+})
+
+test('resource snapshot rejects missing host readings even with a real goal and wiki work', async () => {
+  const options = {
+    getOntologyStore: () => ({ readGraph: () => ({ nodes: [{ id: 'g', type: 'goal' }] }) }),
+    getWikiHealth: () => ({ health: { expired: { count: 1 } } }),
+  }
+  for (const source of [
+    { readTelemetry: () => null },
+    { readTelemetry: async () => { throw new Error('synthetic failure') } },
+    { readTelemetry: () => ({}) },
+    { readTelemetry: () => ({ cpuPct: 10, memUsedRatio: 0.4 }) },
+    { readTelemetry: null, telemetryOverride: { cpuPct: 10 } },
+    { readTelemetry: () => ({ cpuPct: NaN, memUsedRatio: 0.4, diskFreeGb: 57 }) },
+    { readTelemetry: () => extractBridgeTelemetry({ sample: null }) },
+    { readTelemetry: null, sampleSystemResources: () => null },
+  ]) {
+    const { evaluation, surplusSandboxPlan: plan } = await resourceSnapshot({ ...options, ...source })
+    assert.ok(evaluation.backlogValue > 0 && evaluation.expiryPressure > 0)
+    assert.equal(plan.eligible, false)
+    assert.deepEqual(plan.tasks, [])
+    assert.equal(evaluation.initiative, 0)
+    assert.deepEqual(evaluation.suggestedBacklogActions, [])
+  }
+  const valid = await resourceSnapshot({ ...options, getWikiHealth: () => null })
+  assert.equal(valid.surplusSandboxPlan.eligible, true)
+  assert.equal(valid.surplusSandboxPlan.tasks.length, 3)
+  assert.equal(valid.evaluation.suggestedBacklogActions[0].backlogKey, 'activeGoals')
+})
+
 test('GET /v1/resource-utilization fails safely when ontology store is uninitialized or throws, and adapters handle malformed inputs', async t => {
   const monitor = makeSyntheticMonitor({ cpuPct: 14, memUsedRatio: 0.4, diskFreeGb: 70 })
   await monitor.sample()
@@ -683,6 +792,8 @@ test('GET /v1/resource-utilization fails safely when ontology store is uninitial
     activeProjects: 0,
   })
   assert.equal(res.json.evaluation.backlogValue, 0)
+  assert.equal(res.json.surplusSandboxPlan.eligible, false)
+  assert.deepEqual(res.json.surplusSandboxPlan.tasks, [])
   assert.equal(res.json.evaluation.initiative, 0)
   assert.deepEqual(res.json.evaluation.suggestedBacklogActions, [])
 

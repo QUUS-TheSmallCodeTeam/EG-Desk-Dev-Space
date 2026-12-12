@@ -23,6 +23,7 @@ import path from 'node:path'
 
 import { guardBridgeRequest, readJsonBody, sendJson } from './codex-bridge-http.mjs'
 import { findNearDuplicateSubjects } from './egdesk-ontology-lint.mjs'
+import { OntologyStore } from './egdesk-ontology-store.mjs'
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
@@ -98,17 +99,32 @@ function sanitizeEngineId(value, index) {
 
 const VALID_MEM_BASES = new Set(['macos-vm-stat-active', 'os-freemem'])
 
+function validReading(value, max) {
+  return Number.isFinite(value) && value >= 0 && value <= max
+}
+
+// Display defaults are not evidence of an idle host. Preserve this distinction
+// across the bridge adapter and normalization without changing the telemetry wire shape.
+function hasHostReadings(src) {
+  return src.telemetryAvailable !== false && validReading(src.memUsedRatio, 1) && (
+    (validReading(src.cpuPct, 100) && Number.isFinite(src.diskFreeGb) && src.diskFreeGb >= 0) ||
+    (src.cpuPct == null && src.diskFreeGb == null && validReading(src.cpuLoadRatio, 1) && validReading(src.diskUsedRatio, 1))
+  )
+}
+
 function normalizeTelemetry(telemetry) {
   const src = telemetry && typeof telemetry === 'object' ? telemetry : {}
-  const cpuPct = Math.min(100, nonNegNumber(src.cpuPct, 0))
+  // Ratio-only callers can still report a saturated CPU or a full volume.
+  // A non-full ratio alone cannot be converted to GiB without the volume size.
+  const cpuPct = Math.min(100, nonNegNumber(src.cpuPct, 100 * clamp01(src.cpuLoadRatio)))
   const memUsedRatio = clamp01(src.memUsedRatio ?? 0)
-  const diskFreeGb = nonNegNumber(src.diskFreeGb, 100)
+  const diskFreeGb = nonNegNumber(src.diskFreeGb, src.diskUsedRatio === 1 ? 0 : 100)
   const batteryPct = Math.min(100, nonNegNumber(src.batteryPct, 100))
   const onAcPower = src.onAcPower === false ? false : true
   const userForegroundActive = src.userForegroundActive === true
   const activeWorkers = Math.floor(nonNegNumber(src.activeWorkers, 0))
   const memBasis = typeof src.memBasis === 'string' && VALID_MEM_BASES.has(src.memBasis) ? src.memBasis : null
-  return {
+  const normalized = {
     cpuPct,
     memUsedRatio,
     diskFreeGb,
@@ -118,6 +134,8 @@ function normalizeTelemetry(telemetry) {
     activeWorkers,
     ...(memBasis ? { memBasis } : {}),
   }
+  if (!hasHostReadings(src)) Object.defineProperty(normalized, 'telemetryAvailable', { value: false })
+  return normalized
 }
 
 function normalizePolicy(policy) {
@@ -176,6 +194,16 @@ function inferWindowMs(q, remainingMs) {
   return Math.max(remainingMs, 5 * HOUR_MS)
 }
 
+// Raw inputs can use any of the four local window units. A missing or
+// malformed reading is not an observation of zero consumption.
+function quotaUsedRatio(q) {
+  // Keep finite overages saturated: dropping them could erase a paid-credit veto.
+  if (q.usedRatio != null) return Number.isFinite(q.usedRatio) && q.usedRatio >= 0 ? Math.min(q.usedRatio, 1) : null
+  if (q.usedPct != null) return Number.isFinite(q.usedPct) && q.usedPct >= 0 ? Math.min(q.usedPct / 100, 1) : null
+  if (q.remainingRatio != null) return validReading(q.remainingRatio, 1) ? 1 - q.remainingRatio : null
+  return validReading(q.remainingPct, 100) ? 1 - q.remainingPct / 100 : null
+}
+
 function evaluateQuotas(quotas, nowMs) {
   const list = Array.isArray(quotas) ? quotas : []
   const expiryValues = []
@@ -188,7 +216,8 @@ function evaluateQuotas(quotas, nowMs) {
     if (!q || typeof q !== 'object') continue
     const engineId = sanitizeEngineId(q.engineId, i)
     const label = typeof q.label === 'string' && q.label.trim() ? q.label.trim() : engineId
-    const usedRatio = clamp01(q.usedRatio ?? 0)
+    const usedRatio = quotaUsedRatio(q)
+    if (usedRatio === null) continue
     const remainingRatio = clamp01(1 - usedRatio)
     const isPaidCredit = q.isPaidCredit === true
     const hasReset = Number.isFinite(q.resetsAtMs)
@@ -334,6 +363,9 @@ function buildKoreanExplanation({
   hasPaidCreditPressure,
   autonomy,
 }) {
+  if (telemetry.telemetryAvailable === false) {
+    return '기기 상태를 확인할 수 없어 배경 작업 제안을 보류합니다.'
+  }
   if (telemetry.diskFreeGb < 3) {
     return '저장 공간이 거의 남아 있지 않아 배경 작업을 잠시 멈추고 공간 확보를 우선합니다.'
   }
@@ -398,7 +430,7 @@ export function evaluateResourceUtilization({ telemetry, quotas, backlog, policy
   const headroom = round4(headroomRaw)
 
   const initiativeRaw =
-    normPolicy.autonomy === 'off'
+    normPolicy.autonomy === 'off' || normTelemetry.telemetryAvailable === false
       ? 0
       : clamp01(quotaEval.expiryPressure * computeBacklogValue(normBacklog) * (1 - phys.physicalLoad))
   const initiative = round4(initiativeRaw)
@@ -432,6 +464,7 @@ export function evaluateResourceUtilization({ telemetry, quotas, backlog, policy
   })
 
   return {
+    ...(normTelemetry.telemetryAvailable === false ? { telemetryAvailable: false } : {}),
     physicalLoad,
     expiryPressure,
     depletionRisk,
@@ -521,6 +554,8 @@ export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
   for (let i = 0; i < list.length; i++) {
     const q = list[i]
     if (!q || typeof q !== 'object') continue
+    const observedUsage = quotaUsedRatio(q)
+    if (observedUsage === null) continue
     const baseEngineId = sanitizeEngineId(q.engineId, i)
     const count = (seenEngineIds.get(baseEngineId) ?? 0) + 1
     seenEngineIds.set(baseEngineId, count)
@@ -528,7 +563,7 @@ export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
     const nodeId = `resource:quota:${uniqueSuffix}`
 
     const label = typeof q.label === 'string' && q.label.trim() ? q.label.trim() : baseEngineId
-    const usedRatio = round4(clamp01(q.usedRatio ?? 0))
+    const usedRatio = round4(observedUsage)
     const remainingRatio = round4(1 - usedRatio)
     const isPaidCredit = q.isPaidCredit === true
     const perishable = q.perishable === true && !isPaidCredit
@@ -1945,6 +1980,8 @@ function isLiveQuotaFresh(observedAt, { nowMs, liveMaxAgeMs, stale = false }) {
 
 function sanitizeQuotaEntry(entry, index) {
   if (!entry || typeof entry !== 'object') return null
+  const usedRatio = quotaUsedRatio(entry)
+  if (usedRatio === null) return null
   const isPaidCredit = entry.isPaidCredit === true
   const resetsAtMs = Number.isFinite(entry.resetsAtMs) ? Math.round(entry.resetsAtMs) : null
   const windowStartMs = Number.isFinite(entry.windowStartMs) ? Math.round(entry.windowStartMs) : null
@@ -1957,7 +1994,7 @@ function sanitizeQuotaEntry(entry, index) {
   return {
     engineId,
     label: rawLabel || engineId,
-    usedRatio: round4(clamp01(entry.usedRatio ?? 0)),
+    usedRatio: round4(usedRatio),
     ...(windowStartMs !== null ? { windowStartMs } : {}),
     ...(resetsAtMs !== null ? { resetsAtMs } : {}),
     perishable,
@@ -1984,42 +2021,35 @@ export function extractBridgeTelemetry({
   const src = sample && typeof sample === 'object' ? sample : {}
   const cpuPct =
     src.cpu?.status === 'ok' && typeof src.cpu.percent === 'number' && Number.isFinite(src.cpu.percent)
-      ? Math.min(100, nonNegNumber(src.cpu.percent, 0))
-      : 0
+      ? src.cpu.percent
+      : null
 
-  let memUsedRatio = 0
+  let memUsedRatio = null
   let memBasis = null
   if (
     darwinMemory &&
     typeof darwinMemory === 'object' &&
-    typeof darwinMemory.memUsedRatio === 'number' &&
-    Number.isFinite(darwinMemory.memUsedRatio)
+    validReading(darwinMemory.memUsedRatio, 1)
   ) {
     memUsedRatio = round4(clamp01(darwinMemory.memUsedRatio))
     memBasis = 'macos-vm-stat-active'
   } else if (src.memory?.status === 'ok') {
     if (
-      typeof src.memory.usedBytes === 'number' &&
-      typeof src.memory.totalBytes === 'number' &&
-      Number.isFinite(src.memory.usedBytes) &&
-      Number.isFinite(src.memory.totalBytes) &&
-      src.memory.totalBytes > 0
+      Number.isFinite(src.memory.totalBytes) && src.memory.totalBytes > 0 &&
+      validReading(src.memory.usedBytes, src.memory.totalBytes)
     ) {
       memUsedRatio = round4(clamp01(src.memory.usedBytes / src.memory.totalBytes))
-    } else if (typeof src.memory.percent === 'number' && Number.isFinite(src.memory.percent)) {
+    } else if (validReading(src.memory.percent, 100)) {
       memUsedRatio = round4(clamp01(src.memory.percent / 100))
     }
     memBasis = src.memory.basis === 'macos-vm-stat-active' ? 'macos-vm-stat-active' : 'os-freemem'
   }
 
-  let diskFreeGb = 100
+  let diskFreeGb = null
   if (
     src.disk?.status === 'ok' &&
-    typeof src.disk.totalBytes === 'number' &&
-    typeof src.disk.usedBytes === 'number' &&
-    Number.isFinite(src.disk.totalBytes) &&
-    Number.isFinite(src.disk.usedBytes) &&
-    src.disk.totalBytes > 0
+    Number.isFinite(src.disk.totalBytes) && src.disk.totalBytes > 0 &&
+    validReading(src.disk.usedBytes, src.disk.totalBytes)
   ) {
     const freeBytes = Math.max(0, src.disk.totalBytes - src.disk.usedBytes)
     diskFreeGb = Math.round((freeBytes / BYTES_PER_GIB) * 100) / 100
@@ -2094,7 +2124,7 @@ export function extractBridgeQuotas({
 
     for (const position of ['primary', 'secondary']) {
       const win = limits[position]
-      if (!win || typeof win !== 'object' || typeof win.usedPercent !== 'number' || !Number.isFinite(win.usedPercent)) continue
+      if (!win || typeof win !== 'object' || !Number.isFinite(win.usedPercent) || win.usedPercent < 0) continue
       const resetsAtMs = typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt) ? Math.round(win.resetsAt) : null
       const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
       const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
@@ -2133,7 +2163,7 @@ export function extractBridgeQuotas({
     const windows = Array.isArray(usage.windows) ? usage.windows : []
     for (let i = 0; i < windows.length; i++) {
       const win = windows[i]
-      if (!win || typeof win !== 'object' || typeof win.usedPercent !== 'number' || !Number.isFinite(win.usedPercent)) continue
+      if (!win || typeof win !== 'object' || !Number.isFinite(win.usedPercent) || win.usedPercent < 0) continue
       const resetsAtMs = typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt) ? Math.round(win.resetsAt) : null
       const windowMinutes = Number.isInteger(win.windowMinutes) && win.windowMinutes > 0 ? win.windowMinutes : null
       const windowStartMs = resetsAtMs !== null && windowMinutes !== null ? resetsAtMs - windowMinutes * MINUTE_MS : null
@@ -2164,14 +2194,7 @@ export function extractBridgeQuotas({
         : typeof item.resetsAt === 'string' && Number.isFinite(Date.parse(item.resetsAt))
           ? Date.parse(item.resetsAt)
           : null
-      const usedRatio =
-        typeof item.usedRatio === 'number' && Number.isFinite(item.usedRatio)
-          ? clamp01(item.usedRatio)
-          : typeof item.remainingRatio === 'number' && Number.isFinite(item.remainingRatio)
-            ? clamp01(1 - item.remainingRatio)
-            : typeof item.remainingPct === 'number' && Number.isFinite(item.remainingPct)
-              ? clamp01(1 - item.remainingPct / 100)
-              : 0
+      const usedRatio = quotaUsedRatio(item)
       const isPaidCredit = item.isPaidCredit === true
       const perishable = (item.perishable ?? item.isExpiring ?? true) === true && !isPaidCredit && resetsAtMs !== null
       const sanitized = sanitizeQuotaEntry(
@@ -2376,9 +2399,9 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
   const pushRecord = entry => {
     if (!entry || typeof entry !== 'object') return
     const key = entry.id || entry.engineId || `quota-${records.length + 1}`
-    if (seen.has(key)) return
+    const usedRatio = quotaUsedRatio(entry)
+    if (usedRatio === null || seen.has(key)) return
     seen.add(key)
-    const usedRatio = clamp01(entry.usedRatio ?? 0)
     const remainingRatio = clamp01(
       typeof entry.remainingRatio === 'number' && Number.isFinite(entry.remainingRatio)
         ? entry.remainingRatio
@@ -2420,7 +2443,7 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
         id: node.id,
         engineId: node.engineId || node.id.replace(/^resource:quota:/, ''),
         label: node.label,
-        usedRatio: node.capacity?.usedRatio ?? 0,
+        usedRatio: node.capacity?.usedRatio,
         remainingRatio: node.capacity?.remainingRatio,
         isPaidCredit: node.isPaidCredit === true || node.resourceKind === 'non_perishable_paid',
         perishable: node.perishable === true && node.isPaidCredit !== true,
@@ -2439,7 +2462,7 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
         id: `resource:quota:${engineId}:${i}`,
         engineId,
         label: q.label || engineId,
-        usedRatio: q.usedRatio ?? 0,
+        usedRatio: quotaUsedRatio(q),
         isPaidCredit: q.isPaidCredit === true,
         perishable: q.perishable === true && q.isPaidCredit !== true,
         resetsAtMs: Number.isFinite(q.resetsAtMs) ? q.resetsAtMs : null,
@@ -2457,7 +2480,7 @@ function normalizeBriefQuotaRecords({ ontologyResourceNodes, quotas, evaluation,
         id: `resource:quota:${d.engineId || i}`,
         engineId: d.engineId,
         label: d.label || d.engineId,
-        usedRatio: d.usedRatio ?? 0,
+        usedRatio: d.usedRatio,
         remainingRatio: d.remainingRatio,
         isPaidCredit: d.isPaidCredit === true,
         perishable: d.perishable === true && d.isPaidCredit !== true,
@@ -2504,6 +2527,7 @@ export function buildResourceUtilizationBrief({
   quotas = null,
   backlog = null,
   ontologyResourceNodes = null,
+  surplusSandboxPlan = null,
   nowMs = null,
 } = {}) {
   const effectiveNowMs =
@@ -2555,6 +2579,11 @@ export function buildResourceUtilizationBrief({
     normBacklog.nearDuplicateTopics +
     normBacklog.pendingDreamTurns
 
+  const missingTelemetry = effectiveEval.telemetryAvailable === false
+  const wiki = surplusSandboxPlan?.wikiSummary
+  const wikiCount = wiki ? wiki.expiredCount + wiki.staleRefsCount : 0
+  const wikiOnly = totalActionableBacklog === 0 && wikiCount > 0
+  const contextNote = missingTelemetry || wikiOnly ? explanation : null
   const backlogParts = []
   for (const [key, shortLabel] of Object.entries(BACKLOG_LABEL_SHORT)) {
     if (normBacklog[key] > 0) backlogParts.push(`${shortLabel} ${normBacklog[key]}`)
@@ -2577,16 +2606,17 @@ export function buildResourceUtilizationBrief({
           ? 'success'
           : 'primary'
 
-  const heroBadges = [
+  const suggestionCount = actions.length || (wikiOnly && surplusSandboxPlan?.eligible ? surplusSandboxPlan.tasks?.length : 0)
+  const heroBadges = missingTelemetry ? ['관측 대기'] : [
     `로컬 여유 ${headroomPct}%`,
     `동시 작업 권장 ${effectiveEval.recommendedConcurrency}개`,
     effectiveEval.shouldPauseBackground
       ? '배경 작업 잠시 멈춤'
-      : actions.length > 0
-        ? `정리 제안 ${actions.length}건`
+      : suggestionCount > 0
+        ? `정리 제안 ${suggestionCount}건`
         : '안정 운행 중',
-    ...(paidProtected.length > 0 ? ['유료 크레딧 보호됨'] : []),
-  ].slice(0, 6)
+  ]
+  if (paidProtected.length > 0) heroBadges.push('유료 크레딧 보호됨')
 
   // KPI 3: Perishable expiring surplus OR non-perishable paid credit protection
   let quotaKpi
@@ -2641,11 +2671,17 @@ export function buildResourceUtilizationBrief({
     quotaKpi,
     {
       label: '밀린 정리 항목',
-      value: `${totalActionableBacklog}건`,
+      value: `${wikiOnly ? wikiCount : totalActionableBacklog}건`,
       tone: totalActionableBacklog > 0 && actions.length > 0 ? 'primary' : totalActionableBacklog > 0 ? 'info' : 'neutral',
-      caption: backlogCaption,
+      caption: wikiOnly ? wikiMaintenanceSummary(wiki) : backlogCaption,
     },
   ]
+
+  if (missingTelemetry) {
+    for (const item of metricItems.slice(0, 2)) {
+      Object.assign(item, { value: '관측 대기', tone: 'neutral', caption: explanation })
+    }
+  }
 
   // Timeline milestones from real quota nodes / quotas
   const timelineItems = []
@@ -2692,8 +2728,8 @@ export function buildResourceUtilizationBrief({
       title: '로컬 컴퓨터 상태 관측',
       status: effectiveEval.shouldPauseBackground ? 'warn' : 'active',
       time: '현재 기준',
-      badge: '실시간',
-      detail: `디스크 여유 ${diskFreeText}GB (${powerSuffix}). 연결된 외부 할당량 일정이 없어 로컬 기기 여유도를 기준으로 조절합니다.`,
+      badge: missingTelemetry ? '관측 대기' : '실시간',
+      detail: missingTelemetry ? explanation : `디스크 여유 ${diskFreeText}GB (${powerSuffix}). 연결된 외부 할당량 일정이 없어 로컬 기기 여유도를 기준으로 조절합니다.`,
     })
   }
 
@@ -2721,13 +2757,13 @@ export function buildResourceUtilizationBrief({
           type: 'callout',
           title: '배경 작업 안내',
           tone: effectiveEval.shouldPauseBackground ? 'warning' : 'info',
-          body: effectiveEval.shouldPauseBackground
+          body: contextNote ?? (effectiveEval.shouldPauseBackground
             ? '지금은 기기 부담을 줄이는 것이 우선이라 배경 작업을 잠시 멈춰 두고 있습니다. 별도로 진행할 항목이 없습니다.'
             : paidProtected.length > 0 && perishableActive.length === 0
               ? '비소멸 유료 크레딧이 안전하게 보호되고 있어 지금은 별도의 배경 작업이 필요하지 않습니다.'
               : totalActionableBacklog === 0
                 ? '지금 당장 처리할 밀린 정리 항목이 없어 배경 작업이 필요하지 않습니다. 현재 작업에 편안히 집중하세요.'
-                : '지금은 기기와 할당량이 안정적으로 유지되고 있어 별도의 배경 작업이 필요하지 않습니다.',
+                : '지금은 기기와 할당량이 안정적으로 유지되고 있어 별도의 배경 작업이 필요하지 않습니다.'),
           bullets: [
             '모든 정리 제안은 되돌릴 수 있는 비파괴 초안 원칙을 지킵니다.',
             '유료 크레딧은 자동 배경 작업에 절대 사용하지 않습니다.',
@@ -2811,7 +2847,7 @@ export function buildResourceUtilizationBrief({
       caption:
         actions.length > 0
           ? `밀린 기억에서 추린 비파괴 정리 항목 ${actions.length}건을 원하는 것만 골라 진행할 수 있습니다.`
-          : '지금은 별도의 배경 작업이 필요하지 않아 조용히 대기 중입니다.',
+          : contextNote ?? '지금은 별도의 배경 작업이 필요하지 않아 조용히 대기 중입니다.',
       level: 'card',
       parentRef: '현재 자원 · 할당량 현황',
       zoomHint: 0.92,
@@ -2833,13 +2869,17 @@ export function buildResourceUtilizationBrief({
       '할당량',
       ...(perishableActive.length > 0 ? ['초기화예정'] : []),
       ...(paidProtected.length > 0 ? ['유료보호'] : []),
-      ...(actions.length > 0 ? ['정리제안'] : ['안정대기']),
+      ...(suggestionCount > 0 ? ['정리제안'] : missingTelemetry ? [] : ['안정대기']),
     ].slice(0, 6),
     steps,
     blocks,
     createdAt: effectiveNowMs,
     updatedAt: effectiveNowMs,
   }
+}
+
+function wikiMaintenanceSummary({ expiredCount, staleRefsCount }) {
+  return `만료 기억 ${expiredCount}건 · 오래된 참조 ${staleRefsCount}건 격리 점검`
 }
 
 /**
@@ -2875,13 +2915,16 @@ export function buildSurplusSandboxLintPlan({
   const autonomy = typeof policy?.autonomy === 'string' ? policy.autonomy : 'suggest'
 
   const wh = wikiHealth && typeof wikiHealth === 'object' ? wikiHealth : null
-  const expiredCount = Math.max(0, Math.floor(Number(wh?.health?.expired?.count ?? wh?.expired?.count ?? 0) || 0))
+  const expiredCount = Math.floor(nonNegNumber(wh?.health?.expired?.count ?? wh?.expired?.count))
   const rawStaleRefs = Array.isArray(wh?.health?.superseded?.staleReferences)
     ? wh.health.superseded.staleReferences
     : (Array.isArray(wh?.health?.staleReferences)
         ? wh.health.staleReferences
         : (Array.isArray(wh?.staleReferences) ? wh.staleReferences : []))
-  const staleRefsCount = rawStaleRefs.length
+  const staleRefsCount = rawStaleRefs.filter(ref => {
+    const id = ref?.fromId ?? ref?.sourceId ?? ref?.pageId ?? ref?.from ?? ref?.id
+    return typeof id === 'string' && id.trim()
+  }).length
   const quarantinedCount = Math.max(0, Math.floor(Number(wh?.quarantinedCount ?? 0) || 0))
   const wikiSummary = wh
     ? {
@@ -2894,6 +2937,8 @@ export function buildSurplusSandboxLintPlan({
 
   const blockedReasons = []
   if (autonomy === 'off') blockedReasons.push('autonomy-off')
+  if (ev.telemetryAvailable === false || !Number.isFinite(ev.physicalLoad)) blockedReasons.push('telemetry-unavailable')
+  if (clamp01(ev.backlogValue) === 0 && expiredCount === 0 && staleRefsCount === 0) blockedReasons.push('no-actionable-backlog')
   if (shouldPause) blockedReasons.push('host-busy-or-foreground')
   if (physicalLoad > 0.65) blockedReasons.push('physical-load-high')
   if (hasPaidCreditPressure || depletionRisk >= 0.6) blockedReasons.push('conservation-required')
@@ -2917,7 +2962,7 @@ export function buildSurplusSandboxLintPlan({
       sandboxOnly: true,
       priority: expiredCount > 0 || staleRefsCount > 0 ? 'high' : 'normal',
       summary: expiredCount > 0 || staleRefsCount > 0
-        ? `만료 기억 ${expiredCount}건 · 오래된 참조 ${staleRefsCount}건 격리 점검`
+        ? wikiMaintenanceSummary(wikiSummary)
         : '에이전트 기억 위키 일관성·고아 참조 점검',
     },
     {
@@ -3012,10 +3057,16 @@ export function createResourceUtilizationHttpHandler({
     }
 
     const injectedTelemetry = resolveOptionValue(telemetryOverride)
-    const telemetry =
-      injectedTelemetry && typeof injectedTelemetry === 'object' && !Array.isArray(injectedTelemetry)
-        ? normalizeTelemetry({ ...baseTelemetry, ...injectedTelemetry })
-        : baseTelemetry
+    let telemetry = baseTelemetry
+    if (injectedTelemetry && typeof injectedTelemetry === 'object' && !Array.isArray(injectedTelemetry)) {
+      const merged = { ...baseTelemetry, ...injectedTelemetry }
+      // Do not let display defaults mask an explicit reading in different units.
+      if ('cpuLoadRatio' in injectedTelemetry && !('cpuPct' in injectedTelemetry)) delete merged.cpuPct
+      if ('diskUsedRatio' in injectedTelemetry && !('diskFreeGb' in injectedTelemetry)) delete merged.diskFreeGb
+      merged.telemetryAvailable = injectedTelemetry.telemetryAvailable !== false &&
+        (baseTelemetry.telemetryAvailable !== false || hasHostReadings(injectedTelemetry))
+      telemetry = normalizeTelemetry(merged)
+    }
 
     const localQuotas = readConfiguredLocalQuotas()
     const injectedQuotas = resolveOptionValue(quotasOverride)
@@ -3040,8 +3091,11 @@ export function createResourceUtilizationHttpHandler({
         const store = resolveOptionValue(getOntologyStore)
         if (store && typeof store.readGraph === 'function') {
           graph = await store.readGraph()
-          if (graph && typeof store.findNearDuplicateSubjects === 'function') {
-            try { nearDuplicateSubjects = await store.findNearDuplicateSubjects() } catch { nearDuplicateSubjects = null }
+          // The built-in method re-reads SQLite just to lint the graph. Let
+          // extractOntologyBacklog lint this snapshot; keep custom reports authoritative.
+          const report = graph && store.findNearDuplicateSubjects
+          if (typeof report === 'function' && report !== OntologyStore.prototype.findNearDuplicateSubjects) {
+            try { nearDuplicateSubjects = await report.call(store) } catch { nearDuplicateSubjects = null }
           }
         }
       } catch {
@@ -3062,6 +3116,13 @@ export function createResourceUtilizationHttpHandler({
     const projection = buildOntologyResourceNodes({ telemetry, quotas, nowMs: effectiveNowMs })
     const wikiHealth = typeof getWikiHealth === 'function' ? await Promise.resolve(getWikiHealth()).catch(() => null) : null
     const surplusSandboxPlan = buildSurplusSandboxLintPlan({ evaluation, wikiHealth, policy })
+    // Wiki work is measured separately; do not inflate ontology counts or authorize tasks.
+    const wiki = surplusSandboxPlan.wikiSummary
+    if (evaluation.telemetryAvailable !== false && evaluation.backlogValue === 0 && (wiki?.expiredCount || wiki?.staleRefsCount)) {
+      evaluation.explanation = surplusSandboxPlan.eligible
+        ? `${wikiMaintenanceSummary(wiki)}을 제안할 수 있습니다.`
+        : `${wikiMaintenanceSummary(wiki)} 대상이 있지만 지금은 배경 작업을 제안하지 않습니다.`
+    }
     const sampledAt = new Date(effectiveNowMs).toISOString()
 
     return { effectiveNowMs, sampledAt, telemetry, localQuotas, quotas, backlog, policy, evaluation, projection, surplusSandboxPlan }
@@ -3190,6 +3251,7 @@ export function createResourceUtilizationHttpHandler({
         quotas: snap.quotas,
         backlog: snap.backlog,
         ontologyResourceNodes: snap.projection.nodes,
+        surplusSandboxPlan: snap.surplusSandboxPlan,
         nowMs: snap.effectiveNowMs,
       })
       send(res, 200, {

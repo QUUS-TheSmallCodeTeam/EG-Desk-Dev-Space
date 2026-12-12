@@ -8,6 +8,7 @@ import {
   AUTONOMY_POLICIES,
   ONTOLOGY_RESOURCE_SCHEMA,
   buildOntologyResourceNodes,
+  buildSurplusSandboxLintPlan,
   buildResourceUtilizationBrief,
   classifyEmpiricalCaseSignals,
   createLocalQuotaWindowStore,
@@ -378,6 +379,77 @@ test('No Busywork Rule enforces backlogValue === 0 -> initiative === 0 and draws
     assert.equal(action.nonDestructive, true)
     assert.equal(action.reversible, true)
     assert.equal(action.delivery, 'quiet_suggestion')
+  }
+})
+
+test('surplus sandbox distinguishes unknown usage from zero across raw quota formats', () => {
+  const window = { perishable: true, windowStartMs: NOW_MS - 23 * HOUR_MS, resetsAtMs: NOW_MS + HOUR_MS }
+  for (const [usage, expected] of [
+    [{}, null], [{ usedRatio: null }, null], [{ usedRatio: '' }, null], [{ usedRatio: NaN }, null],
+    [{ usedPct: -1 }, null], [{ remainingPct: 101 }, null], [{ remainingRatio: 1.2 }, null],
+    [{ usedRatio: 0 }, 0], [{ usedPct: 0 }, 0], [{ remainingPct: 100 }, 0], [{ remainingRatio: 1 }, 0],
+    [{ usedRatio: 0.99 }, 0.99], [{ usedPct: 99 }, 0.99], [{ remainingPct: 1 }, 0.99], [{ remainingRatio: 0.01 }, 0.99],
+  ]) {
+    const quotas = [{ ...window, ...usage }]
+    const input = { telemetry: idleTelemetry(), backlog: { activeGoals: 1 }, nowMs: NOW_MS }
+    for (const records of [quotas, extractBridgeQuotas({ extraQuotas: quotas }), extractBridgeQuotas({ localQuotas: quotas })]) {
+      const evaluation = evaluateResourceUtilization({ ...input, quotas: records })
+      assert.equal(evaluation.breakdown.quotas[0]?.usedRatio ?? null, expected)
+      assert.equal(buildSurplusSandboxLintPlan({ evaluation }).eligible, expected === 0)
+      const projection = buildOntologyResourceNodes({ ...input, quotas: records })
+      assert.equal(projection.nodes[1]?.capacity.usedRatio ?? null, expected)
+    }
+  }
+})
+
+test('surplus sandbox preserves the paid-credit veto alongside an expiring free window', () => {
+  const free = expiringWeeklyQuota({ usedRatio: 0 })
+  const paid = expiringWeeklyQuota({ engineId: 'meter', isPaidCredit: true, usedRatio: 1.2 })
+  for (const quotas of [
+    [free, paid],
+    extractBridgeQuotas({ extraQuotas: [free, paid] }),
+    extractBridgeQuotas({ localQuotas: [free, paid] }),
+    extractBridgeQuotas({ extraQuotas: [free], claudeEngine: { usage: { creditsRequired: true, windows: [{ usedPercent: 120 }] } } }),
+  ]) {
+    const evaluation = evaluateResourceUtilization({ telemetry: idleTelemetry(), quotas, backlog: richBacklog(), nowMs: NOW_MS })
+    assert.ok(evaluation.expiryPressure > 0)
+    assert.equal(evaluation.hasPaidCreditPressure, true)
+    assert.equal(buildSurplusSandboxLintPlan({ evaluation }).eligible, false)
+  }
+})
+
+test('surplus sandbox needs actionable work, not just quota, projects or ACL counts', () => {
+  const plan = ({ telemetry = idleTelemetry(), backlog, wikiHealth, quotas = [expiringWeeklyQuota()], autonomy = 'suggest' } = {}) => {
+    const policy = { autonomy }
+    const evaluation = evaluateResourceUtilization({ telemetry, quotas, backlog, policy, nowMs: NOW_MS })
+    return buildSurplusSandboxLintPlan({ evaluation, wikiHealth, policy })
+  }
+  const backlog = { activeGoals: 1 }
+  const wikiHealth = { health: { superseded: { staleReferences: [{ id: 'synthetic' }] } } }
+  for (const options of [
+    {},
+    { backlog: { activeProjects: 2 }, wikiHealth: { aclEpoch: 3, quarantinedCount: 1, revokedRuleCount: 4 } },
+    { backlog, telemetry: null },
+    { backlog, telemetry: idleTelemetry({ userForegroundActive: true }) },
+    { backlog, telemetry: { cpuLoadRatio: 0.99, memUsedRatio: 0.25, diskUsedRatio: 0.2 } },
+    { backlog, telemetry: { cpuLoadRatio: 0.10, memUsedRatio: 0.25, diskUsedRatio: 1 } },
+    { backlog, autonomy: 'off' },
+    { backlog, wikiHealth, quotas: [expiringWeeklyQuota({ isPaidCredit: true })] },
+    { backlog, wikiHealth, quotas: [expiringWeeklyQuota(), expiringWeeklyQuota({ isPaidCredit: true, usedRatio: 0.9 })] },
+  ]) {
+    const blocked = plan(options)
+    assert.equal(blocked.eligible, false)
+    assert.equal(blocked.mode, 'quiet')
+    assert.deepEqual(blocked.tasks, [])
+    assert.ok(blocked.blockedReasons.length > 0)
+  }
+  for (const options of [{ backlog }, { wikiHealth }, { wikiHealth: { health: { expired: { count: 1 } } } }]) {
+    const open = plan(options)
+    assert.equal(open.eligible, true)
+    assert.equal(open.mode, 'safe-sandbox-suggest')
+    assert.equal(open.writeGuard, 'sandbox-only-no-prod-merge')
+    assert.ok(open.tasks.some(task => task.id === 'agent-wiki-lint'))
+    assert.ok(open.tasks.every(task => task.sandboxOnly))
   }
 })
 
