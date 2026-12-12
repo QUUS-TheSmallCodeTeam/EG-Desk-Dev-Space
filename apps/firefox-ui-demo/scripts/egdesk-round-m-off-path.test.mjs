@@ -3,6 +3,7 @@
 // the decision requests (questions, choices, input), the proposal / job results, the store graph after a confirm and the
 // engine prompts must be the same. Also: the stylesheet before the look's marker, the root class, and the bridge capabilities.
 // Fake decision client, fake engine, throwaway stores only. No real model or engine. Git-dependent cases skip only when the test guard blocks git.
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -107,10 +108,97 @@ const UUID = /(prop|job|conf)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 const norm = value => JSON.parse(JSON.stringify(value ?? null, (_k, v) => (v === undefined ? null : v)).replace(UUID, '$1-ID').replace(/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/g, 'TIME').replace(/(changeId|confirmationId)":"[^"]+"/g, '$1":"ID"'))
 const turnN = n => ({ conversationId: 'c-off', runId: `r${n}`, answerId: `a${n}` })
 
+// Only these two messages commit a single common fact. Check each side against
+// the input and the store's own log before normalizing transaction IDs/times.
+const factTargets = new Map([['fact-ram', 'ram'], ['changed-disk', 'disk']])
+const factIdByRun = new WeakMap(), issuedIds = new Set()
+// Observe the real synchronous return before the caller can change it. Graph
+// and log alone can agree on a different, otherwise well-formed identity.
+function observeFactWrites(store) {
+  const writes = [], apply = store.applyFactNote.bind(store)
+  store.applyFactNote = input => {
+    const write = { provenance: structuredClone(input.provenance) }
+    writes.push(write)
+    const issued = apply(input)
+    write.issued = structuredClone(issued)
+    write.at = store.changeLog().at(-1)?.at
+    return issued
+  }
+  return writes
+}
+
+function checkFactWrite(store, seed, graph, job, proposal, message, n, writes) {
+  const target = factTargets.get(message.id)
+  assert.ok(target, `${message.id}: unexpected fact write`)
+  const subject = seed.nodes.find(node => node.id === target)
+  assert.ok(subject && [subject, proposal, job].every(item => item.scope == null))
+  assert.deepEqual([proposal.title, job.kind, job.status], [subject.label, 'fact', 'done'])
+  const log = store.changeLog(), node = graph.nodes.at(-1), edge = graph.edges.at(-1)
+  assert.deepEqual(graph, { ...seed, nodeCount: seed.nodes.length + 1, edgeCount: seed.edges.length + 1,
+    nodes: [...seed.nodes, node], edges: [...seed.edges, edge], membrainLog: log })
+  const label = `${subject.label} · 사실`
+  assert.deepEqual(edge, { id: `${node.id}:about:${target}`, source: node.id, target, relation: 'about', declaredBy: null, kind: 'fact' })
+  assert.ok(!seed.nodes.some(item => item.id === node.id))
+  assert.deepEqual(node, {
+    id: node.id, label, type: 'fact', layer: subject.layer, summary: message.text, aliases: [], abbreviations: {},
+    path: `ontology/facts/${node.id}.md`, ontologyPath: `facts/${node.id}.md`, relations: {}, relationEdges: [], viewCells: [],
+    subjectId: null, snapshotId: null, timeSlice: null, snapshotStatus: null, continuesFrom: null, rootRef: null,
+    occurrences: [], referenceEdges: [], wikiLinks: [], body: `# ${label}\n\n${message.text}`, about: target, value: message.text,
+  })
+  assert.equal(log.length, 1)
+  const [{ at, provenance: { confirmationId } }] = log
+  assert.equal(writes.length, 1, 'one applyFactNote call per fact job')
+  const [write] = writes
+  assert.deepEqual(write.issued, { changeId: job.changeId, kind: 'fact_note', aboutConceptId: target, changed: 2, nodeId: node.id })
+  assert.deepEqual(log[0].provenance, write.provenance)
+  assert.equal(at, write.at)
+  assert.equal(new Date(at).toISOString(), at)
+  assert.match(job.changeId, /^chg-[0-9a-f]{16}$/)
+  assert.match(confirmationId, /^conf-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
+  assert.deepEqual(log[0], {
+    changeId: job.changeId, at, kind: 'fact_note', subjectId: null, snapshotId: null, aboutConceptId: target,
+    provenance: { confirmationId, proposalId: proposal.proposalId, confirmedAt: '2023-11-14T22:13:20.000Z', turn: turnN(n),
+      messageHash: createHash('sha256').update(message.text).digest('hex'), source: 'membrain' },
+    changes: [], added: [
+      { collection: 'nodes', key: node.id, record: node }, { collection: 'edges', key: edge.id, record: edge },
+    ],
+  })
+  return node.id
+}
+
+// Identity is the only difference allowed: five live references and their
+// seven counterparts in the change log. Never rewrite text or seed rows.
+function projectFactIdentity(before, after, target) {
+  const refs = id => ({ id, path: `ontology/facts/${id}.md`, ontologyPath: `facts/${id}.md` })
+  const link = id => ({ id: `${id}:about:${target}`, source: id })
+  const legacyId = factIdByRun.get(before), issuedId = factIdByRun.get(after)
+  assert.equal(legacyId, `fact-${target}-사실`)
+  assert.match(issuedId, /^fact-[0-9a-f]{32}$/)
+  assert.ok(!issuedIds.has(issuedId), 'new fact IDs must not repeat across fresh stores')
+  issuedIds.add(issuedId)
+  for (const [graph, factId] of [[before.graph, legacyId], [after.graph, issuedId]]) {
+    const node = graph.nodes.at(-1), edge = graph.edges.at(-1)
+    assert.deepEqual(node, { ...node, ...refs(factId), about: target })
+    assert.deepEqual(edge, { ...link(factId), target, relation: 'about', declaredBy: null, kind: 'fact' })
+    assert.deepEqual(graph.membrainLog[0].added, [
+      { collection: 'nodes', key: factId, record: node }, { collection: 'edges', key: edge.id, record: edge },
+    ])
+  }
+  const graph = structuredClone(after.graph)
+  const [n, e] = graph.membrainLog[0].added
+  const oldNode = refs(legacyId), oldEdge = link(legacyId)
+  Object.assign(graph.nodes.at(-1), oldNode); Object.assign(graph.edges.at(-1), oldEdge)
+  n.key = oldNode.id; Object.assign(n.record, oldNode)
+  e.key = oldEdge.id; Object.assign(e.record, oldEdge)
+  return graph
+}
+
 async function runSide(mod, flags, message, n) {
   const dir = fs.mkdtempSync(path.join(TMP_ROOT, 'm-off-run.'))
   const store = mod.store.openOntologyStore({ dbPath: path.join(dir, 'o.sqlite') })
-  store.importGraph(JSON.parse(fs.readFileSync(mod.graphPath, 'utf8')))
+  const seed = JSON.parse(fs.readFileSync(mod.graphPath, 'utf8'))
+  store.importGraph(seed)
+  const writes = observeFactWrites(store)
   const client = fakeClient({ [message.text]: message.plan })
   const prompts = []
   const m = mod.ontology.createMembrainOntology({ enabled: () => true, store: () => store, client, now: () => 1_700_000_000_000,
@@ -122,10 +210,16 @@ async function runSide(mod, flags, message, n) {
     out.proposeA = norm(proposed)
     if (proposed?.status === 'proposal') {
       const started = m.confirm({ proposalId: proposed.proposalId, turn: turnN(n) })
+      const startedJobId = started.jobId
+      assert.equal(started.status, 'running')
+      assert.match(startedJobId, /^job-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
       out.job0 = norm(started)
       for (let i = 0; i < 200 && m.job(started.jobId)?.status === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 5))
-      out.job = norm(m.job(started.jobId))
-      out.graph = norm(store.readGraph())
+      const job = m.job(started.jobId), graph = store.readGraph()
+      assert.equal(job?.jobId, startedJobId, 'completed job must match the started job before normalization')
+      if (proposed.kind === 'fact') factIdByRun.set(out, checkFactWrite(store, seed, graph, job, proposed, message, n, writes))
+      out.job = norm(job)
+      out.graph = norm(graph)
     }
     out.requests = norm(client.log)
     out.prompts = norm(prompts)
@@ -148,6 +242,9 @@ for (const [configName, config] of CONFIGS) {
         assert.deepEqual(after.proposeA, before.proposeA, `${message.id}: propose result`)
         assert.deepEqual(after.job0, before.job0, `${message.id}: confirm result`)
         assert.deepEqual(after.job, before.job, `${message.id}: job result`)
+        if (config.factsEnabled && factTargets.has(message.id)) {
+          after.graph = projectFactIdentity(before, after, factTargets.get(message.id))
+        }
         assert.deepEqual(after.graph, before.graph, `${message.id}: graph after confirm`)
         assert.deepEqual(after.prompts, before.prompts, `${message.id}: engine prompts`)
         requests += before.requests.length; if (before.proposeA?.status === 'proposal') { proposals += 1; kinds.add(before.proposeA.kind) }
