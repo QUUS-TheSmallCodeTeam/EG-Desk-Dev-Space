@@ -237,6 +237,128 @@ test('8: screen: with an inherited project the chip and its panel button are gon
   }
 })
 
+// 88b16b34: the ten approved persistent-mode edits to sendMessage, relative
+// to 8259bfc3 (identical here to b13d75e3). Each row is a 1-based method
+// line in the approved version, the exact original and its exact replacement.
+// One context line on either side pins insertions as well as replacements.
+// No new git dependency: the old BASE comparison below checks the result.
+function beforePersistentSend(send) {
+  const edits = [
+    [142,
+      `            || (activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, state.codex.authStatus, state.codex))) return;
+        let submittedDraft;`,
+      `            || (activeThread.conversationId && !ChatState.canResumeNativeThread(activeThread, state.codex.authStatus, state.codex))) return;
+        // A selected mode belongs to one manual composer send, never a retry,
+        // memo, Board fan-out, or an earlier press still preparing its inputs.
+        const persistentSendCurrent = () => {
+          const current = getCodexThreadById(state.codex, activeThread.id);
+          if ((Object.hasOwn(options, 'initialPersistentPick') && options.initialPersistentPick !== activeThread.persistentPick)
+              || current?.persistentPick !== activeThread.persistentPick) return false;
+          const view = ChatState.chatModelView(current, { ...state.codex, engineId });
+          return !view.blocked && (!view.persistent || !!owner && !reservation && !groupSend);
+        };
+        if (!persistentSendCurrent()) return reportBoardBlock(ChatState.PERSISTENT_RESELECT);
+        let submittedDraft;`],
+    [332,
+      `        if (briefingProof && !briefingProof.current()) { failBriefingSend(); return; }
+        const registerPending = () => {`,
+      `        if (briefingProof && !briefingProof.current()) { failBriefingSend(); return; }
+        if (!persistentSendCurrent()) { epochScope.finish(token); return reportBoardBlock(ChatState.PERSISTENT_RESELECT); }
+        const registerPending = () => {`],
+    [357,
+      `        if (!briefingProof && !submittedBoard) { registerPending(); emit(); }
+        let receiptWatch = null, responseRoutingMismatch = false;
+        try {`,
+      `        if (!briefingProof && !submittedBoard) { registerPending(); emit(); }
+        let receiptWatch = null, responseRoutingMismatch = false, restorePersistent = null;
+        try {`],
+    [366,
+      `          const modelFields = ChatState.chatModelSendFields(sendingThread, ChatState.chatModelView(sendingThread, {
+            engineId, engines: state.codex.engines, auth: state.codex.authStatus, engineConfiguration: state.codex.engineConfiguration }));
+          runtimeConfig.model = modelFields.model;`,
+      `          const modelFields = ChatState.chatModelSendFields(sendingThread, ChatState.chatModelView(sendingThread, {
+            engineId, engines: state.codex.engines, auth: state.codex.authStatus, connected: state.codex.connected, engineConfiguration: state.codex.engineConfiguration,
+            profileEngines: state.codex.profileEngines, chatProtocol: state.codex.chatProtocol }));
+          runtimeConfig.model = modelFields.model;`],
+    [434,
+      `          if (typeof postScreenSnapshot === 'function') postScreenSnapshot('turn');
+          const pendingSend = boardPlan`,
+      `          if (typeof postScreenSnapshot === 'function') postScreenSnapshot('turn');
+          const beforeDispatch = getCodexThreadById(state.codex, activeThread.id);
+          const currentSelection = persistentSendCurrent() && ChatState.persistentRuntimeMatches(beforeDispatch, runtimeConfig, state.codex);
+          if (currentSelection && chatRequest.effort === 'persistent') {
+            restorePersistent = ChatState.consumePersistent(beforeDispatch, state.codex, protocol.requests[requestId]);
+          }
+          if (!currentSelection || (chatRequest.effort === 'persistent' && !restorePersistent)) {
+            throw Object.assign(new Error(ChatState.PERSISTENT_RESELECT), { accepted: false, code: 'PERSISTENT_RESELECT' });
+          }
+          const pendingSend = boardPlan`],
+    [491,
+      `            syncProtocolRun(run);
+            return { requestId, accepted: run.requestId === requestId && protocol.requests[requestId]?.status === 'accepted' };
+          } else {`,
+      `            syncProtocolRun(run);
+            const accepted = run.requestId === requestId && protocol.requests[requestId]?.status === 'accepted';
+            if (accepted && activeThread.persistentPick) {
+              if (restorePersistent) restorePersistent(getCodexThreadById(state.codex, activeThread.id));
+              else updateThreadById(activeThread.id, thread => thread.persistentPick === activeThread.persistentPick
+                ? { ...thread, persistentPick: null } : thread);
+            }
+            return { requestId, accepted };
+          } else {`],
+    [518,
+      `          }
+          if (responseRoutingMismatch) {`,
+      `          }
+          if (restorePersistent && ChatState.persistentEventAccepted(protocol, request, activeThread)) {
+            restorePersistent(getCodexThreadById(state.codex, activeThread.id));
+            clearBoardSubmittedDraft();
+            return { requestId, accepted: true, status: 'accepted' };
+          }
+          if (responseRoutingMismatch) {`],
+    [558,
+      `          if (profileText) error.message = profileText;
+          // A refused model or effort returns the room's choice to the default.
+          const modelReset = ChatState.chatModelRejectionReset(error.code);
+          if (modelReset) updateThreadById(activeThread.id, thread => ({ ...thread, ...modelReset }));
+          // CTX-03: a refused suggestion choice says why in Korean; an expired list is`,
+      `          if (profileText) error.message = profileText;
+          // A refused persistent request (or its explicit ordinary reset) never retries a default.
+          const modelReset = ChatState.chatModelRejectionReset(error.code);
+          if (activeThread.persistentPick) {
+            ChatState.invalidatePersistentPick(activeThread);
+            if (modelReset || error.code === 'ACCOUNT_CHANGED') error.message = ChatState.PERSISTENT_RESELECT;
+          } else if (modelReset) updateThreadById(activeThread.id, thread => thread.persistentPick ? thread : { ...thread, ...modelReset });
+          // CTX-03: a refused suggestion choice says why in Korean; an expired list is`],
+    [579,
+      `          if (error.code === 'RESOLUTION_EXPIRED') expireContextSuggestions(activeThread.id);
+          if (error.conversationId) {
+            request.conversationId = error.conversationId;`,
+      `          if (error.code === 'RESOLUTION_EXPIRED') expireContextSuggestions(activeThread.id);
+          // A failed or mismatched one-shot response is not a native binding.
+          if (error.conversationId && !restorePersistent) {
+            request.conversationId = error.conversationId;`],
+    [611,
+      `          return { requestId, accepted: request.status === 'accepted' && !!request.runId, status: request.status };
+        } finally { receiptWatch?.dispose(); epochScope.finish(token); if (epochScope.valid(token)) emit(); }
+        } finally { stopBoardWatch?.(); briefingProof?.dispose(); editedDraftWatch?.release(); sendOwnerWatch?.release(); }`,
+      `          return { requestId, accepted: request.status === 'accepted' && !!request.runId, status: request.status };
+        } finally {
+          if (restorePersistent) ChatState.finishPersistentPost(protocol.requests[requestId]);
+          receiptWatch?.dispose(); epochScope.finish(token); if (epochScope.valid(token)) emit();
+        }
+        } finally { stopBoardWatch?.(); briefingProof?.dispose(); editedDraftWatch?.release(); sendOwnerWatch?.release(); }`],
+  ]
+  const lines = send.split('\n')
+  // Work backwards so replacing a later edit cannot shift an earlier one.
+  for (const [line, original, approved] of edits.reverse()) {
+    const start = line - 1, size = approved.split('\n').length
+    assert.equal(lines.slice(start, start + size).join('\n'), approved, `88b16b34: sendMessage line ${line}`)
+    lines.splice(start, size, ...original.split('\n'))
+  }
+  return lines.join('\n')
+}
+
 test('9: screen: the send block is the base commit\'s code, byte for byte; sendMessage only gained its registered guarded lines', { skip: baseSkip }, () => {
   assert.equal(block(surface, '  function chatRoomProjectSendBlock(thread) {'), block(baseSurface, '  function chatRoomProjectSendBlock(thread) {'))
   // Z-C5b D2/D3 Option A localized fallback 'Board' -> '보드' in chatRequestProjectCandidates since BASE.
@@ -262,7 +384,8 @@ test('9: screen: the send block is the base commit\'s code, byte for byte; sendM
     assert.ok(expectedSend.includes(oldCopy), oldCopy)
     expectedSend = expectedSend.replace(oldCopy, newCopy)
   }
-  assert.equal(send.replace(guard, '').replace(plan, '').replace(finish, ''), expectedSend)
+  assert.ok(send.startsWith('      async sendMessage(options = {}) {\n' + guard))
+  assert.equal(beforePersistentSend(send).replace(guard, '').replace(plan, '').replace(finish, ''), expectedSend)
   assert.equal(surface.split('실행 프로젝트 확인 필요').length, baseSurface.split('실행 프로젝트 확인 필요').length)
   // the new screen state is read only behind the capability
   assert.equal(surface.split('runProjectTalkUi === true').length - 1, 4); assert.equal(baseSurface.includes('runProjectTalk'), false)
