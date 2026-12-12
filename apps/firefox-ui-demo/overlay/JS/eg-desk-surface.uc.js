@@ -13984,7 +13984,7 @@
     const spawnBack = typeof spawnBackWant === 'function' ? spawnBackWant() : false; // EGDESK_SPAWN_BACK (default off): a person-made spawn
     window.setTimeout(() => {
       if (spawnBack && typeof spawnBackSettle === 'function') spawnBackSettle(card, camera); // EGDESK_SPAWN_BACK (default off)
-      if (!card.isConnected || state.agenda.restoreInProgress || state.surface.restoring) return;
+      if (!card.isConnected || card.dataset?.sideDockPinned === 'true' || card.classList?.contains?.('egd-side-dock-card') || state.agenda.restoreInProgress || state.surface.restoring) return;
       if (typeof options.isCurrent === 'function') {
         try { if (options.isCurrent() !== true) return; } catch { return; }
       }
