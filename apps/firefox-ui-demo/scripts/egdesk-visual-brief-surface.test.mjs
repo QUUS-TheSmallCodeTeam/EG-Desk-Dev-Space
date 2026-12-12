@@ -4,6 +4,8 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { createVisualBriefStore } from '../helper/egdesk-brief-store.mjs';
+import { summarizeBriefApprovals } from '../helper/egdesk-brief-schema.mjs';
 import { createSideDock } from '../overlay/resources/EGDeskSideDock.sys.mjs';
 import {
   VISUAL_BRIEF_CARD_ID,
@@ -745,6 +747,1710 @@ test('VisualBriefHost Phase 6: SSE brief.updated updates in-place preserving ste
 
   host.dispose();
   dock.dispose();
+});
+
+test('VisualBriefHost approval receipt: deferred cancellation respects live updates, dismissal and selection', async t => {
+  const id = 'brief-receipt', other = 'brief-other';
+  const receipt = (version = 1, status = 'pending') => sampleBrief({
+    id, title: `문서 ${version}`, displayMode: 'side-dock',
+    blocks: [
+      { id: 'overview', type: 'hero', headline: '요약' },
+      { id: 'receipt', type: 'approval-receipt', requestId: 'req-local', actionType: 'external-post',
+        headline: '문서 변경', targetLabel: '테스트 문서', previewLines: [`변경안 ${version}`], consequence: '문서 내용이 변경됩니다.', status },
+    ],
+    steps: [{ id: 'one', title: '요약', blockIds: ['overview'] }, { id: 'two', title: '확인', blockIds: ['receipt'] }],
+  });
+  for (const [scenario, outcome] of [
+    ['updated', 'error'], ['updated', 'conflict'], ['updated', 'success'],
+    ['dismiss', 'error'], ['dismiss', 'success'], ['remote-dismiss', 'conflict'],
+    ['other', 'error'], ['reselect', 'error'], ['reopen', 'success'], ['normal', 'success'],
+  ]) await t.test(`${scenario} then ${outcome}`, async t => {
+    const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+    const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+    const response = Promise.withResolvers(), calls = [];
+    const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+      fetchJson(path, options) {
+        calls.push({ path, ...options });
+        return path.endsWith('/approval') ? response.promise : Promise.resolve({ ok: true });
+      },
+    });
+    t.after(() => { host.dispose(); dock.dispose(); });
+    const get = key => dock.getElement().querySelector(`[data-testid="vbrief-${key}"]`);
+    const root = () => dock.getElement().querySelector('[data-testid="egd-visual-brief"]');
+    assert.ok(host.present(receipt()).ok);
+    get('step-next').click();
+    root().scrollTop = 135;
+    root().parentNode.scrollTop = 41;
+    get('approval-cancel').click();
+    assert.deepEqual(calls, [{ path: `/v1/brief/${id}/approval`, method: 'POST',
+      body: { blockId: 'receipt', requestId: 'req-local', decision: 'cancelled' } }]);
+    assert.equal(await host.updateApprovalReceipt({ briefId: id, blockId: 'receipt', decision: 'cancelled' }), false);
+    if (scenario === 'updated') {
+      host.handleBridgeEvent({ type: 'brief.approval.updated', id, seq: 12, brief: receipt(2, 'cancelled') });
+      assert.equal(host.getActive().title, '문서 2');
+    } else if (scenario === 'other') {
+      host.handleBridgeEvent({ type: 'brief.updated', seq: 13, brief: sampleBrief({ id: other }) });
+    } else if (scenario === 'reselect') {
+      host.present(sampleBrief({ id: other }));
+      assert.ok(await host.selectBrief(id));
+    } else if (scenario === 'dismiss' || scenario === 'remote-dismiss' || scenario === 'reopen') {
+      if (scenario === 'remote-dismiss') host.handleBridgeEvent({ type: 'brief.dismissed', id, seq: 13 });
+      else get('dismiss').click();
+      assert.equal(host.getActive(), null);
+      assert.deepEqual(host.getHistory(), []);
+      assert.ok(host.present(scenario === 'reopen' ? receipt(3) : sampleBrief({ id: other })).ok);
+    }
+    if (scenario === 'dismiss' || scenario === 'remote-dismiss' || scenario === 'reopen') {
+      host.handleBridgeEvent({ type: 'brief.approval.updated', id, seq: 12, brief: receipt(2, 'cancelled') });
+    }
+    if (outcome === 'error') response.reject(new Error('offline'));
+    else if (outcome === 'conflict') response.resolve({ ok: false, status: 409, brief: receipt() });
+    else response.resolve({ ok: true, brief: receipt(1, 'cancelled') });
+    await new Promise(resolve => setImmediate(resolve));
+    if (scenario === 'dismiss' || scenario === 'remote-dismiss' || scenario === 'reopen') {
+      host.handleBridgeEvent({ type: 'brief.approval.updated', id, seq: 12, brief: receipt(2, 'cancelled') });
+    }
+    assert.equal(calls.filter(call => call.path.endsWith('/approval')).length, 1);
+    if (scenario === 'dismiss' || scenario === 'remote-dismiss') {
+      assert.equal(host.getActive().id, other);
+      assert.deepEqual(host.getHistory().map(item => item.id), [other]);
+      get('more-menu-btn').click();
+      assert.ok(!root().querySelectorAll('[data-testid="vbrief-history-item"]').some(item => item.dataset.briefId === id));
+      return;
+    }
+    const version = scenario === 'updated' ? 2 : scenario === 'reopen' ? 3 : 1;
+    const status = scenario === 'updated' || scenario === 'normal' ? 'cancelled' : 'pending';
+    assert.equal(host.getActive().blocks[1].status, status);
+    assert.equal(host.getHistory().find(item => item.id === id).title, `문서 ${version}`);
+    assert.equal(get('approval-preview').textContent, `변경안 ${version}`);
+    assert.equal(get('approval-receipt').dataset.status, status);
+    if (scenario === 'updated') {
+      const cancel = get('approval-cancel');
+      assert.ok(cancel.disabled || cancel.hasAttribute('disabled') || cancel.parentNode.hidden);
+      assert.equal(get('step-counter').textContent, '2 / 2');
+      assert.deepEqual([root().scrollTop, root().parentNode.scrollTop, host.getHostMode()], [135, 41, 'side-dock']);
+    }
+  });
+
+  for (const mode of ['sse', 'http', 'error', 'duplicate', 're-expand', 'invalid', 'sync', 'local',
+    'wrong-response', 'stale-response', 'mixed']) {
+    await t.test(`approval update preserves presentation: ${mode}`, async t => {
+      const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+      win.CustomEvent = class { constructor(type, opts) { this.type = type; Object.assign(this, opts); } };
+      const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+      const calls = [], expansions = [];
+      const spatial = (requestId = 'req-local') => {
+        const brief = receipt();
+        brief.displayMode = 'spatial-canvas';
+        brief.blocks[1].requestId = requestId;
+        if (mode === 'mixed') {
+          brief.blocks.push({ ...brief.blocks[1], id: 'other-receipt', requestId: 'unchanged' });
+          brief.steps[1].blockIds.push('other-receipt');
+        }
+        return brief;
+      };
+      const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+        onSpatialExpand: (_, ctx) => expansions.push(Boolean(ctx.isUpdate)),
+        fetchJson(path, { body }) {
+          if (path.endsWith('includeHistory=1')) return Promise.resolve({ ok: true, seq: 13, brief: spatial('new') });
+          assert.equal(body.decision, 'cancelled');
+          const d = Promise.withResolvers();
+          calls.push(d);
+          return d.promise;
+        },
+      });
+      t.after(() => { host.dispose(); dock.dispose(); });
+      const get = key => dock.getElement().querySelector(`[data-testid="vbrief-${key}"]`);
+      const click = key => get(key).click();
+      const fresh = mode === 'sync' || mode === 'local' || mode === 'mixed';
+      const requestId = fresh ? 'new' : 'req-local';
+      const brief = spatial(requestId);
+      const decision = { status: 'cancelled', decidedAt: 1700000000014 };
+      Object.assign(brief.blocks[1], decision);
+      const update = { blockId: 'receipt', requestId, ...decision, brief, seq: 14 };
+      const event = { type: 'brief.approval.updated', id, ...update };
+      host.handleBridgeEvent({ type: 'brief.presented', seq: 10, brief: spatial() });
+      if (fresh) {
+        await host.dismiss(id, { remote: false });
+        host.handleBridgeEvent(event);
+        assert.deepEqual(host.getHistory(), []);
+        if (mode === 'sync') assert.ok(await host.syncFromBridge());
+        else assert.ok(host.present(spatial(requestId)).ok);
+      }
+      click('spatial-toggle');
+      click('step-next');
+      assert.equal(host.isSpatialExpanded(), false);
+      let before = expansions.length;
+      if (mode === 'invalid') {
+        const changed = structuredClone(brief);
+        changed.blocks[1].requestId = 'another';
+        for (const mismatch of [{ id: other }, { brief: { ...brief, id: other } }, { brief: changed },
+          { blockId: 'other' }, { requestId: 'other' }, { status: 'pending' }, { decidedAt: 1 },
+          { seq: 9 }, { seq: 10 }, { seq: undefined }, { seq: 14.5 }]) {
+          host.handleBridgeEvent({ ...event, ...mismatch });
+          assert.equal(host.getActive().blocks[1].status, 'pending');
+          assert.deepEqual(host.getHistory().map(h => h.id), [id]);
+        }
+      }
+      const invalidResponse = mode === 'wrong-response' || mode === 'stale-response';
+      if (invalidResponse || ['http', 'error', 'duplicate'].includes(mode)) {
+        click('approval-cancel');
+        if (mode === 'duplicate') {
+          host.handleBridgeEvent({ type: 'brief.updated', id, seq: 11, brief: spatial() });
+          if (host.isSpatialExpanded()) click('spatial-toggle');
+          before = expansions.length;
+          click('approval-cancel');
+          assert.equal(host.isSpatialExpanded(), false);
+        }
+        assert.equal(calls.length, 1);
+        if (mode === 'error') calls[0].reject(new Error('offline'));
+        else if (mode === 'wrong-response') calls[0].resolve({ ok: true, ...update, requestId: other });
+        else if (mode === 'stale-response') calls[0].resolve({ ok: true, ...update, seq: 9 });
+        else calls[0].resolve({ ok: true, alreadySettled: false, ...update });
+        await new Promise(resolve => setImmediate(resolve));
+      } else {
+        if (mode === 're-expand') click('spatial-toggle');
+        host.handleBridgeEvent(event);
+      }
+      assert.equal(host.isSpatialExpanded(), mode === 're-expand');
+      assert.equal(get('spatial-toggle').getAttribute('aria-pressed'), String(mode === 're-expand'));
+      assert.equal(expansions.length, before + (mode === 're-expand' ? 2 : 0));
+      assert.equal(get('step-counter').textContent, '2 / 2');
+      assert.equal(get('approval-receipt').dataset.status, invalidResponse || mode === 'error' ? 'pending' : 'cancelled');
+    });
+  }
+
+  for (const change of ['add', 'remove', 'replace']) {
+    for (const channel of ['http', 'echo', 'invalid', 'other-error']) {
+      await t.test(`receipt cancellation before sibling update: ${change}, ${channel}`, async t => {
+        const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+        const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+        const calls = [];
+        const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+          fetchJson(path, { body }) {
+            assert.equal(body.decision, 'cancelled');
+            const deferred = Promise.withResolvers();
+            calls.push(deferred);
+            return deferred.promise;
+          },
+        });
+        t.after(() => { host.dispose(); dock.dispose(); });
+        const make = ids => {
+          const brief = receipt();
+          for (const [index, requestId] of ids.entries()) {
+            const block = { ...brief.blocks[1], id: `peer-${index}`, requestId };
+            brief.blocks.push(block);
+            brief.steps[1].blockIds.push(block.id);
+          }
+          return brief;
+        };
+        const nextIds = change === 'add' ? ['second', 'third'] : change === 'remove' ? [] : ['replacement'];
+        const all = key => Array.from(dock.getElement().querySelectorAll(`[data-testid="vbrief-${key}"]`));
+        host.handleBridgeEvent({ type: 'brief.presented', seq: 1, brief: make(['second']) });
+        all('step-next')[0].click();
+        all('approval-cancel')[0].click();
+        if (channel === 'other-error') all('approval-cancel')[1].click();
+        const decision = { status: 'cancelled', decidedAt: 1700000000003 };
+        const snapshot = make(nextIds);
+        snapshot.title = 'Unverified changes';
+        Object.assign(snapshot.blocks[1], decision, { previewLines: ['Unverified preview'] });
+        const message = { seq: 3, brief: snapshot, blockId: 'receipt', requestId: 'req-local', ...decision };
+        const event = { type: 'brief.approval.updated', id, ...message };
+        if (channel === 'echo') {
+          assert.ok(host.handleBridgeEvent(event));
+          calls[0].reject(new Error('offline'));
+        } else if (channel === 'invalid') {
+          for (const mismatch of [{ id: other }, { requestId: 'second' }, { status: 'pending' },
+            { blockId: 'peer-0' }, { decidedAt: 1 }, { seq: 1 }, { seq: 2.5 }]) {
+            assert.equal(host.handleBridgeEvent({ ...event, ...mismatch }), false);
+          }
+          calls[0].resolve({ ok: true, ...message, requestId: 'wrong' });
+        } else calls[0].resolve({ ok: true, ...message });
+        await new Promise(resolve => setImmediate(resolve));
+        if (channel === 'other-error') {
+          calls[1].reject(new Error('offline'));
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        const check = (ids, status) => {
+          const active = host.getActive();
+          assert.equal(active.title, '문서 1');
+          assert.deepEqual(active.blocks[1].previewLines, ['변경안 1']);
+          assert.deepEqual(active.blocks.slice(2).map(b => b.requestId), ids);
+          const states = [status, ...ids.map(() => 'pending')];
+          assert.deepEqual(active.blocks.slice(1).map(b => b.status), states);
+          assert.deepEqual(all('approval-receipt').map(el => el.dataset.status), states);
+          if (status === 'cancelled') assert.equal(active.blocks[1].decidedAt, decision.decidedAt);
+          assert.equal(calls.length, channel === 'other-error' ? 2 : 1);
+        };
+        if (channel === 'invalid') {
+          check(['second'], 'pending');
+          assert.ok(host.handleBridgeEvent(event));
+        }
+        check(['second'], 'cancelled');
+        host.handleBridgeEvent({ type: 'brief.updated', id, seq: 2, brief: make(nextIds) });
+        check(nextIds, 'cancelled');
+        host.handleBridgeEvent(event);
+        check(nextIds, 'cancelled');
+      });
+    }
+  }
+
+  for (const scenario of ['add', 'replace', 'remove', 'sync-note', 'changed-target', 'closed', 'reopened', 'away']) {
+    await t.test(`latest snapshot while cancellation is pending: ${scenario}`, async t => {
+      const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+      const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+      const latest = Promise.withResolvers(), cancel = Promise.withResolvers(), calls = [];
+      const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+        fetchJson(path, options) {
+          calls.push(path);
+          if (path.endsWith('includeHistory=1')) return latest.promise;
+          assert.equal(options.body.decision, 'cancelled');
+          return cancel.promise;
+        },
+      });
+      t.after(() => { host.dispose(); dock.dispose(); });
+      const snapshot = (version, peerIds) => {
+        const brief = receipt(version);
+        brief.displayMode = 'spatial-canvas';
+        for (const [index, requestId] of peerIds.entries()) {
+          const block = { ...brief.blocks[1], id: `other-${index}`, requestId };
+          brief.blocks.push(block);
+          brief.steps[1].blockIds.push(block.id);
+        }
+        return brief;
+      };
+      const get = key => dock.getElement().querySelector(`[data-testid="vbrief-${key}"]`);
+      host.handleBridgeEvent({ type: 'brief.presented', seq: 1, brief: snapshot(1, ['peer']) });
+      host.collapseFromSpatialCanvas(id);
+      get('step-next').click();
+      get('approval-cancel').click();
+      const syncing = host.syncFromBridge();
+      const peers = scenario === 'remove' ? [] : scenario === 'add' ? ['peer', 'third']
+        : scenario === 'sync-note' ? ['peer'] : ['replacement'];
+      const updated = snapshot(2, peers);
+      const noted = scenario === 'sync-note';
+      const history = [{ id, title: updated.title }];
+      const reply = { ok: true, blockId: 'receipt', requestId: 'req-local', seq: noted ? 4 : 3,
+        status: 'cancelled', decidedAt: 1700000000004, brief: structuredClone(updated) };
+      Object.assign(reply.brief.blocks[1], { status: reply.status, decidedAt: reply.decidedAt });
+      if (scenario === 'closed' || scenario === 'reopened') {
+        await host.dismiss(id, { remote: false });
+        if (scenario === 'reopened') host.present(receipt(5));
+      }
+      if (scenario === 'away') host.present(sampleBrief({ id: other }));
+      if (scenario === 'changed-target') updated.blocks[1].requestId = 'different';
+      if (!noted && scenario !== 'changed-target') {
+        host.handleBridgeEvent({ type: 'brief.approval.updated', id, ...reply });
+        cancel.resolve(reply);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      latest.resolve({ ok: true, brief: updated, seq: 2, history });
+      await syncing;
+      if (scenario === 'closed') {
+        assert.equal(host.getActive(), null);
+        assert.deepEqual(host.getHistory(), []);
+        return;
+      }
+      if (scenario === 'reopened') {
+        assert.equal(host.getActive().title, '문서 5');
+        assert.equal(host.getActive().blocks[1].status, 'pending');
+        return;
+      }
+      if (scenario === 'away') {
+        assert.equal(host.getActive().id, other);
+        assert.ok(await host.selectBrief(id));
+      } else {
+        assert.equal(host.isSpatialExpanded(), false);
+        assert.equal(get('step-counter').textContent, '2 / 2');
+      }
+      if (noted) {
+        const note = { blockIndex: 1, blockId: 'receipt', text: '검토', updatedAt: 1700000000003 };
+        reply.brief.userNotes = [note];
+        host.handleBridgeEvent({ type: 'brief.note.updated', id, seq: 3, brief: { ...updated, userNotes: [note] } });
+      }
+      if (noted || scenario === 'changed-target') {
+        cancel.resolve(reply);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      const active = host.getActive();
+      assert.equal(active.title, updated.title);
+      assert.equal(active.blocks[1].requestId, updated.blocks[1].requestId);
+      assert.deepEqual(active.blocks.slice(2).map(b => b.requestId), peers);
+      assert.equal(active.blocks[1].status, scenario === 'changed-target' ? 'pending' : 'cancelled');
+      assert.equal(get('approval-receipt').dataset.status, active.blocks[1].status);
+      if (noted) assert.equal(active.userNotes[0].text, '검토');
+      assert.deepEqual(calls, [`/v1/brief/${id}/approval`, '/v1/brief/latest?includeHistory=1']);
+    });
+  }
+
+  await t.test('latest keeps the local presentation through re-selection, a note and overlapping reads', async t => {
+    const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+    const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+    const reads = [];
+    const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+      fetchJson(path, { method }) {
+        assert.equal(method, 'GET');
+        assert.equal(path, '/v1/brief/latest?includeHistory=1');
+        const read = Promise.withResolvers();
+        reads.push(read);
+        return read.promise;
+      },
+    });
+    t.after(() => { host.dispose(); dock.dispose(); });
+    host.present(receipt());
+    const older = host.syncFromBridge(), newer = host.syncFromBridge();
+    host.present(sampleBrief({ id: other }));
+    assert.ok(await host.selectBrief(id));
+    host.handleBridgeEvent({ type: 'brief.note.updated', id, seq: 2, brief: receipt(2) });
+    reads[0].resolve({ ok: true, seq: 3, brief: receipt(3) });
+    assert.ok(await older);
+    reads[1].resolve({ ok: true, seq: 4, brief: receipt(4, 'cancelled') });
+    assert.ok(await newer);
+    assert.equal(host.getActive().title, '문서 4');
+    assert.equal(host.getActive().blocks[1].status, 'cancelled');
+  });
+
+  for (const scenario of ['empty', 'reverse', 'background', 'away', 'closed', 'remote-close',
+    'reopened', 'new-sync', 'local-before-close', 'event-before-close', 'cancel-error', 'cancel-409']) {
+    await t.test(`overlapping first latest reads: ${scenario}`, async t => {
+      const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+      const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+      const reads = [], writes = [], cancel = Promise.withResolvers();
+      const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+        fetchJson(path, options) {
+          if (path === '/v1/brief/latest?includeHistory=1' && options.method === 'GET') {
+            const read = Promise.withResolvers();
+            reads.push(read);
+            return read.promise;
+          }
+          writes.push({ path, ...options });
+          return cancel.promise;
+        },
+      });
+      t.after(() => { host.dispose(); dock.dispose(); });
+      const get = key => dock.getElement().querySelector(`[data-testid="vbrief-${key}"]`);
+      const snapshot = (seq, status) => {
+        const brief = receipt(seq, status);
+        return { ok: true, seq, brief, history: [{ id, title: brief.title }] };
+      };
+      if (scenario === 'background') host.present(sampleBrief({ id: other }));
+      const first = host.syncFromBridge(), second = host.syncFromBridge();
+      assert.equal(reads.length, 2);
+      if (scenario === 'local-before-close' || scenario === 'event-before-close') {
+        if (scenario === 'local-before-close') host.present(receipt(5));
+        else host.handleBridgeEvent({ type: 'brief.presented', id, seq: 5, brief: receipt(5) });
+        await host.dismiss(id, { remote: false });
+        reads[0].resolve(snapshot(1, 'pending'));
+        reads[1].resolve(snapshot(2, 'cancelled'));
+        assert.deepEqual([await first, await second], [false, false]);
+        assert.equal(host.getActive(), null);
+        assert.deepEqual(host.getHistory(), []);
+        return;
+      }
+      if (scenario === 'reverse') {
+        reads[1].resolve(snapshot(2, 'cancelled'));
+        assert.ok(await second);
+        reads[0].resolve(snapshot(1, 'pending'));
+        assert.equal(await first, false);
+      } else {
+        reads[0].resolve(snapshot(1, 'pending'));
+        assert.ok(await first);
+        if (scenario === 'away') host.present(sampleBrief({ id: other }));
+        if (scenario === 'remote-close') host.handleBridgeEvent({ type: 'brief.dismissed', id });
+        if (['closed', 'reopened', 'new-sync'].includes(scenario)) await host.dismiss(id, { remote: false });
+        if (scenario === 'reopened') host.present(receipt(5));
+        if (scenario === 'new-sync') {
+          const fresh = host.syncFromBridge();
+          reads[2].resolve(snapshot(2, 'pending'));
+          assert.ok(await fresh);
+        }
+        if (scenario.startsWith('cancel-')) {
+          get('step-next').click();
+          get('approval-cancel').click();
+          assert.deepEqual(writes, [{ path: `/v1/brief/${id}/approval`, method: 'POST',
+            body: { blockId: 'receipt', requestId: 'req-local', decision: 'cancelled' } }]);
+        }
+        reads[1].resolve(snapshot(scenario === 'new-sync' ? 3 : 2, 'cancelled'));
+        const applied = await second;
+        if (scenario.startsWith('cancel-')) {
+          if (scenario === 'cancel-error') cancel.reject(Error('offline'));
+          else cancel.resolve({ ok: false, status: 409, code: 'ALREADY_DECIDED' });
+          await new Promise(resolve => setImmediate(resolve));
+          assert.equal(get('step-counter').textContent, '2 / 2');
+        }
+        if (scenario === 'closed' || scenario === 'remote-close') {
+          assert.equal(host.getActive(), null);
+          assert.deepEqual(host.getHistory(), []);
+          assert.equal(applied, false);
+          return;
+        }
+        if (scenario === 'reopened' || scenario === 'new-sync') {
+          assert.equal(host.getActive().title, scenario === 'reopened' ? '문서 5' : '문서 2');
+          assert.equal(host.getActive().blocks[1].status, 'pending');
+          assert.equal(applied, false);
+          return;
+        }
+        if (scenario === 'background' || scenario === 'away') {
+          assert.equal(host.getActive().id, other);
+          assert.ok(await host.selectBrief(id));
+        }
+        assert.equal(host.getActive().blocks[1].status, 'cancelled');
+        assert.ok(applied);
+      }
+      assert.equal(host.getActive().title, '문서 2');
+      assert.equal(get('approval-receipt').dataset.status, 'cancelled');
+    });
+  }
+
+  for (const scenario of ['presented', 'same-seq', 'older', 'replaced', 'ordinary-local', 'remote-close',
+    'close-present', 'close-retry', 'close-other', 'http-error', 'http-409', 'echo',
+    'repeated-event', 'late-event', 'later-request', 'ordinary-away']) {
+    await t.test(`first latest read across bridge events: ${scenario}`, async t => {
+      const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+      const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+      const reads = [], writes = [], cancel = Promise.withResolvers();
+      const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+        fetchJson(path, options) {
+          if (path === '/v1/brief/latest?includeHistory=1' && options.method === 'GET') {
+            const read = Promise.withResolvers();
+            reads.push(read);
+            return read.promise;
+          }
+          writes.push({ path, ...options });
+          return cancel.promise;
+        },
+      });
+      t.after(() => { host.dispose(); dock.dispose(); });
+      const get = key => dock.getElement().querySelector(`[data-testid="vbrief-${key}"]`);
+      const show = (seq, brief) => host.handleBridgeEvent({ type: 'brief.presented', seq, id, brief });
+      const first = host.syncFromBridge();
+      assert.equal(reads.length, 1);
+      if (scenario === 'remote-close' || scenario.startsWith('close-')) {
+        host.handleBridgeEvent({ type: 'brief.dismissed', id });
+        if (scenario === 'close-present') show(1, receipt(5));
+        if (scenario === 'close-retry') {
+          const retry = host.syncFromBridge();
+          reads[1].resolve({ ok: true, seq: 1, brief: receipt(5) });
+          assert.ok(await retry);
+        }
+        const different = scenario === 'close-other';
+        const brief = different ? { ...receipt(6), id: other } : receipt(2, 'cancelled');
+        reads[0].resolve({ ok: true, seq: 2, brief, history: [{ id, title: '문서 2' }] });
+        assert.equal(await first, different);
+        assert.deepEqual(writes, []);
+        if (scenario === 'remote-close') {
+          assert.equal(host.getActive(), null);
+          assert.deepEqual(host.getHistory(), []);
+        } else {
+          assert.equal(host.getActive().title, different ? '문서 6' : '문서 5');
+          assert.equal(host.getActive().blocks[1].status, 'pending');
+          assert.deepEqual(host.getHistory().map(item => item.id), [different ? other : id]);
+        }
+        return;
+      }
+      if (scenario.startsWith('ordinary-')) {
+        host.present(sampleBrief({ id, title: '별도 문서' }));
+        if (scenario === 'ordinary-away') host.present(sampleBrief({ id: other }));
+      } else show(scenario === 'same-seq' ? 2 : scenario === 'older' ? 3 : 1, receipt(1));
+      if (scenario === 'repeated-event') show(1, receipt(1));
+      if (scenario === 'replaced') show(2, receipt(5));
+      if (scenario.startsWith('http-')) {
+        get('step-next').click();
+        get('approval-cancel').click();
+        assert.deepEqual(writes, [{ path: `/v1/brief/${id}/approval`, method: 'POST',
+          body: { blockId: 'receipt', requestId: 'req-local', decision: 'cancelled' } }]);
+      }
+      const updated = receipt(2, 'cancelled');
+      reads[0].resolve({ ok: true, seq: scenario === 'replaced' ? 3 : 2, brief: updated });
+      const accepted = await first;
+      if (scenario.startsWith('http-')) {
+        if (scenario === 'http-error') cancel.reject(Error('offline'));
+        else cancel.resolve({ ok: false, status: 409, code: 'ALREADY_DECIDED' });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(get('step-counter').textContent, '2 / 2');
+      } else assert.deepEqual(writes, []);
+      if (scenario === 'echo') {
+        assert.equal(host.handleBridgeEvent({ type: 'brief.approval.updated', id, seq: 2, brief: updated }), false);
+      }
+      if (scenario === 'late-event') show(1, receipt(1));
+      const blocked = ['same-seq', 'older', 'replaced'].includes(scenario) || scenario.startsWith('ordinary-');
+      assert.equal(accepted, !blocked);
+      if (scenario.startsWith('ordinary-')) {
+        if (scenario === 'ordinary-away') {
+          assert.equal(host.getActive().id, other);
+          assert.ok(await host.selectBrief(id));
+        }
+        assert.equal(host.getActive().title, '별도 문서');
+        return;
+      }
+      assert.equal(host.getActive().title, scenario === 'replaced' ? '문서 5' : blocked ? '문서 1' : '문서 2');
+      assert.equal(host.getActive().blocks[1].status, blocked ? 'pending' : 'cancelled');
+      assert.equal(get('approval-receipt').dataset.status, blocked ? 'pending' : 'cancelled');
+      if (scenario === 'later-request') {
+        const next = receipt(3);
+        next.blocks[1].requestId = 'req-new';
+        assert.ok(show(3, next));
+        assert.equal(host.getActive().blocks[1].requestId, 'req-new');
+        assert.equal(get('approval-receipt').dataset.status, 'pending');
+      }
+    });
+  }
+
+  for (const scenario of ['get-first', 'event-first', 'deferred', 'deferred-cache', 'other', 'selected',
+    'cancelled', 'close-cache', 'close-active', 'close-fresh', 'during-close', 'after-close',
+    'during-error', 'inactive', 'reselect', 'retry', 'round-trip', 'wrong-request', 'note-before', 'note-after']) {
+    await t.test(`receipt presentation after latest: ${scenario}`, async t => {
+      const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+      const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+      const reads = [], writes = [], closing = Promise.withResolvers();
+      const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+        fetchJson(path, options) {
+          if (path === '/v1/brief/latest?includeHistory=1' && options.method === 'GET') {
+            const read = Promise.withResolvers();
+            reads.push(read);
+            return read.promise;
+          }
+          writes.push([path, options.method]);
+          return closing.promise;
+        },
+      });
+      t.after(() => { host.dispose(); dock.dispose(); });
+      const status = () => dock.getElement()?.querySelector('[data-testid="vbrief-approval-receipt"]')?.dataset.status;
+      const show = (brief, seq, replaceActive = true) => host.handleBridgeEvent({
+        type: 'brief.presented', id: brief.id, brief, seq, replaceActive,
+      });
+      const resolve = (seq, brief) => reads.shift().resolve({ ok: true, brief, seq, history: [{ id, title: brief.title }] });
+      if (['during-close', 'after-close', 'during-error', 'retry'].includes(scenario)) {
+        show(receipt(), 1);
+        const dismissal = host.dismiss(id);
+        assert.deepEqual(writes, [[`/v1/brief/${id}/dismiss`, 'POST']]);
+        const pending = host.syncFromBridge();
+        if (scenario === 'during-close') resolve(1, receipt());
+        if (scenario === 'during-error' || scenario === 'retry') closing.reject(Error('offline'));
+        else closing.resolve({ ok: true, deleted: true });
+        await dismissal;
+        if (scenario !== 'during-close') resolve(1, receipt());
+        assert.equal(await pending, false);
+        assert.equal(host.getActive(), null);
+        assert.deepEqual(host.getHistory(), []);
+        const fresh = host.syncFromBridge();
+        const retry = scenario === 'retry';
+        resolve(retry ? 1 : 3, receipt(retry ? 1 : 3));
+        assert.ok(await fresh);
+        assert.equal(host.getActive().title, retry ? '문서 1' : '문서 3');
+        return;
+      }
+      const a = sampleBrief({ id: other });
+      if (scenario === 'inactive' || scenario === 'reselect') {
+        show(receipt(), 1);
+        const pending = host.syncFromBridge();
+        show(a, 3);
+        if (scenario === 'reselect') assert.ok(await host.selectBrief(id));
+        resolve(2, receipt(2, 'cancelled'));
+        assert.ok(await pending);
+        assert.equal(host.getActive().id, scenario === 'reselect' ? id : other);
+        assert.ok(host.getHistory().some(item => item.id === other));
+        assert.ok(await host.selectBrief(id));
+        assert.equal(status(), 'cancelled');
+        return;
+      }
+      show(a, 1);
+      if (scenario === 'deferred-cache') show(receipt(1), 2, false);
+      const pending = host.syncFromBridge();
+      if (scenario === 'round-trip') {
+        host.present(sampleBrief({ id: 'third-doc' }));
+        assert.ok(await host.selectBrief(other));
+      }
+      if (scenario === 'event-first' || scenario === 'close-active') show(receipt(3), 3);
+      const note = () => host.handleBridgeEvent({ type: 'brief.note.updated', id: other, seq: 4,
+        brief: { ...a, userNotes: [{ text: '검토', blockIndex: 0, updatedAt: 1700000000004 }] } });
+      if (scenario === 'note-before') note();
+      resolve(3, receipt(3));
+      await pending;
+      if (scenario === 'note-after') note();
+      if (scenario.startsWith('close-')) {
+        await host.dismiss(id, { remote: false });
+        assert.equal(show(receipt(3), 3), false);
+        assert.ok(!host.getHistory().some(item => item.id === id));
+        if (scenario === 'close-fresh') {
+          assert.ok(show(receipt(4), 4));
+          assert.equal(host.getActive().title, '문서 4');
+        } else assert.equal(host.getActive()?.id ?? null, scenario === 'close-active' ? null : other);
+        return;
+      }
+      if (scenario === 'other') show(sampleBrief({ id: 'third-doc' }), 4);
+      if (scenario === 'selected') {
+        await host.selectBrief(id);
+        await host.selectBrief(other);
+      }
+      if (scenario === 'cancelled') {
+        host.handleBridgeEvent({ type: 'brief.approval.updated', id, seq: 4, brief: receipt(4, 'cancelled') });
+      }
+      if (scenario === 'wrong-request') {
+        const unrelated = receipt(3);
+        unrelated.blocks[1].requestId = 'unrelated';
+        assert.equal(show(unrelated, 3), false);
+        assert.equal(host.getActive().id, other);
+      }
+      const activate = ['get-first', 'deferred-cache', 'wrong-request', 'note-before', 'note-after'].includes(scenario);
+      assert.equal(show(receipt(3), 3, scenario !== 'deferred'), activate);
+      assert.equal(show(receipt(3), 3), false);
+      const want = scenario === 'other' ? 'third-doc' : activate || scenario === 'event-first' ? id : other;
+      assert.equal(host.getActive().id, want);
+      if (scenario.startsWith('note-')) {
+        assert.ok(await host.selectBrief(other));
+        assert.equal(host.getActive().userNotes[0].text, '검토');
+      }
+      if (scenario === 'cancelled') {
+        assert.ok(await host.selectBrief(id));
+        assert.equal(status(), 'cancelled');
+      }
+      assert.deepEqual(writes, []);
+    });
+  }
+
+  for (const scenario of ['global', 'confirmed', 'defer', 'older', 'wrong-key', 'expired', 'selected',
+    'BGC', 'GBC', '12BC', '21BC', '1B2C', 'B12C', 'two-click', 'late-close', 'local-close',
+    'wire-change-add', 'wire-change-remove', 'wire-change-title', 'wire-change-manual', 'wire-change-older',
+    'wire-edit-check', 'wire-edit-check-menu', 'wire-edit-check-local', 'wire-edit-check-cancel',
+    'wire-edit-title-check', 'wire-edit-title-check-menu', 'wire-edit-note-check', 'wire-edit-note-check-local',
+    'wire-edit-preview', 'wire-edit-preview-menu', 'wire-edit-preview-local', 'wire-edit-preview-cancel',
+    'wire-edit-preview-check', 'wire-edit-preview-check-gap', 'wire-edit-preview-note-gap',
+    'wire-edit-check-close', 'wire-edit-preview-close', 'wire-edit-title-sse', 'wire-edit-title-local-sse',
+    'wire-edit-check-invalid-status', 'wire-edit-check-invalid-id', 'wire-edit-check-invalid-block',
+    'wire-edit-check-invalid-sibling', 'wire-edit-preview-invalid-content', 'wire-edit-preview-invalid-key',
+    'wire-tail-erase-menu', 'wire-tail-card-menu', 'wire-tail-title-menu',
+    'wire-tail-erase-local', 'wire-tail-card-local', 'wire-tail-title-local',
+    'wire-tail-title-cancel', 'wire-tail-title-cancel-menu', 'wire-tail-title-cancel-local',
+    'wire-tail-title-cancel-unstamped', 'wire-tail-title-cancel-earlier',
+    'wire-tail-title-replay', 'wire-tail-title-local-close',
+    'wire-tail-erase-close', 'wire-tail-card-close', 'wire-tail-title-close',
+    'wire-tail-card-post', 'wire-tail-card-post-first', 'wire-tail-card-event-first',
+    'wire-repeated-same', 'wire-repeated-later',
+    'wire-choice-GDS', 'wire-choice-DGS', 'wire-choice-DSG', 'wire-choice-DSE', 'wire-choice-local',
+    'wire-series-fresh', 'wire-series-same', 'wire-series-defer', 'wire-series-close', 'wire-series-choice',
+    'wire-series-replay', 'wire-series-newer', 'wire-series-early-choice', 'wire-series-delete',
+    'wire-delete-one', 'wire-delete-none', 'wire-delete-last', 'wire-delete-manual', 'wire-delete-older',
+    'wire-delete-later', 'wire-delete-final-close', 'wire-delete-bad-count', 'wire-delete-bad-content',
+    'wire-delete-target', 'wire-delete-defer', 'wire-delete-other', 'wire-delete-other-close',
+    'wire-embedded', 'wire-before', 'wire-defer', 'wire-live', 'wire-note-last', 'wire-present-last',
+    'wire-append', 'wire-other', 'wire-append-choice', 'wire-append-newer',
+    'wire-erase', 'wire-erase-choice', 'wire-erase-older', 'wire-erase-newer',
+    'wire-cold', 'wire-cold-cancel', 'wire-cold-note', 'wire-cold-replay', 'wire-cold-choice',
+    'wire-cold-mismatch', 'wire-cold-twice', 'wire-cold-closed',
+    'republish-EG', 'republish-GE', 'republish-cached', 'republish-older', 'republish-tied',
+    'republish-defer', 'republish-select', 'republish-note', 'republish-cancel', 'republish-edited',
+    'republish-confirmed', 'republish-deferred-first', 'republish-same',
+    'preview-first', 'preview-deferred', 'preview-selected', 'preview-close', 'preview-later-choice',
+    'initial-get-same', 'initial-get-preview', 'initial-get-replay', 'initial-get-selected', 'initial-get-double',
+    'initial-get-cancel', 'initial-get-old-preview', 'initial-get-newer',
+    'local-unstamped', 'local-before', 'local-after', 'local-tied', 'local-deferred', 'local-reselect', 'local-event-first', 'local-older-event',
+    'repeat-now', 'repeat-defer', 'repeat-select', 'repeat-cancel', 'repeat-close-target', 'repeat-newer',
+    'reopen-defer', 'reopen-defer-close', 'reopen-defer-select', 'reopen-defer-newer',
+    'reopen-before-close', 'reopen-before-close-key', 'reopen-key', 'reopen-global', 'reopen-cancel', 'reopen-replay', 'reopen-stale', 'reopen-cold',
+    'same-pair', 'fresh-key', 'same-key-reissue', 'old-title', 'wrong-close', 'repeat-close', 'newer-close']) {
+    await t.test(`latest watermark and first presentation: ${scenario}`, async t => {
+      let receiptReply;
+      const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+      const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+      const reads = [];
+      const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+        fetchJson(path, options) {
+          if (receiptReply && path.endsWith('/approval')) return receiptReply(path, options);
+          assert.equal(path, '/v1/brief/latest?includeHistory=1');
+          assert.equal(options.method, 'GET');
+          const read = Promise.withResolvers();
+          reads.push(read);
+          return read.promise;
+        },
+      });
+      t.after(() => { host.dispose(); dock.dispose(); });
+      const b = { ...receipt(2), createdAt: 1700000000002 };
+      const c = { ...receipt(3), id: 'doc-next', createdAt: 1700000000003 };
+      const show = (brief, seq, replaceActive = true) => host.handleBridgeEvent({
+        type: 'brief.presented', seq, id: brief.id, replaceActive, brief: structuredClone(brief),
+      });
+      const load = () => {
+        const result = host.syncFromBridge(), read = reads.at(-1);
+        return (brief, seq) => {
+          read.resolve({ ok: true, seq, brief: structuredClone(brief) });
+          return result;
+        };
+      };
+      if (scenario.startsWith('wire-')) {
+        const base = b.createdAt;
+        let now = base;
+        const store = createVisualBriefStore({ dataDir: null, now: () => now });
+        const issue = (brief, replaceActive = true) => {
+          const result = store.present(brief, { replaceActive });
+          assert.ok(result.ok);
+          return { type: 'brief.presented', brief: result.brief, seq: result.seq, replaceActive };
+        };
+        const send = event => host.handleBridgeEvent(structuredClone(event));
+        const note = text => {
+          const result = store.upsertBriefUserNote(id, { blockIndex: 0, blockId: 'overview', text });
+          assert.ok(result.ok);
+          const { brief, seq, userNotes, userNotesCount } = result;
+          return { type: 'brief.note.updated', action: 'upsert-note', id, blockIndex: 0, nodeId: null, brief, seq, userNotes, userNotesCount };
+        };
+        const resolve = async pending => {
+          const brief = store.latest(), approvalSummary = summarizeBriefApprovals(brief);
+          if (scenario === 'wire-cold-mismatch') approvalSummary.receipts[0].requestId = 'wrong';
+          reads.at(-1).resolve({ ok: true, brief, seq: store.stats().seq, approvalSummary, history: store.list({ full: false }) });
+          await pending;
+        };
+        const old = issue(receipt(), false);
+        const next = receipt(2);
+        next.blocks[1].requestId = 'fresh';
+        if (scenario.startsWith('wire-edit-')) {
+          const get = key => dock.getElement().querySelector(`[data-testid="vbrief-${key}"]`);
+          const menu = () => {
+            get('more-menu-btn').click();
+            return Array.from(dock.getElement().querySelectorAll('[data-testid="vbrief-history-item"]'));
+          };
+          const pick = async item => {
+            assert.ok(item);
+            item.click();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(host.getActive().id, item.dataset.briefId);
+          };
+          const sseFirst = scenario.endsWith('-sse');
+          const local = scenario.includes('-local');
+          const manual = !local && (scenario.endsWith('-menu') || sseFirst);
+          if (manual) send(issue(c));
+          if (local || manual) send(issue(sampleBrief({ id: other })));
+          const pending = host.syncFromBridge();
+          assert.ok(store.dismiss(id));
+          now += 10;
+          if (scenario.includes('-check')) {
+            next.blocks.push({ id: 'tasks', type: 'checklist', title: '할 일', items: [
+              { id: 'one', label: '첫 항목', status: 'todo' }, { id: 'two', label: '둘째 항목', status: 'done' },
+            ] });
+            next.steps.push({ id: 'three', title: '목록', blockIds: ['tasks'] });
+          }
+          const fresh = issue(next);
+          const edits = [];
+          const update = patch => {
+            const { ok, brief, seq } = store.updateBrief(id, patch);
+            assert.ok(ok);
+            edits.push({ type: 'brief.updated', id, brief, seq });
+          };
+          now += 10;
+          if (scenario.includes('-title')) update({ title: '고친 제목' });
+          if (scenario.includes('-note-check')) edits.push(note('새 메모'));
+          if (scenario.includes('-preview')) {
+            const blocks = store.get(id).blocks;
+            blocks[1].previewLines = ['개정한 미리보기'];
+            update({ blocks });
+            if (scenario.endsWith('-gap')) edits.pop();
+            if (scenario.endsWith('-note-gap')) {
+              now += 10;
+              edits.push(note('후속 메모'));
+            }
+          }
+          if (scenario.includes('-check')) {
+            now += 10;
+            const opts = { blockId: 'tasks', itemIndex: 0, status: 'done' };
+            const { ok, brief, seq } = store.updateChecklistItem(id, opts);
+            assert.ok(ok);
+            edits.push({ type: 'brief.checklist.updated', id, ...opts, brief, seq });
+          }
+          if (scenario.endsWith('-cancel')) {
+            now += 10;
+            const { ok, brief, seq } = store.setApprovalReceiptStatus(id, { blockId: 'receipt', requestId: 'fresh', decision: 'cancelled' });
+            assert.ok(ok);
+            edits.push({ type: 'brief.approval.updated', id, brief, seq });
+          }
+          if (!sseFirst) await resolve(pending);
+          send({ type: 'brief.dismissed', id });
+          send(fresh);
+          if (manual) await pick(menu().find(item => item.dataset.briefId === c.id));
+          if (local) assert.ok(host.presentLocal({ ...c, createdAt: now + 10 }).ok);
+          if (local || manual) get('step-next').click();
+          if (scenario.includes('-invalid-')) {
+            const bad = structuredClone(edits[0]);
+            if (scenario.endsWith('-status')) bad.status = 'todo';
+            if (scenario.endsWith('-id')) bad.itemId = 'two';
+            if (scenario.endsWith('-block')) bad.blockId = 'other';
+            if (scenario.endsWith('-sibling')) bad.brief.blocks[2].items[1].status = 'todo';
+            if (scenario.endsWith('-content')) bad.brief.blocks[1].previewLines = ['다른 미리보기'];
+            if (scenario.endsWith('-key')) bad.brief.blocks[1].requestId = 'another';
+            send(bad);
+            assert.equal(host.getActive(), null);
+            assert.deepEqual(host.getHistory(), []);
+            return;
+          }
+          edits.forEach(send);
+          if (scenario.endsWith('-gap')) {
+            assert.equal(host.getActive(), null);
+            assert.deepEqual(host.getHistory(), []);
+            return;
+          }
+          if (sseFirst) await resolve(pending);
+          if (scenario.endsWith('-close')) {
+            assert.ok(store.dismiss(id));
+            send({ type: 'brief.dismissed', id });
+            edits.forEach(send);
+            assert.equal(host.getActive(), null);
+            assert.deepEqual(host.getHistory(), []);
+            return;
+          }
+          const expected = store.get(id);
+          const active = local || manual ? c.id : id;
+          assert.equal(host.getHistory().find(item => item.id === id)?.title, expected.title);
+          assert.equal(host.getActive()?.id, active);
+          if (active === c.id) assert.equal(get('step-counter').textContent, '2 / 2');
+          if (local || manual) {
+            const entries = menu();
+            assert.deepEqual(entries.filter(item => item.dataset.active === 'true').map(item => item.dataset.briefId), [active]);
+            const item = entries.find(entry => entry.dataset.briefId === id);
+            assert.equal(item?.textContent, expected.title);
+            assert.equal(item.getAttribute('title'), expected.title);
+            await pick(item);
+          } else assert.deepEqual(host.getHistory().map(entry => entry.id), [id]);
+          assert.equal(host.getActive().title, expected.title);
+          assert.equal(host.getActive().blocks[1].requestId, 'fresh');
+          assert.equal(get('approval-preview').textContent, expected.blocks[1].previewLines[0]);
+          assert.equal(get('approval-receipt').dataset.status, expected.blocks[1].status);
+          assert.deepEqual(host.getActive().blocks[2]?.items, expected.blocks[2]?.items);
+          assert.deepEqual(host.getActive().userNotes, expected.userNotes);
+          return;
+        }
+        if (scenario.startsWith('wire-tail-')) {
+          const get = key => dock.getElement().querySelector(`[data-testid="vbrief-${key}"]`);
+          const item = key => {
+            get('more-menu-btn').click();
+            return Array.from(dock.getElement().querySelectorAll('[data-testid="vbrief-history-item"]'))
+              .find(node => node.dataset.briefId === key);
+          };
+          const pick = async key => {
+            const target = item(key);
+            assert.ok(target, 'rendered history item: ' + key);
+            target.click();
+            await new Promise(resolve => setImmediate(resolve));
+            assert.equal(host.getActive().id, key);
+          };
+          const cancel = () => {
+            now += 10;
+            const result = store.setApprovalReceiptStatus(id, { blockId: 'receipt', requestId: 'fresh', decision: 'cancelled' });
+            assert.ok(result.ok);
+            const { brief, seq } = result;
+            return { type: 'brief.approval.updated', id, brief, seq, blockId: 'receipt', requestId: 'fresh',
+              status: 'cancelled', decidedAt: brief.blocks[1].decidedAt };
+          };
+          send(issue(c));
+          send(issue(sampleBrief({ id: other })));
+          const pending = host.syncFromBridge();
+          assert.ok(store.dismiss(id));
+          now += 10;
+          if (scenario.includes('-erase')) next.userNotes = [{ text: '메모', blockIndex: 0, blockId: 'overview' }];
+          const fresh = issue(next);
+          now += 10;
+          let change;
+          if (scenario.includes('-title')) {
+            const { brief, seq } = store.updateBrief(id, { title: '수정한 제목' });
+            change = { type: 'brief.updated', id, brief, seq };
+          } else if (scenario.includes('-card')) {
+            const added = store.appendBriefUserCard(id, { body: '카드 추가' });
+            assert.ok(added.ok);
+            change = { ...added, type: 'brief.note.updated', action: 'add-card', id };
+          } else change = note('');
+          const decision = scenario.includes('-cancel') ? cancel() : null;
+          await resolve(pending);
+          send({ type: 'brief.dismissed', id });
+          send(fresh);
+          if (scenario.endsWith('-unstamped') || scenario.endsWith('-earlier')) {
+            change.brief = structuredClone(change.brief);
+            if (scenario.endsWith('-earlier')) change.brief.updatedAt = fresh.brief.updatedAt - 1;
+            else delete change.brief.updatedAt;
+            send(change);
+            send(decision);
+            assert.equal(host.getActive().id, other);
+            assert.ok(!host.getHistory().some(entry => entry.id === id));
+            assert.ok(!item(id));
+            return;
+          }
+          const local = scenario.endsWith('-local');
+          if (local) assert.ok(host.presentLocal({ ...c, createdAt: now + 10 }).ok);
+          else if (!scenario.endsWith('-cancel')) await pick(c.id);
+          if (scenario.endsWith('-local-close')) await host.dismiss(id, { remote: false });
+          send(change);
+          if (decision) send(decision);
+          assert.equal(host.getActive().id, scenario.endsWith('-cancel') ? id : c.id);
+          if (scenario.endsWith('-close') || scenario.endsWith('-replay')) {
+            assert.ok(store.dismiss(id));
+            if (!scenario.endsWith('-local-close')) send({ type: 'brief.dismissed', id });
+            if (scenario.endsWith('-replay')) send(change);
+            assert.equal(host.getActive().id, c.id);
+            assert.ok(!host.getHistory().some(entry => entry.id === id));
+            assert.ok(!item(id));
+            now += 10;
+            send(issue(receipt(4)));
+            assert.equal(host.getActive().title, receipt(4).title);
+            return;
+          }
+          const expected = store.get(id);
+          assert.equal(host.getHistory().find(entry => entry.id === id)?.title, expected.title);
+          await pick(id);
+          assert.equal(host.getActive().title, expected.title);
+          assert.deepEqual(host.getActive().blocks.map(block => block.body), expected.blocks.map(block => block.body));
+          assert.deepEqual(host.getActive().userNotes ?? [], expected.userNotes ?? []);
+          assert.equal(get('approval-receipt').dataset.status, decision ? 'cancelled' : 'pending');
+          if (scenario.endsWith('-post') || scenario.endsWith('-first')) {
+            const reply = Promise.withResolvers(), calls = [];
+            receiptReply = (path, options) => { calls.push({ path, ...options }); return reply.promise; };
+            get('step-next').click();
+            get('approval-cancel').click();
+            assert.deepEqual(calls, [{ path: '/v1/brief/' + id + '/approval', method: 'POST',
+              body: { blockId: 'receipt', requestId: 'fresh', decision: 'cancelled' } }]);
+            const update = cancel();
+            await pick(c.id);
+            if (scenario.endsWith('-event-first')) send(update);
+            reply.resolve({ ok: true, ...structuredClone(update) });
+            await new Promise(resolve => setImmediate(resolve));
+            if (scenario.endsWith('-post-first')) send(update);
+            assert.equal(host.getActive().id, c.id);
+            await pick(id);
+            assert.equal(host.getActive().blocks[1].status, 'cancelled');
+            assert.equal(get('approval-receipt').dataset.status, 'cancelled');
+            assert.equal(calls.length, 1);
+          }
+          return;
+        }
+        if (scenario.startsWith('wire-repeated-')) {
+          send(issue(c));
+          send(issue(sampleBrief({ id: other })));
+          const pending = host.syncFromBridge();
+          const close = () => send({ type: 'brief.dismissed', id });
+          assert.ok(store.dismiss(id));
+          const first = issue(next);
+          assert.ok(store.dismiss(id));
+          if (scenario.endsWith('later')) now++;
+          const last = issue(next);
+          await resolve(pending);
+          close();
+          assert.ok(await host.selectBrief(c.id));
+          send(first);
+          close();
+          send(last);
+          assert.equal(host.getActive().id, c.id);
+          assert.ok(host.getHistory().some(item => item.id === id));
+          now++;
+          send(issue(receipt(4)));
+          assert.equal(host.getActive().title, receipt(4).title);
+          return;
+        }
+        if (scenario.startsWith('wire-choice-')) {
+          send(old);
+          send(issue(c));
+          send(issue(sampleBrief({ id: other })));
+          const pending = host.syncFromBridge();
+          assert.ok(store.dismiss(id));
+          now += 10;
+          const x = issue(next);
+          const order = scenario.endsWith('local') ? 'DGS' : scenario.slice(-3);
+          if (order === 'GDS') await resolve(pending);
+          send({ type: 'brief.dismissed', id });
+          if (order === 'DGS') await resolve(pending);
+          if (scenario.endsWith('local')) assert.ok(host.presentLocal({ ...c, createdAt: now + 10 }).ok);
+          else assert.ok(await host.selectBrief(c.id));
+          if (order === 'DSG') await resolve(pending);
+          send(x);
+          if (order === 'DSE') await resolve(pending);
+          assert.equal(host.getActive().id, c.id);
+          assert.ok(host.getHistory().some(item => item.id === id));
+          assert.ok(await host.selectBrief(id));
+          assert.equal(host.getActive().title, next.title);
+          return;
+        }
+        if (scenario.startsWith('wire-change-')) {
+          send(old);
+          send(issue(c));
+          const pending = host.syncFromBridge();
+          const early = scenario.endsWith('older');
+          const local = () => assert.ok(host.presentLocal(sampleBrief({ id: other, createdAt: base + 10 })).ok);
+          if (!early) local();
+          now = base + (early ? 5 : 20);
+          const x = issue(next);
+          if (early) local();
+          const events = [];
+          if (scenario.endsWith('title')) {
+            const { brief, seq } = store.updateBrief(id, { title: '제목 변경' });
+            events.push({ type: 'brief.updated', id, brief, seq });
+          } else {
+            const add = store.appendBriefUserCard(id, { body: '추가' });
+            assert.ok(add.ok);
+            events.push({ ...add, type: 'brief.note.updated', action: 'add-card', id });
+            if (scenario.endsWith('remove')) {
+              const remove = store.removeBriefUserCard(id, add.block.id);
+              assert.ok(remove.ok);
+              events.push({ ...remove, type: 'brief.note.updated', action: 'remove-card', id });
+            }
+          }
+          await resolve(pending);
+          send(x);
+          if (scenario.endsWith('manual')) assert.ok(await host.selectBrief(c.id));
+          events.forEach(send);
+          assert.equal(host.getActive().id, scenario.endsWith('manual') ? c.id : early ? other : id);
+          assert.ok(await host.selectBrief(id));
+          assert.equal(host.getActive().title, store.get(id).title);
+          assert.deepEqual(host.getActive().blocks.map(v => v.id), store.get(id).blocks.map(v => v.id));
+          return;
+        }
+        if (scenario.startsWith('wire-series-')) {
+          const pending = host.syncFromBridge();
+          const close = () => send({ type: 'brief.dismissed', id });
+          assert.ok(store.dismiss(id));
+          if (scenario === 'wire-series-delete') next.userNotes = [{ text: '메모', blockIndex: 0, blockId: 'overview' }];
+          const first = issue(next, scenario !== 'wire-series-defer');
+          now += 10;
+          if (scenario === 'wire-series-close') assert.ok(store.dismiss(id));
+          const update = scenario === 'wire-series-delete' ? note('') : null;
+          const last = update || issue(scenario === 'wire-series-same' ? next : receipt(3));
+          if (scenario === 'wire-series-early-choice') {
+            close();
+            assert.ok(host.presentLocal({ ...c, createdAt: now + 10 }).ok);
+          }
+          await resolve(pending);
+          if (scenario !== 'wire-series-early-choice') close();
+          if (scenario === 'wire-series-replay') assert.equal(send(old), false);
+          send(first);
+          if (scenario === 'wire-series-close') close();
+          if (scenario === 'wire-series-choice') assert.ok(host.presentLocal(c).ok);
+          if (scenario === 'wire-series-newer') show(c, 8);
+          send(last);
+          const selected = scenario.endsWith('choice') || scenario.endsWith('newer');
+          const expected = selected ? c.title : scenario === 'wire-series-replay' ? null : store.latest().title;
+          assert.equal(host.getActive()?.id ?? null, selected ? c.id : expected ? id : null);
+          assert.equal(host.getActive()?.title ?? null, expected);
+          if (update) assert.equal(host.getActive().userNotes?.length ?? 0, 0);
+          else assert.equal(send(last), false);
+          return;
+        }
+        if (scenario.startsWith('wire-delete-')) {
+          send(old);
+          now++;
+          send(issue({ ...c, userNotes: [{ text: '별도 메모', blockIndex: 0, blockId: 'overview' }] }));
+          const pending = host.syncFromBridge();
+          const early = scenario === 'wire-delete-older';
+          const choose = () => assert.ok(host.presentLocal(sampleBrief({ id: other, createdAt: base + 10 })).ok);
+          const local = !['wire-delete-none', 'wire-delete-last'].includes(scenario);
+          if (local && !early) choose();
+          now = base + (early ? 5 : 20);
+          next.userNotes = [{ text: '첫 메모', blockIndex: 0, blockId: 'overview' }];
+          if (scenario !== 'wire-delete-last') next.userNotes.push({ text: '남길 메모', blockIndex: 1, blockId: 'receipt' });
+          const x = issue(next, scenario !== 'wire-delete-defer');
+          if (early) choose();
+          now += 25;
+          const events = [];
+          if (!scenario.startsWith('wire-delete-other')) events.push(note(''));
+          if (scenario.endsWith('-close')) {
+            assert.ok(store.dismiss(c.id));
+            events.push({ type: 'brief.dismissed', id: c.id });
+          } else if (scenario.endsWith('-other') || scenario.endsWith('-later')) {
+            const result = store.upsertBriefUserNote(c.id, { blockIndex: 0, blockId: 'overview', text: scenario.endsWith('-other') ? '' : '별도 변경' });
+            assert.ok(result.ok);
+            const { seq, brief, userNotes, userNotesCount } = result;
+            events.push({ type: 'brief.note.updated', action: 'upsert-note', id: c.id, seq, brief, userNotes, userNotesCount });
+          }
+          await resolve(pending);
+          send(x);
+          if (scenario === 'wire-delete-manual') assert.ok(await host.selectBrief(c.id));
+          if (scenario === 'wire-delete-target') await host.dismiss(id, { remote: false });
+          if (scenario === 'wire-delete-bad-count') events[0].userNotesCount = 0;
+          if (scenario === 'wire-delete-bad-content') events[0].brief.userNotes[0].text = '다른 메모';
+          for (const event of events) send(event);
+          const blocked = early || scenario.includes('-bad-') || scenario.endsWith('-target') || scenario.endsWith('-defer');
+          assert.equal(host.getActive().id, scenario === 'wire-delete-manual' ? c.id : blocked ? other : id);
+          assert.equal(send(x), false);
+          if (scenario === 'wire-delete-target') assert.ok(!host.getHistory().some(item => item.id === id));
+          if (host.getActive().id === id) assert.deepEqual(host.getActive().userNotes, store.get(id).userNotes);
+          return;
+        }
+        if (scenario.startsWith('wire-cold')) {
+          const pending = host.syncFromBridge();
+          assert.ok(store.dismiss(id));
+          now += 10;
+          const fresh = issue(next);
+          now++;
+          if (scenario === 'wire-cold-cancel') assert.ok(store.setApprovalReceiptStatus(id, {
+            blockId: 'receipt', requestId: 'fresh', decision: 'cancelled',
+          }).ok);
+          if (scenario === 'wire-cold-note') note('개정 메모');
+          await resolve(pending);
+          const close = () => send({ type: 'brief.dismissed', id });
+          if (scenario === 'wire-cold-closed') send(fresh);
+          close();
+          if (scenario === 'wire-cold-twice') close();
+          if (scenario === 'wire-cold-replay') assert.equal(send(old), false);
+          if (scenario === 'wire-cold-choice') assert.ok(host.presentLocal(c).ok);
+          const activate = ['wire-cold', 'wire-cold-note', 'wire-cold-cancel'].includes(scenario);
+          assert.equal(send(fresh), activate);
+          assert.equal(send(fresh), false);
+          assert.equal(host.getActive()?.id ?? null, activate ? id : scenario === 'wire-cold-choice' ? c.id : null);
+          if (scenario === 'wire-cold-cancel') assert.equal(host.getActive().blocks[1].status, 'cancelled');
+          if (scenario === 'wire-cold-note') assert.equal(host.getActive().userNotes[0].text, '개정 메모');
+          return;
+        }
+        send(old);
+        now++;
+        send(issue(c));
+        const pending = host.syncFromBridge();
+        const early = ['wire-before', 'wire-note-last', 'wire-erase-older'].includes(scenario);
+        const erase = scenario.startsWith('wire-erase');
+        now = base + 5;
+        const previous = scenario === 'wire-present-last' ? note('이전 메모') : null;
+        const publish = () => issue({ ...next, userNotes: [{ text: '동봉 메모', blockIndex: 0, blockId: 'overview',
+          ...(erase ? { updatedAt: base + 2 } : {}) }] }, scenario !== 'wire-defer');
+        let fresh = early ? publish() : null;
+        assert.ok(host.presentLocal(sampleBrief({ id: other, createdAt: base + 10 })).ok);
+        now = base + 20;
+        fresh ??= publish();
+        now += 10;
+        const update = erase ? note('') : scenario === 'wire-note-last' || scenario.startsWith('wire-append') ? note('후속 메모') : null;
+        let unrelated;
+        if (scenario === 'wire-other') {
+          const result = store.upsertBriefUserNote(c.id, { blockIndex: 0, blockId: 'overview', text: '다른 문서' });
+          assert.ok(result.ok);
+          unrelated = { type: 'brief.note.updated', id: c.id, seq: result.seq, brief: result.brief };
+        }
+        if (scenario === 'wire-live') send(fresh);
+        await resolve(pending);
+        if (previous) send(previous);
+        if (scenario !== 'wire-live') send(fresh);
+        if (scenario.endsWith('-choice')) assert.ok(await host.selectBrief(other));
+        if (scenario.endsWith('-newer')) show(c, 8);
+        if (update || unrelated) send(update || unrelated);
+        const activate = ['wire-embedded', 'wire-live', 'wire-present-last', 'wire-erase', 'wire-append', 'wire-other'].includes(scenario);
+        assert.equal(host.getActive().id, activate ? id : scenario.endsWith('-newer') ? c.id : other);
+        assert.equal(send(fresh), false);
+        assert.ok(await host.selectBrief(id));
+        assert.equal(host.getActive().userNotes?.[0]?.text, erase ? undefined : update ? '후속 메모' : '동봉 메모');
+        return;
+      }
+      if (scenario.startsWith('preview-')) {
+        show(sampleBrief({ id: other }), 1);
+        b.updatedAt = b.createdAt;
+        assert.ok(await load()(b, 2));
+        if (scenario === 'preview-selected' || scenario === 'preview-close') assert.ok(await host.selectBrief(other));
+        const next = structuredClone(b);
+        next.blocks[1].previewLines = ['개정 문구'];
+        const get = load();
+        if (scenario === 'preview-later-choice') assert.ok(await host.selectBrief(other));
+        const seq = scenario === 'preview-close' ? 4 : 3;
+        assert.ok(await get(next, seq));
+        if (scenario === 'preview-close') host.handleBridgeEvent({ type: 'brief.dismissed', id });
+        assert.equal(show(b, 2), false);
+        assert.equal(host.getActive().id, other);
+        const activate = scenario !== 'preview-deferred' && scenario !== 'preview-later-choice';
+        assert.equal(show(next, seq, scenario !== 'preview-deferred'), activate);
+        assert.equal(show(next, seq), false);
+        assert.equal(host.getActive().id, activate ? id : other);
+        if (activate) assert.deepEqual(host.getActive().blocks[1].previewLines, next.blocks[1].previewLines);
+        return;
+      }
+      if (scenario.startsWith('initial-get-')) {
+        b.updatedAt = b.createdAt;
+        assert.ok(await load()(b, 1));
+        const next = structuredClone(b);
+        if (scenario !== 'initial-get-same') next.blocks[1].previewLines = ['개정 문구'];
+        const snapshot = structuredClone(next);
+        if (scenario === 'initial-get-cancel') {
+          snapshot.blocks[1].status = 'cancelled';
+          snapshot.blocks[1].decidedAt = ++snapshot.updatedAt;
+        }
+        assert.ok(await load()(snapshot, scenario === 'initial-get-cancel' ? 4 : 3));
+        const close = () => host.handleBridgeEvent({ type: 'brief.dismissed', id });
+        close();
+        assert.equal(host.getActive(), null);
+        assert.equal(show(b, 1), false);
+        if (scenario === 'initial-get-old-preview') assert.equal(show(b, 3), false);
+        if (scenario === 'initial-get-replay') assert.equal(show(next, 2), false);
+        if (scenario === 'initial-get-double') close();
+        if (scenario === 'initial-get-selected') assert.ok(host.presentLocal(c).ok);
+        if (scenario === 'initial-get-newer') show(c, 5);
+        const blocked = ['initial-get-double', 'initial-get-selected', 'initial-get-newer'].includes(scenario);
+        assert.equal(show(next, 3), !blocked);
+        assert.equal(show(next, 3), false);
+        if (blocked) assert.equal(host.getActive()?.id ?? null, scenario === 'initial-get-double' ? null : c.id);
+        else {
+          assert.deepEqual(host.getActive().blocks[1].previewLines, next.blocks[1].previewLines);
+          assert.equal(host.getActive().blocks[1].status, snapshot.blocks[1].status);
+        }
+        return;
+      }
+      if (scenario.startsWith('republish-')) {
+        const start = b.createdAt;
+        const cached = ['republish-cached', 'republish-older', 'republish-tied'].includes(scenario);
+        b.updatedAt = start;
+        if (cached) show(b, 1, false);
+        show(c, 2);
+        const get = load();
+        const stamp = start + 10;
+        assert.ok(host.presentLocal(sampleBrief({ id: other, createdAt: stamp, updatedAt: stamp })).ok);
+        if (scenario === 'republish-deferred-first') show(b, 3, false);
+        const next = structuredClone(b);
+        if (scenario !== 'republish-same') next.blocks[1].requestId = 'second-key';
+        const early = ['republish-older', 'republish-note', 'republish-cancel'].includes(scenario);
+        next.updatedAt = early ? start + 5 : scenario === 'republish-tied' ? stamp : start + 20;
+        if (scenario === 'republish-edited') next.userNotes = [{ text: '검토', blockIndex: 1, updatedAt: next.updatedAt }];
+        const snapshot = structuredClone(next);
+        if (scenario === 'republish-note') {
+          snapshot.updatedAt = start + 30;
+          snapshot.userNotes = [{ text: '검토', blockIndex: 1, updatedAt: snapshot.updatedAt }];
+        }
+        if (scenario === 'republish-cancel' || scenario === 'republish-confirmed') {
+          snapshot.updatedAt = start + 30;
+          snapshot.blocks[1].status = 'cancelled';
+          snapshot.blocks[1].decidedAt = snapshot.updatedAt;
+        }
+        const eventFirst = ['republish-EG', 'republish-older', 'republish-tied'].includes(scenario);
+        if (eventFirst) show(next, 4);
+        await get(snapshot, 5);
+        if (!eventFirst) {
+          assert.equal(host.getActive().id, other);
+          if (scenario === 'republish-select') assert.ok(await host.selectBrief(other));
+          show(next, 4, scenario !== 'republish-defer');
+        }
+        const activate = ['republish-EG', 'republish-GE', 'republish-cached', 'republish-same',
+          'republish-deferred-first', 'republish-confirmed'].includes(scenario);
+        assert.equal(host.getActive().id, activate ? id : other);
+        assert.equal(show(next, 4), false);
+        assert.ok(await host.selectBrief(id));
+        assert.equal(host.getActive().blocks[1].requestId, next.blocks[1].requestId);
+        assert.equal(host.getActive().blocks[1].status, snapshot.blocks[1].status);
+        if (scenario === 'republish-note') assert.equal(host.getActive().userNotes[0].text, '검토');
+        return;
+      }
+      if (scenario.startsWith('reopen-defer')) {
+        show({ ...receipt(), createdAt: b.createdAt }, 1);
+        show(sampleBrief({ id: other }), 2);
+        b.blocks[1].requestId = 'new-request';
+        const latest = structuredClone(b);
+        latest.blocks[1].status = 'cancelled';
+        assert.ok(await load()(latest, 6));
+        const close = () => host.handleBridgeEvent({ type: 'brief.dismissed', id });
+        close();
+        show(b, 4, false);
+        assert.equal(show(b, 4), false);
+        assert.equal(host.getActive().id, other);
+        if (scenario === 'reopen-defer-close') close();
+        if (scenario === 'reopen-defer-select') assert.ok(await host.selectBrief(other));
+        if (scenario === 'reopen-defer-newer') show(c, 7);
+        assert.equal(show(b, 5), scenario === 'reopen-defer');
+        assert.equal(show(b, 5), false);
+        if (scenario === 'reopen-defer') assert.equal(host.getActive().blocks[1].status, 'cancelled');
+        else assert.equal(host.getActive().id, scenario === 'reopen-defer-newer' ? c.id : other);
+        return;
+      }
+      if (scenario.startsWith('reopen-')) {
+        const prior = { ...receipt(), createdAt: b.createdAt };
+        if (scenario !== 'reopen-cold') show(prior, 1);
+        if (scenario === 'reopen-replay' || scenario === 'reopen-before-close') Object.assign(b, prior);
+        else b.blocks[1].requestId = 'next-key';
+        const latest = structuredClone(b);
+        if (scenario === 'reopen-cancel') latest.blocks[1].status = 'cancelled';
+        assert.ok(await load()(latest, scenario === 'reopen-key' ? 3 : 4));
+        host.handleBridgeEvent({ type: 'brief.dismissed', id });
+        assert.equal(host.getActive(), null);
+        assert.equal(show(prior, 1), false);
+        if (scenario.startsWith('reopen-before-close')) {
+          assert.equal(show(b, 2), false);
+          assert.equal(host.getActive(), null);
+          return;
+        }
+        if (scenario === 'reopen-stale' || scenario === 'reopen-cold') {
+          assert.equal(show(b, scenario === 'reopen-stale' ? 1 : 3), false);
+          assert.equal(host.getActive(), null);
+          return;
+        }
+        assert.ok(show(b, 3));
+        assert.equal(show(b, 3), false);
+        assert.equal(host.getActive().blocks[1].status, latest.blocks[1].status);
+        return;
+      }
+      if (scenario.startsWith('local-') && scenario !== 'local-close') {
+        const get = load();
+        const offset = scenario === 'local-tied' ? 0 : ['local-after', 'local-older-event'].includes(scenario) ? 1 : -1;
+        const stamp = b.createdAt + offset;
+        const local = scenario === 'local-unstamped' ? { id: other } : { id: other, createdAt: stamp, updatedAt: stamp };
+        assert.ok(host.presentLocal(sampleBrief(local)).ok);
+        if (['local-event-first', 'local-older-event', 'local-unstamped'].includes(scenario)) {
+          show(b, 2);
+          await get(b, 2);
+        } else {
+          assert.ok(await get(b, 3));
+          assert.equal(host.getActive().id, other);
+          if (scenario === 'local-reselect') assert.ok(await host.selectBrief(other));
+          show(b, 2, scenario !== 'local-deferred');
+        }
+        assert.equal(host.getActive().id, ['local-before', 'local-event-first'].includes(scenario) ? id : other);
+        assert.equal(show(b, 2), false);
+        assert.ok(await host.selectBrief(id));
+        return;
+      }
+      if (scenario.startsWith('repeat-') && scenario !== 'repeat-close') {
+        show(sampleBrief({ id: other }), 1);
+        const latest = structuredClone(b);
+        if (scenario === 'repeat-cancel') latest.blocks[1].status = 'cancelled';
+        assert.ok(await load()(latest, scenario === 'repeat-cancel' ? 4 : 3));
+        assert.equal(show(b, 2, false), false);
+        assert.equal(show(b, 2), false);
+        assert.equal(host.getActive().id, other);
+        if (scenario === 'repeat-select') assert.ok(await host.selectBrief(other));
+        if (scenario === 'repeat-close-target') await host.dismiss(id, { remote: false });
+        if (scenario === 'repeat-newer') show(c, 4);
+        const activate = scenario === 'repeat-now' || scenario === 'repeat-cancel';
+        assert.equal(show(b, 3, scenario !== 'repeat-defer'), activate);
+        assert.equal(show(b, 3), false);
+        assert.equal(host.getActive().id, activate ? id : scenario === 'repeat-newer' ? c.id : other);
+        if (activate) assert.equal(host.getActive().blocks[1].status, latest.blocks[1].status);
+        return;
+      }
+      if (scenario.endsWith('-close')) {
+        show({ ...receipt(), createdAt: 1700000000001 }, 1);
+        await host.dismiss(id, { remote: false });
+        assert.ok(await load()(b, 3));
+        if (scenario === 'local-close') await host.dismiss(id, { remote: false });
+        else host.handleBridgeEvent({ type: 'brief.dismissed', id });
+        if (scenario === 'wrong-close') b.blocks[1].requestId = 'wrong-key';
+        if (scenario === 'repeat-close') await host.dismiss(id, { remote: false });
+        if (scenario === 'newer-close') show(c, 4);
+        assert.equal(show(b, 3), scenario === 'late-close');
+        assert.equal(show(b, 3), false);
+        const expected = scenario === 'late-close' ? b.title : scenario === 'newer-close' ? c.title : null;
+        assert.equal(host.getActive()?.title ?? null, expected);
+        return;
+      }
+      if (scenario === 'BGC' || scenario === 'GBC') {
+        const get = load();
+        if (scenario === 'BGC') show(b, 1);
+        await get(c, 2);
+        if (scenario === 'GBC') show(b, 1);
+        show(c, 2);
+        assert.equal(host.getActive().id, c.id);
+        return;
+      }
+      show(sampleBrief({ id: other }), 1);
+      const first = load();
+      if (scenario.includes('C') || scenario === 'two-click') {
+        const second = load();
+        for (const step of scenario === 'two-click' ? '21UBC' : scenario) {
+          if (step === '1') await first(b, 2);
+          if (step === '2') await second(c, 3);
+          if (step === 'U') assert.ok(await host.selectBrief(other));
+          if (step === 'B') show(b, 2);
+          if (step === 'C') show(c, 3, scenario !== '12BC');
+        }
+        assert.equal(host.getActive().id, scenario === 'two-click' ? other : scenario === '12BC' ? id : c.id);
+        return;
+      }
+      if (['same-pair', 'fresh-key', 'same-key-reissue', 'old-title'].includes(scenario)) {
+        const second = load();
+        b.updatedAt = b.createdAt;
+        const newer = structuredClone(b);
+        if (scenario === 'same-pair') {
+          assert.ok(await first(b, 2));
+          assert.ok(await second(newer, 3));
+          assert.ok(show(b, 2));
+          assert.equal(show(b, 2), false);
+        } else {
+          if (scenario === 'fresh-key') newer.blocks[1].requestId = 'next-key';
+          if (scenario === 'old-title') newer.title = '새 문서';
+          if (scenario === 'same-key-reissue') newer.updatedAt += 1;
+          assert.ok(await second(newer, 3));
+          assert.equal(await first(b, 2), false);
+          assert.equal(show(b, 2), false);
+          assert.equal(host.getActive().id, other);
+          assert.ok(show(newer, 3));
+        }
+        assert.equal(host.getActive().id, id);
+        return;
+      }
+      const latest = structuredClone(b);
+      if (scenario === 'confirmed') latest.blocks[1].status = 'cancelled';
+      assert.ok(await first(latest, 3));
+      if (scenario === 'selected') assert.ok(await host.selectBrief(other));
+      if (scenario === 'expired') show(c, 4);
+      const eventBrief = structuredClone(b);
+      if (scenario === 'wrong-key') eventBrief.blocks[1].requestId = 'unrelated';
+      const activate = scenario === 'global' || scenario === 'confirmed';
+      assert.equal(show(eventBrief, scenario === 'older' ? 1 : 2, scenario !== 'defer'), activate);
+      assert.equal(show(eventBrief, scenario === 'older' ? 1 : 2), false);
+      assert.equal(host.getActive().id, activate ? id : scenario === 'expired' ? c.id : other);
+      if (scenario === 'older') {
+        assert.ok(show(eventBrief, 2));
+        assert.equal(show(eventBrief, 2), false);
+      }
+      if (scenario === 'confirmed') assert.equal(host.getActive().blocks[1].status, 'cancelled');
+    });
+  }
+
+  const sequenced = ['ordered', 'reverse', 'sse-first', 'reselect', 'background',
+    'repeat-error', 'repeat-409', 'repeat-sse', 'repeat-success', 'brief.updated', 'brief.note.updated', 'replaced'];
+  const cases = [[0, 'error'], [1, 'error'], [0, '409'], [1, 'retry'], [0, 'updated'],
+    ...sequenced.flatMap(mode => [[0, mode], [1, mode]])];
+  for (const [first, outcome] of cases) {
+    await t.test(`two receipts: first ${first + 1}, ${outcome}`, async t => {
+      const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+      const dock = createSideDock({ window: win, document: doc, el, deskIcon, onRequestCanvasHost: () => canvasLayer });
+      const calls = [];
+      const host = createVisualBriefHost({ document: doc, window: win, getSideDock: () => dock,
+        fetchJson(path, { body }) {
+          const deferred = Promise.withResolvers();
+          calls.push({ ...deferred, ...body });
+          return deferred.promise;
+        },
+      });
+      t.after(() => { host.dispose(); dock.dispose(); });
+      const pair = (version = 1) => {
+        const brief = receipt(version);
+        brief.blocks.push({ ...brief.blocks[1], id: 'second', requestId: 'req-second' });
+        brief.steps[1].blockIds.push('second');
+        return brief;
+      };
+      const all = key => Array.from(dock.getElement().querySelectorAll(`[data-testid="vbrief-${key}"]`));
+      const click = index => all('approval-cancel')[index].click();
+      const check = statuses => {
+        assert.deepEqual(host.getActive().blocks.slice(1).map(b => b.status), statuses);
+        assert.deepEqual(all('approval-receipt').map(el => el.dataset.status), statuses);
+        assert.deepEqual(all('approval-cancel').map(el => !el.disabled && !el.hasAttribute('disabled') && !el.parentNode.hidden),
+          statuses.map(status => status === 'pending'));
+      };
+      assert.ok(host.present(pair()).ok);
+      all('step-next')[0].click();
+      click(0);
+      click(1);
+      assert.deepEqual(calls.map(c => [c.blockId, c.requestId, c.decision]),
+        [['receipt', 'req-local', 'cancelled'], ['second', 'req-second', 'cancelled']]);
+      check(['cancelled', 'cancelled']);
+      if (sequenced.includes(outcome)) {
+        const snapshot = seq => {
+          const brief = pair();
+          brief.blocks[first + 1].status = 'cancelled';
+          if (seq === 12) brief.blocks[2 - first].status = 'cancelled';
+          return { ok: true, brief, seq };
+        };
+        const reply = async seq => {
+          calls[seq === 11 ? first : 1 - first].resolve(snapshot(seq));
+          await new Promise(resolve => setImmediate(resolve));
+        };
+        const sse = seq => host.handleBridgeEvent({ type: 'brief.approval.updated', id, ...snapshot(seq) });
+        if (outcome === 'replaced') {
+          const replaced = pair(3);
+          replaced.blocks[2 - first].requestId = 'req-new';
+          host.handleBridgeEvent({ type: 'brief.updated', id, seq: 10, brief: replaced });
+          calls[first].reject(new Error('offline'));
+          await reply(12);
+          check(['pending', 'pending']);
+          assert.equal(host.getActive().blocks[2 - first].requestId, 'req-new');
+          return;
+        }
+        if (outcome === 'reverse') {
+          await reply(12);
+          await reply(11);
+        } else {
+          if (outcome.startsWith('brief.')) host.handleBridgeEvent({ type: outcome, id, seq: 10, brief: pair() });
+          if (outcome === 'sse-first' || outcome === 'repeat-sse') sse(11);
+          await reply(11);
+          const partial = first === 0 ? ['cancelled', 'pending'] : ['pending', 'cancelled'];
+          check(partial);
+          if (outcome.startsWith('repeat-')) {
+            click(1 - first);
+            check(partial);
+            assert.equal(calls.length, 2);
+            if (outcome !== 'repeat-success') {
+              if (outcome === 'repeat-409') calls[1 - first].resolve({ ok: false, status: 409 });
+              else calls[1 - first].reject(new Error('offline'));
+              await new Promise(resolve => setImmediate(resolve));
+              check(partial);
+              click(1 - first);
+              assert.equal(calls.length, 3);
+              calls[2].resolve(snapshot(12));
+              await new Promise(resolve => setImmediate(resolve));
+              check(['cancelled', 'cancelled']);
+              return;
+            }
+          }
+          if (outcome === 'reselect' || outcome === 'background') {
+            host.handleBridgeEvent({ type: 'brief.presented', seq: 20, brief: sampleBrief({ id: other }) });
+            if (outcome === 'reselect') await host.selectBrief(id);
+          }
+          await reply(12);
+          if (outcome === 'background') {
+            assert.equal(host.getActive().id, other);
+            await host.selectBrief(id);
+          }
+        }
+        check(['cancelled', 'cancelled']);
+        sse(11);
+        if (outcome.startsWith('brief.')) host.handleBridgeEvent({ type: outcome, id, seq: 10, brief: pair() });
+        check(['cancelled', 'cancelled']);
+        assert.equal(calls.length, 2);
+        if (outcome === 'ordered') {
+          host.handleBridgeEvent({ type: 'brief.presented', seq: 13, brief: pair(3) });
+          sse(12);
+          assert.equal(host.getActive().title, '문서 3');
+          check(['pending', 'pending']);
+        }
+        return;
+      }
+      calls[first].reject(new Error('offline'));
+      await new Promise(resolve => setImmediate(resolve));
+      check(first === 0 ? ['pending', 'cancelled'] : ['cancelled', 'pending']);
+      if (outcome === 'retry') click(first);
+      if (outcome === 'updated') {
+        const next = pair(2);
+        next.blocks[2].status = 'cancelled';
+        host.handleBridgeEvent({ type: 'brief.approval.updated', id, seq: 12, brief: next });
+      }
+      if (outcome === '409') calls[1 - first].resolve({ ok: false, status: 409 });
+      else calls[1 - first].reject(new Error('offline'));
+      await new Promise(resolve => setImmediate(resolve));
+      if (outcome === 'updated') {
+        assert.equal(host.getActive().title, '문서 2');
+        check(['pending', 'cancelled']);
+      } else {
+        if (outcome === 'retry') {
+          check(['pending', 'cancelled']);
+          assert.equal(calls[2].requestId, calls[first].requestId);
+          calls[2].reject(new Error('offline'));
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        check(['pending', 'pending']);
+      }
+      assert.equal(calls.length, outcome === 'retry' ? 3 : 2);
+    });
+  }
+});
+
+test('VisualBriefHost approval receipt: matrix checklist recreated history and same-id preview edit republish preserve history and focus', async () => {
+    const { doc, win, el, deskIcon, canvasLayer } = miniDOM();
+    const dock = createSideDock({
+      window: win,
+      document: doc,
+      el,
+      deskIcon,
+      onRequestCanvasHost: () => canvasLayer,
+    });
+    const reads = [];
+    const host = createVisualBriefHost({
+      document: doc,
+      window: win,
+      getSideDock: () => dock,
+      fetchJson: (path) => {
+        const d = Promise.withResolvers();
+        if (path === '/v1/brief/latest?includeHistory=1') reads.push(d);
+        else d.resolve({ ok: true });
+        return d.promise;
+      },
+      ringDurationMs: 0,
+    });
+    const ts = 1700000000000;
+    const makeReceiptBrief = (id, rev, opts = {}) => ({
+      schemaVersion: 2,
+      id,
+      title: opts.title || `문서 ${id} ${rev}`,
+      displayMode: 'side-dock',
+      layout: 'story',
+      source: { agent: 'cli', label: '회귀 점검' },
+      createdAt: opts.createdAt ?? ts + rev * 10,
+      updatedAt: opts.updatedAt ?? ts + rev * 10,
+      blocks: [
+        { id: 'heading', type: 'hero', headline: '요약', lead: `판본 ${rev}` },
+        {
+          id: 'item-1',
+          type: 'approval-receipt',
+          requestId: `req-${id}-${rev}`,
+          actionType: 'external-post',
+          headline: '승인 항목',
+          targetLabel: '대상',
+          previewLines: opts.previewLines || [`미리보기 ${rev}`],
+          consequence: '회귀 검증',
+          status: 'pending',
+        },
+        ...(opts.matrix ? [{
+          id: 'compare',
+          type: 'checklist',
+          variant: 'matrix',
+          title: '비교',
+          columns: ['구분', '합계'],
+          rows: [{ label: '안 1', cells: [{ text: '일반', tone: 'neutral' }, { text: '3', tone: 'neutral' }] }],
+        }] : []),
+      ],
+      steps: [
+        { id: 'step-1', title: '요약', blockIds: ['heading'] },
+        { id: 'step-2', title: '승인', blockIds: ['item-1'] },
+        ...(opts.matrix ? [{ id: 'step-3', title: '비교', blockIds: ['compare'] }] : []),
+      ],
+    });
+
+    // Case 1: Recreated receipt brief with matrix checklist edited before GET keeps history + focus
+    host.handleBridgeEvent({ type: 'brief.presented', seq: 1, brief: makeReceiptBrief('doc-m', 1) });
+    host.handleBridgeEvent({ type: 'brief.presented', seq: 2, brief: makeReceiptBrief('doc-other', 1) });
+    const sync1 = host.syncFromBridge();
+    const publishedMatrix = makeReceiptBrief('doc-m', 2, { matrix: true, createdAt: ts + 20, updatedAt: ts + 20 });
+    const editedMatrix = makeReceiptBrief('doc-m', 2, {
+      matrix: true,
+      title: '수정한 매트릭스 문서',
+      createdAt: ts + 20,
+      updatedAt: ts + 30,
+    });
+    reads.pop().resolve({
+      ok: true,
+      seq: 5,
+      brief: editedMatrix,
+      history: [
+        { id: 'doc-m', title: editedMatrix.title, updatedAt: editedMatrix.updatedAt },
+        { id: 'doc-other', title: '문서 doc-other 1', updatedAt: ts + 10 },
+      ],
+    });
+    await sync1;
+    host.handleBridgeEvent({ type: 'brief.dismissed', id: 'doc-m' });
+    host.handleBridgeEvent({ type: 'brief.presented', seq: 4, brief: publishedMatrix });
+    host.handleBridgeEvent({ type: 'brief.updated', id: 'doc-m', seq: 5, brief: editedMatrix });
+    assert.equal(host.getActive()?.id, 'doc-m');
+    assert.equal(host.getActive()?.title, '수정한 매트릭스 문서');
+    assert.ok(host.getHistory().some(item => item.id === 'doc-m' && item.title === '수정한 매트릭스 문서'));
+
+    // Case 2: Same-id republish without dismiss + previewLines edit restores focus after brief.updated
+    const sync2 = host.syncFromBridge();
+    const publishedSame = makeReceiptBrief('doc-m', 3, { createdAt: ts + 50, updatedAt: ts + 50, previewLines: ['원본 미리보기'] });
+    const editedSame = makeReceiptBrief('doc-m', 3, { createdAt: ts + 50, updatedAt: ts + 60, previewLines: ['수정 미리보기'] });
+    reads.pop().resolve({
+      ok: true,
+      seq: 8,
+      brief: editedSame,
+      history: [
+        { id: 'doc-m', title: editedSame.title, updatedAt: editedSame.updatedAt },
+        { id: 'doc-other', title: '문서 doc-other 1', updatedAt: ts + 10 },
+      ],
+    });
+    await sync2;
+    await host.selectBrief('doc-other');
+    assert.equal(host.getActive()?.id, 'doc-other');
+
+    const sync3 = host.syncFromBridge();
+    const publishedSame2 = makeReceiptBrief('doc-m', 4, { createdAt: ts + 70, updatedAt: ts + 70, previewLines: ['원본 4'] });
+    const editedSame2 = makeReceiptBrief('doc-m', 4, { createdAt: ts + 70, updatedAt: ts + 80, previewLines: ['수정 4'] });
+    reads.pop().resolve({
+      ok: true,
+      seq: 11,
+      brief: editedSame2,
+      history: [
+        { id: 'doc-m', title: editedSame2.title, updatedAt: editedSame2.updatedAt },
+        { id: 'doc-other', title: '문서 doc-other 1', updatedAt: ts + 10 },
+      ],
+    });
+    await sync3;
+    assert.equal(host.getActive()?.id, 'doc-other');
+    host.handleBridgeEvent({ type: 'brief.presented', seq: 10, brief: publishedSame2 });
+    host.handleBridgeEvent({ type: 'brief.updated', id: 'doc-m', seq: 11, brief: editedSame2 });
+    assert.equal(host.getActive()?.id, 'doc-m');
+    assert.deepEqual(host.getActive()?.blocks[1]?.previewLines, ['수정 4']);
+
+    host.dispose();
+    dock.dispose();
 });
 
 test('VisualBriefHost Phase 7: presentStarterGuide shows zero-dead-end connect guide Brief in Side-Dock', () => {

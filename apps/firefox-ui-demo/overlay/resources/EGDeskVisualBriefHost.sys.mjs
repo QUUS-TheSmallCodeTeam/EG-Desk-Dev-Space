@@ -352,7 +352,21 @@ export function createVisualBriefHost({
   let lastPreziArc = null;
   let switchingHost = false;
   let disposed = false;
-  const pendingApprovalKeys = new Set();
+  const pendingApprovals = new Map();
+  // A presentation starts a new lifetime; sequenced updates to it share one cursor.
+  const approvalVersions = new WeakMap();
+  const syncLifetimes = new WeakMap();
+  const pendingSyncs = new Set();
+  const pendingDismissals = new Set();
+  const dismissedReads = new Map();
+  // Server presentations share a choice epoch. An explicit selection, even of
+  // the same id, invalidates pending activation intents without losing data.
+  let selection = {};
+  // FIFO evidence belongs to the publication, not the active menu choice.
+  let awaitingUpdate = null;
+  let lastPresentedSeq = -1;
+  const pendingPresentations = new WeakMap();
+  const dismissedApprovals = new Map();
 
   const endActiveTour = ({ silent = true } = {}) => {
     if (!tourActive && !tourEndCallback) return;
@@ -751,6 +765,7 @@ export function createVisualBriefHost({
     clearCallout();
     jumpBackCamera = null;
     activeBrief = null;
+    selection = {};
     if (view) {
       try { view.destroy?.(); } catch {}
       view = null;
@@ -1017,7 +1032,11 @@ export function createVisualBriefHost({
     return false;
   }
 
-  function present(rawBrief, options = {}) {
+  function present(rawBrief, options) {
+    return renderBrief(rawBrief, options, false);
+  }
+
+  function renderBrief(rawBrief, options = {}, fromBridge = true) {
     if (disposed || !enabled || !rawBrief || typeof rawBrief !== 'object') {
       return { ok: false, reason: disposed ? 'disposed' : !enabled ? 'disabled' : 'invalid' };
     }
@@ -1048,7 +1067,9 @@ export function createVisualBriefHost({
 
     const normalized = updated.brief || rawBrief;
     activeBrief = normalized;
+    if (!fromBridge) selection = {};
     if (normalized.id) {
+      if (rawBrief === briefCache.get(normalized.id)) carryApprovalVersion(rawBrief, normalized);
       briefCache.set(normalized.id, normalized);
       history = upsertHistory(history, summarizeBrief(normalized));
       // Sync history into rendered view if new id was assigned during validation
@@ -1075,6 +1096,16 @@ export function createVisualBriefHost({
 
   function presentLocal(markdownOrBrief, options = {}) {
     if (disposed || !enabled) return { ok: false, reason: disposed ? 'disposed' : 'disabled' };
+    // A new local publication is distinct from selecting a history item. Do
+    // not use a timestamp generated while normalizing an unstamped document.
+    const publish = (brief, mode) => {
+      const stamp = brief.createdAt;
+      const shown = present(brief, { hostMode: mode, replaceActive: true });
+      if (shown.ok) {
+        selection = { local: pendingSyncs.size ? shown.brief.id : null, createdAt: stamp, after: lastSyncedSeq };
+      }
+      return shown;
+    };
     if (typeof markdownOrBrief === 'string') {
       const text = markdownOrBrief.trim();
       if (!text) return { ok: false, reason: 'empty' };
@@ -1089,13 +1120,13 @@ export function createVisualBriefHost({
       if (!built?.ok || !built.brief) {
         return { ok: false, errors: built?.errors || ['Markdown conversion failed'] };
       }
-      return present(built.brief, { hostMode: options.hostMode || built.brief.displayMode, replaceActive: true });
+      return publish(built.brief, options.hostMode || built.brief.displayMode);
     }
     if (markdownOrBrief && typeof markdownOrBrief === 'object') {
       if (typeof markdownOrBrief.markdown === 'string') {
         return presentLocal(markdownOrBrief.markdown, { ...markdownOrBrief, ...options });
       }
-      return present(markdownOrBrief, { hostMode: options.hostMode || 'side-dock', replaceActive: true });
+      return publish(markdownOrBrief, options.hostMode || 'side-dock');
     }
     return { ok: false, reason: 'invalid' };
   }
@@ -1378,6 +1409,91 @@ export function createVisualBriefHost({
     return true;
   }
 
+  function hasReceipt(brief) {
+    return Array.isArray(brief?.blocks) && brief.blocks.some(b => b?.type === 'approval-receipt');
+  }
+
+  function syncLifetime(brief) {
+    if (!syncLifetimes.has(brief)) syncLifetimes.set(brief, {});
+    return syncLifetimes.get(brief);
+  }
+
+  function carrySyncLifetime(previous, next) {
+    const lifetime = syncLifetimes.get(previous);
+    if (lifetime) syncLifetimes.set(next, lifetime);
+  }
+
+  function carryApprovalVersion(previous, normalized) {
+    carrySyncLifetime(previous, normalized);
+    const version = approvalVersions.get(previous);
+    if (version) approvalVersions.set(normalized, version);
+  }
+
+  const receiptKey = block => JSON.stringify([block.id, block.requestId]);
+  const receipts = brief => Array.isArray(brief?.blocks)
+    ? brief.blocks.filter(block => block?.type === 'approval-receipt') : [];
+
+  // A public decision identifies one receipt within a complete snapshot. Older
+  // callers supply just the snapshot; neither form can introduce a new target.
+  function matchingReceipt(current, message, target = null) {
+    if (!current || message.brief?.id !== current.id ||
+        ('id' in message && message.id !== current.id)) return false;
+    const before = receipts(current), after = receipts(message.brief);
+    if (!before.length || !after.length) return false;
+    const keys = new Set(before.map(receiptKey));
+    const complete = before.length === after.length && after.every(block => keys.delete(receiptKey(block)));
+    const receipt = after.find(block => (!target || receiptKey(block) === receiptKey(target)) &&
+      (block.status === 'cancelled' || block.status === 'approved') &&
+      (!('blockId' in message) || message.blockId === block.id) &&
+      (!('requestId' in message) || message.requestId === (block.requestId || null)) &&
+      (!('status' in message) || message.status === block.status) &&
+      (!('decidedAt' in message) || message.decidedAt === block.decidedAt ||
+        (message.alreadySettled && !block.decidedAt && message.decidedAt === message.brief.updatedAt)));
+    if (!receipt) return false;
+    if (complete) return { receipt, complete };
+
+    // A missing general update may have changed other receipts. Only a fully
+    // identified decision can cross this gap; never copy the other blocks.
+    if (!Number.isSafeInteger(message.seq) || message.seq <= 0 ||
+        !Number.isSafeInteger(message.decidedAt) || message.decidedAt <= 0 ||
+        message.decidedAt !== receipt.decidedAt || message.status !== receipt.status ||
+        (target && target.status !== message.status) ||
+        !message.blockId || !message.requestId || !before.some(b => receiptKey(b) === receiptKey(receipt))) return false;
+    for (const blocks of [before, after]) {
+      if (blocks.filter(b => b.id === receipt.id || b.requestId === receipt.requestId).length !== 1) return false;
+    }
+    // A request moving to a different block is ambiguous, not a sibling change.
+    if (after.some(b => before.some(old => b.requestId === old.requestId && b.id !== old.id))) return false;
+    return { receipt, complete };
+  }
+
+  function approvalSeq(version, receipt) {
+    const decision = receipt && version?.decisions?.get(receiptKey(receipt));
+    return Math.max(version?.seq ?? -1, decision?.seq ?? -1);
+  }
+
+  function mergeDecisions(brief, decisions) {
+    if (!Array.isArray(brief.blocks)) return brief;
+    return { ...brief, blocks: brief.blocks.map(block => {
+      const decision = block?.type === 'approval-receipt' && decisions.get(receiptKey(block));
+      return decision ? { ...block, status: decision.status, decidedAt: decision.decidedAt } : block;
+    }) };
+  }
+
+  function applyApprovalSnapshot(current, message, { receipt, complete }) {
+    if (complete) return applyInPlaceBriefUpdate(message.brief, { seq: message.seq, approvalOnly: true });
+    // Keep the document cursor unchanged so an earlier note or sibling update
+    // can still arrive without rolling this decision back.
+    const version = approvalVersions.get(current) || { seq: -1 };
+    version.decisions ??= new Map();
+    version.decisions.set(receiptKey(receipt), {
+      seq: message.seq, status: receipt.status, decidedAt: receipt.decidedAt,
+    });
+    const next = mergeDecisions(current, version.decisions);
+    approvalVersions.set(next, version);
+    return applyInPlaceBriefUpdate(next, { approvalOnly: true });
+  }
+
   async function handleApprovalDecision(payload = {}) {
     if (disposed || !enabled) return false;
     const briefId = payload?.briefId || activeBrief?.id || null;
@@ -1391,10 +1507,12 @@ export function createVisualBriefHost({
       return false;
     }
     const approvalKey = `${briefId}::${blockId || requestId}`;
-    if (pendingApprovalKeys.has(approvalKey)) {
+    const cached = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
+    if (pendingApprovals.has(approvalKey)) {
+      // The renderer optimistically changed the button before this duplicate was refused.
+      if (cached && activeBrief === cached) applyInPlaceBriefUpdate(cached, { approvalOnly: true });
       return false;
     }
-    const cached = briefCache.get(briefId) || (activeBrief?.id === briefId ? activeBrief : null);
     let target = null;
     let prevStatus = undefined;
     let prevDecidedAt = undefined;
@@ -1414,21 +1532,30 @@ export function createVisualBriefHost({
         target.decidedAt = Date.now();
       }
     }
+    const version = approvalVersions.get(cached) || { seq: -1 };
+    if (cached) approvalVersions.set(cached, version);
+    const sentAtSeq = approvalSeq(version, target);
+    const currentBrief = () => activeBrief?.id === briefId ? activeBrief : briefCache.get(briefId);
+    const currentReceipt = brief => target && brief?.blocks?.find(b => b?.type === 'approval-receipt' &&
+      b.id === target.id && b.requestId === target.requestId);
+    const isCurrent = () => !disposed && approvalVersions.get(currentBrief()) === version &&
+      (!target || currentReceipt(currentBrief()));
     const rollbackTarget = (authoritativeBrief = null) => {
-      if (target) {
-        target.status = prevStatus;
-        if (hadDecidedAt) target.decidedAt = prevDecidedAt;
-        else delete target.decidedAt;
+      // An error cannot undo any server snapshot received since this request began.
+      if (!isCurrent() || approvalSeq(version, target) !== sentAtSeq) return;
+      const current = currentBrief();
+      const receipt = currentReceipt(current);
+      if (receipt) {
+        receipt.status = prevStatus;
+        if (hadDecidedAt) receipt.decidedAt = prevDecidedAt;
+        else delete receipt.decidedAt;
       }
-      if (!disposed) {
-        const nextToRender = (authoritativeBrief && typeof authoritativeBrief === 'object')
-          ? authoritativeBrief
-          : cached;
-        if (nextToRender) applyInPlaceBriefUpdate(nextToRender);
-      }
+      if (authoritativeBrief && matchingReceipt(current, { brief: authoritativeBrief }, target)) {
+        applyInPlaceBriefUpdate(authoritativeBrief, { approvalOnly: true });
+      } else if (receipt) applyInPlaceBriefUpdate(current, { approvalOnly: true });
     };
     if (typeof fetchJson === 'function') {
-      pendingApprovalKeys.add(approvalKey);
+      pendingApprovals.set(approvalKey, target && receiptKey(target));
       try {
         const res = await fetchJson(`/v1/brief/${encodeURIComponent(briefId)}/approval`, {
           method: 'POST',
@@ -1443,29 +1570,56 @@ export function createVisualBriefHost({
           rollbackTarget(res?.brief || null);
           return false;
         }
-        if (res.brief && typeof res.brief === 'object') {
-          applyInPlaceBriefUpdate(res.brief);
+        if (isCurrent() && res.brief) {
+          const sequenced = Number.isSafeInteger(res.seq) && res.seq > 0;
+          const latest = approvalSeq(version, target);
+          if (sequenced && res.seq <= latest && latest !== sentAtSeq) return true;
+          const match = matchingReceipt(currentBrief(), res, target);
+          if (!match || (sequenced ? res.seq <= latest : 'seq' in res || latest !== sentAtSeq)) {
+            rollbackTarget();
+            return false;
+          }
+          applyApprovalSnapshot(currentBrief(), res, match);
         }
       } catch {
         rollbackTarget(null);
         return false;
       } finally {
-        pendingApprovalKeys.delete(approvalKey);
+        pendingApprovals.delete(approvalKey);
       }
     }
     return true;
   }
 
-  function applyInPlaceBriefUpdate(nextBrief, { seq = null, autoEditNodeId = null } = {}) {
+  function applyInPlaceBriefUpdate(nextBrief, { seq = null, autoEditNodeId = null, approvalOnly = false } = {}) {
     if (!nextBrief || typeof nextBrief !== 'object') return false;
+    const previous = approvalVersions.get(briefCache.get(nextBrief.id));
+    if (Number.isSafeInteger(seq) && (previous || hasReceipt(nextBrief))) {
+      if (previous && seq <= previous.seq) return false;
+      const version = previous || {};
+      version.seq = seq;
+      if (version.decisions) {
+        for (const [key, decision] of version.decisions) {
+          if (decision.seq <= seq) version.decisions.delete(key);
+        }
+        if (version.decisions.size) nextBrief = mergeDecisions(nextBrief, version.decisions);
+      }
+      approvalVersions.set(nextBrief, version);
+      dismissedApprovals.delete(nextBrief.id);
+    }
     if (typeof seq === 'number' && seq > lastSyncedSeq) {
       lastSyncedSeq = seq;
     }
     if (nextBrief.id) {
+      carrySyncLifetime(briefCache.get(nextBrief.id), nextBrief);
       briefCache.set(nextBrief.id, nextBrief);
-      history = history.map(item => (item && item.id === nextBrief.id ? summarizeBrief(nextBrief) : item));
-      if (!history.some(item => item && item.id === nextBrief.id)) {
-        history = upsertHistory(history, summarizeBrief(nextBrief));
+      const summary = summarizeBrief(nextBrief);
+      const entry = history.find(item => item?.id === nextBrief.id);
+      history = entry ? history.map(item => item === entry ? summary : item) : upsertHistory(history, summary);
+      // The menu owns a rendered copy. Keep the chosen document in front while
+      // a background edit changes its history entry's label or tooltip.
+      if (view && activeBrief && activeBrief.id !== nextBrief.id && entry?.title !== summary.title) {
+        view.updateBrief(activeBrief, { history });
       }
     }
     const spatialExtra = {
@@ -1480,6 +1634,7 @@ export function createVisualBriefHost({
         const res = view.updateBrief(nextBrief, { history });
         if (res?.ok && res.brief) {
           activeBrief = res.brief;
+          carryApprovalVersion(nextBrief, res.brief);
           if (res.brief.id) briefCache.set(res.brief.id, res.brief);
           if (prevStep > 0 && Array.isArray(res.brief.steps) && res.brief.steps.length > 0 && typeof view.selectStep === 'function') {
             view.selectStep(Math.min(prevStep, res.brief.steps.length - 1), { fireSpotlight: false });
@@ -1502,7 +1657,7 @@ export function createVisualBriefHost({
             if (typeof onSpatialExpand === 'function') {
               try { onSpatialExpand(res.brief, getSpatialHostCtx(spatialExtra)); } catch {}
             }
-          } else if (res.brief.displayMode === 'spatial-canvas') {
+          } else if (!approvalOnly && res.brief.displayMode === 'spatial-canvas') {
             expandToSpatialCanvas(res.brief, spatialExtra);
           }
           return true;
@@ -1763,13 +1918,17 @@ export function createVisualBriefHost({
   async function selectBrief(id) {
     if (disposed || !enabled || !id) return false;
     if (briefCache.has(id)) {
-      return present(briefCache.get(id), { hostMode }).ok;
+      const shown = present(briefCache.get(id), { hostMode });
+      if (shown.ok) selection.history = true;
+      return shown.ok;
     }
     if (typeof fetchJson !== 'function') return false;
     try {
       const res = await fetchJson(`/v1/brief/${encodeURIComponent(id)}`, { method: 'GET' });
       if (res?.ok && res.brief) {
-        return present(res.brief, { hostMode }).ok;
+        const shown = present(res.brief, { hostMode });
+        if (shown.ok) selection.history = true;
+        return shown.ok;
       }
     } catch {}
     return false;
@@ -1789,6 +1948,20 @@ export function createVisualBriefHost({
   async function dismiss(id = null, { remote = true } = {}) {
     const targetId = id || activeBrief?.id;
     if (!targetId) return false;
+    const cached = briefCache.get(targetId);
+    if (awaitingUpdate?.id === targetId) awaitingUpdate = null;
+    pendingPresentations.delete(cached);
+    const closed = dismissedApprovals.get(targetId);
+    if (closed) delete closed.reissued;
+    if (hasReceipt(cached)) {
+      dismissedApprovals.set(targetId, {
+        seq: approvalVersions.get(cached)?.seq ?? -1, createdAt: cached.createdAt,
+        keys: new Set(receipts(cached).map(receiptKey)),
+      });
+    }
+    // A remote dismissal can arrive before the first GET creates a cache entry.
+    // Only already pending reads expire; null cannot match a live or absent token.
+    for (const pending of pendingSyncs) pending.set(targetId, null);
     briefCache.delete(targetId);
     history = history.filter(item => item.id !== targetId);
 
@@ -1799,32 +1972,327 @@ export function createVisualBriefHost({
     }
 
     if (remote && typeof fetchJson === 'function') {
+      const closing = { id: targetId };
+      if (dismissedApprovals.has(targetId)) pendingDismissals.add(closing);
       try {
         // Firefox overlay MUST use POST /v1/brief/:id/dismiss (never DELETE) to preserve pinned CORS OPTIONS.
         await fetchJson(`/v1/brief/${encodeURIComponent(targetId)}/dismiss`, {
           method: 'POST',
           body: {},
         });
-      } catch {}
+      } catch {} finally {
+        pendingDismissals.delete(closing);
+      }
     }
     return true;
   }
 
+  function trackBridgePresentation(shown, seq) {
+    if (!shown?.ok || !hasReceipt(shown.brief) || !Number.isSafeInteger(seq)) return;
+    const { brief } = shown;
+    approvalVersions.set(brief, { seq });
+    dismissedApprovals.delete(brief.id);
+    if (!pendingSyncs.size) return;
+    // Either GET or brief.presented can establish the first presentation. Never
+    // rebind a request that already observed a presentation or a dismissal.
+    const lifetime = syncLifetime(brief);
+    for (const pending of pendingSyncs) {
+      if (!pending.has(brief.id)) pending.set(brief.id, lifetime);
+    }
+  }
+
+  function isInteractionStamp(brief) {
+    const stamp = brief.updatedAt;
+    if (!Number.isSafeInteger(stamp)) return false;
+    return receipts(brief).some(block => block.decidedAt === stamp) ||
+      (Array.isArray(brief.userNotes) && brief.userNotes.some(note => note?.updatedAt === stamp));
+  }
+
+  function sameReceiptContent(earlier, later, matchPreview, allowEdit = false) {
+    if (!hasReceipt(earlier) || !hasReceipt(later) || earlier.id !== later.id || (!allowEdit && earlier.title !== later.title)) return false;
+    if (earlier.createdAt && later.createdAt && earlier.createdAt !== later.createdAt) return false;
+    const keys = new Map(receipts(later).map(block => [receiptKey(block), block.previewLines]));
+    for (const block of receipts(earlier)) {
+      const key = receiptKey(block), lines = keys.get(key);
+      if (!keys.delete(key)) return false;
+      if (matchPreview && lines !== block.previewLines && (!Array.isArray(lines) || !Array.isArray(block.previewLines) ||
+          lines.length !== block.previewLines.length || lines.some((line, i) => line !== block.previewLines[i]))) return false;
+    }
+    return !keys.size;
+  }
+
+  function sameReceiptPresentation(earlier, later, matchPreview = false) {
+    if (!sameReceiptContent(earlier, later, matchPreview)) return false;
+    // A reissue can reuse both the id and request keys. Only follow a changed
+    // timestamp when the snapshot itself accounts for the note or decision.
+    const stamp = later.updatedAt;
+    if (!stamp || !earlier.updatedAt || stamp === earlier.updatedAt) return true;
+    return stamp > earlier.updatedAt && isInteractionStamp(later);
+  }
+
+  function confirmedReceipts(brief, summary) {
+    // A cold read has no earlier local receipt to compare. Require the server's
+    // receipt index and the displayed snapshot to agree before retaining it.
+    const blocks = receipts(brief);
+    if (!Array.isArray(summary?.receipts) || summary.receipts.length !== blocks.length) return false;
+    const keys = new Map(blocks.map(block => [receiptKey(block), block]));
+    return summary.receipts.every(item => {
+      const key = receiptKey({ id: item?.blockId, requestId: item?.requestId });
+      const block = keys.get(key);
+      return block && keys.delete(key) && block.status === item.status &&
+        (block.decidedAt ?? null) === (item.decidedAt ?? null);
+    });
+  }
+
+  function followsLocal(brief, seq, watermark = seq) {
+    // Present assigns the publication stamp to an embedded, undated note too.
+    // Trust the presentation itself, not a newer GET's interaction timestamp.
+    const published = !isInteractionStamp(brief) || (seq === watermark &&
+      !receipts(brief).some(block => block.decidedAt === brief.updatedAt));
+    const stamp = Number.isSafeInteger(brief.updatedAt) && published ? brief.updatedAt : brief.createdAt;
+    return seq > selection.after && Number.isSafeInteger(selection.createdAt) &&
+      Number.isSafeInteger(stamp) && stamp > selection.createdAt;
+  }
+
+  function possibleEdit(earlier, later, allowPreview = false) {
+    return later.updatedAt > earlier.updatedAt && sameReceiptContent(earlier, later, !allowPreview, true);
+  }
+
+  function confirmsChecklist(event, brief) {
+    if (event.type !== 'brief.checklist.updated' || !event.blockId || !event.status) return false;
+    const block = brief.blocks.find(item => item.id === event.blockId && item.type === 'checklist');
+    const items = block?.items;
+    if (!Array.isArray(items)) return false;
+    if (event.itemIndex == null && !event.itemId) return false;
+    const index = event.itemIndex ?? items.findIndex(item => item.id === event.itemId);
+    const target = Number.isInteger(index) && items[index];
+    return target && target.status === event.status && (event.itemId == null || target.id === event.itemId);
+  }
+
+  function sameChecklist(block, other) {
+    if (other?.type !== 'checklist') return false;
+    if (block.variant === 'matrix' || other.variant === 'matrix') {
+      return block.variant === 'matrix' && other.variant === 'matrix' &&
+        Array.isArray(block.columns) && Array.isArray(other.columns) &&
+        block.columns.length === other.columns.length &&
+        block.columns.every((col, i) => col === other.columns[i]) &&
+        Array.isArray(block.rows) && Array.isArray(other.rows) &&
+        block.rows.length === other.rows.length &&
+        block.rows.every((row, i) => {
+          const next = other.rows[i];
+          return next && row.label === next.label && Boolean(row.recommended) === Boolean(next.recommended) &&
+            Array.isArray(row.cells) && Array.isArray(next.cells) &&
+            row.cells.length === next.cells.length &&
+            row.cells.every((cell, j) => cell?.text === next.cells[j]?.text && cell?.tone === next.cells[j]?.tone);
+        });
+    }
+    return Array.isArray(block.items) && Array.isArray(other.items) &&
+      block.items.length === other.items.length && block.items.every((item, i) =>
+        item.id === other.items[i]?.id && item.label === other.items[i]?.label && item.status === other.items[i]?.status);
+  }
+
+  function confirmsNotes(event, brief) {
+    const notes = brief.userNotes ?? [];
+    if (!Array.isArray(notes)) return false;
+    const equal = list => Array.isArray(list) && list.length === notes.length && notes.every((note, index) =>
+      ['nodeId', 'blockId', 'blockIndex', 'text', 'updatedAt'].every(key => note[key] === list[index]?.[key]));
+    return event.type === 'brief.note.updated' && event.userNotesCount === notes.length &&
+      equal(event.userNotes) && equal(event.brief.userNotes ?? []);
+  }
+
+  // The document's last edit can precede the GET watermark. A matching note
+  // snapshot confirms deletion even when another note or a later global edit remains.
+  function confirmPendingPresentation(event, waiting) {
+    const otherClose = event.type === 'brief.dismissed' && event.id && event.id !== waiting.id &&
+      briefCache.has(event.id) && event.seq == null && waiting.seq + 1 === waiting.watermark;
+    if (!otherClose && (!Number.isSafeInteger(event.seq) || event.seq <= waiting.seq)) return;
+    if (event.seq >= waiting.watermark) awaitingUpdate = null;
+    const selected = waiting.selection === selection;
+    if (!selected && !(waiting.closed && selectedAnotherBrief(waiting.id))) return;
+    if (lastPresentedSeq !== waiting.seq || event.seq > waiting.watermark) return;
+    const current = waiting.closed ? waiting.intent.brief : briefCache.get(waiting.id);
+    const intent = waiting.closed ? dismissedApprovals.get(waiting.id)?.reissued : pendingPresentations.get(current);
+    if (!current || intent !== waiting.intent) return;
+    if (!otherClose && (!event.id || event.id !== event.brief?.id ||
+        !['brief.updated', 'brief.note.updated', 'brief.approval.updated', 'brief.checklist.updated'].includes(event.type))) return;
+    if (event.id === waiting.id) {
+      // A checklist or note can follow an edited preview but cannot change it.
+      // Observe the matching full edit even if another edit precedes the GET.
+      if (waiting.previewChanged) {
+        const stamp = event.brief.updatedAt;
+        if (event.type !== 'brief.updated' || !Number.isSafeInteger(stamp) ||
+            stamp <= waiting.publishedAt || stamp > current.updatedAt ||
+            !sameReceiptContent(event.brief, current, true, true)) return;
+        waiting.previewChanged = false;
+      }
+      if (!sameReceiptPresentation(event.brief, current, true)) return;
+      // The GET may already contain a decision made after this matching edit.
+      // Keep the newer receipt rather than installing the intermediate snapshot.
+      if (event.brief.updatedAt !== current.updatedAt) {
+        const editedAt = event.brief.updatedAt;
+        if (!waiting.edit || event.seq >= waiting.watermark || !Number.isSafeInteger(editedAt) ||
+            !Number.isSafeInteger(waiting.publishedAt) || editedAt <= waiting.publishedAt ||
+            !Number.isSafeInteger(current.updatedAt) || editedAt >= current.updatedAt ||
+            !receipts(current).some(block => block.decidedAt === current.updatedAt)) return;
+      }
+      if (waiting.edit && (event.brief.subtitle !== current.subtitle || event.brief.blocks.length !== current.blocks.length ||
+          current.blocks.some((block, index) => event.brief.blocks[index]?.id !== block.id ||
+            event.brief.blocks[index]?.body !== block.body ||
+            (block.type === 'checklist' && !sameChecklist(block, event.brief.blocks[index]))))) return;
+      if (waiting.edit && event.type !== 'brief.updated' && !confirmsNotes(event, current) &&
+          !confirmsChecklist(event, current)) return;
+    } else if (waiting.edit || (!otherClose && (event.seq !== waiting.watermark ||
+        (!isInteractionStamp(event.brief) && !confirmsNotes(event, event.brief))))) return;
+    awaitingUpdate = null;
+    pendingPresentations.delete(current);
+    if (waiting.closed) {
+      const shown = renderBrief(current, { replaceActive: selected && waiting.replaceActive });
+      trackBridgePresentation(shown, waiting.watermark);
+    } else if (current !== activeBrief) renderBrief(current);
+  }
+
+  function selectedAnotherBrief(id) {
+    return activeBrief && activeBrief.id !== id && (selection.history || 'createdAt' in selection);
+  }
+
   function handleBridgeEvent(event) {
     if (disposed || !event || typeof event !== 'object') return false;
+    if (awaitingUpdate) confirmPendingPresentation(event, awaitingUpdate);
     if (event.type === 'brief.presented' && event.brief) {
+      let replaceActive = event.replaceActive !== false;
+      if (hasReceipt(event.brief) && Number.isSafeInteger(event.seq)) {
+        const id = event.brief.id;
+        const closed = dismissedApprovals.get(id);
+        if (closed && 'id' in event && event.id !== id) return false;
+        if (event.seq <= closed?.seq) {
+          const pending = closed.reissued;
+          const background = pending && pending.selection !== selection && selectedAnotherBrief(id);
+          if (!pending || (pending.selection !== selection && !background) || event.seq <= pending.after || event.seq <= lastPresentedSeq) {
+            if (pending?.cold) delete closed.reissued;
+            return false;
+          }
+          if (background) replaceActive = false;
+          // An earlier publication in the same FIFO may not be the one GET saw.
+          // Advance the floor without consuming the later matching presentation.
+          if (pending.brief.createdAt !== event.brief.createdAt || !sameReceiptPresentation(event.brief, pending.brief, true)) {
+            if (event.seq < closed.seq) {
+              pending.after = event.seq;
+              pending.intervening = true;
+              // A preview edit can be a candidate, never proof by itself. The
+              // subsequent edit must match the GET preview and receipt keys.
+              if (possibleEdit(event.brief, pending.brief, true)) {
+                awaitingUpdate = { id, selection, intent: pending, seq: event.seq, watermark: closed.seq,
+                  publishedAt: event.brief.updatedAt, edit: true, closed: true,
+                  previewChanged: !sameReceiptContent(event.brief, pending.brief, true, true),
+                  replaceActive: replaceActive && (!pending.local || followsLocal(event.brief, event.seq)) };
+                lastPresentedSeq = event.seq;
+              }
+            } else if (pending.cold) delete closed.reissued;
+            return false;
+          }
+          if (pending.local) replaceActive &&= followsLocal(event.brief, event.seq, closed.seq);
+          // The late close removed the cache entry. Restore the confirmed GET,
+          // not an earlier presentation payload preceding a decision or note.
+          const shown = renderBrief(pending.brief, { replaceActive });
+          trackBridgePresentation(shown, closed.seq);
+          if (shown.ok && event.seq < closed.seq) {
+            pendingPresentations.set(shown.brief, { selection: pending.selection, local: pending.local, after: event.seq, priorSeq: event.seq });
+          }
+          lastPresentedSeq = event.seq;
+          return !background && shown.ok;
+        }
+        const current = briefCache.get(id);
+        const version = approvalVersions.get(current);
+        if (event.seq <= version?.seq) {
+          // GET seq is a store-wide watermark, not necessarily this presentation's seq.
+          const intent = pendingPresentations.get(current);
+          if (!intent || intent.selection !== selection || event.seq <= intent.after ||
+              event.seq <= lastPresentedSeq || event.seq <= 0) return false;
+          const matches = sameReceiptPresentation(event.brief, current, intent.local);
+          const edit = !matches && possibleEdit(event.brief, current, true);
+          if (!matches && !edit) return false;
+          if (replaceActive && (!intent.local || followsLocal(event.brief, event.seq)) && event.seq < version.seq &&
+              (edit || (intent.local && isInteractionStamp(event.brief)))) {
+            awaitingUpdate = {
+              id, selection, intent, seq: event.seq, watermark: version.seq,
+              publishedAt: event.brief.updatedAt, edit,
+              previewChanged: edit && !sameReceiptContent(event.brief, current, true, true),
+            };
+            lastPresentedSeq = event.seq;
+            return false;
+          }
+          if (!matches) return false;
+          if (intent.local) replaceActive &&= followsLocal(event.brief, event.seq, version.seq);
+          // Consume this presentation, not a later one covered by the same GET.
+          if (event.seq === version.seq) pendingPresentations.delete(current);
+          lastPresentedSeq = event.seq;
+          return replaceActive && current !== activeBrief && renderBrief(current).ok;
+        }
+        // A dismissed GET cannot replace a later explicit selection. The
+        // matching publication is still useful as a selectable history entry.
+        const read = dismissedReads.get(id);
+        const catchingUp = activeBrief?.id !== id && ((read && event.seq <= read.seq && read.foreground !== selection) ||
+          (selection.history && Array.from(pendingSyncs).some(request => request.get(id) === null)));
+        if (catchingUp && selection.history) replaceActive = false;
+        else if ((catchingUp && 'createdAt' in selection) ||
+            (selection.local && selection.local !== id && selection.local === activeBrief?.id)) {
+          replaceActive = replaceActive && followsLocal(event.brief, event.seq);
+        }
+      }
       if (typeof event.seq === 'number' && event.seq > lastSyncedSeq) {
         lastSyncedSeq = event.seq;
       }
-      present(event.brief, { replaceActive: event.replaceActive !== false });
+      if (Number.isSafeInteger(event.seq)) {
+        lastPresentedSeq = Math.max(lastPresentedSeq, event.seq);
+        for (const [id, read] of dismissedReads) if (read.seq <= lastPresentedSeq) dismissedReads.delete(id);
+      }
+      const shown = renderBrief(event.brief, { replaceActive });
+      trackBridgePresentation(shown, event.seq);
       return true;
     }
-    if ((event.type === 'brief.checklist.updated' || event.type === 'brief.approval.updated' || event.type === 'brief.updated' || event.type === 'brief.note.updated') && event.brief) {
+    if (event.type === 'brief.approval.updated') {
+      const current = briefCache.get(event.id);
+      const closed = dismissedApprovals.get(event.id);
+      const match = matchingReceipt(current, event);
+      if (!match || !Number.isSafeInteger(event.seq) || event.seq <= 0) return false;
+      const { receipt } = match;
+      if (event.seq <= approvalSeq(approvalVersions.get(current), receipt) ||
+          (closed && (event.seq <= closed.seq || closed.keys.has(receiptKey(receipt))))) return false;
+      if (!approvalVersions.has(current) &&
+          pendingApprovals.get(`${event.id}::${receipt.id}`) === receiptKey(receipt)) return false;
+      applyApprovalSnapshot(current, event, match);
+      return true;
+    }
+    if ((event.type === 'brief.checklist.updated' || event.type === 'brief.updated' || event.type === 'brief.note.updated') && event.brief) {
+      // A covered edit cannot recreate an explicitly closed receipt. A
+      // confirmed reissue has already restored its cache above.
+      if (!briefCache.has(event.id) && event.seq <= dismissedApprovals.get(event.id)?.seq &&
+          (event.type === 'brief.note.updated' || hasReceipt(event.brief))) return false;
       applyInPlaceBriefUpdate(event.brief, { seq: event.seq });
       return true;
     }
     if (event.type === 'brief.dismissed' && typeof event.id === 'string' && event.id) {
+      // An unsequenced close can trail a GET of a recreated document. Only a
+      // matching, not-yet-delivered presentation may confirm that recreation.
+      const brief = briefCache.get(event.id);
+      const intent = pendingPresentations.get(brief);
+      const previous = dismissedApprovals.get(event.id)?.reissued;
+      const background = selectedAnotherBrief(event.id);
+      const reissued = (intent?.priorSeq > 0 || intent?.cold) && (intent.selection === selection || background) && event.seq == null;
+      const foreground = selection;
       void dismiss(event.id, { remote: false });
+      selection = foreground;
+      const closed = dismissedApprovals.get(event.id);
+      if (reissued && closed) {
+        // Both dismiss and present advance the store. The immediately following
+        // seq cannot represent a post-dismiss publication, even with a new key.
+        // Without an observed first lifetime, creation + dismissal alone need two seqs.
+        closed.reissued = { selection: intent.selection, brief, local: intent.local, cold: intent.cold,
+          after: Math.max(intent.after, (intent.priorSeq ?? 1) + 1) };
+      } else if (previous?.intervening && (previous.selection === selection || background) &&
+                 event.seq == null && previous.after + 1 < closed.seq) {
+        closed.reissued = { ...previous, after: previous.after + 1, intervening: false };
+      }
       return true;
     }
     return false;
@@ -1832,21 +2300,92 @@ export function createVisualBriefHost({
 
   async function syncFromBridge() {
     if (disposed || !enabled || typeof fetchJson !== 'function') return false;
+    const requested = new Map();
+    const ordinaryAtStart = new Map();
+    const foreground = selection;
+    const readAfter = lastSyncedSeq;
     try {
-      const res = await fetchJson('/v1/brief/latest?includeHistory=1', { method: 'GET' });
-      if (!res?.ok) return false;
-      if (Array.isArray(res.history)) {
-        history = res.history.map(item => ({ id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null }));
+      // The latest response can outlive a dismissal or a new presentation of the same id.
+      for (const [id, brief] of briefCache) {
+        if (hasReceipt(brief)) requested.set(id, syncLifetime(brief));
+        else ordinaryAtStart.set(id, brief);
       }
+      // The store may still include a just-dismissed document until its POST settles.
+      for (const { id } of pendingDismissals) if (!briefCache.has(id)) requested.set(id, null);
+      pendingSyncs.add(requested);
+      const res = await fetchJson('/v1/brief/latest?includeHistory=1', { method: 'GET' });
+      if (!res?.ok || disposed || !enabled) return false;
+      const replaced = id => {
+        const current = briefCache.get(id);
+        return requested.has(id) ? requested.get(id) !== syncLifetimes.get(current) : hasReceipt(current);
+      };
+      const id = res.brief?.id;
+      if (id && replaced(id)) {
+        // Dismissal invalidates the read, not a choice made before its FIFO catches up.
+        if (requested.get(id) === null && hasReceipt(res.brief) && Number.isSafeInteger(res.seq) &&
+            res.seq > lastPresentedSeq && res.seq > (dismissedReads.get(id)?.seq ?? 0)) {
+          dismissedReads.set(id, { seq: res.seq, foreground });
+        }
+        return false;
+      }
+      const refresh = requested.has(id);
+      // Do not replace a newly selected ordinary document with an old receipt of the same id.
+      if (!refresh && hasReceipt(res.brief) && briefCache.get(id) !== ordinaryAtStart.get(id)) return false;
       const seq = typeof res.seq === 'number' ? res.seq : 0;
-      if (res.brief && (!activeBrief || seq > lastSyncedSeq)) {
-        lastSyncedSeq = seq;
-        present(res.brief, { replaceActive: !activeBrief || activeBrief.id === res.brief.id, history });
+      const prior = briefCache.get(id);
+      const intent = pendingPresentations.get(prior);
+      if (refresh && (!Number.isSafeInteger(res.seq) || seq <= (approvalVersions.get(prior)?.seq ?? 0))) {
+        // A pre-click read can finish behind a newer read of the same generation.
+        if (intent && foreground !== selection && Number.isSafeInteger(res.seq) && sameReceiptPresentation(res.brief, prior, true)) {
+          intent.after = Math.max(intent.after, seq);
+        }
+        return false;
+      }
+      // A newer document can supersede the global history, but not this receipt's own cursor.
+      const useHistory = refresh ? activeBrief?.id === id && seq > lastSyncedSeq
+        : !hasReceipt(res.brief) || (foreground === selection && seq > lastSyncedSeq);
+      if (Array.isArray(res.history) && useHistory) {
+        history = res.history.filter(item => !replaced(item.id)).map(item => ({
+          id: item.id, title: item.title || VISUAL_BRIEF_HOST_TEXT.cardTitle, updatedAt: item.updatedAt || null,
+        }));
+      }
+      // Overlapping reads for distinct ids can finish in either order. An older
+      // background result can fill a missing slot, never replace the foreground.
+      const background = activeBrief && activeBrief.id !== id && !prior && hasReceipt(res.brief) &&
+        Number.isSafeInteger(res.seq) && seq > readAfter;
+      if (res.brief && (refresh || !activeBrief || seq > lastSyncedSeq || background)) {
+        const previous = approvalVersions.get(prior) || dismissedApprovals.get(id);
+        const after = Math.max(readAfter, previous?.seq ?? -1);
+        const priorSeq = hasReceipt(prior) || previous?.keys?.size ? previous?.seq : null;
+        if (refresh) {
+          // Keep the presentation's cursor, pending requests and newer per-receipt decisions.
+          applyInPlaceBriefUpdate(res.brief, { seq, approvalOnly: true });
+        } else {
+          lastSyncedSeq = Math.max(lastSyncedSeq, seq);
+          const shown = renderBrief(res.brief, { replaceActive: !activeBrief || activeBrief.id === id, history });
+          trackBridgePresentation(shown, res.seq);
+        }
+        const cached = briefCache.get(id);
+        if (hasReceipt(cached) && Number.isSafeInteger(res.seq) && seq > after) {
+          const local = foreground !== selection && selection.local && selection.local !== id && selection.local === activeBrief?.id;
+          if (!local && intent && sameReceiptPresentation(prior, cached, true)) {
+            // Preserve the original activation floor, but remember a lifetime
+            // first observed by GET for a subsequent ordered close/present.
+            intent.priorSeq ??= priorSeq;
+            pendingPresentations.set(cached, intent);
+          } else {
+            const cold = priorSeq == null && !prior && confirmedReceipts(cached, res.approvalSummary);
+            pendingPresentations.set(cached, { selection: local ? selection : foreground, local, after, priorSeq, cold });
+          }
+        }
         return true;
       }
       return false;
     } catch {
       return false;
+    } finally {
+      pendingSyncs.delete(requested);
+      if (!pendingSyncs.size) delete selection.local;
     }
   }
 
@@ -1869,6 +2408,11 @@ export function createVisualBriefHost({
     disposed = true;
     detachAllHostsAndClear();
     briefCache.clear();
+    pendingSyncs.clear();
+    pendingDismissals.clear();
+    dismissedApprovals.clear();
+    dismissedReads.clear();
+    awaitingUpdate = null;
     history = [];
   }
 
