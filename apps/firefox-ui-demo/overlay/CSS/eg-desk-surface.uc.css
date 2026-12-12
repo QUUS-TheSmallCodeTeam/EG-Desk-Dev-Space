@@ -35763,7 +35763,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-consequence {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   line-height: 1.45;
   color: var(--egd-danger-ink);
@@ -36141,7 +36141,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-shadow: none;
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-btn {
-  font-size: 13.5px;
+  font-size: 14px;
   padding: 6px 14px;
 }
 :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-frame-header {
@@ -36235,7 +36235,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   border: 1px solid color-mix(in srgb, var(--egd-primary) 42%, var(--egd-outline));
   background: color-mix(in srgb, var(--egd-primary) 16%, var(--egd-surface-elevated));
   color: var(--egd-primary-strong);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -36257,9 +36257,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   color: var(--egd-primary);
   font-weight: 650;
 }
-:root.egd-design-virtual[data-egd-theme-switching="1"],
-:root.egd-design-virtual[data-egd-theme-switching="1"] * {
-  transition: none !important;
+:root.egd-design-virtual.egd-instant-repaint {
+  --egdv-dur-fast: 0ms;
+  --egdv-dur: 0ms;
+  --egdv-t-dur: 0ms;
+  --egdv-a1-dur: 0ms;
+  --egdv-v5-dur: 0ms;
+  --egdv-v6-dur: 0ms;
+  --egdv-v7-dur: 0ms;
+}
+:root.egd-design-virtual.egd-instant-repaint :is([id^="egd-"], [class*="egd-"]) {
+  transition-duration: 0ms;
 }
 :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-approval-pill[data-approval-state="pending"] {
   border-color: var(--egd-danger-line);

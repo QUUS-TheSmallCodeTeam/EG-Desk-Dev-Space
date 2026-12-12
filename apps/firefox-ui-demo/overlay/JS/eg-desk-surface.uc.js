@@ -7959,17 +7959,17 @@
   let themeSwitchClearRaf2 = 0;
   let themeSwitchClearTimer = null;
   function beginAtomicThemeSwitch(rootEl = document.documentElement) {
-    if (!rootEl?.setAttribute) return;
+    if (!rootEl?.classList?.add) return;
     if (themeSwitchClearRaf1) { try { window.cancelAnimationFrame?.(themeSwitchClearRaf1); } catch {} themeSwitchClearRaf1 = 0; }
     if (themeSwitchClearRaf2) { try { window.cancelAnimationFrame?.(themeSwitchClearRaf2); } catch {} themeSwitchClearRaf2 = 0; }
     if (themeSwitchClearTimer) { try { clearTimeout(themeSwitchClearTimer); } catch {} themeSwitchClearTimer = null; }
-    rootEl.setAttribute('data-egd-theme-switching', '1');
+    rootEl.classList.add('egd-instant-repaint');
     try { void rootEl.offsetWidth; } catch {}
     const finish = () => {
       themeSwitchClearRaf1 = 0;
       themeSwitchClearRaf2 = 0;
       themeSwitchClearTimer = null;
-      try { rootEl.removeAttribute('data-egd-theme-switching'); } catch {}
+      try { rootEl.classList.remove('egd-instant-repaint'); } catch {}
     };
     if (typeof window.requestAnimationFrame === 'function') {
       themeSwitchClearRaf1 = window.requestAnimationFrame(() => {
@@ -12872,8 +12872,8 @@
   }
 
   function showBoardScopeChooser() {
-    if (typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher();
     document.getElementById('egd-board-scope')?.remove();
+    if (typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher();
     const returnFocus = document.activeElement;
     // Canvas shapes belong to the Desk, not to a new Board. Legacy members still restore.
     const candidates = () => Array.from(document.querySelectorAll('.egd-canvas-card')).filter(canSaveLocalBoardView);
@@ -56696,15 +56696,14 @@
     if (!card || !card._xulBrowser) return false;
     const xulBrowser = card._xulBrowser;
     const isBlank = isBlankBrowserCard(card);
-    const isStartPage = typeof isStartPageBrowserCard === 'function' && isStartPageBrowserCard(card);
     const isDark = isDeskDarkThemeActive();
     const bg = resolveBlankBrowserSurfaceBg(isDark);
     const colorScheme = isDark ? 'dark' : 'light';
     if (xulBrowser.style) {
-      xulBrowser.style.background = (isBlank || isStartPage) ? bg : '#fff';
+      xulBrowser.style.background = isBlank ? bg : '#fff';
     }
     if (card._wrap?.style) {
-      card._wrap.style.background = (isBlank || isStartPage) ? bg : '';
+      card._wrap.style.background = isBlank ? bg : '';
     }
     if (!isBlank) {
       if (card.dataset) delete card.dataset.blankTheme;
@@ -56786,11 +56785,18 @@
   // onto it; web pages keep their own colours.
   function syncStartPageTheme() {
     const theme = document.documentElement.getAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE);
+    const startBg = typeof resolveBlankBrowserSurfaceBg === 'function' && typeof isDeskDarkThemeActive === 'function'
+      ? resolveBlankBrowserSurfaceBg(isDeskDarkThemeActive())
+      : '';
     for (const card of document.querySelectorAll('.egd-browser-card')) {
       const pageRoot = startPageDocument(card)?.documentElement;
       if (!pageRoot) continue;
       if (theme) pageRoot.setAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE, theme);
       else pageRoot.removeAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE);
+      if (startBg) {
+        if (card._xulBrowser?.style) card._xulBrowser.style.background = startBg;
+        if (card._wrap?.style) card._wrap.style.background = startBg;
+      }
       if (typeof syncDeskRevealStartPageMotion === 'function') syncDeskRevealStartPageMotion(pageRoot); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     }
     syncAllBlankBrowserCardsTheme();
