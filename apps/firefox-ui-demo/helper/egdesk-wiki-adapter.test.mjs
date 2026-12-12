@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import { setTimeout as delay } from 'node:timers/promises'
 import path from 'node:path'
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -3939,4 +3941,133 @@ test('y-O-34 (4) pinned git show byte-identity: base commit bdc8257b lacks W5 or
   } finally {
     await rm(workDir, { recursive: true, force: true })
   }
+})
+
+async function checkpointFixture(t) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-wiki-wal-'))
+  const dbPath = path.join(dir, 'wiki.sqlite')
+  const open = () => openAgentWikiStore({ dbPath, agentId: 'agent-wal' })
+  const store = open()
+  const reader = new DatabaseSync(dbPath)
+  const marker = 'REMOVED_OVERFLOW_BODY_428194_'
+  const pageId = 'page/removed-428194'
+  store.putPage({ id: pageId, title: '삭제 대상', body: marker.repeat(350) })
+  const meta = () => reader.prepare('SELECT key, value FROM agent_wiki_meta ORDER BY key').all()
+  const originalMeta = meta()
+  const assertClean = async () => {
+    assert.equal((await stat(`${dbPath}-wal`)).size, 0)
+    for (const name of await readdir(dir)) {
+      const bytes = await readFile(path.join(dir, name))
+      for (const needle of [marker, pageId]) assert.ok(!bytes.includes(needle), `${name} retained ${needle}`)
+    }
+    assert.deepEqual(meta(), originalMeta)
+  }
+  t.after(async () => {
+    reader.close()
+    store.close()
+    await rm(dir, { recursive: true, force: true })
+  })
+  reader.exec('BEGIN')
+  reader.prepare('SELECT count(*) FROM agent_wiki_pages').get()
+  return { store, open, reader, marker, pageId, dbPath, meta, originalMeta, assertClean }
+}
+
+test('forget WAL: concurrent reader release drains without another call; retries coalesce and stop', async t => {
+  const { store, reader, marker, pageId, dbPath, assertClean } = await checkpointFixture(t)
+  const timers = t.mock.method(globalThis, 'setTimeout')
+  const start = performance.now()
+  assert.equal(store.forgetWikiEntry({ pageId }).walTruncated, false)
+  assert.ok(performance.now() - start < 250)
+  assert.equal(store.getPage(pageId), null)
+  store.putPage({ id: 'keep', title: '유지', body: '보존' })
+  assert.throws(() => store.transaction(() => {
+    assert.equal(store.forgetWikiEntry({ pageId: 'keep' }).walTruncated, false)
+    throw new Error('rollback')
+  }), /rollback/)
+  assert.equal(store.getPage('keep').body, '보존')
+  assert.equal(timers.mock.callCount(), 1)
+  assert.equal(timers.mock.calls[0].result.hasRef(), false)
+  assert.ok((await readFile(`${dbPath}-wal`)).includes(marker))
+  await delay(150)
+  assert.ok(reader.prepare('SELECT body FROM agent_wiki_pages WHERE id=?').get(pageId).body.includes(marker))
+  assert.ok(timers.mock.callCount() >= 2 && timers.mock.callCount() <= 4)
+  reader.exec('COMMIT')
+  await delay(550)
+  await assertClean()
+  const count = timers.mock.callCount()
+  store.putPage({ id: 'after', title: '유지', body: '보존' })
+  await delay(300)
+  assert.equal(timers.mock.callCount(), count)
+  assert.ok((await stat(`${dbPath}-wal`)).size > 0, 'no idle checkpoints')
+})
+
+test('forget WAL: close cancels pending retry; reopen under the same reader resumes on next commit', async t => {
+  const { store, open, reader, pageId, meta, originalMeta, assertClean } = await checkpointFixture(t)
+  const timers = t.mock.method(globalThis, 'setTimeout')
+  const clears = t.mock.method(globalThis, 'clearTimeout')
+  assert.equal(store.forgetWikiEntry({ pageId }).walTruncated, false)
+  store.close()
+  store.close()
+  assert.equal(timers.mock.callCount(), 1)
+  assert.ok(clears.mock.calls.some(c => c.arguments[0] === timers.mock.calls[0].result))
+  const reopened = open()
+  try {
+    assert.equal(reopened.getPage(pageId), null)
+    reader.exec('COMMIT')
+    assert.deepEqual(meta().filter(r => !originalMeta.some(o => o.key === r.key)).map(r => [r.key, r.value]), [['wal_checkpoint_pending', '1']])
+    reopened.registerEvent({ eventId: 'evt/new', idempotencyKey: 'new', kind: 'utterance', title: '이후 기록', summary: '보존' })
+    await assertClean()
+    assert.equal(reopened.getEvent('evt/new').summary, '보존')
+  } finally { reopened.close() }
+})
+
+test('forget WAL: reopening after reader release drains before use; ordinary WAL and rolled-back forget stay idle', async t => {
+  const { store, open, reader, pageId, assertClean, meta, originalMeta, dbPath } = await checkpointFixture(t)
+  const timers = t.mock.method(globalThis, 'setTimeout')
+  const other = open()
+  other.close()
+  assert.throws(() => store.transaction(() => {
+    store.forgetWikiEntry({ pageId })
+    throw new Error('rollback')
+  }), /rollback/)
+  assert.ok(store.getPage(pageId))
+  assert.equal(timers.mock.callCount(), 0)
+  reader.exec('COMMIT')
+  assert.deepEqual(meta(), originalMeta)
+  assert.ok((await stat(`${dbPath}-wal`)).size > 0)
+  reader.exec('BEGIN; SELECT count(*) FROM agent_wiki_pages')
+  assert.equal(store.forgetWikiEntry({ pageId }).walTruncated, false)
+  store.close()
+  reader.exec('COMMIT') // Keep the external connection alive across reopen.
+  const reopened = open()
+  try { await assertClean() } finally { reopened.close() }
+})
+
+test('forget WAL: a single putPage drains the released snapshot before the timer fires', async t => {
+  const { store, reader, pageId, assertClean } = await checkpointFixture(t)
+  assert.equal(store.forgetWikiEntry({ pageId }).walTruncated, false)
+  reader.exec('COMMIT')
+  assert.equal(store.countPages(), 0)
+  store.putPage({ id: 'new', title: '새 페이지', body: '보존' })
+  await assertClean()
+  assert.equal(store.getPage('new').body, '보존')
+})
+
+test('forget WAL: failure to mark rolls back; cleanup failure keeps the committed deletion pending', async t => {
+  const { store, reader, pageId, meta, originalMeta, assertClean } = await checkpointFixture(t)
+  reader.exec(`COMMIT;
+    CREATE TRIGGER fail_mark BEFORE INSERT ON agent_wiki_meta BEGIN SELECT RAISE(ABORT, 'mark failed'); END;`)
+  assert.throws(() => store.forgetWikiEntry({ pageId }), /mark failed/)
+  assert.ok(store.getPage(pageId))
+  assert.deepEqual(meta(), originalMeta)
+  reader.exec(`DROP TRIGGER fail_mark;
+    CREATE TRIGGER fail_clear BEFORE DELETE ON agent_wiki_meta BEGIN SELECT RAISE(ABORT, 'clear failed'); END;`)
+  const result = store.forgetWikiEntry({ pageId })
+  assert.equal(result.forgotten, true)
+  assert.equal(result.walTruncated, false)
+  assert.equal(store.getPage(pageId), null)
+  assert.equal(meta().length, originalMeta.length + 1)
+  reader.exec('DROP TRIGGER fail_clear')
+  await delay(200)
+  await assertClean()
 })

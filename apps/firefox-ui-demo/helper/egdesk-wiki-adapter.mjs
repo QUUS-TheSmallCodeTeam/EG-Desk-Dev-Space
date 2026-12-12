@@ -901,28 +901,58 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   let closed = false
   let txDepth = 0
-  let pendingForensicCheckpoint = false
+  // One database-wide bit, in the same transaction as the deletion. No item, agent,
+  // timestamp or content survives in the recovery record across eviction/restart.
+  const hasCheckpoint = db.prepare("SELECT 1 FROM agent_wiki_meta WHERE key='wal_checkpoint_pending'")
+  const markCheckpoint = db.prepare("INSERT INTO agent_wiki_meta (key, value) VALUES ('wal_checkpoint_pending', '1') ON CONFLICT(key) DO NOTHING")
+  const clearCheckpoint = db.prepare("DELETE FROM agent_wiki_meta WHERE key='wal_checkpoint_pending' AND (SELECT data_version FROM pragma_data_version)=?")
+  let pendingForensicCheckpoint = Boolean(hasCheckpoint.get())
+  let retryTimer = null
+  let retryDelay = 50
   const ensureOpen = () => {
     if (closed) throw agentWikiError('AGENT_WIKI_CLOSED', 'Agent wiki store is closed')
   }
   const nowIso = () => iso(typeof now === 'function' ? now() : Date.now()) ?? new Date().toISOString()
 
+  function requestForensicCheckpoint() {
+    markCheckpoint.run()
+    pendingForensicCheckpoint = true
+  }
+
+  function retryCheckpoint() {
+    retryTimer = null
+    runForensicWalCheckpoint()
+  }
+
   function runForensicWalCheckpoint() {
-    if (closed || txDepth > 0) return false
-    // Temporarily disable busy_timeout so a concurrent reader holding a WAL read mark
-    // never stalls the single-threaded Node event loop for 5 seconds; instead return
-    // busy=1 immediately and retry automatically on the next commit or close().
+    if (closed || txDepth > 0 || !pendingForensicCheckpoint) return
     try {
+      // Never wait for a reader or writer on the event loop.
       db.exec('PRAGMA busy_timeout=0;')
-      const cp = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
-      const truncated = Boolean(cp && Number(cp.busy) === 0 && Number(cp.log) === 0)
-      pendingForensicCheckpoint = !truncated
-      return truncated
+      const version = db.prepare('PRAGMA data_version').get().data_version
+      const checkpoint = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)')
+      const truncate = () => {
+        const cp = checkpoint.get()
+        return cp?.busy === 0 && cp.log === 0
+      }
+      if (!truncate()) return
+      // Don't clear another connection's newly committed request. The DELETE
+      // itself writes fresh metadata-only frames; truncate those as well.
+      if (!clearCheckpoint.run(version).changes && hasCheckpoint.get()) return
+      pendingForensicCheckpoint = !truncate()
     } catch {
+      // The logical deletion already committed. Keep reporting incomplete and retry.
       pendingForensicCheckpoint = true
-      return false
     } finally {
       try { db.exec('PRAGMA busy_timeout=5000;') } catch {}
+      if (!pendingForensicCheckpoint) {
+        if (retryTimer) clearTimeout(retryTimer)
+        retryTimer = null
+        retryDelay = 50
+      } else if (!retryTimer) {
+        retryTimer = setTimeout(retryCheckpoint, retryDelay).unref()
+        retryDelay = Math.min(1000, retryDelay * 2)
+      }
     }
   }
 
@@ -1092,6 +1122,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       ts,
       ts,
     )
+    runForensicWalCheckpoint() // Single-page UPSERT autocommits outside transaction().
     return hydrateAgentWikiRow(q.get.get(agentId, clean.id))
   }
 
@@ -2103,8 +2134,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
           ? existing.superseded_by
           : null
 
+        requestForensicCheckpoint()
         q.deletePage.run(agentId, target.id)
-        pendingForensicCheckpoint = true
         const removedOrgShares = Number(q.deleteOrgSharesForItem.run(agentId, 'page', target.id).changes)
 
         let removedPageLinks = 0
@@ -2165,8 +2196,8 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
       if (!existingEvent) {
         throw agentWikiError('AGENT_WIKI_NOT_FOUND', 'Target event to forget was not found for this agent')
       }
+      requestForensicCheckpoint()
       q.deleteEvent.run(agentId, target.id)
-      pendingForensicCheckpoint = true
       const removedOrgShares = Number(q.deleteOrgSharesForItem.run(agentId, 'event', target.id).changes)
       return {
         agentId,
@@ -2185,7 +2216,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     })
     // When called at top-level, transaction() already ran runForensicWalCheckpoint() right after COMMIT.
     // Surface honest walTruncated status (false if nested inside outer tx or blocked by a concurrent reader;
-    // deferred checkpoint runs automatically on outer COMMIT or close()).
+    // outer COMMIT, a single unref'ed backoff timer, close and reopen handle deferred work).
     return {
       ...result,
       walTruncated: !wasNested && !pendingForensicCheckpoint,
@@ -2335,13 +2366,14 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
 
   function close() {
     if (closed) return
-    if (pendingForensicCheckpoint && txDepth === 0) {
-      runForensicWalCheckpoint()
-    }
+    runForensicWalCheckpoint()
+    if (retryTimer) clearTimeout(retryTimer)
+    retryTimer = null
     closed = true
     db.close()
   }
 
+  runForensicWalCheckpoint()
   return Object.freeze({
     agentId,
     ownership: 'personal',
