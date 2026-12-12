@@ -68,7 +68,7 @@ This document contains project reference context for Codex. It is not the Main a
 
 ## Project Structure
 - `apps/firefox-ui-demo/` contains the active Firefox Shell implementation (see [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md)).
-  - `docs/` contains the authoritative Firefox Shell doc hub (`docs/README.md`), active design specs (`docs/design/`), installable agent skills (`docs/skills/`), and decision-loop logs (`docs/decision-loop/`).
+  - `docs/` contains the authoritative Firefox Shell doc hub (`docs/README.md`), active design specs (`docs/design/`), and transitional agent skills (`docs/skills/`).
   - `overlay/JS/eg-desk-surface.uc.js` is the main Firefox chrome UI/runtime script.
   - `overlay/CSS/eg-desk-surface.uc.css` is the main surface stylesheet (`L1..L17856` strict freeze zone; canonical overrides live in `EGD-DESIGN-VIRTUAL-BEGIN .. END`).
   - `overlay/resources/` contains pure ES modules (`EGDeskBriefSpatialCanvas.sys.mjs`, `EGDeskOntologyMapV2.sys.mjs`, `EGDeskEntityFrames.sys.mjs`, `EGDeskSideDock.sys.mjs`, `EGDeskTextSanitizer.sys.mjs` for single-source-of-truth PII/secret/URL/file-path redaction, and `surface/EGDeskSurfaceOntology.mjs` / `surface/*.mjs`) and chrome-loadable HTML/vendor assets.
@@ -115,7 +115,7 @@ This document contains project reference context for Codex. It is not the Main a
 
 ## Testing Guidelines
 - For Firefox UI work, run `node --test` suites in `apps/firefox-ui-demo/scripts/` and `apps/firefox-ui-demo/helper/` using the pinned Node `v24.22.1` runtime with `--test-concurrency=2` and an isolated short `TMPDIR`.
-- Check Section 5 of [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) before editing test-pinned design/architecture docs.
+- Check Section 4 of [`apps/firefox-ui-demo/docs/README.md`](../../apps/firefox-ui-demo/docs/README.md) before editing test-pinned design/architecture docs.
 - Verify overlay changes through Firefox/Marionette or the existing helper scripts when practical, and keep the external CI/harness `hygiene-scan.sh` verification script (not tracked in this repository) `CLEAN` (zero secrets/keys, private names, emails, local home paths, or em-dashes).
 - Run `npm run typecheck` before treating legacy Electron/Vite code changes as ready.
 - Do not commit `node_modules/`, Rust `target/`, `.bak.*` files, persistent browser profiles, or local MCP/session artifacts.

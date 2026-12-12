@@ -36,9 +36,8 @@ EG-Desk-Dev-Space/
 │   └── firefox-ui-demo/              # Active Firefox Shell implementation
 │       ├── README.md                 # App overview, install, and ops contracts
 │       ├── docs/                     # Authoritative docs hub (docs/README.md)
-│       │   ├── design/               # Canonical IA, Ontology, Resource Utilization, UI/UX specs
-│       │   ├── skills/               # Installable agent skills (egdesk-visual-brief/SKILL.md)
-│       │   └── decision-loop/        # Decision-loop ledger and round reports
+│       │   ├── design/               # Canonical IA, Ontology, Briefing Principle, Resource & QA specs
+│       │   └── skills/               # Transitional agent skills (egdesk-visual-brief/SKILL.md)
 │       ├── overlay/
 │       │   ├── JS/                   # Firefox chrome runtime entrypoints
 │       │   ├── CSS/                  # Surface styles (L1..L17856 freeze zone + VIRTUAL layer)

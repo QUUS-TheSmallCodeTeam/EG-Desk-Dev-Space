@@ -192,7 +192,7 @@ Agent를 식별하는 질문은 ‘어느 창인가?’가 아니라 **‘누구
   - Board 대화와 DM의 구분(같은 플래그): 채팅 카드가 어느 Board에 속하면 그 Board가 그 대화의 '이번 장소'가 된다. 오른쪽 패널의 DM은 장소가 없고, 그 Agent가 볼 수 있는 Board가 후보로 들어간다.
   - 실제 마우스로 끌어 놓는 동작은 라운드 j에 확인했다(Codebase Explorer를 A사에 놓음 → `agenda.agents`에 저장).
 - 라운드 i·j에서 사람에게 보이게 더한 새 문구는 승인됨(2026-11-30, 사용자 결정 1).
-- 라운드 l 구현(2026-12-01, 플래그 12개 모두 기본 꺼짐. 표는 [라운드 l 플래그 표](../../apps/firefox-ui-demo/docs/ROUND_L_FLAGS.md), 새 문구는 승인 대기이고 [한곳에 모았다](../../apps/firefox-ui-demo/docs/ROUND_L_NEW_TEXTS.md)). 실창 확인은 모두 미확인이다:
+- 라운드 l 구현(2026-12-01, 플래그 12개 모두 기본 꺼짐; 과거 `ROUND_L_FLAGS.md` 및 `ROUND_L_NEW_TEXTS.md`는 Git 이력에 보존). 실창 확인은 모두 미확인이다:
   - 온톨로지를 대화로 만들어 가기: 시스템 설명층만 씨앗으로 들이는 범위(L100, `EGDESK_ONTOLOGY_SEED_SCOPE=system`), MemBrain이 대화에서 대상과 지금 상태·계획 스냅숏을 만든다(L101, `EGDESK_MEMBRAIN_CREATE`). 같은 대상이면 새로 만들지 않고 기존에 잇고, 가정·질문·남의 일은 제안하지 않는다. 구성 요소 사이 참조 연결, 열린 계획의 `continues_from` 이동, 사실 메모(L114, `EGDESK_MEMBRAIN_FACTS`), 지난 상태 만들기(L117, `EGDESK_MEMBRAIN_PAST`).
   - 계획 시점(L112·L117, `EGDESK_MEMBRAIN_PLAN_TIME`): 결정 모델이 시점 표현과 기준을 고르고, 보낸 시각 기준일 때만 코드가 Asia/Seoul 달력을 계산한다. 계획 변경의 새 시점도 반영한다.
   - Board 주제 그래프(L103, `EGDESK_PLACE_TOPICS_GRAPH`): Board 주제를 장소 노드와 `discussed_at` 관측 연결로 온톨로지에도 쓴다.

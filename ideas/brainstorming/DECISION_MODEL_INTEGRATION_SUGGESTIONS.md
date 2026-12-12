@@ -6,10 +6,10 @@
 **Status**: Brainstorming / Draft  
 **Target Systems**: EG-Desk Firefox Shell (`apps/firefox-ui-demo`), Codex Bridge, Desk Windows (Browser, Terminal, HUD, Board, Ontology)  
 **Core References**:
-- [`ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/ideas/brainstorming/COGNITIVE_ARCHITECTURE_ANALOGY.md) (신경계 대응 모델, 해마 파일 라이프사이클, 4-type 인지 태깅, 작업기억 스코프 관리)
-- [`docs/vision/ontology-bridge.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/docs/vision/ontology-bridge.md) (온톨로지 브릿지: 객체와 장소의 평탄화 극복, 서재-선반-책상-서랍 메타포)
-- [`apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/ONTOLOGY_VISUAL_DESIGN_SPEC.md) (과거·현재·미래 시간축 및 가상·물리 레이어 복합 렌즈 명세)
-- [`ontology/schema.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/ontology/schema.md) (온톨로지 스키마, 스냅샷, 시간축 전이 관계 엣지)
+- [`COGNITIVE_ARCHITECTURE_ANALOGY.md`](./COGNITIVE_ARCHITECTURE_ANALOGY.md) (신경계 대응 모델, 해마 파일 라이프사이클, 4-type 인지 태깅, 작업기억 스코프 관리)
+- [`docs/vision/ontology-bridge.md`](../../docs/vision/ontology-bridge.md) (온톨로지 브릿지: 객체와 장소의 평탄화 극복, 서재-선반-책상-서랍 메타포)
+- [`apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](../../apps/firefox-ui-demo/docs/design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (현행 비주얼 온톨로지 그래프 및 공간 엔티티 프레임)
+- [`ontology/schema.md`](../../ontology/schema.md) (온톨로지 스키마, 스냅샷, 시간축 전이 관계 엣지)
 - [`apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md) (브라우저 에이전트 관측 런타임)
 - [`apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/HUMAN_IN_LOOP_WORKFLOW_AWAIT_MODEL.md) (Await 모델)
 - [`apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md`](file:///Users/minsoocha/Projects/EG-Desk-Dev-Space/apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md) (챗-캔버스 레이어 모델)

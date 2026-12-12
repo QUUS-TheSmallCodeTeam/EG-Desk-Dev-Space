@@ -45,10 +45,9 @@
 apps/firefox-ui-demo/
 ├── README.md                  # This entry overview
 ├── docs/                      # Authoritative documentation index (docs/README.md)
-│   ├── README.md              # Active docs vs design philosophy vs historical archive
-│   ├── design/                # Canonical IA, Ontology, Resource Utilization, UI/UX specs
-│   ├── skills/                # Installable agent skills (egdesk-visual-brief/SKILL.md)
-│   └── decision-loop/         # Decision-loop ledger and round reports
+│   ├── README.md              # Active docs, design philosophy, and test-pinned guardrails
+│   ├── design/                # Canonical IA, Ontology, Briefing Principle, Resource & QA specs
+│   └── skills/                # Transitional agent skills (egdesk-visual-brief/SKILL.md)
 ├── helper/                    # Localhost bridge, MCP stdio server, ontology SQLite/DREAM,
 │                              # resource-utilization engine, Visual Brief HTTP/schema/store
 ├── helper-rust/               # 3 Rust crates (helper-rust, code-map, terminal-worker; 115/115 PASS)

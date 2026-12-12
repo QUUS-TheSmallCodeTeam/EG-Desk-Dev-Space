@@ -1,7 +1,7 @@
 # EG-Desk Firefox Shell Documentation Index
 
 - **Updated**: 2026-12-13 (Certified `3fad9fb4`: 12 Locked Philosophies + Live Agent Wiki + Semantic Zoom + Keycast HUD + POV/Chaos Harness + Flows 17-37 Blind Visual Audits)
-- **Scope**: Authoritative map of active architecture specs, agent/MCP guides, runtime contracts, decision-loop logs, and historical archives under `apps/firefox-ui-demo/docs/`.
+- **Scope**: Authoritative map of active architecture specs, runtime contracts, test-pinned doc guardrails, and remaining reference docs under `apps/firefox-ui-demo/docs/`.
 - **App Entry**: [`../README.md`](../README.md) · **Repo Docs Entry**: [`../../../docs/README.md`](../../../docs/README.md)
 
 ---
@@ -63,17 +63,9 @@ Canonical reference specs, accessibility audits, and subsystem architecture cont
 
 ---
 
-## 3. Decision Loop Summary Logs
+## 3. Pruned Historical Drafts & Logs (Preserved in Git History)
 
-- [`decision-loop/README.md`](./decision-loop/README.md) - Decision-loop methodology and run instructions.
-- [`decision-loop/ledger.md`](./decision-loop/ledger.md) - Chronological decision-loop ledger.
-- `decision-loop/results/` - Recorded round evaluation summary reports (`round-b-results.md` through `round-g-results.md`).
-
----
-
-## 4. Pruned Historical Drafts (Preserved in Git History)
-
-Per the `2026-12-13` Owner Conversation-Progression Memory Recreation audit (`EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md` §6), **493 conflicting, superseded, or ephemeral worker-log documents** (including `EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`, April-July pre-Graph/pre-Side-Space Chat & Ontology drafts, Electron/Theia/ABP POC drafts, `ROUND_L/M` scratch ledgers, `NEXT_CONVERSATION_FIRST_PLAN.md`, `decision-loop/reports/**`, and `docs/references/session-handoffs/**`) were removed from the active working tree to prevent agent grep pollution and implementation inertia. All removed history remains permanently accessible via `git log`.
+Per the `2026-12-13` Owner Conversation-Progression Memory Recreation audits (Pass 1 + Pass 2, [`EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) §6), **532 conflicting, superseded, or ephemeral documents** (including `EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`, April-July pre-Graph/pre-Side-Space Chat & Ontology drafts, Electron/Theia/ABP/WebContentsView/Stitch-era drafts, `compose-team-v2/`, `docs/superpowers/`, `subagent_reports/`, `ROUND_L/M` scratch ledgers, `NEXT_CONVERSATION_FIRST_PLAN.md`, `decision-loop/**`, and `docs/references/session-handoffs/**`) were removed from the active working tree to prevent agent grep pollution and implementation inertia. All removed history remains permanently accessible via `git log`.
 
 Remaining non-conflicting historical/reference docs kept in place:
 - [`PACKAGING_PATH_PLAN.md`](./PACKAGING_PATH_PLAN.md) - Unapproved packaging/distribution options draft (`RT-02`, `D-R4..R6`).
@@ -81,7 +73,7 @@ Remaining non-conflicting historical/reference docs kept in place:
 
 ---
 
-## 5. Test-Pinned Documentation Guardrails
+## 4. Test-Pinned Documentation Guardrails
 
 Before editing any document below, run its paired regression test with pinned Node `v24.22.1` (`--test-concurrency=2`) because the test reads the Markdown file directly and asserts headings, tables, or tokens:
 

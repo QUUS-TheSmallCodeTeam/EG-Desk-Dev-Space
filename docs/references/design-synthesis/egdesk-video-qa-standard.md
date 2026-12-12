@@ -6,21 +6,24 @@
 - 검수자는 코드를 아는 엔지니어가 아니라 **처음 EG-Desk를 열어 보는 일반 사무직 한국어 사용자(POV)** 입장에서 본다(Expert Blind Spot 방지).
 - 시나리오는 `A -> B -> C` 같은 고정 체크리스트로 굳히지 않고, 실제 사용자가 겪는 연속 전환(클릭, 상태 변경, 줌인/아웃, 투어 이동, 2분할 진입·종료, 백그라운드 갱신과 중첩)을 흐름 그대로 녹화해 검증한다.
 
-## 2. 공식 영상 검수 모델 및 호출 경로
+## 2. 공식 영상 검수 모델 및 전환 정책 (`2026-12-12` 소유자 확정)
 
-- **기본 영상 검수 모델**: Codex CLI (`codex-cli >= 0.177.3`, ChatGPT OAuth 구독 계정, 추가 유료 API 과금 0원)의 **`gpt-6.3-astra`**
-- **영상 입력 경로**: Codex 내장 **`video_understanding`** (`connector_openai_video_tool`: `get_metadata` -> `video_view`)
+- **기본 영상 검수 모델 (Codex 주간 사용량 `< 30%`)**: Codex CLI (`codex-cli >= 0.177.3`, ChatGPT OAuth 구독 계정, 추가 유료 API 과금 0원)의 **`gpt-6.3-astra`**
+  - **영상 입력 경로**: Codex 내장 **`video_understanding`** (`connector_openai_video_tool`: `get_metadata` -> `video_view`)
   - `gpt-6.3-astra`는 `video_view`로 전달되는 연속 프레임을 모델 내부에서 공동 압축(joint frame encoding)된 네이티브 비디오 토큰과 오디오로 처리하며, 클릭·애니메이션·상태 전환처럼 짧은 구간을 모델 스스로 최대 60fps·고해상도로 재탐색(적응형 스크러빙)할 수 있다.
-  - 고정 1fps 정지 프레임 추출만으로는 0.2초~0.4초 사이의 UI 깜빡임, 포커스 튐, 전환 중 겹침을 놓칠 수 있으므로 연속 동작 검수에는 `gpt-6.3-astra`의 적응형 `video_view`를 사용한다.
+- **필수 전환 정책 (Codex 주간 사용량 `>= 30%`, 소유자 지시 `2026-12-12`)**:
+  - `GET http://127.0.0.1:39218/auth/status`에서 Codex 주간 사용량이 **`30%` 이상**이면 Codex CLI 영상 검수(`codex exec`) 호출을 즉시 중단한다.
+  - 대신 **100% Antigravity 네이티브 멀티모달(`read_file`로 `.mp4` 영상 및 전 구간 키프레임 PNG 직접 시청) + 독립 `research` 블라인드 시각 감사 서브에이전트**로 검수를 수행한다(추가 유료 API 과금 `0원`, Codex 쿼터 소모 `0`).
 
 ## 3. 표준 실행 절차
 
-1. **실제 Headless Gecko 녹화**: `MOZ_HEADLESS=1`과 격리 포트·임시 프로필에서 실제 브릿지를 띄워 주요 장면과 전환 순간(클릭 전/직후, 분할 진입/Escape 종료, 줌 전환 등)을 포함한 `.mp4`를 생성한다.
+1. **실제 Headless Gecko 녹화**: `MOZ_HEADLESS=1`과 격리 포트·임시 프로필에서 실제 브릿지를 띄워 주요 장면과 전환 순간(클릭 전/직후, 분할 진입/Escape 종료, 줌 전환 등)을 포함한 `.mp4` 및 키프레임 PNG를 생성한다.
 2. **블라인드 검수 호출**:
-   - `codex exec -m gpt-6.3-astra -c model_reasoning_effort='"high"' -s read-only --ephemeral --skip-git-repo-check`
-   - 소스 코드·통과 로그·내부 메트릭 JSON은 검수자에게 제공하지 않는다.
+   - **Codex `< 30%`**: `codex exec -m gpt-6.3-astra -c model_reasoning_effort='"high"' -s read-only --ephemeral --skip-git-repo-check`
+   - **Codex `>= 30%`**: 독립 `research` 블라인드 시각 감사 서브에이전트에 `.mp4` 및 키프레임 PNG 경로만 전달해 `read_file` 네이티브 멀티모달로 직접 판독하게 한다.
+   - 소스 코드·통과 로그·내부 메트릭 JSON은 검수자에게 일절 제공하지 않는다.
    - 프롬프트에는 반드시 다음을 명시한다:
-     - `video_understanding` (`get_metadata` + `video_view`)으로 전체 타임라인을 확인하고, **클릭·상태 전환·분할 진입/종료 구간은 높은 fps와 고해상도로 집중 재검토**할 것
+     - 전체 타임라인을 확인하고, **클릭·상태 전환·분할 진입/종료 구간을 고해상도로 집중 검토**할 것
      - 가독성·대비·말줄임·가림·겹침·조작 단서(드래그 손잡이 등)·일상 한국어 표현(내부 영문 용어 노출 여부)을 일반 사용자 시선으로 판정할 것
      - 심각도(`P0` / `P1` / `P2` / `None`)와 타임스탬프, 최종 판정(`PASS` / `PASS_WITH_MINOR_NOTES` / `FAIL`)을 보고할 것
 3. **판정 기준**:

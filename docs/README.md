@@ -110,8 +110,7 @@ docs/
 ├── references/real-work-scenarios/ 실제 작업 근거 사례집
 ├── codex/                         사용자 확인 원장·문서 운영 규칙
 ├── production/                    Production 백서
-├── vision/                        비전 관련 참고 자료
-└── superpowers/                   세부 스펙·계획
+└── vision/                        비전 관련 참고 자료
 ```
 
 ### 버전 관리

@@ -316,7 +316,7 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 
 ## 라운드 l: 제공자별 기준값, 대체 호출, 비교 틀, 설정 화면 (플래그 모두 기본 꺼짐, 2026-12-01)
 
-실제 앱의 결정 모델은 Gemini Decision 1(무료 키, 사용자 결정으로 데이터 조건을 알고 쓴다)이고, OpenAI는 대체용이다. 아래는 모두 플래그 뒤에 있고, 꺼짐이면 이전과 같다. 플래그 목록과 의존 관계는 [라운드 l 플래그 표](./ROUND_L_FLAGS.md).
+실제 앱의 결정 모델은 Gemini Decision 1(무료 키, 사용자 결정으로 데이터 조건을 알고 쓴다)이고, OpenAI는 대체용이다. 아래는 모두 플래그 뒤에 있고, 꺼짐이면 이전과 같다. 과거 라운드 l 플래그 목록(`ROUND_L_FLAGS.md`)은 Git 이력에 보존된다.
 
 - **제공자별 기준값과 대체 호출(L102, `EGDESK_DECISION_FALLBACK`).** 주 제공자(Gemini)가 한도·연결·시간 초과·키 오류로 실패하면 같은 질문을 다른 제공자에 한 번 더 묻는다(그 제공자 키가 저장된 때만). 제공자마다 기준값 표 전체(`PROVIDER_SETTINGS`)와 쓰지 않을 판단 종류(`rest`)를 따로 둔다. Gemini 표는 지금까지의 값 그대로이고, OpenAI 표는 아직 재지 않은 보수적 초기값이다. 호출하는 쪽은 기존 공용 기준표로 답을 읽으므로, 다른 제공자의 답은 그 제공자 자신의 기준과 같은 판정이 나오도록 구간별 선형 사상으로 다시 표현한다(`calibrateAnswers`). 호출하는 쪽 코드는 바꾸지 않았다. 분당 한도는 그 한 번만 대체하고, 하루 한도·사용 한도는 00:00 KST(또는 응답이 알려 준 시각)까지 대체로 묶는다. 대체 중에는 MemBrain 제안 종류(`membrain_plan`, `membrain_structure`, `membrain_create`, `membrain_facts`)를 쉰다. 쓸 수 있는 대체가 없으면 원래 오류가 그대로 올라가고 호출자는 결정 맥락 없이 간다. 제공자 키에 묶인 범위 이력 허가(`authorizeDispatch`)는 다른 제공자로 보내지 않는다(`evidence_unavailable`).
 - **만들기 판단의 기준값과 이름(L110).** 만들기 질문(`statement`, `subject`)과 시점 질문(`time_presence`~`time_day`)은 판단 종류 `membrain_create`로, 사실 메모 질문은 `membrain_facts`로 센다. 만들기 판단은 OpenAI 쪽에서 쉬게 두었고(Gemini만 쓴다), 비교 틀의 기본 기준도 이 값으로 맞췄다.
@@ -324,7 +324,7 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 - **비교 틀(L107, 개발 도구).** `helper/egdesk-decision-compare.mjs`와 `scripts/egdesk-decision-compare.mjs`는 실제 질문 만들기 함수(`planTimelineTransition`, `planStructureChange`, `prepareTurnContext`)를 시나리오 문장에 그대로 돌리고, 선택지 순서를 바꾼 변형도 보낸다. 제공자 사이 같은 답 비율, 순서 불변성, 기준값 초과율, 답 표와 일치율, 지연 p50·p90을 낸다. 호출 상한(기본 200)과 마른 실행이 있고, 보내는 자료는 합성 문장과 공개 씨앗 온톨로지 라벨뿐이며 송출 허가는 공용 관문(`guardClient`)을 거친다. 앱은 이 도구를 가져다 쓰지 않는다. 새 제공자는 `{ name, client: { decide } }` 모양이면 붙는다.
 - **설정 화면(L121, `EGDESK_DECISION_PROVIDER_UI`).** `GET /decision/status`가 `providers`(주 제공자와 모델, 대체 상태 `off | ready | active`와 닫힌 사유 코드, 제공자별 키 저장 여부와 출처)를 더 싣고, 키 저장·지우기 경로가 제공자 단어(`gemini | openai`, 기본은 주 제공자)를 받는다. 키 값이나 힌트는 싣지 않는다. 키 파일의 유효한 키가 있으면 그 키가 저장된 키보다 이기고, 덮어쓰거나 지우지 않는다. 화면 문구는 `DECISION_PROVIDER_UI_TEXT`(`EGDeskAccountSettingsView.sys.mjs`).
 - **MemBrain 시점 질문(L112·L117).** 결정 모델은 시점 표현이 있는지, 무엇을 기준으로 세는지, 어떤 단위로 세는지만 고른다. 기준이 보낸 시각이고 세는 법이 모두 정해진 때만 코드가 Asia/Seoul로 달력을 계산한다. 그 밖의 기준이나 불확실한 답은 말한 그대로만 기록하고 날짜는 비운다.
-- **그 뒤 레인(L126~L139, 모두 플래그 뒤).** 계획 변경 판단에 앞선 메시지를 맥락으로만 보이는 `EGDESK_MEMBRAIN_RECENT_CONTEXT`와 완료 대상 확인 `EGDESK_MEMBRAIN_COMPLETE_CHECK`(L129), 계획 노드 문장을 요약에 붙이는 `EGDESK_MEMBRAIN_PLAN_SUMMARY`(L130), 질문을 '무엇에 관한 메시지인가'로 묻는 `EGDESK_MEMBRAIN_PLAN_QUESTION`(L134), 사실 대상 후보를 사람의 기록으로 좁히는 `EGDESK_MEMBRAIN_FACT_TARGETS`(L138, L139), Board 주제 기억 `EGDESK_BOARD_TOPIC`(L126), Board 채팅 복원 `EGDESK_BOARD_CHAT_RESTORE`(L127), 살아 있는 Claude 프로세스 유지 `EGDESK_CLAUDE_STABLE_RESUME`(L137)가 더해졌다. 전체 20개 플래그와 실창 확인 결과, 사용자 기본 설정 권장은 [플래그 표](./ROUND_L_FLAGS.md)에 있다.
+- **그 뒤 레인(L126~L139, 모두 플래그 뒤).** 계획 변경 판단에 앞선 메시지를 맥락으로만 보이는 `EGDESK_MEMBRAIN_RECENT_CONTEXT`와 완료 대상 확인 `EGDESK_MEMBRAIN_COMPLETE_CHECK`(L129), 계획 노드 문장을 요약에 붙이는 `EGDESK_MEMBRAIN_PLAN_SUMMARY`(L130), 질문을 '무엇에 관한 메시지인가'로 묻는 `EGDESK_MEMBRAIN_PLAN_QUESTION`(L134), 사실 대상 후보를 사람의 기록으로 좁히는 `EGDESK_MEMBRAIN_FACT_TARGETS`(L138, L139), Board 주제 기억 `EGDESK_BOARD_TOPIC`(L126), Board 채팅 복원 `EGDESK_BOARD_CHAT_RESTORE`(L127), 살아 있는 Claude 프로세스 유지 `EGDESK_CLAUDE_STABLE_RESUME`(L137)가 더해졌다. 전체 20개 플래그와 실창 확인 결과, 사용자 기본 설정 권장은 Git 이력의 `ROUND_L_FLAGS.md`에 보존된다.
 
 ### 라운드 l 결정 모델 실측 결과(2026-12-01 05:10 KST 기준, Main 정리)
 
@@ -379,7 +379,7 @@ node --test apps/firefox-ui-demo/helper/egdesk-memory*.test.mjs
 
 사실 6문장(F1~F6)의 기대 이름은 L154부터 그래프별 이름을 함께 받는다(F1 '맥북'·'MacBook', F2 '맥북'·'MacBook'·'RAM', F3 '서버 랙'·'서버랙'). 업무 씨앗에서 지금 설정(facts)으로 67%(8/12)이고, F2·F3은 실제로 쉰 것이다(대상 0.67, kind 0.74).
 
-- 새 화면 문구는 [라운드 l 새 문구(승인됨, 2026-12-01)](./ROUND_L_NEW_TEXTS.md)에 모았다.
+- 새 화면 문구는 Git 이력의 `ROUND_L_NEW_TEXTS.md` (승인됨, 2026-12-01)에 보존된다.
 
 ## 라운드 k 새 문구(승인됨)
 

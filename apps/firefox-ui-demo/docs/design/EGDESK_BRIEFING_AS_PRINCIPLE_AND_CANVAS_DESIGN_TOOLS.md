@@ -1,6 +1,6 @@
 # EG-Desk Briefing as a Principle & Unified Canvas Design Tools
 
-- **Status**: Owner-Approved Design Direction (2026-12-13; Phase 0 completed: 13 legacy live briefs cleared + 493 conflicting/ephemeral docs removed; runtime refactoring Phases 1-3 pending)
+- **Status**: Owner-Approved Design Direction (2026-12-13; Phase 0 completed: 13 legacy live briefs cleared + 532 conflicting/ephemeral docs removed across Pass 1-2; runtime refactoring Phases 1-3 pending)
 - **Trigger**: Owner review of live EG-Desk briefs (`2026-12-13`): *"브리프 구조가 브리프를 쓰는 의미가 없다. 브리프는 별도 시스템이 아니라 Principle이어야 하며, 지금 우리에게 부족한 것은 책상 본체의 디자인 툴이다."*
 - **Supersedes**:
   - Separate `Visual Brief System v5.6` (`EGDeskBriefSpatialCanvas.sys.mjs` 5,274L + `EGDeskBriefRenderer.sys.mjs` 4,147L + `EGDeskBriefSchema.sys.mjs` 3,509L + `egdesk-brief-*` 1,179L = `14,109` lines, scheduled for Phases 1-3 absorption & deletion)
@@ -123,7 +123,7 @@
    - 초기 구현 관성이 남아 있는 구형 문서나 기존 코드만 보고 "현 버전과의 위배 여부"를 판단하지 않는다.
    - 문서 정리나 아키텍처 판단 전에는 **반드시 사용자와의 실제 대화 진행 흐름(Conversation Progression)을 시간순으로 재구성(Memory Recreation)**하고, 그 최신 철학·결정선과 충돌하는 문서를 직접 찾아 삭제한다.
 2. **Git 이력을 믿고 작업 트리에서 과감히 삭제한다**:
-   - 과거 라운드의 일회성 감사 로그(`decision-loop/reports/`), 임시 인계 메모(`session-handoffs/`), 이미 대체된 초기 초안은 Git 히스토리에 영구 보존된다. Phase 0에서 대화 진행 대조로 확인된 충돌·폐기·일회성 문서 **493개**를 작업 트리에서 제거했다.
+   - 과거 라운드의 일회성 감사 로그(`decision-loop/**`), 임시 인계 메모(`session-handoffs/**`), 폐기된 Electron/Theia/Stitch/Swarm 초안 및 구형 브리프 가이드는 Git 히스토리에 영구 보존된다. Phase 0에서 대화 진행 대조로 확인된 충돌·폐기·일회성 문서 **532개**를 작업 트리에서 제거했다.
 3. **현행(Active) 설계 문서 상한선 (`<= 12개`)**:
    - 새 철학이나 통합 구조가 기존 시스템을 대체하면, 기존 문서를 "v5.5 -> v5.6"으로 덧씌우지 않고 **폐기(Sunset) 후 삭제**한다. (테스트 고정 문서는 반드시 테스트와 함께 정리한다.)
 4. **문서 상태 3단 경계 강제**:

@@ -2,7 +2,7 @@
 
 **작성일**: 2026-04-17
 **상태**: Brainstorming — skeleton
-**관련**: [ADR-007](../../.claude/docs/decisions/007-firefox-shell-over-electron.md), [`FIREFOX_SHELL_STRATEGY.md`](../confirmed/FIREFOX_SHELL_STRATEGY.md) Layer 4, 기존 [`APP_RUNTIME_ARCHITECTURE.md`](APP_RUNTIME_ARCHITECTURE.md) (Electron 전제, 재작성 예정)
+**관련**: [ADR-007](../../.claude/docs/decisions/007-firefox-shell-over-electron.md), [`FIREFOX_SHELL_STRATEGY.md`](../confirmed/FIREFOX_SHELL_STRATEGY.md) Layer 4 (구 Electron 전제 `APP_RUNTIME_ARCHITECTURE.md`는 삭제되어 Git 이력에 보존)
 
 ---
 

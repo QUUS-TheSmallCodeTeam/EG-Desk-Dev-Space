@@ -254,7 +254,7 @@ Exit codes: 0 no difference / applied, 1 preview shows differences (nothing writ
 
 ## Round l overview (2026-12-01; every flag default off; no schema or user_version change)
 
-One place for the round l pieces that have no section of their own above. Flags and dependencies: [ROUND_L_FLAGS.md](./ROUND_L_FLAGS.md). Screen words: [ROUND_L_NEW_TEXTS.md](./ROUND_L_NEW_TEXTS.md).
+One place for the round l pieces that have no section of their own above. Historical flag and copy ledgers (`ROUND_L_FLAGS.md`, `ROUND_L_NEW_TEXTS.md`) are preserved in Git history.
 
 - **Seed scope (L100, `EGDESK_ONTOLOGY_SEED_SCOPE=system`).** Only the first import of a profile reads it. `system` imports the system explanation layers and leaves out the work subjects (snapshot documents, everything in the graph's snapshots, occurrences and reference edges, and the concepts only they use). The split is by kind and snapshot membership, never by a name list. Any other value means the whole seed.
 - **Agent scope (L104, `EGDESK_ONTOLOGY_AGENT_SCOPE`).** An Agent-only record is an ordinary concept node whose `scope` property is `{ agentProfileId, agentLabel }`; a node without `scope` is common. A turn's candidates are the common layer plus that turn's own Agent's records. The filter fails closed (a malformed `scope` belongs to nobody). The Agent comes from the run's binding, never from the message. A proposal made in an Agent's conversation is written as that Agent's own record; the confirmation line's 'promote' writes to the common layer instead. The seed import tool leaves scoped nodes alone.

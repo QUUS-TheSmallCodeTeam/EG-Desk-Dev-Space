@@ -1,9 +1,9 @@
 # EG-Desk Anti-AI-Slop Information Architecture Contract
 
-- **Status**: Canonical Single Source of Truth (Post-Video Overhaul 2026-12-10; reconciled with shipped Physical-World UX & Visual Graph craft 2026-12-11, `b8c3bec7`)
-- **Scope**: Topbar, `⌘K` Command Search, Minimap, Board Switcher, Settings -> Advanced Diagnostics, Chat Card, Side-Dock Visual Brief, Spatial Interactions, and Repo Guardrails.
+- **Status**: Canonical Single Source of Truth (Post-Video Overhaul 2026-12-10; reconciled 2026-12-13 with [`EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md))
+- **Scope**: Topbar, `⌘K` Command Search, Minimap, Board Switcher, Settings -> Advanced Diagnostics, Chat Card, Spatial Interactions, and Repo Guardrails.
 - **Purpose**: Prevent Worker A / Worker B feature duplication and keep EG-Desk feeling like **ONE integrated native macOS application** (Claude Desktop / Codex / Antigravity / Arc caliber) rather than bolted-together web dashboards or ERP tools.
-- **Related Docs**: [`EGDESK_UIUX_PHILOSOPHY.md`](./EGDESK_UIUX_PHILOSOPHY.md), [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md), [`EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md), [`EGDESK_POV_TIMESERIAL_HARNESS.md`](./EGDESK_POV_TIMESERIAL_HARNESS.md)
+- **Related Docs**: [`EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md), [`EGDESK_UIUX_PHILOSOPHY.md`](./EGDESK_UIUX_PHILOSOPHY.md), [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md), [`EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md), [`EGDESK_POV_TIMESERIAL_HARNESS.md`](./EGDESK_POV_TIMESERIAL_HARNESS.md)
 
 ---
 
@@ -76,7 +76,9 @@ The topbar holds strictly three quiet zones:
   - **Canvas Chat** = Board/Project group room spatially anchored beside its work cards and Entity Frames.
   - **Side Space (`#egd-side-dock`)** = Always-1.0x personal/quick communication column supporting both single-tab and KakaoTalk-style vertical multi-pane stack (`tabs` | `stack`). In `stack` mode, cards that already render native header chrome MUST NOT show a duplicate Side-Dock stack header (`2b8cdbf9`).
 
-### 4.2 Side-Dock Visual Brief Standard (`[data-egd-brief-host="side-dock"]`)
+### 4.2 Side-Dock Visual Brief Standard (`[data-egd-brief-host="side-dock"]`, Transitional / Sunsetting)
+
+> **Sunset Pointer (`2026-12-13` Owner Direction)**: Do NOT build new separate Visual Brief system features here. Per [`EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md), Briefing is a **Principle** built on unified Desk Canvas Design Tools (`Entity Frames`, magnetic connectors, 4 shared visual widgets, `Storyline`). The rules below govern only the existing legacy Visual Brief DOM until Phase 3 deletion.
 
 - **Flatten Nested ERP Boxes**: Inside Side-Dock, `.egd-vbrief-block` uses hairline top dividers (`border: 0; border-radius: 0; background: transparent; border-top: 1px solid var(--egdv-edge-soft)`) instead of 4 nested rounded card borders. Keep tinted wells (`var(--egdv-well)`) exclusively for callouts, code snippets, and SVG diagram stages.
 - **Compact 1-Line Header**: Merge source badge and timestamp into one quiet `11px` eyebrow above a `16px` semibold title, with compact right-aligned utility actions (`Present` + `⋯` overflow menu) instead of wrapping pill rows.

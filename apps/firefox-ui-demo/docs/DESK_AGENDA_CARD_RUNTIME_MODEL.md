@@ -92,7 +92,7 @@ All three live in the Board body JSON; the Desk store file version is unchanged.
 - Round k (2026-11-30, flags default off):
   - Board Thread bind (`EGDESK_BOARD_THREAD_BIND`, decision 8): the Board id is stored in the Board Thread record of the bridge's chat store (`GET/POST /chat/board/members`, field `boardId`; no store version change) and mirrored on the screen's thread as `boundBoardId`. A bound Board Thread starts its turns at that Board ('this place'); a DM is never bound. The chat list shows 'Board · <name>' beside it; words in `BOARD_BIND_TEXT` (`EGDeskBoardThread.sys.mjs`).
   - Board consent (`EGDESK_BOARD_CONSENT`, decision 9): `body.agenda.consent = { features: [...], grantedAt }`, written through the normal Board save path (no version change; an empty list removes the key, so the body is as before). Six decision-model features are off in Board conversations; the first two can be turned on per Board: `nunchiBrowser` and `decisionFirst` (scope: that turn only, nothing stored). `topicReuse`, `topicSave`, `pastSpeech`, `evidenceRead` stay off (their scopes are tied to one DM room, thread or row). The helper asks `boardConsentAllows(body, feature)`; it also applies to a Board Thread bound to that Board. Words in `BOARD_CONSENT_TEXT` (`EGDeskBoardConsent.sys.mjs`).
-- Round l (2026-12-01, flags default off; see [ROUND_L_FLAGS.md](./ROUND_L_FLAGS.md)):
+- Round l (2026-12-01, flags default off; `ROUND_L_FLAGS.md` preserved in Git history):
   - Member audience (L106, `EGDESK_BOARD_CONSENT`): a Board member's own turn pins its native engine history to (room, Agent) instead of locking it out; DM turns are unchanged. The consent feature `pastSpeech` (scope `board-agent`) lets each Agent reuse its own earlier lines and the person's lines to it in one Board Thread of this Board; every line is re-checked against the run that wrote it. The other three round k deferred features stay off.
   - Claude turn listening (L111, L124, `EGDESK_CLAUDE_BOARD_PEERS`, needs `EGDESK_CLAUDE_BOARD`): only when two or more members are all mentioned by name, they answer in mention order; a later member starts when the earlier member's run ends and receives the earlier public answers as one untrusted quote. L124 makes a late-starting member show in the room view (late `board.routed` key, `run.started` admit, and the submit notice moves the name from '보류' to '접수'). Without the flag every member starts at once.
   - Place topics in the ontology graph (L103, `EGDESK_PLACE_TOPICS_GRAPH`, needs `EGDESK_PLACE_TOPICS`): the Desk record stays the source; the graph's `board:<id>` place nodes follow Board rename, trash, delete and restore.
@@ -304,7 +304,7 @@ type AnnotationBinding = {
 };
 ```
 
-If an annotation targets a card, store its geometry in card-local normalized coordinates and reproject it into canvas coordinates at render time. See [`AI_CANVAS_ANNOTATION_LAYER.md`](./AI_CANVAS_ANNOTATION_LAYER.md).
+If an annotation targets a card, store its geometry in card-local normalized coordinates and reproject it into canvas coordinates at render time. See [`design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) (superseding historical `AI_CANVAS_ANNOTATION_LAYER.md` in Git history).
 
 Viewport state such as animation targets can exist at runtime but should not become the committed layout source of truth.
 
