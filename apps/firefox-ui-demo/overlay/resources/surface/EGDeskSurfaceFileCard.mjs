@@ -432,7 +432,7 @@ export function createFileCardZone(deps) {
       const isRootConnected = Boolean(connectedName || snapshot?.rootId);
       badge.textContent = failedOriginal ? '복구 확인 필요' : rootNeedsReconnect || snapshot.sourceConnection === 'reconnect-required' ? '보관 사본 · 원본 재연결 필요' : snapshot.dirty ? '작업사본 · 미저장'
         // The title already reads '파일' until a folder is connected; the state must not repeat it.
-        : isRootConnected ? (snapshot.fileId ? '파일 열림' : '파일') : snapshot.fileId ? '파일 열림' : '폴더 연결 전';
+        : isRootConnected ? '파일' : snapshot.fileId ? '파일 열림' : '폴더 연결 전';
       badge.setAttribute?.('data-egd-dirty', snapshot.dirty ? 'true' : 'false');
       if (runFileOrigin) {
         if (snapshot.rootId === runFileOrigin.rootId && snapshot.fileId === runFileOrigin.fileId && snapshot.sourceConnection !== 'reconnect-required') {
