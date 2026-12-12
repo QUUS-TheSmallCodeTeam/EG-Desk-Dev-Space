@@ -3332,7 +3332,9 @@ export function createOntologyZone(deps) {
           if (active?.dataset?.testid !== 'ontology-agent-wiki-inspect' || !stage.contains?.(active)
             || v2.agentWikiEditingId || v2.agentWikiEditSavingId || v2.agentWikiSharingId || v2.agentWikiForgettingId
             || v2.agentWikiIndex?.stateEpoch !== v2.agentWikiLastStateEpoch) return null;
-          const { itemType, entryId } = active.dataset;
+          const data = active.dataset;
+          const itemType = data.itemType;
+          const entryId = data.entryId;
           const row = wikiRow(itemType, entryId);
           if (!row || (itemType === 'page' ? row.revision == null : row.updatedAt == null)) return null;
           return { kind: 'wiki-inspect', itemType, entryId, revision: row.revision, updatedAt: row.updatedAt };
