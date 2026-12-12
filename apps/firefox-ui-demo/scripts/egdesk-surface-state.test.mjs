@@ -26856,6 +26856,35 @@ test('persistent: account, slot, stable version and advertised model must match;
   assert.equal(Chat.chatModelView(switched, codex).blocked, true);
 });
 
+test('persistent: shared and owned offers match the server version boundary', async () => {
+  const { supportsPersistentVersion } = await import('../helper/codex-model-catalog.mjs');
+  const cases = [
+    ['0.176.999999', false], ['0.177.0', true], ['0.177.3', true], ['0.177.999999', true],
+    ['0.177.1000000', false], ['0.1000000.1', false], ['1000000.1.0', false], ['999999.999999.999999', true],
+    ['1.0.0', true], ['0.0177.1', false], ['0.177.01', false], ['0.177.1-beta', false], ['0.177.1+build', false],
+    ['0.177.1\n', false], [null, false], [177, false], ['', false],
+  ];
+  for (const [version, valid] of cases) {
+    assert.equal(supportsPersistentVersion(version), valid, String(version));
+    for (const owned of [false, true]) {
+      const { thread, codex, row, profile, astra } = persistentFixture();
+      if (owned) {
+        thread.engineProfileId = 'own';
+        row.profiles.push({ ...profile, id: 'own', active: false, owned: true, version,
+          auth: { ...profile.auth, account: 'two@example.test' }, models: [astra] });
+        row.version = valid ? '0.176.9' : '0.177.3';
+      } else row.version = version;
+      const view = Chat.chatModelView(thread, codex);
+      assert.equal(!!view.persistentAvailable, valid, (owned ? 'own ' : 'shared ') + version);
+      assert.equal(Chat.chatModelSendFields(thread, view).effort, 'medium');
+      const picked = Chat.selectPersistent(thread, codex);
+      const send = () => Chat.chatModelSendFields(picked, Chat.chatModelView(picked, codex));
+      if (valid) assert.deepEqual(send(), { model: astra.id, effort: 'persistent' });
+      else assert.throws(send, /다시 선택/);
+    }
+  }
+});
+
 function persistentSurfaceFixture() {
   const f = persistentFixture(), { codex, thread } = f;
   const state = { codex, codexBridge: { prepareRoomProjectSend: async () => ({}) } };

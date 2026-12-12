@@ -2791,7 +2791,7 @@ function persistentScope(thread, context, model, ordinaryReset = false) {
     if (incoming.length !== 1 || matches.length !== 1 || JSON.stringify(matches[0]) !== JSON.stringify(profile)) return null;
   }
   const version = source.version;
-  if (typeof version !== 'string' || !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(version)
+  if (typeof version !== 'string' || !/^(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})$/.test(version)
       || (!ordinaryReset && version.startsWith('0.') && Number(version.split('.')[1]) < 177)
       || !Array.isArray(source.models) || source.models.filter(entry => entry?.id === model.id).length !== 1) return null;
   const auth = context.authStatus || context.auth;
