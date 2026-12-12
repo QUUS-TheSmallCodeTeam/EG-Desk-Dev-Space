@@ -7,7 +7,8 @@ import { guardBridgeRequest } from './codex-bridge-http.mjs'
 const AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const OWNERSHIP_SET = new Set(['personal', 'org'])
 const ITEM_TYPE_SET = new Set(['page', 'event'])
-let atomicWriteSeq = 0
+// Only during synchronous publication: peers in this module read committed bytes.
+const metadataBeforeCommit = new Map()
 const TECHNICAL_SECRET_PATTERNS = Object.freeze([
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
   /\bsk-[A-Za-z0-9_-]{20,}\b/,
@@ -83,20 +84,84 @@ function assertNoTechnicalSecret(payload, context = 'agent-wiki') {
   }
 }
 
+function readMetadataBytes(filePath) {
+  const prior = metadataBeforeCommit.get(path.resolve(filePath))
+  if (prior !== undefined) return prior
+  try { return fs.readFileSync(filePath) } catch (err) {
+    if (err.code === 'ENOENT') return null
+    throw err
+  }
+}
+
 function readJsonFileSafe(filePath, fallback) {
   try {
-    if (!fs.existsSync(filePath)) return fallback
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    const bytes = readMetadataBytes(filePath)
+    return bytes === null ? fallback : JSON.parse(bytes)
   } catch {
     return fallback
   }
 }
 
+function checkPublicationFile(current, written) {
+  if (current.dev !== written.dev || current.ino !== written.ino || current.nlink !== 1n) {
+    throw new Error('Agent Wiki metadata changed during rollback')
+  }
+}
+
+function unlinkPublicationFile(file, written) {
+  function remove() {
+    checkPublicationFile(fs.lstatSync(file, { bigint: true }), written)
+    fs.unlinkSync(file)
+  }
+  try { remove() } catch (err) {
+    if (err.code !== 'EBUSY') throw err
+    remove()
+  }
+}
+
 function writeJsonFileAtomic(filePath, data) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 })
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${++atomicWriteSeq}.tmp`
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
-  fs.renameSync(tmpPath, filePath)
+  const tmpPath = filePath + '.' + randomUUID() + '.tmp'
+  const fd = fs.openSync(tmpPath, 'wx', 0o600)
+  let written
+  try {
+    try {
+      written = fs.fstatSync(fd, { bigint: true })
+      fs.writeFileSync(fd, JSON.stringify(data, null, 2) + '\n')
+    } finally { fs.closeSync(fd) }
+    fs.renameSync(tmpPath, filePath)
+    return written
+  } catch (error) {
+    if (written) {
+      try { unlinkPublicationFile(tmpPath, written) } catch (cleanup) {
+        // A busy failed publish must not retain IDs that could be forgotten later.
+        if (cleanup.code !== 'ENOENT') restoreMetadata({ file: tmpPath, prior: Buffer.alloc(0), written })
+      }
+    }
+    throw error
+  }
+}
+
+// Recovery does not depend on a second allocation or rename. Verify the inode
+// before restoring so a replacement from another writer is left alone.
+function restoreMetadata({ file, prior, written, empty }) {
+  let removalError
+  if (prior === null) {
+    try { return unlinkPublicationFile(file, written) } catch (err) {
+      if (err.code === 'ENOENT') return
+      // Even if an originally absent file cannot be removed, do not leave a
+      // false audit or promotion behind. Report incomplete recovery below.
+      removalError = err
+      prior = Buffer.from(empty)
+    }
+  }
+  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW)
+  try {
+    checkPublicationFile(fs.fstatSync(fd, { bigint: true }), written)
+    if (prior.length) fs.writeFileSync(fd, prior)
+    fs.ftruncateSync(fd, prior.length)
+  } finally { fs.closeSync(fd) }
+  if (removalError) throw removalError
 }
 
 function normalizeSourceRefString(sourceRef) {
@@ -3449,25 +3514,11 @@ export function createAgentWikiRuntime({
   const ownershipPath = path.join(rootDir, 'agent-ownership.json')
   const epochPath = path.join(rootDir, 'state-epoch.json')
   const stores = new Map()
-  const ownershipByAgent = new Map()
-  const savedOwnership = readJsonFileSafe(ownershipPath, null)
-  if (isPlainObject(savedOwnership)) {
-    for (const [k, v] of Object.entries(savedOwnership)) {
-      if (AGENT_ID_RE.test(k) && OWNERSHIP_SET.has(v)) ownershipByAgent.set(k, v)
-    }
-  }
   const savedEpoch = readJsonFileSafe(epochPath, null)
   let stateEpoch = Number.isSafeInteger(savedEpoch?.stateEpoch) && savedEpoch.stateEpoch >= 1 ? savedEpoch.stateEpoch : 1
   let lastEpochReason = typeof savedEpoch?.lastReason === 'string' ? savedEpoch.lastReason : 'init'
   let lastEpochAt = typeof savedEpoch?.updatedAt === 'string' ? savedEpoch.updatedAt : new Date(now()).toISOString()
-  const entryEpochs = new Map()
-  if (isPlainObject(savedEpoch?.entryEpochs)) {
-    const entries = Object.entries(savedEpoch.entryEpochs)
-    const bounded = entries.length > 5000 ? entries.slice(-5000) : entries
-    for (const [k, v] of bounded) {
-      if (Number.isSafeInteger(v) && v >= 1) entryEpochs.set(k, v)
-    }
-  }
+  let entryEpochs = readEntryEpochs(savedEpoch)
   const unsubscribers = []
   let closed = false
 
@@ -3475,10 +3526,15 @@ export function createAgentWikiRuntime({
     return `${agentId}\0${String(entryId)}`
   }
 
-  function persistEpochState() {
+  function readEntryEpochs(snapshot) {
+    const entries = isPlainObject(snapshot?.entryEpochs) ? Object.entries(snapshot.entryEpochs) : []
+    return new Map(entries.slice(-5000).filter(([, v]) => Number.isSafeInteger(v) && v >= 1))
+  }
+
+  function persistEpochState(publish) {
     const obj = Object.create(null)
     for (const [k, v] of entryEpochs.entries()) obj[k] = v
-    writeJsonFileAtomic(epochPath, {
+    publish(epochPath, {
       stateEpoch,
       lastReason: lastEpochReason,
       updatedAt: lastEpochAt,
@@ -3493,22 +3549,8 @@ export function createAgentWikiRuntime({
       stateEpoch = diskEpoch
       if (typeof disk?.lastReason === 'string') lastEpochReason = disk.lastReason
       if (typeof disk?.updatedAt === 'string') lastEpochAt = disk.updatedAt
-      if (isPlainObject(disk?.entryEpochs)) {
-        for (const [k, v] of Object.entries(disk.entryEpochs)) {
-          if (Number.isSafeInteger(v) && v >= 1) {
-            const cur = entryEpochs.get(k) || 0
-            if (v > cur) {
-              entryEpochs.delete(k)
-              entryEpochs.set(k, v)
-            }
-          }
-        }
-        while (entryEpochs.size > 5000) {
-          const oldestKey = entryEpochs.keys().next().value
-          if (oldestKey === undefined) break
-          entryEpochs.delete(oldestKey)
-        }
-      }
+      // This is a complete snapshot, not a delta: missing keys were forgotten or evicted.
+      entryEpochs = readEntryEpochs(disk)
     }
     return stateEpoch
   }
@@ -3518,7 +3560,7 @@ export function createAgentWikiRuntime({
     return stateEpoch + 1
   }
 
-  function advanceStateEpoch(reason = 'mutation', { agentId = null, recordEntryId = null, removeEntryId = null, targetEpoch = null } = {}) {
+  function advanceStateEpoch(reason = 'mutation', { agentId = null, recordEntryId = null, removeEntryId = null, targetEpoch = null, publish = writeJsonFileAtomic } = {}) {
     const candidate = Number.isSafeInteger(targetEpoch) && targetEpoch > stateEpoch
       ? Math.max(targetEpoch, nextMonotonicStateEpoch())
       : nextMonotonicStateEpoch()
@@ -3539,14 +3581,86 @@ export function createAgentWikiRuntime({
       if (agentId) entryEpochs.delete(entryEpochKey(agentId, removeEntryId))
       else entryEpochs.delete(String(removeEntryId))
     }
-    persistEpochState()
+    persistEpochState(publish)
     return stateEpoch
   }
 
-  function persistOwnershipMap() {
-    const out = Object.create(null)
-    for (const [k, v] of ownershipByAgent.entries()) out[k] = v
-    writeJsonFileAtomic(ownershipPath, out)
+  // No backup files or fallible filesystem cleanup after SQLite commits. Previous
+  // bytes are held only for this call, including during synchronous error recovery.
+  function withMetadataRollback(store, action) {
+    if (store.inTransaction) throw new Error('Agent Wiki mutation requires its own transaction')
+    syncStateEpochFromDisk()
+    const prior = [stateEpoch, lastEpochReason, lastEpochAt, new Map(entryEpochs)]
+    const publications = []
+    function publish(filePath, data) {
+      const file = path.resolve(filePath)
+      if (metadataBeforeCommit.has(file)) throw new Error('Agent Wiki metadata publication in progress')
+      const entry = { file, prior: readMetadataBytes(file), empty: Array.isArray(data) ? '[]' : '{}' }
+      publications.push(entry)
+      metadataBeforeCommit.set(file, entry.prior)
+      entry.written = writeJsonFileAtomic(file, data)
+    }
+    try {
+      return action(publish)
+    } catch (error) {
+      ;[stateEpoch, lastEpochReason, lastEpochAt, entryEpochs] = prior
+      const failures = []
+      for (const entry of publications.reverse()) {
+        if (!entry.written) continue
+        try { restoreMetadata(entry) } catch (err) { failures.push(err) }
+      }
+      if (failures.length) {
+        throw Object.assign(new AggregateError(failures, 'Agent Wiki metadata restore failed', { cause: error }), { httpStatus: 503 })
+      }
+      throw error
+    } finally {
+      for (const { file } of publications) metadataBeforeCommit.delete(file)
+    }
+  }
+
+  const observedOrg = new Set()
+  function ownershipUnavailable() {
+    return Object.assign(new Error('Agent Wiki ownership unavailable'), { httpStatus: 503 })
+  }
+
+  // Read on demand: another runtime may have registered an owner in this dataDir.
+  function loadOwnershipMap() {
+    const owners = Object.create(null)
+    let saved
+    try {
+      const bytes = readMetadataBytes(ownershipPath)
+      if (bytes === null) return owners
+      saved = JSON.parse(bytes)
+    } catch {
+      throw ownershipUnavailable()
+    }
+    if (!isPlainObject(saved)) throw ownershipUnavailable()
+    // Validate only the requested agent. Do not discard another agent's damaged value.
+    return Object.assign(owners, saved)
+  }
+
+  function getOwnership(store, owners = loadOwnershipMap()) {
+    const { agentId } = store
+    if (Object.hasOwn(owners, agentId) && !OWNERSHIP_SET.has(owners[agentId])) throw ownershipUnavailable()
+    if (agentId.startsWith('org-')) return 'org'
+    if (owners[agentId] === 'org') {
+      observedOrg.add(agentId)
+      return 'org'
+    }
+    if (observedOrg.has(agentId) || store.orgOwnershipConfirmed) throw ownershipUnavailable()
+    return 'personal'
+  }
+
+  function registerOwnership(store, requested, publish) {
+    const owners = loadOwnershipMap()
+    const current = getOwnership(store, owners)
+    const next = current === 'org' ? 'org' : requested || current
+    if (requested && owners[store.agentId] !== next) {
+      owners[store.agentId] = next
+      publish(ownershipPath, owners)
+    }
+    if (next === 'org' && !store.agentId.startsWith('org-')) store.confirmOrgOwnership()
+    return next
   }
 
   function loadAclPolicy() {
@@ -3566,27 +3680,27 @@ export function createAgentWikiRuntime({
   }
 
   function loadTombstones() {
-    const raw = readJsonFileSafe(tombstonesPath, null)
-    return Array.isArray(raw) ? raw : []
-  }
-
-  function saveTombstones(list) {
-    writeJsonFileAtomic(tombstonesPath, list)
+    try {
+      const bytes = readMetadataBytes(tombstonesPath)
+      if (bytes === null) return []
+      const list = JSON.parse(bytes)
+      if (Array.isArray(list)) return list
+    } catch {}
+    throw Object.assign(new Error('Agent Wiki audit unavailable'), { httpStatus: 503 })
   }
 
   function getStore(rawAgentId = defaultAgentId, { ownership } = {}) {
     if (closed) throw Object.assign(new Error('Agent Wiki runtime is closed'), { code: 'AGENT_WIKI_CLOSED', httpStatus: 503 })
     const agentId = cleanAgentId(rawAgentId, defaultAgentId)
-    if (ownership !== undefined && ownership !== null && ownership !== '') {
-      const effectivePrev = ownershipByAgent.get(agentId) || (agentId.startsWith('org-') ? 'org' : 'personal')
-      const requestedOwn = cleanOwnership(ownership, effectivePrev)
-      // Never allow downgrading an org-owned agent to personal (including org-* prefix agents).
-      const nextOwn = (effectivePrev === 'org' && requestedOwn === 'personal') ? 'org' : requestedOwn
-      if (ownershipByAgent.get(agentId) !== nextOwn) {
-        ownershipByAgent.set(agentId, nextOwn)
-        persistOwnershipMap()
-      }
+    const requested = cleanOwnership(ownership, null)
+    const store = getOrOpenStore(agentId)
+    if (requested) {
+      withMetadataRollback(store, publish => store.transaction(() => registerOwnership(store, requested, publish)))
     }
+    return store
+  }
+
+  function getOrOpenStore(agentId) {
     if (stores.has(agentId)) {
       // Refresh LRU recency on active agent store hit (re-open defensively if externally closed)
       const existing = stores.get(agentId)
@@ -3615,18 +3729,6 @@ export function createAgentWikiRuntime({
     })
     stores.set(agentId, store)
     return store
-  }
-
-  function getOwnership(rawAgentId = defaultAgentId, explicitOwnership = undefined) {
-    const agentId = cleanAgentId(rawAgentId, defaultAgentId)
-    const persisted = ownershipByAgent.get(agentId) || (agentId.startsWith('org-') ? 'org' : 'personal')
-    if (explicitOwnership !== undefined && explicitOwnership !== null && explicitOwnership !== '') {
-      const requested = cleanOwnership(explicitOwnership, persisted)
-      // Never allow downgrading an org-owned agent to personal to suppress audit tombstones.
-      if (persisted === 'org' && requested === 'personal') return 'org'
-      return requested
-    }
-    return persisted
   }
 
   /**
@@ -3805,7 +3907,7 @@ export function createAgentWikiRuntime({
     return {
       ok: true,
       agentId: resolvedAgent,
-      ownership: getOwnership(resolvedAgent),
+      ownership: getOwnership(store),
       stateEpoch,
       aclEpoch: policy.epoch,
       quarantinedCount,
@@ -3935,29 +4037,34 @@ export function createAgentWikiRuntime({
       )
     }
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
-    const store = getStore(resolvedAgent, { ownership })
+    const requested = cleanOwnership(ownership, null)
+    const store = getStore(resolvedAgent)
     const cleanSummary = typeof pageInput.summary === 'string' ? pageInput.summary.trim() : ''
     const pageId = pageInput.id || `page/${randomUUID().slice(0, 12)}`
-    const candidateEpoch = nextMonotonicStateEpoch()
     const baseProv = isPlainObject(pageInput.provenance) ? pageInput.provenance : {}
-    const saved = store.putPage({
-      id: pageId,
-      kind: pageInput.kind || 'note',
-      title: String(pageInput.title || '').trim(),
-      ...(cleanSummary ? { summary: cleanSummary } : {}),
-      body: String(pageInput.body || '').trim(),
-      ...(pageInput.boardId ? { boardId: String(pageInput.boardId) } : {}),
-      ...(pageInput.sourceRef ? { sourceRef: pageInput.sourceRef } : {}),
-      ...(Array.isArray(pageInput.links) ? { links: pageInput.links } : {}),
-      ...(pageInput.expiresAt ? { expiresAt: pageInput.expiresAt } : {}),
-      provenance: { ...baseProv, observedEpoch: candidateEpoch },
-    })
-    const nextStateEpoch = advanceStateEpoch('put-page', {
-      agentId: resolvedAgent,
-      recordEntryId: saved?.id || pageId,
-      targetEpoch: candidateEpoch,
-    })
-    return { ok: true, agentId: resolvedAgent, ownership: getOwnership(resolvedAgent, ownership), stateEpoch: nextStateEpoch, page: saved }
+    return withMetadataRollback(store, publish => store.transaction(() => {
+      const candidateEpoch = stateEpoch + 1
+      const saved = store.putPage({
+        id: pageId,
+        kind: pageInput.kind || 'note',
+        title: String(pageInput.title || '').trim(),
+        ...(cleanSummary ? { summary: cleanSummary } : {}),
+        body: String(pageInput.body || '').trim(),
+        ...(pageInput.boardId ? { boardId: String(pageInput.boardId) } : {}),
+        ...(pageInput.sourceRef ? { sourceRef: pageInput.sourceRef } : {}),
+        ...(Array.isArray(pageInput.links) ? { links: pageInput.links } : {}),
+        ...(pageInput.expiresAt ? { expiresAt: pageInput.expiresAt } : {}),
+        provenance: { ...baseProv, observedEpoch: candidateEpoch },
+      })
+      const effectiveOwnership = registerOwnership(store, requested, publish)
+      const nextStateEpoch = advanceStateEpoch('put-page', {
+        agentId: resolvedAgent,
+        recordEntryId: saved?.id || pageId,
+        targetEpoch: candidateEpoch,
+        publish,
+      })
+      return { ok: true, agentId: resolvedAgent, ownership: effectiveOwnership, stateEpoch: nextStateEpoch, page: saved }
+    }))
   }
 
   function correctPage({ agentId = defaultAgentId, pageId, newPageId, reason, title, summary, body, sourceRef, correctedBy = 'user' } = {}) {
@@ -3978,24 +4085,27 @@ export function createAgentWikiRuntime({
     const replacementId = (typeof newPageId === 'string' && newPageId.trim() && newPageId.trim() !== pageId)
       ? newPageId.trim()
       : `${pageId.split(':r')[0]}:r${Date.now().toString(36).slice(-4)}${randomUUID().slice(0, 4)}`
-    const candidateEpoch = nextMonotonicStateEpoch()
-    const res = store.correctPage(pageId, {
-      id: replacementId,
-      title: title !== undefined ? String(title) : prev.title,
-      summary: summary !== undefined ? String(summary) : prev.summary,
-      body: body !== undefined ? String(body) : prev.body,
-      ...(sourceRef !== undefined ? { sourceRef } : {}),
-      reason: String(reason || '사용자 정정').trim(),
-      correctedBy: String(correctedBy || 'user').trim(),
-      provenance: { kind: 'human_correction', by: String(correctedBy || 'user').trim(), observedEpoch: candidateEpoch },
-    })
-    const savedPage = res.replacement || res.current || res.page || null
-    const nextStateEpoch = advanceStateEpoch('correct-page', {
-      agentId: resolvedAgent,
-      recordEntryId: savedPage?.id || replacementId,
-      targetEpoch: candidateEpoch,
-    })
-    return { ok: true, agentId: resolvedAgent, stateEpoch: nextStateEpoch, page: savedPage, result: res }
+    return withMetadataRollback(store, publish => store.transaction(() => {
+      const candidateEpoch = stateEpoch + 1
+      const res = store.correctPage(pageId, {
+        id: replacementId,
+        title: title !== undefined ? String(title) : prev.title,
+        summary: summary !== undefined ? String(summary) : prev.summary,
+        body: body !== undefined ? String(body) : prev.body,
+        ...(sourceRef !== undefined ? { sourceRef } : {}),
+        reason: String(reason || '사용자 정정').trim(),
+        correctedBy: String(correctedBy || 'user').trim(),
+        provenance: { kind: 'human_correction', by: String(correctedBy || 'user').trim(), observedEpoch: candidateEpoch },
+      })
+      const savedPage = res.replacement || res.current || res.page || null
+      const nextStateEpoch = advanceStateEpoch('correct-page', {
+        agentId: resolvedAgent,
+        recordEntryId: savedPage?.id || replacementId,
+        targetEpoch: candidateEpoch,
+        publish,
+      })
+      return { ok: true, agentId: resolvedAgent, stateEpoch: nextStateEpoch, page: savedPage, result: res }
+    }))
   }
 
   /**
@@ -4006,45 +4116,33 @@ export function createAgentWikiRuntime({
   function forgetEntry({ agentId = defaultAgentId, ownership, itemType = 'page', id } = {}) {
     const resolvedAgent = cleanAgentId(agentId, defaultAgentId)
     const resolvedType = cleanItemType(itemType, 'page')
-    const effectiveOwnership = getOwnership(resolvedAgent, ownership)
+    // Validate legacy hints, but a forget request cannot choose the audit policy.
+    cleanOwnership(ownership)
     const requestedAt = new Date(now()).toISOString()
     const store = getStore(resolvedAgent)
-    const result = store.forgetWikiEntry({
+    const effectiveOwnership = getOwnership(store)
+    let tombstone = null
+    const result = withMetadataRollback(store, publish => store.forgetWikiEntry({
       itemType: resolvedType,
       ...(resolvedType === 'page' ? { pageId: id } : { eventId: id }),
-    })
-    const deletedAt = result.forgottenAt || new Date(now()).toISOString()
-    advanceStateEpoch('forget-entry', { agentId: resolvedAgent, removeEntryId: id })
-
-    if (effectiveOwnership === 'org') {
-      const tombstones = loadTombstones()
-      const tombstone = {
-        tombstoneId: `tmb-${randomUUID().slice(0, 12)}`,
-        ownership: 'org',
-        agentId: resolvedAgent,
-        itemType: resolvedType,
-        requestedAt,
-        deletedAt,
+    }, deleted => {
+      if (effectiveOwnership === 'org') {
+        const tombstones = loadTombstones()
+        tombstone = {
+          tombstoneId: 'tmb-' + randomUUID().slice(0, 12),
+          ownership: 'org',
+          agentId: resolvedAgent,
+          itemType: resolvedType,
+          requestedAt,
+          deletedAt: deleted.forgottenAt || new Date(now()).toISOString(),
+        }
+        tombstones.push(tombstone)
+        if (tombstones.length > 2000) tombstones.splice(0, tombstones.length - 2000)
+        publish(tombstonesPath, tombstones)
       }
-      tombstones.push(tombstone)
-      if (tombstones.length > 2000) tombstones.splice(0, tombstones.length - 2000)
-      saveTombstones(tombstones)
-      return {
-        ok: true,
-        ownership: 'org',
-        tombstoneRecorded: true,
-        tombstone,
-        result,
-      }
-    }
-
-    return {
-      ok: true,
-      ownership: 'personal',
-      tombstoneRecorded: false,
-      tombstone: null,
-      result,
-    }
+      advanceStateEpoch('forget-entry', { agentId: resolvedAgent, removeEntryId: id, publish })
+    }))
+    return { ok: true, ownership: effectiveOwnership, tombstoneRecorded: !!tombstone, tombstone, result }
   }
 
   function ingestWorkflowEvent(busEvent, { agentId = defaultAgentId } = {}) {
@@ -4280,7 +4378,7 @@ export function createAgentWikiRuntime({
     return {
       ok: true,
       agentId: resolvedAgent,
-      ownership: getOwnership(resolvedAgent),
+      ownership: getOwnership(store),
       stateEpoch,
       aclEpoch: policy.epoch,
       revokedRuleCount: policy.revokedSources.length,

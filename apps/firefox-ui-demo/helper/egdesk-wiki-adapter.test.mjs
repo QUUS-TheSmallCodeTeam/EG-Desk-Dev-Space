@@ -4071,3 +4071,34 @@ test('forget WAL: failure to mark rolls back; cleanup failure keeps the committe
   await delay(200)
   await assertClean()
 })
+
+test('organization confirmation and forget publication roll back within the agent transaction', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wiki-publication-'))
+  const dbPath = path.join(root, 'wiki.sqlite')
+  const a = openAgentWikiStore({ dbPath, agentId: 'agent-a' })
+  const b = openAgentWikiStore({ dbPath, agentId: 'agent-b' })
+  try {
+    const page = a.putPage({ id: 'p', title: 'Note', body: 'Preserve' })
+    assert.equal(a.orgOwnershipConfirmed, false)
+    assert.throws(() => a.transaction(() => {
+      a.confirmOrgOwnership()
+      assert.equal(a.orgOwnershipConfirmed, true)
+      throw new Error('not published')
+    }), /not published/)
+    assert.equal(a.orgOwnershipConfirmed, false)
+    a.transaction(() => a.confirmOrgOwnership())
+    assert.equal(a.orgOwnershipConfirmed, true)
+    assert.equal(b.orgOwnershipConfirmed, false)
+    assert.throws(() => a.forgetWikiEntry({ pageId: page.id }, () => {
+      assert.equal(a.inTransaction, true)
+      throw new Error('not published')
+    }), /not published/)
+    assert.deepEqual(a.getPage(page.id), page)
+    assert.equal(a.inTransaction, false)
+    assert.equal(a.forgetWikiEntry({ pageId: page.id }).walTruncated, true)
+  } finally {
+    a.close()
+    b.close()
+    await rm(root, { recursive: true, force: true })
+  }
+})

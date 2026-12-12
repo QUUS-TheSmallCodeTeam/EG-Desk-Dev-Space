@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { StatementSync } from 'node:sqlite'
+import { DatabaseSync, StatementSync } from 'node:sqlite'
 import { openAgentWikiStore } from './egdesk-wiki-adapter.mjs'
 import { createWorkflowEventBus } from './egdesk-event-bus.mjs'
 import {
@@ -355,3 +355,367 @@ test('listIndex orgShared: one bounded query after ACL, filtering and limit, inc
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+function openWikiFixture(t) {
+  const dataDir = makeTempDir()
+  const runtimes = []
+  t.after(() => {
+    for (const rt of runtimes) rt.close()
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  })
+  return () => {
+    const rt = createAgentWikiRuntime({ dataDir })
+    runtimes.push(rt)
+    return rt
+  }
+}
+
+test('forget validates but cannot override registered or implicit ownership', t => {
+  const open = openWikiFixture(t)
+  const writer = open()
+  const cases = [
+    ['implicit', undefined, 'personal'],
+    ['explicit', 'personal', 'personal'],
+    ['team', 'org', 'org'],
+    ['org-legal', 'personal', 'org'],
+  ]
+  for (const [agentId, ownership, expected] of cases) {
+    const saved = writer.putPage({ agentId, ownership, id: 'p', title: 'Note', body: 'Draft' })
+    assert.equal(saved.ownership, expected)
+  }
+  writer.close()
+  const rt = open()
+  for (const [agentId, , expected] of cases) {
+    const target = { agentId, id: 'p' }
+    assert.throws(() => rt.forgetEntry({ ...target, ownership: 'unknown' }), { code: 'AGENT_WIKI_INVALID_OWNERSHIP' })
+    const result = rt.forgetEntry({ ...target, ownership: expected === 'org' ? 'personal' : 'org' })
+    assert.equal(result.ownership, expected)
+    assert.equal(result.tombstoneRecorded, expected === 'org')
+    assert.equal(rt.inspectEntry(target), null)
+  }
+  assert.deepEqual(rt.listOrgTombstones().map(x => x.agentId), ['team', 'org-legal'])
+})
+
+test('rejected pages cannot register ownership or promote a personal agent', t => {
+  const open = openWikiFixture(t)
+  const rt = open()
+  const agentId = 'author'
+  const page = { agentId, id: 'original', title: 'Note', body: 'Draft' }
+  const ownerFile = path.join(rt.rootDir, 'agent-ownership.json')
+  assert.throws(() => rt.putPage({ ...page, ownership: 'unknown' }), { code: 'AGENT_WIKI_INVALID_OWNERSHIP' })
+  assert.equal(rt.inspectEntry(page), null)
+  rt.putPage({ ...page, ownership: 'personal' })
+  rt.correctPage({ agentId, pageId: page.id, newPageId: 'revision', body: 'Revised' })
+  const before = fs.readFileSync(ownerFile, 'utf8')
+  assert.throws(() => rt.putPage({ ...page, ownership: 'org' }), { code: 'AGENT_WIKI_ALREADY_SUPERSEDED' })
+  assert.equal(fs.readFileSync(ownerFile, 'utf8'), before)
+  assert.equal(rt.listIndex({ agentId }).ownership, 'personal')
+  rt.close()
+  const reopened = open()
+  assert.equal(reopened.forgetEntry(page).tombstoneRecorded, false)
+  assert.ok(reopened.inspectEntry({ agentId, id: 'revision' }))
+})
+
+test('two wiki runtimes observe ownership upgrades and preserve other registrations', t => {
+  const open = openWikiFixture(t)
+  const a = open()
+  const b = open()
+  const page = { agentId: 'team', id: 'draft', title: 'Note', body: 'Draft' }
+  a.putPage({ ...page, ownership: 'personal' })
+  assert.equal(b.listIndex(page).ownership, 'personal')
+  a.putPage({ ...page, id: 'next', ownership: 'org' })
+  assert.equal(b.listIndex(page).ownership, 'org')
+  b.getStore('other', { ownership: 'org' })
+  assert.equal(a.listIndex({ agentId: 'other' }).ownership, 'org')
+  assert.equal(b.putPage({ ...page, id: 'last', ownership: 'personal' }).ownership, 'org')
+  assert.equal(b.forgetEntry(page).tombstoneRecorded, true)
+  assert.equal(a.listOrgTombstones().length, 1)
+  const reopened = open()
+  for (const agentId of ['team', 'other']) assert.equal(reopened.listIndex({ agentId }).ownership, 'org')
+})
+
+test('syncing a newer epoch drops forgotten IDs but keeps other agents and entries', t => {
+  const open = openWikiFixture(t)
+  const a = open()
+  const b = open()
+  const page = { agentId: 'first', id: 'shared', title: 'Note', body: 'Draft' }
+  a.putPage(page)
+  b.listIndex(page)
+  const other = a.putPage({ ...page, agentId: 'second' })
+  a.forgetEntry(page)
+  const epochFile = path.join(a.rootDir, 'state-epoch.json')
+  const read = () => JSON.parse(fs.readFileSync(epochFile, 'utf8'))
+  const deleted = read()
+  assert.deepEqual(deleted.entryEpochs, { 'second\0shared': other.stateEpoch })
+  const next = b.putPage({ ...page, id: 'kept' })
+  assert.equal(next.stateEpoch, deleted.stateEpoch + 1)
+  assert.deepEqual(read().entryEpochs, { ...deleted.entryEpochs, 'first\0kept': next.stateEpoch })
+  assert.equal(open().inspectEntry(page), null)
+})
+
+for (const [op, file] of [
+  ['replace', 'agent-ownership.json'], ['insert', 'agent-ownership.json'],
+  ['replace', 'state-epoch.json'], ['insert', 'state-epoch.json'],
+  ['correct', 'state-epoch.json'], ['forget', 'state-epoch.json'],
+  ['forget', 'org-forget-tombstones.json'],
+]) {
+  test(`${op}: a failed ${file} publication preserves committed data and epoch`, t => {
+    const open = openWikiFixture(t)
+    const rt = open()
+    const agentId = 'writer'
+    const page = { agentId, id: 'old', title: 'Note', body: 'Original' }
+    rt.putPage({ ...page, ownership: op === 'forget' ? 'org' : 'personal' })
+    rt.putPage({ ...page, id: 'other' })
+    if (op === 'forget') rt.forgetEntry({ agentId, id: 'other' })
+    const snapshot = wiki => ({
+      page: wiki.getStore(agentId).getPage(page.id),
+      count: wiki.getStore(agentId).countPages(),
+      owner: wiki.listIndex({ agentId }).ownership,
+      epoch: wiki.getStateEpoch({ agentId }).stateEpoch,
+      files: Object.fromEntries(fs.readdirSync(wiki.rootDir).filter(f => !f.includes('.sqlite'))
+        .map(f => [f, fs.readFileSync(path.join(wiki.rootDir, f), 'utf8')])),
+    })
+    const before = snapshot(rt)
+    const original = fs.renameSync
+    let injected = false
+    const fail = t.mock.method(fs, 'renameSync', (src, dest) => {
+      if (!injected && dest === path.join(rt.rootDir, file)) {
+        injected = true
+        throw Object.assign(new Error('Synthetic publication failure'), { code: 'ENOSPC' })
+      }
+      return original(src, dest)
+    })
+    const write = () => {
+      if (op === 'forget') return rt.forgetEntry(page)
+      if (op === 'correct') return rt.correctPage({ agentId, pageId: page.id, newPageId: 'new', body: 'Revision' })
+      return rt.putPage({ ...page, ownership: 'org', id: op === 'insert' ? 'new' : page.id, body: 'New' })
+    }
+    try { assert.throws(write, { code: 'ENOSPC' }) } finally { fail.mock.restore() }
+    assert.equal(injected, true)
+    assert.deepEqual(snapshot(rt), before)
+    rt.close()
+    const reopened = open()
+    assert.deepEqual(snapshot(reopened), before)
+    assert.equal(reopened.inspectEntry({ agentId, id: 'new' }), null)
+    assert.equal(reopened.forgetEntry(page).tombstoneRecorded, op === 'forget')
+  })
+}
+
+test('missing, invalid or downgraded organization ownership fails closed across reopen', t => {
+  const open = openWikiFixture(t)
+  let rt = open()
+  const page = { agentId: 'team', id: 'p', title: 'Note', body: 'Retain' }
+  rt.putPage({ ...page, ownership: 'org' })
+  const file = path.join(rt.rootDir, 'agent-ownership.json')
+  const before = fs.readFileSync(file)
+  for (const value of [null, '{', '{}', '{"team":"organization"}', '{"team":"personal"}']) {
+    if (value === null) fs.unlinkSync(file)
+    else fs.writeFileSync(file, value)
+    for (let i = 0; i < 2; ++i) {
+      assert.throws(() => rt.forgetEntry(page), { httpStatus: 503 })
+      assert.throws(() => rt.putPage({ ...page, ownership: 'personal' }), { httpStatus: 503 })
+      assert.equal(rt.inspectEntry(page).body, page.body)
+      assert.equal(rt.listOrgTombstones().length, 0)
+      rt.close()
+      rt = open()
+    }
+    fs.writeFileSync(file, before)
+  }
+  assert.equal(rt.forgetEntry(page).tombstoneRecorded, true)
+})
+
+test('a damaged ownership value cannot affect another agent; unreadable audits prevent org deletion', t => {
+  const rt = openWikiFixture(t)()
+  const page = { agentId: 'team', id: 'p', title: 'Note', body: 'Keep' }
+  rt.putPage({ ...page, ownership: 'org' })
+  const file = path.join(rt.rootDir, 'agent-ownership.json')
+  const audit = path.join(rt.rootDir, 'org-forget-tombstones.json')
+  fs.writeFileSync(file, '{"team":"invalid"}')
+  rt.putPage({ ...page, agentId: 'other', ownership: 'personal' })
+  assert.equal(JSON.parse(fs.readFileSync(file)).team, 'invalid')
+  assert.throws(() => rt.forgetEntry(page), { httpStatus: 503 })
+  assert.equal(rt.forgetEntry({ ...page, agentId: 'other' }).tombstoneRecorded, false)
+  assert.equal(rt.getStore('other').orgOwnershipConfirmed, false)
+  fs.writeFileSync(file, '{"team":"org","other":"personal"}')
+  fs.writeFileSync(audit, '{')
+  const epoch = rt.getStateEpoch(page).stateEpoch
+  assert.throws(() => rt.forgetEntry(page), { httpStatus: 503 })
+  assert.equal(rt.inspectEntry(page).body, page.body)
+  assert.equal(rt.getStateEpoch(page).stateEpoch, epoch)
+  assert.equal(fs.readFileSync(audit, 'utf8'), '{')
+})
+
+for (const op of ['put', 'correct', 'forget', 'org-forget']) {
+  test(`${op}: successful publication needs no rollback file or post-commit unlink`, t => {
+    const open = openWikiFixture(t)
+    const rt = open()
+    const page = { agentId: 'writer', id: 'page/target', title: 'Note', body: 'Original' }
+    const org = op === 'org-forget'
+    rt.putPage({ ...page, ownership: org ? 'org' : 'personal' })
+    const foreign = path.join(rt.rootDir, 'state-epoch.json.other.rollback')
+    fs.writeFileSync(foreign, 'not ours')
+    const before = rt.getStateEpoch(page).stateEpoch
+    const original = fs.unlinkSync
+    let attempted = 0
+    const block = t.mock.method(fs, 'unlinkSync', file => {
+      if (path.dirname(file) === rt.rootDir) {
+        attempted++
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      }
+      return original(file)
+    })
+    try {
+      if (op === 'put') rt.putPage({ ...page, body: 'Updated' })
+      else if (op === 'correct') rt.correctPage({ agentId: page.agentId, pageId: page.id, newPageId: 'next', body: 'Updated' })
+      else assert.equal(rt.forgetEntry(page).tombstoneRecorded, org)
+    } finally { block.mock.restore() }
+    assert.equal(attempted, 0)
+    rt.close()
+    const next = open()
+    assert.equal(next.getStateEpoch(page).stateEpoch, before + 1)
+    assert.equal(next.listOrgTombstones().length, Number(org))
+    assert.equal(fs.readFileSync(foreign, 'utf8'), 'not ours')
+    assert.deepEqual(fs.readdirSync(next.rootDir).filter(f => /\.(rollback|tmp)$/.test(f)), [path.basename(foreign)])
+    if (op.endsWith('forget')) {
+      assert.equal(next.inspectEntry(page), null)
+      assert.equal(fs.readFileSync(path.join(next.rootDir, 'state-epoch.json')).includes(page.id), false)
+    } else assert.equal(next.inspectEntry({ ...page, id: op === 'correct' ? 'next' : page.id }).body, 'Updated')
+  })
+}
+
+test('a peer reading during failed registration never remembers an uncommitted org owner', t => {
+  const open = openWikiFixture(t)
+  const a = open(), b = open()
+  const page = { agentId: 'writer', id: 'p', title: 'Note', body: 'Original' }
+  a.putPage({ ...page, ownership: 'personal' })
+  const owners = path.join(a.rootDir, 'agent-ownership.json')
+  const originalBytes = '{ "writer" : "personal" }\n\n'
+  fs.writeFileSync(owners, originalBytes)
+  const rename = fs.renameSync
+  let seen
+  const fail = t.mock.method(fs, 'renameSync', (src, dest) => {
+    if (dest === path.join(a.rootDir, 'state-epoch.json')) {
+      seen = b.listIndex(page).ownership
+      throw Object.assign(new Error('Not published'), { code: 'ENOSPC' })
+    }
+    return rename(src, dest)
+  })
+  try { assert.throws(() => a.putPage({ ...page, ownership: 'org' }), { code: 'ENOSPC' }) } finally { fail.mock.restore() }
+  assert.equal(seen, 'personal')
+  assert.equal(fs.readFileSync(owners, 'utf8'), originalBytes)
+  assert.equal(b.listIndex(page).ownership, 'personal')
+  a.putPage({ ...page, ownership: 'org' })
+  assert.equal(b.listIndex(page).ownership, 'org')
+})
+
+test('an interrupted first audit restore retries only its own transient cleanup', t => {
+  const rt = openWikiFixture(t)()
+  const page = { agentId: 'writer', id: 'p', title: 'Note', body: 'Original', ownership: 'org' }
+  rt.putPage(page)
+  const audit = path.join(rt.rootDir, 'org-forget-tombstones.json')
+  const rename = fs.renameSync, unlink = fs.unlinkSync
+  const fail = t.mock.method(fs, 'renameSync', (src, dest) => {
+    if (dest === path.join(rt.rootDir, 'state-epoch.json')) throw Object.assign(new Error('full'), { code: 'ENOSPC' })
+    return rename(src, dest)
+  })
+  let interrupted = false
+  const busy = t.mock.method(fs, 'unlinkSync', file => {
+    if (file === audit && !interrupted) {
+      interrupted = true
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    }
+    return unlink(file)
+  })
+  try { assert.throws(() => rt.forgetEntry(page), { code: 'ENOSPC' }) } finally { fail.mock.restore(); busy.mock.restore() }
+  assert.equal(interrupted, true)
+  assert.equal(fs.existsSync(audit), false)
+  assert.equal(rt.inspectEntry(page).body, page.body)
+})
+
+test('a failed publication cannot strand entry IDs in a persistently busy temporary file', t => {
+  const rt = openWikiFixture(t)()
+  const page = { agentId: 'writer', id: 'erase', title: 'Note', body: 'Original' }
+  rt.putPage(page)
+  const epoch = path.join(rt.rootDir, 'state-epoch.json')
+  const rename = fs.renameSync, unlink = fs.unlinkSync
+  let temp
+  const fail = t.mock.method(fs, 'renameSync', (src, dest) => {
+    if (dest !== epoch) return rename(src, dest)
+    temp = src
+    throw Object.assign(new Error('full'), { code: 'ENOSPC' })
+  })
+  const busy = t.mock.method(fs, 'unlinkSync', file => {
+    if (file === temp) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    return unlink(file)
+  })
+  try { assert.throws(() => rt.putPage({ ...page, id: 'other' }), { code: 'ENOSPC' }) } finally {
+    fail.mock.restore()
+    busy.mock.restore()
+  }
+  assert.ok(temp)
+  assert.equal(rt.forgetEntry(page).ok, true)
+  if (fs.existsSync(temp)) assert.equal(fs.statSync(temp).size, 0)
+})
+
+test('SQLite commit failure restores prior files without a second rename', t => {
+  const open = openWikiFixture(t)
+  const a = open(), b = open()
+  const page = { agentId: 'writer', id: 'p', title: 'Note', body: 'Original' }
+  a.putPage({ ...page, ownership: 'personal' })
+  const epoch = a.getStateEpoch(page).stateEpoch
+  const files = () => ['agent-ownership.json', 'state-epoch.json'].map(f => fs.readFileSync(path.join(a.rootDir, f)))
+  const prior = files()
+  b.listIndex(page)
+  const exec = DatabaseSync.prototype.exec, rename = fs.renameSync
+  let failed = false, recoveryRenames = 0
+  const commit = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (sql === 'COMMIT') {
+      failed = true
+      assert.equal(b.listIndex(page).ownership, 'personal')
+      assert.equal(b.getStateEpoch(page).stateEpoch, epoch)
+      throw new Error('commit unavailable')
+    }
+    return exec.call(this, sql)
+  })
+  const blocked = t.mock.method(fs, 'renameSync', (src, dest) => {
+    if (failed) { recoveryRenames++; throw new Error('rename unavailable') }
+    return rename(src, dest)
+  })
+  try { assert.throws(() => a.putPage({ ...page, body: 'New', ownership: 'org' }), /commit unavailable/) } finally {
+    commit.mock.restore()
+    blocked.mock.restore()
+  }
+  assert.equal(recoveryRenames, 0)
+  assert.deepEqual(files(), prior)
+  assert.equal(a.inspectEntry(page).body, page.body)
+  assert.equal(b.listIndex(page).ownership, 'personal')
+  assert.equal(open().getStateEpoch(page).stateEpoch, epoch)
+})
+
+for (const audit of [true, false]) {
+  test(`a locked first ${audit ? 'audit' : 'ownership'} file cannot preserve an uncommitted registration`, t => {
+    const open = openWikiFixture(t)
+    const rt = open()
+    const page = { agentId: 'writer', id: 'p', title: 'Note', body: 'Original' }
+    rt.putPage({ ...page, ownership: audit ? 'org' : undefined })
+    const locked = path.join(rt.rootDir, audit ? 'org-forget-tombstones.json' : 'agent-ownership.json')
+    const rename = fs.renameSync, unlink = fs.unlinkSync
+    const fail = t.mock.method(fs, 'renameSync', (src, dest) => {
+      if (dest === path.join(rt.rootDir, 'state-epoch.json')) throw Object.assign(new Error('full'), { code: 'ENOSPC' })
+      return rename(src, dest)
+    })
+    const busy = t.mock.method(fs, 'unlinkSync', file => {
+      if (file === locked) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      return unlink(file)
+    })
+    try {
+      assert.throws(() => audit ? rt.forgetEntry(page) : rt.putPage({ ...page, body: 'New', ownership: 'org' }), { httpStatus: 503 })
+    } finally { fail.mock.restore(); busy.mock.restore() }
+    rt.close()
+    const fresh = open()
+    assert.equal(fresh.listIndex(page).ownership, audit ? 'org' : 'personal')
+    assert.equal(fresh.inspectEntry(page).body, page.body)
+    assert.deepEqual(fresh.listOrgTombstones(), [])
+    assert.equal(fresh.forgetEntry(page).tombstoneRecorded, audit)
+  })
+}

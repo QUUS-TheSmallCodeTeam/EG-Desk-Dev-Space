@@ -2123,13 +2123,21 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     }
   }
 
-  function forgetWikiEntry(request) {
+  function forgetWikiEntry(request, beforeCommit) {
     ensureOpen()
     const target = parseEntryTarget(request, 'forgetWikiEntry')
     const tsOverride = request.now !== undefined && request.now !== null ? iso(resolveNowMs(request.now, now)) : null
 
     const wasNested = txDepth > 0
     const result = transaction(() => {
+      const deleted = deleteTarget()
+      // The runtime publishes the epoch and audit synchronously, before the outer COMMIT.
+      if (beforeCommit && beforeCommit(deleted)?.then) {
+        throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Synchronous publication required')
+      }
+      return deleted
+    })
+    function deleteTarget() {
       const ts = tsOverride ?? nowIso()
       if (target.itemType === 'page') {
         const existing = q.get.get(agentId, target.id)
@@ -2219,7 +2227,7 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
           removedOrgShares,
         },
       }
-    })
+    }
     // When called at top-level, transaction() already ran runForensicWalCheckpoint() right after COMMIT.
     // Surface honest walTruncated status (false if nested inside outer tx or blocked by a concurrent reader;
     // outer COMMIT, a single unref'ed backoff timer, close and reopen handle deferred work).
@@ -2396,6 +2404,17 @@ export function openAgentWikiStore({ dbPath, agentId, ownership = 'personal', au
     scope: expectedScope,
     dbPath: filename,
     get closed() { return closed },
+    get inTransaction() { return txDepth > 0 },
+    // A positive-only guard for the runtime's audit policy, never a page or sharing flag.
+    get orgOwnershipConfirmed() {
+      ensureOpen()
+      return !!db.prepare('SELECT 1 FROM agent_wiki_meta WHERE key = ?').get('org:' + agentId)
+    },
+    confirmOrgOwnership() {
+      ensureOpen()
+      if (!txDepth) throw agentWikiError('AGENT_WIKI_INVALID_INPUT', 'Ownership confirmation requires a transaction')
+      db.prepare("INSERT OR IGNORE INTO agent_wiki_meta (key, value) VALUES (?, '1')").run('org:' + agentId)
+    },
     putPage,
     putPages,
     supersedePage,
