@@ -40350,17 +40350,24 @@
     if (!worldBounds || !(worldBounds.width > 0) || !(worldBounds.height > 0)) return false;
     const frameEl = document.querySelector?.(`.egd-brief-spatial-frame[data-brief-id="${activeId}"]`)
       || document.querySelector?.('.egd-brief-spatial-frame:not([hidden])');
-    if (!frameEl || frameEl.hidden || typeof frameEl.getBoundingClientRect !== 'function') return false;
-    const frameRect = frameEl.getBoundingClientRect();
-    if (!(frameRect?.width > 0) || !(frameRect?.height > 0)) return false;
+    if (!frameEl || frameEl.hidden) return false;
     const safe = safeViewportRect({ margin: 20 });
     if (!(safe?.width > 120) || !(safe?.height > 120)) return false;
-    const occluded = frameRect.right > safe.right || frameRect.left < safe.left || frameRect.bottom > safe.bottom || frameRect.top < safe.top;
-    if (!occluded) return false;
+    const z = Math.max(0.05, state.zoomTarget || state.zoom || 1);
+    const px = Number.isFinite(state.panTarget?.x) ? state.panTarget.x : (state.pan?.x || 0);
+    const py = Number.isFinite(state.panTarget?.y) ? state.panTarget.y : (state.pan?.y || 0);
+    const targetLeft = px + worldBounds.x * z;
+    const targetRight = px + (worldBounds.x + worldBounds.width) * z;
+    const targetTop = py + worldBounds.y * z;
+    const targetBottom = py + (worldBounds.y + worldBounds.height) * z;
+    const frameRect = typeof frameEl.getBoundingClientRect === 'function' ? frameEl.getBoundingClientRect() : null;
+    const occludedTarget = targetRight > safe.right || targetLeft < safe.left || targetBottom > safe.bottom || targetTop < safe.top;
+    const occludedLive = !!(frameRect && frameRect.width > 0 && (frameRect.right > safe.right || frameRect.left < safe.left || frameRect.bottom > safe.bottom || frameRect.top < safe.top));
+    if (!occludedTarget && !occludedLive) return false;
     if (!PreziTour?.computeRectFramingCamera) return false;
     const toCamera = PreziTour.computeRectFramingCamera(worldBounds, safe, {
       paddingPx: 18,
-      maxZoom: Math.min(0.95, Math.max(0.5, state.zoom || 0.95)),
+      maxZoom: Math.min(0.95, Math.max(0.5, z)),
     });
     if (!toCamera) return false;
     state.setCanvasViewportTarget?.(toCamera, { immediate: prefersReducedMotion() });
