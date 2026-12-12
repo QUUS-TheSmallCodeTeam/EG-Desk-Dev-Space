@@ -427,7 +427,7 @@ export function createTaskPlanService({ store, sources, graph, adapter, chat = n
  * POST /tasks/plans/:planId/reject {}   -> 200 { plan, graph, native, board }; the graph is cancelled
  * Loopback + Origin guarded and signed-in only, like /tasks/*.
  */
-export function createTaskPlanHttpHandler({ plans, ensureAuth, port = 39218 }) {
+export function createTaskPlanHttpHandler({ plans, ensureAuth, checkOpen, port = 39218 }) {
   if (typeof ensureAuth !== 'function') throw new TypeError('ensureAuth is required')
   return async (req, res, parsedUrl = null) => {
     let url
@@ -445,6 +445,7 @@ export function createTaskPlanHttpHandler({ plans, ensureAuth, port = 39218 }) {
         // L1 c25: a plan of a room on an Agent profile needs THAT account signed in (hints), not the default's; the list (flag on) also works signed out
         // of the default, then showing the plans of the signed-in profile accounts
         try { await ensureAuth(planId ? plans.hintsOf?.(planId) : undefined) } catch (error) { if (planId || plans.roomKeyed?.() !== true) throw error }
+        checkOpen?.()
         sendJson(res, 200, planId ? { plan: plans.view(planId) } : { plans: plans.list() })
         return true
       }
@@ -456,6 +457,7 @@ export function createTaskPlanHttpHandler({ plans, ensureAuth, port = 39218 }) {
       const body = await readJsonBody(req, { maxBytes: 1024 })
       if (Object.keys(body).length) throw planError('TASK_HTTP_INPUT', 'Plan decisions take an empty body', 400)
       await ensureAuth(plans.hintsOf?.(match[1]))
+      checkOpen?.()
       sendJson(res, 200, match[2] === 'approve' ? await plans.approve(match[1]) : await plans.reject(match[1]))
     } catch (error) {
       const fallback = error?.code === 'E_TASK_INPUT' ? 400

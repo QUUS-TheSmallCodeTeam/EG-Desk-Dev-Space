@@ -2278,7 +2278,6 @@ async function shutdown() {
   if (typeof reconnectTimer !== 'undefined' && reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
   try { screenRecording.closing() } catch {} // a running recording is told to stop and finish its file
   boardAgentAsk.close()
-  try { agentWikiRuntime?.close?.() } catch {}
   try { terminalRegistry.requestStopAll() } catch {}
   acceptingFileRoots = false
   pendingFileRoots.clear()
@@ -2291,6 +2290,9 @@ async function shutdown() {
   try { decisionTransport.close() } catch {} // release parked and warm Decisions sockets
   try { await workflow?.close() }
   catch { console.error('[egdesk-codex-bridge] workflow runtime did not close cleanly') }
+  // Keep the wiki subscribed until the workflow owner has fenced and drained its bus.
+  try { agentWikiRuntime?.close?.() }
+  catch { console.error('[egdesk-codex-bridge] agent wiki runtime did not close cleanly') }
   try { await codexEngine.dispose() }
   catch { console.error('[egdesk-codex-bridge] Owned Codex conversations did not close cleanly') }
   try { await claudeEngine.dispose() }
@@ -2308,8 +2310,6 @@ async function shutdown() {
   catch { console.error('[egdesk-codex-bridge] local profile store did not close cleanly') }
   try { deskStore?.close() }
   catch { console.error('[egdesk-codex-bridge] local Desk store did not close cleanly') }
-  try { agentWikiRuntime?.close?.() }
-  catch { console.error('[egdesk-codex-bridge] agent wiki runtime did not close cleanly') }
   try { ontologyStore?.close() }
   catch { console.error('[egdesk-codex-bridge] ontology store did not close cleanly') }
   process.exit(0)

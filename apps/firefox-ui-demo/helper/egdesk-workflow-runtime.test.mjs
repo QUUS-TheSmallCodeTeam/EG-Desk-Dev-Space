@@ -343,3 +343,162 @@ test('child-load witness excludes past, unrelated, merely navigated and query-de
   emit('other','/windows/new');emit('parent','/else');emit('parent','/windows/new','browser.navigated');assert.equal(check(),false)
   emit('parent','/windows/new');assert.equal(check(),true);assert.equal(runtime.watchPopupLoad('parent',url+'?q=1'),null)
 })
+
+test('workflow shutdown drains accepted events, including synchronous stop receipts, before wiki teardown', async t => {
+  const { readFile } = await import('node:fs/promises')
+  const { EventEmitter } = await import('node:events')
+  const { runInNewContext } = await import('node:vm')
+  const { createAgentWikiRuntime } = await import('./agent-wiki-runtime.mjs')
+  const { TerminalSessionRegistry } = await import('./terminal-sessions.mjs')
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-workflow-close-'))
+  const chat = new CodexChatRuntime({ request: async () => assert.fail('no native calls'), respond() {}, verifyFile: async () => null, emit() {} })
+  const workflow = await openWorkflowRuntime({ dataDir, chat, port: 0, ensureAuth: async () => assert.fail('no login'), getOwnerKey: () => null })
+  const wiki = createAgentWikiRuntime({ dataDir })
+  t.after(async () => { await workflow.close(); wiki.close(); await rm(dataDir, { recursive: true, force: true }) })
+  assert.equal(workflow.snapshot().tasks, 'ready')
+  const owner = 'egdesk-local'
+  wiki.attachWorkflowEventBus(workflow.bus, { owner })
+  const terminalRegistry = new TerminalSessionRegistry({ onExit: receipt => workflow.publishTerminalExit(receipt) })
+  const terminal = new EventEmitter()
+  terminal.kill = () => terminal.emit('exit', 0, null)
+  terminalRegistry.register({ id: 'synthetic-term', usePty: false, process: terminal })
+  // Only the bounded shutdown block runs. No server, socket, process or engine is started.
+  const source = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  const shutdown = source.slice(source.indexOf('let shuttingDown = false'), source.indexOf("process.on('exit', () => {", source.indexOf('let shuttingDown = false')))
+  const signals = new Map(), exits = []
+  const stub = { close() {}, dispose() {} }
+  runInNewContext(shutdown, {
+    workflow, agentWikiRuntime: wiki, terminalRegistry, process: { env: {}, on: (name, fn) => signals.set(name, fn), exit: code => exits.push(code) },
+    boardAgentAsk: stub, pendingFileRoots: new Map(), acceptingFileRoots: true, detachContextServices() {}, bridgeServer: stub,
+    localCapacity: stub, systemResourceMonitor: stub, localFiles: stub, codexEngine: stub, claudeEngine: stub,
+    chatStore: null, profileStore: null, deskStore: null, ontologyStore: null,
+  })
+  for (const name of ['a', 'b', 'c']) {
+    assert.ok(workflow.bus.publish({ owner, topic: 'file.changed', payload: { rootId: 'docs', change: 'change', relativePath: name } }))
+  }
+  workflow.bus.publish({ owner: 'other', topic: 'terminal.exit', payload: { sessionId: 'foreign', exitCode: 0 } })
+  await Promise.all([signals.get('SIGTERM')(), signals.get('SIGINT')()])
+  assert.deepEqual(exits, [0])
+  assert.equal(workflow.bus.stats().seq, 5)
+  assert.equal(workflow.bus.stats().subscribers, 0)
+  assert.equal(wiki.getOpenStoreCount(), 0)
+  const reopened = createAgentWikiRuntime({ dataDir })
+  try {
+    assert.deepEqual(reopened.listIndex().items.map(item => item.sourceRef).sort(),
+      ['file://docs/a', 'file://docs/b', 'file://docs/c', 'terminal://synthetic-term'])
+  } finally { reopened.close() }
+})
+
+async function postDuringShutdown(workflow, url, body, pendingBody = null) {
+  const req = {
+    method: 'POST', url, socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:0', 'content-type': 'application/json' },
+    async *[Symbol.asyncIterator]() {
+      if (pendingBody) { pendingBody.entered.resolve(); await pendingBody.resume.promise }
+      yield Buffer.from(JSON.stringify(body))
+    },
+  }
+  const res = { setHeader() {}, writeHead(status) { this.status = status }, end(text) { this.body = JSON.parse(text) } }
+  assert.equal(await workflow.handle(req, res, new URL(url, 'http://127.0.0.1:0')), true)
+  return res.status
+}
+
+test('workflow shutdown closes the task store independently, refusing new and delayed approval, cancel and source requests', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-task-close-'))
+  const auth = Promise.withResolvers(), entered = Promise.withResolvers(), drain = Promise.withResolvers()
+  const body = { entered: Promise.withResolvers(), resume: Promise.withResolvers() }
+  let calls = 0
+  const chat = new CodexChatRuntime({ request: async () => assert.fail('no native calls'), respond() {}, verifyFile: async () => null, emit() {} })
+  const options = { dataDir, port: 0, chat, getOwnerKey: () => 'account-A', ensureAuth: () => { calls++; entered.resolve(); return auth.promise } }
+  const wf = await openWorkflowRuntime(options)
+  t.after(async () => { auth.resolve(); body.resume.resolve(); drain.resolve(); await wf.close(); await rm(dataDir, { recursive: true, force: true }) })
+  const boardId = 'board-A', taskId = 'task-A'
+  const scope = { graphId: 'graph-A', requestId: 'request-A', runId: 'run-A', parentTaskId: null, requestedBy: 'local-owner' }
+  const { sourceRef } = await wf.sources.register({ boardId, message: 'initial input' })
+  const graph = await wf.graph.submitGraph({ ...scope, tasks: [{ taskId, ownerId: 'agent-A', sourceRef, dependsOn: [], approvalRequired: true }] })
+  await wf.adapter.registerGraph({ boardId, graph })
+  await wf.graph.activateGraph(scope)
+  await until(() => wf.adapter.getState(scope.graphId).approvals[0]?.status === 'pending')
+  const decision = { boardId, scope, taskId, approvalId: wf.adapter.getState(scope.graphId).approvals[0].approvalId, decision: 'rejected' }
+  const approval = postDuringShutdown(wf, '/tasks/approval', decision)
+  const cancel = postDuringShutdown(wf, '/tasks/cancel', { boardId, scope }, body)
+  await Promise.all([entered.promise, body.entered.promise])
+  wf.bus.subscribe({ owner: 'egdesk-local' }, () => drain.promise)
+  wf.publishTerminalExit({ sessionId: 'synthetic', exitCode: 0 })
+  const closing = wf.close()
+  await delay(10)
+  const closed = wf.workflowStore.closed
+  auth.resolve(); body.resume.resolve()
+  const statuses = await Promise.all([approval, cancel, postDuringShutdown(wf, '/tasks/approval', decision),
+    postDuringShutdown(wf, '/task-sources', { boardId, message: 'late' })])
+  drain.resolve()
+  await closing
+  assert.deepEqual(statuses, [503, 503, 503, 503])
+  assert.equal(closed, true)
+  assert.equal(calls, 1)
+  const reopened = await openWorkflowRuntime(options)
+  try {
+    assert.equal(reopened.adapter.getState(scope.graphId).approvals[0].status, 'pending')
+    assert.equal(reopened.graph.getGraph(scope.graphId).tasks[0].status, 'approval-required')
+    assert.equal(reopened.sources.stats().sources, 1)
+  } finally { await reopened.close() }
+})
+
+test('workflow shutdown cannot register an in-flight source under a switched account while the wiki drains', async t => {
+  const { createAgentWikiRuntime } = await import('./agent-wiki-runtime.mjs')
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-source-close-'))
+  const entered = Promise.withResolvers(), auth = Promise.withResolvers()
+  let account = 'account-A'
+  const chat = new CodexChatRuntime({ request: async () => assert.fail('no native calls'), respond() {}, verifyFile: async () => null, emit() {} })
+  const options = { dataDir, port: 0, chat, getOwnerKey: () => account, ensureAuth: () => { entered.resolve(); return auth.promise } }
+  const wf = await openWorkflowRuntime(options)
+  const wiki = createAgentWikiRuntime({ dataDir })
+  t.after(async () => { auth.resolve(); await wf.close(); wiki.close(); await rm(dataDir, { recursive: true, force: true }) })
+  wiki.attachWorkflowEventBus(wf.bus)
+  const source = postDuringShutdown(wf, '/task-sources', { boardId: 'board-A', message: 'account-A input' })
+  await entered.promise
+  for (let i = 0; i < 20; i++) wf.publishTerminalExit({ sessionId: `synthetic-${i}`, exitCode: 0 })
+  const closing = wf.close()
+  account = 'account-B'
+  wf.observeAuth({ signedIn: true, accountKey: account })
+  for (let i = 0; i < 8; i++) await Promise.resolve()
+  auth.resolve()
+  assert.equal(await source, 503)
+  await closing
+  assert.equal(wiki.listIndex().count, 20)
+  const reopened = await openWorkflowRuntime(options)
+  try { assert.equal(reopened.sources.stats().sources, 0) } finally { await reopened.close() }
+})
+
+for (const closeBoard of [false, true]) {
+  test(`workflow shutdown lets an admitted ${closeBoard ? 'board' : 'graph'} cancellation finish after its fence commits`, async t => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-cancel-close-'))
+    const chat = new CodexChatRuntime({ request: async () => assert.fail('no native calls'), respond() {}, verifyFile: async () => null, emit() {} })
+    const options = { dataDir, port: 0, chat, getOwnerKey: () => 'account-A', ensureAuth: () => assert.fail('cancel does not authenticate') }
+    const wf = await openWorkflowRuntime(options)
+    t.after(async () => { await wf.close(); await rm(dataDir, { recursive: true, force: true }) })
+    const boardId = 'board-A'
+    const scope = { graphId: 'graph-A', requestId: 'request-A', runId: 'run-A', parentTaskId: null, requestedBy: 'local-owner' }
+    const { sourceRef } = await wf.sources.register({ boardId, message: 'initial input' })
+    const graph = await wf.graph.submitGraph({ ...scope, tasks: [{ taskId: 'task-A', ownerId: 'agent-A', sourceRef, dependsOn: [], approvalRequired: true }] })
+    await wf.adapter.registerGraph({ boardId, graph })
+    await wf.graph.activateGraph(scope)
+    await until(() => wf.adapter.getState(scope.graphId).approvals[0]?.status === 'pending')
+    let closing
+    const off = wf.adapter.subscribe(() => {
+      if (wf.adapter.getState(scope.graphId).fenced) closing ??= wf.close()
+    })
+    const status = await postDuringShutdown(wf, '/tasks/cancel', { boardId, scope, closeBoard })
+    off()
+    assert.ok(closing)
+    await closing
+    assert.equal(status, 202)
+    assert.equal(await postDuringShutdown(wf, '/tasks/cancel', { boardId, scope }), 503)
+    const reopened = await openWorkflowRuntime(options)
+    try {
+      const state = reopened.adapter.getState(scope.graphId)
+      assert.equal(state.fenced, true)
+      assert.equal(state.approvals[0].status, 'cancelled')
+      assert.equal(reopened.graph.getGraph(scope.graphId).tasks[0].status, 'cancelled')
+    } finally { await reopened.close() }
+  })
+}

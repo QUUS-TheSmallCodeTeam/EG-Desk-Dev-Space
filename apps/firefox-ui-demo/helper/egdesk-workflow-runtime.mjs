@@ -119,6 +119,7 @@ export async function openWorkflowRuntime({
   let heldTimer = null
   let kickQueued = false
   let closed = false
+  let closing
   function holdRetry() {
     if (closed || heldTimer || !graph) return
     heldTimer = setTimeout(() => { heldTimer = null; void graph?.reschedule().catch(() => {}) }, 1000)
@@ -178,9 +179,14 @@ export async function openWorkflowRuntime({
     const unsubscribeJournal = unsubscribeGraph
     unsubscribeGraph = () => { unsubscribeJournal(); unsubscribeNative(); if (hintTimer) clearTimeout(hintTimer); hintTimer = null }
     router = createAwaitGateRouter({ graph, bus, owner })
-    handleTasks = createTaskHttpHandler({ graph, adapter, ensureAuth, port, continueGate, hintsOfGraph: graphId => plans?.hintsOfGraph?.(graphId) })
-    handleSources = createTaskSourceHttpHandler({ sources, ensureAuth, port, hintsOfBoard: boardId => plans?.hintsOfBoard?.(boardId) })
-    handlePlans = createTaskPlanHttpHandler({ plans, ensureAuth, port })
+    // Refuse admission after body/auth waits, not follow-up work on an admitted request.
+    const checkOpen = () => {
+      if (closed) throw nativeTaskError('TASK_STORAGE_UNAVAILABLE', 'Local task storage is unavailable', 503)
+    }
+    const auth = (...args) => { checkOpen(); return ensureAuth(...args) }
+    handleTasks = createTaskHttpHandler({ graph, adapter, ensureAuth: auth, checkOpen, port, continueGate, hintsOfGraph: graphId => plans?.hintsOfGraph?.(graphId) })
+    handleSources = createTaskSourceHttpHandler({ sources, ensureAuth: auth, checkOpen, port, hintsOfBoard: boardId => plans?.hintsOfBoard?.(boardId) })
+    handlePlans = createTaskPlanHttpHandler({ plans, ensureAuth: auth, checkOpen, port })
   } catch (error) {
     tasksError = publicText(error?.message || 'Local task storage failed to open', 1000)
     unsubscribeGraph()
@@ -224,7 +230,7 @@ export async function openWorkflowRuntime({
     if (await handleEvents(req, res, url)) return true
     const taskRoute = url.pathname.startsWith('/tasks/') || url.pathname === '/task-sources'
     if (!taskRoute) return false
-    if (!handleTasks) {
+    if (closed || !handleTasks) {
       sendJson(res, 503, { code: 'TASK_STORAGE_UNAVAILABLE', error: 'Local task storage is unavailable' })
       return true
     }
@@ -267,6 +273,7 @@ export async function openWorkflowRuntime({
       return { tasks: graph ? 'ready' : 'unavailable', taskError: tasksError, maxConcurrency, eventSeq: seq, droppedEvents: dropped, ...files.snapshot() }
     },
     async close() {
+      if (closed) return closing
       closed = true
       router?.close()
       graph?.close?.()
@@ -276,10 +283,14 @@ export async function openWorkflowRuntime({
       unsubscribeGraph()
       unsubscribeSse()
       files.close()
-      bus.close()
-      // Writes already queued finish before the database closes; later ones are refused.
-      await Promise.allSettled([graph?.drain?.(), stores?.ledger?.drain?.()])
-      try { stores?.close?.() } catch { /* already closed */ }
+      // The router and SSE are detached; only remaining observers receive accepted events.
+      const events = bus.close({ drain: true })
+      // A slow observer must not extend the writable lifetime of the task store.
+      const tasks = Promise.allSettled([graph?.drain?.(), stores?.ledger?.drain?.()]).then(() => {
+        try { stores?.close?.() } catch { /* already closed */ }
+      })
+      closing = Promise.all([tasks, events]).then(() => {})
+      return closing
     },
   }
 }

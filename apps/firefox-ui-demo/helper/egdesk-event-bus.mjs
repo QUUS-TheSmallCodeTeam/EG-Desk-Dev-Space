@@ -155,6 +155,8 @@ const deepFreeze = value => {
  * subscribe({ owner, topics? }, listener) -> unsubscribe. Listeners run after a
  * microtask, one event at a time; a returned promise is awaited before the next.
  * flush() resolves once every subscriber has handled what was queued.
+ * close() discards immediately. close({ drain: true }) fences new work synchronously
+ * and gives existing listeners up to 250 ms to settle before releasing their queues.
  */
 export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPerTopicPerSecond = 100, now = Date.now } = {}) {
   for (const [name, value] of Object.entries({ maxRecent, maxQueue, maxPerTopicPerSecond })) {
@@ -167,6 +169,8 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
   let dropped = 0
   let rateLimited = 0
   let closed = false
+  let closing
+  let drainUntil = 0
 
   const ownerOf = owner => {
     if (typeof owner !== 'string' || !owner || owner.length > 128 || CONTROL.test(owner)) throw new TypeError('An owner scope is required')
@@ -179,6 +183,8 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
       await null
       try {
         while (subscriber.queue.length && !subscriber.closed) {
+          // A chain of synchronous listeners can starve the timeout's event-loop turn.
+          if (closed && performance.now() >= drainUntil) break
           const entry = subscriber.queue.shift()
           try { await subscriber.listener(entry) } catch { /* a listener never alters the stream */ }
         }
@@ -217,6 +223,7 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
     if (typeof listener !== 'function') throw new TypeError('listener must be a function')
     if (!Array.isArray(topics) || !topics.length || topics.some(topic => !SOURCES.has(topic))) throw new TypeError('topics must be known workflow topics')
     const subscriber = { owner: ownerOf(owner), topics: new Set(topics), listener, queue: [], running: null, dropped: 0, closed: false }
+    if (closed) return () => {}
     subscribers.add(subscriber)
     return () => { subscriber.closed = true; subscriber.queue = []; subscribers.delete(subscriber) }
   }
@@ -237,10 +244,30 @@ export function createWorkflowEventBus({ maxRecent = 256, maxQueue = 256, maxPer
     }
   }
 
+  function close({ drain = false } = {}) {
+    if (closed) return closing
+    closed = true
+    recentEvents.length = 0
+    const release = () => {
+      for (const subscriber of subscribers) {
+        subscriber.closed = true
+        dropped += subscriber.queue.length
+        subscriber.queue.length = 0
+      }
+      subscribers.clear()
+    }
+    if (!drain) return release()
+    const budgetMs = 250
+    drainUntil = performance.now() + budgetMs
+    let timer
+    const timeout = new Promise(resolve => { timer = setTimeout(resolve, budgetMs) })
+    closing = Promise.race([flush(), timeout]).finally(() => { clearTimeout(timer); release() })
+    return closing
+  }
+
   return {
-    publish, subscribe, recent, flush,
+    publish, subscribe, recent, flush, close,
     stats: () => ({ seq, subscribers: subscribers.size, dropped, rateLimited }),
-    close() { closed = true; for (const subscriber of subscribers) { subscriber.closed = true; subscriber.queue = [] } subscribers.clear() },
   }
 }
 

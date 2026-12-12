@@ -46,7 +46,7 @@ export function publicGraph(value) {
  * No client execution settings, raw prompt, native approval or receipt endpoint.
  */
 // hintsOfGraph(graphId) (L1 c26): the room a plan's graph belongs to, so its account is the one checked; undefined = the default sign-in, as before.
-export function createTaskHttpHandler({ graph, adapter, ensureAuth, port = 39218, continueGate = null, hintsOfGraph = () => undefined }) {
+export function createTaskHttpHandler({ graph, adapter, ensureAuth, checkOpen, port = 39218, continueGate = null, hintsOfGraph = () => undefined }) {
   if (typeof ensureAuth !== 'function') throw new TypeError('ensureAuth is required');
   function state(graphId) {
     const native = adapter.getState(graphId);
@@ -70,6 +70,7 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, port = 39218
           throw nativeTaskError('TASK_HTTP_INPUT', 'graphId is required', 400);
         }
         await ensureAuth(hintsOfGraph(url.searchParams.get('graphId')));
+        checkOpen?.();
         sendJson(res, 200, state(url.searchParams.get('graphId')));
         return true;
       }
@@ -83,6 +84,7 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, port = 39218
       if (action === 'submit') {
         fields(body, ['boardId', 'graph']);
         await ensureAuth();
+        checkOpen?.();
         const submitted = await graph.submitGraph(body.graph);
         await adapter.registerGraph({ boardId: body.boardId, graph: submitted });
         sendJson(res, 201, state(submitted.graphId));
@@ -93,9 +95,12 @@ export function createTaskHttpHandler({ graph, adapter, ensureAuth, port = 39218
       const required = action === 'cancel' ? [] : action === 'continue' ? ['taskId', 'gateId'] : extras;
       fields(body, ['boardId', 'scope', ...extras], ['boardId', 'scope', ...required]);
       fields(body.scope, SCOPE);
+      // Cancel has no auth wait. Once admitted, finish the fence, journal and response together.
+      if (action === 'cancel') checkOpen?.();
       adapter.assertScope(body.scope, body.boardId);
       if (action !== 'cancel') {
         await ensureAuth(hintsOfGraph(body.scope.graphId));
+        checkOpen?.();
         adapter.assertScope(body.scope, body.boardId);
       }
       if (action === 'cancel') {

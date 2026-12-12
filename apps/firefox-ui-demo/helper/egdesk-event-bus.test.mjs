@@ -214,3 +214,44 @@ test('BRW-04 (D-B11): popupClosed names its opener and who closed it; loaded is 
   assert.equal((await request(handler, 'POST', '/events/browser', { cardId: 'card-1', kind: 'navigated', closedBy: 'page', url: 'https://app.example/' })).status, 400)
   assert.equal((await request(handler, 'POST', '/events/browser', { cardId: 'card-pop', kind: 'popupClosed', url: 'https://a.example/', openerCardId: 'card-1' })).status, 400)
 })
+
+test('workflow shutdown fences ingress synchronously, bounds stuck listeners, and drops retained data', { timeout: 2000 }, async () => {
+  const bus = createWorkflowEventBus()
+  const publish = () => bus.publish({ owner: OWNER, topic: 'auth.changed', payload: { signedIn: true } })
+  const received = [], attempts = [], slow = []
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  bus.subscribe({ owner: OWNER }, async event => { slow.push(event.seq); await gate })
+  bus.subscribe({ owner: OWNER }, () => { throw new Error('listener failed') })
+  bus.subscribe({ owner: OWNER }, async event => {
+    attempts.push(publish())
+    bus.close()
+    await tick()
+    received.push(event.seq)
+  })
+  publish(); publish()
+  const closing = bus.close({ drain: true })
+  assert.equal(publish(), null)
+  const off = bus.subscribe({ owner: OWNER }, () => assert.fail('closed bus subscribed'))
+  await closing
+  off()
+  assert.equal(bus.stats().subscribers, 0)
+  assert.deepEqual(received, [1, 2])
+  assert.deepEqual(attempts, [null, null])
+  assert.deepEqual(bus.recent({ owner: OWNER }).events, [])
+  release()
+  await tick()
+  assert.deepEqual(slow, [1], 'a timed-out subscriber cannot resume queued delivery')
+})
+
+test('workflow shutdown checks the drain deadline between synchronous deliveries, not just on timer turns', async t => {
+  let elapsed = 0
+  t.mock.method(performance, 'now', () => elapsed)
+  const bus = createWorkflowEventBus()
+  const seen = []
+  bus.subscribe({ owner: OWNER }, event => { seen.push(event.seq); elapsed += 150 })
+  for (let i = 0; i < 3; i++) bus.publish({ owner: OWNER, topic: 'auth.changed', payload: { signedIn: false } })
+  await bus.close({ drain: true })
+  assert.deepEqual(seen, [1, 2])
+  assert.equal(bus.stats().dropped, 1)
+})
