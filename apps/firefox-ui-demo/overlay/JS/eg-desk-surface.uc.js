@@ -12872,7 +12872,7 @@
   }
 
   function showBoardScopeChooser() {
-    closeAgendaSwitcher();
+    if (typeof closeAgendaSwitcher === 'function') closeAgendaSwitcher();
     document.getElementById('egd-board-scope')?.remove();
     const returnFocus = document.activeElement;
     // Canvas shapes belong to the Desk, not to a new Board. Legacy members still restore.
@@ -12894,7 +12894,9 @@
       choices.replaceChildren(...available.map((view, index) => {
         const kind = cardKindForPersistence(view);
         // Never surface the current private room name as a Board candidate label.
-        const text = kind === 'chat' ? '대화 (배치만)' : cardLabelForViewportRail(view);
+        const text = kind === 'chat'
+          ? '대화 (배치만)'
+          : (typeof presentationBadgeLabel === 'function' ? presentationBadgeLabel(view) : cardLabelForViewportRail(view));
         const checkbox = el('input', { type: 'checkbox', data: { testid: 'board-scope-member', viewId: view.id },
           onchange: () => { if (checkbox.checked) included.add(view.id); else included.delete(view.id); syncCount(); } });
         checkbox.checked = included.has(view.id);

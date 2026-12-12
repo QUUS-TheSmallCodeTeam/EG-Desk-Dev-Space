@@ -22,6 +22,7 @@ description: EG-Desk 카드, 레일, 도구 막대, 머리줄, 알약을 ERP스�
 3. `references/gstack/design-review/SKILL.md` 중 점검표, 점수, 비평 형식, Hard Rules 구간만(구간 번호는 `docs/references/design-skills.md` 참고). 앞부분의 업그레이드 확인, 텔레메트리, 질문, 커밋 절차는 읽지도 실행하지도 않는다.
 4. 필요할 때만: `references/design-skills/anthropic-skills`의 frontend-design(토큰 계획과 자기검토), `references/design-skills/vercel-web-interface-guidelines`(포커스, 모션 바닥선), `references/design-skills/impeccable`(어휘와 slop 목록).
 5. 승인 스타일 기준: `apps/firefox-ui-demo/docs/egdesk-approved-desktop-style.jpg`, `apps/firefox-ui-demo/docs/EGDESK_DESIGN_CONTRAST.md`.
+6. 연속 녹화 영상 블라인드 UX 검증 기준: `docs/references/design-synthesis/egdesk-video-qa-standard.md` (정적 캡처만으로 놓치는 드래그·전환·테마 깜빡임·교차 작업은 Headless Gecko MP4 + `codex exec -m gpt-6.3-astra` `video_understanding` 블라인드 감사로 검증한다).
 
 ## 전제 제약
 - 기본 규칙은 상자 크기, 배치, 누르는 영역 불변(칠하기 전용). 그 안에서 할 수 있는 규칙은 [A], 레이아웃을 바꿔야 하는 규칙은 [B]. [B]는 사람이 허용한 라운드에서만 쓴다.

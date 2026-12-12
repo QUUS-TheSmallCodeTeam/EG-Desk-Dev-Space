@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
@@ -24,6 +24,7 @@ impl ShutdownWatchdog {
     fn new() -> Self {
         Self { armed: Arc::new(AtomicBool::new(false)), done: Arc::new(AtomicBool::new(false)) }
     }
+    #[cfg(windows)]
     fn arm(&self) {
         if self.armed.swap(true, Ordering::AcqRel) { return; }
         let guard = self.clone();
@@ -112,6 +113,7 @@ enum Request {
 }
 
 #[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Init {
     shell_id: String,
     cwd: String,
@@ -241,17 +243,20 @@ impl Utf8Carry {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn env_value<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
     env.iter().find(|(name, _)| name.eq_ignore_ascii_case(key)).map(|(_, value)| value.as_str())
 }
 
 #[derive(Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
 struct Shell {
     id: String,
     executable: PathBuf,
     args: Vec<String>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 fn resolve_shell(init: &Init, exists: impl Fn(&Path) -> bool) -> Result<Shell, &'static str> {
     let system = PathBuf::from(env_value(&init.env, "SystemRoot")
         .or_else(|| env_value(&init.env, "WINDIR")).unwrap_or("C:\\Windows"));
@@ -311,6 +316,7 @@ fn startup_error(code: &'static str, native_created: Value) {
 #[cfg(windows)]
 fn run_windows(init: Init, input: BufReader<io::Stdin>) -> Result<(), &'static str> {
     use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, PtySize};
+    use std::io::Read;
     use std::sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, SyncSender, TrySendError}, Arc};
     use std::thread;
 
