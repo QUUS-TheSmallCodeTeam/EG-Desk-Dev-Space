@@ -167,6 +167,24 @@ export function classifyKeycastTarget(target) {
   return classifyKeycastPath(target);
 }
 
+// Share parent checks only for these branches in this synchronous call.
+// No caller-supplied visits, and no state survives a change of focus or role.
+export function hasSensitiveKeycastTarget(targets) {
+  try {
+    if (!Array.isArray(targets)) return true;
+    const count = targets.length;
+    if (!Number.isInteger(count) || count < 0 || count > MAX_CONTEXT_NODES) return true;
+    const visited = new Map();
+    for (let i = 0; i < count; i++) {
+      const target = targets[i];
+      if (!visited.has(target) && classifyKeycastPath(target, visited) === 'sensitive') return true;
+    }
+    return false;
+  } catch {
+    return true; // An unreadable list cannot establish that the targets are safe.
+  }
+}
+
 function isCompositionKey(ev) {
   return ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process';
 }

@@ -789,6 +789,52 @@ function railSearchFixture(keycast) {
   return { doc, el, state, prevBtn, searchInput, executed, ctx, winListeners, keydown: winListeners.keydown[0] };
 }
 
+test('Cmd/Ctrl+K bounds repeated host checks across assigned slots, retaining the last sensitive branch', () => {
+  const { doc, keydown, state, searchInput, ctx } = railSearchFixture(InputKeycast);
+  let reads = 0, consumed = 0;
+  const node = tagName => ({ tagName, nodeType: 1, getAttribute() { reads++; return null; } });
+  const field = node('TEXTAREA');
+  const path = [field];
+  let child = field, lastSlot;
+  for (let i = 0; i < 204; i++) {
+    const host = node('SECTION'), slot = node('SLOT');
+    child.parentElement = host;
+    child.assignedSlot = slot;
+    slot.parentNode = host.shadowRoot = { nodeType: 11, host, activeElement: null };
+    path.push(slot, slot.parentNode, host);
+    child = host;
+    lastSlot = slot;
+  }
+  for (let i = 0; i < 407; i++) path.push(child = child.parentElement = node('DIV'));
+  path.push(child = child.parentElement = node('BODY'));
+  path.push(child = child.parentElement = node('HTML'));
+  path.push(child.parentNode = { nodeType: 9 }, ctx.window);
+  assert.equal(path.length, 1024);
+  doc.activeElement = field;
+  const event = { key: 'k', metaKey: true, target: field, composedPath: () => path,
+    preventDefault() { consumed++; }, stopPropagation() { consumed++; } };
+  lastSlot.dataset = { codexRole: 'auth' };
+  keydown(event);
+  assert.deepEqual([consumed, searchInput.focused, state.railSearch.open], [0, 0, false]);
+  delete lastSlot.dataset;
+  // Only the shared classifier normalizes the raw property when the attribute is absent.
+  const late = { ...node('INPUT'), type: 'PASSWORD' };
+  keydown({ ...event, composedPath: () => [field, lastSlot, late] });
+  assert.deepEqual([consumed, searchInput.focused, state.railSearch.open], [0, 0, false]);
+  reads = 0;
+  keydown(event);
+  assert.deepEqual([consumed, state.railSearch.open], [2, true]);
+  assert.ok(reads <= 16 * path.length, `excessive slotted attribute reads: ${reads}`);
+});
+
+test('Cmd/Ctrl+K still consults later targets with only the single-target classifier available', () => {
+  const late = { nodeType: 1 };
+  const { keydown, state } = railSearchFixture({ classifyKeycastTarget: node => node === late ? 'sensitive' : 'none' });
+  keydown({ key: 'k', ctrlKey: true, composedPath: () => [{ nodeType: 1 }, late],
+    preventDefault: assert.fail, stopPropagation: assert.fail });
+  assert.equal(state.railSearch.open, false);
+});
+
 for (const keycast of [undefined, InputKeycast]) {
   const mode = keycast ? 'with target classifier' : 'without target classifier';
   test(`Cmd/Ctrl+K leaves every exposed sensitive target untouched ${mode}`, () => {

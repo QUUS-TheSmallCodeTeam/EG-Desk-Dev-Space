@@ -283,6 +283,42 @@ for (const ime of [{ which: 229, keyCode: 0 }, { key: 'Process' }]) {
   });
 }
 
+test('Keycast checks a shared suffix once per call without trusting caller-provided visits', () => {
+  let reads = 0;
+  const host = { tagName: 'DIV', getAttribute(k) { if (k === 'data-codex-role') reads++; return null; } };
+  const editor = { tagName: 'TEXTAREA', parentElement: host };
+  const slot = { tagName: 'SLOT', parentNode: { nodeType: 11, host } };
+  const targets = [editor, slot, slot, host];
+  const forged = new Map([[host, editor], [slot, host]]);
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(targets, forged), false);
+  assert.equal(reads, 1);
+  slot.dataset = { codexRole: 'auth' };
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(targets, forged), true, 'a later branch must still veto');
+  delete slot.dataset;
+  host.dataset = { egdSensitiveInput: 'true' };
+  assert.equal(classifyKeycastTarget(slot, forged), 'sensitive');
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(targets, { visited: forged }), true);
+  delete host.dataset;
+  assert.equal(classifyKeycastTarget(editor), 'editable');
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(targets), false, 'nothing survives the call');
+});
+
+test('Keycast keeps the same cycle and node budget across branches and repeated inputs', () => {
+  const shared = {};
+  const targets = Array.from({ length: 1023 }, () => ({ parentNode: shared }));
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(targets), false);
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget([...targets, {}]), true, '1025 unique nodes');
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(Array(1024).fill(shared)), false);
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(Array(1025).fill(shared)), true);
+  const cycle = { parentNode: {} };
+  cycle.parentNode.parentNode = cycle;
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget([shared, cycle]), true);
+  const unreadable = [shared, cycle];
+  Object.defineProperty(unreadable, 0, { get() { throw Error('unavailable'); } });
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(unreadable), true);
+  assert.equal(InputKeycast.hasSensitiveKeycastTarget(new Map()), true);
+});
+
 test('Keycast withholds feedback on cycles or unfinished walks, but shared ancestors and repeated hosts are safe', () => {
   const { doc, hud, send, empty } = keycastEventFixture();
   const host = { tagName: 'DIV' }, button = { tagName: 'BUTTON', parentElement: host };

@@ -12528,6 +12528,10 @@
       // The shared classifier already walks parents. Do not restart it at
       // every ancestor listed in composedPath(), even in reverse order.
       if (typeof InputKeycast !== 'undefined' && typeof InputKeycast?.classifyKeycastTarget === 'function') {
+        // Assigned slots are separate leaves but can share an entire host chain.
+        if (leaves.size > 1 && typeof InputKeycast.hasSensitiveKeycastTarget === 'function') {
+          return InputKeycast.hasSensitiveKeycastTarget([...leaves]);
+        }
         for (const leaf of leaves) if (InputKeycast.classifyKeycastTarget(leaf) === 'sensitive') return true;
       }
       return false;
