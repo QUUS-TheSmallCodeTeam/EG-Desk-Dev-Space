@@ -319,7 +319,7 @@ test('Audit #1 & #2 & #5 & #10: Agent Wiki Read-Time ACL on correct/org-share, s
 test('Audit #6 & #12: resource-utilization paid-credit conservation guard, health.superseded.staleReferences path, and MCP labels/descriptions', async () => {
   const now = Date.parse('2026-12-12T04:00:00.000Z');
   const evaluation = evaluateResourceUtilization({
-    now,
+    nowMs: now,
     telemetry: {
       cpuLoadRatio: 0.15,
       memUsedRatio: 0.30,
@@ -363,7 +363,7 @@ test('Audit #6 & #12: resource-utilization paid-credit conservation guard, healt
 
   // Without paid credit pressure, staleReferences + revokedRuleCount surface properly with non-empty labels in MCP
   const freeEval = evaluateResourceUtilization({
-    now,
+    nowMs: now,
     telemetry: {
       cpuLoadRatio: 0.10,
       memUsedRatio: 0.25,
@@ -378,7 +378,7 @@ test('Audit #6 & #12: resource-utilization paid-credit conservation guard, healt
         perishable: true,
         isPaidCredit: false,
         usedRatio: 0.05,
-        windowDurationMs: 24 * 3600 * 1000,
+        windowStartMs: now - 23.5 * 3600 * 1000,
         resetsAtMs: now + 30 * 60 * 1000,
       },
     ],
