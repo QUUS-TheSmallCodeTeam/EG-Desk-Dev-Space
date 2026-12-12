@@ -36359,9 +36359,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-weight: 700;
 }
 :root.egd-design-virtual .egd-file-card .egdesk-file-view :is(p, .egdesk-file-empty-hint, .egdesk-file-origin-note, .egdesk-file-status),
-:root.egd-design-virtual .egd-minimized-tile-title {
+:root.egd-design-virtual .egd-file-card .egdesk-file-code-editor :is(.cm-content, .cm-line),
+:root.egd-design-virtual .egd-canvas-card.egd-card-collapsed:not(.egd-card-fullscreen) > .egd-minimized-tile .egd-minimized-tile-title {
   word-break: keep-all;
   overflow-wrap: break-word;
+}
+:root.egd-design-virtual .egd-file-card:not(:is(.egd-entity-active, :hover, :focus-within)) .egd-card-header .egd-file-card-state[data-egd-dirty="true"],
+:root.egd-design-virtual .egd-file-card .egd-card-header .egd-file-card-state[data-egd-dirty="true"] {
+  opacity: 1;
+  color: var(--egd-on-surface);
+  font-weight: 600;
 }
 /* EGD-DESIGN-V9-PASSC-END */
 

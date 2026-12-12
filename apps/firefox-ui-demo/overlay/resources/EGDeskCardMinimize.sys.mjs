@@ -579,7 +579,22 @@ export function syncMinimizedCardTileDom(card, doc, {
 
   const titleEl = container.querySelector?.('.egd-minimized-tile-title');
   if (titleEl) {
-    titleEl.textContent = tile.title;
+    if (typeof doc.createTextNode === 'function' && typeof titleEl.appendChild === 'function' && /[-_/.]/.test(tile.title)) {
+      while (titleEl.firstChild) titleEl.removeChild(titleEl.firstChild);
+      const parts = tile.title.split(/([-_/.])/);
+      for (const part of parts) {
+        if (!part) continue;
+        titleEl.appendChild(doc.createTextNode(part));
+        if (/^[-_/.]$/.test(part)) {
+          const wbr = typeof doc.createElementNS === 'function'
+            ? doc.createElementNS('http://www.w3.org/1999/xhtml', 'wbr')
+            : doc.createElement('wbr');
+          titleEl.appendChild(wbr);
+        }
+      }
+    } else {
+      titleEl.textContent = tile.title;
+    }
     titleEl.setAttribute?.('title', tile.subtitle ? `${tile.title} (${tile.subtitle})` : tile.title);
   }
 
