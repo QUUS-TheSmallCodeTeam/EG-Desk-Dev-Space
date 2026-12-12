@@ -849,10 +849,11 @@ export function createOntologyZone(deps) {
     };
     const onCardPointerDown = (ev) => {
       if (card.classList?.contains?.('egd-entity-active')) return;
-      if (ev?.target?.closest?.('.egd-ontology-mapv2-refresh-btn')) return;
+      if (ev?.target?.closest?.('.egd-ontology-mapv2-refresh-btn, .egd-ontology-human-more-wrap')) return;
       triggerAutoReload();
     };
     const onCardFocusIn = (ev) => {
+      if (ev?.target?.closest?.('.egd-ontology-human-more-wrap')) return;
       if (card.classList?.contains?.('egd-entity-active') && !ev?.relatedTarget) return;
       if (ev?.relatedTarget && card.contains?.(ev.relatedTarget)) return;
       triggerAutoReload();
@@ -1283,6 +1284,20 @@ export function createOntologyZone(deps) {
     if (!rawRes || typeof rawRes !== 'object') return null;
     if (Array.isArray(rawRes.nodes)) return rawRes;
     return Array.isArray(rawRes.graph?.nodes) ? rawRes.graph : null;
+  }
+
+  function hasResourceGraphProjection(graph) {
+    // A versioned graph can be a successful base-only reply when sampling
+    // failed. Only projected nodes prove a live sample, even without quotas.
+    // Direct loaders also accept unversioned resource node collections.
+    return graph.nodes.some((node) => node && typeof node === 'object' && (
+      node.ephemeralResourceProjection === true
+      || (graph.schemaVersion == null && node.ephemeralResourceProjection !== false && (
+        node.type === 'resource'
+        || String(node.id || '').startsWith('resource-machine-')
+        || String(node.id || '').startsWith('resource-quota-')
+      ))
+    ));
   }
 
   function buildResourceTimelineModelForGraph(mapV2, graph, v2) {
@@ -3209,6 +3224,9 @@ export function createOntologyZone(deps) {
             }
           },
         });
+        // Capture the visible menu command before click (including keyboard
+        // activation) closes the menu and rebuilds its buttons.
+        const refreshTimeline = resourceTimelineActive && v2.humanMoreOpen;
         const humanRefreshBtn = el('button', {
           type: 'button',
           role: 'menuitem',
@@ -3221,6 +3239,9 @@ export function createOntologyZone(deps) {
             if (v2.reloading) return;
             const reload = humanCard?._ontologyReload || stage._ontologyReloadLog;
             if (typeof reload !== 'function') return;
+            // Check the live subscription before retiring its timeline reader.
+            const pending = refreshTimeline && humanCard?._pendingQuotaSample;
+            const continuing = pending?.current?.() ? pending : null;
             v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
             v2.resourceTimelineLoading = false;
             v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
@@ -3228,8 +3249,9 @@ export function createOntologyZone(deps) {
             v2.graphResourceLoading = false;
             v2.reloading = true;
             v2.reloadingGraph = graph;
+            const refreshGen = v2.humanResourceTimeline && refreshTimeline ? v2.resourceTimelineGen : null;
             humanRerender();
-            try { await reload(); }
+            try { await reload({ refreshGen, continuing }); }
             finally {
               if (v2.reloading) {
                 v2.reloading = false;
@@ -3283,8 +3305,9 @@ export function createOntologyZone(deps) {
               : await loadOntologyGraph({ includeResources: true });
             if (gen !== v2.resourceTimelineGen || v2.humanResourceTimeline !== true || v2.debugMode === true || stage.isConnected === false) return;
             const nextResGraph = extractResourceGraphPayload(rawRes);
-            if (nextResGraph) {
+            if (nextResGraph && hasResourceGraphProjection(nextResGraph)) {
               v2.resourceTimelineGraph = nextResGraph;
+              v2.graphResourceRetry = null;
               v2.resourceTimelineOffline = false;
             } else {
               v2.resourceTimelineOffline = true;
@@ -3311,6 +3334,8 @@ export function createOntologyZone(deps) {
         };
         const triggerGraphResourceEnrich = async () => {
           if (v2.graphResourceLoading || v2.graphResourceLoadedFor === graph) return;
+          const retrying = v2.graphResourceRetry?.once === true;
+          v2.graphResourceRetry = null;
           v2.graphResourceLoadedFor = graph;
           v2.graphResourceLoading = true;
           v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
@@ -3319,28 +3344,24 @@ export function createOntologyZone(deps) {
             const rawRes = loadGraphResourcesHandler
               ? await loadGraphResourcesHandler({ graph })
               : await loadOntologyGraph({ includeResources: true });
-            if (gen !== v2.graphResourceGen || v2.viewMode !== 'graph' || v2.debugMode === true || stage.isConnected === false) {
+            if (gen !== v2.graphResourceGen) return;
+            if (v2.viewMode !== 'graph' || v2.debugMode === true || stage.isConnected === false) {
               if (v2.graphResourceLoadedFor === graph) v2.graphResourceLoadedFor = null;
               return;
             }
             const nextResGraph = extractResourceGraphPayload(rawRes);
-            if (nextResGraph) {
+            if (nextResGraph && hasResourceGraphProjection(nextResGraph)) {
               v2.resourceTimelineGraph = nextResGraph;
-              const hasLiveRes = nextResGraph.nodes.some((n) => n && typeof n === 'object' && (
-                n.ephemeralResourceProjection === true
-                || n.type === 'resource'
-                || String(n.id || '').startsWith('resource-machine-')
-                || String(n.id || '').startsWith('resource-quota-')
-              ));
-              if (hasLiveRes) {
-                renderOntologyMap(stage, humanCard?._ontologyGraph || graph, localState);
-              }
-            } else if (v2.graphResourceLoadedFor === graph) {
-              v2.graphResourceLoadedFor = null;
+              renderOntologyMap(stage, humanCard?._ontologyGraph || graph, localState);
+            } else {
+              // A base-only response completes this visit. Invalid replies and
+              // transport errors may retry once on redraw, not on every input.
+              v2.graphResourceRetry = { graph, gen, left: false, once: !nextResGraph && !retrying };
             }
           } catch {
-            // Calm fallback when bridge resource endpoint is unavailable; clear marker so returning retries cleanly
-            if (v2.graphResourceLoadedFor === graph) v2.graphResourceLoadedFor = null;
+            if (gen === v2.graphResourceGen && v2.graphResourceLoadedFor === graph) {
+              v2.graphResourceRetry = { graph, gen, left: false, once: !retrying };
+            }
           } finally {
             if (gen === v2.graphResourceGen) v2.graphResourceLoading = false;
           }
@@ -3678,6 +3699,16 @@ export function createOntologyZone(deps) {
               void triggerResourceTimelineLoad();
             }
           });
+        }
+        const retry = v2.graphResourceRetry;
+        if (retry) {
+          // A newer mutation or explicit refresh supersedes this missed sample.
+          if (retry.gen !== v2.graphResourceGen || retry.graph !== graph) v2.graphResourceRetry = null;
+          else if (!graphViewActive) retry.left = true;
+          else if (retry.left || retry.once) {
+            if (retry.left) v2.graphResourceRetry = null;
+            v2.graphResourceLoadedFor = null;
+          }
         }
         if (graphViewActive && v2.debugMode !== true && v2.graphResourceLoadedFor !== graph && !v2.graphResourceLoading) {
           void Promise.resolve().then(() => {
@@ -8587,12 +8618,30 @@ export function createOntologyZone(deps) {
     const clearBootRetry = () => {
       if (bootRetryTimer != null) { clearTimeout(bootRetryTimer); bootRetryTimer = null; }
     };
-    const loadGraph = async ({ diagnosticOnly = false } = {}) => {
+    const retireTimelineRead = () => {
+      const v2 = localState._mapV2;
+      if (!v2?.resourceTimelineLoading) return;
+      v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+      v2.resourceTimelineLoading = false;
+      // A failed automatic reload keeps the old DOM instead of rerendering.
+      if (!disposed && stage.isConnected !== false) stage.querySelector?.('[data-testid="ontology-resource-timeline-loading"]')?.remove?.();
+    };
+    const loadGraph = async ({ diagnosticOnly = false, refreshGen = null, continuing = null } = {}) => {
       // OFF invalidated the first response before a model existed. Replace it
       // once for diagnostics; never retry an already visible startup error.
       if (diagnosticOnly && (notice || card._ontologyGraph || disposed)) return;
       clearBootRetry();
       const generation = ++loadGeneration;
+      retireTimelineRead();
+      // A consecutive explicit reload can receive a post-write sample while
+      // its base is pending. No graph authority or extra read is granted.
+      if (refreshGen != null && continuing && continuing === card._pendingQuotaSample) {
+        const v2 = localState._mapV2;
+        const displayed = continuing.graph;
+        continuing.current = () => !disposed && generation === loadGeneration && card._ontologyReloading
+          && stage.isConnected !== false && card._ontologyGraph === displayed && card._ontologyState === localState
+          && v2.humanResourceTimeline && !v2.debugMode && refreshGen === v2.resourceTimelineGen;
+      }
       invalidateGraphFrames(card, localState._mapV2);
       card._ontologyReloading = true;
       try {
@@ -8622,6 +8671,22 @@ export function createOntologyZone(deps) {
         bootRetryCount = 0;
         notice?.remove();
         notice = null;
+        const v2 = localState._mapV2;
+        if (refreshGen != null && refreshGen === v2?.resourceTimelineGen && authorized
+          && v2.humanResourceTimeline && !v2.debugMode && stage.isConnected !== false) {
+          // Use the loader installed by the accepted graph, not the old menu closure.
+          card._openResourceTimeline();
+          const pending = card._pendingQuotaSample;
+          if (pending && pending.graph === previous) {
+            // Only consecutive, explicitly accepted timeline generations may
+            // follow a write. Unrelated base replacements break this chain.
+            pending.graph = graph;
+            const reader = v2.resourceTimelineGen;
+            pending.current = () => !disposed && generation === loadGeneration && stage.isConnected !== false
+              && card._ontologyGraph === graph && frameGraphByState.get(localState) === graph
+              && v2.humanResourceTimeline && !v2.debugMode && reader === v2.resourceTimelineGen;
+          }
+        }
       } catch (error) {
         if (disposed || generation !== loadGeneration) return;
         if (frameGraphByState.has(localState)) invalidateGraphFrames(card, localState._mapV2);
@@ -8657,6 +8722,7 @@ export function createOntologyZone(deps) {
     };
     card._invalidateOntologyHumanMap = () => {
       const generation = ++loadGeneration;
+      retireTimelineRead();
       clearBootRetry();
       card._ontologyReloading = false;
       invalidateGraphFrames(card, localState._mapV2);
@@ -8666,7 +8732,7 @@ export function createOntologyZone(deps) {
     card._ontologyReload = loadGraph;
     stage._ontologyReloadLog = loadGraph;
     card._renderUnifiedOntologyDebug = (host, nextGraph) => { if (!host) return false; host._unifiedDebugDrawerHost = true; const g = nextGraph || card._ontologyGraph; if (!g) return false; const dState = { ...localState, _mapV2: { ...(localState._mapV2 || {}), debugMode: true } }; return renderOntologyMapV2(host, g, dState); }; // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
-    deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; clearBootRetry(); card._mapV2Cleanup?.(); });
+    deskWindow.registerCleanup(() => { disposed = true; loadGeneration += 1; retireTimelineRead(); clearBootRetry(); card._mapV2Cleanup?.(); });
     void loadGraph();
 
     return card;

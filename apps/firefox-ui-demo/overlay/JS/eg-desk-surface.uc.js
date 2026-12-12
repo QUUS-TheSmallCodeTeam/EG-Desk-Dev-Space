@@ -16165,6 +16165,10 @@
     if (typeof idleQuietPollingOn === 'function' && idleQuietPollingOn()) bindQuietOcclusion(); // EGDESK_IDLE_QUIET_POLLING (default on)
     window.addEventListener('unload', () => {
       disposed = true;
+      if (typeof invalidateResourceUtilizationReads === 'function') {
+        resourceUtilizationState.disposed = true;
+        invalidateResourceUtilizationReads();
+      }
       if (timer) window.clearTimeout(timer);
       pending?.abort();
       if (typeof gadget !== 'undefined' && typeof onHoverRefresh === 'function') gadget.removeEventListener?.('mouseenter', onHoverRefresh);
@@ -34219,6 +34223,10 @@
         error.code = typeof payload?.code === 'string' ? payload.code
           : typeof payload?.error?.code === 'string' ? payload.error.code : null;
         error.conversationId = payload?.conversationId || null;
+        if (path === '/chat/send') {
+          error.requestId = payload?.requestId;
+          error.clientThreadId = payload?.clientThreadId;
+        }
         error.accepted = payload?.accepted;
         error.dispatchStatus = payload?.dispatchStatus;
         error.resumeRequired = payload?.resumeRequired;
@@ -34477,6 +34485,7 @@
     };
 
     async function listLocalHistoryThreads() {
+      const scope = arguments[0];
       const threads = [];
       const seenIds = new Set();
       const seenCursors = new Set();
@@ -34488,6 +34497,8 @@
         for (const thread of page.threads) {
           if (typeof thread?.clientThreadId !== 'string' || !thread.clientThreadId || seenIds.has(thread.clientThreadId)) continue;
           seenIds.add(thread.clientThreadId);
+          observeHistoryBinding(scope?.cids, thread.clientThreadId, thread);
+          if (scope) historyCidLoads.set(thread, scope);
           threads.push(thread);
         }
         if (page.hasMore !== true) return threads;
@@ -34539,8 +34550,17 @@
     // 'board.routed' lines name it), read from the local store only.
     const boardMemberRooms = new Map();
     const BOARD_MEMBER_HISTORY_MAX_PAGES = 20;
+    // The summary object, not its room ID, identifies the read. A list and a
+    // single-room refresh can overlap without sharing a scope or changing the wire data.
+    const historyCidLoads = new WeakMap();
+    function takeHistoryCidLoad(summary) {
+      const scope = historyCidLoads.get(summary);
+      historyCidLoads.delete(summary);
+      return scope?.cids;
+    }
     // Return the owning room ID if its member scan did not reach the last page.
     async function restoreBoardMemberAnswers(summary) {
+      const loading = takeHistoryCidLoad(summary);
       const member = boardMemberRooms.get(summary.clientThreadId);
       if (!member || !getCodexThreadById(state.codex, member.roomId)) return null;
       const messages = [], runs = new Map();
@@ -34550,8 +34570,12 @@
           const page = await fetchJson(`/chat/history?clientThreadId=${encodeURIComponent(summary.clientThreadId)}&afterSeq=${encodeURIComponent(afterSeq)}&limit=100`);
           const normalized = ChatState.normalizeLocalHistoryPage(page, summary.clientThreadId);
           if (!normalized || normalized.localConversationId !== summary.localConversationId) return member.roomId;
+          observeHistoryBinding(loading, summary.clientThreadId, normalized.threadSnapshot);
+          for (const message of normalized.messages) observeHistoryCid(loading, summary.clientThreadId, message.conversationId);
           messages.push(...normalized.messages);
-          for (const run of normalized.runs) if (run.localRunId && run.conversationId && run.runId) {
+          for (const run of normalized.runs) {
+            observeHistoryCid(loading, summary.clientThreadId, run.conversationId);
+            if (!run.localRunId || !run.conversationId || !run.runId) continue;
             const key = JSON.stringify([run.localRunId, run.conversationId, run.runId]);
             if (!runs.has(key) || (run.localSeq || 0) >= (runs.get(key).localSeq || 0)) runs.set(key, run);
           }
@@ -34569,7 +34593,45 @@
       emit();
       return complete ? null : member.roomId;
     }
+    // A list page can precede its detail, and hydrating an existing room may
+    // only add local runs. Neither necessarily creates a native binding.
+    function observeHistoryBinding(loading, clientThreadId, thread) {
+      observeHistoryCid(loading, clientThreadId, thread?.conversationId);
+      observeHistoryCid(loading, clientThreadId, thread?.retainedNativeBinding?.conversationId);
+    }
+    // The message window can outlive the corresponding run in the projection.
+    // Only read ownership metadata from rows belonging to this history page.
+    function observeHistoryRowCids(loading, clientThreadId, localConversationId, rows) {
+      if (!Array.isArray(rows)) return;
+      for (const row of rows) {
+        if (!row || (row.clientThreadId && row.clientThreadId !== clientThreadId)
+            || (row.localConversationId && row.localConversationId !== localConversationId)) continue;
+        observeHistoryCid(loading, clientThreadId, row.conversationId);
+      }
+    }
+    function observeHistoryCid(loading, clientThreadId, cid) {
+      if (!clientThreadId || typeof cid !== 'string' || !cid.trim()) return;
+      if (loading) {
+        if (!loading.size) {
+          if (!state.codex.loadingHistoryCids) {
+            Object.defineProperty(state.codex, 'loadingHistoryCids', { value: new Set(), configurable: true });
+          }
+          state.codex.loadingHistoryCids.add(loading);
+        }
+        // A repeated CID with different owners is not exclusive to either one.
+        const owner = loading.get(cid);
+        if (owner === clientThreadId || owner === null) return;
+        loading.set(cid, owner === undefined ? clientThreadId : null);
+      }
+      state.codex.pendingFirstSendCids?.forEach(cids => {
+        if (cids.clientThreadId !== clientThreadId) cids.add(cid);
+      });
+    }
+    function releaseHistoryCids(loading) {
+      if (state.codex.loadingHistoryCids?.delete(loading) && !state.codex.loadingHistoryCids.size) delete state.codex.loadingHistoryCids;
+    }
     async function loadLocalHistoryThread(summary) {
+      const loading = takeHistoryCidLoad(summary);
       const clientThreadId = summary.clientThreadId;
       let afterSeq = 0;
       const seenCursors = new Set();
@@ -34596,6 +34658,9 @@
             legacyHistoryRecords.find(record => record.clientThreadId === clientThreadId));
         }
         if (current?.localConversationId && current.localConversationId !== normalized.localConversationId) throw new Error('로컬 기록의 대화방 식별자가 바뀌었습니다.');
+        observeHistoryBinding(loading, clientThreadId, normalized.threadSnapshot);
+        observeHistoryRowCids(loading, clientThreadId, normalized.localConversationId, normalized.messages);
+        for (const run of normalized.runs) observeHistoryCid(loading, clientThreadId, run.conversationId);
         updateThreadById(clientThreadId, () => {
           const next = ChatState.hydrateLocalChatThread(current, normalized, { liveFenceRevision });
           const bounded = next.type === 'group' && next.conversationId && normalized.events.some(event =>
@@ -34604,6 +34669,19 @@
           return { ...next, ...(bounded && { executionBounded: true }), routing: ThreadRouting.routingWithEvents(current?.routing, normalized.events) };
         });
         for (const [memberThreadId, member] of BoardThread.boardRoutedMembers(normalized.events)) boardMemberRooms.set(memberThreadId, { ...member, roomId: clientThreadId });
+        // A recipient can start after the list was read. Attribute a started
+        // route to its own wire ID, never a member's CID to the lead room.
+        for (const event of normalized.events) {
+          if (event.event !== 'board.routed' || !Array.isArray(event.details?.recipients)) continue;
+          for (const row of event.details.recipients) {
+            if (row?.status !== 'started' || !row.conversationId) continue;
+            const lead = row.reason === 'lead' && row.clientThreadId === clientThreadId && row.runId;
+            const member = boardMemberRooms.get(row.clientThreadId);
+            if (lead || (member?.roomId === clientThreadId && member.profileId === row.profileId)) {
+              observeHistoryCid(loading, row.clientThreadId, row.conversationId);
+            }
+          }
+        }
         emit();
         if (!normalized.hasMore) return;
         const nextSeq = Number(normalized.nextCursor);
@@ -34618,12 +34696,23 @@
     async function refreshLocalHistoryForThread(thread) {
       const clientThreadId = ChatState.clientThreadBinding(thread);
       if (!clientThreadId || clientThreadId !== thread?.id) return false;
+      const loading = new Map();
       try {
         const head = await fetchJson(`/chat/history?clientThreadId=${encodeURIComponent(clientThreadId)}&afterSeq=0&limit=1`);
         if (!head?.thread?.localConversationId) return false;
-        await loadLocalHistoryThread({ ...head.thread, clientThreadId });
+        observeHistoryBinding(loading, clientThreadId, head.thread);
+        // limit=1 limits events, not the projected runs or messages.
+        if (head.protocolVersion === 1 && head.thread.clientThreadId === clientThreadId
+            && typeof head.thread.localConversationId === 'string') {
+          observeHistoryRowCids(loading, clientThreadId, head.thread.localConversationId, head.runs);
+          observeHistoryRowCids(loading, clientThreadId, head.thread.localConversationId, head.messages);
+        }
+        const summary = { ...head.thread, clientThreadId };
+        historyCidLoads.set(summary, { cids: loading });
+        await loadLocalHistoryThread(summary);
         return true;
       } catch { return false; }
+      finally { releaseHistoryCids(loading); }
     }
 
     function queueLocalHistoryRetry() {
@@ -34643,12 +34732,13 @@
       if (localLoadPromise) return localLoadPromise;
       if (!force && state.codex.localHistoryStatus === 'error' && Date.now() - lastLocalLoadAt < 30000) return false;
       lastLocalLoadAt = Date.now();
+      const scope = { cids: new Map() };
       localLoadPromise = (async () => {
         state.codex.localHistoryStatus = 'loading';
         emit();
         let stage = 'list';
         try {
-          let summaries = await listLocalHistoryThreads();
+          let summaries = await listLocalHistoryThreads(scope);
           const existing = new Set(summaries.map(thread => thread.clientThreadId));
           const acknowledged = new Map();
           if (state.codex.legacyChatBackupKey) for (const record of legacyHistoryRecords) {
@@ -34664,7 +34754,7 @@
           }
           if (acknowledged.size) {
             stage = 'list';
-            summaries = await listLocalHistoryThreads();
+            summaries = await listLocalHistoryThreads(scope);
             const visible = new Set(summaries.map(thread => thread.clientThreadId));
             if ([...acknowledged.keys()].some(clientThreadId => !visible.has(clientThreadId))) throw new Error('가져온 로컬 기록을 목록에서 확인하지 못했습니다.');
             for (const importId of acknowledged.values()) confirmedLegacyImports.add(importId);
@@ -34704,7 +34794,11 @@
         }
       })();
       try { return await localLoadPromise; }
-      finally { localLoadPromise = null; }
+      finally {
+        if (scope.cids.size) releaseHistoryCids(scope.cids);
+        scope.cids = null; // Disarm unread summaries on partial lists, imports and early exits.
+        localLoadPromise = null;
+      }
     }
 
     const scheduleReconnect = () => {
@@ -37747,6 +37841,13 @@
           return;
         }
         const nextThreads = state.codex.threads.filter((entry) => entry.id !== threadId);
+        // History may have supplied this binding without a run, or an account
+        // switch may already have cleared both protocol records. Keep just the
+        // departing IDs in each overlapping first send's existing snapshot.
+        state.codex.pendingFirstSendCids?.forEach(cids => {
+          if (thread.conversationId) cids.add(thread.conversationId);
+          if (thread.retainedNativeBinding?.conversationId) cids.add(thread.retainedNativeBinding.conversationId);
+        });
         if (typeof quietSuggestRetryCancelThread === 'function') quietSuggestRetryCancelThread(threadId);
         state.codex.threads = nextThreads;
         // The bridge deletes the conversation: what it holds for it while it lives, its saved history, a run still working in it (interrupted)
@@ -38223,7 +38324,7 @@
         const sendOwnerCurrent = () => !sendOwnerWatch || sendIdentityCurrent()
           && state.codex.activeThreadId === activeThread.id && (state.codex.activityRoomGeneration || 0) === sendRoomGeneration
           && ChatState.clientThreadBinding(getCodexThreadById(state.codex, activeThread.id)) === sendBinding;
-        let briefingProof = null, stopBoardWatch = null;
+        let briefingProof = null, stopBoardWatch = null, priorCids = null;
         try {
         let reservation = memoAskSendReservations.get(activeThread?.id);
         if (reservation && !reservation.scope.current()) {
@@ -38354,6 +38455,20 @@
           return !view.blocked && (!view.persistent || !!owner && !reservation && !groupSend);
         };
         if (!persistentSendCurrent()) return reportBoardBlock(ChatState.PERSISTENT_RESELECT);
+        // Only a first send can recover a CID from a failure. An account switch
+        // or room replacement while it waits must not free a previously owned CID.
+        if (!activeThread.conversationId) {
+          priorCids = new Set(state.codex.threads.flatMap(thread => [thread.conversationId, thread.retainedNativeBinding?.conversationId]));
+          priorCids.clientThreadId = sendBinding;
+          // Hold only a reference for a load already in progress. Later pages
+          // feed this send directly, including loads that start after it.
+          if (state.codex.loadingHistoryCids) priorCids.loading = [...state.codex.loadingHistoryCids];
+          // Non-enumerable, scoped to preparation through settlement, never persisted.
+          if (!state.codex.pendingFirstSendCids) {
+            Object.defineProperty(state.codex, 'pendingFirstSendCids', { value: new Set(), configurable: true });
+          }
+          state.codex.pendingFirstSendCids.add(priorCids);
+        }
         let submittedDraft;
         try { submittedDraft = ChatState.snapshotChatDraft(activeThread, draftText, state.codex.threadDraftRevisions[activeThread.id] || 0); }
         catch {
@@ -38535,6 +38650,7 @@
         if (memoSendBlocked()) { epochScope.finish(token); return; }
         if (briefingProof && !briefingProof.current()) { failBriefingSend(); return; }
         if (!persistentSendCurrent()) { epochScope.finish(token); return reportBoardBlock(ChatState.PERSISTENT_RESELECT); }
+        let submittedRequest = null, boardPlan = null, roomsAtPost = null;
         const registerPending = () => {
           // The first send ties the room to its engine (D3) and makes it the app's recent one (D4).
           updateThreadById(activeThread.id, thread => ({ ...thread, engineId, sendError: null, ...(submittedBoard && { boardSubmitNotice: null }),
@@ -38545,6 +38661,7 @@
             ...(engineId === 'claude' ? { engineProfileId: token.profile } : {}),
             authorName: authorProfile ? authorProfile.name : engineId === 'claude' ? 'Claude' : 'Codex', ...(authorProfile?.avatar ? { authorAvatar: authorProfile.avatar } : {}) }, state.codex.authStatus, engineId,
             ChatState.roomAccountScope(activeThread, state.codex).accountKey); // L1 c24: the request carries the room's own account (the default's with the flag off)
+          submittedRequest = protocol.requests[requestId];
           appendMessageToThread(activeThread.id, createCodexMessage('user', content, 'submitting', {
             readBy: [SELF_MEMBER], requestId, inputReferences,
           }), { countUnread: false });
@@ -38614,7 +38731,7 @@
             if (memoSendBlocked()) { epochScope.finish(token); return; }
             if (!submittedBoard) registerPending();
           }
-          let boardPlan = null, boardRecipients = [];
+          let boardRecipients = [];
           if (submittedBoard) {
             // Finish planning from the original text and current eligible history,
             // BEFORE adding the optimistic row or clearing the composer. There
@@ -38644,6 +38761,10 @@
           if (!currentSelection || (chatRequest.effort === 'persistent' && !restorePersistent)) {
             throw Object.assign(new Error(ChatState.PERSISTENT_RESELECT), { accepted: false, code: 'PERSISTENT_RESELECT' });
           }
+          // Preparation may have admitted a neighbor since entry. The surface
+          // replaces room records; retain only the list of references for a
+          // first ordinary send, never copy messages or scan protocol history here.
+          if (priorCids && !boardPlan && !restorePersistent && state.codex.threads.length > 1) roomsAtPost = state.codex.threads.slice();
           const pendingSend = boardPlan
             ? fetchJson(boardPlan.path, { method: 'POST', signal: token.signal, body: JSON.stringify(boardPlan.body) })
               .then(answer => epochScope.valid(token) ? acceptBoardSend(activeThread.id, answer, requestId, boardRecipients) : answer)
@@ -38707,6 +38828,8 @@
             error.code = typeof result.code === 'string' ? result.code
               : typeof result.error?.code === 'string' ? result.error.code : null;
             error.conversationId = result.conversationId || null;
+            error.requestId = result.requestId;
+            error.clientThreadId = result.clientThreadId;
             error.accepted = result.accepted;
             error.dispatchStatus = result.dispatchStatus;
             error.resumeRequired = result.resumeRequired;
@@ -38719,6 +38842,9 @@
             if (briefingProof && sendOwnerCurrent()) updateThreadById(activeThread.id, thread => ({ ...thread,
               sendError: thread.sendError || '고정 근거와 대화 연결을 확인하지 못해 전송하지 않았습니다.' }));
             return { requestId, accepted: false, status: 'failed' };
+          }
+          if (request !== submittedRequest || request.requestId !== requestId || request.clientThreadId !== sendBinding || request.localThreadId !== activeThread.id) {
+            return { requestId, accepted: false, status: 'unconfirmed' };
           }
           if (restorePersistent && ChatState.persistentEventAccepted(protocol, request, activeThread)) {
             restorePersistent(getCodexThreadById(state.codex, activeThread.id));
@@ -38746,6 +38872,12 @@
             }));
             return { requestId, accepted: eventAccepted, status: eventAccepted ? 'accepted' : 'unconfirmed' };
           }
+          // A late HTTP error cannot change an already settled turn or the next selection.
+          if (request.runId) {
+            clearAcceptedClaudeDraft(); clearBoardSubmittedDraft();
+            return { requestId, accepted: request.status === 'accepted', status: request.status };
+          }
+          if (request.status === 'failed' || request.status === 'reconciled') return { requestId, accepted: false, status: request.status };
           // u5: only the 409 (a native thread that has no Browser tools) is "made before the tools"; the 503 (the engine's tool contract is not verified) keeps the runtime's own message
           if (error.code === 'BROWSER_TOOLS_UNAVAILABLE' && error.status === 409) {
             error.message = '이 대화는 브라우저 조작 도구가 등록되기 전에 만들어졌습니다. 기존 기록과 초안은 유지됩니다. 새 대화를 만든 뒤 브라우저에서 이번 실행의 조작 대상을 다시 선택해 주세요.';
@@ -38781,13 +38913,26 @@
           const endedText = engineId === 'claude' && typeof ChatState.chatStatelessEndedText === 'function' ? ChatState.chatStatelessEndedText(error.code, activeThread) : null;
           if (endedText) error.message = endedText;
           if (error.code === 'RESOLUTION_EXPIRED') expireContextSuggestions(activeThread.id);
-          // A failed or mismatched one-shot response is not a native binding.
-          if (error.conversationId && !restorePersistent) {
-            request.conversationId = error.conversationId;
-            updateThreadById(activeThread.id, thread => ({ ...thread, conversationId: error.conversationId, ...ChatState.nativeBindingForRun(thread, { conversationId: error.conversationId, accountKey: request.accountKey }) }));
+          // A first ordinary send can learn its own CID even if turn/start failed.
+          // A failure cannot move an existing binding or import a Board member's CID.
+          const room = getCodexThreadById(state.codex, activeThread.id);
+          const cid = error.conversationId;
+          const occupies = other => other.conversationId === cid || other.retainedNativeBinding?.conversationId === cid;
+          // A neighbor may have been accepted and deleted entirely during the
+          // POST. Its request or run still identifies the original local/wire pair.
+          const foreign = record => record?.conversationId === cid && (
+            (record.localThreadId != null && record.localThreadId !== room.id) ||
+            (record.clientThreadId != null && record.clientThreadId !== sendBinding));
+          if (!restorePersistent && !boardPlan && typeof cid === 'string' && cid.trim()
+              && !activeThread.conversationId && !request.conversationId && room && !room.conversationId && !ChatState.nativeBindingHeld(room)
+              && (error.requestId == null || error.requestId === requestId) && (error.clientThreadId == null || error.clientThreadId === sendBinding)
+              && priorCids && !priorCids.has(cid)
+              && !priorCids.loading?.some(load => load.has(cid) && load.get(cid) !== sendBinding)
+              && !roomsAtPost?.some(occupies) && !state.codex.threads.some(occupies)
+              && !Object.values(protocol.requests).some(foreign) && !Object.values(protocol.runs).some(foreign)) {
+            request.conversationId = cid;
+            updateThreadById(activeThread.id, thread => ({ ...thread, conversationId: cid, ...ChatState.nativeBindingForRun(thread, { conversationId: cid, accountKey: request.accountKey }) }));
           }
-          // An event can prove acceptance before a failed/late HTTP response arrives.
-          if (request.runId) { clearAcceptedClaudeDraft(); clearBoardSubmittedDraft(); }
           if (!request.runId) {
             request.status = ChatState.submissionFailureStatus(error);
             if (request.status === 'unconfirmed') clearBoardSubmittedDraft();
@@ -38817,7 +38962,12 @@
           if (restorePersistent) ChatState.finishPersistentPost(protocol.requests[requestId]);
           receiptWatch?.dispose(); epochScope.finish(token); if (epochScope.valid(token)) emit();
         }
-        } finally { stopBoardWatch?.(); briefingProof?.dispose(); editedDraftWatch?.release(); sendOwnerWatch?.release(); }
+        } finally {
+          if (priorCids && state.codex.pendingFirstSendCids?.delete(priorCids)) {
+            if (!state.codex.pendingFirstSendCids.size) delete state.codex.pendingFirstSendCids;
+          }
+          stopBoardWatch?.(); briefingProof?.dispose(); editedDraftWatch?.release(); sendOwnerWatch?.release();
+        }
       },
     };
   }
@@ -58527,6 +58677,8 @@
   // EGD-RESOURCE-UTILIZATION-INSIGHT-BEGIN
   const RESOURCE_UTILIZATION_TTL_MS = 15000;
   const resourceUtilizationState = {
+    revision: 0,
+    disposed: false,
     fetchedAt: -Infinity,
     payload: null,
     inFlight: null,
@@ -58960,87 +59112,93 @@
   }
 
   async function syncResourceUtilizationPopoverInsight(detail, { closePopover = null, force = false } = {}) {
+    const cache = resourceUtilizationState;
+    if (cache.disposed || detail?.isConnected === false) return null;
     const ui = ensureResourceUtilizationRow(detail, closePopover);
     if (!ui) return null;
     const nowMs = typeof Date?.now === 'function' ? Date.now() : 0;
-    if (!force && (nowMs - resourceUtilizationState.fetchedAt) < RESOURCE_UTILIZATION_TTL_MS) {
-      applyResourceUtilizationInsight(ui, resourceUtilizationState.payload);
-      return resourceUtilizationState.payload;
+    if (!force && (nowMs - cache.fetchedAt) < RESOURCE_UTILIZATION_TTL_MS) {
+      applyResourceUtilizationInsight(ui, cache.payload);
+      return cache.payload;
     }
-    if (resourceUtilizationState.inFlight) {
-      const payload = await resourceUtilizationState.inFlight;
-      applyResourceUtilizationInsight(ui, payload);
-      return payload;
-    }
-    const run = (async () => {
-      const controller = typeof AbortController === 'function' ? new AbortController() : null;
-      const timeoutId = controller && typeof window?.setTimeout === 'function'
-        ? window.setTimeout(() => { try { controller.abort(); } catch {} }, 2500)
-        : null;
-      try {
-        const response = await fetch(resolveResourceUtilizationUrl(), {
-          method: 'GET',
-          cache: 'no-store',
-          ...(controller ? { signal: controller.signal } : {}),
-        });
-        if (!response?.ok) return null;
-        const payload = await response.json();
-        return payload && typeof payload === 'object' ? payload : null;
-      } catch {
-        return null;
-      } finally {
-        if (timeoutId !== null && typeof window?.clearTimeout === 'function') {
-          window.clearTimeout(timeoutId);
-        }
-      }
-    })();
-    resourceUtilizationState.inFlight = run;
+    const revision = cache.revision;
+    const owner = !cache.inFlight;
+    const run = cache.inFlight ??= readResourceUtilizationPayload(2500);
     try {
       const payload = await run;
-      resourceUtilizationState.payload = payload;
-      resourceUtilizationState.fetchedAt = typeof Date?.now === 'function' ? Date.now() : nowMs;
+      // The owner and every shared reader must respect the same invalidation.
+      if (revision !== cache.revision || detail.isConnected === false) return null;
+      if (owner) {
+        cache.payload = payload;
+        cache.fetchedAt = typeof Date?.now === 'function' ? Date.now() : nowMs;
+      }
       applyResourceUtilizationInsight(ui, payload);
       return payload;
     } finally {
-      if (resourceUtilizationState.inFlight === run) resourceUtilizationState.inFlight = null;
+      if (owner && cache.inFlight === run) cache.inFlight = null;
     }
   }
 
   function clearResourceUtilizationPopoverInsight(detail) {
-    resourceUtilizationState.payload = null;
-    resourceUtilizationState.fetchedAt = -Infinity;
-    resourceUtilizationState.inFlight = null;
-    if (detail?._resourceUtilizationUi) {
+    invalidateResourceUtilizationReads();
+    if (detail?._resourceUtilizationUi && detail.isConnected !== false && !resourceUtilizationState.disposed) {
       applyResourceUtilizationInsight(detail._resourceUtilizationUi, null);
     }
   }
 
   async function notifyResourceUtilizationChanged() {
-    resourceUtilizationState.fetchedAt = -Infinity;
-    resourceUtilizationState.inFlight = null;
+    if (resourceUtilizationState.disposed) return null;
+    const revision = invalidateResourceUtilizationReads();
     let freshPayload = null;
     const detail = document?.getElementById?.('egd-resource-detail') || null;
-    if (detail) {
-      try {
-        freshPayload = await syncResourceUtilizationPopoverInsight(detail, { force: true });
-      } catch {
-        freshPayload = null;
-      }
-    }
-    const ontoCards = Array.from(document?.querySelectorAll?.('.egd-ontology-card') || []);
-    const needsOntoFetch = !freshPayload && ontoCards.some((ontoCard) => {
+    const current = () => revision === resourceUtilizationState.revision && detail?.isConnected !== false;
+    // Retire pre-mutation reads before awaiting the refresh: an old reply
+    // during a tab switch must not look like a new graph publication.
+    const targets = Array.from(document?.querySelectorAll?.('.egd-ontology-card') || [], (ontoCard) => {
       const v2 = ontoCard?._ontologyState?._mapV2;
-      return Boolean(v2 && (v2.humanResourceTimeline === true || isOntologyVisualGraphView(v2)));
+      if (!v2 || ontoCard.isConnected === false) return { active: () => false };
+      if (v2.graphResourceLoading) {
+        v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
+        v2.graphResourceLoading = false;
+        v2.graphResourceLoadedFor = null;
+      }
+      if (v2.resourceTimelineLoading) {
+        v2.resourceTimelineGen = (v2.resourceTimelineGen || 0) + 1;
+        v2.resourceTimelineLoading = false;
+      }
+      const graph = ontoCard._ontologyGraph;
+      const resourceGraph = v2.resourceTimelineGraph;
+      // Both loaders replace the shared graph on success. Starting a read or
+      // switching tabs does not supersede a confirmed mutation snapshot.
+      const unchanged = () => ontoCard.isConnected !== false && ontoCard._ontologyState?._mapV2 === v2
+        && resourceGraph === v2.resourceTimelineGraph;
+      const active = () => unchanged() && graph === ontoCard._ontologyGraph;
+      // A newly accepted timeline can join this post-write GET. Never grant
+      // the old graph authority to mark its replacement as loaded.
+      const pending = { graph };
+      ontoCard._pendingQuotaSample = pending;
+      const subscribed = () => unchanged() && pending.current?.() === true;
+      return { ontoCard, v2, active, pending, subscribed };
     });
-    if (needsOntoFetch) {
-      try {
-        const res = await fetch(resolveResourceUtilizationUrl('/v1/resource-utilization'), { method: 'GET', cache: 'no-store' });
-        if (res?.ok) {
-          const parsed = await res.json();
-          if (parsed && typeof parsed === 'object') freshPayload = parsed;
+    try {
+      if (detail) {
+        try {
+          freshPayload = await syncResourceUtilizationPopoverInsight(detail, { force: true });
+        } catch {
+          freshPayload = null;
         }
-      } catch {
-        freshPayload = null;
+      }
+      if (!current()) return null;
+      const needsOntoFetch = !freshPayload && targets.some(({ v2, active, subscribed }) =>
+        subscribed?.() || (active() && (v2.humanResourceTimeline === true || isOntologyVisualGraphView(v2))));
+      if (needsOntoFetch) {
+        // A graph-only retry must not replace the popover's cached failure.
+        freshPayload = await readResourceUtilizationPayload();
+        if (!current()) return null;
+      }
+    } finally {
+      for (const { ontoCard, pending } of targets) {
+        if (ontoCard && ontoCard._pendingQuotaSample === pending) delete ontoCard._pendingQuotaSample;
       }
     }
     const freshResourceNodes = freshPayload && typeof freshPayload === 'object'
@@ -59049,29 +59207,69 @@
         ...(Array.isArray(freshPayload.ontologyResourceFacts) ? freshPayload.ontologyResourceFacts : []),
       ]
       : [];
-    for (const ontoCard of ontoCards) {
-      const v2 = ontoCard?._ontologyState?._mapV2;
-      if (!v2 || typeof v2 !== 'object') continue;
+    for (const { ontoCard, v2, active, subscribed } of targets) {
+      if (!current()) return null;
+      const original = active();
+      if (typeof v2 !== 'object' || (!original && !subscribed?.())) continue;
       if (freshResourceNodes.length > 0) {
         v2.resourceTimelineGraph = { nodes: freshResourceNodes };
         v2.resourceTimelineOffline = false;
       } else {
         v2.resourceTimelineGraph = null;
+        if (!original) v2.resourceTimelineOffline = true;
       }
       const graphViewActive = isOntologyVisualGraphView(v2);
-      v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
-      v2.graphResourceLoading = false;
-      v2.graphResourceLoadedFor = freshResourceNodes.length > 0 ? (ontoCard._ontologyGraph || null) : null;
+      // Let a later graph read publish if it succeeds, just like the timeline.
+      if (original && !v2.graphResourceLoading) {
+        v2.graphResourceGen = (v2.graphResourceGen || 0) + 1;
+        v2.graphResourceLoadedFor = freshResourceNodes.length > 0 ? (ontoCard._ontologyGraph || null) : null;
+      }
       if ((v2.humanResourceTimeline === true || graphViewActive) && typeof ontoCard._ontologyRender === 'function') {
         try { ontoCard._ontologyRender(); } catch {}
       }
     }
+    if (!current()) return null;
     try {
       if (typeof window?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         window.dispatchEvent(new CustomEvent('egdesk:resource-quotas-changed', { detail: { updatedAt: Date.now() } }));
       }
     } catch {}
     return freshPayload;
+  }
+
+  function invalidateResourceUtilizationReads() {
+    const cache = resourceUtilizationState;
+    cache.revision = (cache.revision || 0) + 1;
+    cache.payload = null;
+    cache.fetchedAt = -Infinity;
+    cache.inFlight = null;
+    for (const cancel of cache.pendingReads || []) cancel();
+    cache.pendingReads?.clear();
+    return cache.revision;
+  }
+
+  async function readResourceUtilizationPayload(timeoutMs = 0) {
+    const pending = resourceUtilizationState.pendingReads ??= new Set();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timeoutId = timeoutMs && controller && typeof window?.setTimeout === 'function'
+      ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
+    const cancel = () => {
+      if (timeoutId !== null) window.clearTimeout?.(timeoutId);
+      controller?.abort();
+    };
+    pending.add(cancel);
+    try {
+      const response = await fetch(resolveResourceUtilizationUrl('/v1/resource-utilization'), {
+        method: 'GET', cache: 'no-store', ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!response?.ok || controller?.signal.aborted) return null;
+      const payload = await response.json();
+      return !controller?.signal.aborted && payload && typeof payload === 'object' ? payload : null;
+    } catch {
+      return null;
+    } finally {
+      if (pending.delete(cancel) && timeoutId !== null) window.clearTimeout?.(timeoutId);
+    }
   }
   // EGD-RESOURCE-UTILIZATION-INSIGHT-END
 

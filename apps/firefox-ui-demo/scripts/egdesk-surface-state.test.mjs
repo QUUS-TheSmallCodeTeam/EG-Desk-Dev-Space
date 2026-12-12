@@ -17601,7 +17601,7 @@ test('await plan card: the bridge places the card, approves only after the confi
   await api.loadTaskPlans();
   assert.equal(state.codex.planProposals.plans.length, 3, 'a refused list read changes nothing');
 
-  assert.match(surfaceSource, /            \/\/ CHAT-06 Await: an Agent proposed a plan; its approval card goes under this run's answer\.\n            if \(run && event\.event === 'plan\.proposed'\) planProposalFrame\(run, event\.details\);\n            if \(run\) \{ syncProtocolRun\(run\); emit\(\); \}/);
+  assert.match(surfaceSource, /            \/\/ CHAT-06 Await: an Agent proposed a plan; its approval card goes under this run's answer\.\n            if \(run && event\.event === 'plan\.proposed'\) planProposalFrame\(run, event\.details\);[\s\S]*?if \(run\) \{ syncProtocolRun\(run\); emit\(\); \}/);
   assert.match(surfaceSource, /state\.codex\.taskResume = null;\n        state\.codex\.planProposals = ChatState\.createPlanProposals\(\);/, 'plans belong to the account that saw them');
 });
 
@@ -20783,7 +20783,8 @@ test('Board saves keep versions: a 409 never overwrites, the list reads 직접 �
   const apply = storeDeclaration('applyBoardBodyLocally');
   assert.match(apply, /if \(body\?\.agenda\?\.id !== boardId\) return false;/);
   assert.match(apply, /const name = \(typeof title === 'string' && title\.trim\(\)\) \|\| meta\.title \|\| body\.agenda\.title \|\| '보드';/);
-  assert.match(apply, /if \(!\(await completeAgendaClose\(\{ projectionId: projection\.id \}\)\)\) return false;\n    return !!switchAgenda\(boardId\);/);
+  assert.match(apply, /completeAgendaClose\(\{ projectionId: projection\.id, restoring: true \}\)/);
+  assert.match(apply, /switchAgenda\(boardId, \{ focus \}\)/);
   const css = readFileSync(new URL('../overlay/CSS/eg-desk-surface.uc.css', import.meta.url), 'utf8');
   for (const selector of ['.egd-store-panel {', '#egd-desk-history, #egd-board-history {', '#egd-board-conflict {', '.egd-store-panel button.egd-store-row[aria-pressed="true"]']) assert.ok(css.includes(selector), selector);
   assert.match(css, /#egd-desk-recovery,\n    #egd-desk-history, #egd-board-history, #egd-board-conflict,/, 'dark mode gives the panels the dark native controls');
@@ -26973,6 +26974,500 @@ test('persistent: refusal, stale support, non-manual dispatch and a changed sele
   assert.equal((await f.send()).accepted, true); assert.equal(f.posts[0].body.effort, 'low');
 });
 
+test('persistent: an ordinary refusal cannot replace the verified conversation or its request; an explicit next turn keeps the slot', async () => {
+  for (const own of [false, true]) for (const cid of ['different', 'original', null]) for (const thrown of [false, true]) {
+    const f = persistentSurfaceFixture(), slot = own ? addPersistentSlot(f).id : 'codex-default';
+    const key = own ? Chat.codexSlotAccountKey(slot, f.codex) : f.codex.codexAccountKey;
+    Object.assign(f.thread, { conversationId: 'original', engineProfileId: slot, bindingAccountKey: key, bindingState: 'verified' });
+    f.codex.roomAccountMode = 'on';
+    const failure = { accepted: false, code: 'EFFORT_UNSUPPORTED', conversationId: cid };
+    if (thrown) f.transport = () => { throw Object.assign(Error('refused'), failure, { status: 400 }); };
+    else f.reply = failure;
+    const rejected = await f.send();
+    assert.equal(rejected.status, 'failed'); assert.equal(f.posts.length, 1);
+    const request = f.codex.chatProtocol.requests[rejected.requestId];
+    assert.equal(request.conversationId, 'original'); assert.equal(request.status, 'failed');
+    const room = f.room();
+    assert.deepEqual([room.conversationId, room.engineProfileId, room.bindingState, room.bindingAccountKey], ['original', slot, 'verified', key]);
+    assert.ok(Chat.canResumeNativeThread(room, f.codex.authStatus, f.codex));
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+    f.bridge.setThreadEffort('fixture', 'low', true);
+    f.transport = null; f.reply = { accepted: true, conversationId: 'original', engineProfileId: slot, runId: 'fresh' };
+    assert.equal((await f.send()).accepted, true);
+    assert.deepEqual(f.posts.map(row => row.body.conversationId), ['original', 'original']);
+    assert.notEqual(f.posts[1].body.requestId, rejected.requestId); assert.equal(request.status, 'failed');
+  }
+});
+
+test('persistent: a first failure can recover its own CID, never another request, room, or replaced submission', async () => {
+  for (const fault of ['none', 'unknown', 'request', 'room', 'taken', 'replaced', 'rejected', 'one-shot']) {
+    const f = persistentSurfaceFixture(), protocol = f.codex.chatProtocol;
+    if (fault === 'one-shot') f.button().props.onclick();
+    f.transport = () => {
+      const { requestId, clientThreadId } = f.posts[0].body;
+      f.reply = { accepted: false, requestId, clientThreadId, code: 'CONVERSATION_REQUIRED', conversationId: 'recovered' };
+      if (fault === 'unknown') f.reply.resumeRequired = true;
+      if (fault === 'request') f.reply.requestId = 'elsewhere';
+      if (fault === 'room') f.reply.clientThreadId = 'elsewhere';
+      if (fault === 'taken') f.codex.threads.push({ id: 'other', conversationId: 'recovered', messages: [] });
+      if (fault === 'replaced') protocol.requests[requestId] = { ...protocol.requests[requestId] };
+      if (fault === 'rejected') protocol.requests[requestId].status = 'failed';
+    };
+    const result = await f.send(), request = protocol.requests[f.posts[0].body.requestId];
+    assert.equal(f.posts.length, 1); assert.equal(result.accepted, false);
+    const expected = ['none', 'unknown'].includes(fault) ? 'recovered' : null;
+    assert.equal(f.room().conversationId, expected, fault); assert.equal(request.conversationId, expected, fault);
+    if (fault === 'unknown') assert.equal(request.status, 'unconfirmed');
+    if (fault === 'replaced') assert.equal(request.status, 'submitting');
+  }
+});
+
+test('persistent: another room can acquire an active or held CID during input preparation and leave before refusal', async () => {
+  for (const held of [false, true]) for (const replace of [false, true]) {
+    const f = persistentSurfaceFixture(), key = f.codex.codexAccountKey;
+    const neighbor = { ...f.thread, id: 'other', conversationId: 'taken', bindingState: 'verified', bindingAccountKey: key };
+    f.whenPreparing = () => f.codex.threads.push(held ? Chat.detachNativeThread(neighbor, key, 'switch') : neighbor);
+    f.transport = () => {
+      assert.equal(f.codex.threads[1].conversationId || f.codex.threads[1].retainedNativeBinding.conversationId, 'taken');
+      if (replace) f.codex.threads[1] = { ...neighbor, conversationId: 'replacement' };
+      else f.codex.threads.pop();
+      f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: 'taken' };
+    };
+    const result = await f.send(); assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(f.room().conversationId, null); assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, null);
+  }
+});
+
+test('persistent: a deleted neighbor’s HTTP or event acceptance still owns its CID when an overlapping send fails', async () => {
+  for (const event of [false, true]) for (const unique of [false, true]) {
+    const f = persistentSurfaceFixture(), protocol = f.codex.chatProtocol, removed = [];
+    f.codex.messageThreadMap = {};
+    f.codex.threads.push({ ...f.thread, id: 'other', clientBindingId: 'other-wire', messages: [] });
+    const remove = requestProjectBridgeMethod('deleteThread', { ...f.deps, ForgetQueue: () => ({ enqueue: key => removed.push(key) }) });
+    Chat.registerChatRequest(protocol, { requestId: 'neighbor', localThreadId: 'other', clientThreadId: 'other-wire' }, f.codex.authStatus);
+    const sent = Promise.withResolvers(), gate = Promise.withResolvers();
+    f.transport = () => { sent.resolve(); return gate.promise; };
+    const waiting = f.send(); await sent.promise;
+    const receipt = { requestId: 'neighbor', clientThreadId: 'other-wire', conversationId: 'taken', runId: 'turn', answerId: 'taken/turn' };
+    const run = event ? Chat.reduceChatEvent(protocol, envelope('run.started', 1, {}, receipt))
+      : Chat.acceptChatRequest(protocol, { ...receipt, accepted: true }, 'neighbor');
+    f.deps.syncProtocolRun(run); assert.equal(f.codex.threads[1].conversationId, 'taken');
+    remove('other', { confirmed: true }); assert.deepEqual(removed, ['other-wire']); assert.equal(f.codex.threads.length, 1);
+    const { requestId, clientThreadId } = f.posts[0].body;
+    gate.reject(Object.assign(Error('refused'), { status: 409, accepted: false, requestId, clientThreadId, conversationId: unique ? 'own' : 'taken' }));
+    assert.equal((await waiting).status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(protocol.requests.neighbor.conversationId, 'taken'); assert.equal(protocol.runs['taken/turn'], run);
+    assert.equal(f.room().conversationId, unique ? 'own' : null);
+    assert.equal(protocol.requests[requestId].conversationId, unique ? 'own' : null);
+    assert.equal(Chat.canResumeNativeThread(f.room(), f.codex.authStatus, f.codex), unique);
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+  }
+});
+
+function persistentHistoryLoad(f, fetchJson) {
+  const start = surfaceSource.indexOf('    async function listLocalHistoryThreads() {');
+  const end = surfaceSource.indexOf('    const scheduleReconnect = () => {', start);
+  assert.ok(start > 0 && end > start);
+  f.codex.localHistoryBootReady = true;
+  const deps = { ...f.deps, BoardThread, ThreadRouting, fetchJson, codexProfileCatalog: { profiles: [] }, initialDefaultThreadId: null, chatBindingNonce: () => 'nonce',
+    createCodexThread: (type, title) => ({ type, title, messages: [] }) };
+  return compileFunction('let legacyHistoryRecords = [], localLoadPromise = null, lastLocalLoadAt = 0, localAutoRetryEligible = false, localRetryTimer = null;'
+    + surfaceSource.slice(start, end) + ';return { loadLocalHistory, refreshLocalHistoryForThread }', Object.keys(deps))(...Object.values(deps));
+}
+
+test('persistent: a routed board member owns its CID even without a member listing or after group deletion', async () => {
+  for (const origin of ['route', 'thread', 'run', 'deferred', 'lead', 'unclassified', 'unique']) for (const remove of [false, true]) {
+    const f = persistentSurfaceFixture(), member = 'board-member:work', profileId = 'work';
+    const room = { clientThreadId: 'group', localConversationId: 'local-group', type: 'group', title: '그룹', engineId: 'codex' };
+    const row = { ...room, clientThreadId: member, localConversationId: 'local-member', conversationId: null };
+    const detail = origin === 'thread' || origin === 'run';
+    const recipient = { profileId, clientThreadId: ['lead', 'unclassified'].includes(origin) ? 'group' : member,
+      ...(origin === 'lead' && { reason: 'lead', requestId: 'prior' }),
+      status: origin === 'deferred' ? 'deferred' : 'started', conversationId: detail ? null : 'taken', runId: 'turn' };
+    const run = { clientThreadId: member, conversationId: 'taken', localRunId: 'saved', runId: 'turn', status: 'completed',
+      board: { roomClientThreadId: 'group', profileId }, activities: [{ id: 'note', kind: 'workNote', status: 'completed', detail: { text: '작업' } }] };
+    const page = { protocolVersion: 1, messages: [], events: [], runs: [], hasMore: false };
+    const calls = [];
+    const loader = persistentHistoryLoad(f, async url => {
+      calls.push(url);
+      if (url === '/chat/history/threads?limit=100') return { protocolVersion: 1, threads: detail ? [room, row] : [room] };
+      if (url.includes('clientThreadId=group&')) return { ...page, thread: room,
+        events: [{ seq: 1, event: 'board.routed', details: { requestId: 'prior', recipients: [recipient] } }] };
+      assert.ok(url.includes('clientThreadId=board-member%3Awork&'));
+      return { ...page, thread: { ...row, conversationId: origin === 'thread' ? 'taken' : null }, runs: origin === 'run' ? [run] : [] };
+    });
+    const posted = Promise.withResolvers(), gate = Promise.withResolvers();
+    f.transport = () => { posted.resolve(); return gate.promise; };
+    const sending = f.send(); await posted.promise;
+    assert.equal(await loader.loadLocalHistory(), true); assert.equal(calls.length, detail ? 3 : 2);
+    assert.equal(f.codex.threads.length, 2); assert.equal(f.codex.threads[1].id, 'group');
+    if (remove) {
+      f.codex.messageThreadMap = {};
+      requestProjectBridgeMethod('deleteThread', { ...f.deps, boardRoomWrites: new Map(), boardMembersChecked: new Set(),
+        boardMembersUnsaved: new Set(), boardBindUnsaved: new Set(), ForgetQueue: () => ({ enqueue() {} }) })('group', { confirmed: true });
+      assert.equal(f.codex.threads.length, 1);
+    }
+    const cid = origin === 'unique' ? 'fresh' : 'taken';
+    f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: cid };
+    gate.resolve(); const result = await sending; assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    const expected = ['route', 'thread', 'run', 'lead'].includes(origin) ? null : cid;
+    assert.equal(f.room().conversationId, expected, origin); assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, expected);
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요'); assert.ok(!Object.hasOwn(f.codex, 'loadingHistoryCids'));
+  }
+});
+
+test('persistent: a listed foreign CID is already reserved while detail waits, whichever call started first', async () => {
+  for (const loadFirst of [false, true]) for (const source of ['foreign', 'held', 'own', 'absent', 'unique']) {
+    const f = persistentSurfaceFixture(), entered = Promise.withResolvers(), detail = Promise.withResolvers();
+    const summary = { clientThreadId: source === 'own' ? 'fixture' : 'other', localConversationId: 'local',
+      conversationId: source === 'absent' || source === 'held' ? null : 'taken', engineId: 'codex', title: '이력' };
+    if (source === 'held') summary.retainedNativeBinding = { conversationId: 'taken', clientThreadId: 'other', accountKey: f.codex.codexAccountKey };
+    const { loadLocalHistory: load } = persistentHistoryLoad(f, async url => {
+      if (url === '/chat/history/threads?limit=100') return { protocolVersion: 1, threads: [summary] };
+      entered.resolve(); await detail.promise;
+      return { protocolVersion: 1, thread: summary, messages: [], events: [], runs: [], hasMore: false };
+    });
+    const posted = Promise.withResolvers(), reply = Promise.withResolvers();
+    f.transport = () => { posted.resolve(); return reply.promise; };
+    const cid = source === 'unique' ? 'fresh' : 'taken';
+    f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: cid };
+    let loading;
+    if (loadFirst) { loading = load(); await entered.promise; }
+    const sending = f.send(); await posted.promise;
+    if (!loadFirst) { loading = load(); await entered.promise; }
+    assert.equal(f.codex.threads.length, 1); reply.resolve(); const result = await sending;
+    assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    const expected = source === 'foreign' || source === 'held' ? null : cid;
+    assert.equal(f.room().conversationId, expected); assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, expected);
+    detail.resolve(); assert.equal(await loading, true); assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+  }
+});
+
+test('persistent: the detailed run of a previously empty neighbor survives refresh and deletion as first-send evidence', async () => {
+  for (const deleted of [false, true]) for (const unique of [false, true]) {
+    const f = persistentSurfaceFixture(), summary = { clientThreadId: 'other', localConversationId: 'local', conversationId: null, engineId: 'codex', title: '이력' };
+    f.codex.messageThreadMap = {};
+    const runs = [];
+    const { loadLocalHistory: load } = persistentHistoryLoad(f, async url => url === '/chat/history/threads?limit=100'
+      ? { protocolVersion: 1, threads: [summary] } : { protocolVersion: 1, thread: summary, messages: [], events: [], runs, hasMore: false });
+    assert.equal(await load(), true); assert.equal(f.codex.threads[1].conversationId, null);
+    const posted = Promise.withResolvers(), reply = Promise.withResolvers();
+    f.transport = () => { posted.resolve(); return reply.promise; };
+    const sending = f.send(); await posted.promise;
+    runs.push({ clientThreadId: 'other', localRunId: 'saved', runId: 'turn', conversationId: 'taken', status: 'completed', localSeq: 1 });
+    assert.equal(await load(), true); assert.equal(f.codex.threads[1].localRuns[0].conversationId, 'taken');
+    if (deleted) requestProjectBridgeMethod('deleteThread', { ...f.deps, ForgetQueue: () => ({ enqueue() {} }) })('other', { confirmed: true });
+    assert.equal(f.codex.threads.length, deleted ? 1 : 2);
+    reply.reject(Object.assign(Error('refused'), { status: 409, accepted: false, conversationId: unique ? 'own' : 'taken' }));
+    const result = await sending; assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(f.room().conversationId, unique ? 'own' : null);
+    assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, unique ? 'own' : null);
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+  }
+});
+
+test('persistent: a single-room preview can identify a prior run before the detail arrives or fails', async () => {
+  for (const order of ['send-first', 'head-first', 'detail-failed']) for (const source of ['foreign', 'same', 'unique', 'unrelated']) {
+    const f = persistentSurfaceFixture(), id = source === 'same' ? 'fixture' : 'other';
+    const room = id === 'fixture' ? f.thread : { ...f.thread, id, messages: [] };
+    if (room !== f.thread) f.codex.threads.push(room);
+    const thread = { clientThreadId: id, localConversationId: 'local-' + id, conversationId: null };
+    // An imported conversation can have no room CID and runs without their own client IDs.
+    const runs = [{ localRunId: 'empty', conversationId: null }, { localRunId: 'saved', runId: 'turn', conversationId: 'taken',
+      ...(source === 'unrelated' && { localConversationId: 'different-store' }) }];
+    const detail = Promise.withResolvers(), entered = Promise.withResolvers(), calls = [];
+    const loader = persistentHistoryLoad(f, async url => {
+      calls.push(url);
+      if (url.endsWith('&limit=1')) return { protocolVersion: 1, thread, runs, hasMore: true, nextCursor: 1 };
+      entered.resolve(); await detail.promise;
+      return { protocolVersion: 1, thread, runs: [], events: [], messages: [], hasMore: false };
+    });
+    const posted = Promise.withResolvers(), reply = Promise.withResolvers();
+    f.transport = () => { posted.resolve(); return reply.promise; };
+    let reading;
+    if (order === 'head-first') { reading = loader.refreshLocalHistoryForThread(room); await entered.promise; }
+    const pending = f.send(); await posted.promise;
+    if (!reading) { reading = loader.refreshLocalHistoryForThread(room); await entered.promise; }
+    if (order === 'detail-failed') { detail.reject(Error('detail unavailable')); assert.equal(await reading, false); }
+    const cid = source === 'unique' ? 'fresh' : 'taken';
+    f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: cid };
+    reply.resolve(); const result = await pending;
+    const expected = source === 'foreign' ? null : cid;
+    assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(f.room().conversationId, expected, order + ':' + source);
+    assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, expected);
+    if (order !== 'detail-failed') { detail.resolve(); assert.equal(await reading, true); }
+    assert.deepEqual(calls, [1, 100].map(limit => `/chat/history?clientThreadId=${id}&afterSeq=0&limit=${limit}`));
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+    assert.ok(!Object.hasOwn(f.codex, 'loadingHistoryCids')); assert.ok(!Object.hasOwn(f.codex, 'pendingFirstSendCids'));
+  }
+});
+
+for (const preview of [true, false]) test(`persistent: a ${preview ? 'preview' : 'history page'} message can be the only evidence of another room’s CID`, async () => {
+  for (const first of ['send', 'page']) for (const source of ['foreign', 'same', 'unique', 'different-store', 'different-client']) {
+    const f = persistentSurfaceFixture(), id = source === 'same' ? 'fixture' : 'other';
+    const room = id === 'fixture' ? f.thread : { ...f.thread, id, messages: [] };
+    if (room !== f.thread) f.codex.threads.push(room);
+    const thread = { clientThreadId: id, localConversationId: 'local-' + id, conversationId: null };
+    const message = { localMessageId: 'saved', role: 'assistant', localRunId: 'old', runId: 'turn', answerId: 'taken/turn', conversationId: 'taken',
+      ...(source === 'different-store' && { localConversationId: 'other-store' }),
+      ...(source === 'different-client' && { clientThreadId: 'unrelated' }) };
+    if (preview) Object.defineProperty(message, 'content', { enumerable: true, get: () => assert.fail('preview read message text') });
+    else message.content = '이전 답변';
+    const page = { protocolVersion: 1, thread, runs: [], messages: [], events: [], hasMore: false };
+    const next = Promise.withResolvers(), release = Promise.withResolvers(), calls = [];
+    const loader = persistentHistoryLoad(f, async url => {
+      calls.push(url);
+      if (url === '/chat/history/threads?limit=100') return { protocolVersion: 1, threads: [thread] };
+      if (url.endsWith(preview ? '&limit=1' : 'afterSeq=0&limit=100')) return { ...page, messages: [message],
+        events: [{ seq: 1, event: 'history.imported', details: {} }], hasMore: true, nextCursor: 1 };
+      next.resolve(true); await release.promise; return page;
+    });
+    const posted = Promise.withResolvers(), response = Promise.withResolvers();
+    f.transport = () => { posted.resolve(); return response.promise; };
+    let sending;
+    if (first === 'send') { sending = f.send(); await posted.promise; }
+    const reading = preview ? loader.refreshLocalHistoryForThread(room) : loader.loadLocalHistory();
+    assert.equal(await Promise.race([next.promise, reading.then(() => false)]), true);
+    if (!sending) { sending = f.send(); await posted.promise; }
+    const cid = source === 'unique' ? 'fresh' : 'taken';
+    f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: cid };
+    response.resolve(); const result = await sending;
+    const expected = source === 'foreign' ? null : cid;
+    assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(f.room().conversationId, expected, first + ':' + source);
+    assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, expected);
+    release.resolve(); assert.equal(await reading, true); assert.equal(calls.length, preview ? 2 : 3);
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+    assert.ok(!Object.hasOwn(f.codex, 'loadingHistoryCids')); assert.ok(!Object.hasOwn(f.codex, 'pendingFirstSendCids'));
+  }
+});
+
+test('persistent: overlapping list and single-room refresh release their CID evidence independently', async () => {
+  for (const first of ['list', 'single']) for (const stillLoading of [false, true]) {
+    const f = persistentSurfaceFixture(), gates = {}, entered = {}, summaries = {};
+    for (const id of ['list', 'single']) {
+      gates[id] = Promise.withResolvers(); entered[id] = Promise.withResolvers();
+      summaries[id] = { clientThreadId: id, localConversationId: 'local-' + id, conversationId: 'cid-' + id, engineId: 'codex', title: id };
+      f.codex.threads.push({ ...f.thread, id, localConversationId: 'local-' + id, messages: [] });
+    }
+    const loader = persistentHistoryLoad(f, async url => {
+      if (url === '/chat/history/threads?limit=100') return { protocolVersion: 1, threads: [summaries.list] };
+      if (url.endsWith('&limit=1')) return { protocolVersion: 1, thread: summaries.single };
+      const id = url.includes('clientThreadId=single') ? 'single' : 'list';
+      entered[id].resolve(); await gates[id].promise;
+      return { protocolVersion: 1, thread: summaries[id], messages: [], events: [], runs: [], hasMore: false };
+    });
+    const pending = { list: loader.loadLocalHistory(), single: loader.refreshLocalHistoryForThread(f.codex.threads[2]) };
+    await Promise.all([entered.list.promise, entered.single.promise]);
+    assert.ok(!Object.hasOwn(structuredClone(f.codex), 'loadingHistoryCids'));
+    const second = first === 'list' ? 'single' : 'list';
+    gates[first].resolve(); assert.equal(await pending[first], true);
+    const cid = summaries[stillLoading ? second : first].conversationId;
+    f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: cid };
+    const result = await f.send(); assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(f.room().conversationId, stillLoading ? null : cid);
+    gates[second].resolve(); assert.equal(await pending[second], true);
+    assert.ok(!Object.hasOwn(f.codex, 'loadingHistoryCids')); assert.ok(!Object.hasOwn(f.codex, 'pendingFirstSendCids'));
+  }
+});
+
+test('persistent: deleting a newly loaded history room during preparation or POST cannot free its held CID for that send', async () => {
+  const start = surfaceSource.indexOf('    function ensureLocalHistoryThread(summary,');
+  const end = surfaceSource.indexOf('    // CHAT-03: one room\'s saved history read again', start);
+  assert.ok(start > 0 && end > start);
+  for (const preparing of [false, true]) for (const unique of [false, true]) {
+    const f = persistentSurfaceFixture(), protocol = f.codex.chatProtocol;
+    f.codex.messageThreadMap = {};
+    const summary = { clientThreadId: 'other', localConversationId: 'local', conversationId: 'taken', engineId: 'codex', title: '이력' };
+    const deps = { ...f.deps, BoardThread, ThreadRouting, initialDefaultThreadId: null, chatBindingNonce: () => 'nonce',
+      createCodexThread: (type, title) => ({ type, title, messages: [] }),
+      fetchJson: async () => ({ protocolVersion: 1, thread: summary, messages: [], events: [], runs: [], hasMore: false }) };
+    const load = compileFunction(surfaceSource.slice(start, end) + ';return loadLocalHistoryThread', Object.keys(deps))(...Object.values(deps));
+    const remove = requestProjectBridgeMethod('deleteThread', { ...f.deps, ForgetQueue: () => ({ enqueue() {} }) });
+    const enter = Promise.withResolvers(), gate = Promise.withResolvers();
+    const block = () => { enter.resolve(); return gate.promise; };
+    const send = requestProjectBridgeMethod('sendMessage', { ...f.deps, ...(preparing && { captureThreadInputs: async () => { await block(); return []; } }) });
+    if (!preparing) f.transport = block;
+    f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: unique ? 'own' : 'taken' };
+    const pending = send(); await enter.promise; assert.equal(f.posts.length, preparing ? 0 : 1);
+    await load(summary); assert.equal(f.codex.threads[1].retainedNativeBinding.conversationId, 'taken');
+    remove('other', { confirmed: true }); assert.equal(f.codex.threads.length, 1);
+    assert.ok(![...Object.values(protocol.requests), ...Object.values(protocol.runs)].some(row => row.conversationId === 'taken'));
+    gate.resolve(); const result = await pending; assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(f.room().conversationId, unique ? 'own' : null);
+    assert.equal(protocol.requests[result.requestId].conversationId, unique ? 'own' : null);
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+    assert.ok(!Object.hasOwn(f.codex, 'pendingFirstSendCids'));
+    if (!unique) {
+      // A later independent attempt has no overlapping owner and no protocol conflict.
+      f.transport = null;
+      const retry = await f.send(); assert.equal(retry.status, 'failed'); assert.equal(f.posts.length, 2);
+      assert.equal(f.room().conversationId, 'taken'); assert.equal(protocol.requests[retry.requestId].conversationId, 'taken');
+    }
+  }
+});
+
+test('persistent: an additional slot cannot recover a deleted default room’s CID after its request and run were cleared', async () => {
+  for (const restore of [false, true]) for (const unique of [false, true]) {
+    const f = persistentSurfaceFixture(), protocol = f.codex.chatProtocol, owner = f.codex.authStatus;
+    const slot = addPersistentSlot(f), key = f.codex.codexAccountKey;
+    f.codex.messageThreadMap = {};
+    f.codex.threads.push({ ...f.thread, id: 'other', clientBindingId: 'other-wire', engineProfileId: 'codex-default', messages: [] });
+    const remove = requestProjectBridgeMethod('deleteThread', { ...f.deps, ForgetQueue: () => ({ enqueue() {} }) });
+    const receipt = { requestId: 'neighbor', clientThreadId: 'other-wire', conversationId: 'taken', runId: 'turn', answerId: 'taken/turn' };
+    Chat.registerChatRequest(protocol, { requestId: 'neighbor', localThreadId: 'other', clientThreadId: 'other-wire' }, owner, 'codex', key);
+    const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+    f.transport = () => { entered.resolve(); return gate.promise; };
+    const pending = f.send(); await entered.promise; assert.equal(f.posts[0].body.engineProfileId, slot.id);
+    f.deps.syncProtocolRun(Chat.acceptChatRequest(protocol, { ...receipt, accepted: true }, 'neighbor'));
+    assert.equal(f.codex.threads[1].conversationId, 'taken');
+    delete protocol.requests.neighbor; delete protocol.runs['taken/turn'];
+    const held = Chat.detachNativeThread(f.codex.threads[1], key, 'switch');
+    f.codex.threads[1] = restore ? Chat.reconcileNativeThread(held, owner, f.codex) : held;
+    assert.equal(restore ? f.codex.threads[1].conversationId : held.retainedNativeBinding.conversationId, 'taken');
+    remove('other', { confirmed: true }); assert.equal(f.codex.threads.length, 1);
+    gate.reject(Object.assign(Error('refused'), { status: 409, accepted: false, conversationId: unique ? 'own' : 'taken' }));
+    const result = await pending; assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    assert.equal(f.room().conversationId, unique ? 'own' : null);
+    assert.equal(protocol.requests[result.requestId].conversationId, unique ? 'own' : null);
+    assert.equal(f.room().engineProfileId, slot.id); assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+  }
+});
+
+test('persistent: first CID recovery distinguishes a foreign local room or client binding from this room’s earlier request', async () => {
+  for (const source of ['requests', 'runs']) for (const owner of ['same', 'other-wire', 'other-local', 'wire-only', 'local-only']) {
+    const f = persistentSurfaceFixture(), protocol = f.codex.chatProtocol;
+    const prior = { requestId: 'earlier', conversationId: 'recovered', localThreadId: 'fixture', clientThreadId: 'fixture', status: 'completed' };
+    if (owner === 'other-wire' || owner === 'wire-only') prior.clientThreadId = 'foreign';
+    if (owner === 'other-local' || owner === 'local-only') prior.localThreadId = 'other';
+    if (owner === 'wire-only') delete prior.localThreadId;
+    if (owner === 'local-only') delete prior.clientThreadId;
+    if (source === 'runs') protocol.runs['recovered/earlier'] = { ...prior, runId: 'earlier' };
+    else protocol.requests.earlier = { ...prior, status: 'accepted' };
+    f.reply = { accepted: false, code: 'CONVERSATION_REQUIRED', conversationId: 'recovered' };
+    const result = await f.send(); assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    const expected = owner === 'same' ? 'recovered' : null;
+    assert.equal(f.room().conversationId, expected, source + ':' + owner);
+    assert.equal(protocol.requests[result.requestId].conversationId, expected);
+  }
+});
+
+test('persistent: a first failure cannot take another room’s active or retained CID across an account change', async () => {
+  for (const phase of ['held', 'arrived', 'replaced', 'released', 'active', 'unique']) for (const thrown of [false, true]) {
+    const f = persistentSurfaceFixture(), current = f.codex.authStatus;
+    const prior = { ...current, accountId: 'earlier', accountEmail: 'earlier@example.test' };
+    const accountKey = Chat.codexAccountKey(prior);
+    const original = { ...f.thread, id: 'other', clientBindingId: 'other-wire', conversationId: 'other-native',
+      bindingState: 'verified', bindingAccountKey: accountKey };
+    const held = Chat.reconcileNativeThread(Chat.detachNativeThread(original, accountKey, 'switch'), current, f.codex);
+    assert.ok(Chat.nativeBindingHeld(held)); assert.equal(held.retainedNativeBinding.conversationId, 'other-native');
+    if (phase !== 'arrived') f.codex.threads.push(phase === 'active' ? original : held);
+    const cid = phase === 'unique' ? 'own-native' : 'other-native';
+    f.transport = () => {
+      if (phase === 'arrived') f.codex.threads.push(held);
+      if (phase === 'replaced') f.codex.threads[1] = { ...original, conversationId: 'another-native' };
+      if (phase === 'released') f.codex.threads.pop();
+      const { requestId, clientThreadId } = f.posts[0].body;
+      const failure = { accepted: false, code: 'CONVERSATION_REQUIRED', requestId, clientThreadId, conversationId: cid };
+      if (thrown) throw Object.assign(Error('refused'), failure, { status: 409 });
+      f.reply = failure;
+    };
+    const result = await f.send(), request = f.codex.chatProtocol.requests[result.requestId];
+    assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+    const expected = phase === 'unique' ? cid : null;
+    assert.deepEqual([f.room().conversationId, request.conversationId], [expected, expected], phase);
+    assert.equal(Chat.canResumeNativeThread(f.room(), current, f.codex), phase === 'unique');
+    assert.equal(f.codex.threadDrafts.fixture, '확인해 주세요');
+    const restored = Chat.reconcileNativeThread(held, prior, f.codex);
+    assert.deepEqual([restored.conversationId, Chat.clientThreadBinding(restored), restored.bindingAccountKey], ['other-native', 'other-wire', accountKey]);
+    assert.ok(Chat.canResumeNativeThread(restored, prior, f.codex));
+  }
+});
+
+test('persistent: a room held for its previous account waits for that owner and keeps its original CID after refusal', async () => {
+  const f = persistentSurfaceFixture(), owner = f.codex.authStatus, key = f.codex.codexAccountKey;
+  const other = { ...owner, accountId: 'other', accountEmail: 'other@example.test' };
+  const bound = { ...f.thread, conversationId: 'original', bindingAccountKey: key, bindingState: 'verified' };
+  f.codex.authStatus = other; f.codex.codexAccountKey = Chat.codexAccountKey(other);
+  f.codex.threads[0] = Chat.reconcileNativeThread(Chat.detachNativeThread(bound, key, 'switch'), other, f.codex);
+  assert.ok(Chat.nativeBindingHeld(f.room())); await f.bridge.sendMessage(); assert.equal(f.posts.length, 0);
+  f.codex.authStatus = owner; f.codex.codexAccountKey = key;
+  f.codex.threads[0] = Chat.reconcileNativeThread(f.room(), owner, f.codex);
+  assert.ok(Chat.canResumeNativeThread(f.room(), owner, f.codex));
+  f.reply = { accepted: false, conversationId: 'unrelated', code: 'CONVERSATION_REQUIRED' };
+  const result = await f.send(); assert.equal(result.status, 'failed'); assert.equal(f.posts.length, 1);
+  assert.equal(f.posts[0].body.conversationId, 'original');
+  assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, 'original');
+  assert.equal(f.room().conversationId, 'original'); assert.equal(f.room().retainedNativeBinding.conversationId, 'original');
+  assert.equal(f.room().bindingAccountKey, key);
+});
+
+test('persistent: a late failure after event or snapshot acceptance cannot undo that run or a newer send', async () => {
+  for (const snapshot of [false, true]) {
+    const f = persistentSurfaceFixture(), gate = Promise.withResolvers(), ready = Promise.withResolvers();
+    f.transport = () => { ready.resolve(); return gate.promise; };
+    const first = f.send(); await ready.promise;
+    const { requestId, clientThreadId } = f.posts[0].body, protocol = f.codex.chatProtocol;
+    const identity = { requestId, clientThreadId, conversationId: 'native', runId: 'first', answerId: 'native/first', engineProfileId: 'codex-default' };
+    const [run] = snapshot ? Chat.mergeChatSnapshot(protocol, { conversationId: 'native', runs: [{ ...identity, status: 'completed' }] }, clientThreadId)
+      : [Chat.reduceChatEvent(protocol, envelope('run.started', 1, {}, identity))];
+    f.deps.syncProtocolRun(run, { liveEvent: !snapshot }); run.status = 'completed';
+    assert.equal(protocol.requests[requestId].status, 'accepted');
+    f.transport = null; f.codex.threadDrafts.fixture = '새 요청'; f.codex.threadDraftRevisions.fixture++;
+    f.bridge.setThreadEffort('fixture', 'high', true);
+    const second = await f.send(); assert.equal(second.accepted, true);
+    const state = structuredClone([f.room(), protocol.requests]);
+    gate.reject(Object.assign(Error('late'), { accepted: false, status: 400, code: 'EFFORT_UNSUPPORTED', conversationId: 'other' }));
+    assert.equal((await first).accepted, true);
+    assert.deepEqual([f.room(), protocol.requests], state); assert.equal(f.posts.length, 2);
+  }
+});
+
+test('persistent: a Board member failure never assigns the room a member CID; direct room recovery still works', async () => {
+  for (const member of [false, true]) {
+    const h = requestProjectSendHarness({ group: boardComposerFixture(), inputSources: [], reply: () => {
+      throw Object.assign(Error('refused'), { accepted: false, status: 409, conversationId: 'native' });
+    } });
+    const text = member ? '@물결 확인해 줘' : '확인해 줘'; typeOrdinaryDraft(h, text);
+    const result = await h.send({ boardPreviewKey: h.preview(text).key });
+    assert.equal(result.accepted, false);
+    assert.deepEqual(h.calls.paths, [member ? '/chat/board/send' : '/chat/send']);
+    assert.equal(h.thread().conversationId ?? null, member ? null : 'native');
+    assert.equal(h.state.codex.threadDrafts.room, text);
+  }
+});
+
+test('persistent: send error decoding preserves request identity and first-CID recovery across engines without retrying', async () => {
+  const start = surfaceSource.indexOf('    const fetchJson = async (path, options = {}) => {');
+  const end = surfaceSource.indexOf('\n    };', start);
+  assert.ok(start >= 0 && end > start);
+  const decode = compileFunction(surfaceSource.slice(start, end + 7) + '\nreturn fetchJson;', ['fetch', 'bridgeUrl']);
+  for (const engineId of ['codex', 'claude', 'antigravity']) for (const kind of ['first', 'different', 'request', 'room']) {
+    const f = persistentSurfaceFixture(), codex = engineId === 'codex';
+    const slot = engineId + '-default';
+    if (!codex) f.codex.engines = [f.row, { id: engineId, status: 'ready', profiles: [{ ...f.profile, id: slot }] }];
+    Object.assign(f.thread, { engineId, engineProfileId: slot });
+    if (kind === 'different') Object.assign(f.thread, { conversationId: 'existing',
+      bindingState: codex ? 'verified' : 'server-verified', bindingAccountKey: codex ? f.codex.codexAccountKey : null });
+    const bodies = [];
+    const fetchJson = decode(async (_url, options) => {
+      const body = JSON.parse(options.body); bodies.push(body);
+      return { ok: false, status: 409, text: async () => JSON.stringify({ accepted: false, code: 'CONVERSATION_REQUIRED',
+        requestId: kind === 'request' ? 'another' : body.requestId, clientThreadId: kind === 'room' ? 'another' : body.clientThreadId,
+        conversationId: 'returned' }) };
+    }, url => url);
+    const send = requestProjectBridgeMethod('sendMessage', { ...f.deps, fetchJson, antigravityLiveDraft: () => false });
+    const result = await send();
+    assert.deepEqual(bodies.map(body => body.engineId), [engineId]); assert.equal(result.status, 'failed');
+    const expected = kind === 'different' ? 'existing' : kind === 'first' ? 'returned' : null;
+    assert.equal(f.room().conversationId, expected, engineId);
+    assert.equal(f.codex.chatProtocol.requests[result.requestId].conversationId, expected);
+    if (kind === 'different') assert.equal(f.room().bindingState, codex ? 'verified' : 'server-verified');
+    if (kind === 'first') assert.equal(f.room().bindingState, codex ? 'verified' : 'server-check-required');
+  }
+});
+
 test('persistent: no route without a verified ordinary default, no authorization from an old menu, engine switch or restore', async () => {
   for (const badDefault of [null, 'persistent', 'mystery']) {
     const f = persistentSurfaceFixture();
@@ -27955,3 +28450,158 @@ test('persistent: a confirmed continuation cannot adopt an unrelated accepted CI
   const fresh = { accepted: true, requestId: 'fresh', clientThreadId: 'other', conversationId: 'elsewhere', runId: 'later' };
   assert.equal(Chat.acceptChatRequest(protocol, fresh, 'fresh').conversationId, 'elsewhere');
 });
+
+// The window account remains the request actor with roomAccountMode off.
+// It is not a receipt for the non-default slot named by a direct room.
+for (const mode of ['off', 'on']) for (const first of ['refused', 'http', 'sse', 'swapped', 'explicit']) {
+  test(`persistent: first direct slot needs its own execution evidence (${mode}, ${first})`, async () => {
+    const f = persistentSurfaceFixture(), slot = addPersistentSlot(f), { codex } = f;
+    const owner = Chat.codexSlotAccountKey(slot.id, codex), email = slot.auth.account;
+    codex.roomAccountMode = mode;
+    const actor = mode === 'on' ? owner : codex.codexAccountKey;
+    assert.equal(Chat.roomAccountScope(f.room(), codex).accountKey, actor);
+    const protocol = codex.chatProtocol;
+    let identity;
+    const event = () => f.deps.syncProtocolRun(Chat.reduceChatEvent(protocol, envelope('run.started', 1, {}, identity)));
+    f.transport = () => {
+      const { requestId, clientThreadId, engineProfileId } = f.posts[0].body;
+      assert.equal(engineProfileId, slot.id);
+      identity = { requestId, clientThreadId, conversationId: 'direct', runId: 'first', answerId: 'direct/first', engineId: 'codex' };
+      if (first === 'sse') event();
+      if (first === 'swapped') slot.auth.account = 'other@example.test';
+      f.reply = first === 'refused' ? { accepted: false, conversationId: 'direct', code: 'EFFORT_UNSUPPORTED' }
+        : { accepted: true, ...identity, ...(['explicit', 'swapped'].includes(first) ? { engineProfileId } : {}) };
+    };
+    const result = await f.send();
+    const pending = () => {
+      assert.equal(f.room().conversationId, 'direct'); assert.equal(f.room().engineProfileId, slot.id);
+      assert.equal(f.room().bindingAccountKey, null); assert.equal(f.room().bindingState, 'live-unverified');
+      assert.ok(!Chat.canResumeNativeThread(f.room(), codex.authStatus, codex));
+    };
+    const snapshot = (patch = {}) => {
+      const incoming = { ...identity, status: 'completed', engine: { id: 'codex', engineProfileId: slot.id }, ...patch };
+      for (const run of Chat.mergeChatSnapshot(protocol, { conversationId: 'direct', runs: [incoming] }, identity.clientThreadId)) {
+        f.deps.syncProtocolRun(run, { liveEvent: false });
+      }
+    };
+    assert.equal(result.accepted, first !== 'refused');
+    assert.equal(protocol.requests[identity.requestId].accountKey, actor);
+    if (first !== 'explicit') {
+      pending();
+      if (first === 'refused') assert.ok(codex.threadDrafts.fixture);
+      if (first === 'swapped') { snapshot(); pending(); slot.auth.account = email; }
+      if (first !== 'sse') { event(); pending(); }
+      for (const patch of [{ engine: { id: 'codex', engineProfileId: 'codex-default' } }, { requestId: 'other' },
+        { clientThreadId: 'other' }, { conversationId: 'other' }, { accountIdentity: { status: 'unknown' } }]) {
+        snapshot(patch); pending();
+      }
+      snapshot();
+    }
+    assert.equal(f.room().bindingAccountKey, owner); assert.equal(f.room().bindingState, 'verified');
+    assert.ok(Chat.canResumeNativeThread(f.room(), codex.authStatus, codex));
+    slot.auth.account = 'other@example.test'; snapshot();
+    assert.equal(f.room().bindingAccountKey, owner); assert.ok(!Chat.canResumeNativeThread(f.room(), codex.authStatus, codex));
+    slot.auth.account = email; assert.ok(Chat.canResumeNativeThread(f.room(), codex.authStatus, codex));
+    assert.equal(f.posts.length, 1);
+  });
+}
+
+test('persistent: a missing direct slot cannot turn a stale window key into permission to resume', () => {
+  const f = persistentSurfaceFixture(); addPersistentSlot(f);
+  Object.assign(f.thread, { conversationId: 'stale', bindingAccountKey: f.codex.codexAccountKey, bindingState: 'verified' });
+  assert.ok(!Chat.canResumeNativeThread(f.thread, f.codex.authStatus, f.codex));
+  f.row.profiles.pop();
+  assert.ok(!Chat.canResumeNativeThread(f.thread, f.codex.authStatus, f.codex));
+  assert.ok(Chat.canResumeNativeThread({ ...f.thread, engineProfileId: 'codex-default' }, f.codex.authStatus, f.codex));
+});
+
+test('persistent: a refused first direct slot cannot reserve another room’s CID', async () => {
+  const f = persistentSurfaceFixture(), slot = addPersistentSlot(f), protocol = f.codex.chatProtocol;
+  f.reply = { accepted: false, conversationId: 'other-cid', code: 'EFFORT_UNSUPPORTED' };
+  assert.equal((await f.send()).status, 'failed');
+  assert.notEqual(f.room().bindingAccountKey, Chat.codexSlotAccountKey(slot.id, f.codex));
+  const other = { requestId: 'other', clientThreadId: 'other-client', localThreadId: 'other-room', conversationId: 'other-cid' };
+  Chat.registerChatRequest(protocol, other, f.codex.authStatus);
+  const run = Chat.acceptChatRequest(protocol, { ...other, accepted: true, engineId: 'codex', runId: 'r', answerId: 'other-cid/r' }, 'other');
+  assert.equal(run?.localThreadId, 'other-room');
+});
+
+test('persistent: a direct slot owner who left during submission requires fresh matching history', async () => {
+  const f = persistentSurfaceFixture(), slot = addPersistentSlot(f), { codex } = f;
+  const original = structuredClone(codex.engines), changed = structuredClone(original);
+  changed[0].profiles.find(profile => profile.id === slot.id).auth.account = 'changed@example.test';
+  const expected = Chat.codexSlotAccountKey(slot.id, codex), events = persistentEngineEvents(f);
+  let receipt;
+  f.transport = () => {
+    const { requestId, clientThreadId } = f.posts[0].body;
+    receipt = { requestId, clientThreadId, conversationId: 'native', runId: 'first', answerId: 'native/first', engineProfileId: slot.id };
+    events.push(changed); events.push(original);
+    f.reply = { ...receipt, accepted: true };
+  };
+  assert.ok((await f.send()).accepted);
+  assert.equal(f.room().bindingAccountKey, null);
+  const protocol = codex.chatProtocol;
+  f.deps.syncProtocolRun(Chat.reduceChatEvent(protocol, envelope('run.started', 1, {}, receipt)));
+  assert.equal(f.room().bindingAccountKey, null);
+  const incoming = { ...receipt, engine: { id: 'codex', engineProfileId: slot.id }, status: 'completed' };
+  for (const run of Chat.mergeChatSnapshot(protocol, { conversationId: 'native', runs: [incoming] }, receipt.clientThreadId)) {
+    f.deps.syncProtocolRun(run, { liveEvent: false });
+  }
+  assert.equal(f.room().bindingAccountKey, expected);
+});
+
+test('persistent: only the explicitly switched direct room may use its exact signed-in slot without a protocol', () => {
+  for (const fault of ['none', 'cid-only', 'old-cid', 'different-slot', 'duplicate-slot', 'other-login', 'other-client',
+    'other-room', 'held-room', 'refused', 'agent', 'protocol', 'signed-out', 'unknown-owner', 'missing', 'conflict']) {
+    const f = persistentSurfaceFixture(), slot = addPersistentSlot(f);
+    const before = { ...f.thread, engineProfileId: 'codex-default', conversationId: 'previous', bindingState: 'verified',
+      bindingAccountKey: f.codex.codexAccountKey, profileEnabled: fault === 'agent' };
+    const room = Chat.continueRoomOnAccount(before, slot.id);
+    const context = { engines: f.codex.engines, authStatus: f.codex.authStatus, connected: true, threads: [room] };
+    const expected = Chat.codexSlotAccountKey(slot.id, context);
+    Chat.reconcileNativeThread(room, context.authStatus, context);
+    const run = { conversationId: 'next', engineProfileId: slot.id, accountKey: before.bindingAccountKey };
+    if (fault === 'cid-only') delete run.engineProfileId;
+    if (fault === 'old-cid') run.conversationId = before.conversationId;
+    if (fault === 'different-slot') run.engineProfileId = 'codex-default';
+    if (fault === 'duplicate-slot') f.row.profiles.push({ ...slot });
+    if (fault === 'other-login') slot.auth.account = 'other@example.test';
+    if (fault === 'other-client') run.clientThreadId = 'different';
+    if (fault === 'other-room') context.threads.push({ id: 'other', conversationId: run.conversationId });
+    if (fault === 'held-room') context.threads.push({ id: 'other', retainedNativeBinding: { conversationId: run.conversationId } });
+    if (fault === 'refused') run.accepted = false;
+    if (fault === 'protocol') context.chatProtocol = f.codex.chatProtocol;
+    if (fault === 'signed-out') slot.auth.status = 'signedOut';
+    if (fault === 'unknown-owner') run.accountIdentity = { status: 'unknown' };
+    if (fault === 'missing') f.row.profiles.pop();
+    if (fault === 'conflict') run.engine = { id: 'codex', engineProfileId: 'codex-default' };
+    const binding = Chat.nativeBindingForRun(room, run, context);
+    assert.deepEqual(binding, fault === 'none' ? { bindingState: 'verified', bindingAccountKey: expected }
+      : { bindingState: 'live-unverified', bindingAccountKey: null }, fault);
+    assert.equal(Chat.canResumeNativeThread({ ...room, ...binding, conversationId: run.conversationId }, context.authStatus, context),
+      fault === 'none', fault);
+  }
+});
+
+for (const order of ['mismatch', 'forward', 'reverse']) {
+  test(`persistent: ambiguous first direct snapshot keeps the refused request recoverable (${order})`, async () => {
+    const f = persistentSurfaceFixture(), slot = addPersistentSlot(f), { codex } = f;
+    f.reply = { accepted: false, conversationId: 'native', code: 'EFFORT_UNSUPPORTED' };
+    assert.equal((await f.send()).status, 'failed');
+    const { requestId, clientThreadId } = f.posts[0].body, protocol = codex.chatProtocol;
+    const row = { requestId, clientThreadId, conversationId: 'native', runId: 'first', answerId: 'native/first',
+      status: 'completed', engine: { id: 'codex', engineProfileId: slot.id } };
+    const another = { ...row, runId: 'second', answerId: 'native/second' };
+    const merge = runs => Chat.mergeChatSnapshot(protocol, { conversationId: 'native', runs, streamId: 's', seq: 1 }, clientThreadId);
+    const before = structuredClone(protocol);
+    const bad = order === 'mismatch' ? [{ ...row, answerId: another.answerId }] : order === 'forward' ? [row, another] : [another, row];
+    assert.deepEqual(merge(bad), []); assert.deepEqual(protocol, before);
+    assert.equal(f.room().bindingAccountKey, null);
+    for (const run of merge([row])) f.deps.syncProtocolRun(run, { liveEvent: false });
+    assert.equal(f.room().bindingAccountKey, Chat.codexSlotAccountKey(slot.id, codex));
+    assert.ok(Chat.canResumeNativeThread(f.room(), codex.authStatus, codex));
+    assert.equal(protocol.requests[requestId].runId, row.runId);
+    assert.equal(protocol.requests[requestId].answerId, row.answerId);
+    assert.equal(f.posts.length, 1);
+  });
+}

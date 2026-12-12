@@ -889,3 +889,1097 @@ test('7. Flow 10 UX polish: Resource Popover renders [할당량 설정] secondar
   assert.deepEqual(settingsCalls, [{ tab: 'account' }], 'opens Settings directly on account tab');
   assert.deepEqual(scrolledArgs, { block: 'nearest' }, 'scrolls quota schedule section into view');
 });
+
+// Exercise the real gadget, settings mutations and graph notification together.
+// A response body may still resolve after cancellation; never rely on abort alone.
+async function resourceRaceFixture(t) {
+  const ResourceReadout = await import('../overlay/resources/EGDeskResourceReadout.sys.mjs');
+  const AccountSettingsView = await import('../overlay/resources/EGDeskAccountSettingsView.sys.mjs');
+  const cut = (start, end) => {
+    const a = surfaceJs.indexOf(start), b = surfaceJs.indexOf(end, a + 1);
+    assert.ok(a >= 0 && b > a, start);
+    return surfaceJs.slice(a, b);
+  };
+  const source = [
+    cut('  function buildResourceGadget()', '  // ============ Top: Viewport Agenda Rail'),
+    cut('  function idleQuietRegisterActivate(fn)', '  function idleQuietPollIntervalMs('),
+    cut('  function isOntologyVisualGraphView(', '  function inspectOntologySubjectFromEntityFrame'),
+    cut('  // EGD-RESOURCE-UTILIZATION-INSIGHT-BEGIN', '  // EGD-RESOURCE-UTILIZATION-INSIGHT-END'),
+    cut('    const localQuotas = {', '    const renderLocalQuotaSection = () =>'),
+  ].join('\n');
+  const { doc, el: make } = createFakeDom();
+  const reads = [], timers = new Map(), listeners = new Set(), activate = new Set(), deactivate = new Set();
+  const graph = { _ontologyState: { _mapV2: { humanResourceTimeline: true } }, _ontologyGraph: {},
+    isConnected: true, _ontologyRender() { paints++; } };
+  let time = 1800000000000, serial = 0, paints = 0, events = 0, offline = false, detail;
+  const target = () => ({
+    addEventListener(type, fn, options) { listeners.add({ target: this, type, fn, options }); },
+    removeEventListener(type, fn) {
+      for (const e of listeners) if (e.target === this && e.type === type && e.fn === fn) listeners.delete(e);
+    },
+    fire(type) {
+      for (const e of [...listeners]) if (e.target === this && type === e.type) {
+        if (e.options?.once) listeners.delete(e);
+        e.fn();
+      }
+    },
+  });
+  const window = { ...target(), setTimeout(fn, ms) { timers.set(++serial, { fn, ms }); return serial; },
+    clearTimeout(id) { timers.delete(id); }, dispatchEvent(ev) { if (ev.type === 'egdesk:resource-quotas-changed') events++; } };
+  const document = Object.assign(doc, target(), { hidden: false,
+    getElementById: id => id === 'egd-resource-detail' && detail?.isConnected ? detail : null,
+    querySelectorAll: sel => sel === '.egd-ontology-card' && graph.isConnected ? [graph] : [],
+  });
+  const el = (...args) => {
+    const node = make(...args);
+    node.style.setProperty = () => {};
+    node.replaceChildren = (...children) => { node.children.length = 0; children.forEach(c => node.appendChild(c)); };
+    node.removeEventListener = (key, fn) => {
+      const group = node._listeners.get(key) || [];
+      if (group.includes(fn)) group.splice(group.indexOf(fn), 1);
+    };
+    if (args[1]?.id === 'egd-resource-detail') detail = node;
+    return node;
+  };
+  const flush = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+  const fetch = async (url, init) => {
+    if (url.includes('/system/resources')) return { ok: !offline, json: async () => ({
+      version: 1, scope: 'host', sampledAt: new Date(time).toISOString(), memory: { status: 'ok', percent: 61 },
+    }) };
+    if (init.method !== 'GET') return { ok: true, json: async () => ({ ok: true,
+      quotas: init.method === 'POST' ? [{ id: 'sample', label: 'sample' }] : [],
+    }) };
+    const request = Promise.withResolvers();
+    request.signal = init.signal;
+    reads.push(request);
+    return { ok: true, json: () => request.promise };
+  };
+  const env = { el, document, window, fetch, ResourceReadout, AccountSettingsView, resourceGadget: null,
+    Date: class extends Date { static now() { return time; } }, performance: { now: () => time },
+    idleQuietActivateCallbacks: activate, idleQuietDeactivateCallbacks: deactivate,
+    idleQuietPollingOn: () => true, idleQuietPollIntervalMs: () => 1000,
+    state: { codex: { connected: true } }, card: { isConnected: true }, activeTab: 'account', renderAccountTab() {},
+    BRIDGE_PORT_MODULE: { bridgeOrigin: () => 'synthetic:' }, bridgePortOverride: null, bridgeUrl: s => s,
+    CustomEvent: class { constructor(type) { this.type = type; } },
+  };
+  const api = new Function(...Object.keys(env), `${source}\nreturn { buildResourceGadget, submitLocalQuota, deleteLocalQuota, resourceUtilizationState, localQuotas };`)(...Object.values(env));
+  const gadget = api.buildResourceGadget();
+  const button = gadget.querySelector('.egd-resource-button-memory');
+  const click = () => button.dispatchEvent({ type: 'click' });
+  await flush(); click(); await flush();
+  assert.equal(reads.length, 1);
+  const unload = async () => { window.fire('unload'); await flush(); };
+  t.after(async () => {
+    await unload();
+    assert.deepEqual([listeners.size, activate.size, deactivate.size, gadget._listeners.get('mouseenter')?.length, timers.size], [0, 0, 0, 0, 0]);
+  });
+  const cache = api.resourceUtilizationState;
+  const state = () => ({ cached: cache.payload?.evaluation?.explanation, shown: detail._resourceUtilizationUi.textEl.textContent,
+    graph: graph._ontologyState._mapV2.resourceTimelineGraph?.nodes[0]?.id, paints, events, reads: reads.length });
+  return { state, detail, graph, cache, reads, unload, button, click, timers,
+    reopen: async (ms = 0) => { time += ms; click(); click(); await flush(); },
+    failHost: async () => { offline = true; window.fire('focus'); await flush(); },
+    recover: async () => { offline = false; gadget._wakeFromBridgeReconnect(); await flush(); },
+    save: async () => { await api.submitLocalQuota({ name: 'sample', remainingPct: '57', resetHours: '2' });
+      await flush(); assert.equal(api.localQuotas.items.length, 1); },
+    remove: async () => { await api.deleteLocalQuota(api.localQuotas.items[0]); await flush(); assert.equal(api.localQuotas.items.length, 0); },
+    respond: async (i, label) => {
+      assert.ok(reads[i]);
+      if (!label) reads[i].reject(new Error('fixture failure'));
+      else if (typeof label === 'object') reads[i].resolve(label);
+      else reads[i].resolve({ ok: true, evaluation: { explanation: label }, ontologyResourceNodes: [{ id: label }],
+        telemetry: { memBasis: 'macos-vm-stat-active', memUsedRatio: label === 'old' ? 0.91 : 0.42 } });
+      await flush();
+    },
+  };
+}
+
+test('Resource race: save supersedes owner and shared readers without refreshing the TTL on late completion', async t => {
+  const h = await resourceRaceFixture(t);
+  await h.reopen(); assert.equal(h.reads.length, 1);
+  await h.save(); await h.respond(1, 'new');
+  await h.reopen(14999); await h.respond(0, 'old');
+  assert.deepEqual(h.state(), { cached: 'new', shown: 'new', graph: 'new', paints: 1, events: 1, reads: 2 });
+  assert.match(h.button.getAttribute('aria-label'), /42%/);
+  await h.reopen(1); await h.respond(2, 'later');
+  assert.equal(h.state().shown, 'later');
+  assert.equal(h.state().graph, 'new');
+});
+
+for (const late of ['success', 'failure', 'fallback']) test('Resource race: delete supersedes a late save ' + late, async t => {
+  const h = await resourceRaceFixture(t);
+  await h.respond(0, 'old'); await h.save();
+  if (late === 'fallback') await h.respond(1, null);
+  await h.remove(); await h.respond(late === 'fallback' ? 3 : 2, 'deleted');
+  await h.respond(late === 'fallback' ? 2 : 1, late === 'failure' ? null : 'saved');
+  assert.deepEqual(h.state(), { cached: 'deleted', shown: 'deleted', graph: 'deleted', paints: 1, events: 1, reads: late === 'fallback' ? 4 : 3 });
+});
+
+test('Resource race: repeated host outages invalidate old responses while recovery still shares one read', async t => {
+  const h = await resourceRaceFixture(t);
+  await h.failHost(); await h.failHost(); await h.recover(); await h.reopen();
+  assert.equal(h.reads.length, 2);
+  await h.respond(0, 'old');
+  assert.equal(h.cache.payload, null);
+  assert.equal(h.cache.fetchedAt, -Infinity);
+  assert.ok(h.cache.inFlight);
+  await h.respond(1, 'recovered');
+  assert.equal(h.state().shown, 'recovered');
+});
+
+for (const end of ['detach', 'unload']) test('Resource race: no late writes after ' + end, async t => {
+  const h = await resourceRaceFixture(t);
+  await h.reopen();
+  if (end === 'detach') h.detail.isConnected = false;
+  else await h.unload();
+  await h.respond(0, 'old');
+  assert.equal(h.cache.payload, null);
+  assert.equal(h.cache.inFlight, null);
+  assert.equal(h.state().shown, '');
+});
+
+for (const order of ['ordered', 'success', 'failure', 'fallback']) test('Resource race: closed popover after delete ' + order, async t => {
+  const h = await resourceRaceFixture(t);
+  const empty = { ok: true, evaluation: { explanation: 'empty' }, quotas: [], ontologyResourceNodes: [],
+    telemetry: { memBasis: 'macos-vm-stat-active', memUsedRatio: 0.42 } };
+  const full = { ok: true, evaluation: { explanation: 'added' }, ontologyResourceNodes: [{ id: 'sample' }],
+    quotas: [{ label: 'sample', remainingRatio: 0.57, resetsAtMs: 1800007200000 }],
+    telemetry: { memBasis: 'macos-vm-stat-active', memUsedRatio: 0.91 } };
+  h.click(); await h.respond(0, empty); await h.save();
+  if (order === 'ordered') {
+    await h.respond(1, full);
+    assert.match(h.button.getAttribute('aria-label'), /91%/);
+    assert.match(h.detail._resourceUtilizationUi.quotaEl.textContent, /57%/);
+  }
+  if (order === 'fallback') await h.respond(1, null);
+  await h.remove(); await h.respond(order === 'fallback' ? 3 : 2, empty);
+  const afterDelete = h.state();
+  assert.equal(afterDelete.cached, 'empty');
+  if (order !== 'ordered') await h.respond(order === 'fallback' ? 2 : 1, order === 'failure' ? null : full);
+  assert.equal(h.detail.hidden, true);
+  assert.deepEqual(h.state(), afterDelete);
+  h.click();
+  assert.equal(h.detail.hidden, false);
+  assert.equal(h.state().shown, 'empty');
+  assert.match(h.button.getAttribute('aria-label'), /42%/);
+  assert.equal(h.detail._resourceUtilizationUi.quotaEl.hidden, true);
+  assert.equal(h.detail._resourceUtilizationUi.quotaEl.textContent, '');
+});
+
+test('Resource race: graph fallback is independent of the failed popover TTL, then recovers', async t => {
+  const h = await resourceRaceFixture(t);
+  await h.respond(0, 'old'); await h.save(); await h.respond(1, null); await h.respond(2, 'graph');
+  await h.reopen(14999);
+  assert.deepEqual(h.state(), { cached: undefined, shown: '', graph: 'graph', paints: 1, events: 1, reads: 3 });
+  await h.reopen(1); await h.respond(3, 'fresh');
+  assert.equal(h.state().shown, 'fresh');
+  assert.equal(h.state().graph, 'graph');
+});
+
+for (const end of ['clear', 'unload', 'detach']) test('Resource race: pending graph fallback after ' + end, async t => {
+  const h = await resourceRaceFixture(t);
+  await h.respond(0, 'old'); await h.save(); await h.respond(1, null);
+  if (end === 'unload') await h.unload();
+  if (end === 'clear') await h.failHost();
+  if (end === 'detach') h.graph.isConnected = false;
+  await h.respond(2, 'late');
+  assert.equal(h.state().graph, undefined);
+  assert.equal(h.state().paints, 0);
+  if (end !== 'detach') assert.equal(h.state().events, 0);
+});
+
+for (const key of ['graphResourceGen', 'resourceTimelineGen']) for (const fallback of [false, true]) test('Resource race: newer independent ' + key + ' survives ' + (fallback ? 'fallback' : 'save'), async t => {
+  const h = await resourceRaceFixture(t);
+  await h.respond(0, 'old'); await h.save();
+  if (fallback) await h.respond(1, null);
+  const v2 = h.graph._ontologyState._mapV2;
+  v2[key] = (v2[key] || 0) + 1;
+  v2.resourceTimelineGraph = { nodes: [{ id: 'independent' }] };
+  await h.respond(fallback ? 2 : 1, 'earlier');
+  assert.equal(h.state().graph, 'independent');
+  assert.equal(h.state().paints, 0);
+  assert.equal(h.state().events, 1);
+  await h.remove(); await h.respond(fallback ? 3 : 2, 'deleted');
+  assert.equal(h.state().graph, 'deleted');
+  assert.equal(h.state().paints, 1);
+});
+
+test('Resource race: unload releases the read timer and listeners before a delayed body settles', async t => {
+  const h = await resourceRaceFixture(t);
+  await h.unload(); await h.unload();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.reads[0].signal.aborted, true);
+  assert.equal(h.cache.inFlight, null);
+  await h.respond(0, 'late');
+  assert.equal(h.cache.fetchedAt, -Infinity);
+});
+
+test('Resource race: a completed mutation retires an earlier timeline read', async t => {
+  const h = await resourceRaceFixture(t);
+  await h.respond(0, 'old');
+  const v2 = h.graph._ontologyState._mapV2;
+  v2.resourceTimelineGen = 3;
+  v2.resourceTimelineLoading = true;
+  await h.save(); await h.respond(1, 'new');
+  assert.ok(v2.resourceTimelineGen > 3);
+  assert.equal(v2.resourceTimelineLoading, false);
+  assert.equal(h.state().graph, 'new');
+});
+
+// Drive the actual tab handler, both readers and the graph refresh scheduler.
+// A tab change can bump resourceTimelineGen even when neither reader runs.
+async function resourceTabsFixture(t) {
+  const h = await resourceRaceFixture(t);
+  const { buildOntologyResourceNodes } = await import('../helper/resource-utilization.mjs');
+  const ontology = readFileSync(new URL('../overlay/resources/surface/EGDeskSurfaceOntology.mjs', import.meta.url), 'utf8');
+  const cut = (start, end) => {
+    const a = ontology.indexOf(start), b = ontology.indexOf(end, a + 1);
+    assert.ok(a >= 0 && b > a, start);
+    return ontology.slice(a, b);
+  };
+  const source = [
+    cut('  function extractResourceGraphPayload(', '  function buildResourceTimelineModelForGraph('),
+    cut('  function exitResourceTimelineToMode(', '  function visualGraphNodeColors('),
+    cut('        const loadResourceTimelineHandler =', '        const agentWikiBridgeFetch ='),
+    cut('        const switchViewMode =', '        const viewSwitchEl ='),
+    cut('        if (v2.humanResourceTimeline === true && v2.pendingResourceTimelineLoad === true', '        const agencyCopy ='),
+  ].join('\n');
+  const nowMs = 1800000000000;
+  const payload = (id) => {
+    const telemetry = { cpuPct: 7, memBasis: 'macos-vm-stat-active', memUsedRatio: 0.42 };
+    const quotas = id ? [{ engineId: id, label: id, remainingRatio: 0.57, perishable: true, resetsAtMs: nowMs + 7200000 }] : [];
+    const { nodes, facts } = buildOntologyResourceNodes({ nowMs, telemetry, quotas });
+    return { ok: true, evaluation: { explanation: id || 'empty' }, telemetry, quotas,
+      ontologyResourceNodes: nodes, ontologyResourceFacts: facts };
+  };
+  const graph = Object.assign(h.graph._ontologyGraph, { mapV2: true, nodes: [] });
+  const v2 = Object.assign(h.graph._ontologyState._mapV2, { viewMode: 'graph', humanResourceTimeline: false });
+  const requests = [];
+  const load = () => { const p = Promise.withResolvers(); requests.push(p); return p.promise; };
+  const flush = async () => { for (let n = 0; n < 8; n++) await Promise.resolve(); };
+  let select, visible;
+  const render = () => {
+    const graphViewActive = v2.viewMode === 'graph';
+    if (graphViewActive) visible = MapV2.buildOntologyVisualGraphModel(graph, { resourceGraph: v2.resourceTimelineGraph, nowMs })
+      .nodes.filter(node => node.kind === 'resource-quota').map(node => [node.id, node.remainingPct]);
+    const env = { v2, graph, humanCard: h.graph, localState: h.graph._ontologyState, stage: { isConnected: true },
+      activeViewMode: v2.viewMode, graphViewActive, deps: { onLoadResourceTimeline: load }, recordLinks: { loadGraphResources: load },
+      humanRerender: render, renderOntologyMap: render, cancelAgentWikiPending() {}, cancelGraphPendingClick() {} };
+    select = new Function(...Object.keys(env), source + '\nreturn switchViewMode;')(...Object.values(env));
+  };
+  const settle = async (index, id) => {
+    const data = payload(id);
+    requests[index].resolve({ nodes: [...data.ontologyResourceNodes, ...data.ontologyResourceFacts] });
+    await flush();
+  };
+  h.graph._ontologyRender = render;
+  render(); await flush(); await settle(0, null);
+  assert.equal(v2.graphResourceLoadedFor, graph);
+  assert.equal(v2.graphResourceLoading, false);
+  await h.respond(0, payload(null)); h.click();
+  return { h, v2, requests, payload, settle, visible: () => visible, render,
+    tab: async mode => { select(mode); await flush(); } };
+}
+
+for (const operation of ['save', 'delete']) for (const mode of ['ordered', 'same', 'out', 'roundtrip', 'after', 'fallback-roundtrip']) {
+  test(`Resource tabs: ${operation} during ${mode} updates the loaded visual graph without another reader`, async t => {
+    const { h, v2, requests, payload, visible, tab, render } = await resourceTabsFixture(t);
+    const deleting = operation === 'delete', fallback = mode === 'fallback-roundtrip';
+    const added = [['resource:quota:old', 57]];
+    await h.save();
+    if (deleting) {
+      await h.respond(1, payload('old'));
+      assert.deepEqual(visible(), added);
+      await h.remove();
+    }
+    const i = deleting ? 2 : 1;
+    if (fallback) await h.respond(i, null);
+    if (mode === 'same') await tab('graph');
+    if (mode === 'out' || mode.endsWith('roundtrip')) await tab('list');
+    if (mode.endsWith('roundtrip')) await tab('graph');
+    await h.respond(fallback ? i + 1 : i, payload(deleting ? null : 'old'));
+    if (mode === 'after') await tab('list');
+    if (mode === 'out' || mode === 'after') await tab('graph');
+    h.click();
+    assert.equal(h.state().cached, fallback ? undefined : deleting ? 'empty' : 'old');
+    assert.equal(h.detail._resourceUtilizationUi.quotaEl.hidden, deleting || fallback);
+    assert.deepEqual(visible(), deleting ? [] : added);
+    for (let n = 0; n < 3; n++) { render(); await Promise.resolve(); }
+    assert.deepEqual(visible(), deleting ? [] : added);
+    assert.equal(v2.graphResourceLoadedFor, h.graph._ontologyGraph);
+    assert.equal(requests.length, 1);
+  });
+}
+
+for (const order of ['earlier', 'pending', 'completed', 'cancelled']) {
+  test(`Resource tabs: ${order} timeline reader across delete and graph reentry`, async t => {
+    const { h, v2, requests, payload, visible, tab, settle } = await resourceTabsFixture(t);
+    await h.save(); await h.respond(1, payload('old'));
+    if (order === 'earlier') await tab('timeline');
+    await h.remove();
+    if (order !== 'earlier') await tab('timeline');
+    if (order === 'completed') await settle(1, 'later');
+    if (order === 'completed' || order === 'cancelled') await tab('graph');
+    await h.respond(2, payload(null));
+    if (order === 'pending') assert.equal(v2.resourceTimelineLoading, true);
+    if (order !== 'completed') await settle(1, 'later');
+    if (v2.viewMode === 'timeline') await tab('graph');
+    assert.equal(requests.length, 2);
+    assert.deepEqual(visible(), ['pending', 'completed'].includes(order) ? [['resource:quota:later', 57]] : []);
+  });
+}
+
+for (const reader of ['graph', 'timeline']) test(`Resource tabs: pre-delete ${reader} reply followed by tab reentry is not a newer read`, async t => {
+  const { h, v2, requests, payload, visible, tab, settle, render } = await resourceTabsFixture(t);
+  await h.save(); await h.respond(1, payload('old'));
+  if (reader === 'timeline') await tab('timeline');
+  else { v2.graphResourceLoadedFor = null; render(); await Promise.resolve(); }
+  assert.equal(requests.length, 2);
+  await h.remove(); await settle(1, 'old'); await tab('graph');
+  await h.respond(2, payload(null));
+  assert.equal(requests.length, reader === 'graph' ? 3 : 2);
+  if (reader === 'graph') await settle(2, null);
+  assert.deepEqual(visible(), []);
+});
+
+for (const order of ['pending', 'completed']) test(`Resource tabs: ${order} graph read started after delete survives tab reentry`, async t => {
+  const { h, v2, requests, payload, visible, tab, settle } = await resourceTabsFixture(t);
+  await h.save(); await h.respond(1, payload('old'));
+  await h.remove(); v2.graphResourceLoadedFor = null; await tab('graph');
+  assert.equal(requests.length, 2);
+  if (order === 'completed') await settle(1, 'later');
+  await h.respond(2, payload(null));
+  if (order === 'pending') {
+    assert.equal(v2.graphResourceLoading, true);
+    await settle(1, 'later');
+  }
+  assert.deepEqual(visible(), [['resource:quota:later', 57]]);
+});
+
+// A reader that starts after POST/DELETE need not publish a result. Keep the
+// confirmed snapshot through rejection, malformed data and a cancelled load.
+for (const operation of ['save', 'delete']) for (const route of ['direct', 'fallback']) {
+  for (const outcome of ['early-fail', 'late-fail', 'malformed', 'early-cancel', 'late-cancel',
+    'early-success', 'late-success', 'replacement', 'retry']) {
+    test(`Resource snapshot: ${operation} ${route} with ${outcome} timeline read`, async t => {
+      const { h, v2, requests, tab, settle, payload, visible, render } = await resourceTabsFixture(t);
+      const deleting = operation === 'delete', fallback = route === 'fallback';
+      await h.save();
+      if (deleting) {
+        await h.respond(1, payload('old'));
+        assert.deepEqual(visible(), [['resource:quota:old', 57]]);
+        await h.remove();
+      }
+      const index = deleting ? 2 : 1;
+      if (fallback) await h.respond(index, null);
+      await tab('timeline');
+      assert.equal(v2.resourceTimelineLoading, true);
+      const fail = async () => { requests[1].reject(new Error('offline')); await Promise.resolve(); };
+      if (outcome === 'early-fail') await fail();
+      if (outcome === 'early-success') await settle(1, 'new');
+      if (outcome === 'early-cancel') await tab('graph');
+      if (outcome === 'replacement') { await tab('list'); await tab('timeline'); await settle(1, 'old'); }
+      await h.respond(fallback ? index + 1 : index, payload(deleting ? null : 'saved'));
+      if (!outcome.startsWith('early-')) assert.equal(v2.resourceTimelineLoading, true);
+      if (outcome === 'late-cancel') await tab('graph');
+      if (outcome.endsWith('-cancel')) await settle(1, 'old');
+      if (outcome === 'late-fail' || outcome === 'retry') await fail();
+      if (outcome === 'malformed') { requests[1].resolve({ nodes: null }); await Promise.resolve(); }
+      if (outcome === 'late-success') await settle(1, 'new');
+      if (outcome === 'retry') { await tab('graph'); await tab('timeline'); }
+      const replaced = outcome === 'replacement' || outcome === 'retry';
+      if (replaced) await settle(2, 'new');
+      if (v2.viewMode !== 'graph') await tab('graph');
+      h.click();
+      assert.equal(h.state().cached, fallback ? undefined : deleting ? 'empty' : 'saved');
+      assert.equal(h.detail._resourceUtilizationUi.quotaEl.hidden, deleting || fallback);
+      const expected = replaced || outcome.endsWith('-success') ? [['resource:quota:new', 57]]
+        : deleting ? [] : [['resource:quota:saved', 57]];
+      assert.deepEqual(visible(), expected);
+      for (let n = 0; n < 3; n++) { render(); await Promise.resolve(); }
+      assert.deepEqual(visible(), expected);
+      assert.equal(requests.length, replaced ? 3 : 2);
+      assert.equal(v2.resourceTimelineLoading, false);
+    });
+  }
+}
+
+for (const route of ['direct', 'fallback']) for (const outcome of ['fail', 'malformed', 'success']) {
+  test(`Resource snapshot: ${route} delete while graph reload ends in ${outcome}`, async t => {
+    const { h, v2, requests, payload, tab, settle, visible, render } = await resourceTabsFixture(t);
+    await h.save(); await h.respond(1, payload('old')); await h.remove();
+    v2.graphResourceLoadedFor = null;
+    await tab('graph');
+    if (route === 'fallback') await h.respond(2, null);
+    await h.respond(route === 'fallback' ? 3 : 2, payload(null));
+    assert.equal(v2.graphResourceLoading, true);
+    assert.deepEqual(visible(), []);
+    if (outcome === 'success') await settle(1, 'new');
+    else {
+      if (outcome === 'fail') requests[1].reject(new Error('offline'));
+      else requests[1].resolve({});
+      await Promise.resolve();
+      assert.equal(v2.graphResourceLoading, false);
+      render(); await Promise.resolve();
+      assert.deepEqual(visible(), []);
+      await settle(2, 'new');
+    }
+    assert.deepEqual(visible(), [['resource:quota:new', 57]]);
+  });
+}
+
+for (const replacement of ['state', 'graph']) test(`Resource snapshot: late result cannot mark a replaced ${replacement} as loaded`, async t => {
+  const { h, v2, payload } = await resourceTabsFixture(t);
+  await h.save();
+  const original = v2.resourceTimelineGraph;
+  if (replacement === 'state') h.graph._ontologyState = { _mapV2: { viewMode: 'graph' } };
+  else h.graph._ontologyGraph = { mapV2: true, nodes: [] };
+  await h.respond(1, payload('old'));
+  assert.equal(v2.resourceTimelineGraph, original);
+  assert.notEqual(h.graph._ontologyState._mapV2.graphResourceLoadedFor, h.graph._ontologyGraph);
+});
+
+// The ontology endpoint can return a valid 200 base graph when resource
+// collection fails. This is distinct from an observed machine with no quotas.
+async function resourceGraphReply(kind, payload) {
+  const { projectResourceNodesIntoOntologyGraph } = await import('../helper/resource-utilization.mjs');
+  const http = readFileSync(new URL('../helper/egdesk-ontology-http.mjs', import.meta.url), 'utf8');
+  const start = http.indexOf('        let responseBody = baseBody');
+  const end = http.indexOf('\n      }\n    } catch { send(503', start);
+  assert.ok(start >= 0 && end > start);
+  const baseBody = { schemaVersion: 3, mapV2: true, snapshots: [], occurrences: [], referenceEdges: [],
+    nodes: [{ id: 'topic:test', type: 'concept', label: 'test' }] };
+  if (kind === 'stored') baseBody.nodes.push({ id: 'resource:quota:past', type: 'resource', ephemeralResourceProjection: false });
+  let reply, reads = 0;
+  const env = { baseBody, url: { search: '?includeResources=1' }, activeBinding: {}, projectResourceNodesIntoOntologyGraph,
+    async readResourceNodes() {
+      reads++;
+      if (kind === 'absent' || kind === 'stored') throw new Error('no sample');
+      return payload(kind === 'machine' ? null : 'new').ontologyResourceNodes;
+    },
+    send(status, body) { assert.equal(status, 200); reply = structuredClone(body); },
+  };
+  await new Function(...Object.keys(env), `return (async () => {${http.slice(start, end)}\n})();`)(...Object.values(env));
+  assert.equal(reads, 1);
+  assert.equal(reply.nodes.some(n => n.ephemeralResourceProjection === true), kind === 'machine' || kind === 'new');
+  return reply;
+}
+
+for (const reader of ['graph', 'timeline']) for (const operation of ['save', 'delete']) {
+  for (const route of ['direct', 'fallback']) for (const timing of ['before', 'after']) {
+    for (const kind of ['absent', 'stored', 'machine', 'new']) {
+      test(`Resource 200: ${reader} ${kind} ${timing} ${operation} ${route}`, async t => {
+        const { h, v2, requests, tab, payload, visible, render } = await resourceTabsFixture(t);
+        const deleting = operation === 'delete', index = deleting ? 2 : 1;
+        await h.save();
+        if (deleting) { await h.respond(1, payload('old')); await h.remove(); }
+        if (route === 'fallback') await h.respond(index, null);
+        if (reader === 'graph') v2.graphResourceLoadedFor = null;
+        await tab(reader);
+        assert.equal(requests.length, 2);
+        const reply = await resourceGraphReply(kind, payload);
+        const publish = async () => { requests[1].resolve(reply); await Promise.resolve(); };
+        if (timing === 'before') await publish();
+        await h.respond(index + Number(route === 'fallback'), payload(deleting ? null : 'saved'));
+        if (timing === 'after') await publish();
+        if (reader === 'timeline') await tab('graph');
+        const expected = kind === 'new' ? [['resource:quota:new', 57]]
+          : deleting || kind === 'machine' ? [] : [['resource:quota:saved', 57]];
+        assert.deepEqual(visible(), expected);
+        assert.ok(v2.resourceTimelineGraph.nodes.some(n => n.id === 'resource:local-machine'));
+        for (let i = 0; i < 3; i++) { render(); await Promise.resolve(); }
+        assert.deepEqual(visible(), expected);
+        assert.equal(h.state().cached, route === 'fallback' ? undefined : deleting ? 'empty' : 'saved');
+        assert.equal(h.state().events, deleting ? 2 : 1);
+        if (v2.graphResourceLoading) { requests.at(-1).reject(new Error('offline')); await Promise.resolve(); }
+      });
+    }
+  }
+}
+
+for (const reader of ['graph', 'timeline']) test(`Resource 200: ${reader} can recover after a base-only response`, async t => {
+  const { h, v2, requests, payload, visible, tab } = await resourceTabsFixture(t);
+  await h.save(); await h.respond(1, payload('saved'));
+  if (reader === 'graph') v2.graphResourceLoadedFor = null;
+  await tab(reader);
+  requests[1].resolve(await resourceGraphReply('absent', payload));
+  await Promise.resolve();
+  await tab('list'); await tab(reader);
+  assert.equal(requests.length, 3);
+  if (reader === 'graph') assert.deepEqual(visible(), [['resource:quota:saved', 57]]);
+  requests[2].resolve(await resourceGraphReply('new', payload));
+  await Promise.resolve();
+  if (reader === 'timeline') await tab('graph');
+  assert.deepEqual(visible(), [['resource:quota:new', 57]]);
+});
+
+for (const result of ['absent', 'success', 'failure']) test(`Resource 200: retired graph ${result} cannot clear a newer read marker`, async t => {
+  const { h, v2, requests, payload, settle, tab, visible } = await resourceTabsFixture(t);
+  await h.save(); await h.respond(1, payload('saved'));
+  v2.graphResourceLoadedFor = null; await tab('graph');
+  await tab('list'); await tab('graph');
+  await settle(2, 'new');
+  if (result === 'failure') requests[1].reject(new Error('offline'));
+  else if (result === 'success') await settle(1, 'old');
+  else requests[1].resolve(await resourceGraphReply('absent', payload));
+  await Promise.resolve();
+  assert.equal(v2.graphResourceLoadedFor, h.graph._ontologyGraph);
+  await tab('graph');
+  assert.equal(requests.length, 3);
+  assert.deepEqual(visible(), [['resource:quota:new', 57]]);
+});
+
+test('Resource 200: a base-only graph without a prior sample does not reload on every render', async t => {
+  const { v2, requests, tab, payload, render } = await resourceTabsFixture(t);
+  v2.resourceTimelineGraph = null;
+  v2.graphResourceLoadedFor = null;
+  await tab('graph');
+  requests[1].resolve(await resourceGraphReply('absent', payload));
+  await Promise.resolve();
+  for (let i = 0; i < 3; i++) { render(); await Promise.resolve(); }
+  assert.equal(v2.resourceTimelineGraph, null);
+  assert.equal(requests.length, 2);
+  assert.equal(v2.graphResourceLoading, false);
+});
+
+for (const kind of ['absent', 'stored', 'machine', 'new']) for (const operation of ['save', 'delete']) {
+  test(`Resource graph: ${operation} then ${kind} does not poll on redraw and retries only on return`, async t => {
+    const { h, v2, requests, tab, payload, render, visible } = await resourceTabsFixture(t);
+    await h.save();
+    if (operation === 'delete') { await h.respond(1, payload('old')); await h.remove(); }
+    v2.graphResourceLoadedFor = null;
+    await tab('graph');
+    await h.respond(operation === 'delete' ? 2 : 1, payload(operation === 'delete' ? null : 'saved'));
+    const reply = await resourceGraphReply(kind, payload);
+    requests[1].resolve(reply); await Promise.resolve();
+    const missing = kind === 'absent' || kind === 'stored';
+    const expected = kind === 'new' ? [['resource:quota:new', 57]]
+      : !missing || operation === 'delete' ? [] : [['resource:quota:saved', 57]];
+    for (let step = 0; step < 6; step++) {
+      for (let n = 0; n < 5; n++) render();
+      await Promise.resolve();
+      assert.deepEqual(visible(), expected);
+      assert.equal(requests.length, 2);
+    }
+    await tab('graph');
+    assert.equal(requests.length, 2);
+    await tab('list'); await tab('graph');
+    assert.equal(requests.length, missing ? 3 : 2);
+    if (missing) {
+      assert.deepEqual(visible(), expected);
+      requests[2].resolve(await resourceGraphReply('new', payload)); await Promise.resolve();
+      assert.deepEqual(visible(), [['resource:quota:new', 57]]);
+      await tab('list'); await tab('graph');
+      assert.equal(requests.length, 3);
+    }
+  });
+}
+
+for (const source of ['timeline', 'save']) test(`Resource graph: a later ${source} sample supersedes a deferred retry`, async t => {
+  const { h, v2, tab, requests, payload, settle, visible } = await resourceTabsFixture(t);
+  v2.graphResourceLoadedFor = null;
+  await tab('graph');
+  requests[1].resolve(await resourceGraphReply('absent', payload)); await Promise.resolve();
+  if (source === 'timeline') { await tab('timeline'); await settle(2, 'later'); }
+  else { await h.save(); await h.respond(1, payload('later')); await tab('list'); }
+  await tab('graph');
+  assert.deepEqual(visible(), [['resource:quota:later', 57]]);
+  assert.equal(requests.length, source === 'timeline' ? 3 : 2);
+});
+
+for (const error of ['invalid', 'rejected']) test(`Resource graph: ${error} reload gets one redraw retry, not one per input`, async t => {
+  const { v2, requests, tab, render, settle, visible } = await resourceTabsFixture(t);
+  const miss = async () => {
+    if (error === 'invalid') requests.at(-1).resolve({});
+    else requests.at(-1).reject(new Error('offline'));
+    await Promise.resolve();
+  };
+  v2.graphResourceLoadedFor = null;
+  await tab('graph'); await miss();
+  render(); await Promise.resolve();
+  assert.equal(requests.length, 3);
+  await miss();
+  for (let i = 0; i < 10; i++) { render(); await Promise.resolve(); }
+  assert.equal(requests.length, 3);
+  await tab('list'); await tab('graph');
+  assert.equal(requests.length, 4);
+  await settle(3, 'fresh');
+  assert.deepEqual(visible(), [['resource:quota:fresh', 57]]);
+});
+// Extend this file's DOM only for the mounted card; the regular gadget tests
+// continue using their own unmodified nodes and event registrations.
+function resourceCardDom() {
+  const { doc } = createFakeDom();
+  const make = doc.createElement;
+  doc.createElement = tag => {
+    const node = make(tag);
+    return Object.assign(node, {
+      ownerDocument: doc, clientWidth: 860, scrollTop: 0, scrollLeft: 0,
+      append(...children) { for (const child of children) node.appendChild(child); },
+      replaceChildren(...children) {
+        for (const child of [...node.children]) node.removeChild(child);
+        node.append(...children);
+      },
+      removeEventListener(type, fn) {
+        const listeners = node._listeners.get(type);
+        if (listeners?.includes(fn)) listeners.splice(listeners.indexOf(fn), 1);
+      },
+      closest(selector) {
+        const classes = selector.split(',').map(s => s.trim()).filter(s => s.startsWith('.'));
+        for (let n = node; n; n = n.parentNode) {
+          if (classes.some(s => n.classList?.contains(s.slice(1)))) return n;
+        }
+        return null;
+      },
+      contains(child) { for (let n = child; n; n = n.parentNode) if (n === node) return true; return false; },
+      focus() { doc.activeElement = node; },
+    });
+  };
+  Object.assign(doc, {
+    activeElement: null, getElementById: () => null, addEventListener() {}, removeEventListener() {},
+    createTextNode: text => ({ nodeType: 3, textContent: String(text) }),
+    createElementNS: (_ns, tag) => doc.createElement(tag),
+  });
+  const cardEl = doc.createElement('div'), identitySlot = doc.createElement('div'), cardBody = doc.createElement('div');
+  cardEl.className = 'egd-canvas-card egd-ontology-card';
+  cardBody.className = 'egd-card-body';
+  cardEl.append(identitySlot, cardBody);
+  return { cardEl, cardBody, identitySlot, fakeDoc: doc };
+}
+
+// Exercise the mounted card, not a direct call to an offscreen menu handler.
+async function resourceRefreshFixture(t, http) {
+  const { createOntologyZone } = await import('../overlay/resources/surface/EGDeskSurfaceOntology.mjs');
+  const { buildOntologyResourceNodes, projectResourceNodesIntoOntologyGraph } = await import('../helper/resource-utilization.mjs');
+  const { cardEl, cardBody, identitySlot, fakeDoc } = resourceCardDom();
+  const clickEl = node => {
+    assert.ok(node, 'target element must exist before clicking');
+    node.dispatchEvent({ type: 'click', target: node, currentTarget: node, stopPropagation() {}, preventDefault() {} });
+  };
+  const a = surfaceJs.indexOf('  function el(tag, props = {}, ...children) {'), b = surfaceJs.indexOf('  function svgEl(tag,', a);
+  assert.ok(a >= 0 && b > a);
+  const el = new Function('document', surfaceJs.slice(a, b) + '\nreturn el;')(fakeDoc);
+  let baseGate;
+  const hold = () => (baseGate = Promise.withResolvers());
+  const prior = { fetch: globalThis.fetch, document: globalThis.document };
+  const bases = [], reads = [], cleanup = [];
+  const tick = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
+  const base = () => ({ schemaVersion: 3, mapV2: true, snapshots: [], occurrences: [], referenceEdges: [], edges: [],
+    nodes: [{ id: 'work', type: 'world_subject', label: 'Work', layer: 'virtual' }] });
+  const request = ({ graph }) => {
+    const p = Promise.withResolvers();
+    reads.push({ ...p, graph });
+    return p.promise;
+  };
+  const profile = 'd'.repeat(64);
+  const ok = data => ({ ok: true, status: 200, headers: { get: () => profile }, json: async () => data });
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async url => {
+    if (url.endsWith('egdesk-ontology-binding.json')) return ok({ version: 1, profileId: profile, token: 'b'.repeat(64) });
+    if (url.endsWith('?includeResources=1')) return ok(await request({ graph: cardEl._ontologyGraph }));
+    const graph = base(); bases.push(graph);
+    if (baseGate) { const gate = baseGate; baseGate = null; await gate.promise; }
+    return ok(graph);
+  };
+  t.after(() => {
+    for (const r of reads) r.resolve(base());
+    for (const f of cleanup.splice(0)) f();
+    Object.assign(globalThis, prior);
+  });
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'synthetic:/ontology/graph', bridgeUrl: url => url, el, svgEl: el, allocCardSeq: () => 1,
+    focusCanvasCard() {}, focusOpenSourceCard: () => null, raiseCardZ: () => 1, revealPlacedCanvasCard() {},
+    resolveCanvasCardPlacement: () => ({ x: 10, y: 10, width: 860, height: 620 }), singletonSourceRef: () => ({ kind: 'ontology-map' }),
+    spawnDeskWindowShell: () => ({ root: cardEl, slots: { identity: identitySlot, content: cardBody }, onResize() {},
+      registerCleanup: fn => cleanup.push(fn) }), syncOntologyPresentationState() {},
+    ontologyRecordLinks: { mapV2Module: () => MapV2, mapV2On: () => true, humanMapOn: () => true, designOn: () => true,
+      worldLoopOn: () => true, ...(http ? {} : { loadResourceTimeline: request, loadGraphResources: request }) },
+  });
+  const card = zone.spawnOntologyMapCard({ viewMode: 'list' }); await tick();
+  const get = id => cardBody.querySelector(`[data-testid="ontology-${id}"]`);
+  const click = async id => { clickEl(get(id)); await tick(); };
+  const show = () => get('resource-timeline')?.textContent || '';
+  const finish = async (i, id) => {
+    const ids = Array.isArray(id) ? id : id ? [id] : [];
+    const quotas = ids.map((label, index) => ({ engineId: label, label, perishable: true, remainingRatio: 0.57,
+      resetsAtMs: Date.now() + (ids.length - index) * 3600000 }));
+    if (id === 'reject') reads[i].reject(new Error('offline'));
+    else reads[i].resolve(id === 'absent' ? base() : projectResourceNodesIntoOntologyGraph(base(), buildOntologyResourceNodes({ quotas })));
+    await tick();
+  };
+  const refresh = async () => {
+    await click('human-more');
+    assert.equal(get('human-more-menu').hidden, false);
+    await click('human-refresh');
+    assert.equal(get('human-more-menu').hidden, true);
+  };
+  await click('human-resource-timeline-toggle');
+  assert.equal(bases.length, 1); assert.equal(reads.length, 1);
+  return { card, get, reads, bases, click, tick, show, refresh, finish, hold, dispose: () => cleanup.splice(0).forEach(f => f()), v2: card._ontologyState._mapV2 };
+}
+
+for (const http of [false, true]) {
+  for (const first of ['pending', 'absent', 'reject', 'prior']) test(`Timeline menu: ${http ? 'HTTP' : 'injected'} refresh after ${first}`, async t => {
+    const r = await resourceRefreshFixture(t, http);
+    if (first !== 'pending') await r.finish(0, first);
+    await r.refresh();
+    assert.equal(r.bases.length, 2);
+    assert.equal(r.reads.length, 2);
+    assert.equal(r.reads[1].graph, r.card._ontologyGraph);
+    await r.finish(1, 'renewed');
+    if (first === 'pending') await r.finish(0, 'retired');
+    assert.match(r.show(), /renewed/); assert.doesNotMatch(r.show(), /retired|prior/);
+    assert.equal(r.v2.resourceTimelineLoading, false);
+    for (let i = 0; i < 6; i++) { r.card._ontologyApplyWheelDelta(0, 2); await r.tick(); }
+    assert.equal(r.reads.length, 2);
+  });
+  for (const type of ['focusin', 'pointerdown']) test(`Timeline menu: ${type} only reloads the base and retires its previous reader (${http})`, async t => {
+    const r = await resourceRefreshFixture(t, http);
+    r.v2.lastAutoReloadAt = Date.now() - 3000;
+    r.card.dispatchEvent({ type, target: r.card, relatedTarget: null }); await r.tick();
+    assert.equal(r.bases.length, 2); assert.equal(r.reads.length, 1);
+    await r.finish(0, 'retired'); assert.doesNotMatch(r.show(), /retired/);
+    assert.equal(r.v2.resourceTimelineLoading, false);
+    await r.click('view-tab-list'); await r.click('human-resource-timeline-toggle');
+    await r.finish(1, 'renewed'); assert.match(r.show(), /renewed/);
+  });
+}
+
+for (const via of ['keyboard', 'pointer']) test(`Timeline menu: ${via} activation after idle must not race a focus reload`, async t => {
+  const r = await resourceRefreshFixture(t, false);
+  await r.finish(0, 'confirmed');
+  for (const id of ['human-more', 'human-refresh']) {
+    const target = r.get(id);
+    assert.equal(target.tagName, 'BUTTON');
+    r.v2.lastAutoReloadAt = Date.now() - 3000;
+    if (via === 'pointer') r.card.dispatchEvent({ type: 'pointerdown', target });
+    r.card.dispatchEvent({ type: 'focusin', target, relatedTarget: null });
+    await r.tick();
+    assert.equal(r.bases.length, 1);
+    assert.equal(r.get(id), target);
+    target.dispatchEvent({ type: 'click', target, currentTarget: target, detail: via === 'keyboard' ? 0 : 1, stopPropagation() {} });
+    await r.tick();
+  }
+  assert.equal(r.bases.length, 2); assert.equal(r.reads.length, 2);
+  await r.finish(1, 'renewed'); assert.match(r.show(), /renewed/);
+});
+
+for (const action of ['success', 'failure', 'leave', 'reenter', 'dispose']) test(`Timeline menu: delayed base, ${action}`, async t => {
+  const r = await resourceRefreshFixture(t, false);
+  const gate = r.hold(); await r.refresh();
+  assert.equal(r.bases.length, 2); assert.equal(r.reads.length, 1);
+  await r.finish(0, 'obsolete'); assert.doesNotMatch(r.show(), /obsolete/);
+  if (action === 'leave' || action === 'reenter') await r.click('view-tab-list');
+  if (action === 'reenter') await r.click('human-resource-timeline-toggle');
+  if (action === 'dispose') r.dispose();
+  if (action === 'failure') gate.reject(new Error('offline')); else gate.resolve();
+  await r.tick();
+  assert.equal(r.reads.length, action === 'success' || action === 'reenter' ? 2 : 1);
+  if (action === 'failure') await r.refresh();
+  if (action === 'leave') await r.click('human-resource-timeline-toggle');
+  if (action !== 'dispose') {
+    assert.equal(r.reads.length, 2); await r.finish(1, 'latest'); assert.match(r.show(), /latest/);
+  }
+});
+
+for (const http of [false, true]) {
+  for (const failure of ['reject', 'absent']) test(`Timeline menu: ${failure} keeps the previous sample until explicit retry (${http})`, async t => {
+    const r = await resourceRefreshFixture(t, http);
+    await r.finish(0, 'confirmed'); await r.refresh(); await r.finish(1, failure);
+    assert.match(r.show(), /confirmed/); assert.equal(r.v2.resourceTimelineOffline, true);
+    for (let i = 0; i < 8; i++) { r.card._ontologyRender(); await r.tick(); }
+    assert.equal(r.reads.length, 2); assert.equal(r.bases.length, 2);
+    await r.refresh(); await r.finish(2, ['later', 'sooner']);
+    assert.match(r.show(), /sooner.*later/); assert.doesNotMatch(r.show(), /confirmed/);
+    assert.equal(r.v2.resourceTimelineOffline, false);
+    assert.equal(r.bases.length, 3); assert.equal(r.reads.length, 3);
+  });
+  for (const action of ['repeat', 'reenter', 'dispose', 'invalidate']) test(`Timeline menu: ${action} while the fresh sample is pending (${http})`, async t => {
+    const r = await resourceRefreshFixture(t, http);
+    await r.finish(0, 'confirmed'); await r.refresh();
+    assert.equal(r.v2.resourceTimelineLoading, true);
+    if (action === 'dispose') r.dispose();
+    if (action === 'invalidate') r.card._invalidateOntologyHumanMap();
+    if (action === 'repeat') await r.refresh();
+    if (action === 'reenter') { await r.click('view-tab-list'); await r.click('human-resource-timeline-toggle'); }
+    const fresh = action === 'repeat' || action === 'reenter';
+    if (fresh) await r.finish(2, 'winner');
+    await r.finish(1, 'retired');
+    assert.doesNotMatch(r.show(), /retired/); assert.match(r.show(), fresh ? /winner/ : /confirmed/);
+    assert.equal(r.bases.length, action === 'repeat' ? 3 : 2);
+    assert.equal(r.reads.length, fresh ? 3 : 2); assert.equal(r.v2.resourceTimelineLoading, false);
+  });
+}
+
+test('Timeline menu: automatic failure does not strand a loading indicator', async t => {
+  const r = await resourceRefreshFixture(t, false);
+  const gate = r.hold();
+  r.v2.lastAutoReloadAt = Date.now() - 3000;
+  r.card.dispatchEvent({ type: 'focusin', target: r.card, relatedTarget: null }); await r.tick();
+  gate.reject(new Error('offline')); await r.tick();
+  await r.finish(0, 'late'); assert.equal(Boolean(r.get('resource-timeline-loading')), false);
+  await r.refresh(); await r.finish(1, 'renewed'); assert.match(r.show(), /renewed/);
+});
+
+test('Timeline menu: closing before the reload getter does not drop the visible command', async t => {
+  const r = await resourceRefreshFixture(t, false);
+  await r.finish(0, 'confirmed'); await r.click('human-more');
+  const button = r.get('human-refresh'), load = r.card._ontologyReload, states = [];
+  Object.defineProperty(r.card, '_ontologyReload', { configurable: true, get() {
+    states.push(r.v2.humanMoreOpen); return load;
+  } });
+  button.dispatchEvent({ type: 'click', target: button, currentTarget: button, stopPropagation() {
+    r.v2.humanMoreOpen = false;
+  } });
+  await r.tick();
+  assert.deepEqual(states, [false]); assert.equal(r.bases.length, 2); assert.equal(r.reads.length, 2);
+  await r.finish(1, 'renewed'); assert.match(r.show(), /renewed/);
+});
+
+test('Timeline menu: a list refresh does not opt in to resources', async t => {
+  const r = await resourceRefreshFixture(t, true);
+  await r.click('view-tab-list'); await r.refresh(); await r.finish(0, 'retired');
+  assert.equal(r.bases.length, 2); assert.equal(r.reads.length, 1);
+  assert.equal(r.get('resource-timeline'), null); assert.equal(r.v2.viewMode, 'list');
+});
+
+// Use the actual settings write handlers and notification path, but keep the
+// post-write sample independently controllable from the ontology requests.
+async function resourceWriteFixture(r) {
+  const AccountSettingsView = await import('../overlay/resources/EGDeskAccountSettingsView.sys.mjs');
+  const { buildOntologyResourceNodes } = await import('../helper/resource-utilization.mjs');
+  const source = [
+    ['  function isOntologyVisualGraphView(', '  function inspectOntologySubjectFromEntityFrame'],
+    ['  // EGD-RESOURCE-UTILIZATION-INSIGHT-BEGIN', '  // EGD-RESOURCE-UTILIZATION-INSIGHT-END'],
+    ['    const localQuotas = {', '    const renderLocalQuotaSection = () =>'],
+  ].map(([start, end]) => {
+    const a = surfaceJs.indexOf(start), b = surfaceJs.indexOf(end, a + 1);
+    assert.ok(a >= 0 && b > a);
+    return surfaceJs.slice(a, b);
+  }).join('\n');
+  const gets = [], writes = [], detail = { isConnected: true, _resourceUtilizationUi: {} };
+  const document = r.card.ownerDocument;
+  document.getElementById = id => id === 'egd-resource-detail' ? detail : null;
+  document.querySelectorAll = sel => sel === '.egd-ontology-card' ? [r.card] : [];
+  const fetch = async (url, init) => {
+    assert.ok(url.includes('/v1/resource-utilization'));
+    if (init.method === 'GET') {
+      const p = Promise.withResolvers(); gets.push(p);
+      return { ok: true, json: () => p.promise };
+    }
+    writes.push(init.method);
+    return { ok: true, json: async () => ({ ok: true, quotas: init.method === 'POST' ? [{ id: 'saved', label: 'saved' }] : [] }) };
+  };
+  const env = { AccountSettingsView, document, fetch, window: {}, card: r.card, activeTab: 'account', renderAccountTab() {},
+    BRIDGE_PORT_MODULE: { bridgeOrigin: () => 'synthetic:' }, bridgePortOverride: null, bridgeUrl: s => s,
+    state: { codex: { connected: true } } };
+  const api = new Function(...Object.keys(env), source + '\nreturn {submitLocalQuota, deleteLocalQuota, localQuotas, resourceUtilizationState};')(...Object.values(env));
+  const write = async op => {
+    const count = gets.length;
+    if (op === 'save') await api.submitLocalQuota({ name: 'saved', remainingPct: '57', resetHours: '2' });
+    else await api.deleteLocalQuota(api.localQuotas.items[0]);
+    await r.tick(); assert.equal(api.localQuotas.feedback.phase, 'done');
+    assert.equal(writes.at(-1), op === 'save' ? 'POST' : 'DELETE'); assert.equal(gets.length, count + 1);
+  };
+  const send = async (label, index = gets.length - 1) => {
+    const quotas = label ? [{ engineId: label, label, remainingRatio: 0.57, perishable: true, resetsAtMs: Date.now() + 7200000 }] : [];
+    const { nodes, facts } = buildOntologyResourceNodes({ quotas });
+    if (label === 'reject') gets[index].reject(new Error('offline'));
+    else gets[index].resolve({ ok: true, quotas, ontologyResourceNodes: nodes, ontologyResourceFacts: facts });
+    await r.tick();
+  };
+  return { write, send, gets, writes, cache: api.resourceUtilizationState };
+}
+
+for (const http of [false, true]) for (const op of ['save', 'delete']) for (const route of ['direct', 'fallback']) {
+  for (const step of ['earlier', 'before-base', 'after-base', 'after-sample']) for (const reply of ['absent', 'reject', 'valid']) {
+    test(`Timeline quota: ${http ? 'HTTP' : 'injected'} ${op} ${route} ${step} ${reply}`, async t => {
+      const r = await resourceRefreshFixture(t, http), w = await resourceWriteFixture(r);
+      await r.finish(0, null);
+      if (op === 'delete') { await w.write('save'); await w.send('saved'); }
+      assert.equal(r.show().includes('saved'), op === 'delete');
+      const previous = r.v2.resourceTimelineGraph, initial = r.card._ontologyGraph;
+      const gate = r.hold();
+      if (step === 'earlier') await w.write(op);
+      await r.refresh();
+      if (step !== 'earlier') await w.write(op);
+      if (route === 'fallback') await w.send('reject');
+      const result = op === 'save' ? 'saved' : null;
+      if (step === 'before-base') await w.send(result);
+      gate.resolve(); await r.tick();
+      assert.notEqual(r.card._ontologyGraph, initial); assert.equal(r.reads.length, 2);
+      assert.equal(r.reads[1].graph, r.card._ontologyGraph);
+      if (step === 'after-base') await w.send(result);
+      await r.finish(1, reply === 'valid' ? result : reply);
+      if (step === 'earlier' || step === 'after-sample') await w.send(result);
+      assert.equal(w.cache.pendingReads.size, 0); assert.equal(r.v2.resourceTimelineLoading, false);
+      assert.equal(r.bases.length, 2); assert.equal(r.reads.length, 2);
+      assert.equal(w.gets.length, 1 + Number(op === 'delete') + Number(route === 'fallback'));
+      assert.notEqual(r.v2.resourceTimelineGraph, previous);
+      assert.equal(r.show().includes('saved'), op === 'save');
+      assert.equal(r.show().includes('57%'), op === 'save');
+      assert.notEqual(r.v2.graphResourceLoadedFor, r.card._ontologyGraph);
+      await r.refresh(); await r.finish(2, result);
+      assert.equal(r.show().includes('saved'), op === 'save'); assert.equal(r.v2.resourceTimelineOffline, false);
+    });
+  }
+}
+
+for (const http of [false, true]) for (const key of ['pointer', 'Enter', ' ']) {
+  test(`Timeline activation: ${http ? 'HTTP' : 'injected'} ${key === ' ' ? 'Space' : key} from idle`, async t => {
+    const r = await resourceRefreshFixture(t, http);
+    for (const id of ['human-more', 'human-refresh']) {
+      const target = r.get(id);
+      assert.equal(target.tagName, 'BUTTON'); assert.ok(r.card.contains(target));
+      assert.notEqual(target.getAttribute('disabled'), 'true');
+      if (id === 'human-refresh') {
+        assert.equal(target.getAttribute('role'), 'menuitem');
+        assert.equal(r.get('human-more-menu').hidden, false);
+      }
+      const event = type => ({ type, key, target, relatedTarget: null,
+        stopPropagation() { this.stopped = true; }, preventDefault() { this.defaultPrevented = true; } });
+      r.v2.lastAutoReloadAt = Date.now() - 3000;
+      if (key === 'pointer') r.card.dispatchEvent(event('pointerdown'));
+      target.focus(); r.card.dispatchEvent(event('focusin')); await r.tick();
+      assert.equal(r.get(id), target); assert.equal(r.bases.length, 1);
+      if (key !== 'pointer') {
+        const down = event('keydown');
+        for (let n = target; n && !down.stopped; n = n.parentNode) n.dispatchEvent(down);
+        assert.ok(!down.defaultPrevented);
+        if (key === ' ') target.dispatchEvent(event('keyup'));
+      }
+      // Native buttons synthesize a click for keyboard activation.
+      target.dispatchEvent({ ...event('click'), detail: key === 'pointer' ? 1 : 0 }); await r.tick();
+    }
+    assert.equal(r.bases.length, 2); assert.equal(r.reads.length, 2);
+    await r.finish(1, 'winner'); await r.finish(0, 'late');
+    assert.match(r.show(), /winner/); assert.doesNotMatch(r.show(), /late/);
+  });
+}
+
+for (const action of ['disconnect', 'dispose', 'invalidate', 'leave', 'replace', 'newer', 'earlier', 'cancel',
+  'fallback', 'double-fail', 'repeat']) test(`Timeline quota: current receiver only, ${action}`, async t => {
+  const r = await resourceRefreshFixture(t, true), w = await resourceWriteFixture(r);
+  await r.finish(0, 'old'); const prior = r.v2.resourceTimelineGraph;
+  await w.write('save'); await r.refresh();
+  if (action === 'earlier') { await w.send('saved'); await r.finish(1, 'winner'); }
+  else {
+    await r.finish(1, action === 'newer' ? 'winner' : 'absent');
+    if (action === 'disconnect') r.card.isConnected = false;
+    if (action === 'dispose') r.dispose();
+    if (action === 'invalidate') r.card._invalidateOntologyHumanMap();
+    if (action === 'leave') await r.click('view-tab-list');
+    if (action === 'replace') { await r.card._ontologyReload(); await r.tick(); }
+    if (action === 'cancel') { await w.write('delete'); await w.send(null); }
+    if (action === 'repeat') { await r.refresh(); await r.finish(2, 'reject'); }
+    if (action === 'fallback' || action === 'double-fail') {
+      await w.send('reject'); assert.equal(w.gets.length, 2);
+      await w.send(action === 'fallback' ? 'saved' : 'reject');
+    } else await w.send('saved', 0);
+  }
+  assert.equal(w.cache.pendingReads.size, 0); assert.equal(r.card._pendingQuotaSample, undefined);
+  // A second write made on this base owns it; an inherited read does not.
+  assert.equal(r.v2.graphResourceLoadedFor === r.card._ontologyGraph, action === 'cancel');
+  if (action === 'newer' || action === 'earlier') {
+    assert.match(r.show(), /winner/); assert.doesNotMatch(r.show(), /saved/);
+  } else if (action === 'fallback' || action === 'repeat') {
+    assert.match(r.show(), /saved/); assert.doesNotMatch(r.show(), /old/);
+  } else if (action === 'double-fail' || action === 'cancel') {
+    assert.doesNotMatch(r.show(), /old|saved/);
+    if (action === 'double-fail') assert.ok(r.get('resource-timeline-offline'));
+  } else assert.equal(r.v2.resourceTimelineGraph, prior);
+});
+
+for (const mode of ['state', 'empty', 'late-error', 'automatic']) test(`Timeline quota: ${mode} cannot publish an obsolete sample`, async t => {
+  const r = await resourceRefreshFixture(t, false), w = await resourceWriteFixture(r);
+  await r.finish(0, 'old'); const previous = r.v2.resourceTimelineGraph;
+  await w.write('save');
+  if (mode === 'automatic') {
+    r.v2.lastAutoReloadAt = Date.now() - 3000;
+    r.card.dispatchEvent({ type: 'focusin', target: r.card, relatedTarget: null }); await r.tick();
+  } else {
+    await r.refresh(); await r.finish(1, mode === 'late-error' ? 'winner' : 'reject');
+  }
+  if (mode === 'state') r.card._ontologyState = { _mapV2: { viewMode: 'list' } };
+  if (mode === 'empty') { w.gets[0].resolve({ ok: true, ontologyResourceNodes: [] }); await r.tick(); }
+  else await w.send(mode === 'late-error' ? 'reject' : 'saved');
+  assert.equal(w.gets.length, 1); assert.equal(w.cache.pendingReads.size, 0);
+  assert.equal(r.bases.length, 2); assert.equal(r.reads.length, mode === 'automatic' ? 1 : 2);
+  assert.equal(r.card._pendingQuotaSample, undefined);
+  if (mode === 'late-error') assert.match(r.show(), /winner/);
+  else if (mode === 'empty') { assert.doesNotMatch(r.show(), /old/); assert.ok(r.get('resource-timeline-offline')); }
+  else assert.equal(r.v2.resourceTimelineGraph, previous);
+});
+
+// A second explicit refresh retires the previous timeline reader immediately.
+// The post-write GET can finish before the next base graph is even available.
+async function waitingTimelineRefresh(t, http, op, first, fallback) {
+  const r = await resourceRefreshFixture(t, http), w = await resourceWriteFixture(r);
+  await r.finish(0, null);
+  if (op === 'delete') { await w.write('save'); await w.send('saved'); }
+  assert.equal(r.show().includes('saved'), op === 'delete');
+  const prior = r.v2.resourceTimelineGraph;
+  await w.write(op);
+  if (fallback) await w.send('reject');
+  await r.refresh();
+  if (first !== 'pending') await r.finish(1, first);
+  const displayed = r.card._ontologyGraph;
+  const gate = r.hold(); await r.refresh();
+  assert.equal(r.bases.length, 3); assert.equal(r.reads.length, 2);
+  assert.equal(r.card._ontologyGraph, displayed);
+  return { r, w, gate, prior, displayed };
+}
+
+for (const http of [false, true]) for (const op of ['save', 'delete']) for (const fallback of [false, true]) {
+  for (const first of ['absent', 'pending']) for (const second of ['absent', 'reject']) {
+    test(`Timeline consecutive: ${http ? 'HTTP' : 'injected'} ${op} ${fallback ? 'fallback' : 'direct'} ${first} then ${second}`, async t => {
+      const { r, w, gate, prior, displayed } = await waitingTimelineRefresh(t, http, op, first, fallback);
+      await w.send(op === 'save' ? 'saved' : null);
+      const confirmed = r.v2.resourceTimelineGraph;
+      const during = r.show();
+      gate.resolve(); await r.tick();
+      assert.notEqual(r.card._ontologyGraph, displayed); assert.equal(r.reads.length, 3);
+      assert.equal(r.reads[2].graph, r.card._ontologyGraph);
+      await r.finish(2, second);
+      if (first === 'pending') await r.finish(1, 'obsolete');
+      assert.notEqual(confirmed, prior); assert.equal(r.v2.resourceTimelineGraph, confirmed);
+      for (const text of [during, r.show()]) {
+        assert.equal(text.includes('saved'), op === 'save'); assert.equal(text.includes('57%'), op === 'save');
+        assert.doesNotMatch(text, /obsolete/);
+      }
+      assert.equal(r.bases.length, 3); assert.equal(r.reads.length, 3);
+      assert.equal(w.gets.length, 1 + Number(op === 'delete') + Number(fallback));
+      assert.equal(w.cache.pendingReads.size, 0); assert.equal(r.card._pendingQuotaSample, undefined);
+      assert.notEqual(r.v2.graphResourceLoadedFor, r.card._ontologyGraph);
+    });
+  }
+}
+
+for (const action of ['leave', 'dispose', 'invalidate', 'reload', 'new-write', 'first-wins', 'second-wins',
+  'fallback', 'base-error']) test(`Timeline consecutive: ${action} during the pending base`, async t => {
+  const { r, w, gate, prior } = await waitingTimelineRefresh(t, false, 'save', action === 'first-wins' ? 'winner' : 'absent', false);
+  if (action === 'leave') await r.click('view-tab-list');
+  if (action === 'dispose') r.dispose();
+  if (action === 'invalidate') r.card._invalidateOntologyHumanMap();
+  if (action === 'reload') { await r.card._ontologyReload(); await r.tick(); }
+  if (action === 'new-write') await w.write('delete');
+  if (action === 'fallback') await w.send('reject');
+  if (action === 'new-write') { await w.send(null, 1); await w.send('obsolete', 0); }
+  else await w.send('saved');
+  if (action === 'base-error') gate.reject(new Error('unavailable')); else gate.resolve();
+  await r.tick();
+  if (r.reads.length === 3) await r.finish(2, action === 'second-wins' ? 'winner' : 'absent');
+  assert.equal(w.cache.pendingReads.size, 0); assert.equal(r.card._pendingQuotaSample, undefined);
+  assert.equal(w.gets.length, ['new-write', 'fallback'].includes(action) ? 2 : 1);
+  assert.equal(r.bases.length, action === 'reload' ? 4 : 3);
+  assert.doesNotMatch(r.show(), /obsolete/);
+  if (['leave', 'dispose', 'invalidate', 'reload'].includes(action)) {
+    assert.equal(r.v2.resourceTimelineGraph, prior); assert.equal(r.reads.length, 2);
+  } else if (action === 'new-write') {
+    assert.notEqual(r.v2.resourceTimelineGraph, prior); assert.doesNotMatch(r.show(), /saved/);
+  } else if (action.endsWith('-wins')) {
+    assert.equal(r.reads.length, 3); assert.match(r.show(), /winner/); assert.doesNotMatch(r.show(), /saved/);
+  } else {
+    assert.equal(r.reads.length, action === 'fallback' ? 3 : 2); assert.match(r.show(), /saved/);
+  }
+});
