@@ -4901,6 +4901,8 @@
     const widget = validated.widget;
     const defaultSize = VisualWidgets.VISUAL_WIDGET_DEFAULT_SIZES?.[widget.widgetType] || { width: 460, height: 320 };
     const clampFinite = (val, fallback, min, max) => {
+      if (val === null || val === undefined || typeof val === 'boolean' || Array.isArray(val)) return fallback;
+      if (typeof val === 'string' && !val.trim()) return fallback;
       const n = typeof val === 'number' ? val : Number(val);
       return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
     };
@@ -10719,7 +10721,7 @@
       state.boards.projections[projection.id] = projection;
       state.agenda.suppressDirty = true;
       try {
-        for (const member of projection.members) mountBoardMemberOrWidget(projection, member);
+        for (const member of projection.members) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member);
         restoreBoardGroups(projection);
       }
       finally { state.agenda.suppressDirty = false; }
@@ -10730,7 +10732,7 @@
         && !canRemapRestoredBoardMember(projection, member));
       if (unsafe) { boardNotice('보드 구성원 ID가 충돌하여 안전하게 복원할 수 없습니다.'); return false; }
       state.agenda.suppressDirty = true;
-      try { for (const member of missing) mountBoardMemberOrWidget(projection, member); }
+      try { for (const member of missing) (typeof mountBoardMemberOrWidget === 'function' ? mountBoardMemberOrWidget : mountBoardMember)(projection, member); }
       finally { state.agenda.suppressDirty = false; }
     }
     // A memo may have mounted before its target; refresh only this Board once
@@ -41682,7 +41684,7 @@
   }
 
   function scheduleSpatialBriefCardEdgesRefresh({ immediate = false } = {}) {
-    state.canvasConnectors?.syncAll?.();
+    if (typeof state !== 'undefined') state.canvasConnectors?.syncAll?.();
     if (!hasExpandedSpatialBriefs()) return false;
     if (immediate) return flushSpatialBriefCardEdgesNow();
     if (spatialCardEdgeRefreshRaf) return true;
@@ -42573,14 +42575,14 @@
           const point = reqCard.geometry && Number.isFinite(reqCard.geometry.x) && Number.isFinite(reqCard.geometry.y)
             ? { x: reqCard.geometry.x, y: reqCard.geometry.y }
             : undefined;
-          const memo = spawnMemoCard({ keepFocus: true, text, point });
+          const memo = spawnMemoCard({ restore: true, text, point });
           if (memo) {
             if (reqCard.geometry) applyPersistentEntityGeometry(memo, reqCard.geometry);
             createdCards.push({ id: memo.id, kind: 'memo', geometry: persistentEntityGeometry(memo), text });
           }
         } else if (reqCard.kind === 'browser' && typeof reqCard.url === 'string' && /^https?:\/\//i.test(reqCard.url.trim())) {
           const url = reqCard.url.trim();
-          const card = openUrlInBrowserCard(url);
+          const card = spawnBrowserCard(url, { openMode: 'new', background: true, applySiteDefault: true });
           if (card) {
             if (reqCard.geometry) applyPersistentEntityGeometry(card, reqCard.geometry);
             createdCards.push({ id: card.id, kind: 'browser', url, geometry: persistentEntityGeometry(card) });
@@ -42635,11 +42637,19 @@
         } else if (action === 'bind' && fOp.frameId && fOp.cardId) {
           const c = document.getElementById(fOp.cardId);
           if (isDeskCanvasCard(c)) {
+            if (!beforeRectById.has(fOp.cardId)) beforeRectById.set(fOp.cardId, persistentEntityGeometry(c));
+            const existingFrame = state.entityFrames.getFrame?.(fOp.frameId);
+            for (const memberId of Array.isArray(existingFrame?.cardIds) ? existingFrame.cardIds : []) {
+              const memberCard = document.getElementById(memberId);
+              if (isDeskCanvasCard(memberCard) && !beforeRectById.has(memberId)) {
+                beforeRectById.set(memberId, persistentEntityGeometry(memberCard));
+              }
+            }
             state.entityFrames.bindCard?.(fOp.frameId, fOp.cardId);
             touchedFrames.push(fOp.frameId);
           }
         } else if (action === 'unbind' && fOp.cardId) {
-          state.entityFrames.unbindCard?.(fOp.cardId);
+          state.entityFrames.unbindCard?.(fOp.cardId, fOp.frameId || null);
         } else if (action === 'collapse' && fOp.frameId) {
           state.entityFrames.toggleCollapse?.(fOp.frameId, true);
           touchedFrames.push(fOp.frameId);
@@ -42739,8 +42749,9 @@
         const point = payload.geometry && Number.isFinite(payload.geometry.x) && Number.isFinite(payload.geometry.y)
           ? { x: payload.geometry.x, y: payload.geometry.y }
           : undefined;
-        const memo = spawnMemoCard({ keepFocus: true, text, point, cardId: payload.id });
+        const memo = spawnMemoCard({ restore: true, text, point });
         if (!memo) return { ok: false, status: 500, error: '메모 카드 생성에 실패했습니다.' };
+        if (payload.id && typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(memo, payload.id);
         if (payload.geometry) applyPersistentEntityGeometry(memo, payload.geometry);
         createdId = memo.id;
         createdCards.push({ id: memo.id, kind: 'memo', text, geometry: persistentEntityGeometry(memo) });
@@ -42819,11 +42830,7 @@
       if (typeof fetchFn === 'function') {
         await fetchFn('/v1/desk/respond', { method: 'POST', body });
       } else {
-        await window.fetch(bridgeUrl('http://127.0.0.1:39218/v1/desk/respond'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body,
-        });
+        await briefFetchJson('/v1/desk/respond', { method: 'POST', body });
       }
     } catch {}
     return outcome?.ok !== false;
@@ -44746,19 +44753,20 @@
 
   // The user dropped the memo somewhere else: pin it to whatever is under its corner now.
   function repinMemoCard(root, explicitPos = null) {
-    if (!root?._memoRecord) return;
+    const memo = root?._memoRecord;
+    if (!memo) return;
     // Preserve any live user draft typed into the textarea before moving/re-pinning the memo record.
     try { root._flushMemoDraft?.(); } catch {}
     const ta = root.querySelector?.('textarea');
-    let memo = root._memoRecord;
-    if (ta && typeof ta.value === 'string' && ta.value !== (memo.text || '')) {
-      memo = { ...memo, text: ta.value };
-      root._memoRecord = memo;
+    let liveMemo = root._memoRecord || memo;
+    if (ta && typeof ta.value === 'string' && ta.value !== (liveMemo.text || '')) {
+      liveMemo = { ...liveMemo, text: ta.value };
+      root._memoRecord = liveMemo;
     }
     try {
       const targetX = Number.isFinite(explicitPos?.x) ? explicitPos.x : (Number.isFinite(parseFloat(root.style?.left)) ? parseFloat(root.style.left) : root.offsetLeft);
       const targetY = Number.isFinite(explicitPos?.y) ? explicitPos.y : (Number.isFinite(parseFloat(root.style?.top)) ? parseFloat(root.style.top) : root.offsetTop);
-      const next = MemoState.moveMemo(memo, { x: targetX, y: targetY }, memoAnchorCandidates());
+      const next = MemoState.moveMemo(liveMemo, { x: targetX, y: targetY }, memoAnchorCandidates());
       // An explicit drop may choose a new target; restore itself must not.
       delete root._memoAnchorProjectionId;
       updateMemoRecord(root, next, 'move-memo-window');
@@ -45158,11 +45166,8 @@
     }
     const frame = MemoState.memoFrame(memo);
     const position = MemoState.memoPosition(memo, cards) || { x: 0, y: 0 };
-    const requestedCardId = (typeof options.cardId === 'string' && options.cardId.trim() && !document.getElementById(options.cardId.trim()))
-      ? options.cardId.trim()
-      : null;
     const shell = spawnDeskWindowShell({
-      id: requestedCardId || `egd-memo-card-${++cardSeq}`, kind: 'memo', className: 'egd-memo-card', bodyClassName: 'egd-memo-card-body',
+      id: `egd-memo-card-${++cardSeq}`, kind: 'memo', className: 'egd-memo-card', bodyClassName: 'egd-memo-card-body',
       toolbar: true,
       minWidth: frame.width, minHeight: frame.height, activate: !options.restore && options.keepFocus !== true,
       createDirtyReason: options.restore ? 'restore-memo' : 'create-memo',
@@ -55802,28 +55807,20 @@
         const node = document.getElementById(item.id);
         if (!node?.isConnected || isCardFullscreen(node)) continue;
         applyPersistentEntityGeometry(node, { x: item.x, y: item.y, width: item.width, height: item.height });
-        if (node._memoRecord && typeof repinMemoCard === 'function') {
-          try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
-        }
         markAgendaDirty(result.label === 'resize' ? 'resize-card' : 'move-card', node);
       }
       // A Board/Desk arrangement is one step here too: restore its stacking and camera, and retire the panel's own Undo for it.
-      if (result.extra?.atomicUndoGroup === true && typeof state.applyAtomicUndoGroup === 'function') {
-        state.applyAtomicUndoGroup(result.extra, verb);
-      } else if (result.token != null) {
-        arrangeUI?.restore(result.extra, result.rects.map(item => item.id));
-        arrangeUI?.forgetUndo(result.token);
-      }
+      if (result.token != null) { arrangeUI?.restore(result.extra, result.rects.map(item => item.id)); arrangeUI?.forgetUndo(result.token); }
       if (Array.isArray(result.groups)) {
         state.canvasGroups = CanvasLayout.pruneCanvasGroups(result.groups, groupableCards().map(view => view.id)).groups;
         for (const node of groupableCards()) if (node.dataset.projectionId) markAgendaDirty('group-cards', node);
         scheduleDeskSessionSave();
       }
       scheduleGroupFrames();
-      state.canvasConnectors?.syncAll?.();
       if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
       return true;
     };
+    const readLiveRect = id => rectOf(document.getElementById(id));
     const atomicUndoSnapshots = new Map();
     state.recordAtomicUndoGroup = (undoGroupId, { before, after, movedItems = [] } = {}) => {
       const token = (typeof undoGroupId === 'string' && undoGroupId.trim()) ? undoGroupId.trim() : `ugrp-${Date.now().toString(36)}`;
@@ -55917,7 +55914,11 @@
         }
         for (const sid of payload.removeShapeIds || []) {
           const shape = document.getElementById(sid);
-          if (shape?.isConnected && shape.classList?.contains?.('egd-canvas-shape')) shape.remove();
+          if (shape?.isConnected && shape.classList?.contains?.('egd-canvas-shape')) {
+            try { shape._cleanup?.(); } catch {}
+            if (state.activeEntityId === shape.id) state.activeEntityId = null;
+            shape.remove();
+          }
         }
       } else if (payload.direction === 'redo') {
         for (const spec of payload.createdCards || []) {
@@ -55928,12 +55929,15 @@
             const point = spec.geometry && Number.isFinite(spec.geometry.x) && Number.isFinite(spec.geometry.y)
               ? { x: spec.geometry.x, y: spec.geometry.y }
               : undefined;
-            const memo = spawnMemoCard({ keepFocus: true, text: spec.text || '', point, cardId: spec.id });
-            if (memo && spec.geometry) applyPersistentEntityGeometry(memo, spec.geometry);
+            const memo = spawnMemoCard({ restore: true, text: spec.text || '', point });
+            if (memo) {
+              if (typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(memo, spec.id);
+              if (spec.geometry) applyPersistentEntityGeometry(memo, spec.geometry);
+            }
           } else if (spec.kind === 'browser' && spec.url) {
-            const card = openUrlInBrowserCard(spec.url);
+            const card = spawnBrowserCard(spec.url, { openMode: 'new', background: true, applySiteDefault: true });
             if (card) {
-              if (!document.getElementById(spec.id)) card.id = spec.id;
+              if (typeof retargetRestoredEntityId === 'function') retargetRestoredEntityId(card, spec.id);
               if (spec.geometry) applyPersistentEntityGeometry(card, spec.geometry);
             }
           }
@@ -55954,9 +55958,37 @@
       scheduleDeskSessionSave();
       return true;
     };
-    const readLiveRect = id => rectOf(document.getElementById(id));
-    const undoLayout = () => applyHistoryStep(history.undo(readLiveRect), '되돌릴');
-    const redoLayout = () => applyHistoryStep(history.redo(readLiveRect), '다시 실행할');
+    const runHistoryStep = (result, verb) => {
+      if (result && result.status !== 'empty' && result.status !== 'stale' && result.extra?.atomicUndoGroup === true) {
+        for (const item of result.rects || []) {
+          const node = document.getElementById(item.id);
+          if (!node?.isConnected || isCardFullscreen(node)) continue;
+          applyPersistentEntityGeometry(node, { x: item.x, y: item.y, width: item.width, height: item.height });
+          if (node._memoRecord && typeof repinMemoCard === 'function') {
+            try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
+          }
+          markAgendaDirty(result.label === 'resize' ? 'resize-card' : 'move-card', node);
+        }
+        state.applyAtomicUndoGroup(result.extra, verb);
+        scheduleGroupFrames();
+        if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations();
+        state.canvasConnectors?.syncAll?.();
+        return true;
+      }
+      const ok = applyHistoryStep(result, verb);
+      if (ok && result && result.status !== 'stale') {
+        for (const item of result.rects || []) {
+          const node = document.getElementById(item.id);
+          if (node?.isConnected && !isCardFullscreen(node) && node._memoRecord && typeof repinMemoCard === 'function') {
+            try { repinMemoCard(node, { x: item.x, y: item.y }); } catch {}
+          }
+        }
+        state.canvasConnectors?.syncAll?.();
+      }
+      return ok;
+    };
+    const undoLayout = () => runHistoryStep(history.undo(readLiveRect), '되돌릴');
+    const redoLayout = () => runHistoryStep(history.redo(readLiveRect), '다시 실행할');
     state.undoCanvasLayout = undoLayout;
     state.redoCanvasLayout = redoLayout;
     window.addEventListener('keydown', ev => {
@@ -59903,8 +59935,8 @@
         persistEntityFrames();
         return res;
       },
-      unbindCard: (cardId) => {
-        const res = store.unbindCardFromFrame(cardId);
+      unbindCard: (cardId, frameId = null) => {
+        const res = store.unbindCardFromFrame(frameId || null, cardId);
         controller.syncAll();
         persistEntityFrames();
         return res;
@@ -59945,7 +59977,7 @@
           : frame.bounds;
       }
       const card = document.getElementById(id);
-      if (!card || !card.isConnected || card.classList?.contains?.('egd-side-dock-card')) return null;
+      if (!isDeskCanvasCard(card)) return null;
       if (card.hidden) {
         // When a card is hidden inside a Macro-Folded or collapsed Entity Frame, reroute external connectors to its enclosing frame!
         if (card.dataset?.egdEntityFrameHidden === 'true') {

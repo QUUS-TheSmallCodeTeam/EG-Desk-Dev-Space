@@ -1726,7 +1726,10 @@ const handleDeskToolsHttp = createDeskToolsHttpHandler({
       }
     }
     if (!chosenClient) return { ok: false }
-    chosenClient.send(`data: ${JSON.stringify({ ...event, transportId: chosenId })}\n\n`)
+    if (!chosenClient.send(`data: ${JSON.stringify({ ...event, transportId: chosenId })}\n\n`)) {
+      deskSurfaceClients.delete(chosenId)
+      return { ok: false }
+    }
     return { ok: true, transportId: chosenId }
   },
   clientCount: () => deskSurfaceClients.size,
@@ -1841,20 +1844,19 @@ async function dispatchBridgeRoute(req, res, url) {
     let browserTransportId = null
     const client = new BoundedSseClient(res, {
       chatProtocol: url.searchParams.get('chatProtocol') === '2' ? 2 : 1,
-      onClose: () => {
-        clients.delete(client)
-        windowWatch.left(clients.size)
-        if (browserTransportId) {
-          deskSurfaceClients.delete(browserTransportId)
-          handleDeskToolsHttp.onClientClose(browserTransportId)
-          browserTransport.closeClient(browserTransportId)
-        }
-      },
+      onClose: () => { clients.delete(client); windowWatch.left(clients.size); if (browserTransportId) browserTransport.closeClient(browserTransportId) },
     })
     clients.add(client); windowWatch.arrived()
     if (client.chatProtocol === 2) {
       browserTransportId = browserTransport.registerClient(client)
-      if (browserTransportId) deskSurfaceClients.set(browserTransportId, client)
+      if (browserTransportId) {
+        deskSurfaceClients.set(browserTransportId, client)
+        const tid = browserTransportId
+        res.on('close', () => {
+          deskSurfaceClients.delete(tid)
+          handleDeskToolsHttp.onClientClose(tid)
+        })
+      }
     }
     client.send(`retry: 1000\nevent: ready\ndata: ${JSON.stringify({ ok: true, streamId: chat.streamId, seq: chat.seq, resyncRequired: true, ...(browserTransportId ? { browserTransportId } : {}) })}\n\n`)
     return

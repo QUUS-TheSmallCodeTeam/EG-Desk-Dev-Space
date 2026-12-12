@@ -16,6 +16,7 @@
  */
 
 import crypto from 'node:crypto'
+import { redactLocalPathsInSnippet, redactSensitiveText } from '../overlay/resources/EGDeskTextSanitizer.sys.mjs'
 
 const MAX_BODY_BYTES = 128 * 1024
 const MAX_PENDING_RPCS = 32
@@ -47,6 +48,8 @@ function isPlainObject(v) {
 }
 
 function clampInt(raw, min, max) {
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || Array.isArray(raw)) return null
+  if (typeof raw === 'string' && !raw.trim()) return null
   const n = typeof raw === 'number' ? raw : Number(raw)
   if (!Number.isFinite(n)) return null
   return Math.max(min, Math.min(max, Math.round(n)))
@@ -92,7 +95,13 @@ function normalizeEndpoint(raw) {
 
 function redactLocalPathsAndSecrets(raw) {
   if (typeof raw !== 'string' || !raw) return ''
-  return raw
+  let s = raw
+  try {
+    s = redactLocalPathsInSnippet(s)
+    const r = redactSensitiveText(s)
+    s = typeof r === 'string' ? r : (typeof r?.text === 'string' ? r.text : s)
+  } catch {}
+  return s
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._~+/=-]{12,})\b/g, '[redacted]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
     .replace(/\b\d{6}-[1-4]\d{6}\b/g, '[id]')

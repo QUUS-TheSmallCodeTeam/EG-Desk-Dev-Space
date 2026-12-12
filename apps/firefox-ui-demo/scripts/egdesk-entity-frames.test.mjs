@@ -1003,3 +1003,40 @@ test('Concept flow: at Macro-Fold 42% zoom, inverse-scaled Korean flow labels fl
   }
   ctrl.destroy();
 });
+
+test('unbindCardFromFrame(null, cardId) removes card from any bound frame and collapseBtn reads fresh store state after hydrate', () => {
+  const doc = createFakeDocument();
+  const store = EntityFrames.createEntityFrameStore();
+  store.hydrate({
+    frames: [{
+      frameId: 'frm-audit-unbind',
+      label: 'Audit Frame',
+      bounds: { x: 100, y: 120, width: 420, height: 280 },
+      cardIds: ['card-alpha', 'card-beta'],
+    }],
+  });
+  assert.deepEqual(store.getFrame('frm-audit-unbind').cardIds, ['card-alpha', 'card-beta']);
+
+  const unboundAny = store.unbindCardFromFrame(null, 'card-alpha');
+  assert.equal(unboundAny.unbound, true);
+  assert.deepEqual(store.getFrame('frm-audit-unbind').cardIds, ['card-beta']);
+
+  const unboundExact = store.unbindCardFromFrame('frm-audit-unbind', 'card-beta');
+  assert.equal(unboundExact.unbound, true);
+  assert.deepEqual(store.getFrame('frm-audit-unbind').cardIds, []);
+
+  // Verify collapseBtn reads fresh collapsed state from store after programmatic update/hydrate
+  const ctrl = EntityFrames.createEntityFrameController(doc, { store, container: doc.body });
+  ctrl.syncAll();
+  const collapseBtn = doc.body.querySelector('[data-testid="entity-frame-collapse-toggle"]');
+  assert.ok(collapseBtn, 'collapse button mounted');
+  assert.equal(store.getFrame('frm-audit-unbind').collapsed, false);
+  store.toggleFrameCollapsed('frm-audit-unbind', true);
+  assert.equal(store.getFrame('frm-audit-unbind').collapsed, true);
+  // Clicking collapseBtn now MUST uncollapse (false), NOT stay stuck at true due to stale closure
+  collapseBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.equal(store.getFrame('frm-audit-unbind').collapsed, false);
+  collapseBtn.dispatchEvent({ type: 'click', bubbles: true });
+  assert.equal(store.getFrame('frm-audit-unbind').collapsed, true);
+  ctrl.destroy();
+});

@@ -244,6 +244,12 @@ test('Desk HTTP security boundaries: route allowlist, internal guard, transport 
   assert.equal(clamped.payload.geometry.height, 100)
   assert.equal('width' in clamped.payload.geometry, false)
 
+  // P2-3: null / '' / false / [] must NOT coerce to 0 in geometry validation
+  const nullHighlight = validateDeskAnnotatePayload({ kind: 'highlight', geometry: { x: null, y: '' } })
+  assert.equal(nullHighlight.ok, false)
+  const boolPlace = validateDeskArrangePayload({ placements: [{ cardId: 'c1', x: false, y: [] }] })
+  assert.equal(boolPlace.ok, false)
+
   // P0-1: Non-tool /v1/desk/* persistence routes fall through (return false) even when disabled
   const disabledHandler = createDeskToolsHttpHandler({
     enabled: () => false,

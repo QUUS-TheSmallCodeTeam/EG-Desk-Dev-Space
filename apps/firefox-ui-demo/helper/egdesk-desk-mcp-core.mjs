@@ -80,9 +80,8 @@ export const DESK_MCP_TOOLS = Object.freeze([
           items: {
             type: 'object',
             properties: {
-              kind: { type: 'string', enum: ['browser', 'file', 'memo'] },
+              kind: { type: 'string', enum: ['browser', 'memo'] },
               url: { type: 'string' },
-              path: { type: 'string' },
               text: { type: 'string' },
               geometry: { type: 'object' },
             },

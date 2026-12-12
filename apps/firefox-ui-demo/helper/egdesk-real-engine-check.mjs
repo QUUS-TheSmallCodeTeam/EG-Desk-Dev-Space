@@ -145,6 +145,7 @@ export const BRIDGE_COMPOSITION = Object.freeze({
            'EGDESK_CHAT_HEADER_SINGLE_LINE', // Z-S7 (G2-05): simplifies Canvas Chat card dual header chrome into a single row while keeping Browser card 2-line (title + URL) header untouched (screen only), default off
            'EGDESK_PERF_FAST_BRIDGE_BOOT', // x-07: in-process profile validation, deferred async bridge build hash, fast warm ontology open and health cache, and parallel engine probes, default off
            'EGDESK_VISUAL_BRIEF', // Visual Brief v2: external/internal visual brief endpoints (/v1/brief/*), SSE push, and 8-block canvas/side-dock renderer (default on, opt out =off/0/false/no/disabled)
+           'EGDESK_DESK_TOOLS', // Phase 2 Unified Desk Canvas Design & Choreography tools (/v1/desk/* SSE RPC + 6 native desk_* MCP tools, default on, opt out =off/0/false/no/disabled)
            'EGDESK_SIDE_DOCK', // Viewport Side-Dock: fixed 1x right-side viewport dock for pinning Chat/Brief/Memo/Ontology/Tool cards alongside Canvas and Focus Mode (screen only, default on, opt out =off/0/false/no/disabled)
            'EGDESK_PLACE_CONTEXT', // round i (L66): the place layer of the turn context, default off (see placeContext above)
            'EGDESK_ONTOLOGY_SEED_SCOPE', // round l (L100): first-import seed scope for the ontology store (system = no work subjects), read only at bridge start, default whole seed

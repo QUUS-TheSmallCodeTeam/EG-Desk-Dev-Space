@@ -1820,7 +1820,8 @@ export function createEntityFrameController(doc, options = {}) {
     collapseBtn.setAttribute('data-testid', 'entity-frame-collapse-toggle');
     collapseBtn.addEventListener?.('click', (ev) => {
       ev?.stopPropagation?.();
-      if (!frame.collapsed && macroFoldedByFrame.has(frame.frameId)) {
+      const liveFrame = store.getFrame(frame.frameId) || frame;
+      if (!liveFrame.collapsed && macroFoldedByFrame.has(frame.frameId)) {
         togglePinOpen(frame.frameId);
       } else {
         toggleCollapse(frame.frameId);
