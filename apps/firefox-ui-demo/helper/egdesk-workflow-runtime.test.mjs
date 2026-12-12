@@ -402,6 +402,53 @@ async function postDuringShutdown(workflow, url, body, pendingBody = null) {
   return res.status
 }
 
+test('task source registration keeps its original owner across body and auth waits, but permits first sign-in', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-source-owner-'))
+  let account = null, refresh = () => {}
+  const chat = new CodexChatRuntime({ request: async () => assert.fail('no native calls'), respond() {}, verifyFile: async () => null, emit() {} })
+  const options = { dataDir, port: 0, chat, getOwnerKey: () => account, ensureAuth: async () => { await Promise.resolve(); refresh() } }
+  const wf = await openWorkflowRuntime(options)
+  t.after(async () => { await wf.close(); await rm(dataDir, { recursive: true, force: true }) })
+  const change = next => { account = next; wf.observeAuth({ signedIn: !!account, accountKey: account }) }
+  const post = wait => postDuringShutdown(wf, '/task-sources', { boardId: 'board-A', message: 'synthetic input' }, wait)
+  refresh = () => change('A')
+  assert.equal(await post(), 201, 'first identified by authentication')
+  assert.equal(await post(), 201, 'same account')
+  refresh = () => { account = 'B' }
+  assert.equal(await post(), 403, 'changed owner even without an event')
+  change('A')
+  refresh = () => { change('B'); change('A') }
+  assert.equal(await post(), 403, 'observed account change and return')
+  refresh = () => {}
+  const wait = { entered: Promise.withResolvers(), resume: Promise.withResolvers() }
+  const pending = post(wait)
+  await wait.entered.promise
+  change('B'); wait.resume.resolve()
+  assert.equal(await pending, 403, 'default account changed while the body was read')
+  await wf.close()
+  const reopened = await openWorkflowRuntime(options)
+  try { assert.equal(reopened.sources.stats().sources, 2) } finally { await reopened.close() }
+})
+
+test('task source registration checks only its Board profile while authenticating the room', async t => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-source-profile-'))
+  const slot = 'codex-abcdef01', room = { conversationId: 'conv-work', clientThreadId: 'room-work' }
+  let account = 'A', profile = 'work', refresh
+  const chat = new CodexChatRuntime({ request: async () => assert.fail('no native calls'), respond() {}, verifyFile: async () => null, emit() {} })
+  const wf = await openWorkflowRuntime({ dataDir, port: 0, chat, getOwnerKey: () => account,
+    roomSlotOf: origin => origin.conversationId === room.conversationId ? slot : undefined, roomKeyed: () => true,
+    ownerKeyFor: id => id === slot ? profile : null, ensureAuth: async hints => { assert.deepEqual(hints, room); refresh() } })
+  t.after(async () => { await wf.close(); await rm(dataDir, { recursive: true, force: true }) })
+  const plan = await wf.plans.propose({ run: { ...room, runId: 'run-work', engine: { id: 'codex', engineProfileId: slot } },
+    args: { title: 'Plan', tasks: [{ taskId: 'one', title: 'One', instructions: 'First step', dependsOn: [] }] } })
+  const post = () => postDuringShutdown(wf, '/task-sources', { boardId: plan.boardId, message: 'synthetic input' })
+  refresh = () => { account = 'B'; wf.observeAuth({ signedIn: true, accountKey: account }) }
+  assert.equal(await post(), 201, 'default change does not affect this room')
+  refresh = () => { profile = 'other' }
+  assert.equal(await post(), 403, 'different account in the room')
+  assert.equal(wf.sources.stats().sources, 2, 'only the original step and the same-profile input')
+})
+
 test('workflow shutdown closes the task store independently, refusing new and delayed approval, cancel and source requests', async t => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'egdesk-task-close-'))
   const auth = Promise.withResolvers(), entered = Promise.withResolvers(), drain = Promise.withResolvers()

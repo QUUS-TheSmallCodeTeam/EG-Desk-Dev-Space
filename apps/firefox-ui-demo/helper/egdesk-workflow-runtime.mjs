@@ -84,6 +84,12 @@ export async function openWorkflowRuntime({
   // a plan's Board/graph belongs to the room's slot (undefined = default)
   const slotOfGraph = graphId => { try { return plans?.slotOfGraph?.(graphId) } catch { return undefined } }
   const slotOfBoard = boardId => { try { return plans?.slotOfBoard?.(boardId) } catch { return undefined } }
+  function sourceScope(boardId) {
+    const slot = boardId === undefined ? undefined : slotOfBoard(boardId)
+    // The first observation may just confirm an already-known default owner.
+    // Profile slots have their own owner, not the default account's generation.
+    return { slot, key: ownerKey(slot), generation: slot ? 0 : Math.max(1, authGeneration) }
+  }
   function captureScope(context) {
     const slot = slotOfGraph(context?.binding?.graphId ?? context?.scope?.graphId)
     const key = ownerKey(slot)
@@ -185,7 +191,7 @@ export async function openWorkflowRuntime({
     }
     const auth = (...args) => { checkOpen(); return ensureAuth(...args) }
     handleTasks = createTaskHttpHandler({ graph, adapter, ensureAuth: auth, checkOpen, port, continueGate, hintsOfGraph: graphId => plans?.hintsOfGraph?.(graphId) })
-    handleSources = createTaskSourceHttpHandler({ sources, ensureAuth: auth, checkOpen, port, hintsOfBoard: boardId => plans?.hintsOfBoard?.(boardId) })
+    handleSources = createTaskSourceHttpHandler({ sources, ensureAuth: auth, checkOpen, sourceScope, port, hintsOfBoard: boardId => plans?.hintsOfBoard?.(boardId) })
     handlePlans = createTaskPlanHttpHandler({ plans, ensureAuth: auth, checkOpen, port })
   } catch (error) {
     tasksError = publicText(error?.message || 'Local task storage failed to open', 1000)
@@ -227,7 +233,7 @@ export async function openWorkflowRuntime({
   }
 
   async function handle(req, res, url) {
-    if (await handleEvents(req, res, url)) return true
+    if (url.pathname !== '/task-sources' && await handleEvents(req, res, url)) return true
     const taskRoute = url.pathname.startsWith('/tasks/') || url.pathname === '/task-sources'
     if (!taskRoute) return false
     if (closed || !handleTasks) {

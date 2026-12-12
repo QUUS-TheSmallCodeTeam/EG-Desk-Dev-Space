@@ -136,11 +136,14 @@ export async function openTaskSourceRegistry({ directory = null, store = null, l
     return owner
   }
 
-  async function register({ boardId, message, cwd } = {}) {
+  async function register({ boardId, message, cwd } = {}, expectedOwner) {
     if (typeof boardId !== 'string' || boardId.length > 256 || !BOARD_ID.test(boardId)) throw nativeTaskError('TASK_SOURCE_INPUT', 'boardId must be an opaque ID', 400)
     if (typeof message !== 'string' || !message.trim() || message.length > MAX_TEXT) throw nativeTaskError('TASK_SOURCE_INPUT', `message must be 1-${MAX_TEXT} characters`, 400)
     try { validateChatCwd({ cwd }) } catch { throw nativeTaskError('TASK_SOURCE_INPUT', 'cwd must be an absolute local path', 400) }
     const owner = currentOwner(boardId)
+    if (expectedOwner !== undefined && owner !== expectedOwner) {
+      throw nativeTaskError('TASK_AUTHORITY', 'Task account or delegation no longer matches', 403)
+    }
     const dropped = []
     let chars = totalChars
     for (const [sourceRef, record] of sources) {
@@ -221,7 +224,7 @@ export async function openTaskSourceRegistry({ directory = null, store = null, l
 
 /** POST /task-sources {boardId, message, cwd?} -> 201 {sourceRef}. Loopback + Origin guarded, signed-in only. */
 // hintsOfBoard(boardId) (L1 c26): the room a plan's Board belongs to, so its account is the one checked; undefined = the default sign-in, as before.
-export function createTaskSourceHttpHandler({ sources, ensureAuth, checkOpen, port = 39218, hintsOfBoard = () => undefined }) {
+export function createTaskSourceHttpHandler({ sources, ensureAuth, checkOpen, sourceScope, port = 39218, hintsOfBoard = () => undefined }) {
   if (typeof ensureAuth !== 'function') throw new TypeError('ensureAuth is required')
   return async (req, res, parsedUrl = null) => {
     let url
@@ -234,11 +237,23 @@ export function createTaskSourceHttpHandler({ sources, ensureAuth, checkOpen, po
     setBridgeCors(req, res)
     try {
       if (req.method !== 'POST') throw nativeTaskError('TASK_ROUTE_NOT_FOUND', 'Use POST', 405)
+      // Only the default account is identifiable until the Board arrives.
+      const initial = sourceScope?.()
       const body = await readJsonBody(req, { maxBytes: 128 * 1024 })
       if (Object.keys(body).some(key => !['boardId', 'message', 'cwd'].includes(key))) throw nativeTaskError('TASK_SOURCE_INPUT', 'Invalid task source fields', 400)
+      const before = sourceScope?.(body.boardId)
       await ensureAuth(hintsOfBoard(body.boardId))
       checkOpen?.()
-      sendJson(res, 201, await sources.register(body))
+      // Authentication can establish an unknown owner, never replace a known one.
+      // null cannot match a signed-in owner; undefined leaves internal callers unchanged.
+      let expectedOwner
+      if (before) {
+        const current = sourceScope(body.boardId)
+        const changed = (a, b) => a.key && (a.key !== b.key || a.generation !== b.generation)
+        const stale = before.slot !== current.slot || changed(before, current) || (!before.slot && changed(initial, before))
+        expectedOwner = stale ? null : current.key
+      }
+      sendJson(res, 201, await sources.register(body, expectedOwner))
     } catch (error) {
       const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus <= 599 ? error.httpStatus : 500
       sendJson(res, status, { code: typeof error?.code === 'string' ? error.code : 'TASK_SOURCE_ERROR', error: status === 500 ? 'Task source could not be prepared' : error.message })
