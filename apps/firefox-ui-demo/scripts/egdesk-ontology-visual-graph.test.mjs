@@ -25,6 +25,7 @@ import {
   resolveColor,
 } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
+import * as EntityFrames from '../overlay/resources/EGDeskEntityFrames.sys.mjs';
 import { createOntologyZone } from '../overlay/resources/surface/EGDeskSurfaceOntology.mjs';
 import { geckoSkipReason, launchHeadlessGecko } from './egdesk-headless-gecko.support.mjs';
 
@@ -306,6 +307,7 @@ function makeFakeDomHarness({ width = 920, height = 620 } = {}) {
       if (k === 'class') node.className = String(v);
       else if (k === 'data' && v) Object.assign(node.dataset, v);
       else if (k === 'onclick') node.onclick = v;
+      else if (k === 'ondblclick') node.addEventListener('dblclick', v);
       else if (k === 'onkeydown') node.onkeydown = v;
       else if (k === 'oninput') node.oninput = v;
       else if (k === 'value') node.value = String(v);
@@ -2550,4 +2552,686 @@ test('Sim 16 Fix 2: notifyResourceUtilizationChanged redraws side-by-side Visual
   assert.ok(v2.graphResourceGen > genBeforeList, 'graphResourceGen stays monotonic in list mode');
   assert.equal(v2.graphResourceLoadedFor, null, 'graph resource cache invalidated when fresh payload absent');
   assert.ok(dispatchedEvents.length >= 4 && dispatchedEvents.every((e) => e.type === 'egdesk:resource-quotas-changed'));
+});
+
+// Run the real SVG handlers, promotion bridge and frame store together. No browser or live helper.
+async function graphJumpHarness(t, { width = 1080, fixture = null, humanMapOn = null, loadBase = null, initialState = null } = {}) {
+  const { fakeDoc, cardEl, cardBody, identitySlot, el } = makeFakeDomHarness({ width, height: 720 });
+  const graph = fixture || makeRichGraph();
+  if (!fixture) {
+    graph.edges[1].label = '안건 전달';
+    graph.edges.push(
+      { source: 'orion-qa', target: 'company-server-dup', relation: 'uses', prohibited: true, label: 'blocked' },
+      { source: 'orion-qa', target: 'company-server-dup', relation: 'discussed_at' },
+      { source: 'orion-qa', target: 'missing', relation: 'uses' },
+    );
+  }
+  const prev = { document: globalThis.document, fetch: globalThis.fetch };
+  const cleanups = [];
+  t.after(() => { for (const cleanup of cleanups) cleanup(); Object.assign(globalThis, prev); });
+  globalThis.document = fakeDoc;
+  globalThis.fetch = async url => {
+    if (String(url).endsWith('egdesk-ontology-binding.json')) return okJson({ version: 1, profileId: PROFILE, token: TOKEN });
+    return loadBase && !String(url).includes('includeResources=1') ? loadBase() : okJson(graph);
+  };
+  const obstacles = [{ x: 140, y: 90, width: 1524, height: 898 }, { x: 1714, y: 90, width: 1277, height: 898 }];
+  const cards = [cardEl, el('article', { class: 'egd-canvas-card egd-browser-card' })];
+  fakeDoc.querySelectorAll = selector => selector === '#egd-canvas-layer > .egd-canvas-card' ? cards : [];
+  const store = EntityFrames.createEntityFrameStore();
+  const pulses = [], flights = [], details = [];
+  const layer = el('div');
+  const frameDocument = { createElement(tag) {
+    const n = fakeDoc.createElement(tag);
+    const set = n.setAttribute;
+    n.setAttribute = (key, value) => { if (key === 'class') n.className = value; set(key, value); };
+    n.replaceChildren = (...children) => { n.textContent = ''; n.append(...children); };
+    return n;
+  } };
+  const controller = EntityFrames.createEntityFrameController(frameDocument, { store, container: layer });
+  cleanups.push(() => controller.destroy());
+  const pulse = controller.setPreziActive;
+  controller.setPreziActive = (id, options) => { pulses.push(id); return pulse(id, options); };
+  const source = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const bridgeStart = source.indexOf('const ontologyRecordLinks = Object.freeze({');
+  const bridgeSource = source.slice(bridgeStart, source.indexOf('\n  });', bridgeStart));
+  assert.ok(bridgeSource.includes('syncGraphFrameLinks: edges => syncGraphFrameLinks(edges)'));
+  const start = source.indexOf('  function getEntityFrameSafeMinLeft(');
+  const end = source.indexOf('  function installEntityFrames(', start);
+  assert.ok(start > 0 && end > start);
+  const { promote, syncGraphFrameLinks } = new Function('document', 'state', 'EntityFrames', 'entityFramesRuntime', 'safeViewportRect',
+    'persistentEntityGeometry', 'glideCameraWithPreziArc', `${source.slice(start, end)}\nreturn { promote: promoteEntityFrameFromDetail, syncGraphFrameLinks };`)(
+    fakeDoc, { zoom: 0.85, pan: { x: 0, y: 0 } }, EntityFrames, { store, controller },
+    () => ({ left: 110, top: 75, width: 1300, height: 764 }),
+    card => obstacles[cards.indexOf(card)], bounds => flights.push(bounds));
+  const zone = createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'http://127.0.0.1:39218/ontology/graph', allocCardSeq: () => 1, el, svgEl: el,
+    focusCanvasCard() {}, focusOpenSourceCard: () => null, onLoadResourceTimeline: async () => ({ nodes: [] }),
+    ontologyRecordLinks: { mapV2Module: () => MapV2, designOn: () => true, humanMapOn: () => true,
+      ...(humanMapOn ? { humanMapOn } : {}), syncGraphFrameLinks, promoteEntityFrame(detail) { details.push(detail); promote(detail); promote(detail); } },
+    raiseCardZ: () => 1, resolveCanvasCardPlacement: () => obstacles[0], revealPlacedCanvasCard() {},
+    singletonSourceRef: () => ({ kind: 'ontology-map' }), syncOntologyPresentationState() {},
+    spawnDeskWindowShell: () => ({ root: cardEl, slots: { identity: identitySlot, content: cardBody },
+      onResize() {}, registerCleanup: fn => cleanups.push(fn) }),
+  });
+  zone.spawnOntologyMapCard(initialState ?? { subjectId: fixture ? 'share' : 'company-server' });
+  await settled();
+  const node = id => cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find(n => n.dataset.nodeId === id);
+  const jump = id => { clickEl(node(id)); const next = node(id); clickEl(next); next.dispatchEvent({ type: 'dblclick' }); };
+  return { node, jump, store, controller, layer, obstacles, details, flights, pulses, cardBody, fakeDoc, cardEl };
+}
+
+test('Graph jump: a nonselected subject stays under the pointer through click one and promotes exactly once', async t => {
+  const { node, store, cardBody, flights, pulses } = await graphJumpHarness(t);
+  const position = () => [node('orion-qa').getAttribute('transform'),
+    cardBody.querySelector('[data-testid="ontology-visual-graph-svg"]').getAttribute('viewBox'),
+    cardBody.querySelector('.egd-ontology-v2-camera').getAttribute('transform')];
+  const start = position();
+  assert.equal(node('orion-qa').dataset.selected, 'false');
+  clickEl(node('orion-qa'));
+  assert.equal(node('orion-qa').dataset.selected, 'true');
+  assert.equal(cardBody.querySelector('[data-testid="ontology-graph-node-card-title"]').textContent, '오리온-QA');
+  assert.equal(store.listFrames().length, 0);
+  assert.deepEqual(position(), start);
+  const next = node('orion-qa');
+  clickEl(next);
+  next.dispatchEvent({ type: 'dblclick' });
+  assert.deepEqual(pulses, [store.getFrameBySubject('orion-qa').frameId]);
+  assert.equal(flights.length, 1);
+});
+
+test('Graph jump: landing clears map, neighboring card and prior frames without moving a folded destination', async t => {
+  const { jump, obstacles, store, pulses, flights } = await graphJumpHarness(t);
+  for (const id of ['orion-qa', 'deploy-rule']) {
+    jump(id);
+    const { bounds } = store.getFrameBySubject(id);
+    assert.deepEqual(flights.at(-1), bounds);
+    for (const r of obstacles) assert.ok(bounds.x >= r.x + r.width || bounds.x + bounds.width <= r.x
+      || bounds.y >= r.y + r.height || bounds.y + bounds.height <= r.y, `overlap: ${id}`);
+    obstacles.push(bounds);
+  }
+  const id = store.getFrameBySubject('orion-qa').frameId;
+  store.moveFrameWithCards(id, 84, 110);
+  store.toggleFrameCollapsed(id, true);
+  const before = store.getFrame(id).bounds;
+  jump('orion-qa');
+  assert.equal(store.listFrames().length, 2);
+  assert.deepEqual(store.getFrame(id).bounds, before);
+  assert.equal(store.getFrame(id).collapsed, false);
+  assert.equal(pulses.at(-1), id);
+});
+
+test('Graph jump: only actual visible directional relations between present frames merge, manual links win', async t => {
+  const { jump, store, details, layer } = await graphJumpHarness(t);
+  jump('deploy-rule');
+  assert.equal(store.listFrames().length, 1);
+  assert.deepEqual(store.listConceptLinks(), []);
+  jump('orion-qa');
+  const frame = id => store.getFrameBySubject(id).frameId;
+  const link = { fromFrameId: frame('orion-qa'), toFrameId: frame('deploy-rule'), kind: 'temporal', label: '안건 전달' };
+  assert.deepEqual(store.listConceptLinks().map(({ id, ...rest }) => rest), [link]);
+  const paths = layer.querySelectorAll('.egd-entity-frame-flow-path');
+  assert.equal(paths.length, 1);
+  assert.equal(paths[0].getAttribute('data-from-frame'), link.fromFrameId);
+  assert.equal(paths[0].getAttribute('data-to-frame'), link.toFrameId);
+  assert.match(paths[0].getAttribute('d'), /^M /);
+  assert.equal(layer.querySelector('.egd-entity-frame-flow-label').textContent, link.label);
+  const manual = { ...link, id: 'manual', kind: 'reference', label: 'keep' };
+  store.setConceptLinks([manual]);
+  jump('company-server-dup');
+  jump('orion-qa');
+  assert.deepEqual(store.listConceptLinks(), [manual]);
+  assert.doesNotMatch(JSON.stringify(details), /blocked|SENSITIVE-GRAPH|missing/);
+  jump('company-server');
+  assert.equal(store.listConceptLinks().length, 2);
+  assert.deepEqual(store.listConceptLinks()[0], manual);
+  assert.equal(store.listConceptLinks()[1].fromFrameId, frame('company-server'));
+});
+
+test('Graph jump: one click still reveals focused satellites, drag and a single Enter do not promote', async t => {
+  const { node, store, cardBody, fakeDoc, cardEl } = await graphJumpHarness(t);
+  clickEl(node('deploy-rule'));
+  await settled(65);
+  assert.equal(cardEl._ontologyState._mapV2.humanSubjectId, 'deploy-rule');
+  const satellite = cardBody.querySelectorAll('[data-testid="ontology-graph-node"]').find(n => n.dataset.nodeKind === 'fact');
+  assert.equal(satellite.dataset.subjectId, 'deploy-rule');
+  satellite.dispatchEvent({ type: 'dblclick' });
+  node('orion-qa').dispatchEvent({ type: 'keydown', key: 'Enter' });
+  const drag = node('orion-qa');
+  drag.dispatchEvent({ type: 'pointerdown', button: 0, clientX: 32, clientY: 48 });
+  fakeDoc.dispatchDocEvent({ type: 'pointermove', clientX: 74, clientY: 78 });
+  fakeDoc.dispatchDocEvent({ type: 'pointerup' });
+  clickEl(drag);
+  drag.dispatchEvent({ type: 'dblclick' });
+  assert.deepEqual(store.listFrames(), []);
+});
+
+test('Graph jump: a linked subject lands beside its peer when the map is centered again', async t => {
+  const { node, cardBody, store, jump } = await graphJumpHarness(t);
+  clickEl(node('orion-qa'));
+  clickEl(cardBody.querySelector('[data-testid="ontology-graph-promote-frame"]'));
+  const first = store.getFrameBySubject('orion-qa');
+  jump('deploy-rule');
+  const next = store.getFrameBySubject('deploy-rule');
+  assert.equal(next.bounds.y, first.bounds.y);
+  assert.ok(next.bounds.x > first.bounds.x + first.bounds.width);
+  assert.deepEqual(store.getFrameBySubject('orion-qa'), first);
+  assert.equal(store.listConceptLinks().length, 1);
+});
+
+test('Graph jump: the floating card must not intercept a second click near the bottom left', async t => {
+  const { node, store, cardBody } = await graphJumpHarness(t);
+  node('orion-qa').dispatchEvent({ type: 'click', detail: 1, clientX: 120, clientY: 525 });
+  const card = cardBody.querySelector('[data-testid="ontology-graph-node-card"]');
+  assert.equal(card.style.right, '12px');
+  assert.notEqual(card.style.left, '12px');
+  node('orion-qa').dispatchEvent({ type: 'click', detail: 2, clientX: 120, clientY: 525 });
+  assert.equal(store.listFrames().length, 1);
+});
+
+test('Graph jump: a selected member stays with its original frame on both first and return jump', async t => {
+  const { jump, store, fakeDoc, controller } = await graphJumpHarness(t);
+  const member = fakeDoc.createElement('article');
+  member.id = 'member';
+  member.className = 'egd-canvas-card egd-entity-selected';
+  const original = store.promoteSubjectToFrame({ subjectId: 'company-server', label: 'original', cardIds: [member.id],
+    bounds: { x: 456, y: 1120, width: 320, height: 184 } }).frame;
+  const query = fakeDoc.querySelectorAll;
+  fakeDoc.querySelectorAll = selector => selector.endsWith('.egd-entity-selected') ? [member] : query(selector);
+  jump('orion-qa');
+  assert.deepEqual(store.getFrame(original.frameId), original);
+  assert.deepEqual(store.getFrameBySubject('orion-qa').cardIds, []);
+  controller.toggleCollapse(original.frameId, true);
+  jump('company-server');
+  const restored = store.getFrame(original.frameId);
+  assert.equal(restored.label, 'original');
+  assert.equal(restored.collapsed, false);
+  assert.deepEqual(restored.bounds, original.bounds);
+  assert.deepEqual(restored.cardIds, ['member']);
+  assert.equal(controller.getPreziActive(), original.frameId);
+  assert.deepEqual(EntityFrames.createEntityFrameStore().hydrate(store.serialize()).conceptLinks, []);
+});
+
+test('Graph jump: five actual subjects create only their four directed links, regardless of visit order', async t => {
+  const ids = ['budget', 'venue', 'agenda', 'minutes', 'share'];
+  const labels = ['예산 검토', '회의장 예약', '회의 준비 메모', '회의록 정리', '자료 공유'];
+  const fixture = { ...makeRichGraph(),
+    nodes: ids.flatMap((id, i) => [makeNode(id, labels[i]), makeFact(`f-${id}`, id, `${labels[i]} 확인`)]),
+    edges: ['한도', '일정', '안건 전달', '회의록'].map((label, i) => ({
+      source: ids[i], target: ids[i + 1], relation: 'follows', label,
+    })),
+  };
+  const { node, jump, store, layer, obstacles } = await graphJumpHarness(t, { fixture });
+  assert.equal(node('share').dataset.selected, 'true');
+  for (const id of ['agenda', 'minutes', 'share', 'budget', 'venue']) {
+    jump(id);
+    const b = store.getFrameBySubject(id).bounds;
+    for (const r of obstacles) assert.ok(b.x + b.width <= r.x || b.x >= r.x + r.width
+      || b.y + b.height <= r.y || b.y >= r.y + r.height, `collision: ${id}`);
+    obstacles.push(b);
+  }
+  assert.equal(store.listFrames().length, 5);
+  assert.equal(layer.querySelectorAll('.egd-entity-frame-flow-path').length, 4);
+  for (const { source, target, label } of fixture.edges) {
+    const link = store.listConceptLinks().find(e => e.label === label);
+    assert.equal(store.getFrame(link.fromFrameId).subjectId, source);
+    assert.equal(store.getFrame(link.toFrameId).subjectId, target);
+  }
+});
+
+test('Graph jump: a compact full-width detail must clear a lower-right pointer', async t => {
+  const { node, cardBody } = await graphJumpHarness(t, { width: 420 });
+  node('orion-qa').dispatchEvent({ type: 'click', detail: 1, clientX: 340, clientY: 500 });
+  const card = cardBody.querySelector('[data-testid="ontology-graph-node-card"]');
+  assert.equal(card.dataset.compactCard, 'true');
+  assert.equal(card.style.top, '44px');
+});
+
+test('Graph jump: reload replaces the entire authorized projection without a second visit or camera motion', async t => {
+  const g = makeRichGraph();
+  const edge = { source: 'orion-qa', target: 'deploy-rule', relation: 'follows', label: 'old' };
+  g.edges = [edge];
+  const { jump, store, cardEl, layer, flights, controller } = await graphJumpHarness(t, { fixture: g });
+  jump('orion-qa'); jump('deploy-rule'); jump('company-server');
+  const id = sid => store.getFrameBySubject(sid).frameId;
+  const manual = { id: 'user', fromFrameId: id('deploy-rule'), toFrameId: id('company-server'), kind: 'reference', label: 'keep' };
+  controller.setConceptLinks([...controller.getConceptLinks(), manual]);
+  const before = store.listFrames();
+  const reload = async edges => {
+    globalThis.fetch = async url => okJson(String(url).endsWith('egdesk-ontology-binding.json')
+      ? { version: 1, profileId: PROFILE, token: TOKEN } : structuredClone({ ...g, edges }));
+    await cardEl._ontologyReload();
+  };
+  const labels = () => layer.querySelectorAll('.egd-entity-frame-flow-label').map(n => n.textContent).sort();
+  await reload([{ ...edge, relation: 'related', label: 'new' }]);
+  assert.deepEqual(labels(), ['keep', 'new']);
+  assert.equal(store.listConceptLinks().find(l => l.label === 'new').kind, 'reference');
+  await reload([{ ...edge, source: edge.target, target: edge.source, label: 'reverse' }]);
+  assert.deepEqual(labels(), ['keep', 'reverse']);
+  const reversed = store.listConceptLinks().find(l => l.label === 'reverse');
+  assert.equal(reversed.fromFrameId, id(edge.target));
+  assert.equal(reversed.toFrameId, id(edge.source));
+  for (const bad of [[], [{ ...edge, prohibited: true }], [{ ...edge, kind: 'duplicate' }], [{ ...edge, source: 'f-orion-day' }]]) {
+    await reload([edge]);
+    assert.deepEqual(labels(), ['keep', 'old']);
+    await reload(bad);
+    assert.deepEqual(labels(), ['keep']);
+    assert.deepEqual(store.listConceptLinks(), [manual]);
+  }
+  assert.equal(flights.length, 3);
+  assert.deepEqual(store.listFrames(), before);
+});
+
+test('Graph jump: restoring or losing authority cannot reveal a cached edge; only a current response can reauthorize', async t => {
+  const { store, controller, jump, cardEl, layer, details } = await graphJumpHarness(t);
+  jump('orion-qa'); jump('deploy-rule');
+  const link = store.listConceptLinks()[0];
+  assert.equal(link.label, '안건 전달');
+  const manual = { ...link, id: 'manual', fromFrameId: link.toFrameId, toFrameId: link.fromFrameId, label: 'mine' };
+  controller.setConceptLinks([link, manual]);
+  const serialized = JSON.stringify(store.serialize());
+  assert.ok(!serialized.includes(link.label));
+  assert.deepEqual(EntityFrames.createEntityFrameStore().hydrate(serialized).conceptLinks, [manual]);
+  store.hydrate(serialized); controller.syncAll();
+  assert.deepEqual(store.listConceptLinks(), [manual]);
+  await cardEl._ontologyReload();
+  assert.deepEqual(store.listConceptLinks(), [manual, link]);
+  const valid = globalThis.fetch;
+  let resolve;
+  globalThis.fetch = () => new Promise(r => { resolve = r; });
+  const pending = cardEl._ontologyReload();
+  assert.deepEqual(store.listConceptLinks(), [manual]);
+  assert.equal(layer.querySelectorAll('.egd-entity-frame-flow-path').length, 1);
+  resolve({ ok: false }); await pending;
+  const count = details.length;
+  jump('deploy-rule');
+  assert.equal(details.length, count);
+  assert.deepEqual(store.listConceptLinks(), [manual]);
+  globalThis.fetch = valid;
+  await cardEl._ontologyReload();
+  assert.deepEqual(store.listConceptLinks(), [manual, link]);
+});
+
+for (const action of ['close', 'switch', 'Enter then click', 'Enter twice', 'click then Enter', 'Space twice', 'zero detail']) {
+  test(`Graph jump: ${action} does not pair unrelated activations`, async t => {
+    const { node, cardBody, store } = await graphJumpHarness(t);
+    const key = name => node('orion-qa').dispatchEvent({ type: 'keydown', key: name });
+    const tap = (detail = 1) => node('orion-qa').dispatchEvent({ type: 'click', detail, clientX: 715, clientY: 619 });
+    if (action.startsWith('Enter')) key('Enter');
+    else if (action.startsWith('Space')) key(' ');
+    else tap();
+    if (action === 'close') clickEl(cardBody.querySelector('[data-testid="ontology-graph-node-card-close"]'));
+    if (action === 'switch') {
+      clickEl(cardBody.querySelector('[data-testid="ontology-view-tab-list"]'));
+      clickEl(cardBody.querySelector('[data-testid="ontology-view-tab-graph"]'));
+    }
+    if (action.endsWith('Enter') || action === 'Enter twice') key('Enter');
+    else if (action === 'Space twice') key(' ');
+    else tap(action === 'zero detail' ? 0 : 1);
+    assert.deepEqual(store.listFrames(), []);
+  });
+}
+
+test('Graph jump: stale success cannot override a newer denial, a rejected click cannot consume the next valid pair', async t => {
+  const { store, cardEl, jump, details, layer } = await graphJumpHarness(t);
+  jump('orion-qa'); jump('deploy-rule');
+  const valid = globalThis.fetch;
+  let finish;
+  globalThis.fetch = async url => String(url).endsWith('egdesk-ontology-binding.json')
+    ? valid(url) : new Promise(resolve => { finish = resolve; });
+  const stale = cardEl._ontologyReload();
+  await settled(1);
+  globalThis.fetch = async url => String(url).endsWith('egdesk-ontology-binding.json')
+    ? valid(url) : { ...okJson(makeRichGraph()), headers: { get: () => 'not-the-requested-profile' } };
+  await cardEl._ontologyReload();
+  finish(okJson(makeRichGraph())); await stale;
+  assert.deepEqual(store.listConceptLinks(), []);
+  assert.equal(layer.querySelectorAll('.egd-entity-frame-flow-path').length, 0);
+  jump('company-server');
+  assert.equal(details.length, 2);
+  assert.equal(store.getFrameBySubject('company-server'), null);
+  globalThis.fetch = valid;
+  await cardEl._ontologyReload();
+  jump('company-server');
+  assert.equal(details.length, 3);
+  assert.equal(store.listConceptLinks().length, 2);
+});
+
+test('Graph jump: an explicit relation is authoritative even when an edge also has a generic record kind', async t => {
+  const g = makeRichGraph();
+  g.edges = [{ ...g.edges[1], kind: 'observation', label: 'step' }];
+  const { store, cardEl, jump } = await graphJumpHarness(t, { fixture: g });
+  jump('orion-qa'); jump('deploy-rule');
+  assert.equal(store.listConceptLinks()[0].kind, 'temporal');
+  g.edges[0].relation = 'related';
+  await cardEl._ontologyReload();
+  assert.equal(store.listConceptLinks()[0].kind, 'reference');
+  g.nodes.find(n => n.id === 'deploy-rule').prohibited = true;
+  await cardEl._ontologyReload();
+  assert.deepEqual(store.listConceptLinks(), []);
+});
+
+test('Graph jump: a trailing native event cannot pair across a closed detail', async t => {
+  const { node, cardBody, store } = await graphJumpHarness(t);
+  node('orion-qa').dispatchEvent({ type: 'click', detail: 1 });
+  clickEl(cardBody.querySelector('[data-testid="ontology-graph-node-card-close"]'));
+  const next = node('orion-qa');
+  next.dispatchEvent({ type: 'click', detail: 2 });
+  next.dispatchEvent({ type: 'dblclick', detail: 2 });
+  assert.deepEqual(store.listFrames(), []);
+});
+
+test('Graph jump: appending a manual replacement to the displayed links must not lose user input', async t => {
+  const { jump, controller, store, cardEl } = await graphJumpHarness(t);
+  jump('orion-qa'); jump('deploy-rule');
+  const [original] = controller.getConceptLinks();
+  const manual = { ...original, id: 'edited', label: 'mine' };
+  controller.setConceptLinks([original, manual]);
+  await cardEl._ontologyReload();
+  assert.deepEqual(controller.getConceptLinks(), [manual]);
+  assert.deepEqual(store.serialize().conceptLinks, [manual]);
+});
+
+test('Graph jump: a previously read automatic link cannot become manual when a pending edit completes after denial', async t => {
+  const { jump, controller, store, cardEl } = await graphJumpHarness(t);
+  jump('orion-qa'); jump('deploy-rule');
+  const pending = controller.getConceptLinks();
+  const manual = { ...pending[0], fromFrameId: pending[0].toFrameId, toFrameId: pending[0].fromFrameId, id: 'edited', label: 'mine' };
+  globalThis.fetch = async () => ({ ok: false });
+  await cardEl._ontologyReload();
+  controller.setConceptLinks([...pending, manual]);
+  assert.deepEqual(controller.getConceptLinks(), [manual]);
+  assert.deepEqual(store.serialize().conceptLinks, [manual]);
+});
+
+test('Graph jump: revisiting an endpoint replaces its incident edges without dropping an unrelated pair', async t => {
+  const graph = makeRichGraph();
+  const { jump, store, layer } = await graphJumpHarness(t, { fixture: graph });
+  jump('orion-qa'); jump('deploy-rule'); jump('company-server');
+  const frame = key => store.getFrameBySubject(key).frameId;
+  const unrelated = store.listConceptLinks().find(l => l.fromFrameId === frame('company-server'));
+  assert.ok(unrelated);
+  graph.edges[1] = { source: 'deploy-rule', target: 'orion-qa', relation: 'related', label: 'updated' };
+  jump('deploy-rule');
+  assert.equal(store.listConceptLinks().length, 2);
+  const updated = store.listConceptLinks().find(l => l.label === 'updated');
+  assert.equal(updated.fromFrameId, frame('deploy-rule'));
+  assert.equal(updated.toFrameId, frame('orion-qa'));
+  graph.edges[1].prohibited = true;
+  jump('company-server'); jump('deploy-rule');
+  assert.deepEqual(store.listConceptLinks(), [unrelated]);
+  assert.equal(layer.querySelectorAll('.egd-entity-frame-flow-path').length, 1);
+  store.removeFrame(frame('company-server'));
+  assert.deepEqual(store.listConceptLinks(), []);
+});
+
+async function graphCapabilityHarness(t, initial, loadBase = null, initialState = null) {
+  const state = { codex: { ontologyHumanMapUi: initial } };
+  const h = await graphJumpHarness(t, { humanMapOn: () => state.codex.ontologyHumanMapUi, loadBase, initialState });
+  const src = fs.readFileSync(path.join(APP_DIR, 'overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const start = src.indexOf('  function bridgeOntologyHumanMapField(');
+  const end = src.indexOf('  function ontologyHumanRoomName(', start);
+  assert.ok(start > 0 && end > start);
+  const bridge = new Function('state', 'document', 'window', `${src.slice(start, end)}\nreturn bridgeOntologyHumanMapField;`)(
+    state, { querySelectorAll: selector => selector === '.egd-ontology-card' ? [h.cardEl] : [] }, { setTimeout });
+  const toggle = on => Object.assign(state.codex, bridge({ capabilities: { ontologyHumanMap: on } }));
+  return { ...h, toggle };
+}
+
+test('Graph authority: delayed enable and re-enable each fetch once; hide removes only automatic links synchronously', async t => {
+  const { toggle, node, jump, cardEl, store, controller, layer, details } = await graphCapabilityHarness(t, false);
+  assert.ok(!node('orion-qa'));
+  let reads = 0;
+  const valid = globalThis.fetch;
+  globalThis.fetch = async url => {
+    if (String(url).endsWith('egdesk-ontology-binding.json') || String(url).includes('includeResources=1')) return valid(url);
+    reads++;
+    const g = makeRichGraph(); g.edges[1].label = `revision${reads}`;
+    return okJson(g);
+  };
+  toggle(true); toggle(true); await settled();
+  assert.equal(reads, 1);
+  jump('orion-qa'); jump('deploy-rule');
+  assert.equal(details.length, 2);
+  assert.equal(store.listConceptLinks()[0].label, 'revision1');
+  const [auto] = controller.getConceptLinks();
+  const manual = { ...auto, fromFrameId: auto.toFrameId, toFrameId: auto.fromFrameId, id: 'mine', label: 'manual' };
+  controller.setConceptLinks([auto, manual]);
+  const frames = store.listFrames();
+  toggle(false);
+  assert.deepEqual(store.listConceptLinks(), [manual]);
+  assert.equal(layer.querySelectorAll('.egd-entity-frame-flow-path').length, 1);
+  await settled();
+  assert.ok(!node('orion-qa'));
+  assert.equal(reads, 1);
+  toggle(true); toggle(false); toggle(true); await settled();
+  assert.equal(reads, 2);
+  assert.deepEqual(store.listConceptLinks().map(l => l.label), ['manual', 'revision2']);
+  assert.deepEqual(store.listFrames(), frames);
+  assert.equal(cardEl._ontologyReloading, false);
+});
+
+test('Graph authority: disabling invalidates an in-flight response even across a later enable', async t => {
+  const { toggle, jump, store, cardEl, node } = await graphCapabilityHarness(t, true);
+  jump('orion-qa'); jump('deploy-rule');
+  const valid = globalThis.fetch;
+  let release;
+  globalThis.fetch = async url => String(url).endsWith('egdesk-ontology-binding.json') ? valid(url)
+    : new Promise(resolve => { release = resolve; });
+  const pending = cardEl._ontologyReload(); await settled(1);
+  toggle(false);
+  assert.equal(cardEl._ontologyReloading, false);
+  await settled();
+  globalThis.fetch = valid;
+  toggle(true); await settled();
+  const old = makeRichGraph(); old.edges[1].label = 'expired';
+  release(okJson(old)); await pending;
+  assert.ok(node('orion-qa'));
+  assert.deepEqual(store.listConceptLinks().map(l => l.label), ['안건 전달']);
+});
+
+test('Graph authority: a rejected response blocks the list grouping button and stale graph callbacks, a valid retry unblocks', async t => {
+  const { node, store, cardEl, cardBody, details } = await graphJumpHarness(t);
+  const btn = id => cardBody.querySelector(`[data-testid="${id}"]`);
+  clickEl(node('orion-qa'));
+  const oldGraphButton = btn('ontology-graph-promote-frame');
+  clickEl(btn('ontology-view-tab-list'));
+  const oldListButton = btn('ontology-promote-frame');
+  const valid = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false });
+  await cardEl._ontologyReload();
+  clickEl(oldGraphButton); clickEl(oldListButton);
+  assert.equal(details.length, 0);
+  assert.equal(store.listFrames().length, 0);
+  assert.ok(!btn('ontology-promote-frame') || btn('ontology-promote-frame').disabled);
+  globalThis.fetch = valid;
+  await cardEl._ontologyReload();
+  clickEl(btn('ontology-promote-frame'));
+  assert.equal(details.length, 1);
+  assert.equal(store.listFrames().length, 1);
+});
+
+for (const action of ['cancel', 'moved cancel', 'card escape', 'inner escape']) {
+  test(`Graph authority: ${action} breaks a pending pointer pair without consuming the next first click`, async t => {
+    const { node, cardEl, cardBody, store, fakeDoc } = await graphJumpHarness(t);
+    const tap = () => node('orion-qa').dispatchEvent({ type: 'click', detail: 1, button: 0, clientX: 714, clientY: 619 });
+    tap();
+    if (action.endsWith('cancel')) {
+      node('orion-qa').dispatchEvent({ type: 'pointerdown', button: 0, clientX: 714, clientY: 619 });
+      if (action.startsWith('moved')) fakeDoc.dispatchDocEvent({ type: 'pointermove', clientX: 799, clientY: 629 });
+      fakeDoc.dispatchDocEvent({ type: 'pointercancel' });
+    } else {
+      const owner = action.startsWith('card') ? cardEl : cardBody.querySelector('[data-testid="ontology-human-map"]');
+      owner.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    }
+    tap(); assert.equal(store.listFrames().length, 0);
+    tap(); assert.equal(store.listFrames().length, 1);
+  });
+}
+
+for (const [method, copy] of Object.entries({ spread: links => links.map(l => ({ ...l })),
+  structured: links => structuredClone(links), json: links => JSON.parse(JSON.stringify(links)) })) {
+  test(`Graph authority: ${method} copies of automatic links are not user edits after denial`, async t => {
+    const { controller, jump, store, cardEl } = await graphJumpHarness(t);
+    jump('orion-qa'); jump('deploy-rule');
+    const cached = copy(controller.getConceptLinks());
+    const manual = { ...cached[0], id: 'my-edit', fromFrameId: cached[0].toFrameId, toFrameId: cached[0].fromFrameId, label: 'mine' };
+    globalThis.fetch = async () => ({ ok: false });
+    await cardEl._ontologyReload();
+    controller.setConceptLinks([...cached, manual]);
+    assert.deepEqual(store.listConceptLinks(), [manual]);
+    const snap = store.serialize();
+    assert.deepEqual(snap.conceptLinks, [manual]);
+    const restored = EntityFrames.createEntityFrameStore();
+    restored.hydrate({ ...snap, conceptLinks: [...cached, manual] });
+    assert.deepEqual(restored.listConceptLinks(), [manual]);
+  });
+}
+
+test('Graph authority: a failed enable leaves no automatic links, the next explicit refresh reauthorizes once', async t => {
+  const { cardEl, controller, jump, toggle, store } = await graphCapabilityHarness(t, true);
+  jump('orion-qa'); jump('deploy-rule');
+  const first = controller.getConceptLinks()[0];
+  const valid = globalThis.fetch;
+  toggle(false); await settled();
+  let reads = 0;
+  globalThis.fetch = async url => {
+    if (String(url).endsWith('egdesk-ontology-binding.json') || String(url).includes('includeResources=1')) return valid(url);
+    reads++;
+    return reads === 1 ? { ok: false } : valid(url);
+  };
+  toggle(true); await settled();
+  assert.equal(reads, 1);
+  assert.deepEqual(controller.getConceptLinks(), []);
+  assert.equal(store.listFrames().length, 2);
+  await cardEl._ontologyReload();
+  assert.equal(reads, 2);
+  assert.deepEqual(controller.getConceptLinks(), [first]);
+});
+
+test('Graph authority: unmarked legacy pair IDs and explicit user replacements survive a mixed snapshot', async t => {
+  const { jump, store } = await graphJumpHarness(t);
+  jump('orion-qa'); jump('deploy-rule');
+  const automatic = store.listConceptLinks()[0];
+  const pair = `${automatic.fromFrameId}->${automatic.toFrameId}`;
+  assert.notEqual(automatic.id, pair);
+  const original = { ...automatic, id: pair, label: 'legacy' };
+  store.setConceptLinks([automatic, original]);
+  const saved = store.serialize();
+  assert.deepEqual(saved.conceptLinks, [original]);
+  const restored = EntityFrames.createEntityFrameStore();
+  restored.hydrate({ ...saved, conceptLinks: [automatic, original] });
+  assert.deepEqual(restored.listConceptLinks(), [original]);
+  const { id, ...unmarked } = original;
+  restored.setConceptLinks([unmarked]);
+  assert.deepEqual(restored.listConceptLinks(), [original]);
+});
+
+test('Graph authority: a late enable supersedes the pending startup read; focus must not start a duplicate request', async t => {
+  let reads = 0, release;
+  const { toggle, cardEl, jump, store } = await graphCapabilityHarness(t, false, () => {
+    if (++reads === 1) return new Promise(resolve => { release = resolve; });
+    const fresh = makeRichGraph(); fresh.edges[1].label = 'current';
+    return okJson(fresh);
+  });
+  try {
+    assert.equal(reads, 1);
+    toggle(true); await settled();
+    assert.equal(reads, 2);
+    cardEl.dispatchEvent({ type: 'focusin' });
+    await settled(1);
+    assert.equal(reads, 2);
+    jump('orion-qa'); jump('deploy-rule');
+  } finally { release(okJson(makeRichGraph())); }
+  await settled(1);
+  assert.deepEqual(store.listConceptLinks().map(l => l.label), ['current']);
+});
+
+test('Graph authority: initial approved read, immediate focus, and stable capability need only one base request', async t => {
+  let reads = 0;
+  const { toggle, cardEl, jump, details } = await graphCapabilityHarness(t, true, () => {
+    reads++; return okJson(makeRichGraph());
+  });
+  assert.equal(reads, 1);
+  toggle(true);
+  cardEl.dispatchEvent({ type: 'focusin' });
+  await settled(1);
+  assert.equal(reads, 1);
+  jump('deploy-rule');
+  assert.equal(details.length, 1);
+});
+
+for (const initial of [true, false]) {
+  test(`Graph authority: OFF during startup (${initial ? 'enabled' : 'rapid ON/OFF'}) settles in diagnostics, not stale loading`, async t => {
+    let reads = 0, release;
+    const { toggle, cardEl, cardBody, node, store, details } = await graphCapabilityHarness(t, initial, () => {
+      if (++reads === 1) return new Promise(resolve => { release = resolve; });
+      return okJson({ ...makeRichGraph(), revision: reads });
+    }, initial ? {} : { subjectId: 'company-server' });
+    try {
+      assert.equal(cardEl._ontologyReloading, true);
+      if (!initial) toggle(true);
+      toggle(false); toggle(false); await settled();
+    } finally { release(okJson({ ...makeRichGraph(), revision: 'expired' })); }
+    await settled(1);
+    assert.equal(cardEl._ontologyReloading, false);
+    assert.ok(cardBody.textContent.includes(MapV2.ONTOLOGY_MAP_V2_TEXT.title));
+    assert.equal(cardEl._ontologyGraph.revision, 2);
+    assert.ok(!node('orion-qa'));
+    assert.deepEqual(store.listConceptLinks(), []);
+    assert.equal(details.length, 0);
+    cardEl.dispatchEvent({ type: 'focusin' });
+    toggle(false); await settled(1);
+    assert.equal(reads, 2);
+    toggle(true); await settled();
+    assert.equal(reads, 3);
+    assert.equal(cardEl._ontologyGraph.revision, 3);
+    assert.ok(node('orion-qa'));
+  });
+}
+
+test('Graph authority: startup OFF failure shows the existing retry action, without boot retries or a stale grant', async t => {
+  let reads = 0, release;
+  const { toggle, cardEl, cardBody, details, store } = await graphCapabilityHarness(t, true, () => {
+    if (++reads === 1) return new Promise(resolve => { release = resolve; });
+    return reads === 2 ? { ok: false } : okJson(makeRichGraph());
+  });
+  toggle(false); await settled(); release(okJson(makeRichGraph()));
+  await new Promise(resolve => setTimeout(resolve, 850));
+  assert.equal(reads, 2);
+  assert.equal(cardEl._ontologyReloading, false);
+  assert.ok(!cardEl._ontologyGraph);
+  assert.ok(cardBody.querySelector('.egd-ontology-error'));
+  assert.deepEqual(store.listConceptLinks(), []);
+  assert.equal(details.length, 0);
+  toggle(true); await settled();
+  assert.equal(reads, 3);
+  assert.ok(!cardBody.querySelector('.egd-ontology-error'));
+});
+
+test('Graph authority: OFF after an initial error preserves the existing failure without repeating it', async t => {
+  let reads = 0;
+  const { toggle, cardBody } = await graphCapabilityHarness(t, true, () => { reads++; return { ok: false }; });
+  assert.ok(cardBody.querySelector('.egd-ontology-error'));
+  toggle(false); toggle(false); await settled();
+  assert.equal(reads, 1);
+  assert.ok(cardBody.querySelector('.egd-ontology-error'));
+});
+
+test('Graph authority: late startup and diagnostic replies cannot overwrite a newer authorized response', async t => {
+  let reads = 0;
+  const pending = [];
+  const { cardEl, toggle, store, details, node } = await graphCapabilityHarness(t, true, () => {
+    if (++reads <= 2) return new Promise(resolve => pending.push(resolve));
+    return okJson({ ...makeRichGraph(), revision: reads });
+  });
+  toggle(false); await settled(1);
+  toggle(true); await settled();
+  for (const release of pending.reverse()) release(okJson({ ...makeRichGraph(), revision: 'expired' }));
+  await settled(1);
+  assert.equal(reads, 3);
+  assert.equal(cardEl._ontologyGraph.revision, 3);
+  assert.equal(cardEl._ontologyReloading, false);
+  assert.ok(node('orion-qa'));
+  assert.deepEqual(store.listConceptLinks(), []);
+  assert.deepEqual(details, []);
 });

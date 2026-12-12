@@ -9395,6 +9395,7 @@
     closeUnifiedDebugDrawer: opts => (typeof closeUnifiedDebugDrawer === 'function' ? closeUnifiedDebugDrawer(opts) : false), // EGDESK_UNIFIED_DEBUG_DRAWER (default off)
     syncCalmEmptyStates: scope => { if (typeof firstRunCalmSyncEmptyStates === 'function') firstRunCalmSyncEmptyStates(scope); }, // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
     promoteEntityFrame: detail => (typeof promoteEntityFrameFromDetail === 'function' ? promoteEntityFrameFromDetail(detail) : null),
+    syncGraphFrameLinks: edges => syncGraphFrameLinks(edges),
   });
   // Round j (L70): the topics of a Board (ontology items its turns used), as a few cards under the Board name: title and time slice. A click opens the concept in the
   // ontology window. Read from the bridge at most every PLACE_TOPIC_REFRESH_MS per Board; a failed read keeps what is shown. Nothing is read or drawn while the flag is off.
@@ -18004,15 +18005,22 @@
     const on = bridgeState?.capabilities?.ontologyHumanMap === true;
     const prev = state.codex?.ontologyHumanMapUi === true;
     if (on !== prev) {
-      window.setTimeout(() => {
-        try {
-          for (const card of document.querySelectorAll('.egd-ontology-card')) {
+      // The caller commits this field after we return. Revoke synchronously,
+      // then reload only the surviving transition, never the cached debug graph.
+      for (const card of document.querySelectorAll('.egd-ontology-card')) {
+        if (card._ontologyGraph && card._ontologyGraph.mapV2 !== true) continue;
+        const current = card._invalidateOntologyHumanMap?.();
+        window.setTimeout(() => {
+          if ((current && !current()) || card.isConnected === false || (state.codex?.ontologyHumanMapUi === true) !== on) return;
+          try {
             if (on && card._ontologyGraph?.mapV2 === true) card.dataset.ontologyHumanMap = 'true';
             else if (card.dataset?.ontologyHumanMap !== undefined) delete card.dataset.ontologyHumanMap;
-            if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
-          }
-        } catch { /* display only */ }
-      }, 0);
+            if (on) void card._ontologyReload?.();
+            else if (card._ontologyGraph?.mapV2 === true) card._ontologyRender?.();
+            else void card._ontologyReload?.({ diagnosticOnly: true });
+          } catch { /* display only */ }
+        }, 0);
+      }
     }
     return on || state.codex?.ontologyHumanMapUi !== undefined ? { ontologyHumanMapUi: on } : {};
   }
@@ -57435,6 +57443,56 @@
     return Math.round((safeLeftScreen - panX) / zoom);
   }
 
+  // Work in world coordinates, not the current screen projection. Reserve each
+  // full frame (even if folded), so opening it again won't bury the new header.
+  function graphFrameOrigin(origin, minX, frames, subjectId, edges) {
+    const { width, height } = EntityFrames.ENTITY_FRAME_DEFAULT_EMPTY_SIZE;
+    const obstacles = frames.map(frame => frame.bounds).filter(Boolean);
+    for (const card of document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card')) {
+      if (card.hidden || card.dataset?.sideDockPinned === 'true' || card.classList?.contains('egd-side-dock-card')) continue;
+      obstacles.push(persistentEntityGeometry(card));
+    }
+    const gap = 88;
+    const clear = ({ x, y }) => obstacles.every(r => x >= r.x + r.width + gap || x + width + gap <= r.x
+      || y >= r.y + r.height + gap || y + height + gap <= r.y);
+    // The map may be centered again between two jumps. Prefer an adjacent
+    // slot on the correct side of an actual peer over crossing the map.
+    const peers = new Map(frames.map(frame => [frame.subjectId, frame.bounds]));
+    for (const edge of edges) {
+      const incoming = edge.target === subjectId;
+      const peer = peers.get(incoming ? edge.source : edge.target);
+      if (!peer) continue;
+      const right = peer.x + peer.width + gap;
+      const left = peer.x - width - gap;
+      for (const x of incoming ? [right, left] : [left, right]) {
+        if (x >= minX && clear({ x, y: peer.y })) return { x, y: peer.y };
+      }
+    }
+    if (clear(origin)) return origin;
+    const candidates = [];
+    for (const r of obstacles) {
+      const right = r.x + r.width + gap;
+      const left = r.x - width - gap;
+      const below = r.y + r.height + gap;
+      const above = r.y - height - gap;
+      candidates.push({ x: right, y: origin.y }, { x: left, y: origin.y },
+        { x: origin.x, y: below }, { x: origin.x, y: above },
+        { x: right, y: r.y }, { x: left, y: r.y }, { x: Math.max(minX, r.x), y: below });
+    }
+    const distance = p => (p.x - origin.x) ** 2 + (p.y - origin.y) ** 2;
+    // The bottom-most obstacle always provides a free row at origin.x.
+    return candidates.filter(p => p.x >= minX).sort((a, b) => distance(a) - distance(b)).find(clear);
+  }
+
+  function syncGraphFrameLinks(edges, frame = null) {
+    if (!entityFramesRuntime || !EntityFrames?.buildConceptLinksFromOntologyGraph) return;
+    const { store, controller } = entityFramesRuntime;
+    const related = frame ? edges.filter(e => e.source === frame.subjectId || e.target === frame.subjectId) : edges;
+    const mapped = EntityFrames.buildConceptLinksFromOntologyGraph(store.listFrames(), { edges: related });
+    store.setGraphConceptLinks(mapped, frame?.frameId);
+    if (!frame) controller.syncFlowEdges();
+  }
+
   const promotedEntityFrameDetails = new WeakSet();
   function promoteEntityFrameFromDetail(detail = {}) {
     if (detail && typeof detail === 'object') {
@@ -57444,9 +57502,12 @@
     const runtime = entityFramesRuntime || installEntityFrames(document.getElementById('egd-canvas-layer'));
     if (!runtime) return null;
     const { store, controller } = runtime;
+    const visualPromotion = Array.isArray(detail.subjectEdges);
+    const graphJump = visualPromotion && detail.graphJump === true;
+    const destination = graphJump && store.getFrameBySubject(detail.subjectId);
     let cardIds = Array.isArray(detail.cardIds) ? detail.cardIds.filter(Boolean) : [];
     let autoMatchedCardIds = [];
-    if (!cardIds.length) {
+    if (!destination && !cardIds.length) {
       const mapV2 = typeof ontologyMapV2Module === 'function' ? ontologyMapV2Module() : null;
       if (typeof mapV2?.matchCanvasCardsForSubject === 'function') {
         try {
@@ -57472,12 +57533,17 @@
         } catch { /* fallback to selection or empty frame */ }
       }
     }
-    if (!cardIds.length) {
+    if (!destination && !cardIds.length) {
       const selected = Array.from(document.querySelectorAll('#egd-canvas-layer > .egd-canvas-card.egd-entity-selected'))
         .filter(card => !card.classList.contains('egd-ontology-card'))
         .map(card => card.id)
         .filter(Boolean);
       cardIds = selected;
+    }
+    if (graphJump && !destination) {
+      // Only explicit grouping can take a card out of another frame.
+      cardIds = cardIds.filter(id => !store.getFrameForCard(id));
+      autoMatchedCardIds = autoMatchedCardIds.filter(id => cardIds.includes(id));
     }
     const vp = safeViewportRect();
     const zoom = Math.max(0.05, state.zoom || 1);
@@ -57486,11 +57552,15 @@
       safeMinWorldX,
       Math.round(((vp.left + vp.width / 2) - state.pan.x) / zoom - 160),
     );
-    const origin = detail.origin || {
+    let origin = detail.origin || {
       x: defaultOriginX,
       y: Math.round(((vp.top + vp.height / 2) - state.pan.y) / zoom - 90),
     };
-    const result = store.promoteSubjectToFrame({
+    if (visualPromotion && !detail.origin && !detail.bounds && !cardIds.length && !store.getFrameBySubject(detail.subjectId)) {
+      origin = graphFrameOrigin(origin, safeMinWorldX, store.listFrames(), detail.subjectId, detail.subjectEdges);
+    }
+    // A return jump is navigation, not a second request to regroup selected cards.
+    const result = destination ? { frame: destination, created: false } : store.promoteSubjectToFrame({
       subjectId: detail.subjectId,
       label: detail.label,
       cardIds,
@@ -57501,6 +57571,7 @@
       frameId: detail.frameId || null,
       colorTone: detail.colorTone || null,
     });
+    if (visualPromotion && result?.frame) syncGraphFrameLinks(detail.subjectEdges, result.frame);
     controller.syncAll();
     if (result?.frame?.collapsed === true) {
       try { controller.toggleCollapse(result.frame.frameId, false); } catch {}

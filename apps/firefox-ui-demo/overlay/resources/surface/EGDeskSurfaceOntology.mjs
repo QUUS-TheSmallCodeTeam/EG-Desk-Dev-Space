@@ -841,7 +841,7 @@ export function createOntologyZone(deps) {
     if (!card || card._mapV2RefreshBound) return;
     card._mapV2RefreshBound = true;
     const triggerAutoReload = () => {
-      if (card._ontologyGraph?.mapV2 !== true || v2.reloading || typeof card._ontologyReload !== 'function') return;
+      if (card._ontologyGraph?.mapV2 !== true || card._ontologyReloading || v2.reloading || typeof card._ontologyReload !== 'function') return;
       const now = Date.now();
       if (now - v2.lastAutoReloadAt < 1500) return;
       v2.lastAutoReloadAt = now;
@@ -1304,7 +1304,41 @@ export function createOntologyZone(deps) {
     else if (openBriefHandler) openBriefHandler(payload);
   }
 
-  function triggerPromoteFrameForSubject({ hvm, graph, subjectId, mapV2, targets, promoteFrameHandler }) {
+  // The previous map can remain visible during reload or on failure. It is
+  // not authority to recreate links or promote a subject into a new frame.
+  const frameGraphByState = new WeakMap();
+  function graphFrameEdges(mapV2, graph, subjects) {
+    // Display edges are undirected aggregates. Accept only direct source
+    // relations, never inferred duplicates or facts attributed to an owner.
+    const excluded = new Set(['supersedes', 'contradicts', 'discussed_at', 'duplicate']);
+    const edges = mapV2.filterProhibitedGraph?.(graph)?.edges || [];
+    return edges.filter(e => subjects.has(e.source) && subjects.has(e.target) && e.source !== e.target
+      && ![e.relation, e.kind, e.type].some(v => excluded.has(String(v || '').trim().toLowerCase())))
+      .map(({ source, target, relation, kind, label, relationLabel }) => ({
+        source, target,
+        relation: typeof relation === 'string' ? relation : '',
+        // The existing mapper reads kind first. Do not let a generic record
+        // kind (e.g. observation) hide an explicit directional relation.
+        kind: typeof relation === 'string' && relation.trim() ? '' : (typeof kind === 'string' ? kind : ''),
+        label: typeof (label || relationLabel) === 'string' ? (label || relationLabel).slice(0, 40) : '',
+      }));
+  }
+
+  function invalidateGraphFrames(card, v2) {
+    cancelGraphPendingClick(v2);
+    if (v2) v2._lastGraphPromoteNodeId = null;
+    frameGraphByState.delete(card._ontologyState);
+    for (const testid of ['ontology-promote-frame', 'ontology-graph-promote-frame']) {
+      const action = card.querySelector?.('[data-testid="' + testid + '"]');
+      if (action) action.disabled = true;
+    }
+    recordLinks?.syncGraphFrameLinks?.([]);
+  }
+
+  function triggerPromoteFrameForSubject({ hvm, graph, subjectId, mapV2, targets, promoteFrameHandler, visualGraph, localState, jump = false }) {
+    // Both the list action and the graph action can outlive the response
+    // that created their DOM. Check before collecting any cards or summaries.
+    if (recordLinks?.humanMapOn?.() !== true || frameGraphByState.get(localState) !== graph) return;
     const promoteHvm = (!subjectId || hvm?.focusedTopic?.id === subjectId)
       ? hvm
       : (typeof mapV2?.buildOntologyHumanModel === 'function'
@@ -1312,7 +1346,14 @@ export function createOntologyZone(deps) {
         : hvm);
     const doc = targets.find((t) => t?.ownerDocument)?.ownerDocument || null;
     const detail = buildPromoteFrameDetail(promoteHvm, { mapV2, doc });
-    if (!detail) return;
+    if (!detail || detail.subjectId !== subjectId) return;
+    if (visualGraph) {
+      const subjects = new Set(visualGraph.nodes.filter(n => n.kind === 'subject' && !n.isLiveResource).map(n => n.subjectId));
+      if (!subjects.has(detail.subjectId)) return;
+      detail.graphJump = jump;
+      detail.subjectEdges = graphFrameEdges(mapV2, graph, subjects)
+        .filter(e => e.source === subjectId || e.target === subjectId);
+    }
     dispatchPromoteFrameEvent(detail, targets.filter(Boolean), promoteFrameHandler);
   }
 
@@ -1395,7 +1436,18 @@ export function createOntologyZone(deps) {
     }
     return { fill: '#7E57C2', stroke: '#BBA0ED', halo: 'rgba(126, 87, 194, 0.26)' };
   }
+  const graphDoubleClickMs = 450;
+  function cancelGraphPendingClick(v2) {
+    if (!v2) return;
+    v2._lastGraphClickNodeId = null;
+    v2._lastGraphClickAt = 0;
+    if (!v2._graphPendingClick) return;
+    clearTimeout(v2._graphPendingClick.timer);
+    v2._graphPendingClick = null;
+  }
+
   function buildVisualGraphSection({
+    hvmOpts,
     stage,
     graph,
     localState,
@@ -1414,17 +1466,25 @@ export function createOntologyZone(deps) {
     const layoutMetrics = mapV2?.ONTOLOGY_GRAPH_LAYOUT_METRICS || null;
     const stageW = Number(stage?.clientWidth) || Number(humanCard?.clientWidth) || 920;
     const stageH = Number(stage?.clientHeight) || Number(humanCard?.clientHeight) || 0;
+    const narrowGraphCard = Boolean(hvm?.compact || stageW < 560);
     const graphW = Math.max(520, Math.min(1080, hvm?.compact ? 560 : Math.round(stageW - 32)));
     const graphH = hvm?.compact
       ? 290
       : (stageH > 0 ? Math.max(280, Math.min(620, Math.round(stageH - 96))) : 440);
     const searchQuery = String(v2.searchQuery || '').trim();
+    // Keep the old hub and its satellites during click recognition. Selection,
+    // detail and highlights still update synchronously; never cache graph records.
+    const pendingClick = v2._graphPendingClick;
+    const heldHub = pendingClick && pendingClick.nodeId === v2.graphSelectedNodeId && v2.graphCardOpen
+      && Date.now() - v2._lastGraphClickAt <= graphDoubleClickMs && pendingClick.query === searchQuery ? pendingClick.hub : null;
+    const layoutModel = heldHub && !searchQuery
+      ? mapV2.buildOntologyHumanModel(graph, { ...hvmOpts, subjectId: heldHub, selectedKey: null }) : hvm;
     const gvm = mapV2.buildOntologyVisualGraphModel(graph, {
-      hvm: searchQuery ? null : hvm,
+      hvm: searchQuery ? null : layoutModel,
       resourceGraph: v2.resourceTimelineGraph || null,
-      focusedSubjectId: searchQuery
+      focusedSubjectId: heldHub || (searchQuery
         ? (v2.humanSubjectId || hvm?.focusedTopic?.id || null)
-        : (hvm?.focusedTopic?.id || v2.humanSubjectId || null),
+        : (hvm?.focusedTopic?.id || v2.humanSubjectId || null)),
       selectedNodeId: v2.graphSelectedNodeId || hvm?.focusedTopic?.id || null,
       query: searchQuery,
       width: graphW,
@@ -1454,6 +1514,7 @@ export function createOntologyZone(deps) {
     // and dismiss stale floating node card if the active search excludes the previously selected node.
     const prevCenteredQ = String(v2.graphLastCenteredQuery || '');
     if (searchQuery !== prevCenteredQ) {
+      cancelGraphPendingClick(v2);
       v2.graphLastCenteredQuery = searchQuery;
       if (searchQuery) {
         const matchSet = new Set(Array.isArray(gvm.searchMatchNodeIds) ? gvm.searchMatchNodeIds : []);
@@ -1527,6 +1588,7 @@ export function createOntologyZone(deps) {
           return;
         }
         if (v2.graphCardOpen) {
+          cancelGraphPendingClick(v2);
           v2.graphCardOpen = false;
           v2.humanSelectedKey = null;
           humanRerender();
@@ -1684,6 +1746,7 @@ export function createOntologyZone(deps) {
     };
 
     const onDragCancel = () => {
+      cancelGraphPendingClick(v2);
       stopActiveDrag();
     };
 
@@ -1715,16 +1778,21 @@ export function createOntologyZone(deps) {
     };
 
     const tryPromoteSubjectNode = (node) => {
+      if (frameGraphByState.get(localState) !== graph) return false;
       if (!node || node.kind !== 'subject' || node.isLiveResource || !node.subjectId) return false;
       const nowMs = Date.now();
-      if (dragState?.moved || (nowMs - (Number(v2._lastGraphNodeDragAt) || 0)) <= 450) return false;
+      if (dragState?.moved || (nowMs - (Number(v2._lastGraphNodeDragAt) || 0)) <= graphDoubleClickMs) return false;
       if (v2._lastGraphPromoteNodeId === node.id && (nowMs - (Number(v2._lastGraphPromoteAt) || 0)) <= 350) {
         return false;
       }
       stopActiveDrag();
       v2._lastGraphPromoteNodeId = node.id;
       v2._lastGraphPromoteAt = nowMs;
+      cancelGraphPendingClick(v2);
       triggerPromoteFrameForSubject({
+        visualGraph: gvm,
+        localState,
+        jump: true,
         hvm,
         graph,
         subjectId: node.subjectId,
@@ -1738,19 +1806,40 @@ export function createOntologyZone(deps) {
     const activateGraphNode = (node, ev) => {
       ev?.stopPropagation?.();
       if (v2._suppressGraphNodeClick === node.id) {
+        cancelGraphPendingClick(v2);
         v2._suppressGraphNodeClick = null;
         return;
       }
       const nowMs = Date.now();
-      const isSecondClick = (Number(ev?.detail) >= 2)
-        || (v2._lastGraphClickNodeId === node.id && (nowMs - (Number(v2._lastGraphClickAt) || 0)) <= 450);
+      const pointer = ev?.type === 'click' && ev.detail !== 0 && (ev.button == null || ev.button === 0);
+      const isSecondClick = pointer && v2.graphCardOpen && v2.graphSelectedNodeId === node.id
+        && v2._lastGraphClickNodeId === node.id && nowMs - v2._lastGraphClickAt <= graphDoubleClickMs;
       if (isSecondClick && node.kind === 'subject' && !node.isLiveResource && node.subjectId) {
-        v2._lastGraphClickNodeId = null;
-        v2._lastGraphClickAt = 0;
         if (tryPromoteSubjectNode(node)) return;
       }
-      v2._lastGraphClickNodeId = node.id;
-      v2._lastGraphClickAt = nowMs;
+      cancelGraphPendingClick(v2);
+      if (pointer) {
+        v2._lastGraphClickNodeId = node.id;
+        v2._lastGraphClickAt = nowMs;
+      }
+      // Keep the newly opened detail out of the second click's path, including
+      // already-selected subjects. Use client space so canvas zoom cancels out.
+      const rect = pointer && node.kind === 'subject' ? svg.getBoundingClientRect?.() : null;
+      v2._graphCardOpposite = Boolean(rect && (narrowGraphCard || ev.clientX < rect.left + rect.width / 2)
+        && ev.clientY > rect.top + rect.height / 2);
+      if (pointer && node.kind === 'subject' && node.id !== gvm.focusedSubjectId) {
+        const pending = { nodeId: node.id, hub: gvm.focusedSubjectId, query: searchQuery };
+        v2._graphPendingClick = pending;
+        pending.timer = setTimeout(() => {
+          if (v2._graphPendingClick !== pending) return;
+          v2._graphPendingClick = null;
+          if (v2.graphCardOpen && v2.graphSelectedNodeId === node.id && !v2._stopVisualGraphDrag
+            && String(v2.searchQuery || '').trim() === pending.query
+            && humanCard?.isConnected !== false && humanCard?._ontologyGraph === graph
+            && localState._mapV2 === v2 && v2.viewMode === 'graph' && !v2.debugMode
+            && stage.querySelector?.('[data-testid="ontology-visual-graph"]')) humanRerender();
+        }, graphDoubleClickMs + 10);
+      }
       v2.graphSelectedNodeId = node.id;
       v2.graphCardOpen = true;
       if (!node.isLiveResource && node.subjectId && node.subjectId !== v2.humanSubjectId) {
@@ -1945,10 +2034,9 @@ export function createOntologyZone(deps) {
           ...(node.satelliteRing ? { satelliteRing: node.satelliteRing } : {}),
         },
         onclick: (ev) => activateGraphNode(node, ev),
-        ondblclick: (ev) => {
-          ev?.stopPropagation?.();
-          tryPromoteSubjectNode(node);
-        },
+        // Both pointer clicks were already handled above, even across an SVG
+        // rebuild. A trailing native dblclick is not a third activation.
+        ondblclick: (ev) => ev?.stopPropagation?.(),
         onkeydown: (ev) => {
           if (ev?.key === 'Enter' || ev?.key === ' ') {
             ev?.preventDefault?.();
@@ -2195,12 +2283,16 @@ export function createOntologyZone(deps) {
             class: 'egd-ontology-human-filter-btn egd-ontology-graph-card-action',
             title: ENTITY_FRAME_PROMOTE_COPY.hint,
             data: { testid: 'ontology-graph-promote-frame', subjectId: selectedNode.subjectId },
+            disabled: frameGraphByState.get(localState) !== graph,
             onclick: (ev) => {
               ev?.stopPropagation?.();
+              cancelGraphPendingClick(v2);
               triggerPromoteFrameForSubject({
                 hvm,
                 graph,
+                localState,
                 subjectId: selectedNode.subjectId,
+                visualGraph: gvm,
                 mapV2,
                 targets: [ev?.currentTarget, stage, humanCard],
                 promoteFrameHandler,
@@ -2238,7 +2330,6 @@ export function createOntologyZone(deps) {
         }
       }
 
-      const narrowGraphCard = Boolean(hvm?.compact || stageW < 560);
       floatingCardEl = el('aside', {
         class: 'egd-ontology-graph-node-card egd-ontology-graph-detail',
         data: {
@@ -2251,10 +2342,11 @@ export function createOntologyZone(deps) {
         },
         style: {
           position: 'absolute',
-          left: '12px',
           ...(narrowGraphCard
-            ? { right: '12px', bottom: '56px', maxHeight: 'calc(100% - 104px)', overflowY: 'auto' }
-            : { bottom: '12px', maxWidth: '340px', maxHeight: 'calc(100% - 64px)', overflowY: 'auto' }),
+            ? { left: '12px', right: '12px', ...(v2._graphCardOpposite ? { top: '44px', maxHeight: 'calc(50% - 52px)' }
+              : { bottom: '56px', maxHeight: 'calc(100% - 104px)' }), overflowY: 'auto' }
+            : { ...(v2._graphCardOpposite ? { right: '12px', bottom: '56px' } : { left: '12px', bottom: '12px' }),
+              maxWidth: '340px', maxHeight: 'calc(100% - 64px)', overflowY: 'auto' }),
           zIndex: '5',
           padding: '10px 12px',
           borderRadius: '12px',
@@ -2279,6 +2371,7 @@ export function createOntologyZone(deps) {
             data: { testid: 'ontology-graph-node-card-close' },
             onclick: (ev) => {
               ev?.stopPropagation?.();
+              cancelGraphPendingClick(v2);
               v2.graphCardOpen = false;
               v2.humanSelectedKey = null;
               humanRerender();
@@ -2362,6 +2455,8 @@ export function createOntologyZone(deps) {
     if (!mapV2 || typeof mapV2.buildOntologyWorldModel !== 'function' || !mapV2.ONTOLOGY_MAP_V2_TEXT) return false;
     const T = mapV2.ONTOLOGY_MAP_V2_TEXT;
     const v2 = ensureMapV2State(localState);
+    if (v2._lastGraphClickNodeId && (v2.debugMode || v2.viewMode !== 'graph' || !v2.graphCardOpen
+      || v2._lastGraphClickNodeId !== v2.graphSelectedNodeId)) cancelGraphPendingClick(v2);
     try { v2._stopVisualGraphDrag?.(); } catch { /* ignore */ }
     if (v2.reloading && graph !== v2.reloadingGraph) {
       v2.reloading = false;
@@ -3627,6 +3722,7 @@ export function createOntologyZone(deps) {
         );
         const switchViewMode = (nextMode, ev) => {
           ev?.stopPropagation?.();
+          cancelGraphPendingClick(v2);
           if (nextMode === 'timeline') {
             if (activeViewMode === 'timeline') {
               exitResourceTimelineToMode(v2, v2.prevNonTimelineViewMode || 'graph', { updatePrevMode: false });
@@ -3935,6 +4031,7 @@ export function createOntologyZone(deps) {
         const mountVisualGraphSection = () => {
           if (!graphViewActive || typeof mapV2.buildOntologyVisualGraphModel !== 'function') return;
           const visualGraphEl = buildVisualGraphSection({
+            hvmOpts,
             stage,
             graph,
             localState,
@@ -3950,6 +4047,7 @@ export function createOntologyZone(deps) {
             onOpenListForSubject: (sid) => {
               exitResourceTimelineToMode(v2, 'list', { cancelGraphEnrich: cancelGraphResourceEnrich });
               if (sid) v2.humanSubjectId = sid;
+              cancelGraphPendingClick(v2);
               v2.graphCardOpen = false;
               v2.resetHumanScroll = true;
               humanRerender();
@@ -4550,12 +4648,14 @@ export function createOntologyZone(deps) {
               class: 'egd-ontology-human-promote-frame egd-ontology-human-ghost-btn',
               title: ENTITY_FRAME_PROMOTE_COPY.hint,
               data: { testid: 'ontology-promote-frame', subjectId: hvm.focusedTopic.id },
+              disabled: frameGraphByState.get(localState) !== graph,
               onclick: (ev) => {
                 ev?.stopPropagation?.();
                 triggerPromoteFrameForSubject({
                   hvm,
                   graph,
                   subjectId: hvm.focusedTopic.id,
+                  localState,
                   mapV2,
                   targets: [ev?.currentTarget || promoteFrameBtn, stage, humanCard],
                   promoteFrameHandler,
@@ -4819,6 +4919,7 @@ export function createOntologyZone(deps) {
             if (graphViewActive && v2.graphCardOpen) {
               ev?.preventDefault?.();
               ev?.stopPropagation?.();
+              cancelGraphPendingClick(v2);
               v2.graphCardOpen = false;
               if (v2.humanSelectedKey) {
                 v2.humanSelectedKey = null;
@@ -8159,6 +8260,10 @@ export function createOntologyZone(deps) {
       } : {})),
     };
     card._ontologyState = localState;
+    const cancelPairOnEscape = ev => {
+      if (ev.key === 'Escape' && !ev.isComposing && ev.keyCode !== 229) cancelGraphPendingClick(localState._mapV2);
+    };
+    card.addEventListener?.('keydown', cancelPairOnEscape);
 
     let stage;
     card._ontologyRender = () => {
@@ -8309,6 +8414,8 @@ export function createOntologyZone(deps) {
     document.addEventListener('pointermove', onMove);
     document.addEventListener('pointerup', onUp);
     deskWindow.registerCleanup(() => {
+      card.removeEventListener?.('keydown', cancelPairOnEscape);
+      invalidateGraphFrames(card, localState._mapV2);
       try { localState._mapV2?._stopVisualGraphDrag?.(); } catch { /* ignore */ }
       closeQuickAddModal(false);
       document.removeEventListener('mousemove', onMove);
@@ -8332,28 +8439,44 @@ export function createOntologyZone(deps) {
     const clearBootRetry = () => {
       if (bootRetryTimer != null) { clearTimeout(bootRetryTimer); bootRetryTimer = null; }
     };
-    const loadGraph = async () => {
+    const loadGraph = async ({ diagnosticOnly = false } = {}) => {
+      // OFF invalidated the first response before a model existed. Replace it
+      // once for diagnostics; never retry an already visible startup error.
+      if (diagnosticOnly && (notice || card._ontologyGraph || disposed)) return;
       clearBootRetry();
       const generation = ++loadGeneration;
+      invalidateGraphFrames(card, localState._mapV2);
       card._ontologyReloading = true;
       try {
         const graph = await loadOntologyGraph();
         if (disposed || generation !== loadGeneration) return;
         card._ontologyReloading = false;
         const previous = card._ontologyGraph;
+        const mapV2 = !diagnosticOnly && graph?.mapV2 === true && recordLinks?.humanMapOn?.() === true ? recordLinks.mapV2Module?.() : null;
+        if (typeof mapV2?.filterProhibitedGraph === 'function') frameGraphByState.set(localState, graph);
         try { renderOntologyMap(stage, graph, localState); }
         catch (error) {
+          frameGraphByState.delete(card._ontologyState);
           if (previous) {
             try { renderOntologyMap(stage, previous, localState); } catch {}
           }
           throw error;
         }
         card._ontologyGraph = graph;
+        cancelGraphPendingClick(localState._mapV2);
+        const authorized = frameGraphByState.get(localState) === graph;
+        // Either fresh read satisfies immediate focus; only an approved one grants links.
+        if ((authorized || diagnosticOnly) && localState._mapV2) localState._mapV2.lastAutoReloadAt = Date.now();
+        if (authorized && recordLinks.syncGraphFrameLinks) {
+          const subjects = new Set(mapV2.buildOntologyHumanModel(graph).topics.map(t => t.id));
+          recordLinks.syncGraphFrameLinks(graphFrameEdges(mapV2, graph, subjects));
+        }
         bootRetryCount = 0;
         notice?.remove();
         notice = null;
       } catch (error) {
         if (disposed || generation !== loadGeneration) return;
+        if (frameGraphByState.has(localState)) invalidateGraphFrames(card, localState._mapV2);
         if (!card._ontologyGraph) stage.textContent = '';
         notice?.remove();
         const isTerminalAuth = error?.code === 'ONTOLOGY_PROFILE_MISMATCH'
@@ -8373,7 +8496,7 @@ export function createOntologyZone(deps) {
         }, el('span', {}, message), el('button', { type: 'button', onclick: () => { void loadGraph(); } }, '다시 시도'));
         body.appendChild(notice);
         recordLinks?.syncCalmEmptyStates?.(body); // EGDESK_FIRST_RUN_CALM_ONBOARDING (default off)
-        if (!card._ontologyGraph && !isTerminalAuth && bootRetryCount < BOOT_RETRY_DELAYS.length) {
+        if (!diagnosticOnly && !card._ontologyGraph && !isTerminalAuth && bootRetryCount < BOOT_RETRY_DELAYS.length) {
           const delay = BOOT_RETRY_DELAYS[bootRetryCount++];
           bootRetryTimer = setTimeout(() => {
             bootRetryTimer = null;
@@ -8383,6 +8506,14 @@ export function createOntologyZone(deps) {
       } finally {
         if (generation === loadGeneration) card._ontologyReloading = false;
       }
+    };
+    card._invalidateOntologyHumanMap = () => {
+      const generation = ++loadGeneration;
+      clearBootRetry();
+      card._ontologyReloading = false;
+      invalidateGraphFrames(card, localState._mapV2);
+      if (localState._mapV2) localState._mapV2.lastAutoReloadAt = Date.now();
+      return () => !disposed && generation === loadGeneration;
     };
     card._ontologyReload = loadGraph;
     stage._ontologyReloadLog = loadGraph;

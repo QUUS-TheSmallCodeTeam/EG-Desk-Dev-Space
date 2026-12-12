@@ -419,6 +419,9 @@ export function createEntityFrameStore(options = {}) {
 
   const frames = new Map();
   let conceptLinks = [];
+  // Authorization belongs to a live graph response, not the frame snapshot.
+  // Keep its projection separate; do not emit a persistence change for it.
+  let graphConceptLinks = [];
 
   const normalizeConceptLinks = (rawLinks) => {
     const out = [];
@@ -902,23 +905,36 @@ export function createEntityFrameStore(options = {}) {
     if (!existing) return { removed: false, frame: null };
     frames.delete(id);
     conceptLinks = conceptLinks.filter((l) => l.fromFrameId !== id && l.toFrameId !== id);
+    graphConceptLinks = graphConceptLinks.filter((l) => l.fromFrameId !== id && l.toFrameId !== id);
     const snapshot = cloneFrame(existing);
     emit({ type: 'remove', frameId: id, subjectId: existing.subjectId, frame: snapshot });
     return { removed: true, frame: snapshot };
   };
 
-  const setConceptLinks = (nextLinks = []) => {
-    conceptLinks = normalizeConceptLinks(nextLinks);
-    emit({ type: 'concept-links', count: conceptLinks.length });
-    return conceptLinks.map((l) => ({ ...l }));
+  // Provenance must survive spreading, structured cloning and JSON. Reserve
+  // only the generated directional ID, not labels, kinds or legacy pair IDs.
+  // A user-created replacement has a new ID (or omits it for the legacy default).
+  const graphLinkId = link => 'ontology:auto:' + link.fromFrameId + '->' + link.toFrameId;
+  const manualLinks = links => normalizeConceptLinks((Array.isArray(links) ? links : [])
+    .filter(l => isPlainObject(l) && cleanString(l.id) !== graphLinkId(l)));
+  const listConceptLinks = () => normalizeConceptLinks([...conceptLinks, ...graphConceptLinks]);
+
+  const setGraphConceptLinks = (nextLinks, frameId = null) => {
+    // A promotion replaces just its incident edges. A reload replaces all of them.
+    const retained = frameId ? graphConceptLinks.filter(l => l.fromFrameId !== frameId && l.toFrameId !== frameId) : [];
+    graphConceptLinks = normalizeConceptLinks([...retained, ...nextLinks]).map(l => ({ ...l, id: graphLinkId(l) }));
   };
 
-  const listConceptLinks = () => conceptLinks.map((l) => ({ ...l }));
+  const setConceptLinks = (nextLinks = []) => {
+    conceptLinks = manualLinks(nextLinks);
+    emit({ type: 'concept-links', count: conceptLinks.length });
+    return listConceptLinks();
+  };
 
   const serialize = () => ({
     version: ENTITY_FRAME_STORAGE_VERSION,
     frames: Array.from(frames.values()).map(cloneFrame),
-    ...(conceptLinks.length > 0 ? { conceptLinks: listConceptLinks() } : {}),
+    ...(conceptLinks.length > 0 ? { conceptLinks: conceptLinks.map(l => ({ ...l })) } : {}),
   });
 
   const hydrate = (input) => {
@@ -974,9 +990,8 @@ export function createEntityFrameStore(options = {}) {
       });
     }
 
-    conceptLinks = Array.isArray(parsed.conceptLinks)
-      ? normalizeConceptLinks(parsed.conceptLinks).filter((l) => frames.has(l.fromFrameId) && frames.has(l.toFrameId))
-      : [];
+    graphConceptLinks = [];
+    conceptLinks = manualLinks(parsed.conceptLinks).filter((l) => frames.has(l.fromFrameId) && frames.has(l.toFrameId));
 
     const list = listFrames();
     emit({ type: 'hydrate', count: list.length, frames: list });
@@ -1017,6 +1032,7 @@ export function createEntityFrameStore(options = {}) {
     updateFrameMetadata,
     removeFrame,
     setConceptLinks,
+    setGraphConceptLinks,
     listConceptLinks,
     getFrame,
     getFrameBySubject,
