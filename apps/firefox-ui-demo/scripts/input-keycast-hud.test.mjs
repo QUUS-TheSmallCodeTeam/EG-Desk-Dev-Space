@@ -229,7 +229,9 @@ test('Keycast settings use the motion segments with one checked tab stop after c
   assert.match(ui.group.props.class, /\begd-settings-keycast\b/);
   const css = fs.readFileSync(path.join(appDir, 'overlay/CSS/eg-desk-surface.uc.css'), 'utf8');
   const block = css.slice(css.indexOf('/* EGD-DESIGN-V9-KEYCAST-BEGIN */'), css.indexOf('/* EGD-DESIGN-V9-KEYCAST-END */'));
-  assert.match(block, /\.egd-settings-keycast > \[aria-checked="true"\]:not\(:focus-visible\)\s*\{[^}]*outline:\s*1px solid var\(--egd-on-surface-variant\)/);
+  const selected = block.match(/@media \(forced-colors: none\) and \(prefers-contrast: no-preference\)\s*\{\s*:root\.egd-design-virtual \.egd-settings-keycast > \[aria-checked="true"\]:not\(:focus-visible\)\s*\{([^}]*)\}/)?.[1] || '';
+  assert.equal(selected.trim(), 'box-shadow: inset 0 0 0 1px var(--egd-on-surface-variant);');
+  assert.match(css, /--egd-on-surface-variant:\s*#[\da-f]{6};/i);
   ui.group.children[1].props.onclick();
   check(1);
   assert.equal(ui.mode, 'shortcuts');

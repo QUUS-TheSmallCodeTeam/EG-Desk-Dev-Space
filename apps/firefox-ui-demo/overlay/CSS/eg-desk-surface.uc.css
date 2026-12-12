@@ -35462,9 +35462,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 /* EGD-DESIGN-V9-OVERLAYHYGIENE-END */
 
 /* EGD-DESIGN-V9-KEYCAST-BEGIN */
-:root.egd-design-virtual .egd-settings-keycast > [aria-checked="true"]:not(:focus-visible) {
-  outline: 1px solid var(--egd-on-surface-variant);
-  outline-offset: -1px;
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  :root.egd-design-virtual .egd-settings-keycast > [aria-checked="true"]:not(:focus-visible) {
+    box-shadow: inset 0 0 0 1px var(--egd-on-surface-variant);
+  }
 }
 /* Input Keycast HUD (EGDESK_INPUT_KEYCAST_HUD.md):
    Privacy-first opt-in corner keycap pill, pointer-events: none, token-only WCAG AA, Side-Dock & narrow viewport zero-collision. */
