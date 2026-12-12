@@ -36260,11 +36260,6 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual.egd-instant-repaint {
   --egdv-dur-fast: 0ms;
   --egdv-dur: 0ms;
-  --egdv-t-dur: 0ms;
-  --egdv-a1-dur: 0ms;
-  --egdv-v5-dur: 0ms;
-  --egdv-v6-dur: 0ms;
-  --egdv-v7-dur: 0ms;
 }
 :root.egd-design-virtual.egd-instant-repaint :is([id^="egd-"], [class*="egd-"]) {
   transition-duration: 0ms;
