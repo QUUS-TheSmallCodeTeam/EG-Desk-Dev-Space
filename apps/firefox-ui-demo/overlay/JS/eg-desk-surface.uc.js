@@ -56157,8 +56157,13 @@
     syncStartPageDeskEntry();
     if (firstRun.focused && !focused && !firstRun.entered) {
       firstRun.entered = true;
-      firstRun.unsubscribe = state.codexBridge?.subscribe?.(renderFirstEntryNotice) || null;
-      renderFirstEntryNotice();
+      // subscribe can deliver the settled state and close the notice before returning.
+      const unsubscribe = state.codexBridge?.subscribe?.(renderFirstEntryNotice) || null;
+      if (firstRun.closed) unsubscribe?.();
+      else {
+        firstRun.unsubscribe = unsubscribe;
+        renderFirstEntryNotice();
+      }
     }
     firstRun.focused = focused;
   }

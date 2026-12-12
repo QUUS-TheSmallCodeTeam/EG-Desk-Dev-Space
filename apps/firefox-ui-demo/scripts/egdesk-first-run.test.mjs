@@ -341,6 +341,47 @@ test('entering the Desk shows one quiet Codex line, which logs in, follows the s
   assert.deepEqual(h4.settings, [{ tab: 'account' }]);
 });
 
+for (const mode of ['already connected', 'connect later', 'dismiss twice']) {
+  test(`first-entry subscription with the bridge's synchronous first notification: ${mode}`, () => {
+    const codex = { connected: mode !== 'connect later', authStatus: { isLoggedIn: mode === 'already connected' } };
+    const h = harness({ codex });
+    // Exercise the bridge's actual add → normalize → notify → return order.
+    const method = surfaceSource.match(/^      subscribe\(listener\) \{[\s\S]*?^      \},/m)?.[0];
+    assert.ok(method);
+    const listeners = new Set();
+    let subscriptions = 0, releases = 0;
+    const bridge = compileFunction(`return { ${method} };`, ['state', 'listeners', 'normalizeThreads'])(
+      h.state, listeners, () => { subscriptions++; });
+    h.state.codexBridge.subscribe = listener => {
+      const off = bridge.subscribe(listener);
+      return () => { releases++; off(); };
+    };
+    h.install();
+    assert.equal(subscriptions, 0, 'no subscription before entry');
+    h.state.surface.initialBrowserFocus = false;
+    h.rootClasses.delete('egd-initial-browser-focus');
+    h.observed().fn();
+    if (mode === 'connect later') {
+      assert.equal(h.notice(), null);
+      assert.equal(listeners.size, 1, 'wait while the bridge has not answered');
+      codex.connected = true;
+      for (const listener of listeners) listener(codex);
+      assert.equal(h.notice().dataset.state, 'needed');
+      codex.authStatus.isLoggedIn = true;
+      for (const listener of listeners) listener(codex);
+    } else if (mode === 'dismiss twice') {
+      const close = h.notice().querySelector('.egd-first-entry-close');
+      close.listeners.click();
+      close.listeners.click();
+    }
+    h.observed().fn();
+    assert.equal(h.notice(), null);
+    assert.equal(subscriptions, 1);
+    assert.equal(listeners.size, 0, 'no listener survives a settled or dismissed notice');
+    assert.equal(releases, 1);
+  });
+}
+
 test('a forced 밝게/어둡게 reaches every open start page, at once and after a reload; web pages are left alone', () => {
   assert.equal(FirstRun.START_PAGE_THEME_ATTRIBUTE, 'data-egd-theme');
   const style = startPage.match(/<style>([\s\S]*?)<\/style>/)[1];
