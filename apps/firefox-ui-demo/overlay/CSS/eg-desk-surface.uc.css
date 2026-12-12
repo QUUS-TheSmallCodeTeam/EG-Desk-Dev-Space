@@ -35720,17 +35720,17 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   gap: 8px;
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-target {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--egd-on-surface-variant);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-status {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border: 1px solid var(--egd-danger-line);
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 680;
   background: var(--egd-danger-bg);
   color: var(--egd-danger-ink);
@@ -35757,15 +35757,15 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-line {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.45;
+  font-size: 13.5px;
+  line-height: 1.5;
   color: var(--egd-on-surface);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-consequence {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.45;
   color: var(--egd-danger-ink);
 }
 :root.egd-design-virtual .egd-brief-spatial-node-body .egd-vbrief-approval-receipt[data-status="approved"] .egd-vbrief-approval-consequence {
@@ -36118,6 +36118,32 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 :root.egd-design-virtual #egd-focus-split-divider {
   background: var(--egd-surface-elevated);
+}
+:root.egd-design-virtual #egd-focus-split-divider::after {
+  left: 2px;
+  width: 4px;
+  height: 56px;
+  background: color-mix(in srgb, var(--egd-on-surface-variant) 58%, var(--egd-surface-elevated));
+  box-shadow: 0 0 0 1px var(--egd-outline);
+}
+:root.egd-design-virtual #egd-focus-split-divider:is(:hover, :focus-visible, [data-resizing="true"])::after {
+  left: 2px;
+  width: 4px;
+  height: 68px;
+  background: var(--egd-primary);
+  box-shadow: 0 0 0 1px var(--egd-primary);
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-frame-header {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-frame-subtitle {
+  flex: 1 0 100%;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
 }
 /* EGD-DESIGN-V9-PASSC-END */
 

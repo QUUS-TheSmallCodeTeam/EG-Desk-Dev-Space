@@ -2037,15 +2037,15 @@ export function createOntologyZone(deps) {
         : (Number.isFinite(node.labelDy)
           ? node.labelDy
           : (node.radius + (node.kind === 'subject' ? 15 : (isLiveRes ? 16 : 14))));
-      const subLabelGap = Number.isFinite(layoutMetrics?.subLabelLineGap) ? layoutMetrics.subLabelLineGap : 18;
+      const subLabelGap = Number.isFinite(layoutMetrics?.subLabelLineGap) ? layoutMetrics.subLabelLineGap : 19;
       const labelAnchor = node.labelAnchor || 'middle';
       const labelFontSize = node.kind === 'subject'
         ? String(isSelected || isSearchMatch
-          ? (layoutMetrics?.subjectFontSize ?? 12.5)
-          : (layoutMetrics?.subjectRestFontSize ?? 11.5))
+          ? (layoutMetrics?.subjectFontSize ?? 14)
+          : (layoutMetrics?.subjectRestFontSize ?? 13))
         : String(isLiveRes
-          ? (layoutMetrics?.liveResourceFontSize ?? 11)
-          : (layoutMetrics?.defaultFontSize ?? 10));
+          ? (layoutMetrics?.liveResourceFontSize ?? 12.5)
+          : (layoutMetrics?.defaultFontSize ?? 12));
       const estimateTextPx = (text, fs) => {
         let px = 0;
         for (const ch of String(text || '')) {
@@ -2055,8 +2055,8 @@ export function createOntologyZone(deps) {
         }
         return px;
       };
-      const labelFsNum = Number(labelFontSize) || 11;
-      const subFsNum = Number(layoutMetrics?.subLabelFontSize ?? 9.5) || 9.5;
+      const labelFsNum = Number(labelFontSize) || 12.5;
+      const subFsNum = Number(layoutMetrics?.subLabelFontSize ?? 11) || 11;
       const hasSubLabel = Boolean(isLiveRes && node.subLabel);
       const primaryW = estimateTextPx(node.shortLabel, labelFsNum);
       const subW = hasSubLabel ? estimateTextPx(node.subLabel, subFsNum) : 0;
@@ -2100,7 +2100,7 @@ export function createOntologyZone(deps) {
           fill: isMachine
             ? 'var(--egdv-onto-graph-machine-ink, var(--egd-success-ink, #2F6F45))'
             : 'var(--egdv-onto-graph-quota-ink, var(--egd-warning-ink, #806735))',
-          'font-size': String(layoutMetrics?.subLabelFontSize ?? 9.5),
+          'font-size': String(layoutMetrics?.subLabelFontSize ?? 11),
           'font-weight': '600',
           style: { pointerEvents: 'none' },
           data: { resourceKind: node.kind },

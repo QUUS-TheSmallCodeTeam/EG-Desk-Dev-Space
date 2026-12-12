@@ -74,7 +74,7 @@ const AGENT_LABELS = Object.freeze({
   codex: 'Codex',
   egdesk: 'EG-Desk',
   cli: 'CLI',
-  external: 'External Agent',
+  external: '연결된 에이전트',
 });
 
 const CALLOUT_ICONS = Object.freeze({
@@ -688,7 +688,7 @@ export function collectBriefCanvasTourStops(brief) {
     const sig = `${blockId || ''}|${targetSig}`;
     if (seen.has(sig)) return;
     seen.add(sig);
-    const cleanTitle = String(title || mergedRef.label || 'Desk Card').trim();
+    const cleanTitle = String(title || mergedRef.label || '책상 카드').trim();
     const breadcrumb = level ? formatBriefPreziBreadcrumb({ level, parentRef, title: cleanTitle }) : '';
     const stop = {
       cardRef: mergedRef,
@@ -1508,10 +1508,10 @@ function renderBlock(doc, block, { onSpotlight, onCopyCode, onChecklistToggle, o
           : target.level
             ? VISUAL_BRIEF_PREZI_LEVEL_LABELS[target.level] || target.level
             : target.canvasRect
-              ? 'Canvas Area'
+              ? '캔버스 영역'
               : target.annotationSetId
-                ? 'Annotations'
-                : 'Desk Card';
+                ? '주석'
+                : '책상 카드';
         const targetNote = nonEmptyText(target.note);
         const preziCrumb = target.level ? formatBriefPreziBreadcrumb(target) : '';
         const btn = createEl(doc, 'button', {
@@ -3985,7 +3985,7 @@ export function briefToStandaloneHtml(brief, { lang = 'ko' } = {}) {
             ? (CARD_TYPE_LABELS[t.cardType] || t.cardType)
             : t.level
               ? (VISUAL_BRIEF_PREZI_LEVEL_LABELS[t.level] || t.level)
-              : 'Desk Card';
+              : '책상 카드';
           const crumb = t.level ? formatBriefPreziBreadcrumb(t) : '';
           const crumbHtml = crumb ? `<span class="badge" data-prezi-level="${escHtml(t.level)}">${escHtml(crumb)}</span>` : '';
           return `<div class="spot-row"><span class="badge">${escHtml(kind)}</span><strong>${escHtml(t.label)}</strong>${crumbHtml}${t.note ? `<span class="muted">${escHtml(t.note)}</span>` : ''}</div>`;
