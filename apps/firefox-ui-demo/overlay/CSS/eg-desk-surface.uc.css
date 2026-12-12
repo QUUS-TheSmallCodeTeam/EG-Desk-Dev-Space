@@ -36284,11 +36284,12 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 }
 
 /* Physical-World wire-link drop-target ring: unmistakable even on an already-active card */
-:root.egd-design-virtual :is(.egd-canvas-card, .egd-entity-frame, .egd-brief-spatial-node).egd-card-link-drop-target {
+:root.egd-design-virtual #egd-canvas-layer :is(.egd-canvas-card, .egd-entity-frame, .egd-brief-spatial-node).egd-card-link-drop-target[data-card-link-drop-target="true"],
+:root.egd-design-virtual.egd-ambient-desk-chrome[data-egd-ambient-chrome="on"] #egd-canvas-layer :is(.egd-canvas-card, .egd-entity-frame, .egd-brief-spatial-node).egd-card-link-drop-target[data-card-link-drop-target="true"]:not(.egd-card-fullscreen) {
   border-color: var(--egd-primary);
   outline: calc(3px / var(--egd-camera-zoom, 1)) dashed var(--egd-primary);
   outline-offset: calc(7px / var(--egd-camera-zoom, 1));
-  box-shadow: 0 0 0 calc(7px / var(--egd-camera-zoom, 1)) color-mix(in srgb, var(--egd-primary) 26%, transparent), 0 12px 28px color-mix(in srgb, var(--egd-primary) 30%, transparent);
+  box-shadow: 0 0 0 calc(7px / var(--egd-camera-zoom, 1)) color-mix(in srgb, var(--egd-primary) 28%, transparent), 0 12px 28px color-mix(in srgb, var(--egd-primary) 34%, transparent);
 }
 :root.egd-design-virtual :is(.egd-canvas-card, .egd-entity-frame, .egd-brief-spatial-node).egd-card-link-drop-target::before {
   content: "놓으면 연결";
