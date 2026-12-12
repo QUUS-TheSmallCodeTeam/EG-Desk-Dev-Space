@@ -3,6 +3,8 @@
 // Pure rules only (no DOM, no storage): the surface calls these, then saves the body through its normal Board save path.
 // Body shape (the data contract, checked by the Desk store): body.agenda.agents = [{ profileId, scope }], one entry per profileId.
 
+import { boundBoardId, boardThreadForBoard } from './EGDeskBoardThread.sys.mjs';
+
 // The flag reaches the screen the way the Browser procedures flag does: the bridge lists capabilities.boardAgents = true
 // while EGDESK_BOARD_AGENTS=on. An older bridge, or the flag off, never lists it.
 export const BOARD_AGENTS_FLAG = 'EGDESK_BOARD_AGENTS';
@@ -193,6 +195,13 @@ export function resolveBoardSwitchAgentContinuity({
   };
 }
 
+// A saved group uses boundBoardId, including an explicit null after unbinding.
+// Only older rooms without that field use the legacy boardId.
+export function threadBoardId(thread) {
+  return thread?.type === 'group' && Object.hasOwn(thread, 'boundBoardId')
+    ? boundBoardId(thread) : thread?.boardId || null;
+}
+
 /**
  * Philosophy #9 concrete Side-Space thread transition planner:
  * - Same Agent across Board A -> B keeps active Side-Space thread unified.
@@ -225,7 +234,8 @@ export function planBoardSwitchThreadTransition({
     };
   }
   if (boardThreadBindUi === true && toBoardId) {
-    const boardBound = safeThreads.find((t) => (t.type === 'group' || t.type === 'board') && t.boardId === toBoardId);
+    const boardBound = boardThreadForBoard(safeThreads, toBoardId)
+      || safeThreads.find((t) => (t.type === 'group' || t.type === 'board') && threadBoardId(t) === toBoardId);
     if (boardBound) {
       return {
         action: 'switched-to-board-thread',
@@ -234,10 +244,10 @@ export function planBoardSwitchThreadTransition({
       };
     }
   }
-  if (continuity.activeAgentId) {
+  if (continuity.activeAgentId && continuity.continuity !== 'detach-board-thread') {
     const agentMatch = safeThreads.find((t) => (
       t.agentProfileId === continuity.activeAgentId
-      && (!t.boardId || (toBoardId && t.boardId === toBoardId))
+      && t.type === 'dm' && !threadBoardId(t)
     ));
     if (agentMatch) {
       return {
@@ -247,11 +257,9 @@ export function planBoardSwitchThreadTransition({
       };
     }
   }
-  if (activeThread && activeThread.boardId && (
-    (fromBoardId && activeThread.boardId === fromBoardId)
-    || (toBoardId && activeThread.boardId !== toBoardId)
-  )) {
-    const personalDm = safeThreads.find((t) => t.type === 'dm' && !t.boardId);
+  const activeBoardId = threadBoardId(activeThread);
+  if (activeBoardId && (activeBoardId === fromBoardId || (toBoardId && activeBoardId !== toBoardId))) {
+    const personalDm = safeThreads.find((t) => t.type === 'dm' && !threadBoardId(t));
     if (personalDm) {
       return {
         action: 'isolated-to-dm',

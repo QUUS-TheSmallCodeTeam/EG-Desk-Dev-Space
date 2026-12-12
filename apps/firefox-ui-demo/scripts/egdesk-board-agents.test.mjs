@@ -2,6 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as BA from '../overlay/resources/EGDeskBoardAgents.sys.mjs'
+import * as BoardThread from '../overlay/resources/EGDeskBoardThread.sys.mjs'
+import * as ChatState from '../overlay/resources/EGDeskChatState.sys.mjs'
+import * as ThreadMembers from '../overlay/resources/EGDeskThreadMembers.sys.mjs'
+import * as Forget from '../overlay/resources/EGDeskForgetQueue.sys.mjs'
 
 const body = (agents) => ({ version: 1, agenda: { id: 'b1', title: 'A', ...(agents === undefined ? {} : { agents }) }, cards: [{ id: 'c' }] })
 
@@ -146,4 +150,417 @@ test('fake Board store: drop twice, rescope, remove; saved shape is what the Des
   apply(BA.removeAgent(current, 'p1'))
   assert.deepEqual(saved.get('b1').agenda.agents, [{ profileId: 'p2', scope: 'tree' }])
   assert.equal(saved.get('b1').agenda.parentBoardId, undefined) // never invents a parent
+})
+
+// Exercise the surface's real room creation, optimistic bind, selection and emit-time
+// normalization. Only the store response and unrelated presentation work are stubbed.
+function boardRooms() {
+  const section = (start, stop) => {
+    const at = surface.indexOf(start), end = surface.indexOf(stop, at)
+    assert.ok(at >= 0 && end > at, start)
+    return surface.slice(at, end)
+  }
+  const codex = { threads: [{ id: 'dm', type: 'dm' }], activeThreadId: 'dm', threadNonce: 0,
+    threadDrafts: {}, messageThreadMap: {}, hudView: 'conversation', boardThreadBindUi: true }
+  const projections = {}
+  for (const [id, lead] of [['A', 'a'], ['B', 'b'], ['C', 'a'], ['D', null]]) {
+    projections[id] = { id, boardId: `board-${id}`, source: { agenda: { agents: lead ? [{ profileId: lead }] : [] } } }
+  }
+  const state = { codex, boards: { projections }, agenda: {} }
+  const pending = [], reads = [], saves = [], noop = () => {}, identity = value => value
+  const deletes = [], timers = [], stored = new Map()
+  const prefs = {
+    getStringPref: (key, fallback) => stored.get(key) ?? fallback, setStringPref: (key, value) => stored.set(key, value),
+    prefHasUserValue: key => stored.has(key), clearUserPref: key => stored.delete(key),
+  }
+  const env = {
+    ChromeUtils: { importESModule: () => Forget }, servicesRef: () => ({ prefs }),
+    window: { setTimeout: (run, ms) => timers.push({ run, ms }), clearTimeout: noop },
+    codexProfileCatalog: { status: 'ready', profiles: [{ id: 'p1', name: 'p1', lifecycle: 'active', activeRevision: 1, headRevision: 1 }] },
+    state, BoardAgents: BA, BoardThread, ChatState, ThreadMembers, protocol: ChatState.createChatProtocolState(),
+    fetchJson: (url, options) => new Promise((resolve, reject) => {
+      const body = options?.body && JSON.parse(options.body)
+      const queue = url === '/chat/conversation/forget' ? deletes
+        : !body ? reads : Object.hasOwn(body, 'boardId') ? pending : saves
+      queue.push({ resolve, reject, body, url })
+    }),
+    SELF_MEMBER: 'self', DEFAULT_CODEX_AGENT_PROFILE_ID: 'a', uniqueNames: names => [...new Set(names)],
+    normalizeCodexAgentProfileId: identity, codexAgentProfile: () => ({}), buildThreadSubtitle: () => '',
+    normalizeHudView: identity, normalizeChatRequestProjectDraft: identity, threadBusy: () => false,
+    memoReadWatches: new Map(), coerceAgendaStore: () => ({ agendas: {} }), invalidateReviewContext: noop,
+    syncViewportAgendaRail: noop, boardNotice: noop, refreshConversation: noop,
+  }
+  const go = new Function(...Object.keys(env), `
+    ${section('  function createCodexThread(', '  function defaultCodexThreads(')}
+    ${section('  function getCodexThreadById(', '  function withCodexThread(')}
+    ${section('  const recentBoardProjectionIds', '  // ── Round i (L65)')}
+    ${section('    const normalizeThreads =', '    // Set below, once the bridge request')}
+    ${section('    const findThreadIndexById =', '    const findThreadIndexByConversationId =')}
+    ${section('    const markThreadRead =', '    const appendMessageToThread =')}
+    ${section('    let forgetQueueModule =', '    // The conversation on the screen was closed')}
+    ${section('    const boardMembersChecked =', '    // CHAT-10: a /chat/board/send answer')}
+    const emit = normalizeThreads
+    state.codexBridge = {
+      refreshRoomProjectDefault() {},
+      ${section('      async bindBoard(threadId, boardId)', '      closeBoardMove(')}
+      ${section('      selectThread(threadId, options = {})', '      toggleThreadPin(')}
+      ${section('      createThread(type =', '      async refreshAuthStatus(')}
+      ${section('      deleteThread(threadId) {', '      openFreshRoomAfterAccountHold(')}
+      ${section('      setHudView(view) {', '      toggleThreadMenu(')}
+    }
+    return selectBoardProjection
+  `)(...Object.values(env))
+  const rooms = state.codexBridge
+  const open = id => rooms.openBoardThreadFor(`board-${id}`, id)
+  const create = async id => {
+    go(id)
+    const opened = open(id)
+    pending.shift().resolve({})
+    assert.equal(await opened, true)
+    return codex.activeThreadId
+  }
+  const queued = () => Forget.parsePending(stored.get(Forget.FORGET_QUEUE_PREF))
+  return { go, rooms, codex, open, create, pending, reads, saves, deletes, queued, timers, boards: state.boards }
+}
+
+test('real group bindings keep the same lead together, switch to B and respect explicit DM on reselect', async () => {
+  const { go, create, codex, rooms, boards } = boardRooms()
+  const b = await create('B'), a = await create('A')
+  assert.equal(BoardThread.boundBoardId(codex.threads[0]), 'board-A')
+  assert.equal(codex.threads[0].boardId, undefined)
+  codex.threadDrafts = { [a]: 'draft-a', [b]: 'draft-b', dm: 'personal' }
+  go('C')
+  assert.equal(codex.activeThreadId, a)
+  go('B')
+  assert.deepEqual([codex.activeThreadId, codex.draft], [b, 'draft-b'])
+  assert.equal(boards.lastAgentContinuity.previousBoardThreadRetainedOn, 'board-A')
+  rooms.selectThread('dm')
+  go('B')
+  assert.deepEqual([codex.activeThreadId, codex.draft], ['dm', 'personal'])
+  go('A')
+  assert.deepEqual([codex.activeThreadId, codex.draft, codex.threads.length], [a, 'draft-a', 3])
+})
+
+test('unassigned board keeps a DM, not a foreign bound room; returning restores A', async () => {
+  const { go, create, codex, boards } = boardRooms()
+  const a = await create('A')
+  go('D')
+  assert.equal(boards.lastAgentContinuity.continuity, 'detach-board-thread')
+  assert.equal(codex.activeThreadId, 'dm')
+  go('A')
+  assert.equal(codex.activeThreadId, a)
+  go('B')
+  assert.equal(codex.activeThreadId, 'dm')
+  go('D')
+  assert.equal(boards.lastAgentContinuity.continuity, 'keep-personal-agent')
+  assert.equal(codex.activeThreadId, 'dm')
+})
+
+test('no DM: detach rather than selecting a foreign group matching B, then restore A', async () => {
+  const { go, create, codex } = boardRooms()
+  const a = await create('A')
+  codex.threads = [codex.threads[0], { id: 'other', type: 'group', boundBoardId: 'board-C',
+    boardId: 'board-B', profileEnabled: true, agentProfileId: 'b' }]
+  go('B')
+  assert.deepEqual([codex.activeThreadId, codex.hudView, codex.detachedBoardThread], [null, 'list', true])
+  go('A')
+  assert.equal(codex.activeThreadId, a)
+  assert.equal(codex.threads.length, 2)
+})
+
+for (const target of ['B', 'dm']) {
+  test(`late A bind cannot steal a newer ${target} selection`, async () => {
+    const { go, rooms, open, codex, pending } = boardRooms()
+    go('A')
+    rooms.createThread('dm', { profileEnabled: true, agentProfileId: 'b' })
+    const b = codex.activeThreadId
+    const opening = open('A')
+    if (target === 'B') go('B')
+    else rooms.selectThread('dm')
+    const expected = target === 'B' ? b : 'dm'
+    assert.equal(codex.activeThreadId, expected)
+    if (target === 'B') pending.shift().resolve({})
+    else pending.shift().reject(new Error('offline'))
+    await opening
+    assert.equal(codex.activeThreadId, expected)
+    assert.equal(BoardThread.boardThreadForBoard(codex.threads, 'board-A').type, 'group')
+  })
+}
+
+test('out-of-order board binds preserve the latest room and never reopen a closed conversation', async () => {
+  const { go, open, codex, pending } = boardRooms()
+  go('A')
+  const first = open('A')
+  go('B')
+  const second = open('B'), b = codex.activeThreadId
+  codex.hudView = 'list'
+  pending.pop().resolve({})
+  await second
+  pending.pop().resolve({})
+  await first
+  assert.deepEqual([codex.activeThreadId, codex.hudView, codex.threads.length], [b, 'list', 3])
+})
+
+test('first board selection isolates an already open group, even while its save is pending', async () => {
+  const { go, open, codex, pending } = boardRooms()
+  const opening = open('A')
+  go('B')
+  pending.shift().resolve({})
+  await opening
+  assert.equal(codex.activeThreadId, 'dm')
+})
+
+test('explicit B room on A survives A reselect, but is not a same-lead room on C', async () => {
+  const { go, create, rooms, codex, boards } = boardRooms()
+  const b = await create('B')
+  await create('A')
+  rooms.selectThread(b)
+  go('A')
+  assert.equal(codex.activeThreadId, b)
+  go('C')
+  assert.equal(codex.activeThreadId, 'dm')
+  assert.equal(boards.lastAgentContinuity.previousBoardThreadRetainedOn, 'board-B')
+})
+
+test('switch uses newest live B binding; explicit unbind wins over a stale boardId', () => {
+  const threads = [
+    { id: 'a', type: 'group', boundBoardId: 'A' },
+    { id: 'unbound', type: 'group', boundBoardId: null, boardId: 'B' },
+    { id: 'old', type: 'group', boundBoardId: 'B', updatedAt: 10 },
+    { id: 'archived', type: 'group', boundBoardId: 'B', archived: true, updatedAt: 30 },
+    { id: 'new', type: 'group', boundBoardId: 'B', updatedAt: 20 },
+    { id: 'dm', type: 'dm', agentProfileId: 'b' },
+  ]
+  const continuity = BA.resolveBoardSwitchAgentContinuity({ fromBoard: { id: 'A' }, toBoard: { id: 'B', leadAgentId: 'b' } })
+  const plan = boardThreadBindUi => BA.planBoardSwitchThreadTransition({
+    continuity, threads, activeThreadId: 'a', fromBoardId: 'A', toBoardId: 'B', boardThreadBindUi,
+  })
+  assert.equal(plan(true).targetThreadId, 'new')
+  assert.equal(plan(false).targetThreadId, 'dm')
+  threads.splice(2, 3)
+  assert.equal(plan(true).targetThreadId, 'dm')
+})
+
+const tick = () => new Promise(resolve => setImmediate(resolve))
+const emptyRoom = { boardId: null, members: [], saved: false, rosterSaved: false }
+
+test('a live room still seeds its roster after navigating away, without replaying the selection', async () => {
+  for (const target of ['C', 'list', 'dm', 'B']) {
+    const { go, open, rooms, codex, pending, reads, saves } = boardRooms()
+    go('A')
+    const opening = open('A'), id = codex.activeThreadId
+    if (target === 'list') rooms.setHudView('list')
+    else if (target === 'dm') rooms.selectThread('dm')
+    else go(target)
+    const before = [codex.activeThreadId, codex.hudView]
+    pending.shift().resolve({})
+    await opening
+    assert.equal(reads.length, 1, target)
+    reads.shift().resolve({ ...emptyRoom, boardId: 'board-A' })
+    await tick()
+    assert.equal(saves.length, 1)
+    assert.equal(saves[0].body.clientThreadId, id)
+    assert.equal(saves[0].body.members.length, 2)
+    saves.shift().resolve({})
+    await tick()
+    assert.deepEqual([codex.activeThreadId, codex.hudView], before)
+  }
+})
+
+test('reopening during bind: a GET issued before the save cannot unbind A or create a duplicate', async () => {
+  for (const readFirst of [true, false]) {
+    const { go, open, codex, pending, reads, saves } = boardRooms()
+    go('A')
+    const first = open('A'), id = codex.activeThreadId
+    await open('A')
+    const read = reads.shift(), bind = pending.shift()
+    if (readFirst) read.resolve(emptyRoom)
+    else bind.resolve({})
+    await tick()
+    if (readFirst) bind.resolve({})
+    else read.resolve(emptyRoom)
+    await first
+    await tick()
+    assert.equal(BoardThread.boundBoardId(codex.threads[0]), 'board-A')
+    assert.equal(saves.length, 1)
+    saves.shift().resolve({})
+    await open('A')
+    assert.deepEqual([codex.activeThreadId, codex.threads.length, pending.length], [id, 2, 0])
+    go('B')
+    assert.notEqual(codex.activeThreadId, id)
+  }
+})
+
+test('a late GET cannot undo a rebind or unbind, but still restores the saved roster', async () => {
+  for (const next of ['board-B', null]) {
+    const { create, rooms, codex, pending, reads } = boardRooms()
+    const id = await create('A')
+    const rebound = rooms.bindBoard(id, next)
+    pending.shift().resolve({})
+    await rebound
+    reads.shift().resolve({ boardId: 'board-A', saved: true, rosterSaved: true, members: [] })
+    await tick()
+    assert.equal(BoardThread.boundBoardId(codex.threads[0]), next)
+    assert.deepEqual(codex.threads[0].participants, [])
+  }
+})
+
+test('a stale roster read cannot undo a local role change or reseed the old members', async () => {
+  const { create, rooms, codex, reads, saves } = boardRooms()
+  const id = await create('A')
+  rooms.setThreadMemberRole(id, 'Codex', 'admin')
+  saves.shift().resolve({})
+  await tick()
+  reads.shift().resolve({ boardId: 'board-A', saved: true, rosterSaved: true, members: [] })
+  await tick()
+  assert.equal(codex.threads[0].participantRoles.Codex, 'admin')
+  assert.equal(saves.length, 0)
+})
+
+test('deleting the current B never falls back to foreign A or starts a new sync for deleted B', async () => {
+  for (const before of [true, false]) {
+    const { go, open, create, rooms, codex, pending, reads, saves } = boardRooms()
+    await create('A')
+    const readA = reads.shift()
+    go('B')
+    const opening = open('B'), id = codex.activeThreadId
+    if (before) rooms.deleteThread(id, { confirmed: true })
+    pending.shift().resolve({})
+    await opening
+    if (!before) {
+      rooms.deleteThread(id, { confirmed: true })
+      reads.shift().resolve(emptyRoom)
+    }
+    await tick()
+    go('B')
+    assert.equal(codex.activeThreadId, 'dm')
+    assert.deepEqual([reads.length, saves.length], [0, 0])
+    readA.resolve({ boardId: 'board-A', members: [], rosterSaved: true })
+  }
+})
+
+test('serial binds for one room respect deletion; no queued write or roster read revives it', async () => {
+  for (const deleted of [false, true]) {
+    const { go, open, rooms, codex, pending, reads } = boardRooms()
+    go('A')
+    const opened = open('A'), id = codex.activeThreadId
+    const first = pending.shift()
+    const second = rooms.bindBoard(id, 'board-B')
+    assert.equal(pending.length, 0)
+    if (deleted) rooms.deleteThread(id, { confirmed: true })
+    first.resolve({})
+    await opened
+    if (deleted) {
+      assert.deepEqual([pending.length, reads.length], [0, 0])
+      assert.equal(await second, false)
+    } else {
+      assert.equal(pending[0].body.boardId, 'board-B')
+      pending.shift().resolve({})
+      assert.equal(await second, true)
+      reads.shift().resolve({ ...emptyRoom, boardId: 'board-A' })
+      await tick()
+      assert.equal(BoardThread.boundBoardId(codex.threads[0]), 'board-B')
+    }
+  }
+})
+
+test('an explicit re-open during bind is not replayed; failed roster save retries on next open', async () => {
+  const { go, open, rooms, codex, pending, reads, saves } = boardRooms()
+  go('A')
+  const opening = open('A'), id = codex.activeThreadId
+  await open('A')
+  codex.threadMenu = { threadId: id }
+  pending.shift().resolve({})
+  await opening
+  assert.equal(codex.threadMenu?.threadId, id)
+  reads.shift().resolve(emptyRoom)
+  await tick()
+  saves.shift().reject(new Error('offline'))
+  await tick()
+  rooms.selectThread('dm')
+  await open('A')
+  assert.equal(saves[0].body.clientThreadId, id)
+  assert.equal(saves[0].body.members.length, 2)
+  saves.shift().resolve({})
+  await tick()
+  assert.equal(codex.activeThreadId, id)
+})
+
+test('deleting B with only foreign A left detaches until A is chosen', async () => {
+  const { go, create, rooms, codex } = boardRooms()
+  const a = await create('A'), b = await create('B')
+  rooms.deleteThread('dm', { confirmed: true })
+  rooms.deleteThread(b, { confirmed: true })
+  assert.deepEqual([codex.activeThreadId, codex.hudView, codex.detachedBoardThread], [null, 'list', true])
+  go('A')
+  assert.equal(codex.activeThreadId, a)
+})
+
+test('binding off: old member reads cannot undo role changes or removals; no board request is enabled', async () => {
+  for (const remove of [false, true]) for (const readFirst of [false, true]) {
+    const { rooms, codex, reads, saves, pending, open } = boardRooms()
+    codex.boardThreadBindUi = false
+    rooms.createThread('group')
+    const id = codex.activeThreadId
+    rooms.inviteToThread(id, 'agent:p1')
+    saves.shift().resolve({})
+    await tick()
+    const members = BoardThread.boardStoreMembers(codex.threads[0], { selfName: 'self' })
+    assert.equal(members.length, 3)
+    rooms.selectThread(id)
+    if (remove) rooms.removeFromThread(id, 'Codex')
+    else rooms.setThreadMemberRole(id, 'Codex', 'admin')
+    const read = () => reads.shift().resolve({ members, saved: true, boardId: 'board-A' })
+    const save = () => saves.shift().resolve({})
+    assert.equal(Object.hasOwn(saves[0].body, 'boardId'), false)
+    if (readFirst) read(); else save()
+    await tick()
+    if (readFirst) save(); else read()
+    await tick()
+    assert.equal(codex.threads[0].participantRoles.Codex, remove ? undefined : 'admin')
+    assert.equal(BoardThread.boundBoardId(codex.threads[0]), null)
+    assert.equal(await rooms.bindBoard(id, 'board-A'), false)
+    assert.equal(await open('A'), false)
+    assert.equal(pending.length, 0)
+  }
+})
+
+test('forget persists immediately but sends once after both pending writes, preserving FIFO and retry', async () => {
+  for (const failBind of [true, false]) {
+    const { rooms, codex, pending, saves, deletes, queued, timers } = boardRooms()
+    rooms.createThread('group')
+    const id = codex.activeThreadId
+    const binding = rooms.bindBoard(id, 'board-A')
+    rooms.setThreadMemberRole(id, 'Codex', 'admin')
+    rooms.createThread('dm')
+    const other = codex.activeThreadId
+    rooms.deleteThread(id, { confirmed: true })
+    rooms.deleteThread(other, { confirmed: true })
+    assert.equal(codex.activeThreadId, 'dm')
+    assert.deepEqual(queued(), [id, other])
+    assert.equal(deletes.length, 0)
+    if (failBind) pending.shift().reject(new Error('offline'))
+    else saves.shift().reject(new Error('offline'))
+    await tick()
+    assert.equal(deletes.length, 0)
+    if (failBind) saves.shift().resolve({})
+    else pending.shift().resolve({})
+    await binding
+    await tick()
+    assert.deepEqual(deletes.map(x => x.body.clientThreadId), [id])
+    deletes.shift().reject(Object.assign(new Error('offline'), { status: 503 }))
+    await tick()
+    assert.deepEqual(queued(), [id, other])
+    assert.equal(timers[0].ms, 1000)
+    timers.shift().run()
+    await tick()
+    assert.deepEqual(deletes.map(x => x.body.clientThreadId), [id])
+    deletes.shift().resolve({})
+    await tick()
+    assert.deepEqual(queued(), [other])
+    assert.deepEqual(deletes.map(x => x.body.clientThreadId), [other])
+    deletes.shift().resolve({})
+    await tick()
+    assert.deepEqual(queued(), [])
+  }
 })

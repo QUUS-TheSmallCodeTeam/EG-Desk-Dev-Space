@@ -9002,10 +9002,9 @@
   function selectBoardProjection(projectionId) {
     const projection = state.boards.projections[projectionId];
     if (!projection) return false;
-    const prevProjection = state.boards.activeProjectionId && state.boards.activeProjectionId !== projection.id
-      ? (state.boards.projections[state.boards.activeProjectionId] || null)
-      : null;
-    if (state.boards.activeProjectionId !== projection.id) {
+    const boardChanged = state.boards.activeProjectionId !== projection.id;
+    const prevProjection = boardChanged ? state.boards.projections[state.boards.activeProjectionId] : null;
+    if (boardChanged) {
       state.boardSelectionRevision = (state.boardSelectionRevision || 0) + 1;
       invalidateReviewContext();
     }
@@ -9017,12 +9016,17 @@
     state.agenda.hasSavedState = !!coerceAgendaStore().agendas[projection.boardId];
     if (typeof BoardAgents !== 'undefined' && typeof BoardAgents?.resolveBoardSwitchAgentContinuity === 'function') {
       const activeThread = typeof getActiveCodexThread === 'function' ? getActiveCodexThread(state.codex) : null;
-      const currentThreadScope = activeThread?.type === 'board' || activeThread?.boardId ? 'board' : 'dm';
+      // The room may have followed its lead across boards, or been picked directly.
+      // Compare its actual owner only on a board change; a re-click keeps the user's selection.
+      const roomBoardId = BoardAgents.threadBoardId(activeThread);
+      const fromBoard = boardChanged && roomBoardId && roomBoardId !== prevProjection?.boardId
+        ? Object.values(state.boards.projections).find(item => item?.boardId === roomBoardId) || { boardId: roomBoardId }
+        : prevProjection;
       const continuity = BoardAgents.resolveBoardSwitchAgentContinuity({
-        fromBoard: prevProjection,
+        fromBoard,
         toBoard: projection,
-        currentAgentId: state.boards.lastAgentContinuity?.activeAgentId || null,
-        currentThreadScope,
+        currentAgentId: roomBoardId ? null : activeThread?.agentProfileId || null,
+        currentThreadScope: activeThread?.type === 'board' || roomBoardId ? 'board' : 'dm',
       });
       if (typeof BoardAgents.planBoardSwitchThreadTransition === 'function') {
         const plan = BoardAgents.planBoardSwitchThreadTransition({
@@ -9030,7 +9034,7 @@
           threads: state.codex?.threads || [],
           activeThreadId: activeThread?.id || null,
           toBoardId: projection.boardId,
-          fromBoardId: prevProjection?.boardId || null,
+          fromBoardId: fromBoard?.boardId || null,
           boardThreadBindUi: state.codex?.boardThreadBindUi === true,
         });
         continuity.threadSwitchAction = plan.action;
@@ -34124,7 +34128,12 @@
       forgetQueueModule ||= ChromeUtils.importESModule('chrome://userchrome/content/EGDeskForgetQueue.sys.mjs');
       const mod = forgetQueueModule;
       forgetQueueInstance = mod.createForgetQueue({
-        send: (clientThreadId) => fetchJson('/chat/conversation/forget', { method: 'POST', body: JSON.stringify({ clientThreadId }) }),
+        send: async (clientThreadId) => {
+          // Queue and persist immediately, but send only after this room's last writes.
+          const waiting = boardForgetWaits.get(clientThreadId);
+          if (waiting) await waiting;
+          return fetchJson('/chat/conversation/forget', { method: 'POST', body: JSON.stringify({ clientThreadId }) });
+        },
         load: () => { try { return mod.parsePending(servicesRef().prefs.getStringPref(mod.FORGET_QUEUE_PREF, '[]')); } catch { return []; } },
         save: (list) => {
           const prefs = servicesRef().prefs;
@@ -34160,10 +34169,15 @@
       const clientThreadId = ChatState.localClientThreadId(thread);
       if (!BoardThread.isBoardRoom(thread) || !clientThreadId) return false;
       try {
-        await fetchJson(BoardThread.BOARD_MEMBERS_PATH, { method: 'POST', body: JSON.stringify(BoardThread.boardMembersRequest(thread, clientThreadId, { selfName: SELF_MEMBER })) });
+        const body = BoardThread.boardMembersRequest(thread, clientThreadId, { selfName: SELF_MEMBER });
+        if (!await writeBoardField(clientThreadId, 'members', body)) return false;
         boardMembersUnsaved.delete(clientThreadId);
         return true;
-      } catch { boardMembersUnsaved.add(clientThreadId); return false; }
+      } catch {
+        if (getCodexThreadById(state.codex, threadId)) boardMembersUnsaved.add(clientThreadId);
+        boardMembersChecked.delete(clientThreadId);
+        return false;
+      }
     }
     // Round k (L77): bind a Board Thread to a Board (null unbinds). The screen shows it at once; the store keeps it (POST /chat/board/members {clientThreadId, boardId}).
     const boardBindUnsaved = new Set();
@@ -34174,25 +34188,52 @@
       const next = BoardThread.boardBindRequest(clientThreadId, boardId).boardId;
       if (!quiet) { updateThreadById(threadId, item => ({ ...item, boundBoardId: next })); emit(); }
       try {
-        await fetchJson(BoardThread.BOARD_MEMBERS_PATH, { method: 'POST', body: JSON.stringify(BoardThread.boardBindRequest(clientThreadId, next)) });
+        if (!await writeBoardField(clientThreadId, 'binding', BoardThread.boardBindRequest(clientThreadId, next))) return false;
         boardBindUnsaved.delete(clientThreadId);
         return true;
       } catch {
+        if (!getCodexThreadById(state.codex, threadId)) return false;
         boardBindUnsaved.add(clientThreadId);
+        boardMembersChecked.delete(clientThreadId);
         if (!quiet) boardNotice(BoardThread.BOARD_BIND_TEXT.saveFailed);
         return false;
       }
+    }
+    // The two fields share a route, not a revision. Order writes to the same
+    // field and invalidate a concurrent GET for just that field, even on A -> B -> A.
+    const boardRoomWrites = new Map(), boardForgetWaits = new Map();
+    function boardWritesFor(id) {
+      if (!boardRoomWrites.has(id)) boardRoomWrites.set(id, {});
+      return boardRoomWrites.get(id);
+    }
+    async function writeBoardField(id, field, body) {
+      const writes = boardWritesFor(id);
+      const previous = writes[field]?.pending;
+      const live = () => boardRoomWrites.get(id) === writes && BoardThread.isBoardRoom(getCodexThreadById(state.codex, id));
+      const post = async () => {
+        if (!live()) return false;
+        await fetchJson(BoardThread.BOARD_MEMBERS_PATH, { method: 'POST', body: JSON.stringify(body) });
+        return live();
+      };
+      const write = { pending: previous ? previous.then(post, post) : post() };
+      writes[field] = write;
+      try { return await write.pending; } finally { write.pending = null; }
     }
     async function syncBoardMembers(threadId) {
       const thread = getCodexThreadById(state.codex, threadId);
       const clientThreadId = ChatState.localClientThreadId(thread);
       if (!BoardThread.isBoardRoom(thread) || !clientThreadId || boardMembersChecked.has(clientThreadId)) return;
       boardMembersChecked.add(clientThreadId);
-      if (boardMembersUnsaved.has(clientThreadId)) { await saveBoardMembers(threadId); return; }
+      if (boardMembersUnsaved.has(clientThreadId) && !await saveBoardMembers(threadId)) return;
+      // Roster edits exist independently of the optional board binding.
+      const writes = typeof boardWritesFor === 'function' ? boardWritesFor(clientThreadId) : null;
+      const binding = state.codex.boardThreadBindUi !== true || writes?.binding?.pending ? null : writes?.binding;
+      const members = writes?.members?.pending ? null : writes?.members;
       try {
         const answer = await fetchJson(`${BoardThread.BOARD_MEMBERS_PATH}?clientThreadId=${encodeURIComponent(clientThreadId)}`);
-        // Round k (L77): the store's Board for this room is the record; a bind that did not reach it is sent again instead.
-        if (state.codex.boardThreadBindUi === true) {
+        if (!getCodexThreadById(state.codex, threadId) || (writes && boardRoomWrites.get(clientThreadId) !== writes)) return;
+        // A read that overlapped a bind can seed members, but not undo that bind.
+        if (writes && state.codex.boardThreadBindUi === true && binding === writes.binding) {
           const storedBoard = BoardThread.boardIdFromAnswer(answer);
           if (storedBoard !== undefined) {
             const current = getCodexThreadById(state.codex, threadId);
@@ -34200,6 +34241,7 @@
             else if ((current?.boundBoardId ?? null) !== storedBoard) { updateThreadById(threadId, item => ({ ...item, boundBoardId: storedBoard })); emit(); }
           }
         }
+        if (members !== writes?.members || boardMembersUnsaved.has(clientThreadId)) return;
         const plan = BoardThread.boardMembersSync(getCodexThreadById(state.codex, threadId), answer, {
           selfName: SELF_MEMBER, legacySavedIsThreadExistence: state.codex.boardDeliverySupported !== true,
         });
@@ -37192,7 +37234,16 @@
           if (!thread || thread.type !== 'group') return false;
           const title = String(boardTitle || '').trim();
           if (title) updateThreadById(thread.id, current => ({ ...current, title: BoardThread.BOARD_BIND_TEXT.newThreadTitle(title) }));
+          // createThread already selected this room. Its first roster sync belongs
+          // to the room, not to whichever conversation is visible after the save.
           await bindBoardToThread(thread.id, boardId);
+          const current = getCodexThreadById(state.codex, thread.id);
+          if (!current) return false;
+          void syncBoardMembers(thread.id);
+          if (state.codex.activeThreadId === thread.id && BoardThread.boundBoardId(current) === boardId) {
+            void this.refreshRoomProjectDefault(thread.id);
+          }
+          return true;
         }
         this.selectThread(thread.id, { openConversation: true });
         return true;
@@ -37420,9 +37471,34 @@
         state.codex.threads = nextThreads;
         // The bridge deletes the conversation: what it holds for it while it lives, its saved history, a run still working in it (interrupted)
         // and readings heard there that are still pending; memory pages and records stay (L2 c16/c17). L49: queued, retried and persisted until the bridge answers.
+        if (thread.type === 'group') {
+          const writes = boardRoomWrites.get(threadId);
+          const pending = [writes?.binding?.pending, writes?.members?.pending].filter(Boolean);
+          if (pending.length) {
+            const key = ChatState.clientThreadBinding(thread);
+            const settled = Promise.allSettled(pending);
+            boardForgetWaits.set(key, settled);
+            void settled.then(() => {
+              boardForgetWaits.delete(key);
+              // If forget already completed before a late POST, restore the delete intent.
+              try { if (!ForgetQueue().pending?.().includes(key)) ForgetQueue().enqueue(key); } catch {}
+            });
+          }
+          boardRoomWrites.delete(threadId);
+          boardMembersChecked.delete(threadId);
+          boardMembersUnsaved.delete(threadId);
+          boardBindUnsaved.delete(threadId);
+        }
         try { ForgetQueue().enqueue(ChatState.clientThreadBinding(thread)); } catch {}
         if (state.codex.activeThreadId === threadId) {
-          state.codex.activeThreadId = nextThreads[0]?.id || null;
+          const boardId = state.agenda?.activeAgendaId || (thread.type === 'group' && BoardAgents.threadBoardId(thread));
+          const fallback = boardId ? nextThreads.find(room => {
+            const owner = BoardAgents.threadBoardId(room);
+            return !room.archived && (!owner || owner === boardId);
+          }) : nextThreads[0];
+          state.codex.activeThreadId = fallback?.id || null;
+          state.codex.detachedBoardThread = !fallback;
+          if (!fallback) state.codex.hudView = 'list';
         }
         state.codex.threadMenu = null;
         state.codex.memberMenu = null;
