@@ -38,7 +38,7 @@ import { COMPUTER_ADAPTER_CODES, refusedResult } from './egdesk-computer-adapter
 import { engineError } from './engine-adapter.mjs'
 import { CODEX_ENGINE_PROFILE_ID, createCodexEngineAdapter } from './codex-engine-adapter.mjs'
 import { EngineRegistry } from './engine-registry.mjs'
-import { assertModelSelection } from './codex-model-catalog.mjs'
+import { assertModelSelection, isOrdinaryReasoningEffort, publicModelRows, supportsPersistentVersion } from './codex-model-catalog.mjs'
 import { mcpControlKind, nativeMcpServerKind, strongerControlKind } from './codex-inherited-mcp.mjs'
 import { DEFAULT_COMPUTER_CONTROL_POLICY, loadComputerControlOffOverrides, normalizeComputerControlPolicy, verifyComputerControlOff } from './codex-computer-control.mjs'
 import { RunOutputStore } from './codex-run-outputs.mjs'
@@ -207,6 +207,7 @@ const TERMINAL = new Set(['completed', 'interrupted', 'failed'])
 const ITEM_STATUS = new Set(['inProgress', 'completed', 'failed', 'declined'])
 const MAX_RUNS = 32
 const MAX_ITEMS = 100
+const unsupportedEffort = () => chatError('EFFORT_UNSUPPORTED', 'Select a supported reasoning effort for this model and account', 400)
 const MAX_THREADS = 32
 const MAX_REQUESTS = 128
 const MAX_PUBLIC_EVENT_TEXT = 8 * 1024 * 1024
@@ -756,6 +757,12 @@ function subAgentHandbackBlock(row) {
 }
 
 const ordinaryThreadConfig = config => ({ ...(config || {}), features: { ...(config?.features || {}), default_mode_request_user_input: true } })
+// A missing model is not a clearance. Only a validated explicit ordinary
+// turn can retire this obligation, never a resume or a settings notification.
+const resetDetails = model => model ? { resetEffortModel: model } : { resetEffortRequired: true }
+function assertHistoryPresent(scope) {
+  if (scope.historyDeleted) throw chatError('CONVERSATION_NOT_FOUND', 'Local conversation does not exist', 404)
+}
 // CHAT-09 session of a recorded native binding; null for an ordinary thread.
 function threadSession(details) {
   const from = details?.forkedFrom
@@ -1090,6 +1097,10 @@ export class CodexChatRuntime {
     this.visibleMessages = new Map()
     this.pendingStarts = new Map()
     this.pendingResumes = new Map()
+    this.openingCodexThreads = new Set() // only in-flight, bounded by the pending request limit
+    this.threadEffortLifetimes = new WeakMap()
+    this.pendingCodexDispatches = new Set() // in-flight only; no deleted-id cache
+    this.pendingSendPreparations = new Set()
     this.pendingApprovals = new Map()
     // Separate from approvals: a question carries rpcId and original option
     // labels here only. Answers are never retained anywhere.
@@ -1907,14 +1918,23 @@ export class CodexChatRuntime {
   rememberThread(id, result = {}, clientThreadId = null) {
     if (!idText(id)) throw chatError('INVALID_THREAD_RESPONSE', 'Codex did not return a thread ID', 502)
     const old = this.threads.get(id) || {}
+    const session = this.threadSessions.get(id)
+    const observed = this.threadEngine(id) === 'codex' && result.reasoningEffort === 'persistent'
     this.threads.set(id, {
       id, cwd: typeof result.cwd === 'string' ? result.cwd : (result.thread?.cwd || old.cwd || null),
       model: typeof result.model === 'string' ? result.model : (old.model || null),
       effort: typeof result.reasoningEffort === 'string' ? result.reasoningEffort : (old.effort || null),
+      // A resume need not echo the last turn override. Preserve the obligation to reset it, never the permission to run it.
+      resetRequired: Boolean(observed || old.resetRequired || session?.resetRequired),
+      persistentModel: (observed && idText(result.model)) || old.persistentModel || session?.persistentModel || null,
       clientThreadId: clientThreadId || old.clientThreadId || null,
       executionPolicy: old.executionPolicy || null,
       qaReceipt: old.qaReceipt || null,
     })
+    if (this.threadEngine(id) === 'codex') {
+      const slot = this.threadOperationSlot(id)
+      this.threadEffortLifetimes.set(this.threads.get(id), { slot, epoch: this.epochOf('codex', slot), ownerHash: this.engineOwnerHash('codex', slot) })
+    }
     this.loadedThreads.add(id)
     if (this.threadEngine(id) !== 'codex' && this.threads.get(id).cwd) this.threadResumeCwds.set(id, this.threads.get(id).cwd)
     if (this.threads.size > MAX_THREADS) {
@@ -2081,11 +2101,45 @@ export class CodexChatRuntime {
     return { turns: log.recent(limit).map(turn => { const run = [...this.runs.values()].find(candidate => candidate.requestId === turn.requestId); return { requestId: turn.requestId, ...(run ? { runId: run.runId } : {}), startedAt: turn.startedAt, calls: turn.calls } }) }
   }
 
+  // The runtime's local store, not a provider account or a body hint, owns
+  // the room. A request already reading its body has no room id yet; keep
+  // only deletions crossing that read, then track just its own room.
+  beginSendPreparation() {
+    const owner = this.store, pending = this.pendingSendPreparations
+    let reading = new Set(), clientThreadId = null
+    const scope = {
+      bind(body) {
+        clientThreadId = idText(body?.clientThreadId) || idText(body?.thread?.id)
+        scope.historyDeleted = reading.has(clientThreadId)
+        reading = null
+      },
+      deleted(store, key) {
+        if (store !== owner) return
+        if (reading) reading.add(key)
+        else if (key === clientThreadId) scope.historyDeleted = true
+      },
+      check() { assertHistoryPresent(scope) },
+      release() { pending.delete(scope) },
+    }
+    pending.add(scope)
+    return scope
+  }
+
   async sendTurn(body, internal = null) {
+    const preparation = this.beginSendPreparation()
+    try {
+      preparation.bind(body)
+      return await this.prepareSendTurn(body, internal, preparation)
+    } finally { preparation.release() }
+  }
+
+  async prepareSendTurn(body, internal, preparation) {
     // c32 (flag decisionContext.openItems, default off): which open item (a command waiting for yes/no, a question the run asked, a run, a browser task, a memory reading) this message settles, decided before anything else.
     const openVerdict = !internal && this.openItemsOn() ? await this.resolveOpenItems(body) : null
+    preparation.check()
     // A reply to an early question the run asked while it keeps working goes into that same run (flag decisionContext.conversationFlow).
     const inRun = internal ? null : this.openEarlyQuestion(idText(body?.clientThreadId) || idText(body?.thread?.id), idText(body?.conversationId))
+    if (body?.effort === 'persistent' && (internal || inRun || body.inRunReplyTo !== undefined || body.inRunMessageTo !== undefined)) throw unsupportedEffort()
     if (openVerdict?.record) openVerdict.record.today = inRun ? 'question_route' : 'new_turn' // what the unchanged path does with this message (recorded, not changed)
     // The screen names the run it replies to. If that question is no longer open, refuse before anything is stored or started:
     // a reply must never turn into a second turn (or a saved message without one).
@@ -2149,6 +2203,7 @@ export class CodexChatRuntime {
     else if (storedThread?.conversationId) this.assertNativeAccount(clientThreadId, storedThread.conversationId, engineId)
     this.assertEngineContext(body, engineId)
     this.assertReady(engineId, engineProfileId)
+    preparation.check()
     // Round l (L106, flag EGDESK_BOARD_CONSENT, default off): a Board member's own turn pins its native history to (room, Agent) instead of locking it out; DM turns are unchanged.
     const boardAudience = process.env.EGDESK_BOARD_CONSENT === 'on' && internal?.board?.record && body.stateless !== true && profileRun?.binding?.profileId &&
       internal.board.record.profileId === profileRun.binding.profileId && idText(internal.board.record.roomClientThreadId)
@@ -2157,6 +2212,10 @@ export class CodexChatRuntime {
       channelKind === 'direct' && !boardTurn && body.boardId == null && body.stateless !== true ? profileRun.binding.profileId : null, reserve, boardAudience)
     if (boundId) checkAudience(boundId) // before acceptRequest/recordRoomAgent or applying new native instructions
     const slot = this.operationSlot(engineId, engineProfileId)
+    // A hint never routes a send. Omission means the shared account, not
+    // consent to whichever other slot a saved Agent or existing room chose.
+    if (body.effort === 'persistent' && (body.engineProfileId ?? SHARED_CODEX_PROFILE) !==
+        (slot || this.engineRecord(engineId).engineProfileId)) throw unsupportedEffort()
     if (typeof body.message !== 'string' || !body.message.trim()) throw chatError('EMPTY_MESSAGE', 'Message is required')
     if (body.message.length > MAX_TEXT) throw chatError('MESSAGE_TOO_LONG', `Message exceeds ${MAX_TEXT} characters`)
     // Ceilings are applied through Codex thread settings; refuse rather than run an unlimited Agent elsewhere.
@@ -2242,10 +2301,14 @@ export class CodexChatRuntime {
     if ((this.store || profileRun?.model?.engineProfileId || slot) && !requestOwnerHash) throw chatError('NATIVE_ACCOUNT_UNVERIFIED', 'AI engine account identity is unavailable; local history remains readable', 403)
     // A new request (replays above keep their first answer) may name only a
     // model the engine lists, and only an effort that model lists. Without a
-    // list nothing changes. Unchosen settings still meet assertProcessConfiguration.
+    // list ordinary choices are unchanged. Persistent requires positive proof twice.
     // AGENT-08: an Agent's own model is checked the same way.
     const modelSelection = this.modelSelection(body, profileRun, engineId)
-    if (modelSelection.model !== undefined || modelSelection.effort !== undefined) {
+    if (modelSelection.effort === 'persistent') {
+      if (modelSelection.source !== 'request' || boardTurn || engineId !== 'codex' || !Object.hasOwn(body, 'model') || !Object.hasOwn(body, 'effort')) throw unsupportedEffort()
+      modelSelection.ordinaryEffort = this.verifiedCodexEffort(slot, requestOwnerHash, modelSelection.model, 'persistent')
+      if (!this.store) throw chatError('CHAT_STORE_UNAVAILABLE', 'This effort requires durable chat history', 503)
+    } else if (modelSelection.model !== undefined || modelSelection.effort !== undefined) {
       const engine = this.engines.get(engineId)
       let listed = null
       try { listed = typeof engine?.models === 'function' ? engine.models(slot) : null } catch {}
@@ -2291,6 +2354,7 @@ export class CodexChatRuntime {
     if (!this.store && requestedPolicy && boundPolicy && requestedPolicy !== boundPolicy) throw chatError('POLICY_TRANSITION_FORBIDDEN', 'Start an explicit new conversation to change bounded execution modes', 409)
     if (!this.store && conversationId && requestedPolicy === FIXTURE_BROWSER_QA && !boundPolicy) throw chatError('FIXTURE_QA_NEW_CONVERSATION_REQUIRED', 'Start an explicit new fixture QA conversation with its narrowed native tool catalog', 409)
     if (!this.store && qaMarkers && (requestedPolicy || boundPolicy) !== READ_ONLY_QA) throw chatError('QA_COMMAND_POLICY_REQUIRED', 'Native QA command receipt requires readOnlyQa policy', 400)
+    preparation.check()
     if (this.store) {
       if (!this.storeHealthy) throw chatError('CHAT_STORE_UNAVAILABLE', 'Local chat history cannot accept this message', 503)
       try {
@@ -2386,13 +2450,16 @@ export class CodexChatRuntime {
       if (intake) this.topicIntakes.set(context, intake)
     }
     const record = { fingerprint, settled: false, promise: null, engineId: context.engine.id, slot }
+    if (acceptedLocal && engineId === 'codex') this.pendingCodexDispatches.add(context)
     record.promise = this.startTurn(body, context).catch(error => {
       const failure = error instanceof Error ? error : new Error('Codex request failed')
       const contextRefusal = (context.engine.id === 'claude' && CLAUDE_CONTEXT_PRESTART_REFUSALS.has(failure.code))
         || (context.engine.id === 'codex' && CODEX_CONTEXT_PRESTART_REFUSALS.has(failure.code)
           && !(context.conversationId && this.uncertainThreads.has(context.conversationId)))
-      const prestartRefusal = contextRefusal || PROJECT_PRESTART_REFUSALS.has(failure.code) || (context.checkBoard && ['BOARD_DELIVERY_CHANGED', 'CHAT_CHANNEL_CHANGED'].includes(failure.code))
-      if (this.store && acceptedLocal && !context.turnStartAttempted && (contextRefusal || failure.definite === true || [
+      const effortRefusal = context.engine.id === 'codex' && !context.turnStartAttempted &&
+        (failure.code === 'EFFORT_UNSUPPORTED' || failure.code === 'MODEL_UNAVAILABLE' || context.resetWriteFailed)
+      const prestartRefusal = effortRefusal || contextRefusal || PROJECT_PRESTART_REFUSALS.has(failure.code) || (context.checkBoard && ['BOARD_DELIVERY_CHANGED', 'CHAT_CHANNEL_CHANGED'].includes(failure.code))
+      if (this.store && acceptedLocal && !context.historyDeleted && !context.turnStartAttempted && (effortRefusal || contextRefusal || failure.definite === true || [
         'QA_POLICY_UNVERIFIED', 'QA_TOOL_ISOLATION_UNVERIFIED', 'QA_POLICY_UNAVAILABLE',
         'BROWSER_POLICY_REQUIRED', 'INVALID_BROWSER_SELECTION', 'BROWSER_UI_UNAVAILABLE',
         'BROWSER_TOOLS_UNAVAILABLE', 'QA_REQUIRES_NEW_CONVERSATION',
@@ -2416,16 +2483,21 @@ export class CodexChatRuntime {
       failure.resumeRequired = Boolean((context.conversationId && this.uncertainThreads.has(context.conversationId)) ||
         (context.board && (context.nativeTurnId || (context.turnStartAttempted && failure.definite !== true && typeof failure.code !== 'number'))))
       if (context.board && idText(context.nativeTurnId)) failure.runId = context.nativeTurnId
-      failure.saved = Boolean(acceptedLocal)
-      failure.durable = Boolean(this.store && this.storeHealthy)
+      failure.saved = Boolean(acceptedLocal && !context.historyDeleted)
+      failure.durable = Boolean(this.store && this.storeHealthy && !context.historyDeleted)
       failure.clientThreadId = context.clientThreadId
       failure.localConversationId = context.localConversationId
       failure.localRunId = context.localRunId
       failure.localMessageId = context.localMessageId
-      failure.dispatchStatus = failure.resumeRequired ? 'unknown' : 'rejected'
+      // A deleted room cannot be resumed. An already dispatched turn is not
+      // evidence of a pre-start rejection, even when its reply was lost.
+      const deletedInFlight = context.historyDeleted && context.turnStartAttempted &&
+        (context.nativeTurnId || (failure.definite !== true && typeof failure.code !== 'number'))
+      failure.dispatchStatus = failure.resumeRequired || deletedInFlight ? 'unknown' : 'rejected'
       if (typeof failure.code === 'number' && !failure.httpStatus) failure.httpStatus = 400
       throw failure
     }).finally(() => {
+      this.pendingCodexDispatches.delete(context)
       this.locks.delete(lock)
       record.settled = true
       while (this.requests.size > MAX_REQUESTS) {
@@ -2636,6 +2708,30 @@ export class CodexChatRuntime {
     return Object.freeze({ projectId, source, rootId, absolutePath, ...provenance })
   }
 
+  // Only the selected subscription app-server can prove the option. Never borrow
+  // the shared version or account's model list for a separate profile. The return
+  // value is an advertised ordinary effort for readers, forks and the next turn.
+  verifiedCodexEffort(slot, expectedOwner, model, effort, prior = null) {
+    const engine = this.engines.require('codex')
+    let listed, version
+    try {
+      const shared = !slot || slot === SHARED_CODEX_PROFILE
+      const info = engine.describe()
+      const row = info.profiles?.find(profile => profile.id === (slot || SHARED_CODEX_PROFILE))
+      version = shared ? info.version : engine.slotCapabilities?.(slot)?.version
+      if (!engine.isReady(slot) || row?.auth?.status !== 'signedIn' || row.auth.method !== 'chatgpt' ||
+          !expectedOwner || ownerHash(engine.ownerKey(slot)) !== expectedOwner) throw unsupportedEffort()
+      listed = publicModelRows(engine.models(slot))
+    } catch { throw unsupportedEffort() }
+    if (!listed || !model || (effort === 'persistent' && !supportsPersistentVersion(version))) throw unsupportedEffort()
+    assertModelSelection(listed, { model, effort })
+    const chosen = listed.find(candidate => candidate.id === model)
+    const ordinary = effort && effort !== 'persistent' ? effort
+      : prior && prior !== 'persistent' && chosen.supportedEfforts.includes(prior) ? prior : chosen.defaultEffort
+    if (!isOrdinaryReasoningEffort(ordinary)) throw unsupportedEffort()
+    return ordinary
+  }
+
   assertProcessConfiguration(thread, { model, effort } = {}) {
     // An explicit per-turn selection is allowed to differ from the process
     // default. Ordinary UI turns must not silently use a contrary native value.
@@ -2659,7 +2755,7 @@ export class CodexChatRuntime {
     let directBinding = false
     let boardSpeaker, conflictingSpeaker = false, historicalBoard = false, historicalActor, legacyUncertain = false, bindings = 0
     const pendingLegacyTurns = new Set()
-    let session = null
+    let session = null, inSegment = false, persistentModel = null, resetRecorded = false, resetRequired = false
     for (let page = 0; page < 1000; page++) {
       const result = this.store.listEvents(clientThreadId, { afterSeq, limit: 500 })
       for (const event of result.events || []) {
@@ -2679,7 +2775,28 @@ export class CodexChatRuntime {
             else historicalActor = actor
           }
         }
-        if (event.event === 'native.thread.bound' && event.details?.conversationId === conversationId) {
+        // A resume may omit both the last turn and reasoningEffort. Reuse the existing
+        // configuration record of this native segment, never another room account's.
+        if (event.event === 'native.thread.bound') {
+          inSegment = event.details?.conversationId === conversationId
+          if (inSegment) {
+            persistentModel = idText(event.details.resetEffortModel)
+            resetRecorded = resetRequired = Boolean(persistentModel || event.details.resetEffortRequired)
+          }
+        }
+        if (inSegment && event.event === 'native.effort.reset' && event.details?.conversationId === conversationId) {
+          persistentModel = idText(event.details.resetEffortModel)
+          resetRequired = Boolean(persistentModel || event.details.resetEffortRequired)
+          resetRecorded = true
+        }
+        // Legacy history only. Local-only runs or an incomplete acknowledgement
+        // must never clear a pre-dispatch reset obligation.
+        if (inSegment && !resetRecorded && event.event === 'run.configuration') {
+          const config = event.details?.configuration
+          resetRequired = config?.effort === 'persistent'
+          persistentModel = resetRequired ? idText(config.model) : null
+        }
+        if (event.event === 'native.thread.bound' && inSegment) {
           bindings++
           directBinding ||= event.details.replyDestination === 'direct'
           if (event.details.forkedFrom) legacyUncertain = true
@@ -2715,6 +2832,7 @@ export class CodexChatRuntime {
     if (historicalBoard && boardSpeaker === undefined && bindings === 1 && !legacyUncertain && !pendingLegacyTurns.size) boardSpeaker = historicalActor
     if (historicalBoard || conflictingSpeaker || boardSpeaker !== undefined) this.boardNativeSpeakers.set(conversationId, { clientThreadId, profileId: conflictingSpeaker || bindings !== 1 ? undefined : boardSpeaker })
     else this.boardNativeSpeakers.delete(conversationId)
+    if (resetRequired && recordedEngine === 'codex') session = { ...session, resetRequired, persistentModel }
     return { recorded, recordedEngine, recordedProfile, recordedCwd, executionPolicy, browserToolsRegistered, toolManifest, session }
   }
 
@@ -2786,18 +2904,61 @@ export class CodexChatRuntime {
     if (!this.store) return
     const identityHash = this.engineOwnerHash(context.engine.id, context.route.engineProfileId)
     if (!identityHash || identityHash !== context.ownerHash) throw chatError('ACCOUNT_CHANGED', 'AI engine account changed before native thread binding', 409)
+    const thread = this.threads.get(conversationId)
+    const reset = context.engine.id === 'codex' && thread?.resetRequired ? resetDetails(thread.persistentModel) : {}
     try {
       this.store.appendEvent({
         eventKey: `native-thread:${context.requestId}`, clientThreadId: context.clientThreadId,
         requestId: context.requestId,
         localRunId: context.localRunId, event: 'native.thread.bound',
-        details: { conversationId, ownerHash: identityHash, ...(context.channelKind === 'direct' ? { replyDestination: 'direct' } : {}), ...(Object.hasOwn(context, 'boardActor') ? { boardActor: context.boardActor } : {}), executionPolicy: context.executionPolicy || null, browserToolsRegistered: context.browserToolsRegistered === true, toolManifest: context.toolManifest || [], engine: context.engine, ...(context.engine.id !== 'codex' ? { cwd: this.threadResumeCwds.get(conversationId) || null } : {}), ...(context.stateless ? { stateless: true } : {}) }, ts: this.now(),
+        details: { conversationId, ownerHash: identityHash, ...reset, ...(context.channelKind === 'direct' ? { replyDestination: 'direct' } : {}), ...(Object.hasOwn(context, 'boardActor') ? { boardActor: context.boardActor } : {}), executionPolicy: context.executionPolicy || null, browserToolsRegistered: context.browserToolsRegistered === true, toolManifest: context.toolManifest || [], engine: context.engine, ...(context.engine.id !== 'codex' ? { cwd: this.threadResumeCwds.get(conversationId) || null } : {}), ...(context.stateless ? { stateless: true } : {}) }, ts: this.now(),
       })
       this.store.bindNative({ clientThreadId: context.clientThreadId, conversationId, engineId: context.engine.id, engineProfileId: context.engine.engineProfileId })
+      if (thread?.resetRequired) this.threadSessions.set(conversationId, { ...this.threadSessions.get(conversationId), resetRequired: true, persistentModel: thread.persistentModel })
     } catch {
       this.storeHealthy = false
       throw chatError('CHAT_STORE_UNAVAILABLE', 'Native thread binding could not be saved; no Codex turn was started', 503)
     }
+  }
+
+  // No permission to repeat a turn is stored. Commit only the exact segment's
+  // obligation to override the next effort, even if the RPC reply never returns.
+  recordEffortReset(context, conversationId, resetEffortModel, observed = false) {
+    const { clientThreadId, localRunId, requestId } = context
+    const reset = observed ? resetDetails(resetEffortModel) : { resetEffortModel }
+    try {
+      const saved = this.store.appendEvent({
+        eventKey: observed ? `observed-reset:${randomUUID()}` : `reset-effort:${requestId}`,
+        event: 'native.effort.reset', clientThreadId, localRunId, requestId,
+        details: { conversationId, ...reset }, ts: this.now(),
+      })
+      if (!saved || saved.requestId !== (requestId ?? null) || saved.details?.conversationId !== conversationId ||
+          saved.details.resetEffortModel !== reset.resetEffortModel || saved.details.resetEffortRequired !== reset.resetEffortRequired) throw new Error('Unconfirmed reset record')
+    } catch {
+      this.storeHealthy = false
+      if (observed) throw chatError('CHAT_STORE_UNAVAILABLE', 'Could not save the observed thread effort', 503)
+      if (!resetEffortModel) return false // an ordinary turn already started: retain the guard, never retry
+      context.resetWriteFailed = true
+      throw chatError('CHAT_STORE_UNAVAILABLE', 'Could not save the ordinary effort reset; no turn was started', 503)
+    }
+    if (observed || resetEffortModel) this.threadSessions.set(conversationId, { ...this.threadSessions.get(conversationId), resetRequired: true, persistentModel: resetEffortModel })
+    return true
+  }
+
+  // Observations may have no request or turn id. They are not evidence that a
+  // particular turn used a setting. Never synthesize a run.configuration here.
+  observePersistentThread(cid, clientThreadId, model) {
+    const thread = this.threads.get(cid), session = this.threadSessions.get(cid)
+    const persistentModel = idText(model) || thread?.persistentModel || session?.persistentModel || thread?.model || null
+    // A second identical observation still supersedes an in-flight ordinary
+    // override. Coalesce disk writes only AFTER advancing the live generation.
+    if (thread) {
+      Object.assign(thread, { resetRequired: true, persistentModel })
+      const lifetime = this.threadEffortLifetimes.get(thread)
+      if (lifetime) lifetime.generation = (lifetime.generation || 0) + 1
+    }
+    if (!this.store || !clientThreadId || (session?.resetRequired && session.persistentModel === persistentModel)) return
+    this.recordEffortReset({ clientThreadId }, cid, persistentModel, true)
   }
 
   persistExecutionPolicy(context, conversationId) {
@@ -2824,6 +2985,7 @@ export class CodexChatRuntime {
     const request = this.scopedRequest(slot)
     const epoch = this.epochOf(engine.id, slot)
     const assertPreparationActive = () => {
+      assertHistoryPresent(context)
       if (epoch !== this.epochOf(engine.id, slot) || this.engineOwnerHash(engine.id, profileId) !== context.ownerHash ||
           (!profileId && this.engineRecord(engine.id).engineProfileId !== context.engine.engineProfileId)) {
         throw Object.assign(chatError('ACCOUNT_CHANGED', 'AI engine account or connection changed before dispatch', 409), { definite: true })
@@ -2890,9 +3052,11 @@ export class CodexChatRuntime {
     context.computerControl = !bounded && engine.id === 'codex' && this.computerControlReported ? { policy: computerPolicy } : null
     context.ceilingNotices = []
     const preparedProviders = new Map()
+    const priorEffort = this.threads.get(context.conversationId)?.effort
+    const readerEffort = selection.ordinaryEffort || selection.effort || (priorEffort === 'persistent' ? null : priorEffort) || null
     for (const provider of this.toolProviders) if (this.providerSupportsEngine(provider, engine.id) && ((!bounded && provider.providerId !== 'egdesk-browser') ||
         (bounded && (provider === this.contexts || provider.providerId === 'egdesk-browser')))) {
-      let input = body
+      let input = selection.effort === 'persistent' ? { ...body, effort: selection.ordinaryEffort } : body
       if (provider.providerId === 'egdesk-browser' && ceiling?.browser === 'none') {
         // No Browser grant at all, even for a Card the user selected.
         if (liveBrowserSelected(body.selectedSources)) context.ceilingNotices.push({ key: 'browser-selection', axis: 'browser', title: CEILING_MESSAGES.browserDropped })
@@ -2901,13 +3065,13 @@ export class CodexChatRuntime {
       if (provider.providerId === 'egdesk-browser') {
         const narrowed = ceilingBrowserSelection(ceiling, body.selectedSources)
         if (narrowed.downgraded) {
-          input = { ...body, selectedSources: narrowed.sources }
+          input = { ...input, selectedSources: narrowed.sources }
           context.ceilingNotices.push({ key: 'browser-selection', axis: 'browser', title: CEILING_MESSAGES.browserDowngraded })
         }
       }
       preparedProviders.set(provider, await this.callProvider(provider, 'prepare', { ...input, effectiveExecutionPolicy: policy }, provider === this.contexts ? contextAuthority : Object.freeze({ engineId: engine.id, engineProfileId: context.route?.engineProfileId ?? contextAuthority?.engineProfileId ?? null }),
         provider === this.contexts ? { model: overrides.model || this.threads.get(context.conversationId)?.model || null,
-          effort: selection.effort || this.threads.get(context.conversationId)?.effort || null } : undefined) || null)
+          effort: readerEffort } : undefined) || null)
     }
     const browserInteractionRequested = policy === BROWSER_BOUNDED && [...preparedProviders]
       .some(([provider, prepared]) => provider.providerId === 'egdesk-browser' && prepared?.interactionRequested === true)
@@ -2992,9 +3156,10 @@ export class CodexChatRuntime {
     const ceilingOverrides = () => claudeCeiling ? Promise.resolve(claudeCeilingOverrides(ceiling)) : loadCeilingThreadOverrides(request, ceiling, {
       bounded, cwd: overrides.cwd || this.threads.get(context.conversationId)?.cwd || null,
     })
-    const effort = selection.effort
+    let effort = selection.effort
     // CLI 0.156.1 defines ReasoningEffort as a non-empty model-advertised string.
     if (effort !== undefined && (!idText(effort) || !effort.trim())) throw chatError('INVALID_EFFORT', 'Invalid reasoning effort')
+    assertHistoryPresent(context)
     if (this.store) {
       try {
         this.store.appendEvent({
@@ -3159,6 +3324,7 @@ export class CodexChatRuntime {
         }
       }
       if (skipFirstResume) assertNoActiveRun() // the history was hydrated by the reload above, not before it
+      assertHistoryPresent(context)
       if (bounded) this.persistExecutionPolicy(context, cid)
     } else {
       const nativeTools = this.collectToolSpecs(policy, { browserInteraction: browserInteractionRequested, toolCeiling: ceiling, engineId: engine.id, authority: contextAuthority, slot })
@@ -3194,31 +3360,44 @@ export class CodexChatRuntime {
             ...(antigravityStartScope?.roomScope ? { roomScope: antigravityStartScope.roomScope } : {}),
           }
         : overrides
-      const result = await engine.startThread(startParams, slot)
-      if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
-      cid = result?.thread?.id
-      if (cid) this.continueSwitchedRoom(context.clientThreadId, cid) // L1 c21: a switched room's first thread on its new account
-      if (!idText(cid)) throw chatError('INVALID_THREAD_RESPONSE', 'Codex did not return a thread ID', 502)
-      if (workspace && (result.cwd || result.thread?.cwd) !== (ownTools ? neutralFolder : workspace.absolutePath)) throw Object.assign(chatError('PROJECT_WORKSPACE_UNVERIFIED', 'The AI engine did not confirm the associated working folder; no message was sent', 409), { definite: true })
-      // Never call a thread one-time when the engine says it saved it.
-      if (context.stateless && result.thread.ephemeral === false) throw chatError('STATELESS_UNVERIFIED', 'The AI engine saved this conversation; it was not bound as one-time', 502)
-      if (this.threadEngines.has(cid) || this.store?.getConversationByNative?.(cid)) throw chatError('THREAD_MISMATCH', 'The engine returned an already bound thread ID', 502)
-      this.threadEngines.set(cid, engine.id)
-      this.threadEngineProfiles.set(cid, context.engine.engineProfileId)
-      if (context.stateless) this.threadSessions.set(cid, { stateless: true, forkedFrom: null })
       let qaReceipt = null
-      if (bounded) {
-        // SUB-10: Claude proves its bounded launch itself (egdesk-claude-bounded).
-        if (engine.id === 'claude') qaReceipt = verifyClaudeBoundedThread(result, policy)
-        else {
-          qaReceipt = verifyQaNativeThread(result, policy)
-          // A terminal 'none' ceiling sent shell_tool false (loadCeilingThreadOverrides); confirm it.
-          qaReceipt = await verifyQaMcpIsolation(request, cid, qaReceipt, { shellOff: ceilingNarrows(ceiling) && ceiling.terminal === 'none' })
+      const opening = engine.id === 'codex' ? { slot, epoch, ownerHash: context.ownerHash, clientThreadId: context.clientThreadId, ids: new Set() } : null
+      if (opening) this.openingCodexThreads.add(opening)
+      try {
+        const result = await engine.startThread(startParams, slot)
+        assertHistoryPresent(context)
+        if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
+        cid = result?.thread?.id
+        if (cid) this.continueSwitchedRoom(context.clientThreadId, cid) // L1 c21: a switched room's first thread on its new account
+        if (!idText(cid)) throw chatError('INVALID_THREAD_RESPONSE', 'Codex did not return a thread ID', 502)
+        if (workspace && (result.cwd || result.thread?.cwd) !== (ownTools ? neutralFolder : workspace.absolutePath)) throw Object.assign(chatError('PROJECT_WORKSPACE_UNVERIFIED', 'The AI engine did not confirm the associated working folder; no message was sent', 409), { definite: true })
+        // Never call a thread one-time when the engine says it saved it.
+        if (context.stateless && result.thread.ephemeral === false) throw chatError('STATELESS_UNVERIFIED', 'The AI engine saved this conversation; it was not bound as one-time', 502)
+        if (this.threadEngines.has(cid) || this.store?.getConversationByNative?.(cid)) throw chatError('THREAD_MISMATCH', 'The engine returned an already bound thread ID', 502)
+        if (opening) opening.cid = cid
+        this.threadEngines.set(cid, engine.id)
+        this.threadEngineProfiles.set(cid, context.engine.engineProfileId)
+        if (context.stateless) this.threadSessions.set(cid, { stateless: true, forkedFrom: null })
+        if (bounded) {
+          // SUB-10: Claude proves its bounded launch itself (egdesk-claude-bounded).
+          if (engine.id === 'claude') qaReceipt = verifyClaudeBoundedThread(result, policy)
+          else {
+            qaReceipt = verifyQaNativeThread(result, policy)
+            // A terminal 'none' ceiling sent shell_tool false (loadCeilingThreadOverrides); confirm it.
+            qaReceipt = await verifyQaMcpIsolation(request, cid, qaReceipt, { shellOff: ceilingNarrows(ceiling) && ceiling.terminal === 'none' })
+          }
+        } else if (!claudeCeiling) context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, result, cid)))
+        if (computerExtra) await this.verifyComputerControl(cid, computerExtra, request)
+        if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
+        if (opening) assertPreparationActive()
+        this.rememberThread(cid, result, context.clientThreadId)
+        // The notice cannot select a model or a route. Only a verified start
+        // response can supply those. On overflow protect this opening only.
+        if (opening && (opening.ids.has(cid) || opening.overflow)) {
+          const bound = this.threads.get(cid)
+          Object.assign(bound, { resetRequired: true, persistentModel: bound.model || null })
         }
-      } else if (!claudeCeiling) context.ceilingNotices.push(...ceilingReportNotices(ceiling, await verifyCeilingNativeThread(request, ceiling, result, cid)))
-      if (computerExtra) await this.verifyComputerControl(cid, computerExtra, request)
-      if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
-      this.rememberThread(cid, result, context.clientThreadId)
+      } finally { if (opening) this.openingCodexThreads.delete(opening) }
       // rememberThread rebuilds the record; any later load drops this mark.
       if (computerExtra) this.threads.get(cid).computerControl = 'off'
       this.threadToolOwners.set(cid, nativeTools.owners)
@@ -3230,7 +3409,7 @@ export class CodexChatRuntime {
       if (bounded) Object.assign(this.threads.get(cid), { executionPolicy: policy, qaReceipt })
       context.conversationId = cid
       if (selection.model !== undefined || selection.effort !== undefined) { // c25: the room's own pick, for its internal turns
-        this.roomSelections.delete(cid); this.roomSelections.set(cid, { model: selection.model, effort: selection.effort, source: selection.source })
+        this.roomSelections.delete(cid); this.roomSelections.set(cid, { model: selection.model, effort: selection.ordinaryEffort || selection.effort, source: selection.source })
         while (this.roomSelections.size > 64) this.roomSelections.delete(this.roomSelections.keys().next().value)
       }
       if (this.store) this.persistNativeBinding(context, cid)
@@ -3247,7 +3426,24 @@ export class CodexChatRuntime {
       throw chatError('NATIVE_TOOL_MANIFEST_UNVERIFIED', 'This native thread has no verified original tool ownership; keep its history and choose an explicit new conversation', 409)
     }
     // The expected configuration is the Codex app-server's process setting.
-    if (engine.id === 'codex') this.assertProcessConfiguration(this.threads.get(cid), { model: overrides.model, effort })
+    const thread = this.threads.get(cid)
+    // A null public default may mean the server default was persistent. Do not
+    // infer an ordinary default from option order or a missing thread reply.
+    const unsafeDefault = () => {
+      if (engine.id !== 'codex' || effort === 'persistent' || typeof engine.models !== 'function') return false
+      let listed
+      try { listed = publicModelRows(engine.models(slot)) } catch { return false }
+      const current = overrides.model || thread?.model || listed?.find(row => row.isDefault)?.id
+      return listed?.some(row => (!current || row.id === current) && row.supportedEfforts.includes('persistent') &&
+        !isOrdinaryReasoningEffort(row.defaultEffort)) === true
+    }
+    const resetPersistent = engine.id === 'codex' && effort !== 'persistent' &&
+      (thread?.resetRequired || thread?.effort === 'persistent' || this.expectedProcessConfiguration?.effort === 'persistent' || unsafeDefault())
+    if (resetPersistent) {
+      overrides.model ??= thread.persistentModel || thread.model || (!thread.resetRequired ? publicModelRows(engine.models(slot))?.find(row => row.isDefault)?.id : null)
+      effort = this.verifiedCodexEffort(slot, context.ownerHash, overrides.model, effort, overrides.model === thread.model ? thread.effort : null)
+    }
+    if (engine.id === 'codex') this.assertProcessConfiguration(thread, { model: overrides.model, effort })
     for (const bind of memoryBindings) bind(cid)
     // The only wait turn memory adds: what is left of its cap after preparation. Before the synchronous claim below, never inside it.
     const memoryReady = memoryTurn ? await this.awaitTurnMemory(memoryTurn) : false
@@ -3343,7 +3539,7 @@ export class CodexChatRuntime {
       let taskToolOffered = false
       if (bounded && policy === BROWSER_BOUNDED && browserInteractionRequested && this.browserEntryMode() === 'on') {
         // a1: alternating, the conversation model's process starts while the Decision model works (Claude: the CLI's start, with the spec this turn carries); best effort, never in the way
-        if (this.browserAlternateOn() && typeof engine.prepareTurn === 'function') {
+        if (effort !== 'persistent' && this.browserAlternateOn() && typeof engine.prepareTurn === 'function') {
           try { void Promise.resolve(engine.prepareTurn({ threadId: cid, ...(overrides.cwd ? { cwd: overrides.cwd } : {}), ...(overrides.model ? { model: overrides.model } : {}), ...(effort !== undefined ? { effort } : {}) }, slot)).catch(() => {}) } catch { /* the turn starts it itself */ }
         }
         taskToolOffered = this.browserAlternateOn() && this.browserTaskToolOffered(policy, { browserInteraction: true, toolCeiling: ceiling, engineId: engine.id, authority: contextAuthority, slot })
@@ -3417,11 +3613,25 @@ export class CodexChatRuntime {
       if (context.antigravityLivePrepared && this.antigravityLiveBrowser) {
         antigravityLiveBinding = await this.antigravityLiveBrowser.bindTurn(context.antigravityLivePrepared, { threadId: cid })
       }
+      assertHistoryPresent(context)
+      const persistent = effort === 'persistent'
+      if (!persistent && !resetPersistent && (thread?.resetRequired || unsafeDefault())) throw unsupportedEffort()
+      if (persistent || resetPersistent) {
+        assertPreparationActive()
+        if (persistent && (selection.source !== 'request' || overrides.model !== selection.model)) throw unsupportedEffort()
+        selection.ordinaryEffort = this.verifiedCodexEffort(slot, context.ownerHash, overrides.model, effort)
+        if (persistent && !dfLocal?.finished) {
+          this.recordEffortReset(context, cid, overrides.model)
+          Object.assign(thread, { persistentModel: overrides.model, resetRequired: true })
+        }
+      }
       turnStartAttempted = context.turnStartAttempted = true
       if (!dfLocal?.finished) this.markTurnStage(context.requestId, 'engine') // u1: the engine speaks once, after the layers above
       const antigravityResumeOn = engine.id === 'antigravity' && engine.describe?.()?.runtime?.resume?.enabled === true
       const antigravityTurnMcpOn = engine.id === 'antigravity' && (engine.describe?.()?.runtime?.mcp?.enabled === true || Boolean(this.antigravityLiveBrowser))
       const antigravityTurnScope = antigravityTurnMcpOn ? this.antigravityBoardScope(body, context, context.clientThreadId) : null
+      const resetLifetime = resetPersistent && this.threadEffortLifetimes.get(thread)
+      const resetGeneration = resetLifetime?.generation
       const result = dfLocal?.finished ? { turn: { id: dfLocal.turnId, status: 'inProgress', items: [] } } : await this.startTurnWatched(engine, {
         threadId: cid,
         input: [...this.carriedInputFor(context.clientThreadId), { type: 'text', text: body.message, text_elements: [] }, ...(ask ? [ask.cue] : [])],
@@ -3439,6 +3649,31 @@ export class CodexChatRuntime {
       }, slot, context)
       if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account changed', 409)
       context.nativeTurnId = idText(result?.turn?.id)
+      // Keep the id for the existing interrupt-on-failure path, but never write
+      // a reset or request outcome into a deleted (or recreated) local room.
+      assertHistoryPresent(context)
+      const reportedEffort = result?.reasoningEffort || result?.turn?.reasoningEffort
+      if (!dfLocal?.finished && engine.id === 'codex' && !persistent && reportedEffort === 'persistent') {
+        this.observePersistentThread(cid, context.clientThreadId, result?.model || result?.turn?.model || overrides.model)
+        throw unsupportedEffort()
+      }
+      if (!dfLocal?.finished && context.nativeTurnId && (persistent || resetPersistent)) {
+        const reportedModel = result?.model || result?.turn?.model
+        if ((reportedModel && reportedModel !== overrides.model) || (reportedEffort && reportedEffort !== effort)) throw unsupportedEffort()
+        // A turn id is not proof that a newer thread setting was undone.
+        // Leave the existing durable obligation intact across that race.
+        const sameLifetime = this.threads.get(cid) === thread && this.pendingStarts.get(cid) === pending &&
+          this.engineOwnerHash(engine.id, profileId) === context.ownerHash
+        if (resetLifetime && sameLifetime && resetLifetime.generation === resetGeneration &&
+            (!this.store || this.recordEffortReset(context, cid, null))) {
+          Object.assign(thread, { resetRequired: false, persistentModel: null, model: overrides.model, effort })
+          const session = this.threadSessions.get(cid)
+          if (session?.resetRequired) {
+            delete session.resetRequired; delete session.persistentModel
+            if (!Object.keys(session).length) this.threadSessions.delete(cid)
+          }
+        }
+      }
       if (ticket && context.nativeTurnId) compact.delivered(cid, ticket)
       if (reservedTopicAnswer) {
         if (!context.nativeTurnId) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
@@ -3521,6 +3756,9 @@ export class CodexChatRuntime {
       }
       run.parentTurnConfiguration = readerConfiguration
       this.emit(run, 'run.configuration', { configuration: readerConfiguration })
+      // Keep the actual parent setting in history; do not lend it to a reader.
+      const childConfiguration = readerConfiguration.effort === 'persistent'
+        ? { ...readerConfiguration, effort: selection.ordinaryEffort ?? null } : readerConfiguration
       for (const provider of preparedProviders.keys()) {
         if (browserPre && provider === browserPre.provider) {
           await this.callProvider(provider, 'adoptRun', run, preparedProviders.get(provider), browserPre.preRun); browserPre.adopted = true
@@ -3531,10 +3769,10 @@ export class CodexChatRuntime {
           // of the same run needs is kept here; nothing is decided yet.
           if (context.browserTaskTurn === true && context.heartbeat && this.store) this.browserRunHolds.set(run, { phase: 'turn', turnId: run.runId, questionId: null, timer: null, cancelled: false, handedOff: browserPre.handedOff === true, taskToolOffered,
             engine, slot, epoch, key: context.clientThreadId || cid, hosts: this.browserEntryHosts(body), titles: this.browserEntryTitles(body), additionalContext: additionalContext || null,
-            base: { threadId: cid, ...QA_TURN_OVERRIDES, ...(overrides.cwd ? { cwd: overrides.cwd } : {}), ...(overrides.model ? { model: overrides.model } : {}), ...(effort !== undefined ? { effort } : {}) } })
+            base: { threadId: cid, ...QA_TURN_OVERRIDES, ...(overrides.cwd ? { cwd: overrides.cwd } : {}), ...(overrides.model ? { model: overrides.model } : {}), ...(effort !== undefined ? { effort: selection.ordinaryEffort || effort } : {}) } })
           continue
         }
-        await this.callProvider(provider, 'bindRun', run, preparedProviders.get(provider), readerConfiguration, provider === this.contexts ? contextAuthority : undefined)
+        await this.callProvider(provider, 'bindRun', run, preparedProviders.get(provider), childConfiguration, provider === this.contexts ? contextAuthority : undefined)
       }
       if (epoch !== this.epochOf(engine.id, slot)) throw chatError('ACCOUNT_CHANGED', 'Codex account or connection changed', 409)
       for (const notice of context.ceilingNotices) this.noteCeiling(run, notice.key, notice)
@@ -3597,14 +3835,14 @@ export class CodexChatRuntime {
       // A native JSON-RPC error is a definite rejection. A lost/ambiguous reply
       // needs explicit reconciliation before another attempt can start a turn.
       const uncertain = Boolean(context.nativeTurnId || (turnStartAttempted && error.definite !== true && typeof error.code !== 'number'))
-      if (reservedTopicAnswer && !uncertain) {
+      if (reservedTopicAnswer && !uncertain && !context.historyDeleted) {
         try { this.store.cancelTopicAnswer(context.clientThreadId, context.requestId) } catch { this.storeHealthy = false }
       }
       if (browserPre && !browserPre.adopted) { try { void Promise.resolve(browserPre.provider.cancelRun?.(browserPre.preRun)).catch(() => {}) } catch { /* best effort */ } }
       if (antigravityLiveBinding) { try { void Promise.resolve(antigravityLiveBinding.release()).catch(() => {}) } catch {} antigravityLiveBinding = null }
       // A session that was already live goes on (idle); one opened for this message alone ends with it.
       if (context.heartbeatReused) context.heartbeat?.settle(); else this.stopHeartbeat(context.heartbeat, 'start_failed')
-      if (epoch === this.epochOf(engine.id, slot) && uncertain) this.uncertainThreads.add(cid)
+      if (!context.historyDeleted && epoch === this.epochOf(engine.id, slot) && uncertain) this.uncertainThreads.add(cid)
       if (context.nativeTurnId && epoch === this.epochOf(engine.id, slot)) {
         for (const event of pending.buffer.splice(0)) if ((event.method === 'dynamic' || event.method === 'approval') && this.eventRouteMatches(event.inbound)) {
           try { this.respond(event.rpcId, null, { code: -32000, message: 'Run binding failed; no tool authority was granted' }, this.threadOperationSlot(event.threadId)) } catch {}
@@ -3620,7 +3858,7 @@ export class CodexChatRuntime {
         }
         await engine.interruptTurn(cid, context.nativeTurnId, slot).catch(() => {})
       }
-      if (this.store) {
+      if (this.store && !context.historyDeleted) {
         try {
           this.store.recordRequestOutcome({
             clientThreadId: context.clientThreadId, requestId: context.requestId, ts: this.now(),
@@ -3767,7 +4005,7 @@ export class CodexChatRuntime {
     const expectedOwner = this.engineOwnerHash(engineId, this.threadEngineProfile(cid))
     const epoch = this.epochOf(engineId, slot)
     const contextAuthority = this.scopedContextAuthority({ engineId, clientThreadId, conversationId: cid })
-    const pending = { buffer: [] }
+    const pending = { buffer: [], clientThreadId, slot, epoch, ownerHash: expectedOwner }
     this.pendingResumes.set(cid, pending)
     try {
       await this.queue
@@ -3824,10 +4062,13 @@ export class CodexChatRuntime {
       }
       // Never fall back to thread/start if a historical ID is invalid or unavailable.
       if (beforeResume) await beforeResume()
+      assertHistoryPresent(pending)
       const result = await this.engineOf(cid).resumeThread({ threadId: cid, ...resumeOverrides, ...(policy ? {} : { config: ordinaryThreadConfig(overrides.config) }) }, slot)
       if (epoch !== this.epochOf(engineId, slot)) throw chatError('CONTEXT_CHANGED', 'Codex connection or account changed', 409)
+      assertHistoryPresent(pending)
       if (expectedOwner !== this.engineOwnerHash(engineId, this.threadEngineProfile(cid))) throw chatError('ACCOUNT_CHANGED', 'AI engine account changed during resume', 409)
       if (result?.thread?.id !== cid) throw chatError('THREAD_MISMATCH', 'Codex resumed a different thread', 502)
+      if (engineId === 'codex' && result.reasoningEffort === 'persistent') this.observePersistentThread(cid, clientThreadId, result.model)
       let qaReceipt = null
       if (policy && engineId === 'claude') qaReceipt = verifyClaudeBoundedThread(result, policy)
       else if (policy) {
@@ -3845,6 +4086,7 @@ export class CodexChatRuntime {
         this.store.bindTopicAnswer(clientThreadId, pendingGuard, matches[0].id)
       }
       if (engineId === 'codex') await this.checkContinuity(cid, clientThreadId, result, slot, turns)
+      assertHistoryPresent(pending)
       this.rememberThread(cid, result, clientThreadId)
       currentCatalog ||= this.collectToolSpecs(null, { forManifest: true, engineId, authority: contextAuthority, slot })
       verifiedTools ||= verifiedManifestOwners(this.threadToolManifests.get(cid), currentCatalog.manifest, currentCatalog.owners)
@@ -3892,6 +4134,7 @@ export class CodexChatRuntime {
         if (this.topicAnswerGuards.get(run)?.state === 'restart' && TERMINAL.has(run.status)) this.rejectTopicAnswer(run)
         for (const provider of this.toolProviders) if (this.providerSupportsEngine(provider, engineId)) await this.callProvider(provider, 'restoreRun', run, provider === this.contexts ? contextAuthority : undefined)
         if (epoch !== this.epochOf(engineId, slot)) throw chatError('CONTEXT_CHANGED', 'Codex connection or account changed', 409)
+        assertHistoryPresent(pending)
         const persisted = this.persistedRunStates.get(runKey(cid, turn.id))
         if (this.store && persisted && (persisted.status !== run.status || persisted.historyComplete !== run.historyComplete)) {
           this.emit(run, 'run.reconciled', { status: run.status, historyComplete: run.historyComplete, error: run.error })
@@ -4037,12 +4280,16 @@ export class CodexChatRuntime {
       if (!idText(cid) || this.threadEngines.has(cid) || store.getConversationByNative(cid)) throw chatError('INVALID_THREAD_RESPONSE', 'Codex did not return a new thread ID', 502)
       if (result.thread.forkedFromId != null && result.thread.forkedFromId !== conversationId) throw chatError('THREAD_MISMATCH', 'Codex branched a different thread', 502)
       const engineRecord = this.engineRecord(engine.id, engineProfileId)
+      const parent = this.threads.get(conversationId) || this.threadSessions.get(conversationId)
+      const resetRequired = engine.id === 'codex' && (result.reasoningEffort === 'persistent' || from?.parentTurnConfiguration?.effort === 'persistent' || parent?.resetRequired)
+      const resetEffortModel = (result.reasoningEffort === 'persistent' && idText(result.model)) ||
+        (from?.parentTurnConfiguration?.effort === 'persistent' && from.parentTurnConfiguration.model) || parent?.persistentModel || null
       let local
       try {
         local = target || store.createConversation({ clientThreadId, createdAt: this.now() })
         store.appendEvent({
           eventKey: `native-fork:${cid}`, clientThreadId, event: 'native.thread.bound', ts: this.now(),
-          details: { conversationId: cid, ownerHash: identityHash, executionPolicy: null, browserToolsRegistered, toolManifest, engine: engineRecord, forkedFrom, ...(sourceSpeaker ? { boardActor: sourceSpeaker.profileId } : {}), ...(engine.id !== 'codex' ? { cwd: resumeCwd } : {}) },
+          details: { conversationId: cid, ownerHash: identityHash, executionPolicy: null, browserToolsRegistered, toolManifest, engine: engineRecord, forkedFrom, ...(resetRequired ? resetDetails(resetEffortModel) : {}), ...(sourceSpeaker ? { boardActor: sourceSpeaker.profileId } : {}), ...(engine.id !== 'codex' ? { cwd: resumeCwd } : {}) },
         })
         store.bindNative({ clientThreadId, conversationId: cid, engineId: engineRecord.id, engineProfileId: engineRecord.engineProfileId })
       } catch {
@@ -4055,7 +4302,7 @@ export class CodexChatRuntime {
       this.threadEngines.set(cid, engine.id)
       this.threadEngineProfiles.set(cid, engineRecord.engineProfileId)
       if (sourceSpeaker) this.boardNativeSpeakers.set(cid, { clientThreadId, profileId: sourceSpeaker.profileId })
-      this.threadSessions.set(cid, { stateless: false, forkedFrom })
+      this.threadSessions.set(cid, { stateless: false, forkedFrom, ...(resetRequired ? { resetRequired, persistentModel: resetEffortModel } : {}) })
       this.threadToolManifests.set(cid, toolManifest)
       if (resumeCwd) this.threadResumeCwds.set(cid, resumeCwd)
       if (ownFolder && !this.ownFolders.has(cid)) this.ownFolders.set(cid, ownFolder)
@@ -4241,6 +4488,7 @@ export class CodexChatRuntime {
   }
 
   async sendBoard(body, { authenticateRecipient } = {}) {
+    if (body.effort === 'persistent') throw unsupportedEffort()
     if (body.replyDestination !== undefined) throw boardFailure('CHAT_CHANNEL_CHANGED')
     const room = idText(body.clientThreadId)
     if (!room?.trim()) throw chatError('INVALID_CLIENT_THREAD_ID', 'clientThreadId of the Board room is required', 400)
@@ -4806,8 +5054,40 @@ export class CodexChatRuntime {
     })
   }
 
+  // A thread setting is not a turn event. Route it without allocating state
+  // keyed by an untrusted incoming slot or an arbitrary unbound thread id.
+  observeCodexSetting(message, slot) {
+    const cid = idText(message.params?.threadId), setting = message.params?.threadSettings
+    if (!cid || (slot != null && !idText(slot))) return
+    const matches = scope => scope && this.lifecycleSlot('codex', scope.slot) === this.lifecycleSlot('codex', slot) &&
+      scope.epoch === this.epochOf('codex', scope.slot) && scope.ownerHash && scope.ownerHash === this.engineOwnerHash('codex', scope.slot)
+    const thread = this.threads.get(cid), resume = this.pendingResumes.get(cid)
+    if (resume?.historyDeleted) return
+    const lifetime = resume || this.threadEffortLifetimes.get(thread)
+    if (lifetime) {
+      if (thread?.roomSwitchedAway || this.threadEngines.get(cid) !== 'codex' || !matches(lifetime)) return
+      this.markEngineActivity(message)
+      if (setting?.effort !== 'persistent') return
+      const room = resume?.clientThreadId || thread?.clientThreadId
+      try { this.observePersistentThread(cid, room, setting.model) } catch { this.storeHealthy = false }
+      return
+    }
+    if (setting?.effort !== 'persistent') return
+    // The thread id is unknown until thread/start answers. Keep only candidate
+    // ids, never model or authority, and discard them when that RPC is settled.
+    for (const opening of this.openingCodexThreads) {
+      if ((opening.cid ? opening.cid !== cid : this.threadEngines.has(cid)) || !matches(opening)) continue
+      if (opening.ids.size < MAX_THREADS || opening.ids.has(cid)) opening.ids.add(cid)
+      else opening.overflow = true
+    }
+  }
+
   handleNotification(message, engineId, slot) {
     if (this.internalTurns.feed(message)) return Promise.resolve() // a private fork turn, not a run
+    if (message.method === 'thread/settings/updated' && engineId === 'codex') {
+      this.observeCodexSetting(message, slot)
+      return Promise.resolve()
+    }
     this.noteClaudeReportedModel(message)
     this.noteEngineEvent(message)
     this.markEngineActivity(message)
@@ -6989,6 +7269,7 @@ export class CodexChatRuntime {
       const engineContext = this.claudeBrowserTurnContext(engine, BROWSER_BOUNDED, ask ? { ...context, ...ask.context } : context)
       const checkTurn = this.draftCheckTurns.get(run)
       if (checkTurn && note) checkTurn.browserNote = note // the answer of this turn reports the task: its outcome note is evidence for the check
+      if (run.parentTurnConfiguration?.effort === 'persistent') this.verifiedCodexEffort(slot, run.accountIdentity?.ownerHash, hold.base.model, hold.base.effort)
       const result = await engine.startTurn({ ...hold.base, input: [{ type: 'text', text: message, text_elements: [] }, ...(ask ? [ask.cue] : [])], clientUserMessageId: requestId, ...(engineContext ? { additionalContext: engineContext } : {}) }, slot)
       const turnId = idText(result?.turn?.id)
       if (!turnId) throw chatError('INVALID_TURN_RESPONSE', 'Codex did not return a turn ID', 502)
@@ -7235,13 +7516,42 @@ export class CodexChatRuntime {
     return next
   }
 
+  // Only the committed deletion ends this room's effort lifetime. A failed
+  // deletion must retain its guard; the general thread cache and other accounts
+  // keep their existing lifecycles. A late ACK cannot recreate these records.
+  releaseDeletedCodexEfforts(key, native) {
+    for (const context of this.pendingCodexDispatches) {
+      if (context.clientThreadId !== key) continue
+      context.historyDeleted = true
+      this.pendingCodexDispatches.delete(context)
+    }
+    for (const opening of this.openingCodexThreads) if (opening.clientThreadId === key) this.openingCodexThreads.delete(opening)
+    for (const [cid, pending] of this.pendingResumes) {
+      if (pending.clientThreadId === key && this.threadEngine(cid) === 'codex') {
+        pending.historyDeleted = true
+        native.add(cid)
+      }
+    }
+    for (const [cid, thread] of this.threads) if (thread.clientThreadId === key) native.add(cid)
+    for (const cid of native) {
+      const thread = this.threads.get(cid)
+      if (this.threadEngine(cid) !== 'codex' || (thread?.clientThreadId && thread.clientThreadId !== key)) continue
+      this.threadSessions.delete(cid)
+      if (thread) {
+        this.threadEffortLifetimes.delete(thread)
+        delete thread.resetRequired; delete thread.persistentModel
+      }
+    }
+  }
+
   async forgetConversationNow(target) {
     const key = typeof target === 'string' ? target : idText(target?.clientThreadId)
     if (!key?.trim()) throw chatError('INVALID_CONVERSATION_FORGET', 'clientThreadId is required', 400)
     const native = new Set()
-    let storedEngine = null, storedProfile = null, recordedId = null
+    let storedEngine = null, storedProfile = null, recordedId = null, absent = false
     try {
       const thread = this.store?.getConversation?.(key)
+      absent = thread === null
       if (typeof thread?.conversationId === 'string' && thread.conversationId) { native.add(thread.conversationId); recordedId = thread.conversationId; storedEngine = thread.engineId ?? null; storedProfile = thread.engineProfileId ?? null }
     } catch { /* not stored */ }
     // L1 c22: the native threads this room left for another account stay with the account they ran on: each is deleted on its own app-server
@@ -7316,6 +7626,15 @@ export class CodexChatRuntime {
     }
     // The stored history (messages, runs, events, requests, members, the room record) goes last, after the modules read what they need.
     try { out.history = this.store?.deleteConversation?.(key) ?? null } catch { out.history = { deleted: false, failed: true } }
+    // A first send can still be waiting for auth with no row at all. The
+    // store's successful zero-row delete also cancels that pending creation;
+    // a missing, failed or ambiguous response does not retire any guard.
+    const empty = absent && !native.size && out.history?.deleted === false && out.history.rows === 0 &&
+      Array.isArray(out.history.backups) && Object.keys(out.history).every(field => ['deleted', 'rows', 'backups'].includes(field))
+    if (out.history?.deleted === true || empty) {
+      for (const preparation of this.pendingSendPreparations) preparation.deleted(this.store, key)
+    }
+    if (out.history?.deleted === true) this.releaseDeletedCodexEfforts(key, native)
     if (this.ontologyEvidenceFingerprintOn?.() === true) {
       for (const [runIdKey, liveRun] of [...this.runs]) {
         if (liveRun?.clientThreadId === key) { this.ownedRuns.delete(liveRun); this.runs.delete(runIdKey) }
@@ -7841,7 +8160,17 @@ export class CodexChatRuntime {
     const wantEffort = typeof explicit?.effort === 'string' && INTERNAL_WORD.test(explicit.effort) ? explicit.effort : null
     const wantModel = typeof explicit?.model === 'string' && INTERNAL_WORD.test(explicit.model) ? explicit.model : null
     const base = this.internalSelectionBase(run)
-    return wantEffort || wantModel ? { model: wantModel ?? base.model, effort: wantEffort ?? base.effort, source: 'explicit' } : base
+    const selected = wantEffort || wantModel ? { model: wantModel ?? base.model, effort: wantEffort ?? base.effort, source: 'explicit' } : base
+    const cid = run?.conversationId, thread = this.threads.get(cid)
+    // A fork inherits its parent's settings unless the caller explicitly supplies an override.
+    if (selected.effort === 'persistent' || thread?.resetRequired || thread?.effort === 'persistent' || run?.parentTurnConfiguration?.effort === 'persistent') {
+      if (this.runEngine(run) !== 'codex') throw unsupportedEffort()
+      const model = wantModel || thread?.persistentModel || selected.model
+      const ordinary = this.verifiedCodexEffort(this.threadOperationSlot(cid), run?.accountIdentity?.ownerHash, model,
+        wantEffort === 'persistent' ? undefined : wantEffort ?? undefined, model === selected.model ? selected.effort : null)
+      return { model, effort: ordinary, source: 'explicit' }
+    }
+    return selected
   }
 
   internalSelectionBase(run) {
@@ -8626,6 +8955,7 @@ export class CodexChatRuntime {
    * goes to context.engineStall (the run, the heartbeat). A turn that did send an event is never touched, whatever it does later.
    */
   async startTurnWatched(engine, params, slot, context = {}) {
+    if (params.effort === 'persistent') return engine.startTurn(params, slot) // one opt-in, one dispatch; silence is not a retry signal
     if (this.waitStatus) return engine.startTurn(params, slot) // Display-only mode wins over the older interrupt-and-resend watchdog.
     if (!this.engineStall) return engine.startTurn(params, slot)
     const ms = this.engineStall.firstEventMs, cid = params.threadId

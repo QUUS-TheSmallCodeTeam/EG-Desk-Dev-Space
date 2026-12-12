@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { CodexChatRuntime } from './codex-chat-runtime.mjs'
 import { createCodexEngineAdapter, describeCodexEngine } from './codex-engine-adapter.mjs'
+import { readCodexModelCatalog } from './codex-model-catalog.mjs'
 import { openChatStore } from './egdesk-chat-store.mjs'
 import { EngineRegistry, describeClaudeEngine } from './engine-registry.mjs'
 import { createPrivateQaTempDirectory } from '../scripts/egdesk-qa-platform.mjs'
@@ -437,5 +438,305 @@ test('a chat bound to one Claude Engine Profile is never continued on another ac
     active = 'claude-abcdef01'
     const back = await chat.send({ message: 'Continue', clientThreadId: 'room-1', requestId: 'r3', conversationId: first.conversationId, engineId: 'claude' })
     assert.equal(back.accepted, true)
+  })
+})
+
+const ASTRA = 'gpt-6.3-astra'
+const PERSISTENT = { model: ASTRA, effort: 'persistent' }
+
+// Stdio-shaped RPC only: no CLI, account, network, inference or fallback provider.
+async function persistentFixture({ store, engineStall, contexts, profiles } = {}) {
+  const state = { owner: OWNER_KEY, version: '0.177.3', authMode: 'chatgpt', nativeEffort: 'low' }
+  const calls = [], of = method => calls.filter(([op]) => op === method).map(([, p]) => p)
+  let chat, thread = 0, turn = 0
+  const request = async (method, params) => {
+    calls.push([method, structuredClone(params)])
+    switch (method) {
+      case 'model/list':
+        assert.deepEqual(params, { cursor: null, includeHidden: false, limit: 50 })
+        return { data: [ASTRA, 'other'].map(model => ({ model, id: model, defaultReasoningEffort: 'low', hidden: false,
+          supportedReasoningEfforts: (model === ASTRA ? ['low', 'high', 'persistent'] : ['low']).map(reasoningEffort => ({ reasoningEffort })) })), nextCursor: null }
+      case 'thread/start':
+        assert.deepEqual(params, { config: { features: { default_mode_request_user_input: true } }, ...(params.model ? { model: params.model } : {}), ...(state.ephemeral ? { ephemeral: true } : {}) })
+        assert.equal(JSON.stringify(params).includes('persistent'), false)
+        state.afterStart?.()
+        return { thread: { id: `thread-${++thread}` }, model: params.model || ASTRA, reasoningEffort: state.nativeEffort }
+      case 'thread/resume':
+        assert.equal(Object.hasOwn(params, 'effort'), false)
+        await state.beforeResumeReply?.(params.threadId)
+        return { thread: { id: params.threadId, turns: [] }, ...state.resumed }
+      case 'thread/fork':
+        if (params.ephemeral !== true) {
+          assert.equal(JSON.stringify(params).includes('persistent'), false)
+          return { thread: { id: 'branch', forkedFromId: params.threadId } }
+        }
+        assert.deepEqual(params, { threadId: 'thread-1', excludeTurns: true, ephemeral: true })
+        return { thread: { id: 'private' } }
+      case 'thread/unsubscribe': return { status: 'unsubscribed' }
+      case 'turn/interrupt': return {}
+      case 'turn/start': {
+        const id = state.turnId || `turn-${++turn}`
+        state.beforeReply?.(params)
+        for (const key of Object.keys(params)) assert.ok(['threadId', 'input', 'clientUserMessageId', 'model', 'effort'].includes(key), key)
+        if (params.threadId === 'private') setImmediate(() => {
+          chat.internalTurns.feed({ method: 'item/completed', params: { threadId: 'private', item: { type: 'agentMessage', phase: 'final_answer', text: 'private summary' } } })
+          chat.internalTurns.feed({ method: 'turn/completed', params: { threadId: 'private', turn: { id, status: 'completed' } } })
+        })
+        return { turn: { id, status: 'inProgress', items: [] }, ...state.reported }
+      }
+      default: assert.fail(`Unexpected RPC: ${method}`)
+    }
+  }
+  state.listed = await readCodexModelCatalog(request)
+  const getOwnerKey = () => state.owner
+  const engine = createCodexEngineAdapter({ request, respond() {}, getOwnerKey, getModels: () => state.listed,
+    describe: () => describeCodexEngine({ ready: true, version: state.version, auth: { isLoggedIn: true, authMode: state.authMode }, models: state.listed }) })
+  chat = new CodexChatRuntime({ engines: [engine, claudeLikeEngine([])], getOwnerKey, store, engineStall, contexts, profiles })
+  chat.setConnection(true); chat.setConnection('claude', true)
+  const finish = run => chat.handleNotification({ method: 'turn/completed', params: { threadId: run.conversationId, turn: { id: run.runId, status: 'completed', items: [] } } })
+  return { chat, state, calls, of, finish }
+}
+
+test('persistent: exact model and effort on one turn only, no stall replay, normal interrupt and ordinary reset per thread', async () => {
+  await withStore('egdesk-runtime-ordinary-', async store => {
+    const { chat, state, of, finish } = await persistentFixture({ store, engineStall: { firstEventMs: 2 } })
+    const body = { message: 'go', requestId: 'once', clientThreadId: 'room', ...PERSISTENT }
+    const first = await chat.send(body)
+    assert.deepEqual(of('turn/start'), [{ threadId: first.conversationId, input: [{ type: 'text', text: 'go', text_elements: [] }], clientUserMessageId: 'once', ...PERSISTENT }])
+    assert.equal((await chat.send(body)).runId, first.runId)
+    await assert.rejects(chat.send({ ...body, effort: 'low' }), { code: 'REQUEST_CONFLICT' })
+    assert.deepEqual(of('turn/interrupt'), [])
+    await chat.interrupt(first)
+    assert.deepEqual(of('turn/interrupt'), [{ threadId: first.conversationId, turnId: first.runId }])
+    await finish(first)
+    chat.engineStall = null
+    const other = await chat.send({ message: 'other room', requestId: 'elsewhere', clientThreadId: 'other' })
+    assert.equal(of('turn/start').at(-1).effort, undefined)
+    await finish(other)
+    const route = { conversationId: first.conversationId, clientThreadId: 'room' }
+    const listed = state.listed; state.listed = null
+    await assert.rejects(chat.send({ ...route, requestId: 'unknown', message: 'unknown' }), { code: 'EFFORT_UNSUPPORTED' })
+    assert.equal(of('turn/start').length, 2)
+    state.listed = listed
+    const next = await chat.send({ ...route, requestId: 'ordinary', message: 'ordinary' })
+    assert.deepEqual(of('turn/start').slice(2).map(p => [p.threadId, p.model, p.effort]), [[first.conversationId, ASTRA, 'low']])
+    await finish(next)
+    await finish(await chat.send({ ...route, ...PERSISTENT, requestId: 'again', message: 'again' }))
+    await chat.send({ ...route, requestId: 'manual', message: 'manual', model: ASTRA, effort: 'high' })
+    assert.equal(of('turn/start').at(-1).effort, 'high')
+  })
+})
+
+test('persistent: a reader, a private summary and a heartbeat override never inherit the parent effort', async () => {
+  await withStore('egdesk-reset-', async store => {
+    const readers = []
+    const contexts = { prepare: async (body, authority, configuration) => { readers.push(body.effort, configuration.effort); return null },
+      specs: () => [], requireThread: async () => {}, cancelRun() {}, bindRun: async (run, prepared, configuration) => readers.push(configuration.effort) }
+    const { chat, of } = await persistentFixture({ store, contexts })
+    const sent = await chat.send({ message: 'go', requestId: 'once', clientThreadId: 'ui', ...PERSISTENT })
+    const run = chat.runFor(sent)
+    assert.equal(run.parentTurnConfiguration.effort, 'persistent')
+    assert.deepEqual(readers, ['low', 'low', 'low'])
+    assert.equal(await chat.internalText(run, 'summarize', { timeoutMs: 500 }), 'private summary')
+    assert.equal(await chat.internalText(run, 'heartbeat', { effort: 'persistent', timeoutMs: 500 }), 'private summary')
+    assert.deepEqual(of('turn/start').map(p => [p.threadId, p.model, p.effort]), [['thread-1', ASTRA, 'persistent'], ['private', ASTRA, 'low'], ['private', ASTRA, 'low']])
+  })
+})
+
+test('persistent: no implicit source, alternate engine, Board distribution, unknown catalog, unsupported model, old binary or API key', async () => {
+  const profiles = { runProfile: profileId => ({ binding: { profileId, revision: 1, hash: 'agent' }, developerInstructions: 'test', model: { engine: 'codex', modelId: ASTRA, effort: 'persistent' } }) }
+  const { chat, state, of } = await persistentFixture({ profiles })
+  const body = { message: 'go', ...PERSISTENT }
+  const refused = { code: 'EFFORT_UNSUPPORTED' }
+  await assert.rejects(chat.send({ message: 'go', profileId: 'agent' }), refused)
+  await assert.rejects(chat.send({ message: 'go', effort: 'persistent' }), refused)
+  await assert.rejects(chat.send({ ...body, engineId: 'claude' }), refused)
+  await assert.rejects(chat.send({ ...body, model: 'unknown' }), { code: 'MODEL_UNAVAILABLE' })
+  await assert.rejects(chat.send({ ...body, model: 'other' }), refused)
+  await assert.rejects(chat.sendBoard(body), refused)
+  await assert.rejects(chat.send(body, { newRoomProfile: 'codex-default' }), refused)
+  for (const version of [null, '0.169.0', '0.176.0', '0.177.3-beta']) {
+    state.version = version; await assert.rejects(chat.send(body), refused)
+  }
+  state.version = '0.177.3'; state.authMode = 'apiKey'
+  await assert.rejects(chat.send(body), refused)
+  state.authMode = 'chatgpt'
+  state.listed = [{ id: 'other', supportedEfforts: ['low', 'persistent'], defaultEffort: 'low' }]
+  await assert.rejects(chat.send({ ...body, model: 'other' }), refused)
+  state.listed = [{ id: ASTRA, supportedEfforts: ['mystery', 'persistent'], defaultEffort: 'mystery' }]
+  await assert.rejects(chat.send(body), refused)
+  state.listed = null
+  await assert.rejects(chat.send(body), refused)
+  assert.deepEqual(of('thread/start'), [])
+  assert.deepEqual(of('turn/start'), [])
+})
+
+test('persistent: recheck at dispatch, no silent fallback if capability or login changed, interrupt a contradictory native acknowledgement', async () => {
+  const body = { message: 'go', clientThreadId: 'ui', requestId: 'once', ...PERSISTENT }
+  for (const change of [{ listed: null }, { version: '0.169.0' }, { authMode: 'apiKey' }, { owner: 'changed' }]) {
+    await withStore('egdesk-runtime-change-', async store => {
+      const { chat, state, of } = await persistentFixture({ store })
+      state.afterStart = () => Object.assign(state, change)
+      await assert.rejects(chat.send(body), { code: change.owner ? 'ACCOUNT_CHANGED' : 'EFFORT_UNSUPPORTED' })
+      assert.equal(of('thread/start').length, 1)
+      assert.deepEqual(of('turn/start'), [])
+    })
+  }
+  await withStore('egdesk-resume-', async store => {
+    const { chat, state, of } = await persistentFixture({ store })
+    state.reported = { reasoningEffort: 'low' }
+    await assert.rejects(chat.send(body), { code: 'EFFORT_UNSUPPORTED' })
+    assert.equal(of('turn/start').length, 1)
+    assert.equal(of('turn/interrupt').length, 1)
+  })
+})
+
+test('persistent: a native default is explicitly reset, an unknown exit or contradictory ordinary reply never enables it', async () => {
+  const { chat, state, of, finish } = await persistentFixture()
+  state.nativeEffort = 'persistent'
+  const first = await chat.send({ message: 'ordinary' })
+  assert.deepEqual(of('turn/start').map(p => [p.model, p.effort]), [[ASTRA, 'low']])
+  await finish(first)
+  const listed = state.listed
+  state.listed = [{ id: ASTRA, supportedEfforts: ['persistent'], defaultEffort: 'persistent' }]
+  await assert.rejects(chat.send({ message: 'no exit', ...PERSISTENT }), { code: 'EFFORT_UNSUPPORTED' })
+  await assert.rejects(chat.send({ message: 'no default' }), { code: 'EFFORT_UNSUPPORTED' })
+  assert.equal(of('turn/start').length, 1)
+  state.listed = listed; state.nativeEffort = 'low'; state.reported = { reasoningEffort: 'persistent' }
+  await assert.rejects(chat.send({ message: 'normal requested' }), { code: 'EFFORT_UNSUPPORTED' })
+  assert.equal(of('turn/interrupt').length, 1)
+})
+
+test('persistent: a branch and a restarted source with empty native history both explicitly reset on their first ordinary turn', async () => {
+  await withStore('egdesk-runtime-reset-', async store => {
+    const original = await persistentFixture({ store })
+    const first = await original.chat.send({ message: 'go', requestId: 'initial', clientThreadId: 'source', ...PERSISTENT })
+    await original.finish(first)
+    const branch = await original.chat.fork({ conversationId: first.conversationId, clientThreadId: 'branch-room', fromTurnId: first.runId })
+    const { chat, of } = await persistentFixture({ store })
+    for (const { conversationId, clientThreadId } of [branch, first]) {
+      await chat.send({ conversationId, clientThreadId, message: 'ordinary', requestId: 'reset-' + clientThreadId })
+    }
+    assert.deepEqual(of('turn/start').map(p => [p.threadId, p.model, p.effort]), [['branch', ASTRA, 'low'], [first.conversationId, ASTRA, 'low']])
+    assert.equal(chat.threadSessions.has(first.conversationId), false, 'no empty metadata after ordinary reset')
+    assert.equal(chat.threadSessions.get(branch.conversationId).forkedFrom.conversationId, first.conversationId)
+    assert.equal(chat.threadSessions.get(branch.conversationId).resetRequired, undefined)
+  })
+})
+
+test('persistent: no durable store or failed reset write means no native turn; ephemeral native threads still have a local binding', async () => {
+  const body = { message: 'go', clientThreadId: 'ui', requestId: 'start', ...PERSISTENT }
+  const absent = await persistentFixture()
+  await assert.rejects(absent.chat.send(body), { code: 'CHAT_STORE_UNAVAILABLE' })
+  assert.deepEqual(absent.of('turn/start'), [])
+  await withStore('egdesk-runtime-no-write-', async store => {
+    const failing = { ...store, appendEvent(input) {
+      if (input.event === 'native.effort.reset') throw Error('synthetic write unavailable')
+      return store.appendEvent(input)
+    } }
+    const f = await persistentFixture({ store: failing })
+    await assert.rejects(f.chat.send(body), { code: 'CHAT_STORE_UNAVAILABLE', resumeRequired: false })
+    assert.deepEqual(f.of('turn/start'), [])
+    assert.equal(store.getRequest(body).outcome.dispatchStatus, 'rejected')
+  })
+  await withStore('egdesk-runtime-ephemeral-', async store => {
+    const f = await persistentFixture({ store })
+    f.state.ephemeral = true
+    const first = await f.chat.send({ ...body, stateless: true })
+    assert.equal(f.of('thread/start')[0].ephemeral, true)
+    assert.equal(f.of('turn/start')[0].effort, 'persistent')
+    assert.equal(store.listEvents('ui').events.some(e => e.event === 'native.effort.reset'), true)
+    await f.finish(first)
+    await f.chat.send({ clientThreadId: 'ui', conversationId: first.conversationId, requestId: 'next', message: 'ordinary' })
+    assert.equal(f.chat.threadSessions.get(first.conversationId).stateless, true)
+    assert.equal(f.chat.threadSessions.get(first.conversationId).resetRequired, undefined)
+  })
+})
+
+test('persistent: durable reset survives lost or contradictory replies and clears only after an ordinary turn is confirmed', async () => {
+  for (const lost of [false, true]) await withStore('egdesk-runtime-lost-', async store => {
+    const first = await persistentFixture({ store })
+    const body = { message: 'go', clientThreadId: 'ui', requestId: 'start', ...PERSISTENT }
+    const reset = () => store.listEvents('ui', { limit: 500 }).events.filter(e => e.event === 'native.effort.reset').map(e => e.details)
+    const required = [{ conversationId: 'thread-1', resetEffortModel: ASTRA }]
+    first.state.beforeReply = () => {
+      assert.deepEqual(reset(), required)
+      if (lost) throw Error('synthetic lost reply')
+    }
+    if (!lost) first.state.reported = { model: 'other' }
+    await assert.rejects(first.chat.send(body), error => error.resumeRequired && error.dispatchStatus === 'unknown' &&
+      (lost ? error.message === 'synthetic lost reply' : error.code === 'EFFORT_UNSUPPORTED'))
+    assert.equal(first.of('turn/start').length, 1)
+    const route = { clientThreadId: 'ui', conversationId: 'thread-1' }
+    const back = await persistentFixture({ store })
+    await back.chat.resume(route)
+    assert.equal((await back.chat.send(body)).dispatchStatus, 'unknown')
+    assert.deepEqual(back.of('turn/start'), [])
+    back.state.beforeReply = () => { throw Error('ordinary acknowledgement lost') }
+    await assert.rejects(back.chat.send({ ...route, message: 'ordinary', requestId: 'second' }), { resumeRequired: true })
+    assert.deepEqual(reset(), required)
+    const confirmed = await persistentFixture({ store })
+    confirmed.state.turnId = 'confirmed'
+    const next = await confirmed.chat.send({ ...route, message: 'ordinary', requestId: 'third' })
+    assert.deepEqual(confirmed.of('turn/start').map(p => [p.model, p.effort]), [[ASTRA, 'low']])
+    assert.deepEqual(reset(), [...required, { conversationId: 'thread-1', resetEffortModel: null }])
+    await confirmed.finish(next)
+    const after = await persistentFixture({ store })
+    after.state.turnId = 'last'
+    await after.chat.send({ ...route, message: 'ordinary again', requestId: 'fourth' })
+    assert.equal(after.of('turn/start')[0].effort, undefined)
+  })
+})
+
+test('persistent: missing listing before reset is a durable refusal, not an ambiguous send or a retry', async () => {
+  await withStore('egdesk-runtime-refusal-', async store => {
+    const first = await persistentFixture({ store })
+    const sent = await first.chat.send({ message: 'go', clientThreadId: 'ui', requestId: 'start', ...PERSISTENT })
+    await first.finish(sent)
+    const body = { conversationId: sent.conversationId, clientThreadId: 'ui', message: 'ordinary', requestId: 'second' }
+    const back = await persistentFixture({ store })
+    back.state.listed = null
+    await assert.rejects(back.chat.send(body), { code: 'EFFORT_UNSUPPORTED', resumeRequired: false, dispatchStatus: 'rejected' })
+    assert.deepEqual(back.of('turn/start'), [])
+    const next = await persistentFixture({ store })
+    const duplicate = await next.chat.send(body)
+    assert.deepEqual([duplicate.accepted, duplicate.duplicate, duplicate.dispatchStatus, duplicate.code, duplicate.resumeRequired],
+      [false, true, 'rejected', 'EFFORT_UNSUPPORTED', false])
+    assert.deepEqual(next.of('turn/start'), [])
+  })
+})
+
+test('persistent: unknown advertised default with no thread echo requires a verified ordinary override only for that model', async () => {
+  const { state, chat, of } = await persistentFixture()
+  state.nativeEffort = undefined
+  state.listed[0] = { id: ASTRA, supportedEfforts: ['medium', 'high', 'persistent'], isDefault: true, defaultEffort: 'persistent' }
+  await assert.rejects(chat.send({ message: 'implicit' }), { code: 'EFFORT_UNSUPPORTED' })
+  await assert.rejects(chat.send({ message: 'implicit', model: ASTRA }), { code: 'EFFORT_UNSUPPORTED' })
+  assert.deepEqual(of('turn/start'), [])
+  await chat.send({ message: 'explicit', model: ASTRA, effort: 'medium' })
+  await chat.send({ message: 'ordinary other', model: 'other' })
+  assert.deepEqual(of('turn/start').map(p => [p.model, p.effort]), [[ASTRA, 'medium'], ['other', undefined]])
+})
+
+test('persistent observed while resuming without a model is not permission to guess the default on a later restart', async () => {
+  for (const notice of [true, false]) await withStore('egdesk-runtime-no-model-', async store => {
+    const first = await persistentFixture({ store })
+    const sent = await first.chat.send({ message: 'ordinary', clientThreadId: 'ui', requestId: 'start' })
+    await first.finish(sent)
+    const route = { clientThreadId: 'ui', conversationId: sent.conversationId }
+    const back = await persistentFixture({ store })
+    if (notice) {
+      back.state.beforeResumeReply = threadId => back.chat.handleNotification({ method: 'thread/settings/updated',
+        params: { threadId, threadSettings: { effort: 'persistent' } } }, 'codex', 'codex-default')
+    } else back.state.resumed = { reasoningEffort: 'persistent' }
+    await back.chat.resume(route)
+    assert.equal(store.listEvents('ui', { limit: 500 }).events.filter(e => e.event === 'native.effort.reset').at(-1).details.resetEffortRequired, true)
+    const next = await persistentFixture({ store })
+    next.state.listed[0].isDefault = true
+    next.state.turnId = 'ordinary'
+    await assert.rejects(next.chat.send({ ...route, message: 'ordinary', requestId: 'implicit' }), { code: 'EFFORT_UNSUPPORTED' })
+    assert.deepEqual(next.of('turn/start'), [])
+    await next.chat.send({ ...route, message: 'ordinary', requestId: 'explicit', model: ASTRA, effort: 'low' })
+    assert.deepEqual(next.of('turn/start').map(p => [p.model, p.effort]), [[ASTRA, 'low']])
   })
 })

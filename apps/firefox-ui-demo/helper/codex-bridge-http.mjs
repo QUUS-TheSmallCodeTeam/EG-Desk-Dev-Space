@@ -239,8 +239,10 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
     }
     if (req.method !== 'POST' || !routes.has(url.pathname)) return false
     let body = {}
+    const preparation = url.pathname === '/chat/send' ? chat.beginSendPreparation?.() : null
     try {
       body = await readJsonBody(req, { maxBytes: SENDS.has(url.pathname) ? 2 * 1024 * 1024 : 65536 })
+      preparation?.bind(body)
       // Reject explicit invalid context before even the authentication RPCs.
       if (SENDS.has(url.pathname)) validateChatCwd(body)
       // Existing correlated stop/denial is fail-safe even if account lookup is
@@ -252,6 +254,8 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
       if (!isSafetyResponse && !boardSend && !LOCAL_WRITES.has(url.pathname)) {
         await ensureAuth(body, { useAgent: SENDS.has(url.pathname), allowIsolated: true, requireClientPair: url.pathname === '/chat/resume' })
       }
+      // The runtime takes over synchronously at send entry, before its own awaits.
+      preparation?.check()
       const action = CHAT_ACTIONS[url.pathname]
       if (typeof chat[action] !== 'function') throw Object.assign(new Error('This bridge does not offer that chat action'), { code: 'CHAT_ACTION_UNAVAILABLE', httpStatus: 501 })
       // Board owns member selection and the target conversation. Authenticate
@@ -278,7 +282,7 @@ export function createChatHttpHandler(chat, ensureAuth, history = chat) {
         code: typeof error?.code === 'string' ? error.code : 'CHAT_ERROR',
         error: publicText(error?.message || 'Chat request failed', 2000),
       })
-    }
+    } finally { preparation?.release() }
     return true
   }
 }

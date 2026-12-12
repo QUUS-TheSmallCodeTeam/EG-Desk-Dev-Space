@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   MODEL_CATALOG_LIMIT, MODEL_CATALOG_METHOD, assertModelSelection, createModelCatalogSync,
-  publicCodexModel, publicModelRow, publicModelRows, readCodexModelCatalog,
+  publicCodexModel, publicModelRow, publicModelRows, readCodexModelCatalog, supportsPersistentVersion,
 } from './codex-model-catalog.mjs'
 
 const ROW_KEYS = ['id', 'displayName', 'isDefault', 'supportedEfforts', 'defaultEffort']
@@ -129,6 +129,7 @@ test('the catalog follows the account: read on refresh, coalesced, dropped after
   // Account change: the old list is forgotten at once; a read for the old account is dropped.
   const stale = sync.refresh()
   owner = 'email:b@example.com'
+  assert.equal(sync.snapshot(), null, 'the last account cannot lend a listing even before refresh')
   const fresh = sync.refresh({ clear: true })
   assert.equal(sync.snapshot(), null)
   releases.shift()([{ id: 'gpt-old-account' }])
@@ -180,4 +181,25 @@ test('a chosen model must be listed and a chosen effort must be listed by the mo
   assert.doesNotThrow(() => assertModelSelection(models, { effort: 'ultra' }))
   assert.doesNotThrow(() => assertModelSelection(models, { effort: 'max', currentModel: 'custom-config-model' }))
   assert.throws(() => assertModelSelection(models, { effort: 'xhigh' }), refused('EFFORT_UNSUPPORTED'))
+})
+
+test('persistent requires a stable budget-capable binary and an explicit exact model; it is never a default', async () => {
+  for (const version of ['0.177.0', '0.177.3', '0.180.0', '1.0.0']) assert.equal(supportsPersistentVersion(version), true, version)
+  for (const version of [null, undefined, 177, '0.169.0', '0.176.99', '0.177.0-rc.2', '0.177', '1.0.0-beta', ' 0.177.3']) assert.equal(supportsPersistentVersion(version), false, String(version))
+  const model = 'gpt-6.3-astra', effort = 'persistent'
+  const server = pagedServer([
+    nativeModel('hidden', { hidden: true, efforts: [effort] }),
+    nativeModel('other'), nativeModel(model, { id: 'different-id', efforts: ['low', effort], defaultEffort: effort }),
+    nativeModel(null, { id: 'id-only', displayName: 'no slug', efforts: ['low', effort] }),
+  ], { pageSize: 1 })
+  const rows = await readCodexModelCatalog(server.request)
+  assert.equal(rows[1].defaultEffort, null)
+  assert.deepEqual(rows[1].supportedEfforts, ['low', effort])
+  assert.deepEqual(rows[2].supportedEfforts, ['low'])
+  assert.throws(() => assertModelSelection(rows, { model, effort }), { code: 'EFFORT_UNSUPPORTED' })
+  assert.doesNotThrow(() => assertModelSelection([{ ...rows[1], defaultEffort: 'low' }], { model, effort }))
+  for (const listing of [null, [], rows]) assert.throws(() => assertModelSelection(listing, { currentModel: model, effort }), { code: 'EFFORT_UNSUPPORTED' })
+  for (const listing of [null, []]) assert.throws(() => assertModelSelection(listing, { model, effort }), { code: 'EFFORT_UNSUPPORTED' })
+  assert.throws(() => assertModelSelection(rows, { model: 'other', effort }), { code: 'EFFORT_UNSUPPORTED' })
+  for (const other of ['hidden', 'different-id', 'GPT-6.3-ASTRA']) assert.throws(() => assertModelSelection(rows, { model: other, effort }), { code: 'MODEL_UNAVAILABLE' })
 })

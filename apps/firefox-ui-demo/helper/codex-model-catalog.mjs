@@ -16,6 +16,10 @@ export const MODEL_CATALOG_METHOD = 'model/list'
 export const MODEL_CATALOG_LIMIT = 50
 export const MODEL_CATALOG_MAX_PAGES = 10
 const MAX_EFFORTS = 16
+// Only the verified model and an understood ordinary exit are eligible for this opt-in.
+const PERSISTENT_MODEL = 'gpt-6.3-astra'
+const ORDINARY_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+export const isOrdinaryReasoningEffort = value => ORDINARY_EFFORTS.has(value)
 // Same bound as EGDESK_CODEX_MODEL (egdesk-native-capabilities.mjs).
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/
 // ReasoningEffort is a non-empty model-advertised string; keep it a short token.
@@ -23,6 +27,13 @@ const EFFORT = /^[a-z][a-z0-9_-]{0,31}$/
 
 const modelId = value => typeof value === 'string' && MODEL_ID.test(value) ? value : null
 const effortToken = value => typeof value === 'string' && EFFORT.test(value) ? value : null
+
+// Earlier versions can parse the effort token but lack the persistent turn budget.
+// A stable binary is necessary, never sufficient: require the same slot's listing too.
+export function supportsPersistentVersion(version) {
+  const parts = typeof version === 'string' && /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.exec(version)
+  return Boolean(parts && (+parts[1] > 0 || +parts[2] >= 177))
+}
 
 function efforts(values) {
   const list = []
@@ -38,7 +49,7 @@ function efforts(values) {
 export function publicModelRow(row) {
   const id = modelId(row?.id)
   if (!id) return null
-  const supportedEfforts = efforts(row.supportedEfforts)
+  const supportedEfforts = efforts(row.supportedEfforts).filter(effort => effort !== 'persistent' || id === PERSISTENT_MODEL)
   const defaultEffort = effortToken(row.defaultEffort)
   return {
     id,
@@ -46,18 +57,20 @@ export function publicModelRow(row) {
     isDefault: row.isDefault === true,
     supportedEfforts,
     // Only an effort the model also lists, so the screen can always send it.
-    defaultEffort: defaultEffort && supportedEfforts.includes(defaultEffort) ? defaultEffort : null,
+    defaultEffort: defaultEffort && defaultEffort !== 'persistent' && supportedEfforts.includes(defaultEffort) ? defaultEffort : null,
   }
 }
 
 /** One model/list Model → a public row, or null when hidden or unusable. */
 export function publicCodexModel(model) {
   if (!model || typeof model !== 'object' || Array.isArray(model) || model.hidden === true) return null
+  const slug = modelId(model.model)
   return publicModelRow({
-    id: modelId(model.model) || modelId(model.id),
+    id: slug || modelId(model.id),
     displayName: model.displayName,
     isDefault: model.isDefault,
-    supportedEfforts: (Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : []).map(option => option?.reasoningEffort),
+    supportedEfforts: (Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts : []).map(option => option?.reasoningEffort)
+      .filter(effort => effort !== 'persistent' || slug !== null), // a display id alone cannot prove the turn/start slug
     defaultEffort: model.defaultReasoningEffort,
   })
 }
@@ -121,10 +134,11 @@ export async function readCodexModelCatalog(request, { limit = MODEL_CATALOG_LIM
  * - onChange(rows) runs after the public value changed.
  */
 export function createModelCatalogSync({ request, ready = () => true, identity = () => null, onChange = () => {}, read = readCodexModelCatalog } = {}) {
-  let rows = null, generation = 0, inFlight = null
-  const snapshot = () => rows ? rows.map(row => ({ ...row, supportedEfforts: [...row.supportedEfforts] })) : null
+  let rows = null, rowsOwner = null, generation = 0, inFlight = null
+  const snapshot = () => rows && ready() && identity() === rowsOwner ? rows.map(row => ({ ...row, supportedEfforts: [...row.supportedEfforts] })) : null
   const set = next => {
     const changed = JSON.stringify(next) !== JSON.stringify(rows)
+    rowsOwner = next ? identity() : null
     rows = next
     if (changed) onChange(snapshot())
   }
@@ -154,7 +168,8 @@ export function createModelCatalogSync({ request, ready = () => true, identity =
 
 /**
  * A per-turn model/effort choice checked against the listed models. With no
- * list (null) everything passes, as before the list existed.
+ * list (null) ordinary choices pass, as before the list existed. Persistent is
+ * never inferred from a thread, a default, another model, or an unknown list.
  * - model must be a listed id (MODEL_UNAVAILABLE).
  * - effort must be one the chosen model lists (EFFORT_UNSUPPORTED). Without a
  *   model, the model that will run is `currentModel` when it is listed;
@@ -162,9 +177,13 @@ export function createModelCatalogSync({ request, ready = () => true, identity =
  */
 export function assertModelSelection(models, { model, effort, currentModel = null } = {}) {
   const list = publicModelRows(models)
+  if (effort === 'persistent' && (!list || !model)) {
+    throw chatError('EFFORT_UNSUPPORTED', 'This effort requires an explicitly selected model with verified support', 400)
+  }
   if (!list) return
   const chosen = model !== undefined ? list.find(row => row.id === model) : null
   if (model !== undefined && !chosen) throw chatError('MODEL_UNAVAILABLE', 'This model is not available to the signed-in Codex account', 400)
+  if (effort === 'persistent' && (model !== PERSISTENT_MODEL || !isOrdinaryReasoningEffort(chosen?.defaultEffort))) throw chatError('EFFORT_UNSUPPORTED', 'This model has no verified ordinary reasoning setting', 400)
   if (effort === undefined) return
   const running = chosen || list.find(row => row.id === currentModel) || null
   const allowed = running ? running.supportedEfforts : list.flatMap(row => row.supportedEfforts)

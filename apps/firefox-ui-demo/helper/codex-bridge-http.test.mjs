@@ -978,3 +978,129 @@ test('CHAT-01: POST /chat/rooms/agent reaches setRoomAgent without an engine acc
   await bare(request(JSON.stringify({ clientThreadId: 'room-1', profileId: 'code-reviewer' }), {}, '/chat/rooms/agent'), res, new URL('http://localhost/chat/rooms/agent'))
   assert.deepEqual([res.status, res.body.code], [501, 'CHAT_ACTION_UNAVAILABLE'])
 })
+
+test('send cannot recreate a local room deleted during request read, authentication or slot preparation', async () => {
+  const { describeCodexEngine } = await import('./codex-engine-adapter.mjs')
+  const work = 'codex-abcdef01', model = 'gpt-6.3-astra', version = '0.177.3'
+  const models = [{ id: model, supportedEfforts: ['medium', 'high', 'persistent'], defaultEffort: 'medium' }]
+  const auth = { isLoggedIn: true, authMode: 'chatgpt', accountEmail: 'shared@example.test' }
+  const extra = { id: work, runnable: true, version, models, auth: { ...auth, accountEmail: 'work@example.test' } }
+  for (const isolated of [false, true]) for (const phase of ['read', 'auth', ...(isolated ? ['slot'] : [])]) for (const [seeded, effort] of [[false, 'high'], [false, 'persistent'], [true, 'persistent']]) {
+    const dataDir = createPrivateQaTempDirectory('egdesk-send-')
+    const open = () => openChatStore({ dataDir, ownerScope: 'local-test' })
+    let store = open()
+    try {
+      const arrived = Promise.withResolvers(), gate = Promise.withResolvers(), calls = []
+      let armed = false, ready = 0
+      const pause = async at => { if (armed && phase === at) { arrived.resolve(); await gate.promise } }
+      const native = async (op, p) => {
+        calls.push([op, p.effort])
+        if (seeded && calls.length === 1) throw Object.assign(Error('temporary start failure'), { code: -32000 })
+        if (op === 'thread/start') return { thread: { id: 'fresh-thread' }, model }
+        if (op === 'turn/start') return { turn: { id: 'fresh-turn', status: 'inProgress', items: [] } }
+        throw Error(op)
+      }
+      const slots = { snapshot: id => id === work ? extra : null, capabilities: () => ({ version }),
+        ensureReady: () => pause(++ready === 1 ? 'auth' : 'slot'), request: (id, op, p) => native(op, p) }
+      const getOwnerKey = () => 'codex:chatgpt:fixture'
+      const engine = createCodexEngineAdapter({ profiles: slots, request: native, respond() {}, getOwnerKey, getModels: () => models,
+        describe: () => describeCodexEngine({ ready: true, version, auth, models, extraProfiles: [extra] }) })
+      const profiles = { runProfile: () => ({ binding: { profileId: 'work', revision: 1, hash: 'fixture' }, developerInstructions: 'fixture',
+        model: { engine: 'codex', engineProfileId: work, modelId: null, effort: null } }) }
+      const chat = new CodexChatRuntime({ engines: [engine], store, requireStore: true, getOwnerKey, profiles })
+      chat.setConnection(true)
+      const handle = createChatHttpHandler(chat, createChatEngineAuth({ chat, refreshCodexAccount: () => pause('auth'), getCodexAuth: () => auth }))
+      const post = async (path, body) => {
+        const req = request(JSON.stringify(body), {}, path), res = response()
+        if (path === '/chat/send' && phase === 'read') req[Symbol.asyncIterator] = async function* () { await pause('read'); yield JSON.stringify(body) }
+        await handle(req, res, new URL('http://localhost' + path))
+        return res
+      }
+      const clientThreadId = 'room', input = { clientThreadId, message: 'test', ...(isolated ? { profileId: 'work', engineProfileId: work } : {}) }
+      if (seeded) {
+        const seed = await post('/chat/send', { ...input, requestId: 'seed' })
+        assert.equal(seed.body.accepted, false)
+        assert.equal(store.getConversation(clientThreadId).conversationId, null)
+      } else assert.equal(store.getConversation(clientThreadId), null)
+      ready = 0; armed = true
+      const prior = post('/chat/send', { ...input, requestId: 'pending', model, effort })
+      assert.equal(await Promise.race([arrived.promise, prior]), undefined)
+      const result = await post('/chat/conversation/forget', { clientThreadId })
+      assert.deepEqual([result.status, result.body.history.deleted], [200, seeded])
+      if (!seeded) assert.equal(result.body.history.rows, 0)
+      armed = false; gate.resolve()
+      const rejected = await prior
+      assert.deepEqual([rejected.status, rejected.body.code, rejected.body.accepted], [404, 'CONVERSATION_NOT_FOUND', false])
+      assert.deepEqual(calls, seeded ? [['thread/start', undefined]] : [])
+      assert.equal(chat.pendingSendPreparations.size, 0)
+      assert.equal(store.getConversation(clientThreadId), null)
+      const fresh = await post('/chat/send', { ...input, requestId: 'fresh', model, effort: 'persistent' })
+      assert.equal(fresh.body.accepted, true, JSON.stringify(fresh.body))
+      assert.deepEqual(calls.slice(Number(seeded)), [['thread/start', undefined], ['turn/start', 'persistent']])
+      assert.equal(chat.pendingSendPreparations.size, 0)
+      store.close(); store = open()
+      assert.equal(store.getRequest({ clientThreadId, requestId: 'pending' }), null)
+      assert.equal(store.getConversation(clientThreadId).conversationId, 'fresh-thread')
+    } finally { store.close(); await rm(dataDir, { recursive: true, force: true }) }
+  }
+})
+
+test('a send guard is request-local: failed or unconfirmed deletion, another room or owner, fresh sends and authentication errors stay independent', async () => {
+  const dataDir = createPrivateQaTempDirectory('egdesk-guard-')
+  const store = openChatStore({ dataDir, ownerScope: 'first' }), other = openChatStore({ dataDir, ownerScope: 'second' })
+  try {
+    let count = 0, arrived = 0, loggedIn = true
+    const opening = Promise.withResolvers(), finish = Promise.withResolvers()
+    const ready = Promise.withResolvers(), gate = Promise.withResolvers()
+    const make = store => {
+      const chat = new CodexChatRuntime({ store, requireStore: true, getOwnerKey: () => 'codex:chatgpt:fixture', respond() {},
+        request: async op => {
+          if (op === 'thread/start') {
+            const id = 'native-' + ++count
+            if (count === 1) { opening.resolve(); await finish.promise }
+            return { thread: { id } }
+          }
+          if (op === 'turn/start') return { turn: { id: `turn-${count}`, status: 'inProgress', items: [] } }
+          throw Error(op)
+        } })
+      chat.setConnection(true)
+      const handle = createChatHttpHandler(chat, createChatEngineAuth({ chat, refreshCodexAccount: async () => {
+        if (arrived < 6) { if (++arrived === 6) ready.resolve(); await gate.promise }
+      }, getCodexAuth: () => ({ isLoggedIn: loggedIn }) }))
+      return { chat, send: async (room, id) => {
+        const res = response()
+        await handle(request(JSON.stringify({ thread: { id: room }, requestId: id, message: id })), res, new URL('http://localhost/chat/send'))
+        return res
+      } }
+    }
+    const a = make(store), b = make(other)
+    for (const clientThreadId of ['room', 'failed', 'kept']) store.createConversation({ clientThreadId, createdAt: 1 })
+    const prior = Promise.all([a.send('room', 'a'), a.send('room', 'b'), a.send('failed', 'f'), a.send('absent', 'n'), a.send('kept', 'k'), b.send('room', 'other')])
+    assert.equal(await Promise.race([ready.promise, prior]), undefined)
+    const remove = store.deleteConversation
+    store.deleteConversation = () => { throw Error('synthetic local deletion failure') }
+    assert.equal((await a.chat.forgetConversation('failed')).history.failed, true)
+    store.deleteConversation = () => ({ deleted: false })
+    assert.equal((await a.chat.forgetConversation('absent')).history.deleted, false)
+    store.deleteConversation = () => ({ deleted: false, rows: 0, backups: [], denied: true })
+    assert.equal((await a.chat.forgetConversation('absent')).history.denied, true)
+    store.deleteConversation = remove
+    assert.equal((await a.chat.forgetConversation('room')).history.deleted, true)
+    // The explicit new send has already saved this same id but hasn't bound a
+    // slot. Re-auth still succeeds, so only the old requests' guards can stop them.
+    const fresh = a.send('room', 'fresh')
+    assert.equal(await Promise.race([opening.promise, fresh]), undefined)
+    assert.equal(store.getConversation('room').conversationId, null)
+    gate.resolve()
+    const replies = await prior
+    finish.resolve()
+    assert.equal((await fresh).status, 202)
+    assert.deepEqual(replies.map(r => r.status), [404, 404, 202, 202, 202, 202])
+    assert.deepEqual(replies.slice(0, 2).map(r => r.body.code), ['CONVERSATION_NOT_FOUND', 'CONVERSATION_NOT_FOUND'])
+    assert.equal(count, 5)
+    loggedIn = false
+    assert.equal((await a.send('denied', 'denied')).status, 401)
+    assert.equal(store.getConversation('denied'), null)
+    assert.equal(a.chat.pendingSendPreparations.size + b.chat.pendingSendPreparations.size, 0)
+  } finally { store.close(); other.close(); await rm(dataDir, { recursive: true, force: true }) }
+})
