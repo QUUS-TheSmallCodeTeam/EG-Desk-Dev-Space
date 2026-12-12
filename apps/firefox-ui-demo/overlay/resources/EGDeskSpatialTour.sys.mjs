@@ -1,0 +1,414 @@
+/**
+ * EGDeskSpatialTour.sys.mjs
+ *
+ * Trademark-neutral Spatial Camera Arc & Opt-In `Storyline` Choreography Controller
+ * (Phase 2 of Briefing-as-Principle & Unified Canvas Design Tools).
+ *
+ * Unifies multi-altitude spatial transitions (Macro -> Unfold -> Micro -> Macro)
+ * across any 1st-class Desk Cards and Entity Frames while strictly honoring
+ * Philosophy #5 (Opt-In Camera: never steals camera focus without explicit user play).
+ */
+
+import {
+  PREZI_HIERARCHY_LEVELS,
+  PREZI_HIERARCHY_LABELS,
+  PREZI_LEVEL_ZOOM_BANDS,
+  easeInOutCubic,
+  computeRectFramingCamera,
+  planPreziCameraArc,
+  samplePreziArc,
+  createPreziArcPlayer,
+  buildHierarchyPath,
+  planHierarchyTransition,
+  computeHierarchyConnectorPath,
+} from './EGDeskPreziTour.sys.mjs';
+
+export const SPATIAL_HIERARCHY_LEVELS = PREZI_HIERARCHY_LEVELS;
+export const SPATIAL_HIERARCHY_LABELS = PREZI_HIERARCHY_LABELS;
+export const SPATIAL_LEVEL_ZOOM_BANDS = PREZI_LEVEL_ZOOM_BANDS;
+export const STORYLINE_ZOOM_MODES = Object.freeze(['macro', 'meso', 'micro']);
+export const STORYLINE_MAX_STEPS = 12;
+
+export {
+  easeInOutCubic,
+  computeRectFramingCamera,
+  buildHierarchyPath,
+  planHierarchyTransition,
+  computeHierarchyConnectorPath,
+};
+
+export const planSpatialCameraArc = planPreziCameraArc;
+export const sampleSpatialArc = samplePreziArc;
+export const createSpatialArcPlayer = createPreziArcPlayer;
+
+const ZOOM_TO_HIERARCHY_LEVEL = Object.freeze({
+  macro: 'board',
+  meso: 'entity-frame',
+  micro: 'card',
+});
+
+function cleanText(raw, maxLen = 120) {
+  if (typeof raw !== 'string') return '';
+  const collapsed = raw.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (!collapsed) return '';
+  return collapsed.length <= maxLen ? collapsed : `${collapsed.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+/**
+ * Validate and normalize a Storyline choreography payload (`desk_choreograph`).
+ */
+export function normalizeStoryline(raw, { now = Date.now() } = {}) {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: '스토리라인 객체가 필요합니다.' };
+  }
+  const rawSteps = Array.isArray(raw.steps) ? raw.steps : [];
+  if (rawSteps.length === 0) {
+    return { ok: false, error: '스토리라인에는 최소 1개 이상의 단계(steps)가 필요합니다.' };
+  }
+  const steps = [];
+  for (let i = 0; i < Math.min(rawSteps.length, STORYLINE_MAX_STEPS); i += 1) {
+    const step = rawSteps[i];
+    if (!step || typeof step !== 'object') continue;
+    const targetId = cleanText(step.targetId || step.id || '', 96);
+    if (!targetId) continue;
+    const zoom = STORYLINE_ZOOM_MODES.includes(step.zoom) ? step.zoom : 'micro';
+    const targetKind = step.targetKind === 'frame' || step.targetKind === 'card' ? step.targetKind : 'auto';
+    const caption = cleanText(step.caption || step.label || '', 120);
+    steps.push({
+      index: steps.length,
+      targetId,
+      targetKind,
+      zoom,
+      level: ZOOM_TO_HIERARCHY_LEVEL[zoom] || 'card',
+      caption,
+    });
+  }
+  if (steps.length === 0) {
+    return { ok: false, error: '유효한 targetId를 가진 스토리라인 단계가 없습니다.' };
+  }
+  return {
+    ok: true,
+    storyline: {
+      id: cleanText(raw.id || '', 64) || `story-${now.toString(36)}`,
+      title: cleanText(raw.title || '', 72) || '책상 흐름 보기',
+      steps,
+      createdAt: Number.isFinite(raw.createdAt) ? raw.createdAt : now,
+    },
+  };
+}
+
+/**
+ * Opt-in Storyline playback controller + quiet top-center HUD.
+ * Registering a Storyline NEVER moves the camera; only explicit play/step glides.
+ */
+export function createStorylineController({
+  document: doc,
+  window: win,
+  mountHost = null,
+  getCamera = () => ({ pan: { x: 0, y: 0 }, zoom: 1 }),
+  applyCamera = () => {},
+  getViewport = () => ({ left: 0, top: 0, width: 1280, height: 810 }),
+  resolveTarget = () => null,
+  getEntityFrames = () => null,
+  onStepChange = null,
+  onStateChange = null,
+  reducedMotion = false,
+} = {}) {
+  let activeStoryline = null;
+  let playing = false;
+  let stepIndex = -1;
+  let hudEl = null;
+  let disposed = false;
+  let humanListenersBound = false;
+  const autoUnfoldedFrameIds = new Set();
+
+  const arcPlayer = createSpatialArcPlayer({
+    raf: win?.requestAnimationFrame ? (fn) => win.requestAnimationFrame(fn) : null,
+    caf: win?.cancelAnimationFrame ? (id) => win.cancelAnimationFrame(id) : null,
+    now: () => (win?.performance?.now ? win.performance.now() : Date.now()),
+  });
+
+  function emitState(reason) {
+    if (typeof onStateChange === 'function') {
+      try {
+        onStateChange({
+          reason,
+          registered: Boolean(activeStoryline),
+          playing,
+          stepIndex,
+          totalSteps: activeStoryline?.steps?.length || 0,
+          storylineId: activeStoryline?.id || null,
+        });
+      } catch {}
+    }
+  }
+
+  function restoreAutoUnfoldedFrames(keepFrameId = null) {
+    const frames = typeof getEntityFrames === 'function' ? getEntityFrames() : null;
+    if (!frames) {
+      autoUnfoldedFrameIds.clear();
+      return;
+    }
+    for (const fid of Array.from(autoUnfoldedFrameIds)) {
+      if (keepFrameId && fid === keepFrameId) continue;
+      const frame = frames.getFrame?.(fid);
+      if (frame && !frame.collapsed && !frame.pinnedOpen) {
+        try { frames.toggleCollapse?.(fid, true); } catch {}
+      }
+      autoUnfoldedFrameIds.delete(fid);
+    }
+  }
+
+  const onHumanWheel = () => {
+    if (!playing) return;
+    stop({ reason: 'human-wheel', keepHud: true });
+  };
+
+  const onHumanPointerDown = (ev) => {
+    if (!playing) return;
+    if (hudEl && ev?.target && hudEl.contains?.(ev.target)) return;
+    stop({ reason: 'human-pointer', keepHud: true });
+  };
+
+  const onHumanKeyDown = (ev) => {
+    if (ev?.key !== 'Escape') return;
+    if (playing) {
+      ev.preventDefault?.();
+      ev.stopPropagation?.();
+      stop({ reason: 'escape', keepHud: true });
+    }
+  };
+
+  function bindHumanInterrupts() {
+    if (humanListenersBound || !win?.addEventListener) return;
+    humanListenersBound = true;
+    win.addEventListener('wheel', onHumanWheel, { capture: true, passive: true });
+    win.addEventListener('pointerdown', onHumanPointerDown, true);
+    win.addEventListener('keydown', onHumanKeyDown, true);
+  }
+
+  function unbindHumanInterrupts() {
+    if (!humanListenersBound || !win?.removeEventListener) return;
+    humanListenersBound = false;
+    win.removeEventListener('wheel', onHumanWheel, true);
+    win.removeEventListener('pointerdown', onHumanPointerDown, true);
+    win.removeEventListener('keydown', onHumanKeyDown, true);
+  }
+
+  function ensureHud() {
+    if (!doc) return null;
+    if (hudEl && hudEl.isConnected !== false) return hudEl;
+    hudEl = doc.createElement('div');
+    hudEl.id = 'egd-storyline-hud';
+    hudEl.className = 'egd-storyline-hud';
+    hudEl.setAttribute('role', 'region');
+    hudEl.setAttribute('aria-label', '책상 스토리라인');
+    hudEl.setAttribute('data-testid', 'storyline-hud');
+    hudEl.hidden = true;
+    const host = mountHost || doc.documentElement || doc.body;
+    host?.appendChild?.(hudEl);
+    return hudEl;
+  }
+
+  function renderHud() {
+    const node = ensureHud();
+    if (!node) return;
+    if (!activeStoryline) {
+      node.hidden = true;
+      return;
+    }
+    node.hidden = false;
+    node.setAttribute('data-playing', String(playing));
+    if (typeof node.replaceChildren === 'function') node.replaceChildren();
+    else while (node.firstChild) node.removeChild(node.firstChild);
+
+    const total = activeStoryline.steps.length;
+    const current = playing && stepIndex >= 0 ? activeStoryline.steps[stepIndex] : null;
+
+    const badge = doc.createElement('span');
+    badge.className = 'egd-storyline-hud-badge';
+    badge.textContent = playing ? `${stepIndex + 1} / ${total}` : `${total}단계`;
+    node.appendChild(badge);
+
+    const caption = doc.createElement('span');
+    caption.className = 'egd-storyline-hud-caption';
+    caption.setAttribute('data-testid', 'storyline-hud-caption');
+    caption.textContent = current
+      ? (current.caption || activeStoryline.title)
+      : activeStoryline.title;
+    node.appendChild(caption);
+
+    const makeBtn = (label, cls, testid, onclick) => {
+      const btn = doc.createElement('button');
+      btn.type = 'button';
+      btn.className = cls ? `egd-storyline-hud-btn ${cls}` : 'egd-storyline-hud-btn';
+      btn.textContent = label;
+      btn.setAttribute('data-testid', testid);
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation?.();
+        onclick();
+      });
+      return btn;
+    };
+
+    if (!playing) {
+      node.appendChild(makeBtn('흐름 따라가기 ▶', 'egd-storyline-hud-btn-primary', 'storyline-play', () => start(0)));
+    } else {
+      if (stepIndex > 0) {
+        node.appendChild(makeBtn('이전', '', 'storyline-prev', () => prev()));
+      }
+      if (stepIndex < total - 1) {
+        node.appendChild(makeBtn('다음', 'egd-storyline-hud-btn-primary', 'storyline-next', () => next()));
+      } else {
+        node.appendChild(makeBtn('완료', 'egd-storyline-hud-btn-primary', 'storyline-finish', () => stop({ reason: 'finish', keepHud: true })));
+      }
+      node.appendChild(makeBtn('그만', '', 'storyline-stop', () => stop({ reason: 'stop-btn', keepHud: true })));
+    }
+    node.appendChild(makeBtn('닫기', '', 'storyline-dismiss', () => dismiss()));
+  }
+
+  function register(rawStoryline) {
+    if (disposed) return { ok: false, error: 'disposed' };
+    const checked = normalizeStoryline(rawStoryline);
+    if (!checked.ok) return checked;
+    stop({ reason: 'replace', keepHud: false });
+    activeStoryline = checked.storyline;
+    playing = false;
+    stepIndex = -1;
+    renderHud();
+    emitState('registered');
+    // Strictly opt-in: NEVER moves camera on register!
+    return {
+      ok: true,
+      storyline: activeStoryline,
+      cameraMoved: false,
+      entryChipLabel: `[${activeStoryline.title} · 흐름 따라가기 ▶]`,
+    };
+  }
+
+  function goToStep(index) {
+    if (disposed || !activeStoryline) return false;
+    const total = activeStoryline.steps.length;
+    if (!Number.isInteger(index) || index < 0 || index >= total) return false;
+    const step = activeStoryline.steps[index];
+    const frames = typeof getEntityFrames === 'function' ? getEntityFrames() : null;
+
+    // Auto-unfold enclosing Entity Frame if target card is inside a collapsed frame.
+    let enclosingFrameId = null;
+    if (frames && step.targetKind !== 'frame') {
+      const ownerFrame = frames.getFrameForCard?.(step.targetId);
+      if (ownerFrame) {
+        enclosingFrameId = ownerFrame.id || ownerFrame.frameId;
+        if (ownerFrame.collapsed) {
+          try {
+            frames.toggleCollapse?.(enclosingFrameId, false);
+            autoUnfoldedFrameIds.add(enclosingFrameId);
+          } catch {}
+        }
+      }
+    }
+    restoreAutoUnfoldedFrames(enclosingFrameId);
+
+    const resolved = resolveTarget(step.targetId, step.targetKind);
+    if (!resolved?.rect) return false;
+
+    const fromCamera = getCamera();
+    const viewport = getViewport();
+    const targetBand = SPATIAL_LEVEL_ZOOM_BANDS[step.level] || SPATIAL_LEVEL_ZOOM_BANDS.card;
+    const toCamera = computeRectFramingCamera(resolved.rect, viewport, {
+      minZoom: Math.min(0.22, targetBand.min),
+      maxZoom: Math.max(1.35, targetBand.max),
+      padding: 56,
+    });
+    // Respect requested macro/meso/micro altitude gently while still keeping target readable.
+    const clampedZoom = Math.max(targetBand.min, Math.min(targetBand.max, Math.min(toCamera.zoom, targetBand.ideal)));
+    const centerWorldX = resolved.rect.x + resolved.rect.width / 2;
+    const centerWorldY = resolved.rect.y + resolved.rect.height / 2;
+    const goalCamera = {
+      pan: {
+        x: Math.round((viewport.left || 0) + (viewport.width || 1280) / 2 - centerWorldX * clampedZoom),
+        y: Math.round((viewport.top || 0) + (viewport.height || 810) / 2 - centerWorldY * clampedZoom),
+      },
+      zoom: Math.round(clampedZoom * 1000) / 1000,
+    };
+
+    playing = true;
+    stepIndex = index;
+    bindHumanInterrupts();
+
+    const arc = planSpatialCameraArc(fromCamera, goalCamera, { viewport, reducedMotion });
+    if (reducedMotion || arc.instant) {
+      applyCamera(goalCamera);
+    } else {
+      arcPlayer.play(arc, {
+        onFrame: (sample) => applyCamera({ pan: sample.pan, zoom: sample.zoom }),
+      });
+    }
+
+    if (typeof onStepChange === 'function') {
+      try { onStepChange({ step, stepIndex, totalSteps: total, resolved, goalCamera }); } catch {}
+    }
+    renderHud();
+    emitState('step');
+    return true;
+  }
+
+  function start(index = 0) {
+    if (!activeStoryline) return false;
+    return goToStep(index);
+  }
+
+  function next() {
+    if (!activeStoryline) return false;
+    if (!playing) return start(0);
+    return goToStep(stepIndex + 1);
+  }
+
+  function prev() {
+    if (!activeStoryline || !playing) return false;
+    return goToStep(stepIndex - 1);
+  }
+
+  function stop({ reason = 'stop', keepHud = true } = {}) {
+    const wasPlaying = playing;
+    arcPlayer.cancel();
+    playing = false;
+    stepIndex = -1;
+    unbindHumanInterrupts();
+    restoreAutoUnfoldedFrames(null);
+    if (!keepHud) {
+      activeStoryline = null;
+    }
+    renderHud();
+    if (wasPlaying || !keepHud) emitState(reason);
+    return wasPlaying;
+  }
+
+  function dismiss() {
+    stop({ reason: 'dismiss', keepHud: false });
+    return true;
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    stop({ reason: 'dispose', keepHud: false });
+    hudEl?.remove?.();
+    hudEl = null;
+  }
+
+  return {
+    register,
+    start,
+    goToStep,
+    next,
+    prev,
+    stop,
+    dismiss,
+    isRegistered: () => Boolean(activeStoryline),
+    isPlaying: () => playing,
+    getStepIndex: () => stepIndex,
+    getStoryline: () => activeStoryline,
+    dispose,
+  };
+}

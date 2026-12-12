@@ -103,6 +103,8 @@
   try { AgentCameraFollow = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskAgentCameraFollow.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.agentCameraFollow', error); }
   let PreziTour = null;
   try { PreziTour = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskPreziTour.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.preziTour', error); }
+  let SpatialTour = null;
+  try { SpatialTour = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskSpatialTour.sys.mjs'); } catch (error) { console.warn(TAG, 'phase2.spatialTour', error); }
   let BriefSpatialCanvas = null;
   try { BriefSpatialCanvas = ChromeUtils.importESModule('chrome://userchrome/content/EGDeskBriefSpatialCanvas.sys.mjs'); } catch (error) { console.warn(TAG, 'w34.briefSpatialCanvas', error); }
   let visualBriefHostModule = null;
@@ -55390,14 +55392,132 @@
         markAgendaDirty(result.label === 'resize' ? 'resize-card' : 'move-card', node);
       }
       // A Board/Desk arrangement is one step here too: restore its stacking and camera, and retire the panel's own Undo for it.
-      if (result.token != null) { arrangeUI?.restore(result.extra, result.rects.map(item => item.id)); arrangeUI?.forgetUndo(result.token); }
+      if (result.extra?.atomicUndoGroup === true && typeof state.applyAtomicUndoGroup === 'function') {
+        state.applyAtomicUndoGroup(result.extra, verb);
+      } else if (result.token != null) {
+        arrangeUI?.restore(result.extra, result.rects.map(item => item.id));
+        arrangeUI?.forgetUndo(result.token);
+      }
       if (Array.isArray(result.groups)) {
         state.canvasGroups = CanvasLayout.pruneCanvasGroups(result.groups, groupableCards().map(view => view.id)).groups;
         for (const node of groupableCards()) if (node.dataset.projectionId) markAgendaDirty('group-cards', node);
         scheduleDeskSessionSave();
       }
       scheduleGroupFrames();
+      state.canvasConnectors?.syncAll?.();
       if (typeof deskPhysicsScheduleRelations === 'function') deskPhysicsScheduleRelations(); // EGDESK_DESK_OBJECT_PHYSICS (default off)
+      return true;
+    };
+    const atomicUndoSnapshots = new Map();
+    state.recordAtomicUndoGroup = (undoGroupId, { before, after, movedItems = [] } = {}) => {
+      const token = (typeof undoGroupId === 'string' && undoGroupId.trim()) ? undoGroupId.trim() : `ugrp-${Date.now().toString(36)}`;
+      const isCoalescing = history.top()?.token === token && atomicUndoSnapshots.has(token);
+      let entry = isCoalescing ? atomicUndoSnapshots.get(token) : null;
+      if (isCoalescing && entry) {
+        history.drop(token);
+        for (const item of movedItems) {
+          if (!item?.id || !item.before || !item.after) continue;
+          const prev = entry.movedById.get(item.id);
+          entry.movedById.set(item.id, { id: item.id, before: prev ? prev.before : item.before, after: item.after });
+        }
+        const mergedCreatedCards = [...entry.after.createdCards, ...(after?.createdCards || [])];
+        const mergedCreatedShapes = [...entry.after.createdShapes, ...(after?.createdShapes || [])];
+        entry.after = {
+          ...after,
+          createdCards: mergedCreatedCards,
+          createdShapes: mergedCreatedShapes,
+        };
+      } else {
+        const movedById = new Map();
+        for (const item of movedItems) {
+          if (!item?.id || !item.before || !item.after) continue;
+          movedById.set(item.id, { id: item.id, before: item.before, after: item.after });
+        }
+        entry = {
+          before: {
+            frames: before?.frames || null,
+            connectors: before?.connectors || null,
+            createdCards: [],
+            createdShapes: [],
+          },
+          after: {
+            frames: after?.frames || null,
+            connectors: after?.connectors || null,
+            createdCards: [...(after?.createdCards || [])],
+            createdShapes: [...(after?.createdShapes || [])],
+          },
+          movedById,
+        };
+        atomicUndoSnapshots.set(token, entry);
+      }
+      const beforePayload = {
+        atomicUndoGroup: true,
+        direction: 'undo',
+        token,
+        frames: entry.before.frames,
+        connectors: entry.before.connectors,
+        removeCardIds: entry.after.createdCards.map(c => c.id),
+        removeShapeIds: entry.after.createdShapes.map(s => s.id),
+      };
+      const afterPayload = {
+        atomicUndoGroup: true,
+        direction: 'redo',
+        token,
+        frames: entry.after.frames,
+        connectors: entry.after.connectors,
+        createdCards: entry.after.createdCards,
+        createdShapes: entry.after.createdShapes,
+      };
+      const recorded = history.record({
+        label: 'arrange',
+        items: Array.from(entry.movedById.values()),
+        extra: { before: beforePayload, after: afterPayload },
+        token,
+      });
+      return { ok: recorded, undoGroupId: token };
+    };
+    state.applyAtomicUndoGroup = (payload) => {
+      if (!payload || payload.atomicUndoGroup !== true) return false;
+      if (payload.direction === 'undo') {
+        for (const cid of payload.removeCardIds || []) {
+          const card = document.getElementById(cid);
+          if (card?.isConnected) {
+            card._closeApproved = true;
+            closeCanvasCard(card);
+          }
+        }
+        for (const sid of payload.removeShapeIds || []) {
+          const shape = document.getElementById(sid);
+          if (shape?.isConnected) shape.remove();
+        }
+      } else if (payload.direction === 'redo') {
+        for (const spec of payload.createdCards || []) {
+          if (!spec?.id || document.getElementById(spec.id)) continue;
+          if (spec.kind === 'widget' && spec.widget) {
+            spawnVisualWidgetCard({ id: spec.id, spec: spec.widget, geometry: spec.geometry, quietReveal: true, activate: false });
+          } else if (spec.kind === 'memo') {
+            const memo = spawnMemoCard({ focus: false });
+            if (memo) {
+              memo.id = spec.id;
+              if (spec.geometry) applyPersistentEntityGeometry(memo, spec.geometry);
+              if (spec.text && memo.querySelector('textarea')) memo.querySelector('textarea').value = spec.text;
+            }
+          }
+        }
+        for (const shapeSpec of payload.createdShapes || []) {
+          if (!shapeSpec?.id || document.getElementById(shapeSpec.id)) continue;
+          restoreShapeFromState(shapeSpec);
+        }
+      }
+      if (payload.frames && state.entityFrames?.hydrate) {
+        try { state.entityFrames.hydrate(payload.frames); } catch {}
+      }
+      if (payload.connectors && state.canvasConnectors?.hydrate) {
+        try { state.canvasConnectors.hydrate(payload.connectors); } catch {}
+      }
+      state.canvasConnectors?.syncAll?.();
+      refreshDeskMinimap?.();
+      scheduleDeskSessionSave();
       return true;
     };
     const readLiveRect = id => rectOf(document.getElementById(id));
@@ -60317,6 +60437,62 @@
     return agentCameraFollowInstance;
   }
 
+  // Phase 2 (Briefing-as-Principle): Trademark-neutral Opt-In Storyline controller.
+  let spatialStorylineInstance = null;
+  function installSpatialStoryline() {
+    if (spatialStorylineInstance) return spatialStorylineInstance;
+    if (!SpatialTour?.createStorylineController) return null;
+
+    spatialStorylineInstance = SpatialTour.createStorylineController({
+      document,
+      window,
+      mountHost: document.documentElement,
+      getCamera: () => ({
+        pan: { x: state.camera?.pan?.x || 0, y: state.camera?.pan?.y || 0 },
+        zoom: Number.isFinite(state.camera?.zoom) ? state.camera.zoom : 1,
+      }),
+      applyCamera: (cam) => {
+        if (!cam || !state.camera) return;
+        if (cam.pan && Number.isFinite(cam.pan.x) && Number.isFinite(cam.pan.y)) {
+          state.camera.pan.x = cam.pan.x;
+          state.camera.pan.y = cam.pan.y;
+        }
+        if (Number.isFinite(cam.zoom) && cam.zoom > 0) {
+          state.camera.zoom = cam.zoom;
+        }
+        if (typeof applyCanvasTransform === 'function') applyCanvasTransform();
+        state.refreshSemanticProjections?.();
+        state.canvasConnectors?.syncAll?.();
+        refreshDeskMinimap?.();
+      },
+      getViewport: () => {
+        const safe = typeof safeViewportRect === 'function' ? safeViewportRect() : null;
+        return safe || { left: 0, top: 44, width: window.innerWidth || 1280, height: (window.innerHeight || 810) - 44 };
+      },
+      resolveTarget: (targetId, targetKind) => {
+        if (targetKind !== 'card') {
+          const frame = state.entityFrames?.getFrame?.(targetId);
+          if (frame) {
+            const rect = frame.collapsed && frame.collapsedSize
+              ? { x: frame.bounds.x, y: frame.bounds.y, width: frame.collapsedSize.width, height: frame.collapsedSize.height }
+              : frame.bounds;
+            return { kind: 'frame', id: frame.frameId || frame.id, rect };
+          }
+        }
+        const card = document.getElementById(targetId);
+        if (card?.isConnected && !card.hidden) {
+          return { kind: 'card', id: card.id, rect: persistentEntityGeometry(card), element: card };
+        }
+        return null;
+      },
+      getEntityFrames: () => state.entityFrames,
+      reducedMotion: document.documentElement?.getAttribute?.('data-egd-motion') === 'reduce',
+    });
+
+    state.spatialStoryline = spatialStorylineInstance;
+    return spatialStorylineInstance;
+  }
+
   let wave34UnloadBound = false;
   function teardownWave34Runtimes() {
     wave34UnloadBound = false;
@@ -60337,6 +60513,8 @@
     try { spatialBriefControllerInstance?.clear?.(); } catch {}
     if (typeof syncEmptyCanvasHint === 'function') syncEmptyCanvasHint();
     try { agentCameraFollowInstance?.destroy?.(); } catch {}
+    try { spatialStorylineInstance?.dispose?.(); } catch {}
+    try { canvasConnectorsRuntime?.dispose?.(); } catch {}
     try { entityFramesRuntime?.destroy?.(); } catch {}
     try { cardDragSnapRuntime?.destroy?.(); } catch {}
   }
@@ -60365,6 +60543,7 @@
       installCanvasConnectors(canvasLayer);
       ensureSpatialBriefLayer(canvasLayer);
       installAgentCameraFollow(canvasViewport);
+      installSpatialStoryline();
       if (!wave34UnloadBound) {
         wave34UnloadBound = true;
         window.addEventListener?.('unload', teardownWave34Runtimes, { once: true });
