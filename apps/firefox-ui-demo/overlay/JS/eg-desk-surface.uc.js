@@ -34781,6 +34781,14 @@
           if (event.cardId && CardLease.stepIsHumanStep(event)) document.getElementById(event.cardId)?._cardLease?.handoff();
           const before = state.codex.browserSteps;
           state.codex.browserSteps = BrowserStepsView.addBrowserStep(before, event, { live: true });
+          // Only live, run-bound actions may steer. A task ending is not the run ending.
+          if (state.codex.browserSteps !== before && event.runId && typeof routeBrowserAgentActionToFollow === 'function') {
+            const step = BrowserStepsView.normalizeBrowserStep(event, { live: true });
+            if (step?.cardId && ['observe', 'navigate', 'click', 'fill', 'press', 'select', 'submit', 'scroll', 'wait', 'done', 'blocked', 'handoff'].includes(step.op)) {
+              routeBrowserAgentActionToFollow({ source: 'browser.task.step', runId: event.runId, clientThreadId: step.clientThreadId,
+                taskId: step.taskId, seq: step.seq, cardId: step.cardId, ok: step.ok, action: { type: step.op, direction: step.direction } });
+            }
+          }
           if (state.codex.browserSteps !== before && state.codex.browserStepsUi === true) emit();
           if (typeof agentOnsiteBrowserStep === 'function') agentOnsiteBrowserStep(event); // EGDESK_AGENT_ONSITE_PRESENCE (default off)
           return;
@@ -34868,6 +34876,11 @@
             // Round j (L73): flag off → never true. The typeof guard keeps handlers lifted into test harnesses without the module (annotation-memo) working.
             if (typeof PlaceTopics !== 'undefined' && PlaceTopics.shouldRefreshTopics(state.codex?.placeTopicsUi, event.event)) refreshPlaceTopicsNow();
             // L54: the run's terminal event (run.completed carries completed/failed/cancelled/interrupted; run.unavailable is a lost run) ends its lease on every card.
+            if (run?.runId && ['run.completed', 'run.unavailable', 'run.stop_requested'].includes(event.event)) {
+              const clientThreadId = run.clientThreadId || event.clientThreadId
+                || ChatState.clientThreadBinding(state.codex.threads.find(thread => thread.id === run.localThreadId));
+              state.agentCameraFollow?.onAgentStep?.({ type: 'done', runId: run.runId, clientThreadId });
+            }
             if (event.event === 'run.completed' || event.event === 'run.unavailable') {
               const leaseThread = event.clientThreadId || run?.clientThreadId
                 || ChatState.clientThreadBinding(state.codex.threads.find(thread => thread.id === run?.localThreadId)) || null;
@@ -49553,7 +49566,7 @@
         },
       };
     };
-    const recordBrowserAgentAction = (entry) => {
+    const recordBrowserAgentAction = (entry, scope = null) => {
       agentActionHistory.push(entry);
       while (agentActionHistory.length > BROWSER_AGENT_HISTORY_LIMIT) agentActionHistory.shift();
       const eventDetail = cloneBrowserAgentPayload(entry);
@@ -49564,8 +49577,9 @@
         }));
       } catch {}
       try {
+        // The window relay alone needs live run identity. Keep it out of the card's timeline.
         window.dispatchEvent(new CustomEvent('egdesk:browser-agent-action', {
-          detail: eventDetail,
+          detail: scope && document.getElementById(card.id) === card ? { ...eventDetail, ...scope } : eventDetail,
         }));
       } catch {}
       return entry;
@@ -50848,7 +50862,7 @@
         startedAt: new Date(startedAtMs).toISOString(), endedAt: new Date(endedAtMs).toISOString(),
         durationMs: Math.max(0, endedAtMs - startedAtMs), source: 'model-tool', url: browserState.uri,
         ok: outcome === 'confirmed', outcome, action: summary.action, target: summary.target,
-      });
+      }, request?.cardId === card.id ? { runId: request.runId, clientThreadId: request.clientThreadId } : null);
       agentControl.count++;
       agentControl.lastActiveAt = endedAtMs;
       refreshAgentControl();
@@ -58384,6 +58398,16 @@
   function toggleAgentCameraFollow(opts = {}) {
     if (!agentCameraFollowInstance) return false;
     const willFollow = agentCameraFollowInstance.isFollowing?.() !== true;
+    const thread = state.codex?.threads?.find(row => row.id === state.codex.activeThreadId);
+    const clientThreadId = opts.clientThreadId || thread?.clientBindingId || thread?.id || null;
+    if (willFollow && state.codex) {
+      if (!clientThreadId || typeof opts.runId !== 'string' || !opts.runId.trim()) return false;
+      // Board members may have separate conversations. Never guess on a run-id collision.
+      if (thread && state.codex.chatProtocol?.runs) {
+        const matching = ChatState.runsForThread(state.codex.chatProtocol, thread).filter(run => run.runId === opts.runId && ChatState.isRunBusy(run));
+        if (matching.length !== 1 || matching[0].stopRequested || (matching[0].clientThreadId && matching[0].clientThreadId !== clientThreadId)) return false;
+      }
+    }
     const inFocusMode = Boolean(
       state.cardFullscreen?.mode === 'focus'
       || document.documentElement?.classList?.contains?.('egd-card-focus-active')
@@ -58392,27 +58416,44 @@
     if (willFollow && inFocusMode && typeof exitCardFullscreen === 'function') {
       exitCardFullscreen(null, { immediate: true, skipFocusRestore: true });
     }
-    const next = agentCameraFollowInstance.toggleFollowing(opts);
+    const next = agentCameraFollowInstance.toggleFollowing({ ...opts, clientThreadId });
     syncWorkingBubbleFollowState();
     return next;
   }
 
   function routeBrowserAgentActionToFollow(detail) {
     if (!agentCameraFollowInstance || !detail || typeof detail !== 'object') return null;
-    const rawActionType = String(detail.action?.type || detail.action?.action || detail.notification?.actionType || 'focus-card').toLowerCase();
-    let stepType = 'focus-card';
-    if (rawActionType.includes('scroll')) stepType = 'scroll-card';
-    else if (['click', 'fill', 'type', 'submit', 'press', 'select'].some(k => rawActionType.includes(k))) stepType = 'click-target';
-    else if (['done', 'complete', 'finish'].some(k => rawActionType.includes(k))) stepType = 'done';
-    const cardId = detail.cardId || detail.notification?.cardId || null;
-    const label = detail.title || detail.notification?.title || detail.notification?.summary || '';
-    const scrollDeltaY = Number(detail.action?.deltaY ?? detail.action?.dy ?? detail.action?.y ?? 0) || 0;
+    const automatic = detail.source === 'model-tool' || detail.source === 'browser.task.step';
+    if (automatic && (typeof detail.runId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$/.test(detail.runId)
+      || typeof detail.clientThreadId !== 'string' || !detail.clientThreadId.trim() || detail.clientThreadId.length > 200)) return null;
+    if (detail.source === 'model-tool' && detail.outcome !== 'confirmed') return null;
+    if (!automatic && detail.source && !detail.runId) return null;
+    const cardId = detail.cardId || detail.notification?.cardId;
+    if (typeof cardId !== 'string' || !cardId || cardId.trim() !== cardId) return null;
+    const taskFrame = detail.source === 'browser.task.step';
+    if (taskFrame && state.codex?.chatProtocol?.runs) {
+      const room = state.codex.threads.find(row => ChatState.clientThreadBinding(row) === detail.clientThreadId);
+      if (!room) return null;
+      const runs = ChatState.runsForThread(state.codex.chatProtocol, room).filter(run => run.runId === detail.runId && ChatState.isRunBusy(run));
+      const run = runs[0];
+      if (runs.length !== 1 || run.stopRequested || (run.clientThreadId && run.clientThreadId !== detail.clientThreadId)) return null;
+      if (!run.boardMember && room.engineProfileId && run.engineProfileId && room.engineProfileId !== run.engineProfileId) return null;
+    }
+    const card = document.getElementById(cardId);
+    if (card && !card.classList?.contains('egd-browser-card')) return null;
+    if (!taskFrame && !card?.isConnected) return null;
+    const action = detail.action || {};
+    const op = String(action.type || action.action || detail.notification?.actionType || '').toLowerCase();
+    const scrollDeltaY = Number(action.deltaY ?? action.dy ?? action.y ?? 0) || 0;
+    const scroll = op.includes('scroll') && (scrollDeltaY !== 0 || ['up', 'top', 'down', 'bottom'].includes(action.direction));
+    // The controller orders task frames before deciding whether a cue is appropriate.
+    const click = ['click', 'fill', 'type', 'submit', 'press', 'select'].includes(op);
     return agentCameraFollowInstance.onAgentStep({
-      type: stepType,
-      cardId,
-      scrollDeltaY,
-      label,
-      runId: detail.runId || null,
+      type: scroll ? 'scroll-card' : click ? 'click-target' : 'focus-card', cardId, scrollDeltaY, direction: action.direction,
+      label: automatic ? '' : detail.title || detail.notification?.title || detail.notification?.summary || '',
+      runId: detail.runId, clientThreadId: detail.clientThreadId,
+      ...(taskFrame ? { taskId: detail.taskId, seq: detail.seq, taskOp: op, ok: detail.ok } : {}),
+      manual: !detail.source && !detail.runId && !detail.clientThreadId,
     });
   }
 
@@ -58451,7 +58492,10 @@
       setCameraTarget: (camera, opts = {}) => {
         state.setCanvasViewportTarget?.(camera, { immediate: opts?.immediate === true });
       },
-      resolveCardElement: (cardId) => document.getElementById(cardId),
+      resolveCardElement: (cardId) => {
+        const card = document.getElementById(cardId);
+        return card?.isConnected && card.classList?.contains('egd-browser-card') ? card : null;
+      },
       resolveCardRect: (cardId) => {
         const card = document.getElementById(cardId);
         return card?.isConnected ? persistentEntityGeometry(card) : null;

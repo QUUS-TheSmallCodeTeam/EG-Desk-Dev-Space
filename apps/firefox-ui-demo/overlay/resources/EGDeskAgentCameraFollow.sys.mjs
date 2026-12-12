@@ -137,13 +137,15 @@ export function normalizeAgentFollowStep(raw) {
   const label = cleanLabel(raw.label || '', 48) || AGENT_FOLLOW_COPY.defaultStepLabels[type];
   const cardRect = normalizeRect(raw.cardRect);
   const targetRect = normalizeRect(raw.targetRect);
-  const scrollDeltaY = isFiniteNum(Number(raw.scrollDeltaY)) ? Number(raw.scrollDeltaY) : 0;
+  const delta = isFiniteNum(Number(raw.scrollDeltaY)) ? Number(raw.scrollDeltaY) : 0;
+  const scrollDeltaY = delta || (['up', 'top'].includes(raw.direction) ? -1 : ['down', 'bottom'].includes(raw.direction) ? 1 : 0);
   const ts = isFiniteNum(raw.ts) ? raw.ts : Date.now();
 
   return {
     type,
     cardId,
     runId,
+    clientThreadId: typeof raw.clientThreadId === 'string' && raw.clientThreadId ? raw.clientThreadId : null,
     agentName,
     label,
     cardRect,
@@ -258,7 +260,14 @@ export function createAgentCameraFollowController({
   let activeCardId = null;
   let highlightedCardEl = null;
   let lastStep = null;
-  let lastBackgroundStep = null;
+  // One resumable card per live run, independent of which room currently owns the camera.
+  const background = new Map(), closed = new Map(), taskSeq = new Map();
+  const scopeKey = (runId, threadId) => JSON.stringify([threadId || null, runId || null]);
+  const remember = (map, key, value) => {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > 128) map.delete(map.keys().next().value);
+  };
   let lastStopReason = null;
   let stepCount = 0;
   const history = [];
@@ -379,10 +388,7 @@ export function createAgentCameraFollowController({
 
   const getCardElement = cardId => {
     if (!cardId) return null;
-    if (typeof resolveCardElement === 'function') {
-      const found = resolveCardElement(cardId);
-      if (found) return found;
-    }
+    if (typeof resolveCardElement === 'function') return resolveCardElement(cardId) || null;
     if (doc && typeof doc.getElementById === 'function') {
       return doc.getElementById(cardId) || null;
     }
@@ -450,20 +456,29 @@ export function createAgentCameraFollowController({
     if (history.length > 32) history.shift();
   };
 
-  const startFollowing = ({ agentName = '', runId = null, label = '' } = {}) => {
+  const startFollowing = ({ agentName = '', runId = null, clientThreadId = null, label = '' } = {}) => {
     const cleanRunId = typeof runId === 'string' && runId.trim() ? runId.trim() : null;
     const cleanAgentName = cleanLabel(agentName, 32) || '에이전트';
     const initialLabel = cleanLabel(label, 48) || '';
 
+    const key = scopeKey(cleanRunId, clientThreadId);
+    if (closed.has(key)) return { following: false, runId: cleanRunId };
+    if (following) stopFollowing('toggle');
+    // Legacy manual (source-less) camera events have no room binding. They never enter a room-scoped session.
+    const cached = background.get(key) || (!clientThreadId && background.get('manual'));
+    const catchUpStep = catchUpOnStart !== false && cached
+      && (!cached.card || cached.card.deref() === getCardElement(cached.step.cardId)) ? cached.step : null;
     following = true;
+    lastStep = null;
     lastStopReason = null;
     session = {
       agentName: cleanAgentName,
       runId: cleanRunId,
+      clientThreadId,
       startedAt: Date.now(),
     };
 
-    const startTaskLabel = initialLabel || lastBackgroundStep?.label || AGENT_FOLLOW_COPY.waitingLabel;
+    const startTaskLabel = initialLabel || catchUpStep?.label || AGENT_FOLLOW_COPY.waitingLabel;
     updatePill(startTaskLabel);
 
     const payload = {
@@ -476,18 +491,7 @@ export function createAgentCameraFollowController({
     if (typeof onStart === 'function') onStart(payload);
     emit(AGENT_FOLLOW_EVENTS.start, payload);
 
-    // If the agent already has a live background step for this run, smoothly glide
-    // immediately to that active card upon opt-in.
-    if (
-      catchUpOnStart !== false
-      && lastBackgroundStep
-      && lastBackgroundStep.type !== 'done'
-      && (!cleanRunId || !lastBackgroundStep.runId || lastBackgroundStep.runId === cleanRunId)
-    ) {
-      const catchUpStep = lastBackgroundStep;
-      lastBackgroundStep = null;
-      onAgentStep(catchUpStep);
-    }
+    if (catchUpStep) onAgentStep(catchUpStep);
 
     return { ...payload };
   };
@@ -526,8 +530,7 @@ export function createAgentCameraFollowController({
       stopFollowing('toggle');
       return false;
     }
-    startFollowing(opts);
-    return true;
+    return startFollowing(opts).following;
   };
 
   /**
@@ -552,14 +555,48 @@ export function createAgentCameraFollowController({
     const step = normalizeAgentFollowStep(rawStep);
     if (!step) return { handled: false, ignored: true, reason: 'invalid-step' };
 
-    if (!following) {
-      // Work silently in background; remember only the latest non-done step for
-      // seamless catch-up if the user later clicks `.egd-codex-working-bubble`.
-      lastBackgroundStep = step.type === 'done' ? null : step;
-      return { handled: false, ignored: true, reason: 'not-following', step };
+    const manual = rawStep.manual === true && !step.runId && !step.clientThreadId && step.type !== 'done';
+    const key = manual ? 'manual' : scopeKey(step.runId, step.clientThreadId);
+    if (closed.has(key)) return { handled: false, ignored: true, reason: 'closed-run' };
+    if (step.type === 'done') {
+      background.delete(key);
+      for (const [task, progress] of taskSeq) if (progress.scope === key) taskSeq.delete(task);
+      if (step.runId) remember(closed, key, true);
+    } else {
+      const card = getCardElement(step.cardId);
+      if (rawStep.taskId != null || rawStep.seq != null) {
+        // One task can visit several cards. Keep one order across them, but never let a
+        // replacement element with a reused id advance the original task's cursor.
+        const { taskId, taskOp, seq } = rawStep;
+        const validId = id => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/.test(id);
+        if (!step.runId || !step.clientThreadId || !validId(taskId) || !validId(step.cardId)
+          || !Number.isSafeInteger(seq) || seq < 0 || taskOp === 'activity' || taskOp === 'other') {
+          return { handled: false, ignored: true, reason: 'invalid-step' };
+        }
+        const task = JSON.stringify([key, taskId]);
+        const progress = taskSeq.get(task) || { scope: key, seq: -1, cards: new Map() };
+        if (seq <= progress.seq) return { handled: false, ignored: true, reason: 'duplicate' };
+        const previous = progress.cards.get(step.cardId);
+        if (card && previous && previous.deref() !== card) return { handled: false, ignored: true, reason: 'invalid-step' };
+        if (card && !previous) remember(progress.cards, step.cardId, new WeakRef(card));
+        // Failed actions, task endings, a closed target and a direction-less echo are
+        // still ordered. They must not replace a prior cue or let an older frame do so.
+        progress.seq = seq;
+        remember(taskSeq, task, progress);
+        if (!card?.isConnected || rawStep.ok === false || ['wait', 'done', 'blocked', 'handoff'].includes(taskOp)
+          || (taskOp === 'scroll' && !step.scrollDeltaY && background.get(key)?.step.cardId === step.cardId)) {
+          return { handled: false, ignored: true, reason: 'no-cue' };
+        }
+      }
+      if (!step.cardId || (typeof resolveCardElement === 'function' && !card) || card?.isConnected === false) {
+        return { handled: false, ignored: true, reason: 'invalid-step' };
+      }
+      if (manual) step.manual = true;
+      remember(background, key, { step, card: card ? new WeakRef(card) : null });
     }
-
-    if (session?.runId && step.runId && step.runId !== session.runId) {
+    if (!following) return { handled: false, ignored: true, reason: 'not-following', step };
+    if ((session?.clientThreadId && session.clientThreadId !== step.clientThreadId)
+      || (session?.runId && session.runId !== step.runId && !manual)) {
       return { handled: false, ignored: true, reason: 'run-mismatch', step };
     }
 
@@ -591,7 +628,7 @@ export function createAgentCameraFollowController({
         cardEl.removeAttribute(AGENT_FOLLOW_SCROLL_ATTR);
         cardEl.removeAttribute(AGENT_FOLLOW_ACTION_ATTR);
       }
-      if (resolvedRect) {
+      if (resolvedRect && (!rawStep.taskId || step.cardId !== prevCardId)) {
         glideResult = glideToCardRect(resolvedRect, step);
       }
     } else if (step.type === 'scroll-card') {
@@ -599,6 +636,7 @@ export function createAgentCameraFollowController({
       if (resolvedRect && step.cardId && step.cardId !== prevCardId) {
         glideResult = glideToCardRect(resolvedRect, step);
       }
+      cardEl?.removeAttribute?.(AGENT_FOLLOW_ACTION_ATTR);
       scrollCue = computeScrollFollowCue({
         cardId: step.cardId || activeCardId,
         scrollDeltaY: step.scrollDeltaY,
@@ -612,6 +650,7 @@ export function createAgentCameraFollowController({
       if (resolvedRect && (!prevCardId || step.cardId !== prevCardId)) {
         glideResult = glideToCardRect(resolvedRect, step);
       }
+      cardEl?.removeAttribute?.(AGENT_FOLLOW_SCROLL_ATTR);
       clickCue = {
         cardId: step.cardId || activeCardId,
         targetRect: step.targetRect,
@@ -872,7 +911,9 @@ export function createAgentCameraFollowController({
     pillEl = null;
     pillLabelEl = null;
     pillStopBtn = null;
-    lastBackgroundStep = null;
+    background.clear();
+    closed.clear();
+    taskSeq.clear();
   };
 
   return {

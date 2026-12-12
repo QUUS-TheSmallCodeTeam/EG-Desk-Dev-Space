@@ -6789,7 +6789,14 @@ export class CodexChatRuntime {
       const channel = this.decisionContext?.browserSteps
       if (typeof channel?.publish !== 'function' || !run?.clientThreadId || this.deletedConversations.has(run.clientThreadId)) return false
       const step = browserStepFor(event, { clientThreadId: run.clientThreadId })
-      return step ? channel.publish(step) === true : false
+      if (!step) return false
+      // A quiet pre-turn, replaced or stopped run can still report its task line, not steer a camera.
+      const room = this.threads?.get(run.conversationId)?.clientThreadId
+      const slot = this.threadEngineProfiles?.get(run.conversationId)
+      const current = !run.quiet && !run.stopRequested && (!run.status || run.status === 'inProgress')
+        && (!this.runs || this.runs.get(run.answerId) === run)
+        && (!room || room === run.clientThreadId) && (!slot || slot === (run.engine?.engineProfileId ?? run.engineProfileId))
+      return channel.publish(step, current ? run.runId : null) === true
     } catch { return false }
   }
 

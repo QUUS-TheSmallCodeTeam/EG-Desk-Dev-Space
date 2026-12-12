@@ -766,3 +766,144 @@ test('Canonical Wave 4-B design docs exist and cover required architecture contr
   assert.match(sideStackDoc, /buildFirstDeskRevealPlan/);
   assert.equal(sideStackDoc.includes('\u2014'), false, 'no em-dash allowed');
 });
+
+test('AgentCameraFollow: scoped catch-up, late completion, stale cards and simultaneous rooms are independent', () => {
+  const doc = createFakeDocument(), moves = [];
+  for (const id of ['a', 'b']) { const card = doc.createElement('article'); card.id = id; doc.body.appendChild(card); }
+  const ctrl = Follow.createAgentCameraFollowController({ document: doc, setCameraTarget: cam => moves.push(cam),
+    resolveCardElement: id => doc.getElementById(id), resolveCardRect: () => ({ x: 400, y: 300, width: 800, height: 500 }) });
+  const a = { runId: 'r1', clientThreadId: 'room-a' }, b = { runId: 'r2', clientThreadId: 'room-b' };
+  const send = (scope, cardId, fields = {}) => ctrl.onAgentStep({ type: 'observe', cardId, ...scope, ...fields });
+  send(a, 'a'); send(b, 'b');
+  assert.equal(ctrl.pillElement, null);
+  ctrl.startFollowing(a);
+  assert.equal(ctrl.getState().activeCardId, 'a');
+  for (const scope of [b, {}, { ...a, clientThreadId: 'room-b' }]) {
+    assert.equal(send(scope, 'b').handled, false);
+    assert.equal(send(scope, null, { type: 'done' }).handled, false);
+  }
+  assert.equal(send(a, 'missing').handled, false);
+  assert.equal(send({}, 'b', { manual: true }).handled, false, 'a legacy manual cue cannot take over a room');
+  assert.equal(moves.length, 1);
+  assert.equal(ctrl.getState().activeCardId, 'a');
+  ctrl.onUserInput('pointerdown');
+  send(a, 'a'); send(b, 'b');
+  ctrl.startFollowing(a);
+  assert.equal(ctrl.getState().activeCardId, 'a');
+  send(a, null, { type: 'done' });
+  send(a, 'b');
+  assert.equal(ctrl.isFollowing(), false);
+  assert.equal(ctrl.pillElement.hidden, true);
+  ctrl.startFollowing(a);
+  assert.equal(ctrl.getState().activeCardId, null, 'a late result cannot resurrect a closed run');
+  const c = { runId: 'r3', clientThreadId: 'room-c' };
+  send(c, 'b');
+  doc.getElementById('b').remove();
+  const replacement = doc.createElement('article'); replacement.id = 'b'; doc.body.appendChild(replacement);
+  ctrl.startFollowing(c);
+  assert.equal(ctrl.getState().activeCardId, null, 'a recreated card cannot inherit the old card background step');
+  ctrl.destroy();
+});
+
+test('AgentCameraFollow: live card records and task frames follow the run once, preserve up, and stop on its terminal relay', async () => {
+  const BrowserStepsView = await import('../overlay/resources/EGDeskBrowserStepsView.sys.mjs');
+  const SurfaceState = await import('../overlay/resources/EGDeskSurfaceState.sys.mjs');
+  const source = fs.readFileSync(path.resolve(__dirname, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  function block(first, last) {
+    const i = source.indexOf(first), j = source.indexOf(last, i + 1);
+    assert.ok(i >= 0 && j > i, first);
+    return source.slice(i, j);
+  }
+  const doc = createFakeDocument(), moves = [], live = { runId: 'run-a', clientThreadId: 'room-a' };
+  const card = doc.createElement('article'); card.id = 'a'; card.className = 'egd-canvas-card egd-browser-card'; doc.body.appendChild(card);
+  const ctrl = Follow.createAgentCameraFollowController({ document: doc, setCameraTarget: cam => moves.push(cam),
+    resolveCardRect: () => ({ x: 400, y: 300, width: 800, height: 500 }) });
+  const ChatState = await import('../overlay/resources/EGDeskChatState.sys.mjs');
+  const thread = { id: 'local-a', clientBindingId: live.clientThreadId };
+  const runs = { a: { ...live, conversationId: 'a', status: 'running' }, b: { ...live, clientThreadId: 'room-b', conversationId: 'b', status: 'running' } };
+  const state = { agentCameraFollow: ctrl, codex: { browserSteps: [], threads: [thread], activeThreadId: thread.id, chatProtocol: { runs } } };
+  const setup = new Function('state', 'document', 'card', 'agentCameraFollowInstance', 'SurfaceState', 'BrowserStepsView', 'ChatState', `
+    const window = { dispatchEvent: e => routeBrowserAgentActionToFollow(e.detail) };
+    const CustomEvent = class { constructor(type, opts) { this.type = type; this.detail = opts.detail; } };
+    const agentControl = {count:0}, browserState = {}, agentActionHistory = [], BROWSER_AGENT_HISTORY_LIMIT = 8;
+    const refreshAgentControl = () => {}, renderAgentTimeline = () => {}, emit = () => {}, CardLease = { stepIsHumanStep: () => false };
+    let agentActionSeq = 0;
+    ${block('    const cloneBrowserAgentPayload =', '    const browserAgentHistory =')}
+    ${block('    const recordBrowserAgentAction =', '    const finalizeBrowserAgentAct =')}
+    ${block('    const recordAgentToolActivity =', '    const startAgentToolActivity =')}
+    ${block('  function routeBrowserAgentActionToFollow(', '  function installAgentCameraFollow(')}
+    return { recordAgentToolActivity, frame(event) { switch(event.type) { ${block("        case 'browser.task.step':", "        case 'task.plan':")} } },
+      terminal(event, run) { ${block('            // L54: the run\'s terminal event', "        case 'auth-status':").split('\n          }\n          return;')[0]} } };
+  `);
+  doc.querySelectorAll = () => [card];
+  const io = setup(state, doc, card, ctrl, SurfaceState, BrowserStepsView, ChatState);
+  const toggle = new Function('state', 'document', 'agentCameraFollowInstance', 'ChatState', 'syncWorkingBubbleFollowState',
+    block('  function toggleAgentCameraFollow(', '  function routeBrowserAgentActionToFollow(') + 'return toggleAgentCameraFollow;')(state, doc, ctrl, ChatState, () => {});
+  const frame = { ...live, type: 'browser.task.step', op: 'observe', taskId: 'task-a', cardId: 'a', ok: true, seq: 1 };
+  const record = (scope, direction, outcome = 'confirmed') => io.recordAgentToolActivity({ cardId: 'a', ...scope, kind: 'act', action: { type: 'scroll', direction } }, outcome, Date.now());
+  runs.collision = { ...runs.a, conversationId: 'another' };
+  assert.equal(toggle({ runId: live.runId }), false, 'two conversations with the same run key in one room are ambiguous');
+  delete runs.collision;
+  assert.equal(toggle({ runId: live.runId }), true);
+  assert.equal(ctrl.getState().session.clientThreadId, 'room-a');
+  io.frame(frame); io.frame(frame);
+  assert.equal(ctrl.getState().stepCount, 1);
+  assert.equal(moves.length, 1);
+  for (const patch of [{ runId: 'other' }, { clientThreadId: 'other' }, { cardId: 'missing' }, { runId: null }, { ok: false }, { op: 'done' }]) io.frame({ ...frame, seq: 2, ...patch });
+  record({ ...live, runId: 'other' }, 'down'); record({ ...live, cardId: 'wrong' }, 'down'); record(live, 'down', 'refused');
+  assert.equal(ctrl.getState().stepCount, 1);
+  record(live, 'up');
+  io.frame({ ...frame, op: 'scroll', seq: 2 });
+  assert.equal(card.getAttribute('data-agent-follow-scroll'), 'up');
+  assert.ok(ctrl.getState().lastStep.scrollDeltaY < 0);
+  io.frame({ ...frame, op: 'scroll', direction: 'bottom', seq: 3 });
+  assert.equal(card.getAttribute('data-agent-follow-scroll'), 'down');
+  io.frame({ ...frame, op: 'scroll', direction: 'top', seq: 2 });
+  assert.equal(card.getAttribute('data-agent-follow-scroll'), 'down', 'out-of-order replay');
+  const second = doc.createElement('article'); second.id = 'b'; second.className = card.className; doc.body.appendChild(second);
+  const view = () => [ctrl.getState().stepCount, ctrl.getState().activeCardId, card.getAttribute('data-agent-follow-scroll'), card.getAttribute('data-agent-follow-action')];
+  for (const patch of [{ op: 'scroll' }, { op: 'done' }, { ok: false }, { cardId: 'closed' }]) {
+    const base = { ...frame, taskId: 'barrier-' + (patch.op || patch.cardId || 'failed'), op: 'press' };
+    io.frame(base);
+    record(live, 'up');
+    const before = view();
+    io.frame({ ...base, ...patch, seq: 3 });
+    io.frame({ ...base, seq: 2 });
+    io.frame({ ...base, seq: 2, cardId: 'b' });
+    io.frame({ ...base, seq: 3 });
+    assert.deepEqual(view(), before, 'a non-visual seq 3 still fences replays: ' + base.taskId);
+    io.frame({ ...base, seq: 4, op: 'scroll', direction: 'down' });
+    assert.deepEqual(view(), [before[0] + 1, 'a', 'down', null]);
+  }
+  const next = { ...frame, taskId: 'parallel', op: 'press', seq: 1 };
+  const count = ctrl.getState().stepCount;
+  for (const phase of ['start', 'stop']) io.frame({ ...next, op: 'activity', phase });
+  io.frame(next);
+  assert.equal(ctrl.getState().stepCount, count + 1, 'activity can reuse the action number');
+  const wrong = doc.createElement('div'); wrong.id = 'not-a-card'; doc.body.appendChild(wrong);
+  for (const patch of [{ clientThreadId: 'room-b' }, { runId: 'another' }, { cardId: 'not-a-card' }, { cardId: '   ' }, { op: 'other' }]) {
+    io.frame({ ...next, seq: 100, ...patch });
+  }
+  io.frame({ ...next, taskId: 'independent', seq: 100, ok: false });
+  io.frame({ ...next, seq: 2, cardId: 'b' });
+  assert.equal(ctrl.getState().activeCardId, 'b', 'foreign and malformed progress cannot suppress the next valid step');
+  second.remove();
+  const replacement = doc.createElement('article'); replacement.id = 'b'; replacement.className = card.className; doc.body.appendChild(replacement);
+  io.frame({ ...next, seq: 100, cardId: 'b' });
+  assert.equal(replacement.getAttribute('data-agent-follow-target'), null);
+  io.frame({ ...next, seq: 3, cardId: 'a' });
+  assert.equal(ctrl.getState().activeCardId, 'a', 'a replaced element cannot advance the prior card generation');
+  const end = (scope, event) => io.terminal({ ...scope, event }, scope);
+  end({ ...live, runId: 'other' }, 'run.completed');
+  end({ ...live, clientThreadId: 'other' }, 'run.unavailable');
+  assert.equal(ctrl.isFollowing(), true);
+  end(live, 'run.completed');
+  io.frame({ ...next, seq: 4 }); record(live, 'down');
+  assert.deepEqual([ctrl.isFollowing(), ctrl.pillElement.hidden, card.getAttribute('data-agent-follow-target')], [false, true, null]);
+  for (const event of ['run.stop_requested', 'run.unavailable']) {
+    const scope = { ...live, runId: `run-${event}` };
+    ctrl.startFollowing(scope); record(scope, 'top'); end(scope, event);
+    assert.equal(ctrl.isFollowing(), false);
+  }
+  ctrl.destroy();
+});

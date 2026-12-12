@@ -57,3 +57,42 @@ test('the bridge sends frames only through the gate, offers the slot to the runt
   assert.match(source.slice(source.indexOf('decisionContext: {')), /browserEntry: browserEntryConfig,\n[^\n]*\n    browserSteps,\n/)
   assert.match(source, /        channelContext: true,\n        \.\.\.\(browserSteps\.enabled\(\) \? \{ browserSteps: true \} : \{\}\),\n/)
 })
+
+test('live steps keep only the runtime run identity across the bridge gate, never a supplied payload identity', async () => {
+  const { CodexChatRuntime } = await import('./codex-chat-runtime.mjs')
+  const frames = []
+  const channel = createBrowserStepsChannel({ mode: () => 'on', broadcast: frame => frames.push(channel.gate(frame)) })
+  const runtime = { decisionContext: { browserSteps: channel }, deletedConversations: new Set() }
+  const event = { ...step(), op: 'fill', runId: 'wrong', clientThreadId: 'wrong', accountId: 'PRIVATE' }
+  for (const runId of ['run-a', 'run-b', undefined, '/private/path', 'bad\nID', 'a'.repeat(301)]) {
+    const run = { runId, clientThreadId: runId === 'run-b' ? 'room-b' : 'room-a' }
+    assert.equal(CodexChatRuntime.prototype.browserTaskStep.call(runtime, run, event), true)
+  }
+  assert.deepEqual(frames.map(f => f.runId), ['run-a', 'run-b', undefined, undefined, undefined, undefined])
+  assert.deepEqual(frames.slice(0, 2).map(f => f.clientThreadId), ['room-a', 'room-b'])
+  assert.doesNotMatch(JSON.stringify(frames), /PRIVATE|TYPED|wrong|private/)
+  assert.equal(channel.gate({ ...frames[0], runId: 'wrong' }).runId, undefined)
+  assert.equal(Object.isFrozen(frames[0]), true)
+  const other = createBrowserStepsChannel({ mode: () => 'on', broadcast() {} })
+  assert.equal(other.gate(frames[0]).runId, undefined, 'a different channel cannot claim this run')
+  assert.equal(channel.gate(frames[0]).runId, 'run-a')
+  assert.equal(browserStepFrame(event).runId, undefined)
+})
+
+test('only a current runtime run can attach its identity after replacement or cancellation', async () => {
+  const { CodexChatRuntime } = await import('./codex-chat-runtime.mjs')
+  const frames = []
+  const channel = createBrowserStepsChannel({ mode: () => 'on', broadcast: frame => frames.push(channel.gate(frame)) })
+  const run = { runId: 'r', conversationId: 'c', answerId: 'c/r', clientThreadId: 'room', status: 'inProgress', engineProfileId: 'profile-a' }
+  const runtime = { decisionContext: { browserSteps: channel }, deletedConversations: new Set(), runs: new Map([[run.answerId, run]]),
+    threads: new Map([['c', { clientThreadId: 'room' }]]), threadEngineProfiles: new Map([['c', 'profile-a']]) }
+  const send = owner => CodexChatRuntime.prototype.browserTaskStep.call(runtime, owner, { taskId: 't', cardId: 'a', op: 'press', ok: true, seq: 1 })
+  send(run); send({ ...run, engineProfileId: 'profile-b' })
+  run.stopRequested = true; send(run)
+  run.stopRequested = false; run.status = 'completed'; send(run)
+  run.status = 'inProgress'; runtime.threadEngineProfiles.set('c', 'profile-b'); send(run)
+  runtime.threadEngineProfiles.set('c', 'profile-a'); runtime.threads.get('c').clientThreadId = 'another'; send(run)
+  runtime.threads.get('c').clientThreadId = 'room'; send(run)
+  assert.deepEqual(frames.map(frame => frame.runId), ['r', undefined, undefined, undefined, undefined, undefined, 'r'])
+  assert.doesNotMatch(JSON.stringify(frames), /profile-|engineProfileId/)
+})

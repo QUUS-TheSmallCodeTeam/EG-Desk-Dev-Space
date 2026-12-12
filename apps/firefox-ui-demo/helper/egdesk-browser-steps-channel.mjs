@@ -17,34 +17,45 @@ export const BROWSER_STEPS_UI_FLAG = 'EGDESK_BROWSER_STEPS_UI'
 export const browserStepsUiMode = (env = process.env) => (env?.[BROWSER_STEPS_UI_FLAG] === 'on' ? 'on' : 'off')
 
 /** The frame the overlay receives for one step, or null when the step cannot be placed. */
-export function browserStepFrame(step, { now = Date.now } = {}) {
+export function browserStepFrame(step, { now = Date.now, runId = null } = {}) {
   const normalized = normalizeBrowserStep(step, { live: true, ts: Number.isFinite(step?.ts) ? step.ts : now() })
   if (!normalized) return null
   const { clientThreadId, ...rest } = normalized
-  return { type: BROWSER_STEP_FRAME_TYPE, v: 1, clientThreadId, ...rest }
+  const frame = { type: BROWSER_STEP_FRAME_TYPE, v: 1, clientThreadId, ...rest }
+  if (typeof runId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,299}$/.test(runId)) frame.runId = runId
+  return frame
 }
 
 /**
  * createBrowserStepsChannel({ mode, broadcast, now? }) -> { enabled(), publish(step), gate(event) }
  *   mode(): 'on' | anything else (off). broadcast(frame): sends to the chat-protocol-2 clients.
- *   publish(step) -> true when a frame was sent. gate(event) -> the event to send: a step frame is checked again
+ *   publish(step, runId?) -> true when a frame was sent. gate(event) -> the event to send: a step frame is checked again
  *   (null while off or when unusable); every other event passes unchanged.
  */
 export function createBrowserStepsChannel({ mode = () => 'off', broadcast, now = Date.now } = {}) {
   if (typeof broadcast !== 'function') throw new TypeError('broadcast must be a function')
+  // broadcast() gates a frame again. Only this channel's own immutable live frames
+  // can carry the runtime id through that check; never trust a step payload's runId.
+  const published = new WeakSet()
+  const frameFor = (step, runId) => {
+    const frame = browserStepFrame(step, { now, runId })
+    if (frame?.runId) published.add(Object.freeze(frame))
+    return frame
+  }
   const enabled = () => { try { return mode() === 'on' } catch { return false } }
   return {
     enabled,
-    publish(step) {
+    publish(step, runId = null) {
       if (!enabled()) return false
-      const frame = browserStepFrame(step, { now })
+      const frame = frameFor(step, runId)
       if (!frame) return false
       try { broadcast(frame) } catch { return false }
       return true
     },
     gate(event) {
       if (event?.type !== BROWSER_STEP_FRAME_TYPE) return event
-      return enabled() ? browserStepFrame(event, { now }) : null
+      if (!enabled()) return null
+      return frameFor(event, published.has(event) ? event.runId : null)
     },
   }
 }
