@@ -182,6 +182,140 @@ function keycastEventFixture() {
   return { doc, hud, send, empty };
 }
 
+function roleTarget(role, hints) {
+  const attrs = { role, tabindex: '0', ...hints };
+  return { tagName: 'DIV', nodeType: 1, getAttribute: name => attrs[name] ?? null };
+}
+
+for (const role of ['textbox', 'searchbox', 'combobox']) {
+  test(`Keycast clears prior feedback and suppresses shortcuts on a sensitive ${role}`, () => {
+    const { doc, hud, send, empty } = keycastEventFixture();
+    const toolbar = { tagName: 'BUTTON' };
+    for (const hints of [{ 'aria-label': 'API 키' }, { name: 'token' }, { placeholder: '토큰 사용량 검색', name: 'api_key' }]) {
+      const field = roleTarget(role, hints);
+      doc.activeElement = toolbar;
+      send('keydown', { target: toolbar, key: 'q', ctrlKey: true });
+      assert.equal(hud.stateMachine.snapshot()[0]?.signature, '⌃+Q');
+      doc.activeElement = field;
+      send('focusin', { target: field }); empty();
+      send('keydown', { target: field, key: 'Q', code: 'KeyQ', shiftKey: true }); empty();
+      for (const mod of [{ metaKey: true }, { ctrlKey: true }]) {
+        send('keydown', { target: field, key: 'k', code: 'KeyK', ...mod }); empty();
+      }
+      assert.equal(classifyKeycastTarget(field), 'sensitive');
+    }
+    hud.dispose();
+  });
+
+  test(`Keycast keeps ordinary ${role} commands but not typing or IME`, () => {
+    const { doc, hud, send, empty } = keycastEventFixture();
+    for (const label of ['파일 검색', '토큰 사용량 검색', 'Search']) {
+      const target = roleTarget(role, { 'aria-label': label });
+      doc.activeElement = target;
+      assert.equal(classifyKeycastTarget(target), 'editable');
+      send('keydown', { target, key: 'Q', code: 'KeyQ', shiftKey: true }); empty();
+      send('keydown', { target, key: 'ㅏ', code: 'KeyK', which: 229, ctrlKey: true }); empty();
+      send('keydown', { target, key: 'Process', code: 'KeyK', metaKey: true }); empty();
+      send('keydown', { target, key: 'k', code: 'KeyK', metaKey: true });
+      assert.equal(hud.stateMachine.snapshot()[0]?.signature, '⌘+K');
+      send('blur', {}); empty();
+    }
+    hud.dispose();
+  });
+}
+
+test('Keycast does not infer an editor from a focusable non-input role or its label', () => {
+  for (const role of ['button', 'tab', 'menuitem', 'option', 'search']) {
+    const target = roleTarget(role, { 'aria-label': 'API 키' });
+    assert.equal(classifyKeycastTarget(target), 'none');
+    const sm = createKeycastStateMachine();
+    assert.equal(sm.onKeyDown({ target, key: 'Q', shiftKey: true }).chips[0]?.signature, '⇧+Q');
+  }
+});
+
+for (const route of ['ancestor', 'shadow']) {
+  test(`Keycast checks deep ${route} focus even when the dispatch path belongs to the previous pane`, () => {
+    const { doc, hud, send, empty } = keycastEventFixture();
+    const toolbar = { tagName: 'BUTTON' };
+    const event = { target: toolbar, originalTarget: toolbar, composedPath: () => [toolbar] };
+    for (const depth of [63, 64, 65, 256]) {
+      const marker = { tagName: 'DIV', dataset: {} };
+      let active = marker;
+      for (let i = 0; i < depth; i++) {
+        if (route === 'ancestor') active = { tagName: 'DIV', parentElement: active };
+        else {
+          const host = { tagName: 'DIV' };
+          active.parentNode = host.shadowRoot = { nodeType: 11, host, activeElement: active };
+          active = host;
+        }
+      }
+      (route === 'ancestor' ? active : marker).tagName = 'INPUT';
+      doc.activeElement = active;
+      send('keydown', { ...event, key: 'Q', code: 'KeyQ', shiftKey: true }); empty();
+      send('keydown', { ...event, key: 'ㅏ', code: 'KeyK', metaKey: true });
+      assert.equal(hud.stateMachine.snapshot()[0]?.signature, '⌘+K');
+      if (route === 'ancestor') marker.dataset.codexRole = 'auth';
+      else marker.placeholder = '비밀번호';
+      send('focusin', { target: active }); empty();
+      send('keydown', { ...event, key: '2', code: 'Digit2', altKey: true }); empty();
+      send('wheel', { ...event, ctrlKey: true }); empty();
+      if (route === 'ancestor') assert.equal(classifyKeycastTarget(active), 'sensitive');
+    }
+    hud.dispose();
+  });
+}
+
+for (const ime of [{ which: 229, keyCode: 0 }, { key: 'Process' }]) {
+  test(`Keycast suppresses physical Korean IME feedback without consuming input: ${ime.key || 'which=229'}`, () => {
+    const { doc, hud, send, empty } = keycastEventFixture();
+    const target = doc.activeElement = { tagName: 'TEXTAREA' };
+    for (const fields of [{ key: 'ㅏ', code: 'KeyK', metaKey: true }, { key: 'Enter', code: 'Enter' }]) {
+      send('keydown', { target, ...fields, ...ime }); empty();
+      assert.equal(normalizeKeyToken({ ...fields, ...ime }), null);
+    }
+    send('keydown', { target, key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    send('keyup', { target, key: 'Process', code: 'ControlLeft', ...ime });
+    assert.equal(hud.stateMachine.snapshot()[0].held, false);
+    send('blur', {}); empty();
+    send('keydown', { target, key: 'ㅏ', code: 'KeyK', which: 75, metaKey: true });
+    assert.equal(hud.stateMachine.snapshot()[0]?.signature, '⌘+K');
+    hud.dispose();
+  });
+}
+
+test('Keycast withholds feedback on cycles or unfinished walks, but shared ancestors and repeated hosts are safe', () => {
+  const { doc, hud, send, empty } = keycastEventFixture();
+  const host = { tagName: 'DIV' }, button = { tagName: 'BUTTON', parentElement: host };
+  const key = { key: 'k', code: 'KeyK', metaKey: true, target: button, originalTarget: button };
+  doc.activeElement = host;
+  send('keydown', { ...key, composedPath: () => [button, ...Array(256).fill(host)] });
+  assert.equal(hud.stateMachine.snapshot()[0]?.signature, '⌘+K');
+  host.parentElement = button;
+  assert.equal(classifyKeycastTarget(button), 'sensitive');
+  send('keydown', key); empty();
+  delete host.parentElement;
+  host.shadowRoot = { activeElement: host };
+  send('keydown', key); empty();
+  delete host.shadowRoot;
+  let reads = 0;
+  const chain = () => ({ tagName: 'DIV', get parentNode() { return ++reads < 4096 ? chain() : null; } });
+  doc.activeElement = chain();
+  send('keydown', key); empty();
+  assert.ok(reads < 4096);
+  let shadows = 0;
+  const nested = () => ({ tagName: 'DIV', shadowRoot: { get activeElement() { return ++shadows < 4096 ? nested() : null; } } });
+  doc.activeElement = nested();
+  send('keydown', key); empty();
+  assert.ok(shadows < 4096);
+  doc.activeElement = button;
+  const repeated = Array(256).fill(host);
+  send('keydown', { ...key, composedPath: () => [...repeated, { tagName: 'INPUT', placeholder: 'API 키' }] }); empty();
+  send('keydown', { ...key, composedPath: () => Array(4096).fill(button) }); empty();
+  send('keydown', key);
+  assert.equal(hud.stateMachine.snapshot()[0]?.signature, '⌘+K');
+  hud.dispose();
+});
+
 for (const route of ['composed', 'shadow', 'nested', 'explicit', 'target', 'focus', 'text ancestor', 'frame']) {
   test(`Keycast keydown honors exposed editing behind a plain original host: ${route}`, () => {
     const { doc, hud, send, empty } = keycastEventFixture();

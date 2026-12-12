@@ -61,19 +61,37 @@ function nextParentNode(cur) {
   return null;
 }
 
-function closestMatch(el, predicate, visited = null) {
-  let cur = el;
-  let depth = 0;
-  while (cur && depth < 64) {
-    if (visited?.has(cur)) break;
-    visited?.add(cur);
+// Per dispatch, not per path entry. A deep editor may span many component
+// boundaries. Never treat an unfinished walk as permission to show a key.
+const MAX_CONTEXT_NODES = 1024;
+// Only the synchronous HUD dispatch supplies this private result. Standalone
+// state-machine calls still check their own targets on every keydown.
+const RESOLVED_KEY_CLASS = Symbol();
+
+function blocksKeycastPath(start, predicate, visited) {
+  let checkpoint = start, depth = 0, nextCheckpoint = 1;
+  for (let cur = start; cur; cur = nextParentNode(cur)) {
+    if (visited) {
+      const origin = visited.get(cur);
+      // A different walk already checked this suffix; our own origin is a cycle.
+      if (origin) return origin === start;
+      if (visited.size >= MAX_CONTEXT_NODES) return true;
+      visited.set(cur, start);
+    } else {
+      // Standalone classification follows just one chain. Check for cycles
+      // at doubling intervals without allocating a map for every path entry.
+      if (depth >= MAX_CONTEXT_NODES || (depth && cur === checkpoint)) return true;
+      if (depth === nextCheckpoint) {
+        checkpoint = cur;
+        nextCheckpoint *= 2;
+      }
+      depth++;
+    }
     try {
-      if (predicate(cur)) return cur;
+      if (predicate(cur)) return true;
     } catch {}
-    cur = nextParentNode(cur);
-    depth += 1;
   }
-  return null;
+  return false;
 }
 
 function getTagLower(node) {
@@ -100,15 +118,15 @@ function isEditableElementNode(node, tag) {
       if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
     }
   } catch {}
-  if (getAttr(node, 'role') === 'textbox') return true;
-  return false;
+  const role = getAttr(node, 'role').toLowerCase();
+  return role === 'textbox' || role === 'searchbox' || role === 'combobox';
 }
 
 function classifyKeycastPath(target, visited) {
   // Record editing evidence in the existing walk. Only a sensitive match
   // can stop it: a later ancestor may still veto the entire display.
   let editable = false;
-  const sensitive = closestMatch(target, (node) => {
+  const sensitive = blocksKeycastPath(target, (node) => {
     const tag = getTagLower(node);
     if (tag === 'input' && getAttr(node, 'type').toLowerCase() === 'password') return true;
     if (getAttr(node, 'data-egd-sensitive-input') === 'true') return true;
@@ -149,8 +167,12 @@ export function classifyKeycastTarget(target) {
   return classifyKeycastPath(target);
 }
 
+function isCompositionKey(ev) {
+  return ev.isComposing === true || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process';
+}
+
 export function normalizeKeyToken(ev) {
-  if (!ev || ev.isComposing === true || ev.keyCode === 229) return null;
+  if (!ev || isCompositionKey(ev)) return null;
   const key = typeof ev.key === 'string' ? ev.key : '';
   const code = typeof ev.code === 'string' ? ev.code : '';
 
@@ -307,14 +329,15 @@ export function createKeycastStateMachine({
     }
   };
 
-  const onKeyDown = (ev, { target = ev?.target, nowMs = now() } = {}) => {
-    const targetClass = classifyKeycastTarget(target);
+  const onKeyDown = (ev, {
+    target = ev?.target, nowMs = now(), [RESOLVED_KEY_CLASS]: targetClass = classifyKeycastTarget(target),
+  } = {}) => {
     if (targetClass === 'sensitive') {
       clearAll();
       return { suppressed: true, reason: 'sensitive', chips: snapshot(nowMs) };
     }
     releaseModifiers(ev, null, nowMs);
-    if (!ev || ev.isComposing === true || ev.keyCode === 229) {
+    if (!ev || isCompositionKey(ev)) {
       return { suppressed: true, reason: 'ime', chips: snapshot(nowMs) };
     }
 
@@ -586,36 +609,50 @@ export function mountKeycastHud({
   // target for ordinary actions, but never let it hide a sensitive origin,
   // composed ancestor or current focus. Only inspect exposed focus paths.
   const displayContext = (ev, preferEditable = false) => {
-    const visited = new Set();
-    let target = null, editableTarget = null, sensitive = false;
+    const visited = new Map();
+    let focusOrigins, target = null, editableTarget = null, sensitive = false;
     const inspect = (node) => {
-      let el = unwrapElementNode(node);
-      if (!el || sensitive) return;
-      target ??= el;
-      for (let depth = 0; el && depth < 64; depth++) {
-        // A composed path often repeats ancestors. Still check their exposed
-        // shadow focus even when the ancestor itself has already been seen.
+      const start = unwrapElementNode(node);
+      if (!start || sensitive || focusOrigins?.has(start)) return;
+      target ??= start;
+      let el = start;
+      while (el) {
+        // Parent and shadow-focus edges are distinct: a visited ancestor may
+        // still expose an unchecked editor. Walk each focus edge only once.
+        const origin = focusOrigins?.get(el);
+        if (origin) {
+          sensitive = origin === start;
+          return;
+        }
         const kind = visited.has(el) ? 'none' : classifyKeycastPath(el, visited);
         if (kind === 'sensitive') {
           sensitive = true;
           return;
         }
         if (preferEditable && kind === 'editable') editableTarget ??= el;
-        try { el = el.shadowRoot?.activeElement; } catch { break; }
+        let next;
+        try { next = el.shadowRoot?.activeElement; } catch { break; }
+        if (!next) break;
+        (focusOrigins ??= new Map()).set(el, start);
+        el = next;
       }
     };
     try { inspect(ev?.originalTarget); } catch {}
     try { inspect(ev?.explicitOriginalTarget); } catch {}
     try {
       const path = ev?.composedPath?.();
-      if (Array.isArray(path)) for (const node of path) {
-        inspect(node);
-        if (sensitive) break;
+      if (Array.isArray(path)) {
+        const length = path.length;
+        if (length > MAX_CONTEXT_NODES) sensitive = true;
+        for (let i = 0; i < length && !sensitive; i++) inspect(path[i]);
       }
     } catch {}
     try { inspect(ev?.target); } catch {}
     try { inspect(doc.activeElement); } catch {}
-    if (!sensitive) return { target: editableTarget ?? target };
+    if (!sensitive) {
+      if (!preferEditable) return { target };
+      return { target: editableTarget ?? target, [RESOLVED_KEY_CLASS]: editableTarget ? 'editable' : 'none' };
+    }
     pointerDown = dragging = false;
     stateMachine.clearAll();
     render();
