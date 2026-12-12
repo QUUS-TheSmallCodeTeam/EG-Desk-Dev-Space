@@ -5,6 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import * as Display from '../overlay/resources/EGDeskDisplaySettings.sys.mjs';
+import * as Keycast from '../overlay/resources/EGDeskInputKeycast.sys.mjs';
 import { readCssRules } from '../overlay/resources/EGDeskDesignTokens.sys.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -322,6 +323,97 @@ test('a screen-mode choice saves the merged setting, redraws, and keeps focus on
   assert.equal(key(radios.children[0], 'Escape'), 0, 'Esc still reaches the window');
   assert.equal(saved.length, before);
 });
+
+// Run the display renderer and both persistence paths. Track calls as well as
+// values: even saving the current choice again can detach a composing radio.
+function displayRadios() {
+  const saved = new Map(), effects = [];
+  const prefs = {
+    prefHasUserValue: k => saved.has(k), getStringPref: k => saved.get(k),
+    setStringPref(k, v) { effects.push('write'); saved.set(k, v); },
+    clearUserPref(k) { effects.push('clear'); saved.delete(k); },
+  };
+  let groups, focused;
+  const el = (tag, props = {}, ...children) => ({ props, children,
+    appendChild(child) { children.push(child); }, setAttribute(k, v) { props[k] = v; },
+    focus() { effects.push('focus'); focused = this; },
+  });
+  const contentArea = {
+    replaceChildren(...sections) {
+      effects.push('render'); focused = null;
+      groups = sections.filter(Boolean).flatMap(s => s.children).filter(n => n?.props?.role === 'radiogroup');
+    },
+    querySelector(sel) {
+      return groups.flatMap(g => g.children).find(r => sel === `[data-testid="${r.props.data.testid}"]`);
+    },
+  };
+  const env = {
+    el, contentArea, state: {}, activeTab: 'display', DisplaySettings: Display, servicesRef: () => ({ prefs }),
+    document: { documentElement: fakeRoot() }, window: { addEventListener() {} },
+    syncAllBlankBrowserCardsTheme: () => effects.push('apply'),
+    InputKeycast: { ...Keycast, mountKeycastHud() { effects.push('mount'); return { dispose: () => effects.push('dispose') }; } },
+  };
+  new Function(...Object.keys(env), [
+    slice('  function readDisplaySettings()', '  function prefersReducedMotion()'),
+    slice('  let keycastHudInstance = null;', '  function toggleSideDockFromUserAction()'),
+    slice('    const displayFeedback = ', '    const renderDataTab = '),
+    'renderDisplayTab();',
+  ].join('\n'))(...Object.values(env));
+  const radio = id => contentArea.querySelector(`[data-testid="settings-display-${id}"]`);
+  const press = (key, flags = {}) => {
+    effects.length = 0;
+    focused.props.onkeydown({ key, code: key, ...flags,
+      preventDefault: () => effects.push('prevent'), stopPropagation: () => effects.push('stop') });
+    return effects;
+  };
+  return { saved, radio, press, get focused() { return focused; }, get groups() { return groups; } };
+}
+
+for (const [field, title, ids] of [
+  ['theme', '화면 모드', ['system', 'light', 'dark']],
+  ['motion', '동작 줄이기', ['system', 'reduce']],
+  ['keycast', '키 입력 표시', ['off', 'shortcuts']],
+]) {
+  const keys = ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Home', 'End'];
+  for (const flags of [{ isComposing: true }, { keyCode: 229 }, { which: 229 }, { key: 'Process' }]) {
+    test(`${title} leaves composing radios untouched: ${JSON.stringify(flags)}`, () => {
+      const ui = displayRadios();
+      for (const id of ids) {
+        ui.radio(`${field}-${id}`).props.onclick();
+        const current = ui.focused, stored = [...ui.saved];
+        for (const key of keys) {
+          assert.deepEqual(ui.press(key, flags), [], `${id} ${key}`);
+          assert.equal(ui.focused, current);
+          assert.equal(ui.radio(`${field}-${id}`), current);
+          assert.deepEqual([...ui.saved], stored);
+        }
+      }
+    });
+  }
+  test(`${title} wraps, jumps and restores the checked tab stop without intercepting Tab or Escape`, () => {
+    const ui = displayRadios();
+    ui.radio(`${field}-${ids[0]}`).props.onclick();
+    const first = ids[0], last = ids.at(-1);
+    for (const [key, next] of [['ArrowRight', ids[1]], ['ArrowLeft', first], ['ArrowUp', last],
+      ['ArrowDown', first], ['End', last], ['Home', first], ['Tab', null], ['Escape', null]]) {
+      const current = ui.focused;
+      const effects = ui.press(key);
+      if (!next) {
+        assert.deepEqual(effects, []); assert.equal(ui.focused, current);
+        continue;
+      }
+      assert.deepEqual(effects.slice(0, 2), ['prevent', 'stop']);
+      assert.deepEqual(effects.slice(-2), ['render', 'focus']);
+      const group = ui.groups.find(g => g.props['aria-label'] === title);
+      assert.equal(ui.focused, ui.radio(`${field}-${next}`));
+      assert.deepEqual(group.children.map(r => [r.props.role, r.props['aria-checked'], r.props.tabindex]),
+        ids.map(id => ['radio', String(id === next), id === next ? '0' : '-1']));
+      const value = field === 'keycast' ? ui.saved.get(Keycast.KEYCAST_PREF_KEY) || 'off'
+        : Display.parseDisplaySettings(ui.saved.get(Display.DISPLAY_SETTINGS_PREF))[field];
+      assert.equal(value, next);
+    }
+  });
+}
 
 // DSN-01: EG-Desk's own pages inside frames. The start page follows the
 // chosen screen mode (the Desk copies data-egd-theme onto it); the Terminal is

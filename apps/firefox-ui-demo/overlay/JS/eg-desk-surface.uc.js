@@ -46131,6 +46131,7 @@
           data: { testid: `settings-display-${key}-${choice.id}` },
           onclick: () => choose(choice.id),
           onkeydown: (ev) => {
+            if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
             const next = DisplaySettings.choiceForKey(ids, choice.id, ev.key);
             if (next == null) return;
             ev.preventDefault(); ev.stopPropagation();
@@ -46294,7 +46295,7 @@
                 data: { testid: `settings-display-keycast-${choice.id}` },
                 onclick: () => chooseKeycast(choice.id),
                 onkeydown: (ev) => {
-                  if (ev.isComposing || ev.keyCode === 229 || ev.key === 'Process') return;
+                  if (ev.isComposing || ev.keyCode === 229 || ev.which === 229 || ev.key === 'Process') return;
                   const next = DisplaySettings.choiceForKey(keycastChoices.map(c => c.id), choice.id, ev.key);
                   if (next == null) return;
                   ev.preventDefault(); ev.stopPropagation();
