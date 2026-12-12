@@ -1,0 +1,135 @@
+# EG-Desk Briefing as a Principle & Unified Canvas Design Tools
+
+- **Status**: Proposed Architecture & Sunset Plan (Design Only, 2026-12-13; no runtime code refactored yet)
+- **Trigger**: Owner review of live EG-Desk briefs (`2026-12-13`): *"브리프 구조가 브리프를 쓰는 의미가 없다. 브리프는 별도 시스템이 아니라 Principle이어야 하며, 지금 우리에게 부족한 것은 책상 본체의 디자인 툴이다."*
+- **Supersedes (on implementation)**:
+  - Separate `Visual Brief System v5.6` (`EGDeskBriefSpatialCanvas.sys.mjs` 5,274L + `EGDeskBriefRenderer.sys.mjs` 4,147L + `EGDeskBriefSchema.sys.mjs` 3,509L + `egdesk-brief-*` 1,179L = `14,109` lines)
+  - [`../EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](../EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) and [`../skills/egdesk-visual-brief/SKILL.md`](../skills/egdesk-visual-brief/SKILL.md) (slide-printer MCP model)
+- **Unifies With**:
+  - [`EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./EGDESK_SEMANTIC_METAPHOR_ZOOM.md) (Macro/Meso/Micro Concept Containers & Flow Edges)
+  - [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (`EGDeskEntityFrames.sys.mjs`)
+  - [`EGDESK_AGENT_CAMERA_FOLLOW.md`](./EGDESK_AGENT_CAMERA_FOLLOW.md) (Opt-In Camera Follow & Spatial Zoom Arcs)
+  - [`EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./EGDESK_ANTI_SLOP_IA_CONTRACT.md) (One Job, One Home; Physical-World UX)
+
+---
+
+## 1. 진단: 왜 현재 "Visual Brief System"은 브리프의 의미를 잃었는가
+
+라이브 EG-Desk(`:39218`)에 쌓인 브리프와 14,109줄짜리 브리프 서브시스템을 해부해 보면, 문제는 "내용을 대충 써서"가 아니라 **잘못된 제품 추상화(원리를 별도 시스템으로 굳힌 것)**에서 비롯됐다.
+
+1. **이중 세계관 (`One Job, One Home` 위반)**
+   - 책상 본체에는 이미 1급 엔티티(브라우저·파일·메모·터미널·온톨로지 카드), 기초 도형 7종(`CANVAS_SHAPE_TITLES`: 사각형·원·선·화살표·펜 그림·글자·강조), `Entity Frame`(개념 묶음·Semantic Zoom), 카메라 추종이 있다.
+   - 그런데 "브리프"만 별도의 프레임(`sb-frame`), 별도의 카드(`sb-node`), 별도의 포스트잇(`user-note-*`), 별도의 화살표, 별도의 저장소(`briefs.json`), 별도의 16블록 JSON 스키마를 이중으로 구축해 책상 안에 또 하나의 미니 앱을 띄웠다.
+2. **도구 비대칭이 부른 "채팅 복붙 상자" 퇴화**
+   - 에이전트(MCP/브리지)에게 열린 시각 도구가 `POST /v1/brief/present`(정형 슬라이드 JSON 제출기) 하나뿐이고, 책상 본체의 카드·프레임·도형·커넥터·카메라를 직접 다루는 네이티브 도구는 `0개`다.
+   - 그 결과 에이전트는 책상 위 실제 작업물을 엮어 보여주는 대신, 매번 `hero`(긴 문단) + `checklist/matrix`(글자 표) 2장짜리 완료 보고서를 브리프 박스에 인쇄해 던졌고, 렌더러(`EGDeskBriefSpatialCanvas.sys.mjs:1121-1132`)는 인과가 없는데도 무조건 카드 사이에 빈 `↓` 화살표를 그어 **"마크다운 문서를 네모 박스로 잘라 세로로 이어 붙인 것"**을 만들어냈다.
+3. **시각 표현 부품의 고립 (디자인 툴 부족)**
+   - 책상 본체의 디자인 도구는 단순 그림판 도형 7종뿐인 반면, 비교·차트·타임라인·흐름도·승인 카드 같은 진짜 시각 부품은 전부 `Brief` 시스템 내부 전용으로 갇혀 있어 사람도 에이전트도 일반 책상 도구로 꺼내 쓸 수 없었다.
+4. **폐기하지 않은 문서의 자가 증식 (Ouroboros Calcification)**
+   - `apps/firefox-ui-demo/docs/`에만 `486개`(저장소 전체 약 `600개`)의 문서가 누적되어 있고, 구형 초안과 브리프 가이드/스킬을 삭제·통합하지 않은 채 `v5.5 -> v5.6`으로 계속 덧씌웠다. 새 에이전트 세션이 시작될 때마다 이 문서들이 "별도 브리프 시스템은 핵심 정본"이라는 전제를 주입해 잘못된 구조를 더 비대화시켰다.
+
+---
+
+## 2. 핵심 전환 원칙: Briefing is a Principle, Not a System
+
+> **정의**: **브리핑(Briefing)**은 전용 프레임이나 전용 JSON 앱이 아니다. 사람이나 에이전트가 **책상 본체의 1급 디자인·공간 도구(실물 카드 · 개념 프레임 · 자석 커넥터 · 경량 시각 위젯 · 강조 · 카메라 흐름)**를 조합해, 복잡한 작업의 맥락·인과·비교·결정 지점을 한눈에 이해시키고 바로 행동하게 만드는 **표현 원리(Principle)**이자 **연출 행위**다.
+
+### 브리핑 원리 5계명
+1. **실물 우선 (Real Cards First)**: 설명 대상인 파일·웹페이지·터미널·메모가 이미 책상에 있거나 열 수 있다면, 내용을 텍스트 카드로 요약 복제하지 말고 **실물 카드 자체를 배치하고 커넥터·강조로 짚는다.**
+2. **채팅으로 3줄이면 끝나는 것은 캔버스에 올리지 않는다 (Anti-Text-Dump)**: 커밋 요약, 테스트 통과 수, 단순 상태 보고처럼 공간 배치·인과 흐름·직접 조작이 필요 없는 보고는 채팅에 짧게 남기고 끝낸다.
+3. **의미 없는 화살표 금지 (No Decorative Arrows)**: 카드가 나란히 있다는 이유만으로 `문단1 -> 문단2` 회색 화살표를 긋지 않는다. 커넥터는 실제 인과(`원인 -> 결과`), 전달(`산출물`), 참조(`근거`)가 있을 때만 존재한다.
+4. **사람과 에이전트의 동일 툴셋 (Shared Canvas Tools)**: 에이전트 전용 숨겨진 UI나 전용 카드 타입을 만들지 않는다. 에이전트가 캔버스에 올리는 모든 프레임·커넥터·위젯·메모는 사용자가 직접 드래그·편집·분리·삭제할 수 있는 **완전한 1급 책상 오브젝트**다.
+5. **옵트인 시선 이동 (Opt-In Choreography)**: 에이전트가 캔버스에 흐름을 구성해 두더라도 사용자 카메라를 강제로 뺏지 않는다(철학 #5). 사용자가 `[흐름 따라가기 ▶]`를 누르거나 에이전트 생각 버블을 클릭할 때만 줌인/줌아웃 스토리라인이 재생된다.
+
+---
+
+## 3. 책상 본체 1급 디자인 툴 체계 (Unified Desk Design Primitives)
+
+별도 브리프 시스템을 해체하고, 책상 본체의 디자인·시각화 도구를 아래 **5개 통합 레이어**로 끌어올린다.
+
+| 레이어 | 기존 상태 (분열) | 목표 구조 (책상 본체 단일화) |
+|---|---|---|
+| **1. 실물 작업 카드** | 책상 카드 vs 브리프 전용 `user-note-*` 포스트잇 이중 존재 | 브라우저·파일·터미널·**메모**·온톨로지 카드 단일화 (브리프 전용 포스트잇 폐지) |
+| **2. 개념·그룹 컨테이너** | `EGDeskEntityFrames` vs `sb-frame` 이중 존재 | **`EGDeskEntityFrames` 하나로 통일**. 모든 묶음·Semantic Zoom(Macro/Meso/Micro)·`[펼쳐두기]`·드래그 편입을 단일 엔진으로 처리 |
+| **3. 1급 커넥터 & 주석 도형** | 기초 도형 7종(그림판 수준) + 브리프 전용 `○` 포트 분산 | **자석 포트 커넥터**(카드↔카드, 프레임↔프레임, 단방향/양방향, 1~3단어 전달물 라벨, 상태 펄스: `active`/`done`/`blocked`) + **현장 강조 주석**(`highlight` 영역·콜아웃 핀·자유 화살표)을 책상 1급 오브젝트로 통합 |
+| **4. 공용 시각 위젯 카드 (정예 4종)** | 브리프 시스템 내부에 16종 블록이 갇혀 있음 (텍스트 슬라이드 과잉) | 글자 중복 블록(`hero`, `callout`, 단순 `checklist`)은 폐기. **시각·행동 가치가 분명한 4종만 일반 책상 카드로 승격**: ① **비교/매트릭스(`compare` / `2x2`)** ② **비례 차트/수치(`chart`)** ③ **개념 흐름/타임라인(`diagram`)** ④ **1인칭 승인 영수증(`approval`)** |
+| **5. 시선 흐름 (`Storyline`)** | 브리프 전용 투어 HUD + `EGDeskPreziTour` + `EGDeskAgentCameraFollow` 분산 | 보드 위 임의의 1급 대상(실물 카드·프레임·커넥터·위젯)을 순서대로 엮는 경량 **`Storyline`** (`[{ targetId, zoomLevel, caption }]`) 하나로 통합. `Macro -> Unfold -> Micro -> Macro` 카메라 흐름 재생 |
+
+### 브리프 16블록 정리 기준 (해체 표)
+
+| 기존 브리프 블록 | 판정 | 대체 경로 |
+|---|---|---|
+| `hero`, `callout`, `spotlight` | **폐기** | 채팅 1~3줄 요약 + 책상 실물 카드 배치 및 `highlight`/`Storyline` 포커스 |
+| `checklist` (단순 할일 목록) | **폐기 (메모 통합)** | 책상 1급 메모 카드 체크박스 |
+| `code`, `tabs` (파일 내용 복제) | **폐기 (실물 통합)** | 책상 1급 **파일 카드**(CodeMirror/Diff) 직접 열기 + 해당 줄 하이라이트 |
+| `actions` (별도 버튼 바) | **흡수** | 각 실물 카드·승인 카드의 고유 물리 조작 또는 커넥터/위젯 액션으로 통합 |
+| `compare`, `quadrant`, `checklist(matrix)` | **책상 공용 위젯 ① (`비교 카드`)** | 2개 이상 대안 비교·트레이드오프 시각화 전용 |
+| `bar-chart`, `metrics` | **책상 공용 위젯 ② (`지표·차트 카드`)** | 비례 수치·성능/비용 변화 시각화 전용 |
+| `flow`, `sequence`, `layers`, `timeline` | **책상 공용 위젯 ③ (`도식 카드`)** | 실물 카드로 직접 연결하기 어려운 추상 아키텍처·프로토콜·시간축 표현 시에만 사용 |
+| `approval-receipt` | **책상 공용 위젯 ④ (`승인 카드`)** | 철학 #6 1인칭 불가역 외부 실행 확인 전용 |
+
+---
+
+## 4. 에이전트 캔버스 연출 도구 설계 (MCP / Bridge API 재정의)
+
+에이전트가 "브리프 슬라이드를 인쇄"하는 대신 **책상 위에서 직접 브리핑을 연출**할 수 있도록, 기존 8개 `egdesk_brief_*` 도구를 아래 **6개 책상 네이티브 디자인·연출 도구**로 대체·진화시킨다.
+
+| 도구명 | 역할 | 핵심 안전·품질 제약 |
+|---|---|---|
+| `desk_inspect` | 현재 보드의 열린 카드·프레임·커넥터·시각 위젯·줌·빈 공간 좌표 스냅샷 조회 | PII/시크릿 자동 살균 (`EGDeskTextSanitizer`), 읽기 전용 |
+| `desk_arrange` | 실물 카드 배치·정렬, `Entity Frame` 생성/묶기/풀기/접기/펼치기, 파일·웹 카드 열기 | **기본값: 기존 사용자 카드 위치 보호**(빈 공간에 새 작업 구역 배치; 기존 카드 재배치는 명시적 옵션 + 1회 Undo 스냅샷 필수) |
+| `desk_connect` | 카드↔카드 또는 프레임↔프레임 자석 커넥터 생성·수정·삭제 (`label`, `state`: `idle`/`active`/`done`/`blocked`) | 라벨 없는 무의미한 직렬 화살표 생성 금지; 최대 3단어 전달물 라벨 권장 |
+| `desk_annotate` | 책상 1급 메모 카드, 강조 영역(`highlight`), 화살표(`arrow`), 공용 시각 위젯 4종(`비교`/`차트`/`도식`/`승인`) 생성·수정 | **Anti-Text-Dump 가드**: 본문 문단만 길게 채운 카드·중복 보고 카드 차단; 모든 생성물은 `undoGroupId`로 묶여 `⌘Z` 1회 일괄 되돌리기 가능 |
+| `desk_choreograph` | 책상 위 실제 대상들을 따라가는 `Storyline` (`[{ targetId, zoom: 'macro'\|'meso'\|'micro', caption }]`) 등록·갱신 | 등록만 하고 **카메라를 강제 이동시키지 않음**(철학 #5). 채팅에 1줄 진입 칩(`[책상 흐름 보기 ▶]`)만 제공 |
+| `desk_resource_posture` | 기존 `egdesk_resource_utilization` 유지 (시스템 부하·소멸성 쿼터 상태 조회) | 유료 API 크레딧 보호 및 No Busywork 원칙 유지 |
+
+### 에이전트 브리핑 발동 자가 게이트 (3문항)
+에이전트가 `desk_arrange` / `desk_annotate` / `desk_choreograph`로 브리핑 연출을 구성하기 전, 아래 세 질문 중 **최소 하나 이상이 참**이어야 한다:
+1. **실물 연결**: 설명에 책상 위 실물 카드(파일·웹·터미널·메모) 2개 이상 또는 인과 흐름이 관여하는가?
+2. **시각 우위**: 글로 읽는 것보다 공간 배치·연결선·비교표·비례 차트·도식으로 볼 때 3배 이상 빨리 이해되는가?
+3. **현장 행동**: 사용자가 캔버스에서 직접 클릭·줌인·편집·승인(철학 #6)해야 할 지점이 있는가?
+
+셋 다 아니면 **캔버스에 아무것도 띄우지 않고 채팅에 3줄 이내로 답한다.**
+
+---
+
+## 5. 기존 14,109줄 Brief 서브시스템 해체·전환 로드맵
+
+한 번에 14,000줄을 끊어 테스트를 깨뜨리지 않고, **4단계 무중단 흡수 -> 삭제** 순서로 진행한다.
+
+- **Phase 0 · 설계 확정 & 라이브 청소 (코드 무변경)**
+  1. 본 설계안의 열린 결정(§7)을 사용자와 확정한다.
+  2. 라이브 `:39218`에 쌓여 있는 구형 완료 보고 브리프 13건을 정리한다.
+  3. 기존 `EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`와 `SKILL.md` 상단에 `Superseded by EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md` 경고를 붙여, 구현 전까지 새 에이전트가 구형 `hero + matrix` 브리프를 찍어내지 않도록 차단한다.
+- **Phase 1 · 책상 본체 디자인 툴 승격 (`Entity Frame` + 자석 커넥터 + 공용 위젯 4종)**
+  1. 카드↔카드 / 프레임↔프레임 자석 포트(`○`) 커넥터를 `EGDeskBriefSpatialCanvas.sys.mjs`에서 분리해 책상 본체 레이어(`EGDeskEntityFrames.sys.mjs` + `eg-desk-surface.uc.js`)로 통합한다.
+  2. `EGDeskBriefRenderer.sys.mjs`에서 정예 4종 위젯(`비교`, `차트`, `도식`, `승인`)만 독립 순수 ES 모듈(`EGDeskVisualWidgets.sys.mjs`)로 추출해 책상 1급 카드로 등록한다.
+  3. 캔버스 하단/보조 툴바에서 사람도 직접 `커넥터`, `강조`, `그룹 프레임`, `메모`를 1동작으로 쓸 수 있게 연결한다.
+- **Phase 2 · 에이전트 `desk_*` 연출 도구 6종 & 단일 `Storyline` 연결**
+  1. `helper/`에 `desk_inspect / desk_arrange / desk_connect / desk_annotate / desk_choreograph / desk_resource_posture` HTTP + MCP 브리지를 추가한다.
+  2. `EGDeskAgentCameraFollow.sys.mjs`와 `Entity Frame` Semantic Zoom이 `Storyline`을 직접 재생하도록 통합하고, 상표 중립 명칭(`EGDeskSpatialTour`)으로 정리한다.
+  3. `undoGroupId` 기반 1-클릭/단축키 일괄 되돌리기와 실 헤드리스 Gecko + Blind Visual Auditor 검증을 통과시킨다.
+- **Phase 3 · 구 `Visual Brief` 별도 시스템 완전 삭제 (약 `-11,000줄` 순감)**
+  1. `EGDeskBriefSpatialCanvas.sys.mjs`, `EGDeskBriefSchema.sys.mjs`, `EGDeskBriefRenderer.sys.mjs` 잔여분, `egdesk-brief-store.mjs`, `egdesk-brief-http.mjs`, `sb-frame`/`sb-node` CSS·DOM·별도 `briefs.json`을 제거한다.
+  2. 구 브리프 전용 테스트·가이드·스킬을 정리하고, 새 `egdesk-desk-briefing` 스킬(원리 + `desk_*` 6도구)로 교체한다.
+
+---
+
+## 6. 문서 부채 정리(Deletion & Sunset) 원칙
+
+"문서 지울 것을 안 지워서 이런 실수가 생긴 것인가?"에 대한 구조적 대책이다. (2026-12-13 실측: `apps/firefox-ui-demo/docs/` **486개**, `docs/` **68개**, `ideas/` **43개**.)
+
+1. **Git 이력을 믿고 작업 트리에서 과감히 삭제한다**:
+   - 과거 라운드의 일회성 감사 로그(`apps/firefox-ui-demo/docs/decision-loop/reports/` 수백 개)와 이미 대체된 초기 초안(`RESEARCH.md`, `CODEX_HUD_DESIGN_V1.md`, `NEXT_CONVERSATION_FIRST_PLAN.md` 등)은 Git 히스토리에 영구 보존된다. 작업 트리에 남겨두면 에이전트 검색(`grep`) 오염과 잘못된 추상화 고착만 유발한다.
+2. **현행(Active) 설계 문서 상한선 (`<= 12개`)**:
+   - 새 철학이나 통합 구조가 기존 시스템을 대체하면, 기존 문서를 "v5.5 -> v5.6"으로 덧씌우지 않고 **폐기(Sunset) 후 삭제**한다. (테스트 고정 문서는 반드시 테스트와 함께 정리한다.)
+3. **문서 상태 3단 경계 강제**:
+   - 모든 설계 문서는 상단 1줄에 `Locked (확정·구현 완료)` / `Proposed (설계안·미구현)` / `Sunset (폐기 예정·참조 금지)` 중 하나를 명시해, 에이전트가 설계안이나 폐기 문서를 현행 규칙으로 오독하는 일을 막는다.
+
+---
+
+## 7. 구현 착수 전 확인이 필요한 결정 3가지
+
+1. **기존 라이브 브리프 정리**: 지금 라이브 `:39218`에 쌓인 구형 보고 브리프 13건은 바로 비워도 되는지?
+2. **에이전트 캔버스 배치 권한 경계**: `desk_arrange`가 브리핑을 연출할 때, **① 사용자가 이미 놓아둔 카드는 건드리지 않고 빈 구역에 새 카드·프레임만 구성(기본 권장)**할지, 아니면 **② `⌘Z` 1회 복구 보장을 전제로 기존 카드 재정렬까지 허용**할지?
+3. **구형 문서·리포트 대청소 범위**: Phase 0/3에서 `decision-loop/reports/` 과거 리포트와 대체 완료된 초안 문서들을 실제로 `git rm`으로 작업 트리에서 삭제(Git 이력 보존)할지?
