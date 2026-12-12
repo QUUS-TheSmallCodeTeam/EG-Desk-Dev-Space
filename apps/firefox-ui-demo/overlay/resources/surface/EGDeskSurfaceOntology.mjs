@@ -1440,6 +1440,7 @@ export function createOntologyZone(deps) {
   function cancelGraphPendingClick(v2) {
     if (!v2) return;
     v2._lastGraphClickNodeId = null;
+    v2._graphNativeClick = null;
     v2._lastGraphClickAt = 0;
     if (!v2._graphPendingClick) return;
     clearTimeout(v2._graphPendingClick.timer);
@@ -1649,6 +1650,10 @@ export function createOntologyZone(deps) {
     };
 
     let dragState = null;
+    let releasedPointer = null;
+    // Old handlers may still run after an SVG rebuild or a fresh authorization.
+    const isCurrentGraph = () => svg.isConnected !== false
+      && stage.querySelector?.('[data-testid="ontology-visual-graph-svg"]') === svg;
     const stopActiveDrag = () => {
       if (!dragState) {
         if (v2._stopVisualGraphDrag === stopActiveDrag) v2._stopVisualGraphDrag = null;
@@ -1678,6 +1683,7 @@ export function createOntologyZone(deps) {
     }, edgeGroup, nodeGroup);
 
     const syncCameraDom = () => {
+      v2._graphNativeClick = null;
       cameraGroup.setAttribute('transform', visualGraphCameraTransform(cam, vb.width, vb.height, vb.x, vb.y, layoutMetrics));
       if (cameraGroup.dataset) {
         cameraGroup.dataset.zoom = cam.zoom.toFixed(2);
@@ -1733,14 +1739,39 @@ export function createOntologyZone(deps) {
       }
     };
 
-    const onDragEnd = () => {
+    const onDragEnd = (ev) => {
       if (dragState?.moved) {
+        cancelGraphPendingClick(v2);
         if (dragState.kind === 'node') {
           v2._suppressGraphNodeClick = dragState.nodeId;
           v2._lastGraphNodeDragAt = Date.now();
         } else {
           v2._suppressGraphBgClick = true;
         }
+      } else if (dragState?.kind === 'node' && dragState.inputMode === 'pointer'
+        && Number.isInteger(dragState.pointerId) && dragState.pointerId >= 0 && dragState.pointerId === ev.pointerId
+        && dragState.pointerType === ev.pointerType && ev.isPrimary !== false && (ev.button == null || ev.button === 0)) {
+        // A release belongs only to the click dispatched with that input. Expire
+        // an unconsumed release, not the OS interval between completed clicks.
+        const { win } = dragState;
+        const previous = v2._graphNativeClick;
+        const release = { nodeId: dragState.nodeId, id: ev.pointerId, type: ev.pointerType, x: ev.clientX, y: ev.clientY };
+        releasedPointer = release;
+        const expire = () => {
+          if (releasedPointer !== release) return;
+          release.clear();
+          if (isCurrentGraph() && v2._graphNativeClick === previous) {
+            v2._graphNativeClick = null;
+            v2._lastGraphClickNodeId = null;
+          }
+        };
+        const timer = setTimeout(expire, 0);
+        release.clear = () => {
+          releasedPointer = null;
+          clearTimeout(timer);
+          win?.removeEventListener?.('blur', expire);
+        };
+        win?.addEventListener?.('blur', expire);
       }
       stopActiveDrag();
     };
@@ -1751,9 +1782,19 @@ export function createOntologyZone(deps) {
     };
 
     const beginDrag = (stateObj, ev) => {
-      if (ev?.button != null && ev.button !== 0) return;
+      if (!isCurrentGraph()) return;
+      if (ev?.button != null && ev.button !== 0) {
+        v2._graphNativeClick = null;
+        return;
+      }
       // Avoid double-binding when browser fires synthetic mousedown right after pointerdown
       if (ev?.type === 'mousedown' && dragState?.inputMode === 'pointer') return;
+      // Drag suppression belongs to its own release, not to a future press.
+      v2._suppressGraphNodeClick = null;
+      if (dragState || releasedPointer || stateObj.kind !== 'node' || stateObj.nodeId !== v2._lastGraphClickNodeId) {
+        v2._graphNativeClick = null;
+      }
+      releasedPointer?.clear();
       stopActiveDrag();
       const inputMode = ev?.type === 'pointerdown'
         ? 'pointer'
@@ -1764,6 +1805,8 @@ export function createOntologyZone(deps) {
         ...stateObj,
         inputMode,
         seenPointerMove: false,
+        pointerId: ev?.isPrimary === false ? null : ev?.pointerId,
+        pointerType: ev?.pointerType,
         doc,
         win,
         startX: Number(ev?.clientX) || 0,
@@ -1803,31 +1846,69 @@ export function createOntologyZone(deps) {
       return true;
     };
 
+    // OS click counts can span more than the layout hold window. Only compare
+    // completed presses on the same live subject at the same screen position;
+    // never extend the hold or retain a DOM node or a graph response across renders.
+    const nativeClickSite = (node, ev, release) => {
+      if (!release || release.nodeId !== node.id || node.kind !== 'subject' || !node.subjectId
+        || (ev.detail !== 1 && ev.detail !== 2) || ev.isPrimary === false
+        || ev.clientX !== release.x || ev.clientY !== release.y
+        || (ev.pointerId != null && ev.pointerId !== release.id)
+        || (ev.pointerType && ev.pointerType !== release.type)
+        || !Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)
+        || searchQuery || v2.searchQuery || v2.searchComposing || v2.viewMode !== 'graph' || v2.debugMode
+        || frameGraphByState.get(localState) !== graph || recordLinks?.humanMapOn?.() !== true) return null;
+      const target = nodeElMap.get(node.id);
+      if (target.isConnected === false) return null;
+      let position;
+      if (target.getScreenCTM) {
+        const matrix = target.getScreenCTM();
+        if (!matrix) return null;
+        position = [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
+        if (!position.every(Number.isFinite)) return null;
+      } else {
+        position = [target.getAttribute('transform'), cameraGroup.getAttribute('transform'), viewBoxAttr];
+      }
+      return [node.subjectId, release.id, release.type, ev.clientX, ev.clientY, ...position];
+    };
+
     const activateGraphNode = (node, ev) => {
       ev?.stopPropagation?.();
-      if (v2._suppressGraphNodeClick === node.id) {
+      if (!isCurrentGraph()) return;
+      const release = releasedPointer;
+      release?.clear();
+      const nowMs = Date.now();
+      const dragClick = v2._suppressGraphNodeClick === node.id && ev?.type === 'click'
+        && ev.detail !== 0 && nowMs - v2._lastGraphNodeDragAt <= graphDoubleClickMs;
+      v2._suppressGraphNodeClick = null;
+      if (dragClick) {
         cancelGraphPendingClick(v2);
-        v2._suppressGraphNodeClick = null;
         return;
       }
-      const nowMs = Date.now();
       const pointer = ev?.type === 'click' && ev.detail !== 0 && (ev.button == null || ev.button === 0);
+      const site = pointer ? nativeClickSite(node, ev, release) : null;
+      const previous = v2._graphNativeClick;
+      const nativePair = ev?.detail === 2 && site && previous && site.length === previous.length
+        && site.every((value, i) => value === previous[i]);
       const isSecondClick = pointer && v2.graphCardOpen && v2.graphSelectedNodeId === node.id
-        && v2._lastGraphClickNodeId === node.id && nowMs - v2._lastGraphClickAt <= graphDoubleClickMs;
+        && v2._lastGraphClickNodeId === node.id && (nowMs - v2._lastGraphClickAt <= graphDoubleClickMs || nativePair);
       if (isSecondClick && node.kind === 'subject' && !node.isLiveResource && node.subjectId) {
         if (tryPromoteSubjectNode(node)) return;
       }
       cancelGraphPendingClick(v2);
-      if (pointer) {
+      // A rejected continuation cannot become click one of the next gesture.
+      const firstClick = pointer && (ev.detail == null || ev.detail === 1);
+      if (firstClick) {
         v2._lastGraphClickNodeId = node.id;
         v2._lastGraphClickAt = nowMs;
+        if (ev.detail === 1) v2._graphNativeClick = site;
       }
       // Keep the newly opened detail out of the second click's path, including
       // already-selected subjects. Use client space so canvas zoom cancels out.
       const rect = pointer && node.kind === 'subject' ? svg.getBoundingClientRect?.() : null;
       v2._graphCardOpposite = Boolean(rect && (narrowGraphCard || ev.clientX < rect.left + rect.width / 2)
         && ev.clientY > rect.top + rect.height / 2);
-      if (pointer && node.kind === 'subject' && node.id !== gvm.focusedSubjectId) {
+      if (firstClick && node.kind === 'subject' && node.id !== gvm.focusedSubjectId) {
         const pending = { nodeId: node.id, hub: gvm.focusedSubjectId, query: searchQuery };
         v2._graphPendingClick = pending;
         pending.timer = setTimeout(() => {
@@ -2960,6 +3041,7 @@ export function createOntologyZone(deps) {
         const topicButtonsById = new Map();
         const topicTabIdFor = (topic, idx) => `egd-ontology-human-tab-${humanCardSlug}-${idx}-${String(topic.id || idx).replace(/[^A-Za-z0-9_-]/g, '_')}`;
         const activateTopic = (topicId) => {
+          v2._graphNativeClick = null;
           v2.humanSubjectId = topicId;
           v2.graphSelectedNodeId = topicId;
           v2.humanSelectedKey = null;
@@ -3094,6 +3176,7 @@ export function createOntologyZone(deps) {
           data: { testid: 'ontology-human-search' },
           oncompositionstart: () => {
             if (staleWikiInput()) return;
+            v2._graphNativeClick = null;
             v2.searchComposing = true;
             if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload({ composing: true });
           },
@@ -3108,6 +3191,7 @@ export function createOntologyZone(deps) {
             ev?.stopPropagation?.();
             if (staleWikiInput()) return;
             const nextVal = String(ev?.target?.value ?? '');
+            v2._graphNativeClick = null;
             v2.searchQuery = nextVal;
             if (ev?.isComposing || v2.searchComposing) {
               if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload({ composing: true });

@@ -3381,3 +3381,172 @@ test('Graph authority: late startup and diagnostic replies cannot overwrite a ne
   assert.deepEqual(store.listConceptLinks(), []);
   assert.deepEqual(details, []);
 });
+
+// Exercise pointerdown/up as well as click: a native sequence may outlast the
+// short window used to keep the old hub stationary after an SVG rebuild.
+for (const action of ['omitted drag click', 'native', 'ordinary', 'expired', 'other pointer', 'other location',
+  'other type', 'other subject', 'third click', 'no first count', 'cancel', 'close', 'switch', 'search',
+  'reload', 'camera reset', 'relocated node', 'keyboard', 'drag click', 'topic tab', 'active search',
+  'stationary matrix', 'moved matrix', 'missing matrix', 'mouse click', 'missing press', 'different release', 'blur']) {
+  test(`Graph pointer pair: ${action}`, async t => {
+    const { node, cardEl, cardBody, details, pulses, flights, fakeDoc } = await graphJumpHarness(t);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+    const tick = ms => t.mock.timers.tick(ms);
+    const id = 'company-server';
+    const point = { button: 0, pointerId: 7, pointerType: 'mouse', clientX: 400, clientY: 280 };
+    const control = key => cardBody.querySelector(`[data-testid="ontology-${key}"]`);
+    const press = (target, coords = point) => target.dispatchEvent({ type: 'pointerdown', ...coords });
+    const release = (type, coords = point) => fakeDoc.dispatchDocEvent({ type, ...coords });
+    const click = (detail, target = node(id), coords = point) => {
+      if (action.endsWith('matrix')) {
+        target.getScreenCTM = () => action === 'missing matrix' ? null
+          : { a: 1, b: 0, c: 0, d: 1, e: action === 'moved matrix' && detail === 2 ? 430 : 400, f: 280 };
+      }
+      if (detail !== 2 || action !== 'missing press') {
+        press(target, coords);
+        release('pointerup', action === 'different release' && detail === 2 ? { ...coords, pointerId: 8 } : coords);
+      }
+      const event = { type: 'click', ...coords, detail };
+      if (action === 'mouse click') { delete event.pointerId; delete event.pointerType; }
+      target.dispatchEvent(event);
+      return target;
+    };
+    assert.equal(node(id).dataset.selected, 'true');
+    if (action.endsWith('drag click')) {
+      const dragged = node(id), before = dragged.getAttribute('transform');
+      const moved = { ...point, clientX: point.clientX + 40 };
+      press(dragged); release('pointermove', moved); release('pointerup', moved);
+      assert.notEqual(dragged.getAttribute('transform'), before);
+      if (action === 'drag click') {
+        dragged.dispatchEvent({ type: 'click', ...moved, detail: 1 });
+        dragged.dispatchEvent({ type: 'dblclick', ...moved, detail: 2 });
+        assert.equal(node(id), dragged, 'no rebuild on drag click');
+        assert.equal(details.length, 0);
+      }
+      tick(522);
+    }
+    const search = value => {
+      const input = control('human-search');
+      input.value = value; input.dispatchEvent({ type: 'input' });
+    };
+    if (action === 'active search') search('서버');
+    const first = click(action === 'no first count' ? 2 : 1);
+    assert.notEqual(node(id), first, 'the next first click must not be swallowed');
+    assert.equal(details.length, 0);
+    if (action === 'cancel') { press(node(id)); release('pointercancel'); }
+    if (action === 'close') clickEl(control('graph-node-card-close'));
+    if (action === 'switch') { clickEl(control('view-tab-list')); clickEl(control('view-tab-graph')); }
+    if (action === 'camera reset') { clickEl(control('graph-zoom-in')); clickEl(control('graph-fit')); }
+    if (action === 'search') { search('서버'); search(''); }
+    if (action === 'blur') { press(node(id)); fakeDoc.defaultView.dispatchWinEvent({ type: 'blur' }); }
+    if (action === 'topic tab') {
+      const tab = cardBody.querySelectorAll('[data-testid="ontology-human-topic"]').find(n => n.dataset.subjectId === id);
+      assert.ok(tab); clickEl(tab);
+    }
+    if (action === 'reload') await cardEl._ontologyReload();
+    if (action === 'keyboard') node(id).dispatchEvent({ type: 'keydown', key: 'Enter' });
+    if (action === 'relocated node') {
+      // A different hub can move the projected node even with identical pointer coordinates.
+      tick(511);
+      const before = click(1, node('orion-qa')).getAttribute('transform');
+      tick(511);
+      assert.notEqual(node('orion-qa').getAttribute('transform'), before);
+    } else tick(action.endsWith('drag click') ? 100 : action === 'ordinary' ? 450 : 511);
+    const coords = { ...point };
+    if (action === 'other location') coords.clientX += 30;
+    if (action === 'other pointer') coords.pointerId++;
+    if (action === 'other type') coords.pointerType = 'pen';
+    const count = ['ordinary', 'expired'].includes(action) ? 1 : action === 'third click' ? 3 : 2;
+    const target = node(['other subject', 'relocated node'].includes(action) ? 'orion-qa' : id);
+    click(count, target, coords);
+    const expected = ['native', 'ordinary', 'drag click', 'omitted drag click', 'stationary matrix', 'mouse click'].includes(action) ? 1 : 0;
+    assert.equal(details.length, expected, 'promotion occurs on the second click, never on dblclick');
+    if (expected) {
+      assert.equal(node(id), target, 'promotion does not replace the active target');
+      assert.equal(details[0].subjectId, id);
+      assert.equal(details[0].graphJump, true);
+    }
+    target.dispatchEvent({ type: 'dblclick', ...coords, detail: 2 });
+    assert.deepEqual([details.length, pulses.length, flights.length], [expected, expected, expected]);
+  });
+}
+
+for (const action of ['forgotten release', 'unmatched release', 'delayed first click', 'missing first press',
+  'missing first click', 'new press', 'other release position', 'other click pointer', 'blur after up', 'close after up']) {
+  test(`Graph release: ${action} cannot authorize a later click`, async t => {
+    const { node, cardBody, fakeDoc, details, pulses, flights } = await graphJumpHarness(t);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+    const tick = ms => t.mock.timers.tick(ms);
+    const target = () => node('company-server');
+    const point = { button: 0, pointerId: 7, pointerType: 'mouse', isPrimary: true, clientX: 430, clientY: 240 };
+    const fire = (type, detail, props) => target().dispatchEventWithPropagation({ type, ...point, detail, ...props });
+    const pressAndRelease = props => {
+      for (const type of ['pointerdown', 'mousedown']) fire(type, 1, props);
+      for (const type of ['pointerup', 'mouseup']) fakeDoc.dispatchDocEvent({ type, ...point, ...props });
+    };
+    const blurListeners = fakeDoc.defaultView.winListenerCount('blur');
+    if (action !== 'missing first press') pressAndRelease();
+    if (action === 'delayed first click') tick(60000);
+    if (action !== 'missing first click') fire('click', 1);
+    const orphan = ['forgotten release', 'unmatched release', 'new press'].includes(action);
+    tick(orphan ? 105 : 511);
+    pressAndRelease(action === 'other release position' ? { clientX: 460 } : {});
+    if (orphan) tick(action === 'forgotten release' ? 60000 : 511);
+    if (action === 'new press') pressAndRelease();
+    if (action === 'blur after up') fakeDoc.defaultView.dispatchWinEvent({ type: 'blur' });
+    if (action === 'close after up') clickEl(cardBody.querySelector('[data-testid="ontology-graph-node-card-close"]'));
+    fire('click', 2, action === 'other click pointer' ? { pointerId: 8 } : {});
+    fire('dblclick', 2);
+    assert.deepEqual([details.length, pulses.length, flights.length], [0, 0, 0]);
+    tick(511);
+    pressAndRelease(); fire('click', 1);
+    assert.equal(details.length, 0);
+    tick(511);
+    pressAndRelease(); fire('click', 2); fire('dblclick', 2);
+    assert.equal(fakeDoc.defaultView.winListenerCount('blur'), blurListeners);
+    assert.deepEqual([details.length, pulses.length, flights.length], [1, 1, 1]);
+  });
+}
+
+for (const action of ['expired', 'one minute', 'blur', 'immediate blur', 'missing click', 'escape',
+  'detached first', 'detached second', 'detached during pair']) {
+  test(`Graph continuation: ${action} cannot seed or consume the next pointer pair`, async t => {
+    const { node, cardEl, toggle, fakeDoc, details, pulses, flights } = await graphCapabilityHarness(t, true, () => okJson(makeRichGraph()));
+    const current = () => node('company-server');
+    const old = current();
+    const detached = action.startsWith('detached');
+    if (detached) {
+      toggle(false); await settled(); assert.ok(!current());
+      toggle(true); await settled(); assert.ok(current() && current() !== old);
+    }
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+    const tick = ms => t.mock.timers.tick(ms);
+    const point = { button: 0, pointerId: 7, pointerType: 'mouse', isPrimary: true, clientX: 430, clientY: 240 };
+    const fire = (target, type, detail) => target.dispatchEventWithPropagation({ type, ...point, detail });
+    const press = target => {
+      for (const type of ['pointerdown', 'mousedown']) fire(target, type, 1);
+      for (const type of ['pointerup', 'mouseup']) fakeDoc.dispatchDocEvent({ type, ...point });
+    };
+    const tap = () => { press(current()); fire(current(), 'click', 1); };
+    const during = action === 'detached during pair';
+    if (!detached || during) tap();
+    assert.equal(details.length, 0);
+    if (detached) {
+      const live = current();
+      press(old); fire(old, 'click', action === 'detached first' ? 1 : 2);
+      assert.equal(current(), live, 'a detached handler cannot render an old graph over the new one');
+    } else {
+      tick(105); press(current());
+      if (action.endsWith('blur')) fakeDoc.defaultView.dispatchWinEvent({ type: 'blur' });
+      if (action !== 'immediate blur') tick(action === 'one minute' ? 60000 : 511);
+      if (action !== 'missing click') fire(current(), 'click', 2);
+      if (action === 'escape') cardEl.dispatchEvent({ type: 'keydown', key: 'Escape' });
+    }
+    assert.equal(details.length, 0);
+    tick(40); tap();
+    assert.equal(details.length, during ? 1 : 0, 'only a fresh pair promotes');
+    if (!during) { tick(40); tap(); }
+    fire(current(), 'dblclick', 2);
+    assert.deepEqual([details.length, pulses.length, flights.length], [1, 1, 1]);
+  });
+}
