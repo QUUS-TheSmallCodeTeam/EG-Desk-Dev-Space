@@ -4225,7 +4225,7 @@ export function createOntologyZone(deps) {
           ? deps.onPromoteEntityFrame
           : (typeof recordLinks?.promoteEntityFrame === 'function' ? recordLinks.promoteEntityFrame : null);
         const mountVisualGraphSection = () => {
-          if (!graphViewActive || typeof mapV2.buildOntologyVisualGraphModel !== 'function') return;
+          if (!graphViewActive || typeof mapV2.buildOntologyVisualGraphModel !== 'function') return null;
           const visualGraphEl = buildVisualGraphSection({
             hvmOpts,
             stage,
@@ -4250,6 +4250,7 @@ export function createOntologyZone(deps) {
             },
           });
           if (visualGraphEl) mainChildren.push(visualGraphEl);
+          return visualGraphEl || null;
         };
         let copySummaryBtn = null;
         if (resourceTimelineActive && typeof mapV2.buildResourceTimelineModel === 'function') {
@@ -4725,7 +4726,7 @@ export function createOntologyZone(deps) {
           }
         } else if (hvm.isEmpty || !hvm.focusedTopic) {
           if (v2.searchQuery) {
-            mainChildren.push(el('div', { class: 'egd-ontology-human-empty egd-ontology-human-search-empty', data: { testid: 'ontology-human-empty' } },
+            const emptyBanner = el('div', { class: 'egd-ontology-human-empty egd-ontology-human-search-empty', data: { testid: 'ontology-human-empty' } },
               el('span', {}, H.emptySearch(v2.searchQuery)),
               el('button', {
                 type: 'button',
@@ -4738,8 +4739,13 @@ export function createOntologyZone(deps) {
                   humanRerender();
                 },
               }, H.clearSearch),
-            ));
-            mountVisualGraphSection();
+            );
+            const mountedGraph = mountVisualGraphSection();
+            const graphMatchCount = Number(mountedGraph?.dataset?.searchMatches || 0);
+            if (!(graphMatchCount > 0)) {
+              if (mountedGraph) mainChildren.splice(mainChildren.indexOf(mountedGraph), 0, emptyBanner);
+              else mainChildren.push(emptyBanner);
+            }
           } else if (v2.humanFilter === 'conflicts' || v2.humanHideSuperseded === true || (v2.humanSliceFilter && v2.humanSliceFilter !== 'all')) {
             mainChildren.push(el('div', { class: 'egd-ontology-human-empty egd-ontology-human-search-empty', data: { testid: 'ontology-human-empty' } },
               el('span', {}, H.filterEmpty),
