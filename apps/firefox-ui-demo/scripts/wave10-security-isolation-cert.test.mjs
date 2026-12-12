@@ -168,12 +168,11 @@ test('Wave 10 MAJOR-3: behavioral proof that detachBoardThread() survives normal
   assert.equal(sandbox.state.codex.hudView, 'list');
 });
 
-test('Wave 10 NEW-MAJOR-1 + Nit #2: Ontology Graph real sequential double-click (with DOM rebuild) promotes frame while drag suppresses it, and Canvas Tour keeps stop.blockId highlighted', () => {
+test('Wave 10 NEW-MAJOR-1 + Nit #2: Ontology Graph real sequential double-click (with DOM rebuild) promotes frame while drag suppresses it, and Canvas Tour keeps stop.blockId highlighted', async t => {
   // Verify EGDeskSurfaceOntology source carries real-browser sequential click-2 & drag suppression
   const ontoSrc = fs.readFileSync(path.join(APP_ROOT, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'), 'utf8');
   assert.ok(ontoSrc.includes('v2._lastGraphNodeDragAt = Date.now()'), 'drag end records drag timestamp');
   assert.ok(ontoSrc.includes('tryPromoteSubjectNode'), 'centralized drag-safe & deduped promote helper present');
-  assert.ok(ontoSrc.includes('Number(ev?.detail) >= 2'), 'click #2 triggers promote BEFORE humanRerender destroys gNode');
   assert.ok(ontoSrc.includes("opacity: '1'"), 'cartographic label-bg pill is 100% opaque to block dashed line bleed');
 
   // Verify Nit #2: Canvas Tour preserves stop.blockId active highlight even when stop.blockId is not in brief.steps[*].blockIds
@@ -239,4 +238,121 @@ test('Wave 10 NEW-MAJOR-1 + Nit #2: Ontology Graph real sequential double-click 
   assert.equal(stop2Node.dataset.briefActive, 'true', 'Active Canvas Tour stop block MUST stay highlighted even when steps[*].blockIds differs');
   assert.equal(view.element.querySelector('[data-testid="vbrief-step-counter"]').textContent, '2 / 2');
   view.destroy();
+
+  // As in the visual graph jump tests, drive the real zone through its SVG handlers.
+  // Reuse the tour DOM above; clearing the stage must actually detach its old subtree.
+  const { createOntologyZone } = await import('../overlay/resources/surface/EGDeskSurfaceOntology.mjs');
+  const mapV2 = await import('../overlay/resources/EGDeskOntologyMapV2.sys.mjs');
+  const el = (tag, props = {}, ...children) => {
+    const n = makeEl(tag);
+    n.className = props.class || '';
+    n.classList = new Set(n.className.split(' '));
+    n.classList.contains = key => n.classList.has(key);
+    n.classList.remove = key => n.classList.delete(key);
+    Object.assign(n.dataset, props.data);
+    Object.assign(n.style, props.style, { setProperty(k, v) { this[k] = v; } });
+    for (const [key, val] of Object.entries(props)) {
+      if (key.startsWith('on') && typeof val === 'function') n.addEventListener(key.slice(2), val);
+      else if (typeof val === 'string') n.setAttribute(key, val);
+    }
+    Object.defineProperty(n, 'textContent', { set() { n.replaceChildren(); } });
+    n.append(...children.flat().filter(c => c && typeof c === 'object'));
+    return n;
+  };
+  const graph = { mapV2: true, schemaVersion: 3, edges: [], snapshots: [], occurrences: [], referenceEdges: [],
+    nodes: ['a', 'b'].map(id => ({ id, label: id, type: 'world_subject', layer: 'virtual' })) };
+  const binding = { version: 1, profileId: 'a'.repeat(64), token: 'b'.repeat(64) };
+  const oldDoc = globalThis.document;
+  const events = globalThis.document = Object.assign(new EventTarget(), doc);
+  const cleanup = [], promotions = [];
+  t.after(() => {
+    try { for (const fn of cleanup) fn(); }
+    finally { if (oldDoc === undefined) delete globalThis.document; else globalThis.document = oldDoc; }
+  });
+  t.mock.method(globalThis, 'fetch', async url => ({ ok: true, status: 200, headers: { get: () => binding.profileId },
+    json: async () => String(url).endsWith('egdesk-ontology-binding.json') ? binding : graph }));
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const content = el('div');
+  const subject = () => content.querySelectorAll('[data-testid="ontology-graph-node"]').find(n => n.dataset.nodeId === 'b');
+  createOntologyZone({
+    ONTOLOGY_GRAPH_URL: 'https://example.invalid/ontology/graph', el, svgEl: el, allocCardSeq: () => 1,
+    focusCanvasCard() {}, focusOpenSourceCard: () => null, raiseCardZ: () => 1, singletonSourceRef: () => ({}),
+    resolveCanvasCardPlacement: () => ({ x: 0, y: 0, width: 1080, height: 720 }),
+    revealPlacedCanvasCard() {}, syncOntologyPresentationState() {},
+    spawnDeskWindowShell: () => ({ root: el('div'), slots: { identity: el('div'), content }, onResize() {}, registerCleanup: fn => cleanup.push(fn) }),
+    ontologyRecordLinks: { mapV2Module: () => mapV2, designOn: () => true, humanMapOn: () => true,
+      promoteEntityFrame(detail) { promotions.push({ detail, mounted: subject() }); } },
+  }).spawnOntologyMapCard({ subjectId: 'a' });
+  await new Promise(resolve => setImmediate(resolve));
+  const point = { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 100, clientY: 120 };
+  const send = (type, props = {}) => subject().dispatchEvent({ type, ...point, ...props, stopPropagation() {}, preventDefault() {} });
+  const end = (type, extra) => events.dispatchEvent(Object.assign(new Event(type), point, extra));
+  const click = (detail = 1) => { send('pointerdown'); end('pointerup'); send('click', { detail }); };
+  const later = () => t.mock.timers.tick(500);
+  const first = subject();
+  assert.equal(first?.dataset.selected, 'false');
+  click();
+  const second = subject();
+  assert.equal(second?.dataset.selected, 'true');
+  assert.notEqual(first, second);
+  assert.ok(!content.querySelectorAll('[data-testid="ontology-graph-node"]').includes(first));
+  assert.equal(promotions.length, 0, 'one click only selects');
+  click(1); // A rebuilt SVG target can restart the native click count.
+  assert.equal(promotions.length, 1);
+  assert.equal(promotions[0].detail.subjectId, 'b');
+  assert.equal(promotions[0].detail.graphJump, true);
+  assert.equal(promotions[0].mounted, second, 'promote before replacing the second target');
+  send('dblclick', { detail: 2 });
+  assert.equal(promotions.length, 1, 'native dblclick cannot promote twice');
+  later(); click(); t.mock.timers.tick(511); click(1);
+  assert.equal(promotions.length, 1, 'two delayed ordinary clicks cannot pair');
+  later(); click(); send('click', { detail: 0 }); click();
+  assert.equal(promotions.length, 1, 'keyboard click breaks the pending pair');
+  later(); send('keydown', { key: 'Enter' }); click(2); send('dblclick', { detail: 2 });
+  assert.equal(promotions.length, 1, 'detail alone cannot promote without a pointer pair');
+  for (const key of ['Enter', ' ']) {
+    later(); click(); send('keydown', { key }); click();
+    assert.equal(promotions.length, 1, 'keyboard activation breaks the pending pair');
+  }
+  later(); click(); send('pointerdown'); end('pointercancel'); click();
+  assert.equal(promotions.length, 1, 'pointercancel breaks the pending pair');
+  click(2);
+  assert.equal(promotions.length, 2, 'a fresh pair after cancellation still promotes');
+  const drag = () => {
+    const dragged = subject(), start = dragged.getAttribute('transform');
+    send('pointerdown'); end('pointermove', { clientX: 140 });
+    assert.notEqual(dragged.getAttribute('transform'), start, 'drag actually moved the node');
+    end('pointerup', { clientX: 140 });
+  };
+  later(); click(); drag(); send('click', { detail: 2, clientX: 140 }); send('dblclick', { detail: 2, clientX: 140 });
+  assert.equal(promotions.length, 2, 'drag suppresses both trailing events');
+
+  // A drag need not emit a click. Its suppression must not swallow the next gesture.
+  // A native count of two can also span longer than the ordinary click-pair window.
+  for (const mismatch of [{ pointerId: 2 }, { clientX: 180 }]) {
+    later(); click(); t.mock.timers.tick(511);
+    send('pointerdown', mismatch); end('pointerup', mismatch); send('click', { ...mismatch, detail: 2 });
+    send('dblclick', { ...mismatch, detail: 2 });
+    assert.equal(promotions.length, 2, 'a different pointer or location is not an OS pair');
+  }
+  const pair = delay => {
+    const before = promotions.length, target = subject();
+    assert.equal(target.dataset.selected, 'true');
+    click();
+    assert.equal(promotions.length, before, 'first click only selects');
+    t.mock.timers.tick(delay);
+    const next = subject();
+    assert.equal(next.getAttribute('transform'), target.getAttribute('transform'));
+    click(2);
+    const jumps = promotions.length - before;
+    send('dblclick', { detail: 2 });
+    assert.equal(promotions.length - before, jumps, 'native event cannot add another jump');
+    return { replaced: target !== next, jumps, live: promotions[before]?.mounted === next };
+  };
+  later(); drag(); t.mock.timers.tick(522);
+  const afterDrag = pair(100);
+  later();
+  const nativePair = pair(511);
+  const expected = { replaced: true, jumps: 1, live: true };
+  assert.deepEqual({ afterDrag, nativePair }, { afterDrag: expected, nativePair: expected });
 });
