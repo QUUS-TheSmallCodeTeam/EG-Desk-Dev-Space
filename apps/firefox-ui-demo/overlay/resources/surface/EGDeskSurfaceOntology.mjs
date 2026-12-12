@@ -1753,7 +1753,7 @@ export function createOntologyZone(deps) {
         && dragState.pointerType === ev.pointerType && ev.isPrimary !== false && (ev.button == null || ev.button === 0)) {
         // A release belongs only to the click dispatched with that input. Expire
         // an unconsumed release, not the OS interval between completed clicks.
-        const { win } = dragState;
+        const win = dragState.win;
         const previous = v2._graphNativeClick;
         const release = { nodeId: dragState.nodeId, id: ev.pointerId, type: ev.pointerType, x: ev.clientX, y: ev.clientY };
         releasedPointer = release;
