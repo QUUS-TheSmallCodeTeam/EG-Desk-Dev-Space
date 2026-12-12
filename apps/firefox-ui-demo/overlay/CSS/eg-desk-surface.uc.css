@@ -37203,7 +37203,7 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual #egd-storyline-hud {
   position: fixed;
   left: 50%;
-  top: 56px;
+  top: 62px;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
@@ -37253,6 +37253,32 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-memo-card textarea::placeholder {
   color: color-mix(in srgb, var(--egd-on-surface) 80%, var(--egd-on-surface-variant));
   opacity: 1;
+}
+:root.egd-design-virtual[data-egd-theme="dark"] .egd-rail-search:not(:focus-within, .egd-rail-search-open) {
+  box-shadow: inset 0 0 0 1px var(--egdv-edge), var(--egdv-c-well-shade);
+}
+:root.egd-design-virtual .egd-widget-card-title {
+  cursor: text;
+  border-radius: 4px;
+  padding: 0 3px;
+}
+:root.egd-design-virtual .egd-widget-card-title:hover {
+  background: var(--egdv-well);
+}
+:root.egd-design-virtual .egd-widget-title-input {
+  flex: 1 1 auto;
+  min-width: 110px;
+  max-width: 260px;
+  height: 22px;
+  padding: 1px 7px;
+  border: 1px solid var(--egd-primary);
+  border-radius: 6px;
+  background: var(--egd-surface-elevated);
+  color: var(--egd-on-surface);
+  font-family: var(--egd-font);
+  font-size: var(--egd-text-base);
+  font-weight: 600;
+  outline: none;
 }
 :root.egd-design-virtual #egd-storyline-hud[hidden] {
   display: none;

@@ -418,6 +418,45 @@ export function createCanvasConnectorStore({ now = () => Date.now() } = {}) {
     return connectors.size;
   }
 
+  function remapTargetIds(idMap, kind = 'card') {
+    if (!idMap) return { remapped: 0 };
+    const lookup = (id) => {
+      if (idMap instanceof Map) return idMap.get(id);
+      if (typeof idMap === 'object' && Object.hasOwn(idMap, id)) return idMap[id];
+      return undefined;
+    };
+    let remapped = 0;
+    const toDelete = [];
+    for (const [cid, item] of connectors) {
+      let changed = false;
+      let nextFrom = item.from;
+      let nextTo = item.to;
+      if (item.from?.kind === kind) {
+        const mapped = lookup(item.from.id);
+        if (typeof mapped === 'string' && mapped.trim() && mapped.trim() !== item.from.id) {
+          nextFrom = { ...item.from, id: mapped.trim() };
+          changed = true;
+        }
+      }
+      if (item.to?.kind === kind) {
+        const mapped = lookup(item.to.id);
+        if (typeof mapped === 'string' && mapped.trim() && mapped.trim() !== item.to.id) {
+          nextTo = { ...item.to, id: mapped.trim() };
+          changed = true;
+        }
+      }
+      if (!changed) continue;
+      if (endpointKey(nextFrom) === endpointKey(nextTo)) {
+        toDelete.push(cid);
+      } else {
+        connectors.set(cid, { ...item, from: nextFrom, to: nextTo, updatedAt: Date.now() });
+      }
+      remapped += 1;
+    }
+    for (const cid of toDelete) connectors.delete(cid);
+    return { remapped };
+  }
+
   function clear() {
     connectors.clear();
   }
@@ -427,6 +466,7 @@ export function createCanvasConnectorStore({ now = () => Date.now() } = {}) {
     updateConnector,
     removeConnector,
     removeConnectorsForTarget,
+    remapTargetIds,
     getConnector,
     findBetween,
     listConnectors,

@@ -374,3 +374,44 @@ test('EGDeskVisualWidgets: validates 4 elite widgets, enforces Anti-Text-Dump, a
   approval.element.querySelector('[data-testid="wgt-approval-approve"]').dispatch('click');
   assert.equal(decisions.length, 1);
 });
+
+test('CanvasConnectors remapTargetIds updates restored card endpoints and prunes collapsed self-loops', () => {
+  const store = createCanvasConnectorStore();
+  store.addConnector({ id: 'c1', from: { kind: 'card', id: 'old-a' }, to: { kind: 'card', id: 'old-b' }, label: '단가' });
+  store.addConnector({ id: 'c2', from: { kind: 'card', id: 'old-a' }, to: { kind: 'frame', id: 'ef-1' }, label: '묶음' });
+  store.addConnector({ id: 'c3', from: { kind: 'card', id: 'dup-1' }, to: { kind: 'card', id: 'dup-2' }, label: '중복' });
+
+  const res = store.remapTargetIds(new Map([['old-a', 'new-a'], ['old-b', 'new-b'], ['dup-1', 'same-id'], ['dup-2', 'same-id']]));
+  assert.equal(res.remapped, 3);
+  assert.equal(store.getConnector('c1').from.id, 'new-a');
+  assert.equal(store.getConnector('c1').to.id, 'new-b');
+  assert.equal(store.getConnector('c2').from.id, 'new-a');
+  assert.equal(store.getConnector('c2').to.id, 'ef-1');
+  assert.equal(store.getConnector('c3'), null, 'self-loop created by remap is pruned');
+});
+
+test('VisualWidgets quadrant dots use theme-adapted semantic -ink fill tokens for Light & Dark AA contrast', () => {
+  const { doc } = createFakeDom();
+  const quad = renderVisualWidget(doc, {
+    widgetType: 'compare',
+    variant: 'quadrant',
+    title: '우선순위',
+    points: [
+      { label: '안정화', x: 80, y: 80, tone: 'good' },
+      { label: '점검', x: 40, y: 60, tone: 'warn' },
+      { label: '위험', x: 20, y: 20, tone: 'bad' },
+    ],
+  });
+  assert.equal(quad.ok, true);
+  const circles = [];
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (n.tagName === 'CIRCLE') circles.push(n);
+    for (const c of n.children || []) walk(c);
+  };
+  walk(quad.element);
+  assert.equal(circles.length, 3);
+  assert.equal(circles[0].style.fill, 'var(--egd-success-ink, var(--egd-success))');
+  assert.equal(circles[1].style.fill, 'var(--egd-warning-ink, var(--egd-warning))');
+  assert.equal(circles[2].style.fill, 'var(--egd-danger-ink, var(--egd-danger))');
+});

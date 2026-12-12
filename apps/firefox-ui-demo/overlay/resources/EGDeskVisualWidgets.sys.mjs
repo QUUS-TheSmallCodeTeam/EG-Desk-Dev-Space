@@ -109,9 +109,9 @@ function svgEl(doc, tag, attrs = {}, text = null, styles = null) {
 }
 
 function toneFillVar(tone) {
-  if (tone === 'good') return 'var(--egd-success)';
-  if (tone === 'warn') return 'var(--egd-warning)';
-  if (tone === 'bad') return 'var(--egd-danger)';
+  if (tone === 'good') return 'var(--egd-success-ink, var(--egd-success))';
+  if (tone === 'warn') return 'var(--egd-warning-ink, var(--egd-warning))';
+  if (tone === 'bad') return 'var(--egd-danger-ink, var(--egd-danger))';
   return 'var(--egd-primary)';
 }
 

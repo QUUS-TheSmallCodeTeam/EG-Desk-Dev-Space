@@ -4941,7 +4941,58 @@
     }
     const typeLabel = VisualWidgets.VISUAL_WIDGET_LABELS?.[widget.widgetType] || '위젯';
     const badgeEl = el('span', { class: 'egd-widget-card-kind-badge' }, typeLabel);
-    const titleEl = el('strong', { class: 'egd-widget-card-title', title: widget.title }, widget.title);
+    const titleEl = el('strong', {
+      class: 'egd-widget-card-title',
+      title: `${widget.title} (더블클릭하여 제목 변경)`,
+      data: { testid: 'widget-card-title' },
+    }, widget.title);
+    let titleEditInput = null;
+    const openInlineWidgetTitleEditor = (ev) => {
+      ev?.stopPropagation?.();
+      if (titleEditInput) return;
+      const currentTitle = String(shell.root._widgetRecord?.title || titleEl.textContent || '').trim();
+      const input = el('input', {
+        type: 'text',
+        class: 'egd-widget-title-input',
+        value: currentTitle,
+        maxlength: '80',
+        'aria-label': '위젯 제목 편집',
+        data: { noWindowDrag: 'true', testid: 'widget-title-input' },
+      });
+      let settled = false;
+      const finish = (commit) => {
+        if (settled) return;
+        settled = true;
+        const nextTitle = commit ? String(input.value || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 80) : '';
+        input.remove();
+        titleEditInput = null;
+        titleEl.hidden = false;
+        if (commit && nextTitle && nextTitle !== currentTitle) {
+          if (shell.root._widgetRecord) {
+            shell.root._widgetRecord.title = nextTitle;
+            shell.root._widgetRecord.updatedAt = Date.now();
+          }
+          titleEl.textContent = nextTitle;
+          titleEl.setAttribute('title', `${nextTitle} (더블클릭하여 제목 변경)`);
+          markAgendaDirty('widget-rename', shell.root);
+          scheduleDeskSessionSave();
+        }
+      };
+      input.addEventListener('mousedown', (e) => e.stopPropagation());
+      input.addEventListener('pointerdown', (e) => e.stopPropagation());
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+        else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      });
+      input.addEventListener('blur', () => finish(true));
+      titleEditInput = input;
+      titleEl.hidden = true;
+      shell.slots.identity.appendChild(input);
+      try { input.focus(); input.select(); } catch {}
+    };
+    titleEl.addEventListener('dblclick', openInlineWidgetTitleEditor);
     shell.slots.identity.appendChild(badgeEl);
     shell.slots.identity.appendChild(titleEl);
 
@@ -4953,7 +5004,7 @@
       shell.root.dataset.widgetVariant = checked.widget.variant || '';
       shell.root.dataset.widgetId = checked.widget.id;
       titleEl.textContent = checked.widget.title;
-      titleEl.setAttribute('title', checked.widget.title);
+      titleEl.setAttribute('title', `${checked.widget.title} (더블클릭하여 제목 변경)`);
       const rendered = VisualWidgets.renderVisualWidget(document, checked.widget, {
         onDecision: (decision, updatedWidget) => {
           shell.root._widgetRecord = cloneJson(updatedWidget);
@@ -11036,6 +11087,9 @@
       }
       syncViewportAgendaRail();
       refreshDeskMinimap();
+      if (restoredIds.size) state.canvasConnectors?.remapTargets?.(restoredIds);
+      state.entityFrames?.syncAll?.();
+      state.canvasConnectors?.syncAll?.();
       if (!options.merge) queueMicrotask(() => state.codexBridge?.resumeVerifiedThreads?.());
       return true;
     } finally {
@@ -60151,6 +60205,14 @@
           persistConnectors();
         }
         return removed;
+      },
+      remapTargets: (idMap, kind = 'card') => {
+        const res = store.remapTargetIds(idMap, kind);
+        if (res.remapped > 0) {
+          controller.syncAll();
+          persistConnectors();
+        }
+        return res;
       },
       list: (filter) => store.listConnectors(filter),
       serialize: () => store.serialize(),
