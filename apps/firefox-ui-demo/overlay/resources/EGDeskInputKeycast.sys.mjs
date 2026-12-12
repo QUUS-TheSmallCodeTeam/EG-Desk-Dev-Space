@@ -61,10 +61,12 @@ function nextParentNode(cur) {
   return null;
 }
 
-function closestMatch(el, predicate) {
+function closestMatch(el, predicate, visited = null) {
   let cur = el;
   let depth = 0;
   while (cur && depth < 64) {
+    if (visited?.has(cur)) break;
+    visited?.add(cur);
     try {
       if (predicate(cur)) return cur;
     } catch {}
@@ -103,18 +105,8 @@ function isEditableElementNode(node) {
   return false;
 }
 
-/**
- * Privacy-First Target Classification:
- * - 'sensitive': password inputs, API key/token inputs, [data-codex-role="auth"],
- *   or [data-egd-sensitive-input="true"]. Must IMMEDIATELY clear HUD and suppress ALL keys.
- * - 'editable': normal inputs/textareas/contenteditable and embedded web <browser>/<iframe>.
- *   Suppresses plain typing/IME and shifted chars; only modifier combos (⌘/⌃/⌥ + key) and Esc/Enter may display.
- * - 'none': non-editable surface (canvas, desk chrome, cards).
- */
-export function classifyKeycastTarget(target) {
-  if (!target) return 'none';
-
-  const sensitiveAncestor = closestMatch(target, (node) => {
+function sensitiveKeycastAncestor(target, visited) {
+  return closestMatch(target, (node) => {
     const tag = getTagLower(node);
     const type = getAttr(node, 'type').toLowerCase();
     if (tag === 'input' && type === 'password') return true;
@@ -138,8 +130,20 @@ export function classifyKeycastTarget(target) {
       if (SENSITIVE_ATTR_RE.test(hint)) return true;
     }
     return false;
-  });
-  if (sensitiveAncestor) return 'sensitive';
+  }, visited);
+}
+
+/**
+ * Privacy-First Target Classification:
+ * - 'sensitive': password inputs, API key/token inputs, [data-codex-role="auth"],
+ *   or [data-egd-sensitive-input="true"]. Must IMMEDIATELY clear HUD and suppress ALL keys.
+ * - 'editable': normal inputs/textareas/contenteditable and embedded web <browser>/<iframe>.
+ *   Suppresses plain typing/IME and shifted chars; only modifier combos (⌘/⌃/⌥ + key) and Esc/Enter may display.
+ * - 'none': non-editable surface (canvas, desk chrome, cards).
+ */
+export function classifyKeycastTarget(target) {
+  if (!target) return 'none';
+  if (sensitiveKeycastAncestor(target)) return 'sensitive';
 
   const editableAncestor = closestMatch(target, (node) => {
     const tag = getTagLower(node);
@@ -584,51 +588,58 @@ export function mountKeycastHud({
     } catch {}
     return null;
   };
-  const resolveEventTarget = (ev) => {
-    try {
-      const orig = unwrapElementNode(ev?.originalTarget);
-      if (orig) return orig;
-    } catch {}
-    try {
-      const explicit = unwrapElementNode(ev?.explicitOriginalTarget);
-      if (explicit) return explicit;
-    } catch {}
-    try {
-      if (typeof ev?.composedPath === 'function') {
-        const path = ev.composedPath();
-        if (Array.isArray(path) && path.length > 0) {
-          for (const item of path) {
-            const el = unwrapElementNode(item);
-            if (el) return el;
-          }
+  // An earlier shortcut listener can move focus mid-dispatch. Keep the usual
+  // target for ordinary actions, but never let it hide a sensitive origin,
+  // composed ancestor or current focus. Only inspect exposed focus paths.
+  const displayContext = (ev) => {
+    const visited = new Set();
+    let target = null, sensitive = false;
+    const inspect = (node) => {
+      let el = unwrapElementNode(node);
+      if (!el || sensitive) return;
+      target ??= el;
+      for (let depth = 0; el && depth < 64; depth++) {
+        if (sensitiveKeycastAncestor(el, visited)) {
+          sensitive = true;
+          return;
         }
+        try { el = el.shadowRoot?.activeElement; } catch { break; }
+      }
+    };
+    try { inspect(ev?.originalTarget); } catch {}
+    try { inspect(ev?.explicitOriginalTarget); } catch {}
+    try {
+      const path = ev?.composedPath?.();
+      if (Array.isArray(path)) for (const node of path) {
+        inspect(node);
+        if (sensitive) break;
       }
     } catch {}
-    try {
-      const t = ev?.target;
-      const unwrapped = unwrapElementNode(t);
-      if (unwrapped) return unwrapped;
-      if (t) return t;
-    } catch {}
-    try { return doc.activeElement; } catch { return null; }
+    try { inspect(ev?.target); } catch {}
+    try { inspect(doc.activeElement); } catch {}
+    if (!sensitive) return { target };
+    pointerDown = dragging = false;
+    stateMachine.clearAll();
+    render();
+    return null;
   };
   const onKeyDown = (ev) => {
-    stateMachine.onKeyDown(ev, { target: resolveEventTarget(ev) });
+    const context = displayContext(ev);
+    if (!context) return;
+    stateMachine.onKeyDown(ev, context);
     render();
   };
   const onKeyUp = (ev) => {
+    if (!displayContext(ev)) return;
     stateMachine.onKeyUp(ev);
     render();
   };
-  const onFocusIn = (ev) => {
-    if (classifyKeycastTarget(resolveEventTarget(ev)) === 'sensitive') {
-      stateMachine.clearAll();
-      render();
-    }
-  };
+  const onFocusIn = (ev) => { displayContext(ev); };
   const onPointerDown = (ev) => {
     if (!ev) return;
-    const target = resolveEventTarget(ev);
+    const context = displayContext(ev);
+    if (!context) return;
+    const { target } = context;
     if (ev.button === 2) {
       stateMachine.onPointerAction('rightclick', ev, { target });
       render();
@@ -652,11 +663,13 @@ export function mountKeycastHud({
       if (dist < 6) return;
       dragging = true;
     }
-    stateMachine.onPointerAction('drag', ev, { target: resolveEventTarget(ev) });
+    const context = displayContext(ev);
+    if (!context) return;
+    stateMachine.onPointerAction('drag', ev, context);
     render();
   };
-  const onPointerUp = () => {
-    if (!pointerDown) return;
+  const onPointerUp = (ev) => {
+    if (!pointerDown || !displayContext(ev)) return;
     pointerDown = false;
     if (dragging) {
       dragging = false;
@@ -666,7 +679,9 @@ export function mountKeycastHud({
   };
   const onWheel = (ev) => {
     if (!ev || !(ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey)) return;
-    stateMachine.onPointerAction('wheel', ev, { target: resolveEventTarget(ev) });
+    const context = displayContext(ev);
+    if (!context) return;
+    stateMachine.onPointerAction('wheel', ev, context);
     render();
   };
   const onBlur = () => {

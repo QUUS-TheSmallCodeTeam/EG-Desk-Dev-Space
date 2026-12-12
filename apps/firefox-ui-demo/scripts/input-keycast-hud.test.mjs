@@ -163,6 +163,95 @@ for (const [attr, hint] of [['aria-label', 'API key'], ['placeholder', 'API 키'
   });
 }
 
+function keycastEventFixture() {
+  const events = new Map(), timers = new Set();
+  const win = {
+    addEventListener: (type, fn) => events.set(type, fn), removeEventListener: type => events.delete(type),
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
+  };
+  const doc = { ...win, createElement: () => ({ children: [], setAttribute() {}, appendChild(node) { this.children.push(node); },
+    replaceChildren(...nodes) { this.children = nodes; }, remove() {} }) };
+  const hud = mountKeycastHud({ doc, win });
+  const send = (type, fields) => events.get(type)(Object.assign(fields, { preventDefault: assert.fail, stopPropagation: assert.fail }));
+  const empty = () => {
+    assert.deepEqual(hud.stateMachine.snapshot(), []);
+    assert.equal(hud.element.hidden, true);
+    assert.equal(hud.element.children.length, 0);
+    assert.equal(timers.size, 0);
+  };
+  return { doc, hud, send, empty };
+}
+
+for (const target of [{ tagName: 'INPUT', type: 'password' }, { tagName: 'INPUT', name: 'api_key' },
+  { tagName: 'TEXTAREA', parentElement: { dataset: { codexRole: 'auth' } } },
+  { tagName: 'BUTTON', parentElement: { dataset: { egdSensitiveInput: 'true' } } }]) {
+  test(`Keycast split focus beats the original target: ${target.type || target.name || target.tagName}`, () => {
+    const { doc, hud, send, empty } = keycastEventFixture();
+    const edit = { tagName: 'TEXTAREA' }, toolbar = { tagName: 'BUTTON' };
+    doc.activeElement = edit;
+    send('keydown', { target: edit, key: 'Alt', code: 'AltLeft', altKey: true });
+    assert.equal(hud.element.hidden, false);
+    // A split shortcut ran earlier in this same dispatch. Its original event
+    // path still points to the editor after the password field received focus.
+    doc.activeElement = target;
+    send('focusin', { target }); empty();
+    send('keydown', { target: edit, originalTarget: edit, composedPath: () => [edit], key: '™', code: 'Digit2', altKey: true }); empty();
+    for (const key of ['Alt', 'Control', 'Meta', 'Shift', 'Enter', 'Escape']) {
+      send('keydown', { target: toolbar, key }); empty();
+    }
+    send('keydown', { target: toolbar, key: '한', code: 'KeyG', metaKey: true }); empty();
+    send('wheel', { target: toolbar, ctrlKey: true }); empty();
+    send('pointerdown', { target: toolbar, button: 2 }); empty();
+    send('pointerdown', { target: toolbar, button: 0, shiftKey: true }); empty();
+    send('pointermove', { target: toolbar, clientX: 18, clientY: 10, shiftKey: true }); empty();
+    doc.activeElement = edit;
+    send('keydown', { target: edit, key: 'q', ctrlKey: true });
+    assert.deepEqual(hud.stateMachine.snapshot().map(c => c.signature), ['⌃+Q']);
+    hud.dispose();
+  });
+}
+
+for (const path of ['explicit', 'target', 'composed', 'shadow', 'nested shadow', 'previous shadow', 'throwing original']) {
+  test(`Keycast sensitive evidence wins over a plain host: ${path}`, () => {
+    const { doc, hud, send, empty } = keycastEventFixture();
+    const host = { tagName: 'DIV' }, pwd = { tagName: 'INPUT', type: 'password' };
+    doc.activeElement = host;
+    send('keydown', { target: host, key: 'k', metaKey: true });
+    assert.equal(hud.element.hidden, false);
+    const event = { target: host, originalTarget: host, explicitOriginalTarget: host };
+    if (path === 'explicit') event.explicitOriginalTarget = pwd;
+    if (path === 'target') event.target = pwd;
+    if (path === 'composed') event.composedPath = () => [host, { nodeType: 3, parentElement: pwd }];
+    if (path === 'shadow') host.shadowRoot = { activeElement: pwd };
+    if (path === 'nested shadow') host.shadowRoot = { activeElement: { tagName: 'DIV', shadowRoot: { activeElement: pwd } } };
+    if (path === 'previous shadow') {
+      // A shortcut already focused search, but the original host still exposes
+      // the sensitive inner focus in this synthetic dispatch.
+      doc.activeElement = { tagName: 'INPUT', type: 'search' };
+      host.shadowRoot = { activeElement: pwd };
+    }
+    if (path === 'throwing original') {
+      event.composedPath = () => [pwd, host];
+      Object.defineProperty(event, 'originalTarget', { get() { throw new Error('opaque origin'); } });
+    }
+    send('focusin', event); empty();
+    send('keydown', Object.assign(event, { key: 'q', code: 'KeyQ', ctrlKey: true })); empty();
+    send('wheel', event); empty();
+    hud.dispose();
+  });
+}
+
+test('Keycast sensitive focus on release clears previous display without a new shortcut', () => {
+  const { doc, hud, send, empty } = keycastEventFixture();
+  const toolbar = { tagName: 'BUTTON' };
+  doc.activeElement = toolbar;
+  send('keydown', { target: toolbar, key: 'Control', ctrlKey: true });
+  assert.equal(hud.element.hidden, false);
+  doc.activeElement = { tagName: 'INPUT', type: 'password' };
+  send('keyup', { target: toolbar, key: 'Process', code: 'ControlLeft', keyCode: 229 }); empty();
+  hud.dispose();
+});
+
 test('Keycast compresses three complete ⌘A presses, not just repeats with ⌘ held', () => {
   let t = 0;
   const sm = createKeycastStateMachine({ now: () => t });
@@ -265,6 +354,24 @@ test('Keycast settings wrap on arrows, support Home/End, and leave Tab/Escape al
     }
   }
 });
+
+for (const [route, ime] of [['composing', { isComposing: true }], ['229', { keyCode: 229 }],
+  ['both', { isComposing: true, keyCode: 229 }], ['Process', { key: 'Process' }]]) {
+  test(`Keycast settings leave both opt-in states and focus unchanged under IME: ${route}`, () => {
+    for (const enabled of [false, true]) {
+      const ui = keycastSettings();
+      if (enabled) ui.group.children[1].props.onclick();
+      const radio = ui.group.children[Number(enabled)];
+      radio.focus();
+      for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', enabled ? 'Home' : 'End']) {
+        radio.props.onkeydown({ key, code: key, ...ime, preventDefault: assert.fail, stopPropagation: assert.fail });
+        assert.equal(ui.mode, enabled ? 'shortcuts' : 'off');
+        assert.equal(ui.focused, radio);
+        assert.equal(ui.group.children[Number(enabled)], radio);
+      }
+    }
+  });
+}
 
 test('Keycast IME keyup with a physical modifier code releases only that modifier', () => {
   const sm = createKeycastStateMachine({ now: () => 0 });
