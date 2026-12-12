@@ -7537,14 +7537,16 @@ export function buildOntologyVisualGraphModel(graph, {
         const liveDetail = parts.length
           ? dedupeQuotaDetailText(liveStatus, fallbackText, { label, badge: liveBadge, staleHint, omitSavedBalance })
           : '';
-        const subLabel = countdownText || remainingText || liveBadge;
+        const subLabel = (remainingText && countdownText)
+          ? `${remainingText} · ${countdownText}`
+          : (countdownText || remainingText || liveBadge);
         quotaSpecs.push({
           id,
           kind: 'resource-quota',
           layer: 'virtual',
           label,
           shortLabel: clipVisualGraphLabel(label, 14),
-          subLabel: clipVisualGraphLabel(subLabel, 22),
+          subLabel: clipVisualGraphLabel(subLabel, 30),
           liveStatus,
           liveDetail,
           liveBadge,

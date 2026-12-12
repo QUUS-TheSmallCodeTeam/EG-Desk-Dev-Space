@@ -2774,3 +2774,55 @@ test('Flow 10 UX polish: dragging a Spatial Brief node elevates its z-index mono
 
   ctrl.dispose();
 });
+
+test('Spatial Frame header approval pill syncs live on approve/cancel and reverts cleanly on bridge rejection', async () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  let allowDecision = true;
+  const ctrl = createSpatialBriefController({
+    doc,
+    worldLayer,
+    edgeLayer,
+    onApprovalDecision: async () => allowDecision,
+  });
+
+  const makeBrief = (id) => ({
+    id,
+    title: '운영팀 안내 메일 발송',
+    subtitle: '발송 내용을 확인한 뒤 실행 여부를 결정합니다.',
+    blocks: [
+      { id: 'h1', type: 'hero', headline: '점검 요약', lead: '자동 점검이 모두 완료되었습니다.' },
+      {
+        id: 'appr-1',
+        type: 'approval-receipt',
+        requestId: 'req-pill-1',
+        actionType: 'send-email',
+        headline: '운영팀 메일 발송',
+        targetLabel: '제품 운영팀',
+        previewLines: ['받는 사람: 제품 운영팀'],
+        consequence: '승인하면 발송을 시작합니다.',
+        status: 'pending',
+      },
+    ],
+  });
+
+  ctrl.expand(makeBrief('brief-appr-pill-ok'));
+  const pill = worldLayer.querySelector('[data-testid="spatial-brief-approval-pill"]');
+  assert.ok(pill, 'spatial frame header mounts live approval status pill');
+  assert.equal(pill.dataset.approvalState, 'pending');
+  assert.equal(pill.textContent, '확인 대기');
+
+  worldLayer.querySelector('[data-testid="brief-approval-approve"]').dispatch('click');
+  await new Promise(r => setImmediate(r));
+  assert.equal(pill.dataset.approvalState, 'approved');
+  assert.equal(pill.textContent, '승인됨');
+  ctrl.collapse('brief-appr-pill-ok');
+
+  allowDecision = false;
+  ctrl.expand(makeBrief('brief-appr-pill-fail'));
+  const pill2 = worldLayer.querySelector('[data-testid="spatial-brief-approval-pill"]');
+  worldLayer.querySelector('[data-testid="brief-approval-approve"]').dispatch('click');
+  await new Promise(r => setImmediate(r));
+  assert.equal(pill2.dataset.approvalState, 'pending');
+  assert.equal(pill2.textContent, '확인 대기');
+  ctrl.dispose();
+});

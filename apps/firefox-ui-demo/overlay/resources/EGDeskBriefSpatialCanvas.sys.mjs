@@ -1566,7 +1566,7 @@ function isInteractiveDragTarget(target) {
   return false;
 }
 
-function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApprovalDecision }) {
+function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApprovalDecision, onReceiptStatusChange } = {}) {
   const wrap = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-node-body' });
   const block = node.block || {};
 
@@ -1781,15 +1781,19 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
         approveBtn.disabled = true;
         cancelBtn.disabled = true;
         actionsRow.hidden = true;
+        if (block) block.status = nextStatus;
+        onReceiptStatusChange?.(nextStatus);
         const revertDom = () => {
           currentStatus = prevStatus;
           card.dataset.status = prevStatus;
+          if (block) block.status = prevStatus;
           if (statusBadge) statusBadge.textContent = statusTextFor(prevStatus);
           consequenceEl.textContent = consequenceTextFor(prevStatus);
           consequenceEl.hidden = !consequenceEl.textContent;
           approveBtn.disabled = false;
           cancelBtn.disabled = false;
           actionsRow.hidden = false;
+          onReceiptStatusChange?.(prevStatus);
         };
         if (typeof onApprovalDecision === 'function') {
           try {
@@ -2900,7 +2904,45 @@ export function createSpatialBriefController({
         : null,
     ]);
 
+    const receiptBlocks = (Array.isArray(entry.plan?.nodes) ? entry.plan.nodes : [])
+      .map(n => n?.block)
+      .filter(b => b?.type === 'approval-receipt');
+    const approvalPill = receiptBlocks.length > 0
+      ? createHtmlEl(doc, 'span', {
+          className: 'egd-brief-spatial-frame-pill egd-brief-spatial-approval-pill',
+          data: { testid: 'spatial-brief-approval-pill', approvalState: 'pending' },
+          text: '',
+        })
+      : null;
+    const syncApprovalPill = () => {
+      if (!approvalPill) return;
+      let pending = 0;
+      let approved = 0;
+      let cancelled = 0;
+      for (const b of receiptBlocks) {
+        if (b.status === 'approved') approved += 1;
+        else if (b.status === 'cancelled') cancelled += 1;
+        else pending += 1;
+      }
+      if (pending > 0) {
+        approvalPill.dataset.approvalState = 'pending';
+        approvalPill.textContent = pending === 1 ? '확인 대기' : `확인 대기 ${pending}건`;
+      } else if (approved > 0 && cancelled === 0) {
+        approvalPill.dataset.approvalState = 'approved';
+        approvalPill.textContent = approved === 1 ? '승인됨' : `승인됨 ${approved}건`;
+      } else if (cancelled > 0 && approved === 0) {
+        approvalPill.dataset.approvalState = 'cancelled';
+        approvalPill.textContent = cancelled === 1 ? '취소됨' : `취소됨 ${cancelled}건`;
+      } else {
+        approvalPill.dataset.approvalState = 'approved';
+        approvalPill.textContent = `승인 ${approved} · 취소 ${cancelled}`;
+      }
+    };
+    syncApprovalPill();
+    entry.syncApprovalPill = syncApprovalPill;
+
     const headerRight = createHtmlEl(doc, 'div', { className: 'egd-brief-spatial-frame-actions' }, [
+      approvalPill,
       createHtmlEl(doc, 'span', {
         className: 'egd-brief-spatial-frame-pill',
         data: { testid: 'spatial-brief-step-pill' },
@@ -3105,7 +3147,11 @@ export function createSpatialBriefController({
       }
     }
     if (!bodyNode) {
-      bodyNode = renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApprovalDecision });
+      bodyNode = renderDefaultSpatialNodeBody(doc, node, {
+        onChecklistToggle,
+        onApprovalDecision,
+        onReceiptStatusChange: () => entry.syncApprovalPill?.(),
+      });
     }
 
     const createPortEl = side => createHtmlEl(doc, 'button', {

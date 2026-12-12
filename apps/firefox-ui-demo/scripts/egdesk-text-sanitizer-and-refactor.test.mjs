@@ -103,18 +103,18 @@ test('Single-source-of-truth wiring: Surface, BriefSchema, and SideDock share EG
 
 test('ONTOLOGY_GRAPH_LAYOUT_METRICS & resolveOntologyGraphLabelY stay frozen and shared across Ontology modules', () => {
   assert.equal(Object.isFrozen(ONTOLOGY_GRAPH_LAYOUT_METRICS), true);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subjectLabelOffset, 15);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.liveResourceLabelOffset, 16);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.defaultLabelOffset, 14);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelLineGap, 18);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelBottomPad, 29);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.viewBoxPadTop, 92);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subjectLabelOffset, 18);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.liveResourceLabelOffset, 19);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.defaultLabelOffset, 17);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelLineGap, 21);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelBottomPad, 35);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.viewBoxPadTop, 96);
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.zoomMin, 0.45);
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.zoomMax, 2.6);
 
-  assert.equal(resolveOntologyGraphLabelY({ kind: 'subject', radius: 18 }), 33);
-  assert.equal(resolveOntologyGraphLabelY({ kind: 'resource-machine', isLiveResource: true, radius: 14 }), 30);
-  assert.equal(resolveOntologyGraphLabelY({ kind: 'fact', radius: 8 }), 22);
+  assert.equal(resolveOntologyGraphLabelY({ kind: 'subject', radius: 18 }), 36);
+  assert.equal(resolveOntologyGraphLabelY({ kind: 'resource-machine', isLiveResource: true, radius: 14 }), 33);
+  assert.equal(resolveOntologyGraphLabelY({ kind: 'fact', radius: 8 }), 25);
   assert.equal(resolveOntologyGraphLabelY({ kind: 'fact', radius: 8, labelDy: -16 }), -16);
 
   const surfaceOnto = fs.readFileSync(path.join(APP_DIR, 'overlay/resources/surface/EGDeskSurfaceOntology.mjs'), 'utf8');
