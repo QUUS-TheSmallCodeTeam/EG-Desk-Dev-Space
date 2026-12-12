@@ -907,3 +907,644 @@ test('AgentCameraFollow: live card records and task frames follow the run once, 
   }
   ctrl.destroy();
 });
+
+// Exercise the actual board-title activation (Enter's click has no pointerdown),
+// document wheel capture and zoom controls while both camera players are live.
+async function followSurface({ sameLead = false, reducedMotion = false, storedRegion = false } = {}) {
+  const BoardAgents = await import('../overlay/resources/EGDeskBoardAgents.sys.mjs');
+  const BoardDraw = await import('../overlay/resources/EGDeskBoardDraw.sys.mjs');
+  const BoardLifecycle = await import('../overlay/resources/EGDeskBoardLifecycle.sys.mjs');
+  const RecoveryState = await import('../overlay/resources/EGDeskRecoveryState.sys.mjs');
+  const ViewportExtras = await import('../overlay/resources/EGDeskViewportExtras.sys.mjs');
+  const SurfaceState = await import('../overlay/resources/EGDeskSurfaceState.sys.mjs');
+  const source = fs.readFileSync(path.resolve(__dirname, '../overlay/JS/eg-desk-surface.uc.js'), 'utf8');
+  const part = (first, last) => {
+    const i = source.indexOf(first), j = source.indexOf(last, i + 1);
+    assert.ok(i >= 0 && j > i, first);
+    return source.slice(i, j);
+  };
+  const doc = createFakeDocument({ reducedMotion }), win = doc.createElement('window');
+  Object.assign(doc, { addEventListener: doc.body.addEventListener, querySelectorAll: () => [] });
+  const frames = new Map(), noop = () => {};
+  let tick = 0, id = 0;
+  Object.assign(win, { innerWidth: 1440, innerHeight: 900,
+    requestAnimationFrame(fn) { frames.set(++id, fn); return id; }, cancelAnimationFrame(key) { frames.delete(key); } });
+  const flush = (count = 120) => {
+    for (let i = 0; i < count; i++) {
+      tick += 16;
+      for (const [key, fn] of [...frames]) if (frames.delete(key)) fn(tick);
+    }
+  };
+  const el = (tag, attrs = {}, ...kids) => {
+    const node = doc.createElement(tag);
+    node.focus = () => { doc.activeElement = node; };
+    node.select = noop;
+    for (const [key, value] of Object.entries(attrs)) {
+      if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (key === 'hidden') node.hidden = true;
+      else if (key === 'data') Object.assign(node.dataset, value);
+      else node.setAttribute(key, value);
+    }
+    for (const kid of kids) if (kid && typeof kid === 'object') node.appendChild(kid);
+    return node;
+  };
+  const viewport = doc.body.appendChild(el('div', { id: 'egd-canvas-viewport' }));
+  const card = viewport.appendChild(el('article', { id: 'card-A', class: 'egd-browser-card egd-canvas-card' }));
+  const state = { codex: { activeThreadId: 'room-A', boardThreadBindUi: true, threadDrafts: {},
+    threads: ['A', 'B'].map(key => ({ id: 'room-' + key, type: 'group', boundBoardId: key })) },
+    agenda: {}, boards: { projections: {} }, pan: { x: 0, y: 0 }, zoom: 1, surface: {} };
+  for (const key of ['A', 'B']) state.boards.projections[key] = { id: key, boardId: key,
+    source: { agenda: { agents: [{ profileId: sameLead ? 'lead-A' : 'lead-' + key }] } } };
+  const agendas = {};
+  for (const p of Object.values(state.boards.projections)) {
+    p.members = [];
+    agendas[p.id] = { agenda: { id: p.id, title: p.id, ...p.source.agenda } };
+  }
+  const boardHistory = {};
+  const recovery = Promise.withResolvers();
+  const env = { state, document: doc, window: win, el, viewport, BoardAgents, SurfaceState, ViewportExtras,
+    boardHistory, renderBoardHistoryPanel: noop, deskStoreSync: () => ({ revertBoard: () => recovery.promise }),
+    syncAllDeskWindowBoardMetadata: noop, markAgendaClosed: noop, setActiveEntity: noop, closeAgendaCloseGuard: noop,
+    BoardDraw, BoardLifecycle, RecoveryState, cardSeq: 0, coerceAgendaStore: () => ({ agendas, meta: {} }), closeAgendaSwitcher: noop,
+    writeAgendaStoreAndSync: () => true, boardNotice: noop,
+    safeViewportWorldRect: () => ({ x: 0, y: 0, left: 0, top: 0, right: 1440, bottom: 900, width: 1440, height: 900 }),
+    syncRestoredMemoReferences: noop,
+    restoreBoardGroups: noop, refreshBoardRegion: projection => ({ id: projection.id }), scheduleDeskSessionSave: noop,
+    AgentCameraFollow: Follow, PreziTour: Prezi, preziArcPlayerInstance: null, Element: Object,
+    WheelEvent: { DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 }, performance: { now: () => tick },
+    safeViewportRect: () => ({ left: 0, top: 0, width: 1440, height: 900 }), prefersReducedMotion: () => reducedMotion,
+    persistentEntityGeometry: () => ({ x: 2300, y: 820, width: 840, height: 620 }),
+    memoReadWatches: new Map(), syncBoardMembers: noop, emit: noop, apply: noop, syncViewportAgendaRail: noop,
+    buildBoardRegionProjectChip: noop, installSelectionHum: noop, deskIcon: noop, invalidateReviewContext: noop };
+  if (storedRegion) {
+    delete env.safeViewportRect;
+    delete env.refreshBoardRegion;
+    delete env.setActiveEntity;
+    Object.assign(env, { isCardFullscreen: () => false, unregisterSourceRefCard: noop });
+    const layer = viewport.appendChild(el('div', { id: 'egd-canvas-layer' }));
+    layer.prepend = node => layer.appendChild(node);
+    Object.assign(env, { syncBoardRegionMarks: noop, syncBoardRegionProject: noop, scheduleViewportBoardSync: noop,
+      persistentEntityGeometry: node => node.style?.left ? { x: parseFloat(node.style.left), y: parseFloat(node.style.top),
+        width: parseFloat(node.style.width), height: parseFloat(node.style.height) } : { x: 2300, y: 820, width: 840, height: 620 } });
+  }
+  const io = new Function(...Object.keys(env), `
+    ${storedRegion ? part('  function safeViewportRect(', '  // The visible safe area in world px')
+      + part('  function setActiveEntity(', '  function setSelectedEntities(')
+      + part('  function refreshBoardRegion(', '  let boardRegionMenu =')
+      + part('  function boardDrawnRegion(', '  // A child region is drawn') : ''}
+    ${part('  const ZOOM_MIN =', '  const AGENDA_STORAGE_PREF')}
+    ${part('  function getCodexThreadById(', '  function withCodexThread(')}
+    ${part('  const recentBoardProjectionIds =', '  // ── Round i (L65)')}
+    ${part('    const findThreadIndexById =', '    const findThreadIndexByConversationId =')}
+    ${part('    const markThreadRead =', '    const appendMessageToThread =')}
+    state.codexBridge = { refreshRoomProjectDefault() {}, ${part('      selectThread(threadId, options = {})', '      toggleThreadPin(')} };
+    ${part("    const zoomValue = el('button', { type: 'button', class: 'egd-zoom-value'", '    function apply()')}
+    ${part('    let frame = 0;\n    const animateToTargets =', '    // [돌아가기]')}
+    ${part('    const currentCameraTarget =', '    function syncReturnButton()')}
+    ${part('    const closeZoomInput =', '    // [맞춤]:')}
+    ${part('    const panCanvasByWheel =', "    zoomFitButton.addEventListener('click'")}
+    ${part('    let wheelGuardReadAt =', "    window.addEventListener('keyup', (ev) => {")}
+    ${part('  let agentCameraFollowInstance = null;', '  let wave34UnloadBound =')}
+    ${part('  function safeLocalBoardSnapshot(', '  function serializeAgendaSnapshot(')}
+    ${part('  function switchAgenda(', '  function canSaveLocalBoardView(')}
+    ${part('  function openBoardSnapshot(', '  function retargetRestoredEntityId(')}
+    ${part('  let boardDrawListCache =', '  // The parent is looked for')}
+    ${part('  function boardDrawOpenChildren(', '  // The region a drawn Board keeps')}
+    const rowFor = entry => ${part(" : el('div', {\n      class: 'egd-agenda-switch-row' + (entry.current",
+      "      el('span', { class: 'egd-agenda-switch-row-dot'").replace(' : ', '')});
+    const titles = {};
+    for (const projection of Object.values(state.boards.projections)) {
+      let region;
+      ${part("      region = el('section', {\n        id: projection.id, class: 'egd-board-region'", "      document.getElementById('egd-canvas-layer').prepend(region);")}
+      titles[projection.id] = viewport.appendChild(region).querySelector('.egd-board-region-title');
+    }
+    ${part('  async function applyBoardBodyLocally(', '  function boardConflictView(')}
+    ${part('  const boardCloseRequests =', '  // What closes with this Board')}
+    ${part('  function closeCurrentAgenda(', '  function agendaCardCountForSnapshot(')}
+    ${part('  async function revertBoardVersion(', '  // Adapter onto the SAME Board projections')}
+    return { titles, rowFor, zoomValue, zoomInput, zoomInButton, zoomOutButton, currentCameraTarget, boardDrawStoreRejected,
+      revertBoardVersion, applyBoardBodyLocally, safeViewportRect, setActiveEntity, closeCurrentAgenda, completeAgendaClose,
+      ctrl: installAgentCameraFollow(viewport), toggleAgentCameraFollow };
+  `)(...Object.values(env));
+  const send = (target, type, args) => target.dispatchEvent({ type, target, preventDefault: noop,
+    stopPropagation: noop, stopImmediatePropagation: noop, ...args });
+  const activate = key => send(io.titles[key], 'click', { detail: 0 });
+  const row = (id, key) => send(io.rowFor({ id, title: id, current: id === state.boards.activeProjectionId }), 'keydown', { key });
+  const key = (value, options = {}) => send(win, 'keydown', { key: value, metaKey: true, ...options });
+  const wheel = (deltaY, deltaX = 0) => send(doc.body, 'wheel', { target: viewport, ctrlKey: true, deltaY, deltaX, clientX: 540, clientY: 310 });
+  const type = value => { io.zoomValue.click(); io.zoomInput.value = value; send(io.zoomInput, 'keydown', { key: 'Enter' }); };
+  const step = () => send(win, 'egdesk:browser-agent-action', { detail: { source: 'model-tool', outcome: 'confirmed',
+    action: { type: 'focus-card' }, runId: 'run', clientThreadId: 'room-A', cardId: card.id } });
+  const follow = () => { assert.equal(io.toggleAgentCameraFollow({ runId: 'run' }), true); step(); };
+  activate('A');
+  return { ...io, state, card, frames, flush, activate, follow, step, key, wheel, type, agendas, row, boardHistory, recovery, doc };
+}
+
+for (const sameLead of [false, true]) {
+  test(`AgentCameraFollow: board title activation yields the camera independently of chat continuity (same lead: ${sameLead})`, async t => {
+    const h = await followSurface({ sameLead });
+    t.after(() => h.ctrl.destroy());
+    h.follow(); h.flush(12);
+    h.activate('A'); assert.ok(h.ctrl.isFollowing());
+    const before = h.currentCameraTarget();
+    h.activate('B');
+    assert.equal(h.state.codex.activeThreadId, sameLead ? 'room-A' : 'room-B');
+    assert.equal(h.ctrl.isFollowing(), false);
+    assert.equal(h.card.getAttribute('data-agent-follow-target'), null);
+    assert.ok(h.ctrl.pillElement.hidden);
+    h.step(); h.flush();
+    assert.deepEqual(h.currentCameraTarget(), before);
+    assert.equal(h.frames.size, 0);
+    h.activate('A'); assert.equal(h.ctrl.isFollowing(), false);
+  });
+}
+
+for (const [name, zoom] of Object.entries({ wheel: h => h.wheel(24), percent: h => h.type('150'),
+  shortcut: h => h.key('='), button: h => h.zoomOutButton.click(), reset: h => h.key('0') })) {
+  test(`AgentCameraFollow: direct ${name} wins over a live glide without switching boards`, async t => {
+    const h = await followSurface();
+    t.after(() => h.ctrl.destroy());
+    h.follow(); h.flush(name === 'reset' ? 0 : 12);
+    assert.ok(h.frames.size > 0);
+    zoom(h);
+    const requested = h.currentCameraTarget();
+    if (name === 'percent') assert.equal(requested.zoom, 1.5);
+    if (name === 'reset') assert.deepEqual(requested, { zoom: 1, pan: { x: 0, y: 0 } });
+    h.step(); h.flush();
+    assert.deepEqual({ zoom: h.state.zoom, pan: h.state.pan }, requested);
+    assert.equal(h.ctrl.isFollowing(), false);
+    assert.equal(h.state.canvasUserCameraRevision || 0, name === 'reset' ? 0 : 1);
+    assert.equal(h.frames.size, 0);
+  });
+}
+
+test('AgentCameraFollow: repeated manual zoom, explicit re-entry, invalid input and motion preference', async t => {
+  for (const reducedMotion of [false, true]) {
+    const h = await followSurface({ reducedMotion });
+    t.after(() => h.ctrl.destroy());
+    h.type('150'); h.key('='); h.zoomOutButton.click();
+    h.flush(); assert.equal(h.state.zoom, 1.5);
+    h.follow(); h.type('invalid');
+    assert.ok(h.ctrl.isFollowing());
+    h.flush(); assert.equal(h.state.zoom, 0.95);
+    h.type('150'); h.wheel(-24); h.wheel(24); h.zoomInButton.click(); h.key('-');
+    h.activate('B'); h.step(); h.flush();
+    assert.ok(Math.abs(h.state.zoom - 1.5) < 1e-10);
+    assert.equal(h.state.canvasUserCameraRevision, 8);
+    assert.equal(h.frames.size, 0);
+  }
+});
+
+for (const key of ['Enter', ' ']) {
+  test('AgentCameraFollow: reopening the current board with an unopened child keeps the glide: ' + (key === ' ' ? 'Space' : key), async t => {
+    const h = await followSurface();
+    t.after(() => h.ctrl.destroy());
+    h.state.codex.boardDrawUi = true;
+    h.agendas.C = { agenda: { id: 'C', title: 'C', parentBoardId: 'A', agents: [{ profileId: 'lead-C' }],
+      region: { x: 100, y: 200, width: 300, height: 200 } } };
+    h.follow(); h.flush(4);
+    h.row('A', key);
+    assert.ok(Object.values(h.state.boards.projections).some(p => p.boardId === 'C'));
+    assert.equal(h.state.boards.activeProjectionId, 'A');
+    assert.equal(h.state.codex.activeThreadId, 'room-A');
+    assert.ok(h.ctrl.isFollowing());
+    h.flush();
+    assert.equal(h.state.zoom, 0.95);
+    assert.equal(h.ctrl.getState().activeCardId, 'card-A');
+    h.row('B', key);
+    assert.equal(h.state.codex.activeThreadId, 'room-B');
+    assert.equal(h.ctrl.isFollowing(), false);
+    h.flush(); assert.equal(h.frames.size, 0);
+  });
+}
+
+for (const [name, gesture] of Object.entries({
+  composing: h => h.key('0', { ctrlKey: true, metaKey: false, isComposing: true }),
+  legacyIME: h => h.key('0', { keyCode: 229 }), horizontal: h => h.wheel(0, 12),
+})) {
+  test('AgentCameraFollow: non-zoom input keeps the active glide: ' + name, async t => {
+    const h = await followSurface();
+    t.after(() => h.ctrl.destroy());
+    h.follow(); h.flush(12);
+    const before = h.currentCameraTarget();
+    gesture(h);
+    assert.ok(h.ctrl.isFollowing());
+    assert.deepEqual(h.currentCameraTarget(), before);
+    assert.equal(h.state.canvasUserCameraRevision || 0, 0);
+    h.flush(); assert.equal(h.state.zoom, 0.95);
+    h.key('0'); assert.equal(h.ctrl.isFollowing(), false);
+    h.flush(); assert.equal(h.state.zoom, 1); assert.equal(h.frames.size, 0);
+  });
+}
+
+for (const error of ['BOARD_PARENT_MISSING', 'BOARD_PARENT_CYCLE', 'BOARD_DEPTH_LIMIT', 'INVALID_BOARD_AGENTS']) {
+  test('AgentCameraFollow: automatic board rollback preserves follow started during save: ' + error, async t => {
+    const h = await followSurface();
+    t.after(() => h.ctrl.destroy());
+    h.state.codex.boardDrawUi = true;
+    const prior = { activeProjectionId: 'A', activeAgendaId: 'A' };
+    h.activate('B');
+    assert.equal(h.state.boards.activeProjectionId, 'B');
+    h.state.codexBridge.selectThread('room-A', { openConversation: false });
+    h.follow(); h.flush(4);
+    assert.ok(h.ctrl.isFollowing());
+    assert.ok(h.boardDrawStoreRejected('B', { stored: 'local', error }, prior));
+    assert.equal(h.state.boards.activeProjectionId, 'A');
+    assert.equal(h.state.codex.activeThreadId, 'room-A');
+    assert.equal(h.state.boards.projections.B, undefined);
+    assert.equal(h.agendas.B, undefined);
+    assert.ok(h.ctrl.isFollowing());
+    h.flush();
+    assert.equal(h.ctrl.getState().activeCardId, 'card-A');
+    assert.equal(h.state.zoom, 0.95);
+    assert.equal(h.frames.size, 0);
+  });
+}
+
+for (const [frames, key] of [[4, 'Enter'], [12, ' ']]) {
+  test('AgentCameraFollow: board list reveal settles the interrupted glide after ' + frames + ' frames', async t => {
+    const h = await followSurface();
+    t.after(() => h.ctrl.destroy());
+    h.follow(); h.flush(frames);
+    const zoom = h.state.zoomTarget;
+    assert.notEqual(h.state.zoom, zoom);
+    h.row('B', key);
+    assert.equal(h.state.boards.activeProjectionId, 'B');
+    assert.equal(h.state.codex.activeThreadId, 'room-B');
+    assert.equal(h.ctrl.isFollowing(), false);
+    assert.equal(h.ctrl.getState().lastStopReason, 'focus');
+    const requested = h.currentCameraTarget();
+    assert.equal(requested.zoom, zoom);
+    h.step(); h.flush(150);
+    assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, requested);
+    assert.deepEqual(h.currentCameraTarget(), requested);
+    assert.equal(h.state.canvasUserCameraRevision || 0, 0);
+    assert.equal(h.frames.size, 0);
+  });
+}
+
+for (const follow of [true, false]) {
+  test('AgentCameraFollow: board list consumes the pending manual zoom, follow=' + follow, async t => {
+    for (const reducedMotion of [false, true]) {
+      const h = await followSurface({ reducedMotion });
+      t.after(() => h.ctrl.destroy());
+      if (follow) { h.follow(); h.flush(4); }
+      h.key('=', { ctrlKey: true, metaKey: false });
+      h.flush(12);
+      const zoom = h.state.zoomTarget;
+      if (!reducedMotion) {
+        assert.equal(zoom, follow ? 1.2075 : 1.25);
+        assert.notEqual(h.state.zoom, zoom);
+      }
+      assert.equal(h.ctrl.isFollowing(), false);
+      h.row('B', 'Enter');
+      const reveal = h.currentCameraTarget();
+      assert.equal(reveal.zoom, zoom);
+      assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, reveal);
+      h.step(); h.flush(180);
+      assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, reveal);
+      assert.equal(h.frames.size, 0);
+      assert.equal(h.state.canvasUserCameraRevision, 1);
+      h.type('150'); h.row('A', ' '); h.row('B', 'Enter');
+      assert.equal(h.state.zoom, 1.5);
+      h.wheel(-32);
+      const manual = h.currentCameraTarget();
+      assert.ok(manual.zoom > 1.5);
+      h.step(); h.flush(180);
+      assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, manual);
+      assert.equal(h.state.boards.activeProjectionId, 'B');
+      assert.equal(h.state.codex.activeThreadId, 'room-B');
+      assert.equal(h.state.canvasUserCameraRevision, 3);
+      assert.equal(h.frames.size, 0);
+    }
+  });
+}
+
+test('AgentCameraFollow: automatic rollback cannot restart follow over a manual camera target', async t => {
+  const h = await followSurface();
+  t.after(() => h.ctrl.destroy());
+  h.state.codex.boardDrawUi = true;
+  h.activate('B');
+  h.state.codexBridge.selectThread('room-A', { openConversation: false });
+  h.follow(); h.flush(12);
+  h.key('-'); h.flush(2);
+  const target = h.currentCameraTarget();
+  assert.equal(h.ctrl.isFollowing(), false);
+  assert.ok(h.boardDrawStoreRejected('B', { stored: 'local', error: 'BOARD_PARENT_CYCLE' },
+    { activeProjectionId: 'A', activeAgendaId: 'A' }));
+  h.step(); h.flush(180);
+  assert.equal(h.state.boards.activeProjectionId, 'A');
+  assert.equal(h.ctrl.isFollowing(), false);
+  assert.deepEqual(h.currentCameraTarget(), target);
+  assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, target);
+  assert.equal(h.frames.size, 0);
+});
+
+test('AgentCameraFollow: an ordinary immediate pan still owns only position', async t => {
+  const h = await followSurface();
+  t.after(() => h.ctrl.destroy());
+  h.key('='); h.flush(1);
+  const zoom = h.state.zoom;
+  const pan = { x: 62, y: -83 };
+  assert.notEqual(zoom, h.state.zoomTarget);
+  h.state.setCanvasPanTarget(pan, { immediate: true });
+  assert.deepEqual(h.state.pan, pan);
+  assert.equal(h.state.zoom, zoom);
+  assert.equal(h.state.zoomTarget, 1.25);
+});
+
+test('AgentCameraFollow: selecting the current board does not snap an ongoing follow', async t => {
+  const h = await followSurface();
+  t.after(() => h.ctrl.destroy());
+  h.follow(); h.flush(4);
+  const zoom = h.state.zoom;
+  assert.notEqual(zoom, h.state.zoomTarget);
+  h.row('A', 'Enter');
+  assert.ok(h.ctrl.isFollowing());
+  assert.equal(h.state.zoom, zoom);
+  h.flush();
+  assert.equal(h.state.zoom, 0.95);
+  assert.equal(h.state.zoom, h.state.zoomTarget);
+  assert.equal(h.frames.size, 0);
+});
+
+for (const boardId of ['A', 'B']) {
+  test('AgentCameraFollow: pending version restore is not a second focus request for ' + boardId, async t => {
+    for (const manual of [false, true]) {
+      const h = await followSurface();
+      t.after(() => h.ctrl.destroy());
+      if (boardId === 'B') h.activate('B');
+      const record = { revision: 1, body: structuredClone(h.agendas[boardId]) };
+      Object.assign(h.boardHistory, { boardId, record });
+      const pending = h.revertBoardVersion(1);
+      assert.equal(h.boardHistory.busy, true);
+      if (boardId === 'B') h.row('A', 'Enter');
+      h.follow(); h.flush(4);
+      if (manual) { h.key('='); h.flush(1); h.wheel(-35); }
+      const camera = { pan: { ...h.state.pan }, zoom: h.state.zoom };
+      const target = h.currentCameraTarget();
+      const revision = h.state.canvasUserCameraRevision || 0;
+      h.recovery.resolve({ reverted: true, revision: 3 });
+      assert.equal(await pending, true);
+      assert.equal(h.boardHistory.busy, false);
+      assert.equal(h.state.boards.projections[boardId], undefined);
+      assert.ok(Object.values(h.state.boards.projections).some(p => p.boardId === boardId));
+      assert.equal(h.ctrl.isFollowing(), !manual);
+      assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, camera);
+      assert.deepEqual(h.currentCameraTarget(), target);
+      h.step(); h.flush(180);
+      assert.equal(h.ctrl.isFollowing(), !manual);
+      if (manual) assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, target);
+      else assert.equal(h.state.zoom, 0.95);
+      assert.equal(h.state.canvasUserCameraRevision || 0, revision);
+      assert.equal(h.frames.size, 0);
+    }
+  });
+}
+
+test('AgentCameraFollow: which-only IME input cannot reset or zoom the camera', async t => {
+  for (const metaKey of [true, false]) {
+    const h = await followSurface();
+    t.after(() => h.ctrl.destroy());
+    h.follow(); h.flush(4);
+    const target = h.currentCameraTarget();
+    for (const key of ['0', '=', '-']) {
+      h.key(key, { metaKey, ctrlKey: !metaKey, which: 229, preventDefault: () => assert.fail('IME owns this key') });
+      assert.ok(h.ctrl.isFollowing());
+      assert.deepEqual(h.currentCameraTarget(), target);
+    }
+    h.zoomValue.click(); h.zoomInput.value = '155';
+    h.zoomInput.dispatchEvent({ type: 'keydown', key: 'Enter', which: 229,
+      preventDefault: () => assert.fail('IME owns percent input') });
+    assert.ok(h.ctrl.isFollowing());
+    assert.deepEqual(h.currentCameraTarget(), target);
+    h.flush();
+    assert.equal(h.state.zoom, 0.95);
+    assert.equal(h.state.canvasUserCameraRevision || 0, 0);
+    h.key('0', { metaKey, ctrlKey: !metaKey });
+    h.flush();
+    assert.equal(h.ctrl.isFollowing(), false);
+    assert.equal(h.state.zoom, 1);
+    assert.equal(h.state.canvasUserCameraRevision, 1);
+  }
+});
+
+for (const latest of [false, true]) {
+  test('AgentCameraFollow: reveal an unopposed stored board within the safe viewport, latest=' + latest, async t => {
+    const h = await followSurface({ storedRegion: true });
+    t.after(() => h.ctrl.destroy());
+    const region = { x: 2320, y: 150, width: 360, height: 260 };
+    const body = { agenda: { ...h.agendas.A.agenda, region } };
+    h.state.codex.boardDrawUi = true;
+    Object.assign(h.boardHistory, { boardId: 'A', record: { revision: 1, body } });
+    const pending = latest ? h.applyBoardBodyLocally('A', body) : h.revertBoardVersion(1);
+    h.recovery.resolve({ reverted: true, revision: 3 });
+    assert.equal(await pending, true);
+    h.flush();
+    assert.equal(h.safeViewportRect().right, 1416);
+    assert.deepEqual(h.state.pan, { x: -1264, y: 0 });
+    assert.equal(region.x + region.width + h.state.pan.x, h.safeViewportRect().right);
+    assert.deepEqual(h.currentCameraTarget(), { pan: h.state.pan, zoom: 1 });
+    assert.equal(h.state.canvasUserCameraRevision || 0, 0);
+    assert.equal(h.frames.size, 0);
+  });
+}
+
+test('AgentCameraFollow: returning to the same position or stopping a new follow supersedes a pending reveal', async t => {
+  for (const act of ['roundTrip', 'followStop', 'boardRoundTrip', 'newTarget']) {
+    const h = await followSurface({ storedRegion: true });
+    t.after(() => h.ctrl.destroy());
+    const region = { x: 2320, y: 150, width: 360, height: 260 };
+    const body = { agenda: { ...h.agendas.A.agenda, region } };
+    Object.assign(h.boardHistory, { boardId: 'A', record: { revision: 1, body } });
+    const pending = h.revertBoardVersion(1);
+    if (act === 'roundTrip') { h.key('='); h.key('0'); }
+    if (act === 'followStop') { h.follow(); h.ctrl.stopFollowing('manual'); }
+    if (act === 'boardRoundTrip') { h.activate('B'); h.activate('A'); }
+    if (act === 'newTarget') h.state.setCanvasPanTarget({ x: -87, y: 24 });
+    const requested = h.currentCameraTarget();
+    h.recovery.resolve({ reverted: true, revision: 3 });
+    assert.equal(await pending, true);
+    h.flush();
+    assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, requested, act);
+    assert.equal(h.ctrl.isFollowing(), false);
+    assert.equal(h.frames.size, 0);
+  }
+});
+
+test('AgentCameraFollow: closing the restored board may release its own selection, not a later user choice', async t => {
+  for (const clearByUser of [false, true]) {
+    const h = await followSurface({ storedRegion: true });
+    t.after(() => h.ctrl.destroy());
+    const view = h.doc.body.appendChild(h.doc.createElement('article'));
+    view.id = 'member'; view.dataset.projectionId = 'A'; view.contains = () => false;
+    const closing = Promise.withResolvers();
+    view._beforeClose = () => closing.promise;
+    h.state.boards.projections.A.members = [{ viewId: view.id }];
+    h.setActiveEntity(view);
+    const region = { x: 2320, y: 150, width: 360, height: 260 };
+    const pending = h.applyBoardBodyLocally('A', { agenda: { ...h.agendas.A.agenda, region } });
+    if (clearByUser) h.setActiveEntity(null);
+    closing.resolve(true);
+    assert.equal(await pending, true);
+    h.flush();
+    assert.equal(view.isConnected, false);
+    assert.equal(h.state.activeEntityId, null);
+    assert.equal(h.state.pan.x, clearByUser ? 0 : -1264);
+    assert.equal(h.frames.size, 0);
+  }
+});
+
+for (const hook of ['_beforeClose', '_closeOwnedRuntime']) {
+  test('AgentCameraFollow: restore joining ' + hook + ' respects only the shared close selection release', async t => {
+    for (const action of ['none', 'clear', 'roundTrip', 'other']) {
+      const h = await followSurface({ storedRegion: true });
+      t.after(() => h.ctrl.destroy());
+      const view = h.doc.body.appendChild(h.doc.createElement('article'));
+      view.id = 'member'; view.dataset.projectionId = 'A'; view.contains = () => false;
+      h.card.contains = () => false;
+      const gate = Promise.withResolvers();
+      let calls = 0;
+      view[hook] = () => { calls++; return gate.promise; };
+      h.state.boards.projections.A.members = [{ viewId: view.id }];
+      h.setActiveEntity(view);
+      const closing = h.closeCurrentAgenda();
+      assert.equal(calls, 1);
+      const region = { x: 2320, y: 150, width: 360, height: 260 };
+      const restoring = h.applyBoardBodyLocally('A', { agenda: { ...h.agendas.A.agenda, region } });
+      assert.equal(h.completeAgendaClose({ projectionId: 'A' }), closing);
+      if (action === 'clear') h.setActiveEntity(null);
+      if (action === 'other' || action === 'roundTrip') h.setActiveEntity(h.card);
+      if (action === 'roundTrip') h.setActiveEntity(view);
+      gate.resolve(true);
+      assert.equal(await closing, true);
+      assert.equal(await restoring, true);
+      h.flush();
+      assert.equal(calls, 1);
+      assert.equal(view.isConnected, false);
+      assert.equal(h.state.activeEntityId, action === 'other' ? h.card.id : null);
+      assert.equal(h.state.canvasSelectionRevision, action === 'roundTrip' ? 4 : 2);
+      assert.equal(h.state.pan.x, action === 'none' ? -1264 : 0, action);
+      assert.deepEqual(h.state.pan, h.state.panTarget);
+      assert.equal(h.frames.size, 0);
+    }
+  });
+}
+
+for (const hook of ['_beforeClose', '_closeOwnedRuntime']) {
+  test('AgentCameraFollow: only the last restore on one close can reveal after ' + hook, async t => {
+    for (const act of ['between', 'after', 'follow', 'veto']) {
+      const h = await followSurface({ storedRegion: true });
+      t.after(() => h.ctrl.destroy());
+      const view = h.doc.body.appendChild(h.doc.createElement('article'));
+      view.id = 'member'; view.dataset.projectionId = 'A'; view.contains = () => false;
+      h.state.boards.projections.A.members = [{ viewId: view.id }];
+      h.setActiveEntity(view);
+      const gate = Promise.withResolvers();
+      let calls = 0, reveals = 0;
+      view[hook] = () => { calls++; return gate.promise; };
+      const pan = h.state.setCanvasPanTarget;
+      h.state.setCanvasPanTarget = (target, options) => {
+        if (options?.immediate) reveals++;
+        return pan(target, options);
+      };
+      const apply = x => h.applyBoardBodyLocally('A', { agenda: { ...h.agendas.A.agenda,
+        region: { x, y: 150, width: 360, height: 260 } } });
+      const closing = h.closeCurrentAgenda();
+      const first = apply(-820);
+      h.key('='); h.key('0'); h.flush();
+      const second = apply(2320);
+      h.setActiveEntity(null); h.setActiveEntity(view);
+      const last = apply(2320);
+      if (act === 'after') { h.key('='); h.key('0'); }
+      if (act === 'follow') h.follow();
+      gate.resolve(act !== 'veto');
+      const ok = act !== 'veto';
+      assert.deepEqual(await Promise.all([closing, first, second, last]), [ok, ok, ok, ok]);
+      assert.equal(calls, 1);
+      assert.equal(view.isConnected, !ok);
+      h.flush();
+      assert.equal(reveals, act === 'between' ? 1 : 0, act);
+      if (act === 'follow') {
+        assert.ok(h.ctrl.isFollowing());
+        assert.equal(h.state.zoom, 0.95);
+      } else assert.equal(h.state.pan.x, act === 'between' ? -1264 : 0);
+      if (!ok) {
+        view[hook] = async () => true;
+        assert.ok(await apply(2320));
+        assert.equal(reveals, 1);
+        assert.equal(h.state.pan.x, -1264);
+      }
+      assert.equal(h.frames.size, 0);
+    }
+  });
+}
+
+for (const otherBoard of [false, true]) {
+  test('AgentCameraFollow: an earlier automatic reopen does not consume a pending reveal, other board=' + otherBoard, async t => {
+    for (const intervention of ['none', 'between', 'later', 'selection', 'target', 'follow']) {
+      const h = await followSurface({ storedRegion: true });
+      h.card.contains = () => false;
+      t.after(() => h.ctrl.destroy());
+      const view = h.doc.body.appendChild(h.doc.createElement('article'));
+      view.id = 'owned'; view.dataset.projectionId = 'A'; view.contains = () => false;
+      const gate = Promise.withResolvers();
+      view._beforeClose = () => gate.promise;
+      h.state.boards.projections.A.members = [{ viewId: view.id }];
+      h.setActiveEntity(view);
+      const body = (id, x) => ({ agenda: { ...h.agendas[id].agenda, region: { x, y: 150, width: 360, height: 260 } } });
+      const first = h.applyBoardBodyLocally('A', body('A', -820));
+      if (intervention === 'between') { h.key('='); h.key('0'); h.flush(); }
+      const boardId = otherBoard ? 'B' : 'A';
+      Object.assign(h.boardHistory, { boardId, record: { revision: 1, body: body(boardId, 2320) } });
+      const second = h.revertBoardVersion(1);
+      gate.resolve(true);
+      assert.equal(await first, true);
+      assert.equal(h.state.pan.x, intervention === 'between' ? 0 : 844);
+      if (intervention === 'later') { h.key('='); h.key('0'); h.flush(); }
+      if (intervention === 'selection') { h.setActiveEntity(h.card); h.setActiveEntity(null); }
+      if (intervention === 'target') h.state.setCanvasPanTarget({ x: 82, y: -15 });
+      if (intervention === 'follow') { h.follow(); h.flush(4); }
+      const requested = h.currentCameraTarget();
+      h.recovery.resolve({ reverted: true, revision: 3 });
+      assert.equal(await second, true);
+      h.flush();
+      assert.equal(h.state.agenda.activeAgendaId, boardId);
+      if (intervention === 'none' || intervention === 'between') assert.deepEqual(h.state.pan, { x: -1264, y: 0 });
+      else if (intervention === 'follow') {
+        assert.ok(h.ctrl.isFollowing());
+        assert.equal(h.state.zoom, 0.95);
+      } else assert.deepEqual({ pan: h.state.pan, zoom: h.state.zoom }, requested);
+      assert.equal(h.frames.size, 0);
+    }
+  });
+}
+
+test('AgentCameraFollow: history arriving after projection removal shares the pending reopen', async t => {
+  for (const after of [false, true]) {
+    const h = await followSurface({ storedRegion: true });
+    t.after(() => h.ctrl.destroy());
+    const view = h.doc.body.appendChild(h.doc.createElement('article'));
+    view.id = 'member'; view.dataset.projectionId = 'A'; view.contains = () => false;
+    h.state.boards.projections.A.members = [{ viewId: view.id }];
+    h.setActiveEntity(view);
+    const gate = Promise.withResolvers();
+    view._beforeClose = () => gate.promise;
+    const body = x => ({ agenda: { ...h.agendas.A.agenda, region: { x, y: 150, width: 360, height: 260 } } });
+    const first = h.applyBoardBodyLocally('A', body(220));
+    h.key('='); h.key('0'); h.flush();
+    Object.assign(h.boardHistory, { boardId: 'A', record: { revision: 1, body: body(2320) } });
+    const next = h.revertBoardVersion(1);
+    if (after) { h.key('='); h.key('0'); h.flush(); }
+    const reply = gate.promise.then(() => {
+      assert.equal(Object.keys(h.state.boards.projections).length, 1);
+      h.recovery.resolve({ reverted: true, revision: 2 });
+    });
+    gate.resolve(true);
+    await reply;
+    assert.deepEqual(await Promise.all([first, next]), [true, true]);
+    h.flush();
+    assert.equal(h.state.pan.x, after ? 0 : -1264);
+    assert.equal(h.frames.size, 0);
+  }
+});

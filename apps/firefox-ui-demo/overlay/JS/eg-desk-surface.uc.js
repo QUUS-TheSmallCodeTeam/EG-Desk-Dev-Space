@@ -8999,13 +8999,15 @@
   // Most recently activated Board projections, newest first (this session only).
   const recentBoardProjectionIds = [];
 
-  function selectBoardProjection(projectionId) {
+  function selectBoardProjection(projectionId, { focus = true } = {}) {
     const projection = state.boards.projections[projectionId];
     if (!projection) return false;
     const boardChanged = state.boards.activeProjectionId !== projection.id;
     const prevProjection = boardChanged ? state.boards.projections[state.boards.activeProjectionId] : null;
     if (boardChanged) {
       state.boardSelectionRevision = (state.boardSelectionRevision || 0) + 1;
+      // Keyboard activation has no pointerdown. Opening children and restoring their parent are not focus requests.
+      if (focus) state.agentCameraFollow?.onUserInput?.('focus');
       invalidateReviewContext();
     }
     if(typeof jointDesk!=='undefined'&&jointDesk)jointDesk.structure.leave(projection);
@@ -9994,7 +9996,7 @@
   }
 
   // Put a stored Board version into this PC's Board list and redraw the Board if it is open.
-  async function applyBoardBodyLocally(boardId, body, { title } = {}) {
+  async function applyBoardBodyLocally(boardId, body, { title, reveal = captureBoardReveal() } = {}) {
     if (body?.agenda?.id !== boardId) return false;
     const store = coerceAgendaStore();
     const meta = store.meta[boardId] || {};
@@ -10006,9 +10008,56 @@
     store.meta[boardId] = { ...meta, id: boardId, title: name, createdAt: meta.createdAt || snapshot.savedAt, updatedAt: snapshot.savedAt };
     if (!writeAgendaStoreAndSync(store)) return false;
     const projection = Object.values(state.boards.projections).find(item => item.boardId === boardId);
-    if (!projection) return true;
-    if (!(await completeAgendaClose({ projectionId: projection.id }))) return false;
-    return !!switchAgenda(boardId);
+    // A reply can arrive between projection deletion and the reopen microtask.
+    // Only join an actual pending restore; a closed Board must stay closed.
+    const closing = projection ? completeAgendaClose({ projectionId: projection.id, restoring: true })
+      : boardReopening.get(boardId);
+    if (!closing) return true;
+    const pending = boardRestoreByClose.get(closing);
+    if (pending) {
+      if (reveal.order > pending.reveal.order) pending.reveal = reveal;
+      return pending.result;
+    }
+    const restore = { reveal };
+    restore.result = closing.then(closed => {
+      if (!closed) return false;
+      const view = currentBoardRestoreView();
+      const focus = restore.reveal.canReveal(view);
+      const opened = switchAgenda(boardId, { focus });
+      if (opened) {
+        // Another restore can still be waiting on its store reply or its own close.
+        // Only this synchronous reselection and reveal belong to the same view.
+        view.board = state.boardSelectionRevision;
+        if (focus) { view.x = state.panTarget?.x; view.y = state.panTarget?.y; }
+      }
+      return !!opened;
+    });
+    boardRestoreByClose.set(closing, restore);
+    boardReopening.set(boardId, closing);
+    try { return await restore.result; }
+    finally { if (boardReopening.get(boardId) === closing) boardReopening.delete(boardId); }
+  }
+
+  // A restore advances its own view in place. Any other selection or camera
+  // change starts a different view, so an older request cannot claim it.
+  function currentBoardRestoreView() {
+    const { boardSelectionRevision: board, canvasSelectionRevision: selection, zoomTarget: zoom } = state;
+    const { x, y } = state.panTarget || {};
+    const view = boardRestoreView;
+    if (!view || view.board !== board || view.selection !== selection || view.zoom !== zoom || view.x !== x || view.y !== y) {
+      boardRestoreView = { board, selection, zoom, x, y };
+    }
+    return boardRestoreView;
+  }
+
+  function captureBoardReveal() {
+    const view = currentBoardRestoreView();
+    const { canvasUserCameraRevision, cameraFollowRevision } = state;
+    const following = state.agentCameraFollow?.isFollowing?.();
+    const canReveal = current => current === view && !following && !state.agentCameraFollow?.isFollowing?.()
+      && state.cameraFollowRevision === cameraFollowRevision
+      && state.canvasUserCameraRevision === canvasUserCameraRevision;
+    return { order: ++boardRevealOrder, canReveal };
   }
 
   // '다른 곳에서 바뀌었습니다': [최신 보기] then [최신 버전으로 열기], or [내 것으로 새 버전 저장].
@@ -10214,6 +10263,7 @@
   async function revertBoardVersion(revision) {
     if (boardHistory.busy) return false;
     const boardId = boardHistory.boardId;
+    const reveal = captureBoardReveal();
     boardHistory.busy = true;
     renderBoardHistoryPanel();
     try {
@@ -10223,7 +10273,7 @@
       const result = await deskStoreSync().revertBoard(boardId, revision);
       if (result.conflict) { boardNotice('다른 곳에서 이 보드가 바뀌었습니다. 버전 기록을 새로 불러왔으니 다시 골라 주세요.'); return false; }
       if (!result.reverted) { boardNotice('이 버전으로 되돌리지 못했습니다. 보드는 그대로입니다.'); return false; }
-      const applied = await applyBoardBodyLocally(boardId, record.body);
+      const applied = await applyBoardBodyLocally(boardId, record.body, { reveal });
       boardNotice(result.unchanged ? '지금 버전과 같은 구성이라 새 버전을 만들지 않았습니다.'
         : applied ? `버전 ${revision}의 구성으로 되돌려 새 버전 ${result.revision}으로 저장했습니다.`
           : `버전 ${revision}의 구성을 새 버전 ${result.revision}으로 저장했습니다. 열려 있는 화면은 닫지 못해 그대로 두었습니다.`);
@@ -10442,11 +10492,13 @@
     syncRestoredMemoReferences(projection.members.map(member => document.getElementById(member.viewId))
       .filter(view => view?.dataset.projectionId === projection.id));
     const region = refreshBoardRegion(projection);
-    selectBoardProjection(projection.id);
-    if (options.focus !== false) {
+    const focus = options.focus !== false;
+    selectBoardProjection(projection.id, { focus });
+    if (focus) {
       // A region already in view keeps the camera; otherwise the camera moves just enough.
+      const settleBoardZoom = state.agentCameraFollow?.isFollowing?.() !== true;
       state.setCanvasPanTarget?.(SurfaceState.revealRectPan(persistentEntityGeometry(region), safeViewportRect(),
-        { pan: state.panTarget, zoom: state.zoomTarget }), { immediate: true });
+        { pan: state.panTarget, zoom: state.zoomTarget }), { immediate: true, settleBoardZoom });
     }
     // Round i (L64): opening a Board also opens its direct child Boards where they were drawn (one step; the view is a cut, not the whole tree).
     if (state.codex?.boardDrawUi === true && !options.boardDrawChild && !options.jointAccess) boardDrawOpenChildren(projection);
@@ -10803,6 +10855,13 @@
 
   const boardCloseRequests = new Set();
   const boardCloseInFlight = new Map();
+  const boardRestoreByClose = new WeakMap();
+  const boardReopening = new Map();
+  let boardRevealOrder = 0;
+  let boardRestoreView = null;
+  // A restore may join a close already in flight. Share the automatic release
+  // with every waiter on this projection, never with a later reopen of its ID.
+  const boardCloseSelectionRevision = new WeakMap();
   function completeAgendaClose(options = {}) {
     const projectionId = options.projectionId || state.boards.activeProjectionId;
     if (boardCloseInFlight.has(projectionId)) return boardCloseInFlight.get(projectionId);
@@ -10813,7 +10872,7 @@
     return pending;
   }
 
-  async function finishAgendaClose({ saveFirst = false, projectionId = state.boards.activeProjectionId } = {}) {
+  async function finishAgendaClose({ saveFirst = false, projectionId = state.boards.activeProjectionId, restoring = false } = {}) {
     const projection = state.boards.projections[projectionId];
     if (!projection) return false;
     if (saveFirst && !saveCurrentAgendaState({ projectionId })) return false;
@@ -10856,7 +10915,17 @@
       state.agenda.dirty = false;
       state.agenda.dirtyReasons = [];
     }
-    if (!document.getElementById(state.activeEntityId)) setActiveEntity(null);
+    if (!document.getElementById(state.activeEntityId)) {
+      const owned = state.activeEntityId && ownedIds.includes(state.activeEntityId);
+      const revision = state.canvasSelectionRevision || 0;
+      const view = owned && (restoring || boardRestoreByClose.has(boardCloseInFlight.get(projectionId)))
+        ? currentBoardRestoreView() : null;
+      setActiveEntity(null);
+      if (owned && state.canvasSelectionRevision === revision + 1) {
+        boardCloseSelectionRevision.set(projection, revision + 1);
+        if (view) view.selection = boardCloseSelectionRevision.get(projection);
+      }
+    }
     closeAgendaCloseGuard();
     syncViewportAgendaRail();
     scheduleDeskSessionSave();
@@ -12912,7 +12981,7 @@
     for (const id of BoardDraw.directChildBoardIds(boardDrawBoardList(), parent.boardId, { open })) {
       if (store.agendas?.[id]) openBoardSnapshot(store.agendas[id], { focus: false, boardDrawChild: true });
     }
-    selectBoardProjection(parent.id);
+    selectBoardProjection(parent.id, { focus: false });
   }
 
   function boardDrawPriorState(store, agendaId) {
@@ -12943,7 +13012,7 @@
         delete state.boards.projections[projection.id];
         document.getElementById(projection.id)?.remove();
       }
-      if (prior.activeProjectionId && state.boards.projections[prior.activeProjectionId]) selectBoardProjection(prior.activeProjectionId);
+      if (prior.activeProjectionId && state.boards.projections[prior.activeProjectionId]) selectBoardProjection(prior.activeProjectionId, { focus: false });
       else { state.boards.activeProjectionId = null; state.agenda.dirty = false; }
     } else if (projection) {
       projection.dirty = true; state.agenda.dirty = true;
@@ -53380,6 +53449,9 @@
           frame = 0;
         }
         state.pan = { ...state.panTarget };
+        // A Board reveal computed its pan at the target zoom. The shared frame may
+        // still be applying manual zoom even after that input already stopped follow.
+        if (options?.settleBoardZoom === true) state.zoom = state.zoomTarget;
         apply();
         if (typeof ontologySinceCameraSettled === 'function') ontologySinceCameraSettled(); // EGDESK_ONTOLOGY_SINCE (default off)
         return;
@@ -53475,7 +53547,7 @@
     zoomInput.addEventListener('input', () => { zoomInput.removeAttribute('aria-invalid'); zoomInput.title = ''; if (typeof focusViewQuietChromeSyncZoomError === 'function') focusViewQuietChromeSyncZoomError(zoomInput, ''); }); // EGDESK_FOCUS_VIEW_QUIET_CHROME (default off)
     zoomInput.addEventListener('blur', () => closeZoomInput());
     zoomInput.addEventListener('keydown', ev => {
-      if (ev.isComposing || ev.keyCode === 229) return;
+      if (ev.isComposing || ev.keyCode === 229 || ev.which === 229) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -53496,6 +53568,7 @@
       const safe = safeViewportRect();
       const camera = ViewportExtras.zoomCameraAt({ pan: state.panTarget, zoom: state.zoomTarget, nextZoom: parsed.zoom,
         anchor: { x: safe.left + safe.width / 2, y: safe.top + safe.height / 2 } });
+      if (camera) state.agentCameraFollow?.onUserInput?.('zoom');
       if (camera && !ViewportExtras.sameCamera(camera, currentCameraTarget())) {
         if (state.cardFullscreen?.cardId) exitCardFullscreen(null, { preserveCamera: true });
         state.canvasUserCameraRevision = (state.canvasUserCameraRevision || 0) + 1;
@@ -53675,6 +53748,7 @@
       }
     };
     const zoomCanvasByFactor = (factor, cx, cy) => {
+      state.agentCameraFollow?.onUserInput?.('zoom');
       // This private entry is used only by wheel, zoom buttons and zoom keys;
       // automatic framing uses the setters, which never advance user history.
       const before = { x: state.panTarget.x, y: state.panTarget.y, zoom: state.zoomTarget };
@@ -53715,6 +53789,7 @@
       scheduleAnimate();
     };
     const zoomCanvasByWheel = (ev) => {
+      if (ev.deltaY === 0) return;
       const unit = normalizeWheelDelta(ev);
       zoomCanvasByFactor(Math.exp(-ev.deltaY * unit * WHEEL_ZOOM_SPEED), ev.clientX, ev.clientY);
     };
@@ -54052,7 +54127,8 @@
     // Canvas zoom uses the same camera whether the URL field or another
     // in-chrome control has focus. Capture before Firefox's page-zoom keyset.
     const handleCanvasZoomKeydown = (ev) => {
-      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.isComposing && ev.keyCode !== 229) {
+      const composing = ev.isComposing || ev.keyCode === 229 || ev.which === 229;
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !composing) {
         const zoomOut = ev.key === '-' || ev.key === '_' || ev.code === 'NumpadSubtract';
         const zoomIn = ev.key === '+' || ev.key === '=' || ev.code === 'NumpadAdd';
         if (zoomOut || zoomIn) {
@@ -54068,7 +54144,8 @@
         state.panModifier = true;
         syncPanModeCursor();
       }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key === '0') {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === '0' && !composing) {
+        state.agentCameraFollow?.onUserInput?.('zoom');
         if (state.panTarget.x !== 0 || state.panTarget.y !== 0 || state.zoomTarget !== 1) {
           state.canvasUserCameraRevision = (state.canvasUserCameraRevision || 0) + 1;
         }
@@ -58837,6 +58914,7 @@
         return card?.isConnected ? persistentEntityGeometry(card) : null;
       },
       onStart: () => {
+        state.cameraFollowRevision = (state.cameraFollowRevision || 0) + 1;
         preziArcPlayerInstance?.cancel?.();
         syncWorkingBubbleFollowState();
       },
