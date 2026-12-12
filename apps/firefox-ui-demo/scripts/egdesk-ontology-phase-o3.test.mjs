@@ -692,3 +692,98 @@ test('O3-25: both Subject & Overview briefs pass strict schema validation, clean
   // Pinned O-16 contract: exact 18 keys on ONTOLOGY_WORLD_LOOP_COPY
   assert.equal(Object.keys(MapV2.ONTOLOGY_WORLD_LOOP_COPY).length, 18);
 });
+
+function reopenFixtureStore(store) {
+  const { dbPath } = store;
+  store.close();
+  return openOntologyStore({ dbPath });
+}
+
+// A merge changes the parent used by every display projection. Do not move a
+// child out of a prohibited subject, or absorb visible records into one.
+test('O3: merging a hidden subject refuses both directions without exposing its facts after reopen', (t) => {
+  const marker = '합성표본초록우산';
+  const visible = 'company-server';
+  const hidden = 'company-server-dup';
+  const graph = makeMergedBaseGraph();
+  graph.nodes.find(n => n.id === hidden).memoryPolicy = 'forbid';
+  let store = openFixtureStore(t, graph);
+  const checkHidden = graph => {
+    const surfaces = [
+      MapV2.buildOntologyWorldModel(graph).subjects,
+      MapV2.buildResourceTimelineModel(graph).bands,
+      MapV2.formatAllMemoriesMarkdown(graph),
+      MapV2.buildSubjectVisualBrief(graph, visible),
+    ];
+    for (const surface of surfaces) assert.equal(JSON.stringify(surface).includes(marker), false);
+  };
+  try {
+    store.recordPersonFact({ subjectId: visible, factText: '종이 확인' });
+    const child = store.recordPersonFact({ subjectId: hidden, factText: marker, timeSlice: 'future', note: '표본메모' });
+    assert.equal(child.status, 'recorded');
+    store = reopenFixtureStore(store);
+    const before = store.readGraph();
+    assert.equal(before.nodes.find(n => n.id === child.factId).about, hidden);
+    checkHidden(before);
+    for (const [targetId, sourceId, role] of [[visible, hidden, 'source'], [hidden, visible, 'target']]) {
+      assert.throws(() => store.mergeSubjects(targetId, sourceId), {
+        code: 'ONTOLOGY_CHANGE_REFUSED', httpStatus: 404,
+        message: `Unknown or non-mergeable ${role} subject`,
+      });
+      assert.deepEqual(store.readGraph(), before);
+      store = reopenFixtureStore(store);
+      assert.deepEqual(store.readGraph(), before);
+      checkHidden(store.readGraph());
+    }
+    const fresh = store.recordPersonFact({ subjectId: visible, factText: '추가 표본 기록' });
+    store = reopenFixtureStore(store);
+    assert.equal(store.readGraph().nodes.find(n => n.id === fresh.factId).about, visible);
+    checkHidden(store.readGraph());
+  } finally { store.close(); }
+});
+
+test('O3: display memory policies and existing explicit prohibitions share the same merge refusal', (t) => {
+  for (const rule of [{ memoryPolicy: 'prohibit' }, { memoryPolicy: 'never' }, { memoryPolicy: 'do_not_remember' }, { prohibited: true }, null]) {
+    const graph = makeMergedBaseGraph();
+    const source = graph.nodes[1];
+    if (rule) Object.assign(source, rule);
+    else graph.prohibitions = [source.id];
+    assert.equal(MapV2.collectProhibitedRecords(graph).ids.has(source.id), true);
+    const store = openFixtureStore(t, graph);
+    const before = store.readGraph();
+    assert.throws(() => store.mergeSubjects(graph.nodes[0].id, source.id), {
+      code: 'ONTOLOGY_CHANGE_REFUSED', httpStatus: 404, message: 'Unknown or non-mergeable source subject',
+    });
+    assert.deepEqual(store.readGraph(), before);
+  }
+});
+
+test('O3: ordinary merge, undo and a new record survive separate store reopens', (t) => {
+  const targetId = 'company-server';
+  const sourceId = 'company-server-dup';
+  const marker = '합성표본초록우산';
+  let store = openFixtureStore(t, makeMergedBaseGraph());
+  try {
+    const child = store.recordPersonFact({ subjectId: sourceId, factText: marker, timeSlice: 'future', note: '표본메모' });
+    const before = store.readGraph();
+    const merge = store.mergeSubjects(targetId, sourceId);
+    assert.equal(merge.status, 'merged');
+    store = reopenFixtureStore(store);
+    const merged = store.readGraph();
+    assert.equal(merged.nodes.find(n => n.id === child.factId).about, targetId);
+    assert.ok(JSON.stringify(MapV2.buildResourceTimelineModel(merged).bands).includes(marker));
+    assert.ok(MapV2.formatAllMemoriesMarkdown(merged).includes(marker));
+    assert.ok(JSON.stringify(MapV2.buildSubjectVisualBrief(merged, targetId)).includes(marker));
+    assert.equal(store.revertChange(merge.changeId).reverted, true);
+    store = reopenFixtureStore(store);
+    assert.deepEqual(store.readGraph().nodes, before.nodes);
+    assert.deepEqual(store.readGraph().edges, before.edges);
+    const fresh = store.recordPersonFact({ subjectId: targetId, factText: '추가 표본 기록' });
+    assert.throws(() => store.revertChange(merge.changeId), {
+      code: 'ONTOLOGY_CHANGE_REFUSED', httpStatus: 409, message: 'This change was already reverted',
+    });
+    store = reopenFixtureStore(store);
+    assert.equal(store.readGraph().nodes.find(n => n.id === fresh.factId).about, targetId);
+    assert.equal(store.integrity().ok, true);
+  } finally { store.close(); }
+});

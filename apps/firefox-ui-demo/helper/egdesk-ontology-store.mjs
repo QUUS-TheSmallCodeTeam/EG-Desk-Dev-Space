@@ -1930,13 +1930,16 @@ export class OntologyStore {
     if (targetId === sourceId) fail('INVALID_ONTOLOGY_CHANGE', 'targetId and sourceId must be different');
     return this.#withVerifiedGraphTx(graph => {
       const prohibitedStates = new Set(['prohibited', 'forbidden', 'do_not_remember']);
+      // Reparenting could expose a hidden subject's children. Match the display
+      // model's memoryPolicy markers without relaxing existing merge refusals.
+      const prohibitedPolicies = new Set([...prohibitedStates, 'forbid', 'prohibit', 'never']);
       const normProhibitKey = v => (typeof v === 'string' ? v.normalize('NFKC').trim().toLowerCase() : '');
       const isProhibitedNode = node => Boolean(node && typeof node === 'object' && (
         node.prohibited === true
         || node.forbidden === true
         || node.doNotRemember === true
         || prohibitedStates.has(normProhibitKey(node.status))
-        || prohibitedStates.has(normProhibitKey(node.memoryPolicy))
+        || prohibitedPolicies.has(normProhibitKey(node.memoryPolicy))
         || prohibitedStates.has(normProhibitKey(node.type))
         || prohibitedStates.has(normProhibitKey(node.kind))
       ));
