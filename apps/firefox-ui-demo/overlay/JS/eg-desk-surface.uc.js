@@ -8904,6 +8904,8 @@
         initialBrowserFocus: !!state.surface.initialBrowserFocus,
         recoveryBackupKey: state.surface.recoveryBackupKey || null, recoveryAcknowledged: !!state.surface.recoveryAcknowledged },
       boardProjections: cloneJson(state.boards),
+      ...(state.entityFrames?.serialize ? { entityFrames: cloneJson(state.entityFrames.serialize()) } : {}),
+      ...(state.canvasConnectors?.serialize ? { canvasConnectors: cloneJson(state.canvasConnectors.serialize()) } : {}),
       chat: {
         threads: cloneJson(state.codex.threads.map(({ localRuns, localHistoryCoverage, ...thread }) => ({
           ...normalizeChatRequestProjectDraft(thread), messages: deskRecordBridgeBacked && thread.localConversationId ? [] : ChatState.chatSpeechOnly(thread.messages || []).map(({ liveRevision, localHistory, localSeq, ...message }) => message),
@@ -11087,6 +11089,12 @@
       }
       syncViewportAgendaRail();
       refreshDeskMinimap();
+      if (!options.merge && snapshot.entityFrames && state.entityFrames?.hydrate) {
+        try { state.entityFrames.hydrate(snapshot.entityFrames); } catch {}
+      }
+      if (!options.merge && snapshot.canvasConnectors && state.canvasConnectors?.hydrate) {
+        try { state.canvasConnectors.hydrate(snapshot.canvasConnectors); } catch {}
+      }
       if (restoredIds.size) state.canvasConnectors?.remapTargets?.(restoredIds);
       state.entityFrames?.syncAll?.();
       state.canvasConnectors?.syncAll?.();
@@ -59700,7 +59708,13 @@
     }
 
     const persistEntityFrames = () => {
-      try { writeSurfacePref(ENTITY_FRAMES_PREF_KEY, store.serialize()); } catch {}
+      try {
+        writeSurfacePref(ENTITY_FRAMES_PREF_KEY, store.serialize());
+        servicesRef().prefs.savePrefFile(null);
+      } catch {}
+      if (!state.agenda?.restoreInProgress && !state.surface?.restoring) {
+        scheduleDeskSessionSave();
+      }
     };
 
     const store = EntityFrames.createEntityFrameStore({
@@ -60020,7 +60034,13 @@
     } catch {}
 
     const persistConnectors = () => {
-      try { writeSurfacePref(CANVAS_CONNECTORS_PREF_KEY, store.serialize()); } catch {}
+      try {
+        writeSurfacePref(CANVAS_CONNECTORS_PREF_KEY, store.serialize());
+        servicesRef().prefs.savePrefFile(null);
+      } catch {}
+      if (!state.agenda?.restoreInProgress && !state.surface?.restoring) {
+        scheduleDeskSessionSave();
+      }
     };
 
     const getTargetRect = (kind, id) => {

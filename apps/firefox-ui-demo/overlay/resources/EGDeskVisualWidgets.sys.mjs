@@ -532,10 +532,13 @@ export function renderVisualWidget(doc, rawSpec, callbacks = {}) {
       for (const pt of widget.points) {
         const px = Math.round(padL + (pt.x / 100) * plotW);
         const py = Math.round(padT + ((100 - pt.y) / 100) * plotH);
+        const labelBelow = py < padT + 46;
+        const lx = Math.max(padL + 36, Math.min(padL + plotW - 36, px));
+        const ly = labelBelow ? py + 16 : py - 10;
         svg.appendChild(svgEl(doc, 'circle', { cx: px, cy: py, r: 6, class: 'egd-widget-quad-dot', 'data-tone': pt.tone }, null, { fill: toneFillVar(pt.tone) }));
         svg.appendChild(svgEl(doc, 'text', {
-          x: px,
-          y: py - 10,
+          x: lx,
+          y: ly,
           'text-anchor': 'middle',
           class: 'egd-widget-quad-label',
         }, fitLabel(pt.label, 14), { fill: 'var(--egd-on-surface)', fontSize: '11px', fontWeight: '600', fontFamily: 'var(--egd-font)' }));
