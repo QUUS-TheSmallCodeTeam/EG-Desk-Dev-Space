@@ -259,6 +259,49 @@ test('bridge publishes add-and-login capability over SSE using the same gate as 
   assert.equal(canAddEngineProfileAndLogin('unknown'), false)
 })
 
+test('bridge publishes the same owned Codex slot version, auth and catalog in engine rows and status changes', async () => {
+  const source = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
+  const start = source.indexOf('describe: () => describeCodexEngine('), end = source.indexOf('\n})', start)
+  assert.ok(start >= 0 && end > start)
+  const a = 'codex-11111111', b = 'codex-22222222'
+  const auth = accountEmail => ({ isLoggedIn: true, authMode: 'chatgpt', accountEmail, planType: 'plus', accountId: 'PRIVATE' })
+  const astra = { id: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', isDefault: true, supportedEfforts: ['high', 'persistent'], defaultEffort: 'high' }
+  const snapshots = new Map([[a, { auth: auth('a@example.test'), models: [{ ...astra, description: 'PRIVATE' }] }],
+    [b, { auth: auth('b@example.test'), models: null }]])
+  const probes = new Map([[a, { version: '0.177.0', executable: '/private/bin/codex', steerContract: 'PRIVATE' }]])
+  // Exercise the actual bridge projection without starting the bridge or a CLI.
+  const { describe } = vm.runInNewContext(`({ ${source.slice(start, end)} })`, {
+    describeCodexEngine, appServerReady: true, appServerProcess: null, launchConfigBlocked: false,
+    nativeCapabilities: { version: '0.179.0' }, authState: auth('shared@example.test'), usageDisplay: () => null,
+    modelCatalog: { snapshot: () => MODELS }, MAX_ENGINE_PROFILES: 8, profileAccess: { failureOf: () => null },
+    engineProfiles: { list: () => [a, b].map(id => ({ id, owned: true, runnable: true, label: id })) },
+    codexProfileServers: { snapshot: id => snapshots.get(id), capabilities: id => probes.get(id), residentCount: () => snapshots.size },
+  })
+  const registry = new EngineRegistry(), sent = []
+  registry.register(createCodexEngineAdapter({ request() {}, respond() {}, describe }))
+  const status = createEngineStatusEmitter({ engines: () => registry.publicEngines(), emit: event => sent.push(event) })
+  assert.equal(status.check(), true)
+  const [row] = registry.publicEngines()
+  assert.deepEqual(sent[0].engines, [row])
+  assert.equal(row.version, '0.179.0')
+  assert.deepEqual(row.models, MODELS)
+  assert.deepEqual(row.profiles.map(p => [p.id, p.auth.status, p.auth.method, p.auth.account]), [
+    ['codex-default', 'signedIn', 'chatgpt', 'shared@example.test'], [a, 'signedIn', 'chatgpt', 'a@example.test'], [b, 'signedIn', 'chatgpt', 'b@example.test'],
+  ])
+  assert.deepEqual(row.profiles[1].models, [astra])
+  assert.equal(row.profiles[1].version, '0.177.0')
+  assert.equal(row.profiles[2].version, null)
+  assert.equal(row.profiles[2].models, null)
+  assert.doesNotMatch(JSON.stringify(row), /PRIVATE|\/private|executable|steerContract/)
+  probes.set(b, { version: '0.176.0' })
+  assert.equal(status.check(), true, 'a version-only update reaches subscribers')
+  assert.equal(sent.at(-1).engines[0].profiles[2].version, '0.176.0')
+  snapshots.delete(a)
+  assert.equal(status.check(), true)
+  const lost = sent.at(-1).engines[0].profiles[1]
+  assert.deepEqual([lost.auth.status, lost.version, lost.models], ['unknown', null, null])
+})
+
 test('bridge reads the model list after each ready connection and account change, forgets it offline, and announces engine changes', async () => {
   const source = await readFile(new URL('./codex-bridge-server.mjs', import.meta.url), 'utf8')
   const at = text => { const index = source.indexOf(text); assert.notEqual(index, -1, `missing server marker: ${text}`); return index }

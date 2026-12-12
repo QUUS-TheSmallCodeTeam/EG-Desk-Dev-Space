@@ -584,7 +584,10 @@ const codexEngine = createCodexEngineAdapter({
     models: modelCatalog.snapshot(),
     extraProfiles: engineProfiles.list('codex').filter(row => row.owned).map(row => {
       const failure = profileAccess.failureOf(row.id)
-      return { ...row, ...codexProfileServers.snapshot(row.id), ...(failure ? { accessFailure: failure } : {}) }
+      const snapshot = codexProfileServers.snapshot(row.id)
+      // Only this signed-in slot's build, never the shared version or the probe's executable path.
+      const version = snapshot?.auth?.isLoggedIn === true ? codexProfileServers.capabilities(row.id)?.version ?? null : null
+      return { ...row, ...snapshot, version, ...(failure ? { accessFailure: failure } : {}) }
     }),
   }),
 })

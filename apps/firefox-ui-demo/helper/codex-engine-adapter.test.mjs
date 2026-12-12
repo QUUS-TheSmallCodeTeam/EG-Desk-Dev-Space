@@ -194,3 +194,20 @@ test('SUB-11: added ChatGPT profiles are listed as notYet beside the shared logi
     ['codex-default', true, false, 'available', 'shared-user-default'], ['codex-abcdef01', false, true, 'notYet', 'egdesk-owned'],
   ])
 })
+
+test('owned Codex versions are public version strings only, never inferred from the shared build or another slot', () => {
+  const auth = { isLoggedIn: true, authMode: 'chatgpt' }
+  for (const version of [undefined, null, '/private/bin/codex', 'codex-cli 0.177.0', { token: 'PRIVATE' }, '0.177.0-rc.1', '0.177.0']) {
+    const descriptor = describeCodexEngine({ ready: true, version: '0.180.0', auth, extraProfiles: [
+      { id: 'codex-11111111', auth, version: '0.176.0' }, { id: 'codex-22222222', auth, version },
+    ] })
+    const expected = ['0.177.0-rc.1', '0.177.0'].includes(version) ? version : null
+    assert.equal(descriptor.profiles[2].version, expected)
+    // Even if an adapter bypasses its own filter, the public registry enforces the same boundary.
+    descriptor.profiles[2].version = version
+    const row = publicEngineRow(descriptor)
+    assert.equal(Object.hasOwn(row.profiles[0], 'version'), false)
+    assert.equal(row.profiles[1].version, '0.176.0')
+    assert.equal(row.profiles[2].version, expected)
+  }
+})
