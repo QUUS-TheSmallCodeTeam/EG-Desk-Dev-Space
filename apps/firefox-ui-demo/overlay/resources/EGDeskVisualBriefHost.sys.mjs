@@ -357,6 +357,8 @@ export function createVisualBriefHost({
   const approvalVersions = new WeakMap();
   const syncLifetimes = new WeakMap();
   const pendingSyncs = new Set();
+  const pendingSelects = new Set();
+  let selectRequestSeq = 0;
   const pendingDismissals = new Set();
   const dismissedReads = new Map();
   // Server presentations share a choice epoch. An explicit selection, even of
@@ -1918,20 +1920,59 @@ export function createVisualBriefHost({
 
   async function selectBrief(id) {
     if (disposed || !enabled || !id) return false;
+    const reqSeq = ++selectRequestSeq;
     if (briefCache.has(id)) {
       const shown = present(briefCache.get(id), { hostMode });
-      if (shown.ok) selection.history = true;
+      if (shown.ok) {
+        selection.history = true;
+        selection.chosenAt = Date.now();
+        selection.afterSeq = Math.max(lastSyncedSeq, lastPresentedSeq);
+      }
       return shown.ok;
     }
     if (typeof fetchJson !== 'function') return false;
+    const choiceAtStart = selection;
+    const dismissedAtStart = dismissedApprovals.get(id);
+    const reqToken = { id, seq: reqSeq, dismissed: false };
+    pendingSelects.add(reqToken);
     try {
       const res = await fetchJson(`/v1/brief/${encodeURIComponent(id)}`, { method: 'GET' });
+      if (disposed || !enabled || reqToken.dismissed || reqSeq !== selectRequestSeq || selection !== choiceAtStart) {
+        return false;
+      }
+      if (dismissedApprovals.get(id) !== dismissedAtStart) return false;
       if (res?.ok && res.brief) {
-        const shown = present(res.brief, { hostMode });
-        if (shown.ok) selection.history = true;
+        const resSeq = Number.isSafeInteger(res.seq) ? res.seq : null;
+        if (dismissedAtStart && resSeq !== null && resSeq <= dismissedAtStart.seq) {
+          return false;
+        }
+        const liveCached = briefCache.get(id);
+        let targetBrief = res.brief;
+        let useLiveCache = false;
+        if (liveCached) {
+          const liveSeq = approvalVersions.get(liveCached)?.seq ?? -1;
+          const liveUpdated = Number.isFinite(liveCached.updatedAt) ? liveCached.updatedAt : 0;
+          const resUpdated = Number.isFinite(res.brief.updatedAt) ? res.brief.updatedAt : 0;
+          if ((resSeq !== null && liveSeq >= resSeq) || (resSeq === null && liveUpdated >= resUpdated) || liveUpdated > resUpdated) {
+            targetBrief = liveCached;
+            useLiveCache = true;
+          }
+        }
+        const shown = present(targetBrief, { hostMode });
+        if (shown.ok) {
+          selection.history = true;
+          selection.chosenAt = Date.now();
+          selection.afterSeq = Math.max(lastSyncedSeq, lastPresentedSeq, resSeq ?? -1);
+          if (!useLiveCache && resSeq !== null) {
+            trackBridgePresentation(shown, resSeq);
+            if (resSeq > lastSyncedSeq) lastSyncedSeq = resSeq;
+          }
+        }
         return shown.ok;
       }
-    } catch {}
+    } catch {} finally {
+      pendingSelects.delete(reqToken);
+    }
     return false;
   }
 
@@ -1963,6 +2004,9 @@ export function createVisualBriefHost({
     // A remote dismissal can arrive before the first GET creates a cache entry.
     // Only already pending reads expire; null cannot match a live or absent token.
     for (const pending of pendingSyncs) pending.set(targetId, null);
+    for (const req of pendingSelects) {
+      if (req.id === targetId) req.dismissed = true;
+    }
     briefCache.delete(targetId);
     history = history.filter(item => item.id !== targetId);
 
@@ -2232,8 +2276,13 @@ export function createVisualBriefHost({
         // A dismissed GET cannot replace a later explicit selection. The
         // matching publication is still useful as a selectable history entry.
         const read = dismissedReads.get(id);
+        const dismissedInFlight = selection.history && Array.from(pendingSyncs).some(request => request.get(id) === null);
+        const recreatedAfterHistoryChoice = dismissedInFlight &&
+          Number.isSafeInteger(selection.chosenAt) &&
+          Number.isSafeInteger(event.brief?.createdAt) &&
+          event.brief.createdAt > selection.chosenAt;
         const catchingUp = activeBrief?.id !== id && ((read && event.seq <= read.seq && read.foreground !== selection) ||
-          (selection.history && Array.from(pendingSyncs).some(request => request.get(id) === null)));
+          (dismissedInFlight && !recreatedAfterHistoryChoice));
         if (catchingUp && selection.history) replaceActive = false;
         else if ((catchingUp && 'createdAt' in selection) ||
             (selection.local && selection.local !== id && selection.local === activeBrief?.id)) {
@@ -2410,6 +2459,7 @@ export function createVisualBriefHost({
     detachAllHostsAndClear();
     briefCache.clear();
     pendingSyncs.clear();
+    pendingSelects.clear();
     pendingDismissals.clear();
     dismissedApprovals.clear();
     dismissedReads.clear();

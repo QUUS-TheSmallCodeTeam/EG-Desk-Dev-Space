@@ -10044,6 +10044,9 @@
   // A conflict never overwrites the stored head; the person chooses what happens next.
   async function syncBoardToStore(boardId, snapshot, title) {
     // Claim before awaiting: another save (including one without a draw prior) can start meanwhile.
+    const seqMap = typeof state !== 'undefined' && state?.boards ? (state.boards._saveSeq || (state.boards._saveSeq = new Map())) : null;
+    const saveSeq = seqMap && boardId ? ((seqMap.get(boardId) || 0) + 1) : 0;
+    if (seqMap && boardId) seqMap.set(boardId, saveSeq);
     let pending;
     if (typeof boardDrawPending !== 'undefined' && boardDrawPending.has(boardId)) {
       const entry = boardDrawPending.get(boardId);
@@ -10056,6 +10059,7 @@
       // No acknowledgement is not a content refusal. The local copy remains saved.
     }
     const current = !pending || boardDrawPending.get(boardId) === pending;
+    const latestSave = !seqMap || !boardId || seqMap.get(boardId) === saveSeq;
     if (pending) {
       pending.settled = true;
       if (!current) {
@@ -10073,7 +10077,7 @@
       }
     }
     syncBoardCanvasExport();
-    if (current && result?.conflict && !BoardAgentAsk.boardAskLifecycleBusy(boardId)) showBoardConflict({ boardId, snapshot, title, headRevision: result.headRevision });
+    if (current && latestSave && result?.conflict && !BoardAgentAsk.boardAskLifecycleBusy(boardId)) showBoardConflict({ boardId, snapshot, title, headRevision: result.headRevision });
     else if (result?.stored === 'both' && document.getElementById('egd-board-history')?.dataset.boardId === boardId) void loadBoardHistory();
     return result;
   }
@@ -10091,6 +10095,10 @@
     store.meta[boardId] = { ...meta, id: boardId, title: name, createdAt: meta.createdAt || snapshot.savedAt, updatedAt: snapshot.savedAt };
     const activeProjection = state.boards.projections[state.boards.activeProjectionId];
     if (!writeAgendaStoreAndSync(store, { activeProjection })) return false;
+    if (typeof state !== 'undefined' && state?.boards && boardId) {
+      const seqMap = state.boards._saveSeq || (state.boards._saveSeq = new Map());
+      seqMap.set(boardId, (seqMap.get(boardId) || 0) + 1);
+    }
     const projection = Object.values(state.boards.projections).find(item => item.boardId === boardId);
     // A reply can arrive between projection deletion and the reopen microtask.
     // Only join an actual pending restore; a closed Board must stay closed.
@@ -11179,6 +11187,10 @@
     const store = { ...current, meta: { ...current.meta, [agendaId]: meta }, agendas: { ...current.agendas } };
     if (snapshot?.agenda) store.agendas[agendaId] = { ...snapshot, agenda: { ...snapshot.agenda, title }, savedAt: Date.now() };
     if (!writeAgendaStoreAndSync(store)) return false;
+    if (typeof state !== 'undefined' && state?.boards && agendaId) {
+      const seqMap = state.boards._saveSeq || (state.boards._saveSeq = new Map());
+      seqMap.set(agendaId, (seqMap.get(agendaId) || 0) + 1);
+    }
     if (agendaId === state.agenda.activeAgendaId) state.agenda.activeTitle = title;
     for (const projection of Object.values(state.boards.projections)) {
       if (projection.boardId !== agendaId) continue;
@@ -13158,13 +13170,27 @@
     if (prior.written && JSON.stringify(store.agendas[agendaId]) !== JSON.stringify(prior.written)) return false;
     const projection = Object.values(state.boards.projections).find(item => item.boardId === agendaId);
     const active = state.boards.projections[state.boards.activeProjectionId];
-    if (prior.snapshot) { store.agendas[agendaId] = prior.snapshot; store.meta[agendaId] = prior.meta; }
-    else { delete store.agendas[agendaId]; delete store.meta[agendaId]; }
+    const liveMeta = store.meta?.[agendaId];
+    if (prior.snapshot) {
+      store.agendas[agendaId] = prior.snapshot;
+      const restoredMeta = prior.meta ? { ...prior.meta } : { id: agendaId };
+      if (liveMeta && typeof liveMeta === 'object') {
+        for (const key of ['archivedAt', 'closedAt', 'trashedAt', 'trashedFromTitle']) {
+          if (Object.prototype.hasOwnProperty.call(liveMeta, key) && liveMeta[key] !== undefined) {
+            restoredMeta[key] = liveMeta[key];
+          }
+        }
+      }
+      store.meta[agendaId] = restoredMeta;
+    } else {
+      delete store.agendas[agendaId];
+      delete store.meta[agendaId];
+    }
     // Writing preferences also updates the active agenda. A newer selection can exist only in memory.
     const selectedId = active?.boardId || state.agenda.activeAgendaId;
     if (selectedId && selectedId !== agendaId) store.activeAgendaId = selectedId;
     else if (store.activeAgendaId === agendaId && (!prior.snapshot || !active)) store.activeAgendaId = prior.activeAgendaId;
-    if (!writeAgendaStoreAndSync(store)) { boardNotice(BoardDraw.BOARD_DRAW_TEXT.saveFailed); return false; }
+    if (!writeAgendaStoreAndSync(store, { activeProjection: active })) { boardNotice(BoardDraw.BOARD_DRAW_TEXT.saveFailed); return false; }
     if (!prior.snapshot) {
       if (projection) {
         for (const viewId of projection.members.map(member => member.viewId)) {
@@ -42040,7 +42066,7 @@
   }
 
   function handleVisualBriefBridgeEvent(event) {
-    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.updated' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated' && event.type !== 'brief.note.updated')) return false;
+    if (!event || (event.type !== 'brief.presented' && event.type !== 'brief.updated' && event.type !== 'brief.dismissed' && event.type !== 'brief.checklist.updated' && event.type !== 'brief.note.updated' && event.type !== 'brief.approval.updated')) return false;
     if (visualBriefLastCaps && visualBriefLastCaps.visualBrief === false) return false;
     const host = deskVisualBriefHost();
     if (!host) return false;
