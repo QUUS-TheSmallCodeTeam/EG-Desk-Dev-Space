@@ -327,6 +327,7 @@ export function createBrowserTaskStore({ now = Date.now, ttlMs = BROWSER_TASK_TT
       const task = { taskId: `bt_${randomBytes(6).toString('hex')}`, conversationKey, cardId, authority, goal: compactText(goal, MAX_MESSAGE), status: 'running',
         pause: null, userContext: [], state: null, prior: null, memoryPacket: null, memoryPages: [], memory: null, pendingWrite: null, trail: [], resolved: [], pendingAsk: null, confirm: null, host: '', steps: 0, actions: { fill: 0, navigate: 0, scroll: 0 }, segments: 0, liveStep: 0, lastActionAt: null, asked: false, question: null, entryAsks: 0, createdAt: now(), updatedAt: now() }
       tasks.set(task.taskId, task)
+      storedActivityTasks.add(task)
       return task
     },
     paused(conversationKey) {
@@ -445,11 +446,106 @@ export function taskStepEvent(task, info, { seq, cardId = null, by = 'decision',
     ...(typeof status === 'string' && EVENT_CODE.test(status) ? { status } : {}) })
 }
 
+// Only an original, synchronous notification can identify a live segment. Neither
+// the task, its step payload nor a copy of the notification contains the id.
+const activitySources = new WeakMap()
+// Only an actual store-issued object can resume in another run. Never use the
+// taskId alone: TASK_BUSY is local to a tool and concurrent calls can exist.
+const storedActivityTasks = new WeakSet()
+// One last completed pair and weakly keyed channel counters, never a call log.
+const activityScopes = new WeakMap()
+const sameActivity = (a, b) => a && a.room === b.room && a.runId === b.runId && a.cardId === b.cardId && a.taskId === b.taskId
+const leaveGeneration = pair => {
+  if (pair?.group) {
+    pair.group.active--
+    delete pair.group
+  }
+}
+export function takeBrowserTaskActivityId(source, frame, channel) {
+  const pair = activitySources.get(source)
+  if (!pair || frame.op !== 'activity' || source.phase !== frame.phase || source.seq !== frame.seq ||
+      source.taskId !== frame.taskId || source.cardId !== frame.cardId || pair.room !== frame.clientThreadId) return null
+  activitySources.delete(source)
+  // First publication may itself be the stop if the gate was off at start.
+  if (!pair.channel) {
+    pair.channel = channel
+    if (channel && pair.channels) {
+      let group = pair.channels.get(channel)
+      if (!sameActivity(group, pair) || (!group.active && group.number === Number.MAX_SAFE_INTEGER)) {
+        group = { id: randomBytes(16).toString('hex'), number: 0, active: 0, room: pair.room,
+          runId: pair.runId, cardId: pair.cardId, taskId: pair.taskId }
+        pair.channels.set(channel, group)
+      }
+      // A new generation is proof that all earlier calls left finally. A
+      // sibling arriving during work must share the current generation.
+      if (!group.active) group.number++
+      group.active++
+      pair.group = group
+    }
+    const prior = pair.previous
+    // A single successor can inherit this completed invocation's series. A
+    // concurrent fork gets a fresh root, never an ordinal in a live sibling.
+    if (channel && prior?.channel === channel && !prior.claimed && prior.order < Number.MAX_SAFE_INTEGER) {
+      prior.claimed = true
+      pair.root = prior.root
+      pair.order = prior.order + 1
+    } else {
+      pair.root = pair.id
+      pair.order = 0
+    }
+  }
+  if (pair.group && pair.channel === channel) {
+    const group = pair.group
+    if (source.phase === 'stop') leaveGeneration(pair)
+    frame.activityGeneration = group.id + ':' + group.number + (group.active ? '' : ':end')
+  }
+  if (pair.order && pair.channel === channel) frame.activitySeries = pair.root + ':' + pair.order
+  // Only refer to an id already issued on this same live channel. The old stop
+  // may have been dropped, or publishing may have been off during finally.
+  // If the gate was off for start, the same channel can still attest its own
+  // previous pair on stop. A start actually published elsewhere cannot do so.
+  if (channel && pair.channel === channel && pair.previous?.channel === channel) frame.previousActivityId = pair.previous.id
+  return pair.id
+}
+
 // Card-only live frames: never part of a step list, result, or task record.
 export async function withBrowserTaskActivity(run, task, notify, work) {
-  const signal = phase => { try { notify?.(run, { op: 'activity', phase, taskId: task.taskId, cardId: task.cardId, seq: task.eventSeq ?? 0 }) } catch {} }
+  let pair, record
+  const signal = phase => {
+    if (!notify) return
+    let event
+    try {
+      if (!pair) {
+        const resumed = storedActivityTasks.has(task) && task.conversationKey === run?.clientThreadId
+        const scope = resumed ? task : run
+        if (scope && typeof scope === 'object' && task && typeof task === 'object') {
+          let tasks = activityScopes.get(scope)
+          if (!tasks) activityScopes.set(scope, tasks = new WeakMap())
+          record = tasks.get(task)
+          if (!record) tasks.set(task, record = { channels: new WeakMap() })
+        }
+        const prior = record?.last
+        pair = { id: randomBytes(16).toString('hex'), room: run?.clientThreadId, runId: resumed ? null : run?.runId, cardId: task.cardId, taskId: task.taskId }
+        pair.channels = record?.channels
+        if (sameActivity(prior, pair)) pair.previous = prior
+      }
+      event = Object.freeze({ op: 'activity', phase, taskId: task.taskId, cardId: task.cardId, seq: task.eventSeq ?? 0 })
+      activitySources.set(event, pair)
+      notify(run, event)
+    } catch { /* display failures cannot affect the work or its result */ } finally { activitySources.delete(event) }
+  }
   signal('start')
-  try { return await work() } finally { signal('stop') }
+  try { return await work() } finally {
+    signal('stop')
+    // Even if the gate was disabled, replaced, or threw on stop, the actual
+    // work ended. Only a later publication on the original channel can attest it.
+    leaveGeneration(pair)
+    if (pair?.channel && record) {
+      delete pair.previous
+      delete pair.channels
+      record.last = pair
+    }
+  }
 }
 
 const CANNOT = new Set(['site_not_allowed', 'site_pending', 'blocked', 'access_denied', 'error_page', 'modal_blocking', 'uncertain', 'press_needs_expected_effect', 'tool_failed', 'observe_failed', 'step_limit', 'step_rejected'])

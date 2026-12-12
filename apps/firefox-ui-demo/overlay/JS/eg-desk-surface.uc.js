@@ -34763,6 +34763,14 @@
 
     const handleEvent = (event) => {
       if (event?.type?.startsWith('assistant-')) return;
+      // A disabled view must not render or renew a lease. Once visible again,
+      // reconcile only rows confirmed finished while it was hidden.
+      if (hiddenBrowserStops && state.codex.browserStepsUi === true) {
+        hiddenBrowserStops = false;
+        for (const card of document.querySelectorAll('.egd-browser-card[data-egd-task-working]')) {
+          try { card._flushBrowserTaskStops?.(); } catch {} // display cannot block the next event
+        }
+      }
       switch (event.type) {
         case 'engine.status':
           ChatState.observePersistentCatalog(state.codex, event.engines);
@@ -34789,7 +34797,63 @@
         // a1 (L1): one step of a Browser task for this screen (the bridge sends it only with capabilities.browserSteps).
         case 'browser.task.step': {
           if (event.op === 'activity') {
-            if (state.codex.browserStepsUi === true) document.getElementById(event.cardId)?._browserTaskActivity?.(event);
+            let settled, generation;
+            if (event.activityId !== undefined) {
+              if (!['start', 'stop'].includes(event.phase) || !Number.isSafeInteger(event.seq) || event.seq < 0) return;
+              if (typeof event.activityId !== 'string' || !/^[a-f0-9]{32}$/.test(event.activityId)) return;
+              // A stop received first also retires the start. This bounded replay window
+              // survives replacement of a Card with the same id in this receiver.
+              const key = JSON.stringify([event.cardId, event.clientThreadId, event.taskId, event.activityId]);
+              if (event.phase === 'start' && seenBrowserActivities.has(key)) return;
+              const prior = event.previousActivityId;
+              if (prior !== undefined) {
+                if (typeof prior !== 'string' || !/^[a-f0-9]{32}$/.test(prior) || prior === event.activityId) return;
+              }
+              // The channel issues an ordinal only to one successor after finally.
+              // Compare only that series, never the task sequence or wall clock.
+              const series = event.activitySeries;
+              const match = typeof series === 'string' && /^([a-f0-9]{32}):([1-9][0-9]{0,15})$/.exec(series);
+              if (series !== undefined && (!match || !prior || match[1] === event.activityId || !Number.isSafeInteger(+match[2]))) return;
+              if (event.activityGeneration !== undefined) {
+                const text = event.activityGeneration;
+                const parts = typeof text === 'string' && /^([a-f0-9]{32}):([1-9][0-9]{0,15})(:end)?$/.exec(text);
+                if (!parts || !Number.isSafeInteger(+parts[2]) || (parts[3] && event.phase !== 'stop')) return;
+                const id = parts[1], number = +parts[2];
+                const scope = JSON.stringify([event.cardId, event.clientThreadId, event.taskId, id]);
+                const closed = retiredBrowserGenerations.get(scope) || 0;
+                if (event.phase === 'start' && number <= closed) return;
+                generation = { number, scope, through: parts[3] ? number : number - 1 };
+              }
+              if (match) {
+                const root = JSON.stringify([event.cardId, event.clientThreadId, event.taskId, match[1]]);
+                const order = +match[2];
+                // A bounded replay cache may evict a still-displayed segment.
+                // Only on a gap with no cache entry, consult this Card's live rows.
+                const last = browserActivitySeries.get(root) || (order > 1 &&
+                  document.getElementById(event.cardId)?._browserSeriesRow?.(event, match[1]));
+                if (last && (last.order > order || (last.order === order && last.id !== event.activityId))) return;
+                if (!last || last.order < order) settled = last?.id || match[1];
+                browserActivitySeries.delete(root);
+                browserActivitySeries.set(root, { order, id: event.activityId });
+                if (browserActivitySeries.size > 256) browserActivitySeries.delete(browserActivitySeries.keys().next().value);
+              } else if (event.phase === 'start' && browserActivitySeries.has(key)) return;
+              if (generation && generation.through > (retiredBrowserGenerations.get(generation.scope) || 0)) {
+                retiredBrowserGenerations.delete(generation.scope);
+                retiredBrowserGenerations.set(generation.scope, generation.through);
+                if (retiredBrowserGenerations.size > 256) retiredBrowserGenerations.delete(retiredBrowserGenerations.keys().next().value);
+              }
+              if (prior) seenBrowserActivities.add(JSON.stringify([event.cardId, event.clientThreadId, event.taskId, prior]));
+              if (event.phase === 'stop') seenBrowserActivities.delete(key);
+              if (event.phase === 'stop' || state.codex.browserStepsUi === true) seenBrowserActivities.add(key);
+              while (seenBrowserActivities.size > 256) seenBrowserActivities.delete(seenBrowserActivities.values().next().value);
+            }
+            if (state.codex.browserStepsUi !== true) {
+              if ((event.phase === 'stop' || event.previousActivityId || generation?.through) && event.activityId &&
+                  document.getElementById(event.cardId)?._noteBrowserTaskStop?.(event, settled, generation)) hiddenBrowserStops = true;
+              return;
+            }
+            const owner = event.phase === 'start' ? browserTaskOwner(event) : null;
+            if (owner !== false) document.getElementById(event.cardId)?._browserTaskActivity?.(event, owner, settled, generation);
             return;
           }
           // L54: a step the Agent hands to the person (human_step / handoff) releases that card's lock at once, so nobody waits.
@@ -34878,6 +34942,21 @@
             if (run && event.event === 'annotation.published' && typeof surfaceZones !== 'undefined') surfaceZones.annotation?.receivePublishedAnnotation(run, event.details);
             // CHAT-06 Await: an Agent proposed a plan; its approval card goes under this run's answer.
             if (run && event.event === 'plan.proposed') planProposalFrame(run, event.details);
+            // A stop request or a provisional disconnect is not proof the task ended.
+            if (run && run.seq === event.seq && !ChatState.isRunBusy(run) && !run.localHistory &&
+                ((event.event === 'run.completed' && ['completed', 'failed', 'cancelled', 'interrupted'].includes(run.status)) ||
+                 (event.event === 'run.unavailable' && run.error?.code === 'RUNTIME_LOST'))) {
+              endedBrowserRuns.add(run);
+              // In the normal case finally has already cleared the display. Do
+              // not scan the whole protocol again when there is nothing to end.
+              const token = browserTaskOwners.get(run)?.owner;
+              const cards = token && [...document.querySelectorAll('.egd-browser-card[data-egd-task-working]')].filter(card => card._hasBrowserTaskOwner?.(token));
+              const owner = cards?.length && browserTaskOwner(event, run);
+              if (owner) for (const card of cards) {
+                try { card._browserTaskRunEnded?.(owner); } catch {} // display cannot block delivery of a terminal
+              }
+              browserTaskOwners.delete(run);
+            }
             if (run) { syncProtocolRun(run); emit(); }
             state.noteChatAttention?.(event, run);
             state.noteWorkChatEvent?.(event, run); // L1 c17
@@ -34929,6 +35008,47 @@
           return;
       }
     };
+
+    // A task owns display state only. Match a unique, admitted protocol run, not
+    // the current room or a standing grant. A Card retains neither run nor account.
+    let hiddenBrowserStops = false;
+    const browserActivitySeries = new Map(), retiredBrowserGenerations = new Map();
+    const browserTaskOwners = new WeakMap(), endedBrowserRuns = new WeakSet(), seenBrowserActivities = new Set();
+    function browserTaskOwner({ clientThreadId, runId, conversationId }, ended = null) {
+      if (!clientThreadId || !runId) return null;
+      const rooms = state.codex.threads.filter(row => ChatState.clientThreadBinding(row) === clientThreadId);
+      const room = rooms[0];
+      if (rooms.length !== 1 || ChatState.nativeBindingHeld(room)) return null;
+      // The ordinary start/stop path needs no history traversal. This is a
+      // provisional token only: revalidate uniqueness before terminal cleanup.
+      let run = ended || protocol.runs[ChatState.runKey(room.conversationId, runId)];
+      if (!run && room.type === 'group') {
+        for (const route of Object.values(room.boardRoutes || {})) {
+          const request = protocol.requests[route?.requestId];
+          if (request?.runId !== runId || request.clientThreadId !== clientThreadId) continue;
+          const member = protocol.runs[ChatState.runKey(request.conversationId, runId)];
+          if (member?.boardMember) { run = member; break; }
+        }
+      }
+      if (!run || run.runId !== runId || run.clientThreadId !== clientThreadId || run.localHistory ||
+          (run.localThreadId && run.localThreadId !== room.id)) return null;
+      if (!ended && endedBrowserRuns.has(run)) return false;
+      if (!ended && !ChatState.isRunBusy(run)) return null;
+      if (ended && (conversationId !== run.conversationId || Object.values(protocol.runs).some(row =>
+          row !== run && row.runId === runId && row.clientThreadId === clientThreadId))) return null;
+      if (!run.boardMember && (room.conversationId !== run.conversationId ||
+          (room.engineProfileId && room.engineProfileId !== run.engineProfileId))) return null;
+      const scope = ChatState.roomAccountScope(room, state.codex);
+      if (run.engineId === 'codex' && (((scope.slot || state.codex.authStatus || scope.cachedAccountKey) && !scope.accountKey) ||
+          (room.bindingAccountKey && room.bindingAccountKey !== scope.accountKey) ||
+          (!scope.slot && (run.accountKey || null) !== scope.accountKey))) return null;
+      const prior = browserTaskOwners.get(run);
+      if (prior) return prior.roomId === room.id && prior.clientThreadId === clientThreadId &&
+        prior.requestId === run.requestId ? prior.owner : null;
+      const owner = Symbol();
+      browserTaskOwners.set(run, { owner, roomId: room.id, clientThreadId, requestId: run.requestId });
+      return owner;
+    }
 
     const connect = async () => {
       const token = epochScope.begin();
@@ -50691,8 +50811,9 @@
       if (card._cardLease || !card.isConnected || !(activeBrowserTasks.size || activeBrowserWrites.size)) return false;
       // An activity frame alone does not confer a write. Match the active room
       // to its live interaction grant, not an idle grant held by another room.
-      const rooms = new Set(activeBrowserTasks.values());
+      const rooms = new Set();
       const now = Date.now();
+      for (const task of activeBrowserTasks.values()) if (!task.stopped && now < task.expires) rooms.add(task.clientThreadId);
       for (const [ticket, { clientThreadId, deadlineMs }] of activeBrowserWrites) {
         if (deadlineMs && now >= deadlineMs) activeBrowserWrites.delete(ticket);
         else rooms.add(clientThreadId);
@@ -50714,28 +50835,138 @@
       }
       return true;
     };
-    card._browserTaskActivity = frame => {
+    // Only a later generation or the final departing sibling proves quiescence.
+    // Visible pairs share the badge's existing active-row pass below. Only a
+    // hidden notification or a stop without its own row needs a separate pass.
+    const generationEnded = (task, generation) => generation?.through &&
+      task.generationScope === generation.scope && task.generationNumber <= generation.through;
+    const retireBrowserGeneration = (generation, hidden) => {
+      if (!generation?.through) return false;
+      let changed = false;
+      for (const [key, task] of activeBrowserTasks) {
+        if (!generationEnded(task, generation)) continue;
+        if (hidden) task.stopped = true;
+        else activeBrowserTasks.delete(key);
+        changed = true;
+      }
+      return changed;
+    };
+    // Keep one bit on an existing row, never a queued frame or a new task.
+    card._noteBrowserTaskStop = (frame, settled, generation) => {
+      if (agentControlDisposed || frame.cardId !== card.id || !['start', 'stop'].includes(frame.phase) ||
+          !Number.isSafeInteger(frame.seq) || frame.seq < 0) return false;
+      const valid = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
+      const prior = frame.previousActivityId;
+      if (!valid(frame.activityId) || (prior !== undefined && (!valid(prior) || prior === frame.activityId))) return false;
+      const scope = JSON.stringify([frame.clientThreadId, frame.taskId]);
+      const lookup = id => activeBrowserTasks.get(JSON.stringify([scope, id, null]));
+      const task = frame.phase === 'stop' && lookup(frame.activityId);
+      const previous = prior && lookup(prior);
+      if (task && frame.seq < task.seq) return false;
+      if (task) task.stopped = true;
+      if (previous) previous.stopped = true;
+      const earlier = settled && lookup(settled);
+      if (earlier) earlier.stopped = true;
+      return retireBrowserGeneration(generation, true) || !!(task || previous || earlier);
+    };
+    card._browserSeriesRow = (frame, root) => {
+      const scope = JSON.stringify([frame.clientThreadId, frame.taskId]);
+      for (const task of activeBrowserTasks.values()) {
+        if (task.scope === scope && task.series?.startsWith(root + ':')) return { id: task.activityId, order: Number(task.series.slice(33)) };
+      }
+    };
+    card._hasBrowserTaskOwner = owner => {
+      for (const task of activeBrowserTasks.values()) if (task.owner === owner) return true;
+      return false;
+    };
+    card._browserTaskRunEnded = owner => { if (owner) retireBrowserTasks(task => task.owner === owner, true); };
+    card._flushBrowserTaskStops = () => retireBrowserTasks(task => task.stopped);
+    const retireBrowserTasks = (matches, terminal = false) => {
+      if (agentControlDisposed) return;
+      let changed = false;
+      for (const [key, task] of activeBrowserTasks) {
+        if (!matches(task)) continue;
+        // A tagged finally for this retired run must not fall back to a
+        // simultaneous manual row. The guard expires with that row.
+        if (terminal && !task.activityId && task.runId) {
+          const manual = activeBrowserTasks.get(JSON.stringify([task.scope, null, null]));
+          if (manual) {
+            const tags = manual.retired ||= new Set();
+            tags.add(task.runId);
+            if (tags.size > 256) tags.delete(tags.values().next().value);
+          }
+        }
+        activeBrowserTasks.delete(key);
+        changed = true;
+      }
+      if (!changed) return;
+      if (!hasBrowserWrite()) endBrowserWrite();
+      refreshAgentControl();
+    };
+    card._browserTaskActivity = (frame, owner = null, settled = null, generation = null) => {
       if (agentControlDisposed || (frame?.cardId && frame.cardId !== card.id)) return;
       if (!frame) { activeBrowserTasks.clear(); card._cardLease?.reset('cleared'); }
       else {
-        const key = JSON.stringify([frame.clientThreadId, frame.taskId]);
-        if (frame.phase === 'start' && !agentControl.hold) activeBrowserTasks.set(key, frame.clientThreadId);
-        else if (frame.phase === 'stop') activeBrowserTasks.delete(key);
+        const { clientThreadId, taskId, runId, activityId } = frame;
+        const scope = JSON.stringify([clientThreadId, taskId]);
+        // The runtime can legitimately lose or acquire runId between start and finally.
+        // Paired and unpaired keys never share a namespace, even for identical strings.
+        let key = JSON.stringify([scope, activityId || null, activityId ? null : runId || null]);
+        let current = activeBrowserTasks.get(key);
+        const seq = Number.isSafeInteger(frame.seq) ? frame.seq : 0;
+        if (frame.phase === 'start' && !agentControl.hold) {
+          if (current && (activityId || seq <= current.seq || (current.owner && current.owner !== owner))) return;
+          activeBrowserTasks.set(key, { clientThreadId, scope, owner, activityId, series: activityId && frame.activitySeries,
+            generationScope: generation?.scope, generationNumber: generation?.number, runId, seq, expires: Date.now() + 30 * 60_000 });
+        } else if (frame.phase === 'stop') {
+          // A legacy finally can gain or lose its tag. Without a pair id there
+          // is no evidence to reject an equal-sequence stop as a replay.
+          if (!activityId && !current) {
+            const same = [...activeBrowserTasks].filter(([, row]) => !row.activityId && row.scope === scope && (!runId || !row.runId));
+            if (same.length === 1) {
+              if (runId && same[0][1].retired?.has(runId)) return;
+              [key, current] = same[0];
+            }
+          }
+          if (current && seq < current.seq) return;
+          if (current) activeBrowserTasks.delete(key);
+        }
+        // The predecessor actually reached finally before this pair began. Never
+        // infer replacement from timing, seq, taskId or the absence of a runId.
+        // Stop may arrive first; retire only display state, not a lease or write.
+        const prior = activityId && frame.previousActivityId;
+        const earlier = settled && activeBrowserTasks.delete(JSON.stringify([scope, settled, null]));
+        const previous = prior && activeBrowserTasks.delete(JSON.stringify([scope, prior, null]));
+        if (frame.phase === 'stop' && !current) {
+          if (retireBrowserGeneration(generation, false) || previous || earlier) {
+            if (!hasBrowserWrite()) endBrowserWrite();
+            refreshAgentControl();
+          }
+          return;
+        }
         // L54: the lease is keyed by the run's thread, not by the segment's task: it spans segments and the chat model's turns between them.
         const leaseKey = typeof frame.clientThreadId === 'string' && frame.clientThreadId ? frame.clientThreadId : key;
         if (frame.phase === 'start') card._cardLease?.start(leaseKey, { hold: !!agentControl.hold });
         else if (frame.phase === 'stop') card._cardLease?.segmentEnd(leaseKey, { handoff: frame.reason === 'human_step' });
       }
       if (!frame) activeBrowserWrites.clear();
-      syncBrowserWrite();
-      refreshAgentControl();
+      refreshAgentControl(generation, true);
     };
     const agentBadgeView = (now) => SurfaceState.browserAgentBadge({ hold: !!agentControl.hold,
       taskWorking: activeBrowserTasks.size > 0, permission: browserToolCardPermission(card.id), inFlight: agentControl.inFlight,
       count: agentControl.count, lastActiveAt: agentControl.lastActiveAt, now });
-    const refreshAgentControl = () => {
+    const refreshAgentControl = (generation = null, syncWrite = false) => {
       if (agentControl.timer) { window.clearTimeout(agentControl.timer); agentControl.timer = 0; }
       const now = Date.now();
+      // A quiet pre-turn may have neither a run nor a delivered stop. Bound that
+      // display by the task lifetime using the existing badge timer, never a grant.
+      let expires = Infinity, expired = false;
+      for (const [key, task] of activeBrowserTasks) {
+        if (task.expires <= now || generationEnded(task, generation)) { activeBrowserTasks.delete(key); expired = true; }
+        else expires = Math.min(expires, task.expires);
+      }
+      if (syncWrite) syncBrowserWrite();
+      else if (expired && !hasBrowserWrite()) endBrowserWrite();
       if (activeBrowserTasks.size) card.dataset.egdTaskWorking = 'true';
       else delete card.dataset.egdTaskWorking;
       let view = agentBadgeView(now);
@@ -50777,8 +51008,9 @@
       if ((focused === agentHandButton && agentHandButton.hidden) || (focused === agentBadge && agentBadge.hidden)) {
         (agentBadge.hidden ? menuButton : agentBadge).focus();
       }
-      if (view.recheckMs > 0 && card.isConnected) {
-        agentControl.timer = window.setTimeout(() => { agentControl.timer = 0; refreshAgentControl(); }, view.recheckMs);
+      const recheck = Math.min(view.recheckMs > 0 ? view.recheckMs : Infinity, expires - now);
+      if (Number.isFinite(recheck) && card.isConnected) {
+        agentControl.timer = window.setTimeout(() => { agentControl.timer = 0; refreshAgentControl(); }, recheck);
       }
       card._browserPresentation?.layout?.();
       return view;

@@ -7076,6 +7076,7 @@ export class CodexChatRuntime {
       const current = !run.quiet && !run.stopRequested && (!run.status || run.status === 'inProgress')
         && (!this.runs || this.runs.get(run.answerId) === run)
         && (!room || room === run.clientThreadId) && (!slot || slot === (run.engine?.engineProfileId ?? run.engineProfileId))
+      if (step.op === 'activity') return channel.publish(step, current ? run.runId : null, event) === true
       return channel.publish(step, current ? run.runId : null) === true
     } catch { return false }
   }

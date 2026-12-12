@@ -10,6 +10,7 @@
 // 'browserTask.step' on a run is not touched here: it is stored and numbered like any chat event, and the overlay reads it.
 // Only the live frame may carry displayValue, classified at the observed field. Stored chat events do not consume it.
 import { BROWSER_STEP_FRAME_TYPE, normalizeBrowserStep } from '../overlay/resources/EGDeskBrowserStepsView.sys.mjs'
+import { takeBrowserTaskActivityId } from './egdesk-browser-task.mjs'
 
 export { BROWSER_STEP_FRAME_TYPE }
 export const BROWSER_STEPS_UI_FLAG = 'EGDESK_BROWSER_STEPS_UI'
@@ -37,17 +38,25 @@ export function createBrowserStepsChannel({ mode = () => 'off', broadcast, now =
   // broadcast() gates a frame again. Only this channel's own immutable live frames
   // can carry the runtime id through that check; never trust a step payload's runId.
   const published = new WeakSet()
-  const frameFor = (step, runId) => {
+  const frameFor = (step, runId, source = null, gated = false) => {
     const frame = browserStepFrame(step, { now, runId })
-    if (frame?.runId) published.add(Object.freeze(frame))
+    if (frame?.op === 'activity') {
+      // A quiet finally may have lost its runId. Its pairing is independent of run authority.
+      const id = gated ? step.activityId : takeBrowserTaskActivityId(source, frame, published)
+      if (gated && id && step.previousActivityId) frame.previousActivityId = step.previousActivityId
+      if (gated && id && step.activitySeries) frame.activitySeries = step.activitySeries
+      if (gated && id && step.activityGeneration) frame.activityGeneration = step.activityGeneration
+      if (id) frame.activityId = id
+    }
+    if (frame?.runId || frame?.activityId) published.add(Object.freeze(frame))
     return frame
   }
   const enabled = () => { try { return mode() === 'on' } catch { return false } }
   return {
     enabled,
-    publish(step, runId = null) {
+    publish(step, runId = null, source = null) {
       if (!enabled()) return false
-      const frame = frameFor(step, runId)
+      const frame = frameFor(step, runId, source)
       if (!frame) return false
       try { broadcast(frame) } catch { return false }
       return true
@@ -55,7 +64,8 @@ export function createBrowserStepsChannel({ mode = () => 'off', broadcast, now =
     gate(event) {
       if (event?.type !== BROWSER_STEP_FRAME_TYPE) return event
       if (!enabled()) return null
-      return frameFor(event, published.has(event) ? event.runId : null)
+      const own = published.has(event)
+      return frameFor(event, own ? event.runId : null, null, own)
     },
   }
 }
