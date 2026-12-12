@@ -20,7 +20,7 @@ import {
   sampleDarwinActiveMemoryRatio,
 } from './resource-utilization.mjs'
 import { lintOntologyGraph } from './egdesk-ontology-lint.mjs'
-import { buildOntologyWorldLoopModel } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
+import { buildOntologyVisualGraphModel, buildOntologyWorldLoopModel } from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs'
 import { validateVisualBrief } from '../overlay/resources/EGDeskBriefSchema.sys.mjs'
 import { projectBriefToSpatialPlan } from '../overlay/resources/EGDeskBriefSpatialCanvas.sys.mjs'
 import {
@@ -501,6 +501,31 @@ test('Korean 1-line explanation contains zero dev jargon and zero em-dashes acro
     assert.equal(explanation.includes('\n'), false, `explanation must be 1 line: ${explanation}`)
     assert.equal(jargonRe.test(explanation), false, `explanation leaked dev jargon or em-dash: ${explanation}`)
   }
+})
+
+test('buildOntologyResourceNodes reads remainingPercent only for display, never as policy evidence', () => {
+  const project = (...quotas) => buildOntologyResourceNodes({ nowMs: NOW_MS, quotas })
+  const graph = { nodes: [], edges: [] }
+  const projection = project({ label: 'Codex 일간', remainingPercent: 60 }, { label: 'Claude 주간', remainingPercent: 42 })
+  const resourceGraph = projectResourceNodesIntoOntologyGraph(graph, projection)
+  const model = buildOntologyVisualGraphModel(graph, { resourceGraph, nowMs: NOW_MS })
+  const labels = model.nodes.filter(n => n.kind === 'resource-quota').map(n => n.subLabel)
+  assert.deepEqual(labels, ['남은 사용량 60%', '남은 사용량 42%'])
+  for (const remainingPercent of [0, 1, 100]) {
+    assert.equal(project({ remainingPercent }).nodes[1].capacity.remainingRatio, remainingPercent / 100)
+  }
+  for (const remainingPercent of [undefined, null, '', '60', NaN, -1, 101]) {
+    assert.equal(project({ remainingPercent }).nodes.length, 1)
+  }
+  assert.equal(project({ usedRatio: 0.9, remainingPercent: 60 }).nodes[1].capacity.remainingRatio, 0.1)
+  assert.equal(project({ usedRatio: '', remainingPercent: 60 }).nodes.length, 1)
+
+  const q = { remainingPercent: 90, perishable: true, windowStartMs: NOW_MS - 23 * HOUR_MS, resetsAtMs: NOW_MS + HOUR_MS }
+  assert.equal(project({ ...q, isPaidCredit: true }).nodes[1].resourceKind, 'non_perishable_paid')
+  assert.deepEqual(extractBridgeQuotas({ extraQuotas: [q], localQuotas: [q] }), [])
+  const evaluation = evaluateResourceUtilization({ telemetry: idleTelemetry(), quotas: [q], backlog: richBacklog(), nowMs: NOW_MS })
+  assert.equal(evaluation.expiryPressure, 0)
+  assert.equal(buildSurplusSandboxLintPlan({ evaluation }).eligible, false)
 })
 
 test('buildOntologyResourceNodes projects local machine and quota expiration timelines cleanly', () => {

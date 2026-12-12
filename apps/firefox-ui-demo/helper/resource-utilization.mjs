@@ -554,7 +554,11 @@ export function buildOntologyResourceNodes({ telemetry, quotas, nowMs } = {}) {
   for (let i = 0; i < list.length; i++) {
     const q = list[i]
     if (!q || typeof q !== 'object') continue
-    const observedUsage = quotaUsedRatio(q)
+    // The visual graph also accepts remainingPercent. Keep that spelling out
+    // of policy inputs and never use it to mask an invalid standard reading.
+    const displayOnly = Object.hasOwn(q, 'remainingPercent') &&
+      !['usedRatio', 'usedPct', 'remainingRatio', 'remainingPct'].some(key => Object.hasOwn(q, key))
+    const observedUsage = quotaUsedRatio(displayOnly ? { remainingPct: q.remainingPercent } : q)
     if (observedUsage === null) continue
     const baseEngineId = sanitizeEngineId(q.engineId, i)
     const count = (seenEngineIds.get(baseEngineId) ?? 0) + 1
