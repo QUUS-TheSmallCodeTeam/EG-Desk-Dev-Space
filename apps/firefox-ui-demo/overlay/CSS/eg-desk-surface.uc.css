@@ -36311,6 +36311,34 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   pointer-events: none;
   z-index: 20;
 }
+
+/* Preserve fixed positioning on #egd-side-dock and floating .egd-chat-card during Drop-to-Discuss and show clear inset drop cue */
+:root.egd-design-virtual #egd-side-dock.egd-chat-drop-active,
+:root.egd-design-virtual .egd-canvas-card.egd-chat-card.egd-chat-drop-active:not(.egd-side-dock-card) {
+  position: fixed;
+}
+:root.egd-design-virtual #egd-side-dock.egd-chat-drop-active::after {
+  border: 3px dashed var(--egd-primary);
+  box-shadow: inset 0 0 0 4px color-mix(in srgb, var(--egd-primary) 24%, transparent);
+}
+:root.egd-design-virtual #egd-side-dock.egd-chat-drop-active::before {
+  content: "놓으면 이 내용으로 질문";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--egd-primary);
+  color: var(--egd-on-primary);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: var(--egdv-shadow-lift);
+  pointer-events: none;
+  z-index: 45;
+}
 /* EGD-DESIGN-V9-PASSC-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
