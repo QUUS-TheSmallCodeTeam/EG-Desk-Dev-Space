@@ -36282,6 +36282,34 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   background: var(--egdv-well);
   color: var(--egd-on-surface-variant);
 }
+
+/* Physical-World wire-link drop-target ring: unmistakable even on an already-active card */
+:root.egd-design-virtual :is(.egd-canvas-card, .egd-entity-frame, .egd-brief-spatial-node).egd-card-link-drop-target {
+  border-color: var(--egd-primary);
+  outline: calc(3px / var(--egd-camera-zoom, 1)) dashed var(--egd-primary);
+  outline-offset: calc(7px / var(--egd-camera-zoom, 1));
+  box-shadow: 0 0 0 calc(7px / var(--egd-camera-zoom, 1)) color-mix(in srgb, var(--egd-primary) 26%, transparent), 0 12px 28px color-mix(in srgb, var(--egd-primary) 30%, transparent);
+}
+:root.egd-design-virtual :is(.egd-canvas-card, .egd-entity-frame, .egd-brief-spatial-node).egd-card-link-drop-target::before {
+  content: "놓으면 연결";
+  position: absolute;
+  top: calc(-32px / var(--egd-camera-zoom, 1));
+  left: 50%;
+  transform: translateX(-50%) scale(calc(1 / var(--egd-camera-zoom, 1)));
+  transform-origin: bottom center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--egd-primary);
+  color: var(--egd-on-primary);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  letter-spacing: -0.01em;
+  box-shadow: var(--egdv-shadow-lift);
+  pointer-events: none;
+  z-index: 20;
+}
 /* EGD-DESIGN-V9-PASSC-END */
 
 /* EGD-DESIGN-V9-REVEAL-BEGIN */
