@@ -36261,7 +36261,8 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   --egdv-dur-fast: 0ms;
   --egdv-dur: 0ms;
 }
-:root.egd-design-virtual.egd-instant-repaint :is([id^="egd-"], [class*="egd-"]) {
+:root.egd-design-virtual.egd-instant-repaint :is([id^="egd-"], [class*="egd-"]),
+:root.egd-design-virtual.egd-instant-repaint :is(#egd-desk-rail, #egd-focus-split-bar, #egd-side-dock, #egd-dock, #egd-preset-bag) :is([id^="egd-"], [class*="egd-"], button, input) {
   transition-duration: 0ms;
 }
 :root.egd-design-virtual .egd-brief-spatial-frame .egd-brief-spatial-approval-pill[data-approval-state="pending"] {

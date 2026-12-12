@@ -12885,7 +12885,17 @@
     const count = el('p', { role: 'status', 'aria-live': 'polite' });
     const choices = el('div', { class: 'egd-board-scope-choices' });
     const all = el('details', {}, el('summary', {}, '항목 추가 / 포함 변경'), choices);
-    const close = () => { dialog.remove(); if (returnFocus?.isConnected) returnFocus.focus(); };
+    const close = () => {
+      try { if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') window.removeEventListener('keydown', onWindowEsc, true); } catch {}
+      dialog.remove();
+      if (returnFocus?.isConnected) returnFocus.focus();
+    };
+    const onWindowEsc = (ev) => {
+      if (ev.key !== 'Escape' || ev.isComposing || !dialog.isConnected) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+    };
     const syncCount = () => { count.textContent = included.size ? `카드 ${included.size}개 저장` : '빈 보드로 저장'; };
     const render = () => {
       const available = candidates();
@@ -12937,6 +12947,7 @@
         if (ev.key === 'Escape' && !ev.isComposing) { ev.preventDefault(); ev.stopPropagation(); close(); }
       } }, panel);
     document.documentElement.appendChild(dialog);
+    try { if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('keydown', onWindowEsc, true); } catch {}
     all.open = true;
     render(); name.focus();
     return dialog;
@@ -56790,14 +56801,30 @@
       : '';
     for (const card of document.querySelectorAll('.egd-browser-card')) {
       const pageRoot = startPageDocument(card)?.documentElement;
-      if (!pageRoot) continue;
-      if (theme) pageRoot.setAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE, theme);
-      else pageRoot.removeAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE);
+      const isStart = Boolean(pageRoot) || (typeof isStartPageBrowserCard === 'function' && isStartPageBrowserCard(card));
+      if (!isStart) continue;
+      if (pageRoot) {
+        if (theme) pageRoot.setAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE, theme);
+        else pageRoot.removeAttribute(FirstRun.START_PAGE_THEME_ATTRIBUTE);
+        if (typeof syncDeskRevealStartPageMotion === 'function') syncDeskRevealStartPageMotion(pageRoot); // EGDESK_DESK_REVEAL_TRANSITION (default off)
+      }
       if (startBg) {
         if (card._xulBrowser?.style) card._xulBrowser.style.background = startBg;
         if (card._wrap?.style) card._wrap.style.background = startBg;
+        try {
+          const sleepCanvas = card._xulBrowser?._egdSleepFrame;
+          if (sleepCanvas && typeof sleepCanvas.getContext === 'function') {
+            const w = Number(sleepCanvas.width) || 0;
+            const h = Number(sleepCanvas.height) || 0;
+            if (w > 0 && h > 0) {
+              const ctx2d = sleepCanvas.getContext('2d');
+              if (ctx2d) { ctx2d.fillStyle = startBg; ctx2d.fillRect(0, 0, w, h); }
+            }
+            if (sleepCanvas.style) sleepCanvas.style.background = startBg;
+          }
+          if (cardSleeper && card.id && typeof cardSleeper.wake === 'function') cardSleeper.wake(card.id);
+        } catch {}
       }
-      if (typeof syncDeskRevealStartPageMotion === 'function') syncDeskRevealStartPageMotion(pageRoot); // EGDESK_DESK_REVEAL_TRANSITION (default off)
     }
     syncAllBlankBrowserCardsTheme();
   }

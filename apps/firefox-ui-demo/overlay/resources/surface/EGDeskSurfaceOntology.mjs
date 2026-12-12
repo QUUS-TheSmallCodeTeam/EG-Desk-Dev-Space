@@ -2493,6 +2493,31 @@ export function createOntologyZone(deps) {
           style: { display: 'flex', flexWrap: 'wrap', gap: '6px', paddingTop: '2px' },
         }, ...cardActions)] : []),
       );
+      const escDoc = stage?.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      const escWin = escDoc?.defaultView || (typeof window !== 'undefined' ? window : null);
+      if (escWin && typeof escWin.addEventListener === 'function') {
+        const onGraphCardEsc = (ev) => {
+          if (ev?.key !== 'Escape' || ev?.defaultPrevented || ev?.isComposing || ev?.keyCode === 229) return;
+          if (!v2.graphCardOpen || v2.viewMode !== 'graph' || v2.debugMode) return;
+          if (humanCard && (humanCard.hidden || humanCard.isConnected === false)) return;
+          ev?.preventDefault?.();
+          ev?.stopPropagation?.();
+          cancelGraphPendingClick(v2);
+          v2.graphCardOpen = false;
+          if (v2.humanSelectedKey) {
+            v2.humanSelectedKey = null;
+            v2.jumpMissingKey = null;
+            v2.forbidConfirmKey = null;
+          }
+          humanRerender();
+        };
+        const stopCardEsc = () => {
+          try { escWin.removeEventListener('keydown', onGraphCardEsc); } catch { /* ignore */ }
+          if (v2._stopVisualGraphCardEsc === stopCardEsc) v2._stopVisualGraphCardEsc = null;
+        };
+        v2._stopVisualGraphCardEsc = stopCardEsc;
+        escWin.addEventListener('keydown', onGraphCardEsc);
+      }
     }
 
     const wrap = el('section', {
@@ -2554,6 +2579,7 @@ export function createOntologyZone(deps) {
     if (v2._lastGraphClickNodeId && (v2.debugMode || v2.viewMode !== 'graph' || !v2.graphCardOpen
       || v2._lastGraphClickNodeId !== v2.graphSelectedNodeId)) cancelGraphPendingClick(v2);
     try { v2._stopVisualGraphDrag?.(); } catch { /* ignore */ }
+    try { v2._stopVisualGraphCardEsc?.(); } catch { /* ignore */ }
     if (v2.reloading && graph !== v2.reloadingGraph) {
       v2.reloading = false;
       v2.reloadingGraph = null;
@@ -8596,6 +8622,7 @@ export function createOntologyZone(deps) {
       card.removeEventListener?.('keydown', cancelPairOnEscape);
       invalidateGraphFrames(card, localState._mapV2);
       try { localState._mapV2?._stopVisualGraphDrag?.(); } catch { /* ignore */ }
+      try { localState._mapV2?._stopVisualGraphCardEsc?.(); } catch { /* ignore */ }
       closeQuickAddModal(false);
       document.removeEventListener('mousemove', onMove);
       document.removeEventListener('mouseup', onUp);
