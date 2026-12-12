@@ -2896,3 +2896,65 @@ test('Spatial Brief matrix checklist renders full comparison table with headers,
   ]);
   ctrl.dispose();
 });
+
+test('Spatial Brief tour elevates frame/edges/nodes via data-tour-brief-active and survives same-ID update() in place', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const v1 = {
+    id: 'brief-tour-live-update',
+    title: '운영안 검토',
+    blocks: [
+      { id: 'h1', type: 'hero', headline: '초기안', lead: '2개 방안 비교' },
+      {
+        id: 'm1',
+        type: 'checklist',
+        variant: 'matrix',
+        title: '비교표',
+        columns: ['시간', '위험'],
+        rows: [
+          { label: '1안', cells: [{ text: '2시간', tone: 'warning' }, { text: '높음', tone: 'danger' }] },
+          { label: '2안', recommended: true, cells: [{ text: '30분', tone: 'success' }, { text: '낮음', tone: 'success' }] },
+        ],
+      },
+    ],
+  };
+
+  const exp = ctrl.expand(v1);
+  assert.equal(exp.ok, true);
+  const started = ctrl.startTour('brief-tour-live-update');
+  assert.equal(started.ok, true);
+  assert.equal(exp.frameEl.dataset.tourActive, 'true');
+  assert.equal(exp.svgEl.getAttribute('data-tour-brief-active'), 'true');
+  assert.ok(exp.nodeEls.every(el => el.dataset.tourBriefActive === 'true'), 'all touring nodes elevated');
+
+  // Same-ID update mid-tour preserves active tour + HUD + elevation while updating matrix to 3 rows
+  const v2 = {
+    ...v1,
+    title: '운영안 검토 (갱신)',
+    blocks: [
+      v1.blocks[0],
+      {
+        ...v1.blocks[1],
+        rows: [
+          ...v1.blocks[1].rows,
+          { label: '3안', recommended: true, cells: [{ text: '15분', tone: 'success' }, { text: '없음', tone: 'success' }] },
+        ],
+      },
+    ],
+  };
+  const upd = ctrl.update(v2);
+  assert.equal(upd.ok, true);
+  assert.equal(ctrl.getTourState('brief-tour-live-update').active, true, 'tour remains active across same-ID update');
+  assert.equal(upd.frameEl.dataset.tourActive, 'true');
+  assert.equal(upd.svgEl.getAttribute('data-tour-brief-active'), 'true');
+  assert.ok(upd.nodeEls.every(el => el.dataset.tourBriefActive === 'true'));
+  const matrixRows = worldLayer.querySelector('[data-testid="spatial-brief-matrix"]').querySelector('tbody').querySelectorAll('tr');
+  assert.equal(matrixRows.length, 3);
+
+  ctrl.stopTour('brief-tour-live-update');
+  assert.equal(upd.frameEl.dataset.tourActive, undefined);
+  assert.equal(upd.svgEl.getAttribute('data-tour-brief-active'), null);
+  assert.ok(upd.nodeEls.every(el => el.dataset.tourBriefActive === undefined));
+  ctrl.dispose();
+});

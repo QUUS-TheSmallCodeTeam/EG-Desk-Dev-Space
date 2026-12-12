@@ -7982,7 +7982,8 @@
     const rootEl = document.documentElement;
     beginAtomicThemeSwitch(rootEl);
     applyDisplayRootAttributes(settings, rootEl);
-    if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme();
+    if (typeof syncStartPageTheme === 'function') syncStartPageTheme();
+    if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme({ force: true });
   }
   try {
     if (typeof MutationObserver === 'function' && document.documentElement) {
@@ -7992,7 +7993,8 @@
         if (nextTheme === lastObservedTheme) return;
         lastObservedTheme = nextTheme;
         beginAtomicThemeSwitch(document.documentElement);
-        if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme();
+        if (typeof syncStartPageTheme === 'function') syncStartPageTheme();
+        if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme({ force: true });
       });
       themeAttrObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-egd-theme'] });
     }
@@ -12870,6 +12872,7 @@
   }
 
   function showBoardScopeChooser() {
+    closeAgendaSwitcher();
     document.getElementById('egd-board-scope')?.remove();
     const returnFocus = document.activeElement;
     // Canvas shapes belong to the Desk, not to a new Board. Legacy members still restore.
@@ -56691,14 +56694,15 @@
     if (!card || !card._xulBrowser) return false;
     const xulBrowser = card._xulBrowser;
     const isBlank = isBlankBrowserCard(card);
+    const isStartPage = typeof isStartPageBrowserCard === 'function' && isStartPageBrowserCard(card);
     const isDark = isDeskDarkThemeActive();
     const bg = resolveBlankBrowserSurfaceBg(isDark);
     const colorScheme = isDark ? 'dark' : 'light';
     if (xulBrowser.style) {
-      xulBrowser.style.background = isBlank ? bg : '#fff';
+      xulBrowser.style.background = (isBlank || isStartPage) ? bg : '#fff';
     }
     if (card._wrap?.style) {
-      card._wrap.style.background = isBlank ? bg : '';
+      card._wrap.style.background = (isBlank || isStartPage) ? bg : '';
     }
     if (!isBlank) {
       if (card.dataset) delete card.dataset.blankTheme;

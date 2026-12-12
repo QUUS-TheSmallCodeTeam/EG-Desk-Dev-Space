@@ -364,7 +364,7 @@ function getCardSizeForBlock(block, isFlowSubNode = false) {
         const colCount = Array.isArray(block.columns) ? block.columns.length : 0;
         const rowCount = Array.isArray(block.rows) ? block.rows.length : 0;
         return {
-          width: Math.min(560, Math.max(460, 176 + colCount * 96)),
+          width: Math.min(580, Math.max(480, 200 + colCount * 102)),
           height: Math.min(400, Math.max(220, 128 + rowCount * 48)),
         };
       }
@@ -4473,6 +4473,10 @@ export function createSpatialBriefController({
     const stop = resolveLiveTourStop(entry, tour.stops[idx]);
 
     setDataAttr(entry.frameEl, 'tourActive', 'data-tour-active', 'true');
+    if (entry.svgEl) setDataAttr(entry.svgEl, 'tourBriefActive', 'data-tour-brief-active', 'true');
+    for (const nodeEl of entry.nodeEls.values()) {
+      setDataAttr(nodeEl, 'tourBriefActive', 'data-tour-brief-active', 'true');
+    }
     if (entry.tourBtn) {
       entry.tourBtn.setAttribute('aria-pressed', 'true');
       entry.tourBtn.setAttribute('title', '공간 흐름 투어 종료');
@@ -4614,6 +4618,10 @@ export function createSpatialBriefController({
     removeDomNode(tour.hudEl);
     removeMountedTourHud(entry.plan.briefId);
     clearDataAttr(entry.frameEl, 'tourActive', 'data-tour-active');
+    if (entry.svgEl) clearDataAttr(entry.svgEl, 'tourBriefActive', 'data-tour-brief-active');
+    for (const nodeEl of entry.nodeEls.values()) {
+      clearDataAttr(nodeEl, 'tourBriefActive', 'data-tour-brief-active');
+    }
     if (entry.tourBtn) {
       entry.tourBtn.setAttribute('aria-pressed', 'false');
       entry.tourBtn.setAttribute('title', '공간 흐름 투어 시작');

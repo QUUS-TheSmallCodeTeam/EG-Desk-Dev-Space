@@ -1080,12 +1080,13 @@ export function createVisualBriefHost({
     clearCallout();
 
     const isSpatialAutoExpand = normalized.displayMode === 'spatial-canvas';
+    const isSameExpandedBrief = Boolean(spatialExpandedBriefId && spatialExpandedBriefId === normalized.id);
     const mounted = mountInHost(desiredMode, normalized, { spatialAutoExpand: isSpatialAutoExpand });
-    if (spatialExpandedBriefId && spatialExpandedBriefId !== normalized.id) {
+    if (spatialExpandedBriefId && !isSameExpandedBrief) {
       collapseFromSpatialCanvas(spatialExpandedBriefId, { restoreSideDock: false });
     }
     if (mounted && isSpatialAutoExpand) {
-      expandToSpatialCanvas(normalized);
+      expandToSpatialCanvas(normalized, isSameExpandedBrief ? { isUpdate: true } : null);
     } else if (spatialExpandedBriefId === normalized.id) {
       try { view?.setSpatialExpanded?.(true); } catch {}
     } else {

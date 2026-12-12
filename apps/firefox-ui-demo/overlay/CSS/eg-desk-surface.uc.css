@@ -36189,11 +36189,23 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   font-variant-numeric: tabular-nums;
 }
 :root.egd-design-virtual .egd-brief-spatial-matrix :is(th, td) {
-  padding: 7px 9px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--egdv-edge-soft);
   text-align: left;
   color: var(--egd-on-surface);
   vertical-align: middle;
+}
+:root.egd-design-virtual .egd-brief-spatial-frame[data-tour-active="true"] {
+  z-index: 120;
+}
+:root.egd-design-virtual *|*.egd-brief-spatial-edges[data-tour-brief-active="true"] {
+  z-index: 121;
+}
+:root.egd-design-virtual .egd-brief-spatial-node[data-tour-brief-active="true"] {
+  z-index: 122;
+}
+:root.egd-design-virtual .egd-brief-spatial-node[data-tour-active="true"] {
+  z-index: 124;
 }
 :root.egd-design-virtual .egd-brief-spatial-matrix tbody tr:last-child :is(th, td) {
   border-bottom: none;
