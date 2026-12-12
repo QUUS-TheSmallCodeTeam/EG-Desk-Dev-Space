@@ -1,19 +1,19 @@
 # EG-Desk Firefox Shell (`apps/firefox-ui-demo`)
 
-> **Platform Architecture (2026-12-11, `b1105d88`)**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph, and 8-tool external agent MCP bridge.
+> **Platform Architecture (2026-12-12, `3fad9fb4`)**: EG-Desk runs natively on **Firefox Shell** via `autoconfig` + `userChrome.js` runtime injection, preserving full Gecko browser capabilities (popup, IME, DevTools, WebRTC, file dialogs, extensions, profiles) inside a unified 2D Spatial Canvas, Dual Chat Side Space, Obsidian-style Visual Ontology Graph + Live Agent Wiki, Semantic Metaphor Zoom, Privacy-First Keycast HUD, and 8-tool external agent MCP bridge.
 >
 > **Full Documentation Index**: See [`docs/README.md`](./docs/README.md) for the structured map of active specs, agent guides, runtime contracts, and historical archives.
 
 ---
 
-## 1. Shipped Architecture Pillars (`2026-12-11`)
+## 1. Shipped Architecture Pillars (`2026-12-12`)
 
 ### Physical-World Spatial Canvas UX
 - **1-Gesture Drag-to-Snap (`1동작=1액션`)**: Single physical drag gestures with zero mid-drag modifier combos (`Option`/`ESC`). Dragging a card to the top edge previews and snaps to 1.0x Focus Mode; dragging to the Side-Dock edge pins to Side Space; dragging into the outer 44px margin smoothly edge-pans the viewport.
 - **Minimal Icon Spatial Brief Frame**: Group Frame header uses four quiet icon controls (`▶` Spatial Flow Tour, `+` warm Post-it memo card, `↺` grid layout reset, `⤡` collapse to Mode A Shell), with zero ERP text button strips (`[메모]`/`[연결]`/`[이어서 대화]`).
 - **Warm Post-it Memos & Bidirectional `○` Edge Ports**: Click `+` to add inline-editable Post-it cards (`내 메모`, `⌘/Ctrl+Enter` save, `Esc` cancel); drag from left or right `○` connector port dots on any spatial node card directly onto live Desk cards to attach `card-ref` arrows.
 - **Universal Drag-to-Chat & Centralized Sanitization (`EGDeskTextSanitizer.sys.mjs`)**: Drag any Spatial Brief, Browser, File (with active filename prefill), Memo, or Terminal card directly onto Canvas Chat or Side-Dock Chat for automatic PII/secret/URL/file-path redaction powered by the shared single-source-of-truth `EGDeskTextSanitizer.sys.mjs` module (also shared by `EGDeskBriefSchema.sys.mjs` canvas-context sanitization, `EGDeskBriefSpatialCanvas.sys.mjs` chat prompts, and Side-Dock file label resolution).
-- **50/50 Focus Split & KakaoTalk-Style Side Space Stack**: Seamless 1.0x Focus Mode (green traffic light), 50/50 Focus Split, square desktop iconification (yellow traffic light), and always-1.0x Side Space supporting both tabbed (`tabs`) and vertical multi-pane (`stack`) modes with deduplicated stack headers.
+- **50/50 Focus Split, File Workspace & KakaoTalk-Style Side Space Stack**: Seamless 1.0x Focus Mode (green traffic light), 50/50 Focus Split with centered Focus Capsule, square desktop iconification (yellow traffic light) with delimiter-safe `<wbr>` Korean title wrapping, File Card live CodeMirror editing with WCAG AAA dirty-state contrast (`작업사본 · 미저장`), and always-1.0x Side Space supporting both tabbed (`tabs`) and vertical multi-pane (`stack`) modes with deduplicated stack headers.
 
 ### Flagship Obsidian-Style Visual Ontology Graph
 - **Visual-First Default Surface**: Opens directly into an interactive full-height SVG constellation (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`) with a single segmented switcher: **`그래프 | 목록 | 실물 · 시간축 | 기억`** (integrating live Agent Wiki memory under One Job, One Home with Read-Time Live ACL Re-Verification and Ownership-Based Forget).
@@ -25,6 +25,11 @@
 - **Real-Corpus Calibrated Self-Regulation**: Continuous calculation across `physicalLoad`, `expiryPressure`, `depletionRisk`, and `backlogValue` without arbitrary mode toggles; verified at **73/73 (100%)** on the real-corpus replay suite (`scripts/replay-resource-utilization.mjs`).
 - **macOS `vm_stat` Active Memory & Local `0600` Quotas**: Reads active memory pressure via macOS `vm_stat` (`memBasis: "macos-vm-stat-active"`) and manages user-entered expiring subscription reset schedules (`GET/POST/DELETE /v1/resource-utilization/quotas[/:id]`, persisted with `0600` file permissions and editable in Settings `계정` -> `할당량 초기화 일정`).
 - **Zero Paid-Credit Harvest & No Busywork Rule**: Pay-as-you-go API credits (`isPaidCredit: true`, `perishable: false`) are permanently protected from expiry harvesting, and proactive initiative stays `0` whenever real ontology/conversation backlog is empty.
+
+### Live Agent Wiki (`W0-W5`), Semantic Zoom & Privacy-First Keycast HUD
+- **Agent llm-wiki & Bounded Office-PC Runtime** ([`docs/AGENT_LLM_WIKI_DESIGN.md`](./docs/AGENT_LLM_WIKI_DESIGN.md)): Per-agent SQLite WAL (`4MB` cap, bounded 16-store LRU pool) wired to `/v1/agent-wiki/*` and `egdesk-event-bus.mjs`, enforcing Read-Time Live ACL re-verification (5-mode URI proxy-decode lattice), Ownership-Based Forget (`personal` 0-byte wipe vs `org` body wipe + minimal audit), 0-byte technical secret blocking, and dry-run surplus sandbox lint. Paired with the Rust `code-map` crate (`helper-rust/code-map/`).
+- **Semantic Metaphor Zoom & Flow Edges** ([`docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./docs/design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md)): Macro/Meso/Micro zoom (`macroEnter: 0.55`, `macroExit: 0.58`, `microEnter: 1.15`, `[펼쳐두기]` Pin-Open), persistent `conceptLinks` with inter-row gutter SVG Flow Edges, and bidirectional Visual Graph double-click jump.
+- **Privacy-First Input Keycast HUD & POV Chaos Video QA** ([`docs/design/EGDESK_INPUT_KEYCAST_HUD.md`](./docs/design/EGDESK_INPUT_KEYCAST_HUD.md) · [`docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)): Opt-in edge keycast HUD (`키 입력 표시`, default OFF, 0-echo on passwords/Shadow DOM) and zero-code-context Blind Visual Audits across real Headless Gecko Flows 17-37.
 
 ### 8-Tool External Agent MCP Stdio (`helper/egdesk-brief-mcp-stdio.mjs`)
 - Connects **Antigravity**, **Claude Code**, and other local MCP/CLI agents over loopback HTTP + SSE (`http://127.0.0.1:39218`) using 8 tools:
@@ -46,7 +51,7 @@ apps/firefox-ui-demo/
 │   └── decision-loop/         # Decision-loop ledger and round reports
 ├── helper/                    # Localhost bridge, MCP stdio server, ontology SQLite/DREAM,
 │                              # resource-utilization engine, Visual Brief HTTP/schema/store
-├── helper-rust/               # Rust helper modules (code-map)
+├── helper-rust/               # 3 Rust crates (helper-rust, code-map, terminal-worker; 115/115 PASS)
 ├── overlay/
 │   ├── JS/                    # userChrome entrypoints (eg-desk-surface.uc.js, etc.)
 │   ├── CSS/                   # Surface styling (eg-desk-surface.uc.css)
@@ -86,7 +91,7 @@ In `apps/firefox-ui-demo/overlay/CSS/eg-desk-surface.uc.css`:
 
 ### Hygiene & Deterministic Testing Gates
 - **Hygiene scan**: Every branch/commit must pass the external CI/harness verification script (`hygiene-scan.sh <base-commit>`, maintained outside this repository) as `CLEAN` (zero API keys/tokens, zero private names, zero emails, zero local home directory paths, and zero em-dash characters).
-- **Deterministic tests**: Always run `node --test` using the pinned Node `v24.22.1` binary with `--test-concurrency=2` and an isolated short `TMPDIR`.
+- **Deterministic tests & Rust gates**: Always run `node --test` using the pinned Node `v24.22.1` binary from the repository root with `--test-concurrency=2` and an isolated short `TMPDIR=/private/tmp` (run `git show` subprocess tests at `--test-concurrency=1` to avoid macOS fork contention). Verify all 3 Rust crates (`cargo test`; `terminal-worker` under `RUSTFLAGS="-D warnings"` -> 0 warnings). Certified `2026-12-12` baseline (`3fad9fb4`): `1,077` JS test files (`15,127 PASS / 0 FAIL`), `115/115` Rust PASS, and 3 Headless Gecko endurance/philosophy suites (`bench-office-pc-endurance`, `Flow 27`, `Flow 28` 25-seed 350-step chaos).
 
 ---
 

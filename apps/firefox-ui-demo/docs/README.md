@@ -1,6 +1,6 @@
 # EG-Desk Firefox Shell Documentation Index
 
-- **Updated**: 2026-12-12 (12 Locked Philosophies + Live Agent Wiki + Semantic Zoom + Keycast HUD + POV/Chaos Harness shipped)
+- **Updated**: 2026-12-13 (Certified `3fad9fb4`: 12 Locked Philosophies + Live Agent Wiki + Semantic Zoom + Keycast HUD + POV/Chaos Harness + Flows 17-37 Blind Visual Audits)
 - **Scope**: Authoritative map of active architecture specs, agent/MCP guides, runtime contracts, decision-loop logs, and historical archives under `apps/firefox-ui-demo/docs/`.
 - **App Entry**: [`../README.md`](../README.md) · **Repo Docs Entry**: [`../../../docs/README.md`](../../../docs/README.md)
 
@@ -8,7 +8,7 @@
 
 ## 1. Active Current Docs (Start Here)
 
-Read these first to understand the shipped `2026-12-11` EG-Desk Firefox Shell architecture, UX contracts, and external agent integrations.
+Read these first to understand the shipped `2026-12-12` EG-Desk Firefox Shell architecture, UX contracts, and external agent integrations.
 
 | Document | Audience | What It Covers |
 |---|---|---|
@@ -22,7 +22,8 @@ Read these first to understand the shipped `2026-12-11` EG-Desk Firefox Shell ar
 | [`design/EGDESK_AGENT_CAMERA_FOLLOW.md`](./design/EGDESK_AGENT_CAMERA_FOLLOW.md) | Surface & Brief Engineers | Live Agent Camera Follow and multi-level spatial camera choreography (`desk`, `board`, `entity`, `card`, `detail`). |
 | [`design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./design/EGDESK_SEMANTIC_METAPHOR_ZOOM.md) | Product, Surface & Ontology Engineers | Shipped Core Spec (2026-12-12): Concept-to-Card Semantic Zoom (`macroEnter: 0.55`, `macroExit: 0.58`, `microEnter: 1.15`, `[펼쳐두기]` Pin-Open), persistent `conceptLinks`, obstacle-aware inter-row gutter SVG Flow Edges, and bidirectional Visual Ontology Graph double-click jump. |
 | [`design/EGDESK_INPUT_KEYCAST_HUD.md`](./design/EGDESK_INPUT_KEYCAST_HUD.md) | Surface & QA Engineers | Shipped Design Spec (2026-12-12): Privacy-first opt-in edge Input Keycast HUD (`키 입력 표시`, default OFF, 0-echo on passwords/Shadow DOM/sensitive inputs) for live shortcut/combo visibility and multimodal `.mp4` video QA review. |
-| [`design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) | Surface & QA Engineers | Active QA Philosophy (2026-12-12): Non-linear, interruption-driven simulation & video review philosophy, 4-platform empirical Expert Blind Spot taxonomy (`6,264` sessions / `801` verified blind spots), POV-grounded Blind Visual Auditor protocol, and illustrative Flow 17 findings. |
+| [`AGENT_LLM_WIKI_DESIGN.md`](./AGENT_LLM_WIKI_DESIGN.md) | Runtime, Ontology & Agent Engineers | Live Agent llm-wiki (`W0-W5`: per-agent SQLite WAL, bounded 16-store LRU pool, Read-Time Live ACL re-verification, Ownership-Based Forget, 0-byte technical-secret gate, Ontology `기억` tab) and Rust `code-map` (`R0`). |
+| [`design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md`](./design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md) | Surface & QA Engineers | Active QA Philosophy (2026-12-12): Non-linear, interruption-driven simulation & video review philosophy, 4-platform empirical Expert Blind Spot taxonomy (`6,264` sessions / `801` verified blind spots), POV-grounded Blind Visual Auditor protocol (incl. Codex >= 30% -> Antigravity multimodal fallback), and certified Flows 17-37 ledger. |
 | [`design/EGDESK_POV_TIMESERIAL_HARNESS.md`](./design/EGDESK_POV_TIMESERIAL_HARNESS.md) | Surface, Ontology & QA Engineers | Canonical Architecture Spec (2026-12-12): Why LLMs lack visuospatial & time-serial cognition (`72.7%` static-vision failure paradox), 7 deterministic computational harness primitives (`Horizon_k`, Action-Transition Probes, High-Frequency Box-Delta Sketchpad, Epoch Clocks, World-Tick Bus, Invariant Ledger, Dry-Run Blast-Radius Sandbox), and `egdesk.pov-auditor-packet/1` Context Firewall schema. |
 
 ---

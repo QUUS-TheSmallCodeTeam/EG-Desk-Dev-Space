@@ -29,10 +29,10 @@
 - Every 30 minutes Main leaves a one-line progress note saying what it is doing; if it is waiting, it says so plainly.
 - A worker (subagent) that stops early (usage limit, error, or an unfinished report) is woken by Main and continues its own task: resume that same worker rather than replacing it. On a usage limit, wake it when the limit resets. At each 15-minute check Main lists its workers and wakes any idle one whose task is not done.
 
-## Active Project Entry Points (2026-12-11)
-- Active implementation path is `apps/firefox-ui-demo/` (Firefox Shell: Physical-World Spatial Canvas UX, Visual Ontology Graph, Continuous Resource Utilization). Treat `src/` as the historical legacy Electron/Vite POC.
+## Active Project Entry Points (2026-12-12)
+- Active implementation path is `apps/firefox-ui-demo/` (Firefox Shell: Physical-World Spatial Canvas UX, Visual Ontology Graph + Live Agent Wiki, Semantic Metaphor Zoom, Input Keycast HUD, Continuous Resource Utilization). Treat `src/` as the historical legacy Electron/Vite POC.
 - Start at [`apps/firefox-ui-demo/docs/README.md`](./apps/firefox-ui-demo/docs/README.md) for the authoritative Firefox Shell documentation index, active specs, test-pinned doc guardrails, and archive map.
-- Use [`apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) (and [`SKILL.md`](./apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md)) for the 8-tool MCP Visual Brief v5.5 integration.
+- Use [`apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) (and [`SKILL.md`](./apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md)) for the 8-tool MCP Visual Brief v5.6 integration.
 - Load [`docs/codex/project-context.md`](./docs/codex/project-context.md) when project structure, commands, governance, or source-precedence context is needed, and [`ontology/index.md`](./ontology/index.md) for ontology seed and Visual Ontology Graph cross-links.
 
 ## Reporting

@@ -1,8 +1,13 @@
 # EG-Desk Realistic Simulation & Video Design Review Philosophy (실사용 맥락 기반 시뮬 · 영상 검수 철학)
 
-- **Status**: Active QA & Design Review Philosophy · Flow 17/18/19/20 + 6-Cell Viewport Matrix Blind-Audited PASS (2026-12-12)
+- **Status**: Active QA & Design Review Philosophy · Certified Flows 17-37 + 6-Cell Viewport Matrix + 25-Seed Chaos Endurance Blind-Audited PASS (2026-12-12, `3fad9fb4`)
 - **Empirical A/B Decision (철학 4 · Focus/Split Tour HUD 수명주기)**: 실헤드리스 Gecko A/B 시뮬레이션(`Option A suspend-restore` vs `Option B stop-on-focus`) 결과, 두 안 모두 Focus Split 누수 `0건` 및 `Esc 1회` 탈출을 달성하되 **Option A (`suspendTour` / `resumeTour({ reframe: true })`)**가 책상 복귀 시 직전 투어 단계와 카메라 초점을 무손실 복원하므로 최종 채택 확정.
-- **Verified Chaos & Matrix Coverage**: Flow 17 교차 충돌 6건 + Focus Split 복귀 Side-Dock 정렬 + Flow 18 마스터 카오스(9프레임 `.mp4` + Zero-Code-Context Blind Auditor `PASS`) + `1024x768`/`1280x800`/`1440x900` 라이트·다크 6셀 매트릭스(`overlaps=0`, Blind Auditor `PASS`) + Flow 19(기억 탭 실시간 검색·원문 근거·영구 승인 영수증·라이브 SVG 개념 흐름 화살표, Blind Auditor `PASS`) + Flow 20(기억 인라인 수정·시크릿 0바이트 차단·샌드박스 Lint·영구 링크 복원 및 46% 비축소 화살표).
+- **Verified Chaos & Matrix Coverage (`2026-12-12`)**:
+  - **Flows 17-20 + 6-Cell Matrix**: 교차 충돌 6건 해결, `1024x768`/`1280x800`/`1440x900` 라이트·다크 6셀(`overlaps=0`), 기억 탭 실시간 검색·원문 근거·인라인 수정·시크릿 0바이트 차단·영구 승인 영수증·46% 비축소 개념 흐름 화살표.
+  - **Flows 24-28**: 라이트/다크 공간 캔버스(`Flow 24/26`), 철학 #5(옵트인 카메라 팔로우·H5 뮤텍스)/#8(유휴 쿼터 샌드박스 Lint)/#9(보드 전환 스레드 분리) 실 Gecko E2E(`Flow 27`, `allPassed: true`), 25-시드 350스텝 실 Gecko 카오스 내구 스위트(`Flow 28`, `allOk: true`).
+  - **Flows 29-35**: Spatial Brief 매트릭스·투어 영속·승인 배지 동기화·포트 와이어 사람 제목·와이어 드롭 헤일로(`놓으면 연결`)·취소 문구 일상 한국어화·Macro-Fold 42% 흐름 라벨·Side-Dock 열림 시 캔버스 오프셋 자동 보정·Cmd+K 파일 검색 정확도(`Flow 35 v4 PASS_WITH_MINOR_NOTES`).
+  - **Flows 36-37**: Drop-to-Discuss 고정 사이드독 안전 드롭·Focus Capsule 정중앙 정렬(`±0.5px`)·1프레임 다크모드 전환·Esc 크롬 완전 복원(`Flow 36 v3 PASS_WITH_MINOR_NOTES`), 파일 카드 폴더명 즉시 반영·활성 `이름` 필 고대비·CodeMirror 한글 어절 줄바꿈·비포커스 미저장 상태 고대비(`14.47:1` 라이트 / `9.91:1` 다크)·최소화 타일 `<wbr>` 하이픈 줄바꿈(`Flow 37 v4 PASS`, `P0/P1/P2 = 0`).
+- **Blind Visual Auditor Engine Fallback Policy (owner 2026-12-12)**: 영상 블라인드 검수 시 Codex 주간 사용량이 `30%` 이상이면 Codex CLI 영상 호출을 중단하고 **100% Antigravity 네이티브 멀티모달(`read_file` `.mp4`/PNG) + 독립 `research` 블라인드 시각 감사 서브에이전트**로 전환한다(유료 외부 API 호출 `0원`).
 - **Owner**: EG-Desk Surface Engineering & Visual QA
 - **Related Docs**:
   - [`../DESK_SPATIAL_AUDIT.md`](../DESK_SPATIAL_AUDIT.md)
@@ -126,7 +131,7 @@ AI 검수 에이전트는 코드를 읽을 수 있고 인지 피로도가 0에 �
 
 - **"항목 1 PASS, 항목 2 PASS" 식의 단절된 보고를 지양한다.**
 - 대신 **실제 맥락의 흐름 그대로** 서술한다: 어떤 작업 상태에서 무엇을 하려다 어떤 변화가 겹쳤는지, 그 순간 화면 구성이 어떻게 보였고 사용자 입장에서 무엇이 막히거나 거슬렸는지, 그리고 DOM 실측(겹침 면적, z-index, hit-test)과 육안 영상 프레임이 어떻게 일치했는지를 함께 남긴다.
-- 향후 `EGDESK_INPUT_KEYCAST_HUD.md`가 구현되면 영상 프레임 안에 입력 키캡이 함께 기록되어, "사용자가 무엇을 눌렀는데 화면이 다르게 반응했는가"의 판독 정밀도를 더욱 높인다.
+- [`EGDESK_INPUT_KEYCAST_HUD.md`](./EGDESK_INPUT_KEYCAST_HUD.md)의 프라이버시 우선 입력 키캐스트 HUD(옵트인 `키 입력 표시`, 비밀번호 0-echo)를 활성화하면 영상 프레임 안에 입력 키캡이 함께 기록되어, "사용자가 무엇을 눌렀는데 화면이 다르게 반응했는가"의 판독 정밀도를 높일 수 있다.
 
 ---
 
