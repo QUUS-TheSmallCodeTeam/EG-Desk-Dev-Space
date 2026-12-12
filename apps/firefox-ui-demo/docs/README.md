@@ -13,9 +13,8 @@ Read these first to understand the shipped `2026-12-12` EG-Desk Firefox Shell ar
 | Document | Audience | What It Covers |
 |---|---|---|
 | [`../README.md`](../README.md) | Developers & Operators | Current EG-Desk Firefox Shell overview: Physical-World Spatial Canvas UX, centralized PII/secret/URL/file-path redaction (`EGDeskTextSanitizer.sys.mjs`), Flagship Obsidian-Style Visual Ontology Graph (`EGDeskOntologyMapV2.sys.mjs` + `overlay/resources/surface/EGDeskSurfaceOntology.mjs`), Continuous Resource Utilization, 8-Tool MCP Stdio, pinned Node `v24.22.1`, macOS Enterprise Policy (`DisableAppUpdate=1`), CSS freeze & hygiene gates. |
-| [`design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) | Product, Surface & Agent Engineers | **Proposed Architecture (2026-12-13, Design Only)**: Reframe Briefing from a separate `14,109`-line system into a Principle built on unified 1st-class Desk Canvas Design Tools (Entity Frames, magnetic connectors, 4 shared visual widgets, `Storyline` camera paths, 6 `desk_*` agent choreography tools), plus 4-phase Brief sunset and doc-deletion principles. |
-| [`EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) | External Agents & Integrators | Visual Brief System v5.6: all 8 MCP Stdio tools (`egdesk-brief-mcp-stdio.mjs`), 16 XSS-safe composable visual blocks (including Philosophy #6 1st-person `approval-receipt` & `POST /v1/brief/:id/approval`), 9 templates (`spatial-flow-walkthrough`), loopback HTTP/SSE routes, Mode B (`spatial-canvas`) <-> Mode A (Side-Dock/card shell) toggle with `setTabHidden` Side-Dock auto-dedup, physical icon controls (`▶`, `+`, `↺`, `⤡`), bidirectional `○` edge ports, Post-it memos, Universal Drag-to-Chat (`EGDeskTextSanitizer.sys.mjs`), and `egdesk_resource_utilization`. |
-| [`skills/egdesk-visual-brief/SKILL.md`](./skills/egdesk-visual-brief/SKILL.md) | Antigravity / CLI Agents | Installable agent skill (`name: egdesk-visual-brief`) bundled by `scripts/egdesk-brief-cli.mjs setup --skill`. |
+| [`design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) | Product, Surface & Agent Engineers | **Owner-Approved Architecture (2026-12-13, Phase 0 Complete)**: Reframe Briefing from a separate `14,109`-line system into a Principle built on unified 1st-class Desk Canvas Design Tools (Entity Frames, magnetic connectors, 4 shared visual widgets, `Storyline` camera paths, 6 `desk_*` agent choreography tools), plus 4-phase Brief sunset and Conversation-Progression Memory Recreation doc-deletion rules. |
+| [`skills/egdesk-visual-brief/SKILL.md`](./skills/egdesk-visual-brief/SKILL.md) | Antigravity / CLI Agents | Transitional agent skill (`name: egdesk-visual-brief`, Sunset notice applied; bundled by `scripts/egdesk-brief-cli.mjs setup --skill` until Phase 3 replacement). |
 | [`design/EGDESK_ANTI_SLOP_IA_CONTRACT.md`](./design/EGDESK_ANTI_SLOP_IA_CONTRACT.md) | UI/UX & Surface Engineers | Canonical Single Source of Truth for Topbar, `⌘K`, Minimap, Board Switcher, Settings -> Advanced, Chat Card, Side-Dock Visual Brief, Physical-World UX (`1동작=1액션` Drag-to-Snap, zero ERP card buttons, zero duplicate stack headers), and hard repo merge gates (`L1..L17856` freeze zone, `EVEMESSYCRAFT` zero-scheme-selector rules, hygiene scan). |
 | [`design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./design/EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) | Ontology & Canvas Engineers | Flagship Visual Ontology Graph (`그래프 \| 목록 \| 실물 · 시간축 \| 기억`), live `vm_stat` machine + expiring quota nodes, Entity Frames (`캔버스에 묶기`), Merge + Undo, and Entity Frame jump <-> Visual Graph active-node sync. |
 | [`design/EGDESK_RESOURCE_UTILIZATION_THEORY.md`](./design/EGDESK_RESOURCE_UTILIZATION_THEORY.md) | Runtime & Agent Engineers | Continuous Resource Utilization (`helper/resource-utilization.mjs`), shipped Phases R1-R5, macOS `vm_stat` active memory, local `0600` expiring quota windows, Zero Paid-Credit Harvest, No Busywork Rule, and 73/73 real-corpus replay results. |
@@ -64,35 +63,21 @@ Canonical reference specs, accessibility audits, and subsystem architecture cont
 
 ---
 
-## 3. Decision Loop & Experimental Logs
+## 3. Decision Loop Summary Logs
 
 - [`decision-loop/README.md`](./decision-loop/README.md) - Decision-loop methodology and run instructions.
 - [`decision-loop/ledger.md`](./decision-loop/ledger.md) - Chronological decision-loop ledger.
-- `decision-loop/results/` - Recorded round evaluation reports (`round-b-results.md`, `round-d-results.md`, `round-e-results.md`, `round-f-results.md`, `round-g-results.md`).
+- `decision-loop/results/` - Recorded round evaluation summary reports (`round-b-results.md` through `round-g-results.md`).
 
 ---
 
-## 4. Historical Archive & Superseded Drafts
+## 4. Pruned Historical Drafts (Preserved in Git History)
 
-Preserved for engineering provenance, research history, and audit trails. Do **not** treat these files as current UI/runtime specifications; refer to Section 1 instead.
+Per the `2026-12-13` Owner Conversation-Progression Memory Recreation audit (`EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md` §6), **493 conflicting, superseded, or ephemeral worker-log documents** (including `EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`, April-July pre-Graph/pre-Side-Space Chat & Ontology drafts, Electron/Theia/ABP POC drafts, `ROUND_L/M` scratch ledgers, `NEXT_CONVERSATION_FIRST_PLAN.md`, `decision-loop/reports/**`, and `docs/references/session-handoffs/**`) were removed from the active working tree to prevent agent grep pollution and implementation inertia. All removed history remains permanently accessible via `git log`.
 
-| File | Era | Superseded By / Notes |
-|---|---|---|
-| [`RESEARCH.md`](./RESEARCH.md) | 2026-04-17 | Early Firefox autoconfig vs fork vs GeckoView POC investigation. |
-| [`CHAT_MULTI_SESSION_UX_OPTIONS_2026-04-19.md`](./CHAT_MULTI_SESSION_UX_OPTIONS_2026-04-19.md) | 2026-04-19 | Early messenger HUD option exploration; superseded by Dual Chat Side Space & Anti-Slop IA Contract. |
-| [`CHAT_UIUX_REFERENCE_NOTES_2026-04-19.md`](./CHAT_UIUX_REFERENCE_NOTES_2026-04-19.md) | 2026-04-19 | Early Chat HUD reference notes; superseded by `EGDESK_UIUX_PHILOSOPHY.md` & `EGDESK_ANTI_SLOP_IA_CONTRACT.md`. |
-| [`CODEX_HUD_DESIGN_V1.md`](./CODEX_HUD_DESIGN_V1.md) | 2026-04-19 | Initial Codex HUD v1 draft; superseded by current Chat Card & Side-Dock stack specs. |
-| [`MULTI_CLI_CHAT_UIUX_IMPLEMENTATION_PLAN_V1.md`](./MULTI_CLI_CHAT_UIUX_IMPLEMENTATION_PLAN_V1.md) | 2026-04-19 | Initial multi-CLI integration plan; superseded by shipped Codex/Claude/Antigravity bridge engines. |
-| [`CHAT_CANVAS_AGENT_LAYER_MODEL.md`](./CHAT_CANVAS_AGENT_LAYER_MODEL.md) | 2026-05-18 | Early chat/canvas/agent layer note; see `EGDESK_ANTI_SLOP_IA_CONTRACT.md` for current IA. |
-| [`CHAT_DESIGN_GRAMMAR_V1.md`](./CHAT_DESIGN_GRAMMAR_V1.md) | 2026-05-19 | Early chat grammar note; see `EGDESK_ANTI_SLOP_IA_CONTRACT.md` Section 4.1. |
-| [`AI_CANVAS_ANNOTATION_LAYER.md`](./AI_CANVAS_ANNOTATION_LAYER.md) | 2026-05-19 / 10-31 | Early annotation & memo draft; Spatial Brief Post-it memos & Entity Frames now ship in `EGDeskBriefSpatialCanvas.sys.mjs` & `EGDeskEntityFrames.sys.mjs`. |
-| [`CANVAS_RUN_PLAYBACK_MODEL.md`](./CANVAS_RUN_PLAYBACK_MODEL.md) | 2026-05-19 | Explicitly superseded by Answer Briefing and Spatial Flow Tour. |
-| [`PATH_1_5_STABILIZATION.md`](./PATH_1_5_STABILIZATION.md) | 2026-05-18 / 11-19 | Historical Path 1.5 stabilization gate record. |
-| [`ONTOLOGY_VISUAL_DESIGN_SPEC.md`](./ONTOLOGY_VISUAL_DESIGN_SPEC.md) | 2026-07-19 | Early ontology visual baseline; superseded by Flagship Obsidian-Style Visual Graph (`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`). |
-| [`ONTOLOGY_VISUAL_DIAGNOSIS.md`](./ONTOLOGY_VISUAL_DIAGNOSIS.md) | 2026-07-19 | Early ontology visual diagnosis; superseded by Flagship Obsidian-Style Visual Graph. |
-| [`ROUND_L_FLAGS.md`](./ROUND_L_FLAGS.md), [`ROUND_L_NEW_TEXTS.md`](./ROUND_L_NEW_TEXTS.md) | 2026-12-01 | Round L feature-flag and UI copy audit ledgers. |
-| [`ROUND_M_FLAGS.md`](./ROUND_M_FLAGS.md), [`ROUND_M_NEW_TEXTS.md`](./ROUND_M_NEW_TEXTS.md) | 2026-12-01 | Round M feature-flag and UI copy audit ledgers. |
-| [`design/NEXT_CONVERSATION_FIRST_PLAN.md`](./design/NEXT_CONVERSATION_FIRST_PLAN.md) | 2026-12-01 | Pre-overhaul conversation-first transition plan; superseded by `EGDESK_ANTI_SLOP_IA_CONTRACT.md`. |
+Remaining non-conflicting historical/reference docs kept in place:
+- [`PACKAGING_PATH_PLAN.md`](./PACKAGING_PATH_PLAN.md) - Unapproved packaging/distribution options draft (`RT-02`, `D-R4..R6`).
+- [`PATH_1_5_STABILIZATION.md`](./PATH_1_5_STABILIZATION.md) - Path 1.5 local stabilization gate record.
 
 ---
 

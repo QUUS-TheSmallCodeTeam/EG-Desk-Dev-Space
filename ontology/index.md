@@ -220,7 +220,6 @@ This ontology wraps existing EG-Desk product/runtime decisions rather than repla
 - **DREAM Ontology World Model**: [`apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md`](../apps/firefox-ui-demo/docs/design/EGDESK_ONTOLOGY_WORLD.md)
 - **SQLite Storage Boundary**: [`apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md`](../apps/firefox-ui-demo/docs/ONTOLOGY_SQLITE_STORAGE.md)
 - **Desk / Board / Card**: [`apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md`](../apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md)
-- **Chat / Canvas / Agent layer (historical note)**: [`apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md`](../apps/firefox-ui-demo/docs/CHAT_CANVAS_AGENT_LAYER_MODEL.md)
-- **Run Playback (historical/superseded by Answer Briefing & Spatial Flow Tour)**: [`apps/firefox-ui-demo/docs/CANVAS_RUN_PLAYBACK_MODEL.md`](../apps/firefox-ui-demo/docs/CANVAS_RUN_PLAYBACK_MODEL.md)
+- **Briefing as a Principle & Unified Canvas Design Tools**: [`apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](../apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md)
 - **Browser Agent Observation**: [`apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md`](../apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md)
 - **Ontology Bridge**: [`docs/vision/ontology-bridge.md`](../docs/vision/ontology-bridge.md)

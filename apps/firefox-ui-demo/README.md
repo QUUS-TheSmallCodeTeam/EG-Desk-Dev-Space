@@ -35,7 +35,7 @@
 - Connects **Antigravity**, **Claude Code**, and other local MCP/CLI agents over loopback HTTP + SSE (`http://127.0.0.1:39218`) using 8 tools:
   - `egdesk_present_brief`, `egdesk_update_brief`, `egdesk_canvas_context`, `egdesk_brief_templates`, `egdesk_brief_list`, `egdesk_brief_get`, `egdesk_brief_dismiss`, `egdesk_resource_utilization`.
 - Renders 16 XSS-safe composable visual blocks (strict DOM/SVG APIs, zero `innerHTML`, including Philosophy #6 1st-person `approval-receipt` with `POST /v1/brief/:id/approval` persistence) and 9 built-in templates including `spatial-flow-walkthrough`, synchronized across **Mode B (`spatial-canvas`) <-> Mode A (Side-Dock / single card shell)** with `setTabHidden` Side-Dock auto-dedup (hiding the duplicate brief tab in both `tabs` and `stack` modes while expanded on Canvas, restoring cleanly on `⤡` collapse) and built-in Spatial Flow Tour choreography.
-- Full agent integration guide: [`docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) and installable skill [`docs/skills/egdesk-visual-brief/SKILL.md`](./docs/skills/egdesk-visual-brief/SKILL.md).
+- Architecture direction & sunset roadmap: [`docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) (owner-approved transition from the separate Visual Brief subsystem to unified Desk Canvas Design Tools) and transitional skill [`docs/skills/egdesk-visual-brief/SKILL.md`](./docs/skills/egdesk-visual-brief/SKILL.md).
 
 ---
 
@@ -141,6 +141,5 @@ node apps/firefox-ui-demo/scripts/egdesk-brief-cli.mjs setup --agent antigravity
 - [`docs/README.md`](./docs/README.md) - Complete Firefox Shell documentation index
 - [`../../ideas/confirmed/FIREFOX_SHELL_STRATEGY.md`](../../ideas/confirmed/FIREFOX_SHELL_STRATEGY.md) - Platform strategy
 - [`../../ideas/confirmed/FIREFOX_SHELL_ROADMAP.md`](../../ideas/confirmed/FIREFOX_SHELL_ROADMAP.md) - Delivery roadmap
-- [`docs/RESEARCH.md`](./docs/RESEARCH.md) - Historical April 2026 autoconfig vs fork POC research
 - [MrOtherGuy/fx-autoconfig](https://github.com/MrOtherGuy/fx-autoconfig) - Runtime chrome JS/CSS loader
 - [Mozilla Support - AutoConfig](https://support.mozilla.org/en-US/kb/customizing-firefox-using-autoconfig) - Official Firefox AutoConfig documentation

@@ -32,7 +32,7 @@
 ## Active Project Entry Points (2026-12-12)
 - Active implementation path is `apps/firefox-ui-demo/` (Firefox Shell: Physical-World Spatial Canvas UX, Visual Ontology Graph + Live Agent Wiki, Semantic Metaphor Zoom, Input Keycast HUD, Continuous Resource Utilization). Treat `src/` as the historical legacy Electron/Vite POC.
 - Start at [`apps/firefox-ui-demo/docs/README.md`](./apps/firefox-ui-demo/docs/README.md) for the authoritative Firefox Shell documentation index, active specs, test-pinned doc guardrails, and archive map.
-- Use [`apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](./apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) (and [`SKILL.md`](./apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md)) for the 8-tool MCP Visual Brief v5.6 integration.
+- Follow [`apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](./apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) (Briefing as a Principle & Unified Canvas Design Tools; legacy [`SKILL.md`](./apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md) is sunsetting across Phases 1-3).
 - Load [`docs/codex/project-context.md`](./docs/codex/project-context.md) when project structure, commands, governance, or source-precedence context is needed, and [`ontology/index.md`](./ontology/index.md) for ontology seed and Visual Ontology Graph cross-links.
 
 ## Reporting

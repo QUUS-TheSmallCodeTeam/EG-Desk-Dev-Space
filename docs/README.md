@@ -54,7 +54,7 @@ Board가 새 Desk나 Canvas 자체를 뜻하지는 않습니다. 저장·공유�
 
 - [Firefox Shell 구현 문서 전체 목차 (`apps/firefox-ui-demo/docs/README.md`)](../apps/firefox-ui-demo/docs/README.md) - 현행 아키텍처·설계 철학·테스트 고정 가드레일·아카이브 분류 지도
 - [Firefox Shell 앱 입구 (`apps/firefox-ui-demo/README.md`)](../apps/firefox-ui-demo/README.md) - 물리 기반 Spatial Canvas UX(`1동작=1액션` Drag-to-Snap, `▶ + ↺ ⤡` 아이콘 헤더, Post-it 메모, 양방향 `○` 포트, Universal Drag-to-Chat, 50/50 Focus Split, `<wbr>` 최소화 타일), Obsidian 스타일 Visual Ontology Graph(`그래프 | 목록 | 실물 · 시간축 | 기억`) + 라이브 Agent Wiki(`W0-W5`), Semantic Metaphor Zoom, 프라이버시 우선 Keycast HUD, 연속 자원 활용 엔진(`vm_stat`·`0600` 로컬 쿼터·Zero Paid-Credit Harvest), 8도구 Visual Brief v5.6 MCP Stdio, 운영 규칙(Node `v24.22.1`, `DisableAppUpdate=1`, CSS 동결 구간)
-- [Visual Brief v5.6 에이전트 연동 가이드](../apps/firefox-ui-demo/docs/EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) · [설치용 스킬 (`SKILL.md`)](../apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md)
+- [브리핑 원리 및 통합 캔버스 디자인 툴 설계](../apps/firefox-ui-demo/docs/design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) · [전환기 스킬 (`SKILL.md`, Sunset)](../apps/firefox-ui-demo/docs/skills/egdesk-visual-brief/SKILL.md)
 - [Agent llm-wiki 설계·구현](../apps/firefox-ui-demo/docs/AGENT_LLM_WIKI_DESIGN.md) · [POV 시계열 하네스](../apps/firefox-ui-demo/docs/design/EGDESK_POV_TIMESERIAL_HARNESS.md) · [실사용 카오스 영상 QA 철학](../apps/firefox-ui-demo/docs/design/EGDESK_INTERLEAVED_CHAOS_VIDEO_QA.md)
 - [제품·기술 전략](../ideas/confirmed/FIREFOX_SHELL_STRATEGY.md)
 - [개발 로드맵](../ideas/confirmed/FIREFOX_SHELL_ROADMAP.md)
@@ -65,11 +65,9 @@ Board가 새 Desk나 Canvas 자체를 뜻하지는 않습니다. 저장·공유�
 
 각 문서의 작성 시점·상태를 확인하며, 제품 의미는 위 Atlas·기술 계약과 연결해 읽습니다.
 
-- [Desk/Board/Card 런타임 모델 — 구 파일명](../apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md)
-- [Chat 디자인 문법](../apps/firefox-ui-demo/docs/CHAT_DESIGN_GRAMMAR_V1.md)
-- [AI 캔버스 주석 레이어](../apps/firefox-ui-demo/docs/AI_CANVAS_ANNOTATION_LAYER.md)
+- [Desk/Board/Card 런타임 모델 (구 파일명)](../apps/firefox-ui-demo/docs/DESK_AGENDA_CARD_RUNTIME_MODEL.md)
+- [Anti-AI-Slop IA 및 Chat 카드 기준](../apps/firefox-ui-demo/docs/design/EGDESK_ANTI_SLOP_IA_CONTRACT.md)
 - Answer Briefing: [기술 기준](../ideas/confirmed/EGDESK_INTERACTION_AND_ORCHESTRATION_CONTRACT.md#tech-answer-briefing), [제품 개념](../ideas/confirmed/EGDESK_PRODUCT_INTERACTION_TRACE_ATLAS.md#atlas-obj-038)
-- [기존 Run Playback note — historical/superseded](../apps/firefox-ui-demo/docs/CANVAS_RUN_PLAYBACK_MODEL.md)
 - [Viewport 레이아웃·인터랙션](../apps/firefox-ui-demo/docs/VIEWPORT_LAYOUT_INTERACTION_MODEL.md)
 - [Browser Agent 관찰 런타임](../apps/firefox-ui-demo/docs/BROWSER_AGENT_OBSERVATION_RUNTIME.md)
 - [ChatGPT 데스크톱 Computer Use·Browser Control 조사](references/computer-use-browser-control-rea.md): 설치 코드·통제 실험·공개 자료의 근거와 Firefox 적용 시 확인할 경계.

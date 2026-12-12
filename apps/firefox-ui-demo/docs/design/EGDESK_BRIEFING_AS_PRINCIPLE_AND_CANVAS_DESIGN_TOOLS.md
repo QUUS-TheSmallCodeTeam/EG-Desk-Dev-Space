@@ -1,10 +1,10 @@
 # EG-Desk Briefing as a Principle & Unified Canvas Design Tools
 
-- **Status**: Proposed Architecture & Sunset Plan (Design Only, 2026-12-13; no runtime code refactored yet)
+- **Status**: Owner-Approved Design Direction (2026-12-13; Phase 0 completed: 13 legacy live briefs cleared + 493 conflicting/ephemeral docs removed; runtime refactoring Phases 1-3 pending)
 - **Trigger**: Owner review of live EG-Desk briefs (`2026-12-13`): *"브리프 구조가 브리프를 쓰는 의미가 없다. 브리프는 별도 시스템이 아니라 Principle이어야 하며, 지금 우리에게 부족한 것은 책상 본체의 디자인 툴이다."*
-- **Supersedes (on implementation)**:
-  - Separate `Visual Brief System v5.6` (`EGDeskBriefSpatialCanvas.sys.mjs` 5,274L + `EGDeskBriefRenderer.sys.mjs` 4,147L + `EGDeskBriefSchema.sys.mjs` 3,509L + `egdesk-brief-*` 1,179L = `14,109` lines)
-  - [`../EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md`](../EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md) and [`../skills/egdesk-visual-brief/SKILL.md`](../skills/egdesk-visual-brief/SKILL.md) (slide-printer MCP model)
+- **Supersedes**:
+  - Separate `Visual Brief System v5.6` (`EGDeskBriefSpatialCanvas.sys.mjs` 5,274L + `EGDeskBriefRenderer.sys.mjs` 4,147L + `EGDeskBriefSchema.sys.mjs` 3,509L + `egdesk-brief-*` 1,179L = `14,109` lines, scheduled for Phases 1-3 absorption & deletion)
+  - `EGDESK_VISUAL_BRIEF_AGENT_GUIDE.md` (deleted in Phase 0; preserved in Git history) and [`../skills/egdesk-visual-brief/SKILL.md`](../skills/egdesk-visual-brief/SKILL.md) (sunset notice applied; replaced in Phase 3)
 - **Unifies With**:
   - [`EGDESK_SEMANTIC_METAPHOR_ZOOM.md`](./EGDESK_SEMANTIC_METAPHOR_ZOOM.md) (Macro/Meso/Micro Concept Containers & Flow Edges)
   - [`EGDESK_SPATIAL_ONTOLOGY_FRAMES.md`](./EGDESK_SPATIAL_ONTOLOGY_FRAMES.md) (`EGDeskEntityFrames.sys.mjs`)
@@ -77,7 +77,7 @@
 | 도구명 | 역할 | 핵심 안전·품질 제약 |
 |---|---|---|
 | `desk_inspect` | 현재 보드의 열린 카드·프레임·커넥터·시각 위젯·줌·빈 공간 좌표 스냅샷 조회 | PII/시크릿 자동 살균 (`EGDeskTextSanitizer`), 읽기 전용 |
-| `desk_arrange` | 실물 카드 배치·정렬, `Entity Frame` 생성/묶기/풀기/접기/펼치기, 파일·웹 카드 열기 | **기본값: 기존 사용자 카드 위치 보호**(빈 공간에 새 작업 구역 배치; 기존 카드 재배치는 명시적 옵션 + 1회 Undo 스냅샷 필수) |
+| `desk_arrange` | 실물 카드 배치·정렬, `Entity Frame` 생성/묶기/풀기/접기/펼치기, 파일·웹 카드 열기 | **소유자 확정 (`2026-12-13`)**: 내용과 흐름에 따라 기존 카드 재배치까지 에이전트가 자율 판단해 허용하되, 모든 배치 변경은 `undoGroupId` 스냅샷으로 묶어 `⌘Z` 1회 원복을 보장한다 |
 | `desk_connect` | 카드↔카드 또는 프레임↔프레임 자석 커넥터 생성·수정·삭제 (`label`, `state`: `idle`/`active`/`done`/`blocked`) | 라벨 없는 무의미한 직렬 화살표 생성 금지; 최대 3단어 전달물 라벨 권장 |
 | `desk_annotate` | 책상 1급 메모 카드, 강조 영역(`highlight`), 화살표(`arrow`), 공용 시각 위젯 4종(`비교`/`차트`/`도식`/`승인`) 생성·수정 | **Anti-Text-Dump 가드**: 본문 문단만 길게 채운 카드·중복 보고 카드 차단; 모든 생성물은 `undoGroupId`로 묶여 `⌘Z` 1회 일괄 되돌리기 가능 |
 | `desk_choreograph` | 책상 위 실제 대상들을 따라가는 `Storyline` (`[{ targetId, zoom: 'macro'\|'meso'\|'micro', caption }]`) 등록·갱신 | 등록만 하고 **카메라를 강제 이동시키지 않음**(철학 #5). 채팅에 1줄 진입 칩(`[책상 흐름 보기 ▶]`)만 제공 |
@@ -115,21 +115,24 @@
 
 ---
 
-## 6. 문서 부채 정리(Deletion & Sunset) 원칙
+## 6. 문서 부채 정리(Deletion & Sunset) 및 대화 진행 기반 기억 재구성 원칙
 
-"문서 지울 것을 안 지워서 이런 실수가 생긴 것인가?"에 대한 구조적 대책이다. (2026-12-13 실측: `apps/firefox-ui-demo/docs/` **486개**, `docs/` **68개**, `ideas/` **43개**.)
+"문서 지울 것을 안 지워서 이런 실수가 생긴 것인가?"에 대한 구조적 대책이자 **소유자 확정 운영 원칙 (`2026-12-13`)**이다.
 
-1. **Git 이력을 믿고 작업 트리에서 과감히 삭제한다**:
-   - 과거 라운드의 일회성 감사 로그(`apps/firefox-ui-demo/docs/decision-loop/reports/` 수백 개)와 이미 대체된 초기 초안(`RESEARCH.md`, `CODEX_HUD_DESIGN_V1.md`, `NEXT_CONVERSATION_FIRST_PLAN.md` 등)은 Git 히스토리에 영구 보존된다. 작업 트리에 남겨두면 에이전트 검색(`grep`) 오염과 잘못된 추상화 고착만 유발한다.
-2. **현행(Active) 설계 문서 상한선 (`<= 12개`)**:
+1. **대화 진행 기반 기억 재구성 게이트 (Conversation-Progression Memory Recreation Gate)**:
+   - 초기 구현 관성이 남아 있는 구형 문서나 기존 코드만 보고 "현 버전과의 위배 여부"를 판단하지 않는다.
+   - 문서 정리나 아키텍처 판단 전에는 **반드시 사용자와의 실제 대화 진행 흐름(Conversation Progression)을 시간순으로 재구성(Memory Recreation)**하고, 그 최신 철학·결정선과 충돌하는 문서를 직접 찾아 삭제한다.
+2. **Git 이력을 믿고 작업 트리에서 과감히 삭제한다**:
+   - 과거 라운드의 일회성 감사 로그(`decision-loop/reports/`), 임시 인계 메모(`session-handoffs/`), 이미 대체된 초기 초안은 Git 히스토리에 영구 보존된다. Phase 0에서 대화 진행 대조로 확인된 충돌·폐기·일회성 문서 **493개**를 작업 트리에서 제거했다.
+3. **현행(Active) 설계 문서 상한선 (`<= 12개`)**:
    - 새 철학이나 통합 구조가 기존 시스템을 대체하면, 기존 문서를 "v5.5 -> v5.6"으로 덧씌우지 않고 **폐기(Sunset) 후 삭제**한다. (테스트 고정 문서는 반드시 테스트와 함께 정리한다.)
-3. **문서 상태 3단 경계 강제**:
+4. **문서 상태 3단 경계 강제**:
    - 모든 설계 문서는 상단 1줄에 `Locked (확정·구현 완료)` / `Proposed (설계안·미구현)` / `Sunset (폐기 예정·참조 금지)` 중 하나를 명시해, 에이전트가 설계안이나 폐기 문서를 현행 규칙으로 오독하는 일을 막는다.
 
 ---
 
-## 7. 구현 착수 전 확인이 필요한 결정 3가지
+## 7. 소유자 확정 결정 기록 (`2026-12-13`)
 
-1. **기존 라이브 브리프 정리**: 지금 라이브 `:39218`에 쌓인 구형 보고 브리프 13건은 바로 비워도 되는지?
-2. **에이전트 캔버스 배치 권한 경계**: `desk_arrange`가 브리핑을 연출할 때, **① 사용자가 이미 놓아둔 카드는 건드리지 않고 빈 구역에 새 카드·프레임만 구성(기본 권장)**할지, 아니면 **② `⌘Z` 1회 복구 보장을 전제로 기존 카드 재정렬까지 허용**할지?
-3. **구형 문서·리포트 대청소 범위**: Phase 0/3에서 `decision-loop/reports/` 과거 리포트와 대체 완료된 초안 문서들을 실제로 `git rm`으로 작업 트리에서 삭제(Git 이력 보존)할지?
+1. **기존 라이브 브리프 정리**: **확정·완료**: 라이브 `:39218`에 쌓여 있던 구형 보고 브리프 13건 전량 삭제 (`REMAINING_LIVE_BRIEFS=0`).
+2. **에이전트 캔버스 배치 권한**: **확정**: `desk_arrange`가 내용·흐름에 따라 기존 카드 재배치까지 자율 판단해 수행하도록 허용 (`undoGroupId` 기반 `⌘Z` 1회 원복 보장).
+3. **충돌 문서 삭제 기준**: **확정·Phase 0 실행 완료**: 구형 코드/문서 관성이 아닌 **소유자와의 실제 대화 진행(Conversation Progression) 기반 기억 재구성**을 매번 거쳐, 현 철학과 위배되는 문서는 삭제한다.

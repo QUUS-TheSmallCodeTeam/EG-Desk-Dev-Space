@@ -3,7 +3,9 @@ name: egdesk-visual-brief
 description: Express complex explanations, architectures, code diffs, trade-off decisions, metrics, timelines, and desk walkthroughs as live interactive EG-Desk Visual Briefs instead of plain walls of text.
 ---
 
-# EG-Desk Visual Brief Skill (v5.6)
+# EG-Desk Visual Brief Skill (Sunset Pending Phase 1-3 Migration)
+
+> **Sunset Notice (2026-12-13 Owner Direction)**: Briefing is a **Principle**, NOT a separate slide-printer system. See [`../../design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md`](../../design/EGDESK_BRIEFING_AS_PRINCIPLE_AND_CANVAS_DESIGN_TOOLS.md) for the target unified Canvas Design Tools & 6 `desk_*` choreography tools architecture. Until Phases 1-3 complete, **NEVER dump completion summaries, commit counts, or 2-block `hero + table` text reports** into EG-Desk briefs; use Chat for short summaries (`<= 3` lines) and only open a visual brief when real multi-card flows, visual comparisons/charts, or 1st-person approvals require spatial canvas space.
 
 Use this skill following **Philosophy #12**: keep simple `<= 3` line replies quietly in Chat; whenever explaining a system architecture, comparing options, showing causal flows, summarizing multi-file/card work, or requesting a 1st-person irreversible approval, proactively open an interactive EG-Desk Visual Brief and leave a concise 1-line Chat pointer.
 
