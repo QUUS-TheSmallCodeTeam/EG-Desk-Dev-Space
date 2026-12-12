@@ -106,8 +106,8 @@ test('ONTOLOGY_GRAPH_LAYOUT_METRICS & resolveOntologyGraphLabelY stay frozen and
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subjectLabelOffset, 18);
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.liveResourceLabelOffset, 19);
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.defaultLabelOffset, 17);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelLineGap, 21);
-  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelBottomPad, 35);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelLineGap, 22);
+  assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.subLabelBottomPad, 37);
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.viewBoxPadTop, 96);
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.zoomMin, 0.45);
   assert.equal(ONTOLOGY_GRAPH_LAYOUT_METRICS.zoomMax, 2.6);

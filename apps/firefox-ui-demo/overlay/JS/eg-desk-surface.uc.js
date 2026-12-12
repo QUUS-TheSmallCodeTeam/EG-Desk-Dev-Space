@@ -7955,11 +7955,48 @@
       else rootEl.setAttribute(name, value);
     }
   }
+  let themeSwitchClearRaf1 = 0;
+  let themeSwitchClearRaf2 = 0;
+  let themeSwitchClearTimer = null;
+  function beginAtomicThemeSwitch(rootEl = document.documentElement) {
+    if (!rootEl?.setAttribute) return;
+    if (themeSwitchClearRaf1) { try { window.cancelAnimationFrame?.(themeSwitchClearRaf1); } catch {} themeSwitchClearRaf1 = 0; }
+    if (themeSwitchClearRaf2) { try { window.cancelAnimationFrame?.(themeSwitchClearRaf2); } catch {} themeSwitchClearRaf2 = 0; }
+    if (themeSwitchClearTimer) { try { clearTimeout(themeSwitchClearTimer); } catch {} themeSwitchClearTimer = null; }
+    rootEl.setAttribute('data-egd-theme-switching', '1');
+    try { void rootEl.offsetWidth; } catch {}
+    const finish = () => {
+      themeSwitchClearRaf1 = 0;
+      themeSwitchClearRaf2 = 0;
+      themeSwitchClearTimer = null;
+      try { rootEl.removeAttribute('data-egd-theme-switching'); } catch {}
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      themeSwitchClearRaf1 = window.requestAnimationFrame(() => {
+        themeSwitchClearRaf2 = window.requestAnimationFrame(finish);
+      });
+    }
+    themeSwitchClearTimer = setTimeout(finish, 80);
+  }
   function applyDisplaySettings(settings) {
     const rootEl = document.documentElement;
+    beginAtomicThemeSwitch(rootEl);
     applyDisplayRootAttributes(settings, rootEl);
     if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme();
   }
+  try {
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      let lastObservedTheme = document.documentElement.getAttribute('data-egd-theme') || '';
+      const themeAttrObserver = new MutationObserver(() => {
+        const nextTheme = document.documentElement.getAttribute('data-egd-theme') || '';
+        if (nextTheme === lastObservedTheme) return;
+        lastObservedTheme = nextTheme;
+        beginAtomicThemeSwitch(document.documentElement);
+        if (typeof syncAllBlankBrowserCardsTheme === 'function') syncAllBlankBrowserCardsTheme();
+      });
+      themeAttrObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-egd-theme'] });
+    }
+  } catch {}
   // Applies at once and keeps the choice for the next start; the defaults leave nothing stored.
   function saveDisplaySettings(settings) {
     const next = DisplaySettings.normalizeDisplaySettings(settings);
@@ -40945,21 +40982,8 @@
       }
       case 'checklist': {
         if (block.variant === 'matrix') {
-          const rows = (Array.isArray(block.rows) ? block.rows : []).filter(x => x && typeof x === 'object').slice(0, 4);
-          if (rows.length) {
-            const list = createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline' });
-            for (const row of rows) {
-              const cells = Array.isArray(row.cells) ? row.cells.slice(0, 3).map(c => (typeof c === 'string' ? c : c?.label || c?.value || '')).filter(Boolean).join(' · ') : '';
-              list.appendChild(createSpatialHtmlEl(doc, 'div', { className: 'egd-brief-spatial-timeline-item' }, [
-                createSpatialHtmlEl(doc, 'strong', { text: row.label || row.option || '' }),
-                cells ? createSpatialHtmlEl(doc, 'span', { text: cells }) : null,
-              ]));
-            }
-            wrap.appendChild(list);
-          } else if (node.summary) {
-            wrap.appendChild(createSpatialHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
-          }
-          return wrap;
+          // Delegate to EGDeskBriefSpatialCanvas structured comparison matrix renderer.
+          return null;
         }
         const list = createSpatialHtmlEl(doc, 'ul', { className: 'egd-brief-spatial-checklist' });
         const items = (Array.isArray(block.items) ? block.items : []).filter(x => x && typeof x === 'object');

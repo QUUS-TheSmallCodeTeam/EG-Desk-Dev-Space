@@ -2826,3 +2826,73 @@ test('Spatial Frame header approval pill syncs live on approve/cancel and revert
   assert.equal(pill2.textContent, '확인 대기');
   ctrl.dispose();
 });
+
+test('Spatial Brief matrix checklist renders full comparison table with headers, recommended marker, and cell tones', () => {
+  const { doc, worldLayer, edgeLayer } = createStrictSpatialDom();
+  const ctrl = createSpatialBriefController({ doc, worldLayer, edgeLayer });
+
+  const brief = {
+    id: 'brief-spatial-matrix-table',
+    title: '주간 서버 운영안 비교',
+    subtitle: '후보별 전환 시간과 중단 위험을 비교합니다.',
+    blocks: [
+      { id: 'mh1', type: 'hero', headline: '2안 권장', lead: '야간 점검으로 무중단 전환이 가능합니다.' },
+      {
+        id: 'mm1',
+        type: 'checklist',
+        variant: 'matrix',
+        title: '방안별 비교표',
+        columns: ['전환 시간', '중단 위험', '권장 여부'],
+        rows: [
+          {
+            label: '1안 · 일괄 교체',
+            cells: [
+              { text: '2시간', tone: 'warning' },
+              { text: '높음', tone: 'danger' },
+              { text: '보류', tone: 'neutral' },
+            ],
+          },
+          {
+            label: '2안 · 점진 전환',
+            recommended: true,
+            cells: [
+              { text: '30분', tone: 'success' },
+              { text: '낮음', tone: 'success' },
+              { text: '권장', tone: 'success' },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const expanded = ctrl.expand(brief);
+  assert.equal(expanded.ok, true);
+  const matrixNode = expanded.plan.nodes.find(n => n.blockId === 'mm1');
+  assert.ok(matrixNode.width >= 460, `matrix node width scales for columns (got ${matrixNode.width})`);
+
+  const nodeEl = worldLayer.querySelectorAll('.egd-brief-spatial-node').find(el => el.dataset.blockId === 'mm1');
+  assert.equal(nodeEl.querySelector('.egd-brief-spatial-node-badge').textContent, '비교표');
+
+  const table = nodeEl.querySelector('[data-testid="spatial-brief-matrix"]');
+  assert.ok(table, 'renders structured spatial comparison table');
+  const colHeaders = table.querySelector('thead').querySelectorAll('th').map(el => el.textContent);
+  assert.deepEqual(colHeaders, ['옵션', '전환 시간', '중단 위험', '권장 여부']);
+
+  const tbody = table.querySelector('tbody');
+  const bodyRows = tbody.querySelectorAll('tr');
+  assert.equal(bodyRows.length, 2);
+  assert.equal(bodyRows[1].dataset.recommended, 'true');
+  assert.equal(bodyRows[1].querySelector('.egd-brief-spatial-matrix-rec')?.textContent, '추천');
+
+  const cells = tbody.querySelectorAll('td').map(el => ({ text: el.textContent, tone: el.dataset.tone }));
+  assert.deepEqual(cells, [
+    { text: '2시간', tone: 'warning' },
+    { text: '높음', tone: 'danger' },
+    { text: '보류', tone: 'neutral' },
+    { text: '30분', tone: 'success' },
+    { text: '낮음', tone: 'success' },
+    { text: '권장', tone: 'success' },
+  ]);
+  ctrl.dispose();
+});

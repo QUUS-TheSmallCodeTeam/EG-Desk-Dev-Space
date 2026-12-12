@@ -359,8 +359,18 @@ function getCardSizeForBlock(block, isFlowSubNode = false) {
       return { width: 420, height: 248 };
     case 'approval-receipt':
       return { width: 420, height: 328 };
+    case 'checklist': {
+      if (block.variant === 'matrix') {
+        const colCount = Array.isArray(block.columns) ? block.columns.length : 0;
+        const rowCount = Array.isArray(block.rows) ? block.rows.length : 0;
+        return {
+          width: Math.min(560, Math.max(460, 176 + colCount * 96)),
+          height: Math.min(400, Math.max(220, 128 + rowCount * 48)),
+        };
+      }
+      return { width: 360, height: 220 };
+    }
     case 'timeline':
-    case 'checklist':
     case 'tabs':
     case 'spotlight':
     case 'actions':
@@ -1630,7 +1640,66 @@ function renderDefaultSpatialNodeBody(doc, node, { onChecklistToggle, onApproval
     }
     case 'checklist': {
       if (block.variant === 'matrix') {
-        wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
+        const columns = (Array.isArray(block.columns) ? block.columns : []).filter(c => c != null && String(c).trim());
+        const rows = (Array.isArray(block.rows) ? block.rows : []).filter(isPlainObject);
+        if (rows.length) {
+          const tableWrap = createHtmlEl(doc, 'div', {
+            className: 'egd-brief-spatial-matrix-wrap',
+            attrs: { 'data-no-spatial-drag': 'true' },
+          });
+          const table = createHtmlEl(doc, 'table', {
+            className: 'egd-brief-spatial-matrix',
+            data: { testid: 'spatial-brief-matrix' },
+          });
+          if (columns.length) {
+            const thead = createHtmlEl(doc, 'thead');
+            const headRow = createHtmlEl(doc, 'tr');
+            headRow.appendChild(createHtmlEl(doc, 'th', { attrs: { scope: 'col' }, text: '옵션' }));
+            for (const col of columns) {
+              headRow.appendChild(createHtmlEl(doc, 'th', { attrs: { scope: 'col' }, text: String(col) }));
+            }
+            thead.appendChild(headRow);
+            table.appendChild(thead);
+          }
+          const tbody = createHtmlEl(doc, 'tbody');
+          for (const row of rows.slice(0, 6)) {
+            const tr = createHtmlEl(doc, 'tr', {
+              className: 'egd-brief-spatial-matrix-row',
+              data: row.recommended ? { recommended: 'true' } : null,
+            });
+            const labelText = String(row.label ?? row.option ?? '').trim();
+            const labelCell = createHtmlEl(doc, 'th', {
+              attrs: { scope: 'row' },
+              className: 'egd-brief-spatial-matrix-label',
+            }, [
+              createHtmlEl(doc, 'span', { attrs: { title: labelText }, text: labelText }),
+              row.recommended ? createHtmlEl(doc, 'span', { className: 'egd-brief-spatial-matrix-rec', text: '추천' }) : null,
+            ]);
+            tr.appendChild(labelCell);
+            const rowCells = Array.isArray(row.cells) ? row.cells : [];
+            const cellCount = columns.length || rowCells.length;
+            for (let cIdx = 0; cIdx < cellCount; cIdx++) {
+              const rawCell = rowCells[cIdx];
+              const cellText = typeof rawCell === 'string'
+                ? rawCell
+                : String(rawCell?.text ?? rawCell?.label ?? rawCell?.value ?? '-');
+              const cellTone = (isPlainObject(rawCell) && typeof rawCell.tone === 'string' && rawCell.tone)
+                ? rawCell.tone
+                : 'neutral';
+              tr.appendChild(createHtmlEl(doc, 'td', {
+                className: 'egd-brief-spatial-matrix-cell',
+                data: { tone: cellTone },
+                text: cellText || '-',
+              }));
+            }
+            tbody.appendChild(tr);
+          }
+          table.appendChild(tbody);
+          tableWrap.appendChild(table);
+          wrap.appendChild(tableWrap);
+        } else {
+          wrap.appendChild(createHtmlEl(doc, 'p', { className: 'egd-brief-spatial-node-summary', text: node.summary }));
+        }
       } else {
         const list = createHtmlEl(doc, 'ul', { className: 'egd-brief-spatial-checklist' });
         const items = (Array.isArray(block.items) ? block.items : []).filter(isPlainObject);
@@ -3063,7 +3132,9 @@ export function createSpatialBriefController({
 
   function buildNodeEl(entry, node) {
     const isActive = entry.activeNodeIds.has(node.nodeId);
-    const typeLabel = BLOCK_TYPE_LABELS[node.blockType] || node.blockType;
+    const typeLabel = (node.blockType === 'checklist' && node.block?.variant === 'matrix')
+      ? '비교표'
+      : (BLOCK_TYPE_LABELS[node.blockType] || node.blockType);
 
     const refBtn = node.cardRef
       ? createHtmlEl(doc, 'button', {
