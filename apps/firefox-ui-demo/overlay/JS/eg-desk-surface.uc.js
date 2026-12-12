@@ -46754,7 +46754,7 @@
               }, choice.label);
             }),
           ),
-          el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-display-keycast-hint' } }, '화면 모서리에 단축키와 수식키 콤보만 표시합니다. 비밀번호·API 키·일반 타이핑은 표시하지 않습니다.')),
+          el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-display-keycast-hint' } }, '화면 모서리에 단축키와 보조 키 조합만 표시합니다. 비밀번호·API 키·일반 타이핑은 표시하지 않습니다.')),
         el('section', { class: 'egd-settings-section', 'aria-label': '대화 입력' },
           el('div', { class: 'egd-settings-section-title' }, '대화 입력'),
           el('p', { class: 'egd-settings-form-hint', data: { testid: 'settings-display-input-hint' } }, DisplaySettings.CHAT_INPUT_HINT)),
