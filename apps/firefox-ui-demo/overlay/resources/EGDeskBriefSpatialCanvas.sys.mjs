@@ -3781,10 +3781,12 @@ export function createSpatialBriefController({
           applyBoxGeometry(nodeEl, node);
           entry.draggedPositions.set(node.nodeId, { x: node.x, y: node.y });
           syncResetButtonVisibility(entry);
-          refreshFrameAndEdges(entry, node.nodeId);
           const worldPt = resolveClientToWorld(entry, cx, cy, scale);
           const hitChat = resolveChatDropTarget(entry, cx, cy, worldPt);
           activeChatTarget = setChatDropHighlight(activeChatTarget, hitChat);
+          if (!hitChat) {
+            refreshFrameAndEdges(entry, node.nodeId);
+          }
         },
         onFinish: ({ cancelled }) => {
           clearDataAttr(nodeEl, 'dragging', 'data-dragging');

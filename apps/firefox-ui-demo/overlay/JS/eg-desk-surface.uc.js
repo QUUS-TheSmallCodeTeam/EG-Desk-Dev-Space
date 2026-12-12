@@ -40243,7 +40243,9 @@
     if (focusCapsule) {
       focusCapsule.hidden = !inFocus;
       if (focusCapsule.style) {
-        focusCapsule.style.right = `calc(18px + ${rightInset}px)`;
+        focusCapsule.style.left = `calc(${leftInset}px + (100vw - ${leftInset + rightInset}px) / 2)`;
+        focusCapsule.style.right = 'auto';
+        focusCapsule.style.transform = 'translateX(-50%)';
         focusCapsule.style.maxWidth = `calc(100vw - ${leftInset + rightInset + 36}px)`;
       }
     }

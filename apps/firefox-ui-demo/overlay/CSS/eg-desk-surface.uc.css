@@ -36317,9 +36317,16 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
 :root.egd-design-virtual .egd-canvas-card.egd-chat-card.egd-chat-drop-active:not(.egd-side-dock-card) {
   position: fixed;
 }
+:root.egd-design-virtual #egd-side-dock.egd-chat-drop-active {
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  box-shadow: var(--egdv-shadow-lift);
+}
 :root.egd-design-virtual #egd-side-dock.egd-chat-drop-active::after {
+  inset: 6px;
+  border-radius: var(--egdv-radius-card);
   border: 3px dashed var(--egd-primary);
-  box-shadow: inset 0 0 0 4px color-mix(in srgb, var(--egd-primary) 24%, transparent);
+  box-shadow: inset 0 0 0 4px color-mix(in srgb, var(--egd-primary) 22%, transparent);
 }
 :root.egd-design-virtual #egd-side-dock.egd-chat-drop-active::before {
   content: "놓으면 이 내용으로 질문";
@@ -36338,6 +36345,10 @@ button.egd-codex-engine-choice[aria-disabled="true"]:hover {
   box-shadow: var(--egdv-shadow-lift);
   pointer-events: none;
   z-index: 45;
+}
+:root.egd-design-virtual #egd-side-dock .egd-codex-input {
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 /* EGD-DESIGN-V9-PASSC-END */
 
