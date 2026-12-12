@@ -2512,6 +2512,10 @@ export function createOntologyZone(deps) {
             restoreFocus = { kind: 'debug-toggle' };
           } else if (activeTid === 'ontology-human-search') {
             restoreFocus = { kind: 'search', start: activeEl.selectionStart, end: activeEl.selectionEnd };
+          } else if (activeTid === 'ontology-agent-wiki-inspect') {
+            restoreFocus = { kind: 'wiki-inspect', itemType: activeEl.dataset.itemType, entryId: activeEl.dataset.entryId };
+          } else if (activeTid.startsWith('ontology-view-tab-') || activeTid === 'ontology-human-resource-timeline-toggle') {
+            restoreFocus = { kind: 'view-tab', testid: activeTid };
           } else if (activeTid === 'ontology-human-jump-source') {
             restoreFocus = { kind: 'jump' };
           } else if (activeTid === 'ontology-human-provenance-close') {
@@ -2619,6 +2623,7 @@ export function createOntologyZone(deps) {
           else if (hvm.focusedTopic?.id) restoreFocus = { kind: 'topic', subjectId: hvm.focusedTopic.id }; // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         } // EGDESK_ONTOLOGY_WORLD_LOOP (default off)
         const humanButtonsByKey = new Map();
+        let wikiInspectFocusTarget = null;
         const humanButtonsOrder = [];
         const registerHumanBtn = (itemKey, node) => {
           if (!itemKey || !node) return;
@@ -3072,6 +3077,14 @@ export function createOntologyZone(deps) {
           },
         }, H.debugToggle);
         const hasTopics = topicTabNodes.length > 0;
+        const updateHumanSearch = (start, end, immediate = false) => {
+          // A wiki read may start after focus or the selection has moved. Let
+          // each render sample the live control instead of queuing a focus claim.
+          if (v2.viewMode === 'wiki') return scheduleAgentWikiSearchReload({ immediate });
+          v2.pendingHumanFocus = { kind: 'search', start, end };
+          humanRerender();
+        };
+        const staleWikiInput = () => wikiViewActive && (stage.isConnected === false || stage.contains?.(humanSearchInput) === false);
         const humanSearchInput = el('input', {
           type: 'search',
           class: 'egd-ontology-human-search',
@@ -3080,37 +3093,35 @@ export function createOntologyZone(deps) {
           value: v2.searchQuery || '',
           data: { testid: 'ontology-human-search' },
           oncompositionstart: () => {
+            if (staleWikiInput()) return;
             v2.searchComposing = true;
             if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload({ composing: true });
           },
           oncompositionend: (ev) => {
+            if (staleWikiInput()) return;
             v2.searchComposing = false;
             const nextVal = String(ev?.target?.value ?? '');
             v2.searchQuery = nextVal;
-            v2.pendingHumanFocus = { kind: 'search', start: ev?.target?.selectionStart, end: ev?.target?.selectionEnd };
-            if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload();
-            else humanRerender();
+            updateHumanSearch(ev?.target?.selectionStart, ev?.target?.selectionEnd);
           },
           oninput: (ev) => {
             ev?.stopPropagation?.();
+            if (staleWikiInput()) return;
             const nextVal = String(ev?.target?.value ?? '');
             v2.searchQuery = nextVal;
             if (ev?.isComposing || v2.searchComposing) {
               if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload({ composing: true });
               return;
             }
-            v2.pendingHumanFocus = { kind: 'search', start: ev?.target?.selectionStart, end: ev?.target?.selectionEnd };
-            if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload();
-            else humanRerender();
+            updateHumanSearch(ev?.target?.selectionStart, ev?.target?.selectionEnd);
           },
           onkeydown: (ev) => {
             ev?.stopPropagation?.();
+            if (staleWikiInput()) return;
             if (ev?.key === 'Escape' && v2.searchQuery && !ev?.isComposing && ev?.keyCode !== 229) {
               ev?.preventDefault?.();
               v2.searchQuery = '';
-              v2.pendingHumanFocus = { kind: 'search', start: 0, end: 0 };
-              if (v2.viewMode === 'wiki') scheduleAgentWikiSearchReload({ immediate: true });
-              else humanRerender();
+              updateHumanSearch(0, 0, true);
             }
           },
         });
@@ -3314,7 +3325,19 @@ export function createOntologyZone(deps) {
         const noteWikiState = (epoch) => {
           if (Number.isSafeInteger(epoch) && epoch > (v2.agentWikiLastStateEpoch || 0)) v2.agentWikiLastStateEpoch = epoch;
         };
-        const triggerAgentWikiLoad = async ({ notice = '', transient = false, aclEpoch, stateEpoch } = {}) => {
+        // Sample only at debounce expiry. Do not carry a DOM node, a title or a
+        // focus request into a replacement read, an edit, or a policy refresh.
+        const wikiSearchFocus = () => {
+          const active = typeof document !== 'undefined' && document.activeElement;
+          if (active?.dataset?.testid !== 'ontology-agent-wiki-inspect' || !stage.contains?.(active)
+            || v2.agentWikiEditingId || v2.agentWikiEditSavingId || v2.agentWikiSharingId || v2.agentWikiForgettingId
+            || v2.agentWikiIndex?.stateEpoch !== v2.agentWikiLastStateEpoch) return null;
+          const { itemType, entryId } = active.dataset;
+          const row = wikiRow(itemType, entryId);
+          if (!row || (itemType === 'page' ? row.revision == null : row.updatedAt == null)) return null;
+          return { kind: 'wiki-inspect', itemType, entryId, revision: row.revision, updatedAt: row.updatedAt };
+        };
+        const triggerAgentWikiLoad = async ({ notice = '', transient = false, aclEpoch, stateEpoch, searchFocus = null } = {}) => {
           // Keep only confirmed interaction state, never an old title or detail.
           // A share acknowledgment advances state ahead of the last index.
           const editing = !v2.agentWikiEditSavingId && v2.agentWikiEditingId && wikiRow('page', v2.agentWikiEditingId);
@@ -3352,7 +3375,23 @@ export function createOntologyZone(deps) {
             return;
           }
           if (wikiCurrent(gen)) humanRerender();
+          // The loading render has removed the focused button. A subsequent
+          // gesture cancels restoration even if its destination later blurs.
+          const focusDoc = searchFocus && document;
+          const gestures = ['focusin', 'pointerdown', 'keydown', 'visibilitychange'];
+          const capture = { capture: true };
+          const stopWatching = () => {
+            if (!focusDoc) return;
+            for (const type of gestures) focusDoc.removeEventListener?.(type, cancelFocus, capture);
+            focusDoc.defaultView?.removeEventListener?.('blur', cancelFocus);
+          };
+          const cancelFocus = () => { searchFocus = null; stopWatching(); };
+          let verifiedFocus = false;
           try {
+            if (focusDoc) {
+              for (const type of gestures) focusDoc.addEventListener?.(type, cancelFocus, capture);
+              focusDoc.defaultView?.addEventListener?.('blur', cancelFocus);
+            }
             const qParam = v2.searchQuery ? `&q=${encodeURIComponent(String(v2.searchQuery).trim())}` : '';
             // The two endpoints run separately. Retry a torn read once, never poll.
             for (let attempt = 0; attempt < 2; attempt++) {
@@ -3384,6 +3423,10 @@ export function createOntologyZone(deps) {
                   markWikiShared(type, id);
                 }
               }
+              if (unchanged && searchFocus) {
+                const match = wikiRow(searchFocus.itemType, searchFocus.entryId);
+                verifiedFocus = !!match && match.revision === searchFocus.revision && match.updatedAt === searchFocus.updatedAt;
+              }
               const editedRow = unchanged && previous.editingId && wikiRow('page', previous.editingId);
               if (editedRow && editedRow.revision === previous.revision && editedRow.updatedAt === previous.updatedAt) {
                 v2.agentWikiExpandedId = previous.editingId;
@@ -3397,10 +3440,20 @@ export function createOntologyZone(deps) {
           } catch {
             if (wikiCurrent(gen)) v2.agentWikiOffline = true;
           } finally {
+            stopWatching();
             if (gen === v2.agentWikiGen) {
               pendingWikiInteractions.delete(v2);
               v2.agentWikiLoading = false;
-              if (wikiCurrent(gen) && !v2.searchComposing && !v2.agentWikiSearchTimer) humanRerender();
+              if (wikiCurrent(gen) && !v2.searchComposing && !v2.agentWikiSearchTimer) {
+                const active = focusDoc?.activeElement;
+                if (verifiedFocus && searchFocus && !v2.pendingHumanFocus && !v2.debugMode && !focusDoc.hidden
+                  && focusDoc.hasFocus?.() !== false && (!active || active === focusDoc.body || active === focusDoc.documentElement)) {
+                  v2.pendingHumanFocus = searchFocus;
+                  try { humanRerender(); } finally {
+                    if (v2.pendingHumanFocus === searchFocus) v2.pendingHumanFocus = null;
+                  }
+                } else humanRerender();
+              }
             }
           }
         };
@@ -3434,7 +3487,7 @@ export function createOntologyZone(deps) {
           v2.agentWikiSearchTimer = setTimeout(() => {
             v2.agentWikiSearchTimer = null;
             if (v2.viewMode === 'wiki' && stage.isConnected !== false) {
-              void triggerAgentWikiLoad();
+              void triggerAgentWikiLoad({ searchFocus: wikiSearchFocus() });
             }
           }, 160);
         };
@@ -4395,6 +4448,19 @@ export function createOntologyZone(deps) {
                   }
                 }
               }
+              const inspectButton = el('button', {
+                type: 'button',
+                class: 'egd-ontology-human-filter-btn',
+                'aria-expanded': isExpanded ? 'true' : 'false',
+                data: { testid: 'ontology-agent-wiki-inspect', itemType: entryType, entryId },
+                onclick: (ev) => {
+                  ev?.stopPropagation?.();
+                  if (wikiCurrent(rowGen)) void toggleAgentWikiInspect(entryType, entryId);
+                },
+              }, isExpanded ? (H.wikiInspectClose || 'Hide') : (H.wikiInspectOpen || 'Inspect'));
+              if (restoreFocus?.kind === 'wiki-inspect' && restoreFocus.itemType === entryType && restoreFocus.entryId === entryId) {
+                wikiInspectFocusTarget = inspectButton;
+              }
               return el('article', {
                 class: 'egd-ontology-wiki-row',
                 data: { testid: 'ontology-agent-wiki-row', itemType: entryType, entryId, ...(isExpanded ? { expanded: 'true' } : {}) },
@@ -4408,16 +4474,7 @@ export function createOntologyZone(deps) {
                   ...(friendlySrc ? [el('span', { class: 'egd-ontology-wiki-row-source', title: srcText }, friendlySrc)] : []),
                 ),
                 el('div', { class: 'egd-ontology-wiki-row-actions' },
-                  el('button', {
-                    type: 'button',
-                    class: 'egd-ontology-human-filter-btn',
-                    'aria-expanded': isExpanded ? 'true' : 'false',
-                    data: { testid: 'ontology-agent-wiki-inspect', entryId },
-                    onclick: (ev) => {
-                      ev?.stopPropagation?.();
-                      if (wikiCurrent(rowGen)) void toggleAgentWikiInspect(entryType, entryId);
-                    },
-                  }, isExpanded ? (H.wikiInspectClose || 'Hide') : (H.wikiInspectOpen || 'Inspect')),
+                  inspectButton,
                   el('button', {
                     type: 'button',
                     class: 'egd-ontology-human-filter-btn',
@@ -4976,6 +5033,11 @@ export function createOntologyZone(deps) {
             if (Number.isFinite(restoreFocus.start) && Number.isFinite(restoreFocus.end)) {
               try { humanSearchInput?.setSelectionRange?.(restoreFocus.start, restoreFocus.end); } catch { /* plain element */ }
             }
+          } else if (restoreFocus.kind === 'wiki-inspect') {
+            wikiInspectFocusTarget?.focus?.({ preventScroll: true });
+          } else if (restoreFocus.kind === 'view-tab') {
+            const tab = Array.from(viewSwitchEl?.children || []).find((node) => node.dataset?.testid === restoreFocus.testid);
+            tab?.focus?.({ preventScroll: true });
           } else if (restoreFocus.kind === 'jump') {
             (provenanceJumpBtn || humanButtonsByKey.get(v2.humanSelectedKey)?.[0])?.focus?.();
           } else if (restoreFocus.kind === 'prov-copy') {

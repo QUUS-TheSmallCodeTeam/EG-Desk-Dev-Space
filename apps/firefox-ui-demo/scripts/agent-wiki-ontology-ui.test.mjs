@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { getEventListeners } from 'node:events';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,6 +56,14 @@ import * as MapV2 from '../overlay/resources/EGDeskOntologyMapV2.sys.mjs';
 // its actual row handlers, against the HTTP handler and a disposable SQLite store.
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 const rule = { agentId: 'agent-main', sourcePattern: 'file://plans/*' };
+// A real input event targets the focused control, including its live selection.
+function typeSearch(input, value, composing = false) {
+  input.focus();
+  if (composing) input.oncompositionstart();
+  input.value = value;
+  input.setSelectionRange(value.length, value.length);
+  input.oninput({ target: input, isComposing: composing });
+}
 async function mountWiki(t) {
   const dataDir = fs.mkdtempSync(path.join(process.env.EGDESK_TEST_TMPDIR || os.tmpdir(), 'wiki-ui-'));
   const runtime = createAgentWikiRuntime({ dataDir });
@@ -90,7 +99,8 @@ async function mountWiki(t) {
   t.mock.method(globalThis, 'fetch', async (url) => ({ ok: true, headers: { get: () => profileId },
     json: async () => String(url).endsWith('binding.json') ? { version: 1, profileId, token: 'b'.repeat(64) } : graph,
   }));
-  globalThis.document = { addEventListener() {}, removeEventListener() {} };
+  const doc = new EventTarget();
+  globalThis.document = doc;
   function el(tag, props = {}, ...children) {
     const node = {
       ...props, tagName: tag.toUpperCase(), dataset: props.data || {}, style: {}, children: [], isConnected: true,
@@ -101,9 +111,13 @@ async function mountWiki(t) {
       remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); },
       setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k]; }, removeAttribute(k) { delete this[k]; },
       closest(selector) { return selector === '.egd-ontology-card' ? root : null; },
-      focus() { document.activeElement = this; }, setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+      focus() { doc.activeElement = this; doc.dispatchEvent(new Event('focusin')); },
+      setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
       get textContent() { return this.children.map((c) => c.textContent ?? c).join(''); },
-      set textContent(s) { this.children = s ? [s] : []; },
+      set textContent(s) {
+        if (doc.activeElement && this.contains(doc.activeElement)) doc.activeElement = null;
+        this.children = s ? [s] : [];
+      },
       appendChild(c) {
         if (c && typeof c === 'object') c.parentNode = this;
         if (c != null) this.children.push(c);
@@ -324,15 +338,15 @@ test('Debounced search does not replace an active IME input and Escape restores 
   const { find, calls, state } = await mountWiki(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const search = find('ontology-human-search');
-  search.focus();
-  search.oninput({ target: { value: '문', selectionStart: 1, selectionEnd: 1 } });
-  search.oncompositionstart();
-  search.oninput({ target: { value: '문ㅅ' }, isComposing: true });
+  typeSearch(search, '문');
+  typeSearch(search, '문ㅅ', true);
   t.mock.timers.tick(200);
   await settle();
   assert.equal(calls.length, 2);
   assert.equal(find('ontology-human-search'), search);
-  search.oncompositionend({ target: { value: '문서 guide', selectionStart: 8, selectionEnd: 8 } });
+  search.value = '문서 guide';
+  search.setSelectionRange(8, 8);
+  search.oncompositionend({ target: search });
   t.mock.timers.tick(160);
   await settle();
   assert.equal(calls.length, 4);
@@ -450,7 +464,7 @@ test('Search keeps the editor for an unchanged visible page, but not across a da
   await settle();
   click('edit', 'guide');
   find('edit-input').oninput({ target: { value: '초안 변경' } });
-  find('ontology-human-search').oninput({ target: { value: 'guide', selectionStart: 5, selectionEnd: 5 } });
+  typeSearch(find('ontology-human-search'), 'guide');
   t.mock.timers.tick(160);
   await settle();
   assert.equal(state.agentWikiEditDraft, '초안 변경');
@@ -543,12 +557,16 @@ test('Page and event with the same id have independent org-default badges, actio
   click('refresh');
   await settle();
   assert.deepEqual(badges(), ['true', 'false']);
+  button('page', 'inspect').focus();
   button('page', 'inspect').onclick();
   await settle();
+  assert.equal(document.activeElement, button('page', 'inspect'));
   assert.ok(button('page', 'detail').textContent.includes('문서 전용 본문'));
   assert.ok(!button('event', 'detail'));
+  button('event', 'inspect').focus();
   button('event', 'inspect').onclick();
   await settle();
+  assert.equal(document.activeElement, button('event', 'inspect'));
   assert.ok(button('event', 'detail') && !button('page', 'detail'));
   assert.ok(!root.textContent.includes('문서 전용 본문'));
 });
@@ -613,16 +631,14 @@ for (const scenario of ['unchanged', 'composition', 'revoked', 'revised', 'filte
     delete hooks.after;
     const input = find('ontology-human-search');
     const value = scenario === 'filtered' ? 'schedule' : 'guide';
-    const target = { value, selectionStart: value.length, selectionEnd: value.length };
-    if (scenario === 'composition') input.oncompositionstart();
-    input.oninput({ target, isComposing: scenario === 'composition' });
+    typeSearch(input, value, scenario === 'composition');
     t.mock.timers.tick(35);
     gate.resolve();
     await settle();
     assert.equal(calls.filter((name) => name === 'health').length, 2);
     assert.equal(find('ontology-human-search'), input);
     assert.ok(!state.agentWikiIndex && !state.agentWikiEditDraft && !root.textContent.includes('작성 중인 초안'));
-    if (scenario === 'composition') input.oncompositionend({ target });
+    if (scenario === 'composition') input.oncompositionend({ target: input });
     if (scenario === 'revoked') runtime.revokeSourceAcl(rule); // Guide stays visible, but authorization changed.
     if (scenario === 'revised') {
       // A write directly to the synthetic store changes the row revision without advancing the runtime clock.
@@ -658,10 +674,7 @@ for (const scenario of ['unchanged', 'revoke and re-grant', 'leave before compos
     click('edit', 'guide');
     find('edit-input').oninput({ target: { value: '조합 전 초안' } });
     const input = find('ontology-human-search');
-    const target = { value: '문서 guide', selectionStart: 8, selectionEnd: 8 };
-    input.focus();
-    input.oncompositionstart();
-    input.oninput({ target, isComposing: true });
+    typeSearch(input, '문서 guide', true);
     click('refresh');
     t.mock.timers.tick(200);
     await settle();
@@ -678,7 +691,7 @@ for (const scenario of ['unchanged', 'revoke and re-grant', 'leave before compos
         runtime.revokeSourceAcl(docs);
         runtime.grantSourceAcl(docs);
       }
-      input.oncompositionend({ target });
+      input.oncompositionend({ target: input });
       t.mock.timers.tick(160);
     }
     await settle();
@@ -691,5 +704,231 @@ for (const scenario of ['unchanged', 'revoke and re-grant', 'leave before compos
     } else {
       assert.ok(!state.agentWikiEditDraft && !find('edit-input') && !root.textContent.includes('조합 전 초안'));
     }
+  });
+}
+
+for (const ime of [false, true]) {
+  for (const delay of [20, 193]) {
+    test(`Wiki search: leaving for chat at ${delay} ms (IME=${ime}) wins before and after the reply`, async (t) => {
+      const { find, calls, hooks } = await mountWiki(t);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const gate = Promise.withResolvers();
+      hooks.before = (name) => name === 'index' ? gate.promise : undefined;
+      const input = find('ontology-human-search');
+      typeSearch(input, '문서 guide', ime);
+      if (ime) input.oncompositionend({ target: input });
+      t.mock.timers.tick(delay);
+      await settle();
+      assert.equal(calls.filter((n) => n === 'index').length, delay < 160 ? 1 : 2);
+      const chat = { value: '대화 초안' };
+      document.activeElement = chat;
+      t.mock.timers.tick(160);
+      await settle();
+      assert.equal(document.activeElement, chat);
+      gate.resolve();
+      await settle();
+      assert.equal(document.activeElement, chat);
+      assert.equal(find('ontology-human-search').value, '문서 guide');
+      assert.ok(find('row', 'guide') && !find('row', 'schedule'));
+      assert.deepEqual(calls, ['index', 'health', 'index', 'health']);
+    });
+  }
+}
+
+test('Wiki search keeps the latest selection, not the caret from the input event', async (t) => {
+  const { find, hooks } = await mountWiki(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const gate = Promise.withResolvers();
+  hooks.after = (name) => name === 'health' ? gate.promise : undefined;
+  const input = find('ontology-human-search');
+  typeSearch(input, '문서 guide');
+  input.setSelectionRange(1, 4);
+  t.mock.timers.tick(160);
+  await settle();
+  const loading = find('ontology-human-search');
+  assert.equal(document.activeElement, loading);
+  assert.deepEqual([loading.selectionStart, loading.selectionEnd], [1, 4]);
+  loading.setSelectionRange(2, 6);
+  gate.resolve();
+  await settle();
+  const current = find('ontology-human-search');
+  assert.equal(document.activeElement, current);
+  assert.deepEqual([current.selectionStart, current.selectionEnd], [2, 6]);
+});
+
+test('A view tab owns focus across a pending search and a detached IME commit', async (t) => {
+  const { find, click, calls } = await mountWiki(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const old = find('ontology-human-search');
+  typeSearch(old, 'guide', true);
+  old.oncompositionend({ target: old });
+  t.mock.timers.tick(20);
+  find('ontology-view-tab-list').focus();
+  click('ontology-view-tab-list');
+  assert.equal(document.activeElement, find('ontology-view-tab-list'));
+  t.mock.timers.tick(200);
+  await settle();
+  assert.equal(calls.length, 2);
+  find('ontology-view-tab-wiki').focus();
+  click('ontology-view-tab-wiki');
+  await settle();
+  assert.equal(document.activeElement, find('ontology-view-tab-wiki'));
+  const current = find('ontology-human-search');
+  typeSearch(current, 'schedule', true);
+  old.oncompositionend({ target: old });
+  t.mock.timers.tick(200);
+  await settle();
+  assert.equal(find('ontology-human-search'), current);
+  assert.equal(calls.length, 4);
+  current.oncompositionend({ target: current });
+  t.mock.timers.tick(160);
+  await settle();
+  assert.ok(find('row', 'schedule') && !find('row', 'guide'));
+});
+
+test('Open, close and reopen keep focus on the replacement inspect button only', async (t) => {
+  const { find, click, root, calls } = await mountWiki(t);
+  find('inspect', 'guide').focus();
+  for (const expanded of ['true', 'false', 'true']) {
+    const old = document.activeElement;
+    click('inspect', 'guide');
+    assert.equal(root.contains(old), false);
+    assert.equal(document.activeElement, find('inspect', 'guide'));
+    await settle();
+    const current = find('inspect', 'guide');
+    assert.equal(current['aria-expanded'], expanded);
+    assert.equal(current.type, 'button');
+    assert.equal(document.activeElement, current);
+  }
+  assert.deepEqual(calls, ['index', 'health', 'inspect', 'inspect']);
+});
+
+for (const target of ['chat', 'other row', 'revoked']) {
+  test(`A late inspect must respect the new focus or missing row: ${target}`, async (t) => {
+    const { find, click, hooks, runtime, calls } = await mountWiki(t);
+    const gate = Promise.withResolvers();
+    hooks.before = (name) => name === 'inspect' ? gate.promise : undefined;
+    find('inspect', 'schedule').focus();
+    click('inspect', 'schedule');
+    await settle();
+    const chat = { value: '대화 초안' };
+    if (target === 'chat') document.activeElement = chat;
+    if (target === 'other row') find('inspect', 'guide').focus();
+    if (target === 'revoked') runtime.revokeSourceAcl(rule);
+    gate.resolve();
+    await settle();
+    if (target === 'revoked') {
+      assert.ok(!find('row', 'schedule') && find('row', 'guide'));
+      assert.equal(document.activeElement, null);
+    } else {
+      assert.equal(document.activeElement, target === 'chat' ? chat : find('inspect', 'guide'));
+    }
+    assert.ok(!calls.includes('org-share') && !calls.includes('forget'));
+  });
+}
+
+for (const ime of [false, true]) {
+  for (const delay of [20, 135]) {
+    test(`Search keeps the verified inspect target across loading at ${delay} ms (IME=${ime})`, async (t) => {
+      const { find, root, calls, hooks } = await mountWiki(t);
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const gate = Promise.withResolvers();
+      hooks.before = (name) => name === 'index' ? gate.promise : undefined;
+      const input = find('ontology-human-search');
+      const button = find('inspect');
+      const id = button.dataset.entryId;
+      typeSearch(input, id, ime);
+      if (ime) input.oncompositionend({ target: input });
+      if (delay === 135) {
+        for (const target of [find('ontology-human-more'), find('refresh'), button]) {
+          t.mock.timers.tick(45);
+          document.activeElement.onkeydown?.({ key: 'Tab', preventDefault: () => assert.fail('Tab blocked') });
+          target.focus();
+        }
+      } else {
+        t.mock.timers.tick(20);
+        button.focus();
+      }
+      assert.equal(document.activeElement, button);
+      t.mock.timers.tick(160 - delay);
+      await settle();
+      assert.ok(find('loading') && !find('row', id) && !root.contains(button));
+      assert.equal(document.activeElement, null);
+      if (ime) document.activeElement = document.body = {}; // DOM fallback after removal.
+      gate.resolve();
+      await settle();
+      const returned = find('inspect', id);
+      assert.equal(getEventListeners(document, 'focusin').length, 0);
+      assert.ok(returned && returned !== button);
+      assert.equal(document.activeElement, returned);
+      assert.equal(returned['aria-expanded'], 'false');
+      assert.deepEqual(calls, ['index', 'health', 'index', 'health']);
+    });
+  }
+}
+
+for (const scenario of ['filtered', 'revoked', 'regranted', 'state', 'revision', 'agent', 'type', 'edit',
+  'chat', 'focus then blur', 'pointer', 'window blur', 'tab', 'new input', 'refresh']) {
+  test(`Do not revive the previous search focus after ${scenario}`, async (t) => {
+    const { find, click, runtime, hooks, calls, state } = await mountWiki(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    if (scenario === 'edit') {
+      click('inspect', 'schedule');
+      await settle();
+      click('edit', 'schedule');
+      find('edit-input').oninput({ target: { value: '작성 중인 초안' } });
+    }
+    const count = calls.length;
+    const gate = Promise.withResolvers();
+    hooks.before = (name) => ['index', 'health'].includes(name) ? gate.promise : undefined;
+    hooks.after = (name, res) => {
+      if (scenario === 'agent') res.data.agentId = 'other';
+      if (scenario === 'type' && name === 'index') res.data.items[0].itemType = 'event';
+    };
+    typeSearch(find('ontology-human-search'), scenario === 'filtered' ? 'guide' : 'schedule');
+    t.mock.timers.tick(20);
+    find('inspect', 'schedule').focus();
+    t.mock.timers.tick(140);
+    await settle();
+    assert.ok(find('loading') && !find('row', 'schedule'));
+    const chat = { value: '대화 초안' };
+    if (scenario === 'chat') document.activeElement = chat;
+    if (scenario === 'focus then blur') {
+      find('ontology-human-search').focus();
+      document.activeElement = null;
+    }
+    if (scenario === 'pointer') {
+      document.dispatchEvent(new Event('pointerdown'));
+      assert.equal(getEventListeners(document, 'focusin').length, 0);
+    }
+    if (scenario === 'window blur') document.hasFocus = () => false;
+    if (scenario === 'tab') {
+      find('ontology-view-tab-list').focus();
+      click('ontology-view-tab-list');
+    }
+    if (scenario === 'new input') typeSearch(find('ontology-human-search'), 'guide');
+    if (scenario === 'refresh') click('refresh');
+    if (scenario === 'revoked' || scenario === 'regranted') runtime.revokeSourceAcl(rule);
+    if (scenario === 'regranted') runtime.grantSourceAcl(rule);
+    if (scenario === 'state') runtime.putPage({ id: 'other', title: '다른 문서', body: '다른 내용' });
+    if (scenario === 'revision') runtime.getStore().putPage({ id: 'schedule', title: '문서 schedule',
+      body: '개정된 내용', sourceRef: 'file://plans/schedule.md' });
+    gate.resolve();
+    await settle();
+    if (scenario === 'new input') {
+      t.mock.timers.tick(160);
+      await settle();
+    }
+    for (const type of ['focusin', 'keydown', 'pointerdown', 'visibilitychange']) {
+      assert.equal(getEventListeners(document, type).length, 0);
+    }
+    if (scenario === 'chat') assert.equal(document.activeElement, chat);
+    else if (scenario === 'tab') assert.equal(document.activeElement, find('ontology-view-tab-list'));
+    else if (scenario === 'new input') assert.equal(document.activeElement, find('ontology-human-search'));
+    else assert.equal(document.activeElement, null);
+    if (scenario === 'edit') assert.equal(state.agentWikiEditDraft, '작성 중인 초안');
+    if (['filtered', 'revoked', 'tab', 'new input'].includes(scenario)) assert.ok(!find('row', 'schedule'));
+    else assert.ok(find('row', 'schedule'));
+    assert.ok(calls.slice(count).every((name) => name === 'index' || name === 'health'));
   });
 }
